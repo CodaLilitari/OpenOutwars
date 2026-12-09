@@ -2,7 +2,7 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 467 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
+**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 484 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
 
 ## Bring your own copy
 

@@ -98,6 +98,22 @@ How the game loads and draws `.dpc` models and their `.tpc` textures. The format
 
 `units_load` (`0x48C6A8`) loads each model's `.tpc` before its `.dpc`, and passes the slot `tpc_load` returns on to `dpc_fixup`.
 
+## Fog and detail level
+
+How a mission's atmosphere block and the player's detail level reach the renderer; [renderer.md](renderer.md#fog-clip-range-and-detail-level) has the whole picture.
+
+| Address | What it is |
+| --- | --- |
+| `0x48B728` `mission_start` | reads the mission, loads its units and ramps, and sets the fog, the detail level and the settings |
+| `0x46D580` `settings_load` | reads Delta Side, Detail Level, Resolution Index and Fog Enabled from the registry and applies them |
+| `0x46D7A8`, `0x46D844`, `0x46D8D8` `detail_level_0` to `_2` | set the renderer for detail levels 0, 1 and 2 |
+| `0x4E7DB4` `fog_set_enabled` | fog on or off, for the software or the Direct3D path |
+| `0x4E7EA8` `fog_set_range` | the fog range; the Direct3D path divides it by `0x52D2B4` |
+| `0x4E7F2C` `fog_set_factors` | the three channels' factors, 2/p each, and their mean over 2 at `0x52D2B4` |
+| `0x4D4DEC` `render_set_clip_range` | the clip range, an integer kept as a float at `0x52D1D8` |
+| `0x4DF874` `render_set_lod_divisor` | the levels of detail's divisor, `0x52D21C` |
+| `0x4D9084` | blends two `0x00RRGGBB` colours by (a − b) / (c − b) |
+
 ## Names from the developers' logs
 
 `units.ff` holds two debug logs that the developers left in the archive, `Brad.txt` and `Kirk.txt` (`tools/ff_tool.py list units.ff` shows them). The release exe prints none of these strings, so the logs are the only record we have of some original source names. Use them when naming the matching code, and record the source in the CSV's comment field.

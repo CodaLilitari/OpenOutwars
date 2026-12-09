@@ -26,7 +26,7 @@ group (opcode 1) whose id is the file's special id: 1 for an environment,
 
 The renderer (sub_4DDB1C in the game) walks the same hierarchy. A group
 (opcode 1) holds a bounding sphere; opcode 2 picks a level of detail by
-distance; opcode 3 shows one frame of an animation; opcode 4 translates its
+distance (see Dpc.lod_bands); opcode 3 shows one frame of an animation; opcode 4 translates its
 children and opcode 5 rotates and translates them (a 3x3 matrix in 4.12 fixed
 point, stored by columns, then a translation); opcode 9 shows the child its
 state picks; opcode 11 (a zone) draws its inside child at +0x0C when the
@@ -122,6 +122,21 @@ class Dpc:
         if how == "records":
             return [self.at(self.u32(self.at(p) + 8)) for p in pointers]
         return [self.at(p) for p in pointers]
+
+    def lod_bands(self, o: int) -> list[tuple[int, int, int]]:
+        """A level of detail's records, in file order: (near, far, child offset).
+
+        render_hierarchy (0x4DDE3F) draws the first record with near <= d < far,
+        where d is the camera's squared distance from the centre at +4 in
+        units of 2^shift, times 4096 / the detail level's divisor (0x52D21C).
+        """
+        count = self.u32(o + 0x10)
+        bands = []
+        for p in struct.unpack_from(f"<{count}I", self.data, o + 0x14):
+            r = self.at(p)
+            far, near = struct.unpack_from("<II", self.data, r)
+            bands.append((near, far, self.at(self.u32(r + 8))))
+        return bands
 
     def walk(self) -> dict[int, int]:
         """Every node reachable from the roots, in file order: offset -> opcode."""
@@ -275,9 +290,10 @@ def angles_matrix(ax: float, ay: float, az: float) -> tuple[float, ...]:
 def instances(d: Dpc, inside: bool = True, pose: dict | None = None):
     """Meshes as the level starts: (mesh offset, rotation, translation, scale) for each one drawn.
 
-    Takes the highest level of detail, each switch's and animation's current
-    child, and each zone's inside child (opcode 11), which holds the detailed
-    geometry; inside=False takes the coarse outside children instead. Skips
+    Takes each level of detail's nearest band (the one with the smallest near
+    distance), each switch's and animation's current child, and each zone's
+    inside child (opcode 11), which holds the detailed geometry; inside=False
+    takes the coarse outside children instead. Skips
     hidden nodes. Coordinates under a scale node (opcode 12) are scaled to the
     root's units: the header's shift at +0x10 is the root's, and each scale
     node sets its own.
@@ -300,7 +316,8 @@ def instances(d: Dpc, inside: bool = True, pose: dict | None = None):
             continue
         kids = d.children(o)
         if op == 2:
-            kids = kids[:1]
+            # The nearest band: the records can come in either order.
+            kids = [min(d.lod_bands(o))[2]]
         elif op == 3:
             kids = kids[b[o + 0x0C]:b[o + 0x0C] + 1]
         elif op == 9:

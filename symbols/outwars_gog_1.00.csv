@@ -27,6 +27,10 @@ address,name,kind,confidence,comment
 00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
 00455260,net_start,func,likely,passes the network object (g_net) and the application GUID (g_appGuid) to net_init
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
+0046D580,settings_load,func,likely,"reads HKLM Delta Side, Detail Level (to 0x7207E8), Resolution Index and Fog Enabled (to 0x7207EC); reapplies the detail level and sets fog to the mission's Fog On AND Fog Enabled (0x46D6A5)"
+0046D7A8,detail_level_0,func,likely,"setup detail 0 (registry Detail Level 2): fog and clip range x0.5, LOD divisor 2248, 0x52D1E0 = 5000"
+0046D844,detail_level_1,func,likely,"setup detail 1: fog and clip range x0.75, LOD divisor 2248, 0x52D1E0 = 7500"
+0046D8D8,detail_level_2,func,likely,"setup detail 2 (registry Detail Level 0): full fog and clip range, LOD divisor 4095, 0x52D1E0 = 10000"
 0046DDA8,pickup_create,func,likely,"pickups, the last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position); the Mission Builder toolbar places pickups"
 00471C2C,hud_show_text,func,guess,shows a text message: .mis text actions and the end-of-mission banners
 00474830,unit_give_item,func,guess,"EAX item id, EDX unit index; action kind 2 command 5 (""Issue Mines"", item 2510)"
@@ -46,6 +50,7 @@ address,name,kind,confidence,comment
 0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
 0048B3D8,gpc_path,func,likely,builds STRUCTS\NAME.GPC into g_gpcPath and returns it; no references found (sub_48B728 inlines the same code)
 0048B3FC,rpc_path,func,likely,builds STRUCTS\NAME.RPC into g_rpcPath and returns it; no references found (sub_48B728 inlines the same code)
+0048B728,mission_start,func,likely,"EAX 0xA045C8; calls mission_read_file, mission_load_entities, units_load, world_load_ramps; sets fog, detail level (+0x60) and reloads settings"
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
 0048D3A8,dpc_tpc_load_named,func,guess,"loads NAME.DPC and NAME.TPC by name and fills g_textures itself, setting +0x10 when a palette holds colour 0"
@@ -99,7 +104,9 @@ address,name,kind,confidence,comment
 004D3BE8,tpc_load,func,confirmed,"EAX .tpc data, EDX 0 to clear the table first; checks TCPM and version 0x43 and adds the textures to g_textures; returns the file's first slot, or its timestamp when EDX is 0"
 004D3F64,textures_clear,func,likely,zeroes g_textures (0x6000 bytes) and its counts
 004D4024,textures_fit_memory,func,guess,seems to shrink textures to fit memory; skips those with .tpc flag 0x40
+004D4DEC,render_set_clip_range,func,likely,"EAX: clip range, an integer; stored as a float in g_clipRange"
 004D4EA4,render_mesh,func,likely,"draws one mesh's polygons: texture word & 0x1FF, coordinate offset from polygon +0x13, semi-transparency from the GPU command byte"
+004D9084,colour_lerp,func,guess,"blends two 0x00RRGGBB colours by (a - b) / (c - b)"
 004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
 004D9CB0,net_init,func,likely,"EAX network object, EDX application GUID, kept at +0x2BC8; creates the provider list and helpers"
 004D9F24,net_build_address,func,likely,"DirectPlayLobbyCreate, then IDirectPlayLobby2A::CreateCompoundAddress for modem and TCP/IP addresses; reads no lobby connection settings"
@@ -110,8 +117,12 @@ address,name,kind,confidence,comment
 004DDADC,render_opcode_table,data,confirmed,render_hierarchy's jump table for node opcodes 0-15
 004DDB1C,render_hierarchy,func,likely,"walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37"
 004DF84C,render_set_shift,func,likely,EAX: the root's coordinate shift; stores it in g_renderShift and passes it to three setup functions
+004DF874,render_set_lod_divisor,func,likely,EAX: g_lodDivisor
 004E7C28,display_is_565,func,likely,returns g_display565
+004E7DB4,fog_set_enabled,func,likely,"EAX: fog on; software path through 0x4F9974, else Direct3D"
 004E7DF0,fog_set_colour,func,likely,"AL red, DL green, BL blue; stores 0x00RRGGBB in g_fogColour"
+004E7EA8,fog_set_range,func,likely,"float on the stack; Direct3D path divides it by g_fogFactorMean and sets the fog end (0x4F0CB4)"
+004E7F2C,fog_set_factors,func,likely,"3 floats on the stack, 2/p per channel (R, G, B); stores their sum / 6 in g_fogFactorMean"
 004E813C,pixel16_to_rgb,func,confirmed,"a 555 texel, or 565 when g_display565, to 0x00RRGGBB"
 004EC994,world_load_ramps,func,likely,"EAX world struct, EDX .GPC path, EBX .RPC path: checks ""CPMG""/""CPMR"" and version 0x43, copies up to 200 groups (32 bytes) to +0x9C40 and up to 1000 ramps (40 bytes) to +0; counts at +0xB548 and +0xB540; see tools/ramp_tool.py"
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
@@ -394,8 +405,11 @@ address,name,kind,confidence,comment
 005278E0,g_motionNamesMale,data,confirmed,30 pointers to the male motion names (motion\m*.mc)
 00527958,g_motionNamesFemale,data,confirmed,30 pointers to the female motion names (motion\f*.mc)
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+0052D1D8,g_clipRange,data,likely,"float; the .mis clip range scaled by the detail level"
 0052D218,g_renderShift,data,likely,"the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)"
+0052D21C,g_lodDivisor,data,likely,"divides the squared camera distance for level-of-detail nodes; 4095 at detail 2, 2248 below"
 0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
+0052D2B4,g_fogFactorMean,data,likely,"float; mean of 1/p over the fog channels, used by the Direct3D fog"
 00533B0C,g_motions,data,likely,"30 motion sets of 0x308 bytes: a male motion record (0x184 bytes), then a female one"
 005395FC,g_skeletons,data,likely,"8 tables of 0x4C bytes, one per marine model id 100-450: node pointers by bone number, then a bound flag at +0x48"
 0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
@@ -403,6 +417,8 @@ address,name,kind,confidence,comment
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
+007207E8,g_detailLevelSetting,data,likely,"registry Detail Level: 0 = most detail; 2 minus the setup screen's value"
+007207EC,g_fogEnabledSetting,data,likely,registry Fog Enabled
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
 009FF620,g_missionStructsName,data,likely,"the .mis Environment Database (Mission Builder name), a .dpc file with the extension stripped, e.g. ""rag01"""
@@ -456,6 +472,7 @@ address,name,kind,confidence,comment
 00A03904,g_missionTimeLimit,data,likely,"the countdown: the .mis Time Allotted x 1,000,000 (the game reads it as seconds; the Mission Builder saves its minutes box there), or (minutes x 60 + seconds) x 1,000,000 from action kind 7; nonzero enables the timer"
 00A040A0,g_gpcPath,data,likely,path of the mission .GPC group file
 00A04120,g_rpcPath,data,likely,path of the mission .RPC ramp file
+00A04628,g_setupDetailLevel,data,likely,"setup screen detail level, 0 to 2, 2 = most detail; mission_start reads it as +0x60 of 0xA045C8"
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
 00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label

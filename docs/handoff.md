@@ -12,6 +12,9 @@ The models and their textures are now readable end to end. What changed since th
 - **18 new symbols** for the texture loader, the model fix-up, the renderer and the fog colour ([reverse-engineering.md](reverse-engineering.md#models-and-textures)).
 - **Zones and scale nodes are decoded.** Opcode 11 draws a detailed inside child when the camera is inside one of its volumes and a coarse stand-in otherwise; opcode 12 rescales coordinates by powers of 2 from the shift in the `.dpc` header. With both applied, 40,866 of 40,916 bounding spheres sit inside their parents, and the exports come out whole.
 - **The marines' animations are decoded.** `.mc` files hold a root position and 18 rotations a frame; a transform node's u16 at `+0x34` names the channel that drives it, and the rotation order matches the BioVision source that one leftover `.prn` file preserves. `tools/mc_tool.py` reads them, and `dpc_tool.py --obj … --motion file.mc --frame N` poses a model with one frame.
+- **Vertical sprites and opcode 15 are read.** A polygon of type 1 is a sprite that turns only about z, sized by two signed half-extents; opcode-15 nodes draw their children as they are.
+- **Fog, clip range and detail level are traced** from the `.MIS` atmosphere block to the renderer ([renderer.md](renderer.md#fog-clip-range-and-detail-level)), with 17 more symbols. The software renderer fogs each colour channel at its own rate, while the Direct3D path averages them. The player's detail level scales the fog and clip ranges by 0.5, 0.75 or 1 and moves where levels of detail switch.
+- **Levels of detail are decoded,** and the OBJ export now takes each one's nearest band. 767 of the 3,060 in the GOG levels list their farthest band first, so the export used to draw those coarsely; `mik01` now has 6,020 faces where it had 2,671.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:
@@ -28,7 +31,7 @@ python tools/tpc_tool.py --png out/textures path/to/structs/rag01.tpc
 
 - the ramp fields, by finding the code that reads `g_world + 0`;
 - the `.SPT` dispatch (open thread 2);
-- the animations in `motion.ff`;
+- how the game samples and blends the marines' animation channels (`0x415134`), for an animation exporter;
 - sorting the 246 functions that differ between the trial and retail.
 
 Each needs the person's own copy of the game, and AGENTS.md applies to every agent.
@@ -46,12 +49,13 @@ Decoded and documented in [data-files.md](data-files.md):
 | `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, every field has the Mission Builder's own name, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py`: `--script` prints a mission's logic, `--roundtrip` rebuilds every byte, and `--build` writes a mission from JSON |
 | `.RPC` ramps and `.GPC` groups | layout and consistency checks; some field meanings are observations only | `tools/ramp_tool.py` |
 | `outwars.mml` network mission list | the whole layout | `tools/mml_tool.py`: lists, checks (duplicates, missing missions, the 15-entry limit), rebuilds and writes lists |
-| `.DPC` model databases | the header and node hierarchy, after the Mission Builder's loader; what the renderer reads from each node; meshes, vertex normals and polygons with their texture fields; the special ids, and the switch and volume nodes that missions name. Open: opcodes 11 and 12, stretched sprites, a few polygon fields | `tools/dpc_tool.py`: summaries, `--ids`, `--check`, which tests a mission's structure and volume ids against its environment, and `--obj`, which exports a model or level as OBJ with its textures |
+| `.DPC` model databases | the header and node hierarchy, after the Mission Builder's loader; what the renderer reads from each node; meshes, vertex normals and polygons with their texture fields; the special ids, and the switch and volume nodes that missions name; zones, scale nodes, levels of detail and vertical sprites. Open: what opcode 15's data is for, and a few polygon fields | `tools/dpc_tool.py`: summaries, `--ids`, `--check`, which tests a mission's structure and volume ids against its environment, and `--obj`, which exports a model or level as OBJ with its textures |
 | `.TPC` textures | the whole layout: TIM records, shared palettes, the colour order, and the flags for see-through and unfiltered textures. Flags 0x20 and 0x40 are open | `tools/tpc_tool.py`: lists textures and writes PNG files |
+| `.MC` motions | the whole layout, the bone numbers and the rotation order. Open: how the game samples and blends channels | `tools/mc_tool.py`, and `dpc_tool.py --obj … --motion` to pose a model |
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 467 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 484 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -83,7 +87,7 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **What's left in the models.** What opcode 15's data at `+0x04` is for; the renderer only walks its children. Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then an exporter for the marines' animations: the `.mc` format, the bone numbers and the rotation order are decoded, but how a channel is sampled and blended (`0x415134`) is not read yet. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
+1. **What's left in the models.** What opcode 15's data at `+0x04` is for; the renderer only walks its children. Polygon field `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then an exporter for the marines' animations: the `.mc` format, the bone numbers and the rotation order are decoded, but how a channel is sampled and blended (`0x415134`) is not read yet. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
 2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
 3. **Smaller gaps:**
    - the 19 effects of action kind 0 (switch at `0x484EA8`);

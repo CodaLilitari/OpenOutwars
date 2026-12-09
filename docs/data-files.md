@@ -122,7 +122,7 @@ The atmosphere record is packed, so its fields are unaligned:
 | 0x28 | `sound_use_special_id` | i32 | Sound: Use Special ID; 1 in the campaign, 0 in the network missions | low 16 bits to `g_missionSoundUseSpecialId` (`0xA031F4`) |
 | 0x2C | `cd_track` | i32 | Sound: CD Track, 0 to 127 | low 16 bits to `0xA031F6` |
 
-The page's time-of-day buttons (AM, Noon, PM) are not saved; its data exchange (`builder:0x417310`) leaves them out.
+The page's time-of-day buttons (AM, Noon, PM) are not saved; its data exchange (`builder:0x417310`) leaves them out. How the game applies the fog and clip range, and how the player's detail level scales them, is in [renderer.md](renderer.md#fog-clip-range-and-detail-level).
 
 **Body.** Every table except the text lines starts with an `i32` count. Labels are the designers' own names (`Mission Start`, `Player@rescuePoint`, `Column Nav1`). The game reads them into a stack buffer and drops them, except unit names, which it keeps.
 
@@ -316,7 +316,7 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | --- | --- |
 | 0, mesh | vertices, vertex normals and polygons (below) |
 | 1, group | a bounding sphere: the centre (3 × i32) at `+0x04` and the radius at `+0x10`. Flags at `+0x15`: 2 hides the group, and 4 skips its sphere test |
-| 2, level of detail | a centre at `+0x04`, then records of a far distance, a near distance and a child |
+| 2, level of detail | a centre (3 × i32) at `+0x04`, a u32 count at `+0x10` and pointers at `+0x14` to records of a far distance, a near distance and a child. The first record whose band holds the camera's distance is drawn (below) |
 | 3, animation | a type at `+0x0A`; the byte at `+0x0C` picks the frame shown |
 | 4, translation | x, y, z (3 × i32) at `+0x04`. Flags at `+0x13`: 2 hides it |
 | 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`, and at `+0x34` a u16 bone number for animation (see `.MC` below). Flags at `+0x37`: 2 hides it |
@@ -326,6 +326,8 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 12, scale | a coordinate shift (u16 at `+0x04`), then a u16 count at `+0x06` and child pointers at `+0x08`. Below it, coordinates are in units of 2^(parent's shift − own shift) of the parent's, so a smaller shift means coarser units |
 
 A zone's volume is a convex region: a u8 plane count (3 to 6), then a 3 × 3 matrix whose rows are three plane normals (4.12 fixed point) at `+0x04` and their three distances at `+0x28`; with more than three planes, a second matrix at `+0x34` and its distances at `+0x58`. The camera is inside when n·p + d > 0 for every plane, where p is its position relative to the node; in all 418 zones, both children are groups. In the shipped files the outside child is a coarse stand-in and the inside child the detailed geometry: exported with every zone's outside child, `anub01` has 58 meshes; with every inside child, 507.
+
+A level of detail measures the camera's distance from its centre (`0x4DDE3F`). It shifts the camera's position relative to the centre right by the current coordinate shift and squares its length. That, times 4096 and divided by the detail level's divisor (`0x52D21C`), is d, and the first record with near ≤ d < far is drawn. Since a scale node rescales both the position and the shift, d is always in units of 2^(the header's shift) of the root's coordinates, 32 in the shipped levels. The divisor is 4095 at the highest detail setting and 2248 at the other two, where every band therefore ends at 0.74 of the distance it ends at on the highest ([renderer.md](renderer.md#fog-clip-range-and-detail-level)). Two globals override this: `0x12D6A40` shifts d (to 8 while `0x4DF338` draws one kind of object), and while `0x12D6A50` is set, the first record is drawn at any distance. The bands are squares of round numbers, such as 0 to 100², 100² to 200² and 200² to 400². Of the 3,060 levels of detail in the GOG `structs` files, 1,185 have one band, 1,106 list their bands from near to far and 767 from far to near; 127 have no band that starts at 0, so they are drawn only from a distance.
 
 A child sits in its parent's frame: world = s·R·v + t, where each node's translation is rotated by the rotation above it and its own rotation is multiplied onto that, and s is the scale that opcode 12 nodes set. Composed this way, 40,866 of the 40,916 nested bounding spheres lie inside their parents'. Of the 50 that don't, 49 are in the outside children of zones, whose coarse stand-ins reach past the zone's sphere, and one is under a switch in `dead03.dpc`. +z is up.
 
@@ -365,7 +367,7 @@ A smooth-shaded polygon with one colour word has one u16 per corner, each an ind
 
 The colour's byte order comes from the fog. The renderer blends polygon colours with the fog colour at `0x52D2AC`, and `fog_set_colour` (`0x4E7DF0`) puts the mission's fog red in bits 16-23 of that.
 
-`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, each zone's inside child, every scale applied, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Vertical sprites face their stored normal.
+`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the nearest band of each level of detail, even where that band starts some way out, each switch's and animation's current child, each zone's inside child, every scale applied, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Vertical sprites face their stored normal.
 
 **`.TPC` textures.** Each `.dpc` comes with a `.tpc` of the same name and timestamp. The loader `tpc_load` (`0x4D3BE8`) adds its textures to the game's table of 512 (`g_textures`, `0x12888F8`, 0x30 bytes each). `tools/tpc_tool.py` reads the files and writes their textures as PNG files. All 37 files in `structs` and the 59 in `units.ff` parse, 6,895 textures in all, and each file's records end exactly at its end.
 

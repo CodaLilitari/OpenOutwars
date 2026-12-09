@@ -14,11 +14,35 @@ The level above it is already found: `render_hierarchy` (`0x4DDB1C`) walks each 
 
 Classic mode has to match each of these. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
 
-- **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance, an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
+- **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance (scaled by the detail level, below), an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
 - **Meshes.** Triangles and quads, culled when they face away; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
 - **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
-- **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`).
-- **Still to read:** how the fog distance, clip range and lantern from the `.MIS` atmosphere block are applied; what opcode 15's data is for; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies.
+- **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`). The fog's distances are below.
+- **Still to read:** what the other detail settings below switch; how the software renderer applies its fog factors; the lantern and sensor degradation; what opcode 15's data is for; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies.
+
+### Fog, clip range and detail level
+
+When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block ([data-files.md](data-files.md)) to the renderer:
+
+- **Fog** is on only when both the mission's Fog On byte and the player's Fog Enabled setting are: mission start reloads the settings (`0x46D580`), which AND the two (`0x46D6A5`). Each colour channel's fog power p, clamped to at most 1, becomes a factor 2/p (`0x48B810`). The software renderer keeps the three factors (`0x52D41C` to `0x52D424`), so each channel can fog at its own rate. The Direct3D path keeps only their sum divided by 6, the mean of 1/p (`0x52D2B4`, set at `0x4E7F2C`), and sets its fog end to the fog range divided by that mean (`0x4E7EA8`): a power of 1 ends the fog at the range and a power of 0.5 at half of it.
+- **The fog range and clip range** are scaled by the detail level, below. The clip range is then cut to a whole number and kept as a float (`0x4D4DEC`, `0x52D1D8`). `render_mesh` copies it into its draw state beside the constant 0.1 (`0x4D5592`), which suggests the far and near planes.
+- **The background colour** goes to `0x4E1C1C` (`0x435880`).
+- **The lantern and sensor degradation** are read by game code (lantern `0x42ED4B` and `0x42B72A`, sensors `0x472BF9` and `0x473420`) that is not followed yet.
+
+**Detail level.** The setup screen keeps the player's choice at `0xA04628`, 0 to 2, and saves 2 minus it as the registry value `Detail Level` under HKEY_LOCAL_MACHINE (`0x4B9BEC`). At 2, fog and clip reach their full ranges and levels of detail switch furthest out, so 2 draws the most. `0x46CFF4` also switches it during play, on what look like three key bindings (`0x46D0C2`). Mission start applies the level from `0xA04628`, then again from the registry when it reloads the settings. Each level has one function that sets the following:
+
+| Setting | 0 (`0x46D7A8`) | 1 (`0x46D844`) | 2 (`0x46D8D8`) | Read by |
+| --- | --- | --- | --- | --- |
+| Fog range and clip range | × 0.5 | × 0.75 | × 1 | the fog and clip setters above |
+| Level-of-detail divisor (`0x52D21C`) | 2248 | 2248 | 4095 | `render_hierarchy`; at 2248 every band ends at 0.74 of its distance at 4095 ([data-files.md](data-files.md#other-formats-preliminary)) |
+| Float at `0x52D1E0` | 5000 | 7500 | 10000 | `render_mesh`, which compares the float at `0x1291D90` with it when `0x52D1DC` is set (`0x4D593D`) |
+| `0x52D1DC` | 1 | 1 | 0 | `render_mesh` |
+| `0x52D1D4` | 0 | 1 | 2 | `render_mesh` |
+| `0x52D1F0` | 0 | 1 | 1 | `render_mesh` and `0x4F9FC4` |
+| `0x52D2A4` | 0 | 0 | 1 | `0x4E6E88` |
+| `0x52D42C` | 1 | 1 | 0 | the software rasteriser (`0x4FBF38` and three others) |
+
+What the last six rows switch is not read yet.
 
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 
@@ -35,7 +59,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 
 - The original resolution, scaled up by whole multiples, at the original 4:3 aspect.
 - The original's 30 fps cap, which PCGamingWiki reports.
-- The original's texture filtering, colour-key transparency, fog and lighting. The `.MIS` environment block carries per-mission colours and distances that look like fog and ambient light ([data-files.md](data-files.md)), so parity means applying them exactly as the original does.
+- The original's texture filtering, colour-key transparency, fog and lighting, with the `.MIS` atmosphere block and the detail level applied as the original applies them (above). The software renderer fogs each colour channel at its own rate and the Direct3D path averages them, so classic mode has to pick which of the two to match.
 - Optional 16-bit colour dithering for the period look.
 - The menus, the HUD and the movies all go through the same layer.
 
