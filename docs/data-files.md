@@ -45,7 +45,17 @@ How the game uses them:
 
 These are first observations from file headers, not specs.
 
-**`.MIS` missions.** They start with a length-prefixed string `"Mission Builder v1.9"` followed by the mission title (also length-prefixed). They reference unit files (`.dpc`), map images (`.pcx`) and inline radio dialogue.
+**`.MIS` missions.** They start with a length-prefixed string `"Mission Builder v1.9"` followed by the mission title (also length-prefixed). They reference unit files (`.dpc`), map images (`.pcx`) and inline radio dialogue. `mission_load` (`0x482C30`) accepts both `"Mission Builder v1.8"` and `"v1.9"` headers and shows an error box for anything else.
+
+**What a mission loads.** For a mission named `NAME`, the code builds these paths. `NETMISN\` replaces `MISN\` in network games (`net_game_active`, `0x455578`).
+
+| Path | Built by | Ships? |
+| --- | --- | --- |
+| `MISN\NAME.mis` | `mission_build_path` (`0x482810`) | yes |
+| `STRUCTS\NAME.GPC`, `STRUCTS\NAME.RPC` | `mission_load_world` (`0x48B378`) | yes |
+| `MISN\NAME.WF`, `NAME.BFG`, `NAMEd.BFG`, `NAMEf.BFG` | `mission_load_world` | **no**, so presumably optional or Mission Builder leftovers |
+| unit `.dpc`/`.tpc` files | `units_load` (`0x48C6A8`), from `units.ff` or loose `STRUCTS\`, `UNITS\` and `MISN\` folders | yes, in `units.ff` and `structs/` |
+| `misn\NAMEa.txt` (fallback `misn\undefa.txt`) | `mission_load_text` (`0x47916C`) | yes |
 
 **`structs/` compiled data.** Each file starts with a 5-byte magic, 3 zero bytes and a `u32` Unix timestamp from early 1998, probably the compile time:
 

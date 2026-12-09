@@ -2,6 +2,14 @@
 address,name,kind,confidence,comment
 00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
 00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
+00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
+0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
+0048257C,savegame_path,func,guess,"uses ""outwars.sav"""
+00482810,mission_build_path,func,likely,"sprintf(""%s%s%s"") of MISN\ or NETMISN\ + name + "".mis"""
+00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
+00483258,mission_read_header,func,guess,second .mis reader checking the same two version strings; used by the loading-screen code
+0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
+0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
 00493508,spt_read_token,func,likely,"eax=FILE*, edx=token buffer (399 callers)"
 004936A0,spt_keyword_id,func,confirmed,"eax=token; linear strcmp scan of g_sptKeywords, returns the id byte (the same loop is inlined in many parser functions)"
@@ -45,6 +53,7 @@ address,name,kind,confidence,comment
 004CECEC,cd_require_disc,func,guess,asks for a disc with owres string-table messages 0x16-0x1B
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
+004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
 005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
 0051D258,j_joyGetPosEx,thunk,confirmed,_INMM.dll!joyGetPosEx

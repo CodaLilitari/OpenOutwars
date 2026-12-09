@@ -44,7 +44,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 ## Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Find the `.MIS` and `structs/*.?pc` loaders.
+2. Decode the `.MIS` fields and the `.GPC`/`.RPC` contents inside `mission_load` and `mission_load_world`.
 3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
