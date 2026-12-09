@@ -42,6 +42,26 @@ The reimplementation will put networking behind a transport interface with two b
 | Backend | Purpose |
 | --- | --- |
 | **DirectPlay-compatible** | Speaks the original protocol, so OpenOutwars can play against stock GOG and retail copies. Default for mixed lobbies. |
-| **Modern UDP** (opt-in) | No DirectPlay dependency, IPv6, NAT-friendly connection setup, an optional dedicated or headless host, and room for fixes the old protocol can't carry. Works only between OpenOutwars clients. |
+| **Modern UDP** (opt-in) | No DirectPlay dependency, IPv6, no port forwarding (see below), an optional dedicated or headless host, and room for fixes the old protocol can't carry. Works only between OpenOutwars clients, in a desktop app or a browser. |
 
 The game-side message layer stays the same in both, so modes, missions and rules don't fork.
+
+### No port forwarding
+
+DirectPlay makes whoever hosts open ports on their router (see above). The modern transport must not need that.
+
+- **Lobby and signalling.** A small open-source service, which anyone can host, lists games and passes connection details between players. It replaces DirectPlay's session list and lobby.
+- **NAT traversal.** ICE: STUN finds each player's public address, then UDP hole punching gets through most home routers.
+- **Relay fallback.** A TURN relay carries traffic for networks where hole punching fails, such as carrier-grade NAT and strict firewalls. Outwars sends little data, so relaying is cheap.
+- **One connection per player.** Traffic goes through the host in a star, even if the original game talks peer to peer (not known yet). Each player then needs one traversed connection instead of one per peer.
+- **Also:** encryption, reliable and unreliable messages, LAN play without internet, and direct IP for anyone who wants it.
+
+Browser play is on the roadmap, and that settles part of the choice. Browsers cannot open UDP sockets; WebRTC data channels are their only way to talk peer to peer. For browser and desktop players to share games, the modern transport should be WebRTC. The DirectPlay-compatible transport cannot exist in a browser at all.
+
+| Option | What it gives | Trade-offs |
+| --- | --- | --- |
+| libdatachannel (MPL-2.0) | WebRTC data channels in desktop code: ICE, STUN and TURN, DTLS encryption, reliable or unreliable channels; a C API | carries WebRTC's weight. It interoperates with browser WebRTC, so the browser build can join desktop games |
+| GameNetworkingSockets (Valve, BSD-3) | game-oriented messages, encryption, peer to peer over ICE with STUN and TURN; a flat C API | C++, with protobuf and crypto dependencies; does not run in browsers |
+| ENet with our own hole punching | a small C library; reliability only | NAT traversal, relaying and encryption are ours to write |
+
+The lean is libdatachannel, because of browser play; GameNetworkingSockets would be the pick if browser play were dropped. The choice is not made yet. Steam's and Epic's networking SDKs are ruled out as the base, because they are proprietary and tied to accounts.

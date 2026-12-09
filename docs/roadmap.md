@@ -31,10 +31,10 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 Each subsystem moves behind a platform layer (SDL2 by default), so nothing above it calls Windows directly. This is what keeps phase 4 cheap.
 
-- **Renderer:** a modern backend, widescreen and high resolutions without stretching, working cutscenes and proper frame pacing.
+- **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with a classic mode for parity and an enhanced mode with HD texture replacement ([renderer.md](renderer.md)).
 - **Input:** raw mouse, modern controllers, rebinding.
 - **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
-- **Networking:** two transports, DirectPlay-compatible and modern UDP (see [multiplayer.md](multiplayer.md)).
+- **Networking:** two transports. One is DirectPlay-compatible; the other is modern, needs no port forwarding and lets browser and desktop players meet ([multiplayer.md](multiplayer.md)). The modern library is not decided yet.
 - **Files:** case-insensitive lookup and path-separator translation. The shipped data mixes case (`Rag01.MIS`, `ANUB03.MIS`, `rag02.MIS`), and the code builds paths with backslashes, which only Windows forgives.
 
 ## Phase 4: standalone, on every platform
@@ -43,6 +43,11 @@ Once everything is replaced, build a 64-bit executable that needs only the origi
 
 - **Targets:** Windows, Linux and macOS, on x64 and arm64, Apple Silicon included. All of them are little-endian, like the file formats, so the readers need no byte swapping.
 - **CI:** once the standalone build exists, build every target on every push so that no platform rots.
+- **Browser play, similar to jkweb:**
+  - **Build:** a WebAssembly build of the same code, drawing through WebGL 2.
+  - **Game data:** read from the player's own copy, which stays on their machine. We never host or bundle game data.
+  - **Main loop:** it has to hand control back to the browser every frame, so reimplemented code avoids blocking loops from the start.
+  - **Multiplayer:** the modern transport only.
 - **Later, if wanted:** further targets, the way OpenJKDF2 has added them over time.
 
 ## Matching decompilation (optional, parallel)
