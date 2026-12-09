@@ -36,6 +36,7 @@ address,name,kind,confidence,comment
 0048B3FC,rpc_path,func,likely,builds STRUCTS\NAME.RPC into g_rpcPath and returns it; no references found (sub_48B728 inlines the same code)
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
+0048D3A8,dpc_tpc_load_named,func,guess,"loads NAME.DPC and NAME.TPC by name and fills g_textures itself, setting +0x10 when a palette holds colour 0"
 00493508,spt_read_token,func,likely,"eax=FILE*, edx=token buffer (399 callers)"
 004936A0,spt_keyword_id,func,confirmed,"eax=token; linear strcmp scan of g_sptKeywords, returns the id byte (the same loop is inlined in many parser functions)"
 00498EB4,spt_parse_file,func,likely,"eax=Screen*, edx=path; fopen(path, ""r"") with search-path fallback, then the token/keyword dispatch loop"
@@ -80,9 +81,20 @@ address,name,kind,confidence,comment
 004CEEFB,strrchr,func,likely,"Watcom C library: eax=string, dl=char"
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
+004D3BE8,tpc_load,func,confirmed,"EAX .tpc data, EDX 0 to clear the table first; checks TCPM and version 0x43 and adds the textures to g_textures; returns the file's first slot, or its timestamp when EDX is 0"
+004D3F64,textures_clear,func,likely,zeroes g_textures (0x6000 bytes) and its counts
+004D4024,textures_fit_memory,func,guess,seems to shrink textures to fit memory; skips those with .tpc flag 0x40
+004D4EA4,render_mesh,func,likely,"draws one mesh's polygons: texture word & 0x1FF, coordinate offset from polygon +0x13, semi-transparency from the GPU command byte"
 004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
+004DD470,dpc_fixup,func,likely,"fixes up a loaded .dpc's pointers (a mesh's +4, +8 and +0xC); EBX: a texture slot to add to its polygons through mesh_relocate_textures"
+004DD9C0,mesh_relocate_textures,func,confirmed,"EAX mesh, EDX slot; adds the slot to the low 9 bits of every textured polygon's texture word"
+004DDB1C,render_hierarchy,func,likely,"walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37"
+004E7C28,display_is_565,func,likely,returns g_display565
+004E7DF0,fog_set_colour,func,likely,"AL red, DL green, BL blue; stores 0x00RRGGBB in g_fogColour"
+004E813C,pixel16_to_rgb,func,confirmed,"a 555 texel, or 565 when g_display565, to 0x00RRGGBB"
 004EC994,world_load_ramps,func,likely,"EAX world struct, EDX .GPC path, EBX .RPC path: checks ""CPMG""/""CPMR"" and version 0x43, copies up to 200 groups (32 bytes) to +0x9C40 and up to 1000 ramps (40 bytes) to +0; counts at +0xB548 and +0xB540; see tools/ramp_tool.py"
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
+004F0D8C,d3d_set_texture_filter,func,likely,"EDX nonzero: linear, else nearest; Direct3D render states 17 and 18 (TEXTUREMAG, TEXTUREMIN)"
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
 005000D6,strncpy,func,likely,"Watcom C library: eax=dst, edx=src, ebx=n; zero-pads"
@@ -357,6 +369,7 @@ address,name,kind,confidence,comment
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
@@ -416,3 +429,8 @@ address,name,kind,confidence,comment
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label
 00FA347C,g_ffCurrent,data,likely,current Archive*
 00FA3484,g_shellArchive,data,likely,Archive used by the shell screens
+012888F8,g_textures,data,confirmed,"512 entries of 0x30 bytes: +0 pixels, +4 width, +8 height, +0xC palette, +0x10 see-through, +0x1C own palette, +0x20 pixel mode, +0x24 palette owner, +0x28 .tpc flag 0x40, +0x2C .tpc flag 0x80"
+0128E8F8,g_textureCount,data,likely,textures in g_textures
+0128E8FC,g_textureFlag20Count,data,guess,how many textures carry .tpc flag 0x20
+0128E904,g_textureNextSlot,data,likely,"first free slot in g_textures, where the next file's textures start"
+01353045,g_display565,data,likely,1 when the display's 16-bit pixel format is 565

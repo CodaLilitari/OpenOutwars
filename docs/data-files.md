@@ -309,6 +309,80 @@ Missions name parts of their environment by special id too:
 
 Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py --check` finds 58 in the environment. The two it misses look like leftovers: `rag02`'s "BFG Taking Damage" names 4105, and an action in the network mission `anub1m` names 4901; neither environment has that id.
 
+**What the nodes hold.** The game's renderer (`sub_4DDB1C`) walks the same hierarchy. This is how it reads each opcode:
+
+| Opcode | Holds |
+| --- | --- |
+| 0, mesh | vertices, vertex normals and polygons (below) |
+| 1, group | a bounding sphere: the centre (3 × i32) at `+0x04` and the radius at `+0x10`. Flags at `+0x15`: 2 hides the group, and 4 skips its sphere test |
+| 2, level of detail | a centre at `+0x04`, then records of a far distance, a near distance and a child |
+| 3, animation | a type at `+0x0A`; the byte at `+0x0C` picks the frame shown |
+| 4, translation | x, y, z (3 × i32) at `+0x04`. Flags at `+0x13`: 2 hides it |
+| 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`. Flags at `+0x37`: 2 hides it |
+| 9, switch | the state byte at `+0x07` picks the child shown |
+| 11 | an inside child at `+0x08` and an outside child at `+0x0C`, picked, as far as it has been read, by the camera's position against the volumes listed at `+0x10`. Flags at `+0x04`: 2 hides it |
+
+A child sits in its parent's frame: world = R·v + t, where each node's translation is rotated by the rotation above it and its own rotation is multiplied onto that. Composed this way, 40,611 of the 40,916 nested bounding spheres lie inside their parents'. The 305 that don't all sit under opcodes 11 and 12, which are not understood yet. +z is up.
+
+**Meshes.** An opcode-0 node holds:
+
+- `+0x04` a pointer to its vertices: x, y, z as i16, then 2 zero bytes each;
+- `+0x08` a pointer to its vertex normals: x, y, z as i16 in 4.12 fixed point, then 2 bytes each. Of the 37,170 corners that use one, 36,068 get a normal of length 1 to within 1%; 330 get one shorter than 0.9. Only smooth-shaded polygons use them. Meshes without such polygons keep a stale pointer here that lies outside the file, and so do the meshes behind 270 smooth polygons in `rag02.dpc` and `rag2m.dpc`; where those get their normals is open;
+- `+0x0C` a pointer to its polygons, and `+0x10` their count;
+- `+0x1C` a bounding sphere (4 × i32).
+
+When the game loads a model, `dpc_fixup` (`0x4DD470`) fixes up these pointers and hands each mesh to `mesh_relocate_textures` (`0x4DD9C0`). That adds the file's first slot in the texture table to every textured polygon's texture index.
+
+**Polygons.** The renderer's mesh function (`0x4D4EA4`) reads each polygon record this way:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `+0x00` | u8 | bits 0-6: how many texture coordinates follow, 0 when untextured; bit 7: the texture repeats |
+| `+0x01` | u8 | how many colour words the record holds: 1, or 3 (one per corner) in 668 of the 273,748 records |
+| `+0x02` | u8 | the record's length in 32-bit words |
+| `+0x03` | u8 | the size in words of the PlayStation GPU packet the record was built from |
+| `+0x04` | 4 × u16 | vertex indices, round the edge clockwise about the normal. A sprite's are its centre vertex, half-width and half-height |
+| `+0x0C` | 3 × i16 | the normal, 4.12 fixed point |
+| `+0x12` | u8 | bits 0-2: the type: 3 a triangle, 4 a quad, 0 a sprite, 1 a sprite stretched between vertices 0 and 3. The other bits are not understood |
+| `+0x13` | u8 | where the per-corner data starts, in words after `+0x18`: bits 4-6 for the texture coordinates, bits 0-3 for the normal indices |
+| `+0x14` | u32 | not understood |
+| `+0x18` | u32 | the colour, `0x00RRGGBB`, under a GPU command byte from 0x20 to 0x3C; with three colour words, one per corner, each repeating the command byte. As in the PlayStation's commands, bit 4 of that byte means smooth shading, bit 3 four corners, bit 2 a texture and bit 1 semi-transparency |
+
+A textured polygon then has one (u, v) pair of u16 per corner, in texels, followed by a texture word:
+
+- bits 0-8 name a texture by its index in the paired `.tpc`. All 267,275 textured polygons name one that exists.
+- bits 12-13 hold a semi-transparent polygon's blend mode, 0 or 1 in the shipped files. These are probably the PlayStation's half-and-half and additive modes.
+- bit 14 is set in all of them.
+
+When bit 7 of `+0x00` is set, a PlayStation texture-window word (`0xE2…`) follows. All 71,723 polygons whose coordinates run past their texture's edge have it, so it marks a repeating texture.
+
+A smooth-shaded polygon with one colour word has one u16 per corner, each an index into the mesh's vertex normals; every such index lands inside the file. A polygon with three colour words keeps a single u16 there instead, counting 1, 2, 3 and on through a mesh in `anub03.dpc`; what it means is open.
+
+The colour's byte order comes from the fog. The renderer blends polygon colours with the fog colour at `0x52D2AC`, and `fog_set_colour` (`0x4E7DF0`) puts the mission's fog red in bits 16-23 of that.
+
+`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Stretched sprites (type 1) are left out.
+
+**`.TPC` textures.** Each `.dpc` comes with a `.tpc` of the same name and timestamp. The loader `tpc_load` (`0x4D3BE8`) adds its textures to the game's table of 512 (`g_textures`, `0x12888F8`, 0x30 bytes each). `tools/tpc_tool.py` reads the files and writes their textures as PNG files. All 37 files in `structs` and the 59 in `units.ff` parse, 6,895 textures in all, and each file's records end exactly at its end.
+
+The header holds `TCPM` at `+0x00`, the version 0x43 at `+0x04`, the paired `.dpc`'s timestamp at `+0x08` and the number of textures at `+0x0C`. Each record then starts with a u32 byte count of the rest; the next record follows, with the count rounded down to 4. The rest is a PlayStation TIM image whose flags SingleTrac extended:
+
+| Part | Layout |
+| --- | --- |
+| header | u32 id 0x10, then u32 flags (below) |
+| palette | with flag 8, a block: u32 length (counting itself), u16 x and y, u16 colours per row (256), u16 rows (1), then the colours. Without flag 8, a u32: the index of the texture in the same file whose palette this one shares |
+| image | a block: u32 length, u16 x and y, u16 width in 16-bit units, u16 height, then one palette index per pixel, row by row |
+
+Every shipped texture has 8 bits per pixel (flag bits 0-1 hold 1), so an image is twice its stored width. Sizes run from 8 × 8 to 512 × 512, and 64 × 64 is the commonest. The x and y are always 0.
+
+Colours are 15-bit, with red in bits 10-14, green in 5-9 and blue in 0-4: the reverse of the PlayStation's order. `pixel16_to_rgb` (`0x4E813C`) turns a texel into `0x00RRGGBB` this way, the same layout as the fog colour above. Decoded with this order, `anub01`'s canyon is red and `rag01`'s waterfalls are blue; the other order turns them blue and brown.
+
+| Flag | Meaning | Evidence |
+| --- | --- | --- |
+| 0x10 | colour 0x0000 is see-through | all 5,462 textures with the flag have that colour in their palette. The game's other `.tpc` loader (`0x48D3A8`) sets the same table field by scanning the palette for it |
+| 0x20 | not understood | the loader counts these textures (`0x128E8FC`) and handles their palettes differently |
+| 0x40 | a guess: kept at full size | `0x4D4024`, which seems to shrink textures to fit memory, skips them |
+| 0x80 | drawn without filtering | the Direct3D path sets the magnification and minification filters to nearest for it (render states 17 and 18, through `0x4F0D8C`) |
+
 **Input settings in the registry.** The game keeps its controls under `HKLM\SOFTWARE\WOW6432Node\Microsoft\Games\Outwars\1.0.0`. The value names below are strings in `outwars.exe`. The sizes are those of known default values; the layouts are not decoded yet.
 
 | Value | Type | Size | Notes |

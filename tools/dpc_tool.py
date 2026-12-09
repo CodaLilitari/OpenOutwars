@@ -4,6 +4,8 @@
     python tools/dpc_tool.py path/to/rag01.dpc [more.dpc ...]     summary per file
     python tools/dpc_tool.py --ids path/to/rag01.dpc              switch and volume ids
     python tools/dpc_tool.py --check Mission.mis path/to/structs  check a mission's ids
+    python tools/dpc_tool.py --obj out.obj path/to/rag01.dpc      export the meshes as OBJ, with
+                                                                  textures when rag01.tpc is beside it
 
 The layout follows the Mission Builder's own loader (builder:0x40A230), which
 reads a .dpc to learn its special id, and the hierarchy walker it calls
@@ -21,6 +23,32 @@ a u16 special id at +2. The walker knows where each opcode keeps its count
 and its child pointers; LAYOUT below copies that. The first root node is a
 group (opcode 1) whose id is the file's special id: 1 for an environment,
 2810 for flag_blu.dpc.
+
+The renderer (sub_4DDB1C in the game) walks the same hierarchy. A group
+(opcode 1) holds a bounding sphere; opcode 2 picks a level of detail by
+distance; opcode 3 shows one frame of an animation; opcode 4 translates its
+children and opcode 5 rotates and translates them (a 3x3 matrix in 4.12 fixed
+point, stored by columns, then a translation); opcode 9 shows the child its
+state picks; opcode 11 picks an inside or an outside child by the camera's
+position. Opcode 0 is a mesh: a vertex array (x, y, z as i16, then 2 zero
+bytes), a table of vertex normals for its smooth-shaded polygons, and a list
+of polygons. +z is up.
+
+A polygon record (drawn by sub_4D4EA4) starts with the number of texture
+coordinates it has (0, 3 or 4; bit 7 set when its texture repeats), how
+many colour words it holds (1, or 3 for one per corner), its length in
+words and the size of its PlayStation GPU packet; then four vertex indices, its normal (i16 x 3, 4.12 fixed point), a
+type in the low 3 bits of +0x12 (3 a triangle, 4 a quad, 0 a sprite, 1 a
+sprite stretched between two vertices), and at +0x13 where its corner data
+starts. At +0x18 comes the colour (0x00RRGGBB) under the GPU command byte:
+bit 4 smooth (Gouraud) shading, bit 2 textured, bit 1 semi-transparent. A
+textured polygon has one (u, v) pair of u16 per corner, in texels, then a
+word whose bits 0-8 name a texture in the paired .tpc (tools/tpc_tool.py)
+and bits 12-13 its blend mode. A repeating texture's coordinates run past
+its edge, and a PlayStation texture-window word (0xE2...) follows. A smooth
+polygon with one colour word has a u16 per corner indexing the mesh's
+normal table. A polygon's vertices go round its edge clockwise about the
+stored normal.
 
 Missions name parts of their environment by special id: a destructable
 trigger and a switch action name an opcode-9 node, which has child groups;
@@ -115,6 +143,234 @@ class Dpc:
         return dict(out)
 
 
+IDENTITY = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+
+def mat_mul(a, b):
+    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+
+
+def mat_vec(a, v):
+    return tuple(sum(a[i][k] * v[k] for k in range(3)) for i in range(3))
+
+
+class Mesh:
+    """An opcode-0 node: its vertices and polygons, in the mesh's own frame.
+
+    The low 3 bits of a polygon's flags (u8 at +0x12) give its type, which
+    the renderer (sub_4D4EA4) also reads: 3 a triangle and 4 a quad, both
+    culled when they face away; 0 a sprite, whose index slots hold a centre
+    vertex, a half-width and a half-height; 1 a sprite stretched between two
+    vertices (slots 0 and 3), which is not understood well enough to export.
+    """
+
+    TRIANGLE, QUAD, SPRITE, BEAM = 3, 4, 0, 1
+    SMOOTH, TEXTURED, SEMI_TRANSPARENT = 0x10, 0x04, 0x02     # bits of the GPU command byte
+
+    def __init__(self, d: Dpc, o: int):
+        b = d.data
+        self.data = b
+        self.offset = o
+        self.special_id = d.special_id(o)
+        vertex_base = d.at(d.u32(o + 4))
+        # Meshes without smooth polygons keep a stale pointer here, outside the file.
+        normals = (d.u32(o + 8) - d.base) & ~3
+        self.normal_table = normals if normals < len(b) else None
+        self.sphere = struct.unpack_from("<4i", b, o + 0x1C)    # centre x, y, z and radius
+        self.polygons = []
+        used = [-1]
+        p = d.at(d.u32(o + 0xC))
+        for _ in range(d.u32(o + 0x10)):
+            length = b[p + 2]
+            if length == 0:
+                raise ValueError(f"empty polygon record at {p:#x}")
+            slots = struct.unpack_from("<4H", b, p + 4)
+            kind = b[p + 0x12] & 7
+            command = b[p + 0x1B]
+            poly = {"type": kind, "slots": slots,
+                    "normal": struct.unpack_from("<3h", b, p + 0xC),
+                    "command": command,                     # top byte of the word at +0x18
+                    "colour": struct.unpack_from("<I", b, p + 0x18)[0] & 0xFFFFFF,
+                    "uvs": [], "texture": None, "blend": 0, "repeats": bool(b[p] & 0x80),
+                    "corner_normals": None}
+            uv_count = b[p] & 0x7F
+            if uv_count:
+                uv_at = p + 0x18 + 4 * ((b[p + 0x13] >> 4) & 7)
+                poly["uvs"] = [struct.unpack_from("<2H", b, uv_at + 4 * i) for i in range(uv_count)]
+                word = struct.unpack_from("<H", b, uv_at + 4 * uv_count)[0]
+                poly["texture"], poly["blend"] = word & 0x1FF, (word >> 12) & 3
+            # Smooth polygons with one colour word index the normal table; those with a colour
+            # per corner (byte 1 = 3) keep something else there.
+            if command & self.SMOOTH and b[p + 1] == 1 and self.normal_table is not None:
+                at = p + 0x18 + 4 * (b[p + 0x13] & 0xF)
+                poly["corner_normals"] = struct.unpack_from(f"<{4 if command & 8 else 3}H", b, at)
+            if kind == self.TRIANGLE:
+                used += slots[:3]
+            elif kind == self.QUAD:
+                used += slots
+            else:
+                used += (slots[0], slots[3])
+            self.polygons.append(poly)
+            p += length * 4
+        self.vertices = [struct.unpack_from("<3h", b, vertex_base + 8 * i) for i in range(max(used) + 1)]
+
+    def vertex_normal(self, i: int) -> tuple[float, float, float]:
+        return tuple(c / 4096 for c in struct.unpack_from("<3h", self.data, self.normal_table + 8 * i))
+
+    def faces(self):
+        """(polygon, corner positions, corner (u, v) or None, corner normals or None) for each
+        exportable polygon, wound counter-clockwise about the stored normal as OBJ expects.
+        Sprites become quads facing their normal, with the texture's top edge up."""
+        for poly in self.polygons:
+            s, kind = poly["slots"], poly["type"]
+            v = self.vertices
+            if kind == self.QUAD:
+                order = (0, 3, 2, 1)
+                corners = [v[s[i]] for i in order]
+            elif kind == self.TRIANGLE:
+                order = (0, 2, 1)
+                corners = [v[s[i]] for i in order]
+            elif kind == self.SPRITE:
+                order = (3, 2, 1, 0)
+                n = tuple(c / 4096 for c in poly["normal"])
+                right = (n[1], -n[0], 0.0) if abs(n[2]) < 0.99 else (1.0, 0.0, 0.0)
+                size = (right[0] ** 2 + right[1] ** 2 + right[2] ** 2) ** 0.5
+                right = tuple(c / size for c in right)
+                up = (n[1] * right[2] - n[2] * right[1], n[2] * right[0] - n[0] * right[2],
+                      n[0] * right[1] - n[1] * right[0])
+                c, w, h = v[s[0]], s[1], s[2]
+                corners = [tuple(c[i] + a * w * right[i] + e * h * up[i] for i in range(3))
+                           for a, e in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            else:
+                continue
+            uvs = [poly["uvs"][i] for i in order] if len(poly["uvs"]) > max(order) else None
+            cn = poly["corner_normals"]
+            normals = [self.vertex_normal(cn[i]) for i in order] if cn and len(cn) > max(order) else None
+            yield poly, corners, uvs, normals
+
+
+def instances(d: Dpc):
+    """Meshes as the level starts: (mesh offset, rotation, translation) for each one drawn.
+
+    Takes the highest level of detail, each switch's and animation's current
+    child, both children of an inside/outside node, and skips hidden nodes.
+    """
+    b = d.data
+    hidden_flag = {1: 0x15, 4: 0x13, 5: 0x37, 11: 0x04}
+    out = []
+    stack = [(r, IDENTITY, (0.0, 0.0, 0.0)) for r in reversed(d.roots)]
+    while stack:
+        o, rot, move = stack.pop()
+        op = b[o]
+        if op in hidden_flag and b[o + hidden_flag[op]] & 2:
+            continue
+        if op == 0:
+            out.append((o, rot, move))
+            continue
+        kids = d.children(o)
+        if op == 2:
+            kids = kids[:1]
+        elif op == 3:
+            kids = kids[b[o + 0x0C]:b[o + 0x0C] + 1]
+        elif op == 9:
+            kids = kids[b[o + 0x07]:b[o + 0x07] + 1]
+        elif op == 4:
+            t = struct.unpack_from("<3i", b, o + 4)
+            move = tuple(m + r for m, r in zip(move, mat_vec(rot, t)))
+        elif op == 5:
+            m = struct.unpack_from("<9i", b, o + 4)
+            local = tuple(tuple(m[j * 3 + i] / 4096 for j in range(3)) for i in range(3))
+            t = struct.unpack_from("<3i", b, o + 0x28)
+            move = tuple(m_ + r for m_, r in zip(move, mat_vec(rot, t)))
+            rot = mat_mul(rot, local)
+        stack.extend((k, rot, move) for k in reversed(kids))
+    return out
+
+
+def write_obj(d: Dpc, path: str, name: str, tpc=None) -> tuple[int, int, int]:
+    """Write every mesh instance as one OBJ object; returns (objects, faces, textures).
+
+    With the paired .tpc (a tpc_tool.Tpc), also writes an .mtl and one PNG per
+    texture used, beside the OBJ. Texture coordinates take each texel's
+    centre, as the renderer does; repeating textures need wrapping on."""
+    out = Path(path)
+    lines = [f"# {name}: exported by tools/dpc_tool.py; file units, +z up"]
+    if tpc is not None:
+        lines.append(f"mtllib {out.stem}.mtl")
+    base_v = base_vt = base_n = 1
+    faces = 0
+    materials: dict[str, list[str]] = {}
+    current = None
+    meshes: dict[int, Mesh] = {}
+    found = instances(d)
+    for o, rot, move in found:
+        mesh = meshes.setdefault(o, Mesh(d, o))
+        lines.append(f"o mesh_{o:06x}" + (f"_id{mesh.special_id}" if mesh.special_id else ""))
+        for poly, corners, uvs, normals in mesh.faces():
+            for corner in corners:
+                x, y, z = (a + t for a, t in zip(mat_vec(rot, corner), move))
+                lines.append(f"v {x:.1f} {y:.1f} {z:.1f}")
+            if normals is None:
+                normals = [tuple(c / 4096 for c in poly["normal"])]
+            for n in normals:
+                nx, ny, nz = mat_vec(rot, n)
+                lines.append(f"vn {nx:.4f} {ny:.4f} {nz:.4f}")
+            textured = tpc is not None and poly["texture"] is not None and uvs is not None
+            if tpc is not None:
+                mat = material(poly, textured, tpc, out.stem, materials)
+                if mat != current:
+                    lines.append(f"usemtl {mat}")
+                    current = mat
+            if textured:
+                t = tpc.textures[poly["texture"]]
+                for u, v in uvs:
+                    lines.append(f"vt {(u + 0.5) / t.width:.5f} {1 - (v + 0.5) / t.height:.5f}")
+            refs = []
+            for i in range(len(corners)):
+                vt = str(base_vt + i) if textured else ""
+                refs.append(f"{base_v + i}/{vt}/{base_n + (i if len(normals) > 1 else 0)}")
+            lines.append("f " + " ".join(refs))
+            base_v += len(corners)
+            base_vt += len(corners) if textured else 0
+            base_n += len(normals)
+            faces += 1
+    out.write_text("\n".join(lines) + "\n", encoding="ascii")
+    used = sorted({int(m[1:4]) for m in materials if m.startswith("t")})
+    if tpc is not None:
+        mtl = [f"# {name}: materials from its .tpc"]
+        for mat, body in sorted(materials.items()):
+            mtl += [f"newmtl {mat}"] + body + [""]
+        out.with_suffix(".mtl").write_text("\n".join(mtl), encoding="ascii")
+        tpc_tool = sys.modules[type(tpc).__module__]
+        for i in used:
+            t = tpc.textures[i]
+            tpc_tool.write_png(out.parent / f"{out.stem}_t{i:03d}.png", t.width, t.height, tpc.rgba(i))
+    return len(found), faces, len(used)
+
+
+def material(poly: dict, textured: bool, tpc, stem: str, materials: dict) -> str:
+    """The material name for a polygon, adding its definition the first time."""
+    semi = bool(poly["command"] & Mesh.SEMI_TRANSPARENT)
+    if textured:
+        i = poly["texture"]
+        name = f"t{i:03d}" + (f"_blend{poly['blend']}" if semi else "")
+        if name not in materials:
+            png = f"{stem}_t{i:03d}.png"
+            body = ["Kd 1 1 1", f"map_Kd {png}"]
+            if tpc.textures[i].flags & 0x10:
+                body.append(f"map_d {png}")
+            if semi:
+                body.insert(0, "d 0.5" if poly["blend"] == 0 else "d 0.5  # blend mode 1, probably additive")
+            materials[name] = body
+        return name
+    c = poly["colour"]
+    name = f"c{c:06x}" + ("_semi" if semi else "")
+    if name not in materials:
+        r, g, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
+        materials[name] = [f"Kd {r / 255:.3f} {g / 255:.3f} {b / 255:.3f}"] + (["d 0.5"] if semi else [])
+    return name
+
+
 def summary(path: str, d: Dpc) -> list[str]:
     import datetime
     when = datetime.datetime.fromtimestamp(d.timestamp, datetime.timezone.utc)
@@ -178,6 +434,25 @@ def main(argv: list[str]) -> int:
         lines, status = check(args[1], args[2])
         print("\n".join(lines))
         return status
+    if args[:1] == ["--obj"]:
+        if len(args) not in (3, 4):
+            print("usage: dpc_tool.py --obj out.obj path/to/file.dpc [path/to/file.tpc]", file=sys.stderr)
+            return 2
+        source = Path(args[2])
+        d = Dpc(source.read_bytes())
+        tpc_path = Path(args[3]) if len(args) == 4 else next(
+            (p for p in source.parent.iterdir() if p.name.lower() == source.stem.lower() + ".tpc"), None)
+        tpc = None
+        if tpc_path is not None:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import tpc_tool
+            tpc = tpc_tool.Tpc(tpc_path.read_bytes())
+            if tpc.timestamp != d.timestamp:
+                print(f"warning: {tpc_path.name} was built at a different time from {source.name}", file=sys.stderr)
+        objects, faces, textures = write_obj(d, args[1], source.name, tpc)
+        extra = f", {textures} textures from {tpc_path.name}" if tpc is not None else ", no .tpc found"
+        print(f"wrote {args[1]}: {objects} meshes, {faces} faces{extra}")
+        return 0
     show_ids = "--ids" in args
     paths = [a for a in args if a != "--ids"]
     if not paths:

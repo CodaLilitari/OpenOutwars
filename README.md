@@ -48,7 +48,8 @@ tools/func_diff.py           function-level diff of two builds (pefile)
 tools/mis_tool.py            decode .mis mission files, edit them as JSON and rebuild them byte for byte (standard library only)
 tools/ramp_tool.py           decode .rpc ramp and .gpc group files (standard library only)
 tools/mml_tool.py            list, check and write outwars.mml network mission lists (standard library only)
-tools/dpc_tool.py            read .dpc model databases and check a mission's structure ids against them (standard library only)
+tools/dpc_tool.py            read .dpc model databases, check a mission's structure ids against them, export OBJ with textures (standard library only)
+tools/tpc_tool.py            read .tpc texture files and write them as PNG (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 

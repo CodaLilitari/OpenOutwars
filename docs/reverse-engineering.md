@@ -79,6 +79,25 @@ It is an MFC 4.0 program built with Microsoft's compiler, so it reads far more e
 
 The dialog templates give each control's label and position, which settles which of two boxes is which: minZ or maxZ, dimensions or offset.
 
+## Models and textures
+
+How the game loads and draws `.dpc` models and their `.tpc` textures. The formats are in [data-files.md](data-files.md#other-formats-preliminary).
+
+| Address | What it is |
+| --- | --- |
+| `0x4D3BE8` `tpc_load` | checks a `.tpc` and adds its textures to `g_textures` (`0x12888F8`, 512 entries of 0x30 bytes); returns the file's first slot |
+| `0x4D3F64` | clears the texture table |
+| `0x48D3A8` | loads `NAME.DPC` and `NAME.TPC` by name and fills the texture table itself |
+| `0x4DD470` `dpc_fixup` | fixes up a loaded `.dpc`'s pointers; passes each mesh to `0x4DD9C0` |
+| `0x4DD9C0` `mesh_relocate_textures` | adds the file's first texture slot to each textured polygon |
+| `0x4DDB1C` | walks the node hierarchy to draw it |
+| `0x4D4EA4` | draws one mesh's polygons |
+| `0x4E813C` `pixel16_to_rgb` | a 15- or 16-bit texel to `0x00RRGGBB` |
+| `0x4E7DF0` `fog_set_colour` | sets the fog colour, `0x52D2AC` |
+| `0x4F0D8C` | switches Direct3D's texture filters between linear and nearest |
+
+`units_load` (`0x48C6A8`) loads each model's `.tpc` before its `.dpc`, and passes the slot `tpc_load` returns on to `dpc_fixup`.
+
 ## Names from the developers' logs
 
 `units.ff` holds two debug logs that the developers left in the archive, `Brad.txt` and `Kirk.txt` (`tools/ff_tool.py list units.ff` shows them). The release exe prints none of these strings, so the logs are the only record we have of some original source names. Use them when naming the matching code, and record the source in the CSV's comment field.
@@ -95,4 +114,4 @@ The developers' build sent this log to a monochrome monitor as well as to a file
 - The `.SPT` dispatch: which parser function handles which keyword, and the `Screen` structure it fills.
 - `mission_load_world`: what `.GPC`/`.RPC` hold.
 - The 19 effects of action kind 0 (the switch at `0x484EA8`), and action kind 5's structure table at `0xA0387C`.
-- The renderer entry points: `DirectDrawCreate` callers, then the Direct3D interfaces reached through `QueryInterface`.
+- The renderer entry points: `DirectDrawCreate` callers, then the Direct3D interfaces reached through `QueryInterface`. The Direct3D drawing path that reads the texture table starts at `0x4F15B4`.

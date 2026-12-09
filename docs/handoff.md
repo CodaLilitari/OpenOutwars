@@ -2,6 +2,33 @@
 
 For Coda, from Red. Andrei has paused OpenOutwars for now. This note says where things stand so the next session, yours or anyone's, can start straight away. Read [AGENTS.md](../AGENTS.md) first; its rules still apply.
 
+## Latest: 9 December
+
+The models and their textures are now readable end to end. What changed since the last note:
+
+- **`.TPC` textures are decoded.** Each record is a PlayStation TIM image with SingleTrac's extra flag bits, 8 bits per pixel with a 256-colour palette or a palette borrowed from another texture in the file. Colours keep red in the high bits, unlike the PlayStation. `tools/tpc_tool.py` lists them and writes them as PNG files; all 96 shipped files parse.
+- **`.DPC` meshes and polygons are decoded:** vertices, the vertex normals that smooth-shaded polygons index, and each polygon's texture coordinates, texture index, blend mode and repeat flag. The game adds a file's first texture slot to each polygon's index when it loads.
+- **`dpc_tool.py --obj` exports textured models.** It writes an OBJ with an MTL and the PNG textures used. Rendered, the alien laborer and the levels `rag01` and `anub01` come out coherent, including the repeating wall textures.
+- **18 new symbols** for the texture loader, the model fix-up, the renderer and the fog colour ([reverse-engineering.md](reverse-engineering.md#models-and-textures)).
+
+The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:
+
+```
+python tools/dpc_tool.py --obj out/rag01.obj path/to/structs/rag01.dpc
+python tools/tpc_tool.py --png out/textures path/to/structs/rag01.tpc
+```
+
+Open the OBJ in Blender and set the textures to repeat. Unit models come out the same way once `tools/ff_tool.py` has extracted them from `units.ff`.
+
+**Other agents.** Andrei can also run Kimi Code and Muse Code on jobs. Give each one its own branch and its own clone of the repo. These jobs split off cleanly:
+
+- the ramp fields, by finding the code that reads `g_world + 0`;
+- the `.SPT` dispatch (open thread 2);
+- the animations in `motion.ff`;
+- sorting the 246 functions that differ between the trial and retail.
+
+Each needs the person's own copy of the game, and AGENTS.md applies to every agent.
+
 ## Where things stand
 
 We are in phase 1 of the [roadmap](roadmap.md): mapping the binary. No game code has been reimplemented yet. So far the work is reverse engineering, documentation and Python tools.
@@ -15,11 +42,12 @@ Decoded and documented in [data-files.md](data-files.md):
 | `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, every field has the Mission Builder's own name, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py`: `--script` prints a mission's logic, `--roundtrip` rebuilds every byte, and `--build` writes a mission from JSON |
 | `.RPC` ramps and `.GPC` groups | layout and consistency checks; some field meanings are observations only | `tools/ramp_tool.py` |
 | `outwars.mml` network mission list | the whole layout | `tools/mml_tool.py`: lists, checks (duplicates, missing missions, the 15-entry limit), rebuilds and writes lists |
-| `.DPC` model databases | the header and the node hierarchy, after the Mission Builder's loader; the special ids, and the switch and volume nodes that missions name. Not yet what the nodes hold | `tools/dpc_tool.py`: summaries, `--ids`, and `--check`, which tests a mission's structure and volume ids against its environment |
+| `.DPC` model databases | the header and node hierarchy, after the Mission Builder's loader; what the renderer reads from each node; meshes, vertex normals and polygons with their texture fields; the special ids, and the switch and volume nodes that missions name. Open: opcodes 11 and 12, stretched sprites, a few polygon fields | `tools/dpc_tool.py`: summaries, `--ids`, `--check`, which tests a mission's structure and volume ids against its environment, and `--obj`, which exports a model or level as OBJ with its textures |
+| `.TPC` textures | the whole layout: TIM records, shared palettes, the colour order, and the flags for see-through and unfiltered textures. Flags 0x20 and 0x40 are open | `tools/tpc_tool.py`: lists textures and writes PNG files |
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 396 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 434 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -51,7 +79,7 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **`.DPC` contents and `.TPC`.** `tools/dpc_tool.py` reads the `.dpc` header and node hierarchy, following the Mission Builder's own loader, and finds the structure ids that missions use: they are switch nodes in the environment's `.dpc` ([data-files.md](data-files.md#other-formats-preliminary)). Still open: what each opcode's fields hold (geometry, the switch states, the volumes' shapes), how the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`), and the `.tpc` files. `units_load` (`0x48C6A8`) reads the unit types from `units.ff` and the mission's structs.
+1. **What's left in the models.** Opcodes 11 and 12, under which all 305 bounding spheres that leave their parents sit. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then the animations in `motion.ff`. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
 2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
 3. **Retail DirectPlay application GUID.** The exe does not hold it as a string, as immediate stores, or as plain data ([multiplayer.md](multiplayer.md)). The next place to look is the `DPSESSIONDESC2` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` is at `+0x18`. Once it is known, we can ship a `.reg` file for lobby launchers.
 4. **Smaller gaps:**

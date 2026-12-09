@@ -119,7 +119,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 ## Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Decode what the `.DPC` nodes hold, and the `.TPC` files. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; and the `.DPC` header and node hierarchy, where the structure ids that missions use are switch nodes, which `tools/dpc_tool.py` reads.)
+2. Finish the models: opcodes 11 and 12, stretched sprites, the polygon fields still unknown, how the game numbers switch instances, and the animations in `motion.ff`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)
 3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
