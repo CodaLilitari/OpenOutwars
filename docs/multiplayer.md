@@ -54,7 +54,8 @@ DirectPlay makes whoever hosts open ports on their router (see above). The moder
 - **NAT traversal.** ICE: STUN finds each player's public address, then UDP hole punching gets through most home routers.
 - **Relay fallback.** A TURN relay carries traffic for networks where hole punching fails, such as carrier-grade NAT and strict firewalls. Outwars sends little data, so relaying is cheap.
 - **One connection per player.** Traffic goes through the host in a star, even if the original game talks peer to peer (not known yet). Each player then needs one traversed connection instead of one per peer.
-- **Also:** encryption, reliable and unreliable messages, LAN play without internet, and direct IP for anyone who wants it.
+- **Direct IP and LAN, with no server.** The host runs its own small signalling endpoint. Players can then join it by address, or find it on the LAN, without the lobby or the internet.
+- **Also:** encryption, and reliable and unreliable messages.
 
 Browser play is on the roadmap, and that settles part of the choice. Browsers cannot open UDP sockets; WebRTC data channels are their only way to talk peer to peer. For browser and desktop players to share games, the modern transport should be WebRTC. The DirectPlay-compatible transport cannot exist in a browser at all.
 
@@ -65,6 +66,31 @@ Browser play is on the roadmap, and that settles part of the choice. Browsers ca
 | ENet with our own hole punching | a small C library; reliability only | NAT traversal, relaying and encryption are ours to write |
 
 **Decided on 9 December 2026: libdatachannel**, because browser play needs WebRTC. GameNetworkingSockets stays the fallback if browser play is ever dropped. Steam's and Epic's networking SDKs are ruled out as the base, because they are proprietary and tied to accounts.
+
+### Downloads
+
+When a player joins a game on a fan-made mission they don't have, the game downloads it from the host or the lobby. Missions are small: the shipped ones are 2–10 KB. The lobby's game list arrives the same way. Desktop builds use an HTTP library (OpenJKDF2 uses libcurl), and the browser build uses the browser's own `fetch`. Downloads only ever cover fan-made content, never the original game's data.
+
+### Compared with OpenJKDF2
+
+As of December 2026, OpenJKDF2 reimplements the original game's network layer (`stdComm`) and plugs a transport in underneath it:
+
+- Valve's GameNetworkingSockets, on desktop builds. Players join by IP address; the code sets port 27020.
+- A minimal TCP backend, switched off in every build config.
+- A `none` stub.
+
+It also downloads over HTTP through libcurl. Its WebAssembly build turns none of these on, so as far as its build files show, its browser play has no multiplayer.
+
+What we take:
+
+- the layered design;
+- a `none` backend, for offline builds and tests;
+- HTTP downloads.
+
+What we skip:
+
+- GameNetworkingSockets, because libdatachannel covers the same ground and also reaches browsers;
+- the plain TCP backend, which upstream doesn't use.
 
 ### A Zone-style lobby, later
 
