@@ -319,7 +319,7 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 2, level of detail | a centre at `+0x04`, then records of a far distance, a near distance and a child |
 | 3, animation | a type at `+0x0A`; the byte at `+0x0C` picks the frame shown |
 | 4, translation | x, y, z (3 × i32) at `+0x04`. Flags at `+0x13`: 2 hides it |
-| 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`. Flags at `+0x37`: 2 hides it |
+| 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`, and at `+0x34` a u16 bone number for animation (see `.MC` below). Flags at `+0x37`: 2 hides it |
 | 9, switch | the state byte at `+0x07` picks the child shown |
 | 11, zone | an outside child at `+0x08` and an inside child at `+0x0C`. The inside child is drawn when the camera is inside any of the volumes listed at `+0x10` (count: the u8 at `+0x06`); otherwise the outside child. Flags at `+0x04`: 2 hides it |
 | 12, scale | a coordinate shift (u16 at `+0x04`), then a u16 count at `+0x06` and child pointers at `+0x08`. Below it, coordinates are in units of 2^(parent's shift − own shift) of the parent's, so a smaller shift means coarser units |
@@ -386,6 +386,22 @@ Colours are 15-bit, with red in bits 10-14, green in 5-9 and blue in 0-4: the re
 | 0x20 | not understood | the loader counts these textures (`0x128E8FC`) and handles their palettes differently |
 | 0x40 | a guess: kept at full size | `0x4D4024`, which seems to shrink textures to fit memory, skips them |
 | 0x80 | drawn without filtering | the Direct3D path sets the magnification and minification filters to nearest for it (render states 17 and 18, through `0x4F0D8C`) |
+
+**`.MC` motions.** `motion.ff` holds the marines' animations: 60 `.mc` files, a male (`m…`) and a female (`f…`) version of each motion, and one `.prn`. The trial's `motion.ff` has only the 29 male files. `tools/mc_tool.py` reads them, and all 59 parse.
+
+- **Layout:** a u32 frame count, then for each frame 19 vectors of three i16 and 2 padding bytes. The padding is always `F7 BF`, leftover memory from the Windows 95 tool that wrote the files. `fstand2.mc` carries one frame more than its count says; the game reads only the counted frames.
+- **Vector 0** is the root's position. The loader (`motion_read_named`, `0x415CD8`) subtracts 578.56 from its y, truncating toward zero. In 39 of the 59 files the root also moves sideways.
+- **Vectors 1–18** are rotations: x, y and z angles in 4096ths of a turn, one vector per bone.
+- **The `.prn` is the source of `fwait7.mc`:** 60 lines of 57 tab-separated numbers, the motion part of a BioVision `.bvh` file. Each line holds the root's position, then 18 rotations in degrees, each given as Z, X, Y. Every `.mc` angle is (−X, −Y, −Z) of the `.prn`'s, to within 1/4096 of a turn, and the root's height is 21.3 times the `.prn`'s.
+
+`motion_load` (`0x414F30`) reads 30 motion sets, using the names at `0x5278E0` (male) and `0x527958` (female); `mc_tool.py --sets` lists them. Sets 1 and 3 use the same files, as do male sets 21 and 29. For each motion the game keeps a 0x184-byte record: 18 channel records of 0x14 bytes, then the root's.
+
+**Bones.** A transform node's u16 at `+0x34` is its bone number: the motion channel that drives it, or 0 for none. The 28 marine models in `units.ff` each have 15 bones, numbered 1, 2, 5–7 and 9–18, so channels 3, 4 and 8 drive nothing. Their special ids pair a suit with a sex: 100 and 150 scout (with the infantry), 200 and 250 combat, 300 and 350 assault, 400 and 450 dread, male first. When a model loads, `skeleton_bind` (`0x414C20`) files each bone node in a table for its special id. Each frame, `motion_apply` (`0x4159AC`) then writes:
+
+- each channel's angles into its node's matrix, through `angles_to_matrix` (`0x4C5DB0`). The matrix it stores, read by rows, is Ry(y)·Rx(x)·Rz(z). So the rotation the renderer applies, its transpose (see opcode 5), is Rz(−z)·Rx(−x)·Ry(−y): exactly the `.prn`'s Z, X, Y rotation;
+- the root's position into bone 1's translation at `+0x28`.
+
+The skeletons are Y-up, like the BioVision data. Each marine has one transform node with bone 0, the same in all 28, which turns Y-up into the game's Z-up.
 
 **Input settings in the registry.** The game keeps its controls under `HKLM\SOFTWARE\WOW6432Node\Microsoft\Games\Outwars\1.0.0`. The value names below are strings in `outwars.exe`. The sizes are those of known default values; the layouts are not decoded yet.
 

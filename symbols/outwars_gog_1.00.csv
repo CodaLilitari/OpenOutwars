@@ -9,8 +9,17 @@ address,name,kind,confidence,comment
 004146A0,unit_join_player,func,guess,"EAX unit index; action kind 2 command 6 (""Have Diabla Join"")"
 004146F4,unit_set_unarmed,func,likely,"EAX unit index, EDX on/off; .mis unit flag 0x04, which the Mission Builder labels Unarmed, and action kind 2 flag 2 (Anub02's ""ActivateStriker"" clears it on a strike craft)"
 00414774,unit_set_wounded,func,likely,"EAX unit index; called for .mis unit flag 0x08, which the Mission Builder labels Wounded; sets each member's 16-bit values at +0x20 and +0x22 to a third of the first"
-00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
-00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
+00414C20,skeleton_bind,func,likely,picks the skeleton table for a marine model by its special id (100-450 in steps of 50) and files a node in it through skeleton_add_node
+00414E88,motion_set_start,func,likely,"EAX actor, DL motion set (30: none), BL 0 male or 1 female; starts that motion through motion_start"
+00414F30,motion_load,func,likely,"loads the 30 motion sets from motion.ff, a male and a female .mc each (names at 0x5278E0 and 0x527958), into g_motions"
+00415134,motion_channel_sample,func,guess,samples and blends one motion channel into an actor's channel slot
+00415540,skeleton_add_node,func,confirmed,"EAX skeleton table, EDX node: a transform node (opcode 5) goes in slot (u16 at +0x34) - 1; sets the bound flag at +0x48"
+004157A4,actor_set_skeleton,func,likely,points an actor's 18 channel slots at a skeleton table's entries
+004157C8,motion_start,func,likely,"EAX actor, EDX motion record, EBX blend; keeps the motion at +0x134 and resets the 18 channel slots"
+0041580C,motion_advance,func,likely,"advances an actor's motion: the root through 0x415578, each of the 18 channels through motion_channel_sample"
+004159AC,motion_apply,func,likely,"writes each channel slot's angles into its bone node's matrix (angles_to_matrix), and the root position into bone 1's translation (+0x28)"
+00415CD8,motion_read_named,func,likely,reads one .mc into the motion pool (g_motionPool) and fills its 0x184-byte record; subtracts 578.56 from each frame's root height
+00415E54,motion_read_bvh,func,guess,a second reader for motion files ending in .bvh; not read yet
 004209A0,environment_dpc_setup,func,likely,"takes the loaded environment .dpc, keeps it at 0x64752C and its base at 0x647530, and passes its header shift (+0x10) to render_set_shift"
 00422170,model_dpc_setup,func,likely,"checks a unit model's DCPM magic and version 0x43, passes its header shift to render_set_shift and fixes it up with dpc_fixup; EDX its first texture slot"
 0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
@@ -62,6 +71,8 @@ address,name,kind,confidence,comment
 004C2DFF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C3B70,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C4AED,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C5440,sin_cos,func,confirmed,"EAX angle (4096 per turn); EDX cosine, EBX sine, 4.12 fixed point, from the quarter-wave table at 0x1329B18"
+004C5DB0,angles_to_matrix,func,confirmed,"EAX 3 x i16 angles (x, y, z; 4096 per turn), EDX 3x3 i32 matrix out, by rows Ry(y) Rx(x) Rz(z)"
 004C6610,mat3_mul_vec,func,confirmed,"EAX 3x3 i32 matrix (rows), EDX vector, EBX result: (M x v) >> 12"
 004CD2D0,ff_compare_names,func,likely,bsearch comparator for .ff table entries
 004CD2DC,ff_init,func,confirmed,eax=Archive*; zeroes the handle/mapping/table fields
@@ -380,9 +391,15 @@ address,name,kind,confidence,comment
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 00526734,g_appGuid,data,confirmed,"{AC660000-8AF9-11D0-A8BC-00A0C9008A48}, the DirectPlay application GUID of every session; the trial has it at 0x5274C0"
+005278E0,g_motionNamesMale,data,confirmed,30 pointers to the male motion names (motion\m*.mc)
+00527958,g_motionNamesFemale,data,confirmed,30 pointers to the female motion names (motion\f*.mc)
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
 0052D218,g_renderShift,data,likely,"the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)"
 0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
+00533B0C,g_motions,data,likely,"30 motion sets of 0x308 bytes: a male motion record (0x184 bytes), then a female one"
+005395FC,g_skeletons,data,likely,"8 tables of 0x4C bytes, one per marine model id 100-450: node pointers by bone number, then a bound flag at +0x48"
+0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
+0064325C,g_motionPoolUsed,data,likely,vectors used in g_motionPool
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
@@ -448,4 +465,5 @@ address,name,kind,confidence,comment
 0128E8F8,g_textureCount,data,likely,textures in g_textures
 0128E8FC,g_textureFlag20Count,data,guess,how many textures carry .tpc flag 0x20
 0128E904,g_textureNextSlot,data,likely,"first free slot in g_textures, where the next file's textures start"
+01329B18,g_sinTable,data,likely,"quarter-wave sine table, 1024 entries of 4.12 fixed point"
 01353045,g_display565,data,likely,1 when the display's 16-bit pixel format is 565

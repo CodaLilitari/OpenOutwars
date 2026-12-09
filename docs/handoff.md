@@ -11,6 +11,7 @@ The models and their textures are now readable end to end. What changed since th
 - **`dpc_tool.py --obj` exports textured models.** It writes an OBJ with an MTL and the PNG textures used. Rendered, the alien laborer and the levels `rag01` and `anub01` come out coherent, including the repeating wall textures.
 - **18 new symbols** for the texture loader, the model fix-up, the renderer and the fog colour ([reverse-engineering.md](reverse-engineering.md#models-and-textures)).
 - **Zones and scale nodes are decoded.** Opcode 11 draws a detailed inside child when the camera is inside one of its volumes and a coarse stand-in otherwise; opcode 12 rescales coordinates by powers of 2 from the shift in the `.dpc` header. With both applied, 40,866 of 40,916 bounding spheres sit inside their parents, and the exports come out whole.
+- **The marines' animations are decoded.** `.mc` files hold a root position and 18 rotations a frame; a transform node's u16 at `+0x34` names the channel that drives it, and the rotation order matches the BioVision source that one leftover `.prn` file preserves. `tools/mc_tool.py` reads them.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:
@@ -50,7 +51,7 @@ Decoded and documented in [data-files.md](data-files.md):
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 449 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 467 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -82,7 +83,7 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **What's left in the models.** Opcode 15, which the renderer handles at `0x4DE889`. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then the animations in `motion.ff`. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
+1. **What's left in the models.** Opcode 15, which the renderer handles at `0x4DE889`. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then an exporter for the marines' animations: the `.mc` format, the bone numbers and the rotation order are decoded, but how a channel is sampled and blended (`0x415134`) is not read yet. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
 2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
 3. **Smaller gaps:**
    - the 19 effects of action kind 0 (switch at `0x484EA8`);

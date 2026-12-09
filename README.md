@@ -2,7 +2,7 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model and texture formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 449 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
+**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 467 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
 
 ## Bring your own copy
 
@@ -42,7 +42,7 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 | Phase | What it covers | State |
 | --- | --- | --- |
 | 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
-| 1. Map the binary | the symbol map and its Ghidra importer; the formats of archives (`.ff`), missions (`.MIS`), mission lists, ramps and groups (`.RPC`, `.GPC`), models (`.DPC`) and textures (`.TPC`); the `.SPT` shell scripts; finding each subsystem in the code | in progress |
+| 1. Map the binary | the symbol map and its Ghidra importer; the formats of archives (`.ff`), missions (`.MIS`), mission lists, ramps and groups (`.RPC`, `.GPC`), models (`.DPC`), textures (`.TPC`) and animations (`.MC`); the `.SPT` shell scripts; finding each subsystem in the code | in progress |
 | 2. Hook and replace | load our own DLL into the original game and replace its functions one at a time with C, testing each against the original | next |
 | 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio; networking that needs no port forwarding, beside DirectPlay | later |
 | 4. Standalone | a 64-bit executable that needs only your game data, on Windows, Linux and macOS (x64 and arm64), plus a browser build | later |
@@ -56,7 +56,7 @@ Alongside the phases:
 ### Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions.
-2. Finish the models: opcode 15, stretched sprites, the last unknown polygon fields, how switch instances are numbered, and the animations in `motion.ff`.
+2. Finish the models: opcode 15, stretched sprites, the last unknown polygon fields and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
 3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach.
 4. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
 5. Sort the 246 functions that differ between the trial and retail: trial gating, or fixes?
@@ -78,6 +78,7 @@ tools/mml_tool.py            list, check and write outwars.mml network mission l
 tools/dpc_tool.py            read .dpc model databases, check a mission's structure ids against them, export OBJ with textures (standard library only)
 tools/tpc_tool.py            read .tpc texture files and write them as PNG (standard library only)
 tools/obj_preview.py         render an exported OBJ with its textures to a PNG, to check a decode (numpy, Pillow)
+tools/mc_tool.py             read .mc motion files from motion.ff (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 
