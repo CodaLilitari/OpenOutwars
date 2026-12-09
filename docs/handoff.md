@@ -34,6 +34,7 @@ The plan is C, the way OpenJKDF2 does it, and the finished port is 64-bit like O
 - **Phase 2, hook and replace.** A 32-bit DLL loaded into the original exe replaces functions one at a time. Small assembly thunks bridge Watcom's register convention. Build with CMake, using MinGW-w64 `i686` cross-compiled from Linux or WSL, or MSVC x86.
 - **Phases 3 and 4, modernise and stand alone.** These are 64-bit and run on several platforms: Windows, Linux and macOS, on x64 and arm64. Everything OS-specific sits behind one platform layer, SDL2 by default: window, input, audio, files, time and networking. The renderer plan is in [renderer.md](renderer.md): OpenGL 3.3 first. The network plan is in [multiplayer.md](multiplayer.md): a modern transport that needs no port forwarding sits alongside the DirectPlay-compatible one, and its library is not decided yet.
 - **Browser play, similar to jkweb,** is on the roadmap. It means a WebAssembly build of the same code, with WebGL 2, that reads the player's own game files.
+- **A Zone-style lobby, similar to jediknight.zone,** is on the roadmap for later. It grows out of the modern transport's lobby and signalling service.
 - **Tools** stay in Python.
 
 Rules that keep the code 64-bit-clean and portable:

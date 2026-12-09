@@ -50,6 +50,15 @@ Once everything is replaced, build a 64-bit executable that needs only the origi
   - **Multiplayer:** the modern transport only.
 - **Later, if wanted:** further targets, the way OpenJKDF2 has added them over time.
 
+## Down the road: a Zone-style lobby
+
+Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Explorer 4.01 for Zone play ([multiplayer.md](multiplayer.md)). The goal is to do what jediknight.zone does for Jedi Knight: a lobby with the Zone's look and feel.
+
+- **Rooms, chat and game lists** in the Zone's style, both on the web and inside the game.
+- **One service.** It grows out of the lobby and signalling service that the modern transport needs anyway, so there is only one thing to host.
+- **Joining from the lobby.** OpenOutwars and the browser build join directly from the lobby. The original exe could join too: it imports DirectPlay's lobby API, which is how the Zone launched games, but that needs the retail application GUID (an open thread).
+- **Our own name and artwork.** Evoke the Zone's style without Microsoft's names or logos.
+
 ## Matching decompilation (optional, parallel)
 
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.

@@ -65,3 +65,7 @@ Browser play is on the roadmap, and that settles part of the choice. Browsers ca
 | ENet with our own hole punching | a small C library; reliability only | NAT traversal, relaying and encryption are ours to write |
 
 The lean is libdatachannel, because of browser play; GameNetworkingSockets would be the pick if browser play were dropped. The choice is not made yet. Steam's and Epic's networking SDKs are ruled out as the base, because they are proprietary and tied to accounts.
+
+### A Zone-style lobby, later
+
+The lobby and signalling service above is also the seed of something larger, down the road: a lobby with the look and feel of the Zone, which Outwars was part of, like jediknight.zone does for Jedi Knight. See the [roadmap](roadmap.md).
