@@ -10,7 +10,10 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 - Confirmed multiplayer is intact ([multiplayer.md](multiplayer.md)).
 - `tools/ow_inspect.py` reports what any install contains; `tools/func_diff.py` compares builds.
 
-## Phase 1: map the binary
+## Phase 1: map the binary (in progress)
+
+Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, and the CD and drive code. Details in [reverse-engineering.md](reverse-engineering.md).
+
 
 - Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
 - Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
@@ -40,8 +43,8 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-1. Disassembler project notes and the symbol-map format.
-2. Label the `.SPT` interpreter and the `.ff` loader, which opens up the asset pipeline.
+1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
+2. Find the `.MIS` and `structs/*.?pc` loaders.
 3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?

@@ -2,7 +2,7 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: day zero.** The binaries have been surveyed and fingerprinted, the GOG release's patches are documented, and there is a read-only inspector tool. No reimplemented code exists yet. See [docs/roadmap.md](docs/roadmap.md).
+**Status: mapping the binary.** The binaries are fingerprinted, the GOG release's patches are documented, the `.ff` archive and `.SPT` shell-script formats are decoded from the code, and a first symbol map with a Ghidra importer is in `symbols/`. No reimplemented code exists yet. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Bring your own copy
 
@@ -33,14 +33,19 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
 | Multiplayer | DirectPlay 5 (IPX, TCP/IP, modem, serial; lobby support). **Intact in the GOG release.** |
 
-Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [data files](docs/data-files.md) · [roadmap](docs/roadmap.md)
+Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [roadmap](docs/roadmap.md)
 
 ## Repository layout
 
 ```
-data/known-files.json   SHA-256 fingerprints of known builds and files
-docs/                   research notes
-tools/ow_inspect.py     read-only install inspector (Python 3, standard library only)
+data/known-files.json        SHA-256 fingerprints of known builds and files
+docs/                        research notes (start with reverse-engineering.md)
+symbols/                     symbol map for the GOG exe (CSV, tool-neutral)
+tools/ow_inspect.py          identify an install (standard library only)
+tools/ff_tool.py             list or extract .ff archives (standard library only)
+tools/owre.py                strings / xrefs / disassembly helpers (pefile, capstone)
+tools/func_diff.py           function-level diff of two builds (pefile)
+tools/ghidra/                Ghidra script that imports the symbol map
 ```
 
 ## Contributing

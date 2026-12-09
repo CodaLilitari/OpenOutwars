@@ -21,11 +21,29 @@ The game's own files (GOG's `__redist`, `__support`, `app` and `commonappdata` f
 | `vga8x8.fnt` | | 2 KB 8×8 bitmap font (256 glyphs × 8 bytes) |
 | `outwars.chm`, `manual.pdf`, `refcard.pdf`, `readme.txt` | | documentation (the `.chm` replaces the original WinHelp `.HLP`) |
 
-## Formats (preliminary)
+## Formats
+
+### `.ff` archives (confirmed from the code)
+
+Read by `ff_open` (`0x4CD344`) and `ff_open_entry` (`0x4CD5E8`), and listed or extracted by `tools/ff_tool.py`:
+
+```
+u32 count                        table entries, including a final sentinel
+count x { u32 offset;            absolute offset of the entry's data
+          char name[40]; }       zero-padded, sorted case-insensitively (the game binary-searches it)
+data ...
+```
+
+The last entry is a sentinel: an empty name and `offset == file size`. Each entry's size is therefore the next entry's offset minus its own. All 22 archives in the GOG install parse this way. For example, `units.ff` holds 120 files (`.dpc`/`.tpc` pairs named after units, such as `assault_fa.dpc`), and the shell archives hold `.pcx` images.
+
+How the game uses them:
+- `ff_open` first looks for an `RT_RCDATA` resource with the archive's name inside the exe. Otherwise it opens the file, trying each directory in the search-path list (`g_searchPaths`, `0xFA2B70`) if the plain path fails.
+- It maps the whole file read-only (`CreateFileMappingA` + `MapViewOfFile`) and reads entries straight out of the view.
+- Shell screens share one archive (`g_shellArchive`, `0xFA3484`). It is opened by `ff_open_shell_archive` just before a screen's script is loaded and closed by `ff_close_shell_archive` right after (see the main menu at `0x4B7068`).
+
+### Other formats (preliminary)
 
 These are first observations from file headers, not specs.
-
-**`.ff` archives.** `u32` entry count, then a `u32` (`0x14D0` in `units.ff`, about the size of the table), then fixed 44-byte entries: a 40-byte zero-padded name and a `u32`, probably a size. `units.ff` holds 121 entries: pairs of `.dpc`/`.tpc` named after units (`assault_fa.dpc`, `assault_fa.tpc`, …).
 
 **`.MIS` missions.** They start with a length-prefixed string `"Mission Builder v1.9"` followed by the mission title (also length-prefixed). They reference unit files (`.dpc`), map images (`.pcx`) and inline radio dialogue.
 
@@ -38,4 +56,40 @@ These are first observations from file headers, not specs.
 | `.gpc` | `CPMGC` | 1998-02-09 |
 | `.rpc` | `CPMRC` | 1998-03-07 |
 
-**`.SPT` shell scripts.** Plain text (CRLF, `;` comments) defining screens and widgets, for example `BUTTON 102` with `PICTURE`, `FOCUS_PICTURE` and `ABOVE`/`BELOW`/`NEXT`/`PREV` navigation in `MAIN.SPT`.
+### `.SPT` shell scripts
+
+Plain text (CRLF, `;` comments) describing a front-end screen: its archive, background, widgets, their pictures and colours, and keyboard navigation. For example, `MAIN.SPT` defines `BUTTON 102` with `PICTURE`, `FOCUS_PICTURE` and `ABOVE`/`BELOW`/`NEXT`/`PREV` links.
+
+The pipeline:
+- `shell_screen_load` (`0x49BA44`, 20 callers) takes a screen, the script path and the screen's event handler, then calls `spt_parse_file` (`0x498EB4`).
+- `spt_parse_file` opens the script with `fopen(path, "r")`, falling back to the search paths. It reads tokens with `spt_read_token` (`0x493508`) and maps each one to an id through the keyword table.
+- The table is `g_sptKeywords` (`0x52A040`): 87 records of `{u8 id; char name[80];}`, compared case-sensitively with `strcmp`. The lookup is the function `spt_keyword_id` (`0x4936A0`), and the same loop is also inlined throughout the parser.
+
+The complete keyword set, in table order as `id name`:
+
+```
+ 0 DB                    1 TEXTURE_FILE          2 IMAGE_FILE            3 BACKGROUND
+ 4 CONTROLS              5 LABEL                 6 BUTTON                7 TOGGLE
+ 8 SLIDER                9 TEXTBOX              10 TEXTDISPLAY          11 LISTBOX
+12 LISTVIEW             13 SCROLLBAR            14 HSCROLLBAR           15 VSCROLLBAR
+16 MOVIE                17 ANIMATION            18 OBJECT3D             18 SELECT3D
+20 CONTAINER            21 LOCATION             22 DIMENSIONS           23 HEADING
+24 GROUP                25 TEXT_AREA            26 TEXT_MODE            27 BORDER_SIZE
+28 STRING               29 TEXT_FILE            54 CENTERED             55 TRANSPARENT
+30 PICTURE              31 SELECTED             32 FOCUS_PICTURE        33 SLIDE
+34 LU_PICTURE           35 RD_PICTURE           36 DRAWORDER            37 FOCUS_RECTANGLE
+38 FOCUS_AREA           39 BEVEL_UP_COLOR       40 BEVEL_DN_COLOR       41 BEVEL_SIZE
+42 ORIENTATION          43 BG_COLOR_NORMAL      44 BG_COLOR_HILIGHT     45 BG_COLOR_FOCUS
+46 BG_COLOR_DISABLED    47 TEXT_COLOR           48 HILIGHT_COLOR        49 FOCUS_COLOR
+50 DISABLE_COLOR        51 TEXT_BG_COLOR        52 SELECT_COLOR         53 CURSOR_COLOR
+56 MIN_MAX              57 START                58 SLIDER_MIN           59 SLIDER_MAX
+60 ARROW_DIMENSIONS     61 SLIDE_DIMENSIONS     62 SLIDER_TYPE          63 HOTSPOT
+64 HOTSPOTRECT          65 RIGHT                66 LEFT                 67 ABOVE
+68 BELOW                69 NEXT                 70 PREV                 71 SET
+72 FIELD                73 BACKGROUND_COLOR     74 INVISIBLE            75 DISABLED
+76 TRANSROT             77 MOVETO               78 PLAYMOVIE            79 RUNANIMATION
+80 INACTIVE             81 DURATION             82 LOOP                 83 PLAYONCE
+84 DELTAS               85 ENDSCRIPT            86 END
+```
+
+Quirks: `SELECT3D` reuses `OBJECT3D`'s id 18 and no keyword has id 19 (the trial has the same table). No shipped script uses `SELECT3D`. `CENTERED` and `TRANSPARENT` (54, 55) sit out of order in the middle of the table.

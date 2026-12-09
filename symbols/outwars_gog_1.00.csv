@@ -1,0 +1,323 @@
+# outwars.exe GOG 1.0 sha256=484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3 image_base=0x400000
+address,name,kind,confidence,comment
+00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
+00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
+0048C6A8,units_load,func,guess,opens units.ff for the mission
+00493508,spt_read_token,func,likely,"eax=FILE*, edx=token buffer (399 callers)"
+004936A0,spt_keyword_id,func,confirmed,"eax=token; linear strcmp scan of g_sptKeywords, returns the id byte (the same loop is inlined in many parser functions)"
+00498EB4,spt_parse_file,func,likely,"eax=Screen*, edx=path; fopen(path, ""r"") with search-path fallback, then the token/keyword dispatch loop"
+0049BA44,shell_screen_load,func,likely,"eax=Screen*, edx=.spt path, ebx=event handler; sets up a 640x480 shell screen and parses its script (20 callers)"
+004B6D95,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B6E9C,main_menu_event_handler,func,likely,handler passed to shell_screen_load for shelldb\main.spt; command 0x11 opens the help file
+004B6F0F,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B6FF5,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B7CAB,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B86CF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B8A8F,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B8B16,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B98BF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004BAD31,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004BBD8C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004BF960,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C161C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C16E0,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C2680,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C2DFF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C3B70,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C4AED,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004CD2D0,ff_compare_names,func,likely,bsearch comparator for .ff table entries
+004CD2DC,ff_init,func,confirmed,eax=Archive*; zeroes the handle/mapping/table fields
+004CD344,ff_open,func,confirmed,"eax=Archive*, edx=path, ebx=entry-handle slots; RCDATA resource of that name first, else CreateFileA (+search paths) and MapViewOfFile; returns 1 on success"
+004CD534,ff_close,func,confirmed,"eax=Archive*; unmaps the view, closes handles, frees the slot array"
+004CD5E8,ff_open_entry,func,likely,"eax=Archive*, edx=name; binary search of the sorted table, returns an entry handle or 0"
+004CD760,ff_read,func,likely,"eax=Archive*, edx=entry handle, ebx=dst, ecx=size; bounds-checked copy from the mapped view"
+004CE044,ff_set_current,func,likely,stores eax in g_ffCurrent
+004CE058,ff_open_shell_archive,func,likely,"eax=path, edx=slots; opens into g_shellArchive and makes it current (23 callers, one per shell screen)"
+004CE080,ff_close_shell_archive,func,likely,"closes g_shellArchive, clears g_ffCurrent"
+004CE804,drive_is_cdrom,func,confirmed,"eax=drive letter; GetDriveTypeA(""X:\"") == DRIVE_CDROM"
+004CE83C,cd_next_cdrom_drive,func,confirmed,eax=first letter to try; returns the next CD-ROM drive letter or -1
+004CE89C,cd_find_drive_by_label,func,confirmed,eax=volume label; GOG patch: now always returns 'A' (original loop intact at trial:0x4CDBAC)
+004CE8A9,gog_patch_cd_finder,patch,confirmed,"GOG: mov ebx,'A' / jmp 0x4CE94D replaces the drive loop"
+004CE8B6,gog_help_shellexecute,func,confirmed,"injected by GOG: ShellExecuteA(hwnd, ""open"", file) replacing WinHelpA; ret 0x10"
+004CEC10,path_join,func,likely,"eax=dst, edx=dst size, ebx=dir, ecx=file; returns nonzero if the result would not fit"
+004CEC78,cd_detect_discs,func,likely,"returns bit 0 = OUTWARS_CD1 found, bit 1 = OUTWARS_CD2 found"
+004CECA8,cd_get_drive,func,guess,eax=disc number or 0 for either; returns drive letter or -1
+004CECEC,cd_require_disc,func,guess,asks for a disc with owres string-table messages 0x16-0x1B
+004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
+004CF513,fopen,func,likely,Watcom C library
+005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
+0050BD48,start,func,confirmed,PE entry point (Watcom startup)
+0051D258,j_joyGetPosEx,thunk,confirmed,_INMM.dll!joyGetPosEx
+0051D25E,j_joyGetNumDevs,thunk,confirmed,_INMM.dll!joyGetNumDevs
+0051D264,j_RegOpenKeyA,thunk,confirmed,ADVAPI32.dll!RegOpenKeyA
+0051D26A,j_joyGetDevCapsA,thunk,confirmed,_INMM.dll!joyGetDevCapsA
+0051D270,j_MessageBeep,thunk,confirmed,USER32.dll!MessageBeep
+0051D276,j_GetExitCodeProcess,thunk,confirmed,KERNEL32.dll!GetExitCodeProcess
+0051D27C,j_CreateProcessA,thunk,confirmed,KERNEL32.dll!CreateProcessA
+0051D282,j_GetCommandLineA,thunk,confirmed,KERNEL32.dll!GetCommandLineA
+0051D288,j_GetLastError,thunk,confirmed,KERNEL32.dll!GetLastError
+0051D28E,j_SetClassLongA,thunk,confirmed,USER32.dll!SetClassLongA
+0051D294,j_GetMenuItemInfoA,thunk,confirmed,USER32.dll!GetMenuItemInfoA
+0051D29A,j_GetMessagePos,thunk,confirmed,USER32.dll!GetMessagePos
+0051D2A0,j_CallWindowProcA,thunk,confirmed,USER32.dll!CallWindowProcA
+0051D2A6,j_LoadAcceleratorsA,thunk,confirmed,USER32.dll!LoadAcceleratorsA
+0051D2AC,j_CreateAcceleratorTableA,thunk,confirmed,USER32.dll!CreateAcceleratorTableA
+0051D2B2,j_FlashWindow,thunk,confirmed,USER32.dll!FlashWindow
+0051D2B8,j_GetFocus,thunk,confirmed,USER32.dll!GetFocus
+0051D2BE,j_SetFocus,thunk,confirmed,USER32.dll!SetFocus
+0051D2C4,j_EnableWindow,thunk,confirmed,USER32.dll!EnableWindow
+0051D2CA,j_SetWindowPos,thunk,confirmed,USER32.dll!SetWindowPos
+0051D2D0,j_SetForegroundWindow,thunk,confirmed,USER32.dll!SetForegroundWindow
+0051D2D6,j_SetActiveWindow,thunk,confirmed,USER32.dll!SetActiveWindow
+0051D2DC,j_SendMessageA,thunk,confirmed,USER32.dll!SendMessageA
+0051D2E2,j_InvalidateRect,thunk,confirmed,USER32.dll!InvalidateRect
+0051D2E8,j_SetMenuItemInfoA,thunk,confirmed,USER32.dll!SetMenuItemInfoA
+0051D2EE,j_SetMenu,thunk,confirmed,USER32.dll!SetMenu
+0051D2F4,j_PostQuitMessage,thunk,confirmed,USER32.dll!PostQuitMessage
+0051D2FA,j_GetParent,thunk,confirmed,USER32.dll!GetParent
+0051D300,j_RemovePropA,thunk,confirmed,USER32.dll!RemovePropA
+0051D306,j_ShowWindow,thunk,confirmed,USER32.dll!ShowWindow
+0051D30C,j_RegisterWindowMessageA,thunk,confirmed,USER32.dll!RegisterWindowMessageA
+0051D312,j_CreateWindowExA,thunk,confirmed,USER32.dll!CreateWindowExA
+0051D318,j_LoadMenuA,thunk,confirmed,USER32.dll!LoadMenuA
+0051D31E,j_RegisterClassA,thunk,confirmed,USER32.dll!RegisterClassA
+0051D324,j_LoadIconA,thunk,confirmed,USER32.dll!LoadIconA
+0051D32A,j_DestroyWindow,thunk,confirmed,USER32.dll!DestroyWindow
+0051D330,j_DestroyAcceleratorTable,thunk,confirmed,USER32.dll!DestroyAcceleratorTable
+0051D336,j_DefWindowProcA,thunk,confirmed,USER32.dll!DefWindowProcA
+0051D33C,j_SetPropA,thunk,confirmed,USER32.dll!SetPropA
+0051D342,j_GetPropA,thunk,confirmed,USER32.dll!GetPropA
+0051D348,j_SetCursorPos,thunk,confirmed,USER32.dll!SetCursorPos
+0051D34E,j_WaitMessage,thunk,confirmed,USER32.dll!WaitMessage
+0051D354,j_mciSendStringA,thunk,confirmed,_INMM.dll!mciSendStringA
+0051D35A,j_mixerGetDevCapsA,thunk,confirmed,_INMM.dll!mixerGetDevCapsA
+0051D360,j_mixerGetNumDevs,thunk,confirmed,_INMM.dll!mixerGetNumDevs
+0051D366,j_mixerSetControlDetails,thunk,confirmed,_INMM.dll!mixerSetControlDetails
+0051D36C,j_mixerGetControlDetailsA,thunk,confirmed,_INMM.dll!mixerGetControlDetailsA
+0051D372,j_mixerGetLineControlsA,thunk,confirmed,_INMM.dll!mixerGetLineControlsA
+0051D378,j_mixerGetLineInfoA,thunk,confirmed,_INMM.dll!mixerGetLineInfoA
+0051D37E,j_DrawMenuBar,thunk,confirmed,USER32.dll!DrawMenuBar
+0051D384,j_EndPaint,thunk,confirmed,USER32.dll!EndPaint
+0051D38A,j_BeginPaint,thunk,confirmed,USER32.dll!BeginPaint
+0051D390,j_SetTimer,thunk,confirmed,USER32.dll!SetTimer
+0051D396,j_KillTimer,thunk,confirmed,USER32.dll!KillTimer
+0051D39C,j_auxSetVolume,thunk,confirmed,_INMM.dll!auxSetVolume
+0051D3A2,j_auxGetDevCapsA,thunk,confirmed,_INMM.dll!auxGetDevCapsA
+0051D3A8,j_auxGetNumDevs,thunk,confirmed,_INMM.dll!auxGetNumDevs
+0051D3AE,j_mciGetErrorStringA,thunk,confirmed,_INMM.dll!mciGetErrorStringA
+0051D3B4,j_auxGetVolume,thunk,confirmed,_INMM.dll!auxGetVolume
+0051D3BA,j_mciSendCommandA,thunk,confirmed,_INMM.dll!mciSendCommandA
+0051D3C0,j_RegSetValueExA,thunk,confirmed,ADVAPI32.dll!RegSetValueExA
+0051D3C6,j_RegQueryValueExA,thunk,confirmed,ADVAPI32.dll!RegQueryValueExA
+0051D3CC,j_RegCloseKey,thunk,confirmed,ADVAPI32.dll!RegCloseKey
+0051D3D2,j_RegCreateKeyExA,thunk,confirmed,ADVAPI32.dll!RegCreateKeyExA
+0051D3D8,j_RegDeleteKeyA,thunk,confirmed,ADVAPI32.dll!RegDeleteKeyA
+0051D3DE,j_RegOpenKeyExA,thunk,confirmed,ADVAPI32.dll!RegOpenKeyExA
+0051D3E4,j_CreateMutexA,thunk,confirmed,KERNEL32.dll!CreateMutexA
+0051D3EA,j_TerminateThread,thunk,confirmed,KERNEL32.dll!TerminateThread
+0051D3F0,j_PostThreadMessageA,thunk,confirmed,USER32.dll!PostThreadMessageA
+0051D3F6,j_ReleaseMutex,thunk,confirmed,KERNEL32.dll!ReleaseMutex
+0051D3FC,j_IntersectRect,thunk,confirmed,USER32.dll!IntersectRect
+0051D402,j_ScreenToClient,thunk,confirmed,USER32.dll!ScreenToClient
+0051D408,j_GetCursorPos,thunk,confirmed,USER32.dll!GetCursorPos
+0051D40E,j_DeleteDC,thunk,confirmed,GDI32.dll!DeleteDC
+0051D414,j_BitBlt,thunk,confirmed,GDI32.dll!BitBlt
+0051D41A,j_CreateCompatibleDC,thunk,confirmed,GDI32.dll!CreateCompatibleDC
+0051D420,j_GetObjectA,thunk,confirmed,GDI32.dll!GetObjectA
+0051D426,j_LoadImageA,thunk,confirmed,USER32.dll!LoadImageA
+0051D42C,j_Sleep,thunk,confirmed,KERNEL32.dll!Sleep
+0051D432,j_WaitForSingleObject,thunk,confirmed,KERNEL32.dll!WaitForSingleObject
+0051D438,j_MoveWindow,thunk,confirmed,USER32.dll!MoveWindow
+0051D43E,j_GetMenu,thunk,confirmed,USER32.dll!GetMenu
+0051D444,j_SetWindowLongA,thunk,confirmed,USER32.dll!SetWindowLongA
+0051D44A,j_GetWindowLongA,thunk,confirmed,USER32.dll!GetWindowLongA
+0051D450,j_ShowCursor,thunk,confirmed,USER32.dll!ShowCursor
+0051D456,j_GetDeviceCaps,thunk,confirmed,GDI32.dll!GetDeviceCaps
+0051D45C,j_GetSystemMetrics,thunk,confirmed,USER32.dll!GetSystemMetrics
+0051D462,j_ClientToScreen,thunk,confirmed,USER32.dll!ClientToScreen
+0051D468,j_SetCursor,thunk,confirmed,USER32.dll!SetCursor
+0051D46E,j_LoadCursorA,thunk,confirmed,USER32.dll!LoadCursorA
+0051D474,j_CoCreateInstance,thunk,confirmed,ole32.dll!CoCreateInstance
+0051D47A,j_GlobalFree,thunk,confirmed,KERNEL32.dll!GlobalFree
+0051D480,j_GlobalUnlock,thunk,confirmed,KERNEL32.dll!GlobalUnlock
+0051D486,j_GlobalHandle,thunk,confirmed,KERNEL32.dll!GlobalHandle
+0051D48C,j_GlobalLock,thunk,confirmed,KERNEL32.dll!GlobalLock
+0051D492,j_GlobalAlloc,thunk,confirmed,KERNEL32.dll!GlobalAlloc
+0051D498,j_FormatMessageA,thunk,confirmed,KERNEL32.dll!FormatMessageA
+0051D49E,j_LoadStringA,thunk,confirmed,USER32.dll!LoadStringA
+0051D4A4,j_LoadLibraryA,thunk,confirmed,KERNEL32.dll!LoadLibraryA
+0051D4AA,j_FreeLibrary,thunk,confirmed,KERNEL32.dll!FreeLibrary
+0051D4B0,j_CallNextHookEx,thunk,confirmed,USER32.dll!CallNextHookEx
+0051D4B6,j_UnhookWindowsHookEx,thunk,confirmed,USER32.dll!UnhookWindowsHookEx
+0051D4BC,j_SetWindowsHookExA,thunk,confirmed,USER32.dll!SetWindowsHookExA
+0051D4C2,j_DispatchMessageA,thunk,confirmed,USER32.dll!DispatchMessageA
+0051D4C8,j_TranslateMessage,thunk,confirmed,USER32.dll!TranslateMessage
+0051D4CE,j_TranslateAcceleratorA,thunk,confirmed,USER32.dll!TranslateAcceleratorA
+0051D4D4,j_PeekMessageA,thunk,confirmed,USER32.dll!PeekMessageA
+0051D4DA,j_CoUninitialize,thunk,confirmed,ole32.dll!CoUninitialize
+0051D4E0,j_ClipCursor,thunk,confirmed,USER32.dll!ClipCursor
+0051D4E6,j_GetWindowRect,thunk,confirmed,USER32.dll!GetWindowRect
+0051D4EC,j_GetStockObject,thunk,confirmed,GDI32.dll!GetStockObject
+0051D4F2,j_GetClientRect,thunk,confirmed,USER32.dll!GetClientRect
+0051D4F8,j_AdjustWindowRect,thunk,confirmed,USER32.dll!AdjustWindowRect
+0051D4FE,j_CoInitialize,thunk,confirmed,ole32.dll!CoInitialize
+0051D504,j_FindWindowA,thunk,confirmed,USER32.dll!FindWindowA
+0051D50A,j_GetEnvironmentVariableA,thunk,confirmed,KERNEL32.dll!GetEnvironmentVariableA
+0051D510,j_lstrcpynA,thunk,confirmed,KERNEL32.dll!lstrcpynA
+0051D516,j_CompareStringA,thunk,confirmed,KERNEL32.dll!CompareStringA
+0051D51C,j_GetVolumeInformationA,thunk,confirmed,KERNEL32.dll!GetVolumeInformationA
+0051D522,j_GetDriveTypeA,thunk,confirmed,KERNEL32.dll!GetDriveTypeA
+0051D528,j_WriteFile,thunk,confirmed,KERNEL32.dll!WriteFile
+0051D52E,j_SetFilePointer,thunk,confirmed,KERNEL32.dll!SetFilePointer
+0051D534,j_CreateThread,thunk,confirmed,KERNEL32.dll!CreateThread
+0051D53A,j_ReadFile,thunk,confirmed,KERNEL32.dll!ReadFile
+0051D540,j_GetFileAttributesA,thunk,confirmed,KERNEL32.dll!GetFileAttributesA
+0051D546,j_GetFileSize,thunk,confirmed,KERNEL32.dll!GetFileSize
+0051D54C,j_lstrcatA,thunk,confirmed,KERNEL32.dll!lstrcatA
+0051D552,j_LocalFree,thunk,confirmed,KERNEL32.dll!LocalFree
+0051D558,j_CloseHandle,thunk,confirmed,KERNEL32.dll!CloseHandle
+0051D55E,j_UnmapViewOfFile,thunk,confirmed,KERNEL32.dll!UnmapViewOfFile
+0051D564,j_MapViewOfFile,thunk,confirmed,KERNEL32.dll!MapViewOfFile
+0051D56A,j_CreateFileMappingA,thunk,confirmed,KERNEL32.dll!CreateFileMappingA
+0051D570,j_CreateFileA,thunk,confirmed,KERNEL32.dll!CreateFileA
+0051D576,j_LockResource,thunk,confirmed,KERNEL32.dll!LockResource
+0051D57C,j_LoadResource,thunk,confirmed,KERNEL32.dll!LoadResource
+0051D582,j_FindResourceA,thunk,confirmed,KERNEL32.dll!FindResourceA
+0051D588,j_LocalAlloc,thunk,confirmed,KERNEL32.dll!LocalAlloc
+0051D58E,j_QueryPerformanceCounter,thunk,confirmed,KERNEL32.dll!QueryPerformanceCounter
+0051D594,j_timeEndPeriod,thunk,confirmed,_INMM.dll!timeEndPeriod
+0051D59A,j_timeBeginPeriod,thunk,confirmed,_INMM.dll!timeBeginPeriod
+0051D5A0,j_timeGetDevCaps,thunk,confirmed,_INMM.dll!timeGetDevCaps
+0051D5A6,j_QueryPerformanceFrequency,thunk,confirmed,KERNEL32.dll!QueryPerformanceFrequency
+0051D5AC,j_WinHelpA,thunk,confirmed,USER32.dll!WinHelpA
+0051D5B2,j_IsDBCSLeadByte,thunk,confirmed,KERNEL32.dll!IsDBCSLeadByte
+0051D5B8,j_FillRect,thunk,confirmed,USER32.dll!FillRect
+0051D5BE,j_OffsetRect,thunk,confirmed,USER32.dll!OffsetRect
+0051D5C4,j_FrameRect,thunk,confirmed,USER32.dll!FrameRect
+0051D5CA,j_CreateSolidBrush,thunk,confirmed,GDI32.dll!CreateSolidBrush
+0051D5D0,j_GetAsyncKeyState,thunk,confirmed,USER32.dll!GetAsyncKeyState
+0051D5D6,j_LineTo,thunk,confirmed,GDI32.dll!LineTo
+0051D5DC,j_MoveToEx,thunk,confirmed,GDI32.dll!MoveToEx
+0051D5E2,j_CreatePen,thunk,confirmed,GDI32.dll!CreatePen
+0051D5E8,j_SetRect,thunk,confirmed,USER32.dll!SetRect
+0051D5EE,j_lstrcmpiA,thunk,confirmed,KERNEL32.dll!lstrcmpiA
+0051D5F4,j_CreateFontA,thunk,confirmed,GDI32.dll!CreateFontA
+0051D5FA,j_ReleaseDC,thunk,confirmed,USER32.dll!ReleaseDC
+0051D600,j_EnumFontFamiliesA,thunk,confirmed,GDI32.dll!EnumFontFamiliesA
+0051D606,j_GetDC,thunk,confirmed,USER32.dll!GetDC
+0051D60C,j_DeleteObject,thunk,confirmed,GDI32.dll!DeleteObject
+0051D612,j_TextOutA,thunk,confirmed,GDI32.dll!TextOutA
+0051D618,j_MessageBoxExA,thunk,confirmed,USER32.dll!MessageBoxExA
+0051D61E,j_MessageBoxA,thunk,confirmed,USER32.dll!MessageBoxA
+0051D624,j_CharPrevA,thunk,confirmed,USER32.dll!CharPrevA
+0051D62A,j_CharNextA,thunk,confirmed,USER32.dll!CharNextA
+0051D630,j_GetTextExtentPoint32A,thunk,confirmed,GDI32.dll!GetTextExtentPoint32A
+0051D636,j_GetTextFaceA,thunk,confirmed,GDI32.dll!GetTextFaceA
+0051D63C,j_GetTextMetricsA,thunk,confirmed,GDI32.dll!GetTextMetricsA
+0051D642,j_ExtTextOutA,thunk,confirmed,GDI32.dll!ExtTextOutA
+0051D648,j_SetBkMode,thunk,confirmed,GDI32.dll!SetBkMode
+0051D64E,j_SetTextColor,thunk,confirmed,GDI32.dll!SetTextColor
+0051D654,j_SetBkColor,thunk,confirmed,GDI32.dll!SetBkColor
+0051D65A,j_SelectObject,thunk,confirmed,GDI32.dll!SelectObject
+0051D660,j_GetKeyNameTextA,thunk,confirmed,USER32.dll!GetKeyNameTextA
+0051D666,j_MapVirtualKeyA,thunk,confirmed,USER32.dll!MapVirtualKeyA
+0051D66C,j_lstrcpyA,thunk,confirmed,KERNEL32.dll!lstrcpyA
+0051D672,j_timeGetTime,thunk,confirmed,_INMM.dll!timeGetTime
+0051D678,j_lstrcmpA,thunk,confirmed,KERNEL32.dll!lstrcmpA
+0051D67E,j_lstrlenA,thunk,confirmed,KERNEL32.dll!lstrlenA
+0051D684,j_GetTimeZoneInformation,thunk,confirmed,KERNEL32.DLL!GetTimeZoneInformation
+0051D68A,j_ExitThread,thunk,confirmed,KERNEL32.DLL!ExitThread
+0051D690,j_CreateThread,thunk,confirmed,KERNEL32.DLL!CreateThread
+0051D696,j_CreateEventA,thunk,confirmed,KERNEL32.DLL!CreateEventA
+0051D69C,j_GetCurrentThread,thunk,confirmed,KERNEL32.DLL!GetCurrentThread
+0051D6A2,j_SetEvent,thunk,confirmed,KERNEL32.DLL!SetEvent
+0051D6A8,j_FindNextFileA,thunk,confirmed,KERNEL32.DLL!FindNextFileA
+0051D6AE,j_LocalFileTimeToFileTime,thunk,confirmed,KERNEL32.DLL!LocalFileTimeToFileTime
+0051D6B4,j_DosDateTimeToFileTime,thunk,confirmed,KERNEL32.DLL!DosDateTimeToFileTime
+0051D6BA,j_FileTimeToDosDateTime,thunk,confirmed,KERNEL32.DLL!FileTimeToDosDateTime
+0051D6C0,j_FileTimeToLocalFileTime,thunk,confirmed,KERNEL32.DLL!FileTimeToLocalFileTime
+0051D6C6,j_SetCurrentDirectoryA,thunk,confirmed,KERNEL32.DLL!SetCurrentDirectoryA
+0051D6CC,j_GetCurrentDirectoryA,thunk,confirmed,KERNEL32.DLL!GetCurrentDirectoryA
+0051D6D2,j_FindClose,thunk,confirmed,KERNEL32.DLL!FindClose
+0051D6D8,j_FindFirstFileA,thunk,confirmed,KERNEL32.DLL!FindFirstFileA
+0051D6DE,j_WriteConsoleA,thunk,confirmed,KERNEL32.DLL!WriteConsoleA
+0051D6E4,j_SetConsoleMode,thunk,confirmed,KERNEL32.DLL!SetConsoleMode
+0051D6EA,j_GetConsoleMode,thunk,confirmed,KERNEL32.DLL!GetConsoleMode
+0051D6F0,j_ReadConsoleInputA,thunk,confirmed,KERNEL32.DLL!ReadConsoleInputA
+0051D6F6,j_VirtualFree,thunk,confirmed,KERNEL32.DLL!VirtualFree
+0051D6FC,j_DeleteFileA,thunk,confirmed,KERNEL32.DLL!DeleteFileA
+0051D702,j_GetFileType,thunk,confirmed,KERNEL32.DLL!GetFileType
+0051D708,j_GetLastError,thunk,confirmed,KERNEL32.DLL!GetLastError
+0051D70E,j_TlsFree,thunk,confirmed,KERNEL32.DLL!TlsFree
+0051D714,j_TlsSetValue,thunk,confirmed,KERNEL32.DLL!TlsSetValue
+0051D71A,j_TlsAlloc,thunk,confirmed,KERNEL32.DLL!TlsAlloc
+0051D720,j_TlsGetValue,thunk,confirmed,KERNEL32.DLL!TlsGetValue
+0051D726,j_ReleaseMutex,thunk,confirmed,KERNEL32.DLL!ReleaseMutex
+0051D72C,j_WaitForSingleObject,thunk,confirmed,KERNEL32.DLL!WaitForSingleObject
+0051D732,j_CreateMutexA,thunk,confirmed,KERNEL32.DLL!CreateMutexA
+0051D738,j_GetCurrentThreadId,thunk,confirmed,KERNEL32.DLL!GetCurrentThreadId
+0051D73E,j_GetStdHandle,thunk,confirmed,KERNEL32.DLL!GetStdHandle
+0051D744,j_SetStdHandle,thunk,confirmed,KERNEL32.DLL!SetStdHandle
+0051D74A,j_GetProcAddress,thunk,confirmed,KERNEL32.DLL!GetProcAddress
+0051D750,j_LoadLibraryA,thunk,confirmed,KERNEL32.DLL!LoadLibraryA
+0051D756,j_GetActiveWindow,thunk,confirmed,USER32.DLL!GetActiveWindow
+0051D75C,j_wsprintfA,thunk,confirmed,USER32.DLL!wsprintfA
+0051D762,j_SetConsoleCtrlHandler,thunk,confirmed,KERNEL32.DLL!SetConsoleCtrlHandler
+0051D768,j_ReadFile,thunk,confirmed,KERNEL32.DLL!ReadFile
+0051D76E,j_VirtualAlloc,thunk,confirmed,KERNEL32.DLL!VirtualAlloc
+0051D774,j_RtlUnwind,thunk,confirmed,KERNEL32.DLL!RtlUnwind
+0051D77A,j_QSWaveMixStopChannel,thunk,confirmed,QMIXER.dll!QSWaveMixStopChannel
+0051D780,j_QSWaveMixGetPlayPosition,thunk,confirmed,QMIXER.dll!QSWaveMixGetPlayPosition
+0051D786,j_QSWaveMixSetPolarPosition,thunk,confirmed,QMIXER.dll!QSWaveMixSetPolarPosition
+0051D78C,j_QSWaveMixOpenWave,thunk,confirmed,QMIXER.dll!QSWaveMixOpenWave
+0051D792,j_QSWaveMixIsChannelDone,thunk,confirmed,QMIXER.dll!QSWaveMixIsChannelDone
+0051D798,j_QSWaveMixStopProfile,thunk,confirmed,QMIXER.dll!QSWaveMixStopProfile
+0051D79E,j_QSWaveMixStartProfile,thunk,confirmed,QMIXER.dll!QSWaveMixStartProfile
+0051D7A4,j_QSWaveMixSetFrequency,thunk,confirmed,QMIXER.dll!QSWaveMixSetFrequency
+0051D7AA,j_QSWaveMixPlayEx,thunk,confirmed,QMIXER.dll!QSWaveMixPlayEx
+0051D7B0,j_QSWaveMixGetPolarPosition,thunk,confirmed,QMIXER.dll!QSWaveMixGetPolarPosition
+0051D7B6,j_QSWaveMixSetSourcePosition,thunk,confirmed,QMIXER.dll!QSWaveMixSetSourcePosition
+0051D7BC,j_QSWaveMixSetDistanceMapping,thunk,confirmed,QMIXER.dll!QSWaveMixSetDistanceMapping
+0051D7C2,j_QSWaveMixSetListenerOrientation,thunk,confirmed,QMIXER.dll!QSWaveMixSetListenerOrientation
+0051D7C8,j_QSWaveMixSetListenerPosition,thunk,confirmed,QMIXER.dll!QSWaveMixSetListenerPosition
+0051D7CE,j_QSWaveMixCloseSession,thunk,confirmed,QMIXER.dll!QSWaveMixCloseSession
+0051D7D4,j_QSWaveMixFreeWave,thunk,confirmed,QMIXER.dll!QSWaveMixFreeWave
+0051D7DA,j_QSWaveMixSetVolume,thunk,confirmed,QMIXER.dll!QSWaveMixSetVolume
+0051D7E0,j_QSWaveMixSetSpeakerPlacement,thunk,confirmed,QMIXER.dll!QSWaveMixSetSpeakerPlacement
+0051D7E6,j_QSWaveMixSetOptions,thunk,confirmed,QMIXER.dll!QSWaveMixSetOptions
+0051D7EC,j_QSWaveMixEnableChannel,thunk,confirmed,QMIXER.dll!QSWaveMixEnableChannel
+0051D7F2,j_QSWaveMixFlushChannel,thunk,confirmed,QMIXER.dll!QSWaveMixFlushChannel
+0051D7F8,j_QSWaveMixOpenChannel,thunk,confirmed,QMIXER.dll!QSWaveMixOpenChannel
+0051D7FE,j_QSWaveMixActivate,thunk,confirmed,QMIXER.dll!QSWaveMixActivate
+0051D804,j_QSWaveMixGetDirectSound,thunk,confirmed,QMIXER.dll!QSWaveMixGetDirectSound
+0051D80A,j_QSWaveMixGetErrorText,thunk,confirmed,QMIXER.dll!QSWaveMixGetErrorText
+0051D810,j_QSWaveMixGetLastError,thunk,confirmed,QMIXER.dll!QSWaveMixGetLastError
+0051D816,j_QSWaveMixInitEx,thunk,confirmed,QMIXER.dll!QSWaveMixInitEx
+0051D81C,j_CloseHandle,thunk,confirmed,KERNEL32.DLL!CloseHandle
+0051D822,j_GetCurrentProcessId,thunk,confirmed,KERNEL32.DLL!GetCurrentProcessId
+0051D828,j_WriteFile,thunk,confirmed,KERNEL32.DLL!WriteFile
+0051D82E,j_SetFilePointer,thunk,confirmed,KERNEL32.DLL!SetFilePointer
+0051D834,j_CreateFileA,thunk,confirmed,KERNEL32.DLL!CreateFileA
+0051D83A,j_GetModuleHandleA,thunk,confirmed,KERNEL32.DLL!GetModuleHandleA
+0051D840,j_GetVersion,thunk,confirmed,KERNEL32.DLL!GetVersion
+0051D846,j_GetCommandLineA,thunk,confirmed,KERNEL32.DLL!GetCommandLineA
+0051D84C,j_GetModuleFileNameA,thunk,confirmed,KERNEL32.DLL!GetModuleFileNameA
+0051D852,j_GetEnvironmentStrings,thunk,confirmed,KERNEL32.DLL!GetEnvironmentStrings
+0051D858,j_ExitProcess,thunk,confirmed,KERNEL32.DLL!ExitProcess
+0051D85E,j_QSWaveMixSetRoomSize,thunk,confirmed,QMIXER.dll!QSWaveMixSetRoomSize
+0051D864,j_ord2,thunk,confirmed,DPLAYX.dll!ord2
+0051D86A,j_DirectDrawCreate,thunk,confirmed,DDRAW.dll!DirectDrawCreate
+0051D870,j_DirectDrawEnumerateA,thunk,confirmed,DDRAW.dll!DirectDrawEnumerateA
+0051D876,j_DirectInputCreateA,thunk,confirmed,DINPUT.dll!DirectInputCreateA
+0051D87C,j_ord1,thunk,confirmed,DPLAYX.dll!ord1
+0051D882,j_ord4,thunk,confirmed,DPLAYX.dll!ord4
+0051D888,j_ImmReleaseContext,thunk,confirmed,IMM32.dll!ImmReleaseContext
+0051D88E,j_ImmSetOpenStatus,thunk,confirmed,IMM32.dll!ImmSetOpenStatus
+0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
+0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
+0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
+00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
+00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label
+00FA347C,g_ffCurrent,data,likely,current Archive*
+00FA3484,g_shellArchive,data,likely,Archive used by the shell screens
