@@ -8,6 +8,20 @@ Replace the game's own drawing layer: the functions that hand triangles, texture
 
 Finding that layer is the next reverse-engineering step: first the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
 
+The level above it is already found: `render_hierarchy` (`0x4DDB1C`) walks each model's nodes, `render_mesh` (`0x4D4EA4`) turns a mesh's polygons into the game's own vertex lists, and the Direct3D path that reads the texture table's flags starts at `0x4F15B4`.
+
+## What the original draws
+
+Classic mode has to match each of these. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
+
+- **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance, an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
+- **Meshes.** Triangles and quads, culled when they face away, and camera-facing sprites. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
+- **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
+- **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`).
+- **Still to read:** how the fog distance, clip range and lantern from the `.MIS` atmosphere block are applied; stretched sprites (polygon type 1); opcode 15; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies.
+
+Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
+
 ## Backends
 
 1. **OpenGL 3.3 core, first.** OpenJKDF2 renders this way, and it covers every target: Windows, Linux and macOS, on x64 and arm64. Keep the shaders to the OpenGL ES 3.0 subset. That is what WebGL 2 runs, so the browser build (and any mobile one) can share this renderer. Apple deprecated OpenGL in 2018 and froze it at version 4.1. That is enough for this plan, and the second backend is the insurance if Apple ever removes it.

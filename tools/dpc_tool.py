@@ -29,8 +29,11 @@ The renderer (sub_4DDB1C in the game) walks the same hierarchy. A group
 distance; opcode 3 shows one frame of an animation; opcode 4 translates its
 children and opcode 5 rotates and translates them (a 3x3 matrix in 4.12 fixed
 point, stored by columns, then a translation); opcode 9 shows the child its
-state picks; opcode 11 picks an inside or an outside child by the camera's
-position. Opcode 0 is a mesh: a vertex array (x, y, z as i16, then 2 zero
+state picks; opcode 11 (a zone) draws its inside child at +0x0C when the
+camera is inside one of its volumes and its outside child at +0x08
+otherwise; opcode 12 rescales its children by a power of 2 (its u16 shift
+at +4 against its parent's; the header's shift at +0x10 is the root's).
+Opcode 0 is a mesh: a vertex array (x, y, z as i16, then 2 zero
 bytes), a table of vertex normals for its smooth-shaded polygons, and a list
 of polygons. +z is up.
 
@@ -249,23 +252,28 @@ class Mesh:
             yield poly, corners, uvs, normals
 
 
-def instances(d: Dpc):
-    """Meshes as the level starts: (mesh offset, rotation, translation) for each one drawn.
+def instances(d: Dpc, inside: bool = True):
+    """Meshes as the level starts: (mesh offset, rotation, translation, scale) for each one drawn.
 
     Takes the highest level of detail, each switch's and animation's current
-    child, both children of an inside/outside node, and skips hidden nodes.
+    child, and each zone's inside child (opcode 11), which holds the detailed
+    geometry; inside=False takes the coarse outside children instead. Skips
+    hidden nodes. Coordinates under a scale node (opcode 12) are scaled to the
+    root's units: the header's shift at +0x10 is the root's, and each scale
+    node sets its own.
     """
     b = d.data
     hidden_flag = {1: 0x15, 4: 0x13, 5: 0x37, 11: 0x04}
     out = []
-    stack = [(r, IDENTITY, (0.0, 0.0, 0.0)) for r in reversed(d.roots)]
+    root_shift = d.u32(0x10)
+    stack = [(r, IDENTITY, (0.0, 0.0, 0.0), 1.0, root_shift) for r in reversed(d.roots)]
     while stack:
-        o, rot, move = stack.pop()
+        o, rot, move, scale, shift = stack.pop()
         op = b[o]
         if op in hidden_flag and b[o + hidden_flag[op]] & 2:
             continue
         if op == 0:
-            out.append((o, rot, move))
+            out.append((o, rot, move, scale))
             continue
         kids = d.children(o)
         if op == 2:
@@ -274,16 +282,22 @@ def instances(d: Dpc):
             kids = kids[b[o + 0x0C]:b[o + 0x0C] + 1]
         elif op == 9:
             kids = kids[b[o + 0x07]:b[o + 0x07] + 1]
+        elif op == 11:
+            kids = kids[1:] if inside else kids[:1]
+        elif op == 12:
+            child_shift = struct.unpack_from("<H", b, o + 4)[0]
+            scale *= 2.0 ** (shift - child_shift)
+            shift = child_shift
         elif op == 4:
             t = struct.unpack_from("<3i", b, o + 4)
-            move = tuple(m + r for m, r in zip(move, mat_vec(rot, t)))
+            move = tuple(m + scale * r for m, r in zip(move, mat_vec(rot, t)))
         elif op == 5:
             m = struct.unpack_from("<9i", b, o + 4)
             local = tuple(tuple(m[j * 3 + i] / 4096 for j in range(3)) for i in range(3))
             t = struct.unpack_from("<3i", b, o + 0x28)
-            move = tuple(m_ + r for m_, r in zip(move, mat_vec(rot, t)))
+            move = tuple(m_ + scale * r for m_, r in zip(move, mat_vec(rot, t)))
             rot = mat_mul(rot, local)
-        stack.extend((k, rot, move) for k in reversed(kids))
+        stack.extend((k, rot, move, scale, shift) for k in reversed(kids))
     return out
 
 
@@ -303,12 +317,12 @@ def write_obj(d: Dpc, path: str, name: str, tpc=None) -> tuple[int, int, int]:
     current = None
     meshes: dict[int, Mesh] = {}
     found = instances(d)
-    for o, rot, move in found:
+    for o, rot, move, scale in found:
         mesh = meshes.setdefault(o, Mesh(d, o))
         lines.append(f"o mesh_{o:06x}" + (f"_id{mesh.special_id}" if mesh.special_id else ""))
         for poly, corners, uvs, normals in mesh.faces():
             for corner in corners:
-                x, y, z = (a + t for a, t in zip(mat_vec(rot, corner), move))
+                x, y, z = (scale * a + t for a, t in zip(mat_vec(rot, corner), move))
                 lines.append(f"v {x:.1f} {y:.1f} {z:.1f}")
             if normals is None:
                 normals = [tuple(c / 4096 for c in poly["normal"])]

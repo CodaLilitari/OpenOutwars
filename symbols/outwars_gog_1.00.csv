@@ -11,6 +11,8 @@ address,name,kind,confidence,comment
 00414774,unit_set_wounded,func,likely,"EAX unit index; called for .mis unit flag 0x08, which the Mission Builder labels Wounded; sets each member's 16-bit values at +0x20 and +0x22 to a third of the first"
 00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
 00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
+004209A0,environment_dpc_setup,func,likely,"takes the loaded environment .dpc, keeps it at 0x64752C and its base at 0x647530, and passes its header shift (+0x10) to render_set_shift"
+00422170,model_dpc_setup,func,likely,"checks a unit model's DCPM magic and version 0x43, passes its header shift to render_set_shift and fixes it up with dpc_fixup; EDX its first texture slot"
 0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
 00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
 00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
@@ -60,6 +62,7 @@ address,name,kind,confidence,comment
 004C2DFF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C3B70,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C4AED,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C6610,mat3_mul_vec,func,confirmed,"EAX 3x3 i32 matrix (rows), EDX vector, EBX result: (M x v) >> 12"
 004CD2D0,ff_compare_names,func,likely,bsearch comparator for .ff table entries
 004CD2DC,ff_init,func,confirmed,eax=Archive*; zeroes the handle/mapping/table fields
 004CD344,ff_open,func,confirmed,"eax=Archive*, edx=path, ebx=entry-handle slots; RCDATA resource of that name first, else CreateFileA (+search paths) and MapViewOfFile; returns 1 on success"
@@ -93,7 +96,9 @@ address,name,kind,confidence,comment
 004DAF7C,net_join,func,likely,copies the application and instance GUIDs into the session description and calls Open with DPOPEN_JOIN | DPOPEN_RETURNSTATUS
 004DD470,dpc_fixup,func,likely,"fixes up a loaded .dpc's pointers (a mesh's +4, +8 and +0xC); EBX: a texture slot to add to its polygons through mesh_relocate_textures"
 004DD9C0,mesh_relocate_textures,func,confirmed,"EAX mesh, EDX slot; adds the slot to the low 9 bits of every textured polygon's texture word"
+004DDADC,render_opcode_table,data,confirmed,render_hierarchy's jump table for node opcodes 0-15
 004DDB1C,render_hierarchy,func,likely,"walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37"
+004DF84C,render_set_shift,func,likely,EAX: the root's coordinate shift; stores it in g_renderShift and passes it to three setup functions
 004E7C28,display_is_565,func,likely,returns g_display565
 004E7DF0,fog_set_colour,func,likely,"AL red, DL green, BL blue; stores 0x00RRGGBB in g_fogColour"
 004E813C,pixel16_to_rgb,func,confirmed,"a 555 texel, or 565 when g_display565, to 0x00RRGGBB"
@@ -376,7 +381,9 @@ address,name,kind,confidence,comment
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 00526734,g_appGuid,data,confirmed,"{AC660000-8AF9-11D0-A8BC-00A0C9008A48}, the DirectPlay application GUID of every session; the trial has it at 0x5274C0"
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+0052D218,g_renderShift,data,likely,"the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)"
 0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
+0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks

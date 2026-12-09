@@ -281,6 +281,7 @@ Because the loader only copies, the field meanings below come from the data. `to
 
 - `+0x00` the magic `DCPM`, `+0x04` the version 0x43, `+0x08` a Unix timestamp (February and March 1998).
 - `+0x0C` a base address, `0x80019C40` in every shipped file, which looks like a PlayStation RAM address. Pointers in the file are addresses as if the file were loaded there, so a pointer's file offset is the pointer minus the base, rounded down to 4.
+- `+0x10` the root's coordinate shift: 5 in every shipped file but `scout_test.dpc`, which has 0. The loaders for unit models (`0x422170`) and for the environment (`0x4209A0`) pass it to `render_set_shift` (`0x4DF84C`), which keeps it at `0x52D218`; scale nodes (opcode 12, below) are relative to it.
 - `+0x14` a pointer to the root list: a u32 count, then pointers to nodes.
 
 The nodes form a hierarchy. The Builder's walker (`builder:0x409E30`) visits it to fix up every pointer, and stops with "Bad hierarchy opcode" at an opcode it does not know. A node starts with an opcode byte, and most keep a u16 special id at `+2`. Where each opcode keeps its children:
@@ -309,7 +310,7 @@ Missions name parts of their environment by special id too:
 
 Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py --check` finds 58 in the environment. The two it misses look like leftovers: `rag02`'s "BFG Taking Damage" names 4105, and an action in the network mission `anub1m` names 4901; neither environment has that id.
 
-**What the nodes hold.** The game's renderer (`sub_4DDB1C`) walks the same hierarchy. This is how it reads each opcode:
+**What the nodes hold.** The game's renderer (`render_hierarchy`, `0x4DDB1C`) walks the same hierarchy, through a jump table at `0x4DDADC`. It skips opcodes 6, 7, 8, 10, 13 and 14. This is how it reads the others:
 
 | Opcode | Holds |
 | --- | --- |
@@ -320,9 +321,12 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 4, translation | x, y, z (3 × i32) at `+0x04`. Flags at `+0x13`: 2 hides it |
 | 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`. Flags at `+0x37`: 2 hides it |
 | 9, switch | the state byte at `+0x07` picks the child shown |
-| 11 | an inside child at `+0x08` and an outside child at `+0x0C`, picked, as far as it has been read, by the camera's position against the volumes listed at `+0x10`. Flags at `+0x04`: 2 hides it |
+| 11, zone | an outside child at `+0x08` and an inside child at `+0x0C`. The inside child is drawn when the camera is inside any of the volumes listed at `+0x10` (count: the u8 at `+0x06`); otherwise the outside child. Flags at `+0x04`: 2 hides it |
+| 12, scale | a coordinate shift (u16 at `+0x04`), then a u16 count at `+0x06` and child pointers at `+0x08`. Below it, coordinates are in units of 2^(parent's shift − own shift) of the parent's, so a smaller shift means coarser units |
 
-A child sits in its parent's frame: world = R·v + t, where each node's translation is rotated by the rotation above it and its own rotation is multiplied onto that. Composed this way, 40,611 of the 40,916 nested bounding spheres lie inside their parents'. The 305 that don't all sit under opcodes 11 and 12, which are not understood yet. +z is up.
+A zone's volume is a convex region: a u8 plane count (3 to 6), then a 3 × 3 matrix whose rows are three plane normals (4.12 fixed point) at `+0x04` and their three distances at `+0x28`; with more than three planes, a second matrix at `+0x34` and its distances at `+0x58`. The camera is inside when n·p + d > 0 for every plane, where p is its position relative to the node; in all 418 zones, both children are groups. In the shipped files the outside child is a coarse stand-in and the inside child the detailed geometry: exported with every zone's outside child, `anub01` has 58 meshes; with every inside child, 507.
+
+A child sits in its parent's frame: world = s·R·v + t, where each node's translation is rotated by the rotation above it and its own rotation is multiplied onto that, and s is the scale that opcode 12 nodes set. Composed this way, 40,866 of the 40,916 nested bounding spheres lie inside their parents'. Of the 50 that don't, 49 are in the outside children of zones, whose coarse stand-ins reach past the zone's sphere, and one is under a switch in `dead03.dpc`. +z is up.
 
 **Meshes.** An opcode-0 node holds:
 
@@ -360,7 +364,7 @@ A smooth-shaded polygon with one colour word has one u16 per corner, each an ind
 
 The colour's byte order comes from the fog. The renderer blends polygon colours with the fog colour at `0x52D2AC`, and `fog_set_colour` (`0x4E7DF0`) puts the mission's fog red in bits 16-23 of that.
 
-`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Stretched sprites (type 1) are left out.
+`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, each zone's inside child, every scale applied, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Stretched sprites (type 1) are left out.
 
 **`.TPC` textures.** Each `.dpc` comes with a `.tpc` of the same name and timestamp. The loader `tpc_load` (`0x4D3BE8`) adds its textures to the game's table of 512 (`g_textures`, `0x12888F8`, 0x30 bytes each). `tools/tpc_tool.py` reads the files and writes their textures as PNG files. All 37 files in `structs` and the 59 in `units.ff` parse, 6,895 textures in all, and each file's records end exactly at its end.
 

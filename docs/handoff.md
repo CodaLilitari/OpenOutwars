@@ -10,16 +10,18 @@ The models and their textures are now readable end to end. What changed since th
 - **`.DPC` meshes and polygons are decoded:** vertices, the vertex normals that smooth-shaded polygons index, and each polygon's texture coordinates, texture index, blend mode and repeat flag. The game adds a file's first texture slot to each polygon's index when it loads.
 - **`dpc_tool.py --obj` exports textured models.** It writes an OBJ with an MTL and the PNG textures used. Rendered, the alien laborer and the levels `rag01` and `anub01` come out coherent, including the repeating wall textures.
 - **18 new symbols** for the texture loader, the model fix-up, the renderer and the fog colour ([reverse-engineering.md](reverse-engineering.md#models-and-textures)).
+- **Zones and scale nodes are decoded.** Opcode 11 draws a detailed inside child when the camera is inside one of its volumes and a coarse stand-in otherwise; opcode 12 rescales coordinates by powers of 2 from the shift in the `.dpc` header. With both applied, 40,866 of 40,916 bounding spheres sit inside their parents, and the exports come out whole.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:
 
 ```
 python tools/dpc_tool.py --obj out/rag01.obj path/to/structs/rag01.dpc
+python tools/obj_preview.py out/rag01.obj out/rag01.png --zoom 1.6
 python tools/tpc_tool.py --png out/textures path/to/structs/rag01.tpc
 ```
 
-Open the OBJ in Blender and set the textures to repeat. Unit models come out the same way once `tools/ff_tool.py` has extracted them from `units.ff`.
+`obj_preview.py` draws the export with its textures (it needs numpy and Pillow). Or open the OBJ in Blender and set the textures to repeat. Unit models come out the same way once `tools/ff_tool.py` has extracted them from `units.ff`.
 
 **Other agents.** Andrei can also run Kimi Code and Muse Code on jobs. Give each one its own branch and its own clone of the repo. These jobs split off cleanly:
 
@@ -48,7 +50,7 @@ Decoded and documented in [data-files.md](data-files.md):
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 442 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 449 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -80,7 +82,7 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **What's left in the models.** Opcodes 11 and 12, under which all 305 bounding spheres that leave their parents sit. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then the animations in `motion.ff`. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
+1. **What's left in the models.** Opcode 15, which the renderer handles at `0x4DE889`. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then the animations in `motion.ff`. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
 2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
 3. **Smaller gaps:**
    - the 19 effects of action kind 0 (switch at `0x484EA8`);

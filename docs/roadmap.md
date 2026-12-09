@@ -12,7 +12,7 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 
 ## Phase 1: map the binary (in progress)
 
-Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC` and `.TPC` formats ([data-files.md](data-files.md)). Details in [reverse-engineering.md](reverse-engineering.md).
+Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC` and `.TPC` formats ([data-files.md](data-files.md)). Models export as textured OBJ files, and `tools/obj_preview.py` renders an export, so each decode can be checked by eye. Details in [reverse-engineering.md](reverse-engineering.md).
 
 - Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
 - Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
@@ -30,7 +30,7 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 Each subsystem moves behind a platform layer (SDL2 by default), so nothing above it calls Windows directly. This is what keeps phase 4 cheap.
 
-- **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with a classic mode for parity and an enhanced mode with HD texture replacement ([renderer.md](renderer.md)).
+- **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with a classic mode for parity and an enhanced mode with HD texture replacement. [renderer.md](renderer.md) has the plan, and a list of what the original renderer does, read from its code, for classic mode to match.
 - **Input:** raw mouse, modern controllers, rebinding.
 - **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
 - **Networking:** two transports. One is DirectPlay-compatible; the other is modern, needs no port forwarding and lets browser and desktop players meet ([multiplayer.md](multiplayer.md)). The modern transport uses libdatachannel (WebRTC).
@@ -120,7 +120,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 The front page ([README.md](../README.md#next-steps)) carries a short copy of this list; change both together.
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Finish the models: opcodes 11 and 12, stretched sprites, the polygon fields still unknown, how the game numbers switch instances, and the animations in `motion.ff`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)
+2. Finish the models: opcode 15, stretched sprites, the polygon fields still unknown, how the game numbers switch instances, and the animations in `motion.ff`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)
 3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
