@@ -2,6 +2,8 @@
 
 These rules apply to human contributors and AI agents alike.
 
+Where the work stands and what to pick up next: [docs/handoff.md](docs/handoff.md).
+
 ## Never commit game files
 
 No executables or DLLs from the game, no data files, music, movies, voices, help files, extracted assets or screenshots of game art. Code, documentation, hashes, addresses and short identifying strings are fine. `.gitignore` blocks the common extensions, but check what you stage anyway.
