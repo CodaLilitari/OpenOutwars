@@ -62,13 +62,20 @@ The only Outwars modding tool ever released is SingleTrac's own Mission Builder.
 - **Review.** In the GUI, a patch an agent proposes shows as a before-and-after view, on the map and in the lists, for a person to accept or reject.
 - **Receipts.** Headless runs report what they read and wrote, with hashes.
 - **Agent skills.** Each tool ships short guides that tell an agent what to run at each step, as RED and Blender-Sith do.
-- **One format package.** `owformats`, a Python package grown from the readers in `tools/`, reads and writes every decoded format. The editor, the command-line tools and the Blender tools all use it, so each format is written once.
+- **One format crate.** `owformats`, a Rust crate ported from the readers in `tools/`, reads and writes every decoded format. The editor and its command-line tool and MCP server link it directly, and Python code, the Blender tools included, uses it as a Python module built with PyO3. Each format is written once. The Python tools stay as the reference: the crate must rebuild every shipped and fan-made file byte for byte, as they do.
 
 ### Mission editor
 
 A desktop application for Windows, Linux and macOS, modelled on RED. It doesn't run in a browser.
 
-- **Language: Python, with Qt 6 (PySide6) for the GUI.** All our format code is already Python and round-trips byte for byte. Blender's scripting is Python too, so the model tools share the same code. And it is the language our agents write and check most reliably. Missions are a few kilobytes, so speed is not a concern; Qt's graphics view draws a 2D map like the Builder's with ease. Schema-generating models (pydantic) give the agent interface its JSON Schemas for free. The alternatives are Rust with egui, one fast native binary but no code shared with Blender, or C++ with Qt as in RED.
+- **Language: Rust, with egui for the GUI.** Agents are first-class users of this tool, and Rust serves them best:
+  - one static binary per platform, which an agent can run anywhere without a Python environment or a Qt install, and which starts in milliseconds;
+  - the compiler checks agent-written code. Each operation is one variant of a Rust enum, so an operation that the GUI, the CLI or the MCP server fails to handle is a build error rather than a parity gap;
+  - the types that read and write patches also generate their JSON Schemas (serde and schemars), so the schemas can't drift from the code;
+  - the MCP server uses rmcp, the official Rust MCP SDK;
+  - egui_kittest drives an egui interface through its accessibility tree and takes image snapshots without a screen, so agents can test the GUI too.
+
+  On 9 December Andrei asked for the tools to suit agents as well as people. That tipped the choice from Python with PySide6, the first proposal, to Rust. Python stays for the reverse-engineering scripts, where quick experiments matter more.
 - **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names are checked against `Builder.exe` itself. It reads and writes v1.8 and v1.9 files.
 - **Beyond the Builder.** Trigger and action logic shown as readable sentences (as `mis_tool.py --script` prints it), validation while you edit, the mission lists (`outwars.mml` now, `outwars.cmp` once decoded), a custom-missions folder for OpenOutwars (so a custom mission no longer has to take an existing mission's name), and a test-play button that starts OpenOutwars on the mission through the engine hooks below.
 - **Headless.** Working names: `owedit` for the GUI, `owedit-agent` for the CLI (validate, plan, apply, diff two missions, render the map to an image, export JSON) and `owedit-mcp` for the MCP server, with the same command set in both, as RED's CLI and MCP server share theirs.
@@ -82,7 +89,7 @@ Modelled on our Blender-Sith fork; we don't fork Blender itself.
 - **An MCP companion** that runs bounded jobs on allowed files, with receipts and hashes, next to Blender's official MCP server.
 - **Audits that run without Blender,** in plain Python and NumPy, so an agent or CI can check a model against the game's limits before it ships.
 
-It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0 and is shared with it. The work starts once `.dpc`, `.tpc` and `motion.ff` are decoded, which needs the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
+It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0; the extension bundles its Python module as a wheel for each platform, which Blender's extension format supports. The work starts once `.dpc`, `.tpc` and `motion.ff` are decoded, which needs the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
 
 ### Agent hooks in the engine
 
