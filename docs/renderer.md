@@ -20,6 +20,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 ## Classic mode (parity)
 
 - The original resolution, scaled up by whole multiples, at the original 4:3 aspect.
+- The original's 30 fps cap, which PCGamingWiki reports.
 - The original's texture filtering, colour-key transparency, fog and lighting. The `.MIS` environment block carries per-mission colours and distances that look like fog and ambient light ([data-files.md](data-files.md)), so parity means applying them exactly as the original does.
 - Optional 16-bit colour dithering for the period look.
 - The menus, the HUD and the movies all go through the same layer.
@@ -27,7 +28,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 ## Enhanced mode
 
 - **Picture quality:** any resolution, widescreen with a corrected field of view, multisample anti-aliasing, anisotropic filtering, mipmaps, and a 24- or 32-bit depth buffer against z-fighting.
-- **High refresh rates.** It is not known yet whether the original ties its game logic to the frame rate. If it does, the logic keeps its original rate and the extra frames are interpolated.
+- **High refresh rates.** The original caps at 30 fps; whether its game logic is tied to that rate is not known yet. If it is, the logic keeps its original rate and the extra frames are interpolated.
 - **Later:** per-pixel lighting, normal maps, shadows and bloom, all possible within OpenGL 3.3.
 
 ## HD texture replacement

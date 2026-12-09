@@ -14,7 +14,7 @@ address,name,kind,confidence,comment
 00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
 00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
-0046DDA8,pickup_create,func,guess,"last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position)"
+0046DDA8,pickup_create,func,likely,"pickups, the last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position); the Mission Builder toolbar places pickups"
 00471C2C,hud_show_text,func,guess,shows a text message: .mis text actions and the end-of-mission banners
 00474830,unit_give_item,func,guess,"EAX item id, EDX unit index; action kind 2 command 5 (""Issue Mines"", item 2510)"
 0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
@@ -25,7 +25,7 @@ address,name,kind,confidence,comment
 004829C8,unit_orders_parse,func,likely,"EAX unit handle, EDX .mis pointer: i32 count, then 12 ints per order into unit +0xA8 (count byte at +0xA6), or into 0xA03918 for a negative handle; returns the bytes it used; kind switch table at 0x4829B0"
 00482B54,mission_reset_state,func,likely,clears the mission globals before a load
 00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
-00483258,mission_load_entities,func,likely,"walks the whole .mis: the header and environment that mission_load reads, then text lines, flags, counters, triggers, actions, nav points, objects, units (unit_create) with orders (unit_orders_parse) and a last table (sub_46DDA8); see tools/mis_tool.py"
+00483258,mission_load_entities,func,likely,"walks the whole .mis: the header and environment that mission_load reads, then text lines, flags, counters, triggers, actions, nav points, objects, units (unit_create) with orders (unit_orders_parse) and pickups (pickup_create); see tools/mis_tool.py"
 004843FC,triggers_update,func,likely,"tests the .mis triggers and runs the actions of those that fire; called from 0x43409A, probably once per frame"
 00484F30,action_run,func,likely,"EAX action index: runs one .mis action; kind switch at 0x484F10, unit commands at 0x484EF4, effects at 0x484EA8; flag and counter actions re-test the triggers"
 00485B98,trigger_match,func,likely,"EAX trigger, EDX event {u8 kind; i32 a, b, c, d}; nonzero when the trigger matches; kind switch at 0x485B7C"

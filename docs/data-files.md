@@ -55,7 +55,7 @@ Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error 
 - Positions are in file units, which the game multiplies by 32.
 - Angles are in degrees. The game keeps the low 16 bits and converts them to 4096 steps per turn.
 
-`tools/mis_tool.py` decodes the whole format. Each of the 41 shipped missions (27 campaign and 11 network in GOG, 3 in the trial) decodes with no bytes left over. All 41 are v1.9, so the v1.8 branch (no extra strings and ints in the environment block) is untested.
+`tools/mis_tool.py` decodes the whole format and rebuilds it: `--roundtrip` rebuilds every shipped mission byte for byte through JSON, and `--build` writes a mission from JSON. The files were made with SingleTrac's Mission Builder, which was released to players in 1998. Each of the 41 shipped missions (27 campaign and 11 network in GOG, 3 in the trial) decodes with no bytes left over. All 41 are v1.9, so the v1.8 branch (no extra strings and ints in the environment block) is untested.
 
 **Header.**
 
@@ -98,7 +98,7 @@ Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error 
 | nav points | label, 5 × i32, u8 | `g_navPoints` (`0xA01AC0`), max 100: x, y, z, two distances, a byte |
 | objects | label, model pstring, i16 type, 3 × i32 position, 3 × i32 angles, 8 bytes | names to `g_missionObjectNames`, positions to `g_missionObjectPos` (`0xA01864`) |
 | units | see below | created by `unit_create` (`0x412CC0`) |
-| last table | 6 × i32 | `sub_46DDA8`: an id, a distance, an int, then a position; max 64. The ids (2520, 2600) share a range with the mines that a "give item" action hands out (2510), so these are probably pickups |
+| pickups | 6 × i32 | `pickup_create` (`0x46DDA8`): an item id, a distance, an int, then a position; max 64. The Mission Builder's toolbar places pickups, and the ids (2520, 2600) share a range with the mines that a "give item" action hands out (2510) |
 
 The action's first int is an index into the triggers. All 706 actions in the GOG files point at a trigger that exists, and the labels pair up: in `Rag01`, "Misson Fail" points at "Woman Killed" and "Have Diabla Join" at "Player@rescuePoint".
 

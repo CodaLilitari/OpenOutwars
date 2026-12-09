@@ -12,7 +12,7 @@ Decoded and documented in [data-files.md](data-files.md):
 | --- | --- | --- |
 | `.ff` archives | confirmed from the code | `tools/ff_tool.py` |
 | `.SPT` shell scripts | tokenizer and the 87-keyword table; the dispatch is not mapped yet | none |
-| `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py` (`--script` prints a mission's logic) |
+| `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py`: `--script` prints a mission's logic, `--roundtrip` rebuilds every byte, and `--build` writes a mission from JSON |
 | `.RPC` ramps and `.GPC` groups | layout and consistency checks; some field meanings are observations only | `tools/ramp_tool.py` |
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
@@ -65,6 +65,8 @@ Rules that keep the code 64-bit-clean and portable:
    - hashes of the retail CD exe.
 7. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
 8. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
+9. **Mission Builder and fan content.** SingleTrac's Mission Builder was released to players in 1998, but no public archive has it, and no fan missions turned up. Andrei decides whether to ask the community.
+10. **Modding tools.** A visual mission editor built on `mis_tool.py` comes first. A Blender add-on (not a fork) follows once `.dpc`, `.tpc` and `motion.ff` are decoded ([roadmap](roadmap.md)).
 
 ## Gotchas
 

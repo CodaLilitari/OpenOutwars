@@ -50,6 +50,17 @@ Once everything is replaced, build a 64-bit executable that needs only the origi
   - **Multiplayer:** the modern transport only.
 - **Later, if wanted:** further targets, the way OpenJKDF2 has added them over time.
 
+## Modding tools
+
+The only Outwars modding tool ever released is SingleTrac's own Mission Builder. Ours:
+
+- **Mission editor.** The groundwork is done: `tools/mis_tool.py` decodes every shipped mission and rebuilds it byte for byte, and `--build` writes a mission from JSON, so missions can already be edited as text. Next:
+  - check that missions saved by the original Mission Builder round-trip too, once the community shares a copy;
+  - build a visual editor modelled on the Builder: nav points, models, units and pickups over the mission map, with triggers and actions in a list. It runs in the browser, next to browser play;
+  - let OpenOutwars load custom missions from a folder of their own. That lifts the old rule that a custom mission had to reuse an existing mission's name.
+- **Models: a Blender add-on, not a fork.** It will import and export the unit and structure files (`.dpc`), terrain (`.tpc`) and animations (`motion.ff`), and it gets written once those formats are decoded, which needs the file loaders rather than the whole decompilation. A fork would mean maintaining all of Blender's C and C++ against upstream for nothing an add-on can't do. The original pipeline, a customized MultiGen, is gone, and the add-on takes its place. The enhanced renderer can also take modern formats such as glTF for replacement models.
+- **Archives.** `tools/ff_tool.py` lists and extracts `.ff` archives. Adding packing would let mods ship as archives.
+
 ## Down the road: a Zone-style lobby
 
 Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Explorer 4.01 for Zone play ([multiplayer.md](multiplayer.md)). The goal is to do what jediknight.zone does for Jedi Knight: a lobby with the Zone's look and feel.
