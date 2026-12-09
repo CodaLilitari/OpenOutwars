@@ -403,6 +403,8 @@ Colours are 15-bit, with red in bits 10-14, green in 5-9 and blue in 0-4: the re
 
 The skeletons are Y-up, like the BioVision data. Each marine has one transform node with bone 0, the same in all 28, which turns Y-up into the game's Z-up.
 
+`dpc_tool.py --obj out.obj scout_ma.dpc --motion mwalk1.mc --frame 8` poses a model the way `motion_apply` does. Posed and drawn with `obj_preview.py`, the marines stride, run and fall in coherent poses, which a wrong rotation order would scramble.
+
 **Input settings in the registry.** The game keeps its controls under `HKLM\SOFTWARE\WOW6432Node\Microsoft\Games\Outwars\1.0.0`. The value names below are strings in `outwars.exe`. The sizes are those of known default values; the layouts are not decoded yet.
 
 | Value | Type | Size | Notes |

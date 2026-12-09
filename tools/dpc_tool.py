@@ -63,6 +63,7 @@ Standard library only; read-only.
 from __future__ import annotations
 
 import collections
+import math
 import struct
 import sys
 from pathlib import Path
@@ -252,7 +253,20 @@ class Mesh:
             yield poly, corners, uvs, normals
 
 
-def instances(d: Dpc, inside: bool = True):
+def angles_matrix(ax: float, ay: float, az: float) -> tuple[float, ...]:
+    """The game's angles_to_matrix (0x4C5DB0) as fractions: angles in 4096ths of
+    a turn, returned by rows as Ry(y) Rx(x) Rz(z), the way a transform node
+    stores its matrix at +0x04."""
+    turn = 2 * math.pi / 4096
+    sx, cx = math.sin(ax * turn), math.cos(ax * turn)
+    sy, cy = math.sin(ay * turn), math.cos(ay * turn)
+    sz, cz = math.sin(az * turn), math.cos(az * turn)
+    return (cy * cz + sy * sx * sz, sy * sx * cz - cy * sz, sy * cx,
+            cx * sz, cx * cz, -sx,
+            cy * sx * sz - sy * cz, cy * sx * cz + sy * sz, cy * cx)
+
+
+def instances(d: Dpc, inside: bool = True, pose: dict | None = None):
     """Meshes as the level starts: (mesh offset, rotation, translation, scale) for each one drawn.
 
     Takes the highest level of detail, each switch's and animation's current
@@ -261,6 +275,9 @@ def instances(d: Dpc, inside: bool = True):
     hidden nodes. Coordinates under a scale node (opcode 12) are scaled to the
     root's units: the header's shift at +0x10 is the root's, and each scale
     node sets its own.
+
+    A pose, {"angles": {bone: (x, y, z)}, "root": (x, y, z)}, replaces bone
+    nodes' rotations and bone 1's translation, as motion_apply (0x4159AC) does.
     """
     b = d.data
     hidden_flag = {1: 0x15, 4: 0x13, 5: 0x37, 11: 0x04}
@@ -292,16 +309,21 @@ def instances(d: Dpc, inside: bool = True):
             t = struct.unpack_from("<3i", b, o + 4)
             move = tuple(m + scale * r for m, r in zip(move, mat_vec(rot, t)))
         elif op == 5:
-            m = struct.unpack_from("<9i", b, o + 4)
-            local = tuple(tuple(m[j * 3 + i] / 4096 for j in range(3)) for i in range(3))
+            m = tuple(v / 4096 for v in struct.unpack_from("<9i", b, o + 4))
             t = struct.unpack_from("<3i", b, o + 0x28)
+            bone = struct.unpack_from("<H", b, o + 0x34)[0]
+            if pose and bone in pose["angles"]:
+                m = angles_matrix(*pose["angles"][bone])
+                if bone == 1:
+                    t = pose["root"]
+            local = tuple(tuple(m[j * 3 + i] for j in range(3)) for i in range(3))
             move = tuple(m_ + scale * r for m_, r in zip(move, mat_vec(rot, t)))
             rot = mat_mul(rot, local)
         stack.extend((k, rot, move, scale, shift) for k in reversed(kids))
     return out
 
 
-def write_obj(d: Dpc, path: str, name: str, tpc=None) -> tuple[int, int, int]:
+def write_obj(d: Dpc, path: str, name: str, tpc=None, pose: dict | None = None) -> tuple[int, int, int]:
     """Write every mesh instance as one OBJ object; returns (objects, faces, textures).
 
     With the paired .tpc (a tpc_tool.Tpc), also writes an .mtl and one PNG per
@@ -316,7 +338,7 @@ def write_obj(d: Dpc, path: str, name: str, tpc=None) -> tuple[int, int, int]:
     materials: dict[str, list[str]] = {}
     current = None
     meshes: dict[int, Mesh] = {}
-    found = instances(d)
+    found = instances(d, pose=pose)
     for o, rot, move, scale in found:
         mesh = meshes.setdefault(o, Mesh(d, o))
         lines.append(f"o mesh_{o:06x}" + (f"_id{mesh.special_id}" if mesh.special_id else ""))
@@ -449,8 +471,24 @@ def main(argv: list[str]) -> int:
         print("\n".join(lines))
         return status
     if args[:1] == ["--obj"]:
+        pose = None
+        if "--motion" in args:
+            i = args.index("--motion")
+            frame = 0
+            if "--frame" in args:
+                j = args.index("--frame")
+                frame = int(args[j + 1])
+                del args[j:j + 2]
+                i = args.index("--motion")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import mc_tool
+            motion = mc_tool.Motion(Path(args[i + 1]).read_bytes())
+            del args[i:i + 2]
+            pose = {"angles": {c: motion.frames[frame][c] for c in range(1, mc_tool.VECTORS)},
+                    "root": motion.root(frame)}
         if len(args) not in (3, 4):
-            print("usage: dpc_tool.py --obj out.obj path/to/file.dpc [path/to/file.tpc]", file=sys.stderr)
+            print("usage: dpc_tool.py --obj out.obj path/to/file.dpc [path/to/file.tpc] [--motion file.mc [--frame N]]",
+                  file=sys.stderr)
             return 2
         source = Path(args[2])
         d = Dpc(source.read_bytes())
@@ -463,7 +501,7 @@ def main(argv: list[str]) -> int:
             tpc = tpc_tool.Tpc(tpc_path.read_bytes())
             if tpc.timestamp != d.timestamp:
                 print(f"warning: {tpc_path.name} was built at a different time from {source.name}", file=sys.stderr)
-        objects, faces, textures = write_obj(d, args[1], source.name, tpc)
+        objects, faces, textures = write_obj(d, args[1], source.name, tpc, pose)
         extra = f", {textures} textures from {tpc_path.name}" if tpc is not None else ", no .tpc found"
         print(f"wrote {args[1]}: {objects} meshes, {faces} faces{extra}")
         return 0
