@@ -14,6 +14,7 @@ address,name,kind,confidence,comment
 0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
 00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
 00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
+00455260,net_start,func,likely,passes the network object (g_net) and the application GUID (g_appGuid) to net_init
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
 0046DDA8,pickup_create,func,likely,"pickups, the last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position); the Mission Builder toolbar places pickups"
 00471C2C,hud_show_text,func,guess,shows a text message: .mis text actions and the end-of-mission banners
@@ -86,6 +87,10 @@ address,name,kind,confidence,comment
 004D4024,textures_fit_memory,func,guess,seems to shrink textures to fit memory; skips those with .tpc flag 0x40
 004D4EA4,render_mesh,func,likely,"draws one mesh's polygons: texture word & 0x1FF, coordinate offset from polygon +0x13, semi-transparency from the GPU command byte"
 004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
+004D9CB0,net_init,func,likely,"EAX network object, EDX application GUID, kept at +0x2BC8; creates the provider list and helpers"
+004D9F24,net_build_address,func,likely,"DirectPlayLobbyCreate, then IDirectPlayLobby2A::CreateCompoundAddress for modem and TCP/IP addresses; reads no lobby connection settings"
+004DAA60,net_host,func,likely,fills the DPSESSIONDESC2 at +0x2BD8 with the application GUID and calls Open with DPOPEN_CREATE
+004DAF7C,net_join,func,likely,copies the application and instance GUIDs into the session description and calls Open with DPOPEN_JOIN | DPOPEN_RETURNSTATUS
 004DD470,dpc_fixup,func,likely,"fixes up a loaded .dpc's pointers (a mesh's +4, +8 and +0xC); EBX: a texture slot to add to its polygons through mesh_relocate_textures"
 004DD9C0,mesh_relocate_textures,func,confirmed,"EAX mesh, EDX slot; adds the slot to the low 9 bits of every textured polygon's texture word"
 004DDB1C,render_hierarchy,func,likely,"walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37"
@@ -97,6 +102,7 @@ address,name,kind,confidence,comment
 004F0D8C,d3d_set_texture_filter,func,likely,"EDX nonzero: linear, else nearest; Direct3D render states 17 and 18 (TEXTUREMAG, TEXTUREMIN)"
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
+004F7900,net_probe_providers,func,likely,"DirectPlayCreate on each service provider in a list, then Close and Release; sets +0x8C on those that fail"
 005000D6,strncpy,func,likely,"Watcom C library: eax=dst, edx=src, ebx=n; zero-pads"
 005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
@@ -368,9 +374,11 @@ address,name,kind,confidence,comment
 0051D88E,j_ImmSetOpenStatus,thunk,confirmed,IMM32.dll!ImmSetOpenStatus
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
+00526734,g_appGuid,data,confirmed,"{AC660000-8AF9-11D0-A8BC-00A0C9008A48}, the DirectPlay application GUID of every session; the trial has it at 0x5274C0"
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
 0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
+0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
 009FF620,g_missionStructsName,data,likely,"the .mis Environment Database (Mission Builder name), a .dpc file with the extension stripped, e.g. ""rag01"""

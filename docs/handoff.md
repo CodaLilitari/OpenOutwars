@@ -10,6 +10,7 @@ The models and their textures are now readable end to end. What changed since th
 - **`.DPC` meshes and polygons are decoded:** vertices, the vertex normals that smooth-shaded polygons index, and each polygon's texture coordinates, texture index, blend mode and repeat flag. The game adds a file's first texture slot to each polygon's index when it loads.
 - **`dpc_tool.py --obj` exports textured models.** It writes an OBJ with an MTL and the PNG textures used. Rendered, the alien laborer and the levels `rag01` and `anub01` come out coherent, including the repeating wall textures.
 - **18 new symbols** for the texture loader, the model fix-up, the renderer and the fog colour ([reverse-engineering.md](reverse-engineering.md#models-and-textures)).
+- **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:
 
@@ -47,7 +48,7 @@ Decoded and documented in [data-files.md](data-files.md):
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 434 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 442 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -81,21 +82,20 @@ Rules that keep the code 64-bit-clean and portable:
 
 1. **What's left in the models.** Opcodes 11 and 12, under which all 305 bounding spheres that leave their parents sit. Stretched sprites (polygon type 1). Polygon fields `+0x01`, `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then the animations in `motion.ff`. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
 2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
-3. **Retail DirectPlay application GUID.** The exe does not hold it as a string, as immediate stores, or as plain data ([multiplayer.md](multiplayer.md)). The next place to look is the `DPSESSIONDESC2` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` is at `+0x18`. Once it is known, we can ship a `.reg` file for lobby launchers.
-4. **Smaller gaps:**
+3. **Smaller gaps:**
    - the 19 effects of action kind 0 (switch at `0x484EA8`);
    - what action kind 5 does exactly;
    - how the game uses the atmosphere fields at `0xA031CA`–`0xA031F6` (fog, clip range, lantern), which the renderer will need;
    - the striker flag (unit flag 0x10, `g_strikerUnitIndex`) and the byte `0xA03805` that its Initialize action sets;
    - the ramp fields: find the code that reads `g_world + 0`.
-5. **From the roadmap:**
+4. **From the roadmap:**
    - a live TCP/IP test between two GOG installs;
    - classifying the 246 functions that differ between the trial and retail;
    - hashes of the retail CD exe.
-6. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
-7. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
-8. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. `Builder.exe` has been read statically, never run ([reverse-engineering.md](reverse-engineering.md#the-mission-builder)), and its names for every `.MIS` field are now in `mis_tool.py`, data-files.md and the symbol map. The mission editor should use them.
-9. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Rust (egui for the GUI, rmcp for the MCP server), built on an `owformats` crate ported from `tools/`, whose Python tools stay as the byte-for-byte reference. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).
+5. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
+6. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
+7. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. `Builder.exe` has been read statically, never run ([reverse-engineering.md](reverse-engineering.md#the-mission-builder)), and its names for every `.MIS` field are now in `mis_tool.py`, data-files.md and the symbol map. The mission editor should use them.
+8. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Rust (egui for the GUI, rmcp for the MCP server), built on an `owformats` crate ported from `tools/`, whose Python tools stay as the byte-for-byte reference. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).
 
 ## Gotchas
 

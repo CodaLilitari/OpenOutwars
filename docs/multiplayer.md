@@ -33,7 +33,19 @@ From the game's readme and Microsoft's support articles ([Q184602](https://www.i
 Things to confirm in a live test:
 
 - **The CD/Spawn rule.** GOG's patched CD finder always reports a disc (see [binary-notes.md](binary-notes.md)), so every GOG install should count as a CD holder. Unverified.
-- **Lobby registration.** Lobby-based launchers find DirectPlay games through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself (GUID `{B413D940-C963-11D1-BA1D-00104B2C6C78}`); the retail exe has no such code, so the retail installer must have done it, and GOG's installer writes no DirectPlay keys. Recovering the retail application GUID would let us ship a `.reg` file for lobby launchers. Where it is not: the retail exe has no GUID string, no GUID built from immediate stores, and no 1990s-style GUID in its data except the DirectX ones from Microsoft's GUID library (the table at `0x5262A4`). The trial's GUID does not appear in it either. The next place to look is the session description that the network library passes to `EnumSessions` and `Open` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` sits at offset `0x18` of a `DPSESSIONDESC2`. It may turn out to be `GUID_NULL`, which matches any session.
+- **Lobby launch.** The trial registers itself for DirectPlay lobbies, but neither build reads a lobby's connection settings (see below), so a lobby could start the game and nothing more. How the Internet Gaming Zone launched it is unknown.
+
+### Sessions and lobbies
+
+Both builds give their sessions the application GUID `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}` (retail `0x526734`, trial `0x5274C0`):
+
+- At start-up the game hands that GUID to its network library (`0x455260` calls `net_init`, `0x4D9CB0`), which keeps a pointer to it at `+0x2BC8` of its network object.
+- Before hosting, the library copies it into the `guidApplication` field of a `DPSESSIONDESC2` and calls `Open` with `DPOPEN_CREATE` (`0x4DAA9F`).
+- Before joining, it copies it again, with the session's instance GUID, and calls `Open` with `DPOPEN_JOIN | DPOPEN_RETURNSTATUS` (`0x4DAFCD`).
+
+DirectPlay lists only sessions whose application GUID matches, so the trial and retail should see each other's games; whether they can play together is untested. An earlier survey missed the GUID because it sits right after two Direct3D interface IDs (`0x526714`, `0x526724`).
+
+Lobbies work differently. Lobby-based launchers find a DirectPlay game through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself, as `Outwars Trial 1.0.0` with a different GUID, `{B413D940-C963-11D1-BA1D-00104B2C6C78}`. The retail exe has no such code, and GOG's installer writes no DirectPlay keys. But neither build can be connected by a lobby: each creates a lobby object only to build modem and TCP/IP addresses with `CreateCompoundAddress` (`0x4D9F24`, trial `0x4D92C4`), and neither ever calls `GetConnectionSettings`. A registry entry would let a lobby start the game, but the players would still host or join from its own screens. So we don't ship a `.reg` file; OpenOutwars' own lobby will do the connecting, and the hook DLL could teach the original exe to take a lobby's settings.
 
 ## Modernisation plan
 

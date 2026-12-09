@@ -108,7 +108,7 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 
 - **Rooms, chat and game lists** in the Zone's style, both on the web and inside the game.
 - **One service.** It grows out of the lobby and signalling service that the modern transport needs anyway, so there is only one thing to host.
-- **Joining from the lobby.** OpenOutwars and the browser build join directly from the lobby. The original exe could join too: it imports DirectPlay's lobby API, which is how the Zone launched games, but that needs the retail application GUID (an open thread).
+- **Joining from the lobby.** OpenOutwars and the browser build join directly from the lobby. The original exe can't be connected by a lobby: it uses DirectPlay's lobby API only to build addresses and never reads a lobby's connection settings ([multiplayer.md](multiplayer.md#sessions-and-lobbies)). Players on the original exe would join by address, unless the hook DLL adds lobby support.
 - **Our own name and artwork.** Evoke the Zone's style without Microsoft's names or logos.
 
 ## Matching decompilation (optional, parallel)
@@ -121,7 +121,7 @@ The front page ([README.md](../README.md#next-steps)) carries a short copy of th
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
 2. Finish the models: opcodes 11 and 12, stretched sprites, the polygon fields still unknown, how the game numbers switch instances, and the animations in `motion.ff`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)
-3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
+3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
 6. Record hashes of the retail CD exe, from anyone who has the discs.
