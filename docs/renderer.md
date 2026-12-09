@@ -12,7 +12,7 @@ The level above it is already found: `render_hierarchy` (`0x4DDB1C`) walks each 
 
 ## What the original draws
 
-Classic mode has to match each of these. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
+Both classic modes (below) have to match each of these; where the original's software and Direct3D paths differ, the list says so. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
 
 - **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance (scaled by the detail level, below), an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
 - **Meshes.** Triangles and quads, culled when they face away; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
@@ -55,11 +55,18 @@ Not chosen: bgfx (C++, with its own shader toolchain) and raw Vulkan (a lot of c
 
 Game code talks only to our renderer interface, never to a backend, so the second backend stays a contained job.
 
-## Classic mode (parity)
+## Classic modes (parity)
+
+The original has two renderers, a software one and a Direct3D one, and they don't draw the same picture. So classic mode comes in two versions, one for each (decided with Andrei, 9 December). They are settings of our one renderer, not two renderers: each way the original's two paths differ becomes a switch, traced to its address.
+
+- **Classic: Direct3D** follows the hardware path: one fog rate, the mean over the three colour channels, and filtered textures except those flagged 0x80. In 1998 this path's look also depended on each player's card and driver, so this version means the path's rules on today's hardware, not one exact picture.
+- **Classic: Software** follows the software rasteriser (`0x4FBF38` and the functions around it): a fog rate for each colour channel, and whatever else it does differently, which is still to read. A software renderer draws the same pixels on every machine, so this version is the better target for automated screenshot comparisons with the original.
+
+Both versions share the rest:
 
 - The original resolution, scaled up by whole multiples, at the original 4:3 aspect.
 - The original's 30 fps cap, which PCGamingWiki reports.
-- The original's texture filtering, colour-key transparency, fog and lighting, with the `.MIS` atmosphere block and the detail level applied as the original applies them (above). The software renderer fogs each colour channel at its own rate and the Direct3D path averages them, so classic mode has to pick which of the two to match.
+- The original's texture filtering, colour-key transparency, fog and lighting, with the `.MIS` atmosphere block and the detail level applied as the original applies them (above).
 - Optional 16-bit colour dithering for the period look.
 - The menus, the HUD and the movies all go through the same layer.
 
@@ -67,6 +74,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 
 - **Picture quality:** any resolution, widescreen with a corrected field of view, multisample anti-aliasing, anisotropic filtering, mipmaps, and a 24- or 32-bit depth buffer against z-fighting.
 - **High refresh rates.** The original caps at 30 fps; whether its game logic is tied to that rate is not known yet. If it is, the logic keeps its original rate and the extra frames are interpolated.
+- **Classic switches, one at a time.** Any of the classic modes' switches can be turned on by itself, such as the software path's per-channel fog at any resolution.
 - **Later:** per-pixel lighting, normal maps, shadows and bloom, all possible within OpenGL 3.3.
 
 ## HD texture replacement

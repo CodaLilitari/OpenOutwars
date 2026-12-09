@@ -30,7 +30,7 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 Each subsystem moves behind a platform layer (SDL2 by default), so nothing above it calls Windows directly. This is what keeps phase 4 cheap.
 
-- **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with a classic mode for parity and an enhanced mode with HD texture replacement. [renderer.md](renderer.md) has the plan, and a list of what the original renderer does, read from its code, for classic mode to match.
+- **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with two classic modes for parity, one for each of the original's renderers (software and Direct3D), and an enhanced mode with HD texture replacement. [renderer.md](renderer.md) has the plan, and a list of what the original renderer does, read from its code, for classic mode to match.
 - **Input:** raw mouse, modern controllers, rebinding.
 - **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
 - **Networking:** two transports. One is DirectPlay-compatible; the other is modern, needs no port forwarding and lets browser and desktop players meet ([multiplayer.md](multiplayer.md)). The modern transport uses libdatachannel (WebRTC).
