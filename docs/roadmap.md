@@ -52,14 +52,49 @@ Once everything is replaced, build a 64-bit executable that needs only the origi
 
 ## Modding tools
 
-The only Outwars modding tool ever released is SingleTrac's own Mission Builder. Ours:
+The only Outwars modding tool ever released is SingleTrac's own Mission Builder. Every tool we build has two front doors: a GUI for people and a headless interface for agents, over the same operations. Andrei's rule is agentic hooks in everything. The pattern comes from two of our other projects: [RED](https://github.com/CodaLilitari/RED), our Sith level editor, whose Qt editor, `red-agent` CLI and `red-mcp` server share one editing core, and our [Blender-Sith fork](https://github.com/CodaLilitari/blender-sith).
 
-- **Mission editor.** The groundwork is done: `tools/mis_tool.py` decodes every shipped mission and rebuilds it byte for byte, and `--build` writes a mission from JSON, so missions can already be edited as text. Next:
-  - check that missions saved by the original Mission Builder round-trip too, once the community shares a copy;
-  - build a visual editor modelled on the Builder: nav points, models, units and pickups over the mission map, with triggers and actions in a list. It runs in the browser, next to browser play;
-  - let OpenOutwars load custom missions from a folder of their own. That lifts the old rule that a custom mission had to reuse an existing mission's name.
-- **Models: a Blender add-on, not a fork.** It will import and export the unit and structure files (`.dpc`), terrain (`.tpc`) and animations (`motion.ff`), and it gets written once those formats are decoded, which needs the file loaders rather than the whole decompilation. A fork would mean maintaining all of Blender's C and C++ against upstream for nothing an add-on can't do. The original pipeline, a customized MultiGen, is gone, and the add-on takes its place. The enhanced renderer can also take modern formats such as glTF for replacement models.
-- **Archives.** `tools/ff_tool.py` lists and extracts `.ff` archives. Adding packing would let mods ship as archives.
+### The shared pattern
+
+- **One operation registry.** Every change is a named operation with a JSON Schema (Draft 2020-12): place a unit, move a pickup, add a trigger, set the fog. The GUI, the command-line tool and the MCP server all call the same operations, so anything a person can do, an agent can do, and the other way round.
+- **Inspect, plan, apply.** An agent reads the mission, sends a patch of 1 to 1000 operations, gets a preview of what would change, and applies the patch whole or not at all. The tool prints its own schemas.
+- **Checks before writing.** Output goes to a new file; the original is never overwritten. Before anything is written, the result must rebuild byte for byte, stay within the game's limits (50 triggers, 64 pickups, 100 nav points and so on), keep its references valid (actions to triggers, units to the header's unit list), and name only files that exist in the player's install.
+- **Review.** In the GUI, a patch an agent proposes shows as a before-and-after view, on the map and in the lists, for a person to accept or reject.
+- **Receipts.** Headless runs report what they read and wrote, with hashes.
+- **Agent skills.** Each tool ships short guides that tell an agent what to run at each step, as RED and Blender-Sith do.
+- **One format package.** `owformats`, a Python package grown from the readers in `tools/`, reads and writes every decoded format. The editor, the command-line tools and the Blender tools all use it, so each format is written once.
+
+### Mission editor
+
+A desktop application for Windows, Linux and macOS, modelled on RED. It doesn't run in a browser.
+
+- **Language: Python, with Qt 6 (PySide6) for the GUI.** All our format code is already Python and round-trips byte for byte. Blender's scripting is Python too, so the model tools share the same code. And it is the language our agents write and check most reliably. Missions are a few kilobytes, so speed is not a concern; Qt's graphics view draws a 2D map like the Builder's with ease. Schema-generating models (pydantic) give the agent interface its JSON Schemas for free. The alternatives are Rust with egui, one fast native binary but no code shared with Blender, or C++ with Qt as in RED.
+- **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names are checked against `Builder.exe` itself. It reads and writes v1.8 and v1.9 files.
+- **Beyond the Builder.** Trigger and action logic shown as readable sentences (as `mis_tool.py --script` prints it), validation while you edit, the mission lists (`outwars.mml` now, `outwars.cmp` once decoded), a custom-missions folder for OpenOutwars (so a custom mission no longer has to take an existing mission's name), and a test-play button that starts OpenOutwars on the mission through the engine hooks below.
+- **Headless.** Working names: `owedit` for the GUI, `owedit-agent` for the CLI (validate, plan, apply, diff two missions, render the map to an image, export JSON) and `owedit-mcp` for the MCP server, with the same command set in both, as RED's CLI and MCP server share theirs.
+- **Later:** a 3D view, once `.dpc` and `.tpc` are decoded.
+
+### Models: Blender tools with agent hooks
+
+Modelled on our Blender-Sith fork; we don't fork Blender itself.
+
+- **A Blender extension** that imports and exports units and structures (`.dpc`), terrain (`.tpc`) and animations (`motion.ff`).
+- **An MCP companion** that runs bounded jobs on allowed files, with receipts and hashes, next to Blender's official MCP server.
+- **Audits that run without Blender,** in plain Python and NumPy, so an agent or CI can check a model against the game's limits before it ships.
+
+It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0 and is shared with it. The work starts once `.dpc`, `.tpc` and `motion.ff` are decoded, which needs the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
+
+### Agent hooks in the engine
+
+- **Headless mode:** no window, renderer or sound, with a fixed timestep and seeded randomness so that a run repeats exactly.
+- **Control:** an MCP server and a plain JSON interface to load a mission, step frames, read state (units, positions, flags, counters, which triggers fired), send input and capture frames offscreen.
+- **Parity traces:** in phase 2 the hook DLL records the same state traces from the original exe, so the two can be compared frame by frame. That is how each replaced function gets tested.
+- **Replays:** recorded input that plays back to the same result, for regression tests.
+- **Fan-made missions** join the test set: they must play the same in OpenOutwars as in the original.
+
+### Archives
+
+`tools/ff_tool.py` lists and extracts `.ff` archives. Adding packing would let mods ship as archives.
 
 ## Down the road: a Zone-style lobby
 
@@ -78,7 +113,8 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
 2. Find where the structure ids that `.MIS` triggers and actions use (4003, 4901) are defined; the mission's `structs\NAME.dpc` is the likeliest place. Then decode `.DPC` and `.TPC`. (Done so far: the `.MIS` layout and its trigger and action kinds, which `tools/mis_tool.py --script` prints, and the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads.)
-3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
-4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
-5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
-6. Record hashes of the retail CD exe, from anyone who has the discs.
+3. Name the `.MIS` fields that are still unknown by reading `Builder.exe` statically, without running it.
+4. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
+5. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
+6. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
+7. Record hashes of the retail CD exe, from anyone who has the discs.

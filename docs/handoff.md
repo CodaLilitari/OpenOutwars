@@ -67,7 +67,7 @@ Rules that keep the code 64-bit-clean and portable:
 7. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
 8. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
 9. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. Next: read `Builder.exe` statically, never running it, to name the unknown `.MIS` fields.
-10. **Modding tools.** A visual mission editor built on `mis_tool.py` comes first. A Blender add-on (not a fork) follows once `.dpc`, `.tpc` and `motion.ff` are decoded ([roadmap](roadmap.md)).
+10. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Python with PySide6, built on an `owformats` package grown from `tools/`. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).
 
 ## Gotchas
 
