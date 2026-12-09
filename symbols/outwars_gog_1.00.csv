@@ -7,7 +7,8 @@ address,name,kind,confidence,comment
 004143E0,unit_activate,func,likely,"EAX unit index; action kind 2 command 0 (labels such as ""Reinforce 1"")"
 00414620,unit_set_invulnerable,func,likely,"EAX unit index, EDX on/off; .mis load flag 0x02 and action kind 2 arg 1 (""Diabla vulnerable"")"
 004146A0,unit_join_player,func,guess,"EAX unit index; action kind 2 command 6 (""Have Diabla Join"")"
-004146F4,unit_set_dormant,func,guess,"EAX unit index, EDX on/off; .mis load flag 0x04 and action kind 2 arg 2; turning it off ""activates"" units in the data"
+004146F4,unit_set_unarmed,func,likely,"EAX unit index, EDX on/off; .mis unit flag 0x04, which the Mission Builder labels Unarmed, and action kind 2 flag 2 (Anub02's ""ActivateStriker"" clears it on a strike craft)"
+00414774,unit_set_wounded,func,likely,"EAX unit index; called for .mis unit flag 0x08, which the Mission Builder labels Wounded; sets each member's 16-bit values at +0x20 and +0x22 to a third of the first"
 00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
 00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
 0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
@@ -359,36 +360,55 @@ address,name,kind,confidence,comment
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
-009FF620,g_missionStructsName,data,likely,"structs base name from the .mis (extension stripped), e.g. ""rag01"""
-009FF75C,g_missionObjectCount,data,likely,"object count: header list A, then again from the body object table"
-009FF760,g_missionUnitTypeCount,data,likely,count of unit-type .dpc names in the .mis
-009FF764,g_missionObjectNames,data,likely,"object model names (extension stripped), 300-byte slots"
-00A000C4,g_missionUnitTypes,data,likely,"unit-type names (extension stripped), 300-byte slots"
+009FF620,g_missionStructsName,data,likely,"the .mis Environment Database (Mission Builder name), a .dpc file with the extension stripped, e.g. ""rag01"""
+009FF75C,g_missionObjectCount,data,likely,"count of the .mis header's Model Files list, then of the body's object table"
+009FF760,g_missionUnitTypeCount,data,likely,count of the .mis header's Unit Files list
+009FF764,g_missionObjectNames,data,likely,"the .mis Model Files, then the objects' models (extension stripped), 300-byte slots"
+00A000C4,g_missionUnitTypes,data,likely,"the .mis Unit Files (extension stripped), 300-byte slots"
 00A015DC,g_missionTextLines,data,likely,"5 text lines from the .mis body, 0x81 bytes each"
 00A01864,g_missionObjectPos,data,likely,"object positions (x, y, z, scaled by 32), 12 bytes each"
-00A01988,g_missionTitle,data,likely,mission title string from the .mis
+00A01904,g_missionMultiplayer,data,likely,"the .mis Multi-Player Mission flag (Mission Builder name), 0 or 1"
+00A01908,g_missionDefaultCodename,data,likely,"string; the .mis Default Codename, e.g. ""Hide and Seek"""
+00A01988,g_missionTitle,data,likely,"the .mis title, which the Mission Builder calls Mission Description"
+00A01A08,g_missionMaxPlayers,data,likely,the .mis Maximum Players
+00A01A0C,g_missionGameType,data,likely,"the .mis Default Game Type: 0 Free For All, 1 Assassin, 2 Smear The Cyborg, 3 Team War, 4 Capture The Flag, 5 Battlesuit Rugby"
+00A01A10,g_missionGameOptions,data,likely,"byte; the .mis Game Defaults: 0x01 Open Game, 0x02 Player Regeneration, 0x04 Pickup Regeneration, 0x08 Allow Radar, 0x10 Allow Target IDs"
+00A01A14,g_missionTechLevel,data,likely,the .mis Tech Level
 00A01A18,g_missionFlags,data,likely,"mission flag variables (bytes, max 32)"
 00A01A38,g_missionFlagCount,data,likely,count of g_missionFlags
 00A01A3C,g_missionCounters,data,likely,"mission counter variables (ints, max 32)"
 00A01ABC,g_missionCounterCount,data,likely,count of g_missionCounters
-00A01AC0,g_navPoints,data,likely,"nav points: x, y, z and two distances (scaled by 32), then a byte; 0x18 bytes each, max 100"
+00A01AC0,g_navPoints,data,likely,"nav points: x, y, z, acceptance and deviation radius (scaled by 32), then a flags byte (bit 0 invisible); 0x18 bytes each, max 100"
 00A02420,g_navPointCount,data,likely,count of g_navPoints
-00A02424,g_spawnPointCount,data,likely,"byte; units with .mis flag 0x20 become spawn points, max 30"
+00A02424,g_spawnPointCount,data,likely,"byte; units with .mis flag 0x20 (the Mission Builder's Player) become spawn points, max 30"
 00A02428,g_spawnPointPos,data,likely,"spawn point positions, 12 bytes each"
 00A02590,g_spawnPointAngles,data,likely,"spawn point angles, 3 x i16 (4096 per turn), 8 bytes each"
 00A02680,g_spawnListSide0,data,likely,up to 10 spawn point indices for side 0; count byte at 0xA0269E
 00A0268A,g_spawnListSide1,data,likely,up to 10 spawn point indices for side 1; count byte at 0xA0269F
 00A02694,g_spawnListOther,data,likely,up to 10 spawn point indices for other sides; count byte at 0xA026A0
+00A026D4,g_missionGliderStart,data,likely,byte; 1 when the .mis Mission Start is Glider Wing (2)
 00A026EC,g_triggerCount,data,likely,count of g_triggers
 00A026F0,g_triggers,data,likely,"triggers: kind byte, then 4 ints; 0x14 bytes each, max 50"
 00A02AD8,g_actionCount,data,likely,count of g_actions
 00A02ADC,g_actions,data,likely,"actions: trigger index, kind byte, then 4 ints; 0x18 bytes each"
-00A031AC,g_missionLimits,data,guess,6 ints from the environment block (+/-32000 when unused); flag bytes at 0xA031C4
-00A031F8,g_missionMapImage,data,likely,"map image file name from the .mis, e.g. rag01m1.pcx"
-00A03804,g_playerUnitIndex,data,likely,byte; index of the unit with .mis flag 0x10
+00A031AC,g_missionBounds,data,likely,"6 ints: the .mis Boundaries north, south, east, west, top, bottom (Mission Builder default +/-32000); type bytes at 0xA031C4: 0 soft, 1 hard, 2 death"
+00A031CA,g_missionFogOn,data,likely,byte; the .mis Atmosphere page's Fog On
+00A031CB,g_missionFogRgb,data,likely,3 bytes; the .mis fog colour
+00A031D0,g_missionFogRange,data,likely,the .mis fog range
+00A031D4,g_missionFogPower,data,likely,"3 floats, 0 to 1; the .mis fog power per colour channel"
+00A031E0,g_missionBackgroundRgb,data,likely,3 bytes; the .mis background colour
+00A031E4,g_missionClipRange,data,likely,the .mis clip range (Mission Builder default 1000)
+00A031E8,g_missionSensorDegradation,data,likely,"the .mis sensor degradation, 0 to 1000"
+00A031EC,g_missionLanternRange,data,likely,the .mis lantern range; the lantern intensity follows at 0xA031F0
+00A031F4,g_missionSoundUseSpecialId,data,likely,"i16; the .mis Sound setting Use Special ID (1 in the campaign, 0 in network missions); the CD track (0 to 127) follows at 0xA031F6"
+00A031F8,g_missionMapFiles,data,likely,"the .mis Map Files, 300-byte slots: the first (e.g. rag01m1.pcx) in every version, three more in v1.9"
+00A036A8,g_missionMapZ,data,likely,"4 x (minZ, maxZ) ints, one pair per map file (.mis v1.9)"
+00A036C8,g_missionMapDimensions,data,likely,"2 ints: the .mis map Dimensions X, Y; the map Offset X, Y follows at 0xA036D0"
+00A036D8,g_missionPanoramaFile,data,likely,the .mis Panorama File name
+00A03804,g_strikerUnitIndex,data,likely,"byte; index of the unit with .mis flag 0x10, which the Mission Builder labels Striker (no shipped unit sets it); an Initialize action on that unit sets byte 0xA03805 instead of activating it"
 00A03808,g_playerStartPos,data,likely,position from object type 0xAF1; byte 0xA03875 = 1 when set
 00A03877,g_endActionCount,data,likely,byte; number of actions of kind 6
-00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis, or from action kind 7 (minutes, seconds); nonzero is scaled by 1,000,000 and enables the timer"
+00A03904,g_missionTimeLimit,data,likely,"the countdown: the .mis Time Allotted x 1,000,000 (the game reads it as seconds; the Mission Builder saves its minutes box there), or (minutes x 60 + seconds) x 1,000,000 from action kind 7; nonzero enables the timer"
 00A040A0,g_gpcPath,data,likely,path of the mission .GPC group file
 00A04120,g_rpcPath,data,likely,path of the mission .RPC ramp file
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories

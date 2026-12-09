@@ -76,7 +76,7 @@ A desktop application for Windows, Linux and macOS, modelled on RED. It doesn't 
   - egui_kittest drives an egui interface through its accessibility tree and takes image snapshots without a screen, so agents can test the GUI too.
 
   On 9 December Andrei asked for the tools to suit agents as well as people. That tipped the choice from Python with PySide6, the first proposal, to Rust. Python stays for the reverse-engineering scripts, where quick experiments matter more.
-- **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names are checked against `Builder.exe` itself. It reads and writes v1.8 and v1.9 files.
+- **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names follow `Builder.exe` itself ([data-files.md](data-files.md#mis-missions)). It reads and writes v1.8 and v1.9 files.
 - **Beyond the Builder.** Trigger and action logic shown as readable sentences (as `mis_tool.py --script` prints it), validation while you edit, the mission lists (`outwars.mml` now, `outwars.cmp` once decoded), a custom-missions folder for OpenOutwars (so a custom mission no longer has to take an existing mission's name), and a test-play button that starts OpenOutwars on the mission through the engine hooks below.
 - **Headless.** Working names: `owedit` for the GUI, `owedit-agent` for the CLI (validate, plan, apply, diff two missions, render the map to an image, export JSON) and `owedit-mcp` for the MCP server, with the same command set in both, as RED's CLI and MCP server share theirs.
 - **Later:** a 3D view, once `.dpc` and `.tpc` are decoded.
@@ -119,9 +119,8 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 ## Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Find where the structure ids that `.MIS` triggers and actions use (4003, 4901) are defined; the mission's `structs\NAME.dpc` is the likeliest place. Then decode `.DPC` and `.TPC`. (Done so far: the `.MIS` layout and its trigger and action kinds, which `tools/mis_tool.py --script` prints, and the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads.)
-3. Name the `.MIS` fields that are still unknown by reading `Builder.exe` statically, without running it.
-4. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
-5. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
-6. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
-7. Record hashes of the retail CD exe, from anyone who has the discs.
+2. Find where the structure ids that `.MIS` triggers and actions use (4003, 4901) are defined; the mission's `structs\NAME.dpc` is the likeliest place. Then decode `.DPC` and `.TPC`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints, and the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads.)
+3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
+4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
+5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
+6. Record hashes of the retail CD exe, from anyone who has the discs.

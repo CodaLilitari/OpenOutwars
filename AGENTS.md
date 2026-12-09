@@ -12,6 +12,7 @@ No executables or DLLs from the game, no data files, music, movies, voices, help
 
 - Plain addresses are virtual addresses in the GOG 1.0 `outwars.exe` (SHA-256 `484c7dc1…f6a4c3`, image base `0x400000`).
 - Prefix trial addresses with `trial:` (`owtrial.exe`, SHA-256 `d41c6d18…b497c`).
+- Prefix Mission Builder addresses with `builder:` (`Builder.exe`, SHA-256 `d057557c…86dc0e`, image base `0x400000`).
 - Give file offsets only when they are needed, and label them as file offsets.
 
 ## Symbols
