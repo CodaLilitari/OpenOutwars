@@ -47,6 +47,7 @@ tools/owre.py                strings / xrefs / disassembly helpers (pefile, caps
 tools/func_diff.py           function-level diff of two builds (pefile)
 tools/mis_tool.py            decode .mis mission files, edit them as JSON and rebuild them byte for byte (standard library only)
 tools/ramp_tool.py           decode .rpc ramp and .gpc group files (standard library only)
+tools/mml_tool.py            list, check and write outwars.mml network mission lists (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 

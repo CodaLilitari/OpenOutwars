@@ -17,8 +17,9 @@ pointer:
     actions, nav points, objects, units with their orders, and pickups.
 
 The files were written by SingleTrac's Mission Builder (Builder.exe), which
-was released to the community in 1998; its toolbar places nav points, models
-(objects), units and pickups, the four placement tables below.
+was later released to players (its zip is dated 1999); its toolbar places
+nav points, models (objects), units and pickups, the four placement tables
+below.
 
 Strings are Pascal-style (a length byte, then that many bytes). Most numbers
 are 32-bit little-endian, even where the game keeps only the low byte. Where
@@ -31,9 +32,9 @@ per turn.
 
 A file decodes fully when nothing is left over ("trailing bytes: 0"), and the
 decoder is lossless when --roundtrip rebuilds every byte. Fields that are
-derived for reading ("does", "route", "type_name" of objects, "flag_names")
-are ignored by --build. Standard library only; --build is the only command
-that writes, and only to the path it is given.
+derived for reading ("does", "route", "type_name" of objects, "flag_names",
+"item_name") are ignored by --build. Standard library only; --build is the
+only command that writes, and only to the path it is given.
 """
 from __future__ import annotations
 
@@ -65,6 +66,19 @@ UNIT_FLAGS = {
     0x20: "spawn_point",      # becomes a type-100 marker; up to 30, grouped by side
     0x40: "bit_40",
     0x80: "bit_80",
+}
+
+# Item ids, used by pickups and by the "give item" action. The names come from
+# the community's notes on the Mission Builder (the RushWorx wiki, 2021). The
+# shipped network missions also place 2640, which those notes do not name.
+ITEMS = {
+    2500: "grenade",
+    2510: "mines",
+    2520: "rifle",
+    2530: "missile",
+    2600: "health",
+    2610: "armor",
+    2630: "cloak",
 }
 
 # Trigger kinds, from the matcher trigger_match (0x485B98, jump table 0x485B7C)
@@ -110,7 +124,8 @@ def describe_action(a: dict) -> str:
             what = "invulnerable" if p2 == 1 else "dormant"
             return f"unit {p0} {what} {'on' if p1 == 3 else 'off'}"
         if p1 == 5:
-            return f"give item {p2} to unit {p0}"
+            name = f" ({ITEMS[p2]})" if p2 in ITEMS else ""
+            return f"give item {p2}{name} to unit {p0}"
         if p1 == 6:
             return f"unit {p0} joins the player"
         return f"unit {p0} command {p1} ({p2})"
@@ -355,12 +370,14 @@ def parse_body(r: Reader, m: dict) -> None:
 
     # Pickups (the Mission Builder's green diamonds): six ints each, passed to
     # pickup_create (0x46DDA8), which fills up to 64 148-byte records at
-    # 0x721158. "item" ids such as 2520 and 2600 share a range with the mines
-    # that a "give item" action hands out (2510). "dist" is a distance (scaled
-    # by 32; negative means something special); x, y, z are a position.
+    # 0x721158. "item" is an id from ITEMS, the same ids that a "give item"
+    # action hands out. "dist" is a distance (scaled by 32; negative means
+    # something special); x, y, z are a position.
     n = r.count("pickup", 64)
     body["pickups"] = [dict(zip(("item", "dist", "c", "x", "y", "z"), r.ints(6)))
                        for _ in range(n)]
+    for p in body["pickups"]:
+        p["item_name"] = ITEMS.get(p["item"], "")
     m["body"] = body
 
 
@@ -558,8 +575,14 @@ def summary(m: dict) -> list[str]:
     lines = [t for t in body["text_lines"] if t]
     out.append(f"  text lines: {len(lines)}" + (f" (first: {lines[0][:60]!r})" if lines else ""))
     for key in ("flags", "counters", "triggers", "actions", "nav_points",
-                "objects", "units", "pickups"):
+                "objects", "units"):
         out.append(f"  {key}: {len(body[key])}")
+    kinds: dict[str, int] = {}
+    for p in body["pickups"]:
+        name = p["item_name"] or str(p["item"])
+        kinds[name] = kinds.get(name, 0) + 1
+    out.append(f"  pickups: {len(body['pickups'])}"
+               + (" (" + ", ".join(f"{k} {v}" for k, v in kinds.items()) + ")" if kinds else ""))
     orders = sum(len(u["orders"]) for u in body["units"])
     out.append(f"  orders: {orders}")
     out.append(f"  decoded {m['decoded_bytes']} bytes, trailing bytes: {m['trailing_bytes']}")

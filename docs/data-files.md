@@ -14,8 +14,9 @@ The game's own files (GOG's `__redist`, `__support`, `app` and `commonappdata` f
 | `shelldb/` | 361 files | front-end screens: `.SPT` scripts, `.ff` archives, `.txt`, images |
 | `movies/*.AVI` | 71 | cutscenes |
 | `voices/**.WAV` | 872 | speech (commander, Judd, teammates, taunts, network announcer, shell) |
+| `voices/taunts/taunts.txt` | | maps the ten network taunt keys of each pilot (`JUDD_T1` to `JUDD_T0`, `JETT_T1` to `JETT_T0`) to clip numbers (`juddtN.wav`, `jettN.wav`). `;` starts a comment and `END` ends the file. The retail file allows clips 1 to 47 |
 | `music/` | 67 | 30 `TrackNN.ogg` (GOG's rips of the CD-audio tracks) and 37 streamed `.wav` pieces |
-| `outwars.mml` | | multiplayer mission list: 11 names at a 64-byte stride, plus a 44-byte tail |
+| `outwars.mml` | | multiplayer mission list: 11 names at a 64-byte stride, plus 44 zero bytes. Community notes say the game takes at most 15 and crashes on an invalid entry. `tools/mml_tool.py` lists, checks, rebuilds and writes these lists |
 | `outwars.cmp` | | campaign mission list (fixed-width records) |
 | `sintab.dat` | | 4 KB lookup table, apparently sine values |
 | `vga8x8.fnt` | | 2 KB 8×8 bitmap font (256 glyphs × 8 bytes) |
@@ -55,7 +56,7 @@ Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error 
 - Positions are in file units, which the game multiplies by 32.
 - Angles are in degrees. The game keeps the low 16 bits and converts them to 4096 steps per turn.
 
-`tools/mis_tool.py` decodes the whole format and rebuilds it: `--roundtrip` rebuilds every shipped mission byte for byte through JSON, and `--build` writes a mission from JSON. The files were made with SingleTrac's Mission Builder, which was released to players in 1998. Each of the 41 shipped missions (27 campaign and 11 network in GOG, 3 in the trial) decodes with no bytes left over. All 41 are v1.9, so the v1.8 branch (no extra strings and ints in the environment block) is untested.
+`tools/mis_tool.py` decodes the whole format and rebuilds it: `--roundtrip` rebuilds every shipped mission byte for byte through JSON, and `--build` writes a mission from JSON. The files were made with SingleTrac's Mission Builder, which was later released to players. Each of the 41 shipped missions (27 campaign and 11 network in GOG, 3 in the trial) decodes with no bytes left over. All 41 are v1.9, so the v1.8 branch (no extra strings and ints in the environment block) is untested. Two fan-made network missions from 2021, made with the same Builder, also decode fully and rebuild byte for byte.
 
 **Header.**
 
@@ -98,7 +99,7 @@ Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error 
 | nav points | label, 5 × i32, u8 | `g_navPoints` (`0xA01AC0`), max 100: x, y, z, two distances, a byte |
 | objects | label, model pstring, i16 type, 3 × i32 position, 3 × i32 angles, 8 bytes | names to `g_missionObjectNames`, positions to `g_missionObjectPos` (`0xA01864`) |
 | units | see below | created by `unit_create` (`0x412CC0`) |
-| pickups | 6 × i32 | `pickup_create` (`0x46DDA8`): an item id, a distance, an int, then a position; max 64. The Mission Builder's toolbar places pickups, and the ids (2520, 2600) share a range with the mines that a "give item" action hands out (2510) |
+| pickups | 6 × i32 | `pickup_create` (`0x46DDA8`): an item id, a distance, an int, then a position; max 64. The ids are the ones a "give item" action hands out. The community's Mission Builder notes name them: 2500 grenade, 2510 mines, 2520 rifle, 2530 missile, 2600 health, 2610 armor, 2630 cloak. The shipped network missions also place 2640, which the notes leave out |
 
 The action's first int is an index into the triggers. All 706 actions in the GOG files point at a trigger that exists, and the labels pair up: in `Rag01`, "Misson Fail" points at "Woman Killed" and "Have Diabla Join" at "Player@rescuePoint".
 
@@ -234,6 +235,19 @@ Because the loader only copies, the field meanings below come from the data. `to
 | `+0x14` | 2 × u16 | 0 and 0x0FFF in all 749 groups |
 | `+0x18` | 2 × u16 | first and last ramp index |
 | `+0x1C` | u32 | always 0 |
+
+**Input settings in the registry.** The game keeps its controls under `HKLM\SOFTWARE\WOW6432Node\Microsoft\Games\Outwars\1.0.0`. The value names below are strings in `outwars.exe`. The sizes are those of known default values; the layouts are not decoded yet.
+
+| Value | Type | Size | Notes |
+| --- | --- | --- | --- |
+| `InputDeviceStatus` | DWORD | | default 3 |
+| `InputKeyboardMap` | binary | 256 bytes | pairs of DirectInput key codes, probably a primary and an alternate key per control: `c8 48` is Up and keypad 8, `2a 36` left and right Shift, `1c 9c` Enter and keypad Enter |
+| `InputKeyboardStatus` | DWORD | | default 1 |
+| `InputMouseMap` | binary | 128 bytes | |
+| `InputMouseStatus` | DWORD | | default 1 |
+| `InputJoystickMap` | binary | 128 bytes | |
+| `InputJoystickCaps` | binary | 404 bytes | all zeros by default |
+| `InputJoystickStatus` | DWORD | | default 1 |
 
 ### `.SPT` shell scripts
 
