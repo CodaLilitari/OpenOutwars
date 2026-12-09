@@ -33,7 +33,7 @@ From the game's readme and Microsoft's support articles ([Q184602](https://www.i
 Things to confirm in a live test:
 
 - **The CD/Spawn rule.** GOG's patched CD finder always reports a disc (see [binary-notes.md](binary-notes.md)), so every GOG install should count as a CD holder. Unverified.
-- **Lobby registration.** Lobby-based launchers find DirectPlay games through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself (GUID `{B413D940-C963-11D1-BA1D-00104B2C6C78}`); the retail exe has no such code, so the retail installer must have done it, and GOG's installer writes no DirectPlay keys. Recovering the retail application GUID would let us ship a `.reg` file for lobby launchers.
+- **Lobby registration.** Lobby-based launchers find DirectPlay games through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself (GUID `{B413D940-C963-11D1-BA1D-00104B2C6C78}`); the retail exe has no such code, so the retail installer must have done it, and GOG's installer writes no DirectPlay keys. Recovering the retail application GUID would let us ship a `.reg` file for lobby launchers. Where it is not: the retail exe has no GUID string, no GUID built from immediate stores, and no 1990s-style GUID in its data except the DirectX ones from Microsoft's GUID library (the table at `0x5262A4`). The trial's GUID does not appear in it either. The next place to look is the session description that the network library passes to `EnumSessions` and `Open` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` sits at offset `0x18` of a `DPSESSIONDESC2`. It may turn out to be `GUID_NULL`, which matches any session.
 
 ## Modernisation plan
 
