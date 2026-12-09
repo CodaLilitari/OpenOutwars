@@ -15,10 +15,10 @@ The level above it is already found: `render_hierarchy` (`0x4DDB1C`) walks each 
 Classic mode has to match each of these. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
 
 - **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance, an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
-- **Meshes.** Triangles and quads, culled when they face away, and camera-facing sprites. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
+- **Meshes.** Triangles and quads, culled when they face away; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
 - **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
 - **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`).
-- **Still to read:** how the fog distance, clip range and lantern from the `.MIS` atmosphere block are applied; stretched sprites (polygon type 1); opcode 15; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies.
+- **Still to read:** how the fog distance, clip range and lantern from the `.MIS` atmosphere block are applied; what opcode 15's data is for; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies.
 
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 

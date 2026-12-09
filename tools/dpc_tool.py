@@ -164,8 +164,9 @@ class Mesh:
     The low 3 bits of a polygon's flags (u8 at +0x12) give its type, which
     the renderer (sub_4D4EA4) also reads: 3 a triangle and 4 a quad, both
     culled when they face away; 0 a sprite, whose index slots hold a centre
-    vertex, a half-width and a half-height; 1 a sprite stretched between two
-    vertices (slots 0 and 3), which is not understood well enough to export.
+    vertex, a half-width and a half-height; 1 a vertical sprite, whose slots
+    hold a centre vertex, a half-width and a signed half-height along z
+    (0x4D52E5); it turns only about z to face the camera.
     """
 
     TRIANGLE, QUAD, SPRITE, BEAM = 3, 4, 0, 1
@@ -213,7 +214,7 @@ class Mesh:
             elif kind == self.QUAD:
                 used += slots
             else:
-                used += (slots[0], slots[3])
+                used.append(slots[0])
             self.polygons.append(poly)
             p += length * 4
         self.vertices = [struct.unpack_from("<3h", b, vertex_base + 8 * i) for i in range(max(used) + 1)]
@@ -234,15 +235,20 @@ class Mesh:
             elif kind == self.TRIANGLE:
                 order = (0, 2, 1)
                 corners = [v[s[i]] for i in order]
-            elif kind == self.SPRITE:
+            elif kind in (self.SPRITE, self.BEAM):
                 order = (3, 2, 1, 0)
                 n = tuple(c / 4096 for c in poly["normal"])
                 right = (n[1], -n[0], 0.0) if abs(n[2]) < 0.99 else (1.0, 0.0, 0.0)
                 size = (right[0] ** 2 + right[1] ** 2 + right[2] ** 2) ** 0.5
                 right = tuple(c / size for c in right)
-                up = (n[1] * right[2] - n[2] * right[1], n[2] * right[0] - n[0] * right[2],
-                      n[0] * right[1] - n[1] * right[0])
-                c, w, h = v[s[0]], s[1], s[2]
+                if kind == self.SPRITE:
+                    up = (n[1] * right[2] - n[2] * right[1], n[2] * right[0] - n[0] * right[2],
+                          n[0] * right[1] - n[1] * right[0])
+                    w, h = s[1], s[2]
+                else:                                       # upright, signed sizes
+                    up = (0.0, 0.0, 1.0)
+                    w, h = (x - 0x10000 if x >= 0x8000 else x for x in (s[1], s[2]))
+                c = v[s[0]]
                 corners = [tuple(c[i] + a * w * right[i] + e * h * up[i] for i in range(3))
                            for a, e in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
             else:

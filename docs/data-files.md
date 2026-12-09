@@ -322,6 +322,7 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`, and at `+0x34` a u16 bone number for animation (see `.MC` below). Flags at `+0x37`: 2 hides it |
 | 9, switch | the state byte at `+0x07` picks the child shown |
 | 11, zone | an outside child at `+0x08` and an inside child at `+0x0C`. The inside child is drawn when the camera is inside any of the volumes listed at `+0x10` (count: the u8 at `+0x06`); otherwise the outside child. Flags at `+0x04`: 2 hides it |
+| 15 | a u8 count at `+0x0A` and child pointers at `+0x0C`, drawn as they are (`0x4DE889`). A pointer at `+0x04` leads to data the renderer doesn't read; all 118 such nodes, in 18 environments, have one group child |
 | 12, scale | a coordinate shift (u16 at `+0x04`), then a u16 count at `+0x06` and child pointers at `+0x08`. Below it, coordinates are in units of 2^(parent's shift − own shift) of the parent's, so a smaller shift means coarser units |
 
 A zone's volume is a convex region: a u8 plane count (3 to 6), then a 3 × 3 matrix whose rows are three plane normals (4.12 fixed point) at `+0x04` and their three distances at `+0x28`; with more than three planes, a second matrix at `+0x34` and its distances at `+0x58`. The camera is inside when n·p + d > 0 for every plane, where p is its position relative to the node; in all 418 zones, both children are groups. In the shipped files the outside child is a coarse stand-in and the inside child the detailed geometry: exported with every zone's outside child, `anub01` has 58 meshes; with every inside child, 507.
@@ -345,9 +346,9 @@ When the game loads a model, `dpc_fixup` (`0x4DD470`) fixes up these pointers an
 | `+0x01` | u8 | how many colour words the record holds: 1, or 3 (one per corner) in 668 of the 273,748 records |
 | `+0x02` | u8 | the record's length in 32-bit words |
 | `+0x03` | u8 | the size in words of the PlayStation GPU packet the record was built from |
-| `+0x04` | 4 × u16 | vertex indices, round the edge clockwise about the normal. A sprite's are its centre vertex, half-width and half-height |
+| `+0x04` | 4 × u16 | vertex indices, round the edge clockwise about the normal. A sprite's are its centre vertex, half-width and half-height. A vertical sprite's are its centre vertex, a signed half-width and a signed half-height along z; it turns only about z to face the camera (`0x4D52E5`), and its fourth slot is unused. Meshes with special ids 7308 and 7309 animate theirs |
 | `+0x0C` | 3 × i16 | the normal, 4.12 fixed point |
-| `+0x12` | u8 | bits 0-2: the type: 3 a triangle, 4 a quad, 0 a sprite, 1 a sprite stretched between vertices 0 and 3. The other bits are not understood |
+| `+0x12` | u8 | bits 0-2: the type: 3 a triangle, 4 a quad, 0 a sprite, 1 a vertical sprite. The other bits are not understood |
 | `+0x13` | u8 | where the per-corner data starts, in words after `+0x18`: bits 4-6 for the texture coordinates, bits 0-3 for the normal indices |
 | `+0x14` | u32 | not understood |
 | `+0x18` | u32 | the colour, `0x00RRGGBB`, under a GPU command byte from 0x20 to 0x3C; with three colour words, one per corner, each repeating the command byte. As in the PlayStation's commands, bit 4 of that byte means smooth shading, bit 3 four corners, bit 2 a texture and bit 1 semi-transparency |
@@ -364,7 +365,7 @@ A smooth-shaded polygon with one colour word has one u16 per corner, each an ind
 
 The colour's byte order comes from the fog. The renderer blends polygon colours with the fog colour at `0x52D2AC`, and `fog_set_colour` (`0x4E7DF0`) puts the mission's fog red in bits 16-23 of that.
 
-`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, each zone's inside child, every scale applied, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Stretched sprites (type 1) are left out.
+`dpc_tool.py --obj` exports a level as it starts, as an OBJ file: the first child of each level of detail, each switch's and animation's current child, each zone's inside child, every scale applied, and no hidden nodes. If the `.tpc` sits beside the `.dpc`, it also writes an `.mtl` file and one PNG per texture used. Texture coordinates point at each texel's centre, as the renderer's do: it adds 0x800, half a texel in its fixed point (`0x4D5295`). Repeating textures need wrapping turned on in the viewer. Vertical sprites face their stored normal.
 
 **`.TPC` textures.** Each `.dpc` comes with a `.tpc` of the same name and timestamp. The loader `tpc_load` (`0x4D3BE8`) adds its textures to the game's table of 512 (`g_textures`, `0x12888F8`, 0x30 bytes each). `tools/tpc_tool.py` reads the files and writes their textures as PNG files. All 37 files in `structs` and the 59 in `units.ff` parse, 6,895 textures in all, and each file's records end exactly at its end.
 

@@ -56,7 +56,7 @@ Alongside the phases:
 ### Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions.
-2. Finish the models: opcode 15, stretched sprites, the last unknown polygon fields and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
+2. Finish the models: the last unknown polygon fields, what opcode 15's data is for, and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
 3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach.
 4. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
 5. Sort the 246 functions that differ between the trial and retail: trial gating, or fixes?
