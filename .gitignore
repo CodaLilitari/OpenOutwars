@@ -1,0 +1,30 @@
+# Never commit game files. Point tools at your own install instead.
+*.[eE][xX][eE]
+*.[dD][lL][lL]
+*.[fF][fF]
+*.[gG][rR][yY]
+*.[mM][iI][sS]
+*.[tT][pP][cC]
+*.[gG][pP][cC]
+*.[rR][pP][cC]
+*.[dD][pP][cC]
+*.[pP][cC][xX]
+*.[aA][vV][iI]
+*.[wW][aA][vV]
+*.[oO][gG][gG]
+*.[hH][lL][pP]
+*.[cC][hH][mM]
+*.[cC][nN][tT]
+*.[fF][nN][tT]
+*.[sS][pP][tT]
+*.[cC][mM][pP]
+*.[mM][mM][lL]
+sintab.dat
+/game/
+/install/
+/extracted/
+
+# Build and tool output
+/build/
+__pycache__/
+*.pyc

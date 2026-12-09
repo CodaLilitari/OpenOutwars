@@ -1,0 +1,60 @@
+# OpenOutwars
+
+A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
+
+**Status: day zero.** The binaries have been surveyed and fingerprinted, the GOG release's patches are documented, and there is a read-only inspector tool. No reimplemented code exists yet. See [docs/roadmap.md](docs/roadmap.md).
+
+## Bring your own copy
+
+This repository contains **code, documentation and file hashes only**. It never ships game executables, data, music, movies or extracted assets. You need your own copy of the game:
+
+| Build | Where | Notes |
+| --- | --- | --- |
+| GOG 1.0 (reference) | [GOG](https://www.gog.com/game/outwars), also on Steam via Ziggurat | Retail 1.00.00 exe with GOG binary patches and wrappers. Every address in these docs refers to this exe unless marked otherwise. |
+| Retail CD (1998) | second-hand | The unpatched retail exe would be the ideal canonical target. Hashes wanted. |
+| Trial version (April 1998) | magazine cover discs (`OWTRIAL.EXE`) | Free trial; a later Watcom build of the same code, used as a second reference. |
+
+To get the files out of the GOG offline installer without installing it, [innoextract](https://constexpr.org/innoextract/) works: `innoextract -e -d outwars-gog setup_outwars_1.0_(39823).exe`.
+
+Then check what you have:
+
+```
+python tools/ow_inspect.py "C:/GOG Games/Outwars"
+```
+
+## What we know so far
+
+| | |
+| --- | --- |
+| Compiler | **Watcom C/C++32**, not MSVC: `BEGTEXT`/`DGROUP` sections, linker version 2.18, no Rich header, Watcom runtime banner, Watcom resource-compiler dependency record naming `D:\Dev\Outwars\pc\outwar.rc` |
+| Builds | retail/GOG exe linked 1998-03-12; trial exe linked 1998-04-09 (newer); about 90% of functions are byte-identical between them |
+| Graphics | software and Direct3D renderers, both reached through DirectDraw; runs at 640×480 out of the box; GOG adds a DirectX 1–7 → Direct3D 9 wrapper |
+| Input | DirectInput |
+| Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
+| Multiplayer | DirectPlay 5 (IPX, TCP/IP, modem, serial; lobby support). **Intact in the GOG release.** |
+
+Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [data files](docs/data-files.md) · [roadmap](docs/roadmap.md)
+
+## Repository layout
+
+```
+data/known-files.json   SHA-256 fingerprints of known builds and files
+docs/                   research notes
+tools/ow_inspect.py     read-only install inspector (Python 3, standard library only)
+```
+
+## Contributing
+
+Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.md](AGENTS.md); they apply to humans and AI agents alike.
+
+## Credits
+
+- **Andrei Kiralv**: project lead
+- **Coda** ([CodaLilitari](https://github.com/CodaLilitari)): repository home
+- **Red** (Claude, by Anthropic): initial binary survey, documentation and the inspector tool
+
+Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
+
+## License
+
+Not chosen yet.

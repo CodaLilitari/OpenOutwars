@@ -1,0 +1,48 @@
+# Roadmap
+
+The plan follows the path that worked for OpenJKDF2: keep the original game running while its code is replaced piece by piece, then drop the original executable entirely.
+
+## Phase 0: survey (done)
+
+- Fingerprinted the GOG 1.0 build and the April 1998 trial (`data/known-files.json`).
+- Identified the toolchain (Watcom C/C++32) and documented every GOG patch ([binary-notes.md](binary-notes.md)).
+- Compared the trial with retail: about 90% of functions are identical ([trial-vs-retail.md](trial-vs-retail.md)).
+- Confirmed multiplayer is intact ([multiplayer.md](multiplayer.md)).
+- `tools/ow_inspect.py` reports what any install contains; `tools/func_diff.py` compares builds.
+
+## Phase 1: map the binary
+
+- Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
+- Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
+- Find the subsystems: `.SPT` shell-script interpreter, `.ff` archive loader, `.MIS` mission loader, unit data (`.dpc`/`.tpc`), renderer (software and Direct3D), input, QMixer audio, MCI CD audio and movies, DirectPlay networking.
+- Pin the Watcom version by compiling known C-library routines with candidate releases (10.0, 10.5, 10.6, 11.0) and comparing them against the linked copies.
+
+## Phase 2: hook-and-replace runtime
+
+- Load our own DLL into the original process, through a proxy DLL or a small launcher. GOG already occupies `ddraw.dll` and `_inmm.dll`, so pick a slot that doesn't fight its wrappers.
+- Replace functions one at a time with C reimplementations. Small assembly thunks bridge Watcom's register convention (`EAX`, `EDX`, `EBX`, `ECX`) and the C calling conventions.
+- Document each replaced function with its address and how it was tested.
+
+## Phase 3: modernise subsystems
+
+- **Renderer:** a modern backend, widescreen and high resolutions without stretching, working cutscenes and proper frame pacing.
+- **Input:** raw mouse, modern controllers, rebinding.
+- **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
+- **Networking:** two transports, DirectPlay-compatible and modern UDP (see [multiplayer.md](multiplayer.md)).
+
+## Phase 4: standalone
+
+Once everything is replaced, build an executable that needs only the original game data, then port to Linux and macOS.
+
+## Matching decompilation (optional, parallel)
+
+A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
+
+## Next steps
+
+1. Disassembler project notes and the symbol-map format.
+2. Label the `.SPT` interpreter and the `.ff` loader, which opens up the asset pipeline.
+3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
+4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
+5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
+6. Record hashes of the retail CD exe, from anyone who has the discs.

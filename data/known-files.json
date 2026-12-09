@@ -1,0 +1,52 @@
+{
+  "_comment": "SHA-256 fingerprints of known Outwars builds. Hashes only; no game data is stored in this repository.",
+  "installers": {
+    "b93e086bea90ab0d5f67f70f58cf05fe4663a50f8042c860ed77e390f450217e": {
+      "name": "setup_outwars_1.0_(39823).exe",
+      "source": "GOG offline installer, Outwars 1.0 (GOG build 53518294723072648, Inno Setup data 5.6.2)",
+      "size": 531538976
+    },
+    "89b6b3e58f133b6a3654d631fcd702edcdef2b358c1bae47a3abd765da5edcaf": {
+      "name": "OWTRIAL.EXE",
+      "source": "Outwars Trial Version self-extracting zip (readme dated 1998-04-09), as found on April 1998 magazine cover discs",
+      "size": 21755904
+    }
+  },
+  "files": {
+    "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3": {
+      "name": "outwars.exe",
+      "build": "gog-1.00",
+      "note": "Retail 1.00.00 build (PE timestamp 1998-03-12 17:30:44 UTC) with GOG binary patches; see docs/binary-notes.md"
+    },
+    "d41c6d18647db75aa321e6c0b2acdc108b143cdaf10f3fe15d7f8de2fd9b497c": {
+      "name": "owtrial.exe",
+      "build": "trial-1998-04-09",
+      "note": "Unpatched Outwars Trial Version build (PE timestamp 1998-04-09 14:35:28 UTC); see docs/trial-vs-retail.md"
+    },
+    "994d93fe4fcbfb009e95375b90909d14d23085e43f10611e50608eb79f391f0d": {
+      "name": "owres.dll",
+      "build": "1.00.00",
+      "note": "English resource DLL (PE timestamp 1998-03-11); identical in the GOG release and the trial"
+    },
+    "67b204f969eece63929b343fdb8eb468095a19d6064c998b89158456539d164c": {
+      "name": "QMIXER.DLL",
+      "build": "QSound QMixer 3.03b",
+      "note": "QSound 3D audio wave mixer (1997); identical in the GOG release and the trial"
+    },
+    "2feffa91651799f7bf3fef2758347ad10d0b9bde436b1d76a61b43f7384e2108": {
+      "name": "ddraw.dll",
+      "build": "GOG.com DirectX 1-7 wrapper 1.0.0.9082",
+      "note": "Added by GOG; configured by dxcfg.ini / dxcfg.exe"
+    },
+    "5a2bed4cbd34e4cadf755dc8b37347f9cae0398037b6daa13361a5b94e79e174": {
+      "name": "_inmm.dll",
+      "build": "GOG.com WinMM wrapper 1.0.0.1231",
+      "note": "Added by GOG; replaces WINMM.dll so CD audio plays from music/TrackNN.ogg"
+    },
+    "a6ce3b2cfa72b0ec4e63a6fc4e2c2484b94d3332888bc5a7892e978289e74108": {
+      "name": "dxcfg.exe",
+      "build": "GOG.com DirectX wrapper settings 1.00",
+      "note": "Added by GOG"
+    }
+  }
+}

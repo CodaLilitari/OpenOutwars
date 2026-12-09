@@ -1,0 +1,27 @@
+# Working on OpenOutwars
+
+These rules apply to human contributors and AI agents alike.
+
+## Never commit game files
+
+No executables or DLLs from the game, no data files, music, movies, voices, help files, extracted assets or screenshots of game art. Code, documentation, hashes, addresses and short identifying strings are fine. `.gitignore` blocks the common extensions, but check what you stage anyway.
+
+## Addresses
+
+- Plain addresses are virtual addresses in the GOG 1.0 `outwars.exe` (SHA-256 `484c7dc1…f6a4c3`, image base `0x400000`).
+- Prefix trial addresses with `trial:` (`owtrial.exe`, SHA-256 `d41c6d18…b497c`).
+- Give file offsets only when they are needed, and label them as file offsets.
+
+## Evidence
+
+Every claim in `docs/` should point at something checkable: an address, a string, a hash, a file, or a source link. Mark guesses as guesses. When something turns out wrong, correct the doc rather than adding a contradicting note.
+
+## Code
+
+- The game uses Watcom's `__watcall` convention: first four integer arguments in `EAX`, `EDX`, `EBX`, `ECX`, the rest on the stack. Hooks need assembly thunks.
+- Python tools target Python 3 and prefer the standard library; name any extra dependency at the top of the script.
+- Tools that read game files must be read-only.
+
+## Credits
+
+Add yourself to the Credits section of `README.md` when you contribute.

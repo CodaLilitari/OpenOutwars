@@ -1,0 +1,47 @@
+# Multiplayer
+
+## Verdict: intact in the GOG release
+
+The GOG store page lists only single-player, but nothing was removed:
+
+- `outwars.exe` imports `DPLAYX.dll` ordinals 1, 2, 4 (`DirectPlayCreate`, `DirectPlayEnumerateA`, `DirectPlayLobbyCreateA`), plus WinSock for host-address lookup.
+- `shelldb/MAIN.SPT` still defines the **Group Maneuvers** button, and the network shell screens are all present and byte-identical to the trial's (`shelldb/netaddr`, `netchat`, `nethost`, `netjoin`, `netmain`, `netscore`).
+- All 11 network missions ship in `netmisn/`, listed in `outwars.mml`: `anub1m`, `anub2m`, `anub3m`, `dead1m`, `dead2m`, `mikhal1m`, `oasis1m`, `oasis6m`, `rag2m`, `rag3m`, `rag4m`.
+- `owres.dll` keeps the network error strings ("Outwars could not find any network providers on your system", "Could not open a DirectPlay game session", and others).
+- GOG even ships `directplay.cmd`, which turns on the Windows DirectPlay feature through DISM.
+
+`tools/ow_inspect.py` checks all of this for any install.
+
+## How it worked in 1998
+
+From the game's readme and Microsoft's support articles ([Q184602](https://www.infania.net/misc/kbarchive/kb/184/Q184602/index.html), [Q184359](https://jeffpar.github.io/kbarchive/kb/184/Q184359)):
+
+- It needs DirectPlay 5.0a or later.
+- From the main menu: **Group Maneuvers** → communications mode (**IPX**, **Internet TCP/IP**, **Modem** or **Serial**) → call sign → **Host Mission** or **Join Mission**. TCP/IP joiners type the host's name or IP address.
+- Microsoft recommended at most four players for internet games.
+- Every player had to run the same version, and at least one player in three needed an Outwars CD in the drive; the rest could use a "Spawn" install.
+- The Internet Gaming Zone was supported through DirectPlay lobbies (the readme requires Internet Explorer 4.01 for Zone play). The Zone is long gone.
+- Modes named in the game's text and voice files include Free For All, Assassin, Smear the Cyborg, Team War and Capture the Flag. The readme advertises 11 worlds with 5 game varieties each.
+
+## Playing it today (not yet tested by this project)
+
+1. Enable DirectPlay: run `directplay.cmd` as administrator, or Windows Features → Legacy Components → DirectPlay.
+2. In game: Group Maneuvers → Internet TCP/IP. IPX hasn't existed in Windows since Vista.
+3. Over the internet, either forward DirectPlay's ports to the host (TCP 47624 and TCP/UDP 2300–2400) or have everyone join a virtual LAN (ZeroTier, Radmin VPN and the like) and connect by its addresses.
+4. [GameRanger](https://www.gameranger.com/games/) lists Outwars as supported; whether it detects the GOG install is untested.
+
+Things to confirm in a live test:
+
+- **The CD/Spawn rule.** GOG's patched CD finder always reports a disc (see [binary-notes.md](binary-notes.md)), so every GOG install should count as a CD holder. Unverified.
+- **Lobby registration.** Lobby-based launchers find DirectPlay games through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself (GUID `{B413D940-C963-11D1-BA1D-00104B2C6C78}`); the retail exe has no such code, so the retail installer must have done it, and GOG's installer writes no DirectPlay keys. Recovering the retail application GUID would let us ship a `.reg` file for lobby launchers.
+
+## Modernisation plan
+
+The reimplementation will put networking behind a transport interface with two backends, selectable by the player:
+
+| Backend | Purpose |
+| --- | --- |
+| **DirectPlay-compatible** | Speaks the original protocol, so OpenOutwars can play against stock GOG and retail copies. Default for mixed lobbies. |
+| **Modern UDP** (opt-in) | No DirectPlay dependency, IPv6, NAT-friendly connection setup, an optional dedicated or headless host, and room for fixes the old protocol can't carry. Works only between OpenOutwars clients. |
+
+The game-side message layer stays the same in both, so modes, missions and rules don't fork.
