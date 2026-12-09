@@ -47,6 +47,24 @@ These are first observations from file headers, not specs.
 
 **`.MIS` missions.** They start with a length-prefixed string `"Mission Builder v1.9"` followed by the mission title (also length-prefixed). They reference unit files (`.dpc`), map images (`.pcx`) and inline radio dialogue. `mission_load` (`0x482C30`) accepts both `"Mission Builder v1.8"` and `"v1.9"` headers and shows an error box for anything else.
 
+**`.MIS` header (decoded so far).** `mission_load` walks the file with a byte pointer. Strings are Pascal-style (a length byte, then the bytes). `tools/mis_tool.py` dumps these fields, and all 41 shipped mission files (27 campaign and 11 network in GOG, plus 3 in the trial) parse cleanly through them; every one is v1.9.
+
+| Field | Type | Goes to |
+| --- | --- | --- |
+| version | pstring | `"Mission Builder v1.8"` or `"v1.9"` |
+| title | pstring | `g_missionTitle` (`0xA01988`) |
+| unknown | i32 | `0xA01904` |
+| unknown | pstring | `0xA01908` (empty in the samples checked) |
+| unknown | i32, i32, u8, i32 | `0xA01A08`, `0xA01A0C`, `0xA01A10`, `0xA01A14` |
+| caller data | 3 × i32, i32, 5 × i32 | arrays and an int passed in by the caller |
+| structs name | pstring + u16 | `g_missionStructsName` (`0x9FF620`), extension stripped (`"rag01.dpc"` → `rag01`); the u16 is skipped |
+| caller data | i32, then 12 skipped bytes | |
+| list A | i32 count, then count × (pstring, u16) | `g_missionListA` (`0x9FF764`), 300-byte slots; empty in the samples checked |
+| unit types | i32 count, then count × (pstring, u16) | `g_missionUnitTypes` (`0xA000C4`): the mission's `.dpc` unit types, extension stripped; meaning of the u16 unknown |
+| time limit | i32 | `g_missionTimeLimit` (`0xA03904`); nonzero turns on a timer |
+
+The rest of the file (objectives, spawns, radio dialogue) is next.
+
 **What a mission loads.** For a mission named `NAME`, the code builds these paths. `NETMISN\` replaces `MISN\` in network games (`net_game_active`, `0x455578`).
 
 | Path | Built by | Ships? |

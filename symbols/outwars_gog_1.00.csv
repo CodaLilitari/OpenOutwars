@@ -6,6 +6,7 @@ address,name,kind,confidence,comment
 0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
 0048257C,savegame_path,func,guess,"uses ""outwars.sav"""
 00482810,mission_build_path,func,likely,"sprintf(""%s%s%s"") of MISN\ or NETMISN\ + name + "".mis"""
+00482B54,mission_reset_state,func,likely,clears the mission globals before a load
 00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
 00483258,mission_read_header,func,guess,second .mis reader checking the same two version strings; used by the loading-screen code
 0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
@@ -51,9 +52,11 @@ address,name,kind,confidence,comment
 004CEC78,cd_detect_discs,func,likely,"returns bit 0 = OUTWARS_CD1 found, bit 1 = OUTWARS_CD2 found"
 004CECA8,cd_get_drive,func,guess,eax=disc number or 0 for either; returns drive letter or -1
 004CECEC,cd_require_disc,func,guess,asks for a disc with owres string-table messages 0x16-0x1B
+004CEEFB,strrchr,func,likely,"Watcom C library: eax=string, dl=char"
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
+005000D6,strncpy,func,likely,"Watcom C library: eax=dst, edx=src, ebx=n; zero-pads"
 005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
 0051D258,j_joyGetPosEx,thunk,confirmed,_INMM.dll!joyGetPosEx
@@ -325,6 +328,14 @@ address,name,kind,confidence,comment
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
+009FF620,g_missionStructsName,data,likely,"structs base name from the .mis (extension stripped), e.g. ""rag01"""
+009FF75C,g_missionListACount,data,likely,count of the first name list in the .mis
+009FF760,g_missionUnitTypeCount,data,likely,count of unit-type .dpc names in the .mis
+009FF764,g_missionListA,data,likely,"first name list, 300-byte slots"
+00A000C4,g_missionUnitTypes,data,likely,"unit-type names (extension stripped), 300-byte slots"
+00A01988,g_missionTitle,data,likely,mission title string from the .mis
+00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis; nonzero is scaled by 1,000,000 and enables the timer"
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
 00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label
