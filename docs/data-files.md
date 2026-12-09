@@ -147,8 +147,8 @@ Trigger kinds come from the Builder's trigger dialog and text export (`builder:0
 | Kind | Builder type | Params | Fires when | Uses |
 | --- | --- | --- | --- | --- |
 | 0 | Model | model, event | events 0 to 3 | 0 |
-| 1 | Unit | unit, event, nav point or volume id, instance | event 0: the unit becomes active; 1: it is threatened (`LAsNoticePlayer`); 2: damaged; 3: destroyed; 4: it reaches the nav point; 5: it touches the volume with that id and instance (`PlayerCrests`, volume 5711) | 376 |
-| 2 | Destructable | special id, 0, event | event 1: the structure is attacked; 2: damaged; 3: destroyed. Where the ids (4002, 4130) are defined is still open | 24 |
+| 1 | Unit | unit, event, nav point or volume id, instance | event 0: the unit becomes active; 1: it is threatened (`LAsNoticePlayer`); 2: damaged; 3: destroyed; 4: it reaches the nav point; 5: it touches the volume with that id and instance, a volume node in the environment's `.dpc` (`PlayerCrests`, volume 5711) | 376 |
+| 2 | Destructable | special id, 0, event | event 1: the structure is attacked; 2: damaged; 3: destroyed. The id names a switch node in the environment's `.dpc` (below) | 24 |
 | 3 | Flag | flag, event | the flag is set (6) or cleared (7) | 6 |
 | 4 | Accumulator | counter, test, value | the counter is equal to (8), less than (9) or greater than (10) the value | 85 |
 | 5 | Time | minutes (0 to 29), seconds, clock | that much time has passed. Clock 0 is mission time (`Mission Start` is 0:00); clock 1 is the countdown that action kind 7 starts (`CountdownExpired` at 0:00) | 64 |
@@ -277,7 +277,37 @@ Because the loader only copies, the field meanings below come from the data. `to
 | `+0x18` | 2 × u16 | first and last ramp index |
 | `+0x1C` | u32 | always 0 |
 
-**`.DPC` files, from the Mission Builder's loader.** The Builder opens `.dpc` files itself (`builder:0x40A230`) to read their special id, and its errors call them DMD files ("DATABASE isn't a valid DMD file"). It checks the magic `DCPM` and the version 0x43, then treats the u32 at `+0x0C` as a base address. Pointers in the file are addresses as if the file were loaded at that base, so a pointer's file offset is the pointer minus the base, rounded down to 4. The base is `0x80019C40` in all 37 files in `structs`, which looks like a PlayStation RAM address. The pointer at `+0x14` leads to a list of groups (a count, then pointers), and `builder:0x409E30` walks each group's hierarchy ("Bad hierarchy opcode"). In every file the first group starts with the u16 0x0701, and the u16 after it is the file's special id: 1 for the environment databases (0 in `dead04.dpc`), and 2802, 2810 and 2811 for `cyball1.dpc`, `flag_blu.dpc` and `flag_red.dpc`, the object types of the network missions.
+**`.DPC` model databases.** The environments in `structs` and the unit models in `units.ff` are `.dpc` files. The Mission Builder opens them itself to read their special id (`builder:0x40A230`), and its errors call them DMD files. `tools/dpc_tool.py` follows the same layout, and all 37 environments and 59 unit models parse:
+
+- `+0x00` the magic `DCPM`, `+0x04` the version 0x43, `+0x08` a Unix timestamp (February and March 1998).
+- `+0x0C` a base address, `0x80019C40` in every shipped file, which looks like a PlayStation RAM address. Pointers in the file are addresses as if the file were loaded there, so a pointer's file offset is the pointer minus the base, rounded down to 4.
+- `+0x14` a pointer to the root list: a u32 count, then pointers to nodes.
+
+The nodes form a hierarchy. The Builder's walker (`builder:0x409E30`) visits it to fix up every pointer, and stops with "Bad hierarchy opcode" at an opcode it does not know. A node starts with an opcode byte, and most keep a u16 special id at `+2`. Where each opcode keeps its children:
+
+| Opcode | Count | Children |
+| --- | --- | --- |
+| 1 (group) | u8 at `+0x14` | pointers at `+0x18` |
+| 2 | u32 at `+0x10` | pointers at `+0x14` to records whose `+8` is the child |
+| 3 | u8 at `+0x0B` | pointers at `+0x20` |
+| 4 | u8 at `+0x12` | pointers at `+0x14` |
+| 5 | u8 at `+0x36` | pointers at `+0x38` |
+| 9 (switch) | u8 at `+0x06` | pointers at `+0x10` |
+| 11 | | two, at `+0x08` and `+0x0C` |
+| 12 | u16 at `+0x06` | pointers at `+0x08` |
+| 15 | u8 at `+0x0A` | pointers at `+0x0C` |
+| 0, 6, 7, 8, 13 (volume) | | none |
+
+Opcodes 10 and 14 are invalid. Several opcodes also hold data pointers that the walker fixes up, such as `+0x0C` in opcode 9 and `+0x08` in opcode 13.
+
+The first root node is a group whose special id is the file's: 1 for an environment (0 in `dead04.dpc`), 1020 for `laborer.dpc`, 2810 for `flag_blu.dpc`. Missions copy these ids into their include lists, and all 108 unit-file entries in the GOG missions match their `.dpc`.
+
+Missions name parts of their environment by special id too:
+
+- A destructable trigger (kind 2) and a switch action (kind 5) name an opcode-9 switch node. A switch has child groups, two for the sealed tunnel in `Rag01` (4003), presumably one per state. Several switches can share an id, up to 9 for 4901 in `Anub02`. The switch action's instance number picks one of them; the order in which the game numbers them is not checked yet.
+- A unit's "touches volume" trigger names an opcode-13 volume node, such as 5710 and 5711 in `dead03.dpc`.
+
+Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py --check` finds 58 in the environment. The two it misses look like leftovers: `rag02`'s "BFG Taking Damage" names 4105, and an action in the network mission `anub1m` names 4901; neither environment has that id.
 
 **Input settings in the registry.** The game keeps its controls under `HKLM\SOFTWARE\WOW6432Node\Microsoft\Games\Outwars\1.0.0`. The value names below are strings in `outwars.exe`. The sizes are those of known default values; the layouts are not decoded yet.
 

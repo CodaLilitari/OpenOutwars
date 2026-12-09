@@ -34,6 +34,7 @@ Cross-references come from the base-relocation table (every absolute address in 
 Other tools:
 
 - `tools/ff_tool.py` lists or extracts `.ff` archives.
+- `tools/dpc_tool.py` reads `.dpc` model databases: the header, the node hierarchy and its special ids.
 - `tools/func_diff.py` compares two builds function by function.
 - `tools/ow_inspect.py` identifies an install.
 
@@ -74,6 +75,7 @@ It is an MFC 4.0 program built with Microsoft's compiler, so it reads far more e
 | `builder:0x401680`, `0x4018B0`, `0x401900`, `0x401C70` | names of formations, order targets, commands and unit flags |
 | `builder:0x42E3E8`–`0x42E458` | names of suits, heavy weapons, mines, rifle attachments and squadmates |
 | `builder:0x4030F0`, `0x4028C0`, `0x402730`, `0x402410` | defaults for a new mission, unit, order and nav point |
+| `builder:0x40A230`, `0x409E30` | the `.dpc` loader, and the walker that fixes up the pointers in its node hierarchy |
 
 The dialog templates give each control's label and position, which settles which of two boxes is which: minZ or maxZ, dimensions or offset.
 

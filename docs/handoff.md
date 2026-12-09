@@ -15,6 +15,7 @@ Decoded and documented in [data-files.md](data-files.md):
 | `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, every field has the Mission Builder's own name, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py`: `--script` prints a mission's logic, `--roundtrip` rebuilds every byte, and `--build` writes a mission from JSON |
 | `.RPC` ramps and `.GPC` groups | layout and consistency checks; some field meanings are observations only | `tools/ramp_tool.py` |
 | `outwars.mml` network mission list | the whole layout | `tools/mml_tool.py`: lists, checks (duplicates, missing missions, the 15-entry limit), rebuilds and writes lists |
+| `.DPC` model databases | the header and the node hierarchy, after the Mission Builder's loader; the special ids, and the switch and volume nodes that missions name. Not yet what the nodes hold | `tools/dpc_tool.py`: summaries, `--ids`, and `--check`, which tests a mission's structure and volume ids against its environment |
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
@@ -50,24 +51,23 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **Structure ids.** `.MIS` trigger kind 2 and action kind 5 name structures by id: 4003 is the sealed tunnel in `Rag01`, and 4901 appears in the `BlowBase` actions. The Mission Builder calls them a Destructable Special ID and a Switch Id with an Instance Number, and asks the designer to type them in, so it does not list them. Nobody has found where these ids are defined. The mission's environment database, `structs\NAME.dpc`, is the likeliest file: 4003 appears there three times as an `i32` (`rag01.dpc` offsets `0x33798`, `0x3D3C6`, `0x428BC`), which is not yet proof. Whatever fills the structure-part table at `0xA0387C` (count byte at `0xA038FC`) should lead to the loader.
-2. **`.DPC` and `.TPC`.** `units_load` (`0x48C6A8`) reads the unit types from `units.ff` and the mission's structs. The Mission Builder's own `.dpc` loader gives a start: the header, the pointer base and the group list ([data-files.md](data-files.md#other-formats-preliminary)).
-3. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
-4. **Retail DirectPlay application GUID.** The exe does not hold it as a string, as immediate stores, or as plain data ([multiplayer.md](multiplayer.md)). The next place to look is the `DPSESSIONDESC2` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` is at `+0x18`. Once it is known, we can ship a `.reg` file for lobby launchers.
-5. **Smaller gaps:**
+1. **`.DPC` contents and `.TPC`.** `tools/dpc_tool.py` reads the `.dpc` header and node hierarchy, following the Mission Builder's own loader, and finds the structure ids that missions use: they are switch nodes in the environment's `.dpc` ([data-files.md](data-files.md#other-formats-preliminary)). Still open: what each opcode's fields hold (geometry, the switch states, the volumes' shapes), how the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`), and the `.tpc` files. `units_load` (`0x48C6A8`) reads the unit types from `units.ff` and the mission's structs.
+2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
+3. **Retail DirectPlay application GUID.** The exe does not hold it as a string, as immediate stores, or as plain data ([multiplayer.md](multiplayer.md)). The next place to look is the `DPSESSIONDESC2` near the `DirectPlayCreate` caller (`0x4F7900`); `guidApplication` is at `+0x18`. Once it is known, we can ship a `.reg` file for lobby launchers.
+4. **Smaller gaps:**
    - the 19 effects of action kind 0 (switch at `0x484EA8`);
    - what action kind 5 does exactly;
    - how the game uses the atmosphere fields at `0xA031CA`–`0xA031F6` (fog, clip range, lantern), which the renderer will need;
    - the striker flag (unit flag 0x10, `g_strikerUnitIndex`) and the byte `0xA03805` that its Initialize action sets;
    - the ramp fields: find the code that reads `g_world + 0`.
-6. **From the roadmap:**
+5. **From the roadmap:**
    - a live TCP/IP test between two GOG installs;
    - classifying the 246 functions that differ between the trial and retail;
    - hashes of the retail CD exe.
-7. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
-8. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
-9. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. `Builder.exe` has been read statically, never run ([reverse-engineering.md](reverse-engineering.md#the-mission-builder)), and its names for every `.MIS` field are now in `mis_tool.py`, data-files.md and the symbol map. The mission editor should use them.
-10. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Rust (egui for the GUI, rmcp for the MCP server), built on an `owformats` crate ported from `tools/`, whose Python tools stay as the byte-for-byte reference. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).
+6. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
+7. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
+8. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. `Builder.exe` has been read statically, never run ([reverse-engineering.md](reverse-engineering.md#the-mission-builder)), and its names for every `.MIS` field are now in `mis_tool.py`, data-files.md and the symbol map. The mission editor should use them.
+9. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Rust (egui for the GUI, rmcp for the MCP server), built on an `owformats` crate ported from `tools/`, whose Python tools stay as the byte-for-byte reference. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).
 
 ## Gotchas
 
