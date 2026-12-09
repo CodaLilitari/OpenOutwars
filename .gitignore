@@ -28,3 +28,6 @@ sintab.dat
 /build/
 __pycache__/
 *.pyc
+
+# Community survey notes stay local (Andrei, 9 December 2026).
+docs/community.md
