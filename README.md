@@ -62,4 +62,4 @@ Outwars was developed by SingleTrac and published by Microsoft in 1998; it is cu
 
 ## License
 
-Not chosen yet.
+[Apache License 2.0](LICENSE) with the [OpenOutwars AI Attribution Addendum](LICENSE-ADDENDUM.md). Redistributions, modified or not, must keep the credits in [NOTICE](NOTICE), including those for the project's AI collaborators.

@@ -28,4 +28,4 @@ Every claim in `docs/` should point at something checkable: an address, a string
 
 ## Credits
 
-Add yourself to the Credits section of `README.md` when you contribute.
+Add yourself to the Credits section of `README.md` when you contribute. AI collaborators also go in `NOTICE`, whose credits the license addendum protects (`LICENSE-ADDENDUM.md`).
