@@ -53,11 +53,13 @@ The same CSV can feed IDA, Binary Ninja or rizin importers later. Keep the CSV a
 | Shell scripts | `shell_screen_load`, `spt_parse_file`, `spt_read_token`, `spt_keyword_id`, `g_sptKeywords`, `main_menu_event_handler` |
 | CD and drives | `drive_is_cdrom`, `cd_next_cdrom_drive`, `cd_find_drive_by_label` (GOG-patched), `cd_detect_discs`, `cd_get_drive`, `cd_require_disc` |
 | GOG patches | `gog_help_shellexecute`, `gog_patch_cd_finder`, the 17 redirected help call sites |
-| Missions | `mission_reset_state`, `mission_build_path`, `mission_load` (header decoded, see data-files.md), `mission_read_header`, `mission_load_world`, `mission_load_text`, `units_load`, `net_game_active` |
+| Missions | `mission_reset_state`, `mission_alloc_buffer`, `mission_read_file`, `mission_free_buffer`, `mission_load`, `mission_load_entities` (the whole `.MIS` walk, see data-files.md), `unit_orders_parse`, `mission_load_world`, `mission_load_text`, `units_load`, `net_game_active`, plus the tables they fill (`g_triggers`, `g_actions`, `g_navPoints`, spawn lists) |
+| Units and objects (guesses) | `unit_create`, `unit_get`, `object_create`, `ctf_flag_create`, `cyball_create` |
 | Runtime | `start`, `fopen`, `strcmp`, `strncpy`, `strrchr`, `sprintf`, `path_join`, and 268 import thunks |
 
 ## Next
 
 - The `.SPT` dispatch: which parser function handles which keyword, and the `Screen` structure it fills.
-- Inside `mission_load` and `mission_load_world`: the field-by-field `.MIS` layout and what `.GPC`/`.RPC` hold.
+- `mission_load_world`: what `.GPC`/`.RPC` hold.
+- The trigger and action kinds in `.MIS` files: which code runs them, and what their params mean.
 - The renderer entry points: `DirectDrawCreate` callers, then the Direct3D interfaces reached through `QueryInterface`.

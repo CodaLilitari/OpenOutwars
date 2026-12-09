@@ -41,13 +41,23 @@ How the game uses them:
 - It maps the whole file read-only (`CreateFileMappingA` + `MapViewOfFile`) and reads entries straight out of the view.
 - Shell screens share one archive (`g_shellArchive`, `0xFA3484`). It is opened by `ff_open_shell_archive` just before a screen's script is loaded and closed by `ff_close_shell_archive` right after (see the main menu at `0x4B7068`).
 
-### Other formats (preliminary)
+### `.MIS` missions
 
-These are first observations from file headers, not specs.
+Missions are binary files written by the designers' "Mission Builder". Two functions read them with a byte pointer:
 
-**`.MIS` missions.** They start with a length-prefixed string `"Mission Builder v1.9"` followed by the mission title (also length-prefixed). They reference unit files (`.dpc`), map images (`.pcx`) and inline radio dialogue. `mission_load` (`0x482C30`) accepts both `"Mission Builder v1.8"` and `"v1.9"` headers and shows an error box for anything else.
+- `mission_load` (`0x482C30`) reads the header and the environment block, then stops.
+- `mission_load_entities` (`0x483258`) reads the same two parts, then the body, and creates the objects and units as it goes.
 
-**`.MIS` header (decoded so far).** `mission_load` walks the file with a byte pointer. Strings are Pascal-style (a length byte, then the bytes). `tools/mis_tool.py` dumps these fields, and all 41 shipped mission files (27 campaign and 11 network in GOG, plus 3 in the trial) parse cleanly through them; every one is v1.9.
+Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error box for anything else. Conventions:
+
+- Strings are Pascal-style: a length byte, then the bytes.
+- Numbers are little-endian `i32` unless noted, even where the game keeps only the low byte.
+- Positions are in file units, which the game multiplies by 32.
+- Angles are in degrees. The game keeps the low 16 bits and converts them to 4096 steps per turn.
+
+`tools/mis_tool.py` decodes the whole format. Each of the 41 shipped missions (27 campaign and 11 network in GOG, 3 in the trial) decodes with no bytes left over. All 41 are v1.9, so the v1.8 branch (no extra strings and ints in the environment block) is untested.
+
+**Header.**
 
 | Field | Type | Goes to |
 | --- | --- | --- |
@@ -59,21 +69,102 @@ These are first observations from file headers, not specs.
 | caller data | 3 × i32, i32, 5 × i32 | arrays and an int passed in by the caller |
 | structs name | pstring + u16 | `g_missionStructsName` (`0x9FF620`), extension stripped (`"rag01.dpc"` → `rag01`); the u16 is skipped |
 | caller data | i32, then 12 skipped bytes | |
-| list A | i32 count, then count × (pstring, u16) | `g_missionListA` (`0x9FF764`), 300-byte slots; empty in the samples checked |
-| unit types | i32 count, then count × (pstring, u16) | `g_missionUnitTypes` (`0xA000C4`): the mission's `.dpc` unit types, extension stripped; meaning of the u16 unknown |
+| object list | i32 count, then count × (pstring, u16) | `g_missionObjectNames` (`0x9FF764`), 300-byte slots. Same count as the body's object table in every shipped file |
+| unit types | i32 count, then count × (pstring, u16) | `g_missionUnitTypes` (`0xA000C4`): the mission's `.dpc` unit types, extension stripped. The u16 is the type id that units use (`Laborer.dpc` = 1020) |
 | time limit | i32 | `g_missionTimeLimit` (`0xA03904`); nonzero turns on a timer |
 
-The rest of the file (objectives, spawns, radio dialogue) is next.
+**Environment block.**
+
+| Field | Type | Goes to |
+| --- | --- | --- |
+| skipped | 8 bytes | |
+| mode | i32 | byte `0xA026D4` is set when the low byte is 2 |
+| limits | 6 × (i32 value, i32 flag) | `g_missionLimits` (`0xA031AC`), flag low bytes at `0xA031C4`; ±32000 when unused |
+| record | 48 bytes | `0xA031CA`–`0xA031F6`: a byte, a u32, an RGB triple, three floats, another RGB triple, four u32s and two u16s. Possibly lighting or fog; not confirmed |
+| map image | pstring | `g_missionMapImage` (`0xA031F8`), e.g. `rag01m1.pcx` |
+| v1.9 only | 3 × pstring, 8 × i32 | `0xA03324`, `0xA03450`, `0xA0357C`; `0xA036A8`–`0xA036C4` |
+| ints | 4 × i32 | `0xA036C8`–`0xA036D4` |
+| string | pstring | `0xA036D8`; `mission_load` returns after this |
+
+**Body.** Every table except the text lines starts with an `i32` count. Labels are the designers' own names (`Mission Start`, `Player@rescuePoint`, `Column Nav1`). The game reads them into a stack buffer and drops them, except unit names, which it keeps.
+
+| Table | Each entry | Goes to |
+| --- | --- | --- |
+| text lines | 5 × pstring, no count (after 12 skipped bytes) | `g_missionTextLines` (`0xA015DC`), 0x81 bytes each: in-mission radio text |
+| flags | label, i32 | `g_missionFlags` (`0xA01A18`), bytes, max 32 (`ShieldDown`, `Tier1Flag`) |
+| counters | label, i32 | `g_missionCounters` (`0xA01A3C`), max 32 (`NavsRemain` = 9, `bodycount` = 12) |
+| triggers | label, 5 × i32 | `g_triggers` (`0xA026F0`), 0x14 bytes each, max 50: kind (low byte), then 4 params |
+| actions | label, 6 × i32 | `g_actions` (`0xA02ADC`), 0x18 bytes each: trigger index, kind (low byte), then 4 params |
+| nav points | label, 5 × i32, u8 | `g_navPoints` (`0xA01AC0`), max 100: x, y, z, two distances, a byte |
+| objects | label, model pstring, i16 type, 3 × i32 position, 3 × i32 angles, 8 bytes | names to `g_missionObjectNames`, positions to `g_missionObjectPos` (`0xA01864`) |
+| units | see below | created by `unit_create` (`0x412CC0`) |
+| last table | 6 × i32 | `sub_46DDA8`: an id, a distance, an int, then a position; max 64 |
+
+The action's first int is an index into the triggers. All 706 actions in the GOG files point at a trigger that exists, and the labels pair up: in `Rag01`, "Misson Fail" points at "Woman Killed" and "Have Diabla Join" at "Player@rescuePoint".
+
+What the action kinds seem to do:
+
+- Kind 0 looks like a message; its first param is a message number.
+- Kind 2 targets a unit; its first param is a unit index. In `Rag01`, "Have Diabla Join" names unit 3, `LaDiabla`.
+- Kind 6 ends the mission; the game counts these at `g_endActionCount` (`0xA03877`).
+
+The trigger kinds are not mapped yet.
+
+**Objects.** Only the network missions have objects, one of each in all 11:
+
+- blue flag, type 2810 (`flag_blu.dpc`), made by `ctf_flag_create` (`0x422754`) with index 0;
+- red flag, type 2811 (`flag_red.dpc`), made by the same function with index 1;
+- cyball, type 2802 (`cyball1.dpc`), made by `cyball_create` (`0x422CFC`).
+
+Type 2801 sets the player start (`g_playerStartPos`), but no shipped file uses it. Every other type goes to `object_create` (`0x42244C`).
+
+**Unit record.**
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| name | pstring | copied into the unit, 31 characters max |
+| byte a | i32 (low byte) | `unit_create` EBX |
+| byte b | i32 (low byte) | `unit_create` stack argument |
+| type name | pstring | dropped; the `.dpc` file, e.g. `Laborer.dpc` |
+| type | i16 | the matching type id from the header's unit-type list |
+| side | i32 | 0, 1 or 2 (171, 496 and 113 units across the 38 GOG files); forced to 2 in some network modes |
+| position, angles | 3 × i32 each | |
+| extra | i32 | last argument to `unit_create` |
+| flags | u8 | bits below; the whole byte is stored at unit `+0x3A` |
+| unknown | 8 bytes | zero in every shipped file |
+| orders | i32 count, then 12 × i32 each | `unit_orders_parse` (`0x4829C8`) |
+
+The flag bits:
+
+- **0x01:** when this bit is clear, the loader zeroes unit byte `+0x40`.
+- **0x02, 0x04, 0x08:** call `0x414620`, `0x4146F4` and `0x414774` for the unit.
+- **0x10:** marks the player's unit (`g_playerUnitIndex`).
+- **0x20:** turns the unit into a spawn point: a type-100 marker, up to 30, listed per side in `g_spawnListSide0`, `g_spawnListSide1` and `g_spawnListOther`. The 11 network missions hold 330 of them and the campaign 27.
+- **0x40, 0x80:** set in shipped files, but this loader does not read them.
+
+An order is a value, a byte, a kind (low byte) and 9 params. What each kind takes:
+
+- **Kinds 0 and 1:** a target from `params[0]`.
+- **Kind 2:** a target from `params[1]`.
+- **Kind 3:** a route. `params[0]` is the count, followed by nav point indices, e.g. `8, 2, 3, 4, 5, 6, 5, 4, 3`.
+- **Kinds 4 and 5:** nothing. A unit with no orders gets kind 5, so 5 looks like the default behaviour.
+- **Kind 255:** used in shipped files; the switch ignores it.
+
+**A loader quirk to keep in mind.** `mission_load_entities` skips a unit's orders only when `unit_create` succeeds. If creation failed, it would read those orders as the next unit. No shipped file hits this; a reimplementation should always consume the orders block.
 
 **What a mission loads.** For a mission named `NAME`, the code builds these paths. `NETMISN\` replaces `MISN\` in network games (`net_game_active`, `0x455578`).
 
 | Path | Built by | Ships? |
 | --- | --- | --- |
-| `MISN\NAME.mis` | `mission_build_path` (`0x482810`) | yes |
+| `MISN\NAME.mis` | `mission_read_file` (`0x482810`) | yes |
 | `STRUCTS\NAME.GPC`, `STRUCTS\NAME.RPC` | `mission_load_world` (`0x48B378`) | yes |
 | `MISN\NAME.WF`, `NAME.BFG`, `NAMEd.BFG`, `NAMEf.BFG` | `mission_load_world` | **no**, so presumably optional or Mission Builder leftovers |
 | unit `.dpc`/`.tpc` files | `units_load` (`0x48C6A8`), from `units.ff` or loose `STRUCTS\`, `UNITS\` and `MISN\` folders | yes, in `units.ff` and `structs/` |
 | `misn\NAMEa.txt` (fallback `misn\undefa.txt`) | `mission_load_text` (`0x47916C`) | yes |
+
+### Other formats (preliminary)
+
+These are first observations from file headers, not specs.
 
 **`structs/` compiled data.** Each file starts with a 5-byte magic, 3 zero bytes and a `u32` Unix timestamp from early 1998, probably the compile time:
 

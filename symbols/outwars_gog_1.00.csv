@@ -1,14 +1,22 @@
 # outwars.exe GOG 1.0 sha256=484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3 image_base=0x400000
 address,name,kind,confidence,comment
+004117F0,unit_get,func,guess,"handle -> unit struct (name at +0, .mis flags byte at +0x3A, orders at +0xA8)"
+00412CC0,unit_create,func,guess,"EAX index, EDX type id, EBX byte, ECX 0/1, stack: side, byte, &pos, &angles (3 x i16), extra; returns a signed byte handle, negative on failure"
 00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
 00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
+0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
+00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
+00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
 0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
 0048257C,savegame_path,func,guess,"uses ""outwars.sav"""
-00482810,mission_build_path,func,likely,"sprintf(""%s%s%s"") of MISN\ or NETMISN\ + name + "".mis"""
+00482810,mission_read_file,func,likely,"builds MISN\ or NETMISN\ + name + "".mis"" (sprintf ""%s%s%s""), then reads the whole file into g_missionFile with file_read_into; size -> g_missionFileSize"
+0048288C,mission_alloc_buffer,func,likely,"allocates the 24,000-byte (0x5DC0) .mis buffer and stores it in g_missionFile"
+0048289C,mission_free_buffer,func,likely,frees g_missionFile
+004829C8,unit_orders_parse,func,likely,"EAX unit handle, EDX .mis pointer: i32 count, then 12 ints per order into unit +0xA8 (count byte at +0xA6), or into 0xA03918 for a negative handle; returns the bytes it used; kind switch table at 0x4829B0"
 00482B54,mission_reset_state,func,likely,clears the mission globals before a load
 00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
-00483258,mission_read_header,func,guess,second .mis reader checking the same two version strings; used by the loading-screen code
+00483258,mission_load_entities,func,likely,"walks the whole .mis: the header and environment that mission_load reads, then text lines, flags, counters, triggers, actions, nav points, objects, units (unit_create) with orders (unit_orders_parse) and a last table (sub_46DDA8); see tools/mis_tool.py"
 0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
@@ -43,6 +51,7 @@ address,name,kind,confidence,comment
 004CE044,ff_set_current,func,likely,stores eax in g_ffCurrent
 004CE058,ff_open_shell_archive,func,likely,"eax=path, edx=slots; opens into g_shellArchive and makes it current (23 callers, one per shell screen)"
 004CE080,ff_close_shell_archive,func,likely,"closes g_shellArchive, clears g_ffCurrent"
+004CE6C8,file_read_into,func,guess,reads a whole file into a buffer; used by mission_read_file
 004CE804,drive_is_cdrom,func,confirmed,"eax=drive letter; GetDriveTypeA(""X:\"") == DRIVE_CDROM"
 004CE83C,cd_next_cdrom_drive,func,confirmed,eax=first letter to try; returns the next CD-ROM drive letter or -1
 004CE89C,cd_find_drive_by_label,func,confirmed,eax=volume label; GOG patch: now always returns 'A' (original loop intact at trial:0x4CDBAC)
@@ -56,6 +65,8 @@ address,name,kind,confidence,comment
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
+004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
+004F4BAF,free,func,guess,runtime free called by mission_free_buffer
 005000D6,strncpy,func,likely,"Watcom C library: eax=dst, edx=src, ebx=n; zero-pads"
 005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
@@ -329,12 +340,36 @@ address,name,kind,confidence,comment
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
+009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
 009FF620,g_missionStructsName,data,likely,"structs base name from the .mis (extension stripped), e.g. ""rag01"""
-009FF75C,g_missionListACount,data,likely,count of the first name list in the .mis
+009FF75C,g_missionObjectCount,data,likely,"object count: header list A, then again from the body object table"
 009FF760,g_missionUnitTypeCount,data,likely,count of unit-type .dpc names in the .mis
-009FF764,g_missionListA,data,likely,"first name list, 300-byte slots"
+009FF764,g_missionObjectNames,data,likely,"object model names (extension stripped), 300-byte slots"
 00A000C4,g_missionUnitTypes,data,likely,"unit-type names (extension stripped), 300-byte slots"
+00A015DC,g_missionTextLines,data,likely,"5 text lines from the .mis body, 0x81 bytes each"
+00A01864,g_missionObjectPos,data,likely,"object positions (x, y, z, scaled by 32), 12 bytes each"
 00A01988,g_missionTitle,data,likely,mission title string from the .mis
+00A01A18,g_missionFlags,data,likely,"mission flag variables (bytes, max 32)"
+00A01A38,g_missionFlagCount,data,likely,count of g_missionFlags
+00A01A3C,g_missionCounters,data,likely,"mission counter variables (ints, max 32)"
+00A01ABC,g_missionCounterCount,data,likely,count of g_missionCounters
+00A01AC0,g_navPoints,data,likely,"nav points: x, y, z and two distances (scaled by 32), then a byte; 0x18 bytes each, max 100"
+00A02420,g_navPointCount,data,likely,count of g_navPoints
+00A02424,g_spawnPointCount,data,likely,"byte; units with .mis flag 0x20 become spawn points, max 30"
+00A02428,g_spawnPointPos,data,likely,"spawn point positions, 12 bytes each"
+00A02590,g_spawnPointAngles,data,likely,"spawn point angles, 3 x i16 (4096 per turn), 8 bytes each"
+00A02680,g_spawnListSide0,data,likely,up to 10 spawn point indices for side 0; count byte at 0xA0269E
+00A0268A,g_spawnListSide1,data,likely,up to 10 spawn point indices for side 1; count byte at 0xA0269F
+00A02694,g_spawnListOther,data,likely,up to 10 spawn point indices for other sides; count byte at 0xA026A0
+00A026EC,g_triggerCount,data,likely,count of g_triggers
+00A026F0,g_triggers,data,likely,"triggers: kind byte, then 4 ints; 0x14 bytes each, max 50"
+00A02AD8,g_actionCount,data,likely,count of g_actions
+00A02ADC,g_actions,data,likely,"actions: trigger index, kind byte, then 4 ints; 0x18 bytes each"
+00A031AC,g_missionLimits,data,guess,6 ints from the environment block (+/-32000 when unused); flag bytes at 0xA031C4
+00A031F8,g_missionMapImage,data,likely,"map image file name from the .mis, e.g. rag01m1.pcx"
+00A03804,g_playerUnitIndex,data,likely,byte; index of the unit with .mis flag 0x10
+00A03808,g_playerStartPos,data,likely,position from object type 0xAF1; byte 0xA03875 = 1 when set
+00A03877,g_endActionCount,data,likely,byte; number of actions of kind 6
 00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis; nonzero is scaled by 1,000,000 and enables the timer"
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
 00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
