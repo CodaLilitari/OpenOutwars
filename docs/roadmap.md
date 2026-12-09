@@ -29,14 +29,21 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 ## Phase 3: modernise subsystems
 
+Each subsystem moves behind a platform layer (SDL2 by default), so nothing above it calls Windows directly. This is what keeps phase 4 cheap.
+
 - **Renderer:** a modern backend, widescreen and high resolutions without stretching, working cutscenes and proper frame pacing.
 - **Input:** raw mouse, modern controllers, rebinding.
 - **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
 - **Networking:** two transports, DirectPlay-compatible and modern UDP (see [multiplayer.md](multiplayer.md)).
+- **Files:** case-insensitive lookup and path-separator translation. The shipped data mixes case (`Rag01.MIS`, `ANUB03.MIS`, `rag02.MIS`), and the code builds paths with backslashes, which only Windows forgives.
 
-## Phase 4: standalone
+## Phase 4: standalone, on every platform
 
-Once everything is replaced, build a 64-bit executable that needs only the original game data, as OpenJKDF2 does, then port to Linux and macOS.
+Once everything is replaced, build a 64-bit executable that needs only the original game data, as OpenJKDF2 does. Supporting several platforms is a goal from the start, not a late port:
+
+- **Targets:** Windows, Linux and macOS, on x64 and arm64, Apple Silicon included. All of them are little-endian, like the file formats, so the readers need no byte swapping.
+- **CI:** once the standalone build exists, build every target on every push so that no platform rots.
+- **Later, if wanted:** further targets, the way OpenJKDF2 has added them over time.
 
 ## Matching decompilation (optional, parallel)
 
