@@ -12,8 +12,7 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 
 ## Phase 1: map the binary (in progress)
 
-Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, and the CD and drive code. Details in [reverse-engineering.md](reverse-engineering.md).
-
+Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC` and `.TPC` formats ([data-files.md](data-files.md)). Details in [reverse-engineering.md](reverse-engineering.md).
 
 - Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
 - Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
@@ -79,17 +78,17 @@ A desktop application for Windows, Linux and macOS, modelled on RED. It doesn't 
 - **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names follow `Builder.exe` itself ([data-files.md](data-files.md#mis-missions)). It reads and writes v1.8 and v1.9 files.
 - **Beyond the Builder.** Trigger and action logic shown as readable sentences (as `mis_tool.py --script` prints it), validation while you edit, the mission lists (`outwars.mml` now, `outwars.cmp` once decoded), a custom-missions folder for OpenOutwars (so a custom mission no longer has to take an existing mission's name), and a test-play button that starts OpenOutwars on the mission through the engine hooks below.
 - **Headless.** Working names: `owedit` for the GUI, `owedit-agent` for the CLI (validate, plan, apply, diff two missions, render the map to an image, export JSON) and `owedit-mcp` for the MCP server, with the same command set in both, as RED's CLI and MCP server share theirs.
-- **Later:** a 3D view, once `.dpc` and `.tpc` are decoded.
+- **Later:** a 3D view, now that `.dpc` and `.tpc` are decoded.
 
 ### Models: Blender tools with agent hooks
 
 Modelled on our Blender-Sith fork; we don't fork Blender itself.
 
-- **A Blender extension** that imports and exports units and structures (`.dpc`), terrain (`.tpc`) and animations (`motion.ff`).
+- **A Blender extension** that imports and exports units, structures and levels (`.dpc`) with their textures (`.tpc`), and animations (`motion.ff`).
 - **An MCP companion** that runs bounded jobs on allowed files, with receipts and hashes, next to Blender's official MCP server.
 - **Audits that run without Blender,** in plain Python and NumPy, so an agent or CI can check a model against the game's limits before it ships.
 
-It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0; the extension bundles its Python module as a wheel for each platform, which Blender's extension format supports. The work starts once `.dpc`, `.tpc` and `motion.ff` are decoded, which needs the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
+It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0; the extension bundles its Python module as a wheel for each platform, which Blender's extension format supports. `.dpc` and `.tpc` are decoded, and the work can start once `motion.ff` is too; that needs the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
 
 ### Agent hooks in the engine
 
@@ -117,6 +116,8 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
 
 ## Next steps
+
+The front page ([README.md](../README.md#next-steps)) carries a short copy of this list; change both together.
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
 2. Finish the models: opcodes 11 and 12, stretched sprites, the polygon fields still unknown, how the game numbers switch instances, and the animations in `motion.ff`. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)

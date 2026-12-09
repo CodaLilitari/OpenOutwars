@@ -2,7 +2,7 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: mapping the binary.** The binaries are fingerprinted, the GOG release's patches are documented, the `.ff` archive and `.SPT` shell-script formats are decoded from the code, and a first symbol map with a Ghidra importer is in `symbols/`. No reimplemented code exists yet. See [docs/roadmap.md](docs/roadmap.md).
+**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model and texture formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 434 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
 
 ## Bring your own copy
 
@@ -34,6 +34,33 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Multiplayer | DirectPlay 5 (IPX, TCP/IP, modem, serial; lobby support). **Intact in the GOG release.** |
 
 Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [roadmap](docs/roadmap.md)
+
+## Roadmap
+
+The plan follows the path that worked for OpenJKDF2: keep the original game running while its code is replaced piece by piece, then drop the original executable. The full roadmap, with the reasons for each choice, is in [docs/roadmap.md](docs/roadmap.md).
+
+| Phase | What it covers | State |
+| --- | --- | --- |
+| 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
+| 1. Map the binary | the symbol map and its Ghidra importer; the formats of archives (`.ff`), missions (`.MIS`), mission lists, ramps and groups (`.RPC`, `.GPC`), models (`.DPC`) and textures (`.TPC`); the `.SPT` shell scripts; finding each subsystem in the code | in progress |
+| 2. Hook and replace | load our own DLL into the original game and replace its functions one at a time with C, testing each against the original | next |
+| 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio; networking that needs no port forwarding, beside DirectPlay | later |
+| 4. Standalone | a 64-bit executable that needs only your game data, on Windows, Linux and macOS (x64 and arm64), plus a browser build | later |
+
+Alongside the phases:
+
+- **Modding tools.** Each has a GUI for people and a command line and MCP server for agents, over the same operations: a mission editor written in Rust, Blender tools for models, and hooks in the engine for headless, repeatable runs.
+- **A Zone-style lobby,** later: rooms, chat and game lists in the spirit of Microsoft's Internet Gaming Zone, under our own name and artwork.
+- **A matching decompilation,** optional, once the exact Watcom release is known.
+
+### Next steps
+
+1. Map the `.SPT` keyword dispatch onto its parser functions.
+2. Finish the models: opcodes 11 and 12, stretched sprites, the last unknown polygon fields, how switch instances are numbered, and the animations in `motion.ff`.
+3. Recover the retail DirectPlay application GUID, for lobby launchers.
+4. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
+5. Sort the 246 functions that differ between the trial and retail: trial gating, or fixes?
+6. Record hashes of the retail CD exe, from anyone who has the discs.
 
 ## Repository layout
 
