@@ -34,7 +34,7 @@ Each subsystem moves behind a platform layer (SDL2 by default), so nothing above
 - **Renderer:** our own renderer layer in place of the game's DirectDraw and Direct3D code. OpenGL 3.3 comes first and SDL3's GPU API later, with a classic mode for parity and an enhanced mode with HD texture replacement ([renderer.md](renderer.md)).
 - **Input:** raw mouse, modern controllers, rebinding.
 - **Audio:** replace QMixer with a current 3D audio backend; CD audio from OGG.
-- **Networking:** two transports. One is DirectPlay-compatible; the other is modern, needs no port forwarding and lets browser and desktop players meet ([multiplayer.md](multiplayer.md)). The modern library is not decided yet.
+- **Networking:** two transports. One is DirectPlay-compatible; the other is modern, needs no port forwarding and lets browser and desktop players meet ([multiplayer.md](multiplayer.md)). The modern transport uses libdatachannel (WebRTC).
 - **Files:** case-insensitive lookup and path-separator translation. The shipped data mixes case (`Rag01.MIS`, `ANUB03.MIS`, `rag02.MIS`), and the code builds paths with backslashes, which only Windows forgives.
 
 ## Phase 4: standalone, on every platform

@@ -32,7 +32,7 @@ The plan is C, the way OpenJKDF2 does it, and the finished port is 64-bit like O
 
 - **One codebase, two widths.** The hook build has to be 32-bit, because Windows can't load a 64-bit DLL into the 32-bit original exe. The standalone build is 64-bit, for Windows, Linux and macOS. So the C has to be 64-bit-clean from the first line.
 - **Phase 2, hook and replace.** A 32-bit DLL loaded into the original exe replaces functions one at a time. Small assembly thunks bridge Watcom's register convention. Build with CMake, using MinGW-w64 `i686` cross-compiled from Linux or WSL, or MSVC x86.
-- **Phases 3 and 4, modernise and stand alone.** These are 64-bit and run on several platforms: Windows, Linux and macOS, on x64 and arm64. Everything OS-specific sits behind one platform layer, SDL2 by default: window, input, audio, files, time and networking. The renderer plan is in [renderer.md](renderer.md): OpenGL 3.3 first. The network plan is in [multiplayer.md](multiplayer.md): a modern transport that needs no port forwarding sits alongside the DirectPlay-compatible one, and its library is not decided yet.
+- **Phases 3 and 4, modernise and stand alone.** These are 64-bit and run on several platforms: Windows, Linux and macOS, on x64 and arm64. Everything OS-specific sits behind one platform layer, SDL2 by default: window, input, audio, files, time and networking. The renderer plan is in [renderer.md](renderer.md): OpenGL 3.3 first. The network plan is in [multiplayer.md](multiplayer.md): a modern transport that needs no port forwarding sits alongside the DirectPlay-compatible one. It is built on libdatachannel (WebRTC) so that browser and desktop players can meet.
 - **Browser play, similar to jkweb,** is on the roadmap. It means a WebAssembly build of the same code, with WebGL 2, that reads the player's own game files.
 - **A Zone-style lobby, similar to jediknight.zone,** is on the roadmap for later. It grows out of the modern transport's lobby and signalling service.
 - **Tools** stay in Python.
@@ -64,7 +64,7 @@ Rules that keep the code 64-bit-clean and portable:
    - classifying the 246 functions that differ between the trial and retail;
    - hashes of the retail CD exe.
 7. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
-8. **Network library.** Andrei decides between libdatachannel and GameNetworkingSockets ([multiplayer.md](multiplayer.md)).
+8. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
 
 ## Gotchas
 

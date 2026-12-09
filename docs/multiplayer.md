@@ -64,7 +64,7 @@ Browser play is on the roadmap, and that settles part of the choice. Browsers ca
 | GameNetworkingSockets (Valve, BSD-3) | game-oriented messages, encryption, peer to peer over ICE with STUN and TURN; a flat C API | C++, with protobuf and crypto dependencies; does not run in browsers |
 | ENet with our own hole punching | a small C library; reliability only | NAT traversal, relaying and encryption are ours to write |
 
-The lean is libdatachannel, because of browser play; GameNetworkingSockets would be the pick if browser play were dropped. The choice is not made yet. Steam's and Epic's networking SDKs are ruled out as the base, because they are proprietary and tied to accounts.
+**Decided on 9 December 2026: libdatachannel**, because browser play needs WebRTC. GameNetworkingSockets stays the fallback if browser play is ever dropped. Steam's and Epic's networking SDKs are ruled out as the base, because they are proprietary and tied to accounts.
 
 ### A Zone-style lobby, later
 
