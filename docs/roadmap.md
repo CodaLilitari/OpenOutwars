@@ -44,7 +44,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 ## Next steps
 
 1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Decode the `.GPC`/`.RPC` contents inside `mission_load_world`, and map the `.MIS` trigger and action kinds to the code that runs them. (The `.MIS` layout itself is done: `tools/mis_tool.py` reads every shipped mission to the last byte.)
+2. Decode the `.GPC`/`.RPC` contents inside `mission_load_world`; they hold the world structures that `.MIS` triggers and actions refer to by id (4003, 4901). (The `.MIS` layout and its trigger and action kinds are done: `tools/mis_tool.py --script` prints any mission's logic.)
 3. Recover the retail DirectPlay application GUID and ship a `.reg` file for lobby launchers.
 4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
 5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?

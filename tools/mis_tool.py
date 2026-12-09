@@ -2,6 +2,7 @@
 """Decode Outwars .mis mission files.
 
     python tools/mis_tool.py path/to/Rag01.MIS [more.mis ...]   summary per file
+    python tools/mis_tool.py --script path/to/Rag01.MIS        triggers, actions, units
     python tools/mis_tool.py --json path/to/Rag01.MIS          everything, as JSON
 
 The layout follows two loaders in the GOG exe that walk the file with a byte
@@ -55,6 +56,70 @@ UNIT_FLAGS = {
     0x40: "bit_40",
     0x80: "bit_80",
 }
+
+
+# Trigger kinds, from the matcher trigger_match (0x485B98, jump table 0x485B7C)
+# and the shipped data. Kinds 0 and 6 have matcher cases but no shipped uses.
+UNIT_EVENTS = {1: "alerted", 2: "damaged", 3: "killed", 4: "at nav point", 5: "event 5"}
+STRUCTURE_EVENTS = {2: "damaged", 3: "destroyed"}
+COUNTER_TESTS = {8: "==", 9: "<", 10: ">"}
+
+
+def describe_trigger(t: dict) -> str:
+    k, (p0, p1, p2, p3) = t["kind"], t["params"]
+    if k == 1:
+        what = UNIT_EVENTS.get(p1, f"event {p1}")
+        return f"unit {p0} {what}" + (f" {p2}" if p1 == 4 else "")
+    if k == 2:
+        return f"structure {p0} {STRUCTURE_EVENTS.get(p2, f'event {p2}')}"
+    if k == 3:
+        return f"flag {p0} " + {6: "set", 7: "cleared"}.get(p1, f"event {p1}")
+    if k == 4:
+        return f"counter {p0} {COUNTER_TESTS.get(p1, f'test {p1}')} {p2}"
+    if k == 5:
+        return f"time {p0}:{p1:02d}" + (" (mode 1)" if p2 == 1 else "")
+    return f"kind {k} {t['params']}"
+
+
+# Action kinds, from action_run (0x484F30, jump table 0x484F10).
+def describe_action(a: dict) -> str:
+    k, (p0, p1, p2, p3) = a["kind"], a["params"]
+    if k == 0:
+        if p1 == 1:
+            return f"voice {p0}"
+        if p1 == 2:
+            return f"effect {p0}"
+        return f"text line {p0}" if p0 < 10 else f"text string {29990 + p0}"
+    if k == 1:
+        return "nothing"
+    if k == 2:
+        if p1 == 0:
+            return f"activate unit {p0}"
+        if p1 == 1 or (p1 == 2 and p2 == 0):
+            return f"kill unit {p0}"
+        if p1 in (2, 3) and p2 in (1, 2):
+            what = "invulnerable" if p2 == 1 else "dormant"
+            return f"unit {p0} {what} {'on' if p1 == 3 else 'off'}"
+        if p1 == 5:
+            return f"give item {p2} to unit {p0}"
+        if p1 == 6:
+            return f"unit {p0} joins the player"
+        return f"unit {p0} command {p1} ({p2})"
+    if k == 3:
+        return f"flag {p0} " + {3: "set", 2: "clear"}.get(p1, f"op {p1}")
+    if k == 4:
+        if p1 == 3:
+            return f"counter {p0} = {p2}"
+        if p1 == 4:
+            return f"counter {p0} += {p2}"
+        return f"counter {p0} op {p1} ({p2})"
+    if k == 5:
+        return f"structure {p0} part {p1} state {p2}"
+    if k == 6:
+        return "end mission: " + {0: "success", 1: "failure"}.get(p0, f"result {p0}")
+    if k == 7:
+        return f"start timer {p0}:{p1:02d}"
+    return f"kind {k} {a['params']}"
 
 
 class Reader:
@@ -189,20 +254,22 @@ def parse_body(r: Reader, m: dict) -> None:
     for _ in range(n):
         label = r.pstr()
         v = r.ints(5)
-        body["triggers"].append({"label": label, "kind": v[0] & 0xFF, "params": v[1:]})
+        t = {"label": label, "kind": v[0] & 0xFF, "params": v[1:]}
+        t["does"] = describe_trigger(t)
+        body["triggers"].append(t)
 
     # Actions: 0x18-byte records at 0xA02ADC, count -> 0xA02AD8. "trigger" is an
-    # index into the trigger table (it fits every label in Rag01). Kind 0 looks
-    # like a message, kind 2 targets a unit (params[0] = unit index), kind 6
-    # ends the mission and is counted at 0xA03877. The last two params often hold
-    # what look like leftover editor pointers.
+    # index into the trigger table: when that trigger fires, action_run
+    # (0x484F30) runs every action that points at it. See describe_action.
+    # Unused params often hold what look like leftover editor pointers.
     n = r.count("action", 200)
     body["actions"] = []
     for _ in range(n):
         label = r.pstr()
         v = r.ints(6)
-        body["actions"].append({"label": label, "trigger": v[0], "kind": v[1] & 0xFF,
-                                "params": v[2:]})
+        a = {"label": label, "trigger": v[0], "kind": v[1] & 0xFF, "params": v[2:]}
+        a["does"] = describe_action(a)
+        body["actions"].append(a)
 
     # Nav points: labels such as "Column Nav1"; a position and two distances,
     # all scaled by 32, then a byte -> 0xA01AC0 + 0x18*i (max 100), count -> 0xA02420.
@@ -250,7 +317,9 @@ def parse_body(r: Reader, m: dict) -> None:
 
     # Final table: six ints each, passed to sub_46DDA8, which fills up to 64
     # 148-byte records at 0x721158. The second value is a distance (scaled by 32;
-    # negative means something special); x, y, z are a position.
+    # negative means something special); x, y, z are a position. The ids
+    # (2520, 2600, ...) share a range with the item that "give item" hands out
+    # (2510, mines), so these are probably pickups.
     n = r.count("list_46dda8", 64)
     body["list_46dda8"] = [dict(zip(("id", "dist", "c", "x", "y", "z"), r.ints(6)))
                            for _ in range(n)]
@@ -285,10 +354,31 @@ def summary(m: dict) -> list[str]:
     return out
 
 
+def script(m: dict) -> list[str]:
+    """Triggers with the actions they run, and units with their orders."""
+    body = m["body"]
+    out = []
+    for i, t in enumerate(body["triggers"]):
+        out.append(f"  trigger {i:2} {t['label']!r}: {t['does']}")
+        for a in body["actions"]:
+            if a["trigger"] == i:
+                out.append(f"      -> {a['label']!r}: {a['does']}")
+    for i, u in enumerate(body["units"]):
+        orders = "; ".join(
+            ("now" if o["value"] < 0 else f"on trigger {o['value']}") + f": kind {o['kind']}"
+            + (f" route {o['route']}" if "route" in o else "")
+            for o in u["orders"])
+        out.append(f"  unit {i:2} {u['name']!r} ({u['type_name']}, side {u['side']}"
+                   f"{', ' + '/'.join(u['flag_names']) if u['flag_names'] else ''})"
+                   + (f": {orders}" if orders else ""))
+    return out
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     as_json = "--json" in args
-    paths = [a for a in args if a != "--json"]
+    as_script = "--script" in args
+    paths = [a for a in args if a not in ("--json", "--script")]
     if not paths:
         print(__doc__)
         return 2
@@ -307,7 +397,7 @@ def main(argv: list[str]) -> int:
             results[p] = m
         else:
             print(f"== {p}")
-            print("\n".join(summary(m)))
+            print("\n".join(script(m) if as_script else summary(m)))
     if as_json:
         json.dump(results if len(results) != 1 else next(iter(results.values())),
                   sys.stdout, indent=1)

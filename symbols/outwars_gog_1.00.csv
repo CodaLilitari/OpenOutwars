@@ -2,12 +2,21 @@
 address,name,kind,confidence,comment
 004117F0,unit_get,func,guess,"handle -> unit struct (name at +0, .mis flags byte at +0x3A, orders at +0xA8)"
 00412CC0,unit_create,func,guess,"EAX index, EDX type id, EBX byte, ECX 0/1, stack: side, byte, &pos, &angles (3 x i16), extra; returns a signed byte handle, negative on failure"
+0041427C,orders_on_trigger,func,guess,called with each fired trigger index; probably starts unit orders whose value is that index
+00414364,unit_kill,func,likely,"EAX unit index; action kind 2 command 1 (labels such as ""SgtDies"")"
+004143E0,unit_activate,func,likely,"EAX unit index; action kind 2 command 0 (labels such as ""Reinforce 1"")"
+00414620,unit_set_invulnerable,func,likely,"EAX unit index, EDX on/off; .mis load flag 0x02 and action kind 2 arg 1 (""Diabla vulnerable"")"
+004146A0,unit_join_player,func,guess,"EAX unit index; action kind 2 command 6 (""Have Diabla Join"")"
+004146F4,unit_set_dormant,func,guess,"EAX unit index, EDX on/off; .mis load flag 0x04 and action kind 2 arg 2; turning it off ""activates"" units in the data"
 00414F30,motion_load,func,guess,opens motion.ff and loads 30 animation sets
 00415CD8,motion_read_named,func,guess,ff_open_entry + ff_read of one motion entry
 0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
 00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
 00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
+0046DDA8,pickup_create,func,guess,"last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position)"
+00471C2C,hud_show_text,func,guess,shows a text message: .mis text actions and the end-of-mission banners
+00474830,unit_give_item,func,guess,"EAX item id, EDX unit index; action kind 2 command 5 (""Issue Mines"", item 2510)"
 0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
 0048257C,savegame_path,func,guess,"uses ""outwars.sav"""
 00482810,mission_read_file,func,likely,"builds MISN\ or NETMISN\ + name + "".mis"" (sprintf ""%s%s%s""), then reads the whole file into g_missionFile with file_read_into; size -> g_missionFileSize"
@@ -17,6 +26,10 @@ address,name,kind,confidence,comment
 00482B54,mission_reset_state,func,likely,clears the mission globals before a load
 00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
 00483258,mission_load_entities,func,likely,"walks the whole .mis: the header and environment that mission_load reads, then text lines, flags, counters, triggers, actions, nav points, objects, units (unit_create) with orders (unit_orders_parse) and a last table (sub_46DDA8); see tools/mis_tool.py"
+004843FC,triggers_update,func,likely,"tests the .mis triggers and runs the actions of those that fire; called from 0x43409A, probably once per frame"
+00484F30,action_run,func,likely,"EAX action index: runs one .mis action; kind switch at 0x484F10, unit commands at 0x484EF4, effects at 0x484EA8; flag and counter actions re-test the triggers"
+00485B98,trigger_match,func,likely,"EAX trigger, EDX event {u8 kind; i32 a, b, c, d}; nonzero when the trigger matches; kind switch at 0x485B7C"
+00487A10,voice_play,func,guess,"EAX voice id, EDX -1; action kind 0 with param 1"
 0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
@@ -64,6 +77,7 @@ address,name,kind,confidence,comment
 004CEEFB,strrchr,func,likely,"Watcom C library: eax=string, dl=char"
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
+004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
@@ -370,7 +384,7 @@ address,name,kind,confidence,comment
 00A03804,g_playerUnitIndex,data,likely,byte; index of the unit with .mis flag 0x10
 00A03808,g_playerStartPos,data,likely,position from object type 0xAF1; byte 0xA03875 = 1 when set
 00A03877,g_endActionCount,data,likely,byte; number of actions of kind 6
-00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis; nonzero is scaled by 1,000,000 and enables the timer"
+00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis, or from action kind 7 (minutes, seconds); nonzero is scaled by 1,000,000 and enables the timer"
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
 00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label

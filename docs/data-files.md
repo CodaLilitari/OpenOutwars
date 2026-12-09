@@ -98,17 +98,45 @@ Both accept the headers `"Mission Builder v1.8"` and `"v1.9"` and show an error 
 | nav points | label, 5 × i32, u8 | `g_navPoints` (`0xA01AC0`), max 100: x, y, z, two distances, a byte |
 | objects | label, model pstring, i16 type, 3 × i32 position, 3 × i32 angles, 8 bytes | names to `g_missionObjectNames`, positions to `g_missionObjectPos` (`0xA01864`) |
 | units | see below | created by `unit_create` (`0x412CC0`) |
-| last table | 6 × i32 | `sub_46DDA8`: an id, a distance, an int, then a position; max 64 |
+| last table | 6 × i32 | `sub_46DDA8`: an id, a distance, an int, then a position; max 64. The ids (2520, 2600) share a range with the mines that a "give item" action hands out (2510), so these are probably pickups |
 
 The action's first int is an index into the triggers. All 706 actions in the GOG files point at a trigger that exists, and the labels pair up: in `Rag01`, "Misson Fail" points at "Woman Killed" and "Have Diabla Join" at "Player@rescuePoint".
 
-What the action kinds seem to do:
+**Triggers and actions.** `triggers_update` (`0x4843FC`, called from `0x43409A`, probably once per frame) tests the triggers; a flag or counter change tests them at once. When trigger *i* fires, `action_run` (`0x484F30`) runs every action whose trigger index is *i*, and `0x41427C` is called with *i*. That call probably starts unit orders that wait on *i* (see the orders below). A kind-5 trigger is marked as fired in its fourth param and does not fire again.
 
-- Kind 0 looks like a message; its first param is a message number.
-- Kind 2 targets a unit; its first param is a unit index. In `Rag01`, "Have Diabla Join" names unit 3, `LaDiabla`.
-- Kind 6 ends the mission; the game counts these at `g_endActionCount` (`0xA03877`).
+Trigger kinds, from the matcher `trigger_match` (`0x485B98`, jump table `0x485B7C`). The event names come from the designers' labels.
 
-The trigger kinds are not mapped yet.
+| Kind | Params | Fires when | Uses |
+| --- | --- | --- | --- |
+| 1 | unit, event, nav point | event 1: the unit is alerted (`LAsNoticePlayer`); 2: damaged; 3: killed; 4: reaches the nav point; 5: rare (`PlayerCrests`) | 376 |
+| 2 | structure id, 0, event | event 2: the structure is damaged; 3: destroyed. The ids (4002, 4130) are world structures | 24 |
+| 3 | flag, 6 or 7 | the flag is set (6) or cleared (7) | 6 |
+| 4 | counter, test, value | the counter is equal to (8), less than (9) or greater than (10) the value | 85 |
+| 5 | minutes, seconds, mode | that much mission time has passed (`Mission Start` is 0:00) | 64 |
+
+Kinds 0 and 6 have matcher cases but no uses in the shipped files. For unit events 1 to 3, the match is "at least": an event of 2 or 3 also satisfies a trigger waiting for 1 (the matcher returns 2 rather than 1 then). So a unit killed outright still sets off its "alerted" and "damaged" triggers. Structure events 1 to 3 work the same way.
+
+Action kinds, from `action_run` (jump table `0x484F10`):
+
+| Kind | Params | Does | Uses |
+| --- | --- | --- | --- |
+| 0 | id, 1 | plays voice *id* (`voice_play`, `0x487A10`) | 125 |
+| 0 | id, 2 | effect *id*, one of 19 (`TunnelOpenedSound`, `StartLightning`, `musicSwitch`) | 25 |
+| 0 | id, other | shows text: below 10, mission text line *id*; otherwise string 29990 + *id* from `owres.dll` (`Wray1Msg` = 30047, Lieutenant Wray's opening line). `%N` in the text inserts counter *N* | 185 |
+| 1 | | nothing | 0 |
+| 2 | unit, command, arg | command 0: activate the unit (reinforcements); 1: kill it; 2 and 3: turn a property off and on, where arg 1 is invulnerability and arg 2 a property that load flag 0x04 also sets (perhaps dormancy); 5: give item *arg* to the unit; 6: the unit joins the player | 113 |
+| 3 | flag, 3 or 2 | sets (3) or clears (2) the flag, then tests the triggers | 6 |
+| 4 | counter, 3 or 4, value | sets the counter (3) or adds the value to it (4), then tests the triggers | 169 |
+| 5 | structure id, part, state | lowers the state of matching structure parts (`BlowBase1`) | 34 |
+| 6 | result | ends the mission: 0 success (`MISSION COMPLETE`), 1 failure. In network games, 0 means blue wins and 1 red | 43 |
+| 7 | minutes, seconds | starts the countdown timer (`g_missionTimeLimit`) | 6 |
+
+Unused params often hold what look like leftover editor pointers. `mis_tool.py --script` prints a mission this way: each trigger with the actions it runs, then the units and their orders. For `Rag01` it reads like the mission:
+
+- At 0:00, Wray's messages play.
+- When the player reaches nav point 11, La Diabla joins and the player gets item 2510 (mines).
+- If she is killed, the mission fails.
+- When structure 4003 (the sealed tunnel) is destroyed, the mission succeeds.
 
 **Objects.** Only the network missions have objects, one of each in all 11:
 
@@ -142,7 +170,7 @@ The flag bits:
 - **0x20:** turns the unit into a spawn point: a type-100 marker, up to 30, listed per side in `g_spawnListSide0`, `g_spawnListSide1` and `g_spawnListOther`. The 11 network missions hold 330 of them and the campaign 27.
 - **0x40, 0x80:** set in shipped files, but this loader does not read them.
 
-An order is a value, a byte, a kind (low byte) and 9 params. What each kind takes:
+An order is a value, a byte, a kind (low byte) and 9 params. The value is -1 for an order that applies from the start, or a trigger index: in `Rag01` the worker column patrols until trigger 4 ("Worker Collumn end patrol") and then switches to its next order. What each kind takes:
 
 - **Kinds 0 and 1:** a target from `params[0]`.
 - **Kind 2:** a target from `params[1]`.
