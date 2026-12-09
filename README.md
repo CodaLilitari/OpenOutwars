@@ -44,7 +44,7 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 | 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
 | 1. Map the binary | the symbol map and its Ghidra importer; the formats of archives (`.ff`), missions (`.MIS`), mission lists, ramps and groups (`.RPC`, `.GPC`), models (`.DPC`), textures (`.TPC`) and animations (`.MC`); the `.SPT` shell scripts; finding each subsystem in the code | in progress |
 | 2. Hook and replace | load our own DLL into the original game and replace its functions one at a time with C, testing each against the original | next |
-| 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio; networking that needs no port forwarding, beside DirectPlay | later |
+| 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio, with optional HD sound packs; networking that needs no port forwarding, beside DirectPlay | later |
 | 4. Standalone | a 64-bit executable that needs only your game data, on Windows, Linux and macOS (x64 and arm64), plus a browser build | later |
 
 Alongside the phases:
