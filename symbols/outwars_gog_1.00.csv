@@ -31,6 +31,8 @@ address,name,kind,confidence,comment
 00485B98,trigger_match,func,likely,"EAX trigger, EDX event {u8 kind; i32 a, b, c, d}; nonzero when the trigger matches; kind switch at 0x485B7C"
 00487A10,voice_play,func,guess,"EAX voice id, EDX -1; action kind 0 with param 1"
 0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
+0048B3D8,gpc_path,func,likely,builds STRUCTS\NAME.GPC into g_gpcPath and returns it; no references found (sub_48B728 inlines the same code)
+0048B3FC,rpc_path,func,likely,builds STRUCTS\NAME.RPC into g_rpcPath and returns it; no references found (sub_48B728 inlines the same code)
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
 0048C6A8,units_load,func,guess,opens units.ff for the mission
 00493508,spt_read_token,func,likely,"eax=FILE*, edx=token buffer (399 callers)"
@@ -78,6 +80,7 @@ address,name,kind,confidence,comment
 004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
 004CF513,fopen,func,likely,Watcom C library
 004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
+004EC994,world_load_ramps,func,likely,"EAX world struct, EDX .GPC path, EBX .RPC path: checks ""CPMG""/""CPMR"" and version 0x43, copies up to 200 groups (32 bytes) to +0x9C40 and up to 1000 ramps (40 bytes) to +0; counts at +0xB548 and +0xB540; see tools/ramp_tool.py"
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
@@ -353,6 +356,7 @@ address,name,kind,confidence,comment
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
+00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
 009FF620,g_missionStructsName,data,likely,"structs base name from the .mis (extension stripped), e.g. ""rag01"""
@@ -385,6 +389,8 @@ address,name,kind,confidence,comment
 00A03808,g_playerStartPos,data,likely,position from object type 0xAF1; byte 0xA03875 = 1 when set
 00A03877,g_endActionCount,data,likely,byte; number of actions of kind 6
 00A03904,g_missionTimeLimit,data,likely,"time limit from the .mis, or from action kind 7 (minutes, seconds); nonzero is scaled by 1,000,000 and enables the timer"
+00A040A0,g_gpcPath,data,likely,path of the mission .GPC group file
+00A04120,g_rpcPath,data,likely,path of the mission .RPC ramp file
 00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
 00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label

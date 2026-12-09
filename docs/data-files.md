@@ -185,7 +185,7 @@ An order is a value, a byte, a kind (low byte) and 9 params. The value is -1 for
 | Path | Built by | Ships? |
 | --- | --- | --- |
 | `MISN\NAME.mis` | `mission_read_file` (`0x482810`) | yes |
-| `STRUCTS\NAME.GPC`, `STRUCTS\NAME.RPC` | `mission_load_world` (`0x48B378`) | yes |
+| `STRUCTS\NAME.GPC`, `STRUCTS\NAME.RPC` | `sub_48B728` and `mission_loading_screen`; read by `world_load_ramps` (`0x4EC994`) | yes |
 | `MISN\NAME.WF`, `NAME.BFG`, `NAMEd.BFG`, `NAMEf.BFG` | `mission_load_world` | **no**, so presumably optional or Mission Builder leftovers |
 | unit `.dpc`/`.tpc` files | `units_load` (`0x48C6A8`), from `units.ff` or loose `STRUCTS\`, `UNITS\` and `MISN\` folders | yes, in `units.ff` and `structs/` |
 | `misn\NAMEa.txt` (fallback `misn\undefa.txt`) | `mission_load_text` (`0x47916C`) | yes |
@@ -202,6 +202,38 @@ These are first observations from file headers, not specs.
 | `.tpc` | `TCPMC` | 1998-02-17 |
 | `.gpc` | `CPMGC` | 1998-02-09 |
 | `.rpc` | `CPMRC` | 1998-03-07 |
+
+**`.RPC` ramp files and `.GPC` group files.** The game's own error messages name them ("isn't a valid ramp file", "isn't a valid group file"). `world_load_ramps` (`0x4EC994`) checks the 4-byte magic `CPMR` or `CPMG` and treats the next four bytes, `C` and three zeros, as version 0x43. So the five-letter magic in the table above is really a magic plus a version. The rest of the 20-byte header is a u32 timestamp, a u32 that is 5 in every file, and the u32 record count.
+
+The game copies the records as they are into the world struct that `g_world` (`0x656B48`) points to:
+
+| Records | Size | Max | Goes to | Count at |
+| --- | --- | --- | --- | --- |
+| ramps (`.RPC`) | 40 bytes | 1000 | world `+0x0000` | `+0xB540` |
+| groups (`.GPC`) | 32 bytes | 200 | world `+0x9C40` | `+0xB548` |
+
+Because the loader only copies, the field meanings below come from the data. `tools/ramp_tool.py` reads both files, and all 34 shipped pairs pass its checks:
+
+- the groups tile the ramps exactly;
+- every ramp holds two unit vectors;
+- both files of a pair carry the same timestamp.
+
+| Ramp field | Type | Seen |
+| --- | --- | --- |
+| `+0x00` | 2 × u8 | each 0 or 1, probably flags (1, 0 is the commonest pair) |
+| `+0x02` | 2 × i16 | a span; consecutive ramps often share an end (86 to 209, then 209 to 395) |
+| `+0x06` | 2 × i16 | a 2D unit vector × 4096: the ramp's direction |
+| `+0x0A` | 3 × i16 | a 3D unit vector × 4096: the slope's normal |
+| `+0x10` | 4 × i32 | four heights, probably the corners |
+| `+0x20` | 2 × i32 | x, y |
+
+| Group field | Type | Seen |
+| --- | --- | --- |
+| `+0x00` | 3 × i32 | centre x, y, z |
+| `+0x0C` | 2 × i32 | extents |
+| `+0x14` | 2 × u16 | 0 and 0x0FFF in all 749 groups |
+| `+0x18` | 2 × u16 | first and last ramp index |
+| `+0x1C` | u32 | always 0 |
 
 ### `.SPT` shell scripts
 

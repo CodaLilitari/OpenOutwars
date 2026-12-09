@@ -46,6 +46,7 @@ tools/ff_tool.py             list or extract .ff archives (standard library only
 tools/owre.py                strings / xrefs / disassembly helpers (pefile, capstone)
 tools/func_diff.py           function-level diff of two builds (pefile)
 tools/mis_tool.py            decode .mis mission files in full, or dump them as JSON (standard library only)
+tools/ramp_tool.py           decode .rpc ramp and .gpc group files (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 
