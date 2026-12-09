@@ -28,11 +28,19 @@ The symbol map, `symbols/outwars_gog_1.00.csv`, has 396 rows. Each row carries a
 
 ## Language and build
 
-The plan is C, the way OpenJKDF2 does it. Andrei has not yet signed off on the toolchain details below.
+The plan is C, the way OpenJKDF2 does it, and the finished port is 64-bit like OpenJKDF2's. Andrei has settled the 64-bit goal; the toolchain details below are still a proposal.
 
+- **One codebase, two widths.** The hook build has to be 32-bit, because Windows can't load a 64-bit DLL into the 32-bit original exe. The standalone build is 64-bit, for Windows, Linux and macOS. So the C has to be 64-bit-clean from the first line.
 - **Phase 2, hook and replace.** A 32-bit DLL loaded into the original exe replaces functions one at a time. Small assembly thunks bridge Watcom's register convention. Build with CMake, using MinGW-w64 `i686` cross-compiled from Linux or WSL, or MSVC x86.
-- **Phases 3 and 4, modernise and stand alone.** SDL2 for the window, input and audio. An OpenGL renderer in place of DirectDraw and Direct3D. A modern UDP transport alongside the DirectPlay-compatible one.
+- **Phases 3 and 4, modernise and stand alone.** These are 64-bit. SDL2 for the window, input and audio. An OpenGL renderer in place of DirectDraw and Direct3D. A modern UDP transport alongside the DirectPlay-compatible one.
 - **Tools** stay in Python.
+
+Rules that keep the code 64-bit-clean:
+
+- Use fixed-width types (`int32_t`, `uint16_t`) for anything that mirrors the original's memory or a file format. Never use `long`, which is 32 bits on 64-bit Windows and 64 bits on 64-bit Linux.
+- Read files field by field, and never copy file records over structs that hold pointers. The formats decoded so far (`.ff`, `.MIS`, ramps and groups) hold no pointers, so they port as they are.
+- In the hook build, check the size of every struct shared with the original at compile time (`_Static_assert`), so that a layout drift breaks the build rather than the game.
+- Serialize network messages explicitly, never as raw structs. Linux and macOS have no DirectPlay at all, so there the DirectPlay-compatible transport means speaking its protocol ourselves, and it still has to match 32-bit originals byte for byte.
 
 ## Open threads, roughly in order
 

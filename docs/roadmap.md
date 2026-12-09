@@ -24,6 +24,7 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 - Load our own DLL into the original process, through a proxy DLL or a small launcher. GOG already occupies `ddraw.dll` and `_inmm.dll`, so pick a slot that doesn't fight its wrappers.
 - Replace functions one at a time with C reimplementations. Small assembly thunks bridge Watcom's register convention (`EAX`, `EDX`, `EBX`, `ECX`) and the C calling conventions.
+- Write that C 64-bit-clean from the start. The hook DLL must be 32-bit because the original exe is, but the same source builds the 64-bit standalone later ([handoff.md](handoff.md) lists the rules).
 - Document each replaced function with its address and how it was tested.
 
 ## Phase 3: modernise subsystems
@@ -35,7 +36,7 @@ Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-referen
 
 ## Phase 4: standalone
 
-Once everything is replaced, build an executable that needs only the original game data, then port to Linux and macOS.
+Once everything is replaced, build a 64-bit executable that needs only the original game data, as OpenJKDF2 does, then port to Linux and macOS.
 
 ## Matching decompilation (optional, parallel)
 
