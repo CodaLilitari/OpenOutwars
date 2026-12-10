@@ -4664,3 +4664,47 @@ Live: installs; motion loads are gameplay-gated.
     Symbols: render_hierarchy confirmed (892
     data rows, 445 of 489 mapped functions
     reimplemented).
+
+138. **`hierarchy_collide` (0x4E82E4)** - the
+    collision-side hierarchy walk, core in
+    heightfield.c next to hierarchy_raycast.
+    Slot-transcribed over a replicated 0x20C
+    frame. Ghidra's 7262-byte body merges
+    sibling functions past the dispatch; the
+    jump table at 0x4E82A4 pins the real cases
+    to 0x4E837D-0x4E99A3. The push helper
+    0x4E81B0 (ret 8) is reimplemented in C
+    (newly mapped as collide_push, not
+    hooked); mat3_mul_vec/_t/_i16 and the
+    0x4C5140 normal extraction stay by VA,
+    and case 0xF calls the replaced
+    ow_heightfield_point_test core directly.
+    Transcription hazards settled from the
+    asm: the push-order of the two stack words
+    per call site, the pre-incremented child
+    walkers (first child at +0x14/+0x38/+8),
+    the type byte as ([node+2] >> 0x18), the
+    neg/sub/neg depth idiom (= quot + z), and
+    the mat_ptrs+4 base of the transpose-back
+    loops. The exit read of the last work
+    record's +0x10 through the saved slot is
+    kept, initialised to NULL in the core
+    (the original reads uninitialised stack
+    when the remaining counter starts at 0).
+
+    **Tested:** group-to-mesh contact (state,
+    depth and normal into the mover record,
+    stack drained), hidden-group skip, and a
+    heightfield root over the synthetic grid
+    (contact at the computed depth 38 with
+    the negated plane normal), in
+    test_heightfield (collide138_cases).
+    Full build green, 18 suites. Live
+    (hash-verified DLL): the hook installs
+    (437 distinct installs, no warnings),
+    game stayed up 30s at the shell; it fires
+    in mission physics, so the firing is not
+    yet live-verified. Symbols:
+    hierarchy_collide confirmed, collide_push
+    newly mapped (893 data rows, 446 of 490
+    mapped functions reimplemented).

@@ -102,6 +102,138 @@ static int32_t hf_regs_count(uint32_t va, ow_cb_args *a)
     return 0;
 }
 
+/* batch 138: hierarchy_collide over scripted fakes */
+static uint8_t col_stack[0x2000], col_mats[0x100],
+    col_vecs[0x100], col_cst[0x40], col_obj[0x170],
+    col_mvrec[0x40], col_mblock[0x200], col_grp[0x40],
+    col_mesh[0x80], col_fnode[0x20];
+static uint8_t *col_stack_base, *col_movers_p, *col_vec98_p;
+static int32_t col_sn, col_saved, col_v369c, col_dedup[16],
+    col_base_shift;
+static ow_collide_globals CG;
+
+static int32_t col_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4C6610u || va == 0x4C6684u) {
+        memcpy((void *)(uintptr_t)a->ebx,
+               (const void *)(uintptr_t)a->edx, 0xC);
+    } else if (va == 0x4C676Cu) {
+        int16_t *in = (int16_t *)(uintptr_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)a->ebx;
+        out[0] = in[0];
+        out[1] = in[1];
+        out[2] = in[2];
+    } else if (va == 0x4C5140u) {
+        memcpy((void *)(uintptr_t)a->edx,
+               (const void *)(uintptr_t)a->eax, 0xC);
+    }
+    return 0;
+}
+static const ow_collide_ops col_ops = { col_regs };
+
+static void col_reset(void)
+{
+    memset(col_stack, 0, sizeof col_stack);
+    memset(col_mats, 0, sizeof col_mats);
+    memset(col_vecs, 0, sizeof col_vecs);
+    memset(col_cst, 0, sizeof col_cst);
+    memset(col_obj, 0, sizeof col_obj);
+    memset(col_mvrec, 0, sizeof col_mvrec);
+    memset(col_mblock, 0, sizeof col_mblock);
+    memset(col_grp, 0, sizeof col_grp);
+    memset(col_mesh, 0, sizeof col_mesh);
+    memset(col_fnode, 0, sizeof col_fnode);
+    memset(col_dedup, 0, sizeof col_dedup);
+    col_stack_base = col_stack;
+    col_movers_p = col_mblock;
+    col_vec98_p = col_vecs;
+    col_sn = 0;
+    col_saved = 0;
+    col_v369c = 0;
+    col_base_shift = 0;
+    CG.stack_base = &col_stack_base;
+    CG.stack_n = &col_sn;
+    CG.saved4 = &col_saved;
+    CG.mat_ptrs = col_mats;
+    CG.vec98 = &col_vec98_p;
+    CG.v369c = &col_v369c;
+    CG.movers = &col_movers_p;
+    CG.mover_vecs = col_vecs;
+    CG.cstate = col_cst;
+    CG.dedup = col_dedup;
+    CG.base_shift = &col_base_shift;
+    put32(col_cst, 0, 10); /* remaining */
+    put32(col_mblock, 0xF8, 1); /* one mover */
+}
+
+static void col_putp(uint8_t *p, size_t at, const void *v)
+{
+    put32(p, at, (uint32_t)(uintptr_t)v);
+}
+
+static void collide138_cases(void)
+{
+    int32_t pos[3];
+
+    /* group -> mesh contact (plane from type 0) */
+    col_reset();
+    col_putp(col_obj, 0x160, col_grp);
+    col_grp[0] = 1;
+    col_grp[0x15] = 4; /* always visible */
+    col_grp[0x14] = 1;
+    col_putp(col_grp, 0x18, col_mesh);
+    col_mesh[0] = 8;
+    col_mesh[4] = 3; /* plane count */
+    put32(col_mesh, 0x34, 100000);
+    put32(col_mesh, 0x38, 100000);
+    put32(col_mesh, 0x3C, 100000);
+    put32(col_mesh, 0x18, 4096); /* normal z */
+    pos[0] = pos[1] = pos[2] = 0;
+    expect_i("col138 grp ret",
+             ow_hierarchy_collide(col_obj, pos, col_mvrec,
+                                  0, &CG, &col_ops),
+             0);
+    expect_i("col138 grp contact",
+             (int32_t)get32(col_mvrec, 4), 1);
+    expect_i("col138 grp depth",
+             (int32_t)get32(col_mvrec, 0x14), 100000);
+    expect_i("col138 grp nz",
+             (int32_t)get32(col_mvrec, 0x10), 4096);
+    expect_i("col138 grp drained", col_sn, -1);
+
+    /* hidden group: no descend, no contact */
+    col_reset();
+    col_putp(col_obj, 0x160, col_grp);
+    col_grp[0] = 1;
+    col_grp[0x15] = 1;
+    col_grp[0x14] = 1;
+    col_putp(col_grp, 0x18, col_mesh);
+    col_mesh[0] = 8;
+    (void)ow_hierarchy_collide(col_obj, pos, col_mvrec, 0,
+                                &CG, &col_ops);
+    expect_i("col138 hidden contact",
+             (int32_t)get32(col_mvrec, 4), 0);
+
+    /* heightfield root: contact at depth 38 */
+    col_reset();
+    build_grid(0);
+    put16(grid, 0x20 + 0x12, (uint16_t)-30);
+    col_fnode[0] = 0xF;
+    col_putp(col_fnode, 4, grid);
+    col_putp(col_obj, 0x160, col_fnode);
+    pos[0] = -90;
+    pos[1] = 58;
+    pos[2] = 0;
+    (void)ow_hierarchy_collide(col_obj, pos, col_mvrec, 0,
+                                &CG, &col_ops);
+    expect_i("col138 hf contact",
+             (int32_t)get32(col_mvrec, 4), 1);
+    expect_i("col138 hf depth",
+             (int32_t)get32(col_mvrec, 0x14), 38);
+    expect_i("col138 hf nx",
+             (int32_t)get32(col_mvrec, 8), -1005);
+}
+
 int main(void)
 {
     int16_t o1[4], o2[4];
@@ -268,6 +400,8 @@ int main(void)
         expect_i("raycast result clear", (int32_t)get32(rb, 0), 0);
         expect_i("raycast len stored", (int32_t)get32(sc, 4), 5000);
     }
+
+    collide138_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;

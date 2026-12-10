@@ -390,6 +390,7 @@ extern void ow_hook_motion_read_bvh(const char *name);
 extern int32_t ow_hook_textures_fit_memory(void);
 extern int32_t ow_hook_render_mesh(uint8_t *a0, const uint8_t *meshes, int32_t count, const uint8_t *tex_base, int32_t stack_arg);
 extern int32_t ow_hook_render_hierarchy(uint8_t *obj, const uint8_t *root);
+extern int32_t ow_hook_hierarchy_collide(uint8_t *obj, const int32_t *pos, uint8_t *movers, int32_t extra);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -1057,6 +1058,36 @@ int32_t __watcall ow_render_hierarchy_win32(
                                     0x0052D220u);
     return ow_render_hierarchy(obj, root, &g,
                                &ow_game_render_ops);
+}
+
+static const ow_collide_ops ow_game_collide_ops = {
+    game_tu_call_regs
+};
+
+int32_t __watcall ow_hierarchy_collide_win32(
+    uint8_t *obj, const int32_t *pos, uint8_t *movers,
+    int32_t extra);
+#pragma aux ow_hierarchy_collide_win32 "*"
+int32_t __watcall ow_hierarchy_collide_win32(
+    uint8_t *obj, const int32_t *pos, uint8_t *movers,
+    int32_t extra)
+{
+    ow_collide_globals g;
+    g.stack_base = (uint8_t **)va(ow_exe_base, 0x0135304Cu);
+    g.stack_n = (int32_t *)va(ow_exe_base, 0x01353050u);
+    g.saved4 = (int32_t *)va(ow_exe_base, 0x01353054u);
+    g.mat_ptrs = (uint8_t *)va(ow_exe_base, 0x01353058u);
+    g.vec98 = (uint8_t **)va(ow_exe_base, 0x01353698u);
+    g.v369c = (const int32_t *)va(ow_exe_base,
+                                  0x0135369Cu);
+    g.movers = (uint8_t **)va(ow_exe_base, 0x013536A0u);
+    g.mover_vecs = (uint8_t *)va(ow_exe_base, 0x013536A4u);
+    g.cstate = (uint8_t *)va(ow_exe_base, 0x01353734u);
+    g.dedup = (int32_t *)va(ow_exe_base, 0x01353770u);
+    g.base_shift = (const int32_t *)va(ow_exe_base,
+                                       0x0052D2B8u);
+    return ow_hierarchy_collide(obj, pos, movers, extra, &g,
+                                &ow_game_collide_ops);
 }
 
 void __watcall ow_player_set_field_win32(uint8_t *record,
@@ -9937,6 +9968,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_render_mesh, NULL, "render_mesh"},
             {0x004DDB1Cu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
              (const void *)ow_hook_render_hierarchy, NULL, "render_hierarchy"},
+            {0x004E82E4u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x0C, 0x02, 0x00}, 8, -1,
+             (const void *)ow_hook_hierarchy_collide, NULL, "hierarchy_collide"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

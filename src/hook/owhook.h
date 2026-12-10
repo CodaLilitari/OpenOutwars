@@ -4453,4 +4453,57 @@ int32_t ow_render_hierarchy(uint8_t *obj,
                             const ow_hierarchy_globals *g,
                             const ow_render_ops *ops);
 
+/* heightfield.c: hierarchy_collide (0x4E82E4), batch
+ * 138 - the collision-side hierarchy walk. EAX
+ * object (root node pointer at +0x160), EDX initial
+ * position vec3, EBX movers base (0x20-stride
+ * records), ECX extra squared-radius term.
+ * Explicit-stack DFS over 0x20 records at
+ * *[0x135304C] (count 0x1353050); the push helper
+ * 0x4E81B0 (ret 8, cap 200) is reimplemented in C.
+ * The walk runs while the remaining counter at
+ * 0x1353734 is positive and returns after storing
+ * the top record's +0x10 to 0x1353054 (also the
+ * return value). Cases mirror render_hierarchy
+ * with inverse transforms: 1 group (sphere test
+ * inline, radius dword at node+0x10, 0xB504
+ * always-visible above), 2 LOD bands on the raw
+ * squared distance, 3, 4 translate (subtract), 5
+ * transform (matrix pointer recorded into the
+ * 0x1353058 array at the record's +0x10 index),
+ * 8 mesh (zone-plane tests against every free
+ * mover: the 0x135373C fast path for type -2,
+ * sphere extension at node+9 with the by-hand
+ * integer sqrt, 0x4C5140 normal extraction, the
+ * two-point min-plane search, contacts written
+ * into the mover record and deduped into the
+ * 0x1353770 list), 9 select, 0xB zone, 0xC scale,
+ * 0xF heightfield (ow_heightfield_point_test
+ * called directly; plane depth vs -(0x32<<shift)
+ * writes the contact). Mat3 family stays by VA.
+ * Slot-transcribed: the 0x20C frame is replicated
+ * and accessed by esp offset. */
+typedef struct {
+    uint8_t **stack_base; /* 0x135304C */
+    int32_t *stack_n;     /* 0x1353050 */
+    int32_t *saved4;      /* 0x1353054 */
+    uint8_t *mat_ptrs;    /* 0x1353058 */
+    uint8_t **vec98;      /* 0x1353698 */
+    const int32_t *v369c; /* 0x135369C */
+    uint8_t **movers;     /* 0x13536A0 */
+    uint8_t *mover_vecs;  /* 0x13536A4 */
+    uint8_t *cstate;      /* 0x1353734 */
+    int32_t *dedup;       /* 0x1353770 */
+    const int32_t *base_shift; /* 0x52D2B8 */
+} ow_collide_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_collide_ops;
+
+int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
+                             uint8_t *movers, int32_t extra,
+                             const ow_collide_globals *g,
+                             const ow_collide_ops *ops);
+
 #endif /* OWHOOK_H */

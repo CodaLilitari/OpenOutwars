@@ -272,6 +272,7 @@
         extern ow_textures_fit_memory_win32 : proc ; no args
         extern ow_render_mesh_win32 : proc ; EAX a0, EDX meshes, EBX count, ECX tex base + 1 stack arg
         extern ow_render_hierarchy_win32 : proc ; EAX obj, EDX root
+        extern ow_hierarchy_collide_win32 : proc ; EAX obj, EDX pos, EBX movers, ECX extra
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -6230,6 +6231,24 @@ ow_hook_render_hierarchy_ proc near
         pop     ebx
         ret
 ow_hook_render_hierarchy_ endp
+
+        public ow_hook_hierarchy_collide_
+ow_hook_hierarchy_collide_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_hierarchy_collide_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_hierarchy_collide_ endp
 
 _TEXT   ends
         end
