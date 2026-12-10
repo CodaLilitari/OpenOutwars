@@ -4708,3 +4708,50 @@ Live: installs; motion loads are gameplay-gated.
     hierarchy_collide confirmed, collide_push
     newly mapped (893 data rows, 446 of 490
     mapped functions reimplemented).
+
+139. **`mission_load_text` (0x47916C)** - the
+    briefing screen run (Phase 1 only knew it
+    read misn\<name>a.txt), core in mission.c,
+    slot-transcribed over the 0x8B8 frame.
+    String loads go to the replaced
+    ow_string_load core directly (the varargs
+    inserts travel as its args array, which
+    the five-stack-word caller could not
+    carry); everything else stays by VA,
+    including the two 0x4E1444 calls through
+    the existing six-stack-word caller and
+    the tick through the pointer slot at
+    0x141056C. Transcription hazards settled
+    from the asm: Ghidra's hud_show_text lines
+    are player_each_471c2c + listbox_add_item,
+    the push order of every stack-arg call,
+    the queue's last-expired-wins scan, and
+    the neg/sub depth idioms are plain
+    truncating divisions. Known residue
+    deviations: the dozen distinct
+    single-space literals collapse to the
+    first, player_each's EDX in the loop
+    sections is the buffer pointer (the
+    original carries a residue there), and
+    the return is the queue result byte
+    zero-extended (the original's high EAX
+    bytes are a call residue).
+
+    **Tested:** single-player setup (header
+    string ids, misn sprintf then undef
+    fallback on a failed exists check,
+    listbox file load) with a queue entry
+    firing on frame one, and two entries
+    where the first expires and the second
+    shifts down intact, in test_mission
+    (loadtext139_cases). Full build green,
+    18 suites. Live (hash-verified DLL): the
+    hook installs (438 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires on mission start, so the
+    firing - an endless loop in-game - is not
+    yet live-verified; treat with care in the
+    gameplay pass. Symbols: mission_load_text
+    confirmed with its real role (893 data
+    rows, 447 of 490 mapped functions
+    reimplemented).

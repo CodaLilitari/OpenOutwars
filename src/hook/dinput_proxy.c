@@ -367,6 +367,7 @@ extern uint32_t *ow_hook_rand_seed_ptr(void);
 extern uint8_t *ow_hook_particle_spawn(const int32_t *pos, int32_t size, int32_t kind);
 extern int32_t ow_hook_comet_spawn(void);
 extern void ow_hook_mission_load_assets(uint8_t *world);
+extern int32_t ow_hook_mission_load_text(void);
 extern int32_t ow_hook_net_player_present_455704(int32_t index);
 extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
 extern int32_t ow_hook_snd_load_4d2f20(int32_t obj, const char *path, int32_t id);
@@ -7961,6 +7962,74 @@ void __watcall ow_mission_load_assets_win32(uint8_t *world)
     ow_mission_load_assets(world, &g, &net);
 }
 
+typedef int32_t (__stdcall *ow_tick_fn)(void);
+
+static int32_t game_load_text_tick(void)
+{
+    ow_tick_fn fn =
+        *(ow_tick_fn *)va(ow_exe_base, 0x0141056Cu);
+    return fn != NULL ? fn() : 0;
+}
+
+static const ow_load_text_ops ow_game_load_text_ops = {
+    game_tu_call_regs, game_sl_call_eax_stack6,
+    game_load_text_tick
+};
+
+int32_t __watcall ow_mission_load_text_win32(void);
+#pragma aux ow_mission_load_text_win32 "*"
+int32_t __watcall ow_mission_load_text_win32(void)
+{
+    static const uint32_t snd_va[18] = {
+        0x0052227Du, 0x00522298u, 0x005222B8u, 0x005222D4u,
+        0x005222F4u, 0x00522311u, 0x00522330u, 0x0052234Bu,
+        0x00522369u, 0x00522385u, 0x005223A2u, 0x005223B8u,
+        0x005223CFu, 0x005223E9u, 0x00522405u, 0x00522421u,
+        0x0052243Au, 0x00522456u
+    };
+    ow_load_text_globals g;
+    int i;
+    g.lb = (uint8_t *)va(ow_exe_base, 0x00954B74u);
+    g.queue = (uint8_t *)va(ow_exe_base, 0x009549F0u);
+    g.st29 = (uint8_t *)va(ow_exe_base, 0x005299C4u);
+    g.st76 = (uint8_t *)va(ow_exe_base, 0x00768574u);
+    g.frame_ctr = (int32_t *)va(ow_exe_base, 0x00748530u);
+    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.fmt_misn = (const char *)va(ow_exe_base, 0x00522260u);
+    g.fmt_undef = (const char *)va(ow_exe_base,
+                                    0x0052226Du);
+    g.mission_name = (const char *)va(ow_exe_base,
+                                      0x00A04608u);
+    g.blank = (const char *)va(ow_exe_base, 0x005222B4u);
+    g.sound_state = (const int32_t *)va(ow_exe_base,
+                                        0x00A045A4u);
+    g.net_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x0071BED4u);
+    g.net_eaa8 = (const int32_t *)va(ow_exe_base,
+                                     0x0071EAA8u);
+    g.net_eafc = (uint8_t **)va(ow_exe_base, 0x0071EAFCu);
+    g.world_748534 = va(ow_exe_base, 0x00748534u);
+    g.world_758554 = va(ow_exe_base, 0x00758554u);
+    g.world_657714 = (int32_t)(uintptr_t)va(ow_exe_base,
+                                            0x00657714u);
+    g.display_flag = (const int32_t *)va(ow_exe_base,
+                                         0x01354028u);
+    g.display_dev = (int32_t)(uintptr_t)va(ow_exe_base,
+                                           0x01353B38u);
+    g.joy_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x01356430u);
+    g.state_135638c = (const int32_t *)va(ow_exe_base,
+                                          0x0135638Cu);
+    g.chat_prompt = (const char *)va(ow_exe_base,
+                                     0x005223A1u);
+    g.chat_clear = (const char *)va(ow_exe_base,
+                                    0x00522471u);
+    for (i = 0; i < 18; i++)
+        g.snd[i] = (const char *)va(ow_exe_base, snd_va[i]);
+    return ow_mission_load_text(&g, &ow_game_load_text_ops,
+                                &ow_game_string_load_ops);
+}
+
 int32_t __watcall ow_net_player_present_455704_win32(int32_t index);
 #pragma aux ow_net_player_present_455704_win32 "*"
 int32_t __watcall ow_net_player_present_455704_win32(int32_t index)
@@ -9970,6 +10039,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_render_hierarchy, NULL, "render_hierarchy"},
             {0x004E82E4u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x0C, 0x02, 0x00}, 8, -1,
              (const void *)ow_hook_hierarchy_collide, NULL, "hierarchy_collide"},
+            {0x0047916Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_load_text, NULL, "mission_load_text"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

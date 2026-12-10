@@ -4506,4 +4506,62 @@ int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
                              const ow_collide_globals *g,
                              const ow_collide_ops *ops);
 
+/* mission.c: mission_load_text (0x47916C), batch 139 -
+ * the briefing screen run: five header strings, the
+ * textbox at the frame base and the listbox at
+ * 0x954B90, the misn\<name>a.txt load with the
+ * undefa.txt fallback (sprintf 0x4EE38A by VA), the
+ * per-mode (0x4556F8) intro lines and voice clips,
+ * then the endless frame loop: the 0x954A00 timed
+ * event queue (8-byte entries, byte result at
+ * 0x954A24, shifted down on expiry) gates the exit
+ * tail; the loop body is net-state chatter, the
+ * resolution-driven listbox toggle, sound triggers
+ * and the render tail. Returns the queue result
+ * byte. Slot-transcribed over the 0x8B8 frame; the
+ * ~140 callees stay by VA (string_load by VA with
+ * its four stack words, 0x4E1444 through the
+ * six-stack-word caller, the tick through the
+ * pointer slot at 0x141056C). The dozen distinct
+ * single-space literals the original passes to
+ * listbox_add_item collapse to the first (0x5222B4);
+ * the voice clip paths keep their own VAs. */
+typedef struct {
+    uint8_t *lb;        /* 0x954B74 (object at +0x1C) */
+    uint8_t *queue;     /* 0x9549F0 */
+    uint8_t *st29;      /* 0x5299C4 */
+    uint8_t *st76;      /* 0x768574 */
+    int32_t *frame_ctr; /* 0x748530 */
+    void *string_handle; /* 0x12B20F8 */
+    const char *fmt_misn;  /* 0x522260 */
+    const char *fmt_undef; /* 0x52226D */
+    const char *mission_name; /* 0xA04608 */
+    const char *blank;   /* 0x5222B4 */
+    const int32_t *sound_state; /* 0xA045A4 */
+    int32_t net_obj;    /* 0x71BED4 value */
+    const int32_t *net_eaa8; /* 0x71EAA8 */
+    uint8_t **net_eafc; /* 0x71EAFC */
+    void *world_748534; /* 0x748534 */
+    void *world_758554; /* 0x758554 */
+    int32_t world_657714; /* 0x657714 value */
+    const int32_t *display_flag; /* 0x1354028 */
+    int32_t display_dev; /* 0x1353B38 value */
+    int32_t joy_obj;    /* 0x1356430 value */
+    const int32_t *state_135638c; /* 0x135638C */
+    const char *chat_prompt; /* 0x5223A1 */
+    const char *chat_clear;  /* 0x522471 */
+    const char *snd[18];
+} ow_load_text_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
+    int32_t (*tick)(void);
+} ow_load_text_ops;
+
+int32_t ow_mission_load_text(const ow_load_text_globals *g,
+                             const ow_load_text_ops *ops,
+                             const ow_string_load_ops *sops);
+
 #endif /* OWHOOK_H */

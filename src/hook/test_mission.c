@@ -323,6 +323,8 @@ static void snd123_cases(void);
 static void snd124_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
+static void loadtext139_cases(void);
+
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -479,6 +481,7 @@ int main(int argc, char **argv)
     sln93_cases();
     sp90_cases();
     snd88_cases();
+    loadtext139_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
@@ -5112,4 +5115,167 @@ static void probe133_cases(void)
     ow_net_probe_providers(np_obj, &np_ops);
     expect_i("np two creates", np_cr_n, 2);
     expect_i("np two flag2 kept", np_flag(2), 0xEE);
+}
+
+/* batch 139: mission_load_text queue + setup over fakes */
+static uint8_t lz9_lb[0x40], lz9_q[0x100], lz9_s29[0x20],
+    lz9_s76[0x10], lz9_world[0x8010];
+static int32_t lz9_frame_ctr, lz9_snd_state, lz9_eaa8,
+    lz9_disp_flag, lz9_st638c;
+static uint8_t *lz9_eafc_p;
+static ow_load_text_globals LZG;
+static int lz9_ids[16], lz9_nids, lz9_sprintfs, lz9_exists_r,
+    lz9_lb_loads, lz9_dt_call, lz9_dt_script[4];
+static const char *lz9_last_fmt;
+
+static int32_t lz9_fake_load(void *h, int32_t id, char *buf,
+                            int32_t len)
+{
+    (void)h;
+    (void)len;
+    if (lz9_nids < 16)
+        lz9_ids[lz9_nids++] = id;
+    strcpy(buf, "TXT");
+    return 3;
+}
+static int32_t lz9_fake_fmt(const char *f, char *buf,
+                           int32_t len, const void *args)
+{
+    (void)len;
+    (void)args;
+    strcpy(buf, f);
+    return (int32_t)strlen(f);
+}
+static const ow_string_load_ops lz9_sops = { lz9_fake_load,
+                                            lz9_fake_fmt };
+
+static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x455578u)
+        return 0; /* single player */
+    if (va == 0x4EE38Au) {
+        lz9_sprintfs++;
+        lz9_last_fmt = (const char *)(uintptr_t)a->stack[1];
+        strcpy((char *)(uintptr_t)a->stack[0], "PATH");
+        return 4;
+    }
+    if (va == 0x4CE674u)
+        return lz9_exists_r;
+    if (va == 0x44B9FCu)
+        lz9_lb_loads++;
+    if (va == 0x4CC53Cu) {
+        int32_t v = lz9_dt_call < 4
+            ? lz9_dt_script[lz9_dt_call] : 0;
+        lz9_dt_call++;
+        return v;
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4E72D4u)
+        return 480;
+    if (va == 0x4F8B58u)
+        return 1;
+    return 0;
+}
+static int32_t lz9_s6(uint32_t va, int32_t eax_val,
+                     const int32_t vals[6])
+{
+    (void)va;
+    (void)eax_val;
+    (void)vals;
+    return 0;
+}
+static int32_t lz9_tick(void) { return 0; }
+static const ow_load_text_ops lz9_ops = { lz9_regs, lz9_s6,
+                                         lz9_tick };
+
+static void lz9_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static uint32_t lz9_rd32(const uint8_t *p, size_t at)
+{
+    uint32_t v;
+    memcpy(&v, p + at, 4);
+    return v;
+}
+
+static void lz9_reset(void)
+{
+    int i;
+    memset(lz9_lb, 0, sizeof lz9_lb);
+    memset(lz9_q, 0, sizeof lz9_q);
+    memset(lz9_s29, 0, sizeof lz9_s29);
+    memset(lz9_s76, 0, sizeof lz9_s76);
+    memset(lz9_world, 0, sizeof lz9_world);
+    memset(lz9_dt_script, 0, sizeof lz9_dt_script);
+    lz9_frame_ctr = lz9_snd_state = lz9_eaa8 = 0;
+    lz9_disp_flag = lz9_st638c = 0;
+    lz9_eafc_p = lz9_lb;
+    lz9_nids = lz9_sprintfs = lz9_lb_loads = lz9_dt_call = 0;
+    lz9_exists_r = 0;
+    lz9_last_fmt = NULL;
+    LZG.lb = lz9_lb;
+    LZG.queue = lz9_q;
+    LZG.st29 = lz9_s29;
+    LZG.st76 = lz9_s76;
+    LZG.frame_ctr = &lz9_frame_ctr;
+    LZG.string_handle = (void *)(uintptr_t)0x1111;
+    LZG.fmt_misn = "MISN";
+    LZG.fmt_undef = "UNDEF";
+    LZG.mission_name = "NAME";
+    LZG.blank = " ";
+    LZG.sound_state = &lz9_snd_state;
+    LZG.net_obj = 0x2222;
+    LZG.net_eaa8 = &lz9_eaa8;
+    LZG.net_eafc = &lz9_eafc_p;
+    LZG.world_748534 = lz9_world;
+    LZG.world_758554 = lz9_world;
+    LZG.world_657714 = 0x3333;
+    LZG.display_flag = &lz9_disp_flag;
+    LZG.display_dev = 0x4444;
+    LZG.joy_obj = 0x5555;
+    LZG.state_135638c = &lz9_st638c;
+    LZG.chat_prompt = "PROMPT";
+    LZG.chat_clear = "CLEAR";
+    for (i = 0; i < 18; i++)
+        LZG.snd[i] = "SND";
+}
+
+static void loadtext139_cases(void)
+{
+    /* queue entry already expired: fires on frame 1 */
+    lz9_reset();
+    lz9_wr32(lz9_q, 0x30, 1);
+    lz9_wr32(lz9_q, 0x10, 0);
+    lz9_q[0x14] = 0x2A;
+    expect_i("lt139 fire ret",
+             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops),
+             0x2A);
+    expect_i("lt139 hdr id0", lz9_ids[0], 0x7938);
+    expect_i("lt139 hdr id1", lz9_ids[1], 0x75C);
+    expect_i("lt139 hdr id4", lz9_ids[4], 0x75F);
+    expect_i("lt139 sprintfs", lz9_sprintfs, 2);
+    expect_i("lt139 undef used",
+             lz9_last_fmt == LZG.fmt_undef, 1);
+    expect_i("lt139 lb load", lz9_lb_loads, 1);
+    expect_i("lt139 queue left",
+             (int32_t)lz9_rd32(lz9_q, 0x30), 0);
+
+    /* two entries: first expires, second shifts down */
+    lz9_reset();
+    lz9_dt_script[0] = 10;
+    lz9_wr32(lz9_q, 0x30, 2);
+    lz9_wr32(lz9_q, 0x10, 5);
+    lz9_q[0x14] = 7;
+    lz9_wr32(lz9_q, 0x18, 100);
+    lz9_q[0x1C] = 9;
+    expect_i("lt139 shift ret",
+             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops),
+             7);
+    expect_i("lt139 shift left",
+             (int32_t)lz9_rd32(lz9_q, 0x30), 1);
+    expect_i("lt139 shift timer",
+             (int32_t)lz9_rd32(lz9_q, 0x10), 100);
+    expect_i("lt139 shift byte", lz9_q[0x14], 9);
 }

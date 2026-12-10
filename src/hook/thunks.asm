@@ -6250,5 +6250,24 @@ ow_hook_hierarchy_collide_ proc near
         ret
 ow_hook_hierarchy_collide_ endp
 
+        extern ow_mission_load_text_win32 : proc ; no args
+        public ow_hook_mission_load_text_
+ow_hook_mission_load_text_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_mission_load_text_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_mission_load_text_ endp
+
 _TEXT   ends
         end
