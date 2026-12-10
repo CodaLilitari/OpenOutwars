@@ -472,6 +472,7 @@ int main(int argc, char **argv)
     snd124_cases();
     lt125_cases();
     pl126_cases();
+    addr130_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -4759,4 +4760,257 @@ static void pl126_cases(void)
     expect_i("pl net0 flag", pl_net_flag, 0);
     expect_i("pl net0 f28", pl_find(0x486F28) >= 0, 1);
     expect_i("pl net0 e008", pl_find(0x46E008) >= 0, 1);
+}
+
+/* ---- batch 130: net_build_address over scripted DP fakes ---- */
+static void ad_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static uint8_t ad_obj[0x2C00], ad_rec[0x100];
+static uint8_t ad_buf[256];
+static uint8_t ad_iid[16], ad_el[16], ad_g1[16], ad_g2[16];
+static uint8_t ad_gt[16], ad_spm[16], ad_spt[16], ad_sps[16];
+static const char ad_empty[] = "MODEMCFG";
+static ow_net_addr_globals ad_g;
+static int32_t ad_create_hr, ad_qi_hr, ad_cca_hr[2];
+static int ad_qi_n, ad_rel_n, ad_cca_n, ad_assign_n, ad_measure_n;
+static int ad_alloc_n, ad_lock_n, ad_handle_n, ad_unlock_n;
+static int ad_free_n, ad_lock_null;
+static void *ad_rel_ptrs[4];
+static uint8_t ad_elems[3 * 24];
+static int32_t ad_elem_count;
+static void *ad_cca_out[2];
+static int32_t ad_alloc_flags, ad_alloc_bytes;
+#define AD_LOBBY ((void *)(uintptr_t)0x1110)
+#define AD_LOBBY2 ((void *)(uintptr_t)0x2220)
+#define AD_HANDLE ((void *)(uintptr_t)0x3330)
+
+static int32_t ad_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x51D882) {
+        *(void **)(uintptr_t)(uint32_t)a->stack[1] = AD_LOBBY;
+        return ad_create_hr;
+    }
+    return 0;
+}
+static int32_t ad_qi(void *com, const void *iid, void *out)
+{
+    (void)com;
+    (void)iid;
+    ad_qi_n++;
+    *(void **)out = AD_LOBBY2;
+    return ad_qi_hr;
+}
+static int32_t ad_release(void *com)
+{
+    if (ad_rel_n < 4)
+        ad_rel_ptrs[ad_rel_n] = com;
+    ad_rel_n++;
+    return 0;
+}
+static int32_t ad_cca(void *lobby, const void *elements,
+                      int32_t count, void *out, int32_t *size)
+{
+    int i = ad_cca_n++;
+    (void)lobby;
+    if (i < 2)
+        ad_cca_out[i] = out;
+    ad_elem_count = count;
+    memcpy(ad_elems, elements, (size_t)count * 24);
+    if (i == 0)
+        *size = 0x66;
+    return ad_cca_hr[i < 2 ? i : 1];
+}
+static void ad_assign(void *dst, const void *src)
+{
+    ad_assign_n++;
+    strcpy((char *)dst, (const char *)src);
+}
+static int32_t ad_measure(void *text)
+{
+    ad_measure_n++;
+    return (int32_t)strlen((const char *)text);
+}
+static void *ad_alloc(int32_t flags, int32_t bytes)
+{
+    ad_alloc_n++;
+    ad_alloc_flags = flags;
+    ad_alloc_bytes = bytes;
+    return AD_HANDLE;
+}
+static void *ad_lock(void *handle)
+{
+    (void)handle;
+    ad_lock_n++;
+    return ad_lock_null ? NULL : (void *)ad_buf;
+}
+static void *ad_handle(void *ptr)
+{
+    (void)ptr;
+    ad_handle_n++;
+    return AD_HANDLE;
+}
+static int32_t ad_unlock(void *handle)
+{
+    (void)handle;
+    ad_unlock_n++;
+    return 0;
+}
+static int32_t ad_free(void *handle)
+{
+    (void)handle;
+    ad_free_n++;
+    return 0;
+}
+static const ow_net_addr_ops ad_ops = {
+    ad_qi, ad_release, ad_cca, ad_assign, ad_measure,
+    ad_alloc, ad_lock, ad_handle, ad_unlock, ad_free, ad_regs
+};
+
+static void ad_setup(int32_t kind)
+{
+    int i;
+    memset(ad_obj, 0, sizeof ad_obj);
+    memset(ad_rec, 0, sizeof ad_rec);
+    for (i = 0; i < 16; i++) {
+        ad_iid[i] = (uint8_t)(0xA0 + i);
+        ad_el[i] = (uint8_t)(0xB0 + i);
+        ad_g1[i] = (uint8_t)(0xC0 + i);
+        ad_g2[i] = (uint8_t)(0xD0 + i);
+        ad_gt[i] = (uint8_t)(0xE0 + i);
+        ad_spm[i] = (uint8_t)(0x30 + i);
+        ad_spt[i] = (uint8_t)(0x40 + i);
+        ad_sps[i] = (uint8_t)(0x50 + i);
+    }
+    ad_wr32(ad_rec, 0x94, (uint32_t)kind);
+    ad_wr32(ad_rec, 0, 0xDEAD);
+    ad_g.lobby2_iid = ad_iid;
+    ad_g.elem_guid = ad_el;
+    ad_g.modem_guid1 = ad_g1;
+    ad_g.modem_guid2 = ad_g2;
+    ad_g.tcpip_guid = ad_gt;
+    ad_g.sp_modem = ad_spm;
+    ad_g.sp_tcpip = ad_spt;
+    ad_g.sp_serial = ad_sps;
+    ad_g.empty_str = ad_empty;
+    ad_create_hr = ad_qi_hr = 0;
+    ad_cca_hr[0] = (int32_t)0x8877001E;
+    ad_cca_hr[1] = 0;
+    ad_qi_n = ad_rel_n = ad_cca_n = ad_assign_n = 0;
+    ad_measure_n = ad_alloc_n = ad_lock_n = ad_handle_n = 0;
+    ad_unlock_n = ad_free_n = ad_lock_null = 0;
+}
+static const void *ad_elem_data(int i)
+{
+    const void *p;
+    memcpy(&p, ad_elems + i * 24 + 20, sizeof p);
+    return p;
+}
+static int32_t ad_elem_len(int i)
+{
+    int32_t v;
+    memcpy(&v, ad_elems + i * 24 + 16, 4);
+    return v;
+}
+static int ad_run(void **out_addr, int32_t *out_size)
+{
+    *out_addr = NULL;
+    *out_size = -1;
+    return ow_net_build_address(ad_obj, out_addr, out_size,
+                                ad_rec, &ad_g, &ad_ops);
+}
+
+static void addr130_cases(void)
+{
+    void *out;
+    int32_t sz;
+    /* TCP/IP success */
+    ad_setup(4);
+    strcpy((char *)ad_obj + 0x2B40, "1.2.3.4");
+    expect_i("ad tcp ret", ad_run(&out, &sz), 0);
+    expect_i("ad tcp out", (int32_t)(uintptr_t)out, (int32_t)(uintptr_t)ad_buf);
+    expect_i("ad tcp size", sz, 0x66);
+    expect_i("ad tcp count", ad_elem_count, 2);
+    expect_i("ad tcp el0 guid",
+             memcmp(ad_elems, ad_el, 16), 0);
+    expect_i("ad tcp el0 len", ad_elem_len(0), 0x10);
+    expect_i("ad tcp el0 data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_spt);
+    expect_i("ad tcp el1 guid",
+             memcmp(ad_elems + 24, ad_gt, 16), 0);
+    expect_i("ad tcp el1 len", ad_elem_len(1), 8);
+    expect_i("ad tcp el1 str",
+             strcmp((const char *)ad_elem_data(1), "1.2.3.4"),
+             0);
+    expect_i("ad tcp cca0 null", ad_cca_out[0] == NULL, 1);
+    expect_i("ad tcp cca1 buf", (int32_t)(uintptr_t)ad_cca_out[1], (int32_t)(uintptr_t)ad_buf);
+    expect_i("ad tcp rel lobby only", ad_rel_n, 1);
+    expect_i("ad tcp rel ptr", (int32_t)(uintptr_t)ad_rel_ptrs[0], (int32_t)(uintptr_t)AD_LOBBY);
+    expect_i("ad tcp alloc flags", ad_alloc_flags, 0x42);
+    expect_i("ad tcp alloc bytes", ad_alloc_bytes, 0x66);
+    expect_i("ad tcp no free", ad_free_n, 0);
+    /* modem: three elements, two copied strings */
+    ad_setup(1);
+    strcpy((char *)ad_obj + 0x2B40, "555-1");
+    expect_i("ad mdm ret", ad_run(&out, &sz), 0);
+    expect_i("ad mdm count", ad_elem_count, 3);
+    expect_i("ad mdm el0 data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_spm);
+    expect_i("ad mdm el1 guid",
+             memcmp(ad_elems + 24, ad_g1, 16), 0);
+    expect_i("ad mdm el1 len", ad_elem_len(1), 9);
+    expect_i("ad mdm el1 str",
+             strcmp((const char *)ad_elem_data(1), "MODEMCFG"),
+             0);
+    expect_i("ad mdm el2 guid",
+             memcmp(ad_elems + 48, ad_g2, 16), 0);
+    expect_i("ad mdm el2 len", ad_elem_len(2), 6);
+    expect_i("ad mdm el2 str",
+             strcmp((const char *)ad_elem_data(2), "555-1"), 0);
+    /* serial + unknown kinds: single element, no strings */
+    ad_setup(2);
+    expect_i("ad ser ret", ad_run(&out, &sz), 0);
+    expect_i("ad ser count", ad_elem_count, 1);
+    expect_i("ad ser data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_sps);
+    expect_i("ad ser no assign", ad_assign_n, 0);
+    ad_setup(7);
+    expect_i("ad unk ret", ad_run(&out, &sz), 0);
+    expect_i("ad unk count", ad_elem_count, 1);
+    expect_i("ad unk data", (int32_t)(uintptr_t)ad_elem_data(0),
+             (int32_t)0xDEAD);
+    /* lobby create fails: cleanup releases the set slot */
+    ad_setup(4);
+    ad_create_hr = (int32_t)0x80004005;
+    expect_i("ad create fail", ad_run(&out, &sz),
+             (int32_t)0x80004005);
+    expect_i("ad create fail qi", ad_qi_n, 0);
+    expect_i("ad create fail rel", ad_rel_n, 1);
+    /* QI fails: both slots released in cleanup */
+    ad_setup(4);
+    ad_qi_hr = (int32_t)0x80004002;
+    expect_i("ad qi fail", ad_run(&out, &sz),
+             (int32_t)0x80004002);
+    expect_i("ad qi fail rel", ad_rel_n, 2);
+    /* first CCA other error: no alloc, lobby2 released */
+    ad_setup(4);
+    ad_cca_hr[0] = (int32_t)0x80070057;
+    expect_i("ad cca1 fail", ad_run(&out, &sz),
+             (int32_t)0x80070057);
+    expect_i("ad cca1 no alloc", ad_alloc_n, 0);
+    expect_i("ad cca1 rels", ad_rel_n, 2);
+    /* lock NULL: out of memory, no global free */
+    ad_setup(4);
+    ad_lock_null = 1;
+    expect_i("ad oom", ad_run(&out, &sz),
+             (int32_t)0x8007000E);
+    expect_i("ad oom no free", ad_free_n, 0);
+    expect_i("ad oom rels", ad_rel_n, 2);
+    /* second CCA fails: buffer freed via handle pair */
+    ad_setup(4);
+    ad_cca_hr[1] = (int32_t)0x80004005;
+    expect_i("ad cca2 fail", ad_run(&out, &sz),
+             (int32_t)0x80004005);
+    expect_i("ad cca2 handles", ad_handle_n, 2);
+    expect_i("ad cca2 unlock", ad_unlock_n, 1);
+    expect_i("ad cca2 free", ad_free_n, 1);
+    expect_i("ad cca2 rels", ad_rel_n, 2);
 }

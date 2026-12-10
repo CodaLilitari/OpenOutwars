@@ -382,6 +382,7 @@ extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_
 extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
 extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
 extern void ow_hook_dpc_tpc_load_named(const char *name);
+extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t *out_size, const uint8_t *record);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -7984,6 +7985,75 @@ void __watcall ow_dpc_tpc_load_named_win32(const char *name)
     ow_dpc_tpc_load_named(name, &g, &ow_game_named_ops);
 }
 
+/* batch 130: net_build_address */
+typedef int32_t (OW_STD *ow_com_cca_fn)(void *lobby,
+    const void *elements, int32_t count, void *out,
+    int32_t *size);
+static int32_t win_dp_create_compound_address(void *lobby,
+    const void *elements, int32_t count, void *out,
+    int32_t *size)
+{
+    void **vt = *(void ***)lobby;
+    return ((ow_com_cca_fn)vt[0x38 / 4])(lobby, elements,
+                                         count, out, size);
+}
+typedef void *(OW_STD *ow_galloc_fn)(int32_t flags,
+                                     int32_t bytes);
+typedef void *(OW_STD *ow_gptr_fn)(void *p);
+typedef int32_t (OW_STD *ow_gint_fn)(void *p);
+static void *win_global_alloc(int32_t flags, int32_t bytes)
+{
+    ow_galloc_fn fn =
+        *(ow_galloc_fn *)va(ow_exe_base, 0x01410678u);
+    return fn(flags, bytes);
+}
+static void *win_global_lock(void *handle)
+{
+    ow_gptr_fn fn = *(ow_gptr_fn *)va(ow_exe_base, 0x01410684u);
+    return fn(handle);
+}
+static void *win_global_handle(void *ptr)
+{
+    ow_gptr_fn fn = *(ow_gptr_fn *)va(ow_exe_base, 0x01410680u);
+    return fn(ptr);
+}
+static int32_t win_global_unlock(void *handle)
+{
+    ow_gint_fn fn = *(ow_gint_fn *)va(ow_exe_base, 0x01410688u);
+    return fn(handle);
+}
+static int32_t win_global_free(void *handle)
+{
+    ow_gint_fn fn = *(ow_gint_fn *)va(ow_exe_base, 0x0141067Cu);
+    return fn(handle);
+}
+static const ow_net_addr_ops ow_game_net_addr_ops = {
+    win_com_query_interface, win_com_release,
+    win_dp_create_compound_address, game_tb_assign,
+    game_tb_measure, win_global_alloc, win_global_lock,
+    win_global_handle, win_global_unlock, win_global_free,
+    game_tu_call_regs
+};
+int32_t __watcall ow_net_build_address_win32(uint8_t *obj,
+    void **out_addr, int32_t *out_size, const uint8_t *record);
+#pragma aux ow_net_build_address_win32 "*"
+int32_t __watcall ow_net_build_address_win32(uint8_t *obj,
+    void **out_addr, int32_t *out_size, const uint8_t *record)
+{
+    ow_net_addr_globals g;
+    g.lobby2_iid = (const void *)va(ow_exe_base, 0x0052F558u);
+    g.elem_guid = (const void *)va(ow_exe_base, 0x0052F568u);
+    g.modem_guid1 = (const void *)va(ow_exe_base, 0x0052F578u);
+    g.modem_guid2 = (const void *)va(ow_exe_base, 0x0052F588u);
+    g.tcpip_guid = (const void *)va(ow_exe_base, 0x0052F598u);
+    g.sp_modem = (const void *)va(ow_exe_base, 0x00526324u);
+    g.sp_tcpip = (const void *)va(ow_exe_base, 0x00526304u);
+    g.sp_serial = (const void *)va(ow_exe_base, 0x005262F4u);
+    g.empty_str = (const void *)va(ow_exe_base, 0x00524A11u);
+    return ow_net_build_address(obj, out_addr, out_size, record,
+                                &g, &ow_game_net_addr_ops);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9590,6 +9660,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_dd_enum_probe_callback_4f2dfc, NULL, "dd_enum_probe_callback_4f2dfc"},
             {0x0048D3A8u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
              (const void *)ow_hook_dpc_tpc_load_named, NULL, "dpc_tpc_load_named"},
+            {0x004D9F24u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0xE0, 0x01, 0x00}, 8, -1,
+             (const void *)ow_hook_net_build_address, NULL, "net_build_address"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

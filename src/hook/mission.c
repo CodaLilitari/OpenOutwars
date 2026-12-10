@@ -6678,3 +6678,87 @@ void ow_mission_post_ramps_setup_435668(
                          0x772, g->string_buf, 0x40,
                          insert_args, sops);
 }
+
+/* net_build_address (0x4D9F24), batch 130 - see owhook.h. */
+int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
+                             int32_t *out_size,
+                             const uint8_t *record,
+                             const ow_net_addr_globals *g,
+                             const ow_net_addr_ops *ops)
+{
+    struct addr_elem {
+        uint8_t guid[16];
+        int32_t length;
+        const void *data;
+    } elements[3];
+    char buf_a[0x100], buf_b[0x80], buf_c[0x80];
+    void *lobby = NULL, *lobby2 = NULL, *buf = NULL;
+    int32_t hr, count = 0, size = 0;
+    ow_cb_args a;
+
+    memset(&a, 0, sizeof a);
+    a.stack[1] = (int32_t)(uintptr_t)&lobby;
+    hr = ops->call_regs(0x51D882, &a);
+    if (hr == 0) {
+        hr = ops->query_interface(lobby, g->lobby2_iid, &lobby2);
+        if (hr == 0) {
+            int32_t kind = (int32_t)rd32(record + 0x94);
+            (void)ops->release(lobby);
+            lobby = NULL;
+            memcpy(elements[0].guid, g->elem_guid, 16);
+            elements[0].length = 0x10;
+            if (kind == 1) {
+                elements[0].data = g->sp_modem;
+                ops->tb_assign(buf_a, g->empty_str);
+                memcpy(elements[1].guid, g->modem_guid1, 16);
+                elements[1].length = ops->tb_measure(buf_a) + 1;
+                elements[1].data = buf_a;
+                ops->tb_assign(buf_b, obj + 0x2B40);
+                memcpy(elements[2].guid, g->modem_guid2, 16);
+                elements[2].length = ops->tb_measure(buf_b) + 1;
+                elements[2].data = buf_b;
+                count = 3;
+            } else if (kind == 4) {
+                elements[0].data = g->sp_tcpip;
+                ops->tb_assign(buf_c, obj + 0x2B40);
+                memcpy(elements[1].guid, g->tcpip_guid, 16);
+                elements[1].length = ops->tb_measure(buf_c) + 1;
+                elements[1].data = buf_c;
+                count = 2;
+            } else if (kind == 2) {
+                elements[0].data = g->sp_serial;
+                count = 1;
+            } else {
+                elements[0].data =
+                    (const void *)(uintptr_t)rd32(record);
+                count = 1;
+            }
+            hr = ops->create_compound_address(lobby2, elements,
+                                              count, NULL, &size);
+            if (hr == (int32_t)0x8877001E) {
+                buf = ops->global_lock(
+                    ops->global_alloc(0x42, size));
+                if (buf == NULL) {
+                    hr = (int32_t)0x8007000E;
+                } else {
+                    hr = ops->create_compound_address(
+                        lobby2, elements, count, buf, &size);
+                    if (hr >= 0) {
+                        *out_addr = buf;
+                        *out_size = size;
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    if (buf != NULL) {
+        (void)ops->global_unlock(ops->global_handle(buf));
+        (void)ops->global_free(ops->global_handle(buf));
+    }
+    if (lobby != NULL)
+        (void)ops->release(lobby);
+    if (lobby2 != NULL)
+        (void)ops->release(lobby2);
+    return hr;
+}

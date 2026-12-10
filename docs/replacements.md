@@ -4323,3 +4323,43 @@ Live: installs; motion loads are gameplay-gated.
     dpc_tpc_load_named confirmed with its real
     behavior (892 data rows, 438 of 489 mapped
     functions reimplemented).
+
+130. **`net_build_address`** - the DirectPlay
+    compound-address builder at 0x4D9F24 (full
+    read from the exact VA, esp-relative frame
+    reconciled against a Ghidra decompile).
+    Lobby create stays by VA (j_ord4 through
+    call_regs with dumped stack args); QI,
+    Release and CreateCompoundAddress go
+    through COM ops; the string copies reuse
+    the textbox assign/measure indirects at
+    [0x14106DC]/[0x14106E4], and the
+    GlobalAlloc/Lock/Handle/Unlock/Free slots
+    at [0x1410678]-[0x1410688] get typed
+    wrappers in the proxy. Quirks kept: only
+    0x8877001E from the size probe continues;
+    success returns 0 without releasing either
+    lobby interface (the buffer's ownership
+    passes to the caller, the interfaces
+    leak); the unknown-kind element takes the
+    raw dword at record+0 as its data pointer;
+    cleanup calls GlobalHandle twice, once
+    for the unlock and once for the free.
+
+    **Tested:** TCP/IP success (element bytes,
+    string copy + length-with-NUL, probe/fill
+    call forms, alloc flags/bytes, single
+    lobby release), modem's three elements,
+    serial and unknown single-element forms,
+    and the create/QI/first-CCA/lock/second-CCA
+    failure ladder with its exact release and
+    global-free counts, in test_mission
+    (addr130_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (430 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires on net setup, so the firing is
+    not yet live-verified. Symbols:
+    net_build_address confirmed (892 data rows,
+    439 of 489 mapped functions
+    reimplemented).

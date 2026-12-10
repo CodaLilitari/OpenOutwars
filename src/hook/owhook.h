@@ -4029,4 +4029,68 @@ void ow_dpc_tpc_load_named(const char *name,
                            const ow_dpc_tpc_named_globals *g,
                            const ow_dpc_tpc_named_ops *ops);
 
+/* mission.c: net_build_address (0x4D9F24) - builds a
+ * DirectPlay compound address for the transport named
+ * by record+0x94 (batch 130). DirectPlayLobbyCreate
+ * (j_ord4 0x51D882, by VA through call_regs with stack
+ * args 0,&lobby,0,0,0), QueryInterface for the lobby2
+ * IID at 0x52F558, release of the first lobby, then
+ * 24-byte {guid,len,data} elements on the frame: the
+ * first is always the 0x52F568 GUID with a 16-byte
+ * service-provider GUID as data; kind 1 (modem) adds
+ * the 0x52F578 element over a copy of the string at
+ * 0x524A11 and the 0x52F588 element over a copy of the
+ * string at obj+0x2B40, kind 4 (TCP/IP) adds the
+ * 0x52F598 element over a copy of obj+0x2B40, kinds 2
+ * and others stop at one element (data 0x5262F4 or
+ * the dword at record+0). String copies/measures go
+ * through the [0x14106DC]/[0x14106E4] indirects
+ * (length stored +1). CreateCompoundAddress (vtable
+ * +0x38) is probed with a NULL buffer; only
+ * 0x8877001E continues to the GlobalAlloc(0x42) /
+ * GlobalLock pair through [0x1410678]/[0x1410684]
+ * (NULL lock -> 0x8007000E) and the filling call.
+ * Success stores buffer/size through EDX/EBX and
+ * returns 0 WITHOUT releasing either lobby interface
+ * (as dumped); failures free the buffer via
+ * GlobalHandle/Unlock/Handle/Free
+ * ([0x1410680]/[0x1410688]/[0x1410680]/[0x141067C]),
+ * release both slots and return the failing
+ * HRESULT. */
+typedef struct {
+    const void *lobby2_iid;  /* 0x52F558 */
+    const void *elem_guid;   /* 0x52F568 */
+    const void *modem_guid1; /* 0x52F578 */
+    const void *modem_guid2; /* 0x52F588 */
+    const void *tcpip_guid;  /* 0x52F598 */
+    const void *sp_modem;    /* 0x526324 */
+    const void *sp_tcpip;    /* 0x526304 */
+    const void *sp_serial;   /* 0x5262F4 */
+    const void *empty_str;   /* 0x524A11 */
+} ow_net_addr_globals;
+
+typedef struct {
+    int32_t (*query_interface)(void *com, const void *iid,
+                               void *out_slot);
+    int32_t (*release)(void *com);
+    int32_t (*create_compound_address)(void *lobby,
+                                       const void *elements,
+                                       int32_t count, void *out,
+                                       int32_t *size);
+    void (*tb_assign)(void *dst, const void *src);
+    int32_t (*tb_measure)(void *text);
+    void *(*global_alloc)(int32_t flags, int32_t bytes);
+    void *(*global_lock)(void *handle);
+    void *(*global_handle)(void *ptr);
+    int32_t (*global_unlock)(void *handle);
+    int32_t (*global_free)(void *handle);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_net_addr_ops;
+
+int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
+                             int32_t *out_size,
+                             const uint8_t *record,
+                             const ow_net_addr_globals *g,
+                             const ow_net_addr_ops *ops);
+
 #endif /* OWHOOK_H */
