@@ -271,6 +271,7 @@
         extern ow_motion_read_bvh_win32 : proc ; EAX name
         extern ow_textures_fit_memory_win32 : proc ; no args
         extern ow_render_mesh_win32 : proc ; EAX a0, EDX meshes, EBX count, ECX tex base + 1 stack arg
+        extern ow_render_hierarchy_win32 : proc ; EAX obj, EDX root
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -6211,6 +6212,24 @@ ow_hook_textures_fit_memory_ endp
 ow_hook_render_mesh_ proc near
         jmp     ow_render_mesh_win32 ; stack arg must stay put: tail-jmp
 ow_hook_render_mesh_ endp
+
+        public ow_hook_render_hierarchy_
+ow_hook_render_hierarchy_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_render_hierarchy_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_render_hierarchy_ endp
 
 _TEXT   ends
         end

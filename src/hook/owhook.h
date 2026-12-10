@@ -4403,4 +4403,54 @@ int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
                        const ow_render_mesh_globals *g,
                        const ow_render_ops *ops);
 
+/* render.c: render_hierarchy (0x4DDB1C), batch 137 -
+ * the .dpc hierarchy walk. EAX object (matrix at
+ * +0x24, position source at +0x18, per-depth
+ * pointers from +0x24/+0x54/+0x84), EDX root node.
+ * Explicit-stack DFS: 7-dword work records at
+ * 0x12B3978 (node, depth index, pos xyz, counter,
+ * shift; count 0x12D6A18, cap 1000 - pushes past
+ * the cap overwrite the top slot without
+ * advancing, as dumped), emitting draw items at
+ * 0x12BA6D8 (count 0x12D6A1C). Cases by node
+ * opcode byte: 0 mesh (visibility 0x4DE950 ret 8
+ * then emit), 1 group, 2 LOD (distance vs
+ * g_lodDivisor and the 0x12D6A40 shift, single
+ * push when 0x12D6A50 set), 3 switch/state (byte
+ * clears at node+[0x52D220]+0x10, helpers
+ * 0x4DEF30/0x4DEFB0/0x4DF040/0x4DF0B4 by node+0xA),
+ * 4 translate, 5 transform (mat3_mul_vec + the
+ * 0x4C57DC/0x4C5500/0x4C55E8/0x4C5AA0 composition
+ * into the four matrix stacks, depth 0x12D6A20
+ * cap 400, the frame itself passed as scratch),
+ * 9 select, 0xB zone (mat3_mul_vec plane tests,
+ * inside/outside child), 0xC scale, 0xF group.
+ * All callees stay by VA through ow_render_ops.
+ * Returns 0 (the original's exit EAX is a case
+ * residue). */
+typedef struct {
+    uint8_t *work;      /* 0x12B3978, stride 0x1C */
+    uint8_t *draws;     /* 0x12BA6D8, stride 0x20 */
+    uint8_t *depth_ptrs; /* 0x12D4FD8, stride 0x10 */
+    uint8_t *mat_a;     /* 0x12C23D8, stride 0x30 */
+    uint8_t *mat_b;     /* 0x12C6ED8, stride 0x30 */
+    uint8_t *mat_c;     /* 0x12CB9D8, stride 0x30 */
+    uint8_t *mat_d;     /* 0x12D04D8, stride 0x30 */
+    int32_t *stack_n;   /* 0x12D6A18 */
+    int32_t *draw_n;    /* 0x12D6A1C */
+    int32_t *depth;     /* 0x12D6A20 */
+    int32_t *counter24; /* 0x12D6A24 */
+    const int32_t *lod_shift; /* 0x12D6A40 */
+    const int32_t *mode48;    /* 0x12D6A48 */
+    const int32_t *mode50;    /* 0x12D6A50 */
+    const int32_t *render_shift; /* 0x52D218 */
+    const int32_t *lod_divisor;  /* 0x52D21C */
+    const int32_t *byte220;      /* 0x52D220 */
+} ow_hierarchy_globals;
+
+int32_t ow_render_hierarchy(uint8_t *obj,
+                            const uint8_t *root,
+                            const ow_hierarchy_globals *g,
+                            const ow_render_ops *ops);
+
 #endif /* OWHOOK_H */

@@ -995,6 +995,544 @@ int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
     return (int32_t)ren_rd32(st, 0xB4);
 }
 
+/* render_hierarchy (0x4DDB1C), batch 137 - see
+ * owhook.h. Work-record field offsets: node +0,
+ * depth index +4, pos +8/+0xC/+0x10, counter +0x14,
+ * shift +0x18. */
+struct hier_push {
+    const ow_hierarchy_globals *g;
+    size_t cur;
+};
+
+static void hier_push_init(struct hier_push *p,
+                           const ow_hierarchy_globals *g)
+{
+    p->g = g;
+    p->cur = (size_t)*g->stack_n * 0x1C;
+}
+
+static void hier_push_rec(struct hier_push *p,
+                          const uint8_t *node, int32_t f4,
+                          const uint8_t *work, int32_t f14,
+                          int32_t shift)
+{
+    uint8_t *w = p->g->work + p->cur;
+    rm_wrptr(w, 0, node);
+    ren_wr32f(w, 4, (uint32_t)f4);
+    ren_wr32f(w, 8, ren_rd32(work, 8));
+    ren_wr32f(w, 0xC, ren_rd32(work, 0xC));
+    ren_wr32f(w, 0x10, ren_rd32(work, 0x10));
+    ren_wr32f(w, 0x14, (uint32_t)f14);
+    ren_wr32f(w, 0x18, (uint32_t)shift);
+    if (*p->g->stack_n < 1000) {
+        *p->g->stack_n += 1;
+        p->cur += 0x1C;
+    }
+}
+
+int32_t ow_render_hierarchy(uint8_t *obj, const uint8_t *root,
+                            const ow_hierarchy_globals *g,
+                            const ow_render_ops *ops)
+{
+    uint8_t loc[0xD0];
+    uint8_t *dp;
+    memset(loc, 0, sizeof loc);
+    rm_wrptr(loc, 0xA8, obj);
+    dp = g->depth_ptrs + (size_t)*g->depth * 0x10;
+    memcpy(g->mat_a + (size_t)*g->depth * 0x30, obj + 0x24,
+           0x30);
+    rm_wrptr(dp, 0, obj + 0x24);
+    rm_wrptr(dp, 4, g->mat_b + (size_t)*g->depth * 0x30);
+    rm_wrptr(dp, 8, obj + 0x54);
+    rm_wrptr(dp, 0xC, obj + 0x84);
+    rm_wrptr(g->work, 0, root);
+    ren_wr32f(g->work, 4, (uint32_t)*g->depth);
+    ren_wr32f(g->work, 8, ren_rd32(obj, 0x18));
+    ren_wr32f(g->work, 0xC, ren_rd32(obj, 0x1C));
+    ren_wr32f(g->work, 0x10, ren_rd32(obj, 0x20));
+    ren_wr32f(g->work, 0x14, (uint32_t)*g->counter24);
+    ren_wr32f(g->work, 0x18, (uint32_t)*g->render_shift);
+    *g->stack_n = 1;
+
+    for (;;) {
+        uint8_t *work;
+        const uint8_t *node;
+        int32_t pop_idx;
+        *g->stack_n -= 1;
+        pop_idx = *g->stack_n;
+        if (pop_idx < 0)
+            return 0;
+        work = g->work + (size_t)pop_idx * 0x1C;
+        rm_wrptr(loc, 0x6C, work);
+        node = (const uint8_t *)rm_rdptr(work, 0);
+        if (node[0] > 0xF)
+            continue;
+        switch (node[0]) {
+        case 0: {
+            int32_t stk[2];
+            int32_t vis;
+            stk[0] = (int32_t)(uintptr_t)rm_rdptr(
+                g->depth_ptrs
+                    + (size_t)(int32_t)ren_rd32(work, 4) * 0x10,
+                0xC);
+            stk[1] = (int32_t)ren_rd32(work, 0x18);
+            vis = fit_call_s(
+                ops, 0x4DE950,
+                (int32_t)(uintptr_t)(node + 0x1C),
+                (int32_t)ren_rd32(node, 0x28),
+                (int32_t)(uintptr_t)(work + 8),
+                (int32_t)(uintptr_t)rm_rdptr(
+                    g->depth_ptrs
+                        + (size_t)(int32_t)ren_rd32(work, 4)
+                            * 0x10,
+                    8),
+                stk, 2);
+            if (vis == 1 && *g->draw_n < 1000) {
+                uint8_t *d = g->draws
+                    + (size_t)*g->draw_n * 0x20;
+                rm_wrptr(d, 0, node);
+                ren_wr32f(d, 0x18, ren_rd32(work, 4));
+                ren_wr32f(d, 0x1C, ren_rd32(work, 0x14));
+                rm_wrptr(d, 0x14, obj);
+                ren_wr32f(d, 0x10, ren_rd32(work, 0x18));
+                ren_wr32f(d, 4, ren_rd32(work, 8));
+                ren_wr32f(d, 8, ren_rd32(work, 0xC));
+                *g->draw_n += 1;
+                ren_wr32f(d, 0xC, ren_rd32(work, 0x10));
+            }
+            break;
+        }
+        case 1: {
+            int32_t vis, cnt, j;
+            const uint8_t *child = node;
+            struct hier_push p;
+            if ((node[0x15] & 2) != 0)
+                break;
+            if ((node[0x15] & 4) != 0) {
+                vis = 1;
+            } else {
+                int32_t stk[2];
+                stk[0] = (int32_t)(uintptr_t)rm_rdptr(
+                    g->depth_ptrs
+                        + (size_t)(int32_t)ren_rd32(work, 4)
+                            * 0x10,
+                    0xC);
+                stk[1] = (int32_t)ren_rd32(work, 0x18);
+                vis = fit_call_s(
+                    ops, 0x4DE950,
+                    (int32_t)(uintptr_t)(node + 4),
+                    (int32_t)ren_rd32(node, 0x10),
+                    (int32_t)(uintptr_t)(work + 8),
+                    (int32_t)(uintptr_t)rm_rdptr(
+                        g->depth_ptrs
+                            + (size_t)(int32_t)ren_rd32(
+                                  work, 4)
+                                * 0x10,
+                        8),
+                    stk, 2);
+            }
+            if (vis != 1)
+                break;
+            cnt = node[0x14];
+            hier_push_init(&p, g);
+            for (j = 0; j < cnt; j++) {
+                hier_push_rec(
+                    &p,
+                    (const uint8_t *)rm_rdptr(child, 0x18),
+                    (int32_t)ren_rd32(work, 4), work,
+                    (int32_t)ren_rd32(work, 0x14),
+                    (int32_t)ren_rd32(work, 0x18));
+                child += 4;
+            }
+            break;
+        }
+        case 2: {
+            struct hier_push p;
+            hier_push_init(&p, g);
+            if (*g->mode50 != 0) {
+                const uint8_t *band0 = (const uint8_t *)
+                    rm_rdptr(node, 0x14);
+                hier_push_rec(
+                    &p, (const uint8_t *)rm_rdptr(band0, 8),
+                    (int32_t)ren_rd32(work, 4), work,
+                    (int32_t)ren_rd32(work, 0x14),
+                    (int32_t)ren_rd32(work, 0x18));
+            } else {
+                int32_t cl = (uint8_t)ren_rd32(work, 0x18);
+                int32_t t0 = ((int32_t)ren_rd32(work, 8)
+                              + (int32_t)ren_rd32(node, 4))
+                    >> (cl & 0x1F);
+                int32_t t1 = ((int32_t)ren_rd32(work, 0xC)
+                              + (int32_t)ren_rd32(node, 8))
+                    >> (cl & 0x1F);
+                int32_t t2 = ((int32_t)ren_rd32(work, 0x10)
+                              + (int32_t)ren_rd32(node, 0xC))
+                    >> (cl & 0x1F);
+                int32_t dist = (int32_t)(
+                    (uint32_t)(t0 * t0 + t1 * t1 + t2 * t2));
+                int32_t q = (int32_t)(((uint32_t)(
+                    dist / *g->lod_divisor)) << 0xC);
+                int32_t found = 1, band_i;
+                if (*g->lod_shift > 0)
+                    q = (int32_t)((uint32_t)q
+                                  << (*g->lod_shift & 0x1F));
+                else if (*g->lod_shift < 0)
+                    q >>= ((-*g->lod_shift) & 0x1F);
+                for (band_i = 0;
+                     band_i < (int32_t)ren_rd32(node, 0x10)
+                     && found;
+                     band_i++) {
+                    const uint8_t *band = (const uint8_t *)
+                        rm_rdptr(node + (size_t)band_i * 4,
+                                 0x14);
+                    if ((uint32_t)q >= ren_rd32(band, 4)
+                        && (uint32_t)q < ren_rd32(band, 0)) {
+                        hier_push_rec(
+                            &p,
+                            (const uint8_t *)rm_rdptr(
+                                band, 8),
+                            (int32_t)ren_rd32(work, 4),
+                            work,
+                            (int32_t)ren_rd32(work, 0x14),
+                            (int32_t)ren_rd32(work, 0x18));
+                        found = 0;
+                    }
+                }
+            }
+            break;
+        }
+        case 4: {
+            int32_t cnt, j;
+            const uint8_t *child = node;
+            struct hier_push p;
+            if ((node[0x13] & 2) != 0)
+                break;
+            ren_wr32f(work, 8,
+                      ren_rd32(work, 8) + ren_rd32(node, 4));
+            ren_wr32f(work, 0xC,
+                      ren_rd32(work, 0xC)
+                          + ren_rd32(node, 8));
+            ren_wr32f(work, 0x10,
+                      ren_rd32(work, 0x10)
+                          + ren_rd32(node, 0xC));
+            *g->counter24 += 1;
+            cnt = node[0x12];
+            hier_push_init(&p, g);
+            for (j = 0; j < cnt; j++) {
+                hier_push_rec(
+                    &p,
+                    (const uint8_t *)rm_rdptr(child, 0x14),
+                    (int32_t)ren_rd32(work, 4), work,
+                    *g->counter24,
+                    (int32_t)ren_rd32(work, 0x18));
+                child += 4;
+            }
+            break;
+        }
+        case 5: {
+            int32_t cnt, j, di;
+            const uint8_t *child = node;
+            struct hier_push p;
+            if ((node[0x37] & 2) != 0)
+                break;
+            ren_wr32f(work, 8,
+                      ren_rd32(work, 8)
+                          + ren_rd32(node, 0x28));
+            ren_wr32f(work, 0xC,
+                      ren_rd32(work, 0xC)
+                          + ren_rd32(node, 0x2C));
+            ren_wr32f(work, 0x10,
+                      ren_rd32(work, 0x10)
+                          + ren_rd32(node, 0x30));
+            memcpy(loc + 0x48, work + 8, 0xC);
+            (void)ren_call(ops, 0x4C6610,
+                           (int32_t)(uintptr_t)(node + 4),
+                           (int32_t)(uintptr_t)(loc + 0x48),
+                           (int32_t)(uintptr_t)(work + 8),
+                           (int32_t)(uintptr_t)(node + 4));
+            if (*g->depth < 400) {
+                const uint8_t *m = node + 4;
+                int32_t w4 = (int32_t)ren_rd32(work, 4);
+                *g->depth += 1;
+                di = *g->depth;
+                (void)ren_call(
+                    ops, 0x4C57DC,
+                    (int32_t)(uintptr_t)m,
+                    (int32_t)(uintptr_t)loc, 0, 0);
+                (void)ren_call(
+                    ops, 0x4C5500,
+                    (int32_t)(uintptr_t)rm_rdptr(
+                        g->depth_ptrs + (size_t)w4 * 0x10,
+                        0),
+                    0, 0, 0);
+                (void)ren_call(
+                    ops, 0x4C5AA0,
+                    (int32_t)(uintptr_t)loc,
+                    (int32_t)(uintptr_t)(
+                        g->mat_a + (size_t)di * 0x30),
+                    0, 0);
+                rm_wrptr(g->depth_ptrs + (size_t)di * 0x10,
+                         0, g->mat_a + (size_t)di * 0x30);
+                (void)ren_call(
+                    ops, 0x4C57DC,
+                    (int32_t)(uintptr_t)m,
+                    (int32_t)(uintptr_t)loc, 0, 0);
+                (void)ren_call(
+                    ops, 0x4C5500,
+                    (int32_t)(uintptr_t)rm_rdptr(
+                        g->depth_ptrs + (size_t)w4 * 0x10,
+                        4),
+                    0, 0, 0);
+                (void)ren_call(
+                    ops, 0x4C5AA0,
+                    (int32_t)(uintptr_t)loc,
+                    (int32_t)(uintptr_t)(
+                        g->mat_b + (size_t)di * 0x30),
+                    0, 0);
+                rm_wrptr(g->depth_ptrs + (size_t)di * 0x10,
+                         4, g->mat_b + (size_t)di * 0x30);
+                (void)ren_call(ops, 0x4C5500,
+                               (int32_t)(uintptr_t)m, 0, 0,
+                               0);
+                (void)ren_call(ops, 0x4C55E8,
+                               (int32_t)(uintptr_t)m, 0, 0,
+                               0);
+                (void)ren_call(
+                    ops, 0x4C5AA0,
+                    (int32_t)(uintptr_t)rm_rdptr(
+                        g->depth_ptrs + (size_t)w4 * 0x10,
+                        8),
+                    (int32_t)(uintptr_t)(
+                        g->mat_c + (size_t)di * 0x30),
+                    0, 0);
+                rm_wrptr(g->depth_ptrs + (size_t)di * 0x10,
+                         8, g->mat_c + (size_t)di * 0x30);
+                (void)ren_call(ops, 0x4C5500,
+                               (int32_t)(uintptr_t)m, 0, 0,
+                               0);
+                (void)ren_call(ops, 0x4C55E8,
+                               (int32_t)(uintptr_t)m, 0, 0,
+                               0);
+                (void)ren_call(
+                    ops, 0x4C5AA0,
+                    (int32_t)(uintptr_t)rm_rdptr(
+                        g->depth_ptrs + (size_t)w4 * 0x10,
+                        0xC),
+                    (int32_t)(uintptr_t)(
+                        g->mat_d + (size_t)di * 0x30),
+                    0, 0);
+                rm_wrptr(g->depth_ptrs + (size_t)di * 0x10,
+                         0xC, g->mat_d + (size_t)di * 0x30);
+            }
+            *g->counter24 += 1;
+            cnt = node[0x36];
+            hier_push_init(&p, g);
+            for (j = 0; j < cnt; j++) {
+                hier_push_rec(
+                    &p,
+                    (const uint8_t *)rm_rdptr(child, 0x38),
+                    *g->depth, work, *g->counter24,
+                    (int32_t)ren_rd32(work, 0x18));
+                child += 4;
+            }
+            break;
+        }
+        case 9: {
+            struct hier_push p;
+            hier_push_init(&p, g);
+            hier_push_rec(
+                &p,
+                (const uint8_t *)rm_rdptr(
+                    node, 0x10 + (size_t)node[7] * 4),
+                (int32_t)ren_rd32(work, 4), work,
+                (int32_t)ren_rd32(work, 0x14),
+                (int32_t)ren_rd32(work, 0x18));
+            break;
+        }
+        case 3: {
+            struct hier_push p;
+            uint8_t *nd = (uint8_t *)(uintptr_t)node;
+            if (node[0x12] == 0) {
+                nd[(size_t)*g->byte220 + 0x10] = 0;
+                if (node[(size_t)*g->mode48 + 0x10] == 0) {
+                    uint32_t sel = node[0x0A];
+                    uint32_t va = sel == 0   ? 0x4DEF30
+                        : sel == 1           ? 0x4DEFB0
+                        : sel == 2           ? 0x4DF040
+                        : sel == 3           ? 0x4DF0B4
+                                             : 0;
+                    if (va != 0)
+                        (void)ren_call(
+                            ops, va,
+                            (int32_t)(uintptr_t)node, 0, 0,
+                            0);
+                    nd[(size_t)*g->mode48 + 0x10] = 1;
+                }
+            }
+            hier_push_init(&p, g);
+            hier_push_rec(
+                &p,
+                (const uint8_t *)rm_rdptr(
+                    node, 0x20 + (size_t)node[0x0C] * 4),
+                (int32_t)ren_rd32(work, 4), work,
+                (int32_t)ren_rd32(work, 0x14),
+                (int32_t)ren_rd32(work, 0x18));
+            break;
+        }
+        case 0xB: {
+            int32_t inside = 1, j;
+            const uint8_t *zone = node;
+            const uint8_t *child;
+            struct hier_push p;
+            if ((node[4] & 2) != 0)
+                break;
+            for (j = 0; inside && j < node[6]; j++) {
+                const uint8_t *z = (const uint8_t *)
+                    rm_rdptr(zone, 0x10);
+                int32_t hit = 0;
+                ren_wr32f(loc, 0x54,
+                          (uint32_t)(-(int32_t)ren_rd32(
+                              work, 8)));
+                ren_wr32f(loc, 0x58,
+                          (uint32_t)(-(int32_t)ren_rd32(
+                              work, 0xC)));
+                ren_wr32f(loc, 0x5C,
+                          (uint32_t)(-(int32_t)ren_rd32(
+                              work, 0x10)));
+                (void)ren_call(
+                    ops, 0x4C6610,
+                    (int32_t)(uintptr_t)(z + 4),
+                    (int32_t)(uintptr_t)(loc + 0x54),
+                    (int32_t)(uintptr_t)(loc + 0x3C),
+                    (int32_t)(uintptr_t)z);
+                if ((int32_t)ren_rd32(z, 0x28)
+                        + (int32_t)ren_rd32(loc, 0x3C)
+                    > 0
+                    && (int32_t)ren_rd32(z, 0x2C)
+                            + (int32_t)ren_rd32(loc, 0x40)
+                        > 0
+                    && (int32_t)ren_rd32(z, 0x30)
+                            + (int32_t)ren_rd32(loc, 0x44)
+                        > 0) {
+                    if (z[0] <= 3) {
+                        hit = 1;
+                    } else {
+                        (void)ren_call(
+                            ops, 0x4C6610,
+                            (int32_t)(uintptr_t)(z + 0x34),
+                            (int32_t)(uintptr_t)(loc
+                                                 + 0x54),
+                            (int32_t)(uintptr_t)(loc
+                                                 + 0x60),
+                            (int32_t)(uintptr_t)z);
+                        if ((int32_t)ren_rd32(z, 0x58)
+                                + (int32_t)ren_rd32(loc,
+                                                     0x60)
+                            > 0) {
+                            if (z[0] <= 4)
+                                hit = 1;
+                            else if (
+                                (int32_t)ren_rd32(z, 0x5C)
+                                    + (int32_t)ren_rd32(
+                                        loc, 0x64)
+                                > 0) {
+                                if (z[0] <= 5)
+                                    hit = 1;
+                                else if (
+                                    (int32_t)ren_rd32(
+                                        z, 0x60)
+                                        + (int32_t)
+                                            ren_rd32(
+                                                loc, 0x68)
+                                    > 0)
+                                    hit = 1;
+                            }
+                        }
+                    }
+                }
+                if (hit)
+                    inside = 0;
+                zone += 4;
+            }
+            child = (const uint8_t *)rm_rdptr(
+                node, inside ? 8 : 0xC);
+            if (child != NULL) {
+                hier_push_init(&p, g);
+                hier_push_rec(
+                    &p, child,
+                    (int32_t)ren_rd32(work, 4), work,
+                    (int32_t)ren_rd32(work, 0x14),
+                    (int32_t)ren_rd32(work, 0x18));
+            }
+            break;
+        }
+        case 0xC: {
+            int32_t diff, cnt, j;
+            const uint8_t *child = node;
+            struct hier_push p;
+            *g->counter24 += 1;
+            diff = (int32_t)ren_rd32(work, 0x18)
+                - (int32_t)rm_rd16(node, 4);
+            if (diff < 0) {
+                int32_t sh = -diff;
+                ren_wr32f(work, 8,
+                          ren_rd32(work, 8)
+                              << (sh & 0x1F));
+                ren_wr32f(work, 0xC,
+                          ren_rd32(work, 0xC)
+                              << (sh & 0x1F));
+                ren_wr32f(work, 0x10,
+                          ren_rd32(work, 0x10)
+                              << (sh & 0x1F));
+            } else if (diff > 0) {
+                ren_wr32f(work, 8,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         work, 8)
+                                     >> (diff & 0x1F)));
+                ren_wr32f(work, 0xC,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         work, 0xC)
+                                     >> (diff & 0x1F)));
+                ren_wr32f(work, 0x10,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         work, 0x10)
+                                     >> (diff & 0x1F)));
+            }
+            cnt = rm_rd16(node, 6);
+            hier_push_init(&p, g);
+            for (j = 0; j < cnt; j++) {
+                hier_push_rec(
+                    &p,
+                    (const uint8_t *)rm_rdptr(child, 8),
+                    (int32_t)ren_rd32(work, 4), work,
+                    *g->counter24, rm_rd16(node, 4));
+                child += 4;
+            }
+            break;
+        }
+        case 0xF: {
+            int32_t cnt, j;
+            const uint8_t *child = node;
+            struct hier_push p;
+            cnt = node[0x0A];
+            hier_push_init(&p, g);
+            for (j = 0; j < cnt; j++) {
+                hier_push_rec(
+                    &p,
+                    (const uint8_t *)rm_rdptr(child, 0xC),
+                    (int32_t)ren_rd32(work, 4), work,
+                    (int32_t)ren_rd32(work, 0x14),
+                    (int32_t)ren_rd32(work, 0x18));
+                child += 4;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
 static void up_wr16(uint8_t *p, size_t at, uint16_t v)
 {
     memcpy(p + at, &v, 2);

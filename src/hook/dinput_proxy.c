@@ -389,6 +389,7 @@ extern void ow_hook_net_probe_providers(uint8_t *obj);
 extern void ow_hook_motion_read_bvh(const char *name);
 extern int32_t ow_hook_textures_fit_memory(void);
 extern int32_t ow_hook_render_mesh(uint8_t *a0, const uint8_t *meshes, int32_t count, const uint8_t *tex_base, int32_t stack_arg);
+extern int32_t ow_hook_render_hierarchy(uint8_t *obj, const uint8_t *root);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -1022,6 +1023,40 @@ int32_t __watcall ow_render_mesh_win32(uint8_t *a0,
     return ow_render_mesh(a0, meshes, count, tex_base,
                           stack_arg, &g,
                           &ow_game_render_ops);
+}
+
+int32_t __watcall ow_render_hierarchy_win32(
+    uint8_t *obj, const uint8_t *root);
+#pragma aux ow_render_hierarchy_win32 "*"
+int32_t __watcall ow_render_hierarchy_win32(
+    uint8_t *obj, const uint8_t *root)
+{
+    ow_hierarchy_globals g;
+    g.work = (uint8_t *)va(ow_exe_base, 0x012B3978u);
+    g.draws = (uint8_t *)va(ow_exe_base, 0x012BA6D8u);
+    g.depth_ptrs = (uint8_t *)va(ow_exe_base, 0x012D4FD8u);
+    g.mat_a = (uint8_t *)va(ow_exe_base, 0x012C23D8u);
+    g.mat_b = (uint8_t *)va(ow_exe_base, 0x012C6ED8u);
+    g.mat_c = (uint8_t *)va(ow_exe_base, 0x012CB9D8u);
+    g.mat_d = (uint8_t *)va(ow_exe_base, 0x012D04D8u);
+    g.stack_n = (int32_t *)va(ow_exe_base, 0x012D6A18u);
+    g.draw_n = (int32_t *)va(ow_exe_base, 0x012D6A1Cu);
+    g.depth = (int32_t *)va(ow_exe_base, 0x012D6A20u);
+    g.counter24 = (int32_t *)va(ow_exe_base, 0x012D6A24u);
+    g.lod_shift = (const int32_t *)va(ow_exe_base,
+                                      0x012D6A40u);
+    g.mode48 = (const int32_t *)va(ow_exe_base,
+                                   0x012D6A48u);
+    g.mode50 = (const int32_t *)va(ow_exe_base,
+                                   0x012D6A50u);
+    g.render_shift = (const int32_t *)va(ow_exe_base,
+                                         0x0052D218u);
+    g.lod_divisor = (const int32_t *)va(ow_exe_base,
+                                        0x0052D21Cu);
+    g.byte220 = (const int32_t *)va(ow_exe_base,
+                                    0x0052D220u);
+    return ow_render_hierarchy(obj, root, &g,
+                               &ow_game_render_ops);
 }
 
 void __watcall ow_player_set_field_win32(uint8_t *record,
@@ -9900,6 +9935,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_textures_fit_memory, NULL, "textures_fit_memory"},
             {0x004D4EA4u, {0x56, 0x57, 0x55, 0x89, 0xE5, 0x83, 0xEC, 0x60}, 8, -1,
              (const void *)ow_hook_render_mesh, NULL, "render_mesh"},
+            {0x004DDB1Cu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
+             (const void *)ow_hook_render_hierarchy, NULL, "render_hierarchy"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

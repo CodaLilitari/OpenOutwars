@@ -4621,3 +4621,46 @@ Live: installs; motion loads are gameplay-gated.
     Symbols: render_mesh confirmed (892 data
     rows, 444 of 489 mapped functions
     reimplemented).
+
+137. **`render_hierarchy` (0x4DDB1C)** - the
+    .dpc hierarchy walk, core in render.c. An
+    explicit-stack DFS over the work records
+    at 0x12B3978; the function's blocks are
+    contiguous 0x4DDB1C-0x4DE933 with the
+    opcode dispatch last (jump table at
+    0x4DDADC, just before the entry), and the
+    eight small functions after the dispatch
+    are helpers/other callers, not part of it.
+    All ten opcode cases are transcribed from
+    the raw dump cross-checked against
+    Ghidra: the 1000-cap push semantics
+    (write, advance only under the cap), the
+    case-B early count bump through the
+    shared store at 0x4DDC11, the LOD band
+    test as unsigned compares against
+    [band+4]/[band], and the case-5 matrix
+    composition with the frame itself as the
+    callee scratch. Callees stay by VA: the
+    visibility test 0x4DE950 (ret 8, settled
+    from its epilogues), the case-3 helpers,
+    mat3_mul_vec and the 0x4C57DC/5500/55E8/
+    5AA0 composition family. The exit EAX is
+    a case residue in the original; the core
+    returns 0.
+
+    **Tested:** group of two meshes (LIFO
+    draw order, draw-record fields, stack
+    drained to -1), translate accumulation,
+    LOD band selection at distance 0, scale
+    shift into the child record, and zone
+    inside/outside child selection under an
+    identity mat3 fake, in test_render
+    (hier137_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the
+    hook installs (436 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires in mission rendering, so
+    the firing is not yet live-verified.
+    Symbols: render_hierarchy confirmed (892
+    data rows, 445 of 489 mapped functions
+    reimplemented).

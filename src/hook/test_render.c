@@ -2506,6 +2506,188 @@ static void mesh136_cases(void)
     expect_i("mesh136 gate draw", rm_draws, 0);
 }
 
+/* batch 137: render_hierarchy over scripted fakes */
+static uint8_t hr_work[0x8000], hr_draws[0x8000],
+    hr_dptrs[0x2000], hr_mat[4][0x5000], hr_obj[0x100];
+static uint8_t hr_n1[0x80], hr_n2[0x80], hr_n3[0x80],
+    hr_n4[0x80], hr_band[2][0x20], hr_zone[0x80];
+static int32_t hr_stack_n, hr_draw_n, hr_depth, hr_cnt24,
+    hr_lodsh, hr_m48, hr_m50, hr_rshift, hr_loddiv = 1,
+    hr_b220;
+static ow_hierarchy_globals HG;
+static int hr_vis = 1, hr_viscalls;
+
+static int32_t hr_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4DE950u) {
+        hr_viscalls++;
+        return hr_vis;
+    }
+    if (va == 0x4C6610u) {
+        memcpy((void *)(uintptr_t)a->ebx,
+               (const void *)(uintptr_t)a->edx, 0xC);
+        return 0;
+    }
+    return 0;
+}
+static const ow_render_ops hr_ops = { hr_regs };
+
+static void hr_reset(void)
+{
+    memset(hr_work, 0, sizeof hr_work);
+    memset(hr_draws, 0, sizeof hr_draws);
+    memset(hr_dptrs, 0, sizeof hr_dptrs);
+    memset(hr_mat, 0, sizeof hr_mat);
+    memset(hr_obj, 0, sizeof hr_obj);
+    memset(hr_n1, 0, sizeof hr_n1);
+    memset(hr_n2, 0, sizeof hr_n2);
+    memset(hr_n3, 0, sizeof hr_n3);
+    memset(hr_n4, 0, sizeof hr_n4);
+    memset(hr_band, 0, sizeof hr_band);
+    memset(hr_zone, 0, sizeof hr_zone);
+    hr_stack_n = hr_draw_n = hr_depth = hr_cnt24 = 0;
+    hr_lodsh = hr_m48 = hr_m50 = hr_rshift = hr_b220 = 0;
+    hr_loddiv = 1;
+    hr_vis = 1;
+    hr_viscalls = 0;
+    HG.work = hr_work;
+    HG.draws = hr_draws;
+    HG.depth_ptrs = hr_dptrs;
+    HG.mat_a = hr_mat[0];
+    HG.mat_b = hr_mat[1];
+    HG.mat_c = hr_mat[2];
+    HG.mat_d = hr_mat[3];
+    HG.stack_n = &hr_stack_n;
+    HG.draw_n = &hr_draw_n;
+    HG.depth = &hr_depth;
+    HG.counter24 = &hr_cnt24;
+    HG.lod_shift = &hr_lodsh;
+    HG.mode48 = &hr_m48;
+    HG.mode50 = &hr_m50;
+    HG.render_shift = &hr_rshift;
+    HG.lod_divisor = &hr_loddiv;
+    HG.byte220 = &hr_b220;
+    tex_wr32(hr_obj, 0x18, 10);
+    tex_wr32(hr_obj, 0x1C, 20);
+    tex_wr32(hr_obj, 0x20, 30);
+}
+
+static void hier137_cases(void)
+{
+    /* group of two meshes: LIFO draw order */
+    hr_reset();
+    hr_n1[0] = 1;
+    hr_n1[0x14] = 2;
+    rm_wrptr(hr_n1, 0x18, hr_n2);
+    rm_wrptr(hr_n1, 0x1C, hr_n3);
+    expect_i("hier137 grp ret",
+             ow_render_hierarchy(hr_obj, hr_n1, &HG,
+                                 &hr_ops),
+             0);
+    expect_i("hier137 grp draws", hr_draw_n, 2);
+    expect_i("hier137 grp drained", hr_stack_n, -1);
+    expect_u("hier137 grp first", tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+    expect_u("hier137 grp second",
+             tex_rd32(hr_draws, 0x20),
+             (uint32_t)(uintptr_t)hr_n2);
+    expect_u("hier137 grp obj",
+             tex_rd32(hr_draws, 0x14),
+             (uint32_t)(uintptr_t)hr_obj);
+    expect_i("hier137 grp posx",
+             (int32_t)tex_rd32(hr_draws, 4), 10);
+
+    /* translate accumulates into the child draw */
+    hr_reset();
+    hr_n1[0] = 4;
+    hr_n1[0x12] = 1;
+    tex_wr32(hr_n1, 4, 100);
+    tex_wr32(hr_n1, 8, 200);
+    tex_wr32(hr_n1, 0xC, 300);
+    rm_wrptr(hr_n1, 0x14, hr_n2);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 tr draws", hr_draw_n, 1);
+    expect_i("hier137 tr posx",
+             (int32_t)tex_rd32(hr_draws, 4), 110);
+    expect_i("hier137 tr posz",
+             (int32_t)tex_rd32(hr_draws, 0xC), 330);
+    expect_i("hier137 tr cnt24", hr_cnt24, 1);
+
+    /* LOD picks the matching band */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 0);
+    tex_wr32(hr_obj, 0x1C, 0);
+    tex_wr32(hr_obj, 0x20, 0);
+    hr_n1[0] = 2;
+    tex_wr32(hr_n1, 0x10, 2);
+    rm_wrptr(hr_n1, 0x14, hr_band[0]);
+    rm_wrptr(hr_n1, 0x18, hr_band[1]);
+    tex_wr32(hr_band[0], 0, 200);
+    tex_wr32(hr_band[0], 4, 100);
+    rm_wrptr(hr_band[0], 8, hr_n2);
+    tex_wr32(hr_band[1], 0, 50);
+    rm_wrptr(hr_band[1], 8, hr_n3);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 lod draws", hr_draw_n, 1);
+    expect_u("hier137 lod node", tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+
+    /* scale shifts the position left */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 3);
+    tex_wr32(hr_obj, 0x1C, 4);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xC;
+    tex_wr32(hr_n1, 4, 1);
+    tex_wr32(hr_n1, 6, 1);
+    rm_wrptr(hr_n1, 8, hr_n2);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 scale draws", hr_draw_n, 1);
+    expect_i("hier137 scale posx",
+             (int32_t)tex_rd32(hr_draws, 4), 6);
+    expect_i("hier137 scale shift",
+             (int32_t)tex_rd32(hr_draws, 0x10), 1);
+
+    /* zone: outside child when a plane test hits */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 5);
+    tex_wr32(hr_obj, 0x1C, 5);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xB;
+    hr_n1[6] = 1;
+    rm_wrptr(hr_n1, 8, hr_n2);
+    rm_wrptr(hr_n1, 0xC, hr_n3);
+    rm_wrptr(hr_n1, 0x10, hr_zone);
+    hr_zone[0] = 3;
+    tex_wr32(hr_zone, 0x28, 10);
+    tex_wr32(hr_zone, 0x2C, 10);
+    tex_wr32(hr_zone, 0x30, 10);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 zone out draws", hr_draw_n, 1);
+    expect_u("hier137 zone out node",
+             tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+
+    /* zone: inside child when no plane test hits */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 5);
+    tex_wr32(hr_obj, 0x1C, 5);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xB;
+    hr_n1[6] = 1;
+    rm_wrptr(hr_n1, 8, hr_n2);
+    rm_wrptr(hr_n1, 0xC, hr_n3);
+    rm_wrptr(hr_n1, 0x10, hr_zone);
+    hr_zone[0] = 3;
+    tex_wr32(hr_zone, 0x28, 1);
+    tex_wr32(hr_zone, 0x2C, 1);
+    tex_wr32(hr_zone, 0x30, 1);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_u("hier137 zone in node",
+             tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n2);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -2753,6 +2935,7 @@ int main(void)
     light132_cases();
     fit135_cases();
     mesh136_cases();
+    hier137_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);
