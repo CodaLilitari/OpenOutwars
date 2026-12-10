@@ -1,0 +1,145 @@
+/* Parity checks for ow_sin_cos / ow_angles_to_matrix.
+ *   test_angles.exe path/to/sintab.dat
+ * The table comes from the player's own install (never committed); the
+ * reference is the double-precision matrix, with tolerances for the
+ * game's 4.12 fixed point and its table's off-by-one cosine index.
+ * Exit code is the number of failed checks. */
+#include "owhook.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int failures;
+
+static void expect_close(const char *name, double got, double want, double tol)
+{
+    double d = got - want;
+    if (d < 0)
+        d = -d;
+    if (d > tol) {
+        printf("FAIL %-28s got %.4f want %.4f\n", name, got, want);
+        failures++;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    static int32_t table[1024];
+    FILE *f;
+    int a;
+    const double turn = 2.0 * 3.141592653589793 / 4096.0;
+
+    if (argc != 2) {
+        printf("usage: test_angles.exe path/to/sintab.dat\n");
+        return 99;
+    }
+    f = fopen(argv[1], "rb");
+    if (f == NULL || fread(table, 4, 1024, f) != 1024) {
+        printf("FAIL cannot read 1024-entry table from %s\n", argv[1]);
+        return 99;
+    }
+    fclose(f);
+
+    /* sin/cos across quadrants, including wrap and negatives */
+    {
+        static const int32_t angles[] = {
+            0, 1, 100, 512, 1023, 1024, 1536, 2047, -2048, -1024, -1,
+            -100, 4095, 4096, -4096 /* i16 domain is -2048..2047 in the game;
+                                     * multiples of a full turn still checked */
+        };
+        size_t i;
+        for (i = 0; i < sizeof angles / sizeof angles[0]; i++) {
+            int32_t s, c;
+            double rad = angles[i] * turn;
+            ow_sin_cos(table, angles[i], &s, &c);
+            /* the game's cosine index is one step off the textbook one,
+             * so allow one table step of slope on top of quantization */
+            expect_close("sin", s / 4096.0, sin(rad), 0.002);
+            expect_close("cos", c / 4096.0, cos(rad), 0.004);
+        }
+        printf("ok   sin_cos quadrants (%d angles)\n", (int)(sizeof angles / sizeof angles[0]));
+    }
+
+    /* whole matrices vs the double-precision Ry Rx Rz rows */
+    {
+        static const int16_t triples[][3] = {
+            {0, 0, 0}, {104, -4, -27}, {-318, -21, 40}, {1024, 0, 0},
+            {0, 2048, 0}, {0, 0, -1024}, {-2048, 2047, -2048},
+            {333, -777, 1234}, {-1, 1, -1}
+        };
+        size_t t;
+        for (t = 0; t < sizeof triples / sizeof triples[0]; t++) {
+            int32_t out[9];
+            double sx = sin(triples[t][0] * turn), cx = cos(triples[t][0] * turn);
+            double sy = sin(triples[t][1] * turn), cy = cos(triples[t][1] * turn);
+            double sz = sin(triples[t][2] * turn), cz = cos(triples[t][2] * turn);
+            double want[9];
+            int k;
+            want[0] = cy * cz + sy * sx * sz;
+            want[1] = sy * sx * cz - cy * sz;
+            want[2] = sy * cx;
+            want[3] = cx * sz;
+            want[4] = cx * cz;
+            want[5] = -sx;
+            want[6] = cy * sx * sz - sy * cz;
+            want[7] = cy * sx * cz + sy * sz;
+            want[8] = cy * cx;
+            ow_angles_to_matrix(table, triples[t], out);
+            for (k = 0; k < 9; k++)
+                expect_close("matrix", out[k] / 4096.0, want[k], 0.004);
+        }
+        printf("ok   matrices (%d triples)\n", (int)(sizeof triples / sizeof triples[0]));
+    }
+
+    /* approach helpers: step = (20*diff*rate/scale)/100,
+     * at-least-one nudge, clamp at target */
+    {
+        static const struct {
+            const char *name;
+            int32_t cur, target, rate, scale, want;
+        } cases[] = {
+            {"approach basic", 0, 1000, 18, 100, 36},
+            {"approach neg", 100, 0, 18, 100, 97},
+            {"approach nudge up", 0, 3, 1, 10000, 1},
+            {"approach nudge down", 10, 7, 1, 10000, 9},
+            {"approach clamp over", 0, 10, 1000, 20, 10},
+            {"approach clamp under", 10, 0, 1000, 20, 0},
+            {"approach at target", 42, 42, 18, 100, 42},
+            {"approach exact step", 0, 36, 18, 100, 1},
+        };
+        size_t i;
+        for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            int32_t got = ow_approach_i32(cases[i].cur,
+                                          cases[i].target,
+                                          cases[i].rate,
+                                          cases[i].scale);
+            if (got != cases[i].want) {
+                printf("FAIL %-28s got %d want %d\n", cases[i].name,
+                       (int)got, (int)cases[i].want);
+                failures++;
+            } else {
+                printf("ok   %-28s\n", cases[i].name);
+            }
+        }
+        /* "approach exact step": diff 36 -> (36*18*20/100)/100
+         * = (12960/100)/100 = 129/100 = 1 */
+        if (ow_approach_diff_i32(1000, 0, 1000, 18, 100) != 36) {
+            printf("FAIL approach diff basic\n");
+            failures++;
+        }
+        /* wrapped diff disagrees with cur/target order: the
+         * clamp only guards overshoot past the target, so a
+         * negative step from cur 0 toward target 1000 stands */
+        if (ow_approach_diff_i32(-1000, 0, 1000, 18, 100) != -36) {
+            printf("FAIL approach diff away\n");
+            failures++;
+        }
+        if (ow_approach_diff_i32(0, 10, 20, 18, 100) != 9) {
+            printf("FAIL approach diff zero nudge\n");
+            failures++;
+        }
+    }
+
+    printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
+    return failures;
+}

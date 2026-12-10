@@ -1,0 +1,77 @@
+/* Watcom C library clones the game links statically, transcribed from
+ * the GOG exe where their exact result values differ from a textbook
+ * implementation's latitude:
+ *
+ * - ow_strcmp (0x4CEF20) returns exactly -1, 0 or 1 (sbb/or al,1 after
+ *   the first differing unsigned byte; its word-at-a-time scan finds
+ *   the same byte a byte loop does), with a same-pointer shortcut.
+ * - ow_strrchr (0x4CEEFB) also matches the terminating NUL.
+ * - ow_strncpy (0x5000D6) copies then zero-pads to n, returns dst;
+ *   n is an unsigned count (test/dec). */
+#include "owhook.h"
+#include <string.h>
+
+int32_t ow_strcmp(const char *a, const char *b)
+{
+    size_t i = 0;
+    if (a == b)
+        return 0;
+    for (;;) {
+        uint8_t ca = (uint8_t)a[i];
+        uint8_t cb = (uint8_t)b[i];
+        if (ca != cb)
+            return ca < cb ? -1 : 1;
+        if (ca == 0)
+            return 0;
+        i++;
+    }
+}
+
+const char *ow_strrchr(const char *s, int32_t ch)
+{
+    const char *last = NULL;
+    uint8_t want = (uint8_t)ch;
+    for (;;) {
+        uint8_t c = (uint8_t)*s;
+        if (c == want)
+            last = s;
+        if (c == 0)
+            return last;
+        s++;
+    }
+}
+
+char *ow_strncpy(char *dst, const char *src, uint32_t n)
+{
+    char *out = dst;
+    while (n != 0) {
+        char c = *src;
+        if (c == '\0')
+            break;
+        src++;
+        n--;
+        *out++ = c;
+    }
+    while (n != 0) {
+        n--;
+        *out++ = '\0';
+    }
+    return dst;
+}
+
+/* rand (0x4C65D9) / srand (0x4C65FD): the Watcom LCG over
+ * the per-thread seed dword the caller resolves (the game
+ * through 0x4C65CF); NULL seed yields 0 / no-op. */
+int32_t ow_rand(uint32_t *seed)
+{
+    if (seed == NULL)
+        return 0;
+    *seed = *seed * 0x41C64E6Du + 0x3039u;
+    return (int32_t)((*seed >> 16) & 0x7FFFu);
+}
+
+void ow_srand(uint32_t *seed, uint32_t value)
+{
+    if (seed != NULL)
+        *seed = value;
+}

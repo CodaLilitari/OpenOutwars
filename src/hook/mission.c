@@ -1,0 +1,3711 @@
+/* The mission file plumbing, transcribed from the GOG exe:
+
+ * mission_alloc_buffer (0x48288C: 0x5DC0 bytes into g_missionFile),
+
+ * mission_free_buffer (0x48289C: tail-jmp to free, slot left
+
+ * dangling), mission_read_file (0x482810: MISN\ or NETMISN\ +
+
+ * name + ".mis" into a stack 0x12C buffer, whole file read with
+
+ * flags 1/1/1, size to g_missionFileSize, returns the size with
+
+ * its low byte replaced by (size >= 1) - the setge al result),
+
+ * the six path builders after mission_load_world (writes into
+
+ * the fixed buffers at 0xA040A0..., MISN-vs-NETMISN chosen by
+
+ * net_game_active), and mission_load_world itself (0x48B378:
+
+ * despite the name it only manages the MPGDI world handle at
+
+ * 0xF8472C - create on arg 0, tear down and rebuild on arg 1).
+
+ * Path building is strcpy/strcat rather than the CRT sprintf the
+
+ * original calls; the bytes produced are the same. */
+
+#include "owhook.h"
+
+#include <string.h>
+
+
+
+void ow_mission_alloc_buffer(uint8_t **file_slot,
+
+                             const ow_mission_ops *ops)
+
+{
+
+    *file_slot = ops->alloc(0x5DC0);
+
+}
+
+
+
+void ow_mission_free_buffer(uint8_t **file_slot,
+
+                            const ow_mission_ops *ops)
+
+{
+
+    ops->free_mem(*file_slot);
+
+}
+
+
+
+int32_t ow_mission_read_file(const char *name, int32_t is_net,
+
+                             uint8_t **file_slot, int32_t *size_slot,
+
+                             const ow_mission_ops *ops)
+
+{
+
+    char path[0x12C];
+
+    int32_t size;
+
+
+
+    strcpy(path, is_net ? "NETMISN\\" : "MISN\\");
+
+    strcat(path, name);
+
+    strcat(path, ".mis");
+
+    size = ops->read_into(*file_slot, path);
+
+    *size_slot = size;
+
+    return (size & ~0xFF) | (size >= 1 ? 1 : 0);
+
+}
+
+
+
+static char *build(char *dst, const char *dir, const char *name,
+
+                   const char *middle, const char *ext)
+
+{
+
+    strcpy(dst, dir);
+
+    strcat(dst, name);
+
+    strcat(dst, middle);
+
+    strcat(dst, ".");
+
+    strcat(dst, ext);
+
+    return dst;
+
+}
+
+
+
+char *ow_mission_path_gpc(char *dst, const char *name)
+
+{
+
+    return build(dst, "STRUCTS\\", name, "", "GPC");
+
+}
+
+
+
+char *ow_mission_path_rpc(char *dst, const char *name)
+
+{
+
+    return build(dst, "STRUCTS\\", name, "", "RPC");
+
+}
+
+
+
+char *ow_mission_path_wf(char *dst, const char *name,
+
+                         const ow_mission_ops *ops)
+
+{
+
+    return build(dst, ops->net_active() ? "NETMISN\\" : "MISN\\",
+
+                 name, "", "WF");
+
+}
+
+
+
+char *ow_mission_path_bfg(char *dst, const char *name,
+
+                          const ow_mission_ops *ops)
+
+{
+
+    return build(dst, ops->net_active() ? "NETMISN\\" : "MISN\\",
+
+                 name, "", "BFG");
+
+}
+
+
+
+char *ow_mission_path_dbfg(char *dst, const char *name,
+
+                           const ow_mission_ops *ops)
+
+{
+
+    return build(dst, ops->net_active() ? "NETMISN\\" : "MISN\\",
+
+                 name, "d", "BFG");
+
+}
+
+
+
+char *ow_mission_path_fbfg(char *dst, const char *name,
+
+                           const ow_mission_ops *ops)
+
+{
+
+    return build(dst, ops->net_active() ? "NETMISN\\" : "MISN\\",
+
+                 name, "f", "BFG");
+
+}
+
+
+
+/* mission_load helpers: Pascal strings through a stack buffer,
+
+ * as the original's strncpy + explicit terminator leaves them. */
+
+static const uint8_t *read_pstr(const uint8_t *p, char *out)
+
+{
+
+    uint32_t n = p[0];
+
+    ow_strncpy(out, (const char *)p + 1, n);
+
+    out[n] = '\0';
+
+    return p + 1 + n;
+
+}
+
+
+
+static const uint8_t *read_pstr_stripped(const uint8_t *p, char *out,
+
+                                         char *dst)
+
+{
+
+    p = read_pstr(p, out);
+
+    {
+
+        char *dot = (char *)ow_strrchr(out, '.');
+
+        if (dot != NULL)
+
+            *dot = '\0';
+
+    }
+
+    strcpy(dst, out);
+
+    return p;
+
+}
+
+
+
+static int32_t rd_i32(const uint8_t **pp)
+
+{
+
+    int32_t v;
+
+    memcpy(&v, *pp, 4);
+
+    *pp += 4;
+
+    return v;
+
+}
+
+
+
+int32_t ow_mission_load(const uint8_t *data, int32_t *squadmates3,
+
+                        int32_t *suit_out, int32_t *weapons5,
+
+                        int32_t *climate_out,
+
+                        const ow_mission_load_globals *g,
+
+                        const ow_mission_load_ops *ops)
+
+{
+
+    char buf[0x100];
+
+    const uint8_t *p = data;
+
+    int32_t version;
+
+    int32_t i;
+
+
+
+    ops->reset_state();
+
+
+
+    p = read_pstr(p, buf);
+
+    if (ow_strcmp(buf, "Mission Builder v1.8") == 0) {
+
+        version = 8;
+
+    } else if (ow_strcmp(buf, "Mission Builder v1.9") == 0) {
+
+        version = 9;
+
+    } else {
+
+        char msg[0x80];
+
+        ops->load_string(0x6E8C, msg, 0x7F);
+
+        ops->message_box(msg);
+
+        return 0;
+
+    }
+
+
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->title, buf);
+
+    *g->multiplayer = rd_i32(&p);
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->default_codename, buf);
+
+    *g->max_players = rd_i32(&p);
+
+    *g->game_type = rd_i32(&p);
+
+    *g->game_options = *p;
+
+    p += 1;
+
+    *g->tech_level = rd_i32(&p);
+
+    for (i = 0; i < 3; i++)
+
+        squadmates3[i] = rd_i32(&p);
+
+    *suit_out = rd_i32(&p);
+
+    for (i = 0; i < 5; i++)
+
+        weapons5[i] = rd_i32(&p);
+
+
+
+    p = read_pstr_stripped(p, buf, g->environment_file);
+
+    p += 2; /* environment id, skipped */
+
+    *climate_out = rd_i32(&p);
+
+    p += 12; /* reserved */
+
+
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *g->model_file_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr_stripped(p, buf,
+
+                                   g->model_names + (size_t)i * 0x12C);
+
+            p += 2;
+
+        }
+
+    }
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *g->unit_file_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr_stripped(p, buf,
+
+                                   g->unit_names + (size_t)i * 0x12C);
+
+            p += 2;
+
+        }
+
+    }
+
+
+
+    {
+
+        int32_t t = rd_i32(&p);
+
+        *g->time_limit = t;
+
+        if (t != 0) {
+
+            *g->time_zero = 0;
+
+            *g->time_flag = 1;
+
+            *g->time_limit = t * 1000000;
+
+        } else {
+
+            *g->time_flag = 0;
+
+        }
+
+    }
+
+
+
+    p += 8; /* map size, skipped by the loader */
+
+    {
+
+        uint8_t start_byte = *p;
+
+        p += 4;
+
+        *g->mission_start = (uint8_t)(start_byte == 2);
+
+    }
+
+    for (i = 0; i < 6; i++) {
+
+        g->bound_values[i] = rd_i32(&p);
+
+        g->bound_types[i] = (uint8_t)rd_i32(&p);
+
+    }
+
+
+
+    {
+
+        const uint8_t *rec = p;
+
+        uint8_t *atm = g->atmosphere;
+
+        uint16_t w;
+
+        int32_t v;
+
+        p += 0x30;
+
+        memcpy(&w, rec, 2);
+
+        atm[6] = (uint8_t)w;
+
+        memcpy(&v, rec + 2, 4);
+
+        memcpy(atm + 0xC, &v, 4);
+
+        atm[7] = rec[6];
+
+        atm[8] = rec[7];
+
+        atm[9] = rec[8];
+
+        memcpy(atm + 0x10, rec + 9, 12);      /* fog powers */
+
+        atm[0x1C] = rec[0x15];
+
+        atm[0x1D] = rec[0x16];
+
+        atm[0x1E] = rec[0x17];
+
+        memcpy(atm + 0x20, rec + 0x18, 4);    /* clip */
+
+        memcpy(atm + 0x24, rec + 0x1C, 4);    /* sensor */
+
+        memcpy(atm + 0x28, rec + 0x20, 4);    /* lantern range */
+
+        memcpy(atm + 0x2C, rec + 0x24, 4);    /* lantern intensity */
+
+        memcpy(&w, rec + 0x28, 2);
+
+        memcpy(atm + 0x30, &w, 2);
+
+        memcpy(&w, rec + 0x2C, 2);
+
+        memcpy(atm + 0x32, &w, 2);
+
+    }
+
+
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->map_files[0], buf);
+
+    if (version == 9) {
+
+        int32_t k;
+
+        for (k = 1; k < 4; k++) {
+
+            p = read_pstr(p, buf);
+
+            strcpy(g->map_files[k], buf);
+
+        }
+
+        for (k = 0; k < 8; k++)
+
+            g->map_z[k] = rd_i32(&p);
+
+    }
+
+    g->map_dimensions[0] = rd_i32(&p);
+
+    g->map_dimensions[1] = rd_i32(&p);
+
+    g->map_offset[0] = rd_i32(&p);
+
+    g->map_offset[1] = rd_i32(&p);
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->panorama_file, buf);
+
+    return 1;
+
+}
+
+
+
+/* ---- mission_load_entities ---------------------------------------- */
+
+
+
+static void wr32(uint8_t *p, size_t at, uint32_t v)
+
+{
+
+    memcpy(p + at, &v, 4);
+
+}
+
+
+
+static uint32_t rd32(const uint8_t *p)
+
+{
+
+    uint32_t v;
+
+    memcpy(&v, p, 4);
+
+    return v;
+
+}
+
+
+
+int32_t ow_unit_orders_parse(int32_t unit_index, const uint8_t *data,
+
+                             uint8_t *unit, uint8_t *scratch_orders)
+
+{
+
+    const uint8_t *start = data;
+
+    const uint8_t *p = data + 4;
+
+    int32_t count = data[0];
+
+    uint8_t *orders;
+
+    int32_t i;
+
+
+
+    if (unit_index >= 0) {
+
+        orders = unit + 0xA8;
+
+        unit[0xA6] = (uint8_t)count;
+
+    } else {
+
+        orders = scratch_orders;
+
+        wr32(scratch_orders, 0x90, (uint32_t)count);
+
+    }
+
+
+
+    if (count > 0) {
+
+        for (i = 0; i < count; i++) {
+
+            uint8_t *out = orders + (size_t)i * 0x10;
+
+            int32_t params[9];
+
+            int32_t k, r;
+
+            wr32(out, 0, (uint32_t)rd_i32(&p));
+
+            out[4] = (uint8_t)rd_i32(&p);
+
+            out[5] = (uint8_t)rd_i32(&p);
+
+            for (k = 0; k < 9; k++)
+
+                params[k] = rd_i32(&p);
+
+            /* the original re-decides per param; final state: */
+
+            switch (out[5]) {
+
+            case 0:
+
+            case 1:
+
+                out[6] = 1;
+
+                out[7] = (uint8_t)params[0];
+
+                break;
+
+            case 2:
+
+                out[6] = 1;
+
+                out[7] = (uint8_t)params[1];
+
+                break;
+
+            case 3:
+
+                out[6] = (uint8_t)params[0];
+
+                for (r = 0; r < params[0]; r++)
+
+                    out[7 + r] = (uint8_t)params[1 + r];
+
+                break;
+
+            default:
+
+                break;
+
+            }
+
+        }
+
+    }
+
+
+
+    if (count < 1) {
+
+        if (unit_index >= 0)
+
+            unit[0xA6] = 1;
+
+        else
+
+            wr32(scratch_orders, 0x90, 1);
+
+        orders[5] = 5;
+
+        orders[6] = 1;
+
+        orders[7] = 0;
+
+        orders[4] = 5;
+
+    }
+
+    return (int32_t)(p - start);
+
+}
+
+
+
+static const uint8_t *ent_parse_head(const uint8_t *data,
+
+                                     const ow_mission_load_globals *g,
+
+                                     int32_t *climate_global,
+
+                                     const ow_entities_ops *ops)
+
+{
+
+    char buf[0x100];
+
+    const uint8_t *p = data;
+
+    int32_t version;
+
+    int32_t i;
+
+
+
+    ops->reset_state();
+
+    p = read_pstr(p, buf);
+
+    if (ow_strcmp(buf, "Mission Builder v1.8") == 0) {
+
+        version = 8;
+
+    } else if (ow_strcmp(buf, "Mission Builder v1.9") == 0) {
+
+        version = 9;
+
+    } else {
+
+        char msg[0x80];
+
+        ops->load_string(0x6E8C, msg, 0x7F);
+
+        ops->message_box(msg);
+
+        return NULL;
+
+    }
+
+    (void)version;
+
+
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->title, buf);
+
+    *g->multiplayer = rd_i32(&p);
+
+    p = read_pstr(p, buf);
+
+    strcpy(g->default_codename, buf);
+
+    *g->max_players = rd_i32(&p);
+
+    *g->game_type = rd_i32(&p);
+
+    *g->game_options = *p;
+
+    p += 1;
+
+    *g->tech_level = rd_i32(&p);
+
+    p += 36; /* squadmates, suit, weapons: skipped here */
+
+    p = read_pstr_stripped(p, buf, g->environment_file);
+
+    p += 2;
+
+    *climate_global = rd_i32(&p);
+
+    p += 12;
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *g->model_file_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr_stripped(p, buf,
+
+                                   g->model_names + (size_t)i * 0x12C);
+
+            p += 2;
+
+        }
+
+    }
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *g->unit_file_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr_stripped(p, buf,
+
+                                   g->unit_names + (size_t)i * 0x12C);
+
+            p += 2;
+
+        }
+
+    }
+
+    {
+
+        int32_t t = rd_i32(&p);
+
+        *g->time_limit = t;
+
+        if (t != 0) {
+
+            *g->time_zero = 0;
+
+            *g->time_flag = 1;
+
+            *g->time_limit = t * 1000000;
+
+        } else {
+
+            *g->time_flag = 0;
+
+        }
+
+    }
+
+    p += 8;
+
+    {
+
+        uint8_t b = *p;
+
+        p += 4;
+
+        *g->mission_start = (uint8_t)(b == 2);
+
+    }
+
+    return p;
+
+}
+
+
+
+int32_t ow_mission_load_entities(const uint8_t *data,
+
+                                 const ow_mission_load_globals *hg,
+
+                                 const ow_entities_globals *g,
+
+                                 const ow_entities_ops *ops)
+
+{
+
+    char buf[0x100];
+
+    const uint8_t *p;
+
+    int32_t i;
+
+
+
+    p = ent_parse_head(data, hg, g->climate, ops);
+
+    if (p == NULL)
+
+        return 0;
+
+
+
+    /* bounds, atmosphere, maps: the same stores as mission_load */
+
+    for (i = 0; i < 6; i++) {
+
+        hg->bound_values[i] = rd_i32(&p);
+
+        hg->bound_types[i] = (uint8_t)rd_i32(&p);
+
+    }
+
+    {
+
+        const uint8_t *rec = p;
+
+        uint8_t *atm = hg->atmosphere;
+
+        uint16_t w;
+
+        int32_t v;
+
+        p += 0x30;
+
+        memcpy(&w, rec, 2);
+
+        atm[6] = (uint8_t)w;
+
+        memcpy(&v, rec + 2, 4);
+
+        memcpy(atm + 0xC, &v, 4);
+
+        atm[7] = rec[6];
+
+        atm[8] = rec[7];
+
+        atm[9] = rec[8];
+
+        memcpy(atm + 0x10, rec + 9, 12);
+
+        atm[0x1C] = rec[0x15];
+
+        atm[0x1D] = rec[0x16];
+
+        atm[0x1E] = rec[0x17];
+
+        memcpy(atm + 0x20, rec + 0x18, 4);
+
+        memcpy(atm + 0x24, rec + 0x1C, 4);
+
+        memcpy(atm + 0x28, rec + 0x20, 4);
+
+        memcpy(atm + 0x2C, rec + 0x24, 4);
+
+        memcpy(&w, rec + 0x28, 2);
+
+        memcpy(atm + 0x30, &w, 2);
+
+        memcpy(&w, rec + 0x2C, 2);
+
+        memcpy(atm + 0x32, &w, 2);
+
+    }
+
+    p = read_pstr(p, buf);
+
+    strcpy(hg->map_files[0], buf);
+
+    {
+
+        /* version was consumed in ent_parse_head; re-derive from
+
+         * the stored title-independent marker: the game knows its
+
+         * local; here the caller passes v9 files only through the
+
+         * same gate, so probe the data start again. */
+
+        const uint8_t *v = data;
+
+        int is9;
+
+        {
+
+            char vs[0x100];
+
+            read_pstr(v, vs);
+
+            is9 = ow_strcmp(vs, "Mission Builder v1.9") == 0;
+
+        }
+
+        if (is9) {
+
+            int32_t k;
+
+            for (k = 1; k < 4; k++) {
+
+                p = read_pstr(p, buf);
+
+                strcpy(hg->map_files[k], buf);
+
+            }
+
+            for (k = 0; k < 8; k++)
+
+                hg->map_z[k] = rd_i32(&p);
+
+        }
+
+    }
+
+    hg->map_dimensions[0] = rd_i32(&p);
+
+    hg->map_dimensions[1] = rd_i32(&p);
+
+    hg->map_offset[0] = rd_i32(&p);
+
+    hg->map_offset[1] = rd_i32(&p);
+
+    p = read_pstr(p, buf);
+
+    strcpy(hg->panorama_file, buf);
+
+
+
+    /* ---- body ---- */
+
+    p += 12;
+
+    for (i = 0; i < 5; i++)
+
+        p = read_pstr(p, g->text_lines + (size_t)i * 0x81);
+
+    {
+
+    int32_t n = rd_i32(&p);
+
+        *g->flag_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr(p, buf);
+
+            g->flag_values[i] = (uint8_t)rd_i32(&p);
+
+        }
+
+    }
+
+    {
+
+    int32_t n = rd_i32(&p);
+
+        *g->counter_count = n;
+
+        for (i = 0; i < n; i++) {
+
+            p = read_pstr(p, buf);
+
+            g->counter_values[i] = rd_i32(&p);
+
+        }
+
+    }
+
+    {
+
+    int32_t n = rd_i32(&p);
+
+        *g->trigger_count = n;
+
+        if (n > 0) {
+
+            for (i = 0; i < n; i++) {
+
+                uint8_t *rec = g->triggers + (size_t)i * 0x14;
+
+                int32_t k;
+
+                p = read_pstr(p, buf);
+
+                rec[0] = (uint8_t)rd_i32(&p);
+
+                for (k = 0; k < 4; k++)
+
+                    wr32(rec, 4 + (size_t)k * 4, (uint32_t)rd_i32(&p));
+
+            }
+
+        }
+
+    }
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *g->action_count = n;
+
+        if (n > 0) {
+
+            for (i = 0; i < n; i++) {
+
+                uint8_t *rec = g->actions + (size_t)i * 0x18;
+
+                int32_t k;
+
+                p = read_pstr(p, buf);
+
+                wr32(rec, 0, (uint32_t)rd_i32(&p));
+
+                rec[4] = (uint8_t)rd_i32(&p);
+
+                for (k = 0; k < 4; k++)
+
+                    wr32(rec, 8 + (size_t)k * 4, (uint32_t)rd_i32(&p));
+
+                if (rec[4] == 6)
+
+                    *g->kind6_count = (uint8_t)(*g->kind6_count + 1);
+
+            }
+
+        }
+
+    }
+
+    {
+
+    int32_t n = rd_i32(&p);
+
+        *g->nav_count = n;
+
+        if (n > 0) {
+
+            for (i = 0; i < n; i++) {
+
+                uint8_t *rec = g->nav_points + (size_t)i * 0x18;
+
+                p = read_pstr(p, buf);
+
+                wr32(rec, 0, (uint32_t)(rd_i32(&p) << 5));
+
+                wr32(rec, 4, (uint32_t)(rd_i32(&p) << 5));
+
+                wr32(rec, 8, (uint32_t)(rd_i32(&p) << 5));
+
+                wr32(rec, 0xC, (uint32_t)(rd_i32(&p) << 5));
+
+                wr32(rec, 0x10, (uint32_t)(rd_i32(&p) << 5));
+
+                wr32(rec, 0x14, *p);
+
+                p += 1;
+
+            }
+
+        }
+
+    }
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        *hg->model_file_count = n;
+
+        if (n > 0) {
+
+            for (i = 0; i < n; i++) {
+
+                int32_t raw[3], type;
+
+                int32_t scaled[3];
+
+                int32_t k;
+
+                p = read_pstr(p, buf); /* label, dropped */
+
+                p = read_pstr_stripped(p, buf,
+
+                        hg->model_names + (size_t)i * 0x12C);
+
+                {
+
+                    uint16_t tw;
+
+                    memcpy(&tw, p, 2);
+
+                    type = (int16_t)tw;
+
+                }
+
+                /* pos dwords follow the type word in place */
+
+                raw[0] = (int32_t)rd32(p + 2);
+
+                raw[1] = (int32_t)rd32(p + 6);
+
+                raw[2] = (int32_t)rd32(p + 10);
+
+                for (k = 0; k < 3; k++) {
+
+                    g->object_pos[i * 3 + k] = raw[k] << 5;
+
+                    scaled[k] = raw[k] << 5;
+
+                }
+
+                /* The game converts the three angle dwords at
+                 * p+0xE.. to 12-bit words on the stack, then never
+                 * uses them for objects: every spawn below receives
+                 * a zero word triple. No state to reproduce. */
+
+                if (type == 0xAF1) {
+
+                    /* player_start: no spawn; the scaled position is
+                     * recorded and the flag byte set */
+
+                    for (k = 0; k < 3; k++)
+
+                        g->player_start_pos[k] = scaled[k];
+
+                    *g->player_start_flag = 1;
+
+                } else {
+
+                    static const uint16_t zeros[3] = {0, 0, 0};
+
+                    if (type == 0xAFA || type == 0xAFB)
+
+                        /* ctf_flag_create: EAX index 0/1, EDX pos,
+                         * EBX zero angle words */
+
+                        ops->object_special(
+                            0x422754, type - 0xAFA,
+                            g->object_pos + (size_t)i * 3, zeros);
+
+                    else if (type == 0xAF2)
+
+                        /* cyball_create: EAX pos, EDX zero angle
+                         * words (EBX unused by the callee) */
+
+                        ops->object_special(
+                            0x422CFC,
+                            (int32_t)(uintptr_t)(
+                                g->object_pos + (size_t)i * 3),
+                            zeros, NULL);
+
+                    else
+
+                        /* ordinary model spawn: EAX type, EDX pos,
+                         * EBX zero angle words */
+
+                        ops->object_special(
+                            0x42244C, type,
+                            g->object_pos + (size_t)i * 3, zeros);
+
+                }
+
+
+                p += 34;
+
+            }
+
+        }
+
+    }
+
+    {
+
+        int32_t unit_total = rd_i32(&p);
+
+        int32_t ui;
+
+        for (ui = 0; ui < unit_total; ui++) {
+
+            char name[0x100];
+
+            int32_t size_d, formation_d, type, side, ammo;
+
+            int32_t pos_scaled[3];
+
+            int16_t araw[3];
+
+            uint16_t words[3];
+
+            uint16_t words_pass[3]; /* angle words in the game's
+                                       stack order {a1, a2, a0} */
+
+            uint8_t flags;
+
+            int32_t k;
+
+            int32_t unit_id;
+
+
+
+            p = read_pstr(p, name);
+
+            size_d = rd_i32(&p); /* squad size: low byte is
+                                    unit_create EBX on the solo path */
+
+            formation_d = rd_i32(&p);
+
+            p = read_pstr(p, buf); /* unit file, dropped */
+
+            {
+
+                uint16_t tw;
+
+                memcpy(&tw, p, 2);
+
+                type = (int16_t)tw;
+
+            }
+
+            side = (int32_t)rd32(p + 2);
+
+            for (k = 0; k < 3; k++)
+
+                pos_scaled[k] = (int32_t)rd32(p + 6 + (size_t)k * 4) << 5;
+
+            /* angles: three i32s; the game uses each low word
+             * (read via overlapping dword>>16 loads) */
+            for (k = 0; k < 3; k++)
+                araw[k] = (int16_t)rd32(p + 0x12 + (size_t)k * 4);
+
+            ammo = (int32_t)rd32(p + 0x1E);
+
+            flags = p[0x22];
+
+            p += 0x22 + 1 + 8;
+
+            for (k = 0; k < 3; k++) {
+
+                int32_t v = araw[k];
+
+                if (v < 0)
+
+                    v += 0x168;
+
+                words[k] = (uint16_t)((v << 12) / 0x168);
+
+            }
+
+            words_pass[0] = words[1];
+
+            words_pass[1] = words[2];
+
+            words_pass[2] = words[0];
+
+
+
+            if (flags & 0x20) {
+
+                /* multiplayer path */
+
+                int32_t net_dword;
+
+                {
+
+                    uint16_t wv = (uint16_t)(ui & 0xFF);
+
+                    memcpy(g->unit_count_word, &wv, 2);
+
+                }
+
+                memcpy(&net_dword, g->net_bytes + 3, 4);
+
+                if (net_dword > 0) {
+
+                    ow_cb_args a;
+
+                    memset(&a, 0, sizeof a);
+
+                    a.eax = ui;
+
+                    a.edx = 100;
+
+                    a.ebx = (int32_t)(*(const uint32_t *)(g->net_bytes) >> 24);
+
+                    a.ecx = 1;
+
+                    a.stack[0] = 0;
+
+                    a.stack[1] = (int32_t)(int8_t)formation_d;
+
+                    a.stack[2] = (int32_t)(uintptr_t)pos_scaled;
+
+                    a.stack[3] = (int32_t)(uintptr_t)words_pass;
+
+                    a.stack[4] = ammo;
+
+                    unit_id = (int8_t)ops->unit_create(&a);
+
+                    {
+
+                        uint8_t *unit = ops->unit_get(unit_id);
+
+                        unit[0xA5] = 1;
+
+                        (void)ow_unit_orders_parse(-1, p, unit,
+
+                                                   g->scratch_orders);
+
+                        p += ow_unit_orders_parse(unit_id, p, unit,
+
+                                                  g->scratch_orders);
+
+                    }
+
+                    /* gated on the net dword (already true here),
+                     * not on the create result */
+
+                    {
+
+                        uint8_t *unit = ops->unit_get(unit_id);
+
+                        unit[0xA6] = 1;
+
+                        unit[0xAC] = 9;
+
+                        unit[0xAD] = 0;
+
+                        unit[0xAE] = 1;
+
+                        unit[0xAF] = g->unit_count_word[0];
+
+                    }
+
+                } else {
+
+                    p += ow_unit_orders_parse(-1, p, NULL,
+
+                        g->scratch_orders);
+
+                }
+
+                if (*g->player_count < 0x1E) {
+
+                    int32_t idx = *g->player_count;
+
+                    g->player_pos[idx * 3 + 0] = pos_scaled[0];
+
+                    g->player_pos[idx * 3 + 1] = pos_scaled[1];
+
+                    g->player_pos[idx * 3 + 2] = pos_scaled[2];
+
+                    g->player_angles[idx * 4 + 0] = words[1];
+
+                    g->player_angles[idx * 4 + 1] = words[2];
+
+                    g->player_angles[idx * 4 + 2] = words[0];
+
+                    {
+
+                        int which = side == 0 ? 0 : (side == 1 ? 1 : 2);
+
+                        if (*g->side_counts[which] < 10) {
+
+                            g->side_lists[which][*g->side_counts[which]] =
+
+                                *g->player_count;
+
+                            *g->side_counts[which] =
+
+                                (uint8_t)(*g->side_counts[which] + 1);
+
+                        }
+
+                    }
+
+                    *g->player_count = (uint8_t)(*g->player_count + 1);
+
+                    ops->per_unit_finalize();
+
+                }
+
+            } else {
+
+                ow_cb_args a;
+
+                if (ops->net_active() &&
+
+                    ops->net_mode() != 3 && ops->net_mode() != 4)
+
+                    side = 2;
+
+                memset(&a, 0, sizeof a);
+
+                a.eax = ui;
+
+                a.edx = type;
+
+                a.ebx = (int32_t)(int8_t)size_d;
+
+                a.ecx = 0;
+
+                a.stack[0] = (int32_t)(int8_t)side;
+
+                a.stack[1] = (int32_t)(int8_t)formation_d;
+
+                a.stack[2] = (int32_t)(uintptr_t)pos_scaled;
+
+                a.stack[3] = (int32_t)(uintptr_t)words_pass;
+
+                a.stack[4] = ammo;
+
+                unit_id = (int8_t)ops->unit_create(&a);
+
+                /* On create failure the game skips the rest of
+                 * this unit, orders included (its cursor then
+                 * desyncs). Per docs/handoff.md the replacement
+                 * always consumes the orders block instead; they
+                 * land in the scratch block, as for handle -1. */
+
+                if (unit_id >= 0) {
+
+                    uint8_t *unit = ops->unit_get(unit_id);
+
+                    unit[0x3A] = flags;
+
+                    name[31] = 0; /* the game's copy is capped */
+
+                    strcpy((char *)unit, name);
+
+                    if (!(flags & 1))
+
+                        unit[0x40] = 0;
+
+                    if (flags & 0x10)
+
+                        *g->side_byte_a03804 = (uint8_t)ui; /* index */
+
+                    if (flags & 2)
+
+                        ops->unit_side_op(0x414620, ui);
+
+                    if (flags & 4)
+
+                        ops->unit_side_op(0x4146F4, ui);
+
+                    if (flags & 8)
+
+                        ops->unit_side_op(0x414774, ui);
+
+                    p += ow_unit_orders_parse(unit_id, p, unit,
+
+                                              g->scratch_orders);
+
+                } else {
+
+                    p += ow_unit_orders_parse(unit_id, p, NULL,
+
+                                              g->scratch_orders);
+
+                }
+
+            }
+
+        }
+
+    }
+
+    {
+
+        int32_t n = rd_i32(&p);
+
+        int32_t k;
+
+        for (k = 0; k < n; k++) {
+
+            int32_t item = rd_i32(&p);
+
+            int32_t vis = rd_i32(&p);
+
+            int32_t col = rd_i32(&p);
+
+            int32_t scaled[3];
+
+            scaled[0] = rd_i32(&p) << 5;
+
+            scaled[1] = rd_i32(&p) << 5;
+
+            scaled[2] = rd_i32(&p) << 5;
+
+            ops->pickup_create(item, scaled, vis, col);
+
+        }
+
+    }
+
+    {
+
+        uint8_t *ob = g->objective;
+
+        wr32(ob, 4, 0);
+
+        wr32(ob, 0, 0);
+
+        wr32(ob, 0xC, 0);
+
+        ob[8] = 1;
+
+        g->side_flags[2] = 1;
+
+        g->side_flags[0] = 9;
+
+        g->side_flags[3] = g->unit_count_word[0];
+
+        g->side_flags[1] = 0;
+
+    }
+
+    return 1;
+
+}
+
+
+
+/* mission_start (0x48B728): the launch sequence, in the game's
+ * exact call order. Register values that the original merely
+ * carries across calls are forwarded explicitly. */
+
+static void ms_regs(const ow_mission_start_ops *ops, uint32_t va,
+                    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    (void)ops->call_regs(va, &a);
+}
+
+static float ms_float_at(const uint8_t *base, size_t off)
+{
+    float f;
+    memcpy(&f, base + off, 4);
+    return f;
+}
+
+static void ms_clamp_float(uint8_t *base, size_t off)
+{
+    /* the game compares the bits as a signed int against 1.0f */
+    int32_t bits;
+    memcpy(&bits, base + off, 4);
+    if (bits > 0x3F800000) {
+        bits = 0x3F800000;
+        memcpy(base + off, &bits, 4);
+    }
+}
+
+void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
+                      const ow_mission_start_ops *ops)
+{
+    uint8_t *world = g->world;
+    char name[0x50];
+    int32_t sound_word_lo, sound_word_hi;
+    int32_t detail;
+    float fa, fb, fc;
+
+    ops->call0(0x4359DC);
+    ops->call0(0x42F098);
+    ops->call0(0x4117D4);
+    ops->call0(0x4521B4);
+    ops->call0(0x4265E8);
+    ops->call0(0x448BA0);
+    ops->call0(0x41D6E0);
+    ms_regs(ops, 0x4CCAF8, (int32_t)(uintptr_t)g->startup_ptr, 0, 0, 0);
+    ops->mission_alloc_buffer();
+    ops->mission_read_file((const char *)(setup + 0x40),
+                           ops->net_game_active() ? 1 : 0);
+    ops->mission_load_entities();
+    ops->mission_free_buffer();
+
+    ms_clamp_float(world, 0x3BB4);
+    ms_clamp_float(world, 0x3BBC);
+    ms_clamp_float(world, 0x3BB8);
+    ops->fog_set_enabled(world[0x3BAA]);
+    ops->fog_set_colour(world[0x3BAB], world[0x3BAC], world[0x3BAD]);
+    {
+        int32_t range_i;
+        memcpy(&range_i, world + 0x3BB0, 4);
+        ops->fog_set_range((float)range_i);
+    }
+    fa = ms_float_at(world, 0x3BBC);
+    fb = ms_float_at(world, 0x3BB8);
+    fc = ms_float_at(world, 0x3BB4);
+    /* x87: ((2*fb)/fa)/fc with fb and fa passed through */
+    ops->fog_set_factors((float)((2.0 * (double)fb / (double)fa)
+                                 / (double)fc),
+                         fb, fa);
+
+    memcpy(&detail, setup + 0x60, 4);
+    if (detail == 0)
+        ops->call0(0x46D7A8);
+    else if (detail == 1)
+        ops->call0(0x46D844);
+    else if (detail == 2)
+        ops->call0(0x46D8D8);
+
+    ms_regs(ops, 0x4EE4AC, g->display, 1, 0, 0); /* ddraw_init */
+    ms_regs(ops, 0x4EFABC, g->display, 1, 0, 0); /* [display+0x6C]=1 */
+    ops->call0(0x46D580);                        /* settings_load */
+    ops->load_assets(world);
+    ops->units_load();
+    *g->g_world = g->world_struct;
+    ms_regs(ops, 0x4EC950, (int32_t)(uintptr_t)g->world_struct, 0, 0, 0);
+
+    strcpy(g->rpc_path, "STRUCTS\\");
+    strcat(g->rpc_path, (const char *)world);
+    strcat(g->rpc_path, ".RPC");
+    strcpy(g->gpc_path, "STRUCTS\\");
+    strcat(g->gpc_path, (const char *)world);
+    strcat(g->gpc_path, ".GPC");
+    ops->world_load_ramps(*g->g_world, g->gpc_path, g->rpc_path);
+    ops->call0(0x435668);
+    ms_regs(ops, 0x4F70D8, *g->net_state, 3, 0, 0);
+    ms_regs(ops, 0x4DA91C, g->net_struct, 0, 0, 0);
+
+    strcpy(name, (const char *)world);
+    if (ow_ff_stricmp(name, "oasis05") == 0)
+        strcpy(name, "oasis04");
+    else if (ow_ff_stricmp(name, "oasis04") == 0)
+        strcpy(name, "oasis07");
+
+    ms_regs(ops, 0x4B3544, *g->sound_state, 0,
+            (int32_t)(uintptr_t)g->rpc_path, 0);
+    *g->byte_f8c2d0 = world[0x30B4];
+    {
+        int16_t w;
+        memcpy(&w, world + 0x3BD4, 2);
+        sound_word_lo = w;
+        memcpy(&w, world + 0x3BD6, 2);
+        sound_word_hi = w;
+    }
+    ms_regs(ops, 0x4B34E4, *g->sound_state, sound_word_lo,
+            sound_word_hi, 0);
+    ms_regs(ops, 0x4B63B4, *g->sound_state,
+            (int32_t)(uintptr_t)name, 0, 0);
+    setup[0x5D] = (uint8_t)ops->mission_load_text();
+    ops->call0(0x4D3F64); /* textures_clear */
+    ops->call0(0x46D6B8);
+    ms_regs(ops, 0x4EE4AC, g->display, 0, sound_word_hi, 0x10);
+    ms_regs(ops, 0x4EFABC, g->display, 0, 0x1E0, 0);
+    ms_regs(ops, 0x4EED54, g->display, 0x280, 0x1E0, 0x10);
+    ms_regs(ops, 0x4B3544, *g->sound_state, 0, 0x1A, 0);
+    ms_regs(ops, 0x4B679C, *g->sound_state, 1, 0x1A, 0);
+    ms_regs(ops, 0x4B34E4, *g->sound_state, 1, 0x1A, 0);
+    ms_regs(ops, 0x4F70D8, *g->net_state, 1, 0, 0);
+    ms_regs(ops, 0x4DA91C, g->net_struct, 0, 0, 0);
+}
+
+/* The trigger/action engine (0x485B98, 0x485B20, 0x484F30). */
+
+static int32_t ev_test_ranged(int32_t trig_v, int32_t event_v)
+{
+    /* event codes 1..3 compare ranged, others compare equal */
+    if (event_v >= 1 && event_v <= 3) {
+        if (trig_v < event_v)
+            return 2;
+        return trig_v == event_v ? 1 : 0;
+    }
+    return trig_v == event_v ? 1 : 0;
+}
+
+int32_t ow_trigger_match(const uint8_t *trig, const uint8_t *event)
+{
+    int32_t ta, tb, tc, td, ea, eb, ec, ed;
+    if (trig[0] != event[0])
+        return 0;
+    if (trig[0] > 6)
+        return 1;
+    ta = (int32_t)rd32(trig + 4);
+    tb = (int32_t)rd32(trig + 8);
+    tc = (int32_t)rd32(trig + 0xC);
+    td = (int32_t)rd32(trig + 0x10);
+    ea = (int32_t)rd32(event + 4);
+    eb = (int32_t)rd32(event + 8);
+    ec = (int32_t)rd32(event + 0xC);
+    ed = (int32_t)rd32(event + 0x10);
+    switch (trig[0]) {
+    case 0:
+        if (ea != ta)
+            return 0;
+        return ev_test_ranged(tb, eb);
+    case 1:
+        if (ea != ta || ec != tc || ed != td)
+            return 0;
+        return ev_test_ranged(tb, eb);
+    case 2:
+        if (ea != ta)
+            return 0;
+        return ev_test_ranged(tc, ec);
+    case 3:
+        return ea == ta && eb == tb ? 1 : 0;
+    case 4:
+        if (ea != ta)
+            return 0;
+        if (tc > ec && tb == 9)
+            return 1;
+        if (tc < ec && tb == 10)
+            return 1;
+        return ec == tc && tb == 8 ? 1 : 0;
+    case 5:
+        if (td == 1)
+            return 0;
+        if (tc == 1)
+            return ec == tc ? 1 : 0;
+        if (tb + 60 * ta > eb + 60 * ea)
+            return 0;
+        return ea <= ta ? 1 : 0;
+    default: /* 6: percentage roll */
+        return ea <= ta ? 1 : 0;
+    }
+}
+
+static void act_regs(const ow_action_ops *ops, uint32_t va, int32_t eax,
+                     int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    (void)ops->call_regs(va, &a);
+}
+
+void ow_trigger_fire(int32_t trigger_index, const ow_action_globals *g,
+                     const ow_action_ops *ops)
+{
+    int32_t i;
+    uint8_t *trig;
+    for (i = 0; i < *g->action_count; i++) {
+        if ((int32_t)rd32(g->actions + (size_t)i * 0x18) == trigger_index)
+            ow_action_run(i, g, ops);
+    }
+    act_regs(ops, 0x41427C, trigger_index, 0, 0, 0);
+    trig = g->triggers + (size_t)trigger_index * 0x14;
+    if (trig[0] == 5)
+        wr32(trig, 0x10, 1);
+}
+
+/* flag/counter changes rescan every trigger with an event packet */
+static void act_broadcast(const ow_action_globals *g,
+                          const ow_action_ops *ops, const uint8_t *event)
+{
+    int32_t t;
+    for (t = 0; t < *g->trigger_count; t++) {
+        if (ow_trigger_match(g->triggers + (size_t)t * 0x14, event))
+            ow_trigger_fire(t, g, ops);
+    }
+}
+
+static void act_sound_event(const ow_action_globals *g,
+                            const ow_action_ops *ops, int32_t mode)
+{
+    act_regs(ops, 0x4AEC04, *g->sound_state, mode, 0, 0);
+}
+
+static void act_effect(int32_t id, int32_t p1, const ow_action_globals *g,
+                       const ow_action_ops *ops)
+{
+    uint8_t *st = g->state;
+    uint8_t *pr = g->player_records; /* player 0 (player_record) */
+    switch (id) {
+    case 0: /* set nuke flag */
+        if ((int32_t)rd32(st + 0x110) < 1)
+            wr32(st, 0x110, 1);
+        break;
+    case 1:
+        ops->call0(0x427FF8); /* destroy_all_structures */
+        break;
+    case 2: act_sound_event(g, ops, 4); break;
+    case 3: act_sound_event(g, ops, 6); break;
+    case 4: act_sound_event(g, ops, 1); break;
+    case 5:
+        ops->call0(0x427B88); /* blow_tower */
+        break;
+    case 6: /* set bombs flag */
+        if ((int32_t)rd32(st + 0x1AC) < 1)
+            wr32(st, 0x1AC, 1);
+        break;
+    case 7: /* lightning on */
+    case 8: /* force fields on */
+        wr32(st, 0x1B0, id == 7 ? 1u : 0u);
+        wr32(st, 0x3BC, 0);
+        wr32(st, 0x1B4, id == 7 ? 0u : 1u);
+        {
+            size_t off;
+            for (off = 0xEC;; off += 0xEC) {
+                st[0x3F4 + off] = 0;
+                if (off == 0x3B0)
+                    break;
+            }
+        }
+        wr32(st, 0x890, 0);
+        break;
+    case 9: act_sound_event(g, ops, p1); break; /* p1 == 2 here */
+    case 10: /* take mines */
+        act_regs(ops, 0x4750EC, (int32_t)(uintptr_t)(pr + 0x4EC), 6, 4, 0);
+        act_regs(ops, 0x4750EC, (int32_t)(uintptr_t)(pr + 0x524), -1, 5, 0);
+        wr32(pr, 0x4FA, rd32(pr + 0x4FA) & 0xFFFF0000u);
+        wr32(pr, 0x532, rd32(pr + 0x532) & 0xFFFF0000u);
+        break;
+    case 11: /* comets on */
+        wr32(st, 0x10C, 0xE10);
+        break;
+    case 12: /* turn off jets */
+        wr32(pr, 0x9A, rd32(pr + 0x9A) & 0xFFFF0000u);
+        wr32(pr, 0x9C, rd32(pr + 0x9C) & 0xFFFF0000u);
+        break;
+    case 13: act_sound_event(g, ops, 7); break;
+    case 14: /* positional sound 0x9E */
+        memcpy(g->snd_pos, g->snd_pos_a, 12);
+        *g->snd_id = 0x9E;
+        *g->snd_pos_slot = g->snd_pos;
+        act_regs(ops, 0x4AE6B4, 0, 0, 0, 0); /* sound_play */
+        *g->snd_flag_ca = 1;
+        break;
+    case 15: act_sound_event(g, ops, 3); break;
+    case 16: act_sound_event(g, ops, 5); break;
+    case 17: /* IDU pickup sounds */
+        *g->snd_id = 0x68;
+        act_regs(ops, 0x4AE6B4, 0, 0, 0, 0);
+        *g->snd_id = 0x5C;
+        *g->snd_id2 = 0x14D;
+        act_regs(ops, 0x4AE940, *g->sound_state, 0, 0, 0);
+        *g->snd_flag_cb = 1;
+        break;
+    case 18: /* positional sound 0x8C */
+        memcpy(g->snd_pos, g->snd_pos_b, 12);
+        *g->snd_id = 0x8C;
+        *g->snd_pos_slot = g->snd_pos;
+        act_regs(ops, 0x4AE6B4, 0, 0, 0, 0);
+        break;
+    default:
+        break;
+    }
+}
+
+/* "%s%ld%s" with the value at format_values[text[pct+1]] */
+static void act_show_text(const char *text, const ow_action_globals *g,
+                          const ow_action_ops *ops)
+{
+    const char *pct = ow_strrchr(text, '%');
+    if (pct == NULL) {
+        ops->hud_show_text(text, 0x25);
+        return;
+    }
+    {
+        char out[0x200];
+        char digits[16];
+        int32_t value = g->format_values[(uint8_t)pct[1]];
+        uint32_t mag;
+        int i = 0, j;
+        size_t n = 0;
+        const char *s;
+        for (s = text; s < pct && n < sizeof out - 1; s++)
+            out[n++] = *s;
+        if (value < 0) {
+            if (n < sizeof out - 1)
+                out[n++] = '-';
+            mag = (uint32_t)(-(value + 1)) + 1;
+        } else {
+            mag = (uint32_t)value;
+        }
+        do {
+            digits[i++] = (char)('0' + (int)(mag % 10));
+            mag /= 10;
+        } while (mag != 0);
+        for (j = i - 1; j >= 0 && n < sizeof out - 1; j--)
+            out[n++] = digits[j];
+        for (s = pct + 2; *s && n < sizeof out - 1; s++)
+            out[n++] = *s;
+        out[n] = 0;
+        ops->hud_show_text(out, 0x25);
+    }
+}
+
+static void act_end_sound(const ow_action_globals *g,
+                          const ow_action_ops *ops, const char *wav,
+                          int32_t ebx)
+{
+    act_regs(ops, 0x4B631C, *g->sound_state, (int32_t)(uintptr_t)wav,
+             ebx, 0);
+}
+
+static void act_end_mission(uint8_t *rec, int32_t p0,
+                            const ow_action_globals *g,
+                            const ow_action_ops *ops)
+{
+    uint8_t *st = g->state;
+    char *endbuf = (char *)(st + 0x1B8); /* 0xA039B8 */
+    if (p0 == 0) {                       /* mission completed */
+        st[0x78] = (uint8_t)(st[0x78] + 1);
+        if ((int32_t)rd32(st + 0x2B8) != 0)
+            return;
+        wr32(st, 0x2B8, 1);
+        if (ops->net_game_active()) {
+            if (ops->net_mode() != 3)
+                return;
+            if (ops->net_local_player() == 1) {
+                act_end_sound(g, ops, g->end_wavs[0], 0x32);
+                act_end_sound(g, ops, g->end_wavs[1], 0x38);
+                ops->load_string(0x6E8D, endbuf, 0x80);
+                ops->hud_show_text(endbuf, 0x32);
+                act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
+                ops->call0(0x436764);
+                act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
+                ops->call0(0x455C84);
+            } else {
+                act_end_sound(g, ops, g->end_wavs[2], 0x32);
+                act_end_sound(g, ops, g->end_wavs[3], 0x36);
+                ops->load_string(0x6E90, endbuf, 0x80);
+                ops->hud_show_text(endbuf, 0);
+            }
+        } else {
+            ops->load_string(0x6E91, endbuf, 0x80);
+            ops->hud_show_text(endbuf, 0x2D0);
+            act_regs(ops, 0x47AC6C, 4, 0x2D0, 0, 0);
+            if ((int32_t)rd32(st + 0x2B8) != 0)
+                return;
+            wr32(st, 0x2B8, 1);
+            return;
+        }
+        act_regs(ops, 0x47AC6C, 4, 0x2D0, 0, 0);
+        return;
+    }
+    if (p0 == 1) { /* mission failed; disables itself below */
+        if (ops->net_game_active()) {
+            if ((int32_t)rd32(st + 0x2B8) != 0)
+                return;
+            wr32(st, 0x2B8, 1);
+            if (ops->net_mode() != 3) {
+                rec[4] = 8;
+                return;
+            }
+            if (ops->net_local_player() == 2) {
+                act_end_sound(g, ops, g->end_wavs[4], 0x32);
+                act_end_sound(g, ops, g->end_wavs[5], 0x38);
+                ops->load_string(0x6E8F, endbuf, 0x80);
+                ops->hud_show_text(endbuf, 0x32);
+                act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
+                ops->call0(0x436764);
+                act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
+                ops->call0(0x455C84);
+            } else {
+                act_end_sound(g, ops, g->end_wavs[6], 0x32);
+                act_end_sound(g, ops, g->end_wavs[7], 0x36);
+                ops->load_string(0x6E8E, endbuf, 0x80);
+                ops->hud_show_text(endbuf, 0);
+            }
+        } else {
+            if ((int32_t)rd32(st + 0x2B8) != 0)
+                return;
+            ops->load_string(0x6E92, endbuf, 0x80);
+            ops->hud_show_text(endbuf, 0x2D0);
+            act_regs(ops, 0x47AC6C, 5, 0x2D0, 0, 0);
+            if ((int32_t)rd32(st + 0x2B8) != 0)
+                return;
+            wr32(st, 0x2B8, 1);
+            rec[4] = 8;
+            return;
+        }
+        act_regs(ops, 0x47AC6C, 5, 0x2D0, 0, 0);
+        rec[4] = 8;
+        return;
+    }
+    if (p0 == 2) { /* bonus reached */
+        st[0x7A] = (uint8_t)(st[0x7A] + 1);
+        ops->load_string(0x6E93, endbuf, 0x80);
+        ops->hud_show_text(endbuf, 0);
+        rec[4] = 8;
+    }
+}
+
+void ow_action_run(int32_t action_index, const ow_action_globals *g,
+                   const ow_action_ops *ops)
+{
+    uint8_t *rec = g->actions + (size_t)action_index * 0x18;
+    uint8_t *st = g->state;
+    int32_t p0 = (int32_t)rd32(rec + 8);
+    int32_t p1 = (int32_t)rd32(rec + 0xC);
+    int32_t p2 = (int32_t)rd32(rec + 0x10);
+    switch (rec[4]) {
+    case 0: /* multi-media */
+        if (p1 == 2) {
+            if (p0 >= 0 && p0 <= 0x12)
+                act_effect(p0, p1, g, ops);
+        } else if (p1 == 1) {
+            act_regs(ops, 0x487A10, p0, -1, 0, 0); /* voice_play */
+        } else if (p0 < 10) {
+            act_show_text(g->text_lines + (size_t)p0 * 0x81, g, ops);
+        } else {
+            char *buf = (char *)(st + 0x2BC); /* 0xA03ABC */
+            ops->load_string((uint32_t)(29990 + p0), buf, 0xFF);
+            act_show_text(buf, g, ops);
+        }
+        break;
+    case 1: /* model: the game ignores these */
+        break;
+    case 2: /* unit */
+        switch (p1) {
+        case 0:
+            if ((int32_t)(int8_t)st[4] != p0)
+                act_regs(ops, 0x4143E0, p0, 0, 0, 0); /* unit_activate */
+            else
+                st[5] = 1;
+            break;
+        case 1:
+            act_regs(ops, 0x414364, p0, 0, 0, 0); /* unit_kill */
+            break;
+        case 2:
+            if (p2 == 0)
+                act_regs(ops, 0x414364, p0, 0, 0, 0);
+            else if (p2 == 1)
+                act_regs(ops, 0x414620, p0, 0, 0, 0);
+            else if (p2 == 2)
+                act_regs(ops, 0x4146F4, p0, 0, 0, 0);
+            break;
+        case 3:
+            if (p2 == 1)
+                act_regs(ops, 0x414620, p0, 1, 0, 0);
+            else if (p2 == 2)
+                act_regs(ops, 0x4146F4, p0, 1, 0, 0);
+            break;
+        case 5:
+            act_regs(ops, 0x474830, p2, p0, 0, 0); /* unit_give_item */
+            break;
+        case 6:
+            act_regs(ops, 0x4146A0, p0, 0, 0, 0); /* unit_join_player */
+            break;
+        default:
+            break;
+        }
+        break;
+    case 3: /* flag */
+    case 4: { /* counter */
+        uint8_t event[0x14];
+        memset(event, 0, sizeof event);
+        event[0] = rec[4];
+        wr32(event, 4, (uint32_t)p0);
+        if (rec[4] == 3) {
+            if (p1 == 2) {
+                g->flag_values[p0] = 0;
+                wr32(event, 8, 7);
+            } else if (p1 == 3) {
+                g->flag_values[p0] = 1;
+                wr32(event, 8, 6);
+            }
+        } else {
+            if (p1 == 3)
+                g->counter_values[p0] = p2;
+            else if (p1 == 4)
+                g->counter_values[p0] += p2;
+            wr32(event, 8, 8);
+            wr32(event, 0xC, (uint32_t)g->counter_values[p0]);
+        }
+        act_broadcast(g, ops, event);
+        break;
+    }
+    case 5: { /* switch */
+        int32_t i, count = st[0xFC];
+        for (i = 0; i < count; i++) {
+            uint8_t *entry =
+                (uint8_t *)(uintptr_t)rd32(st + 0x7C + (size_t)i * 4);
+            uint16_t w;
+            memcpy(&w, entry + 2, 2);
+            if ((int32_t)w != p0)
+                continue;
+            memcpy(&w, entry + 4, 2);
+            if ((int32_t)w != p1)
+                continue;
+            if ((int32_t)entry[6] > p2)
+                entry[7] = (uint8_t)p2;
+        }
+        break;
+    }
+    case 6:
+        act_end_mission(rec, p0, g, ops);
+        break;
+    case 7: /* start countdown: minutes:seconds to microseconds */
+        wr32(st, 0x104, (uint32_t)((p0 * 60 + p1) * 1000000));
+        wr32(st, 0x100, 0);
+        st[0x108] = 1;
+        break;
+    default:
+        break;
+    }
+}
+
+static void tu_regs(const ow_trigupd_ops *ops, uint32_t va, int32_t eax,
+                    int32_t edx, int32_t ebx, int32_t ecx, int32_t stack0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    (void)ops->call_regs(va, &a);
+}
+
+static int32_t tu_call(const ow_trigupd_ops *ops, uint32_t va, int32_t eax,
+                       int32_t edx, int32_t ebx, int32_t ecx,
+                       int32_t stack0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    return ops->call_regs(va, &a);
+}
+
+void ow_triggers_update(const ow_action_globals *g,
+                        const ow_action_ops *aops,
+                        const ow_trigupd_ops *ops)
+{
+    uint8_t *st = g->state;
+    uint8_t *ob = g->objective;
+    int32_t now = ops->time_now();
+    int32_t dt, prev_seconds;
+    uint8_t event[0x14];
+
+    if (ob[8] != 0) {
+        wr32(ob, 0, (uint32_t)now);
+        return;
+    }
+    dt = now - (int32_t)rd32(ob + 0);
+    wr32(ob, 0, (uint32_t)now);
+    if (dt < 0)
+        dt = 0;
+    prev_seconds = (int32_t)rd32(ob + 0xC);
+    {
+        int32_t accum = (int32_t)rd32(ob + 4) + dt;
+        wr32(ob, 4, (uint32_t)accum);
+        wr32(ob, 0xC, (uint32_t)(accum / 1000000));
+    }
+
+    /* nuke (effect 0) */
+    if ((int32_t)rd32(st + 0x110) > 0) {
+        uint8_t *pr = g->player_records
+                      + (size_t)*g->current_player * 0x48E4;
+        int32_t pos32[3];
+        int32_t t = (int32_t)rd32(st + 0x110);
+        int i;
+        for (i = 0; i < 3; i++)
+            pos32[i] = (int32_t)rd32(pr + 0x24 + (size_t)i * 4) / 32;
+        if ((int32_t)rd32(st + 0x114) == 0) {
+            wr32(st, 0x114,
+                 (uint32_t)tu_call(ops, 0x4E7020,
+                                   (int32_t)(uintptr_t)pos32, 1, 0x2710,
+                                   1, 0xFF));
+        } else {
+            int32_t level;
+            if (t > 0x12C) {
+                level = (0x12D - t) / 2 + 0x1C;
+                if (level < -2)
+                    level = -2;
+            } else {
+                level = t / 4 + 1;
+                if (level >= 0x1C)
+                    level = 0x1C;
+            }
+            tu_regs(ops, 0x4E723C, (int32_t)rd32(st + 0x114), level, 0,
+                    0, 0);
+            tu_regs(ops, 0x4E71DC, (int32_t)rd32(st + 0x114),
+                    (int32_t)(uintptr_t)pos32, 0, 0, 0);
+        }
+        if (t > 0x78) {
+            ops->player_vcall8(pr, 4);
+            if (t > 0xF0)
+                ops->player_vcall8(pr, 0x14);
+            else
+                tu_regs(ops, 0x47AC6C, 5, 0x120, 0, 0, 0);
+        }
+        {
+            int32_t p[3];
+            p[0] = (int32_t)rd32(pr + 0x24)
+                   + (int32_t)((ops->rand15() & 0x3FF) << 3) - 0x1000;
+            p[1] = (int32_t)rd32(pr + 0x28)
+                   + (int32_t)((ops->rand15() & 0x3FF) << 3) - 0x1000;
+            p[2] = (int32_t)rd32(pr + 0x2C)
+                   + (int32_t)((ops->rand15() & 0xFF) << 3) - 0x200;
+            if ((ops->rand15() & 3) != 0) {
+                tu_regs(ops, 0x431EC8, (int32_t)(uintptr_t)p,
+                        (int32_t)((ops->rand15() & 0x3F) << 5) + 0x100,
+                        2, 0, 0);
+                if ((ops->rand15() & 3) <= 1) {
+                    if ((ops->rand15() & 7) <= 1) {
+                        *g->snd_id = 0x4E;
+                    } else {
+                        *g->snd_id = 0x4F;
+                        if ((ops->rand15() & 1) == 1) {
+                            memcpy(g->snd_pos, p, 12);
+                            *g->snd_pos_slot = g->snd_pos;
+                        }
+                    }
+                    tu_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+                }
+            } else {
+                tu_regs(ops, 0x431EC8, (int32_t)(uintptr_t)p,
+                        (int32_t)((ops->rand15() & 0xF) << 5) + 0x40,
+                        7, 0, 0);
+            }
+        }
+        if (t == 1 || (ops->rand15() & 7) == 1) {
+            *g->snd_id = 0x54;
+            tu_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+        }
+        wr32(st, 0x110,
+             (uint32_t)((int32_t)rd32(st + 0x110) + ops->frame_dt()));
+    }
+
+    /* bombs (effect 6) */
+    if ((int32_t)rd32(st + 0x1AC) > 0) {
+        int32_t count = ops->rand15() & 3;
+        if (count >= 1) {
+            int32_t i;
+            wr32(st, 0x1AC,
+                 (uint32_t)((int32_t)rd32(st + 0x1AC)
+                            + ops->frame_dt()));
+            for (i = 0; i < count; i++) {
+                int32_t p[3];
+                int32_t b;
+                p[0] = (ops->rand15() % 0x15F) << 5;
+                b = (int32_t)rd32(st + 0x1AC);
+                p[1] = ((b >> 1) - 0x3C - ops->rand15() % 0x96) << 5;
+                b = (int32_t)rd32(st + 0x1AC);
+                p[2] = (ops->rand15() % 0x3F + ((b >> 2) + 0x8C)) << 5;
+                tu_regs(ops, 0x431EC8, (int32_t)(uintptr_t)p,
+                        (int32_t)((ops->rand15() & 0x1F) << 5) + 0x180,
+                        2, 0, 0);
+                if ((ops->rand15() & 3) == 1) {
+                    *g->snd_id = 0x4E + ((ops->rand15() & 7) > 2 ? 1 : 0);
+                    tu_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+                } else if ((ops->rand15() & 3) == 1) {
+                    *g->snd_id = 0x54;
+                    tu_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+                }
+            }
+            if ((int32_t)rd32(st + 0x1AC) > 0xB4)
+                wr32(st, 0x1AC, 0);
+        }
+    }
+
+    /* lightning (effect 7) */
+    if ((int32_t)rd32(st + 0x1B0) > 0) {
+        int32_t i;
+        for (i = 0; i < 4; i++) {
+            int32_t t = (int32_t)rd32(st + 0x3C0 + (size_t)i * 4)
+                        - ops->frame_dt();
+            wr32(st, 0x3C0 + (size_t)i * 4, (uint32_t)t);
+            if (t < 1) {
+                wr32(st, 0x3C0 + (size_t)i * 4, 0);
+                st[0x4E0 + (size_t)i * 0xEC] = 0;
+            } else {
+                int32_t k;
+                for (k = 0; k < 17; k++)
+                    tu_regs(ops, 0x4AEE20, *g->sound_state,
+                            (int32_t)(uintptr_t)(st + 0x4E0
+                                + (size_t)i * 0xEC + 4 + (size_t)k * 0xC),
+                            0, 0, 0);
+            }
+        }
+        tu_regs(ops, 0x4385C4, (int32_t)(uintptr_t)(st + 0x4E0), 4, 0,
+                0, 0);
+        wr32(st, 0x3BC,
+             (uint32_t)((int32_t)rd32(st + 0x3BC) - ops->frame_dt()));
+        if ((int32_t)rd32(st + 0x3BC) <= 0) {
+            int32_t slot = (int32_t)rd32(st + 0x890);
+            uint8_t *slotdata = st + 0x3D0 + (size_t)slot * 0x44;
+            int32_t c, r5, r3, second, flip, j;
+            int32_t srcp[3];
+            wr32(st, 0x3BC,
+                 (uint32_t)(g->counter_values[0] * 8
+                            + (ops->rand15() & 0xF)));
+            wr32(st, 0x3C0 + (size_t)slot * 4, 0x78);
+            c = ops->rand15() & 1;
+            r5 = ops->rand15() % 5;
+            r3 = ops->rand15() & 3;
+            if (r3 == 0) {
+                second = r5 + 1;
+                if (second > 4)
+                    second = 0;
+                flip = c;
+            } else if (r3 == 1) {
+                second = r5 - 1;
+                if (second < 0)
+                    second = 4;
+                flip = c;
+            } else {
+                second = r5;
+                flip = c == 0 ? 1 : 0;
+            }
+            for (j = 0; j < 3; j++) {
+                srcp[j] = g->points_a[6 * r5 + 3 * c + j] << 5;
+                wr32(slotdata, (size_t)j * 4,
+                     (uint32_t)(g->points_a[6 * second + 3 * flip + j]
+                                << 5));
+            }
+            tu_regs(ops, 0x43852C, (int32_t)(uintptr_t)slotdata,
+                    (int32_t)(uintptr_t)srcp,
+                    (int32_t)(uintptr_t)(st + 0x4E0
+                                         + (size_t)slot * 0xEC),
+                    0x200, 1);
+            slot++;
+            wr32(st, 0x890, (uint32_t)(slot >= 4 ? 0 : slot));
+        }
+    }
+
+    /* force fields (effect 8) */
+    if ((int32_t)rd32(st + 0x1B4) > 0) {
+        int32_t i, any = 0, picked = -1, picked_h = 0, pz;
+        uint8_t *pr;
+        for (i = 0; i < 4; i++) {
+            int32_t t = (int32_t)rd32(st + 0x3C0 + (size_t)i * 4)
+                        - ops->frame_dt();
+            wr32(st, 0x3C0 + (size_t)i * 4, (uint32_t)t);
+            if (t < 1) {
+                wr32(st, 0x3C0 + (size_t)i * 4, 0);
+                st[0x4E0 + (size_t)i * 0xEC] = 0;
+            }
+            if (st[0x4E0 + (size_t)i * 0xEC] != 0)
+                any = 1;
+        }
+        tu_regs(ops, 0x4385C4, (int32_t)(uintptr_t)(st + 0x4E0), 4, 0,
+                0, 0);
+        pr = g->player_records + (size_t)*g->current_player * 0x48E4;
+        pz = (int32_t)rd32(pr + 0x2C) / 32;
+        for (i = 0; i < 6 && picked < 0; i++) {
+            if (g->heights[i] - pz < 0x64 && g->counter_values[i] < 2) {
+                picked = i;
+                picked_h = g->heights[i];
+            }
+        }
+        *g->snd_id = 0x99;
+        if (any) {
+            int32_t pos3[3];
+            *g->snd_id2 = 1;
+            pos3[0] = g->snd_pos_xy[0];
+            pos3[1] = g->snd_pos_xy[1];
+            pos3[2] = picked_h << 5;
+            memcpy(g->snd_pos, pos3, 12);
+            *g->snd_pos_slot = g->snd_pos;
+            tu_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+        } else {
+            tu_regs(ops, 0x4AE940, *g->sound_state, 0, 0, 0, 0);
+        }
+        wr32(st, 0x3BC,
+             (uint32_t)((int32_t)rd32(st + 0x3BC) - ops->frame_dt()));
+        if ((int32_t)rd32(st + 0x3BC) <= 0) {
+            if (picked < 0) {
+                wr32(st, 0x3BC, 0xC8);
+            } else {
+                int32_t slot = (int32_t)rd32(st + 0x890);
+                uint8_t *slotdata = st + 0x3D0 + (size_t)slot * 0x44;
+                int32_t q, a2, local3[3];
+                wr32(st, 0x3BC,
+                     (uint32_t)((ops->rand15() & 0xF) + 8));
+                wr32(st, 0x3C0 + (size_t)slot * 4, 0x78);
+                q = ops->rand15() % 5;
+                a2 = q + ((ops->rand15() & 1) ? 2 : 3);
+                if (a2 > 4)
+                    a2 -= 5;
+                local3[0] = g->points_b[q * 2] << 5;
+                local3[1] = g->points_b[q * 2 + 1] << 5;
+                local3[2] = picked_h << 5;
+                wr32(slotdata, 0, (uint32_t)(g->points_b[a2 * 2] << 5));
+                wr32(slotdata, 4,
+                     (uint32_t)(g->points_b[a2 * 2 + 1] << 5));
+                wr32(slotdata, 8, (uint32_t)(picked_h << 5));
+                tu_regs(ops, 0x43852C, (int32_t)(uintptr_t)slotdata,
+                        (int32_t)(uintptr_t)local3,
+                        (int32_t)(uintptr_t)(st + 0x4E0
+                                             + (size_t)slot * 0xEC),
+                        0x40, 1);
+                slot++;
+                wr32(st, 0x890, (uint32_t)(slot >= 4 ? 0 : slot));
+            }
+        }
+    }
+
+    /* comets (effect 11) */
+    if ((int32_t)rd32(st + 0x10C) > 0) {
+        int32_t v = (int32_t)rd32(st + 0x10C) - ops->frame_dt();
+        if (v < 1)
+            v = 1;
+        wr32(st, 0x10C, (uint32_t)v);
+        if ((ops->rand15() & 0xF) == 0)
+            ops->call0(0x486F60);
+    }
+
+    /* mission countdown */
+    if (st[0x108] != 0) {
+        int32_t elapsed = (int32_t)rd32(st + 0x100) + dt;
+        int32_t limit = (int32_t)rd32(st + 0x104);
+        wr32(st, 0x100, (uint32_t)elapsed);
+        if ((uint32_t)elapsed > (uint32_t)limit) {
+            tu_regs(ops, 0x437420, 0, 0, 0, 0, 0);
+            st[0x108] = 0;
+            memset(event, 0, sizeof event);
+            event[0] = 5;
+            wr32(event, 0xC, 1);
+            act_broadcast(g, aops, event);
+        } else {
+            int32_t rem = (int32_t)((uint32_t)(limit - elapsed)
+                                    / 1000000u);
+            tu_regs(ops, 0x437420, rem / 60, rem % 60, 0, 0, 0);
+        }
+    }
+
+    /* per-second time triggers */
+    if (prev_seconds < (int32_t)rd32(ob + 0xC)) {
+        int32_t secs = (int32_t)rd32(ob + 0xC);
+        memset(event, 0, sizeof event);
+        event[0] = 5;
+        wr32(event, 4, (uint32_t)(secs / 60));
+        wr32(event, 8, (uint32_t)(secs % 60));
+        act_broadcast(g, aops, event);
+    }
+}
+
+/* Unit order/flag helpers over the live unit array. */
+
+uint8_t *ow_unit_get(int32_t index, const ow_action_globals *g)
+{
+    return g->live_units + (size_t)index * 0xE8;
+}
+
+uint8_t *ow_live_unit_at(int32_t index, const ow_action_globals *g)
+{
+    if (index >= *g->live_table_count)
+        return NULL;
+    return g->live_table[index];
+}
+
+/* last live unit whose .mis index byte matches, or NULL */
+static uint8_t *find_mis_unit(int32_t mis_index,
+                              const ow_action_globals *g)
+{
+    uint8_t *found = NULL;
+    int32_t i;
+    for (i = 0; i < *g->live_unit_count; i++) {
+        uint8_t *unit = g->live_units + (size_t)i * 0xE8;
+        if ((int32_t)(int8_t)unit[0x20] == mis_index)
+            found = unit;
+    }
+    return found;
+}
+
+static int32_t squad_first(const uint8_t *unit)
+{
+    int16_t w;
+    memcpy(&w, unit + 0x3C, 2);
+    return w;
+}
+
+static int32_t squad_end(const uint8_t *unit)
+{
+    return squad_first(unit) + (int32_t)(int8_t)unit[0x39];
+}
+
+void ow_orders_on_trigger(int32_t trigger_index,
+                          const ow_action_globals *g)
+{
+    int32_t ui;
+    for (ui = 0; ui < *g->live_unit_count; ui++) {
+        uint8_t *unit = g->live_units + (size_t)ui * 0xE8;
+        int32_t count = (int32_t)(int8_t)unit[0xA6];
+        int32_t oi;
+        if (count < 2)
+            continue;
+        for (oi = count - 1; oi >= 0; oi--) {
+            int32_t cur;
+            if ((int32_t)rd32(unit + 0xA8 + (size_t)oi * 0x10)
+                != trigger_index)
+                continue;
+            cur = (int32_t)(int8_t)unit[0xA7];
+            if (cur != oi) {
+                int32_t m;
+                wr32(unit, 0x98, 0);
+                wr32(unit, 0xA0, 0);
+                unit[0xA7] = (uint8_t)oi;
+                for (m = squad_first(unit); m < squad_end(unit); m++) {
+                    uint8_t *live = ow_live_unit_at(m, g);
+                    live[0x46] = 0;
+                    live = ow_live_unit_at(m, g);
+                    live[0x169] = 1;
+                }
+            }
+            break; /* first match from the end ends this unit */
+        }
+    }
+}
+
+static void unit_set_squad_byte(int32_t mis_index, int32_t value,
+                                size_t field, const ow_action_globals *g)
+{
+    uint8_t *unit = find_mis_unit(mis_index, g);
+    int32_t m;
+    if (unit == NULL)
+        return;
+    for (m = squad_first(unit); m < squad_end(unit); m++) {
+        uint8_t *live = ow_live_unit_at(m, g);
+        live[field] = (uint8_t)value;
+    }
+}
+
+void ow_unit_set_invulnerable(int32_t mis_index, int32_t value,
+                              const ow_action_globals *g)
+{
+    unit_set_squad_byte(mis_index, value, 0x44, g);
+}
+
+void ow_unit_set_unarmed(int32_t mis_index, int32_t value,
+                         const ow_action_globals *g)
+{
+    unit_set_squad_byte(mis_index, value, 0x45, g);
+}
+
+void ow_unit_set_wounded(int32_t mis_index, const ow_action_globals *g)
+{
+    uint8_t *unit = find_mis_unit(mis_index, g);
+    int32_t m;
+    if (unit == NULL)
+        return;
+    for (m = squad_first(unit); m < squad_end(unit); m++) {
+        uint8_t *live = ow_live_unit_at(m, g);
+        int16_t w;
+        int32_t third;
+        memcpy(&w, live + 0x20, 2);
+        third = w / 3;
+        live = ow_live_unit_at(m, g);
+        w = (int16_t)third;
+        memcpy(live + 0x20, &w, 2);
+        memcpy(live + 0x22, &w, 2);
+    }
+}
+
+void ow_unit_join_player(int32_t mis_index, const ow_action_globals *g)
+{
+    int32_t i;
+    *g->join_flag = 4;
+    for (i = 0; i < *g->live_unit_count; i++) {
+        uint8_t *unit = g->live_units + (size_t)i * 0xE8;
+        if ((int32_t)(int8_t)unit[0x20] == mis_index)
+            unit[0xA5] = 1;
+    }
+}
+
+static void un_regs(const ow_unit_ops *ops, uint32_t va, int32_t eax,
+                    int32_t edx, int32_t ebx, int32_t ecx, int32_t stack0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    (void)ops->call_regs(va, &a);
+}
+
+void ow_unit_release_link(int32_t index, const ow_action_globals *g)
+{
+    uint8_t *live = g->live_table[index];
+    uint32_t link;
+    memcpy(&link, live + 4, 4);
+    if (link != 0)
+        wr32((uint8_t *)(uintptr_t)link, 0xC, 0);
+    wr32(live, 4, 0);
+    live[8] = 0;
+    live[0x10] = 0;
+}
+
+void ow_unit_spawn_pos(int32_t parent_index, int32_t member_off,
+                       int32_t out[3], const uint8_t *live_units,
+                       const ow_create_ops *ops)
+{
+    const uint8_t *parent = live_units
+                            + (size_t)parent_index * 0xE8;
+    int32_t model = (int32_t)rd32(parent + 0x34);
+    int32_t dist = 0x3C0;
+    if (model == 0x424 || model == 0x410)
+        dist = 0x640;
+    if (model == 0x1394 || model == 0x13A4 || model == 0x4B0
+        || model == 0x514)
+        dist = 0x1900;
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(int8_t)parent[0x3E];
+        a.edx = member_off;
+        a.ebx = dist;
+        a.ecx = (int32_t)(uintptr_t)out;
+        a.stack[0] = (int32_t)(uintptr_t)(parent + 0x68);
+        (void)ops->call_regs(0x4335E4, &a);
+    }
+    out[0] += (int32_t)rd32(parent + 0x48);
+    out[1] += (int32_t)rd32(parent + 0x4C);
+    out[2] += (int32_t)rd32(parent + 0x50);
+}
+
+void ow_unit_activate(int32_t mis_index, const ow_action_globals *g,
+                      const ow_unit_ops *ops)
+{
+    uint8_t *unit = find_mis_unit(mis_index, g);
+    int32_t first, end, m;
+    if (unit == NULL)
+        return;
+    unit[0x40] = 1;
+    unit[0x3B] = unit[0x39];
+    if (unit[0x3F] != 0) {
+        uint8_t *parent = g->live_units
+                          + (size_t)(int32_t)(int8_t)unit[0x30] * 0xE8;
+        int32_t c;
+        for (c = 0; c < (int32_t)(int8_t)parent[0x39]; c++) {
+            int32_t member = squad_first(parent) + c;
+            int32_t s;
+            ow_unit_release_link(member, g);
+            for (s = 0; s < 0x30; s++) {
+                if ((int32_t)(int8_t)g->slot_owners[s] == member)
+                    g->slot_owners[s] = 0xFF;
+            }
+        }
+        parent[0x3F] = 0;
+        {
+            uint16_t w = 0x5A;
+            memcpy(parent + 0x42, &w, 2);
+        }
+    }
+    wr32(unit, 0xA0, 0);
+    unit[0xA7] = 0;
+    first = squad_first(unit);
+    end = squad_end(unit);
+    for (m = first; m < end; m++) {
+        uint8_t *live = ow_live_unit_at(m, g);
+        live[0x46] = 0;
+        live = ow_live_unit_at(m, g);
+        live[0x169] = 1;
+    }
+    wr32(unit, 0x98, 0);
+    unit[0xDA] = 0;
+    {
+        uint16_t w = 0;
+        memcpy(unit + 0xE0, &w, 2);
+    }
+    wr32(unit, 0xE4, 0);
+    unit[0x3B] = unit[0x39];
+    wr32(unit, 0x48, rd32(unit + 0x24));
+    wr32(unit, 0x4C, rd32(unit + 0x28));
+    wr32(unit, 0x50, rd32(unit + 0x2C));
+    for (m = first; m < end; m++) {
+        uint8_t *live = ow_live_unit_at(m, g);
+        int32_t out3[3];
+        uint32_t link;
+        out3[0] = out3[1] = out3[2] = 0;
+        un_regs(ops, 0x452244, m, (int32_t)rd32(unit + 0x34), 0, 0, 0);
+        ops->vcall_activate(live);
+        {
+            struct ow_create_ops cops;
+            cops.call_regs = ops->call_regs;
+            cops.rand15 = NULL;
+            cops.vcall14 = NULL;
+            ow_unit_spawn_pos((int32_t)(int8_t)unit[0x30],
+                              m - first, out3, g->live_units, &cops);
+        }
+        wr32(live, 0x24, (uint32_t)out3[0]);
+        wr32(live, 0x28, (uint32_t)out3[1]);
+        wr32(live, 0x2C, (uint32_t)out3[2]);
+        memcpy(&link, live + 4, 4);
+        if (link != 0) {
+            wr32((uint8_t *)(uintptr_t)link, 0x10, 1);
+            wr32((uint8_t *)(uintptr_t)link, 0xC, 1);
+        }
+        un_regs(ops, 0x431EC8, (int32_t)(uintptr_t)out3, 0x420, 0x15,
+                0, 0);
+        *g->snd_id = 0x61;
+        memcpy(g->snd_pos, out3, 12);
+        *g->snd_pos_slot = g->snd_pos;
+        un_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+    }
+}
+
+void ow_unit_kill(int32_t mis_index, const ow_action_globals *g,
+                  const ow_unit_ops *ops)
+{
+    uint8_t *unit = find_mis_unit(mis_index, g);
+    int32_t m;
+    if (unit == NULL)
+        return;
+    for (m = squad_first(unit); m < squad_end(unit); m++) {
+        uint8_t *live = ow_live_unit_at(m, g);
+        int16_t w;
+        memcpy(&w, live + 0x20, 2);
+        if (w > 0)
+            ops->vcall_kill(live, m, unit);
+    }
+}
+
+void ow_unit_give_item(int32_t item, const ow_action_globals *g,
+                       const ow_unit_ops *ops)
+{
+    int32_t i;
+    for (i = 0; i < 8; i++) {
+        uint8_t *rec = g->player_records + (size_t)i * 0x48E4;
+        if (rec[0x10] != 0)
+            (void)ow_player_give_item(rec, item, g, ops);
+    }
+}
+
+static int16_t rec_word(const uint8_t *rec, size_t off)
+{
+    int16_t w;
+    memcpy(&w, rec + off, 2);
+    return w;
+}
+
+static void rec_set_word(uint8_t *rec, size_t off, int16_t w)
+{
+    memcpy(rec + off, &w, 2);
+}
+
+/* the positional pickup sound at rec+0x298 */
+static void give_play_at(const uint8_t *rec, int32_t snd,
+                         const ow_action_globals *g,
+                         const ow_unit_ops *ops)
+{
+    *g->snd_id = snd;
+    memcpy(g->snd_pos, rec + 0x298, 12);
+    *g->snd_pos_slot = g->snd_pos;
+    un_regs(ops, 0x4AE6B4, 0, 0, 0, 0, 0);
+}
+
+int32_t ow_player_give_item(uint8_t *rec, int32_t item,
+                            const ow_action_globals *g,
+                            const ow_unit_ops *ops)
+{
+    int32_t local = rd32(rec) == 0;
+    uint32_t ax = (uint16_t)item;
+    int32_t which;
+
+    if (ax < 0xA28) {
+        if (ax == 0x9C4)
+            which = 2;
+        else if (ax == 0x9CE)
+            which = 3;
+        else if (ax == 0x9D8)
+            which = 4;
+        else if (ax == 0x9E2 || ax == 0x9EC || ax == 0x9F6)
+            which = 5;
+        else
+            return 0;
+        {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)rec;
+            a.edx = (int32_t)(int16_t)item;
+            if ((ops->call_regs(0x4739F8, &a) & 0xFF) == 0)
+                return 0;
+        }
+        un_regs(ops, 0x4740E4, (int32_t)(uintptr_t)rec,
+                (int32_t)(uintptr_t)g->item_bufs[which], 0,
+                (int32_t)(uintptr_t)rec, 0);
+        if (local)
+            give_play_at(rec, 0x63, g, ops);
+        return 1;
+    }
+    if (ax == 0xA28) { /* health */
+        int32_t mx = rec_word(rec, 0x22);
+        int32_t cur = rec_word(rec, 0x20);
+        int32_t nv;
+        if (mx <= cur)
+            return 0;
+        nv = cur + mx / 2;
+        if (mx < nv)
+            nv = mx;
+        rec_set_word(rec, 0x20, (int16_t)nv);
+        un_regs(ops, 0x441754, (int32_t)(uintptr_t)(rec + 0x56C), 1,
+                rec_word(rec, 0x20), -1, 0);
+        un_regs(ops, 0x441754, (int32_t)(uintptr_t)(rec + 0x56C), 9,
+                rec_word(rec, 0x4604), -1, 0);
+        un_regs(ops, 0x4740E4, (int32_t)(uintptr_t)rec,
+                (int32_t)(uintptr_t)g->item_bufs[0], 0,
+                (int32_t)(0xFFFF00FFu | ((uint32_t)local << 8)), 0);
+        if (local) {
+            *g->snd_id2 = (int32_t)(int8_t)rec[0x44];
+            give_play_at(rec,
+                         (int32_t)(int8_t)rec[0x46] == 0 ? 0x65 : 0x5E,
+                         g, ops);
+            *g->snd_id2 = (int32_t)(int8_t)rec[0x44];
+            give_play_at(rec, 0x63, g, ops);
+        }
+        return 1;
+    }
+    if (ax == 0xA32) { /* armor */
+        int32_t mx = rec_word(rec, 0x4606);
+        int32_t cur = rec_word(rec, 0x4604);
+        int32_t nv;
+        if (mx <= cur)
+            return 0;
+        if (cur < 0) {
+            rec_set_word(rec, 0x4604, 0);
+            cur = 0;
+        }
+        nv = cur + mx / 2;
+        if (mx < nv)
+            nv = mx;
+        rec_set_word(rec, 0x4604, (int16_t)nv);
+        un_regs(ops, 0x441754, (int32_t)(uintptr_t)(rec + 0x56C), 1,
+                rec_word(rec, 0x20), -1, 0);
+        un_regs(ops, 0x441754, (int32_t)(uintptr_t)(rec + 0x56C), 9,
+                rec_word(rec, 0x4604), -1, 0);
+        un_regs(ops, 0x4740E4, (int32_t)(uintptr_t)rec,
+                (int32_t)(uintptr_t)g->item_bufs[1], 0,
+                (int32_t)(0xFFFFFF00u | (uint32_t)local), 0);
+        if (local)
+            give_play_at(rec, 0x60, g, ops);
+        return 1;
+    }
+    if (ax == 0xA46) {
+        wr32(rec, 0x4620, 0x1C20);
+        un_regs(ops, 0x4740E4, (int32_t)(uintptr_t)rec,
+                (int32_t)(uintptr_t)g->item_bufs[6], 0,
+                (int32_t)(uintptr_t)rec, 0);
+        if (local)
+            give_play_at(rec, 0x68, g, ops);
+        return 1;
+    }
+    if (ax == 0xA50) {
+        wr32(rec, 0x4624, 0x2A30);
+        un_regs(ops, 0x4740E4, (int32_t)(uintptr_t)rec,
+                (int32_t)(uintptr_t)g->item_bufs[7], 0,
+                (int32_t)(uintptr_t)rec, 0);
+        if (local)
+            give_play_at(rec, 0x68, g, ops);
+        return 1;
+    }
+    return 0;
+}
+
+/* units_load (0x48C6A8). */
+
+static void ul_regs(const ow_units_load_ops *ops, uint32_t va,
+                    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    (void)ops->call_regs(va, &a);
+}
+
+/* replace the extension (or append at the NUL) with .tpc/.dpc */
+static void ul_set_ext(char *name, const char *src, int tpc)
+{
+    char *dot;
+    strcpy(name, src);
+    dot = (char *)ow_strrchr(name, '.');
+    if (dot == NULL)
+        dot = name + strlen(name);
+    dot[0] = '.';
+    dot[1] = tpc ? 't' : 'd';
+    dot[2] = 'p';
+    dot[3] = 'c';
+    dot[4] = 0;
+}
+
+static void ul_prefix(char *out, const char *prefix, const char *name)
+{
+    strcpy(out, prefix);
+    strcat(out, name);
+}
+
+void ow_units_load(int32_t flag, const char *name_arg,
+                   const ow_units_load_globals *g,
+                   const ow_units_load_ops *ops)
+{
+    uint8_t *world = g->world;
+    uint8_t *cur_a = g->arch_a;
+    uint8_t *cur_b = g->arch_b;
+    const char *src_name = flag ? name_arg : (const char *)world;
+    char name_tpc[0x120], name_dpc[0x120];
+    char path_tpc[0x160], path_dpc[0x160];
+    int32_t counter = 1;
+    int32_t i, count;
+    int32_t tpc_ret, size;
+    const char *prefix = flag ? "" : "STRUCTS\\";
+
+    *g->current_data = g->arch_a; /* 0x4DD420 */
+
+    /* environment model */
+    ul_set_ext(name_tpc, src_name, 1);
+    ul_set_ext(name_dpc, src_name, 0);
+    ul_prefix(path_dpc, prefix, name_dpc);
+    ul_prefix(path_tpc, prefix, name_tpc);
+    ops->file_probe(path_tpc);
+    size = ops->file_read_into(cur_b, path_tpc);
+    tpc_ret = ops->tpc_load(cur_b, 0);
+    ops->file_probe(path_dpc);
+    {
+        int32_t dpc_size = ops->file_read_into(cur_a, path_dpc);
+        ul_regs(ops, 0x47ADC0, dpc_size, 0x1000, 0, 0);
+        ops->call0(0x4F31E8);
+        {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.stack[0] = 0;
+            a.stack[1] = 0;
+            a.stack[2] = 0x3F800000;
+            a.stack[3] = 0x46;
+            a.stack[4] = 0x23;
+            (void)ops->call_regs(0x4E1444, &a);
+        }
+        ul_regs(ops, 0x4E13A0, 0, 0, 0, 0);
+        ul_regs(ops, 0x4209A0, tpc_ret, 0, 0, 0);
+        cur_a += dpc_size;
+    }
+    cur_b += size;
+    *g->current_data = cur_a;
+
+    /* model files */
+    count = (int32_t)rd32(world + 0x13C);
+    for (i = 0; i < count; i++) {
+        const char *entry = (const char *)(world + 0x144
+                                           + (size_t)i * 0x12C);
+        int32_t append = counter++;
+        int32_t dpc_size;
+        ul_set_ext(name_tpc, entry, 1);
+        ul_set_ext(name_dpc, entry, 0);
+        ul_prefix(path_dpc, "STRUCTS\\", name_dpc);
+        ul_prefix(path_tpc, "STRUCTS\\", name_tpc);
+        ops->file_probe(path_tpc);
+        size = ops->file_read_into(cur_b, path_tpc);
+        tpc_ret = ops->tpc_load(cur_b, append);
+        ops->file_probe(path_dpc);
+        dpc_size = ops->file_read_into(cur_a, path_dpc);
+        ul_regs(ops, 0x422170, (int32_t)(uintptr_t)cur_a, tpc_ret, 0,
+                dpc_size);
+        cur_a += dpc_size;
+        cur_b += size;
+        *g->current_data = cur_a;
+    }
+
+    /* units.ff on the scratch archive */
+    ul_regs(ops, 0x4CD2DC, (int32_t)(uintptr_t)g->ff_scratch,
+            (int32_t)(uintptr_t)"units.ff", 1, 0);
+    ul_regs(ops, 0x4CD344, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+    ul_regs(ops, 0x4CE044, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+
+    /* unit files */
+    count = (int32_t)rd32(world + 0x140);
+    for (i = 0; i < count; i++) {
+        const char *entry = (const char *)(world + 0xAA4
+                                           + (size_t)i * 0x12C);
+        int32_t append = counter++;
+        int32_t dpc_size;
+        ul_set_ext(name_tpc, entry, 1);
+        ul_set_ext(name_dpc, entry, 0);
+        ul_prefix(path_dpc, "UNITS\\", name_dpc);
+        ul_prefix(path_tpc, "UNITS\\", name_tpc);
+        ops->file_probe(path_tpc);
+        size = ops->file_read_into(cur_b, path_tpc);
+        tpc_ret = ops->tpc_load(cur_b, append);
+        ops->file_probe(path_dpc);
+        dpc_size = ops->file_read_into(cur_a, path_dpc);
+        ul_regs(ops, 0x422170, (int32_t)(uintptr_t)cur_a, tpc_ret, 0,
+                dpc_size);
+        cur_a += dpc_size;
+        cur_b += size;
+        *g->current_data = cur_a;
+    }
+
+    /* register the four name fields, then close */
+    ul_regs(ops, 0x4CE044, 0, (int32_t)(uintptr_t)g->empty_str, 0, 0);
+    ul_regs(ops, 0x4CD534, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+    for (i = 0; i < 4; i++) {
+        const char *field = (const char *)(world + 0x3BD8
+                                           + (size_t)i * 0x12C);
+        if (ow_strcmp(field, g->empty_str) != 0) {
+            char local[0x160];
+            static const size_t ecx_off[4] = {0x4088, 0x4090, 0x4098,
+                                              0x40A0};
+            static const size_t stk_off[4] = {0x408C, 0x4094, 0x409C,
+                                              0x40A4};
+            ow_cb_args a;
+            ul_prefix(local, "MISN\\", field);
+            memset(&a, 0, sizeof a);
+            a.eax = g->tail_obj;
+            a.edx = (int32_t)(uintptr_t)local;
+            a.ebx = i + 1;
+            a.ecx = (int32_t)rd32(world + ecx_off[i]);
+            a.stack[0] = (int32_t)rd32(world + stk_off[i]);
+            (void)ops->call_regs(0x450E78, &a);
+            memset(&a, 0, sizeof a);
+            a.eax = g->tail_obj;
+            a.edx = (int32_t)rd32(world + 0x40A8);
+            a.ebx = (int32_t)rd32(world + 0x40AC);
+            a.ecx = (int32_t)rd32(world + 0x40B0);
+            a.stack[0] = (int32_t)rd32(world + 0x40B4);
+            (void)ops->call_regs(0x450DB8, &a);
+        } else {
+            ul_regs(ops, 0x450E28, g->tail_obj, i + 1, 0, 0);
+        }
+    }
+    ops->call0(0x4D4024); /* textures_fit_memory */
+    ul_regs(ops, 0x4CD338, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+}
+
+/* pickup_create (0x46DDA8), countdown_display (0x437420),
+ * mission_reset_state (0x482B54). */
+
+void ow_pickup_create(int32_t item, const int32_t *pos_scaled,
+                      int32_t visible_range, int32_t collision_range,
+                      const ow_pickup_globals *g)
+{
+    int32_t count = (int32_t)(int16_t)*g->count_word;
+    uint8_t *rec;
+    uint32_t ax;
+    int32_t cat;
+    if (count >= 0x40)
+        return;
+    rec = g->records + (size_t)count * 148;
+    wr32(rec, 0, (uint32_t)pos_scaled[0]);
+    wr32(rec, 4, (uint32_t)pos_scaled[1]);
+    wr32(rec, 8, (uint32_t)pos_scaled[2]);
+    wr32(rec, 0x14, (uint32_t)item);
+    if (visible_range < 0) {
+        wr32(rec, 0xC, (uint32_t)(-visible_range) << 5);
+        rec[0x91] = 1;
+    } else {
+        wr32(rec, 0xC, (uint32_t)visible_range << 5);
+        rec[0x91] = 0;
+    }
+    wr32(rec, 0x10,
+         (uint32_t)(collision_range < 0 ? -collision_range
+                                        : collision_range)
+             << 5);
+    ax = (uint16_t)item;
+    if (ax == 0x9C4)
+        cat = 0;
+    else if (ax == 0x9CE)
+        cat = 1;
+    else if (ax == 0x9D8)
+        cat = 2;
+    else if (ax == 0x9E2)
+        cat = 3;
+    else if (ax == 0xA28)
+        cat = 4;
+    else if (ax == 0xA32)
+        cat = 5;
+    else
+        cat = 6;
+    rec[0x92] = (uint8_t)*g->count_word;
+    wr32(rec, 0x8C,
+         (uint32_t)(uintptr_t)(g->cat_table + (size_t)cat * 8));
+    rec[0x90] = 1;
+    *g->count_word = (int32_t)(uint16_t)(*g->count_word + 1);
+}
+
+void ow_countdown_display(int32_t minutes, int32_t seconds,
+                          int32_t *values)
+{
+    values[0] = minutes;
+    values[1] = seconds;
+    values[2] = 1;
+}
+
+void ow_mission_reset_state(const ow_entities_globals *g,
+                            uint8_t *state, uint8_t *misc_a026,
+                            const ow_reset_ops *ops)
+{
+    uint8_t *st = state;
+    int32_t i;
+    misc_a026[0x11] = 0; /* 0xA026A1 */
+    *g->player_count = 0;
+    {
+        uint16_t w = 0xFFFF;
+        memcpy(g->unit_count_word, &w, 2);
+    }
+    for (i = 1; i < 0x18; i++)
+        misc_a026[0x29 + i] = 0; /* 0xA026BA.. */
+    st[0x79] = 0;
+    st[0xFC] = 0;
+    st[5] = 0;
+    *g->player_start_flag = 0;
+    *g->side_counts[0] = 0;
+    *g->side_counts[1] = 0;
+    *g->side_counts[2] = 0;
+    st[0x78] = 0;
+    misc_a026[0x58] = 0; /* 0xA026E8 */
+    *g->kind6_count = 0;
+    *g->side_byte_a03804 = 0xFF;
+    if ((int32_t)rd32(st + 0x114) != 0) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)rd32(st + 0x114);
+        (void)ops->call_regs(0x4E71CC, &a);
+        wr32(st, 0x114, 0);
+    }
+    wr32(st, 0x1AC, 0);
+    wr32(st, 0x1B0, 0);
+    wr32(st, 0x1B4, 0);
+    wr32(st, 0x10C, 0);
+    wr32(st, 0x2B8, 0);
+    wr32(st, 0x110, 0);
+    for (i = 0; i < 50; i++) {
+        uint8_t *trig = g->triggers + (size_t)i * 0x14;
+        wr32(trig, 4, 0);
+        wr32(trig, 8, 0);
+        wr32(trig, 0xC, 0);
+        wr32(trig, 0x10, 0);
+    }
+}
+
+/* unit_create (0x412CC0). The class table and weapon pairs
+ * were extracted by emulating the two compare chains. */
+
+static int32_t uc_call(const ow_create_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx, int32_t s0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = s0;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t uc_class_of(int32_t type)
+{
+    switch (type) {
+    case 0x3E8: return 0;
+    case 0x3FC: return 1;
+    case 0x406: return 2;
+    case 0x42E: return 3;
+    case 0x488: return 4;
+    case 0x424: return 5;
+    case 0x492: return 6;
+    case 0x438: return 7;
+    case 0x4A6: return 8;
+    case 0x4CE: return 9;
+    case 0x44C: return 10;
+    case 0x4BA: return 11;
+    case 0x410: return 12;
+    case 0x47E: return 13;
+    case 0x442: return 14;
+    case 0x456: return 15;
+    case 0x1394: return 16;
+    case 0x13A4: return 17;
+    case 0x4B0: return 18;
+    case 0x4D8: return 19;
+    case 0x64: return 20;
+    case 0x96: return 21;
+    case 0xC8: return 22;
+    case 0xFA: return 23;
+    case 0x12C: return 24;
+    case 0x15E: return 25;
+    case 0x190: return 26;
+    case 0x1C2: return 27;
+    case 0x4EC: return 28;
+    case 0x13C4: return 29;
+    case 0x13B0: return 30;
+    case 0x13BA: return 31;
+    case 0x4E2: return 32;
+    case 0x474: return 33;
+    case 0x4F6: return 34;
+    case 0x514: return 35;
+    default: return -1;
+    }
+}
+
+static void uc_s608(const ow_create_ops *ops, int32_t who,
+                    const uint8_t *esi_live, const uint8_t *ecx_live,
+                    int32_t ebx, int32_t edx)
+{
+    (void)uc_call(ops, 0x453608,
+                  (int32_t)(uintptr_t)(who ? ecx_live : esi_live),
+                  edx, ebx, 0, 0);
+}
+
+static void uc_f2e0(const ow_create_ops *ops,
+                    const uint8_t *ecx_live, int32_t ebx, int32_t edx)
+{
+    (void)uc_call(ops, 0x49F2E0,
+                  (int32_t)(uintptr_t)ecx_live, edx, ebx, 0, 0);
+}
+
+static void uc_weapons(int32_t key, const uint8_t *esi_live,
+                       const uint8_t *ecx_live, int32_t ammo,
+                       const ow_create_ops *ops)
+{
+    /* who: 0 = member (esi), 1 = ecx unit */
+    static const struct {
+        uint16_t type;
+        int8_t b1, d1, w1, b2, d2, w2;
+    } pairs[] = {
+        {0x3E8, -1, 0, 0, -1, 1, 0}, {0x474, -1, 0, 0, -1, 1, 0},
+        {0x4A6, -1, 0, 0, -1, 1, 0}, {0x13B0, -1, 0, 0, -1, 1, 0},
+        {0x3FC, -1, 1, 0, 20, 0, 0}, {0x406, 27, 0, 0, -1, 1, 0},
+        {0x424, 21, 0, 0, -1, 1, 0}, {0x438, 21, 0, 0, -1, 1, 0},
+        {0x42E, 21, 1, 0, 31, 0, 0}, {0x456, 22, 0, 0, -1, 1, 0},
+        {0x4D8, 22, 0, 0, -1, 1, 0}, {0x4E2, 22, 0, 0, -1, 1, 0},
+        {0x488, 24, 0, 0, 20, 1, 0}, {0x492, 36, 0, 0, 22, 1, 0},
+        {0x4B0, 24, 0, 0, -1, 1, 0}, {0x4BA, 22, 0, 0, 20, 1, 0},
+        {0x4CE, 30, 0, 0, -1, 1, 0}, {0x4F6, 36, 0, 0, 34, 1, 0},
+        {0x514, 39, 0, 0, 39, 1, 0}, {0x1394, 27, 0, 0, -1, 1, 0},
+        {0x13A4, 28, 0, 0, 0, 1, 0}, {0x13BA, 33, 0, 0, -1, 1, 0},
+        {0x13C4, 32, 0, 0, 1, 1, 0},
+    };
+    size_t i;
+    int32_t abx;
+    switch (key) {
+    case 0x64:
+    case 0x96:
+        uc_f2e0(ops, ecx_live, 0, 0);
+        uc_f2e0(ops, ecx_live, 1, 1);
+        return;
+    case 0xC8:
+    case 0xFA:
+        uc_f2e0(ops, ecx_live, 0, 0);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 4, 1);
+        else
+            uc_f2e0(ops, ecx_live, 1, 1);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 3, 2);
+        else
+            uc_f2e0(ops, ecx_live, 2, 3);
+        uc_f2e0(ops, ecx_live, 7, 4);
+        uc_f2e0(ops, ecx_live, -1, 5);
+        return;
+    case 0x12C:
+    case 0x15E:
+        uc_f2e0(ops, ecx_live, 0, 0);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 1, 1);
+        else if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 4, 1);
+        else
+            uc_f2e0(ops, ecx_live, 0x10, 1);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 3, 2);
+        else
+            uc_f2e0(ops, ecx_live, 0xD, 3);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 2, 3);
+        else
+            uc_f2e0(ops, ecx_live, 0xB, 3);
+        uc_f2e0(ops, ecx_live, 7, 4);
+        uc_f2e0(ops, ecx_live, 7, 5);
+        return;
+    case 0x190:
+    case 0x1C2:
+        uc_f2e0(ops, ecx_live, 0, 0);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 4, 1);
+        else if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 0x10, 1);
+        else
+            uc_f2e0(ops, ecx_live, 0x11, 1);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 3, 2);
+        else
+            uc_f2e0(ops, ecx_live, 0xD, 3);
+        if (ops->rand15() & 1)
+            uc_f2e0(ops, ecx_live, 2, 3);
+        else
+            uc_f2e0(ops, ecx_live, 0xB, 3);
+        uc_f2e0(ops, ecx_live, 7, 4);
+        uc_f2e0(ops, ecx_live, 7, 5);
+        return;
+    case 0x442:
+    case 0x410:
+    case 0x47E:
+    case 0x4EC:
+        abx = ammo == 1 ? 0x17 : ammo == 2 ? 0x19 : 0x1A;
+        if (key == 0x442) {
+            uc_s608(ops, 1, esi_live, ecx_live, abx, 0);
+            uc_s608(ops, 1, esi_live, ecx_live, -1, 1);
+        } else if (key == 0x410) {
+            uc_s608(ops, 0, esi_live, ecx_live, abx, 0);
+            uc_s608(ops, 1, esi_live, ecx_live, -1, 1);
+        } else if (key == 0x47E) {
+            uc_s608(ops, 0, esi_live, ecx_live, abx, 0);
+            uc_s608(ops, 1, esi_live, ecx_live, 0x1E, 1);
+        } else {
+            uc_s608(ops, 0, esi_live, ecx_live, abx, 0);
+            uc_s608(ops, 1, esi_live, ecx_live, 0x18, 1);
+        }
+        return;
+    default:
+        break;
+    }
+    for (i = 0; i < sizeof pairs / sizeof pairs[0]; i++) {
+        if (pairs[i].type == (uint16_t)key) {
+            uc_s608(ops, pairs[i].w1, esi_live, ecx_live,
+                    pairs[i].b1, pairs[i].d1);
+            uc_s608(ops, pairs[i].w2, esi_live, ecx_live,
+                    pairs[i].b2, pairs[i].d2);
+            return;
+        }
+    }
+    uc_s608(ops, 1, esi_live, ecx_live, 24, 0);
+    uc_s608(ops, 1, esi_live, ecx_live, -1, 1);
+}
+
+static uint8_t *uc_live_at(int32_t index,
+                           const ow_create_globals *g)
+{
+    if (index >= *g->live_table_count)
+        return NULL;
+    return g->live_table[index];
+}
+
+int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
+                       int32_t player_flag, int32_t type,
+                       int32_t side, int32_t formation,
+                       const int32_t *pos, const uint16_t *angles,
+                       int32_t ammo, const ow_create_globals *g,
+                       const ow_create_ops *ops)
+{
+    int32_t count = *g->live_unit_count;
+    uint8_t *unit;
+    int32_t sq, cls, member;
+    int i;
+    if (count >= 0x40)
+        return -1;
+    /* load<=128 only on the unit side (the byte above also has
+     * caller data); test each byte with its own guard clause. */
+    unit = g->live_units + (size_t)count * 0xE8;
+    wr32(unit, 0x34, (uint32_t)type);
+    unit[0x20] = (uint8_t)mis_index;
+    unit[0x30] = (uint8_t)count;
+    cls = uc_class_of(type);
+    if (cls >= 0)
+        unit[0x38] = (uint8_t)cls;
+    sq = (int32_t)(int8_t)squad_size;
+    if (sq >= 5)
+        sq = 5;
+    if (sq < 1)
+        sq = 1;
+    unit[0x3A] = 0;
+    unit[0x40] = 1;
+    unit[0x3F] = 0;
+    unit[0x39] = (uint8_t)sq;
+    unit[0x3B] = (uint8_t)sq;
+    unit[0x44] = (uint8_t)side;
+    {
+        uint16_t w = 0;
+        memcpy(unit + 0x42, &w, 2);
+    }
+    unit[0x3E] = (uint8_t)formation;
+    wr32(unit, 0xE4, 0);
+    wr32(unit, 0x98, 0);
+    unit[0xA7] = 0;
+    unit[0xD8] = 0;
+    unit[0xDA] = 0;
+    unit[0xA5] = (uint8_t)player_flag;
+    {
+        uint16_t w = (uint16_t)(ops->rand15() & 0x1F);
+        memcpy(unit + 0xE0, &w, 2);
+    }
+    for (i = 0; i < 3; i++) {
+        wr32(unit, 0x24 + (size_t)i * 4, (uint32_t)pos[i]);
+        wr32(unit, 0x48 + (size_t)i * 4, (uint32_t)pos[i]);
+        memcpy(unit + 0x60 + (size_t)i * 2, &angles[i], 2);
+    }
+    (void)uc_call(ops, 0x4C5DB0, (int32_t)(uintptr_t)(unit + 0x60),
+                  (int32_t)(uintptr_t)(unit + 0x68), 0, 0, 0);
+    if (type <= 0)
+        goto epilogue;
+    {
+        const uint8_t *tt = g->type_table + 0x1C;
+        int32_t table_idx = 0;
+        for (member = 0;; member++) {
+            const uint8_t *te = g->type_table + 0x1C
+                                + (size_t)table_idx * 0x1C;
+            int32_t out3[3] = {0, 0, 0};
+            int32_t parent = (int32_t)(int8_t)unit[0x30];
+            int32_t live_idx;
+            const uint8_t *live;
+            /* member head check */
+            if (member >= sq)
+                break;
+            if (player_flag != 0) {
+                int32_t sub = (te[1] & 1)
+                              + 2 * (int32_t)(int8_t)te[2];
+                static const int32_t health[10] = {
+                    0x64, 0x96, 0x64, 0x96, 0xC8,
+                    0xFA, 0x12C, 0x15E, 0x190, 0x190
+                };
+                if (sub > 9)
+                    sub = -1;
+                if (sub >= 0)
+                    type = health[sub];
+            }
+            ow_unit_spawn_pos(parent, member, out3, g->live_units,
+                              ops);
+            {
+                int32_t words_c[3];
+                int32_t mret;
+                words_c[0] = out3[0];
+                words_c[1] = out3[1];
+                words_c[2] = out3[2];
+                mret = uc_call(ops, 0x452CAC, type,
+                               (int32_t)(uintptr_t)words_c, 0, 0,
+                               parent);
+                if (member == 0) {
+                    uint16_t w = (uint16_t)mret;
+                    memcpy(unit + 0x3C, &w, 2);
+                }
+                live_idx = mret;
+            }
+            live = uc_live_at(live_idx, g);
+            ops->vcall14(live, parent);
+            if (player_flag != 0)
+                (void)uc_call(ops, 0x412B84,
+                              (int32_t)(uintptr_t)live, member, 0,
+                              0, 0);
+            uc_weapons(type, live, live, ammo, ops);
+            table_idx++;
+            te = g->type_table + 0x1C + (size_t)table_idx * 0x1C;
+            (void)te;
+        }
+    }
+epilogue:
+    if (type <= 0) {
+        unit[0x40] = 0;
+        return -1;
+    }
+    {
+        int16_t w3c;
+        memcpy(&w3c, unit + 0x3C, 2);
+        if (w3c < 0) {
+            unit[0x40] = 0;
+            return -1;
+        }
+    }
+    *g->live_unit_count = *g->live_unit_count + 1;
+    wr32(unit, 0xA0, 0);
+    {
+        int32_t m;
+        int32_t first, last;
+        int16_t fw;
+        memcpy(&fw, unit + 0x3C, 2);
+        first = fw;
+        last = first + (int32_t)(int8_t)unit[0x39];
+        for (m = first; m < last; m++) {
+            uint8_t *live = uc_live_at(m, g);
+            if (live != NULL) {
+                live[0x46] = 0;
+                live = uc_live_at(m, g);
+                live[0x169] = 1;
+            }
+        }
+        (void)last;
+    }
+    return (int32_t)(int8_t)unit[0x30];
+}
+
+/* blow_tower (0x427B88) + destroy_all_structures (0x427FF8). */
+
+void ow_blow_tower(const ow_fx_globals *g, const ow_fx_ops *ops)
+{
+    ow_cb_args a;
+    int32_t obj;
+    wr32(g->fx, 0, 0);
+    wr32(g->fx, 4, 0);
+    wr32(g->fx, 8, 0x60);
+    *g->fx_word = 1;
+    memset(&a, 0, sizeof a);
+    a.eax = g->tower_pos;
+    a.edx = (int32_t)(uintptr_t)g->fx;
+    a.ebx = 0x500;
+    a.ecx = 0xD;
+    (void)ops->call_regs(0x431E0C, &a);
+    memset(&a, 0, sizeof a);
+    a.eax = g->tower_pos;
+    a.edx = 0xF00;
+    a.ebx = (ops->rand15() & 1) ? 2 : 3;
+    (void)ops->call_regs(0x431EC8, &a);
+    if (ops->net_game_active()) {
+        memset(&a, 0, sizeof a);
+        obj = ops->call_regs(0x4555F0, &a);
+    } else {
+        obj = 0;
+    }
+    memset(&a, 0, sizeof a);
+    a.eax = obj;
+    obj = ops->call_regs(0x46E4C0, &a);
+    wr32((uint8_t *)(uintptr_t)obj, 0x394, (uint32_t)-30);
+    *g->snd_id = 0x69;
+    memset(&a, 0, sizeof a);
+    (void)ops->call_regs(0x4AE6B4, &a);
+}
+
+void ow_destroy_all_structures(const ow_fx_globals *g,
+                               const ow_fx_ops *ops)
+{
+    int32_t saved = *g->ptr_count;
+    int32_t i;
+    for (i = 0; i < *g->record_count; i++) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)(g->records + (size_t)i * 0x2C);
+        (void)ops->call_regs(0x4260E4, &a);
+    }
+    for (i = 0; i < saved; i++)
+        g->ptrs[i][7] = 1;
+    *g->ptr_count = saved;
+}
+
+void ow_mission_load_world(int32_t arg, uint32_t *world_handle,
+
+                           const ow_mission_world_ops *ops)
+
+{
+
+    uint32_t ctx = ops->get_context();
+
+
+
+    if (arg == 0) {
+
+        *world_handle = ops->mpgdi_a(ctx, 0);
+
+    } else if (arg == 1) {
+
+        uint32_t current = *world_handle;
+
+        uint32_t esi;
+
+        if (current != 0) {
+
+            ops->mpgdi_a(ctx, current);
+
+            *world_handle = 0;
+
+        }
+
+        esi = ops->mpgdi_b(ctx);
+
+        if (esi != 0) {
+
+            ops->mpgdi_c(esi, 1);
+
+            ops->mpgdi_d(ctx, esi);
+
+        }
+
+    }
+
+}
+
+
+/* player_set_field (0x4750EC), mission_end_queue
+ * (0x47AC6C) and mission_end_queue_clear (0x47AC94). */
+
+static uint16_t psf_rd16(const uint8_t *p, size_t at)
+{
+    uint16_t v;
+    memcpy(&v, p + at, 2);
+    return v;
+}
+
+static void psf_wr16(uint8_t *p, size_t at, uint16_t v)
+{
+    memcpy(p + at, &v, 2);
+}
+
+static const int32_t psf_triples[19][3] = {
+    {0x10, 0x80, 0x10},   {0xA, 0x80, 0xC},
+    {-0x20, 0x10, 0x50},  {0x20, 0x10, 0x50},
+    {-0x20, -0x10, 0},    {0x20, -0x10, 0},
+    {0, 0, 0x60},         {0, 0x400, 0x140},
+    {0, 0, 0},            {0, 0, -0x6A0},
+    {0, 0x280, 0x140},    {-0x40, 0xA0, 0x1E0},
+    {-0x40, 0xA0, 0x1A0}, {0, 0x320, 0xDC0},
+    {-0x3A0, 0x780, 0x5E0}, {0x3A0, 0x780, 0x5E0},
+    {-0x160, -0x180, 0x700}, {0x160, -0x180, 0x700},
+    {0, 0x720, 0xE00}
+};
+
+void ow_player_set_field(uint8_t *record, int32_t value,
+                         int32_t field, const uint8_t *table)
+{
+    const uint8_t *entry;
+    const int32_t *triple;
+    int32_t quotient;
+    wr32(record, 0, (uint32_t)value);
+    if (value < 0) {
+        psf_wr16(record, 0xE, 0);
+        psf_wr16(record, 0xC, 0);
+        return;
+    }
+    entry = table + (size_t)value * 40;
+    psf_wr16(record, 0x4, psf_rd16(entry, 0));
+    psf_wr16(record, 0x6, psf_rd16(entry, 4));
+    psf_wr16(record, 0x1C,
+             (uint16_t)((uint32_t)psf_rd16(entry, 8) << 5));
+    psf_wr16(record, 0x1E,
+             (uint16_t)((uint32_t)psf_rd16(entry, 0xC) << 5));
+    psf_wr16(record, 0x8, psf_rd16(entry, 0x14));
+    record[0xA] = entry[0x18];
+    psf_wr16(record, 0xC, psf_rd16(entry, 0x1C));
+    wr32(record, 0x14, rd32(entry + 0x20) << 5);
+    wr32(record, 0x20,
+         (uint32_t)(int32_t)(int16_t)(
+             (uint16_t)((uint32_t)psf_rd16(entry, 0x24) << 5)));
+    quotient = (int32_t)(rd32(entry + 0x20) * 60u)
+               / (int32_t)rd32(entry + 0x24);
+    psf_wr16(record, 0x10, 0);
+    psf_wr16(record, 0x18, 0);
+    record[0x34] = 0;
+    psf_wr16(record, 0x1A, (uint16_t)(quotient + 1));
+    psf_wr16(record, 0xE, psf_rd16(record, 0xC));
+    triple = (uint32_t)field <= 0x12u ? psf_triples[field]
+                                      : psf_triples[8];
+    wr32(record, 0x24, (uint32_t)triple[0]);
+    wr32(record, 0x28, (uint32_t)triple[1]);
+    wr32(record, 0x2C, (uint32_t)triple[2]);
+}
+
+void ow_mission_end_queue(int32_t kind, int32_t value,
+                          const ow_end_queue_globals *g)
+{
+    int32_t count = *g->count;
+    if (count < 4) {
+        count++;
+        g->entries[(size_t)count * 8 + 4] = (uint8_t)kind;
+        wr32(g->entries, (size_t)count * 8, (uint32_t)value);
+    }
+    *g->count = count;
+}
+
+void ow_mission_end_queue_clear(const ow_end_queue_globals *g)
+{
+    size_t at = (size_t)*g->count * 8;
+    int32_t i;
+    for (i = 0; i < 4; i++) {
+        g->entries[at + 0xC] = 0;
+        wr32(g->entries, at + 8, 0xFFFFFFFFu);
+    }
+    *g->flag = 0;
+    *g->count = 0;
+}
