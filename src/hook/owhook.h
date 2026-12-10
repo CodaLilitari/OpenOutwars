@@ -3984,4 +3984,49 @@ int32_t ow_dd_enum_probe_callback_4f2dfc(
     void *ctx, const ow_present_globals *g,
     const ow_d3d_ops *ops);
 
+/* tpc.c: dpc_tpc_load_named (0x48D3A8) - the standalone
+ * environment-model loader (batch 129). Builds
+ * "NAME.DPC"/"NAME.TPC" in two 40-byte frame buffers
+ * (sprintf "%s.%s"), publishes the .dpc buffer as the
+ * current data (setter 0x4DD420), reads the .tpc into
+ * its buffer, and fills g_textures from slot 0 itself:
+ * a bad "TCPM" magic or version other than 0x43 calls
+ * the fatal at 0x500B3D with -1 and (as dumped) carries
+ * on if it returns; the count is the signed 16-bit
+ * word at +12. Per entry: pixel_mode = flags & 3;
+ * flag-8 entries take pixels at rec+24+align4(pal_len)
+ * and the palette at rec+24 (packed w/h after it),
+ * plain entries take pixels at rec+24, packed w/h at
+ * rec+20 and a NULL palette - 4 bytes earlier than
+ * tpc_load reads them, kept as dumped. The palette is
+ * scanned for a zero word (256 entries, written back
+ * unchanged) into +0x10, then replaced through
+ * 0x4FEDB8 (palette, 0x40, 0x100, 0x3F3F3F, stack
+ * 0xFFFFFF/1.0f/1.0f/1.0f); for plain entries that
+ * scan dereferences the stored NULL exactly like the
+ * original (a latent bug the shipped files exercise).
+ * The first entry's palette at rec+24 is expanded to
+ * 768 RGB bytes at 0xF84734 ((w&0x1F)*2, (w&0x3E0)>>4,
+ * ((w>>8&0x7C)<<8)>>9 per word). Records advance
+ * 4 + align-down-4(size) with the signed sbb rounding.
+ * Finally reads the .dpc and calls
+ * environment_dpc_setup (0x4209A0) with the .tpc
+ * timestamp dword at +8. No bounds checks, void. */
+typedef struct {
+    ow_texture *textures;   /* 0x12888F8 */
+    uint8_t *tpc_buf;       /* 0xB8472C */
+    uint8_t *dpc_buf;       /* 0xA0472C */
+    uint8_t **current_data; /* 0x12B3970 */
+    uint8_t *palette_rgb;   /* 0xF84734 */
+} ow_dpc_tpc_named_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*file_read_into)(void *buf, const char *path);
+} ow_dpc_tpc_named_ops;
+
+void ow_dpc_tpc_load_named(const char *name,
+                           const ow_dpc_tpc_named_globals *g,
+                           const ow_dpc_tpc_named_ops *ops);
+
 #endif /* OWHOOK_H */

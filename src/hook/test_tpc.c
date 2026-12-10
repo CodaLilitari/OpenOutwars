@@ -163,6 +163,147 @@ static int dump_file(const char *path)
     return 0;
 }
 
+/* batch 129: dpc_tpc_load_named over the same synthetic images.
+ * Only flag-8 entries are exercised: the plain path scans a NULL
+ * palette exactly like the original, which a test process cannot
+ * do (page 0 is unmapped there, whatever the game process does). */
+static uint8_t named_dpc[64], named_rgb[0x300];
+static uint8_t *named_slot;
+static char named_paths[4][48];
+static int named_reads, named_fatal, named_conv, named_env;
+static int32_t named_conv_eax, named_conv_edx, named_conv_ebx;
+static int32_t named_conv_ecx, named_conv_stk[4], named_env_eax;
+#define NAMED_CONVERTED ((void *)(uintptr_t)0xC002)
+
+static int32_t named_read(void *buf, const char *path)
+{
+    (void)buf;
+    if (named_reads < 4)
+        strcpy(named_paths[named_reads], path);
+    named_reads++;
+    return 0;
+}
+static int32_t named_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x500B3D) {
+        named_fatal++;
+        return 0;
+    }
+    if (va == 0x4FEDB8) {
+        named_conv++;
+        named_conv_eax = a->eax;
+        named_conv_edx = a->edx;
+        named_conv_ebx = a->ebx;
+        named_conv_ecx = a->ecx;
+        memcpy(named_conv_stk, a->stack, sizeof named_conv_stk);
+        return (int32_t)(uintptr_t)NAMED_CONVERTED;
+    }
+    if (va == 0x4209A0) {
+        named_env++;
+        named_env_eax = a->eax;
+        return 0;
+    }
+    return 0;
+}
+static const ow_dpc_tpc_named_ops named_ops = {
+    named_regs, named_read
+};
+static uint16_t pal_zero7(int i)
+{
+    return i == 7 ? 0 : (uint16_t)(i * 37 + 5);
+}
+static void named_reset(void)
+{
+    memset(table, 0xEE, sizeof table);
+    memset(named_rgb, 0xEE, sizeof named_rgb);
+    named_slot = NULL;
+    named_reads = named_fatal = named_conv = named_env = 0;
+    rec_idx = 0;
+}
+static void named_run(void)
+{
+    ow_dpc_tpc_named_globals g;
+    g.textures = table;
+    g.tpc_buf = img;
+    g.dpc_buf = named_dpc;
+    g.current_data = &named_slot;
+    g.palette_rgb = named_rgb;
+    ow_dpc_tpc_load_named("NAME", &g, &named_ops);
+}
+
+static void named129_cases(void)
+{
+    /* two own-palette entries: first palette holds a zero word */
+    named_reset();
+    img_header(0x12345678u, 2);
+    img_texture(1 | 8, -1, 4, 2, pal_zero7);
+    img_texture(2 | 8, -1, 2, 3, pal_seq);
+    named_run();
+    expect_i("nm reads", named_reads, 2);
+    expect_i("nm tpc path", strcmp(named_paths[0], "NAME.TPC"), 0);
+    expect_i("nm dpc path", strcmp(named_paths[1], "NAME.DPC"), 0);
+    expect_p("nm current data", named_slot, named_dpc);
+    expect_i("nm fatal none", named_fatal, 0);
+    expect_p("nm t0 pixels", table[0].pixels, img + pix_offs[0]);
+    expect_i("nm t0 width", (int32_t)table[0].width, 8);
+    expect_i("nm t0 height", (int32_t)table[0].height, 2);
+    expect_i("nm t0 mode", (int32_t)table[0].pixel_mode, 1);
+    expect_i("nm t0 zero flag", (int32_t)table[0].see_through, 1);
+    expect_p("nm t0 palette conv", table[0].palette,
+             NAMED_CONVERTED);
+    expect_i("nm t1 mode", (int32_t)table[1].pixel_mode, 2);
+    expect_i("nm t1 zero flag", (int32_t)table[1].see_through, 0);
+    expect_i("nm t1 width", (int32_t)table[1].width, 4);
+    expect_i("nm conv calls", named_conv, 2);
+    expect_i("nm conv edx", named_conv_edx, 0x40);
+    expect_i("nm conv ebx", named_conv_ebx, 0x100);
+    expect_i("nm conv ecx", named_conv_ecx, 0x3F3F3F);
+    expect_i("nm conv stk0", named_conv_stk[0], 0xFFFFFF);
+    expect_i("nm conv stk1", named_conv_stk[1], 0x3F800000);
+    expect_i("nm conv last pal", named_conv_eax,
+             (int32_t)(uintptr_t)(img + pal_offs[1]));
+    expect_i("nm env calls", named_env, 1);
+    expect_i("nm env stamp", named_env_eax, 0x12345678);
+    /* first-entry RGB expansion: word 0 = 5, word 19 = 708 */
+    expect_i("nm rgb w0 r", named_rgb[0], 10);
+    expect_i("nm rgb w0 g", named_rgb[1], 0);
+    expect_i("nm rgb w0 b", named_rgb[2], 0);
+    expect_i("nm rgb w19 r", named_rgb[57], 8);
+    expect_i("nm rgb w19 g", named_rgb[58], 0x2C);
+    expect_i("nm rgb w19 b", named_rgb[59], 0);
+    /* word 255 = 9440 = 0x24E0 exercises the blue field */
+    expect_i("nm rgb w255 r", named_rgb[765], 0);
+    expect_i("nm rgb w255 g", named_rgb[766], 0x0E);
+    expect_i("nm rgb w255 b", named_rgb[767], 0x12);
+    /* scan rewrites the palette unchanged */
+    expect_i("nm pal w19 kept",
+             (int32_t)*(uint16_t *)(img + pal_offs[0] + 38), 708);
+
+    /* bad magic: fatal called, processing carries on */
+    named_reset();
+    img_header(0x55u, 0);
+    img[0] = 'X';
+    named_run();
+    expect_i("nm bad magic fatal", named_fatal, 1);
+    expect_i("nm bad magic reads", named_reads, 2);
+    expect_i("nm bad magic env", named_env, 1);
+
+    /* bad version: fatal called once more */
+    named_reset();
+    img_header(0x55u, 0);
+    put32(4, 0x44);
+    named_run();
+    expect_i("nm bad ver fatal", named_fatal, 1);
+
+    /* count is the signed 16-bit word: 0xFFFF means none */
+    named_reset();
+    img_header(0x55u, 0xFFFFu);
+    named_run();
+    expect_i("nm neg count fatal", named_fatal, 0);
+    expect_i("nm neg count conv", named_conv, 0);
+    expect_i("nm neg count env", named_env, 1);
+}
+
 int main(int argc, char **argv)
 {
     int32_t r;
@@ -277,6 +418,8 @@ int main(int argc, char **argv)
     r = ow_tpc_load(table, &g_count, &g_flag20, &g_converted, &g_next,
                     img, 1, &fake_ops);
     expect_i("bad version -1", r, -1);
+
+    named129_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;

@@ -4272,3 +4272,54 @@ Live: installs; motion loads are gameplay-gated.
     mapped functions reimplemented); the same
     correction is applied in renderer.md and
     handoff.md.
+
+129. **`dpc_tpc_load_named`** - the standalone
+    environment-model loader at 0x48D3A8 (full
+    read from the exact VA, cross-checked
+    against a Ghidra decompile; the two agree
+    instruction for instruction, including the
+    quirks). It builds NAME.DPC/NAME.TPC,
+    publishes the .dpc buffer through the
+    0x4DD420 setter (modelled as the
+    current_data store, like units_load), reads
+    the .tpc and fills g_textures from slot 0:
+    bad magic/version calls the fatal at
+    0x500B3D and carries on if it returns; the
+    count is the signed 16-bit word at +12
+    (tpc_load reads the full dword); plain
+    entries read packed w/h 4 bytes earlier
+    than tpc_load and store a NULL palette,
+    whose 256-word colour-0 scan then
+    dereferences address 0 - a latent original
+    bug, transcribed as dumped (2,256 of 6,623
+    shipped .tpc entries are plain; whether the
+    three callers ever feed it one is unproven).
+    The palette is always replaced through
+    0x4FEDB8 by VA, the first entry's palette is
+    expanded to the RGB array at 0xF84734, and
+    the tail reads the .dpc and calls
+    environment_dpc_setup with the timestamp.
+
+    **Tested:** two own-palette entries (paths,
+    current-data stamp, dims/mode/pixels,
+    colour-0 flag both ways, converter
+    registers + stack words, palette left
+    byte-identical by the scan, RGB expansion
+    bytes for three known words), bad
+    magic/version fatal-and-continue, and the
+    negative-16-bit-count skip, in test_tpc
+    (named129_cases). The plain-entry scan is
+    deliberately not unit-tested: it reads
+    page 0 like the original, which a test
+    process cannot do. Two RGB byte
+    expectations were corrected against the
+    asm masks during testing (the core was
+    right both times). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (429 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires on model load, so the firing is
+    not yet live-verified. Symbols:
+    dpc_tpc_load_named confirmed with its real
+    behavior (892 data rows, 438 of 489 mapped
+    functions reimplemented).

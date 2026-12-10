@@ -381,6 +381,7 @@ extern uint8_t *ow_hook_player_records_base_472714(void);
 extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
 extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
 extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
+extern void ow_hook_dpc_tpc_load_named(const char *name);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -7966,6 +7967,23 @@ int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const
                                             &g, &ow_game_d3d_ops);
 }
 
+/* batch 129: dpc_tpc_load_named */
+static const ow_dpc_tpc_named_ops ow_game_named_ops = {
+    game_tu_call_regs, game_ul_read_into
+};
+void __watcall ow_dpc_tpc_load_named_win32(const char *name);
+#pragma aux ow_dpc_tpc_load_named_win32 "*"
+void __watcall ow_dpc_tpc_load_named_win32(const char *name)
+{
+    ow_dpc_tpc_named_globals g;
+    g.textures = (ow_texture *)va(ow_exe_base, 0x012888F8u);
+    g.tpc_buf = (uint8_t *)va(ow_exe_base, 0x00B8472Cu);
+    g.dpc_buf = (uint8_t *)va(ow_exe_base, 0x00A0472Cu);
+    g.current_data = (uint8_t **)va(ow_exe_base, 0x012B3970u);
+    g.palette_rgb = (uint8_t *)va(ow_exe_base, 0x00F84734u);
+    ow_dpc_tpc_load_named(name, &g, &ow_game_named_ops);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9570,6 +9588,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_dd_enumerate_probe_4f2de8, NULL, "dd_enumerate_probe_4f2de8"},
             {0x004F2DFCu, {0x53, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x24, 0x02}, 8, -1,
              (const void *)ow_hook_dd_enum_probe_callback_4f2dfc, NULL, "dd_enum_probe_callback_4f2dfc"},
+            {0x0048D3A8u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_dpc_tpc_load_named, NULL, "dpc_tpc_load_named"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

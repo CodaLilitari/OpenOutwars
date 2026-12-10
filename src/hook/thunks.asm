@@ -263,6 +263,7 @@
         extern ow_surface_present_4f2bf4_win32 : proc ; EAX obj, EDX/EBX/ECX
         extern ow_dd_enumerate_probe_4f2de8_win32 : proc ; no args
         extern ow_dd_enum_probe_callback_4f2dfc_win32 : proc ; __stdcall 4 stack args
+        extern ow_dpc_tpc_load_named_win32 : proc ; EAX name
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -6058,6 +6059,24 @@ ow_hook_dd_enum_probe_callback_4f2dfc_ proc near
         pop     ebx
         ret     10h                  ; and the real args, like the game
 ow_hook_dd_enum_probe_callback_4f2dfc_ endp
+
+        public ow_hook_dpc_tpc_load_named_
+ow_hook_dpc_tpc_load_named_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_dpc_tpc_load_named_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_dpc_tpc_load_named_ endp
 
 _TEXT   ends
         end
