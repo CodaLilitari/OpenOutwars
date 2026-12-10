@@ -32,6 +32,17 @@
         extern ow_ff_read_win32 : proc    ; EAX archive*, EDX slot, EBX dst, ECX size
         extern ow_ff_seek_win32 : proc    ; EDX slot, EBX offset, ECX whence
         extern ow_ff_close_win32 : proc   ; EAX archive*
+        extern ow_ff_close_wrap_win32 : proc ; EAX archive*
+        extern ow_render_set_clip_range_win32 : proc ; EAX value
+        extern ow_render_set_lod_divisor_win32 : proc ; EAX value
+        extern ow_nuke_set_position_win32 : proc ; EAX nuke, EDX pos
+        extern ow_nuke_set_level_win32 : proc   ; EAX nuke, EDX level
+        extern ow_d3d_is_enabled_win32 : proc   ; returns AL-style 0/1
+        extern ow_display_is_565_win32 : proc   ; returns AL byte
+        extern ow_render_mode_query_win32 : proc ; returns mode dword
+        extern ow_free_tracked_allocs_win32 : proc
+        extern ow_convert_palette_alloc_win32 : proc ; EAX palette
+        extern ow_pixel16_to_rgb_win32 : proc   ; EAX texel
         extern ow_ff_close_entry_win32 : proc ; EDX slot
         extern ow_ff_get_ptr_win32 : proc ; EAX arc, EDX slot, EBX off, ECX size
         extern ow_ff_release_ptr_win32 : proc ; same as get_ptr
@@ -42,8 +53,164 @@
         extern ow_ff_open_shell_win32 : proc ; EAX path, EDX max slots
         extern ow_ff_close_shell_win32 : proc ; no args
         extern ow_spt_keyword_win32 : proc ; EAX token, returns id in EAX
+        extern ow_spt_common_win32 : proc  ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_load_picture_win32 : proc ; EAX dir, EDX name, EBX out slot
+        extern ow_spt_parse_pictures_win32 : proc ; EAX picset, EDX stream, EBX namebuf
+        extern ow_spt_button_attrs_win32 : proc   ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_toggle_attrs_win32 : proc   ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_slider_attrs_win32 : proc   ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_listbox_attrs_win32 : proc  ; EAX control, EDX keyword, EBX stream
+        extern ow_label_set_text_win32 : proc     ; EAX label, EDX text
+        extern ow_spt_parse_file_win32 : proc     ; EAX screen, EDX path
+        extern ow_shell_screen_load_win32 : proc  ; EAX screen, EDX path, EBX handler
+        extern ow_live_unit_at_win32 : proc       ; EAX index
+        extern ow_player_record_win32 : proc      ; EAX index
+        extern ow_world_get_win32 : proc          ; no args
+        extern ow_set_startup_callback_win32 : proc ; EAX callback
+        extern ow_frame_dt_ms_win32 : proc        ; no args
+        extern ow_frame_scale_get_win32 : proc    ; no args
+        extern ow_spt_zero8_win32 : proc          ; EAX record
+        extern ow_cd_detect_discs_win32 : proc    ; no args
+        extern ow_cd_get_drive_win32 : proc       ; EAX disc
+        extern ow_cd_require_disc_win32 : proc    ; EAX disc, EDX flag
+        extern ow_world_clear_ramps_win32 : proc  ; EAX world
+        extern ow_sound_play_named_win32 : proc   ; EDX path, EBX slot, ECX flag
+        extern ow_voice_play_win32 : proc         ; EAX id, EDX selector
+        extern ow_lightning_bolt_spawn_win32 : proc ; EAX/EDX/EBX/ECX + stack kind (jmp only)
+        extern ow_string_load_win32 : proc        ; __cdecl stack args (jmp only)
+        extern ow_string_load_args_win32 : proc   ; __cdecl stack args (jmp only)
+        extern ow_sound_set_fields_win32 : proc   ; EAX state, EDX, EBX
+        extern ow_sound_event_4b679c_win32 : proc ; EAX state
+        extern ow_sound_event_4b3544_win32 : proc ; EAX state
+        extern ow_listbox_refresh_win32 : proc    ; EAX record
+        extern ow_listview_finish_win32 : proc    ; EAX record
+        extern ow_scrollbar_rects_48b19c_win32 : proc ; EAX record
+        extern ow_sound_play_win32 : proc         ; AL flag byte
+        extern ow_scrollbar_colour_k0_win32 : proc
+        extern ow_scrollbar_colour_k1_win32 : proc
+        extern ow_scrollbar_colour_k2_win32 : proc
+        extern ow_scrollbar_colour_k3_win32 : proc
+        extern ow_scrollbar_colour_k4_win32 : proc
+        extern ow_scrollbar_colour_k5_win32 : proc
+        extern ow_scrollbar_colour_k6_win32 : proc
+        extern ow_scrollbar_colour_k7_win32 : proc
+        extern ow_scrollbar_colour_k8_win32 : proc
+        extern ow_scrollbar_colour_k9_win32 : proc
+        extern ow_scrollbar_colour_k10_win32 : proc
+        extern ow_scrollbar_store_170_win32 : proc
+        extern ow_scrollbar_store_24c_win32 : proc
+        extern ow_scrollbar_store_fc_win32 : proc
+        extern ow_scrollbar_store_10c_win32 : proc
+        extern ow_scrollbar_store_27c_win32 : proc
+        extern ow_scrollbar_store_174_win32 : proc
+        extern ow_scrollbar_pair_ec_win32 : proc
+        extern ow_scrollbar_pair_104_win32 : proc
+        extern ow_scrollbar_pair_140_win32 : proc
+        extern ow_scrollbar_gated_238_win32 : proc
+        extern ow_listbox_colour_k0_win32 : proc
+        extern ow_listbox_colour_k1_win32 : proc
+        extern ow_listbox_colour_k2_win32 : proc
+        extern ow_listbox_colour_k3_win32 : proc
+        extern ow_listbox_colour_k4_win32 : proc
+        extern ow_listbox_colour_k5_win32 : proc
+        extern ow_listbox_colour_k6_win32 : proc
+        extern ow_listbox_colour_k7_win32 : proc
+        extern ow_listbox_colour_k8_win32 : proc
+        extern ow_listbox_colour_k9_win32 : proc
+        extern ow_listview_colour_k0_win32 : proc
+        extern ow_listview_colour_k1_win32 : proc
+        extern ow_listview_colour_k2_win32 : proc
+        extern ow_listview_colour_k3_win32 : proc
+        extern ow_listview_colour_k4_win32 : proc
+        extern ow_listview_colour_k5_win32 : proc
+        extern ow_listview_colour_k6_win32 : proc
+        extern ow_listview_colour_k7_win32 : proc
+        extern ow_listview_colour_k8_win32 : proc
+        extern ow_listview_colour_k9_win32 : proc
+        extern ow_listbox_quad_win32 : proc
+        extern ow_listview_quad_win32 : proc
+        extern ow_listbox_set_gated_win32 : proc
+        extern ow_listview_set_gated_win32 : proc
+        extern ow_listbox_store_win32 : proc
+        extern ow_listview_store_win32 : proc
+        extern ow_sound_load_named_win32 : proc   ; EDX name
+        extern ow_textbox_quad_win32 : proc           ; EAX/EDX/EBX/ECX + stack (jmp only)
+        extern ow_textbox_set_473c_win32 : proc
+        extern ow_textbox_set_4750_win32 : proc
+        extern ow_textbox_set_4758_win32 : proc
+        extern ow_textbox_colour_bg_normal_win32 : proc
+        extern ow_textbox_colour_bg_hilight_win32 : proc
+        extern ow_textbox_colour_bg_focus_win32 : proc
+        extern ow_textbox_colour_bg_disabled_win32 : proc
+        extern ow_textbox_colour_text_win32 : proc
+        extern ow_textbox_colour_hilight_win32 : proc
+        extern ow_textbox_colour_focus_win32 : proc
+        extern ow_textbox_colour_disable_win32 : proc
+        extern ow_textbox_colour_cursor_win32 : proc
+        extern ow_textbox_set_text_48c8_win32 : proc ; EAX record, EDX text
+        extern ow_textbox_get_text_48f8_win32 : proc ; EAX record, EDX out
+        extern ow_local_player_win32 : proc       ; no args
+        extern ow_net_leader_4367cc_win32 : proc  ; EAX player
+        extern ow_listbox_add_item_win32 : proc   ; EAX record, EDX text
+        extern ow_listbox_load_file_win32 : proc  ; EAX record, EDX path
+        extern ow_player_each_471c2c_win32 : proc ; EAX param
+        extern ow_stat_add_436764_win32 : proc    ; EAX index, EDX value
+        extern ow_stat_add_436778_win32 : proc    ; EAX index, EDX value
+        extern ow_stat_add_43678c_win32 : proc    ; EAX/EDX idx, EBX value
+        extern ow_stat_add_4367ac_win32 : proc    ; EAX/EDX idx, EBX value
+        extern ow_startup_callback_win32 : proc   ; EAX code
+        extern ow_input_state_win32 : proc        ; EAX binding, EDX source
+        extern ow_dd_enum_modes_win32 : proc      ; __stdcall callback (jmp only)
+        extern ow_sound_event_win32 : proc        ; EDX mode
+        extern ow_force_field_tick_win32 : proc   ; EDX pos
+        extern ow_nearest_track1_win32 : proc     ; EDX pos
+        extern ow_nearest_track2_win32 : proc     ; EDX pos
+        extern ow_player_spawn_finalize_win32 : proc ; no args
+        extern ow_spt_pic_table_add_win32 : proc  ; EDX name
+        extern ow_spt_runanimation_body_win32 : proc ; EAX screen, EDX control, EBX buf, ECX stream
+        extern ow_spt_transrot_attrs_win32 : proc ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_moveto_attrs_win32 : proc   ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_animation_body_win32 : proc ; EDX control, EBX buf, ECX stream
+        extern ow_spt_object3d_attrs_win32 : proc ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_object19_body_win32 : proc  ; EDX control, EBX buf, ECX stream
+        extern ow_spt_listview_attrs_win32 : proc ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_container_attrs_win32 : proc ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_container_body_win32 : proc  ; EDX control, EBX buf, ECX stream
+        extern ow_spt_listview_body_win32 : proc  ; EDX control, EBX buf, ECX stream
+        extern ow_spt_listbox_body_win32 : proc   ; EDX control, EBX buf, ECX stream
+        extern ow_spt_scrollbar_attrs_win32 : proc ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_scrollbar_body_win32 : proc  ; EDX control, EBX buf, ECX stream
+        extern ow_spt_textbox_attrs_win32 : proc  ; EAX control, EDX keyword, EBX stream
+        extern ow_spt_textbox_body_win32 : proc   ; EDX control, EBX buf, ECX stream
+        extern ow_spt_button_body_win32 : proc    ; EDX control, EBX buf, ECX stream
+        extern ow_spt_toggle_body_win32 : proc    ; EDX control, EBX buf, ECX stream
         extern ow_control_ctor_win32 : proc ; EAX record
         extern ow_label_ctor_win32 : proc   ; EAX record
+        extern ow_scrollbar_ctor_win32 : proc ; EAX record
+        extern ow_hscrollbar_ctor_win32 : proc ; EAX record
+        extern ow_vscrollbar_ctor_win32 : proc ; EAX record
+        extern ow_animation_ctor_win32 : proc ; EAX record
+        extern ow_textbox_ctor_win32 : proc   ; EAX record
+        extern ow_listbox_ctor_win32 : proc   ; EAX record
+        extern ow_listview_ctor_win32 : proc  ; EAX record
+        extern ow_scrollbar_set_224_win32 : proc ; EAX scrollbar, EDX value
+        extern ow_scrollbar_set_228_win32 : proc ; EAX scrollbar, EDX value
+        extern ow_scrollbar_set_15c_win32 : proc ; EAX scrollbar, EDX value
+        extern ow_scrollbar_layout_a_win32 : proc ; EAX record
+        extern ow_scrollbar_layout_b_win32 : proc ; EAX record
+        extern ow_listview_item_init_win32 : proc ; EAX record, EDX index
+        extern ow_scrollbar_set_27c_win32 : proc ; EAX scrollbar, EDX value
+        extern ow_scrollbar_thumb_win32 : proc  ; EAX record
+        extern ow_scrollbar_finish_win32 : proc ; EAX record
+        extern ow_scrollbar_set_rect_win32 : proc ; EAX/EDX/EBX/ECX + stack h (jmp only)
+        extern ow_textbox_finish_win32 : proc   ; EAX record
+        extern ow_control_dirty_win32 : proc   ; EAX record
+        extern ow_control_sync_win32 : proc    ; EAX record
+        extern ow_scrollbar_dirty_win32 : proc ; EAX record
+        extern ow_scrollbar_sync_win32 : proc  ; EAX record
+        extern ow_container_ctor_win32 : proc ; EAX record
+        extern ow_container_finish_win32 : proc ; EAX record
+        extern ow_container_add_win32 : proc  ; EAX record, EDX item
         extern ow_spt_read_token_win32 : proc ; EAX FILE*, EDX token buffer
         extern ow_atoi_win32 : proc       ; EAX string, returns EAX
         extern ow_strcmp_win32 : proc     ; EAX a, EDX b
@@ -354,6 +521,99 @@ ow_hook_ff_close_ proc near
         ret
 ow_hook_ff_close_ endp
 
+        public ow_hook_ff_close_wrap_
+ow_hook_ff_close_wrap_ proc near
+        push    ebx
+        call    ow_ff_close_wrap_win32
+        pop     ebx
+        ret
+ow_hook_ff_close_wrap_ endp
+
+        public ow_hook_render_set_clip_range_
+ow_hook_render_set_clip_range_ proc near
+        call    ow_render_set_clip_range_win32
+        ret
+ow_hook_render_set_clip_range_ endp
+
+        public ow_hook_render_set_lod_divisor_
+ow_hook_render_set_lod_divisor_ proc near
+        call    ow_render_set_lod_divisor_win32
+        ret
+ow_hook_render_set_lod_divisor_ endp
+
+
+        public ow_hook_nuke_set_position_
+ow_hook_nuke_set_position_ proc near
+        push    ebx
+        call    ow_nuke_set_position_win32
+        pop     ebx
+        ret
+ow_hook_nuke_set_position_ endp
+
+        public ow_hook_nuke_set_level_
+ow_hook_nuke_set_level_ proc near
+        call    ow_nuke_set_level_win32
+        ret
+ow_hook_nuke_set_level_ endp
+
+        public ow_hook_d3d_is_enabled_
+ow_hook_d3d_is_enabled_ proc near
+        call    ow_d3d_is_enabled_win32
+        ret
+ow_hook_d3d_is_enabled_ endp
+
+        public ow_hook_display_is_565_
+ow_hook_display_is_565_ proc near
+        call    ow_display_is_565_win32
+        ret
+ow_hook_display_is_565_ endp
+
+        public ow_hook_render_mode_query_
+ow_hook_render_mode_query_ proc near
+        call    ow_render_mode_query_win32
+        ret
+ow_hook_render_mode_query_ endp
+
+        public ow_hook_free_tracked_allocs_
+ow_hook_free_tracked_allocs_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_free_tracked_allocs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_free_tracked_allocs_ endp
+
+        public ow_hook_convert_palette_alloc_
+ow_hook_convert_palette_alloc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_convert_palette_alloc_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_convert_palette_alloc_ endp
+
+        public ow_hook_pixel16_to_rgb_
+ow_hook_pixel16_to_rgb_ proc near
+        push    ebx
+        push    edx
+        call    ow_pixel16_to_rgb_win32
+        pop     edx
+        pop     ebx
+        ret
+ow_hook_pixel16_to_rgb_ endp
+
         public ow_hook_ff_close_entry_
 ow_hook_ff_close_entry_ proc near
         push    ecx
@@ -440,6 +700,1824 @@ ow_hook_spt_keyword_ proc near
         ret
 ow_hook_spt_keyword_ endp
 
+        public ow_hook_spt_common_
+ow_hook_spt_common_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_common_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_common_ endp
+
+        public ow_hook_spt_load_picture_
+ow_hook_spt_load_picture_ proc near
+        push    esi
+        call    ow_spt_load_picture_win32
+        pop     esi
+        ret
+ow_hook_spt_load_picture_ endp
+
+        public ow_hook_spt_parse_pictures_
+ow_hook_spt_parse_pictures_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_parse_pictures_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_parse_pictures_ endp
+
+        public ow_hook_spt_button_attrs_
+ow_hook_spt_button_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        call    ow_spt_button_attrs_win32
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_button_attrs_ endp
+
+        public ow_hook_spt_toggle_attrs_
+ow_hook_spt_toggle_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        call    ow_spt_toggle_attrs_win32
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_toggle_attrs_ endp
+
+        public ow_hook_spt_slider_attrs_
+ow_hook_spt_slider_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        call    ow_spt_slider_attrs_win32
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_slider_attrs_ endp
+
+        public ow_hook_spt_listbox_attrs_
+ow_hook_spt_listbox_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_listbox_attrs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_listbox_attrs_ endp
+
+        public ow_hook_label_set_text_
+ow_hook_label_set_text_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_label_set_text_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_label_set_text_ endp
+
+        public ow_hook_spt_parse_file_
+ow_hook_spt_parse_file_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_parse_file_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_spt_parse_file_ endp
+
+        public ow_hook_shell_screen_load_
+ow_hook_shell_screen_load_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_shell_screen_load_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_shell_screen_load_ endp
+
+; ow_regs9_neutral(fn EAX, args EDX) -> EAX. Calls a game
+; function with ow_cb_args (eax/edx/ebx/ecx + 5 stack words)
+; and restores ESP from EBP afterwards, so the callee's own
+; stack cleanup (ret N for any N, including plain ret) can
+; neither leak nor over-pop. Watcom callees preserve
+; ESI/EDI/EBP; EDI holds the target only until the call.
+        public ow_regs9_neutral_
+ow_regs9_neutral_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        mov     ebp, esp
+        mov     edi, eax
+        mov     esi, edx
+        push    dword ptr 20h[esi]
+        push    dword ptr 1ch[esi]
+        push    dword ptr 18h[esi]
+        push    dword ptr 14h[esi]
+        push    dword ptr 10h[esi]
+        mov     eax, dword ptr [esi]
+        mov     ebx, dword ptr 8[esi]
+        mov     ecx, dword ptr 0ch[esi]
+        mov     edx, dword ptr 4[esi]
+        call    edi
+        mov     esp, ebp
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_regs9_neutral_ endp
+
+        public ow_hook_live_unit_at_
+ow_hook_live_unit_at_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_live_unit_at_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_live_unit_at_ endp
+
+        public ow_hook_player_record_
+ow_hook_player_record_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_player_record_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_player_record_ endp
+
+        public ow_hook_world_get_
+ow_hook_world_get_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_world_get_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_world_get_ endp
+
+        public ow_hook_set_startup_callback_
+ow_hook_set_startup_callback_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_set_startup_callback_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_set_startup_callback_ endp
+
+        public ow_hook_frame_dt_ms_
+ow_hook_frame_dt_ms_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_frame_dt_ms_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_frame_dt_ms_ endp
+
+        public ow_hook_frame_scale_get_
+ow_hook_frame_scale_get_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_frame_scale_get_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_frame_scale_get_ endp
+
+        public ow_hook_spt_zero8_
+ow_hook_spt_zero8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_zero8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_spt_zero8_ endp
+
+        public ow_hook_cd_detect_discs_
+ow_hook_cd_detect_discs_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_cd_detect_discs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_cd_detect_discs_ endp
+
+        public ow_hook_cd_get_drive_
+ow_hook_cd_get_drive_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_cd_get_drive_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_cd_get_drive_ endp
+
+        public ow_hook_cd_require_disc_
+ow_hook_cd_require_disc_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_cd_require_disc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_cd_require_disc_ endp
+
+        public ow_hook_world_clear_ramps_
+ow_hook_world_clear_ramps_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_world_clear_ramps_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_world_clear_ramps_ endp
+
+        public ow_hook_sound_play_named_
+ow_hook_sound_play_named_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_play_named_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_sound_play_named_ endp
+
+        public ow_hook_voice_play_
+ow_hook_voice_play_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_voice_play_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_voice_play_ endp
+
+        public ow_hook_lightning_bolt_spawn_
+ow_hook_lightning_bolt_spawn_ proc near
+        jmp     ow_lightning_bolt_spawn_win32 ; stack kind arg must stay put: tail-jmp
+ow_hook_lightning_bolt_spawn_ endp
+
+        public ow_hook_string_load_
+ow_hook_string_load_ proc near
+        jmp     ow_string_load_win32 ; __cdecl varargs frame must stay put: tail-jmp
+ow_hook_string_load_ endp
+
+        public ow_hook_string_load_args_
+ow_hook_string_load_args_ proc near
+        jmp     ow_string_load_args_win32 ; __cdecl stack frame must stay put: tail-jmp
+ow_hook_string_load_args_ endp
+
+        public ow_hook_sound_set_fields_
+ow_hook_sound_set_fields_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_set_fields_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_sound_set_fields_ endp
+
+        public ow_hook_sound_event_4b679c_
+ow_hook_sound_event_4b679c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_event_4b679c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sound_event_4b679c_ endp
+
+        public ow_hook_sound_event_4b3544_
+ow_hook_sound_event_4b3544_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_event_4b3544_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sound_event_4b3544_ endp
+
+        public ow_hook_listbox_refresh_
+ow_hook_listbox_refresh_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_refresh_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listbox_refresh_ endp
+
+        public ow_hook_listview_finish_
+ow_hook_listview_finish_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_finish_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listview_finish_ endp
+
+        public ow_hook_scrollbar_rects_48b19c_
+ow_hook_scrollbar_rects_48b19c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_scrollbar_rects_48b19c_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_rects_48b19c_ endp
+
+        public ow_hook_sound_play_
+ow_hook_sound_play_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_play_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sound_play_ endp
+        public ow_hook_scrollbar_colour_k0_
+ow_hook_scrollbar_colour_k0_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k0_ endp
+
+
+        public ow_hook_scrollbar_colour_k1_
+ow_hook_scrollbar_colour_k1_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k1_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k1_ endp
+
+
+        public ow_hook_scrollbar_colour_k2_
+ow_hook_scrollbar_colour_k2_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k2_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k2_ endp
+
+
+        public ow_hook_scrollbar_colour_k3_
+ow_hook_scrollbar_colour_k3_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k3_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k3_ endp
+
+
+        public ow_hook_scrollbar_colour_k4_
+ow_hook_scrollbar_colour_k4_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k4_ endp
+
+
+        public ow_hook_scrollbar_colour_k5_
+ow_hook_scrollbar_colour_k5_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k5_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k5_ endp
+
+
+        public ow_hook_scrollbar_colour_k6_
+ow_hook_scrollbar_colour_k6_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k6_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k6_ endp
+
+
+        public ow_hook_scrollbar_colour_k7_
+ow_hook_scrollbar_colour_k7_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k7_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k7_ endp
+
+
+        public ow_hook_scrollbar_colour_k8_
+ow_hook_scrollbar_colour_k8_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k8_ endp
+
+
+        public ow_hook_scrollbar_colour_k9_
+ow_hook_scrollbar_colour_k9_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k9_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k9_ endp
+
+
+        public ow_hook_scrollbar_colour_k10_
+ow_hook_scrollbar_colour_k10_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_colour_k10_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_colour_k10_ endp
+
+
+        public ow_hook_scrollbar_store_170_
+ow_hook_scrollbar_store_170_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_170_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_170_ endp
+
+
+        public ow_hook_scrollbar_store_24c_
+ow_hook_scrollbar_store_24c_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_24c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_24c_ endp
+
+
+        public ow_hook_scrollbar_store_fc_
+ow_hook_scrollbar_store_fc_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_fc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_fc_ endp
+
+
+        public ow_hook_scrollbar_store_10c_
+ow_hook_scrollbar_store_10c_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_10c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_10c_ endp
+
+
+        public ow_hook_scrollbar_store_27c_
+ow_hook_scrollbar_store_27c_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_27c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_27c_ endp
+
+
+        public ow_hook_scrollbar_store_174_
+ow_hook_scrollbar_store_174_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_store_174_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_store_174_ endp
+
+
+        public ow_hook_scrollbar_pair_ec_
+ow_hook_scrollbar_pair_ec_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_pair_ec_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_pair_ec_ endp
+
+
+        public ow_hook_scrollbar_pair_104_
+ow_hook_scrollbar_pair_104_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_pair_104_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_pair_104_ endp
+
+
+        public ow_hook_scrollbar_pair_140_
+ow_hook_scrollbar_pair_140_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_pair_140_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_pair_140_ endp
+
+
+        public ow_hook_scrollbar_gated_238_
+ow_hook_scrollbar_gated_238_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_gated_238_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_scrollbar_gated_238_ endp
+
+        public ow_hook_listbox_colour_k0_
+ow_hook_listbox_colour_k0_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k0_ endp
+
+
+        public ow_hook_listbox_colour_k1_
+ow_hook_listbox_colour_k1_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k1_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k1_ endp
+
+
+        public ow_hook_listbox_colour_k2_
+ow_hook_listbox_colour_k2_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k2_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k2_ endp
+
+
+        public ow_hook_listbox_colour_k3_
+ow_hook_listbox_colour_k3_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k3_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k3_ endp
+
+
+        public ow_hook_listbox_colour_k4_
+ow_hook_listbox_colour_k4_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k4_ endp
+
+
+        public ow_hook_listbox_colour_k5_
+ow_hook_listbox_colour_k5_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k5_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k5_ endp
+
+
+        public ow_hook_listbox_colour_k6_
+ow_hook_listbox_colour_k6_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k6_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k6_ endp
+
+
+        public ow_hook_listbox_colour_k7_
+ow_hook_listbox_colour_k7_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k7_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k7_ endp
+
+
+        public ow_hook_listbox_colour_k8_
+ow_hook_listbox_colour_k8_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k8_ endp
+
+
+        public ow_hook_listbox_colour_k9_
+ow_hook_listbox_colour_k9_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_colour_k9_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_colour_k9_ endp
+
+
+        public ow_hook_listview_colour_k0_
+ow_hook_listview_colour_k0_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k0_ endp
+
+
+        public ow_hook_listview_colour_k1_
+ow_hook_listview_colour_k1_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k1_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k1_ endp
+
+
+        public ow_hook_listview_colour_k2_
+ow_hook_listview_colour_k2_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k2_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k2_ endp
+
+
+        public ow_hook_listview_colour_k3_
+ow_hook_listview_colour_k3_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k3_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k3_ endp
+
+
+        public ow_hook_listview_colour_k4_
+ow_hook_listview_colour_k4_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k4_ endp
+
+
+        public ow_hook_listview_colour_k5_
+ow_hook_listview_colour_k5_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k5_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k5_ endp
+
+
+        public ow_hook_listview_colour_k6_
+ow_hook_listview_colour_k6_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k6_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k6_ endp
+
+
+        public ow_hook_listview_colour_k7_
+ow_hook_listview_colour_k7_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k7_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k7_ endp
+
+
+        public ow_hook_listview_colour_k8_
+ow_hook_listview_colour_k8_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k8_ endp
+
+
+        public ow_hook_listview_colour_k9_
+ow_hook_listview_colour_k9_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_colour_k9_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_colour_k9_ endp
+
+
+        public ow_hook_listbox_quad_
+ow_hook_listbox_quad_ proc near
+        jmp     ow_listbox_quad_win32 ; stack arg must stay put: tail-jmp
+ow_hook_listbox_quad_ endp
+
+        public ow_hook_listview_quad_
+ow_hook_listview_quad_ proc near
+        jmp     ow_listview_quad_win32 ; stack arg must stay put: tail-jmp
+ow_hook_listview_quad_ endp
+
+
+        public ow_hook_listbox_set_gated_
+ow_hook_listbox_set_gated_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_set_gated_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_set_gated_ endp
+
+
+        public ow_hook_listview_set_gated_
+ow_hook_listview_set_gated_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_set_gated_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_set_gated_ endp
+
+
+        public ow_hook_listbox_store_
+ow_hook_listbox_store_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_store_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listbox_store_ endp
+
+
+        public ow_hook_listview_store_
+ow_hook_listview_store_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_store_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_listview_store_ endp
+
+
+        public ow_hook_sound_load_named_
+ow_hook_sound_load_named_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sound_load_named_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sound_load_named_ endp
+        public ow_hook_textbox_quad_
+ow_hook_textbox_quad_ proc near
+        jmp     ow_textbox_quad_win32 ; stack arg must stay put: tail-jmp
+ow_hook_textbox_quad_ endp
+
+
+        public ow_hook_textbox_set_473c_
+ow_hook_textbox_set_473c_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_set_473c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_set_473c_ endp
+
+
+        public ow_hook_textbox_set_4750_
+ow_hook_textbox_set_4750_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_set_4750_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_set_4750_ endp
+
+
+        public ow_hook_textbox_set_4758_
+ow_hook_textbox_set_4758_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_set_4758_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_set_4758_ endp
+
+
+        public ow_hook_textbox_colour_bg_normal_
+ow_hook_textbox_colour_bg_normal_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_bg_normal_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_bg_normal_ endp
+
+
+        public ow_hook_textbox_colour_bg_hilight_
+ow_hook_textbox_colour_bg_hilight_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_bg_hilight_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_bg_hilight_ endp
+
+
+        public ow_hook_textbox_colour_bg_focus_
+ow_hook_textbox_colour_bg_focus_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_bg_focus_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_bg_focus_ endp
+
+
+        public ow_hook_textbox_colour_bg_disabled_
+ow_hook_textbox_colour_bg_disabled_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_bg_disabled_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_bg_disabled_ endp
+
+
+        public ow_hook_textbox_colour_text_
+ow_hook_textbox_colour_text_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_text_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_text_ endp
+
+
+        public ow_hook_textbox_colour_hilight_
+ow_hook_textbox_colour_hilight_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_hilight_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_hilight_ endp
+
+
+        public ow_hook_textbox_colour_focus_
+ow_hook_textbox_colour_focus_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_focus_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_focus_ endp
+
+
+        public ow_hook_textbox_colour_disable_
+ow_hook_textbox_colour_disable_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_disable_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_disable_ endp
+
+
+        public ow_hook_textbox_colour_cursor_
+ow_hook_textbox_colour_cursor_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_colour_cursor_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_textbox_colour_cursor_ endp
+
+
+        public ow_hook_textbox_set_text_48c8_
+ow_hook_textbox_set_text_48c8_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_set_text_48c8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_set_text_48c8_ endp
+
+
+        public ow_hook_textbox_get_text_48f8_
+ow_hook_textbox_get_text_48f8_ proc near
+        push    ebx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_textbox_get_text_48f8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ebx
+        ret
+ow_hook_textbox_get_text_48f8_ endp
+
+
+        public ow_hook_local_player_
+ow_hook_local_player_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_local_player_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_local_player_ endp
+
+        public ow_hook_net_leader_4367cc_
+ow_hook_net_leader_4367cc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        call    ow_net_leader_4367cc_win32
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_leader_4367cc_ endp
+
+        public ow_hook_listbox_add_item_
+ow_hook_listbox_add_item_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_add_item_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listbox_add_item_ endp
+
+        public ow_hook_listbox_load_file_
+ow_hook_listbox_load_file_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_load_file_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listbox_load_file_ endp
+
+        public ow_hook_player_each_471c2c_
+ow_hook_player_each_471c2c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        call    ow_player_each_471c2c_win32
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_player_each_471c2c_ endp
+
+        public ow_hook_stat_add_436764_
+ow_hook_stat_add_436764_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_stat_add_436764_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_stat_add_436764_ endp
+
+        public ow_hook_stat_add_436778_
+ow_hook_stat_add_436778_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_stat_add_436778_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_stat_add_436778_ endp
+
+        public ow_hook_stat_add_43678c_
+ow_hook_stat_add_43678c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_stat_add_43678c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_stat_add_43678c_ endp
+
+        public ow_hook_stat_add_4367ac_
+ow_hook_stat_add_4367ac_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_stat_add_4367ac_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_stat_add_4367ac_ endp
+
+
+        public ow_hook_startup_callback_
+ow_hook_startup_callback_ proc near
+        push    edx
+        call    ow_startup_callback_win32
+        pop     edx
+        ret
+ow_hook_startup_callback_ endp
+
+        public ow_hook_input_state_
+ow_hook_input_state_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_input_state_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_input_state_ endp
+
+        public ow_hook_dd_enum_modes_callback_
+ow_hook_dd_enum_modes_callback_ proc near
+        jmp     ow_dd_enum_modes_win32 ; __stdcall stack frame must stay put: tail-jmp
+ow_hook_dd_enum_modes_callback_ endp
+
+        public ow_hook_sound_event_
+ow_hook_sound_event_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    ebp
+        call    ow_sound_event_win32
+        pop     ebp
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sound_event_ endp
+
+        public ow_hook_force_field_tick_
+ow_hook_force_field_tick_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_force_field_tick_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_force_field_tick_ endp
+
+        public ow_hook_nearest_track1_
+ow_hook_nearest_track1_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_nearest_track1_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_nearest_track1_ endp
+
+        public ow_hook_nearest_track2_
+ow_hook_nearest_track2_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_nearest_track2_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_nearest_track2_ endp
+
+        public ow_hook_player_spawn_finalize_
+ow_hook_player_spawn_finalize_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_player_spawn_finalize_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_player_spawn_finalize_ endp
+
+        public ow_hook_spt_pic_table_add_
+ow_hook_spt_pic_table_add_ proc near
+        push    ebx
+        push    ecx
+        call    ow_spt_pic_table_add_win32
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_spt_pic_table_add_ endp
+
+        public ow_hook_spt_runanimation_body_
+ow_hook_spt_runanimation_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_runanimation_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_runanimation_body_ endp
+
+        public ow_hook_spt_transrot_attrs_
+ow_hook_spt_transrot_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_transrot_attrs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_transrot_attrs_ endp
+
+        public ow_hook_spt_moveto_attrs_
+ow_hook_spt_moveto_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_moveto_attrs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_moveto_attrs_ endp
+
+        public ow_hook_spt_animation_body_
+ow_hook_spt_animation_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_animation_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_animation_body_ endp
+
+        public ow_hook_spt_object3d_attrs_
+ow_hook_spt_object3d_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        call    ow_spt_object3d_attrs_win32
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_object3d_attrs_ endp
+
+        public ow_hook_spt_object19_body_
+ow_hook_spt_object19_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_object19_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_object19_body_ endp
+
+        public ow_hook_spt_listview_attrs_
+ow_hook_spt_listview_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_listview_attrs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_listview_attrs_ endp
+
+        public ow_hook_spt_container_attrs_
+ow_hook_spt_container_attrs_ proc near
+        push    ecx
+        push    esi
+        call    ow_spt_container_attrs_win32
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_container_attrs_ endp
+
+        public ow_hook_spt_container_body_
+ow_hook_spt_container_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_container_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_container_body_ endp
+
+
+
+
+        public ow_hook_spt_listview_body_
+ow_hook_spt_listview_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_listview_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_listview_body_ endp
+
+        public ow_hook_spt_listbox_body_
+ow_hook_spt_listbox_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_listbox_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_listbox_body_ endp
+
+        public ow_hook_spt_scrollbar_attrs_
+ow_hook_spt_scrollbar_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        call    ow_spt_scrollbar_attrs_win32
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_scrollbar_attrs_ endp
+
+        public ow_hook_spt_scrollbar_body_
+ow_hook_spt_scrollbar_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_scrollbar_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_scrollbar_body_ endp
+
+        public ow_hook_spt_textbox_attrs_
+ow_hook_spt_textbox_attrs_ proc near
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_textbox_attrs_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        ret
+ow_hook_spt_textbox_attrs_ endp
+
+        public ow_hook_spt_textbox_body_
+ow_hook_spt_textbox_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_textbox_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_textbox_body_ endp
+
+        public ow_hook_spt_button_body_
+ow_hook_spt_button_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_button_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_button_body_ endp
+
+        public ow_hook_spt_toggle_body_
+ow_hook_spt_toggle_body_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_spt_toggle_body_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_hook_spt_toggle_body_ endp
+
         public ow_hook_control_ctor_
 ow_hook_control_ctor_ proc near
         push    edx
@@ -455,6 +2533,291 @@ ow_hook_label_ctor_ proc near
         pop     edx
         ret
 ow_hook_label_ctor_ endp
+
+        public ow_hook_scrollbar_ctor_
+ow_hook_scrollbar_ctor_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_scrollbar_ctor_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_ctor_ endp
+
+        public ow_hook_hscrollbar_ctor_
+ow_hook_hscrollbar_ctor_ proc near
+        call    ow_hscrollbar_ctor_win32
+        ret
+ow_hook_hscrollbar_ctor_ endp
+
+        public ow_hook_vscrollbar_ctor_
+ow_hook_vscrollbar_ctor_ proc near
+        call    ow_vscrollbar_ctor_win32
+        ret
+ow_hook_vscrollbar_ctor_ endp
+
+        public ow_hook_animation_ctor_
+ow_hook_animation_ctor_ proc near
+        push    ebx
+        push    edx
+        call    ow_animation_ctor_win32
+        pop     edx
+        pop     ebx
+        ret
+ow_hook_animation_ctor_ endp
+
+        public ow_hook_textbox_ctor_
+ow_hook_textbox_ctor_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_textbox_ctor_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_ctor_ endp
+
+        public ow_hook_listbox_ctor_
+ow_hook_listbox_ctor_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listbox_ctor_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listbox_ctor_ endp
+
+        public ow_hook_listview_ctor_
+ow_hook_listview_ctor_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        call    ow_listview_ctor_win32
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listview_ctor_ endp
+
+        public ow_hook_scrollbar_set_224_
+ow_hook_scrollbar_set_224_ proc near
+        call    ow_scrollbar_set_224_win32
+        ret
+ow_hook_scrollbar_set_224_ endp
+
+        public ow_hook_scrollbar_set_228_
+ow_hook_scrollbar_set_228_ proc near
+        call    ow_scrollbar_set_228_win32
+        ret
+ow_hook_scrollbar_set_228_ endp
+
+        public ow_hook_scrollbar_set_15c_
+ow_hook_scrollbar_set_15c_ proc near
+        call    ow_scrollbar_set_15c_win32
+        ret
+ow_hook_scrollbar_set_15c_ endp
+
+        public ow_hook_scrollbar_layout_a_
+ow_hook_scrollbar_layout_a_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_layout_a_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_layout_a_ endp
+
+        public ow_hook_scrollbar_layout_b_
+ow_hook_scrollbar_layout_b_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_layout_b_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_layout_b_ endp
+
+        public ow_hook_listview_item_init_
+ow_hook_listview_item_init_ proc near
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_listview_item_init_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listview_item_init_ endp
+
+        public ow_hook_scrollbar_set_27c_
+ow_hook_scrollbar_set_27c_ proc near
+        call    ow_scrollbar_set_27c_win32
+        ret
+ow_hook_scrollbar_set_27c_ endp
+
+        public ow_hook_scrollbar_thumb_
+ow_hook_scrollbar_thumb_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        call    ow_scrollbar_thumb_win32
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_thumb_ endp
+
+        public ow_hook_scrollbar_finish_
+ow_hook_scrollbar_finish_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_scrollbar_finish_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_finish_ endp
+
+        public ow_hook_scrollbar_set_rect_
+ow_hook_scrollbar_set_rect_ proc near
+        jmp     ow_scrollbar_set_rect_win32 ; 5th arg on the stack: tail-jmp
+ow_hook_scrollbar_set_rect_ endp
+
+        public ow_hook_textbox_finish_
+ow_hook_textbox_finish_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_textbox_finish_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_textbox_finish_ endp
+
+        public ow_hook_control_dirty_
+ow_hook_control_dirty_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        call    ow_control_dirty_win32
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_control_dirty_ endp
+
+        public ow_hook_control_sync_
+ow_hook_control_sync_ proc near
+        push    edx
+        call    ow_control_sync_win32
+        pop     edx
+        ret
+ow_hook_control_sync_ endp
+
+        public ow_hook_scrollbar_dirty_
+ow_hook_scrollbar_dirty_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        call    ow_scrollbar_dirty_win32
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_scrollbar_dirty_ endp
+
+        public ow_hook_scrollbar_sync_
+ow_hook_scrollbar_sync_ proc near
+        push    edx
+        call    ow_scrollbar_sync_win32
+        pop     edx
+        ret
+ow_hook_scrollbar_sync_ endp
+
+        public ow_hook_container_ctor_
+ow_hook_container_ctor_ proc near
+        push    ebx
+        push    edx
+        call    ow_container_ctor_win32
+        pop     edx
+        pop     ebx
+        ret
+ow_hook_container_ctor_ endp
+
+        public ow_hook_container_finish_
+ow_hook_container_finish_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_container_finish_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_container_finish_ endp
+
+        public ow_hook_container_add_
+ow_hook_container_add_ proc near
+        push    ebx
+        call    ow_container_add_win32
+        pop     ebx
+        ret
+ow_hook_container_add_ endp
 
         public ow_hook_spt_read_token_
 ow_hook_spt_read_token_ proc near

@@ -343,6 +343,15 @@ int main(void)
         expect_ptr("close table zeroed", arc.table, NULL);
         expect_ptr("close slots zeroed", arc.slots, NULL);
         expect_i("close data_size kept", (int32_t)arc.data_size, 7);
+        /* close_wrap returns the archive pointer unchanged */
+        build_archive();
+        arc.file_handle = 0x1111;
+        arc.mapping_handle = 0x2222;
+        ops_len = 0;
+        ops_log[0] = '\0';
+        expect_ptr("close_wrap returns arc",
+                   ow_ff_close_wrap(&arc, &test_ops), &arc);
+        expect_i("close_wrap closed", (int32_t)arc.file_handle, 0);
     }
     /* ff_close_entry / ff_tell */
     {

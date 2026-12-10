@@ -119,3 +119,114 @@ uint32_t ow_colour_lerp(float a, float b, float c, uint32_t colour1,
     uint32_t bl = (uint32_t)lerp_channel(colour1, colour2, 0, t);
     return ((r & 0xFFu) << 16) | ((g & 0xFFu) << 8) | (bl & 0xFFu);
 }
+
+void ow_render_set_clip_range(float *clip_range, int32_t value)
+{
+    *clip_range = (float)value;
+}
+
+void ow_render_set_lod_divisor(int32_t *lod_divisor, int32_t value)
+{
+    *lod_divisor = value;
+}
+
+
+void ow_nuke_set_position(uint8_t *nuke, const int32_t pos[3])
+{
+    memcpy(nuke + 0x14, pos, 12);
+}
+
+void ow_nuke_set_level(uint8_t *nuke, int32_t level,
+                       const double *scale)
+{
+    int32_t half = level >> 1;
+    float f;
+    memcpy(nuke + 0x48, &half, 4);
+    f = (float)((double)half * *scale);
+    memcpy(nuke + 0x70, &f, 4);
+}
+
+int32_t ow_d3d_is_enabled(const ow_render_ops *ops)
+{
+    return ren_call(ops, 0x4F0A24, 0, 0, 0, 0) != 0 ? 1 : 0;
+}
+
+int32_t ow_display_is_565(const uint8_t *flag)
+{
+    return (int32_t)*flag;
+}
+
+int32_t ow_render_mode_query(const int32_t *mode)
+{
+    return *mode;
+}
+
+void ow_free_tracked_allocs(const ow_tracked_globals *g,
+                            const ow_render_ops *ops)
+{
+    int32_t i;
+    if (*g->count > 0) {
+        for (i = 0; i < *g->count; i++) {
+            uint8_t *p = g->list[i];
+            if (p != NULL) {
+                (void)ren_call(ops, 0x4F4BAF,
+                               (int32_t)(uintptr_t)(p - 0x2000),
+                               0, 0, 0);
+                g->list[i] = NULL;
+            }
+        }
+    }
+    *g->count = 0;
+}
+
+int32_t ow_convert_palette_alloc(const void *palette,
+                                 const ow_palette_globals *g,
+                                 const ow_render_ops *ops)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)palette;
+    a.edx = 0x20;
+    a.ebx = 0x100;
+    a.ecx = *g->field_2ac;
+    a.stack[0] = *g->field_41c;
+    a.stack[1] = *g->field_428;
+    a.stack[2] = *g->field_420;
+    a.stack[3] = *g->field_424;
+    return ops->call_regs(0x4FEDB8, &a);
+}
+
+uint32_t ow_pixel16_to_rgb(uint32_t texel, const uint8_t *is565)
+{
+    uint32_t b = (texel & 0x1Fu) << 3;
+    uint32_t r, g;
+    if (*is565 == 0) {
+        r = ((texel >> 10) & 0x1Fu) << 3;
+        g = ((texel >> 5) & 0x1Fu) << 3;
+    } else {
+        r = (texel >> 8) & 0xF8u;
+        g = ((texel >> 5) & 0x3Fu) << 2;
+    }
+    return (r << 16) | (g << 8) | b;
+}
+
+/* dd_enum_modes_callback (0x4F0304) - see header. */
+int32_t ow_dd_enum_modes_callback(const uint8_t *desc,
+                                  uint32_t *ctx)
+{
+    uint32_t count;
+    uint32_t width;
+    if (ren_rd32(desc, 0x54) != 0x10)
+        return 1;
+    count = ctx[0];
+    if ((int32_t)count >= 0x1E)
+        return 1;
+    width = ren_rd32(desc, 0xC);
+    if (width > 0x280u)
+        return 1;
+    ctx[1 + count * 3] = width;
+    ctx[2 + count * 3] = ren_rd32(desc, 8);
+    ctx[3 + count * 3] = ren_rd32(desc, 0x54);
+    ctx[0] = count + 1;
+    return 1;
+}

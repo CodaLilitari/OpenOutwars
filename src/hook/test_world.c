@@ -828,6 +828,24 @@ int main(int argc, char **argv)
     fog_cases();
     settings_cases();
 
+    {
+        static uint8_t wbuf[16];
+        expect_i("world get identity",
+                 (int32_t)(uintptr_t)ow_world_get(wbuf),
+                 (int32_t)(uintptr_t)wbuf);
+    }
+
+    {
+        static uint8_t wld[0xB550];
+        memset(wld, 0xEE, sizeof wld);
+        ow_world_clear_ramps(wld);
+        expect_i("clear ramps B540", (int32_t)get32(wld, 0xB540), 0);
+        expect_i("clear ramps B544", (int32_t)get32(wld, 0xB544), 0);
+        expect_i("clear ramps B548", (int32_t)get32(wld, 0xB548), 0);
+        expect_i("clear ramps neighbor kept", wld[0xB53F], 0xEE);
+        expect_i("clear ramps neighbor kept2", wld[0xB54C], 0xEE);
+    }
+
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
 }

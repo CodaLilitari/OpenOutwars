@@ -2493,6 +2493,57 @@ uint8_t *ow_live_unit_at(int32_t index, const ow_action_globals *g)
     return g->live_table[index];
 }
 
+/* player_record (0x47271C): imul eax,0x48E4 then add
+ * the base, both wrapping at 32 bits like the game. */
+uint8_t *ow_player_record(int32_t index, uint8_t *records)
+{
+    return records + (size_t)(uint32_t)(index * 0x48E4);
+}
+
+/* set_startup_callback (0x4CCAF8): one store, EAX
+ * back out unchanged. */
+void *ow_set_startup_callback(void *cb, void **slot)
+{
+    *slot = cb;
+    return cb;
+}
+
+/* local_player (0x435AF0): the current-player
+ * dword at 0x527C44. */
+int32_t ow_local_player(const int32_t *current)
+{
+    return *current;
+}
+
+/* The stat adders at 0x436764..0x4367AC. */
+void ow_stat_add_436764(int32_t index, int32_t value,
+                        int32_t *table)
+{
+    if (index >= 0 && index < 8)
+        table[index] += value;
+}
+
+void ow_stat_add_436778(int32_t index, int32_t value,
+                        int32_t *table)
+{
+    if (index >= 0 && index < 8)
+        table[index] += value;
+}
+
+void ow_stat_add_43678c(int32_t a, int32_t b, int32_t value,
+                        int32_t *table)
+{
+    if (a >= 0 && a < 8 && b >= 0 && b < 8)
+        table[a * 8 + b] += value;
+}
+
+void ow_stat_add_4367ac(int32_t a, int32_t b, int32_t value,
+                        int32_t *table)
+{
+    if (a >= 0 && a < 8 && b >= 0 && b < 8)
+        table[a * 8 + b] += value;
+}
+
 /* last live unit whose .mis index byte matches, or NULL */
 static uint8_t *find_mis_unit(int32_t mis_index,
                               const ow_action_globals *g)
@@ -3708,4 +3759,756 @@ void ow_mission_end_queue_clear(const ow_end_queue_globals *g)
     }
     *g->flag = 0;
     *g->count = 0;
+}
+
+/* lightning_bolt_spawn (0x43852C) - see the header
+ * comment for the shape. The threshold read is the
+ * game's unaligned stride-8 dword at table+1 taken
+ * signed from its top byte. */
+void ow_lightning_bolt_spawn(uint8_t *slot_data,
+                             const int32_t *start,
+                             uint8_t *bolt, int32_t len_word,
+                             int32_t kind_arg,
+                             const ow_lightning_globals *g)
+{
+    int32_t kind = (int8_t)kind_arg;
+    uint8_t *dst;
+    bolt[0] = 0;
+    if (kind > 2)
+        kind = 0;
+    if ((int8_t)g->bolt_table[(size_t)kind * 8] < 1)
+        return;
+    bolt[0xD4] = 0;
+    wr32(bolt, 0xD0, 0);
+    bolt[0] = 1;
+    {
+        uint16_t w = (uint16_t)len_word;
+        memcpy(bolt + 0xD6, &w, 2);
+    }
+    bolt[0xD8] = (uint8_t)kind;
+    wr32(bolt, 0xDC, (uint32_t)(uintptr_t)slot_data);
+    wr32(bolt, 0xE0, (uint32_t)start[0]);
+    wr32(bolt, 0xE4, (uint32_t)start[1]);
+    wr32(bolt, 0xE8, (uint32_t)start[2]);
+    dst = bolt;
+    do {
+        wr32(dst, 4, rd32(slot_data));
+        wr32(dst, 8, rd32(slot_data + 4));
+        dst += 12;
+        wr32(dst, 0, rd32(slot_data + 8));
+    } while (dst != bolt + 0xCC);
+    wr32(slot_data, 0x24, (uint32_t)(uintptr_t)bolt);
+    bolt[0xD9] = 0;
+}
+
+/* sound_play_named (0x4B631C) over the three sound
+ * helpers by VA: 0x4D2EE4 (exists, AL), 0x4D2F20
+ * (load), 0x4D32E0 (play). */
+static int32_t snd_call(const ow_sound_ops *ops, uint32_t va,
+                        int32_t eax, int32_t edx, int32_t ebx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    return ops->call_regs(va, &a);
+}
+
+int32_t ow_sound_play_named(const char *path, int32_t slot,
+                            int32_t flag_ecx,
+                            const ow_sound_globals *g,
+                            const ow_sound_ops *ops)
+{
+    int32_t loaded = 0;
+    int32_t result = 0;
+    if ((uint8_t)snd_call(ops, 0x4D2EE4,
+                          (int32_t)*g->snd_obj, slot, 0) == 0)
+        loaded = snd_call(ops, 0x4D2F20,
+                          (int32_t)*g->snd_obj,
+                          (int32_t)(uintptr_t)path, slot);
+    result = loaded;
+    if (loaded == 0) {
+        if ((uint8_t)flag_ecx != 0) {
+            int32_t fb = 0;
+            if ((uint8_t)snd_call(ops, 0x4D2EE4,
+                                  (int32_t)*g->snd_obj,
+                                  0x3039, 0) == 0)
+                fb = snd_call(ops, 0x4D2F20,
+                              (int32_t)*g->snd_obj,
+                              (int32_t)(uintptr_t)g->fallback_wav,
+                              0x3039);
+            if (fb == 0)
+                (void)snd_call(ops, 0x4D32E0,
+                               (int32_t)*g->snd_obj, 0x3039, 0);
+        }
+        result = snd_call(ops, 0x4D32E0,
+                          (int32_t)*g->snd_obj, slot, 0);
+    }
+    if (slot == 0x29E)
+        *g->flag_f8c1c8 = 1;
+    return result;
+}
+
+/* voice_play (0x487A10): name-table pick, bounded
+ * "voices\%s" formatting (the game sprintf's into a
+ * 0x100 frame), then sound_play_named at slot
+ * id+0x258 with ECX 0. */
+static const char *voice_name(const uint8_t *table, int32_t id)
+{
+    return (const char *)(uintptr_t)rd32(table
+                                         + (size_t)id * 4);
+}
+
+void ow_voice_play(int32_t voice_id, int32_t selector,
+                   const ow_voice_globals *g,
+                   const ow_voice_ops *ops,
+                   const ow_sound_globals *sg,
+                   const ow_sound_ops *sops)
+{
+    char buf[0x100];
+    const char *name;
+    const char *fmt;
+    size_t n = 0;
+    size_t i;
+    if (voice_id < 0)
+        voice_id = 0;
+    if (voice_id >= 0x32) {
+        name = voice_name(g->names_hi, voice_id);
+        fmt = g->fmt_hi;
+    } else if (selector == -1) {
+        const uint8_t *rec = ow_player_record(
+            ops->local_player(), g->player_records);
+        if (rec[0x46] != 0) {
+            name = voice_name(g->names_b, voice_id);
+            fmt = g->fmt_local_b;
+        } else {
+            name = voice_name(g->names_a, voice_id);
+            fmt = g->fmt_local_a;
+        }
+    } else if (selector == 0) {
+        name = voice_name(g->names_a, voice_id);
+        fmt = g->fmt_sel0;
+    } else {
+        name = voice_name(g->names_b, voice_id);
+        fmt = g->fmt_sel_other;
+    }
+    for (i = 0; fmt[i] != '\0' && n + 1 < sizeof buf; i++) {
+        if (fmt[i] == '%' && fmt[i + 1] == 's') {
+            size_t k;
+            for (k = 0; name[k] != '\0' && n + 1 < sizeof buf;
+                 k++)
+                buf[n++] = name[k];
+            i++;
+        } else {
+            buf[n++] = fmt[i];
+        }
+    }
+    buf[n] = '\0';
+    (void)ow_sound_play_named(buf, voice_id + 0x258, 0, sg,
+                              sops);
+}
+
+/* string_load (0x4D9BB4) - see header comment. The
+ * local args slot and its post-call zeroing mirror
+ * the game's stack construction byte for byte. */
+int32_t ow_string_load(void *handle, int32_t id, char *buf,
+                       int32_t bufsize, const void *insert_args,
+                       const ow_string_load_ops *ops)
+{
+    char fmt[0x400];
+    const void *args_slot;
+    int32_t result;
+    if (handle == NULL)
+        return 0;
+    if (ops->load_string(handle, id, fmt, 0x400) == 0)
+        return 0;
+    args_slot = insert_args;
+    result = ops->format_message(fmt, buf, bufsize, &args_slot);
+    args_slot = NULL;
+    (void)args_slot;
+    return result;
+}
+
+/* string_load_args (0x4D9C3C): the same two-step
+ * with the arguments pointer supplied by the
+ * caller instead of a synthesized local slot. */
+int32_t ow_string_load_args(void *handle, int32_t id, char *buf,
+                            int32_t bufsize, const void *args,
+                            const ow_string_load_ops *ops)
+{
+    char fmt[0x400];
+    if (handle == NULL)
+        return 0;
+    if (ops->load_string(handle, id, fmt, 0x400) == 0)
+        return 0;
+    return ops->format_message(fmt, buf, bufsize, args);
+}
+
+/* sound_event (0x4AEC04): the mode store lands
+ * before the switch, as in the game. */
+void ow_sound_event(int32_t mode,
+                    const ow_sound_event_globals *g,
+                    const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    *g->mode_store = mode;
+    switch (mode) {
+    case 1:
+        *g->flag_9c6f = 1;
+        break;
+    case 2:
+        *g->snd_id = 0x92;
+        memset(&a, 0, sizeof a);
+        (void)ops->call_regs(0x4AE6B4, &a);
+        *g->flag_9c71 = 1;
+        break;
+    case 3:
+        *g->flag_c108 = 0x7F;
+        *g->flag_c238 = 1;
+        *g->flag_9c70 = 1;
+        break;
+    case 4:
+        *g->flag_c1c8 = 1;
+        break;
+    case 5:
+        *g->snd_id = 0x54;
+        memset(&a, 0, sizeof a);
+        (void)ops->call_regs(0x4AE6B4, &a);
+        *g->snd_id = 0x4E;
+        memset(&a, 0, sizeof a);
+        (void)ops->call_regs(0x4AE6B4, &a);
+        break;
+    case 6:
+        *g->field_9c50 = 0;
+        *g->flag_c1c9 = 1;
+        break;
+    case 7:
+        *g->flag_9c87 = 1;
+        break;
+    default:
+        break;
+    }
+}
+
+/* The one-slot nearest tracker shared by
+ * force_field_tick (0x4AEE20) and the 0x4AEDCC
+ * sibling. */
+static void nearest1_run(const int32_t *pos,
+                         const ow_nearest1_globals *g)
+{
+    if (*g->flag == 0) {
+        *g->flag = 1;
+        memcpy(g->slot, pos, 12);
+        return;
+    }
+    if (ow_vec3_distance(pos, g->target)
+        < ow_vec3_distance(g->slot, g->target)) {
+        *g->flag = 1;
+        memcpy(g->slot, pos, 12);
+    }
+}
+
+void ow_nearest_track1(const int32_t *pos,
+                       const ow_nearest1_globals *g)
+{
+    nearest1_run(pos, g);
+}
+
+void ow_force_field_tick(const int32_t *pos,
+                         const ow_nearest1_globals *g)
+{
+    nearest1_run(pos, g);
+}
+
+/* The two-slot nearest tracker (0x4AECC4). */
+void ow_nearest_track2(const int32_t *pos,
+                       const ow_nearest2_globals *g)
+{
+    int32_t da, db, dp;
+    if (*g->flag_a == 0) {
+        *g->flag_a = 1;
+        memcpy(g->slot_a, pos, 12);
+        return;
+    }
+    if (*g->flag_b == 0) {
+        da = ow_vec3_distance(g->slot_a, g->target);
+        dp = ow_vec3_distance(pos, g->target);
+        if (dp < da) {
+            memcpy(g->slot_b, g->slot_a, 12);
+            *g->flag_a = 1;
+            *g->flag_b = 1;
+            memcpy(g->slot_a, pos, 12);
+            return;
+        }
+        *g->flag_b = 1;
+        memcpy(g->slot_b, pos, 12);
+        return;
+    }
+    da = ow_vec3_distance(g->slot_a, g->target);
+    db = ow_vec3_distance(g->slot_b, g->target);
+    dp = ow_vec3_distance(pos, g->target);
+    if (dp < da) {
+        memcpy(g->slot_b, g->slot_a, 12);
+        *g->flag_a = 1;
+        *g->flag_b = 1;
+        memcpy(g->slot_a, pos, 12);
+        return;
+    }
+    if (dp < db) {
+        *g->flag_b = 1;
+        memcpy(g->slot_b, pos, 12);
+    }
+}
+
+/* player_spawn_finalize (0x482940) - see header. The
+ * inner walk re-reads the entry sub-count and the
+ * out count per byte, as the game does. */
+void ow_player_spawn_finalize(const ow_spawn_finalize_globals *g)
+{
+    int32_t count = *g->count;
+    int32_t off;
+    if (count <= 0)
+        return;
+    for (off = 0; off < count * 16; off += 16) {
+        uint8_t type = g->entries[off];
+        int32_t i;
+        if (type != 2 && type != 3)
+            continue;
+        for (i = 0; i < g->entries[off + 1]; i++) {
+            uint8_t n = *g->out_count;
+            if (n >= 0x18)
+                continue;
+            g->out[n] = g->entries[off + 2 + i];
+            *g->out_count = (uint8_t)(n + 1);
+        }
+    }
+}
+
+/* sound_set_fields (0x4B34E4) and the stop-all
+ * event at 0x4B679C - see the header comments. */
+void ow_sound_set_fields(int32_t state, int32_t edx_val,
+                         int32_t ebx_val,
+                         const ow_sound_set_fields_globals *g,
+                         const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    *g->field_c096 = (uint16_t)ebx_val;
+    *g->flag_c098 = (uint8_t)((uint16_t)edx_val != 0);
+    memset(&a, 0, sizeof a);
+    a.eax = state;
+    (void)ops->call_regs(0x4B0480, &a);
+    memset(&a, 0, sizeof a);
+    a.eax = state;
+    if ((int8_t)ops->call_regs(0x4B2B78, &a) != 0) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = 1;
+        (void)ops->call_regs(0x4D288C, &a);
+        *g->field_c1d4 = -1;
+        *g->field_c1d8 = -1;
+        *g->flag_c23a = 0;
+    } else {
+        memset(&a, 0, sizeof a);
+        a.eax = state;
+        (void)ops->call_regs(0x4B35FC, &a);
+    }
+}
+
+void ow_sound_event_4b679c(int32_t state,
+                           const ow_sound_stop_globals *g,
+                           const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    int32_t i;
+    for (i = 0; i < 0x32; i++) {
+        memset(&a, 0, sizeof a);
+        a.eax = state;
+        a.edx = i;
+        (void)ops->call_regs(0x4B6C1C, &a);
+    }
+    *g->flag_c004 = 0;
+    memset(&a, 0, sizeof a);
+    a.eax = state;
+    (void)ops->call_regs(0x4B6838, &a);
+    for (i = 0; i < 0x32; i++) {
+        int32_t loaded;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = i;
+        loaded = ops->call_regs(0x4D2EE4, &a);
+        if ((uint8_t)loaded == 0)
+            continue;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = i;
+        (void)ops->call_regs(0x4D31D4, &a);
+    }
+    if (*g->flag_9dfc != 0xFF) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = *g->field_9df9 >> 0x18;
+        (void)ops->call_regs(0x4D2200, &a);
+        *g->flag_9dfc = 0xFF;
+    }
+}
+
+/* sound_event_4b3544 (0x4B3544) - see header. */
+void ow_sound_event_4b3544(int32_t state,
+                           const ow_sound_event3544_globals *g,
+                           const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    int32_t i;
+    int32_t result = 0;
+    uint16_t neg1 = 0xFFFF;
+    memset(&a, 0, sizeof a);
+    a.eax = state;
+    (void)ops->call_regs(0x4B343C, &a);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)*g->snd_obj;
+    a.edx = 1;
+    (void)ops->call_regs(0x4D288C, &a);
+    *g->flag_c23a = 0;
+    *g->field_c1d4 = -1;
+    *g->field_c1d8 = -1;
+    if ((*g->field_c094 >> 0x10) != 0x1A) {
+        for (i = 0; i < 0x32; i++) {
+            memset(&a, 0, sizeof a);
+            a.eax = state;
+            a.edx = i;
+            (void)ops->call_regs(0x4B6C1C, &a);
+        }
+    }
+    memcpy((uint8_t *)g->field_c094, &neg1, 2);
+    memcpy((uint8_t *)g->field_c094 + 2, &neg1, 2);
+    *g->flag_c098 = 0;
+    *g->field_9c44 = 0;
+    *g->flag_c004 = 0;
+    memset(&a, 0, sizeof a);
+    a.eax = state;
+    (void)ops->call_regs(0x4B6838, &a);
+    for (i = 0; i < 0x32; i++) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = i;
+        result = ops->call_regs(0x4D2EE4, &a);
+        if ((uint8_t)result == 0)
+            continue;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*g->snd_obj;
+        a.edx = i;
+        result = ops->call_regs(0x4D31D4, &a);
+    }
+    memset(&a, 0, sizeof a);
+    a.eax = result;
+    (void)ops->call_regs(0x4F9630, &a);
+}
+
+/* sound_play (0x4AE6B4) - see header comment. */
+void ow_sound_play(int32_t flag_al,
+                   const ow_sound_play_globals *g,
+                   const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    char frame[0x12C];
+    int32_t id;
+    int32_t result;
+    const uint8_t *entry;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)*g->snd_obj;
+    if (ops->call_regs(0x4D03CC, &a) == 0)
+        return;
+    id = *g->snd_id;
+    if (id == -1)
+        return;
+    if ((uint8_t)flag_al == 0
+        && (id == 0xA0 || id == 0xA1 || id == 0xA2 || id == 0xA3
+            || id == 0x93 || id == 0x94))
+        *g->flag_c23b = 1;
+    entry = g->table + (size_t)id * 24;
+    {
+        uint16_t w;
+        memcpy(&w, entry, 2);
+        *g->out_w0 = w;
+        memcpy(&w, entry + 2, 2);
+        *g->out_w1 = w;
+    }
+    *g->out_266c = (int32_t)rd32(entry + 4);
+    if (id == 0x77) {
+        if (*g->field_52bc18 == 5) {
+            *g->out_2678 = 0x258;
+            *g->out_2674 = 1;
+        } else {
+            *g->out_2678 = 0x44C;
+            *g->out_2674 = 1;
+        }
+    } else if ((id == 0x22 || id == 0x28 || id == 0x2B)
+               && *g->flag_c23b != 0
+               && (*g->field_c092 >> 0x10) == 0x19) {
+        *g->out_2678 = -1;
+        *g->out_267c = (int32_t)0x3E800000;
+        *g->out_2674 = 0x25F;
+    } else if (id == 0x52 && *g->field_2660 != 1) {
+        *g->out_2678 = -1;
+        *g->out_267c = (int32_t)0x3F000000;
+        *g->out_2674 = 0x1F;
+    } else {
+        *g->out_267c = (int32_t)rd32(entry + 0x10);
+        *g->out_2674 = (int32_t)rd32(entry + 8);
+        *g->out_2678 = (int32_t)rd32(entry + 0xC);
+    }
+    if (id == 0x88) {
+        *g->flag_9c69 = 1;
+        goto tail;
+    }
+    if (id == 0x38) {
+        *g->flag_c018 = 1;
+        goto tail;
+    }
+    if (id == 0x99) {
+        int32_t s = *g->field_9c50;
+        int32_t vol;
+        if (s <= 0x7F) {
+            vol = 94 * s / 0x7F + 0x21;
+        } else {
+            vol = 94 * (0x7F - s) / 0x7F + 0x7F;
+            if (s >= 0xFF)
+                *g->field_9c50 = 0;
+        }
+        vol = (int8_t)vol;
+        if (vol > 0x63)
+            vol = 0x63;
+        if (vol <= 0)
+            vol = 0;
+        *g->out_2668 = vol;
+    }
+tail:
+    result = 0;
+    if (id == 0x49) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)frame;
+        a.edx = 1;
+        (void)ops->call_regs(0x4828A8, &a);
+        result = ow_strcmp(frame, g->str_523b1a);
+        if (result == 0
+            && *g->field_c2cc <= -0x514) {
+            memset(&a, 0, sizeof a);
+            a.eax = result;
+            (void)ops->call_regs(0x4CD1D4, &a);
+            return;
+        }
+    }
+    memset(&a, 0, sizeof a);
+    a.eax = result;
+    if ((uint8_t)flag_al != 0)
+        result = ops->call_regs(0x4CCCD8, &a);
+    else
+        result = ops->call_regs(0x4CCDE0, &a);
+    memset(&a, 0, sizeof a);
+    a.eax = result;
+    (void)ops->call_regs(0x4CD1D4, &a);
+}
+
+/* startup_callback (0x44425C) - see header. */
+void ow_startup_callback(int32_t code,
+                         const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    int32_t d = code - 1;
+    memset(&a, 0, sizeof a);
+    if (d < 0x1F4) {
+        a.eax = code;
+        (void)ops->call_regs(0x452100, &a);
+    } else if (d < 0x3E8) {
+        a.eax = code - 0x1F5;
+        (void)ops->call_regs(0x474640, &a);
+    }
+}
+
+/* input_state (0x4CDC84) - see header comment. */
+int32_t ow_input_state(int32_t binding, int32_t source,
+                       uint8_t *state_table,
+                       const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    int32_t result;
+    uint8_t acc;
+    if (source == 0) {
+        if (binding == 7) {
+            memset(&a, 0, sizeof a);
+            a.eax = binding;
+            result = ops->call_regs(0x4F3BB0, &a);
+            acc = (uint8_t)result;
+            memset(&a, 0, sizeof a);
+            a.eax = result;
+            result = ops->call_regs(0x4E6354, &a);
+            acc = (uint8_t)(acc | (uint8_t)result);
+            memset(&a, 0, sizeof a);
+            a.eax = result;
+            result = ops->call_regs(0x4F37F0, &a);
+            acc = (uint8_t)(acc | (uint8_t)result);
+            return (result & ~0xFF) | acc;
+        }
+        {
+            int32_t idx = (uint8_t)binding;
+            memset(&a, 0, sizeof a);
+            a.eax = idx;
+            result = ops->call_regs(0x4F380C, &a);
+            acc = (uint8_t)result;
+            memset(&a, 0, sizeof a);
+            a.eax = idx;
+            result = ops->call_regs(0x4F3C7C, &a);
+            acc = (uint8_t)(acc | (uint8_t)result);
+            memset(&a, 0, sizeof a);
+            a.eax = idx;
+            result = ops->call_regs(0x4E6960, &a);
+            acc = (uint8_t)(acc | (uint8_t)result);
+            state_table[binding * 8 + source] = acc;
+            return (result & ~0xFF) | acc;
+        }
+    }
+    if (source >= 8 || source <= 0)
+        return binding & ~0xFF;
+    return (binding & ~0xFF)
+        | state_table[binding * 8 + source];
+}
+
+/* sound_load_named (0x4B63B4) - see header. The
+ * S() offsets are VA-0x523ECF into the name/GRY
+ * string cluster. */
+#define SLN_S(off) (g->str_base + (off))
+
+void ow_sound_load_named(const char *name,
+                         const ow_sound_load_globals *g,
+                         const ow_sound_ops *ops)
+{
+    char buf[16];
+    int32_t matched = 1;
+    strcpy(buf, SLN_S(0x000)); /* sentinel template */
+    if (ow_ff_stricmp(name, SLN_S(0x010)) == 0
+        || ow_ff_stricmp(name, SLN_S(0x017)) == 0) {
+        *g->flag_9dfc = 0x0B;
+        strcpy(buf, SLN_S(0x01E));
+    } else if (ow_ff_stricmp(name, SLN_S(0x029)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x030)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x037)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x03D)) == 0) {
+        if (ow_ff_stricmp(name, SLN_S(0x043)) == 0)
+            *g->field_52bc18 = 5;
+        else if (ow_ff_stricmp(name, SLN_S(0x04A)) == 0)
+            *g->field_52bc18 = 4;
+        *g->flag_9dfc = 0x1C;
+        strcpy(buf, SLN_S(0x051));
+    } else if (ow_ff_stricmp(name, SLN_S(0x05B)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x062)) == 0) {
+        *g->flag_9c84 = (uint8_t)(
+            ow_ff_stricmp(name, SLN_S(0x069)) == 0);
+        *g->flag_9dfc = 0x18;
+        strcpy(buf, SLN_S(0x070));
+    } else if (ow_ff_stricmp(name, SLN_S(0x07B)) == 0) {
+        *g->flag_9dfc = 0x19;
+        strcpy(buf, SLN_S(0x081));
+    } else if (ow_ff_stricmp(name, SLN_S(0x08C)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x094)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x09C)) == 0) {
+        *g->flag_9dfc = 4;
+        strcpy(buf, SLN_S(0x0A3));
+    } else if (ow_ff_stricmp(name, SLN_S(0x0AE)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x0B6)) == 0) {
+        *g->flag_9dfc = 7;
+        strcpy(buf, SLN_S(0x0BE));
+    } else if (ow_ff_stricmp(name, SLN_S(0x0C9)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x0D1)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x0D9)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x0E0)) == 0) {
+        if (ow_ff_stricmp(name, SLN_S(0x0E7)) == 0)
+            *g->field_52bc18 = 2;
+        *g->flag_9dfc = 9;
+        strcpy(buf, SLN_S(0x0EE));
+    } else if (ow_ff_stricmp(name, SLN_S(0x0F9)) == 0) {
+        *g->flag_9dfc = 0x0F;
+        strcpy(buf, SLN_S(0x0FF));
+    } else if (ow_ff_stricmp(name, SLN_S(0x10A)) == 0) {
+        *g->flag_9c73 = 1;
+        *g->flag_9dfc = 0x10;
+        strcpy(buf, SLN_S(0x110));
+    } else if (ow_ff_stricmp(name, SLN_S(0x11B)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x121)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x127)) == 0) {
+        if (ow_ff_stricmp(name, SLN_S(0x12D)) == 0)
+            *g->field_52bc14 = 2;
+        else
+            *g->field_52bc14 = 0;
+        *g->flag_9dfc = 0x14;
+        strcpy(buf, SLN_S(0x133));
+    } else if (ow_ff_stricmp(name, SLN_S(0x13E)) == 0
+               || ow_ff_stricmp(name, SLN_S(0x145)) == 0) {
+        *g->field_52bc14 = 1;
+    } else if (ow_ff_stricmp(name, SLN_S(0x14C)) == 0) {
+        *g->flag_9c86 = 1;
+    } else {
+        *g->flag_9dfc = 0xFF;
+        matched = 0;
+    }
+    if (matched && strcmp(buf, SLN_S(0x152)) != 0) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)buf;
+        a.edx = a.eax;
+        (void)ops->call_regs(0x4D1EC8, &a);
+    }
+}
+
+#undef SLN_S
+
+/* net_leader_4367cc (0x4367CC) - see header. */
+int32_t ow_net_leader_4367cc(int32_t player,
+                             const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    int32_t rank = 1;
+    int32_t mine;
+    int32_t i;
+    memset(&a, 0, sizeof a);
+    a.eax = player;
+    if (ops->call_regs(0x455704, &a) == 0)
+        return 0;
+    memset(&a, 0, sizeof a);
+    a.eax = player;
+    mine = ops->call_regs(0x436BEC, &a);
+    for (i = 0; i < 8; i++) {
+        int32_t theirs;
+        if (i == player)
+            continue;
+        memset(&a, 0, sizeof a);
+        a.eax = i;
+        if (ops->call_regs(0x455704, &a) == 0)
+            continue;
+        memset(&a, 0, sizeof a);
+        a.eax = i;
+        theirs = ops->call_regs(0x436BEC, &a);
+        if (theirs > mine)
+            return 0;
+        if (theirs == mine)
+            rank = 2;
+    }
+    return rank;
+}
+
+/* player_each_471c2c (0x471C2C) - see header. */
+void ow_player_each_471c2c(int32_t param, uint8_t *records,
+                           const ow_sound_ops *ops)
+{
+    int32_t i;
+    for (i = 0; i < 8; i++) {
+        uint8_t *rec = records + (size_t)i * 0x48E4;
+        ow_cb_args a;
+        if (rec[0x10] == 0)
+            continue;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)rec;
+        a.edx = param;
+        (void)ops->call_regs(0x4740E4, &a);
+    }
 }

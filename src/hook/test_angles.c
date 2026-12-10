@@ -11,6 +11,14 @@
 
 static int failures;
 
+static void expect_i(const char *name, long got, long want)
+{
+    if (got != want) {
+        printf("FAIL %-28s got %ld want %ld\n", name, got, want);
+        failures++;
+    }
+}
+
 static void expect_close(const char *name, double got, double want, double tol)
 {
     double d = got - want;
@@ -138,6 +146,16 @@ int main(int argc, char **argv)
             printf("FAIL approach diff zero nudge\n");
             failures++;
         }
+    }
+
+    {
+        int16_t dt = -5;
+        int32_t scale = 0x12345678;
+        expect_i("frame dt neg", ow_frame_dt_ms(&dt), -5);
+        dt = 0x7FFF;
+        expect_i("frame dt max", ow_frame_dt_ms(&dt), 0x7FFF);
+        expect_i("frame scale", ow_frame_scale_get(&scale),
+                 0x12345678);
     }
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);

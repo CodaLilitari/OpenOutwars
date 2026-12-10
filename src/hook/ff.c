@@ -249,6 +249,15 @@ void ow_ff_close(ow_ff_archive *arc, const ow_ff_close_ops *ops)
     arc->max_slots = 0;
 }
 
+/* ff_close_wrap (0x4CD338): ff_close, returning the
+ * archive pointer unchanged. */
+ow_ff_archive *ow_ff_close_wrap(ow_ff_archive *arc,
+                                const ow_ff_close_ops *ops)
+{
+    ow_ff_close(arc, ops);
+    return arc;
+}
+
 int32_t ow_path_join(char *dst, uint32_t dst_size,
                      const char *dir, const char *name)
 {

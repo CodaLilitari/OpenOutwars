@@ -109,7 +109,7 @@ if ($Test) {
     $sobj = Join-Path $Out "test_spt.obj"
     & "$bin\wcc386.exe" -zq -bt=nt -3r -ox -s "-fo=$sobj" (Join-Path $here "test_spt.c")
     if ($LASTEXITCODE) { throw "wcc386 failed on test_spt" }
-    & "$bin\wcl386.exe" -zq -bt=nt -3r -s "-fe=$Out\test_spt.exe" $sobj (Join-Path $Out "spt.obj")
+    & "$bin\wcl386.exe" -zq -bt=nt -3r -s "-fe=$Out\test_spt.exe" $sobj (Join-Path $Out "spt.obj") (Join-Path $Out "crt.obj") (Join-Path $Out "ff.obj") (Join-Path $Out "mission.obj") (Join-Path $Out "mat3.obj")
     if ($LASTEXITCODE) { throw "wcl386 link failed on test_spt" }
     & "$Out\test_spt.exe"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -179,7 +179,7 @@ if ($Test) {
     $iobj = Join-Path $Out "test_mission.obj"
     & "$bin\wcc386.exe" -zq -bt=nt -3r -ox -s "-fo=$iobj" (Join-Path $here "test_mission.c")
     if ($LASTEXITCODE) { throw "wcc386 failed on test_mission" }
-    & "$bin\wcl386.exe" -zq -bt=nt -3r -s "-fe=$Out\test_mission.exe" $iobj (Join-Path $Out "mission.obj") (Join-Path $Out "crt.obj") (Join-Path $Out "ff.obj")
+    & "$bin\wcl386.exe" -zq -bt=nt -3r -s "-fe=$Out\test_mission.exe" $iobj (Join-Path $Out "mission.obj") (Join-Path $Out "crt.obj") (Join-Path $Out "ff.obj") (Join-Path $Out "mat3.obj")
     if ($LASTEXITCODE) { throw "wcl386 link failed on test_mission" }
     & "$Out\test_mission.exe"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }

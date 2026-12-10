@@ -63,6 +63,43 @@ static int32_t tex_regs(uint32_t va, ow_cb_args *a)
 }
 static const ow_render_ops tex_ops = { tex_regs };
 
+static int ren_calls;
+static int32_t ren_vas[8];
+static int32_t ren_mode;
+static int ren_frees;
+static int32_t ren_free_ptrs[8];
+static int32_t ren_conv_eax, ren_conv_edx, ren_conv_ebx, ren_conv_ecx;
+static int32_t ren_conv_s0, ren_conv_s1, ren_conv_s2, ren_conv_s3;
+
+static int32_t ren_regs(uint32_t va, ow_cb_args *a)
+{
+    (void)a;
+    if (ren_calls < 8)
+        ren_vas[ren_calls] = (int32_t)va;
+    ren_calls++;
+    if (va == 0x4F0A24u)
+        return ren_mode;
+    if (va == 0x4F4BAFu) {
+        if (ren_frees < 8)
+            ren_free_ptrs[ren_frees] = a->eax;
+        ren_frees++;
+        return 0;
+    }
+    if (va == 0x4FEDB8u) {
+        ren_conv_eax = a->eax;
+        ren_conv_edx = a->edx;
+        ren_conv_ebx = a->ebx;
+        ren_conv_ecx = a->ecx;
+        ren_conv_s0 = a->stack[0];
+        ren_conv_s1 = a->stack[1];
+        ren_conv_s2 = a->stack[2];
+        ren_conv_s3 = a->stack[3];
+        return 777;
+    }
+    return 0;
+}
+static const ow_render_ops ren_ops = { ren_regs };
+
 static uint32_t tex_rd32(const uint8_t *p, size_t at)
 {
     uint32_t v;
@@ -190,6 +227,133 @@ int main(void)
                  (int32_t)(uintptr_t)(loaded + 3 * 0x18 + 0xC));
         expect_i("bind ecx", tex_up_ecx,
                  (int32_t)(uintptr_t)(loaded + 3 * 0x18 + 0x10));
+    }
+
+    /* renderer setters/getters + nuke pair */
+    {
+        float clip = 0.0f;
+        int32_t lod = 0;
+        static uint8_t nuke[0x80];
+        static const int32_t pos[3] = {11, 22, 33};
+        static const double scale = 0.5;
+        uint8_t flag = 0xAB;
+        int i;
+        ow_render_set_clip_range(&clip, 12345);
+        expect_i("clip range", clip == 12345.0f, 1);
+        ow_render_set_clip_range(&clip, -7);
+        expect_i("clip neg", clip == -7.0f, 1);
+        ow_render_set_lod_divisor(&lod, 99);
+        expect_i("lod divisor", lod, 99);
+        ren_calls = 0;
+        for (i = 0; i < (int)sizeof nuke; i++)
+            nuke[i] = 0;
+        ow_nuke_set_position(nuke, pos);
+        expect_i("nuke pos x", (int32_t)tex_rd32(nuke, 0x14), 11);
+        expect_i("nuke pos z", (int32_t)tex_rd32(nuke, 0x1C), 33);
+        ow_nuke_set_level(nuke, 101, &scale);
+        expect_i("nuke level half", (int32_t)tex_rd32(nuke, 0x48), 50);
+        {
+            float f;
+            uint32_t bits = tex_rd32(nuke, 0x70);
+            memcpy(&f, &bits, 4);
+            expect_i("nuke level float", f == 25.0f, 1);
+        }
+        ow_nuke_set_level(nuke, -101, &scale);
+        /* sar rounds toward minus infinity: -101 >> 1 = -51 */
+        expect_i("nuke level neg", (int32_t)tex_rd32(nuke, 0x48), -51);
+        ren_mode = 0;
+        expect_i("d3d off", ow_d3d_is_enabled(&ren_ops), 0);
+        ren_mode = 7;
+        expect_i("d3d on", ow_d3d_is_enabled(&ren_ops), 1);
+        expect_i("display 565", ow_display_is_565(&flag), 0xAB);
+    }
+
+    /* mode query / tracked allocs / palette / pixel16 */
+    {
+        int32_t mode = 42;
+        static uint8_t blk_a[0x2100];
+        static uint8_t blk_b[0x2100];
+        static uint8_t *list[4];
+        int32_t count = 3;
+        ow_tracked_globals tg;
+        int32_t f2ac = 201, f41c = 202, f420 = 203, f424 = 204,
+                f428 = 205;
+        ow_palette_globals pg;
+        uint8_t flag565 = 0;
+        expect_i("mode query", ow_render_mode_query(&mode), 42);
+        tg.list = list;
+        tg.count = &count;
+        list[0] = blk_a + 0x2000;
+        list[1] = NULL;
+        list[2] = blk_b + 0x2000;
+        list[3] = NULL;
+        ren_frees = 0;
+        ow_free_tracked_allocs(&tg, &ren_ops);
+        expect_i("tracked frees", ren_frees, 2);
+        expect_i("tracked free a", ren_free_ptrs[0],
+                 (int32_t)(uintptr_t)blk_a);
+        expect_i("tracked free b", ren_free_ptrs[1],
+                 (int32_t)(uintptr_t)blk_b);
+        expect_i("tracked null a", list[0] == NULL, 1);
+        expect_i("tracked null b", list[2] == NULL, 1);
+        expect_i("tracked count zero", count, 0);
+
+        pg.field_2ac = &f2ac;
+        pg.field_41c = &f41c;
+        pg.field_420 = &f420;
+        pg.field_424 = &f424;
+        pg.field_428 = &f428;
+        expect_i("palette ret",
+                 ow_convert_palette_alloc(
+                     (const void *)(uintptr_t)0x9000, &pg,
+                     &ren_ops), 777);
+        expect_i("palette eax", ren_conv_eax, (int32_t)0x9000);
+        expect_i("palette edx", ren_conv_edx, 0x20);
+        expect_i("palette ebx", ren_conv_ebx, 0x100);
+        expect_i("palette ecx", ren_conv_ecx, 201);
+        expect_i("palette s0", ren_conv_s0, 202);
+        expect_i("palette s1", ren_conv_s1, 205);
+        expect_i("palette s2", ren_conv_s2, 203);
+        expect_i("palette s3", ren_conv_s3, 204);
+
+        /* 555: R=31,G=0,B=16 -> F8 00 80 */
+        expect_u("pixel 555",
+                 ow_pixel16_to_rgb((31u << 10) | 16u, &flag565),
+                 0xF80080u);
+        flag565 = 1;
+        /* 565: R=31,G=63,B=0 -> F8 FC 00 */
+        expect_u("pixel 565",
+                 ow_pixel16_to_rgb((31u << 11) | (63u << 5),
+                                   &flag565),
+                 0xF8FC00u);
+    }
+
+    {
+        static uint32_t desc[32];
+        static uint32_t ctx[1 + 30 * 3];
+        memset(desc, 0, sizeof desc);
+        memset(ctx, 0, sizeof ctx);
+        desc[0x54 / 4] = 16;
+        desc[0xC / 4] = 640;
+        desc[8 / 4] = 480;
+        expect_i("ddenum keep",
+                 ow_dd_enum_modes_callback((const uint8_t *)desc,
+                                           ctx), 1);
+        expect_i("ddenum count", (int32_t)ctx[0], 1);
+        expect_i("ddenum w", (int32_t)ctx[1], 640);
+        expect_i("ddenum h", (int32_t)ctx[2], 480);
+        expect_i("ddenum bpp", (int32_t)ctx[3], 16);
+        desc[0x54 / 4] = 24;
+        (void)ow_dd_enum_modes_callback((const uint8_t *)desc, ctx);
+        expect_i("ddenum bpp skip", (int32_t)ctx[0], 1);
+        desc[0x54 / 4] = 16;
+        desc[0xC / 4] = 641;
+        (void)ow_dd_enum_modes_callback((const uint8_t *)desc, ctx);
+        expect_i("ddenum wide skip", (int32_t)ctx[0], 1);
+        desc[0xC / 4] = 640;
+        ctx[0] = 30;
+        (void)ow_dd_enum_modes_callback((const uint8_t *)desc, ctx);
+        expect_i("ddenum full skip", (int32_t)ctx[0], 30);
     }
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",

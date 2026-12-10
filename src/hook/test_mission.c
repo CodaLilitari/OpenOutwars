@@ -323,6 +323,7 @@ int main(int argc, char **argv)
     uint8_t *slot = NULL;
     int32_t size = -9;
     char dst[256];
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 2)
         return dump_entities(argv[1]);
     if (argc > 1)
@@ -444,6 +445,17 @@ int main(int argc, char **argv)
     units_load_cases();
     psf_cases();
     queue_cases();
+    smalls_cases();
+    snd84_cases();
+    strload_cases();
+    eve86_cases();
+    snd89_cases();
+    lead99_cases();
+    stat94_cases();
+    misc91_cases();
+    sln93_cases();
+    sp90_cases();
+    snd88_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
@@ -1967,4 +1979,875 @@ static void queue_cases(void)
     expect_i("queue clear kind", q_entries[0x2C], 0);
     /* entries themselves are not wiped */
     expect_i("queue e1 survives", (int32_t)get32(q_entries, 8), 777);
+}
+
+/* player_record + set_startup_callback (batch 82) */
+static void smalls_cases(void)
+{
+    static uint8_t recs[0x48E4 * 3];
+    void *slot = (void *)(uintptr_t)0xDEAD;
+    expect_i("prec 0", (int32_t)(uintptr_t)ow_player_record(0, recs),
+             (int32_t)(uintptr_t)recs);
+    expect_i("prec 2", (int32_t)(uintptr_t)ow_player_record(2, recs),
+             (int32_t)(uintptr_t)(recs + 2 * 0x48E4));
+    /* 32-bit imul/add wrap: 0x12345 * 0x48E4 = 0x5296_2FC4 */
+    expect_i("prec wrap",
+             (int32_t)((uintptr_t)ow_player_record(0x12345, recs)
+                       - (uintptr_t)recs),
+             (int32_t)(uint32_t)(0x12345u * 0x48E4u));
+    expect_i("sscb ret",
+             (int32_t)(uintptr_t)ow_set_startup_callback(
+                 (void *)(uintptr_t)0x4321, &slot), 0x4321);
+    expect_i("sscb stored", (int32_t)(uintptr_t)slot, 0x4321);
+}
+
+/* batch 84: lightning_bolt_spawn, sound_play_named, voice_play */
+static int snd_ncalls;
+static uint32_t snd_va[24];
+static int32_t snd_edx[24], snd_ebx[24], snd_retq[24];
+static int32_t snd_eax_seen;
+static char snd_load_path[64];
+static int snd_pos;
+static int32_t fake_snd_regs(uint32_t va, ow_cb_args *a)
+{
+    int32_t r = snd_retq[snd_pos < 23 ? snd_pos : 23];
+    snd_eax_seen = a->eax;
+    if (va == 0x4828A8u)
+        strcpy((char *)(uintptr_t)a->eax, "oasis02");
+    if (va == 0x4D1EC8u)
+        strcpy(snd_load_path, (const char *)(uintptr_t)a->edx);
+    if (snd_ncalls < 24) {
+        snd_va[snd_ncalls] = va;
+        snd_edx[snd_ncalls] = a->edx;
+        snd_ebx[snd_ncalls] = a->ebx;
+    }
+    snd_ncalls++;
+    if (snd_pos < 23)
+        snd_pos++;
+    return r;
+}
+static const ow_sound_ops snd_ops = { fake_snd_regs };
+static int32_t fake_local_player(void)
+{
+    return 2;
+}
+static const ow_voice_ops voice_ops = { fake_local_player };
+
+static void snd84_cases(void)
+{
+    static uint8_t slot[0x40];
+    static uint8_t bolt[0x100];
+    static uint8_t btable[64];
+    static const int32_t startv[3] = { 11, 22, 33 };
+    ow_lightning_globals lg;
+    ow_sound_globals sg;
+    uint32_t snd_obj = 0xABCD;
+    uint8_t sflag = 0;
+    int i;
+
+    /* lightning: kind 1, threshold byte 5 -> spawn */
+    memset(slot, 0, sizeof slot);
+    memset(bolt, 0xEE, sizeof bolt);
+    memset(btable, 0, sizeof btable);
+    btable[8] = 5;
+    psf_w32(slot, 0, 111);
+    psf_w32(slot, 4, 222);
+    psf_w32(slot, 8, 333);
+    lg.bolt_table = btable;
+    ow_lightning_bolt_spawn(slot, startv, bolt, 0x1234, 1, &lg);
+    expect_i("bolt active", bolt[0], 1);
+    expect_i("bolt len", (int32_t)(uint16_t)(bolt[0xD6]
+             | (bolt[0xD7] << 8)), 0x1234);
+    expect_i("bolt kind", bolt[0xD8], 1);
+    expect_i("bolt d9", bolt[0xD9], 0);
+    expect_i("bolt slot backlink", (int32_t)get32(slot, 0x24),
+             (int32_t)(uintptr_t)bolt);
+    expect_i("bolt self slot", (int32_t)get32(bolt, 0xDC),
+             (int32_t)(uintptr_t)slot);
+    expect_i("bolt end x", (int32_t)get32(bolt, 0xE0), 11);
+    expect_i("bolt end z", (int32_t)get32(bolt, 0xE8), 33);
+    expect_i("bolt pt0 x", (int32_t)get32(bolt, 4), 111);
+    expect_i("bolt pt0 z", (int32_t)get32(bolt, 12), 333);
+    /* 17th point lands at +0xC4.. and dword at +0xCC */
+    expect_i("bolt pt16 x", (int32_t)get32(bolt, 0xC4), 111);
+    expect_i("bolt pt16 z at CC", (int32_t)get32(bolt, 0xCC), 333);
+    /* threshold below 1: only the leading clear happens */
+    memset(bolt, 0xEE, sizeof bolt);
+    btable[16] = 0;
+    ow_lightning_bolt_spawn(slot, startv, bolt, 7, 2, &lg);
+    expect_i("bolt refused byte0", bolt[0], 0);
+    expect_i("bolt refused untouched", bolt[1], 0xEE);
+    /* kind above 2 clamps to 0 */
+    memset(bolt, 0xEE, sizeof bolt);
+    btable[0] = 3;
+    ow_lightning_bolt_spawn(slot, startv, bolt, 7, 9, &lg);
+    expect_i("bolt clamped kind", bolt[0xD8], 0);
+    expect_i("bolt clamped active", bolt[0], 1);
+
+    /* sound_play_named: exists-check says yes -> play only */
+    sg.snd_obj = &snd_obj;
+    sg.flag_f8c1c8 = &sflag;
+    sg.fallback_wav = "fallback.wav";
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    snd_retq[0] = 1;    /* exists: AL nonzero */
+    snd_retq[1] = 77;   /* play result */
+    snd_ncalls = 0;
+    snd_pos = 0;
+    sflag = 0;
+    expect_i("spn exists ret",
+             ow_sound_play_named("a.wav", 5, 0, &sg, &snd_ops), 77);
+    expect_i("spn exists calls", snd_ncalls, 2);
+    expect_i("spn exists then play", (int32_t)snd_va[1],
+             0x4D32E0);
+    /* missing + flag: load fallback, play fallback, play slot */
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    expect_i("spn missing ret",
+             ow_sound_play_named("a.wav", 0x29E, 1, &sg,
+                                 &snd_ops), 0);
+    expect_i("spn missing calls", snd_ncalls, 6);
+    expect_i("spn load slot", (int32_t)snd_va[1], 0x4D2F20);
+    expect_i("spn load fb check id", snd_edx[2], 0x3039);
+    expect_i("spn load fb", (int32_t)snd_va[3], 0x4D2F20);
+    expect_i("spn play fb", (int32_t)snd_va[4], 0x4D32E0);
+    expect_i("spn flag 29e", sflag, 1);
+    /* load succeeds: return is the load result, no play */
+    snd_retq[1] = 55;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    expect_i("spn loaded ret",
+             ow_sound_play_named("a.wav", 5, 1, &sg, &snd_ops), 55);
+    expect_i("spn loaded calls", snd_ncalls, 2);
+
+    /* voice_play: selector paths pick tables + slot id+0x258 */
+    {
+        static const char *nm_a[4] = { "a0", "a1", "a2", "a3" };
+        static const char *nm_b[4] = { "b0", "b1", "b2", "b3" };
+        static const char *nm_hi[64];
+        static uint32_t tab_a[4], tab_b[4], tab_hi[64];
+        static uint8_t prec[0x48E4 * 3];
+        ow_voice_globals vg;
+        char seen_path[64];
+        /* reuse the load path capture through edx? the path
+         * reaches the load helper in EDX as a pointer; copy it
+         * via the retq hook below instead: check slot only,
+         * plus table picks via dedicated probes */
+        (void)seen_path;
+        for (i = 0; i < 4; i++) {
+            tab_a[i] = (uint32_t)(uintptr_t)nm_a[i];
+            tab_b[i] = (uint32_t)(uintptr_t)nm_b[i];
+        }
+        nm_hi[0] = "hi0";
+        tab_hi[0x32] = (uint32_t)(uintptr_t)nm_hi[0];
+        memset(prec, 0, sizeof prec);
+        memset(&vg, 0, sizeof vg);
+        vg.names_a = (const uint8_t *)tab_a;
+        vg.names_b = (const uint8_t *)tab_b;
+        vg.names_hi = (const uint8_t *)tab_hi;
+        vg.fmt_local_b = "voices\\%s";
+        vg.fmt_local_a = "voices\\%s";
+        vg.fmt_sel0 = "voices\\%s";
+        vg.fmt_sel_other = "voices\\%s";
+        vg.fmt_hi = "voices\\%s";
+        vg.player_records = prec;
+        for (i = 0; i < 24; i++)
+            snd_retq[i] = 0; /* exists-check: load happens */
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_voice_play(2, 0, &vg, &voice_ops, &sg, &snd_ops);
+        /* slot = 2+0x258 reaches the exists-check in EDX;
+         * the formatted path reaches the loader in EDX */
+        expect_i("voice sel0 slot", snd_edx[0], 2 + 0x258);
+        expect_i("voice sel0 path",
+                 strcmp((const char *)(uintptr_t)snd_edx[1],
+                        "voices\\a2"), 0);
+        expect_i("voice sel0 calls", snd_ncalls, 3);
+        /* selector -1 with byte +0x46 set on player 2 -> B */
+        prec[2 * 0x48E4 + 0x46] = 1;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_voice_play(1, -1, &vg, &voice_ops, &sg, &snd_ops);
+        expect_i("voice local slot", snd_edx[0], 1 + 0x258);
+        expect_i("voice local path B",
+                 strcmp((const char *)(uintptr_t)snd_edx[1],
+                        "voices\\b1"), 0);
+        /* selector -1 with the byte clear -> A */
+        prec[2 * 0x48E4 + 0x46] = 0;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_voice_play(1, -1, &vg, &voice_ops, &sg, &snd_ops);
+        expect_i("voice local path A",
+                 strcmp((const char *)(uintptr_t)snd_edx[1],
+                        "voices\\a1"), 0);
+        /* id >= 0x32 goes to the hi table */
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_voice_play(0x32, 0, &vg, &voice_ops, &sg, &snd_ops);
+        expect_i("voice hi slot", snd_edx[0], 0x32 + 0x258);
+        expect_i("voice hi path",
+                 strcmp((const char *)(uintptr_t)snd_edx[1],
+                        "voices\\hi0"), 0);
+    }
+}
+
+/* string_load (batch 85) over recording Win32 fakes */
+static int sl_load_calls, sl_fmt_calls;
+static int sl_load_len;
+static const char *sl_canned;
+static const void *sl_seen_args;
+static uint32_t sl_seen_first;
+static int32_t fake_load_string(void *handle, int32_t id, char *buf,
+                                int32_t buf_len)
+{
+    (void)handle;
+    (void)id;
+    sl_load_calls++;
+    sl_load_len = buf_len;
+    if (sl_canned == NULL)
+        return 0;
+    strcpy(buf, sl_canned);
+    return (int32_t)strlen(sl_canned);
+}
+static int32_t fake_format_message(const char *format, char *buf,
+                                   int32_t buf_len,
+                                   const void *args)
+{
+    const uint32_t *va_list;
+    const char *ins;
+    size_t n = 0;
+    size_t i;
+    (void)buf_len;
+    sl_fmt_calls++;
+    sl_seen_args = args;
+    /* FormatMessage takes a va_list*: args -> slot -> va_list */
+    va_list = *(const uint32_t *const *)args;
+    sl_seen_first = va_list[0];
+    ins = (const char *)(uintptr_t)va_list[0];
+    for (i = 0; format[i] != '\0'; i++) {
+        if (format[i] == '%' && format[i + 1] == '1') {
+            size_t k;
+            for (k = 0; ins[k] != '\0'; k++)
+                buf[n++] = ins[k];
+            i++; /* at '1' */
+            if (format[i + 1] == '!') {
+                i += 2;
+                while (format[i] != '\0' && format[i] != '!')
+                    i++;
+            }
+        } else {
+            buf[n++] = format[i];
+        }
+    }
+    buf[n] = '\0';
+    return (int32_t)n;
+}
+static const ow_string_load_ops sl85_ops = {
+    fake_load_string, fake_format_message
+};
+
+static void strload_cases(void)
+{
+    char out[64];
+    uint32_t fake_arg = (uint32_t)(uintptr_t)"World";
+    sl_canned = "Hello %1!s!";
+    sl_load_calls = 0;
+    sl_fmt_calls = 0;
+    memset(out, 0xEE, sizeof out);
+    expect_i("strload null handle",
+             ow_string_load(NULL, 7, out, (int32_t)sizeof out,
+                            &fake_arg, &sl85_ops), 0);
+    expect_i("strload null no load", sl_load_calls, 0);
+    expect_i("strload full",
+             ow_string_load((void *)(uintptr_t)0x1234, 7, out,
+                            (int32_t)sizeof out, &fake_arg,
+                            &sl85_ops), 11);
+    expect_i("strload formatted", strcmp(out, "Hello World"), 0);
+    expect_i("strload load len 400", sl_load_len, 0x400);
+    expect_i("strload args first is insert",
+             (int32_t)sl_seen_first, (int32_t)fake_arg);
+    sl_canned = NULL;
+    memset(out, 0xEE, sizeof out);
+    expect_i("strload load fails",
+             ow_string_load((void *)(uintptr_t)0x1234, 7, out,
+                            (int32_t)sizeof out, &fake_arg,
+                            &sl85_ops), 0);
+    expect_i("strload buf untouched on fail",
+             (uint8_t)out[0], 0xEE);
+    /* args variant: the arguments pointer passes straight
+     * through to FormatMessage (no synthesized slot) */
+    sl_canned = "TitleOnly";
+    sl_load_calls = 0;
+    sl_fmt_calls = 0;
+    {
+        const void *my_args = &fake_arg;
+        expect_i("strload args ret",
+                 ow_string_load_args((void *)(uintptr_t)0x1234, 9,
+                                     out, (int32_t)sizeof out,
+                                     my_args, &sl85_ops),
+                 (int32_t)strlen("TitleOnly"));
+        expect_i("strload args formatted",
+                 strcmp(out, "TitleOnly"), 0);
+        expect_i("strload args ptr identity",
+                 (int32_t)(sl_seen_args == my_args), 1);
+        expect_i("strload args fmt calls", sl_fmt_calls, 1);
+    }
+    expect_i("strload args null handle",
+             ow_string_load_args(NULL, 9, out,
+                                 (int32_t)sizeof out, &fake_arg,
+                                 &sl85_ops), 0);
+}
+
+static void eve86_cases(void)
+{
+    /* sound_event: mode store + stamps, mode 2/5 calls */
+    {
+        ow_sound_event_globals g;
+        int32_t mode_store = 0, snd_id = 0, fld = 99;
+        uint8_t f1 = 0, f2 = 0, f3 = 0, f4 = 0, f5 = 0, f6 = 0, f7 = 0,
+                f8 = 0;
+        int i;
+        g.mode_store = &mode_store;
+        g.snd_id = &snd_id;
+        g.flag_9c6f = &f1;
+        g.flag_9c71 = &f2;
+        g.flag_c108 = &f3;
+        g.flag_c238 = &f4;
+        g.flag_9c70 = &f5;
+        g.flag_c1c8 = &f6;
+        g.field_9c50 = &fld;
+        g.flag_c1c9 = &f7;
+        g.flag_9c87 = &f8;
+        for (i = 0; i < 24; i++)
+            snd_retq[i] = 0;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_sound_event(2, &g, &snd_ops);
+        expect_i("se mode stored", mode_store, 2);
+        expect_i("se m2 snd_id", snd_id, 0x92);
+        expect_i("se m2 play call", (int32_t)snd_va[0], 0x4AE6B4);
+        expect_i("se m2 flag", f2, 1);
+        ow_sound_event(3, &g, &snd_ops);
+        expect_i("se m3 c108", f3, 0x7F);
+        expect_i("se m3 flags", f4 + f5, 2);
+        ow_sound_event(5, &g, &snd_ops);
+        expect_i("se m5 calls", snd_ncalls, 3);
+        expect_i("se m5 last id", snd_id, 0x4E);
+        ow_sound_event(6, &g, &snd_ops);
+        expect_i("se m6 zeroed", fld, 0);
+        ow_sound_event(99, &g, &snd_ops);
+        expect_i("se unknown stores mode only", mode_store, 99);
+        expect_i("se unknown no calls", snd_ncalls, 3);
+    }
+    /* nearest trackers */
+    {
+        static const int32_t target[3] = { 0, 0, 0 };
+        static const int32_t far_p[3] = { 1000, 0, 0 };
+        static const int32_t near_p[3] = { 10, 0, 0 };
+        static const int32_t mid_p[3] = { 100, 0, 0 };
+        int32_t slot[3] = { 0, 0, 0 };
+        uint8_t flag = 0;
+        ow_nearest1_globals g;
+        g.slot = slot;
+        g.flag = &flag;
+        g.target = target;
+        ow_nearest_track1(far_p, &g);
+        expect_i("n1 first takes", slot[0], 1000);
+        expect_i("n1 flag set", flag, 1);
+        ow_nearest_track1(near_p, &g);
+        expect_i("n1 nearer wins", slot[0], 10);
+        ow_nearest_track1(mid_p, &g);
+        expect_i("n1 farther kept out", slot[0], 10);
+    }
+    {
+        static const int32_t target[3] = { 0, 0, 0 };
+        static const int32_t p1000[3] = { 1000, 0, 0 };
+        static const int32_t p100[3] = { 100, 0, 0 };
+        static const int32_t p500[3] = { 500, 0, 0 };
+        static const int32_t p50[3] = { 50, 0, 0 };
+        int32_t sa[3] = { 0, 0, 0 }, sb[3] = { 0, 0, 0 };
+        uint8_t fa = 0, fb = 0;
+        ow_nearest2_globals g;
+        g.slot_a = sa;
+        g.slot_b = sb;
+        g.flag_a = &fa;
+        g.flag_b = &fb;
+        g.target = target;
+        ow_nearest_track2(p1000, &g);
+        expect_i("n2 a first", sa[0], 1000);
+        ow_nearest_track2(p100, &g);
+        expect_i("n2 demote a", sa[0], 100);
+        expect_i("n2 demote b", sb[0], 1000);
+        ow_nearest_track2(p500, &g);
+        expect_i("n2 mid into b", sb[0], 500);
+        ow_nearest_track2(p50, &g);
+        expect_i("n2 nearest demotes chain a", sa[0], 50);
+        expect_i("n2 nearest demotes chain b", sb[0], 100);
+    }
+    /* spawn finalize: type 2/3 entries contribute, capped */
+    {
+        static uint8_t entries[16 * 4];
+        static uint8_t out[32];
+        int32_t count = 4;
+        uint8_t out_n = 0;
+        ow_spawn_finalize_globals g;
+        memset(entries, 0, sizeof entries);
+        memset(out, 0, sizeof out);
+        entries[0] = 1;                 /* skipped type */
+        entries[16] = 2;                /* two bytes */
+        entries[17] = 2;
+        entries[18] = 0xAA;
+        entries[19] = 0xBB;
+        entries[32] = 3;                /* one byte */
+        entries[33] = 1;
+        entries[34] = 0xCC;
+        entries[48] = 2;                /* zero sub-count */
+        entries[49] = 0;
+        g.count = &count;
+        g.entries = entries;
+        g.out_count = &out_n;
+        g.out = out;
+        ow_player_spawn_finalize(&g);
+        expect_i("finalize count", out_n, 3);
+        expect_i("finalize bytes", out[0] + out[1] + out[2],
+                 0xAA + 0xBB + 0xCC);
+        /* cap at 0x18 */
+        memset(entries, 0, sizeof entries);
+        entries[0] = 2;
+        entries[1] = 30;
+        out_n = 0x17;
+        ow_player_spawn_finalize(&g);
+        expect_i("finalize capped", out_n, 0x18);
+        /* nonpositive count: nothing */
+        count = 0;
+        out_n = 0;
+        ow_player_spawn_finalize(&g);
+        expect_i("finalize zero count", out_n, 0);
+    }
+}
+
+static void snd88_cases(void)
+{
+    /* sound_set_fields: helper-false path */
+    {
+        ow_sound_set_fields_globals g;
+        uint16_t fld96 = 0;
+        uint8_t fc098 = 9, fc23a = 9;
+        int32_t d4 = 5, d8 = 6;
+        uint32_t obj = 0x5000;
+        int i;
+        (void)obj;
+        g.field_c096 = &fld96;
+        g.flag_c098 = &fc098;
+        g.snd_obj = &obj;
+        g.field_c1d4 = &d4;
+        g.field_c1d8 = &d8;
+        g.flag_c23a = &fc23a;
+        for (i = 0; i < 24; i++)
+            snd_retq[i] = 0;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_sound_set_fields(0x111, 0, 0x1BEEF, &g, &snd_ops);
+        expect_i("ssf bx stored", fld96, 0xBEEF);
+        expect_i("ssf dx zero flag", fc098, 0);
+        expect_i("ssf calls", snd_ncalls, 3);
+        expect_i("ssf false path helper", (int32_t)snd_va[2],
+                 0x4B35FC);
+        expect_i("ssf d4 kept", d4, 5);
+        /* helper-true path */
+        snd_retq[1] = 0x80; /* AL nonzero (sign-extended) */
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_sound_set_fields(0x111, 3, 0x55, &g, &snd_ops);
+        expect_i("ssf dx flag", fc098, 1);
+        expect_i("ssf true calls", snd_ncalls, 3);
+        expect_i("ssf true helper", (int32_t)snd_va[2], 0x4D288C);
+        expect_i("ssf d4 -1", d4, -1);
+        expect_i("ssf d8 -1", d8, -1);
+        expect_i("ssf c23a cleared", fc23a, 0);
+    }
+    /* stop-all: 50 stops, reset, loaded slots stopped, tail call */
+    {
+        ow_sound_stop_globals g;
+        uint32_t obj = 0x2000;
+        uint8_t fc004 = 1, f9dfc = 0x12;
+        int32_t f9 = 0x34000000;
+        int i;
+        g.snd_obj = &obj;
+        g.flag_c004 = &fc004;
+        g.field_9df9 = &f9;
+        g.flag_9dfc = &f9dfc;
+        for (i = 0; i < 24; i++)
+            snd_retq[i] = 0;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        ow_sound_event_4b679c(0x222, &g, &snd_ops);
+        /* 50 stops + reset + 50 exists + final = 102 calls;
+         * exists recorder caps at 24 entries but counts all */
+        expect_i("stopall ncalls", snd_ncalls, 102);
+        expect_i("stopall first stop va", (int32_t)snd_va[0],
+                 0x4B6C1C);
+        expect_i("stopall first slot", snd_edx[0], 0);
+        expect_i("stopall c004", fc004, 0);
+        expect_i("stopall 9dfc ff", f9dfc, 0xFF);
+    }
+}
+
+static void snd89_cases(void)
+{
+    ow_sound_event3544_globals g;
+    uint32_t obj = 0x2000;
+    int32_t c094, d4, d8, f44;
+    uint8_t fc23a, fc098, fc004;
+    int i;
+    g.snd_obj = &obj;
+    g.flag_c23a = &fc23a;
+    g.field_c1d4 = &d4;
+    g.field_c1d8 = &d8;
+    g.field_c094 = &c094;
+    g.flag_c098 = &fc098;
+    g.field_9c44 = &f44;
+    g.flag_c004 = &fc004;
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    /* ordinary mode: 50 stops run */
+    c094 = 0x00050000;
+    d4 = d8 = 3;
+    f44 = 9;
+    fc23a = fc098 = fc004 = 7;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_event_4b3544(0x333, &g, &snd_ops);
+    expect_i("se3544 calls", snd_ncalls, 104);
+    expect_i("se3544 first", (int32_t)snd_va[0], 0x4B343C);
+    expect_i("se3544 second", (int32_t)snd_va[1], 0x4D288C);
+    expect_i("se3544 stop va", (int32_t)snd_va[2], 0x4B6C1C);
+    expect_i("se3544 c094 words", c094, -1);
+    expect_i("se3544 d4", d4, -1);
+    expect_i("se3544 d8", d8, -1);
+    expect_i("se3544 flags zero", fc23a + fc098 + fc004, 0);
+    expect_i("se3544 9c44 zero", f44, 0);
+    /* mode 0x1A skips the stop loop */
+    c094 = 0x001A0000;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_event_4b3544(0x333, &g, &snd_ops);
+    expect_i("se3544 1a calls", snd_ncalls, 54);
+    expect_i("se3544 1a words still stamped", c094, -1);
+}
+
+static void sp90_cases(void)
+{
+    static uint8_t table[24 * 0xA4];
+    ow_sound_play_globals g;
+    uint32_t obj = 0x2000;
+    int32_t snd_id_v, f2660 = 0, f52 = 0, fc092 = 0, f9c50 = 0,
+            fc2cc = 0;
+    int32_t o266c = 0, o2674 = 0, o2678 = 0, o267c = 0, o2668 = 0;
+    uint16_t ow0 = 0, ow1 = 0;
+    uint8_t fc23b = 0, f9c69 = 0, fc018 = 0;
+    int i;
+    memset(table, 0, sizeof table);
+    /* entry 5 and entry 0x99 share stamp fields via table */
+    {
+        uint16_t w;
+        w = 0x1111;
+        memcpy(table + 5 * 24, &w, 2);
+        w = 0x2222;
+        memcpy(table + 5 * 24 + 2, &w, 2);
+    }
+    psf_w32(table, 5 * 24 + 4, 0x33333333);
+    psf_w32(table, 5 * 24 + 8, 0x44);
+    psf_w32(table, 5 * 24 + 12, 0x55);
+    psf_w32(table, 5 * 24 + 16, 0x66);
+    memset(&g, 0, sizeof g);
+    g.snd_obj = &obj;
+    g.snd_id = &snd_id_v;
+    g.field_2660 = &f2660;
+    g.table = table;
+    g.out_w0 = &ow0;
+    g.out_w1 = &ow1;
+    g.out_266c = &o266c;
+    g.out_2674 = &o2674;
+    g.out_2678 = &o2678;
+    g.out_267c = &o267c;
+    g.out_2668 = &o2668;
+    g.flag_c23b = &fc23b;
+    g.flag_9c69 = &f9c69;
+    g.flag_c018 = &fc018;
+    g.field_52bc18 = &f52;
+    g.field_c092 = &fc092;
+    g.field_9c50 = &f9c50;
+    g.field_c2cc = &fc2cc;
+    g.str_523b1a = "oasis02";
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    /* device check fails: nothing else */
+    snd_id_v = 5;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp nodevice calls", snd_ncalls, 1);
+    expect_i("sp nodevice nostamp", ow0, 0);
+    /* plain id, flag set: table stamps + CCCD8 tail */
+    snd_retq[0] = 1;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp plain calls", snd_ncalls, 3);
+    expect_i("sp w0", ow0, 0x1111);
+    expect_i("sp w1", ow1, 0x2222);
+    expect_i("sp d4", o266c, 0x33333333);
+    expect_i("sp d8->2674", o2674, 0x44);
+    expect_i("sp dC->2678", o2678, 0x55);
+    expect_i("sp d10->267c", o267c, 0x66);
+    expect_i("sp tail cccd8", (int32_t)snd_va[1], 0x4CCCD8);
+    expect_i("sp tail cd1d4", (int32_t)snd_va[2], 0x4CD1D4);
+    /* flag-id byte stamp with flag clear */
+    snd_id_v = 0xA0;
+    snd_pos = 0;
+    ow_sound_play(0, &g, &snd_ops);
+    expect_i("sp a0 c23b", fc23b, 1);
+    /* 0x77 shapes */
+    snd_id_v = 0x77;
+    f52 = 5;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp 77 lvl5", o2678, 0x258);
+    f52 = 3;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp 77 lvl3", o2678, 0x44C);
+    /* 0x99 volume curve */
+    snd_id_v = 0x99;
+    f9c50 = 10;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp vol low", o2668, 94 * 10 / 127 + 33);
+    f9c50 = 0xFF;
+    snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp vol wrap", o2668, 94 * (127 - 255) / 127 + 127);
+    expect_i("sp vol reset", f9c50, 0);
+    /* 0x49 gate: name fill leaves "oasis02"; low field skips */
+    snd_id_v = 0x49;
+    fc2cc = -0x600;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_play(0, &g, &snd_ops);
+    expect_i("sp gate skip calls", snd_ncalls, 3);
+    fc2cc = 0;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_play(0, &g, &snd_ops);
+    expect_i("sp gate noskip calls", snd_ncalls, 4);
+    expect_i("sp gate ccde0", (int32_t)snd_va[2], 0x4CCDE0);
+}
+
+static void misc91_cases(void)
+{
+    int i;
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    /* startup_callback ranges */
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_startup_callback(0, &snd_ops);
+    expect_i("startup code0 va", (int32_t)snd_va[0], 0x452100);
+    expect_i("startup code0 arg", snd_eax_seen, 0);
+    snd_ncalls = 0;
+    ow_startup_callback(500, &snd_ops);
+    expect_i("startup code500 va", (int32_t)snd_va[0], 0x452100);
+    snd_ncalls = 0;
+    ow_startup_callback(0x1F5, &snd_ops);
+    expect_i("startup edge hi va", (int32_t)snd_va[0], 0x474640);
+    expect_i("startup edge hi arg", snd_eax_seen, 0);
+    snd_ncalls = 0;
+    ow_startup_callback(0x3E9, &snd_ops);
+    expect_i("startup out of range", snd_ncalls, 0);
+    /* input_state */
+    {
+        static uint8_t table[0x100];
+        memset(table, 0, sizeof table);
+        for (i = 0; i < 24; i++)
+            snd_retq[i] = 0;
+        snd_retq[0] = 0x101;
+        snd_retq[1] = 0x202;
+        snd_retq[2] = 0x404;
+        snd_ncalls = 0;
+        snd_pos = 0;
+        expect_i("instate recompute ret",
+                 ow_input_state(3, 0, table, &snd_ops),
+                 0x400 | 0x07);
+        expect_i("instate cached", table[3 * 8], 7);
+        expect_i("instate read cached",
+                 ow_input_state(3, 5, table, &snd_ops), 0);
+        table[3 * 8 + 5] = 0xAB;
+        expect_i("instate read src5",
+                 ow_input_state(3, 5, table, &snd_ops), 0xAB);
+        expect_i("instate src range",
+                 ow_input_state(0x1FF, 8, table, &snd_ops),
+                 0x100);
+        /* binding 7 chain: rets feed forward */
+        snd_retq[0] = 0x101;
+        snd_retq[1] = 0x202;
+        snd_retq[2] = 0x404;
+        snd_pos = 0;
+        expect_i("instate b7",
+                 ow_input_state(7, 0, table, &snd_ops),
+                 0x400 | 0x07);
+    }
+}
+
+static void sln93_cases(void)
+{
+    static char cluster[0x160];
+    static const struct { int off; const char *s; } strs[] = {
+        { 0x000, "012345678901234" }, { 0x010, "anub01" },
+        { 0x017, "anub02" }, { 0x01E, "GRY\\a2.gry" },
+        { 0x029, "anub04" }, { 0x030, "anub05" },
+        { 0x037, "jug02" }, { 0x03D, "jug03" },
+        { 0x043, "anub05" }, { 0x04A, "anub04" },
+        { 0x051, "GRY\\q.gry" }, { 0x05B, "dead03" },
+        { 0x062, "dead04" }, { 0x069, "dead04" },
+        { 0x070, "GRY\\d4.gry" }, { 0x07B, "jug01" },
+        { 0x081, "GRY\\j1.gry" }, { 0x08C, "oasis02" },
+        { 0x094, "oasis04" }, { 0x09C, "anub03" },
+        { 0x0A3, "GRY\\o2.gry" }, { 0x0AE, "oasis01" },
+        { 0x0B6, "oasis1m" }, { 0x0BE, "GRY\\o5.gry" },
+        { 0x0C9, "oasis07" }, { 0x0D1, "oasis06" },
+        { 0x0D9, "dead2m" }, { 0x0E0, "dead02" },
+        { 0x0E7, "dead02" }, { 0x0EE, "GRY\\o7.gry" },
+        { 0x0F9, "rag01" }, { 0x0FF, "GRY\\r1.gry" },
+        { 0x10A, "rag02" }, { 0x110, "GRY\\r2.gry" },
+        { 0x11B, "rag04" }, { 0x121, "rag4m" },
+        { 0x127, "rag06" }, { 0x12D, "rag4m" },
+        { 0x133, "GRY\\r6.gry" }, { 0x13E, "dead01" },
+        { 0x145, "dead1m" }, { 0x14C, "mik01" },
+        { 0x152, "012345678901234" }
+    };
+    ow_sound_load_globals g;
+    int32_t bc18 = 0, bc14 = 0;
+    uint8_t fdfc = 0, f84 = 0, f73 = 0, f86 = 0;
+    int i;
+    memset(cluster, 0, sizeof cluster);
+    for (i = 0; i < (int)(sizeof strs / sizeof strs[0]); i++)
+        strcpy(cluster + strs[i].off, strs[i].s);
+    memset(&g, 0, sizeof g);
+    g.str_base = cluster;
+    g.field_52bc18 = &bc18;
+    g.field_52bc14 = &bc14;
+    g.flag_9dfc = &fdfc;
+    g.flag_9c84 = &f84;
+    g.flag_9c73 = &f73;
+    g.flag_9c86 = &f86;
+    for (i = 0; i < 24; i++)
+        snd_retq[i] = 0;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    ow_sound_load_named("ANUB01", &g, &snd_ops);
+    expect_i("sln anub byte", fdfc, 0x0B);
+    expect_i("sln load called", snd_ncalls, 1);
+    expect_i("sln load path",
+             strcmp(snd_load_path, "GRY\\a2.gry"), 0);
+    ow_sound_load_named("anub05", &g, &snd_ops);
+    expect_i("sln bc18 five", bc18, 5);
+    expect_i("sln q byte", fdfc, 0x1C);
+    ow_sound_load_named("jug02", &g, &snd_ops);
+    expect_i("sln jug bc18 kept", bc18, 5);
+    ow_sound_load_named("dead03", &g, &snd_ops);
+    expect_i("sln dead03 sete", f84, 0);
+    ow_sound_load_named("dead04", &g, &snd_ops);
+    expect_i("sln dead04 sete", f84, 1);
+    ow_sound_load_named("rag4m", &g, &snd_ops);
+    expect_i("sln rag4m bc14", bc14, 2);
+    ow_sound_load_named("rag04", &g, &snd_ops);
+    expect_i("sln rag04 bc14", bc14, 0);
+    snd_ncalls = 0;
+    ow_sound_load_named("dead01", &g, &snd_ops);
+    expect_i("sln dead01 bc14 one", bc14, 1);
+    expect_i("sln dead01 no load", snd_ncalls, 0);
+    ow_sound_load_named("mik01", &g, &snd_ops);
+    expect_i("sln mik flag", f86, 1);
+    expect_i("sln mik no load", snd_ncalls, 0);
+    ow_sound_load_named("unknown", &g, &snd_ops);
+    expect_i("sln unknown byte", fdfc, 0xFF);
+    expect_i("sln unknown no load", snd_ncalls, 0);
+}
+
+static void stat94_cases(void)
+{
+    static int32_t tab[64];
+    int i;
+    for (i = 0; i < 64; i++)
+        tab[i] = 0;
+    ow_stat_add_436764(3, 10, tab);
+    ow_stat_add_436764(3, 5, tab);
+    expect_i("stat764 add", tab[3], 15);
+    ow_stat_add_436764(8, 10, tab);
+    ow_stat_add_436764(-1, 10, tab);
+    expect_i("stat764 bounds", tab[3], 15);
+    ow_stat_add_436778(0, 7, tab);
+    expect_i("stat778 add", tab[0], 7);
+    ow_stat_add_43678c(2, 3, 10, tab);
+    expect_i("stat78c cell", tab[2 * 8 + 3], 10);
+    ow_stat_add_43678c(2, 8, 10, tab);
+    ow_stat_add_43678c(-1, 3, 10, tab);
+    expect_i("stat78c bounds", tab[2 * 8 + 3], 10);
+    ow_stat_add_4367ac(7, 7, 4, tab);
+    expect_i("stat7ac corner", tab[7 * 8 + 7], 4);
+}
+
+static int32_t lead_active[8], lead_score[8];
+static int each_calls;
+static uint8_t *each_recs[8];
+static int32_t fake_lead_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x455704)
+        return lead_active[a->eax & 7];
+    if (va == 0x436BEC)
+        return lead_score[a->eax & 7];
+    if (va == 0x4740E4) {
+        each_recs[each_calls < 8 ? each_calls : 7] =
+            (uint8_t *)(uintptr_t)a->eax;
+        each_calls++;
+        return 0;
+    }
+    return 0;
+}
+static const ow_sound_ops lead_ops = { fake_lead_regs };
+
+static void lead99_cases(void)
+{
+    static uint8_t recs[0x48E4 * 8];
+    int i;
+    for (i = 0; i < 8; i++) {
+        lead_active[i] = 1;
+        lead_score[i] = 10 * i;
+    }
+    expect_i("leader top", ow_net_leader_4367cc(7, &lead_ops), 1);
+    expect_i("leader mid", ow_net_leader_4367cc(3, &lead_ops), 0);
+    lead_score[5] = 70;
+    expect_i("leader tie", ow_net_leader_4367cc(7, &lead_ops), 2);
+    lead_active[7] = 0;
+    expect_i("leader inactive", ow_net_leader_4367cc(7, &lead_ops),
+             0);
+    lead_active[7] = 1;
+    lead_active[5] = 0;
+    expect_i("leader tie inactive ignored",
+             ow_net_leader_4367cc(7, &lead_ops), 1);
+
+    memset(recs, 0, sizeof recs);
+    recs[0x10] = 1;
+    recs[2 * 0x48E4 + 0x10] = 1;
+    recs[7 * 0x48E4 + 0x10] = 1;
+    each_calls = 0;
+    ow_player_each_471c2c(0x1234, recs, &lead_ops);
+    expect_i("each calls", each_calls, 3);
+    expect_i("each rec1", (int32_t)(each_recs[1] - recs),
+             2 * 0x48E4);
+    expect_i("each rec2", (int32_t)(each_recs[2] - recs),
+             7 * 0x48E4);
 }

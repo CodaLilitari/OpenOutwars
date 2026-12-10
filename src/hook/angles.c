@@ -113,3 +113,16 @@ int32_t ow_approach_diff_i32(int32_t diff, int32_t cur,
 {
     return approach_step(cur, target, diff, rate, scale);
 }
+
+/* frame_dt_ms (0x4CC53C): mov ax,[0x52CEC0] - every
+ * consumer sign-extends the word; frame_scale_get
+ * (0x4CC544): the dword at 0x52CEC4 as-is. */
+int32_t ow_frame_dt_ms(const int16_t *dt)
+{
+    return *dt;
+}
+
+int32_t ow_frame_scale_get(const int32_t *scale)
+{
+    return *scale;
+}

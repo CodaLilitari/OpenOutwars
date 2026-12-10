@@ -795,3 +795,20 @@ int32_t ow_settings_save(const ow_settings_globals *g,
     ops->reg_close(key);
     return 0;
 }
+
+/* world_get (0x4843D4): the constant world pointer
+ * (0x9FF620 in the game, supplied by the adapter). */
+uint8_t *ow_world_get(uint8_t *world)
+{
+    return world;
+}
+
+/* world_clear_ramps (0x4EC950): zeroes the three
+ * ramp/group counts at +0xB540/+0xB544/+0xB548 (the
+ * game stores +0xB544, +0xB548, then +0xB540). */
+void ow_world_clear_ramps(uint8_t *world)
+{
+    wr32(world + 0xB544, 0);
+    wr32(world + 0xB548, 0);
+    wr32(world + 0xB540, 0);
+}
