@@ -412,7 +412,6 @@ extern void ow_hook_scrollbar_set_15c(uint8_t *scrollbar, int32_t value);
 extern void ow_hook_scrollbar_layout_a(uint8_t *record);
 extern void ow_hook_scrollbar_layout_b(uint8_t *record);
 extern void ow_hook_listview_item_init(uint8_t *record, int32_t index);
-extern void ow_hook_scrollbar_set_27c(uint8_t *scrollbar, int32_t value);
 extern void ow_hook_scrollbar_thumb(uint8_t *record);
 extern void ow_hook_scrollbar_finish(uint8_t *record);
 extern void ow_hook_scrollbar_set_rect(uint8_t *record, int32_t x, int32_t y, int32_t w, int32_t h);
@@ -1916,15 +1915,6 @@ void __watcall ow_listview_item_init_win32(uint8_t *record,
         record, index,
         (const void *)va(ow_exe_base, 0x005211F4u),
         &ow_game_spt_ctor_ops);
-}
-
-void __watcall ow_scrollbar_set_27c_win32(uint8_t *scrollbar,
-                                          int32_t value);
-#pragma aux ow_scrollbar_set_27c_win32 "*"
-void __watcall ow_scrollbar_set_27c_win32(uint8_t *scrollbar,
-                                          int32_t value)
-{
-    ow_scrollbar_set_27c(scrollbar, value);
 }
 
 void __watcall ow_scrollbar_thumb_win32(uint8_t *record);
@@ -6191,7 +6181,7 @@ void __watcall ow_scrollbar_store_27c_win32(uint8_t *record, int32_t value);
 #pragma aux ow_scrollbar_store_27c_win32 "*"
 void __watcall ow_scrollbar_store_27c_win32(uint8_t *record, int32_t value)
 {
-    ow_spt_store_at(record, 0x27C, value);
+    ow_scrollbar_set_27c(record, value);
 }
 
 void __watcall ow_scrollbar_store_174_win32(uint8_t *record, int32_t value);
@@ -8654,8 +8644,6 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_scrollbar_layout_b, NULL, "scrollbar_layout_b"},
             {0x0044BC40u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x04}, 8, -1,
              (const void *)ow_hook_listview_item_init, NULL, "listview_item_init"},
-            {0x0048ADC0u, {0x89, 0x90, 0x7C, 0x02, 0x00, 0x00, 0xC3}, 7, -1,
-             (const void *)ow_hook_scrollbar_set_27c, NULL, "scrollbar_set_27c"},
             {0x0048AD4Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x89, 0xC3, 0x8B}, 8, -1,
              (const void *)ow_hook_scrollbar_thumb, NULL, "scrollbar_thumb"},
             {0x0048AB40u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xC2}, 8, -1,

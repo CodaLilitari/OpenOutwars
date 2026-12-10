@@ -2140,8 +2140,10 @@ Live: installs; motion loads are gameplay-gated.
     textbox_finish's latch (second call leaves the
     inset alone while +0x2FC follows the head) with
     the dead colour copies proven dead (sentinel
-    intact). Live: all six new hooks install and
-    the game stays at the shell for 25s.
+    intact). The earlier GOG run was reported to stay at the shell for
+    25s. Its log confirms that `scrollbar_store_27c` installed at
+    `0x48ADC0`. A second registration for that address was skipped.
+    The table now registers the setter once.
 
 59. **Dirty/sync pairs: `control_dirty` (0x490C24),
     `control_sync` (0x490C7C), `scrollbar_dirty`

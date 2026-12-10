@@ -819,4 +819,3 @@ int32_t ow_motion_read_file(const char *name, uint8_t *out,
     mot_finish_named(out, dst, count, end, g);
     return 1;
 }
-

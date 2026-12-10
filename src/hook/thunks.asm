@@ -300,7 +300,6 @@
         extern ow_scrollbar_layout_a_win32 : proc ; EAX record
         extern ow_scrollbar_layout_b_win32 : proc ; EAX record
         extern ow_listview_item_init_win32 : proc ; EAX record, EDX index
-        extern ow_scrollbar_set_27c_win32 : proc ; EAX scrollbar, EDX value
         extern ow_scrollbar_thumb_win32 : proc  ; EAX record
         extern ow_scrollbar_finish_win32 : proc ; EAX record
         extern ow_scrollbar_set_rect_win32 : proc ; EAX/EDX/EBX/ECX + stack h (jmp only)
@@ -4500,12 +4499,6 @@ ow_hook_listview_item_init_ proc near
         pop     ebx
         ret
 ow_hook_listview_item_init_ endp
-
-        public ow_hook_scrollbar_set_27c_
-ow_hook_scrollbar_set_27c_ proc near
-        call    ow_scrollbar_set_27c_win32
-        ret
-ow_hook_scrollbar_set_27c_ endp
 
         public ow_hook_scrollbar_thumb_
 ow_hook_scrollbar_thumb_ proc near
