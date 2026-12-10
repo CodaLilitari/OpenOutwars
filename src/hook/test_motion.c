@@ -57,84 +57,6 @@ static void channel_at(const char *name, int32_t time, int32_t loop,
     expect3(name, (const int16_t *)((uint8_t *)slot + 4), x, y, z);
 }
 
-/* ---- motion_load_system fakes + cases ---- */
-static const char *mot_lines[8];
-static int mot_li;
-static int mot_ints[4];
-static int mot_ii;
-static int32_t mot_allocbuf[64];
-static int32_t mot_allocbuf2[64];
-static int mot_allocs;
-static int mot_writes;
-static const char *mot_path = "testpath";
-static ow_motion_globals MG;
-
-static int32_t mot_regs(uint32_t va, ow_cb_args *a)
-{
-    switch (va) {
-    case 0x4CEE94: /* token init: flags dword at +0x20 = 0 */
-        return 0;
-    case 0x4CEEFB: { /* find '.' in filename */
-        const char *s = (const char *)(uintptr_t)a->eax;
-        const char *dot = NULL;
-        for (; *s; s++)
-            if (*s == '.')
-                dot = s;
-        return (int32_t)(uintptr_t)dot;
-    }
-    case 0x4CF030: { /* read line */
-        char *dst = (char *)(uintptr_t)a->edx;
-        strcpy(dst, mot_lines[mot_li] ? mot_lines[mot_li] : "");
-        if (mot_lines[mot_li])
-            mot_li++;
-        return 0;
-    }
-    case 0x4CF124: /* parse int */
-        *(int32_t *)(uintptr_t)a->edx = mot_ints[mot_ii++];
-        return 0;
-    case 0x4CF180: /* alloc */
-        return (int32_t)(uintptr_t)(mot_allocs++ == 0
-                                     ? mot_allocbuf
-                                     : mot_allocbuf2);
-    case 0x4CF513: /* fopen wb */
-        return 1;
-    case 0x4CF2C8:
-    case 0x4CF2FC:
-    case 0x4CF240:
-    case 0x4CDEEC:
-    case 0x4CF1B8:
-        mot_writes++;
-        return 0;
-    default:
-        return 0;
-    }
-}
-static const ow_motion_ops mot_ops = { mot_regs };
-
-static void mot_load_cases(void)
-{
-    memset(mot_allocbuf, 0, sizeof mot_allocbuf);
-    memset(mot_allocbuf2, 0, sizeof mot_allocbuf2);
-    mot_lines[0] = "Frames: 2";
-    mot_lines[1] = "CHANNELS 3";
-    mot_lines[2] = "Time: 0.0";
-    mot_lines[3] = NULL;
-    mot_li = 0;
-    mot_ints[0] = 2; /* Frames count */
-    mot_ints[1] = 3; /* CHANNELS count */
-    mot_ii = 0;
-    mot_allocs = 0;
-    mot_writes = 0;
-    MG.path_src = &mot_path;
-    ow_motion_load_system("xyz.txt", &MG, &mot_ops);
-    expect_i("mot allocs", mot_allocs, 2);
-    /* frame-offset table: entries are alloc64-based + l76 steps;
-     * with no CHANNELS seen before Frames, base steps are 0 */
-    expect_i("mot table0", mot_allocbuf2[0],
-             (int32_t)(uintptr_t)mot_allocbuf);
-    /* two frames written through the interpolating path */
-    expect_i("mot writes happened", mot_writes > 0, 1);
-}
 
 static void skel_cases(void)
 {
@@ -696,12 +618,244 @@ int main(void)
         expect3("root wrap lerp", out, 1333, -633, -666);
     }
 
-    mot_load_cases();
     mot_read_cases();
+    bvh134_cases();
     skel_cases();
     play_cases();
     apply_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
+}
+
+/* ---- batch 134: motion_read_bvh over scripted stream ---- */
+static const char *bv_toks[8];
+static int bv_tok_n, bv_tok_i;
+static int32_t bv_ints[8];
+static int bv_int_n, bv_int_i;
+static double bv_dbls[16];
+static int bv_dbl_n, bv_dbl_i;
+static int bv_dbl_ok[32], bv_line_ok[8], bv_line_i;
+static uint8_t bv_heap1[0x10000], bv_heap2[0x1000];
+static int bv_heap_flip;
+static uint8_t bv_vt[8], bv_sobj[0x20];
+static int bv_open_bad, bv_teardown_n, bv_fclose_n, bv_fw_n;
+static int32_t bv_fopen_ret;
+static char bv_fopen_name[64];
+static uint8_t bv_out[8192];
+static size_t bv_out_len;
+static const double bv_k794 = 1.0 / 12.0, bv_k79c = 32.0;
+static const double bv_k7a4 = 8.0, bv_k7ac = 2048.0;
+static const double bv_k7b4 = 1.0 / 180.0;
+static const int32_t bv_mode = 0x1A4;
+
+static int32_t bv_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4CEE94) {
+        if (bv_open_bad)
+            *(uint32_t *)((uint8_t *)(uintptr_t)(uint32_t)
+                              a->eax
+                          + 0x64) = 1;
+        return 0;
+    }
+    if (va == 0x4CF030) {
+        char *dst = (char *)(uintptr_t)(uint32_t)a->edx;
+        if (bv_tok_i < bv_tok_n) {
+            strcpy(dst, bv_toks[bv_tok_i++]);
+        } else {
+            /* exhausted: set the &4 stream bit so loops end */
+            uint8_t *sub = (uint8_t *)(uintptr_t)(uint32_t)
+                a->eax;
+            *(uint32_t *)(sub + 0x20) |= 4;
+            dst[0] = '\0';
+        }
+        return 0;
+    }
+    if (va == 0x4CF124) {
+        *(int32_t *)(uintptr_t)(uint32_t)a->edx =
+            bv_int_i < bv_int_n ? bv_ints[bv_int_i++] : 0;
+        return 0;
+    }
+    if (va == 0x4CEFC4) {
+        int i = bv_dbl_i;
+        double v = bv_dbl_i < bv_dbl_n
+            ? bv_dbls[bv_dbl_i++] : 0.0;
+        *(double *)(uintptr_t)(uint32_t)a->edx = v;
+        *(uint32_t *)(bv_sobj + 0x10) =
+            (i < 32 && bv_dbl_ok[i]) ? 0 : 1;
+        return (int32_t)(uintptr_t)bv_sobj;
+    }
+    if (va == 0x4CF180) {
+        bv_heap_flip = !bv_heap_flip;
+        return (int32_t)(uintptr_t)(bv_heap_flip ? bv_heap1
+                                                  : bv_heap2);
+    }
+    if (va == 0x4CF1B8) {
+        int i = bv_line_i++;
+        strcpy((char *)(uintptr_t)(uint32_t)a->edx, "L");
+        *(uint32_t *)(bv_sobj + 0x10) =
+            (i < 8 && bv_line_ok[i]) ? 0 : 1;
+        return (int32_t)(uintptr_t)bv_sobj;
+    }
+    if (va == 0x4CF513) {
+        strncpy(bv_fopen_name,
+                (const char *)(uintptr_t)(uint32_t)a->eax, 63);
+        bv_fopen_name[63] = '\0';
+        return bv_fopen_ret;
+    }
+    if (va == 0x4CF5FF) {
+        bv_fw_n++;
+        memcpy(bv_out + bv_out_len,
+               (const void *)(uintptr_t)(uint32_t)a->eax,
+               (size_t)a->edx);
+        bv_out_len += (size_t)a->edx;
+        return 0;
+    }
+    if (va == 0x4CF7E5) {
+        bv_fclose_n++;
+        return 0;
+    }
+    if (va == 0x4CDE64)
+        bv_teardown_n++;
+    return 0;
+}
+static const ow_bvh_ops bv_ops = { bv_regs };
+
+static void bv_setup(void)
+{
+    memset(bv_heap1, 0, sizeof bv_heap1);
+    memset(bv_heap2, 0, sizeof bv_heap2);
+    memset(bv_out, 0, sizeof bv_out);
+    memset(bv_vt, 0, sizeof bv_vt);
+    memset(bv_sobj, 0, sizeof bv_sobj);
+    memset(bv_dbl_ok, 0, sizeof bv_dbl_ok);
+    memset(bv_line_ok, 0, sizeof bv_line_ok);
+    *(void **)bv_sobj = bv_vt;
+    bv_tok_n = bv_tok_i = bv_int_n = bv_int_i = 0;
+    bv_dbl_n = bv_dbl_i = bv_line_i = 0;
+    bv_heap_flip = 0;
+    bv_open_bad = bv_teardown_n = bv_fclose_n = bv_fw_n = 0;
+    bv_out_len = 0;
+    bv_fopen_ret = 0xF17E;
+    bv_fopen_name[0] = '\0';
+}
+static void bv_run(const char *name)
+{
+    ow_bvh_globals g;
+    g.ext_bvh = ".bvh";
+    g.tok_frames = "Frames:";
+    g.tok_time = "Time:";
+    g.tok_channels = "CHANNELS";
+    g.ext_prn = ".prn";
+    g.mode_wb = "wb";
+    g.stand_names[0] = "motion\\bvh30hz\\mstand2.prn";
+    g.stand_names[1] = "motion\\bvh30hz\\mstand3.prn";
+    g.stand_names[2] = "motion\\bvh30hz\\fstand2.prn";
+    g.stand_names[3] = "motion\\bvh30hz\\fstand3.prn";
+    g.open_mode = &bv_mode;
+    g.k_794 = &bv_k794;
+    g.k_79c = &bv_k79c;
+    g.k_7a4 = &bv_k7a4;
+    g.k_7ac = &bv_k7ac;
+    g.k_7b4 = &bv_k7b4;
+    ow_motion_read_bvh(name, &g, &bv_ops);
+}
+static int32_t bv_out32(size_t at)
+{
+    int32_t v;
+    memcpy(&v, bv_out + at, 4);
+    return v;
+}
+static int16_t bv_out16(size_t at)
+{
+    int16_t v;
+    memcpy(&v, bv_out + at, 2);
+    return v;
+}
+
+static void bvh134_cases(void)
+{
+    /* A: BVH happy path */
+    bv_setup();
+    bv_toks[0] = "CHANNELS";
+    bv_toks[1] = "Frames:";
+    bv_toks[2] = "Time:";
+    bv_tok_n = 3;
+    bv_ints[0] = 2;
+    bv_ints[1] = 2;
+    bv_int_n = 2;
+    bv_dbls[0] = 0.5;
+    bv_dbls[1] = 12.0;
+    bv_dbls[2] = 24.0;
+    bv_dbls[3] = 36.0;
+    bv_dbls[4] = 48.0;
+    bv_dbl_n = 5;
+    bv_run("dir\\walk.bvh");
+    expect_i("bv A fopen name",
+             strcmp(bv_fopen_name, "walk.mc"), 0);
+    expect_i("bv A header", bv_out32(0), 2);
+    expect_i("bv A fwrites", bv_fw_n, 39);
+    expect_i("bv A f0 a0", bv_out16(4), 256);
+    expect_i("bv A f0 a1", bv_out16(6), 512);
+    expect_i("bv A f0 a2", bv_out16(8), 64);
+    expect_i("bv A f0 b2", bv_out16(12 + 4), -45);
+    expect_i("bv A fclose", bv_fclose_n, 1);
+    expect_i("bv A teardown", bv_teardown_n, 1);
+    /* B: stream state bad after open */
+    bv_setup();
+    bv_open_bad = 1;
+    bv_run("dir\\walk.bvh");
+    expect_i("bv B teardown", bv_teardown_n, 1);
+    expect_i("bv B no writes", bv_fw_n, 0);
+    /* C: PRN one line */
+    bv_setup();
+    bv_line_ok[0] = 1;
+    bv_dbl_ok[0] = 1;
+    bv_dbl_ok[1] = 1;
+    bv_dbls[0] = 1.0;
+    bv_dbls[1] = 2.0;
+    bv_dbls[2] = 3.0;
+    bv_dbls[3] = 12.0;
+    bv_dbls[4] = 24.0;
+    bv_dbl_n = 5;
+    bv_run("dir\\y.prn");
+    expect_i("bv C fopen name",
+             strcmp(bv_fopen_name, "y.mc"), 0);
+    expect_i("bv C header", bv_out32(0), 1);
+    expect_i("bv C fwrites", bv_fw_n, 20);
+    expect_i("bv C f0 a0", bv_out16(4), 256);
+    expect_i("bv C f0 a1", bv_out16(6), 512);
+    /* D: fopen fails */
+    bv_setup();
+    bv_toks[0] = "CHANNELS";
+    bv_toks[1] = "Frames:";
+    bv_toks[2] = "Time:";
+    bv_tok_n = 3;
+    bv_ints[0] = 1;
+    bv_ints[1] = 1;
+    bv_int_n = 2;
+    bv_dbls[0] = 0.5;
+    bv_dbls[1] = 9.0;
+    bv_dbl_n = 2;
+    bv_fopen_ret = 0;
+    bv_run("dir\\z.bvh");
+    expect_i("bv D no writes", bv_fw_n, 0);
+    expect_i("bv D teardown", bv_teardown_n, 1);
+    expect_i("bv D no fclose", bv_fclose_n, 0);
+    /* E: stand file halves count, writes every 2nd frame */
+    bv_setup();
+    bv_line_ok[0] = 1;
+    bv_line_ok[1] = 1;
+    bv_dbl_ok[0] = 1;
+    bv_dbl_ok[2] = 1;
+    bv_dbls[0] = 12.0;
+    bv_dbls[1] = 99.0;
+    bv_dbls[2] = 24.0;
+    bv_dbls[3] = 99.0;
+    bv_dbls[4] = 12.0;
+    bv_dbls[5] = 24.0;
+    bv_dbl_n = 6;
+    bv_run("motion\\bvh30hz\\mstand2.prn");
+    expect_i("bv E header", bv_out32(0), 1);
+    expect_i("bv E fwrites", bv_fw_n, 20);
 }

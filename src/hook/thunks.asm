@@ -268,6 +268,7 @@
         extern ow_texture_upload_507c34_win32 : proc ; EAX dest, EDX index, EBX/ECX scale ptrs
         extern ow_light_accumulate_win32 : proc ; no args
         extern ow_net_probe_providers_win32 : proc ; EAX obj
+        extern ow_motion_read_bvh_win32 : proc ; EAX name
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -343,7 +344,6 @@
         extern ow_world_load_ramps_win32 : proc ; EAX world, EDX .GPC, EBX .RPC
         extern ow_hf_point_win32 : proc
         extern ow_cell_ray_win32 : proc
-        extern ow_motion_load_system_win32 : proc
         extern ow_skeleton_add_node_win32 : proc
         extern ow_skeleton_clear_win32 : proc
         extern ow_actor_set_skeleton_win32 : proc
@@ -4806,23 +4806,6 @@ ow_hook_unit_create_ proc near
                                ; its ret N returns straight to the caller
 ow_hook_unit_create_ endp
 
-        public ow_hook_motion_load_system_
-ow_hook_motion_load_system_ proc near
-        push    ebx
-        push    ecx
-        push    edx
-        push    esi
-        push    edi
-        push    ebp
-        call    ow_motion_load_system_win32
-        pop     ebp
-        pop     edi
-        pop     esi
-        pop     edx
-        pop     ecx
-        pop     ebx
-        ret
-ow_hook_motion_load_system_ endp
 
         public ow_hook_motion_read_named_
 ow_hook_motion_read_named_ proc near
@@ -6185,6 +6168,24 @@ ow_hook_net_probe_providers_ proc near
         pop     ebx
         ret
 ow_hook_net_probe_providers_ endp
+
+        public ow_hook_motion_read_bvh_
+ow_hook_motion_read_bvh_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_motion_read_bvh_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_motion_read_bvh_ endp
 
 _TEXT   ends
         end

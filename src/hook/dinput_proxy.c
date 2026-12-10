@@ -386,6 +386,7 @@ extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t 
 extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const float *scale_bx, const float *scale_cx);
 extern void ow_hook_light_accumulate(void);
 extern void ow_hook_net_probe_providers(uint8_t *obj);
+extern void ow_hook_motion_read_bvh(const char *name);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -472,7 +473,6 @@ extern int32_t ow_hook_file_read_into(void *buf, const char *path,
 extern void ow_hook_world_load_ramps(void *world, const char *gpc_path,
                                      const char *rpc_path);
 extern int32_t ow_hook_cell_ray(void);
-extern void ow_hook_motion_load_system(const char *filename);
 extern void ow_hook_skeleton_add_node(uint8_t *table, uint8_t *node);
 extern void ow_hook_skeleton_clear(uint8_t *table);
 extern void ow_hook_actor_set_skeleton(uint8_t *actor,
@@ -3664,22 +3664,9 @@ int32_t __watcall ow_unit_create_win32(int32_t mis_index,
                           &ow_game_create_ops);
 }
 
-/* motion_load_system adapter. */
 static const ow_motion_ops ow_game_motion_ops = {
     game_tu_call_regs
 };
-static const char *ow_motion_path;
-
-void __watcall ow_motion_load_system_win32(const char *filename);
-#pragma aux ow_motion_load_system_win32 "*"
-void __watcall ow_motion_load_system_win32(const char *filename)
-{
-    ow_motion_globals g;
-    ow_motion_path = filename;
-    (void)ow_motion_path;
-    g.path_src = (const char **)va(ow_exe_base, 0x005271F4u);
-    ow_motion_load_system(filename, &g, &ow_game_motion_ops);
-}
 
 /* motion read/bind adapters. */
 int32_t __watcall ow_motion_read_named_win32(const void *archive,
@@ -7497,6 +7484,32 @@ void __watcall ow_net_probe_providers_win32(uint8_t *obj)
     ow_net_probe_providers(obj, &ow_game_net_probe_ops);
 }
 
+/* batch 134: motion_read_bvh */
+static const ow_bvh_ops ow_game_bvh_ops = { game_tu_call_regs };
+void __watcall ow_motion_read_bvh_win32(const char *name);
+#pragma aux ow_motion_read_bvh_win32 "*"
+void __watcall ow_motion_read_bvh_win32(const char *name)
+{
+    ow_bvh_globals g;
+    g.ext_bvh = (const char *)va(ow_exe_base, 0x00520698u);
+    g.tok_frames = (const char *)va(ow_exe_base, 0x0052069Du);
+    g.tok_time = (const char *)va(ow_exe_base, 0x005206A5u);
+    g.tok_channels = (const char *)va(ow_exe_base, 0x005206ABu);
+    g.ext_prn = (const char *)va(ow_exe_base, 0x005206B4u);
+    g.mode_wb = (const char *)va(ow_exe_base, 0x005206B9u);
+    g.stand_names[0] = (const char *)va(ow_exe_base, 0x005206BCu);
+    g.stand_names[1] = (const char *)va(ow_exe_base, 0x005206D7u);
+    g.stand_names[2] = (const char *)va(ow_exe_base, 0x005206F2u);
+    g.stand_names[3] = (const char *)va(ow_exe_base, 0x0052070Du);
+    g.open_mode = (const int32_t *)va(ow_exe_base, 0x005271F4u);
+    g.k_794 = (const double *)va(ow_exe_base, 0x00520794u);
+    g.k_79c = (const double *)va(ow_exe_base, 0x0052079Cu);
+    g.k_7a4 = (const double *)va(ow_exe_base, 0x005207A4u);
+    g.k_7ac = (const double *)va(ow_exe_base, 0x005207ACu);
+    g.k_7b4 = (const double *)va(ow_exe_base, 0x005207B4u);
+    ow_motion_read_bvh(name, &g, &ow_game_bvh_ops);
+}
+
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
 #pragma aux ow_d3d_set_texture_filter_win32 "*"
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value)
@@ -9372,8 +9385,6 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_hf_point, (void **)&ow_orig_hf_point, "heightfield_point_test"},
             {0x004CB48Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x38}, 9, -1,
              (const void *)ow_hook_cell_ray, (void **)&ow_orig_cell_ray, "heightfield_cell_ray_test"},
-            {0x00415E59u, {0x55, 0x89, 0xE5, 0x81, 0xEC, 0x54, 0x12, 0x00}, 8, -1,
-             (const void *)ow_hook_motion_load_system, NULL, "motion_load_system"},
             {0x00415540u, {0x53, 0x31, 0xDB, 0x8A, 0x1A, 0x83, 0xFB, 0x05}, 8, -1,
              (const void *)ow_hook_skeleton_add_node, NULL, "skeleton_add_node"},
             {0x0041555Cu, {0x53, 0x52, 0x89, 0xC3, 0x8D, 0x50, 0x48, 0xC7}, 8, -1,
@@ -9809,6 +9820,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_light_accumulate, NULL, "light_accumulate"},
             {0x004F7900u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
              (const void *)ow_hook_net_probe_providers, NULL, "net_probe_providers"},
+            {0x00415E54u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_motion_read_bvh, NULL, "motion_read_bvh"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

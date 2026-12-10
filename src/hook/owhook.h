@@ -147,29 +147,13 @@ void ow_angle_wrap_i16(int16_t *a);
  * (the game's float_round is frndint with chop). */
 void ow_angles_blend_toward(const int16_t cur[3], const int16_t target[3],
                             int16_t out[3], float factor);
-/* motion.c: motion_load_system (0x415E59). Tokenizes the
- * motion filename through the 0x4CEE94 state (path at
- * 0x5271F4), walks its dot extensions (0x4CEEFB takes the
- * char), checks the extension against ".bvh", scans config
- * lines (0x1000 buffer): "Frames:" alloccounts through
- * WORDS/COUNT arithmetic (0x4CF124/0x4CF180), "Time:" sets a
- * flag, "CHANNELS" accumulates a total; then opens the output
- * file (0x4CF513) and either registers frames by name
- * (stand-file equality checks against the four
- * motion\bvh30hz stand paths, 0x4CDEEC per frame) or writes
- * interpolated records (0x4CF2C8/0x4CF2FC/0x4CF240) and per-
- * frame channel values. */
-typedef struct {
-    const char **path_src; /* 0x5271F4 */
-} ow_motion_globals;
-
+/* motion.c: shared by-value register caller type for the
+ * motion cores (the motion_load_system core that first
+ * used it was superseded by ow_motion_read_bvh, batch
+ * 134: same function at its true entry 0x415E54). */
 typedef struct {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
 } ow_motion_ops;
-
-void ow_motion_load_system(const char *filename,
-                           const ow_motion_globals *g,
-                           const ow_motion_ops *ops);
 
 /* motion.c: motion_read_named (0x415CD8) and the skeleton
  * binders (0x414C20 by word at record+2, getter 0x414D1E,
@@ -4256,5 +4240,63 @@ typedef struct {
 
 void ow_net_probe_providers(uint8_t *obj,
                             const ow_net_probe_ops *ops);
+
+/* motion.c: motion_read_bvh (0x415E54) - the BVH/PRN
+ * to .mc motion converter (batch 134). EAX is the
+ * file name; the stream object lives in the 0x1254
+ * frame at ebp-0x4E (ebp = frame base - 0x82) and
+ * the whole CRT stream family stays by VA
+ * (0x4CEE94 open with stack [0x5271F4], 0x4CF030
+ * token, 0x4CF124 int, 0x4CEFC4 double, 0x4CF180
+ * alloc, 0x4CF188/0x4CF1B8/0x4CF1E0/0x4CF240/
+ * 0x4CDEEC prn line machinery, 0x4CF2C8/0x4CF2FC
+ * reopen pair, 0x4CF513 fopen, 0x4CF5FF write,
+ * 0x4CF7E5 close, 0x4CDE64 stream teardown).
+ * strcmp/strrchr go to their replaced cores.
+ * A set stream state (frame+0x16 & 3) after open
+ * tears down at once. The ".bvh" extension (a NULL
+ * strrchr falls through to it) tokenizes: CHANNELS
+ * adds to the channel count, Frames: allocates
+ * count*channels doubles plus the row-pointer
+ * table, Time: reads the frame time and flips to
+ * bulk double reads until count*channels values
+ * land (stream +0x16 & 4 ends any phase). The
+ * ".prn" extension counts lines and doubles per
+ * line through the state word behind the returned
+ * stream pointers ([p]+4 adjusted +0x10 & 3),
+ * allocates lines*last-count, rereads, and stamps
+ * the frame time 1/30. Both then scale the first
+ * three doubles of every row by 1/12 and write a
+ * .mc beside the input (basename after the last
+ * backslash, extension forced to "mc"): the frame
+ * count (halved for the four stand files), then
+ * per frame a *256 int16 triplet and 18 triplets
+ * of -(d * 2048 / 180) at stride 0x18 from offsets
+ * +0x20/+0x28/+0x18 (float_round's chop emulated
+ * by truncation), stand files writing every
+ * second frame. */
+typedef struct {
+    const char *ext_bvh;      /* 0x520698 */
+    const char *tok_frames;   /* 0x52069D */
+    const char *tok_time;     /* 0x5206A5 */
+    const char *tok_channels; /* 0x5206AB */
+    const char *ext_prn;      /* 0x5206B4 */
+    const char *mode_wb;      /* 0x5206B9 */
+    const char *stand_names[4]; /* 0x5206BC/D7/F2, 0x52070D */
+    const int32_t *open_mode; /* 0x5271F4 */
+    const double *k_794;      /* 0x520794 = 1/12 */
+    const double *k_79c;      /* 0x52079C = 32 */
+    const double *k_7a4;      /* 0x5207A4 = 8 */
+    const double *k_7ac;      /* 0x5207AC = 2048 */
+    const double *k_7b4;      /* 0x5207B4 = 1/180 */
+} ow_bvh_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_bvh_ops;
+
+void ow_motion_read_bvh(const char *name,
+                        const ow_bvh_globals *g,
+                        const ow_bvh_ops *ops);
 
 #endif /* OWHOOK_H */

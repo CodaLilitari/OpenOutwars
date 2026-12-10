@@ -4478,3 +4478,45 @@ Live: installs; motion loads are gameplay-gated.
     net_probe_providers confirmed with the flag
     sense corrected (892 data rows, 442 of 489
     mapped functions reimplemented).
+
+134. **`motion_read_bvh` supersedes
+    `motion_load_system`** - the full read from
+    the true entry 0x415E54 shows the earlier
+    0x415E59 "motion_load_system" core (an
+    approximation: wrong alloc sizes and bulk
+    loop, substring extension match, a 0x30-byte
+    stand-in for the stream object) was the same
+    BVH/PRN-to-.mc converter hooked five bytes
+    in, past its register pushes. The new core
+    at the true entry replaces it wholesale: the
+    0x1254 frame is replicated byte for byte
+    (stream object at ebp-0x4E, 0x1000 token
+    buffer), the CRT stream family stays by VA,
+    strcmp/strrchr go to their replaced cores,
+    and float_round's chop is emulated by
+    double truncation. The old core, its adapter,
+    thunk, hook row, globals type and tests are
+    deleted; the 0x415E59 symbol row merges into
+    0x415E54. Net function count does not grow:
+    this batch makes an approximated replacement
+    faithful instead.
+
+    **Tested:** BVH token flow to a written .mc
+    (output name, header count, 39 writes, first
+    triplets including the row-overlap rescale),
+    bad-open teardown, one-line PRN (line and
+    double counting through the faked stream
+    state word), fopen failure, and a stand
+    file's halved header with every-second-frame
+    writes, in test_motion (bvh134_cases).
+    Full build green, 18 suites. Live
+    (hash-verified DLL): the hook installs at
+    the true entry (433 distinct installs - the
+    same count, the old +5 hook retired - no
+    warnings), game stayed up 30s at the shell;
+    it fires on motion load, so the firing is
+    not yet live-verified. Symbols:
+    motion_read_bvh confirmed, 0x415E59 row
+    removed as the same function (891 data
+    rows, 442 of 488 mapped functions
+    reimplemented).
