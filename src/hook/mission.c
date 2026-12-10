@@ -6495,3 +6495,186 @@ void ow_lightning_sweep(uint8_t *recs, int32_t count,
             break;
     }
 }
+
+/* batch 126: player_records_base_472714 (0x472714). */
+uint8_t *ow_player_records_base_472714(uint8_t *records)
+{
+    return records;
+}
+
+static int32_t pl_va(const ow_sound_ops *vops, uint32_t va,
+                     int32_t eax, int32_t edx, int32_t ebx,
+                     int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return vops->call_regs(va, &a);
+}
+
+/* batch 126: mission_post_ramps_setup (0x435668).
+ * The four locals shadow EAX/EDX/EBX/ECX through
+ * the body so every VA call sees the dumped
+ * residues; replaced callees run as cores. */
+void ow_mission_post_ramps_setup_435668(
+    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx,
+    const ow_post_load_globals *g,
+    const ow_net_fwd_globals *net,
+    const ow_sound_ops *vops,
+    const ow_string_load_ops *sops,
+    const void *insert_args)
+{
+    uint8_t *fields = g->fields;
+    uint8_t *world;
+    int32_t fog;
+    eax = pl_va(vops, 0x4E6FF0, eax, edx, ebx, ecx);
+    ebx = 0;
+    if ((ow_net_game_active(net) & 0xFF) != 0) {
+        eax = pl_va(vops, 0x45577C, eax, edx, ebx, ecx);
+        if (eax > 0) {
+            edx = 1;
+            eax = pl_va(vops, 0x45577C, eax, edx, ebx, ecx);
+            eax = pl_va(vops, 0x486EFC, eax, edx, ebx, ecx);
+            *g->net_flag = 1;
+        } else {
+            eax = pl_va(vops, 0x486F28, eax, edx, ebx, ecx);
+            *g->net_flag = ebx;
+        }
+        eax = pl_va(vops, 0x4557C4, eax, edx, ebx, ecx);
+        eax = pl_va(vops, eax != 0 ? 0x46E008u : 0x46E010u,
+                    eax, edx, ebx, ecx);
+        ecx = 0;
+        edx = 0;
+        for (;;) {
+            int32_t stamp;
+            uint8_t *rec;
+            eax = (int32_t)(uintptr_t)
+                ow_player_records_base_472714(g->player_records);
+            if (*g->player_count >= 8) {
+                stamp = -1;
+            } else if (*g->slot_count >= 0x102) {
+                stamp = -1;
+            } else {
+                int32_t cnt = *g->slot_count;
+                g->slot_table[cnt] = eax + ecx;
+                *g->slot_count = cnt + 1;
+                stamp = cnt;
+                *g->player_count += 1;
+            }
+            eax = edx;
+            ecx += 0x48E4;
+            rec = ow_player_record(eax, g->player_records);
+            edx++;
+            *(int16_t *)(rec + 0x38) = (int16_t)stamp;
+            eax = (int32_t)(uintptr_t)rec;
+            if (edx >= 8)
+                break;
+        }
+        ecx = 0;
+        for (;;) {
+            const uint8_t *obj = net->net_obj;
+            const int32_t *slot =
+                (const int32_t *)(uintptr_t)(uint32_t)
+                *(const int32_t *)(obj + ecx + 8);
+            eax = (int32_t)(uintptr_t)obj;
+            edx = (int32_t)(uintptr_t)slot;
+            if (slot[0] != 0) {
+                uint8_t *rec =
+                    ow_player_record(slot[3], g->player_records);
+                edx = *(const int32_t *)(rec + 0x36) >> 0x10;
+                if (slot[0] != *(const int32_t *)(obj + 0x50)) {
+                    eax = pl_va(vops, 0x435C38, slot[3], edx,
+                                ebx, ecx);
+                } else {
+                    ebx = slot[3];
+                    eax = pl_va(vops, 0x435AF8, ebx, edx, ebx,
+                                ecx);
+                }
+            }
+            ecx += 4;
+            if (ecx == 0x20)
+                break;
+        }
+    } else {
+        eax = (int32_t)(uintptr_t)
+            ow_player_records_base_472714(g->player_records);
+        if (*g->player_count >= 8) {
+            edx = -1;
+        } else {
+            ecx = *g->slot_count;
+            if (ecx >= 0x102) {
+                edx = -1;
+            } else {
+                g->slot_table[ecx] = eax;
+                *g->slot_count = ecx + 1;
+                edx = ecx;
+                *g->player_count += 1;
+            }
+        }
+        eax = pl_va(vops, 0x435AF8, ebx, edx, ebx, ecx);
+        eax = pl_va(vops, 0x46E010, eax, edx, ebx, ecx);
+    }
+    eax = pl_va(vops, 0x422554, eax, edx, ebx, ecx);
+    *(int32_t *)(fields + 0x38) = 0;
+    *(int32_t *)(fields + 0x3C) = 0;
+    *(int32_t *)(fields + 0x40) = 0;
+    *(int16_t *)(fields + 0x34) = 0;
+    *(int32_t *)(fields + 0xC4) = 0;
+    *(int32_t *)(fields + 0xC0) = 0;
+    *(int16_t *)(fields + 0x30) = 0;
+    *(int16_t *)(fields + 0x32) = 0;
+    (void)ow_angles_to_matrix(g->sin_table,
+                              (const int16_t *)(fields + 0x30),
+                              (int32_t *)fields);
+    eax = pl_va(vops, 0x4E1A98, g->arg_64adc8, 0, ebx, 0);
+    ecx = 0xFF;
+    eax = pl_va(vops, 0x46E4C0, ebx, 0, ebx, ecx);
+    eax = pl_va(vops, 0x4A881C, eax, 0, ebx, ecx);
+    world = ow_world_get(g->world);
+    eax = pl_va(vops, 0x4EDDE4, 0, ecx, ecx, ecx);
+    ebx = world[0x3BC2];
+    edx = world[0x3BC1];
+    eax = pl_va(vops, 0x4E1C1C, world[0x3BC0], edx, ebx, ecx);
+    fog = *(const int32_t *)(ow_world_get(g->world) + 0x3BC4);
+    ow_render_set_clip_range(g->clip_range, fog);
+    eax = pl_va(vops, 0x4DF840,
+                *(const int32_t *)(ow_world_get(g->world)
+                                    + 0x3BC4),
+                edx, ebx, ecx);
+    edx = 0x800;
+    eax = pl_va(vops, 0x4D4DC4, 5, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4A8940, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4A8A30, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x411764, eax, edx, ebx, ecx);
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.edx = edx;
+        a.ebx = ebx;
+        a.ecx = ecx;
+        a.stack[4] = 0x800;
+        eax = vops->call_regs(0x438244, &a);
+    }
+    eax = pl_va(vops, 0x4E3FD0, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4E405C, eax, edx, ebx, ecx);
+    eax = ow_net_game_active(net);
+    if ((eax & 0xFF) != 0)
+        eax = pl_va(vops, 0x4666F0, eax, edx, ebx, ecx);
+    world = ow_world_get(g->world);
+    eax = (int32_t)(uintptr_t)world;
+    if (world[0x4255] != 0)
+        eax = pl_va(vops, 0x48619C, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x46DF24, eax, edx, ebx, ecx);
+    ecx = 0xFF;
+    fields[0xC8] = 0;
+    eax = pl_va(vops, 0x4ED8B4, g->arg_64b090, 0, 0, ecx);
+    *g->byte_657130 = 0;
+    eax = pl_va(vops, 0x485D94, eax, 0, 0, ecx);
+    (void)eax;
+    (void)ow_string_load((void *)(uintptr_t)*g->handle_slot,
+                         0x772, g->string_buf, 0x40,
+                         insert_args, sops);
+}

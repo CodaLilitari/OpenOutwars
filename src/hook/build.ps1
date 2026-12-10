@@ -43,7 +43,7 @@ $testModules = [ordered]@{
     vec         = @("vec")
     motion      = @("motion", "angles")
     ff          = @("ff")
-    spt         = @("spt", "crt", "ff", "mission", "mat3", "vec", "angles")
+    spt         = @("spt", "crt", "ff", "mission", "mat3", "vec", "angles", "world", "render", "cd_find")
     crt         = @("crt")
     tpc         = @("tpc")
     world       = @("world", "ff", "vec")
@@ -53,7 +53,7 @@ $testModules = [ordered]@{
     model       = @("model")
     envcb       = @("envcb")
     parts       = @("parts")
-    mission     = @("mission", "crt", "ff", "mat3", "vec", "angles")
+    mission     = @("mission", "crt", "ff", "mat3", "vec", "angles", "world", "render", "cd_find")
     render      = @("render", "cd_find")
 }
 

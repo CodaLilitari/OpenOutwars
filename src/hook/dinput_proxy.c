@@ -364,6 +364,8 @@ extern int32_t ow_hook_snd_play_4d32e0(int32_t obj, int32_t id);
 extern void ow_hook_snd_stop_4d34f0(void);
 extern int32_t ow_hook_sin_4c51c4(int32_t angle);
 extern void ow_hook_lightning_sweep(uint8_t *recs, int32_t count);
+extern uint8_t *ow_hook_player_records_base_472714(void);
+extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7730,6 +7732,43 @@ void __watcall ow_lightning_sweep_win32(uint8_t *recs, int32_t count)
     ow_lightning_sweep(recs, count, &g, &ow_game_sound_ops);
 }
 
+/* batch 126: post-load setup + records base */
+uint8_t * __watcall ow_player_records_base_472714_win32(void);
+#pragma aux ow_player_records_base_472714_win32 "*"
+uint8_t * __watcall ow_player_records_base_472714_win32(void)
+{
+    return ow_player_records_base_472714(
+        (uint8_t *)va(ow_exe_base, 0x0072365Cu));
+}
+
+void __watcall ow_mission_post_ramps_setup_435668_win32(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
+#pragma aux ow_mission_post_ramps_setup_435668_win32 "*"
+void __watcall ow_mission_post_ramps_setup_435668_win32(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in)
+{
+    static const uint32_t no_inserts = 0;
+    ow_post_load_globals g;
+    ow_net_fwd_globals net;
+    g.player_records = (uint8_t *)va(ow_exe_base, 0x0072365Cu);
+    g.slot_table = (int32_t *)va(ow_exe_base, 0x0064B1DCu);
+    g.slot_count = (int32_t *)va(ow_exe_base, 0x0064B5E8u);
+    g.player_count = (int32_t *)va(ow_exe_base, 0x0064B5E4u);
+    g.net_flag = (int32_t *)va(ow_exe_base, 0x0064B5F8u);
+    g.world = (uint8_t *)va(ow_exe_base, 0x009FF620u);
+    g.fields = (uint8_t *)va(ow_exe_base, 0x0064AE7Cu);
+    g.clip_range = (float *)va(ow_exe_base, 0x0052D1D8u);
+    g.sin_table = (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA);
+    g.arg_64adc8 = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064ADC8u);
+    g.arg_64b090 = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064B090u);
+    g.byte_657130 = (uint8_t *)va(ow_exe_base, 0x00657130u);
+    g.string_buf = (char *)va(ow_exe_base, 0x00657170u);
+    g.handle_slot = (const int32_t *)va(ow_exe_base, 0x012B20F8u);
+    ow_net_fwd_fill(&net);
+    ow_mission_post_ramps_setup_435668(
+        eax_in, edx_in, ebx_in, ecx_in, &g, &net,
+        &ow_game_sound_ops, &ow_game_string_load_ops,
+        &no_inserts);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9322,6 +9361,10 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_sin_4c51c4, NULL, "sin_4c51c4"},
             {0x004385C4u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x24}, 8, -1,
              (const void *)ow_hook_lightning_sweep, NULL, "lightning_sweep"},
+            {0x00472714u, {0xB8, 0x5C, 0x36, 0x72, 0x00, 0xC3}, 6, -1,
+             (const void *)ow_hook_player_records_base_472714, NULL, "player_records_base_472714"},
+            {0x00435668u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_post_ramps_setup_435668, NULL, "mission_post_ramps_setup"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

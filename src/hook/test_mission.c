@@ -322,6 +322,7 @@ static void assets122_cases(void);
 static void snd123_cases(void);
 static void snd124_cases(void);
 static void lt125_cases(void);
+static void pl126_cases(void);
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -470,6 +471,7 @@ int main(int argc, char **argv)
     snd123_cases();
     snd124_cases();
     lt125_cases();
+    pl126_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -4538,4 +4540,223 @@ static void lt125_cases(void)
     lt_recs[0xD4] = 1;
     ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
     expect_i("lt damp p1 z", lt_pt(lt_recs, 1)[2], -149);
+}
+
+/* batch 126: post-load setup over recording VA fakes */
+static uint32_t pl_va_log[64];
+static int32_t pl_arg_log[64][4];
+static int32_t pl_stack4[64];
+static int pl_calls;
+static int32_t pl_ret_45577c[2];
+static int pl_45577c_pos;
+static int32_t pl_ret_4557c4;
+static int32_t pl_regs(uint32_t va, ow_cb_args *a)
+{
+    int i = pl_calls++;
+    if (i < 64) {
+        pl_va_log[i] = va;
+        pl_arg_log[i][0] = a->eax;
+        pl_arg_log[i][1] = a->edx;
+        pl_arg_log[i][2] = a->ebx;
+        pl_arg_log[i][3] = a->ecx;
+        pl_stack4[i] = a->stack[4];
+    }
+    if (va == 0x45577C)
+        return pl_ret_45577c[pl_45577c_pos++ & 1];
+    if (va == 0x4557C4)
+        return pl_ret_4557c4;
+    return 0;
+}
+static const ow_sound_ops pl_vops = { pl_regs };
+static int pl_str_calls;
+static int32_t pl_load_string(void *h, int32_t id, char *buf,
+                              int32_t len)
+{
+    (void)h; (void)buf; (void)len;
+    pl_str_calls++;
+    expect_i("pl str id", id, 0x772);
+    return 3;
+}
+static int32_t pl_format(const char *f, char *b, int32_t len,
+                         const void *args)
+{
+    (void)f; (void)b; (void)len; (void)args;
+    return 3;
+}
+static const ow_string_load_ops pl_sops = {
+    pl_load_string, pl_format
+};
+static int pl_find(uint32_t va)
+{
+    int i;
+    for (i = 0; i < pl_calls && i < 64; i++)
+        if (pl_va_log[i] == va)
+            return i;
+    return -1;
+}
+
+static uint8_t pl_records[8 * 0x48E4];
+static int32_t pl_table[0x102];
+static int32_t pl_slot_count, pl_player_count, pl_net_flag;
+static uint8_t pl_world[0x4300];
+static uint8_t pl_fields[0x100];
+static float pl_clip;
+static uint8_t pl_gnet[0x60];
+static uint8_t pl_netobj[0x60];
+static int32_t pl_slots[8][4];
+static int32_t pl_handle = 0x1234;
+static uint8_t pl_byte;
+static char pl_strbuf[0x40];
+static int32_t pl_tab[1024];
+static ow_post_load_globals pl_g;
+static ow_net_fwd_globals pl_net;
+static int32_t pl_dummy;
+
+static void pl_setup(int active)
+{
+    int i;
+    memset(pl_records, 0, sizeof pl_records);
+    memset(pl_table, 0, sizeof pl_table);
+    pl_slot_count = 0;
+    pl_player_count = 0;
+    pl_net_flag = -7;
+    memset(pl_world, 0, sizeof pl_world);
+    pl_world[0x3BC0] = 10;
+    pl_world[0x3BC1] = 20;
+    pl_world[0x3BC2] = 30;
+    *(int32_t *)(pl_world + 0x3BC4) = 0x1234;
+    memset(pl_fields, 0x5A, sizeof pl_fields);
+    pl_clip = -1.0f;
+    memset(pl_gnet, 0, sizeof pl_gnet);
+    *(int32_t *)(pl_gnet + 0x14) = active ? 1 : 0;
+    memset(pl_netobj, 0, sizeof pl_netobj);
+    memset(pl_slots, 0, sizeof pl_slots);
+    for (i = 0; i < 8; i++)
+        *(int32_t **)(pl_netobj + 8 + 4 * i) = pl_slots[i];
+    *(int32_t *)(pl_netobj + 0x50) = 0x10CA1;
+    for (i = 0; i < 1024; i++)
+        pl_tab[i] = 0;
+    pl_tab[0x3FF] = 4096;
+    pl_calls = 0;
+    pl_45577c_pos = 0;
+    pl_ret_45577c[0] = 3;
+    pl_ret_45577c[1] = 9;
+    pl_ret_4557c4 = 0;
+    pl_str_calls = 0;
+    pl_byte = 0xFF;
+    pl_g.player_records = pl_records;
+    pl_g.slot_table = pl_table;
+    pl_g.slot_count = &pl_slot_count;
+    pl_g.player_count = &pl_player_count;
+    pl_g.net_flag = &pl_net_flag;
+    pl_g.world = pl_world;
+    pl_g.fields = pl_fields;
+    pl_g.clip_range = &pl_clip;
+    pl_g.sin_table = pl_tab;
+    pl_g.arg_64adc8 = 0xADC8;
+    pl_g.arg_64b090 = 0xB090;
+    pl_g.byte_657130 = &pl_byte;
+    pl_g.string_buf = pl_strbuf;
+    pl_g.handle_slot = &pl_handle;
+    pl_net.g_net = pl_gnet;
+    pl_net.net_obj = pl_netobj;
+    pl_net.dword_71eaa0 = &pl_dummy;
+}
+
+static void pl_run(void)
+{
+    static const uint32_t no_ins = 0;
+    ow_mission_post_ramps_setup_435668(0xEA, 0xED, 0xEB, 0xEC,
+                                       &pl_g, &pl_net,
+                                       &pl_vops, &pl_sops,
+                                       &no_ins);
+}
+
+static void pl126_cases(void)
+{
+    int k;
+    /* records base alone */
+    expect_i("pl base self",
+             ow_player_records_base_472714(pl_records)
+             == pl_records, 1);
+    /* solo path */
+    pl_setup(0);
+    pl_run();
+    expect_i("pl solo slot0", pl_table[0],
+             (int32_t)(uintptr_t)pl_records);
+    expect_i("pl solo slotcount", pl_slot_count, 1);
+    expect_i("pl solo players", pl_player_count, 1);
+    expect_i("pl solo flag untouched", pl_net_flag, -7);
+    expect_i("pl first va", (int32_t)pl_va_log[0], 0x4E6FF0);
+    expect_i("pl first edx", pl_arg_log[0][1], 0xED);
+    k = pl_find(0x435AF8);
+    expect_i("pl solo af8 eax", pl_arg_log[k][0], 0);
+    expect_i("pl solo af8 edx stamp", pl_arg_log[k][1], 0);
+    k = pl_find(0x46E010);
+    expect_i("pl solo e010", k >= 0, 1);
+    k = pl_find(0x4E1A98);
+    expect_i("pl a98 eax", pl_arg_log[k][0], 0xADC8);
+    k = pl_find(0x4E1C1C);
+    expect_i("pl c1c eax b0", pl_arg_log[k][0], 10);
+    expect_i("pl c1c edx b1", pl_arg_log[k][1], 20);
+    expect_i("pl c1c ebx b2", pl_arg_log[k][2], 30);
+    k = pl_find(0x438244);
+    expect_i("pl 8244 stack4", pl_stack4[k], 0x800);
+    expect_i("pl 8244 eax", pl_arg_log[k][0], 0);
+    expect_i("pl no 4666f0 solo", pl_find(0x4666F0), -1);
+    expect_i("pl str calls", pl_str_calls, 1);
+    expect_i("pl byte cleared", pl_byte, 0);
+    expect_i("pl field c8 cleared", pl_fields[0xC8], 0);
+    expect_i("pl field 38 cleared",
+             *(int32_t *)(pl_fields + 0x38), 0);
+    expect_i("pl matrix diag", *(int32_t *)(pl_fields + 0),
+             4096);
+    expect_i("pl clip set", pl_clip == 4660.0f, 1);
+    /* solo full: stamp arg is -1, nothing stored */
+    pl_setup(0);
+    pl_player_count = 8;
+    pl_run();
+    expect_i("pl full slotcount", pl_slot_count, 0);
+    k = pl_find(0x435AF8);
+    expect_i("pl full edx", pl_arg_log[k][1], -1);
+    /* net path */
+    pl_setup(1);
+    pl_slots[0][0] = 0x10CA1;
+    pl_slots[0][3] = 2;
+    pl_slots[1][0] = 0xBEEF;
+    pl_slots[1][3] = 3;
+    *(int32_t *)(pl_records + 2 * 0x48E4 + 0x36) = 0x12340000;
+    *(int32_t *)(pl_records + 3 * 0x48E4 + 0x36) = 0x56780000;
+    pl_run();
+    expect_i("pl net flag", pl_net_flag, 1);
+    expect_i("pl net players", pl_player_count, 8);
+    expect_i("pl net slotcount", pl_slot_count, 8);
+    expect_i("pl net table3", pl_table[3],
+             (int32_t)(uintptr_t)pl_records + 3 * 0x48E4);
+    expect_i("pl net stamp5",
+             *(int16_t *)(pl_records + 5 * 0x48E4 + 0x38), 5);
+    k = pl_find(0x486EFC);
+    expect_i("pl net efc", k >= 0, 1);
+    expect_i("pl net no f28", pl_find(0x486F28), -1);
+    /* loop B's EDX is the high word at record+0x36,
+     * which loop A's stamp word at +0x38 just
+     * overwrote: the preset 0x1234/0x5678 high words
+     * become the stamps 2/3, exactly as in the game */
+    k = pl_find(0x435AF8);
+    expect_i("pl net af8 eax", pl_arg_log[k][0], 2);
+    expect_i("pl net af8 edx stamp", pl_arg_log[k][1], 2);
+    k = pl_find(0x435C38);
+    expect_i("pl net c38 eax", pl_arg_log[k][0], 3);
+    expect_i("pl net c38 edx stamp", pl_arg_log[k][1], 3);
+    k = pl_find(0x46E4C0);
+    expect_i("pl net e4c0 eax ebx", pl_arg_log[k][0], 2);
+    expect_i("pl net 4666f0", pl_find(0x4666F0) >= 0, 1);
+    /* net variant: count 0 -> f28 + flag 0; 4557c4 -> e008 */
+    pl_setup(1);
+    pl_ret_45577c[0] = 0;
+    pl_ret_4557c4 = 1;
+    pl_run();
+    expect_i("pl net0 flag", pl_net_flag, 0);
+    expect_i("pl net0 f28", pl_find(0x486F28) >= 0, 1);
+    expect_i("pl net0 e008", pl_find(0x46E008) >= 0, 1);
 }

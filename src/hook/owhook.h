@@ -3811,4 +3811,61 @@ void ow_lightning_sweep(uint8_t *recs, int32_t count,
                         const ow_lightning_sweep_globals *g,
                         const ow_sound_ops *vops);
 
+/* mission.c: player_records_base_472714 (0x472714,
+ * mov eax, 0x72365C; ret) and
+ * mission_post_ramps_setup (0x435668) - the
+ * post-load setup mission_start calls after
+ * world_load_ramps (its symbol name is a Phase-1
+ * guess; no ramps are touched). Entry register
+ * values flow into the first VA calls exactly as
+ * left by the caller, tracked through the body in
+ * the core. Solo: one player-records-base entry is
+ * appended to the 0x102-entry table at 0x64B1DC
+ * (count 0x64B5E8, player count 0x64B5E4 capped at
+ * 8) and 0x435AF8/0x46E010 run. Net: the 0x45577C
+ * count drives 0x486EFC + flag [0x64B5F8]=1 or
+ * 0x486F28 + 0, 0x4557C4 picks 0x46E008/0x46E010,
+ * 8 player records are appended (base + record
+ * offset per player, stamp word at record+0x38),
+ * then the 8 session slots are walked
+ * (0x435C38 for non-local ids, 0x435AF8 for the
+ * [session+0x50] local id, high word at
+ * record+0x36 as EDX). Common tail: 0x422554,
+ * the view-matrix field block at 0x64AE7C is
+ * zeroed (angles words at +0x30) and rebuilt by
+ * ow_angles_to_matrix, atmosphere bytes/dwords at
+ * world+0x3BC0.. feed 0x4E1C1C,
+ * ow_render_set_clip_range and 0x4DF840, and a
+ * VA cascade (0x4E1A98, 0x46E4C0, 0x4A881C,
+ * 0x4EDDE4, 0x4D4DC4, 0x4A8940, 0x4A8A30,
+ * 0x411764, the stack-args 0x438244, 0x4E3FD0,
+ * 0x4E405C, net-only 0x4666F0, world-byte-gated
+ * 0x48619C, 0x46DF24, 0x4ED8B4, 0x485D94) ends
+ * with the string_load 0x772 line into 0x657170. */
+typedef struct {
+    uint8_t *player_records; /* 0x72365C */
+    int32_t *slot_table;     /* 0x64B1DC */
+    int32_t *slot_count;     /* 0x64B5E8 */
+    int32_t *player_count;   /* 0x64B5E4 */
+    int32_t *net_flag;       /* 0x64B5F8 */
+    uint8_t *world;          /* 0x9FF620 */
+    uint8_t *fields;         /* 0x64AE7C */
+    float *clip_range;       /* 0x52D1D8 */
+    const int32_t *sin_table;/* 0x1329B18 */
+    int32_t arg_64adc8;      /* value 0x64ADC8 */
+    int32_t arg_64b090;      /* value 0x64B090 */
+    uint8_t *byte_657130;    /* 0x657130 */
+    char *string_buf;        /* 0x657170 */
+    const int32_t *handle_slot; /* 0x12B20F8 */
+} ow_post_load_globals;
+
+uint8_t *ow_player_records_base_472714(uint8_t *records);
+void ow_mission_post_ramps_setup_435668(
+    int32_t eax_in, int32_t edx_in, int32_t ebx_in,
+    int32_t ecx_in, const ow_post_load_globals *g,
+    const ow_net_fwd_globals *net,
+    const ow_sound_ops *vops,
+    const ow_string_load_ops *sops,
+    const void *insert_args);
+
 #endif /* OWHOOK_H */

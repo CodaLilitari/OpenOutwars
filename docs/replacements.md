@@ -4150,3 +4150,43 @@ Live: installs; motion loads are gameplay-gated.
     added, lightning_sweep confirmed (889 data
     rows, 431 of 486 mapped functions
     reimplemented).
+
+126. **`mission_post_ramps_setup` +
+    `player_records_base_472714`** - the post-load
+    setup at 0x435668 (212 instructions from the
+    exact VA; the symbol name is a Phase-1 guess
+    and no ramps are touched). An orchestrator in
+    the mission_start style: entry registers are
+    threaded through the core as locals so each of
+    the 28 still-unnamed VA callees sees the
+    dumped residues, replaced callees
+    (net_game_active, player_record, world_get,
+    angles_to_matrix, render_set_clip_range,
+    string_load) run as cores, and the 6-byte
+    records-base getter directly above
+    player_record is hooked with it. One overlap
+    worth recording: the stamp word the net loop
+    writes at record+0x38 is the high word of the
+    +0x36 dword the session-slot walk then passes
+    on, so those EDX values are the stamps (the
+    test caught an expectation to the contrary).
+    The mission and spt test link lines gain
+    world/render/cd_find for the new core calls.
+
+    **Tested:** solo append + full-table -1 path,
+    net flag/count gates both ways, 8-player
+    appends with table values and +0x38 stamps,
+    session-slot local/non-local routing, EBX
+    carry into 0x46E4C0, the 0x438244 stack args,
+    field zeroing with the identity matrix rebuild,
+    clip-range float, and the closing string_load,
+    over recording VA fakes (pl126_cases). Full
+    build green, 18 suites. Live (hash-verified
+    DLL): both hooks install (424 distinct
+    installs, no warnings), game stayed up 30s at
+    the shell; the function fires on mission start,
+    so its cascades are not yet live-verified.
+    Symbols: 1 row added, mission_post_ramps_setup
+    confirmed with its real behavior (890 data
+    rows, 433 of 487 mapped functions
+    reimplemented).
