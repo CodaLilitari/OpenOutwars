@@ -4030,3 +4030,43 @@ Live: installs; motion loads are gameplay-gated.
     not yet verified. Symbols: 2 rows added, 1
     confirmed from guess (884 data rows, 423 of 481
     mapped functions reimplemented).
+
+123. **`snd_load_4d2f20` + `snd_free_4d31d4` +
+    `snd_channel_done_4d32ac`** - the QMIXER sound
+    slots. The indirect calls in the dump are
+    QMIXER.dll IAT entries (QSWaveMixEnableChannel
+    and kin at 0x1410918..); the batch adds a typed
+    ow_qmixer_ops seam resolved through those slots
+    in the proxy. snd_load claims the first
+    (id -1, wave 0) pair at 0x12855B8 - including
+    the id-of--1 claim-then-refuse quirk - enables
+    the channel, takes the wave from the stdcall
+    loader 0x4D363C by VA through the stack-neutral
+    regs caller (register fields carry the dumped
+    residues), and sets the polar position from a
+    copy of 0x12857A0; it returns 0 on load, which
+    corrects the symbol comment's old guess (its
+    only callers, in sound_play_named, treat 0 as
+    loaded and now detour here). snd_free reproduces
+    the once-only error-0xB message (GetLastError /
+    GetErrorText against error 0x12's text, flag
+    0xFA3724) and the pair clearing, with the early
+    gates returning without clearing; the message
+    goes to ui_message_box_res by VA. The 0x4D2FF8
+    sibling (3 stack args, play-position phase) and
+    snd_play stay for a later batch.
+
+    **Tested:** load gates/first-free/id--1/full,
+    VA stack args and polar copy, free
+    gates/clearing and the error-message matrix
+    (0xB match once, differing text, other error),
+    channel-done gates and forwarding, all over
+    recording fake QMIXER ops in test_mission
+    (snd123_cases). Full build green, 18 suites.
+    Live (hash-verified DLL): all 3 hooks install
+    (417 distinct installs, no warnings), game
+    stayed up 30s at the shell; first real firing
+    still needs a mission with sound. Symbols: 2
+    rows added, snd_load confirmed and its return
+    sense corrected (886 data rows, 426 of 483
+    mapped functions reimplemented).

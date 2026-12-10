@@ -319,6 +319,7 @@ static int dump_load(const char *path)
 static void psf_cases(void);
 static void queue_cases(void);
 static void assets122_cases(void);
+static void snd123_cases(void);
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -464,6 +465,7 @@ int main(int argc, char **argv)
     spawn120_cases();
     hud121_cases();
     assets122_cases();
+    snd123_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -4082,4 +4084,217 @@ static void assets122_cases(void)
     expect_str("la net e0", la_entry(0), "ma2.dpc");
     expect_str("la net e1", la_entry(1), "ma6.dpc");
     *(int32_t *)(la_gnet + 0x14) = 0;
+}
+
+/* batch 123: QMIXER snd_load / snd_free / snd_channel_done */
+static int qm_enable_calls, qm_free_calls, qm_text_calls;
+static int qm_last_calls, qm_done_calls, qm_polar_calls;
+static int32_t qm_enable_args[4], qm_free_args[2], qm_done_args[2];
+static int32_t qm_polar_seen[3], qm_polar_session;
+static int32_t qm_free_ret, qm_last_ret, qm_done_ret;
+static const char *qm_text_12 = "same";
+static int32_t qm_enable(int32_t s, int32_t c, int32_t a3, int32_t a4)
+{
+    qm_enable_calls++;
+    qm_enable_args[0] = s; qm_enable_args[1] = c;
+    qm_enable_args[2] = a3; qm_enable_args[3] = a4;
+    return 0;
+}
+static int32_t qm_free(int32_t s, int32_t w)
+{
+    qm_free_calls++;
+    qm_free_args[0] = s; qm_free_args[1] = w;
+    return qm_free_ret;
+}
+static int32_t qm_text(int32_t err, char *buf, int32_t size)
+{
+    (void)size;
+    qm_text_calls++;
+    strcpy(buf, err == 0x12 ? qm_text_12 : "same");
+    return 0;
+}
+static int32_t qm_last(void)
+{
+    qm_last_calls++;
+    return qm_last_ret;
+}
+static int32_t qm_done(int32_t s, int32_t c)
+{
+    qm_done_calls++;
+    qm_done_args[0] = s; qm_done_args[1] = c;
+    return qm_done_ret;
+}
+static int32_t qm_polar(int32_t s, int32_t c, int32_t a3,
+                        const int32_t *pos)
+{
+    (void)c; (void)a3;
+    qm_polar_calls++;
+    qm_polar_session = s;
+    memcpy(qm_polar_seen, pos, sizeof qm_polar_seen);
+    return 0;
+}
+static const ow_qmixer_ops qm_ops = {
+    qm_enable, qm_free, qm_text, qm_last, qm_done, qm_polar
+};
+static int32_t qm_va_stack[5];
+static int qm_msg_calls;
+static int32_t qm_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4D363C) {
+        memcpy(qm_va_stack, a->stack, sizeof qm_va_stack);
+        return 0xBEEF;
+    }
+    if (va == 0x5023B0) {
+        qm_msg_calls++;
+        expect_i("qm msg id", a->stack[0], 0x11);
+        return 0;
+    }
+    return 0;
+}
+static const ow_sound_ops qm_vops = { qm_regs };
+static uint8_t qm_disabled_b, qm_shown_b;
+static int32_t qm_slots[0x32 * 2];
+static int32_t qm_session_v, qm_channel_v;
+static int32_t qm_polar_src[3] = { 11, 22, 33 };
+static ow_qmixer_globals qm_g;
+
+static void qm_reset(void)
+{
+    int i;
+    qm_disabled_b = 0;
+    qm_shown_b = 0;
+    qm_session_v = 0x5E55;
+    qm_channel_v = 0xC4;
+    qm_enable_calls = qm_free_calls = qm_text_calls = 0;
+    qm_last_calls = qm_done_calls = qm_polar_calls = 0;
+    qm_msg_calls = 0;
+    qm_free_ret = qm_last_ret = qm_done_ret = 0;
+    qm_text_12 = "same";
+    for (i = 0; i < 0x32; i++) {
+        qm_slots[i * 2] = -1;
+        qm_slots[i * 2 + 1] = 0;
+    }
+    qm_g.disabled = &qm_disabled_b;
+    qm_g.slots = qm_slots;
+    qm_g.session = &qm_session_v;
+    qm_g.channel = &qm_channel_v;
+    qm_g.polar_pos = qm_polar_src;
+    qm_g.error_shown = &qm_shown_b;
+}
+
+static void snd123_cases(void)
+{
+    int i;
+    /* load gates */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("qm load disabled",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load disabled calls", qm_enable_calls, 0);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("qm load no session",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    /* load success into first truly-free pair */
+    qm_reset();
+    qm_slots[0] = 5; qm_slots[1] = 0xAA;      /* occupied */
+    qm_slots[3] = 0xBB;                        /* id -1, wave set */
+    expect_i("qm load ok",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), 0);
+    expect_i("qm load id", qm_slots[4], 7);
+    expect_i("qm load wave", qm_slots[5], 0xBEEF);
+    expect_i("qm enable s", qm_enable_args[0], 0x5E55);
+    expect_i("qm enable c", qm_enable_args[1], 0xC4);
+    expect_i("qm enable z", qm_enable_args[2] + qm_enable_args[3], 0);
+    expect_i("qm va obj", qm_va_stack[0], 9);
+    expect_i("qm va session", qm_va_stack[1], 0x5E55);
+    expect_str("qm va path", (const char *)(uintptr_t)qm_va_stack[2],
+               "x.wav");
+    expect_i("qm va a4", qm_va_stack[3], 0);
+    expect_i("qm va a5", qm_va_stack[4], 0x10);
+    expect_i("qm polar s", qm_polar_session, 0x5E55);
+    expect_i("qm polar 0", qm_polar_seen[0], 11);
+    expect_i("qm polar 2", qm_polar_seen[2], 33);
+    /* id -1 quirk: pair claimed, then -1 without loading */
+    qm_reset();
+    expect_i("qm load id -1",
+             ow_snd_load_4d2f20(9, "x.wav", -1, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load id -1 calls", qm_enable_calls, 0);
+    expect_i("qm load id -1 slot", qm_slots[0], -1);
+    /* full table */
+    qm_reset();
+    for (i = 0; i < 0x32; i++)
+        qm_slots[i * 2] = i;
+    expect_i("qm load full",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load full calls", qm_enable_calls, 0);
+    /* free gates leave the pair untouched */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_disabled_b = 1;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free disabled keeps", qm_slots[3], 0xAA);
+    qm_reset();
+    qm_slots[2] = 7;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free no wave calls", qm_free_calls, 0);
+    expect_i("qm free no wave keeps id", qm_slots[2], 7);
+    /* free success clears */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free arg", qm_free_args[1], 0xAA);
+    expect_i("qm free wave cleared", qm_slots[3], 0);
+    expect_i("qm free id cleared", qm_slots[2], -1);
+    expect_i("qm free no msg", qm_msg_calls, 0);
+    /* error 0xB with matching text: message once */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 0xB;
+    qm_last_ret = 0xB;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err msg", qm_msg_calls, 1);
+    expect_i("qm free err shown", qm_shown_b, 1);
+    expect_i("qm free err cleared", qm_slots[3], 0);
+    qm_slots[2] = 8; qm_slots[3] = 0xBB;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err once", qm_msg_calls, 1);
+    /* error 0xB, differing text: no message */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 0xB;
+    qm_last_ret = 0xB;
+    qm_text_12 = "diff";
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free diff no msg", qm_msg_calls, 0);
+    expect_i("qm free diff cleared", qm_slots[2], -1);
+    /* other error: no message */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 5;
+    qm_last_ret = 5;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err5 no msg", qm_msg_calls, 0);
+    expect_i("qm free err5 cleared", qm_slots[3], 0);
+    /* channel done */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("qm done disabled", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 1);
+    expect_i("qm done disabled calls", qm_done_calls, 0);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("qm done no session", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 1);
+    qm_reset();
+    qm_done_ret = 7;
+    expect_i("qm done fwd", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 7);
+    expect_i("qm done arg s", qm_done_args[0], 0x5E55);
+    expect_i("qm done arg c", qm_done_args[1], 0xC4);
 }

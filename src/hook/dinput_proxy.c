@@ -356,6 +356,9 @@ extern int32_t ow_hook_comet_spawn(void);
 extern void ow_hook_mission_load_assets(uint8_t *world);
 extern int32_t ow_hook_net_player_present_455704(int32_t index);
 extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
+extern int32_t ow_hook_snd_load_4d2f20(int32_t obj, const char *path, int32_t id);
+extern void ow_hook_snd_free_4d31d4(int32_t unused_eax, int32_t slot);
+extern int32_t ow_hook_snd_channel_done_4d32ac(void);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7545,6 +7548,94 @@ int32_t __watcall ow_strnicmp_win32(const char *a, const char *b, int32_t n)
     return ow_strnicmp(a, b, n);
 }
 
+/* batch 123: QMIXER imports by IAT slot + snd family */
+typedef int32_t (__stdcall *ow_qmix_i4_fn)(int32_t, int32_t,
+                                           int32_t, int32_t);
+typedef int32_t (__stdcall *ow_qmix_i2_fn)(int32_t, int32_t);
+typedef int32_t (__stdcall *ow_qmix_text_fn)(int32_t, char *,
+                                             int32_t);
+typedef int32_t (__stdcall *ow_qmix_i0_fn)(void);
+typedef int32_t (__stdcall *ow_qmix_polar_fn)(int32_t, int32_t,
+                                              int32_t,
+                                              const int32_t *);
+
+static int32_t game_qmix_enable(int32_t s, int32_t c, int32_t a3,
+                                int32_t a4)
+{
+    return (*(ow_qmix_i4_fn *)va(ow_exe_base, 0x01410918u))(
+        s, c, a3, a4);
+}
+static int32_t game_qmix_free_wave(int32_t s, int32_t w)
+{
+    return (*(ow_qmix_i2_fn *)va(ow_exe_base, 0x01410920u))(s, w);
+}
+static int32_t game_qmix_error_text(int32_t err, char *buf,
+                                    int32_t size)
+{
+    return (*(ow_qmix_text_fn *)va(ow_exe_base, 0x01410928u))(
+        err, buf, size);
+}
+static int32_t game_qmix_last_error(void)
+{
+    return (*(ow_qmix_i0_fn *)va(ow_exe_base, 0x0141092Cu))();
+}
+static int32_t game_qmix_is_done(int32_t s, int32_t c)
+{
+    return (*(ow_qmix_i2_fn *)va(ow_exe_base, 0x0141093Cu))(s, c);
+}
+static int32_t game_qmix_set_polar(int32_t s, int32_t c, int32_t a3,
+                                   const int32_t *pos)
+{
+    return (*(ow_qmix_polar_fn *)va(ow_exe_base, 0x01410960u))(
+        s, c, a3, pos);
+}
+
+static const ow_qmixer_ops ow_game_qmixer_ops = {
+    game_qmix_enable, game_qmix_free_wave, game_qmix_error_text,
+    game_qmix_last_error, game_qmix_is_done, game_qmix_set_polar
+};
+
+static void ow_qmixer_globals_fill(ow_qmixer_globals *g)
+{
+    g->disabled = (const uint8_t *)va(ow_exe_base, 0x01285594u);
+    g->slots = (int32_t *)va(ow_exe_base, 0x012855B8u);
+    g->session = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
+    g->channel = (const int32_t *)va(ow_exe_base, 0x00FA38C4u);
+    g->polar_pos = (const int32_t *)va(ow_exe_base, 0x012857A0u);
+    g->error_shown = (uint8_t *)va(ow_exe_base, 0x00FA3724u);
+}
+
+int32_t __watcall ow_snd_load_4d2f20_win32(int32_t obj, const char *path, int32_t id);
+#pragma aux ow_snd_load_4d2f20_win32 "*"
+int32_t __watcall ow_snd_load_4d2f20_win32(int32_t obj, const char *path, int32_t id)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_snd_load_4d2f20(obj, path, id, &g,
+                              &ow_game_qmixer_ops,
+                              &ow_game_sound_ops);
+}
+
+void __watcall ow_snd_free_4d31d4_win32(int32_t unused_eax, int32_t slot);
+#pragma aux ow_snd_free_4d31d4_win32 "*"
+void __watcall ow_snd_free_4d31d4_win32(int32_t unused_eax, int32_t slot)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    ow_snd_free_4d31d4(slot, &g, &ow_game_qmixer_ops,
+                       &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_snd_channel_done_4d32ac_win32(void);
+#pragma aux ow_snd_channel_done_4d32ac_win32 "*"
+int32_t __watcall ow_snd_channel_done_4d32ac_win32(void)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_snd_channel_done_4d32ac(&g, &ow_game_qmixer_ops);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9121,6 +9212,12 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_net_player_present_455704, NULL, "net_player_present_455704"},
             {0x00500AE9u, {0x51, 0x56, 0x89, 0xC1, 0x89, 0xDE, 0x85, 0xF6}, 8, -1,
              (const void *)ow_hook_strnicmp, NULL, "strnicmp"},
+            {0x004D2F20u, {0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x0C, 0x89}, 8, -1,
+             (const void *)ow_hook_snd_load_4d2f20, NULL, "snd_load_4d2f20"},
+            {0x004D31D4u, {0x53, 0x51, 0x56, 0x55, 0x81, 0xEC, 0x00, 0x01}, 8, -1,
+             (const void *)ow_hook_snd_free_4d31d4, NULL, "snd_free_4d31d4"},
+            {0x004D32ACu, {0x53, 0x51, 0x52, 0x80, 0x3D, 0x94, 0x55, 0x28}, 8, -1,
+             (const void *)ow_hook_snd_channel_done_4d32ac, NULL, "snd_channel_done_4d32ac"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

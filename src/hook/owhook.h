@@ -3673,4 +3673,58 @@ void ow_mission_load_assets(uint8_t *world,
                             const ow_load_assets_globals *g,
                             const ow_net_fwd_globals *net);
 
+/* mission.c: batch 123 - the QMIXER sound-slot family.
+ * The game imports QSound's QMIXER.dll; [0xFA38C8] is
+ * the mixer session, [0xFA38C4] the channel, the byte
+ * at 0x1285594 disables the family, and the 0x32
+ * (id, wave) dword pairs live at 0x12855B8.
+ * snd_load_4d2f20 (0x4D2F20): first pair with id -1
+ * and wave 0 takes EBX's id (an id of -1 then returns
+ * -1 untouched), QSWaveMixEnableChannel(session,
+ * channel, 0, 0), the wave from the stdcall loader
+ * at 0x4D363C (obj, session, path, 0, 0x10) by VA,
+ * then QSWaveMixSetPolarPosition with a copy of the
+ * 3 dwords at 0x12857A0; returns 0, or -1 when
+ * disabled, sessionless or full (its only callers
+ * are the two in sound_play_named, which treat 0 as
+ * loaded). snd_free_4d31d4 (0x4D31D4, EDX slot, slot
+ * unchecked as dumped): QSWaveMixFreeWave, a
+ * once-only message 0x11 when the error is 0xB and
+ * its QSWaveMixGetErrorText text matches error
+ * 0x12's (shown flag at 0xFA3724), then the pair is
+ * cleared to (wave 0, id -1); the early gates return
+ * without clearing. snd_channel_done_4d32ac
+ * (0x4D32AC): 1 when disabled or sessionless, else
+ * QSWaveMixIsChannelDone(session, channel). */
+typedef struct {
+    const uint8_t *disabled;  /* 0x1285594 */
+    int32_t *slots;           /* 0x12855B8: 0x32 (id, wave) pairs */
+    const int32_t *session;   /* 0xFA38C8 */
+    const int32_t *channel;   /* 0xFA38C4 */
+    const int32_t *polar_pos; /* 0x12857A0: 3 dwords */
+    uint8_t *error_shown;     /* 0xFA3724 */
+} ow_qmixer_globals;
+
+typedef struct {
+    int32_t (*enable_channel)(int32_t session, int32_t channel,
+                              int32_t a3, int32_t a4);
+    int32_t (*free_wave)(int32_t session, int32_t wave);
+    int32_t (*get_error_text)(int32_t err, char *buf, int32_t size);
+    int32_t (*get_last_error)(void);
+    int32_t (*is_channel_done)(int32_t session, int32_t channel);
+    int32_t (*set_polar_position)(int32_t session, int32_t channel,
+                                  int32_t a3, const int32_t *pos);
+} ow_qmixer_ops;
+
+int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
+                           int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops);
+void ow_snd_free_4d31d4(int32_t slot, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops);
+int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
+                                   const ow_qmixer_ops *ops);
+
 #endif /* OWHOOK_H */

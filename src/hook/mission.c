@@ -6171,3 +6171,98 @@ void ow_mission_load_assets(uint8_t *world,
         }
     }
 }
+
+/* batch 123: snd_load_4d2f20 (0x4D2F20). The 0x4D363C
+ * loader stays by VA through the stack-neutral regs
+ * caller; the register fields carry the dumped
+ * residues at the call (EAX slot id, EDX channel,
+ * EBX pair offset, ECX session). */
+int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
+                           int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops)
+{
+    int32_t found = -1;
+    int32_t i = 0;
+    int32_t off;
+    int32_t polar[3];
+    ow_cb_args a;
+    if (*g->disabled != 0 || *g->session == 0)
+        return -1;
+    for (;;) {
+        if (g->slots[i * 2] == -1 && g->slots[i * 2 + 1] == 0) {
+            found = i;
+            g->slots[i * 2] = id;
+            i = 0x3C;
+        }
+        i++;
+        if (!(i < 0x32))
+            break;
+    }
+    if (found == -1)
+        return -1;
+    off = found * 2;
+    if (g->slots[off] == -1)
+        return -1;
+    (void)ops->enable_channel(*g->session, *g->channel, 0, 0);
+    memset(&a, 0, sizeof a);
+    a.eax = g->slots[off];
+    a.edx = *g->channel;
+    a.ebx = found * 8;
+    a.ecx = *g->session;
+    a.stack[0] = obj;
+    a.stack[1] = *g->session;
+    a.stack[2] = (int32_t)(uintptr_t)path;
+    a.stack[3] = 0;
+    a.stack[4] = 0x10;
+    g->slots[off + 1] = vops->call_regs(0x4D363C, &a);
+    polar[0] = g->polar_pos[0];
+    polar[1] = g->polar_pos[1];
+    polar[2] = g->polar_pos[2];
+    (void)ops->set_polar_position(*g->session, *g->channel, 0,
+                                  polar);
+    return 0;
+}
+
+/* batch 123: snd_free_4d31d4 (0x4D31D4). Buffers are
+ * the original's two 0x80 frame halves. */
+void ow_snd_free_4d31d4(int32_t slot, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops)
+{
+    char text_err[0x80];
+    char text_12[0x80];
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    if (g->slots[slot * 2 + 1] == 0)
+        return;
+    err = ops->free_wave(*g->session, g->slots[slot * 2 + 1]);
+    if (err != 0 && *g->disabled == 0) {
+        int32_t last = ops->get_last_error();
+        (void)ops->get_error_text(last, text_err, 0x80);
+        (void)ops->get_error_text(0x12, text_12, 0x80);
+        if (err == 0xB && *g->error_shown == 0
+            && ow_strcmp(text_err, text_12) == 0) {
+            ow_cb_args a;
+            *g->error_shown = 1;
+            memset(&a, 0, sizeof a);
+            a.stack[0] = 0x11;
+            (void)vops->call_regs(0x5023B0, &a);
+        }
+    }
+    g->slots[slot * 2 + 1] = 0;
+    g->slots[slot * 2] = -1;
+}
+
+/* batch 123: snd_channel_done_4d32ac (0x4D32AC). */
+int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
+                                   const ow_qmixer_ops *ops)
+{
+    if (*g->disabled != 0 || *g->session == 0)
+        return 1;
+    return ops->is_channel_done(*g->session, *g->channel);
+}

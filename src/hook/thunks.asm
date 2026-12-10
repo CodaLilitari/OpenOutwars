@@ -249,6 +249,9 @@
         extern ow_mission_load_assets_win32 : proc ; EAX world
         extern ow_net_player_present_455704_win32 : proc ; EAX index
         extern ow_strnicmp_win32 : proc            ; EAX a, EDX b, EBX n
+        extern ow_snd_load_4d2f20_win32 : proc     ; EAX obj, EDX path, EBX id
+        extern ow_snd_free_4d31d4_win32 : proc     ; EDX slot
+        extern ow_snd_channel_done_4d32ac_win32 : proc ; no args
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -5797,6 +5800,60 @@ ow_hook_strnicmp_ proc near
         pop     ebx
         ret
 ow_hook_strnicmp_ endp
+
+        public ow_hook_snd_load_4d2f20_
+ow_hook_snd_load_4d2f20_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_load_4d2f20_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_load_4d2f20_ endp
+
+        public ow_hook_snd_free_4d31d4_
+ow_hook_snd_free_4d31d4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_free_4d31d4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_free_4d31d4_ endp
+
+        public ow_hook_snd_channel_done_4d32ac_
+ow_hook_snd_channel_done_4d32ac_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_channel_done_4d32ac_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_channel_done_4d32ac_ endp
 
 _TEXT   ends
         end
