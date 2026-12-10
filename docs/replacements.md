@@ -4755,3 +4755,27 @@ Live: installs; motion loads are gameplay-gated.
     confirmed with its real role (893 data
     rows, 447 of 490 mapped functions
     reimplemented).
+
+140. **`main_menu_event_handler` (0x4B6E9C)** -
+    the main.spt screen handler turns out to be
+    45 instructions (the 0xE328 span to the next
+    symbol is sibling handlers and their jump
+    tables). Core in spt.c; the thunk follows
+    the dd_enum_probe_callback pattern (args
+    copied over the saves, __stdcall adapter,
+    ret 0x10). Callees by VA, including the
+    GOG help thunk.
+
+    **Tested:** commands 9/0xA (flag byte),
+    0xC (sound word + bracketing calls), 0x11
+    (help path buffer and ShellExecute stack),
+    and an unhandled command, in test_spt
+    (menu140_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (439 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires on main-menu clicks, so
+    the firing is not yet live-verified.
+    Symbols: main_menu_event_handler
+    confirmed (893 data rows, 448 of 490
+    mapped functions reimplemented).

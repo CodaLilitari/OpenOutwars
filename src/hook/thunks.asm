@@ -6269,5 +6269,22 @@ ow_hook_mission_load_text_ proc near
         ret
 ow_hook_mission_load_text_ endp
 
+        extern ow_main_menu_event_handler_win32 : proc ; __stdcall 4 stack args
+        public ow_hook_main_menu_event_handler_
+ow_hook_main_menu_event_handler_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+1ch]  ; copy arg3 over the saves
+        push    dword ptr [esp+1ch]  ; arg2 (offsets stay 1ch per push)
+        push    dword ptr [esp+1ch]  ; arg1
+        push    dword ptr [esp+1ch]  ; arg0
+        call    ow_main_menu_event_handler_win32 ; __stdcall pops the copies
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     10h                  ; and the real args, like the game
+ow_hook_main_menu_event_handler_ endp
+
 _TEXT   ends
         end

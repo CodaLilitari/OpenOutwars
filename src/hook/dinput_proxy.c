@@ -368,6 +368,7 @@ extern uint8_t *ow_hook_particle_spawn(const int32_t *pos, int32_t size, int32_t
 extern int32_t ow_hook_comet_spawn(void);
 extern void ow_hook_mission_load_assets(uint8_t *world);
 extern int32_t ow_hook_mission_load_text(void);
+extern void ow_hook_main_menu_event_handler(int32_t a0, int32_t a1, int32_t a2, int32_t a3);
 extern int32_t ow_hook_net_player_present_455704(int32_t index);
 extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
 extern int32_t ow_hook_snd_load_4d2f20(int32_t obj, const char *path, int32_t id);
@@ -8331,6 +8332,32 @@ int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const
                                             &g, &ow_game_d3d_ops);
 }
 
+static const ow_menu_ops ow_game_menu_ops = {
+    game_tu_call_regs
+};
+
+void __stdcall ow_main_menu_event_handler_win32(int32_t a0,
+                                                int32_t a1,
+                                                int32_t a2,
+                                                int32_t a3);
+#pragma aux ow_main_menu_event_handler_win32 "*"
+void __stdcall ow_main_menu_event_handler_win32(int32_t a0,
+                                                int32_t a1,
+                                                int32_t a2,
+                                                int32_t a3)
+{
+    ow_menu_globals g;
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    g.flag_b0 = (uint8_t *)va(ow_exe_base, 0x00F850B0u);
+    g.sound_word = (int32_t *)va(ow_exe_base, 0x00FA265Cu);
+    g.chm_name = (const char *)va(ow_exe_base, 0x00524037u);
+    g.joy_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x01356430u);
+    ow_main_menu_event_handler(a0, &g, &ow_game_menu_ops);
+}
+
 /* batch 129: dpc_tpc_load_named */
 static const ow_dpc_tpc_named_ops ow_game_named_ops = {
     game_tu_call_regs, game_ul_read_into
@@ -10041,6 +10068,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_hierarchy_collide, NULL, "hierarchy_collide"},
             {0x0047916Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
              (const void *)ow_hook_mission_load_text, NULL, "mission_load_text"},
+            {0x004B6E9Cu, {0x53, 0x51, 0x52, 0x81, 0xEC, 0xF4, 0x01, 0x00}, 8, -1,
+             (const void *)ow_hook_main_menu_event_handler, NULL, "main_menu_event_handler"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

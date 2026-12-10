@@ -4205,3 +4205,58 @@ int32_t ow_listbox_load_file(uint8_t *record, const char *path,
     ops->free_mem(data);
     return 1;
 }
+
+/* main_menu_event_handler (0x4B6E9C), batch 140 -
+ * see owhook.h. */
+static int32_t mm_call(const ow_menu_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx, const int32_t *stack,
+                       int n)
+{
+    ow_cb_args a;
+    int i;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    for (i = 0; i < n && i < 5; i++)
+        a.stack[i] = stack[i];
+    return ops->call_regs(va, &a);
+}
+
+void ow_main_menu_event_handler(int32_t arg0,
+                                const ow_menu_globals *g,
+                                const ow_menu_ops *ops)
+{
+    uint32_t cmd = (uint32_t)arg0 & 0xFF;
+    if (cmd < 0xC) {
+        if (cmd >= 0xA)
+            *g->flag_b0 = 1;
+    } else if (cmd == 0xC) {
+        (void)mm_call(ops, 0x4CD22C, 0, 0, 0, 0, NULL, 0);
+        *g->sound_word = 0x7A;
+        (void)mm_call(ops, 0x4AE6B4, 0, 0, 0, 0, NULL, 0);
+        (void)mm_call(ops, 0x4CD22C, 0, 0, 0, 0, NULL, 0);
+    } else if (cmd == 0x11) {
+        char buf[0x1F4];
+        int32_t st[4];
+        int32_t r;
+        st[0] = 1;
+        st[1] = 0;
+        (void)mm_call(ops, 0x4CE368,
+                      (int32_t)(uintptr_t)buf, 0x1F3,
+                      (int32_t)(uintptr_t)g->chm_name, 1,
+                      st, 2);
+        r = mm_call(ops, 0x50150C, g->joy_obj, 0, 0, 0,
+                    NULL, 0);
+        st[0] = r;
+        st[1] = (int32_t)(uintptr_t)buf;
+        st[2] = 0xB;
+        st[3] = 0;
+        (void)mm_call(ops, 0x4CE8B6, r,
+                      (int32_t)(uintptr_t)buf,
+                      (int32_t)(uintptr_t)g->chm_name, 1,
+                      st, 4);
+    }
+}

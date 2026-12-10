@@ -4564,4 +4564,33 @@ int32_t ow_mission_load_text(const ow_load_text_globals *g,
                              const ow_load_text_ops *ops,
                              const ow_string_load_ops *sops);
 
+/* spt.c: main_menu_event_handler (0x4B6E9C), batch
+ * 140 - the shelldb\main.spt screen handler: four
+ * stack args (ret 0x10), only the low byte of arg0
+ * (the command) is read. Commands 0xA-0xB set the
+ * byte at 0xF850B0; command 0xC brackets a
+ * sound_play (state word 0x7A to 0xFA265C) with two
+ * 0x4CD22C calls; command 0x11 builds the help path
+ * (0x4CE368 into a 504-byte buffer with the
+ * 0x524037 name, stack words 1/0), queries
+ * 0x50150C with the 0x1356430 object, and calls
+ * the GOG help ShellExecute thunk 0x4CE8B6 with
+ * stack (result, buffer, 0xB, 0) - the two NOPs
+ * after it in the GOG build are preserved as
+ * inaction. Everything by VA. */
+typedef struct {
+    uint8_t *flag_b0;   /* 0xF850B0 */
+    int32_t *sound_word; /* 0xFA265C */
+    const char *chm_name; /* 0x524037 */
+    int32_t joy_obj;    /* 0x1356430 value */
+} ow_menu_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_menu_ops;
+
+void ow_main_menu_event_handler(int32_t arg0,
+                                const ow_menu_globals *g,
+                                const ow_menu_ops *ops);
+
 #endif /* OWHOOK_H */

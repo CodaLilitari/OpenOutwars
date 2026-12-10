@@ -757,6 +757,8 @@ static void lbf101_cases(void)
                                   &sops), 0);
 }
 
+static void menu140_cases(void);
+
 int main(int argc, char **argv)
 {
     int i;
@@ -2499,7 +2501,77 @@ int main(int argc, char **argv)
     strload_cases();
     lbf101_cases();
     ui102_cases();
+    menu140_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
+}
+
+/* batch 140: main_menu_event_handler over fakes */
+static uint8_t mn_flag;
+static int32_t mn_word, mn_seq[8];
+static int mn_n;
+static int32_t mn_st0, mn_st1, mn_st2, mn_st3, mn_qret;
+
+static int32_t mn_regs(uint32_t va, ow_cb_args *a)
+{
+    if (mn_n < 8)
+        mn_seq[mn_n++] = (int32_t)va;
+    if (va == 0x4CE368u) {
+        strcpy((char *)(uintptr_t)a->eax, "HELP");
+        mn_st0 = a->stack[0];
+        mn_st1 = a->stack[1];
+    }
+    if (va == 0x50150Cu)
+        return mn_qret;
+    if (va == 0x4CE8B6u) {
+        mn_st0 = a->stack[0];
+        mn_st1 = a->stack[1];
+        mn_st2 = a->stack[2];
+        mn_st3 = a->stack[3];
+    }
+    return 0;
+}
+static const ow_menu_ops mn_ops = { mn_regs };
+
+static void menu140_cases(void)
+{
+    ow_menu_globals g;
+    g.flag_b0 = &mn_flag;
+    g.sound_word = &mn_word;
+    g.chm_name = "CHM";
+    g.joy_obj = 0x7777;
+
+    mn_flag = 0;
+    mn_n = 0;
+    ow_main_menu_event_handler(9, &g, &mn_ops);
+    expect_i("menu140 cmd9 flag", mn_flag, 0);
+    ow_main_menu_event_handler(0xA, &g, &mn_ops);
+    expect_i("menu140 cmdA flag", mn_flag, 1);
+
+    mn_flag = 0;
+    mn_word = 0;
+    mn_n = 0;
+    ow_main_menu_event_handler(0xC, &g, &mn_ops);
+    expect_i("menu140 cmdC word", mn_word, 0x7A);
+    expect_i("menu140 cmdC calls", mn_n, 3);
+    expect_i("menu140 cmdC mid", mn_seq[1], 0x4AE6B4);
+
+    mn_n = 0;
+    mn_qret = 0x5150;
+    mn_st0 = mn_st1 = mn_st2 = mn_st3 = 0;
+    ow_main_menu_event_handler(0x11, &g, &mn_ops);
+    expect_i("menu140 help calls", mn_n, 3);
+    expect_i("menu140 help st0", mn_st0, 0x5150);
+    expect_i("menu140 help st2", mn_st2, 0xB);
+    expect_i("menu140 help st3", mn_st3, 0);
+    expect_i("menu140 help buf",
+             strcmp((const char *)(uintptr_t)mn_st1, "HELP"),
+             0);
+
+    mn_n = 0;
+    mn_flag = 0;
+    ow_main_menu_event_handler(0x42, &g, &mn_ops);
+    expect_i("menu140 other calls", mn_n, 0);
+    expect_i("menu140 other flag", mn_flag, 0);
 }
