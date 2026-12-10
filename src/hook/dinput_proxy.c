@@ -7544,7 +7544,7 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_dp_open, win_com_dp_close, win_com_get_session_desc,
     win_com_query_interface, win_com_get_device_caps,
     game_cd_message_res, win_message_res3,
-    game_ms_call_regs,
+    game_tu_call_regs,
     win_get_client_rect, win_client_to_screen, win_get_dc,
     win_get_system_metrics, win_get_device_caps_gdi,
     win_release_dc, win_dd_enumerate, win_dd_create,
@@ -10129,9 +10129,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_particle_spawn, NULL, "particle_spawn"},
             {0x00486F60u, {0x53, 0x51, 0x52, 0x57, 0x83, 0xEC, 0x44, 0xB2}, 8, -1,
              (const void *)ow_hook_comet_spawn, NULL, "comet_spawn"},
-            /* hud_show_text (0x471C5C) hook row removed:
-             * core written + unit-tested (batch 121) but
-             * live run AVs; see docs/handoff.md */
+            {0x00471C5Cu, {0x56, 0x57, 0x55, 0x89, 0xE5, 0x83, 0xEC, 0x24}, 8, -1,
+             (const void *)ow_hook_hud_show_text, NULL, "hud_show_text"},
             {0x004F581Cu, {0x53, 0x52, 0x89, 0xC3, 0x8D, 0x50, 0x20, 0x83}, 8, -1,
              (const void *)ow_hook_net_player_reset_4f581c, NULL, "net_player_reset_4f581c"},
             {0x004F5844u, {0x53, 0x51, 0x52, 0x89, 0xC1, 0xBB, 0xFF, 0xFF}, 8, -1,

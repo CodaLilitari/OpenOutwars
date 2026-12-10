@@ -92,10 +92,13 @@ uintptr_t ow_file_open(const char *path, uint32_t *size_out,
             int32_t i = 0;
             for (;;) {
                 if (allow_type5 != 0 || search_types[i] != 5) {
-                    /* unbounded join, as in the original */
-                    strcpy(joined, search->dirs[i]);
+                    /* unbounded join, as in the original; its
+                     * lstrcpyA/lstrcatA tolerate NULL sources
+                     * (the game does call with path NULL) */
+                    strcpy(joined,
+                           search->dirs[i] ? search->dirs[i] : "");
                     strcat(joined, "\\");
-                    strcat(joined, path);
+                    strcat(joined, path ? path : "");
                     handle = ops->create_file(joined);
                     if (handle != (uintptr_t)-1)
                         break;

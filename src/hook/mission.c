@@ -5985,9 +5985,8 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         *g->g_fa265c = 0x4E;
         *g->g_fa2684 = (int32_t)(uintptr_t)g->g_fa2730;
         memcpy(g->g_fa2730, unit + 0x298, 12);
-        (void)hud_va(ops, 0x4AE6B4,
-                     (int32_t)(uintptr_t)(unit + 0x298),
-                     0x300, 2, 0);
+        (void)hud_va(ops, 0x4AE6B4, 0, 0x300, 2,
+                     (int32_t)(uintptr_t)(unit + 0x298));
         (void)ow_particle_spawn(
             (const int32_t *)(unit + 0x298), 0x300, 2,
             g->particles);
@@ -7933,7 +7932,11 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
         *g->cd_flag = 1;
     (void)ld_regs(ops, 0x4AE040, *g->state_slot, ld_ptr(g->gry_name),
                   0, 0x7B);
-    (void)ld_regs(ops, 0x4B63A8, *g->state_slot, 0, 0, 0);
+    /* EDX/ECX survive 0x4AE040 in the original and the
+     * tail-jumped 0x4D1E90 behind 0x4B63A8 opens the
+     * EDX name, so carry both registers through */
+    (void)ld_regs(ops, 0x4B63A8, *g->state_slot,
+                  ld_ptr(g->gry_name), 0, 0x7B);
     ops->call0(0x4CD22C);
     *g->sound_word = 0x7B; /* ECX carried across the three calls */
     *g->sound_zero = 0;

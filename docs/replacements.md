@@ -4834,3 +4834,67 @@ Live: installs; motion loads are gameplay-gated.
     leaves `hud_show_text` (batch 121, hooks
     off) as the only Phase 2 item: it needs
     the in-mission comparison.
+
+142. **Startup crash debug + `hud_show_text`
+    hook enabled** - the batch-141 live run
+    turned out to sit on a hidden Application
+    Error dialog (fault executing the
+    display-device address 0x1353B38). A
+    temporary vectored-exception logger and
+    per-call checkpoints pinned three stacked
+    faults, all fixed here:
+
+    - `ow_game_d3d_ops.call_regs` pointed at
+      the regs-only `game_ms_call_regs`, which
+      ignores `ow_cb_args.stack[]`. Inside
+      `display_set_mode`, the call to 0x4F0458
+      (a `ret 4` callee) never got its stack
+      word, so its return consumed the device
+      pointer as a return address. The table
+      now uses the stack-neutral
+      `game_tu_call_regs` like every other
+      ops table. (This bug predates batch
+      141 - a batch-140 build crashes the
+      same way; earlier "stayed up" live
+      checks were reading the same dialog.)
+    - `ow_mission_loading_screen` passed
+      EDX=0 into 0x4B63A8; the original
+      relies on 0x4AE040 preserving EDX (and
+      ECX), and the tail-jumped 0x4D1E90
+      behind 0x4B63A8 opens the EDX name
+      ("GRY\\OC.GRY") through file_open.
+      Both registers are now carried over.
+    - With the name NULL, `ow_file_open`'s
+      search fallback ran `strcat(joined,
+      path)` on NULL. The original's
+      lstrcpyA/lstrcatA tolerate NULL
+      sources, so the join sites in world.c
+      and `ow_path_join` in ff.c now treat
+      NULL as "".
+
+    A static re-audit of the batch-121 core
+    against a fresh dump also fixed the
+    0x47203B `sound_play` registers (EAX is
+    0 there; the position pointer rides
+    ECX, not EAX). The `hud_show_text` hook
+    row removed in batch 121 is restored:
+    with the startup faults fixed the game
+    runs healthy with the row present (the
+    121 AV was most likely the same
+    set_mode stack fault, observed before
+    the row bisect could see it).
+
+    **Tested:** full build green, 18 suites
+    (hud121_cases unchanged and passing).
+    Live (hash-verified DLL): 441 distinct
+    installs including hud_show_text, no
+    warnings, no error dialog; the process
+    runs busy at the shell (CPU seconds
+    grow with wall time, where the crashed
+    runs flatlined under 1s). Whether
+    hud_show_text itself fires correctly
+    still wants the in-mission gameplay
+    pass - it does not fire at the shell.
+    Symbols: hud_show_text confirmed (893
+    data rows, 450 of 490 mapped functions
+    reimplemented).

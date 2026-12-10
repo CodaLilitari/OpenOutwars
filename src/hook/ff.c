@@ -262,8 +262,14 @@ int32_t ow_path_join(char *dst, uint32_t dst_size,
                      const char *dir, const char *name)
 {
     /* separator is the "\" string at 0x52CFBA; the length test does not
-     * count the NUL separately (total < size leaves room for it) */
-    int32_t total = (int32_t)strlen(dir) + 1 + (int32_t)strlen(name);
+     * count the NUL separately (total < size leaves room for it); the
+     * original measures with lstrlen, which yields 0 for NULL */
+    int32_t total;
+    if (dir == NULL)
+        dir = "";
+    if (name == NULL)
+        name = "";
+    total = (int32_t)strlen(dir) + 1 + (int32_t)strlen(name);
     if (total >= (int32_t)dst_size)
         return 1;
     strcpy(dst, dir);
