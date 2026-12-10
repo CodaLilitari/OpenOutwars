@@ -6762,3 +6762,65 @@ int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
         (void)ops->release(lobby2);
     return hr;
 }
+
+static void np_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    uint32_t u = (uint32_t)(uintptr_t)v;
+    memcpy(p + at, &u, 4);
+}
+static void *np_rdptr(const uint8_t *p, size_t at)
+{
+    uint32_t u;
+    memcpy(&u, p + at, 4);
+    return (void *)(uintptr_t)u;
+}
+
+/* net_probe_providers (0x4F7900), batch 133 - see owhook.h. */
+void ow_net_probe_providers(uint8_t *obj,
+                            const ow_net_probe_ops *ops)
+{
+    uint8_t frame[0x88];
+    void *slot = NULL;
+    int32_t i = 0;
+    ow_cb_args a;
+
+    memset(frame, 0, sizeof frame);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)frame;
+    (void)ops->call_regs(0x50C660, &a);
+    if (rd32(obj + 0x14) == 0 || (int32_t)rd32(obj + 0x10) <= 0)
+        return;
+    np_wrptr(obj, 8, np_rdptr(obj, 0));
+    if ((int32_t)rd32(obj + 0x10) <= 0)
+        return;
+    for (;;) {
+        uint8_t *cur = (uint8_t *)np_rdptr(obj, 8);
+        if (cur != NULL) {
+            int32_t hr;
+            memset(&a, 0, sizeof a);
+            a.stack[0] = (int32_t)rd32(cur);
+            a.stack[1] = (int32_t)(uintptr_t)&slot;
+            hr = ops->call_regs(0x51D87C, &a);
+            if (hr == 0) {
+                wr32(cur, 0x8C, 1);
+            } else {
+                memset(&a, 0, sizeof a);
+                a.eax = (int32_t)(uintptr_t)frame;
+                a.edx = hr;
+                (void)ops->call_regs(0x50C6CC, &a);
+                wr32((uint8_t *)np_rdptr(obj, 8), 0x8C, 0);
+            }
+            if (slot != NULL) {
+                (void)ops->close_10(slot);
+                (void)ops->release(slot);
+                slot = NULL;
+            }
+        }
+        i++;
+        np_wrptr(obj, 8,
+                 np_rdptr((const uint8_t *)np_rdptr(obj, 8),
+                          0x98));
+        if (i >= (int32_t)rd32(obj + 0x10))
+            break;
+    }
+}

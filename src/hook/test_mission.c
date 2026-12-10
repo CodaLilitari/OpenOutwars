@@ -473,6 +473,7 @@ int main(int argc, char **argv)
     lt125_cases();
     pl126_cases();
     addr130_cases();
+    probe133_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -5013,4 +5014,102 @@ static void addr130_cases(void)
     expect_i("ad cca2 unlock", ad_unlock_n, 1);
     expect_i("ad cca2 free", ad_free_n, 1);
     expect_i("ad cca2 rels", ad_rel_n, 2);
+}
+
+/* ---- batch 133: net_probe_providers over scripted ord1 ---- */
+static uint8_t np_obj[0x20], np_n[3][0x100];
+static int np_init_n, np_fmt_n, np_close_n, np_rel_n, np_cr_n;
+static int32_t np_cr_hr[3], np_fmt_hr;
+#define NP_DP ((void *)(uintptr_t)0xD10)
+
+static int32_t np_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x50C660) {
+        np_init_n++;
+        return 0;
+    }
+    if (va == 0x50C6CC) {
+        np_fmt_n++;
+        np_fmt_hr = a->edx;
+        return 0;
+    }
+    if (va == 0x51D87C) {
+        int i = np_cr_n++;
+        if (np_cr_hr[i < 3 ? i : 2] == 0)
+            *(void **)(uintptr_t)(uint32_t)a->stack[1] = NP_DP;
+        return np_cr_hr[i < 3 ? i : 2];
+    }
+    return 0;
+}
+static int32_t np_close(void *com)
+{
+    (void)com;
+    np_close_n++;
+    return 0;
+}
+static int32_t np_rel(void *com)
+{
+    (void)com;
+    np_rel_n++;
+    return 1;
+}
+static const ow_net_probe_ops np_ops = {
+    np_close, np_rel, np_regs
+};
+
+static void np_setup(int32_t n0, int32_t field14)
+{
+    int i;
+    memset(np_obj, 0, sizeof np_obj);
+    memset(np_n, 0, sizeof np_n);
+    for (i = 0; i < 3; i++) {
+        ad_wr32(np_n[i], 0, (uint32_t)(0x600 + i));
+        ad_wr32(np_n[i], 0x98,
+                (uint32_t)(uintptr_t)(i < 2 ? np_n[i + 1] : NULL));
+        ad_wr32(np_n[i], 0x8C, 0xEE);
+        np_cr_hr[i] = 0;
+    }
+    ad_wr32(np_obj, 0, (uint32_t)(uintptr_t)np_n[0]);
+    ad_wr32(np_obj, 0x10, (uint32_t)n0);
+    ad_wr32(np_obj, 0x14, (uint32_t)field14);
+    np_init_n = np_fmt_n = np_close_n = np_rel_n = np_cr_n = 0;
+}
+static int32_t np_flag(int i)
+{
+    int32_t v;
+    memcpy(&v, np_n[i] + 0x8C, 4);
+    return v;
+}
+static void probe133_cases(void)
+{
+    void *final_cur;
+    /* three nodes: ok, fail, ok */
+    np_setup(3, 1);
+    np_cr_hr[1] = -5;
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np init", np_init_n, 1);
+    expect_i("np creates", np_cr_n, 3);
+    expect_i("np flag0", np_flag(0), 1);
+    expect_i("np flag1", np_flag(1), 0);
+    expect_i("np flag2", np_flag(2), 1);
+    expect_i("np fmt n", np_fmt_n, 1);
+    expect_i("np fmt hr", np_fmt_hr, -5);
+    expect_i("np closes", np_close_n, 2);
+    expect_i("np rels", np_rel_n, 2);
+    memcpy(&final_cur, np_obj + 8, sizeof final_cur);
+    expect_i("np final cur null", final_cur == NULL, 1);
+    /* field +0x14 zero: init only */
+    np_setup(3, 0);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np off init", np_init_n, 1);
+    expect_i("np off creates", np_cr_n, 0);
+    /* count zero: init only */
+    np_setup(0, 1);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np zero creates", np_cr_n, 0);
+    /* count bounds the walk before the third node */
+    np_setup(2, 1);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np two creates", np_cr_n, 2);
+    expect_i("np two flag2 kept", np_flag(2), 0xEE);
 }

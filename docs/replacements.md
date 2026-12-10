@@ -4446,3 +4446,35 @@ Live: installs; motion loads are gameplay-gated.
     light_accumulate confirmed with the full
     contract (892 data rows, 441 of 489 mapped
     functions reimplemented).
+
+133. **`net_probe_providers`** - the small list
+    probe at 0x4F7900 (full read from the exact
+    VA; the Phase 1 extent worry was unfounded -
+    it ends at 0x4F79D8). The error-frame helpers
+    0x50C660/0x50C6CC and DirectPlayCreate
+    (j_ord1) stay by VA through call_regs, the
+    latter with its dumped stack arguments;
+    Close (+0x10) and Release get a three-entry
+    ops struct. One Phase 1 detail corrected:
+    the availability flag at node+0x8C is set to
+    1 on SUCCESS and 0 on failure, not the other
+    way round. Quirks kept: the count gate is
+    checked twice before the walk, the count is
+    re-read for the loop bound, and the advance
+    dereferences the current node's +0x98
+    unconditionally (a NULL node faults exactly
+    where the original does).
+
+    **Tested:** three-node ok/fail/ok walk
+    (flags, formatter HRESULT, close/release
+    counts, final cursor), +0x14 gate, zero
+    count, and count-bounded walk, in
+    test_mission (probe133_cases). Full build
+    green, 18 suites. Live (hash-verified DLL):
+    the hook installs (433 distinct installs,
+    no warnings), game stayed up 30s at the
+    shell; it fires on net setup, so the firing
+    is not yet live-verified. Symbols:
+    net_probe_providers confirmed with the flag
+    sense corrected (892 data rows, 442 of 489
+    mapped functions reimplemented).

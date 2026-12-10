@@ -497,7 +497,7 @@ address,name,kind,confidence,comment
 004F7148,net_get_field70,func,confirmed,"mov eax,[eax+0x70]; ret; 4-byte body, mapped only"
 004F714C,net_lock_4f714c,func,confirmed,"EAX obj: WaitForSingleObject([obj+0x208], -1), returns the API result; reimplemented src/hook/mission.c"
 004F7164,net_unlock_4f7164,func,confirmed,"EAX obj: ReleaseMutex([obj+0x208]), returns the API result; reimplemented src/hook/mission.c"
-004F7900,net_probe_providers,func,likely,"DirectPlayCreate on each service provider in a list, then Close and Release; sets +0x8C on those that fail"
+004F7900,net_probe_providers,func,confirmed,"EAX list obj (+0 head, +8 current, +0x10 count, +0x14 gate): error frame init 0x50C660, then per node (next +0x98) DirectPlayCreate (j_ord1, args [node], &slot, 0) - success sets node+0x8C=1, failure formats via 0x50C6CC and sets 0 (Phase 1 note had the flag inverted); created objects closed (vtable +0x10) and released each step; reimplemented src/hook/mission.c"
 004FEE24,convert_palette_alloc,func,confirmed,"EAX=256-entry u16 palette; forwards it with EDX 0x20, EBX 0x100, ECX [0x52D2AC] and stack args [0x52D41C],[0x52D428],[0x52D420],[0x52D424] to the converter at 0x4FEDB8 and returns its result; reimplemented src/hook/render.c"
 004FEE5C,free_tracked_allocs,func,confirmed,"frees every tracked allocation in the pointer list at 0x1356AB0 (count at 0x52D3F0 re-read per iteration, free(p-0x2000) via 0x4F4BAF, entry nulled), then zeroes the count; reimplemented src/hook/render.c"
 005000D6,strncpy,func,confirmed,"Watcom C library: eax=dst, edx=src, ebx=n (unsigned); copies then zero-pads to n, returns dst; reimplemented src/hook/crt.c"

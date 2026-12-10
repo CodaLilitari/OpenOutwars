@@ -4230,4 +4230,31 @@ typedef struct {
 
 void ow_light_accumulate(const ow_light_globals *g);
 
+/* mission.c: net_probe_providers (0x4F7900) - probes
+ * each service-provider node in the list at obj+0
+ * (count obj+0x10, current obj+8, next at node+0x98,
+ * availability flag at node+0x8C) by trying
+ * DirectPlayCreate (j_ord1 0x51D87C, by VA through
+ * call_regs with stack args [node], &slot, 0)
+ * (batch 133). obj+0x14 zero or count <= 0 returns
+ * at once. The 0x88-byte frame error object is
+ * initialized by 0x50C660 (EAX buffer) before the
+ * walk; a failed create formats through 0x50C6CC
+ * (EAX buffer, EDX the HRESULT), stores flag 0, and
+ * any created object is closed (vtable +0x10) and
+ * released (+8) with the slot zeroed; success
+ * stores flag 1. NULL nodes still advance (reading
+ * next through them would fault, as dumped: the
+ * advance dereferences [obj+8]+0x98 unconditionally
+ * after the first node). The count is re-read from
+ * obj+0x10 for the loop bound each step. */
+typedef struct {
+    int32_t (*close_10)(void *com);
+    int32_t (*release)(void *com);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_net_probe_ops;
+
+void ow_net_probe_providers(uint8_t *obj,
+                            const ow_net_probe_ops *ops);
+
 #endif /* OWHOOK_H */

@@ -385,6 +385,7 @@ extern void ow_hook_dpc_tpc_load_named(const char *name);
 extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t *out_size, const uint8_t *record);
 extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const float *scale_bx, const float *scale_cx);
 extern void ow_hook_light_accumulate(void);
+extern void ow_hook_net_probe_providers(uint8_t *obj);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -7480,6 +7481,22 @@ void __watcall ow_light_accumulate_win32(void)
     ow_light_accumulate(&g);
 }
 
+/* batch 133: net_probe_providers */
+static int32_t win_dp_close_10(void *com)
+{
+    void **vt = *(void ***)com;
+    return ((ow_com_release_fn)vt[0x10 / 4])(com);
+}
+static const ow_net_probe_ops ow_game_net_probe_ops = {
+    win_dp_close_10, win_com_release, game_tu_call_regs
+};
+void __watcall ow_net_probe_providers_win32(uint8_t *obj);
+#pragma aux ow_net_probe_providers_win32 "*"
+void __watcall ow_net_probe_providers_win32(uint8_t *obj)
+{
+    ow_net_probe_providers(obj, &ow_game_net_probe_ops);
+}
+
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
 #pragma aux ow_d3d_set_texture_filter_win32 "*"
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value)
@@ -9790,6 +9807,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_texture_upload_507c34, NULL, "texture_upload_507c34"},
             {0x004D6884u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
              (const void *)ow_hook_light_accumulate, NULL, "light_accumulate"},
+            {0x004F7900u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_net_probe_providers, NULL, "net_probe_providers"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {
