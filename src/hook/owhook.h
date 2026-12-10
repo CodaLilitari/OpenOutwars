@@ -3703,6 +3703,8 @@ typedef struct {
     const int32_t *channel;   /* 0xFA38C4 */
     const int32_t *polar_pos; /* 0x12857A0: 3 dwords */
     uint8_t *error_shown;     /* 0xFA3724 */
+    const int32_t *volume;    /* 0x13FAFDC (batch 124) */
+    void *free_callback;      /* 0x4D2FF8 as data (batch 124) */
 } ow_qmixer_globals;
 
 typedef struct {
@@ -3714,6 +3716,17 @@ typedef struct {
     int32_t (*is_channel_done)(int32_t session, int32_t channel);
     int32_t (*set_polar_position)(int32_t session, int32_t channel,
                                   int32_t a3, const int32_t *pos);
+    /* batch 124 additions, appended */
+    int32_t (*get_play_position)(int32_t session, int32_t a1,
+                                 int32_t *out_b, int32_t *out_a,
+                                 int32_t flag);
+    int32_t (*set_volume)(int32_t session, int32_t channel,
+                          int32_t a3, int32_t volume);
+    int32_t (*play_ex)(int32_t session, int32_t channel,
+                       int32_t a3, int32_t wave, int32_t a5,
+                       const int32_t *params);
+    int32_t (*flush_channel)(int32_t session, int32_t channel,
+                             int32_t a3);
 } ow_qmixer_ops;
 
 int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
@@ -3726,5 +3739,44 @@ void ow_snd_free_4d31d4(int32_t slot, const ow_qmixer_globals *g,
                         const ow_sound_ops *vops);
 int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
                                    const ow_qmixer_ops *ops);
+
+/* mission.c: batch 124 - the rest of the QMIXER
+ * family. snd_free_callback_4d2ff8 (0x4D2FF8,
+ * __stdcall (a1, a2, slot), ret 0xC, no direct
+ * callers - QMIXER invokes it through the play
+ * params below): when the channel is still playing
+ * it reads QSWaveMixGetPlayPosition(session, a1,
+ * &out_b, &out_a, 1) and keeps the wave while
+ * a2 == out_b; otherwise it frees slot's wave and
+ * clears the pair, with batch 123's error-0xB
+ * report. snd_play_4d32e0 (0x4D32E0, EDX id; both
+ * callers are in sound_play_named and keep EAX, so
+ * the dumped EAX residues are returned: the
+ * incoming object on the gates, the scan index on
+ * a waveless match, found*8 on an empty found pair,
+ * and the last error-block value after PlayEx):
+ * first pair matching the id decides (waveless
+ * match returns, no match at all leaves found at
+ * its initial 0), QSWaveMixSetVolume(session,
+ * channel, 0, [0x13FAFDC]/2), then
+ * QSWaveMixPlayEx(session, channel, 0, wave, 0,
+ * params) over a zeroed 9-dword params block
+ * {0x24 at +0, the 0x4D2FF8 callback at +0xC,
+ * the found index at +0x10}. snd_stop_4d34f0
+ * (0x4D34F0): QSWaveMixSetVolume(..., 0, 0) then
+ * QSWaveMixFlushChannel(session, channel, 0),
+ * each with the error report. */
+void ow_snd_free_callback_4d2ff8(int32_t a1, int32_t a2,
+                                 int32_t slot,
+                                 const ow_qmixer_globals *g,
+                                 const ow_qmixer_ops *ops,
+                                 const ow_sound_ops *vops);
+int32_t ow_snd_play_4d32e0(int32_t obj, int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops);
+void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops);
 
 #endif /* OWHOOK_H */

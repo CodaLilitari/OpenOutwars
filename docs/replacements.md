@@ -4070,3 +4070,43 @@ Live: installs; motion loads are gameplay-gated.
     rows added, snd_load confirmed and its return
     sense corrected (886 data rows, 426 of 483
     mapped functions reimplemented).
+
+124. **`snd_play_4d32e0` + `snd_free_callback_4d2ff8`
+    + `snd_stop_4d34f0`** - the rest of the QMIXER
+    family, over batch 123's seam extended with
+    QSWaveMixGetPlayPosition, QSWaveMixSetVolume,
+    QSWaveMixPlayEx and QSWaveMixFlushChannel. The
+    family's six near-identical error-0xB reports
+    converge on one core helper that also reproduces
+    the EAX each block leaves, because snd_play's
+    callers keep its return (incoming object on the
+    gates, scan index on a waveless match, found*8
+    on an empty pair - found otherwise starts at 0,
+    so an unmatched id with a loaded pair 0 plays
+    pair 0 exactly as dumped). The 0x4D2FF8 callback
+    has no direct callers: snd_play hands its address
+    to QMIXER in the PlayEx params (zeroed 0x24
+    block, callback at +0xC, found index at +0x10),
+    so its adapter supplies the original VA and the
+    hook detours QMIXER's calls; being __stdcall it
+    takes the stack-copying thunk (ret 0xC) first
+    used for colour_lerp. It keeps the wave while
+    the play position's second out-dword equals its
+    a2 argument. snd_stop is SetVolume 0 +
+    FlushChannel under the family gates.
+
+    **Tested:** play gates and EAX residues, scan
+    outcomes (waveless, no match), volume halving,
+    params block, PlayEx/SetVolume error flows;
+    callback keep/passed/done/negative-slot paths;
+    stop order and gates, over the same recording
+    fakes (snd124_cases). Full build green, 18
+    suites. Live (hash-verified DLL): all 3 hooks
+    install (420 distinct installs, no warnings),
+    game stayed up 30s at the shell; first real
+    firing still needs a mission with sound, and
+    the callback's first live invocation comes
+    through QMIXER, not a game call site. Symbols:
+    2 rows added, snd_play confirmed (888 data
+    rows, 429 of 485 mapped functions
+    reimplemented).

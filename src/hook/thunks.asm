@@ -252,6 +252,9 @@
         extern ow_snd_load_4d2f20_win32 : proc     ; EAX obj, EDX path, EBX id
         extern ow_snd_free_4d31d4_win32 : proc     ; EDX slot
         extern ow_snd_channel_done_4d32ac_win32 : proc ; no args
+        extern ow_snd_free_callback_4d2ff8_win32 : proc ; __stdcall 3 stack args
+        extern ow_snd_play_4d32e0_win32 : proc     ; EAX obj, EDX id
+        extern ow_snd_stop_4d34f0_win32 : proc     ; no args
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -5854,6 +5857,57 @@ ow_hook_snd_channel_done_4d32ac_ proc near
         pop     ebx
         ret
 ow_hook_snd_channel_done_4d32ac_ endp
+
+        public ow_hook_snd_free_callback_4d2ff8_
+ow_hook_snd_free_callback_4d2ff8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+18h]  ; copy arg2 over the saves
+        push    dword ptr [esp+18h]  ; arg1 (offsets stay 18h per push)
+        push    dword ptr [esp+18h]  ; arg0
+        call    ow_snd_free_callback_4d2ff8_win32 ; __stdcall pops the copies
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     0ch                  ; and the real args, like the game
+ow_hook_snd_free_callback_4d2ff8_ endp
+
+        public ow_hook_snd_play_4d32e0_
+ow_hook_snd_play_4d32e0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_play_4d32e0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_play_4d32e0_ endp
+
+        public ow_hook_snd_stop_4d34f0_
+ow_hook_snd_stop_4d34f0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_stop_4d34f0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_stop_4d34f0_ endp
 
 _TEXT   ends
         end

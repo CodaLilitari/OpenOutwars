@@ -6266,3 +6266,134 @@ int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
         return 1;
     return ops->is_channel_done(*g->session, *g->channel);
 }
+
+/* batch 124: the family's shared error-0xB report.
+ * Returns the EAX value the dumped block leaves
+ * (err while disabled, the second GetErrorText
+ * result, the shown byte, the strcmp result, or
+ * the message result). */
+static int32_t snd_error_report(int32_t err,
+                                const ow_qmixer_globals *g,
+                                const ow_qmixer_ops *ops,
+                                const ow_sound_ops *vops)
+{
+    char text_err[0x80];
+    char text_12[0x80];
+    int32_t eax;
+    if (*g->disabled != 0)
+        return err;
+    (void)ops->get_error_text(ops->get_last_error(), text_err,
+                              0x80);
+    eax = ops->get_error_text(0x12, text_12, 0x80);
+    if (err != 0xB)
+        return eax;
+    eax = (int32_t)*g->error_shown;
+    if (eax != 0)
+        return eax;
+    eax = ow_strcmp(text_err, text_12);
+    if (eax != 0)
+        return eax;
+    {
+        ow_cb_args a;
+        *g->error_shown = 1;
+        memset(&a, 0, sizeof a);
+        a.stack[0] = 0x11;
+        return vops->call_regs(0x5023B0, &a);
+    }
+}
+
+/* batch 124: snd_free_callback_4d2ff8 (0x4D2FF8). */
+void ow_snd_free_callback_4d2ff8(int32_t a1, int32_t a2,
+                                 int32_t slot,
+                                 const ow_qmixer_globals *g,
+                                 const ow_qmixer_ops *ops,
+                                 const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    if ((uint32_t)slot >= 0x32)
+        return;
+    if (g->slots[slot * 2 + 1] == 0)
+        return;
+    if (ops->is_channel_done(*g->session, *g->channel) == 0) {
+        int32_t out_a = 0;
+        int32_t out_b = 0;
+        err = ops->get_play_position(*g->session, a1, &out_b,
+                                     &out_a, 1);
+        if (err != 0)
+            (void)snd_error_report(err, g, ops, vops);
+        if (a2 == out_b)
+            return;
+    }
+    err = ops->free_wave(*g->session, g->slots[slot * 2 + 1]);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    g->slots[slot * 2 + 1] = 0;
+    g->slots[slot * 2] = -1;
+}
+
+/* batch 124: snd_play_4d32e0 (0x4D32E0). */
+int32_t ow_snd_play_4d32e0(int32_t obj, int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops)
+{
+    int32_t params[9];
+    int32_t found = 0;
+    int32_t i = 0;
+    int32_t err;
+    if (*g->disabled != 0)
+        return obj;
+    if (*g->session == 0)
+        return obj;
+    for (;;) {
+        if (g->slots[i * 2] == id && g->slots[i * 2 + 1] != 0) {
+            found = i;
+            i = 0x32;
+        } else if (g->slots[i * 2] == id
+                   && g->slots[i * 2 + 1] == 0) {
+            return i;
+        }
+        i++;
+        if (!(i < 0x32))
+            break;
+    }
+    if (g->slots[found * 2] == -1)
+        return found * 8;
+    if (g->slots[found * 2 + 1] == 0)
+        return found * 8;
+    memset(params, 0, sizeof params);
+    params[3] = (int32_t)(uintptr_t)g->free_callback;
+    params[0] = 0x24;
+    params[4] = found;
+    err = ops->set_volume(*g->session, *g->channel, 0,
+                          *g->volume / 2);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->play_ex(*g->session, *g->channel, 0,
+                       g->slots[found * 2 + 1], 0, params);
+    if (err == 0)
+        return 0;
+    return snd_error_report(err, g, ops, vops);
+}
+
+/* batch 124: snd_stop_4d34f0 (0x4D34F0). */
+void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    err = ops->set_volume(*g->session, *g->channel, 0, 0);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->flush_channel(*g->session, *g->channel, 0);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}

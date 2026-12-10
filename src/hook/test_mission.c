@@ -320,6 +320,7 @@ static void psf_cases(void);
 static void queue_cases(void);
 static void assets122_cases(void);
 static void snd123_cases(void);
+static void snd124_cases(void);
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -466,6 +467,7 @@ int main(int argc, char **argv)
     hud121_cases();
     assets122_cases();
     snd123_cases();
+    snd124_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -4133,8 +4135,48 @@ static int32_t qm_polar(int32_t s, int32_t c, int32_t a3,
     memcpy(qm_polar_seen, pos, sizeof qm_polar_seen);
     return 0;
 }
+static int qm_pos_calls, qm_vol_calls, qm_play_calls, qm_flush_calls;
+static int32_t qm_vol_args[4], qm_play_args[5], qm_params_seen[9];
+static int32_t qm_pos_ret, qm_vol_ret, qm_play_ret, qm_flush_ret;
+static int32_t qm_pos_a1, qm_pos_out_b;
+static int32_t qm_getpos(int32_t s, int32_t a1, int32_t *out_b,
+                         int32_t *out_a, int32_t flag)
+{
+    (void)s; (void)flag;
+    qm_pos_calls++;
+    qm_pos_a1 = a1;
+    *out_b = qm_pos_out_b;
+    *out_a = 0xA0;
+    return qm_pos_ret;
+}
+static int32_t qm_setvol(int32_t s, int32_t c, int32_t a3,
+                         int32_t volume)
+{
+    qm_vol_calls++;
+    qm_vol_args[0] = s; qm_vol_args[1] = c;
+    qm_vol_args[2] = a3; qm_vol_args[3] = volume;
+    return qm_vol_ret;
+}
+static int32_t qm_playex(int32_t s, int32_t c, int32_t a3,
+                         int32_t wave, int32_t a5,
+                         const int32_t *params)
+{
+    qm_play_calls++;
+    qm_play_args[0] = s; qm_play_args[1] = c;
+    qm_play_args[2] = a3; qm_play_args[3] = wave;
+    qm_play_args[4] = a5;
+    memcpy(qm_params_seen, params, sizeof qm_params_seen);
+    return qm_play_ret;
+}
+static int32_t qm_flush(int32_t s, int32_t c, int32_t a3)
+{
+    (void)s; (void)c; (void)a3;
+    qm_flush_calls++;
+    return qm_flush_ret;
+}
 static const ow_qmixer_ops qm_ops = {
-    qm_enable, qm_free, qm_text, qm_last, qm_done, qm_polar
+    qm_enable, qm_free, qm_text, qm_last, qm_done, qm_polar,
+    qm_getpos, qm_setvol, qm_playex, qm_flush
 };
 static int32_t qm_va_stack[5];
 static int qm_msg_calls;
@@ -4155,6 +4197,7 @@ static const ow_sound_ops qm_vops = { qm_regs };
 static uint8_t qm_disabled_b, qm_shown_b;
 static int32_t qm_slots[0x32 * 2];
 static int32_t qm_session_v, qm_channel_v;
+static int32_t qm_volume_v;
 static int32_t qm_polar_src[3] = { 11, 22, 33 };
 static ow_qmixer_globals qm_g;
 
@@ -4169,6 +4212,10 @@ static void qm_reset(void)
     qm_last_calls = qm_done_calls = qm_polar_calls = 0;
     qm_msg_calls = 0;
     qm_free_ret = qm_last_ret = qm_done_ret = 0;
+    qm_pos_calls = qm_vol_calls = qm_play_calls = qm_flush_calls = 0;
+    qm_pos_ret = qm_vol_ret = qm_play_ret = qm_flush_ret = 0;
+    qm_pos_out_b = 0;
+    qm_volume_v = 201;
     qm_text_12 = "same";
     for (i = 0; i < 0x32; i++) {
         qm_slots[i * 2] = -1;
@@ -4180,6 +4227,8 @@ static void qm_reset(void)
     qm_g.channel = &qm_channel_v;
     qm_g.polar_pos = qm_polar_src;
     qm_g.error_shown = &qm_shown_b;
+    qm_g.volume = &qm_volume_v;
+    qm_g.free_callback = (void *)(uintptr_t)0xCA11BACCu;
 }
 
 static void snd123_cases(void)
@@ -4297,4 +4346,106 @@ static void snd123_cases(void)
              &qm_ops), 7);
     expect_i("qm done arg s", qm_done_args[0], 0x5E55);
     expect_i("qm done arg c", qm_done_args[1], 0xC4);
+}
+
+/* batch 124: snd_play + free callback + snd_stop */
+static void snd124_cases(void)
+{
+    /* play gates return the incoming object (EAX residue) */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("pl gate ret obj",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0x0B1E);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("pl nosession ret obj",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0x0B1E);
+    /* waveless match returns the scan index */
+    qm_reset();
+    qm_slots[2 * 2] = 7;
+    expect_i("pl waveless ret idx",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             2);
+    expect_i("pl waveless no vol", qm_vol_calls, 0);
+    /* no match: found stays 0, empty pair 0 returns 0 */
+    qm_reset();
+    expect_i("pl nomatch empty0",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl nomatch no vol", qm_vol_calls, 0);
+    /* play success: volume halved, params built, PlayEx args */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    expect_i("pl ok ret",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl vol half", qm_vol_args[3], 100);
+    expect_i("pl play wave", qm_play_args[3], 0xAA);
+    expect_i("pl params size", qm_params_seen[0], 0x24);
+    expect_i("pl params cb", qm_params_seen[3],
+             (int32_t)0xCA11BACC);
+    expect_i("pl params idx", qm_params_seen[4], 1);
+    expect_i("pl params zero1", qm_params_seen[1], 0);
+    expect_i("pl params zero8", qm_params_seen[8], 0);
+    /* PlayEx error 5: return is the second error-text result */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    qm_play_ret = 5;
+    qm_last_ret = 5;
+    expect_i("pl err5 ret",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl err5 no msg", qm_msg_calls, 0);
+    /* SetVolume error does not stop PlayEx */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    qm_vol_ret = 0xB;
+    qm_last_ret = 0xB;
+    expect_i("pl volerr still plays",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl volerr played", qm_play_calls, 1);
+    expect_i("pl volerr msg", qm_msg_calls, 1);
+    /* callback: still playing at target position keeps wave */
+    qm_reset();
+    qm_slots[3 * 2] = 7; qm_slots[3 * 2 + 1] = 0xAA;
+    qm_done_ret = 0;
+    qm_pos_out_b = 0x77;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb keep a1", qm_pos_a1, 0xA1);
+    expect_i("cb keep no free", qm_free_calls, 0);
+    expect_i("cb keep wave", qm_slots[3 * 2 + 1], 0xAA);
+    /* callback: position moved past target frees + clears */
+    qm_pos_out_b = 0x78;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb passed free", qm_free_calls, 1);
+    expect_i("cb passed cleared", qm_slots[3 * 2 + 1], 0);
+    expect_i("cb passed id", qm_slots[3 * 2], -1);
+    /* callback: channel done frees without a position read */
+    qm_reset();
+    qm_slots[3 * 2] = 7; qm_slots[3 * 2 + 1] = 0xAA;
+    qm_done_ret = 1;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb done no pos", qm_pos_calls, 0);
+    expect_i("cb done cleared", qm_slots[3 * 2 + 1], 0);
+    /* callback: out-of-range slot ignored (unsigned check) */
+    qm_reset();
+    qm_slots[0] = 7; qm_slots[1] = 0xAA;
+    ow_snd_free_callback_4d2ff8(0, 0, -1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("cb neg slot no free", qm_free_calls, 0);
+    /* stop: volume 0 then flush, gates first */
+    qm_reset();
+    ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
+    expect_i("st vol zero", qm_vol_args[3], 0);
+    expect_i("st flushed", qm_flush_calls, 1);
+    qm_reset();
+    qm_disabled_b = 1;
+    ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
+    expect_i("st disabled no vol", qm_vol_calls, 0);
+    expect_i("st disabled no flush", qm_flush_calls, 0);
 }
