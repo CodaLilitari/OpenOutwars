@@ -1795,6 +1795,13 @@ struct ow_cb_args {
     int32_t stack[5];
 };
 
+/* batch 131: wide variant for the 10-stack-word call to
+ * 0x5081B4 from texture_upload (ow_regs14_neutral). */
+struct ow_cb_args10 {
+    int32_t eax, edx, ebx, ecx;
+    int32_t stack[10];
+};
+
 typedef struct {
     int32_t (*call)(uint32_t va, ow_cb_args *args);
     uint32_t *env_loaded_flag;
@@ -3046,6 +3053,21 @@ typedef struct {
     int32_t (*screen_to_client)(void *hwnd, void *point);
     int32_t (*find_device)(void *d3d, void *search,
                            void *out_desc);
+    /* batch 131 additions, appended */
+    int32_t (*addref)(void *com);
+    int32_t (*dev_get_target_40)(void *dev, void *out_slot);
+    int32_t (*surf_get_dd_90)(void *surf, void *out_slot);
+    int32_t (*create_palette)(void *dd, int32_t flags,
+                              const void *entries,
+                              void *out_slot);
+    int32_t (*surf_set_palette)(void *surf, void *pal);
+    int32_t (*surf_set_colorkey)(void *surf, int32_t flags,
+                                 const void *key);
+    int32_t (*tex_get_handle_c)(void *tex, void *dev,
+                                void *out);
+    int32_t (*tex_load_14)(void *tex, void *src);
+    int32_t (*call_regs10)(uint32_t va,
+                           struct ow_cb_args10 *args);
 } ow_d3d_ops;
 
 int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
@@ -4092,5 +4114,62 @@ int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
                              const uint8_t *record,
                              const ow_net_addr_globals *g,
                              const ow_net_addr_ops *ops);
+
+/* render.c: texture_upload_507c34 (0x507C34) - creates
+ * the Direct3D texture for g_textures[index] into the
+ * 24-byte dest record at EAX (batch 131). EBX/ECX point
+ * at the two scale floats in the loaded entry. The
+ * scale adjuster 0x5079B8 (by VA) normalizes both
+ * floats in place, then scaled dims are
+ * trunc(w / *EBX, h / *ECX) through float_round's
+ * chop mode. Device chain: display+0x28 (the 4-byte
+ * getter 0x4F0A50 read directly), vtable+0x40 out,
+ * QI (IID 0x5265E4), release, vtable+0x90 out,
+ * release both - the +0x90 result is kept and used as
+ * the surface factory anyway (as dumped); any
+ * failure in that chain, or a NULL factory, returns
+ * 0. The record cleaner 0x508D8C runs (EBX 0x6C,
+ * ECX 8), a 0x6C surface desc is built (flags low
+ * word |= 0x1007, scaled h/w, 32 template bytes from
+ * 0x13FB2B8 at +0x48, popcount of desc+0x64 into
+ * dest+4, caps field +0x68), device caps come from
+ * vtable+0xC into two 0xCC structs, surfaces come
+ * from the factory's CreateSurface (+0x18): when
+ * caps1+8 is nonzero a second surface goes straight
+ * to dest+0xC with caps 0x4005000 and dest+0x14=1,
+ * else the first surface is AddRef'd into dest+0xC
+ * with dest+0x14=0. The pixel copy at 0x5081B4 (by
+ * VA through call_regs10: EAX dest, EDX surface,
+ * EBX pixels, ECX palette, 10 stack words) must
+ * return 0. For index <= 8 the 256 palette words
+ * expand to ARGB dwords ((w&0x1F)<<19 | (w&0x3E0)<<6
+ * | (w&0x7C00)>>7, alpha FF when w&0x8000) and a
+ * palette is created (+0x14, flags 0x44) into
+ * dest+0x10 and SetPalette'd (+0x7C) on both
+ * surfaces. With see_through set, SetColorKey
+ * (+0x74, flags 8) uses {FF,FF} when desc+0x54 <= 8
+ * (unsigned) else {0,0} - the latter only when
+ * dest+4 (the popcount) is 0. Finally dest+0xC QIs
+ * (IID 0x5266C4) into dest+8, vtable+0xC runs with
+ * (device, dest) - the only tail call whose failure
+ * is checked - and, when dest+0x14, the first
+ * surface QIs to the same IID, feeds dest+8's
+ * vtable+0x14 and is released; the first surface is
+ * released and 0 returned. Checked failures run
+ * 0x508D8C and return the failing HRESULT (kept in
+ * ECX by the original). */
+typedef struct {
+    uint8_t *textures;        /* 0x12888F8, 0x30 stride */
+    uint8_t *display;         /* 0x1353B38 */
+    const void *surf_iid;     /* 0x5265E4 */
+    const void *tex_iid;      /* 0x5266C4 */
+    const void *desc_template;/* 0x13FB2B8 */
+} ow_tex_upload_globals;
+
+int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
+                                 const float *scale_bx,
+                                 const float *scale_cx,
+                                 const ow_tex_upload_globals *g,
+                                 const ow_d3d_ops *ops);
 
 #endif /* OWHOOK_H */

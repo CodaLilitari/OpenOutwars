@@ -4363,3 +4363,51 @@ Live: installs; motion loads are gameplay-gated.
     net_build_address confirmed (892 data rows,
     439 of 489 mapped functions
     reimplemented).
+
+131. **`texture_upload_507c34`** - the Direct3D
+    texture creation at 0x507C34 (full read from
+    the exact VA; the esp-relative frame was
+    normalized mechanically - displacements
+    shrink as pushes accumulate - and the result
+    cross-checked against the COM call shapes).
+    The scale adjuster 0x5079B8 and the pixel
+    copy 0x5081B4 stay by VA (the copy's 10
+    stack words get a new wide neutral caller,
+    ow_regs14_neutral + ow_cb_args10); the
+    record cleaner 0x508D8C runs on entry and
+    on checked failures; new COM ops ride on
+    ow_d3d_ops (appended: addref, +0x40/+0x90
+    getters, CreatePalette, SetPalette,
+    SetColorKey, texture +0xC/+0x14). Quirks
+    kept: the +0x90 factory interface is
+    released and then used anyway; device-chain
+    failures return 0 while later checked
+    failures return the HRESULT after the
+    cleaner; only textures with index <= 8 get
+    the palette created; the colour key picks
+    {FF,FF} or {0,0} by desc+0x54 and the
+    template popcount; scaled dims truncate
+    through float_round's chop (C cast from
+    double here).
+
+    **Tested:** caps path end-to-end (desc
+    bytes, both caps stamps, dest record
+    fields, palette ARGB expansion for four
+    known words, SetPalette/colour-key/Load
+    calls, the 10-word copy arguments register
+    by register, five releases), the
+    single-surface AddRef path with index > 8,
+    no-device and get-target early-outs, the
+    CreateSurface/copy/GetHandle failure rungs
+    with cleaner counts, and both colour-key
+    forms plus its popcount veto, in
+    test_render (upload131_cases). Full build
+    green, 18 suites. Live (hash-verified
+    DLL): the hook installs (431 distinct
+    installs, no warnings), game stayed up 30s
+    at the shell; it fires on texture bind in
+    mission load, so the firing is not yet
+    live-verified. Symbols:
+    texture_upload_507c34 confirmed (892 data
+    rows, 440 of 489 mapped functions
+    reimplemented).

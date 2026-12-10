@@ -4,6 +4,8 @@
 #include "owhook.h"
 #include <string.h>
 
+static void ren_wr32f(uint8_t *obj, size_t at, uint32_t v);
+
 static int32_t ren_call(const ow_render_ops *ops, uint32_t va,
                         int32_t eax, int32_t edx, int32_t ebx,
                         int32_t ecx)
@@ -57,6 +59,194 @@ int32_t ow_texture_bind(int32_t index, const ow_tex_bind_globals *g,
                                      + 0x10));
     }
     return 0;
+}
+
+static void up_wr16(uint8_t *p, size_t at, uint16_t v)
+{
+    memcpy(p + at, &v, 2);
+}
+static void *up_rdptr(const uint8_t *p, size_t at)
+{
+    return (void *)(uintptr_t)ren_rd32(p, at);
+}
+static void up_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    uint32_t u = (uint32_t)(uintptr_t)v;
+    memcpy(p + at, &u, 4);
+}
+static int32_t up_fbits(float f)
+{
+    int32_t v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+
+/* texture_upload_507c34 (0x507C34), batch 131 - see owhook.h. */
+int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
+                                 const float *scale_bx,
+                                 const float *scale_cx,
+                                 const ow_tex_upload_globals *g,
+                                 const ow_d3d_ops *ops)
+{
+    const uint8_t *tex = g->textures
+        + (size_t)((uint32_t)index * 48u);
+    int32_t pixels = (int32_t)ren_rd32(tex, 0);
+    int32_t palette = (int32_t)ren_rd32(tex, 0x0C);
+    int32_t mode = (int32_t)ren_rd32(tex, 0x20);
+    int32_t see_through = (int32_t)ren_rd32(tex, 0x10);
+    void *dev = up_rdptr(g->display, 0x28);
+    void *objA = NULL, *objB = NULL, *objC = NULL;
+    int32_t scaled_w, scaled_h, hr;
+    uint8_t desc1[0x6C], caps[0x198];
+    void *surf1 = NULL;
+
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = index;
+        a.edx = (int32_t)(uintptr_t)scale_bx;
+        a.ebx = (int32_t)(uintptr_t)scale_cx;
+        a.ecx = (int32_t)(uintptr_t)dev;
+        (void)ops->call_regs(0x5079B8, &a);
+    }
+    scaled_w = (int32_t)((double)(int32_t)ren_rd32(tex, 4)
+                         / (double)*scale_bx);
+    scaled_h = (int32_t)((double)(int32_t)ren_rd32(tex, 8)
+                         / (double)*scale_cx);
+    if (dev == NULL
+        || ops->dev_get_target_40(dev, &objA) != 0
+        || ops->query_interface(objA, g->surf_iid, &objB) != 0)
+        return 0;
+    (void)ops->release(objA);
+    (void)ops->surf_get_dd_90(objB, &objC);
+    (void)ops->release(objB);
+    (void)ops->release(objC);
+    if (objC == NULL)
+        return 0;
+
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)dest;
+        a.ebx = 0x6C;
+        a.ecx = 8;
+        (void)ops->call_regs(0x508D8C, &a);
+    }
+    memset(desc1, 0, sizeof desc1);
+    ren_wr32f(desc1, 0, 0x6C);
+    memcpy(desc1 + 0x48, g->desc_template, 32);
+    {
+        uint32_t bits = ren_rd32(desc1, 0x64);
+        int32_t n = 0, i = 0;
+        for (;;) {
+            if ((bits & (1u << (i & 31))) != 0)
+                n++;
+            if (++i >= 0x20)
+                break;
+        }
+        ren_wr32f(dest, 4, (uint32_t)n);
+    }
+    up_wr16(desc1, 4,
+            (uint16_t)((ren_rd32(desc1, 4) | 0x1007u) & 0xFFFFu));
+    ren_wr32f(desc1, 8, (uint32_t)scaled_h);
+    ren_wr32f(desc1, 0xC, (uint32_t)scaled_w);
+    memset(caps, 0, sizeof caps);
+    ren_wr32f(caps, 0, 0xCC);
+    ren_wr32f(caps, 0xCC, 0xCC);
+    (void)ops->get_device_caps(dev, caps);
+    ren_wr32f(desc1, 0x68, 0x1800);
+    hr = ops->create_surface(objC, desc1, &surf1);
+    if (hr != 0)
+        goto fail;
+    if (ren_rd32(caps, 8) != 0) {
+        ren_wr32f(desc1, 0x68, 0x4005000);
+        hr = ops->create_surface(objC, desc1, dest + 0xC);
+        if (hr != 0)
+            goto fail;
+        ren_wr32f(dest, 0x14, 1);
+    } else {
+        up_wrptr(dest, 0xC, surf1);
+        (void)ops->addref(surf1);
+        ren_wr32f(dest, 0x14, 0);
+    }
+    {
+        struct ow_cb_args10 a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)dest;
+        a.edx = (int32_t)(uintptr_t)surf1;
+        a.ebx = pixels;
+        a.ecx = palette;
+        a.stack[0] = mode;
+        a.stack[1] = index;
+        a.stack[2] = (int32_t)ren_rd32(desc1, 0x58);
+        a.stack[3] = (int32_t)ren_rd32(desc1, 0x5C);
+        a.stack[4] = (int32_t)ren_rd32(desc1, 0x60);
+        a.stack[5] = (int32_t)ren_rd32(desc1, 0x64);
+        a.stack[6] = scaled_w;
+        a.stack[7] = scaled_h;
+        a.stack[8] = up_fbits(*scale_bx);
+        a.stack[9] = up_fbits(*scale_cx);
+        hr = ops->call_regs10(0x5081B4, &a);
+        if (hr != 0)
+            goto fail;
+    }
+    if (index <= 8) {
+        uint32_t pal32[0x100];
+        const uint16_t *src =
+            (const uint16_t *)(uintptr_t)(uint32_t)palette;
+        void *palh = NULL;
+        int32_t i;
+        for (i = 0; i < 0x100; i++) {
+            uint32_t w = src[i];
+            pal32[i] = ((w & 0x1Fu) << 19) | ((w & 0x3E0u) << 6)
+                | ((w & 0x7C00u) >> 7)
+                | ((w & 0x8000u) ? 0xFF000000u : 0);
+        }
+        (void)ops->create_palette(objC, 0x44, pal32, &palh);
+        up_wrptr(dest, 0x10, palh);
+        (void)ops->surf_set_palette(surf1, palh);
+        (void)ops->surf_set_palette(up_rdptr(dest, 0xC), palh);
+    }
+    if (see_through != 0) {
+        int32_t key[2];
+        int32_t dokey = 1;
+        if (ren_rd32(desc1, 0x54) <= 8u) {
+            key[0] = 0xFF;
+            key[1] = 0xFF;
+        } else if (ren_rd32(dest, 4) == 0) {
+            key[0] = 0;
+            key[1] = 0;
+        } else {
+            dokey = 0;
+        }
+        if (dokey) {
+            (void)ops->surf_set_colorkey(surf1, 8, key);
+            (void)ops->surf_set_colorkey(up_rdptr(dest, 0xC),
+                                         8, key);
+        }
+    }
+    (void)ops->query_interface(up_rdptr(dest, 0xC), g->tex_iid,
+                               dest + 8);
+    hr = ops->tex_get_handle_c(up_rdptr(dest, 8), dev, dest);
+    if (hr != 0)
+        goto fail;
+    if (ren_rd32(dest, 0x14) != 0) {
+        void *temp = NULL;
+        (void)ops->query_interface(surf1, g->tex_iid, &temp);
+        (void)ops->tex_load_14(up_rdptr(dest, 8), temp);
+        (void)ops->release(temp);
+    }
+    (void)ops->release(surf1);
+    return 0;
+fail:
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)dest;
+        a.ecx = hr;
+        (void)ops->call_regs(0x508D8C, &a);
+    }
+    return hr;
 }
 
 int32_t ow_depth_quantize(int32_t depth, const ow_depth_globals *g)

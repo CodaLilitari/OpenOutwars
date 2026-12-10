@@ -448,6 +448,18 @@ static int32_t fake_find_device(void *d3d, void *search,
     ((uint8_t *)out_desc)[0x21] = pr_desc_byte;
     return pr_find_ret;
 }
+/* batch 131 fakes (defined with upload131_cases) */
+static int32_t up_addref(void *com);
+static int32_t up_get40(void *dev, void *out_slot);
+static int32_t up_get90(void *surf, void *out_slot);
+static int32_t up_crpal(void *dd, int32_t flags,
+                        const void *entries, void *out_slot);
+static int32_t up_setpal(void *surf, void *pal);
+static int32_t up_setck(void *surf, int32_t flags,
+                        const void *key);
+static int32_t up_gethandle(void *tex, void *dev, void *out);
+static int32_t up_load14(void *tex, void *src);
+static int32_t up_regs10(uint32_t va, struct ow_cb_args10 *a);
 static const ow_d3d_ops d3d_test_ops = {
     fake_set_rs, fake_release, fake_del_vp, fake_get_caps,
     fake_create_surface, fake_create_clipper, fake_set_hwnd,
@@ -466,7 +478,9 @@ static const ow_d3d_ops d3d_test_ops = {
     fake_dd_enumerate, fake_dd_create, fake_enum_modes,
     fake_surface_blt, fake_set_rect, fake_offset_rect,
     fake_intersect_rect, fake_get_cursor_pos,
-    fake_screen_to_client, fake_find_device
+    fake_screen_to_client, fake_find_device,
+    up_addref, up_get40, up_get90, up_crpal, up_setpal,
+    up_setck, up_gethandle, up_load14, up_regs10
 };
 
 static void wr32(uint8_t *p, int32_t off, uint32_t v)
@@ -1551,6 +1565,310 @@ static void present128_cases(void)
                  NULL, "d4", "n4", NULL, &pr_g, &ops), 0);
 }
 
+/* batch 131: texture_upload_507c34 over scripted COM fakes */
+static uint8_t up_dest[0x18], up_texs[0x30 * 16], up_disp[0x30];
+static uint8_t up_tmpl[32], up_iid1[4], up_iid2[4];
+static uint16_t up_pal[0x100];
+static ow_tex_upload_globals up_g;
+static int up_79_n, up_8d_n, up_rel_n, up_add_n, up_qi_n;
+static int up_cs_n, up_pal_n, up_setpal_n, up_setck_n, up_load_n;
+static int32_t up_hr40, up_hrqi, up_hrcs[2], up_hr10, up_hrgh;
+static int32_t up_8d_ecx[4];
+static void *up_qi_outs[3];
+static int32_t up_cs_caps[2], up_desc[0x6C / 4];
+static uint32_t up_entries[0x100];
+static void *up_setpal_surf[2], *up_setck_surf[2];
+static int32_t up_setck_key[2][2];
+static struct ow_cb_args10 up_a10;
+static float up_sbx, up_scx;
+#define UP_DEV ((void *)(uintptr_t)0xDE0)
+#define UP_OBJA ((void *)(uintptr_t)0xA0A)
+#define UP_OBJB ((void *)(uintptr_t)0xB0B)
+#define UP_OBJC ((void *)(uintptr_t)0xC0C)
+#define UP_SURF1 ((void *)(uintptr_t)0x5111)
+#define UP_SURF2 ((void *)(uintptr_t)0x5222)
+#define UP_TEX ((void *)(uintptr_t)0x7E57)
+#define UP_TEMP ((void *)(uintptr_t)0x7E58)
+#define UP_PALH ((void *)(uintptr_t)0x9A1)
+
+static int32_t up_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x5079B8)
+        up_79_n++;
+    if (va == 0x508D8C) {
+        if (up_8d_n < 4)
+            up_8d_ecx[up_8d_n] = a->ecx;
+        up_8d_n++;
+    }
+    return 0;
+}
+static int32_t up_regs10(uint32_t va, struct ow_cb_args10 *a)
+{
+    if (va == 0x5081B4)
+        up_a10 = *a;
+    return up_hr10;
+}
+static int32_t up_rel(void *com)
+{
+    (void)com;
+    up_rel_n++;
+    return 1;
+}
+static int32_t up_addref(void *com)
+{
+    (void)com;
+    up_add_n++;
+    return 2;
+}
+static int32_t up_qi(void *com, const void *iid, void *out)
+{
+    int i = up_qi_n++;
+    (void)com;
+    (void)iid;
+    if (up_hrqi == 0 && i < 3)
+        *(void **)out = up_qi_outs[i];
+    return up_hrqi;
+}
+static int32_t up_get40(void *dev, void *out_slot)
+{
+    (void)dev;
+    if (up_hr40 == 0)
+        *(void **)out_slot = UP_OBJA;
+    return up_hr40;
+}
+static int32_t up_get90(void *surf, void *out_slot)
+{
+    (void)surf;
+    *(void **)out_slot = UP_OBJC;
+    return 0;
+}
+static int32_t up_csurf(void *dd, const void *desc, void *out)
+{
+    int i = up_cs_n++;
+    (void)dd;
+    memcpy(up_desc, desc, sizeof up_desc);
+    if (i < 2)
+        up_cs_caps[i] = ((const int32_t *)desc)[0x68 / 4];
+    if (up_hrcs[i < 2 ? i : 1] == 0)
+        *(void **)out = i == 0 ? UP_SURF1 : UP_SURF2;
+    return up_hrcs[i < 2 ? i : 1];
+}
+static int32_t up_crpal(void *dd, int32_t flags,
+                        const void *entries, void *out_slot)
+{
+    (void)dd;
+    (void)flags;
+    up_pal_n++;
+    memcpy(up_entries, entries, sizeof up_entries);
+    *(void **)out_slot = UP_PALH;
+    return 0;
+}
+static int32_t up_setpal(void *surf, void *pal)
+{
+    (void)pal;
+    if (up_setpal_n < 2)
+        up_setpal_surf[up_setpal_n] = surf;
+    up_setpal_n++;
+    return 0;
+}
+static int32_t up_setck(void *surf, int32_t flags,
+                        const void *key)
+{
+    (void)flags;
+    if (up_setck_n < 2) {
+        up_setck_surf[up_setck_n] = surf;
+        memcpy(up_setck_key[up_setck_n], key, 8);
+    }
+    up_setck_n++;
+    return 0;
+}
+static int32_t up_gethandle(void *tex, void *dev, void *out)
+{
+    (void)tex;
+    (void)dev;
+    if (up_hrgh == 0)
+        *(int32_t *)out = 0x77;
+    return up_hrgh;
+}
+static int32_t up_load14(void *tex, void *src)
+{
+    (void)tex;
+    (void)src;
+    up_load_n++;
+    return 0;
+}
+
+static void up_setup(int32_t index, uint32_t tmpl54,
+                     uint32_t tmpl64)
+{
+    memset(up_dest, 0xEE, sizeof up_dest);
+    memset(up_texs, 0, sizeof up_texs);
+    memset(up_disp, 0, sizeof up_disp);
+    memset(up_tmpl, 0, sizeof up_tmpl);
+    memset(caps_src, 0, sizeof caps_src);
+    wr32(up_disp, 0x28, (uint32_t)(uintptr_t)UP_DEV);
+    wr32(up_texs + index * 0x30, 0, 0xABCD);
+    wr32(up_texs + index * 0x30, 4, 100);
+    wr32(up_texs + index * 0x30, 8, 50);
+    wr32(up_texs + index * 0x30, 0xC,
+         (uint32_t)(uintptr_t)up_pal);
+    wr32(up_texs + index * 0x30, 0x20, 5);
+    wr32(up_tmpl, 0xC, tmpl54);
+    wr32(up_tmpl, 0x10, 0xA1);
+    wr32(up_tmpl, 0x14, 0xA2);
+    wr32(up_tmpl, 0x18, 0xA3);
+    wr32(up_tmpl, 0x1C, tmpl64);
+    up_pal[0] = 0xFFFF;
+    up_pal[1] = 0x0000;
+    up_pal[2] = 0x8000;
+    up_pal[3] = 0x0421;
+    wr32(caps_src, 8, 1);
+    up_g.textures = up_texs;
+    up_g.display = up_disp;
+    up_g.surf_iid = up_iid1;
+    up_g.tex_iid = up_iid2;
+    up_g.desc_template = up_tmpl;
+    up_sbx = 2.0f;
+    up_scx = 4.0f;
+    up_hr40 = up_hrqi = up_hr10 = up_hrgh = 0;
+    up_hrcs[0] = up_hrcs[1] = 0;
+    up_79_n = up_8d_n = up_rel_n = up_add_n = up_qi_n = 0;
+    up_cs_n = up_pal_n = up_setpal_n = up_setck_n = 0;
+    up_load_n = 0;
+    up_qi_outs[0] = UP_OBJB;
+    up_qi_outs[1] = UP_TEX;
+    up_qi_outs[2] = UP_TEMP;
+    qi_ret = 0;
+    devcaps_ret = 0;
+}
+static ow_d3d_ops up_ops(void)
+{
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = up_regs;
+    ops.query_interface = up_qi;
+    ops.release = up_rel;
+    ops.create_surface = up_csurf;
+    return ops;
+}
+static int32_t up_run(int32_t index)
+{
+    ow_d3d_ops ops = up_ops();
+    return ow_texture_upload_507c34(up_dest, index, &up_sbx,
+                                    &up_scx, &up_g, &ops);
+}
+
+static void upload131_cases(void)
+{
+    /* A: caps path, palette + FF colour key, full tail */
+    up_setup(3, 4, 0xF0F0);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up A ret", up_run(3), 0);
+    expect_i("up A 79 calls", up_79_n, 1);
+    expect_i("up A 8d calls", up_8d_n, 1);
+    expect_i("up A 8d ecx8", up_8d_ecx[0], 8);
+    expect_i("up A popcount", (int32_t)rd32(up_dest, 4), 8);
+    expect_i("up A desc size", up_desc[0], 0x6C);
+    expect_i("up A desc flags", up_desc[1], 0x1007);
+    expect_i("up A desc h", up_desc[2], 12);
+    expect_i("up A desc w", up_desc[3], 50);
+    expect_i("up A caps 1st", up_cs_caps[0], 0x1800);
+    expect_i("up A caps 2nd", up_cs_caps[1], 0x4005000);
+    expect_i("up A surf count", up_cs_n, 2);
+    expect_i("up A flag14", (int32_t)rd32(up_dest, 0x14), 1);
+    expect_i("up A surf2", (int32_t)rd32(up_dest, 0xC),
+             (int32_t)(uintptr_t)UP_SURF2);
+    expect_i("up A tex", (int32_t)rd32(up_dest, 8),
+             (int32_t)(uintptr_t)UP_TEX);
+    expect_i("up A handle", (int32_t)rd32(up_dest, 0), 0x77);
+    expect_i("up A palh", (int32_t)rd32(up_dest, 0x10),
+             (int32_t)(uintptr_t)UP_PALH);
+    expect_i("up A pal n", up_pal_n, 1);
+    expect_u("up A pal w0", up_entries[0], 0xFFF8F8F8u);
+    expect_u("up A pal w1", up_entries[1], 0);
+    expect_u("up A pal w2", up_entries[2], 0xFF000000u);
+    expect_u("up A pal w3", up_entries[3],
+             (0x1u << 19) | (0x20u << 6) | (0x400u >> 7));
+    expect_i("up A setpal n", up_setpal_n, 2);
+    expect_i("up A setpal s1",
+             (int32_t)(uintptr_t)up_setpal_surf[0],
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up A setck n", up_setck_n, 2);
+    expect_i("up A key0", up_setck_key[0][0], 0xFF);
+    expect_i("up A load", up_load_n, 1);
+    expect_i("up A rels", up_rel_n, 5);
+    expect_i("up A a10 dest", up_a10.eax,
+             (int32_t)(uintptr_t)up_dest);
+    expect_i("up A a10 surf", up_a10.edx,
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up A a10 pix", up_a10.ebx, 0xABCD);
+    expect_i("up A a10 pal", up_a10.ecx,
+             (int32_t)(uintptr_t)up_pal);
+    expect_i("up A a10 s0 mode", up_a10.stack[0], 5);
+    expect_i("up A a10 s1 idx", up_a10.stack[1], 3);
+    expect_i("up A a10 s2", up_a10.stack[2], 0xA1);
+    expect_i("up A a10 s5", up_a10.stack[5], 0xF0F0);
+    expect_i("up A a10 s6 w", up_a10.stack[6], 50);
+    expect_i("up A a10 s7 h", up_a10.stack[7], 12);
+    expect_i("up A a10 s8", up_a10.stack[8], 0x40000000);
+    expect_i("up A a10 s9", up_a10.stack[9], 0x40800000);
+    /* B: single-surface path, index > 8, no palette/ck */
+    up_setup(9, 4, 0xF0F0);
+    wr32(caps_src, 8, 0);
+    wr32(up_dest, 0x10, 0x5EED);
+    expect_i("up B ret", up_run(9), 0);
+    expect_i("up B surf count", up_cs_n, 1);
+    expect_i("up B flag14", (int32_t)rd32(up_dest, 0x14), 0);
+    expect_i("up B surf", (int32_t)rd32(up_dest, 0xC),
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up B addref", up_add_n, 1);
+    expect_i("up B no pal", up_pal_n, 0);
+    expect_i("up B palh kept", (int32_t)rd32(up_dest, 0x10),
+             0x5EED);
+    expect_i("up B no ck", up_setck_n, 0);
+    expect_i("up B no load", up_load_n, 0);
+    expect_i("up B rels", up_rel_n, 4);
+    /* C: no device */
+    up_setup(3, 4, 0xF0F0);
+    wr32(up_disp, 0x28, 0);
+    expect_i("up C ret", up_run(3), 0);
+    expect_i("up C 79 once", up_79_n, 1);
+    expect_i("up C no surf", up_cs_n, 0);
+    /* D: get-target fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hr40 = -5;
+    expect_i("up D ret", up_run(3), 0);
+    expect_i("up D no qi", up_qi_n, 0);
+    /* E: first CreateSurface fails -> cleaner + hr */
+    up_setup(3, 4, 0xF0F0);
+    up_hrcs[0] = (int32_t)0x80004005;
+    expect_i("up E ret", up_run(3), (int32_t)0x80004005);
+    expect_i("up E 8d calls", up_8d_n, 2);
+    expect_i("up E 8d fail ecx", up_8d_ecx[1],
+             (int32_t)0x80004005);
+    /* F: pixel copy fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hr10 = -9;
+    expect_i("up F ret", up_run(3), -9);
+    expect_i("up F 8d calls", up_8d_n, 2);
+    /* G: GetHandle fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hrgh = -7;
+    expect_i("up G ret", up_run(3), -7);
+    expect_i("up G no load", up_load_n, 0);
+    expect_i("up G rels", up_rel_n, 3);
+    /* H1: colour key zero when caps54 > 8 and popcount 0 */
+    up_setup(3, 9, 0);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up H1 ret", up_run(3), 0);
+    expect_i("up H1 ck n", up_setck_n, 2);
+    expect_i("up H1 key", up_setck_key[0][1], 0);
+    /* H2: no colour key when popcount nonzero */
+    up_setup(3, 9, 0x10);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up H2 ret", up_run(3), 0);
+    expect_i("up H2 ck none", up_setck_n, 0);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -1794,6 +2112,7 @@ int main(void)
     query118_cases();
     ddinit127_cases();
     present128_cases();
+    upload131_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

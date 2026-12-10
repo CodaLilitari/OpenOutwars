@@ -383,6 +383,7 @@ extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
 extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
 extern void ow_hook_dpc_tpc_load_named(const char *name);
 extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t *out_size, const uint8_t *record);
+extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const float *scale_bx, const float *scale_cx);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -6968,6 +6969,71 @@ static int32_t win_com_release(void *com)
     return ((ow_com_release_fn)vt[8 / 4])(com);
 }
 
+/* batch 131: texture_upload COM wrappers */
+static int32_t win_com_addref(void *com)
+{
+    void **vt = *(void ***)com;
+    return ((ow_com_release_fn)vt[4 / 4])(com);
+}
+typedef int32_t (OW_STD *ow_com_out_fn)(void *com, void *out);
+static int32_t win_dev_get_target_40(void *dev, void *out_slot)
+{
+    void **vt = *(void ***)dev;
+    return ((ow_com_out_fn)vt[0x40 / 4])(dev, out_slot);
+}
+static int32_t win_surf_get_dd_90(void *surf, void *out_slot)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_out_fn)vt[0x90 / 4])(surf, out_slot);
+}
+typedef int32_t (OW_STD *ow_com_crpal_fn)(void *dd,
+    int32_t flags, const void *entries, void *out_slot,
+    void *outer);
+static int32_t win_create_palette(void *dd, int32_t flags,
+                                  const void *entries,
+                                  void *out_slot)
+{
+    void **vt = *(void ***)dd;
+    return ((ow_com_crpal_fn)vt[0x14 / 4])(dd, flags, entries,
+                                           out_slot, NULL);
+}
+typedef int32_t (OW_STD *ow_com_setpal_fn)(void *surf,
+                                           void *pal);
+static int32_t win_surf_set_palette(void *surf, void *pal)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_setpal_fn)vt[0x7C / 4])(surf, pal);
+}
+typedef int32_t (OW_STD *ow_com_setck_fn)(void *surf,
+    int32_t flags, const void *key);
+static int32_t win_surf_set_colorkey(void *surf, int32_t flags,
+                                     const void *key)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_setck_fn)vt[0x74 / 4])(surf, flags, key);
+}
+typedef int32_t (OW_STD *ow_com_gethandle_fn)(void *tex,
+    void *dev, void *out);
+static int32_t win_tex_get_handle_c(void *tex, void *dev,
+                                    void *out)
+{
+    void **vt = *(void ***)tex;
+    return ((ow_com_gethandle_fn)vt[0xC / 4])(tex, dev, out);
+}
+typedef int32_t (OW_STD *ow_com_load_fn)(void *tex, void *src);
+static int32_t win_tex_load_14(void *tex, void *src)
+{
+    void **vt = *(void ***)tex;
+    return ((ow_com_load_fn)vt[0x14 / 4])(tex, src);
+}
+extern int32_t __watcall ow_regs14_neutral(const void *fn,
+                                           struct ow_cb_args10 *a);
+static int32_t game_tu_call_regs10(uint32_t addr,
+                                   struct ow_cb_args10 *a)
+{
+    return ow_regs14_neutral(va(ow_exe_base, addr), a);
+}
+
 static int32_t win_com_delete_viewport(void *dev, void *vp)
 {
     void **vt = *(void ***)dev;
@@ -7353,8 +7419,29 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_enum_modes,
     win_com_surface_blt, win_set_rect, win_offset_rect,
     win_intersect_rect, win_get_cursor_pos,
-    win_screen_to_client, win_com_find_device
+    win_screen_to_client, win_com_find_device,
+    win_com_addref, win_dev_get_target_40, win_surf_get_dd_90,
+    win_create_palette, win_surf_set_palette,
+    win_surf_set_colorkey, win_tex_get_handle_c,
+    win_tex_load_14, game_tu_call_regs10
 };
+
+int32_t __watcall ow_texture_upload_507c34_win32(uint8_t *dest,
+    int32_t index, const float *scale_bx, const float *scale_cx);
+#pragma aux ow_texture_upload_507c34_win32 "*"
+int32_t __watcall ow_texture_upload_507c34_win32(uint8_t *dest,
+    int32_t index, const float *scale_bx, const float *scale_cx)
+{
+    ow_tex_upload_globals g;
+    g.textures = (uint8_t *)va(ow_exe_base, 0x012888F8u);
+    g.display = (uint8_t *)va(ow_exe_base, 0x01353B38u);
+    g.surf_iid = (const void *)va(ow_exe_base, 0x005265E4u);
+    g.tex_iid = (const void *)va(ow_exe_base, 0x005266C4u);
+    g.desc_template = (const void *)va(ow_exe_base, 0x013FB2B8u);
+    return ow_texture_upload_507c34(dest, index, scale_bx,
+                                    scale_cx, &g,
+                                    &ow_game_d3d_ops);
+}
 
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
 #pragma aux ow_d3d_set_texture_filter_win32 "*"
@@ -9662,6 +9749,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_dpc_tpc_load_named, NULL, "dpc_tpc_load_named"},
             {0x004D9F24u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0xE0, 0x01, 0x00}, 8, -1,
              (const void *)ow_hook_net_build_address, NULL, "net_build_address"},
+            {0x00507C34u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x54, 0x06, 0x00}, 8, -1,
+             (const void *)ow_hook_texture_upload_507c34, NULL, "texture_upload_507c34"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

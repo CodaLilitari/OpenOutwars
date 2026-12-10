@@ -265,6 +265,7 @@
         extern ow_dd_enum_probe_callback_4f2dfc_win32 : proc ; __stdcall 4 stack args
         extern ow_dpc_tpc_load_named_win32 : proc ; EAX name
         extern ow_net_build_address_win32 : proc ; EAX obj, EDX out ptr, EBX out size, ECX record
+        extern ow_texture_upload_507c34_win32 : proc ; EAX dest, EDX index, EBX/ECX scale ptrs
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -981,6 +982,38 @@ ow_regs9_neutral_ proc near
         pop     esi
         ret
 ow_regs9_neutral_ endp
+
+; ow_regs14_neutral(fn EAX, args EDX) -> EAX: batch 131
+; wide variant with ow_cb_args10 (10 stack words).
+        public ow_regs14_neutral_
+ow_regs14_neutral_ proc near
+        push    esi
+        push    edi
+        push    ebp
+        mov     ebp, esp
+        mov     edi, eax
+        mov     esi, edx
+        push    dword ptr 34h[esi]
+        push    dword ptr 30h[esi]
+        push    dword ptr 2ch[esi]
+        push    dword ptr 28h[esi]
+        push    dword ptr 24h[esi]
+        push    dword ptr 20h[esi]
+        push    dword ptr 1ch[esi]
+        push    dword ptr 18h[esi]
+        push    dword ptr 14h[esi]
+        push    dword ptr 10h[esi]
+        mov     eax, dword ptr [esi]
+        mov     ebx, dword ptr 8[esi]
+        mov     ecx, dword ptr 0ch[esi]
+        mov     edx, dword ptr 4[esi]
+        call    edi
+        mov     esp, ebp
+        pop     ebp
+        pop     edi
+        pop     esi
+        ret
+ow_regs14_neutral_ endp
 
         public ow_hook_live_unit_at_
 ow_hook_live_unit_at_ proc near
@@ -6096,6 +6129,24 @@ ow_hook_net_build_address_ proc near
         pop     ebx
         ret
 ow_hook_net_build_address_ endp
+
+        public ow_hook_texture_upload_507c34_
+ow_hook_texture_upload_507c34_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_texture_upload_507c34_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_texture_upload_507c34_ endp
 
 _TEXT   ends
         end
