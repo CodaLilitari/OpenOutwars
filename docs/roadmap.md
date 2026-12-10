@@ -20,7 +20,7 @@ The trial comparison classifies 246 changed functions. The runtime routines iden
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-The 10 December checkpoint covers batches 1–120. Of the 479 functions in the 882-row symbol map, 420 are marked reimplemented. Muse Code reports running 18 Watcom suites and checking hook installation during 25-second game-shell runs. Batch 121 adds the HUD message core and tests. Its live hook is disabled pending diagnosis of a shell crash. Interactive gameplay comparisons remain open. [Draft PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1) · [Handoff](handoff.md)
+The 10 December checkpoint covers batches 1–120. Of the 479 functions in the 882-row symbol map, 420 are marked reimplemented. All 18 Watcom suites passed. The corrected DLL logged 411 distinct hook installations in a GOG 1.0 launch. The next gameplay check is to compare HUD message behavior against the original in a mission. The batch 121 hook stays disabled while its earlier crash is investigated. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1) · [Handoff](handoff.md)
 
 ## Phase 3: modernise subsystems
 

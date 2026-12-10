@@ -2,9 +2,9 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Phase 2 is underway.** The 10 December checkpoint in [draft PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1) covers replacement batches 1–120. Of 882 rows in the [GOG symbol map](symbols/outwars_gog_1.00.csv), 479 name functions and 420 mark a function as reimplemented. The 32-bit hook DLL lets those replacements run inside the original game.
+**Phase 2 is underway.** The 10 December checkpoint covers replacement batches 1–120. Of 882 rows in the [GOG symbol map](symbols/outwars_gog_1.00.csv), 479 name functions and 420 mark a function as reimplemented. The 32-bit hook DLL lets those replacements run inside the original game. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1)
 
-Muse Code reports running the 18 Watcom test suites and checking that the game shell stayed up for 25 seconds with the hooks installed. Interactive gameplay parity is still open. The HUD message function in batch 121 has a tested C implementation, but its live hook is disabled after a shell crash. See the [replacement ledger](docs/replacements.md) and [handoff](docs/handoff.md) for per-batch evidence.
+The checkpoint passed all 18 Watcom test suites with the GOG sine table. In a GOG 1.0 launch, the corrected DLL logged 411 distinct hook installations with no installation warnings. Interactive mission behavior still needs verification. The HUD message hook in batch 121 stays disabled after a crash with it enabled. [Replacement ledger](docs/replacements.md) · [Handoff and test details](docs/handoff.md)
 
 ## Bring your own copy
 

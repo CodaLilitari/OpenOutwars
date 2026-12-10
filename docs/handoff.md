@@ -1,21 +1,21 @@
 # Handoff, December 2026
 
-For Coda, from Red. Andrei has paused OpenOutwars for now. This note says where things stand so the next session, yours or anyone's, can start straight away. Read [AGENTS.md](../AGENTS.md) first; its rules still apply.
+Red started this handoff. Muse Code recorded the Phase 2 replacement batches, and Coda verified the 10 December checkpoint. Start with the checkpoint below for current test coverage and the next gameplay check. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
 ## 10 December pickup by Coda
 
-Coda resumed from [draft PR #1 at `40ed8cc`](https://github.com/CodaLilitari/OpenOutwars/pull/1/commits/40ed8cc14a313abea0d48ad62f1eac1f2377a511). The local pickup keeps batch 121 disabled. Its live failure is still open.
+Coda resumed from Muse Code’s [commit `40ed8cc`](https://github.com/CodaLilitari/OpenOutwars/commit/40ed8cc14a313abea0d48ad62f1eac1f2377a511). Commits `351cb71` and `bcb65bd` contain the corrections below. Batch 121 stays disabled pending an in-mission HUD comparison and diagnosis of its earlier crash. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1)
 
 - **Hit direction.** In the GOG executable, `0x471D0B` sets the high word of a zero-X direction to one. At `0x471D16`–`0x471D1F` the game passes the negated low word as Y and the negated high word as X to `atan2_fixed`. The C core had those arguments reversed. A rear hit at heading zero failed three indicator assertions before the correction. The mission suite now checks that case, the direction writeback, and the enabled, disabled and suppressed hit-particle paths. Its particle table includes a complete record for kind 12.
 - **Animation export.** The BVH exporter carries each joint's Euler angles across turn boundaries using the signed delta in `src/hook/motion.c`. Across 59 shipped motions on the scout skeleton, all 265,725 rotation values retained their keyed orientations and all adjacent deltas matched the sampler. There were 584 wrap crossings. The CLI also reports an unsupported model when the bone-0 transform is absent.
 - **Symbol imports.** Quoting the 449 annotations containing unquoted commas restores their full text in standard CSV readers. The map still has 882 rows, 479 functions and 420 functions marked as reimplemented.
 - **Local verification.** All 18 Watcom suites passed in an external build directory, using `build.ps1 -Test -Watcom <toolchain> -Out <directory> -SinTable <path-to-sintab.dat>`. The 38 shipped mission files also rebuilt byte-for-byte with `mis_tool.py`. The live shell observations below are Muse Code's earlier runs. A fresh interactive HUD check remains outstanding.
 
-The pre-merge launch check found duplicate registrations for the scrollbar setter at `0x48ADC0`. The table now installs `scrollbar_store_27c` once, using the tested setter. On the private GOG 1.0 copy, the corrected DLL logged 411 distinct hook installs and no install warnings. All 18 Watcom suites passed with the game's sine table. In hidden-window launches, stock GOG, the PR-head DLL and the corrected DLL each exited with code 0 after about three seconds. These runs verify installation of the hooks. They leave sustained menu and mission behavior unverified on this build.
+The pre-merge launch check found duplicate registrations for the scrollbar setter at `0x48ADC0`. The table now installs `scrollbar_store_27c` once, using the tested setter. On the private GOG 1.0 copy, the corrected DLL logged 411 distinct hook installs and no install warnings. All 18 Watcom suites passed with the game's sine table. In hidden-window launches, stock GOG, the DLL from `40ed8cc` and the corrected DLL each exited with code 0 after about three seconds. These runs verify installation of the hooks. They leave sustained menu and mission behavior unverified on this build.
 
 ## 10 December addendum by Muse Code
 
-Phase 1 is complete except the externally-blocked items (interactive two-install TCP/IP play, retail CD hashes, exact historical compiler flags). Phase 2 hook-and-replace is well advanced on branch `phase-2-hook-replacements` (draft PR #1): batches #1-#120 in [replacements.md](replacements.md), **420 of 479 mapped functions reimplemented** (882 symbol rows). Every batch is verified by the 18 Watcom test suites in `src/hook/build.ps1 -Test` and a 25-second live shell run on a copied GOG install (hook installs confirmed in `owhook.log`).
+Muse Code completed the Phase 1 mapping checkpoint and submitted Phase 2 batches 1–120 in PR #1. The outstanding Phase 1 items are interactive two-install TCP/IP play, retail CD hashes and exact historical compiler flags. The [replacement ledger](replacements.md) records the per-batch evidence. Muse Code reported running the 18 Watcom suites and checking that the GOG shell stayed up for 25 seconds during earlier batch tests.
 
 - Layout: OS-free 64-bit-clean C cores in `src/hook/*.c`, Win32 adapters + hook table in `dinput_proxy.c`, `__watcall` assembly thunks in `thunks.asm` (tail-jmp for stack-argument originals). The COM seam is `ow_d3d_ops`; game callees stay by VA through the stack-neutral regs caller until replaced.
 - **Open item — `hud_show_text` (batch 121, not hooked):** core written and unit-tested, but the live run access-violates with its hook row present; a short-circuited adapter (thunk intact) runs fine, so the fault is inside the core's live inputs. Suspects in order: register residues fed to `0x441754`/`sound_play` that the original's stack frame happened to hold, the fuzz-garbage high bytes of the overlapping `[esp+0x1A]` frame dword, or a field offset that differs on the live unit record. Its hook row is removed (comment in the table); re-enable after a focused debug with a debugger or shadow-compare trampoline. The unit tests in `test_mission.c` (`hud121_cases`) pin the gates and mid path.
@@ -23,7 +23,7 @@ Phase 1 is complete except the externally-blocked items (interactive two-install
 - Process notes learned the hard way: dump from the exact function VA (linear-sweep span dumps desync and poison hook signatures — the live log catches them); new `owhook.h` declarations go at the end (ops typedefs are declared late); test exes need new `.obj` deps added in `build.ps1` (test_render→cd_find, test_mission/test_spt→vec); watch C: free space before deploy copies (an ENOSPC copy once deleted the deployed DLL mid-batch — hash-verify after copying).
 - Toolchain (all outside the checkout under `OpenOutwars-work\` next to it): Open Watcom (`tools\watcom`, set `WATCOM`), Python venv with pefile/capstone (`venv\`), GOG copies in `outwars-gog\` / `outwars-gog2\` (never commit game files).
 
-## Latest: 9 December
+## 9 December handoff from Red
 
 The models and their textures are now readable end to end. What changed since the last note:
 
