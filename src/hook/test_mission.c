@@ -318,6 +318,7 @@ static int dump_load(const char *path)
 
 static void psf_cases(void);
 static void queue_cases(void);
+static void assets122_cases(void);
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -462,6 +463,7 @@ int main(int argc, char **argv)
     init119_cases();
     spawn120_cases();
     hud121_cases();
+    assets122_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -3918,4 +3920,166 @@ static void lead99_cases(void)
              2 * 0x48E4);
     expect_i("each rec2", (int32_t)(each_recs[2] - recs),
              7 * 0x48E4);
+}
+
+/* batch 122: mission_load_assets + net_player_present_455704 */
+static const char *const la_tab_ma[10] = {
+    "ma0", "ma1", "ma2", "ma3", "ma4", "ma5", "ma6", "ma7", "ma8", "ma9"
+};
+static const char *const la_tab_mj[10] = {
+    "mj0", "mj1", "mj2", "mj3", "mj4", "mj5", "mj6", "mj7", "mj8", "mj9"
+};
+static const char *const la_tab_md[10] = {
+    "md0", "md1", "md2", "md3", "md4", "md5", "md6", "md7", "md8", "md9"
+};
+static uint8_t la_world[0xAA4 + 12 * 0x12C];
+static uint8_t la_recs[8 * 0x1C];
+static uint8_t la_gnet[0x20];
+static uint8_t la_slots[8][0x10];
+static uint8_t la_netobj[0x30];
+
+static void la_reset(int32_t selector)
+{
+    memset(la_world, 0, sizeof la_world);
+    *(uint32_t *)(la_world + 0x138) = (uint32_t)selector;
+    memset(la_recs, 0, sizeof la_recs);
+}
+
+static void la_rec(int i, int gender, int cls)
+{
+    la_recs[i * 0x1C + 5] = (uint8_t)gender;
+    la_recs[i * 0x1C + 6] = (uint8_t)cls;
+}
+
+static int32_t la_count(void)
+{
+    return *(int32_t *)(la_world + 0x140);
+}
+
+static const char *la_entry(int i)
+{
+    return (const char *)(la_world + 0xAA4 + i * 0x12C);
+}
+
+static void assets122_cases(void)
+{
+    ow_load_assets_globals g;
+    ow_net_fwd_globals net;
+    int32_t setup_count = 0;
+    int32_t dummy = 0;
+    uint8_t clear_flag = 0;
+    int i;
+    g.table_ma = la_tab_ma;
+    g.table_mj = la_tab_mj;
+    g.table_md = la_tab_md;
+    g.setup_records = la_recs;
+    g.setup_count = &setup_count;
+    g.clear_class = &clear_flag;
+    memset(la_gnet, 0, sizeof la_gnet);
+    net.g_net = la_gnet;
+    net.net_obj = la_netobj;
+    net.dword_71eaa0 = &dummy;
+    for (i = 0; i < 8; i++) {
+        *(uint8_t **)(la_netobj + 8 + 4 * i) = la_slots[i];
+        *(int32_t *)(la_slots[i] + 0xC) = 99;
+    }
+
+    /* present check alone */
+    *(int32_t *)(la_slots[0] + 0xC) = 1;
+    *(int32_t *)(la_slots[1] + 0xC) = 3;
+    expect_i("la present 1", ow_net_player_present_455704(1, &net), 1);
+    expect_i("la present 3", ow_net_player_present_455704(3, &net), 1);
+    expect_i("la present 2", ow_net_player_present_455704(2, &net), 0);
+    expect_i("la present -1", ow_net_player_present_455704(-1, &net), 0);
+    expect_i("la present 8", ow_net_player_present_455704(8, &net), 0);
+
+    /* solo: visits setup_count+1 records, ma table at selector 2 */
+    *(int32_t *)(la_gnet + 0x14) = 0;
+    clear_flag = 0;
+    setup_count = 1;
+    la_reset(2);
+    la_rec(0, 1, 2);
+    la_rec(1, 0, 0);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la solo count", la_count(), 2);
+    expect_str("la solo e0", la_entry(0), "ma5.dpc");
+    expect_str("la solo e1", la_entry(1), "ma0.dpc");
+
+    /* selector mapping: 0 -> mj, 1 -> md, other -> ma */
+    setup_count = 0;
+    la_reset(0);
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la sel0 mj", la_entry(0), "mj3.dpc");
+    la_reset(1);
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la sel1 md", la_entry(0), "md3.dpc");
+
+    /* signed record bytes (sar load): 0xFF gender is -1 */
+    la_reset(2);
+    la_rec(0, 0xFF, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la signed idx", la_entry(0), "ma1.dpc");
+
+    /* clear-class flag zeroes rec[6] before indexing */
+    clear_flag = 1;
+    la_reset(2);
+    la_rec(0, 1, 3);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la clear cls", la_entry(0), "ma1.dpc");
+    expect_i("la clear byte", la_recs[6], 0);
+    clear_flag = 0;
+    la_reset(2);
+    la_rec(0, 1, 3);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la keep cls", la_entry(0), "ma7.dpc");
+
+    /* low byte only gates the net path: 0x100 stays solo */
+    *(int32_t *)(la_gnet + 0x14) = 0x100;
+    la_reset(2);
+    la_rec(0, 0, 2);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la al gate solo", la_entry(0), "ma4.dpc");
+
+    /* dedup: exact repeat, case-folded, and the shorter-string
+     * prefix quirk all suppress the append */
+    *(int32_t *)(la_gnet + 0x14) = 0;
+    setup_count = 1;
+    la_reset(2);
+    la_rec(0, 0, 1);
+    la_rec(1, 0, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup exact", la_count(), 1);
+    setup_count = 0;
+    la_reset(2);
+    strcpy((char *)la_entry(0), "MA3.DPC");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup case", la_count(), 1);
+    la_reset(2);
+    strcpy((char *)la_entry(0), "ma3");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup prefix", la_count(), 1);
+    la_reset(2);
+    strcpy((char *)la_entry(0), "ma4.dpc");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la append after seed", la_count(), 2);
+    expect_str("la append e1", la_entry(1), "ma3.dpc");
+
+    /* net: 8 records gated by slot presence (ids 1 and 3) */
+    *(int32_t *)(la_gnet + 0x14) = 1;
+    la_reset(2);
+    for (i = 0; i < 8; i++)
+        la_rec(i, 0, i % 5);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la net count", la_count(), 2);
+    expect_str("la net e0", la_entry(0), "ma2.dpc");
+    expect_str("la net e1", la_entry(1), "ma6.dpc");
+    *(int32_t *)(la_gnet + 0x14) = 0;
 }

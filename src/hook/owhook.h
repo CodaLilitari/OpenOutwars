@@ -3629,4 +3629,48 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
 char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
                                const ow_lstrcpy_ops *ops);
 
+/* crt.c: strnicmp (0x500AE9) - the Watcom bounded
+ * case-folding compare: A-Z fold by +0x20 only, the
+ * result is the difference of the first differing
+ * folded bytes, n == 0 (or a folded NUL on the second
+ * string once equal) returns 0; n is tested at the
+ * loop head, so a negative count runs to a NUL or a
+ * difference like the original. */
+int32_t ow_strnicmp(const char *a, const char *b, int32_t n);
+
+/* mission.c: net_player_present_455704 (0x455704) -
+ * 1 when index is in 0..7 and net_find_slot_4f5b44
+ * finds that id in the session object, else 0.
+ * mission_load_assets (0x48CFB0) builds the unit-model
+ * filename list at world+0xAA4 (0x12C stride, count at
+ * world+0x140) from the 0x1C-stride setup records at
+ * 0xA04630: the name index is (int8)rec[5] +
+ * 2*(int8)rec[6] (gender + 2*class, from the unaligned
+ * sar-0x18 loads at +2/+3) into the 10-entry pointer
+ * table selected by world+0x138 (0 -> 0x529D88 "mj",
+ * 1 -> 0x529DB0 "md", else 0x529D60 "ma"), with ".dpc"
+ * appended (the game's sprintf "%s.dpc" with the
+ * format at 0x523423); a name is appended only when no
+ * existing entry matches under ow_strnicmp over the
+ * shorter string. The solo path (net_game_active's
+ * low byte zero, as dumped `test al,al`) visits
+ * [0xA0462C]+1 records and zeroes rec[6] first when
+ * the byte at 0xA045C4 is set; the net path visits 8
+ * records gated per index by
+ * net_player_present_455704. EDX is unused. */
+typedef struct {
+    const char *const *table_ma;  /* 0x529D60 */
+    const char *const *table_mj;  /* 0x529D88 */
+    const char *const *table_md;  /* 0x529DB0 */
+    uint8_t *setup_records;       /* 0xA04630 */
+    const int32_t *setup_count;   /* 0xA0462C */
+    const uint8_t *clear_class;   /* 0xA045C4 */
+} ow_load_assets_globals;
+
+int32_t ow_net_player_present_455704(int32_t index,
+                                     const ow_net_fwd_globals *g);
+void ow_mission_load_assets(uint8_t *world,
+                            const ow_load_assets_globals *g,
+                            const ow_net_fwd_globals *net);
+
 #endif /* OWHOOK_H */

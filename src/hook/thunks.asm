@@ -246,6 +246,9 @@
         extern ow_rand_seed_ptr_win32 : proc       ; no args
         extern ow_particle_spawn_win32 : proc      ; EAX pos, EDX size, EBX kind
         extern ow_comet_spawn_win32 : proc         ; no args
+        extern ow_mission_load_assets_win32 : proc ; EAX world
+        extern ow_net_player_present_455704_win32 : proc ; EAX index
+        extern ow_strnicmp_win32 : proc            ; EAX a, EDX b, EBX n
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -5740,6 +5743,60 @@ ow_hook_triggers_update_ proc near
         pop     ebx
         ret
 ow_hook_triggers_update_ endp
+
+        public ow_hook_mission_load_assets_
+ow_hook_mission_load_assets_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_mission_load_assets_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_mission_load_assets_ endp
+
+        public ow_hook_net_player_present_455704_
+ow_hook_net_player_present_455704_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_player_present_455704_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_player_present_455704_ endp
+
+        public ow_hook_strnicmp_
+ow_hook_strnicmp_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_strnicmp_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_strnicmp_ endp
 
 _TEXT   ends
         end

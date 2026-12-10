@@ -1,6 +1,6 @@
 /* Parity checks for the Watcom CRT clones (strcmp 0x4CEF20, strrchr
- * 0x4CEEFB, strncpy 0x5000D6) against their exact documented results.
- * Exit code is the number of failed checks. */
+ * 0x4CEEFB, strncpy 0x5000D6, strnicmp 0x500AE9) against their exact
+ * documented results. Exit code is the number of failed checks. */
 #include "owhook.h"
 #include <stdio.h>
 #include <string.h>
@@ -93,6 +93,24 @@ int main(void)
         expect_i("rand range", ow_rand(&seed) >= 0
                                  && ow_rand(&seed) <= 0x7FFF, 1);
     }
+
+    /* batch 122: strnicmp folds A-Z only and returns the
+     * folded byte difference */
+    expect_i("strnicmp equal fold", ow_strnicmp("AbC", "aBc", 3), 0);
+    expect_i("strnicmp n0", ow_strnicmp("abc", "xyz", 0), 0);
+    expect_i("strnicmp cutoff", ow_strnicmp("abc", "abd", 2), 0);
+    expect_i("strnicmp diff", ow_strnicmp("abc", "abd", 3), 'c' - 'd');
+    expect_i("strnicmp diff fold", ow_strnicmp("aZ", "az", 2), 0);
+    expect_i("strnicmp bracket no fold",
+             ow_strnicmp("[", "{", 1), '[' - '{');
+    expect_i("strnicmp high byte no fold",
+             ow_strnicmp("\xc1", "\xe1", 1), 0xC1 - 0xE1);
+    expect_i("strnicmp nul equal", ow_strnicmp("ab", "ab", 9), 0);
+    expect_i("strnicmp a ended", ow_strnicmp("ab", "abc", 9), -'c');
+    expect_i("strnicmp b ended", ow_strnicmp("abc", "ab", 9), 'c');
+    expect_i("strnicmp neg n to nul", ow_strnicmp("aB", "Ab", -1), 0);
+    expect_i("strnicmp neg n diff", ow_strnicmp("abx", "aby", -5),
+             'x' - 'y');
 
     /* batch 120: rand_seed_ptr */
     {

@@ -3992,3 +3992,41 @@ Live: installs; motion loads are gameplay-gated.
     25s. Symbols: 2 rows added, 1 confirmed (879
     data rows, 413 of 476 mapped functions
     reimplemented).
+
+122. **`mission_load_assets` + `net_player_present_455704`
+    + `strnicmp`** - the unit-model list builder at
+    0x48CFB0 (full read from the exact VA: setup
+    records at 0xA04630 stride 0x1C, name index
+    (int8)rec[5] + 2*(int8)rec[6] from the unaligned
+    sar-0x18 loads, table selected by world+0x138
+    across 0x529D88/0x529DB0/0x529D60 - the 30 marine
+    names at 0x523464 - sprintf "%s.dpc" at 0x523423
+    built by hand in the core, dedup over
+    world+0xAA4 entries under strnicmp on the shorter
+    string, so a shorter prefix entry suppresses a
+    longer name exactly as in the original). The
+    gate at entry tests only AL of net_game_active,
+    kept byte-exact. The 0x455704 slot-presence
+    helper (10 callers, previously unnamed) and the
+    Watcom strnicmp at 0x500AE9 (folds A-Z only,
+    returns the folded byte difference, signed n
+    tested at the loop head) are replaced with it;
+    the present check calls the batch-105
+    ow_net_find_slot_4f5b44 core directly. The
+    mission_start ops wrapper still calls 0x48CFB0
+    by VA, which now detours here.
+
+    **Tested:** strnicmp fold/difference/cutoff/NUL
+    and negative-n cases in test_crt; solo and net
+    paths, selector mapping, signed record bytes,
+    class-clear flag and writeback, the AL-only
+    gate, exact/case/prefix dedup, and the presence
+    bounds in test_mission (assets122_cases). Full
+    build green, 18 suites. Live (hash-verified
+    DLL): all 3 hooks install (414 distinct installs
+    in owhook.log, no mismatch warnings) and the
+    game stayed up 30s at the shell; the functions
+    fire on mission load, so in-mission behavior is
+    not yet verified. Symbols: 2 rows added, 1
+    confirmed from guess (884 data rows, 423 of 481
+    mapped functions reimplemented).

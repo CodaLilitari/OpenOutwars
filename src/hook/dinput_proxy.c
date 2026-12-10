@@ -353,6 +353,9 @@ extern uint8_t *ow_hook_net_name_4d9f1c(uint8_t *obj);
 extern uint32_t *ow_hook_rand_seed_ptr(void);
 extern uint8_t *ow_hook_particle_spawn(const int32_t *pos, int32_t size, int32_t kind);
 extern int32_t ow_hook_comet_spawn(void);
+extern void ow_hook_mission_load_assets(uint8_t *world);
+extern int32_t ow_hook_net_player_present_455704(int32_t index);
+extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7509,6 +7512,39 @@ int32_t __watcall ow_comet_spawn_win32(void)
         &ow_game_sound_ops);
 }
 
+/* batch 122: mission_load_assets + present check + strnicmp */
+void __watcall ow_mission_load_assets_win32(uint8_t *world);
+#pragma aux ow_mission_load_assets_win32 "*"
+void __watcall ow_mission_load_assets_win32(uint8_t *world)
+{
+    ow_load_assets_globals g;
+    ow_net_fwd_globals net;
+    g.table_ma = (const char *const *)va(ow_exe_base, 0x00529D60u);
+    g.table_mj = (const char *const *)va(ow_exe_base, 0x00529D88u);
+    g.table_md = (const char *const *)va(ow_exe_base, 0x00529DB0u);
+    g.setup_records = (uint8_t *)va(ow_exe_base, 0x00A04630u);
+    g.setup_count = (const int32_t *)va(ow_exe_base, 0x00A0462Cu);
+    g.clear_class = (const uint8_t *)va(ow_exe_base, 0x00A045C4u);
+    ow_net_fwd_fill(&net);
+    ow_mission_load_assets(world, &g, &net);
+}
+
+int32_t __watcall ow_net_player_present_455704_win32(int32_t index);
+#pragma aux ow_net_player_present_455704_win32 "*"
+int32_t __watcall ow_net_player_present_455704_win32(int32_t index)
+{
+    ow_net_fwd_globals g;
+    ow_net_fwd_fill(&g);
+    return ow_net_player_present_455704(index, &g);
+}
+
+int32_t __watcall ow_strnicmp_win32(const char *a, const char *b, int32_t n);
+#pragma aux ow_strnicmp_win32 "*"
+int32_t __watcall ow_strnicmp_win32(const char *a, const char *b, int32_t n)
+{
+    return ow_strnicmp(a, b, n);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9079,6 +9115,12 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_net_player_bump_4f587c, NULL, "net_player_bump_4f587c"},
             {0x004F7074u, {0x51, 0x52, 0x83, 0xC0, 0x74, 0x50, 0x2E, 0xFF}, 8, -1,
              (const void *)ow_hook_net_set_str_74_4f7074, NULL, "net_set_str_74_4f7074"},
+            {0x0048CFB0u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_load_assets, NULL, "mission_load_assets"},
+            {0x00455704u, {0x53, 0x51, 0x52, 0x31, 0xDB, 0x85, 0xC0, 0x7C}, 8, -1,
+             (const void *)ow_hook_net_player_present_455704, NULL, "net_player_present_455704"},
+            {0x00500AE9u, {0x51, 0x56, 0x89, 0xC1, 0x89, 0xDE, 0x85, 0xF6}, 8, -1,
+             (const void *)ow_hook_strnicmp, NULL, "strnicmp"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

@@ -7,7 +7,9 @@
  *   the same byte a byte loop does), with a same-pointer shortcut.
  * - ow_strrchr (0x4CEEFB) also matches the terminating NUL.
  * - ow_strncpy (0x5000D6) copies then zero-pads to n, returns dst;
- *   n is an unsigned count (test/dec). */
+ *   n is an unsigned count (test/dec).
+ * - ow_strnicmp (0x500AE9) folds A-Z only and returns the folded
+ *   byte difference; see owhook.h. */
 #include "owhook.h"
 #include <string.h>
 
@@ -57,6 +59,31 @@ char *ow_strncpy(char *dst, const char *src, uint32_t n)
         *out++ = '\0';
     }
     return dst;
+}
+
+static uint8_t strnicmp_fold(uint8_t c)
+{
+    if (c >= 0x41 && c <= 0x5A)
+        return (uint8_t)(c + 0x20);
+    return c;
+}
+
+int32_t ow_strnicmp(const char *a, const char *b, int32_t n)
+{
+    for (;;) {
+        uint8_t ca, cb;
+        if (n == 0)
+            return 0;
+        ca = strnicmp_fold((uint8_t)*a);
+        cb = strnicmp_fold((uint8_t)*b);
+        if (ca != cb)
+            return (int32_t)ca - (int32_t)cb;
+        if (cb == 0)
+            return 0;
+        a++;
+        b++;
+        n--;
+    }
 }
 
 /* rand (0x4C65D9) / srand (0x4C65FD): the Watcom LCG over

@@ -6084,3 +6084,90 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
     }
     return eax;
 }
+
+/* batch 122: net_player_present_455704 (0x455704). */
+int32_t ow_net_player_present_455704(int32_t index,
+                                     const ow_net_fwd_globals *g)
+{
+    if (index < 0 || index >= 8)
+        return 0;
+    return ow_net_find_slot_4f5b44(g->net_obj, index) != NULL
+        ? 1 : 0;
+}
+
+static void load_assets_name(char *buf, const uint8_t *world,
+                             const uint8_t *rec,
+                             const ow_load_assets_globals *g)
+{
+    int32_t index = (int32_t)(int8_t)rec[5]
+        + 2 * (int32_t)(int8_t)rec[6];
+    uint32_t selector = *(const uint32_t *)(world + 0x138);
+    const char *const *table = selector == 0 ? g->table_mj
+        : selector == 1 ? g->table_md : g->table_ma;
+    strcpy(buf, table[index]);
+    strcat(buf, ".dpc");
+}
+
+static void load_assets_append(uint8_t *world, const char *buf)
+{
+    char *list = (char *)(world + 0xAA4);
+    int32_t j = 0;
+    if (*(const int32_t *)(world + 0x140) > 0) {
+        for (;;) {
+            const char *entry = list + (size_t)j * 0x12C;
+            size_t len_buf = strlen(buf);
+            size_t len_entry = strlen(entry);
+            size_t n = len_buf >= len_entry ? len_entry : len_buf;
+            if (ow_strnicmp(buf, entry, (int32_t)n) == 0)
+                return;
+            j++;
+            if (j >= *(const int32_t *)(world + 0x140))
+                break;
+        }
+    }
+    strcpy(list + (size_t)*(const int32_t *)(world + 0x140) * 0x12C,
+           buf);
+    *(int32_t *)(world + 0x140) += 1;
+}
+
+/* batch 122: mission_load_assets (0x48CFB0). The
+ * name buffer is one list entry wide; the original
+ * sprintf writes into its 0x58-byte frame, which the
+ * shipped names (at most 10 chars + ".dpc") never
+ * reach the locals of. */
+void ow_mission_load_assets(uint8_t *world,
+                            const ow_load_assets_globals *g,
+                            const ow_net_fwd_globals *net)
+{
+    char buf[0x12C];
+    if ((ow_net_game_active(net) & 0xFF) == 0) {
+        int32_t off = 0;
+        int32_t index = 0;
+        for (;;) {
+            uint8_t *rec;
+            if (!(index < *g->setup_count + 1))
+                break;
+            rec = g->setup_records + off;
+            if (*g->clear_class != 0)
+                rec[6] = 0;
+            load_assets_name(buf, world, rec, g);
+            load_assets_append(world, buf);
+            index++;
+            off += 0x1C;
+        }
+    } else {
+        int32_t off = 0;
+        int32_t index = 0;
+        for (;;) {
+            if (ow_net_player_present_455704(index, net) != 0) {
+                load_assets_name(buf, world,
+                                 g->setup_records + off, g);
+                load_assets_append(world, buf);
+            }
+            index++;
+            off += 0x1C;
+            if (index >= 8)
+                break;
+        }
+    }
+}
