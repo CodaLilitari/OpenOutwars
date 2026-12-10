@@ -260,6 +260,9 @@
         extern ow_player_records_base_472714_win32 : proc ; no args
         extern ow_mission_post_ramps_setup_435668_win32 : proc ; entry regs
         extern ow_ddraw_init_win32 : proc          ; EAX obj, EDX arg
+        extern ow_surface_present_4f2bf4_win32 : proc ; EAX obj, EDX/EBX/ECX
+        extern ow_dd_enumerate_probe_4f2de8_win32 : proc ; no args
+        extern ow_dd_enum_probe_callback_4f2dfc_win32 : proc ; __stdcall 4 stack args
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -6003,6 +6006,58 @@ ow_hook_ddraw_init_ proc near
         pop     ebx
         ret
 ow_hook_ddraw_init_ endp
+
+        public ow_hook_surface_present_4f2bf4_
+ow_hook_surface_present_4f2bf4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_surface_present_4f2bf4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_surface_present_4f2bf4_ endp
+
+        public ow_hook_dd_enumerate_probe_4f2de8_
+ow_hook_dd_enumerate_probe_4f2de8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_dd_enumerate_probe_4f2de8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_dd_enumerate_probe_4f2de8_ endp
+
+        public ow_hook_dd_enum_probe_callback_4f2dfc_
+ow_hook_dd_enum_probe_callback_4f2dfc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+1ch]  ; copy arg3 over the saves
+        push    dword ptr [esp+1ch]  ; arg2 (offsets stay 1ch per push)
+        push    dword ptr [esp+1ch]  ; arg1
+        push    dword ptr [esp+1ch]  ; arg0
+        call    ow_dd_enum_probe_callback_4f2dfc_win32 ; __stdcall pops the copies
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     10h                  ; and the real args, like the game
+ow_hook_dd_enum_probe_callback_4f2dfc_ endp
 
 _TEXT   ends
         end

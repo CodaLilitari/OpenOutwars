@@ -4227,3 +4227,48 @@ Live: installs; motion loads are gameplay-gated.
     firing itself is not separately proven.
     Symbols: ddraw_init confirmed (890 data rows,
     434 of 487 mapped functions reimplemented).
+
+128. **Surface present + HAL probe trio** - the
+    full read from 0x4F2BF4 corrects the Phase 1
+    symbol guess: 0x4F2BF4 is the windowed
+    surface present (pre-blit under [obj+0x9C],
+    client-rect Blt of the work surface at an
+    explicit or cursor-derived origin, globals
+    stamped), not a hardware probe. The real
+    probe is the DirectDrawEnumerateA callback at
+    0x4F2DFC behind the 11-byte wrapper 0x4F2DE8:
+    per-device throwaway create + QI, FindDevice
+    HAL search (hardware = device-desc byte
+    +0x21 & 0x13), DDERR 0x887600DE stops the
+    enumeration, and only the primary or a
+    hardware device earns a 0x508 record (cap 5)
+    with its modes enumerated between
+    cooperative 0x17/8 and sorted. Both reuse
+    the d3d ops seam; the coop setter (cached
+    level 0x52D2C8) and mode sort stay by VA.
+    One dumped quirk kept, as in ddraw_init:
+    the post-QI Release result is the HRESULT
+    the next stage branches on.
+
+    **Tested:** explicit-origin intersected
+    blit + rect/surface stamps, cursor origin
+    through ScreenToClient, pre-blit flag form,
+    no-surface early-out; wrapper forwarding;
+    callback primary/HAL/software-skip/DDERR
+    paths with name/description/GUID record
+    stamps, in test_render (present128_cases).
+    The asm settled one test expectation (the
+    0x13 mask, so a 0x10 desc byte still counts
+    as hardware). Full build green, 18 suites.
+    Live (hash-verified DLL): all three hooks
+    install (428 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    the probe fires during device setup, the
+    present during windowed drawing, so neither
+    firing is separately proven here. Symbols:
+    0x4F2BF4 renamed surface_present_4f2bf4
+    (confirmed), 2 rows added for the wrapper
+    and callback (892 data rows, 437 of 489
+    mapped functions reimplemented); the same
+    correction is applied in renderer.md and
+    handoff.md.

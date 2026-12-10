@@ -3033,6 +3033,19 @@ typedef struct {
     int32_t (*enum_display_modes)(void *dd, int32_t flags,
                                   void *desc, void *ctx,
                                   void *callback);
+    /* batch 128 additions, appended */
+    int32_t (*surface_blt)(void *dst, const void *dst_rect,
+                           void *src, const void *src_rect,
+                           int32_t flags, const void *fx);
+    int32_t (*set_rect)(void *rect, int32_t left, int32_t top,
+                        int32_t right, int32_t bottom);
+    int32_t (*offset_rect)(void *rect, int32_t dx, int32_t dy);
+    int32_t (*intersect_rect)(void *dst, const void *a,
+                              const void *b);
+    int32_t (*get_cursor_pos)(void *point);
+    int32_t (*screen_to_client)(void *hwnd, void *point);
+    int32_t (*find_device)(void *d3d, void *search,
+                           void *out_desc);
 } ow_d3d_ops;
 
 int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
@@ -3914,5 +3927,61 @@ typedef struct {
 int32_t ow_ddraw_init(uint8_t *obj, int32_t arg,
                       const ow_ddraw_init_globals *g,
                       const ow_d3d_ops *ops);
+
+/* render.c: batch 128 - the windowed present and
+ * the device probe the Phase-1 map merged into one
+ * guess. surface_present_4f2bf4 (0x4F2BF4, the row
+ * previously named d3d_probe_hardware) blits the
+ * back surface to the window: a rect-gated copy to
+ * the [0x1353B14] surface, cursor/client point
+ * resolution for the destination origin (EDX a
+ * surface override falling back to obj+0xC, EBX/
+ * ECX the origin or both -1 for the cursor), then
+ * SetRect/IntersectRect clipping against the
+ * surface rect and the two IDirectDrawSurface::Blt
+ * calls (vtable +0x14) that land the pixels and
+ * stamp [0x1353B14]. dd_enumerate_probe_4f2de8 is
+ * its 11-byte neighbour: DirectDrawEnumerateA(
+ * dd_enum_probe_callback_4f2dfc, 0) preserving
+ * ECX/EDX. The callback (0x4F2DFC, __stdcall
+ * (guid, desc, name, ctx) ret 0x10) is the actual
+ * hardware probe: throwaway DirectDrawCreate,
+ * cooperative 8 on the live device, QI
+ * IDirectDraw2 + IDirect3D2, FindDevice for the
+ * HAL GUID (hardware when the returned desc byte
+ * at +0x21 has any of 0x13), mode enumeration
+ * into the device record at
+ * devices[[0x135402C]] (0x508 stride from
+ * 0x1354030, modes at +0xB4) between cooperative
+ * 0x17/8, then - under the count cap of 5 - the
+ * GUID copy (or zeros), hardware flag at +0xB0
+ * and lstrcpyA name/desc into +0x10/+0x60; it
+ * returns 0 only on the 0x887600DE create error. */
+typedef struct {
+    int32_t *surf_slot;   /* 0x1353B14 */
+    int32_t *rect_a;      /* 0x1353B18 */
+    int32_t *rect_b;      /* 0x1353B28 */
+    int32_t *coop_cache;  /* 0x52D2C8 */
+    int32_t *device_count; /* 0x135402C */
+    uint8_t *devices;     /* 0x1354030, 0x508 stride */
+    uint8_t *device;      /* 0x1353B38 */
+    const void *dd2_iid;  /* 0x5265C4 */
+    const void *d3d2_iid; /* 0x526644 */
+    const void *hal_guid; /* 0x526674 */
+    void *modes_callback; /* 0x4F0304 */
+    void *enum_callback;  /* 0x4F2DFC */
+    int32_t sort_key;     /* value 0x4F0224 */
+} ow_present_globals;
+
+void ow_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in,
+                               int32_t ebx_in, int32_t ebp_in,
+                               const ow_present_globals *g,
+                               const ow_d3d_ops *ops);
+int32_t ow_dd_enumerate_probe_4f2de8(
+    const ow_present_globals *g, const ow_d3d_ops *ops);
+int32_t ow_dd_enum_probe_callback_4f2dfc(
+    const void *guid, const char *desc, const char *name,
+    void *ctx, const ow_present_globals *g,
+    const ow_d3d_ops *ops);
 
 #endif /* OWHOOK_H */

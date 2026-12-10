@@ -1111,3 +1111,181 @@ int32_t ow_ddraw_init(uint8_t *obj, int32_t arg,
     *g->flag_1355ba4 = guid_ptr != NULL;
     return 0;
 }
+
+/* batch 128: surface_present_4f2bf4 (0x4F2BF4). */
+void ow_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in,
+                               int32_t ebx_in, int32_t ebp_in,
+                               const ow_present_globals *g,
+                               const ow_d3d_ops *ops)
+{
+    int32_t rect[4];
+    int32_t point[2];
+    int32_t edi = edi_in;
+    int32_t ebx = ebx_in;
+    int32_t ebp = ebp_in;
+    if (g->rect_a[0] != 0 || g->rect_a[1] != 0
+        || g->rect_a[2] != 0 || g->rect_a[3] != 0) {
+        if (ren_rd32(obj, 0x9C) != 0 && *g->surf_slot != 0
+            && ren_rd32(obj, 0x1C) != 0)
+            (void)ops->surface_blt(
+                (void *)(uintptr_t)(uint32_t)*g->surf_slot,
+                g->rect_a, ren_field_ptr(obj, 0x1C), g->rect_b,
+                0x1000000, NULL);
+    }
+    if (edi == 0)
+        edi = (int32_t)ren_rd32(obj, 0xC);
+    if (edi == 0)
+        return;
+    if (ren_rd32(obj, 0x18) == 0)
+        return;
+    (void)ops->set_rect(rect, 0, 0, (int32_t)ren_rd32(obj, 0x58),
+                        (int32_t)ren_rd32(obj, 0x5C));
+    if (edi == (int32_t)ren_rd32(obj, 0xC)) {
+        point[0] = 0;
+        point[1] = 0;
+        (void)ops->client_to_screen(ren_field_ptr(obj, 0x54),
+                                    point);
+        (void)ops->offset_rect(rect, point[0], point[1]);
+    }
+    if (ebx == -1 && ebp == ebx) {
+        (void)ops->get_cursor_pos(point);
+        if (edi != (int32_t)ren_rd32(obj, 0xC))
+            (void)ops->screen_to_client(
+                ren_field_ptr(obj, 0x54), point);
+        ebx = point[0];
+        ebp = point[1];
+    } else if (edi == (int32_t)ren_rd32(obj, 0xC)) {
+        point[0] = ebx;
+        point[1] = ebp;
+        (void)ops->client_to_screen(ren_field_ptr(obj, 0x54),
+                                    point);
+        ebx = point[0];
+        ebp = point[1];
+    }
+    (void)ops->set_rect(g->rect_a, ebx, ebp,
+                        (int32_t)ren_rd32(obj, 0x94) + ebx,
+                        (int32_t)ren_rd32(obj, 0x98) + ebp);
+    (void)ops->intersect_rect(g->rect_a, g->rect_a, rect);
+    if (g->rect_a[0] == 0 && g->rect_a[1] == 0
+        && g->rect_a[2] == 0 && g->rect_a[3] == 0)
+        return;
+    (void)ops->set_rect(g->rect_b, g->rect_a[0] - ebx,
+                        g->rect_a[1] - ebp, g->rect_a[2] - ebx,
+                        g->rect_a[3] - ebp);
+    *g->surf_slot = edi;
+    if (ren_rd32(obj, 0x9C) != 0)
+        (void)ops->surface_blt(ren_field_ptr(obj, 0x1C),
+                               g->rect_b,
+                               (void *)(uintptr_t)(uint32_t)edi,
+                               g->rect_a, 0x1000000, NULL);
+    (void)ops->surface_blt((void *)(uintptr_t)(uint32_t)edi,
+                           g->rect_a, ren_field_ptr(obj, 0x18),
+                           g->rect_b, 0x1008000, NULL);
+}
+
+int32_t ow_dd_enumerate_probe_4f2de8(
+    const ow_present_globals *g, const ow_d3d_ops *ops)
+{
+    return ops->dd_enumerate(g->enum_callback, NULL);
+}
+
+static int32_t probe_coop(const ow_d3d_ops *ops,
+                          const ow_present_globals *g,
+                          int32_t level)
+{
+    const uint8_t *dev = g->device;
+    if (ren_rd32(dev, 8) == 0)
+        return 0;
+    if (*g->coop_cache == level)
+        return (int32_t)ren_rd32(dev, 8);
+    *g->coop_cache = level;
+    return ops->set_cooperative_level(
+        ren_field_ptr(dev, 8), ren_field_ptr(dev, 0x54), level);
+}
+
+/* batch 128: dd_enum_probe_callback_4f2dfc (0x4F2DFC). */
+int32_t ow_dd_enum_probe_callback_4f2dfc(
+    const void *guid, const char *desc, const char *name,
+    void *ctx, const ow_present_globals *g,
+    const ow_d3d_ops *ops)
+{
+    int32_t dd1 = 0;
+    int32_t dd2 = 0;
+    int32_t d3d = 0;
+    int32_t hardware = 0;
+    int32_t eax = ops->dd_create(guid, &dd1, NULL);
+    (void)ctx;
+    if (eax == 0) {
+        eax = probe_coop(ops, g, 8);
+        if (eax == 0) {
+            eax = ops->query_interface(
+                (void *)(uintptr_t)(uint32_t)dd1, g->dd2_iid,
+                &dd2);
+            if (dd1 != 0) {
+                eax = ops->release(
+                    (void *)(uintptr_t)(uint32_t)dd1);
+                dd1 = 0;
+            }
+        }
+    }
+    if (eax == (int32_t)0x887600DEu)
+        return 0;
+    if (eax == 0) {
+        eax = ops->query_interface(
+            (void *)(uintptr_t)(uint32_t)dd2, g->d3d2_iid, &d3d);
+        if (eax == 0) {
+            uint8_t search[0x5C];
+            uint8_t out_desc[0x1AC];
+            memset(search, 0, sizeof search);
+            memset(out_desc, 0, sizeof out_desc);
+            *(int32_t *)(search + 0) = 0x5C;
+            *(int32_t *)(search + 4) = 6;
+            *(int32_t *)(search + 8) = 1;
+            memcpy(search + 0x10, g->hal_guid, 0x10);
+            *(int32_t *)(out_desc + 0) = 0x1AC;
+            if (ops->find_device(
+                    (void *)(uintptr_t)(uint32_t)d3d, search,
+                    out_desc) == 0
+                && (out_desc[0x21] & 0x13) != 0)
+                hardware = 1;
+        }
+        if (d3d != 0)
+            (void)ops->release(
+                (void *)(uintptr_t)(uint32_t)d3d);
+        if (guid == NULL || hardware == 1) {
+            uint8_t *record = g->devices
+                + (size_t)*g->device_count * 0x508;
+            int32_t *modes = (int32_t *)(record + 0xB4);
+            *modes = 0;
+            (void)probe_coop(ops, g, 0x17);
+            (void)ops->enum_display_modes(
+                (void *)(uintptr_t)(uint32_t)dd2, 0, NULL,
+                modes, g->modes_callback);
+            (void)probe_coop(ops, g, 8);
+            {
+                ow_cb_args a;
+                memset(&a, 0, sizeof a);
+                a.eax = (int32_t)(uintptr_t)(modes + 1);
+                a.edx = *modes;
+                a.ebx = 0xC;
+                a.ecx = g->sort_key;
+                (void)ops->call_regs(0x509431, &a);
+            }
+            if (*g->device_count < 5) {
+                if (guid != NULL)
+                    memcpy(record, guid, 0x10);
+                else
+                    memset(record, 0, 0x10);
+                *(int32_t *)(record + 0xB0) = hardware;
+                strcpy((char *)record + 0x10, name);
+                strcpy((char *)record + 0x60, desc);
+                *g->device_count += 1;
+            }
+        }
+    }
+    if (dd2 != 0)
+        (void)ops->release((void *)(uintptr_t)(uint32_t)dd2);
+    if (dd1 != 0)
+        (void)ops->release((void *)(uintptr_t)(uint32_t)dd1);
+    return 1;
+}

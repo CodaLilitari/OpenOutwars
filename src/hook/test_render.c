@@ -18,6 +18,18 @@ static void expect_i(const char *name, int32_t got, int32_t want)
     }
 }
 
+static void expect_str(const char *name, const char *got,
+                       const char *want)
+{
+    if (strcmp(got, want) != 0) {
+        printf("FAIL %-30s got '%s' want '%s'\n", name, got,
+               want);
+        failures++;
+    } else {
+        printf("ok   %-30s\n", name);
+    }
+}
+
 static void expect_u(const char *name, uint32_t got, uint32_t want)
 {
     if (got != want) {
@@ -363,6 +375,79 @@ static int32_t fake_enum_modes(void *dd, int32_t flags, void *desc,
     dd_modes_n++;
     return 0;
 }
+static int pr_blt_n;
+static void *pr_blt_dst[4];
+static int32_t pr_blt_dstrect[4][4], pr_blt_srcrect[4][4];
+static int32_t pr_blt_flags[4];
+static int32_t pr_cursor[2];
+static int pr_find_n;
+static int32_t pr_find_ret;
+static uint8_t pr_desc_byte;
+static int32_t fake_surface_blt(void *dst, const void *dr,
+                                void *src, const void *sr,
+                                int32_t flags, const void *fx)
+{
+    int i = pr_blt_n++;
+    (void)src; (void)fx;
+    if (i < 4) {
+        pr_blt_dst[i] = dst;
+        pr_blt_flags[i] = flags;
+        memcpy(pr_blt_dstrect[i], dr, 16);
+        memcpy(pr_blt_srcrect[i], sr, 16);
+    }
+    return 0;
+}
+static int32_t fake_set_rect(void *rect, int32_t l, int32_t t,
+                             int32_t r, int32_t b)
+{
+    int32_t *p = (int32_t *)rect;
+    p[0] = l; p[1] = t; p[2] = r; p[3] = b;
+    return 1;
+}
+static int32_t fake_offset_rect(void *rect, int32_t dx, int32_t dy)
+{
+    int32_t *p = (int32_t *)rect;
+    p[0] += dx; p[2] += dx;
+    p[1] += dy; p[3] += dy;
+    return 1;
+}
+static int32_t fake_intersect_rect(void *dst, const void *a,
+                                   const void *b)
+{
+    const int32_t *x = (const int32_t *)a;
+    const int32_t *y = (const int32_t *)b;
+    int32_t *d = (int32_t *)dst;
+    d[0] = x[0] > y[0] ? x[0] : y[0];
+    d[1] = x[1] > y[1] ? x[1] : y[1];
+    d[2] = x[2] < y[2] ? x[2] : y[2];
+    d[3] = x[3] < y[3] ? x[3] : y[3];
+    if (d[2] <= d[0] || d[3] <= d[1]) {
+        d[0] = d[1] = d[2] = d[3] = 0;
+        return 0;
+    }
+    return 1;
+}
+static int32_t fake_get_cursor_pos(void *point)
+{
+    memcpy(point, pr_cursor, 8);
+    return 1;
+}
+static int32_t fake_screen_to_client(void *hwnd, void *point)
+{
+    int32_t *p = (int32_t *)point;
+    (void)hwnd;
+    p[0] -= 100;
+    p[1] -= 50;
+    return 1;
+}
+static int32_t fake_find_device(void *d3d, void *search,
+                                void *out_desc)
+{
+    (void)d3d; (void)search;
+    pr_find_n++;
+    ((uint8_t *)out_desc)[0x21] = pr_desc_byte;
+    return pr_find_ret;
+}
 static const ow_d3d_ops d3d_test_ops = {
     fake_set_rs, fake_release, fake_del_vp, fake_get_caps,
     fake_create_surface, fake_create_clipper, fake_set_hwnd,
@@ -378,7 +463,10 @@ static const ow_d3d_ops d3d_test_ops = {
     fake_msg_res, fake_msg_res3, fake_regs109,
     fake_get_client_rect, fake_client_to_screen, fake_get_dc,
     fake_get_metrics, fake_get_caps_gdi, fake_release_dc,
-    fake_dd_enumerate, fake_dd_create, fake_enum_modes
+    fake_dd_enumerate, fake_dd_create, fake_enum_modes,
+    fake_surface_blt, fake_set_rect, fake_offset_rect,
+    fake_intersect_rect, fake_get_cursor_pos,
+    fake_screen_to_client, fake_find_device
 };
 
 static void wr32(uint8_t *p, int32_t off, uint32_t v)
@@ -1312,6 +1400,157 @@ static void ddinit127_cases(void)
     expect_i("ddi reinit created", dd_create_n, 1);
 }
 
+/* batch 128: surface present + enum probe callback */
+static uint8_t pr_obj[0x100];
+static int32_t pr_surf, pr_recta[4], pr_rectb[4], pr_coop2;
+static int32_t pr_count;
+static uint8_t pr_devices[6 * 0x508];
+static uint8_t pr_device[0x100];
+static ow_present_globals pr_g;
+static int32_t pr_guid[4] = { 9, 8, 7, 6 };
+static int32_t pr_hal[4] = { 1, 1, 1, 1 };
+static int32_t pr_d3d_mode;
+static int32_t pr_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4E729C)
+        return pr_d3d_mode;
+    return ddi_regs(va, a);
+}
+
+static void pr_setup(void)
+{
+    memset(pr_obj, 0, sizeof pr_obj);
+    memset(pr_devices, 0, sizeof pr_devices);
+    memset(pr_device, 0, sizeof pr_device);
+    memset(pr_recta, 0, sizeof pr_recta);
+    memset(pr_rectb, 0, sizeof pr_rectb);
+    pr_surf = 0;
+    pr_coop2 = 0;
+    pr_count = 0;
+    pr_d3d_mode = 0;
+    pr_blt_n = 0;
+    pr_find_n = 0;
+    pr_find_ret = 0;
+    pr_desc_byte = 0;
+    pr_cursor[0] = 0;
+    pr_cursor[1] = 0;
+    dd_create_n = 0;
+    dd_create_pos = 0;
+    dd_create_ret_seq[0] = 0;
+    dd_create_ret_seq[1] = 0;
+    qi_ret = 0;
+    coop_n = 0;
+    coop_ret = 0;
+    rel_n = 0;
+    wr32(pr_obj, 0xC, 0x5F0C);
+    wr32(pr_obj, 0x18, 0x5F18);
+    wr32(pr_obj, 0x1C, 0x5F1C);
+    wr32(pr_obj, 0x54, 0xCAFE);
+    wr32(pr_obj, 0x58, 640);
+    wr32(pr_obj, 0x5C, 480);
+    wr32(pr_obj, 0x94, 640);
+    wr32(pr_obj, 0x98, 480);
+    wr32(pr_obj, 0x9C, 0);
+    pr_g.surf_slot = &pr_surf;
+    pr_g.rect_a = pr_recta;
+    pr_g.rect_b = pr_rectb;
+    pr_g.coop_cache = &pr_coop2;
+    pr_g.device_count = &pr_count;
+    pr_g.devices = pr_devices;
+    pr_g.device = pr_device;
+    pr_g.dd2_iid = (const void *)(uintptr_t)0x5265C4;
+    pr_g.d3d2_iid = (const void *)(uintptr_t)0x526644;
+    pr_g.hal_guid = pr_hal;
+    pr_g.modes_callback = (void *)(uintptr_t)0x4F0304;
+    pr_g.enum_callback = (void *)(uintptr_t)0x4F2DFC;
+    pr_g.sort_key = 0x4F0224;
+}
+
+static void present128_cases(void)
+{
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = pr_regs;
+    ops.release = ddi_release;
+    /* explicit origin: intersected blit + rect stamps */
+    pr_setup();
+    ow_surface_present_4f2bf4(pr_obj, 0, 10, 20, &pr_g, &ops);
+    expect_i("pr blt n", pr_blt_n, 1);
+    expect_i("pr blt dst", (int32_t)(uintptr_t)pr_blt_dst[0],
+             0x5F0C);
+    expect_i("pr blt flags", pr_blt_flags[0], 0x1008000);
+    expect_i("pr recta l", pr_recta[0], 10);
+    expect_i("pr recta r", pr_recta[2], 640);
+    expect_i("pr rectb l", pr_rectb[0], 0);
+    expect_i("pr rectb r", pr_rectb[2], 630);
+    expect_i("pr surf stamp", pr_surf, 0x5F0C);
+    /* cursor origin on a foreign surface (screen->client) */
+    pr_setup();
+    pr_cursor[0] = 130;
+    pr_cursor[1] = 80;
+    ow_surface_present_4f2bf4(pr_obj, 0xBEEF, -1, -1, &pr_g,
+                              &ops);
+    expect_i("pr cursor recta l", pr_recta[0], 30);
+    expect_i("pr cursor recta t", pr_recta[1], 30);
+    expect_i("pr cursor surf", pr_surf, 0xBEEF);
+    /* pre-blit runs with f9C set and a live rect */
+    pr_setup();
+    wr32(pr_obj, 0x9C, 1);
+    pr_surf = 0x1111;
+    pr_recta[2] = 5;
+    ow_surface_present_4f2bf4(pr_obj, 0, 0, 0, &pr_g, &ops);
+    expect_i("pr preblit n", pr_blt_n, 3);
+    expect_i("pr preblit flags", pr_blt_flags[0], 0x1000000);
+    /* no destination surface at all: early, silent */
+    pr_setup();
+    wr32(pr_obj, 0xC, 0);
+    ow_surface_present_4f2bf4(pr_obj, 0, 0, 0, &pr_g, &ops);
+    expect_i("pr nosurf n", pr_blt_n, 0);
+    /* enum probe wrapper forwards the callback */
+    pr_setup();
+    expect_i("pr enum ret",
+             ow_dd_enumerate_probe_4f2de8(&pr_g, &ops), 0);
+    expect_i("pr enum once", dd_enum_cb_n, 1);
+    /* probe callback: primary device, no HAL found */
+    pr_setup();
+    pr_desc_byte = 0;
+    expect_i("pr cb cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 NULL, "desc-text", "name-text", NULL, &pr_g,
+                 &ops), 1);
+    expect_i("pr cb find", pr_find_n, 1);
+    expect_i("pr cb count", pr_count, 1);
+    expect_i("pr cb hwflag",
+             (int32_t)rd32(pr_devices, 0xB0), 0);
+    expect_str("pr cb name", (const char *)(pr_devices + 0x10),
+               "name-text");
+    expect_str("pr cb desc", (const char *)(pr_devices + 0x60),
+               "desc-text");
+    /* probe callback: GUID device with HAL records Guid+flag */
+    pr_setup();
+    pr_desc_byte = 0x13;
+    expect_i("pr cb hal cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 pr_guid, "d2", "n2", NULL, &pr_g, &ops), 1);
+    expect_i("pr cb hal count", pr_count, 1);
+    expect_i("pr cb hal flag",
+             (int32_t)rd32(pr_devices, 0xB0), 1);
+    expect_i("pr cb hal guid", (int32_t)rd32(pr_devices, 0), 9);
+    /* probe callback: GUID device without HAL skipped in D3D */
+    pr_setup();
+    pr_desc_byte = 0x04; /* outside the & 0x13 hardware mask */
+    pr_d3d_mode = 1;
+    expect_i("pr cb soft cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 pr_guid, "d3", "n3", NULL, &pr_g, &ops), 1);
+    expect_i("pr cb soft count", pr_count, 0);
+    /* probe callback: DDERR create stops enumeration */
+    pr_setup();
+    dd_create_ret_seq[0] = (int32_t)0x887600DEu;
+    expect_i("pr cb dderr stop",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 NULL, "d4", "n4", NULL, &pr_g, &ops), 0);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -1554,6 +1793,7 @@ int main(void)
     vp113_cases();
     query118_cases();
     ddinit127_cases();
+    present128_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

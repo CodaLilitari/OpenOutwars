@@ -52,6 +52,13 @@ extern ow_handle OW_STD GetDC(ow_handle hwnd);
 extern int32_t OW_STD GetSystemMetrics(int32_t index);
 extern int32_t OW_STD GetDeviceCaps(ow_handle hdc, int32_t index);
 extern int32_t OW_STD ReleaseDC(ow_handle hwnd, ow_handle hdc);
+extern ow_bool OW_STD SetRect(void *rect, int32_t left, int32_t top,
+                              int32_t right, int32_t bottom);
+extern ow_bool OW_STD OffsetRect(void *rect, int32_t dx, int32_t dy);
+extern ow_bool OW_STD IntersectRect(void *dst, const void *a,
+                                    const void *b);
+extern ow_bool OW_STD GetCursorPos(void *point);
+extern ow_bool OW_STD ScreenToClient(ow_handle hwnd, void *point);
 extern char * OW_STD lstrcpyA(char *dst, const char *src);
 extern ow_bool OW_STD ReleaseMutex(ow_handle handle);
 extern ow_bool OW_STD GetVolumeInformationA(const char *root, char *label, ow_dword label_len,
@@ -373,6 +380,9 @@ extern void ow_hook_lightning_sweep(uint8_t *recs, int32_t count);
 extern uint8_t *ow_hook_player_records_base_472714(void);
 extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
 extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
+extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
+extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
+extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7270,6 +7280,53 @@ static int32_t win_com_enum_modes(void *dd, int32_t flags,
                                               ctx, callback);
 }
 
+/* batch 128: present/blit + probe seam */
+typedef int32_t (OW_STD *ow_com_blt_fn)(void *dst,
+    const void *dst_rect, void *src, const void *src_rect,
+    int32_t flags, const void *fx);
+typedef int32_t (OW_STD *ow_com_finddev_fn)(void *d3d,
+    void *search, void *out_desc);
+
+static int32_t win_com_surface_blt(void *dst,
+                                   const void *dst_rect,
+                                   void *src,
+                                   const void *src_rect,
+                                   int32_t flags, const void *fx)
+{
+    void **vt = *(void ***)dst;
+    return ((ow_com_blt_fn)vt[0x14 / 4])(dst, dst_rect, src,
+                                         src_rect, flags, fx);
+}
+static int32_t win_set_rect(void *rect, int32_t left, int32_t top,
+                            int32_t right, int32_t bottom)
+{
+    return SetRect(rect, left, top, right, bottom);
+}
+static int32_t win_offset_rect(void *rect, int32_t dx, int32_t dy)
+{
+    return OffsetRect(rect, dx, dy);
+}
+static int32_t win_intersect_rect(void *dst, const void *a,
+                                  const void *b)
+{
+    return IntersectRect(dst, a, b);
+}
+static int32_t win_get_cursor_pos(void *point)
+{
+    return GetCursorPos(point);
+}
+static int32_t win_screen_to_client(void *hwnd, void *point)
+{
+    return ScreenToClient(hwnd, point);
+}
+static int32_t win_com_find_device(void *d3d, void *search,
+                                   void *out_desc)
+{
+    void **vt = *(void ***)d3d;
+    return ((ow_com_finddev_fn)vt[0x1C / 4])(d3d, search,
+                                            out_desc);
+}
+
 static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_set_render_state, win_com_release,
     win_com_delete_viewport, win_com_get_caps,
@@ -7291,7 +7348,10 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_get_client_rect, win_client_to_screen, win_get_dc,
     win_get_system_metrics, win_get_device_caps_gdi,
     win_release_dc, win_dd_enumerate, win_dd_create,
-    win_com_enum_modes
+    win_com_enum_modes,
+    win_com_surface_blt, win_set_rect, win_offset_rect,
+    win_intersect_rect, win_get_cursor_pos,
+    win_screen_to_client, win_com_find_device
 };
 
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
@@ -7858,6 +7918,52 @@ int32_t __watcall ow_ddraw_init_win32(uint8_t *obj, int32_t arg)
     g.cfg_renderer_name =
         (const char *)va(ow_exe_base, 0x00524BCCu);
     return ow_ddraw_init(obj, arg, &g, &ow_game_d3d_ops);
+}
+
+static void ow_present_globals_fill(ow_present_globals *g)
+{
+    g->surf_slot = (int32_t *)va(ow_exe_base, 0x01353B14u);
+    g->rect_a = (int32_t *)va(ow_exe_base, 0x01353B18u);
+    g->rect_b = (int32_t *)va(ow_exe_base, 0x01353B28u);
+    g->coop_cache = (int32_t *)va(ow_exe_base, 0x0052D2C8u);
+    g->device_count = (int32_t *)va(ow_exe_base, 0x0135402Cu);
+    g->devices = (uint8_t *)va(ow_exe_base, 0x01354030u);
+    g->device = (uint8_t *)va(ow_exe_base, 0x01353B38u);
+    g->dd2_iid = (const void *)va(ow_exe_base, 0x005265C4u);
+    g->d3d2_iid = (const void *)va(ow_exe_base, 0x00526644u);
+    g->hal_guid = (const void *)va(ow_exe_base, 0x00526674u);
+    g->modes_callback = (void *)va(ow_exe_base, 0x004F0304u);
+    g->enum_callback = (void *)va(ow_exe_base, 0x004F2DFCu);
+    g->sort_key = (int32_t)(uintptr_t)va(ow_exe_base, 0x004F0224u);
+}
+
+void __watcall ow_surface_present_4f2bf4_win32(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
+#pragma aux ow_surface_present_4f2bf4_win32 "*"
+void __watcall ow_surface_present_4f2bf4_win32(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    ow_surface_present_4f2bf4(obj, edi_in, ebx_in, ebp_in, &g,
+                              &ow_game_d3d_ops);
+}
+
+int32_t __watcall ow_dd_enumerate_probe_4f2de8_win32(void);
+#pragma aux ow_dd_enumerate_probe_4f2de8_win32 "*"
+int32_t __watcall ow_dd_enumerate_probe_4f2de8_win32(void)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    return ow_dd_enumerate_probe_4f2de8(&g, &ow_game_d3d_ops);
+}
+
+int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const char *desc, const char *name, void *ctx);
+#pragma aux ow_dd_enum_probe_callback_4f2dfc_win32 "*"
+int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const char *desc, const char *name, void *ctx)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    return ow_dd_enum_probe_callback_4f2dfc(guid, desc, name, ctx,
+                                            &g, &ow_game_d3d_ops);
 }
 
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
@@ -9458,6 +9564,12 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_mission_post_ramps_setup_435668, NULL, "mission_post_ramps_setup"},
             {0x004EE4ACu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x20}, 8, -1,
              (const void *)ow_hook_ddraw_init, NULL, "ddraw_init"},
+            {0x004F2BF4u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x20, 0x89, 0xC6}, 8, -1,
+             (const void *)ow_hook_surface_present_4f2bf4, NULL, "surface_present_4f2bf4"},
+            {0x004F2DE8u, {0x51, 0x52, 0x6A, 0x00, 0x68, 0xFC, 0x2D, 0x4F}, 8, -1,
+             (const void *)ow_hook_dd_enumerate_probe_4f2de8, NULL, "dd_enumerate_probe_4f2de8"},
+            {0x004F2DFCu, {0x53, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x24, 0x02}, 8, -1,
+             (const void *)ow_hook_dd_enum_probe_callback_4f2dfc, NULL, "dd_enum_probe_callback_4f2dfc"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {
