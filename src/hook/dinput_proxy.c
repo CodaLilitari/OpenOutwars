@@ -388,6 +388,7 @@ extern void ow_hook_light_accumulate(void);
 extern void ow_hook_net_probe_providers(uint8_t *obj);
 extern void ow_hook_motion_read_bvh(const char *name);
 extern int32_t ow_hook_textures_fit_memory(void);
+extern int32_t ow_hook_render_mesh(uint8_t *a0, const uint8_t *meshes, int32_t count, const uint8_t *tex_base, int32_t stack_arg);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -972,6 +973,55 @@ int32_t __watcall ow_textures_fit_memory_win32(void)
     g.fit_cmp = va(ow_exe_base, 0x004D46B0u);
     g.net_obj = va(ow_exe_base, 0x0071BED4u);
     return ow_textures_fit_memory(&g, &ow_game_render_ops);
+}
+
+int32_t __watcall ow_render_mesh_win32(uint8_t *a0,
+                                       const uint8_t *meshes,
+                                       int32_t count,
+                                       const uint8_t *tex_base,
+                                       int32_t stack_arg);
+#pragma aux ow_render_mesh_win32 "*"
+int32_t __watcall ow_render_mesh_win32(uint8_t *a0,
+                                       const uint8_t *meshes,
+                                       int32_t count,
+                                       const uint8_t *tex_base,
+                                       int32_t stack_arg)
+{
+    ow_render_mesh_globals g;
+    g.state = (uint8_t *)va(ow_exe_base, 0x01291D20u);
+    g.pool = (uint8_t *)va(ow_exe_base, 0x01291910u);
+    g.textures = (const uint8_t *)va(ow_exe_base,
+                                     0x012888F8u);
+    g.ping = (uint8_t **)va(ow_exe_base, 0x0052D1B4u);
+    g.pong = (uint8_t **)va(ow_exe_base, 0x0052D1B0u);
+    g.flags = (uint32_t *)va(ow_exe_base, 0x013FAE24u);
+    g.clip_range = (const float *)va(ow_exe_base,
+                                     0x0052D1D8u);
+    g.fog_colour = (const int32_t *)va(ow_exe_base,
+                                       0x0052D2ACu);
+    g.f_52d414 = (const float *)va(ow_exe_base,
+                                   0x0052D414u);
+    g.v_52d410 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D410u);
+    g.v_52d1ec = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1ECu);
+    g.v_52d1f0 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1F0u);
+    g.v_52d1d4 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1D4u);
+    g.v_52d1dc = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1DCu);
+    g.f_52d1e0 = (const float *)va(ow_exe_base,
+                                   0x0052D1E0u);
+    g.v_52d2a0 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D2A0u);
+    g.k868 = (const double *)va(ow_exe_base, 0x00524868u);
+    g.k870 = (const double *)va(ow_exe_base, 0x00524870u);
+    g.k878 = (const double *)va(ow_exe_base, 0x00524878u);
+    g.k880 = (const double *)va(ow_exe_base, 0x00524880u);
+    return ow_render_mesh(a0, meshes, count, tex_base,
+                          stack_arg, &g,
+                          &ow_game_render_ops);
 }
 
 void __watcall ow_player_set_field_win32(uint8_t *record,
@@ -9848,6 +9898,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_motion_read_bvh, NULL, "motion_read_bvh"},
             {0x004D4024u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
              (const void *)ow_hook_textures_fit_memory, NULL, "textures_fit_memory"},
+            {0x004D4EA4u, {0x56, 0x57, 0x55, 0x89, 0xE5, 0x83, 0xEC, 0x60}, 8, -1,
+             (const void *)ow_hook_render_mesh, NULL, "render_mesh"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

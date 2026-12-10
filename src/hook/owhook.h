@@ -4348,4 +4348,59 @@ typedef struct {
 int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
                                const ow_render_ops *ops);
 
+/* render.c: render_mesh (0x4D4EA4), batch 136 - the
+ * per-mesh polygon loop of the software renderer.
+ * EAX a0 (its +0x8008 dword is saved to state and
+ * restored on exit, and is also the return value),
+ * EDX mesh entries (stride 0x20), EBX count, ECX the
+ * texture-table base for the 0x4C5554 bind call, one
+ * unused stack word (ret 4). Works through the
+ * render-state block at 0x1291D20 (kept byte-exact:
+ * the frame scratch is replicated too, the original
+ * reads overlapping unaligned words from it) and the
+ * vertex pool at 0x1291910 (stride 0x34). Per mesh:
+ * bind on texture change (0x4C5554), type gate via
+ * 0x4E1AE4; per polygon: backface dot test, vertex
+ * build for the <2 (sprite/point, with the 0x1C8D
+ * sin wobble and 0x1C8C offsets) and >=3 paths
+ * (vec3_xform_f16 / 0x4D7270, z min/max in state),
+ * six plane clips through 0x4D5BD4 alternating the
+ * ping/pong count pointers at 0x52D1B4/0x52D1B0,
+ * depth value selection (the one fistp here uses
+ * the default round-to-nearest, fist_nearest),
+ * texture colour fetch (pixel16_to_rgb by VA), fog
+ * (colour_lerp by VA with its five stack words),
+ * light_accumulate by VA, then the software
+ * (0x4D5E70 + 0x4D638C) or D3D (0x4D7950) draw.
+ * All callees stay by VA through ow_render_ops;
+ * pure register residues are zeroed (ledger). */
+typedef struct {
+    uint8_t *state;     /* 0x1291D20 */
+    uint8_t *pool;      /* 0x1291910 */
+    const uint8_t *textures; /* 0x12888F8, stride 0x30 */
+    uint8_t **ping;     /* 0x52D1B4 */
+    uint8_t **pong;     /* 0x52D1B0 */
+    uint32_t *flags;    /* 0x13FAE24 */
+    const float *clip_range;  /* 0x52D1D8 */
+    const int32_t *fog_colour; /* 0x52D2AC */
+    const float *f_52d414;
+    const int32_t *v_52d410;
+    const int32_t *v_52d1ec;
+    const int32_t *v_52d1f0;
+    const int32_t *v_52d1d4;
+    const int32_t *v_52d1dc;
+    const float *f_52d1e0;
+    const int32_t *v_52d2a0;
+    const double *k868; /* 0x524868 */
+    const double *k870; /* 0x524870 */
+    const double *k878; /* 0x524878 */
+    const double *k880; /* 0x524880 */
+} ow_render_mesh_globals;
+
+int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
+                       int32_t count, const uint8_t *tex_base,
+                       int32_t stack_arg,
+                       const ow_render_mesh_globals *g,
+                       const ow_render_ops *ops);
+
 #endif /* OWHOOK_H */

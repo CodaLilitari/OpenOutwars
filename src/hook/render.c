@@ -346,6 +346,655 @@ int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
     return 0;
 }
 
+/* render_mesh (0x4D4EA4), batch 136 - see owhook.h.
+ * State offsets are from the 0x1291D20 base; the
+ * 0x60-byte frame scratch is replicated in loc[]. */
+static int32_t fist_nearest(float f);
+
+static uint16_t rm_rd16(const uint8_t *p, size_t at)
+{
+    uint16_t v;
+    memcpy(&v, p + at, 2);
+    return v;
+}
+static void rm_wr16(uint8_t *p, size_t at, uint16_t v)
+{
+    memcpy(p + at, &v, 2);
+}
+static void *rm_rdptr(const uint8_t *p, size_t at)
+{
+    return (void *)(uintptr_t)ren_rd32(p, at);
+}
+static void rm_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    ren_wr32f(p, at, (uint32_t)(uintptr_t)v);
+}
+static int32_t rm_fbits(float f)
+{
+    int32_t v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+
+int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
+                       int32_t count, const uint8_t *tex_base,
+                       int32_t stack_arg,
+                       const ow_render_mesh_globals *g,
+                       const ow_render_ops *ops)
+{
+    uint8_t loc[0x60];
+    uint8_t *st = g->state;
+    const uint8_t *ctx;
+    int32_t saved, mesh_i;
+    (void)stack_arg;
+    memset(loc, 0, sizeof loc);
+    rm_wrptr(loc, 0x48, a0);
+    rm_wrptr(loc, 0x34, meshes);
+    ren_wr32f(loc, 0x30, (uint32_t)count);
+    rm_wrptr(loc, 0x2C, tex_base);
+
+    ctx = (const uint8_t *)(uintptr_t)ren_call(
+        ops, 0x4E06B0, (int32_t)(uintptr_t)a0, 0, 0, 0);
+    {
+        double px = (double)(int32_t)ren_rd32(ctx, 0)
+            * *g->k868;
+        double py = (double)(int32_t)ren_rd32(ctx, 8)
+            * *g->k868;
+        fit_wrflt(st, 0x18, (float)px);
+        fit_wrflt(st, 0x1C, (float)py);
+        fit_wrflt(st, 0x24, (float)(1.0 / px));
+        fit_wrflt(st, 0x20, (float)(1.0 / py));
+    }
+    rm_wrptr(st, 0x14, ctx);
+    ren_wr32f(loc, 0x3C, 0xFFFFFFFFu);
+    {
+        uint32_t t = (uint32_t)ren_call(ops, 0x4CC318, 0, 0,
+                                        0, 0);
+        int32_t scaled = (int32_t)((t / 0x989u) * 100u);
+        ren_wr32f(st, 0x3C,
+                  (uint32_t)((scaled / 0x14) % 0xFFF));
+        ren_wr32f(st, 0x40,
+                  (uint32_t)((scaled / 0x1D) % 0xFFF));
+    }
+    saved = (int32_t)ren_rd32(a0, 0x8008);
+    ren_wr32f(st, 0xB4, (uint32_t)saved);
+    if ((ren_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF) == 0)
+        ren_wr32f(st, 0xC0, 7);
+
+    for (mesh_i = 0; mesh_i < count; mesh_i++) {
+        const uint8_t *entry = meshes + (size_t)mesh_i * 0x20;
+        const uint8_t *rec = (const uint8_t *)rm_rdptr(
+            entry, 0);
+        const uint8_t *obj5;
+        int32_t flag50, poly_i, polycnt;
+        rm_wrptr(st, 0x88, entry);
+        (void)ren_call(ops, 0x4C5624,
+                       (int32_t)(uintptr_t)(entry + 4),
+                       (int32_t)(uintptr_t)entry, 0, 0);
+        {
+            int32_t texidx = (int32_t)ren_rd32(entry, 0x18);
+            if (texidx != (int32_t)ren_rd32(loc, 0x3C)) {
+                ren_wr32f(loc, 0x3C, (uint32_t)texidx);
+                (void)ren_call(
+                    ops, 0x4C5554,
+                    (int32_t)(uintptr_t)(tex_base
+                                         + (size_t)texidx
+                                               * 0x30),
+                    0, 0, 0);
+            }
+        }
+        rm_wrptr(st, 0x04, rm_rdptr(rec, 4));
+        rm_wrptr(st, 0x7C, rm_rdptr(rec, 8));
+        rm_wrptr(st, 0x68, rm_rdptr(rec, 0xC));
+        ren_wr32f(st, 0x58, rm_rd16(rec, 2));
+        ren_wr32f(st, 0x00, ren_rd32(entry, 0x10));
+        fit_wrflt(st, 0x54,
+                  (float)(1.0
+                          / (double)(int32_t)(
+                              1u << (ren_rd32(st, 0) & 0x1F))));
+        obj5 = (const uint8_t *)rm_rdptr(entry, 0x14);
+        if (((int32_t)ren_rd32(obj5, 0x16A) >> 0x10)
+            == *g->v_52d1ec) {
+            if (*g->v_52d1f0 == 0)
+                continue;
+            flag50 = 1;
+        } else {
+            flag50 = 0;
+        }
+        ren_wr32f(loc, 0x50, (uint32_t)flag50);
+        {
+            int32_t r = ren_call(
+                ops, 0x4E1AE4, 0,
+                (int32_t)(uintptr_t)entry, 0, 0);
+            int32_t e14 = (int32_t)ren_rd32(entry, 0x14);
+            if (r == e14) {
+                if (*g->v_52d1d4 == 0)
+                    continue;
+                ren_wr32f(st, 0x6C, (uint32_t)(r ^ e14));
+                ren_wr32f(st, 0x30, 0);
+            } else {
+                ren_wr32f(st, 0x6C, (uint32_t)*g->v_52d410);
+                ren_wr32f(st, 0x30, 1);
+            }
+        }
+        polycnt = (int32_t)ren_rd32(rec, 0x10);
+        for (poly_i = 0; poly_i < polycnt; poly_i++) {
+            const uint8_t *poly = (const uint8_t *)rm_rdptr(
+                st, 0x68);
+            const uint8_t *vptr, *esi_w, *vend;
+            uint32_t cmd;
+            int32_t e3c;
+            *g->flags = ren_rd32(st, 0x6C) ? 0x10 : 0x50;
+            cmd = ren_rd32(poly, 0x10);
+            if ((cmd & 0x70000u) > 0x20000u && !flag50) {
+                const uint8_t *n = (const uint8_t *)rm_rdptr(
+                    st, 0x04);
+                int32_t ni = (int32_t)ren_rd32(poly, 2) >> 0x10;
+                double sum;
+                n += (size_t)ni * 8;
+                ren_wr32f(loc, 0,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         entry, 4)
+                                     + (int16_t)rm_rd16(
+                                         n, 0)));
+                ren_wr32f(loc, 4,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         entry, 8)
+                                     + ((int32_t)ren_rd32(
+                                            n, 0)
+                                        >> 0x10)));
+                ren_wr32f(loc, 8,
+                          (uint32_t)((int32_t)ren_rd32(
+                                         entry, 0xC)
+                                     + ((int32_t)ren_rd32(
+                                            n, 2)
+                                        >> 0x10)));
+                ren_wr32f(loc, 0x28,
+                          (uint32_t)(int32_t)(int16_t)cmd);
+                sum = (double)(int16_t)rm_rd16(poly, 0xE)
+                        * (double)(int32_t)ren_rd32(loc, 4)
+                    + (double)(int16_t)rm_rd16(poly, 0xC)
+                        * (double)(int32_t)ren_rd32(loc, 0)
+                    + (double)(int32_t)ren_rd32(loc, 0x28)
+                        * (double)(int32_t)ren_rd32(loc, 8);
+                if (sum >= 0.0)
+                    goto next_poly;
+            }
+            *g->ping = st + 0xC4;
+            *g->pong = st + 0x11C;
+            vptr = poly + 0x18;
+            ren_wr32f(st, 0x90, ren_rd32(vptr, 0) & 0xFFFFFFu);
+            ren_wr32f(st, 0xBC, 0);
+            ren_wr32f(st, 0x84, 0);
+            esi_w = vptr + ((cmd >> 28) & 7) * 4;
+            rm_wrptr(st, 0xA0,
+                     vptr + ((cmd >> 24) & 0xF) * 4);
+            ren_wr32f(st, 0x78,
+                      (uint32_t)(vptr[3] & 2));
+            vend = esi_w + (size_t)(poly[0] & 0x7F) * 4;
+            if ((ren_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF)
+                == 1)
+                ren_wr32f(st, 0xC0, 0x1F);
+            ren_wr32f(st, 0x8C,
+                      (uint32_t)(((int32_t)(ren_rd32(poly,
+                                                      0x14)
+                                            << 0x13)
+                                  >> 0x1A)
+                                 + (int32_t)ren_rd32(obj5, 4)));
+            ren_wr32f(st, 0xAC, (cmd >> 0x13) & 7);
+            e3c = (int32_t)((cmd >> 0x10) & 7);
+            ren_wr32f(st, 0x11C, (uint32_t)e3c);
+            if (e3c < 2) {
+                int32_t k;
+                for (k = 0; k < 4; k++) {
+                    uint8_t *v = g->pool + (size_t)k * 0x34;
+                    rm_wrptr(st, 0x120 + (size_t)k * 4, v);
+                    ren_wr32f(v, 0x28, 0x3DCCCCCDu);
+                    fit_wrflt(v, 0x2C, *g->clip_range);
+                    fit_wrflt(v, 0xC,
+                              (float)(int32_t)(
+                                  ((uint32_t)rm_rd16(esi_w, 0)
+                                   << 12)
+                                  + 0x800u));
+                    esi_w += 2;
+                    fit_wrflt(v, 0x10,
+                              (float)(int32_t)(
+                                  ((uint32_t)rm_rd16(esi_w, 0)
+                                   << 12)
+                                  + 0x800u));
+                    esi_w += 2;
+                }
+                if (e3c == 1) {
+                    const uint8_t *n = (const uint8_t *)
+                        rm_rdptr(st, 0x04);
+                    int32_t ni = (int32_t)ren_rd32(poly, 2)
+                        >> 0x10;
+                    int32_t c6 = (int32_t)ren_rd32(poly, 6)
+                        >> 0x10;
+                    uint16_t w0, w1, w2;
+                    n += (size_t)ni * 8;
+                    w0 = rm_rd16(n, 0);
+                    w1 = rm_rd16(n, 2);
+                    w2 = rm_rd16(n, 4);
+                    rm_wr16(loc, 0x1C, w0);
+                    rm_wr16(loc, 0x0C, w0);
+                    rm_wr16(loc, 0x1E, w1);
+                    rm_wr16(loc, 0x0E, w1);
+                    rm_wr16(loc, 0x20,
+                            (uint16_t)((int16_t)w2 + c6));
+                    rm_wr16(loc, 0x10,
+                            (uint16_t)((int16_t)w2 - c6));
+                    fit_wrflt(st, 0x34,
+                              (float)(int16_t)rm_rd16(
+                                  poly, 6));
+                    if ((int32_t)ren_rd32(st, 0x58)
+                        == 0x1C8D) {
+                        static const struct {
+                            uint8_t src, dst;
+                            uint32_t st_off;
+                        } wob[4] = { { 0x0E, 0x0C, 0x3C },
+                                     { 0x1E, 0x1C, 0x3C },
+                                     { 0x0E, 0x0E, 0x40 },
+                                     { 0x1E, 0x1E, 0x40 } };
+                        int32_t wi;
+                        for (wi = 0; wi < 4; wi++) {
+                            int32_t ang =
+                                (((int32_t)ren_rd32(
+                                      loc, wob[wi].src)
+                                  >> 0x10)
+                                 << 5)
+                                + (int32_t)ren_rd32(
+                                    st, wob[wi].st_off);
+                            int32_t s = ren_call(
+                                ops, 0x4C51C4, ang & 0xFFF,
+                                0, 0, 0);
+                            rm_wr16(loc, wob[wi].dst,
+                                    (uint16_t)(
+                                        ((int32_t)ren_rd32(
+                                             loc,
+                                             wob[wi].dst
+                                                 - 2)
+                                         >> 0x10)
+                                        + (s >> 9)));
+                        }
+                    }
+                    (void)ren_call(
+                        ops, 0x4C5FF8,
+                        (int32_t)(uintptr_t)(loc + 0x1C),
+                        (int32_t)(uintptr_t)(g->pool + 0xD0),
+                        0, 0);
+                    (void)ren_call(
+                        ops, 0x4C5FF8,
+                        (int32_t)(uintptr_t)(loc + 0x0C),
+                        (int32_t)(uintptr_t)(g->pool
+                                             + 0x104),
+                        0, 0);
+                    if (ren_call(ops, 0x4D6F40, 0, 0, 0, 0)
+                        == 0)
+                        goto next_poly;
+                    if ((int32_t)ren_rd32(st, 0x58)
+                        == 0x1C8C) {
+                        uint8_t *v0 = (uint8_t *)rm_rdptr(
+                            st, 0x120);
+                        uint8_t *v1 = (uint8_t *)rm_rdptr(
+                            st, 0x124);
+                        int32_t a1 =
+                            (int16_t)rm_rd16(n, 0);
+                        int32_t a2 = (int32_t)ren_rd32(n, 0)
+                            >> 0x10;
+                        int32_t s;
+                        s = ren_call(
+                            ops, 0x4C51C4,
+                            ((a1 << 5)
+                             + (int32_t)ren_rd32(st, 0x3C))
+                                & 0xFFF,
+                            0, 0, 0);
+                        fit_wrflt(v0, 0,
+                                  (float)((double)fit_rdflt(
+                                              v0, 0)
+                                          + (double)s
+                                              * *g->k870));
+                        s = ren_call(
+                            ops, 0x4C51C4,
+                            ((a2 << 5)
+                             + (int32_t)ren_rd32(st, 0x40))
+                                & 0xFFF,
+                            0, 0, 0);
+                        fit_wrflt(v1, 0,
+                                  (float)((double)fit_rdflt(
+                                              v1, 0)
+                                          + (double)s
+                                              * *g->k878));
+                    }
+                } else {
+                    const uint8_t *n;
+                    int32_t ni;
+                    if (flag50)
+                        goto next_poly;
+                    n = (const uint8_t *)rm_rdptr(st, 0x04);
+                    ni = (int32_t)ren_rd32(poly, 2) >> 0x10;
+                    (void)ren_call(
+                        ops, 0x4C5FF8,
+                        (int32_t)(uintptr_t)(
+                            n + (size_t)ni * 8),
+                        (int32_t)(uintptr_t)rm_rdptr(
+                            st, 0x120),
+                        0, 0);
+                    {
+                        double d74 = (double)fit_rdflt(
+                            st, 0x54);
+                        fit_wrflt(
+                            st, 0x34,
+                            (float)((double)(int16_t)
+                                        rm_rd16(poly, 6)
+                                    * (double)fit_rdflt(
+                                        st, 0x18)
+                                    * d74));
+                        fit_wrflt(
+                            st, 0x74,
+                            (float)((double)(int16_t)
+                                        rm_rd16(poly, 8)
+                                    * (double)fit_rdflt(
+                                        st, 0x1C)
+                                    * d74));
+                    }
+                    if (ren_call(ops, 0x4D6E10, 0, 0, 0, 0)
+                        == 0)
+                        goto next_poly;
+                }
+            } else if (e3c >= 3) {
+                int32_t i;
+                ren_wr32f(st, 0x5C, 0);
+                ren_wr32f(st, 0x70, 0x46FFFE00u);
+                for (i = 0; i < e3c; i++) {
+                    uint8_t *v = g->pool + (size_t)i * 0x34;
+                    float d74 = fit_rdflt(st, 0x54);
+                    float z;
+                    rm_wrptr(st, 0x120 + (size_t)i * 4, v);
+                    ren_wr32f(v, 0x28, 0x3DCCCCCDu);
+                    fit_wrflt(v, 0x2C, *g->clip_range);
+                    fit_wrflt(v, 0xC,
+                              (float)(int32_t)(
+                                  ((uint32_t)rm_rd16(esi_w, 0)
+                                   << 12)
+                                  + 0x800u));
+                    fit_wrflt(v, 0x10,
+                              (float)(int32_t)(
+                                  ((uint32_t)rm_rd16(esi_w, 2)
+                                   << 12)
+                                  + 0x800u));
+                    esi_w += 4;
+                    if (flag50) {
+                        if (ren_call(ops, 0x4D7270, i, 0, 0,
+                                     0)
+                            == 0)
+                            goto next_poly;
+                    } else {
+                        const uint8_t *n = (const uint8_t *)
+                            rm_rdptr(st, 0x04);
+                        int32_t ni =
+                            (int32_t)ren_rd32(
+                                poly, 2 + (size_t)i * 2)
+                            >> 0x10;
+                        (void)ren_call(
+                            ops, 0x4C5FF8,
+                            (int32_t)(uintptr_t)(
+                                n + (size_t)ni * 8),
+                            (int32_t)(uintptr_t)v, 0, 0);
+                    }
+                    fit_wrflt(v, 0,
+                              (float)((double)fit_rdflt(v, 0)
+                                      * (double)d74));
+                    fit_wrflt(v, 4,
+                              (float)((double)fit_rdflt(v, 4)
+                                      * (double)d74));
+                    fit_wrflt(v, 8,
+                              (float)((double)fit_rdflt(v, 8)
+                                      * (double)d74));
+                    z = fit_rdflt(v, 8);
+                    if (z < fit_rdflt(st, 0x70))
+                        fit_wrflt(st, 0x70, z);
+                    if (z > fit_rdflt(st, 0x5C))
+                        fit_wrflt(st, 0x5C, z);
+                }
+                if ((int32_t)ren_rd32(st, 0x5C)
+                    <= (int32_t)0x3F800000)
+                    goto next_poly;
+                if ((int32_t)ren_rd32(st, 0x58) == 0x1C84
+                    || (int32_t)ren_rd32(st, 0x58) == 0x1C88)
+                    (void)ren_call(ops, 0x4D77AC, 0, 0, 0,
+                                   0);
+                if ((int32_t)ren_rd32(st, 0x58) == 0x1C89)
+                    (void)ren_call(ops, 0x4D7504, 0, 0, 0,
+                                   0);
+            }
+            goto clip_stage;
+        next_poly:
+            rm_wrptr(st, 0x68,
+                     poly + (size_t)poly[2] * 4);
+            continue;
+        clip_stage:
+            (void)vend;
+            rm_wrptr(st, 0x118,
+                     g->pool + (size_t)e3c * 0x34);
+            {
+                static const struct {
+                    uint8_t ecx;
+                    int8_t stk;
+                    uint8_t first; /* 1: eax=pong */
+                    uint16_t gate; /* state off, <3 skips */
+                } clips[5] = { { 0xA, 1, 1, 0xC4 },
+                               { 0, 1, 0, 0x11C },
+                               { 0, -1, 1, 0xC4 },
+                               { 1, 1, 0, 0x11C },
+                               { 1, -1, 1, 0xC4 } };
+                int32_t ci;
+                for (ci = 0; ci < 5; ci++) {
+                    int32_t stk = clips[ci].stk;
+                    (void)fit_call_s(
+                        ops, 0x4D5BD4,
+                        (int32_t)(uintptr_t)(
+                            clips[ci].first ? *g->pong
+                                            : *g->ping),
+                        (int32_t)(uintptr_t)(
+                            clips[ci].first ? *g->ping
+                                            : *g->pong),
+                        2, clips[ci].ecx, &stk, 1);
+                    if ((int32_t)ren_rd32(st,
+                                          clips[ci].gate)
+                        < 3)
+                        goto next_poly;
+                }
+                if (ren_rd32(st, 0x30) != 0) {
+                    int32_t stk = 1;
+                    (void)fit_call_s(
+                        ops, 0x4D5BD4,
+                        (int32_t)(uintptr_t)*g->ping,
+                        (int32_t)(uintptr_t)*g->pong, 0xB,
+                        2, &stk, 1);
+                    if ((int32_t)ren_rd32(st, 0x11C) < 3)
+                        goto next_poly;
+                    *g->ping = *g->pong;
+                }
+            }
+            /* depth value */
+            if ((rm_rd16(rec, 0x1A) & 0x7FF8) != 0) {
+                ren_wr32f(st, 0x94,
+                          (ren_rd32(rec, 0x18) * 2) >> 0x14);
+                ren_wr32f(st, 0x84, 1);
+            } else {
+                const uint8_t *o5 = (const uint8_t *)
+                    rm_rdptr(entry, 0x14);
+                uint32_t base = ren_rd32(o5, 0);
+                if (base != 0) {
+                    ren_wr32f(st, 0x94, base);
+                    ren_wr32f(st, 0x84, 1);
+                } else {
+                    const uint8_t *pp = *g->ping;
+                    int32_t cnt = (int32_t)ren_rd32(pp, 0);
+                    int32_t j;
+                    ren_wr32f(st, 0x5C, 0);
+                    ren_wr32f(st, 0x70, 0x47000000u);
+                    for (j = 0; j < cnt; j++) {
+                        const uint8_t *v = (const uint8_t *)
+                            rm_rdptr(pp, 4 + (size_t)j * 4);
+                        float z = fit_rdflt(v, 8);
+                        if (z > fit_rdflt(st, 0x5C))
+                            fit_wrflt(st, 0x5C, z);
+                        if (z < fit_rdflt(st, 0x70))
+                            fit_wrflt(st, 0x70, z);
+                    }
+                    ren_wr32f(st, 0x94,
+                              (uint32_t)fist_nearest(
+                                  fit_rdflt(st, 0x5C)));
+                }
+            }
+            /* texture colour or flat */
+            if ((poly[0] & 0x7F) == 0) {
+                ren_wr32f(st, 0xB8, 3);
+                *g->flags = (*g->flags & ~0xFFu)
+                    | ((uint8_t)*g->flags & 0xEE);
+            } else {
+                const uint8_t *tex;
+                int32_t ti;
+                uint32_t db0;
+                rm_wr16(st, 0x170,
+                        (uint16_t)(rm_rd16(esi_w, 0)
+                                   & 0x1FF));
+                ti = (int32_t)ren_rd32(st, 0x16E) >> 0x10;
+                tex = g->textures + (size_t)ti * 0x30;
+                db0 = ren_rd32(st, 0x90);
+                {
+                    const uint8_t *pix = (const uint8_t *)
+                        rm_rdptr(tex, 0);
+                    const uint8_t *pal = (const uint8_t *)
+                        rm_rdptr(tex, 0xC);
+                    uint32_t dl = pix[(db0 >> 0x10) & 0xFF];
+                    db0 = rm_rd16(pal, (size_t)dl * 2);
+                }
+                db0 = (uint32_t)ren_call(ops, 0x4E813C,
+                                         (int32_t)db0, 0, 0,
+                                         0);
+                ren_wr32f(st, 0x90, db0);
+                if (*g->v_52d1dc == 0
+                    || fit_rdflt(st, 0x70) < *g->f_52d1e0)
+                    *g->flags = (*g->flags & ~0xFFu)
+                        | ((uint8_t)*g->flags | 1);
+                if (ren_rd32(tex, 0x10) != 0)
+                    *g->flags = (*g->flags & ~0xFFu)
+                        | ((uint8_t)*g->flags | 8);
+                ren_wr32f(st, 0xB8,
+                          (uint32_t)((rm_rd16(vend, 0)
+                                       & 0x3000)
+                                      >> 0xC));
+            }
+            {
+                const uint8_t *pp = *g->ping;
+                int32_t cnt = (int32_t)ren_rd32(pp, 0);
+                int32_t j;
+                for (j = 0; j < cnt; j++)
+                    (void)ren_call(
+                        ops, 0x4C623C,
+                        (int32_t)(uintptr_t)rm_rdptr(
+                            pp, 4 + (size_t)j * 4),
+                        0, 0, 0);
+            }
+            /* fog */
+            {
+                uint32_t fl = *g->flags | 0x40;
+                if (ren_rd32(st, 0x6C) == 0) {
+                    ren_wr32f(st, 0x60, 0x49742400u);
+                    *g->flags = fl;
+                } else if (rm_rd16(obj5, 0x168) == 0) {
+                    if ((ren_rd32(poly, 0x14) & 0x7E)
+                        == 0x7E) {
+                        ren_wr32f(st, 0x60, 0x49742400u);
+                        *g->flags = fl;
+                    } else {
+                        float d80 = (float)(
+                            (double)((ren_rd32(poly, 0x14)
+                                       << 0x19)
+                                      >> 0x1A)
+                            * (double)*g->f_52d414 * *g->k880);
+                        float d90;
+                        fit_wrflt(st, 0x60, d80);
+                        d90 = fit_rdflt(st, 0x70);
+                        if (((uint8_t)*g->flags & 1) == 0) {
+                            if (d90 >= d80) {
+                                ren_wr32f(
+                                    st, 0x90,
+                                    (uint32_t)*g->fog_colour);
+                            } else {
+                                int32_t stk[5];
+                                stk[0] = rm_fbits(d90);
+                                stk[1] = 0;
+                                stk[2] = rm_fbits(d80);
+                                stk[3] = (int32_t)ren_rd32(
+                                    st, 0x90);
+                                stk[4] = *g->fog_colour;
+                                ren_wr32f(
+                                    st, 0x90,
+                                    (uint32_t)fit_call_s(
+                                        ops, 0x4D9084, 0, 0,
+                                        0, 0, stk, 5));
+                            }
+                        } else if (d90 > d80) {
+                            ren_wr32f(
+                                st, 0x90,
+                                (uint32_t)*g->fog_colour);
+                            *g->flags = (*g->flags & ~0xFFu)
+                                | ((uint8_t)*g->flags
+                                   & 0xEE);
+                        }
+                    }
+                } else {
+                    fit_wrflt(st, 0x60,
+                              (float)((double)*g->f_52d414
+                                      / (double)(int16_t)
+                                          rm_rd16(obj5,
+                                                  0x168)));
+                }
+            }
+            if ((int32_t)ren_rd32(st, 0x58) == 0x1CB6
+                || flag50 == 1)
+                *g->flags = (*g->flags & ~0xFFu)
+                    | ((uint8_t)*g->flags | 2);
+            {
+                int32_t ti = (int32_t)ren_rd32(st, 0x16E)
+                    >> 0x10;
+                const uint8_t *tex = g->textures
+                    + (size_t)ti * 0x30;
+                if (*g->v_52d2a0 != 0
+                    && ((uint8_t)*g->flags & 1) != 0
+                    && ren_rd32(tex, 0x14) != 0) {
+                    (void)ren_call(ops, 0x4D6884, 0, 0, 0,
+                                   0);
+                } else {
+                    ren_wr32f(st, 0xB0, 0);
+                    ren_wr32f(st, 0xA8, 0);
+                    ren_wr32f(st, 0xA4, 0);
+                }
+            }
+            if ((ren_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF)
+                == 0) {
+                if (((uint8_t)*g->flags & 0x10) != 0)
+                    (void)ren_call(ops, 0x4D5E70, 0, 0, 0,
+                                   0);
+                (void)ren_call(ops, 0x4D638C,
+                               (int32_t)(uintptr_t)a0, 0, 0,
+                               0);
+            } else {
+                (void)ren_call(ops, 0x4D7950,
+                               (int32_t)(uintptr_t)a0, 0, 0,
+                               0);
+            }
+            goto next_poly;
+        }
+    }
+    ren_wr32f(a0, 0x8008, ren_rd32(st, 0xB4));
+    return (int32_t)ren_rd32(st, 0xB4);
+}
+
 static void up_wr16(uint8_t *p, size_t at, uint16_t v)
 {
     memcpy(p + at, &v, 2);

@@ -2302,6 +2302,210 @@ static void fit135_cases(void)
     expect_i("fit135 oom frees", fit_frees84, 4);
 }
 
+/* batch 136: render_mesh over scripted fakes */
+static uint8_t rm_state[0x400], rm_pool[0x800], rm_texs[0x6000];
+static uint8_t rm_a0[0x8010], rm_ctx[0x20], rm_meshes[0x20],
+    rm_rec[0x30], rm_obj5[0x180], rm_norms[0x40], rm_poly[0x60],
+    rm_pix[0x100], rm_pal[0x200];
+static uint8_t *rm_ping, *rm_pong;
+static uint32_t rm_flags_v;
+static float rm_clip = 77.0f, rm_f414 = 2.0f, rm_f1e0 = 1.0f;
+static int32_t rm_fog = 0xF06, rm_v410 = 1, rm_v1ec = 7,
+    rm_v1f0, rm_v1d4, rm_v1dc, rm_v2a0 = 1;
+static double rm_k868 = 0.5, rm_k870 = 1.0, rm_k878 = 1.0,
+    rm_k880 = 1.0;
+static ow_render_mesh_globals RG;
+static int rm_d3d_v, rm_clips, rm_draws, rm_draw2, rm_proj,
+    rm_binds, rm_gate_mode, rm_lights;
+
+static void rm_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    uint32_t u = (uint32_t)(uintptr_t)v;
+    memcpy(p + at, &u, 4);
+}
+
+static int32_t rm_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4E06B0u)
+        return (int32_t)(uintptr_t)rm_ctx;
+    if (va == 0x4CC318u)
+        return 0x989 * 10;
+    if (va == 0x4E729Cu)
+        return rm_d3d_v;
+    if (va == 0x4C5554u)
+        rm_binds++;
+    if (va == 0x4E1AE4u)
+        return rm_gate_mode
+            ? (int32_t)(uintptr_t)rm_obj5 : 999;
+    if (va == 0x4C5FF8u) {
+        float *d = (float *)(uintptr_t)a->edx;
+        d[0] = 1.0f;
+        d[1] = 2.0f;
+        d[2] = 3.0f;
+        return 0;
+    }
+    if (va == 0x4D5BD4u) {
+        uint8_t *dst = (uint8_t *)(uintptr_t)a->edx;
+        rm_clips++;
+        tex_wr32(dst, 0, 3);
+        rm_wrptr(dst, 4, rm_pool);
+        rm_wrptr(dst, 8, rm_pool + 0x34);
+        rm_wrptr(dst, 0xC, rm_pool + 0x68);
+        return 0;
+    }
+    if (va == 0x4C623Cu)
+        rm_proj++;
+    if (va == 0x4E813Cu)
+        return a->eax | 0x10000;
+    if (va == 0x4D9084u)
+        return 0xABC;
+    if (va == 0x4D6884u)
+        rm_lights++;
+    if (va == 0x4D638Cu)
+        rm_draws++;
+    if (va == 0x4D7950u)
+        rm_draw2++;
+    if (va == 0x4D6F40u || va == 0x4D6E10u
+        || va == 0x4D7270u)
+        return 1;
+    return 0;
+}
+static const ow_render_ops rm_ops = { rm_regs };
+
+static void rm_reset(void)
+{
+    memset(rm_state, 0, sizeof rm_state);
+    memset(rm_pool, 0, sizeof rm_pool);
+    memset(rm_texs, 0, sizeof rm_texs);
+    memset(rm_a0, 0, sizeof rm_a0);
+    memset(rm_ctx, 0, sizeof rm_ctx);
+    memset(rm_meshes, 0, sizeof rm_meshes);
+    memset(rm_rec, 0, sizeof rm_rec);
+    memset(rm_obj5, 0, sizeof rm_obj5);
+    memset(rm_norms, 0, sizeof rm_norms);
+    memset(rm_poly, 0, sizeof rm_poly);
+    memset(rm_pix, 0, sizeof rm_pix);
+    memset(rm_pal, 0, sizeof rm_pal);
+    tex_wr32(rm_a0, 0x8008, 0x1234);
+    tex_wr32(rm_ctx, 0, 100);
+    tex_wr32(rm_ctx, 8, 50);
+    rm_ping = rm_pong = NULL;
+    rm_flags_v = 0;
+    rm_v1f0 = rm_v1d4 = rm_v1dc = 0;
+    rm_d3d_v = 0;
+    rm_clips = rm_draws = rm_draw2 = rm_proj = rm_binds = 0;
+    rm_gate_mode = rm_lights = 0;
+    RG.state = rm_state;
+    RG.pool = rm_pool;
+    RG.textures = rm_texs;
+    RG.ping = &rm_ping;
+    RG.pong = &rm_pong;
+    RG.flags = &rm_flags_v;
+    RG.clip_range = &rm_clip;
+    RG.fog_colour = &rm_fog;
+    RG.f_52d414 = &rm_f414;
+    RG.v_52d410 = &rm_v410;
+    RG.v_52d1ec = &rm_v1ec;
+    RG.v_52d1f0 = &rm_v1f0;
+    RG.v_52d1d4 = &rm_v1d4;
+    RG.v_52d1dc = &rm_v1dc;
+    RG.f_52d1e0 = &rm_f1e0;
+    RG.v_52d2a0 = &rm_v2a0;
+    RG.k868 = &rm_k868;
+    RG.k870 = &rm_k870;
+    RG.k878 = &rm_k878;
+    RG.k880 = &rm_k880;
+    /* one mesh entry -> rec -> one polygon */
+    rm_wrptr(rm_meshes, 0, rm_rec);
+    tex_wr32(rm_meshes, 4, 1);
+    rm_wrptr(rm_meshes, 0x14, rm_obj5);
+    tex_wr32(rm_meshes, 0x18, 5);
+    tex_wr32(rm_rec, 2, 0x1C00);
+    rm_wrptr(rm_rec, 4, rm_norms);
+    rm_wrptr(rm_rec, 0xC, rm_poly);
+    tex_wr32(rm_rec, 0x10, 1);
+    /* polygon: tri, textured, backface sum -1 */
+    rm_poly[0] = 3;
+    tex_wr32(rm_poly, 2, 0x10);
+    tex_wr32(rm_poly, 0xC, 0xFFFF);
+    tex_wr32(rm_poly, 0x10, 0x30000);
+    tex_wr32(rm_poly, 0x18, 0x00020001);
+    tex_wr32(rm_poly, 0x18 + 4, 0x00040003);
+    tex_wr32(rm_poly, 0x18 + 8, 0x00060005);
+    tex_wr32(rm_poly, 0x18 + 0xC, 0x2002);
+    /* texture 2: pix[2]=9 -> pal word */
+    rm_wrptr(rm_texs, 2 * 0x30, rm_pix);
+    rm_wrptr(rm_texs, 2 * 0x30 + 0xC, rm_pal);
+    rm_pix[2] = 9;
+    tex_wr32(rm_pal, 9 * 2, 0x1234);
+}
+
+static float rm_stflt(size_t at)
+{
+    float v;
+    memcpy(&v, rm_state + at, 4);
+    return v;
+}
+
+static void mesh136_cases(void)
+{
+    /* count 0: prologue only */
+    rm_reset();
+    expect_i("mesh136 none ret",
+             ow_render_mesh(rm_a0, rm_meshes, 0, rm_texs, 0,
+                            &RG, &rm_ops),
+             0x1234);
+    expect_i("mesh136 none d5c",
+             (int32_t)tex_rd32(rm_state, 0x3C), 50);
+    expect_i("mesh136 none d60",
+             (int32_t)tex_rd32(rm_state, 0x40), 34);
+    expect_i("mesh136 none d38",
+             (int32_t)rm_stflt(0x18), 50);
+    expect_u("mesh136 none save", tex_rd32(rm_a0, 0x8008),
+             0x1234u);
+
+    /* one textured tri through to the software draw */
+    rm_reset();
+    expect_i("mesh136 tri ret",
+             ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                            &RG, &rm_ops),
+             0x1234);
+    expect_i("mesh136 tri binds", rm_binds, 1);
+    expect_i("mesh136 tri clips", rm_clips, 6);
+    expect_i("mesh136 tri proj", rm_proj, 3);
+    expect_i("mesh136 tri draw", rm_draws, 1);
+    expect_i("mesh136 tri d3d draw", rm_draw2, 0);
+    expect_i("mesh136 tri depth",
+             (int32_t)tex_rd32(rm_state, 0x94), 3);
+    expect_i("mesh136 tri dd8",
+             (int32_t)tex_rd32(rm_state, 0xB8), 2);
+    expect_i("mesh136 tri fogcol",
+             (int32_t)tex_rd32(rm_state, 0x90), 0xF06);
+    expect_i("mesh136 tri vtx u",
+             (int32_t)rm_stflt(0x120 - 0x120), 0);
+    {
+        float u;
+        memcpy(&u, rm_pool + 0xC, 4);
+        expect_i("mesh136 tri pool u", (int32_t)u, 0x1800);
+    }
+
+    /* backface: sum +1 skips the polygon */
+    rm_reset();
+    tex_wr32(rm_poly, 0xC, 1);
+    (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                         &RG, &rm_ops);
+    expect_i("mesh136 back clips", rm_clips, 0);
+    expect_i("mesh136 back draw", rm_draws, 0);
+
+    /* type gate: equal + no flag skips the mesh */
+    rm_reset();
+    rm_gate_mode = 1;
+    (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                         &RG, &rm_ops);
+    expect_i("mesh136 gate clips", rm_clips, 0);
+    expect_i("mesh136 gate draw", rm_draws, 0);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -2548,6 +2752,7 @@ int main(void)
     upload131_cases();
     light132_cases();
     fit135_cases();
+    mesh136_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

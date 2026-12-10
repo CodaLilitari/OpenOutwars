@@ -4572,3 +4572,52 @@ Live: installs; motion loads are gameplay-gated.
     texture_fit_compare newly mapped (892
     data rows, 443 of 489 mapped functions
     reimplemented).
+
+136. **`render_mesh` (0x4D4EA4)** - the
+    software renderer's per-mesh polygon
+    loop, core in render.c. The render-state
+    block at 0x1291D20 and the 0x60 frame
+    scratch are kept byte-exact (the sprite
+    wobble reads overlapping unaligned
+    dwords from the scratch, and the texture
+    index rides the unaligned dword at
+    state+0x16E). Everything else stays by
+    VA: the six plane clips at 0x4D5BD4
+    (EAX source list, EDX dest list, ret 4 -
+    settled from the gate reads), colour_lerp
+    with its five stack words (ret 0x14),
+    vec3_xform_f16/vec3_project/sin/
+    pixel16_to_rgb/light_accumulate and the
+    unmapped draw family. The one fistp
+    (depth from max z) has no float_round in
+    front of it, so it uses fist_nearest.
+    The tail-jmp thunk keeps the unused
+    stack word in place for the Watcom
+    adapter (ret 4). Residue note: ECX/EBX
+    residues into several no-arg callees are
+    zeroed; the deterministic ones (a0 into
+    the draws, entry/entry+4 into 0x4C5624,
+    the sin angle construction) are followed
+    as dumped.
+
+    **Tested:** count-0 prologue (context
+    scales, time offsets 50/34, save/
+    restore of a0+0x8008 and its return), one
+    textured triangle end to end (bind once,
+    six clips with the dest-gate census,
+    three projects, depth 3 from the scan,
+    DD8 from the texture word, fog colour
+    applied, software draw), backface skip,
+    and the 0x4E1AE4 type-gate mesh skip, in
+    test_render (mesh136_cases). Full build
+    green, 18 suites. Live (hash-verified
+    DLL): the hook installs (435 distinct
+    installs, no warnings), game stayed up
+    30s at the shell; it fires in mission
+    rendering, so the firing is not yet
+    live-verified - this is the hottest path
+    replaced so far and the first candidate
+    for the in-mission comparison pass.
+    Symbols: render_mesh confirmed (892 data
+    rows, 444 of 489 mapped functions
+    reimplemented).
