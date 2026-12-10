@@ -75,3 +75,9 @@ void ow_srand(uint32_t *seed, uint32_t value)
     if (seed != NULL)
         *seed = value;
 }
+
+/* rand_seed_ptr (0x4C65CF): thread base + 0x0C. */
+uint32_t *ow_rand_seed_ptr(void *thread_base)
+{
+    return (uint32_t *)((uint8_t *)thread_base + 0x0C);
+}

@@ -2,6 +2,16 @@
 
 For Coda, from Red. Andrei has paused OpenOutwars for now. This note says where things stand so the next session, yours or anyone's, can start straight away. Read [AGENTS.md](../AGENTS.md) first; its rules still apply.
 
+## Latest: 10 December addendum (Muse Code, Phase 2)
+
+Phase 1 is complete except the externally-blocked items (interactive two-install TCP/IP play, retail CD hashes, exact historical compiler flags). Phase 2 hook-and-replace is well advanced on branch `phase-2-hook-replacements` (draft PR #1): batches #1-#120 in [replacements.md](replacements.md), **420 of 479 mapped functions reimplemented** (882 symbol rows). Every batch is verified by the 18 Watcom test suites in `src/hook/build.ps1 -Test` and a 25-second live shell run on a copied GOG install (hook installs confirmed in `owhook.log`).
+
+- Layout: OS-free 64-bit-clean C cores in `src/hook/*.c`, Win32 adapters + hook table in `dinput_proxy.c`, `__watcall` assembly thunks in `thunks.asm` (tail-jmp for stack-argument originals). The COM seam is `ow_d3d_ops`; game callees stay by VA through the stack-neutral regs caller until replaced.
+- **Open item — `hud_show_text` (batch 121, not hooked):** core written and unit-tested, but the live run access-violates with its hook row present; a short-circuited adapter (thunk intact) runs fine, so the fault is inside the core's live inputs. Suspects in order: register residues fed to `0x441754`/`sound_play` that the original's stack frame happened to hold, the fuzz-garbage high bytes of the overlapping `[esp+0x1A]` frame dword, or a field offset that differs on the live unit record. Its hook row is removed (comment in the table); re-enable after a focused debug with a debugger or shadow-compare trampoline. The unit tests in `test_mission.c` (`hud121_cases`) pin the gates and mid path.
+- Remaining Phase 2 surface (~35 real functions; the rest are mapped-only 4-byte bodies, CRT, stubs): `hud_show_text` debug, `snd_load`/`snd_play`, `textures_fit_memory`, `texture_upload`, `ddraw_init`, `d3d_probe_hardware`, net `build_address`/`probe_providers`, `mission_post_ramps_setup`, `mission_load_text`, `render_mesh`/`render_hierarchy`/`light_accumulate`/`hierarchy_collide`, `main_menu_event_handler`, `motion_read_bvh`.
+- Process notes learned the hard way: dump from the exact function VA (linear-sweep span dumps desync and poison hook signatures — the live log catches them); new `owhook.h` declarations go at the end (ops typedefs are declared late); test exes need new `.obj` deps added in `build.ps1` (test_render→cd_find, test_mission/test_spt→vec); watch C: free space before deploy copies (an ENOSPC copy once deleted the deployed DLL mid-batch — hash-verify after copying).
+- Toolchain (all outside the checkout under `OpenOutwars-work\` next to it): Open Watcom (`tools\watcom`, set `WATCOM`), Python venv with pefile/capstone (`venv\`), GOG copies in `outwars-gog\` / `outwars-gog2\` (never commit game files).
+
 ## Latest: 9 December
 
 The models and their textures are now readable end to end. What changed since the last note:

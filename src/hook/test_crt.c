@@ -94,6 +94,17 @@ int main(void)
                                  && ow_rand(&seed) <= 0x7FFF, 1);
     }
 
+    /* batch 120: rand_seed_ptr */
+    {
+        static uint8_t tbase[0x20];
+        expect_i("seed ptr off",
+                 (int32_t)((uintptr_t)ow_rand_seed_ptr(tbase) -
+                           (uintptr_t)tbase), 0x0C);
+        ow_srand(ow_rand_seed_ptr(tbase), 1);
+        expect_i("seed ptr roundtrip",
+                 ow_rand(ow_rand_seed_ptr(tbase)), 16838);
+    }
+
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
 }

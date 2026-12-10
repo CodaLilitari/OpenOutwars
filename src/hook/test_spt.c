@@ -647,6 +647,82 @@ static void strload_cases(void)
                                  &sl85_ops), 0);
 }
 
+static int ui_seq[16];
+static int ui_n;
+static int32_t fake_ui_create(int32_t eax_val)
+{
+    (void)eax_val;
+    if (ui_n < 16)
+        ui_seq[ui_n] = 1;
+    ui_n++;
+    return 0xD16;
+}
+static int32_t fake_ui_run(int32_t eax_val)
+{
+    (void)eax_val;
+    if (ui_n < 16)
+        ui_seq[ui_n] = 2;
+    ui_n++;
+    return 0;
+}
+static int32_t fake_ui_hwnd(void)
+{
+    if (ui_n < 16)
+        ui_seq[ui_n] = 3;
+    ui_n++;
+    return 0x1001;
+}
+static int32_t fake_ui_stock(int32_t what)
+{
+    (void)what;
+    if (ui_n < 16)
+        ui_seq[ui_n] = 4;
+    ui_n++;
+    return 0xB001;
+}
+static int32_t fake_ui_class(int32_t hwnd, int32_t index,
+                             int32_t value)
+{
+    (void)hwnd;
+    (void)index;
+    (void)value;
+    if (ui_n < 16)
+        ui_seq[ui_n] = 5;
+    ui_n++;
+    return 0xBEEF;
+}
+static const ow_ui_msg_ops ui_ops = {
+    fake_ui_create, fake_ui_run, fake_ui_hwnd, fake_ui_stock,
+    fake_ui_class
+};
+
+static void ui102_cases(void)
+{
+    static const uint32_t table[6] = {
+        0x30, 100, 101, 0x35, 200, 201
+    };
+    ow_ui_msg_globals g;
+    int32_t handle = 0x1234;
+    uint32_t fake_arg = (uint32_t)(uintptr_t)"Hero";
+    int32_t r;
+    g.table = table;
+    g.handle_slot = &handle;
+    ui_n = 0;
+    sl_canned = "Title!";
+    sl_load_calls = 0;
+    r = ow_ui_message_box_res(1, &fake_arg, &g, &ui_ops,
+                              &sl85_ops);
+    expect_i("ui ret is old brush", r, 0xBEEF);
+    expect_i("ui seq create", ui_seq[0], 1);
+    expect_i("ui seq run", ui_seq[1], 2);
+    expect_i("ui seq hwnd", ui_seq[2], 3);
+    expect_i("ui seq stock", ui_seq[3], 4);
+    expect_i("ui seq class set", ui_seq[4], 5);
+    expect_i("ui seq run2", ui_seq[5], 2);
+    expect_i("ui seq class restore", ui_seq[6], 5);
+    expect_i("ui loads done", sl_load_calls, 2);
+}
+
 static void lbf101_cases(void)
 {
     static uint8_t rec[0x14300];
@@ -2422,6 +2498,7 @@ int main(int argc, char **argv)
 
     strload_cases();
     lbf101_cases();
+    ui102_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;

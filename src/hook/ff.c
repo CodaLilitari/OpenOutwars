@@ -384,3 +384,13 @@ void ow_ff_close_shell_archive(ow_ff_archive *shell,
     *current = NULL;
     *current_flag = 1;
 }
+
+/* file_set_buffer (0x4CE038): size first, then the
+ * buffer pointer, as dumped. */
+int32_t ow_file_set_buffer(int32_t buffer, int32_t size,
+                           const ow_file_buffer_globals *g)
+{
+    *g->size_slot = size;
+    *g->buffer_slot = buffer;
+    return buffer;
+}

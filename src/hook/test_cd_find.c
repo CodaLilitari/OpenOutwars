@@ -223,6 +223,67 @@ static void cd83_cases(void)
     expect_i("require exit ran", exit_calls, 1);
 }
 
+/* batch 104: drive_is_cdrom + cd_next_cdrom_drive */
+static void cd104_cases(void)
+{
+    clear();
+    drives['D' - 'A'].type = 5;
+    drives['F' - 'A'].type = 5;
+    expect_i("is_cdrom D", ow_drive_is_cdrom('D', fake_type), 1);
+    expect_i("is_cdrom C", ow_drive_is_cdrom('C', fake_type), 0);
+    expect_i("next from A",
+             ow_cd_next_cdrom_drive('A', fake_type), 'D');
+    expect_i("next from D",
+             ow_cd_next_cdrom_drive('D', fake_type), 'D');
+    expect_i("next from E",
+             ow_cd_next_cdrom_drive('E', fake_type), 'F');
+    expect_i("next from G none",
+             ow_cd_next_cdrom_drive('G', fake_type), -1);
+    expect_i("next clamp low",
+             ow_cd_next_cdrom_drive('@', fake_type), 'D');
+    expect_i("next clamp neg",
+             ow_cd_next_cdrom_drive(-5, fake_type), 'D');
+    expect_i("next past Z",
+             ow_cd_next_cdrom_drive('[', fake_type), -1);
+    expect_i("next at Z none",
+             ow_cd_next_cdrom_drive('Z', fake_type), -1);
+    clear();
+    expect_i("next none anywhere",
+             ow_cd_next_cdrom_drive('A', fake_type), -1);
+}
+
+/* batch 107: insert_disc_4d9980 (disarmed only here;
+ * the armed path longjmps and cannot return) */
+static int disc_ncalls;
+static uint32_t disc_va;
+static int32_t disc_eax, disc_edx;
+static int32_t fake_disc_regs(uint32_t va, ow_cb_args *a)
+{
+    disc_ncalls++;
+    disc_va = va;
+    disc_eax = a->eax;
+    disc_edx = a->edx;
+    return 0; /* stands in for the longjmp's no-return */
+}
+static const ow_sound_ops disc_ops = { fake_disc_regs };
+
+static void cd107_cases(void)
+{
+    ow_insert_disc_globals g;
+    int32_t armed = 0;
+    g.armed = &armed;
+    g.jmp_buf = (const void *)(uintptr_t)0x12B20B8;
+    disc_ncalls = 0;
+    expect_i("disc disarmed ret",
+             ow_insert_disc_4d9980(0x777, &g, &disc_ops), 0x777);
+    expect_i("disc disarmed ncalls", disc_ncalls, 0);
+    armed = 1;
+    ow_insert_disc_4d9980(0x777, &g, &disc_ops);
+    expect_i("disc armed va", (int32_t)disc_va, (int32_t)0x50BCC3);
+    expect_i("disc armed buf", disc_eax, 0x12B20B8);
+    expect_i("disc armed val", disc_edx, 2);
+}
+
 int main(void)
 {
     clear();
@@ -269,6 +330,8 @@ int main(void)
     expect("wrong label anywhere", "OUTWARS_CD1", -1);
 
     cd83_cases();
+    cd104_cases();
+    cd107_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;

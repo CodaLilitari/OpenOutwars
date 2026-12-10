@@ -3490,3 +3490,495 @@ Live: installs; motion loads are gameplay-gated.
     build green, 18 suites. Live: hook installs, game
     stays up 25s. Symbols: `listbox_load_file` added
     confirmed (792 data rows).
+
+102. **`ui_message_box_res` (0x5023B0)** - the message
+    box entry in `mission.c` over direct Win32
+    GetStockObject/SetClassLongA and neutral-caller
+    dialog helpers (create 0x4D94F8, run 0x4D94B0,
+    hwnd 0x4D99A0 stay by VA). The packed `which`
+    argument's low signed byte indexes the
+    {buttons, title id, body id} table at 0x52D57C -
+    the game reads it through an unaligned dword
+    spanning the return address, the core reads the
+    byte directly. Title and body load through the
+    #85/#87 string cores, the body with the title as
+    its va_list slot exactly as dumped. Of note: 18
+    NOPs sit where retail derived the dialog answer -
+    as shipped the function returns the previous
+    class brush from the first SetClassLongA, and the
+    ==2 cancel checks in its callers ride on that;
+    transcribed as-is. __cdecl varargs, tail-jmp
+    thunk; the adapter reads the first insert from
+    its own frame like string_load's.
+
+    **Tested:** sequence/order and return-value cases
+    over recording fakes in test_spt. Full build
+    green, 18 suites. Live: hook installs, game stays
+    up 25s. Symbols: row confirmed with the table
+    layout and return semantics (792 data rows).
+
+103. **`game_reset_all` (0x4359DC)** - the no-arg
+    world reset in `mission.c`: four dword globals
+    zeroed, then a 14-call subsystem-reset cascade
+    through the stack-neutral regs caller with eax
+    threaded call to call as in the game. String ids
+    0x75F8..0x7606 (15 loads - the dumped loop exits
+    when the counter *becomes* 0x7607) load through
+    the #85 string core into the 0x656DB0 block at a
+    0x80 stride, cap 0x40, handle slot [0x12B20F8]
+    dereferenced by the core like #102. Then
+    `mission_end_queue_clear`, three more reset
+    calls, word [0x64AC34]=0, and the zeroing loops:
+    block 0x64B1D8 at byte offsets +4..+0x408, the
+    8-dword stat tables, and both matrices at row
+    offsets row*32+4..+32 (dword indices 1..64 -
+    index 0 of each matrix is never written, a game
+    quirk kept). The block's first dword is zeroed
+    only after the matrices, and the final call
+    (0x4A2CD8) receives the eax=0x100 loop residue.
+    Two of this batch's test failures were the test's
+    own (16 expected loads, 64-dword matrix arrays
+    where the game writes 65 slots) - one was the
+    core's loop bound, fixed against the dump.
+
+    **Tested:** cascade order, string count/stride,
+    every zeroed range and the untouched matrix
+    index-0 slots in test_mission. Full build green,
+    18 suites. Live: hook installs, game stays up
+    25s. Symbols: row confirmed with full semantics
+    (792 data rows).
+
+104. **Small getters, net forwarders, CD-ROM drive
+    tests** - seventeen tiny entries. In
+    `mission.c`: `display_obj_47adc0` (returns the
+    constant 0x748534) and its neighbour at 0x47ADC8
+    (returns [0x5299C4]); the whole 0x455578..0x455630
+    forwarder cluster over g_net and the [0x71EAFC]
+    session object (`net_game_active` = [g_net+0x14]
+    through its 0x4DB2EC tail target, the gated
+    0x455584/0x4555A4 reads, `net_local_player`'s
+    [session+0x5C] -> find-by-id chain, and siblings) -
+    the 4-byte field getters they jump to are inlined
+    in the cores, the find-by-id helpers stay by VA
+    through the neutral caller; the session split-word
+    pair (`net_split_4f70e8` / `net_combine_4f7100`,
+    word-zeroing stores kept) and its +0x208 mutex
+    wrappers over direct Win32 WaitForSingleObject /
+    ReleaseMutex. In `cd_find.c`: `drive_is_cdrom`
+    and `cd_next_cdrom_drive` over the existing
+    drive_type seam (the game inlines the former into
+    the latter; the core calls it). The dumps also
+    exposed the surrounding 4-byte accessor families
+    (display +0x6C, net +0x48..+0x70 getters/setters,
+    the 0x4DB2EC/0x4F617C tails): too small for the
+    5-byte patch, mapped with symbol rows instead of
+    hooks. Housekeeping from the same dumps:
+    `local_player_435af0` was already hooked as
+    local_player but its row still said guess (now
+    confirmed/reimplemented), and `savegame_path` is
+    an EAX+0x24 field getter - the "outwars.sav"
+    strcpy is an unmapped neighbour near 0x482590.
+
+    **Tested:** every getter/forwarder branch
+    (active/inactive gate, VA/edx/eax of the finder
+    calls), split/combine round-trip through a
+    dirtied +0x6C, mutex handle/-1 forwarding in
+    test_mission; clamp/walk/miss edges of the drive
+    pair in test_cd_find. Full build green, 18
+    suites. Live: all 17 hooks install, game stays
+    up 25s. Symbols: 31 rows added, 9 updated (823
+    data rows).
+
+105. **The session slot finders/setters**
+    (0x4F5B44..0x4F610C, 22 entries) - the matrix
+    batch #104 called by VA, now replaced in
+    `mission.c` over one shared scan core: 8 slot
+    pointers at obj+8, first match wins. Checked
+    variants range-check the id to 0..7 and match
+    [slot+0xC]; unchecked variants match [slot+0]
+    with any key; projections return the slot,
+    slot+0x18/+0x98, [slot+0]/+8/+0xC/+0x10, or the
+    1..4-selector stride fields at +0x118..0x124,
+    with 0/-1 miss defaults as dumped. The setters
+    (+8, +0xC, +0x10 store-vs-masked-merge and the
+    inverted merge-vs-bit-clear pair, stride stores)
+    keep their return residues exactly: 9 on a match
+    (the loop breaks by setting the counter to 8 and
+    incrementing), 8 on an in-range miss, the object
+    pointer itself for an out-of-range checked id,
+    the selector for the stride setters, and - for
+    0x4F5FDC's bit-clear path only - the new field
+    value. Slots are dereferenced unchecked, as in
+    the game. Batch #104's forwarders still call
+    these by VA and now land in the replacements.
+
+    **Tested:** hit/miss/out-of-range per projection,
+    selector edges, every setter's store form and
+    residue return in test_mission. Full build
+    green, 18 suites. Live: all 22 hooks install,
+    game stays up 25s. Symbols: 18 rows added, the
+    4 batch-104 likely finder rows confirmed (841
+    data rows, 359 of 438 mapped functions
+    reimplemented).
+
+106. **Display selector family, savegame name, net
+    start/close** (14 entries) - the [0x5299C4]
+    selector setter (0x47ADD0) and its sete/setne
+    tests, two more constant getters (0x47AE10/
+    0x47AE18, on the #104 identity core), the
+    "outwars.sav" pair-copy at 0x482590, the +0x68/
+    +0xE8 lstrcpyA string fields (the +0x68 pointer
+    getter is 4 bytes in imm8 form and stays mapped),
+    `net_start` with its [0x71EC54] notify pair, the
+    offline gate at 0x4555F0 (mapped as net_send but
+    in fact local-id-or--1), and `net_close_455c84` -
+    the first replacement to forward the incoming
+    EBX as a stack word (0x4DC328 is `ret 8`; stack[0]
+    = incoming EBX, stack[1] = role-1 from the batch
+    #105 finder called as a core).
+
+    **Tested:** selector set/test both ways, pair-copy
+    odd/even lengths without overrun, string-field
+    copies, net_start call order and started flag,
+    notify empty/installed paths, and the close
+    packet's full register/stack frame in
+    test_mission. Full build green, 18 suites. Live:
+    all 14 hooks install, game stays up 25s. Symbols:
+    12 rows added, 3 confirmed (853 data rows, 373 of
+    450 mapped functions reimplemented).
+
+107. **Tiny utility entries** - `file_set_buffer`
+    (the FA3474/FA3470 store pair in `ff.c`),
+    `snd_exists_4d2ee4` (the 50-record id scan in
+    `mission.c`, transcribed register-faithfully: its
+    xor al,al / mov al,1 exits keep the scan counter -
+    or the incoming EAX on the muted/off gates - above
+    AL), and `insert_disc_4d9980` in `cd_find.c`. The
+    last resolves the old "dialog thunk" guess from the
+    dumps: with [0x12B20EC] clear it bounces off the
+    `pop edx; ret` stub at 0x4D9520 and simply returns;
+    armed, it is a Watcom longjmp (jmp_buf 0x12B20B8,
+    value 2) through 0x50BCC3, which the replacement
+    reaches through the neutral caller.
+
+    **Tested:** buffer/size stores in test_ff,
+    hit/no-handle/miss/muted/off residues in
+    test_mission, disarmed return and armed
+    buf/value forwarding in test_cd_find. Full build
+    green, 18 suites. Live: all 3 hooks install, game
+    stays up 25s. Symbols: 3 rows confirmed (853 data
+    rows, 376 of 450 mapped functions reimplemented).
+
+108. **Effect constructors + `time_now_us`** - the
+    three pool constructors at 0x4E7020/0x4E70A0/
+    0x4E7138 (the last two newly mapped) over the
+    no-arg pool allocator at 0x4E7258, with their x87
+    float fields transcribed in double (256.0
+    half-extent scale, radius and its square, the
+    1/4096 position scale at 0x4E70A0); stack-arg
+    watcall entries on tail-jmp thunks (ret 4 /
+    ret 0xC as dumped). Plus `time_now_us`
+    (0x4CC318): the QPC path modelled as
+    (hi*2^32 + lo) * [0xF90004] truncated through
+    int64 (float_round's chop), the flag rewritten
+    with QueryPerformanceCounter's BOOL exactly as
+    dumped, and timeGetTime read through the game's
+    own _INMM import slot so the GOG wrapper's
+    behaviour is preserved. Housekeeping: the
+    batch-70 `spt_parse_listbox_body` /
+    `spt_parse_runanimation_body` symbol rows never
+    got their reimplemented marks; both cores were
+    cross-checked against fresh dumps (keyword sets
+    and field stores match) and the rows are now
+    confirmed.
+
+    **Tested:** every field and float of the three
+    constructors plus the allocation-failure path,
+    both clock paths, in test_mission. Full build
+    green, 18 suites. Live: all 4 hooks install,
+    game stays up 25s. Symbols: 2 rows added, 4
+    confirmed/updated (855 data rows, 382 of 452
+    mapped functions reimplemented).
+
+109. **First COM-facing wrappers** - introduces the
+    `ow_d3d_ops` vtable seam (stdcall this-first
+    calls in the proxy) with three small entries in
+    `render.c`: `d3d_set_texture_filter` (cached
+    gate at [0x1355B34], two SetRenderStates),
+    `d3d_release_device` (ordered Releases with the
+    0x4D470C call kept by VA on the threaded EAX
+    residue), and `ddraw_get_caps` (struct zeroing
+    in dumped order, GetCaps, four flag extracts,
+    HRESULT passthrough).
+
+    **Tested:** filter cache/store/modes, release
+    order + zeroing + residue + empty-object path,
+    caps flag extraction and error passthrough in
+    test_render over recording fakes. Full build
+    green, 18 suites. Live: all 3 hooks install,
+    game stays up 25s (shell-level evidence only -
+    the D3D device paths need interactive gameplay
+    to exercise). Symbols: 3 rows confirmed (855
+    data rows, 385 of 452 mapped functions
+    reimplemented).
+
+110. **Surface/clipper/device creation** - five more
+    COM entries on the `ow_d3d_ops` seam:
+    `ddraw_create_surface` (desc built in dumped
+    field order, surfaces counter at [0x1355BB0]),
+    its 0x4EF050 release sibling, the clipper
+    attach/detach pair (message-box 0xB/0xC on the
+    masked HRESULT, incoming-ESI return residue
+    captured by a bespoke thunk), and
+    `d3d_create_device` end to end (CreateDevice,
+    viewport create/add, the 0x2C viewport struct,
+    SetViewport2/SetCurrentViewport, then 0x4F0A8C
+    and `d3d_viewport_setup` by VA; the 0x1355958
+    helper argument comes through globals since the
+    loader relocates that constant in the original).
+    The mystery sibling at 0x4EF080 (single vcall at
+    [iface+0x0C] without a vtable deref) is left
+    unmapped until its call convention is pinned.
+
+    **Tested:** desc fields/flags/counter both ways,
+    release paths, clipper create/attach/failure/
+    residue/detach, and the full device-creation
+    sequence incl. viewport struct bytes and the
+    SetViewport2 error stop, in test_render. Full
+    build green, 18 suites. Live: all 5 hooks
+    install, game stays up 25s (shell-level only).
+    Symbols: 2 rows added, 3 confirmed (857 data
+    rows, 390 of 454 mapped functions reimplemented).
+
+111. **`display_set_mode` (0x4EED54)** - the mode
+    switcher in `render.c`, reusing the #109/#110
+    cores directly (release/create device) with the
+    rest by VA: mode-table lookup (EDX/EBX/ECX
+    triples), the windowed style rewrite and cached
+    SetCooperativeLevel (cache stored before the
+    call, as dumped), the fullscreen ShowCursor
+    dance, and the long tail including the GOG
+    build's NOP'd-out [obj+0x70] gate before
+    0x4F0350 (transcribed as an unconditional call
+    with a frame pointer, matching the shipped
+    bytes). Two residue details kept: a failed
+    create-device returns its raw HRESULT (the
+    `mov eax,edi` is skipped on that edge), and the
+    clipper attach receives the DD vtable value as
+    its EDX outer because that is what the register
+    holds at the call site. test_render now also
+    links cd_find.obj for the insert-disc core.
+
+    **Tested:** windowed happy path (table index,
+    stored dims/extents, style mask, coop set),
+    coop-failure message path, both fullscreen
+    outcomes and the D3D release/create round trip
+    in test_render. Full build green, 18 suites.
+    Live: hook installs, game stays up 25s
+    (shell-level only). Symbols: row confirmed
+    (857 data rows, 391 of 454 mapped functions
+    reimplemented).
+
+112. **Fullscreen/flip-chain cluster** - five more
+    display entries on the expanded `ow_d3d_ops`
+    seam: `display_set_fullscreen` and its windowed
+    twin at 0x4EF210 (the body `display_set_mode`
+    carries inlined - transcribed separately from
+    its own dump, including its [obj+0x70]=0 store),
+    `display_create_flip_chain` with its gated
+    three-try caps ladder and explicit-back-buffer
+    upgrade, the 0x4EF2B8 windowed surface pair, and
+    the 0x4EF1F0 ShowCursor gate (returns the old
+    cached value). The three-insert message-box call
+    and the remaining vcalls (SetDisplayMode,
+    GetAttachedSurface, GetSurfaceDesc) join the
+    seam here.
+
+    **Tested:** flip caps ladder (incl. the gated
+    E_FAIL entry), surface pair caps/marker,
+    fullscreen style/coop/mode plus the message-5
+    failure, windowed twin, cursor gate in
+    test_render. Full build green, 18 suites. Live:
+    all 5 hooks install, game stays up 25s
+    (shell-level only). Symbols: 3 rows added, 2
+    confirmed (860 data rows, 396 of 457 mapped
+    functions reimplemented).
+
+113. **`d3d_viewport_setup` (0x4F1098)** - the two
+    material creations (background from the fog
+    colour via the 0x4F11A0 helper kept by VA, white
+    material whose handle lands at obj+0x4C); only
+    the CreateMaterial HRESULTs gate the return,
+    the GetHandle/SetBackground/SetMaterial results
+    are discarded as dumped.
+
+    **Tested:** material slots, fog-colour byte
+    unpacking, background handle, white-material
+    struct bytes, create failure in test_render.
+    Full build green, 18 suites. Live: hook installs,
+    game stays up 25s (shell-level only). Symbols:
+    row confirmed (860 data rows, 397 of 457 mapped
+    functions reimplemented).
+
+114. **`d3d_set_background_colour_4f11a0`** - the
+    fog-colour material setter (newly mapped):
+    E_FAIL gates, byte-scaled diffuse through the
+    1/255 double at [0x524BE1] (supplied via globals
+    so `d3d_viewport_setup` (#113) now calls the core
+    directly instead of the VA). The fild-word reads
+    of single bytes are modelled as byte & 0xFF.
+
+    **Tested:** gates, diffuse floats, ramp value in
+    test_render (the colour-unpack check now reads
+    the first SetMaterial struct). Full build green,
+    18 suites. Live: hook installs, game stays up
+    25s (shell-level only). Symbols: row added (861
+    data rows, 398 of 458 mapped functions
+    reimplemented).
+
+115. **`net_session_update` + string accessors** -
+    the DPSESSIONDESC2 fill from the inner session
+    object (its 4-byte getters inlined;
+    SetSessionDesc joins the COM seam), the Watcom
+    stack probe at 0x50C660 kept by VA because the
+    gated early return leaks its result, and the
+    +0xF4/+0x174 lstrcpyA string setter/getter pairs
+    beside it. The surrounding +0x54/+0x58/+0x64/+0x74
+    accessor family is 4-byte bodies: mapped with
+    symbol rows. test_render's ops table gained the
+    matching fake slot.
+
+    **Tested:** probe-gated return, every desc field
+    (incl. the combined pair and desc+0x4C tail),
+    SetSessionDesc target/pointer, string copies in
+    test_mission. Full build green, 18 suites. Live:
+    all 5 hooks install, game stays up 25s. Symbols:
+    11 rows added, 1 confirmed (872 data rows, 403
+    of 469 mapped functions reimplemented).
+
+116. **`net_host` / `net_join` + player helpers** -
+    the DirectPlay session openers in `mission.c`
+    over new Open/Close/GetSessionDesc seam members:
+    DPSESSIONDESC2 fills (the app GUID is a pointer
+    field at [obj+0x2BC8] - the movsd source is its
+    pointee, caught by the new test), the failure
+    unwind (Close only on the create-player edge in
+    host), join's size-then-malloc desc readback
+    folded into the inner object, and the shared
+    local-player registration (reset/claim/bump
+    helpers at 0x4F581C/44/7C plus the batch-#105
+    slot writers). 0x4DB188, malloc/free and operator
+    new stay by VA. The 0x4DACEC host variant (frame
+    args into the desc) is read but not yet replaced.
+
+    **Tested:** E_FAIL gate, desc fields/GUID copy,
+    open flags, registration side effects (claim
+    marked, new stored), join readback folds and
+    name copy, helpers standalone, in test_mission.
+    Full build green, 18 suites. Live: all 6 hooks
+    install, game stays up 25s (shell-level only -
+    no network session exercised). Symbols: 4 rows
+    added, 2 confirmed (876 data rows, 409 of 473
+    mapped functions reimplemented).
+
+117. **`net_host_4dacec`** - the second host entry:
+    desc tail fields from the saved EDX/EBX/ECX and
+    one stack int (ret 4, tail-jmp thunk), both name
+    strings set, otherwise the #116 flow. Two slips
+    caught along the way: the new core first landed
+    inside `ow_net_join` (relocated, join verified
+    intact) and the hook signature's 8th byte came
+    from the wrong instruction (live log refused it;
+    fixed to 0xC5).
+
+    **Tested:** desc tail fields and both name
+    strings in test_mission. Full build green, 18
+    suites. Live: hook installs, game stays up 25s.
+    Symbols: row added (877 data rows, 410 of 474
+    mapped functions reimplemented).
+
+119. **`net_init` + shutdown + name pair** - the
+    constructor/destructor around g_net: three
+    operator-new sub-objects with their VA ctors,
+    the 1/0 field pattern, the four skip-first-slot
+    table wipes at 0x12B210C (stride overlap means
+    only the very first dword survives - a test
+    expectation had to be corrected to the dumped
+    loop), shutdown's ordered dtor+delete pairs and
+    its dead repeated release blocks, and the
+    +0x2B40 name setter/getter. The shutdown hook
+    signature first came from the desynced span dump
+    (phantom push edx); re-dumped from the exact VA.
+
+    **Tested:** sub-object slots/sizes, GUID kept,
+    field pattern, table wipe coverage, shutdown
+    close/release counts and zeroing, name round trip
+    in test_mission. Full build green, 18 suites.
+    Live: all 4 hooks install, game stays up 25s.
+    Symbols: 3 rows added, 1 confirmed (882 data
+    rows, 417 of 479 mapped functions reimplemented).
+
+120. **`rand_seed_ptr` + particle/comet spawns** -
+    the three-instruction seed getter in `crt.c`
+    (its adapter calls the [0x52DBAC] thread-data
+    import slot), `particle_spawn` over the 100-slot
+    pool at 0x6488F8 and `comet_spawn`'s stack-record
+    build in `mission.c` (rand and the spawn sink by
+    VA). Incident note: the first live deployment in
+    this batch hit ENOSPC mid-copy (276 MB free on
+    C:), which deleted the deployed DLL - the
+    "alive" reading taken then was the *unproxied*
+    game and has been discarded; the copy was retried,
+    hash-verified against the build, and the live
+    check re-run below. C: is nearly full (large
+    unrelated TEMP trees) - future live runs may
+    need space freed first.
+
+    **Tested:** seed offset/round-trip in test_crt;
+    slot scan/kind gate/full pool, comet record
+    fields with scripted rand in test_mission. Full
+    build green, 18 suites. Live (hash-verified DLL):
+    all 3 hooks install, game stays up 25s. Symbols:
+    3 rows confirmed (882 data rows, 420 of 479
+    mapped functions reimplemented).
+
+121. **`hud_show_text` - core written, hook NOT yet
+    enabled.** The 762-instruction HUD state machine
+    is transcribed in `mission.c` over an exact model
+    of its overlapping stack frame and is unit-tested
+    (gates, stamps, the mid path incl. the
+    [unit+0x20] word-sub clobbering the [unit+0x1E]
+    high word exactly as dumped). With the hook row
+    present, however, the live game access-violates;
+    a short-circuited adapter on the same thunk runs
+    fine, so the fault is inside the core on live
+    inputs (register residues into 0x441754/sound_play
+    and the frame's garbage high bytes are the prime
+    suspects). The hook row is therefore removed for
+    now - this batch does **not** count toward the
+    reimplemented total. Pick-up notes are in
+    [handoff.md](handoff.md).
+
+    **Tested:** gates and mid path in test_mission
+    (green). Live: AV with the row, clean 25s without
+    it (hash-verified DLL). Symbols: hud_show_text
+    left unmarked (882 data rows, 420 of 479).
+
+118. **`d3d_query` + release-all + device caps** -
+    the QueryInterface entry (state seeding at
+    0x1355B30, fog byte through the 0x4E7E84 VA), the
+    0x4F06AC release-all companion of #109, and the
+    0x4F06EC caps extraction the device creation in
+    #110 kept by VA - now a core. Caught here: the
+    linear-sweep span dump had desynced before
+    0x4F06AC (a phantom push edi poisoned the hook
+    signature; the body re-verified from the exact
+    VA matches the transcription).
+
+    **Tested:** QI forwarding + state seeds, release
+    ordering/count, caps source selection/flags/
+    defaults in test_render. Full build green, 18
+    suites. Live: all 3 hooks install, game stays up
+    25s. Symbols: 2 rows added, 1 confirmed (879
+    data rows, 413 of 476 mapped functions
+    reimplemented).

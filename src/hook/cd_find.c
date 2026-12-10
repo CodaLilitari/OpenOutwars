@@ -16,6 +16,8 @@
  * are in docs/replacements.md. */
 #include "owhook.h"
 
+#include <string.h>
+
 int32_t ow_cd_find_drive_by_label(const char *wanted,
                                   ow_drive_type_fn drive_type,
                                   ow_volume_label_fn volume_label,
@@ -156,4 +158,50 @@ int32_t ow_cd_require_disc(int32_t disc, int32_t flag,
     if (flag != 0 && letter == -1)
         ops->exit_fn();
     return letter;
+}
+
+/* drive_is_cdrom (0x4CE804): 1 exactly when the
+ * drive type is 5 (DRIVE_CDROM), via the game's
+ * sete + and-0xFF on the comparison. */
+int32_t ow_drive_is_cdrom(int32_t letter,
+                          ow_drive_type_fn drive_type)
+{
+    return drive_type(letter) == 5u ? 1 : 0;
+}
+
+/* cd_next_cdrom_drive (0x4CE83C): signed compares
+ * throughout, as dumped. The game inlines the
+ * drive_is_cdrom body; the core calls it. */
+int32_t ow_cd_next_cdrom_drive(int32_t first,
+                               ow_drive_type_fn drive_type)
+{
+    int32_t letter = first;
+    if (letter > 'Z')
+        return -1;
+    if (letter < 'A')
+        letter = 'A';
+    for (;;) {
+        if (letter > 'Z')
+            return -1;
+        if (ow_drive_is_cdrom(letter, drive_type) == 1)
+            return letter;
+        letter++;
+    }
+}
+
+/* insert_disc_4d9980 (0x4D9980): disarmed, the
+ * game's path is its entry push balanced by the
+ * pop at 0x4D9520, EAX untouched; armed, the
+ * Watcom longjmp at 0x50BCC3 (never returns). */
+int32_t ow_insert_disc_4d9980(int32_t eax_in,
+                              const ow_insert_disc_globals *g,
+                              const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    if (*g->armed == 0)
+        return eax_in;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)g->jmp_buf;
+    a.edx = 2;
+    return ops->call_regs(0x50BCC3, &a);
 }

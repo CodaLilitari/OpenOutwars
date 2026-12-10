@@ -75,6 +75,17 @@ int32_t ow_cd_require_disc(int32_t disc, int32_t flag,
                            ow_cd_find_fn find,
                            const ow_cd_require_ops *ops);
 
+/* cd_find.c: drive_is_cdrom (0x4CE804: the sete/and
+ * pair on GetDriveTypeA("%c:\\") == 5, returning
+ * 0/1) and cd_next_cdrom_drive (0x4CE83C: start
+ * clamped up to 'A', walk to 'Z' testing each with
+ * the same inlined test, letter or -1; a start past
+ * 'Z' returns -1 without testing). */
+int32_t ow_drive_is_cdrom(int32_t letter,
+                          ow_drive_type_fn drive_type);
+int32_t ow_cd_next_cdrom_drive(int32_t first,
+                               ow_drive_type_fn drive_type);
+
 /* angles.c: sin_cos (0x4C5440) and angles_to_matrix (0x4C5DB0).
  * table is the game's quarter-wave sine table (1024 i32 entries of 4.12
  * fixed point, sintab.dat in memory at 0x1329B18). angles are i16 x, y, z
@@ -1438,6 +1449,17 @@ int32_t ow_file_read_into(void *buf, const char *path,
                           const ow_file_ops *ops,
                           ow_ff_archive **current, uint32_t *current_flag);
 
+/* ff.c: file_set_buffer (0x4CE038) - stores the
+ * scratch buffer pointer (EAX) at 0xFA3470 and its
+ * size (EDX) at 0xFA3474, EAX returned unchanged. */
+typedef struct {
+    int32_t *buffer_slot; /* 0xFA3470 */
+    int32_t *size_slot;   /* 0xFA3474 */
+} ow_file_buffer_globals;
+
+int32_t ow_file_set_buffer(int32_t buffer, int32_t size,
+                           const ow_file_buffer_globals *g);
+
 /* world is the EAX world struct (counts at +0xB540/+0xB544/+0xB548);
  * world_data is *g_world (0x656B48), receiving the fixed-size group
  * and ramp copies. fatal(which) does not return in the game (message
@@ -2201,6 +2223,8 @@ typedef struct {
  * previous function's epilogue in the game. */
 int32_t ow_net_leader_4367cc(int32_t player,
                              const ow_sound_ops *ops);
+
+
 void ow_player_each_471c2c(int32_t param, uint8_t *records,
                            const ow_sound_ops *ops);
 
@@ -2374,6 +2398,42 @@ int32_t ow_string_load(void *handle, int32_t id, char *buf,
 int32_t ow_string_load_args(void *handle, int32_t id, char *buf,
                             int32_t bufsize, const void *args,
                             const ow_string_load_ops *ops);
+
+/* mission.c: ui_message_box_res (0x5023B0) -
+ * __cdecl varargs (which, inserts...). which packs
+ * the entry index in its low signed byte into the
+ * 3-dword table at 0x52D57C ({buttons, title id,
+ * body id}); title loads through string_load
+ * (0x64 cap, caller inserts forwarded), body
+ * through string_load_args (0x320 cap) with the
+ * title as its single insert. Then the dialog
+ * sequence 0x4D94F8 (create), 0x4D94B0 twice (EAX 0
+ * and the create result), 0x4D99A0 (hwnd), and the
+ * class-brush save/restore SetClassLongA(hwnd,
+ * -10, GetStockObject(4)); the 18 NOPs in the GOG
+ * build where retail computed the dialog answer
+ * are silent here too - the function returns the
+ * first SetClassLongA result (previous class
+ * brush), exactly as shipped. */
+typedef struct {
+    int32_t (*dialog_create)(int32_t eax_val);
+    int32_t (*dialog_run)(int32_t eax_val);
+    int32_t (*dialog_hwnd)(void);
+    int32_t (*get_stock_object)(int32_t what);
+    int32_t (*set_class_long)(int32_t hwnd, int32_t index,
+                              int32_t value);
+} ow_ui_msg_ops;
+
+typedef struct {
+    const uint32_t *table;       /* 0x52D57C */
+    const int32_t *handle_slot;  /* 0x12B20F8 */
+} ow_ui_msg_globals;
+
+int32_t ow_ui_message_box_res(int32_t which,
+                              const void *insert_args,
+                              const ow_ui_msg_globals *g,
+                              const ow_ui_msg_ops *ops,
+                              const ow_string_load_ops *sops);
 
 /* mission.c: sound_set_fields (0x4B34E4) - EAX
  * state (passed through to the helpers), DX gate,
@@ -2811,6 +2871,11 @@ char *ow_strncpy(char *dst, const char *src, uint32_t n);
 int32_t ow_rand(uint32_t *seed);
 void ow_srand(uint32_t *seed, uint32_t value);
 
+/* crt.c: rand_seed_ptr (0x4C65CF) - the Watcom
+ * thread-data base from the import at [0x52DBAC]
+ * plus 0x0C (the adapter makes the slot call). */
+uint32_t *ow_rand_seed_ptr(void *thread_base);
+
 /* render.c: depth_quantize (0x4D5DD0) and colour_lerp
  * (0x4D9084). depth_quantize maps an i32 depth by a mode
  * flag: mode set clamps to [1, 0xFFE]; mode clear biases
@@ -2889,6 +2954,223 @@ void ow_nuke_set_level(uint8_t *nuke, int32_t level,
 int32_t ow_d3d_is_enabled(const ow_render_ops *ops);
 int32_t ow_display_is_565(const uint8_t *flag);
 
+/* render.c: the first COM-facing wrappers.
+ * d3d_set_texture_filter (0x4F0D8C): cached-value
+ * gate on the dword at 0x1355B34, then SetRenderState
+ * (vtable +0x5C on the device at obj+0x28) for states
+ * 0x11/0x12 with 2 (linear) or 1 (nearest), returning
+ * the second call's result. d3d_release_device
+ * (0x4F09AC): Release (vtable +8) and zero obj+0x44,
+ * +0x48, the viewport at +0x2C (after DeleteViewport
+ * +0x1C on the device when present), call 0x4D470C
+ * with the EAX residue, then release the device at
+ * +0x28; returns 0. ddraw_get_caps (0x4F024C): zero
+ * the two 0x16C caps structs at out+0x16C/+0x2D8,
+ * stamp their sizes, GetCaps (vtable +0x2C on
+ * [obj+8]); on success extract four flag bits to
+ * out+0x444..0x450 and return 0, else the error. */
+typedef struct {
+    int32_t (*set_render_state)(void *dev, int32_t state,
+                                int32_t value);
+    int32_t (*release)(void *com);
+    int32_t (*delete_viewport)(void *dev, void *vp);
+    int32_t (*get_caps)(void *dd, void *caps1, void *caps2);
+    int32_t (*create_surface)(void *dd, const void *desc,
+                              void *out_slot);
+    int32_t (*create_clipper)(void *dd, void *out_slot,
+                              int32_t outer);
+    int32_t (*clipper_set_hwnd)(void *clip, void *hwnd);
+    int32_t (*surface_set_clipper)(void *surf, void *clip);
+    int32_t (*surface_get_clipper)(void *surf, void *out_slot);
+    int32_t (*create_device)(void *d3d, const void *guid,
+                             void *surf, void *out_slot);
+    int32_t (*create_viewport)(void *d3d, void *out_slot);
+    int32_t (*add_viewport)(void *dev, void *vp);
+    int32_t (*set_viewport2)(void *vp, const void *data);
+    int32_t (*set_current_viewport)(void *dev, void *vp);
+    int32_t (*set_cooperative_level)(void *dd, void *hwnd,
+                                     int32_t flags);
+    int32_t (*restore_display_mode)(void *dd);
+    int32_t (*get_window_long)(void *hwnd, int32_t index);
+    int32_t (*set_window_long)(void *hwnd, int32_t index,
+                               int32_t value);
+    int32_t (*show_cursor)(int32_t show);
+    int32_t (*set_display_mode)(void *dd, int32_t w, int32_t h,
+                                int32_t bpp);
+    int32_t (*get_attached_surface)(void *surf,
+                                    const void *caps,
+                                    void *out_slot);
+    int32_t (*get_surface_desc)(void *surf, void *desc);
+    int32_t (*create_material)(void *d3d, void *out_slot);
+    int32_t (*material_get_handle)(void *mat, void *dev,
+                                   void *out_slot);
+    int32_t (*material_set)(void *mat, const void *data);
+    int32_t (*viewport_set_background)(void *vp,
+                                       int32_t handle);
+    int32_t (*set_session_desc)(void *dp, const void *desc);
+    int32_t (*dp_open)(void *dp, const void *desc,
+                       int32_t flags);
+    int32_t (*dp_close)(void *dp);
+    int32_t (*get_session_desc)(void *dp, void *buf,
+                                int32_t *size);
+    int32_t (*query_interface)(void *com, const void *iid,
+                               void *out_slot);
+    int32_t (*get_device_caps)(void *dev, void *caps_pair);
+    int32_t (*message_res)(int32_t which, int32_t arg);
+    int32_t (*message_res3)(int32_t which, int32_t a, int32_t b,
+                            int32_t c);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_d3d_ops;
+
+int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
+                                  int32_t *cached,
+                                  const ow_d3d_ops *ops);
+int32_t ow_d3d_release_device(uint8_t *obj,
+                              const ow_d3d_ops *ops);
+int32_t ow_ddraw_get_caps(uint8_t *obj, uint8_t *out,
+                          const ow_d3d_ops *ops);
+
+/* render.c: batch 110 - ddraw_create_surface
+ * (0x4EEFC0: builds the 0x6C DDSURFACEDESC on the
+ * stack - caps from stack0, back-buffer count from
+ * stack1 setting flag 0x20, flags 1 or 7 by whether
+ * width/height are both zero - CreateSurface
+ * (vtable +0x18) into the EDX slot, surfaces counter
+ * at 0x1355BB0 incremented on success),
+ * ddraw_release_surface_4ef050 (releases *EDX when
+ * the device exists, decrements the counter, zeroes
+ * the slot), surface_attach_clipper (0x4EF354:
+ * create clipper (vtable +0x10) into obj+0x20 when
+ * absent forwarding EDX as the outer, SetHWnd
+ * (+0x20) with [obj+0x54], message-box 0xB/0xC with
+ * the HRESULT & 0xFFF on failures, then SetClipper
+ * (+0x70) on [obj+0x0C]; the incoming ESI is the
+ * return residue when nothing ran),
+ * surface_detach_clipper_4ef3d4 (GetClipper +0x3C
+ * into a dummy slot, SetClipper(NULL) on success,
+ * release the stored clipper) and d3d_create_device
+ * (0x4F08DC: CreateDevice +0x20 with the GUID at
+ * obj+0x34 and surface [obj+0x14] into obj+0x28,
+ * helper 0x4F06EC by VA, CreateViewport +0x18 into
+ * obj+0x2C, AddViewport, the 0x2C viewport struct
+ * (fild of [obj+0x58]/[obj+0x5C]) via SetViewport2
+ * +0x44, SetCurrentViewport +0x34, then 0x4F0A8C and
+ * d3d_viewport_setup by VA). */
+int32_t ow_ddraw_create_surface(uint8_t *obj, void *out_slot,
+                                int32_t width, int32_t height,
+                                int32_t caps, int32_t back_buffers,
+                                int32_t *counter,
+                                const ow_d3d_ops *ops);
+int32_t ow_ddraw_release_surface_4ef050(uint8_t *obj,
+                                        int32_t *slot,
+                                        int32_t *counter,
+                                        const ow_d3d_ops *ops);
+int32_t ow_surface_attach_clipper(uint8_t *obj, int32_t outer,
+                                  int32_t esi_in,
+                                  const ow_d3d_ops *ops);
+int32_t ow_surface_detach_clipper_4ef3d4(uint8_t *obj,
+                                         int32_t esi_in,
+                                         const ow_d3d_ops *ops);
+typedef struct {
+    const void *helper_arg; /* 0x1355958 */
+} ow_d3d_create_globals;
+
+int32_t ow_d3d_create_device(uint8_t *obj,
+                             const ow_d3d_create_globals *g,
+                             const ow_d3d_ops *ops);
+
+/* render.c: display_set_mode (0x4EED54) - see the
+ * batch-111 ledger entry for the full flow. The mode
+ * table triples are {EDX, EBX, ECX} as dumped. */
+typedef struct {
+    const int32_t *mode_count;  /* 0x1353BD8 */
+    const int32_t *mode_table;  /* 0x1353BDC */
+    const int32_t *d3d_flag;    /* 0x1355BB4 */
+    int32_t *coop_cache;        /* 0x52D2C8 */
+    const int32_t *disc_armed;  /* 0x12B20EC */
+    const void *disc_jmp;       /* 0x12B20B8 */
+    const ow_d3d_create_globals *create_g;
+} ow_set_mode_globals;
+
+int32_t ow_display_set_mode(uint8_t *obj, int32_t edx_in,
+                            int32_t ebx_in, int32_t ecx_in,
+                            const ow_set_mode_globals *g,
+                            const ow_d3d_ops *ops);
+
+/* render.c: batch 112 - display_set_fullscreen
+ * (0x4EF420), its windowed twin at 0x4EF210,
+ * display_create_flip_chain (0x4EF08C), the windowed
+ * surface pair at 0x4EF2B8 and the ShowCursor gate
+ * at 0x4EF1F0. See the ledger for the flows; the
+ * globals bundle the shared display state. */
+typedef struct {
+    const int32_t *d3d_flag;     /* 0x1355BB4 */
+    int32_t *coop_cache;         /* 0x52D2C8 */
+    int32_t *surf_counter;       /* 0x1355BB0 */
+    const int32_t *flag_1354028; /* flip-chain gate */
+    const int32_t *flag_1355ba4; /* flip-chain gate */
+    const int32_t *flag_1354020; /* back-buffer gate */
+    const int32_t *disc_armed;   /* 0x12B20EC */
+    const void *disc_jmp;        /* 0x12B20B8 */
+} ow_display_globals;
+
+int32_t ow_display_create_flip_chain(uint8_t *obj,
+                                     const ow_display_globals *g,
+                                     const ow_d3d_ops *ops);
+int32_t ow_display_set_fullscreen(uint8_t *obj,
+                                  const ow_display_globals *g,
+                                  const ow_d3d_ops *ops);
+int32_t ow_display_set_windowed_4ef210(uint8_t *obj,
+                                       const ow_display_globals *g,
+                                       const ow_d3d_ops *ops);
+int32_t ow_display_surface_pair_4ef2b8(uint8_t *obj,
+                                       const ow_display_globals *g,
+                                       const ow_d3d_ops *ops);
+int32_t ow_display_set_cursor_4ef1f0(uint8_t *obj, int32_t value,
+                                     const ow_d3d_ops *ops);
+
+/* render.c: d3d_viewport_setup (0x4F1098) - the
+ * background material from the fog colour (0x4E1C5C
+ * unpacked to bytes for the 0x4F11A0 helper by VA,
+ * material at obj+0x44, handle onto the viewport's
+ * background) and the white material at obj+0x48
+ * whose handle lands at obj+0x4C. Only the two
+ * CreateMaterial results gate the return. */
+int32_t ow_d3d_viewport_setup(uint8_t *obj,
+                              const double *byte_scale,
+                              const ow_d3d_ops *ops);
+
+/* render.c: d3d_set_background_colour_4f11a0
+ * (0x4F11A0) - E_FAIL without the obj+0x44 material,
+ * 0 without the viewport; else a 0x50 material with
+ * diffuse = (EDX, EBX, ECX bytes) * (1/255) [0x524BE1]
+ * and ramp 1, SetMaterial on obj+0x44, HRESULT kept. */
+int32_t ow_d3d_set_background_colour_4f11a0(
+    uint8_t *obj, int32_t red, int32_t green, int32_t blue,
+    const double *byte_scale, const ow_d3d_ops *ops);
+
+/* render.c: d3d_query (0x4F05B8) - zeroes the
+ * 0x5C-byte renderer state at 0x1355B30, seeds its
+ * defaults (incl. the texture-filter cache at +4 and
+ * the fog byte from fog_get_colour 0x4E7E84 at +0x2C),
+ * clears obj+0x24..+0x30, then QueryInterface
+ * (vtable +0) for the IID at 0x526644 into obj+0x24.
+ * d3d_release_all_4f06ac releases device, [obj+0x30]
+ * and [obj+0x24]. d3d_get_device_caps_4f06ec fills
+ * the EDX caps block (two 0xCC structs) and extracts
+ * the flag dwords at +0x198.. with 0x20/0x100
+ * defaults plus the two globals beside the state. */
+int32_t ow_d3d_query(uint8_t *obj, uint8_t *state,
+                     const void *iid, const ow_d3d_ops *ops);
+int32_t ow_d3d_release_all_4f06ac(uint8_t *obj,
+                                  const ow_d3d_ops *ops);
+int32_t ow_d3d_get_device_caps_4f06ec(uint8_t *obj,
+                                      uint8_t *dest,
+                                      uint8_t *state,
+                                      const ow_d3d_ops *ops);
+
+
+
 /* render.c: render_mode_query (0x4F0A24: returns the
  * dword at 0x1355BB4 that d3d_is_enabled booleanises),
  * free_tracked_allocs (0x4FEE5C: frees each non-null
@@ -2954,5 +3236,397 @@ void ow_player_set_field(uint8_t *record, int32_t value,
 void ow_mission_end_queue(int32_t kind, int32_t value,
                           const ow_end_queue_globals *g);
 void ow_mission_end_queue_clear(const ow_end_queue_globals *g);
+
+/* mission.c: game_reset_all (0x4359DC) - the
+ * full-state reset: four zeroed dwords, the
+ * fourteen-call reset cascade by VA (EAX threaded
+ * through, as in the game), string_load for ids
+ * 0x75F8..0x7606 into the 0x80-stride string block
+ * at 0x656DB0 (size 0x40), mission_end_queue_clear,
+ * three more calls, then the zeroing of the word at
+ * 0x64AC34, the 0x101 dwords at 0x64B1DC.., the
+ * stat tables (via its ecx/eax loop transcribed as
+ * dumped), [0x64B1D8] and the 0x4A2CD8 tail call. */
+typedef struct {
+    int32_t *zero_b5e4;      /* 0x64B5E4 */
+    int32_t *zero_b5e8;      /* 0x64B5E8 */
+    int32_t *zero_af40;      /* 0x64AF40 */
+    int32_t *zero_af3c;      /* 0x64AF3C */
+    const int32_t *handle_slot; /* 0x12B20F8 */
+    char *string_block;      /* 0x656DB0 */
+    uint16_t *word_ac34;     /* 0x64AC34 */
+    int32_t *block_b1d8;     /* 0x64B1D8 */
+    int32_t *stat_a;         /* 0x656D4C */
+    int32_t *stat_b;         /* 0x656D6C */
+    int32_t *matrix_a;       /* 0x656B48 */
+    int32_t *matrix_b;       /* 0x656C48 */
+} ow_reset_all_globals;
+
+void ow_game_reset_all(const ow_reset_all_globals *g,
+                       const ow_sound_ops *ops,
+                       const ow_string_load_ops *sops,
+                       const ow_end_queue_globals *queue,
+                       const void *insert_args);
+
+/* mission.c: batch 104 - the small getters and net
+ * forwarders. display_obj_47adc0 returns the fixed
+ * object at 0x748534; its neighbour at 0x47ADC8
+ * returns the dword at 0x5299C4. The 0x455578..
+ * 0x455630 cluster forwards onto g_net (0x71BED4)
+ * and the session object pointed to by [0x71EAFC]
+ * (the adapter dereferences the slot per call): the
+ * 4-byte field getters they jump to (0x4DB2EC +0x14,
+ * 0x4DB2F0 +8, 0x4F5B40 +0x48, 0x4F6174 +0x50,
+ * 0x4F617C +0x5C) are inlined here as dumped; the
+ * find-by-id helpers (0x4F5BD4, 0x4F5C88, 0x4F5E5C)
+ * stay by VA through call_regs (EAX=object, EDX=id). */
+typedef struct {
+    const uint8_t *g_net;        /* 0x71BED4 */
+    const uint8_t *net_obj;      /* *[0x71EAFC] */
+    const int32_t *dword_71eaa0; /* 0x71EAA0 */
+} ow_net_fwd_globals;
+
+void *ow_display_obj_47adc0(void *obj);
+int32_t ow_global_47adc8(const int32_t *slot);
+
+int32_t ow_net_game_active(const ow_net_fwd_globals *g);
+int32_t ow_net_field8_4555d0(const ow_net_fwd_globals *g);
+int32_t ow_net_global_4555bc(const ow_net_fwd_globals *g);
+int32_t ow_net_field48_4555c4(const ow_net_fwd_globals *g);
+int32_t ow_net_cond_4555a4(const ow_net_fwd_globals *g);
+int32_t ow_net_cond_455584(int32_t id, const ow_net_fwd_globals *g,
+                           const ow_sound_ops *ops);
+int32_t ow_net_find98_4555dc(int32_t id,
+                             const ow_net_fwd_globals *g,
+                             const ow_sound_ops *ops);
+int32_t ow_net_role_455630(int32_t id,
+                           const ow_net_fwd_globals *g,
+                           const ow_sound_ops *ops);
+int32_t ow_net_local_player(const ow_net_fwd_globals *g,
+                            const ow_sound_ops *ops);
+
+/* mission.c: the session object's split-word pair
+ * at +0x5C/+0x60/+0x6C (0x4F70E8 stores the dword
+ * at +0x6C and splits it low->+0x60, high->+0x5C;
+ * 0x4F7100 recombines through the dumped word
+ * stores and returns the result) and its mutex
+ * wrappers (0x4F714C waits on the handle at +0x208
+ * with -1, 0x4F7164 releases it; both return the
+ * API result in EAX, as in the game). */
+typedef struct {
+    int32_t (*wait_single)(void *handle, int32_t ms);
+    int32_t (*release_mutex)(void *handle);
+} ow_net_lock_ops;
+
+void ow_net_split_4f70e8(uint8_t *obj, int32_t value);
+int32_t ow_net_combine_4f7100(uint8_t *obj);
+int32_t ow_net_lock_4f714c(const uint8_t *obj,
+                           const ow_net_lock_ops *ops);
+int32_t ow_net_unlock_4f7164(const uint8_t *obj,
+                             const ow_net_lock_ops *ops);
+
+/* mission.c: batch 105 - the session slot finders
+ * (0x4F5B44..0x4F610C). All scan the 8 slot pointers
+ * at obj+8+4*i for the first whose key field equals
+ * the search value: checked variants range-check
+ * the id to 0..7 and match [slot+0x0C], unchecked
+ * variants match [slot+0] with any key. The match
+ * breaks the loop by setting the counter to 8 (then
+ * incrementing), which is the setters' return
+ * residue: 9 on a match, 8 on an in-range miss, the
+ * object pointer itself when a checked id is out of
+ * range. Stride variants select among
+ * [slot+0x118..0x124] by a 1..4 selector. */
+uint8_t *ow_net_find_slot_4f5b44(const uint8_t *obj, int32_t id);
+uint8_t *ow_net_find_slot_4f5b78(const uint8_t *obj, int32_t key);
+uint8_t *ow_net_find98_4f5ba0(const uint8_t *obj, int32_t key);
+uint8_t *ow_net_find98_4f5bd4(const uint8_t *obj, int32_t id);
+uint8_t *ow_net_find18_4f5c14(const uint8_t *obj, int32_t key);
+uint8_t *ow_net_find18_4f5c48(const uint8_t *obj, int32_t id);
+int32_t ow_net_find0_4f5c88(const uint8_t *obj, int32_t id);
+int32_t ow_net_findc_4f5cc8(const uint8_t *obj, int32_t key);
+int32_t ow_net_find10_4f5cfc(const uint8_t *obj, int32_t id);
+int32_t ow_net_find10_4f5d3c(const uint8_t *obj, int32_t key);
+int32_t ow_net_stride_get_4f5d70(const uint8_t *obj, int32_t id,
+                                 int32_t sel);
+int32_t ow_net_stride_get_4f5dec(const uint8_t *obj, int32_t key,
+                                 int32_t sel);
+int32_t ow_net_find8_4f5e5c(const uint8_t *obj, int32_t id);
+int32_t ow_net_find8_4f5e9c(const uint8_t *obj, int32_t key);
+int32_t ow_net_set8_4f5ed0(uint8_t *obj, int32_t key,
+                           int32_t value);
+int32_t ow_net_setc_4f5f00(uint8_t *obj, int32_t key,
+                           int32_t value);
+int32_t ow_net_set10_4f5f30(uint8_t *obj, int32_t id,
+                            int32_t value, int32_t flag);
+int32_t ow_net_set10_4f5f8c(uint8_t *obj, int32_t key,
+                            int32_t value, int32_t flag);
+int32_t ow_net_mod10_4f5fdc(uint8_t *obj, int32_t id,
+                            int32_t value, int32_t flag);
+int32_t ow_net_mod10_4f6040(uint8_t *obj, int32_t key,
+                            int32_t value, int32_t flag);
+int32_t ow_net_stride_set_4f6098(uint8_t *obj, int32_t id,
+                                 int32_t sel, int32_t value);
+int32_t ow_net_stride_set_4f610c(uint8_t *obj, int32_t key,
+                                 int32_t sel, int32_t value);
+
+/* mission.c: batch 106 - display selector family
+ * around [0x5299C4] (0x47ADD0 stores obj_a for a
+ * nonzero selector else obj_b and returns the stored
+ * pointer; 0x47ADE8/0x47ADFC are the sete/setne
+ * tests against obj_b), the savegame name copy
+ * (0x482590, the "outwars.sav" literal copied two
+ * bytes at a time into EAX, returned), the
+ * 0x4555F0 offline gate (session +0x5C when a net
+ * game is active, else -1), the +0x68/+0xE8 string
+ * field accessors over lstrcpyA, and net_start with
+ * its two 0x455288/0x4552A4 neighbours and the
+ * 0x455C84 packet send (role lookup through
+ * ow_net_find8_4f5e5c, then 0x4DC328 with two stack
+ * words). */
+typedef struct {
+    char *(*strcpy_fn)(char *dst, const char *src);
+} ow_lstrcpy_ops;
+
+int32_t ow_display_select_set_47add0(int32_t which, int32_t *slot,
+                                     int32_t obj_a, int32_t obj_b);
+int32_t ow_display_select_test_47ade8(const int32_t *slot,
+                                      int32_t obj_b);
+int32_t ow_display_select_test_ne_47adfc(const int32_t *slot,
+                                         int32_t obj_b);
+char *ow_savegame_name_482590(char *dst, const char *src);
+int32_t ow_net_local_id_4555f0(const ow_net_fwd_globals *g);
+char *ow_net_set_e8_4f6184(uint8_t *obj, const char *src,
+                           const ow_lstrcpy_ops *ops);
+uint8_t *ow_net_e8_4f6198(uint8_t *obj);
+char *ow_net_set_68_4f61a0(uint8_t *obj, const char *src,
+                           const ow_lstrcpy_ops *ops);
+
+typedef struct {
+    const void *init_arg;  /* 0x527E64 */
+    const uint8_t *g_net;  /* 0x71BED4 */
+    const void *app_guid;  /* 0x526734 */
+    int32_t *started;      /* 0x527E6C */
+} ow_net_start_globals;
+
+int32_t ow_net_start(const ow_net_start_globals *g,
+                     const ow_sound_ops *ops);
+int32_t ow_net_notify_455288(int32_t eax_in, const int32_t *slot,
+                             const ow_sound_ops *ops);
+int32_t ow_net_set_slot_4552a4(int32_t value, int32_t *slot);
+int32_t ow_net_close_455c84(int32_t in_eax, int32_t in_edx,
+                            int32_t in_ebx,
+                            const ow_net_fwd_globals *g,
+                            const ow_sound_ops *ops);
+
+/* mission.c: snd_exists_4d2ee4 (0x4D2EE4) - scans
+ * the 50 {id, handle} records at 0x12855B8 for the
+ * EDX id (gated on the byte at 0x1285594 being 0
+ * and [0xFA38C8] nonzero), AL=1 only when the
+ * matching record's handle is nonzero. The full
+ * EAX residue is transcribed: the xor al,al /
+ * mov al,1 exits keep the loop counter (or the
+ * incoming EAX on the gated paths) in the high
+ * bytes. */
+typedef struct {
+    const uint8_t *muted_flag;  /* 0x1285594 */
+    const int32_t *sound_on;    /* 0xFA38C8 */
+    const int32_t *records;     /* 0x12855B8: 50 x {id, handle} */
+} ow_snd_exists_globals;
+
+int32_t ow_snd_exists_4d2ee4(int32_t eax_in, int32_t id,
+                             const ow_snd_exists_globals *g);
+
+/* cd_find.c: insert_disc_4d9980 (0x4D9980) - the
+ * fatal-exit dispatcher cd_require_disc's exit_fn
+ * reaches: with no jmp_buf armed ([0x12B20EC]==0)
+ * it simply returns (via the pop edx; ret stub at
+ * 0x4D9520 balancing its entry push); armed, it
+ * longjmps Watcom-style through 0x50BCC3 with
+ * EAX=jmp_buf (0x12B20B8) and EDX=2. The core
+ * returns the incoming EAX on the disarmed path;
+ * the armed path never returns. */
+typedef struct {
+    const int32_t *armed;  /* 0x12B20EC */
+    const void *jmp_buf;   /* 0x12B20B8 */
+} ow_insert_disc_globals;
+
+int32_t ow_insert_disc_4d9980(int32_t eax_in,
+                              const ow_insert_disc_globals *g,
+                              const ow_sound_ops *ops);
+
+/* mission.c: batch 108 - the effect constructors at
+ * 0x4E7020/0x4E70A0/0x4E7138 over the pool allocator
+ * at 0x4E7258 (kept by VA; it takes no register
+ * args). All three share the x87 prelude (two float
+ * copies of the saved EBX/ECX, one squared) and the
+ * 256.0 half-extent scale; 0x4E70A0 also scales the
+ * position by 1/4096 into +0x60..+0x68. Stack words
+ * follow the register args (ret 4 / ret 0xC). */
+typedef struct {
+    const double *scale_a;      /* 0x524A68 = 256.0 */
+    const double *pos_scale;    /* 0x524A70 = 1/4096 */
+    const double *scale_b;      /* 0x524A78 = 256.0 */
+    const double *scale_c;      /* 0x524A80 = 256.0 */
+} ow_nuke_globals;
+
+uint8_t *ow_nuke_create_4e7020(const int32_t *pos, int32_t edx_in,
+                               int32_t ebx_in, int32_t ecx_in,
+                               int32_t stack0,
+                               const ow_nuke_globals *g,
+                               const ow_sound_ops *ops);
+uint8_t *ow_nuke_create_4e70a0(const int32_t *pos, int32_t edx_in,
+                               int32_t ebx_in, int32_t ecx_in,
+                               int32_t stack0,
+                               const ow_nuke_globals *g,
+                               const ow_sound_ops *ops);
+uint8_t *ow_nuke_create_4e7138(const int32_t *pos_a,
+                               const int32_t *pos_b,
+                               int32_t ebx_in, int32_t ecx_in,
+                               int32_t stack0, int32_t stack1,
+                               int32_t stack2,
+                               const ow_nuke_globals *g,
+                               const ow_sound_ops *ops);
+
+/* mission.c: time_now_us (0x4CC318) - with the QPC
+ * flag [0xF9000C] set, QueryPerformanceCounter
+ * scaled by [0xF90004] through float_round chop to
+ * int64, low dword returned (the flag is rewritten
+ * with the call's BOOL result, as dumped); without
+ * it, timeGetTime()*1000 in wrapping shift
+ * arithmetic. */
+typedef struct {
+    int32_t *qpc_flag;        /* 0xF9000C */
+    const double *qpc_scale;  /* 0xF90004 */
+} ow_time_globals;
+
+typedef struct {
+    int32_t (*query_counter)(int32_t *lo, int32_t *hi);
+    int32_t (*time_get_time)(void);
+} ow_time_ops;
+
+int32_t ow_time_now_us(const ow_time_globals *g,
+                       const ow_time_ops *ops);
+
+/* mission.c: net_session_update (0x4DA91C) - when
+ * [obj+0x14] is set, fills the DPSESSIONDESC2 at
+ * obj+0x2BD8 (size 0x50) from the inner object at
+ * [obj+0x2BD4] through its 4-byte getters (inlined:
+ * +0x54/+0x58/+0x64, string pointers +0x74/+0xF4,
+ * the combined +0x5C/+0x60 pair, +0x68/+0x70) and
+ * SetSessionDesc (vtable +0x7C on [obj+0x2BC4]).
+ * The Watcom stack probe at 0x50C660 is kept by VA
+ * because the gated early return leaks its result.
+ * The string accessors beside it copy EDX through
+ * lstrcpyA into +0xF4/+0x174 and return those
+ * field pointers. */
+int32_t ow_net_session_update(uint8_t *obj,
+                              const ow_d3d_ops *ops);
+char *ow_net_set_str_f4_4f7088(uint8_t *obj, const char *src,
+                               const ow_lstrcpy_ops *ops);
+uint8_t *ow_net_str_f4_4f709c(uint8_t *obj);
+char *ow_net_set_str_174_4f70a4(uint8_t *obj, const char *src,
+                                const ow_lstrcpy_ops *ops);
+uint8_t *ow_net_str_174_4f70b8(uint8_t *obj);
+
+/* mission.c: net_host (0x4DAA60) and net_join
+ * (0x4DAF7C) - DPSESSIONDESC2 fills at obj+0x2BD8
+ * (app GUID from [obj+0x2BC8], join also copies the
+ * instance GUID from the EDX source desc +4), Open
+ * (vtable +0x60, flags 2 create / 0x81 join), the
+ * 0x4DB188 create-player step by VA, and the local
+ * player registration sequence on [obj+0x2C28]
+ * (reset/claim/bump helpers below, operator new
+ * 0x18 + ctor 0x4F502C into obj+0x2C2C). Failures
+ * release the DirectPlay object and zero
+ * obj+0x2BC4/+0x0C/+0x14. Join additionally reads
+ * the live session desc back (GetSessionDesc
+ * +0x58, malloc'd) into the inner object fields. */
+int32_t ow_net_host(uint8_t *obj, const char *desc_name,
+                    const ow_lstrcpy_ops *sops,
+                    const ow_d3d_ops *ops);
+int32_t ow_net_host_4dacec(uint8_t *obj, int32_t f18,
+                           int32_t f1c, int32_t f20, int32_t f24,
+                           const char *name_f4,
+                           const char *name_174,
+                           const ow_lstrcpy_ops *sops,
+                           const ow_d3d_ops *ops);
+
+/* mission.c: net_init (0x4D9CB0) - zeroes the heads,
+ * keeps the app GUID pointer at obj+0x2BC8, allocates
+ * the 0x28/0x278/0x17C sub-objects (operator new +
+ * ctors 0x4F7AC8/0x4F68AC/0x4F5898 by VA, the middle
+ * one taking the GUID pointer in EDX), runs 0x4F7B40
+ * on the first into obj+0x18, lstrcpy of the
+ * 0x524A10 literal into obj+0x2B40, seeds the
+ * 1/0 dword/word pattern at +0x2B00.., zeroes the
+ * four 8-dword tables at 0x12B210C.. (skipping each
+ * first slot, as dumped), returns obj. Its
+ * 0x4D9E08 shutdown sibling destructs the four
+ * sub-objects and double-releases the obj+0x2BC4/
+ * +0x2BC0 interfaces. */
+typedef struct {
+    const char *name;        /* 0x524A10 */
+    int32_t *tables;         /* 0x12B210C */
+} ow_net_init_globals;
+
+int32_t ow_net_init(uint8_t *obj, int32_t guid_ptr,
+                    const ow_net_init_globals *g,
+                    const ow_lstrcpy_ops *sops,
+                    const ow_d3d_ops *ops);
+int32_t ow_net_shutdown_4d9e08(uint8_t *obj,
+                               const ow_d3d_ops *ops);
+char *ow_net_set_name_4d9f08(uint8_t *obj, const char *src,
+                             const ow_lstrcpy_ops *ops);
+uint8_t *ow_net_name_4d9f1c(uint8_t *obj);
+int32_t ow_net_join(uint8_t *obj, const uint8_t *src_desc,
+                    const ow_lstrcpy_ops *sops,
+                    const ow_d3d_ops *ops);
+int32_t ow_net_player_reset_4f581c(uint8_t *player);
+int32_t ow_net_player_claim_4f5844(uint8_t *player);
+int32_t ow_net_player_bump_4f587c(uint8_t *player);
+
+/* mission.c: particle_spawn (0x431EC8) - first free
+ * 0x30-byte slot of the 100 at 0x6488F8 (live byte),
+ * filled from the kind record (EBX low byte, signed)
+ * at 0x649BB8 stride 0x18 (skipped when its +0x16
+ * byte is 0), EDX low word at +4, kind byte +4 at +8,
+ * position vec3 at +0x10; returns the slot or 0.
+ * comet_spawn (0x486F60) builds its 0x44 spawn record
+ * on the stack (rand by VA) and hands it to 0x4AA084. */
+typedef struct {
+    uint8_t *pool;       /* 0x6488F8 */
+    const uint8_t *kinds; /* 0x649BB8 */
+} ow_particle_globals;
+
+uint8_t *ow_particle_spawn(const int32_t *pos, int32_t size,
+                           int32_t kind,
+                           const ow_particle_globals *g);
+int32_t ow_comet_spawn(const int32_t *mission_global,
+                       const ow_sound_ops *ops);
+
+/* mission.c: hud_show_text (0x471C5C) - the per-unit
+ * HUD state machine over the fixed-point fields at
+ * unit+0x4602.. Transcribed over an exact model of
+ * its overlapping stack frame ([esp+0x1A] dword /
+ * [esp+0x1C] word alias); see the batch-121 ledger
+ * entry for the flow. */
+typedef struct {
+    const double *scale;           /* 0x52208C = 0.667 */
+    const int16_t *atan2_table;    /* 0x52D7A4 */
+    const ow_particle_globals *particles;
+    int32_t *g_fa265c;             /* 0xFA265C */
+    int32_t *g_fa2684;             /* 0xFA2684 */
+    uint8_t *g_fa2730;             /* 0xFA2730 */
+    int32_t *g_748510;             /* 0x748510 */
+} ow_hud_globals;
+
+int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
+                         int32_t ebx_in, int32_t ecx_in,
+                         const int32_t *view,
+                         const ow_hud_globals *g,
+                         const ow_sound_ops *ops);
+char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
+                               const ow_lstrcpy_ops *ops);
 
 #endif /* OWHOOK_H */

@@ -121,6 +121,937 @@ static int32_t dq(int32_t mode, int32_t bias, uint8_t flags,
     return ow_depth_quantize(depth, &DG);
 }
 
+/* batch 109: COM wrapper fakes + cases */
+static int32_t rs_states[6], rs_values[6], rs_rets[6];
+static void *rs_devs[6];
+static int rs_n;
+static int32_t fake_set_rs(void *dev, int32_t state, int32_t value)
+{
+    int32_t r = rs_rets[rs_n < 5 ? rs_n : 5];
+    if (rs_n < 6) {
+        rs_devs[rs_n] = dev;
+        rs_states[rs_n] = state;
+        rs_values[rs_n] = value;
+    }
+    rs_n++;
+    return r;
+}
+static void *rel_seen[8];
+static int rel_n;
+static int32_t fake_release(void *com)
+{
+    if (rel_n < 8)
+        rel_seen[rel_n] = com;
+    rel_n++;
+    return 1;
+}
+static void *delvp_dev, *delvp_vp;
+static int32_t fake_del_vp(void *dev, void *vp)
+{
+    delvp_dev = dev;
+    delvp_vp = vp;
+    return 3;
+}
+static int32_t caps_ret;
+static uint8_t caps_fill[8];
+static int32_t fake_get_caps(void *dd, void *c1, void *c2)
+{
+    (void)dd;
+    (void)c2;
+    if (caps_ret == 0)
+        memcpy((uint8_t *)c1 + 4, caps_fill, 8);
+    return caps_ret;
+}
+static int32_t regs_eax, regs_va_ok;
+static int regs_n;
+static int32_t fake_regs109(uint32_t va, ow_cb_args *a)
+{
+    regs_n++;
+    regs_va_ok = va == 0x4D470C;
+    regs_eax = a->eax;
+    return 0;
+}
+static int32_t cs_desc[0x6C / 4];
+static int32_t cs_caps_seen[8], cs_back_seen[8];
+static int32_t cs_ret;
+static int cs_n;
+static int32_t fake_create_surface(void *dd, const void *desc,
+                                   void *out_slot)
+{
+    const int32_t *d = (const int32_t *)desc;
+    (void)dd;
+    memcpy(cs_desc, desc, sizeof cs_desc);
+    if (cs_n < 8) {
+        cs_caps_seen[cs_n] = d[0x68 / 4];
+        cs_back_seen[cs_n] = d[0x14 / 4];
+    }
+    *(int32_t *)out_slot = 0x5111;
+    cs_n++;
+    return cs_ret;
+}
+static int32_t clip_ret;
+static int32_t clip_outer_seen;
+static int32_t fake_create_clipper(void *dd, void *out_slot,
+                                   int32_t outer)
+{
+    (void)dd;
+    clip_outer_seen = outer;
+    if (clip_ret == 0)
+        *(int32_t *)out_slot = 0xC111;
+    return clip_ret;
+}
+static void *hwnd_seen;
+static int32_t fake_set_hwnd(void *clip, void *hwnd)
+{
+    (void)clip;
+    hwnd_seen = hwnd;
+    return clip_ret;
+}
+static void *setclip_surf, *setclip_clip;
+static int setclip_n;
+static int32_t fake_set_clipper(void *surf, void *clip)
+{
+    setclip_surf = surf;
+    setclip_clip = clip;
+    setclip_n++;
+    return 7;
+}
+static int32_t getclip_ret;
+static int32_t fake_get_clipper(void *surf, void *out_slot)
+{
+    (void)surf;
+    *(int32_t *)out_slot = 0xC222;
+    return getclip_ret;
+}
+static int32_t msg_which[4], msg_arg[4];
+static int msg_n;
+static int32_t fake_msg_res(int32_t which, int32_t arg)
+{
+    if (msg_n < 4) {
+        msg_which[msg_n] = which;
+        msg_arg[msg_n] = arg;
+    }
+    msg_n++;
+    return 0;
+}
+static const void *cdev_guid;
+static void *cdev_surf;
+static int32_t fake_create_device(void *d3d, const void *guid,
+                                  void *surf, void *out_slot)
+{
+    (void)d3d;
+    cdev_guid = guid;
+    cdev_surf = surf;
+    *(int32_t *)out_slot = 0xD111;
+    return 0;
+}
+static int32_t fake_create_viewport(void *d3d, void *out_slot)
+{
+    (void)d3d;
+    *(int32_t *)out_slot = 0xD222;
+    return 0;
+}
+static void *addvp_vp;
+static int32_t fake_add_viewport(void *dev, void *vp)
+{
+    (void)dev;
+    addvp_vp = vp;
+    return 0;
+}
+static uint8_t vpdata_seen[0x2C];
+static int32_t setvp_ret;
+static int32_t fake_set_viewport2(void *vp, const void *data)
+{
+    (void)vp;
+    memcpy(vpdata_seen, data, sizeof vpdata_seen);
+    return setvp_ret;
+}
+static int32_t fake_set_current_viewport(void *dev, void *vp)
+{
+    (void)dev;
+    (void)vp;
+    return setvp_ret;
+}
+static int32_t fake_set_coop(void *dd, void *hwnd, int32_t flags);
+static int32_t fake_restore(void *dd);
+static int32_t fake_get_wl(void *hwnd, int32_t index);
+static int32_t fake_set_wl(void *hwnd, int32_t index, int32_t value);
+static int32_t fake_show_cursor(int32_t show);
+static int32_t fake_set_dmode(void *dd, int32_t w, int32_t h,
+                              int32_t bpp);
+static int32_t fake_get_attached(void *surf, const void *caps,
+                                 void *out_slot);
+static int32_t fake_get_desc(void *surf, void *desc);
+static int32_t fake_msg_res3(int32_t which, int32_t a, int32_t b,
+                             int32_t c);
+static int32_t fake_create_material(void *d3d, void *out_slot);
+static int32_t fake_get_handle(void *mat, void *dev,
+                               void *out_slot);
+static int32_t fake_material_set(void *mat, const void *data);
+static int32_t fake_set_bg(void *vp, int32_t handle);
+static int32_t fake_set_session_desc(void *dp, const void *desc);
+static int32_t fake_dp_open(void *dp, const void *desc,
+                            int32_t flags);
+static int32_t fake_dp_close(void *dp);
+static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size);
+static int32_t fake_qi(void *com, const void *iid, void *out_slot);
+static int32_t fake_get_dev_caps(void *dev, void *pair);
+static const ow_d3d_ops d3d_test_ops = {
+    fake_set_rs, fake_release, fake_del_vp, fake_get_caps,
+    fake_create_surface, fake_create_clipper, fake_set_hwnd,
+    fake_set_clipper, fake_get_clipper, fake_create_device,
+    fake_create_viewport, fake_add_viewport, fake_set_viewport2,
+    fake_set_current_viewport, fake_set_coop, fake_restore,
+    fake_get_wl, fake_set_wl, fake_show_cursor,
+    fake_set_dmode, fake_get_attached, fake_get_desc,
+    fake_create_material, fake_get_handle, fake_material_set,
+    fake_set_bg, fake_set_session_desc,
+    fake_dp_open, fake_dp_close, fake_get_sdesc,
+    fake_qi, fake_get_dev_caps,
+    fake_msg_res, fake_msg_res3, fake_regs109
+};
+
+static void wr32(uint8_t *p, int32_t off, uint32_t v)
+{
+    memcpy(p + off, &v, 4);
+}
+static uint32_t rd32(const uint8_t *p, int32_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static void d3d109_cases(void)
+{
+    static uint8_t obj[0x60];
+    static uint8_t out[0x460];
+    int32_t cached;
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 0x28, (uint32_t)(uintptr_t)obj + 0x1000);
+    cached = 0;
+    rs_n = 0;
+    rs_rets[0] = 11;
+    rs_rets[1] = 22;
+    expect_i("filter first ret",
+             ow_d3d_set_texture_filter(obj, 1, &cached,
+                                       &d3d_test_ops), 22);
+    expect_i("filter states", rs_states[0] * 100 + rs_states[1],
+             1718);
+    expect_i("filter linear", rs_values[0] + rs_values[1], 4);
+    expect_i("filter cached stored", cached, 1);
+    expect_i("filter cached ret",
+             ow_d3d_set_texture_filter(obj, 1, &cached,
+                                       &d3d_test_ops), 0);
+    expect_i("filter cached ncalls", rs_n, 2);
+    rs_n = 0;
+    (void)ow_d3d_set_texture_filter(obj, 0, &cached,
+                                    &d3d_test_ops);
+    expect_i("filter nearest", rs_values[0] + rs_values[1], 2);
+    /* release device */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 0x44, (uint32_t)(uintptr_t)obj + 0x2000);
+    wr32(obj, 0x48, (uint32_t)(uintptr_t)obj + 0x3000);
+    wr32(obj, 0x2C, (uint32_t)(uintptr_t)obj + 0x4000);
+    wr32(obj, 0x28, (uint32_t)(uintptr_t)obj + 0x1000);
+    rel_n = 0;
+    regs_n = 0;
+    expect_i("release ret", ow_d3d_release_device(obj,
+                                                  &d3d_test_ops),
+             0);
+    expect_i("release count", rel_n, 4);
+    expect_i("release order 1",
+             (int32_t)(uintptr_t)rel_seen[0],
+             (int32_t)(uintptr_t)obj + 0x2000);
+    expect_i("release vp third",
+             (int32_t)(uintptr_t)rel_seen[2],
+             (int32_t)(uintptr_t)obj + 0x4000);
+    expect_i("release dev last",
+             (int32_t)(uintptr_t)rel_seen[3],
+             (int32_t)(uintptr_t)obj + 0x1000);
+    expect_i("release delvp dev",
+             (int32_t)(uintptr_t)delvp_dev,
+             (int32_t)(uintptr_t)obj + 0x1000);
+    expect_i("release zeroed",
+             (int32_t)(rd32(obj, 0x28) + rd32(obj, 0x2C) +
+                       rd32(obj, 0x44) + rd32(obj, 0x48)), 0);
+    expect_i("release middle call", regs_n, 1);
+    expect_i("release middle va", regs_va_ok, 1);
+    expect_i("release residue", regs_eax, 1);
+    memset(obj, 0, sizeof obj);
+    rel_n = 0;
+    expect_i("release empty ret",
+             ow_d3d_release_device(obj, &d3d_test_ops), 0);
+    expect_i("release empty count", rel_n, 0);
+    /* get caps */
+    memset(out, 0x5A, sizeof out);
+    memset(caps_fill, 0, sizeof caps_fill);
+    caps_fill[0] = 1; /* +0x170 bit0 */
+    caps_fill[1] = 0; /* +0x171 bit1 clear */
+    caps_fill[3] = 8; /* +0x173 bit3 */
+    caps_fill[4] = 2; /* +0x174 bit1 */
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    caps_ret = 0;
+    expect_i("caps ret", ow_ddraw_get_caps(obj, out,
+                                            &d3d_test_ops), 0);
+    expect_i("caps size1", (int32_t)rd32(out, 0x16C), 0x16C);
+    expect_i("caps size2", (int32_t)rd32(out, 0x2D8), 0x16C);
+    expect_i("caps f444", (int32_t)rd32(out, 0x444), 1);
+    expect_i("caps f448", (int32_t)rd32(out, 0x448), 1);
+    expect_i("caps f44c", (int32_t)rd32(out, 0x44C), 0);
+    expect_i("caps f450", (int32_t)rd32(out, 0x450), 1);
+    caps_ret = -5;
+    expect_i("caps err passthrough",
+             ow_ddraw_get_caps(obj, out, &d3d_test_ops), -5);
+}
+
+/* batch 110: surface/clipper/device creation */
+static void d3d110_cases(void)
+{
+    static uint8_t obj[0x80];
+    int32_t slot = 0;
+    int32_t counter = 10;
+    float f;
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    cs_ret = 0;
+    cs_n = 0;
+    expect_i("cs ret",
+             ow_ddraw_create_surface(obj, &slot, 640, 480, 0x40,
+                                     2, &counter, &d3d_test_ops), 0);
+    expect_i("cs size", cs_desc[0], 0x6C);
+    expect_i("cs flags", cs_desc[1], 7 | 0x20);
+    expect_i("cs h", cs_desc[2], 480);
+    expect_i("cs w", cs_desc[3], 640);
+    expect_i("cs backbuf", cs_desc[0x14 / 4], 2);
+    expect_i("cs caps", cs_desc[0x68 / 4], 0x40);
+    expect_i("cs counter inc", counter, 11);
+    expect_i("cs slot", slot, 0x5111);
+    expect_i("cs plain flags",
+             ow_ddraw_create_surface(obj, &slot, 0, 0, 1, 0,
+                                     &counter, &d3d_test_ops), 0);
+    expect_i("cs plain flags val", cs_desc[1], 1);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    rel_n = 0;
+    expect_i("rel surf ret",
+             ow_ddraw_release_surface_4ef050(obj, &slot, &counter,
+                                             &d3d_test_ops), 1);
+    expect_i("rel surf counter", counter, 11);
+    expect_i("rel surf slot zero", slot, 0);
+    expect_i("rel surf empty",
+             ow_ddraw_release_surface_4ef050(obj, &slot, &counter,
+                                             &d3d_test_ops), 0);
+    wr32(obj, 8, 0);
+    slot = 0x5111;
+    expect_i("rel surf nodev",
+             ow_ddraw_release_surface_4ef050(obj, &slot, &counter,
+                                             &d3d_test_ops), 0);
+    expect_i("rel surf nodev keeps", slot, 0x5111);
+    /* clipper attach: create + sethwnd + attach */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    wr32(obj, 0x54, 0x4848);
+    wr32(obj, 0x0C, (uint32_t)(uintptr_t)obj + 0x8000);
+    clip_ret = 0;
+    msg_n = 0;
+    setclip_n = 0;
+    expect_i("clip attach ret",
+             ow_surface_attach_clipper(obj, 0xEE, 0x5151,
+                                       &d3d_test_ops), 7);
+    expect_i("clip created", (int32_t)rd32(obj, 0x20), 0xC111);
+    expect_i("clip outer fwd", clip_outer_seen, 0xEE);
+    expect_i("clip hwnd", (int32_t)(uintptr_t)hwnd_seen, 0x4848);
+    expect_i("clip setclip surf",
+             (int32_t)(uintptr_t)setclip_surf,
+             (int32_t)(uintptr_t)obj + 0x8000);
+    /* clipper create failure -> message 0xB */
+    wr32(obj, 0x20, 0);
+    clip_ret = (int32_t)0x800700AA;
+    msg_n = 0;
+    expect_i("clip fail ret",
+             ow_surface_attach_clipper(obj, 0, 0x5151,
+                                       &d3d_test_ops),
+             (int32_t)0x800700AA);
+    expect_i("clip fail msg", msg_which[0], 0xB);
+    expect_i("clip fail arg masked", msg_arg[0], 0x0AA);
+    /* pre-existing clipper + no surface -> ESI residue */
+    clip_ret = 0;
+    wr32(obj, 0x20, 0xC333);
+    wr32(obj, 0x0C, 0);
+    expect_i("clip residue",
+             ow_surface_attach_clipper(obj, 0, 0x5151,
+                                       &d3d_test_ops), 0x5151);
+    /* detach */
+    wr32(obj, 0x0C, (uint32_t)(uintptr_t)obj + 0x8000);
+    getclip_ret = 0;
+    setclip_n = 0;
+    rel_n = 0;
+    expect_i("detach ret",
+             ow_surface_detach_clipper_4ef3d4(obj, 0x5151,
+                                              &d3d_test_ops), 7);
+    expect_i("detach null set",
+             (int32_t)(uintptr_t)setclip_clip, 0);
+    expect_i("detach released",
+             (int32_t)(uintptr_t)rel_seen[0], 0xC333);
+    expect_i("detach zeroed", (int32_t)rd32(obj, 0x20), 0);
+    /* create device */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 0x24, (uint32_t)(uintptr_t)obj + 0xA000);
+    wr32(obj, 0x14, (uint32_t)(uintptr_t)obj + 0xB000);
+    wr32(obj, 0x58, 640);
+    wr32(obj, 0x5C, 480);
+    {
+        ow_d3d_create_globals cg;
+        cg.helper_arg = (const void *)(uintptr_t)0x1355958;
+        regs_n = 0;
+        setvp_ret = 0;
+        expect_i("cdev ret",
+                 ow_d3d_create_device(obj, &cg, &d3d_test_ops), 0);
+        expect_i("cdev guid", (int32_t)(uintptr_t)cdev_guid,
+                 (int32_t)(uintptr_t)(obj + 0x34));
+        expect_i("cdev surf", (int32_t)(uintptr_t)cdev_surf,
+                 (int32_t)(uintptr_t)obj + 0xB000);
+        expect_i("cdev dev stored", (int32_t)rd32(obj, 0x28),
+                 0xD111);
+        expect_i("cdev vp stored", (int32_t)rd32(obj, 0x2C),
+                 0xD222);
+        expect_i("cdev addvp", (int32_t)(uintptr_t)addvp_vp,
+                 0xD222);
+        expect_i("cdev vp w", (int32_t)rd32(vpdata_seen, 0x0C),
+                 640);
+        memcpy(&f, vpdata_seen + 0x1C, 4);
+        expect_i("cdev vp wf", f == 640.0f, 1);
+        memcpy(&f, vpdata_seen + 0x28, 4);
+        expect_i("cdev vp one", f == 1.0f, 1);
+        expect_i("cdev regs calls", regs_n, 3);
+        setvp_ret = -9;
+        expect_i("cdev setvp err",
+                 ow_d3d_create_device(obj, &cg, &d3d_test_ops), -9);
+    }
+}
+
+/* batch 111: display_set_mode */
+static uint32_t sm_vas[32];
+static int sm_n;
+static int32_t sm_ret_fullscreen, sm_ret_dialog, sm_ret_2b8;
+static int32_t sm_regs(uint32_t va, ow_cb_args *a)
+{
+    (void)a;
+    if (sm_n < 32)
+        sm_vas[sm_n] = va;
+    sm_n++;
+    if (va == 0x4EF420)
+        return sm_ret_fullscreen;
+    if (va == 0x4D94F8)
+        return sm_ret_dialog;
+    if (va == 0x4EF2B8)
+        return sm_ret_2b8;
+    return 0;
+}
+static int sm_has_va(uint32_t va)
+{
+    int i;
+    for (i = 0; i < sm_n && i < 32; i++)
+        if (sm_vas[i] == va)
+            return 1;
+    return 0;
+}
+static int32_t coop_ret;
+static int coop_n;
+static int32_t fake_set_coop(void *dd, void *hwnd, int32_t flags)
+{
+    (void)dd;
+    (void)hwnd;
+    (void)flags;
+    coop_n++;
+    return coop_ret;
+}
+static int restore_n;
+static int32_t fake_restore(void *dd)
+{
+    (void)dd;
+    restore_n++;
+    return 0;
+}
+static int32_t fake_get_wl(void *hwnd, int32_t index)
+{
+    (void)hwnd;
+    (void)index;
+    return -1;
+}
+static int32_t setwl_value;
+static int32_t fake_set_wl(void *hwnd, int32_t index, int32_t value)
+{
+    (void)hwnd;
+    (void)index;
+    setwl_value = value;
+    return 0x1111;
+}
+static int32_t cursor_seen;
+static int cursor_n;
+static int32_t fake_show_cursor(int32_t show)
+{
+    cursor_seen = show;
+    cursor_n++;
+    return 0;
+}
+
+static void setmode111_cases(void)
+{
+    static uint8_t obj[0x100];
+    static const int32_t modes[9] = {
+        800, 600, 16, 640, 480, 16, 320, 240, 8
+    };
+    ow_set_mode_globals g;
+    ow_d3d_create_globals cg;
+    ow_d3d_ops ops = d3d_test_ops;
+    int32_t mcount = 3;
+    int32_t d3d_flag = 0;
+    int32_t coop_cache = 0;
+    int32_t armed = 0;
+    ops.call_regs = sm_regs;
+    ops.set_cooperative_level = fake_set_coop;
+    ops.restore_display_mode = fake_restore;
+    ops.get_window_long = fake_get_wl;
+    ops.set_window_long = fake_set_wl;
+    ops.show_cursor = fake_show_cursor;
+    cg.helper_arg = (const void *)(uintptr_t)0x1355958;
+    g.mode_count = &mcount;
+    g.mode_table = modes;
+    g.d3d_flag = &d3d_flag;
+    g.coop_cache = &coop_cache;
+    g.disc_armed = &armed;
+    g.disc_jmp = NULL;
+    g.create_g = &cg;
+    /* windowed happy path */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    wr32(obj, 0x54, 0x4848);
+    wr32(obj, 0x78, 5);
+    wr32(obj, 0x7C, 7);
+    sm_n = 0;
+    sm_ret_2b8 = 7;
+    coop_ret = 0;
+    coop_n = 0;
+    restore_n = 0;
+    msg_n = 0;
+    setclip_n = 0;
+    expect_i("sm ret edi",
+             ow_display_set_mode(obj, 640, 480, 16, &g, &ops), 7);
+    expect_i("sm index", (int32_t)rd32(obj, 0), 1);
+    expect_i("sm w stored", (int32_t)rd32(obj, 0x58), 640);
+    expect_i("sm h stored", (int32_t)rd32(obj, 0x5C), 480);
+    expect_i("sm bpp stored", (int32_t)rd32(obj, 0x64), 16);
+    expect_i("sm x extent", (int32_t)rd32(obj, 0x80), 645);
+    expect_i("sm y extent", (int32_t)rd32(obj, 0x84), 487);
+    expect_i("sm style", setwl_value,
+             (int32_t)(0x7F35FFFFu | 0x00CA0000u));
+    expect_i("sm coop set", coop_n, 1);
+    expect_i("sm coop cache", coop_cache, 8);
+    expect_i("sm restore", restore_n, 1);
+    expect_i("sm no msg", msg_n, 0);
+    expect_i("sm tail 40350", sm_has_va(0x4F0350), 1);
+    /* coop failure -> message + insert_disc (disarmed) */
+    coop_cache = 0;
+    coop_ret = 0x1234;
+    msg_n = 0;
+    (void)ow_display_set_mode(obj, 640, 480, 16, &g, &ops);
+    expect_i("sm coop fail msg", msg_which[0], 9);
+    expect_i("sm coop fail arg", msg_arg[0], 0x234);
+    /* fullscreen path */
+    wr32(obj, 0x70, 1);
+    sm_ret_fullscreen = 0;
+    sm_ret_dialog = 0;
+    sm_n = 0;
+    cursor_n = 0;
+    expect_i("sm fs ret",
+             ow_display_set_mode(obj, 640, 480, 16, &g, &ops), 0);
+    expect_i("sm fs cursor flag", (int32_t)rd32(obj, 0x90), 1);
+    expect_i("sm fs showcursor", cursor_seen, 1);
+    expect_i("sm fs corrections", sm_has_va(0x4E1024), 1);
+    sm_ret_fullscreen = 5;
+    expect_i("sm fs fail ret",
+             ow_display_set_mode(obj, 640, 480, 16, &g, &ops), 5);
+    /* d3d path: release first, create at tail */
+    wr32(obj, 0x70, 0);
+    d3d_flag = 1;
+    wr32(obj, 0x24, (uint32_t)(uintptr_t)obj + 0xA000);
+    wr32(obj, 0x14, (uint32_t)(uintptr_t)obj + 0xB000);
+    setvp_ret = 0;
+    sm_ret_2b8 = 0;
+    expect_i("sm d3d ret",
+             ow_display_set_mode(obj, 640, 480, 16, &g, &ops), 0);
+    expect_i("sm d3d dev created", (int32_t)rd32(obj, 0x28),
+             0xD111);
+    expect_i("sm d3d fitmem", sm_has_va(0x4D4024), 1);
+}
+
+/* batch 112: flip chain / fullscreen / windowed / pair */
+static int32_t dmode_ret;
+static int32_t dmode_w, dmode_h, dmode_bpp;
+static int32_t fake_set_dmode(void *dd, int32_t w, int32_t h,
+                              int32_t bpp)
+{
+    (void)dd;
+    dmode_w = w;
+    dmode_h = h;
+    dmode_bpp = bpp;
+    return dmode_ret;
+}
+static int32_t attached_ret;
+static int32_t fake_get_attached(void *surf, const void *caps,
+                                 void *out_slot)
+{
+    (void)surf;
+    (void)caps;
+    *(int32_t *)out_slot = 0xBB;
+    return attached_ret;
+}
+static uint8_t desc_byte1;
+static int32_t fake_get_desc(void *surf, void *desc)
+{
+    (void)surf;
+    memset(desc, 0, 0x6C);
+    ((uint8_t *)desc)[1] = desc_byte1;
+    return 0;
+}
+static int32_t msg3_which;
+static int32_t fake_msg_res3(int32_t which, int32_t a, int32_t b,
+                             int32_t c)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    msg3_which = which;
+    return 0;
+}
+
+static void flip112_cases(void)
+{
+    static uint8_t obj[0x100];
+    ow_display_globals g;
+    ow_d3d_ops ops = d3d_test_ops;
+    int32_t d3d = 1, f4028 = 0, f5ba4 = 0, f4020 = 1;
+    int32_t coop = 0, counter = 0, armed = 0;
+    ops.call_regs = sm_regs;
+    ops.set_cooperative_level = fake_set_coop;
+    ops.restore_display_mode = fake_restore;
+    ops.get_window_long = fake_get_wl;
+    ops.set_window_long = fake_set_wl;
+    ops.show_cursor = fake_show_cursor;
+    g.d3d_flag = &d3d;
+    g.coop_cache = &coop;
+    g.surf_counter = &counter;
+    g.flag_1354028 = &f4028;
+    g.flag_1355ba4 = &f5ba4;
+    g.flag_1354020 = &f4020;
+    g.disc_armed = &armed;
+    g.disc_jmp = NULL;
+    /* flip chain happy path with complex back buffer */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    wr32(obj, 0x58, 640);
+    wr32(obj, 0x5C, 480);
+    cs_ret = 0;
+    cs_n = 0;
+    attached_ret = 0;
+    desc_byte1 = 0x40;
+    expect_i("flip ret",
+             ow_display_create_flip_chain(obj, &g, &ops), 0);
+    expect_i("flip caps", cs_caps_seen[0], 0x2000 | 0x4218);
+    expect_i("flip backbuf", cs_back_seen[0], 2);
+    expect_i("flip surf", (int32_t)rd32(obj, 0x0C), 0x5111);
+    expect_i("flip marker 3", obj[0x74], 3);
+    /* gated: E_FAIL unique path still attaches */
+    f4028 = 1;
+    cs_n = 0;
+    expect_i("flip gated ret",
+             ow_display_create_flip_chain(obj, &g, &ops), 0);
+    expect_i("flip gated tries", cs_n, 2);
+    f4028 = 0;
+    /* surface pair (windowed) */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    wr32(obj, 0x58, 320);
+    wr32(obj, 0x5C, 200);
+    wr32(obj, 0x70, 1);
+    expect_i("pair ret",
+             ow_display_surface_pair_4ef2b8(obj, &g, &ops), 0);
+    expect_i("pair second caps", cs_desc[0x68 / 4], 0x2800);
+    expect_i("pair byte74", obj[0x74], 1);
+    /* fullscreen */
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    wr32(obj, 0x54, 0x4848);
+    wr32(obj, 0x58, 640);
+    wr32(obj, 0x5C, 480);
+    wr32(obj, 0x64, 16);
+    wr32(obj, 0x0C, (uint32_t)(uintptr_t)obj + 0x8000);
+    coop_ret = 0;
+    coop_n = 0;
+    dmode_ret = 0;
+    setclip_n = 0;
+    expect_i("fs ret", ow_display_set_fullscreen(obj, &g, &ops),
+             0);
+    expect_i("fs flag70", (int32_t)rd32(obj, 0x70), 1);
+    expect_i("fs style", setwl_value,
+             (int32_t)(0x7F35FFFFu | 0x80000000u));
+    expect_i("fs coop 13", coop, 0x13);
+    expect_i("fs mode w", dmode_w, 640);
+    expect_i("fs mode bpp", dmode_bpp, 16);
+    expect_i("fs attached", setclip_n, 1);
+    /* SetDisplayMode failure -> message 5 */
+    dmode_ret = (int32_t)0x80000123;
+    msg3_which = 0;
+    (void)ow_display_set_fullscreen(obj, &g, &ops);
+    expect_i("fs fail msg5", msg3_which, 5);
+    dmode_ret = 0;
+    /* windowed twin */
+    coop = 0;
+    expect_i("win ret",
+             ow_display_set_windowed_4ef210(obj, &g, &ops), 0);
+    expect_i("win flag70", (int32_t)rd32(obj, 0x70), 0);
+    expect_i("win coop 8", coop, 8);
+    /* cursor gate */
+    cursor_n = 0;
+    wr32(obj, 0x90, 0);
+    expect_i("cursor old",
+             ow_display_set_cursor_4ef1f0(obj, 1, &ops), 0);
+    expect_i("cursor shown", cursor_seen, 1);
+    expect_i("cursor same no call",
+             ow_display_set_cursor_4ef1f0(obj, 1, &ops), 1);
+    expect_i("cursor call count", cursor_n, 1);
+}
+
+/* batch 113: d3d_viewport_setup */
+static int32_t cmat_ret;
+static int cmat_n;
+static int32_t fake_create_material(void *d3d, void *out_slot)
+{
+    (void)d3d;
+    cmat_n++;
+    if (cmat_ret == 0)
+        *(int32_t *)out_slot = 0xAA00 + cmat_n;
+    return cmat_ret;
+}
+static int32_t handle_val;
+static int32_t fake_get_handle(void *mat, void *dev,
+                               void *out_slot)
+{
+    (void)mat;
+    (void)dev;
+    *(int32_t *)out_slot = handle_val;
+    return 0;
+}
+static uint8_t mat_seen[0x50];
+static uint8_t mat_first[0x50];
+static int mat_n;
+static int32_t fake_material_set(void *mat, const void *data)
+{
+    (void)mat;
+    if (mat_n == 0)
+        memcpy(mat_first, data, sizeof mat_first);
+    memcpy(mat_seen, data, sizeof mat_seen);
+    mat_n++;
+    return 0;
+}
+static int32_t bg_handle;
+static int32_t fake_set_bg(void *vp, int32_t handle)
+{
+    (void)vp;
+    bg_handle = handle;
+    return 0;
+}
+static int32_t fake_set_session_desc(void *dp, const void *desc)
+{
+    (void)dp;
+    (void)desc;
+    return 0;
+}
+static int32_t fake_dp_open(void *dp, const void *desc,
+                            int32_t flags)
+{
+    (void)dp;
+    (void)desc;
+    (void)flags;
+    return 0;
+}
+static int32_t fake_dp_close(void *dp)
+{
+    (void)dp;
+    return 0;
+}
+static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size)
+{
+    (void)dp;
+    (void)buf;
+    *size = 0x50;
+    return 0;
+}
+static int32_t qi_ret;
+static const void *qi_iid_seen;
+static int32_t fake_qi(void *com, const void *iid, void *out_slot)
+{
+    (void)com;
+    qi_iid_seen = iid;
+    if (qi_ret == 0)
+        *(int32_t *)out_slot = 0xD3D0;
+    return qi_ret;
+}
+static uint8_t caps_src[0x198];
+static int32_t devcaps_ret;
+static int32_t fake_get_dev_caps(void *dev, void *pair)
+{
+    (void)dev;
+    if (devcaps_ret == 0)
+        memcpy(pair, caps_src, 0x198);
+    return devcaps_ret;
+}
+static int32_t query_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4E7E84) {
+        *(uint8_t *)(uintptr_t)(a->eax) = 0x7F;
+        return 0;
+    }
+    return fake_regs109(va, a);
+}
+
+static void query118_cases(void)
+{
+    static uint8_t obj[0x80];
+    static uint8_t state[0x90];
+    static uint8_t dest[0x1D8];
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = query_regs;
+    memset(obj, 0x5A, sizeof obj);
+    memset(state, 0x5A, sizeof state);
+    wr32(obj, 8, (uint32_t)(uintptr_t)obj + 0x9000);
+    qi_ret = 0;
+    expect_i("query ret",
+             ow_d3d_query(obj, state,
+                          (const void *)(uintptr_t)0x526644, &ops),
+             0);
+    expect_i("query d3d stored", (int32_t)rd32(obj, 0x24), 0xD3D0);
+    expect_i("query dev zeroed", (int32_t)rd32(obj, 0x28), 0);
+    expect_i("query filter cache", (int32_t)rd32(state, 4), 1);
+    expect_i("query fog byte", (int32_t)rd32(state, 0x2C), 0x7F);
+    expect_i("query magic", (int32_t)rd32(state, 0x40),
+             (int32_t)0x3B79096C);
+    expect_i("query iid fwd", (int32_t)(uintptr_t)qi_iid_seen,
+             0x526644);
+    /* release all */
+    wr32(obj, 0x28, (uint32_t)(uintptr_t)obj + 0x1000);
+    wr32(obj, 0x2C, (uint32_t)(uintptr_t)obj + 0x2000);
+    wr32(obj, 0x44, (uint32_t)(uintptr_t)obj + 0x3000);
+    wr32(obj, 0x48, (uint32_t)(uintptr_t)obj + 0x4000);
+    wr32(obj, 0x30, (uint32_t)(uintptr_t)obj + 0x5000);
+    /* [obj+0x24] still holds 0xD3D0 from query (int, not ptr) */
+    rel_n = 0;
+    expect_i("relall ret",
+             ow_d3d_release_all_4f06ac(obj, &ops), 0);
+    expect_i("relall count", rel_n, 6);
+    expect_i("relall zeroed30", (int32_t)rd32(obj, 0x30), 0);
+    /* device caps: second struct chosen when first is empty */
+    memset(caps_src, 0, sizeof caps_src);
+    caps_src[0xCC + 0x6D] = 0x81;
+    caps_src[0xCC + 0x81] = 0x70;
+    memset(dest, 0x5A, sizeof dest);
+    devcaps_ret = 0;
+    expect_i("devcaps ret",
+             ow_d3d_get_device_caps_4f06ec(obj, dest, state,
+                                           &ops), 0);
+    expect_i("devcaps pick second", (int32_t)rd32(dest, 0x198), 0);
+    expect_i("devcaps flag19c", (int32_t)rd32(dest, 0x19C), 1);
+    expect_i("devcaps defaults", (int32_t)rd32(dest, 0x1B4), 0x20);
+    expect_i("devcaps def100", (int32_t)rd32(dest, 0x1AC), 0x100);
+    expect_i("devcaps state5c", (int32_t)rd32(state, 0x5C), 1);
+    expect_i("devcaps state78", (int32_t)rd32(state, 0x78), 0);
+    devcaps_ret = -3;
+    expect_i("devcaps err",
+             ow_d3d_get_device_caps_4f06ec(obj, dest, state,
+                                           &ops), -3);
+}
+static int32_t vp_regs(uint32_t va, ow_cb_args *a)
+{
+    if (sm_n < 32)
+        sm_vas[sm_n] = va;
+    sm_n++;
+    if (va == 0x4E1C5C)
+        return 0x112233;
+    if (va == 0x4F11A0) {
+        regs_eax = a->edx * 65536 + a->ebx * 256 + a->ecx;
+        return 0;
+    }
+    return 0;
+}
+
+static const double vp_byte_scale = 0.00392156862745098;
+
+static void vp113_cases(void)
+{
+    static uint8_t obj[0x80];
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = vp_regs;
+    memset(obj, 0, sizeof obj);
+    wr32(obj, 0x24, (uint32_t)(uintptr_t)obj + 0xA000);
+    wr32(obj, 0x28, (uint32_t)(uintptr_t)obj + 0x1000);
+    wr32(obj, 0x2C, (uint32_t)(uintptr_t)obj + 0x2000);
+    cmat_ret = 0;
+    cmat_n = 0;
+    mat_n = 0;
+    handle_val = 0xBEEF;
+    sm_n = 0;
+    expect_i("vp ret",
+             ow_d3d_viewport_setup(obj, &vp_byte_scale, &ops), 0);
+    expect_i("vp mat44", (int32_t)rd32(obj, 0x44), 0xAA01);
+    expect_i("vp mat48", (int32_t)rd32(obj, 0x48), 0xAA02);
+    {
+        float fr, fg;
+        memcpy(&fr, mat_first + 4, 4);
+        memcpy(&fg, mat_first + 8, 4);
+        expect_i("vp colour bytes",
+                 fr > 0.066f && fr < 0.067f &&
+                 fg > 0.133f && fg < 0.134f, 1);
+    }
+    expect_i("vp bg handle", bg_handle, 0xBEEF);
+    expect_i("vp handle stored", (int32_t)rd32(obj, 0x4C),
+             0xBEEF);
+    expect_i("vp mat size", (int32_t)rd32(mat_seen, 0), 0x50);
+    expect_i("vp mat ramp", (int32_t)rd32(mat_seen, 0x4C), 0x10);
+    {
+        float f;
+        memcpy(&f, mat_seen + 4, 4);
+        expect_i("vp mat diffuse", f == 1.0f, 1);
+    }
+    cmat_ret = -4;
+    expect_i("vp create fail",
+             ow_d3d_viewport_setup(obj, &vp_byte_scale, &ops), -4);
+    /* batch 114: background colour setter */
+    memset(obj, 0, sizeof obj);
+    expect_i("bg no material",
+             ow_d3d_set_background_colour_4f11a0(
+                 obj, 255, 128, 0, &vp_byte_scale, &ops),
+             (int32_t)0x80004005);
+    wr32(obj, 0x44, (uint32_t)(uintptr_t)obj + 0x3000);
+    expect_i("bg no viewport",
+             ow_d3d_set_background_colour_4f11a0(
+                 obj, 255, 128, 0, &vp_byte_scale, &ops), 0);
+    wr32(obj, 0x2C, (uint32_t)(uintptr_t)obj + 0x2000);
+    expect_i("bg set ret",
+             ow_d3d_set_background_colour_4f11a0(
+                 obj, 255, 128, 0, &vp_byte_scale, &ops), 0);
+    {
+        float f;
+        memcpy(&f, mat_seen + 4, 4);
+        expect_i("bg red 1.0", f == 1.0f, 1);
+        memcpy(&f, mat_seen + 8, 4);
+        expect_i("bg green half", f > 0.501f && f < 0.502f, 1);
+        memcpy(&f, mat_seen + 0x0C, 4);
+        expect_i("bg blue 0", f == 0.0f, 1);
+    }
+    expect_i("bg ramp", (int32_t)rd32(mat_seen, 0x4C), 1);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -355,6 +1286,13 @@ int main(void)
         (void)ow_dd_enum_modes_callback((const uint8_t *)desc, ctx);
         expect_i("ddenum full skip", (int32_t)ctx[0], 30);
     }
+
+    d3d109_cases();
+    d3d110_cases();
+    setmode111_cases();
+    flip112_cases();
+    vp113_cases();
+    query118_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

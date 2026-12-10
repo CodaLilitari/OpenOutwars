@@ -451,6 +451,17 @@ int main(int argc, char **argv)
     eve86_cases();
     snd89_cases();
     lead99_cases();
+    rst103_cases();
+    fwd104_cases();
+    find105_cases();
+    sel106_cases();
+    snd107_cases();
+    nuke108_cases();
+    sess115_cases();
+    host116_cases();
+    init119_cases();
+    spawn120_cases();
+    hud121_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -2006,12 +2017,16 @@ static int snd_ncalls;
 static uint32_t snd_va[24];
 static int32_t snd_edx[24], snd_ebx[24], snd_retq[24];
 static int32_t snd_eax_seen;
+static int32_t snd_ecx_seen, snd_stack0, snd_stack1;
 static char snd_load_path[64];
 static int snd_pos;
 static int32_t fake_snd_regs(uint32_t va, ow_cb_args *a)
 {
     int32_t r = snd_retq[snd_pos < 23 ? snd_pos : 23];
     snd_eax_seen = a->eax;
+    snd_ecx_seen = a->ecx;
+    snd_stack0 = a->stack[0];
+    snd_stack1 = a->stack[1];
     if (va == 0x4828A8u)
         strcpy((char *)(uintptr_t)a->eax, "oasis02");
     if (va == 0x4D1EC8u)
@@ -2818,6 +2833,1027 @@ static int32_t fake_lead_regs(uint32_t va, ow_cb_args *a)
     return 0;
 }
 static const ow_sound_ops lead_ops = { fake_lead_regs };
+
+static void rst103_cases(void)
+{
+    static int32_t block4[0x104];
+    static int32_t stats[128];
+    static int32_t mats[130];
+    static char strings[0x800];
+    ow_reset_all_globals g;
+    static const uint32_t no_ins = 0;
+    ow_end_queue_globals q;
+    int32_t eb5e4 = 9, eb5e8 = 9, eaf40 = 9, eaf3c = 9;
+    int32_t handle = 0x1234;
+    uint16_t wac34 = 9;
+    int i;
+    memset(&g, 0, sizeof g);
+    g.zero_b5e4 = &eb5e4;
+    g.zero_b5e8 = &eb5e8;
+    g.zero_af40 = &eaf40;
+    g.zero_af3c = &eaf3c;
+    g.handle_slot = &handle;
+    g.string_block = strings;
+    g.word_ac34 = &wac34;
+    g.block_b1d8 = block4;
+    g.stat_a = stats;
+    g.stat_b = stats + 64;
+    g.matrix_a = mats;
+    g.matrix_b = mats + 65;
+    memset(block4, 0x5A, sizeof block4);
+    memset(stats, 0x5A, sizeof stats);
+    memset(mats, 0x5A, sizeof mats);
+    memset(strings, 0, sizeof strings);
+    memset(&q, 0, sizeof q);
+    {
+        static uint8_t qentries[0x30];
+        static int32_t qcount;
+        static uint8_t qflag;
+        memset(qentries, 0x77, sizeof qentries);
+        qcount = 2;
+        qflag = 1;
+        q.entries = qentries;
+        q.count = &qcount;
+        q.flag = &qflag;
+    }
+    sl_canned = "R";
+    sl_load_calls = 0;
+    ow_game_reset_all(&g, &snd_ops, &sl85_ops, &QG, &no_ins);
+    expect_i("rst zeros", eb5e4 + eb5e8 + eaf40 + eaf3c, 0);
+    expect_i("rst str loads", sl_load_calls, 15);
+    expect_i("rst string block", strings[0], 'R');
+    expect_i("rst word ac34", wac34, 0);
+    expect_i("rst block first zeroed last", block4[0], 0);
+    expect_i("rst block zeroed", block4[1], 0);
+    expect_i("rst block mid", block4[0x80], 0);
+    expect_i("rst stat zeroed", stats[3] + stats[64 + 3], 0);
+    expect_i("rst queue cleared", q_count, 0);
+    for (i = 1; i < 65; i++)
+        if (mats[i] != 0 || mats[65 + i] != 0)
+            break;
+    expect_i("rst matrices zeroed", i, 65);
+    expect_i("rst matrix idx0 kept", mats[0] != 0 && mats[65] != 0,
+             1);
+}
+
+/* batch 104: small getters + net forwarders */
+static uint8_t fwd_gnet[0x20];
+static uint8_t fwd_obj[0x220];
+static int32_t fwd_dword;
+static void *lock_handle_seen;
+static int32_t lock_ms_seen;
+static int lock_calls, unlock_calls;
+static int32_t fake_wait_single(void *h, int32_t ms)
+{
+    lock_handle_seen = h;
+    lock_ms_seen = ms;
+    lock_calls++;
+    return 0;
+}
+static int32_t fake_release_mutex(void *h)
+{
+    lock_handle_seen = h;
+    unlock_calls++;
+    return 1;
+}
+static const ow_net_lock_ops fwd_lock_ops = {
+    fake_wait_single, fake_release_mutex
+};
+
+static void fwd104_cases(void)
+{
+    ow_net_fwd_globals g;
+    int32_t slot = -77;
+    memset(fwd_gnet, 0, sizeof fwd_gnet);
+    memset(fwd_obj, 0, sizeof fwd_obj);
+    *(int32_t *)(fwd_gnet + 0x14) = 3;
+    *(int32_t *)(fwd_gnet + 0x8) = -9;
+    *(int32_t *)(fwd_obj + 0x48) = 111;
+    *(int32_t *)(fwd_obj + 0x50) = 222;
+    *(int32_t *)(fwd_obj + 0x5C) = 5;
+    *(int32_t *)(fwd_obj + 0x208) = (int32_t)(uintptr_t)&slot;
+    fwd_dword = 4242;
+    g.g_net = fwd_gnet;
+    g.net_obj = fwd_obj;
+    g.dword_71eaa0 = &fwd_dword;
+    expect_i("fwd display obj",
+             (int32_t)(uintptr_t)ow_display_obj_47adc0(
+                 (void *)(uintptr_t)0x748534), 0x748534);
+    expect_i("fwd global 47adc8", ow_global_47adc8(&slot), -77);
+    expect_i("fwd game active", ow_net_game_active(&g), 3);
+    expect_i("fwd field8", ow_net_field8_4555d0(&g), -9);
+    expect_i("fwd global bc", ow_net_global_4555bc(&g), 4242);
+    expect_i("fwd field48", ow_net_field48_4555c4(&g), 111);
+    expect_i("fwd cond a4 on", ow_net_cond_4555a4(&g), 222);
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 909;
+    expect_i("fwd cond 584 on",
+             ow_net_cond_455584(7, &g, &snd_ops), 909);
+    expect_i("fwd cond 584 va", (int32_t)snd_va[0],
+             (int32_t)0x4F5C88);
+    expect_i("fwd cond 584 edx", snd_edx[0], 7);
+    expect_i("fwd cond 584 eax obj", snd_eax_seen,
+             (int32_t)(uintptr_t)fwd_obj);
+    *(int32_t *)(fwd_gnet + 0x14) = 0;
+    expect_i("fwd cond a4 off", ow_net_cond_4555a4(&g), 0);
+    snd_ncalls = 0;
+    expect_i("fwd cond 584 off",
+             ow_net_cond_455584(7, &g, &snd_ops), 0);
+    expect_i("fwd cond 584 off ncalls", snd_ncalls, 0);
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 3131;
+    expect_i("fwd find98", ow_net_find98_4555dc(2, &g, &snd_ops),
+             3131);
+    expect_i("fwd find98 va", (int32_t)snd_va[0],
+             (int32_t)0x4F5BD4);
+    expect_i("fwd find98 edx", snd_edx[0], 2);
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 1;
+    expect_i("fwd role", ow_net_role_455630(4, &g, &snd_ops), 1);
+    expect_i("fwd role va", (int32_t)snd_va[0],
+             (int32_t)0x4F5E5C);
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 2;
+    expect_i("fwd local player",
+             ow_net_local_player(&g, &snd_ops), 2);
+    expect_i("fwd local edx from 5c", snd_edx[0], 5);
+    ow_net_split_4f70e8(fwd_obj, (int32_t)0xABCD1234);
+    expect_i("fwd split 6c", *(int32_t *)(fwd_obj + 0x6C),
+             (int32_t)0xABCD1234);
+    expect_i("fwd split 60", *(int32_t *)(fwd_obj + 0x60), 0x1234);
+    expect_i("fwd split 5c", *(int32_t *)(fwd_obj + 0x5C), 0xABCD);
+    *(int32_t *)(fwd_obj + 0x6C) = (int32_t)0xDEADBEEF;
+    expect_i("fwd combine", ow_net_combine_4f7100(fwd_obj),
+             (int32_t)0xABCD1234);
+    expect_i("fwd combine stored", *(int32_t *)(fwd_obj + 0x6C),
+             (int32_t)0xABCD1234);
+    lock_calls = 0;
+    unlock_calls = 0;
+    expect_i("fwd lock ret",
+             ow_net_lock_4f714c(fwd_obj, &fwd_lock_ops), 0);
+    expect_i("fwd lock ms", lock_ms_seen, -1);
+    expect_i("fwd lock handle",
+             (int32_t)(uintptr_t)lock_handle_seen,
+             (int32_t)(uintptr_t)&slot);
+    expect_i("fwd unlock ret",
+             ow_net_unlock_4f7164(fwd_obj, &fwd_lock_ops), 1);
+    expect_i("fwd unlock calls", unlock_calls, 1);
+}
+
+/* batch 105: session slot finders/setters */
+static uint8_t f105_obj[8 + 8 * 4];
+static uint8_t f105_slots[8][0x130];
+
+static void f105_setup(void)
+{
+    int i;
+    memset(f105_obj, 0, sizeof f105_obj);
+    memset(f105_slots, 0, sizeof f105_slots);
+    for (i = 0; i < 8; i++) {
+        *(int32_t *)(f105_obj + 8 + i * 4) =
+            (int32_t)(uintptr_t)f105_slots[i];
+        *(int32_t *)(f105_slots[i] + 0x00) = 1000 + i;
+        *(int32_t *)(f105_slots[i] + 0x08) = 2000 + i;
+        *(int32_t *)(f105_slots[i] + 0x0C) = 7 - i;
+        *(int32_t *)(f105_slots[i] + 0x10) = 0xABCD;
+        *(int32_t *)(f105_slots[i] + 0x118) = 3000 + i;
+        *(int32_t *)(f105_slots[i] + 0x11C) = 3100 + i;
+        *(int32_t *)(f105_slots[i] + 0x120) = 3200 + i;
+        *(int32_t *)(f105_slots[i] + 0x124) = 3300 + i;
+    }
+    *(int32_t *)(f105_slots[7] + 0x0C) = 99; /* id 0 absent */
+}
+
+static void find105_cases(void)
+{
+    int32_t s3 = (int32_t)(uintptr_t)f105_slots[3];
+    f105_setup();
+    expect_i("f105 b44 hit",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b44(f105_obj, 4),
+             s3);
+    expect_i("f105 b44 miss",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b44(f105_obj, 0),
+             0);
+    expect_i("f105 b44 range hi",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b44(f105_obj, 8),
+             0);
+    expect_i("f105 b44 range neg",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b44(f105_obj, -1),
+             0);
+    expect_i("f105 b78 hit",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b78(f105_obj,
+                                                         1003),
+             s3);
+    expect_i("f105 b78 miss",
+             (int32_t)(uintptr_t)ow_net_find_slot_4f5b78(f105_obj,
+                                                         9999),
+             0);
+    expect_i("f105 ba0",
+             (int32_t)(uintptr_t)ow_net_find98_4f5ba0(f105_obj, 1003),
+             s3 + 0x98);
+    expect_i("f105 bd4",
+             (int32_t)(uintptr_t)ow_net_find98_4f5bd4(f105_obj, 4),
+             s3 + 0x98);
+    expect_i("f105 bd4 miss",
+             (int32_t)(uintptr_t)ow_net_find98_4f5bd4(f105_obj, 0),
+             0);
+    expect_i("f105 c14",
+             (int32_t)(uintptr_t)ow_net_find18_4f5c14(f105_obj, 1003),
+             s3 + 0x18);
+    expect_i("f105 c48",
+             (int32_t)(uintptr_t)ow_net_find18_4f5c48(f105_obj, 4),
+             s3 + 0x18);
+    expect_i("f105 c88", ow_net_find0_4f5c88(f105_obj, 4), 1003);
+    expect_i("f105 c88 miss", ow_net_find0_4f5c88(f105_obj, 0), -1);
+    expect_i("f105 cc8", ow_net_findc_4f5cc8(f105_obj, 1003), 4);
+    expect_i("f105 cc8 miss", ow_net_findc_4f5cc8(f105_obj, 9999),
+             -1);
+    expect_i("f105 cfc", ow_net_find10_4f5cfc(f105_obj, 4), 0xABCD);
+    expect_i("f105 cfc miss", ow_net_find10_4f5cfc(f105_obj, 0), 0);
+    expect_i("f105 d3c", ow_net_find10_4f5d3c(f105_obj, 1003),
+             0xABCD);
+    expect_i("f105 d70 sel1",
+             ow_net_stride_get_4f5d70(f105_obj, 4, 1), 3003);
+    expect_i("f105 d70 sel4",
+             ow_net_stride_get_4f5d70(f105_obj, 4, 4), 3303);
+    expect_i("f105 d70 sel0",
+             ow_net_stride_get_4f5d70(f105_obj, 4, 0), -1);
+    expect_i("f105 d70 sel5",
+             ow_net_stride_get_4f5d70(f105_obj, 4, 5), -1);
+    expect_i("f105 d70 miss",
+             ow_net_stride_get_4f5d70(f105_obj, 0, 1), -1);
+    expect_i("f105 dec sel2",
+             ow_net_stride_get_4f5dec(f105_obj, 1003, 2), 3103);
+    expect_i("f105 e5c", ow_net_find8_4f5e5c(f105_obj, 4), 2003);
+    expect_i("f105 e5c miss", ow_net_find8_4f5e5c(f105_obj, 0), -1);
+    expect_i("f105 e9c", ow_net_find8_4f5e9c(f105_obj, 1003), 2003);
+    expect_i("f105 ed0 ret",
+             ow_net_set8_4f5ed0(f105_obj, 1003, 555), 9);
+    expect_i("f105 ed0 store", *(int32_t *)(f105_slots[3] + 8), 555);
+    expect_i("f105 ed0 miss ret",
+             ow_net_set8_4f5ed0(f105_obj, 9999, 555), 8);
+    expect_i("f105 f00 ret",
+             ow_net_setc_4f5f00(f105_obj, 1003, 42), 9);
+    expect_i("f105 f00 store", *(int32_t *)(f105_slots[3] + 0x0C),
+             42);
+    f105_setup();
+    expect_i("f105 f30 store ret",
+             ow_net_set10_4f5f30(f105_obj, 4, 0x1234, 1), 9);
+    expect_i("f105 f30 store", *(int32_t *)(f105_slots[3] + 0x10),
+             0x1234);
+    expect_i("f105 f30 merge ret",
+             ow_net_set10_4f5f30(f105_obj, 4, 0x0E0E, 0), 9);
+    expect_i("f105 f30 merge", *(int32_t *)(f105_slots[3] + 0x10),
+             0x1E0E);
+    expect_i("f105 f30 miss ret",
+             ow_net_set10_4f5f30(f105_obj, 0, 1, 1), 8);
+    expect_i("f105 f30 range ret",
+             ow_net_set10_4f5f30(f105_obj, 9, 1, 1),
+             (int32_t)(uintptr_t)f105_obj);
+    f105_setup();
+    expect_i("f105 f8c merge ret",
+             ow_net_set10_4f5f8c(f105_obj, 1003, 0x00F0, 0), 9);
+    expect_i("f105 f8c merge", *(int32_t *)(f105_slots[3] + 0x10),
+             0xA0F0);
+    f105_setup();
+    expect_i("f105 fdc merge ret",
+             ow_net_mod10_4f5fdc(f105_obj, 4, 0x00F0, 1), 9);
+    expect_i("f105 fdc merge", *(int32_t *)(f105_slots[3] + 0x10),
+             0xA0F0);
+    *(int32_t *)(f105_slots[3] + 0x10) = 0xFFFF;
+    expect_i("f105 fdc clear ret",
+             ow_net_mod10_4f5fdc(f105_obj, 4, 0x0FF0, 0), 0xF00F);
+    expect_i("f105 fdc clear", *(int32_t *)(f105_slots[3] + 0x10),
+             0xF00F);
+    expect_i("f105 fdc miss ret",
+             ow_net_mod10_4f5fdc(f105_obj, 0, 1, 0), 8);
+    f105_setup();
+    *(int32_t *)(f105_slots[3] + 0x10) = 0xFFFF;
+    expect_i("f105 6040 clear ret",
+             ow_net_mod10_4f6040(f105_obj, 1003, 0x0FF0, 0), 9);
+    expect_i("f105 6040 clear", *(int32_t *)(f105_slots[3] + 0x10),
+             0xF00F);
+    f105_setup();
+    expect_i("f105 6098 ret sel",
+             ow_net_stride_set_4f6098(f105_obj, 4, 2, 777), 2);
+    expect_i("f105 6098 store",
+             *(int32_t *)(f105_slots[3] + 0x11C), 777);
+    expect_i("f105 6098 bad sel ret",
+             ow_net_stride_set_4f6098(f105_obj, 4, 9, 777), 9);
+    expect_i("f105 6098 miss ret",
+             ow_net_stride_set_4f6098(f105_obj, 0, 1, 777), 8);
+    expect_i("f105 610c ret sel",
+             ow_net_stride_set_4f610c(f105_obj, 1003, 4, 888), 4);
+    expect_i("f105 610c store",
+             *(int32_t *)(f105_slots[3] + 0x124), 888);
+}
+
+/* batch 106: display selector, savegame name, net bits */
+static char *fake_strcpy(char *dst, const char *src)
+{
+    char *d = dst;
+    while ((*d++ = *src++) != '\0')
+        ;
+    return dst;
+}
+static const ow_lstrcpy_ops sel_strcpy_ops = { fake_strcpy };
+
+static void sel106_cases(void)
+{
+    int32_t slot = 0;
+    char buf[32];
+    uint8_t obj[0x120];
+    ow_net_start_globals sg;
+    ow_net_fwd_globals ng;
+    int32_t started = 0;
+    int32_t notify_slot = 0;
+    expect_i("sel set nonzero",
+             ow_display_select_set_47add0(1, &slot, 0x750544,
+                                          0x748534), 0x750544);
+    expect_i("sel slot stored", slot, 0x750544);
+    expect_i("sel test eq no",
+             ow_display_select_test_47ade8(&slot, 0x748534), 0);
+    expect_i("sel test ne yes",
+             ow_display_select_test_ne_47adfc(&slot, 0x748534), 1);
+    expect_i("sel set zero",
+             ow_display_select_set_47add0(0, &slot, 0x750544,
+                                          0x748534), 0x748534);
+    expect_i("sel test eq yes",
+             ow_display_select_test_47ade8(&slot, 0x748534), 1);
+    memset(buf, 'x', sizeof buf);
+    expect_i("sav ret dst",
+             (int32_t)(uintptr_t)ow_savegame_name_482590(
+                 buf, "outwars.sav"), (int32_t)(uintptr_t)buf);
+    expect_i("sav bytes", strcmp(buf, "outwars.sav"), 0);
+    memset(buf, 'x', sizeof buf);
+    ow_savegame_name_482590(buf, "abc");
+    expect_i("sav odd len", strcmp(buf, "abc"), 0);
+    expect_i("sav odd no overrun", buf[4], 'x');
+    memset(fwd_gnet, 0, sizeof fwd_gnet);
+    memset(fwd_obj, 0, sizeof fwd_obj);
+    *(int32_t *)(fwd_gnet + 0x14) = 1;
+    *(int32_t *)(fwd_obj + 0x5C) = 6;
+    ng.g_net = fwd_gnet;
+    ng.net_obj = fwd_obj;
+    ng.dword_71eaa0 = &slot;
+    expect_i("local id on", ow_net_local_id_4555f0(&ng), 6);
+    *(int32_t *)(fwd_gnet + 0x14) = 0;
+    expect_i("local id off", ow_net_local_id_4555f0(&ng), -1);
+    memset(obj, 0, sizeof obj);
+    expect_i("set e8 ret",
+             (int32_t)(uintptr_t)ow_net_set_e8_4f6184(
+                 obj, "NAME", &sel_strcpy_ops),
+             (int32_t)(uintptr_t)(obj + 0xE8));
+    expect_i("set e8 bytes", strcmp((char *)(obj + 0xE8), "NAME"),
+             0);
+    expect_i("get e8", (int32_t)(uintptr_t)ow_net_e8_4f6198(obj),
+             (int32_t)(uintptr_t)(obj + 0xE8));
+    ow_net_set_68_4f61a0(obj, "AB", &sel_strcpy_ops);
+    expect_i("set 68 bytes", strcmp((char *)(obj + 0x68), "AB"), 0);
+    sg.init_arg = (const void *)(uintptr_t)0x527E64;
+    sg.g_net = fwd_gnet;
+    sg.app_guid = (const void *)(uintptr_t)0x526734;
+    sg.started = &started;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 11;
+    snd_retq[1] = 22;
+    expect_i("net_start ret", ow_net_start(&sg, &snd_ops), 22);
+    expect_i("net_start va0", (int32_t)snd_va[0], (int32_t)0x4EDB2B);
+    expect_i("net_start va1", (int32_t)snd_va[1], (int32_t)0x4D9CB0);
+    expect_i("net_start guid edx", snd_edx[1], 0x526734);
+    expect_i("net_start started", started, 1);
+    snd_ncalls = 0;
+    expect_i("notify empty ret",
+             ow_net_notify_455288(0x1AB, &notify_slot, &snd_ops),
+             0x1AB);
+    expect_i("notify empty ncalls", snd_ncalls, 0);
+    notify_slot = 0x1234;
+    snd_pos = 0;
+    snd_retq[0] = 77;
+    expect_i("notify ret",
+             ow_net_notify_455288(0x1AB, &notify_slot, &snd_ops),
+             77);
+    expect_i("notify edx byte", snd_edx[0], 0xAB);
+    expect_i("notify eax slot", snd_eax_seen, 0x1234);
+    expect_i("set slot ret", ow_net_set_slot_4552a4(99, &notify_slot),
+             99);
+    expect_i("set slot stored", notify_slot, 99);
+    f105_setup();
+    ng.net_obj = f105_obj;
+    ng.g_net = fwd_gnet;
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = 55;
+    expect_i("close ret",
+             ow_net_close_455c84(4, 0xDD, 0xBB, &ng, &snd_ops), 55);
+    expect_i("close va", (int32_t)snd_va[0], (int32_t)0x4DC328);
+    expect_i("close edx a", snd_edx[0], 0xA);
+    expect_i("close ebx in", snd_ebx[0], 4);
+    expect_i("close ecx in edx", snd_ecx_seen, 0xDD);
+    expect_i("close stack0 ebx", snd_stack0, 0xBB);
+    expect_i("close stack1 role-1", snd_stack1, 2002);
+}
+
+/* batch 107: snd_exists_4d2ee4 with residues */
+static void snd107_cases(void)
+{
+    static int32_t recs[100];
+    ow_snd_exists_globals g;
+    uint8_t muted = 0;
+    int32_t on = 1;
+    int i;
+    for (i = 0; i < 100; i++)
+        recs[i] = 0;
+    recs[2 * 3] = 42;  /* record 3: id 42, handle 0 */
+    recs[2 * 40] = 43; /* record 40: id 43, handle 9 */
+    recs[2 * 40 + 1] = 9;
+    g.muted_flag = &muted;
+    g.sound_on = &on;
+    g.records = recs;
+    /* match at record 40: counter 0x140, mov al,1 -> 0x101 */
+    expect_i("sndx hit", ow_snd_exists_4d2ee4(0x777, 43, &g), 0x101);
+    /* match with handle 0 at record 3: counter 24 -> al=0 -> 0 */
+    expect_i("sndx no handle", ow_snd_exists_4d2ee4(0x777, 42, &g),
+             0);
+    /* no match: counter 0x190 -> 0x100 */
+    expect_i("sndx miss", ow_snd_exists_4d2ee4(0x777, 99, &g), 0x100);
+    muted = 1;
+    expect_i("sndx muted", ow_snd_exists_4d2ee4(0x777, 43, &g),
+             0x700);
+    muted = 0;
+    on = 0;
+    expect_i("sndx off", ow_snd_exists_4d2ee4(0x777, 43, &g), 0x700);
+}
+
+/* batch 108: nuke constructors + time_now_us */
+static int32_t fake_query_counter(int32_t *lo, int32_t *hi)
+{
+    *lo = 0x10000000;
+    *hi = 2;
+    return 1;
+}
+static int32_t fake_time_get_time(void)
+{
+    return 12345;
+}
+static const ow_time_ops nuke_time_ops = {
+    fake_query_counter, fake_time_get_time
+};
+
+static int f32_eq(const uint8_t *p, int32_t off, float want)
+{
+    float got;
+    memcpy(&got, p + off, 4);
+    return got == want;
+}
+
+static void nuke108_cases(void)
+{
+    static uint8_t obj[0x80];
+    static const double k256 = 256.0;
+    static const double kinv = 0.000244140625;
+    static const int32_t pos[3] = { 10, 20, 30 };
+    static const int32_t pos2[3] = { 4096, -8192, 2048 };
+    ow_nuke_globals g;
+    ow_time_globals tg;
+    int32_t qpc_flag;
+    double qpc_scale = 1.0;
+    uint8_t *r;
+    g.scale_a = &k256;
+    g.pos_scale = &kinv;
+    g.scale_b = &k256;
+    g.scale_c = &k256;
+    memset(obj, 0x5A, sizeof obj);
+    snd_ncalls = 0;
+    snd_pos = 0;
+    snd_retq[0] = (int32_t)(uintptr_t)obj;
+    r = ow_nuke_create_4e7020(pos, 7, 100, 41, 0xFF, &g, &snd_ops);
+    expect_i("nuke20 ret", (int32_t)(uintptr_t)r,
+             (int32_t)(uintptr_t)obj);
+    expect_i("nuke20 va", (int32_t)snd_va[0], (int32_t)0x4E7258);
+    expect_i("nuke20 byte0", obj[0], 0);
+    expect_i("nuke20 f4", *(int32_t *)(obj + 4), 1);
+    expect_i("nuke20 f8", *(int32_t *)(obj + 8), 7);
+    expect_i("nuke20 f44", *(int32_t *)(obj + 0x44), 100);
+    expect_i("nuke20 f48 half", *(int32_t *)(obj + 0x48), 20);
+    expect_i("nuke20 f10", *(int32_t *)(obj + 0x10), 0xFF);
+    expect_i("nuke20 pos0", *(int32_t *)(obj + 0x14), 10);
+    expect_i("nuke20 pos2", *(int32_t *)(obj + 0x1C), 30);
+    expect_i("nuke20 f50", *(int32_t *)(obj + 0x50), 0);
+    expect_i("nuke20 x", f32_eq(obj, 0x6C, 100.0f), 1);
+    expect_i("nuke20 halfscale", f32_eq(obj, 0x70, 5120.0f), 1);
+    expect_i("nuke20 x dup", f32_eq(obj, 0x74, 100.0f), 1);
+    expect_i("nuke20 x sq", f32_eq(obj, 0x78, 10000.0f), 1);
+    snd_pos = 0;
+    snd_retq[0] = 0;
+    expect_i("nuke20 alloc fail",
+             (int32_t)(uintptr_t)ow_nuke_create_4e7020(
+                 pos, 7, 100, 41, 0xFF, &g, &snd_ops), 0);
+    memset(obj, 0x5A, sizeof obj);
+    snd_pos = 0;
+    snd_retq[0] = (int32_t)(uintptr_t)obj;
+    r = ow_nuke_create_4e70a0(pos2, 3, 50, 10, 9, &g, &snd_ops);
+    expect_i("nukeA0 ret", (int32_t)(uintptr_t)r,
+             (int32_t)(uintptr_t)obj);
+    expect_i("nukeA0 byte0", obj[0], 1);
+    expect_i("nukeA0 pos store", *(int32_t *)(obj + 0x30), -8192);
+    expect_i("nukeA0 pscale0", f32_eq(obj, 0x60, 1.0f), 1);
+    expect_i("nukeA0 pscale1", f32_eq(obj, 0x64, -2.0f), 1);
+    expect_i("nukeA0 pscale2", f32_eq(obj, 0x68, 0.5f), 1);
+    expect_i("nukeA0 halfscale", f32_eq(obj, 0x70, 1280.0f), 1);
+    expect_i("nukeA0 x sq", f32_eq(obj, 0x78, 2500.0f), 1);
+    memset(obj, 0x5A, sizeof obj);
+    snd_pos = 0;
+    snd_retq[0] = (int32_t)(uintptr_t)obj;
+    r = ow_nuke_create_4e7138(pos, pos2, 0xB, 50, 100, 0x51, 0x52,
+                              &g, &snd_ops);
+    expect_i("nuke38 ret", (int32_t)(uintptr_t)r,
+             (int32_t)(uintptr_t)obj);
+    expect_i("nuke38 f8 ebx", *(int32_t *)(obj + 8), 0xB);
+    expect_i("nuke38 f44 ecx", *(int32_t *)(obj + 0x44), 50);
+    expect_i("nuke38 f48 half", *(int32_t *)(obj + 0x48), 50);
+    expect_i("nuke38 f10 s1", *(int32_t *)(obj + 0x10), 0x51);
+    expect_i("nuke38 f4c s2", *(int32_t *)(obj + 0x4C), 0x52);
+    expect_i("nuke38 posA", *(int32_t *)(obj + 0x18), 20);
+    expect_i("nuke38 posB", *(int32_t *)(obj + 0x2C), 4096);
+    expect_i("nuke38 halfscale", f32_eq(obj, 0x70, 12800.0f), 1);
+    expect_i("nuke38 x sq ecx", f32_eq(obj, 0x78, 2500.0f), 1);
+    qpc_flag = 0;
+    tg.qpc_flag = &qpc_flag;
+    tg.qpc_scale = &qpc_scale;
+    expect_i("time tick path", ow_time_now_us(&tg, &nuke_time_ops),
+             12345000);
+    qpc_flag = 1;
+    expect_i("time qpc path", ow_time_now_us(&tg, &nuke_time_ops),
+             0x10000000);
+    expect_i("time flag rewritten", qpc_flag, 1);
+}
+
+/* batch 115: net_session_update + string accessors */
+static void *sess_dp;
+static const void *sess_desc;
+static int32_t fake_set_session_desc(void *dp, const void *desc)
+{
+    sess_dp = dp;
+    sess_desc = desc;
+    return 0;
+}
+static char *fake_strcpy115(char *dst, const char *src)
+{
+    char *d = dst;
+    while ((*d++ = *src++) != '\0')
+        ;
+    return dst;
+}
+static const ow_lstrcpy_ops sess_strcpy_ops = { fake_strcpy115 };
+
+static void sess115_cases(void)
+{
+    static uint8_t obj[0x2C40];
+    static uint8_t inner[0x1A0];
+    ow_d3d_ops ops;
+    memset(&ops, 0, sizeof ops);
+    ops.set_session_desc = fake_set_session_desc;
+    ops.call_regs = fake_snd_regs;
+    memset(obj, 0, sizeof obj);
+    memset(inner, 0, sizeof inner);
+    *(int32_t *)(inner + 0x54) = 0x51;
+    *(int32_t *)(inner + 0x58) = 0x52;
+    *(int32_t *)(inner + 0x5C) = 3;
+    *(int32_t *)(inner + 0x60) = 0x1234;
+    *(int32_t *)(inner + 0x64) = 0x53;
+    *(int32_t *)(inner + 0x68) = 0x54;
+    *(int32_t *)(inner + 0x70) = 0x55;
+    *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
+    *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
+    snd_pos = 0;
+    snd_retq[0] = 0x600D;
+    expect_i("sess gated probe ret",
+             ow_net_session_update(obj, &ops), 0x600D);
+    *(int32_t *)(obj + 0x14) = 1;
+    expect_i("sess ret", ow_net_session_update(obj, &ops), 0);
+    expect_i("sess size", *(int32_t *)(obj + 0x2BD8), 0x50);
+    expect_i("sess f64", *(int32_t *)(obj + 0x2C00), 0x53);
+    expect_i("sess f58", *(int32_t *)(obj + 0x2BDC), 0x52);
+    expect_i("sess str74", *(int32_t *)(obj + 0x2C08),
+             (int32_t)(uintptr_t)(inner + 0x74));
+    expect_i("sess strf4", *(int32_t *)(obj + 0x2C0C),
+             (int32_t)(uintptr_t)(inner + 0xF4));
+    expect_i("sess f54", *(int32_t *)(obj + 0x2C18), 0x51);
+    expect_i("sess combined", *(int32_t *)(obj + 0x2C1C),
+             0x31234);
+    expect_i("sess f68", *(int32_t *)(obj + 0x2C20), 0x54);
+    expect_i("sess f70 tail",
+             *(int32_t *)(obj + 0x2BD8 + 0x4C), 0x55);
+    expect_i("sess dp", (int32_t)(uintptr_t)sess_dp,
+             (int32_t)(uintptr_t)obj + 0x9000);
+    expect_i("sess desc ptr", (int32_t)(uintptr_t)sess_desc,
+             (int32_t)(uintptr_t)(obj + 0x2BD8));
+    ow_net_set_str_f4_4f7088(inner, "HELLO", &sess_strcpy_ops);
+    expect_i("str f4 bytes",
+             strcmp((char *)(inner + 0xF4), "HELLO"), 0);
+    expect_i("str f4 get",
+             (int32_t)(uintptr_t)ow_net_str_f4_4f709c(inner),
+             (int32_t)(uintptr_t)(inner + 0xF4));
+    ow_net_set_str_174_4f70a4(inner, "W", &sess_strcpy_ops);
+    expect_i("str 174 get",
+             (int32_t)(uintptr_t)ow_net_str_174_4f70b8(inner),
+             (int32_t)(uintptr_t)(inner + 0x174));
+}
+
+/* batch 116: net host/join + player helpers */
+static int32_t dp_open_ret, dp_flags_seen;
+static int dp_close_n, dp_rel_n;
+static int32_t fake_dp_open(void *dp, const void *desc,
+                            int32_t flags)
+{
+    (void)dp;
+    (void)desc;
+    dp_flags_seen = flags;
+    return dp_open_ret;
+}
+static int32_t fake_dp_close(void *dp)
+{
+    (void)dp;
+    dp_close_n++;
+    return 0;
+}
+static int32_t fake_dp_release(void *com)
+{
+    (void)com;
+    dp_rel_n++;
+    return 0;
+}
+static uint8_t join_buf[0x60];
+static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size)
+{
+    (void)dp;
+    if (buf != NULL)
+        memcpy(buf, join_buf, 0x50);
+    if (size != NULL)
+        *size = 0x50;
+    return 0;
+}
+static uint8_t new_storage[0x20];
+static uint8_t malloc_storage[0x60];
+static int32_t host116_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4F4AC0) /* malloc */
+        return (int32_t)(uintptr_t)malloc_storage;
+    if (va == 0x4D91AC) /* operator new */
+        return (int32_t)(uintptr_t)new_storage;
+    if (va == 0x4F502C) /* ctor: returns this */
+        return a->eax;
+    return 0; /* 4DB188 and friends succeed */
+}
+
+static void host116_cases(void)
+{
+    static uint8_t obj[0x2C40];
+    static uint8_t inner[0x300];
+    static uint8_t player[0x80];
+    static uint8_t recs[8][0x20];
+    static const uint8_t srcdesc[0x20] = {
+        0x50, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8,
+        9, 10, 11, 12, 13, 14, 15, 16
+    };
+    ow_d3d_ops ops;
+    int i;
+    memset(&ops, 0, sizeof ops);
+    ops.dp_open = fake_dp_open;
+    ops.dp_close = fake_dp_close;
+    ops.release = fake_dp_release;
+    ops.get_session_desc = fake_get_sdesc;
+    ops.call_regs = host116_regs;
+    for (i = 0; i < 8; i++) {
+        memset(recs[i], 0, sizeof recs[i]);
+        *(int32_t *)(player + 8 + i * 4) =
+            (int32_t)(uintptr_t)recs[i];
+    }
+    *(int32_t *)(recs[2] + 0) = 0x2A;
+    *(int32_t *)(player + 0x50) = 0x2A;
+    memset(obj, 0, sizeof obj);
+    memset(inner, 0, sizeof inner);
+    {
+        static const int32_t guid[4] = {
+            0x11111111, 0x22222222, 0x33333333, 0x44444444
+        };
+        *(int32_t *)(obj + 0x2BC8) = (int32_t)(uintptr_t)guid;
+    }
+    *(int32_t *)(inner + 0x58) = 0x58;
+    *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
+    *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
+    *(int32_t *)(obj + 0x2C28) = (int32_t)(uintptr_t)player;
+    dp_open_ret = 0;
+    expect_i("host gated",
+             ow_net_host(obj, "", &sess_strcpy_ops, &ops),
+             (int32_t)0x80004005);
+    *(int32_t *)(obj + 0x14) = 1;
+    expect_i("host ret",
+             ow_net_host(obj, "", &sess_strcpy_ops, &ops), 0);
+    expect_i("host open flags", dp_flags_seen, 2);
+    expect_i("host desc size", *(int32_t *)(obj + 0x2BD8), 0x50);
+    expect_i("host guid", *(int32_t *)(obj + 0x2BF0), 0x11111111);
+    expect_i("host guid tail", *(int32_t *)(obj + 0x2BF0 + 12),
+             0x44444444);
+    expect_i("host maxplayers", *(int32_t *)(obj + 0x2C00), 8);
+    expect_i("host inner64 set", *(int32_t *)(inner + 0x64), 8);
+    expect_i("host started flag", *(int32_t *)(obj + 0x0C), 1);
+    expect_i("host new stored", *(int32_t *)(obj + 0x2C2C),
+             (int32_t)(uintptr_t)new_storage);
+    expect_i("host claim marked", *(int32_t *)(player + 0x28), 1);
+    /* join */
+    memset(join_buf, 0, sizeof join_buf);
+    *(int32_t *)(join_buf + 4) = 0xF1;
+    *(int32_t *)(join_buf + 0x28) = 0x64;
+    *(int32_t *)(join_buf + 0x30) =
+        (int32_t)(uintptr_t)"SESSNAME";
+    *(int32_t *)(join_buf + 0x40) = 0x40;
+    *(int32_t *)(join_buf + 0x44) = 0x20002;
+    expect_i("join ret",
+             ow_net_join(obj, srcdesc, &sess_strcpy_ops, &ops), 0);
+    expect_i("join flags", dp_flags_seen, 0x81);
+    expect_i("join inst guid", *(int32_t *)(obj + 0x2BE0), 0x04030201);
+    expect_i("join inner58", *(int32_t *)(inner + 0x58), 0xF1);
+    expect_i("join inner54", *(int32_t *)(inner + 0x54), 0x40);
+    expect_i("join split hi", *(int32_t *)(inner + 0x5C), 2);
+    expect_i("join name copied",
+             strcmp((char *)(inner + 0x74), "SESSNAME"), 0);
+    /* batch 117: the 4DACEC host twin */
+    memset(obj, 0, sizeof obj);
+    memset(inner, 0, sizeof inner);
+    {
+        static const int32_t guid2[4] = {
+            0x11111111, 0x22222222, 0x33333333, 0x44444444
+        };
+        *(int32_t *)(obj + 0x2BC8) = (int32_t)(uintptr_t)guid2;
+    }
+    *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
+    *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
+    *(int32_t *)(obj + 0x2C28) = (int32_t)(uintptr_t)player;
+    *(int32_t *)(obj + 0x14) = 1;
+    *(int32_t *)(inner + 0x58) = 0x58;
+    expect_i("twin ret",
+             ow_net_host_4dacec(obj, 0x18, 0x1C, 0x20, 0x24,
+                                "F4", "S174", &sess_strcpy_ops,
+                                &ops), 0);
+    expect_i("twin f18", *(int32_t *)(obj + 0x2C18), 0x18);
+    expect_i("twin f1c", *(int32_t *)(obj + 0x2C1C), 0x1C);
+    expect_i("twin f20", *(int32_t *)(obj + 0x2C20), 0x20);
+    expect_i("twin f24", *(int32_t *)(obj + 0x2C24), 0x24);
+    expect_i("twin name f4",
+             strcmp((char *)(inner + 0xF4), "F4"), 0);
+    expect_i("twin name 174",
+             strcmp((char *)(inner + 0x174), "S174"), 0);
+    /* player helpers standalone */
+    memset(player, 0, sizeof player);
+    *(int32_t *)(player + 0x30) = 0x5A5A5A5A;
+    (void)ow_net_player_reset_4f581c(player);
+    expect_i("player reset f4", *(int32_t *)(player + 4), 1);
+    expect_i("player reset zero", *(int32_t *)(player + 0x30), 0);
+    expect_i("player claim", ow_net_player_claim_4f5844(player),
+             0);
+    expect_i("player claim next",
+             ow_net_player_claim_4f5844(player), 1);
+    expect_i("player bump old",
+             ow_net_player_bump_4f587c(player), 1);
+    expect_i("player bump new", *(int32_t *)(player + 4), 2);
+}
+
+/* batch 119: net_init + shutdown + name */
+static int32_t init119_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4D91AC) /* operator new: size in eax */
+        return (int32_t)(uintptr_t)malloc_storage + a->eax;
+    if (va == 0x4F7B40)
+        return 0xB40;
+    return a->eax; /* ctors/dtors return this */
+}
+
+static void init119_cases(void)
+{
+    static uint8_t obj[0x2C40];
+    static int32_t tables[0x84 / 4];
+    ow_net_init_globals g;
+    ow_d3d_ops ops;
+    int i;
+    int bad = 0;
+    memset(&ops, 0, sizeof ops);
+    ops.call_regs = init119_regs;
+    ops.dp_close = fake_dp_close;
+    ops.release = fake_dp_release;
+    g.name = "INITNAME";
+    g.tables = tables;
+    memset(obj, 0x5A, sizeof obj);
+    for (i = 0; i < 0x84 / 4; i++)
+        tables[i] = 0x5A5A5A5A;
+    expect_i("init ret obj",
+             ow_net_init(obj, 0x6A1D, &g, &sess_strcpy_ops, &ops),
+             (int32_t)(uintptr_t)obj);
+    expect_i("init guid kept", *(int32_t *)(obj + 0x2BC8), 0x6A1D);
+    expect_i("init sub0", *(int32_t *)(obj + 0x2BD0),
+             (int32_t)(uintptr_t)malloc_storage + 0x28);
+    expect_i("init sub1", *(int32_t *)(obj + 0x2BD4),
+             (int32_t)(uintptr_t)malloc_storage + 0x278);
+    expect_i("init sub2", *(int32_t *)(obj + 0x2C28),
+             (int32_t)(uintptr_t)malloc_storage + 0x17C);
+    expect_i("init f18", *(int32_t *)(obj + 0x18), 0xB40);
+    expect_i("init name",
+             strcmp((char *)(obj + 0x2B40), "INITNAME"), 0);
+    expect_i("init pattern", *(int32_t *)(obj + 0x2B00), 1);
+    expect_i("init pattern w", *(uint16_t *)(obj + 0x2B04), 0);
+    for (i = 0; i < 0x84 / 4; i++) {
+        int untouched = (i == 0);
+        if (untouched ? tables[i] != 0x5A5A5A5A : tables[i] != 0)
+            bad++;
+    }
+    expect_i("init tables skip-first", bad, 0);
+    /* shutdown releases in order and zeroes heads */
+    *(int32_t *)(obj + 0x2BC4) =
+        (int32_t)(uintptr_t)obj + 0x9000;
+    *(int32_t *)(obj + 0x2BC0) =
+        (int32_t)(uintptr_t)obj + 0xA000;
+    dp_close_n = 0;
+    dp_rel_n = 0;
+    expect_i("shutdown ret",
+             ow_net_shutdown_4d9e08(obj, &ops),
+             (int32_t)(uintptr_t)obj);
+    expect_i("shutdown close", dp_close_n, 1);
+    expect_i("shutdown releases", dp_rel_n, 2);
+    expect_i("shutdown zeroed", *(int32_t *)(obj + 0x2BC4), 0);
+    expect_i("shutdown zeroed0", *(int32_t *)(obj + 0x2BC0), 0);
+    /* name pair */
+    ow_net_set_name_4d9f08(obj, "NM", &sess_strcpy_ops);
+    expect_i("name get",
+             (int32_t)(uintptr_t)ow_net_name_4d9f1c(obj),
+             (int32_t)(uintptr_t)(obj + 0x2B40));
+    expect_i("name bytes", strcmp((char *)(obj + 0x2B40), "NM"),
+             0);
+}
+
+/* batch 120: particle_spawn + comet_spawn */
+static uint8_t comet_def_seen[0x44];
+static int32_t comet_rand_seq[4];
+static int comet_rand_pos;
+static int32_t comet_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4C65D9)
+        return comet_rand_seq[comet_rand_pos++ & 3];
+    if (va == 0x4B6814)
+        return 0x2E2E;
+    if (va == 0x4AA084) {
+        memcpy(comet_def_seen, (const void *)(uintptr_t)a->eax,
+               sizeof comet_def_seen);
+        return 0xAA;
+    }
+    return 0;
+}
+
+static void spawn120_cases(void)
+{
+    static uint8_t pool[0x12C0];
+    static uint8_t kinds[0x80];
+    static const int32_t pos[3] = { 11, 22, 33 };
+    ow_particle_globals g;
+    ow_sound_ops ops;
+    int32_t mission_global = 0;
+    uint8_t *r;
+    int i;
+    memset(&ops, 0, sizeof ops);
+    ops.call_regs = comet_regs;
+    g.pool = pool;
+    g.kinds = kinds;
+    memset(pool, 0, sizeof pool);
+    memset(kinds, 0, sizeof kinds);
+    kinds[2 * 0x18 + 0x16] = 1;
+    kinds[2 * 0x18 + 4] = 0x7E;
+    r = ow_particle_spawn(pos, 0x12345678, 2, &g);
+    expect_i("part slot0", (int32_t)(uintptr_t)r,
+             (int32_t)(uintptr_t)pool);
+    expect_i("part live", pool[0], 1);
+    expect_i("part index byte", pool[2], 0);
+    expect_i("part size word", *(uint16_t *)(pool + 4), 0x5678);
+    expect_i("part kind byte", pool[8], 0x7E);
+    expect_i("part kind ptr", *(int32_t *)(pool + 0x0C),
+             (int32_t)(uintptr_t)(kinds + 2 * 0x18));
+    expect_i("part pos y", *(int32_t *)(pool + 0x14), 22);
+    r = ow_particle_spawn(pos, 5, 2, &g);
+    expect_i("part slot1", (int32_t)(uintptr_t)r,
+             (int32_t)(uintptr_t)(pool + 0x30));
+    expect_i("part index1", pool[0x30 + 2], 1);
+    r = ow_particle_spawn(pos, 5, 3, &g);
+    expect_i("part bad kind", (int32_t)(uintptr_t)r, 0);
+    for (i = 0; i < 100; i++)
+        pool[i * 0x30] = 1;
+    r = ow_particle_spawn(pos, 5, 2, &g);
+    expect_i("part full", (int32_t)(uintptr_t)r, 0);
+    /* comet */
+    comet_rand_seq[0] = 0x100;
+    comet_rand_seq[1] = 0xABC;
+    comet_rand_pos = 0;
+    expect_i("comet ret",
+             ow_comet_spawn(&mission_global, &ops), 0xAA);
+    expect_i("comet kind byte", comet_def_seen[1], 3);
+    expect_i("comet f0c", *(int32_t *)(comet_def_seen + 0x0C),
+             0x9880);
+    expect_i("comet vel", *(int32_t *)(comet_def_seen + 0x10),
+             -0x180);
+    expect_i("comet rand2", *(int32_t *)(comet_def_seen + 0x18),
+             0xABC);
+    expect_i("comet word2c",
+             *(uint16_t *)(comet_def_seen + 0x2C), 0x28);
+    expect_i("comet word2e",
+             *(uint16_t *)(comet_def_seen + 0x2E), 0x2E2E);
+    expect_i("comet word38",
+             *(uint16_t *)(comet_def_seen + 0x38), 0xF0);
+    expect_i("comet word42",
+             *(uint16_t *)(comet_def_seen + 0x42), 0x7D00);
+}
+
+/* batch 121: hud_show_text gates + a mid path */
+static uint32_t hud_vas[24];
+static int hud_n;
+static int32_t hud_regs(uint32_t va, ow_cb_args *a)
+{
+    (void)a;
+    if (hud_n < 24)
+        hud_vas[hud_n] = va;
+    hud_n++;
+    if (va == 0x456EA4)
+        return 0xEA4;
+    if (va == 0x455578)
+        return 0;
+    return 0;
+}
+static int hud_has_va(uint32_t va)
+{
+    int i;
+    for (i = 0; i < hud_n && i < 24; i++)
+        if (hud_vas[i] == va)
+            return 1;
+    return 0;
+}
+
+static void hud121_cases(void)
+{
+    static uint8_t unit[0x4800];
+    static uint8_t pool[0x12C0];
+    static uint8_t kinds[0x80];
+    static const double k667 = 0.667;
+    static const int16_t atab[513];
+    ow_particle_globals pg;
+    ow_hud_globals g;
+    ow_sound_ops ops;
+    int32_t fa265c = 0, fa2684 = 0, g748510 = 0;
+    static uint8_t fa2730[12];
+    memset(&ops, 0, sizeof ops);
+    ops.call_regs = hud_regs;
+    pg.pool = pool;
+    pg.kinds = kinds;
+    g.scale = &k667;
+    g.atan2_table = atab;
+    g.particles = &pg;
+    g.g_fa265c = &fa265c;
+    g.g_fa2684 = &fa2684;
+    g.g_fa2730 = fa2730;
+    g.g_748510 = &g748510;
+    memset(unit, 0, sizeof unit);
+    memset(pool, 0, sizeof pool);
+    memset(kinds, 0, sizeof kinds);
+    /* mode -3: direct helper */
+    expect_i("hud mode -3",
+             ow_hud_show_text(unit, 0, -3, 0, NULL, &g, &ops),
+             0xEA4);
+    /* mode -4: duration stamp (needs gates open) */
+    *(int32_t *)(unit + 0x1E) = 0x00010000;
+    expect_i("hud mode -4 ret",
+             ow_hud_show_text(unit, 0, -4, 0, NULL, &g, &ops), -4);
+    expect_i("hud mode -4 stamp", unit[0x461A], 0x3C);
+    /* busy gate */
+    unit[0x462B] = 1;
+    expect_i("hud busy gate",
+             ow_hud_show_text(unit, 0, 2, 0, NULL, &g, &ops), 2);
+    unit[0x462B] = 0;
+    /* mid path: mode 2, no view, quiet fields */
+    hud_n = 0;
+    memset(unit, 0, sizeof unit);
+    *(int32_t *)(unit + 0x1E) = 0x00010000;
+    *(int32_t *)(unit + 0x4602) = 0x00010000;
+    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hud aa stamp", *(uint16_t *)(unit + 0xAA), 0x258);
+    expect_i("hud tail 1754", hud_has_va(0x441754), 1);
+    /* the [unit+0x20] word sub zeroes the [1E] high
+     * word, so flow reaches the net_game_active tail */
+    expect_i("hud net branch", hud_has_va(0x455578), 1);
+    expect_i("hud word4610",
+             *(uint16_t *)(unit + 0x4610), 0x1F4);
+    expect_i("hud shown flag", unit[0x75], 1);
+}
 
 static void lead99_cases(void)
 {

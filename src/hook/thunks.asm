@@ -79,6 +79,7 @@
         extern ow_lightning_bolt_spawn_win32 : proc ; EAX/EDX/EBX/ECX + stack kind (jmp only)
         extern ow_string_load_win32 : proc        ; __cdecl stack args (jmp only)
         extern ow_string_load_args_win32 : proc   ; __cdecl stack args (jmp only)
+        extern ow_ui_message_box_res_win32 : proc ; __cdecl varargs (jmp only)
         extern ow_sound_set_fields_win32 : proc   ; EAX state, EDX, EBX
         extern ow_sound_event_4b679c_win32 : proc ; EAX state
         extern ow_sound_event_4b3544_win32 : proc ; EAX state
@@ -151,6 +152,106 @@
         extern ow_textbox_get_text_48f8_win32 : proc ; EAX record, EDX out
         extern ow_local_player_win32 : proc       ; no args
         extern ow_net_leader_4367cc_win32 : proc  ; EAX player
+        extern ow_game_reset_all_win32 : proc     ; no args
+        extern ow_display_obj_47adc0_win32 : proc  ; no args
+        extern ow_global_47adc8_win32 : proc       ; no args
+        extern ow_net_game_active_win32 : proc     ; no args
+        extern ow_net_cond_455584_win32 : proc     ; EAX id
+        extern ow_net_cond_4555a4_win32 : proc     ; no args
+        extern ow_net_global_4555bc_win32 : proc   ; no args
+        extern ow_net_field48_4555c4_win32 : proc  ; no args
+        extern ow_net_field8_4555d0_win32 : proc   ; no args
+        extern ow_net_find98_4555dc_win32 : proc   ; EAX id
+        extern ow_net_local_player_win32 : proc    ; no args
+        extern ow_net_role_455630_win32 : proc     ; EAX id
+        extern ow_drive_is_cdrom_win32 : proc      ; EAX letter
+        extern ow_cd_next_cdrom_drive_win32 : proc ; EAX first
+        extern ow_net_split_4f70e8_win32 : proc    ; EAX obj, EDX value
+        extern ow_net_combine_4f7100_win32 : proc  ; EAX obj
+        extern ow_net_lock_4f714c_win32 : proc     ; EAX obj
+        extern ow_net_unlock_4f7164_win32 : proc   ; EAX obj
+        extern ow_net_find_slot_4f5b44_win32 : proc ; EAX obj, EDX id
+        extern ow_net_find_slot_4f5b78_win32 : proc ; EAX obj, EDX key
+        extern ow_net_find98_4f5ba0_win32 : proc   ; EAX obj, EDX key
+        extern ow_net_find98_4f5bd4_win32 : proc   ; EAX obj, EDX id
+        extern ow_net_find18_4f5c14_win32 : proc   ; EAX obj, EDX key
+        extern ow_net_find18_4f5c48_win32 : proc   ; EAX obj, EDX id
+        extern ow_net_find0_4f5c88_win32 : proc    ; EAX obj, EDX id
+        extern ow_net_findc_4f5cc8_win32 : proc    ; EAX obj, EDX key
+        extern ow_net_find10_4f5cfc_win32 : proc   ; EAX obj, EDX id
+        extern ow_net_find10_4f5d3c_win32 : proc   ; EAX obj, EDX key
+        extern ow_net_stride_get_4f5d70_win32 : proc ; + EBX sel
+        extern ow_net_stride_get_4f5dec_win32 : proc ; + EBX sel
+        extern ow_net_find8_4f5e5c_win32 : proc    ; EAX obj, EDX id
+        extern ow_net_find8_4f5e9c_win32 : proc    ; EAX obj, EDX key
+        extern ow_net_set8_4f5ed0_win32 : proc     ; + EBX value
+        extern ow_net_setc_4f5f00_win32 : proc     ; + EBX value
+        extern ow_net_set10_4f5f30_win32 : proc    ; + EBX value, ECX flag
+        extern ow_net_set10_4f5f8c_win32 : proc    ; + EBX value, ECX flag
+        extern ow_net_mod10_4f5fdc_win32 : proc    ; + EBX value, ECX flag
+        extern ow_net_mod10_4f6040_win32 : proc    ; + EBX value, ECX flag
+        extern ow_net_stride_set_4f6098_win32 : proc ; + EBX sel, ECX value
+        extern ow_net_stride_set_4f610c_win32 : proc ; + EBX sel, ECX value
+        extern ow_display_select_set_47add0_win32 : proc ; EAX which
+        extern ow_display_select_test_47ade8_win32 : proc ; no args
+        extern ow_display_select_test_ne_47adfc_win32 : proc ; no args
+        extern ow_obj_47ae10_win32 : proc          ; no args
+        extern ow_obj_47ae18_win32 : proc          ; no args
+        extern ow_savegame_name_482590_win32 : proc ; EAX dst
+        extern ow_net_local_id_4555f0_win32 : proc ; no args
+        extern ow_net_set_e8_4f6184_win32 : proc   ; EAX obj, EDX src
+        extern ow_net_e8_4f6198_win32 : proc       ; EAX obj
+        extern ow_net_set_68_4f61a0_win32 : proc   ; EAX obj, EDX src
+        extern ow_net_start_win32 : proc           ; no args
+        extern ow_net_notify_455288_win32 : proc   ; EAX byte source
+        extern ow_net_set_slot_4552a4_win32 : proc ; EAX value
+        extern ow_net_close_455c84_win32 : proc    ; EAX, EDX, EBX in
+        extern ow_file_set_buffer_win32 : proc     ; EAX buf, EDX size
+        extern ow_snd_exists_4d2ee4_win32 : proc   ; EAX in, EDX id
+        extern ow_insert_disc_4d9980_win32 : proc  ; EAX in
+        extern ow_nuke_create_4e7020_win32 : proc  ; + 1 stack arg
+        extern ow_nuke_create_4e70a0_win32 : proc  ; + 1 stack arg
+        extern ow_nuke_create_4e7138_win32 : proc  ; + 3 stack args
+        extern ow_time_now_us_win32 : proc         ; no args
+        extern ow_d3d_set_texture_filter_win32 : proc ; EAX obj, EDX value
+        extern ow_d3d_release_device_win32 : proc  ; EAX obj
+        extern ow_ddraw_get_caps_win32 : proc      ; EAX obj, EDX out
+        extern ow_ddraw_create_surface_win32 : proc ; + 2 stack args
+        extern ow_ddraw_release_surface_4ef050_win32 : proc ; EAX obj, EDX slot
+        extern ow_surface_attach_clipper_win32 : proc ; EAX obj, EDX outer, EBX=ESI residue
+        extern ow_surface_detach_clipper_4ef3d4_win32 : proc ; EAX obj, EBX=ESI residue
+        extern ow_d3d_create_device_win32 : proc   ; EAX obj
+        extern ow_display_set_mode_win32 : proc    ; EAX obj, EDX/EBX/ECX mode
+        extern ow_display_create_flip_chain_win32 : proc ; EAX obj
+        extern ow_display_set_fullscreen_win32 : proc ; EAX obj
+        extern ow_display_set_windowed_4ef210_win32 : proc ; EAX obj
+        extern ow_display_surface_pair_4ef2b8_win32 : proc ; EAX obj
+        extern ow_display_set_cursor_4ef1f0_win32 : proc ; EAX obj, EDX value
+        extern ow_d3d_viewport_setup_win32 : proc  ; EAX obj
+        extern ow_d3d_set_background_colour_4f11a0_win32 : proc ; EAX obj, EDX/EBX/ECX rgb
+        extern ow_d3d_query_win32 : proc           ; EAX obj
+        extern ow_d3d_release_all_4f06ac_win32 : proc ; EAX obj
+        extern ow_d3d_get_device_caps_4f06ec_win32 : proc ; EAX obj, EDX dest
+        extern ow_net_session_update_win32 : proc  ; EAX obj
+        extern ow_net_set_str_f4_4f7088_win32 : proc ; EAX obj, EDX src
+        extern ow_net_str_f4_4f709c_win32 : proc   ; EAX obj
+        extern ow_net_set_str_174_4f70a4_win32 : proc ; EAX obj, EDX src
+        extern ow_net_str_174_4f70b8_win32 : proc  ; EAX obj
+        extern ow_net_host_win32 : proc            ; EAX obj
+        extern ow_net_host_4dacec_win32 : proc     ; + 1 stack arg
+        extern ow_net_init_win32 : proc            ; EAX obj, EDX guid
+        extern ow_net_shutdown_4d9e08_win32 : proc ; EAX obj
+        extern ow_net_set_name_4d9f08_win32 : proc ; EAX obj, EDX src
+        extern ow_net_name_4d9f1c_win32 : proc     ; EAX obj
+        extern ow_rand_seed_ptr_win32 : proc       ; no args
+        extern ow_particle_spawn_win32 : proc      ; EAX pos, EDX size, EBX kind
+        extern ow_comet_spawn_win32 : proc         ; no args
+        extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
+        extern ow_net_join_win32 : proc            ; EAX obj, EDX src
+        extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
+        extern ow_net_player_claim_4f5844_win32 : proc ; EAX player
+        extern ow_net_player_bump_4f587c_win32 : proc ; EAX player
+        extern ow_net_set_str_74_4f7074_win32 : proc ; EAX obj, EDX src
         extern ow_listbox_add_item_win32 : proc   ; EAX record, EDX text
         extern ow_listbox_load_file_win32 : proc  ; EAX record, EDX path
         extern ow_player_each_471c2c_win32 : proc ; EAX param
@@ -1101,6 +1202,11 @@ ow_hook_string_load_ endp
 ow_hook_string_load_args_ proc near
         jmp     ow_string_load_args_win32 ; __cdecl stack frame must stay put: tail-jmp
 ow_hook_string_load_args_ endp
+
+        public ow_hook_ui_message_box_res_
+ow_hook_ui_message_box_res_ proc near
+        jmp     ow_ui_message_box_res_win32 ; __cdecl varargs frame must stay put: tail-jmp
+ow_hook_ui_message_box_res_ endp
 
         public ow_hook_sound_set_fields_
 ow_hook_sound_set_fields_ proc near
@@ -2064,6 +2170,1717 @@ ow_hook_net_leader_4367cc_ proc near
         pop     ebx
         ret
 ow_hook_net_leader_4367cc_ endp
+
+        public ow_hook_game_reset_all_
+ow_hook_game_reset_all_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_game_reset_all_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_game_reset_all_ endp
+
+        public ow_hook_display_obj_47adc0_
+ow_hook_display_obj_47adc0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_obj_47adc0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_obj_47adc0_ endp
+
+        public ow_hook_global_47adc8_
+ow_hook_global_47adc8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_global_47adc8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_global_47adc8_ endp
+
+        public ow_hook_net_game_active_
+ow_hook_net_game_active_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_game_active_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_game_active_ endp
+
+        public ow_hook_net_cond_455584_
+ow_hook_net_cond_455584_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_cond_455584_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_cond_455584_ endp
+
+        public ow_hook_net_cond_4555a4_
+ow_hook_net_cond_4555a4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_cond_4555a4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_cond_4555a4_ endp
+
+        public ow_hook_net_global_4555bc_
+ow_hook_net_global_4555bc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_global_4555bc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_global_4555bc_ endp
+
+        public ow_hook_net_field48_4555c4_
+ow_hook_net_field48_4555c4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_field48_4555c4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_field48_4555c4_ endp
+
+        public ow_hook_net_field8_4555d0_
+ow_hook_net_field8_4555d0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_field8_4555d0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_field8_4555d0_ endp
+
+        public ow_hook_net_find98_4555dc_
+ow_hook_net_find98_4555dc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find98_4555dc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find98_4555dc_ endp
+
+        public ow_hook_net_local_player_
+ow_hook_net_local_player_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_local_player_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_local_player_ endp
+
+        public ow_hook_net_role_455630_
+ow_hook_net_role_455630_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_role_455630_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_role_455630_ endp
+
+        public ow_hook_drive_is_cdrom_
+ow_hook_drive_is_cdrom_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_drive_is_cdrom_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_drive_is_cdrom_ endp
+
+        public ow_hook_cd_next_cdrom_drive_
+ow_hook_cd_next_cdrom_drive_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_cd_next_cdrom_drive_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_cd_next_cdrom_drive_ endp
+
+        public ow_hook_net_split_4f70e8_
+ow_hook_net_split_4f70e8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_split_4f70e8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_split_4f70e8_ endp
+
+        public ow_hook_net_combine_4f7100_
+ow_hook_net_combine_4f7100_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_combine_4f7100_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_combine_4f7100_ endp
+
+        public ow_hook_net_lock_4f714c_
+ow_hook_net_lock_4f714c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_lock_4f714c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_lock_4f714c_ endp
+
+        public ow_hook_net_unlock_4f7164_
+ow_hook_net_unlock_4f7164_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_unlock_4f7164_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_unlock_4f7164_ endp
+
+        public ow_hook_net_find_slot_4f5b44_
+ow_hook_net_find_slot_4f5b44_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find_slot_4f5b44_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find_slot_4f5b44_ endp
+
+        public ow_hook_net_find_slot_4f5b78_
+ow_hook_net_find_slot_4f5b78_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find_slot_4f5b78_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find_slot_4f5b78_ endp
+
+        public ow_hook_net_find98_4f5ba0_
+ow_hook_net_find98_4f5ba0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find98_4f5ba0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find98_4f5ba0_ endp
+
+        public ow_hook_net_find98_4f5bd4_
+ow_hook_net_find98_4f5bd4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find98_4f5bd4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find98_4f5bd4_ endp
+
+        public ow_hook_net_find18_4f5c14_
+ow_hook_net_find18_4f5c14_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find18_4f5c14_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find18_4f5c14_ endp
+
+        public ow_hook_net_find18_4f5c48_
+ow_hook_net_find18_4f5c48_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find18_4f5c48_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find18_4f5c48_ endp
+
+        public ow_hook_net_find0_4f5c88_
+ow_hook_net_find0_4f5c88_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find0_4f5c88_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find0_4f5c88_ endp
+
+        public ow_hook_net_findc_4f5cc8_
+ow_hook_net_findc_4f5cc8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_findc_4f5cc8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_findc_4f5cc8_ endp
+
+        public ow_hook_net_find10_4f5cfc_
+ow_hook_net_find10_4f5cfc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find10_4f5cfc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find10_4f5cfc_ endp
+
+        public ow_hook_net_find10_4f5d3c_
+ow_hook_net_find10_4f5d3c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find10_4f5d3c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find10_4f5d3c_ endp
+
+        public ow_hook_net_stride_get_4f5d70_
+ow_hook_net_stride_get_4f5d70_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_stride_get_4f5d70_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_stride_get_4f5d70_ endp
+
+        public ow_hook_net_stride_get_4f5dec_
+ow_hook_net_stride_get_4f5dec_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_stride_get_4f5dec_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_stride_get_4f5dec_ endp
+
+        public ow_hook_net_find8_4f5e5c_
+ow_hook_net_find8_4f5e5c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find8_4f5e5c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find8_4f5e5c_ endp
+
+        public ow_hook_net_find8_4f5e9c_
+ow_hook_net_find8_4f5e9c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_find8_4f5e9c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_find8_4f5e9c_ endp
+
+        public ow_hook_net_set8_4f5ed0_
+ow_hook_net_set8_4f5ed0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set8_4f5ed0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set8_4f5ed0_ endp
+
+        public ow_hook_net_setc_4f5f00_
+ow_hook_net_setc_4f5f00_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_setc_4f5f00_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_setc_4f5f00_ endp
+
+        public ow_hook_net_set10_4f5f30_
+ow_hook_net_set10_4f5f30_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set10_4f5f30_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set10_4f5f30_ endp
+
+        public ow_hook_net_set10_4f5f8c_
+ow_hook_net_set10_4f5f8c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set10_4f5f8c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set10_4f5f8c_ endp
+
+        public ow_hook_net_mod10_4f5fdc_
+ow_hook_net_mod10_4f5fdc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_mod10_4f5fdc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_mod10_4f5fdc_ endp
+
+        public ow_hook_net_mod10_4f6040_
+ow_hook_net_mod10_4f6040_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_mod10_4f6040_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_mod10_4f6040_ endp
+
+        public ow_hook_net_stride_set_4f6098_
+ow_hook_net_stride_set_4f6098_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_stride_set_4f6098_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_stride_set_4f6098_ endp
+
+        public ow_hook_net_stride_set_4f610c_
+ow_hook_net_stride_set_4f610c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_stride_set_4f610c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_stride_set_4f610c_ endp
+
+        public ow_hook_display_select_set_47add0_
+ow_hook_display_select_set_47add0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_select_set_47add0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_select_set_47add0_ endp
+
+        public ow_hook_display_select_test_47ade8_
+ow_hook_display_select_test_47ade8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_select_test_47ade8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_select_test_47ade8_ endp
+
+        public ow_hook_display_select_test_ne_47adfc_
+ow_hook_display_select_test_ne_47adfc_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_select_test_ne_47adfc_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_select_test_ne_47adfc_ endp
+
+        public ow_hook_obj_47ae10_
+ow_hook_obj_47ae10_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_obj_47ae10_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_obj_47ae10_ endp
+
+        public ow_hook_obj_47ae18_
+ow_hook_obj_47ae18_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_obj_47ae18_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_obj_47ae18_ endp
+
+        public ow_hook_savegame_name_482590_
+ow_hook_savegame_name_482590_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_savegame_name_482590_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_savegame_name_482590_ endp
+
+        public ow_hook_net_local_id_4555f0_
+ow_hook_net_local_id_4555f0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_local_id_4555f0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_local_id_4555f0_ endp
+
+        public ow_hook_net_set_e8_4f6184_
+ow_hook_net_set_e8_4f6184_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_e8_4f6184_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_e8_4f6184_ endp
+
+        public ow_hook_net_e8_4f6198_
+ow_hook_net_e8_4f6198_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_e8_4f6198_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_e8_4f6198_ endp
+
+        public ow_hook_net_set_68_4f61a0_
+ow_hook_net_set_68_4f61a0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_68_4f61a0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_68_4f61a0_ endp
+
+        public ow_hook_net_start_
+ow_hook_net_start_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_start_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_start_ endp
+
+        public ow_hook_net_notify_455288_
+ow_hook_net_notify_455288_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_notify_455288_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_notify_455288_ endp
+
+        public ow_hook_net_set_slot_4552a4_
+ow_hook_net_set_slot_4552a4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_slot_4552a4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_slot_4552a4_ endp
+
+        public ow_hook_net_close_455c84_
+ow_hook_net_close_455c84_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_close_455c84_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_close_455c84_ endp
+
+        public ow_hook_file_set_buffer_
+ow_hook_file_set_buffer_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_file_set_buffer_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_file_set_buffer_ endp
+
+        public ow_hook_snd_exists_4d2ee4_
+ow_hook_snd_exists_4d2ee4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_snd_exists_4d2ee4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_snd_exists_4d2ee4_ endp
+
+        public ow_hook_insert_disc_4d9980_
+ow_hook_insert_disc_4d9980_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_insert_disc_4d9980_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_insert_disc_4d9980_ endp
+
+        public ow_hook_nuke_create_4e7020_
+ow_hook_nuke_create_4e7020_ proc near
+        jmp     ow_nuke_create_4e7020_win32 ; stack arg must stay put: tail-jmp
+ow_hook_nuke_create_4e7020_ endp
+
+        public ow_hook_nuke_create_4e70a0_
+ow_hook_nuke_create_4e70a0_ proc near
+        jmp     ow_nuke_create_4e70a0_win32 ; stack arg must stay put: tail-jmp
+ow_hook_nuke_create_4e70a0_ endp
+
+        public ow_hook_nuke_create_4e7138_
+ow_hook_nuke_create_4e7138_ proc near
+        jmp     ow_nuke_create_4e7138_win32 ; stack args must stay put: tail-jmp
+ow_hook_nuke_create_4e7138_ endp
+
+        public ow_hook_time_now_us_
+ow_hook_time_now_us_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_time_now_us_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_time_now_us_ endp
+
+        public ow_hook_d3d_set_texture_filter_
+ow_hook_d3d_set_texture_filter_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_set_texture_filter_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_set_texture_filter_ endp
+
+        public ow_hook_d3d_release_device_
+ow_hook_d3d_release_device_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_release_device_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_release_device_ endp
+
+        public ow_hook_ddraw_get_caps_
+ow_hook_ddraw_get_caps_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_ddraw_get_caps_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_ddraw_get_caps_ endp
+
+        public ow_hook_ddraw_create_surface_
+ow_hook_ddraw_create_surface_ proc near
+        jmp     ow_ddraw_create_surface_win32 ; stack args must stay put: tail-jmp
+ow_hook_ddraw_create_surface_ endp
+
+        public ow_hook_ddraw_release_surface_4ef050_
+ow_hook_ddraw_release_surface_4ef050_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_ddraw_release_surface_4ef050_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_ddraw_release_surface_4ef050_ endp
+
+        public ow_hook_surface_attach_clipper_
+ow_hook_surface_attach_clipper_ proc near
+        push    ebx
+        mov     ebx, esi
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_surface_attach_clipper_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_surface_attach_clipper_ endp
+
+        public ow_hook_surface_detach_clipper_4ef3d4_
+ow_hook_surface_detach_clipper_4ef3d4_ proc near
+        push    ebx
+        mov     ebx, esi
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_surface_detach_clipper_4ef3d4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_surface_detach_clipper_4ef3d4_ endp
+
+        public ow_hook_d3d_create_device_
+ow_hook_d3d_create_device_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_create_device_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_create_device_ endp
+
+        public ow_hook_display_set_mode_
+ow_hook_display_set_mode_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_set_mode_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_set_mode_ endp
+
+        public ow_hook_display_create_flip_chain_
+ow_hook_display_create_flip_chain_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_create_flip_chain_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_create_flip_chain_ endp
+
+        public ow_hook_display_set_fullscreen_
+ow_hook_display_set_fullscreen_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_set_fullscreen_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_set_fullscreen_ endp
+
+        public ow_hook_display_set_windowed_4ef210_
+ow_hook_display_set_windowed_4ef210_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_set_windowed_4ef210_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_set_windowed_4ef210_ endp
+
+        public ow_hook_display_surface_pair_4ef2b8_
+ow_hook_display_surface_pair_4ef2b8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_surface_pair_4ef2b8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_surface_pair_4ef2b8_ endp
+
+        public ow_hook_display_set_cursor_4ef1f0_
+ow_hook_display_set_cursor_4ef1f0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_display_set_cursor_4ef1f0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_set_cursor_4ef1f0_ endp
+
+        public ow_hook_d3d_viewport_setup_
+ow_hook_d3d_viewport_setup_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_viewport_setup_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_viewport_setup_ endp
+
+        public ow_hook_d3d_set_background_colour_4f11a0_
+ow_hook_d3d_set_background_colour_4f11a0_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_set_background_colour_4f11a0_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_set_background_colour_4f11a0_ endp
+
+        public ow_hook_d3d_query_
+ow_hook_d3d_query_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_query_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_query_ endp
+
+        public ow_hook_d3d_release_all_4f06ac_
+ow_hook_d3d_release_all_4f06ac_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_release_all_4f06ac_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_release_all_4f06ac_ endp
+
+        public ow_hook_d3d_get_device_caps_4f06ec_
+ow_hook_d3d_get_device_caps_4f06ec_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_d3d_get_device_caps_4f06ec_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_get_device_caps_4f06ec_ endp
+
+        public ow_hook_net_session_update_
+ow_hook_net_session_update_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_session_update_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_session_update_ endp
+
+        public ow_hook_net_set_str_f4_4f7088_
+ow_hook_net_set_str_f4_4f7088_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_str_f4_4f7088_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_str_f4_4f7088_ endp
+
+        public ow_hook_net_str_f4_4f709c_
+ow_hook_net_str_f4_4f709c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_str_f4_4f709c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_str_f4_4f709c_ endp
+
+        public ow_hook_net_set_str_174_4f70a4_
+ow_hook_net_set_str_174_4f70a4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_str_174_4f70a4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_str_174_4f70a4_ endp
+
+        public ow_hook_net_str_174_4f70b8_
+ow_hook_net_str_174_4f70b8_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_str_174_4f70b8_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_str_174_4f70b8_ endp
+
+        public ow_hook_net_host_
+ow_hook_net_host_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_host_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_host_ endp
+
+        public ow_hook_net_host_4dacec_
+ow_hook_net_host_4dacec_ proc near
+        jmp     ow_net_host_4dacec_win32 ; stack arg must stay put: tail-jmp
+ow_hook_net_host_4dacec_ endp
+
+        public ow_hook_net_init_
+ow_hook_net_init_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_init_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_init_ endp
+
+        public ow_hook_net_shutdown_4d9e08_
+ow_hook_net_shutdown_4d9e08_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_shutdown_4d9e08_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_shutdown_4d9e08_ endp
+
+        public ow_hook_net_set_name_4d9f08_
+ow_hook_net_set_name_4d9f08_ proc near
+        jmp     ow_net_set_name_4d9f08_win32 ; original saves ECX/EDX only: tail-jmp
+ow_hook_net_set_name_4d9f08_ endp
+
+        public ow_hook_net_name_4d9f1c_
+ow_hook_net_name_4d9f1c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_name_4d9f1c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_name_4d9f1c_ endp
+
+        public ow_hook_rand_seed_ptr_
+ow_hook_rand_seed_ptr_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_rand_seed_ptr_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_rand_seed_ptr_ endp
+
+        public ow_hook_particle_spawn_
+ow_hook_particle_spawn_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_particle_spawn_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_particle_spawn_ endp
+
+        public ow_hook_comet_spawn_
+ow_hook_comet_spawn_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_comet_spawn_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_comet_spawn_ endp
+
+        public ow_hook_hud_show_text_
+ow_hook_hud_show_text_ proc near
+        jmp     ow_hud_show_text_win32 ; stack arg must stay put: tail-jmp
+ow_hook_hud_show_text_ endp
+
+        public ow_hook_net_join_
+ow_hook_net_join_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_join_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_join_ endp
+
+        public ow_hook_net_player_reset_4f581c_
+ow_hook_net_player_reset_4f581c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_player_reset_4f581c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_player_reset_4f581c_ endp
+
+        public ow_hook_net_player_claim_4f5844_
+ow_hook_net_player_claim_4f5844_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_player_claim_4f5844_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_player_claim_4f5844_ endp
+
+        public ow_hook_net_player_bump_4f587c_
+ow_hook_net_player_bump_4f587c_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_player_bump_4f587c_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_player_bump_4f587c_ endp
+
+        public ow_hook_net_set_str_74_4f7074_
+ow_hook_net_set_str_74_4f7074_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_net_set_str_74_4f7074_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_net_set_str_74_4f7074_ endp
 
         public ow_hook_listbox_add_item_
 ow_hook_listbox_add_item_ proc near

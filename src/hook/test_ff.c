@@ -558,6 +558,18 @@ int main(void)
         expect_i("close no mapping: free only", strcmp(ops_log, "f"), 0);
     }
 
+    /* batch 107: file_set_buffer */
+    {
+        ow_file_buffer_globals g;
+        int32_t bslot = 0, sslot = 0;
+        g.buffer_slot = &bslot;
+        g.size_slot = &sslot;
+        expect_i("set_buffer ret",
+                 ow_file_set_buffer(0x123400, 4096, &g), 0x123400);
+        expect_i("set_buffer buf", bslot, 0x123400);
+        expect_i("set_buffer size", sslot, 4096);
+    }
+
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
 }
