@@ -3779,4 +3779,36 @@ void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
                         const ow_qmixer_ops *ops,
                         const ow_sound_ops *vops);
 
+/* angles.c: sin_4c51c4 (0x4C51C4) - the sine-only
+ * sibling of ow_sin_cos over the same sintab table,
+ * transcribed raw: a negative full-turn angle
+ * normalizes to 0x1000 and reads table[-1] negated
+ * (ow_sin_cos cleans that case up for its i16
+ * inputs; this one's i32 sums can reach it). */
+int32_t ow_sin_4c51c4(const int32_t *table, int32_t angle);
+
+/* mission.c: lightning_sweep (0x4385C4) - per
+ * 0xEC-byte record (live byte at +0) advances the
+ * 0x1000-cycle phase at +0xD0 by 0x100 and writes
+ * 17 points (3 dwords at rec+4 + i*0xC) interpolating
+ * from the base vec at +0xE0 toward the target vec
+ * pointed to at +0xDC with the exact x87 form
+ * trunc((float)(d*i) * 0.0625f + base) per axis
+ * (0x520ED0 = 0.0625, float_round chop). The signed
+ * byte at +0xD8 selects the jitter: 1 adds
+ * (rand() % half) - half/2 per axis on interior
+ * points, half = max(trunc(ow_vec3_distance * 0.0625)
+ * >> 1, 4); anything else adds
+ * ow_sin_4c51c4(phase + i*0x100) >> 4 to z with the
+ * end tapers (>>2 at i 1/15, >>1 at 2/14), >>3 when
+ * the byte at +0xD4 is set and >>1 when phase >
+ * 0x800. rand stays by VA (0x4C65D9). */
+typedef struct {
+    const int32_t *sin_table; /* 0x1329B18 */
+} ow_lightning_sweep_globals;
+
+void ow_lightning_sweep(uint8_t *recs, int32_t count,
+                        const ow_lightning_sweep_globals *g,
+                        const ow_sound_ops *vops);
+
 #endif /* OWHOOK_H */

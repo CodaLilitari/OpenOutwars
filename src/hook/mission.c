@@ -6397,3 +6397,101 @@ void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
     if (err != 0)
         (void)snd_error_report(err, g, ops, vops);
 }
+
+/* batch 125: lightning_sweep (0x4385C4). 0.0625 is
+ * a power of two, so the double product below is
+ * exact where the x87 chain is, and the cast is
+ * float_round's chop. */
+static int32_t lightning_lerp(int32_t base, int32_t d, int32_t i)
+{
+    int32_t prod = (int32_t)((uint32_t)d * (uint32_t)i);
+    return (int32_t)((double)prod * 0.0625 + (double)base);
+}
+
+static int32_t lightning_rand(const ow_sound_ops *vops)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    return vops->call_regs(0x4C65D9, &a);
+}
+
+void ow_lightning_sweep(uint8_t *recs, int32_t count,
+                        const ow_lightning_sweep_globals *g,
+                        const ow_sound_ops *vops)
+{
+    int32_t index = 0;
+    uint8_t *rec = recs;
+    if (count <= 0)
+        return;
+    for (;;) {
+        if (rec[0] != 0) {
+            const int32_t *target;
+            int32_t d[3];
+            int32_t phase = *(int32_t *)(rec + 0xD0) + 0x100;
+            int32_t step = 0;
+            int32_t i = 0;
+            int32_t *out = (int32_t *)rec;
+            *(int32_t *)(rec + 0xD0) = phase;
+            if (phase > 0xFFF)
+                *(int32_t *)(rec + 0xD0) = phase - 0x1000;
+            target = (const int32_t *)(uintptr_t)(uint32_t)
+                *(const int32_t *)(rec + 0xDC);
+            d[0] = target[0] - *(const int32_t *)(rec + 0xE0);
+            d[1] = target[1] - *(const int32_t *)(rec + 0xE4);
+            d[2] = target[2] - *(const int32_t *)(rec + 0xE8);
+            for (;;) {
+                out[1] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE0), d[0], i);
+                out[2] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE4), d[1], i);
+                out[3] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE8), d[2], i);
+                if ((int32_t)(int8_t)rec[0xD8] == 1) {
+                    if (i > 0 && i < 0x10) {
+                        int32_t dist = ow_vec3_distance(
+                            (const int32_t *)(uintptr_t)(uint32_t)
+                                *(const int32_t *)(rec + 0xDC),
+                            (const int32_t *)(rec + 0xE0));
+                        int32_t half =
+                            (int32_t)((double)dist * 0.0625) >> 1;
+                        int32_t mid;
+                        if (half < 4)
+                            half = 4;
+                        mid = half / 2;
+                        out[1] += lightning_rand(vops) % half
+                            - mid;
+                        out[2] += lightning_rand(vops) % half
+                            - mid;
+                        out[3] += lightning_rand(vops) % half
+                            - mid;
+                    }
+                } else {
+                    int32_t amp = 0;
+                    if (i > 0 && i < 0x10)
+                        amp = ow_sin_4c51c4(
+                            g->sin_table,
+                            *(const int32_t *)(rec + 0xD0) + step)
+                            >> 4;
+                    if (i == 1 || i == 0xF)
+                        amp >>= 2;
+                    if (i == 2 || i == 0xE)
+                        amp >>= 1;
+                    if (rec[0xD4] != 0)
+                        amp >>= 3;
+                    if (*(const int32_t *)(rec + 0xD0) > 0x800)
+                        amp >>= 1;
+                    out[3] += amp;
+                }
+                out += 3;
+                i++;
+                step += 0x100;
+                if (i >= 0x11)
+                    break;
+            }
+        }
+        rec += 0xEC;
+        index++;
+        if (index >= count)
+            break;
+    }
+}

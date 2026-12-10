@@ -255,6 +255,8 @@
         extern ow_snd_free_callback_4d2ff8_win32 : proc ; __stdcall 3 stack args
         extern ow_snd_play_4d32e0_win32 : proc     ; EAX obj, EDX id
         extern ow_snd_stop_4d34f0_win32 : proc     ; no args
+        extern ow_sin_4c51c4_win32 : proc          ; EAX angle
+        extern ow_lightning_sweep_win32 : proc     ; EAX recs, EDX count
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -5908,6 +5910,42 @@ ow_hook_snd_stop_4d34f0_ proc near
         pop     ebx
         ret
 ow_hook_snd_stop_4d34f0_ endp
+
+        public ow_hook_sin_4c51c4_
+ow_hook_sin_4c51c4_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_sin_4c51c4_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_sin_4c51c4_ endp
+
+        public ow_hook_lightning_sweep_
+ow_hook_lightning_sweep_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_lightning_sweep_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_lightning_sweep_ endp
 
 _TEXT   ends
         end

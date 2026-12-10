@@ -321,6 +321,7 @@ static void queue_cases(void);
 static void assets122_cases(void);
 static void snd123_cases(void);
 static void snd124_cases(void);
+static void lt125_cases(void);
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -468,6 +469,7 @@ int main(int argc, char **argv)
     assets122_cases();
     snd123_cases();
     snd124_cases();
+    lt125_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
@@ -4448,4 +4450,92 @@ static void snd124_cases(void)
     ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
     expect_i("st disabled no vol", qm_vol_calls, 0);
     expect_i("st disabled no flush", qm_flush_calls, 0);
+}
+
+/* batch 125: lightning_sweep over a ramp sine table */
+static int32_t lt_tab_store[1026];
+static int32_t *lt_table;
+static int32_t lt_rand_seq[3] = { 10, 20, 30 };
+static int lt_rand_pos, lt_rand_calls;
+static int32_t lt_regs(uint32_t va, ow_cb_args *a)
+{
+    (void)a;
+    if (va == 0x4C65D9) {
+        lt_rand_calls++;
+        return lt_rand_seq[lt_rand_pos++ % 3];
+    }
+    return 0;
+}
+static const ow_sound_ops lt_vops = { lt_regs };
+static uint8_t lt_recs[2 * 0xEC];
+static int32_t lt_target[3];
+
+static int32_t *lt_pt(uint8_t *rec, int i)
+{
+    return (int32_t *)(rec + 4 + i * 0xC);
+}
+
+static void lt_setup(int kind, int32_t phase)
+{
+    int i;
+    memset(lt_recs, 0, sizeof lt_recs);
+    lt_target[0] = 0; lt_target[1] = 0; lt_target[2] = 0;
+    lt_recs[0] = 1;
+    *(int32_t *)(lt_recs + 0xD0) = phase;
+    lt_recs[0xD8] = (uint8_t)kind;
+    *(int32_t *)(lt_recs + 0xDC) = (int32_t)(uintptr_t)lt_target;
+    *(int32_t *)(lt_recs + 0xE0) = 160;
+    *(int32_t *)(lt_recs + 0xE4) = 320;
+    *(int32_t *)(lt_recs + 0xE8) = -160;
+    lt_table = lt_tab_store + 1;
+    lt_tab_store[0] = -999;
+    for (i = 0; i < 1024; i++)
+        lt_table[i] = i;
+    lt_rand_pos = 0;
+    lt_rand_calls = 0;
+}
+
+static void lt125_cases(void)
+{
+    ow_lightning_sweep_globals g;
+    lt_setup(0, 0);
+    g.sin_table = lt_table;
+    /* sine branch: endpoints interpolate exactly */
+    ow_lightning_sweep(lt_recs, 2, &g, &lt_vops);
+    expect_i("lt phase adv", *(int32_t *)(lt_recs + 0xD0), 0x100);
+    expect_i("lt p0 x", lt_pt(lt_recs, 0)[0], 160);
+    expect_i("lt p0 z", lt_pt(lt_recs, 0)[2], -160);
+    expect_i("lt p16 x", lt_pt(lt_recs, 16)[0], 0);
+    expect_i("lt p16 y", lt_pt(lt_recs, 16)[1], 0);
+    expect_i("lt p16 z", lt_pt(lt_recs, 16)[2], 0);
+    /* tapered sine on z: ramp table value = angle */
+    expect_i("lt p1 z", lt_pt(lt_recs, 1)[2], -142);
+    expect_i("lt p1 x", lt_pt(lt_recs, 1)[0], 150);
+    expect_i("lt p2 z", lt_pt(lt_recs, 2)[2], -116);
+    expect_i("lt no rand sine", lt_rand_calls, 0);
+    /* inactive second record untouched */
+    expect_i("lt rec1 phase", *(int32_t *)(lt_recs + 0xEC + 0xD0),
+             0);
+    /* phase wrap past 0xFFF */
+    lt_setup(0, 0xF50);
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt phase wrap", *(int32_t *)(lt_recs + 0xD0), 0x50);
+    /* count gate */
+    lt_setup(0, 0);
+    ow_lightning_sweep(lt_recs, 0, &g, &lt_vops);
+    expect_i("lt count0 phase", *(int32_t *)(lt_recs + 0xD0), 0);
+    /* jitter branch: dist 440 -> half 13, mid 6 */
+    lt_setup(1, 0);
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt jit calls", lt_rand_calls, 45);
+    expect_i("lt jit p0 x", lt_pt(lt_recs, 0)[0], 160);
+    expect_i("lt jit p1 x", lt_pt(lt_recs, 1)[0], 154);
+    expect_i("lt jit p1 y", lt_pt(lt_recs, 1)[1], 301);
+    expect_i("lt jit p1 z", lt_pt(lt_recs, 1)[2], -152);
+    expect_i("lt jit p16 z", lt_pt(lt_recs, 16)[2], 0);
+    /* D4 damp flag on the sine branch */
+    lt_setup(0, 0);
+    lt_recs[0xD4] = 1;
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt damp p1 z", lt_pt(lt_recs, 1)[2], -149);
 }

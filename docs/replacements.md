@@ -4110,3 +4110,43 @@ Live: installs; motion loads are gameplay-gated.
     2 rows added, snd_play confirmed (888 data
     rows, 429 of 485 mapped functions
     reimplemented).
+
+125. **`lightning_sweep` + `sin_4c51c4`** - the
+    per-frame bolt animator at 0x4385C4 (full read
+    from the exact VA: 183 instructions) and the
+    sine-only table helper it and the renderer
+    call. The interpolation is the x87 chain
+    trunc((float)(d*i) * 0.0625 + base) with the
+    constant read back out of the exe at 0x520ED0
+    (exactly 1/16, so the core's double product is
+    exact where the 80-bit original is, and the
+    cast reproduces float_round's chop). Points
+    land in the same +4..+0xCC area
+    lightning_bolt_spawn fills, target/base fields
+    are re-read per point as dumped, rand stays by
+    VA, and the distance is the batch-#105-era
+    ow_vec3_distance core. sin_4c51c4 duplicates
+    ow_sin_cos' sine folds raw, including the
+    negative-full-turn table[-1] read that
+    ow_sin_cos documents as cleaned up for its i16
+    inputs; mission.o now needs angles.o, so the
+    build script's test link lines for mission and
+    spt gain it.
+
+    **Tested:** sin_4c51c4 against ow_sin_cos'
+    sine over the real sintab across +/-8192 in
+    test_angles (step chosen to skip the raw
+    full-turn read, which is then checked
+    separately over a guarded table copy);
+    endpoints, phase advance/wrap, tapered sine
+    and damp-flag z values hand-computed over a
+    ramp table, jitter branch offsets from a
+    scripted rand (distance 440 -> half 13), and
+    the count/inactive gates in test_mission
+    (lt125_cases). Full build green, 18 suites.
+    Live (hash-verified DLL): both hooks install
+    (422 distinct installs, no warnings), game
+    stayed up 30s at the shell. Symbols: 1 row
+    added, lightning_sweep confirmed (889 data
+    rows, 431 of 486 mapped functions
+    reimplemented).

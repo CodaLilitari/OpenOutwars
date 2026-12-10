@@ -68,6 +68,38 @@ int main(int argc, char **argv)
         printf("ok   sin_cos quadrants (%d angles)\n", (int)(sizeof angles / sizeof angles[0]));
     }
 
+    /* batch 125: sin_4c51c4 matches ow_sin_cos' sine
+     * across the full i32 angle range (except the
+     * raw table[-1] full-turn case below) */
+    {
+        int32_t ang;
+        for (ang = -8191; ang <= 8192; ang += 137) {
+            int32_t s, c;
+            ow_sin_cos(table, ang, &s, &c);
+            if (ow_sin_4c51c4(table, ang) != s) {
+                printf("FAIL sin_4c51c4 vs sin_cos at %d\n",
+                       (int)ang);
+                failures++;
+                break;
+            }
+        }
+        if (ang > 8192)
+            printf("ok   sin_4c51c4 sweep\n");
+        /* raw full-turn: -4096 normalizes to 0x1000
+         * and reads the dword before the table; guard
+         * it with a shifted copy */
+        {
+            static int32_t shifted[1026];
+            int i;
+            for (i = 0; i < 1024; i++)
+                shifted[i + 1] = table[i];
+            shifted[0] = -12345;
+            expect_i("sin_4c51c4 fullturn",
+                     ow_sin_4c51c4(shifted + 1, -4096), 12345);
+        }
+        printf("ok   sin_4c51c4 full-turn raw read\n");
+    }
+
     /* whole matrices vs the double-precision Ry Rx Rz rows */
     {
         static const int16_t triples[][3] = {

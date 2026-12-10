@@ -362,6 +362,8 @@ extern int32_t ow_hook_snd_channel_done_4d32ac(void);
 extern void ow_hook_snd_free_callback_4d2ff8(int32_t a1, int32_t a2, int32_t slot);
 extern int32_t ow_hook_snd_play_4d32e0(int32_t obj, int32_t id);
 extern void ow_hook_snd_stop_4d34f0(void);
+extern int32_t ow_hook_sin_4c51c4(int32_t angle);
+extern void ow_hook_lightning_sweep(uint8_t *recs, int32_t count);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7710,6 +7712,24 @@ void __watcall ow_snd_stop_4d34f0_win32(void)
                        &ow_game_sound_ops);
 }
 
+/* batch 125: sine helper + lightning sweep */
+int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
+#pragma aux ow_sin_4c51c4_win32 "*"
+int32_t __watcall ow_sin_4c51c4_win32(int32_t angle)
+{
+    return ow_sin_4c51c4(
+        (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA), angle);
+}
+
+void __watcall ow_lightning_sweep_win32(uint8_t *recs, int32_t count);
+#pragma aux ow_lightning_sweep_win32 "*"
+void __watcall ow_lightning_sweep_win32(uint8_t *recs, int32_t count)
+{
+    ow_lightning_sweep_globals g;
+    g.sin_table = (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA);
+    ow_lightning_sweep(recs, count, &g, &ow_game_sound_ops);
+}
+
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
 #pragma aux ow_net_player_reset_4f581c_win32 "*"
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player)
@@ -9298,6 +9318,10 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_snd_play_4d32e0, NULL, "snd_play_4d32e0"},
             {0x004D34F0u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x81, 0xEC, 0x00}, 8, -1,
              (const void *)ow_hook_snd_stop_4d34f0, NULL, "snd_stop_4d34f0"},
+            {0x004C51C4u, {0x52, 0x85, 0xC0, 0x7D, 0x12, 0xF7, 0xD8, 0xBA}, 8, -1,
+             (const void *)ow_hook_sin_4c51c4, NULL, "sin_4c51c4"},
+            {0x004385C4u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x24}, 8, -1,
+             (const void *)ow_hook_lightning_sweep, NULL, "lightning_sweep"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {
