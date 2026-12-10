@@ -3803,12 +3803,13 @@ static void hud121_cases(void)
 {
     static uint8_t unit[0x4800];
     static uint8_t pool[0x12C0];
-    static uint8_t kinds[0x80];
+    static uint8_t kinds[(0x0C + 1) * 0x18];
     static const double k667 = 0.667;
     static const int16_t atab[513];
     ow_particle_globals pg;
     ow_hud_globals g;
     ow_sound_ops ops;
+    int32_t view;
     int32_t fa265c = 0, fa2684 = 0, g748510 = 0;
     static uint8_t fa2730[12];
     memset(&ops, 0, sizeof ops);
@@ -3853,6 +3854,37 @@ static void hud121_cases(void)
     expect_i("hud word4610",
              *(uint16_t *)(unit + 0x4610), 0x1F4);
     expect_i("hud shown flag", unit[0x75], 1);
+
+    /* Keep the unit alive across all three hits to isolate the hit particle
+     * from the other particles emitted on the death path. */
+    memset(unit, 0, sizeof unit);
+    memset(pool, 0, sizeof pool);
+    putw(unit, 0x20, 8);
+    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hud disabled hit particle", pool[0], 0);
+
+    kinds[0x0C * 0x18 + 0x16] = 1;
+    kinds[0x0C * 0x18 + 4] = 0x7E;
+    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hud hit particle active", pool[0], 1);
+    expect_i("hud hit particle kind", pool[8], 0x7E);
+    expect_i("hud hit particle size", getw(pool, 4), 0x40);
+
+    (void)ow_hud_show_text(unit, 0x64, 2, 0, NULL, &g, &ops);
+    expect_i("hud suppressed hit particle", pool[0x30], 0);
+    expect_i("hud all three hits applied", getw(unit, 0x20), 2);
+
+    /* At heading zero, packed (low=0, high=1) is directly behind.
+     * The axis case does not depend on the contents of the angle table. */
+    view = 0x00010000;
+    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hud rear direction", getw(unit, 0x278), -0x200);
+    expect_i("hud rear leaves first side clear", getw(unit, 0x27A), 0);
+    expect_i("hud rear leaves second side clear", getw(unit, 0x27C), 0);
+
+    view = 0x0021;
+    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hud normalizes view high word in place", view, 0x00010021);
 }
 
 static void lead99_cases(void)

@@ -5829,7 +5829,7 @@ static int32_t hud_va(const ow_sound_ops *ops, uint32_t va,
 
 int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
-                         const int32_t *view,
+                         int32_t *view,
                          const ow_hud_globals *g,
                          const ow_sound_ops *ops)
 {
@@ -5863,11 +5863,12 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
     if (view != NULL) {
         int32_t ang;
         int32_t d;
-        if ((view[0] >> 16) == 0)
-            *(uint16_t *)((uint8_t *)view + 2) = 1;
+        /* 0x471D0B normalizes the packed X component in place. */
+        if ((*view >> 16) == 0)
+            *view |= 0x10000;
         ang = ow_atan2_fixed(g->atan2_table,
-                             -(view[0] >> 16),
-                             -(int32_t)(int16_t)view[0]);
+                             -(int32_t)(int16_t)*view,
+                             -(*view >> 16));
         d = (int32_t)(int16_t)(uint16_t)(
             (uint16_t)ang - hud_rd16(unit, 0x2A8));
         {

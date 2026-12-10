@@ -3,8 +3,9 @@
 Phase 2 of the [roadmap](roadmap.md) replaces original functions one at a
 time, inside the running 32-bit game, through the hook DLL in `src/hook/`.
 This file is the ledger the roadmap asks for: every replacement, with its
-address and how it was tested. Nothing is listed here until it has been run
-against the original it replaces.
+address and how it was tested. Entries record the offline cases and live
+checks performed for each batch. A disabled candidate is recorded separately
+from the count of reimplemented functions.
 
 ## The hook build
 
@@ -3963,6 +3964,13 @@ Live: installs; motion loads are gameplay-gated.
     (green). Live: AV with the row, clean 25s without
     it (hash-verified DLL). Symbols: hud_show_text
     left unmarked (882 data rows, 420 of 479).
+
+    Coda's 10 December pickup corrected the direction components passed to
+    `atan2_fixed` at `0x471D1F`. The GOG game passes Y in the signed low
+    word and X in the signed high word, both negated. The Watcom mission
+    suite verifies the rear indicator at heading zero, normalization of a
+    zero high word, and hit-particle flags using a full kind-12 record.
+    Batch 121 still requires live validation.
 
 118. **`d3d_query` + release-all + device caps** -
     the QueryInterface entry (state seeding at

@@ -9,6 +9,8 @@ address,name,kind,confidence,comment
 004CD344,ff_open,func,confirmed,"eax=Archive*, edx=path, ebx=entry-handle slots; ..."
 ```
 
+Each symbol occupies one line with exactly five CSV fields. Enclose a comment containing a comma or double quote in double quotes, and write each literal double quote inside it twice. The command-line tool and Ghidra importer both read the complete annotation from the fifth field.
+
 | Column | Meaning |
 | --- | --- |
 | `address` | hex VA in the GOG exe |

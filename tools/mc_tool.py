@@ -88,7 +88,9 @@ def skeleton(model_path: str):
         return struct.unpack_from("<H", b, o + 0x34)[0] if b[o] == 5 else None
 
     # Find the fixer (the bone-0 transform node), then walk below it.
-    fixer = next(o for o, op in d.nodes.items() if op == 5 and bone_of(o) == 0)
+    fixer = next((o for o, op in d.nodes.items() if op == 5 and bone_of(o) == 0), None)
+    if fixer is None:
+        return []
     ident = dpc_tool.IDENTITY
     # node -> (rotation, translation, scale, shift, parent bone)
     world = {}
@@ -149,8 +151,9 @@ def skeleton(model_path: str):
 def write_bvh(motion: Motion, bones, frame_time: float = 1 / 30) -> str:
     """A BVH of this motion on the given skeleton. Rotations use BVH's
     Z, X, Y order with the .prn's signs (-z, -x, -y of the file's angles),
-    which is the rotation motion_apply applies; the root position is the
-    game's (root height after the load-time offset). Frame time is written
+    which is the rotation motion_apply applies. Successive Euler keys
+    follow the game's signed shortest arc before conversion to BVH signs.
+    The root position includes the game's load-time height offset. Frame time is written
     as 1/30 s: the loader's 2 ticks per frame against the per-frame tick
     delta motion_advance's callers pass in (from 0x4CC53C at 0x4713E3),
     whose rate is not yet traced, so scale on import if that proves wrong."""
@@ -158,8 +161,10 @@ def write_bvh(motion: Motion, bones, frame_time: float = 1 / 30) -> str:
     for bone, parent, offset in bones:
         by_parent.setdefault(parent, []).append((bone, offset))
     lines = ["HIERARCHY"]
+    channel_order = []
 
     def emit(bone, offset, depth):
+        channel_order.append(bone)
         pad = "\t" * depth
         kind = "ROOT" if depth == 0 else "JOINT"
         lines.append(f"{pad}{kind} bone{bone}")
@@ -181,25 +186,23 @@ def write_bvh(motion: Motion, bones, frame_time: float = 1 / 30) -> str:
     root = bones[0]
     emit(root[0], (0.0, 0.0, 0.0), 0)
 
-    def joint_order():
-        order = []
-
-        def visit(bone):
-            order.append(bone)
-            for cb, _ in by_parent.get(bone, []):
-                visit(cb)
-        visit(root[0])
-        return order
-
     lines.append("MOTION")
     lines.append(f"Frames: {motion.frame_count}")
     lines.append(f"Frame Time: {frame_time:.6f}")
+    previous = {}
     for f in range(motion.frame_count):
         rx, ry, rz = motion.root(f)
         cells = [f"{rx:.4f}", f"{ry:.4f}", f"{rz:.4f}"]
-        for bone in joint_order():
-            x, y, z = motion.degrees(f, bone)
-            cells += [f"{-z:.4f}", f"{-x:.4f}", f"{-y:.4f}"]
+        for bone in channel_order:
+            angles = motion.frames[f][bone]
+            if f:
+                # Work in game units: an exact half turn is -2048, before
+                # reversing the signs to match the BVH rotation channels.
+                angles = tuple(last + ((raw - last + 2048) % 4096 - 2048)
+                               for raw, last in zip(angles, previous[bone]))
+            previous[bone] = angles
+            x, y, z = angles
+            cells.extend(f"{-a * 360 / 4096:.4f}" for a in (z, x, y))
         lines.append(" ".join(cells))
     return "\n".join(lines) + "\n"
 

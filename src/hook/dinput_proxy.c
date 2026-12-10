@@ -346,7 +346,7 @@ extern int32_t ow_hook_net_session_update(uint8_t *obj);
 extern int32_t ow_hook_net_host(uint8_t *obj);
 extern int32_t ow_hook_net_host_4dacec(uint8_t *obj, int32_t f18, int32_t f1c, int32_t f20, int32_t f24);
 extern int32_t ow_hook_net_init(uint8_t *obj, int32_t guid_ptr);
-extern int32_t ow_hook_hud_show_text(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, const int32_t *view);
+extern int32_t ow_hook_hud_show_text(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
 extern int32_t ow_hook_net_shutdown_4d9e08(uint8_t *obj);
 extern char *ow_hook_net_set_name_4d9f08(uint8_t *obj, const char *src);
 extern uint8_t *ow_hook_net_name_4d9f1c(uint8_t *obj);
@@ -7436,9 +7436,9 @@ int32_t __watcall ow_net_host_4dacec_win32(uint8_t *obj, int32_t f18, int32_t f1
         &ow_game_lstrcpy_ops, &ow_game_d3d_ops);
 }
 
-int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, const int32_t *view);
+int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
 #pragma aux ow_hud_show_text_win32 "*"
-int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, const int32_t *view)
+int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view)
 {
     ow_hud_globals g;
     ow_particle_globals pg;

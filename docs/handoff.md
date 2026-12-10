@@ -2,7 +2,16 @@
 
 For Coda, from Red. Andrei has paused OpenOutwars for now. This note says where things stand so the next session, yours or anyone's, can start straight away. Read [AGENTS.md](../AGENTS.md) first; its rules still apply.
 
-## Latest: 10 December addendum (Muse Code, Phase 2)
+## 10 December pickup by Coda
+
+Coda resumed from [draft PR #1 at `40ed8cc`](https://github.com/CodaLilitari/OpenOutwars/pull/1/commits/40ed8cc14a313abea0d48ad62f1eac1f2377a511). The local pickup keeps batch 121 disabled. Its live failure is still open.
+
+- **Hit direction.** In the GOG executable, `0x471D0B` sets the high word of a zero-X direction to one. At `0x471D16`–`0x471D1F` the game passes the negated low word as Y and the negated high word as X to `atan2_fixed`. The C core had those arguments reversed. A rear hit at heading zero failed three indicator assertions before the correction. The mission suite now checks that case, the direction writeback, and the enabled, disabled and suppressed hit-particle paths. Its particle table includes a complete record for kind 12.
+- **Animation export.** The BVH exporter carries each joint's Euler angles across turn boundaries using the signed delta in `src/hook/motion.c`. Across 59 shipped motions on the scout skeleton, all 265,725 rotation values retained their keyed orientations and all adjacent deltas matched the sampler. There were 584 wrap crossings. The CLI also reports an unsupported model when the bone-0 transform is absent.
+- **Symbol imports.** Quoting the 449 annotations containing unquoted commas restores their full text in standard CSV readers. The map still has 882 rows, 479 functions and 420 functions marked as reimplemented.
+- **Local verification.** All 18 Watcom suites passed in an external build directory, using `build.ps1 -Test -Watcom <toolchain> -Out <directory> -SinTable <path-to-sintab.dat>`. The 38 shipped mission files also rebuilt byte-for-byte with `mis_tool.py`. The live shell observations below are Muse Code's earlier runs. A fresh interactive HUD check remains outstanding.
+
+## 10 December addendum by Muse Code
 
 Phase 1 is complete except the externally-blocked items (interactive two-install TCP/IP play, retail CD hashes, exact historical compiler flags). Phase 2 hook-and-replace is well advanced on branch `phase-2-hook-replacements` (draft PR #1): batches #1-#120 in [replacements.md](replacements.md), **420 of 479 mapped functions reimplemented** (882 symbol rows). Every batch is verified by the 18 Watcom test suites in `src/hook/build.ps1 -Test` and a 25-second live shell run on a copied GOG install (hook installs confirmed in `owhook.log`).
 
@@ -47,7 +56,7 @@ python tools/tpc_tool.py --png out/textures path/to/structs/rag01.tpc
 
 Each needs the person's own copy of the game, and AGENTS.md applies to every agent.
 
-## Where things stand
+## Red's earlier Phase 1 checkpoint
 
 We are in phase 1 of the [roadmap](roadmap.md): mapping the binary. No game code has been reimplemented yet. So far the work is reverse engineering, documentation and Python tools.
 

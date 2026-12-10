@@ -7,24 +7,20 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 - Fingerprinted the GOG 1.0 build and the April 1998 trial (`data/known-files.json`).
 - Identified the toolchain (Watcom C/C++32) and documented every GOG patch ([binary-notes.md](binary-notes.md)).
 - Compared the trial with retail: about 90% of functions are identical ([trial-vs-retail.md](trial-vs-retail.md)).
-- Confirmed multiplayer is intact ([multiplayer.md](multiplayer.md)).
+- Traced the DirectPlay code and transports in the GOG release. A two-install TCP/IP gameplay test is still open. [Multiplayer notes](multiplayer.md)
 - `tools/ow_inspect.py` reports what any install contains; `tools/func_diff.py` compares builds.
 
-## Phase 1: map the binary (in progress)
+## Phase 1: map the binary (mapping checkpoint reached)
 
-Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer, keyword table, dispatch and `Screen` structure, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC`, `.TPC` and `.MC` formats ([data-files.md](data-files.md)). Models export as textured OBJ files, and `tools/obj_preview.py` renders an export, so each decode can be checked by eye. Details in [reverse-engineering.md](reverse-engineering.md).
+The GOG [symbol map](../symbols/outwars_gog_1.00.csv) and its Ghidra importer cover the shell, archive and mission loaders, renderers, input, audio and DirectPlay. Project tools read the game formats, export textured models as OBJ, and export marine animations as BVH. The notes describe what was decoded and how to check it. [Game formats](data-files.md) · [Reverse-engineering setup](reverse-engineering.md)
 
-- Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
-- Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
-- Find the subsystems: `.SPT` shell-script interpreter, `.ff` archive loader, `.MIS` mission loader, unit data (`.dpc`/`.tpc`), renderer (software and Direct3D), input, QMixer audio, MCI CD audio and movies, DirectPlay networking.
-- Pin the Watcom version by compiling known C-library routines with candidate releases (10.0, 10.5, 10.6, 11.0) and comparing them against the linked copies.
+The trial comparison classifies 246 changed functions. The runtime routines identify Watcom C/C++ 11.0. The retail CD executable hashes, exact Watcom patch level and historical compiler flags are still wanted. [Trial comparison](trial-vs-retail.md#code) · [Binary notes](binary-notes.md)
 
-## Phase 2: hook-and-replace runtime
+## Phase 2: hook-and-replace runtime (in progress)
 
-- Load our own DLL into the original process, through a proxy DLL or a small launcher. GOG already occupies `ddraw.dll` and `_inmm.dll`, so pick a slot that doesn't fight its wrappers.
-- Replace functions one at a time with C reimplementations. Small assembly thunks bridge Watcom's register convention (`EAX`, `EDX`, `EBX`, `ECX`) and the C calling conventions.
-- Write that C 64-bit-clean from the start. The hook DLL must be 32-bit because the original exe is, but the same source builds the 64-bit standalone later ([handoff.md](handoff.md) lists the rules).
-- Document each replaced function with its address and how it was tested.
+The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
+
+The 10 December checkpoint covers batches 1–120. Of the 479 functions in the 882-row symbol map, 420 are marked reimplemented. Muse Code reports running 18 Watcom suites and checking hook installation during 25-second game-shell runs. Batch 121 adds the HUD message core and tests. Its live hook is disabled pending diagnosis of a shell crash. Interactive gameplay comparisons remain open. [Draft PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1) · [Handoff](handoff.md)
 
 ## Phase 3: modernise subsystems
 
@@ -119,10 +115,6 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-The front page ([README.md](../README.md#next-steps)) carries a short copy of this list; change both together.
-
-1. Finish the models: the polygon fields still unknown, what opcode 15's data is for, and how the game numbers switch instances; then export the marines' animations, whose `.mc` format and bones are now decoded. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG; and the `.SPT` keyword dispatch and the `Screen` structure, which `tools/spt_tool.py` reads with the game's own failure modes.)
-2. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
-3. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
-4. ~~Classify the 246 functions that differ between trial and retail~~ — done: mostly four weeks of continued development in the trial build, with the lock-outs concentrated where their strings are ([trial-vs-retail.md](trial-vs-retail.md#code)).
-5. Record hashes of the retail CD exe, from anyone who has the discs.
+1. Verify HUD message behavior against the original before enabling batch 121. Remaining replacement candidates include sound loading and playback, texture upload, renderer initialization, mission loading and DirectPlay setup. [Handoff](handoff.md)
+2. Compare interactive gameplay in both original rendering modes. Run a TCP/IP session between two GOG installs and exercise the CD/Spawn rule. [Renderer](renderer.md) · [Multiplayer](multiplayer.md)
+3. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

@@ -3623,7 +3623,7 @@ typedef struct {
 
 int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
-                         const int32_t *view,
+                         int32_t *view,
                          const ow_hud_globals *g,
                          const ow_sound_ops *ops);
 char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
