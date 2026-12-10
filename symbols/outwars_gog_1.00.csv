@@ -1,138 +1,316 @@
 # outwars.exe GOG 1.0 sha256=484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3 image_base=0x400000
 address,name,kind,confidence,comment
-004117F0,unit_get,func,guess,"handle -> unit struct (name at +0, .mis flags byte at +0x3A, orders at +0xA8)"
-00412CC0,unit_create,func,guess,"EAX index, EDX type id, EBX byte, ECX 0/1, stack: side, byte, &pos, &angles (3 x i16), extra; returns a signed byte handle, negative on failure"
-0041427C,orders_on_trigger,func,guess,called with each fired trigger index; probably starts unit orders whose value is that index
-00414364,unit_kill,func,likely,"EAX unit index; action kind 2 command 1 (labels such as ""SgtDies"")"
-004143E0,unit_activate,func,likely,"EAX unit index; action kind 2 command 0 (labels such as ""Reinforce 1"")"
-00414620,unit_set_invulnerable,func,likely,"EAX unit index, EDX on/off; .mis load flag 0x02 and action kind 2 arg 1 (""Diabla vulnerable"")"
-004146A0,unit_join_player,func,guess,"EAX unit index; action kind 2 command 6 (""Have Diabla Join"")"
-004146F4,unit_set_unarmed,func,likely,"EAX unit index, EDX on/off; .mis unit flag 0x04, which the Mission Builder labels Unarmed, and action kind 2 flag 2 (Anub02's ""ActivateStriker"" clears it on a strike craft)"
-00414774,unit_set_wounded,func,likely,"EAX unit index; called for .mis unit flag 0x08, which the Mission Builder labels Wounded; sets each member's 16-bit values at +0x20 and +0x22 to a third of the first"
-00414C20,skeleton_bind,func,likely,picks the skeleton table for a marine model by its special id (100-450 in steps of 50) and files a node in it through skeleton_add_node
-00414E88,motion_set_start,func,likely,"EAX actor, DL motion set (30: none), BL 0 male or 1 female; starts that motion through motion_start"
-00414F30,motion_load,func,likely,"loads the 30 motion sets from motion.ff, a male and a female .mc each (names at 0x5278E0 and 0x527958), into g_motions"
-00415134,motion_channel_sample,func,guess,samples and blends one motion channel into an actor's channel slot
-00415540,skeleton_add_node,func,confirmed,"EAX skeleton table, EDX node: a transform node (opcode 5) goes in slot (u16 at +0x34) - 1; sets the bound flag at +0x48"
-004157A4,actor_set_skeleton,func,likely,points an actor's 18 channel slots at a skeleton table's entries
-004157C8,motion_start,func,likely,"EAX actor, EDX motion record, EBX blend; keeps the motion at +0x134 and resets the 18 channel slots"
-0041580C,motion_advance,func,likely,"advances an actor's motion: the root through 0x415578, each of the 18 channels through motion_channel_sample"
-004159AC,motion_apply,func,likely,"writes each channel slot's angles into its bone node's matrix (angles_to_matrix), and the root position into bone 1's translation (+0x28)"
-00415CD8,motion_read_named,func,likely,reads one .mc into the motion pool (g_motionPool) and fills its 0x184-byte record; subtracts 578.56 from each frame's root height
+004117F0,unit_get,func,confirmed,returns 0x530014 + index*0xE8 (live unit array); reimplemented src/hook/mission.c
+00412CC0,unit_create,func,confirmed,EAX mis index, EDX type, EBX squad-size byte, ECX player flag, stack side/formation/pos/angles/ammo (ret 0x14) -> parent byte or -1 at 0x40 live units: fills the 0xE8 record (class byte +0x38 from the 36-entry type table, size clamped 1..5, pos/angles via angles_to_matrix, rand word +0xE0), spawns the squad (unit_spawn_pos, 0x452CAC, vtable+0x14, per-type weapons: 0x453608 pairs, 0x49F2E0 rand choices for marine types, ammo-indexed ebx for 0x410/0x442/0x47E/0x4EC), player path through the 0x412C98 sub-table and 0x412B84; epilogue bumps count and wakes the squad when the first-member word is nonnegative; reimplemented src/hook/mission.c
+00413E50,unit_spawn_pos,func,confirmed,EAX parent live-unit index, EDX member offset, EBX out vec3: formation distance by parent model +0x34 (0x424/0x410 -> 0x640, 0x1394/0x13A4/0x4B0/0x514 -> 0x1900, else 0x3C0) via 0x4335E4 with the facing byte +0x3E and &parent+0x68 on the stack, then adds parent pos +0x48..; reimplemented src/hook/mission.c
+0041427C,orders_on_trigger,func,confirmed,EAX trigger index: for each live unit with >=2 orders, scans orders from the last for trigger == EAX; first match (unless already current at +0xA7) zeroes timers +0x98/+0xA0, sets +0xA7 and wakes the squad (table bytes +0x46=0, +0x169=1); reimplemented src/hook/mission.c
+00414364,unit_kill,func,confirmed,EAX .mis unit index: last live unit with byte +0x20 == index; for each squad member with word +0x20 > 0 calls [vtable+0x30] (vtable at live +0x3C, EDX member, EBX unit); reimplemented src/hook/mission.c
+004143E0,unit_activate,func,confirmed,EAX .mis unit index: marks +0x40, copies squad count byte +0x39 to +0x3B; when +0x3F set, releases the parent live unit (byte +0x30 index) squad links (unit_release_link + slot-owner bytes 0x533AD4 to 0xFF, parent +0x3F=0, word +0x42=0x5A); resets orders/timers/pos, wakes the squad, then per member: 0x452244, vtable+0x34, unit_spawn_pos formation spawn with the 0x61 sound and a kind-0x15 particle; reimplemented src/hook/mission.c
+00414620,unit_set_invulnerable,func,confirmed,EAX .mis unit index, DL value: last live unit with byte +0x20 == index; writes DL to byte +0x44 of each squad member via live_unit_at; reimplemented src/hook/mission.c
+004146A0,unit_join_player,func,confirmed,EAX .mis unit index: [0xA04650] = 4, then byte +0xA5 = 1 on every live unit whose byte +0x20 matches; reimplemented src/hook/mission.c
+004146F4,unit_set_unarmed,func,confirmed,EAX .mis unit index, DL value: like unit_set_invulnerable but byte +0x45; reimplemented src/hook/mission.c
+00414774,unit_set_wounded,func,confirmed,EAX .mis unit index: each squad member's words +0x20/+0x22 become word +0x20 / 3; reimplemented src/hook/mission.c
+00414C20,skeleton_bind,func,confirmed,EAX record: by word +2 (marine types 0x64..0x1C2) picks the skeleton table 0x5395FC+idx*0x4C and calls 0x415540(table, record); reimplemented src/hook/motion.c
+00414D1E,skeleton_table_for,func,confirmed,EAX type -> skeleton table at 0x5395FC+idx*0x4C for the eight marine types, else the first table; reimplemented src/hook/motion.c
+00414D68,skeleton_bind_b,func,confirmed,EAX record, EDX type: table like skeleton_table_for (default first), 0x4157A4(record, table), then [record+0x130] = 0; reimplemented src/hook/motion.c
+00414E88,motion_set_start,func,confirmed,EAX actor, DL slot index, BL record half: runs the 0x4CDC84(0x66,0) edge detector over 0x533B04/0x533B08 (wrap 30), then unless DL==30 calls motion_start(actor, g_motions + (i8)DL*0x308 + (i8)BL*0x184, (i8)g_motionDelays[DL]); reimplemented src/hook/motion.c
+00414F30,motion_load,func,confirmed,loads the 30 motion sets from motion.ff (stack archive, ff_init/ff_open slots 1): per slot motion_read_named male (g_motionNamesMale) at +0 and female (g_motionNamesFemale) at +0x184, clearing the +0x17C loop bytes for slots 3, 10, 12 and 15-29; reimplemented src/hook/motion.c
+00414FE0,angles_blend_toward,func,confirmed,EAX current, EDX target, EBX out (3 x i16 angles), float factor on the stack (ret 4): out = cur + trunc(shortest-arc delta * factor) per component; reimplemented src/hook/motion.c
+00415134,motion_channel_sample,func,confirmed,EAX actor channel slot (+0x04.. angles out, +0x0C frame), EDX channel record (+0x00 frames, +0x04 pool ptr, +0x08 vectors/frame, +0x0C scaled ticks/frame, +0x10 byte ticks/frame), EBX time, ECX loop: frame = time/ticks, linear interpolation by (time mod ticks)/ticks with shortest-arc wrap; negative time blends 35% toward frame 0 (angles_blend_toward); reimplemented src/hook/motion.c (docs/replacements.md)
+00415540,skeleton_add_node,func,confirmed,EAX skeleton table, EDX node: a transform node (opcode 5) goes in slot (u16 at +0x34) - 1; sets the bound flag at +0x48
+0041555C,skeleton_clear,func,confirmed,EAX skeleton table: zeroes the 0x48 pointer bytes and the +0x48 bound flag; reimplemented src/hook/motion.c
+00415578,motion_root_sample,func,confirmed,EAX motion record, EDX 3 x i16 root out, EBX time, ECX period: the root channel at record +0x168 sampled like motion_channel_sample but plain lerp, always wrapping; negative time averages toward frame 0; reimplemented src/hook/motion.c
+004157A4,actor_set_skeleton,func,confirmed,EAX actor, EDX skeleton table: writes the 18 table pointers into 0x10-stride channel slots, zeroing each slot +0xC first; reimplemented src/hook/motion.c
+004157C8,motion_start,func,confirmed,EAX actor, EDX motion record, EBX delay: [actor+0x134]=record, [actor+0x13C]=8, [actor+0x138]=-abs(delay), zeroes actor+0xC+i*0x10 for 18 channels; reimplemented src/hook/motion.c
+0041580C,motion_advance,func,confirmed,EAX actor, EDX dt: scales the record period word and each channel's ticks by 8/[actor+0x13C] in place, wraps or clamps time by the +0x17C loop byte, samples root (0x415578 to actor+0x120) then the 18 channels (0x415134), restores ticks (channel +0xC back to its unscaled byte) and period, then time += dt; reimplemented src/hook/motion.c
+004159AC,motion_apply,func,confirmed,EAX actor: adds aim words actor+0x128/0x12A/0x12C into slot-1 angles and +0x130 into slot 0 angle 0, decays the aim words toward 0 via 0x4C650C rate 0x12, writes each live channel matrix via angles_to_matrix at [node]+4 and root words +0x120.. as dwords at [node]+0x28/0x2C/0x30, then removes the +0x130 add from slot 0; reimplemented src/hook/motion.c
+00415ACC,motion_ended,func,confirmed,EAX actor -> AL 1 when no record at actor+0x134 or time ([actor+0x138]) >= (full period dword <<3)/divisor ([actor+0x13C]), else 0; reimplemented src/hook/motion.c
+00415B0C,motion_ended_or_looping,func,confirmed,like motion_ended but also 1 while still running when the record +0x17C loop byte is set; 0 only for a running non-looping motion; reimplemented src/hook/motion.c
+00415B64,motion_stub_415b64,func,guess,xor eax,eax; ret - 3-byte stub, no rel/abs callers found; mapped only, deliberately not hooked
+00415B68,motion_pool_reset,func,confirmed,zeroes the named-motion pool cursor dword at 0x64325C; reimplemented src/hook/motion.c
+00415B74,motion_read_file,func,confirmed,EAX path, EDX out record: loose-file twin of motion_read_named via file_open 0x4CE158 / read 0x4CE4D8 / close 0x4CE640 with bias double at 0x520688; no in-binary callers found, still hooked; reimplemented src/hook/motion.c
+00415CD8,motion_read_named,func,confirmed,EAX archive, EDX name, EBX out record: ff_open_entry/read count, bounds 19*count+cursor(0x64325C) < 0x21340 else return 0 unclosed, reads count*152 bytes at 0x53985C+cursor*8, closes, stamps out+0x170=0x13/+0x174=pool, advances cursor, trunc-biases each frame word +2 by -578.56 (float_round chop), stamps 18 channel records stride 0x14 and tail fields (+0x168 frames, +0x180 2*frames-1); reimplemented src/hook/motion.c
 00415E54,motion_read_bvh,func,guess,a second reader for motion files ending in .bvh; not read yet
-004209A0,environment_dpc_setup,func,likely,"takes the loaded environment .dpc, keeps it at 0x64752C and its base at 0x647530, and passes its header shift (+0x10) to render_set_shift"
-00422170,model_dpc_setup,func,likely,"checks a unit model's DCPM magic and version 0x43, passes its header shift to render_set_shift and fixes it up with dpc_fixup; EDX its first texture slot"
-0042244C,object_create,func,guess,"EAX object type id, EDX position; default case for .mis objects"
-00422754,ctf_flag_create,func,guess,"EAX 0 = blue flag (type 2810), 1 = red flag (type 2811); EDX position"
-00422CFC,cyball_create,func,guess,EAX position; .mis object type 2802 (cyball1.dpc)
+00415E59,motion_load_system,func,confirmed,EAX filename: BVH motion-system loader: tokenize-state init 0x4CEE94 (returns early through 0x4CDE64 when state flags & 3), extension walk 0x4CEEFB ('.bvh' fast path), config scan (line reader 0x4CF030, Frames:/Time:/CHANNELS via int readers 0x4CF124/0x4CEFC4, WORDS table through alloc 0x4CF180), output open 0x4CF513, stand-file frame registration (0x4CDEEC) or interpolated record writes (0x4CF2C8/0x4CF2FC/0x4CF240); reimplemented src/hook/motion.c (word-phase loop approximated)
+004202A0,container_ctor,func,likely,EAX=this from operator_new(0x15C); CONTAINER control constructor
+004203C8,container_finish,func,guess,called on END of a CONTAINER body in spt_parse_container_body
+00420400,container_add,func,guess,adds the just-parsed child control to a CONTAINER (after each child in spt_parse_container_body)
+004209A0,environment_dpc_setup,func,confirmed,EAX compared signed against 0x33847421 only to gate the +0x1C extra: subsystem resets 0x431DEC/0x431C58/0x416E70/0x41D6E0, env .dpc from 0x4DD428 stored at 0x64752C (base 0x647530), render_set_shift(header +0x10), relocated +0x1C to 0x4DFA10 when gated in and nonzero; per root like model_dpc_setup but slot 0 and parts also get +0xF4 = 0xFFF06000, walk callback 0x420B00; reimplemented src/hook/model.c
+00420B00,env_walk_callback,func,confirmed,EAX special id, EDX node, EBX world pos, ECX last group: 0x490388 gate (nonzero skips), then a compares dispatch over the id into 139 arms over ~45 callees (part chains, sound/trigger trampolines 0x437D1C/0x431C78/0x448BC0/0x433AC0, slot allocators 0x431DA0/0x431DD8/0x431D58, spawns 0x42671C/0x42693C fed by 0x4B6A28, one-shots at id 1 via 0x647528); most ids are no-ops; reimplemented src/hook/envcb.c
+00422170,model_dpc_setup,func,confirmed,EAX loaded .dpc, EDX first texture slot: on bad DCPM magic or version != 0x43 calls 0x4D9980 and continues regardless; render_set_shift(header +0x10); per root (list at header +0x14, entries relocated in place): special id 0 or >9 first gets a structure part (part_alloc/part_link/part_register/part_set_node), then dpc_fixup(root, header base, slot word) and hierarchy_walk_named(root, shift, callback 0x420B00); reimplemented src/hook/model.c
+0042244C,object_create,func,confirmed,EAX type id, EDX scaled position, EBX angle words -> record index or -1 at 0x20 records (12-byte table 0x647578, count 0x6476F8): part_alloc + part_link_head, pos at node+0xEC.., angles at +0xE4.. via angles_to_matrix, record third dword cleared; reimplemented src/hook/model.c
+00422754,ctf_flag_create,func,confirmed,EAX index 0/1 (else returns EAX unchanged), EDX pos, EBX angles: stashes pos at 0x6476FC+index*12 and angles at 0x647714+index*8, spawns type 0xAFA/0xAFB like object_create (node+0xC = 0 either way: blue through ECX, red immediate), slot 0x647724+index*4 = record index (or -1); reimplemented src/hook/model.c
+00422CFC,cyball_create,func,confirmed,EAX pos, EDX angles: stashes pos/angles at 0x64772C.., spawns type 0xAF2 like object_create, then [0x647748] = record index and words 0x647740..44 = 0xA even on failure; reimplemented src/hook/model.c
+00427B88,blow_tower,func,confirmed,seeds burst state 0x647904 (0,0,0x60) + word 0x6482B0=1, 0x431E0C(tower pos 0x648390, state, 0x500, 0xD), particle_spawn kind 2/3 by rand bit at size 0xF00, net send when active, [0x46E4C0()]+0x394 = -30, sound 0x69; reimplemented src/hook/mission.c
+00427FF8,destroy_all_structures,func,confirmed,0x4260E4 over [0x64791C] records at 0x647920 stride 0x2C, then byte +7 = 1 on each [0x64839C] pointer at 0x6483A0 (count rewritten unchanged); reimplemented src/hook/mission.c
+00431EC8,particle_spawn,func,guess,EAX position (3 ints), EDX size, EBX kind (2 sparks, 7 blast); nuke/bombs effects in triggers_update
+00435668,mission_post_ramps_setup,func,guess,no register inputs in its prologue; called by mission_start right after world_load_ramps
+00435970,part_register,func,confirmed,EAX part: appends to the unit list at 0x64AC38 (count in the high word of the dword at 0x64AC32, incremented as a word at 0x64AC34), clears part +0xC via part_set_field_c; reimplemented src/hook/parts.c
+004359DC,game_reset_all,func,guess,zeroes world/pickup globals (0x64B5E4, 0x64AF3C..) then calls a dozen subsystem resets; first call in mission_start
+00436764,net_session_end_436764,func,guess,called between the two 0x4555F0 calls on the network win paths of action end-mission
+00437420,countdown_display,func,confirmed,stores EAX, EDX, 1 at 0x657164 (minutes, seconds, visible); reimplemented src/hook/mission.c
+0043852C,lightning_bolt_spawn,func,guess,EAX slot data (end point), EDX start point, EBX flag byte ptr, ECX length (0x200 lightning, 0x40 force field), stack 1; from triggers_update
+004385C4,lightning_sweep,func,guess,EAX 0xA03CE0 flags base, EDX 4; called each frame by the lightning and force-field blocks in triggers_update
+0044425C,startup_callback_44425c,func,guess,address stored by mission_start through the setter at 0x4CCAF8 into 0xFA1CF8
+00449528,listbox_ctor,func,likely,EAX=this from operator_new(0x142B4); LISTBOX constructor; embedded scrollbar pointer at +0x202A8
+0044A880,listbox_refresh,func,guess,called on END of a LISTBOX body and before STRING items are added (spt_parse_listbox_attrs)
+0044C488,listview_ctor,func,likely,EAX=this from operator_new(0xC4480); LISTVIEW constructor; embedded scrollbar pointer at +0xC4464
+0044E090,listview_finish,func,guess,called on END of a LISTVIEW body in spt_parse_listview_body
+00453450,live_unit_at,func,confirmed,EAX index: returns table[EAX] at 0x71B878, or 0 when EAX >= [0x71BC60] (signed); folded into ow_live_unit_at src/hook/mission.c
+00453490,unit_release_link,func,confirmed,EAX live-table index: if live[+4] (link) nonzero, [link+0xC] = 0; then live +4 = 0, byte +8 = 0, byte +0x10 = 0 (via the 0x4824B0/0x482554 setters); reimplemented src/hook/mission.c
 00455260,net_start,func,likely,passes the network object (g_net) and the application GUID (g_appGuid) to net_init
 00455578,net_game_active,func,likely,returns nonzero in a network game (picks NETMISN\ over MISN\); 134 callers
-0046D580,settings_load,func,likely,"reads HKLM Delta Side, Detail Level (to 0x7207E8), Resolution Index and Fog Enabled (to 0x7207EC); reapplies the detail level and sets fog to the mission's Fog On AND Fog Enabled (0x46D6A5)"
-0046D7A8,detail_level_0,func,likely,"setup detail 0 (registry Detail Level 2): fog and clip range x0.5, LOD divisor 2248, 0x52D1E0 = 5000"
-0046D844,detail_level_1,func,likely,"setup detail 1: fog and clip range x0.75, LOD divisor 2248, 0x52D1E0 = 7500"
-0046D8D8,detail_level_2,func,likely,"setup detail 2 (registry Detail Level 0): full fog and clip range, LOD divisor 4095, 0x52D1E0 = 10000"
-0046DDA8,pickup_create,func,likely,"pickups, the last .mis table: up to 64 148-byte records at 0x721158 (item id, distance, int, position); the Mission Builder toolbar places pickups"
+004555F0,net_send_4555f0,func,guess,EAX g_net implied (loads 0x71BED4 itself); EDX size-ish (0x32 from action end-mission)
+00455610,net_local_player,func,guess,returns the local player role (1 or 2 compared in action end-mission); reads [0x71EAFC]
+00455C84,net_close_455c84,func,guess,called after the send pair on the network win paths of action end-mission
+0046D580,settings_load,func,confirmed,HKLM reads (Delta Side/Detail Level/Resolution Index/Fog Enabled to 0x7207E4/E8/local/EC; defaults 0/0/modecount-1/1) via registry helpers 0x4F7620/0x4F76A0/0x4F7848/0x4F781C, resolution select 0x4EED0C + 0x4E11B0(delta), detail dispatch (stored 2/1/0 -> detail_level_0/1/2), fog_set_enabled(world fog byte AND Fog Enabled); returns 1 when the key will not open; reimplemented src/hook/world.c
+0046D6B8,settings_save,func,confirmed,writes Delta Side from the mode table (0x4E1194: [0x12D6DF8 + index*37 dwords], index 0), then the 12-byte Menu Options blob (0x4F78E8) and the four dwords Delta Side/Detail Level/Resolution Index ([0x1353B38])/Fog Enabled (0x4F78A0); reimplemented src/hook/world.c
+0046D7A8,detail_level_0,func,confirmed,stored detail 2 (registry Detail Level 2): render flags 0/0/0, LOD divisor 2248, far 5000.0, fog+clip scale 0.5 (qword 0x522061); reimplemented src/hook/world.c
+0046D844,detail_level_1,func,confirmed,stored detail 1: render flags 1/1/0, LOD divisor 2248, far 7500.0, fog+clip scale 0.75 (qword 0x522069); reimplemented src/hook/world.c
+0046D8D8,detail_level_2,func,confirmed,stored detail 0 (full): render flags 2/1/1, LOD divisor 4095, far 10000.0, fog+clip unscaled; reimplemented src/hook/world.c
+0046DDA8,pickup_create,func,confirmed,EAX item id, EDX scaled position, EBX visible range, ECX collision range: appends a 148-byte record at 0x721158 under the word count at 0x7210D0 (max 64): position, |visible|<<5 with sign as hidden byte +0x91, |collision|<<5, item, category pointer 0x7210D6+cat*8 (0x9C4/0x9CE/0x9D8/0x9E2/0xA28/0xA32 -> 0..5 else 6), live byte, sequence byte; reimplemented src/hook/mission.c
 00471C2C,hud_show_text,func,guess,shows a text message: .mis text actions and the end-of-mission banners
-00474830,unit_give_item,func,guess,"EAX item id, EDX unit index; action kind 2 command 5 (""Issue Mines"", item 2510)"
-0047916C,mission_load_text,func,guess,"reads misn\<name>a.txt, falling back to misn\undefa.txt"
-0048257C,savegame_path,func,guess,"uses ""outwars.sav"""
-00482810,mission_read_file,func,likely,"builds MISN\ or NETMISN\ + name + "".mis"" (sprintf ""%s%s%s""), then reads the whole file into g_missionFile with file_read_into; size -> g_missionFileSize"
-0048288C,mission_alloc_buffer,func,likely,"allocates the 24,000-byte (0x5DC0) .mis buffer and stores it in g_missionFile"
-0048289C,mission_free_buffer,func,likely,frees g_missionFile
-004829C8,unit_orders_parse,func,likely,"EAX unit handle, EDX .mis pointer: i32 count, then 12 ints per order into unit +0xA8 (count byte at +0xA6), or into 0xA03918 for a negative handle; returns the bytes it used; kind switch table at 0x4829B0"
-00482B54,mission_reset_state,func,likely,clears the mission globals before a load
-00482C30,mission_load,func,likely,"reads a .mis file; accepts headers ""Mission Builder v1.8"" and ""v1.9"", MessageBoxExA on anything else"
-00483258,mission_load_entities,func,likely,"walks the whole .mis: the header and environment that mission_load reads, then text lines, flags, counters, triggers, actions, nav points, objects, units (unit_create) with orders (unit_orders_parse) and pickups (pickup_create); see tools/mis_tool.py"
-004843FC,triggers_update,func,likely,"tests the .mis triggers and runs the actions of those that fire; called from 0x43409A, probably once per frame"
-00484F30,action_run,func,likely,"EAX action index: runs one .mis action; kind switch at 0x484F10, unit commands at 0x484EF4, effects at 0x484EA8; flag and counter actions re-test the triggers"
-00485B98,trigger_match,func,likely,"EAX trigger, EDX event {u8 kind; i32 a, b, c, d}; nonzero when the trigger matches; kind switch at 0x485B7C"
-00487A10,voice_play,func,guess,"EAX voice id, EDX -1; action kind 0 with param 1"
-0048B378,mission_load_world,func,likely,"builds STRUCTS\<name>.GPC/.RPC and MISN|NETMISN\<name>.WF, <name>.BFG, <name>d.BFG, <name>f.BFG (.WF/.BFG do not ship)"
-0048B3D8,gpc_path,func,likely,builds STRUCTS\NAME.GPC into g_gpcPath and returns it; no references found (sub_48B728 inlines the same code)
-0048B3FC,rpc_path,func,likely,builds STRUCTS\NAME.RPC into g_rpcPath and returns it; no references found (sub_48B728 inlines the same code)
-0048B728,mission_start,func,likely,"EAX 0xA045C8; calls mission_read_file, mission_load_entities, units_load, world_load_ramps; sets fog, detail level (+0x60) and reloads settings"
+0047271C,player_record,func,confirmed,EAX player index -> player record at 0x72365C + index * 0x48E4 bytes; effects 10/12 zero its mine counts (+0x4FA/+0x532) and jet fields (+0x9A/+0x9C)
+00473B9C,player_give_item,func,confirmed,EAX player record, EDX item id (i16) -> AL given: unsigned ranges; 0xA28 health words +0x20/+0x22 (+max/2 clamped), 0xA32 armor words +0x4604/+0x4606, 0xA46 [rec+0x4620]=0x1C20, 0xA50 [rec+0x4624]=0x2A30, weapons 0x9C4/0x9CE/0x9D8/0x9E2/0x9EC/0x9F6 gated on 0x4739F8; announce 0x4740E4 with the class buffer (0x74807C..), positional sounds at rec+0x298 when [rec]==0 (local), HUD refreshes 0x441754; reimplemented src/hook/mission.c
+00474830,unit_give_item,func,confirmed,EAX item id (EDX unit index ignored by the callee): for each of the 8 player records with byte +0x10 set, 0x473B9C(record, (i16)item, EBX -1); reimplemented src/hook/mission.c
+004750EC,player_set_field,func,confirmed,EAX record, EDX value/type index, EBX field id: stores value at +0; negative only zeroes words +0xC/+0xE; else fills the record from the 40-byte entry table at 0x529364 (words, <<5 shifts, (dword20*60/dword24)+1 at +0x1A) and stamps one of 19 constant triples at +0x24/+0x28/+0x2C (default all-zero); reimplemented src/hook/mission.c
+0047916C,mission_load_text,func,guess,reads misn\<name>a.txt, falling back to misn\undefa.txt
+0047AC6C,mission_end_queue,func,confirmed,AL kind, EDX value: pushes onto the 8-byte entries at 0x9549F8 counted at 0x954A20 (cap 4, count incremented before the store so entries 1-4 are used, count stored back even when full); reimplemented src/hook/mission.c
+0047AC94,mission_end_queue_clear,func,confirmed,writes -1/0 into the slot after the current queue count four times, zeroes flag byte 0x954A24 and count 0x954A20; reimplemented src/hook/mission.c
+0048257C,savegame_path,func,guess,uses "outwars.sav"
+00482810,mission_read_file,func,confirmed,EAX name, DL net flag: builds MISN\ or NETMISN\ + name + .mis in a stack buffer, file_read_into(g_missionFile) with flag words 1/1/1, size to g_missionFileSize; returns size with low byte replaced by (size>=1); reimplemented src/hook/mission.c
+0048288C,mission_alloc_buffer,func,confirmed,g_missionFile = malloc(0x5DC0); reimplemented src/hook/mission.c
+0048289C,mission_free_buffer,func,confirmed,tail-jmps to free(g_missionFile) leaving the slot dangling; reimplemented src/hook/mission.c
+00482940,player_spawn_finalize,func,guess,called once per player-spawn unit (flags 0x20) after its spawn record is stored; sole caller mission_load_entities 0x48400B
+004829C8,unit_orders_parse,func,confirmed,EAX unit handle, EDX .mis pointer: count dword (low byte used, stored at unit +0xA6), then 12 ints per order (dword, trigger byte, target-kind byte via switch table 0x4829B0, 9 param ints of which low bytes are used) packed 0x10 each at unit +0xA8, or at 0xA03918 for a negative handle; count<1 installs a default hold order; returns bytes used; reimplemented src/hook/mission.c
+00482B54,mission_reset_state,func,confirmed,clears player count 0xA02424, side counts, kind6 tally, unit count word (to 0xFFFF), bytes 0xA026A1/BA..D0/E8, effect latches/timers (0xA03910/AC/B0/B4/0C), end latch 0xA03AB8; striker byte 0xA03804 = 0xFF; releases nuke handle 0xA03914 via 0x4E71CC; zeroes param dwords of all 50 trigger records; reimplemented src/hook/mission.c
+00482C30,mission_load,func,confirmed,EAX squadmates[3] out, EDX suit out, EBX weapons[5] out, ECX climate out: mission_reset_state, then the .mis header (version v1.8/v1.9 else string 0x6E8C + MessageBoxExA and return 0) and environment into globals 0xA01988..0xA036D8 (file fields stripped of extensions, time limit x1000000 with flag at 0xA03908, mission-start byte ==2 at 0xA026D4); returns 1; reimplemented src/hook/mission.c
+00483258,mission_load_entities,func,confirmed,re-reads the .mis header+environment (climate to 0x9FF758), then body: 5 text lines (0xA015DC), flags/counters, triggers (0x14 records), actions (0x18 records, kind-6 tally at 0xA03877), nav points x32, objects (names 0x9FF764, positions 0xA01864 x32; type 0xAF1 player_start recorded at 0xA03808+flag 0xA03875, 0xAFA/0xAFB ctf_flag_create, 0xAF2 cyball_create, else object_create, all with zero angle words), units via unit_create + unit_orders_parse (flags 0x20 = player spawn record + player_spawn_finalize), pickups via pickup_create, then an unconditional objective-globals tail at 0xA0319C/0xA026DC; ends 0x4843A6; reimplemented src/hook/mission.c
+004843D4,world_get,func,confirmed,returns 0x9FF620 (environment name at +0; atmosphere fields from +0x3BA4)
+004843DC,part_table_add,func,confirmed,EAX node*: appends it to g_structureParts while the count byte at 0xA038FC (read sign-extended) is below 32; called by the 4901-4912 arm (0x421478) of the environment walk callback; reimplemented src/hook/parts.c
+004843FC,triggers_update,func,confirmed,per-frame mission update, gated on byte 0xA031A4 == 0: clock from 0x4CC318 into the 0xA0319C objective block (accum/seconds), then the timed effects armed by action effects (nuke timer/handle 0xA03910/14 with player vtable+8 calls and a fail queue at 0x78<t<=0xF0, bombs 0xA039AC, lightning 0xA039B0 and force fields 0xA039B4 over 4 shared slots {timers 0xA03BC0, data 0xA03BD0 stride 0x44, flags 0xA03CE0 stride 0xEC, cycle 0xA04090} with point tables 0x5299FC/0x529A74/0x529A9C and bolt spawns via 0x43852C, comets 0xA0390C via 0x486F60), the mission countdown (display 0x437420, expiry broadcast {5,0,0,1,0}), and per-second time-trigger broadcasts {5,min,sec,0,0}; reimplemented src/hook/mission.c
+00484F30,action_run,func,confirmed,EAX action index: runs one .mis action (record kind byte at +4, kind switch table 0x484F10): 0 multi-media (voice_play, the 19-entry effects table 0x484EA8, text lines/resource strings 29990+p0 with %<byte> substitution from 0xA0197C via hud_show_text), 1 model (ignored), 2 unit (sub-switch table 0x484EF4: activate/kill/flag ops/item/join by .mis index), 3 flag and 4 counter (apply, then rescan all triggers with an event packet and fire matches inline), 5 switch (walk g_structureParts 0xA0387C by id/instance), 6 end mission (completed/failed/bonus with net-mode branches; latch 0xA03AB8; failed and bonus rewrite own kind to 8), 7 countdown ((p0*60+p1)*1000000 to 0xA03904); reimplemented src/hook/mission.c
+00485B20,trigger_fire,func,confirmed,EAX trigger index: runs every action whose trigger field matches (action_run), then orders_on_trigger, then marks kind-5 (time) triggers spent (dword +0x10 = 1); reimplemented src/hook/mission.c
+00485B98,trigger_match,func,confirmed,EAX trigger record, EDX event packet (same layout; packet built on the stack by action kinds 3/4 with codes 6=set 7=clear, counter packet code 8 + new value): kinds must match (kind>6 always matches), then per kind (table 0x485B7C): 0/1 ranged event test on b (event 1..3: trig<event returns 2, equal 1), 2 ranged on c, 3 a+b equal, 4 counter test in trigger b (8 ==, 9 event<trig, 10 event>trig) against c, 5 time (d==1 spent; c==1 countdown equality; else b+60a reached and event minute <= trigger minute), 6 event a <= trigger a (percent); reimplemented src/hook/mission.c
+00486F60,comet_spawn,func,guess,no register inputs visible; 1-in-16 per frame while the comet timer (effect 11) runs in triggers_update
+00487A10,voice_play,func,guess,EAX voice id, EDX -1; action kind 0 with param 1
+00487AF0,scrollbar_ctor,func,likely,EAX=this from operator_new(0x280); SCROLLBAR constructor, also the base of HSCROLLBAR/VSCROLLBAR
+0048AB40,scrollbar_finish,func,guess,called on END of a SCROLLBAR body, including scrollbars nested in LISTBOX/LISTVIEW/CONTAINER
+0048B21C,hscrollbar_ctor,func,confirmed,calls scrollbar_ctor, sets vtable 0x526DE0 and orientation 0 at +0x24C; spt_parse_file gives HSCROLLBAR no id or attribute loop
+0048B27C,vscrollbar_ctor,func,confirmed,calls scrollbar_ctor, sets vtable 0x526DAC and orientation 1 at +0x24C; same no-body dispatch as HSCROLLBAR
+0048B378,mission_load_world,func,confirmed,MPGDI world-handle lifetime at 0xF8472C, not a loader: context from 0x4D99A0; arg 0 creates via the 0x51D89A import, arg 1 tears down (same import) and rebuilds via 0x51D894/0x51D88E/0x51D888, other args only fetch the context; reimplemented src/hook/mission.c
+0048B3D8,mission_path_gpc,func,confirmed,EAX name: sprintf into 0xA040A0 STRUCTS\<name>.GPC, returns the buffer; reimplemented src/hook/mission.c
+0048B3FC,mission_path_rpc,func,confirmed,EAX name: sprintf into 0xA04120 STRUCTS\<name>.RPC, returns the buffer; reimplemented src/hook/mission.c
+0048B420,mission_path_wf,func,confirmed,EAX name: sprintf into 0xA041A0 MISN\ or NETMISN\ (net_game_active) + <name>.WF; reimplemented src/hook/mission.c
+0048B464,mission_path_bfg,func,confirmed,EAX name: sprintf into 0xA04220 MISN\ or NETMISN\ + <name>.BFG; reimplemented src/hook/mission.c
+0048B4A8,mission_path_dbfg,func,confirmed,EAX name: sprintf into 0xA042A0 MISN\ or NETMISN\ + <name>d.BFG; reimplemented src/hook/mission.c
+0048B4EC,mission_path_fbfg,func,confirmed,EAX name: sprintf into 0xA04320 MISN\ or NETMISN\ + <name>f.BFG; reimplemented src/hook/mission.c
+0048B728,mission_start,func,confirmed,EAX setup struct (0xA045C8: mission path at +0x40, detail level at +0x60, text byte stored at +0x5D): subsystem resets, set_startup_callback(0x44425C), mission_alloc_buffer + mission_read_file(path, net?1:0) + mission_load_entities + mission_free_buffer, fog from world+0x3BAA.. (floats at +0x3BB4/B8/BC bit-clamped to 1.0; factors ((2*fb)/fa)/fc with double 2.0 at 0x52331D), detail_level_0/1/2 switch, ddraw_init + display field +0x6C, settings_load, mission_load_assets, units_load, g_world=0x64B5FC + world_clear_ramps, STRUCTS\\<env>.RPC/.GPC into 0xA04120/0xA040A0 + world_load_ramps, oasis05->oasis04 / oasis04->oasis07 name remap for the sound load, sound setup calls, mission_load_text, textures_clear, second ddraw_init (ECX 0x10) + display_set_mode 640x480x16, net field +0x5C 3 then 1 with net_session_update twice; reimplemented src/hook/mission.c
 0048BAF0,mission_loading_screen,func,guess,draws SHELLDB\OUTLOGO.pcx with Verdana/Arial fonts; special-cases oasis04/05/07
-0048C6A8,units_load,func,guess,opens units.ff for the mission
-0048D3A8,dpc_tpc_load_named,func,guess,"loads NAME.DPC and NAME.TPC by name and fills g_textures itself, setting +0x10 when a palette holds colour 0"
-00493508,spt_read_token,func,likely,"eax=FILE*, edx=token buffer (399 callers)"
-004936A0,spt_keyword_id,func,confirmed,"eax=token; linear strcmp scan of g_sptKeywords, returns the id byte (the same loop is inlined in many parser functions)"
-00498EB4,spt_parse_file,func,likely,"eax=Screen*, edx=path; fopen(path, ""r"") with search-path fallback, then the token/keyword dispatch loop"
-0049BA44,shell_screen_load,func,likely,"eax=Screen*, edx=.spt path, ebx=event handler; sets up a 640x480 shell screen and parses its script (20 callers)"
-004B6D95,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+0048C6A8,units_load,func,confirmed,AL flag (use EDX name, drop prefixes), EDX name: loads environment .tpc (tpc_load append 0) + .dpc into cursors 0xB8472C/0xA0472C (current tracked at 0x12B3970), environment_dpc_setup, then all model files ([world+0x13C] at +0x144) and unit files ([world+0x140] at +0xAA4) with tpc append counter from 1 and model_dpc_setup each; opens units.ff on a stack archive between the loops; registers the four name fields at world+0x3BD8 stride 0x12C (MISN\\ prefix via 0x450E78/0x450DB8 or 0x450E28 slots 1-4), textures_fit_memory, close; reimplemented src/hook/mission.c
+0048CFB0,mission_load_assets,func,guess,EAX world (0x9FF620), EDX empty string at 0x5232F9 (unused on the solo path); gated on net_game_active; builds names from the table at 0x529D88
+0048D3A8,dpc_tpc_load_named,func,guess,loads NAME.DPC and NAME.TPC by name and fills g_textures itself, setting +0x10 when a palette holds colour 0
+00490650,spt_load_picture,func,likely,loads the picture file named by the current token (by extension) into a new picture object at *EBX; backs IMAGE_FILE and non-#n pictures
+00490B34,control_ctor,func,confirmed,EAX SPT control record -> EAX: field initializer (-1/0xFFFF/0x1414 heads, zero groups, +0xC4=1, +0xA8=-1, class pointer 0x526FB0 at +0xD8, copies +0x90/+0xA0/+0xC into +0x8C/+0x94-0x9C/+8-0x14); reimplemented src/hook/spt.c, shadow-checked live in the shell
+00491618,label_ctor,func,confirmed,EAX record -> EAX: control_ctor, then zeroes +0x10F4..+0x1118, class pointer 0x526F7C, byte +0xDC=0, colour constants at +0x10DC.. (0xFFFFFF/0xCE/0xFFFF/0x3F3F3F/0xFF00), +0x1114=+0x1118; reimplemented src/hook/spt.c
+00491818,label_set_text,func,likely,STRING in LABEL/BUTTON/TOGGLE bodies: copies the token to the text at +0xDC, splits lines on ~ and grows the control's DIMENSIONS to fit
+00492958,animation_ctor,func,likely,EAX=this from operator_new(0x3F0); ANIMATION constructor
+00493508,spt_read_token,func,confirmed,eax=FILE*, edx=token buffer (399 callers); whitespace skip via ctype table 0x5273FC bit 2 (indexed (c+1)&0xFF), ;-comment to newline then recurse (return forced 1), quoted strings, words (alpha/_ start, alnum/_. continue), numbers (digit/-/+# start, digits continue, so 3.14 lexes as 3 + empty + 14), any other char consumed as an empty token; terminator pushed back with ungetc; returns 1, or 0 at EOF/NUL; reimplemented src/hook/spt.c
+004936A0,spt_keyword_id,func,confirmed,eax=token; linear strcmp scan of g_sptKeywords (87 x 81-byte entries at 0x52A040: id byte + name), returns the id byte in AL or 0xFF; no callers of this out-of-line copy (the loop is inlined in the parsers); reimplemented src/hook/spt.c
+004936D8,spt_parse_pictures,func,likely,PICTURE/SLIDE/LU_PICTURE/RD_PICTURE (and SELECTED in a TOGGLE): up to four comma-separated pictures, #n from g_sptImages or a file via spt_load_picture, into 4 slots with owns flags
+0049398C,spt_parse_common_attrs,func,confirmed,EAX=control, DL=keyword id, EBX=FILE*; shared attributes LOCATION/DIMENSIONS/FOCUS_RECTANGLE/FOCUS_AREA/HOTSPOT/HOTSPOTRECT/RIGHT/LEFT/ABOVE/BELOW/NEXT/PREV/INVISIBLE/DISABLED; returns 1 if handled
+0049455C,spt_parse_button_attrs,func,confirmed,BUTTON attributes: SELECTED returns 1 without reading its picture list (mov eax,1 at 0x49456B), so a SELECTED line's first #n would end the body; shipped scripts use SELECTED only in TOGGLEs; FOCUS_PICTURE picture at +0x111C (owns +0x1120) and x/y at +0x1124/+0x1128
+00494738,spt_parse_toggle_attrs,func,confirmed,TOGGLE attributes: SELECTED -> spt_parse_pictures; FOCUS_PICTURE at +0x1128 (owns +0x112C, x/y +0x1130/+0x1134); GROUP int at +0x111C
+00494948,spt_parse_slider_attrs,func,confirmed,SLIDER attributes: PICTURE/SLIDE -> spt_parse_pictures; ORIENTATION 'horizontal'/'vertical' (0x52370E) at +0xF8; MIN_MAX +0xEC/+0xF0 (value +0xF4 clamped); SLIDER_MIN +0xDC/+0xE0; SLIDER_MAX +0xE4/+0xE8
+00494BDC,spt_parse_textbox_attrs,func,confirmed,TEXTBOX attributes: TEXT_AREA 4 ints, TEXT_MODE, PICTURE, FOCUS_PICTURE at +0x374.., BG/TEXT/HILIGHT/FOCUS/DISABLE/CURSOR colours (3 ints) via the 0x4A47xx setters, TRANSPARENT
+00495498,spt_parse_scrollbar_attrs,func,confirmed,SCROLLBAR attributes (switch on DL): BORDER_SIZE, PICTURE/SLIDE/LU_PICTURE/RD_PICTURE, FOCUS_PICTURE at +0x26C.., bevel/BG/text colours via the 0x48Axxx setters, ORIENTATION int, MIN_MAX/START/ARROW_DIMENSIONS/SLIDE_DIMENSIONS/SLIDER_TYPE
+00495E54,spt_parse_listbox_attrs,func,confirmed,LISTBOX attributes: TEXT_AREA/TEXT_MODE, STRING adds the token's ~-separated items, TEXT_FILE, PICTURE, FOCUS_PICTURE at +0x14298.., colours via the 0x44Axxx setters, TRANSPARENT; BEVEL_* reads and discards its 3 ints
+00496824,spt_parse_listbox_body,func,confirmed,reads the LISTBOX id and runs its attribute loop (spt_parse_listbox_attrs then common); SCROLLBAR inside switches to the embedded scrollbar; END calls listbox_refresh
+00496A24,spt_parse_listview_attrs,func,confirmed,LISTVIEW attributes: as LISTBOX minus STRING/TEXT_FILE; FOCUS_PICTURE at +0xC4468..; colours via the 0x44Exxx setters
+004972A4,spt_parse_listview_body,func,confirmed,LISTVIEW body loop, mirroring spt_parse_listbox_body; END calls listview_finish
+00497428,spt_parse_container_attrs,func,confirmed,CONTAINER attributes: PICTURE; BG_COLOR_NORMAL/HILIGHT/FOCUS/DISABLED and TEXT/HILIGHT/FOCUS/DISABLE colours packed byte-wise at +0x120..+0x138; TRANSPARENT
+0049792C,spt_parse_container_body,func,confirmed,reads the CONTAINER id; only LABEL/BUTTON/TOGGLE/TEXTBOX/LISTBOX/LISTVIEW/SCROLLBAR children are parsed (inline copies of the top-level loops) and container_add-ed; other attributes via spt_parse_container_attrs/common; END calls container_finish
+00498290,spt_parse_animation_body,func,likely,reads the ANIMATION id, the file/frame-sequence name into +0xDC and an int at +0x2DC, loads it (0x492A6C, or 0x492B38 when the name starts with #); attributes are common only
+004983A0,spt_parse_object3d_attrs,func,confirmed,OBJECT3D attributes: LOCATION 3 ints <<5 at +0xDC/+0xE0/+0xE4; HEADING 3 degrees as i16 4096-steps-per-turn at +0xE8/+0xEA/+0xEC; DRAWORDER int at +0xF0
+0049858C,spt_parse_object19_body,func,likely,body parser for keyword id 19, which no keyword has: id, u16 at +0xF4, u16 at +0x100, then OBJECT3D attributes; control is operator_new(0x13C), vtable 0x526FF4
+00498674,spt_parse_transrot_attrs,func,confirmed,TRANSROT action attributes: DURATION int stored at +0x10 and +0x14; DELTAS seven ints (xyz <<5 at +0x18.., three angles in 4096-steps at +0x24.., last raw at +0x30)
+004987B8,spt_parse_moveto_attrs,func,confirmed,MOVETO action attributes: LOCATION seven ints as DELTAS, stored as targets at +0x2C..+0x44
+00498C80,spt_parse_runanimation_body,func,likely,reads the RUNANIMATION id, resolves the target control by id into +0x04, an int at +0x10; attributes LOCATION (2 ints at +0x1C/+0x20), START into the target's +0x2E0, LOOP/PLAYONCE byte at +0x14, INACTIVE
+00498EB4,spt_parse_file,func,likely,eax=Screen*, edx=path; fopen(path, "r") with search-path fallback, then the token/keyword dispatch loop
+0049BA44,shell_screen_load,func,likely,eax=Screen*, edx=.spt path, ebx=event handler; sets up a 640x480 shell screen and parses its script (20 callers)
+004A3064,textbox_ctor,func,likely,EAX=this from operator_new(0x384); TEXTBOX constructor
+004A45E8,textbox_finish,func,guess,called on END of a TEXTBOX body in spt_parse_file/spt_parse_container_body
+004AE6B4,sound_play,func,likely,plays sound id at 0xFA265C (table at 0x52BE80, 0x18-byte entries) at the position vector pointed to by 0xFA2684, through QMixer (0x4CCDE0/0x4CCCD8)
+004AEC04,sound_event,func,likely,EAX sound-state struct (0xA045A4), EDX mode 1-7: music/sound state changes for multi-media effects; mode kept at 0xF8C1C4, modes 2 and 5 also play sounds 0x92/0x54
+004AEE20,force_field_tick,func,guess,EAX sound state ([0xA045A4]), EDX pointer into the 0xA03CE0 slot flags (17 calls stride 0xC per live slot in triggers_update)
+004B34E4,sound_set_fields,func,guess,EAX sound state ([0xA045A4]), DX tested for zero, BX stored at 0xF8C096
+004B3544,sound_event_4b3544,func,guess,EAX sound state ([0xA045A4]); EBX mode-ish (mission_start passes the RPC path buffer once, then 0x1A)
+004B631C,sound_play_named,func,guess,EAX sound state ([0xA045A4]), EDX wav path, EBX 0x32/0x36/0x38 slot-ish, ECX 0; network gameover/youwin/youlose voices in action end-mission
+004B63B4,sound_load_named,func,guess,EAX sound state ([0xA045A4]), EDX name string (mission_start passes the oasis-remapped environment name)
+004B679C,sound_event_4b679c,func,guess,EAX sound state ([0xA045A4]), EDX 1 from mission_start
+004B6D95,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
 004B6E9C,main_menu_event_handler,func,likely,handler passed to shell_screen_load for shelldb\main.spt; command 0x11 opens the help file
-004B6F0F,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B6FF5,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B7CAB,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B86CF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B8A8F,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B8B16,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004B98BF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004BAD31,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004BBD8C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004BF960,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C161C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C16E0,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C2680,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C2DFF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C3B70,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C4AED,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
-004C5440,sin_cos,func,confirmed,"EAX angle (4096 per turn); EDX cosine, EBX sine, 4.12 fixed point, from the quarter-wave table at 0x1329B18"
-004C5DB0,angles_to_matrix,func,confirmed,"EAX 3 x i16 angles (x, y, z; 4096 per turn), EDX 3x3 i32 matrix out, by rows Ry(y) Rx(x) Rz(z)"
-004C6610,mat3_mul_vec,func,confirmed,"EAX 3x3 i32 matrix (rows), EDX vector, EBX result: (M x v) >> 12"
-004CD2D0,ff_compare_names,func,likely,bsearch comparator for .ff table entries
-004CD2DC,ff_init,func,confirmed,eax=Archive*; zeroes the handle/mapping/table fields
-004CD344,ff_open,func,confirmed,"eax=Archive*, edx=path, ebx=entry-handle slots; RCDATA resource of that name first, else CreateFileA (+search paths) and MapViewOfFile; returns 1 on success"
-004CD534,ff_close,func,confirmed,"eax=Archive*; unmaps the view, closes handles, frees the slot array"
-004CD5E8,ff_open_entry,func,likely,"eax=Archive*, edx=name; binary search of the sorted table, returns an entry handle or 0"
-004CD760,ff_read,func,likely,"eax=Archive*, edx=entry handle, ebx=dst, ecx=size; bounds-checked copy from the mapped view"
-004CE044,ff_set_current,func,likely,stores eax in g_ffCurrent
-004CE058,ff_open_shell_archive,func,likely,"eax=path, edx=slots; opens into g_shellArchive and makes it current (23 callers, one per shell screen)"
-004CE080,ff_close_shell_archive,func,likely,"closes g_shellArchive, clears g_ffCurrent"
-004CE6C8,file_read_into,func,guess,reads a whole file into a buffer; used by mission_read_file
-004CE804,drive_is_cdrom,func,confirmed,"eax=drive letter; GetDriveTypeA(""X:\"") == DRIVE_CDROM"
+004B6F0F,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B6FF5,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B7CAB,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B86CF,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B8A8F,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B8B16,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004B98BF,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004BAD31,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004BBD8C,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004BF960,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C161C,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C16E0,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C2680,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C2DFF,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C3B70,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C4AED,,comment,confirmed,GOG: former WinHelpA call, now calls gog_help_shellexecute
+004C52BC,atan2_fixed,func,confirmed,EAX y, EDX x (i32): returns atan2(y,x) in 4096ths of a turn via the i16 table at 0x52D7A4 (ratio<<9 index) and an octant switch; (0,0) returns 0x400; reimplemented src/hook/vec.c
+004C5440,sin_cos,func,confirmed,EAX angle (4096 per turn); EDX cosine, EBX sine, 4.12 fixed point, from the quarter-wave table at 0x1329B18; reimplemented src/hook/angles.c (ow_sin_cos)
+004C5AA0,mat3_mul_global,func,confirmed,EAX matrix M, EDX out: out = G x M for the global matrix G at 0xF8D2E0, one sar 12 per element; reimplemented src/hook/vec.c
+004C5DB0,angles_to_matrix,func,confirmed,EAX 3 x i16 angles (x, y, z; 4096 per turn), EDX 3x3 i32 matrix out, by rows Ry(y) Rx(x) Rz(z); returns EDX in EAX; reimplemented src/hook/angles.c (docs/replacements.md)
+004C5FF8,vec3_xform_f16,func,confirmed,EAX 3 x i16 in, EDX 3 x float out: plain view matrix (0xF8D310 rows) times (in + offset floats at 0xF8D334..), rows (x*m0 + y*m1) + z*m2 - NOT the transpose of vec3_xform_f_off; reimplemented src/hook/vec.c, shadow-checked live
+004C6084,vec3_xform_f_off,func,likely,EAX 3 x i32 vector, EDX float out: transpose-multiply by 0xF8D310 after adding 0xF8D334; reimplemented src/hook/vec.c
+004C6110,vec3_xform_f,func,likely,EAX 3 x i32 vector, EDX float out: float matrix at 0xF8D310 times the vector, no offset; reimplemented src/hook/vec.c
+004C623C,vec3_project,func,likely,EAX vertex struct in place: inv = 1/z (z forced to 1.0 when zero bits) at +0x30, screen x/y at +0x14/+0x18 from centre/scale globals 0xF8D350..; reimplemented src/hook/vec.c
+004C6290,angles_wrap_i32,func,confirmed,EAX 3 x i32 angles in place: each wrapped by -/+ 0xFFF steps into [-0x7FF, 0x7FE]; reimplemented src/hook/vec.c
+004C6324,angles_wrap_i16,func,confirmed,EAX 3 x i16 angles in place: same wrap as angles_wrap_i32; reimplemented src/hook/vec.c
+004C63A4,angle_wrap_i32,func,confirmed,EAX i32 angle* in place, returns the wrapped value in EAX; reimplemented src/hook/vec.c
+004C63DC,angle_wrap_i16,func,confirmed,EAX i16 angle* in place; reimplemented src/hook/vec.c
+004C650C,approach_i32,func,confirmed,EAX cur, EDX target, EBX rate -> cur moved toward target by (20*(target-cur)*rate / [0x52CEC4]) / 100 (getter 0x4CC544), at-least-one nudge, no overshoot; 387 callers sighted; reimplemented src/hook/angles.c, shadow-checked live
+004C6570,approach_diff_i32,func,confirmed,EAX diff, EDX cur, EBX target, ECX rate: approach_i32 with caller-supplied (wrapped) diff; clamp still compares cur vs target; no E8 callers found; reimplemented src/hook/angles.c, shadow-checked live
+004C65CF,rand_seed_ptr,func,likely,returns the per-thread rand seed pointer: call [0x52DBAC] plus 0xC (thread-data base + seed slot), NULL when unavailable
+004C65D9,rand,func,confirmed,Watcom CRT rand: seed (per-thread dword via 0x4C65CF) = seed*0x41C64E6D+0x3039, returns (seed>>16)&0x7FFF, 0 when no thread data; reimplemented src/hook/crt.c
+004C65FD,srand,func,confirmed,EAX value: stores it into the per-thread rand seed when the 0x4C65CF pointer is non-NULL; reimplemented src/hook/crt.c
+004C6610,mat3_mul_vec,func,confirmed,EAX 3x3 i32 matrix (rows), EDX vector, EBX result: (M x v) >> 12; reimplemented src/hook/mat3.c (docs/replacements.md)
+004C6684,mat3_mul_vec_t,func,confirmed,EAX 3x3 i32 matrix, EDX vector, EBX result: (transpose(M) x v) >> 12; reimplemented src/hook/mat3.c
+004C66F8,mat3_mul_vec_clone,func,confirmed,byte-identical second copy of mat3_mul_vec (0x4C6610), 1 caller; hooked to the same replacement
+004C676C,mat3_mul_vec_i16,func,confirmed,EAX 3x3 i32 matrix, EDX 3 x i16 vector, EBX result: (transpose(M) x v) >> 12; reimplemented src/hook/mat3.c
+004C67F4,vec3_normalize,func,confirmed,EAX in 3 x i32, EDX out: v * 0xFFF / isqrt(|v|^2) with the original bit-method integer sqrt; zero when the root is 0; reimplemented src/hook/mat3.c
+004C68B8,vec3_distance,func,confirmed,EAX/EDX two 3 x i32 points, returns the octahedral approximation max + mid/2 + min/4 of the absolute axis deltas; 293 callers; reimplemented src/hook/mat3.c
+004C8FD0,hierarchy_raycast,func,confirmed,EAX a0, EBX end vec, ECX origin vec, stack flag, flag2, node (ret 0xC) -> result block 0xF8D360: transforms the segment into node space (skipped when node == [0xF90018]), normalizes to 4.12 by the rounded length at 0xF8F948, seeds/walks the 0x30-stride sphere queue at result+0x34 (depth 0xF8F944, push 0x4C6990 folded in), dispatches per child record type (table 0x4C8F90; box slab test type 8, sphere/children types 1-5/9/11/12, heightfield grid DDA type 15 through heightfield_cell_ray_test), sibling walk via [0xF90014] + sphere test 0x4C85DC; reimplemented src/hook/heightfield.c (slot-transcribed; only entry/identity path exercised offline)
+004CB48C,heightfield_cell_ray_test,func,confirmed,no args (ray scratch at 0xF8FF94: cell ptr +4, bounds +8..0x14, outs t +0x18 / hit tri +0x1C, floats at +0x2C, grid +0x50): per present triangle (record words, constants at +0x10/+0x12, K=4096) A=(f0+f1+f2)+hK and B=hK+sum(d_i f_i w_i) in x87 order; A<0 or B>=0 misses; t=A/(A-B) mapped to cell u/v (fistp), bounds and shifted diagonal decide; second layer (grid +0x1C) runs only when layer 1 missed or its first triangle is absent and replaces the hit when nearer; reimplemented src/hook/heightfield.c, shadow-checked live
+004CC318,time_now_us,func,guess,monotonic microsecond-ish clock feeding the 0xA0319C objective accumulator in triggers_update
+004CC53C,frame_dt_ms,func,likely,returns the word at 0x52CEC0 (per-frame delta subtracted from every effect timer in triggers_update)
+004CC544,frame_scale_get,func,likely,returns the dword at 0x52CEC4 (frame-rate scale read by approach_i32 and other rate helpers)
+004CC83C,part_link_head,func,confirmed,EAX part: push onto the part list at 0xF90014 through +0x164; reimplemented src/hook/parts.c
+004CC850,part_init,func,confirmed,EAX part: two copies of the 12-dword template at 0x52CED0 to +0xB4/+0x24, long zero list (overwrites template words at +0xE0/+0x48..), +0x10=+0xC=1, +0x14=[0xF90018], +8=0x4EE354(0) state slot; reimplemented src/hook/parts.c
+004CC988,part_alloc,func,confirmed,next structure part from the pool at 0xF90024 (372-byte records, count at 0xFA1CF4, NULL at 196), initialized by part_init; reimplemented src/hook/parts.c
+004CC9D0,part_set_node,func,confirmed,EAX part, EDX node addr: [part+0x160]=EDX; reimplemented src/hook/parts.c
+004CCA30,part_set_field_c,func,confirmed,EAX part, DL byte: [part+0xC]=zero-extended byte; reimplemented src/hook/parts.c
+004CCAF8,set_startup_callback,func,confirmed,stores EAX at 0xFA1CF8 and returns
+004CD2D0,ff_compare_names,func,confirmed,bsearch comparator for .ff table entries: tail-jumps to the stricmp at 0x5000FB on key+4 vs entry+4 (skips the offset); reimplemented src/hook/ff.c
+004CD2DC,ff_init,func,confirmed,eax=Archive*; zeroes the nine fields at +0x12C..+0x14C (pin_count, file/mapping handles, table, view, count, slots, max_slots, data_size); reimplemented src/hook/ff.c
+004CD338,ff_close_wrap,func,likely,eax=Archive*; calls ff_close and returns eax unchanged (ebx preserved)
+004CD344,ff_open,func,confirmed,eax=Archive*, edx=path, ebx=entry-handle slots; zeroes pin_count, closes, copies the path to +0x00, LocalAlloc(LMEM_ZEROINIT) slots; RCDATA resource of that name first (no file fallback when it locks NULL), else CreateFileA (GENERIC_READ/SHARE_READ/RANDOM_ACCESS) then g_searchPaths joins, CreateFileMappingA PAGE_READONLY, MapViewOfFile; caches count, table=view+4 and the sentinel offset at +0x14C; returns 1 on success; reimplemented src/hook/ff.c
+004CD534,ff_close,func,confirmed,eax=Archive*; no-op while archive+0x12C (pin_count) is nonzero, else UnmapViewOfFile (only when mapping and view both set), CloseHandle mapping then file, LocalFree of the slot array; reimplemented src/hook/ff.c
+004CD5E8,ff_open_entry,func,confirmed,eax=Archive*, edx=name; binary search of the sorted table via the clone at 0x5057E5, takes the first free 16-byte slot (no de-dup), size from the next entry's offset; reimplemented src/hook/ff.c
+004CD6CC,ff_close_entry,func,confirmed,edx=entry handle; if open (in_use==1) marks it free and returns 1, else 0; reimplemented src/hook/ff.c
+004CD6E8,ff_get_ptr,func,confirmed,eax=Archive*, edx=entry handle, ebx=offset, ecx=size; direct pointer into the mapped view (view+cursor+offset), increments archive+0x12C (pin_count); loose bound offset+size <= next entry offset; no callers in the GOG exe; reimplemented src/hook/ff.c
+004CD720,ff_release_ptr,func,confirmed,eax=Archive*, edx=entry handle, ebx=offset, ecx=size; decrements archive+0x12C (pin_count) and returns 1 when the same bounds hold, else 0; no callers in the GOG exe; reimplemented src/hook/ff.c
+004CD760,ff_read,func,confirmed,eax=Archive*, edx=entry handle, ebx=dst, ecx=size; all-or-nothing copy from the mapped view (0 without moving the cursor on any failure); reimplemented src/hook/ff.c
+004CD7C0,ff_seek,func,confirmed,edx=entry handle, ebx=offset, ecx=whence 0/1/2; returns the entry-relative position or -1 (whence 0 and 1 cannot land on the end offset, whence 2 offset 0 can); reimplemented src/hook/ff.c
+004CD852,ff_tell,func,confirmed,edx=entry handle; returns cursor minus entry offset, or -1 when the handle is not open; no callers in the GOG exe; reimplemented src/hook/ff.c
+004CDC84,input_state_4cdc84,func,guess,EAX binding index, EDX source selector: returns the OR of byte states from input helpers (0x4F3BB0/0x4E6354/0x4F37F0 for index 7); sighted in motion_set_start as 0x4CDC84(0x66,0)
+004CDF84,float_round,func,confirmed,Watcom x87 helper: sets the control-word RC field to chop and frndints - the game's ROUND() actually truncates toward zero; every interpolation in the renderer and motion code uses it
+004CDFEC,fgetc,func,likely,Watcom _fgetc fast path (FILE* in EAX; \r and 0x1A take the fill path at 0x505CAC); the .SPT parsers also peek commas with it directly
+004CE02C,ungetc,func,likely,Watcom ungetc (calls 0x505E25); spt_read_token pushes back each token's terminator with it
+004CE038,file_set_buffer,func,likely,EAX=buffer, EDX=size companion: stores g_fileBuffer and the dword at 0xFA3474
+004CE044,ff_set_current,func,confirmed,eax=Archive*; g_ffCurrent=eax, g_ffCurrentFlag=1; reimplemented src/hook/ff.c
+004CE058,ff_open_shell_archive,func,confirmed,eax=path, edx=slots; ff_open into g_shellArchive then makes it current and sets g_ffCurrentFlag=1 even when the open failed; returns ff_open's result (23 callers, one per shell screen); reimplemented src/hook/ff.c
+004CE080,ff_close_shell_archive,func,confirmed,ff_close on g_shellArchive, g_ffCurrent=0, g_ffCurrentFlag=1; reimplemented src/hook/ff.c
+004CE0A4,path_split_dir_name,func,confirmed,EAX=path, EDX=dir-out (or NULL), EBX=name-out (or NULL): splits at the last backslash (strrchr via USER32 CharPrevA walk); file_open uses it to get the archive entry name; reimplemented src/hook/world.c
+004CE158,file_open,func,confirmed,EAX=path, EDX=size-out, EBX=prompt-on-missing, ECX=allow type-5 search dirs, stack=insert-disc flag (ret 4): ff_open_entry in g_ffCurrent under the basename first (sets g_ffCurrentFlag=1, size=slot size; miss clears the flag), else CreateFileA (GENERIC_READ, no share, RANDOM_ACCESS|NORMAL) direct then through g_searchPaths joins (type at 0xFA2BD4[i]==5 skipped when ECX is 0); on total failure with EBX set it retries after ui prompts (0x5023B0: 0x13 twice then 0x14/0x15 by the stack word until answer 2); failure is silent -1 with size 0 when the stack word is 0, else runs 0x4D9980 and still stores GetFileSize(handle); a 1-arg wrapper sits at 0x4CE358; reimplemented src/hook/world.c
+004CE6C8,file_read_into,func,confirmed,EAX=buffer, EDX=path, EBX/ECX/stack flag words forwarded to file_open (ret 4): reads the whole file via ff_read when g_ffCurrent is set and g_ffCurrentFlag==1 else ReadFile, closes the same way (both re-checked), returns bytes read or 0; reimplemented src/hook/world.c
+004CE804,drive_is_cdrom,func,confirmed,eax=drive letter; GetDriveTypeA("X:\") == DRIVE_CDROM
 004CE83C,cd_next_cdrom_drive,func,confirmed,eax=first letter to try; returns the next CD-ROM drive letter or -1
-004CE89C,cd_find_drive_by_label,func,confirmed,eax=volume label; GOG patch: now always returns 'A' (original loop intact at trial:0x4CDBAC)
-004CE8A9,gog_patch_cd_finder,patch,confirmed,"GOG: mov ebx,'A' / jmp 0x4CE94D replaces the drive loop"
-004CE8B6,gog_help_shellexecute,func,confirmed,"injected by GOG: ShellExecuteA(hwnd, ""open"", file) replacing WinHelpA; ret 0x10"
-004CEC10,path_join,func,likely,"eax=dst, edx=dst size, ebx=dir, ecx=file; returns nonzero if the result would not fit"
-004CEC78,cd_detect_discs,func,likely,"returns bit 0 = OUTWARS_CD1 found, bit 1 = OUTWARS_CD2 found"
+004CE89C,cd_find_drive_by_label,func,confirmed,eax=volume label; returns the drive letter or -1 and stores it in g_cdDriveLetter; GOG patch: now always returns 'A' (original loop intact at trial:0x4CDBAC); reimplemented src/hook/cd_find.c (docs/replacements.md)
+004CE8A9,gog_patch_cd_finder,patch,confirmed,GOG: mov ebx,'A' / jmp 0x4CE94D replaces the drive loop
+004CE8B6,gog_help_shellexecute,func,confirmed,injected by GOG: ShellExecuteA(hwnd, "open", file) replacing WinHelpA; ret 0x10
+004CEC10,path_join,func,confirmed,eax=dst, edx=dst size, ebx=dir, ecx=file; writes dir + \ + file and returns 0 when the length is below the size, else 1 with dst untouched; reimplemented src/hook/ff.c
+004CEC78,cd_detect_discs,func,likely,returns bit 0 = OUTWARS_CD1 found, bit 1 = OUTWARS_CD2 found
 004CECA8,cd_get_drive,func,guess,eax=disc number or 0 for either; returns drive letter or -1
 004CECEC,cd_require_disc,func,guess,asks for a disc with owres string-table messages 0x16-0x1B
-004CEEFB,strrchr,func,likely,"Watcom C library: eax=string, dl=char"
-004CEF20,strcmp,func,likely,Watcom C library (word-at-a-time compare)
+004CEEFB,strrchr,func,confirmed,Watcom C library: eax=string, dl=char; last match including the terminating NUL, else NULL; reimplemented src/hook/crt.c
+004CEF20,strcmp,func,confirmed,Watcom C library (dword-at-a-time zero-byte scan): eax/EDX strings, returns exactly -1/0/1 by first differing unsigned byte; reimplemented src/hook/crt.c
 004CF513,fopen,func,likely,Watcom C library
-004D3BE8,tpc_load,func,confirmed,"EAX .tpc data, EDX 0 to clear the table first; checks TCPM and version 0x43 and adds the textures to g_textures; returns the file's first slot, or its timestamp when EDX is 0"
-004D3F64,textures_clear,func,likely,zeroes g_textures (0x6000 bytes) and its counts
+004D3BE8,tpc_load,func,confirmed,EAX .tpc data, EDX 0 to clear the table first (free_tracked_allocs + memset used entries + zero counters, before the magic check); checks TCPM and version 0x43 (-1 otherwise), fills g_textures from g_textureNextSlot with no bounds/TIM-id check, resolves palette sharing (+0x18 conversion flag moves sharer->owner), converts own palettes unless Direct3D (convert_palette_alloc or in-place 565 shift, pixel mode 9); returns the file's first slot, or its timestamp when EDX is 0; reimplemented src/hook/tpc.c
+004D3F64,textures_clear,func,confirmed,if d3d_is_enabled (0x4E729C) is false, free_tracked_allocs (0x4FEE5C); zeroes the 0x6000-byte texture slot table at 0x12888F8 and dwords at +0x6000/+0x600C; reimplemented src/hook/render.c
+004D3F98,texture_bind,func,confirmed,EAX texture index: 0 unless slot dword [0x12888F8+index*48] and a key match among the 512 24-byte loaded entries at 0x128E908, then calls 0x507C34 (EAX 0x12858F8+index*24, EDX index, EBX entry+0xC, ECX entry+0x10) and returns its result; no direct callers found; reimplemented src/hook/render.c
+004D4014,texture_stub_4d4014,func,guess,counts EAX to 0x200 and returns 0 - placeholder stub after texture_bind; mapped only, not hooked
 004D4024,textures_fit_memory,func,guess,seems to shrink textures to fit memory; skips those with .tpc flag 0x40
-004D4DEC,render_set_clip_range,func,likely,"EAX: clip range, an integer; stored as a float in g_clipRange"
-004D4EA4,render_mesh,func,likely,"draws one mesh's polygons: texture word & 0x1FF, coordinate offset from polygon +0x13, semi-transparency from the GPU command byte"
-004D9084,colour_lerp,func,guess,"blends two 0x00RRGGBB colours by (a - b) / (c - b)"
-004D9BB4,string_load,func,guess,"loads string N (owres.dll string-table ids, e.g. 30047) into a buffer"
-004D9CB0,net_init,func,likely,"EAX network object, EDX application GUID, kept at +0x2BC8; creates the provider list and helpers"
-004D9F24,net_build_address,func,likely,"DirectPlayLobbyCreate, then IDirectPlayLobby2A::CreateCompoundAddress for modem and TCP/IP addresses; reads no lobby connection settings"
+004D4DEC,render_set_clip_range,func,likely,EAX: clip range, an integer; stored as a float in g_clipRange
+004D4EA4,render_mesh,func,likely,draws one mesh's polygons: texture word & 0x1FF, coordinate offset from polygon +0x13, semi-transparency from the GPU command byte
+004D5DD0,depth_quantize,func,confirmed,EAX depth -> quantized: mode dword [0x1291DA4] set clamps to [1,0xFFE]; clear biases small positives by [0x1291DAC] (unless flag byte 0x13FAE25 & 0x20; non-positive passes through) and compresses [0x400,0x1000)>>2+0x400 / [0x1000,0x4000)>>3+0x700 / >=0x4000>>5+0xD00, cap 0xFFE; reimplemented src/hook/render.c, shadow-checked live
+004D6884,light_accumulate,func,likely,dynamic lighting for the current polygon: walks the 16 lights at 0x1329050 (stride 0x7C); polygon +0x12 bits 3-5 below 2 lights by the face normal, otherwise per corner normal
+004D9084,colour_lerp,func,confirmed,__stdcall (ret 0x14) float a,b,c + two 0xRRGGBB dwords: t=(a-b)/(c-b), each channel fistp(c1+(c2-c1)*t) round-to-nearest-even packed &0xFF; reimplemented src/hook/render.c, shadow-checked live
+004D91AC,operator_new,func,likely,Watcom C++ operator new (EAX=size): malloc with the new-handler loop; allocates every shell control and action
+004D9BB4,string_load,func,guess,loads string N (owres.dll string-table ids, e.g. 30047) into a buffer
+004D9CB0,net_init,func,likely,EAX network object, EDX application GUID, kept at +0x2BC8; creates the provider list and helpers
+004D9F24,net_build_address,func,likely,DirectPlayLobbyCreate, then IDirectPlayLobby2A::CreateCompoundAddress for modem and TCP/IP addresses; reads no lobby connection settings
+004DA91C,net_session_update,func,guess,EAX g_net (0x71BED4); called twice by mission_start around the display mode set
 004DAA60,net_host,func,likely,fills the DPSESSIONDESC2 at +0x2BD8 with the application GUID and calls Open with DPOPEN_CREATE
 004DAF7C,net_join,func,likely,copies the application and instance GUIDs into the session description and calls Open with DPOPEN_JOIN | DPOPEN_RETURNSTATUS
-004DD470,dpc_fixup,func,likely,"fixes up a loaded .dpc's pointers (a mesh's +4, +8 and +0xC); EBX: a texture slot to add to its polygons through mesh_relocate_textures"
-004DD9C0,mesh_relocate_textures,func,confirmed,"EAX mesh, EDX slot; adds the slot to the low 9 bits of every textured polygon's texture word"
+004DD470,dpc_fixup,func,confirmed,EAX first node, EDX file base, EBX texture slot (word): queue-walks the hierarchy from the queue at 0x12B2840 depth-first (children overwrite the current slot), relocating pointer fields per opcode (jump table 0x4DD430) as [0x12B3970] + ((p - base) >> 2 << 2), stamping byte +1 = 0xFE (already-stamped nodes skipped; opcodes 6/10/14 untouched), meshes through mesh_relocate_textures when the slot word is nonzero; reimplemented src/hook/dpc.c
+004DD9C0,mesh_relocate_textures,func,confirmed,EAX mesh, EDX slot; adds the slot to the low 9 bits of every textured polygon's texture word (word at poly+0x18 + ((poly+0x10 << 1) >> 29 << 2) + (poly[0]&0x7F)*4, polygons stepping poly[2]*4 bytes, count at mesh+0x10); reimplemented src/hook/dpc.c
 004DDADC,render_opcode_table,data,confirmed,render_hierarchy's jump table for node opcodes 0-15
-004DDB1C,render_hierarchy,func,likely,"walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37"
-004DF84C,render_set_shift,func,likely,EAX: the root's coordinate shift; stores it in g_renderShift and passes it to three setup functions
+004DDB1C,render_hierarchy,func,likely,walks a .dpc node hierarchy to draw it; hidden flags at group +0x15, translation +0x13, transform +0x37
+004DF84C,render_set_shift,func,confirmed,EAX shift: stores it at 0x52D218 then calls 0x4EB5DC, 0x505608 and 0x50EDBC with it in that order (getter at 0x4DF86C); reimplemented src/hook/model.c
 004DF874,render_set_lod_divisor,func,likely,EAX: g_lodDivisor
+004DFCE4,hierarchy_walk_named,func,confirmed,EAX root node, EDX root coordinate shift, EBX callback (EAX id, EDX node, EBX world pos, ECX last group): explicit stack at 0x12D6C74 (0x18-byte frames node/state/pos/shift, depth at 0x12D6C78, cap 0x44C with overwrite), matrix stack at 0x12D6C7C seeded from 0x52D224, root pos from 0x12D6C80; opcode jump table at 0x4DFCAC (0 mesh+fixup 0x4E59C8, 1 group, 2 LOD records (child at record+8), 3 animation (+register 0x4DF970 when byte +0x12), 4 translate, 5 rotate (transpose 0x4C57DC + set-global 0x4C5500 + premultiply; children state = push-time depth), 8/13 leaf-with-id, 9 switch, 11 pair +8/+0xC, 12 rescale by shift difference; 6/7/10/15+ default leaf); callback after pushes, last child first; reimplemented src/hook/walk.c
+004E7020,nuke_create,func,guess,EAX position/32, EDX 1, EBX 0x2710, ECX 1, stack 0xFF -> handle stored at 0xA03914 by triggers_update
+004E71DC,nuke_set_position,func,likely,copies the position at EDX into [EAX+0x14..] of the nuke handle
+004E723C,nuke_set_level,func,likely,[EAX+0x48] = EDX/2 (signed sar); float at +0x70 scaled by [0x524A88]
+004E729C,d3d_is_enabled,func,likely,returns FUN_004f0a24() != 0 (a Direct3D device exists); selects the Direct3D branches in render_mesh and the fog setters - 33 callers
 004E7C28,display_is_565,func,likely,returns g_display565
-004E7DB4,fog_set_enabled,func,likely,"EAX: fog on; software path through 0x4F9974, else Direct3D"
-004E7DF0,fog_set_colour,func,likely,"AL red, DL green, BL blue; stores 0x00RRGGBB in g_fogColour"
-004E7EA8,fog_set_range,func,likely,"float on the stack; Direct3D path divides it by g_fogFactorMean and sets the fog end (0x4F0CB4)"
-004E7F2C,fog_set_factors,func,likely,"3 floats on the stack, 2/p per channel (R, G, B); stores their sum / 6 in g_fogFactorMean"
-004E813C,pixel16_to_rgb,func,confirmed,"a 555 texel, or 565 when g_display565, to 0x00RRGGBB"
-004EC994,world_load_ramps,func,likely,"EAX world struct, EDX .GPC path, EBX .RPC path: checks ""CPMG""/""CPMR"" and version 0x43, copies up to 200 groups (32 bytes) to +0x9C40 and up to 1000 ramps (40 bytes) to +0; counts at +0xB548 and +0xB540; see tools/ramp_tool.py"
-004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
-004F0D8C,d3d_set_texture_filter,func,likely,"EDX nonzero: linear, else nearest; Direct3D render states 17 and 18 (TEXTUREMAG, TEXTUREMIN)"
+004E7DB4,fog_set_enabled,func,confirmed,EAX on: software sink 0x4F9974 always; when render-mode query 0x4F0A24 is nonzero also 0x4F0CE8(display); reimplemented src/hook/world.c
+004E7DF0,fog_set_colour,func,confirmed,AL r, DL g, BL b: bytes to 0x52D2A8.., packed dword (r<<16|g<<8|b) at g_fogColour 0x52D2AC; software 0x4F9A60 always, plus 0x4F0D0C(display) in D3D mode; reimplemented src/hook/world.c
+004E7E84,fog_get_colour,func,confirmed,EAX/EDX/EBX byte outs from 0x52D2A8..; reimplemented src/hook/world.c
+004E7EA0,fog_get_colour_dword,func,confirmed,returns g_fogColour (0x52D2AC); reimplemented src/hook/world.c
+004E7EA8,fog_set_range,func,confirmed,stack float: stored at 0x1353048; software: 0x4F9984(round(range)); D3D: if g_fogFactorMean > 0 divide first, then 0x4F9984 and 0x4F0CB4(display, float); ret 4; reimplemented src/hook/world.c
+004E7F2C,fog_set_factors,func,confirmed,3 stack floats: g_fogFactorMean = (x+y+z) * float(1/6) at 0x524AA6; software: 0x4F9A90(x,y,z); D3D: re-applies the stored range like fog_set_range's D3D path; ret 0xC; reimplemented src/hook/world.c
+004E813C,pixel16_to_rgb,func,confirmed,a 555 texel, or 565 when g_display565, to 0x00RRGGBB
+004E82E4,hierarchy_collide,func,likely,walks a .dpc hierarchy testing the moving colliders listed at 0x13536A0 (count at +0xF8) against meshes and opcode-15 heightfields via heightfield_point_test, writing contacts (stride 0x20)
+004EBFEC,world_ground_at,func,confirmed,EAX world, EDX query (point +0, previous point +0xC/+0x10/+0x14, previous ramp word +0x20, on-ground byte +0x24 in/out, swept byte +0x25 out): group via world_group_at, ground starts at group base (32000 lower unless byte +0x1D), tests ramps first..last (words +0x18/+0x1A) raising the ground, writes height +0x18, above +0x1C, ramp/group words +0x20/+0x22, found +0x24, negated normal words +0x26..; returns the ground height; reimplemented src/hook/world.c
+004EC14C,world_group_at,func,confirmed,EAX world, EDX point (3 x i32): the index of the ramp group containing the point (origin/extents at group +0x00/+0x0C, rotation sin/cos words +0x14/+0x16 when byte +0x1C is set, shape byte +0x1E: 0 rectangle, 1 end-cut trapezoid, 2 triangle), preferring a group whose base height (+0x08) is within 0xA0 below the point, else the last containing group, else count-1 (-1 when empty); reimplemented src/hook/world.c
+004EC378,ramp_test_rect,func,confirmed,EAX world, EDX query, EBX ramp index, ECX ground-height ptr: ramp-frame transform (dir words +0x06/+0x08, spans +0x02/+0x04, pos +0x20/+0x24; shape 1 adds the diagonal half-plane), static then swept (next = current + displacement) height acceptance within 0xA0 over the point/previous heights, gateway through the previous ramp (query +0x24 set); reimplemented src/hook/world.c
+004EC614,ramp_height,func,confirmed,EDX ramp, EBX (u, v): corner heights at +0x10 bilinear when byte +0x01 is set, else single-axis between two corners (along u when the +0x18 corner equals +0x10, else along v); reimplemented src/hook/world.c
+004EC6B4,ramp_test_sector,func,confirmed,EAX world, EDX query, EBX ramp index, ECX ground-height ptr: annular sector test - centre at +0x18/+0x1C, angle via atan2_fixed with axes swapped against the word range at +0x06/+0x08, integer-sqrt radius against +0x02/+0x04, heights via ramp_height_sector, same static/swept acceptance as ramp_test_rect; reimplemented src/hook/world.c
+004EC868,ramp_height_sector,func,confirmed,EDX ramp, EBX radius, ECX angle: normalizes angle-start into 0..0xB4 by 0x1000 steps, then bilinear (or single-axis when byte +0x01 is clear) over the four i16 corner heights at +0x0A/+0x0C/+0x0E/+0x10 by angle and radius fractions; reimplemented src/hook/world.c
+004EC950,world_clear_ramps,func,confirmed,zeroes [EAX+0xB540], [EAX+0xB544] and [EAX+0xB548] (ramp/group counts in g_world)
+004EC994,world_load_ramps,func,confirmed,EAX world struct, EDX .GPC path, EBX .RPC path: reads both via file_read_into into g_fileBuffer, fatal-exits (-1 after an Error: message via 0x50F053/0x500B3D) on bad CPMG/CPMR magic, version != 0x43, or signed count above 200/1000 (count stored to +0xB548/+0xB540 first, +0xB544 zeroed on the ramp half); copies the full 0x1900 group bytes to *g_world+0x9C40 and 0x9C40 ramp bytes to *g_world+0; reimplemented src/hook/world.c
+004EE38A,sprintf,func,likely,Watcom C library (cdecl, 210 callers)
+004EE4AC,ddraw_init,func,likely,EAX display device (the global at 0x1353B38): DirectDrawEnumerateA (callback 0x4F2DFC), DirectDrawCreate into +0x04 (chosen GUID, NULL on retry), QueryInterface IID_IDirectDraw2 into +0x08, SetCooperativeLevel NORMAL (vtable +0x50), EnumDisplayModes (callback dd_enum_modes_callback), GetCaps, then d3d_query
+004EED54,display_set_mode,func,likely,matches the requested w/h/bpp in the enumerated mode list, then windowed (display_create_surfaces + surface_attach_clipper) or fullscreen (display_set_fullscreen), then d3d_create_device + textures_fit_memory when Direct3D is enabled
+004EEFC0,ddraw_create_surface,func,likely,IDirectDraw2::CreateSurface wrapper (vtable +0x18): DDSURFACEDESC of 0x6C bytes with caller caps, surface out through the device struct
+004EF08C,display_create_flip_chain,func,likely,fullscreen surfaces: primary with back buffers through ddraw_create_surface (falling back 2 then 1 back buffers), GetAttachedSurface (surface vtable +0x30) into device +0x10
+004EF354,surface_attach_clipper,func,likely,creates the IDirectDrawClipper (DD2 vtable +0x10) into device +0x20 if absent, SetHWnd (clipper +0x20) to the device hwnd, attaches it to the primary surface (surface +0x70)
+004EF420,display_set_fullscreen,func,likely,window style change, SetCooperativeLevel 0x13, IDirectDraw2::SetDisplayMode (vtable +0x54) with the device +0x58/+0x5C/+0x64 width/height/bpp, then the flip chain
+004EFABC,display_set_field6c,func,confirmed,stores EDX at [EAX+0x6C] of the display device and returns (getter follows)
+004F024C,ddraw_get_caps,func,likely,IDirectDraw2::GetCaps (vtable +0x2C) into two 0x16C-byte caps structs, extracting four flag bits the renderer branches on
+004F0304,dd_enum_modes_callback,func,confirmed,EnumDisplayModes callback: keeps modes with 16 bpp (desc +0x54) and width <= 640, up to 30, as w/h/bpp triples after the count at 0x1353BD8
+004F05B8,d3d_query,func,likely,QueryInterfaces IID_IDirect3D2 from the device's IDirectDraw2 (+0x08) into device +0x24 and resets the render-state defaults at 0x1355B30
+004F08DC,d3d_create_device,func,likely,IDirect3D2::CreateDevice (vtable +0x20) with the GUID at device +0x34 and surface device +0x14 into device +0x28, then CreateViewport (+0x18) into +0x2C and adds it to the device
+004F09AC,d3d_release_device,func,likely,releases viewport, device and the +0x44/+0x48 interfaces (detaching the viewport first, device vtable +0x1C)
+004F0A24,render_mode_query,func,guess,returns the render-mode value the fog setters booleanise (!= 0 selects the Direct3D side)
+004F0D8C,d3d_set_texture_filter,func,likely,EDX nonzero: linear, else nearest; Direct3D render states 17 and 18 (TEXTUREMAG, TEXTUREMIN)
+004F1098,d3d_viewport_setup,func,likely,creates the background material (IDirect3D2::CreateMaterial at +0x14 into device +0x48), sets it on the viewport and fills the D3DVIEWPORT2 from the device size
+004F2BF4,d3d_probe_hardware,func,likely,throwaway DirectDrawCreate/IDirectDraw2/IDirect3D2 probe: FindDevice (D3D2 vtable +0x1C) searching the HAL device GUID, returns whether hardware Direct3D is available
+004F396B,atoi,func,confirmed,Watcom C library: eax=string; skips ctype-bit-2 whitespace (table at 0x5273FC), one optional sign, digits (bit 0x20) accumulated with 32-bit wrap, negated for '-'; 397 callers, reads every integer in .SPT scripts; reimplemented src/hook/spt.c
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
-004F7900,net_probe_providers,func,likely,"DirectPlayCreate on each service provider in a list, then Close and Release; sets +0x8C on those that fail"
-005000D6,strncpy,func,likely,"Watcom C library: eax=dst, edx=src, ebx=n; zero-pads"
+004F70D8,net_set_field5c,func,confirmed,stores EDX at [EAX+0x5C] and returns (getter and +0x60 setter follow)
+004F7900,net_probe_providers,func,likely,DirectPlayCreate on each service provider in a list, then Close and Release; sets +0x8C on those that fail
+004FEE24,convert_palette_alloc,func,likely,EAX=256-entry u16 palette; converts/copies it into a tracked allocation via 0x4FEDB8 (256 entries, mode args from globals at 0x52D2AC/41C..428) and returns the new pointer; used by tpc_load's conversion pass
+004FEE5C,free_tracked_allocs,func,likely,frees every tracked allocation in the pointer list at 0x1356AB0 (count at 0x52D3F0, free(ptr-0x2000) via 0x4F4BAF) and zeroes the count; called by tpc_load's clear path
+005000D6,strncpy,func,confirmed,Watcom C library: eax=dst, edx=src, ebx=n (unsigned); copies then zero-pads to n, returns dst; reimplemented src/hook/crt.c
+005000FB,stricmp,func,confirmed,Watcom C library: eax=a, edx=b; returns lower(a[i])-lower(b[i]) on unsigned bytes, folding A-Z only; reimplemented src/hook/ff.c
 005023B0,ui_message_box_res,func,guess,shows a message from an owres.dll string id
+005057E5,bsearch,func,confirmed,Watcom C library: eax=key, edx=base, ebx=num, ecx=size, stack comparator (ret 4); hi stays on the last candidate so duplicates land mid-run; reimplemented src/hook/ff.c
+00507C34,texture_upload_507c34,func,guess,upload/register helper called only from texture_bind as found: EAX source record, EDX texture index, EBX/ECX pointers into the loaded entry; big frame (0x654), reads the slot table by index
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
+0050EE30,heightfield_point_test,func,confirmed,EAX opcode-15 node, EDX node-local point (3 x i32), EBX coordinate shift, ECX plane out 1, stack plane out 2 (ret 4): inclusive bounds vs grid(+4) extents/origin, cell via (+0x18/+0x1A + shift), diagonal split by +0x19/+0x1B sub-shifts (x bit-inverted when record byte +6 bit 1), 20-byte triangle pairs (presence +6/+0xE bit 0, constants +0x10/+0x12), second layer at +0x14 when grid +0x1C bit 0 (stride 0x28 vs 0x14); returns 1 with planes per layer, 0 when outside or a triangle is absent (that layer's out untouched); reimplemented src/hook/heightfield.c
 0051D258,j_joyGetPosEx,thunk,confirmed,_INMM.dll!joyGetPosEx
 0051D25E,j_joyGetNumDevs,thunk,confirmed,_INMM.dll!joyGetNumDevs
 0051D264,j_RegOpenKeyA,thunk,confirmed,ADVAPI32.dll!RegOpenKeyA
@@ -401,86 +579,118 @@ address,name,kind,confidence,comment
 0051D88E,j_ImmSetOpenStatus,thunk,confirmed,IMM32.dll!ImmSetOpenStatus
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
-00526734,g_appGuid,data,confirmed,"{AC660000-8AF9-11D0-A8BC-00A0C9008A48}, the DirectPlay application GUID of every session; the trial has it at 0x5274C0"
+00520688,g_motionBiasFile,data,confirmed,double -578.56 added (truncated) to each frame word +2 by motion_read_file
+00520690,g_motionBias,data,confirmed,double -578.56 added (truncated) to each frame word +2 by motion_read_named
+005265C4,IID_IDirectDraw2,data,confirmed,{B3A6F3E0-2B43-11CF-A2DE-00AA00B93356}
+00526644,IID_IDirect3D2,data,likely,{6AAE1EC1-662A-11D0-889D-00AA00BBB76A}
+00526654,IID_IDirect3DRampDevice,data,likely,{F2086B20-259F-11CF-A31A-00AA00B93356} in the device-GUID table the probe/init copy from
+00526664,IID_IDirect3DRGBDevice,data,likely,{A4665C60-2673-11CF-A31A-00AA00B93356}
+00526674,IID_IDirect3DHALDevice,data,likely,{84E63DE0-46AA-11CF-816F-0000C020156E}: the default copied into device +0x34 and the FindDevice search GUID
+00526734,g_appGuid,data,confirmed,{AC660000-8AF9-11D0-A8BC-00A0C9008A48}, the DirectPlay application GUID of every session; the trial has it at 0x5274C0
+005277D0,g_motionDelays,data,confirmed,30 signed bytes: per-slot motion start delay, read sign-extended by motion_set_start
 005278E0,g_motionNamesMale,data,confirmed,30 pointers to the male motion names (motion\m*.mc)
 00527958,g_motionNamesFemale,data,confirmed,30 pointers to the female motion names (motion\f*.mc)
+00529364,g_playerFieldTable,data,confirmed,40-byte entries read by player_set_field per value/type index
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
-0052D1D8,g_clipRange,data,likely,"float; the .mis clip range scaled by the detail level"
-0052D218,g_renderShift,data,likely,"the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)"
-0052D21C,g_lodDivisor,data,likely,"divides the squared camera distance for level-of-detail nodes; 4095 at detail 2, 2248 below"
-0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
-0052D2B4,g_fogFactorMean,data,likely,"float; mean of 1/p over the fog channels, used by the Direct3D fog"
-00533B0C,g_motions,data,likely,"30 motion sets of 0x308 bytes: a male motion record (0x184 bytes), then a female one"
-005395FC,g_skeletons,data,likely,"8 tables of 0x4C bytes, one per marine model id 100-450: node pointers by bone number, then a bound flag at +0x48"
-0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
+0052CEC4,g_frameScale,data,likely,divisor scale returned by 0x4CC544 into approach_i32's step computation
+0052D1D8,g_clipRange,data,likely,float; the .mis clip range scaled by the detail level
+0052D218,g_renderShift,data,likely,the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)
+0052D21C,g_lodDivisor,data,likely,divides the squared camera distance for level-of-detail nodes; 4095 at detail 2, 2248 below
+0052D2AC,g_fogColour,data,likely,0x00RRGGBB, from the mission's fog colour
+0052D2B4,g_fogFactorMean,data,likely,float; mean of 1/p over the fog channels, used by the Direct3D fog
+0052D7A4,g_atanTable,data,likely,i16 atan table for atan2_fixed: angle in 4096ths at index ratio*512, 513 entries used
+00533B04,g_motionCycle,data,confirmed,counter bumped on the 0x4CDC84(0x66,0) rising edge in motion_set_start, wrapped at 30
+00533B08,g_motionCycleArmed,data,confirmed,edge-detector arm flag for g_motionCycle (set while the 0x66 binding reads inactive)
+00533B0C,g_motions,data,confirmed,30 motion sets of 0x308 bytes: a male motion record (0x184 bytes) at +0 and a female at +0x184, loaded by motion_load from motion.ff, then a female one
+005395FC,g_skeletons,data,likely,8 tables of 0x4C bytes, one per marine model id 100-450: node pointers by bone number, then a bound flag at +0x48
+0053985C,g_motionPool,data,likely,every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000
 0064325C,g_motionPoolUsed,data,likely,vectors used in g_motionPool
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
-00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
-0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
-007207E8,g_detailLevelSetting,data,likely,"registry Detail Level: 0 = most detail; 2 minus the setup screen's value"
+00656B48,g_world,data,likely,pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548
+0071BED4,g_net,data,likely,the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2
+007207E8,g_detailLevelSetting,data,likely,registry Detail Level: 0 = most detail; 2 minus the setup screen's value
 007207EC,g_fogEnabledSetting,data,likely,registry Fog Enabled
+009549F8,g_endQueue,data,confirmed,mission-end queue entries (dword value +0, byte kind +4, stride 8) with count at +0x28 and flag byte at +0x2C
 009FF618,g_missionFile,data,likely,pointer to the loaded .mis bytes that mission_load walks
 009FF61C,g_missionFileSize,data,likely,size of the loaded .mis
-009FF620,g_missionStructsName,data,likely,"the .mis Environment Database (Mission Builder name), a .dpc file with the extension stripped, e.g. ""rag01"""
-009FF75C,g_missionObjectCount,data,likely,"count of the .mis header's Model Files list, then of the body's object table"
+009FF620,g_missionStructsName,data,likely,the .mis Environment Database (Mission Builder name), a .dpc file with the extension stripped, e.g. "rag01"
+009FF75C,g_missionObjectCount,data,likely,count of the .mis header's Model Files list, then of the body's object table
 009FF760,g_missionUnitTypeCount,data,likely,count of the .mis header's Unit Files list
-009FF764,g_missionObjectNames,data,likely,"the .mis Model Files, then the objects' models (extension stripped), 300-byte slots"
-00A000C4,g_missionUnitTypes,data,likely,"the .mis Unit Files (extension stripped), 300-byte slots"
-00A015DC,g_missionTextLines,data,likely,"5 text lines from the .mis body, 0x81 bytes each"
-00A01864,g_missionObjectPos,data,likely,"object positions (x, y, z, scaled by 32), 12 bytes each"
-00A01904,g_missionMultiplayer,data,likely,"the .mis Multi-Player Mission flag (Mission Builder name), 0 or 1"
-00A01908,g_missionDefaultCodename,data,likely,"string; the .mis Default Codename, e.g. ""Hide and Seek"""
-00A01988,g_missionTitle,data,likely,"the .mis title, which the Mission Builder calls Mission Description"
+009FF764,g_missionObjectNames,data,likely,the .mis Model Files, then the objects' models (extension stripped), 300-byte slots
+00A000C4,g_missionUnitTypes,data,likely,the .mis Unit Files (extension stripped), 300-byte slots
+00A015DC,g_missionTextLines,data,likely,5 text lines from the .mis body, 0x81 bytes each
+00A01864,g_missionObjectPos,data,likely,object positions (x, y, z, scaled by 32), 12 bytes each
+00A01904,g_missionMultiplayer,data,likely,the .mis Multi-Player Mission flag (Mission Builder name), 0 or 1
+00A01908,g_missionDefaultCodename,data,likely,string; the .mis Default Codename, e.g. "Hide and Seek"
+00A01988,g_missionTitle,data,likely,the .mis title, which the Mission Builder calls Mission Description
 00A01A08,g_missionMaxPlayers,data,likely,the .mis Maximum Players
-00A01A0C,g_missionGameType,data,likely,"the .mis Default Game Type: 0 Free For All, 1 Assassin, 2 Smear The Cyborg, 3 Team War, 4 Capture The Flag, 5 Battlesuit Rugby"
-00A01A10,g_missionGameOptions,data,likely,"byte; the .mis Game Defaults: 0x01 Open Game, 0x02 Player Regeneration, 0x04 Pickup Regeneration, 0x08 Allow Radar, 0x10 Allow Target IDs"
+00A01A0C,g_missionGameType,data,likely,the .mis Default Game Type: 0 Free For All, 1 Assassin, 2 Smear The Cyborg, 3 Team War, 4 Capture The Flag, 5 Battlesuit Rugby
+00A01A10,g_missionGameOptions,data,likely,byte; the .mis Game Defaults: 0x01 Open Game, 0x02 Player Regeneration, 0x04 Pickup Regeneration, 0x08 Allow Radar, 0x10 Allow Target IDs
 00A01A14,g_missionTechLevel,data,likely,the .mis Tech Level
-00A01A18,g_missionFlags,data,likely,"mission flag variables (bytes, max 32)"
+00A01A18,g_missionFlags,data,likely,mission flag variables (bytes, max 32)
 00A01A38,g_missionFlagCount,data,likely,count of g_missionFlags
-00A01A3C,g_missionCounters,data,likely,"mission counter variables (ints, max 32)"
+00A01A3C,g_missionCounters,data,likely,mission counter variables (ints, max 32)
 00A01ABC,g_missionCounterCount,data,likely,count of g_missionCounters
-00A01AC0,g_navPoints,data,likely,"nav points: x, y, z, acceptance and deviation radius (scaled by 32), then a flags byte (bit 0 invisible); 0x18 bytes each, max 100"
+00A01AC0,g_navPoints,data,likely,nav points: x, y, z, acceptance and deviation radius (scaled by 32), then a flags byte (bit 0 invisible); 0x18 bytes each, max 100
 00A02420,g_navPointCount,data,likely,count of g_navPoints
-00A02424,g_spawnPointCount,data,likely,"byte; units with .mis flag 0x20 (the Mission Builder's Player) become spawn points, max 30"
-00A02428,g_spawnPointPos,data,likely,"spawn point positions, 12 bytes each"
-00A02590,g_spawnPointAngles,data,likely,"spawn point angles, 3 x i16 (4096 per turn), 8 bytes each"
+00A02424,g_spawnPointCount,data,likely,byte; units with .mis flag 0x20 (the Mission Builder's Player) become spawn points, max 30
+00A02428,g_spawnPointPos,data,likely,spawn point positions, 12 bytes each
+00A02590,g_spawnPointAngles,data,likely,spawn point angles, 3 x i16 (4096 per turn), 8 bytes each
 00A02680,g_spawnListSide0,data,likely,up to 10 spawn point indices for side 0; count byte at 0xA0269E
 00A0268A,g_spawnListSide1,data,likely,up to 10 spawn point indices for side 1; count byte at 0xA0269F
 00A02694,g_spawnListOther,data,likely,up to 10 spawn point indices for other sides; count byte at 0xA026A0
 00A026D4,g_missionGliderStart,data,likely,byte; 1 when the .mis Mission Start is Glider Wing (2)
 00A026EC,g_triggerCount,data,likely,count of g_triggers
-00A026F0,g_triggers,data,likely,"triggers: kind byte, then 4 ints; 0x14 bytes each, max 50"
+00A026F0,g_triggers,data,likely,triggers: kind byte, then 4 ints; 0x14 bytes each, max 50
 00A02AD8,g_actionCount,data,likely,count of g_actions
-00A02ADC,g_actions,data,likely,"actions: trigger index, kind byte, then 4 ints; 0x18 bytes each"
-00A031AC,g_missionBounds,data,likely,"6 ints: the .mis Boundaries north, south, east, west, top, bottom (Mission Builder default +/-32000); type bytes at 0xA031C4: 0 soft, 1 hard, 2 death"
+00A02ADC,g_actions,data,likely,actions: trigger index, kind byte, then 4 ints; 0x18 bytes each
+00A031AC,g_missionBounds,data,likely,6 ints: the .mis Boundaries north, south, east, west, top, bottom (Mission Builder default +/-32000); type bytes at 0xA031C4: 0 soft, 1 hard, 2 death
 00A031CA,g_missionFogOn,data,likely,byte; the .mis Atmosphere page's Fog On
 00A031CB,g_missionFogRgb,data,likely,3 bytes; the .mis fog colour
 00A031D0,g_missionFogRange,data,likely,the .mis fog range
-00A031D4,g_missionFogPower,data,likely,"3 floats, 0 to 1; the .mis fog power per colour channel"
+00A031D4,g_missionFogPower,data,likely,3 floats, 0 to 1; the .mis fog power per colour channel
 00A031E0,g_missionBackgroundRgb,data,likely,3 bytes; the .mis background colour
 00A031E4,g_missionClipRange,data,likely,the .mis clip range (Mission Builder default 1000)
-00A031E8,g_missionSensorDegradation,data,likely,"the .mis sensor degradation, 0 to 1000"
+00A031E8,g_missionSensorDegradation,data,likely,the .mis sensor degradation, 0 to 1000
 00A031EC,g_missionLanternRange,data,likely,the .mis lantern range; the lantern intensity follows at 0xA031F0
-00A031F4,g_missionSoundUseSpecialId,data,likely,"i16; the .mis Sound setting Use Special ID (1 in the campaign, 0 in network missions); the CD track (0 to 127) follows at 0xA031F6"
-00A031F8,g_missionMapFiles,data,likely,"the .mis Map Files, 300-byte slots: the first (e.g. rag01m1.pcx) in every version, three more in v1.9"
-00A036A8,g_missionMapZ,data,likely,"4 x (minZ, maxZ) ints, one pair per map file (.mis v1.9)"
-00A036C8,g_missionMapDimensions,data,likely,"2 ints: the .mis map Dimensions X, Y; the map Offset X, Y follows at 0xA036D0"
+00A031F4,g_missionSoundUseSpecialId,data,likely,i16; the .mis Sound setting Use Special ID (1 in the campaign, 0 in network missions); the CD track (0 to 127) follows at 0xA031F6
+00A031F8,g_missionMapFiles,data,likely,the .mis Map Files, 300-byte slots: the first (e.g. rag01m1.pcx) in every version, three more in v1.9
+00A036A8,g_missionMapZ,data,likely,4 x (minZ, maxZ) ints, one pair per map file (.mis v1.9)
+00A036C8,g_missionMapDimensions,data,likely,2 ints: the .mis map Dimensions X, Y; the map Offset X, Y follows at 0xA036D0
 00A036D8,g_missionPanoramaFile,data,likely,the .mis Panorama File name
-00A03804,g_strikerUnitIndex,data,likely,"byte; index of the unit with .mis flag 0x10, which the Mission Builder labels Striker (no shipped unit sets it); an Initialize action on that unit sets byte 0xA03805 instead of activating it"
+00A03804,g_strikerUnitIndex,data,likely,byte; index of the unit with .mis flag 0x10, which the Mission Builder labels Striker (no shipped unit sets it); an Initialize action on that unit sets byte 0xA03805 instead of activating it
 00A03808,g_playerStartPos,data,likely,position from object type 0xAF1; byte 0xA03875 = 1 when set
 00A03877,g_endActionCount,data,likely,byte; number of actions of kind 6
-00A03904,g_missionTimeLimit,data,likely,"the countdown: the .mis Time Allotted x 1,000,000 (the game reads it as seconds; the Mission Builder saves its minutes box there), or (minutes x 60 + seconds) x 1,000,000 from action kind 7; nonzero enables the timer"
+00A0387C,g_structureParts,data,likely,32 switch-node pointers registered at environment load (special ids 4901-4912 only); the switch action (kind 5) scans it matching node +0x02 id and +0x04 authored instance
+00A038FC,g_structurePartCount,data,likely,byte (top byte of the word at 0xA038F9): entries used in g_structureParts
+00A03904,g_missionTimeLimit,data,likely,the countdown: the .mis Time Allotted x 1,000,000 (the game reads it as seconds; the Mission Builder saves its minutes box there), or (minutes x 60 + seconds) x 1,000,000 from action kind 7; nonzero enables the timer
 00A040A0,g_gpcPath,data,likely,path of the mission .GPC group file
 00A04120,g_rpcPath,data,likely,path of the mission .RPC ramp file
-00A04628,g_setupDetailLevel,data,likely,"setup screen detail level, 0 to 2, 2 = most detail; mission_start reads it as +0x60 of 0xA045C8"
-00FA2B6C,g_searchPathCount,data,likely,number of alternate data directories
-00FA2B70,g_searchPaths,data,likely,char* array of alternate data directories
+00A04628,g_setupDetailLevel,data,likely,setup screen detail level, 0 to 2, 2 = most detail; mission_start reads it as +0x60 of 0xA045C8
+00F84C18,g_screen,data,likely,the one shell Screen reused by all 20 shell_screen_load callers; fields in docs/data-files.md (.SPT), in use to +0x498
+00F850B4,g_sptImageCount,data,likely,pictures loaded by IMAGE_FILE for the current screen; reset in shell_screen_load; directly follows g_screen
+00F850B8,g_sptImages,data,likely,picture pointers that #n in .SPT picture lists indexes; directly follows g_sptImageCount
+00FA2B6C,g_searchPathCount,data,confirmed,number of alternate data directories ff_open walks when the direct CreateFileA fails (re-read after each attempt)
+00FA2B70,g_searchPaths,data,confirmed,char* array of alternate data directories, contiguous with g_searchPathCount
+00FA3470,g_fileBuffer,data,confirmed,shared whole-file read buffer pointer (set by file_set_buffer with the companion at 0xFA3474); world_load_ramps parses out of it
 00FA3478,g_cdDriveLetter,data,likely,last result of cd_find_drive_by_label
-00FA347C,g_ffCurrent,data,likely,current Archive*
-00FA3484,g_shellArchive,data,likely,Archive used by the shell screens
-012888F8,g_textures,data,confirmed,"512 entries of 0x30 bytes: +0 pixels, +4 width, +8 height, +0xC palette, +0x10 see-through, +0x1C own palette, +0x20 pixel mode, +0x24 palette owner, +0x28 .tpc flag 0x40, +0x2C .tpc flag 0x80"
-0128E8F8,g_textureCount,data,likely,textures in g_textures
-0128E8FC,g_textureFlag20Count,data,guess,how many textures carry .tpc flag 0x20
-0128E904,g_textureNextSlot,data,likely,"first free slot in g_textures, where the next file's textures start"
-01329B18,g_sinTable,data,likely,"quarter-wave sine table, 1024 entries of 4.12 fixed point"
+00FA347C,g_ffCurrent,data,confirmed,current Archive* (set by ff_set_current/ff_open_shell_archive, cleared by ff_close_shell_archive)
+00FA3480,g_ffCurrentFlag,data,likely,set to 1 by all three shell archive wrappers, close included; meaning beyond that unconfirmed
+00FA3484,g_shellArchive,data,confirmed,Archive used by the shell screens (0x150 bytes)
+012858F8,g_textureSrcs,data,likely,24-byte-stride source records indexed by texture index, passed to 0x507C34 by texture_bind
+012888F8,g_textures,data,confirmed,512 entries of 0x30 bytes: +0 pixels, +4 width, +8 height, +0xC palette, +0x10 see-through, +0x14 palette converted/shared-converted, +0x18 conversion pending (!flag 0x20, moved to palette owner), +0x1C own palette, +0x20 pixel mode (9 after 565 conversion), +0x24 palette owner slot, +0x28 .tpc flag 0x40, +0x2C .tpc flag 0x80
+0128E8F8,g_textureCount,data,confirmed,textures ever added to g_textures (tpc_load adds each file's count; zeroed only by the EDX=0 clear)
+0128E8FC,g_textureFlag20Count,data,confirmed,how many textures carry .tpc flag 0x20
+0128E900,g_textureConvertedCount,data,likely,palettes replaced through convert_palette_alloc in tpc_load's conversion pass
+0128E904,g_textureNextSlot,data,confirmed,first free slot in g_textures, where the next file's textures start
+0128E908,g_textureLoaded,data,likely,512 loaded-texture entries of 24 bytes (key dword +0) right after the slot table tail
+01291DA4,g_depthMode,data,confirmed,depth_quantize mode dword: nonzero selects plain [1,0xFFE] clamp
+01291DAC,g_depthBias,data,confirmed,bias added to small positive depths by depth_quantize in compress mode
+012D6C74,g_walkStack,data,likely,pointer to hierarchy_walk_named's explicit frame stack (0x18-byte frames: node, matrix state, pos xyz, shift)
+012D6C78,g_walkDepth,data,confirmed,hierarchy_walk_named's stack depth counter (also its pop/push cursor)
+012D6C7C,g_walkMatrices,data,likely,pointer to hierarchy_walk_named's matrix stack (0x30-byte entries)
+012D6C80,g_walkRootMatrix,data,likely,12-dword root transform whose first 3 dwords seed the root frame position in hierarchy_walk_named
+01329B18,g_sinTable,data,likely,quarter-wave sine table, 1024 entries of 4.12 fixed point
 01353045,g_display565,data,likely,1 when the display's 16-bit pixel format is 565
+01353B38,g_displayDevice,data,likely,the display device struct: +0x04 IDirectDraw* (transient), +0x08 IDirectDraw2*, +0x0C/+0x10/+0x14 surfaces, +0x24 IDirect3D2*, +0x28 IDirect3DDevice2*, +0x2C viewport, +0x34 device GUID, +0x54 hwnd, +0x58/+0x5C/+0x64 width/height/bpp
+013FAE24,g_renderFlags,data,likely,renderer flag word/bytes tested across the mesh code (byte +1 bit 0x20 suppresses the depth bias; bit 0x01/0x10/0x80 and the 0x4081 mask gate polygon paths)

@@ -2,7 +2,7 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 484 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
+**Status: mapping done, first replacement in.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, the shell scripts' keyword dispatch and `Screen` structure are mapped, and the symbol map has 619 entries. Phase 2 is underway: the hook DLL in `src/hook/` loads through a proxy `dinput.dll` and so far replaces the CD-drive finder, `angles_to_matrix`/`sin_cos`, the six `mat3` helpers, ten vec helpers, the motion samplers, and the whole `.ff` archive layer, each replacement ledgered in [replacements](docs/replacements.md). See the [roadmap](#roadmap) below.
 
 ## Bring your own copy
 
@@ -55,12 +55,11 @@ Alongside the phases:
 
 ### Next steps
 
-1. Map the `.SPT` keyword dispatch onto its parser functions.
-2. Finish the models: the last unknown polygon fields, what opcode 15's data is for, and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
-3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach.
-4. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
-5. Sort the 246 functions that differ between the trial and retail: trial gating, or fixes?
-6. Record hashes of the retail CD exe, from anyone who has the discs.
+1. Finish the models: the last unknown polygon fields, what opcode 15's data is for, and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
+2. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach.
+3. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
+4. ~~Sort the 246 functions that differ between the trial and retail~~ — done: mostly continued development, not lock-outs ([classification](docs/trial-vs-retail.md#code)).
+5. Record hashes of the retail CD exe, from anyone who has the discs.
 
 ## Repository layout
 
@@ -78,7 +77,9 @@ tools/mml_tool.py            list, check and write outwars.mml network mission l
 tools/dpc_tool.py            read .dpc model databases, check a mission's structure ids against them, export OBJ with textures, posed by a motion frame if wanted (standard library only)
 tools/tpc_tool.py            read .tpc texture files and write them as PNG (standard library only)
 tools/obj_preview.py         render an exported OBJ with its textures to a PNG, to check a decode (numpy, Pillow)
-tools/mc_tool.py             read .mc motion files from motion.ff (standard library only)
+tools/mc_tool.py             read .mc motion files from motion.ff, list motion sets, export BVH (standard library only; --bvh also reads the model through tools/dpc_tool.py)
+src/hook/                    the Phase-2 hook DLL: a proxy dinput.dll (Open Watcom, build.ps1) that replaces original functions one at a time; see docs/replacements.md
+tools/spt_tool.py            read .SPT shell scripts with the game's own tokenizer and dispatch; --check reports bodies the game would end early (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 
@@ -91,6 +92,7 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 - **Andrei Kiralv**: project lead
 - **Coda** ([CodaLilitari](https://github.com/CodaLilitari)): repository home
 - **Red** (Claude, by Anthropic): initial binary survey, documentation and the inspector tool
+- **Muse Code** (powered by muse-wonder-full-1.0, by Meta): `.SPT` dispatch and `Screen` structure, `tools/spt_tool.py`
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

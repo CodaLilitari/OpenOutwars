@@ -12,7 +12,7 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 
 ## Phase 1: map the binary (in progress)
 
-Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer and keyword table, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC`, `.TPC` and `.MC` formats ([data-files.md](data-files.md)). Models export as textured OBJ files, and `tools/obj_preview.py` renders an export, so each decode can be checked by eye. Details in [reverse-engineering.md](reverse-engineering.md).
+Done so far: the symbol map and its Ghidra importer, the `owre.py` cross-reference and disassembly helpers, the `.ff` archive layer, the `.SPT` tokenizer, keyword table, dispatch and `Screen` structure, the CD and drive code, and the `.MIS`, `outwars.mml`, `.RPC`, `.GPC`, `.DPC`, `.TPC` and `.MC` formats ([data-files.md](data-files.md)). Models export as textured OBJ files, and `tools/obj_preview.py` renders an export, so each decode can be checked by eye. Details in [reverse-engineering.md](reverse-engineering.md).
 
 - Set up a disassembler project for the GOG exe and the trial with Watcom's register calling convention applied, and label the import thunks.
 - Keep a plain-text symbol map in the repo, keyed to the GOG exe hash, and carry labels to the trial through function hashing.
@@ -121,9 +121,8 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 The front page ([README.md](../README.md#next-steps)) carries a short copy of this list; change both together.
 
-1. Map the `.SPT` keyword dispatch onto its parser functions and the `Screen` structure.
-2. Finish the models: the polygon fields still unknown, what opcode 15's data is for, and how the game numbers switch instances; then export the marines' animations, whose `.mc` format and bones are now decoded. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; and the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG.)
-3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
-4. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
-5. Classify the 246 functions that differ between trial and retail: trial gating or fixes?
-6. Record hashes of the retail CD exe, from anyone who has the discs.
+1. Finish the models: the polygon fields still unknown, what opcode 15's data is for, and how the game numbers switch instances; then export the marines' animations, whose `.mc` format and bones are now decoded. (Done so far: the `.MIS` layout, with every field named from the Mission Builder, and its trigger and action kinds, which `tools/mis_tool.py --script` prints; the `.RPC` ramp and `.GPC` group files, which `tools/ramp_tool.py` reads; the `.DPC` hierarchy, meshes and polygons, which `tools/dpc_tool.py` reads and exports as textured OBJ; the `.TPC` textures, which `tools/tpc_tool.py` writes as PNG; and the `.SPT` keyword dispatch and the `Screen` structure, which `tools/spt_tool.py` reads with the game's own failure modes.)
+2. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach through `QueryInterface`.
+3. A live TCP/IP test between two GOG installs, including the CD/Spawn rule.
+4. ~~Classify the 246 functions that differ between trial and retail~~ — done: mostly four weeks of continued development in the trial build, with the lock-outs concentrated where their strings are ([trial-vs-retail.md](trial-vs-retail.md#code)).
+5. Record hashes of the retail CD exe, from anyone who has the discs.

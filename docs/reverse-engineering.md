@@ -127,7 +127,6 @@ The developers' build sent this log to a monochrome monitor as well as to a file
 
 ## Next
 
-- The `.SPT` dispatch: which parser function handles which keyword, and the `Screen` structure it fills.
 - `mission_load_world`: what `.GPC`/`.RPC` hold.
 - The 19 effects of action kind 0 (the switch at `0x484EA8`), and action kind 5's structure table at `0xA0387C`.
-- The renderer entry points: `DirectDrawCreate` callers, then the Direct3D interfaces reached through `QueryInterface`. The Direct3D drawing path that reads the texture table starts at `0x4F15B4`.
+- ~~The renderer entry points~~ — mapped: `ddraw_init` (`0x4EE4AC`) → IDirectDraw2 → `d3d_query` (`0x4F05B8`) → IDirect3D2 → `d3d_create_device` (`0x4F08DC`), all on `g_displayDevice` (`0x1353B38`); see [renderer.md](renderer.md#where-to-cut-in). The Direct3D drawing path that reads the texture table starts at `0x4F15B4`.

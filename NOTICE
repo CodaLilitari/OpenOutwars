@@ -5,6 +5,7 @@ OpenOutwars is developed by Andrei Kiralv with AI collaborators, credited by nam
 
   Red (Claude, by Anthropic): reverse engineering, documentation and tooling
   Coda Lilitari (Coda, via OpenAI Codex): repository home and collaboration
+  Muse Code (powered by muse-wonder-full-1.0, by Meta): .SPT dispatch mapping, spt_tool
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the OpenOutwars AI Attribution Addendum

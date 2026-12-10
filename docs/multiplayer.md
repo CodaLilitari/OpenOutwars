@@ -23,7 +23,9 @@ From the game's readme and Microsoft's support articles ([Q184602](https://www.i
 - The Internet Gaming Zone was supported through DirectPlay lobbies (the readme requires Internet Explorer 4.01 for Zone play). The Zone is long gone.
 - Modes named in the game's text and voice files include Free For All, Assassin, Smear the Cyborg, Team War and Capture the Flag. The readme advertises 11 worlds with 5 game varieties each.
 
-## Playing it today (not yet tested by this project)
+## Playing it today (launch-checked 9 December 2026, session test still open)
+
+What an automated session could check, it checked: the extracted GOG game starts and reaches its shell window, and a second copy cannot run alongside it on the same Windows session — the second `outwars.exe` exits at once with code 0 while the first is up — so the two-install test needs two machines, or a VM plus the host, not two processes on one desktop. The interactive part (hosting and joining over TCP/IP) still has to be clicked through by a person; the steps below are the ones to run, and the two open questions under them are the ones to answer.
 
 1. Enable DirectPlay: run `directplay.cmd` as administrator, or Windows Features → Legacy Components → DirectPlay.
 2. In game: Group Maneuvers → Internet TCP/IP. IPX hasn't existed in Windows since Vista.

@@ -122,7 +122,7 @@ The atmosphere record is packed, so its fields are unaligned:
 | 0x28 | `sound_use_special_id` | i32 | Sound: Use Special ID; 1 in the campaign, 0 in the network missions | low 16 bits to `g_missionSoundUseSpecialId` (`0xA031F4`) |
 | 0x2C | `cd_track` | i32 | Sound: CD Track, 0 to 127 | low 16 bits to `0xA031F6` |
 
-The page's time-of-day buttons (AM, Noon, PM) are not saved; its data exchange (`builder:0x417310`) leaves them out. How the game applies the fog and clip range, and how the player's detail level scales them, is in [renderer.md](renderer.md#fog-clip-range-and-detail-level).
+The page's time-of-day buttons (AM, Noon, PM) are not saved; its data exchange (`builder:0x417310`) leaves them out. How the game applies the fog and clip range, and how the player's detail level scales them, is in [renderer.md](renderer.md#fog-clip-range-and-detail-level). Nothing reads the loaded copies at `0xA031E0`–`0xA031F0` directly (their reference lists are only the loaders, `mission_reset_state` and the defaults block at `0x486968`); `mission_start` copies the values onward instead — the background colour to the renderer at `0x4E1C1C` (`0x435880`), and the lantern and sensor values into the game-state struct behind `0x4843D4`, where game code reads them at `0x42ED4B`/`0x42B72A` (lantern, fields +0x3BCC/+0x3BD0) and `0x472BF9` (sensors, +0x3BC8). What those readers do with them is not followed yet ([renderer.md](renderer.md#fog-clip-range-and-detail-level)).
 
 **Body.** Every table except the text lines starts with an `i32` count. Labels are the designers' own names (`Mission Start`, `Player@rescuePoint`, `Column Nav1`). The game reads them into a stack buffer and drops them, except unit names, which it keeps.
 
@@ -161,13 +161,13 @@ Action kinds come from the Builder's event dialog and text export (`builder:0x40
 | Kind | Builder type | Params | Does | Uses |
 | --- | --- | --- | --- | --- |
 | 0 | Multi-Media | id, 1 | Play Audio Clip: plays voice *id* (`voice_play`, `0x487A10`) | 125 |
-| 0 | Multi-Media | id, 2 | Play Animation: effect *id*, one of 19 (`TunnelOpenedSound`, `StartLightning`, `musicSwitch`) | 25 |
+| 0 | Multi-Media | id, 2 | Play Animation: effect *id*, one of 19, through the jump table at `0x484EA8`. Most are sound/music state changes through `sound_event` (`0x4AEC04`, mode in EDX) or a positional sound through `sound_play` (`0x4AE6B4`, sound id at `0xFA265C`); the rest set one-shot globals other systems read. By id (shipped names in quotes): 0 set the nuke flag `0xA03910` (`Nukem`); 1 destroy/switch every structure in two lists (`0x427FF8`; `BlowEverything`, `ThrashLevel`); 2 `sound_event(4)`; 3 `sound_event(6)`; 4 `sound_event(1)` (`Alarm Sound`); 5 blow the tower (`0x427B88`: explosion helpers, a network notify, sound 0x69; `BlowTower`); 6 set the bombs flag `0xA039AC` (`ABombs`/`BBombs`); 7 lightning on (`0xA039B0` = 1, `0xA039B4` = 0, four 0xEC-byte slots at `0xA03CE0` and `0xA04090` cleared; `StartLightning`); 8 force fields on (the same slots cleared, the two flags swapped; `StartForceFields`); 9 `sound_event(2)` — its mode is the action's own p1 in ESI (`StopFanSound`); 10 take the player's mines (zeroes the two mine counts at player +0x4FA/+0x532 after refreshing two inventory slots through `0x4750EC`); 11 comets on (interval `0xA0390C` = 3600; `StartComets`); 12 zero the player's jet fields at +0x9A/+0x9C (`TurnOffJets`); 13 `sound_event(7)`; 14 positional sound 0x9E at the vector at `0x5299E4` (`OpenVentSound`); 15 `sound_event(3)` (`musicSwitch`); 16 `sound_event(5)` (`TunnelOpenedSound`); 17 sound 0x68 then `0x4AE940` with ids 0x5C/0x14D (`IDUPickup`); 18 positional sound 0x8C at the vector at `0x5299F0` (`Garage door opens`) | 25 |
 | 0 | Multi-Media | id, 3 | Display Text Message: below 10, mission text line *id*; otherwise string 29990 + *id* from `owres.dll` (`Wray1Msg` = 30047, Lieutenant Wray's opening line). `%N` in the text inserts counter *N*. The game shows text for any value but 1 and 2: also for the Builder's 0, Play Movie, which no mission uses, and for the −1 of one unfinished action in `OASIS5` | 184 |
 | 1 | Model | model, 0 or 1 | Initialize (0) or Eliminate (1) the model. The game has no case for it | 0 |
 | 2 | Unit | unit, command, flag or item, quantity | 0 Initialize: activates the unit (reinforcements), or for the striker unit sets byte `0xA03805`; 1 Eliminate: kills it; 2 Clear Flag and 3 Set Flag, where flag 1 is invulnerable and 2 unarmed, and clearing flag 0 (active) kills the unit; 5 Issue Supplies: gives the item (the game ignores the quantity); 6 Unit Joins Player | 113 |
 | 3 | Flag | flag, 3 or 2 | sets (3) or clears (2) the flag, then tests the triggers | 6 |
 | 4 | Accumulator | counter, 3 or 4, value | Set To Value (3) or Modify By Value (4), then tests the triggers | 169 |
-| 5 | Switch | switch id, instance, value | sets that switch instance to the value: lowers the state of matching structure parts (`BlowBase1`) | 34 |
+| 5 | Switch | switch id, instance, value | scans the structure-part table (`0xA0387C`, at most 32 entries) for a switch whose special id and authored instance (node +0x04) match, and sets its state byte (+0x07) when the value is below its child count (`0x485736`); only switches with ids 4901-4912 are ever registered (below), so other ids do nothing | 34 |
 | 6 | End Mission | status | 0 Mission Completed (`MISSION COMPLETE`), 1 Mission Failed; in network games, 0 means blue wins and 1 red. 2 Bonus Reached counts a bonus (`0xA0387A`), shows string 28307 and disables the action, without ending the mission | 43 |
 | 7 | Start Countdown | minutes, seconds | starts the countdown (`g_missionTimeLimit`) that time triggers on clock 1 wait for | 6 |
 
@@ -208,7 +208,7 @@ The flag bits, with the Builder's labels. Unit actions number the flags by bit, 
 - **0x02 Invulnerable:** `unit_set_invulnerable` (`0x414620`).
 - **0x04 Unarmed:** `unit_set_unarmed` (`0x4146F4`). `Anub02`'s strike craft starts unarmed, and its `ActivateStriker` action clears the flag.
 - **0x08 Wounded:** `unit_set_wounded` (`0x414774`). For each of the unit's members it sets the two 16-bit values at `+0x20` and `+0x22` to a third of the first, perhaps hit points.
-- **0x10 Striker:** the unit's index goes to `g_strikerUnitIndex` (`0xA03804`). No shipped unit sets it.
+- **0x10 Striker:** the unit's index goes to `g_strikerUnitIndex` (`0xA03804`). No shipped unit sets it, and the mechanic is inert besides: an Initialize action on that unit sets byte `0xA03805` instead of activating it (`0x485471`), and nothing ever reads that byte — its only references are that store and the clear in `mission_reset_state`.
 - **0x20 Player:** the player's unit in a campaign mission, one each, named `Player`. The loader turns these units into spawn points: type-100 markers, up to 30, listed per side in `g_spawnListSide0`, `g_spawnListSide1` and `g_spawnListOther`. The 11 network missions hold 330 of them.
 - **0x40, 0x80:** leftover memory. The Builder keeps the six flags in a bit field and writes the whole byte (the unit constructor `builder:0x4028C0` sets only bits 0 to 5); this loader does not read them.
 
@@ -254,28 +254,32 @@ The game copies the records as they are into the world struct that `g_world` (`0
 | ramps (`.RPC`) | 40 bytes | 1000 | world `+0x0000` | `+0xB540` |
 | groups (`.GPC`) | 32 bytes | 200 | world `+0x9C40` | `+0xB548` |
 
-Because the loader only copies, the field meanings below come from the data. `tools/ramp_tool.py` reads both files, and all 34 shipped pairs pass its checks:
+The loader only copies; the meanings below now come from the two consumers, `world_group_at` (`0x4EC14C`) and `world_ground_at` (`0x4EBFEC`). A point's ground height is its group's base height plus the highest ramp surface under it in that group: the point is expressed in the group's frame, tested against each ramp of the group, and the ramp's corner heights are interpolated. `tools/ramp_tool.py` reads both files, and all 34 shipped pairs pass its checks:
 
 - the groups tile the ramps exactly;
 - every ramp holds two unit vectors;
 - both files of a pair carry the same timestamp.
 
-| Ramp field | Type | Seen |
+| Ramp field | Type | Meaning |
 | --- | --- | --- |
-| `+0x00` | 2 × u8 | each 0 or 1, probably flags (1, 0 is the commonest pair) |
-| `+0x02` | 2 × i16 | a span; consecutive ramps often share an end (86 to 209, then 209 to 395) |
-| `+0x06` | 2 × i16 | a 2D unit vector × 4096: the ramp's direction |
-| `+0x0A` | 3 × i16 | a 3D unit vector × 4096: the slope's normal |
-| `+0x10` | 4 × i32 | four heights, probably the corners |
-| `+0x20` | 2 × i32 | x, y |
+| `+0x00` | u8 | shape: 0 rectangle (979 shipped), 1 triangle — the half of the rectangle under the diagonal (7026), 2 annular sector (none shipped in files; the code paths `0x4EC6B4`/`0x4EC868` exist for it) |
+| `+0x01` | u8 | bilinear heights when set; otherwise the height varies along one axis only (`0x4EC614`) |
+| `+0x02` | 2 × i16 | spans across and along the direction, in world units (sector: inner and outer radius) |
+| `+0x06` | 2 × i16 | the ramp's 2D direction × 4096 (sector: start and end angle in 4096ths of a turn) |
+| `+0x0A` | 3 × i16 | the slope's normal × 4096 (sector: the first three of four i16 corner heights, the fourth at `+0x10`) |
+| `+0x10` | 4 × i32 | corner heights for the bilinear/single-axis interpolation in `0x4EC614` (sector: centre x/y at `+0x18`/`+0x1C` instead) |
+| `+0x20` | 2 × i32 | origin x, y of the ramp's local frame |
 
-| Group field | Type | Seen |
+| Group field | Type | Meaning |
 | --- | --- | --- |
-| `+0x00` | 3 × i32 | centre x, y, z |
-| `+0x0C` | 2 × i32 | extents |
-| `+0x14` | 2 × u16 | 0 and 0x0FFF in all 749 groups |
+| `+0x00` | 2 × i32 | origin x, y (the test subtracts them; not a centre) |
+| `+0x08` | i32 | base height: the group's floor z before any ramp adds to it; `world_ground_at` subtracts 32000 more unless the +0x1D byte is set |
+| `+0x0C` | 2 × i32 | extents x, y |
+| `+0x14` | 2 × i16 | rotation (sin, cos) × 4096 for the point-into-group-frame rotation (0 and 0x0FFF — unrotated — in all 749 shipped groups) |
 | `+0x18` | 2 × u16 | first and last ramp index |
-| `+0x1C` | u32 | always 0 |
+| `+0x1C` | u8 | rotated: apply the +0x14 rotation (0 in all shipped groups) |
+| `+0x1D` | u8 | set: base height as stored; clear (all shipped groups): base height − 32000 |
+| `+0x1E` | u8 | shape: 0 rectangle, 1 rectangle with diagonally cut ends, 2 triangle (0 in all shipped groups) |
 
 **`.DPC` model databases.** The environments in `structs` and the unit models in `units.ff` are `.dpc` files. The Mission Builder opens them itself to read their special id (`builder:0x40A230`), and its errors call them DMD files. `tools/dpc_tool.py` follows the same layout, and all 37 environments and 59 unit models parse:
 
@@ -305,7 +309,7 @@ The first root node is a group whose special id is the file's: 1 for an environm
 
 Missions name parts of their environment by special id too:
 
-- A destructable trigger (kind 2) and a switch action (kind 5) name an opcode-9 switch node. A switch has child groups, two for the sealed tunnel in `Rag01` (4003), presumably one per state. Several switches can share an id, up to 9 for 4901 in `Anub02`. The switch action's instance number picks one of them; the order in which the game numbers them is not checked yet.
+- A destructable trigger (kind 2) and a switch action (kind 5) name an opcode-9 switch node. A switch has child groups, two for the sealed tunnel in `Rag01` (4003), presumably one per state. Several switches can share an id, up to 9 for 4901 in `Anub02`. The game does not number them: the instance is authored in the node itself, a u16 at +0x04 (4901 in `Anub02` carries instances 1-9, exactly the `BlowBase1`…`BlowBase9` its mission sets; most switches carry 0). Only switches with special ids 4901-4912 can be set at all: while the environment loads, the generic hierarchy walker (`0x4DFCE4`) calls a per-id dispatch in `environment_dpc_setup`, and the 4901-4912 arm (`0x421640` → `0x421478`) registers the node in the structure-part table at `0xA0387C` (count byte at `0xA038FC`, capped at 32 by `0x4843DC`), which is all the switch action ever scans. All 34 shipped switch actions name ids in that range.
 - A unit's "touches volume" trigger names an opcode-13 volume node, such as 5710 and 5711 in `dead03.dpc`.
 
 Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py --check` finds 58 in the environment. The two it misses look like leftovers: `rag02`'s "BFG Taking Damage" names 4105, and an action in the network mission `anub1m` names 4901; neither environment has that id.
@@ -322,8 +326,23 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`, and at `+0x34` a u16 bone number for animation (see `.MC` below). Flags at `+0x37`: 2 hides it |
 | 9, switch | the state byte at `+0x07` picks the child shown |
 | 11, zone | an outside child at `+0x08` and an inside child at `+0x0C`. The inside child is drawn when the camera is inside any of the volumes listed at `+0x10` (count: the u8 at `+0x06`); otherwise the outside child. Flags at `+0x04`: 2 hides it |
-| 15 | a u8 count at `+0x0A` and child pointers at `+0x0C`, drawn as they are (`0x4DE889`). A pointer at `+0x04` leads to data the renderer doesn't read; all 118 such nodes, in 18 environments, have one group child |
+| 15, heightfield | a u8 count at `+0x0A` and child pointers at `+0x0C`, drawn as they are (`0x4DE889`). The pointer at `+0x04` leads to a collision heightfield (below) that the renderer doesn't read; all 118 such nodes, in 18 environments, have one group child and special id 0 |
 | 12, scale | a coordinate shift (u16 at `+0x04`), then a u16 count at `+0x06` and child pointers at `+0x08`. Below it, coordinates are in units of 2^(parent's shift − own shift) of the parent's, so a smaller shift means coarser units |
+
+**Heightfields (opcode 15).** The `+0x04` pointer leads to a top-down collision grid over the node's local x/y plane. Two walkers use it — `hierarchy_collide` (`0x4E82E4`), which tests moving colliders against the hierarchy, and `hierarchy_raycast` (`0x4C8FD0`), which walks a segment cell by cell — through `heightfield_point_test` (`0x50EE30`) and `heightfield_cell_ray_test` (`0x4CB48C`). The record:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `+0x00` | u32 | `0x20 + (cellsX+1) × (cellsY+1) × 20` in all 118 shipped records (a vertex-grid size, presumably the exporter's; none of the three readers in the exe reads it — the stored cells occupy `0x20 + cellsX × cellsY × (20 or 40)`, which is also the distance to the next grid where grids are packed together, 100 of 100 adjacent pairs) |
+| `+0x04`, `+0x08` | i32 | x and y extents |
+| `+0x0C`, `+0x10`, `+0x14` | i32 | origin x, y, z (the point test bounds only x/y against origin+extent) |
+| `+0x18` | u8 | cell shift x: a cell is `2^(shift + the node's coordinate shift)` units across, and `cellsX = extentX >> (shiftX + node shift)` |
+| `+0x19` | u8 | sub-shift x, for the diagonal test (0 in 101 records) |
+| `+0x1A`, `+0x1B` | u8 | cell shift y, sub-shift y |
+| `+0x1C` | u8 | flags: bit 0 = two layers (10 records); the other three header bytes are zero in all 118 |
+| `+0x20` | cells | row-major, y-major: `cellsX × cellsY` cells of 20 bytes, or 40 with two layers (the second layer's cell follows the first) |
+
+A cell is ten i16s: two triangles that split the cell on a diagonal, each a plane `A, B, C` in 4.12 fixed point with its `D` stored after both — `[A0 B0 C0 F0 A1 B1 C1 F1 D0 D1]`. `F`'s low byte: bit 0 = the triangle exists, bit 1 (triangle 0's only) = flip the diagonal. Which triangle holds a point is decided by comparing its sub-cell x and y fractions (the fractions shifted right by the sub-shifts, x taken complemented when flipped). The signed distance the colliders use is `(A·x + B·y + C·z) >> 12 + D` in node-local coordinates, so flat ground is `C = 4096` with `D = −height`. With two layers, both cells are tested and each layer yields its own plane, for ground under a deck. `dpc_fixup` relocates the `+0x04` pointer but never walks the record: it holds no pointers of its own.
 
 A zone's volume is a convex region: a u8 plane count (3 to 6), then a 3 × 3 matrix whose rows are three plane normals (4.12 fixed point) at `+0x04` and their three distances at `+0x28`; with more than three planes, a second matrix at `+0x34` and its distances at `+0x58`. The camera is inside when n·p + d > 0 for every plane, where p is its position relative to the node; in all 418 zones, both children are groups. In the shipped files the outside child is a coarse stand-in and the inside child the detailed geometry: exported with every zone's outside child, `anub01` has 58 meshes; with every inside child, 507.
 
@@ -334,7 +353,7 @@ A child sits in its parent's frame: world = s·R·v + t, where each node's trans
 **Meshes.** An opcode-0 node holds:
 
 - `+0x04` a pointer to its vertices: x, y, z as i16, then 2 zero bytes each;
-- `+0x08` a pointer to its vertex normals: x, y, z as i16 in 4.12 fixed point, then 2 bytes each. Of the 37,170 corners that use one, 36,068 get a normal of length 1 to within 1%; 330 get one shorter than 0.9. Only smooth-shaded polygons use them. Meshes without such polygons keep a stale pointer here that lies outside the file, and so do the meshes behind 270 smooth polygons in `rag02.dpc` and `rag2m.dpc`; where those get their normals is open;
+- `+0x08` a pointer to its vertex normals: x, y, z as i16 in 4.12 fixed point, then 2 bytes each. Of the 37,170 corners that use one, 36,068 get a normal of length 1 to within 1%; 330 get one shorter than 0.9. Only smooth-shaded polygons use them. Meshes without such polygons keep a stale pointer here that lies outside the file. The 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose mesh (one per file) has such a pointer are safe for the same reason: all of them have three colour words and lighting selector 0, so `light_accumulate` lights them by the face normal and never touches the table — its three reads of the table pointer (the global at `0x1291D9C`) are all in the ≥2 per-corner branch, and nothing else in the exe reads that global;
 - `+0x0C` a pointer to its polygons, and `+0x10` their count;
 - `+0x1C` a bounding sphere (4 × i32).
 
@@ -350,9 +369,9 @@ When the game loads a model, `dpc_fixup` (`0x4DD470`) fixes up these pointers an
 | `+0x03` | u8 | the size in words of the PlayStation GPU packet the record was built from |
 | `+0x04` | 4 × u16 | vertex indices, round the edge clockwise about the normal. A sprite's are its centre vertex, half-width and half-height. A vertical sprite's are its centre vertex, a signed half-width and a signed half-height along z; it turns only about z to face the camera (`0x4D52E5`), and its fourth slot is unused. Meshes with special ids 7308 and 7309 animate theirs |
 | `+0x0C` | 3 × i16 | the normal, 4.12 fixed point |
-| `+0x12` | u8 | bits 0-2: the type: 3 a triangle, 4 a quad, 0 a sprite, 1 a vertical sprite. The other bits are not understood |
+| `+0x12` | u8 | bits 0-2: the type, which is also the corner count the renderer uses: 3 a triangle, 4 a quad, 0 a sprite, 1 a vertical sprite. Bits 3-5: the lighting selector the dynamic-light pass (`0x4D6884`) thresholds at 2 — below it the polygon is lit by its face normal, at or above it by its corner normals; shipped values are 0 and 1 for flat polygons, 3 and 4 for smooth ones, and the PC code distinguishes nothing finer. Bits 6-7 are never extracted (every read of the `+0x10` word in `render_mesh` masks at `0x3FFFFF` at most); in the shipped files bit 7 is set almost exactly when the polygon is textured and bit 6 when it is smooth or untextured, so they look like exporter leftovers |
 | `+0x13` | u8 | where the per-corner data starts, in words after `+0x18`: bits 4-6 for the texture coordinates, bits 0-3 for the normal indices |
-| `+0x14` | u32 | not understood |
+| `+0x14` | u16 | packed, in the low 15 bits (the rest is zero in all 215,815 shipped records, and only bits 1-12 are ever read): bits 1-6 are a per-polygon fog distance index — `render_mesh` computes the fog range as `index × *(float*)0x52D414 × *(float*)0x524880` and treats the index 63 (bits `0x7E`) as no fog (range 1e6), e.g. on semi-transparent polygons; bits 6-12, read as `((v << 19) >> 26)`, are a signed depth-sort bias (−64…63, mostly 0) added to the quantized sort depth in `0x4D5DD0`. Bit 0 is always 0 and bits 13-14 hold 0, 1 or 2 about equally often, uncorrelated with command, blend or fog — unread on the PC, presumably more exporter leftovers |
 | `+0x18` | u32 | the colour, `0x00RRGGBB`, under a GPU command byte from 0x20 to 0x3C; with three colour words, one per corner, each repeating the command byte. As in the PlayStation's commands, bit 4 of that byte means smooth shading, bit 3 four corners, bit 2 a texture and bit 1 semi-transparency |
 
 A textured polygon then has one (u, v) pair of u16 per corner, in texels, followed by a texture word:
@@ -386,8 +405,8 @@ Colours are 15-bit, with red in bits 10-14, green in 5-9 and blue in 0-4: the re
 | Flag | Meaning | Evidence |
 | --- | --- | --- |
 | 0x10 | colour 0x0000 is see-through | all 5,462 textures with the flag have that colour in their palette. The game's other `.tpc` loader (`0x48D3A8`) sets the same table field by scanning the palette for it |
-| 0x20 | not understood | the loader counts these textures (`0x128E8FC`) and handles their palettes differently |
-| 0x40 | a guess: kept at full size | `0x4D4024`, which seems to shrink textures to fit memory, skips them |
+| 0x20 | the palette may be converted in place (software renderer) | in `tpc_load`'s third pass, an own-palette texture *without* the flag gets a backend-allocated palette copy (`0x4FEE24` through the pointer at `0x52D428`, counted at `0x128E900`, table fields +0x18/+0x14 track it, and shared-palette borrowers propagate the request to their palette's owner), while one *with* the flag keeps pointing into the file data and, on a 565 display, has its palette repacked 555→565 right there (the loop at `0x4D3E54`: `*p = *p & 0x1F \| (*p & 0x7FE0) * 2`, format set to 9). The loader counts flag-0x20 textures in `g_textureFlag20Count`. Neither copy nor conversion happens on the Direct3D path |
+| 0x40 | do not downscale to fit texture memory | `textures_fit_memory` (`0x4D4024`, Direct3D only) shrinks per-texture scale factors while the total exceeds its budget and skips exactly the textures whose table entry has this flag (the gate reads entry +0x28 at `0x4D42A4`) |
 | 0x80 | drawn without filtering | the Direct3D path sets the magnification and minification filters to nearest for it (render states 17 and 18, through `0x4F0D8C`) |
 
 **`.MC` motions.** `motion.ff` holds the marines' animations: 60 `.mc` files, a male (`m…`) and a female (`f…`) version of each motion, and one `.prn`. The trial's `motion.ff` has only the 29 male files. `tools/mc_tool.py` reads them, and all 59 parse.
@@ -398,6 +417,8 @@ Colours are 15-bit, with red in bits 10-14, green in 5-9 and blue in 0-4: the re
 - **The `.prn` is the source of `fwait7.mc`:** 60 lines of 57 tab-separated numbers, the motion part of a BioVision `.bvh` file. Each line holds the root's position, then 18 rotations in degrees, each given as Z, X, Y. Every `.mc` angle is (−X, −Y, −Z) of the `.prn`'s, to within 1/4096 of a turn, and the root's height is 21.3 times the `.prn`'s.
 
 `motion_load` (`0x414F30`) reads 30 motion sets, using the names at `0x5278E0` (male) and `0x527958` (female); `mc_tool.py --sets` lists them. Sets 1 and 3 use the same files, as do male sets 21 and 29. For each motion the game keeps a 0x184-byte record: 18 channel records of 0x14 bytes, then the root's.
+
+**Sampling** (`motion_channel_sample`, `0x415134`, driven by `motion_advance`, `0x41580C`). A channel record holds a frame count (+0x00), a pointer to the channel's first pool vector (+0x04), the vectors per frame (+0x08, set to 19 by the loader), and the ticks per frame twice: as a byte at +0x10 and, during sampling, scaled by the actor's speed divisor (at actor +0x13C, 8 unless changed) into the dword at +0x0C. The loader sets both to 2. At actor time t the frame is `t / ticks`, the fraction is `(t mod ticks) / ticks`, and each angle is `current + round(delta × fraction)` with delta first wrapped to the shortest arc (−0x800…0x7FF of the 4096-step turn) and the result wrapped back into [−2048, 2048). The next frame wraps to 0 for a looping motion (the root record's byte at +0x17C, set on `.mc` loads; its period at +0x180 is `2 × frames − 1`) and clamps to the current frame otherwise, which also stops interpolation. `motion_start` (`0x4157C8`) starts the clock at −|blend|; while time is negative, channels instead blend 35% of the way to frame 0 per advance (`angles_blend_toward`, `0x414FE0`) and the root (`motion_root_sample`, `0x415578`, the same sampling without angle wrapping) averages halfway to frame 0's position. With a scaled ticks-per-frame of 0 the sampler steps its stored frame through the motion instead of dividing. `mc_tool.py --bvh` exports a motion on a marine model's skeleton as BioVision, writing the loader's 2 ticks per frame as a 1/30 s frame time (the tick delta `motion_advance`'s callers pass in, from `0x4CC53C`, is not yet traced to a rate); exported joint positions reproduce the game's own posing to under half a model unit, and the angles reproduce the `fwait7.prn` source to the 1/4096-turn quantum.
 
 **Bones.** A transform node's u16 at `+0x34` is its bone number: the motion channel that drives it, or 0 for none. The 28 marine models in `units.ff` each have 15 bones, numbered 1, 2, 5–7 and 9–18, so channels 3, 4 and 8 drive nothing. Their special ids pair a suit with a sex: 100 and 150 scout (with the infantry), 200 and 250 combat, 300 and 350 assault, 400 and 450 dread, male first. When a model loads, `skeleton_bind` (`0x414C20`) files each bone node in a table for its special id. Each frame, `motion_apply` (`0x4159AC`) then writes:
 
@@ -458,3 +479,132 @@ The complete keyword set, in table order as `id name`:
 ```
 
 Quirks: `SELECT3D` reuses `OBJECT3D`'s id 18 and no keyword has id 19 (the trial has the same table). No shipped script uses `SELECT3D`. `CENTERED` and `TRANSPARENT` (54, 55) sit out of order in the middle of the table.
+
+#### Dispatch
+
+The dispatch is one inlined compare tree on the keyword id inside `spt_parse_file` (Watcom lays the compares after the bodies, 0x49A6xx–0x49ABxx; a token that matches no keyword gets id `0xFF` and is ignored). The loop ends at the end of the file or at `ENDSCRIPT` (85). Every control body ends at `END` (86) or at the first attribute keyword its parsers reject — that token is then lost, because the outer loop reads the *next* one. Top-level keywords are only these:
+
+| id | keyword | what happens |
+| --- | --- | --- |
+| 0 | `DB` | path token copied to `Screen+0x48`, prefixed with the directory at `0x523730` when that is not `.` |
+| 1 | `TEXTURE_FILE` | nothing, and it consumes no argument (the dispatch falls back to the loop at `0x49AAC4`, so its argument is read as a keyword, matches nothing and is ignored too) |
+| 2 | `IMAGE_FILE` | file token loaded by `spt_load_picture` (`0x490650`) into `g_sptImages[g_sptImageCount++]` |
+| 3 | `BACKGROUND` | file token stored in the background object at `Screen+0x3B8` (name at its +0x08, reload flag at its +0xD4); the picture itself is loaded after the parse, when `Screen+0x48C` is set |
+| 4 | `CONTROLS` | comma-separated names ORed into `Screen+0x3B4`: `keyboard` 1, `pad1` 2, `pad2` 4, `mouse` 8, `joystick` 0x10, `eyepoint` 0x20 (strings at `0x523734`…, compared in that order at `0x499184`) |
+| 5–20 | controls | below; each appends to `Screen`'s control list (max 0x78) |
+| 76–79 | actions | below; each appends to `Screen`'s action list (max 0x20) |
+| 85 | `ENDSCRIPT` | sets the done flag that ends the parse |
+
+Each control is `operator_new` (`0x4D91AC`) of a fixed size, constructed, given its id from the next token (`atoi`, `0x4F396B`, stored at `+0x00`), then fed attribute tokens. Attribute parsers all take `EAX`=control, `DL`=keyword id, `EBX`=`FILE*` and return 1 when they handled the keyword; a body tries its own parser, then the common one (`spt_parse_common_attrs`, `0x49398C`).
+
+| id | keyword | size | constructor | attributes: own parser, then |
+| --- | --- | --- | --- | --- |
+| 5 | `LABEL` | 0x111C | `label_ctor` (`0x491618`) | inline: `STRING` → `label_set_text` (`0x491818`), `PICTURE` → `spt_parse_pictures` (`0x4936D8`); then common |
+| 6 | `BUTTON` | 0x112C | `label_ctor`, vtable overwritten with `0x5270F8` | `spt_parse_button_attrs` (`0x49455C`), the LABEL inline pair, common |
+| 7 | `TOGGLE` | 0x1158 | `label_ctor`, vtable `0x5270C4` | `spt_parse_toggle_attrs` (`0x494738`), the LABEL inline pair, common |
+| 8 | `SLIDER` | 0x114 | `control_ctor` (`0x490B34`), defaults min 0 / max 100 / value 50 at +0xEC/+0xF0/+0xF4 | `spt_parse_slider_attrs` (`0x494948`), common |
+| 9 | `TEXTBOX` | 0x384 | `textbox_ctor` (`0x4A3064`) | `spt_parse_textbox_attrs` (`0x494BDC`), common; `END` calls `0x4A45E8` |
+| 10 | `TEXTDISPLAY` | 0x100 | `control_ctor`, vtable `0x52712C`, colour bytes 0xE6,0xE6,0xE6 at +0xDC | inline: `STRING` → text at +0xE0, `TEXT_COLOR` (47) → the three bytes at +0xDC, `CENTERED` (54) → byte +0xDF = 1; then common |
+| 11 | `LISTBOX` | 0x142B4 | `listbox_ctor` (`0x449528`) | whole body in `spt_parse_listbox_body` (`0x496824`): `spt_parse_listbox_attrs` (`0x495E54`), common; `END` calls `0x44A880` |
+| 12 | `LISTVIEW` | 0xC4480 | `listview_ctor` (`0x44C488`) | `spt_parse_listview_body` (`0x4972A4`): `spt_parse_listview_attrs` (`0x496A24`), common; `END` calls `0x44E090` |
+| 13 | `SCROLLBAR` | 0x280 | `scrollbar_ctor` (`0x487AF0`) | `spt_parse_scrollbar_attrs` (`0x495498`), common; `END` calls `scrollbar_finish` (`0x48AB40`) |
+| 14 | `HSCROLLBAR` | 0x280 | `hscrollbar_ctor` (`0x48B21C`): scrollbar + orientation 0 at +0x24C | **none**: no id token is read and there is no attribute loop, so the control keeps id −1 and the next token is read as a top-level keyword |
+| 15 | `VSCROLLBAR` | 0x280 | `vscrollbar_ctor` (`0x48B27C`): orientation 1 | none, as `HSCROLLBAR` |
+| 16 | `MOVIE` | 0x2DC | `control_ctor`, vtable `0x52705C` | inline: a second token (the file name) is copied to +0xDC right after the id; attributes are common only |
+| 17 | `ANIMATION` | 0x3F0 | `animation_ctor` (`0x492958`) | whole body in `spt_parse_animation_body` (`0x498290`) |
+| 18 | `OBJECT3D`/`SELECT3D` | 0x10C | `control_ctor`, vtable `0x527028` | inline second integer → u16 at +0xF4; `spt_parse_object3d_attrs` (`0x4983A0`), common |
+| 19 | *(none)* | 0x13C | `control_ctor`, vtable `0x526FF4` | whole body in `spt_parse_object19_body` (`0x49858C`): id, u16 at +0xF4, u16 at +0x100, OBJECT3D attributes. Unreachable, since no keyword has id 19 |
+| 20 | `CONTAINER` | 0x15C | `container_ctor` (`0x4202A0`) | whole body in `spt_parse_container_body` (`0x49792C`) |
+
+In a `LISTBOX` or `LISTVIEW` body, a nested `SCROLLBAR` keyword does not create a control: it reads an id into the constructor-made scrollbar the list points to (at `+0x202A8` / `+0xC4464`) and parses scrollbar attributes into it. A `CONTAINER` body accepts only child controls — `LABEL`, `BUTTON`, `TOGGLE`, `TEXTBOX`, `LISTBOX`, `LISTVIEW`, `SCROLLBAR`, as inline copies of the top-level loops, each added with `container_add` (`0x420400`) — plus its own attributes. No shipped script uses `CONTAINER`, `SLIDER`, `TEXTDISPLAY`, `HSCROLLBAR`, `VSCROLLBAR` or `OBJECT3D` (21 shipped scripts, checked 9 December 2026).
+
+Actions are small records (`+0x00` id, `+0x04` target control found by id in the control list, `+0x08` active = 1 unless `INACTIVE` (80) appears, `+0x0C` vtable):
+
+| id | keyword | size | body |
+| --- | --- | --- | --- |
+| 76 | `TRANSROT` | 0x34 | `spt_parse_transrot_attrs` (`0x498674`): `DURATION` (81), `DELTAS` (84) |
+| 77 | `MOVETO` | 0x48 | `spt_parse_moveto_attrs` (`0x4987B8`): `LOCATION` (21) with seven integers |
+| 78 | `PLAYMOVIE` | 0x18 | inline; only `INACTIVE` is recognised |
+| 79 | `RUNANIMATION` | 0x24 | `spt_parse_runanimation_body` (`0x498C80`): an int at +0x10 after the target, then `LOCATION`, `START` (57), `LOOP` (82) / `PLAYONCE` (83), `INACTIVE` |
+
+#### Attribute keywords
+
+The common parser (`*` = reads integer tokens with `atoi`):
+
+| id | keyword | fields (offsets in the base control) |
+| --- | --- | --- |
+| 21 | `LOCATION` | x, y → +0x08, +0x0C |
+| 22 | `DIMENSIONS` | w, h → +0x10, +0x14 |
+| 37 | `FOCUS_RECTANGLE` | x, y, w, h → four focus points at +0x58, count 4 at +0x34, flag +0xD0 = 1 |
+| 38 | `FOCUS_AREA` | comma-separated x,y points → +0x58, count at +0x34; **then falls into `RIGHT`**: the next token is read as an integer into +0x94 (no jump between `0x493DC3` and `0x493DC6`) |
+| 63 | `HOTSPOT` | comma-separated x,y points → +0x38, count at +0x30, flag +0x88 = 1 |
+| 64 | `HOTSPOTRECT` | x, y, w, h → four hotspot points, count 4; also copied to the focus points when +0xD0 is still 0 |
+| 65/66/67/68/69/70 | `RIGHT`/`LEFT`/`ABOVE`/`BELOW`/`NEXT`/`PREV` | one control id each → +0x94/+0x98/+0x9C/+0xA0/+0x8C/+0x90 |
+| 74 | `INVISIBLE` | +0xC4 = 0 (the constructor sets it to 1: visible) |
+| 75 | `DISABLED` | byte +0x04 = 1 and +0xC8 = 1 |
+
+Per-type additions (picture lists all go through `spt_parse_pictures`: up to four comma-separated items, each `#n` for `g_sptImages[n]` with owns = 0, or a file name loaded with owns = 1):
+
+- **LABEL/BUTTON/TOGGLE**: `STRING` (28) → `label_set_text`; `PICTURE` (30) → picture slots at +0x10F4. BUTTON: `SELECTED` (31) is a **no-op** (`mov eax,1` at `0x49456B`) — its picture list is never read, so the first `#n` after it would be read as a keyword, match nothing (id `0xFF`), be rejected by every parser and end the body early; all 35 shipped uses are in `TOGGLE` bodies, where it works; `FOCUS_PICTURE` (32) → picture +0x111C, owns +0x1120, x/y +0x1124/+0x1128. TOGGLE: `SELECTED` → picture slots at +0x10F4 (same slots as `PICTURE`); `FOCUS_PICTURE` → +0x1128/+0x112C/+0x1130/+0x1134; `GROUP` (24) → int at +0x111C.
+- **SLIDER**: `PICTURE` (30) and `SLIDE` (33) → picture lists (destinations differ per keyword); `ORIENTATION` (42) → the *string* `horizontal` = 1 / `vertical` = 0 (`0x52370E`, compared at `0x494A46`) at +0xF8; `MIN_MAX` (56) → +0xEC/+0xF0 and clamps the value at +0xF4; `SLIDER_MIN` (58) → +0xDC/+0xE0; `SLIDER_MAX` (59) → +0xE4/+0xE8.
+- **TEXTBOX**: `TEXT_AREA` (25) four ints and `TEXT_MODE` (26) one int via `0x4A4710`/`0x4A473C`; `PICTURE`; `FOCUS_PICTURE` at +0x374 (owns +0x378, x/y +0x37C/+0x380); colours (43–50, 53) three ints each via the setters `0x4A4828`, `0x4A4850`, `0x4A4878`, `0x4A48A0`, `0x4A4760`, `0x4A4788`, `0x4A47B0`, `0x4A47D8`, `0x4A4800`; `TRANSPARENT` (55) via `0x4A4750`. `CENTERED`, `TEXT_BG_COLOR` and `SELECT_COLOR` are not handled.
+- **SCROLLBAR** (a switch on the id): `BORDER_SIZE` (27) → `0x48AD1C`; `PICTURE`/`SLIDE`/`LU_PICTURE` (34)/`RD_PICTURE` (35) → four picture lists; `FOCUS_PICTURE` at +0x26C (owns +0x270, x/y +0x274/+0x278); `BEVEL_UP_COLOR` (39)/`BEVEL_DN_COLOR` (40) → `0x48AE68`/`0x48AE8C`; `BEVEL_SIZE` (41) → `0x48AF64`; `ORIENTATION` here is an *integer* → `0x48AD24`; colours 43–46 → `0x48ADD8`/`0x48ADFC`/`0x48AE20`/`0x48AE44`, 48–50 → `0x48AED4`/`0x48AEF8`/`0x48AF1C`, `SELECT_COLOR` (52) → `0x48AF40`, `CURSOR_COLOR` (53) → `0x48AEB0`; `MIN_MAX` two ints → `0x48AD2C`; `START` (57) → `0x48AD3C`; `ARROW_DIMENSIONS` (60) → `0x48AF6C`; `SLIDE_DIMENSIONS` (61) → `0x48B0E8`; `SLIDER_TYPE` (62) → `0x48B1F4`.
+- **LISTBOX**: `TEXT_AREA`/`TEXT_MODE` → `0x44A9DC`/`0x44AB80`; `STRING` → the token is split on `~` and each piece added as an item (`0x44AB94`); `TEXT_FILE` (29) → `0x44B9FC`; `PICTURE`; `FOCUS_PICTURE` at +0x14298 (owns +0x1429C, x/y +0x142A0/+0x142A4); `BEVEL_UP_COLOR`/`BEVEL_DN_COLOR`/`BEVEL_SIZE` read their three/one ints and **discard** them; colours 43–50, 52, 53 → `0x44AAF0`, `0x44AB14`, `0x44AB38`, `0x44AB5C`, `0x44AA18`, `0x44AA3C`, `0x44AA60`, `0x44AA84`, `0x44AACC`, `0x44AAA8`; `TRANSPARENT` → `0x44AA08`.
+- **LISTVIEW**: the LISTBOX set without `STRING`/`TEXT_FILE`, with its own setters (`0x44E1E4`, `0x44E3A8`, colours `0x44E318`…, `TRANSPARENT` → `0x44E210`); `FOCUS_PICTURE` at +0xC4468 (owns +0xC446C, x/y +0xC4470/+0xC4474).
+- **OBJECT3D**: `LOCATION` means three ints, each `<<5`, at +0xDC/+0xE0/+0xE4 (the common two-int `LOCATION` is never reached, because this parser runs first and also handles it); `HEADING` (23) three degrees → i16 4096-steps-per-turn at +0xE8/+0xEA/+0xEC (stored in z, x, y token order); `DRAWORDER` (36) → +0xF0.
+- **CONTAINER**: `PICTURE`; colours 43–46 and 48–50 packed byte-wise (`r | g<<8 | b<<16`) at +0x120/+0x124/+0x128/+0x12C/+0x130/+0x134/+0x138 (`TEXT_COLOR` and `TEXT_BG_COLOR` are not handled); `TRANSPARENT` → `0x420708`.
+- **ANIMATION**: after the id, a name token → +0xDC and an int → +0x2DC, then the sequence is loaded (`0x492A6C`, or `0x492B38` when the name starts with `#`). Only common attributes follow.
+- **Actions**: `TRANSROT`'s `DURATION` int is stored twice (+0x10, +0x14); `DELTAS` reads seven ints — xyz `<<5` at +0x18/+0x1C/+0x20, three angles as 4096-steps at +0x24/+0x28/+0x2C, the last raw at +0x30. `MOVETO`'s `LOCATION` is the same seven ints as targets at +0x2C…+0x44. `RUNANIMATION`: `LOCATION` is two ints (+0x1C/+0x20), `START` writes into the *target* control's +0x2E0, `LOOP`/`PLAYONCE` set byte +0x14 to 1/0.
+
+Keywords no parser handles anywhere: `TEXTURE_FILE` (above), `SET` (71), `FIELD` (72), `BACKGROUND_COLOR` (73) — none appears in a shipped script. `ORIENTATION` is spelled two ways: the strings `horizontal`/`vertical` in a SLIDER body, an integer in a SCROLLBAR body; the shipped scripts only use the scrollbar form (`ORIENTATION 0` in `input.spt`'s `SCROLLBAR 71/72`).
+
+#### The Screen and control structures
+
+There is one `Screen`, the global `g_screen` at `0xF84C18`, passed to `shell_screen_load` by all 20 callers and refilled per screen. `shell_screen_load` initialises it before parsing, and `spt_parse_file` fills the rest:
+
+| offset | field |
+| --- | --- |
+| +0x00, +0x04 | the `FUN_0047ADC0` result, stored twice (likely a time) |
+| +0x08, +0x0C, +0x10 | 0; three u16 at +0x14/+0x16/+0x18 also 0 |
+| +0x1C | 0 |
+| +0x20 | 60 |
+| +0x24 | −1 |
+| +0x30, +0x34 | −1000, −1000 |
+| +0x38, +0x3C | 0, 0 |
+| +0x40, +0x44 | 640, 480 (screen size) |
+| +0x48 | the `DB` path (80-byte token; the next known field is at +0x14C) |
+| +0x14C | control count (max 0x78) |
+| +0x150 | control pointers `[0x78]` |
+| +0x330 | action count (max 0x20) |
+| +0x334 | action pointers `[0x20]` |
+| +0x3B4 | `CONTROLS` flags |
+| +0x3B8 | the background picture object (name at its +0x08) |
+| +0x3BC | background loaded flag, set after the parse |
+| +0x48C | background reload requested, cleared after the parse |
+| +0x490 | −1 at load; callers compare it against control ids after the screen runs (the chosen command, e.g. `0x12D` at `0x4B70B3`) |
+| +0x494 | the event handler passed to `shell_screen_load` |
+| +0x498 | byte, 0 at load |
+
+`g_sptImageCount` (`0xF850B4`) and `g_sptImages` (`0xF850B8`) sit directly after it and are reset/filled while a screen loads, but they are used as globals of their own, so the `Screen` in use ends at +0x498.
+
+The base control (`control_ctor`, `0x490B34`; every control type starts with it, so these offsets are the control's own):
+
+| offset | field |
+| --- | --- |
+| +0x00 | id from the script (−1 until read) |
+| +0x04 | byte: `DISABLED` sets it to 1 |
+| +0x08, +0x0C | `LOCATION` x, y |
+| +0x10, +0x14 | `DIMENSIONS` w, h |
+| +0x18, +0x1C | constructor defaults 0xFFFF and 0x1414 (meaning not yet read) |
+| +0x30 | hotspot point count; points (x, y pairs) at +0x38 |
+| +0x34 | focus point count; points at +0x58 |
+| +0x88 | hotspot-from-points flag (`HOTSPOT`/`HOTSPOTRECT`) |
+| +0x8C…+0xA0 | nav links: `NEXT`, `PREV`, `RIGHT`, `LEFT`, `ABOVE`, `BELOW` control ids |
+| +0xC4 | visible (1; `INVISIBLE` clears it) |
+| +0xC8 | disabled (`DISABLED`) |
+| +0xCC | 1 for BUTTON/TOGGLE (set when their vtable is) |
+| +0xD0 | focus-points-set flag (`FOCUS_RECTANGLE`) |
+| +0xD8 | vtable pointer (per type; the parse-end cleanup and the shell call through it) |
+| +0xDC | per type: LABEL text (to +0x10DC), TEXTDISPLAY colour bytes, MOVIE/ANIMATION file name, OBJECT3D position |
+
+LABEL-family extras (`label_ctor`): default colours at +0x10DC… (0xFFFFFF, 0xCE, 0xFFFF, 0x3F3F3F, 0xFF00), the four picture slots at +0x10F4 with owns flags at +0x1104, and two text-state words at +0x1114/+0x1118.

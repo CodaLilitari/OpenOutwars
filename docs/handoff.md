@@ -31,9 +31,9 @@ python tools/tpc_tool.py --png out/textures path/to/structs/rag01.tpc
 **Other agents.** Andrei can also run Kimi Code and Muse Code on jobs. Give each one its own branch and its own clone of the repo. These jobs split off cleanly:
 
 - the ramp fields, by finding the code that reads `g_world + 0`;
-- the `.SPT` dispatch (open thread 2);
+- ~~the `.SPT` dispatch (open thread 2)~~ — done 9 December 2026 by Muse Code, see below;
 - how the game samples and blends the marines' animation channels (`0x415134`), for an animation exporter;
-- sorting the 246 functions that differ between the trial and retail.
+- ~~sorting the 246 functions that differ between the trial and retail~~ — classified 9 December 2026 by Muse Code: 13 GOG patches, 5 string-provable trial gates, 5 layout-only, 223 ordinary changes between the March and April builds ([trial-vs-retail.md](trial-vs-retail.md#code)). The Watcom version question in the same area is also settled: 11.0, by byte-comparing the runtime against the library source Sybase open-sourced ([binary-notes.md](binary-notes.md#toolchain-watcom-cc32)).
 
 Each needs the person's own copy of the game, and AGENTS.md applies to every agent.
 
@@ -46,17 +46,17 @@ Decoded and documented in [data-files.md](data-files.md):
 | Format | State | Tool |
 | --- | --- | --- |
 | `.ff` archives | confirmed from the code | `tools/ff_tool.py` |
-| `.SPT` shell scripts | tokenizer and the 87-keyword table; the dispatch is not mapped yet | none |
+| `.SPT` shell scripts | tokenizer, the 87-keyword table, the whole dispatch and the `Screen`/control structures ([data-files.md](data-files.md#spt-shell-scripts)) | `tools/spt_tool.py`: summaries, `--json`, and `--check`, which all 21 shipped scripts pass with no warnings |
 | `.MIS` missions | the whole layout. Every shipped mission decodes to the last byte, every field has the Mission Builder's own name, and the trigger and action kinds are mapped to the code that runs them | `tools/mis_tool.py`: `--script` prints a mission's logic, `--roundtrip` rebuilds every byte, and `--build` writes a mission from JSON |
 | `.RPC` ramps and `.GPC` groups | layout and consistency checks; some field meanings are observations only | `tools/ramp_tool.py` |
 | `outwars.mml` network mission list | the whole layout | `tools/mml_tool.py`: lists, checks (duplicates, missing missions, the 15-entry limit), rebuilds and writes lists |
-| `.DPC` model databases | the header and node hierarchy, after the Mission Builder's loader; what the renderer reads from each node; meshes, vertex normals and polygons with their texture fields; the special ids, and the switch and volume nodes that missions name; zones, scale nodes, levels of detail and vertical sprites. Open: what opcode 15's data is for, and a few polygon fields | `tools/dpc_tool.py`: summaries, `--ids`, `--check`, which tests a mission's structure and volume ids against its environment, and `--obj`, which exports a model or level as OBJ with its textures |
+| `.DPC` model databases | the header and node hierarchy, after the Mission Builder's loader; what the renderer reads from each node; meshes, vertex normals and polygons with their texture fields; the special ids, and the switch and volume nodes that missions name; zones, scale nodes, levels of detail, vertical sprites, the opcode-15 collision heightfields, and the last polygon fields (`+0x14` fog/sort bias, `+0x12` lighting selector) | `tools/dpc_tool.py`: summaries (with heightfield counts), `--ids` (with switch instances), `--check`, which tests a mission's structure and volume ids against its environment, and `--obj`, which exports a model or level as OBJ with its textures |
 | `.TPC` textures | the whole layout: TIM records, shared palettes, the colour order, and the flags for see-through and unfiltered textures. Flags 0x20 and 0x40 are open | `tools/tpc_tool.py`: lists textures and writes PNG files |
 | `.MC` motions | the whole layout, the bone numbers and the rotation order. Open: how the game samples and blends channels | `tools/mc_tool.py`, and `dpc_tool.py --obj … --motion` to pose a model |
 
 Multiplayer in the GOG build is intact (DirectPlay 5). [multiplayer.md](multiplayer.md) covers how to play today and the plan for two transports.
 
-The symbol map, `symbols/outwars_gog_1.00.csv`, has 484 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
+The symbol map, `symbols/outwars_gog_1.00.csv`, has 619 rows. Each row carries a confidence: `confirmed`, `likely` or `guess`. `tools/owre.py` annotates its output with these names, and `tools/ghidra/ImportOutwarsSymbols.py` loads them into Ghidra.
 
 ## Setting up
 
@@ -88,19 +88,19 @@ Rules that keep the code 64-bit-clean and portable:
 
 ## Open threads, roughly in order
 
-1. **What's left in the models.** What opcode 15's data at `+0x04` is for; the renderer only walks its children. Polygon field `+0x14` and the high bits of `+0x12`. The normals of the 270 smooth polygons in `rag02.dpc` and `rag2m.dpc` whose meshes point outside the file. Texture flags 0x20 and 0x40. How the game numbers switch instances (the structure-part table at `0xA0387C`, count byte at `0xA038FC`). Then an exporter for the marines' animations: the `.mc` format, the bone numbers and the rotation order are decoded, but how a channel is sampled and blended (`0x415134`) is not read yet. The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
-2. **`.SPT` dispatch.** Map each keyword id to its parser function, and work out the `Screen` structure they fill.
-3. **Smaller gaps:**
-   - the 19 effects of action kind 0 (switch at `0x484EA8`);
-   - what action kind 5 does exactly;
-   - how the game uses the atmosphere fields at `0xA031CA`–`0xA031F6` (fog, clip range, lantern), which the renderer will need;
-   - the striker flag (unit flag 0x10, `g_strikerUnitIndex`) and the byte `0xA03805` that its Initialize action sets;
-   - the ramp fields: find the code that reads `g_world + 0`.
+1. **What's left in the models. Done (9 December 2026, Muse Code), including the animation exporter** (`mc_tool.py --bvh`; sampling/blending semantics in [data-files.md](data-files.md#other-formats-preliminary), verified against `fwait7.prn` and the game's own posing). Opcode 15's `+0x04` data is a collision heightfield (read by `hierarchy_collide`/`hierarchy_raycast`, never by the renderer); `dpc_tool.py` decodes it (`Dpc.heightfields`, a summary line). Polygon `+0x14` is a packed u16: bits 1-6 per-polygon fog index (63 = none), bits 6-12 signed depth-sort bias; `+0x12` bits 3-5 are the lighting selector (`light_accumulate` thresholds at 2); the remaining bits are unread on the PC. The 270 `rag02`/`rag2m` polygons need no normals: three colour words and lighting 0, so the stale table pointer is never dereferenced. Texture flag 0x20 = palette may be converted in place (software mode), 0x40 = never downscaled by `textures_fit_memory`. Switch instances are authored in the node at +0x04; only ids 4901-4912 register into the part table the switch action scans — which also settles what action kind 5 does (thread 3). The renderer can already be written against [data-files.md](data-files.md#other-formats-preliminary); its Direct3D path starts at `0x4F15B4`.
+2. **`.SPT` dispatch. Done (9 December 2026, Muse Code).** The dispatch is one inlined compare tree in `spt_parse_file`; every keyword id now maps to its parser in [data-files.md](data-files.md#spt-shell-scripts), with the `Screen` (`g_screen`, `0xF84C18`) and base-control layouts. 44 symbols added. `tools/spt_tool.py` replays the parse (including the early-end rule, the BUTTON `SELECTED` no-op, `TEXTURE_FILE`'s unconsumed argument and the `FOCUS_AREA`→`RIGHT` fall-through); all 21 shipped scripts pass `--check` clean. Method, where the next agent wants to repeat it: Ghidra 12.2 headless (JDK 25) auto-analysis, the symbol CSV imported by a headless Java twin of `ImportOutwarsSymbols.py` (the repo script needs a GUI `askFile`), decompilation dumps of the parser family, `owre.py` disassembly for the compare tree and the allocation sizes.
+3. **Smaller gaps. Done (9 December 2026, Muse Code).**
+   - ~~the 19 effects of action kind 0 (switch at `0x484EA8`)~~ — mapped in [data-files.md](data-files.md#mis-missions) and named in `mis_tool.py` (`EFFECTS`): mostly `sound_event` modes and positional sounds, plus one-shot flags;
+   - ~~what action kind 5 does exactly~~ — settled with the switch numbering above (part-table scan at `0x485736`);
+   - ~~how the game uses the atmosphere fields at `0xA031CA`–`0xA031F6`~~ — fog and clip range are traced in [renderer.md](renderer.md); the loaded copies are write-only because `mission_start` copies them onward (background to the renderer, lantern/sensor values into the game-state struct behind `0x4843D4`, read at `0x42ED4B`/`0x472BF9`);
+   - ~~the striker flag and byte `0xA03805`~~ — inert: that byte's only references are the Initialize store and the reset clear;
+   - ~~the ramp fields~~ — the consumers are `world_group_at` (`0x4EC14C`) and `world_ground_at` (`0x4EBFEC`); every field is now named from them in [data-files.md](data-files.md#other-formats-preliminary) and `ramp_tool.py`.
 4. **From the roadmap:**
    - a live TCP/IP test between two GOG installs;
-   - classifying the 246 functions that differ between the trial and retail;
+   - ~~classifying the 246 functions that differ between the trial and retail~~ — done, see the classification in [trial-vs-retail.md](trial-vs-retail.md#code) (13 GOG patches, 5 string-provable gates, 5 layout-only, 223 four-weeks-later code);
    - hashes of the retail CD exe.
-5. **Renderer entry point.** Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces reached through `QueryInterface`. The renderer work starts there ([renderer.md](renderer.md)).
+5. **Renderer entry point. Done (9 December 2026, Muse Code).** The whole chain hangs off `g_displayDevice` (`0x1353B38`): `ddraw_init` (`0x4EE4AC`) creates IDirectDraw, QueryInterfaces IDirectDraw2, enumerates modes; `d3d_query` (`0x4F05B8`) QueryInterfaces IDirect3D2; `d3d_probe_hardware` (`0x4F2BF4`) FindDevices the HAL GUID; `d3d_create_device` (`0x4F08DC`) CreateDevices with the GUID at device +0x34. Addresses, GUIDs and vtable slots are in [renderer.md](renderer.md#where-to-cut-in); the renderer work starts there.
 6. **Zone-style lobby, later.** Study the JK Zone client work for OpenJKDF2 as the template for the in-game side ([roadmap](roadmap.md)).
 7. **Mission Builder and fan content.** Andrei keeps a local catalog of community files and notes, off GitHub on purpose; ask him for it. It includes SingleTrac's Mission Builder and two fan-made missions that rebuild byte for byte. None of it goes in the repo. `Builder.exe` has been read statically, never run ([reverse-engineering.md](reverse-engineering.md#the-mission-builder)), and its names for every `.MIS` field are now in `mis_tool.py`, data-files.md and the symbol map. The mission editor should use them.
 8. **Modding tools, with agent hooks in everything (Andrei, 9 December).** Every tool gets a GUI for people and a headless CLI and MCP server for agents, over one schema-described operation registry with inspect, plan and apply, as in RED. First comes a desktop mission editor in Rust (egui for the GUI, rmcp for the MCP server), built on an `owformats` crate ported from `tools/`, whose Python tools stay as the byte-for-byte reference. Model tools follow, modelled on our Blender-Sith fork: a Blender extension, an MCP companion and audits that run without Blender, in a separate GPL repository, once `.dpc`, `.tpc` and `motion.ff` are decoded. The engine gets agent hooks too: headless runs, frame stepping, state queries, offscreen capture, and parity traces from the hook DLL ([roadmap](roadmap.md)).

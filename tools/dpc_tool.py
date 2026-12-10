@@ -153,6 +153,53 @@ class Dpc:
     def special_id(self, o: int) -> int:
         return struct.unpack_from("<H", self.data, o + 2)[0]
 
+    def node_shifts(self) -> dict[int, int]:
+        """Each node's coordinate shift: the header's (+0x10) at the roots,
+        reset by every scale node (opcode 12) for its children."""
+        shift: dict[int, int] = {}
+        stack = [(r, self.u32(0x10)) for r in reversed(self.roots)]
+        while stack:
+            o, sh = stack.pop()
+            if o in shift:
+                continue
+            shift[o] = sh
+            if self.data[o] == 12:
+                sh = struct.unpack_from("<H", self.data, o + 4)[0]
+            stack.extend((c, sh) for c in reversed(self.children(o)))
+        return shift
+
+    def heightfields(self) -> list[dict]:
+        """The opcode-15 collision grids, decoded after heightfield_point_test
+        (0x50EE30): header at the node's +0x04 pointer, then row-major cells
+        of two diagonal-split triangles (10 x i16: A0 B0 C0 F0 A1 B1 C1 F1
+        D0 D1), doubled when the +0x1C two-layer flag is set. Raises
+        ValueError when a record's size field disagrees with its grid."""
+        out = []
+        shifts = self.node_shifts()
+        for o, op in self.nodes.items():
+            if op != 15:
+                continue
+            t = self.at(self.u32(o + 4))
+            total, w, h, ox, oy, oz = struct.unpack_from("<6i", self.data, t)
+            sx, subx, sy, suby = self.data[t + 0x18:t + 0x1C]
+            two = bool(self.data[t + 0x1C] & 1)
+            cx, cy = w >> (sx + shifts[o]), h >> (sy + shifts[o])
+            if total != 0x20 + (cx + 1) * (cy + 1) * 20:
+                raise ValueError(f"heightfield at {o:#x}: size field {total} "
+                                 f"!= 0x20 + {(cx + 1) * (cy + 1)} cells x 20")
+            cells = []
+            entry = 40 if two else 20
+            for i in range(cx * cy):
+                base = t + 0x20 + i * entry
+                layers = [struct.unpack_from("<10h", self.data, base + 20 * k)
+                          for k in range(2 if two else 1)]
+                cells.append(layers)
+            out.append({"node": o, "at": t, "extent": (w, h), "origin": (ox, oy, oz),
+                        "cell_shift": (sx, sy), "sub_shift": (subx, suby),
+                        "cells_x": cx, "cells_y": cy, "two_layers": two,
+                        "cells": cells})
+        return out
+
     def ids(self, opcode: int) -> dict[int, list[int]]:
         """Special id -> offsets of the nodes with that opcode, in file order."""
         out: dict[int, list[int]] = collections.defaultdict(list)
@@ -207,10 +254,17 @@ class Mesh:
             slots = struct.unpack_from("<4H", b, p + 4)
             kind = b[p + 0x12] & 7
             command = b[p + 0x1B]
+            packed = struct.unpack_from("<I", b, p + 0x14)[0]
             poly = {"type": kind, "slots": slots,
                     "normal": struct.unpack_from("<3h", b, p + 0xC),
                     "command": command,                     # top byte of the word at +0x18
                     "colour": struct.unpack_from("<I", b, p + 0x18)[0] & 0xFFFFFF,
+                    # +0x12 bits 3-5: <2 face-normal lighting, >=2 corner normals (0x4D6884)
+                    "lighting": (b[p + 0x12] >> 3) & 7,
+                    # +0x14 bits 1-6: fog distance index (63 = no fog); bits 6-12: sort bias
+                    "fog": (packed & 0x7F) >> 1,
+                    "sort_bias": (((packed << 19) & 0xFFFFFFFF) - (1 << 32)
+                                  if packed << 19 & 0x80000000 else (packed << 19) & 0xFFFFFFFF) >> 26,
                     "uvs": [], "texture": None, "blend": 0, "repeats": bool(b[p] & 0x80),
                     "corner_normals": None}
             uv_count = b[p] & 0x7F
@@ -434,11 +488,17 @@ def summary(path: str, d: Dpc) -> list[str]:
     import datetime
     when = datetime.datetime.fromtimestamp(d.timestamp, datetime.timezone.utc)
     ops = collections.Counter(d.nodes.values())
-    return [f"== {path}",
-            f"  version {d.version:#x}, built {when:%Y-%m-%d %H:%M} UTC, base {d.base:#x}",
-            f"  special id {d.special_id(d.roots[0])}, {len(d.roots)} root nodes, {len(d.nodes)} nodes",
-            "  nodes by opcode: " + ", ".join(f"{op}: {n}" for op, n in sorted(ops.items())),
-            f"  switch ids: {len(d.ids(SWITCH))}, volume ids: {len(d.ids(VOLUME))}"]
+    lines = [f"== {path}",
+             f"  version {d.version:#x}, built {when:%Y-%m-%d %H:%M} UTC, base {d.base:#x}",
+             f"  special id {d.special_id(d.roots[0])}, {len(d.roots)} root nodes, {len(d.nodes)} nodes",
+             "  nodes by opcode: " + ", ".join(f"{op}: {n}" for op, n in sorted(ops.items())),
+             f"  switch ids: {len(d.ids(SWITCH))}, volume ids: {len(d.ids(VOLUME))}"]
+    grids = d.heightfields()
+    if grids:
+        cells = sum(g["cells_x"] * g["cells_y"] for g in grids)
+        lines.append(f"  heightfields: {len(grids)} ({cells} cells, "
+                     f"{sum(g['two_layers'] for g in grids)} two-layer)")
+    return lines
 
 
 def id_lines(d: Dpc) -> list[str]:
@@ -447,7 +507,9 @@ def id_lines(d: Dpc) -> list[str]:
         for sid, offsets in sorted(d.ids(opcode).items()):
             states = ""
             if opcode == SWITCH:
-                states = ", child groups " + "/".join(str(len(d.children(o))) for o in offsets)
+                states = (", instances " + "/".join(
+                    str(struct.unpack_from("<H", d.data, o + 4)[0]) for o in offsets)
+                    + ", child groups " + "/".join(str(len(d.children(o))) for o in offsets))
             out.append(f"  {name} {sid}: {len(offsets)} node(s) at "
                        + ", ".join(f"{o:#x}" for o in offsets) + states)
     return out
