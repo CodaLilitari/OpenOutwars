@@ -384,6 +384,7 @@ extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t
 extern void ow_hook_dpc_tpc_load_named(const char *name);
 extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t *out_size, const uint8_t *record);
 extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const float *scale_bx, const float *scale_cx);
+extern void ow_hook_light_accumulate(void);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -7443,6 +7444,42 @@ int32_t __watcall ow_texture_upload_507c34_win32(uint8_t *dest,
                                     &ow_game_d3d_ops);
 }
 
+/* batch 132: light_accumulate */
+void __watcall ow_light_accumulate_win32(void);
+#pragma aux ow_light_accumulate_win32 "*"
+void __watcall ow_light_accumulate_win32(void)
+{
+    ow_light_globals g;
+    g.lights = (const uint8_t *)va(ow_exe_base, 0x01329050u);
+    g.sin_table = (const int32_t *)va(ow_exe_base,
+                                      OW_SIN_TABLE_VA);
+    g.acc0 = (float *)va(ow_exe_base, 0x01291DC4u);
+    g.acc1 = (float *)va(ow_exe_base, 0x01291DC8u);
+    g.acc2 = (float *)va(ow_exe_base, 0x01291DD0u);
+    g.chosen = (int32_t *)va(ow_exe_base, 0x01291D2Cu);
+    g.render_flags = (int32_t *)va(ow_exe_base, 0x013FAE24u);
+    g.mode_dcc = (const int32_t *)va(ow_exe_base, 0x01291DCCu);
+    g.poly_78 = (const int32_t *)va(ow_exe_base, 0x01291D78u);
+    g.obj_88 = (const uint8_t *const *)va(ow_exe_base,
+                                          0x01291D88u);
+    g.normals = *(const uint8_t *const *)va(ow_exe_base,
+                                            0x01291D24u);
+    g.off_5c = (const int32_t *)va(ow_exe_base, 0x01291D5Cu);
+    g.off_60 = (const int32_t *)va(ow_exe_base, 0x01291D60u);
+    g.f_918 = (const float *)va(ow_exe_base, 0x01291918u);
+    g.f_94c = (const float *)va(ow_exe_base, 0x0129194Cu);
+    g.f_980 = (const float *)va(ow_exe_base, 0x01291980u);
+    g.f_d80 = (const float *)va(ow_exe_base, 0x01291D80u);
+    g.cursor = (const int16_t **)va(ow_exe_base, 0x01291DC0u);
+    g.normals2 = *(const uint8_t *const *)va(ow_exe_base,
+                                             0x01291D9Cu);
+    g.vlist = *(const uint8_t *const *)va(ow_exe_base,
+                                          0x0052D1B4u);
+    g.f_const_a8 = (const float *)va(ow_exe_base, 0x005248A8u);
+    g.d_const_a0 = (const double *)va(ow_exe_base, 0x005248A0u);
+    ow_light_accumulate(&g);
+}
+
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
 #pragma aux ow_d3d_set_texture_filter_win32 "*"
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value)
@@ -9751,6 +9788,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_net_build_address, NULL, "net_build_address"},
             {0x00507C34u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x54, 0x06, 0x00}, 8, -1,
              (const void *)ow_hook_texture_upload_507c34, NULL, "texture_upload_507c34"},
+            {0x004D6884u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_light_accumulate, NULL, "light_accumulate"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

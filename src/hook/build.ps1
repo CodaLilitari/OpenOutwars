@@ -54,7 +54,7 @@ $testModules = [ordered]@{
     envcb       = @("envcb")
     parts       = @("parts")
     mission     = @("mission", "crt", "ff", "mat3", "vec", "angles", "world", "render", "cd_find")
-    render      = @("render", "cd_find")
+    render      = @("render", "cd_find", "angles")
 }
 
 function Compile-Source([string]$module) {

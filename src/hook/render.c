@@ -249,6 +249,159 @@ fail:
     return hr;
 }
 
+static float lt_rdf(const uint8_t *p, size_t at)
+{
+    float f;
+    uint32_t u = ren_rd32(p, at);
+    memcpy(&f, &u, 4);
+    return f;
+}
+static int16_t lt_rdi16(const uint8_t *p, size_t at)
+{
+    int16_t v;
+    memcpy(&v, p + at, 2);
+    return v;
+}
+static void lt_sin_block(const ow_light_globals *g,
+                         const uint8_t *light, size_t obj_at,
+                         int dbl_5c, int dbl_60, float *acc)
+{
+    const uint8_t *obj = *g->obj_88;
+    int32_t e = (int32_t)ren_rd32(obj, obj_at) >> 16;
+    const uint8_t *n = g->normals + (ptrdiff_t)e * 8;
+    int32_t w = lt_rdi16(n, 0);
+    int32_t d = (int32_t)ren_rd32(n, 0) >> 16;
+    int32_t a1 = (w * 0x11 + (dbl_5c ? 2 : 1) * *g->off_5c)
+        & 0xFFF;
+    int32_t a2 = (d * 9 + (dbl_60 ? 2 : 1) * *g->off_60)
+        & 0xFFF;
+    float sum = (float)ow_sin_4c51c4(g->sin_table, a1)
+        + (float)ow_sin_4c51c4(g->sin_table, a2);
+    int32_t bits;
+    memcpy(&bits, &sum, 4);
+    if (bits > 0x45FFF800)
+        sum = 8191.0f;
+    if (sum > 0.0f)
+        *acc += sum * *g->f_const_a8 * lt_rdf(light, 0x70);
+}
+static float lt_dot(const ow_light_globals *g,
+                    const uint8_t *light, const uint8_t *n)
+{
+    float v = (float)lt_rdi16(n, 2) * lt_rdf(light, 0x64)
+        + (float)lt_rdi16(n, 0) * lt_rdf(light, 0x60);
+    v += (float)lt_rdi16(n, 4) * lt_rdf(light, 0x68);
+    v = (float)((double)v * *g->d_const_a0);
+    v *= lt_rdf(light, 0x70);
+    return -v;
+}
+
+/* light_accumulate (0x4D6884), batch 132 - see owhook.h. */
+void ow_light_accumulate(const ow_light_globals *g)
+{
+    float best;
+    uint32_t best_bits = 0x49742400u;
+    int32_t li;
+    memcpy(&best, &best_bits, 4);
+    *g->acc0 = 0.0f;
+    *g->acc2 = 0.0f;
+    *g->acc1 = 0.0f;
+    for (li = 0; li < 16; li++) {
+        const uint8_t *L = g->lights + (size_t)li * 0x7C;
+        uint8_t type;
+        if (ren_rd32(L, 4) == 0 || ren_rd32(L, 8) == 0
+            || (int32_t)ren_rd32(L, 0x48) <= 0)
+            continue;
+        type = L[0];
+        if (type == 0) {
+            int32_t ci, count;
+            if (ren_rd32(L, 0xC) == 0)
+                continue;
+            count = (int32_t)ren_rd32(g->vlist, 0);
+            for (ci = 0; ci < count; ci++) {
+                const uint8_t *v = (const uint8_t *)(uintptr_t)
+                    ren_rd32(g->vlist, 4 + (size_t)ci * 4);
+                float dx = lt_rdf(v, 0) - lt_rdf(L, 0x54);
+                float dy = lt_rdf(v, 4) - lt_rdf(L, 0x58);
+                float dz = lt_rdf(v, 8) - lt_rdf(L, 0x5C);
+                float dist2 = dx * dx + dy * dy + dz * dz;
+                if ((int32_t)ren_rd32(L, 0x50) > 0) {
+                    float rng = lt_rdf(L, 0x6C);
+                    if (rng * rng > dist2) {
+                        *g->render_flags |= 0x4000;
+                        *g->chosen = li;
+                        return;
+                    }
+                }
+                if (dist2 < best) {
+                    best = dist2;
+                    *g->render_flags |= 0x4000;
+                    *g->chosen = li;
+                }
+            }
+            continue;
+        }
+        if (type != 1)
+            continue;
+        if (*g->poly_78 == 0x1C84 || *g->poly_78 == 0x1C85) {
+            lt_sin_block(g, L, 2, 1, 0, g->acc1);
+            lt_sin_block(g, L, 4, 0, 1, g->acc2);
+            lt_sin_block(g, L, 6, 0, 0, g->acc0);
+            continue;
+        }
+        if ((*g->render_flags & 0x20) != 0)
+            continue;
+        if (*g->mode_dcc <= 1) {
+            const uint8_t *obj = *g->obj_88;
+            float t = *g->f_918 / *g->f_d80;
+            float dot = (float)lt_rdi16(obj, 0xC)
+                    * lt_rdf(L, 0x60)
+                + (float)lt_rdi16(obj, 0xE) * lt_rdf(L, 0x64)
+                + (float)(int16_t)(ren_rd32(obj, 0x10) & 0xFFFF)
+                    * lt_rdf(L, 0x68);
+            float x = (1.0f - t)
+                * (-((float)((double)dot * *g->d_const_a0)
+                     * lt_rdf(L, 0x70)));
+            if (x > 0.0f) {
+                *g->acc1 += x;
+                *g->acc2 += x;
+                *g->acc0 += x;
+            }
+        } else {
+            const float *gates[3];
+            float *accs[3];
+            int32_t ci;
+            gates[0] = g->f_918;
+            gates[1] = g->f_94c;
+            gates[2] = g->f_980;
+            accs[0] = g->acc1;
+            accs[1] = g->acc2;
+            accs[2] = g->acc0;
+            for (ci = 0; ci < 3; ci++) {
+                const int16_t *cur = *g->cursor;
+                int32_t idx = *cur;
+                int pass = *gates[ci] < *g->f_d80;
+                *g->cursor = cur + 1;
+                if (pass) {
+                    float v = lt_dot(
+                        g, L,
+                        g->normals2 + (ptrdiff_t)idx * 8);
+                    if (v > 0.0f)
+                        *accs[ci] += v;
+                }
+            }
+        }
+    }
+    {
+        uint32_t b0, b1, b2;
+        memcpy(&b1, g->acc1, 4);
+        memcpy(&b2, g->acc2, 4);
+        memcpy(&b0, g->acc0, 4);
+        if ((b1 & 0x7FFFFFFFu) != 0 || (b2 & 0x7FFFFFFFu) != 0
+            || (b0 & 0x7FFFFFFFu) != 0)
+            *g->render_flags |= 0x80;
+    }
+}
+
 int32_t ow_depth_quantize(int32_t depth, const ow_depth_globals *g)
 {
     int32_t out = depth;

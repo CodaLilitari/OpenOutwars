@@ -266,6 +266,7 @@
         extern ow_dpc_tpc_load_named_win32 : proc ; EAX name
         extern ow_net_build_address_win32 : proc ; EAX obj, EDX out ptr, EBX out size, ECX record
         extern ow_texture_upload_507c34_win32 : proc ; EAX dest, EDX index, EBX/ECX scale ptrs
+        extern ow_light_accumulate_win32 : proc ; no args
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -6147,6 +6148,24 @@ ow_hook_texture_upload_507c34_ proc near
         pop     ebx
         ret
 ow_hook_texture_upload_507c34_ endp
+
+        public ow_hook_light_accumulate_
+ow_hook_light_accumulate_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_light_accumulate_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_light_accumulate_ endp
 
 _TEXT   ends
         end

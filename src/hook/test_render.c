@@ -1869,6 +1869,215 @@ static void upload131_cases(void)
     expect_i("up H2 ck none", up_setck_n, 0);
 }
 
+/* batch 132: light_accumulate over fake globals */
+static uint8_t lt_lights[16 * 0x7C], lt_obj[32], lt_norm[0x200];
+static uint8_t lt_norm2[0x200], lt_vhdr[0x40];
+static float lt_v0[3], lt_v1[3];
+static int32_t lt_sin[0x400];
+static float lt_a0, lt_a1, lt_a2;
+static int32_t lt_chosen_v, lt_flags_v, lt_mode_v, lt_poly_v;
+static int32_t lt_o5c, lt_o60;
+static float lt_f918, lt_f94c, lt_f980, lt_fd80;
+static float lt_fa8;
+static double lt_da0;
+static const uint8_t *lt_objslot;
+static int16_t lt_curdata[8];
+static const int16_t *lt_cursor;
+
+static void expect_f(const char *name, float got, float want)
+{
+    int32_t a, b;
+    memcpy(&a, &got, 4);
+    memcpy(&b, &want, 4);
+    expect_i(name, a, b);
+}
+static void lt_wrf(uint8_t *p, int32_t off, float f)
+{
+    memcpy(p + off, &f, 4);
+}
+static void lt_wri16(uint8_t *p, int32_t off, int16_t v)
+{
+    memcpy(p + off, &v, 2);
+}
+static uint8_t *lt_rec(int i)
+{
+    return lt_lights + i * 0x7C;
+}
+static void lt_setup(void)
+{
+    int i;
+    memset(lt_lights, 0, sizeof lt_lights);
+    memset(lt_obj, 0, sizeof lt_obj);
+    memset(lt_norm, 0, sizeof lt_norm);
+    memset(lt_norm2, 0, sizeof lt_norm2);
+    memset(lt_vhdr, 0, sizeof lt_vhdr);
+    for (i = 0; i < 0x400; i++)
+        lt_sin[i] = i;
+    lt_a0 = lt_a1 = lt_a2 = 7.0f;
+    lt_chosen_v = -1;
+    lt_flags_v = 0;
+    lt_mode_v = 1;
+    lt_poly_v = 0;
+    lt_o5c = 1;
+    lt_o60 = 2;
+    lt_f918 = 1.0f;
+    lt_f94c = 1.0f;
+    lt_f980 = 1.0f;
+    lt_fd80 = 4.0f;
+    lt_fa8 = 0.0001220703125f;
+    lt_da0 = 0.000244140625;
+    lt_objslot = lt_obj;
+    lt_cursor = lt_curdata;
+}
+static void lt_run(void)
+{
+    ow_light_globals g;
+    g.lights = lt_lights;
+    g.sin_table = lt_sin;
+    g.acc0 = &lt_a0;
+    g.acc1 = &lt_a1;
+    g.acc2 = &lt_a2;
+    g.chosen = &lt_chosen_v;
+    g.render_flags = &lt_flags_v;
+    g.mode_dcc = &lt_mode_v;
+    g.poly_78 = &lt_poly_v;
+    g.obj_88 = &lt_objslot;
+    g.normals = lt_norm;
+    g.off_5c = &lt_o5c;
+    g.off_60 = &lt_o60;
+    g.f_918 = &lt_f918;
+    g.f_94c = &lt_f94c;
+    g.f_980 = &lt_f980;
+    g.f_d80 = &lt_fd80;
+    g.cursor = &lt_cursor;
+    g.normals2 = lt_norm2;
+    g.vlist = lt_vhdr;
+    g.f_const_a8 = &lt_fa8;
+    g.d_const_a0 = &lt_da0;
+    ow_light_accumulate(&g);
+}
+static void lt_active(int i, int type)
+{
+    uint8_t *L = lt_rec(i);
+    L[0] = (uint8_t)type;
+    wr32(L, 4, 1);
+    wr32(L, 8, 1);
+    wr32(L, 0x48, 1);
+}
+
+static void light132_cases(void)
+{
+    /* no active lights: accumulators zeroed only */
+    lt_setup();
+    lt_run();
+    expect_f("lt none a0", lt_a0, 0.0f);
+    expect_i("lt none flags", lt_flags_v, 0);
+    expect_i("lt none chosen", lt_chosen_v, -1);
+    /* point light best distance, farther light loses */
+    lt_setup();
+    lt_active(0, 0);
+    wr32(lt_rec(0), 0xC, 1);
+    lt_active(1, 0);
+    wr32(lt_rec(1), 0xC, 1);
+    lt_wrf(lt_rec(1), 0x54, 100.0f);
+    lt_v0[0] = 30.0f;
+    lt_v1[0] = 3.0f;
+    lt_v1[1] = 4.0f;
+    wr32(lt_vhdr, 0, 2);
+    wr32(lt_vhdr, 4, (uint32_t)(uintptr_t)lt_v0);
+    wr32(lt_vhdr, 8, (uint32_t)(uintptr_t)lt_v1);
+    lt_run();
+    expect_i("lt pt chosen", lt_chosen_v, 0);
+    expect_i("lt pt flags", lt_flags_v, 0x4000);
+    /* in-range early return skips the rest */
+    lt_setup();
+    lt_active(0, 0);
+    wr32(lt_rec(0), 0xC, 1);
+    wr32(lt_rec(0), 0x50, 1);
+    lt_wrf(lt_rec(0), 0x6C, 10.0f);
+    lt_active(1, 1);
+    lt_v1[0] = 3.0f;
+    lt_v1[1] = 4.0f;
+    wr32(lt_vhdr, 0, 1);
+    wr32(lt_vhdr, 4, (uint32_t)(uintptr_t)lt_v1);
+    lt_run();
+    expect_i("lt hit chosen", lt_chosen_v, 0);
+    expect_i("lt hit flags", lt_flags_v, 0x4000);
+    expect_f("lt hit a0", lt_a0, 0.0f);
+    /* face form */
+    lt_setup();
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wrf(lt_rec(0), 0x64, -2.0f);
+    lt_wrf(lt_rec(0), 0x68, -3.0f);
+    lt_wrf(lt_rec(0), 0x70, 2.0f);
+    lt_wri16(lt_obj, 0xC, 100);
+    lt_wri16(lt_obj, 0xE, 200);
+    wr32(lt_obj, 0x10, 300);
+    lt_run();
+    expect_f("lt face a0", lt_a0, 0.5126953125f);
+    expect_f("lt face a1", lt_a1, 0.5126953125f);
+    expect_f("lt face a2", lt_a2, 0.5126953125f);
+    expect_i("lt face flags", lt_flags_v, 0x80);
+    /* face form vetoed by renderFlags 0x20 */
+    lt_setup();
+    lt_flags_v = 0x20;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wri16(lt_obj, 0xC, 100);
+    lt_run();
+    expect_f("lt veto a0", lt_a0, 0.0f);
+    expect_i("lt veto flags", lt_flags_v, 0x20);
+    /* per-corner form: middle gate fails */
+    lt_setup();
+    lt_mode_v = 2;
+    lt_f94c = 9.0f;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wrf(lt_rec(0), 0x68, 2.0f);
+    lt_wrf(lt_rec(0), 0x70, 2.0f);
+    lt_curdata[0] = 10;
+    lt_curdata[1] = 20;
+    lt_curdata[2] = 30;
+    lt_wri16(lt_norm2, 10 * 8, 100);
+    lt_wri16(lt_norm2, 30 * 8 + 4, -50);
+    lt_run();
+    expect_f("lt corner a1", lt_a1, 0.048828125f);
+    expect_f("lt corner a2", lt_a2, 0.0f);
+    expect_f("lt corner a0", lt_a0, 0.048828125f);
+    expect_i("lt corner cursor",
+             (int32_t)(lt_cursor - lt_curdata), 3);
+    /* sin-table blocks */
+    lt_setup();
+    lt_poly_v = 0x1C84;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x70, 8192.0f);
+    lt_wri16(lt_obj, 4, 2);
+    lt_wri16(lt_obj, 6, 3);
+    lt_wri16(lt_obj, 8, 4);
+    wr32(lt_norm, 2 * 8, (5u << 16) | 10u);
+    wr32(lt_norm, 3 * 8, (6u << 16) | 20u);
+    wr32(lt_norm, 4 * 8, (7u << 16) | 30u);
+    lt_run();
+    expect_f("lt sin a1", lt_a1, 219.0f);
+    expect_f("lt sin a2", lt_a2, 399.0f);
+    expect_f("lt sin a0", lt_a0, 576.0f);
+    expect_i("lt sin flags", lt_flags_v, 0x80);
+    /* sin clamp by bit pattern */
+    lt_setup();
+    lt_poly_v = 0x1C85;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x70, 8192.0f);
+    {
+        int i;
+        for (i = 0; i < 0x400; i++)
+            lt_sin[i] = 8000;
+    }
+    lt_run();
+    expect_f("lt clamp a1", lt_a1, 8191.0f);
+    expect_f("lt clamp a0", lt_a0, 8191.0f);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -2113,6 +2322,7 @@ int main(void)
     ddinit127_cases();
     present128_cases();
     upload131_cases();
+    light132_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

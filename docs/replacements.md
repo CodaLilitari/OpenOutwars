@@ -4411,3 +4411,38 @@ Live: installs; motion loads are gameplay-gated.
     texture_upload_507c34 confirmed (892 data
     rows, 440 of 489 mapped functions
     reimplemented).
+
+132. **`light_accumulate`** - the per-polygon
+    dynamic lighting at 0x4D6884 (full read from
+    the exact VA). No register inputs: everything
+    rides on the 0x1291Dxx render globals, which
+    the core takes as a pointers struct. The
+    replaced sin_4c51c4 core is called directly
+    (angles.o joins the render test link).
+    Quirks kept: an in-range point light returns
+    from the whole function immediately, before
+    the renderFlags 0x80 magnitude check; the
+    sin sums clamp by signed bit-pattern
+    comparison against 8191.0f; the per-corner
+    cursor consumes one int16 per corner whether
+    its gate passes or not; the face form's third
+    normal component is the sign-extended low
+    word of the dword at obj+0x10.
+
+    **Tested:** idle zeroing, best-distance
+    choice across two point lights, in-range
+    early return suppressing a later light, face
+    form value and its renderFlags 0x20 veto,
+    per-corner gates with cursor advance, the
+    three sin blocks with an identity table
+    (angle forms verified per accumulator), and
+    the bit-pattern clamp, in test_render
+    (light132_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (432 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires per polygon in mission, so the
+    firing is not yet live-verified. Symbols:
+    light_accumulate confirmed with the full
+    contract (892 data rows, 441 of 489 mapped
+    functions reimplemented).

@@ -4172,4 +4172,62 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
                                  const ow_tex_upload_globals *g,
                                  const ow_d3d_ops *ops);
 
+/* render.c: light_accumulate (0x4D6884) - walks the
+ * 16 lights at 0x1329050 (stride 0x7C) into the three
+ * float accumulators at 0x1291DC4/DC8/DD0 (batch
+ * 132). All state is globals; no register inputs.
+ * Entry zeroes the accumulators. Per light (+4/+8
+ * zero or +0x48 <= 0 skips): type 0 (point, needs
+ * +0xC set) measures squared distances from the
+ * vertex list at [0x52D1B4] to the light position
+ * (+0x54..5C): with +0x50 > 0 a vertex strictly
+ * inside range (+0x6C) sets renderFlags 0x4000 and
+ * the chosen-light slot 0x1291D2C and RETURNS at
+ * once; otherwise a new best distance (starting
+ * from 1e6f) sets the same flag/slot and keeps
+ * scanning. Type 1 with [0x1291D78] 0x1C84/0x1C85
+ * runs three sin-table blocks over the normals at
+ * [0x1291D24] indexed by the unaligned dwords at
+ * [0x1291D88]+2/+4/+6 (word*17 and dword*9 forms
+ * with the [0x1291D5C]/[0x1291D60] offsets, plain
+ * or doubled per block), clamped by bit pattern to
+ * 8191.0f, positive sums scaled by 1/8192 and the
+ * light intensity +0x70 into the accumulators.
+ * Type 1 otherwise (renderFlags 0x20 clear) dots
+ * the light direction (+0x60..68) with normals
+ * scaled by 1/4096 (double) and intensity: face
+ * form ([0x1291DCC] <= 1) adds (1 - f918/f_d80) *
+ * -dot to all three when positive; per-corner
+ * form walks the int16 cursor at [0x1291DC0] (one
+ * index consumed per corner either way) against
+ * the f_918/f_94c/f_980 < f_d80 gates into single
+ * accumulators. After all lights, any nonzero
+ * accumulator magnitude sets renderFlags 0x80. */
+typedef struct {
+    const uint8_t *lights;    /* 0x1329050 */
+    const int32_t *sin_table; /* 0x1329B18 */
+    float *acc0;              /* 0x1291DC4 */
+    float *acc1;              /* 0x1291DC8 */
+    float *acc2;              /* 0x1291DD0 */
+    int32_t *chosen;          /* 0x1291D2C */
+    int32_t *render_flags;    /* 0x13FAE24 */
+    const int32_t *mode_dcc;  /* 0x1291DCC */
+    const int32_t *poly_78;   /* 0x1291D78 */
+    const uint8_t *const *obj_88; /* 0x1291D88 */
+    const uint8_t *normals;   /* [0x1291D24] */
+    const int32_t *off_5c;    /* 0x1291D5C */
+    const int32_t *off_60;    /* 0x1291D60 */
+    const float *f_918;       /* 0x1291918 */
+    const float *f_94c;       /* 0x129194C */
+    const float *f_980;       /* 0x1291980 */
+    const float *f_d80;       /* 0x1291D80 */
+    const int16_t **cursor;   /* 0x1291DC0 */
+    const uint8_t *normals2;  /* [0x1291D9C] */
+    const uint8_t *vlist;     /* [0x52D1B4] */
+    const float *f_const_a8;  /* 0x5248A8 = 1/8192 */
+    const double *d_const_a0; /* 0x5248A0 = 1/4096 */
+} ow_light_globals;
+
+void ow_light_accumulate(const ow_light_globals *g);
+
 #endif /* OWHOOK_H */
