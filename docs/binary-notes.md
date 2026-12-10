@@ -21,7 +21,7 @@ Evidence:
 - Two import blocks each for KERNEL32 and USER32 (`KERNEL32.dll` and `KERNEL32.DLL`): the upper-case block holds the C runtime's needs (`RtlUnwind`, TLS, console APIs), the other the game's own.
 - A Watcom resource-compiler dependency record (resource type 121) lists the original build paths: `D:\Dev\Outwars\pc\outwar.rc`, `D:\Dev\Outwars\pc\resource.h`, `D:\Dev\Outwars\pc\outwars.ico`, and Watcom headers under `C:\dev\WATCOM\H\`.
 
-The exact Watcom release is not pinned yet; the runtime banner's 1988–1995 dates point at the 10.x line. The companion resource DLL `owres.dll` (PE timestamp 1998-03-11) was linked with a Microsoft linker (version 5.2).
+The release is **Watcom C/C++ 11.0** (pin added 9 December 2026). The evidence is the C runtime itself, compared routine by routine: the game's `strcmp` (`0x4CEF20`) is byte-for-byte the code assembled from `bld/clib/string/a/cmp386.asm` at Open Watcom's initial checkin — Sybase's 2002 open-source drop of the Watcom 11.0 library — apart from 29 equivalent-encoding choices (`39` vs `3B`-form compares) the modern assembler makes differently; `atoi` (`0x4F396B`) and the `fgetc` fast path (`0x4CDFEC`) are likewise the same routines as that drop, and not Open Watcom 2.0's current builds, whose library has since gained an alignment prologue in `strcmp` (2015 commit) and locking `fgetc` wrappers the game lacks. Watcom 11.0 was also simply the current release for a March 1998 build. Which 11.0 patch level (11.0, 11.0B, …) the routines come from cannot be told apart this way, and the banner's 1988–1995 dates are just old copyright text. The companion resource DLL `owres.dll` (PE timestamp 1998-03-11) was linked with a Microsoft linker (version 5.2).
 
 **Calling convention.** Watcom's default `__watcall` passes the first four integer arguments in `EAX`, `EDX`, `EBX`, `ECX` and the rest on the stack, and the callee preserves most registers. For example, the CD-drive finder at `0x4CE89C` takes its volume-label pointer in `EAX`. This matters for hooking: modern compilers' `regparm` orders differ, so hooks need small assembly thunks.
 
@@ -79,5 +79,5 @@ GOG also ships:
 ## Open questions
 
 - Hashes of the retail CD exe, to confirm that GOG started from the retail 1.00 build and that the list above is complete.
-- The exact Watcom version and compiler flags.
+- The exact compiler flags (the version is pinned above; flags are still wanted before Phase 2 so the replacement code can be compiled to match - the __watcall register convention and the float/double helpers in the binary constrain some of them).
 - Function boundaries for code reached only through pointers (the call-target count of 2,586 functions is a lower bound).

@@ -2,7 +2,9 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Status: mapping the binary.** The binaries are fingerprinted and the GOG release's patches documented. The archive, mission, model, texture and animation formats are decoded from the code of the game and its Mission Builder, with tools that read them, and the symbol map has 484 entries. No reimplemented code exists yet. See the [roadmap](#roadmap) below.
+**Phase 2 is underway.** The 10 December checkpoint covers replacement batches 1–120. Of 882 rows in the [GOG symbol map](symbols/outwars_gog_1.00.csv), 479 name functions and 420 mark a function as reimplemented. The 32-bit hook DLL lets those replacements run inside the original game. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1)
+
+The checkpoint passed all 18 Watcom test suites with the GOG sine table. In a GOG 1.0 launch, the corrected DLL logged 411 distinct hook installations with no installation warnings. Interactive mission behavior still needs verification. The HUD message hook in batch 121 stays disabled after a crash with it enabled. [Replacement ledger](docs/replacements.md) · [Handoff and test details](docs/handoff.md)
 
 ## Bring your own copy
 
@@ -26,12 +28,12 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 
 | | |
 | --- | --- |
-| Compiler | **Watcom C/C++32**, not MSVC: `BEGTEXT`/`DGROUP` sections, linker version 2.18, no Rich header, Watcom runtime banner, Watcom resource-compiler dependency record naming `D:\Dev\Outwars\pc\outwar.rc` |
+| Compiler | **Watcom C/C++ 11.0**, identified from linked runtime routines. The exact patch level and build flags remain open. [Binary notes](docs/binary-notes.md) |
 | Builds | retail/GOG exe linked 1998-03-12; trial exe linked 1998-04-09 (newer); about 90% of functions are byte-identical between them |
 | Graphics | software and Direct3D renderers, both reached through DirectDraw; runs at 640×480 out of the box; GOG adds a DirectX 1–7 → Direct3D 9 wrapper |
 | Input | DirectInput |
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
-| Multiplayer | DirectPlay 5 (IPX, TCP/IP, modem, serial; lobby support). **Intact in the GOG release.** |
+| Multiplayer | DirectPlay 5 code and transports are present in the GOG release. A two-install TCP/IP gameplay test is still open. [Multiplayer notes](docs/multiplayer.md) |
 
 Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [roadmap](docs/roadmap.md)
 
@@ -42,8 +44,8 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 | Phase | What it covers | State |
 | --- | --- | --- |
 | 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
-| 1. Map the binary | the symbol map and its Ghidra importer; the formats of archives (`.ff`), missions (`.MIS`), mission lists, ramps and groups (`.RPC`, `.GPC`), models (`.DPC`), textures (`.TPC`) and animations (`.MC`); the `.SPT` shell scripts; finding each subsystem in the code | in progress |
-| 2. Hook and replace | load our own DLL into the original game and replace its functions one at a time with C, testing each against the original | next |
+| 1. Map the binary | identify subsystems, map shell scripts and game file formats, classify trial differences and identify the compiler | mapping checkpoint reached · [remaining evidence](docs/handoff.md) |
+| 2. Hook and replace | run C replacements inside the original game and compare their behavior with the originals | in progress · [replacement ledger](docs/replacements.md) |
 | 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio, with optional HD sound packs; networking that needs no port forwarding, beside DirectPlay | later |
 | 4. Standalone | a 64-bit executable that needs only your game data, on Windows, Linux and macOS (x64 and arm64), plus a browser build | later |
 
@@ -51,16 +53,13 @@ Alongside the phases:
 
 - **Modding tools.** Each has a GUI for people and a command line and MCP server for agents, over the same operations: a mission editor written in Rust, Blender tools for models, and hooks in the engine for headless, repeatable runs.
 - **A Zone-style lobby,** later: rooms, chat and game lists in the spirit of Microsoft's Internet Gaming Zone, under our own name and artwork.
-- **A matching decompilation,** optional, once the exact Watcom release is known.
+- **A matching decompilation,** optional, once the Watcom patch level and historical build flags can be established.
 
 ### Next steps
 
-1. Map the `.SPT` keyword dispatch onto its parser functions.
-2. Finish the models: the last unknown polygon fields, what opcode 15's data is for, and how switch instances are numbered; then export the marines' animations, whose format and bones are now decoded.
-3. Find the game's drawing layer: the callers of `DirectDrawCreate`, then the Direct3D interfaces they reach.
-4. Test TCP/IP play between two GOG installs, including the CD/Spawn rule.
-5. Sort the 246 functions that differ between the trial and retail: trial gating, or fixes?
-6. Record hashes of the retail CD exe, from anyone who has the discs.
+1. Verify HUD message behavior against the original before enabling the batch 121 hook. Continue Phase 2 with the remaining sound, texture, renderer, mission and networking functions. [Handoff](docs/handoff.md)
+2. Compare both original rendering modes during interactive play and test TCP/IP play between two GOG installations, including the CD/Spawn rule. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md)
+3. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)
 
 ## Repository layout
 
@@ -78,7 +77,9 @@ tools/mml_tool.py            list, check and write outwars.mml network mission l
 tools/dpc_tool.py            read .dpc model databases, check a mission's structure ids against them, export OBJ with textures, posed by a motion frame if wanted (standard library only)
 tools/tpc_tool.py            read .tpc texture files and write them as PNG (standard library only)
 tools/obj_preview.py         render an exported OBJ with its textures to a PNG, to check a decode (numpy, Pillow)
-tools/mc_tool.py             read .mc motion files from motion.ff (standard library only)
+tools/mc_tool.py             read .mc motion files from motion.ff, list motion sets, export BVH (standard library only; --bvh also reads the model through tools/dpc_tool.py)
+src/hook/                    the Phase-2 hook DLL: a proxy dinput.dll (Open Watcom, build.ps1) that replaces original functions one at a time; see docs/replacements.md
+tools/spt_tool.py            read .SPT shell scripts with the game's own tokenizer and dispatch; --check reports bodies the game would end early (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
 
@@ -88,9 +89,10 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 
 ## Credits
 
-- **Andrei Kiralv**: project lead
-- **Coda** ([CodaLilitari](https://github.com/CodaLilitari)): repository home
-- **Red** (Claude, by Anthropic): initial binary survey, documentation and the inspector tool
+- **Andrei Kiralv** leads the project.
+- **Red** (Claude, by Anthropic) surveyed the binaries, documented game formats and rendering behavior, and built the inspection and asset tools.
+- **Muse Code** (powered by muse-wonder-full-1.0, by Meta) mapped the `.SPT` parser, classified trial differences, identified the Watcom release, and developed the Phase 2 replacement batches and their tests.
+- **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math fixes, BVH exporter fixes and build verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

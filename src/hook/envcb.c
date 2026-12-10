@@ -1,0 +1,740 @@
+/* The per-id environment walk callback at 0x420B00, transcribed
+ * from the GOG exe. After the 0x490388 gate it is a binary-search
+ * dispatch on the node special id over ~45 game callees; the
+ * dispatch below is a range table extracted from that search by
+ * simulating its compares, and every arm transcribes its call
+ * sites in register terms (ow_cb_args mirrors EAX/EDX/EBX/ECX
+ * plus stack words at the call). Entry register state: EDI id,
+ * ESI/EDX node, EBP/EBX world position. Ids not in the table
+ * reach only compares and returns in the original. */
+#include "owhook.h"
+#include <string.h>
+
+static uint32_t node_addr(const uint8_t *node)
+{
+    return (uint32_t)(uintptr_t)node;
+}
+
+static int32_t call1(const ow_envcb_ops *ops, uint32_t va, int32_t eax,
+                     int32_t edx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    return ops->call(va, &a);
+}
+
+static void *part_chain(const ow_envcb_ops *ops, const uint8_t *node,
+                        int with_link, uint16_t type_word, int have_type,
+                        uint32_t tail_va)
+{
+    ow_cb_args a;
+    void *part;
+    memset(&a, 0, sizeof a);
+    part = (void *)(uintptr_t)ops->call(0x4CC988, &a);
+    if (with_link) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)part;
+        ops->call(0x4CC83C, &a);
+    }
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)part;
+    a.edx = (int32_t)node_addr(node);
+    ops->call(0x4CC9D0, &a);
+    if (have_type)
+        memcpy((uint8_t *)part + 0x16C, &type_word, 2);
+    if (tail_va != 0) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)part;
+        ops->call(tail_va, &a);
+    }
+    return part;
+}
+
+static void spawn93c(const ow_envcb_ops *ops, const uint8_t *node,
+                     const int32_t *pos, int32_t ebx, int32_t ecx,
+                     int32_t stack0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)node_addr(node);
+    a.edx = (int32_t)(uintptr_t)pos;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    ops->call(0x42693C, &a);
+}
+
+static void spawn71c(const ow_envcb_ops *ops, const uint8_t *node,
+                     const int32_t *pos, int32_t ebx, int32_t ecx,
+                     int32_t stack0, int32_t stack1)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)node_addr(node);
+    a.edx = (int32_t)(uintptr_t)pos;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    a.stack[1] = stack1;
+    ops->call(0x42671C, &a);
+}
+
+static int32_t sound_lookup(const ow_envcb_ops *ops, int32_t imm,
+                            const int32_t *pos)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)*ops->mission_global;
+    a.edx = imm;
+    a.ecx = (int32_t)(uintptr_t)pos;
+    a.ebx = 0;
+    return (int8_t)ops->call(0x4B6A28, &a);
+}
+
+struct arm_range {
+    uint16_t lo, hi;
+    uint32_t arm;
+};
+
+static const struct arm_range arm_table[] = {
+    {0x1, 0x1, 0x420BE0},
+    {0x2, 0x2, 0x422131},
+    {0x3, 0x3, 0x420BBA},
+    {0x4, 0x5, 0x422124},
+    {0x6, 0x6, 0x420C04},
+    {0x7, 0x63, 0x422124},
+    {0x64, 0x64, 0x420C29},
+    {0x65, 0x65, 0x422105},
+    {0x66, 0x69, 0x4220BB},
+    {0x6A, 0x6B, 0x4220F7},
+    {0x6C, 0x6C, 0x4220BB},
+    {0x6D, 0x6D, 0x420C44},
+    {0x6E, 0x6E, 0x420C5F},
+    {0x6F, 0x95, 0x4220CB},
+    {0x96, 0x96, 0x420C29},
+    {0x97, 0x97, 0x4220CB},
+    {0x98, 0x9B, 0x4220BB},
+    {0x9C, 0x9D, 0x4220B0},
+    {0x9E, 0x9E, 0x4220BB},
+    {0x9F, 0xC7, 0x4220B0},
+    {0xC8, 0xC8, 0x420C29},
+    {0xC9, 0xC9, 0x42208F},
+    {0xCA, 0xCD, 0x4220BB},
+    {0xCE, 0xCF, 0x42207B},
+    {0xD0, 0xD0, 0x4220BB},
+    {0xD1, 0xF9, 0x42207B},
+    {0xFA, 0xFA, 0x420C29},
+    {0xFB, 0xFB, 0x42203E},
+    {0xFC, 0xFF, 0x4220BB},
+    {0x102, 0x102, 0x4220BB},
+    {0x103, 0x12B, 0x42201E},
+    {0x12C, 0x12C, 0x420C29},
+    {0x12D, 0x12D, 0x42201E},
+    {0x12E, 0x131, 0x4220BB},
+    {0x132, 0x133, 0x421FF1},
+    {0x134, 0x134, 0x4220BB},
+    {0x135, 0x15D, 0x421FD7},
+    {0x15E, 0x15E, 0x420C29},
+    {0x15F, 0x15F, 0x421FD7},
+    {0x160, 0x163, 0x4220BB},
+    {0x164, 0x165, 0x421FC8},
+    {0x166, 0x166, 0x4220BB},
+    {0x167, 0x18F, 0x421F92},
+    {0x190, 0x190, 0x420C29},
+    {0x191, 0x191, 0x421F92},
+    {0x192, 0x192, 0x4220BB},
+    {0x193, 0x194, 0x421F82},
+    {0x195, 0x195, 0x4220BB},
+    {0x196, 0x197, 0x421F73},
+    {0x198, 0x198, 0x4220BB},
+    {0x199, 0x1C1, 0x421F73},
+    {0x1C2, 0x1C2, 0x420C29},
+    {0x1C3, 0x1C3, 0x421F4A},
+    {0x1C4, 0x1C7, 0x4220BB},
+    {0x1C8, 0x1C9, 0x421F2A},
+    {0x1CA, 0x1CA, 0x4220BB},
+    {0x1CB, 0x3E7, 0x421F2A},
+    {0x3E8, 0x3E8, 0x421EB9},
+    {0x3E9, 0x3F1, 0x4220BB},
+    {0x3F2, 0x3FB, 0x421F1B},
+    {0x3FC, 0x3FC, 0x421EB9},
+    {0x3FD, 0x405, 0x421ECF},
+    {0x406, 0x406, 0x421EB9},
+    {0x407, 0x40F, 0x4220BB},
+    {0x410, 0x410, 0x421EB9},
+    {0x411, 0x413, 0x4220BB},
+    {0x414, 0x423, 0x421EAE},
+    {0x424, 0x424, 0x421EB9},
+    {0x425, 0x427, 0x4220BB},
+    {0x428, 0x42D, 0x421E7F},
+    {0x42E, 0x42E, 0x421EB9},
+    {0x42F, 0x437, 0x4220BB},
+    {0x438, 0x438, 0x421EB9},
+    {0x439, 0x441, 0x421E6D},
+    {0x442, 0x442, 0x421EB9},
+    {0x443, 0x44B, 0x4220BB},
+    {0x44C, 0x44C, 0x421EB9},
+    {0x44D, 0x44D, 0x421E32},
+    {0x44E, 0x44E, 0x4220BB},
+    {0x44F, 0x455, 0x421E32},
+    {0x456, 0x456, 0x421EB9},
+    {0x457, 0x45F, 0x4220BB},
+    {0x460, 0x473, 0x421E18},
+    {0x474, 0x474, 0x421EB9},
+    {0x475, 0x47D, 0x4220BB},
+    {0x47E, 0x47E, 0x421EB9},
+    {0x47F, 0x487, 0x4220BB},
+    {0x488, 0x488, 0x421EB9},
+    {0x489, 0x491, 0x4220BB},
+    {0x492, 0x492, 0x421EB9},
+    {0x493, 0x493, 0x421DDC},
+    {0x494, 0x49A, 0x4220BB},
+    {0x49B, 0x4A5, 0x421DBB},
+    {0x4A6, 0x4A6, 0x421EB9},
+    {0x4A7, 0x4AF, 0x4220BB},
+    {0x4B0, 0x4B0, 0x421EB9},
+    {0x4B1, 0x4B2, 0x421DAC},
+    {0x4B3, 0x4B3, 0x4220BB},
+    {0x4B4, 0x4B9, 0x421D57},
+    {0x4BA, 0x4BA, 0x421EB9},
+    {0x4BB, 0x4C3, 0x4220BB},
+    {0x4CE, 0x4CE, 0x421EB9},
+    {0x4CF, 0x4D7, 0x421D3B},
+    {0x4D8, 0x4D8, 0x421EB9},
+    {0x4D9, 0x4E1, 0x4220BB},
+    {0x4E2, 0x4E2, 0x421EB9},
+    {0x4E3, 0x4EB, 0x4220BB},
+    {0x4EC, 0x4EC, 0x421EB9},
+    {0x4ED, 0x4F5, 0x4220BB},
+    {0x4F6, 0x4F6, 0x421EB9},
+    {0x4F8, 0x4FE, 0x4220BB},
+    {0x4FF, 0x513, 0x421CED},
+    {0x514, 0x514, 0x421EB9},
+    {0x515, 0x7CF, 0x421CDE},
+    {0x7D0, 0x7D0, 0x420FFA},
+    {0x7D1, 0x7D1, 0x421005},
+    {0x7D2, 0x7D2, 0x421CA9},
+    {0x7D3, 0x7D3, 0x420D1C},
+    {0x7DA, 0x7DA, 0x420C7A},
+    {0x7DB, 0x7DB, 0x421C8A},
+    {0x7DC, 0x7DC, 0x420CE4},
+    {0x7DD, 0x7E1, 0x421C7B},
+    {0x7E2, 0x7E2, 0x420CAC},
+    {0x7E3, 0x7E3, 0x42102D},
+    {0x7E4, 0x7E4, 0x420DCD},
+    {0x7E5, 0x7ED, 0x421C52},
+    {0x7EE, 0x7EE, 0x42103B},
+    {0x7EF, 0x801, 0x421C43},
+    {0x802, 0x802, 0x420CF2},
+    {0x803, 0x803, 0x421C43},
+    {0x804, 0x804, 0x420D00},
+    {0x805, 0x805, 0x420D2A},
+    {0x806, 0x806, 0x421C27},
+    {0x807, 0x807, 0x420D0E},
+    {0x808, 0x80B, 0x421C18},
+    {0x80C, 0x80C, 0x420D46},
+    {0x80D, 0x80D, 0x420D60},
+    {0x80E, 0x80E, 0x421BAA},
+    {0x80F, 0x80F, 0x420D38},
+    {0x810, 0x833, 0x421BAA},
+    {0x834, 0x835, 0x42107B},
+    {0x898, 0x898, 0x421013},
+    {0x899, 0x8A1, 0x421B8A},
+    {0x8A2, 0x8A2, 0x421049},
+    {0x8A3, 0x8AB, 0x421B8A},
+    {0x8AC, 0x8AC, 0x421054},
+    {0x8AD, 0x8C9, 0x421B7B},
+    {0x8CA, 0x8CA, 0x420CC8},
+    {0x8CB, 0x8CB, 0x421B7B},
+    {0x8CC, 0x8CC, 0x42106D},
+    {0x8CD, 0x8CD, 0x420C85},
+    {0x8CE, 0x8D3, 0x421B52},
+    {0x8D4, 0x8D4, 0x420D6E},
+    {0x8DE, 0x8DE, 0x420D7C},
+    {0x8DF, 0x8E7, 0x421B32},
+    {0x8E8, 0x8E8, 0x420D8A},
+    {0x8E9, 0x8FB, 0x421B32},
+    {0x8FC, 0x8FC, 0x420CD6},
+    {0x8FD, 0x919, 0x421B23},
+    {0x91A, 0x91A, 0x420CBA},
+    {0x91B, 0x92D, 0x421B23},
+    {0x92E, 0x92E, 0x421062},
+    {0x9C4, 0x9C6, 0x42146B},
+    {0x9C7, 0x9CD, 0x421AE2},
+    {0x9CE, 0x9D0, 0x42146B},
+    {0x9D8, 0x9D8, 0x42146B},
+    {0x9D9, 0x9E1, 0x421AC2},
+    {0x9E2, 0x9E2, 0x42146B},
+    {0x9E3, 0x9EB, 0x421AC2},
+    {0x9EC, 0x9EC, 0x42146B},
+    {0x9ED, 0x9F5, 0x421AB3},
+    {0x9F6, 0x9F6, 0x42146B},
+    {0x9F7, 0xA27, 0x421AB3},
+    {0xA28, 0xA28, 0x42146B},
+    {0xA29, 0xA31, 0x421A8A},
+    {0xA32, 0xA32, 0x42146B},
+    {0xA33, 0xA3B, 0x421A8A},
+    {0xA3C, 0xA3C, 0x42146B},
+    {0xA3D, 0xA45, 0x421A7B},
+    {0xA46, 0xA46, 0x42146B},
+    {0xA47, 0xA4F, 0x421A7B},
+    {0xA50, 0xA50, 0x42146B},
+    {0xA8C, 0xA8D, 0x42146B},
+    {0xA8E, 0xA95, 0x421A54},
+    {0xA96, 0xA96, 0x42146B},
+    {0xA97, 0xA9F, 0x421A45},
+    {0xAA0, 0xAA0, 0x42146B},
+    {0xAA1, 0xAA9, 0x421A45},
+    {0xAAA, 0xAAA, 0x42146B},
+    {0xAAB, 0xAEF, 0x4219F5},
+    {0xAF0, 0xAF0, 0x421483},
+    {0xAF1, 0xAF1, 0x420C93},
+    {0xAF2, 0xAF2, 0x420CA1},
+    {0xAFA, 0xAFB, 0x420CA1},
+    {0xAFC, 0xBB7, 0x4219D0},
+    {0xBB8, 0xBB8, 0x420D98},
+    {0xBB9, 0xBB9, 0x420DA3},
+    {0xBBA, 0xBBA, 0x420E9A},
+    {0xBBB, 0xBBB, 0x420E71},
+    {0xBBC, 0xBC1, 0x4219A3},
+    {0xBC2, 0xBC2, 0x420DB1},
+    {0xBC3, 0xBC3, 0x420DBF},
+    {0xBC4, 0xBC4, 0x420DF6},
+    {0xBC5, 0xBC5, 0x421984},
+    {0xBC6, 0xBC6, 0x420E12},
+    {0xBC7, 0xBC7, 0x420E20},
+    {0xBC8, 0xBCB, 0x421975},
+    {0xBCC, 0xBCC, 0x420DDB},
+    {0xBCD, 0xBD5, 0x42193F},
+    {0xBD6, 0xBD6, 0x420E04},
+    {0xBD7, 0xBD7, 0x420E2E},
+    {0xBE0, 0xBE0, 0x420E3C},
+    {0xBE1, 0xBE1, 0x4218FB},
+    {0xBE2, 0xBE2, 0x420E4A},
+    {0xBE3, 0xBE9, 0x4218EC},
+    {0xBEA, 0xBEA, 0x420EE9},
+    {0xBEB, 0xBEB, 0x420ECD},
+    {0xBEC, 0xBF3, 0x4218C3},
+    {0xBF4, 0xBF4, 0x420F1A},
+    {0xBF5, 0xBF5, 0x420EDB},
+    {0xBF6, 0xBFD, 0x4218B4},
+    {0xBFE, 0xBFE, 0x420F32},
+    {0xBFF, 0xBFF, 0x420F4D},
+    {0xC00, 0xC00, 0x420F6B},
+    {0xC01, 0xC07, 0x421898},
+    {0xC08, 0xC08, 0x420F94},
+    {0xC09, 0xC09, 0x420FC7},
+    {0xC0A, 0xC0A, 0x421117},
+    {0xC0B, 0xC12, 0x42183C},
+    {0xC13, 0xC13, 0x42114A},
+    {0xC14, 0xC25, 0x42183C},
+    {0xC26, 0xC26, 0x420F86},
+    {0xFA0, 0xFA0, 0x42108A},
+    {0xFA1, 0xFA1, 0x421805},
+    {0xFA2, 0xFA2, 0x4210A4},
+    {0xFA3, 0xFA3, 0x421189},
+    {0xFA4, 0xFA4, 0x4217F6},
+    {0xFA5, 0xFA5, 0x4211C3},
+    {0xFA6, 0xFA6, 0x4210E3},
+    {0xFA7, 0xFA8, 0x4217CD},
+    {0xFA9, 0xFA9, 0x4210D8},
+    {0xFAB, 0xFAB, 0x4211A6},
+    {0xFAC, 0xFAC, 0x4211E8},
+    {0xFAD, 0xFAE, 0x4217AD},
+    {0xFAF, 0xFAF, 0x42121C},
+    {0xFB0, 0xFB0, 0x4213D9},
+    {0xFB1, 0xFB3, 0x42179E},
+    {0xFB4, 0xFB4, 0x4214F2},
+    {0xFB5, 0xFB5, 0x4214FD},
+    {0xFB6, 0xFB8, 0x421768},
+    {0xFB9, 0xFB9, 0x42150B},
+    {0xFBA, 0xFBA, 0x421519},
+    {0xFBB, 0xFBD, 0x42174E},
+    {0xFBE, 0xFBE, 0x421527},
+    {0xFBF, 0xFC2, 0x42174E},
+    {0xFC3, 0xFC3, 0x421535},
+    {0xFC4, 0x1003, 0x42173F},
+    {0x1004, 0x1004, 0x42129B},
+    {0x1005, 0x1007, 0x42173F},
+    {0x1008, 0x1008, 0x4211CE},
+    {0x1009, 0x100A, 0x421716},
+    {0x100B, 0x100B, 0x42134B},
+    {0x100C, 0x100C, 0x4212E9},
+    {0x100D, 0x100D, 0x42131A},
+    {0x100E, 0x100E, 0x4212B8},
+    {0x100F, 0x100F, 0x42134B},
+    {0x1010, 0x1010, 0x42136B},
+    {0x1011, 0x1011, 0x421388},
+    {0x1012, 0x1012, 0x4216F1},
+    {0x1013, 0x1013, 0x4213A5},
+    {0x1014, 0x1018, 0x42169C},
+    {0x1019, 0x101E, 0x42140D},
+    {0x1022, 0x1022, 0x421250},
+    {0x1023, 0x1023, 0x42126A},
+    {0x1024, 0x1324, 0x42167C},
+    {0x1325, 0x1330, 0x421478},
+    {0x1331, 0x1393, 0x42166D},
+    {0x1394, 0x1394, 0x421EB9},
+    {0x1395, 0x1395, 0x4220BB},
+    {0x1397, 0x1398, 0x4220BB},
+    {0x1399, 0x13A3, 0x421634},
+    {0x13A4, 0x13A4, 0x421EB9},
+    {0x13A5, 0x13AF, 0x421625},
+    {0x13B0, 0x13B0, 0x421EB9},
+    {0x13B1, 0x13B2, 0x4220BB},
+    {0x13B3, 0x13B9, 0x421604},
+    {0x13BA, 0x13BA, 0x421EB9},
+    {0x13BB, 0x13BD, 0x4220BB},
+    {0x13BE, 0x13C3, 0x4215CA},
+    {0x13C4, 0x13C4, 0x421EB9},
+    {0x13C5, 0x13C7, 0x4220BB},
+    {0x13C8, 0x176F, 0x4215B0},
+    {0x1770, 0x1770, 0x42144F},
+    {0x1771, 0x1779, 0x4215A1},
+    {0x177A, 0x177A, 0x42144F},
+    {0x177B, 0x1783, 0x4215A1},
+    {0x1784, 0x1784, 0x42145D},
+    {0x1785, 0x1B62, 0x421575},
+    {0x1B63, 0x1B63, 0x421498},
+    {0x1B64, 0x1B64, 0x4214CF},
+    {0x1B65, 0x1B65, 0x4214C4},
+    {0x1B66, 0x1B66, 0x4214CF},
+    {0x1B67, 0x1B67, 0x4214E7},
+    {0x1B68, 0x1B68, 0x421553},
+    {0x1B69, 0x1B69, 0x4214AE},
+    {0x1B6A, 0x1B75, 0x421543},
+    {0x1B76, 0x1B76, 0x42142A},
+    {0x1B77, 0x1B7F, 0x421543},
+    {0x1B80, 0x1B88, 0x42142A},
+    {0x1B89, 0x1B89, 0x421438},
+};
+
+static uint32_t arm_for_id(int32_t id)
+{
+    size_t i;
+    if (id < 0 || id > 0xFFFF)
+        return 0;
+    for (i = 0; i < sizeof arm_table / sizeof arm_table[0]; i++) {
+        if (id >= arm_table[i].lo && id <= arm_table[i].hi)
+            return arm_table[i].arm;
+    }
+    return 0;
+}
+
+#define NODE_A ((int32_t)node_addr(node))
+
+void ow_env_callback(int32_t id, const uint8_t *node,
+                     const int32_t world_pos[3],
+                     const ow_envcb_ops *ops)
+{
+    ow_cb_args gate;
+    uint32_t arm;
+    void *part;
+
+    memset(&gate, 0, sizeof gate);
+    gate.eax = (int32_t)node_addr(node);
+    if (ops->call(0x490388, &gate) != 0)
+        return;
+
+    arm = arm_for_id(id);
+    switch (arm) {
+    case 0x420BBA:
+        part = part_chain(ops, node, 1, 0, 0, 0);
+        *(int32_t *)((uint8_t *)part) = 0xFFE;
+        *(int32_t *)((uint8_t *)part + 0x10) = 0;
+        break;
+    case 0x420BE0:
+        if (*ops->env_loaded_flag == 0) {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)
+                (void *)(uintptr_t)ops->call(0x4CC834, &a);
+            a.edx = NODE_A;
+            a.ebx = 1;
+            ops->call(0x4CC9D0, &a);
+            *ops->env_loaded_flag = 1;
+        }
+        break;
+    case 0x420C04:
+        part = part_chain(ops, node, 0, 0, 0, 0x4E1AD8);
+        *(int32_t *)((uint8_t *)part + 0x10) = 0;
+        call1(ops, 0x4E3260, (int32_t)(uintptr_t)part, NODE_A);
+        break;
+    case 0x422131:
+        part = part_chain(ops, node, 0, 0, 0, 0x4E1AD8);
+        *(int32_t *)((uint8_t *)part + 0x10) = 0;
+        break;
+    case 0x420C29:
+        if (node[0] == 1)
+            call1(ops, 0x442B00, NODE_A, NODE_A);
+        call1(ops, 0x414C20, NODE_A, NODE_A);
+        break;
+    case 0x420C44:
+    case 0x420C5F: {
+        int32_t i;
+        if (arm == 0x420C44) {
+            for (i = 0; i < 8; i++) {
+                ow_cb_args a;
+                memset(&a, 0, sizeof a);
+                a.eax = i;
+                *(uint32_t *)((uint8_t *)(uintptr_t)ops->call(0x46E4C0, &a) + 0x104) =
+                    node_addr(node);
+            }
+        }
+        for (i = 0; i < 8; i++) {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = i;
+            *(uint32_t *)((uint8_t *)(uintptr_t)ops->call(0x46E4C0, &a) + 0x108) =
+                node_addr(node);
+        }
+        call1(ops, 0x437D1C, 0, NODE_A);
+        break;
+    }
+    case 0x420C7A: call1(ops, 0x437D1C, 0, NODE_A); break;
+    case 0x420C85: call1(ops, 0x437D1C, 0x14, NODE_A); break;
+    case 0x420C93: call1(ops, 0x437D1C, 0xF, NODE_A); break;
+    case 0x420CA1: call1(ops, 0x422400, NODE_A, NODE_A); break;
+    case 0x420CAC: call1(ops, 0x437D1C, 1, NODE_A); break;
+    case 0x420CBA: call1(ops, 0x437D1C, 0x11, NODE_A); break;
+    case 0x420CC8: call1(ops, 0x437D1C, 0x13, NODE_A); break;
+    case 0x420CD6: call1(ops, 0x437D1C, 0x12, NODE_A); break;
+    case 0x420CE4: call1(ops, 0x437D1C, 2, NODE_A); break;
+    case 0x420CF2: call1(ops, 0x437D1C, 6, NODE_A); break;
+    case 0x420D00: call1(ops, 0x437D1C, 7, NODE_A); break;
+    case 0x420D0E: call1(ops, 0x437D1C, 0x10, NODE_A); break;
+    case 0x420D1C: call1(ops, 0x437D1C, 5, NODE_A); break;
+    case 0x420D2A: call1(ops, 0x437D1C, 8, NODE_A); break;
+    case 0x420D38: call1(ops, 0x437D1C, 9, NODE_A); break;
+    case 0x420D46:
+        call1(ops, 0x437D1C, 0xA, NODE_A);
+        call1(ops, 0x437D1C, 0xB, NODE_A);
+        break;
+    case 0x420D60: call1(ops, 0x437D1C, 4, NODE_A); break;
+    case 0x420D6E: call1(ops, 0x437D1C, 0xE, NODE_A); break;
+    case 0x420D7C: call1(ops, 0x437D1C, 0xC, NODE_A); break;
+    case 0x420D8A: call1(ops, 0x437D1C, 0xD, NODE_A); break;
+    case 0x420D98: call1(ops, 0x431C78, 0, NODE_A); break;
+    case 0x420DA3: call1(ops, 0x431C78, 1, NODE_A); break;
+    case 0x420DB1: call1(ops, 0x431C78, 2, NODE_A); break;
+    case 0x420DBF: call1(ops, 0x431C78, 3, NODE_A); break;
+    case 0x420DF6: call1(ops, 0x431C78, 4, NODE_A); break;
+    case 0x420E04: call1(ops, 0x431C78, 7, NODE_A); break;
+    case 0x420E12: call1(ops, 0x431C78, 9, NODE_A); break;
+    case 0x420E20: call1(ops, 0x431C78, 0xA, NODE_A); break;
+    case 0x420E2E: call1(ops, 0x431C78, 8, NODE_A); break;
+    case 0x420E3C: call1(ops, 0x431C78, 0xC, NODE_A); break;
+    case 0x420EDB: call1(ops, 0x431C78, 0x10, NODE_A); break;
+    case 0x420DCD: call1(ops, 0x41D700, 1, NODE_A); break;
+    case 0x421049: call1(ops, 0x41D700, 0, NODE_A); break;
+    case 0x42106D: call1(ops, 0x41D700, 2, NODE_A); break;
+    case 0x420FFA: call1(ops, 0x448BC0, 0, NODE_A); break;
+    case 0x421005: call1(ops, 0x448BC0, 1, NODE_A); break;
+    case 0x42102D: call1(ops, 0x448BC0, 5, NODE_A); break;
+    case 0x42103B: call1(ops, 0x448BC0, 6, NODE_A); break;
+    case 0x421054: call1(ops, 0x448BC0, 3, NODE_A); break;
+    case 0x421013:
+        call1(ops, 0x448BC0, 4, NODE_A);
+        call1(ops, 0x41D700, 3, NODE_A);
+        break;
+    case 0x421062: call1(ops, 0x4382B0, 0, NODE_A); break;
+    case 0x42114A: call1(ops, 0x4382B0, 1, NODE_A); break;
+    case 0x420E71: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 0x16; a.edx = NODE_A; a.ebx = 4; a.ecx = -1;
+        if (ops->call(0x431DA0, &a) >= 0) {
+            uint8_t *p;
+            memset(&a, 0, sizeof a);
+            a.eax = 0x16;
+            p = (uint8_t *)(uintptr_t)ops->call(0x431DD8, &a);
+            p[0xE] = 3;
+        }
+        break;
+    }
+    case 0x420EE9: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 0xD; a.edx = NODE_A; a.ebx = 6; a.ecx = -1;
+        if (ops->call(0x431DA0, &a) >= 0) {
+            uint8_t *p;
+            memset(&a, 0, sizeof a);
+            a.eax = 0xD;
+            p = (uint8_t *)(uintptr_t)ops->call(0x431DD8, &a);
+            p[0xE] = 5;
+        }
+        call1(ops, 0x431C78, 0x14, NODE_A);
+        break;
+    }
+    case 0x420F1A: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 0xF; a.edx = NODE_A; a.ebx = 6; a.ecx = 0x10;
+        ops->call(0x431DA0, &a);
+        break;
+    }
+    case 0x420F32: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 0x11; a.ebx = 8; a.ecx = 0; a.stack[0] = 0x12;
+        ops->call(0x431D58, &a);
+        break;
+    }
+    case 0x420F6B: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 0x13; a.ebx = 8; a.ecx = 0; a.stack[0] = -1;
+        ops->call(0x431D58, &a);
+        break;
+    }
+    case 0x420DDB: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = 6; a.ebx = 8; a.ecx = 0; a.stack[0] = -1;
+        ops->call(0x431D58, &a);
+        break;
+    }
+    case 0x420E4A:
+        part_chain(ops, node, 1, 0xBE2, 1, 0x42F8A8);
+        break;
+    case 0x420E9A:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        part_chain(ops, node, 1, 0xBBA, 1, 0x433E24);
+        break;
+    case 0x420F94:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        part_chain(ops, node, 1, 0xC08, 1, 0x433DA0);
+        break;
+    case 0x420FC7:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        part_chain(ops, node, 1, 0xC09, 1, 0x433DB0);
+        break;
+    case 0x421117:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        part_chain(ops, node, 1, 0xC0A, 1, 0x433E58);
+        break;
+    case 0x4218FB:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        part_chain(ops, node, 1, 0xBE1, 1, 0x433E9C);
+        break;
+    case 0x42107B: call1(ops, 0x416E90, id - 0x834, NODE_A); break;
+    case 0x42108A: spawn93c(ops, node, world_pos, 0x140, 0xA, 0); break;
+    case 0x4210A4:
+        spawn71c(ops, node, world_pos, 0x140, 0x1E, 0xA,
+                 sound_lookup(ops, 0x8B, world_pos));
+        break;
+    case 0x4210D8: call1(ops, 0x426C40, NODE_A, NODE_A); break;
+    case 0x4210E3:
+        spawn71c(ops, node, world_pos, 0x2D0, 0x3C, 0xA,
+                 sound_lookup(ops, 0x8B, world_pos));
+        break;
+    case 0x421158:
+        spawn71c(ops, node, world_pos, 0x280, 0x14, 0,
+                 sound_lookup(ops, 0x54, world_pos));
+        break;
+    case 0x421189: spawn93c(ops, node, world_pos, 0x1900, 0x32, 0x14); break;
+    case 0x4211A6: spawn93c(ops, node, world_pos, 0xC80, 0xA0, 0x28); break;
+    case 0x4211C3: call1(ops, 0x4269D0, NODE_A, NODE_A); break;
+    case 0x4211CE: spawn93c(ops, node, world_pos, 0xF0, 0xA, 0); break;
+    case 0x4211E8:
+        spawn71c(ops, node, world_pos, 0x640, 0x1E, 6,
+                 sound_lookup(ops, 0x8E, world_pos));
+        break;
+    case 0x42121C:
+        spawn71c(ops, node, world_pos, 0x640, 0x3C, 8,
+                 sound_lookup(ops, 0x90, world_pos));
+        break;
+    case 0x421250: spawn93c(ops, node, world_pos, 0xC80, 0x1F4, 0); break;
+    case 0x42126A:
+        spawn71c(ops, node, world_pos, 0x140, 0x10, 0,
+                 sound_lookup(ops, 0x98, world_pos));
+        break;
+    case 0x42129B: spawn93c(ops, node, world_pos, 0x280, 0x19, 8); break;
+    case 0x42131A:
+        spawn71c(ops, node, world_pos, 0x140, 2, 0,
+                 sound_lookup(ops, 0x85, world_pos));
+        break;
+    case 0x42134B:
+        call1(ops, 0x427CF0, NODE_A, NODE_A);
+        spawn93c(ops, node, world_pos, 0x140, 0xA, 1);
+        break;
+    case 0x42136B: spawn93c(ops, node, world_pos, 0x140, 0x14, 1); break;
+    case 0x421388: spawn93c(ops, node, world_pos, 0x140, 0x1E, 1); break;
+    case 0x4213A5:
+        spawn71c(ops, node, world_pos, 0xA0, 0xA, 1,
+                 sound_lookup(ops, 0x91, world_pos));
+        break;
+    case 0x4213D9:
+        spawn71c(ops, node, world_pos, 0x280, 0x1E, 6,
+                 sound_lookup(ops, 0x54, world_pos));
+        break;
+    case 0x42140D: spawn93c(ops, node, world_pos, 0xA0, 6, 1); break;
+    case 0x42142A: call1(ops, 0x4270C4, (int16_t)id, NODE_A); break;
+    case 0x421438:
+        call1(ops, 0x49DD10, NODE_A, (int16_t)id);
+        call1(ops, 0x4270C4, id, NODE_A);
+        break;
+    case 0x42144F: call1(ops, 0x4726D8, 0x1770, NODE_A); break;
+    case 0x42145D: call1(ops, 0x4726D8, 0x1784, NODE_A); break;
+    case 0x42146B: call1(ops, 0x46DD04, id, NODE_A); break;
+    case 0x421478: call1(ops, 0x4843DC, NODE_A, NODE_A); break;
+    case 0x421483: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        if ((ops->call(0x455578, &a) & 0xFF) != 0)
+            ((uint8_t *)node)[7] = 1;
+        break;
+    }
+    case 0x421498:
+    case 0x4214AE: {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)*ops->mission_global;
+        a.ebx = node[5];
+        ops->call(arm == 0x421498 ? 0x4AF238 : 0x4AF26C, &a);
+        break;
+    }
+    case 0x4214C4: call1(ops, 0x474C34, NODE_A, NODE_A); break;
+    case 0x4214CF: {
+        ow_cb_args a;
+        uint16_t bx;
+        memcpy(&bx, node + 4, 2);
+        memset(&a, 0, sizeof a);
+        a.eax = NODE_A;
+        a.edx = id;
+        a.ebx = bx;
+        a.ecx = 1;
+        ops->call(0x42327C, &a);
+        break;
+    }
+    case 0x4214E7: call1(ops, 0x423748, NODE_A, NODE_A); break;
+    case 0x4214F2: call1(ops, 0x433AC0, 0, NODE_A); break;
+    case 0x4214FD: call1(ops, 0x433AC0, 5, NODE_A); break;
+    case 0x42150B: call1(ops, 0x433AC0, 1, NODE_A); break;
+    case 0x421519: call1(ops, 0x433AC0, 4, NODE_A); break;
+    case 0x421527: call1(ops, 0x433AC0, 2, NODE_A); break;
+    case 0x421535: call1(ops, 0x433AC0, 3, NODE_A); break;
+    case 0x42169C: spawn93c(ops, node, world_pos, 0x280, 0xA, 2); break;
+    case 0x421805:
+        {
+            uint16_t w;
+            memcpy(&w, node + 4, 2);
+            if (w != 0)
+                spawn71c(ops, node, world_pos, 0x280, 0x14, 0,
+                         sound_lookup(ops, 0x54, world_pos));
+            else
+                spawn93c(ops, node, world_pos, 0x280, 0x14, 0);
+        }
+        break;
+    case 0x4220BB: call1(ops, 0x442F48, NODE_A, NODE_A); break;
+    case 0x421EB9: call1(ops, 0x442B00, NODE_A, NODE_A); break;
+    case 0x421ECF: call1(ops, 0x442F48, NODE_A, NODE_A); break;
+    case 0x421F82: call1(ops, 0x442F48, NODE_A, NODE_A); break;
+    case 0x421E6D: call1(ops, 0x442F48, NODE_A, NODE_A); break;
+    case 0x421D3B: call1(ops, 0x442F48, NODE_A, NODE_A); break;
+    default:
+        break;
+    }
+}

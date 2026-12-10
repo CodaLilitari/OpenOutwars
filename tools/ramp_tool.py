@@ -15,11 +15,16 @@ Both files have a 20-byte header: "CPMR" or "CPMG", then 'C' and three zero
 bytes (the game checks this as version 0x43), a u32 Unix timestamp, a u32
 that is 5 in every shipped file, and the u32 record count.
 
-The game copies the records as they are, so the field meanings below come from
-the data, not from code: every ramp holds a 2D unit vector and a 3D unit vector
-(both scaled by 4096, so a direction and a slope normal), and every group names
-a run of ramps [first, last]. Across the 34 shipped pairs the groups tile the
-ramps exactly. Standard library only; read-only.
+The consumers are world_group_at (0x4EC14C) and world_ground_at (0x4EBFEC):
+a point's ground height is its group's base height plus the highest ramp
+surface under it. A ramp is a rectangle, triangle or annular sector in its
+own frame (direction and spans at +0x06/+0x02, corner heights at +0x10,
+bilinear when byte +0x01 is set); a group is an axis-aligned (optionally
+rotated, optionally end-cut or triangular) run of ramps [first, last] with
+its own base height at +0x08, 32000 lower when the +0x1D byte is clear - as
+it is in every shipped group, which are also all unrotated rectangles.
+Across the 34 shipped pairs the groups tile the ramps exactly. Standard
+library only; read-only.
 """
 from __future__ import annotations
 
@@ -52,13 +57,14 @@ def parse(base: Path) -> dict:
     ramps = []
     for i in range(rhead["count"]):
         v = RAMP.unpack_from(rdata, HEADER.size + i * RAMP.size)
-        ramps.append({"bytes": list(v[0:2]), "span": list(v[2:4]), "dir": list(v[4:6]),
+        ramps.append({"shape": v[0], "bilinear": v[1], "span": list(v[2:4]), "dir": list(v[4:6]),
                       "normal": list(v[6:9]), "heights": list(v[9:13]), "pos": list(v[13:15])})
     groups = []
     for i in range(ghead["count"]):
         v = GROUP.unpack_from(gdata, HEADER.size + i * GROUP.size)
-        groups.append({"pos": list(v[0:3]), "size": list(v[3:5]), "field_14": [v[5], v[6]],
-                       "first": v[7], "last": v[8], "field_1c": v[9]})
+        groups.append({"origin": list(v[0:2]), "base_height": v[2], "size": list(v[3:5]),
+                       "rotation_sin_cos": [v[5], v[6]],
+                       "first": v[7], "last": v[8], "flags_1c": v[9]})
     runs = sorted((g["first"], g["last"]) for g in groups)
     tiled = bool(runs) and runs[0][0] == 0 and runs[-1][1] == len(ramps) - 1 and all(
         runs[i][1] + 1 == runs[i + 1][0] for i in range(len(runs) - 1))

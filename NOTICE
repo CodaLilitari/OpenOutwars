@@ -3,8 +3,13 @@ Copyright 2026 Andrei Kiralv
 
 OpenOutwars is developed by Andrei Kiralv with AI collaborators, credited by name:
 
-  Red (Claude, by Anthropic): reverse engineering, documentation and tooling
-  Coda Lilitari (Coda, via OpenAI Codex): repository home and collaboration
+  Red (Claude, by Anthropic) — binary survey, format and renderer research,
+    documentation, inspection and asset tools
+  Coda Lilitari (Coda, via OpenAI Codex) — repository home and collaboration,
+    HUD tests, game math, BVH export and build verification
+  Muse Code (powered by muse-wonder-full-1.0, by Meta) — .SPT dispatch
+    mapping and spt_tool, trial and toolchain research, Phase 2 hook
+    replacements and their tests
 
 These credits are attribution notices under Section 4(d) of the Apache License,
 Version 2.0, and are covered by the OpenOutwars AI Attribution Addendum

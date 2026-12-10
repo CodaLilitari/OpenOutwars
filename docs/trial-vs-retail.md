@@ -45,7 +45,16 @@ Data-section strings unique to each build show much of what the differences are 
 
 Retail also imports `lstrcmpiA`, which the trial doesn't. The retail exe contains no DirectPlay lobby registration code; that was presumably the retail installer's job. GOG's installer doesn't do it either (see [multiplayer.md](multiplayer.md)).
 
-Because the trial is the *later* build, some of the 246 differing functions may be bug fixes rather than trial gating. Classifying them is an open task.
+Because the trial is the *later* build, some of the 246 differing functions may be bug fixes rather than trial gating. They were classified on 9 December 2026 by pairing counterparts through the identical anchors around them and sorting each retail-side body by what is provable from the function itself:
+
+| Bucket | Count | How recognised |
+| --- | --- | --- |
+| GOG patch | 13 | contains a known GOG site (the symbol CSV's `GOG:` rows) or the help signature: the trial body references `Outwars.hlp` where the retail body references `outwars.chm`. These are the 17 redirected `WinHelpA` calls, in 11 functions, plus `cd_find_drive_by_label` (26 bytes against the trial's intact 212) and `gog_help_shellexecute`, which has no trial counterpart |
+| Trial gating (string-provable) | 5 | the trial body references trial-only text ("This function is not available in the trial version", the upsell lines, its registry path) or the retail body references omitted content (the movies in `mission_loading_screen`, the five extra network missions, the retail registry key in a function reduced to a stub in the trial) |
+| Layout only | 5 | same byte size and an identical instruction stream once absolute addresses are normalised (the trial's `.bss` sits 0x100000 higher and its data strings sit slightly earlier, so unrelocated absolute operands differ everywhere) |
+| Changed code | 223 | everything else |
+
+The last bucket is the answer to "gating, or fixes?": sampled at instruction level, the largest pairs are the same function with small local edits between the 12 March and 9 April builds — a 512-byte larger stack buffer and an early-out removed in `0x463A08`, resource ids renumbered by 16 throughout `0x4B0480`, a few dozen instructions' difference at function tails (`hierarchy_collide`). Some of the 223 will be trial restrictions with no tell-tale string to find (a locked menu branch looks like any other edit), so 5 is a floor for gating rather than a count, but the samples rule out the bulk being a lock-out sweep: the trial is four more weeks of ordinary development on the same code, with the lock-outs concentrated where the strings say they are.
 
 ## Data
 

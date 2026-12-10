@@ -1,0 +1,274 @@
+/* Parity checks for heightfield_point_test (0x50EE30) over synthetic
+ * opcode-15 grids: bounds, cell/diagonal selection (both flip
+ * forms), missing triangles, the second layer, and the caller's
+ * coordinate shift. Exit code is the number of failed checks. */
+#include "owhook.h"
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+static void expect_i(const char *name, int32_t got, int32_t want)
+{
+    if (got != want) {
+        printf("FAIL %-36s got %d want %d\n", name, (int)got, (int)want);
+        failures++;
+    } else {
+        printf("ok   %-36s\n", name);
+    }
+}
+
+static void expect_plane(const char *name, const int16_t got[4],
+                         int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    if (got[0] != a || got[1] != b || got[2] != c || got[3] != d) {
+        printf("FAIL %-36s got (%d,%d,%d,%d) want (%d,%d,%d,%d)\n", name,
+               got[0], got[1], got[2], got[3], (int)a, (int)b, (int)c, (int)d);
+        failures++;
+    } else {
+        printf("ok   %-36s\n", name);
+    }
+}
+
+/* grid: extent 256x128 at origin (-100, 50); cell shifts 6/6 with
+ * sub-shifts 5/5, so cells are 64 wide and the diagonal test bit is
+ * at 32; cols = 4, rows = 2. */
+static uint8_t grid[0x20 + 8 * 0x28];
+static uint8_t node[8];
+
+static void put32(uint8_t *p, size_t at, uint32_t v) { memcpy(p + at, &v, 4); }
+static uint32_t get32(const uint8_t *p, size_t at)
+{
+    uint32_t v;
+    memcpy(&v, p + at, 4);
+    return v;
+}
+static void put16(uint8_t *p, size_t at, uint16_t v) { memcpy(p + at, &v, 2); }
+
+static void build_grid(int two_layer)
+{
+    int i;
+    size_t stride = two_layer ? 0x28 : 0x14;
+    memset(grid, 0, sizeof grid);
+    put32(grid, 4, 256);
+    put32(grid, 8, 128);
+    put32(grid, 0xC, (uint32_t)-100);
+    put32(grid, 0x10, 50);
+    grid[0x18] = 6;
+    grid[0x19] = 5;
+    grid[0x1A] = 6;
+    grid[0x1B] = 5;
+    grid[0x1C] = two_layer ? 1 : 0;
+    for (i = 0; i < 8; i++) {
+        uint8_t *cell = grid + 0x20 + i * stride;
+        int layer;
+        for (layer = 0; layer < (two_layer ? 2 : 1); layer++) {
+            uint8_t *rec = cell + layer * 0x14;
+            int base = 1000 * (i + 1) + 500 * layer;
+            /* tri A (fx > fy): coeffs +0,+2,+4, const +0x10, flags +6 */
+            put16(rec, 0, (uint16_t)(base + 1));
+            put16(rec, 2, (uint16_t)(base + 2));
+            put16(rec, 4, (uint16_t)(base + 3));
+            put16(rec, 0x10, (uint16_t)(base + 4));
+            rec[6] = 1; /* present, no flip */
+            /* tri B: coeffs +8,+0xA,+0xC, const +0x12, flags +0xE */
+            put16(rec, 8, (uint16_t)(base + 5));
+            put16(rec, 0xA, (uint16_t)(base + 6));
+            put16(rec, 0xC, (uint16_t)(base + 7));
+            put16(rec, 0x12, (uint16_t)(base + 8));
+            rec[0xE] = 1;
+        }
+    }
+    put32(node, 4, (uint32_t)(uintptr_t)grid);
+}
+
+static int32_t query(int32_t x, int32_t y, int32_t shift,
+                     int16_t out1[4], int16_t out2[4])
+{
+    int32_t p[3];
+    p[0] = x;
+    p[1] = y;
+    p[2] = 0;
+    out1[0] = out1[1] = out1[2] = out1[3] = (int16_t)0xEE11;
+    out2[0] = out2[1] = out2[2] = out2[3] = (int16_t)0xEE11;
+    return ow_heightfield_point_test(node, p, shift, out1, out2);
+}
+
+static void hf_call0(uint32_t va) { (void)va; }
+static int32_t hf_regs_count(uint32_t va, ow_cb_args *a)
+{
+    (void)va;
+    (void)a;
+    return 0;
+}
+
+int main(void)
+{
+    int16_t o1[4], o2[4];
+
+    build_grid(0);
+    /* local (10, 8): cell (0,0), sub (0,0): fx=0 <= fy=0 -> tri B */
+    expect_i("cell00 triB ret", query(-90, 58, 0, o1, o2), 1);
+    expect_plane("cell00 triB plane", o1, 1005, 1006, 1007, 1008);
+    /* local (40, 8): sub fx = (40>>5)&1 = 1 > fy 0 -> tri A, same cell */
+    expect_i("cell00 triA ret", query(-60, 58, 0, o1, o2), 1);
+    expect_plane("cell00 triA plane", o1, 1001, 1002, 1003, 1004);
+    /* local (70, 70): cell (1,1) index 5, sub (0,0) -> tri B */
+    expect_i("cell11 ret", query(-30, 120, 0, o1, o2), 1);
+    expect_plane("cell11 plane", o1, 6005, 6006, 6007, 6008);
+    /* flip bit on cell 0: fx inverted, so (40,8) now selects tri B */
+    grid[0x20 + 6] = 1 | 2;
+    expect_i("flip ret", query(-60, 58, 0, o1, o2), 1);
+    expect_plane("flip picks triB", o1, 1005, 1006, 1007, 1008);
+    grid[0x20 + 6] = 1;
+    /* missing tri B -> 0, output untouched */
+    grid[0x20 + 0xE] = 0;
+    expect_i("missing triB ret", query(-90, 58, 0, o1, o2), 0);
+    expect_plane("missing triB untouched", o1,
+                 (int16_t)0xEE11, (int16_t)0xEE11,
+                 (int16_t)0xEE11, (int16_t)0xEE11);
+    grid[0x20 + 0xE] = 1;
+
+    /* bounds: strictly outside fails, edges are inclusive */
+    expect_i("west outside", query(-101, 58, 0, o1, o2), 0);
+    expect_i("east outside", query(157, 58, 0, o1, o2), 0);
+    expect_i("south outside", query(-90, 49, 0, o1, o2), 0);
+    expect_i("north outside", query(-90, 179, 0, o1, o2), 0);
+    expect_i("origin corner in", query(-100, 50, 0, o1, o2), 1);
+    expect_i("south edge in", query(-90, 50, 0, o1, o2), 1);
+
+    /* caller shift 1: totals 7 -> cell 128, cols 2; local (70,70)
+     * is cell (0,0), sub masks (1<<(7-5))-1 = 3, sub (2,2):
+     * fx 2 <= fy 2 -> tri B of cell 0 */
+    expect_i("shift1 ret", query(-30, 120, 1, o1, o2), 1);
+    expect_plane("shift1 cell0 triB", o1, 1005, 1006, 1007, 1008);
+
+    /* two layers, stride 0x28 */
+    build_grid(1);
+    expect_i("two-layer ret", query(-90, 58, 0, o1, o2), 1);
+    expect_plane("layer1 plane", o1, 1005, 1006, 1007, 1008);
+    expect_plane("layer2 plane", o2, 1505, 1506, 1507, 1508);
+    /* layer-2 triangle missing: result 0, layer 1 still written */
+    grid[0x20 + 0x14 + 0xE] = 0;
+    expect_i("layer2 missing ret", query(-90, 58, 0, o1, o2), 0);
+    expect_plane("layer1 still written", o1, 1005, 1006, 1007, 1008);
+    expect_plane("layer2 untouched", o2,
+                 (int16_t)0xEE11, (int16_t)0xEE11,
+                 (int16_t)0xEE11, (int16_t)0xEE11);
+
+    /* ---- cell ray test ---- */
+    {
+        static uint8_t ray[0x58];
+        static uint8_t cellbuf[0x28];
+        float half = 0.5f;
+        uint32_t tbits;
+        memcpy(&tbits, &half, 4);
+        build_grid(1);
+        memset(ray, 0, sizeof ray);
+        memset(cellbuf, 0, sizeof cellbuf);
+        put32(ray, 4, (uint32_t)(uintptr_t)cellbuf);
+        put32(ray, 0x50, (uint32_t)(uintptr_t)grid);
+        put32(ray, 8, 0);
+        put32(ray, 0xC, 200);
+        put32(ray, 0x10, 0);
+        put32(ray, 0x14, 100);
+        {
+            float f[8] = {10.0f, 20.0f, 30.0f, -1.0f,
+                          -1.0f, -1.0f, 200.0f, 100.0f};
+            memcpy(ray + 0x2C, f, sizeof f);
+        }
+        cellbuf[6] = 1;
+        put16(cellbuf, 0, 1);
+        put16(cellbuf, 2, 1);
+        put16(cellbuf, 4, 1);
+        /* A = 60, B = -60, t = 0.5; iu = 110, iv = 70 */
+        expect_i("ray tri1 hit", ow_heightfield_cell_ray_test(ray), 1);
+        expect_i("ray tri1 cell",
+                 (int32_t)get32(ray, 0x1C)
+                     == (int32_t)(uintptr_t)cellbuf,
+                 1);
+        expect_i("ray tri1 t", (int32_t)get32(ray, 0x18),
+                 (int32_t)tbits);
+
+        /* narrower u bound: diagonal sends tri1 to tri2 */
+        memset(ray + 0x18, 0, 8);
+        put32(ray, 0xC, 100);
+        {
+            float e = 100.0f;
+            memcpy(ray + 0x44, &e, 4);
+        }
+        cellbuf[0xE] = 1;
+        put16(cellbuf, 8, 1);
+        put16(cellbuf, 0xA, 1);
+        put16(cellbuf, 0xC, 1);
+        expect_i("ray tri2 hit", ow_heightfield_cell_ray_test(ray), 1);
+        expect_i("ray tri2 cell",
+                 (int32_t)get32(ray, 0x1C)
+                     == (int32_t)(uintptr_t)(cellbuf + 8),
+                 1);
+
+        /* plane miss: h = 1 makes B >= 0 */
+        put16(cellbuf, 0x10, 1);
+        put16(cellbuf, 0x12, 1);
+        expect_i("ray plane miss", ow_heightfield_cell_ray_test(ray),
+                 0);
+        put16(cellbuf, 0x10, 0);
+        put16(cellbuf, 0x12, 0);
+
+        /* layer 2 nearer hit replaces */
+        put32(ray, 0xC, 200);
+        {
+            float e = 200.0f;
+            memcpy(ray + 0x44, &e, 4);
+        }
+        cellbuf[0x14 + 6] = 1;
+        put16(cellbuf, 0x14 + 0, 2);
+        put16(cellbuf, 0x14 + 2, 2);
+        put16(cellbuf, 0x14 + 4, 2);
+        expect_i("ray layer2 hit", ow_heightfield_cell_ray_test(ray),
+                 1);
+        expect_i("ray layer2 cell",
+                 (int32_t)get32(ray, 0x1C)
+                     == (int32_t)(uintptr_t)(cellbuf + 0x14),
+                 1);
+    }
+
+    /* ---- hierarchy_raycast smoke ---- */
+    {
+        static uint8_t rb[0x4000];
+        static uint8_t sc[0x100];
+        static uint8_t nodebuf[0x200];
+        static const uint8_t *cur_a;
+        static const uint8_t *cur_b;
+        static int32_t scale_v;
+        ow_raycast_globals rg;
+        static int32_t rcalls;
+        ow_raycast_ops rops;
+        static const int32_t from[3] = {0, 0, 0};
+        static const int32_t to[3] = {3000, 4000, 0};
+        int32_t ret;
+        memset(rb, 0x5A, sizeof rb);
+        memset(sc, 0, sizeof sc);
+        memset(nodebuf, 0, sizeof nodebuf);
+        cur_a = nodebuf; /* identity path */
+        cur_b = NULL;
+        rg.result = rb;
+        rg.scratch = sc;
+        rg.node_cur_a = &cur_a;
+        rg.node_cur_b = &cur_b;
+        rg.scale_52d218 = &scale_v;
+        rops.call0 = hf_call0;
+        rops.call_regs = hf_regs_count;
+        rcalls = 0;
+        (void)rcalls;
+        ret = ow_hierarchy_raycast(0, from, to, nodebuf, 0, 0, &rg,
+                                   &rops);
+        expect_i("raycast ret is result",
+                 ret == (int32_t)(uintptr_t)rb, 1);
+        expect_i("raycast result clear", (int32_t)get32(rb, 0), 0);
+        expect_i("raycast len stored", (int32_t)get32(sc, 4), 5000);
+    }
+
+    printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
+    return failures;
+}

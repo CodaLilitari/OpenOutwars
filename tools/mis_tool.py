@@ -153,6 +153,17 @@ def describe_trigger(t: dict) -> str:
 ACTION_KINDS = ("multi-media", "model", "unit", "flag", "counter", "switch",
                 "end mission", "start countdown")
 
+# Multi-media effect ids (p1 == 2), from the jump table at 0x484EA8 in action_run;
+# sound_event is 0x4AEC04 (mode in EDX), sound_play is 0x4AE6B4 (id at 0xFA265C).
+EFFECTS = {0: "set nuke flag", 1: "destroy all structures", 2: "sound event 4",
+           3: "sound event 6", 4: "sound event 1", 5: "blow tower",
+           6: "set bombs flag", 7: "lightning on", 8: "force fields on",
+           9: "sound event 2", 10: "take mines", 11: "comets on",
+           12: "turn off jets", 13: "sound event 7",
+           14: "positional sound 0x9E", 15: "sound event 3",
+           16: "sound event 5", 17: "IDU pickup sounds",
+           18: "positional sound 0x8C"}
+
 
 def describe_action(a: dict) -> str:
     k, (p0, p1, p2, p3) = a["kind"], a["params"]
@@ -161,7 +172,8 @@ def describe_action(a: dict) -> str:
         if p1 == 1:
             return f"audio clip {p0}"
         if p1 == 2:
-            return f"effect {p0}"              # the Builder's "play animation"
+            return f"effect {p0}" + (f" ({EFFECTS[p0]})" if p0 in EFFECTS else "") \
+                # the Builder's "play animation"; table in docs/data-files.md
         if p1 == 0:
             return f"movie {p0}, which the game shows as {text}"
         return text
