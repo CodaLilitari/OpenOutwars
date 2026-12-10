@@ -4593,4 +4593,105 @@ void ow_main_menu_event_handler(int32_t arg0,
                                 const ow_menu_globals *g,
                                 const ow_menu_ops *ops);
 
+/* mission.c: mission_loading_screen (0x48BAF0), batch
+ * 141 - despite the name this is the WinMain body
+ * (argc in EAX, argv in EDX, called once from the
+ * CRT glue at 0x4D981E): .mml/.cmp state init
+ * through 0x41EC88/0x41E6EC (both preserve EDX, so
+ * 0xA045A4 receives the 0xA045A8 object address),
+ * ddraw_init/display_set_field6c/display_set_mode
+ * bring-up, then, on success, the GDI font build
+ * (string ids through the replaced ow_string_load,
+ * atoi 0x4F396B sizes, GetDC + EnumFontFamiliesA
+ * with the game callback at 0x48DCC0 probing the
+ * configured face then 0x7943/Verdana/Arial Bold/
+ * Arial, three CreateFontA handles into
+ * 0xA04720..), QSWaveMixSetRoomSize through the
+ * QMIXER IAT slot, the command-line scan (- or /
+ * then G/g to byte 0xF84731, N/n to byte
+ * 0xF84730), then either the intro tail when the
+ * mission name copied from 0x52334D still equals
+ * the string at 0x52334E (the 300-byte movie
+ * templates at 0x529DDC/0x529F08 through the
+ * 0x500764 player gated on 0x4DA52C and both
+ * switch bytes clear, SHELLDB\OUTLOGO.pcx through
+ * the 0x4F3Exx loaders and the 0x48BA44 timed
+ * wait) or the direct mission load (name to
+ * 0xA04608, alloc/read/entities/free, fog from the
+ * world fields like mission_start, units_load
+ * with the never-set local flag byte, ramps, the
+ * oasis04/05/07 remap, mission_load_text, and the
+ * one-time audio init loop 0..28). Returns the
+ * display error word, else 0 (the intro tail's
+ * ECX residue collapses to 0). The FA265C word
+ * keeps the 0x7B the original carries in ECX
+ * across the ECX-preserving 0x4AE040/0x4B63A8/
+ * 0x4CD22C calls. */
+typedef struct {
+    int32_t *state_slot;      /* 0xA045A4 */
+    int32_t state_obj;        /* 0xA045A8 value */
+    int32_t state_aux;        /* 0xA045AC value */
+    int32_t mml_obj;          /* 0x647048 value */
+    int32_t cmp_obj;          /* 0x64348C value */
+    int32_t *display_slot;    /* 0x135638C */
+    int32_t display_obj;      /* 0x1356390 value */
+    int32_t display_dev;      /* 0x1353B38 value */
+    int32_t *imm_ctx;         /* 0xF8472C */
+    uint8_t *cd_flag;         /* 0x1285594 */
+    const char *gry_name;     /* 0x523329 */
+    int32_t *sound_word;      /* 0xFA265C */
+    int32_t *sound_zero;      /* 0xFA2668 */
+    int32_t *fonts;           /* 0xA04720, 3 handles */
+    void *string_handle;      /* 0x12B20F8 value */
+    const int32_t *qmfx_slot; /* 0xFA38C8 */
+    const char *name_src;     /* 0x52334D */
+    const char *name_cmp;     /* 0x52334E */
+    uint8_t *flag_n;          /* 0xF84730 */
+    uint8_t *flag_g;          /* 0xF84731 */
+    int32_t net_obj;          /* 0x71BED4 value */
+    int32_t *movie_avail;     /* 0x529DD8 */
+    const uint8_t *movie1_tpl; /* 0x529DDC, 300 bytes */
+    const uint8_t *movie2_tpl; /* 0x529F08, 300 bytes */
+    int32_t pcx_vtbl;         /* 0x526778 value */
+    const char *logo_pcx;     /* 0x52334F */
+    int32_t *logo_done;       /* 0xF8C2D8 */
+    char *mission_name;       /* 0xA04608 */
+    uint8_t *rand_byte;       /* 0xA04635 */
+    const void *startup_ptr;  /* 0x44425C */
+    int32_t setup_obj;        /* 0xA045C8 value */
+    uint8_t *world_struct;    /* 0x64B5FC */
+    uint8_t **g_world;        /* 0x656B48 */
+    char *rpc_path;           /* 0xA04120 */
+    char *gpc_path;           /* 0xA040A0 */
+    uint8_t *byte_f8c2d0;     /* 0xF8C2D0 */
+    int32_t *inited;          /* 0xA043A0 */
+    const int32_t *net_eaa8;  /* 0x71EAA8 */
+    int32_t screen_obj;       /* 0xF84C18 value */
+} ow_loading_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*call0)(uint32_t va);
+    uint8_t *(*world_get)(void);           /* 0x4843D4 */
+    int32_t (*imm_associate)(int32_t hwnd); /* game thunk 0x51D89A */
+    int32_t (*get_dc)(void);
+    void (*enum_fonts)(int32_t hdc, const char *face,
+                       int32_t *found);     /* cb 0x48DCC0 */
+    void (*release_dc)(int32_t hdc);
+    int32_t (*create_font)(int32_t height, int32_t width,
+                           int32_t weight, int32_t charset,
+                           const char *face);
+    void (*delete_object)(int32_t obj);
+    void (*qmfx_room)(int32_t session);    /* IAT 0x1410964 */
+    int32_t (*movie_play)(uint8_t *cfg, int32_t ebx); /* 0x500764 */
+    void (*wait_pair)(int32_t a, int32_t b);          /* 0x48BA44 */
+    void (*fog_range)(float range);                   /* 0x4E7EA8 */
+    void (*fog_factors)(float x, float y, float z);   /* 0x4E7F2C */
+} ow_loading_ops;
+
+int32_t ow_mission_loading_screen(int32_t argc, char **argv,
+                                  const ow_loading_globals *g,
+                                  const ow_loading_ops *ops,
+                                  const ow_string_load_ops *sops);
+
 #endif /* OWHOOK_H */

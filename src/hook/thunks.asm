@@ -6286,5 +6286,24 @@ ow_hook_main_menu_event_handler_ proc near
         ret     10h                  ; and the real args, like the game
 ow_hook_main_menu_event_handler_ endp
 
+        extern ow_mission_loading_screen_win32 : proc ; EAX argc, EDX argv
+        public ow_hook_mission_loading_screen_
+ow_hook_mission_loading_screen_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_mission_loading_screen_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_mission_loading_screen_ endp
+
 _TEXT   ends
         end

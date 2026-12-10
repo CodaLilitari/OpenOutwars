@@ -7838,3 +7838,335 @@ brief_setup:
         (void)lt_call(ops, 0x4CC38C, 0, 0, 0, 0);
     }
 }
+
+/* mission_loading_screen (0x48BAF0), batch 141: see owhook.h. */
+
+static int32_t ld_regs(const ow_loading_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t ld_ptr(const void *p)
+{
+    return (int32_t)(uintptr_t)p;
+}
+
+static int32_t ld_atoi(const char *s)
+{
+    int32_t sign = 1, v = 0;
+    while (*s == ' ' || (*s >= '\t' && *s <= '\r'))
+        s++;
+    if (*s == '-' || *s == '+') {
+        if (*s == '-')
+            sign = -1;
+        s++;
+    }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return v * sign;
+}
+
+static void ld_delete_fonts(const ow_loading_globals *g,
+                            const ow_loading_ops *ops)
+{
+    int32_t i;
+    for (i = 0; i < 3; i++) {
+        if (g->fonts[i] != 0) {
+            ops->delete_object(g->fonts[i]);
+            g->fonts[i] = 0;
+        }
+    }
+}
+
+int32_t ow_mission_loading_screen(int32_t argc, char **argv,
+                                  const ow_loading_globals *g,
+                                  const ow_loading_ops *ops,
+                                  const ow_string_load_ops *sops)
+{
+    /* the 0x7D0 original frame, by buffer */
+    uint8_t movie1[300], units_name[300], name2[300], name[300];
+    uint8_t movie2[300], pcx[0xB8];
+    char face[0x80], sb[20], sc[20], sd[20], se[20];
+    char env_name[0x50];
+    int32_t flag1 = 0, flag2 = 0; /* zeroed locals, never set */
+    int32_t err, r, i;
+
+    (void)ld_regs(ops, 0x41EC88, g->mml_obj, g->state_obj, 0, 0);
+    (void)ld_regs(ops, 0x41E6EC, g->cmp_obj, 0, g->display_obj, 0);
+    /* both callees preserve EDX: the slot takes the object address */
+    *g->state_slot = g->state_obj;
+    *g->display_slot = g->display_obj;
+    err = ld_regs(ops, 0x4EE4AC, g->display_dev, 0, 0, 0);
+    if (err == 0) {
+        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 0, 0x1E0, 0x10);
+        err = ld_regs(ops, 0x4EED54, g->display_dev, 0x280, 0x1E0,
+                      0x10);
+        if (err == 0) {
+            ops->call0(0x4E7308);
+            ops->call0(0x4E6FF0);
+            ops->call0(0x4CC210);
+            err = 0;
+        }
+    }
+    if (err != 0)
+        return err;
+
+    ops->call0(0x4CDA34);
+    r = ld_regs(ops, 0x4D99A0, 0, 0, 0, 0);
+    *g->imm_ctx = ops->imm_associate(r);
+    r = ld_regs(ops, 0x47AE18, 0, 0, 0, 0);
+    (void)ld_regs(ops, 0x47AE10, 0, r, 0, 0);
+    ops->call0(0x4CE038);
+    ops->call0(0x4FEEB0);
+    (void)ld_regs(ops, 0x4FF990, g->state_aux, 0, 0, 0);
+    if (ld_regs(ops, 0x4CF968, *g->display_slot, 0, 0, 0) != 0)
+        *g->cd_flag = 1;
+    (void)ld_regs(ops, 0x4AE040, *g->state_slot, ld_ptr(g->gry_name),
+                  0, 0x7B);
+    (void)ld_regs(ops, 0x4B63A8, *g->state_slot, 0, 0, 0);
+    ops->call0(0x4CD22C);
+    *g->sound_word = 0x7B; /* ECX carried across the three calls */
+    *g->sound_zero = 0;
+    (void)ld_regs(ops, 0x4AE6B4, 0, 0, 0, 0);
+    ops->call0(0x4CD22C);
+    ld_delete_fonts(g, ops);
+
+    /* the GDI font build */
+    {
+        int32_t charset, height, width, weight, hdc, found = 0;
+        (void)ow_string_load(g->string_handle, 0x7942, se, 0x14,
+                             NULL, sops);
+        charset = ld_atoi(se);
+        (void)ow_string_load(g->string_handle, 0xA3, face, 0x80,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xA4, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xA7, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xAC, sd, 0x14,
+                             NULL, sops);
+        height = ld_atoi(sb);
+        width = ld_atoi(sc);
+        weight = ld_atoi(sd);
+        hdc = ops->get_dc();
+        ops->enum_fonts(hdc, face, &found);
+        if (!found) {
+            (void)ow_string_load(g->string_handle, 0x7943, face,
+                                 0x80, NULL, sops);
+            ops->enum_fonts(hdc, face, &found);
+            if (!found) {
+                strcpy(face, "Verdana");
+                ops->enum_fonts(hdc, face, &found);
+                if (!found) {
+                    strcpy(face, "Arial Bold");
+                    ops->enum_fonts(hdc, face, &found);
+                    if (!found) {
+                        strcpy(face, "Arial");
+                        ops->enum_fonts(hdc, face, &found);
+                    }
+                }
+            }
+        }
+        ops->release_dc(hdc);
+        g->fonts[0] = ops->create_font(height, width, weight,
+                                       charset, face);
+        (void)ow_string_load(g->string_handle, 0xA5, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xA8, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xAD, sd, 0x14,
+                             NULL, sops);
+        g->fonts[1] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
+                                       ld_atoi(sd), charset, face);
+        (void)ow_string_load(g->string_handle, 0xA6, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xA9, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(g->string_handle, 0xAE, sd, 0x14,
+                             NULL, sops);
+        g->fonts[2] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
+                                       ld_atoi(sd), charset, face);
+    }
+    (void)ld_regs(ops, 0x4578A0, g->fonts[2], 1, 0, 0);
+    ops->call0(0x41EF00);
+    ops->call0(0x4EDE18);
+    ops->call0(0x4CC9E0);
+    ops->call0(0x4E08D4);
+    ops->call0(0x4DF75C);
+    r = ld_regs(ops, 0x4CC318, 0, 0, 0, 0);
+    (void)ld_regs(ops, 0x4C65FD, r, 0, 0, 0);
+    ops->call0(0x47AE20);
+    (void)ld_regs(ops, 0x4B34E4, *g->state_slot, 0, 0, 0);
+
+    ops->qmfx_room(*g->qmfx_slot);
+    ops->call0(0x415B68);
+    ops->call0(0x414F30);
+    ops->call0(0x4359DC);
+    strcpy((char *)name, g->name_src);
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] == '/' || a[0] == '-') {
+            if (a[1] == 'G' || a[1] == 'g')
+                *g->flag_g = 1;
+            else if (a[1] == 'N' || a[1] == 'n')
+                *g->flag_n = 1;
+        }
+    }
+    (void)ld_regs(ops, 0x4E7B1C, 0, ld_ptr(g->name_cmp), 0, 0);
+
+    if (strcmp((char *)name, g->name_cmp) == 0) {
+        /* intro tail: movies, then the logo pcx */
+        int32_t play = 0;
+        uint8_t *obj;
+        r = ld_regs(ops, 0x4F3EA0, ld_ptr(pcx), 0, 0, 0);
+        obj = (uint8_t *)(uintptr_t)(uint32_t)r;
+        memcpy(obj + 0x34, &g->pcx_vtbl, 4);
+        *g->movie_avail = ld_regs(ops, 0x4DA52C, g->net_obj, 0, 0, 0);
+        if (*g->movie_avail != 0 && *g->flag_n == 0 &&
+            *g->flag_g == 0) {
+            memcpy(movie1, g->movie1_tpl, 300);
+            (void)ld_regs(ops, 0x4D0488, *g->display_slot, 0, 0, 0);
+            (void)ld_regs(ops, 0x4E7640, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x4E7B1C, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x5001DC, 1, 0, 0, 0);
+            play = ops->movie_play(movie1, 0);
+            (void)ld_regs(ops, 0x5001DC, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x4D03D4, *g->display_slot, 0, 0, 0);
+            ops->call0(0x4CDD80);
+            ops->call0(0x4CDC24);
+            if (play < 2) {
+                memcpy(movie2, g->movie2_tpl, 300);
+                (void)ld_regs(ops, 0x4D0488, *g->display_slot, 0,
+                              0, 0);
+                (void)ld_regs(ops, 0x4E7640, 0, 0, 0, 0);
+                (void)ld_regs(ops, 0x5001DC, 1, 0, 0, 0);
+                (void)ops->movie_play(movie2, 0x2C);
+                (void)ld_regs(ops, 0x5001DC, 0, 0, 0, 0);
+                (void)ld_regs(ops, 0x4D03D4, *g->display_slot, 0,
+                              0, 0);
+                ops->call0(0x4CDD80);
+                ops->call0(0x4CDC24);
+            }
+            (void)ld_regs(ops, 0x4E7B1C, 1, 0, 0, 0);
+        }
+        if (play < 2) {
+            (void)ld_regs(ops, 0x4F3EE0, ld_ptr(pcx),
+                          ld_ptr(g->logo_pcx), 0, 0);
+            (void)ld_regs(ops, 0x4F401C, ld_ptr(pcx), 0, 0, 0);
+            ops->call0(0x4E74C0);
+            *g->logo_done = 1;
+            (void)ld_regs(ops, 0x4AE960, *g->state_slot, 0, 0, 0);
+            ops->wait_pair(0, 0x40000000);
+            (void)ld_regs(ops, 0x4F4004, ld_ptr(pcx), 0, 0, 0);
+        }
+        (void)ld_regs(ops, 0x4E7B1C, 1, 0, 0, 0);
+        (void)ld_regs(ops, 0x4D94B0, 0, 0, 0, 1);
+        ops->call0(0x4C4ECC);
+        /* EDX here is the ECX residue of 0x4C4ECC in the
+         * original; its pre-call value 1 stands in. */
+        (void)ld_regs(ops, 0x4F3ECC, ld_ptr(pcx), 1, 0, 0);
+        return 0;
+    }
+
+    /* direct mission load */
+    {
+        uint8_t *world, *w2;
+        float fa, fb, fc;
+        int32_t range_i, lo, hi;
+        int16_t wv;
+        strcpy(g->mission_name, (char *)name);
+        *g->rand_byte =
+            (uint8_t)(ld_regs(ops, 0x4C65D9, 0, 0, 0, 0) & 1);
+        ops->call0(0x4521B4);
+        ops->call0(0x4265E8);
+        ops->call0(0x448BA0);
+        ops->call0(0x41D6E0);
+        (void)ld_regs(ops, 0x4CCAF8, ld_ptr(g->startup_ptr), 0, 0, 0);
+        (void)ld_regs(ops, 0x48B5DC, g->setup_obj, 0, 0, 0);
+        ops->call0(0x48288C);
+        (void)ld_regs(ops, 0x482810, ld_ptr(name), 0, 0, 0);
+        ops->call0(0x483258);
+        ops->call0(0x48289C);
+        world = ops->world_get();
+        ms_clamp_float(world, 0x3BB4);
+        ms_clamp_float(world, 0x3BBC);
+        ms_clamp_float(world, 0x3BB8);
+        (void)ld_regs(ops, 0x4E7DB4, world[0x3BAA], 0, 0, 0);
+        (void)ld_regs(ops, 0x4E7DF0, world[0x3BAB], world[0x3BAC],
+                      world[0x3BAD], 0);
+        memcpy(&range_i, world + 0x3BB0, 4);
+        ops->fog_range((float)range_i);
+        fa = ms_float_at(world, 0x3BBC);
+        fb = ms_float_at(world, 0x3BB8);
+        fc = ms_float_at(world, 0x3BB4);
+        ops->fog_factors(
+            (float)((2.0 * (double)fb / (double)fa) / (double)fc),
+            fb, fa);
+        (void)ld_regs(ops, 0x4EE4AC, g->display_dev, 1, 0, 0);
+        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 1, 0, 0);
+        ops->call0(0x46D580);
+        (void)ld_regs(ops, 0x48CFB0, ld_ptr(world), 1, 0, 0);
+        (void)ld_regs(ops, 0x48C6A8, flag1, ld_ptr(units_name), 0, 0);
+        if (flag2 == 0)
+            strcpy((char *)name2, (char *)name);
+        *g->g_world = g->world_struct;
+        (void)ld_regs(ops, 0x4EC950, ld_ptr(g->world_struct), 0, 0, 0);
+        w2 = ops->world_get();
+        strcpy(g->rpc_path, "STRUCTS\\");
+        strcat(g->rpc_path, (const char *)w2);
+        strcat(g->rpc_path, ".RPC");
+        w2 = ops->world_get();
+        strcpy(g->gpc_path, "STRUCTS\\");
+        strcat(g->gpc_path, (const char *)w2);
+        strcat(g->gpc_path, ".GPC");
+        (void)ld_regs(ops, 0x4EC994, ld_ptr(*g->g_world),
+                      ld_ptr(g->gpc_path), ld_ptr(g->rpc_path), 0);
+        ops->call0(0x435668);
+        strcpy(env_name, (const char *)world);
+        if (ow_ff_stricmp(env_name, "oasis05") == 0)
+            strcpy(env_name, "oasis04");
+        else if (ow_ff_stricmp(env_name, "oasis04") == 0)
+            strcpy(env_name, "oasis07");
+        (void)ld_regs(ops, 0x4B3544, *g->state_slot, 0,
+                      ld_ptr(g->rpc_path), 0);
+        *g->byte_f8c2d0 = world[0x30B4];
+        memcpy(&wv, world + 0x3BD4, 2);
+        lo = wv;
+        memcpy(&wv, world + 0x3BD6, 2);
+        hi = wv;
+        (void)ld_regs(ops, 0x4B34E4, *g->state_slot, lo, hi, 0);
+        (void)ld_regs(ops, 0x4B63B4, *g->state_slot,
+                      ld_ptr(env_name), 0, 0);
+        ops->call0(0x47916C);
+        ops->call0(0x4D3F64);
+        ops->call0(0x46D6B8);
+        if (*g->inited == 0) {
+            ops->call0(0x4663A0);
+            if ((ld_regs(ops, 0x455578, 0, 0, 0, 0) & 0xFF) != 0 &&
+                *g->net_eaa8 != 0)
+                (void)ld_regs(ops, 0x4F6D9C, *g->net_eaa8, 0, 0, 0);
+            (void)ld_regs(ops, 0x49BBE0, g->screen_obj, 0, 0, 0);
+            ld_delete_fonts(g, ops);
+            ops->call0(0x4D3F64);
+            (void)ld_regs(ops, 0x4FEF60, g->state_aux, 0, 0, 0);
+            for (i = 0; i <= 28; i++)
+                (void)ld_regs(ops, 0x4B678C, *g->state_slot, i, 0, 0);
+            (void)ld_regs(ops, 0x4B3544, *g->state_slot, 0, 0, 0);
+            (void)ld_regs(ops, 0x4CFF9C, *g->display_slot, 1, 0, 0);
+            ops->call0(0x4E7484);
+            (void)ld_regs(ops, 0x4EE968, g->display_dev, 0, 0, 1);
+            *g->inited = 1;
+        }
+    }
+    return 0;
+}

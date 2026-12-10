@@ -324,6 +324,7 @@ static void snd124_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void loadtext139_cases(void);
+static void loadscr141_cases(void);
 
 int main(int argc, char **argv)
 {
@@ -482,6 +483,7 @@ int main(int argc, char **argv)
     sp90_cases();
     snd88_cases();
     loadtext139_cases();
+    loadscr141_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
@@ -5278,4 +5280,395 @@ static void loadtext139_cases(void)
     expect_i("lt139 shift timer",
              (int32_t)lz9_rd32(lz9_q, 0x10), 100);
     expect_i("lt139 shift byte", lz9_q[0x14], 9);
+}
+
+/* ---- batch 141: mission_loading_screen over fakes ---- */
+static int32_t ls1_state_slot, ls1_disp_slot, ls1_imm, ls1_sword,
+    ls1_szero, ls1_fonts[3], ls1_qmfx, ls1_avail, ls1_logo_done,
+    ls1_inited, ls1_eaa8;
+static uint8_t ls1_cd, ls1_fn, ls1_fg, ls1_randb, ls1_fb0;
+static uint8_t ls1_world[0x3C00], ls1_wstruct[16], ls1_tpl1[300],
+    ls1_tpl2[300], ls1_pcxobj[0x40];
+static char ls1_mname[300], ls1_rpc[300], ls1_gpc[300], ls1_named[64];
+static uint8_t *ls1_gworld;
+static ow_loading_globals LSG;
+static uint32_t ls1_calls[512];
+static int ls1_ncalls, ls1_ids[32], ls1_nids;
+static int32_t ls1_ddraw_seq[4], ls1_ddraw_i, ls1_mode_r, ls1_cf_r,
+    ls1_avail_r, ls1_play_r, ls1_net_r, ls1_seed_seen, ls1_imm_arg;
+static int ls1_enum_n, ls1_enum_hit, ls1_font_n, ls1_del_n, ls1_del_last,
+    ls1_rel_n, ls1_play_n, ls1_wait_n, ls1_loop_n;
+static int32_t ls1_font_args[3][4], ls1_play_ebx[2], ls1_wait_a,
+    ls1_wait_b, ls1_room_sess, ls1_loop_last;
+static char ls1_font_face[3][32], ls1_enum_face[6][32];
+static float ls1_frange, ls1_ffx, ls1_ffy, ls1_ffz;
+static const char *ls1_src;
+
+static void ls1_log(uint32_t va)
+{
+    if (ls1_ncalls < 512)
+        ls1_calls[ls1_ncalls++] = va;
+}
+static int ls1_count(uint32_t va)
+{
+    int i, n = 0;
+    for (i = 0; i < ls1_ncalls; i++)
+        if (ls1_calls[i] == va)
+            n++;
+    return n;
+}
+static int32_t ls1_call_regs(uint32_t va, ow_cb_args *a)
+{
+    ls1_log(va);
+    if (va == 0x4EE4ACu)
+        return ls1_ddraw_seq[ls1_ddraw_i < 4 ? ls1_ddraw_i++ : 3];
+    if (va == 0x4EED54u)
+        return ls1_mode_r;
+    if (va == 0x4D99A0u)
+        return 0x111;
+    if (va == 0x47AE18u)
+        return 0x222;
+    if (va == 0x4CF968u)
+        return ls1_cf_r;
+    if (va == 0x4CC318u)
+        return 777;
+    if (va == 0x4C65FDu)
+        ls1_seed_seen = a->eax;
+    if (va == 0x4F3EA0u)
+        return (int32_t)(uintptr_t)ls1_pcxobj;
+    if (va == 0x4DA52Cu)
+        return ls1_avail_r;
+    if (va == 0x4C65D9u)
+        return 5;
+    if (va == 0x455578u)
+        return ls1_net_r;
+    if (va == 0x4B63B4u)
+        strcpy(ls1_named, (const char *)(uintptr_t)a->edx);
+    if (va == 0x4B678Cu) {
+        ls1_loop_n++;
+        ls1_loop_last = a->edx;
+    }
+    return 0;
+}
+static void ls1_call0(uint32_t va)
+{
+    ls1_log(va);
+}
+static uint8_t *ls1_world_get(void)
+{
+    return ls1_world;
+}
+static int32_t ls1_imm_fn(int32_t hwnd)
+{
+    ls1_imm_arg = hwnd;
+    return 0x333;
+}
+static int32_t ls1_get_dc(void)
+{
+    return 99;
+}
+static void ls1_enum(int32_t hdc, const char *face, int32_t *found)
+{
+    (void)hdc;
+    if (ls1_enum_n < 6)
+        strcpy(ls1_enum_face[ls1_enum_n], face);
+    if (ls1_enum_n == ls1_enum_hit)
+        *found = 1;
+    ls1_enum_n++;
+}
+static void ls1_rel_dc(int32_t hdc)
+{
+    (void)hdc;
+    ls1_rel_n++;
+}
+static int32_t ls1_create_font(int32_t h, int32_t w, int32_t wt,
+                               int32_t cs, const char *face)
+{
+    int i = ls1_font_n < 3 ? ls1_font_n : 2;
+    ls1_font_args[i][0] = h;
+    ls1_font_args[i][1] = w;
+    ls1_font_args[i][2] = wt;
+    ls1_font_args[i][3] = cs;
+    strcpy(ls1_font_face[i], face);
+    return 1000 + ls1_font_n++;
+}
+static void ls1_del_obj(int32_t o)
+{
+    ls1_del_n++;
+    ls1_del_last = o;
+}
+static void ls1_room(int32_t s)
+{
+    ls1_room_sess = s;
+}
+static int32_t ls1_play(uint8_t *cfg, int32_t ebx)
+{
+    if (ls1_play_n < 2)
+        ls1_play_ebx[ls1_play_n] = ebx;
+    ls1_play_n++;
+    (void)cfg;
+    return ls1_play_r;
+}
+static void ls1_wait(int32_t a, int32_t b)
+{
+    ls1_wait_n++;
+    ls1_wait_a = a;
+    ls1_wait_b = b;
+}
+static void ls1_fog_range(float r)
+{
+    ls1_frange = r;
+}
+static void ls1_fog_factors(float x, float y, float z)
+{
+    ls1_ffx = x;
+    ls1_ffy = y;
+    ls1_ffz = z;
+}
+static const ow_loading_ops ls1_ops = {
+    ls1_call_regs, ls1_call0, ls1_world_get, ls1_imm_fn, ls1_get_dc,
+    ls1_enum, ls1_rel_dc, ls1_create_font, ls1_del_obj, ls1_room,
+    ls1_play, ls1_wait, ls1_fog_range, ls1_fog_factors
+};
+
+static int32_t ls1_str_load(void *h, int32_t id, char *buf,
+                            int32_t len)
+{
+    const char *s = "?";
+    (void)h;
+    (void)len;
+    if (ls1_nids < 32)
+        ls1_ids[ls1_nids++] = id;
+    switch (id) {
+    case 0x7942: s = "2"; break;
+    case 0xA3: s = "MyFace"; break;
+    case 0x7943: s = "AltFace"; break;
+    case 0xA4: s = "10"; break;
+    case 0xA7: s = "20"; break;
+    case 0xAC: s = "700"; break;
+    case 0xA5: s = "11"; break;
+    case 0xA8: s = "21"; break;
+    case 0xAD: s = "701"; break;
+    case 0xA6: s = "12"; break;
+    case 0xA9: s = "22"; break;
+    case 0xAE: s = "702"; break;
+    default: break;
+    }
+    strcpy(buf, s);
+    return (int32_t)strlen(s);
+}
+static int32_t ls1_str_fmt(const char *f, char *buf, int32_t len,
+                           const void *args)
+{
+    (void)len;
+    (void)args;
+    strcpy(buf, f);
+    return (int32_t)strlen(f);
+}
+static const ow_string_load_ops ls1_sops = { ls1_str_load,
+                                             ls1_str_fmt };
+
+static void ls1_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static int32_t ls1_fbits(float f)
+{
+    int32_t v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+
+static void ls1_reset(void)
+{
+    memset(ls1_world, 0, sizeof ls1_world);
+    memset(ls1_pcxobj, 0, sizeof ls1_pcxobj);
+    memset(ls1_ddraw_seq, 0, sizeof ls1_ddraw_seq);
+    strcpy((char *)ls1_tpl1, "movies\\msopen.avi");
+    strcpy((char *)ls1_tpl2, "movies\\title.avi");
+    ls1_state_slot = ls1_disp_slot = ls1_imm = ls1_sword = 0;
+    ls1_szero = 5;
+    ls1_fonts[0] = ls1_fonts[1] = ls1_fonts[2] = 0;
+    ls1_qmfx = 0x606;
+    ls1_avail = ls1_logo_done = ls1_inited = ls1_eaa8 = 0;
+    ls1_cd = ls1_fn = ls1_fg = ls1_randb = ls1_fb0 = 0;
+    ls1_mname[0] = ls1_rpc[0] = ls1_gpc[0] = ls1_named[0] = 0;
+    ls1_gworld = NULL;
+    ls1_ncalls = ls1_nids = 0;
+    ls1_ddraw_i = 0;
+    ls1_mode_r = ls1_cf_r = ls1_avail_r = ls1_play_r = ls1_net_r = 0;
+    ls1_seed_seen = ls1_imm_arg = 0;
+    ls1_enum_n = ls1_font_n = ls1_del_n = ls1_rel_n = 0;
+    ls1_play_n = ls1_wait_n = ls1_loop_n = 0;
+    ls1_enum_hit = 0;
+    ls1_src = "";
+    LSG.state_slot = &ls1_state_slot;
+    LSG.state_obj = 0xA8;
+    LSG.state_aux = 0xAC;
+    LSG.mml_obj = 0x1001;
+    LSG.cmp_obj = 0x1002;
+    LSG.display_slot = &ls1_disp_slot;
+    LSG.display_obj = 0x1390;
+    LSG.display_dev = 0x3B38;
+    LSG.imm_ctx = &ls1_imm;
+    LSG.cd_flag = &ls1_cd;
+    LSG.gry_name = "GRY\\OC.GRY";
+    LSG.sound_word = &ls1_sword;
+    LSG.sound_zero = &ls1_szero;
+    LSG.fonts = ls1_fonts;
+    LSG.string_handle = (void *)(uintptr_t)0x1111;
+    LSG.qmfx_slot = &ls1_qmfx;
+    LSG.name_src = ls1_src;
+    LSG.name_cmp = "";
+    LSG.flag_n = &ls1_fn;
+    LSG.flag_g = &ls1_fg;
+    LSG.net_obj = 0xBED4;
+    LSG.movie_avail = &ls1_avail;
+    LSG.movie1_tpl = ls1_tpl1;
+    LSG.movie2_tpl = ls1_tpl2;
+    LSG.pcx_vtbl = 0x6778;
+    LSG.logo_pcx = "SHELLDB\\OUTLOGO.pcx";
+    LSG.logo_done = &ls1_logo_done;
+    LSG.mission_name = ls1_mname;
+    LSG.rand_byte = &ls1_randb;
+    LSG.startup_ptr = (const void *)(uintptr_t)0x425C;
+    LSG.setup_obj = 0x45C8;
+    LSG.world_struct = ls1_wstruct;
+    LSG.g_world = &ls1_gworld;
+    LSG.rpc_path = ls1_rpc;
+    LSG.gpc_path = ls1_gpc;
+    LSG.byte_f8c2d0 = &ls1_fb0;
+    LSG.inited = &ls1_inited;
+    LSG.net_eaa8 = &ls1_eaa8;
+    LSG.screen_obj = 0x4C18;
+}
+
+static void loadscr141_cases(void)
+{
+    char *argv1[1] = { "x" };
+    /* display bring-up fails: error returned, nothing else runs */
+    ls1_reset();
+    ls1_ddraw_seq[0] = 9;
+    expect_i("ls1 err ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 9);
+    expect_i("ls1 err state", ls1_state_slot, 0xA8);
+    expect_i("ls1 err disp", ls1_disp_slot, 0x1390);
+    expect_i("ls1 err no fonts", ls1_font_n, 0);
+    expect_i("ls1 err calls", ls1_ncalls, 3);
+
+    /* logo path, -G suppresses the movies, font found at once */
+    {
+        char *argv3[3] = { "x", "-G", "foo" };
+        ls1_reset();
+        ls1_avail_r = 1;
+        ls1_cf_r = 1;
+        expect_i("ls1 logo ret",
+                 ow_mission_loading_screen(3, argv3, &LSG, &ls1_ops,
+                                           &ls1_sops), 0);
+        expect_i("ls1 logo flag g", ls1_fg, 1);
+        expect_i("ls1 logo flag n", ls1_fn, 0);
+        expect_i("ls1 logo no play", ls1_play_n, 0);
+        expect_i("ls1 logo wait", ls1_wait_n, 1);
+        expect_i("ls1 logo wait b", ls1_wait_b, 0x40000000);
+        expect_i("ls1 logo done", ls1_logo_done, 1);
+        expect_i("ls1 logo sword", ls1_sword, 0x7B);
+        expect_i("ls1 logo szero", ls1_szero, 0);
+        expect_i("ls1 logo cd", ls1_cd, 1);
+        expect_i("ls1 logo imm", ls1_imm, 0x333);
+        expect_i("ls1 logo imm arg", ls1_imm_arg, 0x111);
+        expect_i("ls1 logo seed", ls1_seed_seen, 777);
+        expect_i("ls1 logo room", ls1_room_sess, 0x606);
+        expect_i("ls1 logo fonts", ls1_font_n, 3);
+        expect_i("ls1 logo f0 h", ls1_font_args[0][0], 10);
+        expect_i("ls1 logo f0 w", ls1_font_args[0][1], 20);
+        expect_i("ls1 logo f0 wt", ls1_font_args[0][2], 700);
+        expect_i("ls1 logo f0 cs", ls1_font_args[0][3], 2);
+        expect_i("ls1 logo f1 h", ls1_font_args[1][0], 11);
+        expect_i("ls1 logo f2 wt", ls1_font_args[2][2], 702);
+        expect_i("ls1 logo face",
+                 strcmp(ls1_font_face[0], "MyFace") == 0, 1);
+        expect_i("ls1 logo enums", ls1_enum_n, 1);
+        expect_i("ls1 logo rel dc", ls1_rel_n, 1);
+        expect_i("ls1 logo handles", ls1_fonts[2], 1002);
+        expect_i("ls1 logo pcx vtbl",
+                 (int32_t)lz9_rd32(ls1_pcxobj, 0x34), 0x6778);
+        expect_i("ls1 logo pcx load", ls1_count(0x4F3EE0u), 1);
+        expect_i("ls1 logo no mission", (int32_t)strlen(ls1_mname), 0);
+    }
+
+    /* logo path with both movies; Verdana fallback wins */
+    ls1_reset();
+    ls1_avail_r = 1;
+    ls1_play_r = 1;
+    ls1_enum_hit = 2;
+    expect_i("ls1 mov ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 0);
+    expect_i("ls1 mov plays", ls1_play_n, 2);
+    expect_i("ls1 mov ebx0", ls1_play_ebx[0], 0);
+    expect_i("ls1 mov ebx1", ls1_play_ebx[1], 0x2C);
+    expect_i("ls1 mov avail", ls1_avail, 1);
+    expect_i("ls1 mov enums", ls1_enum_n, 3);
+    expect_i("ls1 mov face2",
+             strcmp(ls1_enum_face[2], "Verdana") == 0, 1);
+    expect_i("ls1 mov face used",
+             strcmp(ls1_font_face[0], "Verdana") == 0, 1);
+    expect_i("ls1 mov id alt", ls1_ids[5], 0x7943);
+    expect_i("ls1 mov logo still", ls1_logo_done, 1);
+    expect_i("ls1 mov check fn", ls1_count(0x4D0488u), 2);
+
+    /* direct mission load with oasis remap and fog clamps */
+    ls1_reset();
+    LSG.name_src = "oasis01";
+    strcpy((char *)ls1_world, "oasis05");
+    ls1_world[0x3BAA] = 1;
+    ls1_world[0x3BAB] = 10;
+    ls1_world[0x3BAC] = 20;
+    ls1_world[0x3BAD] = 30;
+    ls1_wr32(ls1_world, 0x3BB0, 500);
+    ls1_wr32(ls1_world, 0x3BB4, 0x40000000); /* 2.0f, clamps */
+    ls1_wr32(ls1_world, 0x3BB8, 0x3F000000); /* 0.5f */
+    ls1_wr32(ls1_world, 0x3BBC, 0x3E800000); /* 0.25f */
+    ls1_world[0x30B4] = 0x5A;
+    ls1_wr32(ls1_world, 0x3BD4, 0x00020001);
+    expect_i("ls1 mis ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 0);
+    expect_i("ls1 mis name", strcmp(ls1_mname, "oasis01") == 0, 1);
+    expect_i("ls1 mis rand", ls1_randb, 1);
+    expect_i("ls1 mis clamp",
+             (int32_t)lz9_rd32(ls1_world, 0x3BB4), 0x3F800000);
+    expect_i("ls1 mis range", ls1_fbits(ls1_frange),
+             ls1_fbits(500.0f));
+    expect_i("ls1 mis fx", ls1_fbits(ls1_ffx), ls1_fbits(4.0f));
+    expect_i("ls1 mis fy", ls1_fbits(ls1_ffy), ls1_fbits(0.5f));
+    expect_i("ls1 mis fz", ls1_fbits(ls1_ffz), ls1_fbits(0.25f));
+    expect_i("ls1 mis rpc",
+             strcmp(ls1_rpc, "STRUCTS\\oasis05.RPC") == 0, 1);
+    expect_i("ls1 mis gpc",
+             strcmp(ls1_gpc, "STRUCTS\\oasis05.GPC") == 0, 1);
+    expect_i("ls1 mis remap", strcmp(ls1_named, "oasis04") == 0, 1);
+    expect_i("ls1 mis f8c2d0", ls1_fb0, 0x5A);
+    expect_i("ls1 mis gworld", ls1_gworld == ls1_wstruct, 1);
+    expect_i("ls1 mis inited", ls1_inited, 1);
+    expect_i("ls1 mis loop n", ls1_loop_n, 29);
+    expect_i("ls1 mis loop last", ls1_loop_last, 28);
+    expect_i("ls1 mis fonts gone", ls1_fonts[0], 0);
+    expect_i("ls1 mis dels", ls1_del_n, 3);
+    expect_i("ls1 mis text call", ls1_count(0x47916Cu), 1);
+    expect_i("ls1 mis no logo", ls1_logo_done, 0);
+
+    /* /n switch suppresses movies; bare g does not set flags */
+    {
+        char *argv4[4] = { "x", "/n", "-x", "g" };
+        ls1_reset();
+        ls1_avail_r = 1;
+        expect_i("ls1 sw ret",
+                 ow_mission_loading_screen(4, argv4, &LSG, &ls1_ops,
+                                           &ls1_sops), 0);
+        expect_i("ls1 sw n", ls1_fn, 1);
+        expect_i("ls1 sw g", ls1_fg, 0);
+        expect_i("ls1 sw no play", ls1_play_n, 0);
+    }
 }

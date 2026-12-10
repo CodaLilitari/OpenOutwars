@@ -369,6 +369,7 @@ extern int32_t ow_hook_comet_spawn(void);
 extern void ow_hook_mission_load_assets(uint8_t *world);
 extern int32_t ow_hook_mission_load_text(void);
 extern void ow_hook_main_menu_event_handler(int32_t a0, int32_t a1, int32_t a2, int32_t a3);
+extern int32_t ow_hook_mission_loading_screen(int32_t argc, char **argv);
 extern int32_t ow_hook_net_player_present_455704(int32_t index);
 extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
 extern int32_t ow_hook_snd_load_4d2f20(int32_t obj, const char *path, int32_t id);
@@ -8358,6 +8359,133 @@ void __stdcall ow_main_menu_event_handler_win32(int32_t a0,
     ow_main_menu_event_handler(a0, &g, &ow_game_menu_ops);
 }
 
+/* batch 141: mission_loading_screen. The GDI/USER/QMIXER
+ * calls go through the game's own IAT slots, the font
+ * enum through its callback at 0x48DCC0. */
+typedef int32_t (__stdcall *ow_ld_getdc_fn)(int32_t);
+typedef int32_t (__stdcall *ow_ld_reldc_fn)(int32_t, int32_t);
+typedef int32_t (__stdcall *ow_ld_enum_fn)(int32_t, const char *,
+                                           void *, int32_t *);
+typedef int32_t (__stdcall *ow_ld_font_fn)(int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, const char *);
+typedef int32_t (__stdcall *ow_ld_delobj_fn)(int32_t);
+typedef int32_t (__stdcall *ow_ld_room_fn)(int32_t, int32_t, int32_t);
+typedef int32_t (__stdcall *ow_ld_imm_fn)(int32_t, int32_t);
+typedef int32_t (__watcall *ow_ld_regs6_fn)(int32_t, int32_t, int32_t,
+                                            int32_t, int32_t, int32_t);
+typedef int32_t (__watcall *ow_ld_ret_fn)(void);
+
+static uint8_t *game_ld_world_get(void)
+{
+    return (uint8_t *)(uintptr_t)(
+        ((ow_ld_ret_fn)va(ow_exe_base, 0x004843D4u))());
+}
+static int32_t game_ld_imm(int32_t hwnd)
+{
+    return ((ow_ld_imm_fn)va(ow_exe_base, 0x0051D89Au))(hwnd, 0);
+}
+static int32_t game_ld_get_dc(void)
+{
+    return (*(ow_ld_getdc_fn *)va(ow_exe_base, 0x014103E8u))(0);
+}
+static void game_ld_enum_fonts(int32_t hdc, const char *face,
+                               int32_t *found)
+{
+    (void)(*(ow_ld_enum_fn *)va(ow_exe_base, 0x01410204u))(
+        hdc, face, va(ow_exe_base, 0x0048DCC0u), found);
+}
+static void game_ld_release_dc(int32_t hdc)
+{
+    (void)(*(ow_ld_reldc_fn *)va(ow_exe_base, 0x01410464u))(0, hdc);
+}
+static int32_t game_ld_create_font(int32_t height, int32_t width,
+                                   int32_t weight, int32_t charset,
+                                   const char *face)
+{
+    return (*(ow_ld_font_fn *)va(ow_exe_base, 0x014101F0u))(
+        height, width, 0, 0, weight, 0, 0, 0, charset, 0, 0, 0, 0,
+        face);
+}
+static void game_ld_delete_object(int32_t obj)
+{
+    (void)(*(ow_ld_delobj_fn *)va(ow_exe_base, 0x01410200u))(obj);
+}
+static void game_ld_qmfx_room(int32_t session)
+{
+    (void)(*(ow_ld_room_fn *)va(ow_exe_base, 0x01410964u))(
+        session, 0x46FFFE00, 0);
+}
+static int32_t game_ld_movie_play(uint8_t *cfg, int32_t ebx)
+{
+    return ((ow_ld_regs6_fn)va(ow_exe_base, 0x00500764u))(
+        (int32_t)(uintptr_t)cfg, 0, ebx, -1, -1, 0xF);
+}
+static void game_ld_wait_pair(int32_t a, int32_t b)
+{
+    (void)((ow_ld_regs6_fn)va(ow_exe_base, 0x0048BA44u))(
+        0, 0, 0, 0, a, b);
+}
+
+static const ow_loading_ops ow_game_loading_ops = {
+    game_tu_call_regs, game_ms_call0, game_ld_world_get,
+    game_ld_imm, game_ld_get_dc, game_ld_enum_fonts,
+    game_ld_release_dc, game_ld_create_font, game_ld_delete_object,
+    game_ld_qmfx_room, game_ld_movie_play, game_ld_wait_pair,
+    game_ms_fog_range, game_ms_fog_factors
+};
+
+int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
+                                                  char **argv);
+#pragma aux ow_mission_loading_screen_win32 "*"
+int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
+                                                  char **argv)
+{
+    ow_loading_globals g;
+    g.state_slot = (int32_t *)va(ow_exe_base, 0x00A045A4u);
+    g.state_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045A8u);
+    g.state_aux = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045ACu);
+    g.mml_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00647048u);
+    g.cmp_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064348Cu);
+    g.display_slot = (int32_t *)va(ow_exe_base, 0x0135638Cu);
+    g.display_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x01356390u);
+    g.display_dev = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
+    g.imm_ctx = (int32_t *)va(ow_exe_base, 0x00F8472Cu);
+    g.cd_flag = (uint8_t *)va(ow_exe_base, 0x01285594u);
+    g.gry_name = (const char *)va(ow_exe_base, 0x00523329u);
+    g.sound_word = (int32_t *)va(ow_exe_base, 0x00FA265Cu);
+    g.sound_zero = (int32_t *)va(ow_exe_base, 0x00FA2668u);
+    g.fonts = (int32_t *)va(ow_exe_base, 0x00A04720u);
+    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.qmfx_slot = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
+    g.name_src = (const char *)va(ow_exe_base, 0x0052334Du);
+    g.name_cmp = (const char *)va(ow_exe_base, 0x0052334Eu);
+    g.flag_n = (uint8_t *)va(ow_exe_base, 0x00F84730u);
+    g.flag_g = (uint8_t *)va(ow_exe_base, 0x00F84731u);
+    g.net_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x0071BED4u);
+    g.movie_avail = (int32_t *)va(ow_exe_base, 0x00529DD8u);
+    g.movie1_tpl = (const uint8_t *)va(ow_exe_base, 0x00529DDCu);
+    g.movie2_tpl = (const uint8_t *)va(ow_exe_base, 0x00529F08u);
+    g.pcx_vtbl = (int32_t)(uintptr_t)va(ow_exe_base, 0x00526778u);
+    g.logo_pcx = (const char *)va(ow_exe_base, 0x0052334Fu);
+    g.logo_done = (int32_t *)va(ow_exe_base, 0x00F8C2D8u);
+    g.mission_name = (char *)va(ow_exe_base, 0x00A04608u);
+    g.rand_byte = (uint8_t *)va(ow_exe_base, 0x00A04635u);
+    g.startup_ptr = va(ow_exe_base, 0x0044425Cu);
+    g.setup_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045C8u);
+    g.world_struct = (uint8_t *)va(ow_exe_base, 0x0064B5FCu);
+    g.g_world = (uint8_t **)va(ow_exe_base, 0x00656B48u);
+    g.rpc_path = (char *)va(ow_exe_base, 0x00A04120u);
+    g.gpc_path = (char *)va(ow_exe_base, 0x00A040A0u);
+    g.byte_f8c2d0 = (uint8_t *)va(ow_exe_base, 0x00F8C2D0u);
+    g.inited = (int32_t *)va(ow_exe_base, 0x00A043A0u);
+    g.net_eaa8 = (const int32_t *)va(ow_exe_base, 0x0071EAA8u);
+    g.screen_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00F84C18u);
+    return ow_mission_loading_screen(argc, argv, &g,
+                                     &ow_game_loading_ops,
+                                     &ow_game_string_load_ops);
+}
+
 /* batch 129: dpc_tpc_load_named */
 static const ow_dpc_tpc_named_ops ow_game_named_ops = {
     game_tu_call_regs, game_ul_read_into
@@ -10070,6 +10198,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_mission_load_text, NULL, "mission_load_text"},
             {0x004B6E9Cu, {0x53, 0x51, 0x52, 0x81, 0xEC, 0xF4, 0x01, 0x00}, 8, -1,
              (const void *)ow_hook_main_menu_event_handler, NULL, "main_menu_event_handler"},
+            {0x0048BAF0u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
+             (const void *)ow_hook_mission_loading_screen, NULL, "mission_loading_screen"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

@@ -4779,3 +4779,58 @@ Live: installs; motion loads are gameplay-gated.
     Symbols: main_menu_event_handler
     confirmed (893 data rows, 448 of 490
     mapped functions reimplemented).
+
+141. **`mission_loading_screen` (0x48BAF0)** -
+    the last Phase 2 holdout is the WinMain
+    body itself (argc in EAX, argv in EDX,
+    sole caller the CRT glue at 0x4D981E;
+    the true extent is 0x48BAF0-0x48C6A7).
+    Core in mission.c over the 0x7D0 frame's
+    buffer inventory (two 300-byte movie
+    templates, three 300-byte name buffers,
+    the 0xB8 pcx struct, font scratch). State
+    init stores 0xA045A8 into 0xA045A4 through
+    the EDX-preserving 0x41EC88/0x41E6EC pair;
+    the FA265C sound word keeps the 0x7B the
+    original carries in ECX across the
+    ECX-preserving calls. GDI/USER/QMIXER go
+    through the game's own IAT slots (font
+    enum through its 0x48DCC0 callback, which
+    sets the found flag); the movie player
+    0x500764 and wait 0x48BA44 take two stack
+    words each (ret 8) via a 6-word watcall
+    trampoline. Register residues are pinned
+    where the asm sets them (set_mode EBX/ECX,
+    0x4578A0's font handle, rpc_path into
+    sound_event) and approximated where it
+    does not: mission_read_file's is_net EDX
+    as 0, the logo tail's final EDX as its
+    pre-call 1, and the tail's ECX-residue
+    return as 0. units_load receives the
+    original's never-set local flag byte (0,
+    so the uninitialised name buffer is
+    ignored by the callee, as in the game).
+
+    **Tested:** display-error exit, logo path
+    with -G suppression and first-try font,
+    both movies with the Verdana fallback,
+    the direct oasis01 load (fog clamps and
+    factors bit-exact, STRUCTS paths, oasis05
+    to oasis04 remap, 29-step audio loop,
+    font teardown), and /n parsing, in
+    test_mission (loadscr141_cases, 68
+    assertions). Full build green, 18 suites.
+    Live (hash-verified DLL): 440 distinct
+    installs, no warnings; the hook fires at
+    process start and the game stayed up the
+    full 30 s hidden run, so the startup path
+    through display/font init into the intro
+    tail executed - visual correctness and
+    the direct-mission branch still want the
+    gameplay pass. Symbols:
+    mission_loading_screen confirmed with its
+    real role (893 data rows, 449 of 490
+    mapped functions reimplemented). That
+    leaves `hud_show_text` (batch 121, hooks
+    off) as the only Phase 2 item: it needs
+    the in-mission comparison.
