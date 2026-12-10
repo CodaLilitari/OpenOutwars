@@ -4520,3 +4520,55 @@ Live: installs; motion loads are gameplay-gated.
     removed as the same function (891 data
     rows, 442 of 488 mapped functions
     reimplemented).
+
+135. **`textures_fit_memory` (0x4D4024)** - the
+    D3D texture-fit pass, core in render.c. The
+    0x1850 frame is replicated for the
+    eax=frame callees (0x508E20 writes [0]=0,
+    word[0x1784]=-1, [0x1788]=0x527664 - a
+    display-context init; 0x508F18/0x508E3C/
+    0x5093A8/0x508F48 share it). Everything
+    else stays by VA through ow_render_ops:
+    the string_load call goes by VA with its
+    four stack words (id 0x7941 into the
+    frame buffer at +0x178C, 100 bytes), the
+    CRT qsort at 0x509431 receives the game
+    comparator 0x4D46B0 by rebased VA (newly
+    mapped as texture_fit_compare: zero-fit
+    last, trunc(sx*sy) ascending, fit
+    descending), and the shrink/keep logic,
+    progress bar and OOM budget recompute are
+    transcribed exactly, float_round's chop
+    emulated by truncation. Two residue
+    threads are followed as dumped (the 5 in
+    ecx/edx/ebx into 0x507B7C, the i*0x30
+    table offset in ecx into 0x5079B8); pure
+    residues with no deterministic source
+    (edx/ebx into the bar calls) are zeroed -
+    the known residue risk of this batch.
+    Assembler checks settled the stack
+    cleanup census for its stack-arg callees
+    (0x507B7C, 0x509148, 0x4ECFC0 all ret 4;
+    the neutral caller absorbs any of these).
+
+    **Tested:** D3D-off gate (only init+gate
+    calls), empty table (entries built, no
+    qsort, no 0x4E7B1C restore - as dumped),
+    two textures fitting at once (largest
+    uploaded first per the comparator, bar
+    counts, budget untouched), over-budget
+    shrink x4 with the keep dword honored,
+    and an OOM first upload (budget becomes
+    -512 per the dumped formula, retry
+    succeeds), in test_render (fit135_cases,
+    the fake qsort implementing the dumped
+    comparator). Full build green, 18 suites.
+    Live (hash-verified DLL): the hook
+    installs (434 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires on mission texture load,
+    so the firing is not yet live-verified.
+    Symbols: textures_fit_memory confirmed,
+    texture_fit_compare newly mapped (892
+    data rows, 443 of 489 mapped functions
+    reimplemented).

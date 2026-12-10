@@ -2078,6 +2078,230 @@ static void light132_cases(void)
     expect_f("lt clamp a0", lt_a0, 8191.0f);
 }
 
+/* batch 135: textures_fit_memory over scripted fakes */
+static uint8_t fit_texs[0x6000], fit_srcs[0x3000],
+    fit_loaded[0x3000];
+static int32_t fit_budget_v, fit_lastw, fit_lasth, fit_maxw,
+    fit_maxh;
+static float fit_shrink_v, fit_scale_v;
+static ow_tex_fit_globals FG;
+static int fit_d3d, fit_flag, fit_calls, fit_qsorts,
+    fit_frees84, fit_bars, fit_restore1, fit_net_v;
+static int fit_ups, fit_up_idx[16], fit_up_script[16];
+static int32_t fit_str_id, fit_str_len;
+
+static int fit_cmp_fake(const uint8_t *a, const uint8_t *b)
+{
+    int32_t fa = (int32_t)tex_rd32(a, 8);
+    int32_t fb = (int32_t)tex_rd32(b, 8);
+    float pa, pb;
+    int32_t d;
+    if (fa == 0 && fb == 0)
+        return 0;
+    if (fa == 0)
+        return 1;
+    if (fb == 0)
+        return -1;
+    memcpy(&pa, a + 0xC, 4);
+    {
+        float t;
+        memcpy(&t, a + 0x10, 4);
+        pa = (float)((double)pa * (double)t);
+        memcpy(&pb, b + 0xC, 4);
+        memcpy(&t, b + 0x10, 4);
+        pb = (float)((double)pb * (double)t);
+    }
+    d = (int32_t)((double)pa - (double)pb);
+    if (d != 0)
+        return d;
+    return fb - fa;
+}
+
+static int32_t fit_regs(uint32_t va, ow_cb_args *a)
+{
+    fit_calls++;
+    if (va == 0x4E729Cu)
+        return fit_d3d;
+    if (va == 0x4E7B1Cu) {
+        if (a->eax == 1)
+            fit_restore1++;
+        return fit_flag;
+    }
+    if (va == 0x4D9BB4u) {
+        fit_str_id = a->stack[1];
+        fit_str_len = a->stack[3];
+        return 0;
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4E72D4u)
+        return 480;
+    if (va == 0x507BFCu)
+        return 32;
+    if (va == 0x509431u) {
+        uint8_t *base = (uint8_t *)(uintptr_t)a->eax;
+        int i, j;
+        fit_qsorts++;
+        for (i = 1; i < 0x200; i++) {
+            uint8_t tmp[0x18];
+            memcpy(tmp, base + (size_t)i * 0x18, 0x18);
+            j = i - 1;
+            while (j >= 0
+                   && fit_cmp_fake(base + (size_t)j * 0x18,
+                                   tmp) > 0) {
+                memcpy(base + (size_t)(j + 1) * 0x18,
+                       base + (size_t)j * 0x18, 0x18);
+                j--;
+            }
+            memcpy(base + (size_t)(j + 1) * 0x18, tmp, 0x18);
+        }
+        return 0;
+    }
+    if (va == 0x508D84u)
+        fit_frees84++;
+    if (va == 0x4ED7C0u)
+        return 10;
+    if (va == 0x455578u)
+        return fit_net_v;
+    if (va == 0x509148u)
+        fit_bars++;
+    if (va == 0x507C34u) {
+        int32_t r = 0;
+        if (fit_ups < 16) {
+            fit_up_idx[fit_ups] = a->edx;
+            r = fit_up_script[fit_ups];
+        }
+        fit_ups++;
+        return r;
+    }
+    return 0;
+}
+static const ow_render_ops fit_ops = { fit_regs };
+
+static void fit_reset(void)
+{
+    memset(fit_texs, 0, sizeof fit_texs);
+    memset(fit_srcs, 0, sizeof fit_srcs);
+    memset(fit_loaded, 0, sizeof fit_loaded);
+    memset(fit_up_script, 0, sizeof fit_up_script);
+    fit_budget_v = 0;
+    fit_lastw = 640;
+    fit_lasth = 480;
+    fit_maxw = 4096;
+    fit_maxh = 4096;
+    fit_shrink_v = 2.0f;
+    fit_scale_v = 100.0f;
+    fit_d3d = 1;
+    fit_flag = 1;
+    fit_calls = fit_qsorts = fit_frees84 = fit_bars = 0;
+    fit_restore1 = fit_net_v = fit_ups = 0;
+    fit_str_id = fit_str_len = 0;
+    FG.textures = fit_texs;
+    FG.srcs = fit_srcs;
+    FG.loaded = fit_loaded;
+    FG.budget = &fit_budget_v;
+    FG.bar_ctx = (void *)(uintptr_t)0xB0B0;
+    FG.last_w = &fit_lastw;
+    FG.last_h = &fit_lasth;
+    FG.max_w = &fit_maxw;
+    FG.max_h = &fit_maxh;
+    FG.shrink = &fit_shrink_v;
+    FG.prog_scale = &fit_scale_v;
+    FG.string_handle = (void *)(uintptr_t)0x5150;
+    FG.fit_cmp = (const void *)(uintptr_t)0xC0C0;
+    FG.net_obj = (void *)(uintptr_t)0xD0D0;
+}
+
+static void fit_tex(int i, int32_t w, int32_t h, int32_t keep)
+{
+    tex_wr32(fit_texs, (size_t)i * 0x30, 1);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 4, (uint32_t)w);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 8, (uint32_t)h);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 0x28,
+             (uint32_t)keep);
+    tex_wr32(fit_srcs, (size_t)i * 0x18, 1);
+}
+
+static float fit_ldflt(int entry, size_t at)
+{
+    float v;
+    memcpy(&v, fit_loaded + (size_t)entry * 0x18 + at, 4);
+    return v;
+}
+
+static void fit135_cases(void)
+{
+    /* D3D off: frame init + gate only */
+    fit_reset();
+    fit_d3d = 2;
+    expect_i("fit135 off ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 off calls", fit_calls, 2);
+
+    /* no textures: entries built, early out, no restore */
+    fit_reset();
+    expect_i("fit135 none ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 none qsort", fit_qsorts, 0);
+    expect_i("fit135 none restore", fit_restore1, 0);
+    expect_i("fit135 none idx3",
+             (int32_t)tex_rd32(fit_loaded, 3 * 0x18), 3);
+    expect_u("fit135 none sx3",
+             tex_rd32(fit_loaded, 3 * 0x18 + 0xC),
+             0x3F800000u);
+    expect_i("fit135 str id", fit_str_id, 0x7941);
+    expect_i("fit135 str len", fit_str_len, 100);
+
+    /* two textures fit at once, largest uploaded first */
+    fit_reset();
+    fit_tex(0, 16, 16, 0);
+    fit_tex(1, 32, 32, 0);
+    fit_budget_v = 0x8000000;
+    expect_i("fit135 two ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 two ups", fit_ups, 2);
+    expect_i("fit135 two order0", fit_up_idx[0], 1);
+    expect_i("fit135 two order1", fit_up_idx[1], 0);
+    expect_i("fit135 two frees", fit_frees84, 2);
+    expect_i("fit135 two bars", fit_bars, 5);
+    expect_i("fit135 two restore", fit_restore1, 1);
+    expect_i("fit135 two budget", fit_budget_v, 0x8000000);
+    expect_i("fit135 size1",
+             (int32_t)tex_rd32(fit_loaded, 4), 4096);
+
+    /* over budget: shrink unkept, skip kept */
+    fit_reset();
+    fit_tex(0, 256, 16, 0);
+    fit_tex(1, 256, 16, 1);
+    fit_budget_v = 20000;
+    fit_maxw = 64;
+    (void)ow_textures_fit_memory(&FG, &fit_ops);
+    {
+        int e0 = (int32_t)tex_rd32(fit_loaded, 0) == 0
+            ? 0 : 1;
+        int e1 = 1 - e0;
+        expect_i("fit135 shrink sx",
+                 (int32_t)fit_ldflt(e0, 0xC), 4);
+        expect_i("fit135 shrink fit",
+                 (int32_t)tex_rd32(fit_loaded,
+                                   (size_t)e0 * 0x18 + 8),
+                 4096);
+        expect_i("fit135 kept sx",
+                 (int32_t)fit_ldflt(e1, 0xC), 1);
+    }
+
+    /* OOM on first upload: budget recomputed, retry ok */
+    fit_reset();
+    fit_tex(0, 16, 16, 0);
+    fit_tex(1, 32, 32, 0);
+    fit_budget_v = 0x8000000;
+    fit_up_script[0] = (int32_t)0x8876017C;
+    (void)ow_textures_fit_memory(&FG, &fit_ops);
+    expect_i("fit135 oom budget", fit_budget_v, -512);
+    expect_i("fit135 oom ups", fit_ups, 3);
+    expect_i("fit135 oom frees", fit_frees84, 4);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -2323,6 +2547,7 @@ int main(void)
     present128_cases();
     upload131_cases();
     light132_cases();
+    fit135_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

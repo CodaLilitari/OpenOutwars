@@ -61,6 +61,291 @@ int32_t ow_texture_bind(int32_t index, const ow_tex_bind_globals *g,
     return 0;
 }
 
+/* textures_fit_memory (0x4D4024), batch 135 - see
+ * owhook.h. */
+static int32_t fit_call_s(const ow_render_ops *ops, uint32_t va,
+                          int32_t eax, int32_t edx, int32_t ebx,
+                          int32_t ecx, const int32_t *stack,
+                          int nstack)
+{
+    ow_cb_args a;
+    int i;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    for (i = 0; i < nstack && i < 5; i++)
+        a.stack[i] = stack[i];
+    return ops->call_regs(va, &a);
+}
+
+static float fit_rdflt(const uint8_t *p, size_t at)
+{
+    float v;
+    memcpy(&v, p + at, 4);
+    return v;
+}
+
+static void fit_wrflt(uint8_t *p, size_t at, float v)
+{
+    memcpy(p + at, &v, 4);
+}
+
+static int32_t fit_entry_fit(const uint8_t *e)
+{
+    return (int32_t)((double)(int32_t)ren_rd32(e, 4)
+                     / ((double)fit_rdflt(e, 0xC)
+                        * (double)fit_rdflt(e, 0x10)));
+}
+
+int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
+                               const ow_render_ops *ops)
+{
+    uint8_t frame[0x1850];
+    uint8_t *msg = frame + 0x178C;
+    int32_t max_w2 = *g->max_w * 2;
+    int32_t max_h2 = *g->max_h * 2;
+    int32_t reserve = 0x100;
+    int32_t flag7b, w, h, half_w, half_h, hr, bpp8, r;
+    int32_t total = 0, count = 0, attempt, start_tick = 0;
+    int32_t i;
+
+    memset(frame, 0, sizeof frame);
+    (void)ren_call(ops, 0x508E20,
+                   (int32_t)(uintptr_t)frame, 0, 0, 0);
+    if ((ren_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF) != 1)
+        return 0;
+    flag7b = ren_call(ops, 0x4E7B1C, 0, 0, 0, 0);
+    {
+        int32_t st[4];
+        st[0] = (int32_t)(uintptr_t)g->string_handle;
+        st[1] = 0x7941;
+        st[2] = (int32_t)(uintptr_t)msg;
+        st[3] = 100;
+        (void)fit_call_s(ops, 0x4D9BB4, 0, 0, 0, 0, st, 4);
+    }
+    w = ren_call(ops, 0x4E72C8, 0, 0, 0, 0);
+    h = ren_call(ops, 0x4E72D4, 0, 0, 0, 0);
+    half_w = (w - (w >> 31)) >> 1;
+    half_h = (h - (h >> 31)) >> 1;
+    if (w != *g->last_w || h != *g->last_h) {
+        *g->budget = 0x8000000;
+        *g->last_w = w;
+        *g->last_h = h;
+    }
+    r = ren_call(ops, 0x508F18, (int32_t)(uintptr_t)frame, w,
+                 h, w);
+    r = ren_call(ops, 0x508E3C, (int32_t)(uintptr_t)frame,
+                 0x1F4, h, 5);
+    (void)ren_call(ops, 0x5093A8, r, 0x1F4, h, 5);
+    {
+        int32_t st[1];
+        st[0] = 1;
+        hr = fit_call_s(ops, 0x507B7C, 0x10, 5, 5, 5, st, 1);
+    }
+    bpp8 = ren_call(ops, 0x507BFC, 0, 0, 0, 0) / 8;
+
+    for (i = 0; i < 0x200; i++) {
+        uint8_t *e = g->loaded + (size_t)i * 0x18;
+        const uint8_t *tex = g->textures + (size_t)i * 0x30;
+        int32_t fit;
+        ren_wr32f(e, 0, (uint32_t)i);
+        ren_wr32f(e, 0x10, 0x3F800000u);
+        ren_wr32f(e, 0xC, 0x3F800000u);
+        if (ren_rd32(tex, 0) == 0) {
+            ren_wr32f(e, 4, 0);
+        } else {
+            int32_t size = (int32_t)(ren_rd32(tex, 4)
+                                     * ren_rd32(tex, 8));
+            size = (int32_t)((uint32_t)size * (uint32_t)bpp8);
+            ren_wr32f(e, 4, (uint32_t)size);
+            (void)ren_call(ops, 0x5079B8, i,
+                           (int32_t)(uintptr_t)(e + 0xC),
+                           (int32_t)(uintptr_t)(e + 0x10),
+                           i * 0x30);
+            count++;
+        }
+        fit = fit_entry_fit(e);
+        ren_wr32f(e, 8, (uint32_t)fit);
+        total += fit;
+    }
+    if (count <= 0)
+        return 0;
+    {
+        float step = (float)(1.0 / (double)count);
+        (void)ren_call(ops, 0x509431,
+                       (int32_t)(uintptr_t)g->loaded, 0x200,
+                       0x18, (int32_t)(uintptr_t)g->fit_cmp);
+        attempt = 1;
+        for (;;) {
+            int32_t prev_budget = *g->budget;
+            int32_t prog_y, uploaded = 0, done = 0, off;
+            float last_prog = -1.0f, prog = 0.0f;
+            int32_t oom = 0;
+            for (off = 0; off < 0x3000; off += 0x18) {
+                if (ren_rd32(g->srcs, (size_t)off) != 0)
+                    (void)ren_call(
+                        ops, 0x508D84,
+                        (int32_t)(uintptr_t)(g->srcs + off),
+                        0, 0, 0);
+            }
+            if (total > *g->budget) {
+                int32_t passes = 0, idx = 0;
+                for (;;) {
+                    uint8_t *e;
+                    int32_t ti;
+                    const uint8_t *tex;
+                    if (passes >= 2)
+                        break;
+                    e = g->loaded + (size_t)idx * 0x18;
+                    ti = (int32_t)ren_rd32(e, 0);
+                    tex = g->textures + (size_t)ti * 0x30;
+                    if (ren_rd32(tex, 0) != 0
+                        && ren_rd32(tex, 0x28) == 0) {
+                        float sx = fit_rdflt(e, 0xC);
+                        float sy = fit_rdflt(e, 0x10);
+                        int32_t fit;
+                        if ((double)max_w2
+                            <= (double)ren_rd32(tex, 4)
+                                   / (double)sx) {
+                            sx = (float)((double)sx
+                                         * (double)*g->shrink);
+                            fit_wrflt(e, 0xC, sx);
+                        }
+                        if ((double)max_h2
+                            <= (double)ren_rd32(tex, 8)
+                                   / (double)sy) {
+                            sy = (float)((double)sy
+                                         * (double)*g->shrink);
+                            fit_wrflt(e, 0x10, sy);
+                        }
+                        total -= (int32_t)ren_rd32(e, 8);
+                        fit = fit_entry_fit(e);
+                        ren_wr32f(e, 8, (uint32_t)fit);
+                        total += fit;
+                    }
+                    idx++;
+                    if (idx >= 0x200) {
+                        passes++;
+                        idx = 0;
+                    }
+                    if (total <= *g->budget)
+                        break;
+                }
+            }
+            start_tick = ren_call(
+                ops, 0x4ED7C0,
+                (int32_t)(uintptr_t)g->bar_ctx,
+                (int32_t)(uintptr_t)msg, 0, 0);
+            prog_y = half_h - start_tick;
+            for (off = 0;; off += 0x18) {
+                uint8_t *e = g->loaded + off;
+                int32_t ti = (int32_t)ren_rd32(e, 0);
+                int32_t fit;
+                if (ren_rd32(g->textures, (size_t)ti * 0x30)
+                    != 0) {
+                    (void)ren_call(ops, 0x4D98D4, 0, 0, 0, 0);
+                    if ((ren_call(ops, 0x455578, 0, 0, 0, 0)
+                         & 0xFF) != 0)
+                        (void)ren_call(
+                            ops, 0x4DC56C,
+                            (int32_t)(uintptr_t)g->net_obj,
+                            0, 0, 0);
+                    prog = prog + step;
+                    done++;
+                    if ((int32_t)((double)last_prog
+                                  * (double)*g->prog_scale)
+                        != (int32_t)((double)prog
+                                     * (double)*g->prog_scale)) {
+                        int32_t st[1];
+                        last_prog = prog;
+                        (void)ren_call(ops, 0x4E74F4, 0, 0,
+                                       0, 0);
+                        r = ren_call(
+                            ops, 0x508F48,
+                            (int32_t)(uintptr_t)frame, 0, 0,
+                            prog_y);
+                        memcpy(st, &prog, 4);
+                        (void)fit_call_s(ops, 0x509148, r, 0,
+                                         half_w, prog_y, st,
+                                         1);
+                        st[0] = 1;
+                        (void)fit_call_s(
+                            ops, 0x4ECFC0,
+                            (int32_t)(uintptr_t)g->bar_ctx,
+                            (int32_t)(uintptr_t)msg, 0, 0,
+                            st, 1);
+                        (void)ren_call(ops, 0x4E74C0, 0, 0,
+                                       0, 0);
+                    }
+                    hr = ren_call(
+                        ops, 0x507C34,
+                        (int32_t)(uintptr_t)(g->srcs
+                                             + (size_t)ti
+                                                   * 0x18),
+                        ti,
+                        (int32_t)(uintptr_t)(g->loaded
+                                             + off + 0xC),
+                        (int32_t)(uintptr_t)(g->loaded
+                                             + off + 0x10));
+                }
+                fit = fit_entry_fit(e);
+                ren_wr32f(e, 8, (uint32_t)fit);
+                if (hr == (int32_t)0x8876017C
+                    || hr == (int32_t)0x887602D1) {
+                    oom = 1;
+                    break;
+                }
+                uploaded += fit;
+                if (off + 0x18 >= 0x3000) {
+                    oom = (hr == (int32_t)0x8876017C
+                           || hr == (int32_t)0x887602D1);
+                    break;
+                }
+            }
+            if (oom) {
+                int32_t adj, base;
+                done--;
+                adj = (count - done) * reserve;
+                base = total < uploaded ? total : uploaded;
+                *g->budget = base - adj;
+            }
+            attempt++;
+            if (prev_budget == *g->budget)
+                reserve *= 2;
+            if ((hr == (int32_t)0x8876017C
+                 || hr == (int32_t)0x887602D1)
+                && attempt < 10)
+                continue;
+            break;
+        }
+        {
+            int32_t k;
+            for (k = 0; k < 3; k++) {
+                int32_t st[1];
+                (void)ren_call(ops, 0x4E74F4, 0, 0, half_w,
+                               0);
+                r = ren_call(ops, 0x508F48,
+                             (int32_t)(uintptr_t)frame,
+                             (int32_t)(uintptr_t)msg, 0, 0);
+                st[0] = 0x3F800000;
+                (void)fit_call_s(ops, 0x509148, r, 0, half_w,
+                                 half_h - start_tick, st, 1);
+                st[0] = 1;
+                (void)fit_call_s(
+                    ops, 0x4ECFC0,
+                    (int32_t)(uintptr_t)g->bar_ctx,
+                    (int32_t)(uintptr_t)msg, 0, 0, st, 1);
+                (void)ren_call(ops, 0x4E74C0, 0, 0, 0, 0);
+            }
+        }
+        if (flag7b != 0)
+            (void)ren_call(ops, 0x4E7B1C, 1, 0, 0, 0);
+    }
+    return 0;
+}
+
 static void up_wr16(uint8_t *p, size_t at, uint16_t v)
 {
     memcpy(p + at, &v, 2);

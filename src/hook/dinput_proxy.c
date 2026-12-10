@@ -387,6 +387,7 @@ extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const
 extern void ow_hook_light_accumulate(void);
 extern void ow_hook_net_probe_providers(uint8_t *obj);
 extern void ow_hook_motion_read_bvh(const char *name);
+extern int32_t ow_hook_textures_fit_memory(void);
 extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
 extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
@@ -948,6 +949,29 @@ int32_t __watcall ow_texture_bind_win32(int32_t index)
     g.loaded = (const uint8_t *)va(ow_exe_base, 0x0128E908u);
     g.srcs = (const uint8_t *)va(ow_exe_base, 0x012858F8u);
     return ow_texture_bind(index, &g, &ow_game_render_ops);
+}
+
+int32_t __watcall ow_textures_fit_memory_win32(void);
+#pragma aux ow_textures_fit_memory_win32 "*"
+int32_t __watcall ow_textures_fit_memory_win32(void)
+{
+    ow_tex_fit_globals g;
+    g.textures = (uint8_t *)va(ow_exe_base, 0x012888F8u);
+    g.srcs = (uint8_t *)va(ow_exe_base, 0x012858F8u);
+    g.loaded = (uint8_t *)va(ow_exe_base, 0x0128E908u);
+    g.budget = (int32_t *)va(ow_exe_base, 0x012857ACu);
+    g.bar_ctx = va(ow_exe_base, 0x012857B0u);
+    g.last_w = (int32_t *)va(ow_exe_base, 0x0052D1A8u);
+    g.last_h = (int32_t *)va(ow_exe_base, 0x0052D1ACu);
+    g.max_w = (const int32_t *)va(ow_exe_base, 0x01355B0Cu);
+    g.max_h = (const int32_t *)va(ow_exe_base, 0x01355B10u);
+    g.shrink = (const float *)va(ow_exe_base, 0x00524858u);
+    g.prog_scale = (const float *)va(ow_exe_base,
+                                     0x0052485Cu);
+    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.fit_cmp = va(ow_exe_base, 0x004D46B0u);
+    g.net_obj = va(ow_exe_base, 0x0071BED4u);
+    return ow_textures_fit_memory(&g, &ow_game_render_ops);
 }
 
 void __watcall ow_player_set_field_win32(uint8_t *record,
@@ -9822,6 +9846,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_net_probe_providers, NULL, "net_probe_providers"},
             {0x00415E54u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
              (const void *)ow_hook_motion_read_bvh, NULL, "motion_read_bvh"},
+            {0x004D4024u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_textures_fit_memory, NULL, "textures_fit_memory"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

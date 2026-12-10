@@ -4299,4 +4299,53 @@ void ow_motion_read_bvh(const char *name,
                         const ow_bvh_globals *g,
                         const ow_bvh_ops *ops);
 
+/* render.c: textures_fit_memory (0x4D4024), batch 135 -
+ * the D3D texture-fit pass. Builds the 512 loaded entries
+ * (index, size = w*h*(bytes-per-pixel-word from 0x507BFC
+ * / 8), fit, scales) at 0x128E908, sorts them with the
+ * CRT qsort at 0x509431 (comparator 0x4D46B0: empty-fit
+ * last, then trunc(sx*sy) ascending, then fit
+ * descending), then per attempt (max 10 while uploads
+ * report 0x8876017C/0x887602D1): frees live srcs
+ * (0x508D84), shrinks entries (skipping textures with
+ * the keep dword at +0x28) by the factor at 0x524858
+ * while their scaled dimension reaches twice the
+ * limits at 0x1355B0C/0x1355B10 and the total fit
+ * exceeds the budget at 0x12857AC (reset to 0x8000000
+ * and cached at 0x52D1A8/AC when the display size from
+ * 0x4E72C8/0x4E72D4 changes), and uploads through the
+ * progress bar (0x4E74F4/0x508F48/0x509148/0x4ECFC0/
+ * 0x4E74C0 around 0x507C34, percent scaled by the
+ * float at 0x52485C). On an out-of-memory upload the
+ * budget becomes min(total, uploaded) -
+ * (count-done)*reserve, reserve starting 0x100 and
+ * doubling when a recompute changes nothing. All
+ * game callees stay by VA through ow_render_ops (the
+ * string_load text goes by VA to 0x4D9BB4 with its
+ * four stack words); the 0x1850 frame is replicated
+ * for the eax=frame callees (0x508E20 init, 0x508F18,
+ * 0x508E3C, 0x5093A8, 0x508F48), float_round's chop
+ * emulated by truncation. Pure register residues of
+ * the original are zeroed (noted in the ledger).
+ * Returns 0. */
+typedef struct {
+    uint8_t *textures;       /* 0x12888F8, stride 0x30 */
+    uint8_t *srcs;           /* 0x12858F8, stride 0x18 */
+    uint8_t *loaded;         /* 0x128E908, stride 0x18 */
+    int32_t *budget;         /* 0x12857AC */
+    void *bar_ctx;           /* 0x12857B0, by value */
+    int32_t *last_w;         /* 0x52D1A8 */
+    int32_t *last_h;         /* 0x52D1AC */
+    const int32_t *max_w;    /* 0x1355B0C */
+    const int32_t *max_h;    /* 0x1355B10 */
+    const float *shrink;     /* 0x524858 */
+    const float *prog_scale; /* 0x52485C */
+    void *string_handle;     /* 0x12B20F8, by value */
+    const void *fit_cmp;     /* 0x4D46B0 */
+    void *net_obj;           /* 0x71BED4, by value */
+} ow_tex_fit_globals;
+
+int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
+                               const ow_render_ops *ops);
+
 #endif /* OWHOOK_H */
