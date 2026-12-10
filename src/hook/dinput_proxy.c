@@ -46,6 +46,12 @@ extern ow_dword OW_STD WaitForSingleObject(ow_handle handle, ow_dword ms);
 extern int32_t OW_STD GetWindowLongA(ow_handle hwnd, int32_t index);
 extern int32_t OW_STD SetWindowLongA(ow_handle hwnd, int32_t index, int32_t value);
 extern int32_t OW_STD ShowCursor(int32_t show);
+extern ow_bool OW_STD GetClientRect(ow_handle hwnd, void *rect);
+extern ow_bool OW_STD ClientToScreen(ow_handle hwnd, void *point);
+extern ow_handle OW_STD GetDC(ow_handle hwnd);
+extern int32_t OW_STD GetSystemMetrics(int32_t index);
+extern int32_t OW_STD GetDeviceCaps(ow_handle hdc, int32_t index);
+extern int32_t OW_STD ReleaseDC(ow_handle hwnd, ow_handle hdc);
 extern char * OW_STD lstrcpyA(char *dst, const char *src);
 extern ow_bool OW_STD ReleaseMutex(ow_handle handle);
 extern ow_bool OW_STD GetVolumeInformationA(const char *root, char *label, ow_dword label_len,
@@ -366,6 +372,7 @@ extern int32_t ow_hook_sin_4c51c4(int32_t angle);
 extern void ow_hook_lightning_sweep(uint8_t *recs, int32_t count);
 extern uint8_t *ow_hook_player_records_base_472714(void);
 extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
+extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -7208,6 +7215,61 @@ static int32_t win_com_get_device_caps(void *dev, void *pair)
         dev, pair, (uint8_t *)pair + 0xCC);
 }
 
+/* batch 127: ddraw_init Win32/DDraw seam */
+static int32_t win_get_client_rect(void *hwnd, void *rect)
+{
+    return GetClientRect(hwnd, rect);
+}
+static int32_t win_client_to_screen(void *hwnd, void *point)
+{
+    return ClientToScreen(hwnd, point);
+}
+static void *win_get_dc(void *hwnd)
+{
+    return GetDC(hwnd);
+}
+static int32_t win_get_system_metrics(int32_t index)
+{
+    return GetSystemMetrics(index);
+}
+static int32_t win_get_device_caps_gdi(void *hdc, int32_t index)
+{
+    return GetDeviceCaps(hdc, index);
+}
+static int32_t win_release_dc(void *hwnd, void *hdc)
+{
+    return ReleaseDC(hwnd, hdc);
+}
+
+typedef int32_t (OW_STD *ow_dd_enum_fn)(void *callback,
+                                        void *ctx);
+typedef int32_t (OW_STD *ow_dd_create_fn)(const void *guid,
+                                          void *out_slot,
+                                          void *outer);
+typedef int32_t (OW_STD *ow_com_enummodes_fn)(void *dd,
+    int32_t flags, void *desc, void *ctx, void *callback);
+
+static int32_t win_dd_enumerate(void *callback, void *ctx)
+{
+    ow_dd_enum_fn fn = (ow_dd_enum_fn)va(ow_exe_base, 0x0051D870u);
+    return fn(callback, ctx);
+}
+static int32_t win_dd_create(const void *guid, void *out_slot,
+                             void *outer)
+{
+    ow_dd_create_fn fn =
+        (ow_dd_create_fn)va(ow_exe_base, 0x0051D86Au);
+    return fn(guid, out_slot, outer);
+}
+static int32_t win_com_enum_modes(void *dd, int32_t flags,
+                                  void *desc, void *ctx,
+                                  void *callback)
+{
+    void **vt = *(void ***)dd;
+    return ((ow_com_enummodes_fn)vt[0x20 / 4])(dd, flags, desc,
+                                              ctx, callback);
+}
+
 static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_set_render_state, win_com_release,
     win_com_delete_viewport, win_com_get_caps,
@@ -7225,7 +7287,11 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_dp_open, win_com_dp_close, win_com_get_session_desc,
     win_com_query_interface, win_com_get_device_caps,
     game_cd_message_res, win_message_res3,
-    game_ms_call_regs
+    game_ms_call_regs,
+    win_get_client_rect, win_client_to_screen, win_get_dc,
+    win_get_system_metrics, win_get_device_caps_gdi,
+    win_release_dc, win_dd_enumerate, win_dd_create,
+    win_com_enum_modes
 };
 
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
@@ -7767,6 +7833,31 @@ void __watcall ow_mission_post_ramps_setup_435668_win32(int32_t eax_in, int32_t 
         eax_in, edx_in, ebx_in, ecx_in, &g, &net,
         &ow_game_sound_ops, &ow_game_string_load_ops,
         &no_inserts);
+}
+
+int32_t __watcall ow_ddraw_init_win32(uint8_t *obj, int32_t arg);
+#pragma aux ow_ddraw_init_win32 "*"
+int32_t __watcall ow_ddraw_init_win32(uint8_t *obj, int32_t arg)
+{
+    ow_ddraw_init_globals g;
+    g.gate_135402c = (const int32_t *)va(ow_exe_base, 0x0135402Cu);
+    g.d3d_flag = (int32_t *)va(ow_exe_base, 0x01355BB4u);
+    g.flag_1355ba4 = (int32_t *)va(ow_exe_base, 0x01355BA4u);
+    g.coop_cache = (int32_t *)va(ow_exe_base, 0x0052D2C8u);
+    g.mode_count = (int32_t *)va(ow_exe_base, 0x01353BD8u);
+    g.caps_out = (uint8_t *)va(ow_exe_base, 0x01353BD8u);
+    g.state = (uint8_t *)va(ow_exe_base, 0x01355B30u);
+    g.hal_iid = (const void *)va(ow_exe_base, 0x00526674u);
+    g.dd2_iid = (const void *)va(ow_exe_base, 0x005265C4u);
+    g.d3d_iid = (const void *)va(ow_exe_base, 0x00526644u);
+    g.hwnd_arg = (int32_t)(uintptr_t)va(ow_exe_base, 0x01356430u);
+    g.enum_callback = (void *)va(ow_exe_base, 0x004F2DFCu);
+    g.modes_callback = (void *)va(ow_exe_base, 0x004F0304u);
+    g.sort_key = (int32_t)(uintptr_t)va(ow_exe_base, 0x004F0224u);
+    g.cfg_guid_name = (const char *)va(ow_exe_base, 0x00524BBCu);
+    g.cfg_renderer_name =
+        (const char *)va(ow_exe_base, 0x00524BCCu);
+    return ow_ddraw_init(obj, arg, &g, &ow_game_d3d_ops);
 }
 
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
@@ -9365,6 +9456,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_player_records_base_472714, NULL, "player_records_base_472714"},
             {0x00435668u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC}, 8, -1,
              (const void *)ow_hook_mission_post_ramps_setup_435668, NULL, "mission_post_ramps_setup"},
+            {0x004EE4ACu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x20}, 8, -1,
+             (const void *)ow_hook_ddraw_init, NULL, "ddraw_init"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

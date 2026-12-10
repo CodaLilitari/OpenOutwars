@@ -935,3 +935,179 @@ int32_t ow_d3d_get_device_caps_4f06ec(uint8_t *obj,
     ren_wr32f(dest, 0x1D4, (src[0x48] & 8) != 0);
     return 0;
 }
+
+/* batch 127: ddraw_init (0x4EE4AC) helpers. The
+ * cooperative-level cache is stamped before the
+ * call and a matching level skips it with a zero
+ * result, exactly as dumped. */
+static int32_t dd_coop(const ow_d3d_ops *ops,
+                       const ow_ddraw_init_globals *g, void *dd,
+                       int32_t level, const uint8_t *obj)
+{
+    if (*g->coop_cache == level)
+        return 0;
+    *g->coop_cache = level;
+    return ops->set_cooperative_level(
+        dd, ren_field_ptr(obj, 0x54), level);
+}
+
+static int32_t dd_create_qi(uint8_t *obj, const void *guid,
+                            const ow_ddraw_init_globals *g,
+                            const ow_d3d_ops *ops)
+{
+    int32_t eax = ops->dd_create(guid, obj + 4, NULL);
+    if (eax != 0)
+        return eax;
+    eax = (int32_t)ren_rd32(obj, 8);
+    if (eax != 0)
+        eax = dd_coop(ops, g, ren_field_ptr(obj, 8), 8, obj);
+    if (eax != 0)
+        return eax;
+    eax = ops->query_interface(ren_field_ptr(obj, 4),
+                               g->dd2_iid, obj + 8);
+    if (ren_rd32(obj, 4) != 0) {
+        eax = ops->release(ren_field_ptr(obj, 4));
+        ren_wr32f(obj, 4, 0);
+    }
+    return eax;
+}
+
+static int32_t dd_message(const ow_d3d_ops *ops, int32_t which,
+                          int32_t inserts, int32_t insert)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.stack[0] = which;
+    if (inserts > 0)
+        a.stack[1] = insert;
+    return ops->call_regs(0x5023B0, &a);
+}
+
+int32_t ow_ddraw_init(uint8_t *obj, int32_t arg,
+                      const ow_ddraw_init_globals *g,
+                      const ow_d3d_ops *ops)
+{
+    uint8_t guid_bytes[16];
+    int32_t cfg_slot[4];
+    int32_t guid_size = 0x10;
+    const void *guid_ptr;
+    int32_t hr;
+    int32_t zero_guid;
+    int i;
+    if (ren_rd32(obj, 8) == 0) {
+        void *hwnd;
+        void *hdc;
+        hr = ren_va(ops, 0x50150C, g->hwnd_arg, arg,
+                    (int32_t)(uintptr_t)(obj + 0x78), 0);
+        ren_wr32f(obj, 0x54, (uint32_t)hr);
+        hwnd = ren_field_ptr(obj, 0x54);
+        (void)ops->get_client_rect(hwnd, obj + 0x78);
+        (void)ops->client_to_screen(hwnd, obj + 0x78);
+        (void)ops->client_to_screen(hwnd, obj + 0x80);
+        hdc = ops->get_dc(hwnd);
+        (void)ops->get_system_metrics(0);
+        (void)ops->get_system_metrics(1);
+        ren_wr32f(obj, 0x88,
+                  (uint32_t)ops->get_device_caps_gdi(hdc, 0xC));
+        (void)ops->release_dc(ren_field_ptr(obj, 0x54), hdc);
+        (void)ops->dd_enumerate(g->enum_callback, NULL);
+    }
+    if (*g->gate_135402c == 0)
+        return (int32_t)0x887600DEu;
+    (void)ren_va(ops, 0x4F7620,
+                 (int32_t)(uintptr_t)cfg_slot, 0, 0x10, 0);
+    memset(guid_bytes, 0, sizeof guid_bytes);
+    memset(obj + 0x34, 0, 0x10);
+    guid_ptr = guid_bytes;
+    ren_wr32f(obj, 0x50, 0);
+    if (ren_va(ops, 0x4F76A0, (int32_t)(uintptr_t)cfg_slot,
+               (int32_t)0x80000002u, 0, 0) == 0) {
+        (void)ren_va(ops, 0x4F7870,
+                     (int32_t)(uintptr_t)cfg_slot,
+                     (int32_t)(uintptr_t)g->cfg_guid_name,
+                     (int32_t)(uintptr_t)guid_bytes,
+                     (int32_t)(uintptr_t)&guid_size);
+        (void)ren_va(ops, 0x4F7848,
+                     (int32_t)(uintptr_t)cfg_slot,
+                     (int32_t)(uintptr_t)g->cfg_renderer_name,
+                     (int32_t)(uintptr_t)(obj + 0x50), 0);
+        (void)ren_va(ops, 0x4F781C,
+                     (int32_t)(uintptr_t)cfg_slot, 0, 0, 0);
+    }
+    if (arg == 1 && ren_rd32(obj, 0x50) == 0
+        && ren_rd32(obj, 8) != 0)
+        return 0;
+    if (*g->d3d_flag == 0 && ren_rd32(obj, 8) != 0 && arg == 0)
+        return 0;
+    if (ren_rd32(obj, 8) != 0) {
+        (void)ow_d3d_release_device(obj, ops);
+        if (ren_rd32(obj, 0x30) != 0) {
+            (void)ops->release(ren_field_ptr(obj, 0x30));
+            ren_wr32f(obj, 0x30, 0);
+        }
+        if (ren_rd32(obj, 0x24) != 0) {
+            (void)ops->release(ren_field_ptr(obj, 0x24));
+            ren_wr32f(obj, 0x24, 0);
+        }
+    }
+    if (ren_rd32(obj, 8) != 0)
+        (void)dd_coop(ops, g, ren_field_ptr(obj, 8), 8, obj);
+    (void)ren_va(ops, 0x4EEB28, (int32_t)(uintptr_t)obj, 0, 0,
+                 0);
+    if (ren_rd32(obj, 8) != 0) {
+        (void)ops->release(ren_field_ptr(obj, 8));
+        ren_wr32f(obj, 8, 0);
+    }
+    if (ren_rd32(obj, 4) != 0) {
+        (void)ops->release(ren_field_ptr(obj, 4));
+        ren_wr32f(obj, 4, 0);
+    }
+    memcpy(obj + 0x34, g->hal_iid, 0x10);
+    zero_guid = 1;
+    for (i = 0; i < 16; i++)
+        if (guid_bytes[i] != 0)
+            zero_guid = 0;
+    if (zero_guid)
+        guid_ptr = NULL;
+    if (arg == 1 && ren_rd32(obj, 0x50) == 1) {
+        *g->d3d_flag = 1;
+        ren_wr32f(obj, 0x70, 1);
+    } else {
+        *g->d3d_flag = 0;
+    }
+    if (*g->d3d_flag == 0)
+        guid_ptr = NULL;
+    hr = 0;
+    if (ren_rd32(obj, 8) == 0) {
+        hr = dd_create_qi(obj, guid_ptr, g, ops);
+        if (hr != 0 && guid_ptr != NULL)
+            hr = dd_create_qi(obj, NULL, g, ops);
+        if (hr == (int32_t)0x887600DEu) {
+            (void)dd_message(ops, 0xE, 0, 0);
+            return hr;
+        }
+        if (hr == (int32_t)0x88760233u) {
+            (void)dd_message(ops, 0xF, 0, 0);
+            return hr;
+        }
+        if (hr != 0) {
+            (void)dd_message(ops, 4, 1, hr & 0xFFF);
+            return hr;
+        }
+    }
+    *g->mode_count = 0;
+    if (ren_rd32(obj, 8) != 0)
+        (void)dd_coop(ops, g, ren_field_ptr(obj, 8), 0x17, obj);
+    (void)ops->enum_display_modes(ren_field_ptr(obj, 8), 0, NULL,
+                                  g->caps_out, g->modes_callback);
+    if (ren_rd32(obj, 8) != 0)
+        (void)dd_coop(ops, g, ren_field_ptr(obj, 8), 8, obj);
+    (void)ren_va(ops, 0x509431,
+                 (int32_t)(uintptr_t)(g->caps_out + 4),
+                 *g->mode_count, 0xC, g->sort_key);
+    (void)ow_ddraw_get_caps(obj, g->caps_out, ops);
+    if (*g->d3d_flag != 0)
+        (void)ow_d3d_query(obj, g->state, g->d3d_iid, ops);
+    *g->flag_1355ba4 = guid_ptr != NULL;
+    return 0;
+}

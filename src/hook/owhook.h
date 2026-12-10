@@ -3020,6 +3020,19 @@ typedef struct {
     int32_t (*message_res3)(int32_t which, int32_t a, int32_t b,
                             int32_t c);
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    /* batch 127 additions, appended */
+    int32_t (*get_client_rect)(void *hwnd, void *rect);
+    int32_t (*client_to_screen)(void *hwnd, void *point);
+    void *(*get_dc)(void *hwnd);
+    int32_t (*get_system_metrics)(int32_t index);
+    int32_t (*get_device_caps_gdi)(void *hdc, int32_t index);
+    int32_t (*release_dc)(void *hwnd, void *hdc);
+    int32_t (*dd_enumerate)(void *callback, void *ctx);
+    int32_t (*dd_create)(const void *guid, void *out_slot,
+                         void *outer);
+    int32_t (*enum_display_modes)(void *dd, int32_t flags,
+                                  void *desc, void *ctx,
+                                  void *callback);
 } ow_d3d_ops;
 
 int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
@@ -3867,5 +3880,39 @@ void ow_mission_post_ramps_setup_435668(
     const ow_sound_ops *vops,
     const ow_string_load_ops *sops,
     const void *insert_args);
+
+/* render.c: ddraw_init (0x4EE4AC) - see the ledger
+ * for the full flow. obj is the display device at
+ * 0x1353B38 (+4 IDirectDraw, +8 IDirectDraw2,
+ * +0x34 GUID dest, +0x50 renderer config, +0x54
+ * HWND, +0x78 screen rect points, +0x88 bpp caps);
+ * arg is the saved EDX software-renderer selector.
+ * The cfg helpers (0x4F7620/0x4F76A0/0x4F7870/
+ * 0x4F7848/0x4F781C), the HWND getter at 0x50150C,
+ * 0x4EEB28 and the mode sort at 0x509431 stay by
+ * VA; the message boxes go to 0x5023B0 by VA with
+ * the dumped stack args. */
+typedef struct {
+    const int32_t *gate_135402c; /* 0x135402C */
+    int32_t *d3d_flag;           /* 0x1355BB4 */
+    int32_t *flag_1355ba4;       /* 0x1355BA4 */
+    int32_t *coop_cache;         /* 0x52D2C8 */
+    int32_t *mode_count;         /* 0x1353BD8 */
+    uint8_t *caps_out;           /* 0x1353BD8 */
+    uint8_t *state;              /* 0x1355B30 */
+    const void *hal_iid;         /* 0x526674 */
+    const void *dd2_iid;         /* 0x5265C4 */
+    const void *d3d_iid;         /* 0x526644 */
+    int32_t hwnd_arg;            /* value 0x1356430 */
+    void *enum_callback;         /* 0x4F2DFC */
+    void *modes_callback;        /* 0x4F0304 */
+    int32_t sort_key;            /* value 0x4F0224 */
+    const char *cfg_guid_name;   /* 0x524BBC */
+    const char *cfg_renderer_name; /* 0x524BCC */
+} ow_ddraw_init_globals;
+
+int32_t ow_ddraw_init(uint8_t *obj, int32_t arg,
+                      const ow_ddraw_init_globals *g,
+                      const ow_d3d_ops *ops);
 
 #endif /* OWHOOK_H */

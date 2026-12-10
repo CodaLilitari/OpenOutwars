@@ -259,6 +259,7 @@
         extern ow_lightning_sweep_win32 : proc     ; EAX recs, EDX count
         extern ow_player_records_base_472714_win32 : proc ; no args
         extern ow_mission_post_ramps_setup_435668_win32 : proc ; entry regs
+        extern ow_ddraw_init_win32 : proc          ; EAX obj, EDX arg
         extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
@@ -5984,6 +5985,24 @@ ow_hook_mission_post_ramps_setup_435668_ proc near
         pop     ebx
         ret
 ow_hook_mission_post_ramps_setup_435668_ endp
+
+        public ow_hook_ddraw_init_
+ow_hook_ddraw_init_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        call    ow_ddraw_init_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_ddraw_init_ endp
 
 _TEXT   ends
         end

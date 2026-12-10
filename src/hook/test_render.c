@@ -296,6 +296,73 @@ static int32_t fake_dp_close(void *dp);
 static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size);
 static int32_t fake_qi(void *com, const void *iid, void *out_slot);
 static int32_t fake_get_dev_caps(void *dev, void *pair);
+/* batch 127 fakes */
+static int dd_rect_n, dd_screen_n, dd_dc_n, dd_metrics_n;
+static int dd_enum_cb_n, dd_create_n, dd_modes_n;
+static int32_t dd_create_ret_seq[2];
+static int dd_create_pos;
+static const void *dd_create_guid_seen[2];
+static int32_t fake_get_client_rect(void *hwnd, void *rect)
+{
+    (void)hwnd; (void)rect;
+    dd_rect_n++;
+    return 1;
+}
+static int32_t fake_client_to_screen(void *hwnd, void *point)
+{
+    (void)hwnd; (void)point;
+    dd_screen_n++;
+    return 1;
+}
+static void *fake_get_dc(void *hwnd)
+{
+    (void)hwnd;
+    dd_dc_n++;
+    return (void *)(uintptr_t)0xDC00;
+}
+static int32_t fake_get_metrics(int32_t index)
+{
+    (void)index;
+    dd_metrics_n++;
+    return 640;
+}
+static int32_t fake_get_caps_gdi(void *hdc, int32_t index)
+{
+    (void)hdc;
+    expect_i("ddi caps idx", index, 0xC);
+    return 16;
+}
+static int32_t fake_release_dc(void *hwnd, void *hdc)
+{
+    (void)hwnd; (void)hdc;
+    return 1;
+}
+static int32_t fake_dd_enumerate(void *callback, void *ctx)
+{
+    (void)callback; (void)ctx;
+    dd_enum_cb_n++;
+    return 0;
+}
+static int32_t fake_dd_create(const void *guid, void *out_slot,
+                              void *outer)
+{
+    int i = dd_create_pos++;
+    (void)outer;
+    dd_create_n++;
+    if (i < 2)
+        dd_create_guid_seen[i] = guid;
+    if (dd_create_ret_seq[i & 1] == 0)
+        *(int32_t *)out_slot = 0xDD01;
+    return dd_create_ret_seq[i & 1];
+}
+static int32_t fake_enum_modes(void *dd, int32_t flags, void *desc,
+                               void *ctx, void *callback)
+{
+    (void)dd; (void)flags; (void)desc; (void)ctx;
+    (void)callback;
+    dd_modes_n++;
+    return 0;
+}
 static const ow_d3d_ops d3d_test_ops = {
     fake_set_rs, fake_release, fake_del_vp, fake_get_caps,
     fake_create_surface, fake_create_clipper, fake_set_hwnd,
@@ -308,7 +375,10 @@ static const ow_d3d_ops d3d_test_ops = {
     fake_set_bg, fake_set_session_desc,
     fake_dp_open, fake_dp_close, fake_get_sdesc,
     fake_qi, fake_get_dev_caps,
-    fake_msg_res, fake_msg_res3, fake_regs109
+    fake_msg_res, fake_msg_res3, fake_regs109,
+    fake_get_client_rect, fake_client_to_screen, fake_get_dc,
+    fake_get_metrics, fake_get_caps_gdi, fake_release_dc,
+    fake_dd_enumerate, fake_dd_create, fake_enum_modes
 };
 
 static void wr32(uint8_t *p, int32_t off, uint32_t v)
@@ -1052,6 +1122,196 @@ static void vp113_cases(void)
     expect_i("bg ramp", (int32_t)rd32(mat_seen, 0x4C), 1);
 }
 
+/* batch 127: ddraw_init over scripted COM/VA fakes */
+static int ddi_rel_n, ddi_msg_n;
+static int32_t ddi_msg_which[4], ddi_msg_arg[4];
+static int32_t ddi_cfg_ret, ddi_renderer;
+static int ddi_guid_fill;
+static uint32_t ddi_va_log[32];
+static int ddi_va_n;
+static int32_t ddi_release(void *com)
+{
+    (void)com;
+    ddi_rel_n++;
+    return 0;
+}
+static int32_t ddi_regs(uint32_t va, ow_cb_args *a)
+{
+    if (ddi_va_n < 32)
+        ddi_va_log[ddi_va_n] = va;
+    ddi_va_n++;
+    if (va == 0x50150C)
+        return 0xCAFE;
+    if (va == 0x4F76A0)
+        return ddi_cfg_ret;
+    if (va == 0x4F7870 && ddi_guid_fill)
+        memset((void *)(uintptr_t)(uint32_t)a->ebx, 0x11, 16);
+    if (va == 0x4F7848)
+        *(int32_t *)(uintptr_t)(uint32_t)a->ebx = ddi_renderer;
+    if (va == 0x5023B0) {
+        if (ddi_msg_n < 4) {
+            ddi_msg_which[ddi_msg_n] = a->stack[0];
+            ddi_msg_arg[ddi_msg_n] = a->stack[1];
+        }
+        ddi_msg_n++;
+    }
+    return 0;
+}
+static int ddi_find(uint32_t va)
+{
+    int i;
+    for (i = 0; i < ddi_va_n && i < 32; i++)
+        if (ddi_va_log[i] == va)
+            return 1;
+    return 0;
+}
+static uint8_t ddi_obj[0x100];
+static uint8_t ddi_caps[0x460];
+static uint8_t ddi_state[0x80];
+static int32_t ddi_gate, ddi_d3dflag, ddi_ba4, ddi_coop, ddi_modes;
+static int32_t ddi_hal_iid[4] = { 1, 2, 3, 4 };
+static ow_ddraw_init_globals ddi_g;
+static ow_d3d_ops ddi_ops;
+
+static void ddi_setup(void)
+{
+    memset(ddi_obj, 0, sizeof ddi_obj);
+    memset(ddi_caps, 0, sizeof ddi_caps);
+    memset(ddi_state, 0, sizeof ddi_state);
+    ddi_gate = 1;
+    ddi_d3dflag = 0;
+    ddi_ba4 = -7;
+    ddi_coop = 0;
+    ddi_modes = 99;
+    dd_rect_n = dd_screen_n = dd_dc_n = dd_metrics_n = 0;
+    dd_enum_cb_n = dd_create_n = dd_modes_n = 0;
+    dd_create_pos = 0;
+    dd_create_ret_seq[0] = 0;
+    dd_create_ret_seq[1] = 0;
+    dd_create_guid_seen[0] = (const void *)1;
+    dd_create_guid_seen[1] = (const void *)1;
+    ddi_rel_n = 0;
+    ddi_msg_n = 0;
+    ddi_cfg_ret = 1;
+    ddi_renderer = 0;
+    ddi_guid_fill = 0;
+    ddi_va_n = 0;
+    caps_ret = 0;
+    qi_ret = 0;
+    coop_n = 0;
+    coop_ret = 0;
+    ddi_ops = d3d_test_ops;
+    ddi_ops.call_regs = ddi_regs;
+    ddi_ops.release = ddi_release;
+    ddi_g.gate_135402c = &ddi_gate;
+    ddi_g.d3d_flag = &ddi_d3dflag;
+    ddi_g.flag_1355ba4 = &ddi_ba4;
+    ddi_g.coop_cache = &ddi_coop;
+    ddi_g.mode_count = &ddi_modes;
+    ddi_g.caps_out = ddi_caps;
+    ddi_g.state = ddi_state;
+    ddi_g.hal_iid = ddi_hal_iid;
+    ddi_g.dd2_iid = (const void *)(uintptr_t)0x5265C4;
+    ddi_g.d3d_iid = (const void *)(uintptr_t)0x526644;
+    ddi_g.hwnd_arg = 0x6430;
+    ddi_g.enum_callback = (void *)(uintptr_t)0x4F2DFC;
+    ddi_g.modes_callback = (void *)(uintptr_t)0x4F0304;
+    ddi_g.sort_key = 0x4F0224;
+    ddi_g.cfg_guid_name = "DirectDraw GUID";
+    ddi_g.cfg_renderer_name = "Renderer";
+}
+
+static void ddinit127_cases(void)
+{
+    /* fresh success, no config (cfg open fails) */
+    ddi_setup();
+    expect_i("ddi fresh ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi hwnd", (int32_t)rd32(ddi_obj, 0x54), 0xCAFE);
+    expect_i("ddi bpp", (int32_t)rd32(ddi_obj, 0x88), 16);
+    expect_i("ddi rect calls", dd_rect_n, 1);
+    expect_i("ddi screen calls", dd_screen_n, 2);
+    expect_i("ddi metrics calls", dd_metrics_n, 2);
+    expect_i("ddi enum cb", dd_enum_cb_n, 1);
+    expect_i("ddi create null guid",
+             dd_create_guid_seen[0] == NULL, 1);
+    expect_i("ddi dd2 from qi", (int32_t)rd32(ddi_obj, 8),
+             0xD3D0);
+    expect_i("ddi dd1 released zero", (int32_t)rd32(ddi_obj, 4),
+             0);
+    expect_i("ddi hal copied", (int32_t)rd32(ddi_obj, 0x34), 1);
+    expect_i("ddi modes reset", ddi_modes, 0);
+    expect_i("ddi modes enum", dd_modes_n, 1);
+    expect_i("ddi coop final 8", ddi_coop, 8);
+    expect_i("ddi coop calls", coop_n, 2);
+    expect_i("ddi ba4 zero", ddi_ba4, 0);
+    expect_i("ddi d3dflag zero", ddi_d3dflag, 0);
+    expect_i("ddi eeb28 va", ddi_find(0x4EEB28), 1);
+    /* closed gate returns DDERR before creating */
+    ddi_setup();
+    ddi_gate = 0;
+    expect_i("ddi gate ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x887600DEu);
+    expect_i("ddi gate no create", dd_create_n, 0);
+    /* create error 0x887600DE shows message 0xE */
+    ddi_setup();
+    dd_create_ret_seq[0] = (int32_t)0x887600DEu;
+    expect_i("ddi de ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x887600DEu);
+    expect_i("ddi de msg", ddi_msg_which[0], 0xE);
+    /* generic create error shows message 4 with low bits */
+    ddi_setup();
+    dd_create_ret_seq[0] = (int32_t)0x88760123u;
+    expect_i("ddi gen ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x88760123u);
+    expect_i("ddi gen msg", ddi_msg_which[0], 4);
+    expect_i("ddi gen msg arg", ddi_msg_arg[0], 0x123);
+    /* config GUID + renderer: fallback to NULL on failure */
+    ddi_setup();
+    ddi_cfg_ret = 0;
+    ddi_guid_fill = 1;
+    ddi_renderer = 1;
+    dd_create_ret_seq[0] = 0x55;
+    dd_create_ret_seq[1] = 0;
+    expect_i("ddi fb ret",
+             ow_ddraw_init(ddi_obj, 1, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi fb creates", dd_create_n, 2);
+    expect_i("ddi fb guid first",
+             dd_create_guid_seen[0] != NULL, 1);
+    expect_i("ddi fb guid null",
+             dd_create_guid_seen[1] == NULL, 1);
+    expect_i("ddi fb ba4 kept", ddi_ba4, 1);
+    expect_i("ddi fb d3dflag", ddi_d3dflag, 1);
+    expect_i("ddi fb f70", (int32_t)rd32(ddi_obj, 0x70), 1);
+    /* software early-out: existing device, arg 1, renderer 0 */
+    ddi_setup();
+    wr32(ddi_obj, 8, 0xDD22);
+    expect_i("ddi soft ret",
+             ow_ddraw_init(ddi_obj, 1, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi soft no create", dd_create_n, 0);
+    expect_i("ddi soft no rect", dd_rect_n, 0);
+    /* re-init releases the old interfaces first
+     * (d3d flag preset so the arg-0 early-out at
+     * [0x1355BB4]==0 does not skip it, as in game) */
+    ddi_setup();
+    ddi_d3dflag = 1;
+    wr32(ddi_obj, 8, 0xDD22);
+    wr32(ddi_obj, 4, 0xDD11);
+    wr32(ddi_obj, 0x24, 0xD323);
+    wr32(ddi_obj, 0x28, 0xD828);
+    wr32(ddi_obj, 0x2C, 0xDC2C);
+    wr32(ddi_obj, 0x30, 0xD330);
+    wr32(ddi_obj, 0x44, 0xD444);
+    wr32(ddi_obj, 0x48, 0xD848);
+    expect_i("ddi reinit ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi reinit releases", ddi_rel_n >= 6, 1);
+    expect_i("ddi reinit created", dd_create_n, 1);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -1293,6 +1553,7 @@ int main(void)
     flip112_cases();
     vp113_cases();
     query118_cases();
+    ddinit127_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

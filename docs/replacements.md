@@ -4190,3 +4190,40 @@ Live: installs; motion loads are gameplay-gated.
     confirmed with its real behavior (890 data
     rows, 433 of 487 mapped functions
     reimplemented).
+
+127. **`ddraw_init`** - the renderer entry at
+    0x4EE4AC (full read from the exact VA). The
+    d3d ops seam grows the Win32/DDraw calls it
+    needs (client rect/DC/metrics/caps through
+    the proxy's own Win32 declarations,
+    DirectDrawCreate/EnumerateA through the exe's
+    import thunks, EnumDisplayModes on the COM
+    vtable); the config helpers, HWND getter,
+    0x4EEB28 and the mode sort stay by VA with
+    dumped arguments, and the three message boxes
+    go to ui_message_box_res by VA so the no-insert
+    forms stay exact. Two dumped quirks are kept:
+    the create sequence treats the post-QI
+    Release result as the HRESULT (so success
+    requires it to read 0), and the cooperative
+    level is only set on an already-live device or
+    around mode enumeration, never on first
+    create. The cleanup/retry/guid logic follows
+    the asm branch for branch, including both
+    software early-outs.
+
+    **Tested:** fresh create (window block counts,
+    QI/release, HAL copy, coop 0x17->8 sequence),
+    closed-gate DDERR, both named error messages
+    plus the generic low-bits form, config-GUID
+    fallback to NULL with the D3D flag path,
+    software early-out, and re-init releases, in
+    test_render (ddinit127_cases). Full build
+    green, 18 suites. Live (hash-verified DLL):
+    the hook installs (425 distinct installs, no
+    warnings) and the game stayed up 30s at the
+    shell - the shell does create its device, but
+    with no live-call logging on this hook the
+    firing itself is not separately proven.
+    Symbols: ddraw_init confirmed (890 data rows,
+    434 of 487 mapped functions reimplemented).
