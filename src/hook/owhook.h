@@ -2275,28 +2275,19 @@ void ow_scrollbar_rects_48b19c(uint8_t *record);
 /* spt.c: listbox_refresh (0x44A880) and
  * listview_finish (0x44E090) - one shape, offset
  * twins. Both run the display font sequence
- * (4EFA68 begin into a two-dword slot, 48D85C
- * select by the record's font-index dword >> 0x18,
- * the [0x141022C] release pair around the
- * [0x1410220] fields fill and the [0x141021C]
- * 0x50-byte fill, 4EFA7C end), seed the quad when
- * the latch is clear, derive the row metrics
- * (signed divide by fields[0]), copy the outer
- * rect, and run the child scrollbar setup
- * (0x44A708 listbox / 0x44DF2C listview) when its
- * +0x22C is still 0. listbox also stamps +0xB8=1
- * up front. The font helpers take their arguments
- * exactly as the game stacks them (release gets
- * (fields[1], value); fields gets (fields[1],
- * out5); fill gets (fields[0], 0x50, buf)). */
+ * (0x4EFA68 GetDC, 0x48D85C font lookup, SelectObject,
+ * GetTextMetricsA, GetTextFaceA, restore and 0x4EFA7C
+ * ReleaseDC). Seed the quad when the latch is clear,
+ * derive the rows from tmHeight, copy the outer rect
+ * and set up the child scrollbar if +0x22C is zero.
+ * The listbox also stamps +0xB8=1. */
 typedef struct {
-    void (*font_begin)(int32_t fields23[2]);
+    int32_t (*font_begin)(void);
     void *(*font_select)(int32_t index);
-    int32_t (*font_release)(int32_t a, int32_t b);
-    void (*font_fields)(int32_t field3, int32_t fields[5]);
-    void (*font_fill)(int32_t field2, int32_t size,
-                      uint8_t *buf);
-    void (*font_end)(int32_t field2);
+    int32_t (*font_release)(int32_t dc, int32_t object);
+    int32_t (*font_height)(int32_t dc);
+    void (*font_fill)(int32_t dc, int32_t size, uint8_t *buf);
+    void (*font_end)(int32_t dc);
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
 } ow_font_ops;
 
@@ -2739,6 +2730,8 @@ typedef struct {
     void (*file_probe)(const char *path);              /* 0x4CE674 */
     int32_t (*file_read_into)(void *buf, const char *path);
     int32_t (*tpc_load)(const uint8_t *data, int32_t append);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
 } ow_units_load_ops;
 
 void ow_units_load(int32_t flag, const char *name_arg,
@@ -4125,7 +4118,7 @@ int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
  * with dest+0x14=0. The pixel copy at 0x5081B4 (by
  * VA through call_regs10: EAX dest, EDX surface,
  * EBX pixels, ECX palette, 10 stack words) must
- * return 0. For index <= 8 the 256 palette words
+ * return 0. For pixel depth <= 8 the 256 palette words
  * expand to ARGB dwords ((w&0x1F)<<19 | (w&0x3E0)<<6
  * | (w&0x7C00)>>7, alpha FF when w&0x8000) and a
  * palette is created (+0x14, flags 0x44) into
@@ -4182,8 +4175,8 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
  * scaled by 1/4096 (double) and intensity: face
  * form ([0x1291DCC] <= 1) adds (1 - f918/f_d80) *
  * -dot to all three when positive; per-corner
- * form walks the int16 cursor at [0x1291DC0] (one
- * index consumed per corner either way) against
+ * form walks the int16 cursor at [0x1291DC0] (three
+ * indices with two advances per light) against
  * the f_918/f_94c/f_980 < f_d80 gates into single
  * accumulators. After all lights, any nonzero
  * accumulator magnitude sets renderFlags 0x80. */
@@ -4254,8 +4247,8 @@ void ow_net_probe_providers(uint8_t *obj,
  * 0x4CF7E5 close, 0x4CDE64 stream teardown).
  * strcmp/strrchr go to their replaced cores.
  * A set stream state (frame+0x16 & 3) after open
- * tears down at once. The ".bvh" extension (a NULL
- * strrchr falls through to it) tokenizes: CHANNELS
+ * tears down at once. Missing extensions are rejected.
+ * The ".bvh" extension tokenizes: CHANNELS
  * adds to the channel count, Frames: allocates
  * count*channels doubles plus the row-pointer
  * table, Time: reads the frame time and flips to
@@ -4265,9 +4258,10 @@ void ow_net_probe_providers(uint8_t *obj,
  * line through the state word behind the returned
  * stream pointers ([p]+4 adjusted +0x10 & 3),
  * allocates lines*last-count, rereads, and stamps
- * the frame time 1/30. Both then scale the first
- * three doubles of every row by 1/12 and write a
- * .mc beside the input (basename after the last
+ * the frame time 1/30. Both require complete rows
+ * of at least 57 doubles, scale the first three of
+ * each by 1/12 and write a .mc in the working
+ * directory (basename after the last
  * backslash, extension forced to "mc"): the frame
  * count (halved for the four stand files), then
  * per frame a *256 int16 triplet and 18 triplets
@@ -4519,8 +4513,8 @@ int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
  * resolution-driven listbox toggle, sound triggers
  * and the render tail. Returns the queue result
  * byte. Slot-transcribed over the 0x8B8 frame; the
- * ~140 callees stay by VA (string_load by VA with
- * its four stack words, 0x4E1444 through the
+ * string_load uses the C core with the current
+ * handle. Other calls use VAs (0x4E1444 through the
  * six-stack-word caller, the tick through the
  * pointer slot at 0x141056C). The dozen distinct
  * single-space literals the original passes to
@@ -4532,7 +4526,7 @@ typedef struct {
     uint8_t *st29;      /* 0x5299C4 */
     uint8_t *st76;      /* 0x768574 */
     int32_t *frame_ctr; /* 0x748530 */
-    void *string_handle; /* 0x12B20F8 */
+    void *const *string_handle_slot; /* 0x12B20F8 */
     const char *fmt_misn;  /* 0x522260 */
     const char *fmt_undef; /* 0x52226D */
     const char *mission_name; /* 0xA04608 */
@@ -4642,7 +4636,7 @@ typedef struct {
     int32_t *sound_word;      /* 0xFA265C */
     int32_t *sound_zero;      /* 0xFA2668 */
     int32_t *fonts;           /* 0xA04720, 3 handles */
-    void *string_handle;      /* 0x12B20F8 value */
+    void *const *string_handle_slot; /* 0x12B20F8 */
     const int32_t *qmfx_slot; /* 0xFA38C8 */
     const char *name_src;     /* 0x52334D */
     const char *name_cmp;     /* 0x52334E */

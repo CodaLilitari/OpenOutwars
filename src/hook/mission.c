@@ -2951,8 +2951,8 @@ int32_t ow_player_give_item(uint8_t *rec, int32_t item,
 
 /* units_load (0x48C6A8). */
 
-static void ul_regs(const ow_units_load_ops *ops, uint32_t va,
-                    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+static int32_t ul_regs(const ow_units_load_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
 {
     ow_cb_args a;
     memset(&a, 0, sizeof a);
@@ -2960,7 +2960,7 @@ static void ul_regs(const ow_units_load_ops *ops, uint32_t va,
     a.edx = edx;
     a.ebx = ebx;
     a.ecx = ecx;
-    (void)ops->call_regs(va, &a);
+    return ops->call_regs(va, &a);
 }
 
 /* replace the extension (or append at the NUL) with .tpc/.dpc */
@@ -3011,19 +3011,15 @@ void ow_units_load(int32_t flag, const char *name_arg,
     tpc_ret = ops->tpc_load(cur_b, 0);
     ops->file_probe(path_dpc);
     {
+        static const int32_t setup[6] = {
+            0, 0, 0x3F800000, 0x3F800000, 0x46, 0x23
+        };
         int32_t dpc_size = ops->file_read_into(cur_a, path_dpc);
-        ul_regs(ops, 0x47ADC0, dpc_size, 0x1000, 0, 0);
-        ops->call0(0x4F31E8);
-        {
-            ow_cb_args a;
-            memset(&a, 0, sizeof a);
-            a.stack[0] = 0;
-            a.stack[1] = 0;
-            a.stack[2] = 0x3F800000;
-            a.stack[3] = 0x46;
-            a.stack[4] = 0x23;
-            (void)ops->call_regs(0x4E1444, &a);
-        }
+        int32_t table = ul_regs(ops, 0x47ADC0, dpc_size, 0x1000, 0, 0);
+        /* 0x48C864..0x48C889: EDX survives the table lookup.
+         * The next setup call pops six words (ret 0x18 at 0x4E1494). */
+        ul_regs(ops, 0x4F31E8, table, 0x1000, 0, 0);
+        (void)ops->call_eax_stack6(0x4E1444, 0, setup);
         ul_regs(ops, 0x4E13A0, 0, 0, 0, 0);
         ul_regs(ops, 0x4209A0, tpc_ret, 0, 0, 0);
         cur_a += dpc_size;
@@ -3057,7 +3053,8 @@ void ow_units_load(int32_t flag, const char *name_arg,
     /* units.ff on the scratch archive */
     ul_regs(ops, 0x4CD2DC, (int32_t)(uintptr_t)g->ff_scratch,
             (int32_t)(uintptr_t)"units.ff", 1, 0);
-    ul_regs(ops, 0x4CD344, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+    ul_regs(ops, 0x4CD344, (int32_t)(uintptr_t)g->ff_scratch,
+            (int32_t)(uintptr_t)"units.ff", 1, 0);
     ul_regs(ops, 0x4CE044, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
 
     /* unit files */
@@ -6887,7 +6884,7 @@ struct lt_ctx {
 static void lt_str(struct lt_ctx *c, int32_t id, size_t bufoff,
                    int32_t size)
 {
-    (void)ow_string_load(c->g->string_handle, id,
+    (void)ow_string_load(*c->g->string_handle_slot, id,
                          (char *)(c->loc + bufoff), size, NULL,
                          c->sops);
 }
@@ -6901,7 +6898,7 @@ static void lt_str_args(struct lt_ctx *c, int32_t id,
     args[0] = a1;
     args[1] = a2;
     args[2] = 0;
-    (void)ow_string_load(c->g->string_handle, id,
+    (void)ow_string_load(*c->g->string_handle_slot, id,
                          (char *)(c->loc + bufoff), 0x80, args,
                          c->sops);
 }
@@ -6949,7 +6946,7 @@ static void lt_leader_lines(struct lt_ctx *c, size_t bufoff)
             args[0] = i;
             args[1] = lt_call(c->ops, 0x4555DC, i, 0, 0, 0);
             args[2] = n1;
-            (void)ow_string_load(c->g->string_handle, 0x71C,
+            (void)ow_string_load(*c->g->string_handle_slot, 0x71C,
                                  (char *)(c->loc + bufoff),
                                  0x80, args, c->sops);
             (void)lt_call(
@@ -6959,6 +6956,17 @@ static void lt_leader_lines(struct lt_ctx *c, size_t bufoff)
         }
     }
     lt_wr(c->loc, 0x8B0, lt_rd(c->loc, 0x8A8));
+}
+
+/* 0x47AA82 and 0x47AAED: both calls preserve the output pointer
+ * in EDX. The player lookup supplies EAX for 0x474CC0. */
+static void lt_player_view(const ow_load_text_ops *ops, uint8_t *out)
+{
+    int32_t edx = (int32_t)(uintptr_t)out;
+    int32_t player;
+    (void)lt_call(ops, 0x4F9D30, 0, edx, 0, 0);
+    player = lt_call(ops, 0x435AF0, 0, edx, 0, 0);
+    (void)lt_call(ops, 0x474CC0, player, edx, 0, 0);
 }
 
 int32_t ow_mission_load_text(const ow_load_text_globals *g,
@@ -7284,8 +7292,9 @@ brief_setup:
             {
                 uint8_t *wp = (uint8_t *)lt_rdp(g->st29, 0);
                 lt_wr(wp, 0x8008, lt_rd(wp, 0x8004));
+                (void)lt_call(ops, 0x4F31A8, (int32_t)(uintptr_t)wp,
+                              0x1000, 0, 0);
             }
-            (void)lt_call(ops, 0x4F31A8, 0, 0x1000, 0, 0);
             res = lt_call(ops, 0x4E72D4, 0, 0, 0, 0);
             if (res >= 0x180
                 && (w = lt_call(ops, 0x4E72C8, 0, 0, 0, 0),
@@ -7496,7 +7505,7 @@ brief_setup:
                         args[0] = v0;
                         args[1] = lt_rd(loc, 0x6AC);
                         (void)ow_string_load(
-                            g->string_handle, 0x71D,
+                            *g->string_handle_slot, 0x71D,
                             (char *)(loc + 0x724), 0x80, args,
                             sops);
                     }
@@ -7520,7 +7529,7 @@ brief_setup:
                         args[0] = v1;
                         args[1] = lt_rd(loc, 0x6AC);
                         (void)ow_string_load(
-                            g->string_handle, 0x71D,
+                            *g->string_handle_slot, 0x71D,
                             (char *)(loc + 0x724), 0x80, args,
                             sops);
                     }
@@ -7573,8 +7582,8 @@ brief_setup:
             (void)lt_call(ops, 0x4CDD80, 0, 0, 0, 0);
         (void)lt_call(ops, 0x46CFF4, 0, 0, 0, 0);
         (void)lt_call(ops, 0x46C698, 0, 0, 0, 0);
-        (void)lt_call(ops, 0x435AF0, 0, 0, 0, 0);
-        (void)lt_call(ops, 0x46E714, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x46E714,
+                      lt_call(ops, 0x435AF0, 0, 0, 0, 0), 0, 0, 0);
         (void)lt_call(ops, 0x472594, 0, 0, 0, 0);
         if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF)
             == 0) {
@@ -7711,9 +7720,9 @@ brief_setup:
                 && lt_call(ops, 0x433F1C, 0, 0, 0, 0) != 0) {
                 const uint8_t *rec;
                 int32_t pv;
-                (void)lt_call(ops, 0x435AF0, 0, 0, 0, 0);
+                int32_t player = lt_call(ops, 0x435AF0, 0, 0, 0, 0);
                 rec = (const uint8_t *)(uintptr_t)
-                    lt_call(ops, 0x47271C, 0, 0, 0, 0);
+                    lt_call(ops, 0x47271C, player, 0, 0, 0);
                 {
                     int32_t st[1];
                     st[0] = lt_rd(rec, 0x2C) / 32;
@@ -7776,12 +7785,7 @@ brief_setup:
                 (void)lt_call(ops, 0x4F9D30, 2, 0, 0, 0);
                 (void)lt_call(ops, 0x4ADFEC, 0, 0, 0, 0);
                 (void)lt_call(ops, 0x4725CC, 0, 0, 0, 0);
-                (void)lt_call(
-                    ops, 0x4F9D30, 0,
-                    (int32_t)(uintptr_t)(loc + 0x880), 0,
-                    0);
-                (void)lt_call(ops, 0x435AF0, 0, 0, 0, 0);
-                (void)lt_call(ops, 0x474CC0, 0, 0, 0, 0);
+                lt_player_view(ops, loc + 0x880);
                 (void)lt_call(ops, 0x4ADDCC, 0, 0, 0, 0);
                 (void)lt_call(ops, 0x438D54, 0, 0, 0, 0);
                 (void)lt_call(ops, 0x4F32EC,
@@ -7805,12 +7809,7 @@ brief_setup:
                 (void)lt_call(ops, 0x4F9D30, 2, 0, 0, 0);
                 (void)lt_call(ops, 0x4ADFEC, 0, 0, 0, 0);
                 (void)lt_call(ops, 0x4725CC, 0, 0, 0, 0);
-                (void)lt_call(
-                    ops, 0x4F9D30, 0,
-                    (int32_t)(uintptr_t)(loc + 0x874), 0,
-                    0);
-                (void)lt_call(ops, 0x435AF0, 0, 0, 0, 0);
-                (void)lt_call(ops, 0x474CC0, 0, 0, 0, 0);
+                lt_player_view(ops, loc + 0x874);
                 (void)lt_call(ops, 0x4ADDCC, 0, 0, 0, 0);
                 (void)lt_call(ops, 0x438D54, 0, 0, 0, 0);
             }
@@ -7819,15 +7818,12 @@ brief_setup:
         (void)lt_call(ops, 0x4AE960, *g->sound_state, 0, 0,
                       0);
         {
-            int32_t base_t = lt_rd(loc, 0x8A8);
+            uint32_t base_t = (uint32_t)lt_rd(loc, 0x8A8);
             int32_t v;
-            (void)lt_call(ops, 0x4CC318, 0, 0, 0, 0);
-            v = lt_call(ops, 0x4CC5DC, 0, 0, 0, 0);
-            (void)base_t;
-            while (v > lt_rd(g->st29, 4)) {
-                (void)lt_call(ops, 0x4CC318, 0, 0, 0, 0);
-                v = lt_call(ops, 0x4CC5DC, 0, 0, 0, 0);
-            }
+            do {
+                uint32_t now = (uint32_t)lt_call(ops, 0x4CC318, 0, 0, 0, 0);
+                v = lt_call(ops, 0x4CC5DC, (int32_t)(now - base_t), 0, 0, 0);
+            } while (v > lt_rd(g->st29, 4));
         }
         {
             int32_t dt = (int16_t)lt_call(ops, 0x4CC53C, 0,
@@ -7923,9 +7919,13 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
     ops->call0(0x4CDA34);
     r = ld_regs(ops, 0x4D99A0, 0, 0, 0, 0);
     *g->imm_ctx = ops->imm_associate(r);
-    r = ld_regs(ops, 0x47AE18, 0, 0, 0, 0);
-    (void)ld_regs(ops, 0x47AE10, 0, r, 0, 0);
-    ops->call0(0x4CE038);
+    /* 0x48BBAC..0x48BBB8: the second getter preserves the size
+     * in EDX. file_set_buffer needs both results for world_load_ramps. */
+    {
+        int32_t size = ld_regs(ops, 0x47AE18, 0, 0, 0, 0);
+        int32_t buffer = ld_regs(ops, 0x47AE10, size, size, 0, 0);
+        (void)ld_regs(ops, 0x4CE038, buffer, size, 0, 0);
+    }
     ops->call0(0x4FEEB0);
     (void)ld_regs(ops, 0x4FF990, g->state_aux, 0, 0, 0);
     if (ld_regs(ops, 0x4CF968, *g->display_slot, 0, 0, 0) != 0)
@@ -7947,16 +7947,16 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
     /* the GDI font build */
     {
         int32_t charset, height, width, weight, hdc, found = 0;
-        (void)ow_string_load(g->string_handle, 0x7942, se, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0x7942, se, 0x14,
                              NULL, sops);
         charset = ld_atoi(se);
-        (void)ow_string_load(g->string_handle, 0xA3, face, 0x80,
+        (void)ow_string_load(*g->string_handle_slot, 0xA3, face, 0x80,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xA4, sb, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA4, sb, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xA7, sc, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA7, sc, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xAC, sd, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xAC, sd, 0x14,
                              NULL, sops);
         height = ld_atoi(sb);
         width = ld_atoi(sc);
@@ -7964,7 +7964,7 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
         hdc = ops->get_dc();
         ops->enum_fonts(hdc, face, &found);
         if (!found) {
-            (void)ow_string_load(g->string_handle, 0x7943, face,
+            (void)ow_string_load(*g->string_handle_slot, 0x7943, face,
                                  0x80, NULL, sops);
             ops->enum_fonts(hdc, face, &found);
             if (!found) {
@@ -7983,19 +7983,19 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
         ops->release_dc(hdc);
         g->fonts[0] = ops->create_font(height, width, weight,
                                        charset, face);
-        (void)ow_string_load(g->string_handle, 0xA5, sb, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA5, sb, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xA8, sc, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA8, sc, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xAD, sd, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xAD, sd, 0x14,
                              NULL, sops);
         g->fonts[1] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
                                        ld_atoi(sd), charset, face);
-        (void)ow_string_load(g->string_handle, 0xA6, sb, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA6, sb, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xA9, sc, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xA9, sc, 0x14,
                              NULL, sops);
-        (void)ow_string_load(g->string_handle, 0xAE, sd, 0x14,
+        (void)ow_string_load(*g->string_handle_slot, 0xAE, sd, 0x14,
                              NULL, sops);
         g->fonts[2] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
                                        ld_atoi(sd), charset, face);

@@ -775,8 +775,9 @@ int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
             continue;
         clip_stage:
             (void)vend;
+            /* Sprite helpers expand the command to four vertices. */
             rm_wrptr(st, 0x118,
-                     g->pool + (size_t)e3c * 0x34);
+                     g->pool + (size_t)ren_rd32(st, 0x11C) * 0x34);
             {
                 static const struct {
                     uint8_t ecx;
@@ -1568,7 +1569,7 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
     int32_t see_through = (int32_t)ren_rd32(tex, 0x10);
     void *dev = up_rdptr(g->display, 0x28);
     void *objA = NULL, *objB = NULL, *objC = NULL;
-    int32_t scaled_w, scaled_h, hr;
+    int32_t scaled_w, scaled_h, pixel_depth, hr;
     uint8_t desc1[0x6C], caps[0x198];
     void *surf1 = NULL;
 
@@ -1607,6 +1608,7 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
     memset(desc1, 0, sizeof desc1);
     ren_wr32f(desc1, 0, 0x6C);
     memcpy(desc1 + 0x48, g->desc_template, 32);
+    pixel_depth = (int32_t)ren_rd32(desc1, 0x54);
     {
         uint32_t bits = ren_rd32(desc1, 0x64);
         int32_t n = 0, i = 0;
@@ -1649,7 +1651,7 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
         a.ebx = pixels;
         a.ecx = palette;
         a.stack[0] = mode;
-        a.stack[1] = index;
+        a.stack[1] = pixel_depth;
         a.stack[2] = (int32_t)ren_rd32(desc1, 0x58);
         a.stack[3] = (int32_t)ren_rd32(desc1, 0x5C);
         a.stack[4] = (int32_t)ren_rd32(desc1, 0x60);
@@ -1662,7 +1664,7 @@ int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
         if (hr != 0)
             goto fail;
     }
-    if (index <= 8) {
+    if (pixel_depth <= 8) {
         uint32_t pal32[0x100];
         const uint16_t *src =
             (const uint16_t *)(uintptr_t)(uint32_t)palette;
@@ -1850,10 +1852,13 @@ void ow_light_accumulate(const ow_light_globals *g)
             accs[2] = g->acc0;
             for (ci = 0; ci < 3; ci++) {
                 const int16_t *cur = *g->cursor;
-                int32_t idx = *cur;
                 int pass = *gates[ci] < *g->f_d80;
-                *g->cursor = cur + 1;
+                /* 0x4D6D71 is the last advance. The next light
+                 * starts on this light's third normal. */
+                if (ci < 2)
+                    *g->cursor = cur + 1;
                 if (pass) {
+                    int32_t idx = *cur;
                     float v = lt_dot(
                         g, L,
                         g->normals2 + (ptrdiff_t)idx * 8);

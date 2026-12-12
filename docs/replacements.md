@@ -1217,11 +1217,12 @@ entity parse. The environment model's `.tpc` (name from the
 world struct, or the EDX argument when AL is set, extension
 swapped in place; `STRUCTS\` prefix unless AL) is read at the
 `0xB8472C` cursor and fed to `tpc_load` (append 0), its `.dpc`
-read at `0xA0472C`, then `0x47ADC0`, `0x4F31E8`, the five-stack
-`0x4E1444` setup call, `0x4E13A0` and
+read at `0xA0472C`. The result of `0x47ADC0` goes to `0x4F31E8`
+in EAX with EDX = 4096. At `0x48C864` the setup for `0x4E1444`
+passes six stack words (callee returns with `ret 0x18`). Next come `0x4E13A0` and
 `environment_dpc_setup` on the texture result. Every model
 file (world +0x13C/+0x144) then every unit file (+0x140/+0xAA4,
-after `units.ff` opens on a stack archive and becomes current)
+after `0x4CD344` opens `units.ff` with EDX = filename and EBX = 1 on a stack archive that becomes current)
 repeats the pattern: probe (`0x4CE674`), read `.tpc`,
 `tpc_load` with a rising append counter, read `.dpc`,
 `model_dpc_setup`; both cursors advance by the read sizes and
@@ -2222,7 +2223,7 @@ Live: installs; motion loads are gameplay-gated.
     pixel16_to_rgb expands a 555 texel (565 when the
     0x1353045 byte is set) with zero-filled low bits;
     the register packing was verified against the
-    dump. The query and pixel16 are shadow-checked.
+    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [briefing test](handoff.md).
 
     **Tested:** `test_render.c` covers the query,
     tracked frees (both non-null entries freed at
@@ -3404,13 +3405,15 @@ Live: installs; motion loads are gameplay-gated.
 98. **`listbox_refresh` (0x44A880) and
     `listview_finish` (0x44E090)** - one offset-twin
     core in `spt.c` over a new `ow_font_ops` (the
-    4EFA68 begin into a two-dword slot, 48D85C select
-    by the unaligned font-index dword >> 0x18, the
-    [0x141022C] release pair, [0x1410220] fields,
-    the [0x141021C] 0x50 fill, 4EFA7C end - stack
-    shapes matched in the adapter), the quad seeding
-    and row metrics (signed divide), and the child
-    scrollbar setup call when its +0x22C is still 0.
+    DC from 0x4EFA68, font lookup at 0x48D85C
+    by the unaligned font-index dword >> 0x18).
+    Use that same HDC for SelectObject, font metrics,
+    the 0x50-byte face name, font restoration and
+    release. GetTextMetricsA writes a 0x38-byte
+    TEXTMETRICA (0x44A8D3..E0). Its first dword
+    is the row height. If metrics fail, use zero
+    rows. The core handles quad seeding, row counts
+    and child scrollbar setup when +0x22C is still 0.
     Evaluating this family first showed
     layout_a/layout_b/thumb/finish were already
     replaced (see #97); these two complete the
@@ -3951,16 +3954,12 @@ Live: installs; motion loads are gameplay-gated.
     of its overlapping stack frame and is unit-tested
     (gates, stamps, the mid path incl. the
     [unit+0x20] word-sub clobbering the [unit+0x1E]
-    high word exactly as dumped). With the hook row
-    present, however, the live game access-violates;
-    a short-circuited adapter on the same thunk runs
-    fine, so the fault is inside the core on live
-    inputs (register residues into 0x441754/sound_play
-    and the frame's garbage high bytes are the prime
-    suspects). The hook row is therefore removed for
-    now - this batch does **not** count toward the
-    reimplemented total. Pick-up notes are in
-    [handoff.md](handoff.md).
+    high word exactly as dumped). An access violation
+    in the original trial led to temporarily removing
+    the hook. The short-circuit test did not establish
+    the cause. Batch 142 restored it after startup
+    fixes. See [handoff.md](handoff.md) for the
+    pending in-mission check.
 
     **Tested:** gates and mid path in test_mission
     (green). Live: AV with the row, clean 25s without
@@ -4383,9 +4382,10 @@ Live: installs; motion loads are gameplay-gated.
     released and then used anyway; device-chain
     failures return 0 while later checked
     failures return the HRESULT after the
-    cleaner; only textures with index <= 8 get
-    the palette created; the colour key picks
-    {FF,FF} or {0,0} by desc+0x54 and the
+    cleaner. A palette is created for bit depths
+    up to 8 (desc+0x54, 0x507E61 to 0x507FA6
+    and 0x507FCE). The colour key picks
+    {FF,FF} or {0,0} by this depth and the
     template popcount; scaled dims truncate
     through float_round's chop (C cast from
     double here).
@@ -4396,7 +4396,8 @@ Live: installs; motion loads are gameplay-gated.
     known words, SetPalette/colour-key/Load
     calls, the 10-word copy arguments register
     by register, five releases), the
-    single-surface AddRef path with index > 8,
+    single-surface AddRef, high index at 8 bpp
+    and low index at 16 bpp,
     no-device and get-target early-outs, the
     CreateSurface/copy/GetHandle failure rungs
     with cleaner counts, and both colour-key
@@ -4424,8 +4425,9 @@ Live: installs; motion loads are gameplay-gated.
     the renderFlags 0x80 magnitude check; the
     sin sums clamp by signed bit-pattern
     comparison against 8191.0f; the per-corner
-    cursor consumes one int16 per corner whether
-    its gate passes or not; the face form's third
+    cursor advances twice across three corners
+    (0x4D6CFB and 0x4D6D68). Gated corners
+    skip the normal read. The face form's third
     normal component is the sign-extended low
     word of the dword at obj+0x10.
 
@@ -4497,13 +4499,16 @@ Live: installs; motion loads are gameplay-gated.
     double truncation. The old core, its adapter,
     thunk, hook row, globals type and tests are
     deleted; the 0x415E59 symbol row merges into
-    0x415E54. Net function count does not grow:
-    this batch makes an approximated replacement
-    faithful instead.
+    0x415E54. PRN reopen uses EDX for the filename,
+    EBX = 1 and ECX for the mode (0x416090..A9).
+    The replacement rejects inconsistent PRN rows,
+    incomplete data and widths below 57 doubles
+    (three translations and 18 rotation triplets).
+    It guards allocation sizes and output name length.
 
     **Tested:** BVH token flow to a written .mc
     (output name, header count, 39 writes, first
-    triplets including the row-overlap rescale),
+    triplets in independent 57-value rows),
     bad-open teardown, one-line PRN (line and
     double counting through the faked stream
     state word), fopen failure, and a stand
@@ -4607,7 +4612,9 @@ Live: installs; motion loads are gameplay-gated.
     six clips with the dest-gate census,
     three projects, depth 3 from the scan,
     DD8 from the texture word, fog colour
-    applied, software draw), backface skip,
+    applied, software draw), both sprite paths
+    starting the clip scratch index at the updated
+    vertex count (0x4D570C), backface skip,
     and the 0x4E1AE4 type-gate mesh skip, in
     test_render (mesh136_cases). Full build
     green, 18 suites. Live (hash-verified
@@ -4743,15 +4750,14 @@ Live: installs; motion loads are gameplay-gated.
     listbox file load) with a queue entry
     firing on frame one, and two entries
     where the first expires and the second
-    shifts down intact, in test_mission
-    (loadtext139_cases). Full build green,
-    18 suites. Live (hash-verified DLL): the
-    hook installs (438 distinct installs, no
-    warnings), game stayed up 30s at the
-    shell; it fires on mission start, so the
-    firing - an endless loop in-game - is not
-    yet live-verified; treat with care in the
-    gameplay pass. Symbols: mission_load_text
+    shifts down intact. A delayed exit exercises
+    the live loop arguments in test_mission
+    (loadtext139_cases), including the table at
+    0x479E1F, player from 0x435AF0, view buffers
+    and elapsed ticks at 0x47AB27/3B. The initial
+    18-suite build and 438-install shell test did
+    not exercise the briefing. See the later
+    [mission checks](handoff.md). Symbols: mission_load_text
     confirmed with its real role (893 data
     rows, 447 of 490 mapped functions
     reimplemented).
@@ -4818,22 +4824,16 @@ Live: installs; motion loads are gameplay-gated.
     factors bit-exact, STRUCTS paths, oasis05
     to oasis04 remap, 29-step audio loop,
     font teardown), and /n parsing, in
-    test_mission (loadscr141_cases, 68
-    assertions). Full build green, 18 suites.
-    Live (hash-verified DLL): 440 distinct
-    installs, no warnings; the hook fires at
-    process start and the game stayed up the
-    full 30 s hidden run, so the startup path
-    through display/font init into the intro
-    tail executed - visual correctness and
-    the direct-mission branch still want the
-    gameplay pass. Symbols:
+    test_mission (loadscr141_cases). The suite
+    now checks that 0x4CE038 receives the file
+    buffer and limit from 0x47AE10/18 (0x48BBAC
+    through 0x48BBB8). String loads read the current
+    handle in slot 0x12B20F8. The 18 suites passed
+    in batch 141, but its 440-install hidden launch
+    hit an error dialog (see batch 142). Symbols:
     mission_loading_screen confirmed with its
     real role (893 data rows, 449 of 490
-    mapped functions reimplemented). That
-    leaves `hud_show_text` (batch 121, hooks
-    off) as the only Phase 2 item: it needs
-    the in-mission comparison.
+    mapped functions reimplemented).
 
 142. **Startup crash debug + `hud_show_text`
     hook enabled** - the batch-141 live run
@@ -4879,8 +4879,8 @@ Live: installs; motion loads are gameplay-gated.
     ECX, not EAX). The `hud_show_text` hook
     row removed in batch 121 is restored:
     with the startup faults fixed the game
-    runs healthy with the row present (the
-    121 AV was most likely the same
+    stayed up at the shell with the row present (the
+    121 AV may have been the same
     set_mode stack fault, observed before
     the row bisect could see it).
 

@@ -2426,11 +2426,11 @@ int32_t __watcall ow_spt_listbox_attrs_win32(uint8_t *control,
         (uint32_t)(uintptr_t)va(ow_exe_base, 0x00527160u));
 }
 
-typedef int32_t (__cdecl *ow_measure_fn)(void *ctl,
+typedef int32_t (OW_STD *ow_measure_fn)(int32_t dc,
                                          const char *seg,
                                          int32_t len,
                                          int32_t *wh);
-typedef void (__cdecl *ow_release_fn)(int32_t a, int32_t b);
+typedef int32_t (OW_STD *ow_select_fn)(int32_t dc, int32_t obj);
 
 static int32_t game_text_begin(uint8_t *control, int32_t fields[5])
 {
@@ -2443,6 +2443,13 @@ static int32_t game_text_begin(uint8_t *control, int32_t fields[5])
     memset(&a, 0, sizeof a);
     a.eax = 1;
     fields[4] = game_tu_call_regs(0x48D85C, &a);
+    if (fields[4] != 0) {
+        /* 0x4918BB..CD: save the old font for this same DC. */
+        ow_select_fn select_obj =
+            *(ow_select_fn *)va(ow_exe_base, 0x0141022Cu);
+        fields[3] = select_obj(fields[2],
+                               *(const int32_t *)(uintptr_t)fields[4]);
+    }
     return fields[4];
 }
 
@@ -2451,7 +2458,8 @@ static int32_t game_text_seg(uint8_t *control, int32_t fields[5],
 {
     ow_measure_fn fn =
         *(ow_measure_fn *)va(ow_exe_base, 0x01410218u);
-    (void)fn((void *)control, seg, len, fields);
+    (void)control;
+    (void)fn(fields[2], seg, len, fields);
     return fields[0];
 }
 
@@ -2460,9 +2468,9 @@ static void game_text_end(uint8_t *control, int32_t fields[5])
     ow_cb_args a;
     (void)control;
     if (fields[4] != 0) {
-        ow_release_fn fn =
-            *(ow_release_fn *)va(ow_exe_base, 0x0141022Cu);
-        fn(fields[2], fields[3]);
+        ow_select_fn select_obj =
+            *(ow_select_fn *)va(ow_exe_base, 0x0141022Cu);
+        (void)select_obj(fields[2], fields[3]);
     }
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
@@ -5372,7 +5380,7 @@ static int32_t game_ul_tpc_load(const uint8_t *data, int32_t append)
 }
 static const ow_units_load_ops ow_game_units_ops = {
     game_ms_call0, game_tu_call_regs, game_ul_file_probe,
-    game_ul_read_into, game_ul_tpc_load
+    game_ul_read_into, game_ul_tpc_load, game_sl_call_eax_stack6
 };
 
 void __watcall ow_units_load_win32(int32_t flag, const char *name);
@@ -6397,21 +6405,20 @@ void __watcall ow_scrollbar_rects_48b19c_win32(uint8_t *record)
     ow_scrollbar_rects_48b19c(record);
 }
 
-typedef int32_t (__cdecl *ow_font_release_fn)(int32_t a,
-                                              int32_t b);
-typedef void (__cdecl *ow_font_fields_fn)(int32_t field3,
-                                          int32_t *fields);
-typedef void (__cdecl *ow_font_fill_fn)(int32_t field2,
-                                        int32_t size,
-                                        uint8_t *buf);
+typedef int32_t (OW_STD *ow_font_release_fn)(int32_t dc, int32_t object);
+typedef int32_t (OW_STD *ow_font_metrics_fn)(int32_t dc, void *metrics);
+typedef int32_t (OW_STD *ow_font_fill_fn)(int32_t dc, int32_t size,
+                                           uint8_t *buf);
 
-static void game_font_begin(int32_t fields23[2])
+static int32_t game_font_begin(void)
 {
     ow_cb_args a;
+    int32_t dc = 0;
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
-    a.edx = (int32_t)(uintptr_t)fields23;
+    a.edx = (int32_t)(uintptr_t)&dc;
     (void)game_tu_call_regs(0x4EFA68, &a);
+    return dc;
 }
 
 static void *game_font_select(int32_t index)
@@ -6429,11 +6436,14 @@ static int32_t game_font_release(int32_t first, int32_t second)
     return fn(first, second);
 }
 
-static void game_font_fields(int32_t field3, int32_t fields[5])
+static int32_t game_font_height(int32_t dc)
 {
-    ow_font_fields_fn fn =
-        *(ow_font_fields_fn *)va(ow_exe_base, 0x01410220u);
-    fn(field3, fields);
+    /* 0x44A8D3..0x44A8E0 reserves 0x38 bytes for TEXTMETRICA
+     * between the face buffer and HDC. Only tmHeight is consumed. */
+    int32_t metrics[0x38 / sizeof(int32_t)];
+    ow_font_metrics_fn fn =
+        *(ow_font_metrics_fn *)va(ow_exe_base, 0x01410220u);
+    return fn(dc, metrics) ? metrics[0] : 0;
 }
 
 static void game_font_fill(int32_t field2, int32_t size,
@@ -6455,7 +6465,7 @@ static void game_font_end(int32_t field2)
 
 static const ow_font_ops ow_game_font_ops = {
     game_font_begin, game_font_select, game_font_release,
-    game_font_fields, game_font_fill, game_font_end,
+    game_font_height, game_font_fill, game_font_end,
     game_tu_call_regs
 };
 
@@ -7996,7 +8006,7 @@ int32_t __watcall ow_mission_load_text_win32(void)
     g.st29 = (uint8_t *)va(ow_exe_base, 0x005299C4u);
     g.st76 = (uint8_t *)va(ow_exe_base, 0x00768574u);
     g.frame_ctr = (int32_t *)va(ow_exe_base, 0x00748530u);
-    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
     g.fmt_misn = (const char *)va(ow_exe_base, 0x00522260u);
     g.fmt_undef = (const char *)va(ow_exe_base,
                                     0x0052226Du);
@@ -8456,7 +8466,7 @@ int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
     g.sound_word = (int32_t *)va(ow_exe_base, 0x00FA265Cu);
     g.sound_zero = (int32_t *)va(ow_exe_base, 0x00FA2668u);
     g.fonts = (int32_t *)va(ow_exe_base, 0x00A04720u);
-    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
     g.qmfx_slot = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
     g.name_src = (const char *)va(ow_exe_base, 0x0052334Du);
     g.name_cmp = (const char *)va(ow_exe_base, 0x0052334Eu);
@@ -8900,10 +8910,10 @@ void __watcall ow_stat_add_4367ac_win32(int32_t a, int32_t b,
                        (int32_t *)va(ow_exe_base, 0x00656C4Cu));
 }
 
-typedef const char *(__cdecl *ow_str_next_fn)(const char *p);
-typedef const char *(__cdecl *ow_str_prev_fn)(const char *start,
+typedef const char *(OW_STD *ow_str_next_fn)(const char *p);
+typedef const char *(OW_STD *ow_str_prev_fn)(const char *start,
                                               const char *cur);
-typedef int32_t (__cdecl *ow_lbfile_measure_fn)(int32_t font_field,
+typedef int32_t (OW_STD *ow_lbfile_measure_fn)(int32_t font_field,
                                                 const char *seg,
                                                 int32_t count,
                                                 int32_t *wh);
@@ -9397,7 +9407,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_free_tracked_allocs, NULL, "free_tracked_allocs"},
             {0x004FEE24u, {0x53, 0x51, 0x52, 0xFF, 0x35, 0x24, 0xD4, 0x52}, 8, -1,
              (const void *)ow_hook_convert_palette_alloc, NULL, "convert_palette_alloc"},
-            {0x004E813Cu, {0x53, 0x52, 0x88, 0xC6, 0x80, 0xE6, 0x1F, 0xC0}, 8, -1,
+            /* End after AND DH,1Fh. SHL DH,3 starts at 0x4E8143. */
+            {0x004E813Cu, {0x53, 0x52, 0x88, 0xC6, 0x80, 0xE6, 0x1F}, 7, -1,
              (const void *)ow_hook_pixel16_to_rgb, (void **)&ow_orig_pixel16, "pixel16_to_rgb"},
             {0x004CD344u, {0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x30, 0x01, 0x00, 0x00}, 10, -1,
              (const void *)ow_hook_ff_open, NULL, "ff_open"},

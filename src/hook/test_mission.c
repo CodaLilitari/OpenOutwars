@@ -1570,6 +1570,15 @@ static uint8_t ul_scratch[0x150];
 static ow_units_load_globals ULG;
 
 static void ul_call0(uint32_t va) { ms_tok("c0:%x;", (unsigned)va); }
+static int32_t ul_setup6(uint32_t va, int32_t index, const int32_t vals[6])
+{
+    static const int32_t expected[6] = {0, 0, 0x3F800000, 0x3F800000, 0x46, 0x23};
+    expect_i("units_load setup index", index, 0);
+    expect_i("units_load six setup words", memcmp(vals, expected, sizeof expected), 0);
+    ms_tok("s6:%x;", (unsigned)va);
+    return 0;
+}
+
 static int32_t ul_regs_op(uint32_t va, ow_cb_args *a)
 {
     switch (va) {
@@ -1591,12 +1600,20 @@ static int32_t ul_regs_op(uint32_t va, ow_cb_args *a)
         break;
     case 0x47ADC0:
         ms_tok("r:%x,%d,%d;", (unsigned)va, (int)a->eax, (int)a->edx);
+        return 0x12345678;
+    case 0x4F31E8:
+        expect_i("units_load table from getter", a->eax, 0x12345678);
+        expect_i("units_load table count", a->edx, 0x1000);
+        ms_tok("relocate;");
         break;
-    case 0x4E1444:
-        ms_tok("r:%x,s%d;", (unsigned)va, (int)a->stack[2]);
+    case 0x4CD344:
+        expect_i("units_load archive", a->eax, (int32_t)(uintptr_t)ul_scratch);
+        expect_str("units_load filename",
+                   a->edx ? (const char *)(uintptr_t)a->edx : "", "units.ff");
+        expect_i("units_load slots", a->ebx, 1);
+        ms_tok("open;");
         break;
     case 0x4CD2DC:
-    case 0x4CD344:
     case 0x4CE044:
     case 0x4CD534:
     case 0x4CD338:
@@ -1622,7 +1639,7 @@ static int32_t ul_tpc(const uint8_t *data, int32_t append)
     return 55;
 }
 static const ow_units_load_ops ul_ops = {
-    ul_call0, ul_regs_op, ul_probe, ul_read, ul_tpc
+    ul_call0, ul_regs_op, ul_probe, ul_read, ul_tpc, ul_setup6
 };
 
 void units_load_cases(void)
@@ -1650,12 +1667,12 @@ void units_load_cases(void)
     expect_str("units_load sequence", ms_log,
         "probe:STRUCTS\\rag01.tpc;read:STRUCTS\\rag01.tpc;tpc:0;"
         "probe:STRUCTS\\rag01.dpc;read:STRUCTS\\rag01.dpc;"
-        "r:47adc0,100,4096;c0:4f31e8;r:4e1444,s1065353216;"
+        "r:47adc0,100,4096;relocate;s6:4e1444;"
         "r:4e13a0,0;r:4209a0,55;"
         "probe:STRUCTS\\mod1.tpc;read:STRUCTS\\mod1.tpc;tpc:1;"
         "probe:STRUCTS\\mod1.dpc;read:STRUCTS\\mod1.dpc;"
         "mdl:100,55,100;"
-        "r:4cd2dc,0;r:4cd344,0;r:4ce044,0;"
+        "r:4cd2dc,0;open;r:4ce044,0;"
         "probe:UNITS\\unit1.tpc;read:UNITS\\unit1.tpc;tpc:2;"
         "probe:UNITS\\unit1.dpc;read:UNITS\\unit1.dpc;"
         "mdl:200,55,100;"
@@ -5126,14 +5143,17 @@ static int32_t lz9_frame_ctr, lz9_snd_state, lz9_eaa8,
     lz9_disp_flag, lz9_st638c;
 static uint8_t *lz9_eafc_p;
 static ow_load_text_globals LZG;
+static void *lz9_handle;
 static int lz9_ids[16], lz9_nids, lz9_sprintfs, lz9_exists_r,
     lz9_lb_loads, lz9_dt_call, lz9_dt_script[4];
 static const char *lz9_last_fmt;
+static int lz9_clock, lz9_rates, lz9_views;
 
 static int32_t lz9_fake_load(void *h, int32_t id, char *buf,
                             int32_t len)
 {
-    (void)h;
+    if (id == 0x7938)
+        expect_i("lt139 resource handle", h == lz9_handle, 1);
     (void)len;
     if (lz9_nids < 16)
         lz9_ids[lz9_nids++] = id;
@@ -5153,6 +5173,28 @@ static const ow_string_load_ops lz9_sops = { lz9_fake_load,
 
 static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
 {
+    static uint8_t players[8 * 0x48E4];
+    if (va == 0x435AF0u)
+        return 3;
+    if (va == 0x46E714u || va == 0x47271Cu || va == 0x474CC0u)
+        expect_i("lt139 local player", a->eax, 3);
+    if (va == 0x474CC0u) {
+        lz9_views++;
+        expect_i("lt139 view output", a->edx != 0, 1);
+    }
+    if (va == 0x4CC318u)
+        return 100 + 25 * lz9_clock++;
+    if (va == 0x4CC5DCu) {
+        lz9_rates++;
+        expect_i("lt139 elapsed", a->eax, 25 * lz9_rates);
+        return lz9_rates == 1 ? 2 : 0;
+    }
+    if (va == 0x472714u)
+        return (int32_t)(uintptr_t)players;
+    if (va == 0x4F31A8u) {
+        expect_i("lt139 frame table", a->eax, (int32_t)(uintptr_t)lz9_world);
+        expect_i("lt139 frame count", a->edx, 0x1000);
+    }
     if (va == 0x455578u)
         return 0; /* single player */
     if (va == 0x4EE38Au) {
@@ -5216,13 +5258,15 @@ static void lz9_reset(void)
     lz9_eafc_p = lz9_lb;
     lz9_nids = lz9_sprintfs = lz9_lb_loads = lz9_dt_call = 0;
     lz9_exists_r = 0;
+    lz9_clock = lz9_rates = lz9_views = 0;
     lz9_last_fmt = NULL;
     LZG.lb = lz9_lb;
     LZG.queue = lz9_q;
     LZG.st29 = lz9_s29;
     LZG.st76 = lz9_s76;
     LZG.frame_ctr = &lz9_frame_ctr;
-    LZG.string_handle = (void *)(uintptr_t)0x1111;
+    lz9_handle = (void *)(uintptr_t)0x1111;
+    LZG.string_handle_slot = &lz9_handle;
     LZG.fmt_misn = "MISN";
     LZG.fmt_undef = "UNDEF";
     LZG.mission_name = "NAME";
@@ -5280,6 +5324,20 @@ static void loadtext139_cases(void)
     expect_i("lt139 shift timer",
              (int32_t)lz9_rd32(lz9_q, 0x10), 100);
     expect_i("lt139 shift byte", lz9_q[0x14], 9);
+
+    /* Leave one frame between setup and the queue exit. */
+    lz9_reset();
+    lz9_dt_script[1] = lz9_dt_script[2] = lz9_dt_script[3] = 10;
+    lz9_wr32(lz9_q, 0x30, 1);
+    lz9_wr32(lz9_q, 0x10, 5);
+    lz9_q[0x14] = 12;
+    lz9_wr32(lz9_world, 0x8004, 0xA55A);
+    lz9_wr32(lz9_s29, 4, 1);
+    expect_i("lt139 delayed exit",
+             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops), 12);
+    expect_i("lt139 frame reset", (int32_t)lz9_rd32(lz9_world, 0x8008), 0xA55A);
+    expect_i("lt139 frame pacing", lz9_rates, 2);
+    expect_i("lt139 view count", lz9_views, 1);
 }
 
 /* ---- batch 141: mission_loading_screen over fakes ---- */
@@ -5303,6 +5361,8 @@ static int32_t ls1_font_args[3][4], ls1_play_ebx[2], ls1_wait_a,
 static char ls1_font_face[3][32], ls1_enum_face[6][32];
 static float ls1_frange, ls1_ffx, ls1_ffy, ls1_ffz;
 static const char *ls1_src;
+static void *ls1_handle;
+static int32_t ls1_file_buffer, ls1_file_size;
 
 static void ls1_log(uint32_t va)
 {
@@ -5328,6 +5388,14 @@ static int32_t ls1_call_regs(uint32_t va, ow_cb_args *a)
         return 0x111;
     if (va == 0x47AE18u)
         return 0x222;
+    if (va == 0x4AE6B4u)
+        ls1_handle = (void *)(uintptr_t)0x1111;
+    if (va == 0x47AE10u)
+        return 0x12340000;
+    if (va == 0x4CE038u) {
+        ls1_file_buffer = a->eax;
+        ls1_file_size = a->edx;
+    }
     if (va == 0x4CF968u)
         return ls1_cf_r;
     if (va == 0x4CC318u)
@@ -5435,7 +5503,8 @@ static int32_t ls1_str_load(void *h, int32_t id, char *buf,
                             int32_t len)
 {
     const char *s = "?";
-    (void)h;
+    if (id == 0x7942)
+        expect_i("ls1 resource handle", h == ls1_handle, 1);
     (void)len;
     if (ls1_nids < 32)
         ls1_ids[ls1_nids++] = id;
@@ -5516,7 +5585,8 @@ static void ls1_reset(void)
     LSG.sound_word = &ls1_sword;
     LSG.sound_zero = &ls1_szero;
     LSG.fonts = ls1_fonts;
-    LSG.string_handle = (void *)(uintptr_t)0x1111;
+    ls1_handle = NULL;
+    LSG.string_handle_slot = &ls1_handle;
     LSG.qmfx_slot = &ls1_qmfx;
     LSG.name_src = ls1_src;
     LSG.name_cmp = "";
@@ -5631,11 +5701,14 @@ static void loadscr141_cases(void)
     ls1_wr32(ls1_world, 0x3BB8, 0x3F000000); /* 0.5f */
     ls1_wr32(ls1_world, 0x3BBC, 0x3E800000); /* 0.25f */
     ls1_world[0x30B4] = 0x5A;
+    ls1_file_buffer = ls1_file_size = 0;
     ls1_wr32(ls1_world, 0x3BD4, 0x00020001);
     expect_i("ls1 mis ret",
              ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
                                        &ls1_sops), 0);
     expect_i("ls1 mis name", strcmp(ls1_mname, "oasis01") == 0, 1);
+    expect_i("ls1 file buffer pointer", ls1_file_buffer, 0x12340000);
+    expect_i("ls1 file buffer size", ls1_file_size, 0x222);
     expect_i("ls1 mis rand", ls1_randb, 1);
     expect_i("ls1 mis clamp",
              (int32_t)lz9_rd32(ls1_world, 0x3BB4), 0x3F800000);

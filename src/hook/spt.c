@@ -1684,25 +1684,24 @@ typedef struct {
 static void refresh_run(uint8_t *record, const refresh_offs *o,
                         const ow_font_ops *ops)
 {
-    int32_t fields23[2];
-    int32_t fields5[5];
+    int32_t dc;
+    int32_t height;
     uint8_t buf50[0x50];
     const uint32_t *obj;
     int32_t keep = 0;
     ow_cb_args a;
     if (o->stamp_b8)
         spt_wr32(record, 0xB8, 1);
-    ops->font_begin(fields23);
+    dc = ops->font_begin();
     obj = (const uint32_t *)ops->font_select(
         (int32_t)spt_rd32(record, o->font_index) >> 0x18);
     if (obj != NULL)
-        keep = ops->font_release(fields23[1],
-                                 (int32_t)obj[0]);
-    ops->font_fields(fields23[1], fields5);
-    ops->font_fill(fields23[0], 0x50, buf50);
+        keep = ops->font_release(dc, (int32_t)obj[0]);
+    height = ops->font_height(dc);
+    ops->font_fill(dc, 0x50, buf50);
     if (obj != NULL)
-        (void)ops->font_release(fields23[1], keep);
-    ops->font_end(fields23[0]);
+        (void)ops->font_release(dc, keep);
+    ops->font_end(dc);
     if (spt_rd32(record, o->latch) == 0) {
         spt_wr32(record, o->quad,
                  (uint32_t)(spt_s32(record, 8) + 2));
@@ -1715,11 +1714,9 @@ static void refresh_run(uint8_t *record, const refresh_offs *o,
     }
     spt_wr32(record, o->w_target,
              spt_rd32(record, o->width_from));
-    spt_wr32(record, o->fields_target, (uint32_t)fields5[0]);
-    spt_wr32(record, o->rows_target,
-             (uint32_t)(spt_s32(record, o->quad + 0xC)
-                        / (int32_t)spt_rd32(record,
-                                            o->fields_target)));
+    spt_wr32(record, o->fields_target, (uint32_t)height);
+    spt_wr32(record, o->rows_target, height > 0
+             ? (uint32_t)(spt_s32(record, o->quad + 0xC) / height) : 0);
     spt_wr32(record, o->rect_base, spt_rd32(record, 8));
     spt_wr32(record, o->rect_base + 4, spt_rd32(record, 0xC));
     spt_wr32(record, o->rect_base + 8,
@@ -4125,7 +4122,7 @@ int32_t ow_listbox_load_file(uint8_t *record, const char *path,
                              const ow_textbox_text_ops *tops,
                              const ow_sound_ops *sops)
 {
-    int32_t fields23[2];
+    int32_t dc;
     const uint32_t *obj;
     int32_t keep = 0;
     int32_t size;
@@ -4137,10 +4134,10 @@ int32_t ow_listbox_load_file(uint8_t *record, const char *path,
     int32_t wrap = 1;
     int32_t inword = 0;
     ow_listbox_refresh(record, font);
-    font->font_begin(fields23);
+    dc = font->font_begin();
     obj = (const uint32_t *)font->font_select(1);
     if (obj != NULL)
-        keep = font->font_release(fields23[0], (int32_t)obj[0]);
+        keep = font->font_release(dc, (int32_t)obj[0]);
     size = ops->file_size(path);
     if (size == 0)
         return 0;
@@ -4168,7 +4165,7 @@ int32_t ow_listbox_load_file(uint8_t *record, const char *path,
         } else if (ch == 0x20) {
             word_end = cur;
         }
-        (void)ops->measure(fields23[0], line, wrap, wh);
+        (void)ops->measure(dc, line, wrap, wh);
         if (spt_s32(record, 0x10) - 5 > wh[0]) {
             if (inword != 0) {
                 cur = (char *)ops->str_next(cur);
@@ -4200,8 +4197,8 @@ int32_t ow_listbox_load_file(uint8_t *record, const char *path,
         (void)ow_listbox_add_item(record, line, tops, sops);
     }
     if (obj != NULL)
-        (void)font->font_release(fields23[0], keep);
-    font->font_end(fields23[0]);
+        (void)font->font_release(dc, keep);
+    font->font_end(dc);
     ops->free_mem(data);
     return 1;
 }

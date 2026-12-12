@@ -2,9 +2,9 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Phase 2 is underway.** The 10 December checkpoint covers replacement batches 1–120. Of 882 rows in the [GOG symbol map](symbols/outwars_gog_1.00.csv), 479 name functions and 420 mark a function as reimplemented. The 32-bit hook DLL lets those replacements run inside the original game. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1)
+**Phase 2 is underway.** This branch includes batches 1-142 and corrections from the review of [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 450 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
 
-The checkpoint passed all 18 Watcom test suites with the GOG sine table. In a GOG 1.0 launch, the corrected DLL logged 411 distinct hook installations with no installation warnings. Interactive mission behavior still needs verification. The HUD message hook in batch 121 stays disabled after a crash with it enabled. [Replacement ledger](docs/replacements.md) · [Handoff and test details](docs/handoff.md)
+All 18 Watcom suites passed with the GOG sine table. Batch 142 re-enabled the HUD message hook. Interactive mission loading and HUD behavior still need verification. See the [test results and open issues](docs/handoff.md) and [replacement ledger](docs/replacements.md).
 
 ## Bring your own copy
 
@@ -57,7 +57,7 @@ Alongside the phases:
 
 ### Next steps
 
-1. Verify HUD message behavior against the original before enabling the batch 121 hook. Continue Phase 2 with the remaining sound, texture, renderer, mission and networking functions. [Handoff](docs/handoff.md)
+1. Verify the briefing with real input, then compare HUD messages with the original during a mission. [Handoff](docs/handoff.md)
 2. Compare both original rendering modes during interactive play and test TCP/IP play between two GOG installations, including the CD/Spawn rule. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md)
 3. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)
 
@@ -92,7 +92,7 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 - **Andrei Kiralv** leads the project.
 - **Red** (Claude, by Anthropic) surveyed the binaries, documented game formats and rendering behavior, and built the inspection and asset tools.
 - **Muse Code** (powered by muse-wonder-full-1.0, by Meta) mapped the `.SPT` parser, classified trial differences, identified the Watcom release, and developed the Phase 2 replacement batches and their tests.
-- **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math fixes, BVH exporter fixes and build verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
+- **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math, mission loading, rendering, motion conversion and build verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

@@ -171,13 +171,13 @@ static const ow_textbox_text_ops tb_text_ops = {
 static int32_t fake_font_obj[1] = { 999 };
 static int font_calls, font_sel_index, font_rel_n;
 static int32_t font_rel_a[4], font_rel_b[4];
+static int32_t font_metrics_dc, font_face_dc, font_end_dc;
 static int setup_calls;
 static uint32_t setup_va;
-static void fake_font_begin(int32_t fields23[2])
+static int32_t fake_font_begin(void)
 {
     font_calls++;
-    fields23[0] = 111;
-    fields23[1] = 222;
+    return 111;
 }
 static void *fake_font_select(int32_t index)
 {
@@ -195,23 +195,24 @@ static int32_t fake_font_release(int32_t a, int32_t b)
     font_rel_n++;
     return 555;
 }
-static void fake_font_fields(int32_t field3, int32_t fields[5])
+static int32_t fake_height = 7;
+static int32_t fake_font_height(int32_t dc)
 {
-    (void)field3;
+    font_metrics_dc = dc;
     font_calls++;
-    fields[0] = 7;
+    return fake_height;
 }
 static void fake_font_fill(int32_t field2, int32_t size,
                            uint8_t *buf)
 {
-    (void)field2;
+    font_face_dc = field2;
     (void)size;
     (void)buf;
     font_calls++;
 }
 static void fake_font_end(int32_t field2)
 {
-    (void)field2;
+    font_end_dc = field2;
     font_calls++;
 }
 static int32_t fake_font_call_regs(uint32_t va, ow_cb_args *a)
@@ -223,7 +224,7 @@ static int32_t fake_font_call_regs(uint32_t va, ow_cb_args *a)
 }
 static const ow_font_ops fake_font_ops = {
     fake_font_begin, fake_font_select, fake_font_release,
-    fake_font_fields, fake_font_fill, fake_font_end,
+    fake_font_height, fake_font_fill, fake_font_end,
     fake_font_call_regs
 };
 
@@ -2454,7 +2455,11 @@ int main(int argc, char **argv)
         expect_i("refresh b8 stamp", (int32_t)get32(rec, 0xB8), 1);
         expect_i("refresh sel index", font_sel_index, 3);
         expect_i("refresh rel calls", font_rel_n, 2);
-        expect_i("refresh rel a1", font_rel_a[0], 222);
+        expect_i("refresh select DC", font_rel_a[0], 111);
+        expect_i("refresh metrics DC", font_metrics_dc, 111);
+        expect_i("refresh face DC", font_face_dc, 111);
+        expect_i("refresh restore DC", font_rel_a[1], 111);
+        expect_i("refresh release DC", font_end_dc, 111);
         expect_i("refresh rel b1", font_rel_b[0], 999);
         expect_i("refresh rel b2 keep", font_rel_b[1], 555);
         expect_i("refresh quad x", (int32_t)get32(rec, 0x14264),
@@ -2473,7 +2478,10 @@ int main(int argc, char **argv)
         psf_w32(rec, 0x14274, 1); /* quad helper latch */
         psf_w32(rec, 0x14264, 777);
         setup_calls = 0;
+        fake_height = 0;
         ow_listbox_refresh(rec, &fake_font_ops);
+        fake_height = 7;
+        expect_i("no font metrics, no rows", (int32_t)get32(rec, 0xFC), 0);
         expect_i("refresh quad kept",
                  (int32_t)get32(rec, 0x14264), 777);
         expect_i("refresh setup skipped", setup_calls, 0);

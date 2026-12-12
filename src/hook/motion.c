@@ -671,6 +671,13 @@ static int bv_is_stand(const ow_bvh_globals *g, const char *name)
     return 0;
 }
 
+/* The writer reads three translations and 18 rotation triples.
+ * Keep both the byte count and the row offsets in the CRT's range. */
+static int bv_valid_rows(int32_t n, int32_t width)
+{
+    return width >= 3 + 18 * 3 && n > 0 && n <= INT32_MAX / 8 / width;
+}
+
 /* motion_read_bvh (0x415E54), batch 134 - see owhook.h.
  * B plays ebp; the stream object starts at B-0x4E and
  * the token buffer at B-0x11D2, exactly as dumped. */
@@ -684,8 +691,10 @@ void ow_motion_read_bvh(const char *name,
     uint8_t *sub = B - 0xA;
     uint8_t *tok = B - 0x11D2;
     const char *ext;
-    int32_t channels = 0, byteoff = 0;
+    int32_t channels = 0, byteoff = 0, expected = 0;
 
+    if (name == NULL)
+        return;
     memset(frame, 0, sizeof frame);
     mot_wr32(B, 0x56, (uint32_t)(uintptr_t)name);
     mot_wr32(B, 0x4A, 0);
@@ -701,21 +710,20 @@ void ow_motion_read_bvh(const char *name,
     if ((mot_rd32(B, 0x16) & 3) != 0)
         goto teardown;
     ext = ow_strrchr(name, '.');
-    if (ext == NULL || ow_strcmp(ext, g->ext_bvh) == 0) {
+    if (ext == NULL)
+        goto teardown;
+    if (ow_strcmp(ext, g->ext_bvh) == 0) {
         mot_wr32(B, 0x76, 0);
         mot_wr32(B, 0x72, 0);
         for (;;) {
             if ((mot_rd32(B, 0x16) & 4) != 0)
                 break;
             if (mot_rd32(B, 0x72) != 0) {
-                if ((int32_t)mot_rd32(B, 0x4A) * channels
-                    <= (int32_t)mot_rd32(B, 0x76))
+                if (expected <= (int32_t)mot_rd32(B, 0x76))
                     break;
                 (void)bv_call(ops, 0x4CEFC4,
                               (int32_t)(uintptr_t)sub,
-                              (int32_t)(byteoff
-                                        + (int32_t)mot_rd32(
-                                              B, 0x4E)),
+                              (int32_t)(mot_rd32(B, 0x4E) + byteoff),
                               0, 0);
                 mot_wr32(B, 0x76, mot_rd32(B, 0x76) + 1);
                 byteoff += 8;
@@ -733,12 +741,17 @@ void ow_motion_read_bvh(const char *name,
                               (int32_t)(uintptr_t)(B + 0x4A),
                               0, 0);
                 n = (int32_t)mot_rd32(B, 0x4A);
+                if (expected || !bv_valid_rows(n, channels))
+                    goto teardown;
+                expected = n * channels;
                 data = (uint8_t *)(uintptr_t)bv_call(
                     ops, 0x4CF180, n * channels * 8, 0, 0, 0);
                 mot_wr32(B, 0x66, (uint32_t)(uintptr_t)data);
                 mot_wr32(B, 0x4E, (uint32_t)(uintptr_t)data);
                 table = (uint8_t *)(uintptr_t)bv_call(
                     ops, 0x4CF180, n * 4, 0, 0, 0);
+                if (!data || !table)
+                    goto teardown;
                 mot_wr32(B, 0x62, (uint32_t)(uintptr_t)table);
                 step = channels * 8;
                 for (k = 0; k < n; k++)
@@ -758,6 +771,8 @@ void ow_motion_read_bvh(const char *name,
                               (int32_t)(uintptr_t)sub,
                               (int32_t)(uintptr_t)(B + 0x52),
                               0, 0);
+                if (expected || mot_rd32(B, 0x52) > (uint32_t)(INT32_MAX - channels))
+                    goto teardown;
                 channels += (int32_t)mot_rd32(B, 0x52);
             }
         }
@@ -795,19 +810,30 @@ void ow_motion_read_bvh(const char *name,
             (void)bv_call(ops, 0x4CDEEC,
                           (int32_t)(uintptr_t)(B - 0xD2), edi,
                           0, 0);
+            if (!bv_valid_rows((int32_t)mot_rd32(B, 0x4A), esi) ||
+                (channels && esi != channels))
+                goto teardown;
+            channels = esi;
         }
+        if (!channels)
+            goto teardown;
         (void)bv_call(ops, 0x4CF2C8,
                       (int32_t)(uintptr_t)obj,
                       (int32_t)mot_rd32(B, 0x56), 1,
                       *g->open_mode);
         (void)bv_call(ops, 0x4CF2FC,
-                      (int32_t)(uintptr_t)obj, 0, 0, 0);
+                      (int32_t)(uintptr_t)obj,
+                      (int32_t)mot_rd32(B, 0x56), 1,
+                      *g->open_mode);
         {
             int32_t n = (int32_t)mot_rd32(B, 0x4A), k;
             uint8_t *data = (uint8_t *)(uintptr_t)bv_call(
                 ops, 0x4CF180, n * esi * 8, 0, 0, 0);
             uint8_t *table = (uint8_t *)(uintptr_t)bv_call(
                 ops, 0x4CF180, n * 4, 0, 0, 0);
+            if (!data || !table)
+                goto teardown;
+            expected = n * esi;
             mot_wr32(B, 0x62, (uint32_t)(uintptr_t)table);
             for (k = 0; k < n; k++)
                 mot_wr32(table, (size_t)k * 4,
@@ -822,9 +848,7 @@ void ow_motion_read_bvh(const char *name,
                     break;
                 (void)bv_call(ops, 0x4CEFC4,
                               (int32_t)(uintptr_t)sub,
-                              (int32_t)(byteoff
-                                        + (int32_t)(uintptr_t)
-                                              data),
+                              (int32_t)(uintptr_t)(data + byteoff),
                               0, 0);
                 channels++;
                 byteoff += 8;
@@ -838,6 +862,8 @@ void ow_motion_read_bvh(const char *name,
     }
     (void)bv_call(ops, 0x4CF2C8, (int32_t)(uintptr_t)obj,
                   0, 0, 0);
+    if (!expected || byteoff != expected * 8 || (mot_rd32(B, 0x16) & 3))
+        goto teardown;
     if ((int32_t)mot_rd32(B, 0x4A) > 0) {
         int32_t n = (int32_t)mot_rd32(B, 0x4A), i, j;
         for (i = 0; i < n; i++) {
@@ -851,14 +877,13 @@ void ow_motion_read_bvh(const char *name,
     }
     {
         const char *bs = ow_strrchr(name, '\\');
+        const char *base = bs ? bs + 1 : name;
         char *out = (char *)(B - 0x1D2);
-        char *dot;
         int32_t f;
-        strcpy(out, bs + 1);
-        dot = strrchr(out, '.');
-        dot[1] = 'm';
-        dot[2] = 'c';
-        dot[3] = '\0';
+        if (ext <= base || ext - base > 0x100 - 4 || strchr(base, '/'))
+            goto teardown;
+        memcpy(out, base, (size_t)(ext - base));
+        memcpy(out + (ext - base), ".mc", 4);
         f = bv_call(ops, 0x4CF513,
                     (int32_t)(uintptr_t)out,
                     (int32_t)(uintptr_t)g->mode_wb, 0, 0);

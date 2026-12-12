@@ -557,6 +557,8 @@ static void mot_read_cases(void);
 static void skel_cases(void);
 static void play_cases(void);
 static void apply_cases(void);
+static void bvh134_cases(void);
+
 int main(void)
 {
     /* ticks/frame = 2 (loader default), time in ticks */
@@ -633,13 +635,16 @@ static const char *bv_toks[8];
 static int bv_tok_n, bv_tok_i;
 static int32_t bv_ints[8];
 static int bv_int_n, bv_int_i;
-static double bv_dbls[16];
+enum { BV_WIDTH = 3 + 18 * 3 };
+static double bv_dbls[1 + 2 * BV_WIDTH];
 static int bv_dbl_n, bv_dbl_i;
-static int bv_dbl_ok[32], bv_line_ok[8], bv_line_i;
+static int bv_line_ok[8], bv_line_i, bv_line_cols, bv_column;
 static uint8_t bv_heap1[0x10000], bv_heap2[0x1000];
 static int bv_heap_flip;
 static uint8_t bv_vt[8], bv_sobj[0x20];
 static int bv_open_bad, bv_teardown_n, bv_fclose_n, bv_fw_n;
+static int bv_reopens;
+static int32_t bv_input_name;
 static int32_t bv_fopen_ret;
 static char bv_fopen_name[64];
 static uint8_t bv_out[8192];
@@ -652,10 +657,18 @@ static const int32_t bv_mode = 0x1A4;
 static int32_t bv_regs(uint32_t va, ow_cb_args *a)
 {
     if (va == 0x4CEE94) {
+        bv_input_name = a->ebx;
         if (bv_open_bad)
             *(uint32_t *)((uint8_t *)(uintptr_t)(uint32_t)
                               a->eax
                           + 0x64) = 1;
+        return 0;
+    }
+    if (va == 0x4CF2FC) {
+        bv_reopens++;
+        expect_i("PRN reopen filename", a->edx, bv_input_name);
+        expect_i("PRN reopen flags", a->ebx, 1);
+        expect_i("PRN reopen mode", a->ecx, bv_mode);
         return 0;
     }
     if (va == 0x4CF030) {
@@ -677,12 +690,12 @@ static int32_t bv_regs(uint32_t va, ow_cb_args *a)
         return 0;
     }
     if (va == 0x4CEFC4) {
-        int i = bv_dbl_i;
-        double v = bv_dbl_i < bv_dbl_n
-            ? bv_dbls[bv_dbl_i++] : 0.0;
-        *(double *)(uintptr_t)(uint32_t)a->edx = v;
-        *(uint32_t *)(bv_sobj + 0x10) =
-            (i < 32 && bv_dbl_ok[i]) ? 0 : 1;
+        int counting = bv_line_i && !bv_reopens;
+        int ok = counting ? bv_column++ < bv_line_cols
+                          : bv_dbl_i < bv_dbl_n;
+        double v = ok && !counting ? bv_dbls[bv_dbl_i++] : 0.0;
+        memcpy((void *)(uintptr_t)(uint32_t)a->edx, &v, sizeof v);
+        *(uint32_t *)(bv_sobj + 0x10) = ok ? 0 : 1;
         return (int32_t)(uintptr_t)bv_sobj;
     }
     if (va == 0x4CF180) {
@@ -692,6 +705,7 @@ static int32_t bv_regs(uint32_t va, ow_cb_args *a)
     }
     if (va == 0x4CF1B8) {
         int i = bv_line_i++;
+        bv_column = 0;
         strcpy((char *)(uintptr_t)(uint32_t)a->edx, "L");
         *(uint32_t *)(bv_sobj + 0x10) =
             (i < 8 && bv_line_ok[i]) ? 0 : 1;
@@ -728,12 +742,14 @@ static void bv_setup(void)
     memset(bv_out, 0, sizeof bv_out);
     memset(bv_vt, 0, sizeof bv_vt);
     memset(bv_sobj, 0, sizeof bv_sobj);
-    memset(bv_dbl_ok, 0, sizeof bv_dbl_ok);
+    memset(bv_dbls, 0, sizeof bv_dbls);
+    bv_line_cols = BV_WIDTH;
     memset(bv_line_ok, 0, sizeof bv_line_ok);
     *(void **)bv_sobj = bv_vt;
     bv_tok_n = bv_tok_i = bv_int_n = bv_int_i = 0;
     bv_dbl_n = bv_dbl_i = bv_line_i = 0;
     bv_heap_flip = 0;
+    bv_reopens = 0;
     bv_open_bad = bv_teardown_n = bv_fclose_n = bv_fw_n = 0;
     bv_out_len = 0;
     bv_fopen_ret = 0xF17E;
@@ -781,7 +797,7 @@ static void bvh134_cases(void)
     bv_toks[1] = "Frames:";
     bv_toks[2] = "Time:";
     bv_tok_n = 3;
-    bv_ints[0] = 2;
+    bv_ints[0] = BV_WIDTH;
     bv_ints[1] = 2;
     bv_int_n = 2;
     bv_dbls[0] = 0.5;
@@ -789,7 +805,8 @@ static void bvh134_cases(void)
     bv_dbls[2] = 24.0;
     bv_dbls[3] = 36.0;
     bv_dbls[4] = 48.0;
-    bv_dbl_n = 5;
+    bv_dbls[1 + BV_WIDTH] = 60.0;
+    bv_dbl_n = 1 + 2 * BV_WIDTH;
     bv_run("dir\\walk.bvh");
     expect_i("bv A fopen name",
              strcmp(bv_fopen_name, "walk.mc"), 0);
@@ -797,8 +814,9 @@ static void bvh134_cases(void)
     expect_i("bv A fwrites", bv_fw_n, 39);
     expect_i("bv A f0 a0", bv_out16(4), 256);
     expect_i("bv A f0 a1", bv_out16(6), 512);
-    expect_i("bv A f0 a2", bv_out16(8), 64);
-    expect_i("bv A f0 b2", bv_out16(12 + 4), -45);
+    expect_i("bv A f0 a2", bv_out16(8), 768);
+    expect_i("bv A f0 b2", bv_out16(12 + 4), -546);
+    expect_i("bv A f1 a0", bv_out16(4 + 19 * 8), 1280);
     expect_i("bv A fclose", bv_fclose_n, 1);
     expect_i("bv A teardown", bv_teardown_n, 1);
     /* B: stream state bad after open */
@@ -810,15 +828,11 @@ static void bvh134_cases(void)
     /* C: PRN one line */
     bv_setup();
     bv_line_ok[0] = 1;
-    bv_dbl_ok[0] = 1;
-    bv_dbl_ok[1] = 1;
-    bv_dbls[0] = 1.0;
-    bv_dbls[1] = 2.0;
-    bv_dbls[2] = 3.0;
-    bv_dbls[3] = 12.0;
-    bv_dbls[4] = 24.0;
-    bv_dbl_n = 5;
+    bv_dbls[0] = 12.0;
+    bv_dbls[1] = 24.0;
+    bv_dbl_n = BV_WIDTH;
     bv_run("dir\\y.prn");
+    expect_i("bv C reopened once", bv_reopens, 1);
     expect_i("bv C fopen name",
              strcmp(bv_fopen_name, "y.mc"), 0);
     expect_i("bv C header", bv_out32(0), 1);
@@ -831,14 +845,15 @@ static void bvh134_cases(void)
     bv_toks[1] = "Frames:";
     bv_toks[2] = "Time:";
     bv_tok_n = 3;
-    bv_ints[0] = 1;
+    bv_ints[0] = BV_WIDTH;
     bv_ints[1] = 1;
     bv_int_n = 2;
     bv_dbls[0] = 0.5;
     bv_dbls[1] = 9.0;
-    bv_dbl_n = 2;
+    bv_dbl_n = 1 + BV_WIDTH;
     bv_fopen_ret = 0;
     bv_run("dir\\z.bvh");
+    expect_i("bv D attempted open", strcmp(bv_fopen_name, "z.mc"), 0);
     expect_i("bv D no writes", bv_fw_n, 0);
     expect_i("bv D teardown", bv_teardown_n, 1);
     expect_i("bv D no fclose", bv_fclose_n, 0);
@@ -846,16 +861,29 @@ static void bvh134_cases(void)
     bv_setup();
     bv_line_ok[0] = 1;
     bv_line_ok[1] = 1;
-    bv_dbl_ok[0] = 1;
-    bv_dbl_ok[2] = 1;
     bv_dbls[0] = 12.0;
-    bv_dbls[1] = 99.0;
-    bv_dbls[2] = 24.0;
-    bv_dbls[3] = 99.0;
-    bv_dbls[4] = 12.0;
-    bv_dbls[5] = 24.0;
-    bv_dbl_n = 6;
+    bv_dbls[BV_WIDTH] = 24.0;
+    bv_dbl_n = 2 * BV_WIDTH;
     bv_run("motion\\bvh30hz\\mstand2.prn");
     expect_i("bv E header", bv_out32(0), 1);
     expect_i("bv E fwrites", bv_fw_n, 20);
+    expect_i("bv E first frame", bv_out16(4), 256);
+    /* A short row cannot supply the root and 18 rotation triples. */
+    bv_setup();
+    bv_line_ok[0] = 1;
+    bv_line_cols = BV_WIDTH - 1;
+    bv_run("dir\\short.prn");
+    expect_i("short PRN no output", bv_fopen_name[0], 0);
+    expect_i("short PRN teardown", bv_teardown_n, 1);
+    bv_setup();
+    bv_toks[0] = "CHANNELS";
+    bv_toks[1] = "Frames:";
+    bv_toks[2] = "Time:";
+    bv_tok_n = 3;
+    bv_ints[0] = 2;
+    bv_ints[1] = 2;
+    bv_int_n = 2;
+    bv_run("dir\\short.bvh");
+    expect_i("short BVH no output", bv_fopen_name[0], 0);
+    expect_i("short BVH teardown", bv_teardown_n, 1);
 }

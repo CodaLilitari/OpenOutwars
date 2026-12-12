@@ -1804,18 +1804,24 @@ static void upload131_cases(void)
     expect_i("up A a10 pal", up_a10.ecx,
              (int32_t)(uintptr_t)up_pal);
     expect_i("up A a10 s0 mode", up_a10.stack[0], 5);
-    expect_i("up A a10 s1 idx", up_a10.stack[1], 3);
+    expect_i("up A a10 pixel depth", up_a10.stack[1], 4);
     expect_i("up A a10 s2", up_a10.stack[2], 0xA1);
     expect_i("up A a10 s5", up_a10.stack[5], 0xF0F0);
     expect_i("up A a10 s6 w", up_a10.stack[6], 50);
     expect_i("up A a10 s7 h", up_a10.stack[7], 12);
     expect_i("up A a10 s8", up_a10.stack[8], 0x40000000);
     expect_i("up A a10 s9", up_a10.stack[9], 0x40800000);
-    /* B: single-surface path, index > 8, no palette/ck */
-    up_setup(9, 4, 0xF0F0);
+    /* B: an 8-bit texture requires a palette even at index 9. */
+    up_setup(9, 8, 0);
+    expect_i("up indexed ret", up_run(9), 0);
+    expect_i("up indexed pixel depth", up_a10.stack[1], 8);
+    expect_i("up indexed palette", up_pal_n, 1);
+    /* Conversely, a 16-bit surface at index zero needs no palette. */
+    up_setup(0, 16, 0xF0F0);
     wr32(caps_src, 8, 0);
     wr32(up_dest, 0x10, 0x5EED);
-    expect_i("up B ret", up_run(9), 0);
+    expect_i("up B ret", up_run(0), 0);
+    expect_i("up B pixel depth", up_a10.stack[1], 16);
     expect_i("up B surf count", up_cs_n, 1);
     expect_i("up B flag14", (int32_t)rd32(up_dest, 0x14), 0);
     expect_i("up B surf", (int32_t)rd32(up_dest, 0xC),
@@ -2046,7 +2052,25 @@ static void light132_cases(void)
     expect_f("lt corner a2", lt_a2, 0.0f);
     expect_f("lt corner a0", lt_a0, 0.048828125f);
     expect_i("lt corner cursor",
-             (int32_t)(lt_cursor - lt_curdata), 3);
+             (int32_t)(lt_cursor - lt_curdata), 2);
+    /* The next light starts on the previous light's third index. */
+    lt_setup();
+    lt_mode_v = 2;
+    lt_active(0, 1);
+    lt_active(1, 1);
+    lt_wrf(lt_rec(1), 0x60, -1.0f);
+    lt_wrf(lt_rec(1), 0x70, 2.0f);
+    memset(lt_curdata, 0, sizeof lt_curdata);
+    lt_curdata[2] = 10;
+    lt_curdata[4] = 30;
+    lt_wri16(lt_norm2, 10 * 8, 100);
+    lt_wri16(lt_norm2, 30 * 8, 200);
+    lt_run();
+    expect_f("lt shared a1", lt_a1, 0.048828125f);
+    expect_f("lt shared a2", lt_a2, 0.0f);
+    expect_f("lt shared a0", lt_a0, 0.09765625f);
+    expect_i("lt shared cursor",
+             (int32_t)(lt_cursor - lt_curdata), 4);
     /* sin-table blocks */
     lt_setup();
     lt_poly_v = 0x1C84;
@@ -2346,6 +2370,9 @@ static int32_t rm_regs(uint32_t va, ow_cb_args *a)
     }
     if (va == 0x4D5BD4u) {
         uint8_t *dst = (uint8_t *)(uintptr_t)a->edx;
+        if (rm_clips == 0)
+            expect_u("mesh136 first free vertex", tex_rd32(rm_state, 0x118),
+                     (uint32_t)(uintptr_t)(rm_pool + tex_rd32(rm_state, 0x11C) * 0x34));
         rm_clips++;
         tex_wr32(dst, 0, 3);
         rm_wrptr(dst, 4, rm_pool);
@@ -2365,8 +2392,11 @@ static int32_t rm_regs(uint32_t va, ow_cb_args *a)
         rm_draws++;
     if (va == 0x4D7950u)
         rm_draw2++;
-    if (va == 0x4D6F40u || va == 0x4D6E10u
-        || va == 0x4D7270u)
+    if (va == 0x4D6F40u || va == 0x4D6E10u) {
+        tex_wr32(rm_state, 0x11C, 4);
+        return 1;
+    }
+    if (va == 0x4D7270u)
         return 1;
     return 0;
 }
@@ -2489,6 +2519,20 @@ static void mesh136_cases(void)
         expect_i("mesh136 tri pool u", (int32_t)u, 0x1800);
     }
 
+    /* Both sprite helpers expand the command to a quad before clipping. */
+    {
+        int kind;
+        for (kind = 0; kind < 2; kind++) {
+            rm_reset();
+            rm_poly[0] = 4;
+            tex_wr32(rm_poly, 0x18 + 0xC, 0x00080007);
+            tex_wr32(rm_poly, 0x18 + 0x10, 0x2002);
+            tex_wr32(rm_poly, 0x10, (uint32_t)kind << 16);
+            (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                                 &RG, &rm_ops);
+            expect_i("mesh136 sprite clips", rm_clips, 6);
+        }
+    }
     /* backface: sum +1 skips the polygon */
     rm_reset();
     tex_wr32(rm_poly, 0xC, 1);
