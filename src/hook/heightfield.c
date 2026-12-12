@@ -254,13 +254,103 @@ int32_t ow_heightfield_cell_ray_test(uint8_t *ray)
     return hit;
 }
 
-/* hierarchy_raycast (0x4C8FD0): slot-transcribed; L[] mirrors
- * the original esp frame dword-for-dword (S(off) = [esp+off]). */
-
+/* hierarchy_raycast (0x4C8FD0). */
 #include <math.h>
 
-#define RS(off) L[(off) / 4]
-#define RSB(off) ((uint8_t *)L)[off]
+/* 0x4C85DC: squared distance from center to a closed segment.
+ * The game spills the input differences, the first dot product and
+ * the final distance to single precision. Keep the products wide. */
+static double ray_dot(const float a[3], const float b[3])
+{
+    return (double)a[1] * b[1] + (double)a[0] * b[0] + (double)a[2] * b[2];
+}
+
+int32_t ow_segment_sphere_test(const int32_t center[3], int32_t radius,
+                               const int32_t start[3], const int32_t end[3],
+                               int32_t padding)
+{
+    float dir[3], from_start[3], from_end[3];
+    volatile float projection, distance2;
+    uint32_t r;
+    int i;
+    if (radius > 0xB504)
+        return 1;
+    for (i = 0; i < 3; ++i) {
+        dir[i] = (float)(int32_t)((uint32_t)end[i] - (uint32_t)start[i]);
+        from_start[i] = (float)(int32_t)((uint32_t)center[i] - (uint32_t)start[i]);
+    }
+    projection = (float)ray_dot(dir, from_start);
+    if (projection <= 0.0f) {
+        distance2 = (float)ray_dot(from_start, from_start);
+    } else {
+        for (i = 0; i < 3; ++i)
+            from_end[i] = (float)(int32_t)((uint32_t)center[i] - (uint32_t)end[i]);
+        if (ray_dot(dir, from_end) >= 0.0) {
+            distance2 = (float)ray_dot(from_end, from_end);
+        } else {
+            distance2 = (float)(ray_dot(from_start, from_start)
+                        - (double)projection * projection / ray_dot(dir, dir));
+        }
+    }
+    r = (uint32_t)radius + (uint32_t)padding;
+    return (double)(int32_t)(r * r) > distance2;
+}
+
+/* 0x4CBAFC: clip X low, X high, Y low and Y high in that order.
+ * The strict sign tests leave a point outside if the other endpoint
+ * is exactly on the boundary. A later rejection keeps earlier edits. */
+static int ray_clip_side(int32_t start[3], int32_t end[3], int axis,
+                         int32_t bound, int upper)
+{
+    uint32_t a = (uint32_t)start[axis] - (uint32_t)bound;
+    uint32_t b = (uint32_t)end[axis] - (uint32_t)bound;
+    int32_t da = (int32_t)(upper ? 0u - a : a);
+    int32_t db = (int32_t)(upper ? 0u - b : b);
+    int32_t *out, *other;
+    int32_t num, denom, t;
+    int i;
+    if (da < 0 && db < 0)
+        return 0;
+    if (da < 0 && db > 0) {
+        out = start;
+        other = end;
+    } else if (db < 0 && da > 0) {
+        out = end;
+        other = start;
+    } else {
+        return 1;
+    }
+    num = (int32_t)((0u - (uint32_t)(out == start ? da : db)) << 16);
+    denom = (int32_t)(out == start ? (uint32_t)db - (uint32_t)da
+                                   : (uint32_t)da - (uint32_t)db);
+    t = num / denom;
+    out[axis] = bound;
+    for (i = 0; i < 3; ++i) {
+        uint32_t diff, step;
+        if (i == axis)
+            continue;
+        diff = (uint32_t)other[i] - (uint32_t)out[i];
+        if (upper)
+            diff = 0u - diff;
+        step = (uint32_t)((int32_t)(diff * (uint32_t)t) >> 16);
+        /* At the upper face the game adds to the first point
+         * (0x4CBC01, 0x4CBD6D) and subtracts from the second. */
+        if (upper && out == end)
+            step = 0u - step;
+        out[i] = (int32_t)((uint32_t)out[i] + step);
+    }
+    return 1;
+}
+
+int32_t ow_clip_grid_segment(int32_t start[3], int32_t end[3],
+                             int32_t xmin, int32_t xmax,
+                             int32_t ymin, int32_t ymax)
+{
+    return ray_clip_side(start, end, 0, xmin, 0)
+        && ray_clip_side(start, end, 0, xmax, 1)
+        && ray_clip_side(start, end, 1, ymin, 0)
+        && ray_clip_side(start, end, 1, ymax, 1);
+}
 
 static void ray_mat3(const ow_raycast_ops *ops, uint32_t va,
                      const int32_t *mat, const int32_t *vec,
@@ -320,7 +410,7 @@ static void ray_queue_push(const ow_raycast_globals *g,
 static int32_t ray_rescale(int32_t value, int32_t diff)
 {
     if (diff < 0) {
-        uint32_t sh = (uint32_t)(-diff) & 31;
+        uint32_t sh = (0u - (uint32_t)diff) & 31;
         return (int32_t)((uint32_t)value << sh);
     }
     if (diff > 0)
@@ -328,995 +418,545 @@ static int32_t ray_rescale(int32_t value, int32_t diff)
     return value;
 }
 
+/* 0x4CA0AE stores matrix pointers starting at 0xF8F954. Box and
+ * terrain hits unwind them from the last transform to the first. */
+static void ray_world_normal(const ow_raycast_globals *g,
+                             const ow_raycast_ops *ops,
+                             const uint8_t *qe, int32_t normal[3])
+{
+    uint32_t n = rd32(qe + 0x1C);
+    while (n != 0) {
+        int32_t tmp[3];
+        const int32_t *m = (const int32_t *)(uintptr_t)
+            rd32(g->scratch + 0x10 + 4 * --n);
+        memcpy(tmp, normal, sizeof tmp);
+        ray_mat3(ops, 0x4C6684, m, tmp, normal);
+    }
+}
+
+static int32_t ray_step(int32_t dir, int32_t len)
+{
+    return (int32_t)((uint32_t)dir * (uint32_t)len) >> 12;
+}
+
+/* Type 11 tests the origin against groups of up to six planes.
+ * A strictly positive result on every plane selects the inside arm. */
+static int ray_inside(const ow_raycast_ops *ops, const uint8_t *planes,
+                      const int32_t *pos)
+{
+    int i;
+    for (i = 0; i < 2; ++i) {
+        int32_t v[3];
+        int j;
+        const uint8_t *block = planes + i * 0x30;
+        if (i && planes[0] <= 3)
+            break;
+        ray_mat3(ops, 0x4C6610, (const int32_t *)(block + 4), pos, v);
+        for (j = 0; j < 3 && (!i || j + 3 < planes[0]); ++j)
+            if ((int32_t)((uint32_t)v[j] + rd32(block + 0x28 + 4*j)) <= 0)
+                return 0;
+    }
+    return 1;
+}
+
+/* Type 2 (0x4C9CB3) chooses the first matching distance interval.
+ * 0x4C9D64 adds the start coordinate on the second distance test. */
+static const uint8_t *ray_lod(const uint8_t *rec, const int32_t pos[3],
+                              const int32_t dir[3], int32_t len,
+                              int32_t scale)
+{
+    int32_t i;
+    uint32_t a = 0, b = 0, dist;
+    for (i = 0; i < 3; ++i) {
+        uint32_t center = rd32(rec + 4 + i * 4);
+        int32_t x = (int32_t)(center - (uint32_t)pos[i]) >> (scale & 31);
+        int32_t y = (int32_t)(center - (uint32_t)ray_step(dir[i], len)
+                              + (uint32_t)pos[i]) >> (scale & 31);
+        a += (uint32_t)x * (uint32_t)x;
+        b += (uint32_t)y * (uint32_t)y;
+    }
+    dist = (int32_t)b < (int32_t)a ? b : a;
+    for (i = 0; i < (int32_t)rd32(rec + 0x10); ++i) {
+        const uint8_t *range =
+            (const uint8_t *)(uintptr_t)rd32(rec + 0x14 + i * 4);
+        if (dist >= rd32(range + 4) && dist < rd32(range))
+            return (const uint8_t *)(uintptr_t)rd32(range + 8);
+    }
+    return NULL;
+}
+
+/* The popped queue slot is reused by the first child. Keep the parent
+ * data in locals so later children see the same transformed segment. */
+static void ray_children(const ow_raycast_globals *g,
+                         const ow_raycast_ops *ops, const uint8_t *qe,
+                         const uint8_t *rec, int32_t scale)
+{
+    int32_t pos[3], dir[3], tmp[3];
+    int32_t depth = (int32_t)rd32(qe + 0x1C);
+    int32_t id = (int32_t)rd32(qe + 0x20);
+    int32_t part = (int32_t)rd32(qe + 0x24);
+    int32_t shift = (int32_t)rd32(qe + 0x28);
+    int32_t len = ray_rescale((int32_t)rd32(g->scratch + 4), scale - shift);
+    uint16_t key = (uint16_t)rd16s(rec + 2);
+    const uint8_t *child = NULL;
+    const uint8_t *list = NULL;
+    int i, count = 0;
+    memcpy(pos, qe + 4, sizeof pos);
+    memcpy(dir, qe + 0x10, sizeof dir);
+    switch (rec[0]) {
+    case 1:
+        if (rec[0x15] & 1)
+            return;
+        for (i = 0; i < 3; ++i)
+            tmp[i] = (int32_t)((uint32_t)pos[i]
+                     + (uint32_t)ray_step(dir[i], len));
+        if (!ray_call(ops, 0x4C85DC, (int32_t)(uintptr_t)(rec + 4),
+                      (int32_t)rd32(rec + 0x10), (int32_t)(uintptr_t)pos,
+                      (int32_t)(uintptr_t)tmp, 0, 0, 0))
+            return;
+        if (key) {
+            id = key;
+            part = (uint16_t)rd16s(rec + 0x16);
+        }
+        list = rec + 0x18;
+        count = rec[0x14];
+        break;
+    case 2:
+        child = ray_lod(rec, pos, dir, len, shift);
+        break;
+    case 3:
+        if (key) {
+            id = key;
+            part = rec[4];
+        }
+        child = (const uint8_t *)(uintptr_t)rd32(rec + 0x20 + rec[0xC]*4);
+        break;
+    case 4:
+    case 5:
+        if (rec[0] == 4) {
+            if (rec[0x13] & 1)
+                return;
+            for (i = 0; i < 3; ++i)
+                pos[i] = (int32_t)((uint32_t)pos[i] - rd32(rec + 4 + i*4));
+            if (key) {
+                id = key;
+                part = (uint16_t)rd16s(rec + 0x10);
+            }
+            list = rec + 0x14;
+            count = rec[0x12];
+        } else {
+            const int32_t *m = (const int32_t *)(rec + 4);
+            if (rec[0x37] & 1)
+                return;
+            for (i = 0; i < 3; ++i)
+                tmp[i] = (int32_t)((uint32_t)pos[i] - rd32(rec + 0x28 + i*4));
+            ray_mat3(ops, 0x4C6610, m, tmp, pos);
+            memcpy(tmp, dir, sizeof tmp);
+            ray_mat3(ops, 0x4C6610, m, tmp, dir);
+            if ((uint32_t)depth >= (0x650 - 0x10) / 4)
+                return;
+            wr32o(g->scratch, 0x10 + depth * 4, (uint32_t)(uintptr_t)m);
+            ++depth;
+            if (key) {
+                id = key;
+                part = (uint16_t)rd16s(rec + 0x34);
+            }
+            list = rec + 0x38;
+            count = rec[0x36];
+        }
+        break;
+    case 9:
+        if (key) {
+            id = key;
+            part = (uint16_t)rd16s(rec + 4);
+        }
+        child = (const uint8_t *)(uintptr_t)rd32(rec + 0x10 + rec[7]*4);
+        break;
+    case 11:
+        if (rec[4] & 1)
+            return;
+        if (key) {
+            id = key;
+            part = rec[5];
+        }
+        for (i = 0; i < rec[6]; ++i) {
+            const uint8_t *planes =
+                (const uint8_t *)(uintptr_t)rd32(rec + 0x10 + i * 4);
+            if (ray_inside(ops, planes, pos))
+                break;
+        }
+        if (i == rec[6]) {
+            child = (const uint8_t *)(uintptr_t)rd32(rec + 8);
+            /* 0x4CA48B saves the node pointer as the outside part. */
+            part = (int32_t)(uintptr_t)rec;
+        } else {
+            child = (const uint8_t *)(uintptr_t)rd32(rec + 0xC);
+        }
+        break;
+    case 12:
+        for (i = 0; i < 3; ++i)
+            pos[i] = ray_rescale(pos[i], shift - (uint16_t)rd16s(rec + 4));
+        shift = (uint16_t)rd16s(rec + 4);
+        count = (uint16_t)rd16s(rec + 6);
+        list = rec + 8;
+        break;
+    default:
+        return;
+    }
+    if (child)
+        ray_queue_push(g, child, pos, dir, depth, id, part, shift);
+    for (i = 0; i < count; ++i) {
+        child = (const uint8_t *)(uintptr_t)rd32(list + i * 4);
+        if (child)
+            ray_queue_push(g, child, pos, dir, depth, id, part, shift);
+    }
+}
+
+/* Type 8, 0x4C9466. Each matrix holds three plane normals followed
+ * by their offsets. The last entering plane fixes the contact. */
+static int ray_box(const ow_raycast_globals *g, const ow_raycast_ops *ops,
+                   const uint8_t *qe, const uint8_t *rec, int32_t scale)
+{
+    uint8_t *result = g->result;
+    const int32_t *start = (const int32_t *)(qe + 4);
+    const int32_t *mat[2];
+    int32_t end[3], point[3], normal[3], a[3], b[3], offset[6];
+    int32_t len = (int32_t)rd32(g->scratch + 4);
+    int32_t local_len, face = 0, hit = 0, entered = 0;
+    int count = rec[4], planes = count < 3 ? 3 : count;
+    int i, j;
+    volatile float best = 0.0f;
+    uint16_t id, part;
+
+    if (rec[7] == 1 || rec[5] == 0xFE || count > 6)
+        return 0;
+    local_len = ray_rescale(len, scale - (int32_t)rd32(qe + 0x28));
+    for (i = 0; i < 3; ++i) {
+        int32_t d = (int32_t)(rd32(qe + 0x10 + i * 4) * (uint32_t)local_len);
+        end[i] = (int32_t)((uint32_t)start[i] + (uint32_t)(d >> 12));
+    }
+    mat[0] = (const int32_t *)(rec + 0x10);
+    mat[1] = (const int32_t *)(rec + 0x40);
+    for (i = 0; i < planes; ++i) {
+        int32_t from, to;
+        j = i % 3;
+        if (j == 0) {
+            ray_mat3(ops, 0x4C6610, mat[i / 3], start, a);
+            ray_mat3(ops, 0x4C6610, mat[i / 3], end, b);
+        }
+        offset[i] = (int32_t)(rd32(result + 0x30)
+            + rd32(rec + (i < 3 ? 0x34 : 0x64) + j * 4));
+        from = (int32_t)((uint32_t)offset[i] + (uint32_t)a[j]);
+        to = (int32_t)((uint32_t)offset[i] + (uint32_t)b[j]);
+        if (from < 0 && to < 0)
+            goto done;
+        if (i < count && from < 0 && to >= 0) {
+            /* 0x4C97E6 compares the unrounded quotient to the previous
+             * single-precision winner. The stored fraction is float. */
+            int32_t num = (int32_t)(0u - (uint32_t)from);
+            int32_t den = (int32_t)((uint32_t)to - (uint32_t)from);
+            double t = (double)num / (double)den;
+            entered = 1;
+            if (t > best) {
+                best = (float)t;
+                face = i;
+            }
+        }
+    }
+    if (!entered)
+        goto done;
+    for (i = 0; i < 3; ++i) {
+        int32_t d = (int32_t)((uint32_t)end[i] - (uint32_t)start[i]);
+        point[i] = (int32_t)((uint32_t)start[i]
+                         + (uint32_t)ray_iround((double)d * best));
+    }
+    ray_mat3(ops, 0x4C6610, mat[0], point, a);
+    ray_mat3(ops, 0x4C6610, mat[1], point, b);
+    for (i = 0; i < planes; ++i) {
+        int32_t v = i < 3 ? a[i] : b[i - 3];
+        if (i != face && (int32_t)((uint32_t)v + (uint32_t)offset[i]) < 0)
+            goto done;
+    }
+    hit = 1;
+    wr32o(result, 0, 1);
+    memcpy(normal, mat[face / 3] + (face % 3) * 3, sizeof normal);
+    ray_world_normal(g, ops, qe, normal);
+    memcpy(result + 0x14, normal, sizeof normal);
+    wr32o(g->scratch, 4, (uint32_t)ray_iround((double)len * best));
+
+done:
+    /* 0x4C9AE2 stores this box's flag, then checks the accumulated
+     * result. Even a miss past a previous hit updates the IDs. */
+    wr32o(result, 0x10, (uint32_t)hit);
+    if (rd32(result) == 0)
+        return 0;
+    id = (uint16_t)rd16s(rec + 2);
+    part = rec[6];
+    if (!id) {
+        id = (uint16_t)rd16s(qe + 0x20);
+        part = (uint16_t)rd16s(qe + 0x24);
+    }
+    memcpy(result + 0xA, &id, 2);
+    memcpy(result + 0xC, &part, 2);
+    return 1;
+}
+
+/* 0x4CA511. The integer endpoints get clipped for the walk. The
+ * triangle test still interpolates the original, unclipped segment. */
+typedef struct {
+    uint8_t *ray;
+    const uint8_t *grid;
+    int32_t pos[2];
+    uint32_t count[2], shift[2];
+} ray_grid_cursor;
+
+static int ray_grid_select(const ray_grid_cursor *c)
+{
+    uint32_t row, stride;
+    int axis;
+    if ((uint32_t)c->pos[0] >= c->count[0]
+        || (uint32_t)c->pos[1] >= c->count[1])
+        return 0;
+    row = (uint32_t)c->pos[1] * c->count[0];
+    stride = (c->grid[0x1C] & 1) ? 0x28 : 0x14;
+    ray_set_ptr(c->ray, 4, c->grid + 0x20
+                + (row + (uint32_t)c->pos[0]) * stride);
+    for (axis = 0; axis < 2; axis++) {
+        uint32_t lo = rd32(c->grid + 0xC + 4 * axis)
+                    + ((uint32_t)c->pos[axis] << c->shift[axis]);
+        wr32o(c->ray, 8 + 8 * axis, lo);
+        wr32o(c->ray, 0xC + 8 * axis, lo + (1u << c->shift[axis]));
+    }
+    return 1;
+}
+
+/* 0x4CA975 and 0x4CAAD9 differ only in the choice of major axis.
+ * Probe the two perpendicular neighbors in travel order, even at
+ * the final cell. A hit leaves the selected triangle in ray + 0x1C. */
+static int ray_grid_walk(uint8_t *ray, const uint8_t *grid,
+                         const int32_t end[3], int32_t shift)
+{
+    ray_grid_cursor c;
+    int32_t finish[2], dist[2], step[2], err;
+    int axis, major, minor;
+    c.ray = ray;
+    c.grid = grid;
+    for (axis = 0; axis < 2; axis++) {
+        uint32_t origin = rd32(grid + 0xC + 4 * axis);
+        uint32_t bits = ((uint32_t)shift + grid[0x18 + axis * 2]) & 31;
+        c.shift[axis] = bits;
+        c.count[axis] = rd32(grid + 4 + 4 * axis) >> bits;
+        c.pos[axis] = (int32_t)(rd32(ray + 0x20 + 4 * axis) - origin) >> bits;
+        finish[axis] = (int32_t)((uint32_t)end[axis] - origin) >> bits;
+        dist[axis] = finish[axis] - c.pos[axis];
+        step[axis] = dist[axis] < 0 ? -1 : 1;
+        dist[axis] *= step[axis];
+    }
+    major = dist[0] < dist[1] ? 1 : 0;
+    minor = 1 - major;
+    err = 2 * dist[minor] - dist[major];
+    for (;;) {
+        if (ray_grid_select(&c) && ow_heightfield_cell_ray_test(ray))
+            return 1;
+        c.pos[minor] += step[minor];
+        if (ray_grid_select(&c) && ow_heightfield_cell_ray_test(ray))
+            return 1;
+        c.pos[minor] -= 2 * step[minor];
+        if (ray_grid_select(&c) && ow_heightfield_cell_ray_test(ray))
+            return 1;
+        c.pos[minor] += step[minor];
+        if (c.pos[major] == finish[major]) {
+            (void)ray_grid_select(&c);
+            return 0;
+        }
+        if (err > 0) {
+            c.pos[minor] += step[minor];
+            err -= 2 * dist[major];
+        }
+        c.pos[major] += step[major];
+        err += 2 * dist[minor];
+    }
+}
+
+static int ray_grid(const ow_raycast_globals *g, const ow_raycast_ops *ops,
+                    const uint8_t *qe, const uint8_t *rec, int32_t scale)
+{
+    const uint8_t *grid = (const uint8_t *)(uintptr_t)rd32(rec + 4);
+    uint8_t *ray = g->scratch + 0x650; /* 0xF8FF94 */
+    int32_t shift = (int32_t)rd32(qe + 0x28);
+    int32_t len = (int32_t)rd32(g->scratch + 4);
+    int32_t scaled = ray_rescale(len, scale - shift);
+    int32_t end[3], id, sub;
+    uint32_t x = rd32(grid + 0xC), y = rd32(grid + 0x10);
+    int i;
+    ray_set_ptr(ray, 0x50, grid);
+    for (i = 0; i < 3; i++) {
+        uint32_t p = rd32(qe + 4 + i * 4);
+        int32_t d = (int32_t)(rd32(qe + 0x10 + i * 4)
+                               * (uint32_t)scaled) >> 12;
+        end[i] = (int32_t)(p + (uint32_t)d);
+        wr32o(ray, 0x20 + i * 4, p);
+        wf32(ray + 0x2C + i * 4, (float)(int32_t)p);
+        wf32(ray + 0x38 + i * 4, (float)end[i]);
+        wf32(ray + 0x44 + i * 4, (float)d);
+    }
+    if (ray_call(ops, 0x4CBAFC, (int32_t)(uintptr_t)(ray + 0x20),
+                 (int32_t)(uintptr_t)end, (int32_t)x,
+                 (int32_t)(x + rd32(grid + 4)), (int32_t)y,
+                 (int32_t)(y + rd32(grid + 8)), 0)
+        && ray_grid_walk(ray, grid, end, shift)) {
+        const uint8_t *tri = ray_ptr(ray, 0x1C);
+        int32_t normal[3];
+        wr32o(g->result, 0, 5);
+        for (i = 0; i < 3; i++)
+            normal[i] = rd16s(tri + i * 2);
+        ray_world_normal(g, ops, qe, normal);
+        for (i = 0; i < 3; i++)
+            wr32o(g->result, 0x14 + i * 4, 0u - (uint32_t)normal[i]);
+        /* 0x4CAD1E and 0x4CAD32 truncate toward zero via 0x4CDF84. */
+        wr32o(g->result, 0x10, (uint32_t)(int32_t)rf32(ray));
+        wr32o(g->scratch, 4,
+              (uint32_t)(int32_t)((double)len * rf32(ray + 0x18)));
+    }
+    /* A rejected clip and an exhausted walk also reach 0x4CAD3D.
+     * Children belong to the opcode record, separate from its grid. */
+    id = (uint16_t)rd16s(rec + 2);
+    if (id == 0) {
+        id = (int32_t)rd32(qe + 0x20);
+        sub = (int32_t)rd32(qe + 0x24);
+    } else {
+        sub = (uint16_t)rd16s(rec + 8);
+    }
+    for (i = 0; i < rec[0xA]; i++) {
+        const uint8_t *child =
+            (const uint8_t *)(uintptr_t)rd32(rec + 0xC + 4 * i);
+        ray_queue_push(g, child, (const int32_t *)(qe + 4),
+                       (const int32_t *)(qe + 0x10),
+                       (int32_t)rd32(qe + 0x1C), id, sub, shift);
+    }
+    return rd32(g->result) != 0;
+}
+
+/* 0x4C92AA: optionally search the other instances. This walk has
+ * its own length and uses EBX in world space for the sphere query. */
+static const uint8_t *ray_siblings(const ow_raycast_globals *g,
+                                   const ow_raycast_ops *ops, int32_t a0,
+                                   const int32_t *start, const int32_t *dir,
+                                   int32_t len)
+{
+    const uint8_t *at = *g->node_cur_b;
+    wr32o(g->scratch, 4, (uint32_t)len);
+    while (at && !rd32(g->result)) {
+        const uint8_t *sub = (const uint8_t *)(uintptr_t)rd32(at + 0x160);
+        if (rd32(at + 0xC) && rd32(at + 0x10) && sub) {
+            int32_t step[3];
+            int i;
+            ray_mat3(ops, 0x4C6610, (const int32_t *)(at + 0xB4), dir, step);
+            for (i = 0; i < 3; ++i)
+                step[i] = ray_step(step[i], len);
+            if ((uint32_t)a0 != rd32(at + 0x15C)
+                && ray_call(ops, 0x4C85DC, (int32_t)(uintptr_t)(at + 0xEC),
+                            (int32_t)rd32(sub + 0x10), (int32_t)(uintptr_t)start,
+                            (int32_t)(uintptr_t)step, 0, 0, 0)) {
+                memcpy(g->result + 0xA, sub + 2, 2);
+                memcpy(g->result + 0xC, sub + 0x16, 2);
+                wr32o(g->result, 0x20, (uint32_t)(uintptr_t)at);
+                wr32o(g->result, 0, 1);
+            }
+        }
+        at = (const uint8_t *)(uintptr_t)rd32(at + 0x164);
+    }
+    return at;
+}
+
 int32_t ow_hierarchy_raycast(int32_t a0, const int32_t *p_ebx,
-                             const int32_t *p_ecx,
-                             const uint8_t *node, int32_t st0,
-                             int32_t st1, const ow_raycast_globals *g,
+                             const int32_t *p_ecx, const uint8_t *node,
+                             int32_t st0, int32_t st1,
+                             const ow_raycast_globals *g,
                              const ow_raycast_ops *ops)
 {
-    int32_t L[0x99];
-    uint8_t *RB = g->result;
-    uint8_t *SC = g->scratch;
-    const uint8_t *nd;
-    int32_t i;
-    memset(L, 0, sizeof L);
-    RS(0x22C) = a0;
-    RS(0x230) = (int32_t)(uintptr_t)p_ebx;
-    RS(0x250) = st0;
-    RS(0x254) = st1;
-    RS(0x258) = (int32_t)(uintptr_t)node;
-    wr32o(RB, 0, 0);
-    wr32o(RB, 0x10, 0);
-    {
-        uint16_t w = 0xFFFF;
-        memcpy(RB + 8, &w, 2);
-        memcpy(RB + 0xA, &w, 2);
-    }
+    uint8_t *result = g->result;
+    const uint8_t *root = (const uint8_t *)(uintptr_t)rd32(node + 0x160);
+    const uint8_t *end_node = node;
+    int32_t start[3], end[3], dir[3], len;
+    uint32_t square = 0;
+    int i;
+    wr32o(result, 0, 0);
+    wr32o(result, 0x10, 0);
+    wr32o(result, 8, 0xFFFFFFFFu);
     if (*g->node_cur_a != node) {
         int32_t tmp[3];
-        for (i = 0; i < 3; i++)
-            tmp[i] = p_ebx[i] - (int32_t)rd32(node + 0xEC + i * 4);
-        ray_mat3(ops, 0x4C6610, (const int32_t *)(node + 0xB4), tmp,
-                 &RS(0xA8));
-        for (i = 0; i < 3; i++)
-            tmp[i] = p_ecx[i] - (int32_t)rd32(node + 0xEC + i * 4);
-        ray_mat3(ops, 0x4C6610, (const int32_t *)(node + 0xB4), tmp,
-                 &RS(0x114));
+        const int32_t *m = (const int32_t *)(node + 0xB4);
+        for (i = 0; i < 3; ++i)
+            tmp[i] = (int32_t)((uint32_t)p_ebx[i] - rd32(node + 0xEC + i*4));
+        ray_mat3(ops, 0x4C6610, m, tmp, start);
+        for (i = 0; i < 3; ++i)
+            tmp[i] = (int32_t)((uint32_t)p_ecx[i] - rd32(node + 0xEC + i*4));
+        ray_mat3(ops, 0x4C6610, m, tmp, end);
     } else {
-        for (i = 0; i < 3; i++) {
-            RS(0x114 + i * 4) = p_ecx[i];
-            RS(0xA8 + i * 4) = p_ebx[i];
-        }
+        memcpy(start, p_ebx, sizeof start);
+        memcpy(end, p_ecx, sizeof end);
     }
-    {
-        int64_t len2;
-        int32_t len;
-        for (i = 0; i < 3; i++)
-            RS(0x6C + i * 4) = RS(0x114 + i * 4) - RS(0xA8 + i * 4);
-        len2 = (int64_t)RS(0x6C) * RS(0x6C)
-               + (int64_t)RS(0x70) * RS(0x70)
-               + (int64_t)RS(0x74) * RS(0x74);
-        RS(0x17C) = (int32_t)len2;
-        len = ray_iround(sqrt((double)(float)(int32_t)len2));
-        RS(0x150) = len;
-        if (len > 0) {
-            for (i = 0; i < 3; i++)
-                RS(0xD8 + i * 4) = (RS(0x6C + i * 4) << 12) / len;
-        } else {
-            RS(0xD8) = RS(0xDC) = RS(0xE0) = 0;
-        }
-        wr32o(SC, 4, (uint32_t)RS(0x150));
+    /* IMUL wraps at 32 bits. FILD reads a signed dword and 0x4CDF84
+     * truncates the root. A negative input yields x87's integer indefinite. */
+    for (i = 0; i < 3; ++i) {
+        uint32_t delta = (uint32_t)end[i] - (uint32_t)start[i];
+        square += delta * delta;
+        dir[i] = (int32_t)(delta << 12);
     }
-    nd = (const uint8_t *)(uintptr_t)RS(0x258);
-    if ((int32_t)rd32(nd + 0x160) != 0) {
-        int32_t q0, saved155 = RS(0x254);
-        wr32o((uint8_t *)nd, 0x10, 1);
-        wr32o(SC, 0xC, 0);
-        RS(0x16C) = 0;
-        RS(0x154) = (int32_t)(uintptr_t)RB;
-        RS(0x158) = 1;
-        RS(0x228) = saved155;
-        q0 = *g->scale_52d218; /* 0x4DF86C */
-        RS(0x160) = q0;
-        wr32o(SC, 0, 0);
-        ray_queue_push(g,
-                       (const uint8_t *)(uintptr_t)rd32(nd + 0x160),
-                       &RS(0xA8), &RS(0xD8), 0, q0, 0, 0);
-        {
-            int32_t depth = (int32_t)rd32(SC) - 1;
-            wr32o(SC, 0, (uint32_t)depth);
-            if (depth >= 0)
-                RS(0x16C) = (int32_t)(uintptr_t)(RB + 0x34
-                            + (size_t)depth * 0x30);
-        }
-        if ((int32_t)rd32(SC) >= 0)
-            goto queue_loop;
-    }
-    goto sibling_walk;
-
-queue_loop:
-    {
-        int32_t depth = (int32_t)rd32(SC) - 1;
-        wr32o(SC, 0, (uint32_t)depth);
-        if (depth >= 0)
-            RS(0x16C) = (int32_t)(uintptr_t)(RB + 0x34
-                        + (size_t)depth * 0x30);
-        if ((int32_t)rd32(SC) < 0)
-            goto sibling_walk;
-    }
-    goto queue_dispatch;
-
-sibling_walk:
-    if (RS(0x250) == 0)
-        goto main_check;
-    wr32o(SC, 4, (uint32_t)RS(0x150));
-    RS(0x258) = (int32_t)(uintptr_t)*g->node_cur_b;
-    if (RS(0x258) == 0)
-        goto main_check;
-    for (;;) {
-        nd = (const uint8_t *)(uintptr_t)RS(0x258);
-        if ((int32_t)rd32(RB) != 0)
-            break;
-        if ((int32_t)rd32(RB) == (int32_t)rd32(nd + 0xC)
-            || (int32_t)rd32(RB) == (int32_t)rd32(nd + 0x10))
-            goto next_sibling;
-        {
-            const uint8_t *sub =
-                (const uint8_t *)(uintptr_t)rd32(nd + 0x160);
-            int32_t v78[3];
-            int16_t di = (int16_t)rd32(sub + 2);
-            int16_t si = (int16_t)rd32(sub + 0x16);
-            for (i = 0; i < 3; i++) {
-                int32_t mv[3];
-                mv[0] = RS(0xD8);
-                mv[1] = RS(0xDC);
-                mv[2] = RS(0xE0);
-                v78[i] = (mv[i] * (int32_t)rd32(SC + 4)) >> 12;
-            }
-            if (RS(0x22C) != (int32_t)rd32(nd + 0x15C)) {
-                int32_t hit = ray_call(
-                    ops, 0x4C85DC, (int32_t)(uintptr_t)(nd + 0xEC),
-                    (int32_t)rd32(sub + 0x10),
-                    (int32_t)(uintptr_t)&RS(0xA8),
-                    (int32_t)(uintptr_t)v78, 0, 0, 0);
-                if (hit != 0) {
-                    uint16_t w = (uint16_t)di;
-                    memcpy(RB + 0xA, &w, 2);
-                    w = (uint16_t)si;
-                    memcpy(RB + 0xC, &w, 2);
-                    wr32o(RB, 0x20, (uint32_t)(uintptr_t)nd);
-                    wr32o(RB, 0, 1);
-                }
-            }
-        }
-    next_sibling:
-        RS(0x258) = (int32_t)rd32(nd + 0x164);
-        if (RS(0x258) == 0)
-            break;
-    }
-
-main_check:
-    if ((RB[0] & 1) == 0)
-        goto finish;
-    nd = (const uint8_t *)(uintptr_t)RS(0x258);
-    if (*g->node_cur_a != nd) {
-        /* CAE0A: transform direction back out to the end points */
-        int32_t out[3];
-        ray_mat3(ops, 0x4C6684, (const int32_t *)(nd + 0xB4),
-                 &RS(0x6C), &RS(0xD8));
-        (void)out;
-        for (i = 0; i < 3; i++) {
-            int32_t v = (RS(0x6C + i * 4) * (int32_t)rd32(SC + 4))
-                        >> 12;
-            wr32o(RB, 0x24 + (size_t)i * 4,
-                 (uint32_t)(p_ebx[i] + v));
-        }
-        goto finish;
-    }
-    /* in-node quick endpoint */
-    {
-        int32_t len = (int32_t)rd32(SC + 4);
-        for (i = 0; i < 3; i++) {
-            int32_t v = (RS(0xD8 + i * 4) * len) >> 12;
-            wr32o(RB, 0x24 + (size_t)i * 4, (uint32_t)(p_ebx[i] + v));
-        }
-    }
-    goto finish;
-
-queue_dispatch:
-    {
-        const uint8_t *rec =
-            *(const uint8_t **)(uintptr_t)RS(0x16C);
-        uint32_t type = rec[0];
-        if (type > 0xF)
-            goto advance;
-        switch (type) {
-        case 1: goto h_type1;
-        case 2: goto h_type2;
-        case 3: goto h_type3;
-        case 4: goto h_type4;
-        case 5: goto h_type5;
-        case 8: goto h_box;
-        case 9: goto h_type9;
-        case 11: goto h_type11;
-        case 12: goto h_type12;
-        case 15: goto h_grid;
-        default: goto advance;
-        }
-    }
-
-advance: /* 0x4CADEA */
-    if (RS(0x158) != 0)
-        goto queue_loop;
-    goto sibling_walk;
-
-h_box: { /* 0x4C9466, register-faithful */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ecx_r = 0, scaled, kk;
-    if (rec[7] == 1)
-        goto advance;
-    if ((int32_t)(int8_t)rec[5] == -2)
-        goto advance;
-    RS(0x160) = (int32_t)(uintptr_t)rec;
-    scaled = ray_rescale((int32_t)rd32(SC + 4),
-                         RS(0x15C) - (int32_t)rd32(qe + 0x28));
-    for (i = 0; i < 3; i++)
-        RS(0x48 + i * 4) = (int32_t)rd32(qe + 4 + (size_t)i * 4)
-            + ((int32_t)rd32(qe + 0x10 + (size_t)i * 4) * scaled
-               >> 12);
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x10),
-             (const int32_t *)(qe + 4), &RS(0xF0));
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x10), &RS(0x48),
-             &RS(0x120));
-    {
-        int32_t bias = (int32_t)rd32(RB + 0x30);
-        RS(0x168) = (int32_t)(uintptr_t)RB;
-        for (i = 0; i < 3; i++) {
-            RS(i * 4) = bias + (int32_t)rd32(rec + 0x34 + i * 4)
-                        + RS(0xF0 + i * 4);
-            RS(0x30 + i * 4) = bias
-                + (int32_t)rd32(rec + 0x34 + i * 4)
-                + RS(0x120 + i * 4);
-            ecx_r = RS(i * 4);
-            if (ecx_r < 0 && RS(0x30 + i * 4) < 0) {
-                ecx_r = 0;
-                goto box_miss;
-            }
-        }
-        if (rec[4] > 3) {
-            ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x40),
-                     (const int32_t *)(qe + 4), &RS(0xF0));
-            ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x40),
-                     &RS(0x48), &RS(0x120));
-            RS(0xC) = bias + (int32_t)rd32(rec + 0x64) + RS(0xF0);
-            RS(0x3C) = bias + (int32_t)rd32(rec + 0x64) + RS(0x120);
-            ecx_r = RS(0xC);
-            if (ecx_r < 0 && RS(0x3C) < 0) {
-                ecx_r = 0;
-                goto box_miss;
-            }
-        }
-        if (rec[4] > 4) {
-            RS(0x10) = bias + (int32_t)rd32(rec + 0x68) + RS(0xF4);
-            RS(0x40) = bias + (int32_t)rd32(rec + 0x68) + RS(0x124);
-            ecx_r = RS(0x10);
-            if (ecx_r < 0 && RS(0x40) < 0) {
-                ecx_r = 0;
-                goto box_miss;
-            }
-        }
-        if (rec[4] > 5) {
-            RS(0x14) = bias + (int32_t)rd32(rec + 0x6C) + RS(0xF8);
-            RS(0x44) = bias + (int32_t)rd32(rec + 0x6C) + RS(0x128);
-            ecx_r = RS(0x14);
-            if (ecx_r < 0 && RS(0x44) < 0) {
-                ecx_r = 0;
-                goto box_miss;
-            }
-        }
-    }
-    {
-        int32_t n_cross = 0, out_b = 0;
-        float best_t;
-        for (kk = 0; kk < rec[4]; kk++) {
-            if (RS(kk * 4) < 0 && RS(0x30 + kk * 4) >= 0) {
-                RS(0x18 + out_b) = kk;
-                out_b += 4;
-                n_cross++;
-            }
-        }
-        if (n_cross == 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        RS(0x174) = 0;
-        ecx_r = 0;
-        {
-            int32_t byte_i;
-            for (byte_i = 0; byte_i < n_cross * 4; byte_i += 4) {
-                int32_t axis = RS(0x18 + byte_i);
-                float t = (float)((double)-RS(axis * 4)
-                    / (double)(RS(0x30 + axis * 4) - RS(axis * 4)));
-                float best;
-                memcpy(&best, &RS(0x174), 4);
-                if (t > best) {
-                    memcpy(&RS(0x174), &t, 4);
-                    ecx_r = axis;
-                }
-            }
-        }
-        memcpy(&best_t, &RS(0x174), 4);
-        for (i = 0; i < 3; i++)
-            RS(0xCC + i * 4) = ray_iround(
-                (double)(RS(0x48 + i * 4)
-                         - (int32_t)rd32(qe + 4 + (size_t)i * 4))
-                * (double)best_t)
-                + (int32_t)rd32(qe + 4 + (size_t)i * 4);
-    }
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x10),
-             &RS(0xCC), &RS(0xF0));
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 0x40),
-             &RS(0xCC), &RS(0x120));
-    {
-        int32_t bias = (int32_t)rd32(RB + 0x30);
-        int32_t win = ecx_r;
-        if (win != 0
-            && bias + (int32_t)rd32(rec + 0x34) + RS(0xF0) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        if (win != 1
-            && bias + (int32_t)rd32(rec + 0x38) + RS(0xF4) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        if (win != 2
-            && bias + (int32_t)rd32(rec + 0x3C) + RS(0xF8) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        if (win != 3 && rec[4] > 3
-            && bias + (int32_t)rd32(rec + 0x64) + RS(0x120) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        if (win != 4 && rec[4] > 4
-            && bias + (int32_t)rd32(rec + 0x68) + RS(0x124) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        if (win != 5 && rec[4] > 5
-            && bias + (int32_t)rd32(rec + 0x6C) + RS(0x128) < 0) {
-            ecx_r = 0;
-            goto box_miss;
-        }
-        wr32o(RB, 0, 1);
-        {
-            int32_t sel = ecx_r;
-            int32_t chain_i;
-            const uint8_t *chain_node =
-                (const uint8_t *)(uintptr_t)RS(0x234);
-            if (sel <= 2) {
-                RS(0xE4) = (int32_t)rd32(rec + 0x10 + sel * 0xC);
-                RS(0xE8) = (int32_t)rd32(rec + 0x14 + sel * 0xC);
-                RS(0xEC) = (int32_t)rd32(rec + 0x18 + sel * 0xC);
-            } else {
-                sel -= 3;
-                RS(0xE4) = (int32_t)rd32(rec + 0x40 + sel * 0xC);
-                RS(0xE8) = (int32_t)rd32(rec + 0x44 + sel * 0xC);
-                RS(0xEC) = (int32_t)rd32(rec + 0x48 + sel * 0xC);
-            }
-            chain_i = (int32_t)rd32(chain_node + 0x1C) - 1;
-            if (chain_i >= 0) {
-                int32_t ecx_b = chain_i * 4;
-                for (;;) {
-                    const int32_t *mat;
-                    int32_t in[3];
-                    RS(0xFC) = RS(0xE4);
-                    RS(0x100) = RS(0xE8);
-                    RS(0x104) = RS(0xEC);
-                    ecx_b -= 4;
-                    mat = (const int32_t *)(uintptr_t)
-                        rd32o(SC + 0x14, (size_t)ecx_b);
-                    in[0] = RS(0xFC);
-                    in[1] = RS(0x100);
-                    in[2] = RS(0x104);
-                    chain_i--;
-                    ray_mat3(ops, 0x4C6684, mat, in, &RS(0xE4));
-                    if (ecx_b < 0)
-                        break;
-                }
-            }
-            wr32o(RB, 0x14, (uint32_t)-RS(0xE4));
-            wr32o(RB, 0x18, (uint32_t)-RS(0xE8));
-            wr32o(RB, 0x1C, (uint32_t)-RS(0xEC));
-        }
-        wr32o(SC, 4, (uint32_t)ray_iround(
-                 (double)(int32_t)rd32(SC + 4)
-                 * (double)rf32((const uint8_t *)&RS(0x174))));
-        goto hit_tail;
-    }
-
-box_miss:
-    wr32o(RB, 0x10, (uint32_t)ecx_r);
-    if ((int32_t)rd32(RB) == 0)
-        goto advance;
-    if (RS(0x228) == 0)
-        goto advance;
-    RS(0x158) = 0;
-    goto advance;
-}
-
-hit_tail: { /* 0x4CAD3D: enqueue the hit record's children */
-    const uint8_t *rec = (const uint8_t *)(uintptr_t)RS(0x1AC);
-    const uint8_t *qe = (const uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebp_v;
-    int32_t count;
-    int32_t idx;
-    if ((uint16_t)rd32(rec + 2) != 0) {
-        ebp_v = (uint16_t)rd32(rec + 8);
-        RS(0x21C) = (uint16_t)rd32(rec + 2);
-    } else {
-        RS(0x21C) = (int32_t)rd32(qe + 0x24);
-        ebp_v = (int32_t)rd32(qe + 0x20);
-    }
-    if ((int32_t)rd32(RB) != 0 && RS(0x228) != 0)
-        RS(0x158) = 0;
-    count = rec[0xA];
-    for (idx = 0; idx < count; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 4
-                + (size_t)idx * 4 + 4);
-        ray_queue_push(g, child,
-                       (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C),
-                       ebp_v, RS(0x21C), (int32_t)rd32(qe + 0x28));
-    }
-    goto advance;
-}
-
-h_type1: { /* 0x4C9B6D */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t scaled, ebp_v, idx, cnt;
-    if (rec[0x15] & 1)
-        goto advance;
-    scaled = ray_rescale((int32_t)rd32(SC + 4),
-                         RS(0x15C) - (int32_t)rd32(qe + 0x28));
-    for (i = 0; i < 3; i++)
-        RS(0x54 + i * 4) = (int32_t)rd32(qe + 4 + (size_t)i * 4)
-            + ((int32_t)rd32(qe + 0x10 + (size_t)i * 4) * scaled
-               >> 12);
-    if (ray_call(ops, 0x4C85DC, (int32_t)(uintptr_t)(rec + 4),
-                 (int32_t)rd32(rec + 0x10),
-                 (int32_t)(uintptr_t)&RS(0x54),
-                 (int32_t)(uintptr_t)&RS(0x54), 0, 0, 0)
-        == 0)
-        goto advance;
-    if ((uint16_t)rd32(rec + 2) == 0) {
-        RS(0x210) = (int32_t)rd32(qe + 0x20);
-        ebp_v = (int32_t)rd32(qe + 0x24);
-    } else {
-        RS(0x210) = (uint16_t)rd32(rec + 2);
-        ebp_v = (uint16_t)rd32(rec + 0x16);
-    }
-    cnt = rec[0x14];
-    RS(0x178) = cnt;
-    if (cnt <= 0)
-        goto advance;
-    for (idx = 0; idx < cnt; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 0x18
-                + (size_t)idx * 4);
-        ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C), RS(0x210), ebp_v,
-                       (int32_t)rd32(qe + 0x28));
-    }
-    goto advance;
-}
-
-h_type2: { /* 0x4C9CB3 */
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    const uint8_t *node2 =
-        (const uint8_t *)(uintptr_t)rd32(qe);
-    int32_t scaled, mind, s19;
-    int32_t ebp_i;
-    RS(0x180) = (int32_t)(uintptr_t)node2;
-    RS(0x188) = 1;
-    scaled = ray_rescale((int32_t)rd32(SC + 4),
-                         *g->scale_52d218
-                             - (int32_t)rd32(qe + 0x28));
-    for (i = 0; i < 3; i++) {
-        RS(0xB4 + i * 4) = (int32_t)rd32(node2 + 4 + i * 4)
-                           - (int32_t)rd32(qe + 4 + (size_t)i * 4);
-        RS(0x90 + i * 4) = (int32_t)rd32(node2 + 4 + i * 4)
-            - (((int32_t)rd32(qe + 0x10 + (size_t)i * 4) * scaled)
-               >> 12)
-            + (int32_t)rd32(qe + 4 + (size_t)i * 4);
-    }
-    s19 = (uint8_t)qe[0x28];
-    {
-        int32_t d2a, d1a;
-        for (i = 0; i < 3; i++) {
-            RS(0xB4 + i * 4) >>= (s19 & 31);
-            RS(0x90 + i * 4) >>= (s19 & 31);
-        }
-        d2a = RS(0xB4) * RS(0xB4) + RS(0xB8) * RS(0xB8)
-              + RS(0xBC) * RS(0xBC);
-        d1a = RS(0x90) * RS(0x90) + RS(0x94) * RS(0x94)
-              + RS(0x98) * RS(0x98);
-        mind = d1a < d2a ? d1a : d2a;
-    }
-    RS(0x184) = mind;
-    if ((int32_t)rd32(node2 + 0x10) <= 0)
-        goto advance;
-    if (RS(0x188) == 0)
-        goto advance;
-    for (ebp_i = 0; ebp_i < (int32_t)rd32(node2 + 0x10); ebp_i++) {
-        const uint8_t *entry =
-            (const uint8_t *)(uintptr_t)rd32(node2 + 0x14
-                + (size_t)ebp_i * 4);
-        if ((uint32_t)mind >= rd32(entry + 4)
-            && (uint32_t)mind < rd32(entry)) {
-            const uint8_t *child =
-                (const uint8_t *)(uintptr_t)rd32(entry + 8);
-            /* the original also zeroes [esp+0x18C] here */
-            ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                           (const int32_t *)(qe + 0x10),
-                           (int32_t)rd32(qe + 0x1C),
-                           (int32_t)rd32(qe + 0x20),
-                           (int32_t)rd32(qe + 0x24),
-                           (int32_t)rd32(qe + 0x28));
-        }
-    }
-    goto advance;
-}
-
-h_type4: { /* 0x4C9EF7 */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebp_v, idx, cnt;
-    if (rec[0x13] & 1)
-        goto advance;
-    for (i = 0; i < 3; i++)
-        wr32o(qe, 4 + (size_t)i * 4,
-             rd32(qe + 4 + (size_t)i * 4)
-                 - rd32(rec + 4 + (size_t)i * 4));
-    if ((uint16_t)rd32(rec + 2) == 0) {
-        RS(0x214) = (int32_t)rd32(qe + 0x20);
-        RS(0x220) = (int32_t)rd32(qe + 0x24);
-        ebp_v = (int32_t)rd32(rec + 0x24);
-    } else {
-        RS(0x214) = (uint16_t)rd32(rec + 2);
-        RS(0x220) = (uint16_t)rd32(rec + 0x10);
-        ebp_v = (int32_t)(uintptr_t)rec;
-    }
-    cnt = rec[0x12];
-    RS(0x178) = cnt;
-    if (cnt <= 0)
-        goto advance;
-    for (idx = 0; idx < cnt; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 0x10
-                + (size_t)idx * 4);
-        ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C), RS(0x214),
-                       RS(0x220), (int32_t)rd32(qe + 0x28));
-    }
-    goto advance;
-}
-
-h_type5: { /* 0x4C9FD2 */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebp_v, idx, cnt;
-    int32_t local3[3];
-    if (rec[0x37] & 1)
-        goto advance;
-    RS(0x194) = (int32_t)(uintptr_t)rec;
-    for (i = 0; i < 3; i++)
-        wr32o(qe, 4 + (size_t)i * 4,
-             rd32(qe + 4 + (size_t)i * 4)
-                 - rd32(rec + 0x28 + (size_t)i * 4));
-    for (i = 0; i < 3; i++)
-        local3[i] = (int32_t)rd32(qe + 4 + (size_t)i * 4);
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 4), local3,
-             &RS(0x108));
-    for (i = 0; i < 3; i++)
-        local3[i] = (int32_t)rd32(qe + 0x10 + (size_t)i * 4);
-    ray_mat3(ops, 0x4C6610, (const int32_t *)(rec + 4), local3,
-             &RS(0x144));
-    {
-        int32_t cnt1c = (int32_t)rd32(qe + 0x1C);
-        wr32o((uint8_t *)(uintptr_t)
-                 rd32(SC + 0x14 + (size_t)cnt1c * 4),
-             0, (uint32_t)(uintptr_t)(rec + 4));
-        wr32o(qe, 0x1C, (uint32_t)(cnt1c + 1));
-    }
-    if ((uint16_t)rd32(rec + 2) == 0) {
-        RS(0x218) = (int32_t)rd32(qe + 0x20);
-        ebp_v = (int32_t)rd32(qe + 0x24);
-    } else {
-        RS(0x218) = (uint16_t)rd32(rec + 2);
-        ebp_v = (uint16_t)rd32(rec + 0x34);
-    }
-    cnt = rec[0x36];
-    for (idx = 0; idx < cnt; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 0x34
-                + (size_t)idx * 4 + 4);
-        ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C), ebp_v, RS(0x218),
-                       (int32_t)rd32(qe + 0x28));
-    }
-    goto advance;
-}
-
-h_type9: { /* 0x4CA13B: single queue push */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebx_v, eax_v;
-    const uint8_t *child;
-    int32_t v170 = RS(0x170);
-    const int32_t *vec_a, *vec_b;
-    ebx_v = (uint16_t)rd32(rec + 2);
-    if (ebx_v == 0) {
-        eax_v = (int32_t)rd32(qe + 0x24);
-        ebx_v = (int32_t)rd32(qe + 0x20);
-    } else {
-        eax_v = (uint16_t)rd32(rec + 4);
-    }
-    /* [esp+0x170] is never written before this read in the
-     * original; every other handler uses the queue entry here */
-    vec_a = (const int32_t *)((v170 ? (const uint8_t *)(uintptr_t)v170
-                                     : qe)
-                              + 4);
-    vec_b = (const int32_t *)((v170 ? (const uint8_t *)(uintptr_t)v170
-                                     : qe)
-                              + 0x10);
-    child = (const uint8_t *)(uintptr_t)rd32(rec + 0x10
-        + (size_t)(uint8_t)rec[7] * 4);
-    ray_queue_push(g, child, vec_a, vec_b,
-                   (int32_t)rd32(qe + 0x1C), ebx_v, eax_v,
-                   (int32_t)rd32(qe + 0x28));
-    goto advance;
-}
-
-h_type3: { /* 0x4CA1AA */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebx_v, edx_v;
-    const uint8_t *child;
-    int32_t v170 = RS(0x170);
-    const int32_t *vec_a, *vec_b;
-    edx_v = (uint16_t)rd32(rec + 2);
-    if (edx_v == 0) {
-        ebx_v = (int32_t)rd32(qe + 0x24);
-        edx_v = (int32_t)rd32(qe + 0x20);
-    } else {
-        ebx_v = (uint8_t)rec[4];
-        edx_v = (uint16_t)rd32(rec + 2);
-    }
-    vec_a = (const int32_t *)((v170 ? (const uint8_t *)(uintptr_t)v170
-                                     : qe)
-                              + 4);
-    vec_b = (const int32_t *)((v170 ? (const uint8_t *)(uintptr_t)v170
-                                     : qe)
-                              + 0x10);
-    child = (const uint8_t *)(uintptr_t)rd32(rec + 0x20
-        + (size_t)(uint8_t)rec[0xC] * 4);
-    ray_queue_push(g, child, vec_a, vec_b,
-                   (int32_t)rd32(qe + 0x1C), edx_v, ebx_v,
-                   (int32_t)rd32(qe + 0x28));
-    goto advance;
-}
-
-h_type12: { /* 0x4CA21B: rescale queue vecA in place, then
-               push word[rec+6] children */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t diff = (int32_t)rd32(qe + 0x28)
-                   - (uint16_t)rd32(rec + 4);
-    int32_t idx, cnt;
-    if (diff < 0) {
-        uint32_t sh = (uint32_t)(-diff) & 31;
-        for (i = 0; i < 3; i++)
-            wr32o(qe, 4 + (size_t)i * 4,
-                 rd32(qe + 4 + (size_t)i * 4) << sh);
-    } else if (diff > 0) {
-        for (i = 0; i < 3; i++)
-            wr32o(qe, 4 + (size_t)i * 4,
-                 (uint32_t)((int32_t)rd32(qe + 4 + (size_t)i * 4)
-                            >> (diff & 31)));
-    }
-    cnt = (uint16_t)rd32(rec + 6);
-    for (idx = 0; idx < cnt; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 4
-                + (size_t)idx * 4 + 4);
-        ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C),
-                       (int32_t)rd32(qe + 0x20),
-                       (int32_t)rd32(qe + 0x24),
-                       (int32_t)rd32(qe + 0x28));
-    }
-    goto advance;
-}
-
-h_type11: { /* 0x4CA2DD */
-    const uint8_t *rec = *(const uint8_t **)(uintptr_t)RS(0x16C);
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    int32_t ebp_v, edx_v, idx, cnt;
-    if (rec[4] & 1)
-        goto advance;
-    if ((uint16_t)rd32(rec + 2) == 0) {
-        RS(0x19C) = (int32_t)rd32(qe + 0x20);
-        edx_v = (int32_t)rd32(qe + 0x24);
-    } else {
-        RS(0x19C) = (uint16_t)rd32(rec + 2);
-        edx_v = (uint8_t)rec[5];
-    }
-    RS(0x1A0) = edx_v;
-    RS(0x198) = (int32_t)(uintptr_t)qe;
-    RS(0x1A8) = 1;
-    RS(0x1A4) = (int32_t)rd32(qe);
-    RS(0x20C) = RS(0x1A4);
-    cnt = rec[0xA];
-    for (idx = 0; idx < cnt; idx++) {
-        const uint8_t *child =
-            (const uint8_t *)(uintptr_t)rd32(rec + 4
-                + (size_t)idx * 4 + 4);
-        ebp_v = (uint16_t)rd32(rec + (size_t)idx * 4 + 0xC + 4);
-        if ((uint16_t)rd32(rec + 2) == 0 && idx > 0)
-            ebp_v = (int32_t)rd32(qe + 0x24);
-        ray_queue_push(g, child, (const int32_t *)(qe + 4),
-                       (const int32_t *)(qe + 0x10),
-                       (int32_t)rd32(qe + 0x1C), ebp_v, RS(0x21C),
-                       (int32_t)rd32(qe + 0x28));
-        if (RS(0x1A8) != 0 && RS(0x1A4) != 0
-            && (int32_t)rd32((const uint8_t *)(uintptr_t)RS(0x1A4)
-                              + 8)
-                   != 0) {
-            const uint8_t *inner =
-                (const uint8_t *)(uintptr_t)RS(0x198);
-            const uint8_t *child2 =
-                (const uint8_t *)(uintptr_t)rd32(
-                    (const uint8_t *)(uintptr_t)RS(0x1A4) + 8);
-            ray_queue_push(
-                g, child2, (const int32_t *)(qe + 4),
-                (const int32_t *)(qe + 0x10),
-                (int32_t)rd32(inner + 0x1C),
-                (int32_t)rd32((const uint8_t *)(uintptr_t)RS(0x1A4)
-                              + 8),
-                ebp_v, (int32_t)rd32(inner + 0x28));
-        }
-        if (RS(0x1A8) != 0 && RS(0x1A4) != 0
-            && (int32_t)rd32((const uint8_t *)(uintptr_t)RS(0x1A4)
-                              + 0xC)
-                   != 0) {
-            const uint8_t *inner =
-                (const uint8_t *)(uintptr_t)RS(0x198);
-            const uint8_t *child2 =
-                (const uint8_t *)(uintptr_t)rd32(
-                    (const uint8_t *)(uintptr_t)RS(0x1A4) + 0xC);
-            ray_queue_push(
-                g, child2, (const int32_t *)(qe + 4),
-                (const int32_t *)(qe + 0x10),
-                (int32_t)rd32(inner + 0x1C),
-                (int32_t)rd32((const uint8_t *)(uintptr_t)RS(0x1A4)
-                              + 0xC),
-                ebp_v, (int32_t)rd32(inner + 0x28));
-        }
-        RS(0x20C) += 4;
-    }
-    goto advance;
-}
-
-h_grid: { /* 0x4CA511: heightfield grid DDA */
-    uint8_t *qe = (uint8_t *)(uintptr_t)RS(0x16C);
-    const uint8_t *grid = (const uint8_t *)(uintptr_t)rd32(qe);
-    uint8_t *cellb = SC + 0x50;
-    int32_t scaled;
-    int32_t edx_r, ecx_r, ebx_r, esi_r, edi_r, ebp_r;
-    RS(0x1AC) = (int32_t)(uintptr_t)grid;
-    scaled = ray_rescale((int32_t)rd32(SC + 4),
-                         RS(0x15C) - (int32_t)rd32(qe + 0x28));
-    for (i = 0; i < 3; i++)
-        RS(0x9C + i * 4) = (int32_t)rd32(qe + 4 + (size_t)i * 4)
-            + (((int32_t)rd32(qe + 0x10 + (size_t)i * 4) * scaled)
-               >> 12);
-    RS(0x1B0) = (int32_t)(uintptr_t)RB;
-    RS(0x238) = (int32_t)(uintptr_t)qe;
-    for (i = 0; i < 3; i++)
-        wf32(cellb + 0x38 + i * 4, (float)RS(0x9C + i * 4));
-    wr32o(SC, 0xB0, rd32(grid + 4));
-    for (i = 0; i < 3; i++)
-        wr32o(cellb, 0x20 + (size_t)i * 4,
-             rd32(qe + 4 + (size_t)i * 4));
-    RS(0x138) = RS(0x9C);
-    RS(0x13C) = RS(0xA0);
-    RS(0x140) = RS(0xA4);
-    for (i = 0; i < 3; i++)
-        wf32(cellb + 0x2C + i * 4,
-             (float)(int32_t)rd32(qe + 4 + (size_t)i * 4));
-    wf32(cellb + 0x44,
-         (float)(RS(0x138) - (int32_t)rd32(cellb + 0x20)));
-    wf32(cellb + 0x48,
-         (float)(RS(0x13C) - (int32_t)rd32(cellb + 0x24)));
-    wf32(cellb + 0x4C,
-         (float)(RS(0x140) - (int32_t)rd32(cellb + 0x28)));
-    /* [1B4] = qe scale byte + grid shift bytes */
-    RS(0x1B4) = (int32_t)rd32(qe + 0x28) + grid[0x18];
-    RS(0x1B8) = (int32_t)rd32(qe + 0x28) + grid[0x1A];
-    {
-        int32_t clip = ray_call(
-            ops, 0x4CBAFC, (int32_t)(uintptr_t)(cellb + 0x20),
-            (int32_t)(uintptr_t)&RS(0x138),
-            (int32_t)rd32(grid + 0xC),
-            (int32_t)rd32(grid + 0xC) + (int32_t)rd32(grid + 4),
-            (int32_t)rd32(grid + 0x10),
-            (int32_t)rd32(grid + 0x10) + (int32_t)rd32(grid + 8),
-            0);
-        if (clip == 0)
-            goto advance;
-    }
-    /* DDA setup */
-    edx_r = ((int32_t)rd32(cellb + 0x20) - (int32_t)rd32(grid + 0xC))
-            >> (RSB(0x1B4) & 31);
-    RS(0x1BC) = ((int32_t)rd32(cellb + 0x24)
-                 - (int32_t)rd32(grid + 0x10)) >> (RSB(0x1B8) & 31);
-    RS(0x1C0) = (RS(0x138) - (int32_t)rd32(grid + 0xC))
-                >> (RSB(0x1B4) & 31);
-    RS(0x1C4) = (RS(0x13C) - (int32_t)rd32(grid + 0x10))
-                >> (RSB(0x1B8) & 31);
-    RS(0x1C8) = (int32_t)rd32(grid + 4) >> (RSB(0x1B4) & 31);
-    RS(0x23C) = (int32_t)rd32(grid + 8) >> (RSB(0x1B8) & 31);
-    edi_r = (grid[0x1C] & 1) ? 0x28 : 0x14;
-    ebp_r = RS(0x1C8) * edi_r;
-    esi_r = 1 << (RSB(0x1B4) & 31);
-    ebx_r = 1 << (RSB(0x1B8) & 31);
-    wr32o(cellb, 8,
-         (uint32_t)(((int32_t)rd32(cellb + 0x20)
-                     - (int32_t)rd32(grid + 0xC))
-                    >> (RSB(0x1B4) & 31)
-                    << (RSB(0x1B4) & 31))
-         + rd32(grid + 0xC));
-    wr32o(cellb, 0xC,
-         rd32(cellb + 8) + (uint32_t)esi_r);
-    wr32o(cellb, 0x10,
-         (uint32_t)(((int32_t)rd32(cellb + 0x24)
-                     - (int32_t)rd32(grid + 0x10))
-                    >> (RSB(0x1B8) & 31)
-                    << (RSB(0x1B8) & 31))
-         + rd32(grid + 0x10));
-    wr32o(cellb, 0x14,
-         rd32(cellb + 0x10) + (uint32_t)ebx_r);
-    wr32o(cellb, 4,
-         (uint32_t)(uintptr_t)(grid + 0x20
-             + (size_t)(RS(0x1BC) * RS(0x1C8) + edx_r)
-                   * (size_t)edi_r));
-    wr32o(cellb, 0x4C, (uint32_t)(uintptr_t)grid);
-    RS(0x1D8) = RS(0x1C0) - edx_r;
-    RS(0x1DC) = RS(0x1D8) < 0 ? -RS(0x1D8) : RS(0x1D8);
-    {
-        int32_t dyv = RS(0x1C4) - RS(0x1BC);
-        RS(0x1E0) = dyv < 0 ? -dyv : dyv;
-        (void)dyv;
-    }
-    if (RS(0x1D8) < 0) {
-        RS(0x1CC) = -1;
-        edi_r = -edi_r;
-        esi_r = -esi_r;
-    } else {
-        RS(0x1CC) = 1;
-    }
-    if (RS(0x1C4) - RS(0x1BC) < 0) {
-        RS(0x1D0) = -1;
-        ebp_r = -ebp_r;
-        ebx_r = -ebx_r;
-    } else {
-        RS(0x1D0) = 1;
-    }
-    RS(0x204) = RS(0x1DC) * 2;
-    RS(0x208) = RS(0x1E0) * 2;
-    ecx_r = edx_r;
-    edx_r = RS(0x1BC);
-    if (RS(0x1DC) < RS(0x1E0)) {
-        /* Y-major loop at 0x4CAAD9 */
-        RS(0x1D4) = RS(0x204) - RS(0x1E0);
-        RS(0x200) = RS(0x204);
-        RS(0x1FC) = RS(0x208);
-        RS(0x1F8) = RS(0x23C) - 1;
+    len = (int32_t)square < 0 ? (int32_t)0x80000000u
+                              : (int32_t)sqrt((double)square);
+    for (i = 0; i < 3; ++i)
+        dir[i] = len > 0 ? dir[i] / len : 0;
+    wr32o(g->scratch, 4, (uint32_t)len);
+    if (root) {
+        int32_t scale = *g->scale_52d218;
+        wr32o((uint8_t *)node, 0x10, 1);
+        wr32o(g->scratch, 0xC, 0);
+        wr32o(g->scratch, 0, 0);
+        ray_queue_push(g, root, start, dir, 0, 0, 0, scale);
+        /* 0x4C927B pops once and branches straight to 0x4CADDB.
+         * A stop-on-hit exits without popping the next record. */
         for (;;) {
-            if (ow_heightfield_cell_ray_test(cellb))
-                goto grid_hit;
-            ecx_r += RS(0x1CC);
-            if (ecx_r >= 0 && ecx_r <= RS(0x1F8)) {
-                wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)edi_r);
-                wr32o(cellb, 8, rd32(cellb + 8) + (uint32_t)esi_r);
-                wr32o(cellb, 0xC,
-                     rd32(cellb + 0xC) + (uint32_t)esi_r);
-                if (ow_heightfield_cell_ray_test(cellb))
-                    goto grid_hit;
-                wr32o(cellb, 4, rd32(cellb + 4) - (uint32_t)edi_r);
-                wr32o(cellb, 8, rd32(cellb + 8) - (uint32_t)esi_r);
-                wr32o(cellb, 0xC,
-                     rd32(cellb + 0xC) - (uint32_t)esi_r);
-            }
-            ecx_r -= RS(0x1CC);
-            ecx_r -= RS(0x1CC);
-            if (ecx_r >= 0 && ecx_r <= RS(0x1F8)) {
-                wr32o(cellb, 4, rd32(cellb + 4) - (uint32_t)edi_r);
-                wr32o(cellb, 8, rd32(cellb + 8) - (uint32_t)esi_r);
-                wr32o(cellb, 0xC,
-                     rd32(cellb + 0xC) - (uint32_t)esi_r);
-                if (ow_heightfield_cell_ray_test(cellb))
-                    goto grid_hit;
-                wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)edi_r);
-                wr32o(cellb, 8, rd32(cellb + 8) + (uint32_t)esi_r);
-                wr32o(cellb, 0xC,
-                     rd32(cellb + 0xC) + (uint32_t)esi_r);
-            }
-            ecx_r += RS(0x1CC);
-            if (edx_r == RS(0x1C4))
-                goto advance;
-            if (RS(0x1D4) > 0) {
-                wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)edi_r);
-                wr32o(cellb, 8, rd32(cellb + 8) + (uint32_t)esi_r);
-                wr32o(cellb, 0xC,
-                     rd32(cellb + 0xC) + (uint32_t)esi_r);
-                ecx_r += RS(0x1CC);
-                RS(0x1D4) -= RS(0x200);
-            }
-            wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)ebp_r);
-            wr32o(cellb, 0x10,
-                 rd32(cellb + 0x10) + (uint32_t)ebx_r);
-            wr32o(cellb, 0x14,
-                 rd32(cellb + 0x14) + (uint32_t)ebx_r);
-            edx_r += RS(0x1D0);
-            RS(0x1D4) += RS(0x1FC);
+            const uint8_t *qe, *rec;
+            int32_t n = (int32_t)rd32(g->scratch) - 1;
+            int hit = 0;
+            wr32o(g->scratch, 0, (uint32_t)n);
+            if (n < 0)
+                break;
+            qe = result + 0x34 + (size_t)n * 0x30;
+            rec = (const uint8_t *)(uintptr_t)rd32(qe);
+            if (!rec)
+                continue;
+            if (rec[0] == 8)
+                hit = ray_box(g, ops, qe, rec, scale);
+            else if (rec[0] == 15)
+                hit = ray_grid(g, ops, qe, rec, scale);
+            else if (rec[0] <= 12 && rec[0] != 0 && rec[0] != 6
+                     && rec[0] != 7 && rec[0] != 10)
+                ray_children(g, ops, qe, rec, scale);
+            if (hit && st1)
+                break;
         }
     }
-    /* X-major loop at 0x4CA975 */
-    RS(0x224) = RS(0x208) - RS(0x1DC);
-    RS(0x1F4) = RS(0x208);
-    RS(0x1F0) = RS(0x204);
-    RS(0x1EC) = RS(0x23C) - 1;
-    for (;;) {
-        if (ow_heightfield_cell_ray_test(cellb))
-            goto grid_hit;
-        edx_r += RS(0x1D0);
-        if (edx_r >= 0 && edx_r <= RS(0x1EC)) {
-            wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)ebp_r);
-            wr32o(cellb, 0x10, rd32(cellb + 0x10) + (uint32_t)ebx_r);
-            wr32o(cellb, 0x14, rd32(cellb + 0x14) + (uint32_t)ebx_r);
-            if (ow_heightfield_cell_ray_test(cellb))
-                goto grid_hit;
-            wr32o(cellb, 4, rd32(cellb + 4) - (uint32_t)ebp_r);
-            wr32o(cellb, 0x10, rd32(cellb + 0x10) - (uint32_t)ebx_r);
-            wr32o(cellb, 0x14, rd32(cellb + 0x14) - (uint32_t)ebx_r);
+    if (st0)
+        end_node = ray_siblings(g, ops, a0, p_ebx, dir, len);
+    if (result[0] & 1) {
+        const int32_t *v = dir;
+        int32_t world[3];
+        /* 0x4CAE0A transforms the unit direction before the final
+         * multiply. The sibling cursor can be null after the last hit. */
+        if (end_node && *g->node_cur_a != end_node) {
+            ray_mat3(ops, 0x4C6684, (const int32_t *)(end_node + 0xB4),
+                     dir, world);
+            v = world;
         }
-        edx_r -= RS(0x1D0);
-        edx_r -= RS(0x1D0);
-        if (edx_r >= 0 && edx_r <= RS(0x1EC)) {
-            wr32o(cellb, 4, rd32(cellb + 4) - (uint32_t)ebp_r);
-            wr32o(cellb, 0x10, rd32(cellb + 0x10) - (uint32_t)ebx_r);
-            wr32o(cellb, 0x14, rd32(cellb + 0x14) - (uint32_t)ebx_r);
-            if (ow_heightfield_cell_ray_test(cellb))
-                goto grid_hit;
-            wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)ebp_r);
-            wr32o(cellb, 0x10, rd32(cellb + 0x10) + (uint32_t)ebx_r);
-            wr32o(cellb, 0x14, rd32(cellb + 0x14) + (uint32_t)ebx_r);
-        }
-        edx_r += RS(0x1D0);
-        if (ecx_r == RS(0x1C0))
-            goto advance;
-        if (RS(0x224) > 0) {
-            wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)ebp_r);
-            wr32o(cellb, 0x10, rd32(cellb + 0x10) + (uint32_t)ebx_r);
-            wr32o(cellb, 0x14, rd32(cellb + 0x14) + (uint32_t)ebx_r);
-            edx_r += RS(0x1D0);
-            RS(0x224) -= RS(0x1F0);
-        }
-        wr32o(cellb, 4, rd32(cellb + 4) + (uint32_t)edi_r);
-        wr32o(cellb, 8, rd32(cellb + 8) + (uint32_t)esi_r);
-        wr32o(cellb, 0xC, rd32(cellb + 0xC) + (uint32_t)esi_r);
-        ecx_r += RS(0x1CC);
-        RS(0x224) += RS(0x1F4);
+        len = (int32_t)rd32(g->scratch + 4);
+        for (i = 0; i < 3; ++i)
+            wr32o(result, 0x24 + (size_t)i * 4,
+                  (uint32_t)p_ebx[i] + (uint32_t)ray_step(v[i], len));
     }
-
-grid_hit:
-    goto hit_tail;
-}
-
-finish:
-    return (int32_t)(uintptr_t)g->result;
+    return (int32_t)(uintptr_t)result;
 }
 
 /* hierarchy_collide (0x4E82E4), batch 138 - see

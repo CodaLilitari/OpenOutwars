@@ -552,12 +552,13 @@ void ow_motion_pool_reset(const ow_motion_read_globals *g)
     mot_wr32(g->pool_cursor, 0, 0);
 }
 
-void ow_motion_apply(uint8_t *actor, const int32_t *sintab,
-                     const ow_motion_ops *ops)
+int32_t ow_motion_apply(uint8_t *actor, const int32_t *sintab,
+                        const ow_motion_ops *ops)
 {
     int f;
     size_t at;
     uint8_t *node0;
+    uint32_t result = 0;
     mot_wr16(actor, 0x04,
              (uint16_t)(mot_rd16u(actor, 0x04)
                         + mot_rd16u(actor, 0x130)));
@@ -573,22 +574,26 @@ void ow_motion_apply(uint8_t *actor, const int32_t *sintab,
     for (f = 0; f < 3; f++) {
         size_t off = 0x128 + (size_t)f * 2;
         int32_t v = (int32_t)(int16_t)mot_rd16u(actor, off);
-        mot_wr16(actor, off,
-                 (uint16_t)mot_call(ops, 0x4C650C, v, 0, 0x12, 0,
-                                    0));
+        result = (uint32_t)mot_call(ops, 0x4C650C, v, 0, 0x12, 0, 0);
+        mot_wr16(actor, off, (uint16_t)result);
     }
     for (at = 0; at != 0x120; at += 0x10) {
         uint8_t *node =
             (uint8_t *)(uintptr_t)mot_rd32(actor, at);
+        if (node != NULL)
+            result = (uint32_t)(uintptr_t)node;
         if (node != NULL && mot_rd32(node, 0) != 0) {
             uint8_t *child =
                 (uint8_t *)(uintptr_t)mot_rd32(node, 0);
+            result = (uint32_t)(uintptr_t)(child + 4);
             (void)ow_angles_to_matrix(
                 sintab, (const int16_t *)(actor + at + 4),
                 (int32_t *)(child + 4));
         }
     }
     node0 = (uint8_t *)(uintptr_t)mot_rd32(actor, 0);
+    if (node0 != NULL)
+        result = (uint32_t)(uintptr_t)node0;
     if (node0 != NULL && mot_rd32(node0, 0) != 0) {
         uint8_t *child =
             (uint8_t *)(uintptr_t)mot_rd32(node0, 0);
@@ -598,6 +603,7 @@ void ow_motion_apply(uint8_t *actor, const int32_t *sintab,
         mot_wr32(child, 0x2C,
                  (uint32_t)(int32_t)(int16_t)mot_rd16u(actor,
                                                        0x122));
+        result = (uint32_t)(uintptr_t)child;
         mot_wr32(child, 0x30,
                  (uint32_t)(int32_t)(int16_t)mot_rd16u(actor,
                                                        0x124));
@@ -605,6 +611,9 @@ void ow_motion_apply(uint8_t *actor, const int32_t *sintab,
     mot_wr16(actor, 0x04,
              (uint16_t)(mot_rd16u(actor, 0x04)
                         - mot_rd16u(actor, 0x130)));
+    /* 0x415AB8 replaces AX only. EAX still carries the last
+     * decay result, channel pointer, matrix destination or root. */
+    return (int32_t)((result & 0xFFFF0000u) | mot_rd16u(actor, 0x130));
 }
 
 int32_t ow_motion_read_file(const char *name, uint8_t *out,

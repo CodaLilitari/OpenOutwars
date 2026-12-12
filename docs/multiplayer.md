@@ -23,6 +23,39 @@ From the game's readme and Microsoft's support articles ([Q184602](https://www.i
 - The Internet Gaming Zone was supported through DirectPlay lobbies (the readme requires Internet Explorer 4.01 for Zone play). The Zone is long gone.
 - Modes named in the game's text and voice files include Free For All, Assassin, Smear the Cyborg, Team War and Capture the Flag. The readme advertises 11 worlds with 5 game varieties each.
 
+## Local match settings
+
+The mode reader at `0x4556F8` reads the dword at offset +0x54
+of the object pointed to by `0x71EAA8`. The same object stores
+the following fields in the dword at +0x68. The
+[C replacements](../src/hook/mission.c) use the shifts defined
+in [owhook.h](../src/hook/owhook.h) and [thunks.asm](../src/hook/thunks.asm).
+
+| Bits | Reader | Writer | Evidence |
+| --- | --- | --- | --- |
+| 0–7 | `0x45576C` | `0x45580C` | Compared with the number parsed from `0xA036D8` at `0x45C3F7` |
+| 8–15 | `0x45577C` | `0x455838` | Minutes, used at `0x435698` with EDX set to 1 before the second read |
+| 16–26 | `0x455790` | `0x455864` | Score in tens, compared with the value returned by `0x436BEC` at `0x434BD9` |
+| 27 | `0x4557B0` | `0x4558A4` | Likely player respawn, gates the player flag and timestamp at `0x470920` |
+| 28 | `0x4557C4` | `0x4558D4` | Selects `0x46E008` or `0x46E010` in player initialization at `0x4356B4` |
+| 29 | `0x4557D8` | `0x455904` | Single bit, meaning unconfirmed |
+| 30 | `0x4557EC` | `0x455934` | Single bit, meaning unconfirmed |
+| 31 | `0x4557FC` | `0x455964` | Single bit, meaning unconfirmed |
+
+Writers preserve the other bits and return the settings pointer.
+The score writer uses signed division by ten at `0x45587F` before
+masking the low eleven bits. A negative input of -19 therefore
+reads back as 20,470. Each one-bit writer takes the low bit of
+the input. The four-byte routines `0x4F70C4`, `0x4F7140` and
+`0x4F713C` remain available to original callers.
+
+The slot check at `0x455730` uses a different object at
+`[0x71EAFC]`. It returns zero for ids outside 0 through 7 or
+missing from the list. It uses the first matching id at slot +0x0C.
+A zero dword at +0x10 returns 2 and a nonzero dword returns 1.
+See the [local comparisons](handoff.md#original-comparisons-for-batch-169)
+for the limits of this coverage.
+
 ## Offline session test
 
 `pair_cases` in [test_mission.c](../src/hook/test_mission.c)

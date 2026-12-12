@@ -37,6 +37,51 @@ static void expect_i(const char *name, int32_t got, int32_t want)
     }
 }
 
+static void visibility_cases(void)
+{
+    static const int32_t identity[9] = {4096,0,0, 0,4096,0, 0,0,4096};
+    static const int32_t invert[9] = {-4096,0,0, 0,-4096,0, 0,0,-4096};
+    static const int32_t shear[9] = {4096,4096,0, 0,4096,0, 0,0,4096};
+    int32_t origin[3] = {0,0,0};
+    int32_t p[3] = {0,0,0};
+    int i;
+    expect_i("visibility bypass", ow_hierarchy_visible(NULL, 0, NULL, NULL,
+             NULL, 1, -1, 999), 1);
+    for (i = 0; i < 3; ++i) {
+        p[i] = -5;
+        expect_i("first edge equal", ow_hierarchy_visible(p, 5, origin,
+                 identity, invert, 0, 0, 100), 1);
+        p[i] = -6;
+        expect_i("first outside", ow_hierarchy_visible(p, 5, origin,
+                 identity, NULL, 0, 0, 100), 0);
+        p[i] = 5;
+        expect_i("second edge equal", ow_hierarchy_visible(p, 5, origin,
+                 identity, invert, 0, 0, 0), 1);
+        p[i] = 6;
+        expect_i("second outside", ow_hierarchy_visible(p, 5, origin,
+                 identity, invert, 0, 0, 0), 0);
+        p[i] = 0;
+    }
+    p[2] = 206;
+    expect_i("far plane reject", ow_hierarchy_visible(p, 5, origin, identity,
+             invert, 33, 0, 100), 0);
+    origin[2] = -1;
+    expect_i("far plane touches", ow_hierarchy_visible(p, 5, origin, identity,
+             invert, 33, 0, 100), 1);
+    p[2] = origin[2] = 0;
+    p[0] = 4;
+    p[1] = -3;
+    expect_i("transposed planes", ow_hierarchy_visible(p, 0, origin, shear,
+             shear, 0, 0, 10), 1);
+    p[0] = (int32_t)0x7FFFFFFFu;
+    origin[0] = (int32_t)0x80000001u;
+    p[1] = 0;
+    expect_i("visible sum wraps", ow_hierarchy_visible(p, 0, origin, identity,
+             invert, 0, 0, 0), 1);
+    expect_i("range shift wraps", ow_hierarchy_visible(p, 0, origin, identity,
+             invert, 1, 0, 0x7FFFFFFF), 0);
+}
+
 int main(void)
 {
     static const int32_t ident[9] = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096};
@@ -45,6 +90,7 @@ int main(void)
     static const int16_t vs[3] = {-2048, 1024, 511};
     int32_t out[3];
 
+    visibility_cases();
     ow_mat3_mul_vec(ident, v, out);
     expect3("identity * v", out, 1.0, -2.0, 3.0);
     ow_mat3_mul_vec_t(ident, v, out);

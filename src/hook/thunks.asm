@@ -248,6 +248,10 @@
         extern ow_comet_spawn_win32 : proc         ; no args
         extern ow_mission_load_assets_win32 : proc ; EAX world
         extern ow_net_player_present_455704_win32 : proc ; EAX index
+        extern ow_net_mode_win32 : proc
+        extern ow_net_slot_status_win32 : proc
+        extern ow_net_rule_read_win32 : proc
+        extern ow_net_rule_write_win32 : proc
         extern ow_strnicmp_win32 : proc            ; EAX a, EDX b, EBX n
         extern ow_snd_load_4d2f20_win32 : proc     ; EAX obj, EDX path, EBX id
         extern ow_snd_free_4d31d4_win32 : proc     ; EDX slot
@@ -266,6 +270,145 @@
         extern ow_dpc_tpc_load_named_win32 : proc ; EAX name
         extern ow_net_build_address_win32 : proc ; EAX obj, EDX out ptr, EBX out size, ECX record
         extern ow_texture_upload_507c34_win32 : proc ; EAX dest, EDX index, EBX/ECX scale ptrs
+        extern ow_current_node_win32 : proc
+        extern ow_polygon_gradients_win32 : proc
+        extern ow_packet_software_win32 : proc
+        extern ow_project_corner_win32 : proc
+        extern ow_packet_d3d_win32 : proc
+        extern ow_rgb_to_pixel16_win32 : proc
+        extern ow_sprite_point_win32 : proc
+        extern ow_sprite_segment_win32 : proc
+        extern ow_uv_pair_win32 : proc
+        extern ow_uv_waves_win32 : proc
+        extern ow_sound_queue_init_win32 : proc
+        extern ow_sound_first_empty_win32 : proc
+        extern ow_sound_count_id_win32 : proc
+        extern ow_sound_update_win32 : proc
+        extern ow_sound_submit_win32 : proc
+        extern ow_sound_stop_request_win32 : proc
+        extern ow_sound_clear_slot_win32 : proc
+        extern ow_sound_sweep_win32 : proc
+        extern ow_sound_flush_slots_win32 : proc
+        extern ow_sound_refresh_win32 : proc
+        extern ow_dispatch_object_win32 : proc
+        extern ow_dispatch_player_win32 : proc
+        extern ow_dispatch_actor_win32 : proc
+        extern ow_view_transform_win32 : proc
+        extern ow_dispatch_node_win32 : proc
+        extern ow_selector_reset_win32 : proc
+        extern ow_selector_parent_win32 : proc
+        extern ow_selector_bind_win32 : proc
+        extern ow_selector_attach_win32 : proc
+        extern ow_selector_child_win32 : proc
+        extern ow_selector_set_win32 : proc
+        extern ow_view_offset_win32 : proc
+        extern ow_view_basis_win32 : proc
+        extern ow_track_step_win32 : proc
+        extern ow_track_update_win32 : proc
+        extern ow_dispatch_object_frame_win32 : proc
+        extern ow_dispatch_object_track_win32 : proc
+        extern ow_object_frame_flag_win32 : proc
+        extern ow_mission_overlay_enabled_win32 : proc
+        extern ow_overlay_set_104_win32 : proc
+        extern ow_mission_menu_active_win32 : proc
+        extern ow_player_setup_enable_win32 : proc
+        extern ow_player_setup_disable_win32 : proc
+        extern ow_player_body_win32 : proc
+        extern ow_triggers_pause_win32 : proc
+        extern ow_triggers_resume_win32 : proc
+        extern ow_frame_count_get_win32 : proc
+        extern ow_session_exchange_win32 : proc
+        extern ow_render_latch_frame_win32 : proc
+        extern ow_render_set_range_pair_win32 : proc
+        extern ow_render_force_visible_enable_win32 : proc
+        extern ow_render_switch_updates_disable_win32 : proc
+        extern ow_render_switch_updates_enable_win32 : proc
+        extern ow_view_rect_win32 : proc
+        extern ow_fog_rgb_win32 : proc
+        extern ow_display_fill_view_win32 : proc
+        extern ow_render_shift_a_win32 : proc
+        extern ow_display_fill_rect_win32 : proc
+        extern ow_input_pause_key_win32 : proc
+        extern ow_render_shift_b_win32 : proc
+        extern ow_render_shift_c_win32 : proc
+        extern ow_hud_set_triple_win32 : proc
+        extern ow_hud_clear_field_win32 : proc
+        extern ow_local_hud_refresh_win32 : proc
+        extern ow_hud_prepare_win32 : proc
+        extern ow_hud_finish_win32 : proc
+        extern ow_hud_clear_win32 : proc
+        extern ow_hud_draw_win32 : proc
+        extern ow_hud_view_packets_win32 : proc
+        extern ow_hud_update_win32 : proc
+        extern ow_sound_frame_win32 : proc
+        extern ow_sound_frame_38_win32 : proc
+        extern ow_sound_frame_positions_win32 : proc
+        extern ow_render_part_transform_win32 : proc
+        extern ow_render_part_visible_win32 : proc
+        extern ow_render_part_head_win32 : proc
+        extern ow_render_scale_entry_win32 : proc
+        extern ow_render_scale_win32 : proc
+        extern ow_render_clip_integer_win32 : proc
+        extern ow_sprite_bounds_win32 : proc
+        extern ow_mesh_bounds_win32 : proc
+        extern ow_sprite_submit_win32 : proc
+        extern ow_render_option_win32 : proc
+        extern ow_render_collect_win32 : proc
+        extern ow_view_words_win32 : proc
+        extern ow_view_setup_win32 : proc
+        extern ow_part_effects_win32 : proc
+        extern ow_prepare_lights_win32 : proc
+        extern ow_surface_get_dc_win32 : proc
+        extern ow_surface_release_dc_win32 : proc
+        extern ow_solid_queue_win32 : proc
+        extern ow_solid_fill_mmx_win32 : proc
+        extern ow_solid_fill_scalar_win32 : proc
+        extern ow_textured_queue_win32 : proc
+        extern ow_sw_line_win32 : proc
+        extern ow_sw_line_alt_win32 : proc
+        extern ow_sw_perspective_lit_win32 : proc
+        extern ow_sw_perspective_simple_win32 : proc
+        extern ow_sw_perspective_mask_win32 : proc
+        extern ow_sw_draw_mmx_mode_win32 : proc
+        extern ow_sw_draw_mmx_win32 : proc
+        extern ow_sw_draw_scalar_mode_win32 : proc
+        extern ow_sw_draw_scalar_win32 : proc
+        extern ow_sw_draw_lit_win32 : proc
+        extern ow_sw_draw_overlap_win32 : proc
+        extern ow_sw_draw_mask_win32 : proc
+        extern ow_packet_submit_software_win32 : proc
+        extern ow_edge_scan_win32 : proc
+        extern ow_edge_ratio_ : proc
+        extern ow_edge_prepare_ : proc
+        extern ow_packet_submit_d3d_win32 : proc
+        extern ow_d3d_set_blend_win32 : proc
+
+        extern ow_impact_reset_win32 : proc
+        extern ow_impact_first_free_win32 : proc
+        extern ow_impact_spawn_win32 : proc
+        extern ow_impact_step_win32 : proc
+        extern ow_impact_draw_win32 : proc
+        extern ow_node_cycle_win32 : proc
+        extern ow_node_bounce_win32 : proc
+        extern ow_node_random_win32 : proc
+        extern ow_node_weighted_win32 : proc
+        extern ow_node_delay_win32 : proc
+        extern ow_node_command_win32 : proc
+        extern ow_view_parameters_win32 : proc
+        extern ow_view_slot_free_win32 : proc
+        extern ow_surface_lock_win32 : proc
+        extern ow_surface_unlock_win32 : proc
+        extern ow_backbuffer_lock_win32 : proc
+        extern ow_backbuffer_unlock_win32 : proc
+        extern ow_buckets_device_win32 : proc
+        extern ow_packet_device_win32 : proc
+        extern ow_buckets_d3d_win32 : proc
+        extern ow_buckets_begin_win32 : proc
+        extern ow_buckets_begin_alt_win32 : proc
+        extern ow_buckets_reverse_win32 : proc
+        extern ow_buckets_forward_win32 : proc
+        extern ow_packet_draw_win32 : proc
+        extern ow_buckets_draw_win32 : proc
         extern ow_light_accumulate_win32 : proc ; no args
         extern ow_net_probe_providers_win32 : proc ; EAX obj
         extern ow_motion_read_bvh_win32 : proc ; EAX name
@@ -287,6 +430,125 @@
         extern ow_stat_add_43678c_win32 : proc    ; EAX/EDX idx, EBX value
         extern ow_stat_add_4367ac_win32 : proc    ; EAX/EDX idx, EBX value
         extern ow_startup_callback_win32 : proc   ; EAX code
+        extern ow_input_device_status_win32 : proc
+        extern ow_input_poll_win32 : proc
+        extern ow_display_get_mode_state_win32 : proc
+        extern ow_input_bank_mode_win32 : proc
+        extern ow_input_reset_merged_win32 : proc
+        extern ow_input_reset_banks_win32 : proc
+        extern ow_input_key_read_win32 : proc
+        extern ow_input_key_set_win32 : proc
+        extern ow_input_key_clear_win32 : proc
+        extern ow_input_reset_events_win32 : proc
+        extern ow_input_clear_50_win32 : proc
+        extern ow_input_clear_8_win32 : proc
+        extern ow_display_present_frame_win32 : proc
+        extern ow_render_begin_scene_win32 : proc
+        extern ow_render_end_scene_win32 : proc
+        extern ow_display_release_surfaces_win32 : proc
+        extern ow_display_restore_win32 : proc
+        extern ow_display_present_win32 : proc
+        extern ow_d3d_begin_scene_win32 : proc
+        extern ow_d3d_end_scene_win32 : proc
+        extern ow_sw_begin_scene_win32 : proc
+        extern ow_listbox_layout_win32 : proc
+        extern ow_listbox_reset_win32 : proc
+        extern ow_listbox_select_win32 : proc
+        extern ow_listbox_previous_win32 : proc
+        extern ow_listbox_deselect_win32 : proc
+        extern ow_listbox_scroll_to_win32 : proc
+        extern ow_environment_name_win32 : proc
+        extern ow_font_slot_win32 : proc
+        extern ow_control_rect_win32 : proc
+        extern ow_input_set_keyboard_flag_win32 : proc
+        extern ow_input_keyboard_flag_win32 : proc
+        extern ow_input_merge_keys_win32 : proc
+        extern ow_input_joystick_win32 : proc
+        extern ow_input_keyboard_win32 : proc
+        extern ow_input_pointer_win32 : proc
+        extern ow_joystick_refresh_win32 : proc
+        extern ow_joystick_button_win32 : proc
+        extern ow_joystick_x_pos_win32 : proc
+        extern ow_joystick_x_neg_win32 : proc
+        extern ow_joystick_y_pos_win32 : proc
+        extern ow_joystick_y_neg_win32 : proc
+        extern ow_joystick_z_pos_win32 : proc
+        extern ow_joystick_z_neg_win32 : proc
+        extern ow_joystick_rx_pos_win32 : proc
+        extern ow_joystick_rx_neg_win32 : proc
+        extern ow_joystick_ry_pos_win32 : proc
+        extern ow_joystick_ry_neg_win32 : proc
+        extern ow_joystick_rz_pos_win32 : proc
+        extern ow_joystick_rz_neg_win32 : proc
+        extern ow_joystick_pov_win32 : proc
+        extern ow_joystick_caps_win32 : proc
+        extern ow_joystick_button_count_win32 : proc
+        extern ow_pointer_refresh_win32 : proc
+        extern ow_pointer_x_win32 : proc
+        extern ow_pointer_y_win32 : proc
+        extern ow_pointer_button0_win32 : proc
+        extern ow_pointer_button2_win32 : proc
+        extern ow_pointer_button1_win32 : proc
+        extern ow_input_sequence_win32 : proc
+        extern ow_input_read_keys_win32 : proc
+        extern ow_input_read_events_win32 : proc
+        extern ow_input_clear_merged_key_win32 : proc
+        extern ow_input_first_key_win32 : proc
+        extern ow_binding_first_joystick_win32 : proc
+        extern ow_binding_joystick_win32 : proc
+        extern ow_binding_first_key_win32 : proc
+        extern ow_binding_keyboard_win32 : proc
+        extern ow_binding_first_pointer_win32 : proc
+        extern ow_binding_pointer_win32 : proc
+        extern ow_input_tree_init_win32 : proc
+        extern ow_input_tree_build_win32 : proc
+        extern ow_message_pump_win32 : proc
+        extern ow_pump_mode_set_win32 : proc
+        extern ow_movie_close_win32 : proc
+        extern ow_sw_tiles_begin_win32 : proc
+        extern ow_sw_tiles_init_win32 : proc
+        extern ow_sw_view_setup_win32 : proc
+        extern ow_sw_view_select_win32 : proc
+        extern ow_sw_tiles_pitch_win32 : proc
+        extern ow_sw_target_set_win32 : proc
+        extern ow_action_flags_reset_win32 : proc
+        extern ow_action_flags_reset_extra_win32 : proc
+        extern ow_action_flag_enable_win32 : proc
+        extern ow_action_flag_set_win32 : proc
+        extern ow_action_flag_get_win32 : proc
+        extern ow_action_gate_set_win32 : proc
+        extern ow_input_flush_win32 : proc
+        extern ow_display_width_win32 : proc
+        extern ow_display_height_win32 : proc
+        extern ow_display_flip_gdi_win32 : proc
+        extern ow_movie_scaling_win32 : proc
+        extern ow_movie_place_win32 : proc
+        extern ow_movie_open_win32 : proc
+        extern ow_movie_start_win32 : proc
+        extern ow_movie_seek_win32 : proc
+        extern ow_movie_step_win32 : proc
+        extern ow_movie_stopped_win32 : proc
+        extern ow_movie_play_win32 : proc
+        extern ow_movie_playing_win32 : proc
+        extern ow_movie_finished_win32 : proc
+        extern ow_movie_wait_win32 : proc
+        extern ow_transform_basis_win32 : proc
+        extern ow_transform_float_basis_win32 : proc
+        extern ow_transform_offset_win32 : proc
+        extern ow_transform_float_offset_win32 : proc
+        extern ow_transform_transpose_win32 : proc
+        extern ow_frame_clock_update_win32 : proc
+        extern ow_frame_rate_win32 : proc
+        extern ow_clip_plane_win32 : proc
+        extern ow_display_change_win32 : proc
+        extern ow_main_window_win32 : proc
+        extern ow_mesh_slot_win32 : proc
+        extern ow_display_flip_set_win32 : proc
+        extern ow_display_cursor_win32 : proc
+        extern ow_sound_request_reset_win32 : proc
+        extern ow_sound_device_state_win32 : proc
+        extern ow_sound_channel_state_win32 : proc
+        extern ow_hierarchy_visible_win32 : proc
         extern ow_input_state_win32 : proc        ; EAX binding, EDX source
         extern ow_dd_enum_modes_win32 : proc      ; __stdcall callback (jmp only)
         extern ow_sound_event_win32 : proc        ; EDX mode
@@ -377,6 +639,8 @@
         extern ow_skeleton_bind_b_win32 : proc
         extern ow_blow_tower_win32 : proc
         extern ow_destroy_all_win32 : proc
+        extern ow_segment_sphere_win32 : proc
+        extern ow_clip_grid_win32 : proc
         extern ow_raycast_win32 : proc
         extern ow_unit_create_win32 : proc   ; EAX node, EDX point, EBX shift, ECX out1, stack out2
         extern ow_group_at_win32 : proc   ; EAX world, EDX point
@@ -468,7 +732,12 @@ ow_hook_angles_ endp
         public ow_hook_mul_vec_
 ow_hook_mul_vec_ proc near
         push    ecx
+        push    ebx
+        push    eax
         call    ow_mul_vec_win32
+        pop     eax             ; input matrix survives
+        pop     ebx
+        mov     edx, [ebx+8]    ; final transformed component
         pop     ecx
         ret
 ow_hook_mul_vec_ endp
@@ -476,7 +745,12 @@ ow_hook_mul_vec_ endp
         public ow_hook_mul_vec_t_
 ow_hook_mul_vec_t_ proc near
         push    ecx
+        push    ebx
+        push    eax
         call    ow_mul_vec_t_win32
+        pop     eax             ; input matrix survives
+        pop     ebx
+        mov     edx, [ebx+8]    ; final transformed component
         pop     ecx
         ret
 ow_hook_mul_vec_t_ endp
@@ -516,7 +790,10 @@ ow_hook_atan2_ endp
         public ow_hook_premul_
 ow_hook_premul_ proc near
         push    ecx
+        push    edx
         call    ow_premul_win32
+        pop     edx
+        mov     eax, edx        ; 0x4C5C1D also returns the destination
         pop     ecx
         ret
 ow_hook_premul_ endp
@@ -3999,11 +4276,713 @@ ow_hook_stat_add_4367ac_ endp
 
         public ow_hook_startup_callback_
 ow_hook_startup_callback_ proc near
+        push    ebx
+        push    ecx
         push    edx
         call    ow_startup_callback_win32
         pop     edx
+        pop     ecx
+        pop     ebx
         ret
 ow_hook_startup_callback_ endp
+
+        ; These adapters return EAX and preserve the other
+        ; integer registers. In particular callers keep EDX across poll.
+reg_thunk macro entry_name, adapter_name
+        public entry_name
+entry_name proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    adapter_name
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+entry_name endp
+endm
+
+        ; 4556F8 is a load and tail jump to another load.
+        public ow_hook_net_mode_
+ow_hook_net_mode_ proc near
+        pushfd
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_net_mode_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        popfd
+        ret
+ow_hook_net_mode_ endp
+
+        reg_thunk ow_hook_net_slot_status_, ow_net_slot_status_win32
+
+        ; The shifts are the ow_net_rule values in owhook.h. The
+        ; reader has no input. The writer takes its value in EAX.
+        ; 43568E sets EDX before calling the minutes reader again.
+rule_pair macro reader, writer, bit_index
+        public reader
+reader proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     eax,bit_index
+        call    ow_net_rule_read_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+reader endp
+
+        public writer
+writer proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     edx,bit_index
+        call    ow_net_rule_write_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+writer endp
+endm
+
+        rule_pair ow_hook_net_rule_byte0_, ow_hook_net_write_byte0_, 0
+        rule_pair ow_hook_net_rule_minutes_, ow_hook_net_write_minutes_, 8
+        rule_pair ow_hook_net_rule_score_, ow_hook_net_write_score_, 16
+        rule_pair ow_hook_net_rule_bit27_, ow_hook_net_write_bit27_, 27
+        rule_pair ow_hook_net_rule_bit28_, ow_hook_net_write_bit28_, 28
+        rule_pair ow_hook_net_rule_bit29_, ow_hook_net_write_bit29_, 29
+        rule_pair ow_hook_net_rule_bit30_, ow_hook_net_write_bit30_, 30
+        rule_pair ow_hook_net_rule_bit31_, ow_hook_net_write_bit31_, 31
+
+        reg_thunk ow_hook_current_node_, ow_current_node_win32
+        reg_thunk ow_hook_polygon_gradients_, ow_polygon_gradients_win32
+        reg_thunk ow_hook_packet_software_, ow_packet_software_win32
+        reg_thunk ow_hook_project_corner_, ow_project_corner_win32
+        reg_thunk ow_hook_packet_d3d_, ow_packet_d3d_win32
+        reg_thunk ow_hook_rgb_to_pixel16_, ow_rgb_to_pixel16_win32
+        reg_thunk ow_hook_sprite_point_, ow_sprite_point_win32
+        reg_thunk ow_hook_sprite_segment_, ow_sprite_segment_win32
+        reg_thunk ow_hook_uv_pair_, ow_uv_pair_win32
+        reg_thunk ow_hook_uv_waves_, ow_uv_waves_win32
+        reg_thunk ow_hook_sound_queue_init_, ow_sound_queue_init_win32
+        reg_thunk ow_hook_sound_first_empty_, ow_sound_first_empty_win32
+        reg_thunk ow_hook_sound_count_id_, ow_sound_count_id_win32
+        reg_thunk ow_hook_sound_update_, ow_sound_update_win32
+        reg_thunk ow_hook_sound_submit_, ow_sound_submit_win32
+        reg_thunk ow_hook_sound_stop_request_, ow_sound_stop_request_win32
+        reg_thunk ow_hook_sound_clear_slot_, ow_sound_clear_slot_win32
+        reg_thunk ow_hook_sound_sweep_, ow_sound_sweep_win32
+        reg_thunk ow_hook_sound_flush_slots_, ow_sound_flush_slots_win32
+        reg_thunk ow_hook_sound_refresh_, ow_sound_refresh_win32
+; Watcom returns a 64-bit integer in EDX:EAX. Both halves are
+; observable on the selector paths, so do not restore incoming EDX.
+selector_thunk macro entry_name, adapter_name
+        public entry_name
+entry_name proc near
+        push    ebx
+        push    ecx
+        call    adapter_name
+        pop     ecx
+        pop     ebx
+        ret
+entry_name endp
+endm
+
+        reg_thunk ow_hook_dispatch_object_, ow_dispatch_object_win32
+        reg_thunk ow_hook_dispatch_player_, ow_dispatch_player_win32
+        reg_thunk ow_hook_dispatch_actor_, ow_dispatch_actor_win32
+        reg_thunk ow_hook_view_transform_, ow_view_transform_win32
+        reg_thunk ow_hook_dispatch_node_, ow_dispatch_node_win32
+        reg_thunk ow_hook_selector_reset_, ow_selector_reset_win32
+        reg_thunk ow_hook_selector_parent_, ow_selector_parent_win32
+        selector_thunk ow_hook_selector_bind_, ow_selector_bind_win32
+        reg_thunk ow_hook_selector_attach_, ow_selector_attach_win32
+        selector_thunk ow_hook_selector_child_, ow_selector_child_win32
+        selector_thunk ow_hook_selector_set_, ow_selector_set_win32
+        reg_thunk ow_hook_view_offset_, ow_view_offset_win32
+        reg_thunk ow_hook_view_basis_, ow_view_basis_win32
+        selector_thunk ow_hook_track_step_, ow_track_step_win32
+        reg_thunk ow_hook_track_update_, ow_track_update_win32
+        reg_thunk ow_hook_dispatch_object_frame_, ow_dispatch_object_frame_win32
+        reg_thunk ow_hook_dispatch_object_track_, ow_dispatch_object_track_win32
+        reg_thunk ow_hook_object_frame_flag_, ow_object_frame_flag_win32
+        reg_thunk ow_hook_mission_overlay_enabled_, ow_mission_overlay_enabled_win32
+        reg_thunk ow_hook_overlay_set_104_, ow_overlay_set_104_win32
+        reg_thunk ow_hook_mission_menu_active_, ow_mission_menu_active_win32
+        reg_thunk ow_hook_player_setup_enable_, ow_player_setup_enable_win32
+        reg_thunk ow_hook_player_setup_disable_, ow_player_setup_disable_win32
+        reg_thunk ow_hook_player_body_, ow_player_body_win32
+        reg_thunk ow_hook_triggers_pause_, ow_triggers_pause_win32
+        reg_thunk ow_hook_triggers_resume_, ow_triggers_resume_win32
+        reg_thunk ow_hook_frame_count_get_, ow_frame_count_get_win32
+        selector_thunk ow_hook_session_exchange_, ow_session_exchange_win32
+        reg_thunk ow_hook_render_latch_frame_, ow_render_latch_frame_win32
+        reg_thunk ow_hook_render_set_range_pair_, ow_render_set_range_pair_win32
+        reg_thunk ow_hook_render_force_visible_enable_, ow_render_force_visible_enable_win32
+        reg_thunk ow_hook_render_switch_updates_disable_, ow_render_switch_updates_disable_win32
+        reg_thunk ow_hook_render_switch_updates_enable_, ow_render_switch_updates_enable_win32
+        reg_thunk ow_hook_view_rect_, ow_view_rect_win32
+        reg_thunk ow_hook_fog_rgb_, ow_fog_rgb_win32
+        reg_thunk ow_hook_display_fill_view_, ow_display_fill_view_win32
+        reg_thunk ow_hook_render_shift_a_, ow_render_shift_a_win32
+        reg_thunk ow_hook_display_fill_rect_, ow_display_fill_rect_win32
+        reg_thunk ow_hook_input_pause_key_, ow_input_pause_key_win32
+        reg_thunk ow_hook_render_shift_b_, ow_render_shift_b_win32
+        reg_thunk ow_hook_render_shift_c_, ow_render_shift_c_win32
+        selector_thunk ow_hook_hud_set_triple_, ow_hud_set_triple_win32
+        reg_thunk ow_hook_hud_clear_field_, ow_hud_clear_field_win32
+        reg_thunk ow_hook_local_hud_refresh_, ow_local_hud_refresh_win32
+        reg_thunk ow_hook_hud_prepare_, ow_hud_prepare_win32
+        reg_thunk ow_hook_hud_finish_, ow_hud_finish_win32
+        reg_thunk ow_hook_hud_clear_, ow_hud_clear_win32
+        reg_thunk ow_hook_hud_draw_, ow_hud_draw_win32
+        reg_thunk ow_hook_hud_view_packets_, ow_hud_view_packets_win32
+        reg_thunk ow_hook_hud_update_, ow_hud_update_win32
+        reg_thunk ow_hook_sound_frame_, ow_sound_frame_win32
+        reg_thunk ow_hook_sound_frame_38_, ow_sound_frame_38_win32
+        reg_thunk ow_hook_sound_frame_positions_, ow_sound_frame_positions_win32
+
+        public ow_hook_render_part_transform_
+ow_hook_render_part_transform_ proc near
+        push    ecx
+        push    eax
+        call    ow_render_part_transform_win32
+        pop     ebx
+        add     ebx, 18h
+        pop     ecx
+        ret
+ow_hook_render_part_transform_ endp
+
+        selector_thunk ow_hook_render_part_visible_, ow_render_part_visible_win32
+        reg_thunk ow_hook_render_part_head_, ow_render_part_head_win32
+        reg_thunk ow_hook_render_scale_entry_, ow_render_scale_entry_win32
+        reg_thunk ow_hook_render_scale_, ow_render_scale_win32
+        reg_thunk ow_hook_render_clip_integer_, ow_render_clip_integer_win32
+        selector_thunk ow_hook_sprite_bounds_, ow_sprite_bounds_win32
+
+        public ow_hook_mesh_bounds_
+ow_hook_mesh_bounds_ proc near
+        jmp     ow_mesh_bounds_win32
+ow_hook_mesh_bounds_ endp
+
+        selector_thunk ow_hook_sprite_submit_, ow_sprite_submit_win32
+        reg_thunk ow_hook_render_option_, ow_render_option_win32
+        selector_thunk ow_hook_render_collect_, ow_render_collect_win32
+        reg_thunk ow_hook_view_words_, ow_view_words_win32
+
+        public ow_hook_view_setup_
+ow_hook_view_setup_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        lea     edx, [esp+16]
+        call    ow_view_setup_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     24
+ow_hook_view_setup_ endp
+
+        reg_thunk ow_hook_part_effects_, ow_part_effects_win32
+        reg_thunk ow_hook_prepare_lights_, ow_prepare_lights_win32
+
+        public ow_hook_surface_get_dc_
+ow_hook_surface_get_dc_ proc near
+        push    ecx
+        call    ow_surface_get_dc_win32
+        mov     ebx, edx
+        pop     ecx
+        ret
+ow_hook_surface_get_dc_ endp
+
+
+        public ow_hook_surface_release_dc_
+ow_hook_surface_release_dc_ proc near
+        push    ecx
+        call    ow_surface_release_dc_win32
+        mov     ebx, edx
+        pop     ecx
+        ret
+ow_hook_surface_release_dc_ endp
+
+
+        reg_thunk ow_hook_solid_queue_, ow_solid_queue_win32
+        reg_thunk ow_hook_solid_fill_mmx_, ow_solid_fill_mmx_win32
+        reg_thunk ow_hook_solid_fill_scalar_, ow_solid_fill_scalar_win32
+        reg_thunk ow_hook_textured_queue_, ow_textured_queue_win32
+        selector_thunk ow_hook_sw_line_, ow_sw_line_win32
+        selector_thunk ow_hook_sw_line_alt_, ow_sw_line_alt_win32
+        reg_thunk ow_hook_sw_perspective_lit_, ow_sw_perspective_lit_win32
+        reg_thunk ow_hook_sw_perspective_simple_, ow_sw_perspective_simple_win32
+        reg_thunk ow_hook_sw_perspective_mask_, ow_sw_perspective_mask_win32
+        reg_thunk ow_hook_sw_draw_mmx_mode_, ow_sw_draw_mmx_mode_win32
+        reg_thunk ow_hook_sw_draw_mmx_, ow_sw_draw_mmx_win32
+        reg_thunk ow_hook_sw_draw_scalar_mode_, ow_sw_draw_scalar_mode_win32
+        reg_thunk ow_hook_sw_draw_scalar_, ow_sw_draw_scalar_win32
+        reg_thunk ow_hook_sw_draw_lit_, ow_sw_draw_lit_win32
+        reg_thunk ow_hook_sw_draw_overlap_, ow_sw_draw_overlap_win32
+        reg_thunk ow_hook_sw_draw_mask_, ow_sw_draw_mask_win32
+        reg_thunk ow_hook_packet_submit_software_, ow_packet_submit_software_win32
+        reg_thunk ow_hook_edge_scan_, ow_edge_scan_win32
+
+        public ow_hook_edge_ratio_
+ow_hook_edge_ratio_ proc near
+        push    ebx
+        push    ecx
+        call    ow_edge_ratio_
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_edge_ratio_ endp
+
+; 4FB8B4 returns all three of EAX, EDX and EBX.
+        public ow_hook_edge_prepare_
+ow_hook_edge_prepare_ proc near
+        push    ecx
+        sub     esp, 4
+        mov     ecx, esp
+        call    ow_edge_prepare_
+        pop     ebx
+        pop     ecx
+        ret
+ow_hook_edge_prepare_ endp
+
+        public ow_hook_packet_submit_d3d_
+ow_hook_packet_submit_d3d_ proc near
+        push    ebx
+        push    ecx
+        mov     ebx, ecx
+        call    ow_packet_submit_d3d_win32
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_packet_submit_d3d_ endp
+
+        public ow_hook_d3d_set_blend_
+ow_hook_d3d_set_blend_ proc near
+        push    ebx
+        push    ecx
+        mov     ebx, ecx
+        call    ow_d3d_set_blend_win32
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_d3d_set_blend_ endp
+
+        reg_thunk ow_hook_impact_reset_, ow_impact_reset_win32
+        reg_thunk ow_hook_impact_first_free_, ow_impact_first_free_win32
+        selector_thunk ow_hook_impact_spawn_, ow_impact_spawn_win32
+        reg_thunk ow_hook_impact_step_, ow_impact_step_win32
+        selector_thunk ow_hook_impact_draw_, ow_impact_draw_win32
+        reg_thunk ow_hook_node_cycle_, ow_node_cycle_win32
+        reg_thunk ow_hook_node_bounce_, ow_node_bounce_win32
+        reg_thunk ow_hook_node_random_, ow_node_random_win32
+        reg_thunk ow_hook_node_weighted_, ow_node_weighted_win32
+        selector_thunk ow_hook_node_delay_, ow_node_delay_win32
+        selector_thunk ow_hook_node_command_, ow_node_command_win32
+        reg_thunk ow_hook_view_parameters_, ow_view_parameters_win32
+        reg_thunk ow_hook_view_slot_free_, ow_view_slot_free_win32
+        ; 4EEBCC takes a stacked rectangle after the four registers.
+        ; The C callee pops its copy and returns success ECX in EDX.
+        public ow_hook_surface_lock_
+ow_hook_surface_lock_ proc near
+        push dword ptr [esp+4]
+        call ow_surface_lock_win32
+        mov ecx,edx
+        mov edx,eax
+        mov ebx,[esp+4]
+        ret 4
+ow_hook_surface_lock_ endp
+
+        ; 437971 relies on cleared EDX for the next unlock at 43797D.
+        public ow_hook_surface_unlock_
+ow_hook_surface_unlock_ proc near
+        push ebx
+        push ecx
+        call ow_surface_unlock_win32
+        pop ecx
+        pop ebx
+        xor edx,edx
+        ret
+ow_hook_surface_unlock_ endp
+
+        reg_thunk ow_hook_backbuffer_lock_, ow_backbuffer_lock_win32
+        reg_thunk ow_hook_backbuffer_unlock_, ow_backbuffer_unlock_win32
+; 0x4F1564 returns the incoming EDI in EAX. Forward the
+; caller's value explicitly through the C traversal.
+        public ow_hook_buckets_device_
+ow_hook_buckets_device_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     edx,edi
+        call    ow_buckets_device_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_buckets_device_ endp
+; The original single-packet path passes ECX through both mode queries.
+packet_thunk macro entry_name, adapter_name
+        public entry_name
+entry_name proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     edx, ecx
+        call    adapter_name
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+entry_name endp
+endm
+
+        packet_thunk ow_hook_packet_device_, ow_packet_device_win32
+; 0x4F1564 returns the incoming EDI in EAX. Forward the
+; caller's value explicitly through the C traversal.
+        public ow_hook_buckets_d3d_
+ow_hook_buckets_d3d_ proc near
+        push    ebx
+        push    ecx
+        mov     ebx,edi
+        call    ow_buckets_d3d_win32
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_buckets_d3d_ endp
+        selector_thunk ow_hook_buckets_begin_, ow_buckets_begin_win32
+        selector_thunk ow_hook_buckets_begin_alt_, ow_buckets_begin_alt_win32
+        selector_thunk ow_hook_buckets_reverse_, ow_buckets_reverse_win32
+        selector_thunk ow_hook_buckets_forward_, ow_buckets_forward_win32
+        packet_thunk ow_hook_packet_draw_, ow_packet_draw_win32
+; 0x4F1564 returns the incoming EDI in EAX. Forward the
+; caller's value explicitly through the C traversal.
+        public ow_hook_buckets_draw_
+ow_hook_buckets_draw_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     edx,edi
+        call    ow_buckets_draw_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_buckets_draw_ endp
+        reg_thunk ow_hook_input_device_status_, ow_input_device_status_win32
+        reg_thunk ow_hook_input_poll_, ow_input_poll_win32
+        reg_thunk ow_hook_display_get_mode_state_, ow_display_get_mode_state_win32
+        reg_thunk ow_hook_input_bank_mode_, ow_input_bank_mode_win32
+        reg_thunk ow_hook_input_reset_merged_, ow_input_reset_merged_win32
+        reg_thunk ow_hook_input_reset_banks_, ow_input_reset_banks_win32
+        reg_thunk ow_hook_input_key_read_, ow_input_key_read_win32
+        reg_thunk ow_hook_input_key_set_, ow_input_key_set_win32
+        reg_thunk ow_hook_input_key_clear_, ow_input_key_clear_win32
+        reg_thunk ow_hook_input_reset_events_, ow_input_reset_events_win32
+        reg_thunk ow_hook_input_clear_50_, ow_input_clear_50_win32
+        reg_thunk ow_hook_input_clear_8_, ow_input_clear_8_win32
+
+
+        public ow_hook_display_present_frame_
+ow_hook_display_present_frame_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     eax, esi
+        call    ow_display_present_frame_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_present_frame_ endp
+
+        reg_thunk ow_hook_render_begin_scene_, ow_render_begin_scene_win32
+        reg_thunk ow_hook_render_end_scene_, ow_render_end_scene_win32
+
+        public ow_hook_display_release_surfaces_
+ow_hook_display_release_surfaces_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     ebx, esi
+        call    ow_display_release_surfaces_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_release_surfaces_ endp
+
+        reg_thunk ow_hook_display_restore_, ow_display_restore_win32
+
+        public ow_hook_display_present_
+ow_hook_display_present_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        mov     edx, esi
+        call    ow_display_present_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_display_present_ endp
+
+        reg_thunk ow_hook_d3d_begin_scene_, ow_d3d_begin_scene_win32
+        reg_thunk ow_hook_d3d_end_scene_, ow_d3d_end_scene_win32
+        reg_thunk ow_hook_sw_begin_scene_, ow_sw_begin_scene_win32
+
+        reg_thunk ow_hook_listbox_layout_, ow_listbox_layout_win32
+        reg_thunk ow_hook_listbox_reset_, ow_listbox_reset_win32
+        reg_thunk ow_hook_listbox_previous_, ow_listbox_previous_win32
+        reg_thunk ow_hook_listbox_deselect_, ow_listbox_deselect_win32
+        reg_thunk ow_hook_listbox_scroll_to_, ow_listbox_scroll_to_win32
+
+        ; 44B70C has a second result in EDX, including on failure.
+        public ow_hook_listbox_select_
+ow_hook_listbox_select_ proc near
+        push    ebx
+        push    ecx
+        call    ow_listbox_select_win32
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_listbox_select_ endp
+
+        ; 490DB0 consumes a stacked height. EAX and ECX return
+        ; the end of the original scratch array, EDX is base+20h.
+        public ow_hook_control_rect_
+ow_hook_control_rect_ proc near
+        push    eax
+        push    ebx
+        push    dword ptr [esp+12]
+        call    ow_control_rect_win32
+        pop     ebx
+        pop     edx
+        lea     edx,[edx+20h]
+        lea     eax,[esp-12]
+        mov     ecx,eax
+        ret     4
+ow_hook_control_rect_ endp
+
+        ; Both the terminating NUL and the slot lookup leave ZF set.
+        public ow_hook_environment_name_
+ow_hook_environment_name_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_environment_name_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        cmp     eax,eax
+        ret
+ow_hook_environment_name_ endp
+
+        public ow_hook_font_slot_
+ow_hook_font_slot_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_font_slot_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        cmp     eax,eax
+        ret
+ow_hook_font_slot_ endp
+
+        public ow_hook_input_set_keyboard_flag_
+ow_hook_input_set_keyboard_flag_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_input_set_keyboard_flag_win32
+        movzx   edx,al
+        test    edx,edx
+        jz      keyboard_flag_done
+        cmp     edx,1
+keyboard_flag_done:
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_input_set_keyboard_flag_ endp
+
+        reg_thunk ow_hook_input_keyboard_flag_, ow_input_keyboard_flag_win32
+        reg_thunk ow_hook_input_merge_keys_, ow_input_merge_keys_win32
+        reg_thunk ow_hook_input_joystick_, ow_input_joystick_win32
+        reg_thunk ow_hook_input_keyboard_, ow_input_keyboard_win32
+        reg_thunk ow_hook_input_pointer_, ow_input_pointer_win32
+        reg_thunk ow_hook_joystick_refresh_, ow_joystick_refresh_win32
+        reg_thunk ow_hook_joystick_button_, ow_joystick_button_win32
+        reg_thunk ow_hook_joystick_x_pos_, ow_joystick_x_pos_win32
+        reg_thunk ow_hook_joystick_x_neg_, ow_joystick_x_neg_win32
+        reg_thunk ow_hook_joystick_y_pos_, ow_joystick_y_pos_win32
+        reg_thunk ow_hook_joystick_y_neg_, ow_joystick_y_neg_win32
+        reg_thunk ow_hook_joystick_z_pos_, ow_joystick_z_pos_win32
+        reg_thunk ow_hook_joystick_z_neg_, ow_joystick_z_neg_win32
+        reg_thunk ow_hook_joystick_rx_pos_, ow_joystick_rx_pos_win32
+        reg_thunk ow_hook_joystick_rx_neg_, ow_joystick_rx_neg_win32
+        reg_thunk ow_hook_joystick_ry_pos_, ow_joystick_ry_pos_win32
+        reg_thunk ow_hook_joystick_ry_neg_, ow_joystick_ry_neg_win32
+        reg_thunk ow_hook_joystick_rz_pos_, ow_joystick_rz_pos_win32
+        reg_thunk ow_hook_joystick_rz_neg_, ow_joystick_rz_neg_win32
+
+        ; 0x502C0E leaves valid indices multiplied by four in EDX.
+        public ow_hook_joystick_pov_
+ow_hook_joystick_pov_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        call    ow_joystick_pov_win32
+        pop     edx
+        cmp     edx, 4
+        jae     pov_done
+        shl     edx, 2
+pov_done:
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_joystick_pov_ endp
+
+        reg_thunk ow_hook_joystick_caps_, ow_joystick_caps_win32
+        reg_thunk ow_hook_joystick_button_count_, ow_joystick_button_count_win32
+        reg_thunk ow_hook_pointer_refresh_, ow_pointer_refresh_win32
+        reg_thunk ow_hook_pointer_x_, ow_pointer_x_win32
+        reg_thunk ow_hook_pointer_y_, ow_pointer_y_win32
+        reg_thunk ow_hook_pointer_button0_, ow_pointer_button0_win32
+        reg_thunk ow_hook_pointer_button2_, ow_pointer_button2_win32
+        reg_thunk ow_hook_pointer_button1_, ow_pointer_button1_win32
+
+        reg_thunk ow_hook_input_sequence_, ow_input_sequence_win32
+        reg_thunk ow_hook_input_read_keys_, ow_input_read_keys_win32
+        reg_thunk ow_hook_input_read_events_, ow_input_read_events_win32
+
+        reg_thunk ow_hook_input_clear_merged_key_, ow_input_clear_merged_key_win32
+        reg_thunk ow_hook_input_first_key_, ow_input_first_key_win32
+        reg_thunk ow_hook_binding_first_joystick_, ow_binding_first_joystick_win32
+        reg_thunk ow_hook_binding_joystick_, ow_binding_joystick_win32
+        reg_thunk ow_hook_binding_first_key_, ow_binding_first_key_win32
+        reg_thunk ow_hook_binding_keyboard_, ow_binding_keyboard_win32
+        reg_thunk ow_hook_binding_first_pointer_, ow_binding_first_pointer_win32
+        reg_thunk ow_hook_binding_pointer_, ow_binding_pointer_win32
+
+        reg_thunk ow_hook_input_tree_init_, ow_input_tree_init_win32
+        reg_thunk ow_hook_input_tree_build_, ow_input_tree_build_win32
+        reg_thunk ow_hook_message_pump_, ow_message_pump_win32
+        reg_thunk ow_hook_pump_mode_set_, ow_pump_mode_set_win32
+        reg_thunk ow_hook_movie_close_, ow_movie_close_win32
+
+        reg_thunk ow_hook_sw_tiles_begin_, ow_sw_tiles_begin_win32
+        reg_thunk ow_hook_sw_tiles_init_, ow_sw_tiles_init_win32
+
+        public ow_hook_sw_view_setup_
+ow_hook_sw_view_setup_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+18h]  ; bottom
+        push    dword ptr [esp+18h]  ; top
+        push    dword ptr [esp+18h]  ; right
+        call    ow_sw_view_setup_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     0ch                  ; discard the three original args
+ow_hook_sw_view_setup_ endp
+
+        reg_thunk ow_hook_sw_view_select_, ow_sw_view_select_win32
+        reg_thunk ow_hook_sw_tiles_pitch_, ow_sw_tiles_pitch_win32
+        reg_thunk ow_hook_sw_target_set_, ow_sw_target_set_win32
+
+        reg_thunk ow_hook_action_flags_reset_, ow_action_flags_reset_win32
+        reg_thunk ow_hook_action_flags_reset_extra_, ow_action_flags_reset_extra_win32
+        reg_thunk ow_hook_action_flag_enable_, ow_action_flag_enable_win32
+        reg_thunk ow_hook_action_flag_set_, ow_action_flag_set_win32
+        reg_thunk ow_hook_action_flag_get_, ow_action_flag_get_win32
+        reg_thunk ow_hook_action_gate_set_, ow_action_gate_set_win32
+        reg_thunk ow_hook_input_flush_, ow_input_flush_win32
+        reg_thunk ow_hook_display_width_, ow_display_width_win32
+        reg_thunk ow_hook_display_height_, ow_display_height_win32
+        reg_thunk ow_hook_display_flip_gdi_, ow_display_flip_gdi_win32
+        reg_thunk ow_hook_movie_scaling_, ow_movie_scaling_win32
+        reg_thunk ow_hook_movie_place_, ow_movie_place_win32
+
+        public ow_hook_movie_open_
+ow_hook_movie_open_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+10h]  ; height
+        call    ow_movie_open_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     4
+ow_hook_movie_open_ endp
+
+        reg_thunk ow_hook_movie_start_, ow_movie_start_win32
+        reg_thunk ow_hook_movie_seek_, ow_movie_seek_win32
+        reg_thunk ow_hook_movie_step_, ow_movie_step_win32
+        reg_thunk ow_hook_movie_stopped_, ow_movie_stopped_win32
+
+        public ow_hook_movie_play_
+ow_hook_movie_play_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+14h]  ; flags
+        push    dword ptr [esp+14h]  ; height
+        call    ow_movie_play_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     8
+ow_hook_movie_play_ endp
+
+        reg_thunk ow_hook_movie_playing_, ow_movie_playing_win32
+        reg_thunk ow_hook_movie_finished_, ow_movie_finished_win32
+        reg_thunk ow_hook_movie_wait_, ow_movie_wait_win32
+
+        reg_thunk ow_hook_transform_basis_, ow_transform_basis_win32
+        reg_thunk ow_hook_transform_float_basis_, ow_transform_float_basis_win32
+        reg_thunk ow_hook_transform_offset_, ow_transform_offset_win32
+        reg_thunk ow_hook_transform_float_offset_, ow_transform_float_offset_win32
+        public ow_hook_transform_transpose_
+ow_hook_transform_transpose_ proc near
+        push    ebx
+        push    ecx
+        call    ow_transform_transpose_win32
+        mov     edx, [eax+20h]  ; last source value after the final store
+        pop     ecx
+        pop     ebx
+        ret
+ow_hook_transform_transpose_ endp
+        reg_thunk ow_hook_frame_clock_update_, ow_frame_clock_update_win32
+        reg_thunk ow_hook_frame_rate_, ow_frame_rate_win32
+        public ow_hook_clip_plane_
+ow_hook_clip_plane_ proc near
+        jmp     ow_clip_plane_win32 ; keep the operation on the caller's stack
+ow_hook_clip_plane_ endp
+        reg_thunk ow_hook_display_change_, ow_display_change_win32
+        reg_thunk ow_hook_main_window_, ow_main_window_win32
+        reg_thunk ow_hook_mesh_slot_, ow_mesh_slot_win32
+        reg_thunk ow_hook_display_flip_set_, ow_display_flip_set_win32
+        reg_thunk ow_hook_display_cursor_, ow_display_cursor_win32
+
+        reg_thunk ow_hook_sound_request_reset_, ow_sound_request_reset_win32
+        reg_thunk ow_hook_sound_device_state_, ow_sound_device_state_win32
+        reg_thunk ow_hook_sound_channel_state_, ow_sound_channel_state_win32
+        public ow_hook_hierarchy_visible_
+ow_hook_hierarchy_visible_ proc near
+        jmp     ow_hierarchy_visible_win32 ; preserve both stack arguments
+ow_hook_hierarchy_visible_ endp
 
         public ow_hook_input_state_
 ow_hook_input_state_ proc near
@@ -4704,6 +5683,19 @@ ow_hook_cell_ray_ proc near
         pop     ebx
         ret
 ow_hook_cell_ray_ endp
+
+        public ow_hook_segment_sphere_
+ow_hook_segment_sphere_ proc near
+        push    ecx             ; the original keeps the segment end
+        call    ow_segment_sphere_win32
+        pop     ecx
+        ret
+ow_hook_segment_sphere_ endp
+
+        public ow_hook_clip_grid_
+ow_hook_clip_grid_ proc near
+        jmp     ow_clip_grid_win32 ; Y bounds on the stack, ret 8
+ow_hook_clip_grid_ endp
 
         public ow_hook_raycast_
 ow_hook_raycast_ proc near

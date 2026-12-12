@@ -37,6 +37,33 @@ void ow_mat3_mul_vec_t(const int32_t m[9], const int32_t v[3], int32_t out[3])
     out[2] = dot3(m[2], v[0], m[5], v[1], m[8], v[2]);
 }
 
+/* 0x4DE950. Visibility of a node in the current hierarchy. */
+int32_t ow_hierarchy_visible(const int32_t *center, int32_t radius,
+                             const int32_t *offset, const int32_t *first,
+                             const int32_t *second, int32_t shift,
+                             int32_t bypass, int32_t range)
+{
+    int32_t point[3], dist[3];
+    int32_t edge, far_edge;
+    int i;
+    if (bypass)
+        return 1;
+    for (i = 0; i < 3; ++i)
+        point[i] = wadd(center[i], offset[i]);
+    edge = (int32_t)(0u - (uint32_t)radius);
+    ow_mat3_mul_vec_t(first, point, dist);
+    if (dist[0] < edge || dist[1] < edge || dist[2] < edge)
+        return 0;
+    ow_mat3_mul_vec_t(second, point, dist);
+    if (dist[0] < edge || dist[1] < edge)
+        return 0;
+
+    /* 0x4DE9F9 uses CL. The x86 shift masks the count to five bits. */
+    far_edge = (int32_t)((uint32_t)edge -
+                         ((uint32_t)range << ((uint32_t)shift & 31)));
+    return dist[2] >= far_edge;
+}
+
 void ow_mat3_mul_vec_i16(const int32_t m[9], const int16_t v[3], int32_t out[3])
 {
     out[0] = dot3(m[0], v[0], m[3], v[1], m[6], v[2]);

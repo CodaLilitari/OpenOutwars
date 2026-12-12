@@ -1555,6 +1555,18 @@ int32_t ow_mission_load_entities(const uint8_t *data,
  * exact call order. Register values that the original merely
  * carries across calls are forwarded explicitly. */
 
+/* Each setter is a four-byte store and return in the game. Keep
+ * the writes local to these callers so adjacent getters stay intact. */
+static void display_set_field6c(int32_t display, uint32_t value)
+{
+    wr32((uint8_t *)(uintptr_t)display, 0x6C, value); /* 0x4EFABC */
+}
+
+static void net_set_field5c(int32_t session, uint32_t value)
+{
+    wr32((uint8_t *)(uintptr_t)session, 0x5C, value); /* 0x4F70D8 */
+}
+
 static void ms_regs(const ow_mission_start_ops *ops, uint32_t va,
                     int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
 {
@@ -1635,7 +1647,7 @@ void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
         ops->call0(0x46D8D8);
 
     ms_regs(ops, 0x4EE4AC, g->display, 1, 0, 0); /* ddraw_init */
-    ms_regs(ops, 0x4EFABC, g->display, 1, 0, 0); /* [display+0x6C]=1 */
+    display_set_field6c(g->display, 1);
     ops->call0(0x46D580);                        /* settings_load */
     ops->load_assets(world);
     ops->units_load();
@@ -1650,7 +1662,7 @@ void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
     strcat(g->gpc_path, ".GPC");
     ops->world_load_ramps(*g->g_world, g->gpc_path, g->rpc_path);
     ops->call0(0x435668);
-    ms_regs(ops, 0x4F70D8, *g->net_state, 3, 0, 0);
+    net_set_field5c(*g->net_state, 3);
     ms_regs(ops, 0x4DA91C, g->net_struct, 0, 0, 0);
 
     strcpy(name, (const char *)world);
@@ -1677,12 +1689,12 @@ void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
     ops->call0(0x4D3F64); /* textures_clear */
     ops->call0(0x46D6B8);
     ms_regs(ops, 0x4EE4AC, g->display, 0, sound_word_hi, 0x10);
-    ms_regs(ops, 0x4EFABC, g->display, 0, 0x1E0, 0);
+    display_set_field6c(g->display, 0);
     ms_regs(ops, 0x4EED54, g->display, 0x280, 0x1E0, 0x10);
     ms_regs(ops, 0x4B3544, *g->sound_state, 0, 0x1A, 0);
     ms_regs(ops, 0x4B679C, *g->sound_state, 1, 0x1A, 0);
     ms_regs(ops, 0x4B34E4, *g->sound_state, 1, 0x1A, 0);
-    ms_regs(ops, 0x4F70D8, *g->net_state, 1, 0, 0);
+    net_set_field5c(*g->net_state, 1);
     ms_regs(ops, 0x4DA91C, g->net_struct, 0, 0, 0);
 }
 
@@ -3908,6 +3920,194 @@ int32_t ow_string_load_args(void *handle, int32_t id, char *buf,
     return ops->format_message(fmt, buf, bufsize, args);
 }
 
+/* 0x4CD1D4. Keep the middle three dwords and the final three
+ * bytes of the 52-byte sound request intact. */
+int32_t ow_sound_request_reset(uint8_t *request)
+{
+    memset(request, 0xFF, 24);
+    memset(request + 0x24, 0xFF, 4);
+    memset(request + 0x28, 0, 9);
+    return 0;
+}
+
+/* 0x4CD1B8. All queue callers supply nonnegative indices. Keep
+ * malformed negative input from addressing storage before the table. */
+int32_t ow_sound_clear_slot(const ow_sound_queue *q, int32_t index)
+{
+    if ((uint32_t)index < 20)
+        q->slots[index][0] = q->slots[index][1] = -1;
+    return index;
+}
+
+static void sound_clear_all(const ow_sound_queue *q)
+{
+    int32_t i;
+    for (i = 0; i < 20; ++i)
+        ow_sound_clear_slot(q, i);
+}
+
+/* 0x4CCC00 and 0x4CD280 differ in both request and mixer effects. */
+int32_t ow_sound_queue_init(const ow_sound_queue *q)
+{
+    ow_sound_request_reset(q->request);
+    sound_clear_all(q);
+    return 20;
+}
+
+int32_t ow_sound_flush_slots(const ow_sound_queue *q, int32_t channel)
+{
+    (void)snd_call(q->ops, 0x4D1AA8, *q->device, channel, 0);
+    sound_clear_all(q);
+    return 160;
+}
+
+int32_t ow_sound_first_empty(const ow_sound_queue *q)
+{
+    int32_t i;
+    for (i = 0; i < 20; ++i)
+        if (q->slots[i][0] == -1)
+            return i;
+    return -1;
+}
+
+int32_t ow_sound_count_id(const ow_sound_queue *q, int32_t id)
+{
+    int32_t i, count = 0;
+    for (i = 0; i < 20; ++i)
+        if (q->slots[i][0] == id)
+            ++count;
+    return count;
+}
+
+static int32_t sound_exact(const ow_sound_queue *q)
+{
+    int32_t i, id = (int32_t)rd32(q->request);
+    int32_t key = (int32_t)rd32(q->request + 4);
+    for (i = 0; i < 20; ++i)
+        if (q->slots[i][0] == id && q->slots[i][1] == key)
+            return i;
+    return -1;
+}
+
+static int32_t sound_update_slot(const ow_sound_queue *q, int32_t i)
+{
+    int32_t result;
+    wr32(q->request, 0x14, i);
+    result = q->send_packet(0x4D1448, *q->device, q->request);
+    ow_sound_request_reset(q->request);
+    return result;
+}
+
+/* 0x4CCCD8 compares key -1 literally. The miss leaves the byte
+ * offset past the last pair in EAX. */
+int32_t ow_sound_update(const ow_sound_queue *q)
+{
+    int32_t i = sound_exact(q);
+    if (i >= 0)
+        return sound_update_slot(q, i);
+    ow_sound_request_reset(q->request);
+    return 160;
+}
+
+/* 0x4CD044 does not stamp the slot index into the stop packet. */
+int32_t ow_sound_stop_request(const ow_sound_queue *q, int32_t incoming)
+{
+    int32_t i, result = incoming;
+    int exact = rd32(q->request + 4) != 0xFFFFFFFFu;
+    for (i = 0; i < 20; ++i) {
+        if (q->slots[i][0] != (int32_t)rd32(q->request))
+            continue;
+        if (exact && q->slots[i][1] != (int32_t)rd32(q->request + 4))
+            continue;
+        result = q->send_packet(0x4D1870, *q->device, q->request);
+        ow_sound_clear_slot(q, i);
+        if (exact) {
+            result = (int32_t)0xFFFF00FFu; /* 0x4CD109, then xor ah,ah */
+            break;
+        }
+    }
+    ow_sound_request_reset(q->request);
+    return result;
+}
+
+/* 0x4CD22C and the inline sweep at 0x4CCDF4. */
+int32_t ow_sound_sweep(const ow_sound_queue *q)
+{
+    int32_t i, result = snd_call(q->ops, 0x4D1DD4, *q->device, 0, 0);
+    for (i = 0; i < 20; ++i) {
+        if (q->slots[i][0] == -1)
+            continue;
+        result = snd_call(q->ops, 0x4D1BD0, *q->device, i, 0);
+        if (!(uint8_t)result)
+            ow_sound_clear_slot(q, i);
+    }
+    return result;
+}
+
+/* 0x4CCDE0. Re-read the request after any stop or mixer call.
+ * Even a successful allocation returns -1 at 0x4CCFEF. */
+int32_t ow_sound_submit(const ow_sound_queue *q, int32_t incoming)
+{
+    int32_t i, result;
+    uint8_t *r = q->request;
+    if (r[0x30] & 8) {
+        ow_sound_stop_request(q, incoming);
+        ow_sound_sweep(q);
+    }
+    if (rd32(r + 4) != 0xFFFFFFFFu) {
+        i = sound_exact(q);
+        if (i >= 0)
+            return sound_update_slot(q, i);
+    }
+    if (ow_sound_count_id(q, (int32_t)rd32(r)) < (int32_t)rd32(r + 0x10)) {
+        i = ow_sound_first_empty(q);
+        if (i >= 0) {
+            wr32(r, 0x14, i);
+            result = q->send_packet(0x4D0BAC, *q->device, r);
+            if ((uint8_t)result) {
+                q->slots[i][0] = (int32_t)rd32(r);
+                q->slots[i][1] = (int32_t)rd32(r + 4);
+            }
+        }
+    }
+    ow_sound_request_reset(r);
+    return -1;
+}
+
+/* 0x4D1DD4. Multiple physical records can name one logical slot.
+ * The query itself may change the session or disable playback. */
+int32_t ow_sound_refresh(uint8_t *device, const ow_sound_channels *m)
+{
+    int32_t i, logical, result = (int32_t)(uintptr_t)device;
+    if (*m->disabled || !*m->session)
+        return result;
+    memset(m->active, 0, 20);
+    *m->available = 0;
+    for (i = 0; i < 20; ++i) {
+        result = m->done(*m->session, i);
+        if (result && !*m->disabled && *m->session) {
+            memset(m->records[i], 0xFF, sizeof m->records[i]);
+            ++*m->available;
+        }
+        logical = m->records[i][2];
+        if (logical != -1) {
+            result = logical;
+            if ((uint32_t)logical < 20)
+                m->active[logical] = 1;
+        }
+    }
+    wr32(device, 0x68, 0);
+    return result;
+}
+
+/* 0x4D1BD0 returns a raw channel byte in AL. */
+int32_t ow_sound_channel_state(int32_t eax, int32_t index, uint8_t muted,
+                               int32_t session, const uint8_t *channels)
+{
+    uint8_t value = muted || !session ? 0 : channels[index];
+    return (int32_t)(((uint32_t)eax & ~255u) | value);
+}
+
 /* sound_event (0x4AEC04): the mode store lands
  * before the switch, as in the game. */
 void ow_sound_event(int32_t mode,
@@ -4183,8 +4383,13 @@ void ow_sound_play(int32_t flag_al,
     if (ops->call_regs(0x4D03CC, &a) == 0)
         return;
     id = *g->snd_id;
-    if (id == -1)
+    if (id == -1) {
+        /* 0x4AE6DE branches to the reset at 0x4AE92C. */
+        memset(&a, 0, sizeof a);
+        a.eax = id;
+        (void)ops->call_regs(0x4CD1D4, &a);
         return;
+    }
     if ((uint8_t)flag_al == 0
         && (id == 0xA0 || id == 0xA1 || id == 0xA2 || id == 0xA3
             || id == 0x93 || id == 0x94))
@@ -4273,20 +4478,1954 @@ tail:
     (void)ops->call_regs(0x4CD1D4, &a);
 }
 
+static int32_t pl_va(const ow_sound_ops *vops, uint32_t va,
+                     int32_t eax, int32_t edx, int32_t ebx, int32_t ecx);
+
+static uint64_t selector_pair(uint32_t eax, uint32_t edx)
+{
+    return ((uint64_t)edx << 32) | eax;
+}
+
+int32_t ow_selector_reset(uint8_t *rows)
+{
+    int i;
+    for (i = 0; i < 40; ++i) {
+        uint8_t *r = rows + 60 * i;
+        r[0] = 0;
+        memset(r + 0x30, 0, 10);
+    }
+    return 39 * 60 + 10;
+}
+
+int32_t ow_selector_parent(const uint8_t *rows, int32_t row)
+{
+    return (int32_t)rd32(rows + 60 * row + 4);
+}
+
+uint64_t ow_selector_bind(uint8_t *rows, int32_t row, int32_t parent)
+{
+    uint8_t *r = rows + 60 * row;
+    wr32(r, 4, parent);
+    r[0] = 1;
+    return selector_pair(15u * row, ((uint32_t)row & ~255u) | 1u);
+}
+
+int32_t ow_selector_attach(uint8_t *rows, int32_t row, int32_t slot,
+                           int32_t child)
+{
+    uint8_t *r = rows + 60 * row;
+    wr32(r, 8 + 4 * slot, child);
+    r[0x30 + slot] = 1;
+    return 15 * row;
+}
+
+uint64_t ow_selector_child(const uint8_t *rows, int32_t row, int32_t slot)
+{
+    return selector_pair(rd32(rows + 60 * row + 8 + 4 * slot), 60u * row);
+}
+
+/* 0x4CCBC4. The index comparison is signed on both sides after
+ * zero-extending the count. A negative selection writes its low byte. */
+uint64_t ow_selector_set(const uint8_t *rows, int32_t row, int32_t slot,
+                         int32_t value)
+{
+    const uint8_t *r;
+    uint8_t *child;
+    uint32_t count;
+    if ((uint32_t)row >= 40 || (uint32_t)slot >= 10)
+        return selector_pair(60u * row, slot);
+    r = rows + 60 * row;
+    if (!r[0] || !r[0x30 + slot])
+        return selector_pair(60u * row, slot);
+    child = (uint8_t *)(uintptr_t)rd32(r + 8 + 4 * slot);
+    count = child[6];
+    if (value < (int32_t)count)
+        child[7] = (uint8_t)value;
+    return selector_pair((uint32_t)(uintptr_t)child, count);
+}
+
+/* 0x4CCB00. Only read the node code when a callback is present. */
+int32_t ow_dispatch_node(const uint8_t *node, int32_t edx, int32_t ebx,
+                         int32_t ecx, uint32_t callback,
+                         const ow_sound_ops *indirect)
+{
+    if (!callback)
+        return (int32_t)(uintptr_t)node;
+    return pl_va(indirect, callback, (int32_t)rd32(node + 0x15C),
+                 edx, ebx, ecx);
+}
+
+/* 0x452100. Table 0x452070 is indexed by an unsigned word. The
+ * default action sign-extends the same word for the selector. */
+int32_t ow_dispatch_object(const uint8_t *obj, int32_t index, int32_t edx,
+                           int32_t ecx, const ow_sound_ops *ops,
+                           const ow_sound_ops *indirect)
+{
+    uint16_t type = psf_rd16(obj, 0x148);
+    uint32_t table;
+    if (type == 10 || type == 16)
+        return index;
+    if (type >= 20 && type <= 27)
+        return pl_va(ops, 0x49E128, (int32_t)(uintptr_t)obj, edx, type, ecx);
+    if (type == 11 || type > 35)
+        return pl_va(ops, 0x4CCBC4, (int16_t)type, 0,
+                     (int32_t)rd32(obj + 0x40), ecx);
+    table = rd32(obj + 0x3C);
+    return pl_va(indirect, rd32((const uint8_t *)(uintptr_t)table + 0x1C),
+                 (int32_t)(uintptr_t)obj, edx, (int32_t)table, ecx);
+}
+
+static int32_t dispatch_select(const ow_sound_ops *ops, const uint8_t *id,
+                               int32_t slot, int32_t value)
+{
+    return snd_call(ops, 0x4CCBC4, (int16_t)psf_rd16(id, 0), slot, value);
+}
+
+static uint16_t dispatch_clamp(int32_t sum)
+{
+    int32_t v = (int16_t)(uint16_t)sum;
+    return (uint16_t)(v > 768 ? 768 : v < -768 ? -768 : v);
+}
+
+/* 0x474640. The additions wrap as words before the signed clamps.
+ * Undo the offsets using the live fields after motion_apply. */
+int32_t ow_dispatch_player(uint8_t *p, const ow_sound_ops *ops)
+{
+    const uint8_t *id = p + 0x4602;
+    int32_t low = (int16_t)psf_rd16(p, 0x20);
+    int32_t limit = (int16_t)psf_rd16(p, 0x22);
+    int32_t v, result;
+    uint16_t dx, dy, x, y;
+    dispatch_select(ops, id, 4, low < limit / 2);
+    dispatch_select(ops, id, 0, (int8_t)p[0x5C]);
+    v = (int8_t)p[0x49];
+    dispatch_select(ops, id, 1, v ? v : psf_rd16(p, 0xA2) != 0);
+    dispatch_select(ops, id, 3, (int16_t)psf_rd16(p, 0xA2));
+    dispatch_select(ops, id, 2, (int8_t)p[0x4609]);
+
+    psf_wr16(p, 0x166, dispatch_clamp(psf_rd16(p, 0x166) + psf_rd16(p, 0x568)));
+    psf_wr16(p, 0x164, dispatch_clamp(psf_rd16(p, 0x164) - psf_rd16(p, 0x560)));
+    result = snd_call(ops, 0x4159AC, (int32_t)(uintptr_t)(p + 0x150), 0, 0);
+    dy = psf_rd16(p, 0x568);
+    y = psf_rd16(p, 0x166);
+    x = psf_rd16(p, 0x164);
+    dx = psf_rd16(p, 0x560);
+    psf_wr16(p, 0x166, (uint16_t)(y - dy));
+    psf_wr16(p, 0x164, (uint16_t)(x + dx));
+    return (int32_t)(((uint32_t)result & 0xFFFF0000u) | dx);
+}
+
+/* 0x49E128. Types 20..27 share five selectors. The special state
+ * skips motion. Transition 19 tests the previous slot, not the current
+ * one. The two 0x441754 cases reached here only clear a single word. */
+int32_t ow_dispatch_actor(uint8_t *obj, const ow_sound_ops *ops)
+{
+    const uint8_t *id = obj + 0x148;
+    int32_t actor = (int32_t)(uintptr_t)(obj + 0x364);
+    int32_t mode, dt;
+    dispatch_select(ops, id, 0, rd32(obj + 0x24C) != 0);
+    dispatch_select(ops, id, 2, (int32_t)rd32(obj + 0x254));
+    dispatch_select(ops, id, 4, (int16_t)psf_rd16(obj, 0x20) < 25);
+    if (rd32(obj + 0x244)) {
+        dispatch_select(ops, id, 1, 1);
+        return dispatch_select(ops, id, 3, 8);
+    }
+    dispatch_select(ops, id, 1, 0);
+    dispatch_select(ops, id, 3, 7);
+    if ((int16_t)psf_rd16(obj, 0x20) < 1) {
+        if (obj[0x4A5] == 19) {
+            dt = (int16_t)snd_call(ops, 0x4CC53C, 0, 0, 0);
+            (void)pl_va(ops, 0x41580C, actor, dt, 7, actor);
+        } else {
+            const uint8_t *unit = (const uint8_t *)(uintptr_t)
+                snd_call(ops, 0x4117F0, (int32_t)rd32(obj + 0x14C), 0, 0);
+            uint8_t old = obj[0x4A4];
+            obj[0x4A4] = 19;
+            obj[0x4A5] = old;
+            (void)pl_va(ops, 0x414E88, actor, 19, (int8_t)obj[0x360], actor);
+            wr32(obj, 0x248, 1);
+            wr32(obj, 0x240, 0);
+            wr32(obj, 0x244, 0);
+            wr32(obj, 0x24C, 0);
+            if (unit[0xA5]) {
+                uint8_t *records;
+                mode = (int8_t)obj[0x361];
+                records = (uint8_t *)(uintptr_t)snd_call(ops, 0x472714, mode, 0, 0);
+                /* 0x441E20 (11) and 0x441E34 (12), relative to +0x56C. */
+                psf_wr16(records + 0x56C, mode ? 0x16E0 : 0x16B0, 0);
+            }
+        }
+    }
+    return snd_call(ops, 0x4159AC, actor, 0, 0);
+}
+
+int32_t ow_view_offset(int32_t index, uint32_t base)
+{
+    return (int32_t)(base + 12u * (index < 2 ? (uint32_t)index : 0));
+}
+
+int32_t ow_view_basis(int32_t index, uint32_t base)
+{
+    return (int32_t)(base + 48u * (index < 2 ? (uint32_t)index : 0));
+}
+
+/* 0x4CCAA8. The three later calls to 0x4C57D8 are bare returns.
+ * EAX still holds the first dword of the node payload after the last. */
+int32_t ow_view_transform(int32_t index, const uint8_t *node,
+                          const ow_sound_ops *ops)
+{
+    int32_t offset = snd_call(ops, 0x4E1D00, index, 0, 0);
+    int32_t basis = snd_call(ops, 0x4E1D20, index, 0, 0);
+    (void)snd_call(ops, 0x4C5554, basis, 0, 0);
+    (void)snd_call(ops, 0x4C5624, offset, 0, 0);
+    return (int32_t)rd32((const uint8_t *)(uintptr_t)rd32(node + 8));
+}
+
+/* 0x4F3858 only loads AL. 0x46E010 uses XOR AH, AH before
+ * storing the byte, while 0x46E008 leaves all of EAX intact. */
+int32_t ow_input_pause_key(int32_t eax, const uint8_t *key)
+{
+    return (int32_t)(((uint32_t)eax & 0xFFFFFF00u) | *key);
+}
+
+int32_t ow_player_setup_flag(int32_t eax, uint8_t *flag, int enabled)
+{
+    *flag = (uint8_t)enabled;
+    return enabled ? eax : (int32_t)((uint32_t)eax & 0xFFFF00FFu);
+}
+
+/* 0x46E4C0 uses 32-bit address arithmetic and no index clamp. */
+int32_t ow_player_body(int32_t index, uint32_t base)
+{
+    return (int32_t)(base + 0x48E4u * (uint32_t)index + 0x44u);
+}
+
+/* 0x484E94. Clear the pause byte before sampling time. The
+ * accumulated objective time is independent of this baseline. */
+int32_t ow_triggers_resume(uint8_t *paused, int32_t *baseline,
+                           const ow_sound_ops *ops)
+{
+    *paused = 0;
+    *baseline = snd_call(ops, 0x4CC318, 0, 0, 0);
+    return *baseline;
+}
+
+/* 0x4DB2D8 returns the previous field in both EAX and EDX. */
+uint64_t ow_session_exchange(uint8_t *session, int32_t value)
+{
+    uint32_t old = rd32(session + 0x2978);
+    wr32(session, 0x2978, value);
+    return selector_pair(old, old);
+}
+
+/* 0x4DF30C. Save the previous buffer index before selecting the
+ * current one. The tick getter defines AX, then CWDE sign extends. */
+int32_t ow_render_latch_frame(int32_t *previous, int32_t *current,
+                              int32_t *ticks, const uint32_t *frame,
+                              const int16_t *dt)
+{
+    *previous = *current;
+    *current = (int32_t)(*frame & 1);
+    *ticks = ow_frame_dt_ms(dt);
+    return *ticks;
+}
+
+/* 0x442024. The HUD object begins at player + 0x56C. */
+int32_t ow_hud_clear_field(uint8_t *hud)
+{
+    wr32(hud, 0x14, 0);
+    return (int32_t)(uintptr_t)(hud + 8);
+}
+
+/* 0x4415A0. The final mov ax,[eax+4] keeps the high word of
+ * the first destination address. EDX points at the second owner. */
+uint64_t ow_hud_set_triple(uint8_t *hud, int32_t x, int32_t y, int32_t z)
+{
+    uint8_t *first = hud + 0x24BC;
+    uint8_t *owner = hud + 0x33AC;
+    psf_wr16(first, 0, (uint16_t)x);
+    psf_wr16(first, 2, (uint16_t)y);
+    psf_wr16(first, 4, (uint16_t)z);
+    memcpy(owner + 0x96C, first, 6);
+    return selector_pair(((uint32_t)(uintptr_t)first & 0xFFFF0000u) |
+                         (uint16_t)z, (uint32_t)(uintptr_t)owner);
+}
+
+/* 0x472594, 0x4725CC, 0x472600 and 0x4726A0 share the same
+ * eight-record scan. Inactive slots replace only AL. The longer
+ * 0x471B9C path reads each local player's words after 0x474354. */
+int32_t ow_local_hud_pass(int32_t incoming, uint8_t *players, uint32_t target,
+                          const ow_sound_ops *ops)
+{
+    int32_t result = incoming;
+    int i;
+    for (i = 0; i < 8; ++i) {
+        uint8_t *p = players + i * 0x48E4;
+        uint8_t *hud = p + 0x56C;
+        if (!p[0x10]) {
+            result = (int32_t)((uint32_t)result & ~255u);
+            continue;
+        }
+        result = (int32_t)rd32(p);
+        if (result)
+            continue;
+        if (target == 0x471B9C) {
+            int16_t dt = (int16_t)snd_call(ops, 0x4CC53C, 0, 0, 0);
+            (void)pl_va(ops, 0x474354, (int32_t)(uintptr_t)p, dt,
+                        i * 0x48E4, 0x32);
+            result = (int32_t)(uint32_t)ow_hud_set_triple(hud,
+                         (int16_t)psf_rd16(p, 0x2A4),
+                         (int16_t)psf_rd16(p, 0x2A6),
+                         (int16_t)psf_rd16(p, 0x2A8));
+        } else if (target == 0x442024) {
+            result = ow_hud_clear_field(hud);
+        } else {
+            result = snd_call(ops, target, (int32_t)(uintptr_t)hud,
+                              (int32_t)(uintptr_t)p,
+                              (int32_t)(uintptr_t)(players + 8 * 0x48E4));
+        }
+    }
+    return result;
+}
+
+/* 0x4ADFEC is a direct jump to 0x471B9C. */
+int32_t ow_local_hud_refresh(int32_t incoming, uint8_t *players,
+                             const ow_sound_ops *ops)
+{
+    return ow_local_hud_pass(incoming, players, 0x471B9C, ops);
+}
+
+/* 0x4ADDCC. Both endpoints must lie inside the horizontal bounds.
+ * The first and last scanlines are excluded vertically. */
+int32_t ow_hud_view_packets(int32_t index, uint8_t *packets, uint8_t *view,
+                            const ow_sound_ops *ops)
+{
+    const uint8_t *r = (const uint8_t *)(uintptr_t)(uint32_t)
+                       snd_call(ops, 0x4E0704, index, 0, 0);
+    int32_t x = (int16_t)psf_rd16(r, 0);
+    int32_t y = (int16_t)psf_rd16(r, 2);
+    int32_t w = (int16_t)psf_rd16(r, 4);
+    int32_t h = (int16_t)psf_rd16(r, 6);
+    int32_t result = (int16_t)(y + h / 2);
+    int i;
+
+    psf_wr16(view, 0, (uint16_t)w);
+    psf_wr16(view, 2, (uint16_t)h);
+    wr32(view, 4, (int16_t)(x + w / 2));
+    wr32(view, 8, result);
+    psf_wr16(view, 12, (uint16_t)x);
+    psf_wr16(view, 14, (uint16_t)(x + w - 1));
+    psf_wr16(view, 16, (uint16_t)y);
+    psf_wr16(view, 18, (uint16_t)(y + h - 1));
+
+    /* The single 64-byte packet bank ends at the view block.
+     * Both callers set EAX=0. Reject a negative index as well. */
+    if (index != 0)
+        return result;
+    for (i = 0; i < 4; ++i) {
+        uint8_t *p = packets + i * 16;
+        int left = (int16_t)psf_rd16(view, 12);
+        int right = (int16_t)psf_rd16(view, 14);
+        int top = (int16_t)psf_rd16(view, 16);
+        int bottom = (int16_t)psf_rd16(view, 18);
+        int x0 = (int16_t)psf_rd16(p, 8);
+        int x1 = (int16_t)psf_rd16(p, 12);
+        int y0 = (int16_t)psf_rd16(p, 10);
+        int y1 = (int16_t)psf_rd16(p, 14);
+        result = (int32_t)(uintptr_t)p;
+        if (x0 >= left && x1 >= left && x0 <= right && x1 <= right &&
+            y0 > top && y1 > top && y0 < bottom && y1 < bottom)
+            result = snd_call(ops, 0x4F32C4, result,
+                              i == 3 ? y0 : (int32_t)(uintptr_t)packets, 0);
+    }
+    return result;
+}
+
+/* 0x4AE960 and 0x4AEB88 use fields relative to 0xF89C48.
+ * The five position records at 0xF8C240..0xF8C290 and the pair
+ * at 0xF8C2A0 share the position buffer at 0xFA2730. */
+static int32_t sound_position_event(uint8_t *request, uint8_t *pos,
+                                    const uint8_t *xyz, uint8_t active,
+                                    const int32_t *device,
+                                    const ow_sound_ops *ops)
+{
+    int32_t id;
+    if (active) {
+        wr32(request, 0x28, (uint32_t)(uintptr_t)pos);
+        memcpy(pos, xyz, 12);
+        (void)snd_call(ops, 0x4AE6B4, 0, 0, 0);
+        /* 0x4AE6CE and 0x4AE92C both leave zero in EAX. */
+        return 0;
+    }
+    if (!snd_call(ops, 0x4D03CC, *device, 0, 0))
+        return 0;
+    id = (int32_t)rd32(request);
+    if (id == -1)
+        return id;
+    return snd_call(ops, 0x4CD044, id, 0, 0);
+}
+
+/* 0x4AEB88. A stop for sound 0x38 keeps the previously staged key. */
+int32_t ow_sound_frame_38(uint8_t *fields, uint8_t *request, uint8_t *pos,
+                          const int32_t *device, const ow_sound_ops *ops)
+{
+    uint8_t active = fields[0x23D0];
+    int32_t result;
+    wr32(request, 0, 0x38);
+    if (active)
+        wr32(request, 4, 1);
+    result = sound_position_event(request, pos, fields + 0x23C4, active,
+                                  device, ops);
+    fields[0x23D0] = 0;
+    wr32(fields, 0x23C0, 0xFFFFFFFFu);
+    return result;
+}
+
+/* 0x4AF038. Slot 1 at 0xF8C250 is deliberately skipped. */
+int32_t ow_sound_frame_positions(uint8_t *fields, uint8_t *request, uint8_t *pos,
+                                 const int32_t *device, const ow_sound_ops *ops)
+{
+    static const uint8_t ids[] = { 0x56, 0x51, 0x75, 0x55, 0x57 };
+    int32_t result = 0;
+    int i;
+    for (i = 0; i < 5; ++i) {
+        const uint8_t *xyz = fields + 0x25F8 + (i ? i + 1 : 0) * 16;
+        wr32(request, 4, 1);
+        wr32(request, 0, ids[i]);
+        result = sound_position_event(request, pos, xyz, xyz[12], device, ops);
+    }
+    return result;
+}
+
+int32_t ow_sound_frame(int32_t state, uint8_t *fields, uint8_t *request,
+                       uint8_t *pos, const int32_t *device, const ow_sound_ops *ops)
+{
+    const uint8_t *offset;
+    int32_t result;
+    int i;
+    if (!snd_call(ops, 0x4D03CC, *device, 0, 0))
+        return 0;
+    offset = (const uint8_t *)(uintptr_t)(uint32_t)
+             snd_call(ops, 0x4E1D00, 0, 0, 0);
+    for (i = 0; i < 3; ++i)
+        wr32(fields, 0x2670 + 4 * i, 0u - rd32(offset + 4 * i));
+    ow_sound_frame_38(fields, request, pos, device, ops);
+    (void)snd_call(ops, 0x4AF288, state, 0, 0);
+    ow_sound_frame_positions(fields, request, pos, device, ops);
+    for (i = 0; i < 2; ++i) {
+        wr32(request, 0, 0x6F);
+        wr32(request, 4, i);
+        (void)sound_position_event(request, pos, fields + 0x2658 + 12 * i,
+                                   fields[0x25F4 + i], device, ops);
+    }
+    result = snd_call(ops, 0x4B3BA0, state, 0, 0);
+    if (fields[0x25F2])
+        result = snd_call(ops, 0x4B5008, state, 0, 0);
+
+    /* 0x4AEAB0, 0x4AEACB, 0x4AEAE3 each sample AX independently. */
+    for (i = 0; i < 3; ++i) {
+        result = (int16_t)snd_call(ops, 0x4CC53C, result, 0, 0);
+        wr32(fields, 4 * i, rd32(fields + 4 * i) + (uint32_t)result);
+    }
+    for (i = 0; i < 6; ++i)
+        fields[0x2604 + 16 * i] = 0;
+    fields[0x25F4] = fields[0x25F5] = 0;
+    wr32(fields, 0x38, 0);
+    memset(fields + 0x2689, 0, 6);
+    fields[0x25F0] = fields[0x25F1] = 0;
+    memset(fields + 0x24, 0, 3);
+    fields[0x2A] = 0;
+    wr32(fields, 0x257C, 0xFFFFFFFFu);
+    return snd_call(ops, 0x4CD22C, result, 0, 0);
+}
+
+/* 0x433B18..0x433D9B. The twenty impact particles at 0x64A950
+ * use signed lifetime at +0x1C as their only allocation marker. */
+enum { IMPACT_COUNT = 20, IMPACT_STRIDE = 0x24 };
+
+int32_t ow_impact_reset(uint8_t *pool)
+{
+    int i;
+    for (i = 0; i < IMPACT_COUNT; ++i)
+        wr32(pool + i * IMPACT_STRIDE, 0x1C, 0);
+    return IMPACT_COUNT * IMPACT_STRIDE;
+}
+
+/* 0x433B30. The spawn loop repeats this scan inline at 0x433BCC. */
+int32_t ow_impact_first_free(const uint8_t *pool)
+{
+    int i;
+    for (i = 0; i < IMPACT_COUNT; ++i)
+        if ((int32_t)rd32(pool + i * IMPACT_STRIDE + 0x1C) <= 0)
+            return i;
+    return -1;
+}
+
+uint64_t ow_impact_spawn(int32_t count, int32_t type, const uint8_t *xyz,
+                         uint8_t *pool, const ow_sound_ops *ops)
+{
+    int32_t n, slot, axis;
+    uint32_t eax = (uint32_t)count, edx = (uint32_t)type;
+    uint8_t *p;
+    for (n = 0; n < count; ++n) {
+        slot = ow_impact_first_free(pool);
+        if (slot < 0)
+            return selector_pair(IMPACT_COUNT * IMPACT_STRIDE, 0xFFFFFFFFu);
+        p = pool + slot * IMPACT_STRIDE;
+        edx = (uint32_t)(uintptr_t)p;
+        p[0x18] = 0;
+        wr32(p, 0x1C, 60);
+        for (axis = 0; axis < 3; ++axis)
+            wr32(p, axis * 4, rd32(xyz + axis * 4));
+        for (axis = 0; axis < 3; ++axis) {
+            eax = (uint32_t)snd_call(ops, 0x4C65D9, 0, 0, 0) & 63u;
+            eax = axis == 2 ? eax + 32u : eax - 32u;
+            wr32(p, 0x0C + axis * 4, eax);
+        }
+        wr32(p, 0x20, (uint32_t)type);
+    }
+    return selector_pair(eax, edx);
+}
+
+/* 0x433BE8. Advance position once per update. Only gravity and
+ * lifetime use the clamped tick count. The frame advances even
+ * when this step expires the particle. */
+int32_t ow_impact_step(int32_t incoming, uint8_t *pool, const uint8_t *types,
+                       const ow_sound_ops *ops)
+{
+    uint16_t raw = (uint16_t)snd_call(ops, 0x4CC53C, incoming, 0, 0);
+    int32_t dt = (int16_t)raw;
+    int32_t result = (int32_t)(((uint32_t)incoming & 0xFFFF0000u) | raw);
+    int i, axis;
+    if (dt < 2)
+        dt = 2;
+    for (i = 0; i < IMPACT_COUNT; ++i) {
+        uint8_t *p = pool + i * IMPACT_STRIDE;
+        int32_t life = (int32_t)rd32(p + 0x1C);
+        uint32_t vz;
+        if (life <= 0)
+            continue;
+        for (axis = 0; axis < 3; ++axis)
+            wr32(p, axis * 4, rd32(p + axis * 4)
+                 + rd32(p + 0x0C + axis * 4));
+        vz = rd32(p + 0x14) - 2u * dt;
+        if ((int32_t)rd32(p + 8) <= 0 && (int32_t)vz < 0)
+            vz = (uint32_t)((int32_t)(0u - vz) / 2);
+        wr32(p, 0x14, vz);
+        wr32(p, 0x1C, (uint32_t)(life - dt));
+        ++p[0x18];
+        result = (int8_t)types[8u * rd32(p + 0x20) + 4];
+        if (p[0x18] >= result)
+            p[0x18] = 0;
+    }
+    return result;
+}
+
+/* 0x433CA0. Build the type-5 packet once (0x4D49F3), zeroing
+ * unspecified stack bytes. Size is vector 1, position vector 0.
+ * Keep UVs across submissions when the next frame table is null. */
+uint64_t ow_impact_draw(int32_t renderer, const uint8_t *pool,
+                        const uint8_t *types, const ow_sound_ops *ops)
+{
+    uint8_t packet[0x74] = { 4, 1, 0x1D, 0x0B };
+    uint32_t result = 0;
+    int i;
+    wr32(packet, 0x10, 16);
+    wr32(packet, 0x14, 16);
+    wr32(packet, 0x34, 0x17800000u);
+    packet[0x3A] = 0x3F;
+    packet[0x3F] = 0x2C;
+    for (i = 0; i < IMPACT_COUNT; ++i) {
+        const uint8_t *p = pool + i * IMPACT_STRIDE;
+        const uint8_t *frame;
+        uint32_t base;
+        int32_t ecx;
+        result = (uint32_t)(uintptr_t)p;
+        if ((int32_t)rd32(p + 0x1C) <= 0)
+            continue;
+        base = rd32(types + 8u * rd32(p + 0x20));
+        memcpy(packet + 4, p, 12);
+        ecx = (int32_t)rd32(p + 4);
+        if (base) {
+            uint16_t u, v, right, bottom;
+            frame = (const uint8_t *)(uintptr_t)base + 8 * p[0x18];
+            u = frame[0];
+            v = frame[1];
+            right = (uint16_t)(u + frame[2]);
+            bottom = (uint16_t)(v + frame[3]);
+            psf_wr16(packet, 0x40, u);
+            psf_wr16(packet, 0x42, v);
+            psf_wr16(packet, 0x44, right);
+            psf_wr16(packet, 0x46, v);
+            psf_wr16(packet, 0x48, right);
+            psf_wr16(packet, 0x4A, bottom);
+            psf_wr16(packet, 0x4C, u);
+            psf_wr16(packet, 0x4E, bottom);
+            psf_wr16(packet, 0x50, psf_rd16(frame, 4));
+            ecx = frame[3];
+        } else {
+            psf_wr16(packet, 0x50, 0);
+        }
+        result = (uint32_t)pl_va(ops, 0x4D4E18, renderer,
+                                 (int32_t)(uintptr_t)packet, 5, ecx);
+    }
+    return selector_pair(result, (uint32_t)(uintptr_t)
+                         (pool + IMPACT_COUNT * IMPACT_STRIDE));
+}
+
+/* 0x4169B8. Publish the old frame first. The descriptor may alias
+ * the track, so read the mode, count and cursor after the selector.
+ * The four table cases retain its EDX, the default replaces it. */
+uint64_t ow_track_step(uint8_t *frame, int32_t delta, uint8_t *rows)
+{
+    uint64_t selected = ow_selector_set(rows, (int32_t)rd32(frame + 0x18),
+                                        (int32_t)rd32(frame + 4),
+                                        (int32_t)rd32(frame + 0x10));
+    uint32_t edx = (uint32_t)(selected >> 32);
+    uint32_t mode = rd32(frame);
+    uint32_t cursor = rd32(frame + 0x10);
+    int32_t last = (int32_t)(rd32(frame + 0x0C) - 1u);
+    int32_t next;
+
+    if (mode == 1 || mode == 3) {
+        next = (int32_t)(cursor - (uint32_t)delta);
+        if (next < 0)
+            next = mode == 1 ? last : 0;
+        wr32(frame, 0x10, (uint32_t)next);
+        return selector_pair(mode, edx);
+    }
+    next = (int32_t)(cursor + (uint32_t)delta);
+    if (mode == 2) {
+        wr32(frame, 0x10, (uint32_t)(next > last ? last : next));
+        return selector_pair((uint32_t)next, edx);
+    }
+    if (mode != 0)
+        edx = (uint32_t)next;
+    wr32(frame, 0x10, next > last ? 0u : (uint32_t)next);
+    return selector_pair((uint32_t)last, edx);
+}
+
+/* 0x416BBC. The constructor at 0x416A60 allocates ten tracks.
+ * Only the first eight have entries in the table at 0x416B9C.
+ * The read of the frame counter at 0x416BD0 has no consumers. */
+int32_t ow_track_update(uint8_t *state, uint8_t *rows)
+{
+    uint32_t pending, active, row;
+    uint8_t *frame;
+    const uint8_t *owner;
+    int32_t delta = 1;
+    if (rd32(state + 0x14C) == 0xFFFFFFFFu)
+        return (int32_t)(uintptr_t)state;
+    pending = rd32(state + 0x150);
+    if (pending != 0xFFFFFFFFu) {
+        wr32(state, 0x14C, pending);
+        if (pending < 10)
+            wr32(state, 0x18 + 0x1C * pending, 0);
+        wr32(state, 0x150, 0xFFFFFFFFu);
+    }
+    (void)ow_selector_set(rows, (int32_t)rd32(state),
+                         (int32_t)rd32(state + 4), (int32_t)rd32(state + 0x14C));
+    active = rd32(state + 0x14C);
+    if (active > 7)
+        return (int32_t)active;
+    frame = state + 8 + 0x1C * active;
+    row = rd32(frame + 0x18);
+    switch (active) {
+    case 0:
+    case 5:
+        wr32(frame, 0, active == 5 && row == 33 ? 2 : 0);
+        break;
+    case 1:
+    case 2: {
+        int32_t speed, magnitude, threshold;
+        owner = (const uint8_t *)(uintptr_t)rd32(state + 0x154);
+        if (row == 33)
+            wr32(frame, 0, active == 1 ? 2 : 0);
+        else
+            wr32(frame, 0, (int32_t)rd32(owner + 4) < 0);
+        speed = (int32_t)rd32(owner + 4);
+        threshold = (int32_t)rd32(state + 0x120 + 4 * active);
+        /* The signed comparison at 0x416D0D sees wrapped abs(INT_MIN).
+         * It also skips INT_MIN / -1. Keep step one for a zero divisor. */
+        magnitude = speed < 0 ? (int32_t)(0u - (uint32_t)speed) : speed;
+        if (threshold != 0 && magnitude >= threshold) {
+            delta = speed / threshold;
+            if (delta < 0)
+                delta = (int32_t)(0u - (uint32_t)delta);
+        }
+        break;
+    }
+    case 3:
+        owner = (const uint8_t *)(uintptr_t)rd32(state + 0x154);
+        wr32(frame, 0, (int16_t)psf_rd16(owner, 0x40) < 0);
+        break;
+    default:
+        wr32(frame, 0, row == 2 || row == 8 || row == 13 || row == 4 ? 0 : 2);
+        break;
+    }
+    return (int32_t)(uint32_t)ow_track_step(frame, delta, rows);
+}
+
+/* 0x448730. Slot 7 tail-calls the embedded track update. */
+int32_t ow_dispatch_object_track(uint8_t *obj, uint8_t *rows)
+{
+    uint8_t *component = (uint8_t *)(uintptr_t)rd32(obj + 0x188);
+    return ow_track_update(component + 0x174, rows);
+}
+
+/* 0x453540. The return value is 1 even when clearing the flag. */
+int32_t ow_object_frame_flag(uint8_t *obj, int32_t value)
+{
+    wr32(obj, 0x40, (uint32_t)value);
+    return 1;
+}
+
+/* 0x432704, slot 7 of the table at 0x525D60. */
+int32_t ow_dispatch_object_frame(uint8_t *obj, uint8_t *rows,
+                                 uint8_t *request, uint8_t *pos,
+                                 const ow_sound_ops *ops)
+{
+    int16_t angles[3];
+    int32_t row, selection;
+    uint32_t result;
+    const uint8_t *child, *frame;
+    uint8_t current;
+    size_t i;
+
+    psf_wr16(obj, 0x160, 200);
+    if ((int16_t)psf_rd16(obj, 0x20) < 1) {
+        obj[0x3A] = 1;
+        return ow_object_frame_flag(obj, 1);
+    }
+    ow_object_frame_flag(obj, 0);
+    memcpy(angles, (const void *)(uintptr_t)rd32(obj + 0xDC), sizeof angles);
+    ow_angles_wrap_i16(angles);
+    selection = angles[0] >= 0x71 && angles[0] <= 0x400 ? 2 : 1;
+    row = (int16_t)psf_rd16(obj, 0x148);
+    result = (uint32_t)ow_selector_set(rows, row, 1, selection);
+    if (!rd32(obj + 4))
+        return (int32_t)result;
+
+    /* 0x4327BA always reads (5,1), even if the preceding selection
+     * targeted another row or the child rejected the new value. */
+    child = (const uint8_t *)(uintptr_t)(uint32_t)ow_selector_child(rows, 5, 1);
+    frame = (const uint8_t *)(uintptr_t)rd32(child + 0x14);
+    current = frame[0x0C];
+    if (child[7] == 1 &&
+        ((current == 1 && rd32(obj + 0x200) != 1) ||
+         (rd32(obj + 0x204) == 2 && current >= 1 && current <= 5))) {
+        request[0x30] |= 0x20;
+        wr32(request, 0, 0x6B);
+        wr32(request, 0x28, (uint32_t)(uintptr_t)pos);
+        for (i = 0; i < 12; i += 4)
+            wr32(pos, i, rd32(obj + 0x24 + i));
+        (void)pl_va(ops, 0x4AE6B4, 0, (int32_t)(uintptr_t)frame,
+                    (int32_t)(uintptr_t)child, (int32_t)(uintptr_t)obj);
+    }
+    /* 0x432845 reloads both bytes through the saved pointers. */
+    wr32(obj, 0x200, frame[0x0C]);
+    result = child[7];
+    wr32(obj, 0x204, result);
+    return (int32_t)result;
+}
+
 /* startup_callback (0x44425C) - see header. */
-void ow_startup_callback(int32_t code,
-                         const ow_sound_ops *ops)
+int32_t ow_startup_callback(int32_t code, int32_t ebx, int32_t ecx,
+                             const ow_sound_ops *ops)
 {
     ow_cb_args a;
-    int32_t d = code - 1;
+    int32_t d = (int32_t)((uint32_t)code - 1u);
     memset(&a, 0, sizeof a);
+    a.edx = d;
+    a.ebx = ebx;
+    a.ecx = ecx;
     if (d < 0x1F4) {
         a.eax = code;
-        (void)ops->call_regs(0x452100, &a);
+        return ops->call_regs(0x452100, &a);
     } else if (d < 0x3E8) {
         a.eax = code - 0x1F5;
-        (void)ops->call_regs(0x474640, &a);
+        return ops->call_regs(0x474640, &a);
     }
+    return code;
+}
+
+/* Source selectors 1, 2, and 4 read consecutive bytes. An unknown
+ * selector receives AL=2 without losing the upper bits (0x4CD8B1). */
+int32_t ow_input_device_status(int32_t source, const uint8_t flags[3])
+{
+    switch (source) {
+    case 1: return flags[0];
+    case 2: return flags[1];
+    case 4: return flags[2];
+    default: return (int32_t)(((uint32_t)source & ~255u) | 2u);
+    }
+}
+
+/* 0x4DD09C marks a merged key independently of the raw banks. */
+int32_t ow_input_key_set(int32_t key, uint8_t *merged)
+{
+    key = (uint8_t)key;
+    merged[key] = 1;
+    return key;
+}
+
+/* The block begins at 0x12B242C. Two 256-byte raw banks precede
+ * the merged keys. 0x4DD3F4 clears only one byte at +0x300 and
+ * the four dwords at +0x400. It also returns EAX with AH cleared. */
+int32_t ow_input_reset_events(int32_t eax, uint8_t *block)
+{
+    block[0x300] = 0;
+    memset(block + 0x400, 0, 16);
+    return (int32_t)((uint32_t)eax & ~0xFF00u);
+}
+
+/* Like 0x4F7D70, each fill leaves its destination in EAX. */
+int32_t ow_input_reset_merged(uint8_t *block)
+{
+    memset(block + 0x200, 0, 0x100);
+    return ow_input_reset_events((int32_t)(uintptr_t)(block + 0x200), block);
+}
+
+int32_t ow_input_reset_banks(int32_t eax, uint8_t *block, int32_t mode,
+                             const ow_sound_ops *ops)
+{
+    /* 0x4DD008 selects the mode once before any callbacks. */
+    if (mode == 3)
+        (void)snd_call(ops, 0x4DCBEC, eax, mode, 0);
+    else if (mode == 2)
+        (void)snd_call(ops, 0x4D98D4, eax, mode, 0);
+    if (mode == 1 || mode == 2 || mode == 3) {
+        memset(block + 0x100, 0, 0x100);
+        eax = (int32_t)(uintptr_t)(block + 0x100);
+    }
+    if (mode == 0 || mode == 3) {
+        memset(block, 0, 0x100);
+        eax = (int32_t)(uintptr_t)block;
+    }
+    return ow_input_reset_events(eax, block);
+}
+
+/* 0x4DD090 reads one byte of the merged table at 0x12B262C. */
+int32_t ow_input_key_read(int32_t key, const uint8_t *merged)
+{
+    return merged[(uint8_t)key];
+}
+
+/* 0x4DD108 clears the selected raw banks at 0x12B242C and
+ * 0x12B252C. Only recognized modes mask the returned EAX. */
+int32_t ow_input_key_clear(int32_t key, int32_t *mode,
+                           uint8_t *raw0, uint8_t *raw1)
+{
+    int32_t selected = *mode; /* 0x52D204 */
+    if ((uint32_t)selected <= 3u) {
+        key = (uint8_t)key;
+        if (selected != 0)
+            raw1[key] = 0;
+        if (selected == 0 || selected == 3)
+            raw0[key] = 0;
+    }
+    *mode = selected;
+    return key;
+}
+
+/* 0x4D9270 builds nodes as a signed action followed by 128
+ * links. 0x4D939C uses all eight bits of AL for the offset, so
+ * a lookup can reach the next node in the contiguous pool.
+ * Treat out-of-pool reads and invalid links as missing edges. */
+static const uint8_t *seq_node(const ow_input_sequence_globals *g,
+                               uint32_t addr)
+{
+    uint32_t off = addr - g->base;
+    if (!addr || off >= g->size || off % 0x204u != 0)
+        return NULL;
+    return g->nodes + off;
+}
+
+static uint32_t seq_edge(const ow_input_sequence_globals *g,
+                         uint32_t addr, uint32_t offset)
+{
+    const uint8_t *p = seq_node(g, addr);
+    uint32_t child;
+    if (!p || offset + 4 > g->size - (addr - g->base))
+        return 0;
+    child = rd32(p + offset);
+    return seq_node(g, child) ? child : 0;
+}
+
+/* At 0x12B2094: callback, start, end, elapsed, average, depth,
+ * current node and root. Terminal paths reload the root after
+ * dispatch. A restart on the same input skips the timing test. */
+int32_t ow_input_sequence(int32_t eax, const ow_input_sequence_globals *g)
+{
+    uint8_t *s = g->state;
+    uint32_t current = rd32(s + 0x18);
+    uint32_t offset = 4u + 4u * (uint8_t)eax;
+    uint32_t child, now, elapsed, fn;
+    int32_t action, depth, average;
+    const uint8_t *p;
+
+    if (!current)
+        return eax;
+    if (current == rd32(s + 0x1C)) {
+        now = (uint32_t)g->tick();
+        wr32(s, 4, now);
+        wr32(s, 0x14, 0);
+    }
+    child = seq_edge(g, rd32(s + 0x18), offset);
+    if (child) {
+        wr32(s, 0x18, child);
+        wr32(s, 0x14, rd32(s + 0x14) + 1u);
+        if ((int32_t)rd32(seq_node(g, child)) < 0)
+            return (int32_t)child;
+        now = (uint32_t)g->tick();
+        elapsed = now - rd32(s + 4);
+        wr32(s, 8, now);
+        wr32(s, 0x0C, elapsed);
+        depth = (int32_t)rd32(s + 0x14);
+        /* The game divides the wrapped difference as signed.
+         * A valid traversal always has positive depth. */
+        average = depth > 0 ? (int32_t)elapsed / depth : 500;
+        wr32(s, 0x10, (uint32_t)average);
+        fn = rd32(s);
+        if (fn && average < 500) {
+            p = seq_node(g, rd32(s + 0x18));
+            if (p)
+                g->notify(fn, (int32_t)rd32(p));
+        }
+    } else {
+        current = rd32(s + 0x1C);
+        child = seq_edge(g, current, offset);
+        wr32(s, 0x18, current);
+        if (!child)
+            return (int32_t)current;
+        now = (uint32_t)g->tick();
+        wr32(s, 4, now);
+        wr32(s, 0x18, child);
+        action = (int32_t)rd32(seq_node(g, child));
+        wr32(s, 0x14, 1);
+        if (action < 0)
+            return (int32_t)now; /* 0x4D947E retains timeGetTime */
+        fn = rd32(s);
+        if (fn)
+            g->notify(fn, action);
+    }
+    current = rd32(s + 0x1C);
+    wr32(s, 0x18, current);
+    return (int32_t)current;
+}
+
+/* Both readers sample the left/right Shift, Alt and Control pairs.
+ * The immediate reader leaves 256 in EAX when Alt is down and zero
+ * otherwise. The buffered reader leaves 256. On a new Caps Lock
+ * press the immediate reader returns the complemented dword and
+ * the buffered reader returns one. */
+static int32_t key_modifiers(uint8_t *state, const uint8_t *keys, int buffered)
+{
+    int alt = keys[0x38] || keys[0xB8];
+    wr32(state, 0x08, keys[0x2A] || keys[0x36]);
+    wr32(state, 0x0C, alt);
+    wr32(state, 0x10, keys[0x1D] || keys[0x9D]);
+    if (!keys[0x3A]) {
+        wr32(state, 0x18, 0);
+    } else if (rd32(state + 0x18) != 1) {
+        uint32_t caps = ~rd32(state + 0x14);
+        wr32(state, 0x18, 1);
+        wr32(state, 0x14, caps);
+        return buffered ? 1 : (int32_t)caps;
+    }
+    return buffered || alt ? 256 : 0;
+}
+
+static int32_t key_reacquire(int32_t hr, uint8_t *state, void *device,
+                              const ow_key_ops *ops)
+{
+    if ((uint32_t)hr == 0x8007001Eu || (uint32_t)hr == 0x8007000Cu) {
+        wr32(state, 0, 0);
+        if (device) {
+            hr = ops->acquire(device);
+            wr32(state, 0, hr == 0);
+        }
+    }
+    return hr;
+}
+
+int32_t ow_input_read_keys(uint8_t *state, void *const *slot,
+                           const ow_key_ops *ops)
+{
+    uint8_t *keys = state + 0x20;
+    int32_t hr = ops->state(*slot, 256, keys);
+    unsigned i;
+    if (hr)
+        return key_reacquire(hr, state, *slot, ops);
+    for (i = 0; i < 256; ++i)
+        if (keys[i] & 0x80)
+            keys[i] = 1;
+    return key_modifiers(state, keys, 0);
+}
+
+/* 0x4DCBEC appends all presses but only the two Shift releases.
+ * The count at 0x12B282C keeps advancing when the ring wraps.
+ * Both indices are committed before the sequence callback, which
+ * can change them for the next event. */
+static void key_enqueue(uint8_t *state, uint8_t scan)
+{
+    uint32_t head = rd32(state + 0x424);
+    uint32_t tail = rd32(state + 0x42C);
+    state[0x320 + (uint8_t)tail] = scan;
+    wr32(state, 0x420, rd32(state + 0x420) + 1u);
+    tail = (tail + 1) & 255u;
+    if (tail == head)
+        head = (head + 1) & 255u;
+    wr32(state, 0x42C, tail);
+    wr32(state, 0x424, head);
+}
+
+int32_t ow_input_read_events(uint8_t *state, void *const *slot,
+                             const uint32_t *limit, const ow_key_ops *ops)
+{
+    uint32_t events[10 * 4]; /* 0xA0 bytes, 0x10 per record */
+    uint8_t *keys = state + 0x120;
+    uint32_t i;
+    if (rd32(state + 0x1C) == 1)
+        wr32(state, 0x1C, 0);
+    for (;;) {
+        uint32_t count = *limit > 10 ? 10 : *limit;
+        int32_t hr = ops->events(*slot, events, &count);
+        if (hr != 0 && hr != 1) {
+            (void)key_reacquire(hr, state, *slot, ops);
+            break;
+        }
+        if (hr == 1)
+            wr32(state, 0x1C, 1);
+        if (!count)
+            break;
+        for (i = 0; i < count && i < 10; ++i) {
+            uint32_t scan = events[i * 4];
+            if (scan >= 256)
+                continue;
+            if (events[i * 4 + 1] & 0x80u) {
+                keys[scan] = 0x80;
+                key_enqueue(state, (uint8_t)scan);
+                (void)ops->sequence((int32_t)scan);
+            } else {
+                if (scan == 0x2A || scan == 0x36)
+                    key_enqueue(state, (uint8_t)scan);
+                keys[scan] = keys[scan] == 0x80 ? 1 : 0;
+            }
+        }
+    }
+    for (i = 0; i < 256; ++i)
+        if (keys[i] & 0x80)
+            keys[i] = 0x80;
+    return key_modifiers(state, keys, 1);
+}
+
+/* The pool ends at [0x12B2090], the allocation count. The
+ * builder never resets this count or the interpreter's timers. */
+static uint32_t tree_new_node(uint8_t *block, uint32_t base, uint32_t *used)
+{
+    uint32_t off = *used * 0x204u;
+    uint32_t addr = base + off;
+    ++*used;
+    wr32(block, 0x201FC, *used);
+    if (addr) {
+        wr32(block, off, ~0u);
+        memset(block + off + 4, 0, 0x200);
+    }
+    return addr;
+}
+
+/* 0x4D9270 through 0x4D939B. A zero byte consumes the next byte
+ * as an unsigned action, even if this path was already assigned.
+ * Guard exhausted pools, malformed lengths and out-of-node slots
+ * instead of accessing storage beyond the table or the arena. */
+int32_t ow_input_tree_build(const uint8_t *stream, int32_t length,
+                            uint32_t callback, uint8_t *block, uint32_t base)
+{
+    uint8_t *s = block + 0x20200;
+    uint32_t used = rd32(block + 0x201FC);
+    uint32_t root, current, index, link, child;
+    int32_t i = 0, actions = 0;
+
+    wr32(s, 0, callback);
+    if (used >= 255u)
+        return 0;
+    root = tree_new_node(block, base, &used);
+    wr32(s, 0x1C, root);
+    if (!root)
+        return 0;
+    current = root;
+    while (stream && i < length) {
+        index = stream[i++];
+        if (!index) {
+            if (i == length)
+                break;
+            wr32(block, current - base, stream[i++]);
+            current = root;
+            actions++;
+            continue;
+        }
+        if (index >= 128u)
+            break;
+        link = current - base + 4u + index * 4u;
+        child = rd32(block + link);
+        if (!child) {
+            if (used >= 255u)
+                break;
+            child = tree_new_node(block, base, &used);
+            wr32(block, link, child);
+            /* At 0x4D9352 the last node is linked, then parsing
+             * stops before any following action can be consumed. */
+            if (!child || used >= 255u)
+                break;
+        }
+        current = child;
+    }
+    wr32(s, 0x18, root);
+    return actions;
+}
+
+/* 0x42018C and 0x4201A4 duplicate the two loops at 0x41EF19.
+ * Neither touches the intervening flags starting at 0x647488. */
+int32_t ow_action_flags_reset(uint8_t *flags)
+{
+    memset(flags, 0, 0x70);
+    return 0x70;
+}
+
+int32_t ow_action_flags_reset_extra(uint8_t *flags)
+{
+    memset(flags + 0xF4, 0, 0x14);
+    return 0x84;
+}
+
+/* 0x4201C0 returns the unmodified index. 0x4201CC saves the
+ * index before replacing EAX with (EDX != 0). */
+int32_t ow_action_flag_enable(int32_t index, uint8_t *flags)
+{
+    wr32(flags, (uint32_t)index * 4u, 1);
+    return index;
+}
+
+int32_t ow_action_flag_set(int32_t index, int32_t value, uint8_t *flags)
+{
+    int32_t enabled = value != 0;
+    wr32(flags, (uint32_t)index * 4u, (uint32_t)enabled);
+    return enabled;
+}
+
+/* 0x420254 reads a full dword for three unsigned ranges. */
+int32_t ow_action_flag_get(int32_t index, const uint8_t *flags)
+{
+    uint32_t id = (uint32_t)index;
+    if (id <= 12u || (id >= 20u && id <= 24u) ||
+        (id >= 28u && id <= 32u))
+        return (int32_t)rd32(flags + id * 4u);
+    return 0;
+}
+
+/* 0x420280 stores and returns EAX verbatim. */
+int32_t ow_action_gate_set(int32_t value, uint8_t *gate)
+{
+    wr32(gate, 0, (uint32_t)value);
+    return value;
+}
+
+/* 0x41EF00 ignores the builder result. Its second loop continues
+ * with EAX=0x70, so the five dwords begin at 0x64750C. */
+int32_t ow_input_tree_init(uint8_t *flags, uint32_t stream,
+                           uint32_t callback, const ow_sound_ops *ops)
+{
+    (void)snd_call(ops, 0x4D9270, (int32_t)stream, 0x140, (int32_t)callback);
+    (void)ow_action_flags_reset(flags);
+    (void)ow_action_flags_reset_extra(flags);
+    wr32(flags, 0x70, 0);
+    wr32(flags, 0, 1);
+    return 0x84;
+}
+
+/* These three getters each have only four bytes before the next
+ * entry. Use them directly in the pump. */
+int32_t ow_window_handle(const uint8_t *window)       /* 0x50150C */
+{
+    return (int32_t)rd32(window);
+}
+
+int32_t ow_window_accelerator(const uint8_t *window)  /* 0x501514 */
+{
+    return (int32_t)rd32(window + 0x0C);
+}
+
+int32_t ow_window_active(const uint8_t *window)       /* 0x4F8B58 */
+{
+    return (int32_t)rd32(window + 0x38);
+}
+
+/* 0x4D9978 */
+int32_t ow_pump_mode_set(int32_t mode, int32_t *slot)
+{
+    *slot = mode;
+    return mode;
+}
+
+/* 0x50017C. Clear the open flag before the first MCI call. The
+ * dword at 0x13FB018 is unrelated and must survive both closes. */
+int32_t ow_movie_close(int32_t *state, void (*send)(const char *command))
+{
+    if (!state[3])
+        return 0;
+    state[3] = 0;
+    if (state[1] == 1)
+        send("close mov");
+    state[0] = state[1] = 0;
+    send("close avivideo");
+    return 1;
+}
+
+/* 0x4D98D4. Snapshot HWND once. The accelerator table and the
+ * inactive-window wait condition can change during dispatch. */
+int32_t ow_message_pump(const uint8_t *window, const int32_t *mode,
+                        int32_t quit_buf, const ow_pump_ops *win,
+                        const ow_sound_ops *ops)
+{
+    int32_t hwnd = ow_window_handle(window);
+    int32_t accel;
+    /* Define a first empty peek as WM_NULL, wParam zero. The original
+     * stack slot is uninitialized. Later empty peeks reuse the MSG. */
+    ow_pump_msg msg = { 0 };
+    for (;;) {
+        if (!win->peek(&msg) && (!*mode || ow_window_active(window)))
+            return msg.wparam;
+        accel = ow_window_accelerator(window);
+        if (msg.message == 0x12) { /* WM_QUIT, then Watcom longjmp */
+            (void)snd_call(ops, 0x50017C, accel, 0, accel);
+            return snd_call(ops, 0x50BCC3, quit_buf, 1, 0);
+        }
+        if (accel && win->accelerate(hwnd, accel, &msg))
+            continue;
+        win->translate(&msg);
+        win->dispatch(&msg);
+    }
+}
+
+/* 0x500522, 0x5005F2 and 0x500696 scale without clamping. */
+int32_t ow_movie_volume(int32_t volume, const ow_mci_ops *mci)
+{
+    char command[0x190];
+    mci->format(command, "setaudio mov volume to %i",
+                (int32_t)((uint32_t)volume * 10u));
+    return mci->cmd(command, NULL, 0, 0);
+}
+
+/* 0x50050C. Only forward play pumps messages before notification.
+ * The playing flag changes after the command, even on MCI errors. */
+int32_t ow_movie_start(int32_t mode, const ow_movie_control *g,
+                       const ow_mci_ops *mci, const ow_sound_ops *ops)
+{
+    int32_t hwnd = ow_window_handle(g->window);
+    int32_t r = ow_movie_volume(*g->volume, mci);
+    if (mode == 0) {
+        r = mci->cmd("pause mov", NULL, 0, 0);
+        *g->playing = 0;
+    } else if (mode == 1 || mode == 2) {
+        if (mode == 1)
+            (void)snd_call(ops, 0x4D98D4, r, 0, mode);
+        r = mci->cmd(mode == 1 ? "play mov window notify"
+                               : "play mov reverse window notify",
+                     NULL, 0, hwnd);
+        *g->playing = 1;
+    }
+    return r;
+}
+
+/* 0x5005D4 and 0x500678 inline the mode-zero sequence only when
+ * playing. Both then select the operation using AX alone. */
+int32_t ow_movie_seek(int32_t edge, const ow_movie_control *g,
+                      const ow_mci_ops *mci)
+{
+    if (*g->playing)
+        (void)ow_movie_start(0, g, mci, NULL);
+    edge = (uint16_t)edge;
+    if (edge > 1)
+        return edge;
+    return mci->cmd(edge ? "seek mov to end" : "seek mov to start",
+                    NULL, 0, 0);
+}
+
+int32_t ow_movie_step(int32_t direction, const ow_movie_control *g,
+                      const ow_mci_ops *mci)
+{
+    if (*g->playing)
+        (void)ow_movie_start(0, g, mci, NULL);
+    return mci->cmd((uint16_t)direction == 1 ? "step mov by 1"
+                                            : "step mov reverse by 1",
+                    NULL, 0, 0);
+}
+
+/* 0x50071C returns the raw error when the status query fails. */
+int32_t ow_movie_stopped(const ow_mci_ops *mci)
+{
+    char reply[0x84] = { 0 };
+    int32_t r = mci->cmd("status mov mode", reply, 0x80, 0);
+    return r ? r : mci->compare(reply, "stopped") == 0;
+}
+
+/* 0x5009E8 through 0x500AE8. Drain pending key edges once.
+ * Live samples move Escape to the end and give it priority. */
+int32_t ow_movie_wait(int32_t allow_skip, int32_t *playing,
+                      const uint8_t *window, int32_t (*wait_message)(void),
+                      int16_t (*async_key)(int32_t key),
+                      const ow_sound_ops *ops)
+{
+    static const uint8_t initial[] = { 0x20, 0x1B, 0x0D, 1, 4, 2 };
+    int32_t result = 0;
+    int32_t pressed, r;
+    unsigned i;
+
+    r = snd_call(ops, 0x4CDC24, allow_skip, 0, 0);
+    (void)snd_call(ops, 0x4CDD80, r, 0, 0);
+    for (i = 0; i < sizeof initial; ++i)
+        r = async_key(initial[i]);
+
+    while (*playing == 1) {
+        r = wait_message();
+        if (r != 1)
+            continue;
+        /* Only the outer loop checks the playback flag. */
+        do {
+            (void)snd_call(ops, 0x4D98D4, r, 0, 0);
+            r = ow_window_active(window);
+        } while (!r);
+        if (allow_skip != 1)
+            continue;
+
+        pressed = async_key(0x20);
+        pressed |= async_key(0x0D);
+        pressed |= async_key(1);
+        pressed |= async_key(4);
+        pressed |= async_key(2);
+        r = async_key(0x1B);
+        if ((r | pressed) & 1) {
+            *playing = 0;
+            result = (r & 1) ? 2 : 1;
+        }
+    }
+    (void)snd_call(ops, 0x4CDC24, r, 0, 0);
+    return result;
+}
+
+/* 0x4CDC24. Only the first byte of each eight-byte record is
+ * reset. The tail jump at 0x4F37E0 goes to input_reset_merged. */
+int32_t ow_input_flush(uint8_t *records, const ow_sound_ops *ops)
+{
+    int32_t i, r;
+    for (i = 0; i < 128; ++i)
+        records[i * 8] = 0;
+    r = snd_call(ops, 0x4DCFD0, 0x400, 0, 0);
+    r = snd_call(ops, 0x4F3AFC, r, 0, 0);
+    r = snd_call(ops, 0x4E5D08, r, 0, 0);
+    return snd_call(ops, 0x4DD008, r, 0, 0);
+}
+
+int32_t ow_movie_scaling(int32_t scale, int32_t *state) /* 0x5001DC */
+{
+    state[2] = scale;
+    return scale;
+}
+
+int32_t ow_movie_playing(const int32_t *state) /* 0x5009C4 */
+{
+    return state[0];
+}
+
+int32_t ow_movie_finished(int32_t eax, int32_t *state) /* 0x5009DC */
+{
+    state[0] = 0;
+    return eax;
+}
+
+static int32_t movie_call(const ow_sound_ops *ops, uint32_t va,
+                          int32_t eax, int32_t edx, int32_t ebx,
+                          int32_t ecx, int32_t stack0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = stack0;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t movie_dimension(const char **p)
+{
+    uint32_t n = 0;
+    while (**p == ' ')
+        ++*p;
+    while (**p >= '0' && **p <= '9') {
+        n = n * 10 + (**p - '0');
+        ++*p;
+    }
+    return (int32_t)n;
+}
+
+/* 0x5001E4. Skip the source origin. The original assumes that
+ * MCI supplied four fields. Stop at NUL on a missing reply. */
+int32_t ow_movie_place(int32_t x, int32_t y, int32_t w, int32_t h,
+                       const int32_t *state, const ow_movie_format *fmt,
+                       const ow_mci_ops *mci, const ow_sound_ops *ops)
+{
+    char reply[257] = { 0 }, command[128];
+    const char *p = reply;
+    int32_t i, sw, sh;
+    (void)snd_call(ops, 0x4E72C8, x, y, w);
+    (void)snd_call(ops, 0x4E72D4, 0, y, w);
+    (void)mci->cmd("where mov source", reply, 256, 0);
+    for (i = 0; i < 2; ++i) {
+        while (*p == ' ')
+            ++p;
+        while (*p && *p != ' ')
+            ++p;
+    }
+    sw = movie_dimension(&p);
+    sh = movie_dimension(&p);
+    if (w == -1)
+        w = sw;
+    if (h == -1)
+        h = sh;
+    if (state[2] == 1) {
+        w = (int32_t)((uint32_t)w * 2);
+        h = (int32_t)((uint32_t)h * 2);
+    }
+    fmt->place(command, x, y, w, h);
+    return mci->cmd(command, NULL, 0, 0);
+}
+
+static void movie_drop_alias(int32_t *state, const ow_mci_ops *mci)
+{
+    if (state[1] == 1)
+        (void)mci->cmd("close mov", NULL, 0, 0);
+    state[1] = state[0] = 0;
+}
+
+/* 0x500340. Try the original name before the search directories.
+ * The GOG paths use 300-byte buffers. Skip a failed path join
+ * instead of submitting stale stack data to MCI. */
+int32_t ow_movie_open(const char *path, int32_t x, int32_t y, int32_t w,
+                      int32_t h, const ow_movie_globals *g,
+                      const ow_movie_format *fmt, const ow_mci_ops *mci,
+                      const ow_sound_ops *ops)
+{
+    int32_t parent, r, i;
+    char full[300], command[400];
+    if (g->state[1])
+        movie_drop_alias(g->state, mci);
+    if (!path)
+        return 1;
+    for (i = 0; i < (int32_t)sizeof full && path[i]; ++i)
+        ;
+    if (i == (int32_t)sizeof full)
+        return 1;
+    parent = ow_window_handle(g->window);
+    fmt->open(command, path, parent);
+    r = mci->cmd(command, NULL, 0, 0);
+    for (i = 0; r && i < g->search->count; ++i) {
+        if (movie_call(ops, 0x4CEC10, (int32_t)(uintptr_t)full, sizeof full,
+                       (int32_t)(uintptr_t)g->search->dirs[i],
+                       (int32_t)(uintptr_t)path, 0))
+            continue;
+        fmt->open(command, full, parent);
+        r = mci->cmd(command, NULL, 0, 0);
+    }
+    if (r) {
+        g->state[1] = 0;
+        return 1;
+    }
+    g->state[1] = 1;
+    (void)movie_call(ops, 0x5001E4, x, y, w, h, 0);
+    (void)mci->cmd("window mov state show", NULL, 0, 0);
+    command[0] = command[256] = 0;
+    r = mci->cmd("status mov window handle", command, 256, 0);
+    if (!r)
+        *g->child = snd_call(ops, 0x4F396B, (int32_t)(uintptr_t)command, 0, 0);
+    else {
+        fmt->error(r, command, 1);
+        (void)movie_call(ops, 0x5023B0, 0, 0, (int32_t)(uintptr_t)command, 0, 2);
+        g->state[1] = 0;
+    }
+    return g->state[1] == 0;
+}
+
+/* 0x500764. Bit 0 opens the AVI device, bit 1 runs a movie,
+ * bit 2 closes the device, and bit 4 suppresses skipping.
+ * A failed play leaves the alias active until a close request. */
+int32_t ow_movie_play(const char *path, int32_t x, int32_t y, int32_t w,
+                      int32_t h, int32_t flags, const ow_movie_globals *g,
+                      const ow_mci_ops *mci, const ow_sound_ops *ops)
+{
+    int32_t result = 0, err;
+    int32_t *s = g->state;
+    ow_movie_control control;
+    if ((uint8_t)snd_call(ops, 0x4E729C, (int32_t)(uintptr_t)path, 0, w))
+        return 0;
+    if (flags & 1) {
+        (void)snd_call(ops, 0x4E7B10, 0, 0, 0);
+        s[3] = mci->cmd("open avivideo", NULL, 0, 0) == 0;
+    }
+    if ((flags & 2) && s[3]) {
+        (void)snd_call(ops, 0x4CDC24, 0, 0, 0);
+        err = movie_call(ops, 0x500340, (int32_t)(uintptr_t)path,
+                         x, y, w, h);
+        if (!err) {
+            control.window = g->window;
+            control.volume = g->volume;
+            control.playing = s;
+            if (!ow_movie_start(1, &control, mci, ops)) {
+                result = snd_call(ops, 0x5009E8, (flags & 16) == 0, 0, 0);
+                if (!result)
+                    (void)ow_movie_seek(1, &control, mci);
+                movie_drop_alias(s, mci);
+            }
+        }
+    }
+    if ((flags & 4) && s[3]) {
+        s[3] = 0;
+        movie_drop_alias(s, mci);
+        (void)mci->cmd("close avivideo", NULL, 0, 0);
+    }
+    return result;
+}
+
+/* 0x4CDC04 takes only AL but returns the whole input register. */
+int32_t ow_input_set_keyboard_flag(int32_t eax, uint8_t *flag)
+{
+    if ((uint8_t)eax <= 1)
+        *flag = (uint8_t)eax;
+    return eax;
+}
+
+/* 0x4828A8 copies forward through the first NUL. */
+int32_t ow_environment_name(char *out, const char *name)
+{
+    while ((*out++ = *name++) != 0) {
+    }
+    return 1;
+}
+
+/* 0x48D85C returns the slot address even when the handle is null. */
+int32_t *ow_font_slot(int32_t eax, int32_t *fonts)
+{
+    uint8_t slot = (uint8_t)eax;
+    return slot < 3 ? fonts + slot : NULL;
+}
+
+/* 0x490DB0. X and Y additions wrap at 32 bits. */
+void ow_control_rect(uint8_t *record, int32_t x, int32_t y,
+                     int32_t width, int32_t height)
+{
+    uint32_t left = (uint32_t)x, top = (uint32_t)y;
+    uint32_t right = left + (uint32_t)width, bottom = top + (uint32_t)height;
+    uint32_t corners[8], value;
+    corners[0] = corners[2] = left;
+    corners[1] = corners[7] = top;
+    corners[3] = corners[5] = bottom;
+    corners[4] = corners[6] = right;
+    memcpy(record + 0x38, corners, sizeof corners);
+    value = 1;
+    memcpy(record + 0x88, &value, 4);
+    value = 4;
+    memcpy(record + 0x30, &value, 4);
+}
+
+/* 0x4CDC1C changes AL only. */
+int32_t ow_input_keyboard_flag(int32_t eax, uint8_t flag)
+{
+    return (int32_t)(((uint32_t)eax & ~255u) | flag);
+}
+
+/* 0x4DCF1C samples the mode once. Mode 3 refreshes both banks,
+ * but only the first bank reaches the merged table. */
+int32_t ow_input_merge_keys(int32_t eax, uint8_t *block, int32_t mode,
+                            const ow_sound_ops *ops)
+{
+    if ((uint32_t)mode > 3u)
+        return eax;
+    if (mode == 1 || mode == 3)
+        eax = snd_call(ops, 0x4DCBEC, eax, mode, 0);
+    if (mode == 0 || mode == 3)
+        (void)snd_call(ops, 0x4DCAA0, eax, mode, 0);
+    memcpy(block + 0x200, block + ((mode == 1 || mode == 2) ? 0x100 : 0), 0x100);
+    return 0x100;
+}
+
+/* 0x4F3870 through 0x4F38FB. The four entries at 0x4F3860 and
+ * the out-of-range path converge at the second status query. */
+int32_t ow_input_keyboard(int32_t eax, uint8_t *pause_key,
+                          int16_t (*async_key)(int32_t key),
+                          const ow_sound_ops *ops)
+{
+    int32_t r;
+    (void)snd_call(ops, 0x4D98D4, eax, 0, 0);
+    r = snd_call(ops, 0x4CD890, 1, 0, 0);
+    if ((uint8_t)r == 1)
+        (void)snd_call(ops, 0x4DCFA4, r, 0, 0);
+    r = snd_call(ops, 0x4CD890, 1, 0, 0);
+    if ((uint8_t)r != 1)
+        return r;
+    (void)snd_call(ops, 0x4DCF1C, r, 0, 0);
+    *pause_key = (uint8_t)(((uint16_t)async_key(0x13) & 0x8001u) != 0);
+    if ((uint16_t)async_key(0x2C) & 0x8001u)
+        (void)snd_call(ops, 0x4DD09C, 0x54, 0, 0);
+    r = async_key(0x79);
+    if ((uint16_t)r & 0x8001u)
+        r = snd_call(ops, 0x4DD09C, 0x44, 0, 0);
+    return snd_call(ops, 0x4CDC1C, r, 0, 0);
+}
+
+/* 0x50FF60. A lost device gets one Acquire and no retry. Until a
+ * successful GetDeviceState the old sample stays in place. */
+int32_t ow_pointer_refresh(uint8_t *device, const ow_pointer_ops *ops)
+{
+    uint8_t state[16];
+    int32_t r;
+    if (!rd32(device + 0x27C))
+        return (int32_t)(uintptr_t)device;
+    r = ops->get_state(rd32(device + 4), state);
+    if (r != 0) {
+        if ((uint32_t)r == 0x8007001Eu || (uint32_t)r == 0x8007000Cu) {
+            uint32_t handle = rd32(device + 4);
+            wr32(device, 0x278, 0);
+            r = ops->acquire(handle);
+            if (!r)
+                wr32(device, 0x278, 1);
+            /* Failure calls a bare ret at 0x4CDDF0. */
+        }
+        return r;
+    }
+    memcpy(device + 0x288, state, 12);
+    memcpy(device + 0x284, state + 12, 4);
+    wr32(device, 0x294, 0);
+    /* EAX holds Z with AL replaced by button 3. */
+    return (int32_t)((rd32(state + 8) & 0xFFFFFF00u) | state[15]);
+}
+
+/* 0x51001C/0x510058. Both constants at 0x525200/4 are binary32
+ * 0x3E4CCCCD. 0x4CDF84 truncates before the signed dword store. */
+int32_t ow_pointer_axis(const uint8_t *device, unsigned axis)
+{
+    long double value;
+    if (axis > 1 || !rd32(device + 0x27C))
+        return 0;
+    value = (long double)(int32_t)rd32(device + 0x298 + 4 * axis)
+          * 0.20000000298023223876953125L
+          * (int32_t)rd32(device + 0x288 + 4 * axis);
+    if (value >= 2147483648.0L || value <= -2147483648.0L)
+        return (int32_t)0x80000000u;
+    return (int32_t)value;
+}
+
+/* 0x5100F4/0x510134/0x510114. The middle getter alone skips
+ * zeroing EDX on the inactive path. */
+int32_t ow_pointer_button(const uint8_t *device, unsigned button, int32_t edx)
+{
+    if (button > 2 || !rd32(device + 0x27C))
+        return button == 1 ? edx : 0;
+    return device[0x284 + button] & 0x80;
+}
+
+/* 0x4F3CBC. The wait expires only on a strictly greater signed
+ * difference. Sampling resumes on the following invocation. */
+int32_t ow_input_pointer(int32_t edx, const ow_input_pointer_globals *g,
+                         const ow_sound_ops *ops)
+{
+    int32_t *t = g->timing;
+    int32_t r = snd_call(ops, 0x4CD890, 2, edx, 0);
+    unsigned i;
+    if ((uint8_t)r != 1)
+        return r;
+    if (snd_call(ops, 0x4D94F8, r, edx, 0)) {
+        edx = 0;
+        t[3] = 0;
+    }
+    if (t[3]) {
+        r = g->tick();
+        t[1] = r;
+        r = (int32_t)((uint32_t)r - (uint32_t)t[0]);
+        t[2] = r;
+        if (r > *g->delay)
+            t[3] = 0;
+        return r;
+    }
+    (void)snd_call(ops, 0x50FF60, g->device, edx, 0);
+    /* Test each sign independently, reading again for the magnitude.
+     * Unmatched directions retain their bytes. CDQ leaves the sign in
+     * EDX, observable by the inactive middle button getter. */
+    for (i = 0; i < 4; ++i) {
+        r = i < 2 ? snd_call(ops, 0x51001C, g->device, edx, 0)
+                  : snd_call(ops, 0x510058, g->device, edx, 0);
+        if ((i & 1) ? r < 0 : r > 0) {
+            r = i < 2 ? snd_call(ops, 0x51001C, g->device, edx, 0)
+                      : snd_call(ops, 0x510058, g->device, edx, 0);
+            edx = r < 0 ? -1 : 0;
+            g->values[i] = (uint8_t)(r < 0 ? 0u - (uint32_t)r : (uint32_t)r);
+        }
+    }
+    g->values[4] = (uint8_t)snd_call(ops, 0x5100F4, g->device, edx, 0);
+    g->values[5] = (uint8_t)snd_call(ops, 0x510134, g->device, edx, 0);
+    r = snd_call(ops, 0x510114, g->device, edx, 0);
+    g->values[6] = (uint8_t)r;
+    r = snd_call(ops, 0x4D94F8, r, edx, 0);
+    if (!r) {
+        t[3] = 1;
+        r = g->tick();
+        t[0] = r;
+    }
+    return r;
+}
+
+/* DirectInput joystick state at device+0x274. Poll's result is
+ * discarded. GetDeviceState reports whether to try Acquire once.
+ * The common error target at 0x4CDDF0 is a single ret. */
+int32_t ow_joystick_refresh(uint8_t *device, const ow_joystick_ops *ops)
+{
+    int32_t hr;
+    if (!rd32(device + 0x2C8))
+        return (int32_t)(uintptr_t)device;
+    (void)ops->poll((void *)(uintptr_t)rd32(device));
+    hr = ops->get_state((void *)(uintptr_t)rd32(device), 0x50,
+                        device + 0x274);
+    if ((uint32_t)hr == 0x8007001Eu || (uint32_t)hr == 0x8007000Cu) {
+        wr32(device, 0x2C4, 0);
+        hr = ops->acquire((void *)(uintptr_t)rd32(device));
+        if (hr == 0)
+            wr32(device, 0x2C4, 1);
+    }
+    return hr;
+}
+
+int32_t ow_joystick_button(const uint8_t *device, int32_t index)
+{
+    return (uint32_t)index < 32u && device[0x2A4 + index] != 0;
+}
+
+/* The directional accessors share the xor al,al at 0x502AF4.
+ * Negative directions use MUL AH with AH=255, replacing all of
+ * AX, even when the axis is zero. Other paths only replace AL. */
+int32_t ow_joystick_axis(const uint8_t *device, unsigned direction)
+{
+    uint32_t reg = (uint32_t)(uintptr_t)device;
+    int32_t value = (int32_t)rd32(device + 0x274 + (direction / 2) * 4);
+    if (direction & 1) {
+        if (value <= 0)
+            return (int32_t)((reg & 0xFFFF0000u) | (uint8_t)value * 255u);
+        return (int32_t)(reg & ~255u);
+    }
+    return (int32_t)((reg & ~255u) | (value < 0 ? 0u : (uint8_t)value));
+}
+
+int32_t ow_joystick_pov(const uint8_t *device, int32_t index, int32_t angle)
+{
+    int32_t pos;
+    if ((uint32_t)index >= 4u)
+        return 0;
+    pos = (int32_t)rd32(device + 0x294 + index * 4);
+    return angle == -1 ? pos : pos == angle;
+}
+
+const uint8_t *ow_joystick_caps(const uint8_t *device)
+{
+    return device + (0x314u + rd32(device + 0x2CC) * 0x5098u);
+}
+
+int32_t ow_joystick_button_count(const uint8_t *device)
+{
+    return (int32_t)rd32(ow_joystick_caps(device) + 0x214);
+}
+
+/* 0x4E6994. Output slots at 0x12D8348 are one-based. The original
+ * unrolls button reads in groups ending at 4, 10, 18 and 32.
+ * In menu mode the first call starts a timer. A call beyond the
+ * interval only arms the *next* refresh. */
+int32_t ow_input_joystick(uint8_t *out, uint8_t *device,
+                          const int32_t *interval, int32_t (*tick)(void),
+                          const ow_sound_ops *ops)
+{
+    static const int32_t angles[5] = { 0, 18000, 27000, 9000, 65535 };
+    int i, limit;
+    int32_t r = snd_call(ops, 0x4CD890, 4, 0, 0);
+    if ((uint8_t)r != 1)
+        return r;
+    if (snd_call(ops, 0x4D94F8, r, 0, 0) || out[0x64])
+        wr32(out, 0x60, 0);
+    if (rd32(out + 0x60)) {
+        uint32_t now = (uint32_t)tick();
+        wr32(out, 0x58, now);
+        r = (int32_t)(now - rd32(out + 0x54));
+        wr32(out, 0x5C, (uint32_t)r);
+        if (r > *interval)
+            wr32(out, 0x60, 0);
+        return r;
+    }
+    (void)snd_call(ops, 0x502A58, (int32_t)(uintptr_t)device, 0, 0);
+    r = ow_joystick_button_count(device);
+    limit = r > 18 ? 32 : r > 10 ? 18 : r > 4 ? 10 : 4;
+    for (i = 0; i < limit; ++i)
+        out[1 + i] = (uint8_t)ow_joystick_button(device, i);
+    for (i = 0; i < 12; ++i)
+        out[33 + i] = (uint8_t)ow_joystick_axis(device, i);
+    if (rd32(ow_joystick_caps(device) + 0x23C)) {
+        for (i = 0; i < 5; ++i)
+            out[45 + i] = (uint8_t)ow_joystick_pov(device, 0, angles[i]);
+    }
+    r = snd_call(ops, 0x4D94F8, (int32_t)(uintptr_t)device, 0, 0);
+    if (!r) {
+        wr32(out, 0x60, 1);
+        r = tick();
+        wr32(out, 0x54, (uint32_t)r);
+    }
+    return r;
+}
+
+/* 0x4CDD80 through the ret at 0x4CDDE4. The poll stages run by
+ * VA so that each can be exercised or replaced independently. */
+int32_t ow_input_poll(int32_t *toggle, const ow_sound_ops *ops)
+{
+    int32_t old;
+    int32_t r = snd_call(ops, 0x4D94F8, 0, 0, 0);
+    if (r == 0)
+        r = snd_call(ops, 0x4DD008, r, 0, 0); /* via 0x4F37E8 */
+    /* The other branch calls a bare ret at 0x4F37DC. */
+    r = snd_call(ops, 0x4DD3F4, r, 0, 0);
+    r = snd_call(ops, 0x4DCFD0, r, 0, 0); /* via 0x4F37E0 */
+    r = snd_call(ops, 0x4F3AFC, r, 0, 0);
+    r = snd_call(ops, 0x4E5D08, r, 0, 0);
+    r = snd_call(ops, 0x4F3870, r, 0, 0);
+    r = snd_call(ops, 0x4F3CBC, r, 0, 0);
+    (void)snd_call(ops, 0x4E6994, r, 0, 0);
+    r = snd_call(ops, 0x4DD090, 0x29, 0, 0);
+    if ((uint8_t)r == 0)
+        return r;
+    old = *toggle;
+    *toggle = (int32_t)(1u - (uint32_t)old);
+    return snd_call(ops, 0x4DD108, 0x29, old, 0);
+}
+
+/* Keyboard binding 0x4F380C. The status in BL accumulates across
+ * both slots. Even an unpressed second key can be cleared when the
+ * first matched. The game reloads the scan after the mode query. */
+int32_t ow_binding_keyboard(int32_t binding, const uint8_t *table,
+                            const ow_sound_ops *ops)
+{
+    unsigned i;
+    uint8_t bits = 0;
+    int32_t result = 0;
+    table += 2 * (uint8_t)binding;
+    for (i = 0; i < 2; ++i) {
+        result = table[i];
+        if (!result)
+            continue;
+        result = snd_call(ops, 0x4DD090, result, i, 0);
+        bits |= (uint8_t)result;
+        if (bits) {
+            result = snd_call(ops, 0x4D94F8, result, i, 0);
+            if (result)
+                result = snd_call(ops, 0x4DD108, table[i], i, 0);
+        }
+    }
+    return (result & ~255) | bits;
+}
+
+/* Pointer and joystick bindings share an identical selection rule
+ * at 0x4F3C7C and 0x4E6960 with separate one-byte mapping tables. */
+int32_t ow_binding_device(int32_t binding, const uint8_t *table,
+                          uint8_t *values, const ow_sound_ops *ops)
+{
+    unsigned code = table[(uint8_t)binding];
+    int32_t mode;
+    uint8_t value;
+    if (!code)
+        return 0;
+    value = values[code];
+    mode = snd_call(ops, 0x4D94F8, code, 0, code);
+    if (mode)
+        values[code] = 0;
+    return (mode & ~65535) | value;
+}
+
+/* 0x4DD250 sets EAX to 256 before inserting AL, including on
+ * the empty path. Scan zero and no scan have identical results. */
+int32_t ow_input_first_key(const uint8_t *merged)
+{
+    unsigned i;
+    for (i = 0; i < 256; ++i)
+        if (merged[i])
+            return (int32_t)(256 + i);
+    return 256;
+}
+
+int32_t ow_input_clear_merged_key(int32_t key, uint8_t *merged)
+{
+    key = (uint8_t)key;
+    merged[key] = 0;
+    return key;
+}
+
+/* Binding 7 asks for one active control per device. */
+int32_t ow_binding_first_key(const ow_sound_ops *ops)
+{
+    int32_t r = snd_call(ops, 0x4CD890, 1, 0, 0);
+    return (uint8_t)r == 1 ? snd_call(ops, 0x4DD250, r, 0, 0) : r & ~255;
+}
+
+int32_t ow_binding_first_pointer(const uint8_t *device, int32_t edx,
+                                 const ow_sound_ops *ops)
+{
+    int32_t r = snd_call(ops, 0x4CD890, 2, 0, 0);
+    unsigned i;
+    if ((uint8_t)r != 1)
+        return r & ~255;
+    /* XOR DL,DL keeps the upper bits. The inactive middle
+     * button getter returns that EDX rather than zero. */
+    for (i = 0; i < 3; ++i) {
+        r = ow_pointer_button(device, i, edx & ~255);
+        if (r)
+            return (r & ~255) | (5 + i);
+    }
+    return 0;
+}
+
+/* 0x4E6354 first tests the four cardinal angles. Each enabled
+ * group can override the previous selection with its first match.
+ * The group limits here differ from the polling limits. */
+int32_t ow_binding_first_joystick(const uint8_t *device,
+                                  const ow_sound_ops *ops)
+{
+    static const int32_t angles[4] = {0, 18000, 27000, 9000};
+    static const int groups[5] = {0, 4, 8, 20, 32};
+    int32_t r = snd_call(ops, 0x4CD890, 4, 0, 0);
+    int i, j, selected = 0;
+    int32_t buttons;
+    if ((uint8_t)r != 1)
+        return r & ~255;
+    if (rd32(ow_joystick_caps(device) + 0x23C)) {
+        for (i = 0; i < 4; ++i) {
+            if (ow_joystick_pov(device, 0, angles[i])) {
+                selected = 45 + i;
+                break;
+            }
+        }
+    }
+    buttons = ow_joystick_button_count(device);
+    for (j = 0; j < 4 && (j == 0 || buttons > groups[j]); ++j) {
+        for (i = groups[j]; i < groups[j + 1]; ++i) {
+            if (ow_joystick_button(device, i)) {
+                selected = i + 1;
+                break;
+            }
+        }
+    }
+    return selected;
 }
 
 /* input_state (0x4CDC84) - see header comment. */
@@ -4487,7 +6626,7 @@ int32_t ow_ui_message_box_res(int32_t which,
     char body[0x320];
     int32_t idx = (int8_t)which;
     const void *slot = title;
-    int32_t dlg;
+    int32_t saved_mode;
     int32_t hwnd;
     int32_t brush;
     int32_t loaded;
@@ -4499,12 +6638,12 @@ int32_t ow_ui_message_box_res(int32_t which,
         (int32_t)g->table[idx * 3 + 2], body, 0x320, &slot,
         sops);
     slot = NULL;
-    dlg = ops->dialog_create(loaded);
-    (void)ops->dialog_run(0);
+    saved_mode = ops->get_display_state(loaded);
+    (void)ops->set_display_state(0);
     hwnd = ops->dialog_hwnd();
     brush = ops->set_class_long(hwnd, -10,
                                 ops->get_stock_object(4));
-    (void)ops->dialog_run(dlg);
+    (void)ops->set_display_state(saved_mode);
     (void)ops->set_class_long(hwnd, -10, brush);
     return brush;
 }
@@ -5560,6 +7699,60 @@ int32_t ow_time_now_us(const ow_time_globals *g,
     return (int32_t)((uint32_t)ops->time_get_time() * 1000u);
 }
 
+/* The two callers ignore EAX. The opening loads of the old interval
+ * and raw FPS at 0x4CC39A/0x4CC3A0 are overwritten before use. */
+void ow_frame_clock_update(const ow_frame_clock_globals *g,
+                           const ow_time_ops *ops)
+{
+    uint32_t now = (uint32_t)ow_time_now_us(&g->time, ops);
+    uint32_t elapsed = now - *g->baseline_us;
+    uint32_t cap = *g->cap;
+    uint32_t fps, scale, ticks;
+
+    *g->sample_us = now;
+    *g->baseline_us = now;
+    /* 0x4CC22E..0x4CC240 initializes a zero display rate to 70.
+     * Guard invalid uninitialized input and an impossible >1 MHz
+     * display rate here too, so the portable core never divides by 0. */
+    if (cap == 0)
+        cap = 70;
+    if (elapsed == 0) {
+        elapsed = 1000000u / cap;
+        if (elapsed == 0)
+            elapsed = 1;
+    }
+    fps = 1000000u / elapsed;
+    *g->previous_scale = *g->scale;
+    scale = fps > 12u ? fps : 12u;
+    if (scale > cap)
+        scale = cap;
+    ticks = 70u / scale;
+    *g->scale = scale;
+    *g->ticks = ticks != 0 ? ticks : 1u;
+
+    /* 0x5246F4 and 0x5246FC are doubles. Convert the unsigned
+     * interval once per result, with no intermediate float rounding. */
+    *g->frames_60hz = (float)((double)elapsed * 0.00006);
+    if (*g->frames_60hz == 0.0f)
+        *g->frames_60hz = 0.01f;
+    *g->seconds = (float)((double)elapsed * 0.000001);
+    if (*g->seconds == 0.0f)
+        *g->seconds = 0.01f;
+    if (*g->seconds > 0.5f)
+        *g->seconds = 0.5f;
+    ++*g->frame_count;
+    *g->fps = fps;
+    *g->elapsed_us = elapsed;
+}
+
+/* 0x4CC5DC divides one million by an unsigned microsecond
+ * interval. A zero interval uses the cap before the signed floor. */
+int32_t ow_frame_rate(uint32_t elapsed, int32_t cap)
+{
+    int32_t rate = elapsed ? (int32_t)(1000000u / elapsed) : cap;
+    return rate > 0 ? rate : 1;
+}
+
 /* batch 119: net_init (0x4D9CB0) + shutdown + name. */
 static int32_t ow_net_new_ctor(const ow_d3d_ops *ops,
                                int32_t size, uint32_t ctor_va,
@@ -6051,6 +8244,54 @@ int32_t ow_player_take_hit(uint8_t *unit, int32_t edx_in,
         hud_wr16(tgt, 0xE8, hud_rd16(unit, 0x2A8));
     }
     return eax;
+}
+
+/* 0x4556F8 tail-calls 0x4F70C4. The packed match options
+ * below use 0x4F7140 and 0x4F713C on the same object. */
+int32_t ow_net_mode(const uint8_t *settings)
+{
+    int32_t mode;
+    memcpy(&mode, settings + 0x54, sizeof mode);
+    return mode;
+}
+
+static uint32_t net_rule_mask(ow_net_rule field)
+{
+    if (field == OW_NET_SCORE)
+        return 0x7FFu;
+    return field < OW_NET_SCORE ? 0xFFu : 1u;
+}
+
+uint32_t ow_net_rule_read(const uint8_t *settings, ow_net_rule field)
+{
+    uint32_t word, value;
+    memcpy(&word, settings + 0x68, sizeof word);
+    value = (word >> field) & net_rule_mask(field);
+    return field == OW_NET_SCORE ? 10u * value : value;
+}
+
+uint8_t *ow_net_rule_write(uint8_t *settings, ow_net_rule field, int32_t value)
+{
+    uint32_t word, mask = net_rule_mask(field);
+    /* The IDIV at 0x45587F precedes masking, including for negatives. */
+    if (field == OW_NET_SCORE)
+        value /= 10;
+    memcpy(&word, settings + 0x68, sizeof word);
+    word = (word & ~(mask << field)) | (((uint32_t)value & mask) << field);
+    memcpy(settings + 0x68, &word, sizeof word);
+    return settings; /* 0x4F713C leaves the object in EAX. */
+}
+
+/* 0x455730 distinguishes a present slot with a zero dword at +0x10
+ * from a missing id. The slot order need not match the player ids. */
+int32_t ow_net_slot_status(int32_t id, const uint8_t *session)
+{
+    const uint8_t *slot = ow_net_find_slot_4f5b44(session, id);
+    uint32_t state;
+    if (!slot)
+        return 0;
+    memcpy(&state, slot + 0x10, sizeof state);
+    return state ? 1 : 2;
 }
 
 /* batch 122: net_player_present_455704 (0x455704). */
@@ -6941,6 +9182,28 @@ static void lt_player_view(const ow_mission_run_ops *ops, uint8_t *out)
     (void)lt_call(ops, 0x474CC0, player, edx, 0, 0);
 }
 
+/* 0x47A5C5 and 0x47A615. While the key latch is disarmed
+ * the second sample decides whether it can be rearmed. */
+void ow_mission_pause_poll(const ow_mission_run_globals *g,
+                           const ow_mission_run_ops *ops)
+{
+    int32_t act = lt_call(ops, 0x4F3858, 0, 0, 0, 0)
+        & 0xFF;
+    if (act != 0 && lt_rd(g->st29, 0x10) != 0) {
+        if (lt_rd(g->lb, 0) != 0) {
+            lt_wr(g->lb, 0, 0);
+            (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+        } else if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0)
+                   == 0) {
+            lt_wr(g->lb, 0, 1);
+        }
+        lt_wr(g->st29, 0x10, 0);
+    } else if (lt_rd(g->st29, 0x10) == 0
+               && (lt_call(ops, 0x4F3858, 0, 0, 0, 0) & 0xFF) == 0) {
+        lt_wr(g->st29, 0x10, 1);
+    }
+}
+
 int32_t ow_mission_run(const ow_mission_run_globals *g,
                              const ow_mission_run_ops *ops,
                              const ow_string_load_ops *sops)
@@ -7035,7 +9298,7 @@ int32_t ow_mission_run(const ow_mission_run_globals *g,
         lt_wr(loc, 0x8B0, t);
     }
     if (lt_call(ops, 0x4555D0, 0, 0, 0, 0) != 0) {
-        (void)lt_call(ops, 0x4F70D8, *g->net_eaa8, 3, 0, 0);
+        net_set_field5c(*g->net_eaa8, 3);
         (void)lt_call(ops, 0x4DA91C, g->net_obj, 0, 0, 0);
     }
     (void)lt_call(ops, 0x4DB2D8, g->net_obj, 0, 0x15E,
@@ -7043,7 +9306,8 @@ int32_t ow_mission_run(const ow_mission_run_globals *g,
     (void)lt_call(ops, 0x4201A4, 0, 0, 0, 0);
     (void)lt_call(ops, 0x4552A4, 0, 0xA, 0, 0);
     (void)lt_call(ops, 0x4E0704, 0, 0, 0, 0);
-    lt_wr(loc, 8, 0x3EC);
+    /* EDX = 10 at 0x479408 survives 0x4552A4 and 0x4E0704. */
+    lt_wr(loc, 8, 0xA);
     lt_wr(loc, 0xC, 0x15E);
     lt_wr(loc, 0x10, 0x12C);
     lt_wr(loc, 0x14, 0x14);
@@ -7051,7 +9315,7 @@ int32_t ow_mission_run(const ow_mission_run_globals *g,
         int32_t st[1];
         st[0] = 0x14;
         (void)lt_call_s(ops, 0x490DB0,
-                        (int32_t)(uintptr_t)loc, 0x3EC, 0x15E,
+                        (int32_t)(uintptr_t)loc, 0xA, 0x15E,
                         0x12C, st, 1);
         (void)lt_call_s(ops, 0x4A4710,
                         (int32_t)(uintptr_t)loc, 0xA, 0x15E,
@@ -7217,8 +9481,7 @@ brief_setup:
                 (void)lt_call(ops, 0x4D99B4, 0, 0, 0, 0);
                 r = lt_call(ops, 0x4555D0, 0, 0, 0, 0);
                 if (r != 0) {
-                    (void)lt_call(ops, 0x4F70D8,
-                                  *g->net_eaa8, 1, 0, 0);
+                    net_set_field5c(*g->net_eaa8, 1);
                     (void)lt_call(ops, 0x4DA91C, g->net_obj,
                                   0, 0, 0);
                 }
@@ -7559,20 +9822,7 @@ brief_setup:
         (void)lt_call(ops, 0x472594, 0, 0, 0, 0);
         if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF)
             == 0) {
-            int32_t act = lt_call(ops, 0x4F3858, 0, 0, 0, 0)
-                & 0xFF;
-            if (act != 0 && lt_rd(g->st29, 0x10) != 0) {
-                if (lt_rd(g->lb, 0) != 0) {
-                    lt_wr(g->lb, 0, 0);
-                    (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
-                } else if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0)
-                           == 0) {
-                    lt_wr(g->lb, 0, 1);
-                }
-                lt_wr(g->st29, 0x10, 0);
-            } else if (lt_rd(g->st29, 0x10) == 0 && act == 0) {
-                lt_wr(g->st29, 0x10, 1);
-            }
+            ow_mission_pause_poll(g, ops);
             if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0) != 0
                 && lt_rd(g->lb, 4) == 0) {
                 lt_wr(g->lb, 0, lt_rd(g->lb, 4));
@@ -7603,16 +9853,12 @@ brief_setup:
                 (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
             }
             if (lt_rd(g->lb, 8) == 0
-                && lt_call(ops, 0x4F8B58, g->joy_obj, 0, 0,
-                           0)
-                    == 0) {
+                && ow_window_active(g->window) == 0) {
                 lt_wr(g->lb, 8, 1);
                 lt_wr(g->lb, 0xC, 1);
                 (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
             } else if (lt_rd(g->lb, 8) == 1
-                       && lt_call(ops, 0x4F8B58, g->joy_obj,
-                                  0, 0, 0)
-                           != 0) {
+                       && ow_window_active(g->window) != 0) {
                 lt_wr(g->lb, 8, 0);
                 lt_wr(g->lb, 0xC, 0);
                 (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
@@ -7644,14 +9890,10 @@ brief_setup:
                 (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
             }
             if (lt_rd(g->lb, 0xC) == 0
-                && lt_call(ops, 0x4F8B58, g->joy_obj, 0, 0,
-                           0)
-                    == 0) {
+                && ow_window_active(g->window) == 0) {
                 lt_wr(g->lb, 0xC, 1);
             } else if (lt_rd(g->lb, 0xC) == 1
-                       && lt_call(ops, 0x4F8B58, g->joy_obj,
-                                  0, 0, 0)
-                           != 0) {
+                       && ow_window_active(g->window) != 0) {
                 lt_wr(g->lb, 0xC, 0);
             }
         }
@@ -7875,7 +10117,7 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
     *g->display_slot = g->display_obj;
     err = ld_regs(ops, 0x4EE4AC, g->display_dev, 0, 0, 0);
     if (err == 0) {
-        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 0, 0x1E0, 0x10);
+        display_set_field6c(g->display_dev, 0);
         err = ld_regs(ops, 0x4EED54, g->display_dev, 0x280, 0x1E0,
                       0x10);
         if (err == 0) {
@@ -8097,7 +10339,7 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
             (float)((2.0 * (double)fb / (double)fa) / (double)fc),
             fb, fa);
         (void)ld_regs(ops, 0x4EE4AC, g->display_dev, 1, 0, 0);
-        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 1, 0, 0);
+        display_set_field6c(g->display_dev, 1);
         ops->call0(0x46D580);
         (void)ld_regs(ops, 0x48CFB0, ld_ptr(world), 1, 0, 0);
         (void)ld_regs(ops, 0x48C6A8, flag1, ld_ptr(units_name), 0, 0);
