@@ -27,6 +27,40 @@ the file hashes. The ordinary DLL in `careDelivery` passed the
 build and its companion suites. The playtests used separate
 diagnostic DLLs.
 
+### Recorded run
+
+The [one-minute video](https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88)
+and the two README screenshots come from a separate native Windows
+run on 12 December 2026 with the fixes in `6371f90`. The diagnostic
+DLL loaded Mik01 directly and supplied movement keys as described
+below. It recorded the game's windowed software surface at display
+object +0x14 before each call to `0x4E74C0`. All 1,849 reads returned
+success at 640 × 480 in RGB565. The MP4 contains every frame in order
+at the measured average rate over 60.03 seconds. Audio was not captured.
+The two PNGs were exported directly from the frame data before video
+encoding. Game footage is from Outwars (SingleTrac / Microsoft, 1998).
+
+| Evidence | Frame | SHA-256 |
+| --- | ---: | --- |
+| [Route instructions](https://github.com/user-attachments/assets/4fb7d93f-daf0-45f0-b980-0b94ca33ef5d) | 325 | `e37deabc6a6468fabd75ee8c3d45b261635a5f55dd12c91dd9697ba3de79b094` |
+| [Mission complete](https://github.com/user-attachments/assets/a8aa9139-27b4-4979-aa1a-ed444f2186b1) | 1495 | `170476d4cd1807a7aa5bf967305e3a0ca81508ac13627da5e27a32f0791537fb` |
+| [Full recording](https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88) | 1–1849 | `07f17293178a086501fb363630d05997a7e95996eac167ef9ed327705e14cbac` |
+
+In the local `careFilmed` run, `owhook.log` lists 439 installs and
+100,000 cell comparisons with zero mismatches. At frame 1490 the game
+queued the full 720-tick delay. These lines from `trace.txt` show the
+event and the result after the countdown.
+
+```text
+SIM ms=51890 f=1490 ticks=2986 poll=1490 draw=1489 xy=42652,63599,4288 rot=0,0,1332 hp=47 armor=21 live=16384001 gate=0,0,0,0 q=1,720 win=1,1 key=1
+END ms=63500 f=1849 ticks=3704 poll=1849 draw=1849 xy=42893,63453,4288 rot=0,0,1332 hp=47 armor=21 live=6553601 gate=0,0,0,0 q=0,0 win=1,1 key=0
+RESULT ret=4 AL=4 setup=0
+```
+
+`end.json` records process exit 0 with no forced stop. The recording
+DLL SHA-256 was `64fb570109c20705352cbacefeb8c46f6a9aa7a029f1762c0d4bfe60780cd491`.
+The Direct3D results below come from different runs.
+
 ### Reproducing the route
 
 These were instrumented runs in an isolated copy of GOG 1.0

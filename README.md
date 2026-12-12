@@ -2,9 +2,25 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
+## Mik01 on native Windows
+
+[**Watch the full mission run**](https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88) · 1 minute, silent · [Test details and file hashes](docs/handoff.md#recorded-run)
+
+| Follow the beacons · 0:10 | Mission complete · 0:48 |
+| :---: | :---: |
+| [![The player crosses the valley as the HUD gives directions to the dropship](https://github.com/user-attachments/assets/4fb7d93f-daf0-45f0-b980-0b94ca33ef5d)](https://github.com/user-attachments/assets/4fb7d93f-daf0-45f0-b980-0b94ca33ef5d) | [![The dropship at Charlie with the Mission Complete message visible](https://github.com/user-attachments/assets/a8aa9139-27b4-4979-aa1a-ed444f2186b1)](https://github.com/user-attachments/assets/a8aa9139-27b4-4979-aa1a-ed444f2186b1) |
+
+The test driver supplied movement keys. The game triggered its own success countdown at the dropship, returned mission result `4` and exited normally. The recording uses the original software renderer at 640 × 480 with 439 OpenOutwars hooks active.
+
+https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
+
+## Project status
+
 **Phase 2 is underway.** OpenOutwars includes replacement batches 1-142 and the fixes from [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 449 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
 
-All 19 Watcom suites passed with the GOG sine table. In [native Windows tests](docs/handoff.md#native-windows-mission-check), simulated movement keys took Mik01 through its success countdown in software and windowed Direct3D. The game still supplies the terrain traversal at `0x4C8FD0`. Controlled tests compared the mission loop, HUD text and player damage with the original routines. Under Wine, the production DLL also ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
+All 19 Watcom suites passed with the GOG sine table. [Native Windows tests](docs/handoff.md#native-windows-mission-check) completed Mik01 in software and windowed Direct3D. The original game still supplies the terrain traversal at `0x4C8FD0`. Direct3D image parity and live two-player sessions remain open.
+
+Under Wine, the production DLL ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
 
 ## Bring your own copy
 
