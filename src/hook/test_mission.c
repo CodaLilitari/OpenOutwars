@@ -330,6 +330,8 @@ static void sln93_cases(void);
 static void stat94_cases(void);
 static void rst103_cases(void);
 static void fwd104_cases(void);
+static void ui170_cases(void);
+static void rules169_cases(void);
 static void find105_cases(void);
 static void sel106_cases(void);
 static void snd107_cases(void);
@@ -351,6 +353,1842 @@ static void probe133_cases(void);
 static void run139_cases(void);
 static void loadscr141_cases(void);
 
+/* 0x4CDD80, 0x4DD090 and 0x4DD108. */
+static int32_t poll_gate, poll_read, poll_toggle, poll_at_clear;
+static uint32_t poll_va[11];
+static int32_t poll_eax[11], poll_edx[11];
+static int poll_n;
+
+static int32_t fake_poll_regs(uint32_t va, ow_cb_args *a)
+{
+    if (poll_n < 11) {
+        poll_va[poll_n] = va;
+        poll_eax[poll_n] = a->eax;
+        poll_edx[poll_n] = a->edx;
+    }
+    poll_n++;
+    if (va == 0x4D94F8u)
+        return poll_gate;
+    if (va == 0x4DD090u)
+        return poll_read;
+    if (va == 0x4DD108u) {
+        poll_at_clear = poll_toggle;
+        return 0x4321;
+    }
+    return (int32_t)va;
+}
+
+static void input_poll_cases(void)
+{
+    static const ow_sound_ops ops = { fake_poll_regs };
+    static const uint32_t sequence[10] = {
+        0x4D94F8, 0x4DD3F4, 0x4DCFD0, 0x4F3AFC,
+        0x4E5D08, 0x4F3870, 0x4F3CBC, 0x4E6994, 0x4DD090, 0x4DD108
+    };
+    uint8_t merged[256], raw0[256], raw1[256];
+    int32_t mode, key = 0x1029;
+    int i;
+
+    memset(merged, 0, sizeof merged);
+    merged[0x29] = 0x80;
+    expect_i("key index and zero extension",
+             ow_input_key_read(key, merged), 0x80);
+    for (i = -1; i <= 4; i++) {
+        mode = i;
+        memset(raw0, 0x80, sizeof raw0);
+        memset(raw1, 0x7F, sizeof raw1);
+        expect_i("clear key EAX",
+                 ow_input_key_clear(key, &mode, raw0, raw1),
+                 i < 0 || i > 3 ? key : 0x29);
+        expect_i("clear mode unchanged", mode, i);
+        expect_i("clear first bank", raw0[0x29],
+                 i == 0 || i == 3 ? 0 : 0x80);
+        expect_i("clear second bank", raw1[0x29],
+                 i >= 1 && i <= 3 ? 0 : 0x7F);
+        expect_i("clear first neighbour", raw0[0x28], 0x80);
+        expect_i("clear second neighbour", raw1[0x2A], 0x7F);
+    }
+
+    {
+        uint8_t flags[] = {0xFF, 1, 0};
+        uint8_t block[0x411], want[0x411];
+        int32_t e;
+        expect_i("status one", ow_input_device_status(1, flags), 255);
+        expect_i("status two", ow_input_device_status(2, flags), 1);
+        expect_i("status four", ow_input_device_status(4, flags), 0);
+        expect_i("status invalid", ow_input_device_status(0xAB01, flags), 0xAB02);
+        expect_i("key set low byte", ow_input_key_set(0x2029, merged), 0x29);
+        expect_i("key set updates merged", merged[0x29], 1);
+        expect_i("key set neighbor", merged[0x28], 0);
+        for (i = -1; i < 5; ++i) {
+            poll_n = 0;
+            memset(block, 0xAB, sizeof block);
+            memset(want, 0xAB, sizeof want);
+            want[0x300] = 0;
+            memset(want + 0x400, 0, 16);
+            e = 0x12345678;
+            if (i == 0 || i == 3) {
+                memset(want, 0, i == 3 ? 512 : 256);
+                e = (int32_t)(uintptr_t)block;
+            } else if (i == 1 || i == 2) {
+                memset(want + 256, 0, 256);
+                e = (int32_t)(uintptr_t)(block + 256);
+            }
+            expect_i("bank reset masked return",
+                     ow_input_reset_banks(0x12345678, block, i, &ops),
+                     (int32_t)((uint32_t)e & ~0xFF00u));
+            expect_i("bank reset byte span", memcmp(block, want, sizeof block), 0);
+            expect_i("bank reset call count", poll_n, i == 2 || i == 3);
+            if (i == 2 || i == 3) {
+                expect_i("bank reset stage", poll_va[0], i == 2 ? 0x4D98D4 : 0x4DCBEC);
+                expect_i("bank reset EAX", poll_eax[0], 0x12345678);
+                expect_i("bank reset EDX", poll_edx[0], i);
+            }
+        }
+        memset(block, 0xAB, sizeof block);
+        memcpy(want, block, sizeof want);
+        memset(want + 0x200, 0, 257);
+        memset(want + 0x400, 0, 16);
+        expect_i("merged masked return", ow_input_reset_merged(block),
+                 (int32_t)((uint32_t)(uintptr_t)(block + 0x200) & ~0xFF00u));
+        expect_i("merged zeroes exact span", memcmp(block, want, sizeof block), 0);
+    }
+
+    poll_n = poll_gate = 0;
+    poll_read = 0x200;
+    poll_toggle = 7;
+    expect_i("poll zero AL retains EAX",
+             ow_input_poll(&poll_toggle, &ops), 0x200);
+    expect_i("poll no clear", poll_n, 10);
+    expect_i("poll zero gate", poll_va[1], 0x4DD008);
+    expect_i("poll reset result forwarded", poll_eax[2], 0x4DD008);
+    expect_i("poll no change", poll_toggle, 7);
+    for (i = 2; i < 10; ++i)
+        expect_i("poll zero gate order", poll_va[i], sequence[i - 1]);
+
+    poll_n = 0;
+    poll_gate = 0x100;
+    poll_read = 0x80;
+    expect_i("poll clear result", ow_input_poll(&poll_toggle, &ops), 0x4321);
+    expect_i("poll call count", poll_n, 10);
+    for (i = 0; i < 10; i++)
+        expect_i("poll call order", poll_va[i], sequence[i]);
+    expect_i("poll gate EAX", poll_eax[1], 0x100);
+    expect_i("poll read scan", poll_eax[8], 0x29);
+    expect_i("poll clear scan", poll_eax[9], 0x29);
+    expect_i("poll prior toggle in EDX", poll_edx[9], 7);
+    expect_i("poll toggled before clear", poll_at_clear, -6);
+    expect_i("poll full dword toggle", poll_toggle, -6);
+    poll_toggle = (int32_t)0x80000000u;
+    poll_n = 0;
+    (void)ow_input_poll(&poll_toggle, &ops);
+    expect_i("poll toggle wraps", poll_toggle, (int32_t)0x80000001u);
+}
+
+/* 0x4F3870. Replay both the game calls and the three Windows
+ * key queries from one script so the ordering is checked too. */
+typedef struct {
+    int32_t event, eax, result;
+} kbd_step;
+
+static const kbd_step *kbd_next;
+static int kbd_errors;
+static uint8_t kbd_pause;
+
+static int32_t kbd_event(int32_t event, int32_t eax)
+{
+    const kbd_step *step = kbd_next;
+    if (!step->event) {
+        kbd_errors++;
+        return 0;
+    }
+    kbd_next++;
+    if (event != step->event || eax != step->eax)
+        kbd_errors++;
+    return step->result;
+}
+
+static int16_t kbd_async(int32_t key)
+{
+    /* The Pause write precedes the Print Screen query. */
+    return (int16_t)kbd_event(key, key == 0x2C ? kbd_pause : 0);
+}
+
+static int32_t kbd_regs(uint32_t va, ow_cb_args *a)
+{
+    int32_t result = kbd_event((int32_t)va, a->eax);
+    if (va == 0x4CDC1C)
+        return ow_input_keyboard_flag(a->eax, 0xAB);
+    return result;
+}
+
+static void kbd_run(const char *name, const kbd_step *steps,
+                    int32_t result, int pause_value)
+{
+    static const ow_sound_ops ops = { kbd_regs };
+    kbd_next = steps;
+    kbd_errors = 0;
+    kbd_pause = 0xFE;
+    expect_i(name, ow_input_keyboard(7, &kbd_pause, kbd_async, &ops), result);
+    expect_i("keyboard order and arguments", kbd_errors || kbd_next->event, 0);
+    expect_i("keyboard Pause", kbd_pause, pause_value);
+}
+
+static uint8_t kbd_block[0x301];
+static int32_t kbd_mode;
+
+static int32_t kbd_refresh(uint32_t va, ow_cb_args *a)
+{
+    if (a->edx != kbd_mode)
+        kbd_errors++;
+    if (va == 0x4DCBEC)
+        kbd_block[0x1FF] = 0xAB;
+    if (va == 0x4DCAA0)
+        kbd_block[0] = 0xCD;
+    return kbd_event((int32_t)va, a->eax);
+}
+
+static void keyboard_cases(void)
+{
+    static const kbd_step disabled[] = {
+        {0x4D98D4, 7, 0}, {0x4CD890, 1, 0x101}, {0x4DCFA4, 0x101, 3},
+        {0x4CD890, 1, 0x123402}, {0, 0, 0}
+    };
+    static const kbd_step print_screen[] = {
+        {0x4D98D4, 7, 0}, {0x4CD890, 1, 0}, {0x4CD890, 1, 0x101},
+        {0x4DCF1C, 0x101, 256}, {0x13, 0, 1}, {0x2C, 1, -32768},
+        {0x4DD09C, 0x54, 0x54}, {0x79, 0, 0x4000}, {0x4CDC1C, 0x4000, 0},
+        {0, 0, 0}
+    };
+    static const kbd_step f10[] = {
+        {0x4D98D4, 7, 0}, {0x4CD890, 1, 1}, {0x4DCFA4, 1, -1},
+        {0x4CD890, 1, 1}, {0x4DCF1C, 1, 256}, {0x13, 0, 2}, {0x2C, 0, 2},
+        {0x79, 0, 1}, {0x4DD09C, 0x44, 0x44}, {0x4CDC1C, 0x44, 0},
+        {0, 0, 0}
+    };
+    static const kbd_step both[] = {
+        {0x4D98D4, 7, 0}, {0x4CD890, 1, 1}, {0x4DCFA4, 1, 0},
+        {0x4CD890, 1, 1}, {0x4DCF1C, 1, 256}, {0x13, 0, -32768},
+        {0x2C, 1, 1}, {0x4DD09C, 0x54, 0x54}, {0x79, 0, -32768},
+        {0x4DD09C, 0x44, 0x44}, {0x4CDC1C, 0x44, 0}, {0, 0, 0}
+    };
+    static const ow_sound_ops ops = { kbd_refresh };
+    /* Modes -1, 0, 1, 2, 3, 4. A failed refresh still copies. */
+    static const kbd_step refresh[6][3] = {
+        {{0, 0, 0}}, {{0x4DCAA0, 7, -1}}, {{0x4DCBEC, 7, 42}},
+        {{0, 0, 0}}, {{0x4DCBEC, 7, 42}, {0x4DCAA0, 42, -1}},
+        {{0, 0, 0}}
+    };
+    uint8_t expected[0x301];
+    int i, m;
+
+    kbd_run("keyboard disabled on reread", disabled, 0x123402, 0xFE);
+    kbd_run("keyboard print after enable", print_screen, 0x40AB, 1);
+    kbd_run("keyboard F10", f10, 0xAB, 0);
+    kbd_run("keyboard both", both, 0xAB, 1);
+    expect_i("keyboard flag keeps upper EAX",
+             ow_input_keyboard_flag(-1, 0x80), -128);
+
+    for (m = -1; m <= 4; m++) {
+        memset(expected, 0xFE, sizeof expected);
+        for (i = 0; i < 256; i++) {
+            expected[i] = (uint8_t)i;
+            expected[0x100 + i] = (uint8_t)(255 - i);
+        }
+        memcpy(kbd_block, expected, sizeof expected);
+        if (m == 1 || m == 3)
+            expected[0x1FF] = 0xAB;
+        if (m == 0 || m == 3) {
+            expected[0] = 0xCD;
+            memcpy(expected + 0x200, expected, 0x100);
+        } else if (m == 1 || m == 2) {
+            memcpy(expected + 0x200, expected + 0x100, 0x100);
+        }
+        kbd_next = refresh[m + 1];
+        kbd_mode = m;
+        kbd_errors = 0;
+        expect_i("merge return", ow_input_merge_keys(7, kbd_block, m, &ops),
+                 m >= 0 && m <= 3 ? 0x100 : 7);
+        expect_i("merge refresh sequence", kbd_errors || kbd_next->event, 0);
+        expect_i("merge block and guard",
+                 memcmp(kbd_block, expected, sizeof expected), 0);
+    }
+}
+
+static uint32_t pointer_obj[0x2A0 / 4];
+static int32_t pointer_hr, pointer_acquire_hr;
+static int pointer_reads, pointer_acquires;
+
+static int32_t pointer_state(uint32_t handle, uint8_t state[16])
+{
+    static const int32_t axes[3] = { 7, -9, 0x12345678 };
+    expect_i("pointer GetDeviceState handle", handle, 42);
+    ++pointer_reads;
+    memcpy(state, axes, 12);
+    state[12] = 0x81;
+    state[13] = 0x7F;
+    state[14] = 0xFE;
+    state[15] = 0x55;
+    return pointer_hr;
+}
+
+static int32_t pointer_acquire(uint32_t handle)
+{
+    expect_i("pointer Acquire handle", handle, 42);
+    expect_i("pointer cleared before Acquire", pointer_obj[0x278 / 4], 0);
+    ++pointer_acquires;
+    return pointer_acquire_hr;
+}
+
+static void pointer_device_cases(void)
+{
+    static const ow_pointer_ops ops = { pointer_state, pointer_acquire };
+    uint8_t *d = (uint8_t *)pointer_obj;
+    memset(pointer_obj, 0, sizeof pointer_obj);
+    pointer_reads = pointer_acquires = 0;
+    pointer_obj[1] = 42;
+    pointer_obj[0x278 / 4] = 9;
+    pointer_obj[0x288 / 4] = 99;
+    pointer_obj[0x294 / 4] = 77;
+    pointer_obj[0x298 / 4] = 2;
+    pointer_obj[0x29C / 4] = 3;
+    expect_i("pointer inactive", ow_pointer_refresh(d, &ops), (int32_t)(uintptr_t)d);
+    expect_i("pointer inactive no state", pointer_reads, 0);
+    expect_i("pointer inactive X", ow_pointer_axis(d, 0), 0);
+    expect_i("pointer inactive button 0", ow_pointer_button(d, 0, 11), 0);
+    expect_i("pointer inactive button 1", ow_pointer_button(d, 1, 11), 11);
+    expect_i("pointer inactive button 2", ow_pointer_button(d, 2, 11), 0);
+    pointer_obj[0x27C / 4] = 1;
+    pointer_hr = 1;
+    expect_i("pointer other status", ow_pointer_refresh(d, &ops), 1);
+    expect_i("pointer unchanged flag", get32(d, 0x278), 9);
+    expect_i("pointer no Acquire", pointer_acquires, 0);
+    pointer_hr = (int32_t)0x8007001Eu;
+    pointer_acquire_hr = -7;
+    expect_i("pointer Acquire failed", ow_pointer_refresh(d, &ops), -7);
+    expect_i("pointer failed flag", get32(d, 0x278), 0);
+    pointer_hr = (int32_t)0x8007000Cu;
+    pointer_acquire_hr = 0;
+    expect_i("pointer Acquire succeeded", ow_pointer_refresh(d, &ops), 0);
+    expect_i("pointer acquired flag", get32(d, 0x278), 1);
+    expect_i("pointer both Acquire paths", pointer_acquires, 2);
+    expect_i("pointer no immediate retry", pointer_reads, 3);
+    expect_i("pointer old X", get32(d, 0x288), 99);
+    expect_i("pointer old tail", get32(d, 0x294), 77);
+    pointer_hr = 0;
+    expect_i("pointer success EAX", ow_pointer_refresh(d, &ops), 0x12345655);
+    expect_i("pointer Z", get32(d, 0x290), 0x12345678);
+    expect_i("pointer reset tail", get32(d, 0x294), 0);
+    expect_i("pointer positive chop", ow_pointer_axis(d, 0), 2);
+    expect_i("pointer negative chop", ow_pointer_axis(d, 1), -5);
+    expect_i("pointer button 0", ow_pointer_button(d, 0, 9), 0x80);
+    expect_i("pointer button 1", ow_pointer_button(d, 1, 9), 0);
+    expect_i("pointer button 2", ow_pointer_button(d, 2, 9), 0x80);
+    expect_i("pointer button 3 raw", d[0x287], 0x55);
+    pointer_obj[0x298 / 4] = 0x7FFFFFFFu;
+    expect_i("pointer FISTP overflow", ow_pointer_axis(d, 0), (int32_t)0x80000000u);
+}
+
+static uint32_t pointer_va[16];
+static int32_t pointer_eax[16], pointer_edx[16], pointer_ret[16], pointer_now;
+static int pointer_n, pointer_ticks;
+
+static int32_t pointer_regs(uint32_t va, ow_cb_args *a)
+{
+    int i = pointer_n++;
+    if (i >= 16)
+        return 0;
+    pointer_va[i] = va;
+    pointer_eax[i] = a->eax;
+    pointer_edx[i] = a->edx;
+    return pointer_ret[i];
+}
+
+static int32_t pointer_tick(void)
+{
+    ++pointer_ticks;
+    return pointer_now;
+}
+
+static void input_pointer_cases(void)
+{
+    static const ow_sound_ops ops = { pointer_regs };
+    static const uint32_t sequence[] = {
+        0x4CD890, 0x4D94F8, 0x50FF60,
+        0x51001C, 0x51001C, 0x51001C, 0x510058, 0x510058, 0x510058,
+        0x5100F4, 0x510134, 0x510114, 0x4D94F8
+    };
+    static const uint8_t want[] = { 35, 9, 9, 2, 128, 0, 128, 9 };
+    uint8_t values[8];
+    int32_t timing[4] = { 0, 8, 9, 0 }, delay = 10;
+    ow_input_pointer_globals g;
+    int i;
+    pointer_device_cases();
+    g.device = 71;
+    g.values = values;
+    g.timing = timing;
+    g.delay = &delay;
+    g.tick = pointer_tick;
+    memset(values, 9, sizeof values);
+    memset(pointer_ret, 0, sizeof pointer_ret);
+    pointer_n = pointer_ticks = 0;
+    pointer_ret[0] = 0x100;
+    expect_i("pointer disabled", ow_input_pointer(7, &g, &ops), 0x100);
+    expect_i("pointer disabled calls", pointer_n, 1);
+    expect_i("pointer disabled tick", pointer_ticks, 0);
+
+    pointer_n = 0;
+    pointer_ret[0] = 0x101;
+    pointer_ret[2] = -7;
+    pointer_ret[3] = 1;
+    pointer_ret[4] = 0x123;
+    pointer_ret[7] = -1;
+    pointer_ret[8] = -258;
+    pointer_ret[9] = pointer_ret[11] = 128;
+    pointer_now = -4;
+    expect_i("pointer sample", ow_input_pointer(7, &g, &ops), -4);
+    expect_i("pointer sample calls", pointer_n, 13);
+    for (i = 0; i < 13; ++i)
+        expect_i("pointer order", pointer_va[i], sequence[i]);
+    expect_i("pointer source", pointer_eax[0], 2);
+    expect_i("pointer refresh device", pointer_eax[2], 71);
+    expect_i("pointer initial EDX", pointer_edx[2], 7);
+    expect_i("pointer CDQ sign", pointer_edx[10], -1);
+    expect_i("pointer last mode EAX", pointer_eax[12], 128);
+    expect_i("pointer values", memcmp(values, want, sizeof values), 0);
+    expect_i("pointer start", timing[0], -4);
+    expect_i("pointer old last", timing[1], 8);
+    expect_i("pointer old elapsed", timing[2], 9);
+    expect_i("pointer wait", timing[3], 1);
+
+    pointer_n = 0;
+    pointer_now = 6;
+    expect_i("pointer wrap equality", ow_input_pointer(0, &g, &ops), 10);
+    expect_i("pointer still waiting", timing[3], 1);
+    expect_i("pointer equality calls", pointer_n, 2);
+    pointer_n = 0;
+    pointer_now = 7;
+    expect_i("pointer expiry", ow_input_pointer(0, &g, &ops), 11);
+    expect_i("pointer expiry calls", pointer_n, 2);
+    expect_i("pointer last", timing[1], 7);
+    expect_i("pointer elapsed", timing[2], 11);
+    expect_i("pointer no wait", timing[3], 0);
+    pointer_n = 0;
+    timing[3] = 1;
+    pointer_now = -5;
+    expect_i("pointer signed elapsed", ow_input_pointer(0, &g, &ops), -1);
+    expect_i("pointer negative keeps wait", timing[3], 1);
+
+    pointer_n = 0;
+    pointer_ret[1] = pointer_ret[12] = 0x100;
+    pointer_ret[4] = (int32_t)0x80000000u;
+    expect_i("pointer mode bypass", ow_input_pointer(7, &g, &ops), 0x100);
+    expect_i("pointer bypass calls", pointer_n, 13);
+    expect_i("pointer bypass EDX", pointer_edx[2], 0);
+    expect_i("pointer low byte INT_MIN", values[0], 0);
+    expect_i("pointer bypass clears wait", timing[3], 0);
+    expect_i("pointer total ticks", pointer_ticks, 4);
+}
+
+/* Synthetic device state for 0x502A58 and 0x4E6994. */
+static uint8_t joy_device[0x5600], joy_out[0x68];
+static int32_t joy_status, joy_mode, joy_clock;
+static int32_t joy_hr, joy_acquire_hr;
+static int joy_reads, joy_calls, joy_modes;
+static int32_t joy_handles[3];
+static unsigned joy_bytes;
+
+static void joy_set(uint8_t *p, uint32_t value)
+{
+    memcpy(p, &value, 4);
+}
+static uint32_t joy_get(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+static int32_t joy_poll(void *device)
+{
+    joy_handles[0] = (int32_t)(uintptr_t)device;
+    joy_set(joy_device, 9);
+    ++joy_calls;
+    return -3;
+}
+static int32_t joy_state(void *device, int32_t bytes, void *state)
+{
+    joy_handles[1] = (int32_t)(uintptr_t)device;
+    joy_bytes = bytes;
+    ++joy_calls;
+    if (state != joy_device + 0x274)
+        return -2;
+    return joy_hr;
+}
+static int32_t joy_acquire(void *device)
+{
+    joy_handles[2] = (int32_t)(uintptr_t)device;
+    ++joy_calls;
+    expect_i("joy reset before acquire", joy_get(joy_device + 0x2C4), 0);
+    return joy_acquire_hr;
+}
+static int32_t joy_time(void) { return joy_clock; }
+static int32_t joy_regs(uint32_t addr, ow_cb_args *a)
+{
+    if (addr == 0x4CD890 && a->eax == 4)
+        return joy_status;
+    if (addr == 0x4D94F8) {
+        ++joy_modes;
+        return joy_mode;
+    }
+    if (addr == 0x502A58 && a->eax == (int32_t)(uintptr_t)joy_device) {
+        ++joy_reads;
+        return -3;
+    }
+    expect_i("unexpected joy call", addr, -1);
+    return 0;
+}
+
+static void joystick_cases(void)
+{
+    static const ow_joystick_ops hardware = {joy_poll, joy_state, joy_acquire};
+    static const ow_sound_ops ops = {joy_regs};
+    static const int counts[] = {-1, 4, 5, 10, 11, 18, 19, 32};
+    static const int ends[] =   { 4, 4,10, 10, 18, 18, 32, 32};
+    static const int values[] = {260, -3, 0, 255, -256, -255};
+    static const uint8_t pairs[] = {4,0, 0,3, 0,0, 255,0, 0,0, 0,255};
+    int i, j;
+    int32_t delay = 10;
+    uint32_t ptr = (uint32_t)(uintptr_t)joy_device;
+    uint8_t *caps = joy_device + 0x314 + 0x5098;
+    memset(joy_device, 0, sizeof joy_device);
+    expect_i("joy disabled", ow_joystick_refresh(joy_device, &hardware), ptr);
+    expect_i("joy disabled calls", joy_calls, 0);
+    joy_set(joy_device, 7);
+    joy_set(joy_device + 0x2C8, 1);
+    joy_set(joy_device + 0x2C4, 1);
+    joy_hr = (int32_t)0x8007001Eu;
+    expect_i("joy reacquired", ow_joystick_refresh(joy_device, &hardware), 0);
+    expect_i("joy no retry", joy_calls, 3);
+    expect_i("joy initial handle", joy_handles[0], 7);
+    expect_i("joy handle reload", joy_handles[1], 9);
+    expect_i("joy state size", joy_bytes, 80);
+    expect_i("joy acquired flag", joy_get(joy_device + 0x2C4), 1);
+    joy_hr = (int32_t)0x8007000Cu;
+    joy_acquire_hr = -9;
+    expect_i("joy failed acquire", ow_joystick_refresh(joy_device, &hardware), -9);
+    expect_i("joy inactive flag", joy_get(joy_device + 0x2C4), 0);
+    joy_hr = -5;
+    expect_i("joy other error", ow_joystick_refresh(joy_device, &hardware), -5);
+    joy_hr = 0;
+    expect_i("joy fresh sample", ow_joystick_refresh(joy_device, &hardware), 0);
+    expect_i("joy total calls", joy_calls, 10);
+
+    joy_set(joy_device + 0x2CC, 1);
+    expect_i("joy selected caps", ow_joystick_caps(joy_device) == caps, 1);
+    memset(joy_device + 0x2A4, 1, 32);
+    expect_i("joy invalid button", ow_joystick_button(joy_device, -1), 0);
+    expect_i("joy button 32", ow_joystick_button(joy_device, 32), 0);
+    joy_set(joy_device + 0x294, 27000);
+    joy_set(joy_device + 0x2A0, 0xFFFFFFFFu);
+    expect_i("joy pov raw", ow_joystick_pov(joy_device, 0, -1), 27000);
+    expect_i("joy pov 3", ow_joystick_pov(joy_device, 3, -1), -1);
+    expect_i("joy pov exact", ow_joystick_pov(joy_device, 3, 65535), 0);
+    expect_i("joy pov invalid", ow_joystick_pov(joy_device, 4, -1), 0);
+    for (i = 0; i < 6; ++i)
+        joy_set(joy_device + 0x274 + i * 4, (uint32_t)values[i]);
+    expect_i("joy preserve upper 24", ow_joystick_axis(joy_device, 0),
+             (ptr & ~255u) | 4u);
+    expect_i("joy inactive negative AL", ow_joystick_axis(joy_device, 1),
+             ptr & ~255u);
+    expect_i("joy negative AX", ow_joystick_axis(joy_device, 3),
+             (ptr & ~65535u) | (253u * 255u));
+    expect_i("joy zero AX", ow_joystick_axis(joy_device, 5), ptr & ~65535u);
+
+    joy_status = 0x103;
+    expect_i("joy status AL", ow_input_joystick(joy_out, joy_device,
+             &delay, joy_time, &ops), 0x103);
+    expect_i("joy no mode query", joy_modes, 0);
+    joy_status = 0x101;
+    joy_mode = 0x100;
+    for (i = 0; i < 8; ++i) {
+        joy_set(caps + 0x214, counts[i]);
+        memset(joy_out, 0xAB, sizeof joy_out);
+        expect_i("joy mode", ow_input_joystick(joy_out, joy_device,
+                 &delay, joy_time, &ops), 0x100);
+        for (j = 1; j <= 32; ++j)
+            if (joy_out[j] != (j <= ends[i] ? 1 : 0xAB))
+                break;
+        expect_i("joy button group", j, 33);
+        expect_i("joy axis bytes", memcmp(joy_out + 33, pairs, 12), 0);
+        expect_i("joy skipped POV", joy_out[45], 0xAB);
+        expect_i("joy sentinel", joy_out[0], 0xAB);
+    }
+    joy_set(caps + 0x23C, 1);
+    joy_mode = 0;
+    joy_clock = -3;
+    expect_i("joy arm menu", ow_input_joystick(joy_out, joy_device,
+             &delay, joy_time, &ops), -3);
+    expect_i("joy POV order", memcmp(joy_out + 45, "\0\0\1\0\0", 5), 0);
+    expect_i("joy right bound", joy_out[50], 0xAB);
+    joy_out[0x64] = 0;
+    joy_clock = 7;
+    expect_i("joy timer wrap", ow_input_joystick(joy_out, joy_device,
+             &delay, joy_time, &ops), 10);
+    expect_i("joy strict comparison", joy_get(joy_out + 0x60), 1);
+    joy_clock = 8;
+    expect_i("joy expiry", ow_input_joystick(joy_out, joy_device,
+             &delay, joy_time, &ops), 11);
+    expect_i("joy expiring no read", joy_reads, 9);
+    expect_i("joy expiry clears", joy_get(joy_out + 0x60), 0);
+    (void)ow_input_joystick(joy_out, joy_device, &delay, joy_time, &ops);
+    joy_out[0x64] = 1;
+    (void)ow_input_joystick(joy_out, joy_device, &delay, joy_time, &ops);
+    expect_i("joy forced refresh", joy_reads, 11);
+}
+
+/* Synthetic nodes and a deterministic clock for 0x4D939C.
+ * Only action dispatch and state transitions are checked. */
+enum {
+    SEQ_ROOT = 0x10000, SEQ_PREFIX = SEQ_ROOT + 0x204,
+    SEQ_TERM = SEQ_PREFIX + 0x204, SEQ_ALT = SEQ_TERM + 0x204
+};
+static uint32_t seq_state[8], seq_nodes[4][129];
+static int32_t seq_times[2];
+static int seq_ticks, seq_calls, seq_bad, seq_change_root;
+
+static int32_t seq_tick(void)
+{
+    if (seq_ticks >= 2) {
+        seq_bad++;
+        return 0;
+    }
+    return seq_times[seq_ticks++];
+}
+
+static void seq_notify(uint32_t callback, int32_t action)
+{
+    seq_calls++;
+    if (callback != 0x1234u || action != 0 ||
+        seq_state[6] != SEQ_TERM || !seq_state[5])
+        seq_bad++;
+    if (seq_change_root)
+        seq_state[7] = SEQ_ALT;
+}
+
+static void seq_setup(void)
+{
+    memset(seq_state, 0, sizeof seq_state);
+    memset(seq_nodes, 0, sizeof seq_nodes);
+    seq_state[0] = 0x1234;
+    seq_state[5] = 9;
+    seq_state[6] = seq_state[7] = SEQ_ROOT;
+    seq_nodes[0][0] = seq_nodes[1][0] = ~0u;
+    seq_nodes[0][1 + 1] = SEQ_PREFIX;
+    seq_nodes[0][1 + 3] = SEQ_TERM;
+    seq_nodes[1][1 + 2] = SEQ_TERM;
+    seq_nodes[2][0] = 0; /* zero is a terminal action */
+    seq_times[0] = 100;
+    seq_times[1] = 1099;
+    seq_ticks = seq_calls = seq_bad = seq_change_root = 0;
+}
+
+static void sequence_cases(void)
+{
+    static const ow_input_sequence_globals g = {
+        (uint8_t *)seq_state, (const uint8_t *)seq_nodes,
+        SEQ_ROOT, sizeof seq_nodes, seq_tick, seq_notify
+    };
+    int32_t r;
+
+    seq_setup();
+    seq_state[6] = 0;
+    r = ow_input_sequence(0x56780001, &g);
+    expect_i("sequence inactive", r == 0x56780001 && !seq_ticks &&
+             !seq_calls && seq_state[5] == 9, 1);
+
+    seq_setup();
+    r = ow_input_sequence(0x56780001, &g);
+    expect_i("sequence prefix", r == SEQ_PREFIX && seq_ticks == 1 &&
+             seq_state[6] == SEQ_PREFIX && seq_state[1] == 100 &&
+             seq_state[5] == 1 && !seq_calls, 1);
+    seq_change_root = 1;
+    r = ow_input_sequence(2, &g);
+    expect_i("sequence mean truncates", seq_state[2] == 1099 &&
+             seq_state[3] == 999 && seq_state[4] == 499 &&
+             seq_state[5] == 2 && seq_ticks == 2, 1);
+    expect_i("sequence dispatch reloads root", r == SEQ_ALT &&
+             seq_state[6] == SEQ_ALT && seq_calls == 1 && !seq_bad, 1);
+
+    seq_setup();
+    seq_times[1] = 600;
+    r = ow_input_sequence(3, &g);
+    expect_i("sequence exact cutoff", r == SEQ_ROOT && seq_ticks == 2 &&
+             !seq_calls && seq_state[4] == 500 && seq_state[5] == 1, 1);
+
+    seq_setup();
+    seq_times[0] = -10;
+    seq_times[1] = 5;
+    seq_state[0] = 0;
+    r = ow_input_sequence(3, &g);
+    expect_i("sequence timer wrap no handler", r == SEQ_ROOT &&
+             seq_state[3] == 15 && seq_state[4] == 15 && !seq_calls, 1);
+
+    seq_setup();
+    seq_times[1] = 91;
+    (void)ow_input_sequence(1, &g);
+    (void)ow_input_sequence(2, &g);
+    expect_i("sequence signed division", (int32_t)seq_state[4] == -4 &&
+             seq_calls == 1 && !seq_bad, 1);
+
+    seq_setup();
+    seq_state[6] = SEQ_PREFIX;
+    r = ow_input_sequence(4, &g);
+    expect_i("sequence miss keeps depth", r == SEQ_ROOT && !seq_ticks &&
+             seq_state[6] == SEQ_ROOT && seq_state[5] == 9, 1);
+    r = ow_input_sequence(4, &g);
+    expect_i("sequence root miss resets", r == SEQ_ROOT && seq_ticks == 1 &&
+             seq_state[5] == 0 && seq_state[1] == 100, 1);
+
+    seq_setup();
+    seq_state[6] = SEQ_PREFIX;
+    r = ow_input_sequence(1, &g);
+    expect_i("sequence restart prefix", r == 100 && !seq_calls &&
+             seq_state[6] == SEQ_PREFIX && seq_state[5] == 1 &&
+             seq_state[1] == 100 && seq_ticks == 1, 1);
+    seq_state[4] = 900;
+    seq_change_root = 1;
+    r = ow_input_sequence(3, &g);
+    expect_i("sequence restart skips cutoff", r == SEQ_ALT &&
+             seq_state[6] == SEQ_ALT && seq_state[5] == 1 &&
+             seq_state[1] == 1099 && seq_state[2] == 0 &&
+             seq_state[4] == 900 && seq_ticks == 2 &&
+             seq_calls == 1 && !seq_bad, 1);
+
+    seq_setup();
+    seq_times[1] = 105;
+    r = ow_input_sequence(131, &g); /* reaches node 1, slot 3 */
+    expect_i("sequence full byte offset", r == SEQ_ROOT &&
+             seq_calls == 1 && seq_ticks == 2 && !seq_bad, 1);
+    seq_setup();
+    r = ow_input_sequence(128, &g); /* overlaps a negative action */
+    expect_i("sequence invalid link", r == SEQ_ROOT &&
+             seq_state[6] == SEQ_ROOT && !seq_calls, 1);
+    seq_setup();
+    seq_state[6] = seq_state[7] = SEQ_ALT;
+    r = ow_input_sequence(255, &g);
+    expect_i("sequence end of pool", r == SEQ_ALT &&
+             seq_state[6] == SEQ_ALT && !seq_calls, 1);
+}
+
+/* No live devices. State reads and batches come from fixed fixtures. */
+static uint8_t raw_keys[0x430], raw_sample[256];
+static void *raw_slot;
+static int32_t raw_hr, raw_acq;
+static int raw_batches, raw_sequence, raw_retries;
+static int32_t raw_state(void *device, int32_t size, void *keys)
+{
+    expect_i("raw state device", device == (void *)7, 1);
+    expect_i("raw state size", size, 256);
+    if (raw_hr) {
+        raw_slot = (void *)8;
+        return raw_hr;
+    }
+    memcpy(keys, raw_sample, 256);
+    return 0;
+}
+static int32_t raw_acquire(void *device)
+{
+    expect_i("raw reload device", device == (void *)8, 1);
+    expect_i("raw clear before acquire", get32(raw_keys, 0), 0);
+    ++raw_retries;
+    return raw_acq;
+}
+static int32_t raw_events(void *device, uint32_t *events, uint32_t *count)
+{
+    expect_i("raw data device", device == (void *)7, 1);
+    expect_i("raw requested limit", *count, 10);
+    if (raw_hr) {
+        raw_slot = (void *)8;
+        return raw_hr;
+    }
+    switch (raw_batches++) {
+    case 0:
+        events[0] = 0x2A; events[1] = 0x80;
+        events[4] = 0x2A; events[5] = 0;
+        events[8] = 0x1D; events[9] = 0;
+        *count = 3;
+        return 1;
+    case 1:
+        events[0] = 0x3A; events[1] = 0x81;
+        events[4] = 256; events[5] = 0x80;
+        *count = 2;
+        return 0;
+    default:
+        *count = 0;
+        return 0;
+    }
+}
+static int32_t raw_scan(int32_t scan)
+{
+    expect_i("raw press order", scan, raw_sequence ? 0x3A : 0x2A);
+    expect_i("raw press visible", raw_keys[0x120 + scan], 0x80);
+    if (!raw_sequence) {
+        expect_i("raw head wrapped", get32(raw_keys, 0x424), 1);
+        expect_i("raw tail wrapped", get32(raw_keys, 0x42C), 0);
+        raw_keys[0x42C] = 10;
+    }
+    ++raw_sequence;
+    return 42;
+}
+static void raw_key_cases(void)
+{
+    static const ow_key_ops ops = {raw_state, raw_events, raw_acquire, raw_scan};
+    uint32_t limit = 10;
+    uint8_t *keys = raw_keys + 0x20;
+    raw_slot = (void *)7;
+    raw_sample[0xB8] = 0x80;
+    raw_sample[0x36] = 2;
+    raw_sample[0x9D] = 0xFF;
+    raw_sample[0xFF] = 0xC0;
+    expect_i("raw Alt result", ow_input_read_keys(raw_keys, &raw_slot, &ops), 256);
+    expect_i("raw low only preserved", keys[0x36], 2);
+    expect_i("raw high normalized", keys[0xFF], 1);
+    expect_i("raw shift", get32(raw_keys, 8), 1);
+    expect_i("raw alt", get32(raw_keys, 12), 1);
+    expect_i("raw ctrl", get32(raw_keys, 16), 1);
+    memset(raw_sample, 0, 256);
+    raw_sample[0x3A] = 0x80;
+    expect_i("raw Caps edge", ow_input_read_keys(raw_keys, &raw_slot, &ops), -1);
+    expect_i("raw Caps held", ow_input_read_keys(raw_keys, &raw_slot, &ops), 0);
+    raw_sample[0x3A] = 0;
+    expect_i("raw Caps up", ow_input_read_keys(raw_keys, &raw_slot, &ops), 0);
+    expect_i("raw release latch", get32(raw_keys, 24), 0);
+    raw_hr = (int32_t)0x8007000Cu;
+    expect_i("raw acquire", ow_input_read_keys(raw_keys, &raw_slot, &ops), 0);
+    expect_i("raw acquired flag", get32(raw_keys, 0), 1);
+    expect_i("raw one attempt", raw_retries, 1);
+    raw_slot = (void *)7;
+    raw_hr = 0;
+    raw_keys[0x42C] = 255;
+    raw_keys[0x120 + 0x1D] = 1;
+    raw_keys[0x120 + 255] = 0xFE;
+    expect_i("raw buffered Caps edge", ow_input_read_events(raw_keys,
+             &raw_slot, &limit, &ops), 1);
+    expect_i("raw batches drained", raw_batches, 3);
+    expect_i("raw two presses", raw_sequence, 2);
+    expect_i("raw ring last slot", raw_keys[0x41F], 0x2A);
+    expect_i("raw release queued", raw_keys[0x320 + 10], 0x2A);
+    expect_i("raw second press", raw_keys[0x320 + 11], 0x3A);
+    expect_i("raw count incl shift release", get32(raw_keys, 0x420), 3);
+    expect_i("raw sequence changed tail", get32(raw_keys, 0x42C), 12);
+    expect_i("raw release on press", raw_keys[0x120 + 0x2A], 1);
+    expect_i("raw normal release", raw_keys[0x120 + 0x1D], 0);
+    expect_i("raw buffered high", raw_keys[0x120 + 255], 128);
+    expect_i("raw merged untouched", raw_keys[0x220], 0);
+    expect_i("raw overflow", get32(raw_keys, 0x1C), 1);
+    expect_i("raw complemented", get32(raw_keys, 0x14), 0);
+    raw_hr = (int32_t)0x8007001Eu;
+    raw_acq = -1;
+    expect_i("raw buffered failure tail", ow_input_read_events(raw_keys,
+             &raw_slot, &limit, &ops), 256);
+    expect_i("raw clear overflow", get32(raw_keys, 0x1C), 0);
+    expect_i("raw no acquire", get32(raw_keys, 0), 0);
+    expect_i("raw acquire attempts", raw_retries, 2);
+}
+
+static uint8_t bind_table[512], bind_merged[256];
+static int32_t bind_mode, bind_status, bind_clear[2];
+static int bind_reads, bind_clears, bind_reload;
+
+static int32_t bind_call(uint32_t addr, ow_cb_args *a)
+{
+    switch (addr) {
+    case 0x4CD890: return bind_status;
+    case 0x4DD250: return ow_input_first_key(bind_merged);
+    case 0x4DD090:
+        ++bind_reads;
+        return ow_input_key_read(a->eax, bind_merged);
+    case 0x4D94F8:
+        if (bind_reload)
+            bind_table[4] = 9;
+        return bind_mode;
+    case 0x4DD108:
+        if (bind_clears < 2)
+            bind_clear[bind_clears] = a->eax;
+        ++bind_clears;
+        return a->eax;
+    }
+    expect_i("unexpected binding call", addr, 0);
+    return 0;
+}
+
+static void binding_cases(void)
+{
+    static const ow_sound_ops ops = {bind_call};
+    static uint8_t device[0x560];
+    int i;
+    static const int counts[] = {0, 4, 5, 8, 9, 20, 21};
+    static const int selected[] = {2, 2, 6, 6, 11, 11, 23};
+    bind_table[4] = 8;
+    bind_table[5] = 7;
+    bind_merged[8] = 0x80;
+    bind_merged[7] = 1;
+    expect_i("bind OR of two", ow_binding_keyboard(258, bind_table, &ops), 129);
+    expect_i("bind read both", bind_reads, 2);
+    expect_i("bind no clears", bind_clears, 0);
+    bind_mode = 0x10203040;
+    bind_merged[7] = 0;
+    bind_reload = 1;
+    expect_i("bind OR survives", ow_binding_keyboard(2, bind_table, &ops), 128);
+    expect_i("bind clear both", bind_clears, 2);
+    expect_i("bind post-mode scan", bind_clear[0], 9);
+    expect_i("bind clear inactive second", bind_clear[1], 7);
+    expect_i("bind zero skip", ow_binding_keyboard(1, bind_table, &ops), 0);
+    expect_i("bind no extra reads", bind_reads, 4);
+    bind_reload = 0;
+    expect_i("bind consume high word",
+             ow_binding_device(261, bind_table, bind_merged, &ops), 0x10200000);
+    bind_merged[7] = 42;
+    expect_i("bind read before clear",
+             ow_binding_device(5, bind_table, bind_merged, &ops), 0x1020002A);
+    expect_i("bind consumed", bind_merged[7], 0);
+    bind_mode = 0;
+    bind_merged[7] = 42;
+    expect_i("bind retain byte", ow_binding_device(5, bind_table, bind_merged, &ops), 42);
+    expect_i("bind keep sample", bind_merged[7], 42);
+    bind_status = 0x302;
+    expect_i("bind disabled", ow_binding_first_key(&ops), 0x300);
+    bind_status = 1;
+    expect_i("bind first of two", ow_binding_first_key(&ops), 263);
+    expect_i("bind zero merged index", ow_input_clear_merged_key(263, bind_merged), 7);
+    expect_i("bind next key", ow_binding_first_key(&ops), 264);
+    bind_merged[8] = 0;
+    expect_i("bind empty EAX", ow_binding_first_key(&ops), 256);
+    bind_merged[255] = 1;
+    expect_i("bind end key", ow_binding_first_key(&ops), 511);
+    expect_i("bind inactive DL", ow_binding_first_pointer(device, 0xAB, &ops), 0);
+    expect_i("bind middle residual EDX",
+             ow_binding_first_pointer(device, 0x1234, &ops), 0x1206);
+    device[0x27C] = 1;
+    device[0x285] = device[0x286] = 0x80;
+    expect_i("bind pointer second", ow_binding_first_pointer(device, 0, &ops), 6);
+    device[0x284] = 0x80;
+    expect_i("bind pointer first", ow_binding_first_pointer(device, 0, &ops), 5);
+    device[0x550] = 1;
+    joy_set(device + 0x294, 9000);
+    expect_i("bind right POV", ow_binding_first_joystick(device, &ops), 48);
+    device[0x2A4 + 1] = device[0x2A4 + 2] = 1;
+    device[0x2A4 + 5] = device[0x2A4 + 10] = device[0x2A4 + 22] = 1;
+    for (i = 0; i < 7; ++i) {
+        joy_set(device + 0x528, (uint32_t)counts[i]);
+        expect_i("bind last group first match",
+                 ow_binding_first_joystick(device, &ops), selected[i]);
+    }
+}
+
+/* 0x4D9270 and 0x41EF00. No game data or OS input required. */
+static uint32_t tree_store[0x20220 / 4 + 1], tree_flags[0x108 / 4 + 2];
+static int tree_calls, tree_ticks, tree_bad;
+
+static int32_t tree_time(void)
+{
+    return 100 * ++tree_ticks;
+}
+
+static void tree_action(uint32_t callback, int32_t action)
+{
+    if (callback != 0x1234 || action != 0xFE)
+        tree_bad++;
+    tree_calls++;
+}
+
+static int32_t tree_register(uint32_t va, ow_cb_args *a)
+{
+    if (va != 0x4D9270 || a->eax != 0x2345 || a->edx != 0x140 ||
+        a->ebx != 0x3456 || tree_flags[1] != ~0u ||
+        tree_flags[1 + 0xF4 / 4] != ~0u)
+        tree_bad++;
+    tree_calls++;
+    return -7;
+}
+
+static void tree_cases(void)
+{
+    static const ow_sound_ops ops = { tree_register };
+    static const uint8_t entries[] = {
+        1, 2, 0, 7, 1, 3, 0, 0, 1, 2, 0, 0xFE, 127, 0, 3
+    };
+    static const uint8_t limits[] = { 0, 4, 1, 0, 5 };
+    static const uint8_t invalid[] = { 128, 0, 9 };
+    static const uint8_t short_entry[] = { 1, 0 };
+    const uint32_t base = 0x100000u;
+    uint8_t *block = (uint8_t *)tree_store;
+    uint32_t *used = tree_store + 0x201FC / 4;
+    uint32_t *s = used + 1;
+    ow_input_sequence_globals g;
+    uint32_t root, i;
+    int32_t r;
+
+    memset(tree_store, 0xFF, sizeof tree_store);
+    *used = 0;
+    r = ow_input_tree_build(entries, sizeof entries, 0x1234, block, base);
+    expect_i("tree repeated assignment", r == 4 && *used == 5, 1);
+    expect_i("tree root and callback", s[0] == 0x1234 && s[6] == base &&
+             s[7] == base && s[1] == ~0u && s[5] == ~0u, 1);
+    expect_i("tree root cleared", tree_store[0] == ~0u &&
+             tree_store[1] == 0 && tree_store[2] == base + 0x204 &&
+             tree_store[127] == 0 && tree_store[128] == base + 4 * 0x204, 1);
+    expect_i("tree shared prefix", tree_store[129] == ~0u &&
+             tree_store[129 + 3] == base + 2 * 0x204 &&
+             tree_store[129 + 4] == base + 3 * 0x204 &&
+             tree_store[2 * 129] == 0xFE && tree_store[3 * 129] == 0 &&
+             tree_store[4 * 129] == 3 && tree_store[5 * 129] == ~0u, 1);
+
+    g.nodes = block;
+    g.base = base;
+    g.size = 0x201FC;
+    g.state = (uint8_t *)s;
+    g.tick = tree_time;
+    g.notify = tree_action;
+    tree_ticks = tree_calls = tree_bad = 0;
+    (void)ow_input_sequence(1, &g);
+    (void)ow_input_sequence(2, &g);
+    expect_i("tree feeds interpreter", tree_ticks == 2 && tree_calls == 1 &&
+             !tree_bad && s[6] == base && s[5] == 2, 1);
+
+    root = base + 5 * 0x204;
+    r = ow_input_tree_build(limits, sizeof limits, 0x3456, block, base);
+    expect_i("tree appends new root", r == 2 && *used == 7 &&
+             s[0] == 0x3456 && s[6] == root && s[7] == root &&
+             tree_store[5 * 129] == 4 && tree_store[6 * 129] == 5 &&
+             tree_store[2 * 129] == 0xFE && s[5] == 2, 1);
+
+    *used = 253;
+    root = base + 253 * 0x204;
+    r = ow_input_tree_build(limits, sizeof limits, 0x1234, block, base);
+    expect_i("tree stops after final link", r == 1 && *used == 255 &&
+             s[6] == root && s[7] == root && tree_store[253 * 129] == 4 &&
+             tree_store[253 * 129 + 2] == root + 0x204 &&
+             tree_store[254 * 129] == ~0u && tree_store[255 * 129 - 1] == 0, 1);
+    r = ow_input_tree_build(entries, sizeof entries, 0x1234, block, base);
+    expect_i("tree exhausted guard", r == 0 && *used == 255 &&
+             s[6] == root && s[7] == root && s[8] == ~0u, 1);
+
+    *used = 0;
+    r = ow_input_tree_build(invalid, sizeof invalid, 0, block, base);
+    expect_i("tree high slot guard", r == 0 && *used == 1, 1);
+    r = ow_input_tree_build(short_entry, sizeof short_entry, 0, block, base);
+    expect_i("tree incomplete action", r == 0 && *used == 3 &&
+             tree_store[2 * 129] == ~0u, 1);
+    r = ow_input_tree_build(NULL, 0, 0, block, base);
+    expect_i("tree empty input guard", r == 0 && *used == 4, 1);
+
+    tree_calls = tree_bad = 0;
+    memset(tree_flags, 0xFF, sizeof tree_flags);
+    r = ow_input_tree_init((uint8_t *)(tree_flags + 1), 0x2345, 0x3456, &ops);
+    expect_i("tree init registers first", r == 0x84 && tree_calls == 1 &&
+             !tree_bad, 1);
+    for (i = 0; i <= 0x108 / 4; i++) {
+        uint32_t want = (i <= 0x70 / 4 ||
+                         (i >= 0xF4 / 4 && i < 0x108 / 4)) ? 0 : ~0u;
+        if (tree_flags[1 + i] != (i ? want : 1u))
+            tree_bad++;
+    }
+    expect_i("tree init ranges", !tree_bad && tree_flags[0] == ~0u, 1);
+}
+
+static int32_t pump_window[15], pump_mode, pump_movie[4];
+static int pump_case, pump_peeks, pump_len;
+static char pump_trace[32];
+
+static void pump_note(char c)
+{
+    if (pump_len < (int)sizeof pump_trace - 1) {
+        pump_trace[pump_len++] = c;
+        pump_trace[pump_len] = 0;
+    }
+}
+
+static int32_t pump_peek(ow_pump_msg *msg)
+{
+    int n = ++pump_peeks;
+    pump_note('P');
+    if (n > 5) {
+        expect_i("pump exceeded scripted peeks", n, 0);
+        pump_mode = 0;
+        msg->message = 0x12;
+        return 1;
+    }
+    if (pump_case == 1 && n <= 3) {
+        pump_window[0] = 999; /* HWND must retain the entry value */
+        pump_window[3] = n == 3 ? 0 : n;
+        msg->message = 0x100;
+        msg->wparam = n * 10;
+        return 1;
+    }
+    if (pump_case == 2 && n == 1) {
+        msg->message = 0x101;
+        msg->wparam = -7;
+        return 1;
+    }
+    if (pump_case == 3) {
+        pump_window[3] = 9;
+        msg->message = 0x12;
+        return 1;
+    }
+    if (pump_case == 2 && n == 3)
+        pump_window[14] = 1;
+    if (pump_case == 4 && n == 2)
+        pump_mode = 0;
+    return 0;
+}
+
+static int32_t pump_accelerate(int32_t hwnd, int32_t table, ow_pump_msg *msg)
+{
+    pump_note('A');
+    expect_i("pump cached hwnd", hwnd, 41);
+    expect_i("pump live table", table, pump_peeks);
+    expect_i("pump accelerator message", msg->message, 0x100);
+    return table == 1;
+}
+
+static void pump_translate(ow_pump_msg *msg)
+{
+    pump_note('T');
+    if (pump_case == 2)
+        expect_i("pump keeps inactive sample", msg->wparam, -7);
+    if (pump_case == 4)
+        expect_i("pump first empty message", msg->message, 0);
+}
+
+static void pump_dispatch(ow_pump_msg *msg)
+{
+    pump_note('D');
+    if (pump_case == 1)
+        expect_i("pump dispatch", msg->wparam, pump_peeks * 10);
+}
+
+static void pump_send(const char *command)
+{
+    expect_i("movie closed before callback", pump_movie[3], 0);
+    if (!strcmp(command, "close mov")) {
+        pump_note('M');
+        expect_i("movie first field before mov", pump_movie[0], 42);
+        expect_i("movie type before mov", pump_movie[1], 1);
+    } else {
+        pump_note('V');
+        expect_i("movie AVI command", strcmp(command, "close avivideo"), 0);
+        expect_i("movie first field reset", pump_movie[0], 0);
+        expect_i("movie type reset", pump_movie[1], 0);
+    }
+    expect_i("movie adjacent field", pump_movie[2], 55);
+}
+
+static int32_t pump_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x50017C) {
+        pump_note('C');
+        expect_i("pump quit accelerator", a->eax, 9);
+        return ow_movie_close(pump_movie, pump_send);
+    }
+    pump_note('J');
+    expect_i("pump jump VA", va, 0x50BCC3);
+    expect_i("pump jump buffer", a->eax, 0x12B20B8);
+    expect_i("pump jump code", a->edx, 1);
+    return 73; /* test stand-in for the nonreturning jump */
+}
+
+static void message_pump_cases(void)
+{
+    static const ow_sound_ops ops = { pump_regs };
+    static const ow_pump_ops win = {
+        pump_peek, pump_accelerate, pump_translate, pump_dispatch
+    };
+    static const char *trace[] = {
+        "P", "PAPATDPTDP", "PTDPTDP", "PCMVJ", "PTDP"
+    };
+    static const int32_t result[] = { 0, 30, -7, 73, 0 };
+    int32_t r;
+    expect_i("pump MSG size", sizeof(ow_pump_msg), 28);
+    expect_i("pump setter EAX", ow_pump_mode_set(-2, &pump_mode), -2);
+    expect_i("pump setter store", pump_mode, -2);
+    pump_movie[0] = 42;
+    pump_movie[1] = 1;
+    pump_movie[2] = 55;
+    pump_movie[3] = 1;
+    for (pump_case = 0; pump_case < 5; ++pump_case) {
+        memset(pump_window, 0, sizeof pump_window);
+        pump_window[0] = 41;
+        pump_mode = pump_case >= 2;
+        pump_len = pump_peeks = 0;
+        r = ow_message_pump((const uint8_t *)pump_window, &pump_mode,
+                            0x12B20B8, &win, &ops);
+        expect_i("pump return", r, result[pump_case]);
+        expect_i("pump event order", strcmp(pump_trace, trace[pump_case]), 0);
+    }
+    pump_len = 0;
+    expect_i("movie already closed", ow_movie_close(pump_movie, pump_send), 0);
+    expect_i("movie no second close", pump_len, 0);
+    pump_movie[1] = 2;
+    pump_movie[3] = 1;
+    expect_i("movie only AVI", ow_movie_close(pump_movie, pump_send), 1);
+    expect_i("movie skip mov", strcmp(pump_trace, "V"), 0);
+}
+
+/* 0x4CC38C. Fake clocks keep samples independent of real frame timing. */
+static int32_t fc_qpc_calls, fc_tick_calls;
+static int32_t fc_counter(int32_t *lo, int32_t *hi)
+{
+    ++fc_qpc_calls;
+    *lo = (int32_t)0x80000001u;
+    *hi = 1;
+    return fc_qpc_calls == 1;
+}
+
+static int32_t fc_tick(void)
+{
+    ++fc_tick_calls;
+    return 2;
+}
+
+static int32_t fc_bits(float n)
+{
+    int32_t bits;
+    memcpy(&bits, &n, sizeof bits);
+    return bits;
+}
+
+static void frameclock_cases(void)
+{
+    static const ow_time_ops ops = { fc_counter, fc_tick };
+    ow_frame_clock_globals g;
+    int32_t flag = 1;
+    double factor = 0.5;
+    uint32_t cap = 70, baseline = 0xC0000000u - 25000u, sample = 77;
+    uint32_t ticks = 0, scale = 20, prior = 0, fps = 0;
+    uint32_t count = 0xFFFFFFFFu, elapsed = 0;
+    float frames = 0.0f, seconds = 0.0f;
+
+    g.time.qpc_flag = &flag;
+    g.time.qpc_scale = &factor;
+    g.cap = &cap;
+    g.baseline_us = &baseline;
+    g.sample_us = &sample;
+    g.ticks = &ticks;
+    g.scale = &scale;
+    g.previous_scale = &prior;
+    g.fps = &fps;
+    g.frames_60hz = &frames;
+    g.seconds = &seconds;
+    g.frame_count = &count;
+    g.elapsed_us = &elapsed;
+    fc_qpc_calls = fc_tick_calls = 0;
+
+    /* (2^32 + 0x80000001) * 0.5 truncated to the low dword. */
+    ow_frame_clock_update(&g, &ops);
+    expect_i("clock sample", (int32_t)sample, (int32_t)0xC0000000u);
+    expect_i("clock baseline", (int32_t)baseline, (int32_t)sample);
+    expect_i("clock unsigned interval", elapsed, 25000);
+    expect_i("clock raw rate", fps, 40);
+    expect_i("clock scale", scale, 40);
+    expect_i("clock prior scale", prior, 20);
+    expect_i("clock ticks", ticks, 1);
+    expect_i("clock count wrap", count, 0);
+    expect_i("clock 60Hz units", fc_bits(frames), 0x3FC00000);
+    expect_i("clock seconds", fc_bits(seconds), 0x3CCCCCCD);
+
+    /* A false BOOL affects the next sample. The repeated timestamp
+     * uses the display interval immediately, with integer truncation. */
+    ow_frame_clock_update(&g, &ops);
+    expect_i("clock QPC flag cleared", flag, 0);
+    expect_i("clock no immediate tick", fc_tick_calls, 0);
+    expect_i("clock duplicate interval", elapsed, 14285);
+    expect_i("clock duplicate scale", scale, 70);
+    expect_i("clock duplicate prior", prior, 40);
+    expect_i("clock duplicate frames", fc_bits(frames), 0x3F5B6AE8);
+    expect_i("clock duplicate seconds", fc_bits(seconds), 0x3C6A0BA2);
+
+    baseline = 0u - 3000u;
+    cap = 120;
+    ow_frame_clock_update(&g, &ops);
+    expect_i("clock QPC reads", fc_qpc_calls, 2);
+    expect_i("clock tick reads", fc_tick_calls, 1);
+    expect_i("clock tick sample", sample, 2000);
+    expect_i("clock wrap interval", elapsed, 5000);
+    expect_i("clock raw above cap", fps, 200);
+    expect_i("clock upper cap", scale, 120);
+    expect_i("clock minimum ticks", ticks, 1);
+    expect_i("clock prior survived", prior, 70);
+
+    baseline = 2001;
+    ow_frame_clock_update(&g, &ops);
+    expect_i("clock unsigned long interval", (int32_t)elapsed, -1);
+    expect_i("clock long raw rate", fps, 0);
+    expect_i("clock lower floor", scale, 12);
+    expect_i("clock floor ticks", ticks, 5);
+    expect_i("clock frames uncapped", fc_bits(frames), 0x487BA882);
+    expect_i("clock seconds capped", fc_bits(seconds), 0x3F000000);
+
+    baseline = 2000u - 100000u;
+    cap = 8;
+    ow_frame_clock_update(&g, &ops);
+    expect_i("clock low display raw", fps, 10);
+    expect_i("clock cap below floor", scale, 8);
+    expect_i("clock low display ticks", ticks, 8);
+    expect_i("clock total after wrap", count, 4);
+}
+
+static void sound_request_cases(void)
+{
+    uint8_t buf[54], channels[3] = { 0, 2, 0xFA };
+    int i;
+    memset(buf, 0xA5, sizeof buf);
+    expect_i("reset request", ow_sound_request_reset(buf + 1), 0);
+    for (i = -1; i <= 52; ++i) {
+        int v = 0xA5;
+        if ((i >= 0 && i < 24) || (i >= 0x24 && i < 0x28))
+            v = 0xFF;
+        if (i >= 0x28 && i <= 0x30)
+            v = 0;
+        expect_i("sound request byte", buf[i + 1], v);
+    }
+    expect_i("muted AL", ow_sound_channel_state(0x12345678, 2, 1, 1, NULL),
+             0x12345600);
+    expect_i("no session AL", ow_sound_channel_state(-1, 2, 0, 0, NULL), -256);
+    expect_i("channel high bit", ow_sound_channel_state(0x12345678, 2, 0, -1,
+             channels), 0x123456FA);
+    expect_i("channel raw byte", ow_sound_channel_state(0, 1, 0, 1, channels), 2);
+}
+
+static void frame_rate_cases(void)
+{
+    expect_i("fps prior cap", ow_frame_rate(0, 70), 70);
+    expect_i("fps cap zero", ow_frame_rate(0, 0), 1);
+    expect_i("fps signed cap", ow_frame_rate(0, -7), 1);
+    expect_i("fps minimum interval", ow_frame_rate(1, 35), 1000000);
+    expect_i("fps truncate", ow_frame_rate(16667, 70), 59);
+    expect_i("fps low end", ow_frame_rate(1000001, 35), 1);
+    expect_i("fps unsigned interval", ow_frame_rate(0xFFFFFFFFu, 35), 1);
+}
+
+static void actionflags_cases(void)
+{
+    static const uint8_t readable[] = {
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, /* 0..12 */
+        0, 0, 0, 0, 0, 0, 0,                   /* 13..19 */
+        1, 1, 1, 1, 1,                         /* 20..24 */
+        0, 0, 0,                               /* 25..27 */
+        1, 1, 1, 1, 1, 0                       /* 28..33 */
+    };
+    uint32_t data[68], expected[68], gate[3];
+    uint8_t *flags = (uint8_t *)(data + 1);
+    int32_t r;
+    int i, bad = 0;
+
+    memset(data, 0xA5, sizeof data);
+    memcpy(expected, data, sizeof data);
+    for (i = 1; i <= 28; i++)
+        expected[i] = 0;
+    expect_i("action reset return", ow_action_flags_reset(flags), 0x70);
+    expect_i("action reset span", memcmp(expected, data, sizeof data), 0);
+    data[1] = expected[1] = 0x1234;
+    for (i = 62; i <= 66; i++)
+        expected[i] = 0;
+    expect_i("action extra return", ow_action_flags_reset_extra(flags), 0x84);
+    expect_i("action extra span", memcmp(expected, data, sizeof data), 0);
+
+    for (i = 0; i < (int)sizeof readable; i++)
+        data[1 + i] = 0x12340000u + (uint32_t)i;
+    for (i = 0; i < (int)sizeof readable; i++) {
+        r = ow_action_flag_get(i, flags);
+        if (r != (readable[i] ? 0x12340000 + i : 0))
+            bad++;
+    }
+    expect_i("action read ranges", bad, 0);
+    expect_i("action negative ID", ow_action_flag_get(-1, flags), 0);
+    expect_i("action unmasked ID", ow_action_flag_get(0x100, flags), 0);
+    r = ow_action_flag_enable(13, flags);
+    expect_i("action enable retains ID",
+             r == 13 && data[14] == 1 && !ow_action_flag_get(13, flags), 1);
+    r = ow_action_flag_set(25, -3, flags);
+    expect_i("action set hidden slot",
+             r == 1 && data[26] == 1 && !ow_action_flag_get(25, flags), 1);
+    r = ow_action_flag_set(28, 0x100, flags);
+    expect_i("action full EDX truth", r == 1 && data[29] == 1 &&
+             ow_action_flag_get(28, flags) == 1, 1);
+    r = ow_action_flag_set(28, 0, flags);
+    expect_i("action clear slot", !r && !data[29] &&
+             data[28] == 0x1234001B && data[30] == 0x1234001D, 1);
+
+    gate[0] = gate[2] = 0xF00D;
+    r = ow_action_gate_set(-514, (uint8_t *)(gate + 1));
+    expect_i("action gate exact dword", r == -514 &&
+             (int32_t)gate[1] == -514 && gate[0] == 0xF00D &&
+             gate[2] == 0xF00D, 1);
+    r = ow_action_gate_set(0, (uint8_t *)(gate + 1));
+    expect_i("action gate clear", !r && !gate[1], 1);
+}
+
+static int32_t mstart_hwnd, mstart_playing, mstart_status, mstart_scaled;
+static const char *mstart_reply, *mstart_command;
+static int32_t mstart_before;
+
+static void mstart_format(char *out, const char *fmt, int32_t value)
+{
+    expect_i("movie volume format", strcmp(fmt, "setaudio mov volume to %i"), 0);
+    mstart_scaled = value;
+    sprintf(out, "setaudio mov volume to %i", (int)value);
+}
+
+static int32_t mstart_cmd(const char *command, char *reply, uint32_t size,
+                          int32_t hwnd)
+{
+    if (reply) {
+        pump_note('Q');
+        expect_i("movie mode query", strcmp(command, "status mov mode"), 0);
+        expect_i("movie reply size", size, 0x80);
+        expect_i("movie query HWND", hwnd, 0);
+        if (!mstart_status)
+            strcpy(reply, mstart_reply);
+        return mstart_status;
+    }
+    expect_i("movie no output", size, 0);
+    if (!strncmp(command, "setaudio", 8)) {
+        pump_note('V');
+        expect_i("movie volume command", strcmp(command,
+                 mstart_scaled == -10 ? "setaudio mov volume to -10"
+                                       : "setaudio mov volume to 670"), 0);
+        expect_i("movie volume HWND", hwnd, 0);
+        mstart_hwnd = 44; /* play must still notify the original window */
+        return -19;
+    }
+    if (!strcmp(command, "pause mov")) {
+        pump_note('P');
+        expect_i("movie flag before pause", mstart_playing, mstart_before);
+        expect_i("movie pause HWND", hwnd, 0);
+        return -21;
+    }
+    pump_note('C');
+    expect_i("movie control command", strcmp(command, mstart_command), 0);
+    if (!strncmp(command, "play ", 5)) {
+        expect_i("movie cached HWND", hwnd, 33);
+        expect_i("movie flag before play", mstart_playing, mstart_before);
+    } else {
+        expect_i("movie seek/step HWND", hwnd, 0);
+        expect_i("movie paused before seek/step", mstart_playing, 0);
+    }
+    return -23;
+}
+
+static int32_t mstart_compare(const char *a, const char *b)
+{
+    pump_note('L');
+    expect_i("movie compare response", strcmp(a, mstart_reply), 0);
+    expect_i("movie compare target", strcmp(b, "stopped"), 0);
+    return strcmp(a, b);
+}
+
+static int32_t mstart_regs(uint32_t va, ow_cb_args *a)
+{
+    pump_note('M');
+    expect_i("movie pump VA", va, 0x4D98D4);
+    expect_i("movie pump EAX", a->eax, -19);
+    expect_i("movie pump EBX", a->ebx, 1);
+    return 8;
+}
+
+static void movie_start_cases(void)
+{
+    static const ow_mci_ops mci = { mstart_cmd, mstart_format, mstart_compare };
+    static const ow_sound_ops ops = { mstart_regs };
+    static const struct {
+        char op;
+        int32_t arg, before, after, result;
+        const char *trace, *command;
+    } cases[] = {
+        { 'p', 0,       9, 0, -21, "VP",  "" },
+        { 'p', 1,       0, 1, -23, "VMC", "play mov window notify" },
+        { 'p', 2,       0, 1, -23, "VC",  "play mov reverse window notify" },
+        { 'p', 0x10001, 7, 7, -19, "V",   "" },
+        { 's', 0x10000, 1, 0, -23, "VPC", "seek mov to start" },
+        { 's', 1,       0, 0, -23, "C",   "seek mov to end" },
+        { 's', -1,      3, 0, 65535, "VP", "" },
+        { 't', 0x10001, 2, 0, -23, "VPC", "step mov by 1" },
+        { 't', 2,       0, 0, -23, "C",   "step mov reverse by 1" }
+    };
+    ow_movie_control g;
+    int32_t volume = 67, r;
+    unsigned i;
+    g.window = (const uint8_t *)&mstart_hwnd;
+    g.playing = &mstart_playing;
+    g.volume = &volume;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        pump_len = 0;
+        mstart_before = mstart_playing = cases[i].before;
+        mstart_command = cases[i].command;
+        mstart_hwnd = 33;
+        if (cases[i].op == 'p')
+            r = ow_movie_start(cases[i].arg, &g, &mci, &ops);
+        else if (cases[i].op == 's')
+            r = ow_movie_seek(cases[i].arg, &g, &mci);
+        else
+            r = ow_movie_step(cases[i].arg, &g, &mci);
+        expect_i("movie command order", strcmp(pump_trace, cases[i].trace), 0);
+        expect_i("movie command result", r, cases[i].result);
+        expect_i("movie playing after", mstart_playing, cases[i].after);
+    }
+    expect_i("movie volume wrap", ow_movie_volume(0x7FFFFFFF, &mci), -19);
+    expect_i("movie scaled signed value", mstart_scaled, -10);
+    pump_len = 0;
+    mstart_reply = "stopped";
+    mstart_status = 0;
+    expect_i("movie stopped", ow_movie_stopped(&mci), 1);
+    mstart_reply = "playing";
+    expect_i("movie playing", ow_movie_stopped(&mci), 0);
+    mstart_status = 0x123456;
+    expect_i("movie mode error", ow_movie_stopped(&mci), 0x123456);
+    expect_i("movie skips compare on error", strcmp(pump_trace, "QLQLQ"), 0);
+}
+
+/* 0x5009E8. Reuse the pump trace and its 32-bit window fixture.
+ * C/P = clear/poll, W/D = wait/pump, SXE = Space/Escape/Enter,
+ * LMR = left/middle/right mouse. */
+static int32_t mw_playing, mw_skip_key;
+static int mw_case, mw_waits, mw_pumps, mw_reads;
+
+static int32_t mw_wait(void)
+{
+    pump_note('W');
+    if (++mw_waits > 4) {
+        expect_i("movie exceeded scripted waits", mw_waits, 0);
+        mw_playing = 0;
+        return 0;
+    }
+    if (mw_case == 1 && mw_waits <= 2)
+        return mw_waits == 1 ? 0 : 2;
+    if (mw_case == 5) {
+        mw_playing = 2;
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t mw_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4CDC24) {
+        pump_note('C');
+        return 42;
+    }
+    if (va == 0x4CDD80) {
+        pump_note('P');
+        expect_i("movie poll after clear", a->eax, 42);
+        return 0;
+    }
+    expect_i("movie pump VA", va, 0x4D98D4);
+    pump_note('D');
+    ++mw_pumps;
+    /* A stop in the first pump cannot bypass reactivation. */
+    if (mw_case == 2 || mw_case == 4)
+        mw_playing = 0;
+    if (mw_case == 3)
+        mw_playing = 3;
+    pump_window[14] = (mw_case == 1 || mw_case == 2) && mw_pumps == 1
+                    ? 0 : 2;
+    return 0;
+}
+
+static int16_t mw_key(int32_t key)
+{
+    switch (key) {
+    case 0x20: pump_note('S'); break;
+    case 0x1B: pump_note('X'); break;
+    case 0x0D: pump_note('E'); break;
+    case 1:    pump_note('L'); break;
+    case 4:    pump_note('M'); break;
+    case 2:    pump_note('R'); break;
+    default:   pump_note('?'); break;
+    }
+    if (++mw_reads <= 6)
+        return 1; /* pending presses must be discarded */
+    if (mw_case == 2 && (key == 0x1B || key == 0x20))
+        return (int16_t)0x8001u;
+    if (mw_case == 1 && mw_waits == 4 && key == 4)
+        return 1;
+    if (mw_case == 6 && key == mw_skip_key)
+        return 1;
+    return (int16_t)0x8000u; /* held alone cannot skip */
+}
+
+static void mw_check(int which, int32_t allow, int32_t start,
+                     int32_t result, int32_t final_state, const char *trace)
+{
+    static const ow_sound_ops ops = { mw_regs };
+    int32_t r;
+    mw_case = which;
+    mw_playing = start;
+    mw_waits = mw_pumps = mw_reads = pump_len = 0;
+    pump_window[14] = 1;
+    r = ow_movie_wait(allow, &mw_playing, (const uint8_t *)pump_window,
+                      mw_wait, mw_key, &ops);
+    expect_i("movie wait return", r, result);
+    expect_i("movie playback state", mw_playing, final_state);
+    expect_str("movie wait event order", pump_trace, trace);
+}
+
+static void movie_wait_cases(void)
+{
+    static const uint8_t skip[] = { 0x20, 0x0D, 1, 4, 2, 0x1B };
+    unsigned i;
+    mw_check(0, 1, 2, 0, 2, "CPSXELMRC");
+    /* WaitMessage returns 0, 2, 1, 1. First active sample is held. */
+    mw_check(1, 1, 1, 1, 0, "CPSXELMRWWWDDSELMRXWDSELMRXC");
+    mw_check(2, 1, 1, 2, 0, "CPSXELMRWDDSELMRXC");
+    mw_check(3, 2, 1, 0, 3, "CPSXELMRWDC");
+    mw_check(4, 1, 1, 0, 0, "CPSXELMRWDSELMRXC");
+    mw_check(5, 1, 1, 0, 2, "CPSXELMRWC");
+    for (i = 0; i < sizeof skip; ++i) {
+        mw_skip_key = skip[i];
+        mw_check(6, 1, 1, mw_skip_key == 0x1B ? 2 : 1, 0,
+                 "CPSXELMRWDSELMRXC");
+    }
+}
+
+/* Drive the complete 0x500764 command sequence with an in-memory
+ * MCI device. Record the alias state as observed by callbacks. */
+static int32_t mp_state[4], mp_window, mp_volume, mp_child, mp_mode;
+static int32_t mp_device_error, mp_alias_error, mp_play_error, mp_query_error;
+static int32_t mp_wait, mp_allow, mp_join_error, mp_bad_reply, mp_still_playing;
+static int mp_open_count, mp_flush_count;
+static ow_ff_search_dirs mp_dirs;
+static const ow_movie_globals mp_globals = {
+    mp_state, &mp_child, &mp_volume, (const uint8_t *)&mp_window, &mp_dirs
+};
+
+static void mp_open_format(char *out, const char *path, int32_t parent)
+{
+    expect_i("movie cached parent", parent, 73);
+    sprintf(out, "open %s", path);
+}
+
+static void mp_place_format(char *out, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    sprintf(out, "place %d %d %d %d", (int)x, (int)y, (int)w, (int)h);
+}
+
+static void mp_error(int32_t code, char *text, uint32_t size)
+{
+    pump_note('E');
+    expect_i("movie status error", code, 55);
+    expect_i("movie error size", size, 1);
+    text[0] = 0;
+}
+
+static int32_t mp_cmd(const char *s, char *reply, uint32_t size, int32_t hwnd)
+{
+    if (!strcmp(s, "open avivideo")) {
+        pump_note('D');
+        return mp_device_error;
+    }
+    if (!strncmp(s, "open ", 5)) {
+        pump_note('O');
+        ++mp_open_count;
+        expect_str("movie name", s, mp_open_count == 1 ?
+                   "open demo.avi" : "open sub/demo.avi");
+        if (mp_alias_error)
+            mp_window = 81;
+        return mp_alias_error && (mp_open_count == 1 || mp_alias_error == 2);
+    }
+    if (!strcmp(s, "where mov source")) {
+        pump_note('R');
+        expect_i("movie source size", size, 256);
+        if (!mp_bad_reply)
+            strcpy(reply, "   -3  0   320  200  ");
+        return mp_bad_reply;
+    }
+    if (!strncmp(s, "place ", 6)) {
+        pump_note('P');
+        expect_str("movie destination", s,
+                   mp_bad_reply ? "place 3 5 0 15" : "place 3 5 640 30");
+        return 8; /* ignored */
+    }
+    if (!strcmp(s, "window mov state show")) {
+        pump_note('S');
+    } else if (!strcmp(s, "status mov window handle")) {
+        pump_note('H');
+        expect_i("movie handle size", size, 256);
+        strcpy(reply, "456");
+        return mp_query_error;
+    } else if (!strncmp(s, "setaudio ", 9)) {
+        pump_note('V');
+        expect_str("movie volume", s, "setaudio mov volume to 80");
+    } else if (!strcmp(s, "play mov window notify")) {
+        pump_note('N');
+        expect_i("movie parent at notify", hwnd, mp_alias_error ? 81 : 73);
+        return mp_play_error;
+    } else if (!strcmp(s, "seek mov to end")) {
+        pump_note('K');
+    } else if (!strcmp(s, "pause mov")) {
+        pump_note('A');
+    } else if (!strcmp(s, "close mov")) {
+        pump_note('C');
+        expect_i("movie alias still owned", mp_state[1], 1);
+    } else if (!strcmp(s, "close avivideo")) {
+        pump_note('X');
+        expect_i("movie device flag before close", mp_state[3], 0);
+        expect_i("movie flags before close", mp_state[0] | mp_state[1], 0);
+    } else
+        expect_i("unexpected movie command", 1, 0);
+    return 0;
+}
+
+static int32_t mp_regs(uint32_t va, ow_cb_args *a);
+static const ow_sound_ops mp_ops = { mp_regs };
+static const ow_mci_ops mp_mci = { mp_cmd, mstart_format, mstart_compare };
+static const ow_movie_format mp_fmt = { mp_open_format, mp_place_format, mp_error };
+
+static int32_t mp_regs(uint32_t va, ow_cb_args *a)
+{
+    switch (va) {
+    case 0x4E729C: return mp_mode;
+    case 0x4E7B10: pump_note('G'); return -2;
+    case 0x4CDC24: pump_note('F'); return 0;
+    case 0x500340:
+        return ow_movie_open((const char *)(uintptr_t)a->eax, a->edx, a->ebx,
+                             a->ecx, a->stack[0], &mp_globals, &mp_fmt,
+                             &mp_mci, &mp_ops);
+    case 0x4CEC10:
+        pump_note('J');
+        expect_i("movie path size", a->edx, 300);
+        if (!mp_join_error)
+            sprintf((char *)(uintptr_t)a->eax, "%s/%s",
+                    (const char *)(uintptr_t)a->ebx, (const char *)(uintptr_t)a->ecx);
+        return mp_join_error;
+    case 0x5001E4:
+        return ow_movie_place(a->eax, a->edx, a->ebx, a->ecx, mp_state,
+                              &mp_fmt, &mp_mci, &mp_ops);
+    case 0x4E72C8: return 640;
+    case 0x4E72D4: return 480;
+    case 0x4F396B:
+        expect_str("movie handle string", (const char *)(uintptr_t)a->eax, "456");
+        return 456;
+    case 0x5023B0:
+        pump_note('B');
+        expect_i("movie error resource", a->stack[0], 2);
+        return 0;
+    case 0x4D98D4: pump_note('M'); return 0;
+    case 0x5009E8:
+        pump_note('W');
+        mp_allow = a->eax;
+        expect_i("movie waiting", ow_movie_playing(mp_state), 1);
+        if (!mp_still_playing)
+            expect_i("movie notify result", ow_movie_finished(33, mp_state), 33);
+        return mp_wait;
+    default:
+        expect_i("unexpected movie helper", va, 0);
+        return -1;
+    }
+}
+
+static int32_t mp_run(int32_t flags)
+{
+    return ow_movie_play("demo.avi", 3, 5, -1, 15, flags, &mp_globals,
+                         &mp_mci, &mp_ops);
+}
+
+static void mp_reset(void)
+{
+    memset(mp_state, 0, sizeof mp_state);
+    mp_volume = 8;
+    mp_window = 73;
+    mp_mode = 0x100;
+    mp_device_error = mp_alias_error = mp_play_error = mp_query_error = 0;
+    mp_wait = mp_join_error = mp_bad_reply = mp_still_playing = 0;
+    mp_open_count = mp_child = pump_len = 0;
+    pump_trace[0] = 0;
+    mp_allow = -1;
+    mp_dirs.count = 1;
+    mp_dirs.dirs[0] = "sub";
+    (void)ow_movie_scaling(1, mp_state);
+}
+
+static int32_t mp_flush_regs(uint32_t va, ow_cb_args *a)
+{
+    static const uint32_t order[] = { 0x4DCFD0, 0x4F3AFC, 0x4E5D08, 0x4DD008 };
+    expect_i("movie flush order", va, order[mp_flush_count & 3]);
+    expect_i("movie flush EAX", a->eax, 0x400 + mp_flush_count);
+    return 0x400 + ++mp_flush_count;
+}
+
+static void movie_play_cases(void)
+{
+    static const ow_sound_ops flush = { mp_flush_regs };
+    uint8_t records[1026];
+    int i, bad = 0;
+    mp_flush_count = 0;
+    memset(records, 0x44, sizeof records);
+    expect_i("movie flush result", ow_input_flush(records + 1, &flush), 0x404);
+    for (i = 0; i < 1026; ++i)
+        if (records[i] != (i < 1025 && i % 8 == 1 ? 0 : 0x44))
+            ++bad;
+    expect_i("movie flush stride", bad, 0);
+
+    mp_reset();
+    expect_i("movie natural end", mp_run(7), 0);
+    expect_str("movie full sequence", pump_trace, "GDFORPSHVMNWKCX");
+    expect_i("movie natural final", mp_child == 456 && mp_allow == 1 &&
+             mp_state[2] == 1 && !mp_state[3], 1);
+    mp_reset();
+    mp_mode = 1;
+    mp_state[3] = 1;
+    expect_i("movie D3D skips all", mp_run(7) == 0 && mp_state[3] == 1, 1);
+    expect_str("movie no commands", pump_trace, "");
+    mp_reset();
+    mp_device_error = 1;
+    (void)mp_run(7);
+    expect_str("movie open failure", pump_trace, "GD");
+    mp_reset();
+    mp_alias_error = 1;
+    mp_wait = 2;
+    expect_i("movie Escape", mp_run(7), 2);
+    expect_str("movie directory fallback", pump_trace, "GDFOJORPSHVMNWCX");
+    mp_reset();
+    mp_state[1] = mp_state[3] = 1;
+    mp_still_playing = 1;
+    (void)mp_run(0x12);
+    expect_i("movie disable skip", mp_allow, 0);
+    expect_str("movie pause before seek", pump_trace, "FCORPSHVMNWVAKC");
+    expect_i("movie device retained", mp_state[3], 1);
+    mp_reset();
+    mp_play_error = 1;
+    (void)mp_run(3);
+    expect_i("movie failed play retains flags", mp_state[0] && mp_state[1], 1);
+    (void)mp_run(4);
+    expect_str("movie separate close", pump_trace, "GDFORPSHVMNCX");
+    mp_reset();
+    mp_query_error = 55;
+    (void)mp_run(7);
+    expect_str("movie status failure", pump_trace, "GDFORPSHEBX");
+    mp_reset();
+    mp_alias_error = 2;
+    mp_join_error = 1;
+    (void)mp_run(7);
+    expect_str("movie failed join", pump_trace, "GDFOJX");
+    mp_reset();
+    mp_bad_reply = 1;
+    mp_state[2] = 2;
+    (void)mp_run(7);
+    expect_str("movie missing dimensions", pump_trace, "GDFORPSHVMNWKCX");
+}
+
+static void frame_state_cases(void);
+static void local_hud_cases(void);
+static void sound_frame_cases(void);
+static void impact_cases(void);
+static void track_cases(void);
+static void object_frame_cases(void);
+static void dispatch_cases(void);
+static void sound_queue_cases(void);
+
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -362,6 +2200,30 @@ int main(int argc, char **argv)
     if (argc > 1)
         return dump_load(argv[1]);
 
+    tree_cases();
+    message_pump_cases();
+    frameclock_cases();
+    sound_request_cases();
+    sound_queue_cases();
+    frame_state_cases();
+    local_hud_cases();
+    sound_frame_cases();
+    impact_cases();
+    track_cases();
+    object_frame_cases();
+    dispatch_cases();
+    frame_rate_cases();
+    actionflags_cases();
+    movie_start_cases();
+    movie_wait_cases();
+    movie_play_cases();
+    binding_cases();
+    sequence_cases();
+    raw_key_cases();
+    keyboard_cases();
+    input_pointer_cases();
+    joystick_cases();
+    input_poll_cases();
     ow_mission_alloc_buffer(&slot, &fake_ops);
     expect_i("alloc slot backing", slot == backing, 1);
     read_result = 4321;
@@ -486,6 +2348,8 @@ int main(int argc, char **argv)
     lead99_cases();
     rst103_cases();
     fwd104_cases();
+    ui170_cases();
+    rules169_cases();
     find105_cases();
     sel106_cases();
     snd107_cases();
@@ -823,7 +2687,8 @@ static uint8_t ms_setup_buf[0x80];
 static uint8_t ms_wstruct[16];
 static char ms_rpc[128], ms_gpc[128];
 static uint8_t *ms_gworld;
-static int32_t ms_sound = 111, ms_netst = 222;
+static int32_t ms_sound = 111, ms_netst;
+static uint8_t ms_display[0x74], ms_session[0x64];
 static uint8_t ms_fbyte;
 static ow_mission_start_globals MSG;
 
@@ -836,10 +2701,23 @@ static void ms_tok(const char *fmt, ...)
     va_end(ap);
     strcat(ms_log, t);
 }
-static void ms_call0(uint32_t va) { ms_tok("c0:%x;", (unsigned)va); }
+static void ms_call0(uint32_t va)
+{
+    if (va == 0x46D580)
+        ms_tok("display:%d;", (int)get32(ms_display, 0x6C));
+    ms_tok("c0:%x;", (unsigned)va);
+}
 static int32_t ms_regs(uint32_t va, ow_cb_args *a)
 {
-    if (va == 0x4EC950)
+    if (va == 0x4DA91C)
+        ms_tok("session:%d;", (int)get32(ms_session, 0x5C));
+    if (va == 0x4EED54)
+        ms_tok("display:%d;", (int)get32(ms_display, 0x6C));
+    if (va == 0x4EE4AC || va == 0x4EED54)
+        ms_tok("r:%x,%s,%d,%d,%d;", (unsigned)va,
+               a->eax == MSG.display ? "D" : "?",
+               (int)a->edx, (int)a->ebx, (int)a->ecx);
+    else if (va == 0x4EC950)
         ms_tok("r:%x,%s;", (unsigned)va,
                a->eax == (int32_t)(uintptr_t)ms_wstruct ? "W" : "?");
     else if (va == 0x4B63B4)
@@ -920,7 +2798,10 @@ void mstart_cases(void)
     MSG.world_struct = ms_wstruct;
     MSG.g_world = &ms_gworld;
     MSG.startup_ptr = (const void *)(uintptr_t)0x444;
-    MSG.display = 333;
+    memset(ms_display, 0x55, sizeof ms_display);
+    memset(ms_session, 0x55, sizeof ms_session);
+    MSG.display = (int32_t)(uintptr_t)ms_display;
+    ms_netst = (int32_t)(uintptr_t)ms_session;
     MSG.sound_state = &ms_sound;
     MSG.net_state = &ms_netst;
     MSG.net_struct = 444;
@@ -932,15 +2813,19 @@ void mstart_cases(void)
         "c0:4359dc;c0:42f098;c0:4117d4;c0:4521b4;c0:4265e8;c0:448ba0;"
         "c0:41d6e0;r:4ccaf8,1092,0,0,0;alloc;read:misn\\test,1;ent;"
         "free;foge:1;fogc:10,20,30;fogr:777.0;fogf:16.00,1.00,0.25;"
-        "c0:46d844;r:4ee4ac,333,1,0,0;r:4efabc,333,1,0,0;c0:46d580;"
+        "c0:46d844;r:4ee4ac,D,1,0,0;display:1;c0:46d580;"
         "assets;units;r:4ec950,W;"
         "ramps:1|STRUCTS\\oasis05.GPC|STRUCTS\\oasis05.RPC;c0:435668;"
-        "r:4f70d8,222,3,0,0;r:4da91c,444,0,0,0;r:4b3544,111,rpc;"
+        "session:3;r:4da91c,444,0,0,0;r:4b3544,111,rpc;"
         "r:4b34e4,111,-5,300,0;r:4b63b4,111,oasis04;run;c0:4d3f64;"
-        "c0:46d6b8;r:4ee4ac,333,0,300,16;r:4efabc,333,0,480,0;"
-        "r:4eed54,333,640,480,16;r:4b3544,111,0,26,0;"
-        "r:4b679c,111,1,26,0;r:4b34e4,111,1,26,0;r:4f70d8,222,1,0,0;"
+        "c0:46d6b8;r:4ee4ac,D,0,300,16;display:0;"
+        "r:4eed54,D,640,480,16;r:4b3544,111,0,26,0;"
+        "r:4b679c,111,1,26,0;r:4b34e4,111,1,26,0;session:1;"
         "r:4da91c,444,0,0,0;");
+    expect_i("display preceding field", get32(ms_display, 0x68), 0x55555555);
+    expect_i("display following field", get32(ms_display, 0x70), 0x55555555);
+    expect_i("session preceding field", get32(ms_session, 0x58), 0x55555555);
+    expect_i("session following field", get32(ms_session, 0x60), 0x55555555);
     expect_i("mstart suffix world ptr", ms_gworld == ms_wstruct, 1);
     expect_str("mstart rpc path", ms_rpc, "STRUCTS\\oasis05.RPC");
     expect_str("mstart gpc path", ms_gpc, "STRUCTS\\oasis05.GPC");
@@ -2156,6 +4041,1046 @@ static int32_t fake_snd_regs(uint32_t va, ow_cb_args *a)
     return r;
 }
 static const ow_sound_ops snd_ops = { fake_snd_regs };
+static int32_t packet_result, packet_calls, packet_device;
+static uint32_t packet_va;
+static ow_sound_packet packet_seen;
+static int32_t test_packet(uint32_t addr, int32_t device,
+                           const uint8_t *request)
+{
+    ++packet_calls;
+    packet_va = addr;
+    packet_device = device;
+    memcpy(&packet_seen, request, sizeof packet_seen);
+    return packet_result;
+}
+
+static int32_t mixer_calls, mixer_session;
+static uint8_t mixer_disabled;
+static int32_t test_done(int32_t session, int32_t index)
+{
+    expect_i("mixer query order", index, mixer_calls++);
+    expect_i("mixer current session", session, mixer_session);
+    if (index == 17)
+        mixer_session = 113;
+    if (index == 19)
+        mixer_disabled = 1;
+    return index >= 17 ? 0x100 : 0;
+}
+
+static void sound_queue_cases(void)
+{
+    ow_sound_packet request;
+    uint8_t *r = (uint8_t *)&request;
+    uint32_t *w = request.word;
+    int32_t device = 0x12345678, slots[20][2], i;
+    ow_sound_queue q;
+    uint8_t object[112], active[20];
+    int32_t records[20][4], available;
+    ow_sound_channels m;
+    q.request = r;
+    q.slots = slots;
+    q.device = &device;
+    q.ops = &snd_ops;
+    q.send_packet = test_packet;
+    memset(slots, 0, sizeof slots);
+    memset(r, 0x51, sizeof request);
+    expect_i("sound copy size", sizeof request, 52);
+    expect_i("sound init", ow_sound_queue_init(&q), 20);
+    expect_i("reset preserves middle", w[6], 0x51515151);
+    expect_i("reset preserves padding", w[12], 0x51515100);
+    expect_i("count empty", ow_sound_count_id(&q, -1), 20);
+    slots[0][0] = slots[4][0] = slots[6][0] = 74;
+    slots[4][1] = slots[6][1] = 3;
+    expect_i("empty after first", ow_sound_first_empty(&q), 1);
+    w[0] = 74;
+    packet_result = 0x77889900;
+    expect_i("update literal minus one", ow_sound_update(&q), packet_result);
+    expect_i("update device", packet_device, device);
+    expect_i("update index", packet_seen.word[5], 0);
+    expect_i("update padding", packet_seen.word[12], 0x51515100);
+    expect_i("update reset", w[5], -1);
+    w[0] = 74;
+    w[1] = 99;
+    expect_i("update miss", ow_sound_update(&q), 160);
+    expect_i("update miss skips", packet_calls, 1);
+    w[0] = 74;
+    w[1] = 3;
+    expect_i("submit hit before limit", ow_sound_submit(&q, 0), packet_result);
+    expect_i("update address", packet_va, 0x4D1448);
+    expect_i("first matching key", packet_seen.word[5], 4);
+    w[0] = 74;
+    w[4] = 3;
+    expect_i("limit equality", ow_sound_submit(&q, 0), -1);
+    w[0] = 74;
+    expect_i("negative limit", ow_sound_submit(&q, 0), -1);
+    expect_i("limit skips", packet_calls, 2);
+    w[0] = 74;
+    w[4] = 4;
+    expect_i("wildcard allocation", ow_sound_submit(&q, 0), -1);
+    expect_i("allocate address", packet_va, 0x4D0BAC);
+    expect_i("allocate index", packet_seen.word[5], 1);
+    expect_i("allocate AL zero", slots[1][0], -1);
+    packet_result = 0x123401;
+    w[0] = 74;
+    w[1] = 81;
+    w[4] = 4;
+    expect_i("allocate returns minus one", ow_sound_submit(&q, 0), -1);
+    expect_i("allocate id", slots[1][0], 74);
+    expect_i("allocate key", slots[1][1], 81);
+    w[0] = 74;
+    w[1] = 3;
+    w[5] = 18;
+    expect_i("stop residue", ow_sound_stop_request(&q, 7), (int32_t)0xFFFF00FFu);
+    expect_i("stop address", packet_va, 0x4D1870);
+    expect_i("stop preserves slot", packet_seen.word[5], 18);
+    expect_i("stop clears key", slots[4][1], -1);
+    expect_i("stop first only", slots[6][0], 74);
+    w[0] = 75;
+    expect_i("stop miss", ow_sound_stop_request(&q, 7), 7);
+    w[0] = 74;
+    expect_i("stop all", ow_sound_stop_request(&q, 7), packet_result);
+    expect_i("stop three more packets", packet_calls, 8);
+    expect_i("stop all cleared", ow_sound_count_id(&q, -1), 20);
+    for (i = 0; i < 20; ++i)
+        slots[i][0] = 10 + i;
+    w[0] = 100;
+    w[4] = 5;
+    expect_i("table full", ow_sound_submit(&q, 0), -1);
+    expect_i("full skips", packet_calls, 8);
+    ow_sound_queue_init(&q);
+    slots[0][0] = 80;
+    slots[8][0] = 81;
+    slots[19][0] = 82;
+    slots[19][1] = 2;
+    w[0] = 80;
+    w[4] = 3;
+    r[0x30] = 8;
+    snd_pos = snd_ncalls = 0;
+    snd_retq[1] = 1;
+    snd_retq[2] = 256;
+    expect_i("stop then sweep", ow_sound_submit(&q, 0), -1);
+    expect_i("stop reset prevents requeue", packet_calls, 9);
+    expect_i("refresh plus occupied", snd_ncalls, 3);
+    expect_i("refresh first", snd_va[0], 0x4D1DD4);
+    expect_i("channel second", snd_va[1], 0x4D1BD0);
+    expect_i("skip empty", snd_edx[1], 8);
+    expect_i("last channel", snd_edx[2], 19);
+    expect_i("active retained", slots[8][0], 81);
+    expect_i("AL zero clears", slots[19][1], -1);
+    w[0] = 28;
+    expect_i("flush", ow_sound_flush_slots(&q, 15), 160);
+    expect_i("flush channel", snd_edx[3], 15);
+    expect_i("flush does not reset", w[0], 28);
+    expect_i("flush all", ow_sound_count_id(&q, -1), 20);
+
+    m.active = active;
+    m.records = records;
+    m.session = &mixer_session;
+    m.disabled = &mixer_disabled;
+    m.available = &available;
+    m.done = test_done;
+    memset(records, 0xFF, sizeof records);
+    memset(active, 3, sizeof active);
+    memset(object, 0x71, sizeof object);
+    records[17][0] = 27;
+    records[17][2] = 4;
+    records[19][2] = 7;
+    available = 44;
+    expect_i("sessionless", ow_sound_refresh(object, &m), (int32_t)(uintptr_t)object);
+    expect_i("sessionless count", available, 44);
+    expect_i("sessionless flags", active[0], 3);
+    mixer_session = 112;
+    expect_i("refresh last logical", ow_sound_refresh(object, &m), 7);
+    expect_i("all records", mixer_calls, 20);
+    expect_i("completed until disabled", available, 2);
+    expect_i("done record erased", records[17][0], -1);
+    expect_i("logical released", active[4], 0);
+    expect_i("logical retained", active[7], 1);
+    expect_i("device reset", object[0x6B], 0);
+    expect_i("device adjacent", object[0x6C], 0x71);
+    ow_sound_refresh(object, &m);
+    expect_i("disabled skips", mixer_calls, 20);
+    snd_pos = snd_ncalls = 0;
+    memset(snd_retq, 0, sizeof snd_retq);
+}
+
+static uint8_t dispatch_unit[0xE8], dispatch_records[0x1C60];
+static uint8_t *dispatch_live;
+static int dispatch_player_case, dispatch_n;
+static uint32_t dispatch_va[12];
+static ow_cb_args dispatch_args[12];
+
+static int32_t dispatch_fake(uint32_t addr, ow_cb_args *a)
+{
+    if (dispatch_n < 12) {
+        dispatch_va[dispatch_n] = addr;
+        dispatch_args[dispatch_n] = *a;
+    }
+    ++dispatch_n;
+    switch (addr) {
+    case 0x4117F0:
+        return (int32_t)(uintptr_t)dispatch_unit;
+    case 0x472714:
+        return (int32_t)(uintptr_t)dispatch_records;
+    case 0x4CC53C:
+        return 0x24FFFF;
+    case 0x414E88:
+        dispatch_unit[0xA5] = 1;
+        dispatch_live[0x361] ^= 1;
+        return 0;
+    case 0x4159AC:
+        if (dispatch_player_case == 1) {
+            uint16_t *p = (uint16_t *)dispatch_live;
+            expect_i("wrapped y before clamp", (int16_t)p[0x166 / 2], -768);
+            expect_i("wrapped x before clamp", p[0x164 / 2], 768);
+            p[0x166 / 2] = 81;
+            p[0x164 / 2] = 23;
+            p[0x560 / 2] = 7;
+            p[0x568 / 2] = 8;
+        }
+        return 0x12345678;
+    default:
+        return 57;
+    }
+}
+
+static uint8_t pause_sample[2], objective_pause;
+static int sample_pos, pause_menu, pause_resumes;
+
+static int32_t pause_read(uint32_t addr, ow_cb_args *a)
+{
+    (void)a;
+    if (addr == 0x4F3858) {
+        if (sample_pos >= 2) {
+            expect_i("extra pause sample", sample_pos, -1);
+            return 0;
+        }
+        return 0x123400 | pause_sample[sample_pos++];
+    }
+    if (addr == 0x46CFEC)
+        return pause_menu;
+    if (addr == 0x484E94) {
+        ++pause_resumes;
+        return 0;
+    }
+    expect_i("resume clock", addr, 0x4CC318);
+    expect_i("resume first clears pause", objective_pause, 0);
+    return 0x81234567u;
+}
+
+static void frame_state_cases(void)
+{
+    const ow_mission_run_ops poll = { pause_read, NULL, NULL };
+    const ow_sound_ops clock_ops = { pause_read };
+    static ow_mission_run_globals g;
+    static uint8_t lb[8], st[20], session[0x297C];
+    int32_t baseline, before, current = 35, ticks;
+    uint32_t frame = 0xFFFFFFFEu;
+    int16_t dt = -19;
+    uint8_t flag = 0x81;
+    uint64_t pair;
+    expect_i("pause AL", ow_input_pause_key(0x76543210, &flag), 0x76543281);
+    expect_i("clear AH", ow_player_setup_flag(0x76543210, &flag, 0), 0x76540010);
+    expect_i("disabled flag", flag, 0);
+    expect_i("keep AH", ow_player_setup_flag(0x76543210, &flag, 1), 0x76543210);
+    expect_i("enabled flag", flag, 1);
+    expect_i("negative player", ow_player_body(-1, 0x5000), 0x760);
+    objective_pause = 1;
+    expect_i("objective resume", ow_triggers_resume(&objective_pause, &baseline,
+             &clock_ops), 0x81234567u);
+    expect_i("new baseline", baseline, 0x81234567u);
+    put32(session, 0x2978, 0xABCDEF23u);
+    pair = ow_session_exchange(session, 55);
+    expect_i("exchange EDX", (int32_t)(pair >> 32), 0xABCDEF23u);
+    expect_i("exchange EAX", (int32_t)pair, 0xABCDEF23u);
+    expect_i("exchange stored", get32(session, 0x2978), 55);
+    expect_i("latch ticks", ow_render_latch_frame(&before, &current,
+             &ticks, &frame, &dt), -19);
+    expect_i("latched previous", before, 35);
+    expect_i("latched signed", ticks, -19);
+    expect_i("even index", current, 0);
+    ++frame;
+    ow_render_latch_frame(&before, &current, &ticks, &frame, &dt);
+    expect_i("latched previous zero", before, 0);
+    expect_i("odd index", current, 1);
+
+    g.lb = lb;
+    g.st29 = st;
+    /* Changing the second sample independently catches a cached AL. */
+    pause_sample[0] = 0;
+    pause_sample[1] = 1;
+    ow_mission_pause_poll(&g, &poll);
+    expect_i("pause reread", sample_pos, 2);
+    expect_i("second held", get32(st, 16), 0);
+    sample_pos = 0;
+    pause_sample[0] = 1;
+    pause_sample[1] = 0;
+    ow_mission_pause_poll(&g, &poll);
+    expect_i("second released", get32(st, 16), 1);
+    sample_pos = 0;
+    pause_menu = 1;
+    ow_mission_pause_poll(&g, &poll);
+    expect_i("menu inhibits pause", get32(lb, 0), 0);
+    expect_i("armed one read", sample_pos, 1);
+    expect_i("menu consumes press", get32(st, 16), 0);
+    sample_pos = pause_menu = 0;
+    put32(st, 16, 1);
+    ow_mission_pause_poll(&g, &poll);
+    expect_i("pause stored", get32(lb, 0), 1);
+    sample_pos = 0;
+    put32(st, 16, 1);
+    ow_mission_pause_poll(&g, &poll);
+    expect_i("resume stored", get32(lb, 0), 0);
+    expect_i("resume once", pause_resumes, 1);
+}
+
+static uint8_t local_players[8 * 0x48E4], local_rect[8], local_packets[64];
+static uint32_t local_target;
+static int local_calls;
+
+static int32_t local_hud_call(uint32_t va, ow_cb_args *a)
+{
+    uint8_t *p = local_players + 7 * 0x48E4;
+    if (va == 0x4CC53C)
+        return 0x1234FFFD;
+    if (va == 0x474354) {
+        expect_i("refresh record", a->eax, (int32_t)(uintptr_t)p);
+        expect_i("refresh delta", a->edx, -3);
+        expect_i("refresh offset", a->ebx, 7 * 0x48E4);
+        expect_i("refresh ecx", a->ecx, 50);
+        putw(p, 0x2A4, -11);
+        putw(p, 0x2A6, 22);
+        putw(p, 0x2A8, -33);
+        ++local_calls;
+        return 0;
+    }
+    if (va == 0x4E0704)
+        return (int32_t)(uintptr_t)local_rect;
+    if (va == 0x4F32C4) {
+        expect_i("accepted packet", a->eax, (int32_t)(uintptr_t)
+                 (local_packets + (local_calls == 0 ? 0 : 48)));
+        return 70 + ++local_calls;
+    }
+    expect_i("local HUD target", va, local_target);
+    p = local_players + (local_calls ? 6 : 1) * 0x48E4;
+    expect_i("HUD local record", a->edx, (int32_t)(uintptr_t)p);
+    expect_i("HUD local object", a->eax, (int32_t)(uintptr_t)(p + 0x56C));
+    expect_i("HUD record end", a->ebx,
+             (int32_t)(uintptr_t)(local_players + sizeof local_players));
+    ++local_calls;
+    return 0x13579BDF;
+}
+
+static void local_hud_cases(void)
+{
+    static const ow_sound_ops ops = { local_hud_call };
+    static const uint32_t targets[] = { 0x442030, 0x4424E0, 0x441E48 };
+    uint8_t *p = local_players + 7 * 0x48E4;
+    uint8_t *hud = p + 0x56C;
+    uint8_t view[20];
+    uint64_t ret;
+    int i;
+
+    expect_i("no local preserves high bytes",
+             ow_local_hud_pass(0x123456AA, local_players, 0x442030, &ops),
+             0x12345600);
+    local_players[0x48E4 + 16] = 1;
+    local_players[4 * 0x48E4 + 16] = 1;
+    put32(local_players + 4 * 0x48E4, 0, 7);
+    local_players[6 * 0x48E4 + 16] = 1;
+    for (i = 0; i < 3; ++i) {
+        local_target = targets[i];
+        local_calls = 0;
+        expect_i("inactive last masks AL",
+                 ow_local_hud_pass(0, local_players, local_target, &ops), 0x13579B00);
+        expect_i("only active locals", local_calls, 2);
+    }
+    memset(local_players, 0, sizeof local_players);
+    p[16] = 1;
+    put32(p, 0, 0x11223344);
+    expect_i("remote last returns kind",
+             ow_local_hud_refresh(0, local_players, &ops), 0x11223344);
+    put32(p, 0, 0);
+    put32(hud, 0x14, -1);
+    expect_i("clear HUD returns pointer",
+             ow_local_hud_pass(0, local_players, 0x442024, &ops),
+             (int32_t)(uintptr_t)(hud + 8));
+    expect_i("clear HUD field", get32(hud, 0x14), 0);
+    ret = ow_hud_set_triple(hud, 1, 2, 0x12345);
+    expect_i("HUD owner edx", (int32_t)(ret >> 32),
+             (int32_t)(uintptr_t)(hud + 0x33AC));
+    expect_i("HUD triple low word", (uint16_t)ret, 0x2345);
+    local_calls = 0;
+    expect_i("refresh eax", ow_local_hud_refresh(0, local_players, &ops),
+             (int32_t)(((uint32_t)(uintptr_t)(hud + 0x24BC) & 0xFFFF0000u)
+                       | (uint16_t)-33));
+    expect_i("refresh calls", local_calls, 1);
+    expect_i("refresh reads x after callback", getw(hud, 0x24BC), -11);
+    expect_i("refresh y", getw(hud, 0x24BE), 22);
+    expect_i("refresh z", getw(hud, 0x24C0), -33);
+    expect_i("refresh mirror", memcmp(hud + 0x24BC, hud + 0x3D18, 6), 0);
+
+    putw(local_rect, 0, -10);
+    putw(local_rect, 2, -3);
+    putw(local_rect, 4, 21);
+    putw(local_rect, 6, 9);
+    for (i = 0; i < 4; ++i) {
+        uint8_t *packet = local_packets + i * 16;
+        putw(packet, 8, -10);
+        putw(packet, 10, -2);
+        putw(packet, 12, 10);
+        putw(packet, 14, 4);
+    }
+    putw(local_packets, 16 + 10, -3);
+    putw(local_packets, 32 + 12, 11);
+    local_calls = 0;
+    expect_i("final packet result", ow_hud_view_packets(0, local_packets,
+             view, &ops), 72);
+    expect_i("horizontal inclusive vertical strict", local_calls, 2);
+    expect_i("view width", getw(view, 0), 21);
+    expect_i("view height", getw(view, 2), 9);
+    expect_i("view center x", get32(view, 4), 0);
+    expect_i("view center y", get32(view, 8), 1);
+    expect_i("view left", getw(view, 12), -10);
+    expect_i("view right", getw(view, 14), 10);
+    expect_i("view top", getw(view, 16), -3);
+    expect_i("view bottom", getw(view, 18), 5);
+    local_calls = 0;
+    putw(local_packets, 48 + 14, 5);
+    expect_i("rejected last returns pointer",
+             ow_hud_view_packets(0, local_packets, view, &ops),
+             (int32_t)(uintptr_t)(local_packets + 48));
+    expect_i("bottom excluded", local_calls, 1);
+    putw(local_rect, 0, 32767);
+    putw(local_rect, 4, 3);
+    putw(local_rect, 6, -3);
+    expect_i("second view signed center", ow_hud_view_packets(1, NULL, view,
+             &ops), -4);
+    expect_i("center wraps as word", get32(view, 4), -32768);
+}
+
+static uint8_t sf_fields[0x2690], sf_request[52], sf_position[12], sf_offset[12];
+static int32_t sf_device = 42;
+static int sf_enabled, sf_tick, sf_ready_calls, sf_events, sf_late;
+static int sf_ids[8], sf_keys[8], sf_active[8], sf_position_x[8];
+
+static int32_t sound_frame_call(uint32_t va, ow_cb_args *a)
+{
+    static const int delta[] = { 0x1234FFFE, 7, -11 };
+    switch (va) {
+    case 0x4D03CC:
+        expect_i("frame device", a->eax, sf_device);
+        ++sf_ready_calls;
+        if (sf_enabled == 2)
+            put32(sf_request, 0, -1);
+        return sf_enabled;
+    case 0x4E1D00:
+        expect_i("listener slot", a->eax, 0);
+        return (int32_t)(uintptr_t)sf_offset;
+    case 0x4AE6B4:
+    case 0x4CD044:
+        if (sf_events >= 8) {
+            expect_i("excess sound event", sf_events, 7);
+            return 0;
+        }
+        sf_ids[sf_events] = (int32_t)get32(sf_request, 0);
+        sf_keys[sf_events] = (int32_t)get32(sf_request, 4);
+        sf_active[sf_events] = va == 0x4AE6B4;
+        if (va == 0x4AE6B4) {
+            expect_i("position play EAX", a->eax, 0);
+            expect_i("position pointer", get32(sf_request, 0x28),
+                     (int32_t)(uintptr_t)sf_position);
+            sf_position_x[sf_events] = (int32_t)get32(sf_position, 0);
+        } else {
+            expect_i("position stop id", a->eax, sf_ids[sf_events]);
+        }
+        ++sf_events;
+        ow_sound_request_reset(sf_request);
+        return va == 0x4AE6B4 ? 0 : 77;
+    case 0x4AF288:
+        expect_i("frame state A", a->eax, 900);
+        expect_i("38 played first", sf_events, 1);
+        expect_i("38 owner cleared", get32(sf_fields, 0x23C0), -1);
+        expect_i("38 flag cleared", sf_fields[0x23D0], 0);
+        sf_fields[0x2604] = 1;
+        return 0;
+    case 0x4B3BA0:
+        expect_i("frame state B", a->eax, 900);
+        expect_i("all positions before B", sf_events, 8);
+        sf_fields[0x25F2] = 1;
+        return 0;
+    case 0x4B5008:
+        expect_i("late frame state", a->eax, 900);
+        ++sf_late;
+        return 0;
+    case 0x4CC53C:
+        return delta[sf_tick++ % 3];
+    case 0x4CD22C:
+        expect_i("sweep sees cleared flags", sf_fields[0x25F4], 0);
+        expect_i("sweep after clocks", get32(sf_fields, 8), -8);
+        return 0x1234;
+    default:
+        expect_i("unexpected sound frame callback", va, 0);
+        return 0;
+    }
+}
+
+static void sound_frame_cases(void)
+{
+    static const ow_sound_ops ops = { sound_frame_call };
+    static const int ids[] = { 0x38, 0x56, 0x51, 0x75, 0x55, 0x57, 0x6F, 0x6F };
+    static const int plays[] = { 1, 1, 0, 1, 0, 1, 1, 0 };
+    static const int positions[] = { 100, 101, 0, 104, 0, 106, 107, 0 };
+    int i;
+    put32(sf_fields, 0, 1);
+    put32(sf_fields, 4, 2);
+    put32(sf_fields, 8, 3);
+    put32(sf_request, 0, 0xAB);
+    expect_i("disabled frame", ow_sound_frame(900, sf_fields, sf_request,
+             sf_position, &sf_device, &ops), 0);
+    expect_i("disabled keeps request", get32(sf_request, 0), 0xAB);
+    expect_i("disabled keeps timer", get32(sf_fields, 0), 1);
+    expect_i("disabled one probe", sf_ready_calls, 1);
+    sf_enabled = 2;
+    expect_i("stop rereads id", ow_sound_frame_38(sf_fields, sf_request,
+             sf_position, &sf_device, &ops), -1);
+    expect_i("no stop on missing id", sf_events, 0);
+    sf_enabled = 1;
+    put32(sf_request, 4, 17);
+    expect_i("38 stop result", ow_sound_frame_38(sf_fields, sf_request,
+             sf_position, &sf_device, &ops), 77);
+    expect_i("38 stop retains key", sf_keys[0], 17);
+    sf_ready_calls = sf_events = 0;
+    put32(sf_offset, 0, 20);
+    put32(sf_offset, 4, -80);
+    put32(sf_offset, 8, 0x80000000u);
+    put32(sf_fields, 0x23C4, 100);
+    sf_fields[0x23D0] = 1;
+    for (i = 0; i < 6; ++i) {
+        put32(sf_fields, 0x25F8 + i * 16, 101 + i);
+        sf_fields[0x2604 + i * 16] = (uint8_t)(i & 1);
+    }
+    /* The marked second record at +0x2608 must be skipped. */
+    put32(sf_fields, 0x2658, 107);
+    sf_fields[0x25F4] = 1;
+    memset(sf_fields + 0x24, 0xCC, 8);
+    memset(sf_fields + 0x2688, 0xCC, 8);
+    sf_fields[0x25F0] = sf_fields[0x25F1] = sf_fields[0x25F3] = 1;
+    put32(sf_fields, 0x38, 99);
+    expect_i("frame sweep result", ow_sound_frame(900, sf_fields, sf_request,
+             sf_position, &sf_device, &ops), 0x1234);
+    expect_i("listener x", get32(sf_fields, 0x2670), -20);
+    expect_i("listener y", get32(sf_fields, 0x2674), 80);
+    expect_i("listener z wraps", get32(sf_fields, 0x2678), 0x80000000u);
+    expect_i("frame probes entry and three stops", sf_ready_calls, 4);
+    expect_i("conditional call after B", sf_late, 1);
+    expect_i("three clock samples", sf_tick, 3);
+    expect_i("timer signed AX", get32(sf_fields, 0), -1);
+    expect_i("timer second sample", get32(sf_fields, 4), 9);
+    expect_i("timer third sample", get32(sf_fields, 8), -8);
+    for (i = 0; i < 8; ++i) {
+        expect_i("frame id order", sf_ids[i], ids[i]);
+        expect_i("frame key", sf_keys[i], i == 6 ? 0 : 1);
+        expect_i("frame play or stop", sf_active[i], plays[i]);
+        if (plays[i])
+            expect_i("frame position source", sf_position_x[i], positions[i]);
+    }
+    for (i = 0; i < 6; ++i) {
+        expect_i("frame flag cleared", sf_fields[0x2604 + 16 * i], 0);
+        expect_i("late flag cleared", sf_fields[0x2689 + i], 0);
+    }
+    expect_i("frame flag neighbors", get32(sf_fields, 0x25F0), 0x01010000);
+    expect_i("frame counter reset", get32(sf_fields, 0x38), 0);
+    expect_i("frame owner reset", get32(sf_fields, 0x257C), -1);
+    expect_i("narrow reset low flags", get32(sf_fields, 0x24), 0xCC000000u);
+    expect_i("narrow reset other flags", get32(sf_fields, 0x28), 0xCC00CCCCu);
+    expect_i("preserve before late flags", sf_fields[0x2688], 0xCC);
+    expect_i("preserve after late flags", sf_fields[0x268F], 0xCC);
+}
+
+static int impact_randoms, impact_draws, impact_ticks;
+static uint8_t impact_packets[2][0x74];
+
+static int32_t impact_call(uint32_t va, ow_cb_args *a)
+{
+    static const int randoms[] = { 64, 127, 191, 32, 33, 64 };
+    switch (va) {
+    case 0x4C65D9:
+        return randoms[impact_randoms++ % 6];
+    case 0x4CC53C:
+        return impact_ticks;
+    case 0x4D4E18:
+        expect_i("impact renderer", a->eax, 0x112233);
+        expect_i("impact packet word index", a->ebx, 5);
+        expect_i("impact height or y", a->ecx, impact_draws ? -20 : 17);
+        if (impact_draws < 2)
+            memcpy(impact_packets[impact_draws], (const void *)(uintptr_t)a->edx,
+                   sizeof impact_packets[0]);
+        return 100 + ++impact_draws;
+    default:
+        expect_i("unexpected impact callback", va, 0);
+        return 0;
+    }
+}
+
+static void impact_cases(void)
+{
+    static const ow_sound_ops ops = { impact_call };
+    static uint8_t pool[20 * 0x24], types[8 * 8], frames[16];
+    uint8_t *p = pool + 0x24, *last = pool + 19 * 0x24;
+    uint8_t *q = impact_packets[0];
+    uint8_t xyz[12];
+    uint64_t ret;
+    int i;
+
+    memset(pool, 0x11, sizeof pool);
+    put32(p, 0x1C, -7);
+    put32(last, 0x1C, 0);
+    expect_i("first free negative life", ow_impact_first_free(pool), 1);
+    ret = ow_impact_spawn(-1, 5, NULL, pool, &ops);
+    expect_i("negative count eax", (int32_t)ret, -1);
+    expect_i("negative count edx", (int32_t)(ret >> 32), 5);
+    put32(xyz, 0, 10);
+    put32(xyz, 4, -20);
+    put32(xyz, 8, 30);
+    ret = ow_impact_spawn(2, 5, xyz, pool, &ops);
+    expect_i("spawn final vz", (int32_t)ret, 32);
+    expect_i("spawn final record", (int32_t)(ret >> 32), (int32_t)(uintptr_t)last);
+    expect_i("spawn xyz", memcmp(p, xyz, 12), 0);
+    expect_i("spawn second xyz", memcmp(last, xyz, 12), 0);
+    expect_i("spawn vx", get32(p, 12), -32);
+    expect_i("spawn vy", get32(p, 16), 31);
+    expect_i("spawn vz", get32(p, 20), 95);
+    expect_i("spawn frame byte only", get32(p, 24), 0x11111100);
+    expect_i("spawn lifetime", get32(last, 28), 60);
+    expect_i("spawn type", get32(last, 32), 5);
+    expect_i("full pool", ow_impact_first_free(pool), -1);
+    ret = ow_impact_spawn(1, 2, xyz, pool, &ops);
+    expect_i("full offset", (int32_t)ret, 0x2D0);
+    expect_i("full index", (int32_t)(ret >> 32), -1);
+    expect_i("full consumes no randoms", impact_randoms, 6);
+
+    expect_i("impact reset offset", ow_impact_reset(pool), 0x2D0);
+    for (i = 0; i < 20; ++i)
+        if (get32(pool + i * 0x24, 28))
+            break;
+    expect_i("all lifetimes cleared", i, 20);
+    expect_i("reset keeps position", get32(p, 8), 30);
+    expect_i("reset keeps type", get32(p, 32), 5);
+    impact_ticks = -2;
+    expect_i("empty step raw AX", ow_impact_step(0x76541234, pool, types, &ops),
+             0x7654FFFE);
+    types[5 * 8 + 4] = 3;
+    put32(p, 28, 1);
+    put32(p, 0, 0x80000000u);
+    put32(p, 8, 4);
+    put32(p, 20, -5);
+    p[24] = 1;
+    expect_i("frame limit eax", ow_impact_step(0, pool, types, &ops), 3);
+    expect_i("wrap horizontal", get32(p, 0), 0x7FFFFFE0);
+    expect_i("position steps once", get32(p, 4), 11);
+    expect_i("below floor retained", get32(p, 8), -1);
+    expect_i("gravity then bounce", get32(p, 20), 4);
+    expect_i("clamped dt expires", get32(p, 28), -1);
+    expect_i("expires but advances", p[24], 2);
+    put32(p, 28, 20);
+    impact_ticks = 5;
+    ow_impact_step(0, pool, types, &ops);
+    expect_i("above floor no bounce", get32(p, 20), -6);
+    expect_i("advance exact limit", p[24], 0);
+    expect_i("raw positive delta", get32(p, 28), 15);
+    types[5 * 8 + 4] = 0xFF;
+    put32(p, 8, 6);
+    expect_i("signed frame limit", ow_impact_step(0, pool, types, &ops), -1);
+    expect_i("bounce at zero", get32(p, 20), 8);
+    expect_i("negative limit resets", p[24], 0);
+
+    ow_impact_reset(pool);
+    ret = ow_impact_draw(0x112233, pool, types, &ops);
+    expect_i("inactive tail eax", (int32_t)ret, (int32_t)(uintptr_t)last);
+    expect_i("empty impact draw", impact_draws, 0);
+    put32(types, 5 * 8, (uint32_t)(uintptr_t)frames);
+    types[5 * 8 + 4] = 2;
+    frames[8] = 253;
+    frames[9] = 245;
+    frames[10] = 8;
+    frames[11] = 17;
+    putw(frames, 12, 0x7654);
+    putw(frames, 14, 0x4321);
+    put32(p, 28, 1);
+    p[24] = 1;
+    put32(last, 28, 60);
+    put32(last, 32, 2);
+    ret = ow_impact_draw(0x112233, pool, types, &ops);
+    expect_i("impact submissions", impact_draws, 2);
+    expect_i("active tail eax", (int32_t)ret, 102);
+    expect_i("draw end edx", (int32_t)(ret >> 32),
+             (int32_t)(uintptr_t)(pool + sizeof pool));
+    expect_i("impact packet type", get32(q, 0), 0x0B1D0104);
+    expect_i("impact draw xyz", memcmp(q + 4, p, 12), 0);
+    expect_i("impact width", get32(q, 16), 16);
+    expect_i("impact height", get32(q, 20), 16);
+    expect_i("impact size z", get32(q, 24), 0);
+    expect_i("impact mode", get32(q, 0x34), 0x17800000);
+    expect_i("impact flags", q[0x3A] & 0x3F, 63);
+    expect_i("impact byte 3f", q[0x3F], 0x2C);
+    expect_i("impact UV top left", get32(q, 0x40), (245 << 16) | 253);
+    expect_i("impact UV top right", get32(q, 0x44), (245 << 16) | 261);
+    expect_i("impact UV bottom right", get32(q, 0x48), (262 << 16) | 261);
+    expect_i("impact UV bottom left", get32(q, 0x4C), (262 << 16) | 253);
+    expect_i("impact texture", getw(q, 0x50), 0x7654);
+    expect_i("impact missing frame texture", getw(impact_packets[1], 0x50), 0);
+    expect_i("missing frame keeps UVs", memcmp(q + 0x40,
+             impact_packets[1] + 0x40, 16), 0);
+}
+
+static void track_cases(void)
+{
+    static uint8_t rows[2400], child[8], state_block[0x174 + 0x15C];
+    static uint8_t owner[0x18C];
+    uint8_t *s = state_block + 0x174;
+    uint8_t *f = s + 8;
+    static const int32_t mode[] = { 0, 1, 2, 3, -1 };
+    static const int32_t value[] = { 4, 0, 4, 0, 4 };
+    static const int32_t stored[] = { 0, 4, 4, 0, 0 };
+    static const int32_t result[] = { 4, 1, 6, 3, 4 };
+    static const int32_t normal[] = { 0, 1, 1, 1, 2, 0, 2, 2 };
+    static const int32_t special[] = { 0, 2, 0, 1, 2, 2, 2, 2 };
+    uint64_t ret;
+    int i, j;
+    child[6] = 10;
+    ow_selector_bind(rows, 1, 0);
+    ow_selector_attach(rows, 1, 2, (int32_t)(uintptr_t)child);
+    put32(f, 4, 2);
+    put32(f, 12, 5);
+    put32(f, 24, 1);
+    for (i = 0; i < 5; ++i) {
+        put32(f, 0, mode[i]);
+        put32(f, 16, value[i]);
+        ret = ow_track_step(f, 2, rows);
+        expect_i("publish old cursor", child[7], value[i]);
+        expect_i("track cursor", get32(f, 16), stored[i]);
+        expect_i("step eax", (int32_t)ret, result[i]);
+        expect_i("step edx", (int32_t)(ret >> 32), i == 4 ? 6 : 10);
+    }
+    put32(f, 16, 0x7FFFFFFF);
+    ret = ow_track_step(f, 1, rows);
+    expect_i("signed overflow edx", (int32_t)(ret >> 32), 0x80000000u);
+    expect_i("signed overflow cursor", get32(f, 16), 0x80000000u);
+
+    /* The count aliases the low cursor byte. A negative selection
+     * passes the signed test and changes the second byte to 03. */
+    put32(f, 0, 2);
+    put32(f, 16, 0xFFFFFF03u);
+    put32(f, 12, 1000);
+    ow_selector_attach(rows, 1, 2, (int32_t)(uintptr_t)(f + 10));
+    ret = ow_track_step(f, 1, rows);
+    expect_i("cursor reload", (int32_t)ret, 0xFFFF0304u);
+    ow_selector_reset(rows);
+    put32(owner, 0x188, (uint32_t)(uintptr_t)state_block);
+    put32(s, 0x154, (uint32_t)(uintptr_t)owner);
+    put32(s, 0x14C, -1);
+    put32(s, 0x150, 9);
+    put32(s, 0x18 + 9 * 28, 19);
+    expect_i("disabled track", ow_dispatch_object_track(owner, rows),
+             (int32_t)(uintptr_t)s);
+    expect_i("disabled keeps pending", get32(s, 0x150), 9);
+    put32(s, 0x14C, 2);
+    expect_i("state outside table", ow_dispatch_object_track(owner, rows), 9);
+    expect_i("pending consumed", get32(s, 0x150), -1);
+    expect_i("pending resets cursor", get32(s, 0x18 + 9 * 28), 0);
+    put32(owner, 4, -11);
+    putw(owner, 0x40, -1);
+    for (i = 0; i < 8; ++i) {
+        f = s + 8 + 28 * i;
+        put32(s, 0x14C, i);
+        put32(s, 0x120 + 4 * i, 3);
+        put32(f, 12, 12);
+        for (j = 0; j < 2; ++j) {
+            int m = j ? special[i] : normal[i];
+            int step = i == 1 || i == 2 ? 3 : 1;
+            put32(f, 16, 4);
+            put32(f, 24, j ? 33 : 3);
+            ow_track_update(s, rows);
+            expect_i("track mode", get32(f, 0), m);
+            expect_i("signed track delta", get32(f, 16),
+                     m == 1 ? 4 - step : 4 + step);
+        }
+    }
+    put32(s, 0x150, 1);
+    put32(owner, 4, 0x80000000u);
+    expect_i("wrapped magnitude", ow_track_update(s, rows), 1);
+    expect_i("track 1 reset then step", get32(s, 0x18 + 28), 1);
+    for (i = 0; i < 4; ++i) {
+        static const int row[] = { 2, 8, 13, 4 };
+        put32(s, 0x14C, 7);
+        put32(f, 24, row[i]);
+        ow_track_update(s, rows);
+        expect_i("track forward group", get32(f, 0), 0);
+    }
+}
+
+static uint8_t frame_obj[0x208], frame_child[24], frame_data[16];
+static uint8_t frame_req[52], frame_pos[12];
+static int frame_sounds;
+static int32_t frame_play(uint32_t addr, ow_cb_args *a)
+{
+    expect_i("frame play target", addr, 0x4AE6B4);
+    expect_i("frame play eax", a->eax, 0);
+    expect_i("frame play edx", a->edx, (int32_t)(uintptr_t)frame_data);
+    expect_i("frame play ebx", a->ebx, (int32_t)(uintptr_t)frame_child);
+    expect_i("frame play ecx", a->ecx, (int32_t)(uintptr_t)frame_obj);
+    expect_i("frame sound id", get32(frame_req, 0), 0x6B);
+    expect_i("frame sound flags", frame_req[48], 0xA1);
+    expect_i("frame sound position", get32(frame_req, 40),
+             (int32_t)(uintptr_t)frame_pos);
+    expect_i("frame sound vector", memcmp(frame_pos, frame_obj + 36, 12), 0);
+    if (++frame_sounds == 2) {
+        frame_data[12] = 0xFE;
+        frame_child[7] = 0x80;
+        put32(frame_child, 20, 0);
+    }
+    return 999;
+}
+
+static void object_frame_cases(void)
+{
+    static uint8_t rows[2400], other[8];
+    const ow_sound_ops ops = { frame_play };
+    static const int16_t angle[] = { 112, 113, 1024, 1025, 4208, -1 };
+    static const int32_t selection[] = { 1, 2, 2, 1, 2, 1 };
+    uint8_t *o = frame_obj;
+    int i;
+    putw(o, 0x20, -1);
+    expect_i("frame early exit", ow_dispatch_object_frame(o, rows, NULL, NULL, NULL), 1);
+    expect_i("frame word", getw(o, 0x160), 200);
+    expect_i("frame byte", o[0x3A], 1);
+    expect_i("frame flag", get32(o, 0x40), 1);
+    putw(o, 0x20, 1);
+    putw(o, 0x148, 7);
+    put32(o, 0xDC, (uint32_t)(uintptr_t)(o + 0x30));
+    expect_i("inactive frame row", ow_dispatch_object_frame(o, rows, NULL, NULL, NULL), 420);
+    expect_i("positive retains byte", o[0x3A], 1);
+    expect_i("clear frame flag", get32(o, 0x40), 0);
+    ow_selector_bind(rows, 7, 0);
+    ow_selector_attach(rows, 7, 1, (int32_t)(uintptr_t)other);
+    other[6] = 3;
+    for (i = 0; i < 6; ++i) {
+        putw(o, 0x30, angle[i]);
+        expect_i("frame selector pointer", ow_dispatch_object_frame(o, rows, NULL, NULL, NULL),
+                 (int32_t)(uintptr_t)other);
+        expect_i("frame angle", other[7], selection[i]);
+        expect_i("angle source retained", (int16_t)getw(o, 0x30), angle[i]);
+    }
+    ow_selector_bind(rows, 5, 0);
+    ow_selector_attach(rows, 5, 1, (int32_t)(uintptr_t)frame_child);
+    put32(frame_child, 20, (uint32_t)(uintptr_t)frame_data);
+    frame_child[6] = 2;
+    frame_child[7] = 1;
+    frame_data[12] = 1;
+    frame_req[48] = 0x81;
+    put32(o, 4, 1);
+    putw(o, 0x148, 5);
+    putw(o, 0x30, 113);
+    for (i = 0; i < 12; ++i)
+        o[36 + i] = (uint8_t)(i + 42);
+    expect_i("rejected change", ow_dispatch_object_frame(o, rows, frame_req, frame_pos, &ops), 1);
+    expect_i("rejection still sounds", frame_sounds, 1);
+    ow_dispatch_object_frame(o, rows, frame_req, frame_pos, &ops);
+    expect_i("same frame silent", frame_sounds, 1);
+    putw(o, 0x148, 7);
+    put32(o, 0x204, 2);
+    frame_data[12] = 6;
+    ow_dispatch_object_frame(o, rows, frame_req, frame_pos, &ops);
+    expect_i("six silent", frame_sounds, 1);
+    frame_data[12] = 5;
+    put32(o, 0x204, 2);
+    expect_i("reload after sound", ow_dispatch_object_frame(o, rows, frame_req, frame_pos, &ops), 128);
+    expect_i("different row selected", other[7], 2);
+    expect_i("sound on five", frame_sounds, 2);
+    expect_i("frame history", get32(o, 0x200), 254);
+    expect_i("child history", get32(o, 0x204), 128);
+}
+
+static void dispatch_cases(void)
+{
+    static uint8_t rows[40 * 60], child[8], obj[0x510], p[0x48E4];
+    static uint32_t vt[8], payload[3];
+    const ow_sound_ops ops = { dispatch_fake };
+    const ow_sound_ops indirect = { fake_snd_regs };
+    const int order[] = {4, 0, 1, 3, 2};
+    const int values[] = {1, -128, -2, -22, -3};
+    int32_t ptr = (int32_t)(uintptr_t)child, i;
+    uint64_t v;
+    memset(rows, 0x5A, sizeof rows);
+    expect_i("reset eax", ow_selector_reset(rows), 2350);
+    for (i = 0; i < (int)sizeof rows; ++i) {
+        int field = i % 60;
+        uint8_t want = !field || (field >= 48 && field < 58) ? 0 : 0x5A;
+        if (rows[i] != want) {
+            expect_i("selector reset bytes", i, -1);
+            break;
+        }
+    }
+    child[6] = 255;
+    expect_i("attach scaled", ow_selector_attach(rows, 12, 1, ptr), 180);
+    v = ow_selector_set(rows, 12, 1, 9);
+    expect_i("disabled parent eax", (int32_t)v, 720);
+    expect_i("disabled parent edx", (int32_t)(v >> 32), 1);
+    expect_i("attach alone inactive", child[7], 0);
+    v = ow_selector_bind(rows, 12, 111);
+    expect_i("bind scaled", (int32_t)v, 180);
+    expect_i("bind edx", (int32_t)(v >> 32), 1);
+    ow_selector_bind(rows, 35, 111);
+    ow_selector_bind(rows, 12, 222);
+    expect_i("independent parent", ow_selector_parent(rows, 35), 111);
+    v = ow_selector_set(rows, 12, 1, 254);
+    expect_i("set child eax", (int32_t)v, ptr);
+    expect_i("set count edx", (int32_t)(v >> 32), 255);
+    expect_i("count unsigned", child[7], 254);
+    ow_selector_set(rows, 12, 1, 255);
+    expect_i("selection equality", child[7], 254);
+    ow_selector_set(rows, 12, 1, -2);
+    expect_i("negative selection", child[7], 254);
+    ow_selector_set(rows, 12, 1, -1);
+    expect_i("negative low byte", child[7], 255);
+    ow_selector_reset(rows);
+    expect_i("inactive parent retained", ow_selector_parent(rows, 12), 222);
+    v = ow_selector_child(rows, 12, 1);
+    expect_i("inactive child retained", (int32_t)v, ptr);
+    expect_i("child byte offset", (int32_t)(v >> 32), 720);
+    ow_selector_bind(rows, 12, 222);
+    v = ow_selector_set(rows, 12, 1, 0);
+    expect_i("disabled slot eax", (int32_t)v, 720);
+    expect_i("disabled slot retained", child[7], 255);
+
+    snd_ncalls = snd_pos = 0;
+    expect_i("null callback", ow_dispatch_node(NULL, 1, 2, 3, 0, &indirect), 0);
+    *(int32_t *)(obj + 0x15C) = 501;
+    ow_dispatch_node(obj, 1, 2, 3, 0x44425C, &indirect);
+    expect_i("node code", snd_eax_seen, 501);
+    expect_i("node ecx", snd_ecx_seen, 3);
+    expect_i("node ebx", snd_ebx[0], 2);
+    expect_i("node callback count", snd_ncalls, 1);
+    vt[7] = 0x456789;
+    *(uint32_t *)(obj + 0x3C) = (uint32_t)(uintptr_t)vt;
+    *(int32_t *)(obj + 0x40) = -99;
+    for (i = 0; i <= 36; ++i) {
+        *(uint16_t *)(obj + 0x148) = (uint16_t)i;
+        dispatch_n = snd_ncalls = snd_pos = 0;
+        ptr = ow_dispatch_object(obj, 471, 470, 92, &ops, &indirect);
+        if (i == 10 || i == 16) {
+            expect_i("type skips", dispatch_n + snd_ncalls, 0);
+            expect_i("type returns index", ptr, 471);
+        } else if (i == 11 || i == 36) {
+            expect_i("default selector", dispatch_va[0], 0x4CCBC4);
+            expect_i("default value", dispatch_args[0].ebx, -99);
+        } else if (i >= 20 && i <= 27) {
+            expect_i("actor dispatch", dispatch_va[0], 0x49E128);
+            expect_i("dispatch type", dispatch_args[0].ebx, i);
+        } else {
+            expect_i("vtable slot 7", snd_va[0], 0x456789);
+            expect_i("vtable edx", snd_edx[0], 470);
+            expect_i("vtable ebx", snd_ebx[0], (int32_t)(uintptr_t)vt);
+            expect_i("vtable ecx", snd_ecx_seen, 92);
+        }
+    }
+    *(uint16_t *)(obj + 0x148) = 0xFFFF;
+    dispatch_n = 0;
+    ow_dispatch_object(obj, 1, 0, 0, &ops, &indirect);
+    expect_i("signed default", dispatch_args[0].eax, -1);
+
+    dispatch_live = p;
+    dispatch_player_case = 1;
+    *(int16_t *)(p + 0x4602) = 35;
+    *(int16_t *)(p + 0x20) = -2;
+    *(int16_t *)(p + 0x22) = -3;
+    p[0x5C] = 0x80;
+    p[0x49] = 254;
+    *(int16_t *)(p + 0xA2) = -22;
+    p[0x4609] = 253;
+    *(uint16_t *)(p + 0x166) = 32767;
+    *(uint16_t *)(p + 0x164) = 32768;
+    *(uint16_t *)(p + 0x568) = 1;
+    *(uint16_t *)(p + 0x560) = 1;
+    dispatch_n = 0;
+    expect_i("player eax", ow_dispatch_player(p, &ops), 0x12340007);
+    expect_i("player calls", dispatch_n, 6);
+    for (i = 0; i < 5; ++i) {
+        expect_i("player row", dispatch_args[i].eax, 35);
+        expect_i("player slot", dispatch_args[i].edx, order[i]);
+        expect_i("player signed", dispatch_args[i].ebx, values[i]);
+    }
+    expect_i("player motion", dispatch_va[5], 0x4159AC);
+    expect_i("adjusted x", *(uint16_t *)(p + 0x164), 30);
+    expect_i("adjusted y", *(uint16_t *)(p + 0x166), 73);
+    p[0x49] = 0;
+    dispatch_player_case = dispatch_n = 0;
+    ow_dispatch_player(p, &ops);
+    expect_i("fallback negative nonzero", dispatch_args[2].ebx, 1);
+    *(uint16_t *)(p + 0xA2) = 0;
+    dispatch_n = 0;
+    ow_dispatch_player(p, &ops);
+    expect_i("fallback zero", dispatch_args[2].ebx, 0);
+
+    dispatch_live = obj;
+    *(uint16_t *)(obj + 0x148) = 20;
+    obj[0x244] = 1;
+    obj[0x24C] = 2;
+    obj[0x254] = 27;
+    dispatch_n = 0;
+    expect_i("special result", ow_dispatch_actor(obj, &ops), 57);
+    expect_i("special skips motion", dispatch_n, 5);
+    expect_i("special on", dispatch_args[0].ebx, 1);
+    expect_i("special state", dispatch_args[1].ebx, 27);
+    expect_i("special last", dispatch_args[4].ebx, 8);
+    obj[0x244] = 0;
+    obj[0x20] = 25;
+    dispatch_n = 0;
+    ow_dispatch_actor(obj, &ops);
+    expect_i("actor threshold", dispatch_args[2].ebx, 0);
+    expect_i("actor motion", dispatch_va[5], 0x4159AC);
+    obj[0x20] = 0;
+    obj[0x4A5] = 19;
+    dispatch_n = 0;
+    ow_dispatch_actor(obj, &ops);
+    expect_i("actor dt", dispatch_va[5], 0x4CC53C);
+    expect_i("actor advance", dispatch_va[6], 0x41580C);
+    expect_i("signed dt", dispatch_args[6].edx, -1);
+    expect_i("actor apply", dispatch_va[7], 0x4159AC);
+    obj[0x360] = 254;
+    for (i = 0; i <= 1; ++i) {
+        obj[0x4A4] = 19;
+        obj[0x4A5] = 2;
+        obj[0x361] = (uint8_t)i;
+        dispatch_unit[0xA5] = 0;
+        memset(dispatch_records, 0x56, sizeof dispatch_records);
+        dispatch_n = 0;
+        expect_i("transition eax", ow_dispatch_actor(obj, &ops), 0x12345678);
+        expect_i("actor begin", dispatch_va[6], 0x414E88);
+        expect_i("signed half", dispatch_args[6].ebx, -2);
+        expect_i("previous slot", obj[0x4A5], 19);
+        expect_i("actor +248", obj[0x248], 1);
+        expect_i("actor +24C", obj[0x24C], 0);
+        expect_i("records base", dispatch_va[7], 0x472714);
+        expect_i("mode 11", *(uint16_t *)(dispatch_records + 0x1C4C), i ? 0x5656 : 0);
+        expect_i("mode 12", *(uint16_t *)(dispatch_records + 0x1C1C), i ? 0 : 0x5656);
+    }
+    expect_i("offset index", ow_view_offset(1, 123), 135);
+    expect_i("basis index", ow_view_basis(1, 123), 171);
+    expect_i("offset fallback", ow_view_offset(2, 123), 123);
+    expect_i("basis negative", ow_view_basis(-1, 123), 75);
+    *(uint32_t *)(obj + 8) = (uint32_t)(uintptr_t)payload;
+    payload[0] = 82;
+    dispatch_n = 0;
+    expect_i("view payload", ow_view_transform(1, obj, &ops), 82);
+    expect_i("view offset", dispatch_va[0], 0x4E1D00);
+    expect_i("view basis", dispatch_va[1], 0x4E1D20);
+    expect_i("apply basis", dispatch_va[2], 0x4C5554);
+    expect_i("apply offset", dispatch_va[3], 0x4C5624);
+    snd_ncalls = snd_pos = 0;
+}
+
 static int32_t fake_local_player(void)
 {
     return 2;
@@ -2720,6 +5645,17 @@ static void sp90_cases(void)
     ow_sound_play(1, &g, &snd_ops);
     expect_i("sp nodevice calls", snd_ncalls, 1);
     expect_i("sp nodevice nostamp", ow0, 0);
+    snd_id_v = -1;
+    snd_ncalls = snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp empty device off skips reset", snd_ncalls, 1);
+    snd_retq[0] = 1;
+    snd_ncalls = snd_pos = 0;
+    ow_sound_play(1, &g, &snd_ops);
+    expect_i("sp empty ready calls", snd_ncalls, 2);
+    expect_i("sp empty resets", snd_va[1], 0x4CD1D4);
+    expect_i("sp empty reset argument", snd_eax_seen, -1);
+    snd_id_v = 5;
     /* plain id, flag set: table stamps + CCCD8 tail */
     snd_retq[0] = 1;
     snd_ncalls = 0;
@@ -2783,18 +5719,23 @@ static void misc91_cases(void)
     /* startup_callback ranges */
     snd_ncalls = 0;
     snd_pos = 0;
-    ow_startup_callback(0, &snd_ops);
+    ow_startup_callback(0, 96, 97, &snd_ops);
     expect_i("startup code0 va", (int32_t)snd_va[0], 0x452100);
     expect_i("startup code0 arg", snd_eax_seen, 0);
     snd_ncalls = 0;
-    ow_startup_callback(500, &snd_ops);
+    ow_startup_callback(500, 96, 97, &snd_ops);
+    expect_i("startup caller ebx", snd_ebx[0], 96);
+    expect_i("startup caller ecx", snd_ecx_seen, 97);
+    expect_i("startup code500 edx", snd_edx[0], 499);
     expect_i("startup code500 va", (int32_t)snd_va[0], 0x452100);
     snd_ncalls = 0;
-    ow_startup_callback(0x1F5, &snd_ops);
+    ow_startup_callback(0x1F5, 96, 97, &snd_ops);
     expect_i("startup edge hi va", (int32_t)snd_va[0], 0x474640);
+    expect_i("startup code501 edx", snd_edx[0], 500);
     expect_i("startup edge hi arg", snd_eax_seen, 0);
     snd_ncalls = 0;
-    ow_startup_callback(0x3E9, &snd_ops);
+    ow_startup_callback(0x3E9, 96, 97, &snd_ops);
+    ow_startup_callback((int32_t)0x80000000u, 96, 97, &snd_ops);
     expect_i("startup out of range", snd_ncalls, 0);
     /* input_state */
     {
@@ -3140,6 +6081,195 @@ static void f105_setup(void)
         *(int32_t *)(f105_slots[i] + 0x124) = 3300 + i;
     }
     *(int32_t *)(f105_slots[7] + 0x0C) = 99; /* id 0 absent */
+}
+
+/* 0x4556F8, 0x455730 and the packed settings accessors at
+ * 0x45576C..0x455990. Only the dword at settings+0x68 may change. */
+static void ui170_cases(void)
+{
+    static const uint32_t upper[] = { 0, 0x12345600u, 0xFFFFFF00u };
+    static const struct {
+        const char *name;
+        uint32_t x, y, w, h, right, bottom;
+    } boxes[] = {
+        { "ui chat bounds", 10, 350, 300, 20, 310, 370 },
+        { "ui collapsed bounds", 5, 9, 0, 0, 5, 9 },
+        { "ui reversed bounds", 7, 2, 0xFFFFFFECu, 0xFFFFFFFDu,
+          0xFFFFFFF3u, 0xFFFFFFFFu },
+        { "ui signed overflow", 0x7FFFFFF0u, 0x8000000Bu, 53, 0xFFFFFFE8u,
+          0x80000025u, 0x7FFFFFF3u },
+        { "ui coordinate wrap", 0xFFFFFFF9u, 0xFFFFFFFFu, 14, 1, 7, 0 }
+    };
+    int32_t fonts[3] = { 0x12345678, 0, -42 };
+    uint8_t record[0x90], expected[0x90];
+    char source[82], out[84], want[84], forward[] = "!oasis05";
+    unsigned i, j;
+    int copy_errors = 0, font_errors = 0, flag_errors = 0, return_errors = 0;
+
+    /* 4828A8 checks for NUL after each byte of a pair. Include both
+     * parities, the empty name, high bytes and nonzero data after NUL. */
+    for (i = 0; i < 80; ++i) {
+        memset(source, 0x7D, sizeof source);
+        for (j = 0; j < i; ++j)
+            source[j] = (char)(0x80u + j);
+        source[i] = 0;
+        memset(out, 0x5A, sizeof out);
+        memset(want, 0x5A, sizeof want);
+        memcpy(want + 1, source, i + 1);
+        if (ow_environment_name(out + 1, source) != 1 ||
+            memcmp(out, want, sizeof out))
+            ++copy_errors;
+    }
+    expect_i("ui name length and guards", copy_errors, 0);
+    expect_i("ui name forward copy", ow_environment_name(forward, forward + 1), 1);
+    expect_i("ui name forward bytes", memcmp(forward, "oasis05\0", sizeof forward), 0);
+
+    /* 48D85C returns a slot address even when the current font is zero.
+     * 4CDC04 examines the same low byte but accepts only 0 and 1. */
+    for (i = 0; i < sizeof upper / sizeof upper[0]; ++i) {
+        for (j = 0; j < 256; ++j) {
+            uint8_t flag[3] = { 0x4A, 0xA7, 0x5B };
+            int32_t eax = (int32_t)(upper[i] | j);
+            if (ow_font_slot(eax, fonts) != (j < 3 ? fonts + j : NULL))
+                ++font_errors;
+            if (ow_input_set_keyboard_flag(eax, flag + 1) != eax)
+                ++return_errors;
+            if (flag[0] != 0x4A || flag[1] != (j < 2 ? j : 0xA7u) ||
+                flag[2] != 0x5B)
+                ++flag_errors;
+        }
+    }
+    expect_i("ui font AL selection", font_errors, 0);
+    expect_i("ui fonts unchanged", fonts[0] == 0x12345678 && !fonts[1] &&
+             fonts[2] == -42, 1);
+    expect_i("ui keyboard flag and guards", flag_errors, 0);
+    expect_i("ui keyboard full EAX", return_errors, 0);
+
+    /* 490DB0 uses the order TL, BL, BR, TR. Compare the entire
+     * control record, including the gap before the +88 dword. */
+    for (i = 0; i < sizeof boxes / sizeof boxes[0]; ++i) {
+        memset(record, 0xA5, sizeof record);
+        memcpy(expected, record, sizeof record);
+        put32(expected, 0x30, 4);
+        put32(expected, 0x38, boxes[i].x);
+        put32(expected, 0x3C, boxes[i].y);
+        put32(expected, 0x40, boxes[i].x);
+        put32(expected, 0x44, boxes[i].bottom);
+        put32(expected, 0x48, boxes[i].right);
+        put32(expected, 0x4C, boxes[i].bottom);
+        put32(expected, 0x50, boxes[i].right);
+        put32(expected, 0x54, boxes[i].y);
+        put32(expected, 0x88, 1);
+        ow_control_rect(record, (int32_t)boxes[i].x, (int32_t)boxes[i].y,
+                        (int32_t)boxes[i].w, (int32_t)boxes[i].h);
+        expect_i(boxes[i].name, get32(record, 0x30) == 4 &&
+                 get32(record, 0x88) == 1 && !memcmp(record, expected, sizeof record), 1);
+    }
+}
+
+static void rules169_cases(void)
+{
+    static const struct {
+        const char *name;
+        int32_t input;
+        uint32_t word, score;
+    } scores[] = {
+        { "rules score zero",         0, 0xA800B35Cu,     0 },
+        { "rules score below ten",    9, 0xA800B35Cu,     0 },
+        { "rules score first ten",   10, 0xA801B35Cu,    10 },
+        { "rules score negative",    -9, 0xA800B35Cu,     0 },
+        { "rules score minus ten",  -10, 0xAFFFB35Cu, 20470 },
+        { "rules score chop",       -19, 0xAFFFB35Cu, 20470 },
+        { "rules score near max", 20469, 0xAFFEB35Cu, 20460 },
+        { "rules score exact max",20470, 0xAFFFB35Cu, 20470 },
+        { "rules score remainder",20479, 0xAFFFB35Cu, 20470 },
+        { "rules score wraps",    20480, 0xA800B35Cu,     0 },
+        { "rules score next",     20490, 0xA801B35Cu,    10 },
+        { "rules score neg wrap",-20479, 0xA801B35Cu,    10 },
+        { "rules score INT_MAX", 2147483647, 0xACCCB35Cu, 12280 },
+        { "rules score INT_MIN", (-2147483647 - 1), 0xAB34B35Cu, 8200 }
+    };
+    static const ow_net_rule flags[] = {
+        OW_NET_BIT27, OW_NET_BIT28, OW_NET_BIT29, OW_NET_BIT30, OW_NET_BIT31
+    };
+    static const uint32_t masks[] = {
+        0x08000000u, 0x10000000u, 0x20000000u, 0x40000000u, 0x80000000u
+    };
+    uint8_t settings[0x80], expected[0x80], *result;
+    unsigned i;
+
+    /* 4F5B44 scans the array for the first matching +0x0C ID.
+     * The ID can be absent, and +0x10 is tested at full width. */
+    f105_setup();
+    expect_i("rules missing zero", ow_net_slot_status(0, f105_obj), 0);
+    expect_i("rules occupied seven", ow_net_slot_status(7, f105_obj), 1);
+    put32(f105_slots[3], 0x10, 0);
+    expect_i("rules zero status", ow_net_slot_status(4, f105_obj), 2);
+    put32(f105_slots[1], 0x0C, 4);
+    put32(f105_slots[1], 0x10, 0x80000000u);
+    expect_i("rules first duplicate", ow_net_slot_status(4, f105_obj), 1);
+    put32(f105_slots[7], 0x0C, 0);
+    put32(f105_slots[7], 0x10, 0);
+    expect_i("rules last slot ID zero", ow_net_slot_status(0, f105_obj), 2);
+    put32(f105_slots[0], 0x0C, ~0u);
+    put32(f105_slots[1], 0x0C, 8);
+    expect_i("rules reject negative", ow_net_slot_status(-1, f105_obj), 0);
+    expect_i("rules reject eight", ow_net_slot_status(8, f105_obj), 0);
+    f105_setup();
+
+    memset(settings, 0xA5, sizeof settings);
+    put32(settings, 0x54, 0);
+    expect_i("rules mode zero", ow_net_mode(settings), 0);
+    put32(settings, 0x54, 0x80000001u);
+    put32(settings, 0x64, 0x12345678);
+    put32(settings, 0x68, 0xAB34B35Cu);
+    put32(settings, 0x6C, 0x89ABCDEFu);
+    memcpy(expected, settings, sizeof settings);
+    expect_i("rules mode all bits", ow_net_mode(settings), (int32_t)0x80000001u);
+    expect_i("rules low byte", ow_net_rule_read(settings, OW_NET_BYTE0), 0x5C);
+    expect_i("rules minutes byte", ow_net_rule_read(settings, OW_NET_MINUTES), 0xB3);
+    expect_i("rules score times ten", ow_net_rule_read(settings, OW_NET_SCORE), 8200);
+    for (i = 0; i < 5; ++i)
+        expect_i("rules alternating flags", ow_net_rule_read(settings, flags[i]),
+                 (i & 1) == 0);
+    expect_i("rules reads preserve settings", memcmp(settings, expected, sizeof settings), 0);
+
+    result = ow_net_rule_write(settings, OW_NET_BYTE0, 0x1FF);
+    expect_i("rules byte return", result == settings, 1);
+    expect_i("rules byte high", get32(settings, 0x68) == 0xAB34B3FFu, 1);
+    result = ow_net_rule_write(settings, OW_NET_MINUTES, -3);
+    expect_i("rules minutes return", result == settings, 1);
+    expect_i("rules minutes negative", get32(settings, 0x68) == 0xAB34FDFFu, 1);
+    (void)ow_net_rule_write(settings, OW_NET_BYTE0, -256);
+    (void)ow_net_rule_write(settings, OW_NET_MINUTES, 256);
+    expect_i("rules byte wrap", get32(settings, 0x68) == 0xAB340000u, 1);
+
+    /* 45587F divides by ten with signed truncation. Mask the quotient
+     * to eleven bits, preserving the low bytes and all five flags. */
+    put32(settings, 0x68, 0xAFFFB35Cu);
+    for (i = 0; i < sizeof scores / sizeof scores[0]; ++i) {
+        result = ow_net_rule_write(settings, OW_NET_SCORE, scores[i].input);
+        put32(expected, 0x68, scores[i].word);
+        expect_i(scores[i].name, result == settings &&
+                 !memcmp(settings, expected, sizeof settings) &&
+                 ow_net_rule_read(settings, OW_NET_SCORE) == scores[i].score, 1);
+    }
+
+    /* Flag setters take the low bit, including for negative inputs.
+     * Check the entire record on both set and clear for every bit. */
+    for (i = 0; i < 5; ++i) {
+        put32(settings, 0x68, 0xFFFE1234u & ~masks[i]);
+        result = ow_net_rule_write(settings, flags[i], -3);
+        put32(expected, 0x68, 0xFFFE1234u);
+        expect_i("rules set odd flag", result == settings &&
+                 !memcmp(settings, expected, sizeof settings) &&
+                 ow_net_rule_read(settings, flags[i]) == 1, 1);
+        result = ow_net_rule_write(settings, flags[i], 2);
+        put32(expected, 0x68, 0xFFFE1234u & ~masks[i]);
+        expect_i("rules clear even flag", result == settings &&
+                 !memcmp(settings, expected, sizeof settings) &&
+                 ow_net_rule_read(settings, flags[i]) == 0, 1);
+    }
 }
 
 static void find105_cases(void)
@@ -5635,6 +8765,7 @@ static int32_t lz9_fake_fmt(const char *f, char *buf,
 static const ow_string_load_ops lz9_sops = { lz9_fake_load,
                                             lz9_fake_fmt };
 
+static int lz9_net, lz9_rect_hits, lz9_chat_hits;
 static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
 {
     static uint8_t players[8 * 0x48E4];
@@ -5660,7 +8791,23 @@ static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
         expect_i("lt139 frame count", a->edx, 0x1000);
     }
     if (va == 0x455578u)
-        return 0; /* single player */
+        return lz9_net;
+    if ((va == 0x490DB0u || va == 0x4A4710u) &&
+        a->eax != (int32_t)(uintptr_t)(lz9_lb + 0x1C)) {
+        const uint8_t *loc = (const uint8_t *)(uintptr_t)a->eax;
+        expect_i("chat x", a->edx, 10);
+        expect_i("chat y", a->ebx, 350);
+        expect_i("chat width", a->ecx, 300);
+        expect_i("chat height", a->stack[0], 20);
+        expect_i("chat saved x", get32(loc, 8), 10);
+        expect_i("chat saved y", get32(loc, 0xC), 350);
+        expect_i("chat saved width", get32(loc, 0x10), 300);
+        expect_i("chat saved height", get32(loc, 0x14), 20);
+        if (va == 0x490DB0u)
+            ++lz9_rect_hits;
+        else
+            ++lz9_chat_hits;
+    }
     if (va == 0x4EE38Au) {
         lz9_sprintfs++;
         lz9_last_fmt = (const char *)(uintptr_t)a->stack[1];
@@ -5681,8 +8828,6 @@ static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
         return 640;
     if (va == 0x4E72D4u)
         return 480;
-    if (va == 0x4F8B58u)
-        return 1;
     return 0;
 }
 static int32_t lz9_s6(uint32_t va, int32_t eax_val,
@@ -5710,6 +8855,7 @@ static uint32_t lz9_rd32(const uint8_t *p, size_t at)
 
 static void lz9_reset(void)
 {
+    static uint8_t window[0x3C];
     int i;
     memset(lz9_lb, 0, sizeof lz9_lb);
     memset(lz9_q, 0, sizeof lz9_q);
@@ -5723,6 +8869,7 @@ static void lz9_reset(void)
     lz9_nids = lz9_sprintfs = lz9_lb_loads = lz9_dt_call = 0;
     lz9_exists_r = 0;
     lz9_clock = lz9_rates = lz9_views = 0;
+    lz9_net = lz9_rect_hits = lz9_chat_hits = 0;
     lz9_last_fmt = NULL;
     LZG.lb = lz9_lb;
     LZG.queue = lz9_q;
@@ -5744,7 +8891,8 @@ static void lz9_reset(void)
     LZG.world_657714 = 0x3333;
     LZG.display_flag = &lz9_disp_flag;
     LZG.display_dev = 0x4444;
-    LZG.joy_obj = 0x5555;
+    lz9_wr32(window, 0x38, 1);
+    LZG.window = window;
     LZG.state_135638c = &lz9_st638c;
     LZG.chat_prompt = "PROMPT";
     LZG.chat_clear = "CLEAR";
@@ -5754,6 +8902,15 @@ static void lz9_reset(void)
 
 static void run139_cases(void)
 {
+    /* Local multiplayer setup, stubbed session exits before the frame loop. */
+    lz9_reset();
+    lz9_net = 1;
+    lz9_wr32(lz9_q, 0x30, 1);
+    lz9_q[0x14] = 42;
+    expect_i("chat exit", ow_mission_run(&LZG, &lz9_ops, &lz9_sops), 0);
+    expect_i("chat rect called", lz9_rect_hits, 1);
+    expect_i("chat control called", lz9_chat_hits, 1);
+
     /* queue entry already expired: fires on frame 1 */
     lz9_reset();
     lz9_wr32(lz9_q, 0x30, 1);
@@ -5816,6 +8973,7 @@ static uint8_t *ls1_gworld;
 static ow_loading_globals LSG;
 static uint32_t ls1_calls[512];
 static int ls1_ncalls, ls1_ids[32], ls1_nids;
+static uint8_t ls1_display[0x74];
 static int32_t ls1_ddraw_seq[4], ls1_ddraw_i, ls1_mode_r, ls1_cf_r,
     ls1_avail_r, ls1_play_r, ls1_net_r, ls1_seed_seen, ls1_imm_arg;
 static int ls1_enum_n, ls1_enum_hit, ls1_font_n, ls1_del_n, ls1_del_last,
@@ -6044,7 +9202,8 @@ static void ls1_reset(void)
     LSG.cmp_obj = 0x1002;
     LSG.display_slot = &ls1_disp_slot;
     LSG.display_obj = 0x1390;
-    LSG.display_dev = 0x3B38;
+    memset(ls1_display, 0x55, sizeof ls1_display);
+    LSG.display_dev = (int32_t)(uintptr_t)ls1_display;
     LSG.imm_ctx = &ls1_imm;
     memset(ls1_mouse, 0, sizeof ls1_mouse);
     ls1_mouse[0] = 0x1234;
@@ -6097,6 +9256,7 @@ static void loadscr141_cases(void)
     expect_i("ls1 err state", ls1_state_slot, 0xA8);
     expect_i("ls1 err disp", ls1_disp_slot, 0x1390);
     expect_i("ls1 err no fonts", ls1_font_n, 0);
+    expect_i("ls1 err display intact", get32(ls1_display, 0x6C), 0x55555555);
     expect_i("ls1 err calls", ls1_ncalls, 3);
     expect_i("ls1 before input init", ls1_mouse[1], 0x5678);
 
@@ -6139,6 +9299,7 @@ static void loadscr141_cases(void)
         expect_i("ls1 logo pcx vtbl",
                  (int32_t)lz9_rd32(ls1_pcxobj, 0x34), 0x6778);
         expect_i("ls1 logo pcx load", ls1_count(0x4F3EE0u), 1);
+        expect_i("ls1 logo display", get32(ls1_display, 0x6C), 0);
         expect_i("ls1 logo no mission", (int32_t)strlen(ls1_mname), 0);
     }
 
@@ -6186,6 +9347,8 @@ static void loadscr141_cases(void)
     expect_i("ls1 mis ret",
              ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
                                        &ls1_sops), 0);
+    expect_i("ls1 mission display", get32(ls1_display, 0x6C), 1);
+    expect_i("ls1 no original setter", ls1_count(0x4EFABCu), 0);
     expect_i("ls1 mis name", strcmp(ls1_mname, "oasis01") == 0, 1);
     expect_i("ls1 file buffer pointer", ls1_file_buffer, 0x12340000);
     expect_i("ls1 file buffer size", ls1_file_size, 0x222);

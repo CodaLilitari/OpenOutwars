@@ -17,6 +17,617 @@ So the cut points for a new renderer are exactly the `g_displayDevice` fields an
 
 The level above it is already found: `render_hierarchy` (`0x4DDB1C`) walks each model's nodes, `render_mesh` (`0x4D4EA4`) turns a mesh's polygons into the game's own vertex lists, and the Direct3D path that reads the texture table's flags starts at `0x4F15B4`.
 
+## Native Mik01 renderer checks
+
+On 12 December 2026, a local diagnostic build of `2bf004f` counted
+the two calls at the end of the polygon path in `ow_render_mesh`
+(`0x4D4EA4`, [render.c](../src/hook/render.c)). It reset both
+counters immediately before each presentation at `0x4E74C0`.
+Frames 2–160 exclude any work before the first presentation.
+
+| Windowed mode | Software calls to `0x4D638C` | Direct3D calls to `0x4D7950` | Local trace directory |
+| --- | ---: | ---: | --- |
+| Software | 67,612 | 0 | `careCountSoft` |
+| Direct3D | 0 | 67,380 | `careCountD3D` |
+
+The `SUBMIT` records in each `trace.txt` show that the renderer
+choice reached the polygon loop. These counts are calls into the
+game's draw routines. They cannot tell us how many triangles the
+GPU drew. The simulation reached tick 325 in software and tick 320
+in Direct3D at frame 160, so these sums cover different game times.
+`mesh136_cases` in [test_render.c](../src/hook/test_render.c) checks
+the same triangle in both modes, including the low byte of
+`0x4E729C` and the Direct3D context passed in EAX.
+
+### Presentation in the 32-bit runtime
+
+[Batch 145](replacements.md) replaces the presentation and scene
+dispatchers inside the GOG game. The display byte at +0x74 selects
+the route at `0x4EFAC4` or `0x4EFAD8`. The dword at +0x6C chooses
+the table. It cannot identify a flip by itself. In the
+[controlled mission runs](handoff.md#frame-and-device-checks),
+both software and windowed Direct3D used mode 0 with +0x6C set
+during play. They copied to the primary surface. Fullscreen
+Direct3D used mode 4 with +0x6C set and called Flip.
+
+The render target checks compare direct and copied pixels before
+presentation. The separate Blt and Flip counters check the returned
+HRESULT. Neither records the wrapper's final composited output.
+### Software tile setup
+
+[Batch 150](replacements.md) replaces the scene helper at `0x4F97D4`.
+The viewport records start at `0x13A21C0` with a stride of `0x1958`.
+The full record in slot 2 includes the width and height as high
+edges. At 640 by 480 this covers 81 by 61 tiles starting at index
+170. Pitch updates at `0x4F9EB0` touch the 80 by 60 interior of the
+84 by 64 grid. The byte offset for interior column x and row y is
+`8*y*pitch + 16*x`, stored at tile offset `+0x24`.
+
+The two mask dwords at `+8` and `+12` describe eight rows of eight
+pixels. A partial right edge keeps low bits in every byte. A partial
+bottom edge keeps the first rows, with both rules applied at the
+corner. See [the five in-game comparisons](handoff.md#window-and-viewport-checks)
+and [the partial-tile cases](../src/hook/test_render.c).
+
+### Plane clipping
+
+At `0x4D5BD4`, each input and output list starts with a count,
+then 32-bit vertex pointers. The edge from the last vertex to
+the first comes first. Operation 1 subtracts the second selected
+component from the first. Other operations add them. A vertex
+survives at distance zero. A strict crossing allocates 52 bytes
+from the cursor at `0x1291E38` and sets `0x1291DDC` to one.
+
+The [C implementation](../src/hook/render.c) rounds both distances
+and the intersection fraction to binary32, as at `0x4D5C18`,
+`0x4D5C65`, `0x4D5CC4` and `0x4D5CFA`. Interpolation starts at
+the inside endpoint and retains the wider product until the
+final store. Only the components selected by `0x1291DE0` are
+interpolated. Offsets +0x28 and +0x2C receive the near value
+0.1 and the range at `0x52D1D8`. On two-point lines the game
+processes only one edge and emits the retained endpoints.
+
+The [control runs](handoff.md#measured-calls-and-rendering-checks)
+check the list order, generated components and pool cursor. The
+[offline fixtures](../src/hook/test_render.c) also check both line
+directions and distinguish a rounded product from a wider one.
+
+### Mesh drawing commands
+
+The [batch 156 and 157 replacements](replacements.md) still feed the
+original display pipeline. The mesh loop calls them through their
+existing entries. State offsets below use `0x1291D20` as the base.
+The vertex pool starts at `0x1291910` with a stride of 52 bytes.
+
+**Projection.** At `0x4D7270` the direction is the node's fixed matrix
+times (0, 0, 4095), with X and Y scaled by the inverse viewport factors.
+The first facing test uses the wide values while storing them at
+`0x4D730E`, `0x4D7318` and `0x4D7328`. The second uses those stored
+values and the rotated translation. For an accepted corner, let D
+be the stored direction divided by 4096, T the rotated and scaled
+translation and V the transformed vertex with the same inverse XY
+factors. The result is `V - D * dot(V - 8*T, D)`, followed by
+the forward XY factors. Both constants occur at `0x5248B4` and
+`0x5248B8`. The outer mesh loop still applies its own scale.
+
+**Software.** When the flags select perspective interpolation,
+`0x4D5E70` can write seven sets of horizontal slope, vertical slope
+and starting value at packet offsets +0x14, +0x30 and +0x4C.
+The builder at `0x4D638C` must preserve those values. Types 90, A0
+and B0 append pairs of rounded integer screen coordinates with bit
+zero set. The headers are 72, 120 and 8 bytes respectively. The
+affine form uses three original vertices in the header and the
+clipped vertex list for the outline. A disabled brightness update
+still clamps and masks the previous dword at +8.
+
+**Direct3D.** At `0x4D7950` each polygon has a 20-byte header then
+32 bytes per vertex. Source XY values are clamped in place. At
+`0x4D7BEC` a keyed texture without the +0x2C flag uses a half-texel
+inset and a reduced span. The other paths divide the 4.12 coordinates
+by 4096 times the texture dimension. Untextured packets leave both
+UV words and the texture index alone. The fog alpha at `0x4D7DF9`
+uses truncation after the single-precision store.
+
+Both emitters have a 16-byte line form for two points. Software
+writes RGB and shifts the rounded endpoints right by five before
+subtracting 16. Direct3D writes BGR and uses the rounded endpoints
+directly. Software buckets usually append via the table at owner
++0x4004 with the next head as a sentinel. Direct3D prepends. The
+[comparison](handoff.md#mesh-packet-and-sprite-checks) includes
+link order and cursor changes.
+
+**Sprites and UVs.** A point doubles its two half extents and expands
+around its scaled center. At `0x4D6F40` a segment uses the direction
+`A cross (B - A)`. Its length uses each wide component times the
+corresponding stored float at `0x4D7024` through `0x4D7052`.
+Near rejection leaves the smaller Z unscaled. Zero-length rejection
+keeps the scaled minimum and both scratch vectors. Modes `0x1C84`
+and `0x1C88` apply waves to every corner. Mode `0x1C89` moves the
+first pair if either initial V is exactly 2048, otherwise the last
+pair. The [tests](../src/hook/test_render.c) cover this choice
+and the two distinct U stores at `0x4D78CC` and `0x4D78E8`.
+
+### Screen bounds before sprite and mesh submission
+
+[Batch 163](handoff.md#scene-collection-and-sprite-checks) replaces
+the two screen limit entries and the compact draw in [render.c](../src/hook/render.c).
+At `0x4D4E18` the game calls `display_width` (`0x4E72C8`) and
+`display_height` (`0x4E72D4`), adds the single-precision value
+at `0x524860` to each integer and stores floats at `0x1291D48` and
+`0x1291D4C`. The call at `0x4D4E4E` passes the renderer and packet
+to `0x4D7E70`. That routine reads renderer +0x8008 and packet +0x38,
++0x3C and +0x34 before further processing.
+
+The neighbouring entry `0x4D4E58` has direct callers at `0x4DF593`
+and `0x4DF6C0`. It uses `0x524864` for both adjustments, forwards
+one stack argument to `render_mesh` at `0x4D4EA4` and returns with
+`ret 4`. Both constants have bits `0xBDCCCCCD` (about -0.1).
+At `0x4D7E70`, bits 16 through 18 of the dword at +0x34 choose
+the geometry. Zero expands a point and one expands a segment.
+Two keeps the first two clipped vertices for a line. Higher counts
+describe explicit vertices. The five clip calls at `0x4D8497`
+through `0x4D8535` alternate lists at `0x1291E3C` and `0x1291DE4`.
+The point and segment paths ran in both [native checks](handoff.md#original-scene-comparisons).
+The other paths have offline coverage only.
+
+### Packet order
+
+[Batch 162](handoff.md#packet-order-and-animation-checks) moves the
+list setup and traversal into [render.c](../src/hook/render.c).
+The owner at `0x1355BC0` points to the head array through its first
+dword. Tail pointers start at owner +0x4004. Mode selection uses
+`0x4E729C`, with a second check on the forward path.
+
+| Original entry | List setup and return | Submission |
+| --- | --- | --- |
+| Software `0x4F3244` | Each head links to the next. Head 4,095 is the sentinel and its tail stays untouched. EAX is the head array and EDX the count. | `0x4F32EC` walks 4,095 lists upwards and calls `0x4F9FC4` with the packet in EAX. |
+| Direct3D `0x4F31E8` | Each head links to its predecessor. Head zero ends at NULL. EAX is zero and EDX the head array. | `0x4F1564` walks all 4,096 lists downwards and calls `0x4F15B4` with display `0x1353B38` in EAX and packet in EDX. |
+
+Both walks reload the next link after the consumer returns. The
+Direct3D walk returns incoming EDI in EAX and the final link in EDX.
+Both consumers dispatch on packet byte +7 masked by 0xFD.
+The measured order says which packets they received. Rasterization
+and final presentation still depend on the running game and driver.
+
+Software locks once per grouped pass or single submission.
+At `0x4E7B5C` the default surface comes from display +0x14, with 1
+selecting the primary at +0x0C. A successful lock stores the address
+at `0x1329B14` and calls `0x4F9EB0` on a pitch change. With the
+primary selected and display +0x70 zero, the byte offset is
+`pitch * y + 2 * x` from +0x7C and +0x78. Unlock at `0x4E7B78`
+clears the target even on failure. The general lock and unlock at
+`0x4EEBCC` and `0x4EEC98` still support other callers.
+
+#### General surface calls
+
+The default wrappers above set EDX and EBX to zero, and lock
+also clears ECX and pushes a null rectangle. The wrappers at
+`0x4E7B8C` and `0x4E7BA8` move their surface argument to EDX
+instead. [owre.py](../tools/owre.py) reports 15 direct calls to
+`0x4EEBCC` and 16 to `0x4EEC98`, including the default wrappers.
+These counts describe the executable before installation.
+
+The lock accepts display in EAX, surface in EDX, optional target
+and pitch outputs in EBX and ECX, and a rectangle on the stack.
+The return at `0x4EEC95` removes four bytes. Zero selects
+display +0x14, then 1 selects +0x0C. The vtable call at
+`0x4EEC16` uses offset +0x64, the rectangle, a zeroed 0x6C-byte
+descriptor with size set, flags 1 and a null event. A nonzero
+result skips the output writes.
+
+On success, the address at descriptor +0x24 goes to the supplied
+target output or the global at `0x1329B14`. Even with a separate
+output, `0x4EEC39` reloads the global for the identity store at
+`0x4F9F7C`. A supplied pitch output takes descriptor +0x10
+without updating display +0x60 or rebuilding tile steps. The
+primary offset at `0x4EEC6C` still uses display +0x60 and changes
+the global target only. Without a pitch output, a change at +0x60
+also updates `0x1329B10` before calling `0x4F9EB0`.
+
+The unlock passes EBX as the second argument to vtable offset
++0x80 at `0x4EECAC`. It preserves the result in EAX and clears
+EDX and the global target, including on failure. At `0x437971`
+the caller relies on zero EDX for the next unlock at `0x43797D`.
+
+[Batch 168](handoff.md#general-surface-lock-and-unlock) shares
+[the C implementation](../src/hook/render.c) between the default
+wrappers and general entries. The [lock thunk](../src/hook/thunks.asm)
+returns the status in EAX and EDX and the stacked rectangle in EBX.
+On success ECX holds the pitch output pointer or the Y coordinate
+when applying the primary offset. A failing COM call may leave a
+different volatile ECX. The [comparisons](handoff.md#original-comparisons-for-batch-168)
+exclude ECX on that path. Unlock preserves EBX and ECX.
+
+### Remaining packet consumers
+
+Both consumers now run C replacements on successful installation.
+The source inventory covers the direct software calls through the
+render adapters. Calls into the Direct3D device still use its vtable.
+
+- Software at `0x4F9FC4` compares the kind with A0, B0, 90, 20, 28,
+  24, 2C, 74 and 7C from `0x4F9FF7` through `0x4FB4D0`. This path
+  calls edge setup at `0x4FB8B4` and scan conversion at `0x510790`.
+  The A0 branch can reach `0x4FCF3C`, `0x4FC9EC` or `0x4FC22C`.
+  Other polygon branches call `0x4FBDE4` or `0x4FBF38`. Checks for
+  40, C0 and 50 start at `0x4FB782`, `0x4FB7CE` and `0x4FB82A`.
+- Direct3D at `0x4F15B4` compares 80, 20, 28, 24, 2C, 74, 7C,
+  40 and C0 from `0x4F15D4` through `0x4F2862`. These paths share
+  device calls through vtable offsets +0x5C and +0x74. The texture
+  filter at `0x4F0D8C` and the blend helper at `0x4F0DEC` are
+  replaced. The latter caches enable at `0x1355B30` and factors
+  at +0x50 and +0x54. The stipple path updates states 0x27 and 0x21
+  on enable transitions. See `d3d_blend163_cases` in
+  [test_render.c](../src/hook/test_render.c).
+
+#### Software packet dispatch
+
+[Batch 167](handoff.md#software-packet-dispatch) replaces
+`0x4F9FC4` in [render.c](../src/hook/render.c). It increments the
+stamp at `0x52D3EC` and clears both queue counts (`0x13FAF18` and
+`0x13FAF50`) and coverage (`0x13FAE60`) even for a line or an
+unknown kind. The latter returns the masked type in EAX.
+
+| Kind | Original branch | Input and output |
+| --- | --- | --- |
+| A0 | `0x4F9FF7` | Count at +6, XY list at +0x78. Perspective setup follows the coverage test. |
+| B0 | `0x4FA481` | Count at +6, list at +8. Duplicate the colour word at +4 into both solid fill patterns before preparing edges. |
+| 90 | `0x4FA58F` | Count at +6, list at +0x48. Use separate UV and screen triples at +0x0C and +0x24 for the gradients. |
+| 20, 28 | `0x4FA8D0`, `0x4FAA12` | Triangle or quad of signed XY pairs. The quad follows corners 0, 1, 3, 2. Pack RGB from bytes +4 through +6 after scanning. |
+| 24, 2C | `0x4FAB8E`, `0x4FAEE4` | Three edges in both cases. The second path uses vertices 0, 1, 3 for both the gradients and the edges. |
+| 74, 7C | `0x4FB268`, `0x4FB4D0` | Rectangle from signed XY and unsigned extents. 74 starts at UV zero. 7C divides the signed UV differences by the two extents. |
+| 40, C0, 50 | `0x4FB782`, `0x4FB7CE`, `0x4FB82A` | Signed endpoints start at +8. C0 uses the alternate line. 50 uses colour 0xFE and takes the second point from +0x10. |
+
+For fixed polygons the conversion from a signed coordinate to an
+edge point is `32 * c + 512`. The lists already contain 32-bit edge
+coordinates. All prepares, including the closing edge, precede the
+first scan. Eight 64-byte slots fit from `0x13A1FC0` up to the first
+viewport at `0x13A21C0`. The driver flags lists outside 1 through 8.
+
+The edge scan can leave coverage zero. In that case the list paths
+return the count, 20 and 28 the packed colour, and the fixed texture
+paths the last scan result. The live [comparison](handoff.md#original-comparisons-for-batch-167)
+also checks the scratch words on each entry to a downstream routine.
+
+`sp_texture` looks up a 48-byte record at `0x12888F8` using the low
+12 bits of the texture ID. The width shift has a minimum of three
+and defaults to eight for zero width (`0x4FA18B`). In 90 the origin
+uses an arithmetic shift by five. The same shift on differences
+comes **after** subtraction. Signed division truncates before the
+V row shift. Zero determinants produce zero gradients. For malformed
+input the C code avoids the original zero-count write before the
+edge array and guards the invalid fixed-format divisions in
+`sp_poly_step`. These inputs are outside the equivalence checks.
+
+A0 writes single precision values at the original store boundaries.
+Lighting without flag 0x40 writes 4096 divided by the depth at +0x10
+to `0x13FADD0`. Flag 1 selects texture planes, 0x4000 the material
+record at `0x13290BC` with stride 124, and 0x80 another interpolated
+channel. At `0x4FA428` flag 2 or flag 0x40 without either 0x4080 bit
+selects mask. Otherwise an enabled `[0x52D1F0]` or either 0x4080
+bit selects lit. The remaining cases select simple.
+See `software167_cases` in [test_render.c](../src/hook/test_render.c).
+
+#### Direct3D packet rules
+
+[Batch 164](handoff.md#direct3d-submission-and-software-edge-checks)
+replaces all nine branches in [render.c](../src/hook/render.c).
+The draw at device offset +0x74 takes vertex type 3 and flags 0.
+The draw result survives state failures. Unknown kinds return
+incoming ECX at `0x4F297B`. The single-packet dispatchers preserve
+this value through both mode queries.
+
+| Masked kind | Primitive | Vertex source |
+| --- | --- | --- |
+| 80 | Fan | Count at +6, inline vertices at +0x14. Texture index at +8. |
+| 20, 28 | Fan | Signed XY pairs from +8. The flat quad orders corners 0, 1, 3, 2 at `0x4F1980`. |
+| 24, 2C | Fan | Three or four sequential 8-byte records from +8. Each has signed XY and two UV bytes. Index at +0x20 or +0x28. |
+| 74, 7C | Fan | Signed origin at +8, unsigned extents at +0x0C. Type 74 uses the extents for UVs, 7C reads endpoints at +0x10. Index at +0x10 or +0x14. |
+| 40, C0 | Line strip | Two signed XY pairs from +8. Unbind after selecting blend at `0x4F27E5` or `0x4F28FE`. Flat fans unbind first. |
+
+Texture indices use the low 12 bits. Handle records start at
+`0x12858F8` with stride 24. Texture records start at `0x12888F8`
+with stride 48. For types 24 and 2C multiply each UV byte by the
+wide reciprocal dimension. For types 74 and 7C round the scale
+and bias separately to float before applying them. When texture
++0x2C is zero, use scale `((D - 1) / D) / D` and bias `0.5 / D`
+for dimension D. Otherwise use `1 / D` and zero. See the stores
+at `0x4F21CB` and `0x4F257E` and the 31 × 37 cases in
+[packet164_cases](../src/hook/test_render.c).
+
+Generated vertices have Z 0.1 and reciprocal W 10. The replacement
+zeroes the specular word and unused UVs that the original leaves
+unwritten. The live comparison excludes those fields. Passing
+draw arguments alone cannot establish final display parity.
+
+#### Software edge records
+
+The original packet dispatcher calls `0x4FB8B4` at 27 sites and
+`0x510790` at 24 sites. The former builds a 64-byte edge from two
+XY pairs with eight fractional bits. The octant tests at `0x4FB8CE`,
+`0x4FB8D6` and `0x4FB8FA` sample bit 15. The branch at `0x4FB888`
+shifts the numerator in 32 bits before signed division. Record
++0x3C is untouched.
+
+The scan at `0x510790` updates two mask words per flagged tile,
+stamped left or right limits per row, the edge accumulator and the
+global Y range. At `0x510829` the two remaining distances are
+combined with OR. The bounds tests at `0x510844` and `0x510846`
+use that combined value. A strict greater-than comparison against
+`0x1000000` selects the step at `0x510930`. The
+[offline scan case](../src/hook/test_render.c) distinguishes the
+combined distances from the tile index and tests the exact threshold.
+
+#### Software work after the scan
+
+The [separate software walk](handoff.md#software-packet-destinations)
+reached `0x4FBDE4` 356,377 times. The two row stamps are checked
+at `0x4FBE23`. A missing stamp resets masks inside the view and
+advances both row pointers at `0x4FBE59` and again at `0x4FBEF9`.
+The logical Y counter advances only once. When both stamps match,
+the code clips to the view, intersects the low and high coverage
+words, clears consumed bits and queues nonempty tiles at
+`0x135C6B0`. The test at `0x4FBF17` selects `0x510A10` or
+`0x510B90` using the value at `0x52D3DC`.
+
+At `0x4FBF38` the missing-stamp path advances both pointers once
+at `0x4FBFDA` and jumps at `0x4FBFF0` to `0x4FC1B8`, bypassing
+the increments at `0x4FC1A2`. Its other path writes interpolated
+fields into the current, next and lower tiles at `0x4FC0F2`.
+The tests at `0x4FC1E5` use `0x52D3DC` and `0x52D42C` to select
+`0x510D20`, `0x511980`, `0x512400` or `0x512FB0`. The batch 164 observers stopped
+at the seven entries listed in the handoff.
+
+The [C queues](../src/hook/render.c) retain these rules. Batch 165
+still used the original four textured draws. Of these, only
+`0x511980` ran in its [software walk](handoff.md#software-tiles-and-lines).
+The two solid draws share `ow_solid_fill`. The 32-bit mask at +0x18
+covers the first four rows and +0x1C the last four. With all bits set,
+`0x510A10` repeats eight bytes from `0x13FADC8` while `0x510B90`
+repeats four from `0x13FAE14`. In a partial half, both use the low
+dword for pairs and the low word for either single pixel, even the
+second one. See `0x510AC8`, `0x510C56` and `solid165_cases` in
+[test_render.c](../src/hook/test_render.c).
+
+#### Perspective and line coverage
+
+The A0 paths at `0x4FC22C`, `0x4FC9EC` and `0x4FCF3C` share
+`perspective_run`. Regular and overlapping tile pointers start at
+`0x135C6B0` and `0x13572B0` with counts at `0x13FAF18` and
+`0x13FAF50`. The simple path uses only the regular queue. The lit
+and mask paths split coverage against the words at +0x28 and +0x2C.
+Bit 1 at `0x13FAE24` lets the mask path retain the overlapping
+bits in the regular queue. An active tile needs projected corners
+even when all of its coverage goes to the overlap queue.
+
+The current and right corners check the stamp at +0x20. The lower
+corner, 84 tiles away, is always recomputed for an active tile.
+The lit path spills its X origin to single precision at `0x4FC36D`
+and reloads it at `0x4FC39E`. The lower corner's vertical offset
+and the products before UV conversion keep their extra precision.
+See `persp165_cases` for rounding, depth and shade limits, overlapping
+masks, dispatch order and the three passes below.
+
+| Draw | Selection |
+| --- | --- |
+| `0x4FD404` | Lit path with regular tiles and the switch at `0x52D40C` set |
+| `0x4FD83C` | Overlap queue before any regular draw, except on the mask-only branch |
+| `0x4FDCA4` | Mask-only branch at `0x4FD390` with regular tiles |
+
+Both line routines include the endpoints. A tie selects the Y loop
+and zero error leaves the minor coordinate unchanged. `0x4FDF0C`
+clips each point to the inclusive bounds in the active view at
++0x24 through +0x30. The coverage test at `0x4F9780` and clear at
+`0x4F9730` each have two direct calls, all within this routine.
+The C path folds them into the pixel loop. `0x4FE084` assumes the
+line fits and leaves coverage untouched. The two adapters return
+EDX and EAX. The callers at `0x4FB857` and `0x4FB81B` restore
+their saved registers, so the adapters preserve incoming EBX and
+ECX instead of recreating unused arithmetic residues.
+
+#### Software tile draws
+
+Batch 166 replaces the seven draws in [render.c](../src/hook/render.c).
+The queues still call their original entry addresses. A successful
+installation redirects each address to C. The [Mik01 counters](handoff.md#software-tile-draws)
+compare those entries against calls from the queue adapters.
+
+| Textured draw | Coordinate calculation | Duplicate even rows |
+| --- | --- | --- |
+| `0x510D20` | MMX lanes | Yes |
+| `0x511980` | MMX lanes | No |
+| `0x512400` | Scalar sum | Yes |
+| `0x512FB0` | Scalar sum | No |
+
+`ow_sw_draw_texture` takes one tile pointer per queue entry from
+`[0x52D3E8]`. The dwords at +0 and +4 start the U and V coordinates.
+The differences to the right and lower neighbours wrap at 32 bits
+before the arithmetic shift by three. The MMX paths shift each
+masked coordinate arithmetically by 12 and add the two results.
+The scalar paths add before a logical shift by 12. See `0x511AD6`
+and `0x5126C0`. The first two adapters finish with EMMS.
+
+The queued masks at +0x18 and +0x1C each describe four rows. The
+least significant bit selects the left pixel of the first row.
+An empty low half advances by `[0x13FAE48]` bytes and four vertical
+increments. An empty row advances by `[0x13FAE50]` bytes, a drawn
+one by `16 + [0x13FAE3C]` bytes. On the two repeating paths a full even row
+with bit 3 at `0x13FAE24` clear is copied to the following row
+regardless of that row's mask (`0x510E65`, `0x51268C`).
+
+With bit 3 set, index 255 is transparent on MMX and on full
+scalar rows. Partial scalar rows instead test for a zero palette
+word at `0x513617` and `0x513706`. A single transparent pixel can
+restore both bits in its pair. This happens on either side in the
+scalar paths and only on the right in MMX (`0x512278`). With the
+ordinary queue intersection the extra bit is usually invisible.
+`texel166_cases` uses a deliberately wider consume mask to expose it.
+
+The three other passes use `raster_tile` with shared scratch words
+at `0x13FADD4` through `0x13FADE0`, `0x13FAF28`, `0x13FAF2C`,
+`0x13FAF40` and `0x13FAF44`. For a skipped half, the original
+vertical difference shifts by one before being added (`0x4FD7B3`).
+Rounding after each eighth can yield a different result.
+
+- `0x4FD404` and `0x4FD83C` use 32 and 64 shade bands respectively
+  when the switches at `0x52D410` and `0x52D40C` enable dithering
+  and bit 6 at `0x13FAE24` is clear. Visited rows consume eight
+  dither entries. Skipped rows consume none.
+- `0x4FD83C` halves the masked colour using `0x13FAF6C`. Its tests
+  at `0x4FDBEA` and `0x4FDC36` check both halves of the regular
+  coverage before retiring the overlap. `0x4FDCA4` accumulates
+  overlap without storing pixels. EAX carries the high half's new
+  bits before the OR, visible at `0x4FDEB6`.
+- [raster166_cases](../src/hook/test_render.c) checks empty returns,
+  shade selection, rounding and coverage changes. The
+  [live comparisons](handoff.md#original-comparisons-for-batch-166)
+  separate calls from the actual walk and synthetic cases.
+
+Batch 166 retained the dispatcher at `0x4F9FC4` for the draw checks.
+[owre.py](../tools/owre.py) disassembly up to `0x4FB868` shows
+68 direct call sites reaching ten replaced entries. There are
+27 calls to edge preparation, 24 to scanning, four to colour
+packing at `0x4E8000` and 13 to the seven [queue and line
+destinations](handoff.md#software-packet-destinations). These are
+static counts. A zero-coverage exit can skip drawing entirely.
+
+#### Baseline packet counts in batch 163
+
+The [separate packet runs](handoff.md#packet-kinds-in-mik01)
+sampled byte +7 at the C call immediately before each original
+consumer. Single packets entered via `0x4F32C4`, grouped packets
+via `0x4F32EC`. Counts below combine variants of each masked kind.
+The final column is a subset of the Direct3D grouped column.
+
+| Kind (hex) | Software single | Software grouped | Direct3D single | Direct3D grouped | With bit 0x02 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 28 | 21,005 | 0 | 20,768 | 0 | 0 |
+| 40 | 62,521 | 0 | 59,644 | 0 | 0 |
+| 7C | 7,937 | 0 | 7,877 | 0 | 0 |
+| 80 | 0 | 0 | 0 | 689,196 | 18,516 |
+| 90 | 0 | 18,905 | 0 | 0 | 0 |
+| A0 | 0 | 342,366 | 0 | 0 | 0 |
+| B0 | 0 | 339,313 | 0 | 0 | 0 |
+| **Total** | **91,463** | **700,584** | **88,289** | **689,196** | **18,516** |
+
+At `0x4F15CA` the Direct3D consumer retains bit 0x02 separately.
+For kind 80 the test at `0x4F16D6` selects the blend value from
+packet +0x0C for raw 82. Raw 80 selects 3 or 4 using texture flags
+and tables. The call at `0x4F172D` precedes the draw at `0x4F1748`,
+which takes the vertex count at +6 and vertex data at +0x14. The
+[batch 164 controls](handoff.md#original-comparisons-for-batch-164)
+check both blend paths and exercise the rarer Direct3D branches
+with synthetic packets. The table counts
+submissions from measured C callers only. It cannot establish pixel
+coverage or count calls entirely within the executable.
+
+### Direct3D readback limit
+
+In `careCopyFull` and the six-entry `careCopyControl`,
+`IDirect3DDevice2::GetRenderTarget` returned `0x80070057` at all
+ten sample points per run. The fallback compared a read-only lock
+of the game's offscreen surface (+0x14) with a DirectDraw copy of
+that surface into system memory. The two checksums agreed at all
+20 points. In each run the full frame had six distinct checksums
+while the central 320 × 240 region had only one. The readbacks
+therefore do not establish what reached the game window. See the
+[earlier tile test](handoff.md#render-buffer-comparison) and the
+[software recording](handoff.md#recorded-run).
+
+### Direct3D on dgVoodoo2
+
+On 12 December 2026 we ran Mik01 in two disposable copies of GOG 1.0
+(`484c7dc1...f6a4c3`). All 1,942 shared game files matched by SHA-256. One
+copy used GOG's `ddraw.dll` (`2feffa91651799f7`, D3D9). The other
+used the x86 DirectX pair from [dgVoodoo2 2.87.6](https://github.com/dege-diosg/dgVoodoo2/releases/tag/2.87.6)
+(`DDraw.dll` `f68cd82bfb585c9b`, `D3DImm.dll` `85aa1d15d6880dbe`,
+D3D11). The release archive matched its published SHA-256
+`9afa493396feec7108f42a2d97661eef96bbaac5addf0dfb5cfbc3001cd76a0a`.
+dgVoodoo kept its output windowed on a private desktop, with
+resolution unforced and filtering and antialiasing application-controlled.
+The game requested 640 x 480 x 16 throughout.
+
+**Why windowed mode failed.** The windowed pair at `0x4EF2B8` puts
+the render target (+0x14) in system memory (caps `0x2800`). In
+`dg-init`, CreateDevice returned `0x887602EB`
+(`D3DERR_SURFACENOTINVIDMEM`, Windows SDK `d3d.h`, code 747).
+The original sequence calls the capability helper at `0x4F06EC`
+with a null device, faulting at `0x4F072C` in `dg-start`. Returning
+the error alone moved the fault to `0x4F0CF8` in `dg-init`. Changing
+only the windowed target request to video memory (`0x6000`) gave
+a working device and a moving scene in the short `dg-video-ram` probe.
+
+**Compatibility changes.** In [render.c](../src/hook/render.c),
+`ow_display_set_mode` passes a null aggregation argument to
+CreateClipper. The previous DirectDraw vtable value produced
+`0x80070057` and message 11. Device creation now checks the result
+and device before querying capabilities. Only a successful windowed
+surface pair can retry the specific memory error, once, with a
+separately allocated video target. A successful bind replaces +0x14
+and releases the old surface. A failed bind releases the candidate
+and retains the old surface. Both operations use the counter at
+`0x1355BB0`. The standalone `0x4F08DC` entry and flip chains never
+retry. Other failures propagate to the caller. The original callers
+can still assume a device exists after an unrecovered failure.
+[Tests](../src/hook/test_render.c) cover allocation, bind, null
+outputs, shared surfaces, failure propagation and surface counts.
+
+**What we measured.** The six-entry control and 439-entry run share
+the settings, display setup, mission loader and movement driver.
+Both are instrumented. The control still calls our mode-setting
+and device creation code. The driver supplies movement keys until
+the game queues its own result. At 16 points from frame 1 through
+1,680 it reads the non-primary target before `0x4E74C0` and also
+reads a DirectDraw copy. The center checksum covers 320 x 240 pixels.
+A matching target means GetRenderTarget returned the pointer stored
+at +0x14. The GOG wrapper returned `0x80070057` for that query, so
+those samples used +0x14 directly.
+
+All seven runs below returned 4 and exited with code 0. A direct
+read and a copy agreed at every sample. The two initial flip runs
+used `careDGProof` (test DLL SHA-256 prefix `9efa1666b141d050`).
+The other five used `careDGChecked` (`8af9e35db8607396`) with
+the compatibility changes. Each 439-entry run logged 100,000 cell
+ray checks with zero mismatches.
+
+| Wrapper and game path | Hooks | Draws | Ticks | Matching target | Distinct centers | Local run |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| GOG window | 6 | 1849 | 3698 | 0/16 | 1 | `gog-window-control` |
+| GOG window | 439 | 1858 | 3716 | 0/16 | 1 | `gog-checked` |
+| dgVoodoo window | 6 | 1849 | 3698 | 16/16 | 16 | `dg-window-control` |
+| dgVoodoo window | 439 | 1849 | 3698 | 16/16 | 16 | `dg-windowed` |
+| dgVoodoo flip | 6 | 1865 | 3730 | 16/16 | 16 | `dg-control` |
+| dgVoodoo flip | 439 | 1849 | 3698 | 16/16 | 16 | `dg-open` |
+| dgVoodoo flip | 439 | 1843 | 3695 | 16/16 | 16 | `dg-record` |
+
+Among nine flip-chain samples with matching logged simulation
+fields, frames 2, 100 and 120 were byte-identical. The RGB565
+frame 100 SHA-256 was
+`c23d1bafd72288b7bc19d1e1852ecf2c75ed04343de0ae6b434b2167d7fff7fe`.
+In the two 32-bit windowed dgVoodoo runs, frame 100 at tick 200
+had the same recorded player state but 5,507 of 307,200 pixels
+differed in RGB. These traces do not isolate the cause. Check
+repeatability within each build before attributing a difference
+to a replacement. Local `comparison.json` records the matched
+samples and hashes.
+
+The GOG readback retained the loading image behind changing HUD text.
+This leaves the final GOG window unverified. dgVoodoo2 supplied a
+32-bit target in game-windowed mode and an RGB565 back buffer when
+the game requested a fullscreen flip chain. The latter is useful as
+a 16-bit reference. Neither test captures the desktop compositor.
+Timing and player state can diverge, so compare corresponding poses
+before assessing visual differences. We have no period-hardware
+reference for pixel fidelity.
+
+Local evidence lives under `wrappers-1212` in the native build area
+described in [the handoff](handoff.md#native-windows-mission-check).
+Each run has `trace.txt`, `owhook.log` and `end.json`. The
+`dg-record` run also has `encoded.json`. Its 1,843 RGB565 frames
+span 59.91 seconds at the measured average rate, with no audio.
+Frame 1,520 shows mission completion. The MP4 SHA-256 is
+`4c7cbfea97afe6fbd72764d73eb570dcd7efe6f427b1b085bed7d144c8e72a16`.
+The wrapper, game data, test builds and footage stay outside Git.
+
 ## What the original draws
 
 Both classic modes (below) have to match each of these; where the original's software and Direct3D paths differ, the list says so. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).

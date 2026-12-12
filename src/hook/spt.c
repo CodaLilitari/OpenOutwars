@@ -369,6 +369,30 @@ static void spt_indirect2(const ow_spt_ctor_ops *ops, const void *arg0,
     (void)ops->call_indirect(&a);
 }
 
+/* 0x44B654. The constructor uses the same item initialization. */
+uint8_t *ow_listbox_reset(uint8_t *record, const void *fn_table,
+                          const ow_spt_ctor_ops *ops)
+{
+    int32_t i;
+    spt_wr32(record, 0xB8, 1);
+    for (i = 0; i < 0x96; i++) {
+        uint8_t *item = record + 0x220 + (size_t)i * 0x220;
+        spt_wr32(record, 0xB8, 1);
+        spt_indirect2(ops, record + 0x108 + (size_t)i * 0x220,
+                      fn_table);
+        spt_wr32(item, 0xE8, 0);
+        spt_wr32(item, 0xEC, 0xFFFFFFFFu);
+        spt_wr32(item, 0xF0, 0xFFFFFFFFu);
+        spt_wr32(item, 0x104, (uint32_t)i);
+        spt_wr32(record, 0x13FC8 + (size_t)i * 4, 0);
+    }
+    spt_wr32(record, 0xE0, 0);
+    spt_wr32(record, 0xE4, 0);
+    spt_wr32(record, 0xE8, 0);
+    spt_wr32(record, 0xDC, 0xFFFFFFFFu);
+    return record;
+}
+
 uint8_t *ow_listbox_ctor(uint8_t *record, uint32_t control_vtable,
                          uint32_t scrollbar_vtable,
                          uint32_t listbox_vtable,
@@ -376,7 +400,6 @@ uint8_t *ow_listbox_ctor(uint8_t *record, uint32_t control_vtable,
                          const ow_spt_ctor_ops *ops)
 {
     uint8_t *scrollbar;
-    int32_t i;
     (void)ow_control_ctor(record, control_vtable);
     ow_spt_zero8(record + 0x14278);
     spt_wr32(record, 0xD8, listbox_vtable);
@@ -422,22 +445,7 @@ uint8_t *ow_listbox_ctor(uint8_t *record, uint32_t control_vtable,
     spt_wr32(record, 0x1426C, 0x64);
     spt_wr32(record, 0x14270, 0x64);
     spt_wr32(record, 0x14274, 0);
-    spt_wr32(record, 0xB8, 1);
-    for (i = 0; i < 0x96; i++) {
-        uint8_t *item = record + 0x220 + (size_t)i * 0x220;
-        spt_wr32(record, 0xB8, 1);
-        spt_indirect2(ops, record + 0x108 + (size_t)i * 0x220,
-                      fn_table);
-        spt_wr32(item, 0xE8, 0);
-        spt_wr32(item, 0xEC, 0xFFFFFFFFu);
-        spt_wr32(item, 0xF0, 0xFFFFFFFFu);
-        spt_wr32(item, 0x104, (uint32_t)i);
-        spt_wr32(record, 0x13FC8 + (size_t)i * 4, 0);
-    }
-    spt_wr32(record, 0xE0, 0);
-    spt_wr32(record, 0xE4, 0);
-    spt_wr32(record, 0xE8, 0);
-    spt_wr32(record, 0xDC, 0xFFFFFFFFu);
+    (void)ow_listbox_reset(record, fn_table, ops);
     spt_wr32(record, 0xCC, 1);
     return record;
 }
@@ -4037,6 +4045,162 @@ int32_t ow_shell_screen_load(uint8_t *screen, const char *path,
 }
 
 
+/* Rows are pointers in display order. Storage order can differ. */
+static uint8_t *listbox_row(uint8_t *record, int32_t i)
+{
+    return (uint8_t *)(uintptr_t)spt_rd32(record, 0x13FC8 + 4u * (uint32_t)i);
+}
+
+static void listbox_thumb(uint8_t *record, int32_t i)
+{
+    uint8_t *bar = (uint8_t *)(uintptr_t)spt_rd32(record, 0x142A8);
+    spt_wr32(bar, 0xFC, (uint32_t)i);
+    /* A partially initialized control has no usable thumb geometry. */
+    if (spt_rd32(bar, 0xEC) == spt_rd32(bar, 0xF0) ||
+        spt_rd32(bar, 0x148) == spt_rd32(bar, 0x14C))
+        return;
+    ow_scrollbar_thumb(bar);
+    ow_scrollbar_layout_b(bar);
+}
+
+/* 0x4493E0. The walk returns the advanced base used to index the
+ * pointer table. When all rows fit the last index can be -1. */
+uint32_t ow_listbox_layout(uint8_t *record)
+{
+    int32_t i, count = spt_s32(record, 0xE0);
+    int32_t first = spt_s32(record, 0xE4), last = spt_s32(record, 0xE8);
+    uint32_t result = (uint32_t)count - 1;
+    if (count == 1)
+        spt_wr32(record, 0xDC, 0);
+    if (count <= spt_s32(record, 0xFC)) {
+        first = 0;
+        last = (int32_t)result;
+        spt_wr32(record, 0xEC, 0);
+        spt_wr32(record, 0xE4, 0);
+        spt_wr32(record, 0xE8, result);
+    } else {
+        uint8_t *bar = (uint8_t *)(uintptr_t)spt_rd32(record, 0x142A8);
+        int32_t selected = spt_s32(record, 0xDC);
+        spt_wr32(record, 0xEC, (uint32_t)count);
+        spt_wr32(bar, 0xF0, result);
+        spt_wr32(bar, 0xEC, 0);
+        listbox_thumb(record, selected == -1 ? first : selected);
+        result = (uint32_t)(uintptr_t)bar;
+    }
+    if (count > 0 && first <= last) {
+        for (i = first; i <= last; ++i) {
+            uint8_t *row = listbox_row(record, i);
+            uint32_t x = spt_rd32(record, 0x14264);
+            uint32_t h = spt_rd32(record, 0xF8);
+            uint32_t y = spt_rd32(record, 0x14268) + (uint32_t)(i - first) * h + 1;
+            spt_wr32(row, 0x20C, x);
+            spt_wr32(row, 0x210, y);
+            spt_wr32(row, 0x214, x + spt_rd32(record, 0xF4));
+            spt_wr32(row, 0x218, y + h - 1);
+        }
+        result = (uint32_t)(uintptr_t)record + 4u * (uint32_t)i;
+    }
+    return result;
+}
+
+/* 0x44B964. Shift both ends together, preserving the page size.
+ * An invalid target must not leave the game spinning at 0x44B987. */
+int32_t ow_listbox_scroll_to(uint8_t *record, int32_t index)
+{
+    int32_t count = spt_s32(record, 0xE0);
+    spt_wr32(record, 0xB8, 1);
+    if (count > spt_s32(record, 0xFC) && index >= 0 && index < count) {
+        int32_t first = spt_s32(record, 0xE4), last = spt_s32(record, 0xE8);
+        int32_t shift = index < first ? index - first : index > last ? index - last : 0;
+        if (shift) {
+            spt_wr32(record, 0xE4, (uint32_t)(first + shift));
+            spt_wr32(record, 0xE8, (uint32_t)(last + shift));
+        }
+        (void)ow_listbox_layout(record);
+    }
+    return 0;
+}
+
+/* 0x44B920 and the all-disabled branch at 0x44B884 both scroll
+ * before clearing the selection. The old index feeds the thumb. */
+int32_t ow_listbox_deselect(uint8_t *record)
+{
+    int32_t old = spt_s32(record, 0xDC);
+    if (old != -1) {
+        spt_wr32(listbox_row(record, old), 0x204, 0);
+        spt_wr32(record, 0xB8, 1);
+    }
+    (void)ow_listbox_scroll_to(record, 0);
+    spt_wr32(record, 0xDC, 0xFFFFFFFFu);
+    return 0;
+}
+
+static void listbox_highlight(uint8_t *record, int32_t index)
+{
+    uint8_t *row = listbox_row(record, index);
+    spt_wr32(record, 0xDC, (uint32_t)index);
+    if (spt_rd32(row, 0x204) <= 1)
+        spt_wr32(row, 0x204, 3);
+    listbox_thumb(record, index);
+}
+
+/* 0x44B844. Avoid the original table[-1] read at 0x44B85B
+ * on no selection and after a full cycle of disabled rows. */
+int32_t ow_listbox_previous(uint8_t *record)
+{
+    int32_t old = spt_s32(record, 0xDC), i = old;
+    int32_t count = spt_s32(record, 0xE0);
+    if (old < 0 || old >= count)
+        return -1;
+    while (spt_rd32(listbox_row(record, i), 0x204) == 4) {
+        if (--i < 0)
+            i = count - 1;
+        if (i == old) {
+            (void)ow_listbox_deselect(record);
+            return -1;
+        }
+    }
+    if (i != old)
+        listbox_highlight(record, i);
+    return i;
+}
+
+static uint64_t listbox_result(int32_t result, int32_t edx)
+{
+    return ((uint64_t)(uint32_t)edx << 32) | (uint32_t)result;
+}
+
+/* 0x44B70C. A disabled request still clears the other highlights
+ * and runs the backward search from the old selection. */
+uint64_t ow_listbox_select(uint8_t *record, int32_t index)
+{
+    int32_t first, last, old, i, count = spt_s32(record, 0xE0);
+    spt_wr32(record, 0xB8, 1);
+    if (index < 0 || index >= count)
+        return listbox_result(-1, index);
+    for (i = 0; i < count; ++i) {
+        uint8_t *row = listbox_row(record, i);
+        uint32_t state = spt_rd32(row, 0x204);
+        if (state == 2 || state == 3)
+            spt_wr32(row, 0x204, 0);
+    }
+    if (spt_rd32(listbox_row(record, index), 0x204) == 4) {
+        (void)ow_listbox_previous(record);
+        return listbox_result(-1, count);
+    }
+    (void)ow_listbox_scroll_to(record, index);
+    first = spt_s32(record, 0xE4);
+    last = spt_s32(record, 0xE8);
+    if (index < first || index > last)
+        return listbox_result(-1, index < first ? index : last);
+    old = spt_s32(record, 0xDC);
+    /* 0x44B7D7 compares with 2 but the following store is unconditional. */
+    if (old >= first && old <= last)
+        spt_wr32(listbox_row(record, old), 0x204, 0);
+    listbox_highlight(record, index);
+    return listbox_result(index, index);
+}
+
 /* listbox_add_item (0x44AB94) - see header. */
 int32_t ow_listbox_add_item(uint8_t *record, const char *text,
                             const ow_textbox_text_ops *tops,
@@ -4239,8 +4403,7 @@ void ow_main_menu_event_handler(int32_t arg0,
                       (int32_t)(uintptr_t)buf, 0x1F3,
                       (int32_t)(uintptr_t)g->chm_name, 1,
                       st, 2);
-        r = mm_call(ops, 0x50150C, g->joy_obj, 0, 0, 0,
-                    NULL, 0);
+        r = (int32_t)spt_rd32(g->window, 0); /* 0x50150C */
         st[0] = r;
         st[1] = (int32_t)(uintptr_t)buf;
         st[2] = 0xB;

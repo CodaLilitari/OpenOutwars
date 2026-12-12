@@ -4,8 +4,8 @@ Phase 2 of the [roadmap](roadmap.md) replaces original functions one at a
 time, inside the running 32-bit game, through the hook DLL in `src/hook/`.
 This file is the ledger the roadmap asks for: every replacement, with its
 address and how it was tested. Entries record the offline cases and live
-checks performed for each batch. A disabled candidate is recorded separately
-from the count of reimplemented functions.
+checks performed for each batch. The [dependency inventory](handoff.md#phase-2-dependencies)
+distinguishes entries, folded helpers and remaining original calls.
 
 ## The hook build
 
@@ -28,6 +28,16 @@ from the count of reimplemented functions.
   Otherwise `install_hooks` checks individual sites. A byte mismatch skips
   that hook and leaves the other hooks eligible to install. Setting
   `OW_CD_FINDER=gog` also leaves the original CD finder in place.
+- **Original comparisons.** The default build can compare 56 installed
+  replacements with copies of original code. For a run with those
+  comparisons disabled, set `OW_SHADOW=0` in the child environment.
+  Only the single character `0` disables them. The adapter still checks
+  each site before installation. This option leaves always-original
+  calls, such as display presentation, in place. See the
+  [mission tests](handoff.md#running-without-original-comparisons).
+  Run `python -B tools/phase2_inventory.py --hook-log PATH` with one
+  launch in the log to verify the installed names and comparison flags.
+  A missing, duplicate or unexpected entry fails that check.
 - **Logging.** `owhook.log` beside the executable records installation
   results and selected runtime events. For example, the motion comparison
   reports cumulative calls and mismatches at 100, 10,000 and 100,000 calls.
@@ -1384,41 +1394,55 @@ first 100,000 in each [native run with the full set of
 replacements](handoff.md#native-windows-mission-check).
 `dinput_proxy.c` compares the return value and all three outputs.
 
-## 39. `hierarchy_raycast` — `0x4C8FD0`
+## 39. `hierarchy_raycast` at `0x4C8FD0`
 
-**Original:** casts the fixed-point segment (origin in ECX,
-end in EBX, node on the stack, ret 0xC) through the model
-hierarchy and returns the result block at `0xF8D360`. Unless
-the node is the current one (`0xF90018`), both points are
-transformed by the node matrix at +0xB4 after subtracting its
-origin dwords; the direction is normalized to 4.12 by the
-rounded integer length (kept at `0xF8F948`). A 0x30-stride
-queue at result+0x34 (depth at `0xF8F944`, push `0x4C6990`)
-walks child records by type byte (jump table `0x4C8F90`):
-sphere-tested children enqueues (types 1–5, 9, 11, 12, with
-the scale-rescale against the queue entry's +0x28), the box
-slab test (type 8: planes from both matrices, crossing axes,
-minimum t, face checks, normal back-transformed through the
-`0xF8F958` chain and negated into the result), and the
-heightfield grid DDA (type 15) driving
-`heightfield_cell_ray_test` with neighbor probes; box and grid
-hits share the children-enqueue tail. A sibling walk through
-`0xF90014` with the `0x4C85DC` sphere test covers the
-no-queue path.
+The segment starts at EBX and ends at ECX. The copy at `0x4C90C0`,
+subtraction at `0x4C910F` and final addition at `0x4C9432` fix the
+direction. EAX filters sibling instances. The three stack arguments
+control sibling search and stopping on contact, then supply the node.
+The game returns the result block at `0xF8D360`.
 
-**Disabled candidate.** `src/hook/dinput_proxy.c` leaves this entry
-with GOG. The C implementation in `src/hook/heightfield.c` pushes
-one root, decrements the depth there, then decrements it again
-at `queue_loop`. This skips the root before `queue_dispatch`. With
-the C traversal installed the idle player fell through the start of
-Mik01. Restoring the original traversal kept the player on the
-platform. The cell test in section 38 remains installed.
+Unless the current node at `0xF90018` matches, both points are
+transformed by the matrix at +0xB4 after subtracting the origin at
++0xEC. The squared length wraps at 32 bits. The call to `0x4CDF84`
+at `0x4C9175` truncates the square root for the 4.12 direction.
+The length goes to `0xF8F948`.
 
-The identity case in `test_heightfield.c` checks the cleared result
-and rounded length without exercising the queued root. Before
-enabling the walk, test a queued root and its children, establish
-the source of the type 8 pointer read from `RS(0x234)` and compare
-box and grid contacts against the original on the same inputs.
+The initial push at `0x4C9276` calls `ray_queue_push` (`0x4C6990`)
+and supplies scale in the final stack
+slot (+0x28 in the entry). The stack of 0x30-byte entries starts
+at `0xF8D394`. The pop helper (`0x4C6A1C`) decrements depth
+before selecting an entry and stops at -1. Both queue operations are
+folded into the C walk. The pop at `0x4C927B` branches directly to dispatch
+at `0x4CADDB`. The old port popped twice, skipped the root and
+lost the starting platform. The repaired walk in
+[heightfield.c](../src/hook/heightfield.c) follows the jump table
+at `0x4C8F90` and supports these paths.
+
+- Types 1 to 5, 9, 11 and 12 test or select children, translate,
+  transform or rescale their segment and carry ID and part fields.
+  The type 5 matrix stack starts at `0xF8F954` (`0x4CA0AE`).
+- Type 8 (`0x4C9466`) tests a box. The pointer stored at
+  `0x4C955A` is the popped queue entry. The last entering plane
+  determines the face. The normal unwinds through the matrix stack.
+  The contact distance uses FISTP at `0x4C9AE0`.
+- Type 15 (`0x4CA511`) reads the grid pointer at record +4.
+  The traversal visits cells and their perpendicular neighbors
+  using clipped integer coordinates. The cell test at `0x4CB48C`
+  uses the original segment in the scratch block at `0xF8FF94`.
+  A hit negates the transformed normal and truncates the new distance
+  (`0x4CAD32`). The child list belongs to the node (+0xC).
+- The optional sibling walk (`0x4C92AA`) uses `0xF90014`. The
+  sphere test (`0x4C85DC`) and clip helper (`0x4CBAFC`) now use
+  the batch 143 replacements. The C code avoids dereferencing an exhausted sibling
+  cursor, indexing a cell outside the grid or using more than six box
+  planes. These guards do not establish parity for malformed inputs.
+
+[Tests](../src/hook/test_heightfield.c) exercise root and child
+order, translation, scaling, matrix slots, plane splitters, siblings,
+box hits and a rectangular two-layer grid. Twenty new assertions failed
+against the old walk (`careRayRed`). See the [native comparison](handoff.md#hierarchy-walk-verification)
+for original-result checks and the independent replacement runs.
 
 ## 40. Object spawning — `0x42244C`, `0x422754`, `0x422CFC`
 
@@ -2652,7 +2676,7 @@ Live: installs; motion loads are gameplay-gated.
 
 74. **`spt_parse_animation_body` (0x498290),
     `spt_parse_object3d_attrs` (0x4983A0) and
-    `spt_parse_object19_body` (0x49858C)** - replaced
+    `spt_parse_object19_body` (0x4984D4)** - replaced
     in `spt.c` from full disassembly. The animation
     body (EDX control, EBX token buffer, ECX stream
     like the other standalone bodies) stores its
@@ -2812,11 +2836,10 @@ Live: installs; motion loads are gameplay-gated.
     has no table entry and is unreachable from files,
     but its arm is transcribed anyway: it calls the
     0x49858C object19 body variant (head int, words
-    at +0xF4 and +0x100) - not the 0x4984D4 sibling
-    behind `ow_spt_parse_object19_body`, which lacks
-    the +0x100 word (the symbol row names 0x49858C;
-    the older core's provenance comment says
-    0x4984D4 - left as found, flagged here).
+    at +0xF4 and +0x100). The standalone sibling
+    `ow_spt_parse_object19_body` at 0x4984D4 reads
+    only the +0xF4 word. The symbol map records
+    the file arm and the hooked sibling separately.
     BACKGROUND goes through the stdcall indirects at
     [0x14106D4]/[0x14106DC] via a new file-ops pair,
     and the exit finalize releases a loaded bg
@@ -3050,11 +3073,11 @@ Live: installs; motion loads are gameplay-gated.
     argument (the game pushes only the id for the
     0x19 prompt; an extra unused vararg is inert),
     and the fatal exit at 0x4D9980 is newly mapped
-    as `insert_disc_4d9980` (guess). Not replaced:
-    the 4-byte field setters/getters at 0x4EFABC and
-    0x4F70D8 (a 5-byte patch cannot fit either
-    function without eating its sibling) and the
-    timing-loop texture stub at 0x4D4014.
+    as `insert_disc_4d9980` (guess). The four-byte
+    setters at 0x4EFABC and 0x4F70D8 were too short
+    for separate installs. Batch 143 replaces the
+    calls from mission.c. Their getters and the
+    texture stub at 0x4D4014 remain unhooked.
 
     **Tested:** test_cd_find cases over the fake drive
     table and a scripted finder (detect bit patterns,
@@ -3524,7 +3547,7 @@ Live: installs; motion loads are gameplay-gated.
 102. **`ui_message_box_res` (0x5023B0)** - the message
     box entry in `mission.c` over direct Win32
     GetStockObject/SetClassLongA and neutral-caller
-    dialog helpers (create 0x4D94F8, run 0x4D94B0,
+    helpers (get mode 0x4D94F8, set mode 0x4D94B0,
     hwnd 0x4D99A0 stay by VA). The packed `which`
     argument's low signed byte indexes the
     {buttons, title id, body id} table at 0x52D57C -
@@ -3791,13 +3814,16 @@ Live: installs; motion loads are gameplay-gated.
     build's NOP'd-out [obj+0x70] gate before
     0x4F0350 (transcribed as an unconditional call
     with a frame pointer, matching the shipped
-    bytes). Two residue details kept: a failed
-    create-device returns its raw HRESULT (the
-    `mov eax,edi` is skipped on that edge), and the
-    clipper attach receives the DD vtable value as
-    its EDX outer because that is what the register
-    holds at the call site. test_render now also
-    links cd_find.obj for the insert-disc core.
+    bytes). The original passes the DD vtable
+    value in EDX to the windowed clipper attach.
+    The replacement now passes zero and checks
+    CreateDevice before the caps helper. It can
+    retry a rejected windowed system-memory
+    surface once in video memory. See the
+    [dgVoodoo2 tests](renderer.md#direct3d-on-dgvoodoo2)
+    for the exact error and ownership rules.
+    test_render links cd_find.obj for the
+    insert-disc core.
 
     **Tested:** windowed happy path (table index,
     stored dims/extents, style mask, coop set),
@@ -4230,8 +4256,8 @@ Live: installs; motion loads are gameplay-gated.
     the proxy's own Win32 declarations,
     DirectDrawCreate/EnumerateA through the exe's
     import thunks, EnumDisplayModes on the COM
-    vtable); the config helpers, HWND getter,
-    0x4EEB28 and the mode sort stay by VA with
+    vtable). Batch 151 folds in the HWND getter. The config helpers,
+    0x4EEB28 (replaced in batch 145) and the mode sort stay by VA with
     dumped arguments, and the three message boxes
     go to ui_message_box_res by VA so the no-insert
     forms stay exact. Two dumped quirks are kept:
@@ -4570,11 +4596,12 @@ Live: installs; motion loads are gameplay-gated.
     the string_load call goes by VA with its
     four stack words (id 0x7941 into the
     frame buffer at +0x178C, 100 bytes), the
-    CRT qsort at 0x509431 receives the game
-    comparator 0x4D46B0 by rebased VA (newly
-    mapped as texture_fit_compare: zero-fit
-    last, trunc(sx*sy) ascending, fit
-    descending), and the shrink/keep logic,
+    CRT qsort at 0x509431 receives our
+    `ow_texture_fit_compare` callback (0x4D46B0).
+    It orders empty entries last and truncates
+    the difference of the two scale products
+    after subtraction. A zero difference breaks
+    ties by descending fit. The shrink/keep logic,
     progress bar and OOM budget recompute are
     transcribed exactly, float_round's chop
     emulated by truncation. Two residue
@@ -4927,3 +4954,793 @@ Live: installs; motion loads are gameplay-gated.
     both the damage and the HUD queue paths, 440 hooks with the
     GOG CD option, and the limits of those checks. At PR #2 the map had
     893 data rows and 450 of 490 functions marked as reimplemented.
+
+143. **Segment tests and mission field stores**
+
+    - `segment_sphere_test` (`0x4C85DC`) compares the squared distance
+      to a finite segment with the square of the radius plus the margin
+      at `0xF8D390`. The test is strict at `0x4C8775`. A radius above
+      `0xB504` passes before adding the margin. The two dot products
+      select the nearer endpoint or the projection. The first product
+      and the squared distance round to float at `0x4C8684` and
+      `0x4C8759`. Calls include `0x4C7317`, `0x4C93AB` and `0x4C9C24`.
+    - `clip_grid_segment` (`0x4CBAFC`, ret 8) edits XYZ in place.
+      Bounds are X min, X max, Y min, Y max. Only opposite nonzero
+      signs trigger interpolation. The signed 16.16 fraction truncates,
+      the product wraps to 32 bits, then the arithmetic shift rounds
+      down. Upper bounds add the scaled difference to the first point
+      (`0x4CBC01`, `0x4CBD6D`) but subtract it from the second
+      (`0x4CBC4A`, `0x4CBDBA`). With both axes bounded by 0 and 10,
+      (9,13,4) towards (2,4,-6) becomes (11,10,7). X is never revisited.
+      Calls include `0x4C7D74`, `0x4CA732` and `0x4CAFA0`.
+      [Heightfield tests](../src/hook/test_heightfield.c) cover both
+      directions, boundary equality and a rejection after a partial edit.
+    - `display_set_field6c` (`0x4EFABC`) and `net_set_field5c`
+      (`0x4F70D8`) store EDX at object +0x6C and +0x5C respectively.
+      Their adjacent getters begin four bytes later. All eight explicit
+      calls in [mission.c](../src/hook/mission.c) now write the fields
+      directly. Other original callers still reach the game entries.
+      [Mission tests](../src/hook/test_mission.c) observe display 1
+      then 0 and session 3 then 1 before the next operations. They
+      check the neighboring words and the loading screen error path.
+      Four checks failed before the stores were added (`careRayStoreRed`).
+
+    The [native tests](handoff.md#segment-and-mission-verification)
+    compare both geometry routines with GOG and then run with the
+    replacements in control. The local inventory also records the
+    earlier folded queue operations in section 39 and `col_push`
+    in batch 138. These map corrections add no installs.
+
+144. **Input poll, resets and display state**
+
+    - `input_poll` (`0x4CDD80`) checks the full display state. Zero
+      selects the raw bank reset via `0x4F37E8`. Otherwise the game
+      calls a bare return at `0x4F37DC`. The C poll folds that return
+      and the jump at `0x4F37E0`, clears the event and device tables,
+      then calls the three device stages replaced in batch 146. A nonzero
+      merged byte for scan 0x29 changes the dword at `0xFA2B54` to
+      one minus its old value before clearing that scan.
+    - `input_key_read` (`0x4DD090`) and `input_key_set` (`0x4DD09C`)
+      index the merged table at `0x12B262C` with AL. `input_key_clear`
+      (`0x4DD108`) instead writes raw banks at `0x12B242C` and
+      `0x12B252C`. Mode 0 selects the first, 1 and 2 the second, and
+      3 both. Other modes leave the key and EAX intact.
+    - `input_reset_events` (`0x4DD3F4`) clears AH, a byte at
+      `0x12B272C` and four dwords at `0x12B282C`. `input_reset_merged`
+      (`0x4DCFD0`) also clears 256 keys. `input_reset_banks`
+      (`0x4DD008`) uses the raw selection above. Modes 2 and 3 still
+      call `0x4D98D4` and `0x4DCBEC` respectively before the fills.
+      `input_device_status` (`0x4CD890`) maps 1, 2 and 4 to the three
+      bytes at `0xFA2B44`. Other selectors receive 2 in AL.
+    - Four small entries live in [dinput_proxy.c](../src/hook/dinput_proxy.c).
+      `display_get_mode_state` (`0x4D94F8`) reads the dword stored at
+      `0x12B20B4` by `0x4D94B7` or `0x4D94D7`. Section 102 now names
+      the saved mode correctly. `input_bank_mode` (`0x4DCFA4`) reads
+      `0x52D204`. `input_clear_8` (`0x4F3AFC`) and `input_clear_50`
+      (`0x4E5D08`) clear 8 and 50 bytes at `0x1355EC8` and `0x12D8348`,
+      returning the destination like `0x4F7D70`.
+
+    [Mission tests](../src/hook/test_mission.c) check both poll paths,
+    byte spans, wraparound, callback arguments and EAX results.
+    [Native runs](handoff.md#input-poll-verification) distinguish
+    entry calls from installs in both renderers.
+
+145. **Presentation and scene boundaries**
+
+    - `display_present_frame` (`0x4E74C0`) presents the display at
+      `0x1353B38` through `display_present` (`0x4EFAEC`). Both paths
+      carry the caller's ESI through the thunk. A missing primary
+      gives zero. Otherwise IsLost precedes the two dispatch tables
+      at `0x4EFAC4` and `0x4EFAD8`. Mode 0 copies into the screen
+      rectangle at +0x78. Mode 1 copies to the full primary. Mode 2
+      and values above 4 leave ESI as the result. With +0x6C zero,
+      modes 3 and 4 also copy to the primary. With +0x6C nonzero,
+      mode 3 copies into the back buffer before flipping and mode
+      4 only flips. The intermediate copy result is discarded.
+    - `display_restore` (`0x4EECBC`) handles `0x887601C2` from IsLost
+      or the final operation. It restores the primary and the
+      independent render target, skipping the attached back buffer.
+      In Direct3D it then calls `textures_fit_memory` at `0x4D4024`.
+      Presentation keeps the original operation's result.
+      `display_release_surfaces` (`0x4EEB28`) detaches the clipper,
+      releases the independent target before the primary, decrements
+      `0x1355BB0` per release and clears all three slots on final EDX zero.
+    - `render_begin_scene` and `render_end_scene` (`0x4E7CCC`, `0x4E7CFC`)
+      branch on the full mode result. `d3d_begin_scene` (`0x4F0A58`)
+      sets the material, reloads the device and calls BeginScene.
+      `d3d_end_scene` (`0x4F0A7C`) returns EndScene's result.
+      `sw_begin_scene` (`0x4F9F98`) writes the 565 or 555 mask to
+      `0x13FAF6C`, calls `0x4F97D4` (batch 150), then complements `0x52D404`.
+
+    [Render tests](../src/hook/test_render.c) exercise all dispatch
+    cases, repeated loss, release counts, aliasing, the two software
+    masks, device reload and HRESULT propagation. See the
+    [three live paths](handoff.md#frame-and-device-checks).
+
+146. **Device polling**
+
+    - `input_keyboard` (`0x4F3870`) calls the message pump
+      at `0x4D98D4` (batch 149). It samples keyboard status twice. All four
+      targets in the table at `0x4F3860` converge at the second query.
+      `input_merge_keys` (`0x4DCF1C`) refreshes both banks in mode 3
+      but copies only the first. Modes 0 and 1 refresh and copy one
+      bank each. Mode 2 copies the second without refreshing it.
+      The three special-key checks use mask `0x8001`. The flag reader
+      at `0x4CDC1C` replaces only AL.
+    - `input_pointer` (`0x4F3CBC`) reads signed axes at `0x51001C`
+      and `0x510058` again for magnitude. Both apply the binary32
+      factor at `0x525200` or `0x525204` before truncation. Buttons
+      at `0x5100F4`, `0x510134`, `0x510114` keep bit 7. The second
+      returns incoming EDX when inactive. `pointer_refresh` (`0x50FF60`)
+      reads 16 bytes and preserves the prior sample on failure.
+    - `input_joystick` (`0x4E6994`) reads buttons in groups of
+      4, 10, 18 or 32 using `0x502AC0` and `0x502C88`. The 12 axis
+      getters between `0x502AE4` and `0x502BE8` split six axes by sign.
+      Each negative half multiplies the low byte by 255 into AX for
+      nonpositive values. `0x502C30` selects the capability record.
+      `0x502C00` compares exact POV angles or returns the raw angle
+      for a request of -1. `joystick_refresh` (`0x502A58`) polls
+      before reading 80 bytes. Both devices try Acquire once on
+      `0x8007001E` or `0x8007000C`. Both menu timers use a signed
+      difference and wait until the poll after expiry to refresh.
+
+    [Mission tests](../src/hook/test_mission.c) simulate state reads,
+    device loss, timing, wraparound, register results and scan order.
+    The native runs count stage entry separately from hardware reads.
+
+147. **Keyboard state, events and sequence dispatch**
+
+    - `input_read_keys` (`0x4DCAA0`) reads 256 bytes at `0x12B242C`.
+      It reduces bytes with bit 7 set to 1 and retains other values.
+      `input_read_events` (`0x4DCBEC`) drains 16-byte records into
+      the second bank at `0x12B252C`. A press stores 0x80. Releasing
+      a 0x80 byte stores 1, other releases store zero. All presses
+      and the two Shift releases enter the ring at `0x12B272C`.
+      Index changes from callbacks are visible to the next event.
+      Both readers update Shift, Alt, Control and the Caps Lock latch.
+    - `input_sequence` (`0x4D939C`) follows the tree constructed at
+      `0x4D9270` with 0x204-byte nodes starting at `0x1291E94`.
+      A terminal match dispatches through `0x12B2094` for a signed
+      average below 500 ms. A failed edge retries from the root,
+      where an immediate terminal skips the timing test.
+    - Defensive limits for malformed input differ from the original.
+      The event count is bounded by the ten-record buffer (GOG
+      `0x52D20C` is 10), scans outside the bank are ignored and
+      ring indices stay in range. Sequence reads beyond the pool
+      and invalid links are treated as misses. A nonpositive depth
+      suppresses the timed dispatch.
+
+    [Mission tests](../src/hook/test_mission.c) cover both banks,
+    multiple batches, overflow, ring wrap, lost devices, a callback
+    changing the tail, sequence restarts and the 500 ms boundary.
+    [Live keyboard checks](handoff.md#frame-and-device-checks) use
+    synthetic device data in a private desktop session.
+
+148. **Binding readers**
+
+    - `binding_keyboard` (`0x4F380C`) ORs both keys from the table
+      at `0x1355BC4`. If the accumulated byte is nonzero and the
+      display mode permits it, the game reloads the current scan and
+      calls `0x4DD108`. A match in slot one can therefore clear the
+      second scan too. `binding_pointer` (`0x4F3C7C`) and
+      `binding_joystick` (`0x4E6960`) sample and optionally consume
+      the mapped device byte.
+    - For binding 7, `binding_first_key` (`0x4F37F0`) gates the
+      first nonzero scan. `input_first_key` (`0x4DD250`) keeps bit 8
+      set even on a miss. `input_clear_merged_key` (`0x4DD0AC`)
+      clears only the merged byte. `binding_first_pointer`
+      (`0x4F3BB0`) gives priority to 5, then 6, then 7. The inactive
+      middle getter can still see the upper bits of EDX.
+    - `binding_first_joystick` (`0x4E6354`) checks the four cardinal
+      angles, then buttons in groups ending at 4, 8, 20 and 32.
+      The first match within each enabled group overrides earlier
+      selections. The polling ranges in batch 146 are different.
+
+    [Offline cases](../src/hook/test_mission.c) include a changed
+    mapping during the mode query, simultaneous button groups,
+    inactive devices, empty keys and scan 255. The external driver
+    [repeated the original comparison](handoff.md#binding-checks)
+    after installing the readers.
+
+149. **Input sequence setup and the Windows message pump**
+
+    - `input_tree_init` (`0x41EF00`) registers 320 bytes from
+      `0x5279F4` and the original action handler `0x41EFD4`. It resets
+      the dwords at `0x647418..0x647484` and `0x64750C..0x64751C`,
+      then writes zero to `0x647488` and one to `0x647418` (`0x41EF40`
+      and `0x41EF46`).
+      `input_tree_build` (`0x4D9270`) appends nodes to the pool at
+      `0x1291E94`. A zero byte consumes the next byte as an action.
+      The counter at `0x12B2090` survives initialization. The builder
+      links node 255 before stopping. The C version guards null or
+      truncated streams, high child indices and exhausted storage.
+    - `message_pump` (`0x4D98D4`) caches the HWND, reloads the
+      accelerator table, and checks the activity field on an empty
+      poll when the mode at `0x52D200` is enabled. `pump_mode_set`
+      (`0x4D9978`) sets that mode. A first empty peek sees a zero
+      message in C. The original leaves the record uninitialized.
+      Later empty peeks reuse the previous message.
+    - On WM_QUIT, `movie_close` (`0x50017C`) clears the active flag
+      at `0x13FB01C` before issuing the applicable close commands
+      through the MCI import at `0x1410544`. The pump transfers
+      control through the game's Watcom jump routine at `0x50BCC3`
+      with the buffer at `0x12B20B8` and value 1.
+      [Tests](../src/hook/test_mission.c) cover accelerated and
+      dispatched messages, empty polls, movie state, a simulated
+      jump, duplicate sequences, capacity and the parser handoff.
+
+150. **Software viewport and coverage tiles**
+
+    - `sw_view_setup` (`0x4F9B24`) takes the index, width, height
+      and left edge in registers, then right, top and bottom on
+      the stack. It updates the selected record at `0x13A21C0`
+      plus index times `0x1958`, then the full record at `0x13A5470`.
+      The C implementation folds in `sw_view_spans` (`0x4F9914`)
+      and `sw_view_flags` (`0x4F9E64`). The first stores the two
+      positions just outside each inclusive span. The latter
+      marks cells inside the rectangle at offset `+0x454`.
+    - `sw_view_select` (`0x4F9D30`) updates the two cursors at
+      `0x13FAE2C` and `0x13FAE30`. `sw_target_set` (`0x4F9F7C`)
+      assigns the current target at `0x1329B14`.
+    - `sw_tiles_init` (`0x4F98EC`) writes three sentinels in all
+      5,376 cells at `0x13A6DC8`. `sw_tiles_pitch` (`0x4F9EB0`)
+      uses the raw byte pitch for the 80 by 60 interior and signed
+      division for the strides beginning at `0x13FADE8`.
+      `sw_tiles_begin` (`0x4F97D4`) resets two scratch fields per
+      active tile. The right and bottom masks intersect at the last
+      cell. On a partial bottom row the final decrement leaves AL
+      at 255. The C version guards invalid indices, dimensions and
+      grid extents. [Tests](../src/hook/test_render.c) check all 64
+      edge combinations, every padded tile and odd and negative pitches.
+
+151. **Short window getters**
+
+    The four-byte entries at `0x50150C`, `0x501514` and `0x4F8B58`
+    read the HWND, accelerator and activity dwords at offsets 0,
+    12 and 56 from `0x1356430`. Batch 149 used those fields in the
+    pump. DirectDraw initialization, the help command and the
+    mission loop now read them directly as well. No entry patch
+    touches a neighboring function. Original callers can still
+    use the executable's getters. The [mission comparison](handoff.md#window-and-viewport-checks)
+    measures the two renderer paths with these changes.
+
+152. **Action flags, input and display helpers**
+
+    - `action_flags_reset` (`0x42018C`) clears 28 dwords at
+      `0x647418` and returns `0x70`. `action_flags_reset_extra`
+      (`0x4201A4`) clears five at `0x64750C` and returns `0x84`.
+      Input tree initialization uses both. `action_flag_enable`
+      (`0x4201C0`) stores one and returns the index. `action_flag_set`
+      (`0x4201CC`) stores and returns the truth value of EDX. Both
+      index the first array directly. `action_flag_get` (`0x420254`)
+      reads full dwords only for IDs 0 through 12, 20 through 24 and
+      28 through 32. Other reads return zero. `action_gate_set`
+      (`0x420280`) stores EAX unchanged at `0x527B34`. The registered
+      action handler at `0x41EFD4` remains original.
+    - `input_flush` (`0x4CDC24`) clears the first byte of each of
+      128 eight-byte records at `0xFA273C`, then calls `0x4DCFD0`,
+      `0x4F3AFC`, `0x4E5D08` and `0x4DD008` in order.
+    - `display_width` (`0x4E72C8`) and `display_height` (`0x4E72D4`)
+      fold in the reads at `0x4F03D8` and `0x4F03D4` from offsets
+      `+0x58` and `+0x5C` of the display at `0x1353B38`.
+      `display_flip_gdi` (`0x4E7B10`) folds in `0x4EEFA4`. It returns
+      zero without a device and otherwise calls the DirectDraw2
+      `FlipToGDISurface` method. See the [render tests](../src/hook/test_render.c)
+      and [mission checks](handoff.md#movie-and-shutdown-checks).
+
+153. **AVI playback and shutdown**
+
+    - `movie_play` (`0x500764`) takes the path, x, y and width in
+      registers and pops height and flags from the stack. A nonzero
+      AL from `0x4E729C` bypasses playback in Direct3D. Flags 1, 2
+      and 4 request device open, playback and device close. Flag
+      `0x10` suppresses skipping. A failed play can leave an open
+      alias until a close request.
+    - `movie_open` (`0x500340`) pops height from the stack. It tries
+      the name first, then the search directories at `0xFA2B6C`
+      via `0x4CEC10`. It stores the child window at `0x13FB00C`
+      after a successful handle query. C bounds names to the
+      300-byte buffer and skips failed joins. `movie_place`
+      (`0x5001E4`) substitutes the MCI source dimensions for -1
+      and doubles the dimensions only when `movie_scaling`
+      (`0x5001DC`) has stored 1 at `0x13FB018`. The C parser stops
+      at the string terminator even on a truncated reply.
+    - `movie_start` (`0x50050C`) sends volume times ten, then
+      pauses, plays forward after pumping messages, or plays in
+      reverse. `movie_seek` (`0x5005D4`) and `movie_step`
+      (`0x500678`) pause active playback before selecting an
+      operation by AX. `movie_stopped` (`0x50071C`) compares the
+      mode to `stopped` or returns the MCI error.
+    - `movie_wait` (`0x5009E8`) drains input edges and pumps
+      messages after each successful wait until the window is
+      active. Escape takes priority and returns 2. Other permitted
+      skips return 1. Completion returns 0. `movie_playing`
+      (`0x5009C4`) reads `0x13FB010`. The notification path at
+      `0x4F9263` calls `movie_finished` (`0x5009DC`) to clear that
+      field while preserving EAX.
+    - [Offline cases](../src/hook/test_mission.c) cover controls,
+      key edges, failures and state transitions. The [two live runs](handoff.md#movie-and-shutdown-checks)
+      cover natural completion and quitting during playback through
+      batch 149's pump. Some controls are called directly from C.
+      The live runs do not establish coverage of every entry point.
+
+154. **Frame timing, display state, transforms and clipping**
+
+    - `frame_rate` (`0x4CC5DC`) divides 1,000,000 by the unsigned
+      elapsed microseconds, or uses the cap at `0xF90000` on a zero
+      interval. The result has a signed minimum of one. The wait
+      loop at `0x47AB29` can call this many times per frame.
+    - `frame_clock_update` (`0x4CC38C`) samples the microsecond
+      clock, updates `0xF8FFF8` and `0xF8FFFC` and uses a wrapping
+      subtraction. A repeated timestamp substitutes one display
+      interval. Raw FPS goes to `0x52CECC`. The scale at `0x52CEC4`
+      is the smaller of the cap and the greater of 12 and raw FPS.
+      The previous scale goes to `0x52CEC8`. Despite the historical
+      function name `frame_dt_ms`, `0x52CEC0` holds 70 Hz ticks
+      (70 divided by the scale, at least one). The floats at
+      `0xF8FFE8` and `0xF8FFEC` are frames at 60 Hz and seconds,
+      with a half-second ceiling on the latter. The C version
+      guards invalid divisors, using the default 70 from `0x4CC22E`
+      for a zero cap and at least one microsecond on a repeated
+      sample. The two callers ignore the final register residue.
+    - `display_change` (`0x4D94B0`) accepts modes 0, 1 and 2.
+      It sets `0x12B20B4`, disables flipping in mode 0, switches
+      to GDI in that mode and hides the cursor only in mode 1.
+      Valid changes return the prior cursor field. Invalid ones
+      return the argument unchanged. `display_flip_set` (`0x4E74A4`)
+      writes the dword at display +0x6C. `display_cursor` (`0x4E7B1C`)
+      delegates to the existing cursor gate. `main_window`
+      (`0x4D99A0`) reads the HWND via the folded getter at `0x50150C`.
+    - `transform_basis` (`0x4C5500`) and `transform_offset`
+      (`0x4C55E8`) copy the first nine and last three dwords of a
+      transform to `0xF8D2E0` and `0xF8D304`. `transform_transpose`
+      (`0x4C57DC`) writes the transposed matrix in destination
+      order, including when the arguments alias. `transform_float_basis`
+      (`0x4C5554`) uses the double 1/4096 at `0x5246B4` before the
+      float stores to `0xF8D310`. `transform_float_offset`
+      (`0x4C5624`) converts three signed integers without scaling
+      at `0xF8D334`. `mesh_slot` (`0x4E1AE4`) reads `0x12D6CC8` by
+      signed index with a fallback to slot zero for indices >= 2.
+    - `clip_plane` (`0x4D5BD4`) takes two pointer lists and two
+      component indices in registers and pops the operation from
+      the stack. It keeps vertices on the plane, interpolates
+      across strict sign changes and handles a two-point line
+      once. The C version skips an invalid read for empty lists
+      and returns zero on the line path. The original leaves x87
+      status in AX there. All 27 direct sites test the output
+      count. See [renderer notes](renderer.md#plane-clipping)
+      and the [live comparison](handoff.md#measured-calls-and-rendering-checks).
+
+155. **Hierarchy visibility and sound request state**
+
+    - `hierarchy_visible` (`0x4DE950`) takes center, radius, offset
+      and the first matrix in registers. The second matrix and
+      shift are the two stack words. A nonzero `0x12D6A4C` bypasses
+      the test. Otherwise the code adds the center and offset
+      with wrapping arithmetic and uses `mat3_mul_vec_t`
+      (`0x4C6684`) for each set of three planes. The last test
+      includes `0x52D210` shifted by the low five count bits.
+      Equality at any plane passes. [Tests](../src/hook/test_mat3.c)
+      cover all six boundaries, bypass, shift and sum wraparound.
+    - `sound_device_state` (`0x4D03CC`) reads the full dword at
+      `0x1285598`. `sound_request_reset` (`0x4CD1D4`) writes -1 to
+      the first six dwords and both words at +0x24 and +0x26 of
+      the request at `0xFA265C`. It zeros the next nine bytes and
+      leaves the other fields intact. `sound_channel_state`
+      (`0x4D1BD0`) returns zero in AL when muted at `0x1285594`
+      or without a session at `0xFA38C8`. Otherwise AL comes from
+      the byte array at `0xFA3728`. [Tests](../src/hook/test_mission.c)
+      cover all request bytes and the upper bits of EAX. The
+      [live comparison](handoff.md#measured-calls-and-rendering-checks)
+      checks the device reads and resets. Mixing remains separate.
+
+156. **Mesh projection and drawing commands**
+
+    - `current_node` (`0x4CC834`) reads `0xF90018` without changing EDX.
+      `project_corner` (`0x4D7270`) uses that node's matrix and position,
+      the face normal and two sign tests before writing XYZ. The
+      [corner tests](../src/hook/test_render.c) include a dot product
+      that becomes zero if rounded early.
+    - `polygon_gradients` (`0x4D5E70`) prepares reciprocal depth, UV
+      and lighting slopes in the pending software packet. Mask bits
+      `0x4081` select channels. A skewed triangle tests 14 slope words
+      and all eight channel combinations have separate packet checks.
+    - `packet_software` (`0x4D638C`) emits types 40, 90, A0 and B0
+      in hex. `rgb_to_pixel16` (`0x4E8000`) packs 555 or 565 for the
+      solid header. `packet_d3d` (`0x4D7950`) emits lines or transformed
+      and lit vertices with an optional texture. Both use the C
+      `depth_quantize` and update the cursor at `0x1291DD4`.
+    - The two calls to `bucket_link_software` (`0x4F3150` at
+      `0x4D648E` and `0x4D686A`) and both calls to `bucket_link_d3d`
+      (`0x4F319C` at `0x4D7A2E` and `0x4D7E4E`) are folded into
+      the emitters. [Packet details](renderer.md#mesh-drawing-commands)
+      and [measurements](handoff.md#mesh-packet-and-sprite-checks)
+      distinguish the exercised polygon paths from offline line tests.
+
+157. **Sprite expansion and texture animation**
+
+    - `sprite_point` (`0x4D6E10`) uses the four pointers at
+      `0x1291E40`. Only one right corner uses the unrounded left
+      edge. `sprite_segment` (`0x4D6F40`) uses fixed pool slots 4
+      and 5, the difference in slot 6 and a cross product in slot 7.
+      On success both select four vertices at `0x1291E3C` and set
+      bit `0x20`. Only the point case clears `0x10`. Tests cover
+      both rejection stages, scratch data and vertex order.
+    - `uv_pair` (`0x4D7504`) selects a pair by the 2048.0 V test.
+      `uv_waves` (`0x4D77AC`) adds two sine offsets per component
+      with a float store between them. Both use `ow_sin_4c51c4`.
+      The [offline tests](../src/hook/test_render.c) exercise pair
+      selection and rounding. The [driver](handoff.md#mesh-packet-and-sprite-checks)
+      checks both against the originals using generated inputs.
+
+158. **Sound requests and channel refresh**
+
+    - `sound_queue_init` (`0x4CCC00`) resets selected fields of the
+      52-byte request at `0xFA265C` and clears 20 pairs at `0xFA2690`.
+      `sound_first_empty` (`0x4CCC7C`), `sound_count_id` (`0x4CCCAC`)
+      and `sound_clear_slot` (`0x4CD1B8`) implement the searches and
+      pair clear also present inline in the original. The C callers
+      share these helpers directly.
+    - `sound_update` (`0x4CCCD8`) matches both dwords of the pair
+      even for key -1. `sound_submit` (`0x4CCDE0`) skips that match
+      for key -1 and applies the signed per-ID limit. Only a nonzero
+      AL from `0x4D0BAC` commits a pair. Even successful allocation
+      returns -1. Bit 3 at request offset `0x30` invokes the stop and
+      sweep paths before the next lookup reads the reset fields.
+    - `sound_stop_request` (`0x4CD044`) stops one exact pair or all
+      matching IDs for key -1. `sound_flush_slots` (`0x4CD280`)
+      forwards EDX and clears the pairs without resetting the request.
+      `sound_sweep` (`0x4CD22C`) drops occupied pairs on zero channel
+      AL. `sound_refresh` (`0x4D1DD4`) queries 20 physical channels
+      through `QSWaveMixIsChannelDone` at `[0x141093C]`. It rebuilds
+      the logical flags at `0xFA3728` from the third dword of each
+      16-byte record at `0xFA373C`. The replacement guards against
+      negative clear indices and out-of-range logical writes.
+    - Two earlier callers changed. A ready device and ID -1 now
+      reach the reset at `0x4AE92C` via `0x4AE6DE`. A failed device
+      check still exits directly. `startup_callback_44425c` now
+      forwards the wrapping subtraction in EDX from `0x44425D`.
+    - [Mission tests](../src/hook/test_mission.c) cover the gates,
+      occupied and full tables, stale fields, register values, mixer
+      session changes and slot selection. The [native checks](handoff.md#sound-queue-checks)
+      separate live queue comparisons, muted fixtures and the four
+      mapped mixer routines still provided by the game.
+
+159. **Node dispatch, selectors and view transforms**
+
+    - `dispatch_node` (`0x4CCB00`) forwards the code at node offset
+      `0x15C` to the callback at `0xFA1CF8`, returning the node if
+      unset. The adapter at `0x44425C` now forwards EBX and ECX and
+      returns the selected branch's EAX. `dispatch_object` (`0x452100`)
+      uses the unsigned type at `+0x148` and table at `0x452070`.
+      Types 10 and 16 return the index, 20 through 27 dispatch an
+      actor, and 11 or values above 35 select slot zero. Other types
+      use the live method at offset `0x1C` of the table at `+0x3C`.
+    - `selector_reset` (`0x4CCB20`) clears eleven flags per 60-byte
+      row at `0xFA1CFC` and leaves pointers intact. `selector_parent`
+      (`0x4CCB58`), `selector_bind` (`0x4CCB6C`), `selector_attach`
+      (`0x4CCB88`) and `selector_child` (`0x4CCBA8`) access the parent
+      and ten children. `selector_set` (`0x4CCBC4`) tests both flags
+      and compares the signed value to an unsigned count at child
+      offset 6 before storing the low byte at offset 7. The C setter
+      treats out-of-range rows and slots as inactive. The original
+      lacks that guard. Bind, child and set return both EDX and EAX
+      via `selector_thunk` in [thunks.asm](../src/hook/thunks.asm).
+    - `dispatch_player` (`0x474640`) selects slots 4, 0, 1, 3 and 2.
+      Its two angle adjustments wrap as words before the signed
+      clamps to ±768. It undoes the offsets with the live fields
+      after applying motion. `dispatch_actor` (`0x49E128`) tests
+      the previous state at `+0x4A5` for transition 19. It folds
+      the word clears at `0x441E20` and `0x441E34` for the two cases
+      of `0x441754` it uses. Other cases remain original. The
+      [motion routine](../src/hook/motion.c) at `0x4159AC` preserves
+      the high half of the last result when AX reloads at `0x415AB8`.
+      [Motion tests](../src/hook/test_motion.c) include a 64 KiB carry.
+    - `view_transform` (`0x4CCAA8`) gets the offset and basis through
+      `view_offset` (`0x4E1D00`) and `view_basis` (`0x4E1D20`), then
+      applies the basis before the offset. Three calls to the bare
+      return at `0x4C57D8` are folded. [Native checks](handoff.md#node-dispatch-checks)
+      separate the selector comparisons from the two virtual targets
+      subsequently replaced in batch 160.
+
+160. **Animation tracks and frame sounds**
+
+    - `dispatch_object_track` (`0x448730`, including table slot
+      `0x525AA4`) passes the component at `[object+0x188]+0x174` to
+      `track_update` (`0x416BBC`). A disabled track preserves its
+      pending state. Otherwise a pending state resets the selected
+      cursor, then the parent selection precedes the frame selection.
+      Only states 0 through 7 enter the table at `0x416B9C`. States 1
+      and 2 scale the step by signed speed and a per-state threshold.
+      The comparison at `0x416D0D` sees a negative magnitude for
+      `INT_MIN`. The C version guards a zero divisor and limits pending
+      cursor resets to the ten records constructed at `0x416A60`.
+    - `track_step` (`0x4169B8`) publishes the old cursor, reloads
+      the frame fields and wraps or clamps the next signed position.
+      Mode 2 returns the unclamped sum. Modes 0 through 3 keep the
+      selector's EDX. Other modes return the candidate cursor in EDX.
+    - `dispatch_object_frame` (`0x432704`, table slot `0x525D7C`)
+      sets the word at `+0x160` to 200. `object_frame_flag`
+      (`0x453540`) writes the dword at `+0x40` and returns 1.
+      The live path wraps a copy of the angles and selects 2 for a
+      first angle from 113 through 1024, otherwise 1. When `+4` is
+      nonzero the sound test always reads row 5, slot 1, including
+      after a rejected change. It can stage ID `0x6B`, flag `0x20`
+      and a position at `0xFA2730` before calling `0x4AE6B4`. The two
+      history dwords use the bytes read after the call.
+    - [Mission tests](../src/hook/test_mission.c) cover both register
+      results, cursor aliasing, signed wrap, special rows, queued
+      state changes, a rejected selection and post-call reloads.
+      [Native checks](handoff.md#animation-track-checks) compare the
+      original methods with the [C implementations](../src/hook/mission.c).
+
+161. **Mission pause, frame state and viewport fills**
+
+    - `input_pause_key` (`0x4F3858`) replaces only AL using the
+      sample at `0x1355DC4`. The [mission loop](../src/hook/mission.c)
+      had reused the first Pause sample at `0x47A5C5`. The conditional
+      read at `0x47A615` now controls rearming when `0x5299D4` is
+      zero. `mission_menu_active` (`0x46CFEC`) returns the full dword
+      at `0x7207F8`. `mission_overlay_enabled` (`0x433F1C`) reads
+      `0x64B1D8`, gating the draw calls following `0x47A900`.
+      `triggers_pause` (`0x484E8C`) sets the byte at `0xA031A4`.
+      `triggers_resume` (`0x484E94`) clears it before sampling the
+      microsecond clock at `0x4CC318` for the `0xA0319C` baseline.
+    - `player_setup_enable` and `player_setup_disable` (`0x46E008`,
+      `0x46E010`) write the byte at `0x7210D2`. Only disable clears AH.
+      `player_body` (`0x46E4C0`) computes `0x72365C + index * 0x48E4 + 0x44`.
+      `overlay_set_104` (`0x44A870`) writes the object field and
+      returns its base. `session_exchange` (`0x4DB2D8`) returns the
+      old dword at `+0x2978` in both EAX and EDX.
+    - `frame_count_get` (`0x4CC55C`) reads `0xF8FFF0`. The C body of
+      `render_latch_frame` (`0x4DF30C`) saves the previous index at
+      `0x52D220`, selects the low frame bit at `0x12D6A48`, then
+      stores and returns the signed low tick word at `0x12D6A58`.
+      `render_set_range_pair` (`0x4DF840`) updates both dwords at
+      `0x52D210`. `render_force_visible_enable` (`0x4DF88C`) sets
+      `0x12D6A54`. `render_switch_updates_disable` and
+      `render_switch_updates_enable` (`0x4DF9B4`, `0x4DF9C0`) gate
+      the list at `0x12D6AAC` via `0x12D6C40`. The three shift
+      notifications `render_shift_a`, `render_shift_b` and
+      `render_shift_c` (`0x4EB5DC`, `0x505608`, `0x50EDBC`) update
+      `0x52D2B8`, `0x52DBF4` and `0x52DFBC` in order from `0x4DF84C`.
+      The simple loads and stores live in the [adapters](../src/hook/dinput_proxy.c).
+    - In [render.c](../src/hook/render.c), `view_rect` (`0x4E07F8`)
+      uses the view mapping at `0x12D6CE0`, stride `0x94` and integer
+      origins for the right and bottom calculations. `fog_rgb`
+      (`0x4E1C5C`) packs three low bytes starting at `0x12D6D60`.
+      `display_fill_view` (`0x4E751C`) builds the rectangle, then
+      `display_fill_rect` (`0x4EF5CC`) uses the surface at `+0x14` or
+      returns `0x80004005` if absent. Blt gets flags `0x01000400` and
+      the converted colour at offset `0x50` of a 100-byte DDBLTFX.
+    - [Mission tests](../src/hook/test_mission.c) vary the two Pause
+      samples independently. [Renderer tests](../src/hook/test_render.c)
+      cover the complete fill structure, coordinate truncation, view
+      aliasing, no-surface path and error returns. [Native checks](handoff.md#mission-loop-and-viewport-checks)
+      compare frame updates and separate viewport fills from presentation.
+
+162. **Packet order, backbuffer access, timed switches and impact particles.**
+    - [render.c](../src/hook/render.c) implements `buckets_begin`
+      and `buckets_begin_alt` (`0x4F31A8`, `0x4F31C8`) using
+      `buckets_reverse` and `buckets_forward` (`0x4F31E8`, `0x4F3244`).
+      Both store the owner at `0x1355BC0`. The C initializers reject
+      counts outside 1 through 4,096. See [packet order](renderer.md#packet-order)
+      for the sentinel, tail and register differences.
+    - `buckets_draw`, `buckets_device` and `buckets_d3d` (`0x4F32EC`,
+      `0x4E7D20`, `0x4F1564`) walk the grouped lists. The
+      [entry adapters](../src/hook/thunks.asm) pass the incoming EDI.
+      `packet_draw` and `packet_device` (`0x4F32C4`, `0x4E7D54`)
+      handle individual packets. The original consumers remain at
+      `0x4F9FC4` and `0x4F15B4`.
+    - `backbuffer_lock` and `backbuffer_unlock` (`0x4E7B5C`, `0x4E7B78`)
+      fold the default paths of `0x4EEBCC` and `0x4EEC98`. Batch 168
+      adds the general entries. `view_parameters` (`0x4E06B0`)
+      indexes `0x12D6DA4` by `[0x12D7334] * 0x94`. `view_slot_free`
+      (`0x4E7258`) scans 16 records at `0x1329050` for a zero dword at +4.
+    - `node_cycle`, `node_bounce`, `node_random` and `node_weighted`
+      (`0x4DEF30`, `0x4DEFB0`, `0x4DF040`, `0x4DF0B4`) advance when
+      the 16-bit timer at +0x0E exceeds the delay at +6. The two
+      random modes consume a draw and select zero on a zero divisor.
+      `node_delay` (`0x4DF154`) uses the pair at +0x14 or +0x18 and
+      skips a draw for intervals of width zero or one. `node_command`
+      (`0x4DF204`) handles types 3 and 9 and follows linked commands.
+    - [mission.c](../src/hook/mission.c) implements `impact_reset`,
+      `impact_first_free`, `impact_spawn`, `impact_step` and `impact_draw`
+      (`0x433B18`, `0x433B30`, `0x433B54`, `0x433BE8`, `0x433CA0`).
+      The 20 records at `0x64A950` have stride 36 and lifetime at
+      +0x1C. Spawning takes three random draws per allocated slot.
+      Gravity and life use at least two ticks. The frame advances on
+      the expiring step. The local sprite packet zeroes unspecified
+      bytes and still goes to `0x4D4E18`.
+    - [Renderer tests](../src/hook/test_render.c) and [particle tests](../src/hook/test_mission.c)
+      cover both list orders, lock failures, timed switches and the
+      particle pool. [Native comparisons](handoff.md#packet-order-and-animation-checks)
+      replay the switch inputs and compare pool state and packet order.
+
+163. **Scene collection, compact rendering, HUD and sound passes.**
+    - [render.c](../src/hook/render.c) implements `render_collect`
+      (`0x4DF338`). It clears nine counters at `0x12D6A1C`, visits the
+      current root, additional roots, the selected view and linked parts,
+      runs `mesh_bounds` and advances queued switches. The
+      [adapter](../src/hook/dinput_proxy.c) for `render_part_head`
+      (`0x4CC82C`) reads `0xF90014`.
+    - `render_part_transform` and `render_part_visible` (`0x4CC630`,
+      `0x4CC7A8`) use three parent planes at +0x54 and two at +0x84
+      for type 1 without flag 4. Force overrides rejection. On success
+      the transform leaves EBX at part +0x18 and EDX:EAX pointing at
+      the output. On rejection the adapter keeps EBX at part +0x18
+      in place of the expired stack address. The caller skips the
+      callback on rejection. See the [matrix return correction](handoff.md#matrix-return-regression).
+    - `render_scale_entry` and `render_scale` (`0x4D48A8`, `0x4D4DC4`)
+      save the full shift and the reciprocal of the signed shifted
+      one at `0x52D1E8` and `0x52D1E4`. `render_clip_integer`
+      (`0x4D4E00`) truncates the float at `0x52D1D8`. `render_option`
+      (`0x4DCFAC`) accepts 0 through 3 at `0x52D204`.
+    - `sprite_bounds`, `mesh_bounds` and `sprite_submit` (`0x4D4E18`,
+      `0x4D4E58`, `0x4D7E70`) set the [screen limits](renderer.md#screen-bounds-before-sprite-and-mesh-submission)
+      and feed the existing clip, projection and packet builders.
+      `view_words` (`0x4E0704`) copies the current bounds to
+      `0x12D6C8C`. `view_setup` (`0x4E1444`) clears mode +0x7C and
+      +0x80 for indices below two and forwards six stack arguments
+      to the original `0x4E1498`.
+    - `part_effects` (`0x4E409C`) updates eight records at `0x12D7374`
+      and four groups at `0x12D7784`. `prepare_lights` (`0x4E6E88`)
+      processes 16 slots and writes `0x52D2A0`. Its caller replaces
+      EAX at `0x47A8A8`, so the adapter omits the x87 status residue.
+      `surface_get_dc` and `surface_release_dc` (`0x4EFA68`, `0x4EFA7C`)
+      use the explicit surface or display +0x14 and return the chosen
+      surface in EBX. `d3d_set_blend` (`0x4F0DEC`) updates the enable,
+      source and destination caches even when a device call fails.
+    - In [mission.c](../src/hook/mission.c), `hud_prepare`, `hud_finish`,
+      `hud_clear` and `hud_draw` (`0x472594`, `0x4725CC`, `0x472600`,
+      `0x4726A0`) traverse eight player records with stride 0x48E4.
+      `local_hud_refresh` and its jump entry `hud_update` (`0x471B9C`,
+      `0x4ADFEC`) sample each local player's words after `0x474354`.
+      `hud_set_triple` (`0x4415A0`) writes two triples and
+      `hud_clear_field` (`0x442024`) clears HUD +0x14. `hud_view_packets`
+      (`0x4ADDCC`) tests endpoints against the view and sends accepted
+      packets to `0x4F32C4`. The C guard limits access to bank zero,
+      the value supplied at `0x47AA9A` and `0x47AB05`.
+    - `sound_frame`, `sound_frame_38` and `sound_frame_positions`
+      (`0x4AE960`, `0x4AEB88`, `0x4AF038`) prepare positional requests,
+      retain the previous key on a stop for sound 0x38, skip the slot
+      at `0xF8C250` and sample ticks separately at `0x4AEAB0`,
+      `0x4AEACB` and `0x4AEAE3`. Several original calls remain.
+      [Native checks](handoff.md#scene-collection-and-sprite-checks)
+      distinguish measured entries from state comparisons. See
+      [test_render.c](../src/hook/test_render.c) and
+      [test_mission.c](../src/hook/test_mission.c) for offline cases.
+
+164. **Direct3D submissions and software tile edges.**
+    - [render.c](../src/hook/render.c) implements `packet_submit_d3d`
+      (`0x4F15B4`). It selects all nine packet kinds, changes cached
+      device states, calls the existing blend and filter cores, and
+      submits inline or generated TL vertices. The draw result passes
+      through unchanged. The single-packet adapters at `0x4E7D54` and
+      `0x4F32C4` now forward ECX for the unknown-kind return.
+    - `edge_ratio` (`0x4FB868`) returns the signed division result and
+      remainder or one of two axis-dependent endpoints. `edge_prepare`
+      (`0x4FB8B4`) calls the C ratio directly and writes a 15-dword
+      record for one of eight octants. Its [thunk](../src/hook/thunks.asm)
+      passes back EAX, EDX and EBX.
+    - `edge_scan` (`0x510790`) advances that record, ANDs coverage
+      masks and updates row limits. The [original dispatcher](renderer.md#remaining-packet-consumers)
+      still calls setup and scan. [Offline cases](../src/hook/test_render.c)
+      check state order, vertex bits, failed draws, all octants, scan
+      thresholds and repeated row stamps. [Live controls](handoff.md#original-comparisons-for-batch-164)
+      compared 783,583 Direct3D draws, 2,514,439 edge preparations
+      and 19,645 sampled scans. Both replacement walks won Mik01.
+
+165. **Software tile queues, solid fills and lines.**
+    [render.c](../src/hook/render.c) adds nine replacement entries
+    and two helpers folded into the masked line. This batch kept the original
+    [dispatcher and seven draws](renderer.md#software-work-after-the-scan).
+    - `solid_queue` (`0x4FBDE4`) clips and consumes stamped spans.
+      It calls the C adapters for `solid_fill_mmx` (`0x510A10`) or
+      `solid_fill_scalar` (`0x510B90`) directly. Both use scalar
+      stores and the first retains EMMS.
+    - `textured_queue` (`0x4FBF38`) computes UVs for three corners.
+      `sw_perspective_lit` (`0x4FC22C`), `sw_perspective_simple`
+      (`0x4FC9EC`) and `sw_perspective_mask` (`0x4FCF3C`) share
+      projection, coverage and original draw selection.
+    - `sw_line` (`0x4FDF0C`) incorporates `sw_line_probe`
+      (`0x4F9780`) and `sw_line_clear` (`0x4F9730`).
+      `sw_line_alt` (`0x4FE084`) writes directly.
+    - The [native cases](../src/hook/test_render.c) cover both fill
+      patterns, row advance on a missing stamp, UV precision, overlap,
+      clipping and line ties. The [Mik01 checks](handoff.md#software-tiles-and-lines)
+      include 5,961 samples against the originals. The scalar fill,
+      simple perspective path and alternate line have offline coverage
+      only in this batch.
+
+166. **Software tile drawing.**
+    Seven [C replacements](../src/hook/render.c) now handle the draws
+    selected by the batch 165 queues. The [adapters](../src/hook/dinput_proxy.c)
+    preserve EMMS on the MMX paths and the [assembly thunks](../src/hook/thunks.asm)
+    pass back EAX.
+    - `sw_draw_lit` (`0x4FD404`), `sw_draw_overlap` (`0x4FD83C`) and
+      `sw_draw_mask` (`0x4FDCA4`) share the corner gradients, coverage
+      updates and scratch state. The mask pass leaves pixels alone.
+    - `sw_draw_mmx_mode` (`0x510D20`), `sw_draw_mmx` (`0x511980`),
+      `sw_draw_scalar_mode` (`0x512400`) and `sw_draw_scalar`
+      (`0x512FB0`) share a pixel loop with explicit [addressing,
+      colour key and duplicate-row rules](renderer.md#software-tile-draws).
+    - [Native cases](../src/hook/test_render.c) exercise all seven.
+      The [control](handoff.md#original-comparisons-for-batch-166)
+      matched 896 synthetic cases and 3,383 sampled calls across three
+      paths used by Mik01. The first software walk missed the opening
+      check. After a pixel loop change both replacement walks and
+      both controls won with the same check enabled.
+
+167. **Software packet dispatch.**
+    [`ow_packet_submit_software`](../src/hook/render.c) replaces
+    `0x4F9FC4` with twelve [packet paths](renderer.md#software-packet-dispatch)
+    selected by the masked type at +7. The [adapter](../src/hook/dinput_proxy.c)
+    and [thunk](../src/hook/thunks.asm) take the packet in EAX.
+    - Prepare the closing edge before scanning. Preserve the four
+      different returns on empty coverage or an unknown packet.
+    - Select solid, affine, perspective or line routines through their
+      installed entries. Share texture dimensions and per-tile steps
+      across the fixed and variable formats.
+    - [Native tests](../src/hook/test_render.c) include the 2C triangle,
+      reversed UVs, zero determinants, palette adjustment, line endpoints
+      and the A0 branch priority. The [control](handoff.md#original-comparisons-for-batch-167)
+      matched 12,406 live packets and 1,280 fixtures with the original.
+      The [earlier discrepancy](handoff.md#preliminary-runs-for-batch-167)
+      of 56 missing queue calls remains unexplained.
+
+168. **General surface lock and unlock.**
+    [`ow_surface_lock` and `ow_surface_unlock`](../src/hook/render.c) replace
+    `0x4EEBCC` and `0x4EEC98`. The [adapter](../src/hook/dinput_proxy.c)
+    forwards the rectangle and unlock address to DirectDraw.
+    - Resolve the default surface and selector 1. Respect separate
+      pixel and pitch outputs. Apply the window offset only to the
+      global target, including when local outputs are supplied.
+    - The [thunks](../src/hook/thunks.asm) remove the stacked lock
+      rectangle and clear EDX on unlock for the caller at `0x437971`.
+    - [Native tests](../src/hook/test_render.c) cover pitch rebuilds,
+      output aliasing and errors. [Original comparisons](handoff.md#original-comparisons-for-batch-168)
+      matched 240 lock and 30 unlock cases. [Direct3D](handoff.md#general-surface-lock-and-unlock)
+      used the general entries for 307 successful pairs. Software used
+      the shared default paths. Two [preliminary runs](handoff.md#preliminary-runs-for-batch-168)
+      missed the opening position reference.
+
+169. **Match settings and player slots.**
+    [mission.c](../src/hook/mission.c) implements the mode reader
+    at `0x4556F8`, the three-way slot check at `0x455730` and
+    [eight read/write pairs](multiplayer.md#local-match-settings)
+    at `0x45576C` through `0x455964`.
+    - Read the current settings or session pointer on each call.
+      The packed fields preserve unrelated bits. Setters return
+      the settings object. Score conversion divides before masking.
+    - The [thunks](../src/hook/thunks.asm) preserve EDX across
+      the second minutes read at `0x435693` and the score read
+      at `0x434BCB`.
+    - [Native tests](../src/hook/test_mission.c) exercise duplicate
+      and missing slots, full-width states, packed data and signed
+      score limits. [Controlled comparisons](handoff.md#original-comparisons-for-batch-169)
+      matched 64 inputs at each of 18 entries. Only the mode reader
+      was also observed outside those fixtures.
+
+170. **Briefing controls and chat geometry.**
+    [spt.c](../src/hook/spt.c) implements list layout at `0x4493E0`,
+    reset at `0x44B654`, selection at `0x44B70C`, backward search
+    at `0x44B844`, deselection at `0x44B920` and scrolling at `0x44B964`.
+    - Use the pointer table at +0x13FC8 in display order. Share
+      the reset loop with the constructor and keep the old selection
+      through the scroll during deselection. The [selection thunk](../src/hook/thunks.asm)
+      returns the index or -1 in EAX and the original residue in EDX.
+    - [mission.c](../src/hook/mission.c) copies the environment name
+      from `0x9FF620` at `0x4828A8`, selects a font slot at `0x48D85C`,
+      writes four corners at `0x490DB0` and updates the keyboard flag
+      at `0x4CDC04`. The rectangle consumes a stacked height.
+      The chat record and polygon now use X = 10 from `0x479408`.
+    - [List tests](../src/hook/test_spt.c) cover row order, scroll
+      bounds, disabled rows, stale pages and empty lists. Guards
+      avoid the original invalid read on backward search with no
+      selection or a full disabled cycle, the invalid scroll loop
+      and division by zero on an uninitialized thumb.
+      [Mission tests](../src/hook/test_mission.c) check selector bytes,
+      geometry, copying and both chat setup calls.
+      [Comparisons](handoff.md#ui-comparisons) cover 16 inputs per
+      entry. The guarded fault cases run in C tests only.

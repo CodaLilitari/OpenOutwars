@@ -759,6 +759,7 @@ static void lbf101_cases(void)
                                   &sops), 0);
 }
 
+static void listbox170_cases(void);
 static void menu140_cases(void);
 
 int main(int argc, char **argv)
@@ -2538,6 +2539,7 @@ int main(int argc, char **argv)
     strload_cases();
     lbf101_cases();
     ui102_cases();
+    listbox170_cases();
     menu140_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
@@ -2559,8 +2561,6 @@ static int32_t mn_regs(uint32_t va, ow_cb_args *a)
         mn_st0 = a->stack[0];
         mn_st1 = a->stack[1];
     }
-    if (va == 0x50150Cu)
-        return mn_qret;
     if (va == 0x4CE8B6u) {
         mn_st0 = a->stack[0];
         mn_st1 = a->stack[1];
@@ -2571,13 +2571,114 @@ static int32_t mn_regs(uint32_t va, ow_cb_args *a)
 }
 static const ow_menu_ops mn_ops = { mn_regs };
 
+static void listbox170_cases(void)
+{
+    static uint8_t box[0x142C0], bar[0x300];
+    uint8_t *row[6];
+    uint64_t result;
+    int i;
+    memset(box, 0xCC, sizeof box);
+    memset(bar, 0, sizeof bar);
+    sb_indirect_calls = 0;
+    expect_i("reset returns box",
+             ow_listbox_reset(box, (const void *)0xABC0, &sb_ops) == box, 1);
+    expect_i("reset text calls", sb_indirect_calls, 150);
+    expect_i("reset last destination", sb_indirect_a0,
+             (int32_t)(uintptr_t)(box + 0x108 + 149 * 0x220));
+    expect_i("reset empty string", sb_indirect_a1, 0xABC0);
+    expect_i("reset last id", get32(box, 0x13FC4), 149);
+    expect_i("reset last pointer", get32(box, 0x13FC8 + 149 * 4), 0);
+    expect_i("reset selection", get32(box, 0xDC), -1);
+    expect_i("reset count", get32(box, 0xE0), 0);
+    psf_w32(bar, 0xF0, 10);
+    psf_w32(bar, 0x148, 2);
+    psf_w32(bar, 0x14C, 102);
+    psf_w32(box, 0x142A8, (uint32_t)(uintptr_t)bar);
+    psf_w32(box, 0xFC, 3);
+    psf_w32(box, 0xF4, 50);
+    psf_w32(box, 0xF8, 12);
+    psf_w32(box, 0x14264, 11);
+    psf_w32(box, 0x14268, 25);
+    for (i = 0; i < 6; ++i) {
+        row[i] = box + 0x108 + (5 - i) * 0x220;
+        psf_w32(box, 0x13FC8 + 4 * i, (uint32_t)(uintptr_t)row[i]);
+        psf_w32(row[i], 0x204, 0);
+    }
+    expect_i("empty layout", ow_listbox_layout(box), -1);
+    expect_i("empty last", get32(box, 0xE8), -1);
+    psf_w32(box, 0xE0, 1);
+    expect_i("one layout", ow_listbox_layout(box), (int32_t)(uintptr_t)(box + 4));
+    expect_i("single selected", get32(box, 0xDC), 0);
+    expect_i("single right", get32(row[0], 0x214), 61);
+    psf_w32(box, 0xE0, 3);
+    ow_listbox_layout(box);
+    expect_i("exact fit", get32(box, 0xEC), 0);
+    expect_i("last bottom", get32(row[2], 0x218), 61);
+    /* Without overflow, scroll_to leaves stale page bounds in place. */
+    psf_w32(box, 0xE4, 1);
+    psf_w32(box, 0xE8, 1);
+    result = ow_listbox_select(box, 0);
+    expect_i("above page eax", (int32_t)result, -1);
+    expect_i("above page edx", (int32_t)(result >> 32), 0);
+    result = ow_listbox_select(box, 2);
+    expect_i("below page eax", (int32_t)result, -1);
+    expect_i("below page edx", (int32_t)(result >> 32), 1);
+    ow_listbox_layout(box);
+    psf_w32(box, 0xE0, 6);
+    psf_w32(box, 0xDC, 0xFFFFFFFFu);
+    psf_w32(row[2], 0x204, 2);
+    psf_w32(row[3], 0x204, 3);
+    result = ow_listbox_select(box, 5);
+    expect_i("down eax", (int32_t)result, 5);
+    expect_i("down edx", (int32_t)(result >> 32), 5);
+    expect_i("down first", get32(box, 0xE4), 3);
+    expect_i("down last", get32(box, 0xE8), 5);
+    expect_i("scroll range", get32(bar, 0xF0), 5);
+    expect_i("scroll thumb", get32(bar, 0x150), 102);
+    expect_i("down top", get32(row[3], 0x210), 26);
+    expect_i("clear state 2", get32(row[2], 0x204), 0);
+    expect_i("clear state 3", get32(row[3], 0x204), 0);
+    expect_i("selected highlight", get32(row[5], 0x204), 3);
+    psf_w32(row[5], 0x204, 4);
+    expect_i("same page", (int32_t)ow_listbox_select(box, 4), 4);
+    expect_i("clear disabled old", get32(row[5], 0x204), 0);
+    expect_i("select up", (int32_t)ow_listbox_select(box, 0), 0);
+    expect_i("up first", get32(box, 0xE4), 0);
+    psf_w32(row[0], 0x204, 4);
+    psf_w32(row[5], 0x204, 4);
+    result = ow_listbox_select(box, 5);
+    expect_i("disabled eax", (int32_t)result, -1);
+    expect_i("disabled edx", (int32_t)(result >> 32), 6);
+    expect_i("wrapped backwards", get32(box, 0xDC), 4);
+    expect_i("wrapped thumb", get32(bar, 0xFC), 4);
+    result = ow_listbox_select(box, -2);
+    expect_i("invalid eax", (int32_t)result, -1);
+    expect_i("invalid edx", (int32_t)(result >> 32), -2);
+    expect_i("invalid keeps selection", get32(box, 0xDC), 4);
+    ow_listbox_scroll_to(box, 5);
+    expect_i("deselect", ow_listbox_deselect(box), 0);
+    expect_i("deselect top", get32(box, 0xE4), 0);
+    expect_i("deselect uses old index", get32(bar, 0xFC), 4);
+    expect_i("none selected", ow_listbox_previous(box), -1);
+    psf_w32(box, 0xDC, 2);
+    for (i = 0; i < 6; ++i)
+        psf_w32(row[i], 0x204, 4);
+    expect_i("all disabled", ow_listbox_previous(box), -1);
+    expect_i("full cycle clears selection", get32(box, 0xDC), -1);
+    expect_i("invalid scroll", ow_listbox_scroll_to(box, 6), 0);
+    expect_i("invalid page unchanged", get32(box, 0xE4), 0);
+    psf_w32(bar, 0x14C, 2);
+    expect_i("zero span", ow_listbox_scroll_to(box, 3), 0);
+    expect_i("zero span page", get32(box, 0xE4), 1);
+}
+
 static void menu140_cases(void)
 {
     ow_menu_globals g;
     g.flag_b0 = &mn_flag;
     g.sound_word = &mn_word;
     g.chm_name = "CHM";
-    g.joy_obj = 0x7777;
+    g.window = (const uint8_t *)&mn_qret;
 
     mn_flag = 0;
     mn_n = 0;
@@ -2598,7 +2699,9 @@ static void menu140_cases(void)
     mn_qret = 0x5150;
     mn_st0 = mn_st1 = mn_st2 = mn_st3 = 0;
     ow_main_menu_event_handler(0x11, &g, &mn_ops);
-    expect_i("menu140 help calls", mn_n, 3);
+    expect_i("menu140 help calls", mn_n, 2);
+    expect_i("menu140 path first", mn_seq[0], 0x4CE368);
+    expect_i("menu140 help last", mn_seq[1], 0x4CE8B6);
     expect_i("menu140 help st0", mn_st0, 0x5150);
     expect_i("menu140 help st2", mn_st2, 0xB);
     expect_i("menu140 help st3", mn_st3, 0);

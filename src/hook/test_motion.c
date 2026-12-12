@@ -536,7 +536,8 @@ static void apply_cases(void)
     *(int16_t *)(mp_actor + 0x16) = 2;
     *(int16_t *)(mp_actor + 0x18) = 3;
     mr_approach_calls = 0;
-    ow_motion_apply(mp_actor, ap_tab, &mr_ops);
+    expect_i("apply root register", ow_motion_apply(mp_actor, ap_tab, &mr_ops),
+             (int32_t)(((uint32_t)(uintptr_t)ap_child & 0xFFFF0000u) | 9u));
     expect_i("apply slot1 x", *(int16_t *)(mp_actor + 0x14), 101);
     expect_i("apply slot1 y", *(int16_t *)(mp_actor + 0x16), -38);
     expect_i("apply slot1 z", *(int16_t *)(mp_actor + 0x18), 10);
@@ -558,6 +559,25 @@ static void apply_cases(void)
         (void)ow_angles_to_matrix(ap_tab, want_ang, want);
         expect_i("apply matrix",
                  memcmp(ap_child + 4, want, 36) == 0, 1);
+    }
+    memset(mp_actor, 0, sizeof mp_actor);
+    *(int16_t *)(mp_actor + 0x12C) = -34;
+    *(int16_t *)(mp_actor + 0x130) = 21;
+    expect_i("apply empty register", ow_motion_apply(mp_actor, ap_tab, &mr_ops),
+             (int32_t)0xFFFF0015u);
+    memset(ap_node, 0, sizeof ap_node);
+    *(uint32_t *)(mp_actor + 0x110) = (uint32_t)(uintptr_t)ap_node;
+    expect_i("apply empty node register", ow_motion_apply(mp_actor, ap_tab, &mr_ops),
+             (int32_t)(((uint32_t)(uintptr_t)ap_node & 0xFFFF0000u) | 21u));
+    {
+        /* Force child+4 across a 64 KiB boundary so the high
+         * word distinguishes the matrix destination from the child. */
+        static uint8_t arena[0x10040];
+        uintptr_t boundary = ((uintptr_t)(arena + 4) + 0xFFFFu) & ~(uintptr_t)0xFFFFu;
+        *(uint32_t *)ap_node = (uint32_t)(boundary - 4);
+        expect_i("apply non-root matrix register",
+                 ow_motion_apply(mp_actor, ap_tab, &mr_ops),
+                 (int32_t)((uint32_t)boundary | 21u));
     }
 }
 

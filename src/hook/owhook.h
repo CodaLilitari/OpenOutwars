@@ -115,6 +115,12 @@ int32_t ow_approach_diff_i32(int32_t diff, int32_t cur,
  * 9 x i32 by rows (4.12); every component sums its three products in
  * 32-bit wrap and shifts once >> 12 (arithmetic). */
 void ow_mat3_mul_vec(const int32_t m[9], const int32_t v[3], int32_t out[3]);
+/* 0x4DE950. Two transposed bases supply six signed plane tests. */
+int32_t ow_hierarchy_visible(const int32_t *center, int32_t radius,
+                             const int32_t *offset, const int32_t *first,
+                             const int32_t *second, int32_t shift,
+                             int32_t bypass, int32_t range);
+
 void ow_mat3_mul_vec_t(const int32_t m[9], const int32_t v[3], int32_t out[3]);
 void ow_mat3_mul_vec_i16(const int32_t m[9], const int16_t v[3], int32_t out[3]);
 void ow_vec3_normalize(const int32_t v[3], int32_t out[3]);
@@ -253,8 +259,8 @@ void ow_motion_advance(uint8_t *actor, int32_t dt);
  * looping variant also reports done while a looping
  * motion is still running. pool_reset zeroes the
  * 0x64325C cursor dword. */
-void ow_motion_apply(uint8_t *actor, const int32_t *sintab,
-                     const ow_motion_ops *ops);
+int32_t ow_motion_apply(uint8_t *actor, const int32_t *sintab,
+                        const ow_motion_ops *ops);
 int32_t ow_motion_ended(const uint8_t *actor);
 int32_t ow_motion_ended_or_looping(const uint8_t *actor);
 void ow_motion_pool_reset(const ow_motion_read_globals *g);
@@ -477,6 +483,14 @@ uint8_t *ow_textbox_ctor(uint8_t *record, uint32_t control_vtable,
  * record+4+4i) and zeroes +0xC4194+4i. Both finish with
  * the +0xE0.. group zeroed again, +0xDC = -1,
  * +0xCC = 1. */
+uint8_t *ow_listbox_reset(uint8_t *record, const void *fn_table,
+                          const ow_spt_ctor_ops *ops);
+uint32_t ow_listbox_layout(uint8_t *record);
+int32_t ow_listbox_scroll_to(uint8_t *record, int32_t index);
+int32_t ow_listbox_deselect(uint8_t *record);
+int32_t ow_listbox_previous(uint8_t *record);
+/* Low dword is index or -1, high dword is the final EDX. */
+uint64_t ow_listbox_select(uint8_t *record, int32_t index);
 uint8_t *ow_listbox_ctor(uint8_t *record, uint32_t control_vtable,
                          uint32_t scrollbar_vtable,
                          uint32_t listbox_vtable,
@@ -1600,17 +1614,25 @@ int32_t ow_heightfield_point_test(const uint8_t *node,
  * Returns 1 on any hit. */
 int32_t ow_heightfield_cell_ray_test(uint8_t *ray);
 
-/* Disabled candidate. The production DLL retains the original walk.
- * heightfield.c: hierarchy_raycast (0x4C8FD0, ret 0xC). Casts
- * the fixed-point segment p_ecx -> p_ebx against the node
+/* 0x4C85DC uses the margin at 0xF8D390. Tangency is a miss.
+ * 0x4CBAFC clips both XYZ endpoints to the XY grid in place. */
+int32_t ow_segment_sphere_test(const int32_t center[3], int32_t radius,
+                               const int32_t start[3], const int32_t end[3],
+                               int32_t padding);
+int32_t ow_clip_grid_segment(int32_t start[3], int32_t end[3],
+                             int32_t xmin, int32_t xmax,
+                             int32_t ymin, int32_t ymax);
+
+/* heightfield.c: hierarchy_raycast (0x4C8FD0, ret 0xC). Casts
+ * the fixed-point segment p_ebx -> p_ecx against the node
  * hierarchy: transforms into node space (mat3 at node+0xB4,
  * origin dwords +0xEC..), normalizes the direction to 4.12 by
- * the rounded integer length (kept at scratch+4), walks the
+ * the truncated integer length (kept at scratch+4), walks the
  * 0x4C6990 sphere queue, clips per node-type (jump table at
  * 0x4C8F90 on the child record type byte), DDAs heightfield
  * grids through ow_heightfield_cell_ray_test, and leaves the
  * outcome in the result block at 0xF8D360 (returned). Scratch
- * is the block at 0xF8F944 shared with the cell test. */
+ * starts at 0xF8F944 and includes the 0x54-byte cell test at +0x650. */
 typedef struct {
     uint8_t *result;  /* 0xF8D360 */
     uint8_t *scratch; /* 0xF8F944 */
@@ -2141,7 +2163,7 @@ uint8_t *ow_player_record(int32_t index, uint8_t *records);
 void *ow_set_startup_callback(void *cb, void **slot);
 
 /* angles.c: frame_dt_ms (0x4CC53C - the word at
- * 0x52CEC0, sign-extended like every consumer) and
+ * 0x52CEC0 in 70 Hz ticks, sign-extended like every consumer) and
  * frame_scale_get (0x4CC544 - the dword at
  * 0x52CEC4). */
 int32_t ow_frame_dt_ms(const int16_t *dt);
@@ -2389,8 +2411,8 @@ int32_t ow_string_load_args(void *handle, int32_t id, char *buf,
  * (0x64 cap, caller inserts forwarded), body
  * through string_load_args (0x320 cap) with the
  * title as its single insert. Then the dialog
- * sequence 0x4D94F8 (create), 0x4D94B0 twice (EAX 0
- * and the create result), 0x4D99A0 (hwnd), and the
+ * sequence 0x4D94F8 (save mode), 0x4D94B0 twice (EAX 0
+ * and the saved mode), 0x4D99A0 (hwnd), and the
  * class-brush save/restore SetClassLongA(hwnd,
  * -10, GetStockObject(4)); the 18 NOPs in the GOG
  * build where retail computed the dialog answer
@@ -2398,8 +2420,8 @@ int32_t ow_string_load_args(void *handle, int32_t id, char *buf,
  * first SetClassLongA result (previous class
  * brush), exactly as shipped. */
 typedef struct {
-    int32_t (*dialog_create)(int32_t eax_val);
-    int32_t (*dialog_run)(int32_t eax_val);
+    int32_t (*get_display_state)(int32_t eax_val);
+    int32_t (*set_display_state)(int32_t eax_val);
     int32_t (*dialog_hwnd)(void);
     int32_t (*get_stock_object)(int32_t what);
     int32_t (*set_class_long)(int32_t hwnd, int32_t index,
@@ -2509,6 +2531,55 @@ void ow_sound_load_named(const char *name,
                          const ow_sound_load_globals *g,
                          const ow_sound_ops *ops);
 
+/* 0x4CCB20..0x4CCBF6. Forty rows of 60 bytes hold the original
+ * 32-bit pointers, ten child slots and eleven separate flags.
+ * Three results use the Watcom EDX:EAX register pair. */
+int32_t ow_selector_reset(uint8_t *rows);
+int32_t ow_selector_parent(const uint8_t *rows, int32_t row);
+uint64_t ow_selector_bind(uint8_t *rows, int32_t row, int32_t parent);
+int32_t ow_selector_attach(uint8_t *rows, int32_t row, int32_t slot,
+                           int32_t child);
+uint64_t ow_selector_child(const uint8_t *rows, int32_t row, int32_t slot);
+uint64_t ow_selector_set(const uint8_t *rows, int32_t row, int32_t slot,
+                         int32_t value);
+
+/* 0x4169B8 returns EDX:EAX. Track state at [object+188]+174
+ * has ten 28-byte frames. The sound path uses the game's 52-byte
+ * request and its separate three-dword position buffer. */
+uint64_t ow_track_step(uint8_t *frame, int32_t delta, uint8_t *rows);
+int32_t ow_track_update(uint8_t *state, uint8_t *rows);
+int32_t ow_dispatch_object_track(uint8_t *obj, uint8_t *rows);
+int32_t ow_dispatch_object_frame(uint8_t *obj, uint8_t *rows,
+                                uint8_t *request, uint8_t *pos,
+                                const ow_sound_ops *ops);
+int32_t ow_object_frame_flag(uint8_t *obj, int32_t value);
+
+/* Mission setup and frame state, including partial-register returns. */
+int32_t ow_input_pause_key(int32_t eax, const uint8_t *key);
+int32_t ow_player_setup_flag(int32_t eax, uint8_t *flag, int enabled);
+int32_t ow_player_body(int32_t index, uint32_t base);
+int32_t ow_triggers_resume(uint8_t *paused, int32_t *baseline,
+                           const ow_sound_ops *ops);
+uint64_t ow_session_exchange(uint8_t *session, int32_t value);
+int32_t ow_render_latch_frame(int32_t *previous, int32_t *current,
+                              int32_t *ticks, const uint32_t *frame,
+                              const int16_t *dt);
+
+/* The dispatchers use separate operations for executable addresses
+ * and pointers supplied by the callback slot or a live vtable. */
+int32_t ow_dispatch_node(const uint8_t *node, int32_t edx, int32_t ebx,
+                         int32_t ecx, uint32_t callback,
+                         const ow_sound_ops *indirect);
+int32_t ow_dispatch_object(const uint8_t *obj, int32_t index, int32_t edx,
+                           int32_t ecx, const ow_sound_ops *ops,
+                           const ow_sound_ops *indirect);
+int32_t ow_dispatch_player(uint8_t *player, const ow_sound_ops *ops);
+int32_t ow_dispatch_actor(uint8_t *obj, const ow_sound_ops *ops);
+int32_t ow_view_offset(int32_t index, uint32_t base);
+int32_t ow_view_basis(int32_t index, uint32_t base);
+int32_t ow_view_transform(int32_t index, const uint8_t *node,
+                          const ow_sound_ops *ops);
+
 /* mission.c: startup_callback (0x44425C, the
  * callback stored by set_startup_callback) - EAX
  * code: code-1 below 0x1F4 (signed) calls 0x452100
@@ -2523,11 +2594,225 @@ void ow_sound_load_named(const char *name,
  * binding byte and cache it at state[binding*8];
  * sources 1..7 read the cached byte at
  * state[binding*8+source]; anything else is 0. */
-void ow_startup_callback(int32_t code,
-                         const ow_sound_ops *ops);
+int32_t ow_startup_callback(int32_t code, int32_t ebx, int32_t ecx,
+                             const ow_sound_ops *ops);
 int32_t ow_input_state(int32_t binding, int32_t source,
                        uint8_t *state_table,
                        const ow_sound_ops *ops);
+
+/* 0x4F3870 reads Pause, Print Screen, and F10 via a signed
+ * 16-bit GetAsyncKeyState callback. 0x4DCF1C copies one raw
+ * bank into block+0x200. 0x4CDC1C replaces AL with [0xFA2B58]. */
+int32_t ow_input_keyboard(int32_t eax, uint8_t *pause_key,
+                          int16_t (*async_key)(int32_t key),
+                          const ow_sound_ops *ops);
+int32_t ow_input_merge_keys(int32_t eax, uint8_t *block, int32_t mode,
+                            const ow_sound_ops *ops);
+int32_t ow_input_keyboard_flag(int32_t eax, uint8_t flag);
+int32_t ow_input_set_keyboard_flag(int32_t eax, uint8_t *flag);
+int32_t ow_environment_name(char *out, const char *name);
+int32_t *ow_font_slot(int32_t eax, int32_t *fonts);
+void ow_control_rect(uint8_t *record, int32_t x, int32_t y,
+                     int32_t width, int32_t height);
+
+/* 0x4F3CBC polls device 2. The DirectInput methods are adapter callbacks. */
+typedef struct {
+    int32_t device;              /* object address 0x1355EE0, passed in EAX */
+    uint8_t *values;             /* 0x1355EC9, +X -X +Y -Y and three buttons */
+    int32_t *timing;             /* 0x1355ED0, start, last, elapsed, waiting */
+    const int32_t *delay;        /* 0x52D2E8 */
+    int32_t (*tick)(void);       /* timeGetTime via 0x141056C */
+} ow_input_pointer_globals;
+typedef struct {
+    int32_t (*get_state)(uint32_t handle, uint8_t state[16]);
+    int32_t (*acquire)(uint32_t handle);
+} ow_pointer_ops;
+
+int32_t ow_input_pointer(int32_t edx, const ow_input_pointer_globals *g,
+                         const ow_sound_ops *ops);
+int32_t ow_pointer_refresh(uint8_t *device, const ow_pointer_ops *ops);
+int32_t ow_pointer_axis(const uint8_t *device, unsigned axis);
+int32_t ow_pointer_button(const uint8_t *device, unsigned button, int32_t edx);
+
+/* DirectInput joystick (0x502A58) and input stage (0x4E6994). */
+typedef struct {
+    int32_t (*poll)(void *device);
+    int32_t (*get_state)(void *device, int32_t size, void *state);
+    int32_t (*acquire)(void *device);
+} ow_joystick_ops;
+
+int32_t ow_joystick_refresh(uint8_t *device, const ow_joystick_ops *ops);
+int32_t ow_joystick_button(const uint8_t *device, int32_t index);
+/* direction is one of the twelve signed half-axes, positive first. */
+int32_t ow_joystick_axis(const uint8_t *device, unsigned direction);
+int32_t ow_joystick_pov(const uint8_t *device, int32_t index, int32_t angle);
+const uint8_t *ow_joystick_caps(const uint8_t *device);
+int32_t ow_joystick_button_count(const uint8_t *device);
+int32_t ow_input_joystick(uint8_t *out, uint8_t *device,
+                          const int32_t *interval, int32_t (*tick)(void),
+                          const ow_sound_ops *ops);
+
+/* 0x4D939C. Pointers in state and nodes are 32-bit runtime
+ * addresses. The arena contains whole 0x204-byte nodes.
+ * Both the timer and the terminal dispatch can change state. */
+typedef struct {
+    uint8_t *state;           /* 0x12B2094 through 0x12B20B3 */
+    const uint8_t *nodes;     /* 0x1291E94 */
+    uint32_t base, size;      /* runtime address and arena byte count */
+    int32_t (*tick)(void);
+    void (*notify)(uint32_t callback, int32_t action);
+} ow_input_sequence_globals;
+
+int32_t ow_input_sequence(int32_t eax, const ow_input_sequence_globals *g);
+
+/* Raw bank data for 0x4DCAA0 / 0x4DCBEC. State begins at
+ * 0x12B240C. The device slot at 0x12B2194 can change on a read. */
+typedef struct {
+    int32_t (*state)(void *device, int32_t size, void *keys);
+    int32_t (*events)(void *device, uint32_t *events, uint32_t *count);
+    int32_t (*acquire)(void *device);
+    int32_t (*sequence)(int32_t scan);
+} ow_key_ops;
+
+int32_t ow_input_read_keys(uint8_t *state, void *const *slot,
+                           const ow_key_ops *ops);
+int32_t ow_input_read_events(uint8_t *state, void *const *slot,
+                             const uint32_t *limit, const ow_key_ops *ops);
+
+/* Input bindings, including the first-control queries for binding 7. */
+int32_t ow_binding_keyboard(int32_t binding, const uint8_t *table,
+                            const ow_sound_ops *ops);
+int32_t ow_binding_device(int32_t binding, const uint8_t *table,
+                          uint8_t *values, const ow_sound_ops *ops);
+int32_t ow_input_first_key(const uint8_t *merged);
+int32_t ow_input_clear_merged_key(int32_t key, uint8_t *merged);
+int32_t ow_binding_first_key(const ow_sound_ops *ops);
+int32_t ow_binding_first_pointer(const uint8_t *device, int32_t edx,
+                                 const ow_sound_ops *ops);
+int32_t ow_binding_first_joystick(const uint8_t *device,
+                                  const ow_sound_ops *ops);
+
+/* 0x4D9270 appends a fresh root and its descendants. The block
+ * is 0x20220 bytes starting at 0x1291E94, including the pool,
+ * allocation count and sequence globals. base is the runtime
+ * address of byte 0. 0x41EF00 registers the game table and
+ * initializes the flags beginning at 0x647418. */
+int32_t ow_input_tree_build(const uint8_t *stream, int32_t length,
+                            uint32_t callback, uint8_t *block, uint32_t base);
+int32_t ow_input_tree_init(uint8_t *flags, uint32_t stream,
+                           uint32_t callback, const ow_sound_ops *ops);
+
+/* The 32-bit MSG on the 0x4D98D4 stack occupies 0x1C bytes. */
+typedef struct {
+    uint32_t hwnd, message;
+    int32_t wparam, lparam;
+    uint32_t time;
+    int32_t x, y;
+} ow_pump_msg;
+
+typedef struct {
+    int32_t (*peek)(ow_pump_msg *msg);
+    int32_t (*accelerate)(int32_t hwnd, int32_t table, ow_pump_msg *msg);
+    void (*translate)(ow_pump_msg *msg);
+    void (*dispatch)(ow_pump_msg *msg);
+} ow_pump_ops;
+
+int32_t ow_window_handle(const uint8_t *window);
+int32_t ow_window_accelerator(const uint8_t *window);
+int32_t ow_window_active(const uint8_t *window);
+int32_t ow_pump_mode_set(int32_t mode, int32_t *slot);
+int32_t ow_movie_close(int32_t *state, void (*send)(const char *command));
+int32_t ow_message_pump(const uint8_t *window, const int32_t *mode,
+                        int32_t quit_buf, const ow_pump_ops *win,
+                        const ow_sound_ops *ops);
+
+/* Action flags at 0x647418, plus the five-dword block at
+ * 0x64750C. Both reset helpers take the same base pointer.
+ * Setters require a writable index. Only the getter filters IDs.
+ * The mode-zero gate at 0x527B34 is a separate dword. */
+int32_t ow_action_flags_reset(uint8_t *flags);
+int32_t ow_action_flags_reset_extra(uint8_t *flags);
+int32_t ow_action_flag_enable(int32_t index, uint8_t *flags);
+int32_t ow_action_flag_set(int32_t index, int32_t value, uint8_t *flags);
+int32_t ow_action_flag_get(int32_t index, const uint8_t *flags);
+int32_t ow_action_gate_set(int32_t value, uint8_t *gate);
+
+/* MCI commands for the movie player. Raw status values pass through
+ * as 32-bit EAX, including errors. */
+typedef struct {
+    int32_t (*cmd)(const char *command, char *reply, uint32_t size, int32_t hwnd);
+    void (*format)(char *out, const char *fmt, int32_t value);
+    int32_t (*compare)(const char *a, const char *b);
+} ow_mci_ops;
+
+typedef struct {
+    const uint8_t *window;      /* 0x1356430 */
+    const int32_t *volume;      /* 0x52D56C */
+    int32_t *playing;           /* 0x13FB010 */
+} ow_movie_control;
+
+int32_t ow_movie_volume(int32_t volume, const ow_mci_ops *mci);
+int32_t ow_movie_start(int32_t mode, const ow_movie_control *g,
+                       const ow_mci_ops *mci, const ow_sound_ops *ops);
+int32_t ow_movie_seek(int32_t edge, const ow_movie_control *g,
+                      const ow_mci_ops *mci);
+int32_t ow_movie_step(int32_t direction, const ow_movie_control *g,
+                      const ow_mci_ops *mci);
+int32_t ow_movie_stopped(const ow_mci_ops *mci);
+
+/* 0x5009E8 waits while [0x13FB010] is exactly 1. EAX=1 permits
+ * a skip. The return is 2 for Escape, 1 for another skip key,
+ * or 0 when the wait ends without a key press. */
+int32_t ow_movie_wait(int32_t allow_skip, int32_t *playing,
+                      const uint8_t *window, int32_t (*wait_message)(void),
+                      int16_t (*async_key)(int32_t key),
+                      const ow_sound_ops *ops);
+
+/* The four dwords at 0x13FB010 hold playback, alias, scaling
+ * and device state. The alias window handle precedes them. */
+typedef struct {
+    int32_t *state;
+    int32_t *child;
+    const int32_t *volume;
+    const uint8_t *window;
+    const ow_ff_search_dirs *search;
+} ow_movie_globals;
+
+typedef struct {
+    void (*open)(char *out, const char *path, int32_t parent);
+    void (*place)(char *out, int32_t x, int32_t y, int32_t w, int32_t h);
+    void (*error)(int32_t code, char *text, uint32_t size);
+} ow_movie_format;
+
+int32_t ow_input_flush(uint8_t *records, const ow_sound_ops *ops);
+int32_t ow_movie_scaling(int32_t scale, int32_t *state);
+int32_t ow_movie_playing(const int32_t *state);
+int32_t ow_movie_finished(int32_t eax, int32_t *state);
+int32_t ow_movie_place(int32_t x, int32_t y, int32_t w, int32_t h,
+                       const int32_t *state, const ow_movie_format *fmt,
+                       const ow_mci_ops *mci, const ow_sound_ops *ops);
+int32_t ow_movie_open(const char *path, int32_t x, int32_t y, int32_t w,
+                      int32_t h, const ow_movie_globals *g,
+                      const ow_movie_format *fmt, const ow_mci_ops *mci,
+                      const ow_sound_ops *ops);
+int32_t ow_movie_play(const char *path, int32_t x, int32_t y, int32_t w,
+                      int32_t h, int32_t flags, const ow_movie_globals *g,
+                      const ow_mci_ops *mci, const ow_sound_ops *ops);
+
+/* Input poll (0x4CDD80) and its keyboard helpers (0x4DD090,
+ * 0x4DD108). The game passes the scan code in EAX. The poll
+ * preserves the final EAX and toggles the dword at 0xFA2B54
+ * when the merged byte for scan 0x29 is nonzero. */
+int32_t ow_input_poll(int32_t *toggle, const ow_sound_ops *ops);
+int32_t ow_input_key_read(int32_t key, const uint8_t *merged);
+int32_t ow_input_key_clear(int32_t key, int32_t *mode,
+                           uint8_t *raw0, uint8_t *raw1);
+int32_t ow_input_device_status(int32_t source, const uint8_t flags[3]);
+int32_t ow_input_key_set(int32_t key, uint8_t *merged);
+int32_t ow_input_reset_events(int32_t eax, uint8_t *block);
+int32_t ow_input_reset_merged(uint8_t *block);
+int32_t ow_input_reset_banks(int32_t eax, uint8_t *block, int32_t mode,
+                             const ow_sound_ops *ops);
 
 /* render.c: dd_enum_modes_callback (0x4F0304) -
  * the __stdcall DirectDraw EnumDisplayModes
@@ -2540,9 +2825,10 @@ int32_t ow_dd_enum_modes_callback(const uint8_t *desc,
                                   uint32_t *ctx);
 
 /* mission.c: sound_play (0x4AE6B4) - AL flag byte
- * in, everything else from globals. Bails when the
- * device check (0x4D03CC on [0x135638C]) fails or
- * snd_id is -1. Stamps the table word pair and
+ * in, everything else from globals. A failed device
+ * check (0x4D03CC) exits directly. A ready device
+ * with id -1 resets the request, then exits.
+ * Stamps the table word pair and
  * dword (24-byte entries at 0x52BE80) into
  * 0xFA2680/82/6C, applies the per-id field overrides
  * (0x77 level shapes by [0x52BC18]==5, the
@@ -2600,6 +2886,45 @@ typedef struct {
     uint8_t *flag_9c87;     /* 0xF89C87 mode 7 */
 } ow_sound_event_globals;
 
+/* The request at 0xFA265C ends just before the twenty pairs at
+ * 0xFA2690. The mixer receives the entire request by value. */
+typedef struct {
+    uint32_t word[13];
+} ow_sound_packet;
+
+typedef struct {
+    uint8_t *request;
+    int32_t (*slots)[2];
+    const int32_t *device;
+    const ow_sound_ops *ops;
+    int32_t (*send_packet)(uint32_t addr, int32_t device,
+                           const uint8_t *request);
+} ow_sound_queue;
+
+int32_t ow_sound_queue_init(const ow_sound_queue *q);
+int32_t ow_sound_first_empty(const ow_sound_queue *q);
+int32_t ow_sound_count_id(const ow_sound_queue *q, int32_t id);
+int32_t ow_sound_update(const ow_sound_queue *q);
+int32_t ow_sound_submit(const ow_sound_queue *q, int32_t incoming);
+int32_t ow_sound_stop_request(const ow_sound_queue *q, int32_t incoming);
+int32_t ow_sound_clear_slot(const ow_sound_queue *q, int32_t index);
+int32_t ow_sound_sweep(const ow_sound_queue *q);
+int32_t ow_sound_flush_slots(const ow_sound_queue *q, int32_t channel);
+
+typedef struct {
+    const uint8_t *disabled;
+    const int32_t *session;
+    int32_t *available;
+    uint8_t *active;
+    int32_t (*records)[4];
+    int32_t (*done)(int32_t session, int32_t channel);
+} ow_sound_channels;
+
+int32_t ow_sound_refresh(uint8_t *device, const ow_sound_channels *m);
+
+int32_t ow_sound_request_reset(uint8_t *request);
+int32_t ow_sound_channel_state(int32_t eax, int32_t index, uint8_t muted,
+                               int32_t session, const uint8_t *channels);
 void ow_sound_event(int32_t mode,
                     const ow_sound_event_globals *g,
                     const ow_sound_ops *ops);
@@ -3042,7 +3367,357 @@ typedef struct {
     int32_t (*tex_load_14)(void *tex, void *src);
     int32_t (*call_regs10)(uint32_t va,
                            struct ow_cb_args10 *args);
+    int32_t (*surface_is_lost)(void *surf);
+    int32_t (*surface_restore)(void *surf);
+    int32_t (*surface_flip)(void *surf, void *override, int32_t flags);
 } ow_d3d_ops;
+
+/* Software packet edges, 0x4FB868 and 0x4FB8B4. Both return EDX:EAX.
+ * Points hold two signed 8-fraction-bit coordinates. Edge records have
+ * stride 0x40, with the last dword left untouched. */
+uint64_t ow_edge_ratio(int32_t n, int32_t d, int32_t vertical);
+uint64_t ow_edge_prepare(uint8_t *edge, const uint8_t *p0,
+                         const uint8_t *p1, int32_t *ebx_out);
+
+/* 0x510790. The first seven fields are pointer values from the
+ * executable. Bounds and flags include the selected view's offsets. */
+typedef struct {
+    uint8_t *tiles;          /* [0x52D3E0], 64 bytes per tile */
+    uint8_t *rows;           /* [0x52D3E4], 16 bytes per row */
+    const uint8_t *offsets;  /* [0x52D3F4], first tile per row */
+    const uint8_t *masks;    /* [0x52D3F8], 8 bytes per mask */
+    const uint8_t *bounds;   /* [0x13FAE2C] */
+    const uint8_t *flags;    /* [0x13FAE30] */
+    const uint8_t *view;     /* [0x13FAF5C] */
+    uint32_t stamp;          /* [0x52D3EC] */
+    int32_t *min_y;          /* 0x13FAF10 */
+    int32_t *max_y;          /* 0x13FAF4C */
+    uint32_t *covered;       /* 0x13FAE60 */
+} ow_edge_scan_globals;
+
+uint8_t *ow_edge_scan(uint8_t *edge, const ow_edge_scan_globals *g);
+
+/* 0x4FBDE4. Solid tile queue. The bounds at view+0x44 are
+ * exclusive right and left indices, in that order. */
+typedef struct {
+    uint8_t *tiles, *rows;
+    const uint8_t *view;
+    uint32_t *queue, *count;
+    int32_t min_y, max_y;
+    uint32_t stamp;
+} ow_solid_queue_globals;
+
+uint32_t ow_solid_queue(const ow_solid_queue_globals *g);
+
+/* 0x510A10 (eight-byte pattern) and 0x510B90 (four-byte pattern). */
+void ow_solid_fill(uint8_t *target, int32_t pitch, const uint32_t *queue,
+                   int32_t count, const uint8_t *pattern, int wide);
+
+/* 0x4FBF38. This pass indexes the fixed tables directly. The
+ * selected view is the one indirect table, with its own +0x44 rows.
+ * The queue stores 32-bit addresses and may already contain entries. */
+typedef struct {
+    uint8_t *tiles;           /* 0x13A6DC8 */
+    uint8_t *rows;            /* 0x1361AB0 */
+    const uint8_t *offsets;   /* 0x13A1EC0 */
+    const uint8_t *view;      /* [0x13FAF5C] */
+    const uint8_t *params;    /* 0x13FADD4 through 0x13FAF47 */
+    uint32_t *queue;          /* 0x135C6B0 */
+    uint32_t *count;          /* 0x13FAF18 */
+    int32_t min_y, max_y;     /* [0x13FAF10], [0x13FAF4C] */
+    uint32_t stamp;           /* [0x52D3EC] */
+    uint32_t mmx, mode;       /* [0x52D3DC], [0x52D42C] */
+} ow_textured_queue_globals;
+
+int32_t ow_textured_queue(const ow_textured_queue_globals *g,
+                           const ow_render_ops *ops);
+
+/* 0x4FDF0C and 0x4FE084. Signed packet coordinates in EAX, EDX,
+ * EBX and ECX. Return EDX:EAX. The direct path needs only the
+ * first three fields and assumes the entire line fits the target. */
+typedef struct {
+    uint8_t *target;           /* [0x1329B14] */
+    int32_t pitch;             /* [0x1329B10], bytes */
+    const uint8_t *color;      /* word at 0x13FAF6E */
+    const uint8_t *view;       /* [0x13FAF5C], inclusive clip at +0x24 */
+    const uint8_t *offsets;    /* 0x13A1EC8, dword tile offset per row */
+    uint8_t *tiles;            /* 0x13A6DC8, mask at +8 per tile */
+} ow_sw_line_globals;
+
+uint64_t ow_sw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                    const ow_sw_line_globals *g);
+uint64_t ow_sw_line_alt(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                        const ow_sw_line_globals *g);
+
+/* Software A0 perspective tile passes. The queue entries are 32-bit
+ * addresses. Both counts live in state and can already be nonzero. */
+typedef struct {
+    uint8_t *state;            /* 0x13FADD0 through 0x13FAF57 */
+    const uint8_t *settings;   /* 0x52D3DC through 0x52D42F */
+    uint8_t *tiles;            /* 0x13A6DC8 */
+    uint8_t *rows;             /* 0x1361AB0 */
+    const uint8_t *offsets;    /* 0x13A1EC0 */
+    const uint8_t *view;       /* [0x13FAF5C] */
+    uint32_t *regular;         /* 0x135C6B0 */
+    uint32_t *overlap;         /* 0x13572B0 */
+} ow_sw_perspective_globals;
+
+int32_t ow_sw_perspective_lit(const ow_sw_perspective_globals *g,
+                              const ow_render_ops *ops);
+int32_t ow_sw_perspective_simple(const ow_sw_perspective_globals *g,
+                                 const ow_render_ops *ops);
+int32_t ow_sw_perspective_mask(const ow_sw_perspective_globals *g,
+                               const ow_render_ops *ops);
+
+/* 0x510D20, 0x511980, 0x512400 and 0x512FB0. Texture coordinates
+ * and pointers in these 64-byte tiles belong to the 32-bit game. */
+typedef struct {
+    uint8_t *target;               /* [0x1329B14] */
+    const uint8_t *texture;        /* [0x13FAE58], indexed bytes */
+    const uint32_t *queue;         /* [0x52D3E8], tile addresses */
+    int32_t count;                 /* 0x13FAF18 */
+    uint32_t u_mask, v_mask;       /* 0x13FAE0C, 0x13FADFC */
+    uint32_t pitch, after, skip;   /* 0x13FAE50, 0x13FAE3C, 0x13FAE48 */
+    int keyed;                     /* bit 3 at 0x13FAE24 */
+} ow_sw_texel_globals;
+
+void ow_sw_draw_texture(const ow_sw_texel_globals *g, int mmx, int repeat);
+
+/* Software A0 raster passes. Input EAX survives an empty queue.
+ * The 32-bit pointers in each queue refer to the top left corner
+ * of a tile, followed by the right and lower corners at +40/+1500. */
+typedef struct {
+    uint8_t *state;           /* 0x13FADD0 through 0x13FAF6D */
+    const uint8_t *settings;  /* 0x52D3DC, tests at +0x30 and +0x34 */
+    uint8_t *target;          /* [0x1329B14] */
+    const uint32_t *regular;  /* 0x135C6B0 */
+    const uint32_t *overlap;  /* 0x13572B0 */
+    const uint8_t *dither;    /* 0x13566B0, 16-bit entries */
+} ow_sw_raster_globals;
+
+uint32_t ow_sw_draw_lit(uint32_t eax, const ow_sw_raster_globals *g);
+uint32_t ow_sw_draw_overlap(uint32_t eax, const ow_sw_raster_globals *g);
+uint32_t ow_sw_draw_mask(uint32_t eax, const ow_sw_raster_globals *g);
+
+/* 0x4F9FC4. Dispatch a software packet after removing bit 1 of
+ * its type. Every packet advances the edge stamp, even a line or
+ * an unknown type. The scratch words include the two fill patterns. */
+typedef struct {
+    uint32_t *state;           /* 0x13FADC8 through 0x13FAF6F */
+    uint32_t *stamp;           /* 0x52D3EC */
+    uint8_t *edges;            /* 0x13A1FC0, 64 bytes per edge */
+    const uint8_t *textures;   /* 0x12888F8, stride 0x30 */
+    const uint8_t *materials;  /* 0x13290BC, stride 0x7C */
+    uint32_t light, mode;      /* [0x52D410], [0x52D1F0] */
+} ow_sw_packet_globals;
+
+int32_t ow_packet_submit_software(const uint8_t *packet,
+                                  const ow_sw_packet_globals *g,
+                                  const ow_render_ops *ops);
+
+/* 0x4F15B4. Direct3D transformed/lit vertices and texture caches. */
+typedef struct ow_tl_vertex {
+    float x, y, z, rhw;
+    uint32_t diffuse, specular;
+    float u, v;
+} ow_tl_vertex;
+
+typedef int32_t (*ow_draw_primitive_fn)(void *device, int32_t primitive,
+                                        int32_t vertex_type, const void *data,
+                                        uint32_t count, uint32_t flags);
+typedef struct ow_d3d_packet_globals {
+    uint8_t *state;             /* 0x1355B30 through 0x1355BBB */
+    const uint8_t *handles;     /* 0x12858F8, stride 24 */
+    const uint8_t *textures;    /* 0x12888F8, stride 48 */
+    const ow_d3d_ops *ops;
+    ow_draw_primitive_fn draw;
+} ow_d3d_packet_globals;
+
+int32_t ow_packet_submit_d3d(uint8_t *display, const uint8_t *packet,
+                             int32_t ecx_in, const ow_d3d_packet_globals *g);
+
+/* 0x4F0DEC. Blend caches at 0x1355B30, +0x50 and +0x54.
+ * ECX passes through some cache hits. Stipple is [0x1355BA8]. */
+int32_t ow_d3d_set_blend(const uint8_t *obj, int32_t mode,
+                         int32_t ecx_in, uint8_t *state,
+                         int32_t stipple, const ow_d3d_ops *ops);
+
+typedef int32_t (*ow_surface_dc_fn)(void *surface, int32_t arg);
+uint64_t ow_surface_dc(const uint8_t *display, int32_t arg, uint32_t surface,
+                        ow_surface_dc_fn call);
+/* 0x4CC630 and 0x4CC7A8, EDX:EAX. The transform also leaves
+ * EBX = part + 0x18 on acceptance for the 0x4CCB00 callback. */
+uint64_t ow_render_part_transform(uint8_t *part, uint8_t *out, int32_t force,
+                                  const ow_render_ops *ops);
+uint64_t ow_render_part_visible(const uint8_t *part, const int32_t *point,
+                                const ow_render_ops *ops);
+
+int32_t ow_view_words(uint8_t *out, const uint8_t *modes, int32_t index);
+
+int32_t ow_render_scale(int32_t bits, int32_t *shift, float *scale);
+int32_t ow_render_clip_integer(float limit);
+int32_t ow_render_option(int32_t value, int32_t *slot);
+
+int32_t ow_hud_clear_field(uint8_t *hud);
+uint64_t ow_hud_set_triple(uint8_t *hud, int32_t x, int32_t y, int32_t z);
+int32_t ow_view_setup(int32_t index, const int32_t args[6], uint8_t *modes,
+                      const ow_screen_load_ops *ops);
+int32_t ow_part_effects(uint8_t *parts, uint8_t *groups, const ow_render_ops *ops);
+void ow_prepare_lights(uint8_t *lights, int32_t *visible, const int32_t *enabled,
+                       const float *scale, const ow_render_ops *ops);
+uint64_t ow_render_collect(int32_t context, int32_t index, uint8_t *state,
+                           uint8_t *control, uint8_t *draws, uint8_t *mat_a,
+                           uint8_t *mat_b, const ow_render_ops *ops);
+
+int32_t ow_local_hud_pass(int32_t incoming, uint8_t *players, uint32_t target,
+                          const ow_sound_ops *ops);
+int32_t ow_local_hud_refresh(int32_t incoming, uint8_t *players,
+                             const ow_sound_ops *ops);
+int32_t ow_hud_view_packets(int32_t index, uint8_t *packets, uint8_t *view,
+                            const ow_sound_ops *ops);
+int32_t ow_sound_frame(int32_t state, uint8_t *fields, uint8_t *request,
+                        uint8_t *pos, const int32_t *device, const ow_sound_ops *ops);
+int32_t ow_sound_frame_38(uint8_t *fields, uint8_t *request, uint8_t *pos,
+                           const int32_t *device, const ow_sound_ops *ops);
+int32_t ow_sound_frame_positions(uint8_t *fields, uint8_t *request, uint8_t *pos,
+                                  const int32_t *device, const ow_sound_ops *ops);
+
+int32_t ow_impact_reset(uint8_t *pool);
+int32_t ow_impact_first_free(const uint8_t *pool);
+uint64_t ow_impact_spawn(int32_t count, int32_t type, const uint8_t *xyz,
+                         uint8_t *pool, const ow_sound_ops *ops);
+int32_t ow_impact_step(int32_t incoming, uint8_t *pool, const uint8_t *types,
+                       const ow_sound_ops *ops);
+uint64_t ow_impact_draw(int32_t renderer, const uint8_t *pool,
+                        const uint8_t *types, const ow_sound_ops *ops);
+
+int32_t ow_node_cycle(uint8_t *node, uint16_t ticks, const ow_render_ops *ops);
+int32_t ow_node_bounce(uint8_t *node, uint16_t ticks, const ow_render_ops *ops);
+int32_t ow_node_random(uint8_t *node, uint16_t ticks, const ow_render_ops *ops);
+int32_t ow_node_weighted(uint8_t *node, uint16_t ticks, const ow_render_ops *ops);
+uint64_t ow_node_delay(uint8_t *node, int32_t active, const ow_render_ops *ops);
+uint64_t ow_node_command(uint8_t *node, int32_t command, uint16_t ticks,
+                         const ow_render_ops *ops);
+
+/* Frame buckets. The owner points to 4096 heads and holds tail
+ * addresses from +0x4004. All stored addresses are game dwords. */
+uint64_t ow_buckets_reverse(uint8_t *owner, int32_t count, uint8_t **current);
+uint64_t ow_buckets_forward(uint8_t *owner, int32_t count, uint8_t **current,
+                            const ow_render_ops *ops);
+uint64_t ow_buckets_begin(uint8_t *owner, int32_t count, uint8_t **current,
+                          const ow_render_ops *ops);
+uint64_t ow_buckets_d3d(uint8_t *heads, int32_t edi, uint8_t *display,
+                        const ow_render_ops *ops);
+int32_t ow_buckets_draw(uint8_t *heads, int32_t edi, uint8_t *display,
+                        const ow_render_ops *ops);
+int32_t ow_buckets_device(uint8_t *heads, int32_t edi, uint8_t *display,
+                          const ow_render_ops *ops);
+int32_t ow_packet_draw(uint8_t *packet, uint8_t *display,
+                       int32_t ecx_in, const ow_render_ops *ops);
+int32_t ow_packet_device(uint8_t *packet, uint8_t *display,
+                         int32_t ecx_in, const ow_render_ops *ops);
+uint8_t *ow_view_slot_free(uint8_t *slots);
+int32_t ow_view_parameters(uint32_t base, int32_t mode);
+
+typedef struct {
+    int32_t (*lock)(void *surface, void *rect, uint32_t *descriptor);
+    int32_t (*unlock)(void *surface, void *address);
+} ow_bucket_surface_ops;
+
+/* Low dword is HRESULT. High dword models ECX on success.
+ * The error path leaves ECX volatile at the original COM call. */
+uint64_t ow_surface_lock(uint8_t *display, void *selected, uint32_t *out_target,
+                         uint32_t *out_pitch, void *rect, uint32_t *target,
+                         uint32_t *pitch, const ow_bucket_surface_ops *surface,
+                         const ow_render_ops *ops);
+int32_t ow_surface_unlock(const uint8_t *display, void *selected, void *address,
+                          uint32_t *target, const ow_bucket_surface_ops *surface);
+
+int32_t ow_backbuffer_lock(uint8_t *display, uint32_t *target, uint32_t *pitch,
+                           const ow_bucket_surface_ops *surface,
+                           const ow_render_ops *ops);
+int32_t ow_backbuffer_unlock(const uint8_t *display, uint32_t *target,
+                             const ow_bucket_surface_ops *surface);
+
+/* View selection at 0x12D6CE0. The four rectangle fields are
+ * signed pixel coordinates. Fill operations return the Blt result. */
+int32_t ow_view_rect(int32_t index, int32_t *rect, const uint8_t *views);
+uint32_t ow_fog_rgb(const uint8_t *fog);
+int32_t ow_display_fill_rect(const uint8_t *obj, const int32_t *rect,
+                             const uint8_t *fog, uint8_t layout,
+                             const ow_d3d_ops *ops);
+int32_t ow_display_fill_view(int32_t index, const uint8_t *obj,
+                             const uint8_t *views, uint8_t layout,
+                             const ow_d3d_ops *ops);
+
+/* 0x4EEB28, 0x4EECBC, 0x4EFAEC. The caller's saved register
+ * values are observable on the no-surface and no-draw paths. */
+int32_t ow_display_release_surfaces(uint8_t *obj, int32_t edx_in,
+                                    int32_t esi_in, uint32_t *count,
+                                    const ow_d3d_ops *ops);
+int32_t ow_display_restore(uint8_t *obj, int32_t edx_in,
+                           const int32_t *d3d, const ow_d3d_ops *ops);
+int32_t ow_display_present(uint8_t *obj, int32_t esi_in,
+                           const int32_t *d3d, const ow_d3d_ops *ops);
+
+/* render.c: scene dispatch at 0x4E7CCC and 0x4E7CFC. The
+ * adapter supplies the relocated display object (0x1353B38).
+ * The software begin at 0x4F9F98 also has a direct caller. */
+int32_t ow_render_begin_scene(const uint8_t *display,
+                              const ow_render_ops *ops);
+int32_t ow_render_end_scene(const uint8_t *display,
+                            const ow_render_ops *ops);
+
+int32_t ow_transform_basis(const int32_t *m, int32_t *basis);
+int32_t ow_transform_offset(const int32_t *m, int32_t *offset);
+int32_t ow_transform_transpose(const int32_t *m, int32_t *out);
+int32_t ow_transform_float_basis(const int32_t *m, float *basis);
+int32_t ow_transform_float_offset(const int32_t *v, float *offset);
+int32_t ow_mesh_slot(int32_t index, const int32_t *slots);
+int32_t ow_display_flip_set(int32_t value, uint8_t *obj);
+int32_t ow_display_change(int32_t mode, int32_t *state, uint8_t *obj,
+                          const ow_d3d_ops *ops, int32_t (*flip)(void *));
+
+/* 0x4D5BD4. Lists hold a signed count and 32-bit vertex pointers.
+ * Clip to v[a] - v[b] >= 0 for op 1, v[a] + v[b] >= 0 otherwise.
+ * The callers consume dst and state. EAX is a register residue. */
+int32_t ow_clip_plane(const uint8_t *src, uint8_t *dst, int32_t a, int32_t b,
+                      int32_t op, uint8_t *state, const float *clip_range);
+
+int32_t ow_display_width(const uint8_t *obj);
+int32_t ow_display_height(const uint8_t *obj);
+int32_t ow_display_flip_gdi(const uint8_t *obj, int32_t (*flip)(void *));
+
+/* Software viewport records at 0x13A21C0 and tiles at 0x13A6DC8. */
+enum {
+    OW_SW_COLS = 84, OW_SW_ROWS = 64, OW_SW_TILE = 0x40,
+    OW_SW_VIEW = 0x1958, OW_SW_COUNT = OW_SW_COLS * OW_SW_ROWS
+};
+int32_t ow_sw_view_setup(uint8_t *views, uint32_t index, int32_t width,
+                         int32_t height, int32_t left, int32_t right,
+                         int32_t top, int32_t bottom);
+int32_t ow_sw_view_select(uint32_t index, uint32_t base,
+                          uint32_t *current, uint32_t *row_and_flag);
+int32_t ow_sw_tiles_init(uint8_t *tiles);
+int32_t ow_sw_tiles_pitch(int32_t pitch, uint8_t *tiles, uint8_t *steps);
+int32_t ow_sw_tiles_begin(const uint8_t *view, uint8_t *tiles);
+int32_t ow_sw_target_set(int32_t target, int32_t *slot);
+
+int32_t ow_sw_begin_scene(uint16_t *mask, uint32_t *toggle,
+                          const ow_render_ops *ops);
+
+/* IDirect3DDevice2 slots reached at 0x4F0A58 and 0x4F0A7C. */
+typedef struct {
+    int32_t (*set_light_state)(void *dev, int32_t state,
+                               int32_t value); /* +0x64 */
+    int32_t (*begin_scene)(void *dev);         /* +0x28 */
+    int32_t (*end_scene)(void *dev);           /* +0x2C */
+} ow_scene_ops;
+
+int32_t ow_d3d_begin_scene(const uint8_t *obj,
+                           const ow_scene_ops *ops);
+int32_t ow_d3d_end_scene(const uint8_t *obj,
+                         const ow_scene_ops *ops);
 
 int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
                                   int32_t *cached,
@@ -3112,6 +3787,7 @@ typedef struct {
     const int32_t *disc_armed;  /* 0x12B20EC */
     const void *disc_jmp;       /* 0x12B20B8 */
     const ow_d3d_create_globals *create_g;
+    int32_t *surf_counter;      /* 0x1355BB0 */
 } ow_set_mode_globals;
 
 int32_t ow_display_set_mode(uint8_t *obj, int32_t edx_in,
@@ -3530,6 +4206,29 @@ typedef struct {
 int32_t ow_time_now_us(const ow_time_globals *g,
                        const ow_time_ops *ops);
 
+/* mission.c: 0x4CC38C, called at 0x47AB5E and 0x49C07C.
+ * The frame_dt_ms getter reads only the low word of ticks. The
+ * writer stores a full dword in 70 Hz units, not milliseconds. */
+typedef struct {
+    ow_time_globals time;
+    const uint32_t *cap;       /* 0xF90000, display +0x68 or 70 */
+    uint32_t *baseline_us;     /* 0xF8FFF8, also reset by 0x4CC564 */
+    uint32_t *sample_us;       /* 0xF8FFFC */
+    uint32_t *ticks;           /* 0x52CEC0 */
+    uint32_t *scale;           /* 0x52CEC4 */
+    uint32_t *previous_scale;  /* 0x52CEC8 */
+    uint32_t *fps;             /* 0x52CECC, unclamped */
+    float *frames_60hz;        /* 0xF8FFE8 */
+    float *seconds;            /* 0xF8FFEC */
+    uint32_t *frame_count;     /* 0xF8FFF0 */
+    uint32_t *elapsed_us;      /* 0xF8FFF4 */
+} ow_frame_clock_globals;
+
+void ow_frame_clock_update(const ow_frame_clock_globals *g,
+                           const ow_time_ops *ops);
+
+int32_t ow_frame_rate(uint32_t elapsed, int32_t cap);
+
 /* mission.c: net_session_update (0x4DA91C) - when
  * [obj+0x14] is set, fills the DPSESSIONDESC2 at
  * obj+0x2BD8 (size 0x50) from the inner object at
@@ -3662,6 +4361,20 @@ char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
  * loop head, so a negative count runs to a NUL or a
  * difference like the original. */
 int32_t ow_strnicmp(const char *a, const char *b, int32_t n);
+
+/* 0x4556F8 and 0x45576C..0x455990 read the settings pointer at
+ * 0x71EAA8. The enum values are shifts in the dword at +0x68,
+ * shared with the adapters in thunks.asm. */
+typedef enum {
+    OW_NET_BYTE0 = 0, OW_NET_MINUTES = 8, OW_NET_SCORE = 16,
+    OW_NET_BIT27 = 27, OW_NET_BIT28, OW_NET_BIT29, OW_NET_BIT30, OW_NET_BIT31
+} ow_net_rule;
+
+int32_t ow_net_mode(const uint8_t *settings);
+uint32_t ow_net_rule_read(const uint8_t *settings, ow_net_rule field);
+uint8_t *ow_net_rule_write(uint8_t *settings, ow_net_rule field, int32_t value);
+/* 0x455730 takes the separate session object at [0x71EAFC]. */
+int32_t ow_net_slot_status(int32_t id, const uint8_t *session);
 
 /* mission.c: net_player_present_455704 (0x455704) -
  * 1 when index is in 0..7 and net_find_slot_4f5b44
@@ -3848,7 +4561,7 @@ void ow_lightning_sweep(uint8_t *recs, int32_t count,
  * appended to the 0x102-entry table at 0x64B1DC
  * (count 0x64B5E8, player count 0x64B5E4 capped at
  * 8) and 0x435AF8/0x46E010 run. Net: the 0x45577C
- * count drives 0x486EFC + flag [0x64B5F8]=1 or
+ * minute limit drives 0x486EFC + flag [0x64B5F8]=1 or
  * 0x486F28 + 0, 0x4557C4 picks 0x46E008/0x46E010,
  * 8 player records are appended (base + record
  * offset per player, stamp word at record+0x38),
@@ -3900,8 +4613,8 @@ void ow_mission_post_ramps_setup_435668(
  * HWND, +0x78 screen rect points, +0x88 bpp caps);
  * arg is the saved EDX software-renderer selector.
  * The cfg helpers (0x4F7620/0x4F76A0/0x4F7870/
- * 0x4F7848/0x4F781C), the HWND getter at 0x50150C,
- * 0x4EEB28 and the mode sort at 0x509431 stay by
+ * 0x4F7848/0x4F781C), 0x4EEB28 and the mode sort
+ * at 0x509431 stay by
  * VA; the message boxes go to 0x5023B0 by VA with
  * the dumped stack args. */
 typedef struct {
@@ -3915,7 +4628,7 @@ typedef struct {
     const void *hal_iid;         /* 0x526674 */
     const void *dd2_iid;         /* 0x5265C4 */
     const void *d3d_iid;         /* 0x526644 */
-    int32_t hwnd_arg;            /* value 0x1356430 */
+    const uint8_t *window;       /* 0x1356430 */
     void *enum_callback;         /* 0x4F2DFC */
     void *modes_callback;        /* 0x4F0304 */
     int32_t sort_key;            /* value 0x4F0224 */
@@ -4298,7 +5011,7 @@ void ow_motion_read_bvh(const char *name,
  * (index, size = w*h*(bytes-per-pixel-word from 0x507BFC
  * / 8), fit, scales) at 0x128E908, sorts them with the
  * CRT qsort at 0x509431 (comparator 0x4D46B0: empty-fit
- * last, then trunc(sx*sy) ascending, then fit
+ * last, then truncate the scale product difference, then fit
  * descending), then per attempt (max 10 while uploads
  * report 0x8876017C/0x887602D1): frees live srcs
  * (0x508D84), shrinks entries (skipping textures with
@@ -4335,10 +5048,11 @@ typedef struct {
     const float *shrink;     /* 0x524858 */
     const float *prog_scale; /* 0x52485C */
     void *string_handle;     /* 0x12B20F8, by value */
-    const void *fit_cmp;     /* 0x4D46B0 */
+    int32_t (*fit_cmp)(const uint8_t *, const uint8_t *); /* 0x4D46B0 */
     void *net_obj;           /* 0x71BED4, by value */
 } ow_tex_fit_globals;
 
+int32_t ow_texture_fit_compare(const uint8_t *a, const uint8_t *b);
 int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
                                const ow_render_ops *ops);
 
@@ -4391,11 +5105,55 @@ typedef struct {
     const double *k880; /* 0x524880 */
 } ow_render_mesh_globals;
 
+/* 0x4D4E18 and 0x4D4E58 refresh the two screen bounds before drawing.
+ * 0x4D7E70 consumes a sprite, line or polygon in the compact record format. */
+int32_t ow_sprite_bounds(uint8_t *renderer, const uint8_t *packet, uint8_t *state,
+                         const ow_render_ops *ops);
+int32_t ow_mesh_bounds(uint8_t *renderer, const uint8_t *meshes, int32_t count,
+                       const uint8_t *tex, int32_t arg, uint8_t *state,
+                       const ow_render_ops *ops);
+int32_t ow_sprite_submit(uint8_t *renderer, const uint8_t *packet, int32_t shift,
+                         const ow_render_mesh_globals *g, const ow_render_ops *ops);
+
 int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
                        int32_t count, const uint8_t *tex_base,
                        int32_t stack_arg,
                        const ow_render_mesh_globals *g,
                        const ow_render_ops *ops);
+
+/* The mesh loop and several other callers share these packet builders.
+ * All pointers inside state, bucket lists and packet data are 32-bit.
+ * The line case and the three software headers have different lengths.
+ * A gradient pass can populate part of the next software packet before
+ * the actual insertion, so preserve fields outside the selected layout. */
+typedef struct {
+    uint8_t *state;             /* 0x1291D20 */
+    uint8_t *pool;              /* 0x1291910, stride 0x34 */
+    const uint8_t *ping;        /* [0x52D1B4], count + vertex pointers */
+    const uint32_t *flags;      /* 0x13FAE24 */
+    const uint8_t *lights;      /* 0x1329050 */
+    const float *view;          /* 0xF8D310 */
+    const uint8_t *textures;    /* 0x12888F8 */
+    uint8_t *bucket_owner;      /* [0x1355BC0], software tails at +0x4004 */
+    int32_t device;             /* [0x1355BB4] */
+    int32_t blend;              /* [0x1355BA8] */
+    uint8_t pixel_layout;       /* [0x1353045] */
+} ow_packet_globals;
+
+/* 0x4D7270. Only the accepted case writes the selected corner's XYZ. */
+int32_t ow_project_corner(int32_t index, const uint8_t *state,
+                          const uint8_t *node, const float *view);
+uint32_t ow_rgb_to_pixel16(uint32_t rgb, uint8_t layout); /* 0x4E8000 */
+void ow_polygon_gradients(const ow_packet_globals *g);   /* 0x4D5E70 */
+int32_t ow_packet_software(uint8_t *context, const ow_packet_globals *g);
+int32_t ow_packet_d3d(uint8_t *context, const ow_packet_globals *g);
+
+/* The point helper uses the state's vertex list. The segment helper
+ * uses eight fixed pool slots. Both update the count only on success. */
+int32_t ow_sprite_point(uint8_t *state, uint32_t *flags);
+int32_t ow_sprite_segment(uint8_t *state, uint8_t *pool, uint32_t *flags);
+int32_t ow_uv_pair(const uint8_t *state, const int32_t *table);
+int32_t ow_uv_waves(const uint8_t *state, const int32_t *table, int32_t incoming);
 
 /* render.c: render_hierarchy (0x4DDB1C), batch 137 -
  * the .dpc hierarchy walk. EAX object (matrix at
@@ -4540,7 +5298,7 @@ typedef struct {
     int32_t world_657714; /* 0x657714 value */
     const int32_t *display_flag; /* 0x1354028 */
     int32_t display_dev; /* 0x1353B38 value */
-    int32_t joy_obj;    /* 0x1356430 value */
+    const uint8_t *window; /* 0x1356430 */
     const int32_t *state_135638c; /* 0x135638C */
     const char *chat_prompt; /* 0x5223A1 */
     const char *chat_clear;  /* 0x522471 */
@@ -4554,6 +5312,8 @@ typedef struct {
     int32_t (*tick)(void);
 } ow_mission_run_ops;
 
+void ow_mission_pause_poll(const ow_mission_run_globals *g,
+                           const ow_mission_run_ops *ops);
 int32_t ow_mission_run(const ow_mission_run_globals *g,
                              const ow_mission_run_ops *ops,
                              const ow_string_load_ops *sops);
@@ -4566,17 +5326,17 @@ int32_t ow_mission_run(const ow_mission_run_globals *g,
  * sound_play (state word 0x7A to 0xFA265C) with two
  * 0x4CD22C calls; command 0x11 builds the help path
  * (0x4CE368 into a 504-byte buffer with the
- * 0x524037 name, stack words 1/0), queries
- * 0x50150C with the 0x1356430 object, and calls
+ * 0x524037 name, stack words 1/0), reads the HWND
+ * at 0x1356430 as at 0x50150C, and calls
  * the GOG help ShellExecute thunk 0x4CE8B6 with
  * stack (result, buffer, 0xB, 0) - the two NOPs
  * after it in the GOG build are preserved as
- * inaction. Everything by VA. */
+ * inaction. */
 typedef struct {
     uint8_t *flag_b0;   /* 0xF850B0 */
     int32_t *sound_word; /* 0xFA265C */
     const char *chm_name; /* 0x524037 */
-    int32_t joy_obj;    /* 0x1356430 value */
+    const uint8_t *window; /* 0x1356430 */
 } ow_menu_globals;
 
 typedef struct {

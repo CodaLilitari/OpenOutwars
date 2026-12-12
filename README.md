@@ -16,9 +16,9 @@ https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
 
 ## Project status
 
-**Phase 2 is underway.** OpenOutwars includes replacement batches 1-142 and the fixes from [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 449 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
+**Phase 2 is underway.** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 746 of 787 functions as reimplemented through batch 170. The [Mik01 checks](docs/handoff.md#briefing-controls-and-landing) won in software and Direct3D with 717 hooks installed. The measured calls still reached four original mixer routines and [33 unresolved addresses during mission play](docs/handoff.md#measured-dependencies-after-batch-170). Live multiplayer remains unverified.
 
-All 19 Watcom suites passed with the GOG sine table. [Native Windows tests](docs/handoff.md#native-windows-mission-check) completed Mik01 in software and windowed Direct3D. The original game still supplies the terrain traversal at `0x4C8FD0`. Direct3D image parity and live two-player sessions remain open.
+All 19 Watcom suites passed with the GOG sine table. The [repaired terrain traversal](docs/handoff.md#hierarchy-walk-verification) matched the game's result and distance on 138,142 queries. With [original comparisons disabled](docs/handoff.md#running-without-original-comparisons), Mik01 finished in software and both tested [dgVoodoo2 Direct3D modes](docs/renderer.md#direct3d-on-dgvoodoo2). Direct3D image parity and live two-player sessions remain open.
 
 Under Wine, the production DLL ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
 
