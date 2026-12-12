@@ -6,11 +6,11 @@
  * the system one (standard DLL search order), forwards the single import,
  * and installs function hooks on process attach.
  *
- * Hooks install only when the host process is verifiably GOG 1.0 (PE
- * timestamp 0x35081BC4 and the expected bytes at every patch site);
- * otherwise the DLL only forwards. Everything it does is appended to
- * owhook.log beside the exe, because parity evidence has to be readable
- * after the fact. Set OW_CD_FINDER=gog to keep GOG's stub behaviour for
+ * The proxy only forwards if the host PE checks fail (GOG 1.0
+ * timestamp 0x35081BC4). Otherwise install_hooks checks each site
+ * separately and skips any whose bytes differ. The log beside the exe,
+ * owhook.log, records installation results and selected runtime events.
+ * Set OW_CD_FINDER=gog to keep GOG's stub behaviour for
  * the CD finder (always drive A:) instead of the restored original walk.
  *
  * Minimal own Win32 declarations instead of <windows.h>: the file stays

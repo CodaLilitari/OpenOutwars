@@ -2,9 +2,9 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Phase 2 is underway.** This branch includes batches 1-142 and corrections from the review of [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 450 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
+**Phase 2 is underway.** OpenOutwars includes replacement batches 1-142 and the fixes from [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 450 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
 
-All 19 Watcom suites passed with the GOG sine table. Controlled tests compared the mission loop, HUD text and player damage with the original routines. Under Wine, the production DLL also ran Single Mission through the menus with keyboard and mouse input. Selected software-rendered menus and the center HUD panel matched GOG pixel for pixel. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
+All 19 Watcom suites passed with the GOG sine table. Controlled tests compared the mission loop, HUD text and player damage with the original routines. Under Wine, the production DLL also ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
 
 ## Bring your own copy
 

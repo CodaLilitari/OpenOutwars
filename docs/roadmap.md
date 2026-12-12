@@ -20,7 +20,7 @@ The trial comparison classifies 246 changed functions. The runtime routines iden
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-This branch covers batches 1-142. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The [handoff](handoff.md) records the 19 Watcom suites, startup and controlled mission tests for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [interactive comparison](handoff.md#interactive-single-player-check) covers menu selection, movement, a sample of the software HUD and a manual mission exit under Wine.
+Phase 2 covers batches 1-142 so far. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The [handoff](handoff.md) records the 19 Watcom suites, startup and controlled mission tests for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [interactive comparison](handoff.md#interactive-single-player-check) covers menu selection, movement, a sample of the software HUD and a manual mission exit under Wine.
 
 ## Phase 3: modernise subsystems
 
