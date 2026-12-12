@@ -147,6 +147,24 @@ int main(void)
         ow_angle_wrap_i16(&one16);
         expect_i("wrap_i16 -5000", one16, -905, 0);
     }
+    {
+        /* The positive loop includes 2047. The negative loop can
+         * subsequently add 4095 back, including on the first element. */
+        static const int16_t input[] = {2047, 2048, 6142, 32767, -32768};
+        static const int16_t want[] = {2047, -2047, 2047, 7, -8};
+        size_t i;
+        for (i = 0; i < sizeof input / sizeof input[0]; ++i) {
+            int16_t scalar = input[i];
+            int16_t triple[3] = {0, 12, -34};
+            triple[0] = input[i];
+            ow_angle_wrap_i16(&scalar);
+            ow_angles_wrap_i16(triple);
+            expect_i("wrap_i16 boundary", scalar, want[i], 0);
+            expect_i("wrap3_i16 first angle", triple[0], want[i], 0);
+            expect_i("wrap3_i16 second angle", triple[1], 12, 0);
+            expect_i("wrap3_i16 third angle", triple[2], -34, 0);
+        }
+    }
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;

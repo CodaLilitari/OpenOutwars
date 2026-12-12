@@ -168,13 +168,14 @@ static int ray_tri(uint8_t *ray, const uint8_t *rec, int second,
     const uint8_t *grid = ray_ptr(ray, 0x50);
     double f0 = rf32(ray + 0x2C), f1 = rf32(ray + 0x30),
            f2 = rf32(ray + 0x34);
-    double d0 = rf32(ray + 0x38), d1 = rf32(ray + 0x3C),
-           d2 = rf32(ray + 0x40);
+    double e0 = rf32(ray + 0x38), e1 = rf32(ray + 0x3C),
+           e2 = rf32(ray + 0x40);
+    double nx = rd16s(tri), ny = rd16s(tri + 2), nz = rd16s(tri + 4);
     double hk = (double)rd16s(rec + (second ? 0x12 : 0x10)) * 4096.0;
-    float a = (float)((f0 + f1 + f2) + hk);
-    float b = (float)(hk + (d0 * f0 * (double)rd16s(tri)
-                            + d1 * f1 * (double)rd16s(tri + 2)
-                            + d2 * f2 * (double)rd16s(tri + 4)));
+    /* 0x4CB48C evaluates the same plane at both segment endpoints.
+     * The separate deltas at +0x44/+0x48 only interpolate u and v. */
+    float a = (float)((f2 * nz + f0 * nx) + f1 * ny + hk);
+    float b = (float)((e2 * nz + e0 * nx) + e1 * ny + hk);
     float t;
     int32_t iu, iv, lhs, rhs;
     wf32(ray, a);
@@ -238,7 +239,8 @@ int32_t ow_heightfield_cell_ray_test(uint8_t *ray)
                 }
                 return 1;
             }
-        } else if (cell2[0xE] & 1) {
+        }
+        if (cell2[0xE] & 1) {
             float t2 = 0.0f;
             if (ray_tri(ray, cell2, 1, &t2)) {
                 if (!hit || rf32(ray + 0x18) >= t2) {
@@ -2182,7 +2184,7 @@ int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
                         col_mat3(
                             ops, 0x4C6684,
                             crdp(g->mat_ptrs,
-                                 4 + (size_t)ti * 4),
+                                 (size_t)ti * 4),
                             loc + 0x48, loc + 0x6C);
                     }
                     cwr(mv, 8, CL(0x6C));
@@ -2336,7 +2338,7 @@ int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
                             col_mat3(
                                 ops, 0x4C6684,
                                 crdp(g->mat_ptrs,
-                                     4 + (size_t)ti * 4),
+                                     (size_t)ti * 4),
                                 loc + 0x9C, loc + 0xB4);
                         }
                         cwr(mv, 8, -CL(0xB4));

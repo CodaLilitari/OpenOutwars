@@ -470,7 +470,7 @@ static const ow_d3d_ops d3d_test_ops = {
     fake_set_dmode, fake_get_attached, fake_get_desc,
     fake_create_material, fake_get_handle, fake_material_set,
     fake_set_bg, fake_set_session_desc,
-    fake_dp_open, fake_dp_close, fake_get_sdesc,
+    fake_dp_open, fake_dp_close, NULL, fake_get_sdesc,
     fake_qi, fake_get_dev_caps,
     fake_msg_res, fake_msg_res3, fake_regs109,
     fake_get_client_rect, fake_client_to_screen, fake_get_dc,
@@ -887,14 +887,14 @@ static int32_t fake_get_desc(void *surf, void *desc)
     ((uint8_t *)desc)[1] = desc_byte1;
     return 0;
 }
-static int32_t msg3_which;
+static int32_t msg3_which, msg3_width, msg3_height, msg3_depth;
 static int32_t fake_msg_res3(int32_t which, int32_t a, int32_t b,
                              int32_t c)
 {
-    (void)a;
-    (void)b;
-    (void)c;
     msg3_which = which;
+    msg3_width = a;
+    msg3_height = b;
+    msg3_depth = c;
     return 0;
 }
 
@@ -972,11 +972,14 @@ static void flip112_cases(void)
     expect_i("fs mode w", dmode_w, 640);
     expect_i("fs mode bpp", dmode_bpp, 16);
     expect_i("fs attached", setclip_n, 1);
-    /* SetDisplayMode failure -> message 5 */
-    dmode_ret = (int32_t)0x80000123;
+    /* Native Mik01 on an isolated desktop: DDERR_UNSUPPORTEDMODE. */
+    dmode_ret = (int32_t)0x8876024E;
     msg3_which = 0;
     (void)ow_display_set_fullscreen(obj, &g, &ops);
     expect_i("fs fail msg5", msg3_which, 5);
+    expect_i("fs rejected width", msg3_width, 640);
+    expect_i("fs rejected height", msg3_height, 480);
+    expect_i("fs rejected depth", msg3_depth, 16);
     dmode_ret = 0;
     /* windowed twin */
     coop = 0;
@@ -2922,8 +2925,9 @@ int main(void)
         expect_i("palette edx", ren_conv_edx, 0x20);
         expect_i("palette ebx", ren_conv_ebx, 0x100);
         expect_i("palette ecx", ren_conv_ecx, 201);
-        expect_i("palette s0", ren_conv_s0, 202);
-        expect_i("palette s1", ren_conv_s1, 205);
+        /* 0x4FEE44 pushes the value loaded at 0x4FEE33 last. */
+        expect_i("palette s0 (52D428)", ren_conv_s0, 205);
+        expect_i("palette s1 (52D41C)", ren_conv_s1, 202);
         expect_i("palette s2", ren_conv_s2, 203);
         expect_i("palette s3", ren_conv_s3, 204);
 

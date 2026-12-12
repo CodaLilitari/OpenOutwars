@@ -2,9 +2,25 @@
 
 A reverse-engineering and reimplementation project for **Outwars** (SingleTrac / Microsoft, 1998), with the goal of running it natively and well on modern PCs, in the spirit of [OpenJKDF2](https://github.com/shinyquagsire23/OpenJKDF2).
 
-**Phase 2 is underway.** OpenOutwars includes replacement batches 1-142 and the fixes from [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 450 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
+## Mik01 on native Windows
 
-All 19 Watcom suites passed with the GOG sine table. Controlled tests compared the mission loop, HUD text and player damage with the original routines. Under Wine, the production DLL also ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
+[**Watch the full mission run**](https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88) · 1 minute, silent · [Test details and file hashes](docs/handoff.md#recorded-run)
+
+| Follow the beacons · 0:10 | Mission complete · 0:48 |
+| :---: | :---: |
+| [![The player crosses the valley as the HUD gives directions to the dropship](https://github.com/user-attachments/assets/4fb7d93f-daf0-45f0-b980-0b94ca33ef5d)](https://github.com/user-attachments/assets/4fb7d93f-daf0-45f0-b980-0b94ca33ef5d) | [![The dropship at Charlie with the Mission Complete message visible](https://github.com/user-attachments/assets/a8aa9139-27b4-4979-aa1a-ed444f2186b1)](https://github.com/user-attachments/assets/a8aa9139-27b4-4979-aa1a-ed444f2186b1) |
+
+The test driver supplied movement keys. The game triggered its own success countdown at the dropship, returned mission result `4` and exited normally. The recording uses the original software renderer at 640 × 480 with 439 OpenOutwars hooks active.
+
+https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
+
+## Project status
+
+**Phase 2 is underway.** OpenOutwars includes replacement batches 1-142 and the fixes from [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 449 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
+
+All 19 Watcom suites passed with the GOG sine table. [Native Windows tests](docs/handoff.md#native-windows-mission-check) completed Mik01 in software and windowed Direct3D. The original game still supplies the terrain traversal at `0x4C8FD0`. Direct3D image parity and live two-player sessions remain open.
+
+Under Wine, the production DLL ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
 
 ## Bring your own copy
 
@@ -57,7 +73,7 @@ Alongside the phases:
 
 ### Next steps
 
-1. Complete a mission normally on Windows. Compare the controls, messages, hit indicators and shutdown with GOG. [Handoff](docs/handoff.md#interactive-single-player-check)
+1. Repeat Mik01 from the menus with the normal DLL on Windows. Compare physical controls, messages, hit indicators, audio and shutdown with GOG. [Handoff](docs/handoff.md#native-windows-mission-check)
 2. Compare both original rendering modes during interactive play and test TCP/IP play between two GOG installations, including the CD/Spawn rule. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md)
 3. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)
 
@@ -92,7 +108,7 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 - **Andrei Kiralv** leads the project.
 - **Red** (Claude, by Anthropic) surveyed the binaries, documented game formats and rendering behavior, and built the inspection and asset tools.
 - **Muse Code** (powered by muse-wonder-full-1.0, by Meta) mapped the `.SPT` parser, classified trial differences, identified the Watcom release, and developed the Phase 2 replacement batches and their tests.
-- **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math, mission loading, rendering, motion conversion and build verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
+- **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math, terrain collision, mission loading, rendering, motion conversion and native Windows verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

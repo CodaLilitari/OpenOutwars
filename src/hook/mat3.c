@@ -53,9 +53,10 @@ static int32_t isqrt32(int32_t value)
     int32_t rem = value;
 
     for (;;) {
-        int32_t trial = rem - bit;
-        if (trial >= 0 && trial - root >= 0) {
-            rem = trial - root;
+        /* SUB/JL at 0x4C681C compares signed operands even on overflow.
+         * Test before subtracting, including when len2 wrapped negative. */
+        if (rem >= bit && rem - bit >= root) {
+            rem = rem - bit - root;
             root = (int32_t)((uint32_t)root >> 1) | bit;
         } else {
             root = (int32_t)((uint32_t)root >> 1);

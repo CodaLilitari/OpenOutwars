@@ -123,7 +123,7 @@ int32_t ow_vec3_distance(const int32_t a[3], const int32_t b[3]);
 /* vec.c: atan2 over the i16 table at 0x52D7A4 (513 entries), the
  * global-matrix premultiply, the float vertex transforms and projection
  * over the view globals (float matrix, offset, then centre/scale at
- * view[16..19]), and the angle wraps into [-0x7FF, 0x7FE]. */
+ * view[16..19]), and the two-pass angle wraps (2047 stays 2047). */
 int32_t ow_atan2_fixed(const int16_t *table, int32_t y, int32_t x);
 void ow_mat3_mul_global(const int32_t g[9], const int32_t m[9], int32_t out[9]);
 /* 0x4C6110 uses i32 input. Both offset transforms multiply by
@@ -1588,19 +1588,20 @@ int32_t ow_heightfield_point_test(const uint8_t *node,
 /* heightfield.c: heightfield_cell_ray_test (0x4CB48C). Works
  * entirely on the ray scratch block at 0xF8FF94: cell ptr +4,
  * int bounds +8..+0x14, outs t +0x18 / hit cell +0x1C, the
- * 8 floats at +0x2C.. (two vec3-ish groups and the u/v step
- * pair), grid ptr +0x50. Each present triangle (flag bit 0 at
- * +6 / +0xE) forms A = (f0+f1+f2) + h*4096 and B = h*4096 +
- * sum(dir_i * f_i * w_i) in x87 order; A < 0 or B >= 0 misses.
+ * 8 floats at +0x2C.. (two endpoints and the u/v step pair),
+ * grid ptr +0x50. Each present triangle (flag bit 0 at +6 /
+ * +0xE) evaluates dot(normal, point) + h*4096 at both endpoints
+ * to get A and B. A < 0 or B >= 0 misses.
  * t = A/(A-B) maps to cell-local u/v (fistp rounding), bounds
  * and the shifted diagonal test decide, and a hit records the
  * triangle base and t. The second layer (grid +0x1C bit 0,
- * cell +0x14) only runs when the first produced no hit or its
- * first triangle is absent, and replaces the hit when nearer
- * or equal. Returns 1 on any hit. */
+ * cell +0x14) tries its second triangle if its first misses or
+ * is absent, and replaces the hit when nearer or equal.
+ * Returns 1 on any hit. */
 int32_t ow_heightfield_cell_ray_test(uint8_t *ray);
 
-/* heightfield.c: hierarchy_raycast (0x4C8FD0, ret 0xC). Casts
+/* Disabled candidate. The production DLL retains the original walk.
+ * heightfield.c: hierarchy_raycast (0x4C8FD0, ret 0xC). Casts
  * the fixed-point segment p_ecx -> p_ebx against the node
  * hierarchy: transforms into node space (mat3 at node+0xB4,
  * origin dwords +0xEC..), normalizes the direction to 4.12 by
@@ -2990,6 +2991,7 @@ typedef struct {
     int32_t (*dp_open)(void *dp, const void *desc,
                        int32_t flags);
     int32_t (*dp_close)(void *dp);
+    int32_t (*dp_get_caps)(void *dp, void *caps, int32_t flags);
     int32_t (*get_session_desc)(void *dp, void *buf,
                                 int32_t *size);
     int32_t (*query_interface)(void *com, const void *iid,
@@ -3199,7 +3201,7 @@ int32_t ow_d3d_get_device_caps_4f06ec(uint8_t *obj,
  * the count at 0x52D3F0 re-read per iteration and
  * zeroed at the end), convert_palette_alloc
  * (0x4FEE24: forwards EAX palette, EDX 0x20, EBX 0x100,
- * ECX [0x52D2AC] and stack args [0x52D41C], [0x52D428],
+ * ECX [0x52D2AC] and stack args [0x52D428], [0x52D41C],
  * [0x52D420], [0x52D424] to 0x4FEDB8) and
  * pixel16_to_rgb (0x4E813C: 555 texel, or 565 when the
  * 0x1353045 byte is set, to 0x00RRGGBB with the low
@@ -3560,7 +3562,9 @@ uint8_t *ow_net_str_174_4f70b8(uint8_t *obj);
  * (reset/claim/bump helpers below, operator new
  * 0x18 + ctor 0x4F502C into obj+0x2C2C). Failures
  * release the DirectPlay object and zero
- * obj+0x2BC4/+0x0C/+0x14. Join additionally reads
+ * obj+0x2BC4/+0x0C/+0x14. On successful Open both host
+ * paths call GetCaps (+0x38) on inner+0x248 with flags
+ * zero before creating the local player. Join reads
  * the live session desc back (GetSessionDesc
  * +0x58, malloc'd) into the inner object fields. */
 int32_t ow_net_host(uint8_t *obj, const char *desc_name,

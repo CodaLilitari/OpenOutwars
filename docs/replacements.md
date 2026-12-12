@@ -144,13 +144,12 @@ are shadow-checked like entry 2, on one shared counter.
   (transposed differs), the i16 variant, normalize of (3,4,0) and of the
   zero vector (stays zero), and distance cases with exact expected
   values — all pass.
-- Live (copied GOG install): all six hooks install; the shadow check goes
-  live (`mat3 shadow checking live (first: mat3_mul_vec_t)`) with no
-  mismatch line in 75 s at the shell — but the shell calls these so
-  rarely (still under the 100-call summary) that, like entry 2, the bulk
-  verdict waits for a session that reaches 3D gameplay. The transcriptions
-  are short enough to audit line by line, which is the current basis for
-  trusting them.
+- `test_mat3.c` checks in-place normalization and signed overflow of
+  the squared length. The comparison at `0x4C681C` must precede the
+  subtraction. The shadow check saves the original input when the
+  output aliases it. The [native Mik01 runs](handoff.md#native-windows-mission-check)
+  reached 10,000 comparisons with zero mismatches across the shared
+  counter. That counter does not give a separate total for each entry.
 
 ## 5. Motion sampling — `0x415134`, `0x415578`, `0x414FE0`
 
@@ -199,23 +198,25 @@ matrix at `0xF8D2E0`), the float vertex transforms `vec3_xform_f16`
 (`0x4C6110`) over the view globals at `0xF8D310`, `vec3_project`
 (`0x4C623C`, perspective divide into +0x14/+0x18/+0x30 of its vertex
 struct), and the four angle wraps (`0x4C6290`/`0x4C6324`/`0x4C63A4`/
-`0x4C63DC`, by ±0xFFF steps into [−0x7FF, 0x7FE]).
+`0x4C63DC`). They subtract 0xFFF while the angle exceeds 2046,
+then add 0xFFF while it is below −2047. So 2047 returns to 2047.
 
 **Replacement:** `src/hook/vec.c`, transcribed from the disassembly
 (atan2's cases and exact full-turn behaviour at the origin, the float
 transforms' product order, the projection's zero-z guard). The original
 `atan2` indexes outside its table for exact negative full turns, which
 its i16 inputs cannot produce; the replacement returns the quarter turn
-there instead, as its comment says. Trampolines steal 5–10 whole
-instruction bytes per site; float results are shadow-compared bitwise.
+there instead, as its comment says. Both i16 entries (`0x4C6324`
+and `0x4C63DC`) need 19 bytes for the entire positive loop, including
+the branch back to +1. See `tools/tests/test_trampolines.py` for
+the instruction boundaries. Float results are compared bitwise.
 
 **Tested:** offline (`test_vec.exe`): atan2 over 17 cases against libm
 within the table quantum, global premultiply on a diagonal global,
 identity transforms, projection including the z==0 guard, and the wrap
-boundaries (2047 wraps round to itself, as in the original). Live: all
-ten hooks install next to the previous eight, the game stays healthy,
-and no shadow mismatch fired at the shell — the vec counters, like
-entry 2's, await 3D traffic for their bulk verdict.
+boundaries including the signed i16 extremes. The shared vector
+counter reached 100,000 calls with zero mismatches in the
+[native mission check](handoff.md#native-windows-mission-check).
 
 ## 6. The .ff archive batch — `0x4CD2D0`…`0x4CD7C0`
 
@@ -1359,39 +1360,29 @@ zeroing. Live: installs; all three are gameplay-gated.
 
 ## 38. `heightfield_cell_ray_test` — `0x4CB48C`
 
-**Original:** the per-cell half of `hierarchy_raycast`,
-working entirely in the ray scratch block at `0xF8FF94` (cell
-pointer, integer u/v bounds, eight floats, grid pointer, with
-t and the hit triangle written back at +0x18/+0x1C). Each
-present triangle forms A = (f0+f1+f2) + h·4096 and
-B = h·4096 + Σ dir_i·f_i·w_i in the x87's exact accumulation
-order (coefficients from the record words, constants at
-+0x10/+0x12); A < 0 or B ≥ 0 misses. t = A/(A−B) maps to
-cell-local u/v through fistp, then bounds and the shifted
-diagonal test (opposite inequalities per triangle, grid
-shifts at +0x19/+0x1B, flag bit 1 flips the u side) decide.
-Hits record the triangle base and t. The second layer (grid
-+0x1C bit 0, cell +0x14) runs only when the first produced no
-hit or its first triangle is absent — a bounds or diagonal
-miss in its first triangle exits outright — and replaces the
-recorded hit when nearer or equal.
+The scratch block at `0xF8FF94` holds two segment endpoints at
++0x2C and +0x38. For each present triangle, the game evaluates its
+plane at **both** endpoints. Each value is the dot product with
+the three signed normal words plus 4096 times the signed height
+at cell +0x10 or +0x12. The first value A is saved at +0. A < 0
+or B ≥ 0 misses. Otherwise t = A/(A−B). Only the interpolation
+of u and v uses the deltas at +0x44 and +0x48.
 
-**Replacement:** `src/hook/heightfield.c`
-(`ow_heightfield_cell_ray_test`), hooked with shadow-checking
-like the point test: ours runs on a copy of the scratch block,
-the original on the real one, and the return value plus the
-three outputs compare (ours are restored after). The plane
-sums are evaluated in double in the x87's order and rounded
-once to float where the original stores; u/v use
-round-to-nearest-even.
+`ow_heightfield_cell_ray_test` in `src/hook/heightfield.c` rounds
+the interpolated coordinates to nearest even, checks bounds and
+tests the shifted diagonal (grid +0x19/+0x1B, triangle flag bit 1
+reverses u). On each layer, try the second triangle if the first
+is absent or misses. Grid +0x1C bit 0 enables the second layer
+at cell +0x14. Its hit wins on equal or smaller t. The game stores
+t and the triangle pointer at ray +0x18 and +0x1C.
 
-**Tested:** offline over synthetic records: first- and
-second-triangle hits (exact t bits and recorded cell), the
-plane miss on B ≥ 0, and a nearer second-layer replacement.
-Live: installs shadow-checking; verdict counts accumulate in
-the log during play (collision queries are gameplay-gated from
-the shell). `hierarchy_raycast` itself, which fills the scratch
-block and DDAs the grid, remains.
+`test_heightfield.c` checks a sloped plane, B = 0, both diagonal
+sides, the second layer and the recorded t and pointer. With
+the original traversal, the old C code disagreed on 5,454 of the
+first 10,000 comparisons. The corrected code matched on the
+first 100,000 in each [native run with the full set of
+replacements](handoff.md#native-windows-mission-check).
+`dinput_proxy.c` compares the return value and all three outputs.
 
 ## 39. `hierarchy_raycast` — `0x4C8FD0`
 
@@ -1415,25 +1406,19 @@ hits share the children-enqueue tail. A sibling walk through
 `0xF90014` with the `0x4C85DC` sphere test covers the
 no-queue path.
 
-**Replacement:** `src/hook/heightfield.c`
-(`ow_hierarchy_raycast`), slot-transcribed: the local frame
-mirrors the original esp layout dword-for-dword so the many
-cross-referenced locals stay exact; mat3/sphere/clip calls go
-by VA, the queue push and the three dword getters
-(`0x4CC82C`/`0x4CC834`/`0x4DF86C`) fold into globals. Two
-documented divergences: local +0x170 (read by types 3/9 as a
-vector base) is never written in the original before those
-reads — the replacement zero-initializes the frame and falls
-back to the queue entry there; and the force-field sound
-height in the DDA keeps its slot value as written.
+**Disabled candidate.** `src/hook/dinput_proxy.c` leaves this entry
+with GOG. The C implementation in `src/hook/heightfield.c` pushes
+one root, decrements the depth there, then decrements it again
+at `queue_loop`. This skips the root before `queue_dispatch`. With
+the C traversal installed the idle player fell through the start of
+Mik01. Restoring the original traversal kept the player on the
+platform. The cell test in section 38 remains installed.
 
-**Tested:** offline smoke only (identity transform path:
-result block cleared, rounded length stored). The queue,
-handler and DDA paths are transcribed but not yet exercised
-offline — this is the largest single replacement so far and
-the honest next step is a shadow-check harness like the cell
-test's once a mission can be driven headlessly. Live:
-installs; collision casts are gameplay-gated from the shell.
+The identity case in `test_heightfield.c` checks the cleared result
+and rounded length without exercising the queued root. Before
+enabling the walk, test a queued root and its children, establish
+the source of the type 8 pointer read from `RS(0x234)` and compare
+box and grid contacts against the original on the same inputs.
 
 ## 40. Object spawning — `0x42244C`, `0x422754`, `0x422CFC`
 
@@ -2245,8 +2230,14 @@ Live: installs; motion loads are gameplay-gated.
     zeroes the count; textures_clear now reaches it
     through the hook. convert_palette_alloc is a
     pure forwarder into 0x4FEDB8 (EDX 0x20, EBX
-    0x100, ECX and four stack dwords from the
-    0x52D2AC/41C/420/424/428 globals, in push order).
+    0x100, ECX from 0x52D2AC). The converter
+    receives stack words from 0x52D428, 0x52D41C,
+    0x52D420 and 0x52D424 in that order. The load
+    into EDX at 0x4FEE33 precedes the push at
+    0x4FEE39, but the game pushes EDX last at
+    0x4FEE44. Reversing those first two arguments
+    changed the software image. See the [native
+    comparison](handoff.md#render-buffer-comparison).
     pixel16_to_rgb expands a 555 texel (565 when the
     0x1353045 byte is set) with zero-filled low bits;
     the register packing was verified against the
@@ -3902,7 +3893,7 @@ Live: installs; motion loads are gameplay-gated.
 
 116. **`net_host` / `net_join` + player helpers** -
     the DirectPlay session openers in `mission.c`
-    over new Open/Close/GetSessionDesc seam members:
+    use Open, Close, GetCaps and GetSessionDesc.
     DPSESSIONDESC2 fills (the app GUID is a pointer
     field at [obj+0x2BC8] - the movsd source is its
     pointee, caught by the new test), the failure
@@ -3912,8 +3903,14 @@ Live: installs; motion loads are gameplay-gated.
     local-player registration (reset/claim/bump
     helpers at 0x4F581C/44/7C plus the batch-#105
     slot writers). 0x4DB188, malloc/free and operator
-    new stay by VA. The 0x4DACEC host variant (frame
-    args into the desc) is read but not yet replaced.
+    new stay by VA. Both host variants (`0x4DAA60`,
+    `0x4DACEC`) call GetCaps at vtable +0x38 after
+    Open with inner +0x248 and flags 0. Join
+    (`0x4DAF7C`) reads the session description.
+    The increment at `0x4F5823` clears all eight
+    claim slots (+0x28 through +0x44). See
+    [the paired test](multiplayer.md#offline-session-test)
+    for the current host and guest checks.
 
     **Tested:** E_FAIL gate, desc fields/GUID copy,
     open flags, registration side effects (claim
@@ -4728,8 +4725,11 @@ Live: installs; motion loads are gameplay-gated.
     walkers (first child at +0x14/+0x38/+8),
     the type byte as ([node+2] >> 0x18), the
     neg/sub/neg depth idiom (= quot + z), and
-    the mat_ptrs+4 base of the transpose-back
-    loops. The exit read of the last work
+    the zero-based matrix stack at `0x1353058`.
+    Type 5 writes slot depth before incrementing.
+    Types 8 and 15 read slot depth − 1 first.
+    An extra four bytes here selected a stale or
+    null matrix. The exit read of the last work
     record's +0x10 through the saved slot is
     kept, initialised to NULL in the core
     (the original reads uninitialised stack
@@ -4742,15 +4742,15 @@ Live: installs; motion loads are gameplay-gated.
     (contact at the computed depth 38 with
     the negated plane normal), in
     test_heightfield (collide138_cases).
-    Full build green, 18 suites. Live
-    (hash-verified DLL): the hook installs
-    (437 distinct installs, no warnings),
-    game stayed up 30s at the shell; it fires
-    in mission physics, so the firing is not
-    yet live-verified. Symbols:
-    hierarchy_collide confirmed, collide_push
-    newly mapped (893 data rows, 446 of 490
-    mapped functions reimplemented).
+    The original batch passed 18 suites and
+    installed 437 hooks in a 30-second shell test.
+    `nested_contact` now checks that both leaf
+    types apply the child matrix before the
+    parent. See the [native Mik01 comparison](handoff.md#native-windows-mission-check)
+    for gameplay after the correction. The batch
+    confirmed hierarchy_collide and added collide_push
+    (893 data rows, 446 of 490 mapped functions
+    reimplemented at that point).
 
 139. **`mission_run` (`0x47916C`).** This runs the mission from
     briefing setup through the timed outcome. `0x47A7F2` tests
@@ -4925,5 +4925,5 @@ Live: installs; motion loads are gameplay-gated.
     damage hook, and no startup dialog. That test stopped in the
     shell. The later [mission comparison](handoff.md) records
     both the damage and the HUD queue paths, 440 hooks with the
-    GOG CD option, and the limits of those checks. The map has
+    GOG CD option, and the limits of those checks. At PR #2 the map had
     893 data rows and 450 of 490 functions marked as reimplemented.
