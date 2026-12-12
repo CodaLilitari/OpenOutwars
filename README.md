@@ -4,7 +4,7 @@ A reverse-engineering and reimplementation project for **Outwars** (SingleTrac /
 
 **Phase 2 is underway.** This branch includes batches 1-142 and corrections from the review of [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [GOG symbol map](symbols/outwars_gog_1.00.csv) has 893 data rows and 490 functions. Of those functions, 450 have a direct replacement marked `reimplemented src/`. The 32-bit hook DLL runs replacements inside the original game.
 
-All 18 Watcom suites passed with the GOG sine table. Batch 142 re-enabled the HUD message hook. Interactive mission loading and HUD behavior still need verification. See the [test results and open issues](docs/handoff.md) and [replacement ledger](docs/replacements.md).
+All 19 Watcom suites passed with the GOG sine table. Controlled single-player tests exercised the mission loop, HUD text and player damage against the original routines. Both launch paths reached the requested mission result and exited cleanly. Real input, visual fidelity and multiplayer remain open. See the [test results and open issues](docs/handoff.md) and [replacement ledger](docs/replacements.md).
 
 ## Bring your own copy
 
@@ -57,7 +57,7 @@ Alongside the phases:
 
 ### Next steps
 
-1. Verify the briefing with real input, then compare HUD messages with the original during a mission. [Handoff](docs/handoff.md)
+1. Use the production DLL to select a mission in the menu, check input and compare the visible HUD with the original. [Handoff](docs/handoff.md)
 2. Compare both original rendering modes during interactive play and test TCP/IP play between two GOG installations, including the CD/Spawn rule. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md)
 3. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)
 

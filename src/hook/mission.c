@@ -1690,7 +1690,7 @@ void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
             sound_word_hi, 0);
     ms_regs(ops, 0x4B63B4, *g->sound_state,
             (int32_t)(uintptr_t)name, 0, 0);
-    setup[0x5D] = (uint8_t)ops->mission_load_text();
+    setup[0x5D] = (uint8_t)ops->mission_run();
     ops->call0(0x4D3F64); /* textures_clear */
     ops->call0(0x46D6B8);
     ms_regs(ops, 0x4EE4AC, g->display, 0, sound_word_hi, 0x10);
@@ -1898,7 +1898,7 @@ static void act_show_text(const char *text, const ow_action_globals *g,
 {
     const char *pct = ow_strrchr(text, '%');
     if (pct == NULL) {
-        ops->hud_show_text(text, 0x25);
+        ops->hud_broadcast_text(text, 0x25);
         return;
     }
     {
@@ -1927,7 +1927,7 @@ static void act_show_text(const char *text, const ow_action_globals *g,
         for (s = pct + 2; *s && n < sizeof out - 1; s++)
             out[n++] = *s;
         out[n] = 0;
-        ops->hud_show_text(out, 0x25);
+        ops->hud_broadcast_text(out, 0x25);
     }
 }
 
@@ -1957,7 +1957,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[0], 0x32);
                 act_end_sound(g, ops, g->end_wavs[1], 0x38);
                 ops->load_string(0x6E8D, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0x32);
+                ops->hud_broadcast_text(endbuf, 0x32);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
                 ops->call0(0x436764);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
@@ -1966,11 +1966,11 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[2], 0x32);
                 act_end_sound(g, ops, g->end_wavs[3], 0x36);
                 ops->load_string(0x6E90, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0);
+                ops->hud_broadcast_text(endbuf, 0);
             }
         } else {
             ops->load_string(0x6E91, endbuf, 0x80);
-            ops->hud_show_text(endbuf, 0x2D0);
+            ops->hud_broadcast_text(endbuf, 0x2D0);
             act_regs(ops, 0x47AC6C, 4, 0x2D0, 0, 0);
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
@@ -1993,7 +1993,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[4], 0x32);
                 act_end_sound(g, ops, g->end_wavs[5], 0x38);
                 ops->load_string(0x6E8F, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0x32);
+                ops->hud_broadcast_text(endbuf, 0x32);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
                 ops->call0(0x436764);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
@@ -2002,13 +2002,13 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[6], 0x32);
                 act_end_sound(g, ops, g->end_wavs[7], 0x36);
                 ops->load_string(0x6E8E, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0);
+                ops->hud_broadcast_text(endbuf, 0);
             }
         } else {
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
             ops->load_string(0x6E92, endbuf, 0x80);
-            ops->hud_show_text(endbuf, 0x2D0);
+            ops->hud_broadcast_text(endbuf, 0x2D0);
             act_regs(ops, 0x47AC6C, 5, 0x2D0, 0, 0);
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
@@ -2023,7 +2023,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
     if (p0 == 2) { /* bonus reached */
         st[0x7A] = (uint8_t)(st[0x7A] + 1);
         ops->load_string(0x6E93, endbuf, 0x80);
-        ops->hud_show_text(endbuf, 0);
+        ops->hud_broadcast_text(endbuf, 0);
         rec[4] = 8;
     }
 }
@@ -4493,8 +4493,8 @@ int32_t ow_net_leader_4367cc(int32_t player,
     return rank;
 }
 
-/* player_each_471c2c (0x471C2C) - see header. */
-void ow_player_each_471c2c(int32_t param, uint8_t *records,
+/* hud_broadcast_text (0x471C2C) - see header. */
+void ow_hud_broadcast_text(int32_t param, uint8_t *records,
                            const ow_sound_ops *ops)
 {
     int32_t i;
@@ -5277,11 +5277,15 @@ int32_t ow_net_session_update(uint8_t *obj,
 {
     ow_cb_args a;
     uint8_t *inner;
-    int32_t probe;
+    /* 0x4DA91F..29 passes ESP after reserving 0x84 bytes. Even offline,
+     * the initializer writes through EAX before the session gate. */
+    uint8_t frame[0x84];
+    int32_t init_result;
     memset(&a, 0, sizeof a);
-    probe = ops->call_regs(0x50C660, &a);
+    a.eax = (int32_t)(uintptr_t)frame;
+    init_result = ops->call_regs(0x50C660, &a);
     if (*(int32_t *)(obj + 0x14) == 0)
-        return probe;
+        return init_result;
     inner = (uint8_t *)(uintptr_t)*(int32_t *)(obj + 0x2BD4);
     *(int32_t *)(obj + 0x2BD8) = 0x50;
     *(int32_t *)(obj + 0x2C00) = *(int32_t *)(inner + 0x64);
@@ -5786,7 +5790,7 @@ int32_t ow_comet_spawn(const int32_t *mission_global,
     return ops->call_regs(0x4AA084, &a);
 }
 
-/* batch 121: hud_show_text (0x471C5C), transcribed
+/* batch 121: player_take_hit (0x471C5C), transcribed
  * over its stack frame (the [esp+0x1A] dword and
  * [esp+0x1C] word alias, zero-initialised here where
  * the original leaves the high bytes as stack
@@ -5824,10 +5828,10 @@ static int32_t hud_va(const ow_sound_ops *ops, uint32_t va,
     return ops->call_regs(va, &a);
 }
 
-int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
+int32_t ow_player_take_hit(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
                          int32_t *view,
-                         const ow_hud_globals *g,
+                         const ow_hit_globals *g,
                          const ow_sound_ops *ops)
 {
     uint8_t fr[0x24];
@@ -5855,7 +5859,7 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         if (mode != -4)
             return eax;
         unit[0x461A] = 0x3C;
-        return eax;
+        return (int32_t)(uintptr_t)unit; /* 0x471CE7 */
     }
     if (view != NULL) {
         int32_t ang;
@@ -5976,7 +5980,8 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
     (void)hud_va(ops, 0x441754,
                  (int32_t)(uintptr_t)(unit + 0x56C), 9,
                  (int32_t)hud_rd32(unit, 0x4602) >> 16, -1);
-    if (((int32_t)hud_rd32(unit, 0x1E) >> 16) > 0)
+    eax = (int16_t)hud_rd16(unit, 0x20); /* 0x471FED..F9 */
+    if (eax > 0)
         return eax;
     if (unit[0x4B] == 0) {
         *g->g_fa265c = 0x4E;
@@ -5992,8 +5997,8 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         int32_t active = hud_va(ops, 0x455578, 0, 0, 0, 0);
         if ((active & 0xFF) != 0) {
             hud_wr16(unit, 0x4610, 0xA);
-            *g->g_748510 =
-                (int32_t)(hud_rd32(unit, 0x44) >> 24);
+            /* 0x472071 uses SAR, preserving the -1 sentinel. */
+            *g->g_748510 = (int32_t)(int8_t)unit[0x47];
         } else {
             hud_wr16(unit, 0x4610, 0x1F4);
         }
@@ -6821,7 +6826,7 @@ void ow_net_probe_providers(uint8_t *obj,
     }
 }
 
-/* mission_load_text (0x47916C), batch 139 - see owhook.h.
+/* mission_run (0x47916C), batch 139 - see owhook.h.
  * LB(off) is the 0x954B74 listbox block (object pointer
  * passed by value is lb+0x1C), Q(off) the 0x9549F0
  * queue block, S29/S76 the small state blocks; the
@@ -6844,7 +6849,7 @@ static void lt_wrp(uint8_t *p, size_t at, const void *v)
     memcpy(p + at, &x, 4);
 }
 
-static int32_t lt_call(const ow_load_text_ops *ops, uint32_t va,
+static int32_t lt_call(const ow_mission_run_ops *ops, uint32_t va,
                        int32_t eax, int32_t edx, int32_t ebx,
                        int32_t ecx)
 {
@@ -6857,7 +6862,7 @@ static int32_t lt_call(const ow_load_text_ops *ops, uint32_t va,
     return ops->call_regs(va, &a);
 }
 
-static int32_t lt_call_s(const ow_load_text_ops *ops,
+static int32_t lt_call_s(const ow_mission_run_ops *ops,
                          uint32_t va, int32_t eax, int32_t edx,
                          int32_t ebx, int32_t ecx,
                          const int32_t *stack, int n)
@@ -6875,8 +6880,8 @@ static int32_t lt_call_s(const ow_load_text_ops *ops,
 }
 
 struct lt_ctx {
-    const ow_load_text_globals *g;
-    const ow_load_text_ops *ops;
+    const ow_mission_run_globals *g;
+    const ow_mission_run_ops *ops;
     const ow_string_load_ops *sops;
     uint8_t *loc;
 };
@@ -6960,7 +6965,7 @@ static void lt_leader_lines(struct lt_ctx *c, size_t bufoff)
 
 /* 0x47AA82 and 0x47AAED: both calls preserve the output pointer
  * in EDX. The player lookup supplies EAX for 0x474CC0. */
-static void lt_player_view(const ow_load_text_ops *ops, uint8_t *out)
+static void lt_player_view(const ow_mission_run_ops *ops, uint8_t *out)
 {
     int32_t edx = (int32_t)(uintptr_t)out;
     int32_t player;
@@ -6969,8 +6974,8 @@ static void lt_player_view(const ow_load_text_ops *ops, uint8_t *out)
     (void)lt_call(ops, 0x474CC0, player, edx, 0, 0);
 }
 
-int32_t ow_mission_load_text(const ow_load_text_globals *g,
-                             const ow_load_text_ops *ops,
+int32_t ow_mission_run(const ow_mission_run_globals *g,
+                             const ow_mission_run_ops *ops,
                              const ow_string_load_ops *sops)
 {
     uint8_t loc[0x8B8];
@@ -7917,6 +7922,15 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
         return err;
 
     ops->call0(0x4CDA34);
+    /* GOG 0x4CDA49 stores the button count. Failed initialization at
+     * 0x50FD38 releases constructed interfaces without clearing the
+     * slots, so the destructor at 0x50FCE4 would release them again.
+     * A zero button count alone does not establish failure. */
+    if (*g->mouse_buttons == 0 && g->mouse[0x27C / 4] == 0 &&
+        g->mouse[0x278 / 4] == 0) {
+        g->mouse[0] = 0;
+        g->mouse[1] = 0;
+    }
     r = ld_regs(ops, 0x4D99A0, 0, 0, 0, 0);
     *g->imm_ctx = ops->imm_associate(r);
     /* 0x48BBAC..0x48BBB8: the second getter preserves the size

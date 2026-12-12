@@ -126,12 +126,10 @@ int32_t ow_vec3_distance(const int32_t a[3], const int32_t b[3]);
  * view[16..19]), and the angle wraps into [-0x7FF, 0x7FE]. */
 int32_t ow_atan2_fixed(const int16_t *table, int32_t y, int32_t x);
 void ow_mat3_mul_global(const int32_t g[9], const int32_t m[9], int32_t out[9]);
-void ow_vec3_xform_f(const float *view, const float in[3], float out[3]);
-void ow_vec3_xform_f_off(const float *view, const float in[3], float out[3]);
-/* vec.c: vec3_xform_f16 (0x4C5FF8) - plain view matrix times
- * (i16 input + view[9..11] offset), rows accumulated
- * (x*m0 + y*m1) + z*m2; not the transpose order of
- * ow_vec3_xform_f_off, despite the shared offset. */
+/* 0x4C6110 uses i32 input. Both offset transforms multiply by
+ * the same matrix rows after adding view[9..11] (0x4C6084, 0x4C5FF8). */
+void ow_vec3_xform_f(const float *view, const int32_t in[3], float out[3]);
+void ow_vec3_xform_f_off(const float *view, const int32_t in[3], float out[3]);
 void ow_vec3_xform_f16(const float *view, const int16_t in[3],
                        float out[3]);
 void ow_vec3_project(const float *proj, float v[13]);
@@ -2028,7 +2026,7 @@ typedef struct {
     void (*world_load_ramps)(const void *world_struct,
                              const char *gpc_path,
                              const char *rpc_path);   /* 0x4EC994 */
-    int32_t (*mission_load_text)(void);              /* 0x47916C */
+    int32_t (*mission_run)(void);              /* 0x47916C */
 } ow_mission_start_ops;
 
 void ow_mission_start(uint8_t *setup,
@@ -2097,7 +2095,7 @@ typedef struct {
     int32_t (*net_mode)(void);          /* 0x4556F8 */
     int32_t (*net_local_player)(void);  /* 0x455610 */
     void (*load_string)(uint32_t id, char *buf, int32_t size);
-    void (*hud_show_text)(const char *text, int32_t edx);
+    void (*hud_broadcast_text)(const char *text, int32_t edx);
 } ow_action_ops;
 
 /* mission.c: triggers_update (0x4843FC), the per-frame mission
@@ -2207,8 +2205,8 @@ typedef struct {
  * mapped) - EAX player: 0 when the player is
  * inactive (0x455704) or another active player's
  * 0x436BEC score beats theirs, 2 on a tie for the
- * lead, else 1. player_each_471c2c (0x471C2C) -
- * EAX forwarded in EDX to 0x4740E4 for every one
+ * lead, else 1. hud_broadcast_text (0x471C2C) -
+ * EAX text pointer forwarded in EDX to 0x4740E4 for every one
  * of the 8 player records (records base param)
  * whose byte at +0x10 is set; returns through the
  * previous function's epilogue in the game. */
@@ -2216,7 +2214,7 @@ int32_t ow_net_leader_4367cc(int32_t player,
                              const ow_sound_ops *ops);
 
 
-void ow_player_each_471c2c(int32_t param, uint8_t *records,
+void ow_hud_broadcast_text(int32_t param, uint8_t *records,
                            const ow_sound_ops *ops);
 
 int32_t ow_sound_play_named(const char *path, int32_t slot,
@@ -3540,8 +3538,9 @@ int32_t ow_time_now_us(const ow_time_globals *g,
  * +0x54/+0x58/+0x64, string pointers +0x74/+0xF4,
  * the combined +0x5C/+0x60 pair, +0x68/+0x70) and
  * SetSessionDesc (vtable +0x7C on [obj+0x2BC4]).
- * The Watcom stack probe at 0x50C660 is kept by VA
- * because the gated early return leaks its result.
+ * 0x50C660 initializes a local 0x84-byte error frame before
+ * the gate. Its EAX result on early return is register residue,
+ * never a pointer to dereference after the frame is gone.
  * The string accessors beside it copy EDX through
  * lstrcpyA into +0xF4/+0x174 and return those
  * field pointers. */
@@ -3630,9 +3629,9 @@ uint8_t *ow_particle_spawn(const int32_t *pos, int32_t size,
 int32_t ow_comet_spawn(const int32_t *mission_global,
                        const ow_sound_ops *ops);
 
-/* mission.c: hud_show_text (0x471C5C) - the per-unit
- * HUD state machine over the fixed-point fields at
- * unit+0x4602.. Transcribed over an exact model of
+/* mission.c: player_take_hit (0x471C5C) - the per-unit
+ * damage handler for health (+0x20), armor (+0x4604)
+ * and hit effects. Transcribed over a model of
  * its overlapping stack frame ([esp+0x1A] dword /
  * [esp+0x1C] word alias); see the batch-121 ledger
  * entry for the flow. */
@@ -3644,12 +3643,12 @@ typedef struct {
     int32_t *g_fa2684;             /* 0xFA2684 */
     uint8_t *g_fa2730;             /* 0xFA2730 */
     int32_t *g_748510;             /* 0x748510 */
-} ow_hud_globals;
+} ow_hit_globals;
 
-int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
+int32_t ow_player_take_hit(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
                          int32_t *view,
-                         const ow_hud_globals *g,
+                         const ow_hit_globals *g,
                          const ow_sound_ops *ops);
 char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
                                const ow_lstrcpy_ops *ops);
@@ -4500,18 +4499,18 @@ int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
                              const ow_collide_globals *g,
                              const ow_collide_ops *ops);
 
-/* mission.c: mission_load_text (0x47916C), batch 139 -
- * the briefing screen run: five header strings, the
+/* mission.c: mission_run (0x47916C), batch 139 -
+ * mission loop with briefing setup: five header strings, the
  * textbox at the frame base and the listbox at
  * 0x954B90, the misn\<name>a.txt load with the
  * undefa.txt fallback (sprintf 0x4EE38A by VA), the
  * per-mode (0x4556F8) intro lines and voice clips,
- * then the endless frame loop: the 0x954A00 timed
+ * then the mission frame loop: the 0x954A00 timed
  * event queue (8-byte entries, byte result at
  * 0x954A24, shifted down on expiry) gates the exit
- * tail; the loop body is net-state chatter, the
- * resolution-driven listbox toggle, sound triggers
- * and the render tail. Returns the queue result
+ * tail. The loop polls input, advances the simulation
+ * (0x433F70) when active, and draws (0x4DF338).
+ * Returns the queue result
  * byte. Slot-transcribed over the 0x8B8 frame; the
  * string_load uses the C core with the current
  * handle. Other calls use VAs (0x4E1444 through the
@@ -4545,17 +4544,17 @@ typedef struct {
     const char *chat_prompt; /* 0x5223A1 */
     const char *chat_clear;  /* 0x522471 */
     const char *snd[18];
-} ow_load_text_globals;
+} ow_mission_run_globals;
 
 typedef struct {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
     int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
                                const int32_t vals[6]);
     int32_t (*tick)(void);
-} ow_load_text_ops;
+} ow_mission_run_ops;
 
-int32_t ow_mission_load_text(const ow_load_text_globals *g,
-                             const ow_load_text_ops *ops,
+int32_t ow_mission_run(const ow_mission_run_globals *g,
+                             const ow_mission_run_ops *ops,
                              const ow_string_load_ops *sops);
 
 /* spt.c: main_menu_event_handler (0x4B6E9C), batch
@@ -4614,7 +4613,7 @@ void ow_main_menu_event_handler(int32_t arg0,
  * 0xA04608, alloc/read/entities/free, fog from the
  * world fields like mission_start, units_load
  * with the never-set local flag byte, ramps, the
- * oasis04/05/07 remap, mission_load_text, and the
+ * oasis04/05/07 remap, mission_run, and the
  * one-time audio init loop 0..28). Returns the
  * display error word, else 0 (the intro tail's
  * ECX residue collapses to 0). The FA265C word
@@ -4631,6 +4630,8 @@ typedef struct {
     int32_t display_obj;      /* 0x1356390 value */
     int32_t display_dev;      /* 0x1353B38 value */
     int32_t *imm_ctx;         /* 0xF8472C */
+    uint32_t *mouse;          /* 0x1355EE0, DirectInput object */
+    const uint32_t *mouse_buttons; /* 0xFA2B4C, 0x4F3A04 result */
     uint8_t *cd_flag;         /* 0x1285594 */
     const char *gry_name;     /* 0x523329 */
     int32_t *sound_word;      /* 0xFA265C */

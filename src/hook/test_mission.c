@@ -318,12 +318,36 @@ static int dump_load(const char *path)
 
 static void psf_cases(void);
 static void queue_cases(void);
+static void smalls_cases(void);
+static void snd84_cases(void);
+static void strload_cases(void);
+static void eve86_cases(void);
+static void snd88_cases(void);
+static void snd89_cases(void);
+static void sp90_cases(void);
+static void misc91_cases(void);
+static void sln93_cases(void);
+static void stat94_cases(void);
+static void rst103_cases(void);
+static void fwd104_cases(void);
+static void find105_cases(void);
+static void sel106_cases(void);
+static void snd107_cases(void);
+static void nuke108_cases(void);
+static void sess115_cases(void);
+static void host116_cases(void);
+static void init119_cases(void);
+static void spawn120_cases(void);
+static void hit121_cases(void);
+static void lead99_cases(void);
 static void assets122_cases(void);
 static void snd123_cases(void);
 static void snd124_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
-static void loadtext139_cases(void);
+static void addr130_cases(void);
+static void probe133_cases(void);
+static void run139_cases(void);
 static void loadscr141_cases(void);
 
 int main(int argc, char **argv)
@@ -469,7 +493,7 @@ int main(int argc, char **argv)
     host116_cases();
     init119_cases();
     spawn120_cases();
-    hud121_cases();
+    hit121_cases();
     assets122_cases();
     snd123_cases();
     snd124_cases();
@@ -482,7 +506,7 @@ int main(int argc, char **argv)
     sln93_cases();
     sp90_cases();
     snd88_cases();
-    loadtext139_cases();
+    run139_cases();
     loadscr141_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
@@ -844,11 +868,11 @@ static void ms_ramps(const void *ws, const char *gpc, const char *rpc)
 {
     ms_tok("ramps:%d|%s|%s;", ws == (const void *)ms_wstruct, gpc, rpc);
 }
-static int32_t ms_text(void) { ms_tok("text;"); return 0xAB; }
+static int32_t ms_run(void) { ms_tok("run;"); return 0xAB; }
 static const ow_mission_start_ops ms_ops = {
     ms_call0, ms_regs, ms_net, ms_alloc, ms_read, ms_ent, ms_free,
     ms_foge, ms_fogc, ms_fogr, ms_fogf, ms_assets, ms_units, ms_ramps,
-    ms_text
+    ms_run
 };
 
 static void put32(uint8_t *base, size_t off, uint32_t v)
@@ -900,7 +924,7 @@ void mstart_cases(void)
         "assets;units;r:4ec950,W;"
         "ramps:1|STRUCTS\\oasis05.GPC|STRUCTS\\oasis05.RPC;c0:435668;"
         "r:4f70d8,222,3,0,0;r:4da91c,444,0,0,0;r:4b3544,111,rpc;"
-        "r:4b34e4,111,-5,300,0;r:4b63b4,111,oasis04;text;c0:4d3f64;"
+        "r:4b34e4,111,-5,300,0;r:4b63b4,111,oasis04;run;c0:4d3f64;"
         "c0:46d6b8;r:4ee4ac,333,0,300,16;r:4efabc,333,0,480,0;"
         "r:4eed54,333,640,480,16;r:4b3544,111,0,26,0;"
         "r:4b679c,111,1,26,0;r:4b34e4,111,1,26,0;r:4f70d8,222,1,0,0;"
@@ -910,7 +934,7 @@ void mstart_cases(void)
     expect_str("mstart gpc path", ms_gpc, "STRUCTS\\oasis05.GPC");
     expect_i("mstart float clamped", (int32_t)get32(ms_world, 0x3BB8),
              0x3F800000);
-    expect_i("mstart setup text byte", ms_setup_buf[0x5D], 0xAB);
+    expect_i("mstart mission result byte", ms_setup_buf[0x5D], 0xAB);
     expect_i("mstart world byte copy", ms_fbyte, 0x5A);
 }
 
@@ -3446,6 +3470,19 @@ static char *fake_strcpy115(char *dst, const char *src)
 }
 static const ow_lstrcpy_ops sess_strcpy_ops = { fake_strcpy115 };
 
+static int sess_frame_count;
+static int32_t fake_sess_frame(uint32_t addr, ow_cb_args *a)
+{
+    uint8_t *frame = (uint8_t *)(uintptr_t)a->eax;
+    expect_i("session error frame init", addr, 0x50C660);
+    expect_i("session writable frame", frame != NULL, 1);
+    if (frame != NULL) {
+        memset(frame, 0, 0x84);
+        ++sess_frame_count;
+    }
+    return 0x600D;
+}
+
 static void sess115_cases(void)
 {
     static uint8_t obj[0x2C40];
@@ -3453,7 +3490,8 @@ static void sess115_cases(void)
     ow_d3d_ops ops;
     memset(&ops, 0, sizeof ops);
     ops.set_session_desc = fake_set_session_desc;
-    ops.call_regs = fake_snd_regs;
+    ops.call_regs = fake_sess_frame;
+    sess_frame_count = 0;
     memset(obj, 0, sizeof obj);
     memset(inner, 0, sizeof inner);
     *(int32_t *)(inner + 0x54) = 0x51;
@@ -3465,12 +3503,11 @@ static void sess115_cases(void)
     *(int32_t *)(inner + 0x70) = 0x55;
     *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
     *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
-    snd_pos = 0;
-    snd_retq[0] = 0x600D;
-    expect_i("sess gated probe ret",
+    expect_i("sess gated init ret",
              ow_net_session_update(obj, &ops), 0x600D);
     *(int32_t *)(obj + 0x14) = 1;
     expect_i("sess ret", ow_net_session_update(obj, &ops), 0);
+    expect_i("session frames before and after gate", sess_frame_count, 2);
     expect_i("sess size", *(int32_t *)(obj + 0x2BD8), 0x50);
     expect_i("sess f64", *(int32_t *)(obj + 0x2C00), 0x53);
     expect_i("sess f58", *(int32_t *)(obj + 0x2BDC), 0x52);
@@ -3809,9 +3846,10 @@ static void spawn120_cases(void)
              *(uint16_t *)(comet_def_seen + 0x42), 0x7D00);
 }
 
-/* batch 121: hud_show_text gates + a mid path */
+/* batch 121: player_take_hit gates + a mid path */
 static uint32_t hud_vas[24];
 static int hud_n;
+static int hud_net_active;
 static int32_t hud_regs(uint32_t va, ow_cb_args *a)
 {
     (void)a;
@@ -3821,7 +3859,7 @@ static int32_t hud_regs(uint32_t va, ow_cb_args *a)
     if (va == 0x456EA4)
         return 0xEA4;
     if (va == 0x455578)
-        return 0;
+        return hud_net_active;
     return 0;
 }
 static int hud_has_va(uint32_t va)
@@ -3833,7 +3871,7 @@ static int hud_has_va(uint32_t va)
     return 0;
 }
 
-static void hud121_cases(void)
+static void hit121_cases(void)
 {
     static uint8_t unit[0x4800];
     static uint8_t pool[0x12C0];
@@ -3841,7 +3879,7 @@ static void hud121_cases(void)
     static const double k667 = 0.667;
     static const int16_t atab[513];
     ow_particle_globals pg;
-    ow_hud_globals g;
+    ow_hit_globals g;
     ow_sound_ops ops;
     int32_t view;
     int32_t fa265c = 0, fa2684 = 0, g748510 = 0;
@@ -3861,64 +3899,76 @@ static void hud121_cases(void)
     memset(pool, 0, sizeof pool);
     memset(kinds, 0, sizeof kinds);
     /* mode -3: direct helper */
-    expect_i("hud mode -3",
-             ow_hud_show_text(unit, 0, -3, 0, NULL, &g, &ops),
+    expect_i("hit mode -3",
+             ow_player_take_hit(unit, 0, -3, 0, NULL, &g, &ops),
              0xEA4);
     /* mode -4: duration stamp (needs gates open) */
     *(int32_t *)(unit + 0x1E) = 0x00010000;
-    expect_i("hud mode -4 ret",
-             ow_hud_show_text(unit, 0, -4, 0, NULL, &g, &ops), -4);
-    expect_i("hud mode -4 stamp", unit[0x461A], 0x3C);
+    expect_i("hit mode -4 ret",
+             ow_player_take_hit(unit, 0, -4, 0, NULL, &g, &ops),
+             (int32_t)(uintptr_t)unit);
+    expect_i("hit mode -4 stamp", unit[0x461A], 0x3C);
     /* busy gate */
     unit[0x462B] = 1;
-    expect_i("hud busy gate",
-             ow_hud_show_text(unit, 0, 2, 0, NULL, &g, &ops), 2);
+    expect_i("hit busy gate",
+             ow_player_take_hit(unit, 0, 2, 0, NULL, &g, &ops), 2);
     unit[0x462B] = 0;
     /* mid path: mode 2, no view, quiet fields */
     hud_n = 0;
     memset(unit, 0, sizeof unit);
     *(int32_t *)(unit + 0x1E) = 0x00010000;
     *(int32_t *)(unit + 0x4602) = 0x00010000;
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud aa stamp", *(uint16_t *)(unit + 0xAA), 0x258);
-    expect_i("hud tail 1754", hud_has_va(0x441754), 1);
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hit aa stamp", *(uint16_t *)(unit + 0xAA), 0x258);
+    expect_i("hit tail 1754", hud_has_va(0x441754), 1);
     /* the [unit+0x20] word sub zeroes the [1E] high
      * word, so flow reaches the net_game_active tail */
-    expect_i("hud net branch", hud_has_va(0x455578), 1);
-    expect_i("hud word4610",
+    expect_i("hit net branch", hud_has_va(0x455578), 1);
+    expect_i("hit word4610",
              *(uint16_t *)(unit + 0x4610), 0x1F4);
-    expect_i("hud shown flag", unit[0x75], 1);
+    expect_i("hit shown flag", unit[0x75], 1);
+
+    /* 0x47206E..74 sign-extends the byte at +0x47 on a network death. */
+    memset(unit, 0, sizeof unit);
+    unit[0x20] = 1;
+    unit[0x47] = 0xFF;
+    hud_net_active = 1;
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    hud_net_active = 0;
+    expect_i("hit network delay", getw(unit, 0x4610), 10);
+    expect_i("hit network signed id", g748510, -1);
 
     /* Keep the unit alive across all three hits to isolate the hit particle
      * from the other particles emitted on the death path. */
     memset(unit, 0, sizeof unit);
     memset(pool, 0, sizeof pool);
     putw(unit, 0x20, 8);
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud disabled hit particle", pool[0], 0);
+    expect_i("surviving hit returns remaining health",
+             ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops), 6);
+    expect_i("hit disabled hit particle", pool[0], 0);
 
     kinds[0x0C * 0x18 + 0x16] = 1;
     kinds[0x0C * 0x18 + 4] = 0x7E;
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud hit particle active", pool[0], 1);
-    expect_i("hud hit particle kind", pool[8], 0x7E);
-    expect_i("hud hit particle size", getw(pool, 4), 0x40);
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hit hit particle active", pool[0], 1);
+    expect_i("hit hit particle kind", pool[8], 0x7E);
+    expect_i("hit hit particle size", getw(pool, 4), 0x40);
 
-    (void)ow_hud_show_text(unit, 0x64, 2, 0, NULL, &g, &ops);
-    expect_i("hud suppressed hit particle", pool[0x30], 0);
-    expect_i("hud all three hits applied", getw(unit, 0x20), 2);
+    (void)ow_player_take_hit(unit, 0x64, 2, 0, NULL, &g, &ops);
+    expect_i("hit suppressed hit particle", pool[0x30], 0);
+    expect_i("hit all three hits applied", getw(unit, 0x20), 2);
 
     /* At heading zero, packed (low=0, high=1) is directly behind.
      * The axis case does not depend on the contents of the angle table. */
     view = 0x00010000;
-    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
-    expect_i("hud rear direction", getw(unit, 0x278), -0x200);
-    expect_i("hud rear leaves first side clear", getw(unit, 0x27A), 0);
-    expect_i("hud rear leaves second side clear", getw(unit, 0x27C), 0);
+    (void)ow_player_take_hit(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hit rear direction", getw(unit, 0x278), -0x200);
+    expect_i("hit rear leaves first side clear", getw(unit, 0x27A), 0);
+    expect_i("hit rear leaves second side clear", getw(unit, 0x27C), 0);
 
     view = 0x0021;
-    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
-    expect_i("hud normalizes view high word in place", view, 0x00010021);
+    (void)ow_player_take_hit(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hit normalizes view high word in place", view, 0x00010021);
 }
 
 static void lead99_cases(void)
@@ -3946,7 +3996,7 @@ static void lead99_cases(void)
     recs[2 * 0x48E4 + 0x10] = 1;
     recs[7 * 0x48E4 + 0x10] = 1;
     each_calls = 0;
-    ow_player_each_471c2c(0x1234, recs, &lead_ops);
+    ow_hud_broadcast_text(0x1234, recs, &lead_ops);
     expect_i("each calls", each_calls, 3);
     expect_i("each rec1", (int32_t)(each_recs[1] - recs),
              2 * 0x48E4);
@@ -5136,13 +5186,13 @@ static void probe133_cases(void)
     expect_i("np two flag2 kept", np_flag(2), 0xEE);
 }
 
-/* batch 139: mission_load_text queue + setup over fakes */
+/* batch 139: mission_run queue + setup over fakes */
 static uint8_t lz9_lb[0x40], lz9_q[0x100], lz9_s29[0x20],
     lz9_s76[0x10], lz9_world[0x8010];
 static int32_t lz9_frame_ctr, lz9_snd_state, lz9_eaa8,
     lz9_disp_flag, lz9_st638c;
 static uint8_t *lz9_eafc_p;
-static ow_load_text_globals LZG;
+static ow_mission_run_globals LZG;
 static void *lz9_handle;
 static int lz9_ids[16], lz9_nids, lz9_sprintfs, lz9_exists_r,
     lz9_lb_loads, lz9_dt_call, lz9_dt_script[4];
@@ -5230,7 +5280,7 @@ static int32_t lz9_s6(uint32_t va, int32_t eax_val,
     return 0;
 }
 static int32_t lz9_tick(void) { return 0; }
-static const ow_load_text_ops lz9_ops = { lz9_regs, lz9_s6,
+static const ow_mission_run_ops lz9_ops = { lz9_regs, lz9_s6,
                                          lz9_tick };
 
 static void lz9_wr32(uint8_t *p, size_t at, uint32_t v)
@@ -5288,7 +5338,7 @@ static void lz9_reset(void)
         LZG.snd[i] = "SND";
 }
 
-static void loadtext139_cases(void)
+static void run139_cases(void)
 {
     /* queue entry already expired: fires on frame 1 */
     lz9_reset();
@@ -5296,7 +5346,7 @@ static void loadtext139_cases(void)
     lz9_wr32(lz9_q, 0x10, 0);
     lz9_q[0x14] = 0x2A;
     expect_i("lt139 fire ret",
-             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops),
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops),
              0x2A);
     expect_i("lt139 hdr id0", lz9_ids[0], 0x7938);
     expect_i("lt139 hdr id1", lz9_ids[1], 0x75C);
@@ -5317,7 +5367,7 @@ static void loadtext139_cases(void)
     lz9_wr32(lz9_q, 0x18, 100);
     lz9_q[0x1C] = 9;
     expect_i("lt139 shift ret",
-             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops),
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops),
              7);
     expect_i("lt139 shift left",
              (int32_t)lz9_rd32(lz9_q, 0x30), 1);
@@ -5334,7 +5384,7 @@ static void loadtext139_cases(void)
     lz9_wr32(lz9_world, 0x8004, 0xA55A);
     lz9_wr32(lz9_s29, 4, 1);
     expect_i("lt139 delayed exit",
-             ow_mission_load_text(&LZG, &lz9_ops, &lz9_sops), 12);
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops), 12);
     expect_i("lt139 frame reset", (int32_t)lz9_rd32(lz9_world, 0x8008), 0xA55A);
     expect_i("lt139 frame pacing", lz9_rates, 2);
     expect_i("lt139 view count", lz9_views, 1);
@@ -5362,6 +5412,8 @@ static char ls1_font_face[3][32], ls1_enum_face[6][32];
 static float ls1_frange, ls1_ffx, ls1_ffy, ls1_ffz;
 static const char *ls1_src;
 static void *ls1_handle;
+static uint32_t ls1_mouse[0x280 / 4];
+static uint32_t ls1_buttons;
 static int32_t ls1_file_buffer, ls1_file_size;
 
 static void ls1_log(uint32_t va)
@@ -5580,6 +5632,12 @@ static void ls1_reset(void)
     LSG.display_obj = 0x1390;
     LSG.display_dev = 0x3B38;
     LSG.imm_ctx = &ls1_imm;
+    memset(ls1_mouse, 0, sizeof ls1_mouse);
+    ls1_mouse[0] = 0x1234;
+    ls1_mouse[1] = 0x5678;
+    ls1_buttons = 0;
+    LSG.mouse = ls1_mouse;
+    LSG.mouse_buttons = &ls1_buttons;
     LSG.cd_flag = &ls1_cd;
     LSG.gry_name = "GRY\\OC.GRY";
     LSG.sound_word = &ls1_sword;
@@ -5626,6 +5684,7 @@ static void loadscr141_cases(void)
     expect_i("ls1 err disp", ls1_disp_slot, 0x1390);
     expect_i("ls1 err no fonts", ls1_font_n, 0);
     expect_i("ls1 err calls", ls1_ncalls, 3);
+    expect_i("ls1 before input init", ls1_mouse[1], 0x5678);
 
     /* logo path, -G suppresses the movies, font found at once */
     {
@@ -5636,6 +5695,8 @@ static void loadscr141_cases(void)
         expect_i("ls1 logo ret",
                  ow_mission_loading_screen(3, argv3, &LSG, &ls1_ops,
                                            &ls1_sops), 0);
+        expect_i("ls1 failed mouse root", ls1_mouse[0], 0);
+        expect_i("ls1 failed mouse device", ls1_mouse[1], 0);
         expect_i("ls1 logo flag g", ls1_fg, 1);
         expect_i("ls1 logo flag n", ls1_fn, 0);
         expect_i("ls1 logo no play", ls1_play_n, 0);
@@ -5672,9 +5733,12 @@ static void loadscr141_cases(void)
     ls1_avail_r = 1;
     ls1_play_r = 1;
     ls1_enum_hit = 2;
+    ls1_buttons = 3;
     expect_i("ls1 mov ret",
              ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
                                        &ls1_sops), 0);
+    expect_i("ls1 keep root with buttons", ls1_mouse[0], 0x1234);
+    expect_i("ls1 keep device with buttons", ls1_mouse[1], 0x5678);
     expect_i("ls1 mov plays", ls1_play_n, 2);
     expect_i("ls1 mov ebx0", ls1_play_ebx[0], 0);
     expect_i("ls1 mov ebx1", ls1_play_ebx[1], 0x2C);
@@ -5690,6 +5754,8 @@ static void loadscr141_cases(void)
 
     /* direct mission load with oasis remap and fog clamps */
     ls1_reset();
+    /* A successful device can report zero buttons. */
+    ls1_mouse[0x27C / 4] = 1;
     LSG.name_src = "oasis01";
     strcpy((char *)ls1_world, "oasis05");
     ls1_world[0x3BAA] = 1;
@@ -5726,10 +5792,12 @@ static void loadscr141_cases(void)
     expect_i("ls1 mis gworld", ls1_gworld == ls1_wstruct, 1);
     expect_i("ls1 mis inited", ls1_inited, 1);
     expect_i("ls1 mis loop n", ls1_loop_n, 29);
+    expect_i("ls1 valid mouse root", ls1_mouse[0], 0x1234);
+    expect_i("ls1 valid mouse device", ls1_mouse[1], 0x5678);
     expect_i("ls1 mis loop last", ls1_loop_last, 28);
     expect_i("ls1 mis fonts gone", ls1_fonts[0], 0);
     expect_i("ls1 mis dels", ls1_del_n, 3);
-    expect_i("ls1 mis text call", ls1_count(0x47916Cu), 1);
+    expect_i("ls1 mis run call", ls1_count(0x47916Cu), 1);
     expect_i("ls1 mis no logo", ls1_logo_done, 0);
 
     /* /n switch suppresses movies; bare g does not set flags */
@@ -5737,9 +5805,12 @@ static void loadscr141_cases(void)
         char *argv4[4] = { "x", "/n", "-x", "g" };
         ls1_reset();
         ls1_avail_r = 1;
+        ls1_mouse[0x278 / 4] = 1;
         expect_i("ls1 sw ret",
                  ow_mission_loading_screen(4, argv4, &LSG, &ls1_ops,
                                            &ls1_sops), 0);
+        expect_i("ls1 keep acquired root", ls1_mouse[0], 0x1234);
+        expect_i("ls1 keep acquired device", ls1_mouse[1], 0x5678);
         expect_i("ls1 sw n", ls1_fn, 1);
         expect_i("ls1 sw g", ls1_fg, 0);
         expect_i("ls1 sw no play", ls1_play_n, 0);

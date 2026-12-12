@@ -273,7 +273,7 @@
         extern ow_render_mesh_win32 : proc ; EAX a0, EDX meshes, EBX count, ECX tex base + 1 stack arg
         extern ow_render_hierarchy_win32 : proc ; EAX obj, EDX root
         extern ow_hierarchy_collide_win32 : proc ; EAX obj, EDX pos, EBX movers, ECX extra
-        extern ow_hud_show_text_win32 : proc       ; + 1 stack arg
+        extern ow_player_take_hit_win32 : proc       ; + 1 stack arg
         extern ow_net_join_win32 : proc            ; EAX obj, EDX src
         extern ow_net_player_reset_4f581c_win32 : proc ; EAX player
         extern ow_net_player_claim_4f5844_win32 : proc ; EAX player
@@ -281,7 +281,7 @@
         extern ow_net_set_str_74_4f7074_win32 : proc ; EAX obj, EDX src
         extern ow_listbox_add_item_win32 : proc   ; EAX record, EDX text
         extern ow_listbox_load_file_win32 : proc  ; EAX record, EDX path
-        extern ow_player_each_471c2c_win32 : proc ; EAX param
+        extern ow_hud_broadcast_text_win32 : proc ; EAX param
         extern ow_stat_add_436764_win32 : proc    ; EAX index, EDX value
         extern ow_stat_add_436778_win32 : proc    ; EAX index, EDX value
         extern ow_stat_add_43678c_win32 : proc    ; EAX/EDX idx, EBX value
@@ -957,69 +957,6 @@ ow_hook_shell_screen_load_ proc near
         pop     ecx
         ret
 ow_hook_shell_screen_load_ endp
-
-; ow_regs9_neutral(fn EAX, args EDX) -> EAX. Calls a game
-; function with ow_cb_args (eax/edx/ebx/ecx + 5 stack words)
-; and restores ESP from EBP afterwards, so the callee's own
-; stack cleanup (ret N for any N, including plain ret) can
-; neither leak nor over-pop. Watcom callees preserve
-; ESI/EDI/EBP; EDI holds the target only until the call.
-        public ow_regs9_neutral_
-ow_regs9_neutral_ proc near
-        push    esi
-        push    edi
-        push    ebp
-        mov     ebp, esp
-        mov     edi, eax
-        mov     esi, edx
-        push    dword ptr 20h[esi]
-        push    dword ptr 1ch[esi]
-        push    dword ptr 18h[esi]
-        push    dword ptr 14h[esi]
-        push    dword ptr 10h[esi]
-        mov     eax, dword ptr [esi]
-        mov     ebx, dword ptr 8[esi]
-        mov     ecx, dword ptr 0ch[esi]
-        mov     edx, dword ptr 4[esi]
-        call    edi
-        mov     esp, ebp
-        pop     ebp
-        pop     edi
-        pop     esi
-        ret
-ow_regs9_neutral_ endp
-
-; ow_regs14_neutral(fn EAX, args EDX) -> EAX: batch 131
-; wide variant with ow_cb_args10 (10 stack words).
-        public ow_regs14_neutral_
-ow_regs14_neutral_ proc near
-        push    esi
-        push    edi
-        push    ebp
-        mov     ebp, esp
-        mov     edi, eax
-        mov     esi, edx
-        push    dword ptr 34h[esi]
-        push    dword ptr 30h[esi]
-        push    dword ptr 2ch[esi]
-        push    dword ptr 28h[esi]
-        push    dword ptr 24h[esi]
-        push    dword ptr 20h[esi]
-        push    dword ptr 1ch[esi]
-        push    dword ptr 18h[esi]
-        push    dword ptr 14h[esi]
-        push    dword ptr 10h[esi]
-        mov     eax, dword ptr [esi]
-        mov     ebx, dword ptr 8[esi]
-        mov     ecx, dword ptr 0ch[esi]
-        mov     edx, dword ptr 4[esi]
-        call    edi
-        mov     esp, ebp
-        pop     ebp
-        pop     edi
-        pop     esi
-        ret
-ow_regs14_neutral_ endp
 
         public ow_hook_live_unit_at_
 ow_hook_live_unit_at_ proc near
@@ -3844,10 +3781,10 @@ ow_hook_comet_spawn_ proc near
         ret
 ow_hook_comet_spawn_ endp
 
-        public ow_hook_hud_show_text_
-ow_hook_hud_show_text_ proc near
-        jmp     ow_hud_show_text_win32 ; stack arg must stay put: tail-jmp
-ow_hook_hud_show_text_ endp
+        public ow_hook_player_take_hit_
+ow_hook_player_take_hit_ proc near
+        jmp     ow_player_take_hit_win32 ; stack arg must stay put: tail-jmp
+ow_hook_player_take_hit_ endp
 
         public ow_hook_net_join_
 ow_hook_net_join_ proc near
@@ -3973,19 +3910,19 @@ ow_hook_listbox_load_file_ proc near
         ret
 ow_hook_listbox_load_file_ endp
 
-        public ow_hook_player_each_471c2c_
-ow_hook_player_each_471c2c_ proc near
+        public ow_hook_hud_broadcast_text_
+ow_hook_hud_broadcast_text_ proc near
         push    ebx
         push    ecx
         push    edx
         push    esi
-        call    ow_player_each_471c2c_win32
+        call    ow_hud_broadcast_text_win32
         pop     esi
         pop     edx
         pop     ecx
         pop     ebx
         ret
-ow_hook_player_each_471c2c_ endp
+ow_hook_hud_broadcast_text_ endp
 
         public ow_hook_stat_add_436764_
 ow_hook_stat_add_436764_ proc near
@@ -6250,16 +6187,16 @@ ow_hook_hierarchy_collide_ proc near
         ret
 ow_hook_hierarchy_collide_ endp
 
-        extern ow_mission_load_text_win32 : proc ; no args
-        public ow_hook_mission_load_text_
-ow_hook_mission_load_text_ proc near
+        extern ow_mission_run_win32 : proc ; no args
+        public ow_hook_mission_run_
+ow_hook_mission_run_ proc near
         push    ebx
         push    ecx
         push    edx
         push    esi
         push    edi
         push    ebp
-        call    ow_mission_load_text_win32
+        call    ow_mission_run_win32
         pop     ebp
         pop     edi
         pop     esi
@@ -6267,7 +6204,7 @@ ow_hook_mission_load_text_ proc near
         pop     ecx
         pop     ebx
         ret
-ow_hook_mission_load_text_ endp
+ow_hook_mission_run_ endp
 
         extern ow_main_menu_event_handler_win32 : proc ; __stdcall 4 stack args
         public ow_hook_main_menu_event_handler_

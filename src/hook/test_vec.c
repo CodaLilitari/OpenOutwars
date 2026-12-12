@@ -1,6 +1,5 @@
-/* Parity checks for vec.c against double-precision references, with the
- * game's own tables where the original uses them.
- *   test_vec.exe path/to/sintab.dat
+/* Standalone checks for vec.c against double-precision references.
+ * Run test_vec.exe without arguments. test_angles.exe uses sintab.dat.
  * The atan table is not shipped as a file the game loads separately - it
  * lives in the exe's data at 0x52D7A4 - so this test builds the table the
  * same way (atan(i/512) in 4096ths, rounded) and checks the octant logic
@@ -28,7 +27,7 @@ static void expect_f(const char *name, float got, double want)
     double d = got - want;
     if (d < 0)
         d = -d;
-    if (d > 0.002) {
+    if (!(d <= 0.002)) { /* reject NaN as well as out-of-range values */
         printf("FAIL %-26s got %.5f want %.5f\n", name, got, want);
         failures++;
     }
@@ -73,8 +72,8 @@ int main(void)
 
     {
         float view[20];
-        static const float in_f[3] = {1.0f, -2.0f, 3.0f};
-        static const int32_t in_i[3] = {4096, -8192, 12288};
+        static const int32_t in_i[3] = {1, -2, 3};
+        static const int32_t large[3] = {16777217, -16777216, 0};
         static const int16_t in_s[3] = {-2048, 1024, 511};
         float out[3];
         int k;
@@ -83,19 +82,35 @@ int main(void)
         view[0] = view[4] = view[8] = 1.0f;      /* identity matrix */
         view[9] = 10.0f; view[10] = 20.0f; view[11] = 30.0f; /* offset */
         view[16] = 320.0f; view[17] = 240.0f; view[18] = 100.0f; view[19] = 50.0f;
-        ow_vec3_xform_f(view, in_f, out);
+        ow_vec3_xform_f(view, in_i, out);
         expect_f("xform_f[0]", out[0], 1.0);
-        ow_vec3_xform_f_off(view, in_f, out);
+        ow_vec3_xform_f_off(view, in_i, out);
         expect_f("xform_f_off[0]", out[0], 1.0 + 10.0);
         expect_f("xform_f_off[2]", out[2], 3.0 + 30.0);
-        ow_vec3_xform_f_off(view, in_f, out);
-        (void)in_i;
+        view[9] = -16777216.0f;
+        ow_vec3_xform_f_off(view, large, out);
+        expect_f("offset before rounding", out[0], 1.0);
+        view[9] = 10.0f;
+        view[1] = 1.0f;
+        ow_vec3_xform_f(view, large, out);
+        expect_f("sum before rounding", out[0], 1.0);
         /* f16 with a NON-symmetric matrix: plain rows, not the
          * transpose. X=-2038, Y=1044, Z=541 after offsets;
          * transpose would give 5925 for [0], plain gives 1673 */
         view[0]=1.0f; view[1]=2.0f; view[2]=3.0f;
         view[3]=4.0f; view[4]=5.0f; view[5]=6.0f;
         view[6]=7.0f; view[7]=8.0f; view[8]=10.0f;
+        {
+            static const int32_t xyz[3] = {-2048, 1024, 511};
+            ow_vec3_xform_f(view, xyz, out);
+            expect_f("xform_f row 0", out[0], 1533.0);
+            expect_f("xform_f row 1", out[1], -6.0);
+            expect_f("xform_f row 2", out[2], -1034.0);
+            ow_vec3_xform_f_off(view, xyz, out);
+            expect_f("xform_f_off row 0", out[0], 1673.0);
+            expect_f("xform_f_off row 1", out[1], 314.0);
+            expect_f("xform_f_off row 2", out[2], -504.0);
+        }
         ow_vec3_xform_f16(view, in_s, out);
         expect_f("xform_f16[0]", out[0], 1673.0);
         expect_f("xform_f16[1]", out[1], 314.0);

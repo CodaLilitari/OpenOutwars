@@ -981,7 +981,7 @@ ramp-count clear, `STRUCTS\<env>.RPC` / `.GPC` sprintfs into
 `0xA04120`/`0xA040A0` and `world_load_ramps`; the environment
 name remapped oasis05â†’oasis04 / oasis04â†’oasis07 for the sound
 calls (state at `[0xA045A4]`, words from world+0x3BD4/6, the byte
-at world+0x30B4 copied to `0xF8C2D0`); `mission_load_text`'s
+at world+0x30B4 copied to `0xF8C2D0`), `mission_run`'s
 return byte to `setup+0x5D`; then a second display pass
 (`ddraw_init` with ECX 0x10, `display_set_mode` 640Ã—480Ã—16) and
 the network field written 3, then 1, each time followed by
@@ -1046,7 +1046,7 @@ recursion, `player_record` folded into a base pointer (it is
 by hand. Documented divergences: for a flag action whose op is
 neither set nor clear the original broadcasts a packet whose
 code field is uninitialised stack; the replacement sends 0.
-`hud_show_text`'s EDX is forwarded as observed at each call site
+`hud_broadcast_text`'s EDX is forwarded as observed at each call site
 (0x25 on the text paths, where the original passes the strrchr
 argument through; 0 where the original passes CRT-clobbered
 register state).
@@ -1757,35 +1757,25 @@ Live: installs; motion loads are gameplay-gated.
     was observed during that idle shell run, so the
     shadow verdicts are still pending real traffic.
 
-49. **`vec3_xform_f16` (0x4C5FF8) - errata and fix for
-    the vec batch (#4).** The #4 batch hooked this entry
-    but its adapter converted the i16 input to float and
-    called `ow_vec3_xform_f_off` - the TRANSPOSE
-    transform. Re-reading the x87 fan-out now (and
-    confirming it with a mechanical stack simulation
-    over the disassembly, not the hand trace) shows the
-    original is a plain row-major multiply over the
-    offset-added input:
-    `out[r] = (X*m[3r] + Y*m[3r+1]) + Z*m[3r+2]` with
-    `X = (float)in[0] + view[9]` etc. The mistake
-    survived because the #4 offline test only ever used
-    an identity matrix, where transpose and plain
-    agree, and the renderer path that calls it (7 sites
-    in the mesh code) is gated past the shell, so the
-    shadow check never fired on it either. New core
-    `ow_vec3_xform_f16` in `vec.c`; the adapter now
-    calls it directly on the i16 input; shadow-checking
-    against the trampoline is unchanged.
+49. **View transforms in `vec.c`.** The x87 routines at `0x4C5FF8`
+    (signed 16-bit coordinates) and `0x4C6084` (signed 32-bit coordinates)
+    both add the offsets at `0xF8D334` and multiply by rows of the view
+    matrix. The X coefficients are at `0xF8D310`, `0xF8D31C` and
+    `0xF8D328`. The Y and Z coefficients are four and eight bytes
+    farther along each row. `0x4C6110` takes signed 32-bit coordinates
+    without offsets. Keep each integer exact through the initial
+    arithmetic. Rounding `16777217` to a float before subtracting
+    `16777216` loses a unit. All three adapters compare against a
+    separate result from the original before overwriting the output.
 
-    **Tested:** `test_vec.c` now runs f16 over a
-    non-symmetric matrix (rows 1,2,3 / 4,5,6 / 7,8,10,
-    offsets 10/20/30, input -2048/1024/511): plain
-    gives 1673 / 314 / -504, where the old transpose
-    path would give 5925 for the first component, so
-    the fixture discriminates. Live: hook installs
-    (shadow-checking) and the game stays at the shell
-    for 25s; shadow traffic is still pending real
-    rendering.
+    **Tested.** Batch 49 corrected the 16-bit path. The PR #2 review
+    found that the 32-bit offset path still used the transpose.
+    `test_vec.c` now applies the asymmetric fixture to both paths.
+    Rows (1,2,3), (4,5,6), (7,8,10) with offset (10,20,30) and input
+    (-2048,1024,511) give (1673,314,-504). The first component of
+    the transposed result was 5925. In a controlled `oasis1` run,
+    the combined vector check went from ten mismatches in 100,000
+    calls to zero at the same checkpoint. See the [handoff](handoff.md).
 
 50. **Stack-argument thunk audit (errata for #18/#35/#39/
     #42-era hooks), `depth_quantize` (0x4D5DD0) and
@@ -2223,7 +2213,7 @@ Live: installs; motion loads are gameplay-gated.
     pixel16_to_rgb expands a 555 texel (565 when the
     0x1353045 byte is set) with zero-filled low bits;
     the register packing was verified against the
-    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [briefing test](handoff.md).
+    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [mission test](handoff.md).
 
     **Tested:** `test_render.c` covers the query,
     tracked frees (both non-null entries freed at
@@ -2924,7 +2914,7 @@ Live: installs; motion loads are gameplay-gated.
     armed behind most by-VA calls since the regs9
     caller was introduced.
 
-    Fix: `ow_regs9_neutral` in thunks.asm pushes the
+    `ow_regs9_neutral` in `regs.asm` pushes the
     five words, loads EAX/EDX/EBX/ECX, calls, then
     restores ESP from EBP (callee-saved under
     __watcall) regardless of the callee's `ret N` -
@@ -2940,6 +2930,13 @@ Live: installs; motion loads are gameplay-gated.
     screen-load cluster, and the small fn-ptr
     typedefs.
 
+    The review also found callers retaining data in EBX and ECX.
+    Both assembly bridges take two arguments in EAX and EDX.
+    They now save the outer EBX and ECX before loading the nested
+    call's arguments and restore them after resetting ESP.
+    `test_regs.c` links the DLL's `regs.obj` and checks register
+    values, ESP and argument delivery for `ret`, `ret 20` and
+    `ret 40`. All five cases failed the EBX check before this change.
     **Tested:** a %TEMP% probe (verbatim proc extracted
     from thunks.asm, asm callees ending ret / ret 4 /
     ret 20 with an ESI/EDI/EBP-clobbering third) shows
@@ -3432,13 +3429,13 @@ Live: installs; motion loads are gameplay-gated.
     `net_leader_4367cc` (0x4367CC, newly mapped: the
     1/2/0 outright/tied/not-leader scan over
     0x455704 actives and 0x436BEC scores) and
-    `player_each_471c2c` (0x471C2C) in `mission.c`.
-    The latter was symboled hud_show_text: the dump
-    shows a 25-instruction loop over the 8 player
-    records calling 0x4740E4 for byte-+0x10 actives,
-    exiting through the previous function's
-    epilogue - renamed, with hud_show_text moved to
-    its real start at 0x471C5C for a later batch.
+    `hud_broadcast_text` (`0x471C2C`) in `mission.c`.
+    The latter forwards the EAX string in EDX to `0x4740E4`
+    at `0x471C54` for each of eight active player records
+    (byte +0x10). The receiver checks duplicates at `0x47410B`,
+    writes 80-byte slots starting at +0x4654 and tracks count and
+    write index at +0x48D8 and +0x48DC. The adjacent routine at
+    `0x471C5C` handles damage (batch 121).
 
     **Tested:** leader outright/tie/beaten/inactive/
     inactive-tie cases and the iterator's record
@@ -3844,17 +3841,22 @@ Live: installs; motion loads are gameplay-gated.
 
 115. **`net_session_update` + string accessors** -
     the DPSESSIONDESC2 fill from the inner session
-    object (its 4-byte getters inlined;
-    SetSessionDesc joins the COM seam), the Watcom
-    stack probe at 0x50C660 kept by VA because the
-    gated early return leaks its result, and the
+    object (its 4-byte getters inlined, SetSessionDesc
+    through the COM adapter). At `0x4DA91F` the game reserves
+    0x84 stack bytes. `0x4DA927` passes ESP in EAX to the
+    error-frame initializer at `0x50C660`. This runs **before**
+    the +0x14 session gate, including in single-player. Passing
+    zero caused a write to address zero at `0x50C66D` on the
+    `mission_start` route. The C core supplies a local frame
+    and preserves the early EAX result. This batch also covers the
     +0xF4/+0x174 lstrcpyA string setter/getter pairs
     beside it. The surrounding +0x54/+0x58/+0x64/+0x74
     accessor family is 4-byte bodies: mapped with
     symbol rows. test_render's ops table gained the
     matching fake slot.
 
-    **Tested:** probe-gated return, every desc field
+    **Tested.** A fake initializer writes the full frame on both
+    sides of the gate. The suite checks the early return, every desc field
     (incl. the combined pair and desc+0x4C tail),
     SetSessionDesc target/pointer, string copies in
     test_mission. Full build green, 18 suites. Live:
@@ -3948,30 +3950,28 @@ Live: installs; motion loads are gameplay-gated.
     3 rows confirmed (882 data rows, 420 of 479
     mapped functions reimplemented).
 
-121. **`hud_show_text` - core written, hook NOT yet
-    enabled.** The 762-instruction HUD state machine
-    is transcribed in `mission.c` over an exact model
-    of its overlapping stack frame and is unit-tested
-    (gates, stamps, the mid path incl. the
-    [unit+0x20] word-sub clobbering the [unit+0x1E]
-    high word exactly as dumped). An access violation
-    in the original trial led to temporarily removing
-    the hook. The short-circuit test did not establish
-    the cause. Batch 142 restored it after startup
-    fixes. See [handoff.md](handoff.md) for the
-    pending in-mission check.
+121. **`player_take_hit` (`0x471C5C`).** The slot at `0x526CF4`
+    points here. The player record is in EAX, the amount or
+    special mode in EBX and a direction pointer on the stack.
+    The routine updates health (+0x20), armor (+0x4604), hit timer
+    (+0xAA) and effects. `mission.c` models the overlapping words
+    in its stack frame. The first launch fault led to temporarily
+    disabling the hook. Its cause was inconclusive. Batch 142
+    restored the hook after startup fixes.
 
-    **Tested:** gates and mid path in test_mission
-    (green). Live: AV with the row, clean 25s without
-    it (hash-verified DLL). Symbols: hud_show_text
-    left unmarked (882 data rows, 420 of 479).
+    **Tested.** `hit121_cases` checks the early gates, hit effects,
+    the record pointer returned for mode -4 (`0x471CE7`), remaining
+    health on a surviving hit (`0x471FED`) and the signed byte at
+    +0x47 copied to `0x748510` on network death (`0x47206E`).
+    The [mission comparison](handoff.md) covers two controlled
+    calls against the original.
 
     Coda's 10 December pickup corrected the direction components passed to
     `atan2_fixed` at `0x471D1F`. The GOG game passes Y in the signed low
     word and X in the signed high word, both negated. The Watcom mission
     suite verifies the rear indicator at heading zero, normalization of a
     zero high word, and hit-particle flags using a full kind-12 record.
-    Batch 121 still requires live validation.
+    Live multiplayer and visual hit indicators remain unverified.
 
 118. **`d3d_query` + release-all + device caps** -
     the QueryInterface entry (state seeding at
@@ -4716,10 +4716,12 @@ Live: installs; motion loads are gameplay-gated.
     newly mapped (893 data rows, 446 of 490
     mapped functions reimplemented).
 
-139. **`mission_load_text` (0x47916C)** - the
-    briefing screen run (Phase 1 only knew it
-    read misn\<name>a.txt), core in mission.c,
-    slot-transcribed over the 0x8B8 frame.
+139. **`mission_run` (`0x47916C`).** This runs the mission from
+    briefing setup through the timed outcome. `0x47A7F2` tests
+    the state at `0x954B74`, `0x47A816` calls the simulation
+    at `0x433F70`, and `0x47A82E` calls `0x4DF338` to draw.
+    Drawing can continue while simulation is paused. The
+    C core in `mission.c` models the 0x8B8-byte frame.
     String loads go to the replaced
     ow_string_load core directly (the varargs
     inserts travel as its args array, which
@@ -4729,15 +4731,15 @@ Live: installs; motion loads are gameplay-gated.
     the existing six-stack-word caller and
     the tick through the pointer slot at
     0x141056C. Transcription hazards settled
-    from the asm: Ghidra's hud_show_text lines
-    are player_each_471c2c + listbox_add_item,
+    from the asm include the distinct `hud_broadcast_text`
+    and `listbox_add_item` paths,
     the push order of every stack-arg call,
     the queue's last-expired-wins scan, and
     the neg/sub depth idioms are plain
     truncating divisions. Known residue
     deviations: the dozen distinct
     single-space literals collapse to the
-    first, player_each's EDX in the loop
+    first, `hud_broadcast_text`'s incoming EDX in the loop
     sections is the buffer pointer (the
     original carries a residue there), and
     the return is the queue result byte
@@ -4752,15 +4754,13 @@ Live: installs; motion loads are gameplay-gated.
     where the first expires and the second
     shifts down intact. A delayed exit exercises
     the live loop arguments in test_mission
-    (loadtext139_cases), including the table at
+    (`run139_cases`), including the table at
     0x479E1F, player from 0x435AF0, view buffers
     and elapsed ticks at 0x47AB27/3B. The initial
     18-suite build and 438-install shell test did
-    not exercise the briefing. See the later
-    [mission checks](handoff.md). Symbols: mission_load_text
-    confirmed with its real role (893 data
-    rows, 447 of 490 mapped functions
-    reimplemented).
+    not exercise the mission. See the later [mission checks](handoff.md).
+    The batch 139 map had 893 data rows with 447 of 490 functions
+    reimplemented.
 
 140. **`main_menu_event_handler` (0x4B6E9C)** -
     the main.spt screen handler turns out to be
@@ -4835,7 +4835,7 @@ Live: installs; motion loads are gameplay-gated.
     real role (893 data rows, 449 of 490
     mapped functions reimplemented).
 
-142. **Startup crash debug + `hud_show_text`
+142. **Startup crash debug + `player_take_hit`
     hook enabled** - the batch-141 live run
     turned out to sit on a hidden Application
     Error dialog (fault executing the
@@ -4876,7 +4876,7 @@ Live: installs; motion loads are gameplay-gated.
     against a fresh dump also fixed the
     0x47203B `sound_play` registers (EAX is
     0 there; the position pointer rides
-    ECX, not EAX). The `hud_show_text` hook
+    ECX, not EAX). The `player_take_hit` hook
     row removed in batch 121 is restored:
     with the startup faults fixed the game
     stayed up at the shell with the row present (the
@@ -4884,17 +4884,10 @@ Live: installs; motion loads are gameplay-gated.
     set_mode stack fault, observed before
     the row bisect could see it).
 
-    **Tested:** full build green, 18 suites
-    (hud121_cases unchanged and passing).
-    Live (hash-verified DLL): 441 distinct
-    installs including hud_show_text, no
-    warnings, no error dialog; the process
-    runs busy at the shell (CPU seconds
-    grow with wall time, where the crashed
-    runs flatlined under 1s). Whether
-    hud_show_text itself fires correctly
-    still wants the in-mission gameplay
-    pass - it does not fire at the shell.
-    Symbols: hud_show_text confirmed (893
-    data rows, 450 of 490 mapped functions
-    reimplemented).
+    **Tested at batch 142.** The 18 suites then present passed.
+    Muse Code reported 441 distinct installs, including the
+    damage hook, and no startup dialog. That test stopped in the
+    shell. The later [mission comparison](handoff.md) records
+    both the damage and the HUD queue paths, 440 hooks with the
+    GOG CD option, and the limits of those checks. The map has
+    893 data rows and 450 of 490 functions marked as reimplemented.

@@ -20,7 +20,7 @@ The trial comparison classifies 246 changed functions. The runtime routines iden
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-This branch covers batches 1-142. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The Watcom tests exercise the C cores. The [handoff](handoff.md) tracks live testing separately, including briefing display and the HUD hook restored in batch 142. [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2)
+This branch covers batches 1-142. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The [handoff](handoff.md) separates the 19 Watcom suites, the uninstrumented startup test and the controlled mission comparisons for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2).
 
 ## Phase 3: modernise subsystems
 
@@ -115,6 +115,6 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-1. Check the briefing loop with normal input and compare in-mission HUD messages against the original. [Handoff](handoff.md)
+1. Verify manual mission selection, normal control input, visible messages and hit indicators with the production DLL. Compare the return to the menu and exit with the original. [Handoff](handoff.md)
 2. Compare interactive gameplay in both original rendering modes. Run a TCP/IP session between two GOG installs and exercise the CD/Spawn rule. [Renderer](renderer.md) · [Multiplayer](multiplayer.md)
 3. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)
