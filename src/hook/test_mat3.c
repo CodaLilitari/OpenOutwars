@@ -68,6 +68,28 @@ int main(void)
         ow_vec3_normalize(zero, out);
         expect3("normalize zero", out, 0.0, 0.0, 0.0);
     }
+    {
+        int32_t observed[3] = { -27372, 43000, 0 };
+        int32_t limit[3] = { 0, 32768, 32768 };
+        int32_t mixed[3] = { -3, 6, -1 };
+        int32_t axis[3] = { 46340, 0, 0 };
+        ow_vec3_normalize(observed, out);
+        expect_i("negative squared length X", out[0], 0);
+        expect_i("negative squared length Y", out[1], 0);
+        ow_vec3_normalize(limit, limit);
+        expect_i("INT32_MIN in-place X", limit[0], 0);
+        expect_i("INT32_MIN in-place Y", limit[1], 0);
+        expect_i("INT32_MIN in-place Z", limit[2], 0);
+        ow_vec3_normalize(mixed, mixed);
+        expect_i("in-place negative X", mixed[0], -2047);
+        expect_i("in-place positive Y", mixed[1], 4095);
+        expect_i("in-place negative Z", mixed[2], -682);
+        ow_vec3_normalize(axis, out);
+        expect_i("last positive square", out[0], 4095);
+        axis[0]++;
+        ow_vec3_normalize(axis, out);
+        expect_i("first signed overflow", out[0], 0);
+    }
 
     {
         static const int32_t p[3] = {0, 0, 0};

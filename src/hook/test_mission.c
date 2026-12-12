@@ -336,6 +336,7 @@ static void snd107_cases(void);
 static void nuke108_cases(void);
 static void sess115_cases(void);
 static void host116_cases(void);
+static void pair_cases(void);
 static void init119_cases(void);
 static void spawn120_cases(void);
 static void hit121_cases(void);
@@ -491,6 +492,7 @@ int main(int argc, char **argv)
     nuke108_cases();
     sess115_cases();
     host116_cases();
+    pair_cases();
     init119_cases();
     spawn120_cases();
     hit121_cases();
@@ -3594,6 +3596,16 @@ static void sess115_cases(void)
 /* batch 116: net host/join + player helpers */
 static int32_t dp_open_ret, dp_flags_seen;
 static int dp_close_n, dp_rel_n;
+static int dp_caps_n, dp_desc_n;
+static void *dp_expected, *dp_caps_expected;
+static int32_t fake_dp_get_caps(void *dp, void *caps, int32_t flags)
+{
+    ++dp_caps_n;
+    expect_i("DP caps object", dp == dp_expected, 1);
+    expect_i("DP caps destination", caps == dp_caps_expected, 1);
+    expect_i("DP caps flags", flags, 0);
+    return (int32_t)0x80004005; /* Host deliberately ignores this result. */
+}
 static int32_t fake_dp_open(void *dp, const void *desc,
                             int32_t flags)
 {
@@ -3617,7 +3629,9 @@ static int32_t fake_dp_release(void *com)
 static uint8_t join_buf[0x60];
 static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size)
 {
-    (void)dp;
+    ++dp_desc_n;
+    expect_i("DP desc object", dp == dp_expected, 1);
+    expect_i("DP desc size pointer", size != NULL, 1);
     if (buf != NULL)
         memcpy(buf, join_buf, 0x50);
     if (size != NULL)
@@ -3653,6 +3667,7 @@ static void host116_cases(void)
     ops.dp_open = fake_dp_open;
     ops.dp_close = fake_dp_close;
     ops.release = fake_dp_release;
+    ops.dp_get_caps = fake_dp_get_caps;
     ops.get_session_desc = fake_get_sdesc;
     ops.call_regs = host116_regs;
     for (i = 0; i < 8; i++) {
@@ -3674,14 +3689,20 @@ static void host116_cases(void)
     *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
     *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
     *(int32_t *)(obj + 0x2C28) = (int32_t)(uintptr_t)player;
+    dp_expected = (void *)(uintptr_t)*(int32_t *)(obj + 0x2BC4);
+    dp_caps_expected = inner + 0x248;
+    dp_caps_n = dp_desc_n = 0;
     dp_open_ret = 0;
     expect_i("host gated",
              ow_net_host(obj, "", &sess_strcpy_ops, &ops),
              (int32_t)0x80004005);
     *(int32_t *)(obj + 0x14) = 1;
+    expect_i("host gated skips caps", dp_caps_n, 0);
     expect_i("host ret",
              ow_net_host(obj, "", &sess_strcpy_ops, &ops), 0);
     expect_i("host open flags", dp_flags_seen, 2);
+    expect_i("host GetCaps", dp_caps_n, 1);
+    expect_i("host no GetSessionDesc", dp_desc_n, 0);
     expect_i("host desc size", *(int32_t *)(obj + 0x2BD8), 0x50);
     expect_i("host guid", *(int32_t *)(obj + 0x2BF0), 0x11111111);
     expect_i("host guid tail", *(int32_t *)(obj + 0x2BF0 + 12),
@@ -3700,9 +3721,12 @@ static void host116_cases(void)
         (int32_t)(uintptr_t)"SESSNAME";
     *(int32_t *)(join_buf + 0x40) = 0x40;
     *(int32_t *)(join_buf + 0x44) = 0x20002;
+    dp_caps_n = dp_desc_n = 0;
     expect_i("join ret",
              ow_net_join(obj, srcdesc, &sess_strcpy_ops, &ops), 0);
     expect_i("join flags", dp_flags_seen, 0x81);
+    expect_i("join no GetCaps", dp_caps_n, 0);
+    expect_i("join GetSessionDesc twice", dp_desc_n, 2);
     expect_i("join inst guid", *(int32_t *)(obj + 0x2BE0), 0x04030201);
     expect_i("join inner58", *(int32_t *)(inner + 0x58), 0xF1);
     expect_i("join inner54", *(int32_t *)(inner + 0x54), 0x40);
@@ -3723,10 +3747,13 @@ static void host116_cases(void)
     *(int32_t *)(obj + 0x2C28) = (int32_t)(uintptr_t)player;
     *(int32_t *)(obj + 0x14) = 1;
     *(int32_t *)(inner + 0x58) = 0x58;
+    dp_caps_n = dp_desc_n = 0;
     expect_i("twin ret",
              ow_net_host_4dacec(obj, 0x18, 0x1C, 0x20, 0x24,
                                 "F4", "S174", &sess_strcpy_ops,
                                 &ops), 0);
+    expect_i("twin GetCaps", dp_caps_n, 1);
+    expect_i("twin no GetSessionDesc", dp_desc_n, 0);
     expect_i("twin f18", *(int32_t *)(obj + 0x2C18), 0x18);
     expect_i("twin f1c", *(int32_t *)(obj + 0x2C1C), 0x1C);
     expect_i("twin f20", *(int32_t *)(obj + 0x2C20), 0x20);
@@ -3737,8 +3764,16 @@ static void host116_cases(void)
              strcmp((char *)(inner + 0x174), "S174"), 0);
     /* player helpers standalone */
     memset(player, 0, sizeof player);
-    *(int32_t *)(player + 0x30) = 0x5A5A5A5A;
-    (void)ow_net_player_reset_4f581c(player);
+    /* Reusing a session must free even claims 0 and 7. */
+    memset(player + 0x24, 0x5A, 0x28);
+    expect_i("player reset residue", ow_net_player_reset_4f581c(player),
+             (int32_t)(uintptr_t)(player + 0x20));
+    expect_i("player before claims", *(int32_t *)(player + 0x24),
+             0x5A5A5A5A);
+    expect_i("player after claims", *(int32_t *)(player + 0x48),
+             0x5A5A5A5A);
+    expect_i("player reset first", *(int32_t *)(player + 0x28), 0);
+    expect_i("player reset last", *(int32_t *)(player + 0x44), 0);
     expect_i("player reset f4", *(int32_t *)(player + 4), 1);
     expect_i("player reset zero", *(int32_t *)(player + 0x30), 0);
     expect_i("player claim", ow_net_player_claim_4f5844(player),
@@ -3749,6 +3784,331 @@ static void host116_cases(void)
              ow_net_player_bump_4f587c(player), 1);
     expect_i("player bump new", *(int32_t *)(player + 4), 2);
 }
+
+/* Two separate game-side objects share one in-memory provider. Only
+ * descriptor publication and retrieval carry settings between them.
+ * The 0x4DB188 seam supplies IDs and mirrors membership, standing in
+ * for player creation and notifications. No transport or game EXE. */
+#define NP_PTR(x) ((int32_t)(uintptr_t)(x))
+#define NP_FIELD(x, off) (*(int32_t *)((x) + (off)))
+#define NP_ERR ((int32_t)0x80004005)
+typedef struct net_endpoint {
+    struct net_peer *owner;
+} net_endpoint;
+typedef struct net_peer {
+    uint8_t obj[0x2C40], inner[0x300], player[0x180];
+    uint8_t remote[7][0x12C], task[0x18];
+    net_endpoint dp;
+    int open, released;
+    int32_t id;
+} net_peer;
+
+static const uint8_t net_app_guid[16] = {
+    0x00, 0x00, 0x66, 0xAC, 0xF9, 0x8A, 0xD0, 0x11,
+    0xA8, 0xBC, 0x00, 0xA0, 0xC9, 0x00, 0x8A, 0x48
+};
+static const uint8_t net_instance[16] = {
+    3, 7, 11, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71
+};
+static struct {
+    net_peer host, guest;
+    net_peer *creator;
+    uint8_t desc[0x50], readback[0xD0];
+    char name[0x80], password[0x80];
+    int members, creates, closes, early_closes, releases, tasks, frees;
+    int probes, reads, caps, updates, deny_player;
+} net_pair;
+
+static void pair_prepare(net_peer *p, const char *password)
+{
+    int i;
+    memset(p, 0, sizeof *p);
+    NP_FIELD(p->obj, 0x14) = 1;
+    p->dp.owner = p;
+    NP_FIELD(p->obj, 0x2BC4) = NP_PTR(&p->dp);
+    NP_FIELD(p->obj, 0x2BC8) = NP_PTR(net_app_guid);
+    NP_FIELD(p->obj, 0x2BD4) = NP_PTR(p->inner);
+    NP_FIELD(p->obj, 0x2C28) = NP_PTR(p->player);
+    /* 0x4F5944..51 aliases slot zero to the inline local player. */
+    for (i = 0; i < 8; ++i) {
+        uint8_t *slot = i ? p->remote[i - 1] : p->player + 0x50;
+        NP_FIELD(p->player, 8 + 4 * i) = NP_PTR(slot);
+        NP_FIELD(p->player, 0x28 + 4 * i) = -1;
+        NP_FIELD(slot, 0x0C) = -1;
+    }
+    ow_net_set_str_f4_4f7088(p->inner, password, &sess_strcpy_ops);
+}
+
+static int32_t pair_publish(void *dp, const void *desc)
+{
+    const uint8_t *d = (const uint8_t *)desc;
+    if (dp != &net_pair.host.dp || !net_pair.host.open ||
+        NP_FIELD(d, 0x30) != NP_PTR(net_pair.host.inner + 0x74) ||
+        NP_FIELD(d, 0x34) != NP_PTR(net_pair.host.inner + 0xF4))
+        return NP_ERR;
+    expect_i("pair desc size", NP_FIELD(d, 0), 0x50);
+    memcpy(net_pair.desc, d, 0x50);
+    memcpy(net_pair.desc + 8, net_instance, 16);
+    strcpy(net_pair.name, (const char *)(uintptr_t)NP_FIELD(d, 0x30));
+    strcpy(net_pair.password, (const char *)(uintptr_t)NP_FIELD(d, 0x34));
+    NP_FIELD(net_pair.desc, 0x30) = NP_PTR(net_pair.name);
+    NP_FIELD(net_pair.desc, 0x34) = NP_PTR(net_pair.password);
+    ++net_pair.updates;
+    return 0;
+}
+
+static int32_t pair_open(void *dp, const void *desc, int32_t flags)
+{
+    net_peer *p = ((net_endpoint *)dp)->owner;
+    const uint8_t *d = (const uint8_t *)desc;
+    if (p->open || p->released || NP_FIELD(d, 0) != 0x50 ||
+        memcmp(d + 0x18, net_app_guid, 16) != 0)
+        return NP_ERR;
+    if (p == &net_pair.host && flags == 2) {
+        p->open = 1;
+        return pair_publish(dp, desc);
+    }
+    if (p != &net_pair.guest || flags != 0x81 || !net_pair.host.open ||
+        memcmp(d + 8, net_pair.desc + 8, 16) != 0 ||
+        NP_FIELD(d, 0x34) != NP_PTR(p->inner + 0xF4) ||
+        strcmp((const char *)(uintptr_t)NP_FIELD(d, 0x34),
+               net_pair.password) != 0)
+        return NP_ERR;
+    p->open = 1;
+    return 0;
+}
+
+static int32_t pair_caps(void *dp, void *caps, int32_t flags)
+{
+    expect_i("pair host caps", dp == &net_pair.host.dp &&
+             net_pair.host.open && !net_pair.host.id, 1);
+    expect_i("pair caps destination", caps == net_pair.host.inner + 0x248, 1);
+    expect_i("pair caps flags", flags, 0);
+    ++net_pair.caps;
+    return 0;
+}
+
+static int32_t pair_get(void *dp, void *buf, int32_t *size)
+{
+    uint8_t *d = (uint8_t *)buf;
+    int32_t need = 0x51 + (int32_t)strlen(net_pair.name);
+    expect_i("pair read by member", dp == &net_pair.guest.dp &&
+             net_pair.guest.open && net_pair.guest.id != 0, 1);
+    if (!buf || *size < need) {
+        ++net_pair.probes;
+        *size = need;
+        return (int32_t)0x8877001E;
+    }
+    ++net_pair.reads;
+    memcpy(d, net_pair.desc, 0x50);
+    strcpy((char *)(d + 0x50), net_pair.name);
+    NP_FIELD(d, 0x30) = NP_PTR(d + 0x50);
+    NP_FIELD(d, 0x34) = 0;
+    NP_FIELD(d, 0x2C) = net_pair.members;
+    return 0;
+}
+
+static void pair_members(void)
+{
+    int i;
+    for (i = 0; i < 2; ++i) {
+        net_peer *p = i ? &net_pair.guest : &net_pair.host;
+        if (!p->open)
+            continue;
+        NP_FIELD(p->remote[0], 0) = i ? net_pair.host.id : net_pair.guest.id;
+        NP_FIELD(p->player, 0x48) = net_pair.members;
+    }
+}
+
+static int32_t pair_close(void *dp)
+{
+    net_peer *p = ((net_endpoint *)dp)->owner;
+    if (p->open) {
+        ++net_pair.closes;
+        if (p->id)
+            --net_pair.members;
+        p->id = p->open = 0;
+        pair_members();
+    } else {
+        ++net_pair.early_closes;
+    }
+    return 0;
+}
+
+static int32_t pair_release(void *dp)
+{
+    net_peer *p = ((net_endpoint *)dp)->owner;
+    expect_i("pair close before release", p->open || p->released, 0);
+    p->released = 1;
+    ++net_pair.releases;
+    return 0;
+}
+
+static int32_t pair_regs(uint32_t va, ow_cb_args *a)
+{
+    net_peer *p;
+    switch (va) {
+    case 0x50C660:
+        memset((void *)(uintptr_t)a->eax, 0, 0x84);
+        return 0;
+    case 0x4DB188:
+        p = (net_peer *)(uintptr_t)a->eax;
+        if (!p->open || p->id || net_pair.deny_player)
+            return NP_ERR;
+        net_pair.creator = p;
+        p->id = 0x101 + ++net_pair.creates;
+        NP_FIELD(p->player, 0x50) = p->id;
+        ++net_pair.members;
+        pair_members();
+        return 0;
+    case 0x4D91AC:
+        expect_i("pair task size", a->eax, 0x18);
+        ++net_pair.tasks;
+        return NP_PTR(net_pair.creator->task);
+    case 0x4F4AC0:
+        expect_i("pair descriptor allocation", a->eax,
+                 0x51 + (int32_t)strlen(net_pair.name));
+        return NP_PTR(net_pair.readback);
+    case 0x4F4BAF:
+        expect_i("pair descriptor free", a->eax, NP_PTR(net_pair.readback));
+        memset(net_pair.readback, 0, sizeof net_pair.readback);
+        ++net_pair.frees;
+        return 0;
+    case 0x4F502C:
+    case 0x4F5058:
+    case 0x4F6A28:
+    case 0x4F5A0C:
+        return a->eax;
+    case 0x4D9220:
+        return 0;
+    default:
+        expect_i("pair unexpected call", (int32_t)va, 0);
+        return NP_ERR;
+    }
+}
+
+static void pair_cases(void)
+{
+    ow_d3d_ops ops;
+    net_peer *h = &net_pair.host, *g = &net_pair.guest;
+    uint8_t listing[20] = { 0 };
+    int32_t guest_id;
+    memset(&net_pair, 0, sizeof net_pair);
+    memset(&ops, 0, sizeof ops);
+    ops.dp_open = pair_open;
+    ops.dp_get_caps = pair_caps;
+    ops.dp_close = pair_close;
+    ops.release = pair_release;
+    ops.set_session_desc = pair_publish;
+    ops.get_session_desc = pair_get;
+    ops.call_regs = pair_regs;
+    pair_prepare(h, "key");
+    ow_net_set_str_74_4f7074(h->inner, "first", &sess_strcpy_ops);
+    expect_i("pair host", ow_net_host(h->obj, "test", &sess_strcpy_ops,
+                                     &ops), 0);
+    expect_i("pair caps once", net_pair.caps, 1);
+    expect_i("pair host started", NP_FIELD(h->obj, 0x0C), 1);
+    expect_i("pair host role", NP_FIELD(h->obj, 8), 1);
+    expect_i("pair host flags", ow_net_find10_4f5d3c(h->player, h->id),
+             0x8001);
+    expect_i("pair host claim", ow_net_findc_4f5cc8(h->player, h->id), 0);
+    expect_i("pair first slot", NP_FIELD(h->player, 0x58), 1);
+    expect_i("pair active host task", NP_FIELD(h->obj, 0x2C2C),
+             NP_PTR(h->task));
+    expect_i("pair default max", NP_FIELD(net_pair.desc, 0x28), 8);
+    memcpy(listing + 4, net_pair.desc + 8, 16);
+
+    /* Failed opens and failed player creation must leave the host
+     * intact. Reinitialize only the guest provider after each failure. */
+    pair_prepare(g, "key");
+    listing[19] ^= 1;
+    expect_i("pair stale", ow_net_join(g->obj, listing, &sess_strcpy_ops,
+                                      &ops), NP_ERR);
+    listing[19] ^= 1;
+    expect_i("pair stale cleared", NP_FIELD(g->obj, 0x2BC4), 0);
+    expect_i("pair stale released", g->released, 1);
+    expect_i("pair no guest", net_pair.members, 1);
+    pair_prepare(g, "wrong");
+    expect_i("pair wrong password", ow_net_join(g->obj, listing,
+                                               &sess_strcpy_ops, &ops), NP_ERR);
+    expect_i("pair bad password released", g->released, 1);
+    pair_prepare(g, "key");
+    net_pair.deny_player = 1;
+    expect_i("pair no player", ow_net_join(g->obj, listing,
+                                          &sess_strcpy_ops, &ops), NP_ERR);
+    net_pair.deny_player = 0;
+    expect_i("pair failed join reset", NP_FIELD(g->obj, 0x14), 0);
+    expect_i("pair failed join released", g->released, 1);
+    expect_i("pair no orphan task", net_pair.tasks, 1);
+    expect_i("pair no premature reads", net_pair.probes, 0);
+    expect_i("pair host survives", h->open && net_pair.members == 1, 1);
+
+    ow_net_set_str_74_4f7074(h->inner, "second", &sess_strcpy_ops);
+    expect_str("pair unpublished", net_pair.name, "first");
+    NP_FIELD(h->inner, 0x58) = 4;
+    NP_FIELD(h->inner, 0x54) = 0x123;
+    NP_FIELD(h->inner, 0x64) = 6;
+    NP_FIELD(h->inner, 0x68) = 0x567;
+    NP_FIELD(h->inner, 0x70) = 0x89A;
+    ow_net_split_4f70e8(h->inner, 0x12340007);
+    expect_i("pair publish", ow_net_session_update(h->obj, &ops), 0);
+    pair_prepare(g, "key");
+    expect_i("pair join", ow_net_join(g->obj, listing, &sess_strcpy_ops,
+                                     &ops), 0);
+    guest_id = g->id;
+    expect_i("pair separate IDs", g->id && g->id != h->id, 1);
+    expect_i("pair connected", net_pair.members, 2);
+    expect_i("pair visible guest", NP_FIELD(h->remote[0], 0), g->id);
+    expect_i("pair visible host", NP_FIELD(g->remote[0], 0), h->id);
+    expect_i("pair guest role", NP_FIELD(g->obj, 8), 0);
+    expect_i("pair guest started", NP_FIELD(g->obj, 0x0C), 1);
+    expect_i("pair guest task", NP_FIELD(g->obj, 0x2C2C), NP_PTR(g->task));
+    expect_i("pair guest flags", ow_net_find10_4f5d3c(g->player, g->id), 1);
+    expect_i("pair guest last claim", NP_FIELD(g->player, 0x44), 0);
+    expect_i("pair guest count", NP_FIELD(g->player, 0x48), 2);
+    expect_str("pair name", (char *)g->inner + 0x74, "second");
+    expect_i("pair flags", NP_FIELD(g->inner, 0x58), 4);
+    expect_i("pair user1", NP_FIELD(g->inner, 0x54), 0x123);
+    expect_i("pair user2 hi", NP_FIELD(g->inner, 0x5C), 0x1234);
+    expect_i("pair user2 lo", NP_FIELD(g->inner, 0x60), 7);
+    expect_i("pair user3", NP_FIELD(g->inner, 0x68), 0x567);
+    expect_i("pair user4", NP_FIELD(g->inner, 0x70), 0x89A);
+    expect_i("pair max", NP_FIELD(g->inner, 0x64), 6);
+
+    ow_net_shutdown_4d9e08(g->obj, &ops);
+    expect_i("pair departed", NP_FIELD(h->remote[0], 0), 0);
+    expect_i("pair host alone", NP_FIELD(h->player, 0x48), 1);
+    expect_i("pair guest cleared", NP_FIELD(g->obj, 0x2BC4), 0);
+    expect_i("pair old guest released", g->released, 1);
+    ow_net_set_str_74_4f7074(h->inner, "third", &sess_strcpy_ops);
+    expect_i("pair republish", ow_net_session_update(h->obj, &ops), 0);
+    pair_prepare(g, "key");
+    expect_i("pair reconnect", ow_net_join(g->obj, listing,
+                                          &sess_strcpy_ops, &ops), 0);
+    expect_i("pair fresh guest", g->id != guest_id && g->id != 0, 1);
+    expect_str("pair fresh name", (char *)g->inner + 0x74, "third");
+    expect_i("pair host still flagged",
+             ow_net_find10_4f5d3c(h->player, h->id), 0x8001);
+    ow_net_shutdown_4d9e08(g->obj, &ops);
+    ow_net_shutdown_4d9e08(h->obj, &ops);
+    expect_i("pair host cleared", NP_FIELD(h->obj, 0x2BC4), 0);
+    pair_prepare(g, "key");
+    expect_i("pair host gone", ow_net_join(g->obj, listing,
+                                          &sess_strcpy_ops, &ops), NP_ERR);
+    expect_i("pair empty", net_pair.members, 0);
+    expect_i("pair publications", net_pair.updates, 3);
+    expect_i("pair player creations", net_pair.creates, 3);
+    expect_i("pair tasks", net_pair.tasks, 3);
+    expect_i("pair size probes", net_pair.probes, 2);
+    expect_i("pair readbacks", net_pair.reads, 2);
+    expect_i("pair freed", net_pair.frees, 2);
+    expect_i("pair pre-open and failed closes", net_pair.early_closes, 9);
+    expect_i("pair closes", net_pair.closes, 4);
+    expect_i("pair releases", net_pair.releases, 7);
+}
+#undef NP_PTR
+#undef NP_FIELD
+#undef NP_ERR
 
 /* batch 119: net_init + shutdown + name */
 static int32_t init119_regs(uint32_t va, ow_cb_args *a)

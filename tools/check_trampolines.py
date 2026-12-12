@@ -43,11 +43,22 @@ def check(decoder, signature, size, pre):
         return "copied bytes end in an incomplete or invalid instruction"
     relative = [i.address for i in insns if cs.CS_GRP_BRANCH_RELATIVE in i.groups]
     if pre < 0:
-        if relative:
-            return "unhandled relative branch"
+        if size + 5 > 32:
+            return "copy and return jump exceed make_trampoline_n buffer"
+        # A short jump can stay unchanged if it lands on a copied
+        # instruction or on the return jump at the end of the copy.
+        boundaries = {i.address for i in insns} | {size}
+        for at in relative:
+            if not (0x70 <= data[at] <= 0x7F or data[at] == 0xEB):
+                return "unhandled relative branch"
+            delta = int.from_bytes(data[at + 1:at + 2], "little", signed=True)
+            if at + 2 + delta not in boundaries:
+                return "short jump leaves the copy or splits an instruction"
     elif (pre + 2 != size or relative != [pre] or
           not (0x70 <= data[pre] <= 0x7F or data[pre] == 0xEB)):
         return "expected one trailing short branch for make_trampoline_jcc8"
+    elif pre + (5 if data[pre] == 0xEB else 6) + 5 > 32:
+        return "widened branch and return jump exceed make_trampoline_jcc8 buffer"
     return None
 
 

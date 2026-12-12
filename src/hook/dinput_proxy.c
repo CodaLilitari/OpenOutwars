@@ -1173,12 +1173,14 @@ void __watcall ow_normalize_win32(const int32_t *in, const void *out_v, int32_t 
 #pragma aux ow_normalize_win32 "*"
 void __watcall ow_normalize_win32(const int32_t *in, const void *out_v, int32_t *out_e)
 {
-    int32_t other[3];
+    int32_t other[3], saved[3];
     int32_t *out = (int32_t *)out_v;
     (void)out_e;
+    /* Callers such as 0x49F563 normalize in place. Compare the same input. */
+    memcpy(saved, in, sizeof saved);
     ow_vec3_normalize(in, out);
     if (ow_orig_normalize != NULL) {
-        ow_orig_normalize(in, other, other);
+        ow_orig_normalize(saved, other, other);
         ow_shadow_vec3("vec3_normalize", out, other);
     }
 }
@@ -7407,6 +7409,14 @@ static int32_t win_com_dp_close(void *dp)
     return ((ow_com_dpclose_fn)vt[0x10 / 4])(dp);
 }
 
+typedef int32_t (OW_STD *ow_com_dpcaps_fn)(void *dp, void *caps,
+                                         int32_t flags);
+static int32_t win_com_dp_get_caps(void *dp, void *caps, int32_t flags)
+{
+    void **vt = *(void ***)dp;
+    return ((ow_com_dpcaps_fn)vt[0x38 / 4])(dp, caps, flags);
+}
+
 static int32_t win_com_get_session_desc(void *dp, void *buf,
                                         int32_t *size)
 {
@@ -7550,7 +7560,8 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_get_surface_desc, win_com_create_material,
     win_com_material_get_handle, win_com_material_set,
     win_com_viewport_set_background, win_com_set_session_desc,
-    win_com_dp_open, win_com_dp_close, win_com_get_session_desc,
+    win_com_dp_open, win_com_dp_close, win_com_dp_get_caps,
+    win_com_get_session_desc,
     win_com_query_interface, win_com_get_device_caps,
     game_cd_message_res, win_message_res3,
     game_tu_call_regs,
@@ -9270,7 +9281,7 @@ static void install_hooks(ow_handle base)
     {
         static const struct {
             uint32_t va;
-            uint8_t bytes[10];
+            uint8_t bytes[19];
             int stolen;
             const void *hook;
             void **orig;
@@ -9290,11 +9301,16 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_project, (void **)&ow_orig_project, "vec3_project"},
             {0x004C6290u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55}, 6,
              (const void *)ow_hook_wrap3_i32, (void **)&ow_orig_wrap3_i32, "angles_wrap_i32"},
-            {0x004C6324u, {0x52, 0x0F, 0xBF, 0x10, 0x81, 0xFA, 0xFF, 0x07, 0x00, 0x00}, 10,
+            /* Both i16 functions loop back to entry+1. Keep the entire
+             * first loop in the trampoline so its JMP never re-enters
+             * the detour. JL reaches the trampoline's jump back at +19. */
+            {0x004C6324u, {0x52, 0x0F, 0xBF, 0x10, 0x81, 0xFA, 0xFF, 0x07, 0x00, 0x00,
+                           0x7C, 0x07, 0x66, 0x81, 0x28, 0xFF, 0x0F, 0xEB, 0xEE}, 19,
              (const void *)ow_hook_wrap3_i16, (void **)&ow_orig_wrap3_i16, "angles_wrap_i16"},
             {0x004C63A4u, {0x53, 0x56, 0x57, 0x81, 0x38, 0xFF, 0x07, 0x00, 0x00}, 9,
              (const void *)ow_hook_wrap_i32, (void **)&ow_orig_wrap_i32, "angle_wrap_i32"},
-            {0x004C63DCu, {0x52, 0x0F, 0xBF, 0x10, 0x81, 0xFA, 0xFF, 0x07, 0x00, 0x00}, 10,
+            {0x004C63DCu, {0x52, 0x0F, 0xBF, 0x10, 0x81, 0xFA, 0xFF, 0x07, 0x00, 0x00,
+                           0x7C, 0x07, 0x66, 0x81, 0x28, 0xFF, 0x0F, 0xEB, 0xEE}, 19,
              (const void *)ow_hook_wrap_i16, (void **)&ow_orig_wrap_i16, "angle_wrap_i16"},
         };
         size_t i;
@@ -9815,8 +9831,9 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_skeleton_table_for, NULL, "skeleton_table_for"},
             {0x00414D68u, {0x53, 0x89, 0xC3, 0x81, 0xFA, 0xFA, 0x00, 0x00}, 8, -1,
              (const void *)ow_hook_skeleton_bind_b, NULL, "skeleton_bind_b"},
-            {0x004C8FD0u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x40, 0x02, 0x00}, 8, -1,
-             (const void *)ow_hook_raycast, NULL, "hierarchy_raycast"},
+            /* Leave hierarchy_raycast (0x4C8FD0) to the game. The C walk
+             * pops the root twice and loses the floor at the Mik01 spawn.
+             * The cell test remains active inside the original walk. */
             {0x00412CC0u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x30, 0x89, 0x44}, 8, -1,
              (const void *)ow_hook_unit_create, NULL, "unit_create"},
             {0x00427B88u, {0x53, 0x51, 0x52, 0x56, 0xB9, 0x60, 0x00, 0x00}, 8, -1,

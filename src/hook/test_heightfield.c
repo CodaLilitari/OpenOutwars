@@ -111,10 +111,17 @@ static uint8_t *col_stack_base, *col_movers_p, *col_vec98_p;
 static int32_t col_sn, col_saved, col_v369c, col_dedup[16],
     col_base_shift;
 static ow_collide_globals CG;
+static int inverse_count;
+static uint32_t inverse_mats[2];
 
 static int32_t col_regs(uint32_t va, ow_cb_args *a)
 {
     if (va == 0x4C6610u || va == 0x4C6684u) {
+        if (va == 0x4C6684u) {
+            if (inverse_count < 2)
+                inverse_mats[inverse_count] = (uint32_t)a->eax;
+            ++inverse_count;
+        }
         memcpy((void *)(uintptr_t)a->ebx,
                (const void *)(uintptr_t)a->edx, 0xC);
     } else if (va == 0x4C676Cu) {
@@ -133,6 +140,8 @@ static const ow_collide_ops col_ops = { col_regs };
 
 static void col_reset(void)
 {
+    inverse_count = 0;
+    memset(inverse_mats, 0, sizeof inverse_mats);
     memset(col_stack, 0, sizeof col_stack);
     memset(col_mats, 0, sizeof col_mats);
     memset(col_vecs, 0, sizeof col_vecs);
@@ -171,6 +180,31 @@ static void col_putp(uint8_t *p, size_t at, const void *v)
     put32(p, at, (uint32_t)(uintptr_t)v);
 }
 
+/* Repeat the contact under two identity transforms. The fake matrix
+ * callback copies coordinates, so check the actual matrix arguments. */
+static void nested_contact(const uint8_t *leaf, const int32_t *pos)
+{
+    uint8_t parent[0x3C], child[0x3C];
+    int i;
+    memset(parent, 0, sizeof parent);
+    parent[0] = 5;
+    parent[0x36] = 1;
+    for (i = 0; i < 3; ++i)
+        put32(parent, 4 + i * 16, 4096);
+    memcpy(child, parent, sizeof child);
+    col_putp(child, 0x38, leaf);
+    col_putp(parent, 0x38, child);
+    col_putp(col_obj, 0x160, parent);
+    memset(col_mvrec, 0, sizeof col_mvrec);
+    col_sn = 0;
+    inverse_count = 0;
+    (void)ow_hierarchy_collide(col_obj, pos, col_mvrec, 0, &CG, &col_ops);
+    expect_i("nested contact", (int32_t)get32(col_mvrec, 4), 1);
+    expect_i("nested inverse count", inverse_count, 2);
+    expect_i("nested child first", inverse_mats[0] == (uint32_t)(uintptr_t)(child + 4), 1);
+    expect_i("nested parent last", inverse_mats[1] == (uint32_t)(uintptr_t)(parent + 4), 1);
+}
+
 static void collide138_cases(void)
 {
     int32_t pos[3];
@@ -200,6 +234,7 @@ static void collide138_cases(void)
     expect_i("col138 grp nz",
              (int32_t)get32(col_mvrec, 0x10), 4096);
     expect_i("col138 grp drained", col_sn, -1);
+    nested_contact(col_mesh, pos);
 
     /* hidden group: no descend, no contact */
     col_reset();
@@ -232,6 +267,7 @@ static void collide138_cases(void)
              (int32_t)get32(col_mvrec, 0x14), 38);
     expect_i("col138 hf nx",
              (int32_t)get32(col_mvrec, 8), -1005);
+    nested_contact(col_fnode, pos);
 }
 
 int main(void)
@@ -305,15 +341,14 @@ int main(void)
         put32(ray, 0x10, 0);
         put32(ray, 0x14, 100);
         {
-            float f[8] = {10.0f, 20.0f, 30.0f, -1.0f,
-                          -1.0f, -1.0f, 200.0f, 100.0f};
+            /* Segment endpoints, followed by the X and Y deltas. */
+            float f[8] = {10.0f, 20.0f, 32.0f, 210.0f,
+                          120.0f, -32.0f, 200.0f, 100.0f};
             memcpy(ray + 0x2C, f, sizeof f);
         }
         cellbuf[6] = 1;
-        put16(cellbuf, 0, 1);
-        put16(cellbuf, 2, 1);
-        put16(cellbuf, 4, 1);
-        /* A = 60, B = -60, t = 0.5; iu = 110, iv = 70 */
+        put16(cellbuf, 4, 4096);
+        /* z = 0 at t = 0.5, iu = 110, iv = 70. */
         expect_i("ray tri1 hit", ow_heightfield_cell_ray_test(ray), 1);
         expect_i("ray tri1 cell",
                  (int32_t)get32(ray, 0x1C)
@@ -326,22 +361,21 @@ int main(void)
         memset(ray + 0x18, 0, 8);
         put32(ray, 0xC, 100);
         {
-            float e = 100.0f;
+            float x = 110.0f, e = 100.0f;
+            memcpy(ray + 0x38, &x, 4);
             memcpy(ray + 0x44, &e, 4);
         }
         cellbuf[0xE] = 1;
-        put16(cellbuf, 8, 1);
-        put16(cellbuf, 0xA, 1);
-        put16(cellbuf, 0xC, 1);
+        put16(cellbuf, 0xC, 4096);
         expect_i("ray tri2 hit", ow_heightfield_cell_ray_test(ray), 1);
         expect_i("ray tri2 cell",
                  (int32_t)get32(ray, 0x1C)
                      == (int32_t)(uintptr_t)(cellbuf + 8),
                  1);
 
-        /* plane miss: h = 1 makes B >= 0 */
-        put16(cellbuf, 0x10, 1);
-        put16(cellbuf, 0x12, 1);
+        /* Ending exactly on the plane (B = 0) is a miss. */
+        put16(cellbuf, 0x10, 32);
+        put16(cellbuf, 0x12, 32);
         expect_i("ray plane miss", ow_heightfield_cell_ray_test(ray),
                  0);
         put16(cellbuf, 0x10, 0);
@@ -350,19 +384,52 @@ int main(void)
         /* layer 2 nearer hit replaces */
         put32(ray, 0xC, 200);
         {
-            float e = 200.0f;
+            float x = 210.0f, e = 200.0f;
+            memcpy(ray + 0x38, &x, 4);
             memcpy(ray + 0x44, &e, 4);
         }
         cellbuf[0x14 + 6] = 1;
-        put16(cellbuf, 0x14 + 0, 2);
-        put16(cellbuf, 0x14 + 2, 2);
-        put16(cellbuf, 0x14 + 4, 2);
+        put16(cellbuf, 0x14 + 4, 4096);
+        put16(cellbuf, 0x14 + 0x10, (uint16_t)-16);
         expect_i("ray layer2 hit", ow_heightfield_cell_ray_test(ray),
                  1);
         expect_i("ray layer2 cell",
                  (int32_t)get32(ray, 0x1C)
                      == (int32_t)(uintptr_t)(cellbuf + 0x14),
                  1);
+        expect_i("ray nearer layer t=1/4", (int32_t)get32(ray, 0x18),
+                 0x3E800000);
+        /* A present triangle on the upper layer can miss the diagonal.
+         * The opposite triangle must still be considered. */
+        put32(ray, 0xC, 100);
+        {
+            float x = 110.0f, e = 100.0f;
+            memcpy(ray + 0x38, &x, 4);
+            memcpy(ray + 0x44, &e, 4);
+        }
+        cellbuf[0x14 + 0xE] = 1;
+        put16(cellbuf, 0x14 + 0xC, 4096);
+        put16(cellbuf, 0x14 + 0x12, (uint16_t)-16);
+        /* At t=1/4 use an unshifted grid to separate u=35 and v=45. */
+        grid[0x19] = grid[0x1B] = 0;
+        expect_i("ray upper second triangle", ow_heightfield_cell_ray_test(ray), 1);
+        expect_i("ray upper second pointer", (int32_t)get32(ray, 0x1C),
+                 (int32_t)(uintptr_t)(cellbuf + 0x14 + 8));
+
+        /* A sloping plane exercises all three signed coefficients. */
+        grid[0x1C] = 0;
+        memset(cellbuf, 0, sizeof cellbuf);
+        {
+            float f[8] = {40, 16, 8, 40, 16, -8, 0, 0};
+            memcpy(ray + 0x2C, f, sizeof f);
+        }
+        cellbuf[6] = 1;
+        put16(cellbuf, 0, (uint16_t)-1024);
+        put16(cellbuf, 2, 2048);
+        put16(cellbuf, 4, 4096);
+        expect_i("ray slope hit", ow_heightfield_cell_ray_test(ray), 1);
+        expect_i("ray slope A=24576", (int32_t)get32(ray, 0), 0x46C00000);
+        expect_i("ray slope t=3/8", (int32_t)get32(ray, 0x18), 0x3EC00000);
     }
 
     /* ---- hierarchy_raycast smoke ---- */

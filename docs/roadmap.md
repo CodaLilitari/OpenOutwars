@@ -20,7 +20,7 @@ The trial comparison classifies 246 changed functions. The runtime routines iden
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-Phase 2 covers batches 1-142 so far. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The [handoff](handoff.md) records the 19 Watcom suites, startup and controlled mission tests for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [interactive comparison](handoff.md#interactive-single-player-check) covers menu selection, movement, a sample of the software HUD and a manual mission exit under Wine.
+Phase 2 covers batches 1-142 so far. The [symbol map](../symbols/outwars_gog_1.00.csv) records 449 direct replacements among 490 functions. The [native Windows check](handoff.md#native-windows-mission-check) completed Mik01 with simulated movement keys in software and windowed Direct3D while retaining the original hierarchy raycast. The [handoff](handoff.md) records the 19 Watcom suites, startup and controlled mission tests for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [interactive comparison](handoff.md#interactive-single-player-check) covers menu selection, movement, a sample of the software HUD and a manual mission exit under Wine.
 
 ## Phase 3: modernise subsystems
 
@@ -115,6 +115,6 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-1. Complete a mission without forcing the outcome or leaving early. Compare physical input, visible messages, hit indicators and shutdown on Windows against GOG. [Handoff](handoff.md#interactive-single-player-check)
+1. Repeat Mik01 from the menus with the normal DLL. Compare physical input, messages, hit indicators, audio and shutdown on Windows against GOG. [Handoff](handoff.md#native-windows-mission-check)
 2. Compare interactive gameplay in both original rendering modes. Run a TCP/IP session between two GOG installs and exercise the CD/Spawn rule. [Renderer](renderer.md) · [Multiplayer](multiplayer.md)
 3. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

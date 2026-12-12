@@ -7,7 +7,7 @@ OpenOutwars is developed by Andrei Kiralv with AI collaborators, credited by nam
     documentation, inspection and asset tools
   Coda Lilitari (Coda, via OpenAI Codex) — repository home and collaboration,
     HUD tests, game math, BVH export, mission loading, rendering, motion
-    conversion and build verification
+    conversion, terrain collision and native Windows build and mission checks
   Muse Code (powered by muse-wonder-full-1.0, by Meta) — .SPT dispatch
     mapping and spt_tool, trial and toolchain research, Phase 2 hook
     replacements and their tests

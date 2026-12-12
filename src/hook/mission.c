@@ -5296,7 +5296,8 @@ uint8_t *ow_net_str_174_4f70b8(uint8_t *obj)
 int32_t ow_net_player_reset_4f581c(uint8_t *player)
 {
     int32_t at;
-    for (at = 0x2C; at <= 0x40; at += 4)
+    /* 0x4F5823 increments EAX before each [EAX+0x24] store. */
+    for (at = 0x28; at <= 0x44; at += 4)
         *(int32_t *)(player + at) = 0;
     *(int32_t *)(player + 4) = 1;
     return (int32_t)(uintptr_t)(player + 0x20);
@@ -5417,9 +5418,9 @@ int32_t ow_net_host(uint8_t *obj, const char *desc_name,
         obj + 0x2BD8, 2);
     if (hr != 0)
         return ow_net_dp_fail(obj, hr, 0, ops);
-    (void)ops->get_session_desc(
+    (void)ops->dp_get_caps(
         (void *)(uintptr_t)*(int32_t *)(obj + 0x2BC4),
-        inner + 0x248, NULL);
+        inner + 0x248, 0);
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)obj;
     r = ops->call_regs(0x4DB188, &a);
@@ -5532,9 +5533,9 @@ int32_t ow_net_host_4dacec(uint8_t *obj, int32_t f18,
         obj + 0x2BD8, 2);
     if (hr != 0)
         return ow_net_dp_fail(obj, hr, 0, ops);
-    (void)ops->get_session_desc(
+    (void)ops->dp_get_caps(
         (void *)(uintptr_t)*(int32_t *)(obj + 0x2BC4),
-        inner + 0x248, NULL);
+        inner + 0x248, 0);
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)obj;
     r = ops->call_regs(0x4DB188, &a);

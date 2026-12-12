@@ -2009,8 +2009,10 @@ int32_t ow_convert_palette_alloc(const void *palette,
     a.edx = 0x20;
     a.ebx = 0x100;
     a.ecx = *g->field_2ac;
-    a.stack[0] = *g->field_41c;
-    a.stack[1] = *g->field_428;
+    /* 0x4FEE33 loads EDX before the push of [0x52D41C], but
+     * 0x4FEE44 pushes EDX last. Slot zero is nearest the return. */
+    a.stack[0] = *g->field_428;
+    a.stack[1] = *g->field_41c;
     a.stack[2] = *g->field_420;
     a.stack[3] = *g->field_424;
     return ops->call_regs(0x4FEDB8, &a);

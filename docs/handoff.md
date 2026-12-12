@@ -2,6 +2,136 @@
 
 Red started this handoff. Muse Code recorded the Phase 2 replacements. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
+## Native Windows mission check
+
+On 12 December 2026, Coda ran Mik01 to its own success condition
+on native Windows with the local fixes on top of `7611ec5`. All
+19 Watcom suites passed with the GOG sine table. The [symbol map](../symbols/outwars_gog_1.00.csv)
+counts 449 direct replacements among 490 functions. The original
+GOG hierarchy walk is still required.
+
+**Final verification after the palette correction.** Both 439-entry
+runs reached Charlie, completed the countdown, returned 4 and
+exited with code 0. Each logged 100,000 cell checks with zero
+mismatches. The [render buffer comparison](#render-buffer-comparison)
+explains the change and why the displayed Direct3D image still
+needs checking.
+
+| Mode | Local run | Polls / draws | Ticks | Health / armor | Test DLL SHA-256 prefix |
+| --- | --- | ---: | ---: | --- | --- |
+| Software | `careSoftProof` | 1849 | 3698 | 47 / 21 | `579ae701919b4853` |
+| Windowed Direct3D | `careD3DProof` | 1858 | 3716 | 42 / 19 | `674585496f20dfb4` |
+
+`care-receipt.json` under the local build directory below records
+the file hashes. The ordinary DLL in `careDelivery` passed the
+build and its companion suites. The playtests used separate
+diagnostic DLLs.
+
+### Reproducing the route
+
+These were instrumented runs in an isolated copy of GOG 1.0
+(`outwars.exe` SHA-256 `484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3`).
+The local test driver started Mik01 directly with `/g` and
+`OW_CD_FINDER=gog`, kept the game active on a private desktop
+and suppressed settings saves. It simulated Up, Left and Right
+after polling. It did not set position, health, triggers or outcome.
+The driver and game files are outside this repository.
+
+From the start, wait 50 simulation ticks. Aim west of the dropship
+at (36500, 48000) in game coordinates, turn toward (36400, 67200)
+once Y exceeds 47300 and turn toward Charlie at (44224, 62720)
+once Y exceeds 65700. Release the keys when the end event queues.
+The direct approach stalled near the ship. Check trigger 0
+(`ReachShip`) in `misn/Mik01.mis` with [mis_tool.py](../tools/mis_tool.py).
+Unit 0 must reach navigation point 1 at (1382, 1960, 131), radius
+50, in mission units. The success action in [mission.c](../src/hook/mission.c)
+queues result 4 at `0x47AC6C` with a delay of `0x2D0` ticks.
+
+### Before the palette correction
+
+Each row used 640 × 480 at 16 bits and returned mission result 4
+and process exit 0. Each poll count matched its draw count. The
+six-entry controls retained settings load and save, display mode,
+DirectDraw initialization, mission loading screen and mission loop.
+The control therefore still includes the test driver.
+
+| Renderer | Installed entries | Polls | Ticks | Final X, Y, Z | Health / armor | Local run |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| Software | 439 | 1849 | 3698 | 42897, 63456, 4288 | 47 / 21 | `careWest2` |
+| Software control | 6 | 1857 | 3714 | 42866, 63478, 4288 | 37 / 17 | `careSoloControl` |
+| Windowed Direct3D | 439 | 1858 | 3716 | 42871, 63476, 4288 | 47 / 21 | `careGameD3D` |
+| Windowed Direct3D control | 6 | 1860 | 3720 | 42895, 63452, 4288 | 46 / 20 | `careGameD3DControl` |
+
+The local evidence is under `OpenOutwars-work/build/native-7611ec5/<run>/`.
+For each row, `trace.txt` records the first presentation, countdown,
+final state and result, `owhook.log` lists installs and comparison
+counts, and `end.json` identifies the binaries and exit status.
+The software test DLL SHA-256 begins `8b01180528b91b50` and the
+windowed Direct3D test DLL begins `0aa1c1b16be29925`.
+
+### What changed and what remains open
+
+- **Terrain.** In the idle comparison, restoring `0x4C8FD0` moved the
+  frame 51 height from 2327 back to 3179 (`trial36` and `trial35`).
+  The replacement skipped its queued root. It remains disabled.
+  With the original walk, the old cell test at `0x4CB48C` disagreed
+  5,454 times in 10,000 comparisons (`careOff`). The corrected
+  endpoint and triangle tests matched the first 100,000 comparisons
+  in the 439-entry runs. The separate contact walk at `0x4E82E4`
+  now unwinds the zero-based matrix stack child first. See
+  [the ledger](replacements.md) entries 38, 39 and 138 and
+  [test_heightfield.c](../src/hook/test_heightfield.c).
+- **Display.** Both Direct3D runs recorded the renderer flag and
+  nonzero device, viewport and surface at first presentation.
+  The test requested windowed mode **in the game** (display object
+  +0x70 set to zero). Changing only the wrapper presentation failed
+  (`careWindow`). Fullscreen `0x4EF420` returned a mode error from
+  DirectDraw (`0x8876024E`, unsupported mode, `careD3D`). The original
+  routine also reached message 5 before the first frame
+  (`careD3DControl`). See `flip112_cases` in
+  [test_render.c](../src/hook/test_render.c). No production setting
+  forces windowed mode.
+- **Limits.** This establishes that the mission can finish in both
+  renderers. Timing, position and damage varied. Compare like-for-like
+  frames, visible messages, hit indicators, audio, physical input
+  and a menu launch with the normal DLL on native Windows. The
+  [paired session test](multiplayer.md#offline-session-test)
+  still needs a live two-install comparison.
+
+### Render buffer comparison
+
+To compare the two builds in each renderer, two additional short runs
+per build checked the game's own offscreen surface (display object
++0x14). They sampled frames 1–4, 10, 20, 30, 40, 50, 60, 80 and
+100. The local driver in `careSoftTile/src/hook/qapixels.c` and
+`careTileA/src/hook/qapixels.c` took 32-bit FNV-1a checksums of
+the active bytes in each of 48 tiles of 80 × 80 pixels, omitting
+pitch padding. The three reads around `0x4E74C0` and after
+`0x4E7CCC` agreed within every sampled frame. The short probes
+ended at their deadlines. No screenshots were saved.
+
+**Software.** In `careSoftFull1`, `careSoftFull2`, `careSoftControl1`
+and `careSoftControl2`, all 48 tiles changed over time. Ticks,
+position, rotation, health and armor agreed through frame 60.
+Across those ten samples, 130 of 480 tile comparisons were
+repeatable within each pair and differed between pairs. Restoring
+just `convert_palette_alloc` (`0x4FEE24`, `careSoftNoPalette`)
+matched the control on all 130. The two corrected assertions in
+`test_render.c` failed before the fix (`carePaletteRed/build.log`).
+Passing the last push at `0x4FEE44` as stack slot zero in
+`render.c` matched all 130 with the replacement enabled
+(`careSoftProof`). This comparison excludes unstable tiles and
+does not establish full-frame identity.
+
+**Direct3D.** The player state matched through frame 100 in
+`careTileFull1`, `careTileFull2`, `careTileStock1` and `careTileStock2`.
+The latter two used the six-entry control. Only tiles 0–2 and 42–45
+changed within each run (row-major, zero-based). Even successive
+control runs had different raw checksums in every tile. The
+readback did not capture a moving center scene. Check the final
+displayed output separately before drawing any conclusion about
+Direct3D image parity.
+
 ## PR #2 review by Coda
 
 The review started from [Muse Code's batches 122-142](https://github.com/CodaLilitari/OpenOutwars/pull/2) at `823994b`. Commits `6be0528`, `3600b9c` and `0660653` incorporate the reviewed parts of Muse Code's follow-up and the fixes below. Batch 142 restored the player damage handler at `0x471C5C`. The text broadcast is the adjacent function at `0x471C2C`.
@@ -47,7 +177,7 @@ A separate diagnostic run retained the original motion advance at `0x41580C` so 
 
 On the first pass the Linux launcher reported signal 9 after Exit with and without the proxy. Its cause remains unresolved. For the repeat, a small Windows launcher started the game with `CreateProcessA`, waited on the game process handle and read `GetExitCodeProcess`. Both copies returned 0. The only pixel differences across the same eleven comparisons on this repeat were 4,577 pixels inside the animated emblem on the main menu (x=104–186, y=48–129). The emblem also changed between visits in the original game alone. The full main menu matched on return.
 
-**Still open.** Finish a mission naturally and compare messages, hit indicators, physical controls, sound and shutdown on native Windows. With `Renderer=1` the original game itself faulted at `0x4F0CF8` under this display, so the comparison gives no Direct3D result. Multiplayer remains untested.
+**Limits of the Wine check.** With `Renderer=1` the original game faulted at `0x4F0CF8` under this display. This comparison covered software mode only. See the [subsequent native check](#native-windows-mission-check) for mission completion, windowed Direct3D and remaining tests.
 
 ## 10 December pickup by Coda
 
@@ -65,7 +195,7 @@ The pre-merge launch check found duplicate registrations for the scrollbar sette
 Muse Code completed the Phase 1 mapping checkpoint and submitted Phase 2 batches 1–120 in PR #1. The outstanding Phase 1 items are interactive two-install TCP/IP play, retail CD hashes and exact historical compiler flags. The [replacement ledger](replacements.md) records the per-batch evidence. Muse Code reported running the 18 Watcom suites and checking that the GOG shell stayed up for 25 seconds during earlier batch tests.
 
 - Layout: OS-free 64-bit-clean C cores in `src/hook/*.c`, Win32 adapters + hook table in `dinput_proxy.c`, `__watcall` assembly thunks in `thunks.asm` (tail-jmp for stack-argument originals). The COM seam is `ow_d3d_ops`; game callees stay by VA through the register bridges in `regs.asm` until replaced.
-- Follow-up in batches 122-142 includes sound, display, networking, texture handling, rendering, motion and mission setup. The windowed present is `0x4F2BF4`, the HAL enumeration callback is `0x4F2DFC`, and the motion converter begins at `0x415E54`. The symbol map now has 450 direct replacements among 490 functions. The [ledger](replacements.md) distinguishes the individual tests from hook installation.
+- Follow-up in batches 122-142 includes sound, display, networking, texture handling, rendering, motion and mission setup. The windowed present is `0x4F2BF4`, the HAL enumeration callback is `0x4F2DFC`, and the motion converter begins at `0x415E54`. At PR #2 the symbol map had 450 direct replacements among 490 functions. The [ledger](replacements.md) distinguishes the individual tests from hook installation.
 - Process notes learned the hard way: dump from the exact function VA (linear-sweep span dumps desync and poison hook signatures — the live log catches them); new `owhook.h` declarations go at the end (ops typedefs are declared late); test exes need new `.obj` deps added in `build.ps1` (test_render→cd_find, test_mission/test_spt→vec); watch C: free space before deploy copies (an ENOSPC copy once deleted the deployed DLL mid-batch — hash-verify after copying).
 - Toolchain (all outside the checkout under `OpenOutwars-work\` next to it): Open Watcom (`tools\watcom`, set `WATCOM`), Python venv with pefile/capstone (`venv\`), GOG copies in `outwars-gog\` / `outwars-gog2\` (never commit game files).
 
