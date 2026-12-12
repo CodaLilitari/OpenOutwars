@@ -18,6 +18,18 @@ static void expect_i(const char *name, int32_t got, int32_t want)
     }
 }
 
+static void expect_str(const char *name, const char *got,
+                       const char *want)
+{
+    if (strcmp(got, want) != 0) {
+        printf("FAIL %-30s got '%s' want '%s'\n", name, got,
+               want);
+        failures++;
+    } else {
+        printf("ok   %-30s\n", name);
+    }
+}
+
 static void expect_u(const char *name, uint32_t got, uint32_t want)
 {
     if (got != want) {
@@ -296,6 +308,158 @@ static int32_t fake_dp_close(void *dp);
 static int32_t fake_get_sdesc(void *dp, void *buf, int32_t *size);
 static int32_t fake_qi(void *com, const void *iid, void *out_slot);
 static int32_t fake_get_dev_caps(void *dev, void *pair);
+/* batch 127 fakes */
+static int dd_rect_n, dd_screen_n, dd_dc_n, dd_metrics_n;
+static int dd_enum_cb_n, dd_create_n, dd_modes_n;
+static int32_t dd_create_ret_seq[2];
+static int dd_create_pos;
+static const void *dd_create_guid_seen[2];
+static int32_t fake_get_client_rect(void *hwnd, void *rect)
+{
+    (void)hwnd; (void)rect;
+    dd_rect_n++;
+    return 1;
+}
+static int32_t fake_client_to_screen(void *hwnd, void *point)
+{
+    (void)hwnd; (void)point;
+    dd_screen_n++;
+    return 1;
+}
+static void *fake_get_dc(void *hwnd)
+{
+    (void)hwnd;
+    dd_dc_n++;
+    return (void *)(uintptr_t)0xDC00;
+}
+static int32_t fake_get_metrics(int32_t index)
+{
+    (void)index;
+    dd_metrics_n++;
+    return 640;
+}
+static int32_t fake_get_caps_gdi(void *hdc, int32_t index)
+{
+    (void)hdc;
+    expect_i("ddi caps idx", index, 0xC);
+    return 16;
+}
+static int32_t fake_release_dc(void *hwnd, void *hdc)
+{
+    (void)hwnd; (void)hdc;
+    return 1;
+}
+static int32_t fake_dd_enumerate(void *callback, void *ctx)
+{
+    (void)callback; (void)ctx;
+    dd_enum_cb_n++;
+    return 0;
+}
+static int32_t fake_dd_create(const void *guid, void *out_slot,
+                              void *outer)
+{
+    int i = dd_create_pos++;
+    (void)outer;
+    dd_create_n++;
+    if (i < 2)
+        dd_create_guid_seen[i] = guid;
+    if (dd_create_ret_seq[i & 1] == 0)
+        *(int32_t *)out_slot = 0xDD01;
+    return dd_create_ret_seq[i & 1];
+}
+static int32_t fake_enum_modes(void *dd, int32_t flags, void *desc,
+                               void *ctx, void *callback)
+{
+    (void)dd; (void)flags; (void)desc; (void)ctx;
+    (void)callback;
+    dd_modes_n++;
+    return 0;
+}
+static int pr_blt_n;
+static void *pr_blt_dst[4];
+static int32_t pr_blt_dstrect[4][4], pr_blt_srcrect[4][4];
+static int32_t pr_blt_flags[4];
+static int32_t pr_cursor[2];
+static int pr_find_n;
+static int32_t pr_find_ret;
+static uint8_t pr_desc_byte;
+static int32_t fake_surface_blt(void *dst, const void *dr,
+                                void *src, const void *sr,
+                                int32_t flags, const void *fx)
+{
+    int i = pr_blt_n++;
+    (void)src; (void)fx;
+    if (i < 4) {
+        pr_blt_dst[i] = dst;
+        pr_blt_flags[i] = flags;
+        memcpy(pr_blt_dstrect[i], dr, 16);
+        memcpy(pr_blt_srcrect[i], sr, 16);
+    }
+    return 0;
+}
+static int32_t fake_set_rect(void *rect, int32_t l, int32_t t,
+                             int32_t r, int32_t b)
+{
+    int32_t *p = (int32_t *)rect;
+    p[0] = l; p[1] = t; p[2] = r; p[3] = b;
+    return 1;
+}
+static int32_t fake_offset_rect(void *rect, int32_t dx, int32_t dy)
+{
+    int32_t *p = (int32_t *)rect;
+    p[0] += dx; p[2] += dx;
+    p[1] += dy; p[3] += dy;
+    return 1;
+}
+static int32_t fake_intersect_rect(void *dst, const void *a,
+                                   const void *b)
+{
+    const int32_t *x = (const int32_t *)a;
+    const int32_t *y = (const int32_t *)b;
+    int32_t *d = (int32_t *)dst;
+    d[0] = x[0] > y[0] ? x[0] : y[0];
+    d[1] = x[1] > y[1] ? x[1] : y[1];
+    d[2] = x[2] < y[2] ? x[2] : y[2];
+    d[3] = x[3] < y[3] ? x[3] : y[3];
+    if (d[2] <= d[0] || d[3] <= d[1]) {
+        d[0] = d[1] = d[2] = d[3] = 0;
+        return 0;
+    }
+    return 1;
+}
+static int32_t fake_get_cursor_pos(void *point)
+{
+    memcpy(point, pr_cursor, 8);
+    return 1;
+}
+static int32_t fake_screen_to_client(void *hwnd, void *point)
+{
+    int32_t *p = (int32_t *)point;
+    (void)hwnd;
+    p[0] -= 100;
+    p[1] -= 50;
+    return 1;
+}
+static int32_t fake_find_device(void *d3d, void *search,
+                                void *out_desc)
+{
+    (void)d3d; (void)search;
+    pr_find_n++;
+    ((uint8_t *)out_desc)[0x21] = pr_desc_byte;
+    return pr_find_ret;
+}
+/* batch 131 fakes (defined with upload131_cases) */
+static int32_t up_addref(void *com);
+static int32_t up_get40(void *dev, void *out_slot);
+static int32_t up_get90(void *surf, void *out_slot);
+static int32_t up_crpal(void *dd, int32_t flags,
+                        const void *entries, void *out_slot);
+static int32_t up_setpal(void *surf, void *pal);
+static int32_t up_setck(void *surf, int32_t flags,
+                        const void *key);
+static int32_t up_gethandle(void *tex, void *dev, void *out);
+static int32_t up_load14(void *tex, void *src);
+static int32_t up_regs10(uint32_t va, struct ow_cb_args10 *a);
 static const ow_d3d_ops d3d_test_ops = {
     fake_set_rs, fake_release, fake_del_vp, fake_get_caps,
     fake_create_surface, fake_create_clipper, fake_set_hwnd,
@@ -308,7 +472,15 @@ static const ow_d3d_ops d3d_test_ops = {
     fake_set_bg, fake_set_session_desc,
     fake_dp_open, fake_dp_close, fake_get_sdesc,
     fake_qi, fake_get_dev_caps,
-    fake_msg_res, fake_msg_res3, fake_regs109
+    fake_msg_res, fake_msg_res3, fake_regs109,
+    fake_get_client_rect, fake_client_to_screen, fake_get_dc,
+    fake_get_metrics, fake_get_caps_gdi, fake_release_dc,
+    fake_dd_enumerate, fake_dd_create, fake_enum_modes,
+    fake_surface_blt, fake_set_rect, fake_offset_rect,
+    fake_intersect_rect, fake_get_cursor_pos,
+    fake_screen_to_client, fake_find_device,
+    up_addref, up_get40, up_get90, up_crpal, up_setpal,
+    up_setck, up_gethandle, up_load14, up_regs10
 };
 
 static void wr32(uint8_t *p, int32_t off, uint32_t v)
@@ -1052,6 +1224,1514 @@ static void vp113_cases(void)
     expect_i("bg ramp", (int32_t)rd32(mat_seen, 0x4C), 1);
 }
 
+/* batch 127: ddraw_init over scripted COM/VA fakes */
+static int ddi_rel_n, ddi_msg_n;
+static int32_t ddi_msg_which[4], ddi_msg_arg[4];
+static int32_t ddi_cfg_ret, ddi_renderer;
+static int ddi_guid_fill;
+static uint32_t ddi_va_log[32];
+static int ddi_va_n;
+static int32_t ddi_release(void *com)
+{
+    (void)com;
+    ddi_rel_n++;
+    return 0;
+}
+static int32_t ddi_regs(uint32_t va, ow_cb_args *a)
+{
+    if (ddi_va_n < 32)
+        ddi_va_log[ddi_va_n] = va;
+    ddi_va_n++;
+    if (va == 0x50150C)
+        return 0xCAFE;
+    if (va == 0x4F76A0)
+        return ddi_cfg_ret;
+    if (va == 0x4F7870 && ddi_guid_fill)
+        memset((void *)(uintptr_t)(uint32_t)a->ebx, 0x11, 16);
+    if (va == 0x4F7848)
+        *(int32_t *)(uintptr_t)(uint32_t)a->ebx = ddi_renderer;
+    if (va == 0x5023B0) {
+        if (ddi_msg_n < 4) {
+            ddi_msg_which[ddi_msg_n] = a->stack[0];
+            ddi_msg_arg[ddi_msg_n] = a->stack[1];
+        }
+        ddi_msg_n++;
+    }
+    return 0;
+}
+static int ddi_find(uint32_t va)
+{
+    int i;
+    for (i = 0; i < ddi_va_n && i < 32; i++)
+        if (ddi_va_log[i] == va)
+            return 1;
+    return 0;
+}
+static uint8_t ddi_obj[0x100];
+static uint8_t ddi_caps[0x460];
+static uint8_t ddi_state[0x80];
+static int32_t ddi_gate, ddi_d3dflag, ddi_ba4, ddi_coop, ddi_modes;
+static int32_t ddi_hal_iid[4] = { 1, 2, 3, 4 };
+static ow_ddraw_init_globals ddi_g;
+static ow_d3d_ops ddi_ops;
+
+static void ddi_setup(void)
+{
+    memset(ddi_obj, 0, sizeof ddi_obj);
+    memset(ddi_caps, 0, sizeof ddi_caps);
+    memset(ddi_state, 0, sizeof ddi_state);
+    ddi_gate = 1;
+    ddi_d3dflag = 0;
+    ddi_ba4 = -7;
+    ddi_coop = 0;
+    ddi_modes = 99;
+    dd_rect_n = dd_screen_n = dd_dc_n = dd_metrics_n = 0;
+    dd_enum_cb_n = dd_create_n = dd_modes_n = 0;
+    dd_create_pos = 0;
+    dd_create_ret_seq[0] = 0;
+    dd_create_ret_seq[1] = 0;
+    dd_create_guid_seen[0] = (const void *)1;
+    dd_create_guid_seen[1] = (const void *)1;
+    ddi_rel_n = 0;
+    ddi_msg_n = 0;
+    ddi_cfg_ret = 1;
+    ddi_renderer = 0;
+    ddi_guid_fill = 0;
+    ddi_va_n = 0;
+    caps_ret = 0;
+    qi_ret = 0;
+    coop_n = 0;
+    coop_ret = 0;
+    ddi_ops = d3d_test_ops;
+    ddi_ops.call_regs = ddi_regs;
+    ddi_ops.release = ddi_release;
+    ddi_g.gate_135402c = &ddi_gate;
+    ddi_g.d3d_flag = &ddi_d3dflag;
+    ddi_g.flag_1355ba4 = &ddi_ba4;
+    ddi_g.coop_cache = &ddi_coop;
+    ddi_g.mode_count = &ddi_modes;
+    ddi_g.caps_out = ddi_caps;
+    ddi_g.state = ddi_state;
+    ddi_g.hal_iid = ddi_hal_iid;
+    ddi_g.dd2_iid = (const void *)(uintptr_t)0x5265C4;
+    ddi_g.d3d_iid = (const void *)(uintptr_t)0x526644;
+    ddi_g.hwnd_arg = 0x6430;
+    ddi_g.enum_callback = (void *)(uintptr_t)0x4F2DFC;
+    ddi_g.modes_callback = (void *)(uintptr_t)0x4F0304;
+    ddi_g.sort_key = 0x4F0224;
+    ddi_g.cfg_guid_name = "DirectDraw GUID";
+    ddi_g.cfg_renderer_name = "Renderer";
+}
+
+static void ddinit127_cases(void)
+{
+    /* fresh success, no config (cfg open fails) */
+    ddi_setup();
+    expect_i("ddi fresh ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi hwnd", (int32_t)rd32(ddi_obj, 0x54), 0xCAFE);
+    expect_i("ddi bpp", (int32_t)rd32(ddi_obj, 0x88), 16);
+    expect_i("ddi rect calls", dd_rect_n, 1);
+    expect_i("ddi screen calls", dd_screen_n, 2);
+    expect_i("ddi metrics calls", dd_metrics_n, 2);
+    expect_i("ddi enum cb", dd_enum_cb_n, 1);
+    expect_i("ddi create null guid",
+             dd_create_guid_seen[0] == NULL, 1);
+    expect_i("ddi dd2 from qi", (int32_t)rd32(ddi_obj, 8),
+             0xD3D0);
+    expect_i("ddi dd1 released zero", (int32_t)rd32(ddi_obj, 4),
+             0);
+    expect_i("ddi hal copied", (int32_t)rd32(ddi_obj, 0x34), 1);
+    expect_i("ddi modes reset", ddi_modes, 0);
+    expect_i("ddi modes enum", dd_modes_n, 1);
+    expect_i("ddi coop final 8", ddi_coop, 8);
+    expect_i("ddi coop calls", coop_n, 2);
+    expect_i("ddi ba4 zero", ddi_ba4, 0);
+    expect_i("ddi d3dflag zero", ddi_d3dflag, 0);
+    expect_i("ddi eeb28 va", ddi_find(0x4EEB28), 1);
+    /* closed gate returns DDERR before creating */
+    ddi_setup();
+    ddi_gate = 0;
+    expect_i("ddi gate ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x887600DEu);
+    expect_i("ddi gate no create", dd_create_n, 0);
+    /* create error 0x887600DE shows message 0xE */
+    ddi_setup();
+    dd_create_ret_seq[0] = (int32_t)0x887600DEu;
+    expect_i("ddi de ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x887600DEu);
+    expect_i("ddi de msg", ddi_msg_which[0], 0xE);
+    /* generic create error shows message 4 with low bits */
+    ddi_setup();
+    dd_create_ret_seq[0] = (int32_t)0x88760123u;
+    expect_i("ddi gen ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops),
+             (int32_t)0x88760123u);
+    expect_i("ddi gen msg", ddi_msg_which[0], 4);
+    expect_i("ddi gen msg arg", ddi_msg_arg[0], 0x123);
+    /* config GUID + renderer: fallback to NULL on failure */
+    ddi_setup();
+    ddi_cfg_ret = 0;
+    ddi_guid_fill = 1;
+    ddi_renderer = 1;
+    dd_create_ret_seq[0] = 0x55;
+    dd_create_ret_seq[1] = 0;
+    expect_i("ddi fb ret",
+             ow_ddraw_init(ddi_obj, 1, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi fb creates", dd_create_n, 2);
+    expect_i("ddi fb guid first",
+             dd_create_guid_seen[0] != NULL, 1);
+    expect_i("ddi fb guid null",
+             dd_create_guid_seen[1] == NULL, 1);
+    expect_i("ddi fb ba4 kept", ddi_ba4, 1);
+    expect_i("ddi fb d3dflag", ddi_d3dflag, 1);
+    expect_i("ddi fb f70", (int32_t)rd32(ddi_obj, 0x70), 1);
+    /* software early-out: existing device, arg 1, renderer 0 */
+    ddi_setup();
+    wr32(ddi_obj, 8, 0xDD22);
+    expect_i("ddi soft ret",
+             ow_ddraw_init(ddi_obj, 1, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi soft no create", dd_create_n, 0);
+    expect_i("ddi soft no rect", dd_rect_n, 0);
+    /* re-init releases the old interfaces first
+     * (d3d flag preset so the arg-0 early-out at
+     * [0x1355BB4]==0 does not skip it, as in game) */
+    ddi_setup();
+    ddi_d3dflag = 1;
+    wr32(ddi_obj, 8, 0xDD22);
+    wr32(ddi_obj, 4, 0xDD11);
+    wr32(ddi_obj, 0x24, 0xD323);
+    wr32(ddi_obj, 0x28, 0xD828);
+    wr32(ddi_obj, 0x2C, 0xDC2C);
+    wr32(ddi_obj, 0x30, 0xD330);
+    wr32(ddi_obj, 0x44, 0xD444);
+    wr32(ddi_obj, 0x48, 0xD848);
+    expect_i("ddi reinit ret",
+             ow_ddraw_init(ddi_obj, 0, &ddi_g, &ddi_ops), 0);
+    expect_i("ddi reinit releases", ddi_rel_n >= 6, 1);
+    expect_i("ddi reinit created", dd_create_n, 1);
+}
+
+/* batch 128: surface present + enum probe callback */
+static uint8_t pr_obj[0x100];
+static int32_t pr_surf, pr_recta[4], pr_rectb[4], pr_coop2;
+static int32_t pr_count;
+static uint8_t pr_devices[6 * 0x508];
+static uint8_t pr_device[0x100];
+static ow_present_globals pr_g;
+static int32_t pr_guid[4] = { 9, 8, 7, 6 };
+static int32_t pr_hal[4] = { 1, 1, 1, 1 };
+static int32_t pr_d3d_mode;
+static int32_t pr_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4E729C)
+        return pr_d3d_mode;
+    return ddi_regs(va, a);
+}
+
+static void pr_setup(void)
+{
+    memset(pr_obj, 0, sizeof pr_obj);
+    memset(pr_devices, 0, sizeof pr_devices);
+    memset(pr_device, 0, sizeof pr_device);
+    memset(pr_recta, 0, sizeof pr_recta);
+    memset(pr_rectb, 0, sizeof pr_rectb);
+    pr_surf = 0;
+    pr_coop2 = 0;
+    pr_count = 0;
+    pr_d3d_mode = 0;
+    pr_blt_n = 0;
+    pr_find_n = 0;
+    pr_find_ret = 0;
+    pr_desc_byte = 0;
+    pr_cursor[0] = 0;
+    pr_cursor[1] = 0;
+    dd_create_n = 0;
+    dd_create_pos = 0;
+    dd_create_ret_seq[0] = 0;
+    dd_create_ret_seq[1] = 0;
+    qi_ret = 0;
+    coop_n = 0;
+    coop_ret = 0;
+    rel_n = 0;
+    wr32(pr_obj, 0xC, 0x5F0C);
+    wr32(pr_obj, 0x18, 0x5F18);
+    wr32(pr_obj, 0x1C, 0x5F1C);
+    wr32(pr_obj, 0x54, 0xCAFE);
+    wr32(pr_obj, 0x58, 640);
+    wr32(pr_obj, 0x5C, 480);
+    wr32(pr_obj, 0x94, 640);
+    wr32(pr_obj, 0x98, 480);
+    wr32(pr_obj, 0x9C, 0);
+    pr_g.surf_slot = &pr_surf;
+    pr_g.rect_a = pr_recta;
+    pr_g.rect_b = pr_rectb;
+    pr_g.coop_cache = &pr_coop2;
+    pr_g.device_count = &pr_count;
+    pr_g.devices = pr_devices;
+    pr_g.device = pr_device;
+    pr_g.dd2_iid = (const void *)(uintptr_t)0x5265C4;
+    pr_g.d3d2_iid = (const void *)(uintptr_t)0x526644;
+    pr_g.hal_guid = pr_hal;
+    pr_g.modes_callback = (void *)(uintptr_t)0x4F0304;
+    pr_g.enum_callback = (void *)(uintptr_t)0x4F2DFC;
+    pr_g.sort_key = 0x4F0224;
+}
+
+static void present128_cases(void)
+{
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = pr_regs;
+    ops.release = ddi_release;
+    /* explicit origin: intersected blit + rect stamps */
+    pr_setup();
+    ow_surface_present_4f2bf4(pr_obj, 0, 10, 20, &pr_g, &ops);
+    expect_i("pr blt n", pr_blt_n, 1);
+    expect_i("pr blt dst", (int32_t)(uintptr_t)pr_blt_dst[0],
+             0x5F0C);
+    expect_i("pr blt flags", pr_blt_flags[0], 0x1008000);
+    expect_i("pr recta l", pr_recta[0], 10);
+    expect_i("pr recta r", pr_recta[2], 640);
+    expect_i("pr rectb l", pr_rectb[0], 0);
+    expect_i("pr rectb r", pr_rectb[2], 630);
+    expect_i("pr surf stamp", pr_surf, 0x5F0C);
+    /* cursor origin on a foreign surface (screen->client) */
+    pr_setup();
+    pr_cursor[0] = 130;
+    pr_cursor[1] = 80;
+    ow_surface_present_4f2bf4(pr_obj, 0xBEEF, -1, -1, &pr_g,
+                              &ops);
+    expect_i("pr cursor recta l", pr_recta[0], 30);
+    expect_i("pr cursor recta t", pr_recta[1], 30);
+    expect_i("pr cursor surf", pr_surf, 0xBEEF);
+    /* pre-blit runs with f9C set and a live rect */
+    pr_setup();
+    wr32(pr_obj, 0x9C, 1);
+    pr_surf = 0x1111;
+    pr_recta[2] = 5;
+    ow_surface_present_4f2bf4(pr_obj, 0, 0, 0, &pr_g, &ops);
+    expect_i("pr preblit n", pr_blt_n, 3);
+    expect_i("pr preblit flags", pr_blt_flags[0], 0x1000000);
+    /* no destination surface at all: early, silent */
+    pr_setup();
+    wr32(pr_obj, 0xC, 0);
+    ow_surface_present_4f2bf4(pr_obj, 0, 0, 0, &pr_g, &ops);
+    expect_i("pr nosurf n", pr_blt_n, 0);
+    /* enum probe wrapper forwards the callback */
+    pr_setup();
+    expect_i("pr enum ret",
+             ow_dd_enumerate_probe_4f2de8(&pr_g, &ops), 0);
+    expect_i("pr enum once", dd_enum_cb_n, 1);
+    /* probe callback: primary device, no HAL found */
+    pr_setup();
+    pr_desc_byte = 0;
+    expect_i("pr cb cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 NULL, "desc-text", "name-text", NULL, &pr_g,
+                 &ops), 1);
+    expect_i("pr cb find", pr_find_n, 1);
+    expect_i("pr cb count", pr_count, 1);
+    expect_i("pr cb hwflag",
+             (int32_t)rd32(pr_devices, 0xB0), 0);
+    expect_str("pr cb name", (const char *)(pr_devices + 0x10),
+               "name-text");
+    expect_str("pr cb desc", (const char *)(pr_devices + 0x60),
+               "desc-text");
+    /* probe callback: GUID device with HAL records Guid+flag */
+    pr_setup();
+    pr_desc_byte = 0x13;
+    expect_i("pr cb hal cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 pr_guid, "d2", "n2", NULL, &pr_g, &ops), 1);
+    expect_i("pr cb hal count", pr_count, 1);
+    expect_i("pr cb hal flag",
+             (int32_t)rd32(pr_devices, 0xB0), 1);
+    expect_i("pr cb hal guid", (int32_t)rd32(pr_devices, 0), 9);
+    /* probe callback: GUID device without HAL skipped in D3D */
+    pr_setup();
+    pr_desc_byte = 0x04; /* outside the & 0x13 hardware mask */
+    pr_d3d_mode = 1;
+    expect_i("pr cb soft cont",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 pr_guid, "d3", "n3", NULL, &pr_g, &ops), 1);
+    expect_i("pr cb soft count", pr_count, 0);
+    /* probe callback: DDERR create stops enumeration */
+    pr_setup();
+    dd_create_ret_seq[0] = (int32_t)0x887600DEu;
+    expect_i("pr cb dderr stop",
+             ow_dd_enum_probe_callback_4f2dfc(
+                 NULL, "d4", "n4", NULL, &pr_g, &ops), 0);
+}
+
+/* batch 131: texture_upload_507c34 over scripted COM fakes */
+static uint8_t up_dest[0x18], up_texs[0x30 * 16], up_disp[0x30];
+static uint8_t up_tmpl[32], up_iid1[4], up_iid2[4];
+static uint16_t up_pal[0x100];
+static ow_tex_upload_globals up_g;
+static int up_79_n, up_8d_n, up_rel_n, up_add_n, up_qi_n;
+static int up_cs_n, up_pal_n, up_setpal_n, up_setck_n, up_load_n;
+static int32_t up_hr40, up_hrqi, up_hrcs[2], up_hr10, up_hrgh;
+static int32_t up_8d_ecx[4];
+static void *up_qi_outs[3];
+static int32_t up_cs_caps[2], up_desc[0x6C / 4];
+static uint32_t up_entries[0x100];
+static void *up_setpal_surf[2], *up_setck_surf[2];
+static int32_t up_setck_key[2][2];
+static struct ow_cb_args10 up_a10;
+static float up_sbx, up_scx;
+#define UP_DEV ((void *)(uintptr_t)0xDE0)
+#define UP_OBJA ((void *)(uintptr_t)0xA0A)
+#define UP_OBJB ((void *)(uintptr_t)0xB0B)
+#define UP_OBJC ((void *)(uintptr_t)0xC0C)
+#define UP_SURF1 ((void *)(uintptr_t)0x5111)
+#define UP_SURF2 ((void *)(uintptr_t)0x5222)
+#define UP_TEX ((void *)(uintptr_t)0x7E57)
+#define UP_TEMP ((void *)(uintptr_t)0x7E58)
+#define UP_PALH ((void *)(uintptr_t)0x9A1)
+
+static int32_t up_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x5079B8)
+        up_79_n++;
+    if (va == 0x508D8C) {
+        if (up_8d_n < 4)
+            up_8d_ecx[up_8d_n] = a->ecx;
+        up_8d_n++;
+    }
+    return 0;
+}
+static int32_t up_regs10(uint32_t va, struct ow_cb_args10 *a)
+{
+    if (va == 0x5081B4)
+        up_a10 = *a;
+    return up_hr10;
+}
+static int32_t up_rel(void *com)
+{
+    (void)com;
+    up_rel_n++;
+    return 1;
+}
+static int32_t up_addref(void *com)
+{
+    (void)com;
+    up_add_n++;
+    return 2;
+}
+static int32_t up_qi(void *com, const void *iid, void *out)
+{
+    int i = up_qi_n++;
+    (void)com;
+    (void)iid;
+    if (up_hrqi == 0 && i < 3)
+        *(void **)out = up_qi_outs[i];
+    return up_hrqi;
+}
+static int32_t up_get40(void *dev, void *out_slot)
+{
+    (void)dev;
+    if (up_hr40 == 0)
+        *(void **)out_slot = UP_OBJA;
+    return up_hr40;
+}
+static int32_t up_get90(void *surf, void *out_slot)
+{
+    (void)surf;
+    *(void **)out_slot = UP_OBJC;
+    return 0;
+}
+static int32_t up_csurf(void *dd, const void *desc, void *out)
+{
+    int i = up_cs_n++;
+    (void)dd;
+    memcpy(up_desc, desc, sizeof up_desc);
+    if (i < 2)
+        up_cs_caps[i] = ((const int32_t *)desc)[0x68 / 4];
+    if (up_hrcs[i < 2 ? i : 1] == 0)
+        *(void **)out = i == 0 ? UP_SURF1 : UP_SURF2;
+    return up_hrcs[i < 2 ? i : 1];
+}
+static int32_t up_crpal(void *dd, int32_t flags,
+                        const void *entries, void *out_slot)
+{
+    (void)dd;
+    (void)flags;
+    up_pal_n++;
+    memcpy(up_entries, entries, sizeof up_entries);
+    *(void **)out_slot = UP_PALH;
+    return 0;
+}
+static int32_t up_setpal(void *surf, void *pal)
+{
+    (void)pal;
+    if (up_setpal_n < 2)
+        up_setpal_surf[up_setpal_n] = surf;
+    up_setpal_n++;
+    return 0;
+}
+static int32_t up_setck(void *surf, int32_t flags,
+                        const void *key)
+{
+    (void)flags;
+    if (up_setck_n < 2) {
+        up_setck_surf[up_setck_n] = surf;
+        memcpy(up_setck_key[up_setck_n], key, 8);
+    }
+    up_setck_n++;
+    return 0;
+}
+static int32_t up_gethandle(void *tex, void *dev, void *out)
+{
+    (void)tex;
+    (void)dev;
+    if (up_hrgh == 0)
+        *(int32_t *)out = 0x77;
+    return up_hrgh;
+}
+static int32_t up_load14(void *tex, void *src)
+{
+    (void)tex;
+    (void)src;
+    up_load_n++;
+    return 0;
+}
+
+static void up_setup(int32_t index, uint32_t tmpl54,
+                     uint32_t tmpl64)
+{
+    memset(up_dest, 0xEE, sizeof up_dest);
+    memset(up_texs, 0, sizeof up_texs);
+    memset(up_disp, 0, sizeof up_disp);
+    memset(up_tmpl, 0, sizeof up_tmpl);
+    memset(caps_src, 0, sizeof caps_src);
+    wr32(up_disp, 0x28, (uint32_t)(uintptr_t)UP_DEV);
+    wr32(up_texs + index * 0x30, 0, 0xABCD);
+    wr32(up_texs + index * 0x30, 4, 100);
+    wr32(up_texs + index * 0x30, 8, 50);
+    wr32(up_texs + index * 0x30, 0xC,
+         (uint32_t)(uintptr_t)up_pal);
+    wr32(up_texs + index * 0x30, 0x20, 5);
+    wr32(up_tmpl, 0xC, tmpl54);
+    wr32(up_tmpl, 0x10, 0xA1);
+    wr32(up_tmpl, 0x14, 0xA2);
+    wr32(up_tmpl, 0x18, 0xA3);
+    wr32(up_tmpl, 0x1C, tmpl64);
+    up_pal[0] = 0xFFFF;
+    up_pal[1] = 0x0000;
+    up_pal[2] = 0x8000;
+    up_pal[3] = 0x0421;
+    wr32(caps_src, 8, 1);
+    up_g.textures = up_texs;
+    up_g.display = up_disp;
+    up_g.surf_iid = up_iid1;
+    up_g.tex_iid = up_iid2;
+    up_g.desc_template = up_tmpl;
+    up_sbx = 2.0f;
+    up_scx = 4.0f;
+    up_hr40 = up_hrqi = up_hr10 = up_hrgh = 0;
+    up_hrcs[0] = up_hrcs[1] = 0;
+    up_79_n = up_8d_n = up_rel_n = up_add_n = up_qi_n = 0;
+    up_cs_n = up_pal_n = up_setpal_n = up_setck_n = 0;
+    up_load_n = 0;
+    up_qi_outs[0] = UP_OBJB;
+    up_qi_outs[1] = UP_TEX;
+    up_qi_outs[2] = UP_TEMP;
+    qi_ret = 0;
+    devcaps_ret = 0;
+}
+static ow_d3d_ops up_ops(void)
+{
+    ow_d3d_ops ops = d3d_test_ops;
+    ops.call_regs = up_regs;
+    ops.query_interface = up_qi;
+    ops.release = up_rel;
+    ops.create_surface = up_csurf;
+    return ops;
+}
+static int32_t up_run(int32_t index)
+{
+    ow_d3d_ops ops = up_ops();
+    return ow_texture_upload_507c34(up_dest, index, &up_sbx,
+                                    &up_scx, &up_g, &ops);
+}
+
+static void upload131_cases(void)
+{
+    /* A: caps path, palette + FF colour key, full tail */
+    up_setup(3, 4, 0xF0F0);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up A ret", up_run(3), 0);
+    expect_i("up A 79 calls", up_79_n, 1);
+    expect_i("up A 8d calls", up_8d_n, 1);
+    expect_i("up A 8d ecx8", up_8d_ecx[0], 8);
+    expect_i("up A popcount", (int32_t)rd32(up_dest, 4), 8);
+    expect_i("up A desc size", up_desc[0], 0x6C);
+    expect_i("up A desc flags", up_desc[1], 0x1007);
+    expect_i("up A desc h", up_desc[2], 12);
+    expect_i("up A desc w", up_desc[3], 50);
+    expect_i("up A caps 1st", up_cs_caps[0], 0x1800);
+    expect_i("up A caps 2nd", up_cs_caps[1], 0x4005000);
+    expect_i("up A surf count", up_cs_n, 2);
+    expect_i("up A flag14", (int32_t)rd32(up_dest, 0x14), 1);
+    expect_i("up A surf2", (int32_t)rd32(up_dest, 0xC),
+             (int32_t)(uintptr_t)UP_SURF2);
+    expect_i("up A tex", (int32_t)rd32(up_dest, 8),
+             (int32_t)(uintptr_t)UP_TEX);
+    expect_i("up A handle", (int32_t)rd32(up_dest, 0), 0x77);
+    expect_i("up A palh", (int32_t)rd32(up_dest, 0x10),
+             (int32_t)(uintptr_t)UP_PALH);
+    expect_i("up A pal n", up_pal_n, 1);
+    expect_u("up A pal w0", up_entries[0], 0xFFF8F8F8u);
+    expect_u("up A pal w1", up_entries[1], 0);
+    expect_u("up A pal w2", up_entries[2], 0xFF000000u);
+    expect_u("up A pal w3", up_entries[3],
+             (0x1u << 19) | (0x20u << 6) | (0x400u >> 7));
+    expect_i("up A setpal n", up_setpal_n, 2);
+    expect_i("up A setpal s1",
+             (int32_t)(uintptr_t)up_setpal_surf[0],
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up A setck n", up_setck_n, 2);
+    expect_i("up A key0", up_setck_key[0][0], 0xFF);
+    expect_i("up A load", up_load_n, 1);
+    expect_i("up A rels", up_rel_n, 5);
+    expect_i("up A a10 dest", up_a10.eax,
+             (int32_t)(uintptr_t)up_dest);
+    expect_i("up A a10 surf", up_a10.edx,
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up A a10 pix", up_a10.ebx, 0xABCD);
+    expect_i("up A a10 pal", up_a10.ecx,
+             (int32_t)(uintptr_t)up_pal);
+    expect_i("up A a10 s0 mode", up_a10.stack[0], 5);
+    expect_i("up A a10 pixel depth", up_a10.stack[1], 4);
+    expect_i("up A a10 s2", up_a10.stack[2], 0xA1);
+    expect_i("up A a10 s5", up_a10.stack[5], 0xF0F0);
+    expect_i("up A a10 s6 w", up_a10.stack[6], 50);
+    expect_i("up A a10 s7 h", up_a10.stack[7], 12);
+    expect_i("up A a10 s8", up_a10.stack[8], 0x40000000);
+    expect_i("up A a10 s9", up_a10.stack[9], 0x40800000);
+    /* B: an 8-bit texture requires a palette even at index 9. */
+    up_setup(9, 8, 0);
+    expect_i("up indexed ret", up_run(9), 0);
+    expect_i("up indexed pixel depth", up_a10.stack[1], 8);
+    expect_i("up indexed palette", up_pal_n, 1);
+    /* Conversely, a 16-bit surface at index zero needs no palette. */
+    up_setup(0, 16, 0xF0F0);
+    wr32(caps_src, 8, 0);
+    wr32(up_dest, 0x10, 0x5EED);
+    expect_i("up B ret", up_run(0), 0);
+    expect_i("up B pixel depth", up_a10.stack[1], 16);
+    expect_i("up B surf count", up_cs_n, 1);
+    expect_i("up B flag14", (int32_t)rd32(up_dest, 0x14), 0);
+    expect_i("up B surf", (int32_t)rd32(up_dest, 0xC),
+             (int32_t)(uintptr_t)UP_SURF1);
+    expect_i("up B addref", up_add_n, 1);
+    expect_i("up B no pal", up_pal_n, 0);
+    expect_i("up B palh kept", (int32_t)rd32(up_dest, 0x10),
+             0x5EED);
+    expect_i("up B no ck", up_setck_n, 0);
+    expect_i("up B no load", up_load_n, 0);
+    expect_i("up B rels", up_rel_n, 4);
+    /* C: no device */
+    up_setup(3, 4, 0xF0F0);
+    wr32(up_disp, 0x28, 0);
+    expect_i("up C ret", up_run(3), 0);
+    expect_i("up C 79 once", up_79_n, 1);
+    expect_i("up C no surf", up_cs_n, 0);
+    /* D: get-target fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hr40 = -5;
+    expect_i("up D ret", up_run(3), 0);
+    expect_i("up D no qi", up_qi_n, 0);
+    /* E: first CreateSurface fails -> cleaner + hr */
+    up_setup(3, 4, 0xF0F0);
+    up_hrcs[0] = (int32_t)0x80004005;
+    expect_i("up E ret", up_run(3), (int32_t)0x80004005);
+    expect_i("up E 8d calls", up_8d_n, 2);
+    expect_i("up E 8d fail ecx", up_8d_ecx[1],
+             (int32_t)0x80004005);
+    /* F: pixel copy fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hr10 = -9;
+    expect_i("up F ret", up_run(3), -9);
+    expect_i("up F 8d calls", up_8d_n, 2);
+    /* G: GetHandle fails */
+    up_setup(3, 4, 0xF0F0);
+    up_hrgh = -7;
+    expect_i("up G ret", up_run(3), -7);
+    expect_i("up G no load", up_load_n, 0);
+    expect_i("up G rels", up_rel_n, 3);
+    /* H1: colour key zero when caps54 > 8 and popcount 0 */
+    up_setup(3, 9, 0);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up H1 ret", up_run(3), 0);
+    expect_i("up H1 ck n", up_setck_n, 2);
+    expect_i("up H1 key", up_setck_key[0][1], 0);
+    /* H2: no colour key when popcount nonzero */
+    up_setup(3, 9, 0x10);
+    wr32(up_texs + 3 * 0x30, 0x10, 1);
+    expect_i("up H2 ret", up_run(3), 0);
+    expect_i("up H2 ck none", up_setck_n, 0);
+}
+
+/* batch 132: light_accumulate over fake globals */
+static uint8_t lt_lights[16 * 0x7C], lt_obj[32], lt_norm[0x200];
+static uint8_t lt_norm2[0x200], lt_vhdr[0x40];
+static float lt_v0[3], lt_v1[3];
+static int32_t lt_sin[0x400];
+static float lt_a0, lt_a1, lt_a2;
+static int32_t lt_chosen_v, lt_flags_v, lt_mode_v, lt_poly_v;
+static int32_t lt_o5c, lt_o60;
+static float lt_f918, lt_f94c, lt_f980, lt_fd80;
+static float lt_fa8;
+static double lt_da0;
+static const uint8_t *lt_objslot;
+static int16_t lt_curdata[8];
+static const int16_t *lt_cursor;
+
+static void expect_f(const char *name, float got, float want)
+{
+    int32_t a, b;
+    memcpy(&a, &got, 4);
+    memcpy(&b, &want, 4);
+    expect_i(name, a, b);
+}
+static void lt_wrf(uint8_t *p, int32_t off, float f)
+{
+    memcpy(p + off, &f, 4);
+}
+static void lt_wri16(uint8_t *p, int32_t off, int16_t v)
+{
+    memcpy(p + off, &v, 2);
+}
+static uint8_t *lt_rec(int i)
+{
+    return lt_lights + i * 0x7C;
+}
+static void lt_setup(void)
+{
+    int i;
+    memset(lt_lights, 0, sizeof lt_lights);
+    memset(lt_obj, 0, sizeof lt_obj);
+    memset(lt_norm, 0, sizeof lt_norm);
+    memset(lt_norm2, 0, sizeof lt_norm2);
+    memset(lt_vhdr, 0, sizeof lt_vhdr);
+    for (i = 0; i < 0x400; i++)
+        lt_sin[i] = i;
+    lt_a0 = lt_a1 = lt_a2 = 7.0f;
+    lt_chosen_v = -1;
+    lt_flags_v = 0;
+    lt_mode_v = 1;
+    lt_poly_v = 0;
+    lt_o5c = 1;
+    lt_o60 = 2;
+    lt_f918 = 1.0f;
+    lt_f94c = 1.0f;
+    lt_f980 = 1.0f;
+    lt_fd80 = 4.0f;
+    lt_fa8 = 0.0001220703125f;
+    lt_da0 = 0.000244140625;
+    lt_objslot = lt_obj;
+    lt_cursor = lt_curdata;
+}
+static void lt_run(void)
+{
+    ow_light_globals g;
+    g.lights = lt_lights;
+    g.sin_table = lt_sin;
+    g.acc0 = &lt_a0;
+    g.acc1 = &lt_a1;
+    g.acc2 = &lt_a2;
+    g.chosen = &lt_chosen_v;
+    g.render_flags = &lt_flags_v;
+    g.mode_dcc = &lt_mode_v;
+    g.poly_78 = &lt_poly_v;
+    g.obj_88 = &lt_objslot;
+    g.normals = lt_norm;
+    g.off_5c = &lt_o5c;
+    g.off_60 = &lt_o60;
+    g.f_918 = &lt_f918;
+    g.f_94c = &lt_f94c;
+    g.f_980 = &lt_f980;
+    g.f_d80 = &lt_fd80;
+    g.cursor = &lt_cursor;
+    g.normals2 = lt_norm2;
+    g.vlist = lt_vhdr;
+    g.f_const_a8 = &lt_fa8;
+    g.d_const_a0 = &lt_da0;
+    ow_light_accumulate(&g);
+}
+static void lt_active(int i, int type)
+{
+    uint8_t *L = lt_rec(i);
+    L[0] = (uint8_t)type;
+    wr32(L, 4, 1);
+    wr32(L, 8, 1);
+    wr32(L, 0x48, 1);
+}
+
+static void light132_cases(void)
+{
+    /* no active lights: accumulators zeroed only */
+    lt_setup();
+    lt_run();
+    expect_f("lt none a0", lt_a0, 0.0f);
+    expect_i("lt none flags", lt_flags_v, 0);
+    expect_i("lt none chosen", lt_chosen_v, -1);
+    /* point light best distance, farther light loses */
+    lt_setup();
+    lt_active(0, 0);
+    wr32(lt_rec(0), 0xC, 1);
+    lt_active(1, 0);
+    wr32(lt_rec(1), 0xC, 1);
+    lt_wrf(lt_rec(1), 0x54, 100.0f);
+    lt_v0[0] = 30.0f;
+    lt_v1[0] = 3.0f;
+    lt_v1[1] = 4.0f;
+    wr32(lt_vhdr, 0, 2);
+    wr32(lt_vhdr, 4, (uint32_t)(uintptr_t)lt_v0);
+    wr32(lt_vhdr, 8, (uint32_t)(uintptr_t)lt_v1);
+    lt_run();
+    expect_i("lt pt chosen", lt_chosen_v, 0);
+    expect_i("lt pt flags", lt_flags_v, 0x4000);
+    /* in-range early return skips the rest */
+    lt_setup();
+    lt_active(0, 0);
+    wr32(lt_rec(0), 0xC, 1);
+    wr32(lt_rec(0), 0x50, 1);
+    lt_wrf(lt_rec(0), 0x6C, 10.0f);
+    lt_active(1, 1);
+    lt_v1[0] = 3.0f;
+    lt_v1[1] = 4.0f;
+    wr32(lt_vhdr, 0, 1);
+    wr32(lt_vhdr, 4, (uint32_t)(uintptr_t)lt_v1);
+    lt_run();
+    expect_i("lt hit chosen", lt_chosen_v, 0);
+    expect_i("lt hit flags", lt_flags_v, 0x4000);
+    expect_f("lt hit a0", lt_a0, 0.0f);
+    /* face form */
+    lt_setup();
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wrf(lt_rec(0), 0x64, -2.0f);
+    lt_wrf(lt_rec(0), 0x68, -3.0f);
+    lt_wrf(lt_rec(0), 0x70, 2.0f);
+    lt_wri16(lt_obj, 0xC, 100);
+    lt_wri16(lt_obj, 0xE, 200);
+    wr32(lt_obj, 0x10, 300);
+    lt_run();
+    expect_f("lt face a0", lt_a0, 0.5126953125f);
+    expect_f("lt face a1", lt_a1, 0.5126953125f);
+    expect_f("lt face a2", lt_a2, 0.5126953125f);
+    expect_i("lt face flags", lt_flags_v, 0x80);
+    /* face form vetoed by renderFlags 0x20 */
+    lt_setup();
+    lt_flags_v = 0x20;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wri16(lt_obj, 0xC, 100);
+    lt_run();
+    expect_f("lt veto a0", lt_a0, 0.0f);
+    expect_i("lt veto flags", lt_flags_v, 0x20);
+    /* per-corner form: middle gate fails */
+    lt_setup();
+    lt_mode_v = 2;
+    lt_f94c = 9.0f;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x60, -1.0f);
+    lt_wrf(lt_rec(0), 0x68, 2.0f);
+    lt_wrf(lt_rec(0), 0x70, 2.0f);
+    lt_curdata[0] = 10;
+    lt_curdata[1] = 20;
+    lt_curdata[2] = 30;
+    lt_wri16(lt_norm2, 10 * 8, 100);
+    lt_wri16(lt_norm2, 30 * 8 + 4, -50);
+    lt_run();
+    expect_f("lt corner a1", lt_a1, 0.048828125f);
+    expect_f("lt corner a2", lt_a2, 0.0f);
+    expect_f("lt corner a0", lt_a0, 0.048828125f);
+    expect_i("lt corner cursor",
+             (int32_t)(lt_cursor - lt_curdata), 2);
+    /* The next light starts on the previous light's third index. */
+    lt_setup();
+    lt_mode_v = 2;
+    lt_active(0, 1);
+    lt_active(1, 1);
+    lt_wrf(lt_rec(1), 0x60, -1.0f);
+    lt_wrf(lt_rec(1), 0x70, 2.0f);
+    memset(lt_curdata, 0, sizeof lt_curdata);
+    lt_curdata[2] = 10;
+    lt_curdata[4] = 30;
+    lt_wri16(lt_norm2, 10 * 8, 100);
+    lt_wri16(lt_norm2, 30 * 8, 200);
+    lt_run();
+    expect_f("lt shared a1", lt_a1, 0.048828125f);
+    expect_f("lt shared a2", lt_a2, 0.0f);
+    expect_f("lt shared a0", lt_a0, 0.09765625f);
+    expect_i("lt shared cursor",
+             (int32_t)(lt_cursor - lt_curdata), 4);
+    /* sin-table blocks */
+    lt_setup();
+    lt_poly_v = 0x1C84;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x70, 8192.0f);
+    lt_wri16(lt_obj, 4, 2);
+    lt_wri16(lt_obj, 6, 3);
+    lt_wri16(lt_obj, 8, 4);
+    wr32(lt_norm, 2 * 8, (5u << 16) | 10u);
+    wr32(lt_norm, 3 * 8, (6u << 16) | 20u);
+    wr32(lt_norm, 4 * 8, (7u << 16) | 30u);
+    lt_run();
+    expect_f("lt sin a1", lt_a1, 219.0f);
+    expect_f("lt sin a2", lt_a2, 399.0f);
+    expect_f("lt sin a0", lt_a0, 576.0f);
+    expect_i("lt sin flags", lt_flags_v, 0x80);
+    /* sin clamp by bit pattern */
+    lt_setup();
+    lt_poly_v = 0x1C85;
+    lt_active(0, 1);
+    lt_wrf(lt_rec(0), 0x70, 8192.0f);
+    {
+        int i;
+        for (i = 0; i < 0x400; i++)
+            lt_sin[i] = 8000;
+    }
+    lt_run();
+    expect_f("lt clamp a1", lt_a1, 8191.0f);
+    expect_f("lt clamp a0", lt_a0, 8191.0f);
+}
+
+/* batch 135: textures_fit_memory over scripted fakes */
+static uint8_t fit_texs[0x6000], fit_srcs[0x3000],
+    fit_loaded[0x3000];
+static int32_t fit_budget_v, fit_lastw, fit_lasth, fit_maxw,
+    fit_maxh;
+static float fit_shrink_v, fit_scale_v;
+static ow_tex_fit_globals FG;
+static int fit_d3d, fit_flag, fit_calls, fit_qsorts,
+    fit_frees84, fit_bars, fit_restore1, fit_net_v;
+static int fit_ups, fit_up_idx[16], fit_up_script[16];
+static int32_t fit_str_id, fit_str_len;
+
+static int fit_cmp_fake(const uint8_t *a, const uint8_t *b)
+{
+    int32_t fa = (int32_t)tex_rd32(a, 8);
+    int32_t fb = (int32_t)tex_rd32(b, 8);
+    float pa, pb;
+    int32_t d;
+    if (fa == 0 && fb == 0)
+        return 0;
+    if (fa == 0)
+        return 1;
+    if (fb == 0)
+        return -1;
+    memcpy(&pa, a + 0xC, 4);
+    {
+        float t;
+        memcpy(&t, a + 0x10, 4);
+        pa = (float)((double)pa * (double)t);
+        memcpy(&pb, b + 0xC, 4);
+        memcpy(&t, b + 0x10, 4);
+        pb = (float)((double)pb * (double)t);
+    }
+    d = (int32_t)((double)pa - (double)pb);
+    if (d != 0)
+        return d;
+    return fb - fa;
+}
+
+static int32_t fit_regs(uint32_t va, ow_cb_args *a)
+{
+    fit_calls++;
+    if (va == 0x4E729Cu)
+        return fit_d3d;
+    if (va == 0x4E7B1Cu) {
+        if (a->eax == 1)
+            fit_restore1++;
+        return fit_flag;
+    }
+    if (va == 0x4D9BB4u) {
+        fit_str_id = a->stack[1];
+        fit_str_len = a->stack[3];
+        return 0;
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4E72D4u)
+        return 480;
+    if (va == 0x507BFCu)
+        return 32;
+    if (va == 0x509431u) {
+        uint8_t *base = (uint8_t *)(uintptr_t)a->eax;
+        int i, j;
+        fit_qsorts++;
+        for (i = 1; i < 0x200; i++) {
+            uint8_t tmp[0x18];
+            memcpy(tmp, base + (size_t)i * 0x18, 0x18);
+            j = i - 1;
+            while (j >= 0
+                   && fit_cmp_fake(base + (size_t)j * 0x18,
+                                   tmp) > 0) {
+                memcpy(base + (size_t)(j + 1) * 0x18,
+                       base + (size_t)j * 0x18, 0x18);
+                j--;
+            }
+            memcpy(base + (size_t)(j + 1) * 0x18, tmp, 0x18);
+        }
+        return 0;
+    }
+    if (va == 0x508D84u)
+        fit_frees84++;
+    if (va == 0x4ED7C0u)
+        return 10;
+    if (va == 0x455578u)
+        return fit_net_v;
+    if (va == 0x509148u)
+        fit_bars++;
+    if (va == 0x507C34u) {
+        int32_t r = 0;
+        if (fit_ups < 16) {
+            fit_up_idx[fit_ups] = a->edx;
+            r = fit_up_script[fit_ups];
+        }
+        fit_ups++;
+        return r;
+    }
+    return 0;
+}
+static const ow_render_ops fit_ops = { fit_regs };
+
+static void fit_reset(void)
+{
+    memset(fit_texs, 0, sizeof fit_texs);
+    memset(fit_srcs, 0, sizeof fit_srcs);
+    memset(fit_loaded, 0, sizeof fit_loaded);
+    memset(fit_up_script, 0, sizeof fit_up_script);
+    fit_budget_v = 0;
+    fit_lastw = 640;
+    fit_lasth = 480;
+    fit_maxw = 4096;
+    fit_maxh = 4096;
+    fit_shrink_v = 2.0f;
+    fit_scale_v = 100.0f;
+    fit_d3d = 1;
+    fit_flag = 1;
+    fit_calls = fit_qsorts = fit_frees84 = fit_bars = 0;
+    fit_restore1 = fit_net_v = fit_ups = 0;
+    fit_str_id = fit_str_len = 0;
+    FG.textures = fit_texs;
+    FG.srcs = fit_srcs;
+    FG.loaded = fit_loaded;
+    FG.budget = &fit_budget_v;
+    FG.bar_ctx = (void *)(uintptr_t)0xB0B0;
+    FG.last_w = &fit_lastw;
+    FG.last_h = &fit_lasth;
+    FG.max_w = &fit_maxw;
+    FG.max_h = &fit_maxh;
+    FG.shrink = &fit_shrink_v;
+    FG.prog_scale = &fit_scale_v;
+    FG.string_handle = (void *)(uintptr_t)0x5150;
+    FG.fit_cmp = (const void *)(uintptr_t)0xC0C0;
+    FG.net_obj = (void *)(uintptr_t)0xD0D0;
+}
+
+static void fit_tex(int i, int32_t w, int32_t h, int32_t keep)
+{
+    tex_wr32(fit_texs, (size_t)i * 0x30, 1);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 4, (uint32_t)w);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 8, (uint32_t)h);
+    tex_wr32(fit_texs, (size_t)i * 0x30 + 0x28,
+             (uint32_t)keep);
+    tex_wr32(fit_srcs, (size_t)i * 0x18, 1);
+}
+
+static float fit_ldflt(int entry, size_t at)
+{
+    float v;
+    memcpy(&v, fit_loaded + (size_t)entry * 0x18 + at, 4);
+    return v;
+}
+
+static void fit135_cases(void)
+{
+    /* D3D off: frame init + gate only */
+    fit_reset();
+    fit_d3d = 2;
+    expect_i("fit135 off ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 off calls", fit_calls, 2);
+
+    /* no textures: entries built, early out, no restore */
+    fit_reset();
+    expect_i("fit135 none ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 none qsort", fit_qsorts, 0);
+    expect_i("fit135 none restore", fit_restore1, 0);
+    expect_i("fit135 none idx3",
+             (int32_t)tex_rd32(fit_loaded, 3 * 0x18), 3);
+    expect_u("fit135 none sx3",
+             tex_rd32(fit_loaded, 3 * 0x18 + 0xC),
+             0x3F800000u);
+    expect_i("fit135 str id", fit_str_id, 0x7941);
+    expect_i("fit135 str len", fit_str_len, 100);
+
+    /* two textures fit at once, largest uploaded first */
+    fit_reset();
+    fit_tex(0, 16, 16, 0);
+    fit_tex(1, 32, 32, 0);
+    fit_budget_v = 0x8000000;
+    expect_i("fit135 two ret",
+             ow_textures_fit_memory(&FG, &fit_ops), 0);
+    expect_i("fit135 two ups", fit_ups, 2);
+    expect_i("fit135 two order0", fit_up_idx[0], 1);
+    expect_i("fit135 two order1", fit_up_idx[1], 0);
+    expect_i("fit135 two frees", fit_frees84, 2);
+    expect_i("fit135 two bars", fit_bars, 5);
+    expect_i("fit135 two restore", fit_restore1, 1);
+    expect_i("fit135 two budget", fit_budget_v, 0x8000000);
+    expect_i("fit135 size1",
+             (int32_t)tex_rd32(fit_loaded, 4), 4096);
+
+    /* over budget: shrink unkept, skip kept */
+    fit_reset();
+    fit_tex(0, 256, 16, 0);
+    fit_tex(1, 256, 16, 1);
+    fit_budget_v = 20000;
+    fit_maxw = 64;
+    (void)ow_textures_fit_memory(&FG, &fit_ops);
+    {
+        int e0 = (int32_t)tex_rd32(fit_loaded, 0) == 0
+            ? 0 : 1;
+        int e1 = 1 - e0;
+        expect_i("fit135 shrink sx",
+                 (int32_t)fit_ldflt(e0, 0xC), 4);
+        expect_i("fit135 shrink fit",
+                 (int32_t)tex_rd32(fit_loaded,
+                                   (size_t)e0 * 0x18 + 8),
+                 4096);
+        expect_i("fit135 kept sx",
+                 (int32_t)fit_ldflt(e1, 0xC), 1);
+    }
+
+    /* OOM on first upload: budget recomputed, retry ok */
+    fit_reset();
+    fit_tex(0, 16, 16, 0);
+    fit_tex(1, 32, 32, 0);
+    fit_budget_v = 0x8000000;
+    fit_up_script[0] = (int32_t)0x8876017C;
+    (void)ow_textures_fit_memory(&FG, &fit_ops);
+    expect_i("fit135 oom budget", fit_budget_v, -512);
+    expect_i("fit135 oom ups", fit_ups, 3);
+    expect_i("fit135 oom frees", fit_frees84, 4);
+}
+
+/* batch 136: render_mesh over scripted fakes */
+static uint8_t rm_state[0x400], rm_pool[0x800], rm_texs[0x6000];
+static uint8_t rm_a0[0x8010], rm_ctx[0x20], rm_meshes[0x20],
+    rm_rec[0x30], rm_obj5[0x180], rm_norms[0x40], rm_poly[0x60],
+    rm_pix[0x100], rm_pal[0x200];
+static uint8_t *rm_ping, *rm_pong;
+static uint32_t rm_flags_v;
+static float rm_clip = 77.0f, rm_f414 = 2.0f, rm_f1e0 = 1.0f;
+static int32_t rm_fog = 0xF06, rm_v410 = 1, rm_v1ec = 7,
+    rm_v1f0, rm_v1d4, rm_v1dc, rm_v2a0 = 1;
+static double rm_k868 = 0.5, rm_k870 = 1.0, rm_k878 = 1.0,
+    rm_k880 = 1.0;
+static ow_render_mesh_globals RG;
+static int rm_d3d_v, rm_clips, rm_draws, rm_draw2, rm_proj,
+    rm_binds, rm_gate_mode, rm_lights;
+
+static void rm_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    uint32_t u = (uint32_t)(uintptr_t)v;
+    memcpy(p + at, &u, 4);
+}
+
+static int32_t rm_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4E06B0u)
+        return (int32_t)(uintptr_t)rm_ctx;
+    if (va == 0x4CC318u)
+        return 0x989 * 10;
+    if (va == 0x4E729Cu)
+        return rm_d3d_v;
+    if (va == 0x4C5554u)
+        rm_binds++;
+    if (va == 0x4E1AE4u)
+        return rm_gate_mode
+            ? (int32_t)(uintptr_t)rm_obj5 : 999;
+    if (va == 0x4C5FF8u) {
+        float *d = (float *)(uintptr_t)a->edx;
+        d[0] = 1.0f;
+        d[1] = 2.0f;
+        d[2] = 3.0f;
+        return 0;
+    }
+    if (va == 0x4D5BD4u) {
+        uint8_t *dst = (uint8_t *)(uintptr_t)a->edx;
+        if (rm_clips == 0)
+            expect_u("mesh136 first free vertex", tex_rd32(rm_state, 0x118),
+                     (uint32_t)(uintptr_t)(rm_pool + tex_rd32(rm_state, 0x11C) * 0x34));
+        rm_clips++;
+        tex_wr32(dst, 0, 3);
+        rm_wrptr(dst, 4, rm_pool);
+        rm_wrptr(dst, 8, rm_pool + 0x34);
+        rm_wrptr(dst, 0xC, rm_pool + 0x68);
+        return 0;
+    }
+    if (va == 0x4C623Cu)
+        rm_proj++;
+    if (va == 0x4E813Cu)
+        return a->eax | 0x10000;
+    if (va == 0x4D9084u)
+        return 0xABC;
+    if (va == 0x4D6884u)
+        rm_lights++;
+    if (va == 0x4D638Cu)
+        rm_draws++;
+    if (va == 0x4D7950u)
+        rm_draw2++;
+    if (va == 0x4D6F40u || va == 0x4D6E10u) {
+        tex_wr32(rm_state, 0x11C, 4);
+        return 1;
+    }
+    if (va == 0x4D7270u)
+        return 1;
+    return 0;
+}
+static const ow_render_ops rm_ops = { rm_regs };
+
+static void rm_reset(void)
+{
+    memset(rm_state, 0, sizeof rm_state);
+    memset(rm_pool, 0, sizeof rm_pool);
+    memset(rm_texs, 0, sizeof rm_texs);
+    memset(rm_a0, 0, sizeof rm_a0);
+    memset(rm_ctx, 0, sizeof rm_ctx);
+    memset(rm_meshes, 0, sizeof rm_meshes);
+    memset(rm_rec, 0, sizeof rm_rec);
+    memset(rm_obj5, 0, sizeof rm_obj5);
+    memset(rm_norms, 0, sizeof rm_norms);
+    memset(rm_poly, 0, sizeof rm_poly);
+    memset(rm_pix, 0, sizeof rm_pix);
+    memset(rm_pal, 0, sizeof rm_pal);
+    tex_wr32(rm_a0, 0x8008, 0x1234);
+    tex_wr32(rm_ctx, 0, 100);
+    tex_wr32(rm_ctx, 8, 50);
+    rm_ping = rm_pong = NULL;
+    rm_flags_v = 0;
+    rm_v1f0 = rm_v1d4 = rm_v1dc = 0;
+    rm_d3d_v = 0;
+    rm_clips = rm_draws = rm_draw2 = rm_proj = rm_binds = 0;
+    rm_gate_mode = rm_lights = 0;
+    RG.state = rm_state;
+    RG.pool = rm_pool;
+    RG.textures = rm_texs;
+    RG.ping = &rm_ping;
+    RG.pong = &rm_pong;
+    RG.flags = &rm_flags_v;
+    RG.clip_range = &rm_clip;
+    RG.fog_colour = &rm_fog;
+    RG.f_52d414 = &rm_f414;
+    RG.v_52d410 = &rm_v410;
+    RG.v_52d1ec = &rm_v1ec;
+    RG.v_52d1f0 = &rm_v1f0;
+    RG.v_52d1d4 = &rm_v1d4;
+    RG.v_52d1dc = &rm_v1dc;
+    RG.f_52d1e0 = &rm_f1e0;
+    RG.v_52d2a0 = &rm_v2a0;
+    RG.k868 = &rm_k868;
+    RG.k870 = &rm_k870;
+    RG.k878 = &rm_k878;
+    RG.k880 = &rm_k880;
+    /* one mesh entry -> rec -> one polygon */
+    rm_wrptr(rm_meshes, 0, rm_rec);
+    tex_wr32(rm_meshes, 4, 1);
+    rm_wrptr(rm_meshes, 0x14, rm_obj5);
+    tex_wr32(rm_meshes, 0x18, 5);
+    tex_wr32(rm_rec, 2, 0x1C00);
+    rm_wrptr(rm_rec, 4, rm_norms);
+    rm_wrptr(rm_rec, 0xC, rm_poly);
+    tex_wr32(rm_rec, 0x10, 1);
+    /* polygon: tri, textured, backface sum -1 */
+    rm_poly[0] = 3;
+    tex_wr32(rm_poly, 2, 0x10);
+    tex_wr32(rm_poly, 0xC, 0xFFFF);
+    tex_wr32(rm_poly, 0x10, 0x30000);
+    tex_wr32(rm_poly, 0x18, 0x00020001);
+    tex_wr32(rm_poly, 0x18 + 4, 0x00040003);
+    tex_wr32(rm_poly, 0x18 + 8, 0x00060005);
+    tex_wr32(rm_poly, 0x18 + 0xC, 0x2002);
+    /* texture 2: pix[2]=9 -> pal word */
+    rm_wrptr(rm_texs, 2 * 0x30, rm_pix);
+    rm_wrptr(rm_texs, 2 * 0x30 + 0xC, rm_pal);
+    rm_pix[2] = 9;
+    tex_wr32(rm_pal, 9 * 2, 0x1234);
+}
+
+static float rm_stflt(size_t at)
+{
+    float v;
+    memcpy(&v, rm_state + at, 4);
+    return v;
+}
+
+static void mesh136_cases(void)
+{
+    /* count 0: prologue only */
+    rm_reset();
+    expect_i("mesh136 none ret",
+             ow_render_mesh(rm_a0, rm_meshes, 0, rm_texs, 0,
+                            &RG, &rm_ops),
+             0x1234);
+    expect_i("mesh136 none d5c",
+             (int32_t)tex_rd32(rm_state, 0x3C), 50);
+    expect_i("mesh136 none d60",
+             (int32_t)tex_rd32(rm_state, 0x40), 34);
+    expect_i("mesh136 none d38",
+             (int32_t)rm_stflt(0x18), 50);
+    expect_u("mesh136 none save", tex_rd32(rm_a0, 0x8008),
+             0x1234u);
+
+    /* one textured tri through to the software draw */
+    rm_reset();
+    expect_i("mesh136 tri ret",
+             ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                            &RG, &rm_ops),
+             0x1234);
+    expect_i("mesh136 tri binds", rm_binds, 1);
+    expect_i("mesh136 tri clips", rm_clips, 6);
+    expect_i("mesh136 tri proj", rm_proj, 3);
+    expect_i("mesh136 tri draw", rm_draws, 1);
+    expect_i("mesh136 tri d3d draw", rm_draw2, 0);
+    expect_i("mesh136 tri depth",
+             (int32_t)tex_rd32(rm_state, 0x94), 3);
+    expect_i("mesh136 tri dd8",
+             (int32_t)tex_rd32(rm_state, 0xB8), 2);
+    expect_i("mesh136 tri fogcol",
+             (int32_t)tex_rd32(rm_state, 0x90), 0xF06);
+    expect_i("mesh136 tri vtx u",
+             (int32_t)rm_stflt(0x120 - 0x120), 0);
+    {
+        float u;
+        memcpy(&u, rm_pool + 0xC, 4);
+        expect_i("mesh136 tri pool u", (int32_t)u, 0x1800);
+    }
+
+    /* Both sprite helpers expand the command to a quad before clipping. */
+    {
+        int kind;
+        for (kind = 0; kind < 2; kind++) {
+            rm_reset();
+            rm_poly[0] = 4;
+            tex_wr32(rm_poly, 0x18 + 0xC, 0x00080007);
+            tex_wr32(rm_poly, 0x18 + 0x10, 0x2002);
+            tex_wr32(rm_poly, 0x10, (uint32_t)kind << 16);
+            (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                                 &RG, &rm_ops);
+            expect_i("mesh136 sprite clips", rm_clips, 6);
+        }
+    }
+    /* backface: sum +1 skips the polygon */
+    rm_reset();
+    tex_wr32(rm_poly, 0xC, 1);
+    (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                         &RG, &rm_ops);
+    expect_i("mesh136 back clips", rm_clips, 0);
+    expect_i("mesh136 back draw", rm_draws, 0);
+
+    /* type gate: equal + no flag skips the mesh */
+    rm_reset();
+    rm_gate_mode = 1;
+    (void)ow_render_mesh(rm_a0, rm_meshes, 1, rm_texs, 0,
+                         &RG, &rm_ops);
+    expect_i("mesh136 gate clips", rm_clips, 0);
+    expect_i("mesh136 gate draw", rm_draws, 0);
+}
+
+/* batch 137: render_hierarchy over scripted fakes */
+static uint8_t hr_work[0x8000], hr_draws[0x8000],
+    hr_dptrs[0x2000], hr_mat[4][0x5000], hr_obj[0x100];
+static uint8_t hr_n1[0x80], hr_n2[0x80], hr_n3[0x80],
+    hr_n4[0x80], hr_band[2][0x20], hr_zone[0x80];
+static int32_t hr_stack_n, hr_draw_n, hr_depth, hr_cnt24,
+    hr_lodsh, hr_m48, hr_m50, hr_rshift, hr_loddiv = 1,
+    hr_b220;
+static ow_hierarchy_globals HG;
+static int hr_vis = 1, hr_viscalls;
+
+static int32_t hr_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4DE950u) {
+        hr_viscalls++;
+        return hr_vis;
+    }
+    if (va == 0x4C6610u) {
+        memcpy((void *)(uintptr_t)a->ebx,
+               (const void *)(uintptr_t)a->edx, 0xC);
+        return 0;
+    }
+    return 0;
+}
+static const ow_render_ops hr_ops = { hr_regs };
+
+static void hr_reset(void)
+{
+    memset(hr_work, 0, sizeof hr_work);
+    memset(hr_draws, 0, sizeof hr_draws);
+    memset(hr_dptrs, 0, sizeof hr_dptrs);
+    memset(hr_mat, 0, sizeof hr_mat);
+    memset(hr_obj, 0, sizeof hr_obj);
+    memset(hr_n1, 0, sizeof hr_n1);
+    memset(hr_n2, 0, sizeof hr_n2);
+    memset(hr_n3, 0, sizeof hr_n3);
+    memset(hr_n4, 0, sizeof hr_n4);
+    memset(hr_band, 0, sizeof hr_band);
+    memset(hr_zone, 0, sizeof hr_zone);
+    hr_stack_n = hr_draw_n = hr_depth = hr_cnt24 = 0;
+    hr_lodsh = hr_m48 = hr_m50 = hr_rshift = hr_b220 = 0;
+    hr_loddiv = 1;
+    hr_vis = 1;
+    hr_viscalls = 0;
+    HG.work = hr_work;
+    HG.draws = hr_draws;
+    HG.depth_ptrs = hr_dptrs;
+    HG.mat_a = hr_mat[0];
+    HG.mat_b = hr_mat[1];
+    HG.mat_c = hr_mat[2];
+    HG.mat_d = hr_mat[3];
+    HG.stack_n = &hr_stack_n;
+    HG.draw_n = &hr_draw_n;
+    HG.depth = &hr_depth;
+    HG.counter24 = &hr_cnt24;
+    HG.lod_shift = &hr_lodsh;
+    HG.mode48 = &hr_m48;
+    HG.mode50 = &hr_m50;
+    HG.render_shift = &hr_rshift;
+    HG.lod_divisor = &hr_loddiv;
+    HG.byte220 = &hr_b220;
+    tex_wr32(hr_obj, 0x18, 10);
+    tex_wr32(hr_obj, 0x1C, 20);
+    tex_wr32(hr_obj, 0x20, 30);
+}
+
+static void hier137_cases(void)
+{
+    /* group of two meshes: LIFO draw order */
+    hr_reset();
+    hr_n1[0] = 1;
+    hr_n1[0x14] = 2;
+    rm_wrptr(hr_n1, 0x18, hr_n2);
+    rm_wrptr(hr_n1, 0x1C, hr_n3);
+    expect_i("hier137 grp ret",
+             ow_render_hierarchy(hr_obj, hr_n1, &HG,
+                                 &hr_ops),
+             0);
+    expect_i("hier137 grp draws", hr_draw_n, 2);
+    expect_i("hier137 grp drained", hr_stack_n, -1);
+    expect_u("hier137 grp first", tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+    expect_u("hier137 grp second",
+             tex_rd32(hr_draws, 0x20),
+             (uint32_t)(uintptr_t)hr_n2);
+    expect_u("hier137 grp obj",
+             tex_rd32(hr_draws, 0x14),
+             (uint32_t)(uintptr_t)hr_obj);
+    expect_i("hier137 grp posx",
+             (int32_t)tex_rd32(hr_draws, 4), 10);
+
+    /* translate accumulates into the child draw */
+    hr_reset();
+    hr_n1[0] = 4;
+    hr_n1[0x12] = 1;
+    tex_wr32(hr_n1, 4, 100);
+    tex_wr32(hr_n1, 8, 200);
+    tex_wr32(hr_n1, 0xC, 300);
+    rm_wrptr(hr_n1, 0x14, hr_n2);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 tr draws", hr_draw_n, 1);
+    expect_i("hier137 tr posx",
+             (int32_t)tex_rd32(hr_draws, 4), 110);
+    expect_i("hier137 tr posz",
+             (int32_t)tex_rd32(hr_draws, 0xC), 330);
+    expect_i("hier137 tr cnt24", hr_cnt24, 1);
+
+    /* LOD picks the matching band */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 0);
+    tex_wr32(hr_obj, 0x1C, 0);
+    tex_wr32(hr_obj, 0x20, 0);
+    hr_n1[0] = 2;
+    tex_wr32(hr_n1, 0x10, 2);
+    rm_wrptr(hr_n1, 0x14, hr_band[0]);
+    rm_wrptr(hr_n1, 0x18, hr_band[1]);
+    tex_wr32(hr_band[0], 0, 200);
+    tex_wr32(hr_band[0], 4, 100);
+    rm_wrptr(hr_band[0], 8, hr_n2);
+    tex_wr32(hr_band[1], 0, 50);
+    rm_wrptr(hr_band[1], 8, hr_n3);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 lod draws", hr_draw_n, 1);
+    expect_u("hier137 lod node", tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+
+    /* scale shifts the position left */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 3);
+    tex_wr32(hr_obj, 0x1C, 4);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xC;
+    tex_wr32(hr_n1, 4, 1);
+    tex_wr32(hr_n1, 6, 1);
+    rm_wrptr(hr_n1, 8, hr_n2);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 scale draws", hr_draw_n, 1);
+    expect_i("hier137 scale posx",
+             (int32_t)tex_rd32(hr_draws, 4), 6);
+    expect_i("hier137 scale shift",
+             (int32_t)tex_rd32(hr_draws, 0x10), 1);
+
+    /* zone: outside child when a plane test hits */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 5);
+    tex_wr32(hr_obj, 0x1C, 5);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xB;
+    hr_n1[6] = 1;
+    rm_wrptr(hr_n1, 8, hr_n2);
+    rm_wrptr(hr_n1, 0xC, hr_n3);
+    rm_wrptr(hr_n1, 0x10, hr_zone);
+    hr_zone[0] = 3;
+    tex_wr32(hr_zone, 0x28, 10);
+    tex_wr32(hr_zone, 0x2C, 10);
+    tex_wr32(hr_zone, 0x30, 10);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_i("hier137 zone out draws", hr_draw_n, 1);
+    expect_u("hier137 zone out node",
+             tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n3);
+
+    /* zone: inside child when no plane test hits */
+    hr_reset();
+    tex_wr32(hr_obj, 0x18, 5);
+    tex_wr32(hr_obj, 0x1C, 5);
+    tex_wr32(hr_obj, 0x20, 5);
+    hr_n1[0] = 0xB;
+    hr_n1[6] = 1;
+    rm_wrptr(hr_n1, 8, hr_n2);
+    rm_wrptr(hr_n1, 0xC, hr_n3);
+    rm_wrptr(hr_n1, 0x10, hr_zone);
+    hr_zone[0] = 3;
+    tex_wr32(hr_zone, 0x28, 1);
+    tex_wr32(hr_zone, 0x2C, 1);
+    tex_wr32(hr_zone, 0x30, 1);
+    (void)ow_render_hierarchy(hr_obj, hr_n1, &HG, &hr_ops);
+    expect_u("hier137 zone in node",
+             tex_rd32(hr_draws, 0),
+             (uint32_t)(uintptr_t)hr_n2);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -1293,6 +2973,13 @@ int main(void)
     flip112_cases();
     vp113_cases();
     query118_cases();
+    ddinit127_cases();
+    present128_cases();
+    upload131_cases();
+    light132_cases();
+    fit135_cases();
+    mesh136_cases();
+    hier137_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

@@ -6,11 +6,11 @@
  * the system one (standard DLL search order), forwards the single import,
  * and installs function hooks on process attach.
  *
- * Hooks install only when the host process is verifiably GOG 1.0 (PE
- * timestamp 0x35081BC4 and the expected bytes at every patch site);
- * otherwise the DLL only forwards. Everything it does is appended to
- * owhook.log beside the exe, because parity evidence has to be readable
- * after the fact. Set OW_CD_FINDER=gog to keep GOG's stub behaviour for
+ * The proxy only forwards if the host PE checks fail (GOG 1.0
+ * timestamp 0x35081BC4). Otherwise install_hooks checks each site
+ * separately and skips any whose bytes differ. The log beside the exe,
+ * owhook.log, records installation results and selected runtime events.
+ * Set OW_CD_FINDER=gog to keep GOG's stub behaviour for
  * the CD finder (always drive A:) instead of the restored original walk.
  *
  * Minimal own Win32 declarations instead of <windows.h>: the file stays
@@ -46,6 +46,19 @@ extern ow_dword OW_STD WaitForSingleObject(ow_handle handle, ow_dword ms);
 extern int32_t OW_STD GetWindowLongA(ow_handle hwnd, int32_t index);
 extern int32_t OW_STD SetWindowLongA(ow_handle hwnd, int32_t index, int32_t value);
 extern int32_t OW_STD ShowCursor(int32_t show);
+extern ow_bool OW_STD GetClientRect(ow_handle hwnd, void *rect);
+extern ow_bool OW_STD ClientToScreen(ow_handle hwnd, void *point);
+extern ow_handle OW_STD GetDC(ow_handle hwnd);
+extern int32_t OW_STD GetSystemMetrics(int32_t index);
+extern int32_t OW_STD GetDeviceCaps(ow_handle hdc, int32_t index);
+extern int32_t OW_STD ReleaseDC(ow_handle hwnd, ow_handle hdc);
+extern ow_bool OW_STD SetRect(void *rect, int32_t left, int32_t top,
+                              int32_t right, int32_t bottom);
+extern ow_bool OW_STD OffsetRect(void *rect, int32_t dx, int32_t dy);
+extern ow_bool OW_STD IntersectRect(void *dst, const void *a,
+                                    const void *b);
+extern ow_bool OW_STD GetCursorPos(void *point);
+extern ow_bool OW_STD ScreenToClient(ow_handle hwnd, void *point);
 extern char * OW_STD lstrcpyA(char *dst, const char *src);
 extern ow_bool OW_STD ReleaseMutex(ow_handle handle);
 extern ow_bool OW_STD GetVolumeInformationA(const char *root, char *label, ow_dword label_len,
@@ -346,13 +359,43 @@ extern int32_t ow_hook_net_session_update(uint8_t *obj);
 extern int32_t ow_hook_net_host(uint8_t *obj);
 extern int32_t ow_hook_net_host_4dacec(uint8_t *obj, int32_t f18, int32_t f1c, int32_t f20, int32_t f24);
 extern int32_t ow_hook_net_init(uint8_t *obj, int32_t guid_ptr);
-extern int32_t ow_hook_hud_show_text(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
+extern int32_t ow_hook_player_take_hit(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
 extern int32_t ow_hook_net_shutdown_4d9e08(uint8_t *obj);
 extern char *ow_hook_net_set_name_4d9f08(uint8_t *obj, const char *src);
 extern uint8_t *ow_hook_net_name_4d9f1c(uint8_t *obj);
 extern uint32_t *ow_hook_rand_seed_ptr(void);
 extern uint8_t *ow_hook_particle_spawn(const int32_t *pos, int32_t size, int32_t kind);
 extern int32_t ow_hook_comet_spawn(void);
+extern void ow_hook_mission_load_assets(uint8_t *world);
+extern int32_t ow_hook_mission_run(void);
+extern void ow_hook_main_menu_event_handler(int32_t a0, int32_t a1, int32_t a2, int32_t a3);
+extern int32_t ow_hook_mission_loading_screen(int32_t argc, char **argv);
+extern int32_t ow_hook_net_player_present_455704(int32_t index);
+extern int32_t ow_hook_strnicmp(const char *a, const char *b, int32_t n);
+extern int32_t ow_hook_snd_load_4d2f20(int32_t obj, const char *path, int32_t id);
+extern void ow_hook_snd_free_4d31d4(int32_t unused_eax, int32_t slot);
+extern int32_t ow_hook_snd_channel_done_4d32ac(void);
+extern void ow_hook_snd_free_callback_4d2ff8(int32_t a1, int32_t a2, int32_t slot);
+extern int32_t ow_hook_snd_play_4d32e0(int32_t obj, int32_t id);
+extern void ow_hook_snd_stop_4d34f0(void);
+extern int32_t ow_hook_sin_4c51c4(int32_t angle);
+extern void ow_hook_lightning_sweep(uint8_t *recs, int32_t count);
+extern uint8_t *ow_hook_player_records_base_472714(void);
+extern void ow_hook_mission_post_ramps_setup_435668(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
+extern int32_t ow_hook_ddraw_init(uint8_t *obj, int32_t arg);
+extern void ow_hook_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
+extern void ow_hook_dpc_tpc_load_named(const char *name);
+extern int32_t ow_hook_net_build_address(uint8_t *obj, void **out_addr, int32_t *out_size, const uint8_t *record);
+extern int32_t ow_hook_texture_upload_507c34(uint8_t *dest, int32_t index, const float *scale_bx, const float *scale_cx);
+extern void ow_hook_light_accumulate(void);
+extern void ow_hook_net_probe_providers(uint8_t *obj);
+extern void ow_hook_motion_read_bvh(const char *name);
+extern int32_t ow_hook_textures_fit_memory(void);
+extern int32_t ow_hook_render_mesh(uint8_t *a0, const uint8_t *meshes, int32_t count, const uint8_t *tex_base, int32_t stack_arg);
+extern int32_t ow_hook_render_hierarchy(uint8_t *obj, const uint8_t *root);
+extern int32_t ow_hook_hierarchy_collide(uint8_t *obj, const int32_t *pos, uint8_t *movers, int32_t extra);
+extern int32_t ow_hook_dd_enumerate_probe_4f2de8(void);
+extern int32_t ow_hook_dd_enum_probe_callback_4f2dfc(const void *guid, const char *desc, const char *name, void *ctx);
 extern int32_t ow_hook_net_join(uint8_t *obj, const uint8_t *src_desc);
 extern int32_t ow_hook_net_player_reset_4f581c(uint8_t *player);
 extern int32_t ow_hook_net_player_claim_4f5844(uint8_t *player);
@@ -364,7 +407,7 @@ extern char *ow_hook_net_set_str_174_4f70a4(uint8_t *obj, const char *src);
 extern uint8_t *ow_hook_net_str_174_4f70b8(uint8_t *obj);
 extern int32_t ow_hook_listbox_add_item(uint8_t *record, const char *text);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
-extern void ow_hook_player_each_471c2c(int32_t param);
+extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
 extern void ow_hook_stat_add_436778(int32_t index, int32_t value);
 extern void ow_hook_stat_add_43678c(int32_t a, int32_t b, int32_t value);
@@ -437,7 +480,6 @@ extern int32_t ow_hook_file_read_into(void *buf, const char *path,
 extern void ow_hook_world_load_ramps(void *world, const char *gpc_path,
                                      const char *rpc_path);
 extern int32_t ow_hook_cell_ray(void);
-extern void ow_hook_motion_load_system(const char *filename);
 extern void ow_hook_skeleton_add_node(uint8_t *table, uint8_t *node);
 extern void ow_hook_skeleton_clear(uint8_t *table);
 extern void ow_hook_actor_set_skeleton(uint8_t *actor,
@@ -915,6 +957,142 @@ int32_t __watcall ow_texture_bind_win32(int32_t index)
     return ow_texture_bind(index, &g, &ow_game_render_ops);
 }
 
+int32_t __watcall ow_textures_fit_memory_win32(void);
+#pragma aux ow_textures_fit_memory_win32 "*"
+int32_t __watcall ow_textures_fit_memory_win32(void)
+{
+    ow_tex_fit_globals g;
+    g.textures = (uint8_t *)va(ow_exe_base, 0x012888F8u);
+    g.srcs = (uint8_t *)va(ow_exe_base, 0x012858F8u);
+    g.loaded = (uint8_t *)va(ow_exe_base, 0x0128E908u);
+    g.budget = (int32_t *)va(ow_exe_base, 0x012857ACu);
+    g.bar_ctx = va(ow_exe_base, 0x012857B0u);
+    g.last_w = (int32_t *)va(ow_exe_base, 0x0052D1A8u);
+    g.last_h = (int32_t *)va(ow_exe_base, 0x0052D1ACu);
+    g.max_w = (const int32_t *)va(ow_exe_base, 0x01355B0Cu);
+    g.max_h = (const int32_t *)va(ow_exe_base, 0x01355B10u);
+    g.shrink = (const float *)va(ow_exe_base, 0x00524858u);
+    g.prog_scale = (const float *)va(ow_exe_base,
+                                     0x0052485Cu);
+    g.string_handle = va(ow_exe_base, 0x012B20F8u);
+    g.fit_cmp = va(ow_exe_base, 0x004D46B0u);
+    g.net_obj = va(ow_exe_base, 0x0071BED4u);
+    return ow_textures_fit_memory(&g, &ow_game_render_ops);
+}
+
+int32_t __watcall ow_render_mesh_win32(uint8_t *a0,
+                                       const uint8_t *meshes,
+                                       int32_t count,
+                                       const uint8_t *tex_base,
+                                       int32_t stack_arg);
+#pragma aux ow_render_mesh_win32 "*"
+int32_t __watcall ow_render_mesh_win32(uint8_t *a0,
+                                       const uint8_t *meshes,
+                                       int32_t count,
+                                       const uint8_t *tex_base,
+                                       int32_t stack_arg)
+{
+    ow_render_mesh_globals g;
+    g.state = (uint8_t *)va(ow_exe_base, 0x01291D20u);
+    g.pool = (uint8_t *)va(ow_exe_base, 0x01291910u);
+    g.textures = (const uint8_t *)va(ow_exe_base,
+                                     0x012888F8u);
+    g.ping = (uint8_t **)va(ow_exe_base, 0x0052D1B4u);
+    g.pong = (uint8_t **)va(ow_exe_base, 0x0052D1B0u);
+    g.flags = (uint32_t *)va(ow_exe_base, 0x013FAE24u);
+    g.clip_range = (const float *)va(ow_exe_base,
+                                     0x0052D1D8u);
+    g.fog_colour = (const int32_t *)va(ow_exe_base,
+                                       0x0052D2ACu);
+    g.f_52d414 = (const float *)va(ow_exe_base,
+                                   0x0052D414u);
+    g.v_52d410 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D410u);
+    g.v_52d1ec = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1ECu);
+    g.v_52d1f0 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1F0u);
+    g.v_52d1d4 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1D4u);
+    g.v_52d1dc = (const int32_t *)va(ow_exe_base,
+                                     0x0052D1DCu);
+    g.f_52d1e0 = (const float *)va(ow_exe_base,
+                                   0x0052D1E0u);
+    g.v_52d2a0 = (const int32_t *)va(ow_exe_base,
+                                     0x0052D2A0u);
+    g.k868 = (const double *)va(ow_exe_base, 0x00524868u);
+    g.k870 = (const double *)va(ow_exe_base, 0x00524870u);
+    g.k878 = (const double *)va(ow_exe_base, 0x00524878u);
+    g.k880 = (const double *)va(ow_exe_base, 0x00524880u);
+    return ow_render_mesh(a0, meshes, count, tex_base,
+                          stack_arg, &g,
+                          &ow_game_render_ops);
+}
+
+int32_t __watcall ow_render_hierarchy_win32(
+    uint8_t *obj, const uint8_t *root);
+#pragma aux ow_render_hierarchy_win32 "*"
+int32_t __watcall ow_render_hierarchy_win32(
+    uint8_t *obj, const uint8_t *root)
+{
+    ow_hierarchy_globals g;
+    g.work = (uint8_t *)va(ow_exe_base, 0x012B3978u);
+    g.draws = (uint8_t *)va(ow_exe_base, 0x012BA6D8u);
+    g.depth_ptrs = (uint8_t *)va(ow_exe_base, 0x012D4FD8u);
+    g.mat_a = (uint8_t *)va(ow_exe_base, 0x012C23D8u);
+    g.mat_b = (uint8_t *)va(ow_exe_base, 0x012C6ED8u);
+    g.mat_c = (uint8_t *)va(ow_exe_base, 0x012CB9D8u);
+    g.mat_d = (uint8_t *)va(ow_exe_base, 0x012D04D8u);
+    g.stack_n = (int32_t *)va(ow_exe_base, 0x012D6A18u);
+    g.draw_n = (int32_t *)va(ow_exe_base, 0x012D6A1Cu);
+    g.depth = (int32_t *)va(ow_exe_base, 0x012D6A20u);
+    g.counter24 = (int32_t *)va(ow_exe_base, 0x012D6A24u);
+    g.lod_shift = (const int32_t *)va(ow_exe_base,
+                                      0x012D6A40u);
+    g.mode48 = (const int32_t *)va(ow_exe_base,
+                                   0x012D6A48u);
+    g.mode50 = (const int32_t *)va(ow_exe_base,
+                                   0x012D6A50u);
+    g.render_shift = (const int32_t *)va(ow_exe_base,
+                                         0x0052D218u);
+    g.lod_divisor = (const int32_t *)va(ow_exe_base,
+                                        0x0052D21Cu);
+    g.byte220 = (const int32_t *)va(ow_exe_base,
+                                    0x0052D220u);
+    return ow_render_hierarchy(obj, root, &g,
+                               &ow_game_render_ops);
+}
+
+static const ow_collide_ops ow_game_collide_ops = {
+    game_tu_call_regs
+};
+
+int32_t __watcall ow_hierarchy_collide_win32(
+    uint8_t *obj, const int32_t *pos, uint8_t *movers,
+    int32_t extra);
+#pragma aux ow_hierarchy_collide_win32 "*"
+int32_t __watcall ow_hierarchy_collide_win32(
+    uint8_t *obj, const int32_t *pos, uint8_t *movers,
+    int32_t extra)
+{
+    ow_collide_globals g;
+    g.stack_base = (uint8_t **)va(ow_exe_base, 0x0135304Cu);
+    g.stack_n = (int32_t *)va(ow_exe_base, 0x01353050u);
+    g.saved4 = (int32_t *)va(ow_exe_base, 0x01353054u);
+    g.mat_ptrs = (uint8_t *)va(ow_exe_base, 0x01353058u);
+    g.vec98 = (uint8_t **)va(ow_exe_base, 0x01353698u);
+    g.v369c = (const int32_t *)va(ow_exe_base,
+                                  0x0135369Cu);
+    g.movers = (uint8_t **)va(ow_exe_base, 0x013536A0u);
+    g.mover_vecs = (uint8_t *)va(ow_exe_base, 0x013536A4u);
+    g.cstate = (uint8_t *)va(ow_exe_base, 0x01353734u);
+    g.dedup = (int32_t *)va(ow_exe_base, 0x01353770u);
+    g.base_shift = (const int32_t *)va(ow_exe_base,
+                                       0x0052D2B8u);
+    return ow_hierarchy_collide(obj, pos, movers, extra, &g,
+                                &ow_game_collide_ops);
+}
+
 void __watcall ow_player_set_field_win32(uint8_t *record,
                                          int32_t value,
                                          int32_t field);
@@ -1105,15 +1283,11 @@ void __watcall ow_xform_f_win32(const void *in, float *out)
 {
     float other[3];
     const float *view = (const float *)va(ow_exe_base, OW_VIEW_VA);
-    float fv[3];
-    fv[0] = (float)((const int32_t *)in)[0];
-    fv[1] = (float)((const int32_t *)in)[1];
-    fv[2] = (float)((const int32_t *)in)[2];
-    ow_vec3_xform_f(view, fv, out);
-    if (ow_orig_xform_f != NULL) {
+    if (ow_orig_xform_f != NULL)
         ow_orig_xform_f(in, other);
+    ow_vec3_xform_f(view, (const int32_t *)in, out);
+    if (ow_orig_xform_f != NULL)
         ow_shadow_note("vec3_xform_f", f3_diff(out, other));
-    }
 }
 
 void __watcall ow_xform_f_off_win32(const void *in, float *out);
@@ -1122,15 +1296,11 @@ void __watcall ow_xform_f_off_win32(const void *in, float *out)
 {
     float other[3];
     const float *view = (const float *)va(ow_exe_base, OW_VIEW_VA);
-    float fv[3];
-    fv[0] = (float)((const int32_t *)in)[0];
-    fv[1] = (float)((const int32_t *)in)[1];
-    fv[2] = (float)((const int32_t *)in)[2];
-    ow_vec3_xform_f_off(view, fv, out);
-    if (ow_orig_xform_f_off != NULL) {
+    if (ow_orig_xform_f_off != NULL)
         ow_orig_xform_f_off(in, other);
+    ow_vec3_xform_f_off(view, (const int32_t *)in, out);
+    if (ow_orig_xform_f_off != NULL)
         ow_shadow_note("vec3_xform_f_off", f3_diff(out, other));
-    }
 }
 
 void __watcall ow_xform_f16_win32(const void *in, float *out);
@@ -1139,11 +1309,11 @@ void __watcall ow_xform_f16_win32(const void *in, float *out)
 {
     float other[3];
     const float *view = (const float *)va(ow_exe_base, OW_VIEW_VA);
-    ow_vec3_xform_f16(view, (const int16_t *)in, out);
-    if (ow_orig_xform_f16 != NULL) {
+    if (ow_orig_xform_f16 != NULL)
         ow_orig_xform_f16(in, other);
+    ow_vec3_xform_f16(view, (const int16_t *)in, out);
+    if (ow_orig_xform_f16 != NULL)
         ow_shadow_note("vec3_xform_f16", f3_diff(out, other));
-    }
 }
 
 void __watcall ow_project_win32(float *v);
@@ -1224,13 +1394,13 @@ void __watcall ow_wrap_i16_win32(void *a)
 
 /* motion batch adapters. The blend factor arrives as float bits in ECX
  * (the thunk lifts it off the stack the original's ret 4 expects). */
-typedef void (__watcall *ow_blend_fn)(const int16_t *cur, const int16_t *target,
-                                      int16_t *out, int32_t factor_bits);
+extern int32_t __watcall ow_regs9_neutral(const void *fn,
+                                          ow_cb_args *a);
 typedef void (__watcall *ow_channel_fn)(int32_t *slot, const void *record,
                                         int32_t time, int32_t loop);
 typedef void (__watcall *ow_root_fn)(const void *motion, int16_t *out,
                                      int32_t time, int32_t period);
-static ow_blend_fn ow_orig_blend;
+static void *ow_orig_blend;
 static ow_channel_fn ow_orig_channel;
 static ow_root_fn ow_orig_root;
 static ow_dword ow_motion_calls, ow_motion_mismatches;
@@ -1269,12 +1439,19 @@ void __watcall ow_blend_win32(const int16_t *cur, const int16_t *target,
     float factor;
     int16_t copy[3];
     int i, diff = 0;
-    *(int32_t *)&factor = factor_bits;
+    memcpy(&factor, &factor_bits, sizeof factor);
     for (i = 0; i < 3; i++)
         copy[i] = cur[i];
     ow_angles_blend_toward(cur, target, out, factor);
     if (ow_orig_blend != NULL) {
-        ow_orig_blend(copy, target, copy, factor_bits);
+        /* The original reads the factor from the stack at 0x415090
+         * and returns with ret 4. ECX is only for our C adapter. */
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = a.ebx = (int32_t)(uintptr_t)copy;
+        a.edx = (int32_t)(uintptr_t)target;
+        a.stack[0] = factor_bits;
+        (void)ow_regs9_neutral(ow_orig_blend, &a);
         for (i = 0; i < 3; i++)
             diff |= out[i] != copy[i];
         ow_motion_note("angles_blend_toward", diff);
@@ -2124,15 +2301,15 @@ int32_t __watcall ow_spt_common_win32(uint8_t *control,
         &ow_game_stream_ops, stream);
 }
 
-typedef int32_t (__watcall *ow_pic_vfunc_fn)(void *obj,
-                                             const char *path);
+typedef int32_t (__watcall *ow_pic_vfunc_fn)(void *obj, const char *path,
+                                             int32_t from_memory);
 
-static int32_t game_pic_vfunc(void *obj, const char *path)
+static int32_t game_pic_vfunc(void *obj, const char *path, int32_t from_memory)
 {
     uint32_t vt = *(uint32_t *)((uint8_t *)obj + 0x34);
     ow_pic_vfunc_fn fn =
         *(ow_pic_vfunc_fn *)((uint8_t *)(uintptr_t)vt + 4);
-    return fn(obj, path);
+    return fn(obj, path, from_memory);
 }
 
 static const ow_spt_pic_ops ow_game_spt_pic_ops = {
@@ -2248,11 +2425,11 @@ int32_t __watcall ow_spt_listbox_attrs_win32(uint8_t *control,
         (uint32_t)(uintptr_t)va(ow_exe_base, 0x00527160u));
 }
 
-typedef int32_t (__cdecl *ow_measure_fn)(void *ctl,
+typedef int32_t (OW_STD *ow_measure_fn)(int32_t dc,
                                          const char *seg,
                                          int32_t len,
                                          int32_t *wh);
-typedef void (__cdecl *ow_release_fn)(int32_t a, int32_t b);
+typedef int32_t (OW_STD *ow_select_fn)(int32_t dc, int32_t obj);
 
 static int32_t game_text_begin(uint8_t *control, int32_t fields[5])
 {
@@ -2265,6 +2442,13 @@ static int32_t game_text_begin(uint8_t *control, int32_t fields[5])
     memset(&a, 0, sizeof a);
     a.eax = 1;
     fields[4] = game_tu_call_regs(0x48D85C, &a);
+    if (fields[4] != 0) {
+        /* 0x4918BB..CD: save the old font for this same DC. */
+        ow_select_fn select_obj =
+            *(ow_select_fn *)va(ow_exe_base, 0x0141022Cu);
+        fields[3] = select_obj(fields[2],
+                               *(const int32_t *)(uintptr_t)fields[4]);
+    }
     return fields[4];
 }
 
@@ -2273,7 +2457,8 @@ static int32_t game_text_seg(uint8_t *control, int32_t fields[5],
 {
     ow_measure_fn fn =
         *(ow_measure_fn *)va(ow_exe_base, 0x01410218u);
-    (void)fn((void *)control, seg, len, fields);
+    (void)control;
+    (void)fn(fields[2], seg, len, fields);
     return fields[0];
 }
 
@@ -2282,9 +2467,9 @@ static void game_text_end(uint8_t *control, int32_t fields[5])
     ow_cb_args a;
     (void)control;
     if (fields[4] != 0) {
-        ow_release_fn fn =
-            *(ow_release_fn *)va(ow_exe_base, 0x0141022Cu);
-        fn(fields[2], fields[3]);
+        ow_select_fn select_obj =
+            *(ow_select_fn *)va(ow_exe_base, 0x0141022Cu);
+        (void)select_obj(fields[2], fields[3]);
     }
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
@@ -3539,6 +3724,8 @@ void __watcall ow_countdown_display_win32(int32_t minutes,
 
 static const ow_reset_ops ow_game_reset_ops = { game_tu_call_regs };
 
+static void game_entities_globals(ow_entities_globals *g);
+
 void __watcall ow_mission_reset_state_win32(void);
 #pragma aux ow_mission_reset_state_win32 "*"
 void __watcall ow_mission_reset_state_win32(void)
@@ -3587,12 +3774,13 @@ void __watcall ow_destroy_all_win32(void)
 /* unit_create adapter. */
 typedef void (__watcall *ow_vcall14_fn)(const uint8_t *, int32_t,
                                          int32_t, const uint8_t *);
-static void game_vcall14(const uint8_t *live, int32_t parent_idx)
+static void game_vcall14(const uint8_t *live, int32_t parent_idx,
+                         int32_t member)
 {
     const uint8_t *vt;
     memcpy(&vt, live + 0x3C, sizeof vt);
     ((ow_vcall14_fn)(void *)((const void *const *)vt)[0x14 / 4])(
-        live, parent_idx, 0, live);
+        live, parent_idx, member, live);
 }
 static const ow_create_ops ow_game_create_ops = {
     game_tu_call_regs, game_rand15, game_vcall14
@@ -3629,22 +3817,9 @@ int32_t __watcall ow_unit_create_win32(int32_t mis_index,
                           &ow_game_create_ops);
 }
 
-/* motion_load_system adapter. */
 static const ow_motion_ops ow_game_motion_ops = {
     game_tu_call_regs
 };
-static const char *ow_motion_path;
-
-void __watcall ow_motion_load_system_win32(const char *filename);
-#pragma aux ow_motion_load_system_win32 "*"
-void __watcall ow_motion_load_system_win32(const char *filename)
-{
-    ow_motion_globals g;
-    ow_motion_path = filename;
-    (void)ow_motion_path;
-    g.path_src = (const char **)va(ow_exe_base, 0x005271F4u);
-    ow_motion_load_system(filename, &g, &ow_game_motion_ops);
-}
 
 /* motion read/bind adapters. */
 int32_t __watcall ow_motion_read_named_win32(const void *archive,
@@ -4194,6 +4369,8 @@ static void *game_obj_part_alloc(void)
 {
     return ow_part_alloc_win32();
 }
+void __watcall ow_part_link_win32(void *part);
+#pragma aux ow_part_link_win32 "*"
 static void game_obj_part_link(void *part)
 {
     ow_part_link_win32(part);
@@ -4247,8 +4424,6 @@ int32_t __watcall ow_cyball_create_win32(const int32_t *pos,
     return ow_cyball_create(pos, angles, &g, &ow_game_obj_ops);
 }
 
-void __watcall ow_part_link_win32(void *part);
-#pragma aux ow_part_link_win32 "*"
 void __watcall ow_part_link_win32(void *part)
 {
     ow_part_state st;
@@ -4854,7 +5029,7 @@ static void game_ms_ramps(const void *world_struct, const char *gpc_path,
     ((ow_ramps_fn)va(ow_exe_base, 0x004EC994u))(
         world_struct, gpc_path, rpc_path);
 }
-static int32_t game_ms_load_text(void)
+static int32_t game_ms_run(void)
 {
     return ((ow_ret_fn)va(ow_exe_base, 0x0047916Cu))();
 }
@@ -4864,7 +5039,7 @@ static const ow_mission_start_ops ow_game_ms_ops = {
     game_ms_alloc_buffer, game_ms_read_file, game_ms_load_entities,
     game_ms_free_buffer, game_ms_fog_enabled, game_ms_fog_colour,
     game_ms_fog_range, game_ms_fog_factors, game_ms_load_assets,
-    game_ms_units_load, game_ms_ramps, game_ms_load_text
+    game_ms_units_load, game_ms_ramps, game_ms_run
 };
 
 void __watcall ow_mission_start_win32(uint8_t *setup);
@@ -4892,7 +5067,7 @@ static int32_t game_net_local_player(void)
 {
     return ((ow_ret_fn)va(ow_exe_base, 0x00455610u))();
 }
-static void game_hud_show_text(const char *text, int32_t edx)
+static void game_hud_broadcast_text(const char *text, int32_t edx)
 {
     typedef void (__watcall *hud_fn)(const char *, int32_t);
     ((hud_fn)va(ow_exe_base, 0x00471C2Cu))(text, edx);
@@ -4900,7 +5075,7 @@ static void game_hud_show_text(const char *text, int32_t edx)
 
 static const ow_action_ops ow_game_action_ops = {
     game_ms_call0, game_ms_call_regs, game_net_active, game_net_mode,
-    game_net_local_player, game_load_string, game_hud_show_text
+    game_net_local_player, game_load_string, game_hud_broadcast_text
 };
 
 static void game_action_globals(ow_action_globals *g)
@@ -4973,9 +5148,6 @@ void __watcall ow_action_run_win32(int32_t action_index)
  * __watcall typedef calls, which assumed every callee
  * cleans exactly 20 bytes (ledger #81 census: of 109
  * regs9-reachable VAs essentially none does). */
-extern int32_t __watcall ow_regs9_neutral(const void *fn,
-                                          ow_cb_args *a);
-
 static int32_t game_tu_call_regs(uint32_t addr, ow_cb_args *a)
 {
     return ow_regs9_neutral(va(ow_exe_base, addr), a);
@@ -5207,7 +5379,7 @@ static int32_t game_ul_tpc_load(const uint8_t *data, int32_t append)
 }
 static const ow_units_load_ops ow_game_units_ops = {
     game_ms_call0, game_tu_call_regs, game_ul_file_probe,
-    game_ul_read_into, game_ul_tpc_load
+    game_ul_read_into, game_ul_tpc_load, game_sl_call_eax_stack6
 };
 
 void __watcall ow_units_load_win32(int32_t flag, const char *name);
@@ -6232,21 +6404,20 @@ void __watcall ow_scrollbar_rects_48b19c_win32(uint8_t *record)
     ow_scrollbar_rects_48b19c(record);
 }
 
-typedef int32_t (__cdecl *ow_font_release_fn)(int32_t a,
-                                              int32_t b);
-typedef void (__cdecl *ow_font_fields_fn)(int32_t field3,
-                                          int32_t *fields);
-typedef void (__cdecl *ow_font_fill_fn)(int32_t field2,
-                                        int32_t size,
-                                        uint8_t *buf);
+typedef int32_t (OW_STD *ow_font_release_fn)(int32_t dc, int32_t object);
+typedef int32_t (OW_STD *ow_font_metrics_fn)(int32_t dc, void *metrics);
+typedef int32_t (OW_STD *ow_font_fill_fn)(int32_t dc, int32_t size,
+                                           uint8_t *buf);
 
-static void game_font_begin(int32_t fields23[2])
+static int32_t game_font_begin(void)
 {
     ow_cb_args a;
+    int32_t dc = 0;
     memset(&a, 0, sizeof a);
     a.eax = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
-    a.edx = (int32_t)(uintptr_t)fields23;
+    a.edx = (int32_t)(uintptr_t)&dc;
     (void)game_tu_call_regs(0x4EFA68, &a);
+    return dc;
 }
 
 static void *game_font_select(int32_t index)
@@ -6264,11 +6435,14 @@ static int32_t game_font_release(int32_t first, int32_t second)
     return fn(first, second);
 }
 
-static void game_font_fields(int32_t field3, int32_t fields[5])
+static int32_t game_font_height(int32_t dc)
 {
-    ow_font_fields_fn fn =
-        *(ow_font_fields_fn *)va(ow_exe_base, 0x01410220u);
-    fn(field3, fields);
+    /* 0x44A8D3..0x44A8E0 reserves 0x38 bytes for TEXTMETRICA
+     * between the face buffer and HDC. Only tmHeight is consumed. */
+    int32_t metrics[0x38 / sizeof(int32_t)];
+    ow_font_metrics_fn fn =
+        *(ow_font_metrics_fn *)va(ow_exe_base, 0x01410220u);
+    return fn(dc, metrics) ? metrics[0] : 0;
 }
 
 static void game_font_fill(int32_t field2, int32_t size,
@@ -6290,7 +6464,7 @@ static void game_font_end(int32_t field2)
 
 static const ow_font_ops ow_game_font_ops = {
     game_font_begin, game_font_select, game_font_release,
-    game_font_fields, game_font_fill, game_font_end,
+    game_font_height, game_font_fill, game_font_end,
     game_tu_call_regs
 };
 
@@ -6315,11 +6489,11 @@ int32_t __watcall ow_net_leader_4367cc_win32(int32_t player)
     return ow_net_leader_4367cc(player, &ow_game_sound_ops);
 }
 
-void __watcall ow_player_each_471c2c_win32(int32_t param);
-#pragma aux ow_player_each_471c2c_win32 "*"
-void __watcall ow_player_each_471c2c_win32(int32_t param)
+void __watcall ow_hud_broadcast_text_win32(int32_t param);
+#pragma aux ow_hud_broadcast_text_win32 "*"
+void __watcall ow_hud_broadcast_text_win32(int32_t param)
 {
-    ow_player_each_471c2c(
+    ow_hud_broadcast_text(
         param, (uint8_t *)va(ow_exe_base, 0x0072365Cu),
         &ow_game_sound_ops);
 }
@@ -6936,6 +7110,71 @@ static int32_t win_com_release(void *com)
     return ((ow_com_release_fn)vt[8 / 4])(com);
 }
 
+/* batch 131: texture_upload COM wrappers */
+static int32_t win_com_addref(void *com)
+{
+    void **vt = *(void ***)com;
+    return ((ow_com_release_fn)vt[4 / 4])(com);
+}
+typedef int32_t (OW_STD *ow_com_out_fn)(void *com, void *out);
+static int32_t win_dev_get_target_40(void *dev, void *out_slot)
+{
+    void **vt = *(void ***)dev;
+    return ((ow_com_out_fn)vt[0x40 / 4])(dev, out_slot);
+}
+static int32_t win_surf_get_dd_90(void *surf, void *out_slot)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_out_fn)vt[0x90 / 4])(surf, out_slot);
+}
+typedef int32_t (OW_STD *ow_com_crpal_fn)(void *dd,
+    int32_t flags, const void *entries, void *out_slot,
+    void *outer);
+static int32_t win_create_palette(void *dd, int32_t flags,
+                                  const void *entries,
+                                  void *out_slot)
+{
+    void **vt = *(void ***)dd;
+    return ((ow_com_crpal_fn)vt[0x14 / 4])(dd, flags, entries,
+                                           out_slot, NULL);
+}
+typedef int32_t (OW_STD *ow_com_setpal_fn)(void *surf,
+                                           void *pal);
+static int32_t win_surf_set_palette(void *surf, void *pal)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_setpal_fn)vt[0x7C / 4])(surf, pal);
+}
+typedef int32_t (OW_STD *ow_com_setck_fn)(void *surf,
+    int32_t flags, const void *key);
+static int32_t win_surf_set_colorkey(void *surf, int32_t flags,
+                                     const void *key)
+{
+    void **vt = *(void ***)surf;
+    return ((ow_com_setck_fn)vt[0x74 / 4])(surf, flags, key);
+}
+typedef int32_t (OW_STD *ow_com_gethandle_fn)(void *tex,
+    void *dev, void *out);
+static int32_t win_tex_get_handle_c(void *tex, void *dev,
+                                    void *out)
+{
+    void **vt = *(void ***)tex;
+    return ((ow_com_gethandle_fn)vt[0xC / 4])(tex, dev, out);
+}
+typedef int32_t (OW_STD *ow_com_load_fn)(void *tex, void *src);
+static int32_t win_tex_load_14(void *tex, void *src)
+{
+    void **vt = *(void ***)tex;
+    return ((ow_com_load_fn)vt[0x14 / 4])(tex, src);
+}
+extern int32_t __watcall ow_regs14_neutral(const void *fn,
+                                           struct ow_cb_args10 *a);
+static int32_t game_tu_call_regs10(uint32_t addr,
+                                   struct ow_cb_args10 *a)
+{
+    return ow_regs14_neutral(va(ow_exe_base, addr), a);
+}
+
 static int32_t win_com_delete_viewport(void *dev, void *vp)
 {
     void **vt = *(void ***)dev;
@@ -7195,6 +7434,108 @@ static int32_t win_com_get_device_caps(void *dev, void *pair)
         dev, pair, (uint8_t *)pair + 0xCC);
 }
 
+/* batch 127: ddraw_init Win32/DDraw seam */
+static int32_t win_get_client_rect(void *hwnd, void *rect)
+{
+    return GetClientRect(hwnd, rect);
+}
+static int32_t win_client_to_screen(void *hwnd, void *point)
+{
+    return ClientToScreen(hwnd, point);
+}
+static void *win_get_dc(void *hwnd)
+{
+    return GetDC(hwnd);
+}
+static int32_t win_get_system_metrics(int32_t index)
+{
+    return GetSystemMetrics(index);
+}
+static int32_t win_get_device_caps_gdi(void *hdc, int32_t index)
+{
+    return GetDeviceCaps(hdc, index);
+}
+static int32_t win_release_dc(void *hwnd, void *hdc)
+{
+    return ReleaseDC(hwnd, hdc);
+}
+
+typedef int32_t (OW_STD *ow_dd_enum_fn)(void *callback,
+                                        void *ctx);
+typedef int32_t (OW_STD *ow_dd_create_fn)(const void *guid,
+                                          void *out_slot,
+                                          void *outer);
+typedef int32_t (OW_STD *ow_com_enummodes_fn)(void *dd,
+    int32_t flags, void *desc, void *ctx, void *callback);
+
+static int32_t win_dd_enumerate(void *callback, void *ctx)
+{
+    ow_dd_enum_fn fn = (ow_dd_enum_fn)va(ow_exe_base, 0x0051D870u);
+    return fn(callback, ctx);
+}
+static int32_t win_dd_create(const void *guid, void *out_slot,
+                             void *outer)
+{
+    ow_dd_create_fn fn =
+        (ow_dd_create_fn)va(ow_exe_base, 0x0051D86Au);
+    return fn(guid, out_slot, outer);
+}
+static int32_t win_com_enum_modes(void *dd, int32_t flags,
+                                  void *desc, void *ctx,
+                                  void *callback)
+{
+    void **vt = *(void ***)dd;
+    return ((ow_com_enummodes_fn)vt[0x20 / 4])(dd, flags, desc,
+                                              ctx, callback);
+}
+
+/* batch 128: present/blit + probe seam */
+typedef int32_t (OW_STD *ow_com_blt_fn)(void *dst,
+    const void *dst_rect, void *src, const void *src_rect,
+    int32_t flags, const void *fx);
+typedef int32_t (OW_STD *ow_com_finddev_fn)(void *d3d,
+    void *search, void *out_desc);
+
+static int32_t win_com_surface_blt(void *dst,
+                                   const void *dst_rect,
+                                   void *src,
+                                   const void *src_rect,
+                                   int32_t flags, const void *fx)
+{
+    void **vt = *(void ***)dst;
+    return ((ow_com_blt_fn)vt[0x14 / 4])(dst, dst_rect, src,
+                                         src_rect, flags, fx);
+}
+static int32_t win_set_rect(void *rect, int32_t left, int32_t top,
+                            int32_t right, int32_t bottom)
+{
+    return SetRect(rect, left, top, right, bottom);
+}
+static int32_t win_offset_rect(void *rect, int32_t dx, int32_t dy)
+{
+    return OffsetRect(rect, dx, dy);
+}
+static int32_t win_intersect_rect(void *dst, const void *a,
+                                  const void *b)
+{
+    return IntersectRect(dst, a, b);
+}
+static int32_t win_get_cursor_pos(void *point)
+{
+    return GetCursorPos(point);
+}
+static int32_t win_screen_to_client(void *hwnd, void *point)
+{
+    return ScreenToClient(hwnd, point);
+}
+static int32_t win_com_find_device(void *d3d, void *search,
+                                   void *out_desc)
+{
+    void **vt = *(void ***)d3d;
+    return ((ow_com_finddev_fn)vt[0x1C / 4])(d3d, search,
+                                            out_desc);
+}
+
 static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_set_render_state, win_com_release,
     win_com_delete_viewport, win_com_get_caps,
@@ -7212,8 +7553,114 @@ static const ow_d3d_ops ow_game_d3d_ops = {
     win_com_dp_open, win_com_dp_close, win_com_get_session_desc,
     win_com_query_interface, win_com_get_device_caps,
     game_cd_message_res, win_message_res3,
-    game_ms_call_regs
+    game_tu_call_regs,
+    win_get_client_rect, win_client_to_screen, win_get_dc,
+    win_get_system_metrics, win_get_device_caps_gdi,
+    win_release_dc, win_dd_enumerate, win_dd_create,
+    win_com_enum_modes,
+    win_com_surface_blt, win_set_rect, win_offset_rect,
+    win_intersect_rect, win_get_cursor_pos,
+    win_screen_to_client, win_com_find_device,
+    win_com_addref, win_dev_get_target_40, win_surf_get_dd_90,
+    win_create_palette, win_surf_set_palette,
+    win_surf_set_colorkey, win_tex_get_handle_c,
+    win_tex_load_14, game_tu_call_regs10
 };
+
+int32_t __watcall ow_texture_upload_507c34_win32(uint8_t *dest,
+    int32_t index, const float *scale_bx, const float *scale_cx);
+#pragma aux ow_texture_upload_507c34_win32 "*"
+int32_t __watcall ow_texture_upload_507c34_win32(uint8_t *dest,
+    int32_t index, const float *scale_bx, const float *scale_cx)
+{
+    ow_tex_upload_globals g;
+    g.textures = (uint8_t *)va(ow_exe_base, 0x012888F8u);
+    g.display = (uint8_t *)va(ow_exe_base, 0x01353B38u);
+    g.surf_iid = (const void *)va(ow_exe_base, 0x005265E4u);
+    g.tex_iid = (const void *)va(ow_exe_base, 0x005266C4u);
+    g.desc_template = (const void *)va(ow_exe_base, 0x013FB2B8u);
+    return ow_texture_upload_507c34(dest, index, scale_bx,
+                                    scale_cx, &g,
+                                    &ow_game_d3d_ops);
+}
+
+/* batch 132: light_accumulate */
+void __watcall ow_light_accumulate_win32(void);
+#pragma aux ow_light_accumulate_win32 "*"
+void __watcall ow_light_accumulate_win32(void)
+{
+    ow_light_globals g;
+    g.lights = (const uint8_t *)va(ow_exe_base, 0x01329050u);
+    g.sin_table = (const int32_t *)va(ow_exe_base,
+                                      OW_SIN_TABLE_VA);
+    g.acc0 = (float *)va(ow_exe_base, 0x01291DC4u);
+    g.acc1 = (float *)va(ow_exe_base, 0x01291DC8u);
+    g.acc2 = (float *)va(ow_exe_base, 0x01291DD0u);
+    g.chosen = (int32_t *)va(ow_exe_base, 0x01291D2Cu);
+    g.render_flags = (int32_t *)va(ow_exe_base, 0x013FAE24u);
+    g.mode_dcc = (const int32_t *)va(ow_exe_base, 0x01291DCCu);
+    g.poly_78 = (const int32_t *)va(ow_exe_base, 0x01291D78u);
+    g.obj_88 = (const uint8_t *const *)va(ow_exe_base,
+                                          0x01291D88u);
+    g.normals = *(const uint8_t *const *)va(ow_exe_base,
+                                            0x01291D24u);
+    g.off_5c = (const int32_t *)va(ow_exe_base, 0x01291D5Cu);
+    g.off_60 = (const int32_t *)va(ow_exe_base, 0x01291D60u);
+    g.f_918 = (const float *)va(ow_exe_base, 0x01291918u);
+    g.f_94c = (const float *)va(ow_exe_base, 0x0129194Cu);
+    g.f_980 = (const float *)va(ow_exe_base, 0x01291980u);
+    g.f_d80 = (const float *)va(ow_exe_base, 0x01291D80u);
+    g.cursor = (const int16_t **)va(ow_exe_base, 0x01291DC0u);
+    g.normals2 = *(const uint8_t *const *)va(ow_exe_base,
+                                             0x01291D9Cu);
+    g.vlist = *(const uint8_t *const *)va(ow_exe_base,
+                                          0x0052D1B4u);
+    g.f_const_a8 = (const float *)va(ow_exe_base, 0x005248A8u);
+    g.d_const_a0 = (const double *)va(ow_exe_base, 0x005248A0u);
+    ow_light_accumulate(&g);
+}
+
+/* batch 133: net_probe_providers */
+static int32_t win_dp_close_10(void *com)
+{
+    void **vt = *(void ***)com;
+    return ((ow_com_release_fn)vt[0x10 / 4])(com);
+}
+static const ow_net_probe_ops ow_game_net_probe_ops = {
+    win_dp_close_10, win_com_release, game_tu_call_regs
+};
+void __watcall ow_net_probe_providers_win32(uint8_t *obj);
+#pragma aux ow_net_probe_providers_win32 "*"
+void __watcall ow_net_probe_providers_win32(uint8_t *obj)
+{
+    ow_net_probe_providers(obj, &ow_game_net_probe_ops);
+}
+
+/* batch 134: motion_read_bvh */
+static const ow_bvh_ops ow_game_bvh_ops = { game_tu_call_regs };
+void __watcall ow_motion_read_bvh_win32(const char *name);
+#pragma aux ow_motion_read_bvh_win32 "*"
+void __watcall ow_motion_read_bvh_win32(const char *name)
+{
+    ow_bvh_globals g;
+    g.ext_bvh = (const char *)va(ow_exe_base, 0x00520698u);
+    g.tok_frames = (const char *)va(ow_exe_base, 0x0052069Du);
+    g.tok_time = (const char *)va(ow_exe_base, 0x005206A5u);
+    g.tok_channels = (const char *)va(ow_exe_base, 0x005206ABu);
+    g.ext_prn = (const char *)va(ow_exe_base, 0x005206B4u);
+    g.mode_wb = (const char *)va(ow_exe_base, 0x005206B9u);
+    g.stand_names[0] = (const char *)va(ow_exe_base, 0x005206BCu);
+    g.stand_names[1] = (const char *)va(ow_exe_base, 0x005206D7u);
+    g.stand_names[2] = (const char *)va(ow_exe_base, 0x005206F2u);
+    g.stand_names[3] = (const char *)va(ow_exe_base, 0x0052070Du);
+    g.open_mode = (const int32_t *)va(ow_exe_base, 0x005271F4u);
+    g.k_794 = (const double *)va(ow_exe_base, 0x00520794u);
+    g.k_79c = (const double *)va(ow_exe_base, 0x0052079Cu);
+    g.k_7a4 = (const double *)va(ow_exe_base, 0x005207A4u);
+    g.k_7ac = (const double *)va(ow_exe_base, 0x005207ACu);
+    g.k_7b4 = (const double *)va(ow_exe_base, 0x005207B4u);
+    ow_motion_read_bvh(name, &g, &ow_game_bvh_ops);
+}
 
 int32_t __watcall ow_d3d_set_texture_filter_win32(uint8_t *obj, int32_t value);
 #pragma aux ow_d3d_set_texture_filter_win32 "*"
@@ -7426,11 +7873,11 @@ int32_t __watcall ow_net_host_4dacec_win32(uint8_t *obj, int32_t f18, int32_t f1
         &ow_game_lstrcpy_ops, &ow_game_d3d_ops);
 }
 
-int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
-#pragma aux ow_hud_show_text_win32 "*"
-int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view)
+int32_t __watcall ow_player_take_hit_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view);
+#pragma aux ow_player_take_hit_win32 "*"
+int32_t __watcall ow_player_take_hit_win32(uint8_t *unit, int32_t edx_in, int32_t ebx_in, int32_t ecx_in, int32_t *view)
 {
-    ow_hud_globals g;
+    ow_hit_globals g;
     ow_particle_globals pg;
     pg.pool = (uint8_t *)va(ow_exe_base, 0x006488F8u);
     pg.kinds = (const uint8_t *)va(ow_exe_base, 0x00649BB8u);
@@ -7441,7 +7888,7 @@ int32_t __watcall ow_hud_show_text_win32(uint8_t *unit, int32_t edx_in, int32_t 
     g.g_fa2684 = (int32_t *)va(ow_exe_base, 0x00FA2684u);
     g.g_fa2730 = (uint8_t *)va(ow_exe_base, 0x00FA2730u);
     g.g_748510 = (int32_t *)va(ow_exe_base, 0x00748510u);
-    return ow_hud_show_text(unit, edx_in, ebx_in, ecx_in, view,
+    return ow_player_take_hit(unit, edx_in, ebx_in, ecx_in, view,
                             &g, &ow_game_sound_ops);
 }
 
@@ -7507,6 +7954,633 @@ int32_t __watcall ow_comet_spawn_win32(void)
     return ow_comet_spawn(
         (const int32_t *)va(ow_exe_base, 0x00A045A4u),
         &ow_game_sound_ops);
+}
+
+/* batch 122: mission_load_assets + present check + strnicmp */
+void __watcall ow_mission_load_assets_win32(uint8_t *world);
+#pragma aux ow_mission_load_assets_win32 "*"
+void __watcall ow_mission_load_assets_win32(uint8_t *world)
+{
+    ow_load_assets_globals g;
+    ow_net_fwd_globals net;
+    g.table_ma = (const char *const *)va(ow_exe_base, 0x00529D60u);
+    g.table_mj = (const char *const *)va(ow_exe_base, 0x00529D88u);
+    g.table_md = (const char *const *)va(ow_exe_base, 0x00529DB0u);
+    g.setup_records = (uint8_t *)va(ow_exe_base, 0x00A04630u);
+    g.setup_count = (const int32_t *)va(ow_exe_base, 0x00A0462Cu);
+    g.clear_class = (const uint8_t *)va(ow_exe_base, 0x00A045C4u);
+    ow_net_fwd_fill(&net);
+    ow_mission_load_assets(world, &g, &net);
+}
+
+typedef int32_t (__stdcall *ow_tick_fn)(void);
+
+static int32_t game_load_text_tick(void)
+{
+    ow_tick_fn fn =
+        *(ow_tick_fn *)va(ow_exe_base, 0x0141056Cu);
+    return fn != NULL ? fn() : 0;
+}
+
+static const ow_mission_run_ops ow_game_run_ops = {
+    game_tu_call_regs, game_sl_call_eax_stack6,
+    game_load_text_tick
+};
+
+int32_t __watcall ow_mission_run_win32(void);
+#pragma aux ow_mission_run_win32 "*"
+int32_t __watcall ow_mission_run_win32(void)
+{
+    static const uint32_t snd_va[18] = {
+        0x0052227Du, 0x00522298u, 0x005222B8u, 0x005222D4u,
+        0x005222F4u, 0x00522311u, 0x00522330u, 0x0052234Bu,
+        0x00522369u, 0x00522385u, 0x005223A2u, 0x005223B8u,
+        0x005223CFu, 0x005223E9u, 0x00522405u, 0x00522421u,
+        0x0052243Au, 0x00522456u
+    };
+    ow_mission_run_globals g;
+    int i;
+    g.lb = (uint8_t *)va(ow_exe_base, 0x00954B74u);
+    g.queue = (uint8_t *)va(ow_exe_base, 0x009549F0u);
+    g.st29 = (uint8_t *)va(ow_exe_base, 0x005299C4u);
+    g.st76 = (uint8_t *)va(ow_exe_base, 0x00768574u);
+    g.frame_ctr = (int32_t *)va(ow_exe_base, 0x00748530u);
+    g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
+    g.fmt_misn = (const char *)va(ow_exe_base, 0x00522260u);
+    g.fmt_undef = (const char *)va(ow_exe_base,
+                                    0x0052226Du);
+    g.mission_name = (const char *)va(ow_exe_base,
+                                      0x00A04608u);
+    g.blank = (const char *)va(ow_exe_base, 0x005222B4u);
+    g.sound_state = (const int32_t *)va(ow_exe_base,
+                                        0x00A045A4u);
+    g.net_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x0071BED4u);
+    g.net_eaa8 = (const int32_t *)va(ow_exe_base,
+                                     0x0071EAA8u);
+    g.net_eafc = (uint8_t **)va(ow_exe_base, 0x0071EAFCu);
+    g.world_748534 = va(ow_exe_base, 0x00748534u);
+    g.world_758554 = va(ow_exe_base, 0x00758554u);
+    g.world_657714 = (int32_t)(uintptr_t)va(ow_exe_base,
+                                            0x00657714u);
+    g.display_flag = (const int32_t *)va(ow_exe_base,
+                                         0x01354028u);
+    g.display_dev = (int32_t)(uintptr_t)va(ow_exe_base,
+                                           0x01353B38u);
+    g.joy_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x01356430u);
+    g.state_135638c = (const int32_t *)va(ow_exe_base,
+                                          0x0135638Cu);
+    g.chat_prompt = (const char *)va(ow_exe_base,
+                                     0x005223A1u);
+    g.chat_clear = (const char *)va(ow_exe_base,
+                                    0x00522471u);
+    for (i = 0; i < 18; i++)
+        g.snd[i] = (const char *)va(ow_exe_base, snd_va[i]);
+    return ow_mission_run(&g, &ow_game_run_ops,
+                                &ow_game_string_load_ops);
+}
+
+int32_t __watcall ow_net_player_present_455704_win32(int32_t index);
+#pragma aux ow_net_player_present_455704_win32 "*"
+int32_t __watcall ow_net_player_present_455704_win32(int32_t index)
+{
+    ow_net_fwd_globals g;
+    ow_net_fwd_fill(&g);
+    return ow_net_player_present_455704(index, &g);
+}
+
+int32_t __watcall ow_strnicmp_win32(const char *a, const char *b, int32_t n);
+#pragma aux ow_strnicmp_win32 "*"
+int32_t __watcall ow_strnicmp_win32(const char *a, const char *b, int32_t n)
+{
+    return ow_strnicmp(a, b, n);
+}
+
+/* batch 123: QMIXER imports by IAT slot + snd family */
+typedef int32_t (__stdcall *ow_qmix_i4_fn)(int32_t, int32_t,
+                                           int32_t, int32_t);
+typedef int32_t (__stdcall *ow_qmix_i2_fn)(int32_t, int32_t);
+typedef int32_t (__stdcall *ow_qmix_text_fn)(int32_t, char *,
+                                             int32_t);
+typedef int32_t (__stdcall *ow_qmix_i0_fn)(void);
+typedef int32_t (__stdcall *ow_qmix_polar_fn)(int32_t, int32_t,
+                                              int32_t,
+                                              const int32_t *);
+
+static int32_t game_qmix_enable(int32_t s, int32_t c, int32_t a3,
+                                int32_t a4)
+{
+    return (*(ow_qmix_i4_fn *)va(ow_exe_base, 0x01410918u))(
+        s, c, a3, a4);
+}
+static int32_t game_qmix_free_wave(int32_t s, int32_t w)
+{
+    return (*(ow_qmix_i2_fn *)va(ow_exe_base, 0x01410920u))(s, w);
+}
+static int32_t game_qmix_error_text(int32_t err, char *buf,
+                                    int32_t size)
+{
+    return (*(ow_qmix_text_fn *)va(ow_exe_base, 0x01410928u))(
+        err, buf, size);
+}
+static int32_t game_qmix_last_error(void)
+{
+    return (*(ow_qmix_i0_fn *)va(ow_exe_base, 0x0141092Cu))();
+}
+static int32_t game_qmix_is_done(int32_t s, int32_t c)
+{
+    return (*(ow_qmix_i2_fn *)va(ow_exe_base, 0x0141093Cu))(s, c);
+}
+static int32_t game_qmix_set_polar(int32_t s, int32_t c, int32_t a3,
+                                   const int32_t *pos)
+{
+    return (*(ow_qmix_polar_fn *)va(ow_exe_base, 0x01410960u))(
+        s, c, a3, pos);
+}
+
+typedef int32_t (__stdcall *ow_qmix_pos_fn)(int32_t, int32_t,
+                                            int32_t *, int32_t *,
+                                            int32_t);
+typedef int32_t (__stdcall *ow_qmix_play_fn)(int32_t, int32_t,
+                                             int32_t, int32_t,
+                                             int32_t,
+                                             const int32_t *);
+typedef int32_t (__stdcall *ow_qmix_i3_fn)(int32_t, int32_t,
+                                           int32_t);
+
+static int32_t game_qmix_get_pos(int32_t s, int32_t a1,
+                                 int32_t *out_b, int32_t *out_a,
+                                 int32_t flag)
+{
+    return (*(ow_qmix_pos_fn *)va(ow_exe_base, 0x01410930u))(
+        s, a1, out_b, out_a, flag);
+}
+static int32_t game_qmix_set_volume(int32_t s, int32_t c,
+                                    int32_t a3, int32_t volume)
+{
+    return (*(ow_qmix_i4_fn *)va(ow_exe_base, 0x01410970u))(
+        s, c, a3, volume);
+}
+static int32_t game_qmix_play_ex(int32_t s, int32_t c, int32_t a3,
+                                 int32_t wave, int32_t a5,
+                                 const int32_t *params)
+{
+    return (*(ow_qmix_play_fn *)va(ow_exe_base, 0x01410948u))(
+        s, c, a3, wave, a5, params);
+}
+static int32_t game_qmix_flush(int32_t s, int32_t c, int32_t a3)
+{
+    return (*(ow_qmix_i3_fn *)va(ow_exe_base, 0x0141091Cu))(
+        s, c, a3);
+}
+
+static const ow_qmixer_ops ow_game_qmixer_ops = {
+    game_qmix_enable, game_qmix_free_wave, game_qmix_error_text,
+    game_qmix_last_error, game_qmix_is_done, game_qmix_set_polar,
+    game_qmix_get_pos, game_qmix_set_volume, game_qmix_play_ex,
+    game_qmix_flush
+};
+
+static void ow_qmixer_globals_fill(ow_qmixer_globals *g)
+{
+    g->disabled = (const uint8_t *)va(ow_exe_base, 0x01285594u);
+    g->slots = (int32_t *)va(ow_exe_base, 0x012855B8u);
+    g->session = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
+    g->channel = (const int32_t *)va(ow_exe_base, 0x00FA38C4u);
+    g->polar_pos = (const int32_t *)va(ow_exe_base, 0x012857A0u);
+    g->error_shown = (uint8_t *)va(ow_exe_base, 0x00FA3724u);
+    g->volume = (const int32_t *)va(ow_exe_base, 0x013FAFDCu);
+    g->free_callback = (void *)va(ow_exe_base, 0x004D2FF8u);
+}
+
+int32_t __watcall ow_snd_load_4d2f20_win32(int32_t obj, const char *path, int32_t id);
+#pragma aux ow_snd_load_4d2f20_win32 "*"
+int32_t __watcall ow_snd_load_4d2f20_win32(int32_t obj, const char *path, int32_t id)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_snd_load_4d2f20(obj, path, id, &g,
+                              &ow_game_qmixer_ops,
+                              &ow_game_sound_ops);
+}
+
+void __watcall ow_snd_free_4d31d4_win32(int32_t unused_eax, int32_t slot);
+#pragma aux ow_snd_free_4d31d4_win32 "*"
+void __watcall ow_snd_free_4d31d4_win32(int32_t unused_eax, int32_t slot)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    ow_snd_free_4d31d4(slot, &g, &ow_game_qmixer_ops,
+                       &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_snd_channel_done_4d32ac_win32(void);
+#pragma aux ow_snd_channel_done_4d32ac_win32 "*"
+int32_t __watcall ow_snd_channel_done_4d32ac_win32(void)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_snd_channel_done_4d32ac(&g, &ow_game_qmixer_ops);
+}
+
+void __stdcall ow_snd_free_callback_4d2ff8_win32(int32_t a1, int32_t a2, int32_t slot);
+#pragma aux ow_snd_free_callback_4d2ff8_win32 "*"
+void __stdcall ow_snd_free_callback_4d2ff8_win32(int32_t a1, int32_t a2, int32_t slot)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    ow_snd_free_callback_4d2ff8(a1, a2, slot, &g,
+                                &ow_game_qmixer_ops,
+                                &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_snd_play_4d32e0_win32(int32_t obj, int32_t id);
+#pragma aux ow_snd_play_4d32e0_win32 "*"
+int32_t __watcall ow_snd_play_4d32e0_win32(int32_t obj, int32_t id)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_snd_play_4d32e0(obj, id, &g, &ow_game_qmixer_ops,
+                              &ow_game_sound_ops);
+}
+
+void __watcall ow_snd_stop_4d34f0_win32(void);
+#pragma aux ow_snd_stop_4d34f0_win32 "*"
+void __watcall ow_snd_stop_4d34f0_win32(void)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    ow_snd_stop_4d34f0(&g, &ow_game_qmixer_ops,
+                       &ow_game_sound_ops);
+}
+
+/* batch 125: sine helper + lightning sweep */
+int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
+#pragma aux ow_sin_4c51c4_win32 "*"
+int32_t __watcall ow_sin_4c51c4_win32(int32_t angle)
+{
+    return ow_sin_4c51c4(
+        (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA), angle);
+}
+
+void __watcall ow_lightning_sweep_win32(uint8_t *recs, int32_t count);
+#pragma aux ow_lightning_sweep_win32 "*"
+void __watcall ow_lightning_sweep_win32(uint8_t *recs, int32_t count)
+{
+    ow_lightning_sweep_globals g;
+    g.sin_table = (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA);
+    ow_lightning_sweep(recs, count, &g, &ow_game_sound_ops);
+}
+
+/* batch 126: post-load setup + records base */
+uint8_t * __watcall ow_player_records_base_472714_win32(void);
+#pragma aux ow_player_records_base_472714_win32 "*"
+uint8_t * __watcall ow_player_records_base_472714_win32(void)
+{
+    return ow_player_records_base_472714(
+        (uint8_t *)va(ow_exe_base, 0x0072365Cu));
+}
+
+void __watcall ow_mission_post_ramps_setup_435668_win32(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in);
+#pragma aux ow_mission_post_ramps_setup_435668_win32 "*"
+void __watcall ow_mission_post_ramps_setup_435668_win32(int32_t eax_in, int32_t edx_in, int32_t ebx_in, int32_t ecx_in)
+{
+    static const uint32_t no_inserts = 0;
+    ow_post_load_globals g;
+    ow_net_fwd_globals net;
+    g.player_records = (uint8_t *)va(ow_exe_base, 0x0072365Cu);
+    g.slot_table = (int32_t *)va(ow_exe_base, 0x0064B1DCu);
+    g.slot_count = (int32_t *)va(ow_exe_base, 0x0064B5E8u);
+    g.player_count = (int32_t *)va(ow_exe_base, 0x0064B5E4u);
+    g.net_flag = (int32_t *)va(ow_exe_base, 0x0064B5F8u);
+    g.world = (uint8_t *)va(ow_exe_base, 0x009FF620u);
+    g.fields = (uint8_t *)va(ow_exe_base, 0x0064AE7Cu);
+    g.clip_range = (float *)va(ow_exe_base, 0x0052D1D8u);
+    g.sin_table = (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA);
+    g.arg_64adc8 = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064ADC8u);
+    g.arg_64b090 = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064B090u);
+    g.byte_657130 = (uint8_t *)va(ow_exe_base, 0x00657130u);
+    g.string_buf = (char *)va(ow_exe_base, 0x00657170u);
+    g.handle_slot = (const int32_t *)va(ow_exe_base, 0x012B20F8u);
+    ow_net_fwd_fill(&net);
+    ow_mission_post_ramps_setup_435668(
+        eax_in, edx_in, ebx_in, ecx_in, &g, &net,
+        &ow_game_sound_ops, &ow_game_string_load_ops,
+        &no_inserts);
+}
+
+int32_t __watcall ow_ddraw_init_win32(uint8_t *obj, int32_t arg);
+#pragma aux ow_ddraw_init_win32 "*"
+int32_t __watcall ow_ddraw_init_win32(uint8_t *obj, int32_t arg)
+{
+    ow_ddraw_init_globals g;
+    g.gate_135402c = (const int32_t *)va(ow_exe_base, 0x0135402Cu);
+    g.d3d_flag = (int32_t *)va(ow_exe_base, 0x01355BB4u);
+    g.flag_1355ba4 = (int32_t *)va(ow_exe_base, 0x01355BA4u);
+    g.coop_cache = (int32_t *)va(ow_exe_base, 0x0052D2C8u);
+    g.mode_count = (int32_t *)va(ow_exe_base, 0x01353BD8u);
+    g.caps_out = (uint8_t *)va(ow_exe_base, 0x01353BD8u);
+    g.state = (uint8_t *)va(ow_exe_base, 0x01355B30u);
+    g.hal_iid = (const void *)va(ow_exe_base, 0x00526674u);
+    g.dd2_iid = (const void *)va(ow_exe_base, 0x005265C4u);
+    g.d3d_iid = (const void *)va(ow_exe_base, 0x00526644u);
+    g.hwnd_arg = (int32_t)(uintptr_t)va(ow_exe_base, 0x01356430u);
+    g.enum_callback = (void *)va(ow_exe_base, 0x004F2DFCu);
+    g.modes_callback = (void *)va(ow_exe_base, 0x004F0304u);
+    g.sort_key = (int32_t)(uintptr_t)va(ow_exe_base, 0x004F0224u);
+    g.cfg_guid_name = (const char *)va(ow_exe_base, 0x00524BBCu);
+    g.cfg_renderer_name =
+        (const char *)va(ow_exe_base, 0x00524BCCu);
+    return ow_ddraw_init(obj, arg, &g, &ow_game_d3d_ops);
+}
+
+static void ow_present_globals_fill(ow_present_globals *g)
+{
+    g->surf_slot = (int32_t *)va(ow_exe_base, 0x01353B14u);
+    g->rect_a = (int32_t *)va(ow_exe_base, 0x01353B18u);
+    g->rect_b = (int32_t *)va(ow_exe_base, 0x01353B28u);
+    g->coop_cache = (int32_t *)va(ow_exe_base, 0x0052D2C8u);
+    g->device_count = (int32_t *)va(ow_exe_base, 0x0135402Cu);
+    g->devices = (uint8_t *)va(ow_exe_base, 0x01354030u);
+    g->device = (uint8_t *)va(ow_exe_base, 0x01353B38u);
+    g->dd2_iid = (const void *)va(ow_exe_base, 0x005265C4u);
+    g->d3d2_iid = (const void *)va(ow_exe_base, 0x00526644u);
+    g->hal_guid = (const void *)va(ow_exe_base, 0x00526674u);
+    g->modes_callback = (void *)va(ow_exe_base, 0x004F0304u);
+    g->enum_callback = (void *)va(ow_exe_base, 0x004F2DFCu);
+    g->sort_key = (int32_t)(uintptr_t)va(ow_exe_base, 0x004F0224u);
+}
+
+void __watcall ow_surface_present_4f2bf4_win32(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in);
+#pragma aux ow_surface_present_4f2bf4_win32 "*"
+void __watcall ow_surface_present_4f2bf4_win32(uint8_t *obj, int32_t edi_in, int32_t ebx_in, int32_t ebp_in)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    ow_surface_present_4f2bf4(obj, edi_in, ebx_in, ebp_in, &g,
+                              &ow_game_d3d_ops);
+}
+
+int32_t __watcall ow_dd_enumerate_probe_4f2de8_win32(void);
+#pragma aux ow_dd_enumerate_probe_4f2de8_win32 "*"
+int32_t __watcall ow_dd_enumerate_probe_4f2de8_win32(void)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    return ow_dd_enumerate_probe_4f2de8(&g, &ow_game_d3d_ops);
+}
+
+int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const char *desc, const char *name, void *ctx);
+#pragma aux ow_dd_enum_probe_callback_4f2dfc_win32 "*"
+int32_t __stdcall ow_dd_enum_probe_callback_4f2dfc_win32(const void *guid, const char *desc, const char *name, void *ctx)
+{
+    ow_present_globals g;
+    ow_present_globals_fill(&g);
+    return ow_dd_enum_probe_callback_4f2dfc(guid, desc, name, ctx,
+                                            &g, &ow_game_d3d_ops);
+}
+
+static const ow_menu_ops ow_game_menu_ops = {
+    game_tu_call_regs
+};
+
+void __stdcall ow_main_menu_event_handler_win32(int32_t a0,
+                                                int32_t a1,
+                                                int32_t a2,
+                                                int32_t a3);
+#pragma aux ow_main_menu_event_handler_win32 "*"
+void __stdcall ow_main_menu_event_handler_win32(int32_t a0,
+                                                int32_t a1,
+                                                int32_t a2,
+                                                int32_t a3)
+{
+    ow_menu_globals g;
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    g.flag_b0 = (uint8_t *)va(ow_exe_base, 0x00F850B0u);
+    g.sound_word = (int32_t *)va(ow_exe_base, 0x00FA265Cu);
+    g.chm_name = (const char *)va(ow_exe_base, 0x00524037u);
+    g.joy_obj = (int32_t)(uintptr_t)va(ow_exe_base,
+                                       0x01356430u);
+    ow_main_menu_event_handler(a0, &g, &ow_game_menu_ops);
+}
+
+/* batch 141: mission_loading_screen. The GDI/USER/QMIXER
+ * calls go through the game's own IAT slots, the font
+ * enum through its callback at 0x48DCC0. */
+typedef int32_t (__stdcall *ow_ld_getdc_fn)(int32_t);
+typedef int32_t (__stdcall *ow_ld_reldc_fn)(int32_t, int32_t);
+typedef int32_t (__stdcall *ow_ld_enum_fn)(int32_t, const char *,
+                                           void *, int32_t *);
+typedef int32_t (__stdcall *ow_ld_font_fn)(int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, const char *);
+typedef int32_t (__stdcall *ow_ld_delobj_fn)(int32_t);
+typedef int32_t (__stdcall *ow_ld_room_fn)(int32_t, int32_t, int32_t);
+typedef int32_t (__stdcall *ow_ld_imm_fn)(int32_t, int32_t);
+typedef int32_t (__watcall *ow_ld_regs6_fn)(int32_t, int32_t, int32_t,
+                                            int32_t, int32_t, int32_t);
+typedef int32_t (__watcall *ow_ld_ret_fn)(void);
+
+static uint8_t *game_ld_world_get(void)
+{
+    return (uint8_t *)(uintptr_t)(
+        ((ow_ld_ret_fn)va(ow_exe_base, 0x004843D4u))());
+}
+static int32_t game_ld_imm(int32_t hwnd)
+{
+    return ((ow_ld_imm_fn)va(ow_exe_base, 0x0051D89Au))(hwnd, 0);
+}
+static int32_t game_ld_get_dc(void)
+{
+    return (*(ow_ld_getdc_fn *)va(ow_exe_base, 0x014103E8u))(0);
+}
+static void game_ld_enum_fonts(int32_t hdc, const char *face,
+                               int32_t *found)
+{
+    (void)(*(ow_ld_enum_fn *)va(ow_exe_base, 0x01410204u))(
+        hdc, face, va(ow_exe_base, 0x0048DCC0u), found);
+}
+static void game_ld_release_dc(int32_t hdc)
+{
+    (void)(*(ow_ld_reldc_fn *)va(ow_exe_base, 0x01410464u))(0, hdc);
+}
+static int32_t game_ld_create_font(int32_t height, int32_t width,
+                                   int32_t weight, int32_t charset,
+                                   const char *face)
+{
+    return (*(ow_ld_font_fn *)va(ow_exe_base, 0x014101F0u))(
+        height, width, 0, 0, weight, 0, 0, 0, charset, 0, 0, 0, 0,
+        face);
+}
+static void game_ld_delete_object(int32_t obj)
+{
+    (void)(*(ow_ld_delobj_fn *)va(ow_exe_base, 0x01410200u))(obj);
+}
+static void game_ld_qmfx_room(int32_t session)
+{
+    (void)(*(ow_ld_room_fn *)va(ow_exe_base, 0x01410964u))(
+        session, 0x46FFFE00, 0);
+}
+static int32_t game_ld_movie_play(uint8_t *cfg, int32_t ebx)
+{
+    return ((ow_ld_regs6_fn)va(ow_exe_base, 0x00500764u))(
+        (int32_t)(uintptr_t)cfg, 0, ebx, -1, -1, 0xF);
+}
+static void game_ld_wait_pair(int32_t a, int32_t b)
+{
+    (void)((ow_ld_regs6_fn)va(ow_exe_base, 0x0048BA44u))(
+        0, 0, 0, 0, a, b);
+}
+
+static const ow_loading_ops ow_game_loading_ops = {
+    game_tu_call_regs, game_ms_call0, game_ld_world_get,
+    game_ld_imm, game_ld_get_dc, game_ld_enum_fonts,
+    game_ld_release_dc, game_ld_create_font, game_ld_delete_object,
+    game_ld_qmfx_room, game_ld_movie_play, game_ld_wait_pair,
+    game_ms_fog_range, game_ms_fog_factors
+};
+
+int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
+                                                  char **argv);
+#pragma aux ow_mission_loading_screen_win32 "*"
+int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
+                                                  char **argv)
+{
+    ow_loading_globals g;
+    g.state_slot = (int32_t *)va(ow_exe_base, 0x00A045A4u);
+    g.state_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045A8u);
+    g.state_aux = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045ACu);
+    g.mml_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00647048u);
+    g.cmp_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x0064348Cu);
+    g.display_slot = (int32_t *)va(ow_exe_base, 0x0135638Cu);
+    g.display_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x01356390u);
+    g.display_dev = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
+    g.imm_ctx = (int32_t *)va(ow_exe_base, 0x00F8472Cu);
+    g.mouse = (uint32_t *)va(ow_exe_base, 0x01355EE0u);
+    g.mouse_buttons = (const uint32_t *)va(ow_exe_base, 0x00FA2B4Cu);
+    g.cd_flag = (uint8_t *)va(ow_exe_base, 0x01285594u);
+    g.gry_name = (const char *)va(ow_exe_base, 0x00523329u);
+    g.sound_word = (int32_t *)va(ow_exe_base, 0x00FA265Cu);
+    g.sound_zero = (int32_t *)va(ow_exe_base, 0x00FA2668u);
+    g.fonts = (int32_t *)va(ow_exe_base, 0x00A04720u);
+    g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
+    g.qmfx_slot = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
+    g.name_src = (const char *)va(ow_exe_base, 0x0052334Du);
+    g.name_cmp = (const char *)va(ow_exe_base, 0x0052334Eu);
+    g.flag_n = (uint8_t *)va(ow_exe_base, 0x00F84730u);
+    g.flag_g = (uint8_t *)va(ow_exe_base, 0x00F84731u);
+    g.net_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x0071BED4u);
+    g.movie_avail = (int32_t *)va(ow_exe_base, 0x00529DD8u);
+    g.movie1_tpl = (const uint8_t *)va(ow_exe_base, 0x00529DDCu);
+    g.movie2_tpl = (const uint8_t *)va(ow_exe_base, 0x00529F08u);
+    g.pcx_vtbl = (int32_t)(uintptr_t)va(ow_exe_base, 0x00526778u);
+    g.logo_pcx = (const char *)va(ow_exe_base, 0x0052334Fu);
+    g.logo_done = (int32_t *)va(ow_exe_base, 0x00F8C2D8u);
+    g.mission_name = (char *)va(ow_exe_base, 0x00A04608u);
+    g.rand_byte = (uint8_t *)va(ow_exe_base, 0x00A04635u);
+    g.startup_ptr = va(ow_exe_base, 0x0044425Cu);
+    g.setup_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045C8u);
+    g.world_struct = (uint8_t *)va(ow_exe_base, 0x0064B5FCu);
+    g.g_world = (uint8_t **)va(ow_exe_base, 0x00656B48u);
+    g.rpc_path = (char *)va(ow_exe_base, 0x00A04120u);
+    g.gpc_path = (char *)va(ow_exe_base, 0x00A040A0u);
+    g.byte_f8c2d0 = (uint8_t *)va(ow_exe_base, 0x00F8C2D0u);
+    g.inited = (int32_t *)va(ow_exe_base, 0x00A043A0u);
+    g.net_eaa8 = (const int32_t *)va(ow_exe_base, 0x0071EAA8u);
+    g.screen_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00F84C18u);
+    return ow_mission_loading_screen(argc, argv, &g,
+                                     &ow_game_loading_ops,
+                                     &ow_game_string_load_ops);
+}
+
+/* batch 129: dpc_tpc_load_named */
+static const ow_dpc_tpc_named_ops ow_game_named_ops = {
+    game_tu_call_regs, game_ul_read_into
+};
+void __watcall ow_dpc_tpc_load_named_win32(const char *name);
+#pragma aux ow_dpc_tpc_load_named_win32 "*"
+void __watcall ow_dpc_tpc_load_named_win32(const char *name)
+{
+    ow_dpc_tpc_named_globals g;
+    g.textures = (ow_texture *)va(ow_exe_base, 0x012888F8u);
+    g.tpc_buf = (uint8_t *)va(ow_exe_base, 0x00B8472Cu);
+    g.dpc_buf = (uint8_t *)va(ow_exe_base, 0x00A0472Cu);
+    g.current_data = (uint8_t **)va(ow_exe_base, 0x012B3970u);
+    g.palette_rgb = (uint8_t *)va(ow_exe_base, 0x00F84734u);
+    ow_dpc_tpc_load_named(name, &g, &ow_game_named_ops);
+}
+
+/* batch 130: net_build_address */
+typedef int32_t (OW_STD *ow_com_cca_fn)(void *lobby,
+    const void *elements, int32_t count, void *out,
+    int32_t *size);
+static int32_t win_dp_create_compound_address(void *lobby,
+    const void *elements, int32_t count, void *out,
+    int32_t *size)
+{
+    void **vt = *(void ***)lobby;
+    return ((ow_com_cca_fn)vt[0x38 / 4])(lobby, elements,
+                                         count, out, size);
+}
+typedef void *(OW_STD *ow_galloc_fn)(int32_t flags,
+                                     int32_t bytes);
+typedef void *(OW_STD *ow_gptr_fn)(void *p);
+typedef int32_t (OW_STD *ow_gint_fn)(void *p);
+static void *win_global_alloc(int32_t flags, int32_t bytes)
+{
+    ow_galloc_fn fn =
+        *(ow_galloc_fn *)va(ow_exe_base, 0x01410678u);
+    return fn(flags, bytes);
+}
+static void *win_global_lock(void *handle)
+{
+    ow_gptr_fn fn = *(ow_gptr_fn *)va(ow_exe_base, 0x01410684u);
+    return fn(handle);
+}
+static void *win_global_handle(void *ptr)
+{
+    ow_gptr_fn fn = *(ow_gptr_fn *)va(ow_exe_base, 0x01410680u);
+    return fn(ptr);
+}
+static int32_t win_global_unlock(void *handle)
+{
+    ow_gint_fn fn = *(ow_gint_fn *)va(ow_exe_base, 0x01410688u);
+    return fn(handle);
+}
+static int32_t win_global_free(void *handle)
+{
+    ow_gint_fn fn = *(ow_gint_fn *)va(ow_exe_base, 0x0141067Cu);
+    return fn(handle);
+}
+static const ow_net_addr_ops ow_game_net_addr_ops = {
+    win_com_query_interface, win_com_release,
+    win_dp_create_compound_address, game_tb_assign,
+    game_tb_measure, win_global_alloc, win_global_lock,
+    win_global_handle, win_global_unlock, win_global_free,
+    game_tu_call_regs
+};
+int32_t __watcall ow_net_build_address_win32(uint8_t *obj,
+    void **out_addr, int32_t *out_size, const uint8_t *record);
+#pragma aux ow_net_build_address_win32 "*"
+int32_t __watcall ow_net_build_address_win32(uint8_t *obj,
+    void **out_addr, int32_t *out_size, const uint8_t *record)
+{
+    ow_net_addr_globals g;
+    g.lobby2_iid = (const void *)va(ow_exe_base, 0x0052F558u);
+    g.elem_guid = (const void *)va(ow_exe_base, 0x0052F568u);
+    g.modem_guid1 = (const void *)va(ow_exe_base, 0x0052F578u);
+    g.modem_guid2 = (const void *)va(ow_exe_base, 0x0052F588u);
+    g.tcpip_guid = (const void *)va(ow_exe_base, 0x0052F598u);
+    g.sp_modem = (const void *)va(ow_exe_base, 0x00526324u);
+    g.sp_tcpip = (const void *)va(ow_exe_base, 0x00526304u);
+    g.sp_serial = (const void *)va(ow_exe_base, 0x005262F4u);
+    g.empty_str = (const void *)va(ow_exe_base, 0x00524A11u);
+    return ow_net_build_address(obj, out_addr, out_size, record,
+                                &g, &ow_game_net_addr_ops);
 }
 
 int32_t __watcall ow_net_player_reset_4f581c_win32(uint8_t *player);
@@ -7837,10 +8911,10 @@ void __watcall ow_stat_add_4367ac_win32(int32_t a, int32_t b,
                        (int32_t *)va(ow_exe_base, 0x00656C4Cu));
 }
 
-typedef const char *(__cdecl *ow_str_next_fn)(const char *p);
-typedef const char *(__cdecl *ow_str_prev_fn)(const char *start,
+typedef const char *(OW_STD *ow_str_next_fn)(const char *p);
+typedef const char *(OW_STD *ow_str_prev_fn)(const char *start,
                                               const char *cur);
-typedef int32_t (__cdecl *ow_lbfile_measure_fn)(int32_t font_field,
+typedef int32_t (OW_STD *ow_lbfile_measure_fn)(int32_t font_field,
                                                 const char *seg,
                                                 int32_t count,
                                                 int32_t *wh);
@@ -8334,7 +9408,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_free_tracked_allocs, NULL, "free_tracked_allocs"},
             {0x004FEE24u, {0x53, 0x51, 0x52, 0xFF, 0x35, 0x24, 0xD4, 0x52}, 8, -1,
              (const void *)ow_hook_convert_palette_alloc, NULL, "convert_palette_alloc"},
-            {0x004E813Cu, {0x53, 0x52, 0x88, 0xC6, 0x80, 0xE6, 0x1F, 0xC0}, 8, -1,
+            /* End after AND DH,1Fh. SHL DH,3 starts at 0x4E8143. */
+            {0x004E813Cu, {0x53, 0x52, 0x88, 0xC6, 0x80, 0xE6, 0x1F}, 7, -1,
              (const void *)ow_hook_pixel16_to_rgb, (void **)&ow_orig_pixel16, "pixel16_to_rgb"},
             {0x004CD344u, {0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x30, 0x01, 0x00, 0x00}, 10, -1,
              (const void *)ow_hook_ff_open, NULL, "ff_open"},
@@ -8557,7 +9632,7 @@ static void install_hooks(ow_handle base)
             {0x0044B9FCu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x89, 0xE5, 0x83}, 8, -1,
              (const void *)ow_hook_listbox_load_file, NULL, "listbox_load_file"},
             {0x00471C2Cu, {0x53, 0x51, 0x52, 0x56, 0x89, 0xC1, 0xBB, 0x5C}, 8, -1,
-             (const void *)ow_hook_player_each_471c2c, NULL, "player_each_471c2c"},
+             (const void *)ow_hook_hud_broadcast_text, NULL, "hud_broadcast_text"},
             {0x0044425Cu, {0x52, 0x8D, 0x50, 0xFF, 0x81, 0xFA, 0xF4, 0x01}, 8, -1,
              (const void *)ow_hook_startup_callback, NULL, "startup_callback_44425c"},
             {0x004CDC84u, {0x53, 0x51, 0x8D, 0x0C, 0xC5, 0x00, 0x00, 0x00}, 8, -1,
@@ -8686,8 +9761,6 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_hf_point, (void **)&ow_orig_hf_point, "heightfield_point_test"},
             {0x004CB48Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x38}, 9, -1,
              (const void *)ow_hook_cell_ray, (void **)&ow_orig_cell_ray, "heightfield_cell_ray_test"},
-            {0x00415E59u, {0x55, 0x89, 0xE5, 0x81, 0xEC, 0x54, 0x12, 0x00}, 8, -1,
-             (const void *)ow_hook_motion_load_system, NULL, "motion_load_system"},
             {0x00415540u, {0x53, 0x31, 0xDB, 0x8A, 0x1A, 0x83, 0xFB, 0x05}, 8, -1,
              (const void *)ow_hook_skeleton_add_node, NULL, "skeleton_add_node"},
             {0x0041555Cu, {0x53, 0x52, 0x89, 0xC3, 0x8D, 0x50, 0x48, 0xC7}, 8, -1,
@@ -9068,9 +10141,8 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_particle_spawn, NULL, "particle_spawn"},
             {0x00486F60u, {0x53, 0x51, 0x52, 0x57, 0x83, 0xEC, 0x44, 0xB2}, 8, -1,
              (const void *)ow_hook_comet_spawn, NULL, "comet_spawn"},
-            /* hud_show_text (0x471C5C) hook row removed:
-             * core written + unit-tested (batch 121) but
-             * live run AVs; see docs/handoff.md */
+            {0x00471C5Cu, {0x56, 0x57, 0x55, 0x89, 0xE5, 0x83, 0xEC, 0x24}, 8, -1,
+             (const void *)ow_hook_player_take_hit, NULL, "player_take_hit"},
             {0x004F581Cu, {0x53, 0x52, 0x89, 0xC3, 0x8D, 0x50, 0x20, 0x83}, 8, -1,
              (const void *)ow_hook_net_player_reset_4f581c, NULL, "net_player_reset_4f581c"},
             {0x004F5844u, {0x53, 0x51, 0x52, 0x89, 0xC1, 0xBB, 0xFF, 0xFF}, 8, -1,
@@ -9079,6 +10151,66 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_net_player_bump_4f587c, NULL, "net_player_bump_4f587c"},
             {0x004F7074u, {0x51, 0x52, 0x83, 0xC0, 0x74, 0x50, 0x2E, 0xFF}, 8, -1,
              (const void *)ow_hook_net_set_str_74_4f7074, NULL, "net_set_str_74_4f7074"},
+            {0x0048CFB0u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_load_assets, NULL, "mission_load_assets"},
+            {0x00455704u, {0x53, 0x51, 0x52, 0x31, 0xDB, 0x85, 0xC0, 0x7C}, 8, -1,
+             (const void *)ow_hook_net_player_present_455704, NULL, "net_player_present_455704"},
+            {0x00500AE9u, {0x51, 0x56, 0x89, 0xC1, 0x89, 0xDE, 0x85, 0xF6}, 8, -1,
+             (const void *)ow_hook_strnicmp, NULL, "strnicmp"},
+            {0x004D2F20u, {0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x0C, 0x89}, 8, -1,
+             (const void *)ow_hook_snd_load_4d2f20, NULL, "snd_load_4d2f20"},
+            {0x004D31D4u, {0x53, 0x51, 0x56, 0x55, 0x81, 0xEC, 0x00, 0x01}, 8, -1,
+             (const void *)ow_hook_snd_free_4d31d4, NULL, "snd_free_4d31d4"},
+            {0x004D32ACu, {0x53, 0x51, 0x52, 0x80, 0x3D, 0x94, 0x55, 0x28}, 8, -1,
+             (const void *)ow_hook_snd_channel_done_4d32ac, NULL, "snd_channel_done_4d32ac"},
+            {0x004D2FF8u, {0x53, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x08, 0x02}, 8, -1,
+             (const void *)ow_hook_snd_free_callback_4d2ff8, NULL, "snd_free_callback_4d2ff8"},
+            {0x004D32E0u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x24}, 8, -1,
+             (const void *)ow_hook_snd_play_4d32e0, NULL, "snd_play_4d32e0"},
+            {0x004D34F0u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x81, 0xEC, 0x00}, 8, -1,
+             (const void *)ow_hook_snd_stop_4d34f0, NULL, "snd_stop_4d34f0"},
+            {0x004C51C4u, {0x52, 0x85, 0xC0, 0x7D, 0x12, 0xF7, 0xD8, 0xBA}, 8, -1,
+             (const void *)ow_hook_sin_4c51c4, NULL, "sin_4c51c4"},
+            {0x004385C4u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x24}, 8, -1,
+             (const void *)ow_hook_lightning_sweep, NULL, "lightning_sweep"},
+            {0x00472714u, {0xB8, 0x5C, 0x36, 0x72, 0x00, 0xC3}, 6, -1,
+             (const void *)ow_hook_player_records_base_472714, NULL, "player_records_base_472714"},
+            {0x00435668u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x83, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_post_ramps_setup_435668, NULL, "mission_post_ramps_setup"},
+            {0x004EE4ACu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x20}, 8, -1,
+             (const void *)ow_hook_ddraw_init, NULL, "ddraw_init"},
+            {0x004F2BF4u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x20, 0x89, 0xC6}, 8, -1,
+             (const void *)ow_hook_surface_present_4f2bf4, NULL, "surface_present_4f2bf4"},
+            {0x004F2DE8u, {0x51, 0x52, 0x6A, 0x00, 0x68, 0xFC, 0x2D, 0x4F}, 8, -1,
+             (const void *)ow_hook_dd_enumerate_probe_4f2de8, NULL, "dd_enumerate_probe_4f2de8"},
+            {0x004F2DFCu, {0x53, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x24, 0x02}, 8, -1,
+             (const void *)ow_hook_dd_enum_probe_callback_4f2dfc, NULL, "dd_enum_probe_callback_4f2dfc"},
+            {0x0048D3A8u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_dpc_tpc_load_named, NULL, "dpc_tpc_load_named"},
+            {0x004D9F24u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0xE0, 0x01, 0x00}, 8, -1,
+             (const void *)ow_hook_net_build_address, NULL, "net_build_address"},
+            {0x00507C34u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x54, 0x06, 0x00}, 8, -1,
+             (const void *)ow_hook_texture_upload_507c34, NULL, "texture_upload_507c34"},
+            {0x004D6884u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_light_accumulate, NULL, "light_accumulate"},
+            {0x004F7900u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_net_probe_providers, NULL, "net_probe_providers"},
+            {0x00415E54u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x89, 0xE5}, 8, -1,
+             (const void *)ow_hook_motion_read_bvh, NULL, "motion_read_bvh"},
+            {0x004D4024u, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_textures_fit_memory, NULL, "textures_fit_memory"},
+            {0x004D4EA4u, {0x56, 0x57, 0x55, 0x89, 0xE5, 0x83, 0xEC, 0x60}, 8, -1,
+             (const void *)ow_hook_render_mesh, NULL, "render_mesh"},
+            {0x004DDB1Cu, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
+             (const void *)ow_hook_render_hierarchy, NULL, "render_hierarchy"},
+            {0x004E82E4u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x0C, 0x02, 0x00}, 8, -1,
+             (const void *)ow_hook_hierarchy_collide, NULL, "hierarchy_collide"},
+            {0x0047916Cu, {0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x81, 0xEC}, 8, -1,
+             (const void *)ow_hook_mission_run, NULL, "mission_run"},
+            {0x004B6E9Cu, {0x53, 0x51, 0x52, 0x81, 0xEC, 0xF4, 0x01, 0x00}, 8, -1,
+             (const void *)ow_hook_main_menu_event_handler, NULL, "main_menu_event_handler"},
+            {0x0048BAF0u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
+             (const void *)ow_hook_mission_loading_screen, NULL, "mission_loading_screen"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

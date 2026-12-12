@@ -79,5 +79,5 @@ GOG also ships:
 ## Open questions
 
 - Hashes of the retail CD exe, to confirm that GOG started from the retail 1.00 build and that the list above is complete.
-- The exact compiler flags (the version is pinned above; flags are still wanted before Phase 2 so the replacement code can be compiled to match - the __watcall register convention and the float/double helpers in the binary constrain some of them).
+- The exact Watcom 11.0 patch level and compiler flags for [matching decompilation](roadmap.md#matching-decompilation-optional-parallel). The `__watcall` register convention and the floating-point helpers in the binary narrow the choices.
 - Function boundaries for code reached only through pointers (the call-target count of 2,586 functions is a lower bound).

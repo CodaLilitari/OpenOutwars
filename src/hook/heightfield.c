@@ -1316,3 +1316,1088 @@ grid_hit:
 finish:
     return (int32_t)(uintptr_t)g->result;
 }
+
+/* hierarchy_collide (0x4E82E4), batch 138 - see
+ * owhook.h. Slot-transcribed: CL(off) mirrors
+ * dword [esp+off] in the replicated 0x20C frame. */
+static int32_t crd(const uint8_t *p, size_t at)
+{
+    return (int32_t)rd32(p + at);
+}
+static void cwr(uint8_t *p, size_t at, int32_t v)
+{
+    wr32o(p, at, (uint32_t)v);
+}
+static void *crdp(const uint8_t *p, size_t at)
+{
+    return (void *)(uintptr_t)rd32(p + at);
+}
+static void cwrp(uint8_t *p, size_t at, const void *v)
+{
+    wr32o(p, at, (uint32_t)(uintptr_t)v);
+}
+static uint16_t cr16(const uint8_t *p, size_t at)
+{
+    uint16_t v;
+    memcpy(&v, p + at, 2);
+    return v;
+}
+static void cwr16(uint8_t *p, size_t at, uint16_t v)
+{
+    memcpy(p + at, &v, 2);
+}
+
+#define CL(off) crd(loc, (off))
+#define CLW(off, v) cwr(loc, (off), (v))
+#define CLP(off) ((uint8_t *)crdp(loc, (off)))
+#define CLWP(off, v) cwrp(loc, (off), (v))
+
+/* cstate offsets from 0x1353734 */
+#define CS_REMAIN 0x00
+#define CS_HIT 0x04
+#define CS_FAST 0x08
+#define CS_TYPE 0x0C
+#define CS_FUDGE 0x10
+#define CS_EARLY 0x14
+#define CS_BYTE59 0x25
+
+static void col_push(const ow_collide_globals *g,
+                     const uint8_t *node, const int32_t *vec,
+                     int32_t ebx, int32_t ecx, int32_t s0,
+                     int32_t s1)
+{
+    int32_t n = *g->stack_n;
+    uint8_t *e = *g->stack_base + (size_t)n * 0x20;
+    cwrp(e, 0, node);
+    cwr(e, 4, vec[0]);
+    cwr(e, 8, vec[1]);
+    cwr(e, 0xC, vec[2]);
+    cwr(e, 0x10, ebx);
+    cwr(e, 0x14, ecx);
+    cwr(e, 0x18, s0);
+    cwr(e, 0x1C, s1);
+    if (n < 0xC8)
+        n++;
+    *g->stack_n = n;
+}
+
+static void col_mat3(const ow_collide_ops *ops, uint32_t va,
+                     const void *mat, const void *in,
+                     void *out)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)mat;
+    a.edx = (int32_t)(uintptr_t)in;
+    a.ebx = (int32_t)(uintptr_t)out;
+    (void)ops->call_regs(va, &a);
+}
+
+static int32_t col_isqrt(int32_t v, int32_t shift)
+{
+    /* the by-hand integer sqrt (0x40000000 bit
+     * descent), then sar by the shift byte */
+    uint32_t rem, root = 0, bit = 0x40000000u;
+    if (v == 0)
+        return 0;
+    rem = (uint32_t)(v < 0 ? -v : v);
+    while (bit != 0) {
+        int32_t diff = (int32_t)(rem - bit);
+        if (diff >= 0 && (int32_t)(diff - (int32_t)root) >= 0) {
+            rem = (uint32_t)(diff - (int32_t)root);
+            root = (root >> 1) | bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (int32_t)root >> (shift & 0x1F);
+}
+
+int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
+                             uint8_t *movers, int32_t extra,
+                             const ow_collide_globals *g,
+                             const ow_collide_ops *ops)
+{
+    uint8_t loc[0x20C];
+    memset(loc, 0, sizeof loc);
+    CLWP(0x160, NULL);
+    *g->stack_n = 0;
+    CLW(0x158, (int32_t)(uintptr_t)movers);
+    CLW(0x15C, extra);
+    col_push(g, (const uint8_t *)crdp(obj, 0x160), pos,
+             *g->saved4, 0, 0, *g->base_shift);
+    for (;;) {
+        uint8_t *work;
+        const uint8_t *node;
+    loop_head:
+        if (crd(g->cstate, CS_REMAIN) < 1)
+            break;
+        *g->stack_n -= 1;
+        if (*g->stack_n >= 0)
+            CLWP(0x160,
+                 *g->stack_base + (size_t)*g->stack_n * 0x20);
+        if (*g->stack_n < 0)
+            break;
+        work = CLP(0x160);
+        node = (const uint8_t *)crdp(work, 0);
+        if (node[0] > 0xF)
+            goto loop_head;
+        switch (node[0]) {
+        case 1: {
+            int32_t vis, cnt, j;
+            const uint8_t *child = node;
+            int32_t f5, s0;
+            if ((node[0x15] & 1) != 0)
+                break;
+            if ((node[0x15] & 4) != 0) {
+                vis = 1;
+            } else {
+                int32_t radius = crd(node, 0x10);
+                if (radius > 0xB504) {
+                    vis = 1;
+                } else {
+                    int32_t d0 = crd(node, 4) - crd(work, 4);
+                    int32_t d1 = crd(node, 8) - crd(work, 8);
+                    int32_t d2 = crd(node, 0xC)
+                        - crd(work, 0xC);
+                    int32_t dist = d0 * d0 + d1 * d1 + d2 * d2;
+                    vis = (dist >= 0
+                           && dist < radius * radius
+                                   + CL(0x15C))
+                        ? 1
+                        : 0;
+                }
+            }
+            if (!vis)
+                break;
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = cr16(node, 0x16);
+                f5 = cr16(node, 2);
+            }
+            cnt = node[0x14];
+            for (j = 0; j < cnt; j++) {
+                col_push(g,
+                         (const uint8_t *)crdp(child, 0x18),
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), f5, s0,
+                         crd(work, 0x1C));
+                child += 4;
+            }
+            break;
+        }
+        case 2: {
+            int32_t cl = (uint8_t)crd(work, 0x1C) & 0x1F;
+            int32_t t0 = (crd(node, 4) - crd(work, 4)) >> cl;
+            int32_t t1 = (crd(node, 8) - crd(work, 8)) >> cl;
+            int32_t t2 = (crd(node, 0xC) - crd(work, 0xC))
+                >> cl;
+            uint32_t dist = (uint32_t)(t0 * t0 + t1 * t1
+                                       + t2 * t2);
+            int32_t found = 1, bi;
+            for (bi = 0; bi < crd(node, 0x10) && found;
+                 bi++) {
+                const uint8_t *band = (const uint8_t *)
+                    crdp(node + (size_t)bi * 4, 0x14);
+                if (dist >= (uint32_t)crd(band, 4)
+                    && dist < (uint32_t)crd(band, 0)) {
+                    col_push(
+                        g, (const uint8_t *)crdp(band, 8),
+                        (const int32_t *)(work + 4),
+                        crd(work, 0x10), crd(work, 0x14),
+                        crd(work, 0x18), crd(work, 0x1C));
+                    found = 0;
+                }
+            }
+            break;
+        }
+        case 3: {
+            int32_t f5, s0;
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = node[4];
+                f5 = cr16(node, 2);
+            }
+            col_push(g,
+                     (const uint8_t *)crdp(
+                         node, 0x20 + (size_t)node[0x0C] * 4),
+                     (const int32_t *)(work + 4),
+                     crd(work, 0x10), f5, s0,
+                     crd(work, 0x1C));
+            break;
+        }
+        case 4: {
+            int32_t cnt, j, f5, s0;
+            const uint8_t *child = node;
+            if ((node[0x13] & 1) != 0)
+                break;
+            cwr(work, 4, crd(work, 4) - crd(node, 4));
+            cwr(work, 8, crd(work, 8) - crd(node, 8));
+            cwr(work, 0xC, crd(work, 0xC) - crd(node, 0xC));
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = cr16(node, 0x10);
+                f5 = cr16(node, 2);
+            }
+            cnt = node[0x12];
+            child += 4;
+            for (j = 0; j < cnt; j++) {
+                col_push(g,
+                         (const uint8_t *)crdp(child, 0x10),
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), f5, s0,
+                         crd(work, 0x1C));
+                child += 4;
+            }
+            break;
+        }
+        case 5: {
+            int32_t cnt, j, f5, s0;
+            const uint8_t *child = node;
+            if ((node[0x37] & 1) != 0)
+                break;
+            cwr(work, 4, crd(work, 4) - crd(node, 0x28));
+            cwr(work, 8, crd(work, 8) - crd(node, 0x2C));
+            cwr(work, 0xC, crd(work, 0xC) - crd(node, 0x30));
+            memcpy(loc + 0x108, work + 4, 0xC);
+            col_mat3(ops, 0x4C6610, node + 4, loc + 0x108,
+                     work + 4);
+            cwrp(g->mat_ptrs, (size_t)crd(work, 0x10) * 4,
+                 node + 4);
+            cwr(work, 0x10, crd(work, 0x10) + 1);
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = cr16(node, 0x34);
+                f5 = cr16(node, 2);
+            }
+            cnt = node[0x36];
+            child += 4;
+            for (j = 0; j < cnt; j++) {
+                col_push(g,
+                         (const uint8_t *)crdp(child, 0x34),
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), f5, s0,
+                         crd(work, 0x1C));
+                child += 4;
+            }
+            break;
+        }
+        case 9: {
+            int32_t f5, s0;
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = cr16(node, 4);
+                f5 = cr16(node, 2);
+            }
+            col_push(g,
+                     (const uint8_t *)crdp(
+                         node, 0x10 + (size_t)node[7] * 4),
+                     (const int32_t *)(work + 4),
+                     crd(work, 0x10), f5, s0,
+                     crd(work, 0x1C));
+            break;
+        }
+        case 0xC: {
+            int32_t diff = crd(work, 0x1C)
+                - (int32_t)cr16(node, 4);
+            int32_t cnt, j;
+            const uint8_t *child = node;
+            if (diff < 0) {
+                int32_t sh = -diff;
+                cwr(work, 4, crd(work, 4) << (sh & 0x1F));
+                cwr(work, 8, crd(work, 8) << (sh & 0x1F));
+                cwr(work, 0xC,
+                    crd(work, 0xC) << (sh & 0x1F));
+            } else if (diff > 0) {
+                cwr(work, 4, crd(work, 4) >> (diff & 0x1F));
+                cwr(work, 8, crd(work, 8) >> (diff & 0x1F));
+                cwr(work, 0xC,
+                    crd(work, 0xC) >> (diff & 0x1F));
+            }
+            cnt = cr16(node, 6);
+            child += 4;
+            for (j = 0; j < cnt; j++) {
+                col_push(g,
+                         (const uint8_t *)crdp(child, 4),
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), crd(work, 0x14),
+                         crd(work, 0x18), cr16(node, 4));
+                child += 4;
+            }
+            break;
+        }
+        case 0xB: {
+            int32_t inside = 1, j, f5, s0;
+            const uint8_t *zone = node;
+            const uint8_t *child;
+            if ((node[4] & 1) != 0)
+                break;
+            if (cr16(node, 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = node[5];
+                f5 = cr16(node, 2);
+            }
+            for (j = 0; inside && j < node[6]; j++) {
+                const uint8_t *z = (const uint8_t *)
+                    crdp(zone, 0x10);
+                int32_t hit = 0;
+                col_mat3(ops, 0x4C6610, z + 4, work + 4,
+                         loc + 0x54);
+                if (crd(z, 0x28) + CL(0x54) > 0
+                    && crd(z, 0x2C) + CL(0x58) > 0
+                    && crd(z, 0x30) + CL(0x5C) > 0) {
+                    if (z[0] <= 3) {
+                        hit = 1;
+                    } else {
+                        col_mat3(ops, 0x4C6610, z + 0x34,
+                                 work + 4, loc + 0x78);
+                        if (crd(z, 0x58) + CL(0x78) > 0) {
+                            if (z[0] <= 4)
+                                hit = 1;
+                            else if (crd(z, 0x5C) + CL(0x7C)
+                                     > 0) {
+                                if (z[0] <= 5)
+                                    hit = 1;
+                                else if (crd(z, 0x60)
+                                             + CL(0x80)
+                                         > 0)
+                                    hit = 1;
+                            }
+                        }
+                    }
+                }
+                if (hit)
+                    inside = 0;
+                zone += 4;
+            }
+            child = (const uint8_t *)crdp(node,
+                                          inside ? 8 : 0xC);
+            if (child != NULL)
+                col_push(g, child,
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), f5, s0,
+                         crd(work, 0x1C));
+            break;
+        }
+        case 8: {
+            int32_t type;
+            if (node[7] == 1)
+                break;
+            type = crd(node, 2) >> 0x18;
+            CLWP(0x198, node + 0x40);
+            CLWP(0x194, node + 0x10);
+            CLWP(0x184, node + 0x40);
+            CLWP(0x1DC, node + 0x10);
+            if (type == -2) {
+                if (crd(g->cstate, CS_FAST) != 0) {
+                    int32_t t = crd(g->cstate, CS_FUDGE);
+                    int32_t hit = 0;
+                    col_mat3(ops, 0x4C6610, node + 0x10,
+                             work + 4, loc + 0x12C);
+                    if (crd(node, 0x34) + CL(0x12C) - t > 0
+                        && crd(node, 0x38) + CL(0x130) - t
+                            > 0
+                        && crd(node, 0x3C) + CL(0x134) > 0) {
+                        if (node[4] <= 3) {
+                            hit = 1;
+                        } else {
+                            col_mat3(ops, 0x4C6610,
+                                     node + 0x40, work + 4,
+                                     loc + 0x12C);
+                            if (crd(node, 0x64) + CL(0x12C)
+                                    - t
+                                > 0) {
+                                if (node[4] <= 4)
+                                    hit = 1;
+                                else if (crd(node, 0x68)
+                                             + CL(0x130) - t
+                                         > 0) {
+                                    if (node[4] <= 5)
+                                        hit = 1;
+                                    else if (crd(node, 0x6C)
+                                                 + CL(0x134)
+                                             > 0)
+                                        hit = 1;
+                                }
+                            }
+                        }
+                    }
+                    if (hit)
+                        cwr(g->cstate, CS_REMAIN, 0);
+                    if (crd(g->cstate, CS_REMAIN) == 0) {
+                        cwr(g->cstate, CS_HIT, 1);
+                        goto loop_head;
+                    }
+                    break;
+                }
+                /* fast-flag movers loop */
+                CLWP(0x164, work + 4);
+                CLW(0x168, crd(work, 0x10));
+                CLWP(0x1FC, (const uint8_t *)(uintptr_t)
+                                CL(0x158));
+                CLW(0x16C, 0);
+                CLW(0x1F8, 0);
+                for (;;) {
+                    uint8_t *mv = CLP(0x1FC);
+                    uint8_t *mb = *g->movers;
+                    if (CL(0x16C) >= crd(mb, 0xF8))
+                        break;
+                    if (crd(mv, 4) == 0) {
+                        int32_t k, cnt4 = CL(0x168);
+                        ow_cb_args a;
+                        memset(&a, 0, sizeof a);
+                        a.eax = (int32_t)(uintptr_t)(
+                            mb + 0xB4);
+                        a.edx = (int32_t)(uintptr_t)(
+                            mb + 0xFC + CL(0x1F8));
+                        a.ebx = (int32_t)(uintptr_t)(
+                            loc + 0x138);
+                        a.ecx = cnt4;
+                        (void)ops->call_regs(0x4C676C, &a);
+                        for (k = 0; k < cnt4; k++) {
+                            memcpy(loc + 0x120, loc + 0x138,
+                                   0xC);
+                            col_mat3(
+                                ops, 0x4C6610,
+                                crdp(g->mat_ptrs,
+                                     (size_t)k * 4),
+                                loc + 0x120, loc + 0x138);
+                        }
+                        {
+                            const uint8_t *wp = CLP(0x164);
+                            CLW(0x138,
+                                CL(0x138) + crd(wp, 0));
+                            CLW(0x13C,
+                                CL(0x13C) + crd(wp, 4));
+                            CLW(0x140,
+                                CL(0x140) + crd(wp, 8));
+                        }
+                        col_mat3(ops, 0x4C6610, CLP(0x170),
+                                 loc + 0x138, loc + 0xFC);
+                        if (crd(node, 0x34) + CL(0xFC) > 0
+                            && crd(node, 0x38) + CL(0x100)
+                                > 0
+                            && crd(node, 0x3C) + CL(0x104)
+                                > 0) {
+                            int32_t hit = node[4] <= 3;
+                            if (!hit) {
+                                col_mat3(ops, 0x4C6610,
+                                         CLP(0x174),
+                                         loc + 0x138,
+                                         loc + 0xCC);
+                                if (crd(node, 0x64)
+                                        + CL(0xCC)
+                                    > 0) {
+                                    if (node[4] <= 4)
+                                        hit = 1;
+                                    else if (crd(node, 0x68)
+                                                 + CL(0xD0)
+                                             > 0) {
+                                        if (node[4] <= 5)
+                                            hit = 1;
+                                        else if (
+                                            crd(node, 0x6C)
+                                                + CL(0xD4)
+                                            > 0)
+                                            hit = 1;
+                                    }
+                                }
+                            }
+                            if (hit) {
+                                cwr(g->cstate, CS_REMAIN,
+                                    crd(g->cstate,
+                                        CS_REMAIN)
+                                        - 1);
+                                cwr(mv, 4, 2);
+                            }
+                        }
+                    }
+                    CLWP(0x1FC, CLP(0x1FC) + 0x20);
+                    CLW(0x16C, CL(0x16C) + 1);
+                    CLW(0x1F8, CL(0x1F8) + 8);
+                }
+                break;
+            }
+            /* main movers path */
+            CLWP(0x1F4, (const uint8_t *)(uintptr_t)
+                            CL(0x158));
+            CLW(0x17C, 0);
+            CLW(0x180, 0);
+            CLW(0x1EC, 0);
+            CLW(0x1F0, 0);
+            for (;;) {
+                uint8_t *mv = CLP(0x1F4);
+                uint8_t *mb = *g->movers;
+                int32_t k, hitp;
+                if (CL(0x17C) >= crd(mb, 0xF8))
+                    break;
+                if (crd(mv, 4) != 0)
+                    goto adv8;
+                {
+                    ow_cb_args a;
+                    memset(&a, 0, sizeof a);
+                    a.eax = (int32_t)(uintptr_t)(mb + 0xB4);
+                    a.edx = (int32_t)(uintptr_t)(
+                        mb + 0xFC + CL(0x1F0));
+                    a.ebx = (int32_t)(uintptr_t)(loc + 0xA8);
+                    (void)ops->call_regs(0x4C676C, &a);
+                }
+                cwr(g->mover_vecs, (size_t)CL(0x1EC),
+                    CL(0xA8) + crd(mb, 0xEC));
+                cwr(g->mover_vecs, (size_t)CL(0x1EC) + 4,
+                    CL(0xAC) + crd(mb, 0xF0));
+                cwr(g->mover_vecs, (size_t)CL(0x1EC) + 8,
+                    CL(0xB0) + crd(mb, 0xF4));
+                for (k = 0; k < crd(work, 0x10); k++) {
+                    memcpy(loc + 0xD8, loc + 0xA8, 0xC);
+                    col_mat3(ops, 0x4C6610,
+                             crdp(g->mat_ptrs,
+                                  (size_t)k * 4),
+                             loc + 0xD8, loc + 0xA8);
+                }
+                {
+                    int32_t d = crd(work, 0x1C)
+                        - *g->base_shift;
+                    if (d < 0) {
+                        CLW(0xA8, CL(0xA8) >> (-d & 0x1F));
+                        CLW(0xAC, CL(0xAC) >> (-d & 0x1F));
+                        CLW(0xB0, CL(0xB0) >> (-d & 0x1F));
+                    } else if (d > 0) {
+                        CLW(0xA8, CL(0xA8) << (d & 0x1F));
+                        CLW(0xAC, CL(0xAC) << (d & 0x1F));
+                        CLW(0xB0, CL(0xB0) << (d & 0x1F));
+                    }
+                }
+                CLW(0xA8, CL(0xA8) + crd(work, 4));
+                CLW(0xAC, CL(0xAC) + crd(work, 8));
+                CLW(0xB0, CL(0xB0) + crd(work, 0xC));
+                col_mat3(ops, 0x4C6610, CLP(0x194),
+                         loc + 0xA8, loc + 0xF0);
+                hitp = 0;
+                CLW(0x00, crd(node, 0x34) + CL(0xF0));
+                if (CL(0x00) > 0) {
+                    CLW(0x04, crd(node, 0x38) + CL(0xF4));
+                    if (CL(0x04) > 0) {
+                        CLW(0x08, crd(node, 0x3C) + CL(0xF8));
+                        if (CL(0x08) > 0)
+                            hitp = 1;
+                    }
+                }
+                if (hitp && node[4] > 3) {
+                    hitp = 0;
+                    col_mat3(ops, 0x4C6610, CLP(0x184),
+                             loc + 0xA8, loc + 0x114);
+                    CLW(0x0C, crd(node, 0x64) + CL(0x114));
+                    if (CL(0x0C) > 0) {
+                        if (node[4] <= 4) {
+                            hitp = 1;
+                        } else {
+                            CLW(0x10,
+                                crd(node, 0x68) + CL(0x118));
+                            if (CL(0x10) > 0) {
+                                if (node[4] <= 5) {
+                                    hitp = 1;
+                                } else {
+                                    CLW(0x14,
+                                        crd(node, 0x6C)
+                                            + CL(0x11C));
+                                    if (CL(0x14) > 0)
+                                        hitp = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!hitp)
+                    goto adv8;
+                if (crd(g->cstate, CS_EARLY) != 0) {
+                    cwr(g->cstate, CS_REMAIN, 0);
+                    cwr(mv, 4, 1);
+                    if (cr16(node, 2) == 0) {
+                        cwr16(mv, 0x22,
+                              (uint16_t)crd(work, 0x14));
+                        cwr16(mv, 0x20,
+                              (uint16_t)crd(work, 0x18));
+                    } else {
+                        cwr16(mv, 0x22, cr16(node, 2));
+                        cwr16(mv, 0x20, node[6]);
+                    }
+                    goto loop_head;
+                }
+                if (node[9] != 0) {
+                    int32_t dd, depth;
+                    CLW(0x18C, crd(work, 0x1C));
+                    CLW(0x84, crd(node, 0x70) - CL(0xA8));
+                    CLW(0x88, crd(node, 0x74) - CL(0xAC));
+                    CLW(0x8C, crd(node, 0x78) - CL(0xB0));
+                    dd = CL(0x84) * CL(0x84)
+                        + CL(0x88) * CL(0x88)
+                        + CL(0x8C) * CL(0x8C)
+                        - crd(node, 0x7C) * crd(node, 0x7C);
+                    CLWP(0x188, node);
+                    CLW(0x190, dd);
+                    depth = col_isqrt(dd, CL(0x18C));
+                    if (node[9] == 1) {
+                        if (dd <= 0) {
+                            depth = 0;
+                        } else {
+                            ow_cb_args a;
+                            memset(&a, 0, sizeof a);
+                            a.eax = (int32_t)(uintptr_t)(
+                                loc + 0x84);
+                            a.edx = (int32_t)(uintptr_t)(
+                                loc + 0x6C);
+                            (void)ops->call_regs(0x4C5140,
+                                                 &a);
+                            CLW(0x6C, -CL(0x6C));
+                            CLW(0x70, -CL(0x70));
+                            CLW(0x74, -CL(0x74));
+                        }
+                    } else if (node[9] == 2 && dd < 0) {
+                        ow_cb_args a;
+                        memset(&a, 0, sizeof a);
+                        a.eax = (int32_t)(uintptr_t)(
+                            loc + 0x84);
+                        a.edx = (int32_t)(uintptr_t)(
+                            loc + 0x6C);
+                        (void)ops->call_regs(0x4C5140, &a);
+                    } else {
+                        depth = 0;
+                    }
+                    CLW(0x180, depth);
+                    if (depth == 0)
+                        goto loop_head;
+                }
+                if (type < 0 || node[9] != 0) {
+                    if (node[9] == 0) {
+                        /* second-point min-plane search */
+                        int32_t best = 0x7FFFFFFF, bi = -1;
+                        int32_t pk, ii;
+                        ow_cb_args a;
+                        memset(&a, 0, sizeof a);
+                        a.eax = *g->v369c;
+                        a.edx = (int32_t)(uintptr_t)(
+                            mb + 0xFC + CL(0x1F0));
+                        a.ebx = (int32_t)(uintptr_t)(
+                            loc + 0xE4);
+                        (void)ops->call_regs(0x4C676C, &a);
+                        {
+                            const uint8_t *v9 = *g->vec98;
+                            CLW(0xE4, CL(0xE4) + crd(v9, 0));
+                            CLW(0xE8, CL(0xE8) + crd(v9, 4));
+                            CLW(0xEC, CL(0xEC) + crd(v9, 8));
+                        }
+                        CLW(0x60,
+                            CL(0xE4)
+                                - crd(g->mover_vecs,
+                                      (size_t)CL(0x1EC)));
+                        CLW(0x64,
+                            CL(0xE8)
+                                - crd(g->mover_vecs,
+                                      (size_t)CL(0x1EC)
+                                          + 4));
+                        CLW(0x68,
+                            CL(0xEC)
+                                - crd(g->mover_vecs,
+                                      (size_t)CL(0x1EC)
+                                          + 8));
+                        for (k = 0; k < crd(work, 0x10);
+                             k++) {
+                            memcpy(loc + 0xD8, loc + 0x60,
+                                   0xC);
+                            col_mat3(
+                                ops, 0x4C6610,
+                                crdp(g->mat_ptrs,
+                                     (size_t)k * 4),
+                                loc + 0xD8, loc + 0x60);
+                        }
+                        {
+                            int32_t d = crd(work, 0x1C)
+                                - *g->base_shift;
+                            if (d < 0) {
+                                CLW(0x60,
+                                    CL(0x60) >> (-d & 0x1F));
+                                CLW(0x64,
+                                    CL(0x64) >> (-d & 0x1F));
+                                CLW(0x68,
+                                    CL(0x68) >> (-d & 0x1F));
+                            } else if (d > 0) {
+                                CLW(0x60,
+                                    CL(0x60) << (d & 0x1F));
+                                CLW(0x64,
+                                    CL(0x64) << (d & 0x1F));
+                                CLW(0x68,
+                                    CL(0x68) << (d & 0x1F));
+                            }
+                        }
+                        CLW(0x60, CL(0x60) + CL(0xA8));
+                        CLW(0x64, CL(0x64) + CL(0xAC));
+                        CLW(0x68, CL(0x68) + CL(0xB0));
+                        col_mat3(ops, 0x4C6610, CLP(0x194),
+                                 loc + 0x60, loc + 0xF0);
+                        CLW(0x18, crd(node, 0x34) + CL(0xF0));
+                        CLW(0x1C, crd(node, 0x38) + CL(0xF4));
+                        CLW(0x20, crd(node, 0x3C) + CL(0xF8));
+                        if (node[4] > 3) {
+                            col_mat3(ops, 0x4C6610,
+                                     CLP(0x198), loc + 0x60,
+                                     loc + 0x114);
+                            CLW(0x24,
+                                crd(node, 0x64) + CL(0x114));
+                            CLW(0x28,
+                                crd(node, 0x68) + CL(0x118));
+                            CLW(0x2C,
+                                crd(node, 0x6C) + CL(0x11C));
+                        }
+                        for (ii = 0; ii < node[4]; ii++) {
+                            if (CL(0x18 + (size_t)ii * 4)
+                                    <= 0
+                                && CL((size_t)ii * 4)
+                                    < best) {
+                                best = CL((size_t)ii * 4);
+                                bi = ii;
+                            }
+                        }
+                        if (bi == -1) {
+                            best = 0x7FFFFFFF;
+                            for (ii = 0; ii < node[4];
+                                 ii++) {
+                                if (CL(0x18
+                                       + (size_t)ii * 4)
+                                    < best) {
+                                    best = CL(0x18
+                                              + (size_t)ii
+                                                  * 4);
+                                    bi = ii;
+                                }
+                            }
+                        }
+                        if (bi < 3) {
+                            memcpy(loc + 0x6C,
+                                   node + 0x10
+                                       + (size_t)bi * 0xC,
+                                   0xC);
+                            pk = crd(node,
+                                     0x34 + (size_t)bi * 4);
+                        } else {
+                            memcpy(loc + 0x6C,
+                                   node + 0x40
+                                       + (size_t)(bi - 3)
+                                           * 0xC,
+                                   0xC);
+                            pk = crd(node,
+                                     0x64
+                                         + (size_t)(bi - 3)
+                                             * 4);
+                        }
+                        CLW(0x180, CL((size_t)bi * 4));
+                        if ((crd(mb, 0x170)
+                             & (1 << (CL(0x17C) & 0x1F)))
+                                != 0
+                            && CL(0x74) != 0) {
+                            CLW(0x180,
+                                ((pk << 0xC)
+                                 + CL(0x6C) * CL(0xA8)
+                                 + CL(0x70) * CL(0xAC))
+                                        / CL(0x74)
+                                    + CL(0xB0));
+                        }
+                        {
+                            int32_t d = crd(work, 0x1C)
+                                - *g->base_shift;
+                            if (d < 0)
+                                CLW(0x180,
+                                    CL(0x180)
+                                        << (-d & 0x1F));
+                            else if (d > 0)
+                                CLW(0x180,
+                                    CL(0x180) >> (d & 0x1F));
+                        }
+                    }
+                    /* node[9] != 0: depth/normal already
+                     * set above */
+                } else {
+                    /* plane from type index */
+                    int32_t pk;
+                    if (type < 3) {
+                        memcpy(loc + 0x6C,
+                               node + 0x10
+                                   + (size_t)type * 0xC,
+                               0xC);
+                        pk = CL((size_t)type * 4);
+                    } else {
+                        memcpy(loc + 0x6C,
+                               node + 0x40
+                                   + (size_t)(type - 3)
+                                       * 0xC,
+                               0xC);
+                        pk = CL((size_t)type * 4);
+                    }
+                    CLW(0x180, pk);
+                    if ((crd(mb, 0x170)
+                         & (1 << (CL(0x17C) & 0x1F)))
+                            != 0
+                        && CL(0x74) != 0) {
+                        CLW(0x180,
+                            ((pk << 0xC)
+                             + CL(0x6C) * CL(0xA8)
+                             + CL(0x70) * CL(0xAC))
+                                    / CL(0x74)
+                                + CL(0xB0));
+                    }
+                    {
+                        int32_t d = crd(work, 0x1C)
+                            - *g->base_shift;
+                        if (d < 0)
+                            CLW(0x180,
+                                CL(0x180) << (-d & 0x1F));
+                        else if (d > 0)
+                            CLW(0x180,
+                                CL(0x180) >> (d & 0x1F));
+                    }
+                }
+                /* contact write */
+                if (!(crd(mv, 4) == 1
+                      && CL(0x180) <= crd(mv, 0x14))) {
+                    int32_t ti;
+                    cwr(mv, 4, 1);
+                    cwr(mv, 0x18, crd(g->cstate, CS_TYPE));
+                    cwr(mv, 0x14, CL(0x180));
+                    for (ti = crd(work, 0x10) - 1; ti >= 0;
+                         ti--) {
+                        memcpy(loc + 0x48, loc + 0x6C, 0xC);
+                        col_mat3(
+                            ops, 0x4C6684,
+                            crdp(g->mat_ptrs,
+                                 4 + (size_t)ti * 4),
+                            loc + 0x48, loc + 0x6C);
+                    }
+                    cwr(mv, 8, CL(0x6C));
+                    cwr(mv, 0xC, CL(0x70));
+                    cwr(mv, 0x10, CL(0x74));
+                    if (cr16(node, 2) == 0) {
+                        cwr16(mv, 0x22,
+                              (uint16_t)crd(work, 0x14));
+                        cwr16(mv, 0x20,
+                              (uint16_t)crd(work, 0x18));
+                    } else {
+                        cwr16(mv, 0x22, cr16(node, 2));
+                        cwr16(mv, 0x20, node[6]);
+                    }
+                    cwr16(mv, 0x1C, node[8]);
+                    if (crd(node, 0xC) != 0
+                        && g->dedup[0] < 10) {
+                        int32_t di, seen = 0;
+                        for (di = 0; di < g->dedup[0];
+                             di++) {
+                            if (g->dedup[1 + di]
+                                == (int32_t)(uintptr_t)node)
+                                seen = 1;
+                        }
+                        if (!seen) {
+                            g->dedup[0] += 1;
+                            g->dedup[g->dedup[0]]
+                                = (int32_t)(uintptr_t)node;
+                        }
+                    }
+                }
+            adv8:
+                CLW(0x1F0, CL(0x1F0) + 8);
+                CLWP(0x1F4, CLP(0x1F4) + 0x20);
+                CLW(0x17C, CL(0x17C) + 1);
+                CLW(0x1EC, CL(0x1EC) + 0xC);
+            }
+            break;
+        }
+        case 0xF: {
+            int32_t cnt, j, f5, s0;
+            const uint8_t *child = node;
+            CLWP(0x1CC, node);
+            CLWP(0x1C8, node);
+            CLW(0x1D0, 0);
+            CLW(0x1E4, 0);
+            CLW(0x1E8, 0);
+            for (;;) {
+                uint8_t *mv = (uint8_t *)(uintptr_t)
+                    CL(0x158);
+                uint8_t *mb = *g->movers;
+                int32_t k;
+                mv += (size_t)CL(0x1D0) * 0x20;
+                if (CL(0x1D0) >= crd(mb, 0xF8))
+                    break;
+                if (crd(mv, 4) != 0)
+                    goto advf;
+                {
+                    ow_cb_args a;
+                    memset(&a, 0, sizeof a);
+                    a.eax = (int32_t)(uintptr_t)(mb + 0xB4);
+                    a.edx = (int32_t)(uintptr_t)(
+                        mb + 0xFC + CL(0x1E8));
+                    a.ebx = (int32_t)(uintptr_t)(loc + 0x30);
+                    (void)ops->call_regs(0x4C676C, &a);
+                }
+                cwr(g->mover_vecs, (size_t)CL(0x1E4),
+                    CL(0x30) + crd(mb, 0xEC));
+                cwr(g->mover_vecs, (size_t)CL(0x1E4) + 4,
+                    CL(0x34) + crd(mb, 0xF0));
+                cwr(g->mover_vecs, (size_t)CL(0x1E4) + 8,
+                    CL(0x38) + crd(mb, 0xF4));
+                for (k = 0; k < crd(work, 0x10); k++) {
+                    memcpy(loc + 0x3C, loc + 0x30, 0xC);
+                    col_mat3(ops, 0x4C6610,
+                             crdp(g->mat_ptrs,
+                                  (size_t)k * 4),
+                             loc + 0x3C, loc + 0x30);
+                }
+                CLW(0x1D4,
+                    crd(work, 0x1C) - *g->base_shift);
+                {
+                    int32_t d = CL(0x1D4);
+                    if (d < 0) {
+                        CLW(0x30, CL(0x30) >> (-d & 0x1F));
+                        CLW(0x34, CL(0x34) >> (-d & 0x1F));
+                        CLW(0x38, CL(0x38) >> (-d & 0x1F));
+                    } else if (d > 0) {
+                        CLW(0x30, CL(0x30) << (d & 0x1F));
+                        CLW(0x34, CL(0x34) << (d & 0x1F));
+                        CLW(0x38, CL(0x38) << (d & 0x1F));
+                    }
+                }
+                CLW(0x30, CL(0x30) + crd(work, 4));
+                CLW(0x34, CL(0x34) + crd(work, 8));
+                CLW(0x38, CL(0x38) + crd(work, 0xC));
+                if (ow_heightfield_point_test(
+                        CLP(0x1CC),
+                        (const int32_t *)(loc + 0x30),
+                        crd(work, 0x1C),
+                        (int16_t *)(loc + 0x144),
+                        (int16_t *)(loc + 0x14C))
+                    != 0) {
+                    const uint8_t *cell = (const uint8_t *)
+                        crdp(CLP(0x1CC), 4);
+                    int32_t depth;
+                    CLW(0xB4, CL(0x142) >> 0x10);
+                    CLW(0xB8, CL(0x144) >> 0x10);
+                    CLW(0xBC, CL(0x146) >> 0x10);
+                    depth = ((CL(0xB4) * CL(0x30)
+                              + CL(0xB8) * CL(0x34)
+                              + CL(0xBC) * CL(0x38))
+                             >> 0xC)
+                        + (CL(0x148) >> 0x10);
+                    if ((cell[0x1C] & 1) != 0 && depth >= 0) {
+                        CLW(0xB4, CL(0x14A) >> 0x10);
+                        CLW(0xB8, CL(0x14C) >> 0x10);
+                        CLW(0xBC, CL(0x14E) >> 0x10);
+                        depth = ((CL(0xB4) * CL(0x30)
+                                  + CL(0xB8) * CL(0x34)
+                                  + CL(0xBC) * CL(0x38))
+                                 >> 0xC)
+                            + (CL(0x150) >> 0x10);
+                    }
+                    CLW(0x1D8, depth);
+                    if (depth < 0
+                        && depth
+                            > -(0x32
+                                << (crd(work, 0x1C) & 0x1F))) {
+                        int32_t ti;
+                        cwr(mv, 4, 1);
+                        cwr(mv, 0x18,
+                            crd(g->cstate, CS_TYPE));
+                        if (cr16(CLP(0x1CC), 2) == 0) {
+                            cwr16(mv, 0x22,
+                                  (uint16_t)crd(work,
+                                                 0x14));
+                            cwr16(mv, 0x20,
+                                  (uint16_t)crd(work,
+                                                 0x18));
+                        } else {
+                            cwr16(mv, 0x22,
+                                  cr16(CLP(0x1CC), 2));
+                            cwr16(mv, 0x20,
+                                  cr16(CLP(0x1CC), 8));
+                        }
+                        for (ti = crd(work, 0x10) - 1;
+                             ti >= 0; ti--) {
+                            memcpy(loc + 0x9C, loc + 0xB4,
+                                   0xC);
+                            col_mat3(
+                                ops, 0x4C6684,
+                                crdp(g->mat_ptrs,
+                                     4 + (size_t)ti * 4),
+                                loc + 0x9C, loc + 0xB4);
+                        }
+                        cwr(mv, 8, -CL(0xB4));
+                        cwr(mv, 0xC, -CL(0xB8));
+                        cwr(mv, 0x10, -CL(0xBC));
+                        cwr16(mv, 0x1C,
+                              (uint8_t)crd(g->cstate,
+                                            CS_BYTE59));
+                        if ((crd(mb, 0x170)
+                             & (1 << (CL(0x1D0) & 0x1F)))
+                                != 0
+                            && CL(0xBC) != 0) {
+                            CLW(0x1D8,
+                                (((CL(0x148) >> 0x10)
+                                  << 0xC)
+                                 + CL(0xB4) * CL(0x30)
+                                 + CL(0xB8) * CL(0x34))
+                                        / CL(0xBC)
+                                    + CL(0x38));
+                        }
+                        {
+                            int32_t d = CL(0x1D4);
+                            if (d < 0)
+                                CLW(0x1D8,
+                                    CL(0x1D8)
+                                        << (-d & 0x1F));
+                            else if (d > 0)
+                                CLW(0x1D8,
+                                    CL(0x1D8) >> (d & 0x1F));
+                        }
+                        cwr(mv, 0x14, -CL(0x1D8));
+                    }
+                }
+            advf:
+                CLW(0x1E8, CL(0x1E8) + 8);
+                CLW(0x1D0, CL(0x1D0) + 1);
+                CLW(0x1E4, CL(0x1E4) + 0xC);
+            }
+            if (cr16(CLP(0x1C8), 2) == 0) {
+                s0 = crd(work, 0x18);
+                f5 = crd(work, 0x14);
+            } else {
+                s0 = cr16(CLP(0x1C8), 8);
+                f5 = cr16(CLP(0x1C8), 2);
+            }
+            cnt = CLP(0x1C8)[0x0A];
+            child += 4;
+            for (j = 0; j < cnt; j++) {
+                col_push(g,
+                         (const uint8_t *)crdp(child, 8),
+                         (const int32_t *)(work + 4),
+                         crd(work, 0x10), f5, s0,
+                         crd(work, 0x1C));
+                child += 4;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    *g->saved4 = crd(CLP(0x160), 0x10);
+    return *g->saved4;
+}

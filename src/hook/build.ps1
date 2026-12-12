@@ -37,13 +37,14 @@ $modules = @(
     "heightfield", "walk", "dpc", "model", "envcb", "parts", "mission", "render", "dinput_proxy"
 )
 $testModules = [ordered]@{
+    regs        = @("regs")
     cd_find     = @("cd_find")
     angles      = @("angles")
     mat3        = @("mat3")
     vec         = @("vec")
-    motion      = @("motion", "angles")
+    motion      = @("motion", "angles", "crt")
     ff          = @("ff")
-    spt         = @("spt", "crt", "ff", "mission", "mat3", "vec")
+    spt         = @("spt", "crt", "ff", "mission", "mat3", "vec", "angles", "world", "render", "cd_find")
     crt         = @("crt")
     tpc         = @("tpc")
     world       = @("world", "ff", "vec")
@@ -53,8 +54,8 @@ $testModules = [ordered]@{
     model       = @("model")
     envcb       = @("envcb")
     parts       = @("parts")
-    mission     = @("mission", "crt", "ff", "mat3", "vec")
-    render      = @("render", "cd_find")
+    mission     = @("mission", "crt", "ff", "mat3", "vec", "angles", "world", "render", "cd_find")
+    render      = @("render", "cd_find", "angles")
 }
 
 function Compile-Source([string]$module) {
@@ -66,8 +67,10 @@ function Compile-Source([string]$module) {
 # names are relative to one directory, even when its absolute path has spaces.
 Push-Location -LiteralPath $Out
 try {
-    & "$bin\wasm.exe" -zq -3 -mf "-fo=thunks.obj" (Join-Path $here "thunks.asm")
-    if ($LASTEXITCODE) { throw "wasm failed" }
+    foreach ($module in @("thunks", "regs")) {
+        & "$bin\wasm.exe" -zq -3 -mf "-fo=$module.obj" (Join-Path $here "$module.asm")
+        if ($LASTEXITCODE) { throw "wasm failed on $module.asm" }
+    }
     foreach ($module in $modules) { Compile-Source $module }
 
     @(
@@ -76,6 +79,7 @@ try {
         "name dinput.dll"
         foreach ($module in $modules) { "file $module.obj" }
         "file thunks.obj"
+        "file regs.obj"
         "export DirectInputCreateA='_DirectInputCreateA@16'"
     ) | Set-Content -LiteralPath "owhook_link.lnk" -Encoding ascii
     & "$bin\wlink.exe" "@owhook_link.lnk"

@@ -17,26 +17,32 @@ from the count of reimplemented functions.
   this build: it speaks the game's `__watcall` convention natively, so a
   thunk only preserves the registers Watcom treats as caller-saved). The
   original was built with Watcom 11.0 ([binary-notes.md](binary-notes.md)).
-- **Build:** `src\hook\build.ps1` (needs `WATCOM` or `-Watcom`). Output goes
-  to `build\hook\`, which is gitignored; no binary is ever committed. The
-  proxy exports only `DirectInputCreateA` (the Watcom object symbol
+- **Build.** Run `src\hook\build.ps1` with `WATCOM` set or pass `-Watcom`.
+  Use `-Out` for a build directory outside the checkout. The default is
+  `build\hook\`. The proxy exports only `DirectInputCreateA` (the Watcom object symbol
   `_DirectInputCreateA@16`, exported under the undecorated name through the
   linker directive the build script generates).
-- **Safety gates:** hooks install only when the host PE timestamp is the
-  GOG 1.0 build's (`0x35081BC4`) and every patch site still holds the
-  expected bytes; otherwise the DLL only forwards. Every install and every
-  hook call is appended to `owhook.log` beside the exe.
+- **Hook installation.** In [dinput_proxy.c](../src/hook/dinput_proxy.c),
+  `is_gog_exe` checks the host PE signature and timestamp (`0x35081BC4`).
+  If the host check fails, the proxy only forwards DirectInput calls.
+  Otherwise `install_hooks` checks individual sites. A byte mismatch skips
+  that hook and leaves the other hooks eligible to install. Setting
+  `OW_CD_FINDER=gog` also leaves the original CD finder in place.
+- **Logging.** `owhook.log` beside the executable records installation
+  results and selected runtime events. For example, the motion comparison
+  reports cumulative calls and mismatches at 100, 10,000 and 100,000 calls.
+  An installation line alone does not show that the function ran.
 - **Shape of a replacement:** a 64-bit-clean core in plain C with OS queries
   injected as callbacks (so it can be parity-tested off Windows and reused
   by the standalone build), a Win32 adapter in the proxy, and a 5-byte
   `jmp` patch over the original prologue into a short assembly thunk
   (`src/hook/thunks.asm`) that preserves ECX/EDX around the `__watcall`
-  body â€” the original saved them, `__watcall` does not.
+  body — the original saved them, `__watcall` does not.
 
-## 1. `cd_find_drive_by_label` â€” `0x4CE89C`
+## 1. `cd_find_drive_by_label` — `0x4CE89C`
 
 **Original:** `EAX` = wanted volume label; returns the drive letter in
-`EAX` (or âˆ’1) and stores it in `g_cdDriveLetter` (`0xFA3478`); saves
+`EAX` (or −1) and stores it in `g_cdDriveLetter` (`0xFA3478`); saves
 EBX/ECX/EDX/ESI/EDI. GOG gutted the body to always report drive A:; the
 intact original is at `trial:0x4CDBAC`. It is the smallest self-contained
 function in the game with a byte-exact reference implementation to test
@@ -48,7 +54,7 @@ the patching and the parity-testing loop end to end.
 GetVolumeInformationA / CompareStringA adapters with the trial's argument
 shapes: `"<letter>:\\"` for the type query, `"<letter>:"` and a 300-byte
 buffer for the volume query, locale 0x800 with NORM_IGNORECASE). The walk,
-the `== 5` CD-ROM test, the âˆ’1 result past 'Z' and the cache store follow
+the `== 5` CD-ROM test, the −1 result past 'Z' and the cache store follow
 the trial instructions one for one.
 
 **Deliberate divergence, opt-in:** with the environment variable
@@ -59,9 +65,9 @@ escape hatch stays documented here rather than hidden.
 
 **Tested:**
 - Offline: `build.ps1 -Test` builds `test_cd_find.exe`, which drives the
-  core with fake drive tables â€” no CD drives, match on D:, first match
+  core with fake drive tables — no CD drives, match on D:, first match
   wins case-insensitively, non-CD drives skipped without a volume query,
-  unreadable volumes skipped, Z: found, wrong label anywhere â€” 7/7 pass,
+  unreadable volumes skipped, Z: found, wrong label anywhere — 7/7 pass,
   including the cache store on every path.
 - Live, restore mode (copied GOG install, 9 December 2026): the game
   reaches its shell window and the log shows the hook installed and the
@@ -74,23 +80,23 @@ escape hatch stays documented here rather than hidden.
   owhook: cd_find_drive_by_label("OUTWARS_CD2") -> -1
   ```
 
-  (âˆ’1 is correct on that machine: no drive carries either label.)
+  (−1 is correct on that machine: no drive carries either label.)
 - Live, control modes: with `OW_CD_FINDER=gog` the log shows the stub left
   in place and no hook calls; dropped into the trial install the proxy
   forwards only ("host process is not GOG 1.0 outwars.exe"), so the
   version gate works in both directions.
 
-## 2. `angles_to_matrix` â€” `0x4C5DB0` (with `sin_cos` â€” `0x4C5440`)
+## 2. `angles_to_matrix` — `0x4C5DB0` (with `sin_cos` — `0x4C5440`)
 
 **Original:** `EAX` = three i16 angles (x, y, z; 4096 per turn), `EDX` =
-out 3Ã—3 i32 matrix (4.12 fixed point, by rows RyÂ·RxÂ·Rz); returns the out
+out 3×3 i32 matrix (4.12 fixed point, by rows Ry·Rx·Rz); returns the out
 pointer in `EAX`; saves EBX/ECX/ESI/EDI/EBP. It is the marine animation
 and hierarchy workhorse (126 callers), so it went early while the parity
 machinery is still small.
 
 **Replacement:** `src/hook/angles.c`. `ow_sin_cos` copies the original's
 quadrant folds over the loaded quarter-wave table (`0x1329B18`) index for
-index â€” including its T[0x3FFâˆ’a] cosine indexing â€” and guards the one
+index — including its T[0x3FF−a] cosine indexing — and guards the one
 input where the original indexes outside the table (an exact negative
 full turn, unreachable from its i16 inputs). `ow_angles_to_matrix`
 repeats every product and `>> 12` shift in the original's order,
@@ -105,10 +111,10 @@ the first call, the first three mismatches, and a summary at 1,000 and
 **Tested:**
 - Offline (`build.ps1 -Test`, `test_angles.exe` against the install's own
   `sintab.dat`): sin/cos across 15 angles in every quadrant and full
-  matrices for 9 triples against the double-precision RyÂ·RxÂ·Rz, within
+  matrices for 9 triples against the double-precision Ry·Rx·Rz, within
   the 4.12 quantum (sin) and one table step (cos, the off-by-one index).
 - Live (copied GOG install): the hook installs cleanly (log line) and the
-  game stays healthy at the shell â€” but the shell makes no
+  game stays healthy at the shell — but the shell makes no
   `angles_to_matrix` calls to count (no first-call line in 25 s; skeletal
   posing only happens in 3D screens), so the shadow counter is still
   waiting for a human-driven session to accumulate its verdict. That is
@@ -116,11 +122,11 @@ the first call, the first three mismatches, and a summary at 1,000 and
   build and check `owhook.log`'s shadow summary before trusting this one
   in anger.
 
-## 3. The mat3 batch â€” `0x4C6610`â€¦`0x4C68B8`
+## 3. The mat3 batch — `0x4C6610`…`0x4C68B8`
 
 **Originals:** six small fixed-point helpers, all `__watcall`, all with
 whole-instruction prologues past the 5-byte patch (the trampolines steal
-6â€“8 bytes accordingly): `mat3_mul_vec` (`0x4C6610`, and its byte-identical
+6–8 bytes accordingly): `mat3_mul_vec` (`0x4C6610`, and its byte-identical
 clone at `0x4C66F8`), `mat3_mul_vec_t` (`0x4C6684`, transposed),
 `mat3_mul_vec_i16` (`0x4C676C`, transposed over a packed i16 vector),
 `vec3_normalize` (`0x4C67F4`, bit-method integer sqrt, scale 0xFFF) and
@@ -134,19 +140,19 @@ logical shifts), and the distance branch tree as disassembled. All six
 are shadow-checked like entry 2, on one shared counter.
 
 **Tested:**
-- Offline (`test_mat3.exe`): identity and 45Â°-z rotations both ways
+- Offline (`test_mat3.exe`): identity and 45°-z rotations both ways
   (transposed differs), the i16 variant, normalize of (3,4,0) and of the
   zero vector (stays zero), and distance cases with exact expected
-  values â€” all pass.
+  values — all pass.
 - Live (copied GOG install): all six hooks install; the shadow check goes
   live (`mat3 shadow checking live (first: mat3_mul_vec_t)`) with no
-  mismatch line in 75 s at the shell â€” but the shell calls these so
+  mismatch line in 75 s at the shell — but the shell calls these so
   rarely (still under the 100-call summary) that, like entry 2, the bulk
   verdict waits for a session that reaches 3D gameplay. The transcriptions
   are short enough to audit line by line, which is the current basis for
   trusting them.
 
-## 5. Motion sampling â€” `0x415134`, `0x415578`, `0x414FE0`
+## 5. Motion sampling — `0x415134`, `0x415578`, `0x414FE0`
 
 **Originals:** `motion_channel_sample` (EAX channel slot with angles at
 +0x04 and frame at +0x0C, EDX channel record, EBX time, ECX loop flag),
@@ -155,7 +161,7 @@ loop period), and their shared `angles_blend_toward` (EAX current, EDX
 target, EBX out, float factor on the stack, `ret 4`) for the blend-in at
 negative time. Semantics are the ones Phase 1 documented; the only trap
 was rounding: the game's `float_round` helper sets the x87 RC field to
-chop, so every interpolation truncates â€” visible in the blend, where a
+chop, so every interpolation truncates — visible in the blend, where a
 1000-step at factor 0.35f moves 349, not 350.
 
 **Replacement:** `src/hook/motion.c`, structured as one sampling core
@@ -164,19 +170,26 @@ always wraps, averages at negative time, and divides by the remaining
 loop tail across the wrap). The channel's rare ticks-per-frame-0
 stepping branch is transcribed from the disassembly, including that its
 "next" register is read uninitialised when time exactly equals the
-scaled ticks â€” the replacement reads its own stored frame there, the one
+scaled ticks — the replacement reads its own stored frame there, the one
 known divergence, in a regime (speed divisor above 16) the shipped game
 may never enter.
 
-**Tested:** offline (`test_motion.exe`) â€” frame/halfway/wrap/clamp
-sampling on a synthetic 3-frame channel, shortest-arc midpoints, both
-blend paths including the 349-not-350 truncation, and the root's plain
-lerp, negative-time averaging and wrap fraction â€” all pass. Live: all
-three hooks install and the game stays healthy, but like entries 2â€“4 the
-shell produces no motion calls to count in 20 s, so the shadow verdict
-is still to collect in a session that reaches gameplay.
+**Tests** in `test_motion.c` cover frame selection, midpoints,
+shortest-arc blending, root averages and the wrap fraction.
+At time and period 271 the root fraction is 1/269. The old
+weighted sum could change a constant 128 to 127. The sampler
+now returns an unchanged axis directly for equal endpoints.
+The fixture checks both signs under Watcom's chop mode.
 
-## 4. The vec batch â€” `0x4C52BC`â€¦`0x4C63DC`
+The hook thunk moves the blend factor into ECX for the C
+adapter. For the comparison call, the GOG routine still needs
+that word on the stack (`0x415090`, `ret 4` at `0x41511C`).
+A direct four-register call unbalanced the stack. The adapter
+now passes the bits in `stack[0]` through `ow_regs9_neutral`.
+See `test_regs.c` and the [interactive check](handoff.md#interactive-single-player-check)
+for the separate comparison using the original motion driver.
+
+## 4. The vec batch — `0x4C52BC`…`0x4C63DC`
 
 **Originals:** ten more helpers from the same math cluster:
 `atan2_fixed` (`0x4C52BC`, octant switch over the i16 table at
@@ -186,14 +199,14 @@ matrix at `0xF8D2E0`), the float vertex transforms `vec3_xform_f16`
 (`0x4C6110`) over the view globals at `0xF8D310`, `vec3_project`
 (`0x4C623C`, perspective divide into +0x14/+0x18/+0x30 of its vertex
 struct), and the four angle wraps (`0x4C6290`/`0x4C6324`/`0x4C63A4`/
-`0x4C63DC`, by Â±0xFFF steps into [âˆ’0x7FF, 0x7FE]).
+`0x4C63DC`, by ±0xFFF steps into [−0x7FF, 0x7FE]).
 
 **Replacement:** `src/hook/vec.c`, transcribed from the disassembly
 (atan2's cases and exact full-turn behaviour at the origin, the float
 transforms' product order, the projection's zero-z guard). The original
 `atan2` indexes outside its table for exact negative full turns, which
 its i16 inputs cannot produce; the replacement returns the quarter turn
-there instead, as its comment says. Trampolines steal 5â€“10 whole
+there instead, as its comment says. Trampolines steal 5–10 whole
 instruction bytes per site; float results are shadow-compared bitwise.
 
 **Tested:** offline (`test_vec.exe`): atan2 over 17 cases against libm
@@ -201,10 +214,10 @@ within the table quantum, global premultiply on a diagonal global,
 identity transforms, projection including the z==0 guard, and the wrap
 boundaries (2047 wraps round to itself, as in the original). Live: all
 ten hooks install next to the previous eight, the game stays healthy,
-and no shadow mismatch fired at the shell â€” the vec counters, like
+and no shadow mismatch fired at the shell — the vec counters, like
 entry 2's, await 3D traffic for their bulk verdict.
 
-## 6. The .ff archive batch â€” `0x4CD2D0`â€¦`0x4CD7C0`
+## 6. The .ff archive batch — `0x4CD2D0`…`0x4CD7C0`
 
 **Originals:** the pure half of the archive layer the whole game loads
 through: `ff_compare_names` (`0x4CD2D0`, a 4-byte-skip tail into the
@@ -215,9 +228,9 @@ handle in EDX, not EAX). The OS half (`ff_open` at `0x4CD344`) is still
 original. Layouts are as documented in
 [data-files](data-files.md): 44-byte entries `{u32 offset; char
 name[40]}` with a sentinel last, 16-byte handle slots, archive fields
-at +0x12Câ€¦+0x14C. Mapping this batch also settled what +0x12C is: a
+at +0x12C…+0x14C. Mapping this batch also settled what +0x12C is: a
 view pin count the direct-pointer accessors at `0x4CD6E8`/`0x4CD720`
-increment and decrement â€” `ff_close` is a no-op while it is nonzero.
+increment and decrement — `ff_close` is a no-op while it is nonzero.
 
 **Replacement:** `src/hook/ff.c`, transcribing the disassembly detail
 for detail: stricmp's unsigned folded-byte difference, bsearch's
@@ -227,7 +240,7 @@ skips 4 bytes on both sides), first-free-slot allocation with no
 de-duplication, `ff_read`'s all-or-nothing copy, `ff_seek`'s strict
 bounds (whence 0 and 1 cannot land on the end offset; whence 2 with
 offset 0 can), and `ff_close`'s exact field clearing with its OS calls
-injected â€” the proxy passes the same kernel32 imports the original
+injected — the proxy passes the same kernel32 imports the original
 calls (UnmapViewOfFile, CloseHandle, LocalFree, resolved from the
 exe's IAT), so the slot array the still-original `ff_open` allocated
 with LocalAlloc returns to the right heap.
@@ -245,16 +258,16 @@ can actually contain.
 against copies like the pure batches. `ff_read` writes the caller's
 buffer, so its audit is rollback-style: save the slot, run ours, hash
 the buffer (FNV-1a), restore the slot, run the original into the same
-buffer, compare return value, slot and hash â€” then restore and run
+buffer, compare return value, slot and hash — then restore and run
 ours once more so the replacement's result is what stands.
 `ff_close` is destructive and runs replacement-only, logging its
 first call instead of a shadow verdict.
 
-**Tested:** offline (`test_ff.exe`) â€” struct layouts against the
+**Tested:** offline (`test_ff.exe`) — struct layouts against the
 game's offsets, stricmp and bsearch edge cases (including duplicate
 landing and the num-0 no-compare path), open/read/seek over a
 synthetic 3-entry-plus-sentinel archive, close op order and pin gate
-through fake ops â€” all pass, alongside the five earlier suites. Live
+through fake ops — all pass, alongside the five earlier suites. Live
 (copied GOG install, 9 December 2026): unlike the 3D batches this one
 gets shell traffic immediately, because every shell screen loads its
 archive through these functions:
@@ -269,15 +282,15 @@ The game stayed healthy at the shell for the 25 s run. The 10,000-call
 summary awaits longer sessions, but this is the first batch with a
 three-digit live verdict against the originals it replaces.
 
-## 7. The ff neighbours â€” `0x4CD6CC`, `0x4CD6E8`, `0x4CD720`, `0x4CD852`
+## 7. The ff neighbours — `0x4CD6CC`, `0x4CD6E8`, `0x4CD720`, `0x4CD852`
 
 **Originals:** the rest of the archive layer's pure surface:
 `ff_close_entry` (edx handle; frees the slot, returns 1/0), the
 direct-pointer pair `ff_get_ptr` / `ff_release_ptr` (return
 `view + cursor + offset` and pin/unpin the view through +0x12C; their
 bound is `offset + size` against the next entry's absolute offset,
-looser than `ff_read`'s by the entry base â€” transcribed as-is), and
-`ff_tell` (entry-relative cursor or âˆ’1). A reference scan of the GOG
+looser than `ff_read`'s by the entry base — transcribed as-is), and
+`ff_tell` (entry-relative cursor or −1). A reference scan of the GOG
 exe (direct calls and address constants) finds no callers for the
 pointer pair or `ff_tell`: the game only ever uses the copying API,
 which is also why +0x12C stays zero in practice. `ff_close_entry` has
@@ -293,21 +306,21 @@ rolling `pin_count` back between the two runs, like `ff_read` rolls
 back its slot.
 
 **Tested:** offline in `test_ff.exe` (slot free/reuse, tell, pin
-counting, the loose bound pinned as a case) â€” all pass. Live: all
+counting, the loose bound pinned as a case) — all pass. Live: all
 nine ff hooks install, the shared counter again reaches `100 calls,
 0 mismatches` with the game healthy; of this batch only
 `ff_close_entry` can feature in that count, the other three being
-uncalled in the shipped game â€” their evidence is the offline suite
+uncalled in the shipped game — their evidence is the offline suite
 against the disassembly, stated plainly rather than padded.
 
-## 8. `ff_open` and `path_join` â€” `0x4CD344`, `0x4CEC10`
+## 8. `ff_open` and `path_join` — `0x4CD344`, `0x4CEC10`
 
 **Originals:** `ff_open` is the archive layer's OS half: it zeroes
 the pin count (so its opening `ff_close` really closes), copies the
 path into the archive's first 0x12C bytes, `LocalAlloc`s the handle
-slots, then tries an RCDATA resource of the path's name first â€” a
+slots, then tries an RCDATA resource of the path's name first — a
 resource that exists but locks to NULL fails outright, with no file
-fallback â€” and otherwise `CreateFileA` directly and through each
+fallback — and otherwise `CreateFileA` directly and through each
 `g_searchPaths` directory joined by `path_join`, maps the file
 read-only, and caches the entry count, `table = view + 4`, and the
 sentinel offset (total data size) at +0x14C. `path_join` is the
@@ -325,26 +338,26 @@ safety divergence: the path copy into the archive is fitted to its
 0x12C field (the original `lstrcpyA` is unbounded; the lookups use
 the caller's pointer either way), matching entry 6's truncation.
 
-**Tested:** offline in `test_ff.exe` â€” join fit/overflow boundaries
+**Tested:** offline in `test_ff.exe` — join fit/overflow boundaries
 and every `ff_open` branch over fake ops (alloc failure, resource
 hit and lock-NULL, direct and second-search-directory hits with the
 attempt sequence, all-miss, mapping and view failures with their
 close sequences, reopen-closes-first). Live: `ff_open` runs
 replacement-only (it cannot be shadow-run without opening everything
-twice) and logs each call â€”
+twice) and logs each call —
 
 ```
 owhook: ff_open("motion.ff", slots 1) -> 1
 owhook: ff shadow check: 100 calls, 0 mismatches
 ```
 
-â€” after which the shell kept loading through the archive our
+— after which the shell kept loading through the archive our
 `ff_open` mapped, with entries shadow-verified by entry 6's checks.
 `path_join` shadow-checks against a buffer copy and shares the ff
 counter. With this entry the whole `.ff` layer runs on replacement
 code; the only original code left in its call graph is kernel32.
 
-## 9. The shell archive wrappers â€” `0x4CE044`, `0x4CE058`, `0x4CE080`
+## 9. The shell archive wrappers — `0x4CE044`, `0x4CE058`, `0x4CE080`
 
 **Originals:** three small functions over the globals `g_ffCurrent`
 (`0xFA347C`), an unnamed flag at `0xFA3480`, and `g_shellArchive`
@@ -353,7 +366,7 @@ flag to 1; `ff_open_shell_archive` (23 callers, one per shell
 screen) opens into the shell archive and makes it current
 **whether the open succeeded or not**; `ff_close_shell_archive`
 closes it, clears current, and still sets the flag to 1. The flag
-is evidently "current was explicitly set", not a validity bit â€”
+is evidently "current was explicitly set", not a validity bit —
 transcribed, not reinterpreted.
 
 **Replacement:** `src/hook/ff.c`, globals passed in so the cores
@@ -366,16 +379,16 @@ failed open, and the flag after close). Live: all three install and
 the game stays healthy with the shared ff counter at 100 calls, 0
 mismatches; in the 25 s shell window no screen transition called
 the open/close wrappers, so their live evidence is so far install
-plus health â€” the `ff_open("motion.ff")` line in the same run came
+plus health — the `ff_open("motion.ff")` line in the same run came
 through a direct `ff_open` caller.
 
-## 10. `spt_keyword_id` â€” `0x4936A0`
+## 10. `spt_keyword_id` — `0x4936A0`
 
 **Original:** linear `strcmp` scan of the keyword table at
-`0x52A040` (87 entries Ã— 81 bytes: id byte, then name), returning
+`0x52A040` (87 entries × 81 bytes: id byte, then name), returning
 the id in AL or 0xFF. A reference scan finds **no callers** of the
-out-of-line copy â€” Phase 1 established the parsers inline the same
-loop â€” so this entry is the standalone API the later tokenizer work
+out-of-line copy — Phase 1 established the parsers inline the same
+loop — so this entry is the standalone API the later tokenizer work
 builds on, not live traffic. One transcription note: on the miss
 path the original writes only AL, leaving its last `strcmp` result
 in the upper bytes; the replacement returns the clean byte value,
@@ -386,12 +399,12 @@ in from the game so both sides read the same entries.
 
 **Tested:** offline over a synthetic copy of the table built from
 the real entries read out of the exe (first, duplicate-id `SELECT3D`
-â€” the table really repeats id 18 â€” last `END`, prefix/superstring/
+— the table really repeats id 18 — last `END`, prefix/superstring/
 case misses). Live: hooks cleanly; no calls in the 25 s shell
 window, consistent with zero call sites. The reachable prize is its
 sibling `spt_read_token` (399 call sites), next.
 
-## 11. `spt_read_token` â€” `0x493508`
+## 11. `spt_read_token` — `0x493508`
 
 **Original:** the shell scripts' tokenizer (399 call sites), driving
 the Watcom `fgetc`/`ungetc` at `0x4CDFEC`/`0x4CE02C` and classifying
@@ -400,7 +413,7 @@ like Watcom's own macros. Whitespace is bit 2; `;` comments to the
 newline and recurses (the return value is then forced to 1,
 whatever the recursion found); quotes copy verbatim; words start
 alpha/`_` and continue alnum/`_`/`.`; numbers start digit/`-`/`+`/
-`#` and continue digits only â€” so `3.14` lexes as `3`, an empty
+`#` and continue digits only — so `3.14` lexes as `3`, an empty
 token for the dot, then `14`, which the parsers are built around.
 The terminator is pushed back; any other leading character is
 consumed and yields an empty token. It reads only `fgetc`'s low
@@ -409,8 +422,8 @@ unterminated comment or quote at EOF never returns.
 
 **Replacement:** `src/hook/spt.c`, stream operations and the ctype
 table injected. The proxy binds the game's own `fgetc`/`ungetc` by
-address â€” text-mode CR and ^Z handling in their slow path included
-â€” and the game's table, so classification cannot drift from the
+address — text-mode CR and ^Z handling in their slow path included
+— and the game's table, so classification cannot drift from the
 original's. (`ungetc` here takes a *pointer* to the byte in EAX;
 the adapter honours that.)
 
@@ -421,11 +434,11 @@ comma-as-empty-token, comment recursion, quoted strings, EOF
 forms); a corpus cross-check in which the C core and the
 independent Python tokenizer in `tools/spt_tool.py` produced
 identical token streams for all 42 shipped `.SPT` scripts (16,286
-tokens, no differences); and a live run â€” `spt_read_token live
+tokens, no differences); and a live run — `spt_read_token live
 (first token "JUDD_T1")`, shell healthy, every screen script the
 session loaded parsed through the replacement.
 
-## 12. `atoi` â€” `0x4F396B`
+## 12. `atoi` — `0x4F396B`
 
 **Original:** the Watcom `atoi` the parsers call for every script
 integer (397 call sites): skip ctype-bit-2 whitespace, one optional
@@ -438,17 +451,17 @@ when the test fake was built, so classification is the original's
 in both). Shadow-checked on the full return value.
 
 **Tested:** offline signs, whitespace forms, early stop, and the
-wrap boundaries (`2147483648` â†’ INT_MIN, `9999999999` â†’
+wrap boundaries (`2147483648` → INT_MIN, `9999999999` →
 1410065407). Live: `atoi shadow check: 100 calls, 0 mismatches`
-inside the shell window â€” the second function, after the ff batch,
+inside the shell window — the second function, after the ff batch,
 to reach a three-digit live verdict without leaving the shell.
 
-## 13. The CRT string trio â€” `0x4CEF20`, `0x4CEEFB`, `0x5000D6`
+## 13. The CRT string trio — `0x4CEF20`, `0x4CEEFB`, `0x5000D6`
 
 **Originals:** Watcom's `strcmp`, `strrchr` and `strncpy` as linked
 into the exe (150, 20 and 40 call sites; the keyword scans in every
 parser run through `strcmp`). `strcmp` scans a dword at a time but
-its result is exact: âˆ’1, 0 or 1 by the first differing unsigned
+its result is exact: −1, 0 or 1 by the first differing unsigned
 byte (`sbb`/`or al,1`), with a same-pointer shortcut. `strrchr`
 also matches the terminating NUL. `strncpy` copies then zero-pads
 to the unsigned count and returns the destination.
@@ -462,24 +475,24 @@ unaudited).
 
 **Tested:** offline exact-result cases (sign of every comparison
 shape, NUL search, truncation without terminator, n=0). Live:
-`crt shadow check: 100 calls, 0 mismatches` â€” mostly the keyword
+`crt shadow check: 100 calls, 0 mismatches` — mostly the keyword
 scans re-verifying entry 10's table reads through the replacement
 `strcmp`.
 
-## 14. `tpc_load` â€” `0x4D3BE8`
+## 14. `tpc_load` — `0x4D3BE8`
 
-**Original:** adds a `.tpc` file's textures to `g_textures` (512 Ã—
-0x30-byte entries at `0x12888F8`, counters at `0x128E8F8`â€¦`904`).
+**Original:** adds a `.tpc` file's textures to `g_textures` (512 ×
+0x30-byte entries at `0x12888F8`, counters at `0x128E8F8`…`904`).
 With EDX 0 it first frees the tracked palette allocations
-(`0x4FEE5C`), zeroes the used entries and counters â€” before the
-magic/version checks, so a bad file still empties the table â€” and
+(`0x4FEE5C`), zeroes the used entries and counters — before the
+magic/version checks, so a bad file still empties the table — and
 returns the file timestamp; otherwise it appends and returns the
 first slot. Records are walked with no TIM-id or table-bounds
 check. Palette sharing is resolved in three passes documented in
 the source: the `+0x18` conversion flag (starts `!flag0x20`) moves
-from sharers to owners, then own-palette entries convert â€”
+from sharers to owners, then own-palette entries convert —
 through the tracked allocator at `0x4FEE24`, or in place on a 565
-display as `((c & 0x7FE0) << 1) | (c & 0x1F)` with pixel mode 9 â€”
+display as `((c & 0x7FE0) << 1) | (c & 0x1F)` with pixel mode 9 —
 unless Direct3D is enabled, which skips conversion entirely; a
 last pass fills sharers' palette pointers from their owners.
 
@@ -496,29 +509,29 @@ transfers, append vs clear returns, bad magic after a clear), and
 by corpus: in Direct3D mode (palettes stay file pointers) the
 filled tables match `tools/tpc_tool.py`'s independent parse field
 for field over all 37 loose `.tpc` files and all 118 `.tpc` entries
-inside the shipped `.ff` archives â€” 7,167 textures, no
+inside the shipped `.ff` archives — 7,167 textures, no
 differences. Live: installs cleanly and the shell stays healthy,
 but the shell loads no textures, so the first live call awaits a
-session that reaches a mission â€” stated plainly, like the other
+session that reaches a mission — stated plainly, like the other
 gameplay-gated batches.
 
-## 15. `world_load_ramps` and `file_read_into` â€” `0x4EC994`, `0x4CE6C8`
+## 15. `world_load_ramps` and `file_read_into` — `0x4EC994`, `0x4CE6C8`
 
 **Originals:** `file_read_into` is the game's whole-file reader
 (25 call sites): it forwards three flag words to the unified open
 at `0x4CE158` (archive-first lookup with search directories and
 insert-disc prompts; still original), then reads and closes
-through the current `.ff` archive when one is set, else the OS â€”
+through the current `.ff` archive when one is set, else the OS —
 re-checking `g_ffCurrent` and its flag at both points, since the
 open itself rewrites the flag. `world_load_ramps` reads the
 `.GPC` then `.RPC` file through it into the shared file buffer
 (`0xFA3470`), checks magic/version/limits (200 groups, 1000
-ramps, signed compares â€” a negative count slips through), stores
+ramps, signed compares — a negative count slips through), stores
 each count *before* its limit check, zeroes the unnamed field at
 world+0xB544 on the ramp half, and block-copies the full
 fixed-size data areas (0x1900 group bytes at +0x9C40, 0x9C40 ramp
 bytes at +0) through `*g_world`, while the counts go through the
-EAX world argument. Any failure prints "Error: â€¦ isn't a valid
+EAX world argument. Any failure prints "Error: … isn't a valid
 group/ramp file" (the group-count message says "ramp" too) and
 exits the process with -1; there is no error return.
 
@@ -533,7 +546,7 @@ adapter is a genuine 5-argument `__watcall` (verified against the
 compiler that its epilogue is `ret 4`), so its thunk is a plain
 call.
 
-**Tested:** offline over synthetic pairs and fake file ops â€” OS
+**Tested:** offline over synthetic pairs and fake file ops — OS
 vs archive branch selection including the flag-clear case, signed
 limit edges (200/1000 pass, 201/1001 fatal after the store,
 negative counts pass), all six fatal choices, copy regions. By
@@ -541,24 +554,24 @@ corpus, the loader's filled counts (and copy regions, where a file
 padded to full size makes them comparable) match
 `tools/ramp_tool.py` over all 34 shipped pairs (8,005 ramps, 749
 groups). Live: `file_read_into live (first "outwars.mlt" -> 0
-bytes)` â€” that file ships nowhere in the install, loose or
-archived, so 0 is the original's answer too â€” with the game
+bytes)` — that file ships nowhere in the install, loose or
+archived, so 0 is the original's answer too — with the game
 healthy and all shadow batches at their usual 100/0;
 `world_load_ramps` itself loads per-mission, so its first live
 call is gameplay-gated like entry 14's.
 
-## 16. `heightfield_point_test` â€” `0x50EE30`
+## 16. `heightfield_point_test` — `0x50EE30`
 
 **Original:** the opcode-15 collision grid's point query. Bounds
 are inclusive (a point exactly on origin+extent lands in the
 would-be next cell); the caller's coordinate shift (BL) adds to
 the grid's cell shifts at +0x18/+0x1A, the diagonal test runs at
 the sub-shifts +0x19/+0x1B with the x side optionally bit-inverted
-(flag byte bit 1), and each 20-byte triangle pair yields a 4Ã—i16
+(flag byte bit 1), and each 20-byte triangle pair yields a 4×i16
 plane per layer (presence in bit 0 of the bytes at +6/+0xE;
 constant terms at +0x10/+0x12). Grid flag +0x1C bit 0 stacks a
 second layer into the 0x28-byte cell record. Shift counts ride in
-CL, so they are taken modulo 32 â€” the transcription masks them
+CL, so they are taken modulo 32 — the transcription masks them
 the same way. A missing triangle zeroes the result but leaves
 that layer's output untouched, and the second layer is still
 tested.
@@ -569,29 +582,29 @@ sentinel-filled output planes, which makes write-vs-untouched
 part of the comparison. Its fifth argument rides the stack like
 entry 15's.
 
-**Tested:** offline over synthetic grids â€” both diagonal
+**Tested:** offline over synthetic grids — both diagonal
 orientations with and without the flip bit, cell addressing with
 and without the caller shift, inclusive edges and just-outside
 points, missing triangles on each layer, two-layer stride. Live:
 installs cleanly; collision queries are gameplay-only, so no
-calls in the shell window â€” the shadow verdict joins the queue
+calls in the shell window — the shadow verdict joins the queue
 for a mission session.
 
-## 17. The ground-query cluster â€” `0x4EBFEC`, `0x4EC14C`, `0x4EC378`, `0x4EC614`, `0x4EC6B4`, `0x4EC868`
+## 17. The ground-query cluster — `0x4EBFEC`, `0x4EC14C`, `0x4EC378`, `0x4EC614`, `0x4EC6B4`, `0x4EC868`
 
 **Originals:** `world_group_at` finds the ramp group containing a
 point (rotation by the group's sin/cos words when byte +0x1C is
 set; shapes rectangle / end-cut trapezoid / triangle by byte
 +0x1E; first containing group whose base height is within 0xA0
 below the point wins outright, otherwise the last containing
-group â€” or countâˆ’1, âˆ’1 when empty). `world_ground_at` starts from
+group — or count−1, −1 when empty). `world_ground_at` starts from
 the group base (32000 lower unless byte +0x1D is set) and tests
 its ramps: rectangles/triangles (`0x4EC378` with the bilinear
 height at `0x4EC614`) and annular sectors (`0x4EC6B4` with
 `0x4EC868`, angle measured through the already-replaced
 `atan2_fixed` with axes swapped, radius by the integer
 square-root loop). Each test static-checks the point, then
-sweeps to the next point (current + current âˆ’ previous), with a
+sweeps to the next point (current + current − previous), with a
 gateway through the previous frame's ramp (query word +0x20)
 when both heights are too high; accepted hits raise the ground
 and write the negated ramp normal and indices into the query.
@@ -604,16 +617,16 @@ against a copy of the 0x30-byte query record, under which the
 original's inner calls run its own code, so the comparison also
 covers the helpers.
 
-**Tested:** offline over a synthetic world â€” group preference and
+**Tested:** offline over a synthetic world — group preference and
 fallbacks including the empty world, rectangle accept, the
 below-ramp rejection, the swept accept via previous height
-(query byte +0x25 set), annular accept â€” and by corpus: 326
+(query byte +0x25 set), annular accept — and by corpus: 326
 group queries sampled across all 34 shipped worlds match an
 oracle built on `tools/ramp_tool.py`'s parse. Live both hooks
 install and the game stays healthy; the shadow verdicts await
 gameplay like the other collision code.
 
-## 18. `file_open` and `path_split_dir_name` â€” `0x4CE158`, `0x4CE0A4`
+## 18. `file_open` and `path_split_dir_name` — `0x4CE158`, `0x4CE0A4`
 
 **Original:** the unified open beneath `file_read_into`. It tries
 the current archive under the path's basename first (setting the
@@ -639,7 +652,7 @@ replacement code. `file_open` itself is hooked for its remaining
 direct callers and runs replacement-only (it consumes handles and
 archive slots), logging its first call.
 
-**Tested:** offline over a scripted file system â€” direct hits,
+**Tested:** offline over a scripted file system — direct hits,
 search order with type-5 skipping on and off, the prompt
 sequence (0x13, 0x13, 0x14/0x15 answered 2), silent vs disc-dialog
 failure incl. the size values left behind, archive hits and the
@@ -649,7 +662,7 @@ run through the replacement (`file_read_into live (first
 ships nowhere), game healthy, shadow batches at their usual
 100/0.
 
-## 19. `hierarchy_walk_named` â€” `0x4DFCE4`
+## 19. `hierarchy_walk_named` — `0x4DFCE4`
 
 **Original:** the generic hierarchy walker over the explicit
 stack globals (`0x12D6C74` frames of 0x18 bytes, depth at
@@ -657,7 +670,7 @@ stack globals (`0x12D6C74` frames of 0x18 bytes, depth at
 dispatches on opcode through the table at `0x4DFCAC`: mesh fixup
 (opcode 0, through `0x4E59C8`), group / LOD records / animation /
 translate / rotate / switch / pair / rescale child pushes,
-leaf arms for 6/7/10 and everything above 13 â€” opcode 15
+leaf arms for 6/7/10 and everything above 13 — opcode 15
 included, so heightfield children are not walked. The depth
 bookkeeping is exact and odd: dispatch stores the frame index
 back (the pop), push loops store the next write index at their
@@ -676,7 +689,7 @@ functions; the matrix work runs on the already-replaced
 rewrites the global stacks and, through the mesh fixup, mesh
 words.
 
-**Tested:** offline over synthetic trees â€” callback order across
+**Tested:** offline over synthetic trees — callback order across
 nested groups (root, inner group, its last child first, then
 back), group context propagation, mesh fixup order, translate and
 rescale position math (including the doubling direction of the
@@ -685,12 +698,12 @@ and the null-stack early return. Live: installs; unit/environment
 setup walks are gameplay-gated like the rest of the collision
 code.
 
-## 20. `dpc_fixup` and `mesh_relocate_textures` â€” `0x4DD470`, `0x4DD9C0`
+## 20. `dpc_fixup` and `mesh_relocate_textures` — `0x4DD470`, `0x4DD9C0`
 
 **Originals:** the post-load pointer fixup for a `.dpc`
 hierarchy. It works an explicit queue (the array at `0x12B2840`)
-depth-first â€” children are written over the slot being processed
-and counted up from it â€” relocating each pointer field as
+depth-first — children are written over the slot being processed
+and counted up from it — relocating each pointer field as
 `load_base + ((p - file_base) >> 2 << 2)` with the load base in
 the global at `0x12B3970`, dispatching per opcode through the
 table at `0x4DD430`, and stamping byte +1 with 0xFE so re-runs
@@ -706,7 +719,7 @@ slot word the caller passed is nonzero.
 address values exactly as the original does (on the 32-bit hook
 build the conversions are identities; a 64-bit standalone will
 want the base-relative form, noted in the source). Both
-functions are hooked and run replacement-only â€” a shadow run
+functions are hooked and run replacement-only — a shadow run
 would double-relocate. The model/environment setup wrappers
 that call the fixup stay original for now.
 
@@ -718,17 +731,17 @@ Python implementation built on `tools/dpc_tool.py`'s layout
 table produce byte-identical buffers for all 37 loose
 `structs/*.dpc` files and all 59 `.dpc` entries in `units.ff`
 (roots in order, texture slot 7). One genuine bug surfaced and
-died during testing â€” in the test harness, which ran the
+died during testing — in the test harness, which ran the
 relocator over an unfixed mesh. Live: installs cleanly; model
 setup is gameplay-gated.
 
-## 21. `model_dpc_setup` and `render_set_shift` â€” `0x422170`, `0x4DF84C`
+## 21. `model_dpc_setup` and `render_set_shift` — `0x422170`, `0x4DF84C`
 
 **Originals:** `render_set_shift` stores the shift to
 `0x52D218` and notifies `0x4EB5DC`, `0x505608`, `0x50EDBC` in
-order. `model_dpc_setup` checks the DCPM magic and version â€” a
+order. `model_dpc_setup` checks the DCPM magic and version — a
 bad file only raises the `0x4D9980` dialog and the setup ploughs
-on regardless â€” publishes the header shift, then per root:
+on regardless — publishes the header shift, then per root:
 relocates the root-list entry in place, and for roots whose
 special id is 0 or above 9 first allocates, links, registers
 and binds a structure part (the pool helpers at
@@ -747,20 +760,20 @@ logging first calls.
 
 **Tested:** offline op-sequence records (low-id vs part roots,
 id 0, bad magic and bad version continuing, zero roots,
-notify order aâ†’bâ†’c with the store first), and by corpus: the
+notify order a→b→c with the store first), and by corpus: the
 recorded decision log matches an oracle built on
 `tools/dpc_tool.py`'s parse for all 96 shipped model files
 (37 loose + 59 in `units.ff`), including which roots took the
 part path. Live: installs; unit setup is gameplay-gated.
 
-## 22. `environment_dpc_setup` â€” `0x4209A0`
+## 22. `environment_dpc_setup` — `0x4209A0`
 
 **Original:** the environment counterpart of entry 21. Four
 subsystem resets (`0x431DEC`/`0x431C58`/`0x416E70`/`0x41D6E0`),
 the loaded environment from `0x4DD428` into the globals at
-`0x64752C`/`0x647530`, the header shift published, then â€” only
+`0x64752C`/`0x647530`, the header shift published, then — only
 when the EAX argument passes a signed comparison against
-`0x33847421` and header field +0x1C is nonzero â€” that field
+`0x33847421` and header field +0x1C is nonzero — that field
 relocated and handed to `0x4DFA10`. Roots then follow entry
 21's pattern with three differences: the texture slot is
 always 0, parts also get field +0xF4 = `0xFFF06000`, and the
@@ -769,7 +782,7 @@ still original).
 
 **Replacement:** `src/hook/model.c`; the resets, loader and
 extra setup are ops bound to the originals, everything else
-reuses entries 19â€“21.
+reuses entries 19–21.
 
 **Tested:** offline op-sequence records for both argument
 classes (extra pointer null vs relocated, zero-field), the
@@ -778,7 +791,7 @@ the same code path the entry-21 corpus covered over all 96
 shipped model files. Live: installs; environment load is
 gameplay-gated.
 
-## 23. The environment walk callback â€” `0x420B00`
+## 23. The environment walk callback — `0x420B00`
 
 **Original:** the per-id dispatch entries 19, 21 and 22 walk
 with. After the `0x490388` gate (nonzero skips the node) it is a
@@ -798,22 +811,25 @@ source), and every arm transcribes its call sites in register
 terms through one injected call op; the proxy trampolines each
 callee by address with its true `__watcall` arity. The
 simulation mis-attributed one fallthrough arm (id 0xFA1's
-word-conditional spawn at `0x421805`) in its first pass â€” an
+word-conditional spawn at `0x421805`) in its first pass — an
 offline test caught it against the disassembly and the
 extractor was fixed for shared-compare double branches;
 fallthrough arms were then spot-checked by hand.
 
-**Tested:** offline over a recording call op â€” the gate, the
+**Tested:** offline over a recording call op — the gate, the
 id-1 one-shot, part chains with their field writes, trampoline
 families, the `0x431DA0` byte write, plain and sound-fed spawns
 including the sign-extended lookup result, the `0xFA1`
-word-conditional spawn, and no-op ids. Live: installs, and the
-entry-19/21/22 walks now end in replacement code at every
-level; actual environment callbacks remain gameplay-gated.
+word-conditional spawn and no-op ids. `test_envcb.c` checks
+the node pointer and distinct ids 6000, 6010 and 6020. At
+`0x4215A6` the 6010 branch enters `0x421454` directly, so
+`0x4726D8` receives 6010 in EAX. Entering at `0x42144F`
+instead overwrote it with 6000. Only 6010 reaches `0x44272E`
+to fill the 42 icon descriptors at HUD +0x194C.
 
-## 24. The structure-part pool â€” `0x4CC988`, `0x4CC850`, `0x4CC83C`, `0x4CC9D0`, `0x4CCA30`, `0x435970`, `0x4843DC`
+## 24. The structure-part pool — `0x4CC988`, `0x4CC850`, `0x4CC83C`, `0x4CC9D0`, `0x4CCA30`, `0x435970`, `0x4843DC`
 
-**Originals:** the pool entries 21â€“23 allocate through. 196
+**Originals:** the pool entries 21–23 allocate through. 196
 records of 372 bytes at `0xF90024` counted at `0xFA1CF4`
 (`part_alloc` returns NULL at capacity), each initialized by
 `part_init` with two copies of the 12-dword template at
@@ -836,7 +852,7 @@ internal part calls now route to these cores; each helper is
 also hooked for its other callers. All replacement-only (they
 mutate shared pools and lists).
 
-**Tested:** offline over a fake pool â€” stride and the 196 cap,
+**Tested:** offline over a fake pool — stride and the 196 cap,
 the init field map including which template words the zero
 list overwrites (two early test expectations died against the
 disassembly here, in the harness), head linking order, the
@@ -845,7 +861,7 @@ byte-only field-C setter, high-word unit counting, and the
 game stays healthy; allocations themselves are unit-setup
 traffic and remain gameplay-gated.
 
-## 25. The mission file plumbing â€” `0x482810`, `0x48288C`, `0x48289C`, `0x48B378`, `0x48B3D8`â€¦
+## 25. The mission file plumbing — `0x482810`, `0x48288C`, `0x48289C`, `0x48B378`, `0x48B3D8`…
 
 **Originals:** `mission_alloc_buffer`/`mission_free_buffer`
 (malloc/free of the 0x5DC0-byte .mis buffer through
@@ -853,7 +869,7 @@ traffic and remain gameplay-gated.
 `mission_read_file` (builds `MISN\`/`NETMISN\` + name + ".mis"
 in a stack buffer, reads it whole with entry 15's reader at
 flags 1/1/1, stores the size at `0x9FF61C`, returns the size
-with its low byte replaced by `size >= 1` â€” a `setge al`
+with its low byte replaced by `size >= 1` — a `setge al`
 artifact transcribed exactly), the six path builders after
 `mission_load_world` (fixed output buffers, `MISN\` vs
 `NETMISN\` by `net_game_active`), and `mission_load_world`
@@ -875,15 +891,15 @@ entry 18's open core, still correctly answering 0. Mission
 loads proper are gameplay-gated; `mission_load` /
 `mission_load_entities` (the .mis parsers) remain.
 
-## 26. `mission_load` â€” `0x482C30`
+## 26. `mission_load` — `0x482C30`
 
 **Original:** the header + environment half of the .mis parser
 (the body half is `mission_load_entities`). After
-`mission_reset_state` it reads the version string â€”
+`mission_reset_state` it reads the version string —
 "Mission Builder v1.8" or v1.9, anything else loads string
-0x6E8C, shows it with MessageBoxExA and returns 0 â€” then the
+0x6E8C, shows it with MessageBoxExA and returns 0 — then the
 Builder's Multi-Player, Unit Stats and General pages and the
-Atmosphere/Map pages into their globals (`0xA01988`â€¦), with the
+Atmosphere/Map pages into their globals (`0xA01988`…), with the
 file-name fields' extensions stripped at the last dot. The time
 limit is scaled by 1,000,000 when nonzero (and a flag byte set),
 the mission-start global becomes `(value byte == 2)`, and the
@@ -896,7 +912,7 @@ bytes with every global destination in an explicit struct
 (the atmosphere block is taken as the A031C4-based field area
 it lands in). Two documented non-reproductions: the 5 garbage
 bytes the original copies after game_options (a spilled-byte
-struct read â€” only the byte is stored here), and the file is
+struct read — only the byte is stored here), and the file is
 read with the same none-of-it-bounds-checked trust as the
 original. The string load and message box are ops.
 
@@ -908,7 +924,7 @@ gameplay/menu-gated. `mission_load_entities` (triggers,
 actions, nav points, objects, units, pickups) is the remaining
 parser half.
 
-## 27. `mission_load_entities` â€” `0x483258`, `unit_orders_parse` â€” `0x4829C8`
+## 27. `mission_load_entities` — `0x483258`, `unit_orders_parse` — `0x4829C8`
 
 **Original:** the body half of the .mis parser. It re-reads the
 header and environment `mission_load` already consumed (the
@@ -917,12 +933,12 @@ output), then: five text lines at `0xA015DC` (0x81 apart); flag
 and counter values (labels dropped); triggers as 0x14 records
 (kind byte + 4 ints) and actions as 0x18 records (trigger index,
 kind byte, 4 ints) with a running kind-6 tally; nav points scaled
-by 32; objects â€” name stripped at the last dot into `0x9FF764`,
+by 32; objects — name stripped at the last dot into `0x9FF764`,
 positions scaled by 32 at `0xA01864`, then per type: `0xAF1`
 player_start is only recorded (position to `0xA03808`, flag byte
 `0xA03875` = 1), `0xAFA`/`0xAFB` go to `ctf_flag_create` (index
 0/1), `0xAF2` to `cyball_create`, everything else to
-`object_create` â€” all with a zero angle-word triple (the game
+`object_create` — all with a zero angle-word triple (the game
 converts the file angles to 12-bit words on the stack and then
 does not use them here); units, created through `unit_create`
 (squad-size byte in EBX solo, net byte in multiplayer; side and
@@ -942,31 +958,32 @@ zeroing the objective dwords at `0xA0319C` and writing
 path skips the unit's orders without consuming them in the
 original (desyncing its cursor); per docs/handoff.md the
 replacement always consumes the orders block instead, landing
-them in the scratch block â€” a deliberate divergence.
+them in the scratch block — a deliberate divergence.
 
 **Replacement:** `src/hook/mission.c` (`ow_mission_load_entities`,
 `ow_unit_orders_parse`), globals in `ow_entities_globals`, the six
 game calls (`unit_get`, `unit_create`, side-ops, the three object
 spawns, `pickup_create`, finalize) as ops; orders also hooked
-standalone at `0x4829C8`. One deliberate divergence: the name copy
-into the unit is capped at 31 chars exactly as the game's forced
-NUL does, but through an explicit `name[31] = 0`.
+standalone at `0x4829C8`. The name copy into the unit is capped
+at 31 chars through an explicit `name[31] = 0`. The player path
+also consumes orders into scratch on a failed create, keeping
+the stream aligned and avoiding a lookup of unit -1.
 
 **Tested:** offline synthetic bodies covering solo and player-
 spawn units, a player_start object, order kinds 0 and 3, and the
 pickup ranges; and by corpus: the dump's counts, creates,
 pickups, kind-6 tally and first records of every table match
 `tools/mis_tool.py`'s independent decode on all shipped `.mis`
-files (876 units, 1252 orders). Live: installs and the game stays
-up at the shell; an actual mission load is gameplay-gated. The
-parser is now fully replaced; `mission_start` (`0x48B728`) is the
-next mission-side function.
+files (876 units, 1252 orders). The failure fixtures cover both
+creation paths and check that pickups remain aligned. See the
+[interactive check](handoff.md#interactive-single-player-check)
+for a normal launch of `ia01`.
 
-## 28. `mission_start` â€” `0x48B728`
+## 28. `mission_start` — `0x48B728`
 
 **Original:** the launch sequence, a pure orchestrator of about
 fifty calls (ends `0x48BA40`, no direct in-binary callers). Seven
-reset calls and a startup-callback store (`0x4CCAF8` â†
+reset calls and a startup-callback store (`0x4CCAF8` ←
 `0x44425C`); the file chain `mission_alloc_buffer`,
 `mission_read_file(setup+0x40, net ? 1 : 0)`,
 `mission_load_entities`, `mission_free_buffer`; fog from the
@@ -979,11 +996,11 @@ display +0x6C store, `settings_load`, `mission_load_assets`
 (empty-string EDX), `units_load` (EAX 0), `g_world = 0x64B5FC`,
 ramp-count clear, `STRUCTS\<env>.RPC` / `.GPC` sprintfs into
 `0xA04120`/`0xA040A0` and `world_load_ramps`; the environment
-name remapped oasis05â†’oasis04 / oasis04â†’oasis07 for the sound
+name remapped oasis05→oasis04 / oasis04→oasis07 for the sound
 calls (state at `[0xA045A4]`, words from world+0x3BD4/6, the byte
-at world+0x30B4 copied to `0xF8C2D0`); `mission_load_text`'s
+at world+0x30B4 copied to `0xF8C2D0`), `mission_run`'s
 return byte to `setup+0x5D`; then a second display pass
-(`ddraw_init` with ECX 0x10, `display_set_mode` 640Ã—480Ã—16) and
+(`ddraw_init` with ECX 0x10, `display_set_mode` 640×480×16) and
 the network field written 3, then 1, each time followed by
 `net_session_update` on `g_net`.
 
@@ -999,17 +1016,17 @@ globals struct (it returns a constant).
 
 **Tested:** offline with logging fakes: the full 46-step call
 sequence with arguments, the float clamp write-back, both ramp
-paths, the oasis05â†’oasis04 remap reaching the sound load, and
+paths, the oasis05→oasis04 remap reaching the sound load, and
 the setup/world byte stores. Live: installs; the function runs
 only on an actual mission launch, which is gameplay-gated.
 
-## 29. `trigger_match` â€” `0x485B98`, `trigger_fire` â€” `0x485B20`, `action_run` â€” `0x484F30`
+## 29. `trigger_match` — `0x485B98`, `trigger_fire` — `0x485B20`, `action_run` — `0x484F30`
 
 **Original:** the mission script engine's consuming half.
 `trigger_match` compares a stored trigger against an event
 packet of the same layout: kinds must match (kind > 6 always
-matches), then per kind â€” ranged event tests on the b/c fields
-(event codes 1â€“3 return 2 for strict-less, 1 for equal; other
+matches), then per kind — ranged event tests on the b/c fields
+(event codes 1–3 return 2 for strict-less, 1 for equal; other
 codes compare equal), the counter test selected by the trigger's
 own b (8 ==, 9 event < trigger, 10 event > trigger), time
 triggers (d == 1 means spent, c == 1 is the countdown equality,
@@ -1018,10 +1035,10 @@ percentage kind (`event a <= trigger a`). `trigger_fire` runs
 every action pointing at the trigger, starts its queued orders
 (`orders_on_trigger`), and marks time triggers spent.
 `action_run` dispatches on the stored kind byte: multi-media
-(voice clips, the 19-entry effects table â€” nuke/bombs latches,
+(voice clips, the 19-entry effects table — nuke/bombs latches,
 sound events, lightning and force-field state writes, take-mines
 and jet field clears on player 0's record, positional sounds
-through the `0xFA265C` id slot â€” or text, from the mission text
+through the `0xFA265C` id slot — or text, from the mission text
 lines or resource strings 29990+p0, with `%<byte>` substitution
 from the dword table at `0xA0197C`); model actions are ignored;
 unit commands go to the activate/kill/flag/item/join helpers by
@@ -1046,14 +1063,14 @@ recursion, `player_record` folded into a base pointer (it is
 by hand. Documented divergences: for a flag action whose op is
 neither set nor clear the original broadcasts a packet whose
 code field is uninitialised stack; the replacement sends 0.
-`hud_show_text`'s EDX is forwarded as observed at each call site
+`hud_broadcast_text`'s EDX is forwarded as observed at each call site
 (0x25 on the text paths, where the original passes the strrchr
 argument through; 0 where the original passes CRT-clobbered
 register state).
 
 **Tested:** offline: the match matrix across kinds (ranged
 2/1/0, counter tests, spent/reached time, percentage), a
-flagâ†’counter cascade and a counterâ†’voice cascade through
+flag→counter cascade and a counter→voice cascade through
 `trigger_fire`, countdown arithmetic, the nuke-flag and
 sound-event effects, `%` substitution, the switch write, bonus
 self-disable, and the solo completed-mission sequence. Live:
@@ -1061,7 +1078,7 @@ installs; firing is gameplay-gated. `triggers_update`
 (`0x4843FC`), the per-frame evaluator that feeds this engine, is
 next.
 
-## 30. `triggers_update` â€” `0x4843FC`
+## 30. `triggers_update` — `0x4843FC`
 
 **Original:** the per-frame mission update. While the objective
 block's running byte (`0xA031A4`, set by the loader tail) is
@@ -1069,7 +1086,7 @@ nonzero it only refreshes the last-timestamp and returns.
 Otherwise it advances the objective clock (`0x4CC318` deltas
 clamped at zero into `0xA0319C`, elapsed seconds in `+0xC`), then
 runs the timed effects that `action_run`'s effects arm: the nuke
-(`0xA03910` â€” creates its handle through `0x4E7020`, tracks the
+(`0xA03910` — creates its handle through `0x4E7020`, tracks the
 player through `0x4E71DC`/`0x4E723C` with a piecewise level,
 damages via the player vtable slot +8 past 0x78 and queues
 mission-failed between 0x78 and 0xF0, spark particles and sounds
@@ -1078,14 +1095,14 @@ rand-scattered explosions, disarming past 0xB4), lightning and
 force fields over four shared slots (timers at `0xA03BC0`, bolt
 geometry at `0xA03BD0` stride 0x44, live flags at `0xA03CE0`
 stride 0xEC, slot cycle at `0xA04090`; respawns pick point pairs
-from the const tables at `0x5299FC` / `0x529A74` â€” force fields
+from the const tables at `0x5299FC` / `0x529A74` — force fields
 gated on the first `0x529A9C` height within 100 above the
 player's z/32 whose counter is below 2, with the 0x99 positional
 sound while any slot is live), and comets (`0x486F60` at 1-in-16
 per frame). It finishes with the mission countdown (display
 through `0x437420`, expiry clearing the flag and broadcasting
 the `{5,0,0,1,0}` packet) and, on each elapsed-second change, a
-`{5, minutes, seconds}` broadcast â€” both through the same
+`{5, minutes, seconds}` broadcast — both through the same
 scan/match/fire loop the flag and counter actions inline.
 
 **Replacement:** `src/hook/mission.c` (`ow_triggers_update`)
@@ -1110,7 +1127,7 @@ only runs in-mission, which is gameplay-gated. With this, the
 whole mission load-and-script chain from `mission_start`
 through the trigger engine is replaced.
 
-## 31. Unit order/flag helpers â€” `0x4117F0`, `0x41427C`, `0x414620`, `0x4146A0`, `0x4146F4`, `0x414774`
+## 31. Unit order/flag helpers — `0x4117F0`, `0x41427C`, `0x414620`, `0x4146A0`, `0x4146F4`, `0x414774`
 
 **Original:** the helpers the action engine drives.
 `unit_get` is `0x530014 + index*0xE8` over the live unit array
@@ -1118,8 +1135,8 @@ through the trigger engine is replaced.
 the byte at +0x39 and first member as the word at +0x3C, orders
 at +0xA8 in the loader's packed form). `orders_on_trigger`
 scans each unit's orders from the last for the fired trigger;
-the first match â€” unless it is already the current order
-(byte +0xA7) â€” zeroes the order timers (+0x98/+0xA0), becomes
+the first match — unless it is already the current order
+(byte +0xA7) — zeroes the order timers (+0x98/+0xA0), becomes
 current, and wakes the squad through the bounds-checked table
 at `0x71B878` (`0x453450`: byte +0x46 clear, +0x169 set). The
 flag setters find the last live unit with the given `.mis` index
@@ -1133,8 +1150,8 @@ thirds the words at +0x20/+0x22. `unit_join_player` sets
 `ow_unit_set_invulnerable`, `ow_unit_set_unarmed`,
 `ow_unit_set_wounded`, `ow_unit_join_player`; all hooked), pure
 table walks over the batch-31 globals with no ops. Loose ends
-in this cluster â€” `unit_activate`, `unit_kill`,
-`unit_give_item` â€” are deferred to the next batch.
+in this cluster — `unit_activate`, `unit_kill`,
+`unit_give_item` — are deferred to the next batch.
 
 **Tested:** offline over a fake live array: stride and bounds,
 last-match-wins order start with squad wake bytes, the
@@ -1142,7 +1159,7 @@ already-current no-op, last-index-match squad scoping for the
 flag bytes, the wounded thirding on both words, and the join
 flag. Live: installs; unit actions are gameplay-gated.
 
-## 32. `unit_activate` â€” `0x4143E0`, `unit_kill` â€” `0x414364`, `unit_give_item` â€” `0x474830`, `unit_release_link` â€” `0x453490`, `unit_spawn_pos` â€” `0x413E50`
+## 32. `unit_activate` — `0x4143E0`, `unit_kill` — `0x414364`, `unit_give_item` — `0x474830`, `unit_release_link` — `0x453490`, `unit_spawn_pos` — `0x413E50`
 
 **Original:** the heavier unit commands behind action kind 2.
 Activate marks the unit live (+0x40), and when the +0x3F byte is
@@ -1154,8 +1171,8 @@ slot-owner bytes at `0x533AD4` are freed to 0xFF, the parent's
 unit's current order and timers, wakes the squad, refreshes the
 stored position, and spawns every member: `0x452244` model
 setup, the vtable +0x34 call, a formation position from
-`unit_spawn_pos` (distance by parent model id â€” 0x3C0, or 0x640
-for models 0x410/0x424, 0x1900 for 0x4B0/0x514/0x1394/0x13A4 â€”
+`unit_spawn_pos` (distance by parent model id — 0x3C0, or 0x640
+for models 0x410/0x424, 0x1900 for 0x4B0/0x514/0x1394/0x13A4 —
 through `0x4335E4` on the facing byte, plus the parent's
 position), the two link words when linked, a kind-0x15 particle
 and the 0x61 positional sound. Kill calls the vtable +0x30 slot
@@ -1178,12 +1195,12 @@ id), kill skipping dead members, and give-item hitting only
 active players. Live: installs; unit commands are
 gameplay-gated.
 
-## 33. `player_give_item` â€” `0x473B9C`
+## 33. `player_give_item` — `0x473B9C`
 
 **Original:** the inventory grant behind `unit_give_item`
 (which, as noted in entry 32, ignores its unit argument and
 grants to every active player). Item ids compare as unsigned
-16-bit: `0xA28` health â€” refused at full, otherwise current
+16-bit: `0xA28` health — refused at full, otherwise current
 plus half the maximum clamped (words at record +0x20/+0x22);
 `0xA32` the same shape for armor (+0x4604/+0x4606, negative
 current first zeroed); `0xA46`/`0xA50` write the timed fields
@@ -1210,18 +1227,19 @@ remote (silent) armor path, weapon gate closed/open, unknown
 ids, and the 0xA50 field. Live: installs; pickups are
 gameplay-gated.
 
-## 34. `units_load` â€” `0x48C6A8`
+## 34. `units_load` — `0x48C6A8`
 
 **Original:** the asset load `mission_start` runs after the
 entity parse. The environment model's `.tpc` (name from the
 world struct, or the EDX argument when AL is set, extension
 swapped in place; `STRUCTS\` prefix unless AL) is read at the
 `0xB8472C` cursor and fed to `tpc_load` (append 0), its `.dpc`
-read at `0xA0472C`, then `0x47ADC0`, `0x4F31E8`, the five-stack
-`0x4E1444` setup call, `0x4E13A0` and
+read at `0xA0472C`. The result of `0x47ADC0` goes to `0x4F31E8`
+in EAX with EDX = 4096. At `0x48C864` the setup for `0x4E1444`
+passes six stack words (callee returns with `ret 0x18`). Next come `0x4E13A0` and
 `environment_dpc_setup` on the texture result. Every model
 file (world +0x13C/+0x144) then every unit file (+0x140/+0xAA4,
-after `units.ff` opens on a stack archive and becomes current)
+after `0x4CD344` opens `units.ff` with EDX = filename and EBX = 1 on a stack archive that becomes current)
 repeats the pattern: probe (`0x4CE674`), read `.tpc`,
 `tpc_load` with a rising append counter, read `.dpc`,
 `model_dpc_setup`; both cursors advance by the read sizes and
@@ -1248,7 +1266,7 @@ append counters, cursor arithmetic, and the tail registration
 cleared. Live: installs; the load runs on mission launch,
 which is gameplay-gated.
 
-## 35. Fog setters â€” `0x4E7DB4`, `0x4E7DF0`, `0x4E7E84`, `0x4E7EA0`, `0x4E7EA8`, `0x4E7F2C`
+## 35. Fog setters — `0x4E7DB4`, `0x4E7DF0`, `0x4E7E84`, `0x4E7EA0`, `0x4E7EA8`, `0x4E7F2C`
 
 **Original:** the fog state `mission_start` drives. Colour
 bytes land at `0x52D2A8` with the packed dword at `0x52D2AC`
@@ -1260,7 +1278,7 @@ then booleanises the render-mode query (`0x4F0A24`): zero runs
 only the software sink (`0x4F9974`, `0x4F9A60`, `0x4F9984` with
 the `0x4CDF84` round-to-nearest of the float, `0x4F9A90`);
 nonzero runs the software sink and the Direct3D update on the
-display device (`0x4F0CE8`, `0x4F0D0C`, `0x4F0CB4`) â€” with the
+display device (`0x4F0CE8`, `0x4F0D0C`, `0x4F0CB4`) — with the
 mode queried two or three times per call, as written.
 
 **Replacement:** `src/hook/world.c` (`ow_fog_set_enabled`,
@@ -1277,15 +1295,15 @@ the mean division, and round-half-to-even at 2.5/3.5. Live:
 installs; fog applies on mission load, which is
 gameplay-gated.
 
-## 36. Settings â€” `0x46D580`, `0x46D6B8`, `0x46D7A8`, `0x46D844`, `0x46D8D8`
+## 36. Settings — `0x46D580`, `0x46D6B8`, `0x46D7A8`, `0x46D844`, `0x46D8D8`
 
 **Original:** `settings_load` opens the registry key (returning
 1 when it will not open), reads Delta Side, Detail Level,
-Resolution Index (default mode-countâˆ’1) and Fog Enabled
+Resolution Index (default mode-count−1) and Fog Enabled
 (default 1) into `0x7207E4`.., clamps the resolution against a
 fresh mode count, selects it (`0x4EED0C`), runs `0x4E11B0` with
-the delta side, dispatches the stored detail value (2 â†’
-level 0, 1 â†’ level 1, 0 â†’ level 2), and gates fog on the world
+the delta side, dispatches the stored detail value (2 →
+level 0, 1 → level 1, 0 → level 2), and gates fog on the world
 fog byte AND Fog Enabled. `settings_save` first refreshes Delta
 Side from the mode table (`0x4E1194`, index 0), then writes the
 12-byte Menu Options blob over the three settings dwords and
@@ -1310,14 +1328,14 @@ refresh of Delta Side, and the open-failure return. Live:
 installs; settings run on the shell/options path (the startup
 probe is the file layer only).
 
-## 37. `pickup_create` â€” `0x46DDA8`, `countdown_display` â€” `0x437420`, `mission_reset_state` â€” `0x482B54`
+## 37. `pickup_create` — `0x46DDA8`, `countdown_display` — `0x437420`, `mission_reset_state` — `0x482B54`
 
 **Original:** three small state writers. Pickups append
 148-byte records at `0x721158` under the word count at
 `0x7210D0` (capped at 64): the scaled position, |visible| << 5
 with the range's sign kept as the hidden byte at +0x91,
 |collision| << 5, the item id, a category pointer
-(`0x7210D6 + category*8`, categories 0â€“5 for items
+(`0x7210D6 + category*8`, categories 0–5 for items
 0x9C4/0x9CE/0x9D8/0x9E2/0xA28/0xA32 and 6 for everything else),
 a live byte and the pre-increment sequence byte.
 `countdown_display` stores minutes, seconds and a visible flag
@@ -1339,23 +1357,23 @@ pointer, sequence, the 64 cap), the countdown triple, and the
 reset sweep including the release call and trigger param
 zeroing. Live: installs; all three are gameplay-gated.
 
-## 38. `heightfield_cell_ray_test` â€” `0x4CB48C`
+## 38. `heightfield_cell_ray_test` — `0x4CB48C`
 
 **Original:** the per-cell half of `hierarchy_raycast`,
 working entirely in the ray scratch block at `0xF8FF94` (cell
 pointer, integer u/v bounds, eight floats, grid pointer, with
 t and the hit triangle written back at +0x18/+0x1C). Each
-present triangle forms A = (f0+f1+f2) + hÂ·4096 and
-B = hÂ·4096 + Î£ dir_iÂ·f_iÂ·w_i in the x87's exact accumulation
+present triangle forms A = (f0+f1+f2) + h·4096 and
+B = h·4096 + Σ dir_i·f_i·w_i in the x87's exact accumulation
 order (coefficients from the record words, constants at
-+0x10/+0x12); A < 0 or B â‰¥ 0 misses. t = A/(Aâˆ’B) maps to
++0x10/+0x12); A < 0 or B ≥ 0 misses. t = A/(A−B) maps to
 cell-local u/v through fistp, then bounds and the shifted
 diagonal test (opposite inequalities per triangle, grid
 shifts at +0x19/+0x1B, flag bit 1 flips the u side) decide.
 Hits record the triangle base and t. The second layer (grid
 +0x1C bit 0, cell +0x14) runs only when the first produced no
-hit or its first triangle is absent â€” a bounds or diagonal
-miss in its first triangle exits outright â€” and replaces the
+hit or its first triangle is absent — a bounds or diagonal
+miss in its first triangle exits outright — and replaces the
 recorded hit when nearer or equal.
 
 **Replacement:** `src/hook/heightfield.c`
@@ -1369,13 +1387,13 @@ round-to-nearest-even.
 
 **Tested:** offline over synthetic records: first- and
 second-triangle hits (exact t bits and recorded cell), the
-plane miss on B â‰¥ 0, and a nearer second-layer replacement.
+plane miss on B ≥ 0, and a nearer second-layer replacement.
 Live: installs shadow-checking; verdict counts accumulate in
 the log during play (collision queries are gameplay-gated from
 the shell). `hierarchy_raycast` itself, which fills the scratch
 block and DDAs the grid, remains.
 
-## 39. `hierarchy_raycast` â€” `0x4C8FD0`
+## 39. `hierarchy_raycast` — `0x4C8FD0`
 
 **Original:** casts the fixed-point segment (origin in ECX,
 end in EBX, node on the stack, ret 0xC) through the model
@@ -1386,7 +1404,7 @@ origin dwords; the direction is normalized to 4.12 by the
 rounded integer length (kept at `0xF8F948`). A 0x30-stride
 queue at result+0x34 (depth at `0xF8F944`, push `0x4C6990`)
 walks child records by type byte (jump table `0x4C8F90`):
-sphere-tested children enqueues (types 1â€“5, 9, 11, 12, with
+sphere-tested children enqueues (types 1–5, 9, 11, 12, with
 the scale-rescale against the queue entry's +0x28), the box
 slab test (type 8: planes from both matrices, crossing axes,
 minimum t, face checks, normal back-transformed through the
@@ -1405,19 +1423,19 @@ by VA, the queue push and the three dword getters
 (`0x4CC82C`/`0x4CC834`/`0x4DF86C`) fold into globals. Two
 documented divergences: local +0x170 (read by types 3/9 as a
 vector base) is never written in the original before those
-reads â€” the replacement zero-initializes the frame and falls
+reads — the replacement zero-initializes the frame and falls
 back to the queue entry there; and the force-field sound
 height in the DDA keeps its slot value as written.
 
 **Tested:** offline smoke only (identity transform path:
 result block cleared, rounded length stored). The queue,
 handler and DDA paths are transcribed but not yet exercised
-offline â€” this is the largest single replacement so far and
+offline — this is the largest single replacement so far and
 the honest next step is a shadow-check harness like the cell
 test's once a mission can be driven headlessly. Live:
 installs; collision casts are gameplay-gated from the shell.
 
-## 40. Object spawning â€” `0x42244C`, `0x422754`, `0x422CFC`
+## 40. Object spawning — `0x42244C`, `0x422754`, `0x422CFC`
 
 **Original:** `object_create` appends to the 12-byte record
 table at `0x647578` under the count at `0x6476F8` (full at
@@ -1428,7 +1446,7 @@ third dword cleared, and the old count returned. The three
 phases re-read the node pointer from the record each time.
 `ctf_flag_create` stashes position and angles per team
 (`0x6476FC`, `0x647714`), spawns 0xAFA/0xAFB the same way
-(blue writes its index â€” zero â€” to node +0xC through ECX, red
+(blue writes its index — zero — to node +0xC through ECX, red
 writes immediate 0), and records the slot at
 `0x647724 + index*4`, including -1 when full; out-of-range
 indices return the incoming EAX untouched. `cyball_create`
@@ -1446,7 +1464,7 @@ position/angle stores, flag stash and slot, cyball tail
 writes, and the full-table -1. Live: installs; spawning is
 gameplay-gated.
 
-## 41. `blow_tower` â€” `0x427B88`, `destroy_all_structures` â€” `0x427FF8`
+## 41. `blow_tower` — `0x427B88`, `destroy_all_structures` — `0x427FF8`
 
 **Original:** the two remaining action-effect entries.
 `blow_tower` seeds the burst state at `0x647904` (0, 0, 0x60)
@@ -1468,7 +1486,7 @@ word, the full blow sequence with an odd rand bit (kind 2),
 the field drop and sound, the per-record destroy calls and
 flag bytes. Live: installs; effects are gameplay-gated.
 
-## 42. `unit_create` â€” `0x412CC0`
+## 42. `unit_create` — `0x412CC0`
 
 **Original:** fills the next live unit record (0x530014,
 stride 0xE8; -1 at 0x40 live units): type dword, mission index
@@ -1476,15 +1494,23 @@ and slot bytes, the class byte at +0x38 from a 36-entry
 type-id table in the entry compare chain, squad size clamped
 to 1..5, side/formation bytes, a rand word at +0xE0, the
 position duplicated at +0x24/+0x48 and angle words at +0x60
-through `angles_to_matrix`. Types â‰¤ 0 skip to the epilogue and
-fail there. Each squad member then runs: on the player path a
-sub-dispatch (jump table `0x412C98` on
-`(entry[1]&1) + 2*(i8)entry[2]`) reseeds the working type from
-the walking type-table cursor (0xA04634 + 0x1C stride, health
-seeds 0x64..0x190); `unit_spawn_pos`, `0x452CAC` (its return
-is the member's live-table index; member 0's low word lands at
-unit +0x3C), the vtable +0x14 call, `0x412B84` on the player
-path, and the per-type weapon setup â€” `0x453608` pairs from
+through `angles_to_matrix`. Types ≤ 0 skip to the epilogue and
+fail there. Player members index the jump table at `0x412C98`
+with `(entry[1]&1) + 2*(i8)entry[2]` using entries at
+`0xA04634 + (member+1)*0x1C`. The unsigned check at
+`0x413533` maps out-of-range indices to type 0x64. Formation
+offsets start at 1 for player members and 0 for others.
+
+At `0x41356A` through `0x41359F`, `0x452CAC` gets the type
+in EAX, signed side in EDX, parent index in EBX, position
+pointer in ECX and a pointer to three copied 16-bit angles
+on the stack. Its first return value supplies the word at
+unit +0x3C. Passing parent zero on the stack instead caused
+a null read at `0x452D15` on the first unit in `ia01`.
+The live object's vtable call at `0x4135CD` takes the parent
+in EDX and member in EBX. Player setup calls `0x412B84` and
+jumps to the next member at `0x4135E7`. Other members use
+the per-type setup with `0x453608` pairs from
 the table extracted below, the `0x49F2E0` rand-choice
 sequences for the eight marine types, and four ammo-indexed
 variants (ebx 0x17/0x19/0x1A). The epilogue fails (clearing
@@ -1499,15 +1525,23 @@ live with the session scratch). Documented divergences: the
 weapon dispatch's ESI/ECX distinction collapses (both hold the
 member's live record at that point), and the formation helper
 is the already-replaced `ow_unit_spawn_pos`, now shared under
-the create ops.
+the create ops. The replacement rejects invalid member
+indices before indexing the live table or calling through
+a null pointer (see the -1 return at `0x452CCD`). If player
+creation fails, the entity parser consumes orders into
+scratch space without looking up unit -1. This guard does
+not undo earlier members if a later member fails.
 
-**Tested:** offline: a generic two-member squad (record
-fields, first-member word, wake bytes, generic weapon pair
-log), the full-table refusal, and a marine through the player
-path (class 20 stays after the health reseed). Live:
-installs; spawning is gameplay-gated.
+**Tests** in `test_mission.c` check two-member formations,
+register and stack arguments, class, callback indices, the
+player-only path and fallback, wake bytes, capacity and
+failed creation. The [interactive check](handoff.md#interactive-single-player-check)
+starts with Single Mission in the original game.
 
-## 43. `motion_load_system` â€” `0x415E59` (newly mapped)
+## 43. `motion_load_system` at `0x415E59` (superseded)
+
+Batch 134 replaced this early approximation with `motion_read_bvh` at the
+actual entry, `0x415E54`. The following describes the earlier implementation.
 
 **Original:** the BVH motion-system loader behind the file
 readers scoped earlier. It initializes the token state
@@ -1541,7 +1575,7 @@ points at the 8-stride buffer) and the write path runs for
 both frames. Live: installs; motion loading is
 gameplay/menu-gated from the shell.
 
-## 44. `motion_read_named` â€” `0x415CD8`, skeleton binders â€” `0x414C20`, `0x414D1E`, `0x414D68`
+## 44. `motion_read_named` — `0x415CD8`, skeleton binders — `0x414C20`, `0x414D1E`, `0x414D68`
 
 **Original:** the named-motion reader opens the entry
 (`ff_open_entry`), reads the count dword and, if
@@ -1549,7 +1583,7 @@ gameplay/menu-gated from the shell.
 0x21340, reads 76*count bytes at `0x53985C + cursor*8`,
 closes the slot, biases each record's key word by the double
 1.013 at `0x520690` through the rounding helper, then stamps
-shape-template records over the data at stride 8 (â€”which
+shape-template records over the data at stride 8 (—which
 overwrites every biased key, record stride being 8-aligned)
 and writes the output tail (+0x168 count, +0x180 2*count-1,
 +0x16C/+0x178 two, +0x17C one), returning 1. The binders map
@@ -1577,13 +1611,14 @@ Live: installs; motion loads are gameplay-gated.
     `table[word(node+0x34) - 1]` when its opcode byte is 5
     and always raises the table's +0x48 flag; the adjacent
     unnamed zeroing routine was mapped as `skeleton_clear`;
-    actor_set_skeleton copies the 18 skeleton-table pointers
-    into an actor's 0x10-stride channel slots, zeroing each
-    slot's +0xC first. `skeleton_bind_b` now calls the core
-    directly instead of the game entry. Covered by the
-    skeleton cases in `test_motion.c`; verified live: the
-    game boots to the shell with all three hooks installed
-    (they fire during motion setup past the shell).
+    `actor_set_skeleton` stores the addresses of all 18
+    table entries in the actor's 0x10-stride slots and
+    clears each +0xC. At 0x4157B7 it stores EDX itself.
+    At 0x415A5D and 0x415A63 the game follows the slot
+    to the entry and then to the current transform node.
+    Copying the initial contents lost later bindings.
+    `test_motion.c` now binds an empty table, adds the
+    root later and checks both matrix and root writes.
 
 46. **`motion_load` (0x414F30), `motion_set_start`
     (0x414E88), `motion_start` (0x4157C8) and
@@ -1756,35 +1791,25 @@ Live: installs; motion loads are gameplay-gated.
     was observed during that idle shell run, so the
     shadow verdicts are still pending real traffic.
 
-49. **`vec3_xform_f16` (0x4C5FF8) - errata and fix for
-    the vec batch (#4).** The #4 batch hooked this entry
-    but its adapter converted the i16 input to float and
-    called `ow_vec3_xform_f_off` - the TRANSPOSE
-    transform. Re-reading the x87 fan-out now (and
-    confirming it with a mechanical stack simulation
-    over the disassembly, not the hand trace) shows the
-    original is a plain row-major multiply over the
-    offset-added input:
-    `out[r] = (X*m[3r] + Y*m[3r+1]) + Z*m[3r+2]` with
-    `X = (float)in[0] + view[9]` etc. The mistake
-    survived because the #4 offline test only ever used
-    an identity matrix, where transpose and plain
-    agree, and the renderer path that calls it (7 sites
-    in the mesh code) is gated past the shell, so the
-    shadow check never fired on it either. New core
-    `ow_vec3_xform_f16` in `vec.c`; the adapter now
-    calls it directly on the i16 input; shadow-checking
-    against the trampoline is unchanged.
+49. **View transforms in `vec.c`.** The x87 routines at `0x4C5FF8`
+    (signed 16-bit coordinates) and `0x4C6084` (signed 32-bit coordinates)
+    both add the offsets at `0xF8D334` and multiply by rows of the view
+    matrix. The X coefficients are at `0xF8D310`, `0xF8D31C` and
+    `0xF8D328`. The Y and Z coefficients are four and eight bytes
+    farther along each row. `0x4C6110` takes signed 32-bit coordinates
+    without offsets. Keep each integer exact through the initial
+    arithmetic. Rounding `16777217` to a float before subtracting
+    `16777216` loses a unit. All three adapters compare against a
+    separate result from the original before overwriting the output.
 
-    **Tested:** `test_vec.c` now runs f16 over a
-    non-symmetric matrix (rows 1,2,3 / 4,5,6 / 7,8,10,
-    offsets 10/20/30, input -2048/1024/511): plain
-    gives 1673 / 314 / -504, where the old transpose
-    path would give 5925 for the first component, so
-    the fixture discriminates. Live: hook installs
-    (shadow-checking) and the game stays at the shell
-    for 25s; shadow traffic is still pending real
-    rendering.
+    **Tested.** Batch 49 corrected the 16-bit path. The PR #2 review
+    found that the 32-bit offset path still used the transpose.
+    `test_vec.c` now applies the asymmetric fixture to both paths.
+    Rows (1,2,3), (4,5,6), (7,8,10) with offset (10,20,30) and input
+    (-2048,1024,511) give (1673,314,-504). The first component of
+    the transposed result was 5925. In a controlled `oasis1` run,
+    the combined vector check went from ten mismatches in 100,000
+    calls to zero at the same checkpoint. See the [handoff](handoff.md).
 
 50. **Stack-argument thunk audit (errata for #18/#35/#39/
     #42-era hooks), `depth_quantize` (0x4D5DD0) and
@@ -2135,7 +2160,10 @@ Live: installs; motion loads are gameplay-gated.
     arithmetic (step 128, ratio 2, positions),
     finish's seeding, layout results, +0x268 and the
     single 0x4F466C call with EAX = the nonzero
-    field, set_rect's rect store and reused tail
+    field and all three color bytes set to 0xFF.
+    The call at 0x48AC46 passes DL, BL and CL. The
+    old adapter omitted BL, read at 0x4F4671. Other
+    cases check set_rect's rect store and reused tail
     without the +0x268 write, set_27c, and
     textbox_finish's latch (second call leaves the
     inset alone while +0x2FC follows the head) with
@@ -2222,7 +2250,7 @@ Live: installs; motion loads are gameplay-gated.
     pixel16_to_rgb expands a 555 texel (565 when the
     0x1353045 byte is set) with zero-filled low bits;
     the register packing was verified against the
-    dump. The query and pixel16 are shadow-checked.
+    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [mission test](handoff.md).
 
     **Tested:** `test_render.c` covers the query,
     tracked frees (both non-null entries freed at
@@ -2247,32 +2275,28 @@ Live: installs; motion loads are gameplay-gated.
     +0x94/+0x98/+0x9C/+0xA0/+0x8C/+0x90; INVISIBLE
     (0x4A) clears +0xC4 and DISABLED (0x4B) sets byte
     +4 and +0xC8, neither reading a token.
-    FOCUS_RECTANGLE (0x25) and HOTSPOTRECT (0x40) read
-    four ints and build the (x,y), (x,y+h), (x+w,y+h),
-    (x+w,y) point set at +0x58 - 0x25 setting
-    +0x34 = 4 and +0xD0 = 1, 0x40 setting +0x88 = 1
-    and +0x30 = 4 with a second identical copy plus
-    +0x34 = 4 only when +0xD0 was clear on entry.
-    HOTSPOT (0x3F) and FOCUS_AREA (0x26) share the
-    comma-separated pair loop (fgetc peek, ungetc, a
-    sacrificial read_token eating the comma) into
-    +0x38.., differing in tails: 0x3F writes count to
-    +0x30 with +0x88 = 1, 0x26 writes count to +0x34
-    and reads one more int to +0x94. Everything else
-    returns 0 unread. Reads run through the existing
-    read_token/atoi cores over the game stream.
+    HOTSPOT (0x3F) and HOTSPOTRECT (0x40) put the hit
+    polygon at +0x38 with count +0x30 and +0x88 = 1
+    (0x493B6C and 0x49405C). Hit testing reads that
+    count and those points at 0x490E73 and 0x490E8F.
+    FOCUS_AREA (0x26) and FOCUS_RECTANGLE (0x25) use
+    +0x58 and count +0x34 (0x493DA9 and 0x493CA7).
+    Rectangles store (x,y), (x,y+h), (x+w,y+h),
+    (x+w,y). FOCUS_RECTANGLE sets +0xD0. HOTSPOTRECT
+    also supplies focus if +0xD0 is clear (0x494083).
+    The two polygon forms read comma-separated pairs,
+    with a trailing integer to +0x94 for FOCUS_AREA.
+    The replacement consumes excess pairs but keeps
+    only four to avoid overwriting adjacent fields.
+    Unknown keywords return 0 without reading input.
 
-    **Tested:** `test_spt.c` drives the parser over
-    the fake stream for every dispatch shape:
-    location/dimensions pairs, directional and NEXT
-    singles (including a negative), INVISIBLE proving
-    no token is consumed, DISABLED, two unhandled ids
-    returning 0, the hotspot loop over "1 2, 3 4"
-    (pairs at +0x38 with count/flag), focus_area's
-    count-at-+0x34 form with its trailing int, and
-    both rectangle builders' full point sets. Live:
-    hook installs and the game stays at the shell for
-    25s (the parser runs as shell screens load).
+    **Tests** in `test_spt.c` include distinct mouse
+    and keyboard polygons, default focus, explicit
+    focus followed by a different hotspot, bounded
+    pair counts and a trailing integer. On the first
+    mission briefing, clicking Continue returned
+    control 101 (Back) with the hit corners missing.
+    Restoring those corners opened the hangar.
 
 63. **`spt_load_picture` (0x490650) and
     `spt_parse_pictures` (0x4936D8)** - replaced in
@@ -2285,9 +2309,15 @@ Live: installs; motion loads are gameplay-gated.
     operator_new (0x4D91AC by VA; .pcx 0xB8 bytes
     class 0x526778, .tim 0x54 class 0x527160), runs
     the ctor at 0x4F3EA0, stamps the class at +0x34,
-    stores the object and calls vtable[1](obj, path)
-    through ops; unknown extensions return 1 without
-    storing. On a failed allocation the store still
+    stores the object and calls vtable[1](obj, path, 0).
+    Both entries (0x52677C and 0x527164) point to
+    0x4F3EE0. The caller clears EBX at 0x4906EC, and
+    the callee saves BL at 0x4F3EEB. Zero selects the
+    file read at 0x4F3F49. A nonzero byte selects the
+    in-memory path, which left the shell artwork missing
+    when the adapter omitted that argument. Unknown
+    extensions return 1 without storing.
+    On a failed allocation the store still
     happens and the vcall is skipped, where the
     original dereferences NULL+0x34 (documented
     divergence, as in #56). parse_pictures reads up
@@ -2299,15 +2329,11 @@ Live: installs; motion loads are gameplay-gated.
     the binary) and flag 1, slots at picset+0.. and
     flags at +0x10...
 
-    **Tested:** `test_spt.c` (now also linking
-    crt.obj for ow_strcmp/ow_strrchr) covers the
-    .pcx path end to end (allocation size, class
-    stamp, store, vcall path ".\\a.pcx"), unknown
-    extension returning 1 with the slot untouched,
-    empty name returning 0, and a "#2, b.tim" parse
-    mixing a table reference with a loaded .tim.
-    Live: both hooks install and the game stays at
-    the shell for 25s.
+    **Tests** in `test_spt.c` verify file mode and
+    paths for both extensions, the class stamps, a
+    table reference beside a TIM, unknown extensions
+    and an empty name. The [interactive check](handoff.md#interactive-single-player-check)
+    compares the rendered menus with the GOG game.
 
 64. **`spt_parse_button_attrs` (0x49455C) and
     `spt_parse_toggle_attrs` (0x494738)** - replaced
@@ -2923,7 +2949,7 @@ Live: installs; motion loads are gameplay-gated.
     armed behind most by-VA calls since the regs9
     caller was introduced.
 
-    Fix: `ow_regs9_neutral` in thunks.asm pushes the
+    `ow_regs9_neutral` in `regs.asm` pushes the
     five words, loads EAX/EDX/EBX/ECX, calls, then
     restores ESP from EBP (callee-saved under
     __watcall) regardless of the callee's `ret N` -
@@ -2939,6 +2965,14 @@ Live: installs; motion loads are gameplay-gated.
     screen-load cluster, and the small fn-ptr
     typedefs.
 
+    The review also found callers retaining data in EBX and ECX.
+    Both assembly bridges take two arguments in EAX and EDX.
+    They now save the outer EBX and ECX before loading the nested
+    call's arguments and restore them after resetting ESP.
+    `test_regs.c` links the DLL's `regs.obj` and checks register
+    values, ESP and argument delivery for `ret`, `ret 4`, `ret 20`
+    and `ret 40`. All five original cases failed the EBX check
+    before this change. The sixth covers the blend factor.
     **Tested:** a %TEMP% probe (verbatim proc extracted
     from thunks.asm, asm callees ending ret / ret 4 /
     ret 20 with an ESI/EDI/EBP-clobbering third) shows
@@ -3404,13 +3438,15 @@ Live: installs; motion loads are gameplay-gated.
 98. **`listbox_refresh` (0x44A880) and
     `listview_finish` (0x44E090)** - one offset-twin
     core in `spt.c` over a new `ow_font_ops` (the
-    4EFA68 begin into a two-dword slot, 48D85C select
-    by the unaligned font-index dword >> 0x18, the
-    [0x141022C] release pair, [0x1410220] fields,
-    the [0x141021C] 0x50 fill, 4EFA7C end - stack
-    shapes matched in the adapter), the quad seeding
-    and row metrics (signed divide), and the child
-    scrollbar setup call when its +0x22C is still 0.
+    DC from 0x4EFA68, font lookup at 0x48D85C
+    by the unaligned font-index dword >> 0x18).
+    Use that same HDC for SelectObject, font metrics,
+    the 0x50-byte face name, font restoration and
+    release. GetTextMetricsA writes a 0x38-byte
+    TEXTMETRICA (0x44A8D3..E0). Its first dword
+    is the row height. If metrics fail, use zero
+    rows. The core handles quad seeding, row counts
+    and child scrollbar setup when +0x22C is still 0.
     Evaluating this family first showed
     layout_a/layout_b/thumb/finish were already
     replaced (see #97); these two complete the
@@ -3429,13 +3465,13 @@ Live: installs; motion loads are gameplay-gated.
     `net_leader_4367cc` (0x4367CC, newly mapped: the
     1/2/0 outright/tied/not-leader scan over
     0x455704 actives and 0x436BEC scores) and
-    `player_each_471c2c` (0x471C2C) in `mission.c`.
-    The latter was symboled hud_show_text: the dump
-    shows a 25-instruction loop over the 8 player
-    records calling 0x4740E4 for byte-+0x10 actives,
-    exiting through the previous function's
-    epilogue - renamed, with hud_show_text moved to
-    its real start at 0x471C5C for a later batch.
+    `hud_broadcast_text` (`0x471C2C`) in `mission.c`.
+    The latter forwards the EAX string in EDX to `0x4740E4`
+    at `0x471C54` for each of eight active player records
+    (byte +0x10). The receiver checks duplicates at `0x47410B`,
+    writes 80-byte slots starting at +0x4654 and tracks count and
+    write index at +0x48D8 and +0x48DC. The adjacent routine at
+    `0x471C5C` handles damage (batch 121).
 
     **Tested:** leader outright/tie/beaten/inactive/
     inactive-tie cases and the iterator's record
@@ -3841,17 +3877,22 @@ Live: installs; motion loads are gameplay-gated.
 
 115. **`net_session_update` + string accessors** -
     the DPSESSIONDESC2 fill from the inner session
-    object (its 4-byte getters inlined;
-    SetSessionDesc joins the COM seam), the Watcom
-    stack probe at 0x50C660 kept by VA because the
-    gated early return leaks its result, and the
+    object (its 4-byte getters inlined, SetSessionDesc
+    through the COM adapter). At `0x4DA91F` the game reserves
+    0x84 stack bytes. `0x4DA927` passes ESP in EAX to the
+    error-frame initializer at `0x50C660`. This runs **before**
+    the +0x14 session gate, including in single-player. Passing
+    zero caused a write to address zero at `0x50C66D` on the
+    `mission_start` route. The C core supplies a local frame
+    and preserves the early EAX result. This batch also covers the
     +0xF4/+0x174 lstrcpyA string setter/getter pairs
     beside it. The surrounding +0x54/+0x58/+0x64/+0x74
     accessor family is 4-byte bodies: mapped with
     symbol rows. test_render's ops table gained the
     matching fake slot.
 
-    **Tested:** probe-gated return, every desc field
+    **Tested.** A fake initializer writes the full frame on both
+    sides of the gate. The suite checks the early return, every desc field
     (incl. the combined pair and desc+0x4C tail),
     SetSessionDesc target/pointer, string copies in
     test_mission. Full build green, 18 suites. Live:
@@ -3945,34 +3986,28 @@ Live: installs; motion loads are gameplay-gated.
     3 rows confirmed (882 data rows, 420 of 479
     mapped functions reimplemented).
 
-121. **`hud_show_text` - core written, hook NOT yet
-    enabled.** The 762-instruction HUD state machine
-    is transcribed in `mission.c` over an exact model
-    of its overlapping stack frame and is unit-tested
-    (gates, stamps, the mid path incl. the
-    [unit+0x20] word-sub clobbering the [unit+0x1E]
-    high word exactly as dumped). With the hook row
-    present, however, the live game access-violates;
-    a short-circuited adapter on the same thunk runs
-    fine, so the fault is inside the core on live
-    inputs (register residues into 0x441754/sound_play
-    and the frame's garbage high bytes are the prime
-    suspects). The hook row is therefore removed for
-    now - this batch does **not** count toward the
-    reimplemented total. Pick-up notes are in
-    [handoff.md](handoff.md).
+121. **`player_take_hit` (`0x471C5C`).** The slot at `0x526CF4`
+    points here. The player record is in EAX, the amount or
+    special mode in EBX and a direction pointer on the stack.
+    The routine updates health (+0x20), armor (+0x4604), hit timer
+    (+0xAA) and effects. `mission.c` models the overlapping words
+    in its stack frame. The first launch fault led to temporarily
+    disabling the hook. Its cause was inconclusive. Batch 142
+    restored the hook after startup fixes.
 
-    **Tested:** gates and mid path in test_mission
-    (green). Live: AV with the row, clean 25s without
-    it (hash-verified DLL). Symbols: hud_show_text
-    left unmarked (882 data rows, 420 of 479).
+    **Tested.** `hit121_cases` checks the early gates, hit effects,
+    the record pointer returned for mode -4 (`0x471CE7`), remaining
+    health on a surviving hit (`0x471FED`) and the signed byte at
+    +0x47 copied to `0x748510` on network death (`0x47206E`).
+    The [mission comparison](handoff.md) covers two controlled
+    calls against the original.
 
     Coda's 10 December pickup corrected the direction components passed to
     `atan2_fixed` at `0x471D1F`. The GOG game passes Y in the signed low
     word and X in the signed high word, both negated. The Watcom mission
     suite verifies the rear indicator at heading zero, normalization of a
     zero high word, and hit-particle flags using a full kind-12 record.
-    Batch 121 still requires live validation.
+    Live multiplayer and visual hit indicators remain unverified.
 
 118. **`d3d_query` + release-all + device caps** -
     the QueryInterface entry (state seeding at
@@ -3992,3 +4027,903 @@ Live: installs; motion loads are gameplay-gated.
     25s. Symbols: 2 rows added, 1 confirmed (879
     data rows, 413 of 476 mapped functions
     reimplemented).
+
+122. **`mission_load_assets` + `net_player_present_455704`
+    + `strnicmp`** - the unit-model list builder at
+    0x48CFB0 (full read from the exact VA: setup
+    records at 0xA04630 stride 0x1C, name index
+    (int8)rec[5] + 2*(int8)rec[6] from the unaligned
+    sar-0x18 loads, table selected by world+0x138
+    across 0x529D88/0x529DB0/0x529D60 - the 30 marine
+    names at 0x523464 - sprintf "%s.dpc" at 0x523423
+    built by hand in the core, dedup over
+    world+0xAA4 entries under strnicmp on the shorter
+    string, so a shorter prefix entry suppresses a
+    longer name exactly as in the original). The
+    gate at entry tests only AL of net_game_active,
+    kept byte-exact. The 0x455704 slot-presence
+    helper (10 callers, previously unnamed) and the
+    Watcom strnicmp at 0x500AE9 (folds A-Z only,
+    returns the folded byte difference, signed n
+    tested at the loop head) are replaced with it;
+    the present check calls the batch-105
+    ow_net_find_slot_4f5b44 core directly. The
+    mission_start ops wrapper still calls 0x48CFB0
+    by VA, which now detours here.
+
+    **Tested:** strnicmp fold/difference/cutoff/NUL
+    and negative-n cases in test_crt; solo and net
+    paths, selector mapping, signed record bytes,
+    class-clear flag and writeback, the AL-only
+    gate, exact/case/prefix dedup, and the presence
+    bounds in test_mission (assets122_cases). Full
+    build green, 18 suites. Live (hash-verified
+    DLL): all 3 hooks install (414 distinct installs
+    in owhook.log, no mismatch warnings) and the
+    game stayed up 30s at the shell; the functions
+    fire on mission load, so in-mission behavior is
+    not yet verified. Symbols: 2 rows added, 1
+    confirmed from guess (884 data rows, 423 of 481
+    mapped functions reimplemented).
+
+123. **`snd_load_4d2f20` + `snd_free_4d31d4` +
+    `snd_channel_done_4d32ac`** - the QMIXER sound
+    slots. The indirect calls in the dump are
+    QMIXER.dll IAT entries (QSWaveMixEnableChannel
+    and kin at 0x1410918..); the batch adds a typed
+    ow_qmixer_ops seam resolved through those slots
+    in the proxy. snd_load claims the first
+    (id -1, wave 0) pair at 0x12855B8 - including
+    the id-of--1 claim-then-refuse quirk - enables
+    the channel, takes the wave from the stdcall
+    loader 0x4D363C by VA through the stack-neutral
+    regs caller (register fields carry the dumped
+    residues), and sets the polar position from a
+    copy of 0x12857A0; it returns 0 on load, which
+    corrects the symbol comment's old guess (its
+    only callers, in sound_play_named, treat 0 as
+    loaded and now detour here). snd_free reproduces
+    the once-only error-0xB message (GetLastError /
+    GetErrorText against error 0x12's text, flag
+    0xFA3724) and the pair clearing, with the early
+    gates returning without clearing; the message
+    goes to ui_message_box_res by VA. The 0x4D2FF8
+    sibling (3 stack args, play-position phase) and
+    snd_play stay for a later batch.
+
+    **Tested:** load gates/first-free/id--1/full,
+    VA stack args and polar copy, free
+    gates/clearing and the error-message matrix
+    (0xB match once, differing text, other error),
+    channel-done gates and forwarding, all over
+    recording fake QMIXER ops in test_mission
+    (snd123_cases). Full build green, 18 suites.
+    Live (hash-verified DLL): all 3 hooks install
+    (417 distinct installs, no warnings), game
+    stayed up 30s at the shell; first real firing
+    still needs a mission with sound. Symbols: 2
+    rows added, snd_load confirmed and its return
+    sense corrected (886 data rows, 426 of 483
+    mapped functions reimplemented).
+
+124. **`snd_play_4d32e0` + `snd_free_callback_4d2ff8`
+    + `snd_stop_4d34f0`** - the rest of the QMIXER
+    family, over batch 123's seam extended with
+    QSWaveMixGetPlayPosition, QSWaveMixSetVolume,
+    QSWaveMixPlayEx and QSWaveMixFlushChannel. The
+    family's six near-identical error-0xB reports
+    converge on one core helper that also reproduces
+    the EAX each block leaves, because snd_play's
+    callers keep its return (incoming object on the
+    gates, scan index on a waveless match, found*8
+    on an empty pair - found otherwise starts at 0,
+    so an unmatched id with a loaded pair 0 plays
+    pair 0 exactly as dumped). The 0x4D2FF8 callback
+    has no direct callers: snd_play hands its address
+    to QMIXER in the PlayEx params (zeroed 0x24
+    block, callback at +0xC, found index at +0x10),
+    so its adapter supplies the original VA and the
+    hook detours QMIXER's calls; being __stdcall it
+    takes the stack-copying thunk (ret 0xC) first
+    used for colour_lerp. It keeps the wave while
+    the play position's second out-dword equals its
+    a2 argument. snd_stop is SetVolume 0 +
+    FlushChannel under the family gates.
+
+    **Tested:** play gates and EAX residues, scan
+    outcomes (waveless, no match), volume halving,
+    params block, PlayEx/SetVolume error flows;
+    callback keep/passed/done/negative-slot paths;
+    stop order and gates, over the same recording
+    fakes (snd124_cases). Full build green, 18
+    suites. Live (hash-verified DLL): all 3 hooks
+    install (420 distinct installs, no warnings),
+    game stayed up 30s at the shell; first real
+    firing still needs a mission with sound, and
+    the callback's first live invocation comes
+    through QMIXER, not a game call site. Symbols:
+    2 rows added, snd_play confirmed (888 data
+    rows, 429 of 485 mapped functions
+    reimplemented).
+
+125. **`lightning_sweep` + `sin_4c51c4`** - the
+    per-frame bolt animator at 0x4385C4 (full read
+    from the exact VA: 183 instructions) and the
+    sine-only table helper it and the renderer
+    call. The interpolation is the x87 chain
+    trunc((float)(d*i) * 0.0625 + base) with the
+    constant read back out of the exe at 0x520ED0
+    (exactly 1/16, so the core's double product is
+    exact where the 80-bit original is, and the
+    cast reproduces float_round's chop). Points
+    land in the same +4..+0xCC area
+    lightning_bolt_spawn fills, target/base fields
+    are re-read per point as dumped, rand stays by
+    VA, and the distance is the batch-#105-era
+    ow_vec3_distance core. sin_4c51c4 duplicates
+    ow_sin_cos' sine folds raw, including the
+    negative-full-turn table[-1] read that
+    ow_sin_cos documents as cleaned up for its i16
+    inputs; mission.o now needs angles.o, so the
+    build script's test link lines for mission and
+    spt gain it.
+
+    **Tested:** sin_4c51c4 against ow_sin_cos'
+    sine over the real sintab across +/-8192 in
+    test_angles (step chosen to skip the raw
+    full-turn read, which is then checked
+    separately over a guarded table copy);
+    endpoints, phase advance/wrap, tapered sine
+    and damp-flag z values hand-computed over a
+    ramp table, jitter branch offsets from a
+    scripted rand (distance 440 -> half 13), and
+    the count/inactive gates in test_mission
+    (lt125_cases). Full build green, 18 suites.
+    Live (hash-verified DLL): both hooks install
+    (422 distinct installs, no warnings), game
+    stayed up 30s at the shell. Symbols: 1 row
+    added, lightning_sweep confirmed (889 data
+    rows, 431 of 486 mapped functions
+    reimplemented).
+
+126. **`mission_post_ramps_setup` +
+    `player_records_base_472714`** - the post-load
+    setup at 0x435668 (212 instructions from the
+    exact VA; the symbol name is a Phase-1 guess
+    and no ramps are touched). An orchestrator in
+    the mission_start style: entry registers are
+    threaded through the core as locals so each of
+    the 28 still-unnamed VA callees sees the
+    dumped residues, replaced callees
+    (net_game_active, player_record, world_get,
+    angles_to_matrix, render_set_clip_range,
+    string_load) run as cores, and the 6-byte
+    records-base getter directly above
+    player_record is hooked with it. One overlap
+    worth recording: the stamp word the net loop
+    writes at record+0x38 is the high word of the
+    +0x36 dword the session-slot walk then passes
+    on, so those EDX values are the stamps (the
+    test caught an expectation to the contrary).
+    The mission and spt test link lines gain
+    world/render/cd_find for the new core calls.
+
+    **Tested:** solo append + full-table -1 path,
+    net flag/count gates both ways, 8-player
+    appends with table values and +0x38 stamps,
+    session-slot local/non-local routing, EBX
+    carry into 0x46E4C0, the 0x438244 stack args,
+    field zeroing with the identity matrix rebuild,
+    clip-range float, and the closing string_load,
+    over recording VA fakes (pl126_cases). Full
+    build green, 18 suites. Live (hash-verified
+    DLL): both hooks install (424 distinct
+    installs, no warnings), game stayed up 30s at
+    the shell; the function fires on mission start,
+    so its cascades are not yet live-verified.
+    Symbols: 1 row added, mission_post_ramps_setup
+    confirmed with its real behavior (890 data
+    rows, 433 of 487 mapped functions
+    reimplemented).
+
+127. **`ddraw_init`** - the renderer entry at
+    0x4EE4AC (full read from the exact VA). The
+    d3d ops seam grows the Win32/DDraw calls it
+    needs (client rect/DC/metrics/caps through
+    the proxy's own Win32 declarations,
+    DirectDrawCreate/EnumerateA through the exe's
+    import thunks, EnumDisplayModes on the COM
+    vtable); the config helpers, HWND getter,
+    0x4EEB28 and the mode sort stay by VA with
+    dumped arguments, and the three message boxes
+    go to ui_message_box_res by VA so the no-insert
+    forms stay exact. Two dumped quirks are kept:
+    the create sequence treats the post-QI
+    Release result as the HRESULT (so success
+    requires it to read 0), and the cooperative
+    level is only set on an already-live device or
+    around mode enumeration, never on first
+    create. The cleanup/retry/guid logic follows
+    the asm branch for branch, including both
+    software early-outs.
+
+    **Tested:** fresh create (window block counts,
+    QI/release, HAL copy, coop 0x17->8 sequence),
+    closed-gate DDERR, both named error messages
+    plus the generic low-bits form, config-GUID
+    fallback to NULL with the D3D flag path,
+    software early-out, and re-init releases, in
+    test_render (ddinit127_cases). Full build
+    green, 18 suites. Live (hash-verified DLL):
+    the hook installs (425 distinct installs, no
+    warnings) and the game stayed up 30s at the
+    shell - the shell does create its device, but
+    with no live-call logging on this hook the
+    firing itself is not separately proven.
+    Symbols: ddraw_init confirmed (890 data rows,
+    434 of 487 mapped functions reimplemented).
+
+128. **Surface present + HAL probe trio** - the
+    full read from 0x4F2BF4 corrects the Phase 1
+    symbol guess: 0x4F2BF4 is the windowed
+    surface present (pre-blit under [obj+0x9C],
+    client-rect Blt of the work surface at an
+    explicit or cursor-derived origin, globals
+    stamped), not a hardware probe. The real
+    probe is the DirectDrawEnumerateA callback at
+    0x4F2DFC behind the 11-byte wrapper 0x4F2DE8:
+    per-device throwaway create + QI, FindDevice
+    HAL search (hardware = device-desc byte
+    +0x21 & 0x13), DDERR 0x887600DE stops the
+    enumeration, and only the primary or a
+    hardware device earns a 0x508 record (cap 5)
+    with its modes enumerated between
+    cooperative 0x17/8 and sorted. Both reuse
+    the d3d ops seam; the coop setter (cached
+    level 0x52D2C8) and mode sort stay by VA.
+    One dumped quirk kept, as in ddraw_init:
+    the post-QI Release result is the HRESULT
+    the next stage branches on.
+
+    **Tested:** explicit-origin intersected
+    blit + rect/surface stamps, cursor origin
+    through ScreenToClient, pre-blit flag form,
+    no-surface early-out; wrapper forwarding;
+    callback primary/HAL/software-skip/DDERR
+    paths with name/description/GUID record
+    stamps, in test_render (present128_cases).
+    The asm settled one test expectation (the
+    0x13 mask, so a 0x10 desc byte still counts
+    as hardware). Full build green, 18 suites.
+    Live (hash-verified DLL): all three hooks
+    install (428 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    the probe fires during device setup, the
+    present during windowed drawing, so neither
+    firing is separately proven here. Symbols:
+    0x4F2BF4 renamed surface_present_4f2bf4
+    (confirmed), 2 rows added for the wrapper
+    and callback (892 data rows, 437 of 489
+    mapped functions reimplemented); the same
+    correction is applied in renderer.md and
+    handoff.md.
+
+129. **`dpc_tpc_load_named`** - the standalone
+    environment-model loader at 0x48D3A8 (full
+    read from the exact VA, cross-checked
+    against a Ghidra decompile; the two agree
+    instruction for instruction, including the
+    quirks). It builds NAME.DPC/NAME.TPC,
+    publishes the .dpc buffer through the
+    0x4DD420 setter (modelled as the
+    current_data store, like units_load), reads
+    the .tpc and fills g_textures from slot 0:
+    bad magic/version calls the fatal at
+    0x500B3D and carries on if it returns; the
+    count is the signed 16-bit word at +12
+    (tpc_load reads the full dword); plain
+    entries read packed w/h 4 bytes earlier
+    than tpc_load and store a NULL palette,
+    whose 256-word colour-0 scan then
+    dereferences address 0 - a latent original
+    bug, transcribed as dumped (2,256 of 6,623
+    shipped .tpc entries are plain; whether the
+    three callers ever feed it one is unproven).
+    The palette is always replaced through
+    0x4FEDB8 by VA, the first entry's palette is
+    expanded to the RGB array at 0xF84734, and
+    the tail reads the .dpc and calls
+    environment_dpc_setup with the timestamp.
+
+    **Tested:** two own-palette entries (paths,
+    current-data stamp, dims/mode/pixels,
+    colour-0 flag both ways, converter
+    registers + stack words, palette left
+    byte-identical by the scan, RGB expansion
+    bytes for three known words), bad
+    magic/version fatal-and-continue, and the
+    negative-16-bit-count skip, in test_tpc
+    (named129_cases). The plain-entry scan is
+    deliberately not unit-tested: it reads
+    page 0 like the original, which a test
+    process cannot do. Two RGB byte
+    expectations were corrected against the
+    asm masks during testing (the core was
+    right both times). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (429 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires on model load, so the firing is
+    not yet live-verified. Symbols:
+    dpc_tpc_load_named confirmed with its real
+    behavior (892 data rows, 438 of 489 mapped
+    functions reimplemented).
+
+130. **`net_build_address`** - the DirectPlay
+    compound-address builder at 0x4D9F24 (full
+    read from the exact VA, esp-relative frame
+    reconciled against a Ghidra decompile).
+    Lobby create stays by VA (j_ord4 through
+    call_regs with dumped stack args); QI,
+    Release and CreateCompoundAddress go
+    through COM ops; the string copies reuse
+    the textbox assign/measure indirects at
+    [0x14106DC]/[0x14106E4], and the
+    GlobalAlloc/Lock/Handle/Unlock/Free slots
+    at [0x1410678]-[0x1410688] get typed
+    wrappers in the proxy. Quirks kept: only
+    0x8877001E from the size probe continues;
+    success returns 0 without releasing either
+    lobby interface (the buffer's ownership
+    passes to the caller, the interfaces
+    leak); the unknown-kind element takes the
+    raw dword at record+0 as its data pointer;
+    cleanup calls GlobalHandle twice, once
+    for the unlock and once for the free.
+
+    **Tested:** TCP/IP success (element bytes,
+    string copy + length-with-NUL, probe/fill
+    call forms, alloc flags/bytes, single
+    lobby release), modem's three elements,
+    serial and unknown single-element forms,
+    and the create/QI/first-CCA/lock/second-CCA
+    failure ladder with its exact release and
+    global-free counts, in test_mission
+    (addr130_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (430 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires on net setup, so the firing is
+    not yet live-verified. Symbols:
+    net_build_address confirmed (892 data rows,
+    439 of 489 mapped functions
+    reimplemented).
+
+131. **`texture_upload_507c34`** - the Direct3D
+    texture creation at 0x507C34 (full read from
+    the exact VA; the esp-relative frame was
+    normalized mechanically - displacements
+    shrink as pushes accumulate - and the result
+    cross-checked against the COM call shapes).
+    The scale adjuster 0x5079B8 and the pixel
+    copy 0x5081B4 stay by VA (the copy's 10
+    stack words get a new wide neutral caller,
+    ow_regs14_neutral + ow_cb_args10); the
+    record cleaner 0x508D8C runs on entry and
+    on checked failures; new COM ops ride on
+    ow_d3d_ops (appended: addref, +0x40/+0x90
+    getters, CreatePalette, SetPalette,
+    SetColorKey, texture +0xC/+0x14). Quirks
+    kept: the +0x90 factory interface is
+    released and then used anyway; device-chain
+    failures return 0 while later checked
+    failures return the HRESULT after the
+    cleaner. A palette is created for bit depths
+    up to 8 (desc+0x54, 0x507E61 to 0x507FA6
+    and 0x507FCE). The colour key picks
+    {FF,FF} or {0,0} by this depth and the
+    template popcount; scaled dims truncate
+    through float_round's chop (C cast from
+    double here).
+
+    **Tested:** caps path end-to-end (desc
+    bytes, both caps stamps, dest record
+    fields, palette ARGB expansion for four
+    known words, SetPalette/colour-key/Load
+    calls, the 10-word copy arguments register
+    by register, five releases), the
+    single-surface AddRef, high index at 8 bpp
+    and low index at 16 bpp,
+    no-device and get-target early-outs, the
+    CreateSurface/copy/GetHandle failure rungs
+    with cleaner counts, and both colour-key
+    forms plus its popcount veto, in
+    test_render (upload131_cases). Full build
+    green, 18 suites. Live (hash-verified
+    DLL): the hook installs (431 distinct
+    installs, no warnings), game stayed up 30s
+    at the shell; it fires on texture bind in
+    mission load, so the firing is not yet
+    live-verified. Symbols:
+    texture_upload_507c34 confirmed (892 data
+    rows, 440 of 489 mapped functions
+    reimplemented).
+
+132. **`light_accumulate`** - the per-polygon
+    dynamic lighting at 0x4D6884 (full read from
+    the exact VA). No register inputs: everything
+    rides on the 0x1291Dxx render globals, which
+    the core takes as a pointers struct. The
+    replaced sin_4c51c4 core is called directly
+    (angles.o joins the render test link).
+    Quirks kept: an in-range point light returns
+    from the whole function immediately, before
+    the renderFlags 0x80 magnitude check; the
+    sin sums clamp by signed bit-pattern
+    comparison against 8191.0f; the per-corner
+    cursor advances twice across three corners
+    (0x4D6CFB and 0x4D6D68). Gated corners
+    skip the normal read. The face form's third
+    normal component is the sign-extended low
+    word of the dword at obj+0x10.
+
+    **Tested:** idle zeroing, best-distance
+    choice across two point lights, in-range
+    early return suppressing a later light, face
+    form value and its renderFlags 0x20 veto,
+    per-corner gates with cursor advance, the
+    three sin blocks with an identity table
+    (angle forms verified per accumulator), and
+    the bit-pattern clamp, in test_render
+    (light132_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (432 distinct installs, no
+    warnings), game stayed up 30s at the shell;
+    it fires per polygon in mission, so the
+    firing is not yet live-verified. Symbols:
+    light_accumulate confirmed with the full
+    contract (892 data rows, 441 of 489 mapped
+    functions reimplemented).
+
+133. **`net_probe_providers`** - the small list
+    probe at 0x4F7900 (full read from the exact
+    VA; the Phase 1 extent worry was unfounded -
+    it ends at 0x4F79D8). The error-frame helpers
+    0x50C660/0x50C6CC and DirectPlayCreate
+    (j_ord1) stay by VA through call_regs, the
+    latter with its dumped stack arguments;
+    Close (+0x10) and Release get a three-entry
+    ops struct. One Phase 1 detail corrected:
+    the availability flag at node+0x8C is set to
+    1 on SUCCESS and 0 on failure, not the other
+    way round. Quirks kept: the count gate is
+    checked twice before the walk, the count is
+    re-read for the loop bound, and the advance
+    dereferences the current node's +0x98
+    unconditionally (a NULL node faults exactly
+    where the original does).
+
+    **Tested:** three-node ok/fail/ok walk
+    (flags, formatter HRESULT, close/release
+    counts, final cursor), +0x14 gate, zero
+    count, and count-bounded walk, in
+    test_mission (probe133_cases). Full build
+    green, 18 suites. Live (hash-verified DLL):
+    the hook installs (433 distinct installs,
+    no warnings), game stayed up 30s at the
+    shell; it fires on net setup, so the firing
+    is not yet live-verified. Symbols:
+    net_probe_providers confirmed with the flag
+    sense corrected (892 data rows, 442 of 489
+    mapped functions reimplemented).
+
+134. **`motion_read_bvh` supersedes
+    `motion_load_system`** - the full read from
+    the true entry 0x415E54 shows the earlier
+    0x415E59 "motion_load_system" core (an
+    approximation: wrong alloc sizes and bulk
+    loop, substring extension match, a 0x30-byte
+    stand-in for the stream object) was the same
+    BVH/PRN-to-.mc converter hooked five bytes
+    in, past its register pushes. The new core
+    at the true entry replaces it wholesale: the
+    0x1254 frame is replicated byte for byte
+    (stream object at ebp-0x4E, 0x1000 token
+    buffer), the CRT stream family stays by VA,
+    strcmp/strrchr go to their replaced cores,
+    and float_round's chop is emulated by
+    double truncation. The old core, its adapter,
+    thunk, hook row, globals type and tests are
+    deleted; the 0x415E59 symbol row merges into
+    0x415E54. PRN reopen uses EDX for the filename,
+    EBX = 1 and ECX for the mode (0x416090..A9).
+    The replacement rejects inconsistent PRN rows,
+    incomplete data and widths below 57 doubles
+    (three translations and 18 rotation triplets).
+    It guards allocation sizes and output name length.
+
+    **Tested:** BVH token flow to a written .mc
+    (output name, header count, 39 writes, first
+    triplets in independent 57-value rows),
+    bad-open teardown, one-line PRN (line and
+    double counting through the faked stream
+    state word), fopen failure, and a stand
+    file's halved header with every-second-frame
+    writes, in test_motion (bvh134_cases).
+    Full build green, 18 suites. Live
+    (hash-verified DLL): the hook installs at
+    the true entry (433 distinct installs - the
+    same count, the old +5 hook retired - no
+    warnings), game stayed up 30s at the shell;
+    it fires on motion load, so the firing is
+    not yet live-verified. Symbols:
+    motion_read_bvh confirmed, 0x415E59 row
+    removed as the same function (891 data
+    rows, 442 of 488 mapped functions
+    reimplemented).
+
+135. **`textures_fit_memory` (0x4D4024)** - the
+    D3D texture-fit pass, core in render.c. The
+    0x1850 frame is replicated for the
+    eax=frame callees (0x508E20 writes [0]=0,
+    word[0x1784]=-1, [0x1788]=0x527664 - a
+    display-context init; 0x508F18/0x508E3C/
+    0x5093A8/0x508F48 share it). Everything
+    else stays by VA through ow_render_ops:
+    the string_load call goes by VA with its
+    four stack words (id 0x7941 into the
+    frame buffer at +0x178C, 100 bytes), the
+    CRT qsort at 0x509431 receives the game
+    comparator 0x4D46B0 by rebased VA (newly
+    mapped as texture_fit_compare: zero-fit
+    last, trunc(sx*sy) ascending, fit
+    descending), and the shrink/keep logic,
+    progress bar and OOM budget recompute are
+    transcribed exactly, float_round's chop
+    emulated by truncation. Two residue
+    threads are followed as dumped (the 5 in
+    ecx/edx/ebx into 0x507B7C, the i*0x30
+    table offset in ecx into 0x5079B8); pure
+    residues with no deterministic source
+    (edx/ebx into the bar calls) are zeroed -
+    the known residue risk of this batch.
+    Assembler checks settled the stack
+    cleanup census for its stack-arg callees
+    (0x507B7C, 0x509148, 0x4ECFC0 all ret 4;
+    the neutral caller absorbs any of these).
+
+    **Tested:** D3D-off gate (only init+gate
+    calls), empty table (entries built, no
+    qsort, no 0x4E7B1C restore - as dumped),
+    two textures fitting at once (largest
+    uploaded first per the comparator, bar
+    counts, budget untouched), over-budget
+    shrink x4 with the keep dword honored,
+    and an OOM first upload (budget becomes
+    -512 per the dumped formula, retry
+    succeeds), in test_render (fit135_cases,
+    the fake qsort implementing the dumped
+    comparator). Full build green, 18 suites.
+    Live (hash-verified DLL): the hook
+    installs (434 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires on mission texture load,
+    so the firing is not yet live-verified.
+    Symbols: textures_fit_memory confirmed,
+    texture_fit_compare newly mapped (892
+    data rows, 443 of 489 mapped functions
+    reimplemented).
+
+136. **`render_mesh` (0x4D4EA4)** - the
+    software renderer's per-mesh polygon
+    loop, core in render.c. The render-state
+    block at 0x1291D20 and the 0x60 frame
+    scratch are kept byte-exact (the sprite
+    wobble reads overlapping unaligned
+    dwords from the scratch, and the texture
+    index rides the unaligned dword at
+    state+0x16E). Everything else stays by
+    VA: the six plane clips at 0x4D5BD4
+    (EAX source list, EDX dest list, ret 4 -
+    settled from the gate reads), colour_lerp
+    with its five stack words (ret 0x14),
+    vec3_xform_f16/vec3_project/sin/
+    pixel16_to_rgb/light_accumulate and the
+    unmapped draw family. The one fistp
+    (depth from max z) has no float_round in
+    front of it, so it uses fist_nearest.
+    The tail-jmp thunk keeps the unused
+    stack word in place for the Watcom
+    adapter (ret 4). Residue note: ECX/EBX
+    residues into several no-arg callees are
+    zeroed; the deterministic ones (a0 into
+    the draws, entry/entry+4 into 0x4C5624,
+    the sin angle construction) are followed
+    as dumped.
+
+    **Tested:** count-0 prologue (context
+    scales, time offsets 50/34, save/
+    restore of a0+0x8008 and its return), one
+    textured triangle end to end (bind once,
+    six clips with the dest-gate census,
+    three projects, depth 3 from the scan,
+    DD8 from the texture word, fog colour
+    applied, software draw), both sprite paths
+    starting the clip scratch index at the updated
+    vertex count (0x4D570C), backface skip,
+    and the 0x4E1AE4 type-gate mesh skip, in
+    test_render (mesh136_cases). Full build
+    green, 18 suites. Live (hash-verified
+    DLL): the hook installs (435 distinct
+    installs, no warnings), game stayed up
+    30s at the shell; it fires in mission
+    rendering, so the firing is not yet
+    live-verified - this is the hottest path
+    replaced so far and the first candidate
+    for the in-mission comparison pass.
+    Symbols: render_mesh confirmed (892 data
+    rows, 444 of 489 mapped functions
+    reimplemented).
+
+137. **`render_hierarchy` (0x4DDB1C)** - the
+    .dpc hierarchy walk, core in render.c. An
+    explicit-stack DFS over the work records
+    at 0x12B3978; the function's blocks are
+    contiguous 0x4DDB1C-0x4DE933 with the
+    opcode dispatch last (jump table at
+    0x4DDADC, just before the entry), and the
+    eight small functions after the dispatch
+    are helpers/other callers, not part of it.
+    All ten opcode cases are transcribed from
+    the raw dump cross-checked against
+    Ghidra: the 1000-cap push semantics
+    (write, advance only under the cap), the
+    case-B early count bump through the
+    shared store at 0x4DDC11, the LOD band
+    test as unsigned compares against
+    [band+4]/[band], and the case-5 matrix
+    composition with the frame itself as the
+    callee scratch. Callees stay by VA: the
+    visibility test 0x4DE950 (ret 8, settled
+    from its epilogues), the case-3 helpers,
+    mat3_mul_vec and the 0x4C57DC/5500/55E8/
+    5AA0 composition family. The exit EAX is
+    a case residue in the original; the core
+    returns 0.
+
+    **Tested:** group of two meshes (LIFO
+    draw order, draw-record fields, stack
+    drained to -1), translate accumulation,
+    LOD band selection at distance 0, scale
+    shift into the child record, and zone
+    inside/outside child selection under an
+    identity mat3 fake, in test_render
+    (hier137_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the
+    hook installs (436 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires in mission rendering, so
+    the firing is not yet live-verified.
+    Symbols: render_hierarchy confirmed (892
+    data rows, 445 of 489 mapped functions
+    reimplemented).
+
+138. **`hierarchy_collide` (0x4E82E4)** - the
+    collision-side hierarchy walk, core in
+    heightfield.c next to hierarchy_raycast.
+    Slot-transcribed over a replicated 0x20C
+    frame. Ghidra's 7262-byte body merges
+    sibling functions past the dispatch; the
+    jump table at 0x4E82A4 pins the real cases
+    to 0x4E837D-0x4E99A3. The push helper
+    0x4E81B0 (ret 8) is reimplemented in C
+    (newly mapped as collide_push, not
+    hooked); mat3_mul_vec/_t/_i16 and the
+    0x4C5140 normal extraction stay by VA,
+    and case 0xF calls the replaced
+    ow_heightfield_point_test core directly.
+    Transcription hazards settled from the
+    asm: the push-order of the two stack words
+    per call site, the pre-incremented child
+    walkers (first child at +0x14/+0x38/+8),
+    the type byte as ([node+2] >> 0x18), the
+    neg/sub/neg depth idiom (= quot + z), and
+    the mat_ptrs+4 base of the transpose-back
+    loops. The exit read of the last work
+    record's +0x10 through the saved slot is
+    kept, initialised to NULL in the core
+    (the original reads uninitialised stack
+    when the remaining counter starts at 0).
+
+    **Tested:** group-to-mesh contact (state,
+    depth and normal into the mover record,
+    stack drained), hidden-group skip, and a
+    heightfield root over the synthetic grid
+    (contact at the computed depth 38 with
+    the negated plane normal), in
+    test_heightfield (collide138_cases).
+    Full build green, 18 suites. Live
+    (hash-verified DLL): the hook installs
+    (437 distinct installs, no warnings),
+    game stayed up 30s at the shell; it fires
+    in mission physics, so the firing is not
+    yet live-verified. Symbols:
+    hierarchy_collide confirmed, collide_push
+    newly mapped (893 data rows, 446 of 490
+    mapped functions reimplemented).
+
+139. **`mission_run` (`0x47916C`).** This runs the mission from
+    briefing setup through the timed outcome. `0x47A7F2` tests
+    the state at `0x954B74`, `0x47A816` calls the simulation
+    at `0x433F70`, and `0x47A82E` calls `0x4DF338` to draw.
+    Drawing can continue while simulation is paused. The
+    C core in `mission.c` models the 0x8B8-byte frame.
+    String loads go to the replaced
+    ow_string_load core directly (the varargs
+    inserts travel as its args array, which
+    the five-stack-word caller could not
+    carry); everything else stays by VA,
+    including the two 0x4E1444 calls through
+    the existing six-stack-word caller and
+    the tick through the pointer slot at
+    0x141056C. Transcription hazards settled
+    from the asm include the distinct `hud_broadcast_text`
+    and `listbox_add_item` paths,
+    the push order of every stack-arg call,
+    the queue's last-expired-wins scan, and
+    the neg/sub depth idioms are plain
+    truncating divisions. Known residue
+    deviations: the dozen distinct
+    single-space literals collapse to the
+    first, `hud_broadcast_text`'s incoming EDX in the loop
+    sections is the buffer pointer (the
+    original carries a residue there), and
+    the return is the queue result byte
+    zero-extended (the original's high EAX
+    bytes are a call residue).
+
+    **Tested:** single-player setup (header
+    string ids, misn sprintf then undef
+    fallback on a failed exists check,
+    listbox file load) with a queue entry
+    firing on frame one, and two entries
+    where the first expires and the second
+    shifts down intact. A delayed exit exercises
+    the live loop arguments in test_mission
+    (`run139_cases`), including the table at
+    0x479E1F, player from 0x435AF0, view buffers
+    and elapsed ticks at 0x47AB27/3B. The initial
+    18-suite build and 438-install shell test did
+    not exercise the mission. See the later [mission checks](handoff.md).
+    The batch 139 map had 893 data rows with 447 of 490 functions
+    reimplemented.
+
+140. **`main_menu_event_handler` (0x4B6E9C)** -
+    the main.spt screen handler turns out to be
+    45 instructions (the 0xE328 span to the next
+    symbol is sibling handlers and their jump
+    tables). Core in spt.c; the thunk follows
+    the dd_enum_probe_callback pattern (args
+    copied over the saves, __stdcall adapter,
+    ret 0x10). Callees by VA, including the
+    GOG help thunk.
+
+    **Tested:** commands 9/0xA (flag byte),
+    0xC (sound word + bracketing calls), 0x11
+    (help path buffer and ShellExecute stack),
+    and an unhandled command, in test_spt
+    (menu140_cases). Full build green, 18
+    suites. Live (hash-verified DLL): the hook
+    installs (439 distinct installs, no
+    warnings), game stayed up 30s at the
+    shell; it fires on main-menu clicks, so
+    the firing is not yet live-verified.
+    Symbols: main_menu_event_handler
+    confirmed (893 data rows, 448 of 490
+    mapped functions reimplemented).
+
+141. **`mission_loading_screen` (0x48BAF0)** -
+    the last Phase 2 holdout is the WinMain
+    body itself (argc in EAX, argv in EDX,
+    sole caller the CRT glue at 0x4D981E;
+    the true extent is 0x48BAF0-0x48C6A7).
+    Core in mission.c over the 0x7D0 frame's
+    buffer inventory (two 300-byte movie
+    templates, three 300-byte name buffers,
+    the 0xB8 pcx struct, font scratch). State
+    init stores 0xA045A8 into 0xA045A4 through
+    the EDX-preserving 0x41EC88/0x41E6EC pair;
+    the FA265C sound word keeps the 0x7B the
+    original carries in ECX across the
+    ECX-preserving calls. GDI/USER/QMIXER go
+    through the game's own IAT slots (font
+    enum through its 0x48DCC0 callback, which
+    sets the found flag); the movie player
+    0x500764 and wait 0x48BA44 take two stack
+    words each (ret 8) via a 6-word watcall
+    trampoline. Register residues are pinned
+    where the asm sets them (set_mode EBX/ECX,
+    0x4578A0's font handle, rpc_path into
+    sound_event) and approximated where it
+    does not: mission_read_file's is_net EDX
+    as 0, the logo tail's final EDX as its
+    pre-call 1, and the tail's ECX-residue
+    return as 0. units_load receives the
+    original's never-set local flag byte (0,
+    so the uninitialised name buffer is
+    ignored by the callee, as in the game).
+
+    **Tested:** display-error exit, logo path
+    with -G suppression and first-try font,
+    both movies with the Verdana fallback,
+    the direct oasis01 load (fog clamps and
+    factors bit-exact, STRUCTS paths, oasis05
+    to oasis04 remap, 29-step audio loop,
+    font teardown), and /n parsing, in
+    test_mission (loadscr141_cases). The suite
+    now checks that 0x4CE038 receives the file
+    buffer and limit from 0x47AE10/18 (0x48BBAC
+    through 0x48BBB8). String loads read the current
+    handle in slot 0x12B20F8. The 18 suites passed
+    in batch 141, but its 440-install hidden launch
+    hit an error dialog (see batch 142). Symbols:
+    mission_loading_screen confirmed with its
+    real role (893 data rows, 449 of 490
+    mapped functions reimplemented).
+
+142. **Startup crash debug + `player_take_hit`
+    hook enabled** - the batch-141 live run
+    turned out to sit on a hidden Application
+    Error dialog (fault executing the
+    display-device address 0x1353B38). A
+    temporary vectored-exception logger and
+    per-call checkpoints pinned three stacked
+    faults, all fixed here:
+
+    - `ow_game_d3d_ops.call_regs` pointed at
+      the regs-only `game_ms_call_regs`, which
+      ignores `ow_cb_args.stack[]`. Inside
+      `display_set_mode`, the call to 0x4F0458
+      (a `ret 4` callee) never got its stack
+      word, so its return consumed the device
+      pointer as a return address. The table
+      now uses the stack-neutral
+      `game_tu_call_regs` like every other
+      ops table. (This bug predates batch
+      141 - a batch-140 build crashes the
+      same way; earlier "stayed up" live
+      checks were reading the same dialog.)
+    - `ow_mission_loading_screen` passed
+      EDX=0 into 0x4B63A8; the original
+      relies on 0x4AE040 preserving EDX (and
+      ECX), and the tail-jumped 0x4D1E90
+      behind 0x4B63A8 opens the EDX name
+      ("GRY\\OC.GRY") through file_open.
+      Both registers are now carried over.
+    - With the name NULL, `ow_file_open`'s
+      search fallback ran `strcat(joined,
+      path)` on NULL. The original's
+      lstrcpyA/lstrcatA tolerate NULL
+      sources, so the join sites in world.c
+      and `ow_path_join` in ff.c now treat
+      NULL as "".
+
+    A static re-audit of the batch-121 core
+    against a fresh dump also fixed the
+    0x47203B `sound_play` registers (EAX is
+    0 there; the position pointer rides
+    ECX, not EAX). The `player_take_hit` hook
+    row removed in batch 121 is restored:
+    with the startup faults fixed the game
+    stayed up at the shell with the row present (the
+    121 AV may have been the same
+    set_mode stack fault, observed before
+    the row bisect could see it).
+
+    **Tested at batch 142.** The 18 suites then present passed.
+    Muse Code reported 441 distinct installs, including the
+    damage hook, and no startup dialog. That test stopped in the
+    shell. The later [mission comparison](handoff.md) records
+    both the damage and the HUD queue paths, 440 hooks with the
+    GOG CD option, and the limits of those checks. The map has
+    893 data rows and 450 of 490 functions marked as reimplemented.

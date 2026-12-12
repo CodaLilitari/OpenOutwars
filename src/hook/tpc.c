@@ -142,3 +142,112 @@ int32_t ow_tpc_load(ow_texture *table, int32_t *count,
         return result;
     }
 }
+
+static uint16_t rd16(const uint8_t *p)
+{
+    uint16_t v;
+    memcpy(&v, p, 2);
+    return v;
+}
+
+static void named_fatal(const ow_dpc_tpc_named_ops *ops)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = -1;
+    (void)ops->call_regs(0x500B3D, &a);
+}
+
+void ow_dpc_tpc_load_named(const char *name,
+                           const ow_dpc_tpc_named_globals *g,
+                           const ow_dpc_tpc_named_ops *ops)
+{
+    char dpc_name[40], tpc_name[40];
+    const uint8_t *data = g->tpc_buf;
+    const uint8_t *rec;
+    uint32_t timestamp;
+    int32_t count, i;
+
+    strcpy(dpc_name, name);
+    strcat(dpc_name, ".DPC");
+    strcpy(tpc_name, name);
+    strcat(tpc_name, ".TPC");
+    *g->current_data = g->dpc_buf; /* 0x4DD420 */
+    (void)ops->file_read_into(g->tpc_buf, tpc_name);
+    if (rd32(data) != 0x4D504354u) /* "TCPM" */
+        named_fatal(ops);
+    if (rd32(data + 4) != 0x43)
+        named_fatal(ops);
+    timestamp = rd32(data + 8);
+    count = (int32_t)(int16_t)rd16(data + 12);
+    rec = data + 16;
+    for (i = 0; i < count; i++) {
+        ow_texture *t = &g->textures[i];
+        uint32_t size = rd32(rec);
+        uint32_t flags = rd32(rec + 8);
+        uint32_t packed;
+        uint16_t *pal;
+        int32_t j, has_zero = 0;
+        ow_cb_args a;
+
+        t->pixel_mode = (uint32_t)(int32_t)(int8_t)(flags & 3);
+        if (flags & 8) {
+            uint32_t pal_len = rd32(rec + 12) & ~3u;
+            t->pixels = rec + 24 + pal_len;
+            t->palette = (void *)(rec + 24);
+            packed = rd32(rec + 20 + pal_len);
+        } else {
+            t->pixels = rec + 24;
+            t->palette = NULL;
+            packed = rd32(rec + 20);
+        }
+        t->width = (packed + packed) & 0xFFFFu;
+        t->height = (packed >> 16) & 0xFFFFu;
+        pal = (uint16_t *)t->palette;
+        for (j = 0; j < 0x100; j++) {
+            uint16_t w = pal[j];
+            if (w == 0)
+                has_zero = 1;
+            pal[j] = w;
+        }
+        t->see_through = (uint32_t)has_zero;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)t->palette;
+        a.edx = 0x40;
+        a.ebx = 0x100;
+        a.ecx = 0x3F3F3F;
+        a.stack[0] = 0xFFFFFF;
+        a.stack[1] = 0x3F800000;
+        a.stack[2] = 0x3F800000;
+        a.stack[3] = 0x3F800000;
+        t->palette = (void *)(uintptr_t)(uint32_t)
+            ops->call_regs(0x4FEDB8, &a);
+        if (i == 0) {
+            const uint8_t *src = rec + 24;
+            int32_t k;
+            for (k = 0; k < 0x100; k++) {
+                uint32_t w = rd16(src + 2 * (size_t)k);
+                g->palette_rgb[3 * k + 0] =
+                    (uint8_t)((w & 0x1Fu) * 2u);
+                g->palette_rgb[3 * k + 1] =
+                    (uint8_t)((int32_t)(w & 0x3E0u) >> 4);
+                g->palette_rgb[3 * k + 2] = (uint8_t)(
+                    (int32_t)((w >> 8 & 0x7Cu) << 8) >> 9);
+            }
+        }
+        {
+            int32_t adv = (int32_t)size;
+            int32_t m = adv >> 31;
+            adv = adv - (m << 2) - (m != 0);
+            adv = (adv >> 2) << 2;
+            rec += 4 + adv;
+        }
+    }
+    (void)ops->file_read_into(g->dpc_buf, dpc_name);
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)timestamp;
+        (void)ops->call_regs(0x4209A0, &a);
+    }
+}

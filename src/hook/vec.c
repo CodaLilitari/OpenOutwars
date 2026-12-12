@@ -62,40 +62,33 @@ void ow_mat3_mul_global(const int32_t g[9], const int32_t m[9], int32_t out[9])
     }
 }
 
-void ow_vec3_xform_f(const float *view, const float in[3], float out[3])
-{
-    /* view: float matrix at [0..8] (game globals 0xF8D310..), plain
-     * M x v with the original product order (v1*m1 + v0*m0) + v2*m2 */
-    out[0] = (in[1] * view[1] + in[0] * view[0]) + in[2] * view[2];
-    out[1] = (in[1] * view[4] + in[0] * view[3]) + in[2] * view[5];
-    out[2] = (in[1] * view[7] + in[0] * view[6]) + in[2] * view[8];
-}
-
-void ow_vec3_xform_f_off(const float *view, const float in[3], float out[3])
-{
-    /* transpose multiply with the offset at view[9..11] added first:
-     * out[i] over matrix columns, as fanned out in the original */
-    float x = in[0] + view[9];
-    float y = in[1] + view[10];
-    float z = in[2] + view[11];
-    out[0] = (x * view[0] + y * view[3]) + z * view[6];
-    out[1] = (x * view[1] + y * view[4]) + z * view[7];
-    out[2] = (x * view[2] + y * view[5]) + z * view[8];
-}
-
-void ow_vec3_xform_f16(const float *view, const int16_t in[3],
+/* All three routines load integer coordinates (FILD), keep the
+ * intermediate sums on the x87 stack, then store single precision.
+ * In particular 0x4C6084 orders its multiplies by column but combines
+ * them by row, just like 0x4C5FF8. */
+static void xform_rows(const float *view, double x, double y, double z,
                        float out[3])
 {
-    /* 0x4C5FF8: plain matrix times (i16 input + view[9..11]
-     * offset), rows in the original fan-out order
-     * (x*m0 + y*m1) + z*m2 per row - NOT the transpose
-     * order of ow_vec3_xform_f_off above */
-    float x = (float)in[0] + view[9];
-    float y = (float)in[1] + view[10];
-    float z = (float)in[2] + view[11];
-    out[0] = (x * view[0] + y * view[1]) + z * view[2];
-    out[1] = (x * view[3] + y * view[4]) + z * view[5];
-    out[2] = (x * view[6] + y * view[7]) + z * view[8];
+    out[0] = (float)((x * view[0] + y * view[1]) + z * view[2]);
+    out[1] = (float)((x * view[3] + y * view[4]) + z * view[5]);
+    out[2] = (float)((x * view[6] + y * view[7]) + z * view[8]);
+}
+
+void ow_vec3_xform_f(const float *view, const int32_t in[3], float out[3])
+{
+    xform_rows(view, in[0], in[1], in[2], out);
+}
+
+void ow_vec3_xform_f_off(const float *view, const int32_t in[3], float out[3])
+{
+    xform_rows(view, (double)in[0] + view[9], (double)in[1] + view[10],
+               (double)in[2] + view[11], out);
+}
+
+void ow_vec3_xform_f16(const float *view, const int16_t in[3], float out[3])
+{
+    xform_rows(view, (double)in[0] + view[9], (double)in[1] + view[10],
+               (double)in[2] + view[11], out);
 }
 
 void ow_vec3_project(const float *proj, float v[13])

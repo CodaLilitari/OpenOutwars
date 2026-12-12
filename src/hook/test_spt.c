@@ -20,7 +20,7 @@ static int32_t pic_last_va, pic_last_edx, pic_last_ebx, pic_last_ecx,
 static int32_t sb_attach_eax, sb_attach_edx;
 static int32_t sb_item_edx, sb_item_ecx;
 static int sb_n_f466c;
-static int32_t sb_f466c_eax;
+static ow_cb_args sb_f466c;
 static int sb_n_text;
 static int32_t sb_text_eax;
 static char sb_text_str[64];
@@ -48,7 +48,7 @@ static int32_t sb_regs(uint32_t va, ow_cb_args *a)
     }
     if (va == 0x4F466Cu) {
         sb_n_f466c++;
-        sb_f466c_eax = a->eax;
+        sb_f466c = *a;
         return 0;
     }
     if (va == 0x44BC40u) {
@@ -171,13 +171,13 @@ static const ow_textbox_text_ops tb_text_ops = {
 static int32_t fake_font_obj[1] = { 999 };
 static int font_calls, font_sel_index, font_rel_n;
 static int32_t font_rel_a[4], font_rel_b[4];
+static int32_t font_metrics_dc, font_face_dc, font_end_dc;
 static int setup_calls;
 static uint32_t setup_va;
-static void fake_font_begin(int32_t fields23[2])
+static int32_t fake_font_begin(void)
 {
     font_calls++;
-    fields23[0] = 111;
-    fields23[1] = 222;
+    return 111;
 }
 static void *fake_font_select(int32_t index)
 {
@@ -195,23 +195,24 @@ static int32_t fake_font_release(int32_t a, int32_t b)
     font_rel_n++;
     return 555;
 }
-static void fake_font_fields(int32_t field3, int32_t fields[5])
+static int32_t fake_height = 7;
+static int32_t fake_font_height(int32_t dc)
 {
-    (void)field3;
+    font_metrics_dc = dc;
     font_calls++;
-    fields[0] = 7;
+    return fake_height;
 }
 static void fake_font_fill(int32_t field2, int32_t size,
                            uint8_t *buf)
 {
-    (void)field2;
+    font_face_dc = field2;
     (void)size;
     (void)buf;
     font_calls++;
 }
 static void fake_font_end(int32_t field2)
 {
-    (void)field2;
+    font_end_dc = field2;
     font_calls++;
 }
 static int32_t fake_font_call_regs(uint32_t va, ow_cb_args *a)
@@ -223,7 +224,7 @@ static int32_t fake_font_call_regs(uint32_t va, ow_cb_args *a)
 }
 static const ow_font_ops fake_font_ops = {
     fake_font_begin, fake_font_select, fake_font_release,
-    fake_font_fields, fake_font_fill, fake_font_end,
+    fake_font_height, fake_font_fill, fake_font_end,
     fake_font_call_regs
 };
 
@@ -293,9 +294,10 @@ static int32_t pic_regs(uint32_t va, ow_cb_args *a)
     (void)a;
     return 0;
 }
-static int32_t pic_vfunc(void *obj, const char *path)
+static int32_t pic_vfunc(void *obj, const char *path, int32_t from_memory)
 {
-    (void)obj;
+    expect_i("pic object", obj != NULL, 1);
+    expect_i("pic file input", from_memory, 0);
     pic_vcalls++;
     strcpy(pic_vpath, path);
     return 0;
@@ -757,6 +759,8 @@ static void lbf101_cases(void)
                                   &sops), 0);
 }
 
+static void menu140_cases(void);
+
 int main(int argc, char **argv)
 {
     int i;
@@ -1090,7 +1094,10 @@ int main(int argc, char **argv)
         expect_i("fin 22c", (int32_t)get32(rec, 0x22C), 1);
         expect_i("fin 268", (int32_t)get32(rec, 0x268), 9);
         expect_i("fin 466c calls", sb_n_f466c, 1);
-        expect_i("fin 466c eax", sb_f466c_eax, 77);
+        expect_i("fin 466c eax", sb_f466c.eax, 77);
+        expect_i("fin 466c red", sb_f466c.edx, 0xFF);
+        expect_i("fin 466c green", sb_f466c.ebx, 0xFF);
+        expect_i("fin 466c blue", sb_f466c.ecx, 0xFF);
         /* layouts ran: [110] = 5+2, [148] = [11C] = (6+2)+0x14 */
         expect_i("fin 110", (int32_t)get32(rec, 0x110), 7);
         expect_i("fin 148", (int32_t)get32(rec, 0x148), 0x1C);
@@ -1206,9 +1213,12 @@ int main(int argc, char **argv)
 
         for (i = 0; i < (int)sizeof rec; i++)
             rec[i] = 0;
-        expect_i("ca focus area", CA_RUN(0x26, "5 6 99"), 1);
-        expect_i("ca fa p0x", (int32_t)get32(rec, 0x38), 5);
-        expect_i("ca fa count34", (int32_t)get32(rec, 0x34), 1);
+        psf_w32(rec, 0x38, 77);
+        expect_i("ca focus area", CA_RUN(0x26, "5 6, 7 8 99"), 1);
+        expect_i("ca fa p0x", (int32_t)get32(rec, 0x58), 5);
+        expect_i("ca fa p1y", (int32_t)get32(rec, 0x64), 8);
+        expect_i("ca fa keeps hotspot", (int32_t)get32(rec, 0x38), 77);
+        expect_i("ca fa count34", (int32_t)get32(rec, 0x34), 2);
         expect_i("ca fa no88", (int32_t)get32(rec, 0x88), 0);
         expect_i("ca fa final", (int32_t)get32(rec, 0x94), 99);
 
@@ -1221,6 +1231,12 @@ int main(int argc, char **argv)
         expect_i("ca fr p3y", (int32_t)get32(rec, 0x74), 20);
         expect_i("ca fr count", (int32_t)get32(rec, 0x34), 4);
         expect_i("ca fr d0", (int32_t)get32(rec, 0xD0), 1);
+        expect_i("ca explicit focus then hotspot",
+                 CA_RUN(0x40, "30 272 123 52"), 1);
+        expect_i("ca hr y", (int32_t)get32(rec, 0x3C), 272);
+        expect_i("ca hr bottom", (int32_t)get32(rec, 0x44), 324);
+        expect_i("ca hr keeps focus", (int32_t)get32(rec, 0x58), 10);
+        expect_i("ca hr keeps focus y", (int32_t)get32(rec, 0x6C), 60);
 
         for (i = 0; i < (int)sizeof rec; i++)
             rec[i] = 0;
@@ -1228,7 +1244,21 @@ int main(int argc, char **argv)
         expect_i("ca hr count30", (int32_t)get32(rec, 0x30), 4);
         expect_i("ca hr count34", (int32_t)get32(rec, 0x34), 4);
         expect_i("ca hr flag88", (int32_t)get32(rec, 0x88), 1);
-        expect_i("ca hr p2y", (int32_t)get32(rec, 0x6C), 60);
+        expect_i("ca hr p0x", (int32_t)get32(rec, 0x38), 10);
+        expect_i("ca hr p1y", (int32_t)get32(rec, 0x44), 60);
+        expect_i("ca hr p2x", (int32_t)get32(rec, 0x48), 40);
+        expect_i("ca hr p3y", (int32_t)get32(rec, 0x54), 20);
+        expect_i("ca hr default focus",
+                 memcmp(rec + 0x38, rec + 0x58, 32), 0);
+        /* A fifth point must not spill into the adjacent polygon. */
+        expect_i("ca extra hotspot pair",
+                 CA_RUN(0x3F, "1 2, 3 4, 5 6, 7 8, 9 10"), 1);
+        expect_i("ca hs bounded", (int32_t)get32(rec, 0x30), 4);
+        expect_i("ca hs keeps focus", (int32_t)get32(rec, 0x58), 10);
+        expect_i("ca extra focus pair",
+                 CA_RUN(0x26, "1 2, 3 4, 5 6, 7 8, 9 10 42"), 1);
+        expect_i("ca fa bounded", (int32_t)get32(rec, 0x34), 4);
+        expect_i("ca fa trailing int", (int32_t)get32(rec, 0x94), 42);
         #undef CA_RUN
     }
 
@@ -1269,7 +1299,7 @@ int main(int argc, char **argv)
         fs.pos = 0;
         fs.len = strlen((const char *)fs.data);
         fs.pushback = -1;
-        ow_spt_parse_pictures(picset, namebuf, pictab, ".",
+        ow_spt_parse_pictures(picset, namebuf, pictab, ".\0x",
                               fake_ctype, &fake_ops, &fs,
                               &pic_ops, 0xAA, 0xBB);
         expect_i("pics hash val", (int32_t)get32(picset, 0), 1002);
@@ -1278,6 +1308,8 @@ int main(int argc, char **argv)
                  (int32_t)(uintptr_t)pic_obj);
         expect_i("pics tim flag", (int32_t)get32(picset, 0x14), 1);
         expect_i("pics tim vt", (int32_t)get32(pic_obj, 0x34), 0xBB);
+        expect_i("pics tim vcall", pic_vcalls, 2);
+        expect_i("pics tim vpath", strcmp(pic_vpath, "x\\b.tim"), 0);
         expect_i("pics slot2 empty", (int32_t)get32(picset, 8), 0);
     }
 
@@ -2452,7 +2484,11 @@ int main(int argc, char **argv)
         expect_i("refresh b8 stamp", (int32_t)get32(rec, 0xB8), 1);
         expect_i("refresh sel index", font_sel_index, 3);
         expect_i("refresh rel calls", font_rel_n, 2);
-        expect_i("refresh rel a1", font_rel_a[0], 222);
+        expect_i("refresh select DC", font_rel_a[0], 111);
+        expect_i("refresh metrics DC", font_metrics_dc, 111);
+        expect_i("refresh face DC", font_face_dc, 111);
+        expect_i("refresh restore DC", font_rel_a[1], 111);
+        expect_i("refresh release DC", font_end_dc, 111);
         expect_i("refresh rel b1", font_rel_b[0], 999);
         expect_i("refresh rel b2 keep", font_rel_b[1], 555);
         expect_i("refresh quad x", (int32_t)get32(rec, 0x14264),
@@ -2471,7 +2507,10 @@ int main(int argc, char **argv)
         psf_w32(rec, 0x14274, 1); /* quad helper latch */
         psf_w32(rec, 0x14264, 777);
         setup_calls = 0;
+        fake_height = 0;
         ow_listbox_refresh(rec, &fake_font_ops);
+        fake_height = 7;
+        expect_i("no font metrics, no rows", (int32_t)get32(rec, 0xFC), 0);
         expect_i("refresh quad kept",
                  (int32_t)get32(rec, 0x14264), 777);
         expect_i("refresh setup skipped", setup_calls, 0);
@@ -2499,7 +2538,77 @@ int main(int argc, char **argv)
     strload_cases();
     lbf101_cases();
     ui102_cases();
+    menu140_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
+}
+
+/* batch 140: main_menu_event_handler over fakes */
+static uint8_t mn_flag;
+static int32_t mn_word, mn_seq[8];
+static int mn_n;
+static int32_t mn_st0, mn_st1, mn_st2, mn_st3, mn_qret;
+
+static int32_t mn_regs(uint32_t va, ow_cb_args *a)
+{
+    if (mn_n < 8)
+        mn_seq[mn_n++] = (int32_t)va;
+    if (va == 0x4CE368u) {
+        strcpy((char *)(uintptr_t)a->eax, "HELP");
+        mn_st0 = a->stack[0];
+        mn_st1 = a->stack[1];
+    }
+    if (va == 0x50150Cu)
+        return mn_qret;
+    if (va == 0x4CE8B6u) {
+        mn_st0 = a->stack[0];
+        mn_st1 = a->stack[1];
+        mn_st2 = a->stack[2];
+        mn_st3 = a->stack[3];
+    }
+    return 0;
+}
+static const ow_menu_ops mn_ops = { mn_regs };
+
+static void menu140_cases(void)
+{
+    ow_menu_globals g;
+    g.flag_b0 = &mn_flag;
+    g.sound_word = &mn_word;
+    g.chm_name = "CHM";
+    g.joy_obj = 0x7777;
+
+    mn_flag = 0;
+    mn_n = 0;
+    ow_main_menu_event_handler(9, &g, &mn_ops);
+    expect_i("menu140 cmd9 flag", mn_flag, 0);
+    ow_main_menu_event_handler(0xA, &g, &mn_ops);
+    expect_i("menu140 cmdA flag", mn_flag, 1);
+
+    mn_flag = 0;
+    mn_word = 0;
+    mn_n = 0;
+    ow_main_menu_event_handler(0xC, &g, &mn_ops);
+    expect_i("menu140 cmdC word", mn_word, 0x7A);
+    expect_i("menu140 cmdC calls", mn_n, 3);
+    expect_i("menu140 cmdC mid", mn_seq[1], 0x4AE6B4);
+
+    mn_n = 0;
+    mn_qret = 0x5150;
+    mn_st0 = mn_st1 = mn_st2 = mn_st3 = 0;
+    ow_main_menu_event_handler(0x11, &g, &mn_ops);
+    expect_i("menu140 help calls", mn_n, 3);
+    expect_i("menu140 help st0", mn_st0, 0x5150);
+    expect_i("menu140 help st2", mn_st2, 0xB);
+    expect_i("menu140 help st3", mn_st3, 0);
+    expect_i("menu140 help buf",
+             strcmp((const char *)(uintptr_t)mn_st1, "HELP"),
+             0);
+
+    mn_n = 0;
+    mn_flag = 0;
+    ow_main_menu_event_handler(0x42, &g, &mn_ops);
+    expect_i("menu140 other calls", mn_n, 0);
+    expect_i("menu140 other flag", mn_flag, 0);
 }

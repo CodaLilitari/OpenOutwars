@@ -1343,39 +1343,22 @@ int32_t ow_mission_load_entities(const uint8_t *data,
 
                     unit_id = (int8_t)ops->unit_create(&a);
 
-                    {
-
+                    if (unit_id >= 0) {
                         uint8_t *unit = ops->unit_get(unit_id);
-
                         unit[0xA5] = 1;
-
                         (void)ow_unit_orders_parse(-1, p, unit,
-
                                                    g->scratch_orders);
-
                         p += ow_unit_orders_parse(unit_id, p, unit,
-
                                                   g->scratch_orders);
-
-                    }
-
-                    /* gated on the net dword (already true here),
-                     * not on the create result */
-
-                    {
-
-                        uint8_t *unit = ops->unit_get(unit_id);
-
                         unit[0xA6] = 1;
-
                         unit[0xAC] = 9;
-
                         unit[0xAD] = 0;
-
                         unit[0xAE] = 1;
-
                         unit[0xAF] = g->unit_count_word[0];
-
+                    } else {
+                        /* Keep the cursor aligned without looking up unit -1. */
+                        p += ow_unit_orders_parse(-1, p, NULL,
+                                                  g->scratch_orders);
                     }
 
                 } else {
@@ -1690,7 +1673,7 @@ void ow_mission_start(uint8_t *setup, const ow_mission_start_globals *g,
             sound_word_hi, 0);
     ms_regs(ops, 0x4B63B4, *g->sound_state,
             (int32_t)(uintptr_t)name, 0, 0);
-    setup[0x5D] = (uint8_t)ops->mission_load_text();
+    setup[0x5D] = (uint8_t)ops->mission_run();
     ops->call0(0x4D3F64); /* textures_clear */
     ops->call0(0x46D6B8);
     ms_regs(ops, 0x4EE4AC, g->display, 0, sound_word_hi, 0x10);
@@ -1898,7 +1881,7 @@ static void act_show_text(const char *text, const ow_action_globals *g,
 {
     const char *pct = ow_strrchr(text, '%');
     if (pct == NULL) {
-        ops->hud_show_text(text, 0x25);
+        ops->hud_broadcast_text(text, 0x25);
         return;
     }
     {
@@ -1927,7 +1910,7 @@ static void act_show_text(const char *text, const ow_action_globals *g,
         for (s = pct + 2; *s && n < sizeof out - 1; s++)
             out[n++] = *s;
         out[n] = 0;
-        ops->hud_show_text(out, 0x25);
+        ops->hud_broadcast_text(out, 0x25);
     }
 }
 
@@ -1957,7 +1940,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[0], 0x32);
                 act_end_sound(g, ops, g->end_wavs[1], 0x38);
                 ops->load_string(0x6E8D, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0x32);
+                ops->hud_broadcast_text(endbuf, 0x32);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
                 ops->call0(0x436764);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
@@ -1966,11 +1949,11 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[2], 0x32);
                 act_end_sound(g, ops, g->end_wavs[3], 0x36);
                 ops->load_string(0x6E90, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0);
+                ops->hud_broadcast_text(endbuf, 0);
             }
         } else {
             ops->load_string(0x6E91, endbuf, 0x80);
-            ops->hud_show_text(endbuf, 0x2D0);
+            ops->hud_broadcast_text(endbuf, 0x2D0);
             act_regs(ops, 0x47AC6C, 4, 0x2D0, 0, 0);
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
@@ -1993,7 +1976,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[4], 0x32);
                 act_end_sound(g, ops, g->end_wavs[5], 0x38);
                 ops->load_string(0x6E8F, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0x32);
+                ops->hud_broadcast_text(endbuf, 0x32);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
                 ops->call0(0x436764);
                 act_regs(ops, 0x4555F0, 0, 0x32, 0, 0);
@@ -2002,13 +1985,13 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
                 act_end_sound(g, ops, g->end_wavs[6], 0x32);
                 act_end_sound(g, ops, g->end_wavs[7], 0x36);
                 ops->load_string(0x6E8E, endbuf, 0x80);
-                ops->hud_show_text(endbuf, 0);
+                ops->hud_broadcast_text(endbuf, 0);
             }
         } else {
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
             ops->load_string(0x6E92, endbuf, 0x80);
-            ops->hud_show_text(endbuf, 0x2D0);
+            ops->hud_broadcast_text(endbuf, 0x2D0);
             act_regs(ops, 0x47AC6C, 5, 0x2D0, 0, 0);
             if ((int32_t)rd32(st + 0x2B8) != 0)
                 return;
@@ -2023,7 +2006,7 @@ static void act_end_mission(uint8_t *rec, int32_t p0,
     if (p0 == 2) { /* bonus reached */
         st[0x7A] = (uint8_t)(st[0x7A] + 1);
         ops->load_string(0x6E93, endbuf, 0x80);
-        ops->hud_show_text(endbuf, 0);
+        ops->hud_broadcast_text(endbuf, 0);
         rec[4] = 8;
     }
 }
@@ -2951,8 +2934,8 @@ int32_t ow_player_give_item(uint8_t *rec, int32_t item,
 
 /* units_load (0x48C6A8). */
 
-static void ul_regs(const ow_units_load_ops *ops, uint32_t va,
-                    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+static int32_t ul_regs(const ow_units_load_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
 {
     ow_cb_args a;
     memset(&a, 0, sizeof a);
@@ -2960,7 +2943,7 @@ static void ul_regs(const ow_units_load_ops *ops, uint32_t va,
     a.edx = edx;
     a.ebx = ebx;
     a.ecx = ecx;
-    (void)ops->call_regs(va, &a);
+    return ops->call_regs(va, &a);
 }
 
 /* replace the extension (or append at the NUL) with .tpc/.dpc */
@@ -3011,19 +2994,15 @@ void ow_units_load(int32_t flag, const char *name_arg,
     tpc_ret = ops->tpc_load(cur_b, 0);
     ops->file_probe(path_dpc);
     {
+        static const int32_t setup[6] = {
+            0, 0, 0x3F800000, 0x3F800000, 0x46, 0x23
+        };
         int32_t dpc_size = ops->file_read_into(cur_a, path_dpc);
-        ul_regs(ops, 0x47ADC0, dpc_size, 0x1000, 0, 0);
-        ops->call0(0x4F31E8);
-        {
-            ow_cb_args a;
-            memset(&a, 0, sizeof a);
-            a.stack[0] = 0;
-            a.stack[1] = 0;
-            a.stack[2] = 0x3F800000;
-            a.stack[3] = 0x46;
-            a.stack[4] = 0x23;
-            (void)ops->call_regs(0x4E1444, &a);
-        }
+        int32_t table = ul_regs(ops, 0x47ADC0, dpc_size, 0x1000, 0, 0);
+        /* 0x48C864..0x48C889: EDX survives the table lookup.
+         * The next setup call pops six words (ret 0x18 at 0x4E1494). */
+        ul_regs(ops, 0x4F31E8, table, 0x1000, 0, 0);
+        (void)ops->call_eax_stack6(0x4E1444, 0, setup);
         ul_regs(ops, 0x4E13A0, 0, 0, 0, 0);
         ul_regs(ops, 0x4209A0, tpc_ret, 0, 0, 0);
         cur_a += dpc_size;
@@ -3057,7 +3036,8 @@ void ow_units_load(int32_t flag, const char *name_arg,
     /* units.ff on the scratch archive */
     ul_regs(ops, 0x4CD2DC, (int32_t)(uintptr_t)g->ff_scratch,
             (int32_t)(uintptr_t)"units.ff", 1, 0);
-    ul_regs(ops, 0x4CD344, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
+    ul_regs(ops, 0x4CD344, (int32_t)(uintptr_t)g->ff_scratch,
+            (int32_t)(uintptr_t)"units.ff", 1, 0);
     ul_regs(ops, 0x4CE044, (int32_t)(uintptr_t)g->ff_scratch, 0, 0, 0);
 
     /* unit files */
@@ -3423,7 +3403,7 @@ static void uc_weapons(int32_t key, const uint8_t *esi_live,
 static uint8_t *uc_live_at(int32_t index,
                            const ow_create_globals *g)
 {
-    if (index >= *g->live_table_count)
+    if (index < 0 || index >= *g->live_table_count)
         return NULL;
     return g->live_table[index];
 }
@@ -3441,8 +3421,6 @@ int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
     int i;
     if (count >= 0x40)
         return -1;
-    /* load<=128 only on the unit side (the byte above also has
-     * caller data); test each byte with its own guard clause. */
     unit = g->live_units + (size_t)count * 0xE8;
     wr32(unit, 0x34, (uint32_t)type);
     unit[0x20] = (uint8_t)mis_index;
@@ -3485,59 +3463,44 @@ int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
                   (int32_t)(uintptr_t)(unit + 0x68), 0, 0, 0);
     if (type <= 0)
         goto epilogue;
-    {
-        const uint8_t *tt = g->type_table + 0x1C;
-        int32_t table_idx = 0;
-        for (member = 0;; member++) {
-            const uint8_t *te = g->type_table + 0x1C
-                                + (size_t)table_idx * 0x1C;
-            int32_t out3[3] = {0, 0, 0};
-            int32_t parent = (int32_t)(int8_t)unit[0x30];
-            int32_t live_idx;
-            const uint8_t *live;
-            /* member head check */
-            if (member >= sq)
-                break;
-            if (player_flag != 0) {
-                int32_t sub = (te[1] & 1)
-                              + 2 * (int32_t)(int8_t)te[2];
-                static const int32_t health[10] = {
-                    0x64, 0x96, 0x64, 0x96, 0xC8,
-                    0xFA, 0x12C, 0x15E, 0x190, 0x190
-                };
-                if (sub > 9)
-                    sub = -1;
-                if (sub >= 0)
-                    type = health[sub];
-            }
-            ow_unit_spawn_pos(parent, member, out3, g->live_units,
-                              ops);
-            {
-                int32_t words_c[3];
-                int32_t mret;
-                words_c[0] = out3[0];
-                words_c[1] = out3[1];
-                words_c[2] = out3[2];
-                mret = uc_call(ops, 0x452CAC, type,
-                               (int32_t)(uintptr_t)words_c, 0, 0,
-                               parent);
-                if (member == 0) {
-                    uint16_t w = (uint16_t)mret;
-                    memcpy(unit + 0x3C, &w, 2);
-                }
-                live_idx = mret;
-            }
-            live = uc_live_at(live_idx, g);
-            ops->vcall14(live, parent);
-            if (player_flag != 0)
-                (void)uc_call(ops, 0x412B84,
-                              (int32_t)(uintptr_t)live, member, 0,
-                              0, 0);
-            uc_weapons(type, live, live, ammo, ops);
-            table_idx++;
-            te = g->type_table + 0x1C + (size_t)table_idx * 0x1C;
-            (void)te;
+    for (member = 0; member < sq; member++) {
+        int32_t out3[3] = {0, 0, 0};
+        uint16_t facing[3];
+        int32_t parent = (int32_t)(int8_t)unit[0x30];
+        int32_t live_idx;
+        const uint8_t *live;
+        if (player_flag != 0) {
+            const uint8_t *te = g->type_table + (size_t)(member + 1) * 0x1C;
+            int32_t sub = (te[1] & 1) + 2 * (int32_t)(int8_t)te[2];
+            static const int32_t player_types[10] = {
+                0x64, 0x96, 0x64, 0x96, 0xC8,
+                0xFA, 0x12C, 0x15E, 0x190, 0x190
+            };
+            type = (uint32_t)sub < 10 ? player_types[sub] : 0x64;
         }
+        ow_unit_spawn_pos(parent, member + (player_flag != 0), out3,
+                          g->live_units, ops);
+        /* 0x41356A..0x41359F: ECX points to the position, the
+         * sole stack word points to a copy of the parent's angles. */
+        memcpy(facing, unit + 0x60, sizeof facing);
+        live_idx = uc_call(ops, 0x452CAC, type, (int32_t)(int8_t)side,
+                           parent, (int32_t)(uintptr_t)out3,
+                           (int32_t)(uintptr_t)facing);
+        if (member == 0) {
+            uint16_t w = (uint16_t)live_idx;
+            memcpy(unit + 0x3C, &w, 2);
+        }
+        live = uc_live_at(live_idx, g);
+        if (live == NULL) {
+            unit[0x40] = 0;
+            return -1;
+        }
+        ops->vcall14(live, parent, member);
+        if (player_flag != 0)
+            (void)uc_call(ops, 0x412B84, (int32_t)(uintptr_t)live,
+                          member, 0, 0, 0);
+        else
+            uc_weapons(type, live, live, ammo, ops);
     }
 epilogue:
     if (type <= 0) {
@@ -4496,8 +4459,8 @@ int32_t ow_net_leader_4367cc(int32_t player,
     return rank;
 }
 
-/* player_each_471c2c (0x471C2C) - see header. */
-void ow_player_each_471c2c(int32_t param, uint8_t *records,
+/* hud_broadcast_text (0x471C2C) - see header. */
+void ow_hud_broadcast_text(int32_t param, uint8_t *records,
                            const ow_sound_ops *ops)
 {
     int32_t i;
@@ -5280,11 +5243,15 @@ int32_t ow_net_session_update(uint8_t *obj,
 {
     ow_cb_args a;
     uint8_t *inner;
-    int32_t probe;
+    /* 0x4DA91F..29 passes ESP after reserving 0x84 bytes. Even offline,
+     * the initializer writes through EAX before the session gate. */
+    uint8_t frame[0x84];
+    int32_t init_result;
     memset(&a, 0, sizeof a);
-    probe = ops->call_regs(0x50C660, &a);
+    a.eax = (int32_t)(uintptr_t)frame;
+    init_result = ops->call_regs(0x50C660, &a);
     if (*(int32_t *)(obj + 0x14) == 0)
-        return probe;
+        return init_result;
     inner = (uint8_t *)(uintptr_t)*(int32_t *)(obj + 0x2BD4);
     *(int32_t *)(obj + 0x2BD8) = 0x50;
     *(int32_t *)(obj + 0x2C00) = *(int32_t *)(inner + 0x64);
@@ -5789,7 +5756,7 @@ int32_t ow_comet_spawn(const int32_t *mission_global,
     return ops->call_regs(0x4AA084, &a);
 }
 
-/* batch 121: hud_show_text (0x471C5C), transcribed
+/* batch 121: player_take_hit (0x471C5C), transcribed
  * over its stack frame (the [esp+0x1A] dword and
  * [esp+0x1C] word alias, zero-initialised here where
  * the original leaves the high bytes as stack
@@ -5827,10 +5794,10 @@ static int32_t hud_va(const ow_sound_ops *ops, uint32_t va,
     return ops->call_regs(va, &a);
 }
 
-int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
+int32_t ow_player_take_hit(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
                          int32_t *view,
-                         const ow_hud_globals *g,
+                         const ow_hit_globals *g,
                          const ow_sound_ops *ops)
 {
     uint8_t fr[0x24];
@@ -5858,7 +5825,7 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         if (mode != -4)
             return eax;
         unit[0x461A] = 0x3C;
-        return eax;
+        return (int32_t)(uintptr_t)unit; /* 0x471CE7 */
     }
     if (view != NULL) {
         int32_t ang;
@@ -5979,15 +5946,15 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
     (void)hud_va(ops, 0x441754,
                  (int32_t)(uintptr_t)(unit + 0x56C), 9,
                  (int32_t)hud_rd32(unit, 0x4602) >> 16, -1);
-    if (((int32_t)hud_rd32(unit, 0x1E) >> 16) > 0)
+    eax = (int16_t)hud_rd16(unit, 0x20); /* 0x471FED..F9 */
+    if (eax > 0)
         return eax;
     if (unit[0x4B] == 0) {
         *g->g_fa265c = 0x4E;
         *g->g_fa2684 = (int32_t)(uintptr_t)g->g_fa2730;
         memcpy(g->g_fa2730, unit + 0x298, 12);
-        (void)hud_va(ops, 0x4AE6B4,
-                     (int32_t)(uintptr_t)(unit + 0x298),
-                     0x300, 2, 0);
+        (void)hud_va(ops, 0x4AE6B4, 0, 0x300, 2,
+                     (int32_t)(uintptr_t)(unit + 0x298));
         (void)ow_particle_spawn(
             (const int32_t *)(unit + 0x298), 0x300, 2,
             g->particles);
@@ -5996,8 +5963,8 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         int32_t active = hud_va(ops, 0x455578, 0, 0, 0, 0);
         if ((active & 0xFF) != 0) {
             hud_wr16(unit, 0x4610, 0xA);
-            *g->g_748510 =
-                (int32_t)(hud_rd32(unit, 0x44) >> 24);
+            /* 0x472071 uses SAR, preserving the -1 sentinel. */
+            *g->g_748510 = (int32_t)(int8_t)unit[0x47];
         } else {
             hud_wr16(unit, 0x4610, 0x1F4);
         }
@@ -6083,4 +6050,2106 @@ int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
         hud_wr16(tgt, 0xE8, hud_rd16(unit, 0x2A8));
     }
     return eax;
+}
+
+/* batch 122: net_player_present_455704 (0x455704). */
+int32_t ow_net_player_present_455704(int32_t index,
+                                     const ow_net_fwd_globals *g)
+{
+    if (index < 0 || index >= 8)
+        return 0;
+    return ow_net_find_slot_4f5b44(g->net_obj, index) != NULL
+        ? 1 : 0;
+}
+
+static void load_assets_name(char *buf, const uint8_t *world,
+                             const uint8_t *rec,
+                             const ow_load_assets_globals *g)
+{
+    int32_t index = (int32_t)(int8_t)rec[5]
+        + 2 * (int32_t)(int8_t)rec[6];
+    uint32_t selector = *(const uint32_t *)(world + 0x138);
+    const char *const *table = selector == 0 ? g->table_mj
+        : selector == 1 ? g->table_md : g->table_ma;
+    strcpy(buf, table[index]);
+    strcat(buf, ".dpc");
+}
+
+static void load_assets_append(uint8_t *world, const char *buf)
+{
+    char *list = (char *)(world + 0xAA4);
+    int32_t j = 0;
+    if (*(const int32_t *)(world + 0x140) > 0) {
+        for (;;) {
+            const char *entry = list + (size_t)j * 0x12C;
+            size_t len_buf = strlen(buf);
+            size_t len_entry = strlen(entry);
+            size_t n = len_buf >= len_entry ? len_entry : len_buf;
+            if (ow_strnicmp(buf, entry, (int32_t)n) == 0)
+                return;
+            j++;
+            if (j >= *(const int32_t *)(world + 0x140))
+                break;
+        }
+    }
+    strcpy(list + (size_t)*(const int32_t *)(world + 0x140) * 0x12C,
+           buf);
+    *(int32_t *)(world + 0x140) += 1;
+}
+
+/* batch 122: mission_load_assets (0x48CFB0). The
+ * name buffer is one list entry wide; the original
+ * sprintf writes into its 0x58-byte frame, which the
+ * shipped names (at most 10 chars + ".dpc") never
+ * reach the locals of. */
+void ow_mission_load_assets(uint8_t *world,
+                            const ow_load_assets_globals *g,
+                            const ow_net_fwd_globals *net)
+{
+    char buf[0x12C];
+    if ((ow_net_game_active(net) & 0xFF) == 0) {
+        int32_t off = 0;
+        int32_t index = 0;
+        for (;;) {
+            uint8_t *rec;
+            if (!(index < *g->setup_count + 1))
+                break;
+            rec = g->setup_records + off;
+            if (*g->clear_class != 0)
+                rec[6] = 0;
+            load_assets_name(buf, world, rec, g);
+            load_assets_append(world, buf);
+            index++;
+            off += 0x1C;
+        }
+    } else {
+        int32_t off = 0;
+        int32_t index = 0;
+        for (;;) {
+            if (ow_net_player_present_455704(index, net) != 0) {
+                load_assets_name(buf, world,
+                                 g->setup_records + off, g);
+                load_assets_append(world, buf);
+            }
+            index++;
+            off += 0x1C;
+            if (index >= 8)
+                break;
+        }
+    }
+}
+
+/* batch 123: snd_load_4d2f20 (0x4D2F20). The 0x4D363C
+ * loader stays by VA through the stack-neutral regs
+ * caller; the register fields carry the dumped
+ * residues at the call (EAX slot id, EDX channel,
+ * EBX pair offset, ECX session). */
+int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
+                           int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops)
+{
+    int32_t found = -1;
+    int32_t i = 0;
+    int32_t off;
+    int32_t polar[3];
+    ow_cb_args a;
+    if (*g->disabled != 0 || *g->session == 0)
+        return -1;
+    for (;;) {
+        if (g->slots[i * 2] == -1 && g->slots[i * 2 + 1] == 0) {
+            found = i;
+            g->slots[i * 2] = id;
+            i = 0x3C;
+        }
+        i++;
+        if (!(i < 0x32))
+            break;
+    }
+    if (found == -1)
+        return -1;
+    off = found * 2;
+    if (g->slots[off] == -1)
+        return -1;
+    (void)ops->enable_channel(*g->session, *g->channel, 0, 0);
+    memset(&a, 0, sizeof a);
+    a.eax = g->slots[off];
+    a.edx = *g->channel;
+    a.ebx = found * 8;
+    a.ecx = *g->session;
+    a.stack[0] = obj;
+    a.stack[1] = *g->session;
+    a.stack[2] = (int32_t)(uintptr_t)path;
+    a.stack[3] = 0;
+    a.stack[4] = 0x10;
+    g->slots[off + 1] = vops->call_regs(0x4D363C, &a);
+    polar[0] = g->polar_pos[0];
+    polar[1] = g->polar_pos[1];
+    polar[2] = g->polar_pos[2];
+    (void)ops->set_polar_position(*g->session, *g->channel, 0,
+                                  polar);
+    return 0;
+}
+
+/* batch 123: snd_free_4d31d4 (0x4D31D4). Buffers are
+ * the original's two 0x80 frame halves. */
+void ow_snd_free_4d31d4(int32_t slot, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops)
+{
+    char text_err[0x80];
+    char text_12[0x80];
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    if (g->slots[slot * 2 + 1] == 0)
+        return;
+    err = ops->free_wave(*g->session, g->slots[slot * 2 + 1]);
+    if (err != 0 && *g->disabled == 0) {
+        int32_t last = ops->get_last_error();
+        (void)ops->get_error_text(last, text_err, 0x80);
+        (void)ops->get_error_text(0x12, text_12, 0x80);
+        if (err == 0xB && *g->error_shown == 0
+            && ow_strcmp(text_err, text_12) == 0) {
+            ow_cb_args a;
+            *g->error_shown = 1;
+            memset(&a, 0, sizeof a);
+            a.stack[0] = 0x11;
+            (void)vops->call_regs(0x5023B0, &a);
+        }
+    }
+    g->slots[slot * 2 + 1] = 0;
+    g->slots[slot * 2] = -1;
+}
+
+/* batch 123: snd_channel_done_4d32ac (0x4D32AC). */
+int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
+                                   const ow_qmixer_ops *ops)
+{
+    if (*g->disabled != 0 || *g->session == 0)
+        return 1;
+    return ops->is_channel_done(*g->session, *g->channel);
+}
+
+/* batch 124: the family's shared error-0xB report.
+ * Returns the EAX value the dumped block leaves
+ * (err while disabled, the second GetErrorText
+ * result, the shown byte, the strcmp result, or
+ * the message result). */
+static int32_t snd_error_report(int32_t err,
+                                const ow_qmixer_globals *g,
+                                const ow_qmixer_ops *ops,
+                                const ow_sound_ops *vops)
+{
+    char text_err[0x80];
+    char text_12[0x80];
+    int32_t eax;
+    if (*g->disabled != 0)
+        return err;
+    (void)ops->get_error_text(ops->get_last_error(), text_err,
+                              0x80);
+    eax = ops->get_error_text(0x12, text_12, 0x80);
+    if (err != 0xB)
+        return eax;
+    eax = (int32_t)*g->error_shown;
+    if (eax != 0)
+        return eax;
+    eax = ow_strcmp(text_err, text_12);
+    if (eax != 0)
+        return eax;
+    {
+        ow_cb_args a;
+        *g->error_shown = 1;
+        memset(&a, 0, sizeof a);
+        a.stack[0] = 0x11;
+        return vops->call_regs(0x5023B0, &a);
+    }
+}
+
+/* batch 124: snd_free_callback_4d2ff8 (0x4D2FF8). */
+void ow_snd_free_callback_4d2ff8(int32_t a1, int32_t a2,
+                                 int32_t slot,
+                                 const ow_qmixer_globals *g,
+                                 const ow_qmixer_ops *ops,
+                                 const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    if ((uint32_t)slot >= 0x32)
+        return;
+    if (g->slots[slot * 2 + 1] == 0)
+        return;
+    if (ops->is_channel_done(*g->session, *g->channel) == 0) {
+        int32_t out_a = 0;
+        int32_t out_b = 0;
+        err = ops->get_play_position(*g->session, a1, &out_b,
+                                     &out_a, 1);
+        if (err != 0)
+            (void)snd_error_report(err, g, ops, vops);
+        if (a2 == out_b)
+            return;
+    }
+    err = ops->free_wave(*g->session, g->slots[slot * 2 + 1]);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    g->slots[slot * 2 + 1] = 0;
+    g->slots[slot * 2] = -1;
+}
+
+/* batch 124: snd_play_4d32e0 (0x4D32E0). */
+int32_t ow_snd_play_4d32e0(int32_t obj, int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops)
+{
+    int32_t params[9];
+    int32_t found = 0;
+    int32_t i = 0;
+    int32_t err;
+    if (*g->disabled != 0)
+        return obj;
+    if (*g->session == 0)
+        return obj;
+    for (;;) {
+        if (g->slots[i * 2] == id && g->slots[i * 2 + 1] != 0) {
+            found = i;
+            i = 0x32;
+        } else if (g->slots[i * 2] == id
+                   && g->slots[i * 2 + 1] == 0) {
+            return i;
+        }
+        i++;
+        if (!(i < 0x32))
+            break;
+    }
+    if (g->slots[found * 2] == -1)
+        return found * 8;
+    if (g->slots[found * 2 + 1] == 0)
+        return found * 8;
+    memset(params, 0, sizeof params);
+    params[3] = (int32_t)(uintptr_t)g->free_callback;
+    params[0] = 0x24;
+    params[4] = found;
+    err = ops->set_volume(*g->session, *g->channel, 0,
+                          *g->volume / 2);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->play_ex(*g->session, *g->channel, 0,
+                       g->slots[found * 2 + 1], 0, params);
+    if (err == 0)
+        return 0;
+    return snd_error_report(err, g, ops, vops);
+}
+
+/* batch 124: snd_stop_4d34f0 (0x4D34F0). */
+void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0)
+        return;
+    if (*g->session == 0)
+        return;
+    err = ops->set_volume(*g->session, *g->channel, 0, 0);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->flush_channel(*g->session, *g->channel, 0);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}
+
+/* batch 125: lightning_sweep (0x4385C4). 0.0625 is
+ * a power of two, so the double product below is
+ * exact where the x87 chain is, and the cast is
+ * float_round's chop. */
+static int32_t lightning_lerp(int32_t base, int32_t d, int32_t i)
+{
+    int32_t prod = (int32_t)((uint32_t)d * (uint32_t)i);
+    return (int32_t)((double)prod * 0.0625 + (double)base);
+}
+
+static int32_t lightning_rand(const ow_sound_ops *vops)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    return vops->call_regs(0x4C65D9, &a);
+}
+
+void ow_lightning_sweep(uint8_t *recs, int32_t count,
+                        const ow_lightning_sweep_globals *g,
+                        const ow_sound_ops *vops)
+{
+    int32_t index = 0;
+    uint8_t *rec = recs;
+    if (count <= 0)
+        return;
+    for (;;) {
+        if (rec[0] != 0) {
+            const int32_t *target;
+            int32_t d[3];
+            int32_t phase = *(int32_t *)(rec + 0xD0) + 0x100;
+            int32_t step = 0;
+            int32_t i = 0;
+            int32_t *out = (int32_t *)rec;
+            *(int32_t *)(rec + 0xD0) = phase;
+            if (phase > 0xFFF)
+                *(int32_t *)(rec + 0xD0) = phase - 0x1000;
+            target = (const int32_t *)(uintptr_t)(uint32_t)
+                *(const int32_t *)(rec + 0xDC);
+            d[0] = target[0] - *(const int32_t *)(rec + 0xE0);
+            d[1] = target[1] - *(const int32_t *)(rec + 0xE4);
+            d[2] = target[2] - *(const int32_t *)(rec + 0xE8);
+            for (;;) {
+                out[1] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE0), d[0], i);
+                out[2] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE4), d[1], i);
+                out[3] = lightning_lerp(
+                    *(const int32_t *)(rec + 0xE8), d[2], i);
+                if ((int32_t)(int8_t)rec[0xD8] == 1) {
+                    if (i > 0 && i < 0x10) {
+                        int32_t dist = ow_vec3_distance(
+                            (const int32_t *)(uintptr_t)(uint32_t)
+                                *(const int32_t *)(rec + 0xDC),
+                            (const int32_t *)(rec + 0xE0));
+                        int32_t half =
+                            (int32_t)((double)dist * 0.0625) >> 1;
+                        int32_t mid;
+                        if (half < 4)
+                            half = 4;
+                        mid = half / 2;
+                        out[1] += lightning_rand(vops) % half
+                            - mid;
+                        out[2] += lightning_rand(vops) % half
+                            - mid;
+                        out[3] += lightning_rand(vops) % half
+                            - mid;
+                    }
+                } else {
+                    int32_t amp = 0;
+                    if (i > 0 && i < 0x10)
+                        amp = ow_sin_4c51c4(
+                            g->sin_table,
+                            *(const int32_t *)(rec + 0xD0) + step)
+                            >> 4;
+                    if (i == 1 || i == 0xF)
+                        amp >>= 2;
+                    if (i == 2 || i == 0xE)
+                        amp >>= 1;
+                    if (rec[0xD4] != 0)
+                        amp >>= 3;
+                    if (*(const int32_t *)(rec + 0xD0) > 0x800)
+                        amp >>= 1;
+                    out[3] += amp;
+                }
+                out += 3;
+                i++;
+                step += 0x100;
+                if (i >= 0x11)
+                    break;
+            }
+        }
+        rec += 0xEC;
+        index++;
+        if (index >= count)
+            break;
+    }
+}
+
+/* batch 126: player_records_base_472714 (0x472714). */
+uint8_t *ow_player_records_base_472714(uint8_t *records)
+{
+    return records;
+}
+
+static int32_t pl_va(const ow_sound_ops *vops, uint32_t va,
+                     int32_t eax, int32_t edx, int32_t ebx,
+                     int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return vops->call_regs(va, &a);
+}
+
+/* batch 126: mission_post_ramps_setup (0x435668).
+ * The four locals shadow EAX/EDX/EBX/ECX through
+ * the body so every VA call sees the dumped
+ * residues; replaced callees run as cores. */
+void ow_mission_post_ramps_setup_435668(
+    int32_t eax, int32_t edx, int32_t ebx, int32_t ecx,
+    const ow_post_load_globals *g,
+    const ow_net_fwd_globals *net,
+    const ow_sound_ops *vops,
+    const ow_string_load_ops *sops,
+    const void *insert_args)
+{
+    uint8_t *fields = g->fields;
+    uint8_t *world;
+    int32_t fog;
+    eax = pl_va(vops, 0x4E6FF0, eax, edx, ebx, ecx);
+    ebx = 0;
+    if ((ow_net_game_active(net) & 0xFF) != 0) {
+        eax = pl_va(vops, 0x45577C, eax, edx, ebx, ecx);
+        if (eax > 0) {
+            edx = 1;
+            eax = pl_va(vops, 0x45577C, eax, edx, ebx, ecx);
+            eax = pl_va(vops, 0x486EFC, eax, edx, ebx, ecx);
+            *g->net_flag = 1;
+        } else {
+            eax = pl_va(vops, 0x486F28, eax, edx, ebx, ecx);
+            *g->net_flag = ebx;
+        }
+        eax = pl_va(vops, 0x4557C4, eax, edx, ebx, ecx);
+        eax = pl_va(vops, eax != 0 ? 0x46E008u : 0x46E010u,
+                    eax, edx, ebx, ecx);
+        ecx = 0;
+        edx = 0;
+        for (;;) {
+            int32_t stamp;
+            uint8_t *rec;
+            eax = (int32_t)(uintptr_t)
+                ow_player_records_base_472714(g->player_records);
+            if (*g->player_count >= 8) {
+                stamp = -1;
+            } else if (*g->slot_count >= 0x102) {
+                stamp = -1;
+            } else {
+                int32_t cnt = *g->slot_count;
+                g->slot_table[cnt] = eax + ecx;
+                *g->slot_count = cnt + 1;
+                stamp = cnt;
+                *g->player_count += 1;
+            }
+            eax = edx;
+            ecx += 0x48E4;
+            rec = ow_player_record(eax, g->player_records);
+            edx++;
+            *(int16_t *)(rec + 0x38) = (int16_t)stamp;
+            eax = (int32_t)(uintptr_t)rec;
+            if (edx >= 8)
+                break;
+        }
+        ecx = 0;
+        for (;;) {
+            const uint8_t *obj = net->net_obj;
+            const int32_t *slot =
+                (const int32_t *)(uintptr_t)(uint32_t)
+                *(const int32_t *)(obj + ecx + 8);
+            eax = (int32_t)(uintptr_t)obj;
+            edx = (int32_t)(uintptr_t)slot;
+            if (slot[0] != 0) {
+                uint8_t *rec =
+                    ow_player_record(slot[3], g->player_records);
+                edx = *(const int32_t *)(rec + 0x36) >> 0x10;
+                if (slot[0] != *(const int32_t *)(obj + 0x50)) {
+                    eax = pl_va(vops, 0x435C38, slot[3], edx,
+                                ebx, ecx);
+                } else {
+                    ebx = slot[3];
+                    eax = pl_va(vops, 0x435AF8, ebx, edx, ebx,
+                                ecx);
+                }
+            }
+            ecx += 4;
+            if (ecx == 0x20)
+                break;
+        }
+    } else {
+        eax = (int32_t)(uintptr_t)
+            ow_player_records_base_472714(g->player_records);
+        if (*g->player_count >= 8) {
+            edx = -1;
+        } else {
+            ecx = *g->slot_count;
+            if (ecx >= 0x102) {
+                edx = -1;
+            } else {
+                g->slot_table[ecx] = eax;
+                *g->slot_count = ecx + 1;
+                edx = ecx;
+                *g->player_count += 1;
+            }
+        }
+        eax = pl_va(vops, 0x435AF8, ebx, edx, ebx, ecx);
+        eax = pl_va(vops, 0x46E010, eax, edx, ebx, ecx);
+    }
+    eax = pl_va(vops, 0x422554, eax, edx, ebx, ecx);
+    *(int32_t *)(fields + 0x38) = 0;
+    *(int32_t *)(fields + 0x3C) = 0;
+    *(int32_t *)(fields + 0x40) = 0;
+    *(int16_t *)(fields + 0x34) = 0;
+    *(int32_t *)(fields + 0xC4) = 0;
+    *(int32_t *)(fields + 0xC0) = 0;
+    *(int16_t *)(fields + 0x30) = 0;
+    *(int16_t *)(fields + 0x32) = 0;
+    (void)ow_angles_to_matrix(g->sin_table,
+                              (const int16_t *)(fields + 0x30),
+                              (int32_t *)fields);
+    eax = pl_va(vops, 0x4E1A98, g->arg_64adc8, 0, ebx, 0);
+    ecx = 0xFF;
+    eax = pl_va(vops, 0x46E4C0, ebx, 0, ebx, ecx);
+    eax = pl_va(vops, 0x4A881C, eax, 0, ebx, ecx);
+    world = ow_world_get(g->world);
+    eax = pl_va(vops, 0x4EDDE4, 0, ecx, ecx, ecx);
+    ebx = world[0x3BC2];
+    edx = world[0x3BC1];
+    eax = pl_va(vops, 0x4E1C1C, world[0x3BC0], edx, ebx, ecx);
+    fog = *(const int32_t *)(ow_world_get(g->world) + 0x3BC4);
+    ow_render_set_clip_range(g->clip_range, fog);
+    eax = pl_va(vops, 0x4DF840,
+                *(const int32_t *)(ow_world_get(g->world)
+                                    + 0x3BC4),
+                edx, ebx, ecx);
+    edx = 0x800;
+    eax = pl_va(vops, 0x4D4DC4, 5, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4A8940, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4A8A30, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x411764, eax, edx, ebx, ecx);
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.edx = edx;
+        a.ebx = ebx;
+        a.ecx = ecx;
+        a.stack[4] = 0x800;
+        eax = vops->call_regs(0x438244, &a);
+    }
+    eax = pl_va(vops, 0x4E3FD0, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x4E405C, eax, edx, ebx, ecx);
+    eax = ow_net_game_active(net);
+    if ((eax & 0xFF) != 0)
+        eax = pl_va(vops, 0x4666F0, eax, edx, ebx, ecx);
+    world = ow_world_get(g->world);
+    eax = (int32_t)(uintptr_t)world;
+    if (world[0x4255] != 0)
+        eax = pl_va(vops, 0x48619C, eax, edx, ebx, ecx);
+    eax = pl_va(vops, 0x46DF24, eax, edx, ebx, ecx);
+    ecx = 0xFF;
+    fields[0xC8] = 0;
+    eax = pl_va(vops, 0x4ED8B4, g->arg_64b090, 0, 0, ecx);
+    *g->byte_657130 = 0;
+    eax = pl_va(vops, 0x485D94, eax, 0, 0, ecx);
+    (void)eax;
+    (void)ow_string_load((void *)(uintptr_t)*g->handle_slot,
+                         0x772, g->string_buf, 0x40,
+                         insert_args, sops);
+}
+
+/* net_build_address (0x4D9F24), batch 130 - see owhook.h. */
+int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
+                             int32_t *out_size,
+                             const uint8_t *record,
+                             const ow_net_addr_globals *g,
+                             const ow_net_addr_ops *ops)
+{
+    struct addr_elem {
+        uint8_t guid[16];
+        int32_t length;
+        const void *data;
+    } elements[3];
+    char buf_a[0x100], buf_b[0x80], buf_c[0x80];
+    void *lobby = NULL, *lobby2 = NULL, *buf = NULL;
+    int32_t hr, count = 0, size = 0;
+    ow_cb_args a;
+
+    memset(&a, 0, sizeof a);
+    a.stack[1] = (int32_t)(uintptr_t)&lobby;
+    hr = ops->call_regs(0x51D882, &a);
+    if (hr == 0) {
+        hr = ops->query_interface(lobby, g->lobby2_iid, &lobby2);
+        if (hr == 0) {
+            int32_t kind = (int32_t)rd32(record + 0x94);
+            (void)ops->release(lobby);
+            lobby = NULL;
+            memcpy(elements[0].guid, g->elem_guid, 16);
+            elements[0].length = 0x10;
+            if (kind == 1) {
+                elements[0].data = g->sp_modem;
+                ops->tb_assign(buf_a, g->empty_str);
+                memcpy(elements[1].guid, g->modem_guid1, 16);
+                elements[1].length = ops->tb_measure(buf_a) + 1;
+                elements[1].data = buf_a;
+                ops->tb_assign(buf_b, obj + 0x2B40);
+                memcpy(elements[2].guid, g->modem_guid2, 16);
+                elements[2].length = ops->tb_measure(buf_b) + 1;
+                elements[2].data = buf_b;
+                count = 3;
+            } else if (kind == 4) {
+                elements[0].data = g->sp_tcpip;
+                ops->tb_assign(buf_c, obj + 0x2B40);
+                memcpy(elements[1].guid, g->tcpip_guid, 16);
+                elements[1].length = ops->tb_measure(buf_c) + 1;
+                elements[1].data = buf_c;
+                count = 2;
+            } else if (kind == 2) {
+                elements[0].data = g->sp_serial;
+                count = 1;
+            } else {
+                elements[0].data =
+                    (const void *)(uintptr_t)rd32(record);
+                count = 1;
+            }
+            hr = ops->create_compound_address(lobby2, elements,
+                                              count, NULL, &size);
+            if (hr == (int32_t)0x8877001E) {
+                buf = ops->global_lock(
+                    ops->global_alloc(0x42, size));
+                if (buf == NULL) {
+                    hr = (int32_t)0x8007000E;
+                } else {
+                    hr = ops->create_compound_address(
+                        lobby2, elements, count, buf, &size);
+                    if (hr >= 0) {
+                        *out_addr = buf;
+                        *out_size = size;
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    if (buf != NULL) {
+        (void)ops->global_unlock(ops->global_handle(buf));
+        (void)ops->global_free(ops->global_handle(buf));
+    }
+    if (lobby != NULL)
+        (void)ops->release(lobby);
+    if (lobby2 != NULL)
+        (void)ops->release(lobby2);
+    return hr;
+}
+
+static void np_wrptr(uint8_t *p, size_t at, const void *v)
+{
+    uint32_t u = (uint32_t)(uintptr_t)v;
+    memcpy(p + at, &u, 4);
+}
+static void *np_rdptr(const uint8_t *p, size_t at)
+{
+    uint32_t u;
+    memcpy(&u, p + at, 4);
+    return (void *)(uintptr_t)u;
+}
+
+/* net_probe_providers (0x4F7900), batch 133 - see owhook.h. */
+void ow_net_probe_providers(uint8_t *obj,
+                            const ow_net_probe_ops *ops)
+{
+    uint8_t frame[0x88];
+    void *slot = NULL;
+    int32_t i = 0;
+    ow_cb_args a;
+
+    memset(frame, 0, sizeof frame);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)frame;
+    (void)ops->call_regs(0x50C660, &a);
+    if (rd32(obj + 0x14) == 0 || (int32_t)rd32(obj + 0x10) <= 0)
+        return;
+    np_wrptr(obj, 8, np_rdptr(obj, 0));
+    if ((int32_t)rd32(obj + 0x10) <= 0)
+        return;
+    for (;;) {
+        uint8_t *cur = (uint8_t *)np_rdptr(obj, 8);
+        if (cur != NULL) {
+            int32_t hr;
+            memset(&a, 0, sizeof a);
+            a.stack[0] = (int32_t)rd32(cur);
+            a.stack[1] = (int32_t)(uintptr_t)&slot;
+            hr = ops->call_regs(0x51D87C, &a);
+            if (hr == 0) {
+                wr32(cur, 0x8C, 1);
+            } else {
+                memset(&a, 0, sizeof a);
+                a.eax = (int32_t)(uintptr_t)frame;
+                a.edx = hr;
+                (void)ops->call_regs(0x50C6CC, &a);
+                wr32((uint8_t *)np_rdptr(obj, 8), 0x8C, 0);
+            }
+            if (slot != NULL) {
+                (void)ops->close_10(slot);
+                (void)ops->release(slot);
+                slot = NULL;
+            }
+        }
+        i++;
+        np_wrptr(obj, 8,
+                 np_rdptr((const uint8_t *)np_rdptr(obj, 8),
+                          0x98));
+        if (i >= (int32_t)rd32(obj + 0x10))
+            break;
+    }
+}
+
+/* mission_run (0x47916C), batch 139 - see owhook.h.
+ * LB(off) is the 0x954B74 listbox block (object pointer
+ * passed by value is lb+0x1C), Q(off) the 0x9549F0
+ * queue block, S29/S76 the small state blocks; the
+ * frame is replicated in loc[]. */
+static int32_t lt_rd(const uint8_t *p, size_t at)
+{
+    return (int32_t)rd32(p + at);
+}
+static void lt_wr(uint8_t *p, size_t at, int32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static void *lt_rdp(const uint8_t *p, size_t at)
+{
+    return (void *)(uintptr_t)rd32(p + at);
+}
+static void lt_wrp(uint8_t *p, size_t at, const void *v)
+{
+    int32_t x = (int32_t)(uintptr_t)v;
+    memcpy(p + at, &x, 4);
+}
+
+static int32_t lt_call(const ow_mission_run_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t lt_call_s(const ow_mission_run_ops *ops,
+                         uint32_t va, int32_t eax, int32_t edx,
+                         int32_t ebx, int32_t ecx,
+                         const int32_t *stack, int n)
+{
+    ow_cb_args a;
+    int i;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    for (i = 0; i < n && i < 5; i++)
+        a.stack[i] = stack[i];
+    return ops->call_regs(va, &a);
+}
+
+struct lt_ctx {
+    const ow_mission_run_globals *g;
+    const ow_mission_run_ops *ops;
+    const ow_string_load_ops *sops;
+    uint8_t *loc;
+};
+
+static void lt_str(struct lt_ctx *c, int32_t id, size_t bufoff,
+                   int32_t size)
+{
+    (void)ow_string_load(*c->g->string_handle_slot, id,
+                         (char *)(c->loc + bufoff), size, NULL,
+                         c->sops);
+}
+
+static void lt_str_args(struct lt_ctx *c, int32_t id,
+                        size_t bufoff, int32_t a1, int32_t a2,
+                        int nargs)
+{
+    int32_t args[3];
+    (void)nargs;
+    args[0] = a1;
+    args[1] = a2;
+    args[2] = 0;
+    (void)ow_string_load(*c->g->string_handle_slot, id,
+                         (char *)(c->loc + bufoff), 0x80, args,
+                         c->sops);
+}
+
+static void lt_show(struct lt_ctx *c, size_t bufoff,
+                    size_t edoff)
+{
+    (void)lt_call(c->ops, 0x471C2C,
+                  (int32_t)(uintptr_t)(c->loc + bufoff),
+                  (int32_t)(uintptr_t)(c->loc + edoff), 0, 0);
+    (void)lt_call(c->ops, 0x44AB94,
+                  (int32_t)(uintptr_t)(c->g->lb + 0x1C),
+                  (int32_t)(uintptr_t)(c->loc + edoff), 0,
+                  0);
+}
+
+static void lt_show_blank(struct lt_ctx *c)
+{
+    (void)lt_call(c->ops, 0x44AB94,
+                  (int32_t)(uintptr_t)(c->g->lb + 0x1C),
+                  (int32_t)(uintptr_t)c->g->blank, 0, 0);
+}
+
+static void lt_line(struct lt_ctx *c, int32_t id)
+{
+    lt_str(c, id, 0x7A4, 0x80);
+    lt_show(c, 0x7A4, 0x7A4);
+}
+
+static void lt_sound(struct lt_ctx *c, int32_t ebx, int idx)
+{
+    (void)lt_call(c->ops, 0x4B631C, *c->g->sound_state,
+                  (int32_t)(uintptr_t)c->g->snd[idx], ebx,
+                  0);
+}
+
+static void lt_leader_lines(struct lt_ctx *c, size_t bufoff)
+{
+    int32_t i;
+    for (i = 0; i < 8; i++) {
+        if (lt_call(c->ops, 0x455704, i, 0, 0, 0) != 0
+            && lt_call(c->ops, 0x4367CC, i, 0, 0, 0) == 1) {
+            int32_t args[3];
+            int32_t n1 = lt_call(c->ops, 0x436BEC, i, 0, 0, 0);
+            args[0] = i;
+            args[1] = lt_call(c->ops, 0x4555DC, i, 0, 0, 0);
+            args[2] = n1;
+            (void)ow_string_load(*c->g->string_handle_slot, 0x71C,
+                                 (char *)(c->loc + bufoff),
+                                 0x80, args, c->sops);
+            (void)lt_call(
+                c->ops, 0x471C2C,
+                (int32_t)(uintptr_t)(c->loc + bufoff),
+                (int32_t)(uintptr_t)(c->loc + bufoff), 0, 0);
+        }
+    }
+    lt_wr(c->loc, 0x8B0, lt_rd(c->loc, 0x8A8));
+}
+
+/* 0x47AA82 and 0x47AAED: both calls preserve the output pointer
+ * in EDX. The player lookup supplies EAX for 0x474CC0. */
+static void lt_player_view(const ow_mission_run_ops *ops, uint8_t *out)
+{
+    int32_t edx = (int32_t)(uintptr_t)out;
+    int32_t player;
+    (void)lt_call(ops, 0x4F9D30, 0, edx, 0, 0);
+    player = lt_call(ops, 0x435AF0, 0, edx, 0, 0);
+    (void)lt_call(ops, 0x474CC0, player, edx, 0, 0);
+}
+
+int32_t ow_mission_run(const ow_mission_run_globals *g,
+                             const ow_mission_run_ops *ops,
+                             const ow_string_load_ops *sops)
+{
+    uint8_t loc[0x8B8];
+    struct lt_ctx cx;
+    int32_t mode = 0;
+    cx.g = g;
+    cx.ops = ops;
+    cx.sops = sops;
+    cx.loc = loc;
+    memset(loc, 0, sizeof loc);
+
+    lt_str(&cx, 0x7938, 0x818, 0x50);
+    lt_str(&cx, 0x75C, 0x378, 0xC8);
+    lt_str(&cx, 0x75D, 0x440, 0xC8);
+    lt_str(&cx, 0x75E, 0x508, 0xC8);
+    lt_str(&cx, 0x75F, 0x5D0, 0xC8);
+    (void)lt_call(ops, 0x4A3064,
+                  (int32_t)(uintptr_t)loc, 0, 0, 0);
+    lt_wr(loc, 0x89C, 0);
+    lt_wr(g->lb, 0x00, 0);
+    lt_wr(g->lb, 0x04, 0);
+    lt_wr(g->st29, 0x10, 1);
+    lt_wr(g->lb, 0x08, 0);
+    lt_wr(g->lb, 0x0C, 0);
+    if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF) != 0)
+        (void)lt_call(ops, 0x4D9978, 0, 0, 0, 0);
+    (void)lt_call(ops, 0x42018C, 0, 0, 0, 0);
+    lt_wr(g->lb, 0x24, 0x28);
+    lt_wr(g->lb, 0x28, 0x34);
+    lt_wr(g->lb, 0x2C, 0xC8);
+    lt_wr(g->lb, 0x30, 0x8C);
+    {
+        int32_t st[1];
+        st[0] = 0x8C;
+        (void)lt_call_s(
+            ops, 0x490DB0,
+            (int32_t)(uintptr_t)(g->lb + 0x1C), 0x28, 0x34,
+            0xC8, st, 1);
+    }
+    (void)lt_call(ops, 0x44AA08,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 1, 0,
+                  0xFF);
+    (void)lt_call(ops, 0x44AA18,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0xFF,
+                  0xFF, 0xFF);
+    (void)lt_call(ops, 0x44AA3C,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0xFF,
+                  0xFF, 0xFF);
+    (void)lt_call(ops, 0x44AA60,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0xFF,
+                  0xFF, 0);
+    (void)lt_call(ops, 0x44AA84,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0x3F,
+                  0x3F, 0x3F);
+    (void)lt_call(ops, 0x44A870,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 1, 0, 0);
+    lt_wr(g->lb, 0x18, 1);
+    (void)lt_call(ops, 0x44A880,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0, 0, 0);
+    (void)lt_call(ops, 0x44B654,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0, 0, 0);
+    if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF) == 0) {
+        int32_t st[3];
+        st[0] = (int32_t)(uintptr_t)(loc + 0x7A4);
+        st[1] = (int32_t)(uintptr_t)g->fmt_misn;
+        st[2] = (int32_t)(uintptr_t)g->mission_name;
+        (void)lt_call_s(ops, 0x4EE38A, 0, 0, 0, 0, st, 3);
+        if (lt_call(ops, 0x4CE674,
+                    (int32_t)(uintptr_t)(loc + 0x7A4), 0, 0,
+                    0)
+            == 0) {
+            st[1] = (int32_t)(uintptr_t)g->fmt_undef;
+            (void)lt_call_s(ops, 0x4EE38A, 0, 0, 0, 0, st,
+                            3);
+        }
+        (void)lt_call(ops, 0x44B9FC,
+                      (int32_t)(uintptr_t)(g->lb + 0x1C),
+                      (int32_t)(uintptr_t)(loc + 0x7A4), 0,
+                      0);
+    }
+    if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF) == 0)
+        goto brief_setup;
+    (void)lt_call(ops, 0x4D99B4, 1, 0, 0, 1);
+    (void)lt_call(ops, 0x4DB800, g->net_obj, 1, 0, 0);
+    lt_wr(g->lb, 0x10, 1);
+    (void)lt_call(ops, 0x457378, 0, 0, 0, 0);
+    {
+        int32_t t = ops->tick();
+        lt_wr(loc, 0x8AC, t);
+        lt_wr(loc, 0x8B0, t);
+    }
+    if (lt_call(ops, 0x4555D0, 0, 0, 0, 0) != 0) {
+        (void)lt_call(ops, 0x4F70D8, *g->net_eaa8, 3, 0, 0);
+        (void)lt_call(ops, 0x4DA91C, g->net_obj, 0, 0, 0);
+    }
+    (void)lt_call(ops, 0x4DB2D8, g->net_obj, 0, 0x15E,
+                  0x12C);
+    (void)lt_call(ops, 0x4201A4, 0, 0, 0, 0);
+    (void)lt_call(ops, 0x4552A4, 0, 0xA, 0, 0);
+    (void)lt_call(ops, 0x4E0704, 0, 0, 0, 0);
+    lt_wr(loc, 8, 0x3EC);
+    lt_wr(loc, 0xC, 0x15E);
+    lt_wr(loc, 0x10, 0x12C);
+    lt_wr(loc, 0x14, 0x14);
+    {
+        int32_t st[1];
+        st[0] = 0x14;
+        (void)lt_call_s(ops, 0x490DB0,
+                        (int32_t)(uintptr_t)loc, 0x3EC, 0x15E,
+                        0x12C, st, 1);
+        (void)lt_call_s(ops, 0x4A4710,
+                        (int32_t)(uintptr_t)loc, 0xA, 0x15E,
+                        0x12C, st, 1);
+    }
+    (void)lt_call(ops, 0x4A4750, (int32_t)(uintptr_t)loc, 1,
+                  0, 0xC3);
+    (void)lt_call(ops, 0x4A4760, (int32_t)(uintptr_t)loc,
+                  0xC3, 0xC3, 0xC3);
+    (void)lt_call(ops, 0x4A4788, (int32_t)(uintptr_t)loc,
+                  0xFF, 0xFF, 0xFF);
+    (void)lt_call(ops, 0x4A47B0, (int32_t)(uintptr_t)loc,
+                  0xFF, 0xFF, 0);
+    (void)lt_call(ops, 0x4A47D8, (int32_t)(uintptr_t)loc,
+                  0x3F, 0x3F, 0x3F);
+    (void)lt_call(ops, 0x4A4800, (int32_t)(uintptr_t)loc, 0,
+                  0xFF, 0);
+    (void)lt_call(ops, 0x4A45E8, (int32_t)(uintptr_t)loc, 0,
+                  0, 0);
+    mode = lt_call(ops, 0x4556F8, 0, 0, 0, 0);
+    if (mode == 0) {
+        lt_sound(&cx, 0x39, 0);
+        lt_sound(&cx, 0x3B, 1);
+        lt_line(&cx, 0x14);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x726);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x712);
+        lt_str(&cx,
+               lt_call(ops, 0x4557B0, 0, 0, 0, 0) != 0
+                   ? 0x716
+                   : 0x715,
+               0x7A4, 0x80);
+        lt_show(&cx, 0x7A4, 0x7A4);
+    } else if (mode == 1) {
+        lt_sound(&cx, 0x3C, 2);
+        lt_sound(&cx, 0x3F, 3);
+        lt_line(&cx, 0x15);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x726);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x727);
+        if (lt_call(ops, 0x4557B0, 0, 0, 0, 0) == 0)
+            lt_line(&cx, 0x715);
+        lt_line(&cx, 0x725);
+        lt_line(&cx, 0x717);
+    } else if (mode == 2) {
+        lt_sound(&cx, 0x41, 4);
+        lt_line(&cx, 0x16);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x726);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x730);
+        lt_line(&cx, 0x731);
+        lt_line(&cx, 0x72F);
+    } else if (mode == 3) {
+        lt_sound(&cx, 0x45, 5);
+        lt_line(&cx, 0x17);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x726);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x73C);
+        lt_line(&cx, 0x73D);
+    } else if (mode == 4) {
+        lt_sound(&cx, 0x48, 6);
+        lt_sound(&cx, 0x49, 7);
+        lt_line(&cx, 0x18);
+        lt_show_blank(&cx);
+        lt_line(&cx, 0x744);
+        lt_line(&cx, 0x745);
+        lt_line(&cx, 0x746);
+        lt_line(&cx, 0x73E);
+    } else if (mode == 5) {
+        lt_sound(&cx, 0x54, 8);
+        lt_sound(&cx, 0x57, 9);
+        lt_line(&cx, 0x19);
+        lt_line(&cx, 0x74E);
+        lt_line(&cx, 0x74F);
+        lt_line(&cx, 0x750);
+    }
+    if (mode != 4) {
+        (void)lt_call(ops, 0x422CC8, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x422CC8, 1, 0, 0, 0);
+        (void)lt_call(ops, 0x422C94, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x422C94, 1, 0, 0, 0);
+    }
+    if (mode != 2) {
+        (void)lt_call(ops, 0x423118, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x423090, 0, 0, 0, 0);
+    }
+brief_setup:
+    (void)lt_call(ops, 0x44B920,
+                  (int32_t)(uintptr_t)(g->lb + 0x1C), 0, 0, 0);
+    (void)lt_call(ops, 0x4D94B0, 1, 0, 0, 0);
+    (void)lt_call(ops, 0x4DCFAC, 3, 0, 0, 0);
+    (void)lt_call(ops, 0x4CDC04, 1, 0, 0, 0);
+    lt_wr(g->st76, 8, 1);
+    (void)lt_call(ops, 0x46BE14, 0, 0, 0, 0);
+    {
+        static const int32_t s6a[6] = { 0, 0, 0x3F800000,
+                                        0x3F577778, 0x46,
+                                        0x23 };
+        static const int32_t s6b[6] = { 0, 0x3F3BBBBC,
+                                        0x3F800000,
+                                        0x3E888889, 0x46,
+                                        0x23 };
+        (void)ops->call_eax_stack6(0x4E1444, 0, s6a);
+        (void)ops->call_eax_stack6(0x4E1444, 1, s6b);
+    }
+    lt_wrp(g->st29, 0, g->world_748534);
+    lt_wr(g->st29, 0xC, 4);
+    if (lt_rd(g->st76, 4) != 0)
+        lt_wrp(g->st76, 0, g->world_758554);
+    (void)lt_call(ops, 0x4DF9C0, 0, 0, 0, 0);
+    (void)lt_call(ops, 0x4DF88C, 0, 0, 0, 0);
+    (void)lt_call(ops, 0x4D48A8, 5, 0, 0, 0);
+    (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+
+    for (;;) {
+        int32_t fire = 0;
+        if (lt_rd(g->lb, 0) == 0 && lt_rd(g->lb, 4) == 0
+            && lt_rd(g->lb, 8) == 0) {
+            int32_t n = lt_rd(g->queue, 0x30);
+            if (n != 0) {
+                int32_t found = -1, i;
+                if (n > 0) {
+                    for (i = 0; i < n; i++) {
+                        int32_t dt = (int16_t)lt_call(
+                            ops, 0x4CC53C, 0, 0, 0, 0);
+                        int32_t v = lt_rd(
+                            g->queue, 0x10 + (size_t)i * 8);
+                        v -= dt;
+                        lt_wr(g->queue,
+                              0x10 + (size_t)i * 8, v);
+                        if (v < 1)
+                            found = i;
+                        n = lt_rd(g->queue, 0x30);
+                    }
+                }
+                if (found != -1) {
+                    int32_t i;
+                    g->queue[0x34] = g->queue[0x14
+                        + (size_t)found * 8];
+                    for (i = found + 1; i < n; i++) {
+                        g->queue[0x14 + (size_t)(i - 1) * 8]
+                            = g->queue[0x14
+                                + (size_t)i * 8];
+                        lt_wr(g->queue,
+                              0x10 + (size_t)(i - 1) * 8,
+                              lt_rd(g->queue,
+                                    0x10 + (size_t)i * 8));
+                    }
+                    fire = 1;
+                    lt_wr(g->queue, 0x30, n - 1);
+                }
+            }
+        }
+        if (fire) {
+            (void)lt_call(ops, 0x4D9978, 1, 0, 0, 0);
+            if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF)
+                != 0) {
+                int32_t r;
+                (void)lt_call(ops, 0x4D99B4, 0, 0, 0, 0);
+                r = lt_call(ops, 0x4555D0, 0, 0, 0, 0);
+                if (r != 0) {
+                    (void)lt_call(ops, 0x4F70D8,
+                                  *g->net_eaa8, 1, 0, 0);
+                    (void)lt_call(ops, 0x4DA91C, g->net_obj,
+                                  0, 0, 0);
+                }
+                (void)lt_call(ops, 0x4552A4, 0, 0, 0, 0);
+                {
+                    int32_t i;
+                    size_t off = (size_t)(lt_rd(g->queue,
+                                                 0x30)
+                                           + 1)
+                        * 8;
+                    for (i = 0; i < 4; i++) {
+                        lt_wr(g->queue, 0x10 + off - 8, -1);
+                        g->queue[0x14 + off - 8] = 0;
+                        off += 8;
+                    }
+                }
+                g->queue[0x34] = 0;
+                lt_wr(g->queue, 0x30, 0);
+            }
+            (void)lt_call(ops, 0x4B59D0, *g->sound_state, 0,
+                          0, 0);
+            (void)lt_call(ops, 0x4CD280, *g->sound_state, 0,
+                          0, 0);
+            (void)lt_call(ops, 0x4CD22C, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4D94B0, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4DCFAC, 1, 1, 0, 0);
+            (void)lt_call(ops, 0x4DB2D8, g->net_obj, 0, 0,
+                          0);
+            lt_wr(g->st76, 8, 0);
+            (void)lt_call(ops, 0x4DF9B4, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x453408, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4CDC04, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4D03D4, *g->state_135638c,
+                          0, 0, 0);
+            (void)lt_call(ops, 0x4A31D8,
+                          (int32_t)(uintptr_t)loc, 0, 0, 0);
+            return g->queue[0x34];
+        }
+        {
+            int32_t t0 = lt_call(ops, 0x4CC318, 0, 0, 0, 0);
+            int32_t res, w;
+            lt_wr(loc, 0x8A8, t0);
+            {
+                uint8_t *wp = (uint8_t *)lt_rdp(g->st29, 0);
+                lt_wr(wp, 0x8008, lt_rd(wp, 0x8004));
+                (void)lt_call(ops, 0x4F31A8, (int32_t)(uintptr_t)wp,
+                              0x1000, 0, 0);
+            }
+            res = lt_call(ops, 0x4E72D4, 0, 0, 0, 0);
+            if (res >= 0x180
+                && (w = lt_call(ops, 0x4E72C8, 0, 0, 0, 0),
+                    w >= 0x200)) {
+                if (lt_rd(g->lb, 0x18) != 1) {
+                    (void)lt_call(
+                        ops, 0x44A870,
+                        (int32_t)(uintptr_t)(g->lb + 0x1C), 1,
+                        0, 0);
+                    lt_wr(g->lb, 0x18, 1);
+                    (void)lt_call(
+                        ops, 0x44A880,
+                        (int32_t)(uintptr_t)(g->lb + 0x1C), 0,
+                        0, 0);
+                }
+            } else if (lt_rd(g->lb, 0x18) != 0) {
+                (void)lt_call(
+                    ops, 0x44A870,
+                    (int32_t)(uintptr_t)(g->lb + 0x1C), 0, 0,
+                    0);
+                lt_wr(g->lb, 0x18, 0);
+                (void)lt_call(
+                    ops, 0x44A880,
+                    (int32_t)(uintptr_t)(g->lb + 0x1C), 0, 0,
+                    0);
+            }
+        }
+        if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF)
+            != 0) {
+            int32_t bl, dl, elapsed;
+            if (lt_rd(g->lb, 0x10) != 0
+                && lt_call(ops, 0x4DB4B4, g->net_obj, 1, 0,
+                           0)
+                    != 0) {
+                lt_wr(g->lb, 0x10, 0);
+                (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+            }
+            (void)lt_call(ops, 0x4E0704, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4E06D4,
+                          (int32_t)(uintptr_t)(loc + 0x894),
+                          (int32_t)(uintptr_t)(loc + 0x898),
+                          0, 0);
+            {
+                int32_t scaled = (lt_rd(loc, 0x898) * 0x15E)
+                    / 0x1E0;
+                lt_wr(loc, 0x10, 0x12C);
+                lt_wr(loc, 0x14, 0x14);
+                lt_wr(loc, 8, 0xA);
+                lt_wr(loc, 0xC, scaled);
+                {
+                    int32_t st[1];
+                    st[0] = 0x14;
+                    (void)lt_call_s(
+                        ops, 0x490DB0,
+                        (int32_t)(uintptr_t)loc, 0xA, scaled,
+                        0x12C, st, 1);
+                    st[0] = 0x14;
+                    (void)lt_call_s(
+                        ops, 0x4A4710,
+                        (int32_t)(uintptr_t)loc, 0xA, scaled,
+                        0x12C, st, 1);
+                }
+            }
+            (void)lt_call(ops, 0x4A45E8,
+                          (int32_t)(uintptr_t)loc, 0, 0, 0);
+            {
+                int32_t t = ops->tick();
+                if ((uint32_t)(t - lt_rd(loc, 0x8AC))
+                    > 5000u) {
+                    (void)lt_call(ops, 0x4573A8, 0, 0, 0, 0);
+                    lt_wr(loc, 0x8AC, t);
+                }
+            }
+            bl = lt_call(ops, 0x4CDC84, 0x5D, 0, 0, 0) & 0xFF;
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 3
+                || lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 4)
+                dl = lt_call(ops, 0x4CDC84, 0x5E, 0, 0, 0)
+                    & 0xFF;
+            else
+                dl = 0;
+            if (!(!bl && !dl) && lt_rd(g->st29, 0x14) != 0) {
+                if (lt_rd(g->lb, 0x14) == 0) {
+                    (void)lt_call(
+                        ops, 0x4552A4,
+                        (int32_t)(uintptr_t)loc, 0, 0, 0);
+                    if (bl)
+                        lt_wr(loc, 0x8A0, 1);
+                    if (dl)
+                        lt_wr(loc, 0x8A0, 2);
+                    lt_wr(g->lb, 0x14, 1);
+                    (void)lt_call(
+                        ops, 0x4A48C8,
+                        (int32_t)(uintptr_t)loc,
+                        (int32_t)(uintptr_t)g->chat_prompt,
+                        1, 0);
+                    (void)lt_call(ops, 0x4375AC, 0, 0, 0, 0);
+                } else {
+                    (void)lt_call(ops, 0x4552A4, 0, 0, 0, 0);
+                    lt_wr(g->lb, 0x14, 0);
+                }
+                lt_wr(g->st29, 0x14, 0);
+            } else if (lt_rd(g->st29, 0x14) == 0 && !bl
+                       && !dl) {
+                lt_wr(g->st29, 0x14, 1);
+            }
+            elapsed = lt_rd(loc, 0x8A8) - lt_rd(loc, 0x8B0);
+            lt_wr(loc, 0x8B4, elapsed);
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 0
+                && (uint32_t)elapsed > 120000u) {
+                (void)lt_call(ops, 0x4555F0, 0, 0, 0, 0);
+                if (lt_call(ops, 0x4367CC, 0, 0, 0, 0) == 1) {
+                    (void)lt_call(ops, 0x4555F0, 0, 0, 0, 0);
+                    {
+                        uint8_t *nb = *g->net_eafc;
+                        int32_t fld = lt_call(
+                            ops, 0x4F5B44,
+                            (int32_t)(uintptr_t)nb, 1, 0, 0);
+                        int32_t al = lt_call(
+                            ops, 0x45C7EC,
+                            lt_rd((const uint8_t *)
+                                      (uintptr_t)fld,
+                                  0x118),
+                            0, 0, 0)
+                            & 0xFF;
+                        lt_sound(&cx, 0x258, al == 1 ? 10 : 11);
+                    }
+                    lt_str(&cx, 0x734, 0x724, 0x80);
+                    (void)lt_call(
+                        ops, 0x471C2C,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        (int32_t)(uintptr_t)(loc + 0x724), 0,
+                        0);
+                } else {
+                    (void)lt_call(ops, 0x4555F0, 0, 0, 0, 0);
+                    if (lt_call(ops, 0x4367CC, 0, 0, 0, 0)
+                        == 0) {
+                        lt_sound(&cx, 0x56, 12);
+                        lt_sound(&cx, 0x3A, 13);
+                        lt_str(&cx, 0x723, 0x724, 0x80);
+                        (void)lt_call(
+                            ops, 0x471C2C,
+                            (int32_t)(uintptr_t)(loc + 0x724),
+                            (int32_t)(uintptr_t)(loc + 0x724),
+                            0, 0);
+                    }
+                }
+                lt_leader_lines(&cx, 0x724);
+            }
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 1
+                && (uint32_t)lt_rd(loc, 0x8B4) > 120000u) {
+                lt_sound(&cx, 0x3C, 14);
+                lt_str(&cx, 0x72C, 0x724, 0x80);
+                (void)lt_call(
+                    ops, 0x471C2C,
+                    (int32_t)(uintptr_t)(loc + 0x724),
+                    (int32_t)(uintptr_t)(loc + 0x724), 0, 0);
+                (void)lt_call(ops, 0x4555F0, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x456FE8, 0, 0, 0, 0);
+                {
+                    int32_t a1 = lt_call(ops, 0x4555DC, 0, 0,
+                                         0, 0);
+                    lt_str_args(&cx, 0x728, 0x724, a1, 0, 1);
+                }
+                (void)lt_call(
+                    ops, 0x471C2C,
+                    (int32_t)(uintptr_t)(loc + 0x724),
+                    (int32_t)(uintptr_t)(loc + 0x724), 0, 0);
+                lt_str(&cx, 0x725, 0x724, 0x80);
+                (void)lt_call(
+                    ops, 0x471C2C,
+                    (int32_t)(uintptr_t)(loc + 0x724),
+                    (int32_t)(uintptr_t)(loc + 0x724), 0, 0);
+                lt_str(&cx, 0x717, 0x724, 0x80);
+                (void)lt_call(
+                    ops, 0x471C2C,
+                    (int32_t)(uintptr_t)(loc + 0x724),
+                    (int32_t)(uintptr_t)(loc + 0x724), 0, 0);
+                lt_leader_lines(&cx, 0x724);
+            }
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 2) {
+                (void)lt_call(ops, 0x4230C0, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4723F4, 0, 0x7D00, 0,
+                              3);
+                if ((uint32_t)lt_rd(loc, 0x8B4) > 120000u) {
+                    lt_sound(&cx, 0x41, 15);
+                    lt_leader_lines(&cx, 0x724);
+                }
+            }
+            if ((lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 3
+                 || lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 4)
+                && (uint32_t)lt_rd(loc, 0x8B4) > 60000u) {
+                int32_t v0 = lt_call(ops, 0x436E8C, 0, 0, 0,
+                                     0);
+                int32_t v1 = lt_call(ops, 0x436E8C, 1, 0, 0,
+                                     0);
+                lt_wr(loc, 0x8A4, v1);
+                if (v0 > v1) {
+                    lt_sound(&cx, 0x46, 16);
+                    lt_str(&cx, 0x73A, 0x724, 0x80);
+                    (void)lt_call(
+                        ops, 0x471C2C,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        (int32_t)(uintptr_t)(loc + 0x6A4), 0,
+                        0);
+                    (void)lt_call(ops, 0x455644, 1, 0, 0, 0);
+                    {
+                        int32_t args[2];
+                        args[0] = v0;
+                        args[1] = lt_rd(loc, 0x6AC);
+                        (void)ow_string_load(
+                            *g->string_handle_slot, 0x71D,
+                            (char *)(loc + 0x724), 0x80, args,
+                            sops);
+                    }
+                    (void)lt_call(
+                        ops, 0x471C2C,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        (int32_t)(uintptr_t)(loc + 0x724), 0,
+                        0);
+                    lt_wr(loc, 0x8B0, lt_rd(loc, 0x8A8));
+                } else if (v0 < v1) {
+                    lt_sound(&cx, 0x47, 17);
+                    lt_str(&cx, 0x73B, 0x724, 0x80);
+                    (void)lt_call(
+                        ops, 0x471C2C,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        (int32_t)(uintptr_t)(loc + 0x6A4), 0,
+                        0);
+                    (void)lt_call(ops, 0x455644, 2, 0, 0, 0);
+                    {
+                        int32_t args[2];
+                        args[0] = v1;
+                        args[1] = lt_rd(loc, 0x6AC);
+                        (void)ow_string_load(
+                            *g->string_handle_slot, 0x71D,
+                            (char *)(loc + 0x724), 0x80, args,
+                            sops);
+                    }
+                    (void)lt_call(
+                        ops, 0x471C2C,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        (int32_t)(uintptr_t)(loc + 0x724), 0,
+                        0);
+                    lt_wr(loc, 0x8B0, lt_rd(loc, 0x8A8));
+                }
+            }
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 4
+                && lt_call(ops, 0x4555D0, 0, 0, 0, 0) != 0)
+                (void)lt_call(ops, 0x457090, 0, 0, 0, 0);
+            if (lt_call(ops, 0x4556F8, 0, 0, 0, 0) == 2
+                && lt_call(ops, 0x4555D0, 0, 0, 0, 0) != 0)
+                (void)lt_call(ops, 0x4571A4, 0, 0, 0, 0);
+            if (lt_rd(g->lb, 0x14) != 0) {
+                (void)lt_call(ops, 0x4CDD80, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4A3A98,
+                              (int32_t)(uintptr_t)loc, 0, 0,
+                              0);
+                (void)lt_call(ops, 0x4A3B14,
+                              (int32_t)(uintptr_t)loc, 0, 0,
+                              0);
+                if ((lt_call(ops, 0x4CDC84, 0x12, 0, 0, 0)
+                     & 0xFF)
+                    != 0) {
+                    (void)lt_call(
+                        ops, 0x4A48F8,
+                        (int32_t)(uintptr_t)loc,
+                        (int32_t)(uintptr_t)(loc + 0x724), 0,
+                        0);
+                    (void)lt_call(
+                        ops, 0x4552AC,
+                        (int32_t)(uintptr_t)(loc + 0x724),
+                        lt_rd(loc, 0x8A0), 0, 0);
+                    lt_wr(g->lb, 0x14, 0);
+                    (void)lt_call(
+                        ops, 0x4A48C8,
+                        (int32_t)(uintptr_t)loc,
+                        (int32_t)(uintptr_t)g->chat_clear,
+                        0, 0);
+                    (void)lt_call(ops, 0x4552A4, 0, 0, 0, 0);
+                }
+                (void)lt_call(ops, 0x4CDC24, 0, 0, 0, 0);
+            }
+        }
+        if (lt_rd(g->lb, 0x14) == 0)
+            (void)lt_call(ops, 0x4CDD80, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x46CFF4, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x46C698, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x46E714,
+                      lt_call(ops, 0x435AF0, 0, 0, 0, 0), 0, 0, 0);
+        (void)lt_call(ops, 0x472594, 0, 0, 0, 0);
+        if ((lt_call(ops, 0x455578, 0, 0, 0, 0) & 0xFF)
+            == 0) {
+            int32_t act = lt_call(ops, 0x4F3858, 0, 0, 0, 0)
+                & 0xFF;
+            if (act != 0 && lt_rd(g->st29, 0x10) != 0) {
+                if (lt_rd(g->lb, 0) != 0) {
+                    lt_wr(g->lb, 0, 0);
+                    (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+                } else if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0)
+                           == 0) {
+                    lt_wr(g->lb, 0, 1);
+                }
+                lt_wr(g->st29, 0x10, 0);
+            } else if (lt_rd(g->st29, 0x10) == 0 && act == 0) {
+                lt_wr(g->st29, 0x10, 1);
+            }
+            if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0) != 0
+                && lt_rd(g->lb, 4) == 0) {
+                lt_wr(g->lb, 0, lt_rd(g->lb, 4));
+                lt_wr(g->lb, 4, 1);
+                (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
+            } else if (lt_call(ops, 0x46CFEC, 0, 0, 0, 0)
+                           == 0
+                       && lt_rd(g->lb, 4) != 0) {
+                lt_wr(g->lb, 4, 0);
+                lt_wr(g->lb, 0, 0);
+                (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+            }
+            if (lt_rd(g->lb, 0) != 0) {
+                int32_t st[1];
+                (void)lt_call(ops, 0x4E1C8C, 0,
+                              (int32_t)(uintptr_t)(loc
+                                                    + 0x88C),
+                              (int32_t)(uintptr_t)(loc
+                                                    + 0x890),
+                              0);
+                st[0] = 1;
+                (void)lt_call_s(
+                    ops, 0x4ECFC0,
+                    (int32_t)(uintptr_t)(g->queue + 0x3C),
+                    (int32_t)(uintptr_t)(loc + 0x824),
+                    lt_rd(loc, 0x88C), lt_rd(loc, 0x890), st,
+                    1);
+                (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
+            }
+            if (lt_rd(g->lb, 8) == 0
+                && lt_call(ops, 0x4F8B58, g->joy_obj, 0, 0,
+                           0)
+                    == 0) {
+                lt_wr(g->lb, 8, 1);
+                lt_wr(g->lb, 0xC, 1);
+                (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
+            } else if (lt_rd(g->lb, 8) == 1
+                       && lt_call(ops, 0x4F8B58, g->joy_obj,
+                                  0, 0, 0)
+                           != 0) {
+                lt_wr(g->lb, 8, 0);
+                lt_wr(g->lb, 0xC, 0);
+                (void)lt_call(ops, 0x484E94, 0, 0, 0, 0);
+            }
+        } else {
+            if (lt_rd(g->lb, 0x10) != 0) {
+                int32_t st[1];
+                if ((uint32_t)lt_rd(loc, 0x8B4) > 1000u) {
+                    int32_t v = lt_rd(loc, 0x89C) + 1;
+                    if (v > 3)
+                        v = 0;
+                    lt_wr(loc, 0x89C, v);
+                    lt_wr(loc, 0x8B0, lt_rd(loc, 0x8A8));
+                }
+                (void)lt_call(ops, 0x4E1C8C, 0,
+                              (int32_t)(uintptr_t)(loc
+                                                    + 0x88C),
+                              (int32_t)(uintptr_t)(loc
+                                                    + 0x890),
+                              lt_rd(loc, 0x89C));
+                st[0] = 1;
+                (void)lt_call_s(
+                    ops, 0x4ECE34,
+                    (int32_t)(uintptr_t)(g->queue + 0x3C),
+                    (int32_t)(uintptr_t)(loc + 0x384)
+                        + lt_rd(loc, 0x89C) * 0xC8,
+                    lt_rd(loc, 0x88C) - 0x32,
+                    lt_rd(loc, 0x890), st, 1);
+                (void)lt_call(ops, 0x484E8C, 0, 0, 0, 0);
+            }
+            if (lt_rd(g->lb, 0xC) == 0
+                && lt_call(ops, 0x4F8B58, g->joy_obj, 0, 0,
+                           0)
+                    == 0) {
+                lt_wr(g->lb, 0xC, 1);
+            } else if (lt_rd(g->lb, 0xC) == 1
+                       && lt_call(ops, 0x4F8B58, g->joy_obj,
+                                  0, 0, 0)
+                           != 0) {
+                lt_wr(g->lb, 0xC, 0);
+            }
+        }
+        if (lt_rd(g->lb, 0) == 0 && lt_rd(g->lb, 4) == 0
+            && lt_rd(g->lb, 8) == 0
+            && lt_rd(g->lb, 0x10) == 0)
+            (void)lt_call(ops, 0x433F70, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x4E1750, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x4DF30C, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x4DF338,
+                      (int32_t)lt_rd(g->st29, 0), 0, 0, 0);
+        if (lt_rd(g->lb, 0) == 0 && lt_rd(g->lb, 4) == 0
+            && lt_rd(g->lb, 8) == 0
+            && lt_rd(g->lb, 0x10) == 0) {
+            int32_t dt;
+            (void)lt_call(ops, 0x4E409C, 0, 0, 0, 0);
+            dt = (int16_t)lt_call(ops, 0x4CC53C, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x431F88, dt, 0, 0, 0);
+            (void)lt_call(ops, 0x433BE8, 0, 0, 0, 0);
+        }
+        (void)lt_call(ops, 0x4CCAA8, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x4A9F34, lt_rd(g->st29, 0), 0,
+                      0, 0);
+        (void)lt_call(ops, 0x4320C0, lt_rd(g->st29, 0), 0,
+                      0, 0);
+        (void)lt_call(ops, 0x433CA0, lt_rd(g->st29, 0), 0,
+                      0, 0);
+        (void)lt_call(ops, 0x46E184, lt_rd(g->st29, 0), 0,
+                      0, 0);
+        (void)lt_call(ops, 0x4E6E88, 0, 0, 0, 0);
+        (void)lt_call(ops, 0x4E427C, lt_rd(g->st29, 0), 0,
+                      0, 0);
+        if (lt_rd(g->lb, 0xC) == 0) {
+            if (lt_rd(g->lb, 0) == 0 && lt_rd(g->lb, 4) == 0
+                && lt_rd(g->lb, 8) == 0
+                && lt_rd(g->lb, 0x10) == 0
+                && lt_rd(g->st29, 8) != 0
+                && lt_call(ops, 0x433F1C, 0, 0, 0, 0) != 0) {
+                const uint8_t *rec;
+                int32_t pv;
+                int32_t player = lt_call(ops, 0x435AF0, 0, 0, 0, 0);
+                rec = (const uint8_t *)(uintptr_t)
+                    lt_call(ops, 0x47271C, player, 0, 0, 0);
+                {
+                    int32_t st[1];
+                    st[0] = lt_rd(rec, 0x2C) / 32;
+                    (void)lt_call_s(
+                        ops, 0x451190, g->world_657714, 1,
+                        lt_rd(rec, 0x24) / 32,
+                        lt_rd(rec, 0x28) / 32, st, 1);
+                }
+                pv = lt_rd(rec, 0x32) >> 0x10;
+                {
+                    int32_t st[1];
+                    st[0] = pv;
+                    (void)lt_call_s(
+                        ops, 0x451450, g->world_657714, 1,
+                        lt_rd(rec, 0x24) / 32,
+                        lt_rd(rec, 0x28) / 32, st, 1);
+                }
+            }
+            if (lt_rd(g->st29, 8) != 0) {
+                (void)lt_call(ops, 0x437238, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4726A0, 0, 0, 0, 0);
+            }
+            (void)lt_call(ops, 0x46CC74, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4E74C0, 0, 0, 0, 0);
+            if ((lt_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF)
+                    == 0
+                || *g->display_flag != 1)
+                (void)lt_call(ops, 0x4E751C, 0, 0, 0, 0);
+            (void)lt_call(ops, 0x4E7CCC, 0, 0, 0, 0);
+            *g->frame_ctr += 1;
+            if (*g->frame_ctr > 300) {
+                *g->frame_ctr = 0;
+                lt_wr(g->st29, 0xC, 4);
+            }
+            if (lt_rd(g->st29, 0xC) != 0) {
+                int32_t base = lt_call(ops, 0x472714, 0, 0,
+                                       0, 0);
+                int32_t found = 0, i;
+                for (i = 0; i < 8; i++) {
+                    const uint8_t *rec = (const uint8_t *)
+                        (uintptr_t)(base + i * 0x48E4);
+                    if (rec[0x10] != 0
+                        && lt_rd(rec, 0) == 0) {
+                        found = i;
+                        break;
+                    }
+                }
+                (void)lt_call(ops, 0x4F9D30, 1, 0, 0, 0);
+                (void)lt_call(
+                    ops, 0x442644,
+                    base + found * 0x48E4 + 0x56C, 0, 0, 0);
+                lt_wr(g->st29, 0xC, lt_rd(g->st29, 0xC) - 1);
+                if ((lt_call(ops, 0x4E729C, 0, 0, 0, 0)
+                     & 0xFF)
+                    == 0)
+                    (void)lt_call(ops, 0x4F9F98, 0, 0, 0, 0);
+            }
+            if ((lt_call(ops, 0x4E729C, 0, 0, 0, 0) & 0xFF)
+                == 0) {
+                (void)lt_call(ops, 0x4F9D30, 2, 0, 0, 0);
+                (void)lt_call(ops, 0x4ADFEC, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4725CC, 0, 0, 0, 0);
+                lt_player_view(ops, loc + 0x880);
+                (void)lt_call(ops, 0x4ADDCC, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x438D54, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4F32EC,
+                              lt_rd((const uint8_t *)
+                                        (uintptr_t)
+                                            lt_rd(g->st29,
+                                                  0),
+                                    0),
+                              0, 0, 0);
+            } else {
+                if (*g->display_flag == 1)
+                    (void)lt_call(ops, 0x4EF81C,
+                                  g->display_dev, 0, 0, 0);
+                (void)lt_call(ops, 0x4F32EC,
+                              lt_rd((const uint8_t *)
+                                        (uintptr_t)
+                                            lt_rd(g->st29,
+                                                  0),
+                                    0),
+                              0, 0, 0);
+                (void)lt_call(ops, 0x4F9D30, 2, 0, 0, 0);
+                (void)lt_call(ops, 0x4ADFEC, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x4725CC, 0, 0, 0, 0);
+                lt_player_view(ops, loc + 0x874);
+                (void)lt_call(ops, 0x4ADDCC, 0, 0, 0, 0);
+                (void)lt_call(ops, 0x438D54, 0, 0, 0, 0);
+            }
+            (void)lt_call(ops, 0x4E7CFC, 0, 0, 0, 0);
+        }
+        (void)lt_call(ops, 0x4AE960, *g->sound_state, 0, 0,
+                      0);
+        {
+            uint32_t base_t = (uint32_t)lt_rd(loc, 0x8A8);
+            int32_t v;
+            do {
+                uint32_t now = (uint32_t)lt_call(ops, 0x4CC318, 0, 0, 0, 0);
+                v = lt_call(ops, 0x4CC5DC, (int32_t)(now - base_t), 0, 0, 0);
+            } while (v > lt_rd(g->st29, 4));
+        }
+        {
+            int32_t dt = (int16_t)lt_call(ops, 0x4CC53C, 0,
+                                          0, 0, 0);
+            lt_wr(g->queue, 0x38, lt_rd(g->queue, 0x38) + dt);
+        }
+        (void)lt_call(ops, 0x4CC38C, 0, 0, 0, 0);
+    }
+}
+
+/* mission_loading_screen (0x48BAF0), batch 141: see owhook.h. */
+
+static int32_t ld_regs(const ow_loading_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t ld_ptr(const void *p)
+{
+    return (int32_t)(uintptr_t)p;
+}
+
+static int32_t ld_atoi(const char *s)
+{
+    int32_t sign = 1, v = 0;
+    while (*s == ' ' || (*s >= '\t' && *s <= '\r'))
+        s++;
+    if (*s == '-' || *s == '+') {
+        if (*s == '-')
+            sign = -1;
+        s++;
+    }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return v * sign;
+}
+
+static void ld_delete_fonts(const ow_loading_globals *g,
+                            const ow_loading_ops *ops)
+{
+    int32_t i;
+    for (i = 0; i < 3; i++) {
+        if (g->fonts[i] != 0) {
+            ops->delete_object(g->fonts[i]);
+            g->fonts[i] = 0;
+        }
+    }
+}
+
+int32_t ow_mission_loading_screen(int32_t argc, char **argv,
+                                  const ow_loading_globals *g,
+                                  const ow_loading_ops *ops,
+                                  const ow_string_load_ops *sops)
+{
+    /* the 0x7D0 original frame, by buffer */
+    uint8_t movie1[300], units_name[300], name2[300], name[300];
+    uint8_t movie2[300], pcx[0xB8];
+    char face[0x80], sb[20], sc[20], sd[20], se[20];
+    char env_name[0x50];
+    int32_t flag1 = 0, flag2 = 0; /* zeroed locals, never set */
+    int32_t err, r, i;
+
+    (void)ld_regs(ops, 0x41EC88, g->mml_obj, g->state_obj, 0, 0);
+    (void)ld_regs(ops, 0x41E6EC, g->cmp_obj, 0, g->display_obj, 0);
+    /* both callees preserve EDX: the slot takes the object address */
+    *g->state_slot = g->state_obj;
+    *g->display_slot = g->display_obj;
+    err = ld_regs(ops, 0x4EE4AC, g->display_dev, 0, 0, 0);
+    if (err == 0) {
+        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 0, 0x1E0, 0x10);
+        err = ld_regs(ops, 0x4EED54, g->display_dev, 0x280, 0x1E0,
+                      0x10);
+        if (err == 0) {
+            ops->call0(0x4E7308);
+            ops->call0(0x4E6FF0);
+            ops->call0(0x4CC210);
+            err = 0;
+        }
+    }
+    if (err != 0)
+        return err;
+
+    ops->call0(0x4CDA34);
+    /* GOG 0x4CDA49 stores the button count. Failed initialization at
+     * 0x50FD38 releases constructed interfaces without clearing the
+     * slots, so the destructor at 0x50FCE4 would release them again.
+     * A zero button count alone does not establish failure. */
+    if (*g->mouse_buttons == 0 && g->mouse[0x27C / 4] == 0 &&
+        g->mouse[0x278 / 4] == 0) {
+        g->mouse[0] = 0;
+        g->mouse[1] = 0;
+    }
+    r = ld_regs(ops, 0x4D99A0, 0, 0, 0, 0);
+    *g->imm_ctx = ops->imm_associate(r);
+    /* 0x48BBAC..0x48BBB8: the second getter preserves the size
+     * in EDX. file_set_buffer needs both results for world_load_ramps. */
+    {
+        int32_t size = ld_regs(ops, 0x47AE18, 0, 0, 0, 0);
+        int32_t buffer = ld_regs(ops, 0x47AE10, size, size, 0, 0);
+        (void)ld_regs(ops, 0x4CE038, buffer, size, 0, 0);
+    }
+    ops->call0(0x4FEEB0);
+    (void)ld_regs(ops, 0x4FF990, g->state_aux, 0, 0, 0);
+    if (ld_regs(ops, 0x4CF968, *g->display_slot, 0, 0, 0) != 0)
+        *g->cd_flag = 1;
+    (void)ld_regs(ops, 0x4AE040, *g->state_slot, ld_ptr(g->gry_name),
+                  0, 0x7B);
+    /* EDX/ECX survive 0x4AE040 in the original and the
+     * tail-jumped 0x4D1E90 behind 0x4B63A8 opens the
+     * EDX name, so carry both registers through */
+    (void)ld_regs(ops, 0x4B63A8, *g->state_slot,
+                  ld_ptr(g->gry_name), 0, 0x7B);
+    ops->call0(0x4CD22C);
+    *g->sound_word = 0x7B; /* ECX carried across the three calls */
+    *g->sound_zero = 0;
+    (void)ld_regs(ops, 0x4AE6B4, 0, 0, 0, 0);
+    ops->call0(0x4CD22C);
+    ld_delete_fonts(g, ops);
+
+    /* the GDI font build */
+    {
+        int32_t charset, height, width, weight, hdc, found = 0;
+        (void)ow_string_load(*g->string_handle_slot, 0x7942, se, 0x14,
+                             NULL, sops);
+        charset = ld_atoi(se);
+        (void)ow_string_load(*g->string_handle_slot, 0xA3, face, 0x80,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xA4, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xA7, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xAC, sd, 0x14,
+                             NULL, sops);
+        height = ld_atoi(sb);
+        width = ld_atoi(sc);
+        weight = ld_atoi(sd);
+        hdc = ops->get_dc();
+        ops->enum_fonts(hdc, face, &found);
+        if (!found) {
+            (void)ow_string_load(*g->string_handle_slot, 0x7943, face,
+                                 0x80, NULL, sops);
+            ops->enum_fonts(hdc, face, &found);
+            if (!found) {
+                strcpy(face, "Verdana");
+                ops->enum_fonts(hdc, face, &found);
+                if (!found) {
+                    strcpy(face, "Arial Bold");
+                    ops->enum_fonts(hdc, face, &found);
+                    if (!found) {
+                        strcpy(face, "Arial");
+                        ops->enum_fonts(hdc, face, &found);
+                    }
+                }
+            }
+        }
+        ops->release_dc(hdc);
+        g->fonts[0] = ops->create_font(height, width, weight,
+                                       charset, face);
+        (void)ow_string_load(*g->string_handle_slot, 0xA5, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xA8, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xAD, sd, 0x14,
+                             NULL, sops);
+        g->fonts[1] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
+                                       ld_atoi(sd), charset, face);
+        (void)ow_string_load(*g->string_handle_slot, 0xA6, sb, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xA9, sc, 0x14,
+                             NULL, sops);
+        (void)ow_string_load(*g->string_handle_slot, 0xAE, sd, 0x14,
+                             NULL, sops);
+        g->fonts[2] = ops->create_font(ld_atoi(sb), ld_atoi(sc),
+                                       ld_atoi(sd), charset, face);
+    }
+    (void)ld_regs(ops, 0x4578A0, g->fonts[2], 1, 0, 0);
+    ops->call0(0x41EF00);
+    ops->call0(0x4EDE18);
+    ops->call0(0x4CC9E0);
+    ops->call0(0x4E08D4);
+    ops->call0(0x4DF75C);
+    r = ld_regs(ops, 0x4CC318, 0, 0, 0, 0);
+    (void)ld_regs(ops, 0x4C65FD, r, 0, 0, 0);
+    ops->call0(0x47AE20);
+    (void)ld_regs(ops, 0x4B34E4, *g->state_slot, 0, 0, 0);
+
+    ops->qmfx_room(*g->qmfx_slot);
+    ops->call0(0x415B68);
+    ops->call0(0x414F30);
+    ops->call0(0x4359DC);
+    strcpy((char *)name, g->name_src);
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] == '/' || a[0] == '-') {
+            if (a[1] == 'G' || a[1] == 'g')
+                *g->flag_g = 1;
+            else if (a[1] == 'N' || a[1] == 'n')
+                *g->flag_n = 1;
+        }
+    }
+    (void)ld_regs(ops, 0x4E7B1C, 0, ld_ptr(g->name_cmp), 0, 0);
+
+    if (strcmp((char *)name, g->name_cmp) == 0) {
+        /* intro tail: movies, then the logo pcx */
+        int32_t play = 0;
+        uint8_t *obj;
+        r = ld_regs(ops, 0x4F3EA0, ld_ptr(pcx), 0, 0, 0);
+        obj = (uint8_t *)(uintptr_t)(uint32_t)r;
+        memcpy(obj + 0x34, &g->pcx_vtbl, 4);
+        *g->movie_avail = ld_regs(ops, 0x4DA52C, g->net_obj, 0, 0, 0);
+        if (*g->movie_avail != 0 && *g->flag_n == 0 &&
+            *g->flag_g == 0) {
+            memcpy(movie1, g->movie1_tpl, 300);
+            (void)ld_regs(ops, 0x4D0488, *g->display_slot, 0, 0, 0);
+            (void)ld_regs(ops, 0x4E7640, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x4E7B1C, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x5001DC, 1, 0, 0, 0);
+            play = ops->movie_play(movie1, 0);
+            (void)ld_regs(ops, 0x5001DC, 0, 0, 0, 0);
+            (void)ld_regs(ops, 0x4D03D4, *g->display_slot, 0, 0, 0);
+            ops->call0(0x4CDD80);
+            ops->call0(0x4CDC24);
+            if (play < 2) {
+                memcpy(movie2, g->movie2_tpl, 300);
+                (void)ld_regs(ops, 0x4D0488, *g->display_slot, 0,
+                              0, 0);
+                (void)ld_regs(ops, 0x4E7640, 0, 0, 0, 0);
+                (void)ld_regs(ops, 0x5001DC, 1, 0, 0, 0);
+                (void)ops->movie_play(movie2, 0x2C);
+                (void)ld_regs(ops, 0x5001DC, 0, 0, 0, 0);
+                (void)ld_regs(ops, 0x4D03D4, *g->display_slot, 0,
+                              0, 0);
+                ops->call0(0x4CDD80);
+                ops->call0(0x4CDC24);
+            }
+            (void)ld_regs(ops, 0x4E7B1C, 1, 0, 0, 0);
+        }
+        if (play < 2) {
+            (void)ld_regs(ops, 0x4F3EE0, ld_ptr(pcx),
+                          ld_ptr(g->logo_pcx), 0, 0);
+            (void)ld_regs(ops, 0x4F401C, ld_ptr(pcx), 0, 0, 0);
+            ops->call0(0x4E74C0);
+            *g->logo_done = 1;
+            (void)ld_regs(ops, 0x4AE960, *g->state_slot, 0, 0, 0);
+            ops->wait_pair(0, 0x40000000);
+            (void)ld_regs(ops, 0x4F4004, ld_ptr(pcx), 0, 0, 0);
+        }
+        (void)ld_regs(ops, 0x4E7B1C, 1, 0, 0, 0);
+        (void)ld_regs(ops, 0x4D94B0, 0, 0, 0, 1);
+        ops->call0(0x4C4ECC);
+        /* EDX here is the ECX residue of 0x4C4ECC in the
+         * original; its pre-call value 1 stands in. */
+        (void)ld_regs(ops, 0x4F3ECC, ld_ptr(pcx), 1, 0, 0);
+        return 0;
+    }
+
+    /* direct mission load */
+    {
+        uint8_t *world, *w2;
+        float fa, fb, fc;
+        int32_t range_i, lo, hi;
+        int16_t wv;
+        strcpy(g->mission_name, (char *)name);
+        *g->rand_byte =
+            (uint8_t)(ld_regs(ops, 0x4C65D9, 0, 0, 0, 0) & 1);
+        ops->call0(0x4521B4);
+        ops->call0(0x4265E8);
+        ops->call0(0x448BA0);
+        ops->call0(0x41D6E0);
+        (void)ld_regs(ops, 0x4CCAF8, ld_ptr(g->startup_ptr), 0, 0, 0);
+        (void)ld_regs(ops, 0x48B5DC, g->setup_obj, 0, 0, 0);
+        ops->call0(0x48288C);
+        (void)ld_regs(ops, 0x482810, ld_ptr(name), 0, 0, 0);
+        ops->call0(0x483258);
+        ops->call0(0x48289C);
+        world = ops->world_get();
+        ms_clamp_float(world, 0x3BB4);
+        ms_clamp_float(world, 0x3BBC);
+        ms_clamp_float(world, 0x3BB8);
+        (void)ld_regs(ops, 0x4E7DB4, world[0x3BAA], 0, 0, 0);
+        (void)ld_regs(ops, 0x4E7DF0, world[0x3BAB], world[0x3BAC],
+                      world[0x3BAD], 0);
+        memcpy(&range_i, world + 0x3BB0, 4);
+        ops->fog_range((float)range_i);
+        fa = ms_float_at(world, 0x3BBC);
+        fb = ms_float_at(world, 0x3BB8);
+        fc = ms_float_at(world, 0x3BB4);
+        ops->fog_factors(
+            (float)((2.0 * (double)fb / (double)fa) / (double)fc),
+            fb, fa);
+        (void)ld_regs(ops, 0x4EE4AC, g->display_dev, 1, 0, 0);
+        (void)ld_regs(ops, 0x4EFABC, g->display_dev, 1, 0, 0);
+        ops->call0(0x46D580);
+        (void)ld_regs(ops, 0x48CFB0, ld_ptr(world), 1, 0, 0);
+        (void)ld_regs(ops, 0x48C6A8, flag1, ld_ptr(units_name), 0, 0);
+        if (flag2 == 0)
+            strcpy((char *)name2, (char *)name);
+        *g->g_world = g->world_struct;
+        (void)ld_regs(ops, 0x4EC950, ld_ptr(g->world_struct), 0, 0, 0);
+        w2 = ops->world_get();
+        strcpy(g->rpc_path, "STRUCTS\\");
+        strcat(g->rpc_path, (const char *)w2);
+        strcat(g->rpc_path, ".RPC");
+        w2 = ops->world_get();
+        strcpy(g->gpc_path, "STRUCTS\\");
+        strcat(g->gpc_path, (const char *)w2);
+        strcat(g->gpc_path, ".GPC");
+        (void)ld_regs(ops, 0x4EC994, ld_ptr(*g->g_world),
+                      ld_ptr(g->gpc_path), ld_ptr(g->rpc_path), 0);
+        ops->call0(0x435668);
+        strcpy(env_name, (const char *)world);
+        if (ow_ff_stricmp(env_name, "oasis05") == 0)
+            strcpy(env_name, "oasis04");
+        else if (ow_ff_stricmp(env_name, "oasis04") == 0)
+            strcpy(env_name, "oasis07");
+        (void)ld_regs(ops, 0x4B3544, *g->state_slot, 0,
+                      ld_ptr(g->rpc_path), 0);
+        *g->byte_f8c2d0 = world[0x30B4];
+        memcpy(&wv, world + 0x3BD4, 2);
+        lo = wv;
+        memcpy(&wv, world + 0x3BD6, 2);
+        hi = wv;
+        (void)ld_regs(ops, 0x4B34E4, *g->state_slot, lo, hi, 0);
+        (void)ld_regs(ops, 0x4B63B4, *g->state_slot,
+                      ld_ptr(env_name), 0, 0);
+        ops->call0(0x47916C);
+        ops->call0(0x4D3F64);
+        ops->call0(0x46D6B8);
+        if (*g->inited == 0) {
+            ops->call0(0x4663A0);
+            if ((ld_regs(ops, 0x455578, 0, 0, 0, 0) & 0xFF) != 0 &&
+                *g->net_eaa8 != 0)
+                (void)ld_regs(ops, 0x4F6D9C, *g->net_eaa8, 0, 0, 0);
+            (void)ld_regs(ops, 0x49BBE0, g->screen_obj, 0, 0, 0);
+            ld_delete_fonts(g, ops);
+            ops->call0(0x4D3F64);
+            (void)ld_regs(ops, 0x4FEF60, g->state_aux, 0, 0, 0);
+            for (i = 0; i <= 28; i++)
+                (void)ld_regs(ops, 0x4B678C, *g->state_slot, i, 0, 0);
+            (void)ld_regs(ops, 0x4B3544, *g->state_slot, 0, 0, 0);
+            (void)ld_regs(ops, 0x4CFF9C, *g->display_slot, 1, 0, 0);
+            ops->call0(0x4E7484);
+            (void)ld_regs(ops, 0x4EE968, g->display_dev, 0, 0, 1);
+            *g->inited = 1;
+        }
+    }
+    return 0;
 }

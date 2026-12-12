@@ -318,6 +318,38 @@ static int dump_load(const char *path)
 
 static void psf_cases(void);
 static void queue_cases(void);
+static void smalls_cases(void);
+static void snd84_cases(void);
+static void strload_cases(void);
+static void eve86_cases(void);
+static void snd88_cases(void);
+static void snd89_cases(void);
+static void sp90_cases(void);
+static void misc91_cases(void);
+static void sln93_cases(void);
+static void stat94_cases(void);
+static void rst103_cases(void);
+static void fwd104_cases(void);
+static void find105_cases(void);
+static void sel106_cases(void);
+static void snd107_cases(void);
+static void nuke108_cases(void);
+static void sess115_cases(void);
+static void host116_cases(void);
+static void init119_cases(void);
+static void spawn120_cases(void);
+static void hit121_cases(void);
+static void lead99_cases(void);
+static void assets122_cases(void);
+static void snd123_cases(void);
+static void snd124_cases(void);
+static void lt125_cases(void);
+static void pl126_cases(void);
+static void addr130_cases(void);
+static void probe133_cases(void);
+static void run139_cases(void);
+static void loadscr141_cases(void);
+
 int main(int argc, char **argv)
 {
     uint8_t *slot = NULL;
@@ -461,12 +493,21 @@ int main(int argc, char **argv)
     host116_cases();
     init119_cases();
     spawn120_cases();
-    hud121_cases();
+    hit121_cases();
+    assets122_cases();
+    snd123_cases();
+    snd124_cases();
+    lt125_cases();
+    pl126_cases();
+    addr130_cases();
+    probe133_cases();
     stat94_cases();
     misc91_cases();
     sln93_cases();
     sp90_cases();
     snd88_cases();
+    run139_cases();
+    loadscr141_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
@@ -689,6 +730,16 @@ void ent_cases(void)
     expect_i("ent mp unit a5", ent_unit[0xA5], 1);
     expect_i("ent mp player count", *EG.player_count, 1);
     expect_i("ent mp finalize", ent_finalize, 1);
+    setup_globals();
+    ent_setup();
+    eg_bytes[13203] = 1;
+    build_body_f(0x3A, 0x1234);
+    net_on = 1;
+    ent_create_ret = -1;
+    expect_i("ent mp create failed",
+             ow_mission_load_entities(mis, &G, &EG, &ent_ops), 1);
+    expect_i("ent mp fail no unit", ent_unit[0xA5], 0);
+    expect_i("ent mp fail pickups aligned", ent_pickups, 1);
     net_on = 0;
 
     /* player_start object (0xAF1): recorded, not spawned */
@@ -827,11 +878,11 @@ static void ms_ramps(const void *ws, const char *gpc, const char *rpc)
 {
     ms_tok("ramps:%d|%s|%s;", ws == (const void *)ms_wstruct, gpc, rpc);
 }
-static int32_t ms_text(void) { ms_tok("text;"); return 0xAB; }
+static int32_t ms_run(void) { ms_tok("run;"); return 0xAB; }
 static const ow_mission_start_ops ms_ops = {
     ms_call0, ms_regs, ms_net, ms_alloc, ms_read, ms_ent, ms_free,
     ms_foge, ms_fogc, ms_fogr, ms_fogf, ms_assets, ms_units, ms_ramps,
-    ms_text
+    ms_run
 };
 
 static void put32(uint8_t *base, size_t off, uint32_t v)
@@ -883,7 +934,7 @@ void mstart_cases(void)
         "assets;units;r:4ec950,W;"
         "ramps:1|STRUCTS\\oasis05.GPC|STRUCTS\\oasis05.RPC;c0:435668;"
         "r:4f70d8,222,3,0,0;r:4da91c,444,0,0,0;r:4b3544,111,rpc;"
-        "r:4b34e4,111,-5,300,0;r:4b63b4,111,oasis04;text;c0:4d3f64;"
+        "r:4b34e4,111,-5,300,0;r:4b63b4,111,oasis04;run;c0:4d3f64;"
         "c0:46d6b8;r:4ee4ac,333,0,300,16;r:4efabc,333,0,480,0;"
         "r:4eed54,333,640,480,16;r:4b3544,111,0,26,0;"
         "r:4b679c,111,1,26,0;r:4b34e4,111,1,26,0;r:4f70d8,222,1,0,0;"
@@ -893,7 +944,7 @@ void mstart_cases(void)
     expect_str("mstart gpc path", ms_gpc, "STRUCTS\\oasis05.GPC");
     expect_i("mstart float clamped", (int32_t)get32(ms_world, 0x3BB8),
              0x3F800000);
-    expect_i("mstart setup text byte", ms_setup_buf[0x5D], 0xAB);
+    expect_i("mstart mission result byte", ms_setup_buf[0x5D], 0xAB);
     expect_i("mstart world byte copy", ms_fbyte, 0x5A);
 }
 
@@ -1553,6 +1604,15 @@ static uint8_t ul_scratch[0x150];
 static ow_units_load_globals ULG;
 
 static void ul_call0(uint32_t va) { ms_tok("c0:%x;", (unsigned)va); }
+static int32_t ul_setup6(uint32_t va, int32_t index, const int32_t vals[6])
+{
+    static const int32_t expected[6] = {0, 0, 0x3F800000, 0x3F800000, 0x46, 0x23};
+    expect_i("units_load setup index", index, 0);
+    expect_i("units_load six setup words", memcmp(vals, expected, sizeof expected), 0);
+    ms_tok("s6:%x;", (unsigned)va);
+    return 0;
+}
+
 static int32_t ul_regs_op(uint32_t va, ow_cb_args *a)
 {
     switch (va) {
@@ -1574,12 +1634,20 @@ static int32_t ul_regs_op(uint32_t va, ow_cb_args *a)
         break;
     case 0x47ADC0:
         ms_tok("r:%x,%d,%d;", (unsigned)va, (int)a->eax, (int)a->edx);
+        return 0x12345678;
+    case 0x4F31E8:
+        expect_i("units_load table from getter", a->eax, 0x12345678);
+        expect_i("units_load table count", a->edx, 0x1000);
+        ms_tok("relocate;");
         break;
-    case 0x4E1444:
-        ms_tok("r:%x,s%d;", (unsigned)va, (int)a->stack[2]);
+    case 0x4CD344:
+        expect_i("units_load archive", a->eax, (int32_t)(uintptr_t)ul_scratch);
+        expect_str("units_load filename",
+                   a->edx ? (const char *)(uintptr_t)a->edx : "", "units.ff");
+        expect_i("units_load slots", a->ebx, 1);
+        ms_tok("open;");
         break;
     case 0x4CD2DC:
-    case 0x4CD344:
     case 0x4CE044:
     case 0x4CD534:
     case 0x4CD338:
@@ -1605,7 +1673,7 @@ static int32_t ul_tpc(const uint8_t *data, int32_t append)
     return 55;
 }
 static const ow_units_load_ops ul_ops = {
-    ul_call0, ul_regs_op, ul_probe, ul_read, ul_tpc
+    ul_call0, ul_regs_op, ul_probe, ul_read, ul_tpc, ul_setup6
 };
 
 void units_load_cases(void)
@@ -1633,12 +1701,12 @@ void units_load_cases(void)
     expect_str("units_load sequence", ms_log,
         "probe:STRUCTS\\rag01.tpc;read:STRUCTS\\rag01.tpc;tpc:0;"
         "probe:STRUCTS\\rag01.dpc;read:STRUCTS\\rag01.dpc;"
-        "r:47adc0,100,4096;c0:4f31e8;r:4e1444,s1065353216;"
+        "r:47adc0,100,4096;relocate;s6:4e1444;"
         "r:4e13a0,0;r:4209a0,55;"
         "probe:STRUCTS\\mod1.tpc;read:STRUCTS\\mod1.tpc;tpc:1;"
         "probe:STRUCTS\\mod1.dpc;read:STRUCTS\\mod1.dpc;"
         "mdl:100,55,100;"
-        "r:4cd2dc,0;r:4cd344,0;r:4ce044,0;"
+        "r:4cd2dc,0;open;r:4ce044,0;"
         "probe:UNITS\\unit1.tpc;read:UNITS\\unit1.tpc;tpc:2;"
         "probe:UNITS\\unit1.dpc;read:UNITS\\unit1.dpc;"
         "mdl:200,55,100;"
@@ -1801,6 +1869,9 @@ static int32_t uc_count, uc_tcount;
 static uint8_t uc_types[8 * 0x1C];
 static ow_create_globals UCG;
 static int uc_member_seq;
+static int32_t uc_types_seen[8], uc_side_seen[8], uc_parent_seen[8];
+static int32_t uc_pos_seen[8][3];
+static uint16_t uc_angles_seen[8][3];
 
 static int32_t uc_regs(uint32_t va, ow_cb_args *a)
 {
@@ -1812,8 +1883,23 @@ static int32_t uc_regs(uint32_t va, ow_cb_args *a)
         out[2] = 2;
         return 0;
     }
-    if (va == 0x452CAC)
-        return uc_member_seq++;
+    if (va == 0x452CAC) {
+        int m = uc_member_seq++;
+        if (m < 0 || m >= 8)
+            return -1;
+        uc_types_seen[m] = a->eax;
+        uc_side_seen[m] = a->edx;
+        uc_parent_seen[m] = a->ebx;
+        expect_i("uc position pointer", a->ecx != 0, 1);
+        expect_i("uc angles pointer", a->stack[0] != 0, 1);
+        if (a->ecx && a->stack[0]) {
+            memcpy(uc_pos_seen[m], (const void *)(uintptr_t)a->ecx,
+                   sizeof uc_pos_seen[m]);
+            memcpy(uc_angles_seen[m], (const void *)(uintptr_t)a->stack[0],
+                   sizeof uc_angles_seen[m]);
+        }
+        return m;
+    }
     if (va == 0x4C5DB0) {
         strcat(logbuf, "c:4c5db0,P,P;");
         return 0;
@@ -1824,11 +1910,11 @@ static int32_t uc_regs(uint32_t va, ow_cb_args *a)
     return 0;
 }
 static int32_t uc_rand(void) { return 0; }
-static void uc_vcall(const uint8_t *live, int32_t parent)
+static void uc_vcall(const uint8_t *live, int32_t parent, int32_t member)
 {
     char t[64];
-    sprintf(t, "vc:%d,%d;",
-            (int)((live - uc_live) / 0xE8), (int)parent);
+    sprintf(t, "vc:%d,%d,%d;",
+            (int)((live - uc_live) / 0xE8), (int)parent, (int)member);
     strcat(logbuf, t);
 }
 static const ow_create_ops uc_ops = { uc_regs, uc_rand, uc_vcall };
@@ -1864,22 +1950,48 @@ void uc_cases(void)
              (int16_t)get32(uc_live, 0x3C), 0);
     expect_i("uc wake byte", uc_live[0x169], 1);
     expect_str("uc weapon log", logbuf,
-               "c:4c5db0,P,P;vc:0,0;c:453608,24,0;c:453608,-1,1;"
-               "vc:1,0;c:453608,24,0;c:453608,-1,1;");
+               "c:4c5db0,P,P;vc:0,0,0;c:453608,24,0;c:453608,-1,1;"
+               "vc:1,0,1;c:453608,24,0;c:453608,-1,1;");
+    expect_i("uc first type", uc_types_seen[0], 0x123);
+    expect_i("uc side", uc_side_seen[1], 1);
+    expect_i("uc first x", uc_pos_seen[0][0], 10);
+    expect_i("uc second x", uc_pos_seen[1][0], 20);
+    expect_i("uc second y", uc_pos_seen[1][1], 21);
+    expect_i("uc second z", uc_pos_seen[1][2], 32);
+    expect_i("uc angles", memcmp(uc_angles_seen[0], ang, sizeof ang), 0);
     /* full table refuses */
     uc_count = 0x40;
     expect_i("uc full",
              ow_unit_create(5, 2, 0, 0x123, 1, 2, pos, ang, 9,
                             &UCG, &uc_ops),
              -1);
-    /* marine through the player path: class 20 + F2E0 calls */
+    /* Player types use a separate setup path and one-based placement. */
     logbuf[0] = '\0';
-    uc_count = 0;
+    uc_count = 1;
+    uc_types[0x1C + 2] = 2;
+    uc_types[0x38 + 2] = 0xFF;
     expect_i("uc marine ret",
-             ow_unit_create(0, 1, 1, 0x64, 1, 2, pos, ang, 9,
+             ow_unit_create(0, 2, 1, 0x64, 0xFE, 2, pos, ang, 9,
                             &UCG, &uc_ops),
-             0);
-    expect_i("uc marine class", uc_live[0x38], 20);
+             1);
+    expect_i("uc marine class", uc_live[0xE8 + 0x38], 20);
+    expect_i("uc player type", uc_types_seen[2], 0xC8);
+    expect_i("uc player fallback", uc_types_seen[3], 0x64);
+    expect_i("uc signed side", uc_side_seen[2], -2);
+    expect_i("uc parent", uc_parent_seen[2], 1);
+    expect_i("uc player x", uc_pos_seen[2][0], 20);
+    expect_i("uc player next x", uc_pos_seen[3][0], 30);
+    expect_i("uc next angles", memcmp(uc_angles_seen[3], ang, sizeof ang), 0);
+    expect_str("uc player setup only", logbuf,
+               "c:4c5db0,P,P;vc:2,1,0;c:412b84,0,0;vc:3,1,1;c:412b84,0,1;");
+    logbuf[0] = '\0';
+    uc_member_seq = -1;
+    expect_i("uc no live slot",
+             ow_unit_create(1, 1, 0, 0x123, 0, 0, pos, ang, 9,
+                            &UCG, &uc_ops), -1);
+    expect_i("uc parent inactive", uc_live[2 * 0xE8 + 0x40], 0);
+    expect_i("uc count unchanged", uc_count, 2);
+    expect_str("uc no dispatch", logbuf, "c:4c5db0,P,P;");
 }
 
 /* ---- player_set_field / mission_end_queue cases ---- */
@@ -3412,6 +3524,19 @@ static char *fake_strcpy115(char *dst, const char *src)
 }
 static const ow_lstrcpy_ops sess_strcpy_ops = { fake_strcpy115 };
 
+static int sess_frame_count;
+static int32_t fake_sess_frame(uint32_t addr, ow_cb_args *a)
+{
+    uint8_t *frame = (uint8_t *)(uintptr_t)a->eax;
+    expect_i("session error frame init", addr, 0x50C660);
+    expect_i("session writable frame", frame != NULL, 1);
+    if (frame != NULL) {
+        memset(frame, 0, 0x84);
+        ++sess_frame_count;
+    }
+    return 0x600D;
+}
+
 static void sess115_cases(void)
 {
     static uint8_t obj[0x2C40];
@@ -3419,7 +3544,8 @@ static void sess115_cases(void)
     ow_d3d_ops ops;
     memset(&ops, 0, sizeof ops);
     ops.set_session_desc = fake_set_session_desc;
-    ops.call_regs = fake_snd_regs;
+    ops.call_regs = fake_sess_frame;
+    sess_frame_count = 0;
     memset(obj, 0, sizeof obj);
     memset(inner, 0, sizeof inner);
     *(int32_t *)(inner + 0x54) = 0x51;
@@ -3431,12 +3557,11 @@ static void sess115_cases(void)
     *(int32_t *)(inner + 0x70) = 0x55;
     *(int32_t *)(obj + 0x2BD4) = (int32_t)(uintptr_t)inner;
     *(int32_t *)(obj + 0x2BC4) = (int32_t)(uintptr_t)obj + 0x9000;
-    snd_pos = 0;
-    snd_retq[0] = 0x600D;
-    expect_i("sess gated probe ret",
+    expect_i("sess gated init ret",
              ow_net_session_update(obj, &ops), 0x600D);
     *(int32_t *)(obj + 0x14) = 1;
     expect_i("sess ret", ow_net_session_update(obj, &ops), 0);
+    expect_i("session frames before and after gate", sess_frame_count, 2);
     expect_i("sess size", *(int32_t *)(obj + 0x2BD8), 0x50);
     expect_i("sess f64", *(int32_t *)(obj + 0x2C00), 0x53);
     expect_i("sess f58", *(int32_t *)(obj + 0x2BDC), 0x52);
@@ -3775,9 +3900,10 @@ static void spawn120_cases(void)
              *(uint16_t *)(comet_def_seen + 0x42), 0x7D00);
 }
 
-/* batch 121: hud_show_text gates + a mid path */
+/* batch 121: player_take_hit gates + a mid path */
 static uint32_t hud_vas[24];
 static int hud_n;
+static int hud_net_active;
 static int32_t hud_regs(uint32_t va, ow_cb_args *a)
 {
     (void)a;
@@ -3787,7 +3913,7 @@ static int32_t hud_regs(uint32_t va, ow_cb_args *a)
     if (va == 0x456EA4)
         return 0xEA4;
     if (va == 0x455578)
-        return 0;
+        return hud_net_active;
     return 0;
 }
 static int hud_has_va(uint32_t va)
@@ -3799,7 +3925,7 @@ static int hud_has_va(uint32_t va)
     return 0;
 }
 
-static void hud121_cases(void)
+static void hit121_cases(void)
 {
     static uint8_t unit[0x4800];
     static uint8_t pool[0x12C0];
@@ -3807,7 +3933,7 @@ static void hud121_cases(void)
     static const double k667 = 0.667;
     static const int16_t atab[513];
     ow_particle_globals pg;
-    ow_hud_globals g;
+    ow_hit_globals g;
     ow_sound_ops ops;
     int32_t view;
     int32_t fa265c = 0, fa2684 = 0, g748510 = 0;
@@ -3827,64 +3953,76 @@ static void hud121_cases(void)
     memset(pool, 0, sizeof pool);
     memset(kinds, 0, sizeof kinds);
     /* mode -3: direct helper */
-    expect_i("hud mode -3",
-             ow_hud_show_text(unit, 0, -3, 0, NULL, &g, &ops),
+    expect_i("hit mode -3",
+             ow_player_take_hit(unit, 0, -3, 0, NULL, &g, &ops),
              0xEA4);
     /* mode -4: duration stamp (needs gates open) */
     *(int32_t *)(unit + 0x1E) = 0x00010000;
-    expect_i("hud mode -4 ret",
-             ow_hud_show_text(unit, 0, -4, 0, NULL, &g, &ops), -4);
-    expect_i("hud mode -4 stamp", unit[0x461A], 0x3C);
+    expect_i("hit mode -4 ret",
+             ow_player_take_hit(unit, 0, -4, 0, NULL, &g, &ops),
+             (int32_t)(uintptr_t)unit);
+    expect_i("hit mode -4 stamp", unit[0x461A], 0x3C);
     /* busy gate */
     unit[0x462B] = 1;
-    expect_i("hud busy gate",
-             ow_hud_show_text(unit, 0, 2, 0, NULL, &g, &ops), 2);
+    expect_i("hit busy gate",
+             ow_player_take_hit(unit, 0, 2, 0, NULL, &g, &ops), 2);
     unit[0x462B] = 0;
     /* mid path: mode 2, no view, quiet fields */
     hud_n = 0;
     memset(unit, 0, sizeof unit);
     *(int32_t *)(unit + 0x1E) = 0x00010000;
     *(int32_t *)(unit + 0x4602) = 0x00010000;
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud aa stamp", *(uint16_t *)(unit + 0xAA), 0x258);
-    expect_i("hud tail 1754", hud_has_va(0x441754), 1);
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hit aa stamp", *(uint16_t *)(unit + 0xAA), 0x258);
+    expect_i("hit tail 1754", hud_has_va(0x441754), 1);
     /* the [unit+0x20] word sub zeroes the [1E] high
      * word, so flow reaches the net_game_active tail */
-    expect_i("hud net branch", hud_has_va(0x455578), 1);
-    expect_i("hud word4610",
+    expect_i("hit net branch", hud_has_va(0x455578), 1);
+    expect_i("hit word4610",
              *(uint16_t *)(unit + 0x4610), 0x1F4);
-    expect_i("hud shown flag", unit[0x75], 1);
+    expect_i("hit shown flag", unit[0x75], 1);
+
+    /* 0x47206E..74 sign-extends the byte at +0x47 on a network death. */
+    memset(unit, 0, sizeof unit);
+    unit[0x20] = 1;
+    unit[0x47] = 0xFF;
+    hud_net_active = 1;
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    hud_net_active = 0;
+    expect_i("hit network delay", getw(unit, 0x4610), 10);
+    expect_i("hit network signed id", g748510, -1);
 
     /* Keep the unit alive across all three hits to isolate the hit particle
      * from the other particles emitted on the death path. */
     memset(unit, 0, sizeof unit);
     memset(pool, 0, sizeof pool);
     putw(unit, 0x20, 8);
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud disabled hit particle", pool[0], 0);
+    expect_i("surviving hit returns remaining health",
+             ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops), 6);
+    expect_i("hit disabled hit particle", pool[0], 0);
 
     kinds[0x0C * 0x18 + 0x16] = 1;
     kinds[0x0C * 0x18 + 4] = 0x7E;
-    (void)ow_hud_show_text(unit, 1, 2, 0, NULL, &g, &ops);
-    expect_i("hud hit particle active", pool[0], 1);
-    expect_i("hud hit particle kind", pool[8], 0x7E);
-    expect_i("hud hit particle size", getw(pool, 4), 0x40);
+    (void)ow_player_take_hit(unit, 1, 2, 0, NULL, &g, &ops);
+    expect_i("hit hit particle active", pool[0], 1);
+    expect_i("hit hit particle kind", pool[8], 0x7E);
+    expect_i("hit hit particle size", getw(pool, 4), 0x40);
 
-    (void)ow_hud_show_text(unit, 0x64, 2, 0, NULL, &g, &ops);
-    expect_i("hud suppressed hit particle", pool[0x30], 0);
-    expect_i("hud all three hits applied", getw(unit, 0x20), 2);
+    (void)ow_player_take_hit(unit, 0x64, 2, 0, NULL, &g, &ops);
+    expect_i("hit suppressed hit particle", pool[0x30], 0);
+    expect_i("hit all three hits applied", getw(unit, 0x20), 2);
 
     /* At heading zero, packed (low=0, high=1) is directly behind.
      * The axis case does not depend on the contents of the angle table. */
     view = 0x00010000;
-    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
-    expect_i("hud rear direction", getw(unit, 0x278), -0x200);
-    expect_i("hud rear leaves first side clear", getw(unit, 0x27A), 0);
-    expect_i("hud rear leaves second side clear", getw(unit, 0x27C), 0);
+    (void)ow_player_take_hit(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hit rear direction", getw(unit, 0x278), -0x200);
+    expect_i("hit rear leaves first side clear", getw(unit, 0x27A), 0);
+    expect_i("hit rear leaves second side clear", getw(unit, 0x27C), 0);
 
     view = 0x0021;
-    (void)ow_hud_show_text(unit, 1, 0, 0, &view, &g, &ops);
-    expect_i("hud normalizes view high word in place", view, 0x00010021);
+    (void)ow_player_take_hit(unit, 1, 0, 0, &view, &g, &ops);
+    expect_i("hit normalizes view high word in place", view, 0x00010021);
 }
 
 static void lead99_cases(void)
@@ -3912,10 +4050,1823 @@ static void lead99_cases(void)
     recs[2 * 0x48E4 + 0x10] = 1;
     recs[7 * 0x48E4 + 0x10] = 1;
     each_calls = 0;
-    ow_player_each_471c2c(0x1234, recs, &lead_ops);
+    ow_hud_broadcast_text(0x1234, recs, &lead_ops);
     expect_i("each calls", each_calls, 3);
     expect_i("each rec1", (int32_t)(each_recs[1] - recs),
              2 * 0x48E4);
     expect_i("each rec2", (int32_t)(each_recs[2] - recs),
              7 * 0x48E4);
+}
+
+/* batch 122: mission_load_assets + net_player_present_455704 */
+static const char *const la_tab_ma[10] = {
+    "ma0", "ma1", "ma2", "ma3", "ma4", "ma5", "ma6", "ma7", "ma8", "ma9"
+};
+static const char *const la_tab_mj[10] = {
+    "mj0", "mj1", "mj2", "mj3", "mj4", "mj5", "mj6", "mj7", "mj8", "mj9"
+};
+static const char *const la_tab_md[10] = {
+    "md0", "md1", "md2", "md3", "md4", "md5", "md6", "md7", "md8", "md9"
+};
+static uint8_t la_world[0xAA4 + 12 * 0x12C];
+static uint8_t la_recs[8 * 0x1C];
+static uint8_t la_gnet[0x20];
+static uint8_t la_slots[8][0x10];
+static uint8_t la_netobj[0x30];
+
+static void la_reset(int32_t selector)
+{
+    memset(la_world, 0, sizeof la_world);
+    *(uint32_t *)(la_world + 0x138) = (uint32_t)selector;
+    memset(la_recs, 0, sizeof la_recs);
+}
+
+static void la_rec(int i, int gender, int cls)
+{
+    la_recs[i * 0x1C + 5] = (uint8_t)gender;
+    la_recs[i * 0x1C + 6] = (uint8_t)cls;
+}
+
+static int32_t la_count(void)
+{
+    return *(int32_t *)(la_world + 0x140);
+}
+
+static const char *la_entry(int i)
+{
+    return (const char *)(la_world + 0xAA4 + i * 0x12C);
+}
+
+static void assets122_cases(void)
+{
+    ow_load_assets_globals g;
+    ow_net_fwd_globals net;
+    int32_t setup_count = 0;
+    int32_t dummy = 0;
+    uint8_t clear_flag = 0;
+    int i;
+    g.table_ma = la_tab_ma;
+    g.table_mj = la_tab_mj;
+    g.table_md = la_tab_md;
+    g.setup_records = la_recs;
+    g.setup_count = &setup_count;
+    g.clear_class = &clear_flag;
+    memset(la_gnet, 0, sizeof la_gnet);
+    net.g_net = la_gnet;
+    net.net_obj = la_netobj;
+    net.dword_71eaa0 = &dummy;
+    for (i = 0; i < 8; i++) {
+        *(uint8_t **)(la_netobj + 8 + 4 * i) = la_slots[i];
+        *(int32_t *)(la_slots[i] + 0xC) = 99;
+    }
+
+    /* present check alone */
+    *(int32_t *)(la_slots[0] + 0xC) = 1;
+    *(int32_t *)(la_slots[1] + 0xC) = 3;
+    expect_i("la present 1", ow_net_player_present_455704(1, &net), 1);
+    expect_i("la present 3", ow_net_player_present_455704(3, &net), 1);
+    expect_i("la present 2", ow_net_player_present_455704(2, &net), 0);
+    expect_i("la present -1", ow_net_player_present_455704(-1, &net), 0);
+    expect_i("la present 8", ow_net_player_present_455704(8, &net), 0);
+
+    /* solo: visits setup_count+1 records, ma table at selector 2 */
+    *(int32_t *)(la_gnet + 0x14) = 0;
+    clear_flag = 0;
+    setup_count = 1;
+    la_reset(2);
+    la_rec(0, 1, 2);
+    la_rec(1, 0, 0);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la solo count", la_count(), 2);
+    expect_str("la solo e0", la_entry(0), "ma5.dpc");
+    expect_str("la solo e1", la_entry(1), "ma0.dpc");
+
+    /* selector mapping: 0 -> mj, 1 -> md, other -> ma */
+    setup_count = 0;
+    la_reset(0);
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la sel0 mj", la_entry(0), "mj3.dpc");
+    la_reset(1);
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la sel1 md", la_entry(0), "md3.dpc");
+
+    /* signed record bytes (sar load): 0xFF gender is -1 */
+    la_reset(2);
+    la_rec(0, 0xFF, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la signed idx", la_entry(0), "ma1.dpc");
+
+    /* clear-class flag zeroes rec[6] before indexing */
+    clear_flag = 1;
+    la_reset(2);
+    la_rec(0, 1, 3);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la clear cls", la_entry(0), "ma1.dpc");
+    expect_i("la clear byte", la_recs[6], 0);
+    clear_flag = 0;
+    la_reset(2);
+    la_rec(0, 1, 3);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la keep cls", la_entry(0), "ma7.dpc");
+
+    /* low byte only gates the net path: 0x100 stays solo */
+    *(int32_t *)(la_gnet + 0x14) = 0x100;
+    la_reset(2);
+    la_rec(0, 0, 2);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_str("la al gate solo", la_entry(0), "ma4.dpc");
+
+    /* dedup: exact repeat, case-folded, and the shorter-string
+     * prefix quirk all suppress the append */
+    *(int32_t *)(la_gnet + 0x14) = 0;
+    setup_count = 1;
+    la_reset(2);
+    la_rec(0, 0, 1);
+    la_rec(1, 0, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup exact", la_count(), 1);
+    setup_count = 0;
+    la_reset(2);
+    strcpy((char *)la_entry(0), "MA3.DPC");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup case", la_count(), 1);
+    la_reset(2);
+    strcpy((char *)la_entry(0), "ma3");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la dedup prefix", la_count(), 1);
+    la_reset(2);
+    strcpy((char *)la_entry(0), "ma4.dpc");
+    *(int32_t *)(la_world + 0x140) = 1;
+    la_rec(0, 1, 1);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la append after seed", la_count(), 2);
+    expect_str("la append e1", la_entry(1), "ma3.dpc");
+
+    /* net: 8 records gated by slot presence (ids 1 and 3) */
+    *(int32_t *)(la_gnet + 0x14) = 1;
+    la_reset(2);
+    for (i = 0; i < 8; i++)
+        la_rec(i, 0, i % 5);
+    ow_mission_load_assets(la_world, &g, &net);
+    expect_i("la net count", la_count(), 2);
+    expect_str("la net e0", la_entry(0), "ma2.dpc");
+    expect_str("la net e1", la_entry(1), "ma6.dpc");
+    *(int32_t *)(la_gnet + 0x14) = 0;
+}
+
+/* batch 123: QMIXER snd_load / snd_free / snd_channel_done */
+static int qm_enable_calls, qm_free_calls, qm_text_calls;
+static int qm_last_calls, qm_done_calls, qm_polar_calls;
+static int32_t qm_enable_args[4], qm_free_args[2], qm_done_args[2];
+static int32_t qm_polar_seen[3], qm_polar_session;
+static int32_t qm_free_ret, qm_last_ret, qm_done_ret;
+static const char *qm_text_12 = "same";
+static int32_t qm_enable(int32_t s, int32_t c, int32_t a3, int32_t a4)
+{
+    qm_enable_calls++;
+    qm_enable_args[0] = s; qm_enable_args[1] = c;
+    qm_enable_args[2] = a3; qm_enable_args[3] = a4;
+    return 0;
+}
+static int32_t qm_free(int32_t s, int32_t w)
+{
+    qm_free_calls++;
+    qm_free_args[0] = s; qm_free_args[1] = w;
+    return qm_free_ret;
+}
+static int32_t qm_text(int32_t err, char *buf, int32_t size)
+{
+    (void)size;
+    qm_text_calls++;
+    strcpy(buf, err == 0x12 ? qm_text_12 : "same");
+    return 0;
+}
+static int32_t qm_last(void)
+{
+    qm_last_calls++;
+    return qm_last_ret;
+}
+static int32_t qm_done(int32_t s, int32_t c)
+{
+    qm_done_calls++;
+    qm_done_args[0] = s; qm_done_args[1] = c;
+    return qm_done_ret;
+}
+static int32_t qm_polar(int32_t s, int32_t c, int32_t a3,
+                        const int32_t *pos)
+{
+    (void)c; (void)a3;
+    qm_polar_calls++;
+    qm_polar_session = s;
+    memcpy(qm_polar_seen, pos, sizeof qm_polar_seen);
+    return 0;
+}
+static int qm_pos_calls, qm_vol_calls, qm_play_calls, qm_flush_calls;
+static int32_t qm_vol_args[4], qm_play_args[5], qm_params_seen[9];
+static int32_t qm_pos_ret, qm_vol_ret, qm_play_ret, qm_flush_ret;
+static int32_t qm_pos_a1, qm_pos_out_b;
+static int32_t qm_getpos(int32_t s, int32_t a1, int32_t *out_b,
+                         int32_t *out_a, int32_t flag)
+{
+    (void)s; (void)flag;
+    qm_pos_calls++;
+    qm_pos_a1 = a1;
+    *out_b = qm_pos_out_b;
+    *out_a = 0xA0;
+    return qm_pos_ret;
+}
+static int32_t qm_setvol(int32_t s, int32_t c, int32_t a3,
+                         int32_t volume)
+{
+    qm_vol_calls++;
+    qm_vol_args[0] = s; qm_vol_args[1] = c;
+    qm_vol_args[2] = a3; qm_vol_args[3] = volume;
+    return qm_vol_ret;
+}
+static int32_t qm_playex(int32_t s, int32_t c, int32_t a3,
+                         int32_t wave, int32_t a5,
+                         const int32_t *params)
+{
+    qm_play_calls++;
+    qm_play_args[0] = s; qm_play_args[1] = c;
+    qm_play_args[2] = a3; qm_play_args[3] = wave;
+    qm_play_args[4] = a5;
+    memcpy(qm_params_seen, params, sizeof qm_params_seen);
+    return qm_play_ret;
+}
+static int32_t qm_flush(int32_t s, int32_t c, int32_t a3)
+{
+    (void)s; (void)c; (void)a3;
+    qm_flush_calls++;
+    return qm_flush_ret;
+}
+static const ow_qmixer_ops qm_ops = {
+    qm_enable, qm_free, qm_text, qm_last, qm_done, qm_polar,
+    qm_getpos, qm_setvol, qm_playex, qm_flush
+};
+static int32_t qm_va_stack[5];
+static int qm_msg_calls;
+static int32_t qm_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4D363C) {
+        memcpy(qm_va_stack, a->stack, sizeof qm_va_stack);
+        return 0xBEEF;
+    }
+    if (va == 0x5023B0) {
+        qm_msg_calls++;
+        expect_i("qm msg id", a->stack[0], 0x11);
+        return 0;
+    }
+    return 0;
+}
+static const ow_sound_ops qm_vops = { qm_regs };
+static uint8_t qm_disabled_b, qm_shown_b;
+static int32_t qm_slots[0x32 * 2];
+static int32_t qm_session_v, qm_channel_v;
+static int32_t qm_volume_v;
+static int32_t qm_polar_src[3] = { 11, 22, 33 };
+static ow_qmixer_globals qm_g;
+
+static void qm_reset(void)
+{
+    int i;
+    qm_disabled_b = 0;
+    qm_shown_b = 0;
+    qm_session_v = 0x5E55;
+    qm_channel_v = 0xC4;
+    qm_enable_calls = qm_free_calls = qm_text_calls = 0;
+    qm_last_calls = qm_done_calls = qm_polar_calls = 0;
+    qm_msg_calls = 0;
+    qm_free_ret = qm_last_ret = qm_done_ret = 0;
+    qm_pos_calls = qm_vol_calls = qm_play_calls = qm_flush_calls = 0;
+    qm_pos_ret = qm_vol_ret = qm_play_ret = qm_flush_ret = 0;
+    qm_pos_out_b = 0;
+    qm_volume_v = 201;
+    qm_text_12 = "same";
+    for (i = 0; i < 0x32; i++) {
+        qm_slots[i * 2] = -1;
+        qm_slots[i * 2 + 1] = 0;
+    }
+    qm_g.disabled = &qm_disabled_b;
+    qm_g.slots = qm_slots;
+    qm_g.session = &qm_session_v;
+    qm_g.channel = &qm_channel_v;
+    qm_g.polar_pos = qm_polar_src;
+    qm_g.error_shown = &qm_shown_b;
+    qm_g.volume = &qm_volume_v;
+    qm_g.free_callback = (void *)(uintptr_t)0xCA11BACCu;
+}
+
+static void snd123_cases(void)
+{
+    int i;
+    /* load gates */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("qm load disabled",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load disabled calls", qm_enable_calls, 0);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("qm load no session",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    /* load success into first truly-free pair */
+    qm_reset();
+    qm_slots[0] = 5; qm_slots[1] = 0xAA;      /* occupied */
+    qm_slots[3] = 0xBB;                        /* id -1, wave set */
+    expect_i("qm load ok",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), 0);
+    expect_i("qm load id", qm_slots[4], 7);
+    expect_i("qm load wave", qm_slots[5], 0xBEEF);
+    expect_i("qm enable s", qm_enable_args[0], 0x5E55);
+    expect_i("qm enable c", qm_enable_args[1], 0xC4);
+    expect_i("qm enable z", qm_enable_args[2] + qm_enable_args[3], 0);
+    expect_i("qm va obj", qm_va_stack[0], 9);
+    expect_i("qm va session", qm_va_stack[1], 0x5E55);
+    expect_str("qm va path", (const char *)(uintptr_t)qm_va_stack[2],
+               "x.wav");
+    expect_i("qm va a4", qm_va_stack[3], 0);
+    expect_i("qm va a5", qm_va_stack[4], 0x10);
+    expect_i("qm polar s", qm_polar_session, 0x5E55);
+    expect_i("qm polar 0", qm_polar_seen[0], 11);
+    expect_i("qm polar 2", qm_polar_seen[2], 33);
+    /* id -1 quirk: pair claimed, then -1 without loading */
+    qm_reset();
+    expect_i("qm load id -1",
+             ow_snd_load_4d2f20(9, "x.wav", -1, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load id -1 calls", qm_enable_calls, 0);
+    expect_i("qm load id -1 slot", qm_slots[0], -1);
+    /* full table */
+    qm_reset();
+    for (i = 0; i < 0x32; i++)
+        qm_slots[i * 2] = i;
+    expect_i("qm load full",
+             ow_snd_load_4d2f20(9, "x.wav", 7, &qm_g, &qm_ops,
+                                &qm_vops), -1);
+    expect_i("qm load full calls", qm_enable_calls, 0);
+    /* free gates leave the pair untouched */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_disabled_b = 1;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free disabled keeps", qm_slots[3], 0xAA);
+    qm_reset();
+    qm_slots[2] = 7;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free no wave calls", qm_free_calls, 0);
+    expect_i("qm free no wave keeps id", qm_slots[2], 7);
+    /* free success clears */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free arg", qm_free_args[1], 0xAA);
+    expect_i("qm free wave cleared", qm_slots[3], 0);
+    expect_i("qm free id cleared", qm_slots[2], -1);
+    expect_i("qm free no msg", qm_msg_calls, 0);
+    /* error 0xB with matching text: message once */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 0xB;
+    qm_last_ret = 0xB;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err msg", qm_msg_calls, 1);
+    expect_i("qm free err shown", qm_shown_b, 1);
+    expect_i("qm free err cleared", qm_slots[3], 0);
+    qm_slots[2] = 8; qm_slots[3] = 0xBB;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err once", qm_msg_calls, 1);
+    /* error 0xB, differing text: no message */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 0xB;
+    qm_last_ret = 0xB;
+    qm_text_12 = "diff";
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free diff no msg", qm_msg_calls, 0);
+    expect_i("qm free diff cleared", qm_slots[2], -1);
+    /* other error: no message */
+    qm_reset();
+    qm_slots[2] = 7; qm_slots[3] = 0xAA;
+    qm_free_ret = 5;
+    qm_last_ret = 5;
+    ow_snd_free_4d31d4(1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("qm free err5 no msg", qm_msg_calls, 0);
+    expect_i("qm free err5 cleared", qm_slots[3], 0);
+    /* channel done */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("qm done disabled", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 1);
+    expect_i("qm done disabled calls", qm_done_calls, 0);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("qm done no session", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 1);
+    qm_reset();
+    qm_done_ret = 7;
+    expect_i("qm done fwd", ow_snd_channel_done_4d32ac(&qm_g,
+             &qm_ops), 7);
+    expect_i("qm done arg s", qm_done_args[0], 0x5E55);
+    expect_i("qm done arg c", qm_done_args[1], 0xC4);
+}
+
+/* batch 124: snd_play + free callback + snd_stop */
+static void snd124_cases(void)
+{
+    /* play gates return the incoming object (EAX residue) */
+    qm_reset();
+    qm_disabled_b = 1;
+    expect_i("pl gate ret obj",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0x0B1E);
+    qm_reset();
+    qm_session_v = 0;
+    expect_i("pl nosession ret obj",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0x0B1E);
+    /* waveless match returns the scan index */
+    qm_reset();
+    qm_slots[2 * 2] = 7;
+    expect_i("pl waveless ret idx",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             2);
+    expect_i("pl waveless no vol", qm_vol_calls, 0);
+    /* no match: found stays 0, empty pair 0 returns 0 */
+    qm_reset();
+    expect_i("pl nomatch empty0",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl nomatch no vol", qm_vol_calls, 0);
+    /* play success: volume halved, params built, PlayEx args */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    expect_i("pl ok ret",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl vol half", qm_vol_args[3], 100);
+    expect_i("pl play wave", qm_play_args[3], 0xAA);
+    expect_i("pl params size", qm_params_seen[0], 0x24);
+    expect_i("pl params cb", qm_params_seen[3],
+             (int32_t)0xCA11BACC);
+    expect_i("pl params idx", qm_params_seen[4], 1);
+    expect_i("pl params zero1", qm_params_seen[1], 0);
+    expect_i("pl params zero8", qm_params_seen[8], 0);
+    /* PlayEx error 5: return is the second error-text result */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    qm_play_ret = 5;
+    qm_last_ret = 5;
+    expect_i("pl err5 ret",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl err5 no msg", qm_msg_calls, 0);
+    /* SetVolume error does not stop PlayEx */
+    qm_reset();
+    qm_slots[1 * 2] = 7; qm_slots[1 * 2 + 1] = 0xAA;
+    qm_vol_ret = 0xB;
+    qm_last_ret = 0xB;
+    expect_i("pl volerr still plays",
+             ow_snd_play_4d32e0(0x0B1E, 7, &qm_g, &qm_ops, &qm_vops),
+             0);
+    expect_i("pl volerr played", qm_play_calls, 1);
+    expect_i("pl volerr msg", qm_msg_calls, 1);
+    /* callback: still playing at target position keeps wave */
+    qm_reset();
+    qm_slots[3 * 2] = 7; qm_slots[3 * 2 + 1] = 0xAA;
+    qm_done_ret = 0;
+    qm_pos_out_b = 0x77;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb keep a1", qm_pos_a1, 0xA1);
+    expect_i("cb keep no free", qm_free_calls, 0);
+    expect_i("cb keep wave", qm_slots[3 * 2 + 1], 0xAA);
+    /* callback: position moved past target frees + clears */
+    qm_pos_out_b = 0x78;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb passed free", qm_free_calls, 1);
+    expect_i("cb passed cleared", qm_slots[3 * 2 + 1], 0);
+    expect_i("cb passed id", qm_slots[3 * 2], -1);
+    /* callback: channel done frees without a position read */
+    qm_reset();
+    qm_slots[3 * 2] = 7; qm_slots[3 * 2 + 1] = 0xAA;
+    qm_done_ret = 1;
+    ow_snd_free_callback_4d2ff8(0xA1, 0x77, 3, &qm_g, &qm_ops,
+                                &qm_vops);
+    expect_i("cb done no pos", qm_pos_calls, 0);
+    expect_i("cb done cleared", qm_slots[3 * 2 + 1], 0);
+    /* callback: out-of-range slot ignored (unsigned check) */
+    qm_reset();
+    qm_slots[0] = 7; qm_slots[1] = 0xAA;
+    ow_snd_free_callback_4d2ff8(0, 0, -1, &qm_g, &qm_ops, &qm_vops);
+    expect_i("cb neg slot no free", qm_free_calls, 0);
+    /* stop: volume 0 then flush, gates first */
+    qm_reset();
+    ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
+    expect_i("st vol zero", qm_vol_args[3], 0);
+    expect_i("st flushed", qm_flush_calls, 1);
+    qm_reset();
+    qm_disabled_b = 1;
+    ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
+    expect_i("st disabled no vol", qm_vol_calls, 0);
+    expect_i("st disabled no flush", qm_flush_calls, 0);
+}
+
+/* batch 125: lightning_sweep over a ramp sine table */
+static int32_t lt_tab_store[1026];
+static int32_t *lt_table;
+static int32_t lt_rand_seq[3] = { 10, 20, 30 };
+static int lt_rand_pos, lt_rand_calls;
+static int32_t lt_regs(uint32_t va, ow_cb_args *a)
+{
+    (void)a;
+    if (va == 0x4C65D9) {
+        lt_rand_calls++;
+        return lt_rand_seq[lt_rand_pos++ % 3];
+    }
+    return 0;
+}
+static const ow_sound_ops lt_vops = { lt_regs };
+static uint8_t lt_recs[2 * 0xEC];
+static int32_t lt_target[3];
+
+static int32_t *lt_pt(uint8_t *rec, int i)
+{
+    return (int32_t *)(rec + 4 + i * 0xC);
+}
+
+static void lt_setup(int kind, int32_t phase)
+{
+    int i;
+    memset(lt_recs, 0, sizeof lt_recs);
+    lt_target[0] = 0; lt_target[1] = 0; lt_target[2] = 0;
+    lt_recs[0] = 1;
+    *(int32_t *)(lt_recs + 0xD0) = phase;
+    lt_recs[0xD8] = (uint8_t)kind;
+    *(int32_t *)(lt_recs + 0xDC) = (int32_t)(uintptr_t)lt_target;
+    *(int32_t *)(lt_recs + 0xE0) = 160;
+    *(int32_t *)(lt_recs + 0xE4) = 320;
+    *(int32_t *)(lt_recs + 0xE8) = -160;
+    lt_table = lt_tab_store + 1;
+    lt_tab_store[0] = -999;
+    for (i = 0; i < 1024; i++)
+        lt_table[i] = i;
+    lt_rand_pos = 0;
+    lt_rand_calls = 0;
+}
+
+static void lt125_cases(void)
+{
+    ow_lightning_sweep_globals g;
+    lt_setup(0, 0);
+    g.sin_table = lt_table;
+    /* sine branch: endpoints interpolate exactly */
+    ow_lightning_sweep(lt_recs, 2, &g, &lt_vops);
+    expect_i("lt phase adv", *(int32_t *)(lt_recs + 0xD0), 0x100);
+    expect_i("lt p0 x", lt_pt(lt_recs, 0)[0], 160);
+    expect_i("lt p0 z", lt_pt(lt_recs, 0)[2], -160);
+    expect_i("lt p16 x", lt_pt(lt_recs, 16)[0], 0);
+    expect_i("lt p16 y", lt_pt(lt_recs, 16)[1], 0);
+    expect_i("lt p16 z", lt_pt(lt_recs, 16)[2], 0);
+    /* tapered sine on z: ramp table value = angle */
+    expect_i("lt p1 z", lt_pt(lt_recs, 1)[2], -142);
+    expect_i("lt p1 x", lt_pt(lt_recs, 1)[0], 150);
+    expect_i("lt p2 z", lt_pt(lt_recs, 2)[2], -116);
+    expect_i("lt no rand sine", lt_rand_calls, 0);
+    /* inactive second record untouched */
+    expect_i("lt rec1 phase", *(int32_t *)(lt_recs + 0xEC + 0xD0),
+             0);
+    /* phase wrap past 0xFFF */
+    lt_setup(0, 0xF50);
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt phase wrap", *(int32_t *)(lt_recs + 0xD0), 0x50);
+    /* count gate */
+    lt_setup(0, 0);
+    ow_lightning_sweep(lt_recs, 0, &g, &lt_vops);
+    expect_i("lt count0 phase", *(int32_t *)(lt_recs + 0xD0), 0);
+    /* jitter branch: dist 440 -> half 13, mid 6 */
+    lt_setup(1, 0);
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt jit calls", lt_rand_calls, 45);
+    expect_i("lt jit p0 x", lt_pt(lt_recs, 0)[0], 160);
+    expect_i("lt jit p1 x", lt_pt(lt_recs, 1)[0], 154);
+    expect_i("lt jit p1 y", lt_pt(lt_recs, 1)[1], 301);
+    expect_i("lt jit p1 z", lt_pt(lt_recs, 1)[2], -152);
+    expect_i("lt jit p16 z", lt_pt(lt_recs, 16)[2], 0);
+    /* D4 damp flag on the sine branch */
+    lt_setup(0, 0);
+    lt_recs[0xD4] = 1;
+    ow_lightning_sweep(lt_recs, 1, &g, &lt_vops);
+    expect_i("lt damp p1 z", lt_pt(lt_recs, 1)[2], -149);
+}
+
+/* batch 126: post-load setup over recording VA fakes */
+static uint32_t pl_va_log[64];
+static int32_t pl_arg_log[64][4];
+static int32_t pl_stack4[64];
+static int pl_calls;
+static int32_t pl_ret_45577c[2];
+static int pl_45577c_pos;
+static int32_t pl_ret_4557c4;
+static int32_t pl_regs(uint32_t va, ow_cb_args *a)
+{
+    int i = pl_calls++;
+    if (i < 64) {
+        pl_va_log[i] = va;
+        pl_arg_log[i][0] = a->eax;
+        pl_arg_log[i][1] = a->edx;
+        pl_arg_log[i][2] = a->ebx;
+        pl_arg_log[i][3] = a->ecx;
+        pl_stack4[i] = a->stack[4];
+    }
+    if (va == 0x45577C)
+        return pl_ret_45577c[pl_45577c_pos++ & 1];
+    if (va == 0x4557C4)
+        return pl_ret_4557c4;
+    return 0;
+}
+static const ow_sound_ops pl_vops = { pl_regs };
+static int pl_str_calls;
+static int32_t pl_load_string(void *h, int32_t id, char *buf,
+                              int32_t len)
+{
+    (void)h; (void)buf; (void)len;
+    pl_str_calls++;
+    expect_i("pl str id", id, 0x772);
+    return 3;
+}
+static int32_t pl_format(const char *f, char *b, int32_t len,
+                         const void *args)
+{
+    (void)f; (void)b; (void)len; (void)args;
+    return 3;
+}
+static const ow_string_load_ops pl_sops = {
+    pl_load_string, pl_format
+};
+static int pl_find(uint32_t va)
+{
+    int i;
+    for (i = 0; i < pl_calls && i < 64; i++)
+        if (pl_va_log[i] == va)
+            return i;
+    return -1;
+}
+
+static uint8_t pl_records[8 * 0x48E4];
+static int32_t pl_table[0x102];
+static int32_t pl_slot_count, pl_player_count, pl_net_flag;
+static uint8_t pl_world[0x4300];
+static uint8_t pl_fields[0x100];
+static float pl_clip;
+static uint8_t pl_gnet[0x60];
+static uint8_t pl_netobj[0x60];
+static int32_t pl_slots[8][4];
+static int32_t pl_handle = 0x1234;
+static uint8_t pl_byte;
+static char pl_strbuf[0x40];
+static int32_t pl_tab[1024];
+static ow_post_load_globals pl_g;
+static ow_net_fwd_globals pl_net;
+static int32_t pl_dummy;
+
+static void pl_setup(int active)
+{
+    int i;
+    memset(pl_records, 0, sizeof pl_records);
+    memset(pl_table, 0, sizeof pl_table);
+    pl_slot_count = 0;
+    pl_player_count = 0;
+    pl_net_flag = -7;
+    memset(pl_world, 0, sizeof pl_world);
+    pl_world[0x3BC0] = 10;
+    pl_world[0x3BC1] = 20;
+    pl_world[0x3BC2] = 30;
+    *(int32_t *)(pl_world + 0x3BC4) = 0x1234;
+    memset(pl_fields, 0x5A, sizeof pl_fields);
+    pl_clip = -1.0f;
+    memset(pl_gnet, 0, sizeof pl_gnet);
+    *(int32_t *)(pl_gnet + 0x14) = active ? 1 : 0;
+    memset(pl_netobj, 0, sizeof pl_netobj);
+    memset(pl_slots, 0, sizeof pl_slots);
+    for (i = 0; i < 8; i++)
+        *(int32_t **)(pl_netobj + 8 + 4 * i) = pl_slots[i];
+    *(int32_t *)(pl_netobj + 0x50) = 0x10CA1;
+    for (i = 0; i < 1024; i++)
+        pl_tab[i] = 0;
+    pl_tab[0x3FF] = 4096;
+    pl_calls = 0;
+    pl_45577c_pos = 0;
+    pl_ret_45577c[0] = 3;
+    pl_ret_45577c[1] = 9;
+    pl_ret_4557c4 = 0;
+    pl_str_calls = 0;
+    pl_byte = 0xFF;
+    pl_g.player_records = pl_records;
+    pl_g.slot_table = pl_table;
+    pl_g.slot_count = &pl_slot_count;
+    pl_g.player_count = &pl_player_count;
+    pl_g.net_flag = &pl_net_flag;
+    pl_g.world = pl_world;
+    pl_g.fields = pl_fields;
+    pl_g.clip_range = &pl_clip;
+    pl_g.sin_table = pl_tab;
+    pl_g.arg_64adc8 = 0xADC8;
+    pl_g.arg_64b090 = 0xB090;
+    pl_g.byte_657130 = &pl_byte;
+    pl_g.string_buf = pl_strbuf;
+    pl_g.handle_slot = &pl_handle;
+    pl_net.g_net = pl_gnet;
+    pl_net.net_obj = pl_netobj;
+    pl_net.dword_71eaa0 = &pl_dummy;
+}
+
+static void pl_run(void)
+{
+    static const uint32_t no_ins = 0;
+    ow_mission_post_ramps_setup_435668(0xEA, 0xED, 0xEB, 0xEC,
+                                       &pl_g, &pl_net,
+                                       &pl_vops, &pl_sops,
+                                       &no_ins);
+}
+
+static void pl126_cases(void)
+{
+    int k;
+    /* records base alone */
+    expect_i("pl base self",
+             ow_player_records_base_472714(pl_records)
+             == pl_records, 1);
+    /* solo path */
+    pl_setup(0);
+    pl_run();
+    expect_i("pl solo slot0", pl_table[0],
+             (int32_t)(uintptr_t)pl_records);
+    expect_i("pl solo slotcount", pl_slot_count, 1);
+    expect_i("pl solo players", pl_player_count, 1);
+    expect_i("pl solo flag untouched", pl_net_flag, -7);
+    expect_i("pl first va", (int32_t)pl_va_log[0], 0x4E6FF0);
+    expect_i("pl first edx", pl_arg_log[0][1], 0xED);
+    k = pl_find(0x435AF8);
+    expect_i("pl solo af8 eax", pl_arg_log[k][0], 0);
+    expect_i("pl solo af8 edx stamp", pl_arg_log[k][1], 0);
+    k = pl_find(0x46E010);
+    expect_i("pl solo e010", k >= 0, 1);
+    k = pl_find(0x4E1A98);
+    expect_i("pl a98 eax", pl_arg_log[k][0], 0xADC8);
+    k = pl_find(0x4E1C1C);
+    expect_i("pl c1c eax b0", pl_arg_log[k][0], 10);
+    expect_i("pl c1c edx b1", pl_arg_log[k][1], 20);
+    expect_i("pl c1c ebx b2", pl_arg_log[k][2], 30);
+    k = pl_find(0x438244);
+    expect_i("pl 8244 stack4", pl_stack4[k], 0x800);
+    expect_i("pl 8244 eax", pl_arg_log[k][0], 0);
+    expect_i("pl no 4666f0 solo", pl_find(0x4666F0), -1);
+    expect_i("pl str calls", pl_str_calls, 1);
+    expect_i("pl byte cleared", pl_byte, 0);
+    expect_i("pl field c8 cleared", pl_fields[0xC8], 0);
+    expect_i("pl field 38 cleared",
+             *(int32_t *)(pl_fields + 0x38), 0);
+    expect_i("pl matrix diag", *(int32_t *)(pl_fields + 0),
+             4096);
+    expect_i("pl clip set", pl_clip == 4660.0f, 1);
+    /* solo full: stamp arg is -1, nothing stored */
+    pl_setup(0);
+    pl_player_count = 8;
+    pl_run();
+    expect_i("pl full slotcount", pl_slot_count, 0);
+    k = pl_find(0x435AF8);
+    expect_i("pl full edx", pl_arg_log[k][1], -1);
+    /* net path */
+    pl_setup(1);
+    pl_slots[0][0] = 0x10CA1;
+    pl_slots[0][3] = 2;
+    pl_slots[1][0] = 0xBEEF;
+    pl_slots[1][3] = 3;
+    *(int32_t *)(pl_records + 2 * 0x48E4 + 0x36) = 0x12340000;
+    *(int32_t *)(pl_records + 3 * 0x48E4 + 0x36) = 0x56780000;
+    pl_run();
+    expect_i("pl net flag", pl_net_flag, 1);
+    expect_i("pl net players", pl_player_count, 8);
+    expect_i("pl net slotcount", pl_slot_count, 8);
+    expect_i("pl net table3", pl_table[3],
+             (int32_t)(uintptr_t)pl_records + 3 * 0x48E4);
+    expect_i("pl net stamp5",
+             *(int16_t *)(pl_records + 5 * 0x48E4 + 0x38), 5);
+    k = pl_find(0x486EFC);
+    expect_i("pl net efc", k >= 0, 1);
+    expect_i("pl net no f28", pl_find(0x486F28), -1);
+    /* loop B's EDX is the high word at record+0x36,
+     * which loop A's stamp word at +0x38 just
+     * overwrote: the preset 0x1234/0x5678 high words
+     * become the stamps 2/3, exactly as in the game */
+    k = pl_find(0x435AF8);
+    expect_i("pl net af8 eax", pl_arg_log[k][0], 2);
+    expect_i("pl net af8 edx stamp", pl_arg_log[k][1], 2);
+    k = pl_find(0x435C38);
+    expect_i("pl net c38 eax", pl_arg_log[k][0], 3);
+    expect_i("pl net c38 edx stamp", pl_arg_log[k][1], 3);
+    k = pl_find(0x46E4C0);
+    expect_i("pl net e4c0 eax ebx", pl_arg_log[k][0], 2);
+    expect_i("pl net 4666f0", pl_find(0x4666F0) >= 0, 1);
+    /* net variant: count 0 -> f28 + flag 0; 4557c4 -> e008 */
+    pl_setup(1);
+    pl_ret_45577c[0] = 0;
+    pl_ret_4557c4 = 1;
+    pl_run();
+    expect_i("pl net0 flag", pl_net_flag, 0);
+    expect_i("pl net0 f28", pl_find(0x486F28) >= 0, 1);
+    expect_i("pl net0 e008", pl_find(0x46E008) >= 0, 1);
+}
+
+/* ---- batch 130: net_build_address over scripted DP fakes ---- */
+static void ad_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static uint8_t ad_obj[0x2C00], ad_rec[0x100];
+static uint8_t ad_buf[256];
+static uint8_t ad_iid[16], ad_el[16], ad_g1[16], ad_g2[16];
+static uint8_t ad_gt[16], ad_spm[16], ad_spt[16], ad_sps[16];
+static const char ad_empty[] = "MODEMCFG";
+static ow_net_addr_globals ad_g;
+static int32_t ad_create_hr, ad_qi_hr, ad_cca_hr[2];
+static int ad_qi_n, ad_rel_n, ad_cca_n, ad_assign_n, ad_measure_n;
+static int ad_alloc_n, ad_lock_n, ad_handle_n, ad_unlock_n;
+static int ad_free_n, ad_lock_null;
+static void *ad_rel_ptrs[4];
+static uint8_t ad_elems[3 * 24];
+static int32_t ad_elem_count;
+static void *ad_cca_out[2];
+static int32_t ad_alloc_flags, ad_alloc_bytes;
+#define AD_LOBBY ((void *)(uintptr_t)0x1110)
+#define AD_LOBBY2 ((void *)(uintptr_t)0x2220)
+#define AD_HANDLE ((void *)(uintptr_t)0x3330)
+
+static int32_t ad_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x51D882) {
+        *(void **)(uintptr_t)(uint32_t)a->stack[1] = AD_LOBBY;
+        return ad_create_hr;
+    }
+    return 0;
+}
+static int32_t ad_qi(void *com, const void *iid, void *out)
+{
+    (void)com;
+    (void)iid;
+    ad_qi_n++;
+    *(void **)out = AD_LOBBY2;
+    return ad_qi_hr;
+}
+static int32_t ad_release(void *com)
+{
+    if (ad_rel_n < 4)
+        ad_rel_ptrs[ad_rel_n] = com;
+    ad_rel_n++;
+    return 0;
+}
+static int32_t ad_cca(void *lobby, const void *elements,
+                      int32_t count, void *out, int32_t *size)
+{
+    int i = ad_cca_n++;
+    (void)lobby;
+    if (i < 2)
+        ad_cca_out[i] = out;
+    ad_elem_count = count;
+    memcpy(ad_elems, elements, (size_t)count * 24);
+    if (i == 0)
+        *size = 0x66;
+    return ad_cca_hr[i < 2 ? i : 1];
+}
+static void ad_assign(void *dst, const void *src)
+{
+    ad_assign_n++;
+    strcpy((char *)dst, (const char *)src);
+}
+static int32_t ad_measure(void *text)
+{
+    ad_measure_n++;
+    return (int32_t)strlen((const char *)text);
+}
+static void *ad_alloc(int32_t flags, int32_t bytes)
+{
+    ad_alloc_n++;
+    ad_alloc_flags = flags;
+    ad_alloc_bytes = bytes;
+    return AD_HANDLE;
+}
+static void *ad_lock(void *handle)
+{
+    (void)handle;
+    ad_lock_n++;
+    return ad_lock_null ? NULL : (void *)ad_buf;
+}
+static void *ad_handle(void *ptr)
+{
+    (void)ptr;
+    ad_handle_n++;
+    return AD_HANDLE;
+}
+static int32_t ad_unlock(void *handle)
+{
+    (void)handle;
+    ad_unlock_n++;
+    return 0;
+}
+static int32_t ad_free(void *handle)
+{
+    (void)handle;
+    ad_free_n++;
+    return 0;
+}
+static const ow_net_addr_ops ad_ops = {
+    ad_qi, ad_release, ad_cca, ad_assign, ad_measure,
+    ad_alloc, ad_lock, ad_handle, ad_unlock, ad_free, ad_regs
+};
+
+static void ad_setup(int32_t kind)
+{
+    int i;
+    memset(ad_obj, 0, sizeof ad_obj);
+    memset(ad_rec, 0, sizeof ad_rec);
+    for (i = 0; i < 16; i++) {
+        ad_iid[i] = (uint8_t)(0xA0 + i);
+        ad_el[i] = (uint8_t)(0xB0 + i);
+        ad_g1[i] = (uint8_t)(0xC0 + i);
+        ad_g2[i] = (uint8_t)(0xD0 + i);
+        ad_gt[i] = (uint8_t)(0xE0 + i);
+        ad_spm[i] = (uint8_t)(0x30 + i);
+        ad_spt[i] = (uint8_t)(0x40 + i);
+        ad_sps[i] = (uint8_t)(0x50 + i);
+    }
+    ad_wr32(ad_rec, 0x94, (uint32_t)kind);
+    ad_wr32(ad_rec, 0, 0xDEAD);
+    ad_g.lobby2_iid = ad_iid;
+    ad_g.elem_guid = ad_el;
+    ad_g.modem_guid1 = ad_g1;
+    ad_g.modem_guid2 = ad_g2;
+    ad_g.tcpip_guid = ad_gt;
+    ad_g.sp_modem = ad_spm;
+    ad_g.sp_tcpip = ad_spt;
+    ad_g.sp_serial = ad_sps;
+    ad_g.empty_str = ad_empty;
+    ad_create_hr = ad_qi_hr = 0;
+    ad_cca_hr[0] = (int32_t)0x8877001E;
+    ad_cca_hr[1] = 0;
+    ad_qi_n = ad_rel_n = ad_cca_n = ad_assign_n = 0;
+    ad_measure_n = ad_alloc_n = ad_lock_n = ad_handle_n = 0;
+    ad_unlock_n = ad_free_n = ad_lock_null = 0;
+}
+static const void *ad_elem_data(int i)
+{
+    const void *p;
+    memcpy(&p, ad_elems + i * 24 + 20, sizeof p);
+    return p;
+}
+static int32_t ad_elem_len(int i)
+{
+    int32_t v;
+    memcpy(&v, ad_elems + i * 24 + 16, 4);
+    return v;
+}
+static int ad_run(void **out_addr, int32_t *out_size)
+{
+    *out_addr = NULL;
+    *out_size = -1;
+    return ow_net_build_address(ad_obj, out_addr, out_size,
+                                ad_rec, &ad_g, &ad_ops);
+}
+
+static void addr130_cases(void)
+{
+    void *out;
+    int32_t sz;
+    /* TCP/IP success */
+    ad_setup(4);
+    strcpy((char *)ad_obj + 0x2B40, "1.2.3.4");
+    expect_i("ad tcp ret", ad_run(&out, &sz), 0);
+    expect_i("ad tcp out", (int32_t)(uintptr_t)out, (int32_t)(uintptr_t)ad_buf);
+    expect_i("ad tcp size", sz, 0x66);
+    expect_i("ad tcp count", ad_elem_count, 2);
+    expect_i("ad tcp el0 guid",
+             memcmp(ad_elems, ad_el, 16), 0);
+    expect_i("ad tcp el0 len", ad_elem_len(0), 0x10);
+    expect_i("ad tcp el0 data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_spt);
+    expect_i("ad tcp el1 guid",
+             memcmp(ad_elems + 24, ad_gt, 16), 0);
+    expect_i("ad tcp el1 len", ad_elem_len(1), 8);
+    expect_i("ad tcp el1 str",
+             strcmp((const char *)ad_elem_data(1), "1.2.3.4"),
+             0);
+    expect_i("ad tcp cca0 null", ad_cca_out[0] == NULL, 1);
+    expect_i("ad tcp cca1 buf", (int32_t)(uintptr_t)ad_cca_out[1], (int32_t)(uintptr_t)ad_buf);
+    expect_i("ad tcp rel lobby only", ad_rel_n, 1);
+    expect_i("ad tcp rel ptr", (int32_t)(uintptr_t)ad_rel_ptrs[0], (int32_t)(uintptr_t)AD_LOBBY);
+    expect_i("ad tcp alloc flags", ad_alloc_flags, 0x42);
+    expect_i("ad tcp alloc bytes", ad_alloc_bytes, 0x66);
+    expect_i("ad tcp no free", ad_free_n, 0);
+    /* modem: three elements, two copied strings */
+    ad_setup(1);
+    strcpy((char *)ad_obj + 0x2B40, "555-1");
+    expect_i("ad mdm ret", ad_run(&out, &sz), 0);
+    expect_i("ad mdm count", ad_elem_count, 3);
+    expect_i("ad mdm el0 data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_spm);
+    expect_i("ad mdm el1 guid",
+             memcmp(ad_elems + 24, ad_g1, 16), 0);
+    expect_i("ad mdm el1 len", ad_elem_len(1), 9);
+    expect_i("ad mdm el1 str",
+             strcmp((const char *)ad_elem_data(1), "MODEMCFG"),
+             0);
+    expect_i("ad mdm el2 guid",
+             memcmp(ad_elems + 48, ad_g2, 16), 0);
+    expect_i("ad mdm el2 len", ad_elem_len(2), 6);
+    expect_i("ad mdm el2 str",
+             strcmp((const char *)ad_elem_data(2), "555-1"), 0);
+    /* serial + unknown kinds: single element, no strings */
+    ad_setup(2);
+    expect_i("ad ser ret", ad_run(&out, &sz), 0);
+    expect_i("ad ser count", ad_elem_count, 1);
+    expect_i("ad ser data", (int32_t)(uintptr_t)ad_elem_data(0), (int32_t)(uintptr_t)ad_sps);
+    expect_i("ad ser no assign", ad_assign_n, 0);
+    ad_setup(7);
+    expect_i("ad unk ret", ad_run(&out, &sz), 0);
+    expect_i("ad unk count", ad_elem_count, 1);
+    expect_i("ad unk data", (int32_t)(uintptr_t)ad_elem_data(0),
+             (int32_t)0xDEAD);
+    /* lobby create fails: cleanup releases the set slot */
+    ad_setup(4);
+    ad_create_hr = (int32_t)0x80004005;
+    expect_i("ad create fail", ad_run(&out, &sz),
+             (int32_t)0x80004005);
+    expect_i("ad create fail qi", ad_qi_n, 0);
+    expect_i("ad create fail rel", ad_rel_n, 1);
+    /* QI fails: both slots released in cleanup */
+    ad_setup(4);
+    ad_qi_hr = (int32_t)0x80004002;
+    expect_i("ad qi fail", ad_run(&out, &sz),
+             (int32_t)0x80004002);
+    expect_i("ad qi fail rel", ad_rel_n, 2);
+    /* first CCA other error: no alloc, lobby2 released */
+    ad_setup(4);
+    ad_cca_hr[0] = (int32_t)0x80070057;
+    expect_i("ad cca1 fail", ad_run(&out, &sz),
+             (int32_t)0x80070057);
+    expect_i("ad cca1 no alloc", ad_alloc_n, 0);
+    expect_i("ad cca1 rels", ad_rel_n, 2);
+    /* lock NULL: out of memory, no global free */
+    ad_setup(4);
+    ad_lock_null = 1;
+    expect_i("ad oom", ad_run(&out, &sz),
+             (int32_t)0x8007000E);
+    expect_i("ad oom no free", ad_free_n, 0);
+    expect_i("ad oom rels", ad_rel_n, 2);
+    /* second CCA fails: buffer freed via handle pair */
+    ad_setup(4);
+    ad_cca_hr[1] = (int32_t)0x80004005;
+    expect_i("ad cca2 fail", ad_run(&out, &sz),
+             (int32_t)0x80004005);
+    expect_i("ad cca2 handles", ad_handle_n, 2);
+    expect_i("ad cca2 unlock", ad_unlock_n, 1);
+    expect_i("ad cca2 free", ad_free_n, 1);
+    expect_i("ad cca2 rels", ad_rel_n, 2);
+}
+
+/* ---- batch 133: net_probe_providers over scripted ord1 ---- */
+static uint8_t np_obj[0x20], np_n[3][0x100];
+static int np_init_n, np_fmt_n, np_close_n, np_rel_n, np_cr_n;
+static int32_t np_cr_hr[3], np_fmt_hr;
+#define NP_DP ((void *)(uintptr_t)0xD10)
+
+static int32_t np_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x50C660) {
+        np_init_n++;
+        return 0;
+    }
+    if (va == 0x50C6CC) {
+        np_fmt_n++;
+        np_fmt_hr = a->edx;
+        return 0;
+    }
+    if (va == 0x51D87C) {
+        int i = np_cr_n++;
+        if (np_cr_hr[i < 3 ? i : 2] == 0)
+            *(void **)(uintptr_t)(uint32_t)a->stack[1] = NP_DP;
+        return np_cr_hr[i < 3 ? i : 2];
+    }
+    return 0;
+}
+static int32_t np_close(void *com)
+{
+    (void)com;
+    np_close_n++;
+    return 0;
+}
+static int32_t np_rel(void *com)
+{
+    (void)com;
+    np_rel_n++;
+    return 1;
+}
+static const ow_net_probe_ops np_ops = {
+    np_close, np_rel, np_regs
+};
+
+static void np_setup(int32_t n0, int32_t field14)
+{
+    int i;
+    memset(np_obj, 0, sizeof np_obj);
+    memset(np_n, 0, sizeof np_n);
+    for (i = 0; i < 3; i++) {
+        ad_wr32(np_n[i], 0, (uint32_t)(0x600 + i));
+        ad_wr32(np_n[i], 0x98,
+                (uint32_t)(uintptr_t)(i < 2 ? np_n[i + 1] : NULL));
+        ad_wr32(np_n[i], 0x8C, 0xEE);
+        np_cr_hr[i] = 0;
+    }
+    ad_wr32(np_obj, 0, (uint32_t)(uintptr_t)np_n[0]);
+    ad_wr32(np_obj, 0x10, (uint32_t)n0);
+    ad_wr32(np_obj, 0x14, (uint32_t)field14);
+    np_init_n = np_fmt_n = np_close_n = np_rel_n = np_cr_n = 0;
+}
+static int32_t np_flag(int i)
+{
+    int32_t v;
+    memcpy(&v, np_n[i] + 0x8C, 4);
+    return v;
+}
+static void probe133_cases(void)
+{
+    void *final_cur;
+    /* three nodes: ok, fail, ok */
+    np_setup(3, 1);
+    np_cr_hr[1] = -5;
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np init", np_init_n, 1);
+    expect_i("np creates", np_cr_n, 3);
+    expect_i("np flag0", np_flag(0), 1);
+    expect_i("np flag1", np_flag(1), 0);
+    expect_i("np flag2", np_flag(2), 1);
+    expect_i("np fmt n", np_fmt_n, 1);
+    expect_i("np fmt hr", np_fmt_hr, -5);
+    expect_i("np closes", np_close_n, 2);
+    expect_i("np rels", np_rel_n, 2);
+    memcpy(&final_cur, np_obj + 8, sizeof final_cur);
+    expect_i("np final cur null", final_cur == NULL, 1);
+    /* field +0x14 zero: init only */
+    np_setup(3, 0);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np off init", np_init_n, 1);
+    expect_i("np off creates", np_cr_n, 0);
+    /* count zero: init only */
+    np_setup(0, 1);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np zero creates", np_cr_n, 0);
+    /* count bounds the walk before the third node */
+    np_setup(2, 1);
+    ow_net_probe_providers(np_obj, &np_ops);
+    expect_i("np two creates", np_cr_n, 2);
+    expect_i("np two flag2 kept", np_flag(2), 0xEE);
+}
+
+/* batch 139: mission_run queue + setup over fakes */
+static uint8_t lz9_lb[0x40], lz9_q[0x100], lz9_s29[0x20],
+    lz9_s76[0x10], lz9_world[0x8010];
+static int32_t lz9_frame_ctr, lz9_snd_state, lz9_eaa8,
+    lz9_disp_flag, lz9_st638c;
+static uint8_t *lz9_eafc_p;
+static ow_mission_run_globals LZG;
+static void *lz9_handle;
+static int lz9_ids[16], lz9_nids, lz9_sprintfs, lz9_exists_r,
+    lz9_lb_loads, lz9_dt_call, lz9_dt_script[4];
+static const char *lz9_last_fmt;
+static int lz9_clock, lz9_rates, lz9_views;
+
+static int32_t lz9_fake_load(void *h, int32_t id, char *buf,
+                            int32_t len)
+{
+    if (id == 0x7938)
+        expect_i("lt139 resource handle", h == lz9_handle, 1);
+    (void)len;
+    if (lz9_nids < 16)
+        lz9_ids[lz9_nids++] = id;
+    strcpy(buf, "TXT");
+    return 3;
+}
+static int32_t lz9_fake_fmt(const char *f, char *buf,
+                           int32_t len, const void *args)
+{
+    (void)len;
+    (void)args;
+    strcpy(buf, f);
+    return (int32_t)strlen(f);
+}
+static const ow_string_load_ops lz9_sops = { lz9_fake_load,
+                                            lz9_fake_fmt };
+
+static int32_t lz9_regs(uint32_t va, ow_cb_args *a)
+{
+    static uint8_t players[8 * 0x48E4];
+    if (va == 0x435AF0u)
+        return 3;
+    if (va == 0x46E714u || va == 0x47271Cu || va == 0x474CC0u)
+        expect_i("lt139 local player", a->eax, 3);
+    if (va == 0x474CC0u) {
+        lz9_views++;
+        expect_i("lt139 view output", a->edx != 0, 1);
+    }
+    if (va == 0x4CC318u)
+        return 100 + 25 * lz9_clock++;
+    if (va == 0x4CC5DCu) {
+        lz9_rates++;
+        expect_i("lt139 elapsed", a->eax, 25 * lz9_rates);
+        return lz9_rates == 1 ? 2 : 0;
+    }
+    if (va == 0x472714u)
+        return (int32_t)(uintptr_t)players;
+    if (va == 0x4F31A8u) {
+        expect_i("lt139 frame table", a->eax, (int32_t)(uintptr_t)lz9_world);
+        expect_i("lt139 frame count", a->edx, 0x1000);
+    }
+    if (va == 0x455578u)
+        return 0; /* single player */
+    if (va == 0x4EE38Au) {
+        lz9_sprintfs++;
+        lz9_last_fmt = (const char *)(uintptr_t)a->stack[1];
+        strcpy((char *)(uintptr_t)a->stack[0], "PATH");
+        return 4;
+    }
+    if (va == 0x4CE674u)
+        return lz9_exists_r;
+    if (va == 0x44B9FCu)
+        lz9_lb_loads++;
+    if (va == 0x4CC53Cu) {
+        int32_t v = lz9_dt_call < 4
+            ? lz9_dt_script[lz9_dt_call] : 0;
+        lz9_dt_call++;
+        return v;
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4E72D4u)
+        return 480;
+    if (va == 0x4F8B58u)
+        return 1;
+    return 0;
+}
+static int32_t lz9_s6(uint32_t va, int32_t eax_val,
+                     const int32_t vals[6])
+{
+    (void)va;
+    (void)eax_val;
+    (void)vals;
+    return 0;
+}
+static int32_t lz9_tick(void) { return 0; }
+static const ow_mission_run_ops lz9_ops = { lz9_regs, lz9_s6,
+                                         lz9_tick };
+
+static void lz9_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static uint32_t lz9_rd32(const uint8_t *p, size_t at)
+{
+    uint32_t v;
+    memcpy(&v, p + at, 4);
+    return v;
+}
+
+static void lz9_reset(void)
+{
+    int i;
+    memset(lz9_lb, 0, sizeof lz9_lb);
+    memset(lz9_q, 0, sizeof lz9_q);
+    memset(lz9_s29, 0, sizeof lz9_s29);
+    memset(lz9_s76, 0, sizeof lz9_s76);
+    memset(lz9_world, 0, sizeof lz9_world);
+    memset(lz9_dt_script, 0, sizeof lz9_dt_script);
+    lz9_frame_ctr = lz9_snd_state = lz9_eaa8 = 0;
+    lz9_disp_flag = lz9_st638c = 0;
+    lz9_eafc_p = lz9_lb;
+    lz9_nids = lz9_sprintfs = lz9_lb_loads = lz9_dt_call = 0;
+    lz9_exists_r = 0;
+    lz9_clock = lz9_rates = lz9_views = 0;
+    lz9_last_fmt = NULL;
+    LZG.lb = lz9_lb;
+    LZG.queue = lz9_q;
+    LZG.st29 = lz9_s29;
+    LZG.st76 = lz9_s76;
+    LZG.frame_ctr = &lz9_frame_ctr;
+    lz9_handle = (void *)(uintptr_t)0x1111;
+    LZG.string_handle_slot = &lz9_handle;
+    LZG.fmt_misn = "MISN";
+    LZG.fmt_undef = "UNDEF";
+    LZG.mission_name = "NAME";
+    LZG.blank = " ";
+    LZG.sound_state = &lz9_snd_state;
+    LZG.net_obj = 0x2222;
+    LZG.net_eaa8 = &lz9_eaa8;
+    LZG.net_eafc = &lz9_eafc_p;
+    LZG.world_748534 = lz9_world;
+    LZG.world_758554 = lz9_world;
+    LZG.world_657714 = 0x3333;
+    LZG.display_flag = &lz9_disp_flag;
+    LZG.display_dev = 0x4444;
+    LZG.joy_obj = 0x5555;
+    LZG.state_135638c = &lz9_st638c;
+    LZG.chat_prompt = "PROMPT";
+    LZG.chat_clear = "CLEAR";
+    for (i = 0; i < 18; i++)
+        LZG.snd[i] = "SND";
+}
+
+static void run139_cases(void)
+{
+    /* queue entry already expired: fires on frame 1 */
+    lz9_reset();
+    lz9_wr32(lz9_q, 0x30, 1);
+    lz9_wr32(lz9_q, 0x10, 0);
+    lz9_q[0x14] = 0x2A;
+    expect_i("lt139 fire ret",
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops),
+             0x2A);
+    expect_i("lt139 hdr id0", lz9_ids[0], 0x7938);
+    expect_i("lt139 hdr id1", lz9_ids[1], 0x75C);
+    expect_i("lt139 hdr id4", lz9_ids[4], 0x75F);
+    expect_i("lt139 sprintfs", lz9_sprintfs, 2);
+    expect_i("lt139 undef used",
+             lz9_last_fmt == LZG.fmt_undef, 1);
+    expect_i("lt139 lb load", lz9_lb_loads, 1);
+    expect_i("lt139 queue left",
+             (int32_t)lz9_rd32(lz9_q, 0x30), 0);
+
+    /* two entries: first expires, second shifts down */
+    lz9_reset();
+    lz9_dt_script[0] = 10;
+    lz9_wr32(lz9_q, 0x30, 2);
+    lz9_wr32(lz9_q, 0x10, 5);
+    lz9_q[0x14] = 7;
+    lz9_wr32(lz9_q, 0x18, 100);
+    lz9_q[0x1C] = 9;
+    expect_i("lt139 shift ret",
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops),
+             7);
+    expect_i("lt139 shift left",
+             (int32_t)lz9_rd32(lz9_q, 0x30), 1);
+    expect_i("lt139 shift timer",
+             (int32_t)lz9_rd32(lz9_q, 0x10), 100);
+    expect_i("lt139 shift byte", lz9_q[0x14], 9);
+
+    /* Leave one frame between setup and the queue exit. */
+    lz9_reset();
+    lz9_dt_script[1] = lz9_dt_script[2] = lz9_dt_script[3] = 10;
+    lz9_wr32(lz9_q, 0x30, 1);
+    lz9_wr32(lz9_q, 0x10, 5);
+    lz9_q[0x14] = 12;
+    lz9_wr32(lz9_world, 0x8004, 0xA55A);
+    lz9_wr32(lz9_s29, 4, 1);
+    expect_i("lt139 delayed exit",
+             ow_mission_run(&LZG, &lz9_ops, &lz9_sops), 12);
+    expect_i("lt139 frame reset", (int32_t)lz9_rd32(lz9_world, 0x8008), 0xA55A);
+    expect_i("lt139 frame pacing", lz9_rates, 2);
+    expect_i("lt139 view count", lz9_views, 1);
+}
+
+/* ---- batch 141: mission_loading_screen over fakes ---- */
+static int32_t ls1_state_slot, ls1_disp_slot, ls1_imm, ls1_sword,
+    ls1_szero, ls1_fonts[3], ls1_qmfx, ls1_avail, ls1_logo_done,
+    ls1_inited, ls1_eaa8;
+static uint8_t ls1_cd, ls1_fn, ls1_fg, ls1_randb, ls1_fb0;
+static uint8_t ls1_world[0x3C00], ls1_wstruct[16], ls1_tpl1[300],
+    ls1_tpl2[300], ls1_pcxobj[0x40];
+static char ls1_mname[300], ls1_rpc[300], ls1_gpc[300], ls1_named[64];
+static uint8_t *ls1_gworld;
+static ow_loading_globals LSG;
+static uint32_t ls1_calls[512];
+static int ls1_ncalls, ls1_ids[32], ls1_nids;
+static int32_t ls1_ddraw_seq[4], ls1_ddraw_i, ls1_mode_r, ls1_cf_r,
+    ls1_avail_r, ls1_play_r, ls1_net_r, ls1_seed_seen, ls1_imm_arg;
+static int ls1_enum_n, ls1_enum_hit, ls1_font_n, ls1_del_n, ls1_del_last,
+    ls1_rel_n, ls1_play_n, ls1_wait_n, ls1_loop_n;
+static int32_t ls1_font_args[3][4], ls1_play_ebx[2], ls1_wait_a,
+    ls1_wait_b, ls1_room_sess, ls1_loop_last;
+static char ls1_font_face[3][32], ls1_enum_face[6][32];
+static float ls1_frange, ls1_ffx, ls1_ffy, ls1_ffz;
+static const char *ls1_src;
+static void *ls1_handle;
+static uint32_t ls1_mouse[0x280 / 4];
+static uint32_t ls1_buttons;
+static int32_t ls1_file_buffer, ls1_file_size;
+
+static void ls1_log(uint32_t va)
+{
+    if (ls1_ncalls < 512)
+        ls1_calls[ls1_ncalls++] = va;
+}
+static int ls1_count(uint32_t va)
+{
+    int i, n = 0;
+    for (i = 0; i < ls1_ncalls; i++)
+        if (ls1_calls[i] == va)
+            n++;
+    return n;
+}
+static int32_t ls1_call_regs(uint32_t va, ow_cb_args *a)
+{
+    ls1_log(va);
+    if (va == 0x4EE4ACu)
+        return ls1_ddraw_seq[ls1_ddraw_i < 4 ? ls1_ddraw_i++ : 3];
+    if (va == 0x4EED54u)
+        return ls1_mode_r;
+    if (va == 0x4D99A0u)
+        return 0x111;
+    if (va == 0x47AE18u)
+        return 0x222;
+    if (va == 0x4AE6B4u)
+        ls1_handle = (void *)(uintptr_t)0x1111;
+    if (va == 0x47AE10u)
+        return 0x12340000;
+    if (va == 0x4CE038u) {
+        ls1_file_buffer = a->eax;
+        ls1_file_size = a->edx;
+    }
+    if (va == 0x4CF968u)
+        return ls1_cf_r;
+    if (va == 0x4CC318u)
+        return 777;
+    if (va == 0x4C65FDu)
+        ls1_seed_seen = a->eax;
+    if (va == 0x4F3EA0u)
+        return (int32_t)(uintptr_t)ls1_pcxobj;
+    if (va == 0x4DA52Cu)
+        return ls1_avail_r;
+    if (va == 0x4C65D9u)
+        return 5;
+    if (va == 0x455578u)
+        return ls1_net_r;
+    if (va == 0x4B63B4u)
+        strcpy(ls1_named, (const char *)(uintptr_t)a->edx);
+    if (va == 0x4B678Cu) {
+        ls1_loop_n++;
+        ls1_loop_last = a->edx;
+    }
+    return 0;
+}
+static void ls1_call0(uint32_t va)
+{
+    ls1_log(va);
+}
+static uint8_t *ls1_world_get(void)
+{
+    return ls1_world;
+}
+static int32_t ls1_imm_fn(int32_t hwnd)
+{
+    ls1_imm_arg = hwnd;
+    return 0x333;
+}
+static int32_t ls1_get_dc(void)
+{
+    return 99;
+}
+static void ls1_enum(int32_t hdc, const char *face, int32_t *found)
+{
+    (void)hdc;
+    if (ls1_enum_n < 6)
+        strcpy(ls1_enum_face[ls1_enum_n], face);
+    if (ls1_enum_n == ls1_enum_hit)
+        *found = 1;
+    ls1_enum_n++;
+}
+static void ls1_rel_dc(int32_t hdc)
+{
+    (void)hdc;
+    ls1_rel_n++;
+}
+static int32_t ls1_create_font(int32_t h, int32_t w, int32_t wt,
+                               int32_t cs, const char *face)
+{
+    int i = ls1_font_n < 3 ? ls1_font_n : 2;
+    ls1_font_args[i][0] = h;
+    ls1_font_args[i][1] = w;
+    ls1_font_args[i][2] = wt;
+    ls1_font_args[i][3] = cs;
+    strcpy(ls1_font_face[i], face);
+    return 1000 + ls1_font_n++;
+}
+static void ls1_del_obj(int32_t o)
+{
+    ls1_del_n++;
+    ls1_del_last = o;
+}
+static void ls1_room(int32_t s)
+{
+    ls1_room_sess = s;
+}
+static int32_t ls1_play(uint8_t *cfg, int32_t ebx)
+{
+    if (ls1_play_n < 2)
+        ls1_play_ebx[ls1_play_n] = ebx;
+    ls1_play_n++;
+    (void)cfg;
+    return ls1_play_r;
+}
+static void ls1_wait(int32_t a, int32_t b)
+{
+    ls1_wait_n++;
+    ls1_wait_a = a;
+    ls1_wait_b = b;
+}
+static void ls1_fog_range(float r)
+{
+    ls1_frange = r;
+}
+static void ls1_fog_factors(float x, float y, float z)
+{
+    ls1_ffx = x;
+    ls1_ffy = y;
+    ls1_ffz = z;
+}
+static const ow_loading_ops ls1_ops = {
+    ls1_call_regs, ls1_call0, ls1_world_get, ls1_imm_fn, ls1_get_dc,
+    ls1_enum, ls1_rel_dc, ls1_create_font, ls1_del_obj, ls1_room,
+    ls1_play, ls1_wait, ls1_fog_range, ls1_fog_factors
+};
+
+static int32_t ls1_str_load(void *h, int32_t id, char *buf,
+                            int32_t len)
+{
+    const char *s = "?";
+    if (id == 0x7942)
+        expect_i("ls1 resource handle", h == ls1_handle, 1);
+    (void)len;
+    if (ls1_nids < 32)
+        ls1_ids[ls1_nids++] = id;
+    switch (id) {
+    case 0x7942: s = "2"; break;
+    case 0xA3: s = "MyFace"; break;
+    case 0x7943: s = "AltFace"; break;
+    case 0xA4: s = "10"; break;
+    case 0xA7: s = "20"; break;
+    case 0xAC: s = "700"; break;
+    case 0xA5: s = "11"; break;
+    case 0xA8: s = "21"; break;
+    case 0xAD: s = "701"; break;
+    case 0xA6: s = "12"; break;
+    case 0xA9: s = "22"; break;
+    case 0xAE: s = "702"; break;
+    default: break;
+    }
+    strcpy(buf, s);
+    return (int32_t)strlen(s);
+}
+static int32_t ls1_str_fmt(const char *f, char *buf, int32_t len,
+                           const void *args)
+{
+    (void)len;
+    (void)args;
+    strcpy(buf, f);
+    return (int32_t)strlen(f);
+}
+static const ow_string_load_ops ls1_sops = { ls1_str_load,
+                                             ls1_str_fmt };
+
+static void ls1_wr32(uint8_t *p, size_t at, uint32_t v)
+{
+    memcpy(p + at, &v, 4);
+}
+static int32_t ls1_fbits(float f)
+{
+    int32_t v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+
+static void ls1_reset(void)
+{
+    memset(ls1_world, 0, sizeof ls1_world);
+    memset(ls1_pcxobj, 0, sizeof ls1_pcxobj);
+    memset(ls1_ddraw_seq, 0, sizeof ls1_ddraw_seq);
+    strcpy((char *)ls1_tpl1, "movies\\msopen.avi");
+    strcpy((char *)ls1_tpl2, "movies\\title.avi");
+    ls1_state_slot = ls1_disp_slot = ls1_imm = ls1_sword = 0;
+    ls1_szero = 5;
+    ls1_fonts[0] = ls1_fonts[1] = ls1_fonts[2] = 0;
+    ls1_qmfx = 0x606;
+    ls1_avail = ls1_logo_done = ls1_inited = ls1_eaa8 = 0;
+    ls1_cd = ls1_fn = ls1_fg = ls1_randb = ls1_fb0 = 0;
+    ls1_mname[0] = ls1_rpc[0] = ls1_gpc[0] = ls1_named[0] = 0;
+    ls1_gworld = NULL;
+    ls1_ncalls = ls1_nids = 0;
+    ls1_ddraw_i = 0;
+    ls1_mode_r = ls1_cf_r = ls1_avail_r = ls1_play_r = ls1_net_r = 0;
+    ls1_seed_seen = ls1_imm_arg = 0;
+    ls1_enum_n = ls1_font_n = ls1_del_n = ls1_rel_n = 0;
+    ls1_play_n = ls1_wait_n = ls1_loop_n = 0;
+    ls1_enum_hit = 0;
+    ls1_src = "";
+    LSG.state_slot = &ls1_state_slot;
+    LSG.state_obj = 0xA8;
+    LSG.state_aux = 0xAC;
+    LSG.mml_obj = 0x1001;
+    LSG.cmp_obj = 0x1002;
+    LSG.display_slot = &ls1_disp_slot;
+    LSG.display_obj = 0x1390;
+    LSG.display_dev = 0x3B38;
+    LSG.imm_ctx = &ls1_imm;
+    memset(ls1_mouse, 0, sizeof ls1_mouse);
+    ls1_mouse[0] = 0x1234;
+    ls1_mouse[1] = 0x5678;
+    ls1_buttons = 0;
+    LSG.mouse = ls1_mouse;
+    LSG.mouse_buttons = &ls1_buttons;
+    LSG.cd_flag = &ls1_cd;
+    LSG.gry_name = "GRY\\OC.GRY";
+    LSG.sound_word = &ls1_sword;
+    LSG.sound_zero = &ls1_szero;
+    LSG.fonts = ls1_fonts;
+    ls1_handle = NULL;
+    LSG.string_handle_slot = &ls1_handle;
+    LSG.qmfx_slot = &ls1_qmfx;
+    LSG.name_src = ls1_src;
+    LSG.name_cmp = "";
+    LSG.flag_n = &ls1_fn;
+    LSG.flag_g = &ls1_fg;
+    LSG.net_obj = 0xBED4;
+    LSG.movie_avail = &ls1_avail;
+    LSG.movie1_tpl = ls1_tpl1;
+    LSG.movie2_tpl = ls1_tpl2;
+    LSG.pcx_vtbl = 0x6778;
+    LSG.logo_pcx = "SHELLDB\\OUTLOGO.pcx";
+    LSG.logo_done = &ls1_logo_done;
+    LSG.mission_name = ls1_mname;
+    LSG.rand_byte = &ls1_randb;
+    LSG.startup_ptr = (const void *)(uintptr_t)0x425C;
+    LSG.setup_obj = 0x45C8;
+    LSG.world_struct = ls1_wstruct;
+    LSG.g_world = &ls1_gworld;
+    LSG.rpc_path = ls1_rpc;
+    LSG.gpc_path = ls1_gpc;
+    LSG.byte_f8c2d0 = &ls1_fb0;
+    LSG.inited = &ls1_inited;
+    LSG.net_eaa8 = &ls1_eaa8;
+    LSG.screen_obj = 0x4C18;
+}
+
+static void loadscr141_cases(void)
+{
+    char *argv1[1] = { "x" };
+    /* display bring-up fails: error returned, nothing else runs */
+    ls1_reset();
+    ls1_ddraw_seq[0] = 9;
+    expect_i("ls1 err ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 9);
+    expect_i("ls1 err state", ls1_state_slot, 0xA8);
+    expect_i("ls1 err disp", ls1_disp_slot, 0x1390);
+    expect_i("ls1 err no fonts", ls1_font_n, 0);
+    expect_i("ls1 err calls", ls1_ncalls, 3);
+    expect_i("ls1 before input init", ls1_mouse[1], 0x5678);
+
+    /* logo path, -G suppresses the movies, font found at once */
+    {
+        char *argv3[3] = { "x", "-G", "foo" };
+        ls1_reset();
+        ls1_avail_r = 1;
+        ls1_cf_r = 1;
+        expect_i("ls1 logo ret",
+                 ow_mission_loading_screen(3, argv3, &LSG, &ls1_ops,
+                                           &ls1_sops), 0);
+        expect_i("ls1 failed mouse root", ls1_mouse[0], 0);
+        expect_i("ls1 failed mouse device", ls1_mouse[1], 0);
+        expect_i("ls1 logo flag g", ls1_fg, 1);
+        expect_i("ls1 logo flag n", ls1_fn, 0);
+        expect_i("ls1 logo no play", ls1_play_n, 0);
+        expect_i("ls1 logo wait", ls1_wait_n, 1);
+        expect_i("ls1 logo wait b", ls1_wait_b, 0x40000000);
+        expect_i("ls1 logo done", ls1_logo_done, 1);
+        expect_i("ls1 logo sword", ls1_sword, 0x7B);
+        expect_i("ls1 logo szero", ls1_szero, 0);
+        expect_i("ls1 logo cd", ls1_cd, 1);
+        expect_i("ls1 logo imm", ls1_imm, 0x333);
+        expect_i("ls1 logo imm arg", ls1_imm_arg, 0x111);
+        expect_i("ls1 logo seed", ls1_seed_seen, 777);
+        expect_i("ls1 logo room", ls1_room_sess, 0x606);
+        expect_i("ls1 logo fonts", ls1_font_n, 3);
+        expect_i("ls1 logo f0 h", ls1_font_args[0][0], 10);
+        expect_i("ls1 logo f0 w", ls1_font_args[0][1], 20);
+        expect_i("ls1 logo f0 wt", ls1_font_args[0][2], 700);
+        expect_i("ls1 logo f0 cs", ls1_font_args[0][3], 2);
+        expect_i("ls1 logo f1 h", ls1_font_args[1][0], 11);
+        expect_i("ls1 logo f2 wt", ls1_font_args[2][2], 702);
+        expect_i("ls1 logo face",
+                 strcmp(ls1_font_face[0], "MyFace") == 0, 1);
+        expect_i("ls1 logo enums", ls1_enum_n, 1);
+        expect_i("ls1 logo rel dc", ls1_rel_n, 1);
+        expect_i("ls1 logo handles", ls1_fonts[2], 1002);
+        expect_i("ls1 logo pcx vtbl",
+                 (int32_t)lz9_rd32(ls1_pcxobj, 0x34), 0x6778);
+        expect_i("ls1 logo pcx load", ls1_count(0x4F3EE0u), 1);
+        expect_i("ls1 logo no mission", (int32_t)strlen(ls1_mname), 0);
+    }
+
+    /* logo path with both movies; Verdana fallback wins */
+    ls1_reset();
+    ls1_avail_r = 1;
+    ls1_play_r = 1;
+    ls1_enum_hit = 2;
+    ls1_buttons = 3;
+    expect_i("ls1 mov ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 0);
+    expect_i("ls1 keep root with buttons", ls1_mouse[0], 0x1234);
+    expect_i("ls1 keep device with buttons", ls1_mouse[1], 0x5678);
+    expect_i("ls1 mov plays", ls1_play_n, 2);
+    expect_i("ls1 mov ebx0", ls1_play_ebx[0], 0);
+    expect_i("ls1 mov ebx1", ls1_play_ebx[1], 0x2C);
+    expect_i("ls1 mov avail", ls1_avail, 1);
+    expect_i("ls1 mov enums", ls1_enum_n, 3);
+    expect_i("ls1 mov face2",
+             strcmp(ls1_enum_face[2], "Verdana") == 0, 1);
+    expect_i("ls1 mov face used",
+             strcmp(ls1_font_face[0], "Verdana") == 0, 1);
+    expect_i("ls1 mov id alt", ls1_ids[5], 0x7943);
+    expect_i("ls1 mov logo still", ls1_logo_done, 1);
+    expect_i("ls1 mov check fn", ls1_count(0x4D0488u), 2);
+
+    /* direct mission load with oasis remap and fog clamps */
+    ls1_reset();
+    /* A successful device can report zero buttons. */
+    ls1_mouse[0x27C / 4] = 1;
+    LSG.name_src = "oasis01";
+    strcpy((char *)ls1_world, "oasis05");
+    ls1_world[0x3BAA] = 1;
+    ls1_world[0x3BAB] = 10;
+    ls1_world[0x3BAC] = 20;
+    ls1_world[0x3BAD] = 30;
+    ls1_wr32(ls1_world, 0x3BB0, 500);
+    ls1_wr32(ls1_world, 0x3BB4, 0x40000000); /* 2.0f, clamps */
+    ls1_wr32(ls1_world, 0x3BB8, 0x3F000000); /* 0.5f */
+    ls1_wr32(ls1_world, 0x3BBC, 0x3E800000); /* 0.25f */
+    ls1_world[0x30B4] = 0x5A;
+    ls1_file_buffer = ls1_file_size = 0;
+    ls1_wr32(ls1_world, 0x3BD4, 0x00020001);
+    expect_i("ls1 mis ret",
+             ow_mission_loading_screen(1, argv1, &LSG, &ls1_ops,
+                                       &ls1_sops), 0);
+    expect_i("ls1 mis name", strcmp(ls1_mname, "oasis01") == 0, 1);
+    expect_i("ls1 file buffer pointer", ls1_file_buffer, 0x12340000);
+    expect_i("ls1 file buffer size", ls1_file_size, 0x222);
+    expect_i("ls1 mis rand", ls1_randb, 1);
+    expect_i("ls1 mis clamp",
+             (int32_t)lz9_rd32(ls1_world, 0x3BB4), 0x3F800000);
+    expect_i("ls1 mis range", ls1_fbits(ls1_frange),
+             ls1_fbits(500.0f));
+    expect_i("ls1 mis fx", ls1_fbits(ls1_ffx), ls1_fbits(4.0f));
+    expect_i("ls1 mis fy", ls1_fbits(ls1_ffy), ls1_fbits(0.5f));
+    expect_i("ls1 mis fz", ls1_fbits(ls1_ffz), ls1_fbits(0.25f));
+    expect_i("ls1 mis rpc",
+             strcmp(ls1_rpc, "STRUCTS\\oasis05.RPC") == 0, 1);
+    expect_i("ls1 mis gpc",
+             strcmp(ls1_gpc, "STRUCTS\\oasis05.GPC") == 0, 1);
+    expect_i("ls1 mis remap", strcmp(ls1_named, "oasis04") == 0, 1);
+    expect_i("ls1 mis f8c2d0", ls1_fb0, 0x5A);
+    expect_i("ls1 mis gworld", ls1_gworld == ls1_wstruct, 1);
+    expect_i("ls1 mis inited", ls1_inited, 1);
+    expect_i("ls1 mis loop n", ls1_loop_n, 29);
+    expect_i("ls1 valid mouse root", ls1_mouse[0], 0x1234);
+    expect_i("ls1 valid mouse device", ls1_mouse[1], 0x5678);
+    expect_i("ls1 mis loop last", ls1_loop_last, 28);
+    expect_i("ls1 mis fonts gone", ls1_fonts[0], 0);
+    expect_i("ls1 mis dels", ls1_del_n, 3);
+    expect_i("ls1 mis run call", ls1_count(0x47916Cu), 1);
+    expect_i("ls1 mis no logo", ls1_logo_done, 0);
+
+    /* /n switch suppresses movies; bare g does not set flags */
+    {
+        char *argv4[4] = { "x", "/n", "-x", "g" };
+        ls1_reset();
+        ls1_avail_r = 1;
+        ls1_mouse[0x278 / 4] = 1;
+        expect_i("ls1 sw ret",
+                 ow_mission_loading_screen(4, argv4, &LSG, &ls1_ops,
+                                           &ls1_sops), 0);
+        expect_i("ls1 keep acquired root", ls1_mouse[0], 0x1234);
+        expect_i("ls1 keep acquired device", ls1_mouse[1], 0x5678);
+        expect_i("ls1 sw n", ls1_fn, 1);
+        expect_i("ls1 sw g", ls1_fg, 0);
+        expect_i("ls1 sw no play", ls1_play_n, 0);
+    }
 }

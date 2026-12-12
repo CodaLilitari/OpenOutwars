@@ -126,3 +126,22 @@ int32_t ow_frame_scale_get(const int32_t *scale)
 {
     return *scale;
 }
+
+/* sin_4c51c4 (0x4C51C4): sine only, raw quadrant
+ * folds as dumped (see owhook.h for the table[-1]
+ * full-turn case). */
+int32_t ow_sin_4c51c4(const int32_t *table, int32_t angle)
+{
+    int32_t a;
+    if (angle < 0)
+        a = 0x1000 - (int32_t)((uint32_t)(-angle) & 0xFFFu);
+    else
+        a = (int32_t)((uint32_t)angle & 0xFFFu);
+    if (a < 0x400)
+        return table[a];
+    if (a < 0x800)
+        return table[0x7FF - a];
+    if (a < 0xC00)
+        return -table[a - 0x800];
+    return -table[0xFFF - a];
+}

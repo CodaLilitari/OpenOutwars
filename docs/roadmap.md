@@ -20,7 +20,7 @@ The trial comparison classifies 246 changed functions. The runtime routines iden
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-The 10 December checkpoint covers batches 1–120. Of the 479 functions in the 882-row symbol map, 420 are marked reimplemented. All 18 Watcom suites passed. The corrected DLL logged 411 distinct hook installations in a GOG 1.0 launch. The next gameplay check is to compare HUD message behavior against the original in a mission. The batch 121 hook stays disabled while its earlier crash is investigated. [PR #1](https://github.com/CodaLilitari/OpenOutwars/pull/1) · [Handoff](handoff.md)
+Phase 2 covers batches 1-142 so far. The [symbol map](../symbols/outwars_gog_1.00.csv) records 450 direct replacements among 490 functions. The [handoff](handoff.md) records the 19 Watcom suites, startup and controlled mission tests for [PR #2](https://github.com/CodaLilitari/OpenOutwars/pull/2). The [interactive comparison](handoff.md#interactive-single-player-check) covers menu selection, movement, a sample of the software HUD and a manual mission exit under Wine.
 
 ## Phase 3: modernise subsystems
 
@@ -115,6 +115,6 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-1. Verify HUD message behavior against the original before enabling batch 121. Remaining replacement candidates include sound loading and playback, texture upload, renderer initialization, mission loading and DirectPlay setup. [Handoff](handoff.md)
+1. Complete a mission without forcing the outcome or leaving early. Compare physical input, visible messages, hit indicators and shutdown on Windows against GOG. [Handoff](handoff.md#interactive-single-player-check)
 2. Compare interactive gameplay in both original rendering modes. Run a TCP/IP session between two GOG installs and exercise the CD/Spawn rule. [Renderer](renderer.md) · [Multiplayer](multiplayer.md)
 3. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

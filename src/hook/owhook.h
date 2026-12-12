@@ -126,12 +126,10 @@ int32_t ow_vec3_distance(const int32_t a[3], const int32_t b[3]);
  * view[16..19]), and the angle wraps into [-0x7FF, 0x7FE]. */
 int32_t ow_atan2_fixed(const int16_t *table, int32_t y, int32_t x);
 void ow_mat3_mul_global(const int32_t g[9], const int32_t m[9], int32_t out[9]);
-void ow_vec3_xform_f(const float *view, const float in[3], float out[3]);
-void ow_vec3_xform_f_off(const float *view, const float in[3], float out[3]);
-/* vec.c: vec3_xform_f16 (0x4C5FF8) - plain view matrix times
- * (i16 input + view[9..11] offset), rows accumulated
- * (x*m0 + y*m1) + z*m2; not the transpose order of
- * ow_vec3_xform_f_off, despite the shared offset. */
+/* 0x4C6110 uses i32 input. Both offset transforms multiply by
+ * the same matrix rows after adding view[9..11] (0x4C6084, 0x4C5FF8). */
+void ow_vec3_xform_f(const float *view, const int32_t in[3], float out[3]);
+void ow_vec3_xform_f_off(const float *view, const int32_t in[3], float out[3]);
 void ow_vec3_xform_f16(const float *view, const int16_t in[3],
                        float out[3]);
 void ow_vec3_project(const float *proj, float v[13]);
@@ -147,29 +145,13 @@ void ow_angle_wrap_i16(int16_t *a);
  * (the game's float_round is frndint with chop). */
 void ow_angles_blend_toward(const int16_t cur[3], const int16_t target[3],
                             int16_t out[3], float factor);
-/* motion.c: motion_load_system (0x415E59). Tokenizes the
- * motion filename through the 0x4CEE94 state (path at
- * 0x5271F4), walks its dot extensions (0x4CEEFB takes the
- * char), checks the extension against ".bvh", scans config
- * lines (0x1000 buffer): "Frames:" alloccounts through
- * WORDS/COUNT arithmetic (0x4CF124/0x4CF180), "Time:" sets a
- * flag, "CHANNELS" accumulates a total; then opens the output
- * file (0x4CF513) and either registers frames by name
- * (stand-file equality checks against the four
- * motion\bvh30hz stand paths, 0x4CDEEC per frame) or writes
- * interpolated records (0x4CF2C8/0x4CF2FC/0x4CF240) and per-
- * frame channel values. */
-typedef struct {
-    const char **path_src; /* 0x5271F4 */
-} ow_motion_globals;
-
+/* motion.c: shared by-value register caller type for the
+ * motion cores (the motion_load_system core that first
+ * used it was superseded by ow_motion_read_bvh, batch
+ * 134: same function at its true entry 0x415E54). */
 typedef struct {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
 } ow_motion_ops;
-
-void ow_motion_load_system(const char *filename,
-                           const ow_motion_globals *g,
-                           const ow_motion_ops *ops);
 
 /* motion.c: motion_read_named (0x415CD8) and the skeleton
  * binders (0x414C20 by word at record+2, getter 0x414D1E,
@@ -210,9 +192,9 @@ void ow_skeleton_bind_b(uint8_t *record, int32_t type,
  * (0x41555C, newly mapped) and actor_set_skeleton (0x4157A4).
  * add_node stores the node at table[word(node+0x34)-1] when
  * its opcode byte is 5 and sets table+0x48; clear zeroes the
- * 0x48 table bytes and the flag; set_skeleton writes the 18
- * skeleton-table pointers into an actor's 0x10-stride channel
- * slots, zeroing each slot's +0xC first. */
+ * 0x48 table bytes and the flag. set_skeleton stores each of
+ * the 18 table entry addresses in an actor's 0x10-stride slots,
+ * clearing each +0xC. apply reads the current node through it. */
 void ow_skeleton_add_node(uint8_t *table, uint8_t *node);
 void ow_skeleton_clear(uint8_t *table);
 void ow_actor_set_skeleton(uint8_t *actor, const uint8_t *table);
@@ -616,16 +598,16 @@ int32_t ow_spt_read_token(const uint8_t *ctable,
  * to +0x94/+0x98/+0x9C/+0xA0/+0x8C/+0x90. INVISIBLE
  * (0x4A) clears +0xC4, DISABLED (0x4B) sets byte +4
  * and dword +0xC8, neither reading a token.
- * FOCUS_RECTANGLE (0x25) and HOTSPOTRECT (0x40) read
- * four ints, build the (x,y),(x,y+h),(x+w,y+h),
- * (x+w,y) point set at +0x58 and set +0x34=4 with
- * +0xD0=1 (0x25), resp. +0x88=1/+0x30=4 and a second
- * identical copy plus +0x34=4 when +0xD0 was clear
- * (0x40). HOTSPOT (0x3F) and FOCUS_AREA (0x26) read
- * comma-separated int pairs (fgetc peek, ungetc,
- * comma-token consumed) into +0x38.., count to
- * +0x30 with +0x88=1 (0x3F), resp. count to +0x34
- * and one final int to +0x94 (0x26). All other ids
+ * HOTSPOT (0x3F) and HOTSPOTRECT (0x40) store the
+ * hit polygon at +0x38 with count +0x30 and +0x88=1.
+ * FOCUS_AREA (0x26) and FOCUS_RECTANGLE (0x25) store
+ * the focus polygon at +0x58 with count +0x34. The
+ * rectangle forms read x,y,w,h and store four corners.
+ * FOCUS_RECTANGLE sets +0xD0=1. HOTSPOTRECT also
+ * supplies the focus polygon when +0xD0 is clear.
+ * The other two forms read comma-separated pairs,
+ * retaining at most four to keep both polygons separate.
+ * FOCUS_AREA reads one final int to +0x94. Other ids
  * return 0. */
 int32_t ow_spt_parse_common_attrs(uint8_t *control,
                                   int32_t keyword,
@@ -643,8 +625,9 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control,
  * 0x526778, .tim 0x54 class 0x527160), runs the ctor
  * at 0x4F3EA0, stamps the class pointer at +0x34,
  * stores the object to *out_slot and calls vtable[1]
- * with (obj, path) through ops->call_vfunc - other
- * extensions return 1 without storing. On a failed
+ * with (obj, path, 0) through ops->call_vfunc. BL=0
+ * selects file input at 0x4F3F33. Other extensions
+ * return 1 without storing. On a failed
  * allocation the original dereferences NULL; here the
  * store happens and the vcall is skipped (documented
  * divergence). parse_pictures reads up to four
@@ -657,7 +640,7 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control,
  * fgetc/ungetc comma gate as common_attrs. */
 typedef struct {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
-    int32_t (*call_vfunc)(void *obj, const char *path);
+    int32_t (*call_vfunc)(void *obj, const char *path, int32_t from_memory);
 } ow_spt_pic_ops;
 
 int32_t ow_spt_load_picture(const char *dir, const char *name,
@@ -1795,6 +1778,13 @@ struct ow_cb_args {
     int32_t stack[5];
 };
 
+/* batch 131: wide variant for the 10-stack-word call to
+ * 0x5081B4 from texture_upload (ow_regs14_neutral). */
+struct ow_cb_args10 {
+    int32_t eax, edx, ebx, ecx;
+    int32_t stack[10];
+};
+
 typedef struct {
     int32_t (*call)(uint32_t va, ow_cb_args *args);
     uint32_t *env_loaded_flag;
@@ -2037,7 +2027,7 @@ typedef struct {
     void (*world_load_ramps)(const void *world_struct,
                              const char *gpc_path,
                              const char *rpc_path);   /* 0x4EC994 */
-    int32_t (*mission_load_text)(void);              /* 0x47916C */
+    int32_t (*mission_run)(void);              /* 0x47916C */
 } ow_mission_start_ops;
 
 void ow_mission_start(uint8_t *setup,
@@ -2106,7 +2096,7 @@ typedef struct {
     int32_t (*net_mode)(void);          /* 0x4556F8 */
     int32_t (*net_local_player)(void);  /* 0x455610 */
     void (*load_string)(uint32_t id, char *buf, int32_t size);
-    void (*hud_show_text)(const char *text, int32_t edx);
+    void (*hud_broadcast_text)(const char *text, int32_t edx);
 } ow_action_ops;
 
 /* mission.c: triggers_update (0x4843FC), the per-frame mission
@@ -2216,8 +2206,8 @@ typedef struct {
  * mapped) - EAX player: 0 when the player is
  * inactive (0x455704) or another active player's
  * 0x436BEC score beats theirs, 2 on a tie for the
- * lead, else 1. player_each_471c2c (0x471C2C) -
- * EAX forwarded in EDX to 0x4740E4 for every one
+ * lead, else 1. hud_broadcast_text (0x471C2C) -
+ * EAX text pointer forwarded in EDX to 0x4740E4 for every one
  * of the 8 player records (records base param)
  * whose byte at +0x10 is set; returns through the
  * previous function's epilogue in the game. */
@@ -2225,7 +2215,7 @@ int32_t ow_net_leader_4367cc(int32_t player,
                              const ow_sound_ops *ops);
 
 
-void ow_player_each_471c2c(int32_t param, uint8_t *records,
+void ow_hud_broadcast_text(int32_t param, uint8_t *records,
                            const ow_sound_ops *ops);
 
 int32_t ow_sound_play_named(const char *path, int32_t slot,
@@ -2284,28 +2274,19 @@ void ow_scrollbar_rects_48b19c(uint8_t *record);
 /* spt.c: listbox_refresh (0x44A880) and
  * listview_finish (0x44E090) - one shape, offset
  * twins. Both run the display font sequence
- * (4EFA68 begin into a two-dword slot, 48D85C
- * select by the record's font-index dword >> 0x18,
- * the [0x141022C] release pair around the
- * [0x1410220] fields fill and the [0x141021C]
- * 0x50-byte fill, 4EFA7C end), seed the quad when
- * the latch is clear, derive the row metrics
- * (signed divide by fields[0]), copy the outer
- * rect, and run the child scrollbar setup
- * (0x44A708 listbox / 0x44DF2C listview) when its
- * +0x22C is still 0. listbox also stamps +0xB8=1
- * up front. The font helpers take their arguments
- * exactly as the game stacks them (release gets
- * (fields[1], value); fields gets (fields[1],
- * out5); fill gets (fields[0], 0x50, buf)). */
+ * (0x4EFA68 GetDC, 0x48D85C font lookup, SelectObject,
+ * GetTextMetricsA, GetTextFaceA, restore and 0x4EFA7C
+ * ReleaseDC). Seed the quad when the latch is clear,
+ * derive the rows from tmHeight, copy the outer rect
+ * and set up the child scrollbar if +0x22C is zero.
+ * The listbox also stamps +0xB8=1. */
 typedef struct {
-    void (*font_begin)(int32_t fields23[2]);
+    int32_t (*font_begin)(void);
     void *(*font_select)(int32_t index);
-    int32_t (*font_release)(int32_t a, int32_t b);
-    void (*font_fields)(int32_t field3, int32_t fields[5]);
-    void (*font_fill)(int32_t field2, int32_t size,
-                      uint8_t *buf);
-    void (*font_end)(int32_t field2);
+    int32_t (*font_release)(int32_t dc, int32_t object);
+    int32_t (*font_height)(int32_t dc);
+    void (*font_fill)(int32_t dc, int32_t size, uint8_t *buf);
+    void (*font_end)(int32_t dc);
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
 } ow_font_ops;
 
@@ -2748,6 +2729,8 @@ typedef struct {
     void (*file_probe)(const char *path);              /* 0x4CE674 */
     int32_t (*file_read_into)(void *buf, const char *path);
     int32_t (*tpc_load)(const uint8_t *data, int32_t append);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
 } ow_units_load_ops;
 
 void ow_units_load(int32_t flag, const char *name_arg,
@@ -2815,15 +2798,11 @@ typedef struct {
 } ow_fx_ops;
 
 /* mission.c: unit_create (0x412CC0, ret 0x14). Fills the next
- * live unit record (0x530014 stride 0xE8): count from
- * live_unit_count - 1 (or a free slot found by scanning for
- * live_table[i] == count with a free slot behind), fail when
- * the type table at g_type_table holds a zero spawn position
- * index... see core. The class byte at +0x38 comes from the
- * 36-entry type table extracted from the compare chain;
- * squad members spawn at formation positions and run the
- * per-type weapon setup (0x453608 pairs, or the 0x49F2E0
- * rand-choice sequences for the eight marine types). */
+ * live unit record (0x530014 stride 0xE8) at [0x530010],
+ * capped at 64 units. The class byte at +0x38 comes from the
+ * 36-entry type table. Player members use one-based formation
+ * offsets and 0x412B84. The other members use zero-based
+ * offsets and per-type setup. */
 typedef struct {
     uint8_t *live_units;      /* 0x530014 */
     int32_t *live_unit_count; /* 0x530010 */
@@ -2836,8 +2815,8 @@ struct ow_create_ops {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
     int32_t (*rand15)(void);
     /* [live+0x3C] vtable slot +0x14: EAX live, EDX parent idx,
-     * ECX live */
-    void (*vcall14)(const uint8_t *live, int32_t parent_idx);
+     * EBX member, ECX live */
+    void (*vcall14)(const uint8_t *live, int32_t parent_idx, int32_t member);
 };
 
 int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
@@ -3020,6 +2999,47 @@ typedef struct {
     int32_t (*message_res3)(int32_t which, int32_t a, int32_t b,
                             int32_t c);
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    /* batch 127 additions, appended */
+    int32_t (*get_client_rect)(void *hwnd, void *rect);
+    int32_t (*client_to_screen)(void *hwnd, void *point);
+    void *(*get_dc)(void *hwnd);
+    int32_t (*get_system_metrics)(int32_t index);
+    int32_t (*get_device_caps_gdi)(void *hdc, int32_t index);
+    int32_t (*release_dc)(void *hwnd, void *hdc);
+    int32_t (*dd_enumerate)(void *callback, void *ctx);
+    int32_t (*dd_create)(const void *guid, void *out_slot,
+                         void *outer);
+    int32_t (*enum_display_modes)(void *dd, int32_t flags,
+                                  void *desc, void *ctx,
+                                  void *callback);
+    /* batch 128 additions, appended */
+    int32_t (*surface_blt)(void *dst, const void *dst_rect,
+                           void *src, const void *src_rect,
+                           int32_t flags, const void *fx);
+    int32_t (*set_rect)(void *rect, int32_t left, int32_t top,
+                        int32_t right, int32_t bottom);
+    int32_t (*offset_rect)(void *rect, int32_t dx, int32_t dy);
+    int32_t (*intersect_rect)(void *dst, const void *a,
+                              const void *b);
+    int32_t (*get_cursor_pos)(void *point);
+    int32_t (*screen_to_client)(void *hwnd, void *point);
+    int32_t (*find_device)(void *d3d, void *search,
+                           void *out_desc);
+    /* batch 131 additions, appended */
+    int32_t (*addref)(void *com);
+    int32_t (*dev_get_target_40)(void *dev, void *out_slot);
+    int32_t (*surf_get_dd_90)(void *surf, void *out_slot);
+    int32_t (*create_palette)(void *dd, int32_t flags,
+                              const void *entries,
+                              void *out_slot);
+    int32_t (*surf_set_palette)(void *surf, void *pal);
+    int32_t (*surf_set_colorkey)(void *surf, int32_t flags,
+                                 const void *key);
+    int32_t (*tex_get_handle_c)(void *tex, void *dev,
+                                void *out);
+    int32_t (*tex_load_14)(void *tex, void *src);
+    int32_t (*call_regs10)(uint32_t va,
+                           struct ow_cb_args10 *args);
 } ow_d3d_ops;
 
 int32_t ow_d3d_set_texture_filter(uint8_t *obj, int32_t value,
@@ -3515,8 +3535,9 @@ int32_t ow_time_now_us(const ow_time_globals *g,
  * +0x54/+0x58/+0x64, string pointers +0x74/+0xF4,
  * the combined +0x5C/+0x60 pair, +0x68/+0x70) and
  * SetSessionDesc (vtable +0x7C on [obj+0x2BC4]).
- * The Watcom stack probe at 0x50C660 is kept by VA
- * because the gated early return leaks its result.
+ * 0x50C660 initializes a local 0x84-byte error frame before
+ * the gate. Its EAX result on early return is register residue,
+ * never a pointer to dereference after the frame is gone.
  * The string accessors beside it copy EDX through
  * lstrcpyA into +0xF4/+0x174 and return those
  * field pointers. */
@@ -3605,9 +3626,9 @@ uint8_t *ow_particle_spawn(const int32_t *pos, int32_t size,
 int32_t ow_comet_spawn(const int32_t *mission_global,
                        const ow_sound_ops *ops);
 
-/* mission.c: hud_show_text (0x471C5C) - the per-unit
- * HUD state machine over the fixed-point fields at
- * unit+0x4602.. Transcribed over an exact model of
+/* mission.c: player_take_hit (0x471C5C) - the per-unit
+ * damage handler for health (+0x20), armor (+0x4604)
+ * and hit effects. Transcribed over a model of
  * its overlapping stack frame ([esp+0x1A] dword /
  * [esp+0x1C] word alias); see the batch-121 ledger
  * entry for the flow. */
@@ -3619,14 +3640,1050 @@ typedef struct {
     int32_t *g_fa2684;             /* 0xFA2684 */
     uint8_t *g_fa2730;             /* 0xFA2730 */
     int32_t *g_748510;             /* 0x748510 */
-} ow_hud_globals;
+} ow_hit_globals;
 
-int32_t ow_hud_show_text(uint8_t *unit, int32_t edx_in,
+int32_t ow_player_take_hit(uint8_t *unit, int32_t edx_in,
                          int32_t ebx_in, int32_t ecx_in,
                          int32_t *view,
-                         const ow_hud_globals *g,
+                         const ow_hit_globals *g,
                          const ow_sound_ops *ops);
 char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
                                const ow_lstrcpy_ops *ops);
+
+/* crt.c: strnicmp (0x500AE9) - the Watcom bounded
+ * case-folding compare: A-Z fold by +0x20 only, the
+ * result is the difference of the first differing
+ * folded bytes, n == 0 (or a folded NUL on the second
+ * string once equal) returns 0; n is tested at the
+ * loop head, so a negative count runs to a NUL or a
+ * difference like the original. */
+int32_t ow_strnicmp(const char *a, const char *b, int32_t n);
+
+/* mission.c: net_player_present_455704 (0x455704) -
+ * 1 when index is in 0..7 and net_find_slot_4f5b44
+ * finds that id in the session object, else 0.
+ * mission_load_assets (0x48CFB0) builds the unit-model
+ * filename list at world+0xAA4 (0x12C stride, count at
+ * world+0x140) from the 0x1C-stride setup records at
+ * 0xA04630: the name index is (int8)rec[5] +
+ * 2*(int8)rec[6] (gender + 2*class, from the unaligned
+ * sar-0x18 loads at +2/+3) into the 10-entry pointer
+ * table selected by world+0x138 (0 -> 0x529D88 "mj",
+ * 1 -> 0x529DB0 "md", else 0x529D60 "ma"), with ".dpc"
+ * appended (the game's sprintf "%s.dpc" with the
+ * format at 0x523423); a name is appended only when no
+ * existing entry matches under ow_strnicmp over the
+ * shorter string. The solo path (net_game_active's
+ * low byte zero, as dumped `test al,al`) visits
+ * [0xA0462C]+1 records and zeroes rec[6] first when
+ * the byte at 0xA045C4 is set; the net path visits 8
+ * records gated per index by
+ * net_player_present_455704. EDX is unused. */
+typedef struct {
+    const char *const *table_ma;  /* 0x529D60 */
+    const char *const *table_mj;  /* 0x529D88 */
+    const char *const *table_md;  /* 0x529DB0 */
+    uint8_t *setup_records;       /* 0xA04630 */
+    const int32_t *setup_count;   /* 0xA0462C */
+    const uint8_t *clear_class;   /* 0xA045C4 */
+} ow_load_assets_globals;
+
+int32_t ow_net_player_present_455704(int32_t index,
+                                     const ow_net_fwd_globals *g);
+void ow_mission_load_assets(uint8_t *world,
+                            const ow_load_assets_globals *g,
+                            const ow_net_fwd_globals *net);
+
+/* mission.c: batch 123 - the QMIXER sound-slot family.
+ * The game imports QSound's QMIXER.dll; [0xFA38C8] is
+ * the mixer session, [0xFA38C4] the channel, the byte
+ * at 0x1285594 disables the family, and the 0x32
+ * (id, wave) dword pairs live at 0x12855B8.
+ * snd_load_4d2f20 (0x4D2F20): first pair with id -1
+ * and wave 0 takes EBX's id (an id of -1 then returns
+ * -1 untouched), QSWaveMixEnableChannel(session,
+ * channel, 0, 0), the wave from the stdcall loader
+ * at 0x4D363C (obj, session, path, 0, 0x10) by VA,
+ * then QSWaveMixSetPolarPosition with a copy of the
+ * 3 dwords at 0x12857A0; returns 0, or -1 when
+ * disabled, sessionless or full (its only callers
+ * are the two in sound_play_named, which treat 0 as
+ * loaded). snd_free_4d31d4 (0x4D31D4, EDX slot, slot
+ * unchecked as dumped): QSWaveMixFreeWave, a
+ * once-only message 0x11 when the error is 0xB and
+ * its QSWaveMixGetErrorText text matches error
+ * 0x12's (shown flag at 0xFA3724), then the pair is
+ * cleared to (wave 0, id -1); the early gates return
+ * without clearing. snd_channel_done_4d32ac
+ * (0x4D32AC): 1 when disabled or sessionless, else
+ * QSWaveMixIsChannelDone(session, channel). */
+typedef struct {
+    const uint8_t *disabled;  /* 0x1285594 */
+    int32_t *slots;           /* 0x12855B8: 0x32 (id, wave) pairs */
+    const int32_t *session;   /* 0xFA38C8 */
+    const int32_t *channel;   /* 0xFA38C4 */
+    const int32_t *polar_pos; /* 0x12857A0: 3 dwords */
+    uint8_t *error_shown;     /* 0xFA3724 */
+    const int32_t *volume;    /* 0x13FAFDC (batch 124) */
+    void *free_callback;      /* 0x4D2FF8 as data (batch 124) */
+} ow_qmixer_globals;
+
+typedef struct {
+    int32_t (*enable_channel)(int32_t session, int32_t channel,
+                              int32_t a3, int32_t a4);
+    int32_t (*free_wave)(int32_t session, int32_t wave);
+    int32_t (*get_error_text)(int32_t err, char *buf, int32_t size);
+    int32_t (*get_last_error)(void);
+    int32_t (*is_channel_done)(int32_t session, int32_t channel);
+    int32_t (*set_polar_position)(int32_t session, int32_t channel,
+                                  int32_t a3, const int32_t *pos);
+    /* batch 124 additions, appended */
+    int32_t (*get_play_position)(int32_t session, int32_t a1,
+                                 int32_t *out_b, int32_t *out_a,
+                                 int32_t flag);
+    int32_t (*set_volume)(int32_t session, int32_t channel,
+                          int32_t a3, int32_t volume);
+    int32_t (*play_ex)(int32_t session, int32_t channel,
+                       int32_t a3, int32_t wave, int32_t a5,
+                       const int32_t *params);
+    int32_t (*flush_channel)(int32_t session, int32_t channel,
+                             int32_t a3);
+} ow_qmixer_ops;
+
+int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
+                           int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops);
+void ow_snd_free_4d31d4(int32_t slot, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops);
+int32_t ow_snd_channel_done_4d32ac(const ow_qmixer_globals *g,
+                                   const ow_qmixer_ops *ops);
+
+/* mission.c: batch 124 - the rest of the QMIXER
+ * family. snd_free_callback_4d2ff8 (0x4D2FF8,
+ * __stdcall (a1, a2, slot), ret 0xC, no direct
+ * callers - QMIXER invokes it through the play
+ * params below): when the channel is still playing
+ * it reads QSWaveMixGetPlayPosition(session, a1,
+ * &out_b, &out_a, 1) and keeps the wave while
+ * a2 == out_b; otherwise it frees slot's wave and
+ * clears the pair, with batch 123's error-0xB
+ * report. snd_play_4d32e0 (0x4D32E0, EDX id; both
+ * callers are in sound_play_named and keep EAX, so
+ * the dumped EAX residues are returned: the
+ * incoming object on the gates, the scan index on
+ * a waveless match, found*8 on an empty found pair,
+ * and the last error-block value after PlayEx):
+ * first pair matching the id decides (waveless
+ * match returns, no match at all leaves found at
+ * its initial 0), QSWaveMixSetVolume(session,
+ * channel, 0, [0x13FAFDC]/2), then
+ * QSWaveMixPlayEx(session, channel, 0, wave, 0,
+ * params) over a zeroed 9-dword params block
+ * {0x24 at +0, the 0x4D2FF8 callback at +0xC,
+ * the found index at +0x10}. snd_stop_4d34f0
+ * (0x4D34F0): QSWaveMixSetVolume(..., 0, 0) then
+ * QSWaveMixFlushChannel(session, channel, 0),
+ * each with the error report. */
+void ow_snd_free_callback_4d2ff8(int32_t a1, int32_t a2,
+                                 int32_t slot,
+                                 const ow_qmixer_globals *g,
+                                 const ow_qmixer_ops *ops,
+                                 const ow_sound_ops *vops);
+int32_t ow_snd_play_4d32e0(int32_t obj, int32_t id,
+                           const ow_qmixer_globals *g,
+                           const ow_qmixer_ops *ops,
+                           const ow_sound_ops *vops);
+void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops,
+                        const ow_sound_ops *vops);
+
+/* angles.c: sin_4c51c4 (0x4C51C4) - the sine-only
+ * sibling of ow_sin_cos over the same sintab table,
+ * transcribed raw: a negative full-turn angle
+ * normalizes to 0x1000 and reads table[-1] negated
+ * (ow_sin_cos cleans that case up for its i16
+ * inputs; this one's i32 sums can reach it). */
+int32_t ow_sin_4c51c4(const int32_t *table, int32_t angle);
+
+/* mission.c: lightning_sweep (0x4385C4) - per
+ * 0xEC-byte record (live byte at +0) advances the
+ * 0x1000-cycle phase at +0xD0 by 0x100 and writes
+ * 17 points (3 dwords at rec+4 + i*0xC) interpolating
+ * from the base vec at +0xE0 toward the target vec
+ * pointed to at +0xDC with the exact x87 form
+ * trunc((float)(d*i) * 0.0625f + base) per axis
+ * (0x520ED0 = 0.0625, float_round chop). The signed
+ * byte at +0xD8 selects the jitter: 1 adds
+ * (rand() % half) - half/2 per axis on interior
+ * points, half = max(trunc(ow_vec3_distance * 0.0625)
+ * >> 1, 4); anything else adds
+ * ow_sin_4c51c4(phase + i*0x100) >> 4 to z with the
+ * end tapers (>>2 at i 1/15, >>1 at 2/14), >>3 when
+ * the byte at +0xD4 is set and >>1 when phase >
+ * 0x800. rand stays by VA (0x4C65D9). */
+typedef struct {
+    const int32_t *sin_table; /* 0x1329B18 */
+} ow_lightning_sweep_globals;
+
+void ow_lightning_sweep(uint8_t *recs, int32_t count,
+                        const ow_lightning_sweep_globals *g,
+                        const ow_sound_ops *vops);
+
+/* mission.c: player_records_base_472714 (0x472714,
+ * mov eax, 0x72365C; ret) and
+ * mission_post_ramps_setup (0x435668) - the
+ * post-load setup mission_start calls after
+ * world_load_ramps (its symbol name is a Phase-1
+ * guess; no ramps are touched). Entry register
+ * values flow into the first VA calls exactly as
+ * left by the caller, tracked through the body in
+ * the core. Solo: one player-records-base entry is
+ * appended to the 0x102-entry table at 0x64B1DC
+ * (count 0x64B5E8, player count 0x64B5E4 capped at
+ * 8) and 0x435AF8/0x46E010 run. Net: the 0x45577C
+ * count drives 0x486EFC + flag [0x64B5F8]=1 or
+ * 0x486F28 + 0, 0x4557C4 picks 0x46E008/0x46E010,
+ * 8 player records are appended (base + record
+ * offset per player, stamp word at record+0x38),
+ * then the 8 session slots are walked
+ * (0x435C38 for non-local ids, 0x435AF8 for the
+ * [session+0x50] local id, high word at
+ * record+0x36 as EDX). Common tail: 0x422554,
+ * the view-matrix field block at 0x64AE7C is
+ * zeroed (angles words at +0x30) and rebuilt by
+ * ow_angles_to_matrix, atmosphere bytes/dwords at
+ * world+0x3BC0.. feed 0x4E1C1C,
+ * ow_render_set_clip_range and 0x4DF840, and a
+ * VA cascade (0x4E1A98, 0x46E4C0, 0x4A881C,
+ * 0x4EDDE4, 0x4D4DC4, 0x4A8940, 0x4A8A30,
+ * 0x411764, the stack-args 0x438244, 0x4E3FD0,
+ * 0x4E405C, net-only 0x4666F0, world-byte-gated
+ * 0x48619C, 0x46DF24, 0x4ED8B4, 0x485D94) ends
+ * with the string_load 0x772 line into 0x657170. */
+typedef struct {
+    uint8_t *player_records; /* 0x72365C */
+    int32_t *slot_table;     /* 0x64B1DC */
+    int32_t *slot_count;     /* 0x64B5E8 */
+    int32_t *player_count;   /* 0x64B5E4 */
+    int32_t *net_flag;       /* 0x64B5F8 */
+    uint8_t *world;          /* 0x9FF620 */
+    uint8_t *fields;         /* 0x64AE7C */
+    float *clip_range;       /* 0x52D1D8 */
+    const int32_t *sin_table;/* 0x1329B18 */
+    int32_t arg_64adc8;      /* value 0x64ADC8 */
+    int32_t arg_64b090;      /* value 0x64B090 */
+    uint8_t *byte_657130;    /* 0x657130 */
+    char *string_buf;        /* 0x657170 */
+    const int32_t *handle_slot; /* 0x12B20F8 */
+} ow_post_load_globals;
+
+uint8_t *ow_player_records_base_472714(uint8_t *records);
+void ow_mission_post_ramps_setup_435668(
+    int32_t eax_in, int32_t edx_in, int32_t ebx_in,
+    int32_t ecx_in, const ow_post_load_globals *g,
+    const ow_net_fwd_globals *net,
+    const ow_sound_ops *vops,
+    const ow_string_load_ops *sops,
+    const void *insert_args);
+
+/* render.c: ddraw_init (0x4EE4AC) - see the ledger
+ * for the full flow. obj is the display device at
+ * 0x1353B38 (+4 IDirectDraw, +8 IDirectDraw2,
+ * +0x34 GUID dest, +0x50 renderer config, +0x54
+ * HWND, +0x78 screen rect points, +0x88 bpp caps);
+ * arg is the saved EDX software-renderer selector.
+ * The cfg helpers (0x4F7620/0x4F76A0/0x4F7870/
+ * 0x4F7848/0x4F781C), the HWND getter at 0x50150C,
+ * 0x4EEB28 and the mode sort at 0x509431 stay by
+ * VA; the message boxes go to 0x5023B0 by VA with
+ * the dumped stack args. */
+typedef struct {
+    const int32_t *gate_135402c; /* 0x135402C */
+    int32_t *d3d_flag;           /* 0x1355BB4 */
+    int32_t *flag_1355ba4;       /* 0x1355BA4 */
+    int32_t *coop_cache;         /* 0x52D2C8 */
+    int32_t *mode_count;         /* 0x1353BD8 */
+    uint8_t *caps_out;           /* 0x1353BD8 */
+    uint8_t *state;              /* 0x1355B30 */
+    const void *hal_iid;         /* 0x526674 */
+    const void *dd2_iid;         /* 0x5265C4 */
+    const void *d3d_iid;         /* 0x526644 */
+    int32_t hwnd_arg;            /* value 0x1356430 */
+    void *enum_callback;         /* 0x4F2DFC */
+    void *modes_callback;        /* 0x4F0304 */
+    int32_t sort_key;            /* value 0x4F0224 */
+    const char *cfg_guid_name;   /* 0x524BBC */
+    const char *cfg_renderer_name; /* 0x524BCC */
+} ow_ddraw_init_globals;
+
+int32_t ow_ddraw_init(uint8_t *obj, int32_t arg,
+                      const ow_ddraw_init_globals *g,
+                      const ow_d3d_ops *ops);
+
+/* render.c: batch 128 - the windowed present and
+ * the device probe the Phase-1 map merged into one
+ * guess. surface_present_4f2bf4 (0x4F2BF4, the row
+ * previously named d3d_probe_hardware) blits the
+ * back surface to the window: a rect-gated copy to
+ * the [0x1353B14] surface, cursor/client point
+ * resolution for the destination origin (EDX a
+ * surface override falling back to obj+0xC, EBX/
+ * ECX the origin or both -1 for the cursor), then
+ * SetRect/IntersectRect clipping against the
+ * surface rect and the two IDirectDrawSurface::Blt
+ * calls (vtable +0x14) that land the pixels and
+ * stamp [0x1353B14]. dd_enumerate_probe_4f2de8 is
+ * its 11-byte neighbour: DirectDrawEnumerateA(
+ * dd_enum_probe_callback_4f2dfc, 0) preserving
+ * ECX/EDX. The callback (0x4F2DFC, __stdcall
+ * (guid, desc, name, ctx) ret 0x10) is the actual
+ * hardware probe: throwaway DirectDrawCreate,
+ * cooperative 8 on the live device, QI
+ * IDirectDraw2 + IDirect3D2, FindDevice for the
+ * HAL GUID (hardware when the returned desc byte
+ * at +0x21 has any of 0x13), mode enumeration
+ * into the device record at
+ * devices[[0x135402C]] (0x508 stride from
+ * 0x1354030, modes at +0xB4) between cooperative
+ * 0x17/8, then - under the count cap of 5 - the
+ * GUID copy (or zeros), hardware flag at +0xB0
+ * and lstrcpyA name/desc into +0x10/+0x60; it
+ * returns 0 only on the 0x887600DE create error. */
+typedef struct {
+    int32_t *surf_slot;   /* 0x1353B14 */
+    int32_t *rect_a;      /* 0x1353B18 */
+    int32_t *rect_b;      /* 0x1353B28 */
+    int32_t *coop_cache;  /* 0x52D2C8 */
+    int32_t *device_count; /* 0x135402C */
+    uint8_t *devices;     /* 0x1354030, 0x508 stride */
+    uint8_t *device;      /* 0x1353B38 */
+    const void *dd2_iid;  /* 0x5265C4 */
+    const void *d3d2_iid; /* 0x526644 */
+    const void *hal_guid; /* 0x526674 */
+    void *modes_callback; /* 0x4F0304 */
+    void *enum_callback;  /* 0x4F2DFC */
+    int32_t sort_key;     /* value 0x4F0224 */
+} ow_present_globals;
+
+void ow_surface_present_4f2bf4(uint8_t *obj, int32_t edi_in,
+                               int32_t ebx_in, int32_t ebp_in,
+                               const ow_present_globals *g,
+                               const ow_d3d_ops *ops);
+int32_t ow_dd_enumerate_probe_4f2de8(
+    const ow_present_globals *g, const ow_d3d_ops *ops);
+int32_t ow_dd_enum_probe_callback_4f2dfc(
+    const void *guid, const char *desc, const char *name,
+    void *ctx, const ow_present_globals *g,
+    const ow_d3d_ops *ops);
+
+/* tpc.c: dpc_tpc_load_named (0x48D3A8) - the standalone
+ * environment-model loader (batch 129). Builds
+ * "NAME.DPC"/"NAME.TPC" in two 40-byte frame buffers
+ * (sprintf "%s.%s"), publishes the .dpc buffer as the
+ * current data (setter 0x4DD420), reads the .tpc into
+ * its buffer, and fills g_textures from slot 0 itself:
+ * a bad "TCPM" magic or version other than 0x43 calls
+ * the fatal at 0x500B3D with -1 and (as dumped) carries
+ * on if it returns; the count is the signed 16-bit
+ * word at +12. Per entry: pixel_mode = flags & 3;
+ * flag-8 entries take pixels at rec+24+align4(pal_len)
+ * and the palette at rec+24 (packed w/h after it),
+ * plain entries take pixels at rec+24, packed w/h at
+ * rec+20 and a NULL palette - 4 bytes earlier than
+ * tpc_load reads them, kept as dumped. The palette is
+ * scanned for a zero word (256 entries, written back
+ * unchanged) into +0x10, then replaced through
+ * 0x4FEDB8 (palette, 0x40, 0x100, 0x3F3F3F, stack
+ * 0xFFFFFF/1.0f/1.0f/1.0f); for plain entries that
+ * scan dereferences the stored NULL exactly like the
+ * original (a latent bug the shipped files exercise).
+ * The first entry's palette at rec+24 is expanded to
+ * 768 RGB bytes at 0xF84734 ((w&0x1F)*2, (w&0x3E0)>>4,
+ * ((w>>8&0x7C)<<8)>>9 per word). Records advance
+ * 4 + align-down-4(size) with the signed sbb rounding.
+ * Finally reads the .dpc and calls
+ * environment_dpc_setup (0x4209A0) with the .tpc
+ * timestamp dword at +8. No bounds checks, void. */
+typedef struct {
+    ow_texture *textures;   /* 0x12888F8 */
+    uint8_t *tpc_buf;       /* 0xB8472C */
+    uint8_t *dpc_buf;       /* 0xA0472C */
+    uint8_t **current_data; /* 0x12B3970 */
+    uint8_t *palette_rgb;   /* 0xF84734 */
+} ow_dpc_tpc_named_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*file_read_into)(void *buf, const char *path);
+} ow_dpc_tpc_named_ops;
+
+void ow_dpc_tpc_load_named(const char *name,
+                           const ow_dpc_tpc_named_globals *g,
+                           const ow_dpc_tpc_named_ops *ops);
+
+/* mission.c: net_build_address (0x4D9F24) - builds a
+ * DirectPlay compound address for the transport named
+ * by record+0x94 (batch 130). DirectPlayLobbyCreate
+ * (j_ord4 0x51D882, by VA through call_regs with stack
+ * args 0,&lobby,0,0,0), QueryInterface for the lobby2
+ * IID at 0x52F558, release of the first lobby, then
+ * 24-byte {guid,len,data} elements on the frame: the
+ * first is always the 0x52F568 GUID with a 16-byte
+ * service-provider GUID as data; kind 1 (modem) adds
+ * the 0x52F578 element over a copy of the string at
+ * 0x524A11 and the 0x52F588 element over a copy of the
+ * string at obj+0x2B40, kind 4 (TCP/IP) adds the
+ * 0x52F598 element over a copy of obj+0x2B40, kinds 2
+ * and others stop at one element (data 0x5262F4 or
+ * the dword at record+0). String copies/measures go
+ * through the [0x14106DC]/[0x14106E4] indirects
+ * (length stored +1). CreateCompoundAddress (vtable
+ * +0x38) is probed with a NULL buffer; only
+ * 0x8877001E continues to the GlobalAlloc(0x42) /
+ * GlobalLock pair through [0x1410678]/[0x1410684]
+ * (NULL lock -> 0x8007000E) and the filling call.
+ * Success stores buffer/size through EDX/EBX and
+ * returns 0 WITHOUT releasing either lobby interface
+ * (as dumped); failures free the buffer via
+ * GlobalHandle/Unlock/Handle/Free
+ * ([0x1410680]/[0x1410688]/[0x1410680]/[0x141067C]),
+ * release both slots and return the failing
+ * HRESULT. */
+typedef struct {
+    const void *lobby2_iid;  /* 0x52F558 */
+    const void *elem_guid;   /* 0x52F568 */
+    const void *modem_guid1; /* 0x52F578 */
+    const void *modem_guid2; /* 0x52F588 */
+    const void *tcpip_guid;  /* 0x52F598 */
+    const void *sp_modem;    /* 0x526324 */
+    const void *sp_tcpip;    /* 0x526304 */
+    const void *sp_serial;   /* 0x5262F4 */
+    const void *empty_str;   /* 0x524A11 */
+} ow_net_addr_globals;
+
+typedef struct {
+    int32_t (*query_interface)(void *com, const void *iid,
+                               void *out_slot);
+    int32_t (*release)(void *com);
+    int32_t (*create_compound_address)(void *lobby,
+                                       const void *elements,
+                                       int32_t count, void *out,
+                                       int32_t *size);
+    void (*tb_assign)(void *dst, const void *src);
+    int32_t (*tb_measure)(void *text);
+    void *(*global_alloc)(int32_t flags, int32_t bytes);
+    void *(*global_lock)(void *handle);
+    void *(*global_handle)(void *ptr);
+    int32_t (*global_unlock)(void *handle);
+    int32_t (*global_free)(void *handle);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_net_addr_ops;
+
+int32_t ow_net_build_address(uint8_t *obj, void **out_addr,
+                             int32_t *out_size,
+                             const uint8_t *record,
+                             const ow_net_addr_globals *g,
+                             const ow_net_addr_ops *ops);
+
+/* render.c: texture_upload_507c34 (0x507C34) - creates
+ * the Direct3D texture for g_textures[index] into the
+ * 24-byte dest record at EAX (batch 131). EBX/ECX point
+ * at the two scale floats in the loaded entry. The
+ * scale adjuster 0x5079B8 (by VA) normalizes both
+ * floats in place, then scaled dims are
+ * trunc(w / *EBX, h / *ECX) through float_round's
+ * chop mode. Device chain: display+0x28 (the 4-byte
+ * getter 0x4F0A50 read directly), vtable+0x40 out,
+ * QI (IID 0x5265E4), release, vtable+0x90 out,
+ * release both - the +0x90 result is kept and used as
+ * the surface factory anyway (as dumped); any
+ * failure in that chain, or a NULL factory, returns
+ * 0. The record cleaner 0x508D8C runs (EBX 0x6C,
+ * ECX 8), a 0x6C surface desc is built (flags low
+ * word |= 0x1007, scaled h/w, 32 template bytes from
+ * 0x13FB2B8 at +0x48, popcount of desc+0x64 into
+ * dest+4, caps field +0x68), device caps come from
+ * vtable+0xC into two 0xCC structs, surfaces come
+ * from the factory's CreateSurface (+0x18): when
+ * caps1+8 is nonzero a second surface goes straight
+ * to dest+0xC with caps 0x4005000 and dest+0x14=1,
+ * else the first surface is AddRef'd into dest+0xC
+ * with dest+0x14=0. The pixel copy at 0x5081B4 (by
+ * VA through call_regs10: EAX dest, EDX surface,
+ * EBX pixels, ECX palette, 10 stack words) must
+ * return 0. For pixel depth <= 8 the 256 palette words
+ * expand to ARGB dwords ((w&0x1F)<<19 | (w&0x3E0)<<6
+ * | (w&0x7C00)>>7, alpha FF when w&0x8000) and a
+ * palette is created (+0x14, flags 0x44) into
+ * dest+0x10 and SetPalette'd (+0x7C) on both
+ * surfaces. With see_through set, SetColorKey
+ * (+0x74, flags 8) uses {FF,FF} when desc+0x54 <= 8
+ * (unsigned) else {0,0} - the latter only when
+ * dest+4 (the popcount) is 0. Finally dest+0xC QIs
+ * (IID 0x5266C4) into dest+8, vtable+0xC runs with
+ * (device, dest) - the only tail call whose failure
+ * is checked - and, when dest+0x14, the first
+ * surface QIs to the same IID, feeds dest+8's
+ * vtable+0x14 and is released; the first surface is
+ * released and 0 returned. Checked failures run
+ * 0x508D8C and return the failing HRESULT (kept in
+ * ECX by the original). */
+typedef struct {
+    uint8_t *textures;        /* 0x12888F8, 0x30 stride */
+    uint8_t *display;         /* 0x1353B38 */
+    const void *surf_iid;     /* 0x5265E4 */
+    const void *tex_iid;      /* 0x5266C4 */
+    const void *desc_template;/* 0x13FB2B8 */
+} ow_tex_upload_globals;
+
+int32_t ow_texture_upload_507c34(uint8_t *dest, int32_t index,
+                                 const float *scale_bx,
+                                 const float *scale_cx,
+                                 const ow_tex_upload_globals *g,
+                                 const ow_d3d_ops *ops);
+
+/* render.c: light_accumulate (0x4D6884) - walks the
+ * 16 lights at 0x1329050 (stride 0x7C) into the three
+ * float accumulators at 0x1291DC4/DC8/DD0 (batch
+ * 132). All state is globals; no register inputs.
+ * Entry zeroes the accumulators. Per light (+4/+8
+ * zero or +0x48 <= 0 skips): type 0 (point, needs
+ * +0xC set) measures squared distances from the
+ * vertex list at [0x52D1B4] to the light position
+ * (+0x54..5C): with +0x50 > 0 a vertex strictly
+ * inside range (+0x6C) sets renderFlags 0x4000 and
+ * the chosen-light slot 0x1291D2C and RETURNS at
+ * once; otherwise a new best distance (starting
+ * from 1e6f) sets the same flag/slot and keeps
+ * scanning. Type 1 with [0x1291D78] 0x1C84/0x1C85
+ * runs three sin-table blocks over the normals at
+ * [0x1291D24] indexed by the unaligned dwords at
+ * [0x1291D88]+2/+4/+6 (word*17 and dword*9 forms
+ * with the [0x1291D5C]/[0x1291D60] offsets, plain
+ * or doubled per block), clamped by bit pattern to
+ * 8191.0f, positive sums scaled by 1/8192 and the
+ * light intensity +0x70 into the accumulators.
+ * Type 1 otherwise (renderFlags 0x20 clear) dots
+ * the light direction (+0x60..68) with normals
+ * scaled by 1/4096 (double) and intensity: face
+ * form ([0x1291DCC] <= 1) adds (1 - f918/f_d80) *
+ * -dot to all three when positive; per-corner
+ * form walks the int16 cursor at [0x1291DC0] (three
+ * indices with two advances per light) against
+ * the f_918/f_94c/f_980 < f_d80 gates into single
+ * accumulators. After all lights, any nonzero
+ * accumulator magnitude sets renderFlags 0x80. */
+typedef struct {
+    const uint8_t *lights;    /* 0x1329050 */
+    const int32_t *sin_table; /* 0x1329B18 */
+    float *acc0;              /* 0x1291DC4 */
+    float *acc1;              /* 0x1291DC8 */
+    float *acc2;              /* 0x1291DD0 */
+    int32_t *chosen;          /* 0x1291D2C */
+    int32_t *render_flags;    /* 0x13FAE24 */
+    const int32_t *mode_dcc;  /* 0x1291DCC */
+    const int32_t *poly_78;   /* 0x1291D78 */
+    const uint8_t *const *obj_88; /* 0x1291D88 */
+    const uint8_t *normals;   /* [0x1291D24] */
+    const int32_t *off_5c;    /* 0x1291D5C */
+    const int32_t *off_60;    /* 0x1291D60 */
+    const float *f_918;       /* 0x1291918 */
+    const float *f_94c;       /* 0x129194C */
+    const float *f_980;       /* 0x1291980 */
+    const float *f_d80;       /* 0x1291D80 */
+    const int16_t **cursor;   /* 0x1291DC0 */
+    const uint8_t *normals2;  /* [0x1291D9C] */
+    const uint8_t *vlist;     /* [0x52D1B4] */
+    const float *f_const_a8;  /* 0x5248A8 = 1/8192 */
+    const double *d_const_a0; /* 0x5248A0 = 1/4096 */
+} ow_light_globals;
+
+void ow_light_accumulate(const ow_light_globals *g);
+
+/* mission.c: net_probe_providers (0x4F7900) - probes
+ * each service-provider node in the list at obj+0
+ * (count obj+0x10, current obj+8, next at node+0x98,
+ * availability flag at node+0x8C) by trying
+ * DirectPlayCreate (j_ord1 0x51D87C, by VA through
+ * call_regs with stack args [node], &slot, 0)
+ * (batch 133). obj+0x14 zero or count <= 0 returns
+ * at once. The 0x88-byte frame error object is
+ * initialized by 0x50C660 (EAX buffer) before the
+ * walk; a failed create formats through 0x50C6CC
+ * (EAX buffer, EDX the HRESULT), stores flag 0, and
+ * any created object is closed (vtable +0x10) and
+ * released (+8) with the slot zeroed; success
+ * stores flag 1. NULL nodes still advance (reading
+ * next through them would fault, as dumped: the
+ * advance dereferences [obj+8]+0x98 unconditionally
+ * after the first node). The count is re-read from
+ * obj+0x10 for the loop bound each step. */
+typedef struct {
+    int32_t (*close_10)(void *com);
+    int32_t (*release)(void *com);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_net_probe_ops;
+
+void ow_net_probe_providers(uint8_t *obj,
+                            const ow_net_probe_ops *ops);
+
+/* motion.c: motion_read_bvh (0x415E54) - the BVH/PRN
+ * to .mc motion converter (batch 134). EAX is the
+ * file name; the stream object lives in the 0x1254
+ * frame at ebp-0x4E (ebp = frame base - 0x82) and
+ * the whole CRT stream family stays by VA
+ * (0x4CEE94 open with stack [0x5271F4], 0x4CF030
+ * token, 0x4CF124 int, 0x4CEFC4 double, 0x4CF180
+ * alloc, 0x4CF188/0x4CF1B8/0x4CF1E0/0x4CF240/
+ * 0x4CDEEC prn line machinery, 0x4CF2C8/0x4CF2FC
+ * reopen pair, 0x4CF513 fopen, 0x4CF5FF write,
+ * 0x4CF7E5 close, 0x4CDE64 stream teardown).
+ * strcmp/strrchr go to their replaced cores.
+ * A set stream state (frame+0x16 & 3) after open
+ * tears down at once. Missing extensions are rejected.
+ * The ".bvh" extension tokenizes: CHANNELS
+ * adds to the channel count, Frames: allocates
+ * count*channels doubles plus the row-pointer
+ * table, Time: reads the frame time and flips to
+ * bulk double reads until count*channels values
+ * land (stream +0x16 & 4 ends any phase). The
+ * ".prn" extension counts lines and doubles per
+ * line through the state word behind the returned
+ * stream pointers ([p]+4 adjusted +0x10 & 3),
+ * allocates lines*last-count, rereads, and stamps
+ * the frame time 1/30. Both require complete rows
+ * of at least 57 doubles, scale the first three of
+ * each by 1/12 and write a .mc in the working
+ * directory (basename after the last
+ * backslash, extension forced to "mc"): the frame
+ * count (halved for the four stand files), then
+ * per frame a *256 int16 triplet and 18 triplets
+ * of -(d * 2048 / 180) at stride 0x18 from offsets
+ * +0x20/+0x28/+0x18 (float_round's chop emulated
+ * by truncation), stand files writing every
+ * second frame. */
+typedef struct {
+    const char *ext_bvh;      /* 0x520698 */
+    const char *tok_frames;   /* 0x52069D */
+    const char *tok_time;     /* 0x5206A5 */
+    const char *tok_channels; /* 0x5206AB */
+    const char *ext_prn;      /* 0x5206B4 */
+    const char *mode_wb;      /* 0x5206B9 */
+    const char *stand_names[4]; /* 0x5206BC/D7/F2, 0x52070D */
+    const int32_t *open_mode; /* 0x5271F4 */
+    const double *k_794;      /* 0x520794 = 1/12 */
+    const double *k_79c;      /* 0x52079C = 32 */
+    const double *k_7a4;      /* 0x5207A4 = 8 */
+    const double *k_7ac;      /* 0x5207AC = 2048 */
+    const double *k_7b4;      /* 0x5207B4 = 1/180 */
+} ow_bvh_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_bvh_ops;
+
+void ow_motion_read_bvh(const char *name,
+                        const ow_bvh_globals *g,
+                        const ow_bvh_ops *ops);
+
+/* render.c: textures_fit_memory (0x4D4024), batch 135 -
+ * the D3D texture-fit pass. Builds the 512 loaded entries
+ * (index, size = w*h*(bytes-per-pixel-word from 0x507BFC
+ * / 8), fit, scales) at 0x128E908, sorts them with the
+ * CRT qsort at 0x509431 (comparator 0x4D46B0: empty-fit
+ * last, then trunc(sx*sy) ascending, then fit
+ * descending), then per attempt (max 10 while uploads
+ * report 0x8876017C/0x887602D1): frees live srcs
+ * (0x508D84), shrinks entries (skipping textures with
+ * the keep dword at +0x28) by the factor at 0x524858
+ * while their scaled dimension reaches twice the
+ * limits at 0x1355B0C/0x1355B10 and the total fit
+ * exceeds the budget at 0x12857AC (reset to 0x8000000
+ * and cached at 0x52D1A8/AC when the display size from
+ * 0x4E72C8/0x4E72D4 changes), and uploads through the
+ * progress bar (0x4E74F4/0x508F48/0x509148/0x4ECFC0/
+ * 0x4E74C0 around 0x507C34, percent scaled by the
+ * float at 0x52485C). On an out-of-memory upload the
+ * budget becomes min(total, uploaded) -
+ * (count-done)*reserve, reserve starting 0x100 and
+ * doubling when a recompute changes nothing. All
+ * game callees stay by VA through ow_render_ops (the
+ * string_load text goes by VA to 0x4D9BB4 with its
+ * four stack words); the 0x1850 frame is replicated
+ * for the eax=frame callees (0x508E20 init, 0x508F18,
+ * 0x508E3C, 0x5093A8, 0x508F48), float_round's chop
+ * emulated by truncation. Pure register residues of
+ * the original are zeroed (noted in the ledger).
+ * Returns 0. */
+typedef struct {
+    uint8_t *textures;       /* 0x12888F8, stride 0x30 */
+    uint8_t *srcs;           /* 0x12858F8, stride 0x18 */
+    uint8_t *loaded;         /* 0x128E908, stride 0x18 */
+    int32_t *budget;         /* 0x12857AC */
+    void *bar_ctx;           /* 0x12857B0, by value */
+    int32_t *last_w;         /* 0x52D1A8 */
+    int32_t *last_h;         /* 0x52D1AC */
+    const int32_t *max_w;    /* 0x1355B0C */
+    const int32_t *max_h;    /* 0x1355B10 */
+    const float *shrink;     /* 0x524858 */
+    const float *prog_scale; /* 0x52485C */
+    void *string_handle;     /* 0x12B20F8, by value */
+    const void *fit_cmp;     /* 0x4D46B0 */
+    void *net_obj;           /* 0x71BED4, by value */
+} ow_tex_fit_globals;
+
+int32_t ow_textures_fit_memory(const ow_tex_fit_globals *g,
+                               const ow_render_ops *ops);
+
+/* render.c: render_mesh (0x4D4EA4), batch 136 - the
+ * per-mesh polygon loop of the software renderer.
+ * EAX a0 (its +0x8008 dword is saved to state and
+ * restored on exit, and is also the return value),
+ * EDX mesh entries (stride 0x20), EBX count, ECX the
+ * texture-table base for the 0x4C5554 bind call, one
+ * unused stack word (ret 4). Works through the
+ * render-state block at 0x1291D20 (kept byte-exact:
+ * the frame scratch is replicated too, the original
+ * reads overlapping unaligned words from it) and the
+ * vertex pool at 0x1291910 (stride 0x34). Per mesh:
+ * bind on texture change (0x4C5554), type gate via
+ * 0x4E1AE4; per polygon: backface dot test, vertex
+ * build for the <2 (sprite/point, with the 0x1C8D
+ * sin wobble and 0x1C8C offsets) and >=3 paths
+ * (vec3_xform_f16 / 0x4D7270, z min/max in state),
+ * six plane clips through 0x4D5BD4 alternating the
+ * ping/pong count pointers at 0x52D1B4/0x52D1B0,
+ * depth value selection (the one fistp here uses
+ * the default round-to-nearest, fist_nearest),
+ * texture colour fetch (pixel16_to_rgb by VA), fog
+ * (colour_lerp by VA with its five stack words),
+ * light_accumulate by VA, then the software
+ * (0x4D5E70 + 0x4D638C) or D3D (0x4D7950) draw.
+ * All callees stay by VA through ow_render_ops;
+ * pure register residues are zeroed (ledger). */
+typedef struct {
+    uint8_t *state;     /* 0x1291D20 */
+    uint8_t *pool;      /* 0x1291910 */
+    const uint8_t *textures; /* 0x12888F8, stride 0x30 */
+    uint8_t **ping;     /* 0x52D1B4 */
+    uint8_t **pong;     /* 0x52D1B0 */
+    uint32_t *flags;    /* 0x13FAE24 */
+    const float *clip_range;  /* 0x52D1D8 */
+    const int32_t *fog_colour; /* 0x52D2AC */
+    const float *f_52d414;
+    const int32_t *v_52d410;
+    const int32_t *v_52d1ec;
+    const int32_t *v_52d1f0;
+    const int32_t *v_52d1d4;
+    const int32_t *v_52d1dc;
+    const float *f_52d1e0;
+    const int32_t *v_52d2a0;
+    const double *k868; /* 0x524868 */
+    const double *k870; /* 0x524870 */
+    const double *k878; /* 0x524878 */
+    const double *k880; /* 0x524880 */
+} ow_render_mesh_globals;
+
+int32_t ow_render_mesh(uint8_t *a0, const uint8_t *meshes,
+                       int32_t count, const uint8_t *tex_base,
+                       int32_t stack_arg,
+                       const ow_render_mesh_globals *g,
+                       const ow_render_ops *ops);
+
+/* render.c: render_hierarchy (0x4DDB1C), batch 137 -
+ * the .dpc hierarchy walk. EAX object (matrix at
+ * +0x24, position source at +0x18, per-depth
+ * pointers from +0x24/+0x54/+0x84), EDX root node.
+ * Explicit-stack DFS: 7-dword work records at
+ * 0x12B3978 (node, depth index, pos xyz, counter,
+ * shift; count 0x12D6A18, cap 1000 - pushes past
+ * the cap overwrite the top slot without
+ * advancing, as dumped), emitting draw items at
+ * 0x12BA6D8 (count 0x12D6A1C). Cases by node
+ * opcode byte: 0 mesh (visibility 0x4DE950 ret 8
+ * then emit), 1 group, 2 LOD (distance vs
+ * g_lodDivisor and the 0x12D6A40 shift, single
+ * push when 0x12D6A50 set), 3 switch/state (byte
+ * clears at node+[0x52D220]+0x10, helpers
+ * 0x4DEF30/0x4DEFB0/0x4DF040/0x4DF0B4 by node+0xA),
+ * 4 translate, 5 transform (mat3_mul_vec + the
+ * 0x4C57DC/0x4C5500/0x4C55E8/0x4C5AA0 composition
+ * into the four matrix stacks, depth 0x12D6A20
+ * cap 400, the frame itself passed as scratch),
+ * 9 select, 0xB zone (mat3_mul_vec plane tests,
+ * inside/outside child), 0xC scale, 0xF group.
+ * All callees stay by VA through ow_render_ops.
+ * Returns 0 (the original's exit EAX is a case
+ * residue). */
+typedef struct {
+    uint8_t *work;      /* 0x12B3978, stride 0x1C */
+    uint8_t *draws;     /* 0x12BA6D8, stride 0x20 */
+    uint8_t *depth_ptrs; /* 0x12D4FD8, stride 0x10 */
+    uint8_t *mat_a;     /* 0x12C23D8, stride 0x30 */
+    uint8_t *mat_b;     /* 0x12C6ED8, stride 0x30 */
+    uint8_t *mat_c;     /* 0x12CB9D8, stride 0x30 */
+    uint8_t *mat_d;     /* 0x12D04D8, stride 0x30 */
+    int32_t *stack_n;   /* 0x12D6A18 */
+    int32_t *draw_n;    /* 0x12D6A1C */
+    int32_t *depth;     /* 0x12D6A20 */
+    int32_t *counter24; /* 0x12D6A24 */
+    const int32_t *lod_shift; /* 0x12D6A40 */
+    const int32_t *mode48;    /* 0x12D6A48 */
+    const int32_t *mode50;    /* 0x12D6A50 */
+    const int32_t *render_shift; /* 0x52D218 */
+    const int32_t *lod_divisor;  /* 0x52D21C */
+    const int32_t *byte220;      /* 0x52D220 */
+} ow_hierarchy_globals;
+
+int32_t ow_render_hierarchy(uint8_t *obj,
+                            const uint8_t *root,
+                            const ow_hierarchy_globals *g,
+                            const ow_render_ops *ops);
+
+/* heightfield.c: hierarchy_collide (0x4E82E4), batch
+ * 138 - the collision-side hierarchy walk. EAX
+ * object (root node pointer at +0x160), EDX initial
+ * position vec3, EBX movers base (0x20-stride
+ * records), ECX extra squared-radius term.
+ * Explicit-stack DFS over 0x20 records at
+ * *[0x135304C] (count 0x1353050); the push helper
+ * 0x4E81B0 (ret 8, cap 200) is reimplemented in C.
+ * The walk runs while the remaining counter at
+ * 0x1353734 is positive and returns after storing
+ * the top record's +0x10 to 0x1353054 (also the
+ * return value). Cases mirror render_hierarchy
+ * with inverse transforms: 1 group (sphere test
+ * inline, radius dword at node+0x10, 0xB504
+ * always-visible above), 2 LOD bands on the raw
+ * squared distance, 3, 4 translate (subtract), 5
+ * transform (matrix pointer recorded into the
+ * 0x1353058 array at the record's +0x10 index),
+ * 8 mesh (zone-plane tests against every free
+ * mover: the 0x135373C fast path for type -2,
+ * sphere extension at node+9 with the by-hand
+ * integer sqrt, 0x4C5140 normal extraction, the
+ * two-point min-plane search, contacts written
+ * into the mover record and deduped into the
+ * 0x1353770 list), 9 select, 0xB zone, 0xC scale,
+ * 0xF heightfield (ow_heightfield_point_test
+ * called directly; plane depth vs -(0x32<<shift)
+ * writes the contact). Mat3 family stays by VA.
+ * Slot-transcribed: the 0x20C frame is replicated
+ * and accessed by esp offset. */
+typedef struct {
+    uint8_t **stack_base; /* 0x135304C */
+    int32_t *stack_n;     /* 0x1353050 */
+    int32_t *saved4;      /* 0x1353054 */
+    uint8_t *mat_ptrs;    /* 0x1353058 */
+    uint8_t **vec98;      /* 0x1353698 */
+    const int32_t *v369c; /* 0x135369C */
+    uint8_t **movers;     /* 0x13536A0 */
+    uint8_t *mover_vecs;  /* 0x13536A4 */
+    uint8_t *cstate;      /* 0x1353734 */
+    int32_t *dedup;       /* 0x1353770 */
+    const int32_t *base_shift; /* 0x52D2B8 */
+} ow_collide_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_collide_ops;
+
+int32_t ow_hierarchy_collide(uint8_t *obj, const int32_t *pos,
+                             uint8_t *movers, int32_t extra,
+                             const ow_collide_globals *g,
+                             const ow_collide_ops *ops);
+
+/* mission.c: mission_run (0x47916C), batch 139 -
+ * mission loop with briefing setup: five header strings, the
+ * textbox at the frame base and the listbox at
+ * 0x954B90, the misn\<name>a.txt load with the
+ * undefa.txt fallback (sprintf 0x4EE38A by VA), the
+ * per-mode (0x4556F8) intro lines and voice clips,
+ * then the mission frame loop: the 0x954A00 timed
+ * event queue (8-byte entries, byte result at
+ * 0x954A24, shifted down on expiry) gates the exit
+ * tail. The loop polls input, advances the simulation
+ * (0x433F70) when active, and draws (0x4DF338).
+ * Returns the queue result
+ * byte. Slot-transcribed over the 0x8B8 frame; the
+ * string_load uses the C core with the current
+ * handle. Other calls use VAs (0x4E1444 through the
+ * six-stack-word caller, the tick through the
+ * pointer slot at 0x141056C). The dozen distinct
+ * single-space literals the original passes to
+ * listbox_add_item collapse to the first (0x5222B4);
+ * the voice clip paths keep their own VAs. */
+typedef struct {
+    uint8_t *lb;        /* 0x954B74 (object at +0x1C) */
+    uint8_t *queue;     /* 0x9549F0 */
+    uint8_t *st29;      /* 0x5299C4 */
+    uint8_t *st76;      /* 0x768574 */
+    int32_t *frame_ctr; /* 0x748530 */
+    void *const *string_handle_slot; /* 0x12B20F8 */
+    const char *fmt_misn;  /* 0x522260 */
+    const char *fmt_undef; /* 0x52226D */
+    const char *mission_name; /* 0xA04608 */
+    const char *blank;   /* 0x5222B4 */
+    const int32_t *sound_state; /* 0xA045A4 */
+    int32_t net_obj;    /* 0x71BED4 value */
+    const int32_t *net_eaa8; /* 0x71EAA8 */
+    uint8_t **net_eafc; /* 0x71EAFC */
+    void *world_748534; /* 0x748534 */
+    void *world_758554; /* 0x758554 */
+    int32_t world_657714; /* 0x657714 value */
+    const int32_t *display_flag; /* 0x1354028 */
+    int32_t display_dev; /* 0x1353B38 value */
+    int32_t joy_obj;    /* 0x1356430 value */
+    const int32_t *state_135638c; /* 0x135638C */
+    const char *chat_prompt; /* 0x5223A1 */
+    const char *chat_clear;  /* 0x522471 */
+    const char *snd[18];
+} ow_mission_run_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
+    int32_t (*tick)(void);
+} ow_mission_run_ops;
+
+int32_t ow_mission_run(const ow_mission_run_globals *g,
+                             const ow_mission_run_ops *ops,
+                             const ow_string_load_ops *sops);
+
+/* spt.c: main_menu_event_handler (0x4B6E9C), batch
+ * 140 - the shelldb\main.spt screen handler: four
+ * stack args (ret 0x10), only the low byte of arg0
+ * (the command) is read. Commands 0xA-0xB set the
+ * byte at 0xF850B0; command 0xC brackets a
+ * sound_play (state word 0x7A to 0xFA265C) with two
+ * 0x4CD22C calls; command 0x11 builds the help path
+ * (0x4CE368 into a 504-byte buffer with the
+ * 0x524037 name, stack words 1/0), queries
+ * 0x50150C with the 0x1356430 object, and calls
+ * the GOG help ShellExecute thunk 0x4CE8B6 with
+ * stack (result, buffer, 0xB, 0) - the two NOPs
+ * after it in the GOG build are preserved as
+ * inaction. Everything by VA. */
+typedef struct {
+    uint8_t *flag_b0;   /* 0xF850B0 */
+    int32_t *sound_word; /* 0xFA265C */
+    const char *chm_name; /* 0x524037 */
+    int32_t joy_obj;    /* 0x1356430 value */
+} ow_menu_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_menu_ops;
+
+void ow_main_menu_event_handler(int32_t arg0,
+                                const ow_menu_globals *g,
+                                const ow_menu_ops *ops);
+
+/* mission.c: mission_loading_screen (0x48BAF0), batch
+ * 141 - despite the name this is the WinMain body
+ * (argc in EAX, argv in EDX, called once from the
+ * CRT glue at 0x4D981E): .mml/.cmp state init
+ * through 0x41EC88/0x41E6EC (both preserve EDX, so
+ * 0xA045A4 receives the 0xA045A8 object address),
+ * ddraw_init/display_set_field6c/display_set_mode
+ * bring-up, then, on success, the GDI font build
+ * (string ids through the replaced ow_string_load,
+ * atoi 0x4F396B sizes, GetDC + EnumFontFamiliesA
+ * with the game callback at 0x48DCC0 probing the
+ * configured face then 0x7943/Verdana/Arial Bold/
+ * Arial, three CreateFontA handles into
+ * 0xA04720..), QSWaveMixSetRoomSize through the
+ * QMIXER IAT slot, the command-line scan (- or /
+ * then G/g to byte 0xF84731, N/n to byte
+ * 0xF84730), then either the intro tail when the
+ * mission name copied from 0x52334D still equals
+ * the string at 0x52334E (the 300-byte movie
+ * templates at 0x529DDC/0x529F08 through the
+ * 0x500764 player gated on 0x4DA52C and both
+ * switch bytes clear, SHELLDB\OUTLOGO.pcx through
+ * the 0x4F3Exx loaders and the 0x48BA44 timed
+ * wait) or the direct mission load (name to
+ * 0xA04608, alloc/read/entities/free, fog from the
+ * world fields like mission_start, units_load
+ * with the never-set local flag byte, ramps, the
+ * oasis04/05/07 remap, mission_run, and the
+ * one-time audio init loop 0..28). Returns the
+ * display error word, else 0 (the intro tail's
+ * ECX residue collapses to 0). The FA265C word
+ * keeps the 0x7B the original carries in ECX
+ * across the ECX-preserving 0x4AE040/0x4B63A8/
+ * 0x4CD22C calls. */
+typedef struct {
+    int32_t *state_slot;      /* 0xA045A4 */
+    int32_t state_obj;        /* 0xA045A8 value */
+    int32_t state_aux;        /* 0xA045AC value */
+    int32_t mml_obj;          /* 0x647048 value */
+    int32_t cmp_obj;          /* 0x64348C value */
+    int32_t *display_slot;    /* 0x135638C */
+    int32_t display_obj;      /* 0x1356390 value */
+    int32_t display_dev;      /* 0x1353B38 value */
+    int32_t *imm_ctx;         /* 0xF8472C */
+    uint32_t *mouse;          /* 0x1355EE0, DirectInput object */
+    const uint32_t *mouse_buttons; /* 0xFA2B4C, 0x4F3A04 result */
+    uint8_t *cd_flag;         /* 0x1285594 */
+    const char *gry_name;     /* 0x523329 */
+    int32_t *sound_word;      /* 0xFA265C */
+    int32_t *sound_zero;      /* 0xFA2668 */
+    int32_t *fonts;           /* 0xA04720, 3 handles */
+    void *const *string_handle_slot; /* 0x12B20F8 */
+    const int32_t *qmfx_slot; /* 0xFA38C8 */
+    const char *name_src;     /* 0x52334D */
+    const char *name_cmp;     /* 0x52334E */
+    uint8_t *flag_n;          /* 0xF84730 */
+    uint8_t *flag_g;          /* 0xF84731 */
+    int32_t net_obj;          /* 0x71BED4 value */
+    int32_t *movie_avail;     /* 0x529DD8 */
+    const uint8_t *movie1_tpl; /* 0x529DDC, 300 bytes */
+    const uint8_t *movie2_tpl; /* 0x529F08, 300 bytes */
+    int32_t pcx_vtbl;         /* 0x526778 value */
+    const char *logo_pcx;     /* 0x52334F */
+    int32_t *logo_done;       /* 0xF8C2D8 */
+    char *mission_name;       /* 0xA04608 */
+    uint8_t *rand_byte;       /* 0xA04635 */
+    const void *startup_ptr;  /* 0x44425C */
+    int32_t setup_obj;        /* 0xA045C8 value */
+    uint8_t *world_struct;    /* 0x64B5FC */
+    uint8_t **g_world;        /* 0x656B48 */
+    char *rpc_path;           /* 0xA04120 */
+    char *gpc_path;           /* 0xA040A0 */
+    uint8_t *byte_f8c2d0;     /* 0xF8C2D0 */
+    int32_t *inited;          /* 0xA043A0 */
+    const int32_t *net_eaa8;  /* 0x71EAA8 */
+    int32_t screen_obj;       /* 0xF84C18 value */
+} ow_loading_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*call0)(uint32_t va);
+    uint8_t *(*world_get)(void);           /* 0x4843D4 */
+    int32_t (*imm_associate)(int32_t hwnd); /* game thunk 0x51D89A */
+    int32_t (*get_dc)(void);
+    void (*enum_fonts)(int32_t hdc, const char *face,
+                       int32_t *found);     /* cb 0x48DCC0 */
+    void (*release_dc)(int32_t hdc);
+    int32_t (*create_font)(int32_t height, int32_t width,
+                           int32_t weight, int32_t charset,
+                           const char *face);
+    void (*delete_object)(int32_t obj);
+    void (*qmfx_room)(int32_t session);    /* IAT 0x1410964 */
+    int32_t (*movie_play)(uint8_t *cfg, int32_t ebx); /* 0x500764 */
+    void (*wait_pair)(int32_t a, int32_t b);          /* 0x48BA44 */
+    void (*fog_range)(float range);                   /* 0x4E7EA8 */
+    void (*fog_factors)(float x, float y, float z);   /* 0x4E7F2C */
+} ow_loading_ops;
+
+int32_t ow_mission_loading_screen(int32_t argc, char **argv,
+                                  const ow_loading_globals *g,
+                                  const ow_loading_ops *ops,
+                                  const ow_string_load_ops *sops);
 
 #endif /* OWHOOK_H */

@@ -230,7 +230,7 @@ An order is the trigger that starts it (−1 for the start), a command and a tar
 | `STRUCTS\NAME.GPC`, `STRUCTS\NAME.RPC` | `sub_48B728` and `mission_loading_screen`; read by `world_load_ramps` (`0x4EC994`) | yes |
 | `MISN\NAME.WF`, `NAME.BFG`, `NAMEd.BFG`, `NAMEf.BFG` | `mission_load_world` | **no**, so presumably optional or Mission Builder leftovers |
 | unit `.dpc`/`.tpc` files | `units_load` (`0x48C6A8`), from `units.ff` or loose `STRUCTS\`, `UNITS\` and `MISN\` folders | yes, in `units.ff` and `structs/` |
-| `misn\NAMEa.txt` (fallback `misn\undefa.txt`) | `mission_load_text` (`0x47916C`) | yes |
+| `misn\NAMEa.txt` (fallback `misn\undefa.txt`) | `mission_run` (`0x47916C`) | yes |
 
 ### Other formats (preliminary)
 

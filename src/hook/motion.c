@@ -145,9 +145,15 @@ static void sample_core(int16_t out[3], int32_t *frame_io,
         frac = (float)(time % ch->ticks_scaled) / divisor;
         nvec = ch->pool + (size_t)next * (size_t)ch->vectors_per_frame * 4;
         if (root_mode) {
-            for (i = 0; i < 3; i++)
-                out[i] = (int16_t)ftrunc((float)nvec[i] * frac +
-                                         (float)vec[i] * (1.0f - frac));
+            for (i = 0; i < 3; i++) {
+                /* Equal endpoints need no interpolation. Rounding the
+                 * weights to float can otherwise drop a unit at wrap. */
+                if (nvec[i] == vec[i])
+                    out[i] = vec[i];
+                else
+                    out[i] = (int16_t)ftrunc((float)nvec[i] * frac +
+                                             (float)vec[i] * (1.0f - frac));
+            }
         } else {
             for (i = 0; i < 3; i++) {
                 int16_t d = wrap_delta((int16_t)(nvec[i] - vec[i]));
@@ -187,8 +193,6 @@ void ow_motion_sample_root(const void *motion, int16_t out[3],
     sample_core(out, &unused_frame, &ch, time, 0, 1, ch.pool, period);
 }
 
-/* motion_load_system (0x415E59). */
-
 static int32_t mot_call(const ow_motion_ops *ops, uint32_t va,
                         int32_t eax, int32_t edx, int32_t ebx,
                         int32_t ecx, int32_t s0)
@@ -203,20 +207,6 @@ static int32_t mot_call(const ow_motion_ops *ops, uint32_t va,
     return ops->call_regs(va, &a);
 }
 
-static int mot_contains(const char *hay, const char *needle)
-{
-    size_t n = strlen(needle), i;
-    if (n == 0)
-        return 1;
-    for (i = 0; hay[i]; i++) {
-        size_t j;
-        for (j = 0; j < n && hay[i + j] == needle[j]; j++)
-            ;
-        if (j == n)
-            return 1;
-    }
-    return 0;
-}
 
 static uint32_t mot_rd32(const uint8_t *p, size_t at)
 {
@@ -230,180 +220,6 @@ static void mot_wr32(uint8_t *p, size_t at, uint32_t v)
     memcpy(p + at, &v, 4);
 }
 
-void ow_motion_load_system(const char *filename,
-                           const ow_motion_globals *g,
-                           const ow_motion_ops *ops)
-{
-    uint8_t mf[0x30];
-    static char line[0x1000];
-    static char word[0x100];
-    int32_t l4a = 0, l4e = 0, l52 = 0, l5a = 0, l5e = 0;
-    int32_t l62 = 0, l66 = 0, l6a = 0, l72 = 0, l76 = 0;
-    int32_t l3a = 0x11111112;
-    int32_t l3e = 0x3FA11111;
-    const char *path = *g->path_src;
-    int32_t idx;
-    memset(mf, 0, sizeof mf);
-    (void)mot_call(ops, 0x4CEE94, (int32_t)(uintptr_t)mf, 0, 0, 1,
-                   (int32_t)(uintptr_t)path);
-    if ((mot_rd32(mf, 0x20) & 3) != 0) {
-        (void)mot_call(ops, 0x4CDE64, (int32_t)(uintptr_t)mf, 0, 0,
-                       0, 0);
-        return;
-    }
-    {
-        int32_t after = mot_call(ops, 0x4CEEFB,
-                                 (int32_t)(uintptr_t)filename, 0x2E,
-                                 0, 0, 0);
-        if (after != 0
-            && mot_contains((char *)(uintptr_t)after, ".bvh"))
-            goto frame_phase;
-    }
-
-    /* word phase (415EBD): ebx word total starts at 0 */
-    {
-        int32_t ebx_total = 0;
-        int32_t ecx_c = 1;
-        l72 = 0;
-        l76 = 0;
-        for (;;) {
-            if (l72 != 0) {
-                if (l4a * ebx_total <= l76)
-                    break;
-                {
-                    int32_t i2;
-                    int32_t base = l4e;
-                    int32_t esi_v = l76;
-                    int32_t edi_v = l76 + 1;
-                    int32_t save_ecx = ecx_c;
-                    for (i2 = 0; i2 < l4a; i2++) {
-                        uint8_t wb[8];
-                        (void)base;
-                        (void)mot_call(
-                            ops, 0x4CEFC4,
-                            (int32_t)(uintptr_t)mf,
-                            (int32_t)(uintptr_t)wb, 0, 0, 0);
-                        esi_v = edi_v;
-                        edi_v = esi_v + 1;
-                        ecx_c += 8;
-                    }
-                    ecx_c = save_ecx;
-                    (void)esi_v;
-                }
-                break;
-            }
-            (void)mot_call(ops, 0x4CF030, (int32_t)(uintptr_t)mf,
-                           (int32_t)(uintptr_t)line, 0, 0, 0);
-        if (mot_contains(line, "Frames:")) {
-            (void)mot_call(ops, 0x4CF124,
-                           (int32_t)(uintptr_t)mf,
-                           (int32_t)(uintptr_t)&l4a, 0, 0, 0);
-            l66 = mot_call(ops, 0x4CF180, l4a * 8, 0, 0, 0, 0);
-            l4e = l66;
-            l62 = mot_call(ops, 0x4CF180, l4a * 4, 0, 0, 0, 0);
-            if (l4a > 0) {
-                int32_t *table = (int32_t *)(uintptr_t)l62;
-                int32_t val = 1 * l76;
-                int32_t k;
-                l6a = 1 * 8;
-                for (k = 0; k < l4a; k++) {
-                    table[k] = val + l66;
-                    val += l6a;
-                }
-            }
-            continue;
-        }
-        if (mot_contains(line, "Time:")) {
-            (void)mot_call(ops, 0x4CEFC4,
-                           (int32_t)(uintptr_t)mf,
-                           (int32_t)(uintptr_t)&l3a, 0, 0, 0);
-            l72 = 1;
-            continue;
-        }
-        if (!mot_contains(line, "CHANNELS"))
-            continue;
-        (void)mot_call(ops, 0x4CF124, (int32_t)(uintptr_t)mf,
-                       (int32_t)(uintptr_t)&l52, 0, 0, 0);
-        ebx_total += l52;
-        }
-    }
-
-frame_phase:
-    {
-        int32_t file = mot_call(
-            ops, 0x4CF513, (int32_t)(uintptr_t)line, 0, 0, 0, 0);
-        int32_t total_frames;
-        (void)file;
-        if (file == 0) {
-            (void)mot_call(ops, 0x4CDE64,
-                           (int32_t)(uintptr_t)mf, 0, 0, 0, 0);
-            return;
-        }
-        total_frames = l4a;
-        for (idx = 0; idx < total_frames; idx++) {
-            const char *stand = NULL;
-            if (mot_contains(filename,
-                             "motion\\bvh30hz\\mstand2.prn")
-                || mot_contains(filename,
-                                "motion\\bvh30hz\\mstand3.prn")
-                || mot_contains(filename,
-                                "motion\\bvh30hz\\fstand2.prn")
-                || mot_contains(filename,
-                                "motion\\bvh30hz\\fstand3.prn")) {
-                /* register-by-name path */
-                (void)mot_call(ops, 0x4CF1B8,
-                               (int32_t)(uintptr_t)mf,
-                               (int32_t)(uintptr_t)word, 0x1000,
-                               0xA, 0);
-                /* walk WORDS via 4CEFC4 into a small buffer and
-                 * register each token at its slot */
-                {
-                    int32_t our_idx = idx;
-                    for (;;) {
-                        int32_t ate;
-                        (void)mot_call(ops, 0x4CEFC4,
-                                       (int32_t)(uintptr_t)mf,
-                                       (int32_t)(uintptr_t)&l3a, 0,
-                                       0, 0);
-                        ate = (l3a & 3) == 0;
-                        l4a++;
-                        (void)mot_call(ops, 0x4CF240,
-                                       (int32_t)(uintptr_t)mf,
-                                       (int32_t)(uintptr_t)&l3a,
-                                       0, l4a, 0);
-                        (void)mot_call(ops, 0x4CDEEC,
-                                       (int32_t)(uintptr_t)word,
-                                       our_idx, 0, 0, 0);
-                        if (ate)
-                            break;
-                        our_idx++;
-                    }
-                }
-                continue;
-            }
-            (void)stand;
-            (void)mot_call(ops, 0x4CF2C8,
-                           (int32_t)(uintptr_t)mf,
-                           (int32_t)(uintptr_t)filename, 1,
-                           (int32_t)(uintptr_t)path, 0);
-            (void)mot_call(ops, 0x4CF2FC,
-                           (int32_t)(uintptr_t)mf, 0, 0, 0, 0);
-            {
-                int32_t f;
-                for (f = 0; f < l52; f++) {
-                    (void)mot_call(ops, 0x4CEFC4,
-                                   (int32_t)(uintptr_t)mf,
-                                   (int32_t)(uintptr_t)&l5e, 0, 0,
-                                   0);
-                }
-            }
-            l5a++;
-        }
-        (void)mot_call(ops, 0x4CF7E5, file, 0, 0, 0, 0);
-        (void)mot_call(ops, 0x4CDE64, (int32_t)(uintptr_t)mf, 0, 0,
-                       0, 0);
-    }
-}
 
 /* motion_read_named (0x415CD8) + skeleton binders. */
 
@@ -563,7 +379,8 @@ void ow_actor_set_skeleton(uint8_t *actor, const uint8_t *table)
     do {
         mot_wr32(dst, 0, 0);
         mot_wr32(dst, 0xC, 0);
-        mot_wr32(dst, 0, mot_rd32(src, 0));
+        /* 0x4157B7 keeps the address so a later bind is visible. */
+        mot_wr32(dst, 0, (uint32_t)(uintptr_t)src);
         src += 4;
         dst += 0x10;
     } while (src != table + 0x48);
@@ -818,4 +635,324 @@ int32_t ow_motion_read_file(const char *name, uint8_t *out,
     (void)mot_call(ops, 0x4CE640, handle, 0, 0, 0, 0);
     mot_finish_named(out, dst, count, end, g);
     return 1;
+}
+
+static int32_t bv_call(const ow_bvh_ops *ops, uint32_t va,
+                       int32_t eax, int32_t edx, int32_t ebx,
+                       int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+static void bv_wrf64(uint8_t *p, int32_t off, double v)
+{
+    memcpy(p + off, &v, 8);
+}
+static double bv_rdf64(const uint8_t *p, int32_t off)
+{
+    double v;
+    memcpy(&v, p + off, 8);
+    return v;
+}
+static void *bv_rdptr(const uint8_t *p, int32_t off)
+{
+    return (void *)(uintptr_t)mot_rd32(p, (size_t)off);
+}
+static int bv_state_ok(const uint8_t *p)
+{
+    const uint8_t *vt = (const uint8_t *)bv_rdptr(p, 0);
+    const uint8_t *q = p + (ptrdiff_t)mot_rd32(vt, 4);
+    return (mot_rd32(q, 0x10) & 3) == 0;
+}
+static int bv_is_stand(const ow_bvh_globals *g, const char *name)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (ow_strcmp(name, g->stand_names[i]) == 0)
+            return 1;
+    return 0;
+}
+
+/* The writer reads three translations and 18 rotation triples.
+ * Keep both the byte count and the row offsets in the CRT's range. */
+static int bv_valid_rows(int32_t n, int32_t width)
+{
+    return width >= 3 + 18 * 3 && n > 0 && n <= INT32_MAX / 8 / width;
+}
+
+/* motion_read_bvh (0x415E54), batch 134 - see owhook.h.
+ * B plays ebp; the stream object starts at B-0x4E and
+ * the token buffer at B-0x11D2, exactly as dumped. */
+void ow_motion_read_bvh(const char *name,
+                        const ow_bvh_globals *g,
+                        const ow_bvh_ops *ops)
+{
+    static uint8_t frame[0x1300];
+    uint8_t *B = frame + 0x11D2;
+    uint8_t *obj = B - 0x4E;
+    uint8_t *sub = B - 0xA;
+    uint8_t *tok = B - 0x11D2;
+    const char *ext;
+    int32_t channels = 0, byteoff = 0, expected = 0;
+
+    if (name == NULL)
+        return;
+    memset(frame, 0, sizeof frame);
+    mot_wr32(B, 0x56, (uint32_t)(uintptr_t)name);
+    mot_wr32(B, 0x4A, 0);
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)obj;
+        a.ebx = (int32_t)(uintptr_t)name;
+        a.ecx = 1;
+        a.stack[0] = *g->open_mode;
+        (void)ops->call_regs(0x4CEE94, &a);
+    }
+    if ((mot_rd32(B, 0x16) & 3) != 0)
+        goto teardown;
+    ext = ow_strrchr(name, '.');
+    if (ext == NULL)
+        goto teardown;
+    if (ow_strcmp(ext, g->ext_bvh) == 0) {
+        mot_wr32(B, 0x76, 0);
+        mot_wr32(B, 0x72, 0);
+        for (;;) {
+            if ((mot_rd32(B, 0x16) & 4) != 0)
+                break;
+            if (mot_rd32(B, 0x72) != 0) {
+                if (expected <= (int32_t)mot_rd32(B, 0x76))
+                    break;
+                (void)bv_call(ops, 0x4CEFC4,
+                              (int32_t)(uintptr_t)sub,
+                              (int32_t)(mot_rd32(B, 0x4E) + byteoff),
+                              0, 0);
+                mot_wr32(B, 0x76, mot_rd32(B, 0x76) + 1);
+                byteoff += 8;
+                continue;
+            }
+            (void)bv_call(ops, 0x4CF030,
+                          (int32_t)(uintptr_t)sub,
+                          (int32_t)(uintptr_t)tok, 0, 0);
+            if (ow_strcmp((const char *)tok,
+                          g->tok_frames) == 0) {
+                int32_t n, step, k;
+                uint8_t *data, *table;
+                (void)bv_call(ops, 0x4CF124,
+                              (int32_t)(uintptr_t)sub,
+                              (int32_t)(uintptr_t)(B + 0x4A),
+                              0, 0);
+                n = (int32_t)mot_rd32(B, 0x4A);
+                if (expected || !bv_valid_rows(n, channels))
+                    goto teardown;
+                expected = n * channels;
+                data = (uint8_t *)(uintptr_t)bv_call(
+                    ops, 0x4CF180, n * channels * 8, 0, 0, 0);
+                mot_wr32(B, 0x66, (uint32_t)(uintptr_t)data);
+                mot_wr32(B, 0x4E, (uint32_t)(uintptr_t)data);
+                table = (uint8_t *)(uintptr_t)bv_call(
+                    ops, 0x4CF180, n * 4, 0, 0, 0);
+                if (!data || !table)
+                    goto teardown;
+                mot_wr32(B, 0x62, (uint32_t)(uintptr_t)table);
+                step = channels * 8;
+                for (k = 0; k < n; k++)
+                    mot_wr32(table, (size_t)k * 4,
+                             (uint32_t)(uintptr_t)(data
+                                                   + k * step));
+            } else if (ow_strcmp((const char *)tok,
+                                 g->tok_time) == 0) {
+                (void)bv_call(ops, 0x4CEFC4,
+                              (int32_t)(uintptr_t)sub,
+                              (int32_t)(uintptr_t)(B + 0x3A),
+                              0, 0);
+                mot_wr32(B, 0x72, 1);
+            } else if (ow_strcmp((const char *)tok,
+                                 g->tok_channels) == 0) {
+                (void)bv_call(ops, 0x4CF124,
+                              (int32_t)(uintptr_t)sub,
+                              (int32_t)(uintptr_t)(B + 0x52),
+                              0, 0);
+                if (expected || mot_rd32(B, 0x52) > (uint32_t)(INT32_MAX - channels))
+                    goto teardown;
+                channels += (int32_t)mot_rd32(B, 0x52);
+            }
+        }
+    } else if (ow_strcmp(ext, g->ext_prn) == 0) {
+        int32_t edi = 0, esi = 0;
+        (void)bv_call(ops, 0x4CF188,
+                      (int32_t)(uintptr_t)sub, 0, 0, 0);
+        for (;;) {
+            int32_t r = bv_call(ops, 0x4CF1B8,
+                                (int32_t)(uintptr_t)sub,
+                                (int32_t)(uintptr_t)tok,
+                                0x1000, 0xA);
+            if (!bv_state_ok((const uint8_t *)(uintptr_t)
+                                 (uint32_t)r))
+                break;
+            (void)bv_call(ops, 0x4CF1E0,
+                          (int32_t)(uintptr_t)(B - 0xD2), edi,
+                          (int32_t)(uintptr_t)tok, 0x1000);
+            esi = edi;
+            for (;;) {
+                int32_t r2 = bv_call(
+                    ops, 0x4CEFC4,
+                    (int32_t)(uintptr_t)(B - 0x8A),
+                    (int32_t)(uintptr_t)(B + 0x32), 0, 0);
+                if (!bv_state_ok((const uint8_t *)(uintptr_t)
+                                     (uint32_t)r2))
+                    break;
+                esi++;
+            }
+            mot_wr32(B, 0x4A, mot_rd32(B, 0x4A) + 1);
+            (void)bv_call(ops, 0x4CF240,
+                          (int32_t)(uintptr_t)sub,
+                          (int32_t)(uintptr_t)(B + 0x7E), 0,
+                          (int32_t)mot_rd32(B, 0x4A));
+            (void)bv_call(ops, 0x4CDEEC,
+                          (int32_t)(uintptr_t)(B - 0xD2), edi,
+                          0, 0);
+            if (!bv_valid_rows((int32_t)mot_rd32(B, 0x4A), esi) ||
+                (channels && esi != channels))
+                goto teardown;
+            channels = esi;
+        }
+        if (!channels)
+            goto teardown;
+        (void)bv_call(ops, 0x4CF2C8,
+                      (int32_t)(uintptr_t)obj,
+                      (int32_t)mot_rd32(B, 0x56), 1,
+                      *g->open_mode);
+        (void)bv_call(ops, 0x4CF2FC,
+                      (int32_t)(uintptr_t)obj,
+                      (int32_t)mot_rd32(B, 0x56), 1,
+                      *g->open_mode);
+        {
+            int32_t n = (int32_t)mot_rd32(B, 0x4A), k;
+            uint8_t *data = (uint8_t *)(uintptr_t)bv_call(
+                ops, 0x4CF180, n * esi * 8, 0, 0, 0);
+            uint8_t *table = (uint8_t *)(uintptr_t)bv_call(
+                ops, 0x4CF180, n * 4, 0, 0, 0);
+            if (!data || !table)
+                goto teardown;
+            expected = n * esi;
+            mot_wr32(B, 0x62, (uint32_t)(uintptr_t)table);
+            for (k = 0; k < n; k++)
+                mot_wr32(table, (size_t)k * 4,
+                         (uint32_t)(uintptr_t)(data
+                                               + k * esi * 8));
+            byteoff = 0;
+            channels = 0;
+            for (;;) {
+                if ((mot_rd32(B, 0x16) & 4) != 0)
+                    break;
+                if (channels >= n * esi)
+                    break;
+                (void)bv_call(ops, 0x4CEFC4,
+                              (int32_t)(uintptr_t)sub,
+                              (int32_t)(uintptr_t)(data + byteoff),
+                              0, 0);
+                channels++;
+                byteoff += 8;
+            }
+        }
+        {
+            static const double frame_time =
+                0.03333333333333333287074040639475647;
+            bv_wrf64(B, 0x3A, frame_time);
+        }
+    }
+    (void)bv_call(ops, 0x4CF2C8, (int32_t)(uintptr_t)obj,
+                  0, 0, 0);
+    if (!expected || byteoff != expected * 8 || (mot_rd32(B, 0x16) & 3))
+        goto teardown;
+    if ((int32_t)mot_rd32(B, 0x4A) > 0) {
+        int32_t n = (int32_t)mot_rd32(B, 0x4A), i, j;
+        for (i = 0; i < n; i++) {
+            uint8_t *row = (uint8_t *)bv_rdptr(
+                (const uint8_t *)(uintptr_t)mot_rd32(B, 0x62),
+                i * 4);
+            for (j = 0; j < 3; j++)
+                bv_wrf64(row, j * 8,
+                         bv_rdf64(row, j * 8) * *g->k_794);
+        }
+    }
+    {
+        const char *bs = ow_strrchr(name, '\\');
+        const char *base = bs ? bs + 1 : name;
+        char *out = (char *)(B - 0x1D2);
+        int32_t f;
+        if (ext <= base || ext - base > 0x100 - 4 || strchr(base, '/'))
+            goto teardown;
+        memcpy(out, base, (size_t)(ext - base));
+        memcpy(out + (ext - base), ".mc", 4);
+        f = bv_call(ops, 0x4CF513,
+                    (int32_t)(uintptr_t)out,
+                    (int32_t)(uintptr_t)g->mode_wb, 0, 0);
+        mot_wr32(B, 0x6E, (uint32_t)f);
+        if (f == 0)
+            goto teardown;
+        if (bv_is_stand(g, name)) {
+            int32_t n = (int32_t)mot_rd32(B, 0x4A);
+            mot_wr32(B, 0x4A,
+                     (uint32_t)((n - (n >> 31)) >> 1));
+            (void)bv_call(ops, 0x4CF5FF,
+                          (int32_t)(uintptr_t)(B + 0x4A), 4,
+                          1, f);
+            mot_wr32(B, 0x4A, (uint32_t)n);
+        } else {
+            (void)bv_call(ops, 0x4CF5FF,
+                          (int32_t)(uintptr_t)(B + 0x4A), 4,
+                          1, f);
+        }
+        mot_wr32(B, 0x5A, 0);
+        while ((int32_t)mot_rd32(B, 0x5A)
+               < (int32_t)mot_rd32(B, 0x4A)) {
+            uint8_t *row = (uint8_t *)bv_rdptr(
+                (const uint8_t *)(uintptr_t)mot_rd32(B, 0x62),
+                (int32_t)mot_rd32(B, 0x5A) * 4);
+            int16_t trip[3];
+            int32_t s;
+            trip[0] = (int16_t)(int32_t)(bv_rdf64(row, 0)
+                                         * *g->k_79c
+                                         * *g->k_7a4);
+            trip[1] = (int16_t)(int32_t)(bv_rdf64(row, 8)
+                                         * *g->k_79c
+                                         * *g->k_7a4);
+            trip[2] = (int16_t)(int32_t)(bv_rdf64(row, 0x10)
+                                         * *g->k_79c
+                                         * *g->k_7a4);
+            memcpy(B + 0x42, trip, 6);
+            (void)bv_call(ops, 0x4CF5FF,
+                          (int32_t)(uintptr_t)(B + 0x42), 8,
+                          1, f);
+            for (s = 0; s != 0x1B0; s += 0x18) {
+                trip[0] = (int16_t)(int32_t)(
+                    -bv_rdf64(row, s + 0x20) * *g->k_7ac
+                    * *g->k_7b4);
+                trip[1] = (int16_t)(int32_t)(
+                    -bv_rdf64(row, s + 0x28) * *g->k_7ac
+                    * *g->k_7b4);
+                trip[2] = (int16_t)(int32_t)(
+                    -bv_rdf64(row, s + 0x18) * *g->k_7ac
+                    * *g->k_7b4);
+                memcpy(B + 0x42, trip, 6);
+                (void)bv_call(ops, 0x4CF5FF,
+                              (int32_t)(uintptr_t)(B + 0x42),
+                              8, 1, f);
+            }
+            if (bv_is_stand(g, name))
+                mot_wr32(B, 0x5A, mot_rd32(B, 0x5A) + 1);
+            mot_wr32(B, 0x5A, mot_rd32(B, 0x5A) + 1);
+        }
+        (void)bv_call(ops, 0x4CF7E5, f, 0, 0, 0);
+    }
+teardown:
+    (void)bv_call(ops, 0x4CDE64, (int32_t)(uintptr_t)obj, 0,
+                  0, 0);
 }
