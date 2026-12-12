@@ -3,6 +3,9 @@
  * Exit code is the number of failed checks. */
 #include "owhook.h"
 #include <stdio.h>
+#ifdef __WATCOMC__
+#include <float.h>
+#endif
 #include <string.h>
 
 static int failures;
@@ -84,9 +87,10 @@ static void skel_cases(void)
         *(int32_t *)(stab + i * 4) = 100 + i;
     memset(actor, 0x5A, sizeof actor);
     ow_actor_set_skeleton(actor, stab);
-    expect_i("actor slot0", *(const int32_t *)(actor + 0), 100);
+    expect_i("actor slot0", *(const int32_t *)actor,
+             (int32_t)(uintptr_t)stab);
     expect_i("actor slot17", *(const int32_t *)(actor + 17 * 0x10),
-             117);
+             (int32_t)(uintptr_t)(stab + 17 * 4));
     expect_i("actor slot c zero",
              *(const int32_t *)(actor + 0xC), 0);
 }
@@ -292,8 +296,8 @@ static void mot_read_cases(void)
         mr_bind_calls = 0;
         ow_skeleton_bind_b(recb, 0x96, tabs, &mr_ops);
         expect_i("skel bind b slot",
-                 (int32_t)mr_rd32(tabs, 0),
-                 (int32_t)mr_rd32(recb, 0));
+                 (int32_t)mr_rd32(recb, 0),
+                 (int32_t)(uintptr_t)(tabs + 4 * 0x4C));
         expect_i("skel bind b clear",
                  (int32_t)mr_rd32(recb, 0x130), 0);
     }
@@ -452,7 +456,7 @@ static void play_cases(void)
 
 /* ---- motion_apply / ended / read_file cases ---- */
 static int32_t ap_tab[1024];
-static uint8_t ap_node[8];
+static uint8_t ap_node[0x4C];
 static uint8_t ap_child[0x40];
 
 static void apply_cases(void)
@@ -515,8 +519,12 @@ static void apply_cases(void)
     memset(mp_actor, 0, sizeof mp_actor);
     memset(ap_node, 0, sizeof ap_node);
     memset(ap_child, 0x5A, sizeof ap_child);
-    mr_wr32(ap_node, 0, (uint32_t)(uintptr_t)ap_child);
-    mr_wr32(mp_actor, 0, (uint32_t)(uintptr_t)ap_node);
+    /* The actor can bind before the mesh supplies its transform node. */
+    ow_actor_set_skeleton(mp_actor, ap_node);
+    ap_child[0] = 5;
+    ap_child[0x34] = 1;
+    ap_child[0x35] = 0;
+    ow_skeleton_add_node(ap_node, ap_child);
     *(int16_t *)(mp_actor + 0x120) = 111;
     *(int16_t *)(mp_actor + 0x122) = -222;
     *(int16_t *)(mp_actor + 0x124) = 333;
@@ -618,6 +626,25 @@ int main(void)
         /* wraps frame 2 -> frame 0 with frac (5 mod 2)/(5-2) = 1/3:
          * x 2000*2/3 = 1333, y -1000*2/3 + 100/3 = -633, z -2000/3 = -666 */
         expect3("root wrap lerp", out, 1333, -633, -666);
+
+        /* At the last tick, a constant axis stays constant even
+         * when the loop fraction (1/269) is not exact in binary. */
+        {
+            static int16_t flat[136 * 4];
+#ifdef __WATCOMC__
+            unsigned saved = _control87(0, 0);
+            _control87(_RC_CHOP, _MCW_RC);
+#endif
+            flat[0] = flat[135 * 4] = 128;
+            flat[1] = flat[135 * 4 + 1] = -128;
+            root[0] = 136;
+            root[3] = (int32_t)(uintptr_t)flat;
+            ow_motion_sample_root(motion_buf, out, 271, 271);
+#ifdef __WATCOMC__
+            _control87(saved, _MCW_RC);
+#endif
+            expect3("root steady wrap", out, 128, -128, 0);
+        }
     }
 
     mot_read_cases();

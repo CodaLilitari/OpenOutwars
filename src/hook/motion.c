@@ -145,9 +145,15 @@ static void sample_core(int16_t out[3], int32_t *frame_io,
         frac = (float)(time % ch->ticks_scaled) / divisor;
         nvec = ch->pool + (size_t)next * (size_t)ch->vectors_per_frame * 4;
         if (root_mode) {
-            for (i = 0; i < 3; i++)
-                out[i] = (int16_t)ftrunc((float)nvec[i] * frac +
-                                         (float)vec[i] * (1.0f - frac));
+            for (i = 0; i < 3; i++) {
+                /* Equal endpoints need no interpolation. Rounding the
+                 * weights to float can otherwise drop a unit at wrap. */
+                if (nvec[i] == vec[i])
+                    out[i] = vec[i];
+                else
+                    out[i] = (int16_t)ftrunc((float)nvec[i] * frac +
+                                             (float)vec[i] * (1.0f - frac));
+            }
         } else {
             for (i = 0; i < 3; i++) {
                 int16_t d = wrap_delta((int16_t)(nvec[i] - vec[i]));
@@ -373,7 +379,8 @@ void ow_actor_set_skeleton(uint8_t *actor, const uint8_t *table)
     do {
         mot_wr32(dst, 0, 0);
         mot_wr32(dst, 0xC, 0);
-        mot_wr32(dst, 0, mot_rd32(src, 0));
+        /* 0x4157B7 keeps the address so a later bind is visible. */
+        mot_wr32(dst, 0, (uint32_t)(uintptr_t)src);
         src += 4;
         dst += 0x10;
     } while (src != table + 0x48);

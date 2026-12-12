@@ -178,6 +178,17 @@ int main(void)
     expect_str("idFA1 word5 71c", logbuf, want);
     node[4] = 0;
 
+    /* Only the middle id enters at the call, leaving EAX intact. */
+    {
+        int id;
+        for (id = 0x1770; id <= 0x1784; id += 10) {
+            run(id);
+            sprintf(want, "490388:%d,0,0,0,0,0;4726d8:%d,%d,0,0,0,0;",
+                    (int)na, id, (int)na);
+            expect_str("HUD node id and pointer", logbuf, want);
+        }
+    }
+
     /* no-op ranges */
     run(0);
     sprintf(want, "490388:%d,0,0,0,0,0;", (int)na);

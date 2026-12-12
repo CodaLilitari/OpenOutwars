@@ -168,13 +168,20 @@ scaled ticks â€” the replacement reads its own stored frame there, the one
 known divergence, in a regime (speed divisor above 16) the shipped game
 may never enter.
 
-**Tested:** offline (`test_motion.exe`) â€” frame/halfway/wrap/clamp
-sampling on a synthetic 3-frame channel, shortest-arc midpoints, both
-blend paths including the 349-not-350 truncation, and the root's plain
-lerp, negative-time averaging and wrap fraction â€” all pass. Live: all
-three hooks install and the game stays healthy, but like entries 2â€“4 the
-shell produces no motion calls to count in 20 s, so the shadow verdict
-is still to collect in a session that reaches gameplay.
+**Tests** in `test_motion.c` cover frame selection, midpoints,
+shortest-arc blending, root averages and the wrap fraction.
+At time and period 271 the root fraction is 1/269. The old
+weighted sum could change a constant 128 to 127. The sampler
+now returns an unchanged axis directly for equal endpoints.
+The fixture checks both signs under Watcom's chop mode.
+
+The hook thunk moves the blend factor into ECX for the C
+adapter. For the comparison call, the GOG routine still needs
+that word on the stack (`0x415090`, `ret 4` at `0x41511C`).
+A direct four-register call unbalanced the stack. The adapter
+now passes the bits in `stack[0]` through `ow_regs9_neutral`.
+See `test_regs.c` and the [interactive check](handoff.md#interactive-single-player-check)
+for the separate comparison using the original motion driver.
 
 ## 4. The vec batch â€” `0x4C52BC`â€¦`0x4C63DC`
 
@@ -807,9 +814,12 @@ fallthrough arms were then spot-checked by hand.
 id-1 one-shot, part chains with their field writes, trampoline
 families, the `0x431DA0` byte write, plain and sound-fed spawns
 including the sign-extended lookup result, the `0xFA1`
-word-conditional spawn, and no-op ids. Live: installs, and the
-entry-19/21/22 walks now end in replacement code at every
-level; actual environment callbacks remain gameplay-gated.
+word-conditional spawn and no-op ids. `test_envcb.c` checks
+the node pointer and distinct ids 6000, 6010 and 6020. At
+`0x4215A6` the 6010 branch enters `0x421454` directly, so
+`0x4726D8` receives 6010 in EAX. Entering at `0x42144F`
+instead overwrote it with 6000. Only 6010 reaches `0x44272E`
+to fill the 42 icon descriptors at HUD +0x194C.
 
 ## 24. The structure-part pool â€” `0x4CC988`, `0x4CC850`, `0x4CC83C`, `0x4CC9D0`, `0x4CCA30`, `0x435970`, `0x4843DC`
 
@@ -948,19 +958,20 @@ them in the scratch block â€” a deliberate divergence.
 `ow_unit_orders_parse`), globals in `ow_entities_globals`, the six
 game calls (`unit_get`, `unit_create`, side-ops, the three object
 spawns, `pickup_create`, finalize) as ops; orders also hooked
-standalone at `0x4829C8`. One deliberate divergence: the name copy
-into the unit is capped at 31 chars exactly as the game's forced
-NUL does, but through an explicit `name[31] = 0`.
+standalone at `0x4829C8`. The name copy into the unit is capped
+at 31 chars through an explicit `name[31] = 0`. The player path
+also consumes orders into scratch on a failed create, keeping
+the stream aligned and avoiding a lookup of unit -1.
 
 **Tested:** offline synthetic bodies covering solo and player-
 spawn units, a player_start object, order kinds 0 and 3, and the
 pickup ranges; and by corpus: the dump's counts, creates,
 pickups, kind-6 tally and first records of every table match
 `tools/mis_tool.py`'s independent decode on all shipped `.mis`
-files (876 units, 1252 orders). Live: installs and the game stays
-up at the shell; an actual mission load is gameplay-gated. The
-parser is now fully replaced; `mission_start` (`0x48B728`) is the
-next mission-side function.
+files (876 units, 1252 orders). The failure fixtures cover both
+creation paths and check that pickups remain aligned. See the
+[interactive check](handoff.md#interactive-single-player-check)
+for a normal launch of `ia01`.
 
 ## 28. `mission_start` â€” `0x48B728`
 
@@ -1478,14 +1489,22 @@ type-id table in the entry compare chain, squad size clamped
 to 1..5, side/formation bytes, a rand word at +0xE0, the
 position duplicated at +0x24/+0x48 and angle words at +0x60
 through `angles_to_matrix`. Types â‰¤ 0 skip to the epilogue and
-fail there. Each squad member then runs: on the player path a
-sub-dispatch (jump table `0x412C98` on
-`(entry[1]&1) + 2*(i8)entry[2]`) reseeds the working type from
-the walking type-table cursor (0xA04634 + 0x1C stride, health
-seeds 0x64..0x190); `unit_spawn_pos`, `0x452CAC` (its return
-is the member's live-table index; member 0's low word lands at
-unit +0x3C), the vtable +0x14 call, `0x412B84` on the player
-path, and the per-type weapon setup â€” `0x453608` pairs from
+fail there. Player members index the jump table at `0x412C98`
+with `(entry[1]&1) + 2*(i8)entry[2]` using entries at
+`0xA04634 + (member+1)*0x1C`. The unsigned check at
+`0x413533` maps out-of-range indices to type 0x64. Formation
+offsets start at 1 for player members and 0 for others.
+
+At `0x41356A` through `0x41359F`, `0x452CAC` gets the type
+in EAX, signed side in EDX, parent index in EBX, position
+pointer in ECX and a pointer to three copied 16-bit angles
+on the stack. Its first return value supplies the word at
+unit +0x3C. Passing parent zero on the stack instead caused
+a null read at `0x452D15` on the first unit in `ia01`.
+The live object's vtable call at `0x4135CD` takes the parent
+in EDX and member in EBX. Player setup calls `0x412B84` and
+jumps to the next member at `0x4135E7`. Other members use
+the per-type setup with `0x453608` pairs from
 the table extracted below, the `0x49F2E0` rand-choice
 sequences for the eight marine types, and four ammo-indexed
 variants (ebx 0x17/0x19/0x1A). The epilogue fails (clearing
@@ -1500,13 +1519,18 @@ live with the session scratch). Documented divergences: the
 weapon dispatch's ESI/ECX distinction collapses (both hold the
 member's live record at that point), and the formation helper
 is the already-replaced `ow_unit_spawn_pos`, now shared under
-the create ops.
+the create ops. The replacement rejects invalid member
+indices before indexing the live table or calling through
+a null pointer (see the -1 return at `0x452CCD`). If player
+creation fails, the entity parser consumes orders into
+scratch space without looking up unit -1. This guard does
+not undo earlier members if a later member fails.
 
-**Tested:** offline: a generic two-member squad (record
-fields, first-member word, wake bytes, generic weapon pair
-log), the full-table refusal, and a marine through the player
-path (class 20 stays after the health reseed). Live:
-installs; spawning is gameplay-gated.
+**Tests** in `test_mission.c` check two-member formations,
+register and stack arguments, class, callback indices, the
+player-only path and fallback, wake bytes, capacity and
+failed creation. The [interactive check](handoff.md#interactive-single-player-check)
+starts with Single Mission in the original game.
 
 ## 43. `motion_load_system` â€” `0x415E59` (newly mapped)
 
@@ -1578,13 +1602,14 @@ Live: installs; motion loads are gameplay-gated.
     `table[word(node+0x34) - 1]` when its opcode byte is 5
     and always raises the table's +0x48 flag; the adjacent
     unnamed zeroing routine was mapped as `skeleton_clear`;
-    actor_set_skeleton copies the 18 skeleton-table pointers
-    into an actor's 0x10-stride channel slots, zeroing each
-    slot's +0xC first. `skeleton_bind_b` now calls the core
-    directly instead of the game entry. Covered by the
-    skeleton cases in `test_motion.c`; verified live: the
-    game boots to the shell with all three hooks installed
-    (they fire during motion setup past the shell).
+    `actor_set_skeleton` stores the addresses of all 18
+    table entries in the actor's 0x10-stride slots and
+    clears each +0xC. At 0x4157B7 it stores EDX itself.
+    At 0x415A5D and 0x415A63 the game follows the slot
+    to the entry and then to the current transform node.
+    Copying the initial contents lost later bindings.
+    `test_motion.c` now binds an empty table, adds the
+    root later and checks both matrix and root writes.
 
 46. **`motion_load` (0x414F30), `motion_set_start`
     (0x414E88), `motion_start` (0x4157C8) and
@@ -2126,7 +2151,10 @@ Live: installs; motion loads are gameplay-gated.
     arithmetic (step 128, ratio 2, positions),
     finish's seeding, layout results, +0x268 and the
     single 0x4F466C call with EAX = the nonzero
-    field, set_rect's rect store and reused tail
+    field and all three color bytes set to 0xFF.
+    The call at 0x48AC46 passes DL, BL and CL. The
+    old adapter omitted BL, read at 0x4F4671. Other
+    cases check set_rect's rect store and reused tail
     without the +0x268 write, set_27c, and
     textbox_finish's latch (second call leaves the
     inset alone while +0x2FC follows the head) with
@@ -2238,32 +2266,28 @@ Live: installs; motion loads are gameplay-gated.
     +0x94/+0x98/+0x9C/+0xA0/+0x8C/+0x90; INVISIBLE
     (0x4A) clears +0xC4 and DISABLED (0x4B) sets byte
     +4 and +0xC8, neither reading a token.
-    FOCUS_RECTANGLE (0x25) and HOTSPOTRECT (0x40) read
-    four ints and build the (x,y), (x,y+h), (x+w,y+h),
-    (x+w,y) point set at +0x58 - 0x25 setting
-    +0x34 = 4 and +0xD0 = 1, 0x40 setting +0x88 = 1
-    and +0x30 = 4 with a second identical copy plus
-    +0x34 = 4 only when +0xD0 was clear on entry.
-    HOTSPOT (0x3F) and FOCUS_AREA (0x26) share the
-    comma-separated pair loop (fgetc peek, ungetc, a
-    sacrificial read_token eating the comma) into
-    +0x38.., differing in tails: 0x3F writes count to
-    +0x30 with +0x88 = 1, 0x26 writes count to +0x34
-    and reads one more int to +0x94. Everything else
-    returns 0 unread. Reads run through the existing
-    read_token/atoi cores over the game stream.
+    HOTSPOT (0x3F) and HOTSPOTRECT (0x40) put the hit
+    polygon at +0x38 with count +0x30 and +0x88 = 1
+    (0x493B6C and 0x49405C). Hit testing reads that
+    count and those points at 0x490E73 and 0x490E8F.
+    FOCUS_AREA (0x26) and FOCUS_RECTANGLE (0x25) use
+    +0x58 and count +0x34 (0x493DA9 and 0x493CA7).
+    Rectangles store (x,y), (x,y+h), (x+w,y+h),
+    (x+w,y). FOCUS_RECTANGLE sets +0xD0. HOTSPOTRECT
+    also supplies focus if +0xD0 is clear (0x494083).
+    The two polygon forms read comma-separated pairs,
+    with a trailing integer to +0x94 for FOCUS_AREA.
+    The replacement consumes excess pairs but keeps
+    only four to avoid overwriting adjacent fields.
+    Unknown keywords return 0 without reading input.
 
-    **Tested:** `test_spt.c` drives the parser over
-    the fake stream for every dispatch shape:
-    location/dimensions pairs, directional and NEXT
-    singles (including a negative), INVISIBLE proving
-    no token is consumed, DISABLED, two unhandled ids
-    returning 0, the hotspot loop over "1 2, 3 4"
-    (pairs at +0x38 with count/flag), focus_area's
-    count-at-+0x34 form with its trailing int, and
-    both rectangle builders' full point sets. Live:
-    hook installs and the game stays at the shell for
-    25s (the parser runs as shell screens load).
+    **Tests** in `test_spt.c` include distinct mouse
+    and keyboard polygons, default focus, explicit
+    focus followed by a different hotspot, bounded
+    pair counts and a trailing integer. On the first
+    mission briefing, clicking Continue returned
+    control 101 (Back) with the hit corners missing.
+    Restoring those corners opened the hangar.
 
 63. **`spt_load_picture` (0x490650) and
     `spt_parse_pictures` (0x4936D8)** - replaced in
@@ -2276,9 +2300,15 @@ Live: installs; motion loads are gameplay-gated.
     operator_new (0x4D91AC by VA; .pcx 0xB8 bytes
     class 0x526778, .tim 0x54 class 0x527160), runs
     the ctor at 0x4F3EA0, stamps the class at +0x34,
-    stores the object and calls vtable[1](obj, path)
-    through ops; unknown extensions return 1 without
-    storing. On a failed allocation the store still
+    stores the object and calls vtable[1](obj, path, 0).
+    Both entries (0x52677C and 0x527164) point to
+    0x4F3EE0. The caller clears EBX at 0x4906EC, and
+    the callee saves BL at 0x4F3EEB. Zero selects the
+    file read at 0x4F3F49. A nonzero byte selects the
+    in-memory path, which left the shell artwork missing
+    when the adapter omitted that argument. Unknown
+    extensions return 1 without storing.
+    On a failed allocation the store still
     happens and the vcall is skipped, where the
     original dereferences NULL+0x34 (documented
     divergence, as in #56). parse_pictures reads up
@@ -2290,15 +2320,11 @@ Live: installs; motion loads are gameplay-gated.
     the binary) and flag 1, slots at picset+0.. and
     flags at +0x10...
 
-    **Tested:** `test_spt.c` (now also linking
-    crt.obj for ow_strcmp/ow_strrchr) covers the
-    .pcx path end to end (allocation size, class
-    stamp, store, vcall path ".\\a.pcx"), unknown
-    extension returning 1 with the slot untouched,
-    empty name returning 0, and a "#2, b.tim" parse
-    mixing a table reference with a loaded .tim.
-    Live: both hooks install and the game stays at
-    the shell for 25s.
+    **Tests** in `test_spt.c` verify file mode and
+    paths for both extensions, the class stamps, a
+    table reference beside a TIM, unknown extensions
+    and an empty name. The [interactive check](handoff.md#interactive-single-player-check)
+    compares the rendered menus with the GOG game.
 
 64. **`spt_parse_button_attrs` (0x49455C) and
     `spt_parse_toggle_attrs` (0x494738)** - replaced
@@ -2935,8 +2961,9 @@ Live: installs; motion loads are gameplay-gated.
     They now save the outer EBX and ECX before loading the nested
     call's arguments and restore them after resetting ESP.
     `test_regs.c` links the DLL's `regs.obj` and checks register
-    values, ESP and argument delivery for `ret`, `ret 20` and
-    `ret 40`. All five cases failed the EBX check before this change.
+    values, ESP and argument delivery for `ret`, `ret 4`, `ret 20`
+    and `ret 40`. All five original cases failed the EBX check
+    before this change. The sixth covers the blend factor.
     **Tested:** a %TEMP% probe (verbatim proc extracted
     from thunks.asm, asm callees ending ret / ret 4 /
     ret 20 with an ESI/EDI/EBP-clobbering third) shows

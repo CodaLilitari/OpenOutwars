@@ -730,6 +730,16 @@ void ent_cases(void)
     expect_i("ent mp unit a5", ent_unit[0xA5], 1);
     expect_i("ent mp player count", *EG.player_count, 1);
     expect_i("ent mp finalize", ent_finalize, 1);
+    setup_globals();
+    ent_setup();
+    eg_bytes[13203] = 1;
+    build_body_f(0x3A, 0x1234);
+    net_on = 1;
+    ent_create_ret = -1;
+    expect_i("ent mp create failed",
+             ow_mission_load_entities(mis, &G, &EG, &ent_ops), 1);
+    expect_i("ent mp fail no unit", ent_unit[0xA5], 0);
+    expect_i("ent mp fail pickups aligned", ent_pickups, 1);
     net_on = 0;
 
     /* player_start object (0xAF1): recorded, not spawned */
@@ -1859,6 +1869,9 @@ static int32_t uc_count, uc_tcount;
 static uint8_t uc_types[8 * 0x1C];
 static ow_create_globals UCG;
 static int uc_member_seq;
+static int32_t uc_types_seen[8], uc_side_seen[8], uc_parent_seen[8];
+static int32_t uc_pos_seen[8][3];
+static uint16_t uc_angles_seen[8][3];
 
 static int32_t uc_regs(uint32_t va, ow_cb_args *a)
 {
@@ -1870,8 +1883,23 @@ static int32_t uc_regs(uint32_t va, ow_cb_args *a)
         out[2] = 2;
         return 0;
     }
-    if (va == 0x452CAC)
-        return uc_member_seq++;
+    if (va == 0x452CAC) {
+        int m = uc_member_seq++;
+        if (m < 0 || m >= 8)
+            return -1;
+        uc_types_seen[m] = a->eax;
+        uc_side_seen[m] = a->edx;
+        uc_parent_seen[m] = a->ebx;
+        expect_i("uc position pointer", a->ecx != 0, 1);
+        expect_i("uc angles pointer", a->stack[0] != 0, 1);
+        if (a->ecx && a->stack[0]) {
+            memcpy(uc_pos_seen[m], (const void *)(uintptr_t)a->ecx,
+                   sizeof uc_pos_seen[m]);
+            memcpy(uc_angles_seen[m], (const void *)(uintptr_t)a->stack[0],
+                   sizeof uc_angles_seen[m]);
+        }
+        return m;
+    }
     if (va == 0x4C5DB0) {
         strcat(logbuf, "c:4c5db0,P,P;");
         return 0;
@@ -1882,11 +1910,11 @@ static int32_t uc_regs(uint32_t va, ow_cb_args *a)
     return 0;
 }
 static int32_t uc_rand(void) { return 0; }
-static void uc_vcall(const uint8_t *live, int32_t parent)
+static void uc_vcall(const uint8_t *live, int32_t parent, int32_t member)
 {
     char t[64];
-    sprintf(t, "vc:%d,%d;",
-            (int)((live - uc_live) / 0xE8), (int)parent);
+    sprintf(t, "vc:%d,%d,%d;",
+            (int)((live - uc_live) / 0xE8), (int)parent, (int)member);
     strcat(logbuf, t);
 }
 static const ow_create_ops uc_ops = { uc_regs, uc_rand, uc_vcall };
@@ -1922,22 +1950,48 @@ void uc_cases(void)
              (int16_t)get32(uc_live, 0x3C), 0);
     expect_i("uc wake byte", uc_live[0x169], 1);
     expect_str("uc weapon log", logbuf,
-               "c:4c5db0,P,P;vc:0,0;c:453608,24,0;c:453608,-1,1;"
-               "vc:1,0;c:453608,24,0;c:453608,-1,1;");
+               "c:4c5db0,P,P;vc:0,0,0;c:453608,24,0;c:453608,-1,1;"
+               "vc:1,0,1;c:453608,24,0;c:453608,-1,1;");
+    expect_i("uc first type", uc_types_seen[0], 0x123);
+    expect_i("uc side", uc_side_seen[1], 1);
+    expect_i("uc first x", uc_pos_seen[0][0], 10);
+    expect_i("uc second x", uc_pos_seen[1][0], 20);
+    expect_i("uc second y", uc_pos_seen[1][1], 21);
+    expect_i("uc second z", uc_pos_seen[1][2], 32);
+    expect_i("uc angles", memcmp(uc_angles_seen[0], ang, sizeof ang), 0);
     /* full table refuses */
     uc_count = 0x40;
     expect_i("uc full",
              ow_unit_create(5, 2, 0, 0x123, 1, 2, pos, ang, 9,
                             &UCG, &uc_ops),
              -1);
-    /* marine through the player path: class 20 + F2E0 calls */
+    /* Player types use a separate setup path and one-based placement. */
     logbuf[0] = '\0';
-    uc_count = 0;
+    uc_count = 1;
+    uc_types[0x1C + 2] = 2;
+    uc_types[0x38 + 2] = 0xFF;
     expect_i("uc marine ret",
-             ow_unit_create(0, 1, 1, 0x64, 1, 2, pos, ang, 9,
+             ow_unit_create(0, 2, 1, 0x64, 0xFE, 2, pos, ang, 9,
                             &UCG, &uc_ops),
-             0);
-    expect_i("uc marine class", uc_live[0x38], 20);
+             1);
+    expect_i("uc marine class", uc_live[0xE8 + 0x38], 20);
+    expect_i("uc player type", uc_types_seen[2], 0xC8);
+    expect_i("uc player fallback", uc_types_seen[3], 0x64);
+    expect_i("uc signed side", uc_side_seen[2], -2);
+    expect_i("uc parent", uc_parent_seen[2], 1);
+    expect_i("uc player x", uc_pos_seen[2][0], 20);
+    expect_i("uc player next x", uc_pos_seen[3][0], 30);
+    expect_i("uc next angles", memcmp(uc_angles_seen[3], ang, sizeof ang), 0);
+    expect_str("uc player setup only", logbuf,
+               "c:4c5db0,P,P;vc:2,1,0;c:412b84,0,0;vc:3,1,1;c:412b84,0,1;");
+    logbuf[0] = '\0';
+    uc_member_seq = -1;
+    expect_i("uc no live slot",
+             ow_unit_create(1, 1, 0, 0x123, 0, 0, pos, ang, 9,
+                            &UCG, &uc_ops), -1);
+    expect_i("uc parent inactive", uc_live[2 * 0xE8 + 0x40], 0);
+    expect_i("uc count unchanged", uc_count, 2);
+    expect_str("uc no dispatch", logbuf, "c:4c5db0,P,P;");
 }
 
 /* ---- player_set_field / mission_end_queue cases ---- */

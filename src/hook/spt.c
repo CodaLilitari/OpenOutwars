@@ -359,17 +359,6 @@ uint8_t *ow_textbox_ctor(uint8_t *record, uint32_t control_vtable,
     return record;
 }
 
-static int32_t spt_call3(const ow_spt_ctor_ops *ops, uint32_t va,
-                         int32_t eax, int32_t edx, int32_t ecx)
-{
-    ow_cb_args a;
-    memset(&a, 0, sizeof a);
-    a.eax = eax;
-    a.edx = edx;
-    a.ecx = ecx;
-    return ops->call_regs(va, &a);
-}
-
 static void spt_indirect2(const ow_spt_ctor_ops *ops, const void *arg0,
                           const void *arg1)
 {
@@ -752,8 +741,13 @@ void ow_scrollbar_finish(uint8_t *record,
              (uint32_t)(spt_s32(record, 0x244) + 2));
     for (at = 0; at < 0x10; at += 4) {
         uint32_t v = spt_rd32(record, at + 0x204);
-        if (v != 0)
-            (void)spt_call3(ops, 0x4F466C, (int32_t)v, 0xFF, 0xFF);
+        if (v != 0) {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)v;
+            a.edx = a.ebx = a.ecx = 0xFF; /* white color key, 0x48AC40 */
+            (void)ops->call_regs(0x4F466C, &a);
+        }
     }
 }
 
@@ -885,16 +879,20 @@ static int32_t ca_read_pairs(uint8_t *record, int32_t final_field,
                              const ow_spt_stream_ops *ops,
                              void *stream, char *buf)
 {
-    int32_t pairs[64][2];
+    uint8_t *points = record + (final_field >= 0 ? 0x58 : 0x38);
     int32_t count = 0;
     int32_t done = 0;
-    int32_t i;
     while (!done) {
         int32_t c;
         uint8_t saved;
-        pairs[count][0] = ca_read_int(ctable, ops, stream, buf);
-        pairs[count][1] = ca_read_int(ctable, ops, stream, buf);
-        count++;
+        int32_t x = ca_read_int(ctable, ops, stream, buf);
+        int32_t y = ca_read_int(ctable, ops, stream, buf);
+        /* Consume extra pairs without overwriting the next control field. */
+        if (count < 4) {
+            spt_wr32(points, (size_t)count * 8, (uint32_t)x);
+            spt_wr32(points, (size_t)count * 8 + 4, (uint32_t)y);
+            count++;
+        }
         c = ops->getc_fn(stream);
         saved = (uint8_t)c;
         if ((c & 0xFF) == 0 || (c & 0xFF) == 0xFF) {
@@ -907,10 +905,6 @@ static int32_t ca_read_pairs(uint8_t *record, int32_t final_field,
                 done = 1;
         }
     }
-    for (i = 0; i < count; i++) {
-        spt_wr32(record, 0x38 + (size_t)i * 8, (uint32_t)pairs[i][0]);
-        spt_wr32(record, 0x3C + (size_t)i * 8, (uint32_t)pairs[i][1]);
-    }
     if (final_field >= 0) {
         spt_wr32(record, 0x34, (uint32_t)count);
         spt_wr32(record, (size_t)final_field,
@@ -922,7 +916,7 @@ static int32_t ca_read_pairs(uint8_t *record, int32_t final_field,
     return 1;
 }
 
-static void ca_rect(uint8_t *record, int32_t v0, int32_t v1,
+static void ca_rect(uint8_t *points, int32_t v0, int32_t v1,
                     int32_t v2, int32_t v3)
 {
     int32_t pts[4][2];
@@ -936,8 +930,8 @@ static void ca_rect(uint8_t *record, int32_t v0, int32_t v1,
     pts[3][0] = v0 + v2;
     pts[3][1] = v1;
     for (i = 0; i < 4; i++) {
-        spt_wr32(record, 0x58 + (size_t)i * 8, (uint32_t)pts[i][0]);
-        spt_wr32(record, 0x5C + (size_t)i * 8, (uint32_t)pts[i][1]);
+        spt_wr32(points, (size_t)i * 8, (uint32_t)pts[i][0]);
+        spt_wr32(points, (size_t)i * 8 + 4, (uint32_t)pts[i][1]);
     }
 }
 
@@ -967,7 +961,7 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control, int32_t keyword,
         v1 = ca_read_int(ctable, ops, stream, buf);
         v2 = ca_read_int(ctable, ops, stream, buf);
         v3 = ca_read_int(ctable, ops, stream, buf);
-        ca_rect(control, v0, v1, v2, v3);
+        ca_rect(control + 0x58, v0, v1, v2, v3);
         spt_wr32(control, 0x34, 4);
         spt_wr32(control, 0xD0, 1);
         return 1;
@@ -981,11 +975,11 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control, int32_t keyword,
         v1 = ca_read_int(ctable, ops, stream, buf);
         v2 = ca_read_int(ctable, ops, stream, buf);
         v3 = ca_read_int(ctable, ops, stream, buf);
-        ca_rect(control, v0, v1, v2, v3);
+        ca_rect(control + 0x38, v0, v1, v2, v3);
         spt_wr32(control, 0x88, 1);
         spt_wr32(control, 0x30, 4);
         if (spt_rd32(control, 0xD0) == 0) {
-            ca_rect(control, v0, v1, v2, v3);
+            memcpy(control + 0x58, control + 0x38, 4 * 8);
             spt_wr32(control, 0x34, 4);
         }
         return 1;
@@ -1070,7 +1064,7 @@ int32_t ow_spt_load_picture(const char *dir, const char *name,
     }
     *out_slot = (uint32_t)(uintptr_t)obj;
     if (obj != NULL)
-        (void)ops->call_vfunc(obj, buf);
+        (void)ops->call_vfunc(obj, buf, 0); /* 0x4906EC clears EBX for file input */
     return 1;
 }
 

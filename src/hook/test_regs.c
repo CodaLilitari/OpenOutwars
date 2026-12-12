@@ -15,6 +15,13 @@ static int32_t __watcall plain(int32_t a, int32_t b, int32_t c, int32_t d)
     return a + 2 * b + 3 * c + 4 * d;
 }
 
+/* The blend trampoline reads one stack word, then returns with ret 4. */
+static int32_t __watcall one_word(int32_t a, int32_t b, int32_t c,
+                                  int32_t d, int32_t bits)
+{
+    return bits == 0x3EB33333 ? plain(a, b, c, d) : 0;
+}
+
 static int32_t __watcall narrow(int32_t a, int32_t b, int32_t c, int32_t d,
                                 int32_t e, int32_t f, int32_t g, int32_t h,
                                 int32_t i)
@@ -75,6 +82,8 @@ int main(void)
     int failed = 0;
     failed += check("regs9 ret", probe(ow_regs9_neutral, &a, plain), 30);
     failed += check("regs9 ret 20", probe(ow_regs9_neutral, &a, narrow), 85);
+    a.stack[0] = 0x3EB33333; /* 0.35f, pushed at 0x415157 */
+    failed += check("regs9 ret 4", probe(ow_regs9_neutral, &a, one_word), 30);
     failed += check("regs14 ret", probe(ow_regs14_neutral, &b, plain), 30);
     failed += check("regs14 ret 20", probe(ow_regs14_neutral, &b, narrow), 85);
     failed += check("regs14 ret 40", probe(ow_regs14_neutral, &b, wide), 415);

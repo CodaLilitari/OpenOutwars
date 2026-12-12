@@ -1394,13 +1394,13 @@ void __watcall ow_wrap_i16_win32(void *a)
 
 /* motion batch adapters. The blend factor arrives as float bits in ECX
  * (the thunk lifts it off the stack the original's ret 4 expects). */
-typedef void (__watcall *ow_blend_fn)(const int16_t *cur, const int16_t *target,
-                                      int16_t *out, int32_t factor_bits);
+extern int32_t __watcall ow_regs9_neutral(const void *fn,
+                                          ow_cb_args *a);
 typedef void (__watcall *ow_channel_fn)(int32_t *slot, const void *record,
                                         int32_t time, int32_t loop);
 typedef void (__watcall *ow_root_fn)(const void *motion, int16_t *out,
                                      int32_t time, int32_t period);
-static ow_blend_fn ow_orig_blend;
+static void *ow_orig_blend;
 static ow_channel_fn ow_orig_channel;
 static ow_root_fn ow_orig_root;
 static ow_dword ow_motion_calls, ow_motion_mismatches;
@@ -1439,12 +1439,19 @@ void __watcall ow_blend_win32(const int16_t *cur, const int16_t *target,
     float factor;
     int16_t copy[3];
     int i, diff = 0;
-    *(int32_t *)&factor = factor_bits;
+    memcpy(&factor, &factor_bits, sizeof factor);
     for (i = 0; i < 3; i++)
         copy[i] = cur[i];
     ow_angles_blend_toward(cur, target, out, factor);
     if (ow_orig_blend != NULL) {
-        ow_orig_blend(copy, target, copy, factor_bits);
+        /* The original reads the factor from the stack at 0x415090
+         * and returns with ret 4. ECX is only for our C adapter. */
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = a.ebx = (int32_t)(uintptr_t)copy;
+        a.edx = (int32_t)(uintptr_t)target;
+        a.stack[0] = factor_bits;
+        (void)ow_regs9_neutral(ow_orig_blend, &a);
         for (i = 0; i < 3; i++)
             diff |= out[i] != copy[i];
         ow_motion_note("angles_blend_toward", diff);
@@ -2294,15 +2301,15 @@ int32_t __watcall ow_spt_common_win32(uint8_t *control,
         &ow_game_stream_ops, stream);
 }
 
-typedef int32_t (__watcall *ow_pic_vfunc_fn)(void *obj,
-                                             const char *path);
+typedef int32_t (__watcall *ow_pic_vfunc_fn)(void *obj, const char *path,
+                                             int32_t from_memory);
 
-static int32_t game_pic_vfunc(void *obj, const char *path)
+static int32_t game_pic_vfunc(void *obj, const char *path, int32_t from_memory)
 {
     uint32_t vt = *(uint32_t *)((uint8_t *)obj + 0x34);
     ow_pic_vfunc_fn fn =
         *(ow_pic_vfunc_fn *)((uint8_t *)(uintptr_t)vt + 4);
-    return fn(obj, path);
+    return fn(obj, path, from_memory);
 }
 
 static const ow_spt_pic_ops ow_game_spt_pic_ops = {
@@ -3767,12 +3774,13 @@ void __watcall ow_destroy_all_win32(void)
 /* unit_create adapter. */
 typedef void (__watcall *ow_vcall14_fn)(const uint8_t *, int32_t,
                                          int32_t, const uint8_t *);
-static void game_vcall14(const uint8_t *live, int32_t parent_idx)
+static void game_vcall14(const uint8_t *live, int32_t parent_idx,
+                         int32_t member)
 {
     const uint8_t *vt;
     memcpy(&vt, live + 0x3C, sizeof vt);
     ((ow_vcall14_fn)(void *)((const void *const *)vt)[0x14 / 4])(
-        live, parent_idx, 0, live);
+        live, parent_idx, member, live);
 }
 static const ow_create_ops ow_game_create_ops = {
     game_tu_call_regs, game_rand15, game_vcall14
@@ -5140,9 +5148,6 @@ void __watcall ow_action_run_win32(int32_t action_index)
  * __watcall typedef calls, which assumed every callee
  * cleans exactly 20 bytes (ledger #81 census: of 109
  * regs9-reachable VAs essentially none does). */
-extern int32_t __watcall ow_regs9_neutral(const void *fn,
-                                          ow_cb_args *a);
-
 static int32_t game_tu_call_regs(uint32_t addr, ow_cb_args *a)
 {
     return ow_regs9_neutral(va(ow_exe_base, addr), a);

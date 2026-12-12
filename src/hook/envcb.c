@@ -393,7 +393,7 @@ static const struct arm_range arm_table[] = {
     {0x13C8, 0x176F, 0x4215B0},
     {0x1770, 0x1770, 0x42144F},
     {0x1771, 0x1779, 0x4215A1},
-    {0x177A, 0x177A, 0x42144F},
+    {0x177A, 0x177A, 0x421454},
     {0x177B, 0x1783, 0x4215A1},
     {0x1784, 0x1784, 0x42145D},
     {0x1785, 0x1B62, 0x421575},
@@ -676,8 +676,11 @@ void ow_env_callback(int32_t id, const uint8_t *node,
         call1(ops, 0x49DD10, NODE_A, (int16_t)id);
         call1(ops, 0x4270C4, id, NODE_A);
         break;
-    case 0x42144F: call1(ops, 0x4726D8, 0x1770, NODE_A); break;
-    case 0x42145D: call1(ops, 0x4726D8, 0x1784, NODE_A); break;
+    case 0x42144F:
+    case 0x421454: /* 0x4215A6 skips the MOV so 0x177A reaches the HUD. */
+    case 0x42145D:
+        call1(ops, 0x4726D8, id, NODE_A);
+        break;
     case 0x42146B: call1(ops, 0x46DD04, id, NODE_A); break;
     case 0x421478: call1(ops, 0x4843DC, NODE_A, NODE_A); break;
     case 0x421483: {

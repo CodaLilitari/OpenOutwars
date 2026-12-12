@@ -1343,39 +1343,22 @@ int32_t ow_mission_load_entities(const uint8_t *data,
 
                     unit_id = (int8_t)ops->unit_create(&a);
 
-                    {
-
+                    if (unit_id >= 0) {
                         uint8_t *unit = ops->unit_get(unit_id);
-
                         unit[0xA5] = 1;
-
                         (void)ow_unit_orders_parse(-1, p, unit,
-
                                                    g->scratch_orders);
-
                         p += ow_unit_orders_parse(unit_id, p, unit,
-
                                                   g->scratch_orders);
-
-                    }
-
-                    /* gated on the net dword (already true here),
-                     * not on the create result */
-
-                    {
-
-                        uint8_t *unit = ops->unit_get(unit_id);
-
                         unit[0xA6] = 1;
-
                         unit[0xAC] = 9;
-
                         unit[0xAD] = 0;
-
                         unit[0xAE] = 1;
-
                         unit[0xAF] = g->unit_count_word[0];
-
+                    } else {
+                        /* Keep the cursor aligned without looking up unit -1. */
+                        p += ow_unit_orders_parse(-1, p, NULL,
+                                                  g->scratch_orders);
                     }
 
                 } else {
@@ -3420,7 +3403,7 @@ static void uc_weapons(int32_t key, const uint8_t *esi_live,
 static uint8_t *uc_live_at(int32_t index,
                            const ow_create_globals *g)
 {
-    if (index >= *g->live_table_count)
+    if (index < 0 || index >= *g->live_table_count)
         return NULL;
     return g->live_table[index];
 }
@@ -3438,8 +3421,6 @@ int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
     int i;
     if (count >= 0x40)
         return -1;
-    /* load<=128 only on the unit side (the byte above also has
-     * caller data); test each byte with its own guard clause. */
     unit = g->live_units + (size_t)count * 0xE8;
     wr32(unit, 0x34, (uint32_t)type);
     unit[0x20] = (uint8_t)mis_index;
@@ -3482,59 +3463,44 @@ int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
                   (int32_t)(uintptr_t)(unit + 0x68), 0, 0, 0);
     if (type <= 0)
         goto epilogue;
-    {
-        const uint8_t *tt = g->type_table + 0x1C;
-        int32_t table_idx = 0;
-        for (member = 0;; member++) {
-            const uint8_t *te = g->type_table + 0x1C
-                                + (size_t)table_idx * 0x1C;
-            int32_t out3[3] = {0, 0, 0};
-            int32_t parent = (int32_t)(int8_t)unit[0x30];
-            int32_t live_idx;
-            const uint8_t *live;
-            /* member head check */
-            if (member >= sq)
-                break;
-            if (player_flag != 0) {
-                int32_t sub = (te[1] & 1)
-                              + 2 * (int32_t)(int8_t)te[2];
-                static const int32_t health[10] = {
-                    0x64, 0x96, 0x64, 0x96, 0xC8,
-                    0xFA, 0x12C, 0x15E, 0x190, 0x190
-                };
-                if (sub > 9)
-                    sub = -1;
-                if (sub >= 0)
-                    type = health[sub];
-            }
-            ow_unit_spawn_pos(parent, member, out3, g->live_units,
-                              ops);
-            {
-                int32_t words_c[3];
-                int32_t mret;
-                words_c[0] = out3[0];
-                words_c[1] = out3[1];
-                words_c[2] = out3[2];
-                mret = uc_call(ops, 0x452CAC, type,
-                               (int32_t)(uintptr_t)words_c, 0, 0,
-                               parent);
-                if (member == 0) {
-                    uint16_t w = (uint16_t)mret;
-                    memcpy(unit + 0x3C, &w, 2);
-                }
-                live_idx = mret;
-            }
-            live = uc_live_at(live_idx, g);
-            ops->vcall14(live, parent);
-            if (player_flag != 0)
-                (void)uc_call(ops, 0x412B84,
-                              (int32_t)(uintptr_t)live, member, 0,
-                              0, 0);
-            uc_weapons(type, live, live, ammo, ops);
-            table_idx++;
-            te = g->type_table + 0x1C + (size_t)table_idx * 0x1C;
-            (void)te;
+    for (member = 0; member < sq; member++) {
+        int32_t out3[3] = {0, 0, 0};
+        uint16_t facing[3];
+        int32_t parent = (int32_t)(int8_t)unit[0x30];
+        int32_t live_idx;
+        const uint8_t *live;
+        if (player_flag != 0) {
+            const uint8_t *te = g->type_table + (size_t)(member + 1) * 0x1C;
+            int32_t sub = (te[1] & 1) + 2 * (int32_t)(int8_t)te[2];
+            static const int32_t player_types[10] = {
+                0x64, 0x96, 0x64, 0x96, 0xC8,
+                0xFA, 0x12C, 0x15E, 0x190, 0x190
+            };
+            type = (uint32_t)sub < 10 ? player_types[sub] : 0x64;
         }
+        ow_unit_spawn_pos(parent, member + (player_flag != 0), out3,
+                          g->live_units, ops);
+        /* 0x41356A..0x41359F: ECX points to the position, the
+         * sole stack word points to a copy of the parent's angles. */
+        memcpy(facing, unit + 0x60, sizeof facing);
+        live_idx = uc_call(ops, 0x452CAC, type, (int32_t)(int8_t)side,
+                           parent, (int32_t)(uintptr_t)out3,
+                           (int32_t)(uintptr_t)facing);
+        if (member == 0) {
+            uint16_t w = (uint16_t)live_idx;
+            memcpy(unit + 0x3C, &w, 2);
+        }
+        live = uc_live_at(live_idx, g);
+        if (live == NULL) {
+            unit[0x40] = 0;
+            return -1;
+        }
+        ops->vcall14(live, parent, member);
+        if (player_flag != 0)
+            (void)uc_call(ops, 0x412B84, (int32_t)(uintptr_t)live,
+                          member, 0, 0, 0);
+        else
+            uc_weapons(type, live, live, ammo, ops);
     }
 epilogue:
     if (type <= 0) {

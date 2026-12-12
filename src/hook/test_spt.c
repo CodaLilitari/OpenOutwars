@@ -20,7 +20,7 @@ static int32_t pic_last_va, pic_last_edx, pic_last_ebx, pic_last_ecx,
 static int32_t sb_attach_eax, sb_attach_edx;
 static int32_t sb_item_edx, sb_item_ecx;
 static int sb_n_f466c;
-static int32_t sb_f466c_eax;
+static ow_cb_args sb_f466c;
 static int sb_n_text;
 static int32_t sb_text_eax;
 static char sb_text_str[64];
@@ -48,7 +48,7 @@ static int32_t sb_regs(uint32_t va, ow_cb_args *a)
     }
     if (va == 0x4F466Cu) {
         sb_n_f466c++;
-        sb_f466c_eax = a->eax;
+        sb_f466c = *a;
         return 0;
     }
     if (va == 0x44BC40u) {
@@ -294,9 +294,10 @@ static int32_t pic_regs(uint32_t va, ow_cb_args *a)
     (void)a;
     return 0;
 }
-static int32_t pic_vfunc(void *obj, const char *path)
+static int32_t pic_vfunc(void *obj, const char *path, int32_t from_memory)
 {
-    (void)obj;
+    expect_i("pic object", obj != NULL, 1);
+    expect_i("pic file input", from_memory, 0);
     pic_vcalls++;
     strcpy(pic_vpath, path);
     return 0;
@@ -1093,7 +1094,10 @@ int main(int argc, char **argv)
         expect_i("fin 22c", (int32_t)get32(rec, 0x22C), 1);
         expect_i("fin 268", (int32_t)get32(rec, 0x268), 9);
         expect_i("fin 466c calls", sb_n_f466c, 1);
-        expect_i("fin 466c eax", sb_f466c_eax, 77);
+        expect_i("fin 466c eax", sb_f466c.eax, 77);
+        expect_i("fin 466c red", sb_f466c.edx, 0xFF);
+        expect_i("fin 466c green", sb_f466c.ebx, 0xFF);
+        expect_i("fin 466c blue", sb_f466c.ecx, 0xFF);
         /* layouts ran: [110] = 5+2, [148] = [11C] = (6+2)+0x14 */
         expect_i("fin 110", (int32_t)get32(rec, 0x110), 7);
         expect_i("fin 148", (int32_t)get32(rec, 0x148), 0x1C);
@@ -1209,9 +1213,12 @@ int main(int argc, char **argv)
 
         for (i = 0; i < (int)sizeof rec; i++)
             rec[i] = 0;
-        expect_i("ca focus area", CA_RUN(0x26, "5 6 99"), 1);
-        expect_i("ca fa p0x", (int32_t)get32(rec, 0x38), 5);
-        expect_i("ca fa count34", (int32_t)get32(rec, 0x34), 1);
+        psf_w32(rec, 0x38, 77);
+        expect_i("ca focus area", CA_RUN(0x26, "5 6, 7 8 99"), 1);
+        expect_i("ca fa p0x", (int32_t)get32(rec, 0x58), 5);
+        expect_i("ca fa p1y", (int32_t)get32(rec, 0x64), 8);
+        expect_i("ca fa keeps hotspot", (int32_t)get32(rec, 0x38), 77);
+        expect_i("ca fa count34", (int32_t)get32(rec, 0x34), 2);
         expect_i("ca fa no88", (int32_t)get32(rec, 0x88), 0);
         expect_i("ca fa final", (int32_t)get32(rec, 0x94), 99);
 
@@ -1224,6 +1231,12 @@ int main(int argc, char **argv)
         expect_i("ca fr p3y", (int32_t)get32(rec, 0x74), 20);
         expect_i("ca fr count", (int32_t)get32(rec, 0x34), 4);
         expect_i("ca fr d0", (int32_t)get32(rec, 0xD0), 1);
+        expect_i("ca explicit focus then hotspot",
+                 CA_RUN(0x40, "30 272 123 52"), 1);
+        expect_i("ca hr y", (int32_t)get32(rec, 0x3C), 272);
+        expect_i("ca hr bottom", (int32_t)get32(rec, 0x44), 324);
+        expect_i("ca hr keeps focus", (int32_t)get32(rec, 0x58), 10);
+        expect_i("ca hr keeps focus y", (int32_t)get32(rec, 0x6C), 60);
 
         for (i = 0; i < (int)sizeof rec; i++)
             rec[i] = 0;
@@ -1231,7 +1244,21 @@ int main(int argc, char **argv)
         expect_i("ca hr count30", (int32_t)get32(rec, 0x30), 4);
         expect_i("ca hr count34", (int32_t)get32(rec, 0x34), 4);
         expect_i("ca hr flag88", (int32_t)get32(rec, 0x88), 1);
-        expect_i("ca hr p2y", (int32_t)get32(rec, 0x6C), 60);
+        expect_i("ca hr p0x", (int32_t)get32(rec, 0x38), 10);
+        expect_i("ca hr p1y", (int32_t)get32(rec, 0x44), 60);
+        expect_i("ca hr p2x", (int32_t)get32(rec, 0x48), 40);
+        expect_i("ca hr p3y", (int32_t)get32(rec, 0x54), 20);
+        expect_i("ca hr default focus",
+                 memcmp(rec + 0x38, rec + 0x58, 32), 0);
+        /* A fifth point must not spill into the adjacent polygon. */
+        expect_i("ca extra hotspot pair",
+                 CA_RUN(0x3F, "1 2, 3 4, 5 6, 7 8, 9 10"), 1);
+        expect_i("ca hs bounded", (int32_t)get32(rec, 0x30), 4);
+        expect_i("ca hs keeps focus", (int32_t)get32(rec, 0x58), 10);
+        expect_i("ca extra focus pair",
+                 CA_RUN(0x26, "1 2, 3 4, 5 6, 7 8, 9 10 42"), 1);
+        expect_i("ca fa bounded", (int32_t)get32(rec, 0x34), 4);
+        expect_i("ca fa trailing int", (int32_t)get32(rec, 0x94), 42);
         #undef CA_RUN
     }
 
@@ -1272,7 +1299,7 @@ int main(int argc, char **argv)
         fs.pos = 0;
         fs.len = strlen((const char *)fs.data);
         fs.pushback = -1;
-        ow_spt_parse_pictures(picset, namebuf, pictab, ".",
+        ow_spt_parse_pictures(picset, namebuf, pictab, ".\0x",
                               fake_ctype, &fake_ops, &fs,
                               &pic_ops, 0xAA, 0xBB);
         expect_i("pics hash val", (int32_t)get32(picset, 0), 1002);
@@ -1281,6 +1308,8 @@ int main(int argc, char **argv)
                  (int32_t)(uintptr_t)pic_obj);
         expect_i("pics tim flag", (int32_t)get32(picset, 0x14), 1);
         expect_i("pics tim vt", (int32_t)get32(pic_obj, 0x34), 0xBB);
+        expect_i("pics tim vcall", pic_vcalls, 2);
+        expect_i("pics tim vpath", strcmp(pic_vpath, "x\\b.tim"), 0);
         expect_i("pics slot2 empty", (int32_t)get32(picset, 8), 0);
     }
 

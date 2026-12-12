@@ -192,9 +192,9 @@ void ow_skeleton_bind_b(uint8_t *record, int32_t type,
  * (0x41555C, newly mapped) and actor_set_skeleton (0x4157A4).
  * add_node stores the node at table[word(node+0x34)-1] when
  * its opcode byte is 5 and sets table+0x48; clear zeroes the
- * 0x48 table bytes and the flag; set_skeleton writes the 18
- * skeleton-table pointers into an actor's 0x10-stride channel
- * slots, zeroing each slot's +0xC first. */
+ * 0x48 table bytes and the flag. set_skeleton stores each of
+ * the 18 table entry addresses in an actor's 0x10-stride slots,
+ * clearing each +0xC. apply reads the current node through it. */
 void ow_skeleton_add_node(uint8_t *table, uint8_t *node);
 void ow_skeleton_clear(uint8_t *table);
 void ow_actor_set_skeleton(uint8_t *actor, const uint8_t *table);
@@ -598,16 +598,16 @@ int32_t ow_spt_read_token(const uint8_t *ctable,
  * to +0x94/+0x98/+0x9C/+0xA0/+0x8C/+0x90. INVISIBLE
  * (0x4A) clears +0xC4, DISABLED (0x4B) sets byte +4
  * and dword +0xC8, neither reading a token.
- * FOCUS_RECTANGLE (0x25) and HOTSPOTRECT (0x40) read
- * four ints, build the (x,y),(x,y+h),(x+w,y+h),
- * (x+w,y) point set at +0x58 and set +0x34=4 with
- * +0xD0=1 (0x25), resp. +0x88=1/+0x30=4 and a second
- * identical copy plus +0x34=4 when +0xD0 was clear
- * (0x40). HOTSPOT (0x3F) and FOCUS_AREA (0x26) read
- * comma-separated int pairs (fgetc peek, ungetc,
- * comma-token consumed) into +0x38.., count to
- * +0x30 with +0x88=1 (0x3F), resp. count to +0x34
- * and one final int to +0x94 (0x26). All other ids
+ * HOTSPOT (0x3F) and HOTSPOTRECT (0x40) store the
+ * hit polygon at +0x38 with count +0x30 and +0x88=1.
+ * FOCUS_AREA (0x26) and FOCUS_RECTANGLE (0x25) store
+ * the focus polygon at +0x58 with count +0x34. The
+ * rectangle forms read x,y,w,h and store four corners.
+ * FOCUS_RECTANGLE sets +0xD0=1. HOTSPOTRECT also
+ * supplies the focus polygon when +0xD0 is clear.
+ * The other two forms read comma-separated pairs,
+ * retaining at most four to keep both polygons separate.
+ * FOCUS_AREA reads one final int to +0x94. Other ids
  * return 0. */
 int32_t ow_spt_parse_common_attrs(uint8_t *control,
                                   int32_t keyword,
@@ -625,8 +625,9 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control,
  * 0x526778, .tim 0x54 class 0x527160), runs the ctor
  * at 0x4F3EA0, stamps the class pointer at +0x34,
  * stores the object to *out_slot and calls vtable[1]
- * with (obj, path) through ops->call_vfunc - other
- * extensions return 1 without storing. On a failed
+ * with (obj, path, 0) through ops->call_vfunc. BL=0
+ * selects file input at 0x4F3F33. Other extensions
+ * return 1 without storing. On a failed
  * allocation the original dereferences NULL; here the
  * store happens and the vcall is skipped (documented
  * divergence). parse_pictures reads up to four
@@ -639,7 +640,7 @@ int32_t ow_spt_parse_common_attrs(uint8_t *control,
  * fgetc/ungetc comma gate as common_attrs. */
 typedef struct {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
-    int32_t (*call_vfunc)(void *obj, const char *path);
+    int32_t (*call_vfunc)(void *obj, const char *path, int32_t from_memory);
 } ow_spt_pic_ops;
 
 int32_t ow_spt_load_picture(const char *dir, const char *name,
@@ -2797,15 +2798,11 @@ typedef struct {
 } ow_fx_ops;
 
 /* mission.c: unit_create (0x412CC0, ret 0x14). Fills the next
- * live unit record (0x530014 stride 0xE8): count from
- * live_unit_count - 1 (or a free slot found by scanning for
- * live_table[i] == count with a free slot behind), fail when
- * the type table at g_type_table holds a zero spawn position
- * index... see core. The class byte at +0x38 comes from the
- * 36-entry type table extracted from the compare chain;
- * squad members spawn at formation positions and run the
- * per-type weapon setup (0x453608 pairs, or the 0x49F2E0
- * rand-choice sequences for the eight marine types). */
+ * live unit record (0x530014 stride 0xE8) at [0x530010],
+ * capped at 64 units. The class byte at +0x38 comes from the
+ * 36-entry type table. Player members use one-based formation
+ * offsets and 0x412B84. The other members use zero-based
+ * offsets and per-type setup. */
 typedef struct {
     uint8_t *live_units;      /* 0x530014 */
     int32_t *live_unit_count; /* 0x530010 */
@@ -2818,8 +2815,8 @@ struct ow_create_ops {
     int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
     int32_t (*rand15)(void);
     /* [live+0x3C] vtable slot +0x14: EAX live, EDX parent idx,
-     * ECX live */
-    void (*vcall14)(const uint8_t *live, int32_t parent_idx);
+     * EBX member, ECX live */
+    void (*vcall14)(const uint8_t *live, int32_t parent_idx, int32_t member);
 };
 
 int32_t ow_unit_create(int32_t mis_index, int32_t squad_size,
