@@ -1651,6 +1651,88 @@ def check_proj179(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+PLAYER180_ENTRIES = {
+    0x416434: "player_anim_posture_step",
+    0x42B9D4: "player_angles_integrate",
+    0x42BBCC: "player_pos_integrate",
+    0x42C314: "kbd_turn_read",
+    0x42CAE4: "kbd_walk_read",
+    0x42D094: "kbd_pitch_read",
+    0x42DD84: "kbd_airborne_read",
+    0x42F8E0: "player_physics_collide",
+    0x4315CC: "player_slide_response",
+    0x433A14: "burn_zone_check",
+    0x436554: "auto_target_scan",
+    0x4371EC: "hud_flag_set",
+    0x4371F4: "hud_flag_get",
+    0x4373B0: "target_box_update",
+    0x4373F4: "target_box_clear",
+    0x4392D0: "player_aim_origin_set",
+    0x43E598: "hud_marker_init",
+    0x43EBE4: "hud_compass_marker_push",
+    0x4412D0: "player_hud_trail_push",
+    0x441340: "hud_marker_add",
+    0x441520: "hud_player_pos_update",
+    0x441664: "hud_ammo_format",
+    0x44F1E0: "target_slot_clear",
+    0x44F21C: "target_validate",
+    0x46E2B0: "pickup_find_near",
+    0x46E4D0: "player_hud_nav_markers",
+    0x470EA4: "player_world_bounds_check",
+    0x475808: "weapon_cooldown_tick",
+    0x485EB8: "trigger_player_area_tick",
+    0x4ADD90: "reticle_state_set",
+    0x4CDC6C: "input_any_move_pressed",
+    0x4CDCF8: "input_action_read",
+    0x4DF86C: "world_query_scale_get",
+    0x4E32A0: "world_point_query",
+    0x505A1C: "input_dev_any_pressed",
+}
+
+PLAYER180_FIXTURE_ONLY = frozenset({
+    0x42C314,  # kbd_turn_read: keyboard turn inactive on Mik01 walk
+    0x42CAE4,  # kbd_walk_read: keyboard walk inactive on Mik01 walk
+    0x42D094,  # kbd_pitch_read: keyboard pitch inactive on Mik01 walk
+    0x4371EC,  # hud_flag_set: HUD toggle unused on Mik01 walk
+    0x4373B0,  # target_box_update: locked target only
+    0x44F21C,  # target_validate: locked target validation only
+    0x505A1C,  # input_dev_any_pressed: action 7 slot 0 only
+})
+
+
+def check_player180(source, hooks, lines, counts):
+    """Compare batch 180 player/HUD/physics fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("PLAYER180 ", "PLAYERTEST180 "))]
+    if (not rows and PLAYER180_ENTRIES.keys().isdisjoint(hooks)
+            and "run180(" not in source and "PLAYER180 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in PLAYER180_ENTRIES.items()),
+            "Missing or mislabeled batch 180 hook")
+    require(all(token in source for token in ("run180(0);", "run180(1);",
+                                              "PLAYER180 ", "PLAYERTEST180 ")),
+            "Missing batch 180 comparison driver")
+    require(len(rows) == len(PLAYER180_ENTRIES) + 1
+            and rows[-1] == "PLAYERTEST180 bad=0 diff=0",
+            "Missing or different batch 180 comparison")
+    active = 0
+    for addr in PLAYER180_ENTRIES:
+        record = one(rows, f"PLAYER180 {addr:06X} ")
+        match = re.fullmatch(
+            r"PLAYER180 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 180 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 180 hook missed adapter calls at {addr:06X}")
+        if addr not in PLAYER180_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 180 calls at {addr:06X}")
+        active += live > 0
+    return (f"Player180 matched {8 * len(PLAYER180_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1837,6 +1919,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if proj179 is not None:
             require(units178 is not None, "Missing batch 178 driver for batch 179 build")
             result.append(proj179)
+        player180 = check_player180(source, hooks, lines, counts)
+        if player180 is not None:
+            require(proj179 is not None, "Missing batch 179 driver for batch 180 build")
+            result.append(player180)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

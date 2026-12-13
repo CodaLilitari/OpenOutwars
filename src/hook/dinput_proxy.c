@@ -779,6 +779,41 @@ extern void ow_hook_ballistic_ground_test(void);
 extern void ow_hook_proj_detonate(void);
 extern void ow_hook_explosion_particle_spawn(void);
 extern void ow_hook_destructible_splash_loop(void);
+extern void ow_hook_player_world_bounds_check(void);
+extern void ow_hook_pickup_find_near(void);
+extern void ow_hook_trigger_player_area_tick(void);
+extern void ow_hook_player_hud_nav_markers(void);
+extern void ow_hook_player_hud_trail_push(void);
+extern void ow_hook_hud_marker_init(void);
+extern void ow_hook_hud_marker_add(void);
+extern void ow_hook_hud_compass_marker_push(void);
+extern void ow_hook_player_aim_origin_set(void);
+extern void ow_hook_auto_target_scan(void);
+extern void ow_hook_target_slot_clear(void);
+extern void ow_hook_target_validate(void);
+extern void ow_hook_reticle_state_set(void);
+extern void ow_hook_target_box_update(void);
+extern void ow_hook_target_box_clear(void);
+extern void ow_hook_weapon_cooldown_tick(void);
+extern void ow_hook_hud_ammo_format(void);
+extern void ow_hook_hud_player_pos_update(void);
+extern void ow_hook_burn_zone_check(void);
+extern void ow_hook_hud_flag_get(void);
+extern void ow_hook_hud_flag_set(void);
+extern void ow_hook_input_action_read(void);
+extern void ow_hook_input_dev_any_pressed(void);
+extern void ow_hook_input_any_move_pressed(void);
+extern void ow_hook_kbd_turn_read(void);
+extern void ow_hook_kbd_walk_read(void);
+extern void ow_hook_kbd_pitch_read(void);
+extern void ow_hook_kbd_airborne_read(void);
+extern void ow_hook_player_angles_integrate(void);
+extern void ow_hook_player_pos_integrate(void);
+extern void ow_hook_player_physics_collide(void);
+extern void ow_hook_world_point_query(void);
+extern void ow_hook_world_query_scale_get(void);
+extern void ow_hook_player_slide_response(void);
+extern void ow_hook_player_anim_posture_step(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -13066,6 +13101,336 @@ void __watcall ow_destructible_splash_loop_win32(const int32_t *pos, int32_t rad
     ow_destructible_splash_loop(pos, rad, (int16_t)dmg, &g, &ow_game_proj179_ops);
 }
 
+/* batch 180: player helpers, HUD nav/auto-target, physics collision & kbd readers (35 hooks). */
+static float game_frame_dt_sec_180(void)
+{
+    return ((ow_ret_f32_fn)va(ow_exe_base, 0x004CC52Cu))();
+}
+
+static const ow_player_ops ow_game_player180_ops = {
+    game_tu_call_regs, game_frame_dt_sec_180,
+    game_u178_vcall04, game_u178_vcall08
+};
+
+static void game_player_globals_180(ow_player_globals *g)
+{
+    g->msg_oob_kill_747e7c = (const char *)va(ow_exe_base, 0x00747E7Cu);
+    g->msg_oob_warn_747ffc = (const char *)va(ow_exe_base, 0x00747FFCu);
+    g->msg_oob_clear_747efc = (const char *)va(ow_exe_base, 0x00747EFCu);
+    g->pickup_cnt_7210d0 = (const int16_t *)va(ow_exe_base, 0x007210D0u);
+    g->pickups_721158 = (uint8_t *)va(ow_exe_base, 0x00721158u);
+    g->area_cnt_a026a1 = (const uint8_t *)va(ow_exe_base, 0x00A026A1u);
+    g->area_idx_a026a2 = (const uint8_t *)va(ow_exe_base, 0x00A026A2u);
+    g->area_done_a026ba = (uint8_t *)va(ow_exe_base, 0x00A026BAu);
+    g->nav_a01ac0 = (const uint8_t *)va(ow_exe_base, 0x00A01AC0u);
+    g->player_mis_a026d2 = (const int16_t *)va(ow_exe_base, 0x00A026D2u);
+    g->trig_cnt_a026ec = (const uint32_t *)va(ow_exe_base, 0x00A026ECu);
+    g->trigs_a026f0 = (uint8_t *)va(ow_exe_base, 0x00A026F0u);
+    g->act_cnt_a02ad8 = (const uint32_t *)va(ow_exe_base, 0x00A02AD8u);
+    g->acts_a02adc = (const uint8_t *)va(ow_exe_base, 0x00A02ADCu);
+    g->aim_origin_6575d8 = (int32_t *)va(ow_exe_base, 0x006575D8u);
+    g->actors_64b1dc = (uint8_t *const *)va(ow_exe_base, 0x0064B1DCu);
+    g->actor_cnt_64b5e8 = (const int32_t *)va(ow_exe_base, 0x0064B5E8u);
+    g->reticle_f89be8 = (uint8_t *)va(ow_exe_base, 0x00F89BE8u);
+    g->target_box_657130 = (uint8_t *)va(ow_exe_base, 0x00657130u);
+    g->burns_64a60c = (const uint8_t *)va(ow_exe_base, 0x0064A60Cu);
+    g->hud_flag_656dac = (uint8_t *)va(ow_exe_base, 0x00656DACu);
+    g->input_hist_fa273c = (uint8_t *)va(ow_exe_base, 0x00FA273Cu);
+    g->kbd_scratch_648898 = (uint8_t *)va(ow_exe_base, 0x00648898u);
+    g->str_handle_12b20f8 = (void *)va(ow_exe_base, 0x012B20F8u);
+    g->sound_obj_a045a4 = (const uint32_t *)va(ow_exe_base, 0x00A045A4u);
+    g->snd_req_fa265c = (uint8_t *)va(ow_exe_base, 0x00FA265Cu);
+    g->switch_pos_f8c2b8 = (const int32_t *)va(ow_exe_base, 0x00F8C2B8u);
+    g->debris_vel_527b74 = (const int32_t *)va(ow_exe_base, 0x00527B74u);
+    g->world_root_12d7368 = (uint8_t *const *)va(ow_exe_base, 0x012D7368u);
+    g->wpq_sp_12d736c = (int32_t *)va(ow_exe_base, 0x012D736Cu);
+    g->wpq_stack_52d28c = (uint8_t *const *)va(ow_exe_base, 0x0052D28Cu);
+    g->wpq_scale_52d218 = (const int32_t *)va(ow_exe_base, 0x0052D218u);
+    g->fidget_idx_643260 = (int32_t *)va(ow_exe_base, 0x00643260u);
+}
+
+void __watcall ow_player_world_bounds_check_win32(uint8_t *player);
+#pragma aux ow_player_world_bounds_check_win32 "*"
+void __watcall ow_player_world_bounds_check_win32(uint8_t *player)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    ow_player_world_bounds_check(player, &g, &ow_game_player180_ops);
+}
+
+void * __watcall ow_pickup_find_near_win32(const int32_t *pos, int32_t radius);
+#pragma aux ow_pickup_find_near_win32 "*"
+void * __watcall ow_pickup_find_near_win32(const int32_t *pos, int32_t radius)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    return ow_pickup_find_near(pos, radius, &g, &ow_game_player180_ops);
+}
+
+uint8_t __watcall ow_trigger_player_area_tick_win32(const int32_t *pos);
+#pragma aux ow_trigger_player_area_tick_win32 "*"
+uint8_t __watcall ow_trigger_player_area_tick_win32(const int32_t *pos)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    return ow_trigger_player_area_tick(pos, &g, &ow_game_player180_ops);
+}
+
+void __watcall ow_player_hud_nav_markers_win32(uint8_t *player);
+#pragma aux ow_player_hud_nav_markers_win32 "*"
+void __watcall ow_player_hud_nav_markers_win32(uint8_t *player)
+{
+    ow_player_hud_nav_markers(player, &ow_game_player180_ops);
+}
+
+void __watcall ow_player_hud_trail_push_win32(uint8_t *hud, int32_t val);
+#pragma aux ow_player_hud_trail_push_win32 "*"
+void __watcall ow_player_hud_trail_push_win32(uint8_t *hud, int32_t val)
+{
+    ow_player_hud_trail_push(hud, val);
+}
+
+void * __watcall ow_hud_marker_init_win32(uint8_t *m);
+#pragma aux ow_hud_marker_init_win32 "*"
+void * __watcall ow_hud_marker_init_win32(uint8_t *m)
+{
+    return ow_hud_marker_init(m);
+}
+
+int32_t __watcall ow_hud_marker_add_win32(uint8_t *hud, uint8_t *m);
+#pragma aux ow_hud_marker_add_win32 "*"
+int32_t __watcall ow_hud_marker_add_win32(uint8_t *hud, uint8_t *m)
+{
+    return ow_hud_marker_add(hud, m, &ow_game_player180_ops);
+}
+
+void __watcall ow_hud_compass_marker_push_win32(uint8_t *c, const uint8_t *m);
+#pragma aux ow_hud_compass_marker_push_win32 "*"
+void __watcall ow_hud_compass_marker_push_win32(uint8_t *c, const uint8_t *m)
+{
+    ow_hud_compass_marker_push(c, m);
+}
+
+void __watcall ow_player_aim_origin_set_win32(const int32_t *pos);
+#pragma aux ow_player_aim_origin_set_win32 "*"
+void __watcall ow_player_aim_origin_set_win32(const int32_t *pos)
+{
+    ow_player_aim_origin_set(pos, (int32_t *)va(ow_exe_base, 0x006575D8u));
+}
+
+uint8_t __watcall ow_auto_target_scan_win32(const int32_t *mat,
+                                            const int32_t *orig,
+                                            uint8_t *slot, float scale);
+#pragma aux ow_auto_target_scan_win32 "*"
+uint8_t __watcall ow_auto_target_scan_win32(const int32_t *mat,
+                                            const int32_t *orig,
+                                            uint8_t *slot, float scale)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    return ow_auto_target_scan(mat, orig, slot, scale, &g, &ow_game_player180_ops);
+}
+
+void __watcall ow_target_slot_clear_win32(uint8_t *slot);
+#pragma aux ow_target_slot_clear_win32 "*"
+void __watcall ow_target_slot_clear_win32(uint8_t *slot)
+{
+    ow_target_slot_clear(slot);
+}
+
+void __watcall ow_target_validate_win32(uint8_t *slot, const int32_t *orig,
+                                        float scale);
+#pragma aux ow_target_validate_win32 "*"
+void __watcall ow_target_validate_win32(uint8_t *slot, const int32_t *orig,
+                                        float scale)
+{
+    ow_target_validate(slot, orig, scale, &ow_game_player180_ops);
+}
+
+void __watcall ow_reticle_state_set_win32(int32_t idx, int32_t locked);
+#pragma aux ow_reticle_state_set_win32 "*"
+void __watcall ow_reticle_state_set_win32(int32_t idx, int32_t locked)
+{
+    ow_reticle_state_set(idx, (uint8_t)locked,
+                         (uint8_t *)va(ow_exe_base, 0x00F89BE8u));
+}
+
+void __watcall ow_target_box_update_win32(const char *name, int32_t dx,
+                                          int32_t bx, int32_t ecx);
+#pragma aux ow_target_box_update_win32 "*"
+void __watcall ow_target_box_update_win32(const char *name, int32_t dx,
+                                          int32_t bx, int32_t ecx)
+{
+    ow_target_box_update(name, (int16_t)dx, (int16_t)bx, ecx,
+                         (uint8_t *)va(ow_exe_base, 0x00657130u));
+}
+
+void __watcall ow_target_box_clear_win32(void);
+#pragma aux ow_target_box_clear_win32 "*"
+void __watcall ow_target_box_clear_win32(void)
+{
+    ow_target_box_clear((uint8_t *)va(ow_exe_base, 0x00657130u));
+}
+
+void __watcall ow_weapon_cooldown_tick_win32(uint8_t *w, int32_t dt);
+#pragma aux ow_weapon_cooldown_tick_win32 "*"
+void __watcall ow_weapon_cooldown_tick_win32(uint8_t *w, int32_t dt)
+{
+    ow_weapon_cooldown_tick(w, dt);
+}
+
+void __watcall ow_hud_ammo_format_win32(uint8_t *hud, int32_t slot, int32_t val);
+#pragma aux ow_hud_ammo_format_win32 "*"
+void __watcall ow_hud_ammo_format_win32(uint8_t *hud, int32_t slot, int32_t val)
+{
+    ow_hud_ammo_format(hud, (int16_t)slot, (int16_t)val);
+}
+
+void __watcall ow_hud_player_pos_update_win32(uint8_t *hud, int32_t x,
+                                              int32_t y, int32_t z);
+#pragma aux ow_hud_player_pos_update_win32 "*"
+void __watcall ow_hud_player_pos_update_win32(uint8_t *hud, int32_t x,
+                                              int32_t y, int32_t z)
+{
+    ow_hud_player_pos_update(hud, x, y, z, &ow_game_player180_ops);
+}
+
+int32_t __watcall ow_burn_zone_check_win32(const int32_t *pos);
+#pragma aux ow_burn_zone_check_win32 "*"
+int32_t __watcall ow_burn_zone_check_win32(const int32_t *pos)
+{
+    return ow_burn_zone_check(pos, (const uint8_t *)va(ow_exe_base, 0x0064A60Cu),
+                              &ow_game_player180_ops);
+}
+
+uint8_t __watcall ow_hud_flag_get_win32(void);
+#pragma aux ow_hud_flag_get_win32 "*"
+uint8_t __watcall ow_hud_flag_get_win32(void)
+{
+    return ow_hud_flag_get((const uint8_t *)va(ow_exe_base, 0x00656DACu));
+}
+
+void __watcall ow_hud_flag_set_win32(int32_t v);
+#pragma aux ow_hud_flag_set_win32 "*"
+void __watcall ow_hud_flag_set_win32(int32_t v)
+{
+    ow_hud_flag_set((uint8_t)v, (uint8_t *)va(ow_exe_base, 0x00656DACu));
+}
+
+uint8_t __watcall ow_input_action_read_win32(int32_t act, int32_t slot,
+                                             int32_t dev);
+#pragma aux ow_input_action_read_win32 "*"
+uint8_t __watcall ow_input_action_read_win32(int32_t act, int32_t slot,
+                                             int32_t dev)
+{
+    return ow_input_action_read(act, slot, dev,
+                                (uint8_t *)va(ow_exe_base, 0x00FA273Cu),
+                                &ow_game_player180_ops);
+}
+
+uint8_t __watcall ow_input_dev_any_pressed_win32(int32_t dev);
+#pragma aux ow_input_dev_any_pressed_win32 "*"
+uint8_t __watcall ow_input_dev_any_pressed_win32(int32_t dev)
+{
+    return ow_input_dev_any_pressed(dev, &ow_game_player180_ops);
+}
+
+uint8_t __watcall ow_input_any_move_pressed_win32(void);
+#pragma aux ow_input_any_move_pressed_win32 "*"
+uint8_t __watcall ow_input_any_move_pressed_win32(void)
+{
+    return ow_input_any_move_pressed(&ow_game_player180_ops);
+}
+
+void __watcall ow_kbd_turn_read_win32(uint8_t *p);
+#pragma aux ow_kbd_turn_read_win32 "*"
+void __watcall ow_kbd_turn_read_win32(uint8_t *p)
+{
+    ow_kbd_turn_read(p, (uint8_t *)va(ow_exe_base, 0x00648898u),
+                     &ow_game_player180_ops);
+}
+
+void __watcall ow_kbd_walk_read_win32(uint8_t *p);
+#pragma aux ow_kbd_walk_read_win32 "*"
+void __watcall ow_kbd_walk_read_win32(uint8_t *p)
+{
+    ow_kbd_walk_read(p, (uint8_t *)va(ow_exe_base, 0x00648898u),
+                     &ow_game_player180_ops);
+}
+
+void __watcall ow_kbd_pitch_read_win32(uint8_t *p);
+#pragma aux ow_kbd_pitch_read_win32 "*"
+void __watcall ow_kbd_pitch_read_win32(uint8_t *p)
+{
+    ow_kbd_pitch_read(p, (uint8_t *)va(ow_exe_base, 0x00648898u));
+}
+
+void __watcall ow_kbd_airborne_read_win32(uint8_t *p);
+#pragma aux ow_kbd_airborne_read_win32 "*"
+void __watcall ow_kbd_airborne_read_win32(uint8_t *p)
+{
+    ow_kbd_airborne_read(p, (uint8_t *)va(ow_exe_base, 0x00648898u),
+                         &ow_game_player180_ops);
+}
+
+void __watcall ow_player_angles_integrate_win32(uint8_t *p);
+#pragma aux ow_player_angles_integrate_win32 "*"
+void __watcall ow_player_angles_integrate_win32(uint8_t *p)
+{
+    ow_player_angles_integrate(p, &ow_game_player180_ops);
+}
+
+void __watcall ow_player_pos_integrate_win32(uint8_t *p);
+#pragma aux ow_player_pos_integrate_win32 "*"
+void __watcall ow_player_pos_integrate_win32(uint8_t *p)
+{
+    ow_player_pos_integrate(p, (uint8_t *)va(ow_exe_base, 0x00648898u),
+                            &ow_game_player180_ops);
+}
+
+void __watcall ow_player_physics_collide_win32(uint8_t *p);
+#pragma aux ow_player_physics_collide_win32 "*"
+void __watcall ow_player_physics_collide_win32(uint8_t *p)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    ow_player_physics_collide(p, &g, &ow_game_player180_ops);
+}
+
+void __watcall ow_world_point_query_win32(const int32_t *pos, uint8_t *out);
+#pragma aux ow_world_point_query_win32 "*"
+void __watcall ow_world_point_query_win32(const int32_t *pos, uint8_t *out)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    ow_world_point_query(pos, out, &g, &ow_game_player180_ops);
+}
+
+int32_t __watcall ow_world_query_scale_get_win32(void);
+#pragma aux ow_world_query_scale_get_win32 "*"
+int32_t __watcall ow_world_query_scale_get_win32(void)
+{
+    return ow_world_query_scale_get((const int32_t *)va(ow_exe_base, 0x0052D218u));
+}
+
+void __watcall ow_player_slide_response_win32(const uint8_t *p,
+                                              const int32_t *nrm, int16_t *out);
+#pragma aux ow_player_slide_response_win32 "*"
+void __watcall ow_player_slide_response_win32(const uint8_t *p,
+                                              const int32_t *nrm, int16_t *out)
+{
+    ow_player_slide_response(p, nrm, out, &ow_game_player180_ops);
+}
+
+void __watcall ow_player_anim_posture_step_win32(uint8_t *p);
+#pragma aux ow_player_anim_posture_step_win32 "*"
+void __watcall ow_player_anim_posture_step_win32(uint8_t *p)
+{
+    ow_player_globals g;
+    game_player_globals_180(&g);
+    ow_player_anim_posture_step(p, &g, &ow_game_player180_ops);
+}
+
 /* batch 125: sine helper + lightning sweep */
 int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
 #pragma aux ow_sin_4c51c4_win32 "*"
@@ -16826,6 +17191,76 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_world_ray_segment, NULL, "world_ray_segment"},
             {0x004EBFB4u, {0x53, 0x56, 0x57, 0x80, 0x78, 0x25, 0x00}, 7, -1,
              (const void *)ow_hook_terrain_height_at, NULL, "terrain_height_at"},
+            {0x00416434u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_player_anim_posture_step, NULL, "player_anim_posture_step"},
+            {0x0042B9D4u, {0x53, 0x51, 0x52, 0x55, 0x89, 0xE5}, 6, -1,
+             (const void *)ow_hook_player_angles_integrate, NULL, "player_angles_integrate"},
+            {0x0042BBCCu, {0x53, 0x51, 0x52, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_player_pos_integrate, NULL, "player_pos_integrate"},
+            {0x0042C314u, {0x53, 0x51, 0x56, 0x89, 0xC1}, 5, -1,
+             (const void *)ow_hook_kbd_turn_read, NULL, "kbd_turn_read"},
+            {0x0042CAE4u, {0x53, 0x51, 0x89, 0xC1, 0x8B, 0x40, 0x44}, 7, -1,
+             (const void *)ow_hook_kbd_walk_read, NULL, "kbd_walk_read"},
+            {0x0042D094u, {0x53, 0x51, 0x56, 0x89, 0xC3}, 5, -1,
+             (const void *)ow_hook_kbd_pitch_read, NULL, "kbd_pitch_read"},
+            {0x0042DD84u, {0x53, 0x51, 0x89, 0xC1, 0x8B, 0x40, 0x40}, 7, -1,
+             (const void *)ow_hook_kbd_airborne_read, NULL, "kbd_airborne_read"},
+            {0x0042F8E0u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_player_physics_collide, NULL, "player_physics_collide"},
+            {0x004315CCu, {0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x0C}, 7, -1,
+             (const void *)ow_hook_player_slide_response, NULL, "player_slide_response"},
+            {0x00433A14u, {0x53, 0x51, 0x52, 0x56, 0x89, 0xC6}, 6, -1,
+             (const void *)ow_hook_burn_zone_check, NULL, "burn_zone_check"},
+            {0x00436554u, {0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x3C}, 7, -1,
+             (const void *)ow_hook_auto_target_scan, NULL, "auto_target_scan"},
+            {0x004371ECu, {0xA2, 0xAC, 0x6D, 0x65, 0x00}, 5, -1,
+             (const void *)ow_hook_hud_flag_set, NULL, "hud_flag_set"},
+            {0x004371F4u, {0xA0, 0xAC, 0x6D, 0x65, 0x00}, 5, -1,
+             (const void *)ow_hook_hud_flag_get, NULL, "hud_flag_get"},
+            {0x004373B0u, {0x56, 0x57, 0xBF, 0x31, 0x71, 0x65, 0x00}, 7, -1,
+             (const void *)ow_hook_target_box_update, NULL, "target_box_update"},
+            {0x004373F4u, {0x30, 0xE4, 0x88, 0x25, 0x30, 0x71, 0x65, 0x00}, 8, -1,
+             (const void *)ow_hook_target_box_clear, NULL, "target_box_clear"},
+            {0x004392D0u, {0x52, 0xC7, 0x05, 0xE4, 0x75, 0x65, 0x00, 0x01, 0x00, 0x00, 0x00}, 11, -1,
+             (const void *)ow_hook_player_aim_origin_set, NULL, "player_aim_origin_set"},
+            {0x0043E598u, {0x53, 0x51, 0x52, 0x89, 0xC3}, 5, -1,
+             (const void *)ow_hook_hud_marker_init, NULL, "hud_marker_init"},
+            {0x0043EBE4u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_hud_compass_marker_push, NULL, "hud_compass_marker_push"},
+            {0x004412D0u, {0x53, 0x51, 0x05, 0xAC, 0x33, 0x00, 0x00}, 7, -1,
+             (const void *)ow_hook_player_hud_trail_push, NULL, "player_hud_trail_push"},
+            {0x00441340u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_hud_marker_add, NULL, "hud_marker_add"},
+            {0x00441520u, {0x56, 0x57, 0x83, 0xEC, 0x0C}, 5, -1,
+             (const void *)ow_hook_hud_player_pos_update, NULL, "hud_player_pos_update"},
+            {0x00441664u, {0x51, 0x56, 0x57, 0x83, 0xEC, 0x14}, 6, -1,
+             (const void *)ow_hook_hud_ammo_format, NULL, "hud_ammo_format"},
+            {0x0044F1E0u, {0xC6, 0x40, 0x08, 0x00, 0xC7, 0x40, 0x10, 0x00, 0x00, 0x00, 0x00}, 11, -1,
+             (const void *)ow_hook_target_slot_clear, NULL, "target_slot_clear"},
+            {0x0044F21Cu, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_target_validate, NULL, "target_validate"},
+            {0x0046E2B0u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_pickup_find_near, NULL, "pickup_find_near"},
+            {0x0046E4D0u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_player_hud_nav_markers, NULL, "player_hud_nav_markers"},
+            {0x00470EA4u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_player_world_bounds_check, NULL, "player_world_bounds_check"},
+            {0x00475808u, {0x53, 0x51, 0x56, 0x57, 0x83, 0x38, 0x00}, 7, -1,
+             (const void *)ow_hook_weapon_cooldown_tick, NULL, "weapon_cooldown_tick"},
+            {0x00485EB8u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_trigger_player_area_tick, NULL, "trigger_player_area_tick"},
+            {0x004ADD90u, {0x53, 0x88, 0xD3, 0xC1, 0xE0, 0x06}, 6, -1,
+             (const void *)ow_hook_reticle_state_set, NULL, "reticle_state_set"},
+            {0x004CDC6Cu, {0x52, 0xE8, 0x3E, 0x5F, 0x02, 0x00}, 6, -1,
+             (const void *)ow_hook_input_any_move_pressed, NULL, "input_any_move_pressed"},
+            {0x004CDCF8u, {0x51, 0x89, 0xC1, 0x30, 0xC0}, 5, -1,
+             (const void *)ow_hook_input_action_read, NULL, "input_action_read"},
+            {0x004DF86Cu, {0xA1, 0x18, 0xD2, 0x52, 0x00}, 5, -1,
+             (const void *)ow_hook_world_query_scale_get, NULL, "world_query_scale_get"},
+            {0x004E32A0u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_world_point_query, NULL, "world_point_query"},
+            {0x00505A1Cu, {0x52, 0x89, 0xC2, 0x30, 0xC0}, 5, -1,
+             (const void *)ow_hook_input_dev_any_pressed, NULL, "input_dev_any_pressed"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

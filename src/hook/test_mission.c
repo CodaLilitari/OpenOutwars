@@ -357,6 +357,7 @@ static void mission176_cases(void);
 static void mission177_cases(void);
 static void mission178_cases(void);
 static void mission179_cases(void);
+static void mission180_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2384,6 +2385,7 @@ int main(int argc, char **argv)
     mission177_cases();
     mission178_cases();
     mission179_cases();
+    mission180_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -14854,5 +14856,701 @@ static void mission179_cases(void)
                  && m179_count_va(0x433874u) == 1 && m179_count_va(0x4385C4u) == 1
                  && m179_count_va(0x4AB374u) == 1 && m179_count_va(0x4E71CCu) == 1
                  && m179_lights[0] == NULL && m179_count_va(0x4AE6B4u) == 1, 1);
+    }
+}
+
+/* ---- Batch 180 fakes & unit tests (35 hooks) ---- */
+static uint32_t m180_log_va[256];
+static int32_t m180_log_a0[256];
+static int32_t m180_log_a1[256];
+static int32_t m180_log_a2[256];
+static int32_t m180_log_a3[256];
+static int32_t m180_log_s0[256];
+static int32_t m180_log_s2[256];
+static int m180_log_n;
+static float m180_dt_sec = 0.5f;
+static int32_t m180_dt_ms = 20;
+static uint8_t m180_world[0x4000];
+static uint8_t m180_rec[0x4900];
+static uint8_t m180_ray_res[0x40];
+static uint8_t m180_actor_buf[4][0x180];
+static uint8_t *m180_actor_ptrs[4];
+static int32_t m180_actor_cnt;
+static uint8_t m180_actor_alive[4];
+static int m180_v08_n;
+static int32_t m180_v08_dmg, m180_v08_type;
+static int m180_net_on, m180_net_lid, m180_net_mode;
+static int m180_action_flag3;
+static int m180_mot_ended;
+static int m180_snd_done;
+static int m180_rand_val;
+static int m180_dev_k, m180_dev_p, m180_dev_j;
+static uint8_t m180_hits_fill[0x184];
+static uint8_t m180_qres_fill[0x54];
+static int m180_use_qres_fill;
+static int32_t m180_terr_z;
+static uint8_t m180_terr_found;
+static int16_t m180_terr_nz;
+static int32_t m180_door_pos[3];
+static int m180_door_ok;
+static int m180_sw_ret;
+static int32_t m180_jpos[3];
+static int m180_trig_hit;
+
+static void m180_reset(void)
+{
+    m180_log_n = 0;
+    m180_v08_n = 0;
+    m180_v08_dmg = 0;
+    m180_v08_type = 0;
+    m180_net_on = 0;
+    m180_net_lid = 0;
+    m180_net_mode = 0;
+    m180_action_flag3 = 0;
+    m180_mot_ended = 1;
+    m180_snd_done = 1;
+    m180_rand_val = 0;
+    m180_dev_k = 0;
+    m180_dev_p = 0;
+    m180_dev_j = 0;
+    m180_use_qres_fill = 0;
+    m180_terr_z = 0;
+    m180_terr_found = 0;
+    m180_terr_nz = -4096;
+    m180_door_ok = 0;
+    m180_sw_ret = 0;
+    m180_trig_hit = 1;
+    memset(m180_ray_res, 0, sizeof m180_ray_res);
+    memset(m180_hits_fill, 0, sizeof m180_hits_fill);
+    memset(m180_qres_fill, 0, sizeof m180_qres_fill);
+}
+
+static int m180_count_va(uint32_t va)
+{
+    int i, c = 0;
+    for (i = 0; i < m180_log_n; i++)
+        if (m180_log_va[i] == va) c++;
+    return c;
+}
+
+static int m180_find_va(uint32_t va)
+{
+    int i;
+    for (i = 0; i < m180_log_n; i++)
+        if (m180_log_va[i] == va) return i;
+    return -1;
+}
+
+static float m180_frame_dt_sec(void) { return m180_dt_sec; }
+
+static uint8_t m180_vcall04(void *actor)
+{
+    int k;
+    for (k = 0; k < 4; k++)
+        if (actor == (void *)m180_actor_buf[k])
+            return m180_actor_alive[k];
+    return 1u;
+}
+
+static void m180_vcall08(void *actor, int32_t a1, int32_t dmg,
+                         int32_t hit_type, void *dir)
+{
+    (void)actor; (void)a1; (void)dir;
+    m180_v08_n++;
+    m180_v08_dmg = dmg;
+    m180_v08_type = hit_type;
+}
+
+static int32_t m180_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m180_log_n < 256) {
+        m180_log_va[m180_log_n] = va;
+        m180_log_a0[m180_log_n] = a->eax;
+        m180_log_a1[m180_log_n] = a->edx;
+        m180_log_a2[m180_log_n] = a->ebx;
+        m180_log_a3[m180_log_n] = a->ecx;
+        m180_log_s0[m180_log_n] = a->stack[0];
+        m180_log_s2[m180_log_n] = a->stack[2];
+        m180_log_n++;
+    }
+    switch (va) {
+    case 0x4843D4u: return (int32_t)(uintptr_t)m180_world;
+    case 0x47271Cu: return (int32_t)(uintptr_t)m180_rec;
+    case 0x455578u: return m180_net_on;
+    case 0x4555F0u: return m180_net_lid;
+    case 0x4556F8u: return m180_net_mode;
+    case 0x420254u: return m180_action_flag3;
+    case 0x435AF0u: return 0;
+    case 0x435EB0u: return (int32_t)(uintptr_t)m180_actor_buf[0];
+    case 0x485B98u: return m180_trig_hit;
+    case 0x4CC53Cu: return m180_dt_ms;
+    case 0x4C65D9u: return m180_rand_val;
+    case 0x415B0Cu: return m180_mot_ended;
+    case 0x4D32ACu: return m180_snd_done;
+    case 0x4F380Cu: return m180_dev_k;
+    case 0x4F3C7Cu: return m180_dev_p;
+    case 0x4E6960u: return m180_dev_j;
+    case 0x4F37F0u: return m180_dev_k;
+    case 0x4F3BB0u: return m180_dev_p;
+    case 0x4E6354u: return m180_dev_j;
+    case 0x4DF86Cu: return 3;
+    case 0x4AF264u: return m180_door_ok ? (int32_t)(uintptr_t)m180_door_pos : 0;
+    case 0x4232C4u: return m180_sw_ret;
+    case 0x46E4C0u: return 0x1234;
+    case 0x427C28u:
+        memcpy(m180_jpos, (const void *)(uintptr_t)a->eax, 12u);
+        return (int32_t)(uintptr_t)m180_jpos;
+    case 0x43E598u:
+        return (int32_t)(uintptr_t)ow_hud_marker_init((uint8_t *)(uintptr_t)a->eax);
+    case 0x44F1E0u:
+        ow_target_slot_clear((uint8_t *)(uintptr_t)a->eax);
+        return 0;
+    case 0x4C8F38u:
+        return (int32_t)(uintptr_t)m180_ray_res;
+    case 0x4C68B8u: {
+        const int32_t *p0 = (const int32_t *)(uintptr_t)a->eax;
+        const int32_t *p1 = (const int32_t *)(uintptr_t)a->edx;
+        int32_t dx = p0[0] - p1[0];
+        int32_t dy = p0[1] - p1[1];
+        int32_t dz = p0[2] - p1[2];
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dz < 0) dz = -dz;
+        return dx + dy + dz;
+    }
+    case 0x4C6610u:
+    case 0x4C6684u: {
+        /* Identity / scale diagonal matrix: out[k] = (mat[k*4] * in[k]) >> 12 */
+        const int32_t *m = (const int32_t *)(uintptr_t)a->eax;
+        const int32_t *in = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)a->ebx;
+        int r;
+        for (r = 0; r < 3; r++) {
+            int32_t s = (m[r * 3 + 0] * in[0] + m[r * 3 + 1] * in[1] +
+                         m[r * 3 + 2] * in[2]) >> 12;
+            out[r] = s;
+        }
+        return 0;
+    }
+    case 0x4C52BCu:
+        /* Simple deterministic atan2 mock: (a->eax >= 0 ? 100 : -100) + (a->edx > 0 ? 10 : 20) */
+        return (a->eax >= 0 ? 100 : -100) + (a->edx > 0 ? 10 : 20);
+    case 0x4C63DCu: {
+        int16_t *p = (int16_t *)(uintptr_t)a->eax;
+        while (*p > 0x800) *p = (int16_t)(*p - 0x1000);
+        while (*p < -0x800) *p = (int16_t)(*p + 0x1000);
+        return 0;
+    }
+    case 0x4C63A4u: {
+        int32_t *p = (int32_t *)(uintptr_t)a->eax;
+        while (*p > 0x800) *p -= 0x1000;
+        while (*p < -0x800) *p += 0x1000;
+        return 0;
+    }
+    case 0x4C6324u:
+        return 0;
+    case 0x4C650Cu:
+    case 0x4C6404u: {
+        int32_t cur = a->eax, tgt = a->edx, step = a->ebx;
+        if (cur < tgt) { cur += step; if (cur > tgt) cur = tgt; }
+        else if (cur > tgt) { cur -= step; if (cur < tgt) cur = tgt; }
+        return cur;
+    }
+    case 0x4EAFF0u:
+        memcpy((void *)(uintptr_t)a->edx, m180_hits_fill, sizeof m180_hits_fill);
+        return 0;
+    case 0x4E32A0u:
+        if (m180_use_qres_fill)
+            memcpy((void *)(uintptr_t)a->edx, m180_qres_fill, sizeof m180_qres_fill);
+        return 0;
+    case 0x4EBFB4u: {
+        uint8_t *q = (uint8_t *)(uintptr_t)a->eax;
+        q[0x24u] = m180_terr_found;
+        m172_t_wr16(q, 0x2Au, (uint16_t)m180_terr_nz);
+        return m180_terr_z;
+    }
+    case 0x4315CCu: {
+        int16_t *out = (int16_t *)(uintptr_t)a->ebx;
+        out[0] = 0x100; out[1] = 0x200; out[2] = 0;
+        return 0;
+    }
+    case 0x431734u: {
+        int32_t *out = (int32_t *)(uintptr_t)a->eax;
+        const uint8_t *hits = (const uint8_t *)(uintptr_t)a->edx;
+        int idx = a->ebx;
+        out[0] = (int32_t)m172_t_rd32(hits, (size_t)idx * 0x20u + 0x08u) >> 4;
+        out[1] = (int32_t)m172_t_rd32(hits, (size_t)idx * 0x20u + 0x0Cu) >> 4;
+        out[2] = (int32_t)m172_t_rd32(hits, (size_t)idx * 0x20u + 0x10u) >> 4;
+        return 0;
+    }
+    case 0x505A1Cu:
+        return ow_input_dev_any_pressed(a->eax, NULL);
+    default:
+        return 0;
+    }
+}
+
+static const ow_player_ops m180_ops = {
+    m180_call_regs, m180_frame_dt_sec, m180_vcall04, m180_vcall08
+};
+
+static int32_t m180_call_regs_wrap(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x505A1Cu)
+        return (int32_t)ow_input_dev_any_pressed(a->eax, &m180_ops);
+    if (va == 0x43EBE4u) {
+        ow_hud_compass_marker_push((uint8_t *)(uintptr_t)a->eax,
+                                   (const uint8_t *)(uintptr_t)a->edx);
+        return 0;
+    }
+    if (va == 0x441340u) {
+        return ow_hud_marker_add((uint8_t *)(uintptr_t)a->eax,
+                                 (uint8_t *)(uintptr_t)a->edx, &m180_ops);
+    }
+    return m180_call_regs(va, a);
+}
+
+static const ow_player_ops m180_ops_rec = {
+    m180_call_regs_wrap, m180_frame_dt_sec, m180_vcall04, m180_vcall08
+};
+
+static void mission180_cases(void)
+{
+    static uint8_t pickups[3 * 0x94];
+    static uint8_t area_idx[4], area_done[4], nav[4 * 0x18];
+    static uint8_t trigs[2 * 0x14], acts[2 * 0x18];
+    static uint8_t ret_buf[2 * 64], tbox[0x40], burns[16 * 0x20];
+    static uint8_t inp_hist[16 * 8], kbd_scr[0x60], snd_req[0xE4];
+    static uint8_t wpq_stack[205 * 0x1C], wpq_root_obj[0x180];
+    static int32_t aim_orig[4], sw_pos[3] = {10, 20, 30}, deb_vel[3] = {0, 0, 32};
+    static int32_t wpq_sp, wpq_scale = 3, fidget_idx;
+    static int16_t pickup_cnt, player_mis = 7;
+    static uint8_t area_cnt, hud_fl;
+    static uint32_t trig_cnt, act_cnt, snd_obj = 0x5555u;
+    static uint8_t *wpq_root_p = wpq_root_obj;
+    static uint8_t *wpq_stk_p = wpq_stack;
+    ow_player_globals g;
+
+    memset(&g, 0, sizeof g);
+    g.msg_oob_kill_747e7c = "OOB_KILL";
+    g.msg_oob_warn_747ffc = "OOB_WARN";
+    g.msg_oob_clear_747efc = "OOB_CLEAR";
+    g.pickup_cnt_7210d0 = &pickup_cnt;
+    g.pickups_721158 = pickups;
+    g.area_cnt_a026a1 = &area_cnt;
+    g.area_idx_a026a2 = area_idx;
+    g.area_done_a026ba = area_done;
+    g.nav_a01ac0 = nav;
+    g.player_mis_a026d2 = &player_mis;
+    g.trig_cnt_a026ec = &trig_cnt;
+    g.trigs_a026f0 = trigs;
+    g.act_cnt_a02ad8 = &act_cnt;
+    g.acts_a02adc = acts;
+    g.aim_origin_6575d8 = aim_orig;
+    g.actors_64b1dc = m180_actor_ptrs;
+    g.actor_cnt_64b5e8 = &m180_actor_cnt;
+    g.reticle_f89be8 = ret_buf;
+    g.target_box_657130 = tbox;
+    g.burns_64a60c = burns;
+    g.hud_flag_656dac = &hud_fl;
+    g.input_hist_fa273c = inp_hist;
+    g.kbd_scratch_648898 = kbd_scr;
+    g.str_handle_12b20f8 = (void *)0x1111u;
+    g.sound_obj_a045a4 = &snd_obj;
+    g.snd_req_fa265c = snd_req;
+    g.switch_pos_f8c2b8 = sw_pos;
+    g.debris_vel_527b74 = deb_vel;
+    g.world_root_12d7368 = &wpq_root_p;
+    g.wpq_sp_12d736c = &wpq_sp;
+    g.wpq_stack_52d28c = &wpq_stk_p;
+    g.wpq_scale_52d218 = &wpq_scale;
+    g.fidget_idx_643260 = &fidget_idx;
+
+    /* 180a-1: player_world_bounds_check — North +1 clamp quirk, Bottom mode 2 p+0x49 clamp, warn edge */
+    {
+        static uint8_t pl[0x4700];
+        memset(pl, 0, sizeof pl);
+        memset(m180_world, 0, sizeof m180_world);
+        m172_t_wr32(m180_world, 0x3B8Cu, 100u); m180_world[0x3BA4] = 1u; /* North clamp: (100<<5)+1 = 3201 */
+        m172_t_wr32(m180_world, 0x3B90u, (uint32_t)-100); m180_world[0x3BA5] = 0u;
+        m172_t_wr32(m180_world, 0x3B94u, 50u); m180_world[0x3BA6] = 0u; /* East warn */
+        m172_t_wr32(m180_world, 0x3B98u, (uint32_t)-50); m180_world[0x3BA7] = 1u;
+        m172_t_wr32(m180_world, 0x3B9Cu, 80u); m180_world[0x3BA8] = 1u;
+        m172_t_wr32(m180_world, 0x3BA0u, 10u); m180_world[0x3BA9] = 2u; /* Bottom mode 2 */
+        m172_t_wr32(pl, 0x29Cu, 4000u);
+        m172_t_wr32(pl, 0x298u, 2000u); /* triggers East warn */
+        m172_t_wr32(pl, 0x2A0u, 100u);  /* < 320 -> Bottom mode 2 */
+        pl[0x49] = 1u; /* clamp z instead of setting 0x4612=1 */
+        m180_reset();
+        ow_player_world_bounds_check(pl, &g, &m180_ops);
+        expect_i("p180 bounds north+1 & bottom p49 & warn enter",
+                 m172_t_rd32(pl, 0x29Cu) == 3201u &&
+                 m172_t_rd32(pl, 0x2A0u) == 320u &&
+                 m172_t_rd16(pl, 0x4612u) == 0u &&
+                 m172_t_rd16(pl, 0x4614u) == 1u &&
+                 m180_count_va(0x4740E4u) == 1 &&
+                 m180_log_a1[m180_find_va(0x4740E4u)] == (int32_t)(uintptr_t)g.msg_oob_warn_747ffc, 1);
+
+        /* Warn exit & bottom kill when p+0x49==0 */
+        m172_t_wr32(pl, 0x298u, 0u);
+        m172_t_wr32(pl, 0x29Cu, 0u);
+        m172_t_wr32(pl, 0x2A0u, 100u);
+        pl[0x49] = 0u;
+        m180_reset();
+        ow_player_world_bounds_check(pl, &g, &m180_ops);
+        expect_i("p180 bounds kill & warn clear",
+                 m172_t_rd16(pl, 0x4612u) == 1u && pl[0x76] == 1u &&
+                 m172_t_rd16(pl, 0x4614u) == 0u && m180_count_va(0x4740E4u) == 2, 1);
+    }
+
+    /* 180a-2: pickup_find_near fixed-address quirk (0x7211E9) */
+    {
+        int32_t pos[3] = {10, 0, 0};
+        memset(pickups, 0, sizeof pickups);
+        pickup_cnt = 2;
+        pickups[0x94 + 0x90] = 1u;
+        m172_t_wr32(pickups, 0x94u + 0x10u, 50u);
+        pickups[0x91] = 1u; /* slot[0]+0x91 rejects slot[1]! */
+        m180_reset();
+        expect_i("p180 pickup quirk rejects all",
+                 ow_pickup_find_near(pos, 10, &g, &m180_ops) == NULL, 1);
+        pickups[0x91] = 0u;
+        expect_i("p180 pickup finds slot 1",
+                 ow_pickup_find_near(pos, 10, &g, &m180_ops) == (void *)(pickups + 0x94), 1);
+    }
+
+    /* 180a-3: trigger_player_area_tick one-shot (+rad) vs repeating (-rad) */
+    {
+        int32_t pos[3] = {100, 100, 100};
+        memset(area_idx, 0, sizeof area_idx);
+        memset(area_done, 0, sizeof area_done);
+        memset(nav, 0, sizeof nav);
+        memset(trigs, 0, sizeof trigs);
+        memset(acts, 0, sizeof acts);
+        area_cnt = 2u; area_idx[0] = 0u; area_idx[1] = 1u;
+        m172_t_wr32(nav, 0u, 100u); m172_t_wr32(nav, 4u, 100u); m172_t_wr32(nav, 8u, 100u);
+        m172_t_wr32(nav, 0x0Cu, 50u); /* positive -> one-shot */
+        m172_t_wr32(nav, 0x18u, 100u); m172_t_wr32(nav, 0x1Cu, 100u); m172_t_wr32(nav, 0x20u, 100u);
+        m172_t_wr32(nav, 0x24u, (uint32_t)-50); /* negative -> repeats */
+        trig_cnt = 1u; trigs[0] = 5u;
+        act_cnt = 1u; m172_t_wr32(acts, 0u, 0u);
+        m180_reset();
+        expect_i("p180 area tick oneshot+repeat",
+                 ow_trigger_player_area_tick(pos, &g, &m180_ops) == 1u &&
+                 area_done[0] == 1u && area_done[1] == 0u &&
+                 m172_t_rd32(trigs, 0x10u) == 1u && m180_count_va(0x484F30u) == 2 &&
+                 m180_count_va(0x41427Cu) == 2, 1);
+    }
+
+    /* 180a-4..8: nav_markers, trail_push, marker_init, marker_add, compass_push */
+    {
+        static uint8_t hud[0x4000];
+        uint8_t m[0x74];
+        int i;
+        memset(hud, 0, sizeof hud);
+        ow_player_hud_trail_push(hud, 0x77);
+        m172_t_wr32(hud, 0x33ACu + 0x978u, 0x7C0u);
+        ow_player_hud_trail_push(hud, 0x88);
+        expect_i("p180 hud trail push & wrap",
+                 m172_t_rd32(hud, 0x33ACu + 0x984u) == 0x77u &&
+                 m172_t_rd32(hud, 0x33ACu + 0x988u) == 0x88u &&
+                 (int32_t)m172_t_rd32(hud, 0x33ACu + 0x978u) == -0x7C0, 1);
+
+        memset(m, 0xAA, sizeof m);
+        expect_i("p180 marker init",
+                 ow_hud_marker_init(m) == m && m[0x18] == '\0' && m[0x72] == 0u &&
+                 m172_t_rd16(m, 2u) == 0u && m172_t_rd32(m, 0x14u) == 0u, 1);
+
+        /* kind==1 range check + kind==3 raw dist + compass overflow rescan */
+        m172_t_wr16(m, 2u, 1u);
+        m172_t_wr32(m, 4u, 3200u);
+        m172_t_wr32(m, 0x14u, 50u); /* 3200/32=100 > 50 -> reject */
+        m180_reset();
+        expect_i("p180 marker_add kind 1 range reject",
+                 ow_hud_marker_add(hud, m, &m180_ops_rec) == -1, 1);
+
+        /* Fill compass to 20 slots then overflow */
+        memset(hud, 0, sizeof hud);
+        for (i = 0; i < 20; i++) {
+            ow_hud_marker_init(m);
+            m172_t_wr16(m, 2u, (uint16_t)(i == 5 ? 3 : 1));
+            m172_t_wr32(m, 0x14u, (uint32_t)(i == 5 ? 5 : (i + 1) * 10));
+            ow_hud_compass_marker_push(hud, m);
+        }
+        expect_i("p180 compass 20 far/near3",
+                 m172_t_rd16(hud, 0x926u) == 20u &&
+                 m172_t_rd16(hud, 0x934u) == 19u &&
+                 m172_t_rd16(hud, 0x936u) == 5u, 1);
+        ow_hud_marker_init(m);
+        m172_t_wr16(m, 2u, 3u);
+        m172_t_wr32(m, 0x14u, 3u);
+        ow_hud_compass_marker_push(hud, m);
+        expect_i("p180 compass overflow rescan",
+                 m172_t_rd16(hud, 0x934u) == 18u &&
+                 m172_t_rd16(hud, 0x936u) == 19u, 1);
+
+        /* player_hud_nav_markers */
+        memset(m180_world, 0, sizeof m180_world);
+        m180_world[0x3081] = 1u; m180_world[0x3082] = 0u;
+        m172_t_wr32(m180_world, 0x24A0u, 640u);
+        m180_reset();
+        ow_player_hud_nav_markers(hud, &m180_ops);
+        expect_i("p180 nav markers pushes kind 3",
+                 m180_count_va(0x43E598u) == 1 && m180_count_va(0x441340u) == 1, 1);
+    }
+
+    /* 180a-9..15: aim_origin, auto_target_scan, slot_clear, target_validate, reticle, target_box */
+    {
+        int32_t orig[3] = {0, 0, 0};
+        int32_t mat[9] = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096};
+        uint8_t slot[0x20];
+
+        ow_player_aim_origin_set(sw_pos, aim_orig);
+        expect_i("p180 aim origin",
+                 aim_orig[3] == 1 && aim_orig[0] == 10 && aim_orig[2] == 30, 1);
+
+        memset(m180_actor_buf, 0, sizeof m180_actor_buf);
+        m180_actor_ptrs[0] = m180_actor_buf[0];
+        m180_actor_cnt = 1; m180_actor_alive[0] = 1u;
+        m180_actor_buf[0][0x10] = 1u;
+        m172_t_wr32(m180_actor_buf[0], 0u, 2u);
+        m172_t_wr16(m180_actor_buf[0], 0x12u, 100u);
+        m172_t_wr32(m180_actor_buf[0], 0x18u, 2u);
+        m172_t_wr32(m180_actor_buf[0], 0x28u, 640u); /* y=640 forward */
+        m172_t_wr16(m180_actor_buf[0], 0x14Au, 0x44Cu); /* model 1100 -> +0x1E0 z */
+        memset(slot, 0, sizeof slot);
+        slot[0] = 1u; m172_t_wr16(slot, 6u, 50u);
+        m180_reset();
+        expect_i("p180 auto_target_scan lock",
+                 ow_auto_target_scan(mat, orig, slot, 1.0f, &g, &m180_ops) == 1u &&
+                 slot[8] == 1u && m172_t_rd32(slot, 0xCu) == (uint32_t)(uintptr_t)m180_actor_buf[0], 1);
+
+        /* target_validate: active 0x44C adds +0x1E0 to z */
+        m180_reset();
+        ow_target_validate(slot, orig, 1.0f, &m180_ops);
+        expect_i("p180 target_validate keeps lock + 0x44C +0x1E0",
+                 slot[8] == 1u && m180_count_va(0x4C8F38u) == 1, 1);
+
+        /* target_validate untouched when slot[8]==0 */
+        slot[8] = 0u;
+        m172_t_wr32(slot, 0xCu, 0xDEADBEEFu);
+        ow_target_validate(slot, orig, 1.0f, &m180_ops);
+        expect_i("p180 target_validate untouched when 0",
+                 m172_t_rd32(slot, 0xCu) == 0xDEADBEEFu, 1);
+
+        ow_target_slot_clear(slot);
+        expect_i("p180 target_slot_clear",
+                 slot[8] == 0u && m172_t_rd32(slot, 0xCu) == 0u && m172_t_rd32(slot, 0x10u) == 0u, 1);
+
+        memset(ret_buf, 0x55, sizeof ret_buf);
+        ow_reticle_state_set(1, 0u, ret_buf);
+        expect_i("p180 reticle unlocked green",
+                 ret_buf[64 + 4] == 0u && ret_buf[64 + 5] == 0xF8u && ret_buf[64 + 6] == 0u, 1);
+        ow_reticle_state_set(1, 1u, ret_buf);
+        expect_i("p180 reticle locked red",
+                 ret_buf[64 + 4] == 0xF8u && ret_buf[64 + 5] == 0u && ret_buf[64 + 6] == 0u, 1);
+
+        memset(tbox, 0, sizeof tbox);
+        ow_target_box_update("GORG", 12, 34, 56, tbox);
+        expect_i("p180 target_box update",
+                 tbox[0] == 1u && strcmp((const char *)(tbox + 1), "GORG") == 0 &&
+                 m172_t_rd16(tbox, 0x2Au) == 12u && m172_t_rd32(tbox, 0x30u) == 56u, 1);
+        ow_target_box_clear(tbox);
+        expect_i("p180 target_box clear", tbox[0] == 0u, 1);
+    }
+
+    /* 180a-16..19: weapon_cooldown_tick, hud_ammo_format, hud_player_pos_update, burn_zone_check */
+    {
+        static uint8_t hud[0x4000];
+        uint8_t w[0x20];
+        int32_t pos[3] = {10, 0, 0};
+
+        memset(w, 0, sizeof w);
+        m172_t_wr16(w, 0x10u, 5u);
+        ow_weapon_cooldown_tick(w, 8);
+        expect_i("p180 weapon cooldown clamp 0", m172_t_rd16(w, 0x10u) == 0u, 1);
+        m172_t_wr16(w, 8u, 10u); m172_t_wr16(w, 0xCu, 5u); m172_t_wr16(w, 0xEu, 4u);
+        ow_weapon_cooldown_tick(w, 25); /* rem=15 -> capped to 9; ammo 4->5 */
+        expect_i("p180 weapon regen cap",
+                 m172_t_rd16(w, 0x18u) == 9u && m172_t_rd16(w, 0xEu) == 5u, 1);
+
+        memset(hud, 0, sizeof hud);
+        ow_hud_ammo_format(hud, 3, -42);
+        expect_i("p180 hud_ammo_format neg",
+                 strcmp((const char *)(hud + 0x26F0 + 0x28), "-42") == 0 &&
+                 m172_t_rd32(hud, 0x26F0u + 0x200u) == 1u &&
+                 m172_t_rd32(hud, 0x26F0u + 0x1FCu) == 5u &&
+                 m172_t_rd32(hud, 0x24C8u + 0x58u) == 4u, 1);
+        m172_t_wr32(hud, 0x26F0u + 0x200u, 0u);
+        ow_hud_ammo_format(hud, 3, -42); /* unchanged early-out */
+        expect_i("p180 hud_ammo_format unchanged",
+                 m172_t_rd32(hud, 0x26F0u + 0x200u) == 0u, 1);
+
+        m172_t_wr32(hud, 0x24B0u, (uint32_t)-10000);
+        m172_t_wr16(hud, 0x24C4u, 77u);
+        ow_hud_player_pos_update(hud, 320, 0, 0, &m180_ops);
+        expect_i("p180 hud_player_pos sentinel skips speed",
+                 m172_t_rd16(hud, 0x24C4u) == 77u && m172_t_rd32(hud, 0x24B0u) == 320u, 1);
+        ow_hud_player_pos_update(hud, 640, 0, 0, &m180_ops);
+        expect_i("p180 hud_player_pos speed",
+                 m172_t_rd16(hud, 0x24C4u) == 120u, 1);
+
+        memset(burns, 0, sizeof burns);
+        burns[0x11] = 1u; burns[0x10] = 1u; m172_t_wr32(burns, 0x0Cu, 100u); burns[0x1C] = 4u;
+        expect_i("p180 burn_zone_check hit",
+                 ow_burn_zone_check(pos, burns, &m180_ops) == 5, 1);
+    }
+
+    /* 180b-1..5: hud_flag + input readers */
+    {
+        ow_hud_flag_set(1u, &hud_fl);
+        expect_i("p180 hud_flag", ow_hud_flag_get(&hud_fl) == 1u, 1);
+        memset(inp_hist, 0, sizeof inp_hist);
+        m180_reset();
+        m180_dev_k = 1; m180_dev_p = 2; m180_dev_j = 4;
+        expect_i("p180 input_action_read act 7 -> dev_any",
+                 ow_input_action_read(7, 0, 1, inp_hist, &m180_ops_rec) == 1u &&
+                 ow_input_action_read(2, 0, 2, inp_hist, &m180_ops_rec) == 2u &&
+                 inp_hist[2 * 8] == 2u, 1);
+        m180_reset();
+        m180_dev_k = 1; m180_dev_p = 2; m180_dev_j = 4;
+        expect_i("p180 input_any_move_pressed all 3 OR",
+                 ow_input_any_move_pressed(&m180_ops) == 7u &&
+                 m180_count_va(0x4F3BB0u) == 1 && m180_count_va(0x4E6354u) == 1 &&
+                 m180_count_va(0x4F37F0u) == 1, 1);
+    }
+
+    /* 180b-6..11: 4 kbd readers + player_angles_integrate + player_pos_integrate */
+    {
+        static uint8_t pb[0x400];
+        memset(pb, 0, sizeof pb);
+        memset(kbd_scr, 0, sizeof kbd_scr);
+        pb[0x49] = 1u; m172_t_wr32(pb, 0xF4u, 300u); m172_t_wr32(pb, 0x74u, 100u); m172_t_wr32(pb, 0xCCu, 100u);
+        ow_kbd_turn_read(pb, kbd_scr, &m180_ops);
+        expect_i("p180 kbd_turn_read",
+                 kbd_scr[1] == 1u && kbd_scr[0] == 0xFFu &&
+                 (int32_t)m172_t_rd32(pb, 0x84u) == -10 && m172_t_rd16(pb, 0x262u) == 10u, 1);
+
+        pb[0x47] = 1u; m172_t_wr32(pb, 0xECu, 100u);
+        ow_kbd_walk_read(pb, kbd_scr, &m180_ops);
+        expect_i("p180 kbd_walk_read",
+                 kbd_scr[3] == 1u && (int32_t)m172_t_rd32(pb, 0x7Cu) == -10, 1);
+
+        pb[0x4B] = 1u; m172_t_wr32(pb, 0xD8u, 50u); m172_t_wr32(pb, 0xF0u, 40u);
+        ow_kbd_pitch_read(pb, kbd_scr);
+        expect_i("p180 kbd_pitch_read clamp", m172_t_rd32(pb, 0x80u) == 40u, 1);
+
+        pb[0x43] = 1u; pb[0x19] = 1u;
+        ow_kbd_airborne_read(pb, kbd_scr, &m180_ops);
+        expect_i("p180 kbd_airborne_read", pb[0x28] == 1u && m172_t_rd16(pb, 0x262u) == 20u, 1);
+
+        /* player_angles_integrate: dt > 10 clamp & float32 (10/3) rounding & underwater >> 1 */
+        memset(pb, 0, sizeof pb);
+        m172_t_wr32(pb, 0x7Cu, 192u); /* 192 * (float)(10/3) * (1/64) = 9.99999976 -> trunc 9 -> >>1 = 4 */
+        pb[0x07] = 1u; m180_dt_sec = 20.0f;
+        ow_player_angles_integrate(pb, &m180_ops);
+        expect_i("p180 angles_integrate dt>10 underwater",
+                 m172_t_rd16(pb, 0x260u) == 4u, 1);
+
+        /* player_pos_integrate: dead approach_i32/16 without mutating p+0x70/74 */
+        memset(pb, 0, sizeof pb);
+        pb[0x32] = 1u;
+        m172_t_wr32(pb, 0x70u, 200u); /* approach(200,0,40)=160 -> /16 = 10 */
+        m172_t_wr32(pb, 0x2BCu, 4096u);
+        m172_t_wr32(pb, 0x2BCu + 16u, 4096u);
+        m172_t_wr32(pb, 0x2BCu + 32u, 4096u);
+        ow_player_pos_integrate(pb, kbd_scr, &m180_ops);
+        expect_i("p180 pos_integrate dead preserves vel",
+                 m172_t_rd32(pb, 0x254u) == 10u && m172_t_rd32(pb, 0x70u) == 200u, 1);
+    }
+
+    /* 180b-12..15: world_point_query, world_query_scale_get, player_slide_response, player_physics_collide */
+    {
+        uint8_t n12[0x20], n13[0x80], n8[0x80], qout[0x40];
+        int32_t pos[3] = {10, 10, 10};
+        uint8_t pb[0x400], obj[0x180];
+        int32_t nrm[3] = {0, 0, 4096};
+        int16_t sout[3];
+
+        expect_i("p180 wpq scale", ow_world_query_scale_get(&wpq_scale) == 3, 1);
+
+        /* world_point_query: type 12 scale shift -> type 13 trigger leaf + node_command */
+        memset(wpq_root_obj, 0, sizeof wpq_root_obj);
+        memset(n12, 0, sizeof n12);
+        memset(n13, 0, sizeof n13);
+        n12[0] = 12u; m172_t_wr16(n12, 4u, 2u); m172_t_wr16(n12, 6u, 1u);
+        m172_t_wr32(n12, 8u, (uint32_t)(uintptr_t)n13);
+        n13[0] = 13u; m172_t_wr16(n13, 2u, 0x1644u); n13[4] = 3u; n13[5] = 7u; n13[6] = 2u;
+        m172_t_wr32(n13, 8u, 0x2222u); m172_t_wr32(n13, 0xCu, 99u);
+        m172_t_wr32(n13, 0x34u, 1u); m172_t_wr32(n13, 0x38u, 1u); m172_t_wr32(n13, 0x3Cu, 1u);
+        m172_t_wr32(wpq_root_obj, 0x160u, (uint32_t)(uintptr_t)n12);
+        m180_reset();
+        ow_world_point_query(pos, qout, &g, &m180_ops);
+        expect_i("p180 wpq type 12->13 emit+cmd",
+                 m172_t_rd32(qout, 0u) == 1u && m172_t_rd16(qout, 4u) == 0x1644u &&
+                 m172_t_rd16(qout, 6u) == 7u && m172_t_rd32(qout, 8u) == 99u &&
+                 m180_count_va(0x4DF204u) == 1, 1);
+
+        /* type 8 solid blocker aborts traversal */
+        memset(n8, 0, sizeof n8);
+        n8[0] = 8u; n8[4] = 3u; n8[5] = (uint8_t)-2; n8[7] = 0u;
+        m172_t_wr32(n8, 0x34u, 1u); m172_t_wr32(n8, 0x38u, 1u); m172_t_wr32(n8, 0x3Cu, 1u);
+        m172_t_wr32(wpq_root_obj, 0x160u, (uint32_t)(uintptr_t)n8);
+        ow_world_point_query(pos, qout, &g, &m180_ops);
+        expect_i("p180 wpq type 8 solid stop", m172_t_rd32(qout, 0u) == 0u, 1);
+
+        /* player_slide_response: ny==0, h==0 clamped to 1 */
+        memset(pb, 0, sizeof pb);
+        pb[0x23] = 1u; m172_t_wr32(pb, 0x74u, 100u); m172_t_wr32(pb, 0xBCu, 100u);
+        ow_player_slide_response(pb, nrm, sout, &m180_ops);
+        expect_i("p180 slide_response",
+                 sout[1] == (110 - 0x400) && sout[2] == -110, 1);
+
+        /* player_physics_collide: anub05 water + floor hit 4 fall damage + hits[3].nz glider pitch quirk */
+        memset(pb, 0, sizeof pb);
+        memset(obj, 0, sizeof obj);
+        memset(m180_world, 0, sizeof m180_world);
+        memcpy(m180_world, "anub05", 7u);
+        m172_t_wr32(pb, 0xF8u, (uint32_t)(uintptr_t)obj);
+        pb[0x05] = 1u; pb[0x19] = 1u;
+        m172_t_wr32(pb, 0x78u, (uint32_t)-2350); /* fall dmg = -((-2350*100/235)/16) = 62 */
+        m172_t_wr32(pb, 0x25Cu, 500u);
+        m180_reset();
+        m180_use_qres_fill = 1;
+        m172_t_wr32(m180_qres_fill, 0u, 1u);
+        m172_t_wr16(m180_qres_fill, 4u, 0x1644u);
+        m172_t_wr32(m180_hits_fill, 0x84u, 1u); /* floor hit 4 */
+        m172_t_wr32(m180_hits_fill, 0x90u, (uint32_t)-4096); /* hits[4].nz < -0x800 */
+        m172_t_wr32(m180_hits_fill, 0x70u, 200u); /* hits[3].nz > 0x71 quirk! */
+        m180_terr_found = 1u; m180_terr_z = 600; m180_terr_nz = -4096;
+        ow_player_physics_collide(pb, &g, &m180_ops);
+        expect_i("p180 physics anub05+fall+hits3_nz",
+                 pb[0x07] == 1u && m180_count_va(0x4E7EA8u) == 1 &&
+                 m180_count_va(0x4D4DECu) == 1 &&
+                 pb[0x39] == 62u && pb[0x19] == 0u &&
+                 m172_t_rd32(pb, 0x7Cu) == 0xB40u, 1);
+    }
+
+    /* 180b-16: player_anim_posture_step — 0x29 prev==0xA->2 quirk, idle fidget voice, underwater >>=1 */
+    {
+        uint8_t pb[0x320];
+        memset(pb, 0, sizeof pb);
+        memset(m180_rec, 0, sizeof m180_rec);
+        pb[0x24C] = 0x0Au; pb[0x29] = 1u; pb[0x07] = 1u;
+        m172_t_wr16(pb, 0x66u, 500u);
+        m180_reset();
+        ow_player_anim_posture_step(pb, &g, &m180_ops);
+        expect_i("p180 anim 0x29 prev=0xA->2 & underwater>>1",
+                 pb[0x24C] == 2u && pb[0x08] == 1u &&
+                 m172_t_rd32(pb, 0x248u) == 4u && m180_count_va(0x414E88u) == 1, 1);
+
+        /* Idle fidget >= 0x1C20 -> case 4 gender 0 plays 0x22 */
+        memset(pb, 0, sizeof pb);
+        m172_t_wr16(pb, 0x64u, 0x1C20u); m172_t_wr16(pb, 0x66u, 0x1C00u);
+        fidget_idx = 3; m180_reset(); m180_rand_val = 0; /* 3 + 0 + 1 = 4 */
+        ow_player_anim_posture_step(pb, &g, &m180_ops);
+        expect_i("p180 anim idle fidget voice 0x22",
+                 pb[0x24C] == 0x19u && m180_count_va(0x487A10u) == 1 &&
+                 m180_log_a0[m180_find_va(0x487A10u)] == 0x22, 1);
     }
 }

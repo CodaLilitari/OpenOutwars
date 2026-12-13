@@ -6505,4 +6505,108 @@ void ow_destructible_splash_loop(const int32_t *pos, int32_t rad, int16_t dmg,
                                  const ow_proj_globals *g,
                                  const ow_proj_ops *ops);
 
+/* batch 180: player helpers, HUD nav/auto-target, physics collision & kbd readers (35 hooks) */
+typedef struct {
+    int32_t (*call_regs)(uint32_t addr, ow_cb_args *a);
+    float (*frame_dt_sec)(void);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+} ow_player_ops;
+
+typedef struct {
+    const char *msg_oob_kill_747e7c;    /* 0x747E7C */
+    const char *msg_oob_warn_747ffc;    /* 0x747FFC */
+    const char *msg_oob_clear_747efc;   /* 0x747EFC */
+    const int16_t *pickup_cnt_7210d0;   /* 0x7210D0 */
+    uint8_t *pickups_721158;            /* 0x721158 (+0x91 = 0x7211E9) */
+    const uint8_t *area_cnt_a026a1;     /* 0xA026A1 */
+    const uint8_t *area_idx_a026a2;     /* 0xA026A2 */
+    uint8_t *area_done_a026ba;          /* 0xA026BA */
+    const uint8_t *nav_a01ac0;          /* 0xA01AC0 */
+    const int16_t *player_mis_a026d2;   /* 0xA026D2 */
+    const uint32_t *trig_cnt_a026ec;    /* 0xA026EC */
+    uint8_t *trigs_a026f0;              /* 0xA026F0 */
+    const uint32_t *act_cnt_a02ad8;     /* 0xA02AD8 */
+    const uint8_t *acts_a02adc;         /* 0xA02ADC */
+    int32_t *aim_origin_6575d8;         /* 0x6575D8..0x6575E7 (pos[3], valid) */
+    uint8_t *const *actors_64b1dc;      /* 0x64B1DC */
+    const int32_t *actor_cnt_64b5e8;    /* 0x64B5E8 */
+    uint8_t *reticle_f89be8;            /* 0xF89BE8 */
+    uint8_t *target_box_657130;         /* 0x657130..0x657163 */
+    const uint8_t *burns_64a60c;        /* 0x64A60C */
+    uint8_t *hud_flag_656dac;           /* 0x656DAC */
+    uint8_t *input_hist_fa273c;         /* 0xFA273C */
+    uint8_t *kbd_scratch_648898;        /* 0x648898..0x6488F7 (0x60 bytes) */
+    void *str_handle_12b20f8;           /* 0x12B20F8 */
+    const uint32_t *sound_obj_a045a4;   /* 0xA045A4 */
+    uint8_t *snd_req_fa265c;            /* 0xFA265C (+0xD4 = 0xFA2730) */
+    const int32_t *switch_pos_f8c2b8;   /* 0xF8C2B8 */
+    const int32_t *debris_vel_527b74;   /* 0x527B74 ({0, 0, 32}) */
+    uint8_t *const *world_root_12d7368; /* 0x12D7368 */
+    int32_t *wpq_sp_12d736c;            /* 0x12D736C */
+    uint8_t *const *wpq_stack_52d28c;   /* 0x52D28C */
+    const int32_t *wpq_scale_52d218;    /* 0x52D218 */
+    int32_t *fidget_idx_643260;         /* 0x643260 */
+} ow_player_globals;
+
+void ow_player_world_bounds_check(uint8_t *player, const ow_player_globals *g,
+                                  const ow_player_ops *ops);
+void *ow_pickup_find_near(const int32_t *pos, int32_t radius,
+                          const ow_player_globals *g,
+                          const ow_player_ops *ops);
+uint8_t ow_trigger_player_area_tick(const int32_t *pos,
+                                    const ow_player_globals *g,
+                                    const ow_player_ops *ops);
+void ow_player_hud_nav_markers(uint8_t *player, const ow_player_ops *ops);
+void ow_player_hud_trail_push(uint8_t *hud, int32_t val);
+void *ow_hud_marker_init(uint8_t *m);
+int32_t ow_hud_marker_add(uint8_t *hud, uint8_t *m, const ow_player_ops *ops);
+void ow_hud_compass_marker_push(uint8_t *c, const uint8_t *m);
+void ow_player_aim_origin_set(const int32_t *pos, int32_t *aim_origin_6575d8);
+uint8_t ow_auto_target_scan(const int32_t *mat, const int32_t *orig,
+                            uint8_t *slot, float scale,
+                            const ow_player_globals *g,
+                            const ow_player_ops *ops);
+void ow_target_slot_clear(uint8_t *slot);
+void ow_target_validate(uint8_t *slot, const int32_t *orig, float scale,
+                        const ow_player_ops *ops);
+void ow_reticle_state_set(int32_t idx, uint8_t locked, uint8_t *reticle_f89be8);
+void ow_target_box_update(const char *name, int16_t dx, int16_t bx, int32_t ecx,
+                          uint8_t *target_box_657130);
+void ow_target_box_clear(uint8_t *target_box_657130);
+void ow_weapon_cooldown_tick(uint8_t *w, int32_t dt);
+void ow_hud_ammo_format(uint8_t *hud, int16_t slot, int16_t val);
+void ow_hud_player_pos_update(uint8_t *hud, int32_t x, int32_t y, int32_t z,
+                              const ow_player_ops *ops);
+int32_t ow_burn_zone_check(const int32_t *pos, const uint8_t *burns_64a60c,
+                           const ow_player_ops *ops);
+uint8_t ow_hud_flag_get(const uint8_t *hud_flag_656dac);
+void ow_hud_flag_set(uint8_t v, uint8_t *hud_flag_656dac);
+uint8_t ow_input_action_read(int32_t act, int32_t slot, int32_t dev,
+                             uint8_t *input_hist_fa273c,
+                             const ow_player_ops *ops);
+uint8_t ow_input_dev_any_pressed(int32_t dev, const ow_player_ops *ops);
+uint8_t ow_input_any_move_pressed(const ow_player_ops *ops);
+void ow_kbd_turn_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                      const ow_player_ops *ops);
+void ow_kbd_walk_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                      const ow_player_ops *ops);
+void ow_kbd_pitch_read(uint8_t *p, uint8_t *kbd_scratch_648898);
+void ow_kbd_airborne_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                          const ow_player_ops *ops);
+void ow_player_angles_integrate(uint8_t *p, const ow_player_ops *ops);
+void ow_player_pos_integrate(uint8_t *p, uint8_t *kbd_scratch_648898,
+                             const ow_player_ops *ops);
+void ow_player_physics_collide(uint8_t *p, const ow_player_globals *g,
+                               const ow_player_ops *ops);
+void ow_world_point_query(const int32_t *pos, uint8_t *out,
+                          const ow_player_globals *g,
+                          const ow_player_ops *ops);
+int32_t ow_world_query_scale_get(const int32_t *wpq_scale_52d218);
+void ow_player_slide_response(const uint8_t *p, const int32_t *nrm,
+                              int16_t *out, const ow_player_ops *ops);
+void ow_player_anim_posture_step(uint8_t *p, const ow_player_globals *g,
+                                 const ow_player_ops *ops);
+
 #endif /* OWHOOK_H */

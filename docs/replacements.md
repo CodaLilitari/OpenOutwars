@@ -6448,3 +6448,95 @@ Live: installs; motion loads are gameplay-gated.
       entries reached live during mission play (5 fixture-only), 923
       total hooks installed and unresolved mission-active targets
       unchanged at 1 (`0x433F70`).
+180. **Player helpers, HUD nav/auto-target, physics collision and keyboard readers** (35 hooks, `18,826B`, 180a 19 hooks `4,299B` + 180b 16 hooks `14,527B`):
+    - [mission.c](../src/hook/mission.c) implements the 19 Batch 180a
+      player-helper, HUD and auto-targeting routines:
+      `player_world_bounds_check` (`0x470EA4`, checking the six world
+      bounds at `w+0x3B8C..3BA0` with modes `w+0x3BA4..3BA9`,
+      preserving the North `(max_y << 5) + 1` clamp quirk, Bottom
+      `mode==2` `p+0x49` clamp, OOB warning edge messages
+      `0x747E7C`/`0x747FFC`/`0x747EFC` and guarded MP callbacks
+      `0x4569E4`/`0x456DAC`), `pickup_find_near` (`0x46E2B0`, scanning
+      `0x721158` stride `0x94` up to `i16[0x7210D0]` with the original
+      fixed `u8[0x7211E9]` check), `trigger_player_area_tick`
+      (`0x485EB8`, Chebyshev-testing `0xA026A2` nav areas in `0xA01AC0`
+      stride `0x18`, setting one-shot `0xA026BA[i]=1` for positive
+      radius and firing `0x485B98`/`0x484F30`/`0x41427C` across
+      `0xA026F0` and `0xA02ADC`), `player_hud_nav_markers` (`0x46E4D0`,
+      pushing active kind-3 nav markers from `w+0x24A0`/`w+0x3081` via
+      `0x43E598` and `0x441340`), `player_hud_trail_push` (`0x4412D0`,
+      shifting `hud+0x33AC+0x97C..0x988` and wrapping `+0x978` by
+      `0x80`), `hud_marker_init` (`0x43E598`, zeroing marker fields and
+      terminating `m+0x18`), `hud_marker_add` (`0x441340`, computing
+      `0x4C68B8` distance, range-gating with `0x420254(3)`, and
+      dispatching jump table `0x44132C[5]` to `0x43EBE4` for kinds
+      1–3 and guarded MP radar `0x410010`/`0x435EB0`/`0x4C8F38`/
+      `0x43F29C` for kind 5), `hud_compass_marker_push` (`0x43EBE4`,
+      maintaining 20-slot `c+0x14` stride `0x74`, farthest non-2/3
+      `c+0x934` and nearest kind-3 `c+0x936`), `player_aim_origin_set`
+      (`0x4392D0`, storing `{x,y,z,1}` at `0x6575D8..0x6575E4`),
+      `auto_target_scan` (`0x436554`, `ret 4`, scanning `0x64B1DC`
+      actors via `vtable+0x04`, `0x4C68B8`, `0x4C6610`, cone check and
+      `0x4C8F38` LOS, calling `0x44F1E0` on miss and returning `AL`),
+      `target_slot_clear` (`0x44F1E0`, zeroing `s+8`, `s+0x10`,
+      `s+0xC`), `target_validate` (`0x44F21C`, `ret 4`, leaving
+      inactive `s+8==0` slots untouched, checking `vtable+0x04`,
+      `scale+0.01` Chebyshev range, model `0x44C` `+0x1E0` Z offset and
+      `0x4C8F38` LOS), `reticle_state_set` (`0x4ADD90`, setting
+      green/red vertex colours in `0xF89BE8 + (idx << 6)`),
+      `target_box_update` (`0x4373B0`, writing `0x657130..0x657163`),
+      `target_box_clear` (`0x4373F4`, clearing `u8[0x657130]`),
+      `weapon_cooldown_tick` (`0x475808`, decrementing `w+0x10` or
+      advancing regen `w+0x18` capped at `interval-1` and ammo `w+0xE`
+      capped at `w+0xC`), `hud_ammo_format` (`0x441664`, formatting
+      signed base-10 integers in pure C into `hud+0x26F0+(slot-3)*0x204`
+      replacing Watcom CRT `0x4F3695`/`0x4F364B`),
+      `hud_player_pos_update` (`0x441520`, updating `hud+0x3D0C..3D14`,
+      `hud+0x24B0..24B8` and speed `hud+0x24C4` unless `-10000`), and
+      `burn_zone_check` (`0x433A14`, testing `0x64A60C[16]` stride
+      `0x20` burn zones via `0x4C68B8`).
+    - [mission.c](../src/hook/mission.c) implements the 16 Batch 180b
+      HUD-flag, input, keyboard, integrator, physics-collision,
+      point-query and posture-animation routines: `hud_flag_get`
+      (`0x4371F4`) and `hud_flag_set` (`0x4371EC`) on `u8[0x656DAC]`,
+      `input_action_read` (`0x4CDCF8`, routing `slot==0 && act==7` to
+      `0x505A1C` and caching keyboard/pointer/joystick bindings in
+      `0xFA273C`), `input_dev_any_pressed` (`0x505A1C`),
+      `input_any_move_pressed` (`0x4CDC6C`, calling `0x4F3BB0`,
+      `0x4E6354` and `0x4F37F0` unconditionally and ORing results),
+      `kbd_turn_read` (`0x42C314`), `kbd_walk_read` (`0x42CAE4`),
+      `kbd_pitch_read` (`0x42D094`) and `kbd_airborne_read`
+      (`0x42DD84`, updating `0x648898..9C` scratch and angular rates/
+      banking), `player_angles_integrate` (`0x42B9D4`) and
+      `player_pos_integrate` (`0x42BBCC`, clamping `frame_dt_sec`
+      `0x4CC52C` to `10.0`, scaling by `float32(dt/3)`, handling
+      underwater `>>1` and dead `approach_i32/16` without mutating
+      `p+0x70/74`), `player_physics_collide` (`0x42F8E0`, running
+      `0x4E32A0` trigger/water/acid/fog/`"anub05"`/lava/current/updraft/
+      switch/MP-base checks, `0x4EAFF0` sphere collision, item/debris
+      handling with DGROUP `0x527B74={0,0,32}`, pinch and wall-slide
+      resolution via `0x4315CC`/`0x431734`/`0x4C6404`, ground raycast
+      `0x4C8F38` + `0x4EBFB4`, landing snap/fall damage with the
+      original `hits[3].nz` glider pitch read, and glider crash),
+      `world_point_query` (`0x4E32A0`, iterative 200-slot DFS over
+      `*(0x12D7368)+0x160` using stack `*(0x52D28C)` and `0x12D736C`
+      through jump table `0x4E3268[14]` for node types `1..5,8,9,11..13`),
+      `world_query_scale_get` (`0x4DF86C`, reading `i32[0x52D218]`),
+      `player_slide_response` (`0x4315CC`, exact integer square-root,
+      `ny`/`h` zero-clamp to `1`, `0x4C52BC` `atan2` and `±0x400`
+      wall-slide yaw/speed attenuation), and `player_anim_posture_step`
+      (`0x416434`, full dead/alive state priority chain, `0x29`
+      `prev==0xA` -> `2` quirk, idle fidget jump table `0x416410[9]`
+      with both original `rand()` calls and gender voice IDs,
+      `0x414E88` transition start, and underwater speed halving).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 33 entries
+      and custom register-saving `ret 4` thunks (preserving
+      `EBX/ECX/EDX/ESI/EDI/EBP` around `_win32`) for the two
+      stack-popping entries (`0x436554` and `0x44F21C`).
+      [Mission](../src/hook/test_mission.c) offline tests cover all 35
+      entries. [Native comparisons](handoff.md#batch-180-comparisons)
+      matched all 280 cases (8 per entry) on both Mik01 walks, with 28
+      entries reached live during mission play (7 fixture-only), 958
+      total hooks installed and zero new mission-active unresolved
+      targets (`0x433F70` on both walks plus pre-existing `0x452244`
+      from `mission.c:2763` three times on `player180-soft`).

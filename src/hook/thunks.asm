@@ -667,6 +667,41 @@
         extern ow_proj_detonate_win32 : proc
         extern ow_explosion_particle_spawn_win32 : proc
         extern ow_destructible_splash_loop_win32 : proc
+        extern ow_player_world_bounds_check_win32 : proc
+        extern ow_pickup_find_near_win32 : proc
+        extern ow_trigger_player_area_tick_win32 : proc
+        extern ow_player_hud_nav_markers_win32 : proc
+        extern ow_player_hud_trail_push_win32 : proc
+        extern ow_hud_marker_init_win32 : proc
+        extern ow_hud_marker_add_win32 : proc
+        extern ow_hud_compass_marker_push_win32 : proc
+        extern ow_player_aim_origin_set_win32 : proc
+        extern ow_auto_target_scan_win32 : proc
+        extern ow_target_slot_clear_win32 : proc
+        extern ow_target_validate_win32 : proc
+        extern ow_reticle_state_set_win32 : proc
+        extern ow_target_box_update_win32 : proc
+        extern ow_target_box_clear_win32 : proc
+        extern ow_weapon_cooldown_tick_win32 : proc
+        extern ow_hud_ammo_format_win32 : proc
+        extern ow_hud_player_pos_update_win32 : proc
+        extern ow_burn_zone_check_win32 : proc
+        extern ow_hud_flag_get_win32 : proc
+        extern ow_hud_flag_set_win32 : proc
+        extern ow_input_action_read_win32 : proc
+        extern ow_input_dev_any_pressed_win32 : proc
+        extern ow_input_any_move_pressed_win32 : proc
+        extern ow_kbd_turn_read_win32 : proc
+        extern ow_kbd_walk_read_win32 : proc
+        extern ow_kbd_pitch_read_win32 : proc
+        extern ow_kbd_airborne_read_win32 : proc
+        extern ow_player_angles_integrate_win32 : proc
+        extern ow_player_pos_integrate_win32 : proc
+        extern ow_player_physics_collide_win32 : proc
+        extern ow_world_point_query_win32 : proc
+        extern ow_world_query_scale_get_win32 : proc
+        extern ow_player_slide_response_win32 : proc
+        extern ow_player_anim_posture_step_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4875,6 +4910,78 @@ ow_hook_actor_segment_hit_ endp
 ow_hook_part_collide_world_ proc near
         jmp     ow_part_collide_world_win32 ; 1 stack arg (ret 4): tail-jmp
 ow_hook_part_collide_world_ endp
+
+        reg_thunk ow_hook_player_world_bounds_check_, ow_player_world_bounds_check_win32
+        reg_thunk ow_hook_pickup_find_near_, ow_pickup_find_near_win32
+        reg_thunk ow_hook_trigger_player_area_tick_, ow_trigger_player_area_tick_win32
+        reg_thunk ow_hook_player_hud_nav_markers_, ow_player_hud_nav_markers_win32
+        reg_thunk ow_hook_player_hud_trail_push_, ow_player_hud_trail_push_win32
+        reg_thunk ow_hook_hud_marker_init_, ow_hud_marker_init_win32
+        reg_thunk ow_hook_hud_marker_add_, ow_hud_marker_add_win32
+        reg_thunk ow_hook_hud_compass_marker_push_, ow_hud_compass_marker_push_win32
+        reg_thunk ow_hook_player_aim_origin_set_, ow_player_aim_origin_set_win32
+        reg_thunk ow_hook_target_slot_clear_, ow_target_slot_clear_win32
+        reg_thunk ow_hook_reticle_state_set_, ow_reticle_state_set_win32
+        reg_thunk ow_hook_target_box_update_, ow_target_box_update_win32
+        reg_thunk ow_hook_target_box_clear_, ow_target_box_clear_win32
+        reg_thunk ow_hook_weapon_cooldown_tick_, ow_weapon_cooldown_tick_win32
+        reg_thunk ow_hook_hud_ammo_format_, ow_hud_ammo_format_win32
+        reg_thunk ow_hook_hud_player_pos_update_, ow_hud_player_pos_update_win32
+        reg_thunk ow_hook_burn_zone_check_, ow_burn_zone_check_win32
+        reg_thunk ow_hook_hud_flag_get_, ow_hud_flag_get_win32
+        reg_thunk ow_hook_hud_flag_set_, ow_hud_flag_set_win32
+        reg_thunk ow_hook_input_action_read_, ow_input_action_read_win32
+        reg_thunk ow_hook_input_dev_any_pressed_, ow_input_dev_any_pressed_win32
+        reg_thunk ow_hook_input_any_move_pressed_, ow_input_any_move_pressed_win32
+        reg_thunk ow_hook_kbd_turn_read_, ow_kbd_turn_read_win32
+        reg_thunk ow_hook_kbd_walk_read_, ow_kbd_walk_read_win32
+        reg_thunk ow_hook_kbd_pitch_read_, ow_kbd_pitch_read_win32
+        reg_thunk ow_hook_kbd_airborne_read_, ow_kbd_airborne_read_win32
+        reg_thunk ow_hook_player_angles_integrate_, ow_player_angles_integrate_win32
+        reg_thunk ow_hook_player_pos_integrate_, ow_player_pos_integrate_win32
+        reg_thunk ow_hook_player_physics_collide_, ow_player_physics_collide_win32
+        reg_thunk ow_hook_world_point_query_, ow_world_point_query_win32
+        reg_thunk ow_hook_world_query_scale_get_, ow_world_query_scale_get_win32
+        reg_thunk ow_hook_player_slide_response_, ow_player_slide_response_win32
+        reg_thunk ow_hook_player_anim_posture_step_, ow_player_anim_posture_step_win32
+
+        public ow_hook_auto_target_scan_
+ow_hook_auto_target_scan_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        push    dword ptr [esp+1ch]  ; float scale (ret 4)
+        call    ow_auto_target_scan_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     4
+ow_hook_auto_target_scan_ endp
+
+        public ow_hook_target_validate_
+ow_hook_target_validate_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        push    dword ptr [esp+1ch]  ; float scale (ret 4)
+        call    ow_target_validate_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     4
+ow_hook_target_validate_ endp
 
         public ow_hook_formation_offset_world_
 ow_hook_formation_offset_world_ proc near

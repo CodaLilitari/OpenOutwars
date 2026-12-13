@@ -22,6 +22,7 @@ from check_phase2_calls import (
     SIM177_ENTRIES, SIM177_FIXTURE_ONLY, check_sim177,
     UNITS178_ENTRIES, UNITS178_FIXTURE_ONLY, check_units178,
     PROJ179_ENTRIES, PROJ179_FIXTURE_ONLY, check_proj179,
+    PLAYER180_ENTRIES, PLAYER180_FIXTURE_ONLY, check_player180,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -437,6 +438,41 @@ class Proj179Checks(unittest.TestCase):
             check_proj179("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_proj179(self.source, {}, self.rows, {})
+
+
+class Player180Checks(unittest.TestCase):
+    source = "run180(0); run180(1); PLAYER180 PLAYERTEST180 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in PLAYER180_ENTRIES.items()}
+        self.rows = [
+            f"PLAYER180 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in PLAYER180_FIXTURE_ONLY)} errors=0000"
+            for a in PLAYER180_ENTRIES
+        ] + ["PLAYERTEST180 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_player180("", {}, [], {}))
+        self.assertIn(f"{8 * len(PLAYER180_ENTRIES)} cases, "
+                      f"{len(PLAYER180_ENTRIES) - len(PLAYER180_FIXTURE_ONLY)} entries",
+                      check_player180(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_player180(self.source, self.hooks, self.rows, {0x42F8E0: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_player180(self.source, self.hooks,
+                                [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_player180(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_player180("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_player180(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):
