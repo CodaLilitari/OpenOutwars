@@ -1281,6 +1281,74 @@ def check_worldfx174(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+HUD175_ENTRIES = {
+    0x4375AC: "hud_help_close",
+    0x43B270: "clip_line_2d",
+    0x43B944: "hud_overlay_screen_draw",
+    0x43D874: "hud_bitmap_draw",
+    0x43D9D8: "hud_label_draw",
+    0x43DC14: "hud_centered_label_draw",
+    0x43DF34: "hud_icon_set_frames",
+    0x43DFE8: "hud_weapon_icon_draw",
+    0x43E0EC: "hud_damage_level_set",
+    0x43E1F4: "hud_damage_icon_draw",
+    0x43E30C: "hud_bar_draw",
+    0x43E644: "hud_line_draw_clipped",
+    0x43E6D0: "hud_blip_shape_draw",
+    0x43EE14: "hud_target_brackets_draw",
+    0x43F438: "hud_unit_names_draw",
+    0x43F878: "hud_radar_draw",
+    0x441754: "hud_stat_update",
+    0x441E48: "hud_draw_inner",
+    0x442030: "hud_prepare_inner",
+    0x4424E0: "hud_finish_inner",
+    0x47AC64: "hud_set_redraw_5299d0",
+    0x4C5230: "cos_4c5230",
+    0x4CC524: "fps_get_4cc524",
+    0x4ECB40: "text_style_ctor",
+    0x4ECBD8: "text_style_dtor",
+    0x4ED820: "text_measure_4ed820",
+    0x4ED8B4: "text_set_fg_rgb",
+    0x4ED8C0: "text_set_bg_rgb",
+}
+HUD175_FIXTURE_ONLY = frozenset({
+    0x4375AC,  # hud_help_close: only when closing help/overlay or pressing hotkey
+    0x4CC524,  # fps_get_4cc524: only when FPS cheat flag 0xC is enabled
+})
+
+
+def check_hud175(source, hooks, lines, counts):
+    """Separate batch 175 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("HUD175", "HUDTEST175"))]
+    if (not rows and HUD175_ENTRIES.keys().isdisjoint(hooks)
+            and "run175(" not in source and "HUD175" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in HUD175_ENTRIES.items()),
+            "Missing or mislabeled batch 175 hook")
+    require(all(token in source for token in ("run175(0);", "run175(1);",
+                                              "HUD175 ", "HUDTEST175 ")),
+            "Missing batch 175 comparison driver")
+    require(len(rows) == len(HUD175_ENTRIES) + 1
+            and rows[-1] == "HUDTEST175 bad=0 diff=0",
+            "Missing or different batch 175 comparison")
+    active = 0
+    for addr in HUD175_ENTRIES:
+        record = one(rows, f"HUD175 {addr:06X} ")
+        match = re.fullmatch(
+            r"HUD175 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 175 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 175 hook missed adapter calls at {addr:06X}")
+        if addr not in HUD175_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 175 calls at {addr:06X}")
+        active += live > 0
+    return (f"Hud175 matched {8 * len(HUD175_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1447,6 +1515,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if worldfx174 is not None:
             require(viewmenu173 is not None, "Missing batch 173 driver for batch 174 build")
             result.append(worldfx174)
+        hud175 = check_hud175(source, hooks, lines, counts)
+        if hud175 is not None:
+            require(worldfx174 is not None, "Missing batch 174 driver for batch 175 build")
+            result.append(hud175)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

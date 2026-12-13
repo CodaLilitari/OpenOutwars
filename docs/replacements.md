@@ -5994,3 +5994,76 @@ Live: installs; motion loads are gameplay-gated.
       matched all 120 cases (8 per entry) on both Mik01 walks, with all
       15 entries executed live during mission play and 779 total hooks
       installed.
+175. **HUD inner loop, widgets, radar and scoreboard (28 routines)** —
+    - [angles.c](../src/hook/angles.c) implements two scalar helpers:
+      `cos_4c5230` (`0x4C5230`), quarter-wave cosine lookup over the
+      `0x1329B18` sine table (preserving the raw `table[0x400]` read on
+      `-0x1000`); and `fps_get_4cc524` (`0x4CC524`), returning the
+      32-bit FPS counter at `0x52CECC`.
+    - [mission.c](../src/hook/mission.c) implements the four mission-active
+      HUD inner routines: `hud_finish_inner` (`0x4424E0`), dispatching
+      `hud_unit_names_draw` (`0x43F438`, gated by `0x455578`/`0x4557FC`),
+      `hud_target_brackets_draw` (`0x43EE14`), `hud_damage_icon_draw`
+      (`0x43E1F4`), five `hud_bar_draw` (`0x43E30C`) panels,
+      `hud_panel_bg_draw` (`0x43DABC`), `hud_radar_draw` (`0x43F878`,
+      gated by `0x455578`/`0x4557EC`), six weapon icon vtable calls
+      (`+0xC`) and three bitmap vtable calls ordered before or after
+      depending on `d3d_is_enabled` (`0x4E729C`); `hud_draw_inner`
+      (`0x441E48`), drawing three `hud_label_draw` (`0x43D9D8`) strips,
+      unit names (`0x43F438`), `hud_overlay_screen_draw` (`0x43B944`),
+      optional FPS overlay (`0x420254` flag `0x0C` + `0x4CC524`), six
+      weapon label panels via vtable `+0xC` and `hud_centered_label_draw`
+      (`0x43DC14`); `hud_prepare_inner` (`0x442030`), polling the six
+      edge-latched HUD hotkeys (`0x59`, `0x57`, `0x5C`, `0x5A`, `0x62`,
+      `0x0B`) at `0x6575E8..0x6575FC` via `0x4CDC84`, updating viewports
+      through `view_setup_4e1498` (`0x4E1498`), `hud_set_redraw_5299d0`
+      (`0x47AC64`) and `hud_help_close` (`0x4375AC`), preserving the
+      help-page `6 -> 1 -> 2` wrap and auto-minimizing below `512×384`
+      via `0x4E72C8`/`0x4E72D4`; and `hud_stat_update` (`0x441754`),
+      dispatching 12 stat kinds (`1..12` with 16-bit index wrap) across
+      health (`0x43E0EC`), weapon slot icons (`0x43DF34` + fade refresh)
+      and meter values.
+    - [mission.c](../src/hook/mission.c) also implements ten HUD widgets
+      and scoreboard routines: `hud_bitmap_draw` (`0x43D874`),
+      `hud_weapon_icon_draw` (`0x43DFE8`), `hud_label_draw` (`0x43D9D8`),
+      `hud_centered_label_draw` (`0x43DC14`), `hud_damage_icon_draw`
+      (`0x43E1F4`), `hud_bar_draw` (`0x43E30C`, clamping value, applying
+      jitter via `0x4C65D9`, swapping degenerate fill colour and flipping
+      D3D vs software packet order), `hud_target_brackets_draw`
+      (`0x43EE14`, projecting targets via `0x4E1C8C`/`0x4E06D4`/
+      `0x4E0704`/`0x4E1D00`/`0x4E1D20`/`0x4C6610`/`0x4E0610`/`0x4E0630`,
+      blinking locked targets via `timeGetTime` and mutating `vp[3]`),
+      `hud_unit_names_draw` (`0x43F438`, mutating `e[+0x20] += 0x80` and
+      `vp` inset bounds before `0x43DC14`), `hud_radar_draw` (`0x43F878`,
+      preserving `((scale / 100) * out[1]) / out[2]` Y division,
+      clamped waypoint edge arrows via `0x43B270`/`0x43E6D0` and the
+      3-segment sweep line using `0x4C51C4`/`0x4C5230`) and
+      `hud_overlay_screen_draw` (`0x43B944`, fast-returning when
+      `sb[+0xC] == 0` and handling MP scoreboard page `0`, key-binding
+      help pages `1..5` via `0x4F36FC` and objectives page `6` via
+      `0x47AE88`).
+    - [mission.c](../src/hook/mission.c) closes twelve transitive helper
+      callees: `hud_help_close` (`0x4375AC`, clearing `0x72365C+0x462F`
+      via `0x47271C`, `0x64AF44` and `0x472600`), `hud_set_redraw_5299d0`
+      (`0x47AC64`, storing `0x5299D0`), `hud_icon_set_frames`
+      (`0x43DF34`), `hud_damage_level_set` (`0x43E0EC`),
+      `text_set_fg_rgb` (`0x4ED8B4`), `text_set_bg_rgb` (`0x4ED8C0`),
+      `text_measure_4ed820` (`0x4ED820`, dual `0x4EFA68`/`0x4EFA7C` DC
+      acquire around `GetTextExtentPoint32A`), `text_style_ctor`
+      (`0x4ECB40`, `"Verdana Bold"` at `0x524BAC`), `text_style_dtor`
+      (`0x4ECBD8`, `DeleteObject` via `0x1410200`),
+      `hud_line_draw_clipped` (`0x43E644`, `[0, vw] × [1, vh - 1]` clip
+      before `0x4F32C4`), `hud_blip_shape_draw` (`0x43E6D0`, 4 stack
+      args, `ret 16`, 3× `rand` jitter and 8 shapes) and `clip_line_2d`
+      (`0x43B270`, 4 stack args, `ret 16`, two-stage `+0.5` truncating
+      clip).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 26 entries
+      and tail-jump thunks (`ret 16`) for `hud_blip_shape_draw`
+      (`0x43E6D0`) and `clip_line_2d` (`0x43B270`).
+      [Angles](../src/hook/test_angles.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 28
+      entries. [Native comparisons](handoff.md#batch-175-comparisons)
+      matched all 224 cases (8 per entry) on both Mik01 walks, with 26
+      entries reached live during mission play, 807 total hooks
+      installed and unresolved mission-active targets reduced from 8 to
+      4.

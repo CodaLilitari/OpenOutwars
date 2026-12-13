@@ -17,6 +17,7 @@ from check_phase2_calls import (
     MISSION172_ENTRIES, MISSION172_FIXTURE_ONLY, check_mission172,
     VIEWMENU173_ENTRIES, VIEWMENU173_FIXTURE_ONLY, check_viewmenu173,
     WORLDFX174_ENTRIES, WORLDFX174_FIXTURE_ONLY, check_worldfx174,
+    HUD175_ENTRIES, HUD175_FIXTURE_ONLY, check_hud175,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -257,6 +258,41 @@ class WorldFX174Checks(unittest.TestCase):
             check_worldfx174("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_worldfx174(self.source, {}, self.rows, {})
+
+
+class Hud175Checks(unittest.TestCase):
+    source = "run175(0); run175(1); HUD175 HUDTEST175 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in HUD175_ENTRIES.items()}
+        self.rows = [
+            f"HUD175 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in HUD175_FIXTURE_ONLY)} errors=0000"
+            for a in HUD175_ENTRIES
+        ] + ["HUDTEST175 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_hud175("", {}, [], {}))
+        self.assertIn(f"{8 * len(HUD175_ENTRIES)} cases, "
+                      f"{len(HUD175_ENTRIES) - len(HUD175_FIXTURE_ONLY)} entries",
+                      check_hud175(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_hud175(self.source, self.hooks, self.rows, {0x4424E0: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_hud175(self.source, self.hooks,
+                             [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_hud175(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_hud175("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_hud175(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):

@@ -352,6 +352,7 @@ static void cleanup171_cases(void);
 static void mission172_cases(void);
 static void mission173_cases(void);
 static void mission174_cases(void);
+static void mission175_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2374,6 +2375,7 @@ int main(int argc, char **argv)
     mission172_cases();
     mission173_cases();
     mission174_cases();
+    mission175_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -11700,5 +11702,671 @@ static void mission174_cases(void)
         ow_beacon_reticle_draw(0, &bg, &m174_sops);
         expect_i("bcn174 clip drew", m174_draw_n > 0, 1);
         expect_i("bcn174 clip grey", m174_draw_pkts[0][4] == 0xDC && m174_draw_pkts[0][6] == 0xDC, 1);
+    }
+}
+
+/* ---- Batch 175 tests: Full HUD inner + widgets + scoreboard closure ---- */
+
+static uint32_t m175_vas[256];
+static int32_t m175_a0[256], m175_a1[256], m175_a2[256], m175_a3[256];
+static int32_t m175_s0[256], m175_s1[256], m175_s2[256], m175_s3[256];
+static int m175_n;
+static int32_t m175_vw, m175_vh, m175_vcx, m175_vcy;
+static int16_t m175_vp[4];
+static int32_t m175_d3d, m175_net_active, m175_net_mode, m175_rule30, m175_rule31;
+static int32_t m175_action3, m175_action12, m175_fps;
+static int32_t m175_disp_w, m175_disp_h;
+static int32_t m175_key_down[128];
+static int32_t m175_rand_seq[16], m175_rand_i;
+static int32_t m175_time_now;
+static int32_t m175_net_field48;
+static int32_t m175_slot_status[8], m175_slot_role[8], m175_slot_ping[8];
+static int32_t m175_voff[3], m175_vbasis[9];
+static uint8_t m175_player_buf[0x4640];
+static int32_t m175_s6_n;
+static int32_t m175_s6_idx[8], m175_s6_vals[8][6];
+static uint8_t m175_draw_pkts[32][24];
+static int m175_draw_n;
+static uint32_t m175_vsub_fn[32], m175_vsub_obj[32];
+static int m175_vsub_n;
+static int32_t m175_del_obj_calls;
+static uint32_t m175_del_obj_last;
+static int32_t m175_dc_get_n, m175_dc_rel_n, m175_ext_n;
+static char m175_text_last[64];
+static int32_t m175_text_x_last, m175_text_y_last, m175_text_font_last;
+static int32_t m175_text_n;
+static int32_t m175_loadstr_n;
+static uint32_t m175_loadstr_ids[128];
+
+static void m175_reset(void)
+{
+    m175_n = 0;
+    m175_vw = 640; m175_vh = 480;
+    m175_vcx = 320; m175_vcy = 240;
+    m175_vp[0] = 0; m175_vp[1] = 0; m175_vp[2] = 640; m175_vp[3] = 480;
+    m175_d3d = 0;
+    m175_net_active = 0; m175_net_mode = 0;
+    m175_rule30 = 1; m175_rule31 = 1;
+    m175_action3 = 0; m175_action12 = 0; m175_fps = 60;
+    m175_disp_w = 640; m175_disp_h = 480;
+    memset(m175_key_down, 0, sizeof m175_key_down);
+    memset(m175_rand_seq, 0, sizeof m175_rand_seq);
+    m175_rand_i = 0;
+    m175_time_now = 1000;
+    m175_net_field48 = 1;
+    memset(m175_slot_status, 0, sizeof m175_slot_status);
+    memset(m175_slot_role, 0, sizeof m175_slot_role);
+    memset(m175_slot_ping, 0, sizeof m175_slot_ping);
+    m175_voff[0] = 0; m175_voff[1] = 0; m175_voff[2] = 0;
+    memset(m175_vbasis, 0, sizeof m175_vbasis);
+    m175_vbasis[0] = 4096; m175_vbasis[4] = 4096; m175_vbasis[8] = 4096;
+    m175_s6_n = 0;
+    m175_draw_n = 0;
+    m175_vsub_n = 0;
+    m175_del_obj_calls = 0; m175_del_obj_last = 0;
+    m175_dc_get_n = 0; m175_dc_rel_n = 0; m175_ext_n = 0;
+    m175_text_last[0] = '\0';
+    m175_text_x_last = 0; m175_text_y_last = 0; m175_text_font_last = -1;
+    m175_text_n = 0;
+    m175_loadstr_n = 0;
+}
+
+static int32_t m175_lstrcpy(char *dst, const char *src)
+{
+    strcpy(dst, src);
+    return (int32_t)(uintptr_t)dst;
+}
+
+static void m175_del_obj(uint32_t obj)
+{
+    m175_del_obj_calls++;
+    m175_del_obj_last = obj;
+}
+
+static void m175_call_sub(uint32_t fn, uint32_t sub, uint32_t vt)
+{
+    (void)vt;
+    if (m175_vsub_n < 32) {
+        m175_vsub_fn[m175_vsub_n] = fn;
+        m175_vsub_obj[m175_vsub_n] = sub;
+    }
+    m175_vsub_n++;
+}
+
+static int32_t m175_time_fn(void)
+{
+    return m175_time_now;
+}
+
+static void m175_load_string(uint32_t id, char *buf, int32_t size)
+{
+    if (m175_loadstr_n < 128)
+        m175_loadstr_ids[m175_loadstr_n] = id;
+    m175_loadstr_n++;
+    if (size > 0) {
+        buf[0] = 'S';
+        buf[1] = (size > 1) ? '\0' : '\0';
+    }
+}
+
+static int32_t m175_strlen_a(const char *s)
+{
+    return (int32_t)strlen(s);
+}
+
+static int32_t m175_text_extent(int32_t hdc, const char *s, int32_t len,
+                                int32_t *sz)
+{
+    (void)hdc;
+    (void)s;
+    m175_ext_n++;
+    sz[0] = len * 8;
+    sz[1] = 14;
+    return 1;
+}
+
+static int32_t m175_call_s6(uint32_t va, int32_t idx, const int32_t vals[6])
+{
+    int i;
+    (void)va;
+    if (m175_s6_n < 8) {
+        m175_s6_idx[m175_s6_n] = idx;
+        for (i = 0; i < 6; i++)
+            m175_s6_vals[m175_s6_n][i] = vals[i];
+    }
+    m175_s6_n++;
+    return 1;
+}
+
+static int32_t m175_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m175_n < 256) {
+        m175_vas[m175_n] = va;
+        m175_a0[m175_n] = a->eax;
+        m175_a1[m175_n] = a->edx;
+        m175_a2[m175_n] = a->ebx;
+        m175_a3[m175_n] = a->ecx;
+        m175_s0[m175_n] = a->stack[0];
+        m175_s1[m175_n] = a->stack[1];
+        m175_s2[m175_n] = a->stack[2];
+        m175_s3[m175_n] = a->stack[3];
+    }
+    m175_n++;
+
+    switch (va) {
+    case 0x4E06D4u:
+        *(int32_t *)(uintptr_t)a->eax = m175_vw;
+        *(int32_t *)(uintptr_t)a->edx = m175_vh;
+        return 0;
+    case 0x4E1C8Cu:
+        *(int32_t *)(uintptr_t)a->edx = m175_vcx;
+        *(int32_t *)(uintptr_t)a->ebx = m175_vcy;
+        return 0;
+    case 0x4E0704u:
+        return (int32_t)(uintptr_t)m175_vp;
+    case 0x4E1D20u:
+        return (int32_t)(uintptr_t)m175_vbasis;
+    case 0x4E1D00u:
+        return (int32_t)(uintptr_t)m175_voff;
+    case 0x4E0610u:
+        return 320;
+    case 0x4E0630u:
+        return 240;
+    case 0x4C6610u: {
+        const int32_t *m = (const int32_t *)(uintptr_t)a->eax;
+        const int32_t *v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)a->ebx;
+        out[0] = (m[0] * v[0] + m[1] * v[1] + m[2] * v[2]) >> 12;
+        out[1] = (m[3] * v[0] + m[4] * v[1] + m[5] * v[2]) >> 12;
+        out[2] = (m[6] * v[0] + m[7] * v[1] + m[8] * v[2]) >> 12;
+        return 0;
+    }
+    case 0x4C5DB0u: {
+        int32_t *out = (int32_t *)(uintptr_t)a->edx;
+        memset(out, 0, 36);
+        out[0] = 4096; out[4] = 4096; out[8] = 4096;
+        return a->edx;
+    }
+    case 0x4C51C4u:
+        return (a->eax & 0x400) ? 4096 : 0;
+    case 0x4C5230u:
+        return (a->eax & 0x400) ? 0 : 4096;
+    case 0x4E729Cu:
+        return m175_d3d;
+    case 0x4E72C8u:
+        return m175_disp_w;
+    case 0x4E72D4u:
+        return m175_disp_h;
+    case 0x455578u:
+        return m175_net_active;
+    case 0x4556F8u:
+        return m175_net_mode;
+    case 0x4557FCu:
+        return m175_rule31;
+    case 0x4557ECu:
+        return m175_rule30;
+    case 0x420254u:
+        return (a->eax == 3) ? m175_action3 : ((a->eax == 0x0C) ? m175_action12 : 0);
+    case 0x4CC524u:
+        return m175_fps;
+    case 0x4CC53Cu:
+        return 16;
+    case 0x4CDC84u:
+        return (a->eax >= 0 && a->eax < 128) ? m175_key_down[a->eax] : 0;
+    case 0x4C65D9u:
+        return m175_rand_seq[(m175_rand_i++) & 15];
+    case 0x47271Cu:
+        return (int32_t)(uintptr_t)m175_player_buf;
+    case 0x4EFA68u:
+        m175_dc_get_n++;
+        *(int32_t *)(uintptr_t)a->edx = 0x1234;
+        return 0;
+    case 0x4EFA7Cu:
+        m175_dc_rel_n++;
+        return 0;
+    case 0x4F32C4u:
+        if (m175_draw_n < 32)
+            memcpy(m175_draw_pkts[m175_draw_n],
+                   (const uint8_t *)(uintptr_t)a->eax, 24);
+        m175_draw_n++;
+        return 0;
+    case 0x4ECE34u:
+    case 0x4ED364u:
+        if (a->edx != 0) {
+            strncpy(m175_text_last, (const char *)(uintptr_t)a->edx,
+                    sizeof m175_text_last - 1);
+            m175_text_last[sizeof m175_text_last - 1] = '\0';
+        }
+        m175_text_x_last = a->ebx;
+        m175_text_y_last = a->ecx;
+        m175_text_font_last = a->stack[0];
+        m175_text_n++;
+        return 0;
+    case 0x4ED820u:
+        *(int32_t *)(uintptr_t)a->ebx = 20;
+        *(int32_t *)(uintptr_t)a->ecx = 10;
+        return 0;
+    case 0x43B270u:
+        return ow_clip_line_2d((int32_t *)(uintptr_t)a->eax,
+                               (int32_t *)(uintptr_t)a->edx,
+                               (int32_t *)(uintptr_t)a->ebx,
+                               (int32_t *)(uintptr_t)a->ecx,
+                               a->stack[0], a->stack[1],
+                               a->stack[2], a->stack[3]);
+    case 0x4555C4u:
+        return m175_net_field48;
+    case 0x455730u:
+        return (a->eax >= 0 && a->eax < 8) ? m175_slot_status[a->eax] : 0;
+    case 0x455630u:
+        return (a->eax >= 0 && a->eax < 8) ? m175_slot_role[a->eax] : 0;
+    case 0x4555F0u:
+        return 7;
+    case 0x456FE8u:
+        return 1;
+    case 0x4555DCu:
+        return (int32_t)(uintptr_t)"P";
+    case 0x455644u:
+        strcpy((char *)(uintptr_t)a->edx, (a->eax == 1) ? "Blue" : "Red");
+        return 0;
+    case 0x457478u:
+        return (a->eax >= 0 && a->eax < 8) ? m175_slot_ping[a->eax] : 0;
+    case 0x4F36FCu:
+        return (a->eax + a->edx) & 0xFF;
+    default:
+        return 0;
+    }
+}
+
+static const ow_sound_ops m175_sops = { m175_call_regs };
+static const ow_font_height_ops m175_fops = {
+    m175_strlen_a, m175_text_extent, m175_call_regs
+};
+static const ow_hud_target_brackets_ops m175_bops = {
+    m175_call_regs, m175_time_fn
+};
+static const ow_hud_overlay_screen_ops m175_sbops = {
+    m175_call_regs, m175_load_string
+};
+static const ow_view_setup_4e1498_ops m175_pops = {
+    m175_call_regs, m175_call_s6
+};
+
+static void mission175_cases(void)
+{
+    /* 1. Small helpers: hud_help_close, hud_set_redraw, icon_set_frames,
+     *    damage_level_set, text_set_fg/bg, text_style_ctor/dtor, text_measure */
+    {
+        uint8_t flag64 = 1u;
+        int32_t slot9d0 = 0;
+        uint8_t icon[0x60];
+        uint8_t fa[8] = { 10, 20, 30, 40, 0x34, 0x12, 0, 0 };
+        uint8_t fb[8] = { 5, 6, 7, 8, 0x78, 0x56, 0, 0 };
+        uint8_t dmg[0xA8];
+        uint8_t style[0x80];
+        uint8_t disp[16];
+        int32_t mw = 0, mh = 0;
+
+        m175_reset();
+        m175_player_buf[0x462F] = 1u;
+        ow_hud_help_close(&flag64, &m175_sops);
+        expect_i("h175 help player", m175_player_buf[0x462F], 0);
+        expect_i("h175 help flag", flag64, 0);
+        expect_i("h175 help clear", (int32_t)m175_vas[1], 0x472600);
+
+        expect_i("h175 redraw ret", ow_hud_set_redraw_5299d0(3, &slot9d0), 3);
+        expect_i("h175 redraw val", slot9d0, 3);
+
+        memset(icon, 0, sizeof icon);
+        expect_i("h175 icon ret",
+                 ow_hud_icon_set_frames(icon, fa, fb) == icon, 1);
+        expect_i("h175 icon a_u1", icon[0x36], 40);
+        expect_i("h175 icon a_v1", icon[0x37], 60);
+        expect_i("h175 icon a_tex", (int32_t)m172_t_rd32(icon, 0x38u), 0x1234);
+        expect_i("h175 icon b_tag", icon[0x43], 0x7C);
+        expect_i("h175 icon b_tex", (int32_t)m172_t_rd32(icon, 0x50u), 0x5678);
+
+        memset(dmg, 0, sizeof dmg);
+        m172_t_wr32(dmg, 0x9Cu, 0u);
+        m172_t_wr32(dmg, 0xA0u, 100u); /* q=25, q2=50, q3=75 */
+        ow_hud_damage_level_set(dmg, 0);
+        expect_i("h175 dmg 0", (int16_t)m172_t_rd16(dmg, 0x14u), 4);
+        ow_hud_damage_level_set(dmg, 24);
+        expect_i("h175 dmg 24", (int16_t)m172_t_rd16(dmg, 0x14u), 3);
+        ow_hud_damage_level_set(dmg, 25);
+        expect_i("h175 dmg 25", (int16_t)m172_t_rd16(dmg, 0x14u), 2);
+        ow_hud_damage_level_set(dmg, 50);
+        expect_i("h175 dmg 50", (int16_t)m172_t_rd16(dmg, 0x14u), 1);
+        ow_hud_damage_level_set(dmg, 75);
+        expect_i("h175 dmg 75", (int16_t)m172_t_rd16(dmg, 0x14u), 0);
+
+        memset(style, 0xAA, sizeof style);
+        expect_i("h175 fg ret", ow_text_set_fg_rgb(style, 1, 2, 3) == style, 1);
+        expect_i("h175 bg ret", ow_text_set_bg_rgb(style, 4, 5, 6) == style, 1);
+        expect_i("h175 fg r", (int32_t)m172_t_rd32(style, 0u), 1);
+        expect_i("h175 bg b", (int32_t)m172_t_rd32(style, 0x14u), 6);
+
+        expect_i("h175 ctor ret",
+                 ow_text_style_ctor(style, "Verdana Bold", m175_lstrcpy) == style, 1);
+        expect_i("h175 ctor 24", (int32_t)m172_t_rd32(style, 0x24u), 1);
+        expect_i("h175 ctor 28", (int32_t)m172_t_rd32(style, 0x28u), 0x0E);
+        expect_i("h175 ctor 3c", (int32_t)m172_t_rd32(style, 0x3Cu), 2);
+        expect_i("h175 ctor font", strcmp((const char *)(style + 0x48), "Verdana Bold"), 0);
+
+        m175_reset();
+        expect_i("h175 dtor null", ow_text_style_dtor(style, m175_del_obj) == style, 1);
+        expect_i("h175 dtor 0", m175_del_obj_calls, 0);
+        m172_t_wr32(style, 0x40u, 0xCAFEu);
+        (void)ow_text_style_dtor(style, m175_del_obj);
+        expect_i("h175 dtor 1", m175_del_obj_calls, 1);
+        expect_i("h175 dtor obj", (int32_t)m175_del_obj_last, 0xCAFE);
+
+        m175_reset();
+        ow_text_measure_4ed820(disp, "hello", &mw, &mh, &m175_fops);
+        expect_i("h175 meas w", mw, 40);
+        expect_i("h175 meas h", mh, 14);
+        expect_i("h175 meas dc2", m175_dc_get_n == 2 && m175_dc_rel_n == 2, 1);
+        expect_i("h175 meas ext2", m175_ext_n, 2);
+    }
+
+    /* 2. clip_line_2d (0x43B270) */
+    {
+        int32_t x1, y1, x2, y2, rc;
+
+        /* Both inside -> 1, unchanged */
+        x1 = 10; y1 = 20; x2 = 90; y2 = 80;
+        rc = ow_clip_line_2d(&x1, &y1, &x2, &y2, 0, 0, 100, 100);
+        expect_i("cl175 inside", rc, 1);
+        expect_i("cl175 inside x2", x2, 90);
+
+        /* Trivial reject -> 0 */
+        x1 = -10; y1 = 10; x2 = -5; y2 = 90;
+        rc = ow_clip_line_2d(&x1, &y1, &x2, &y2, 0, 0, 100, 100);
+        expect_i("cl175 reject", rc, 0);
+
+        /* 1-in, 1-out right edge: (50,50)->(150,100) vs [0,0,100,100] -> (100,75) */
+        x1 = 50; y1 = 50; x2 = 150; y2 = 100;
+        rc = ow_clip_line_2d(&x1, &y1, &x2, &y2, 0, 0, 100, 100);
+        expect_i("cl175 right rc", rc, 1);
+        expect_i("cl175 right x2", x2, 100);
+        expect_i("cl175 right y2", y2, 75);
+
+        /* 2-out crossing box: (-50,25)->(150,125) vs [0,0,100,100] */
+        x1 = -50; y1 = 25; x2 = 150; y2 = 125;
+        rc = ow_clip_line_2d(&x1, &y1, &x2, &y2, 0, 0, 100, 100);
+        expect_i("cl175 2out rc", rc, 1);
+        expect_i("cl175 2out p1", x1 == 0 && y1 == 50, 1);
+        expect_i("cl175 2out p2", x2 == 100 && y2 == 100, 1);
+
+        /* Vertical (dx==0) crossing top/bottom */
+        x1 = 40; y1 = -20; x2 = 40; y2 = 120;
+        rc = ow_clip_line_2d(&x1, &y1, &x2, &y2, 0, 0, 100, 100);
+        expect_i("cl175 vert rc", rc, 1);
+        expect_i("cl175 vert y", y1 == 0 && y2 == 100 && x1 == 40 && x2 == 40, 1);
+    }
+
+    /* 3. hud_line_draw_clipped (0x43E644) & hud_blip_shape_draw (0x43E6D0) */
+    {
+        uint8_t lpkt[16];
+        int s;
+
+        memset(lpkt, 0, sizeof lpkt);
+        lpkt[7] = 0x40u;
+        m175_reset();
+        m172_t_wr16(lpkt, 0x08u, 0u);
+        m172_t_wr16(lpkt, 0x0Au, 1u);
+        m172_t_wr16(lpkt, 0x0Cu, 640u);
+        m172_t_wr16(lpkt, 0x0Eu, 479u);
+        ow_hud_line_draw_clipped(lpkt, &m175_sops);
+        expect_i("hl175 edge ok", m175_draw_n, 1);
+
+        m175_reset();
+        m172_t_wr16(lpkt, 0x0Au, 0u); /* y0 < 1 -> rejected */
+        ow_hud_line_draw_clipped(lpkt, &m175_sops);
+        expect_i("hl175 y0 rej", m175_draw_n, 0);
+
+        for (s = 1; s <= 8; s++) {
+            m175_reset();
+            ow_hud_blip_shape_draw(s, 100, 100, 0x10, 0x20, 0x30, 8, 0, &m175_sops);
+            /* Always 3 rand() + 4 hud_line_draw_clipped() */
+            expect_i("blip175 calls", m175_n, 7);
+            expect_i("blip175 rand3", m175_vas[2] == 0x4C65D9u && m175_vas[3] == 0x43E644u, 1);
+        }
+    }
+
+    /* 4. Core widgets: bitmap, weapon_icon, label, centered_label, damage_icon, bar */
+    {
+        uint8_t w[0x220];
+
+        /* bitmap */
+        memset(w, 0, sizeof w);
+        m172_t_wr16(w, 0x1Eu, 64u); m172_t_wr16(w, 0x20u, 48u);
+        m172_t_wr16(w, 0x24u, 128u); m172_t_wr16(w, 0x26u, 96u);
+        m175_reset(); m175_vw = 320; m175_vh = 240;
+        ow_hud_bitmap_draw(w, &m175_sops);
+        expect_i("bmp175 draw", m175_draw_n, 1);
+        expect_i("bmp175 rect",
+                 (int16_t)m172_t_rd16(w, 0x30u) == 32
+                 && (int16_t)m172_t_rd16(w, 0x34u) == 33, 1);
+
+        /* weapon_icon: -1/-1 early return, dirty gate, active pkt selection */
+        memset(w, 0, sizeof w);
+        m172_t_wr32(w, 0x38u, 0xFFFFFFFFu);
+        m172_t_wr32(w, 0x50u, 0xFFFFFFFFu);
+        m175_reset();
+        ow_hud_weapon_icon_draw(w, &m175_sops);
+        expect_i("wicon175 skip", m175_draw_n, 0);
+        m172_t_wr32(w, 0x38u, 1u);
+        m172_t_wr32(w, 0x54u, 1u); m172_t_wr32(w, 0x58u, 2u);
+        m172_t_wr16(w, 0x14u, 1u);
+        ow_hud_weapon_icon_draw(w, &m175_sops);
+        expect_i("wicon175 rem", (int32_t)m172_t_rd32(w, 0x58u), 1);
+        expect_i("wicon175 sel1", m175_a0[1], (int32_t)(uintptr_t)(w + 0x3Cu));
+
+        /* label: dirty/skip gate */
+        memset(w, 0, sizeof w);
+        m172_t_wr32(w, 0x1F8u, 1u);
+        m172_t_wr32(w, 0x200u, 1u);
+        m172_t_wr32(w, 0x1FCu, 5u);
+        m175_reset();
+        ow_hud_label_draw(w, &m175_sops);
+        expect_i("lbl175 skip", m175_text_n, 0);
+        expect_i("lbl175 skip state",
+                 m172_t_rd32(w, 0x200u) == 0u && m172_t_rd32(w, 0x1FCu) == 4u, 1);
+        ow_hud_label_draw(w, &m175_sops);
+        expect_i("lbl175 drew", m175_text_n, 1);
+        expect_i("lbl175 dec", (int32_t)m172_t_rd32(w, 0x1FCu), 3);
+
+        /* centered_label: ty + 1 offset */
+        memset(w, 0, sizeof w);
+        m172_t_wr16(w, 0x1Eu, 100u); m172_t_wr16(w, 0x20u, 100u);
+        m172_t_wr16(w, 0x24u, 200u); m172_t_wr16(w, 0x26u, 140u);
+        strcpy((char *)(w + 0x28), "HI");
+        m175_reset();
+        ow_hud_centered_label_draw(w, &m175_sops);
+        /* tw=20, th=10 -> tx = 100 + (100-20)/2 = 140, ty = 100 + (40-10)/2 + 1 = 116 */
+        expect_i("clbl175 pos", m175_text_x_last == 140 && m175_text_y_last == 116, 1);
+
+        /* damage_icon: stride 24 */
+        memset(w, 0, sizeof w);
+        m172_t_wr16(w, 0x14u, 2u);
+        m175_reset();
+        ow_hud_damage_icon_draw(w, &m175_sops);
+        expect_i("dicon175 pkt", m175_a0[1], (int32_t)(uintptr_t)(w + 0x24u + 48u));
+
+        /* bar: clamp + degenerate bg swap + D3D vs SW ordering */
+        memset(w, 0, sizeof w);
+        w[0x15] = 0xAA; w[0x16] = 0xBB; w[0x17] = 0xCC;
+        w[0x19] = 0x11; w[0x1A] = 0x22; w[0x1B] = 0x33;
+        m172_t_wr16(w, 0x1Eu, 10u); m172_t_wr16(w, 0x20u, 20u);
+        m172_t_wr16(w, 0x24u, 110u); m172_t_wr16(w, 0x26u, 40u);
+        m172_t_wr16(w, 0x28u, 0u); m172_t_wr16(w, 0x2Au, 100u);
+        m172_t_wr16(w, 0x2Cu, (uint16_t)(int16_t)-5); /* clamped to 0 -> split==x0 -> swap! */
+        m175_reset(); m175_d3d = 0;
+        ow_hud_bar_draw(w, &m175_sops);
+        expect_i("bar175 clamped", (int16_t)m172_t_rd16(w, 0x2Cu), 0);
+        expect_i("bar175 sw order", m175_draw_n == 2
+                 && m175_draw_pkts[0][4] == 0x11 /* fg swapped to bg */
+                 && (int16_t)m172_t_rd16(m175_draw_pkts[0], 0x0Cu) == 11, 1);
+    }
+
+    /* 5. target_brackets_draw (0x43EE14) & unit_names_draw (0x43F438) & radar_draw (0x43F878) */
+    {
+        static uint8_t obj[0x9A0];
+
+        /* target_brackets: ctor/dtor, vp[3]-=10, lock-on blinker */
+        memset(obj, 0, sizeof obj);
+        m172_t_wr16(obj, 4u, 6u);
+        m172_t_wr16(obj, 0x926u, 1u);
+        m172_t_wr16(obj, 0x936u, 0u);
+        m172_t_wr16(obj, 0x16u, 3u);
+        m172_t_wr32(obj, 0x20u, 100u);
+        m172_t_wr32(obj, 0x28u, 0x1900u); /* thresh = 500 */
+        m172_t_wr32(obj, 0x948u, 400u);   /* last time = 400 -> delta = 600 >= 500 -> flash! */
+        m175_reset(); m175_time_now = 1000;
+        ow_hud_target_brackets_draw(obj, &m175_bops);
+        expect_i("tb175 vp mut", m175_vp[3], 470);
+        expect_i("tb175 flash", (int32_t)m172_t_rd32(obj, 0x944u), 1);
+        expect_i("tb175 cleared", m172_t_rd16(obj, 0x926u), 0);
+        expect_i("tb175 ctor/dtor",
+                 m175_vas[0] == 0x4ECB40u && m175_vas[m175_n - 1] == 0x4ECBD8u, 1);
+
+        /* unit_names: e[+0x20]+=0x80, vp mut, centered label draw */
+        memset(obj, 0, sizeof obj);
+        m172_t_wr16(obj, 0x924u, 1u);
+        m172_t_wr32(obj, 0x20u, 100u);
+        m172_t_wr32(obj, 0x28u, 500u);
+        strcpy((char *)(obj + 0x2C), "Alpha");
+        m175_reset();
+        ow_hud_unit_names_draw(obj, m175_lstrcpy, &m175_sops);
+        expect_i("un175 z mut", (int32_t)m172_t_rd32(obj, 0x20u), 228);
+        expect_i("un175 vp mut", m175_vp[0] == 30 && m175_vp[1] == 20
+                 && m175_vp[2] == 580 && m175_vp[3] == 440, 1);
+        expect_i("un175 lbl text", strcmp((const char *)(obj + 0x928u + 0x28u), "Alpha"), 0);
+
+        /* radar: D3D order, Y-div order (scale=150 -> 150/100=1), 3 sweep lines only */
+        memset(obj, 0, sizeof obj);
+        m172_t_wr16(obj, 4u, 2u);
+        m172_t_wr16(obj, 0x956u, 0u); m172_t_wr16(obj, 0x958u, 0u);
+        m172_t_wr16(obj, 0x95Cu, 99u); m172_t_wr16(obj, 0x95Eu, 99u); /* rw=100, rh=100 */
+        m172_t_wr16(obj, 0x974u, 48u); /* scale = (48*100)/32 = 150! */
+        m172_t_wr16(obj, 0x926u, 1u);
+        m172_t_wr16(obj, 0x16u, 1u);
+        m172_t_wr32(obj, 0x18u, 1000u); m172_t_wr32(obj, 0x1Cu, 1000u);
+        m175_reset(); m175_d3d = 1;
+        ow_hud_radar_draw(obj, &m175_sops);
+        /* 1 bg_pkt + 3 sweep lines = 4 packet_draw calls (4th sweep never drawn!) */
+        expect_i("rad175 draws", m175_draw_n, 4);
+        expect_i("rad175 bg +1/+2",
+                 (int16_t)m172_t_rd16(m175_draw_pkts[0], 0x0Cu) == 100
+                 && (int16_t)m172_t_rd16(m175_draw_pkts[0], 0x12u) == 101, 1);
+        expect_i("rad175 sweep g", m175_draw_pkts[1][5] == 0x50
+                 && m175_draw_pkts[2][5] == 0x82
+                 && m175_draw_pkts[3][5] == 0xB4, 1);
+    }
+
+    /* 6. hud_overlay_screen_draw (0x43B944) */
+    {
+        uint8_t sb[0x180];
+        ow_hud_overlay_screen_globals sbg;
+        int p;
+
+        sbg.str_na_full = "N/A";
+        sbg.str_na_compact = "N/A";
+        for (p = 0; p < 5; p++) {
+            sbg.help_hdr[p][0] = "Input Functionality:";
+            sbg.help_hdr[p][1] = "Primary:";
+            sbg.help_hdr[p][2] = "Secondary:";
+        }
+
+        /* Active==0 -> 0 calls */
+        memset(sb, 0, sizeof sb);
+        m175_reset();
+        ow_hud_overlay_screen_draw(sb, &sbg, &m175_sbops);
+        expect_i("sb175 off", m175_n, 0);
+
+        /* Page 6 -> 0x47AE88 */
+        m172_t_wr32(sb, 0x0Cu, 1u);
+        sb[0x170] = 6u;
+        m175_reset();
+        ow_hud_overlay_screen_draw(sb, &sbg, &m175_sbops);
+        expect_i("sb175 p6", (int32_t)m175_vas[m175_n - 1], 0x47AE88);
+
+        /* Page 2 (p=1): 3 headers + 12*3 = 39 text draws, first sid = 0xE9 */
+        sb[0x170] = 2u;
+        m175_reset();
+        ow_hud_overlay_screen_draw(sb, &sbg, &m175_sbops);
+        expect_i("sb175 p2 vp3", m175_vp[3], 300);
+        expect_i("sb175 p2 draws", m175_text_n, 39);
+        expect_i("sb175 p2 sid0", (int32_t)m175_loadstr_ids[0], 0xE9);
+
+        /* Page 0 full team mode + slot 0 active (ping 750 -> 0x9A) */
+        sb[0x170] = 0u;
+        m175_reset();
+        m175_net_mode = 3;
+        m175_slot_status[0] = 1;
+        m175_slot_ping[0] = 750;
+        ow_hud_overlay_screen_draw(sb, &sbg, &m175_sbops);
+        expect_i("sb175 p0 ping9a",
+                 (int32_t)m175_loadstr_ids[m175_loadstr_n - 1], 0x9A);
+    }
+
+    /* 7. 4 HUD inner targets: finish, draw, prepare, stat_update */
+    {
+        static uint8_t hud[0x4200];
+        static uint32_t fake_vt[8];
+        ow_hud_prepare_globals pg;
+        int32_t lh = 0, lr = 0, ls = 0, lo = 0, lhlp = 0, lc = 0;
+        int i;
+
+        fake_vt[3] = 0x11112222u;
+        memset(hud, 0, sizeof hud);
+        hud[1] = 1u;
+        m172_t_wr32(hud, 0x1824u + 0x10u, (uint32_t)(uintptr_t)fake_vt);
+        m172_t_wr32(hud, 0x1864u + 0x10u, (uint32_t)(uintptr_t)fake_vt);
+        m172_t_wr32(hud, 0x18A4u + 0x10u, (uint32_t)(uintptr_t)fake_vt);
+        for (i = 0; i < 6; i++) {
+            m172_t_wr32(hud, 0x24C8u + (size_t)i * 0x5Cu + 0x10u,
+                        (uint32_t)(uintptr_t)fake_vt);
+            m172_t_wr32(hud, 0x26F0u + (size_t)i * 0x204u + 0x10u,
+                        (uint32_t)(uintptr_t)fake_vt);
+        }
+
+        /* hud_finish_inner: hud[1]==1 -> 9 vcalls (3 + 6) */
+        m175_reset(); m175_d3d = 1;
+        ow_hud_finish_inner(hud, m175_call_sub, &m175_sops);
+        expect_i("fin175 vcalls", m175_vsub_n, 9);
+        expect_i("fin175 d3d first", (int32_t)m175_vsub_obj[0],
+                 (int32_t)(uintptr_t)(hud + 0x1824u));
+
+        /* hud_draw_inner: FPS cheat + hud[1]==1 stamps 6 rects */
+        m175_reset(); m175_action12 = 1; m175_fps = -5;
+        ow_hud_draw_inner(hud, m175_call_sub, m175_lstrcpy, &m175_sops);
+        expect_i("drw175 fps str", strcmp((const char *)(hud + 0x22D4), "-5"), 0);
+        expect_i("drw175 vcalls", m175_vsub_n, 6);
+        expect_i("drw175 x0", (int16_t)m172_t_rd16(hud + 0x26F0u, 0x1Eu), 0xB5);
+
+        /* hud_prepare_inner: action 0x0B page 6 -> 1 -> 2 quirk + <512x384 auto-min */
+        pg.latch_hud = &lh; pg.latch_radar = &lr; pg.latch_sb = &ls;
+        pg.latch_obj = &lo; pg.latch_help = &lhlp; pg.latch_close = &lc;
+        hud[1] = 1u; hud[8 + 0x170] = 6u;
+        m175_reset(); m175_key_down[0x0B] = 1; m175_disp_w = 320;
+        ow_hud_prepare_inner(hud, &pg, &m175_pops);
+        expect_i("prep175 6->2", (int8_t)hud[8 + 0x170], 2);
+        expect_i("prep175 lowres", (int8_t)hud[1], -1);
+        expect_i("prep175 s6", m175_s6_n, 2);
+
+        /* hud_stat_update: kind 1, kind 3 valid weapon & sel change dirtying */
+        memset(hud, 0, sizeof hud);
+        strcpy((char *)(hud + 0x3D38u + 40u), "Rifle");
+        m175_reset();
+        ow_hud_stat_update(hud, 1, 77, 0, m175_lstrcpy, &m175_sops);
+        expect_i("st175 k1", (int16_t)m172_t_rd16(hud, 0x1650u), 77);
+        ow_hud_stat_update(hud, 3, 1, 1, m175_lstrcpy, &m175_sops);
+        expect_i("st175 k3 str", strcmp((const char *)(hud + 0x20D0u), "Rifle"), 0);
+        expect_i("st175 k3 sel", (int16_t)m172_t_rd16(hud + 0x24C8u, 0x14u), 1);
+        expect_i("st175 k3 dirty",
+                 m172_t_rd32(hud + 0x26F0u, 0x1FCu) == 5u
+                 && m172_t_rd32(hud + 0x26F0u, 0x200u) == 1u
+                 && m172_t_rd32(hud + 0x20A8u, 0x1FCu) == 5u, 1);
     }
 }

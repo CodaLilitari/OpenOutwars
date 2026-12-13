@@ -5972,4 +5972,91 @@ typedef struct {
 void ow_sky_geometry_draw(uint8_t *ctx, const ow_sky_geometry_globals *g,
                           const ow_render_ops *ops);
 
+/* ---- Batch 175: Full HUD inner + widgets + scoreboard closure (28 hooks) ---- */
+
+/* angles.c: cos_4c5230 (0x4C5230) and fps_get_4cc524 (0x4CC524). */
+int32_t ow_cos_4c5230(const int32_t *table, int32_t angle);
+int32_t ow_fps_get_4cc524(const int32_t *fps);
+
+/* mission.c: HUD helpers and text style/measure primitives. */
+void ow_hud_help_close(uint8_t *help_flag_64af44, const ow_sound_ops *ops);
+int32_t ow_hud_set_redraw_5299d0(int32_t val, int32_t *slot_5299d0);
+uint8_t *ow_hud_icon_set_frames(uint8_t *icon, const uint8_t *frame_a,
+                                const uint8_t *frame_b);
+void ow_hud_damage_level_set(uint8_t *widget, int32_t value);
+uint8_t *ow_text_set_fg_rgb(uint8_t *style, int32_t r, int32_t g, int32_t b);
+uint8_t *ow_text_set_bg_rgb(uint8_t *style, int32_t r, int32_t g, int32_t b);
+void ow_text_measure_4ed820(uint8_t *display, const char *text,
+                            int32_t *out_w, int32_t *out_h,
+                            const ow_font_height_ops *ops);
+uint8_t *ow_text_style_ctor(uint8_t *style, const char *font_name,
+                            ow_lstrcpy_a_fn lstrcpy_a);
+typedef void (*ow_delete_object_fn)(uint32_t obj);
+uint8_t *ow_text_style_dtor(uint8_t *style, ow_delete_object_fn del_obj);
+
+/* mission.c: 2D line clip and HUD blip/line primitives. */
+void ow_hud_line_draw_clipped(uint8_t *pkt, const ow_sound_ops *ops);
+void ow_hud_blip_shape_draw(int32_t shape, int32_t x, int32_t y,
+                            int32_t r, int32_t g, int32_t b,
+                            int32_t size, int32_t jitter_mask,
+                            const ow_sound_ops *ops);
+int32_t ow_clip_line_2d(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2,
+                        int32_t min_x, int32_t min_y,
+                        int32_t max_x, int32_t max_y);
+
+/* mission.c: 7 HUD widgets + 2 vtable methods. */
+void ow_hud_bitmap_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_weapon_icon_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_label_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_centered_label_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_damage_icon_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_bar_draw(uint8_t *w, const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*time_get_time)(void);
+} ow_hud_target_brackets_ops;
+
+void ow_hud_target_brackets_draw(uint8_t *obj,
+                                 const ow_hud_target_brackets_ops *ops);
+void ow_hud_unit_names_draw(uint8_t *obj, ow_lstrcpy_a_fn lstrcpy_a,
+                            const ow_sound_ops *ops);
+void ow_hud_radar_draw(uint8_t *radar, const ow_sound_ops *ops);
+
+/* mission.c: scoreboard / help / objectives overlay screen (0x43B944). */
+typedef struct {
+    const char *str_na_full;     /* 0x521024 ("N/A") */
+    const char *str_na_compact;  /* 0x521028 ("N/A") */
+    const char *help_hdr[5][3];  /* 0x52102C..0x5210EE */
+} ow_hud_overlay_screen_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*load_string)(uint32_t id, char *buf, int32_t size);
+} ow_hud_overlay_screen_ops;
+
+void ow_hud_overlay_screen_draw(uint8_t *sb,
+                                const ow_hud_overlay_screen_globals *g,
+                                const ow_hud_overlay_screen_ops *ops);
+
+/* mission.c: 4 mission-active HUD inner targets. */
+void ow_hud_finish_inner(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                         const ow_sound_ops *ops);
+void ow_hud_draw_inner(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                       ow_lstrcpy_a_fn lstrcpy_a, const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t *latch_hud;   /* 0x6575E8 (action 0x59) */
+    int32_t *latch_radar; /* 0x6575EC (action 0x57) */
+    int32_t *latch_sb;    /* 0x6575F0 (action 0x5C) */
+    int32_t *latch_obj;   /* 0x6575F4 (action 0x5A) */
+    int32_t *latch_help;  /* 0x6575F8 (action 0x0B) */
+    int32_t *latch_close; /* 0x6575FC (action 0x62) */
+} ow_hud_prepare_globals;
+
+void ow_hud_prepare_inner(uint8_t *hud, const ow_hud_prepare_globals *g,
+                          const ow_view_setup_4e1498_ops *ops);
+void ow_hud_stat_update(uint8_t *hud, int32_t kind, int32_t val, int32_t sel,
+                        ow_lstrcpy_a_fn lstrcpy_a, const ow_sound_ops *ops);
+
 #endif /* OWHOOK_H */

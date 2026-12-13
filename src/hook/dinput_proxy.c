@@ -635,6 +635,34 @@ extern void ow_hook_line_packet_draw_clipped(void);
 extern void ow_hook_clip_rect_set(void);
 extern void ow_hook_poly_backface_cull(void);
 extern void ow_hook_sky_geometry_draw(void);
+extern void ow_hook_cos_4c5230(void);
+extern void ow_hook_fps_get_4cc524(void);
+extern void ow_hook_hud_help_close(void);
+extern void ow_hook_hud_set_redraw_5299d0(void);
+extern void ow_hook_hud_icon_set_frames(void);
+extern void ow_hook_hud_damage_level_set(void);
+extern void ow_hook_text_set_fg_rgb(void);
+extern void ow_hook_text_set_bg_rgb(void);
+extern void ow_hook_text_measure_4ed820(void);
+extern void ow_hook_text_style_ctor(void);
+extern void ow_hook_text_style_dtor(void);
+extern void ow_hook_hud_line_draw_clipped(void);
+extern void ow_hook_hud_blip_shape_draw(void);
+extern void ow_hook_clip_line_2d(void);
+extern void ow_hook_hud_bitmap_draw(void);
+extern void ow_hook_hud_weapon_icon_draw(void);
+extern void ow_hook_hud_label_draw(void);
+extern void ow_hook_hud_centered_label_draw(void);
+extern void ow_hook_hud_damage_icon_draw(void);
+extern void ow_hook_hud_bar_draw(void);
+extern void ow_hook_hud_target_brackets_draw(void);
+extern void ow_hook_hud_unit_names_draw(void);
+extern void ow_hook_hud_radar_draw(void);
+extern void ow_hook_hud_overlay_screen_draw(void);
+extern void ow_hook_hud_finish_inner(void);
+extern void ow_hook_hud_draw_inner(void);
+extern void ow_hook_hud_prepare_inner(void);
+extern void ow_hook_hud_stat_update(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -11342,6 +11370,281 @@ void __watcall ow_sky_geometry_draw_win32(uint8_t *ctx)
     ow_sky_geometry_draw(ctx, &g, &ow_game_render_ops);
 }
 
+/* Batch 175: Full HUD inner + widgets + scoreboard closure (28 hooks). */
+typedef int32_t (OW_STD *ow_delobj_175_fn)(uint32_t);
+
+static void game_delete_object_175(uint32_t obj)
+{
+    (void)(*(ow_delobj_175_fn *)va(ow_exe_base, 0x01410200u))(obj);
+}
+
+static const ow_hud_target_brackets_ops ow_game_hud_brackets_ops = {
+    game_tu_call_regs, win_time_get_time
+};
+
+static const ow_hud_overlay_screen_ops ow_game_hud_overlay_screen_ops = {
+    game_tu_call_regs, game_load_string
+};
+
+int32_t __watcall ow_cos_4c5230_win32(int32_t angle);
+#pragma aux ow_cos_4c5230_win32 "*"
+int32_t __watcall ow_cos_4c5230_win32(int32_t angle)
+{
+    return ow_cos_4c5230(
+        (const int32_t *)va(ow_exe_base, OW_SIN_TABLE_VA), angle);
+}
+
+int32_t __watcall ow_fps_get_4cc524_win32(void);
+#pragma aux ow_fps_get_4cc524_win32 "*"
+int32_t __watcall ow_fps_get_4cc524_win32(void)
+{
+    return ow_fps_get_4cc524((const int32_t *)va(ow_exe_base, 0x0052CECCu));
+}
+
+void __watcall ow_hud_help_close_win32(void);
+#pragma aux ow_hud_help_close_win32 "*"
+void __watcall ow_hud_help_close_win32(void)
+{
+    ow_hud_help_close((uint8_t *)va(ow_exe_base, 0x0064AF44u),
+                      &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_hud_set_redraw_5299d0_win32(int32_t val);
+#pragma aux ow_hud_set_redraw_5299d0_win32 "*"
+int32_t __watcall ow_hud_set_redraw_5299d0_win32(int32_t val)
+{
+    return ow_hud_set_redraw_5299d0(
+        val, (int32_t *)va(ow_exe_base, 0x005299D0u));
+}
+
+uint8_t * __watcall ow_hud_icon_set_frames_win32(uint8_t *icon,
+                                                 const uint8_t *frame_a,
+                                                 const uint8_t *frame_b);
+#pragma aux ow_hud_icon_set_frames_win32 "*"
+uint8_t * __watcall ow_hud_icon_set_frames_win32(uint8_t *icon,
+                                                 const uint8_t *frame_a,
+                                                 const uint8_t *frame_b)
+{
+    return ow_hud_icon_set_frames(icon, frame_a, frame_b);
+}
+
+void __watcall ow_hud_damage_level_set_win32(uint8_t *widget, int32_t value);
+#pragma aux ow_hud_damage_level_set_win32 "*"
+void __watcall ow_hud_damage_level_set_win32(uint8_t *widget, int32_t value)
+{
+    ow_hud_damage_level_set(widget, value);
+}
+
+uint8_t * __watcall ow_text_set_fg_rgb_win32(uint8_t *style, int32_t r,
+                                             int32_t g, int32_t b);
+#pragma aux ow_text_set_fg_rgb_win32 "*"
+uint8_t * __watcall ow_text_set_fg_rgb_win32(uint8_t *style, int32_t r,
+                                             int32_t g, int32_t b)
+{
+    return ow_text_set_fg_rgb(style, r, g, b);
+}
+
+uint8_t * __watcall ow_text_set_bg_rgb_win32(uint8_t *style, int32_t r,
+                                             int32_t g, int32_t b);
+#pragma aux ow_text_set_bg_rgb_win32 "*"
+uint8_t * __watcall ow_text_set_bg_rgb_win32(uint8_t *style, int32_t r,
+                                             int32_t g, int32_t b)
+{
+    return ow_text_set_bg_rgb(style, r, g, b);
+}
+
+void __watcall ow_text_measure_4ed820_win32(uint8_t *unused_style,
+                                            const char *text,
+                                            int32_t *out_w, int32_t *out_h);
+#pragma aux ow_text_measure_4ed820_win32 "*"
+void __watcall ow_text_measure_4ed820_win32(uint8_t *unused_style,
+                                            const char *text,
+                                            int32_t *out_w, int32_t *out_h)
+{
+    (void)unused_style;
+    ow_text_measure_4ed820((uint8_t *)va(ow_exe_base, 0x01353B38u),
+                           text, out_w, out_h, &ow_game_font_height_ops);
+}
+
+uint8_t * __watcall ow_text_style_ctor_win32(uint8_t *style);
+#pragma aux ow_text_style_ctor_win32 "*"
+uint8_t * __watcall ow_text_style_ctor_win32(uint8_t *style)
+{
+    return ow_text_style_ctor(style,
+                              (const char *)va(ow_exe_base, 0x00524BACu),
+                              game_lstrcpy_172);
+}
+
+uint8_t * __watcall ow_text_style_dtor_win32(uint8_t *style);
+#pragma aux ow_text_style_dtor_win32 "*"
+uint8_t * __watcall ow_text_style_dtor_win32(uint8_t *style)
+{
+    return ow_text_style_dtor(style, game_delete_object_175);
+}
+
+void __watcall ow_hud_line_draw_clipped_win32(uint8_t *pkt);
+#pragma aux ow_hud_line_draw_clipped_win32 "*"
+void __watcall ow_hud_line_draw_clipped_win32(uint8_t *pkt)
+{
+    ow_hud_line_draw_clipped(pkt, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_blip_shape_draw_win32(int32_t shape, int32_t x,
+                                            int32_t y, int32_t r,
+                                            int32_t g, int32_t b,
+                                            int32_t size,
+                                            int32_t jitter_mask);
+#pragma aux ow_hud_blip_shape_draw_win32 "*"
+void __watcall ow_hud_blip_shape_draw_win32(int32_t shape, int32_t x,
+                                            int32_t y, int32_t r,
+                                            int32_t g, int32_t b,
+                                            int32_t size,
+                                            int32_t jitter_mask)
+{
+    ow_hud_blip_shape_draw(shape, x, y, r, g, b, size, jitter_mask,
+                           &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_clip_line_2d_win32(int32_t *x1, int32_t *y1,
+                                        int32_t *x2, int32_t *y2,
+                                        int32_t min_x, int32_t min_y,
+                                        int32_t max_x, int32_t max_y);
+#pragma aux ow_clip_line_2d_win32 "*"
+int32_t __watcall ow_clip_line_2d_win32(int32_t *x1, int32_t *y1,
+                                        int32_t *x2, int32_t *y2,
+                                        int32_t min_x, int32_t min_y,
+                                        int32_t max_x, int32_t max_y)
+{
+    return ow_clip_line_2d(x1, y1, x2, y2, min_x, min_y, max_x, max_y);
+}
+
+void __watcall ow_hud_bitmap_draw_win32(uint8_t *w);
+#pragma aux ow_hud_bitmap_draw_win32 "*"
+void __watcall ow_hud_bitmap_draw_win32(uint8_t *w)
+{
+    ow_hud_bitmap_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_weapon_icon_draw_win32(uint8_t *w);
+#pragma aux ow_hud_weapon_icon_draw_win32 "*"
+void __watcall ow_hud_weapon_icon_draw_win32(uint8_t *w)
+{
+    ow_hud_weapon_icon_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_label_draw_win32(uint8_t *w);
+#pragma aux ow_hud_label_draw_win32 "*"
+void __watcall ow_hud_label_draw_win32(uint8_t *w)
+{
+    ow_hud_label_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_centered_label_draw_win32(uint8_t *w);
+#pragma aux ow_hud_centered_label_draw_win32 "*"
+void __watcall ow_hud_centered_label_draw_win32(uint8_t *w)
+{
+    ow_hud_centered_label_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_damage_icon_draw_win32(uint8_t *w);
+#pragma aux ow_hud_damage_icon_draw_win32 "*"
+void __watcall ow_hud_damage_icon_draw_win32(uint8_t *w)
+{
+    ow_hud_damage_icon_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_bar_draw_win32(uint8_t *w);
+#pragma aux ow_hud_bar_draw_win32 "*"
+void __watcall ow_hud_bar_draw_win32(uint8_t *w)
+{
+    ow_hud_bar_draw(w, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_target_brackets_draw_win32(uint8_t *obj);
+#pragma aux ow_hud_target_brackets_draw_win32 "*"
+void __watcall ow_hud_target_brackets_draw_win32(uint8_t *obj)
+{
+    ow_hud_target_brackets_draw(obj, &ow_game_hud_brackets_ops);
+}
+
+void __watcall ow_hud_unit_names_draw_win32(uint8_t *obj);
+#pragma aux ow_hud_unit_names_draw_win32 "*"
+void __watcall ow_hud_unit_names_draw_win32(uint8_t *obj)
+{
+    ow_hud_unit_names_draw(obj, game_lstrcpy_172, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_radar_draw_win32(uint8_t *radar);
+#pragma aux ow_hud_radar_draw_win32 "*"
+void __watcall ow_hud_radar_draw_win32(uint8_t *radar)
+{
+    ow_hud_radar_draw(radar, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_overlay_screen_draw_win32(uint8_t *sb);
+#pragma aux ow_hud_overlay_screen_draw_win32 "*"
+void __watcall ow_hud_overlay_screen_draw_win32(uint8_t *sb)
+{
+    ow_hud_overlay_screen_globals g;
+    g.str_na_full = (const char *)va(ow_exe_base, 0x00521024u);
+    g.str_na_compact = (const char *)va(ow_exe_base, 0x00521028u);
+    g.help_hdr[0][0] = (const char *)va(ow_exe_base, 0x0052102Cu);
+    g.help_hdr[0][1] = (const char *)va(ow_exe_base, 0x00521041u);
+    g.help_hdr[0][2] = (const char *)va(ow_exe_base, 0x0052104Au);
+    g.help_hdr[1][0] = (const char *)va(ow_exe_base, 0x00521055u);
+    g.help_hdr[1][1] = (const char *)va(ow_exe_base, 0x0052106Au);
+    g.help_hdr[1][2] = (const char *)va(ow_exe_base, 0x00521073u);
+    g.help_hdr[2][0] = (const char *)va(ow_exe_base, 0x0052107Eu);
+    g.help_hdr[2][1] = (const char *)va(ow_exe_base, 0x00521093u);
+    g.help_hdr[2][2] = (const char *)va(ow_exe_base, 0x0052109Cu);
+    g.help_hdr[3][0] = (const char *)va(ow_exe_base, 0x005210A7u);
+    g.help_hdr[3][1] = (const char *)va(ow_exe_base, 0x005210BCu);
+    g.help_hdr[3][2] = (const char *)va(ow_exe_base, 0x005210C5u);
+    g.help_hdr[4][0] = (const char *)va(ow_exe_base, 0x005210D0u);
+    g.help_hdr[4][1] = (const char *)va(ow_exe_base, 0x005210E5u);
+    g.help_hdr[4][2] = (const char *)va(ow_exe_base, 0x005210EEu);
+    ow_hud_overlay_screen_draw(sb, &g, &ow_game_hud_overlay_screen_ops);
+}
+
+void __watcall ow_hud_finish_inner_win32(uint8_t *hud);
+#pragma aux ow_hud_finish_inner_win32 "*"
+void __watcall ow_hud_finish_inner_win32(uint8_t *hud)
+{
+    ow_hud_finish_inner(hud, game_hud_sub_draw_172, &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_draw_inner_win32(uint8_t *hud);
+#pragma aux ow_hud_draw_inner_win32 "*"
+void __watcall ow_hud_draw_inner_win32(uint8_t *hud)
+{
+    ow_hud_draw_inner(hud, game_hud_sub_draw_172, game_lstrcpy_172,
+                      &ow_game_sound_ops);
+}
+
+void __watcall ow_hud_prepare_inner_win32(uint8_t *hud);
+#pragma aux ow_hud_prepare_inner_win32 "*"
+void __watcall ow_hud_prepare_inner_win32(uint8_t *hud)
+{
+    ow_hud_prepare_globals g;
+    g.latch_hud = (int32_t *)va(ow_exe_base, 0x006575E8u);
+    g.latch_radar = (int32_t *)va(ow_exe_base, 0x006575ECu);
+    g.latch_sb = (int32_t *)va(ow_exe_base, 0x006575F0u);
+    g.latch_obj = (int32_t *)va(ow_exe_base, 0x006575F4u);
+    g.latch_help = (int32_t *)va(ow_exe_base, 0x006575F8u);
+    g.latch_close = (int32_t *)va(ow_exe_base, 0x006575FCu);
+    ow_hud_prepare_inner(hud, &g, &ow_game_view_setup4_ops);
+}
+
+void __watcall ow_hud_stat_update_win32(uint8_t *hud, int32_t kind,
+                                        int32_t val, int32_t sel);
+#pragma aux ow_hud_stat_update_win32 "*"
+void __watcall ow_hud_stat_update_win32(uint8_t *hud, int32_t kind,
+                                        int32_t val, int32_t sel)
+{
+    ow_hud_stat_update(hud, kind, val, sel, game_lstrcpy_172,
+                       &ow_game_sound_ops);
+}
+
 /* batch 125: sine helper + lightning sweep */
 int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
 #pragma aux ow_sin_4c51c4_win32 "*"
@@ -14811,6 +15114,62 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_poly_backface_cull, NULL, "poly_backface_cull"},
             {0x004E427Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
              (const void *)ow_hook_sky_geometry_draw, NULL, "sky_geometry_draw"},
+            {0x004375ACu, {0x31, 0xC0, 0xE8, 0x69, 0xB1, 0x03, 0x00}, 7, -1,
+             (const void *)ow_hook_hud_help_close, NULL, "hud_help_close"},
+            {0x0043B270u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x4C}, 6, -1,
+             (const void *)ow_hook_clip_line_2d, NULL, "clip_line_2d"},
+            {0x0043B944u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_overlay_screen_draw, NULL, "hud_overlay_screen_draw"},
+            {0x0043D874u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_bitmap_draw, NULL, "hud_bitmap_draw"},
+            {0x0043D9D8u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_label_draw, NULL, "hud_label_draw"},
+            {0x0043DC14u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_centered_label_draw, NULL, "hud_centered_label_draw"},
+            {0x0043DF34u, {0x51, 0x8A, 0x0A, 0x88, 0x48, 0x34}, 6, -1,
+             (const void *)ow_hook_hud_icon_set_frames, NULL, "hud_icon_set_frames"},
+            {0x0043DFE8u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_weapon_icon_draw, NULL, "hud_weapon_icon_draw"},
+            {0x0043E0ECu, {0x53, 0x51, 0x56, 0x57, 0x89, 0xC3}, 6, -1,
+             (const void *)ow_hook_hud_damage_level_set, NULL, "hud_damage_level_set"},
+            {0x0043E1F4u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_damage_icon_draw, NULL, "hud_damage_icon_draw"},
+            {0x0043E30Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_bar_draw, NULL, "hud_bar_draw"},
+            {0x0043E644u, {0x53, 0x51, 0x52, 0x56, 0x83, 0xEC, 0x08}, 7, -1,
+             (const void *)ow_hook_hud_line_draw_clipped, NULL, "hud_line_draw_clipped"},
+            {0x0043E6D0u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x4C}, 6, -1,
+             (const void *)ow_hook_hud_blip_shape_draw, NULL, "hud_blip_shape_draw"},
+            {0x0043EE14u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_target_brackets_draw, NULL, "hud_target_brackets_draw"},
+            {0x0043F438u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_unit_names_draw, NULL, "hud_unit_names_draw"},
+            {0x0043F878u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_radar_draw, NULL, "hud_radar_draw"},
+            {0x00441754u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x04}, 6, -1,
+             (const void *)ow_hook_hud_stat_update, NULL, "hud_stat_update"},
+            {0x00441E48u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_draw_inner, NULL, "hud_draw_inner"},
+            {0x00442030u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_hud_prepare_inner, NULL, "hud_prepare_inner"},
+            {0x004424E0u, {0x53, 0x51, 0x52, 0x56, 0x89, 0xC1}, 6, -1,
+             (const void *)ow_hook_hud_finish_inner, NULL, "hud_finish_inner"},
+            {0x0047AC64u, {0xA3, 0xD0, 0x99, 0x52, 0x00}, 5, -1,
+             (const void *)ow_hook_hud_set_redraw_5299d0, NULL, "hud_set_redraw_5299d0"},
+            {0x004C5230u, {0x52, 0x85, 0xC0, 0x7D, 0x12, 0xF7, 0xD8, 0xBA}, 8, -1,
+             (const void *)ow_hook_cos_4c5230, NULL, "cos_4c5230"},
+            {0x004CC524u, {0xA1, 0xCC, 0xCE, 0x52, 0x00}, 5, -1,
+             (const void *)ow_hook_fps_get_4cc524, NULL, "fps_get_4cc524"},
+            {0x004ECB40u, {0x53, 0x51, 0x52, 0x89, 0xC3}, 5, -1,
+             (const void *)ow_hook_text_style_ctor, NULL, "text_style_ctor"},
+            {0x004ECBD8u, {0x53, 0x51, 0x89, 0xC3, 0x8B, 0x50, 0x40}, 7, -1,
+             (const void *)ow_hook_text_style_dtor, NULL, "text_style_dtor"},
+            {0x004ED820u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x18}, 6, -1,
+             (const void *)ow_hook_text_measure_4ed820, NULL, "text_measure_4ed820"},
+            {0x004ED8B4u, {0x89, 0x58, 0x04, 0x89, 0x48, 0x08}, 6, -1,
+             (const void *)ow_hook_text_set_fg_rgb, NULL, "text_set_fg_rgb"},
+            {0x004ED8C0u, {0x89, 0x58, 0x10, 0x89, 0x48, 0x14}, 6, -1,
+             (const void *)ow_hook_text_set_bg_rgb, NULL, "text_set_bg_rgb"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

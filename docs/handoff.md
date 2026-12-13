@@ -4,6 +4,117 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### HUD inner loop, widgets, radar and scoreboard
+
+[Batch 175](replacements.md) replaces 28 HUD inner-loop, widget,
+radar, 2D line-clipping, text-style, scoreboard and math-helper
+routines. Both selected Mik01 walks reached Charlie, won, returned 4
+and exited normally. The instrumented DLL installed 807 hooks on a
+private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software
+used simulated immediate input. Direct3D used simulated buffered repeat
+through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `hud175-soft` | 1,849 | 42897, 63456, 4288 | 41 / 18 | 789,516 |
+| `hud175-flip` | 1,849 | 42897, 63456, 4288 | 47 / 21 | 767,613 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 175 comparisons
+
+The external `phase2-display/hud_live_175.py` driver invokes each of
+the 28 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 224 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run175`, `0x4C65D9` (`rand`), `0x4EFA68`/`0x4EFA7C` (`surface_get_dc`/
+`surface_release_dc`), `0x4F32C4` (`packet_draw`), `0x4ECE34`
+(`text_draw`), `0x4ED364` (`text_draw_box`), `0x4D9BB4`
+(`string_load`) and three Win32 IAT slots (`0x1410218`
+`GetTextExtentPoint32A`, `0x141056C` `timeGetTime` and `0x1410200`
+`DeleteObject`) are temporarily redirected to deterministic mocks so
+pre-CRT `DllMain` invocations never touch live DirectDraw surfaces, GDI
+DCs or wall-clock timers while exercising identical control paths
+before and after install.
+
+Twenty-six of the twenty-eight entries ran outside the fixtures on both
+walks (`0x43B270`, `0x43B944`, `0x43D874`, `0x43D9D8`, `0x43DC14`,
+`0x43DF34`, `0x43DFE8`, `0x43E0EC`, `0x43E1F4`, `0x43E30C`, `0x43E644`,
+`0x43E6D0`, `0x43EE14`, `0x43F438`, `0x43F878`, `0x441754`, `0x441E48`,
+`0x442030`, `0x4424E0`, `0x47AC64`, `0x4C5230`, `0x4ECB40`, `0x4ECBD8`,
+`0x4ED820`, `0x4ED8B4` and `0x4ED8C0`). The remaining two entries
+(`0x4375AC` `hud_help_close` and `0x4CC524` `fps_get_4cc524`) are gated
+on closing the help overlay or enabling FPS-cheat flag `0xC` and were
+verified through the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,772 µs software
+and 38,066 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `hud175-soft` | 37,772 | -3 | 102 | 23090, 22241, 3179 |
+| `hud175-flip` | 38,066 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 175
+
+The instrumented C adapters reached 522 distinct targets across the
+selected runs (773 in the static source inventory). These included 359
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 148 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **4** targets remain unresolved, down from 8
+(`0x433F70`, `0x4AF288`, `0x4B3BA0` and `0x4B5008`). Comparing
+`targets-174.csv` and `targets-175.csv` accounts for all four HUD inner
+entries removed from mission play (`0x441754`, `0x441E48`, `0x442030`
+and `0x4424E0`) plus pre-mission `0x4ED8B4`, with zero new unresolved
+targets reached during play (pre-mission `0x433E9C` triggered once
+before mission start in both walks, yielding 148 unresolved observed
+overall). Twenty-two of the twenty-three newly observed targets are
+already installed: 18 newly reached batch 175 sub-callees (`0x43B270`,
+`0x43B944`, `0x43D9D8`, `0x43DC14`, `0x43DF34`, `0x43E0EC`, `0x43E1F4`,
+`0x43E30C`, `0x43E644`, `0x43E6D0`, `0x43EE14`, `0x43F438`, `0x43F878`,
+`0x4C5230`, `0x4ECB40`, `0x4ECBD8`, `0x4ED820` and `0x4ED8C0`) plus
+four previously installed routines (`0x420254` `action_flag_get`,
+`0x433B54` `impact_spawn`, `0x4556F8` `net_mode` and `0x4C51C4`
+`sin_4c51c4`), while `0x43D874` and `0x43DFE8` ran via indirect vtable
+calls (`+0xC`) and `0x47AC64` ran from unhooked pre-mission setup.
+
+#### Rechecking batch 175
+
+The ordinary DLL SHA-256 is
+`db835d142e0fa2af004a0275e18ae36ab85914d7877806845d9baf44bb5ecc85`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `hud-175.json`, `targets-175.csv`
+and `clip-175.json`. The build extensions are `hud_live_175.py` and
+`movie_hud175.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" --root "$lab/carePacketHud175"
+python -B tools/check_phase2_calls.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" --root "$lab/carePacketHud175" --details
+python -B tools/check_mik01.py "$driver/hud175-soft" "$lab/careRayHud175QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/hud175-flip" "$lab/careRayHud175QA"
+python -B tools/check_movie.py "$driver/hud175-end" "$driver/hud175-quit" "$lab/careRayHud175ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" "$lab/phase2-display/targets-175.csv" --root "$lab/carePacketHud175"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft175 careRayHud175QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip175 careRayHud175QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end175 careRayHud175ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit175 careRayHud175ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
 ### World-FX, health bars, beacon reticle and sky geometry
 
 [Batch 174](replacements.md) replaces 15 world-FX, 3D health-bar,

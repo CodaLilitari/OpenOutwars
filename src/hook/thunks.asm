@@ -523,6 +523,34 @@
         extern ow_clip_rect_set_win32 : proc
         extern ow_poly_backface_cull_win32 : proc
         extern ow_sky_geometry_draw_win32 : proc
+        extern ow_cos_4c5230_win32 : proc
+        extern ow_fps_get_4cc524_win32 : proc
+        extern ow_hud_help_close_win32 : proc
+        extern ow_hud_set_redraw_5299d0_win32 : proc
+        extern ow_hud_icon_set_frames_win32 : proc
+        extern ow_hud_damage_level_set_win32 : proc
+        extern ow_text_set_fg_rgb_win32 : proc
+        extern ow_text_set_bg_rgb_win32 : proc
+        extern ow_text_measure_4ed820_win32 : proc
+        extern ow_text_style_ctor_win32 : proc
+        extern ow_text_style_dtor_win32 : proc
+        extern ow_hud_line_draw_clipped_win32 : proc
+        extern ow_hud_blip_shape_draw_win32 : proc
+        extern ow_clip_line_2d_win32 : proc
+        extern ow_hud_bitmap_draw_win32 : proc
+        extern ow_hud_weapon_icon_draw_win32 : proc
+        extern ow_hud_label_draw_win32 : proc
+        extern ow_hud_centered_label_draw_win32 : proc
+        extern ow_hud_damage_icon_draw_win32 : proc
+        extern ow_hud_bar_draw_win32 : proc
+        extern ow_hud_target_brackets_draw_win32 : proc
+        extern ow_hud_unit_names_draw_win32 : proc
+        extern ow_hud_radar_draw_win32 : proc
+        extern ow_hud_overlay_screen_draw_win32 : proc
+        extern ow_hud_finish_inner_win32 : proc
+        extern ow_hud_draw_inner_win32 : proc
+        extern ow_hud_prepare_inner_win32 : proc
+        extern ow_hud_stat_update_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4565,6 +4593,42 @@ endm
         reg_thunk ow_hook_clip_rect_set_, ow_clip_rect_set_win32
         reg_thunk ow_hook_poly_backface_cull_, ow_poly_backface_cull_win32
         reg_thunk ow_hook_sky_geometry_draw_, ow_sky_geometry_draw_win32
+        reg_thunk ow_hook_cos_4c5230_, ow_cos_4c5230_win32
+        reg_thunk ow_hook_fps_get_4cc524_, ow_fps_get_4cc524_win32
+        reg_thunk ow_hook_hud_help_close_, ow_hud_help_close_win32
+        reg_thunk ow_hook_hud_set_redraw_5299d0_, ow_hud_set_redraw_5299d0_win32
+        reg_thunk ow_hook_hud_icon_set_frames_, ow_hud_icon_set_frames_win32
+        reg_thunk ow_hook_hud_damage_level_set_, ow_hud_damage_level_set_win32
+        reg_thunk ow_hook_text_set_fg_rgb_, ow_text_set_fg_rgb_win32
+        reg_thunk ow_hook_text_set_bg_rgb_, ow_text_set_bg_rgb_win32
+        reg_thunk ow_hook_text_measure_4ed820_, ow_text_measure_4ed820_win32
+        reg_thunk ow_hook_text_style_ctor_, ow_text_style_ctor_win32
+        reg_thunk ow_hook_text_style_dtor_, ow_text_style_dtor_win32
+        reg_thunk ow_hook_hud_line_draw_clipped_, ow_hud_line_draw_clipped_win32
+        reg_thunk ow_hook_hud_bitmap_draw_, ow_hud_bitmap_draw_win32
+        reg_thunk ow_hook_hud_weapon_icon_draw_, ow_hud_weapon_icon_draw_win32
+        reg_thunk ow_hook_hud_label_draw_, ow_hud_label_draw_win32
+        reg_thunk ow_hook_hud_centered_label_draw_, ow_hud_centered_label_draw_win32
+        reg_thunk ow_hook_hud_damage_icon_draw_, ow_hud_damage_icon_draw_win32
+        reg_thunk ow_hook_hud_bar_draw_, ow_hud_bar_draw_win32
+        reg_thunk ow_hook_hud_target_brackets_draw_, ow_hud_target_brackets_draw_win32
+        reg_thunk ow_hook_hud_unit_names_draw_, ow_hud_unit_names_draw_win32
+        reg_thunk ow_hook_hud_radar_draw_, ow_hud_radar_draw_win32
+        reg_thunk ow_hook_hud_overlay_screen_draw_, ow_hud_overlay_screen_draw_win32
+        reg_thunk ow_hook_hud_finish_inner_, ow_hud_finish_inner_win32
+        reg_thunk ow_hook_hud_draw_inner_, ow_hud_draw_inner_win32
+        reg_thunk ow_hook_hud_prepare_inner_, ow_hud_prepare_inner_win32
+        reg_thunk ow_hook_hud_stat_update_, ow_hud_stat_update_win32
+
+        public ow_hook_hud_blip_shape_draw_
+ow_hook_hud_blip_shape_draw_ proc near
+        jmp     ow_hud_blip_shape_draw_win32 ; 4 stack args (ret 10h): tail-jmp
+ow_hook_hud_blip_shape_draw_ endp
+
+        public ow_hook_clip_line_2d_
+ow_hook_clip_line_2d_ proc near
+        jmp     ow_clip_line_2d_win32 ; 4 stack args (ret 10h): tail-jmp
+ow_hook_clip_line_2d_ endp
 
         public ow_hook_clip_point_to_rect_
 ow_hook_clip_point_to_rect_ proc near
