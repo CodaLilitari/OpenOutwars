@@ -20,6 +20,24 @@ typedef struct ow_gl3_tex_slot {
     int      has_mipmaps;
 } ow_gl3_tex_slot;
 
+/* Internal GL3 vertex using pure GL_FLOAT attributes (avoids normalized
+ * GL_UNSIGNED_BYTE vertex-attribute double-normalization bugs on some drivers,
+ * e.g. 32-bit NVIDIA 621.40 OpenGL 3.3 Core). */
+typedef struct ow_gl3_vertex {
+    float x, y, z, w;
+    float u, v;
+    float r, g, b, a;
+    float view_dist;
+} ow_gl3_vertex;
+
+typedef struct ow_gl3_draw_cmd {
+    ow_draw_state    state;
+    ow_p3_atmosphere atmo;
+    float            mvp[16];
+    uint32_t         first_index;
+    uint32_t         index_count;
+} ow_gl3_draw_cmd;
+
 typedef struct ow_gl3_impl {
     ow_window         *win;
     ow_gl3_procs       gl;
@@ -52,10 +70,20 @@ typedef struct ow_gl3_impl {
     OWGLuint blit_prog;
     OWGLint  u_blit_tex;
 
-    /* Dynamic streaming geometry VAO/VBO/EBO */
+    /* Dynamic streaming geometry VAO/VBO/EBO + per-frame staging arena */
     OWGLuint scene_vao;
     OWGLuint scene_vbo;
     OWGLuint scene_ebo;
+    ow_gl3_vertex   *frame_verts;
+    uint32_t         frame_vcount;
+    uint32_t         frame_vcap;
+    uint32_t        *frame_indices;
+    uint32_t         frame_icount;
+    uint32_t         frame_icap;
+    ow_gl3_draw_cmd *frame_draws;
+    uint32_t         frame_draw_count;
+    uint32_t         frame_draw_cap;
+    OWGLuint         dummy_white_tex;
 
     /* Quad VAO/VBO for blit/2D overlay/movie */
     OWGLuint quad_vao;
@@ -316,6 +344,8 @@ static int rebuild_fbos(ow_gl3_impl *s)
         }
     }
 
+    s->gl.BindTexture(OW_GL_TEXTURE_2D, 0u);
+    s->gl.BindRenderbuffer(OW_GL_RENDERBUFFER, 0u);
     s->gl.BindFramebuffer(OW_GL_FRAMEBUFFER, 0u);
     s->fbo_w = w;
     s->fbo_h = h;
@@ -474,6 +504,9 @@ static void gl3_destroy(ow_renderer *r)
             if (s->movie_tex != 0u) {
                 s->gl.DeleteTextures(1, &s->movie_tex);
             }
+            if (s->dummy_white_tex != 0u) {
+                s->gl.DeleteTextures(1, &s->dummy_white_tex);
+            }
             destroy_fbos(s);
             if (s->scene_vao != 0u) s->gl.DeleteVertexArrays(1, &s->scene_vao);
             if (s->scene_vbo != 0u) s->gl.DeleteBuffers(1, &s->scene_vbo);
@@ -484,6 +517,9 @@ static void gl3_destroy(ow_renderer *r)
             if (s->blit_prog  != 0u) s->gl.DeleteProgram(s->blit_prog);
             ow_window_destroy(s->win);
         }
+        free(s->frame_verts);
+        free(s->frame_indices);
+        free(s->frame_draws);
         ow_tex_cache_destroy(s->tex_cache);
         free(s);
     }
@@ -575,6 +611,10 @@ static void gl3_begin_frame(ow_renderer *r)
     ow_gl3_impl *s = (ow_gl3_impl *)r->impl;
     OWGLuint target_fbo = (s->fbo_draw != 0u) ? s->fbo_draw : s->fbo_resolve;
 
+    s->frame_vcount = 0u;
+    s->frame_icount = 0u;
+    s->frame_draw_count = 0u;
+
     (void)ow_window_make_current(s->win);
     s->gl.BindFramebuffer(OW_GL_FRAMEBUFFER, target_fbo);
     s->gl.Viewport(0, 0, s->fbo_w, s->fbo_h);
@@ -592,97 +632,194 @@ static int gl3_draw_primitives(ow_renderer *r,
                                const ow_draw_state *state)
 {
     ow_gl3_impl *s = (ow_gl3_impl *)r->impl;
-    int use_tex = 0;
-    int alpha_test = 0;
-    int half_texel = 0;
-    float tex_w = 1.0f;
-    float tex_h = 1.0f;
-    OWGLenum prim;
+    uint32_t base_v;
+    uint32_t first_i;
+    uint32_t k;
+    ow_gl3_draw_cmd *cmd;
 
     if (verts == NULL || vcount == 0u || indices == NULL || icount == 0u || state == NULL) {
         return -1;
     }
 
-    s->gl.UseProgram(s->scene_prog);
-    s->gl.UniformMatrix4fv(s->u_mvp, 1, OW_GL_FALSE, s->mvp);
-    s->gl.Uniform2f(s->u_viewport, (float)s->fbo_w, (float)s->fbo_h);
-    s->gl.Uniform1i(s->u_is_screen_space, state->is_screen_space ? 1 : 0);
-
-    if (state->texture_slot >= 0 && (uint32_t)state->texture_slot < OW_RENDERER_MAX_TEXTURES) {
-        ow_gl3_tex_slot *ts = &s->textures[state->texture_slot];
-        if (ts->gl_id != 0u) {
-            use_tex = 1;
-            tex_w = (float)ts->active_w;
-            tex_h = (float)ts->active_h;
-            alpha_test = (ts->see_through != 0u || state->blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
-            half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !state->wrap_uv) ? 1 : 0;
-
-            s->gl.ActiveTexture(OW_GL_TEXTURE0);
-            s->gl.BindTexture(OW_GL_TEXTURE_2D, ts->gl_id);
-            apply_texture_sampler(s, ts, state->wrap_uv);
+    if (s->frame_vcount + vcount > s->frame_vcap) {
+        uint32_t ncap = (s->frame_vcap == 0u) ? 4096u : s->frame_vcap;
+        ow_gl3_vertex *nv;
+        while (ncap < s->frame_vcount + vcount) {
+            ncap *= 2u;
         }
+        nv = (ow_gl3_vertex *)realloc(s->frame_verts, (size_t)ncap * sizeof(ow_gl3_vertex));
+        if (nv == NULL) {
+            return -1;
+        }
+        s->frame_verts = nv;
+        s->frame_vcap = ncap;
     }
 
+    if (s->frame_icount + icount > s->frame_icap) {
+        uint32_t ncap = (s->frame_icap == 0u) ? 8192u : s->frame_icap;
+        uint32_t *ni;
+        while (ncap < s->frame_icount + icount) {
+            ncap *= 2u;
+        }
+        ni = (uint32_t *)realloc(s->frame_indices, (size_t)ncap * sizeof(uint32_t));
+        if (ni == NULL) {
+            return -1;
+        }
+        s->frame_indices = ni;
+        s->frame_icap = ncap;
+    }
+
+    if (s->frame_draw_count + 1u > s->frame_draw_cap) {
+        uint32_t ncap = (s->frame_draw_cap == 0u) ? 256u : s->frame_draw_cap * 2u;
+        ow_gl3_draw_cmd *nd = (ow_gl3_draw_cmd *)realloc(
+            s->frame_draws, (size_t)ncap * sizeof(ow_gl3_draw_cmd));
+        if (nd == NULL) {
+            return -1;
+        }
+        s->frame_draws = nd;
+        s->frame_draw_cap = ncap;
+    }
+
+    base_v = s->frame_vcount;
+    first_i = s->frame_icount;
+
+    for (k = 0; k < vcount; k++) {
+        ow_gl3_vertex *dst = &s->frame_verts[base_v + k];
+        const ow_gpu_vertex *src = &verts[k];
+        dst->x         = src->x;
+        dst->y         = src->y;
+        dst->z         = src->z;
+        dst->w         = src->w;
+        dst->u         = src->u;
+        dst->v         = src->v;
+        dst->r         = (float)src->rgba[0] * (1.0f / 255.0f);
+        dst->g         = (float)src->rgba[1] * (1.0f / 255.0f);
+        dst->b         = (float)src->rgba[2] * (1.0f / 255.0f);
+        dst->a         = (float)src->rgba[3] * (1.0f / 255.0f);
+        dst->view_dist = src->view_dist;
+    }
+    for (k = 0; k < icount; k++) {
+        s->frame_indices[first_i + k] = base_v + indices[k];
+    }
+
+    cmd = &s->frame_draws[s->frame_draw_count++];
+    cmd->state = *state;
+    cmd->atmo = s->atmo;
+    memcpy(cmd->mvp, s->mvp, sizeof(cmd->mvp));
+    cmd->first_index = first_i;
+    cmd->index_count = icount;
+
+    s->frame_vcount += vcount;
+    s->frame_icount += icount;
+    return 0;
+}
+
+static void gl3_flush_scene_draws(ow_gl3_impl *s)
+{
+    OWGLuint target_fbo;
+    uint32_t i;
+
+    if (s->frame_draw_count == 0u || s->frame_vcount == 0u || s->frame_icount == 0u) {
+        return;
+    }
+
+    target_fbo = (s->fbo_draw != 0u) ? s->fbo_draw : s->fbo_resolve;
+    s->gl.BindFramebuffer(OW_GL_FRAMEBUFFER, target_fbo);
+    s->gl.Viewport(0, 0, s->fbo_w, s->fbo_h);
+
+    s->gl.UseProgram(s->scene_prog);
+    s->gl.Uniform2f(s->u_viewport, (float)s->fbo_w, (float)s->fbo_h);
     s->gl.Uniform1i(s->u_tex, 0);
-    s->gl.Uniform1i(s->u_use_tex, use_tex);
-    s->gl.Uniform1i(s->u_alpha_test, alpha_test);
-    s->gl.Uniform1i(s->u_half_texel, half_texel);
-    s->gl.Uniform2f(s->u_tex_size, tex_w, tex_h);
-
-    /* Fog & dithering uniforms */
-    s->gl.Uniform1i(s->u_fog_enabled, (s->atmo.fog_enabled != 0u && state->fog_enabled != 0u) ? 1 : 0);
-    s->gl.Uniform1i(s->u_fog_mode, s->visual.fog_mode);
-    s->gl.Uniform3f(s->u_fog_color,
-                    (float)s->atmo.fog_rgb[0] / 255.0f,
-                    (float)s->atmo.fog_rgb[1] / 255.0f,
-                    (float)s->atmo.fog_rgb[2] / 255.0f);
-    s->gl.Uniform1f(s->u_fog_range, s->atmo.fog_range);
-    s->gl.Uniform3f(s->u_sw_fog_factor,
-                    s->atmo.sw_fog_factor[0],
-                    s->atmo.sw_fog_factor[1],
-                    s->atmo.sw_fog_factor[2]);
-    s->gl.Uniform1f(s->u_d3d_fog_end, s->atmo.d3d_fog_end);
-    s->gl.Uniform1i(s->u_dither_16bit, s->visual.dither_16bit ? 1 : 0);
-
-    /* Depth state */
-    if (state->depth_test) {
-        s->gl.Enable(OW_GL_DEPTH_TEST);
-        s->gl.DepthFunc(OW_GL_LEQUAL);
-    } else {
-        s->gl.Disable(OW_GL_DEPTH_TEST);
-    }
-    s->gl.DepthMask(state->depth_write ? OW_GL_TRUE : OW_GL_FALSE);
-
-    /* Blend state */
-    if (state->blend_mode == OW_BLEND_SEMI_TRANS) {
-        s->gl.Enable(OW_GL_BLEND);
-        s->gl.BlendFunc(OW_GL_SRC_ALPHA, OW_GL_ONE_MINUS_SRC_ALPHA);
-    } else if (state->blend_mode == OW_BLEND_ADDITIVE) {
-        s->gl.Enable(OW_GL_BLEND);
-        s->gl.BlendFunc(OW_GL_SRC_ALPHA, OW_GL_ONE);
-    } else {
-        s->gl.Disable(OW_GL_BLEND);
-    }
 
     s->gl.BindVertexArray(s->scene_vao);
     s->gl.BindBuffer(OW_GL_ARRAY_BUFFER, s->scene_vbo);
     s->gl.BufferData(OW_GL_ARRAY_BUFFER,
-                     (OWGLsizeiptr)((size_t)vcount * sizeof(ow_gpu_vertex)),
-                     verts, OW_GL_DYNAMIC_DRAW);
+                     (OWGLsizeiptr)((size_t)s->frame_vcount * sizeof(ow_gl3_vertex)),
+                     s->frame_verts, OW_GL_DYNAMIC_DRAW);
 
     s->gl.BindBuffer(OW_GL_ELEMENT_ARRAY_BUFFER, s->scene_ebo);
     s->gl.BufferData(OW_GL_ELEMENT_ARRAY_BUFFER,
-                     (OWGLsizeiptr)((size_t)icount * sizeof(uint32_t)),
-                     indices, OW_GL_DYNAMIC_DRAW);
+                     (OWGLsizeiptr)((size_t)s->frame_icount * sizeof(uint32_t)),
+                     s->frame_indices, OW_GL_DYNAMIC_DRAW);
 
-    prim = (state->primitive == OW_PRIM_LINES) ? OW_GL_LINES : OW_GL_TRIANGLES;
-    s->gl.DrawElements(prim, (OWGLsizei)icount, OW_GL_UNSIGNED_INT, NULL);
+    for (i = 0; i < s->frame_draw_count; i++) {
+        const ow_gl3_draw_cmd *cmd = &s->frame_draws[i];
+        const ow_draw_state *state = &cmd->state;
+        const ow_p3_atmosphere *atmo = &cmd->atmo;
+        int use_tex = 0;
+        int alpha_test = 0;
+        int half_texel = 0;
+        float tex_w = 1.0f;
+        float tex_h = 1.0f;
+        OWGLenum prim;
+
+        s->gl.UniformMatrix4fv(s->u_mvp, 1, OW_GL_FALSE, cmd->mvp);
+        s->gl.Uniform1i(s->u_is_screen_space, state->is_screen_space ? 1 : 0);
+
+        s->gl.ActiveTexture(OW_GL_TEXTURE0);
+        if (state->texture_slot >= 0 && (uint32_t)state->texture_slot < OW_RENDERER_MAX_TEXTURES) {
+            ow_gl3_tex_slot *ts = &s->textures[state->texture_slot];
+            if (ts->gl_id != 0u) {
+                use_tex = 1;
+                tex_w = (float)ts->active_w;
+                tex_h = (float)ts->active_h;
+                alpha_test = (ts->see_through != 0u || state->blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
+                half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !state->wrap_uv) ? 1 : 0;
+                s->gl.BindTexture(OW_GL_TEXTURE_2D, ts->gl_id);
+                apply_texture_sampler(s, ts, state->wrap_uv);
+            }
+        }
+        if (!use_tex) {
+            s->gl.BindTexture(OW_GL_TEXTURE_2D, s->dummy_white_tex);
+        }
+
+        s->gl.Uniform1i(s->u_use_tex, use_tex);
+        s->gl.Uniform1i(s->u_alpha_test, alpha_test);
+        s->gl.Uniform1i(s->u_half_texel, half_texel);
+        s->gl.Uniform2f(s->u_tex_size, tex_w, tex_h);
+
+        s->gl.Uniform1i(s->u_fog_enabled, (atmo->fog_enabled != 0u && state->fog_enabled != 0u) ? 1 : 0);
+        s->gl.Uniform1i(s->u_fog_mode, s->visual.fog_mode);
+        s->gl.Uniform3f(s->u_fog_color,
+                        (float)atmo->fog_rgb[0] / 255.0f,
+                        (float)atmo->fog_rgb[1] / 255.0f,
+                        (float)atmo->fog_rgb[2] / 255.0f);
+        s->gl.Uniform1f(s->u_fog_range, atmo->fog_range);
+        s->gl.Uniform3f(s->u_sw_fog_factor,
+                        atmo->sw_fog_factor[0],
+                        atmo->sw_fog_factor[1],
+                        atmo->sw_fog_factor[2]);
+        s->gl.Uniform1f(s->u_d3d_fog_end, atmo->d3d_fog_end);
+        s->gl.Uniform1i(s->u_dither_16bit, s->visual.dither_16bit ? 1 : 0);
+
+        if (state->depth_test) {
+            s->gl.Enable(OW_GL_DEPTH_TEST);
+            s->gl.DepthFunc(OW_GL_LEQUAL);
+        } else {
+            s->gl.Disable(OW_GL_DEPTH_TEST);
+        }
+        s->gl.DepthMask(state->depth_write ? OW_GL_TRUE : OW_GL_FALSE);
+
+        if (state->blend_mode == OW_BLEND_SEMI_TRANS) {
+            s->gl.Enable(OW_GL_BLEND);
+            s->gl.BlendFunc(OW_GL_SRC_ALPHA, OW_GL_ONE_MINUS_SRC_ALPHA);
+        } else if (state->blend_mode == OW_BLEND_ADDITIVE) {
+            s->gl.Enable(OW_GL_BLEND);
+            s->gl.BlendFunc(OW_GL_SRC_ALPHA, OW_GL_ONE);
+        } else {
+            s->gl.Disable(OW_GL_BLEND);
+        }
+
+        prim = (state->primitive == OW_PRIM_LINES) ? OW_GL_LINES : OW_GL_TRIANGLES;
+        s->gl.DrawElements(prim, (OWGLsizei)cmd->index_count, OW_GL_UNSIGNED_INT,
+                           (const void *)(uintptr_t)((size_t)cmd->first_index * sizeof(uint32_t)));
+    }
 
     s->gl.BindVertexArray(0u);
-    if (use_tex) {
-        s->gl.BindTexture(OW_GL_TEXTURE_2D, 0u);
-    }
-    return 0;
+    s->gl.BindTexture(OW_GL_TEXTURE_2D, 0u);
+    s->frame_vcount = 0u;
+    s->frame_icount = 0u;
+    s->frame_draw_count = 0u;
 }
 
 static int gl3_submit_d3d_packet(ow_renderer *r, const uint8_t *packet,
@@ -794,6 +931,9 @@ static void gl3_end_frame(ow_renderer *r)
     ow_gl3_impl *s = (ow_gl3_impl *)r->impl;
 
     (void)ow_window_make_current(s->win);
+
+    /* Flush all batched scene geometry with a single VBO/EBO upload per frame. */
+    gl3_flush_scene_draws(s);
 
     /* Resolve MSAA FBO into single-sample resolve FBO if active. */
     if (s->fbo_draw != 0u) {
@@ -1014,20 +1154,20 @@ int ow_renderer_create_gl3(const ow_renderer_config *cfg, ow_renderer **out_ren)
     s->gl.BindBuffer(OW_GL_ELEMENT_ARRAY_BUFFER, s->scene_ebo);
     s->gl.EnableVertexAttribArray(0u);
     s->gl.VertexAttribPointer(0u, 4, OW_GL_FLOAT, OW_GL_FALSE,
-                              (OWGLsizei)sizeof(ow_gpu_vertex),
-                              (const void *)offsetof(ow_gpu_vertex, x));
+                              (OWGLsizei)sizeof(ow_gl3_vertex),
+                              (const void *)offsetof(ow_gl3_vertex, x));
     s->gl.EnableVertexAttribArray(1u);
     s->gl.VertexAttribPointer(1u, 2, OW_GL_FLOAT, OW_GL_FALSE,
-                              (OWGLsizei)sizeof(ow_gpu_vertex),
-                              (const void *)offsetof(ow_gpu_vertex, u));
+                              (OWGLsizei)sizeof(ow_gl3_vertex),
+                              (const void *)offsetof(ow_gl3_vertex, u));
     s->gl.EnableVertexAttribArray(2u);
-    s->gl.VertexAttribPointer(2u, 4, OW_GL_UNSIGNED_BYTE, OW_GL_TRUE,
-                              (OWGLsizei)sizeof(ow_gpu_vertex),
-                              (const void *)offsetof(ow_gpu_vertex, rgba));
+    s->gl.VertexAttribPointer(2u, 4, OW_GL_FLOAT, OW_GL_FALSE,
+                              (OWGLsizei)sizeof(ow_gl3_vertex),
+                              (const void *)offsetof(ow_gl3_vertex, r));
     s->gl.EnableVertexAttribArray(3u);
     s->gl.VertexAttribPointer(3u, 1, OW_GL_FLOAT, OW_GL_FALSE,
-                              (OWGLsizei)sizeof(ow_gpu_vertex),
-                              (const void *)offsetof(ow_gpu_vertex, view_dist));
+                              (OWGLsizei)sizeof(ow_gl3_vertex),
+                              (const void *)offsetof(ow_gl3_vertex, view_dist));
     s->gl.BindVertexArray(0u);
 
     /* Quad VAO/VBO */
@@ -1044,9 +1184,47 @@ int ow_renderer_create_gl3(const ow_renderer_config *cfg, ow_renderer **out_ren)
                               (const void *)(2u * sizeof(float)));
     s->gl.BindVertexArray(0u);
 
+    /* 1x1 white fallback texture so GL_TEXTURE0 is always bound to a complete texture. */
+    {
+        static const uint8_t white_px[4] = { 255u, 255u, 255u, 255u };
+        s->gl.GenTextures(1, &s->dummy_white_tex);
+        s->gl.ActiveTexture(OW_GL_TEXTURE0);
+        s->gl.BindTexture(OW_GL_TEXTURE_2D, s->dummy_white_tex);
+        s->gl.PixelStorei(OW_GL_UNPACK_ALIGNMENT, 1);
+        s->gl.TexImage2D(OW_GL_TEXTURE_2D, 0, (OWGLint)OW_GL_RGBA8, 1, 1, 0,
+                         OW_GL_RGBA, OW_GL_UNSIGNED_BYTE, white_px);
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MIN_FILTER, (OWGLint)OW_GL_NEAREST);
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MAG_FILTER, (OWGLint)OW_GL_NEAREST);
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_S, (OWGLint)OW_GL_CLAMP_TO_EDGE);
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_T, (OWGLint)OW_GL_CLAMP_TO_EDGE);
+        s->gl.BindTexture(OW_GL_TEXTURE_2D, 0u);
+    }
+
     if (rebuild_fbos(s) != 0) {
         gl3_destroy(ren);
         return -1;
+    }
+
+    /* Prime scene_prog/scene_vao pipeline state with a 1-triangle warmup draw
+     * (prevents cold-start varying interpolation bugs on 32-bit NVIDIA GL 3.3
+     * Core drivers when the first real frame mixes textured and untextured
+     * perspective draws). */
+    {
+        static const ow_gpu_vertex warm_verts[3] = {
+            { 0.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f, { 255u, 255u, 255u, 255u }, 0.0f },
+            { 1.0f, 0.0f, 0.5f, 1.0f, 1.0f, 0.0f, { 255u, 255u, 255u, 255u }, 0.0f },
+            { 0.0f, 1.0f, 0.5f, 1.0f, 0.0f, 1.0f, { 255u, 255u, 255u, 255u }, 0.0f }
+        };
+        static const uint32_t warm_idx[3] = { 0u, 1u, 2u };
+        ow_draw_state warm_st;
+        memset(&warm_st, 0, sizeof(warm_st));
+        warm_st.texture_slot    = -1;
+        warm_st.blend_mode      = OW_BLEND_OPAQUE;
+        warm_st.is_screen_space = 1u;
+        gl3_begin_frame(ren);
+        (void)gl3_draw_primitives(ren, warm_verts, 3u, warm_idx, 3u, &warm_st);
+        gl3_flush_scene_draws(s);
+        s->gl.BindFramebuffer(OW_GL_FRAMEBUFFER, 0u);
     }
 
     *out_ren = ren;

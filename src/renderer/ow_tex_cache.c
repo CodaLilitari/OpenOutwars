@@ -4,8 +4,14 @@
 
 #include "renderer/ow_tex_cache.h"
 
-#include <png.h>
-#include <setjmp.h>
+#if defined(OW_HAVE_STB_IMAGE) && OW_HAVE_STB_IMAGE && (!defined(OW_HAVE_LIBPNG) || !OW_HAVE_LIBPNG)
+#  define STBI_ONLY_PNG
+#  include "stb_image.h"
+#  include "stb_image_write.h"
+#else
+#  include <png.h>
+#  include <setjmp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -160,6 +166,52 @@ static void compute_rgba_hash(const uint8_t *rgba, uint32_t width, uint32_t heig
     ow_sha256_to_hex(digest, out_hex);
 }
 
+#if defined(OW_HAVE_STB_IMAGE) && OW_HAVE_STB_IMAGE && (!defined(OW_HAVE_LIBPNG) || !OW_HAVE_LIBPNG)
+int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
+                      const uint8_t *rgba)
+{
+    if (path == NULL || rgba == NULL || width == 0u || height == 0u) {
+        return -1;
+    }
+    return stbi_write_png(path, (int)width, (int)height, 4, rgba, (int)(width * 4u)) ? 0 : -1;
+}
+
+int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
+                     uint32_t *out_width, uint32_t *out_height)
+{
+    int w = 0, h = 0, comp = 0;
+    unsigned char *stbi_px;
+    uint8_t *copy;
+    size_t bytes;
+
+    if (path == NULL || out_rgba == NULL || out_width == NULL || out_height == NULL) {
+        return -1;
+    }
+    *out_rgba = NULL;
+    *out_width = 0u;
+    *out_height = 0u;
+
+    stbi_px = stbi_load(path, &w, &h, &comp, 4);
+    if (stbi_px == NULL || w <= 0 || h <= 0 || w > 16384 || h > 16384) {
+        if (stbi_px != NULL) {
+            stbi_image_free(stbi_px);
+        }
+        return -1;
+    }
+    bytes = (size_t)w * (size_t)h * 4u;
+    copy = (uint8_t *)malloc(bytes);
+    if (copy == NULL) {
+        stbi_image_free(stbi_px);
+        return -1;
+    }
+    memcpy(copy, stbi_px, bytes);
+    stbi_image_free(stbi_px);
+    *out_rgba   = copy;
+    *out_width  = (uint32_t)w;
+    *out_height = (uint32_t)h;
+    return 0;
+}
+#else
 int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
                       const uint8_t *rgba)
 {
@@ -336,6 +388,7 @@ int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
     *out_height = (uint32_t)h;
     return 0;
 }
+#endif
 
 void ow_tex_free(void *ptr)
 {

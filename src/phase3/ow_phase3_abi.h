@@ -28,7 +28,11 @@ extern "C" {
 #  endif
 #else
 #  define OW_P3_CALL
-#  define OW_P3_EXPORT
+#  if defined(OW_PHASE3_BUILD_DLL) && (defined(__GNUC__) || defined(__clang__))
+#    define OW_P3_EXPORT __attribute__((visibility("default")))
+#  else
+#    define OW_P3_EXPORT
+#  endif
 #endif
 
 #define OW_PHASE3_ABI_VERSION 1u

@@ -3,15 +3,11 @@
 #  serverless LAN/HTTP signaling, and HTTP custom `.MIS` downloader).
 
 option(OW_ENABLE_NET        "Enable Phase 3 networking subsystem (Milestone 3D)"       ON)
-option(OW_ENABLE_NET_WEBRTC "Enable libdatachannel WebRTC backend by default in 3D"    ON)
+option(OW_ENABLE_NET_WEBRTC "Enable libdatachannel WebRTC backend in 3D"               ON)
 
 if(OW_ENABLE_NET)
-    # Module3D defaults OW_ENABLE_WEBRTC to ON unless explicitly disabled.
-    if(NOT OW_MODULE3D_WEBRTC_INIT)
-        set(OW_MODULE3D_WEBRTC_INIT ON CACHE INTERNAL "Module3D applied default OW_ENABLE_WEBRTC")
-        if(OW_ENABLE_NET_WEBRTC AND NOT OW_ENABLE_WEBRTC)
-            set(OW_ENABLE_WEBRTC ON CACHE BOOL "Enable libdatachannel WebRTC transport (Milestone 3D)" FORCE)
-        endif()
+    if(NOT OW_ENABLE_NET_WEBRTC)
+        set(OW_ENABLE_WEBRTC OFF)
     endif()
 
     if(OW_ENABLE_WEBRTC)

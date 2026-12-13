@@ -151,7 +151,9 @@ static void test_guid_and_dplay_bridge(void)
     ow_dp_wire_session_desc wire;
     ow_net_transport *dp;
     ow_net_config cfg;
+#if !defined(_WIN32)
     uint32_t count = 99u;
+#endif
 
     OW_ASSERT(!ow_net_guid_is_zero(&g));
     OW_ASSERT_EQ_INT(ow_net_guid_format(&g, fmt, sizeof(fmt)), OW_NET_OK);

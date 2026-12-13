@@ -16,6 +16,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Ensure all static subsystem libraries can be linked into libow_phase3.so / ow_phase3.dll.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
 # Guard against accidental in-source builds inside the git worktree.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR
@@ -23,14 +26,16 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
         "e.g.: cmake -S . -B /root/openoutwars-build/linux-gcc -G Ninja")
 endif()
 
-# Subsystem & dependency options (Milestone 3A builds offline-fast by default).
-option(OW_ENABLE_RENDERER    "Enable Phase 3 renderer subsystem (Milestone 3B)" OFF)
-option(OW_ENABLE_SDL3GPU     "Enable SDL3 GPU API backend (Milestone 3E)"       OFF)
-option(OW_ENABLE_INPUT       "Enable Phase 3 SDL3 input subsystem (Milestone 3C)" OFF)
-option(OW_ENABLE_AUDIO       "Enable Phase 3 SDL3 audio subsystem (Milestone 3C)" OFF)
-option(OW_ENABLE_WEBRTC      "Enable libdatachannel WebRTC transport (Milestone 3D)" OFF)
-option(OW_ENABLE_TESTS       "Build and register Phase 3 CTest suites"          ON)
-option(OW_STRICT_WARNINGS    "Treat compiler warnings as errors"                ON)
+# Unified Phase 3 subsystem options (all individually toggleable).
+option(OW_ENABLE_RENDERER      "Enable Phase 3 renderer subsystem (Milestone 3B)"       ON)
+option(OW_ENABLE_SDL3GPU       "Enable SDL3 GPU API backend (Milestone 3E-1)"           ON)
+option(OW_ENABLE_INPUT         "Enable Phase 3 SDL3 input subsystem (Milestone 3C)"     ON)
+option(OW_ENABLE_AUDIO         "Enable Phase 3 SDL3 audio subsystem (Milestone 3C)"     ON)
+option(OW_ENABLE_NET           "Enable Phase 3 networking subsystem (Milestone 3D)"     ON)
+option(OW_ENABLE_WEBRTC        "Enable libdatachannel WebRTC transport (Milestone 3D)"  ON)
+option(OW_ENABLE_PHASE3_SHARED "Build unified ow_phase3 shared/static bridge (3E-2)"    ON)
+option(OW_ENABLE_TESTS         "Build and register Phase 3 CTest suites"                ON)
+option(OW_STRICT_WARNINGS      "Treat compiler warnings as errors"                      ON)
 
 set(OW_TEST_GAME_DIR "" CACHE PATH
     "Optional read-only path to an Outwars install (e.g. outwars-gog) for VFS/asset tests")
@@ -39,6 +44,7 @@ set(OW_TEST_GAME_DIR "" CACHE PATH
 add_library(ow_warnings INTERFACE)
 if(MSVC)
     target_compile_options(ow_warnings INTERFACE /W4)
+    target_compile_definitions(ow_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
     if(OW_STRICT_WARNINGS)
         target_compile_options(ow_warnings INTERFACE /WX)
     endif()
@@ -49,7 +55,7 @@ else()
     endif()
 endif()
 
-# Optional pinned external dependencies (only fetched when enabled).
+# Optional pinned external dependencies (system libs preferred, FetchContent fallback).
 include(cmake/FetchDeps.cmake)
 
 # ---------------------------------------------------------------------------
@@ -119,3 +125,4 @@ endif()
 include(cmake/Module3B.cmake)
 include(cmake/Module3C.cmake)
 include(cmake/Module3D.cmake)
+include(cmake/Module3E.cmake)
