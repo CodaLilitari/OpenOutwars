@@ -461,6 +461,21 @@
         extern ow_font_slot_win32 : proc
         extern ow_control_rect_win32 : proc
         extern ow_input_set_keyboard_flag_win32 : proc
+        extern ow_sound_activate_win32 : proc
+        extern ow_sound_deactivate_win32 : proc
+        extern ow_control_pictures_dtor_win32 : proc
+        extern ow_textbox_dtor_win32 : proc
+        extern ow_live_object_release_win32 : proc
+        extern ow_music_stop_win32 : proc
+        extern ow_cd_music_stop_win32 : proc
+        extern ow_cd_audio_command_win32 : proc
+        extern ow_cd_has_audio_tracks_win32 : proc
+        extern ow_listbox_scrollbar_setup_win32 : proc
+        extern ow_listview_scrollbar_setup_win32 : proc
+        extern ow_display_mode_count_win32 : proc
+        extern ow_font_text_height_win32 : proc
+        extern ow_cd_music_available_win32 : proc
+        extern ow_mission_menu_init_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4446,6 +4461,21 @@ endm
         reg_thunk ow_hook_sound_frame_, ow_sound_frame_win32
         reg_thunk ow_hook_sound_frame_38_, ow_sound_frame_38_win32
         reg_thunk ow_hook_sound_frame_positions_, ow_sound_frame_positions_win32
+        reg_thunk ow_hook_sound_activate_, ow_sound_activate_win32
+        reg_thunk ow_hook_sound_deactivate_, ow_sound_deactivate_win32
+        selector_thunk ow_hook_control_pictures_dtor_, ow_control_pictures_dtor_win32
+        selector_thunk ow_hook_textbox_dtor_, ow_textbox_dtor_win32
+        reg_thunk ow_hook_live_object_release_, ow_live_object_release_win32
+        reg_thunk ow_hook_music_stop_, ow_music_stop_win32
+        reg_thunk ow_hook_cd_music_stop_, ow_cd_music_stop_win32
+        reg_thunk ow_hook_cd_audio_command_, ow_cd_audio_command_win32
+        selector_thunk ow_hook_cd_has_audio_tracks_, ow_cd_has_audio_tracks_win32
+        reg_thunk ow_hook_listbox_scrollbar_setup_, ow_listbox_scrollbar_setup_win32
+        reg_thunk ow_hook_listview_scrollbar_setup_, ow_listview_scrollbar_setup_win32
+        reg_thunk ow_hook_display_mode_count_, ow_display_mode_count_win32
+        reg_thunk ow_hook_font_text_height_, ow_font_text_height_win32
+        reg_thunk ow_hook_cd_music_available_, ow_cd_music_available_win32
+        reg_thunk ow_hook_mission_menu_init_, ow_mission_menu_init_win32
 
         public ow_hook_render_part_transform_
 ow_hook_render_part_transform_ proc near

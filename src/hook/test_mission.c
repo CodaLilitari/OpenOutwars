@@ -4,6 +4,7 @@
 #include "owhook.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -346,6 +347,8 @@ static void lead99_cases(void);
 static void assets122_cases(void);
 static void snd123_cases(void);
 static void snd124_cases(void);
+static void snd171_cases(void);
+static void cleanup171_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2363,6 +2366,8 @@ int main(int argc, char **argv)
     assets122_cases();
     snd123_cases();
     snd124_cases();
+    snd171_cases();
+    cleanup171_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -8070,6 +8075,585 @@ static void snd124_cases(void)
     ow_snd_stop_4d34f0(&qm_g, &qm_ops, &qm_vops);
     expect_i("st disabled no vol", qm_vol_calls, 0);
     expect_i("st disabled no flush", qm_flush_calls, 0);
+}
+
+/* Activation shares the QMIXER error path with snd_play. Use
+ * distinct callback results so each EAX exit is observable. */
+static int32_t qm171_state, qm171_before, qm171_result, qm171_request;
+static int qm171_calls, qm171_disable;
+
+static int32_t qm171_activate(int32_t session, int32_t active)
+{
+    expect_i("activate session", session, 0x5E55);
+    expect_i("activate argument", active, qm171_request);
+    expect_i("activate state at call", qm171_state, qm171_before);
+    qm171_calls++;
+    if (qm171_disable)
+        qm_disabled_b = 1;
+    return qm171_result;
+}
+
+static int32_t qm171_text(int32_t err, char *buf, int32_t size)
+{
+    expect_i("activate last error before text", qm_last_calls, 1);
+    expect_i("activate text order", err, qm_text_calls ? 0x12 : 0x33);
+    expect_i("activate text size", size, 0x80);
+    expect_i("activate state during report", qm171_state, qm171_before);
+    (void)qm_text(err, buf, size);
+    return err == 0x12 ? 0x123456 : -9;
+}
+
+static int32_t qm171_message(uint32_t addr, ow_cb_args *a)
+{
+    expect_i("activate message address", (int32_t)addr, 0x5023B0);
+    expect_i("activate message after texts", qm_text_calls, 2);
+    expect_i("activate shown before message", qm_shown_b, 1);
+    expect_i("activate state during message", qm171_state, qm171_before);
+    (void)qm_regs(addr, a);
+    return 0x1ABCDEF;
+}
+
+static int32_t qm171_run(int32_t active)
+{
+    static const ow_sound_ops vops = { qm171_message };
+    ow_qmixer_ops ops = qm_ops;
+    ops.get_error_text = qm171_text;
+    qm_last_calls = qm_text_calls = qm171_calls = 0;
+    qm171_request = active;
+    qm171_before = qm171_state;
+    return ow_sound_set_active(0x456789AB, active, &qm171_state,
+                               qm171_activate, &qm_g, &ops, &vops);
+}
+
+static void snd171_cases(void)
+{
+    qm_reset();
+    qm171_disable = 0;
+    qm171_result = 0;
+    qm_last_ret = 0x33;
+    qm171_state = 0x12345678;
+    qm_disabled_b = 0x80;
+    expect_i("activate disabled EAX", qm171_run(1), 0x456789AB);
+    expect_i("activate disabled state", qm171_state, 0x12345678);
+    expect_i("activate disabled calls", qm171_calls, 0);
+    qm_disabled_b = 0;
+    qm_session_v = 0;
+    expect_i("deactivate no session EAX", qm171_run(0), 0x456789AB);
+    expect_i("deactivate no session state", qm171_state, 0x12345678);
+    expect_i("deactivate no session calls", qm171_calls, 0);
+
+    qm_session_v = 0x5E55;
+    expect_i("activate success", qm171_run(1), 0);
+    expect_i("activate state", qm171_state, 1);
+    expect_i("activate success calls", qm171_calls, 1);
+    expect_i("activate no report", qm_last_calls + qm_text_calls, 0);
+    expect_i("activate repeated request", qm171_run(1), 0);
+    expect_i("activate repeated calls", qm171_calls, 1);
+    expect_i("deactivate success", qm171_run(0), 0);
+    expect_i("deactivate state", qm171_state, 0);
+    expect_i("deactivate success calls", qm171_calls, 1);
+
+    qm171_result = 0xB;
+    qm171_disable = 1;
+    expect_i("activate disabled by mixer", qm171_run(1), 0xB);
+    expect_i("activate failed still active", qm171_state, 1);
+    expect_i("activate suppressed report", qm_last_calls + qm_text_calls, 0);
+    qm171_disable = 0;
+    qm_disabled_b = 0;
+    qm171_result = -7;
+    expect_i("deactivate other error EAX", qm171_run(0), 0x123456);
+    expect_i("deactivate both texts", qm_text_calls, 2);
+    expect_i("deactivate failed still inactive", qm171_state, 0);
+    qm171_result = 0xB;
+    qm_shown_b = 0xFE;
+    expect_i("activate shown zero extended", qm171_run(1), 0xFE);
+    expect_i("activate shown still reads texts", qm_text_calls, 2);
+    qm_shown_b = 0;
+    qm_text_12 = "zzz";
+    expect_i("deactivate compare less", qm171_run(0), -1);
+    qm_text_12 = "aaa";
+    expect_i("activate compare greater", qm171_run(1), 1);
+    expect_i("activate no matching message", qm_msg_calls, 0);
+    expect_i("activate no shown flag", qm_shown_b, 0);
+    qm_text_12 = "same";
+    expect_i("deactivate message EAX", qm171_run(0), 0x1ABCDEF);
+    expect_i("deactivate state after message", qm171_state, 0);
+    expect_i("activate once EAX", qm171_run(1), 1);
+    expect_i("activate shared message count", qm_msg_calls, 1);
+    expect_i("activate state after message", qm171_state, 1);
+    qm_reset();
+}
+
+/* Batch 171 tests: live_object_release, music_stop, cd_music_stop,
+ * cd_audio_command, cd_has_audio_tracks, cd_music_available, and
+ * mission_menu_init. */
+static uint32_t lor171_slots[6];
+static int32_t lor171_count;
+static int lor171_calls;
+static uint32_t lor171_seen_fn[6], lor171_seen_obj[6];
+static int lor171_grow_once;
+
+static int32_t lor171_dtor(uint32_t fn, uint32_t obj, uint32_t flags)
+{
+    int idx = lor171_calls++;
+    expect_i("lor171 flags", (int32_t)flags, 2);
+    /* Slot must still be non-NULL during dtor call. */
+    expect_i("lor171 slot live in dtor", lor171_slots[idx] == obj || lor171_slots[idx + 1] == obj, 1);
+    lor171_seen_fn[idx] = fn;
+    lor171_seen_obj[idx] = obj;
+    if (lor171_grow_once && idx == 0) {
+        lor171_grow_once = 0;
+        lor171_count = 3;
+    }
+    return 0x700 + idx;
+}
+
+static int cd171_term_n, cd171_mci_n, cd171_err_n, cd171_v_n;
+static uint32_t cd171_term_h, cd171_mci_msgs[8], cd171_mci_flags[8], cd171_mci_devs[8];
+static uint32_t cd171_mci_items[8], cd171_mci_ret[8], cd171_mci_status_val;
+static uint32_t cd171_v_addrs[16];
+static int32_t cd171_v_eax[16], cd171_v_edx[16], cd171_v_ebx[16], cd171_v_st0[16];
+static int32_t cd171_msgbox_ret[4], cd171_msgbox_pos;
+static int32_t cd171_discs_ret, cd171_tracks_out;
+
+static void cd171_reset(void)
+{
+    cd171_term_n = cd171_mci_n = cd171_err_n = cd171_v_n = 0;
+    cd171_term_h = 0;
+    memset(cd171_mci_msgs, 0, sizeof cd171_mci_msgs);
+    memset(cd171_mci_flags, 0, sizeof cd171_mci_flags);
+    memset(cd171_mci_devs, 0, sizeof cd171_mci_devs);
+    memset(cd171_mci_items, 0, sizeof cd171_mci_items);
+    memset(cd171_mci_ret, 0, sizeof cd171_mci_ret);
+    cd171_mci_status_val = 0;
+    cd171_msgbox_pos = 0;
+    cd171_msgbox_ret[0] = cd171_msgbox_ret[1] = 0;
+    cd171_discs_ret = 0;
+    cd171_tracks_out = 0;
+}
+
+static int32_t cd171_term(uint32_t handle, uint32_t code)
+{
+    expect_i("cd171 term code", (int32_t)code, 0);
+    cd171_term_h = handle;
+    cd171_term_n++;
+    return 1;
+}
+
+static uint32_t cd171_mci(uint32_t dev, uint32_t msg, uint32_t flags, void *parms)
+{
+    int idx = cd171_mci_n++;
+    uint32_t *p = (uint32_t *)parms;
+    if (idx < 8) {
+        cd171_mci_devs[idx] = dev;
+        cd171_mci_msgs[idx] = msg;
+        cd171_mci_flags[idx] = flags;
+        if (msg == 0x814u) {
+            cd171_mci_items[idx] = p[2];
+            p[1] = cd171_mci_status_val;
+        }
+        return cd171_mci_ret[idx];
+    }
+    return 0;
+}
+
+static int32_t cd171_errstr(uint32_t err, char *buf, uint32_t len)
+{
+    expect_i("cd171 err len", (int32_t)len, 0x80);
+    sprintf(buf, "err-%u", (unsigned)err);
+    cd171_err_n++;
+    return 1;
+}
+
+static int32_t cd171_vcall(uint32_t addr, ow_cb_args *a)
+{
+    int idx = cd171_v_n++;
+    if (idx < 16) {
+        cd171_v_addrs[idx] = addr;
+        cd171_v_eax[idx] = a->eax;
+        cd171_v_edx[idx] = a->edx;
+        cd171_v_ebx[idx] = a->ebx;
+        cd171_v_st0[idx] = a->stack[0];
+    }
+    if (addr == 0x4CE970u) return 'E';
+    if (addr == 0x4F7DCCu) return 0x10;
+    if (addr == 0x4F7F80u) return 0x11;
+    if (addr == 0x4F804Cu) return 0x12;
+    if (addr == 0x4F811Cu) return 0x13;
+    if (addr == 0x4F82DCu) return 0x16;
+    if (addr == 0x4F83A0u) return 0x19;
+    if (addr == 0x5023B0u) return cd171_msgbox_ret[cd171_msgbox_pos++];
+    if (addr == 0x4F84A8u) {
+        *(int32_t *)(uintptr_t)a->edx = cd171_tracks_out;
+        return 0;
+    }
+    if (addr == 0x4CEC78u) return cd171_discs_ret;
+    if (addr == 0x4F86C4u) return 0x555;
+    return 0;
+}
+
+static const ow_cd_audio_ops cd171_aops = {
+    cd171_term, cd171_mci, cd171_errstr
+};
+static const ow_sound_ops cd171_vops = { cd171_vcall };
+
+static int mmi171_net, mmi171_cd_avail, mmi171_modes, mmi171_height;
+static char mmi171_last_text[64];
+
+static int32_t mmi171_load_str(void *handle, int32_t id, char *buf, int32_t len)
+{
+    (void)handle;
+    (void)len;
+    if (id >= 0x7A2E && id <= 0x7A3E) {
+        sprintf(buf, "%d", 40 + (id - 0x7A2E));
+        return (int32_t)strlen(buf);
+    }
+    if (id == 0x7937) {
+        strcpy(buf, "RES");
+        return 3;
+    }
+    sprintf(buf, "S%X", (unsigned)id);
+    return (int32_t)strlen(buf);
+}
+
+static int32_t mmi171_fmt_msg(const char *fmt, char *buf, int32_t len, const void *args)
+{
+    const int32_t *ins = *(const int32_t *const *)args;
+    (void)len;
+    if (strcmp(fmt, "RES") == 0 && ins != NULL)
+        sprintf(buf, "%dx%d", (int)ins[0], (int)ins[1]);
+    else
+        strcpy(buf, fmt);
+    return (int32_t)strlen(buf);
+}
+
+static int32_t mmi171_call(uint32_t addr, ow_cb_args *a)
+{
+    if (addr == 0x4F396Bu)
+        return atoi((const char *)(uintptr_t)a->eax);
+    if (addr == 0x455578u)
+        return mmi171_net;
+    if (addr == 0x4B629Cu)
+        return mmi171_cd_avail;
+    if (addr == 0x4EED00u)
+        return mmi171_modes;
+    if (addr == 0x4ED7C0u) {
+        strcpy(mmi171_last_text, (const char *)(uintptr_t)a->edx);
+        return mmi171_height;
+    }
+    expect_i("mmi171 unexpected va", (int32_t)addr, 0);
+    return 0;
+}
+
+static void cleanup171_cases(void)
+{
+    /* 1. live_object_release (0x453408) */
+    {
+        static uint8_t obj0[0x40], obj2[0x40];
+        static uint32_t vt0[2] = { 0x11110000u, 0 };
+        static uint32_t vt2[2] = { 0x22220000u, 0 };
+        *(uint32_t *)(obj0 + 0x3C) = (uint32_t)(uintptr_t)vt0;
+        *(uint32_t *)(obj2 + 0x3C) = (uint32_t)(uintptr_t)vt2;
+        lor171_count = 0;
+        lor171_calls = 0;
+        expect_i("lor171 count 0 preserves eax",
+                 ow_live_object_release(0x13572468, lor171_slots, &lor171_count, lor171_dtor),
+                 0x13572468);
+        lor171_count = -2;
+        expect_i("lor171 neg count preserves eax",
+                 ow_live_object_release(-99, lor171_slots, &lor171_count, lor171_dtor),
+                 -99);
+        expect_i("lor171 no calls when <=0", lor171_calls, 0);
+
+        memset(lor171_slots, 0, sizeof lor171_slots);
+        lor171_slots[0] = (uint32_t)(uintptr_t)obj0;
+        lor171_slots[1] = 0;
+        lor171_slots[2] = (uint32_t)(uintptr_t)obj2;
+        lor171_count = 1;
+        lor171_grow_once = 1;
+        lor171_calls = 0;
+        expect_i("lor171 dynamic count ret",
+                 ow_live_object_release(0x55, lor171_slots, &lor171_count, lor171_dtor),
+                 0x701);
+        expect_i("lor171 two dtors ran", lor171_calls, 2);
+        expect_i("lor171 fn0", (int32_t)lor171_seen_fn[0], (int32_t)0x11110000u);
+        expect_i("lor171 fn2", (int32_t)lor171_seen_fn[1], (int32_t)0x22220000u);
+        expect_i("lor171 slots cleared", (int32_t)(lor171_slots[0] | lor171_slots[1] | lor171_slots[2]), 0);
+        expect_i("lor171 count not zeroed", lor171_count, 3);
+
+        lor171_slots[0] = (uint32_t)(uintptr_t)obj0;
+        lor171_slots[1] = 0;
+        lor171_count = 2;
+        lor171_calls = 0;
+        expect_i("lor171 trailing NULL returns 0",
+                 ow_live_object_release(0x99, lor171_slots, &lor171_count, lor171_dtor), 0);
+    }
+
+    /* 2. music_stop (0x4B59D0) and cd_music_stop (0x4F96A0) */
+    {
+        int32_t s_c028 = 7, s_c1d4 = 8;
+        uint8_t tracks[0x120];
+        size_t off;
+        memset(tracks, 0xAA, sizeof tracks);
+        cd171_reset();
+        expect_i("music_stop ret", ow_music_stop(&s_c028, &s_c1d4, tracks, 0xA045B8u, &cd171_vops), 0xE0);
+        expect_i("music_stop c028", s_c028, -2);
+        expect_i("music_stop c1d4", s_c1d4, -1);
+        expect_i("music_stop called 4F96A0", (int32_t)cd171_v_addrs[0], 0x4F96A0);
+        expect_i("music_stop arg eax", cd171_v_eax[0], 0xA045B8);
+        expect_i("music_stop arg edx", cd171_v_edx[0], -2);
+        expect_i("music_stop arg ebx", cd171_v_ebx[0], -1);
+        expect_i("music_stop slot0 untouched", *(uint32_t *)tracks == 0xAAAAAAAAu, 1);
+        for (off = 0x20u; off <= 0xE0u; off += 0x20u) {
+            expect_i("music_stop cleared slot", *(int32_t *)(tracks + off), 0);
+            expect_i("music_stop neighbor intact", *(uint32_t *)(tracks + off + 4) == 0xAAAAAAAAu, 1);
+        }
+        expect_i("music_stop slot 0x100 untouched", *(uint32_t *)(tracks + 0x100) == 0xAAAAAAAAu, 1);
+
+        cd171_reset();
+        expect_i("cd_music_stop ret", ow_cd_music_stop(tracks, &cd171_vops), 0x555);
+        expect_i("cd_music_stop va", (int32_t)cd171_v_addrs[0], 0x4F86C4);
+        expect_i("cd_music_stop obj", cd171_v_eax[0], (int32_t)(uintptr_t)tracks);
+        expect_i("cd_music_stop cmd 5", cd171_v_edx[0], 5);
+    }
+
+    /* 3. cd_audio_command (0x4F86C4) */
+    {
+        uint8_t cd[0x30];
+        memset(cd, 0, sizeof cd);
+        /* Closed device skips cases 4, 5, 7, 8 without MCI or TerminateThread. */
+        cd171_reset();
+        expect_i("cd cmd 5 closed", ow_cd_audio_command(cd, 5, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 4 closed", ow_cd_audio_command(cd, 4, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 7 closed", ow_cd_audio_command(cd, 7, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 8 closed", ow_cd_audio_command(cd, 8, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 10 default", ow_cd_audio_command(cd, 10, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd closed no mci", cd171_mci_n + cd171_term_n + cd171_err_n, 0);
+
+        /* Open device case 5: terminates thread, clears +0x1C, sends MCI_STOP. */
+        *(uint32_t *)(cd + 0x00) = 0x77u;
+        *(uint32_t *)(cd + 0x1C) = 0x999u;
+        *(uint32_t *)(cd + 0x24) = 1u;
+        cd171_reset();
+        expect_i("cd cmd 5 open", ow_cd_audio_command(cd, 5, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 5 term", cd171_term_n, 1);
+        expect_i("cd cmd 5 term handle", (int32_t)cd171_term_h, 0x999);
+        expect_i("cd cmd 5 cleared thread", (int32_t)*(uint32_t *)(cd + 0x1C), 0);
+        expect_i("cd cmd 5 mci msg", (int32_t)cd171_mci_msgs[0], 0x808);
+        expect_i("cd cmd 5 mci dev", (int32_t)cd171_mci_devs[0], 0x77);
+
+        /* Case 4: already paused (0x20D) skips MCI_PAUSE; playing sends MCI_PAUSE. */
+        cd171_reset();
+        cd171_mci_status_val = 0x20Du;
+        expect_i("cd cmd 4 already paused", ow_cd_audio_command(cd, 4, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 4 status only", cd171_mci_n, 1);
+        expect_i("cd cmd 4 status item", (int32_t)cd171_mci_items[0], 4);
+        cd171_reset();
+        cd171_mci_status_val = 0x20Eu;
+        expect_i("cd cmd 4 pause sent", ow_cd_audio_command(cd, 4, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 4 two mci calls", cd171_mci_n, 2);
+        expect_i("cd cmd 4 pause msg", (int32_t)cd171_mci_msgs[1], 0x809);
+
+        /* Case 7 & 8 door open/close + 0x123 IDRETRY retry loop */
+        cd171_reset();
+        cd171_mci_ret[0] = 0x123u;
+        cd171_mci_ret[1] = 0u;
+        cd171_msgbox_ret[0] = 4; /* IDRETRY */
+        expect_i("cd cmd 7 retry succeeds", ow_cd_audio_command(cd, 7, &cd171_aops, &cd171_vops), 0);
+        expect_i("cd cmd 7 mci retries", cd171_mci_n, 2);
+        expect_i("cd cmd 7 mci flags", (int32_t)cd171_mci_flags[0], 0x100);
+        expect_i("cd cmd 7 errstr", cd171_err_n, 1);
+        expect_i("cd cmd 7 msgbox st0", cd171_v_st0[0], 0);
+
+        cd171_reset();
+        cd171_mci_ret[0] = 0x123u;
+        cd171_msgbox_ret[0] = 2; /* IDCANCEL */
+        expect_i("cd cmd 8 cancel stops", ow_cd_audio_command(cd, 8, &cd171_aops, &cd171_vops), 0x123);
+        expect_i("cd cmd 8 mci flags", (int32_t)cd171_mci_flags[0], 0x200);
+        expect_i("cd cmd 8 single attempt", cd171_mci_n, 1);
+
+        /* Cases 0, 1, 2, 3, 6, 9 helper dispatches */
+        cd171_reset();
+        expect_i("cd cmd 0", ow_cd_audio_command(cd, 0, &cd171_aops, &cd171_vops), 0x10);
+        expect_i("cd cmd 0 drive", cd171_v_edx[1], 'E');
+        expect_i("cd cmd 1", ow_cd_audio_command(cd, 1, &cd171_aops, &cd171_vops), 0x11);
+        expect_i("cd cmd 2", ow_cd_audio_command(cd, 2, &cd171_aops, &cd171_vops), 0x12);
+        expect_i("cd cmd 3", ow_cd_audio_command(cd, 3, &cd171_aops, &cd171_vops), 0x13);
+        expect_i("cd cmd 6", ow_cd_audio_command(cd, 6, &cd171_aops, &cd171_vops), 0x16);
+        expect_i("cd cmd 9", ow_cd_audio_command(cd, 9, &cd171_aops, &cd171_vops), 0x19);
+    }
+
+    /* 4. cd_has_audio_tracks (0x4F84A8) and cd_music_available (0x4B629C) */
+    {
+        uint8_t cd[0x30];
+        int32_t out = 777;
+        int32_t open_flag = 0, track_word = 0;
+        uint64_t r;
+        memset(cd, 0, sizeof cd);
+        cd171_reset();
+        r = ow_cd_has_audio_tracks(cd, &out, &cd171_aops);
+        expect_i("cd_tracks closed eax", (int32_t)(uint32_t)r, 0);
+        expect_i("cd_tracks closed edx", (int32_t)(uint32_t)(r >> 32), (int32_t)(uintptr_t)&out);
+        expect_i("cd_tracks closed out untouched", out, 777);
+
+        *(uint32_t *)(cd + 0x00) = 0x33u;
+        *(uint32_t *)(cd + 0x24) = 1u;
+        cd171_mci_status_val = 1u;
+        r = ow_cd_has_audio_tracks(cd, &out, &cd171_aops);
+        expect_i("cd_tracks open ok eax", (int32_t)(uint32_t)r, 0);
+        expect_i("cd_tracks open ok edx", (int32_t)(uint32_t)(r >> 32), 0);
+        expect_i("cd_tracks open out", out, 1);
+        expect_i("cd_tracks item 5", (int32_t)cd171_mci_items[0], 5);
+
+        cd171_reset();
+        cd171_mci_ret[0] = 0x111u;
+        out = 99;
+        r = ow_cd_has_audio_tracks(cd, &out, &cd171_aops);
+        expect_i("cd_tracks err eax", (int32_t)(uint32_t)r, 0x111);
+        expect_i("cd_tracks err edx", (int32_t)(uint32_t)(r >> 32), 0x111);
+        expect_i("cd_tracks err zeroes out", out, 0);
+
+        cd171_reset();
+        expect_i("cd_avail closed", ow_cd_music_available(cd, &open_flag, &track_word, &cd171_vops), 0);
+        open_flag = 1;
+        cd171_discs_ret = 2;
+        track_word = (int32_t)0xFFFE0000u; /* tag = -2 != 0x1B */
+        cd171_tracks_out = 1;
+        expect_i("cd_avail wrong tag sar",
+                 ow_cd_music_available(cd, &open_flag, &track_word, &cd171_vops),
+                 (int32_t)0xFFFFFF00u);
+        track_word = 0x001B0000;
+        cd171_tracks_out = 1;
+        expect_i("cd_avail tag 1B ok", ow_cd_music_available(cd, &open_flag, &track_word, &cd171_vops), 1);
+        cd171_tracks_out = 0;
+        expect_i("cd_avail no media", ow_cd_music_available(cd, &open_flag, &track_word, &cd171_vops), 0);
+        cd171_discs_ret = 0x400; /* outside 1..3 skips tag check, preserves hi bits */
+        cd171_tracks_out = 1;
+        expect_i("cd_avail disc 0x400 hi bits", ow_cd_music_available(cd, &open_flag, &track_word, &cd171_vops), 0x401);
+    }
+
+    /* 5. mission_menu_init (0x46BE14) */
+    {
+        static uint8_t m_main[0x290], m_audio[0x290], t_cd[0x290], t_nocd[0x290];
+        static uint8_t m_oth[4][0x290], t_fog[0x1A0], t_mus[0x1A0], m_res[0x1A0];
+        static uint8_t keys[17], modes[12 * 12];
+        static const ow_sound_ops m_ops = { mmi171_call };
+        static const ow_string_load_ops m_sops = { mmi171_load_str, mmi171_fmt_msg };
+        void *handle = (void *)0x1234;
+        int32_t fog_v = 1, mus_v = 0, mx = 0, my = 0, mact = 9, mfc = 9, m800 = 0, m804 = 9, mh = 0;
+        uint32_t audio_slot = 0xABCD, mcur = 0;
+        ow_mission_menu_init_globals g;
+        int i;
+
+        memset(m_main, 0, sizeof m_main);
+        memset(t_cd, 0, sizeof t_cd);
+        memset(t_nocd, 0, sizeof t_nocd);
+        memset(m_oth, 0, sizeof m_oth);
+        *(int32_t *)(m_main + 0) = 2;
+        *(int32_t *)(m_main + 4) = 77;
+        *(int32_t *)(m_main + 8) = 0x101;
+        *(int32_t *)(m_main + 12) = 0x102;
+        *(int32_t *)(m_main + 0x38) = 0x110;
+        *(int32_t *)(m_main + 0x38 + 0x3C) = 0x111;
+
+        *(int32_t *)(t_cd + 0) = 1;
+        *(int32_t *)(t_cd + 8) = 0x201;
+        *(int32_t *)(t_cd + 12) = 0x202;
+        *(int32_t *)(t_cd + 0x38) = 0x210;
+
+        *(int32_t *)(t_nocd + 0) = 1;
+        *(int32_t *)(t_nocd + 8) = 0x301;
+        *(int32_t *)(t_nocd + 12) = 0x302;
+        *(int32_t *)(t_nocd + 0x38) = 0x310;
+
+        for (i = 0; i < 4; i++) {
+            *(int32_t *)(m_oth[i] + 0) = 1;
+            *(int32_t *)(m_oth[i] + 4) = 55;
+            *(int32_t *)(m_oth[i] + 8) = 0x400 + i * 0x10;
+            *(int32_t *)(m_oth[i] + 12) = 0x401 + i * 0x10;
+            *(int32_t *)(m_oth[i] + 0x38) = 0x402 + i * 0x10;
+        }
+        for (i = 0; i < 12; i++) {
+            *(int32_t *)(modes + i * 12) = 320 + i * 100;
+            *(int32_t *)(modes + i * 12 + 4) = 240 + i * 50;
+        }
+
+        g.string_handle_slot = &handle;
+        g.shortcut_keys = keys;
+        g.menu_main = m_main;
+        g.menu_audio = m_audio;
+        g.tpl_audio_cd = t_cd;
+        g.tpl_audio_nocd = t_nocd;
+        g.cb_audio_cd = 0x46DA2Cu;
+        g.cb_audio_nocd = 0x46DAD4u;
+        for (i = 0; i < 4; i++) g.menu_other[i] = m_oth[i];
+        g.toggle_fog = t_fog;
+        g.fog_val = &fog_v;
+        g.cb_fog = 0x46D958u;
+        g.toggle_music = t_mus;
+        g.music_val = &mus_v;
+        g.cb_music = 0x46DBC8u;
+        g.menu_res = m_res;
+        g.cb_res = 0x46D540u;
+        g.display_modes = modes;
+        g.display_dev = 0x1353B38u;
+        g.font_obj = 0x720808u;
+        g.audio_obj_slot = &audio_slot;
+        g.menu_x = &mx;
+        g.menu_y = &my;
+        g.menu_active = &mact;
+        g.menu_state_fc = &mfc;
+        g.menu_state_800 = &m800;
+        g.menu_state_804 = &m804;
+        g.menu_current = &mcur;
+        g.menu_item_h = &mh;
+
+        mmi171_net = 0;
+        mmi171_cd_avail = 1;
+        mmi171_modes = 12; /* caps to 10 */
+        mmi171_height = 15; /* 15 * 1.5 + 52.0 = 74.5 -> 74 */
+        expect_i("mmi171 ret", ow_mission_menu_init(&g, &m_ops, &m_sops), 0);
+        expect_i("mmi171 key0", keys[0], 40);
+        expect_i("mmi171 key16", keys[16], 56);
+        expect_str("mmi171 sp main title", (const char *)(m_main + 0x10), "S102");
+        expect_str("mmi171 main item0", (const char *)(m_main + 0x3C), "S110");
+        expect_str("mmi171 main item1", (const char *)(m_main + 0x78), "S111");
+        expect_i("mmi171 cd cb", (int32_t)*(uint32_t *)(m_main + 0x70), 0x46DA2C);
+        expect_str("mmi171 cd audio title", (const char *)(m_audio + 0x10), "S202");
+        expect_str("mmi171 cd audio item0", (const char *)(m_audio + 0x3C), "S210");
+        expect_i("mmi171 fog count", *(int32_t *)(t_fog + 0), 2);
+        expect_i("mmi171 fog cur", *(int32_t *)(t_fog + 4), 1);
+        expect_i("mmi171 fog cb", (int32_t)*(uint32_t *)(t_fog + 0x198), 0x46D958);
+        expect_str("mmi171 fog s0", (const char *)(t_fog + 8), "S7935");
+        expect_str("mmi171 fog s1", (const char *)(t_fog + 0x30), "S7936");
+        expect_str("mmi171 mus s0", (const char *)(t_mus + 8), "S7940");
+        expect_str("mmi171 mus s1", (const char *)(t_mus + 0x30), "S793F");
+        expect_i("mmi171 res capped 10", *(int32_t *)(m_res + 0), 10);
+        expect_str("mmi171 res0", (const char *)(m_res + 8), "320x240");
+        expect_str("mmi171 res9", (const char *)(m_res + 8 + 9 * 0x28), "1220x690");
+        expect_i("mmi171 res cb", (int32_t)*(uint32_t *)(m_res + 0x19C), 0x46D540);
+        expect_str("mmi171 font text", mmi171_last_text, "S110");
+        expect_i("mmi171 item_h", mh, 15);
+        expect_i("mmi171 menu_y odd chop", my, 74);
+        expect_i("mmi171 menu_x", mx, 20);
+        expect_i("mmi171 menu_cur", (int32_t)mcur, (int32_t)(uintptr_t)m_main);
+        expect_i("mmi171 main+4 zero", *(int32_t *)(m_main + 4), 0);
+        expect_i("mmi171 oth3+4 zero", *(int32_t *)(m_oth[3] + 4), 0);
+        expect_i("mmi171 active/fc/800/804", (mact == 0 && mfc == 0 && m800 == 1 && m804 == 0), 1);
+
+        /* Net + no-CD + even height + zero modes */
+        mmi171_net = 1;
+        mmi171_cd_avail = 0;
+        mmi171_modes = 0;
+        mmi171_height = 14; /* 14 * 1.5 + 52.0 = 73 */
+        expect_i("mmi171 net ret", ow_mission_menu_init(&g, &m_ops, &m_sops), 0);
+        expect_str("mmi171 net main title", (const char *)(m_main + 0x10), "S101");
+        expect_i("mmi171 nocd cb", (int32_t)*(uint32_t *)(m_main + 0x70), 0x46DAD4);
+        expect_str("mmi171 nocd audio title", (const char *)(m_audio + 0x10), "S301");
+        expect_str("mmi171 net oth3 title", (const char *)(m_oth[3] + 0x10), "S430");
+        expect_i("mmi171 res 0", *(int32_t *)(m_res + 0), 0);
+        expect_i("mmi171 menu_y even", my, 73);
+    }
 }
 
 /* batch 125: lightning_sweep over a ramp sine table */

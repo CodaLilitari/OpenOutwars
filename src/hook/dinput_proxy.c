@@ -573,6 +573,21 @@ extern void ow_hook_environment_name(void);
 extern void ow_hook_font_slot(void);
 extern void ow_hook_control_rect(void);
 extern void ow_hook_input_set_keyboard_flag(void);
+extern void ow_hook_sound_activate(void);
+extern void ow_hook_sound_deactivate(void);
+extern void ow_hook_control_pictures_dtor(void);
+extern void ow_hook_textbox_dtor(void);
+extern void ow_hook_live_object_release(void);
+extern void ow_hook_music_stop(void);
+extern void ow_hook_cd_music_stop(void);
+extern void ow_hook_cd_audio_command(void);
+extern void ow_hook_cd_has_audio_tracks(void);
+extern void ow_hook_listbox_scrollbar_setup(void);
+extern void ow_hook_listview_scrollbar_setup(void);
+extern void ow_hook_display_mode_count(void);
+extern void ow_hook_font_text_height(void);
+extern void ow_hook_cd_music_available(void);
+extern void ow_hook_mission_menu_init(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -10364,6 +10379,254 @@ void __watcall ow_snd_stop_4d34f0_win32(void)
                        &ow_game_sound_ops);
 }
 
+/* batch 171: mission setup/cleanup, control destructors, scrollbar setup,
+ * CD audio stop/query helpers, and in-game pause menu initialization. */
+static int32_t game_qmix_activate(int32_t session, int32_t active)
+{
+    return (*(ow_qmix_i2_fn *)va(ow_exe_base, 0x01410910u))(session, active);
+}
+
+static int32_t game_sound_set_active(int32_t eax_in, int32_t active)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    return ow_sound_set_active(eax_in, active,
+                               (int32_t *)va(ow_exe_base, 0x01285598u),
+                               game_qmix_activate, &g, &ow_game_qmixer_ops,
+                               &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_sound_activate_win32(int32_t eax_in);
+#pragma aux ow_sound_activate_win32 "*"
+int32_t __watcall ow_sound_activate_win32(int32_t eax_in)
+{
+    return game_sound_set_active(eax_in, 1);
+}
+
+int32_t __watcall ow_sound_deactivate_win32(int32_t eax_in);
+#pragma aux ow_sound_deactivate_win32 "*"
+int32_t __watcall ow_sound_deactivate_win32(int32_t eax_in)
+{
+    return game_sound_set_active(eax_in, 0);
+}
+
+/* Capture EDX as well as EAX from the two-register destructor calls. */
+typedef uint64_t (__watcall *ow_control_drop_fn)(uint32_t, uint32_t);
+
+static uint64_t game_control_drop_regs(uint32_t addr, uint32_t eax, uint32_t edx)
+{
+    return ((ow_control_drop_fn)va(ow_exe_base, addr))(eax, edx);
+}
+
+static uint64_t game_control_drop_pointer(uint32_t target, uint32_t eax,
+                                          uint32_t edx)
+{
+    return ((ow_control_drop_fn)(uintptr_t)target)(eax, edx);
+}
+
+static const ow_control_dtor_ops ow_game_control_dtor_ops = {
+    game_control_drop_regs, game_control_drop_pointer
+};
+
+uint64_t __watcall ow_control_pictures_dtor_win32(uint8_t *pictures);
+#pragma aux ow_control_pictures_dtor_win32 "*"
+uint64_t __watcall ow_control_pictures_dtor_win32(uint8_t *pictures)
+{
+    return ow_control_pictures_dtor(pictures, &ow_game_control_dtor_ops);
+}
+
+uint64_t __watcall ow_textbox_dtor_win32(uint8_t *record, uint32_t flags);
+#pragma aux ow_textbox_dtor_win32 "*"
+uint64_t __watcall ow_textbox_dtor_win32(uint8_t *record, uint32_t flags)
+{
+    return ow_textbox_dtor(
+        record, flags, (uint32_t)(uintptr_t)va(ow_exe_base, 0x00527184u),
+        (uint32_t)(uintptr_t)va(ow_exe_base, 0x00526D5Cu),
+        &ow_game_control_dtor_ops);
+}
+
+typedef int32_t (__watcall *ow_live_obj_dtor_fn)(uint32_t, uint32_t);
+
+static int32_t game_live_object_dtor(uint32_t fn, uint32_t obj, uint32_t flags)
+{
+    return ((ow_live_obj_dtor_fn)(uintptr_t)fn)(obj, flags);
+}
+
+int32_t __watcall ow_live_object_release_win32(int32_t eax_in);
+#pragma aux ow_live_object_release_win32 "*"
+int32_t __watcall ow_live_object_release_win32(int32_t eax_in)
+{
+    return ow_live_object_release(
+        eax_in, (uint32_t *)va(ow_exe_base, 0x0071B878u),
+        (const int32_t *)va(ow_exe_base, 0x0071BC60u),
+        game_live_object_dtor);
+}
+
+typedef int32_t (OW_STD *ow_term_thread_fn)(uint32_t, uint32_t);
+typedef uint32_t (OW_STD *ow_mci_cmd_fn)(uint32_t, uint32_t, uint32_t, void *);
+typedef int32_t (OW_STD *ow_mci_err_fn)(uint32_t, char *, uint32_t);
+
+static int32_t game_terminate_thread(uint32_t handle, uint32_t code)
+{
+    return (*(ow_term_thread_fn *)va(ow_exe_base, 0x014106C0u))(handle, code);
+}
+
+static uint32_t game_mci_send_command(uint32_t dev, uint32_t msg,
+                                      uint32_t flags, void *parms)
+{
+    return (*(ow_mci_cmd_fn *)va(ow_exe_base, 0x01410540u))(dev, msg, flags,
+                                                            parms);
+}
+
+static int32_t game_mci_get_error_string(uint32_t err, char *buf, uint32_t len)
+{
+    return (*(ow_mci_err_fn *)va(ow_exe_base, 0x0141053Cu))(err, buf, len);
+}
+
+static const ow_cd_audio_ops ow_game_cd_audio_ops = {
+    game_terminate_thread, game_mci_send_command, game_mci_get_error_string
+};
+
+int32_t __watcall ow_music_stop_win32(void);
+#pragma aux ow_music_stop_win32 "*"
+int32_t __watcall ow_music_stop_win32(void)
+{
+    return ow_music_stop((int32_t *)va(ow_exe_base, 0x00F8C028u),
+                         (int32_t *)va(ow_exe_base, 0x00F8C1D4u),
+                         (uint8_t *)va(ow_exe_base, 0x00F8C080u),
+                         (uint32_t)(uintptr_t)va(ow_exe_base, 0x00A045B8u),
+                         &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_cd_music_stop_win32(void);
+#pragma aux ow_cd_music_stop_win32 "*"
+int32_t __watcall ow_cd_music_stop_win32(void)
+{
+    return ow_cd_music_stop((uint8_t *)va(ow_exe_base, 0x0135631Cu),
+                            &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_cd_audio_command_win32(uint8_t *cd_obj, int32_t cmd);
+#pragma aux ow_cd_audio_command_win32 "*"
+int32_t __watcall ow_cd_audio_command_win32(uint8_t *cd_obj, int32_t cmd)
+{
+    return ow_cd_audio_command(cd_obj, (uint8_t)cmd,
+                               &ow_game_cd_audio_ops, &ow_game_sound_ops);
+}
+
+uint64_t __watcall ow_cd_has_audio_tracks_win32(const uint8_t *cd_obj,
+                                                int32_t *out);
+#pragma aux ow_cd_has_audio_tracks_win32 "*"
+uint64_t __watcall ow_cd_has_audio_tracks_win32(const uint8_t *cd_obj,
+                                                int32_t *out)
+{
+    return ow_cd_has_audio_tracks(cd_obj, out, &ow_game_cd_audio_ops);
+}
+
+uint8_t * __watcall ow_listbox_scrollbar_setup_win32(uint8_t *record);
+#pragma aux ow_listbox_scrollbar_setup_win32 "*"
+uint8_t * __watcall ow_listbox_scrollbar_setup_win32(uint8_t *record)
+{
+    return ow_listbox_scrollbar_setup(record, &ow_game_spt_ctor_ops);
+}
+
+uint8_t * __watcall ow_listview_scrollbar_setup_win32(uint8_t *record);
+#pragma aux ow_listview_scrollbar_setup_win32 "*"
+uint8_t * __watcall ow_listview_scrollbar_setup_win32(uint8_t *record)
+{
+    return ow_listview_scrollbar_setup(record, &ow_game_spt_ctor_ops);
+}
+
+int32_t __watcall ow_display_mode_count_win32(void);
+#pragma aux ow_display_mode_count_win32 "*"
+int32_t __watcall ow_display_mode_count_win32(void)
+{
+    return ow_display_mode_count((const int32_t *)va(ow_exe_base, 0x01353BD8u));
+}
+
+typedef int32_t (OW_STD *ow_lstrlen_fn)(const char *);
+typedef int32_t (OW_STD *ow_text_extent_fn)(int32_t, const char *, int32_t,
+                                            int32_t *);
+
+static int32_t game_lstrlen_a(const char *text)
+{
+    return (*(ow_lstrlen_fn *)va(ow_exe_base, 0x014106E4u))(text);
+}
+
+static int32_t game_text_extent_a(int32_t hdc, const char *text, int32_t len,
+                                  int32_t *size_xy)
+{
+    return (*(ow_text_extent_fn *)va(ow_exe_base, 0x01410218u))(hdc, text, len,
+                                                                size_xy);
+}
+
+static const ow_font_height_ops ow_game_font_height_ops = {
+    game_lstrlen_a, game_text_extent_a, game_tu_call_regs
+};
+
+int32_t __watcall ow_font_text_height_win32(int32_t unused_font,
+                                            const char *text);
+#pragma aux ow_font_text_height_win32 "*"
+int32_t __watcall ow_font_text_height_win32(int32_t unused_font,
+                                            const char *text)
+{
+    (void)unused_font;
+    return ow_font_text_height((uint8_t *)va(ow_exe_base, 0x01353B38u),
+                               text, &ow_game_font_height_ops);
+}
+
+int32_t __watcall ow_cd_music_available_win32(void);
+#pragma aux ow_cd_music_available_win32 "*"
+int32_t __watcall ow_cd_music_available_win32(void)
+{
+    return ow_cd_music_available(
+        (uint8_t *)va(ow_exe_base, 0x0135631Cu),
+        (const int32_t *)va(ow_exe_base, 0x01356340u),
+        (const int32_t *)va(ow_exe_base, 0x00F8C094u),
+        &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_mission_menu_init_win32(void);
+#pragma aux ow_mission_menu_init_win32 "*"
+int32_t __watcall ow_mission_menu_init_win32(void)
+{
+    ow_mission_menu_init_globals g;
+    g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
+    g.shortcut_keys = (uint8_t *)va(ow_exe_base, 0x007207C8u);
+    g.menu_main = (uint8_t *)va(ow_exe_base, 0x0052858Cu);
+    g.menu_audio = (uint8_t *)va(ow_exe_base, 0x00720E40u);
+    g.tpl_audio_cd = (const uint8_t *)va(ow_exe_base, 0x00526A2Cu);
+    g.tpl_audio_nocd = (const uint8_t *)va(ow_exe_base, 0x0052679Cu);
+    g.cb_audio_cd = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0046DA2Cu);
+    g.cb_audio_nocd = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0046DAD4u);
+    g.menu_other[0] = (uint8_t *)va(ow_exe_base, 0x0052886Cu);
+    g.menu_other[1] = (uint8_t *)va(ow_exe_base, 0x00528AFCu);
+    g.menu_other[2] = (uint8_t *)va(ow_exe_base, 0x00528D8Cu);
+    g.menu_other[3] = (uint8_t *)va(ow_exe_base, 0x0052901Cu);
+    g.toggle_fog = (uint8_t *)va(ow_exe_base, 0x00720B00u);
+    g.fog_val = (const int32_t *)va(ow_exe_base, 0x007207ECu);
+    g.cb_fog = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0046D958u);
+    g.toggle_music = (uint8_t *)va(ow_exe_base, 0x00720CA0u);
+    g.music_val = (const int32_t *)va(ow_exe_base, 0x00F8C218u);
+    g.cb_music = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0046DBC8u);
+    g.menu_res = (uint8_t *)va(ow_exe_base, 0x00720960u);
+    g.cb_res = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0046D540u);
+    g.display_modes = (const uint8_t *)va(ow_exe_base, 0x01353BDCu);
+    g.display_dev = (uint32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
+    g.font_obj = (uint32_t)(uintptr_t)va(ow_exe_base, 0x00720808u);
+    g.audio_obj_slot = (const uint32_t *)va(ow_exe_base, 0x00A045A4u);
+    g.menu_x = (int32_t *)va(ow_exe_base, 0x007207F0u);
+    g.menu_y = (int32_t *)va(ow_exe_base, 0x007207F4u);
+    g.menu_active = (int32_t *)va(ow_exe_base, 0x007207F8u);
+    g.menu_state_fc = (int32_t *)va(ow_exe_base, 0x007207FCu);
+    g.menu_state_800 = (int32_t *)va(ow_exe_base, 0x00720800u);
+    g.menu_state_804 = (int32_t *)va(ow_exe_base, 0x00720804u);
+    g.menu_current = (uint32_t *)va(ow_exe_base, 0x00720950u);
+    g.menu_item_h = (int32_t *)va(ow_exe_base, 0x00720954u);
+    return ow_mission_menu_init(&g, &ow_game_sound_ops,
+                                &ow_game_string_load_ops);
+}
+
 /* batch 125: sine helper + lightning sweep */
 int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
 #pragma aux ow_sin_4c51c4_win32 "*"
@@ -13709,6 +13972,36 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_main_menu_event_handler, NULL, "main_menu_event_handler"},
             {0x0048BAF0u, {0x53, 0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0xD0}, 8, -1,
              (const void *)ow_hook_mission_loading_screen, NULL, "mission_loading_screen"},
+            {0x004D03D4u, {0x53, 0x51, 0x52, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_sound_activate, NULL, "sound_activate"},
+            {0x004D0488u, {0x53, 0x51, 0x52, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_sound_deactivate, NULL, "sound_deactivate"},
+            {0x00490A90u, {0x53, 0x51, 0x56, 0x57, 0x89, 0xC7}, 6, -1,
+             (const void *)ow_hook_control_pictures_dtor, NULL, "control_pictures_dtor"},
+            {0x004A31D8u, {0x53, 0x51, 0x56, 0x89, 0xC3}, 5, -1,
+             (const void *)ow_hook_textbox_dtor, NULL, "textbox_dtor"},
+            {0x00453408u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_live_object_release, NULL, "live_object_release"},
+            {0x004B59D0u, {0x53, 0x51, 0x52, 0xBA, 0xFE, 0xFF, 0xFF, 0xFF}, 8, -1,
+             (const void *)ow_hook_music_stop, NULL, "music_stop"},
+            {0x004F96A0u, {0x52, 0xBA, 0x05, 0x00, 0x00, 0x00}, 6, -1,
+             (const void *)ow_hook_cd_music_stop, NULL, "cd_music_stop"},
+            {0x004F86C4u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_cd_audio_command, NULL, "cd_audio_command"},
+            {0x004F84A8u, {0x53, 0x51, 0x56, 0x83, 0xEC, 0x10}, 6, -1,
+             (const void *)ow_hook_cd_has_audio_tracks, NULL, "cd_has_audio_tracks"},
+            {0x0044A708u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_listbox_scrollbar_setup, NULL, "listbox_scrollbar_setup"},
+            {0x0044DF2Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_listview_scrollbar_setup, NULL, "listview_scrollbar_setup"},
+            {0x004EED00u, {0xA1, 0xD8, 0x3B, 0x35, 0x01}, 5, -1,
+             (const void *)ow_hook_display_mode_count, NULL, "display_mode_count"},
+            {0x004ED7C0u, {0x53, 0x51, 0x56, 0x83, 0xEC, 0x0C}, 6, -1,
+             (const void *)ow_hook_font_text_height, NULL, "font_text_height"},
+            {0x004B629Cu, {0x52, 0x83, 0xEC, 0x04, 0xA1, 0x40, 0x63, 0x35, 0x01}, 9, -1,
+             (const void *)ow_hook_cd_music_available, NULL, "cd_music_available"},
+            {0x0046BE14u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_mission_menu_init, NULL, "mission_menu_init"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

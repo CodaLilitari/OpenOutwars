@@ -8607,6 +8607,27 @@ void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
         (void)snd_error_report(err, g, ops, vops);
 }
 
+/* sound_activate (0x4D03D4) and sound_deactivate (0x4D0488).
+ * Caller EAX is observable only when no activation is attempted. */
+int32_t ow_sound_set_active(int32_t eax_in, int32_t active, int32_t *state,
+                            ow_qmix_activate_fn activate,
+                            const ow_qmixer_globals *g,
+                            const ow_qmixer_ops *ops,
+                            const ow_sound_ops *vops)
+{
+    int32_t session, result;
+    if (*g->disabled != 0)
+        return eax_in;
+    session = *g->session;
+    if (session == 0)
+        return eax_in;
+    result = activate(session, active);
+    if (result != 0)
+        result = snd_error_report(result, g, ops, vops);
+    *state = active;
+    return result;
+}
+
 /* batch 125: lightning_sweep (0x4385C4). 0.0625 is
  * a power of two, so the double product below is
  * exact where the x87 chain is, and the cast is
@@ -10394,5 +10415,317 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
             *g->inited = 1;
         }
     }
+    return 0;
+}
+
+/* Batch 171: live_object_release (0x453408), CD audio/music stop & query
+ * (0x4B59D0, 0x4F96A0, 0x4F86C4, 0x4F84A8, 0x4B629C), and mission_menu_init
+ * (0x46BE14). */
+
+static uint32_t m171_rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, sizeof v);
+    return v;
+}
+
+static void m171_wr32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, sizeof v);
+}
+
+/* live_object_release (0x453408). Re-reads *count each iteration before
+ * clearing the released slot, matching 0x453433..0x453447. */
+int32_t ow_live_object_release(int32_t eax_in, uint32_t *slots,
+                               const int32_t *count,
+                               ow_live_dtor_fn call_dtor)
+{
+    int32_t i = 0;
+    int32_t ret = eax_in;
+    if (*count <= 0)
+        return ret;
+    for (;;) {
+        uint32_t obj = slots[i];
+        int32_t limit;
+        if (obj != 0) {
+            uint32_t vt = m171_rd32((const uint8_t *)(uintptr_t)obj, 0x3C);
+            uint32_t fn = m171_rd32((const uint8_t *)(uintptr_t)vt, 0);
+            ret = call_dtor(fn, obj, 2u);
+        } else {
+            ret = 0;
+        }
+        limit = *count;
+        slots[i] = 0;
+        i++;
+        if (i >= limit)
+            break;
+    }
+    return ret;
+}
+
+/* music_stop (0x4B59D0). Always returns 0xE0. */
+int32_t ow_music_stop(int32_t *state_c028, int32_t *state_c1d4,
+                      uint8_t *tracks_c080, uint32_t music_obj,
+                      const ow_sound_ops *ops)
+{
+    size_t off;
+    *state_c028 = -2;
+    *state_c1d4 = -1;
+    (void)snd_call(ops, 0x4F96A0u, (int32_t)music_obj, -2, -1);
+    for (off = 0x20u; off <= 0xE0u; off += 0x20u)
+        m171_wr32(tracks_c080, off, 0);
+    return 0xE0;
+}
+
+/* cd_music_stop (0x4F96A0). */
+int32_t ow_cd_music_stop(uint8_t *cd_obj, const ow_sound_ops *ops)
+{
+    return snd_call(ops, 0x4F86C4u, (int32_t)(uintptr_t)cd_obj, 5, 0);
+}
+
+/* cd_audio_command (0x4F86C4). */
+int32_t ow_cd_audio_command(uint8_t *cd_obj, uint8_t cmd,
+                            const ow_cd_audio_ops *ops,
+                            const ow_sound_ops *vops)
+{
+    uint32_t err;
+    int retry;
+    do {
+        retry = 0;
+        err = 0;
+        switch (cmd) {
+        case 0: {
+            int32_t drive = snd_call(vops, 0x4CE970u, 0, 0, 0);
+            err = (uint32_t)snd_call(vops, 0x4F7DCCu,
+                                     (int32_t)(uintptr_t)cd_obj, drive, 0);
+            break;
+        }
+        case 1:
+            err = (uint32_t)snd_call(vops, 0x4F7F80u,
+                                     (int32_t)(uintptr_t)cd_obj, 0, 0);
+            break;
+        case 2:
+            err = (uint32_t)snd_call(vops, 0x4F804Cu,
+                                     (int32_t)(uintptr_t)cd_obj, 0, 0);
+            break;
+        case 3:
+            err = (uint32_t)snd_call(vops, 0x4F811Cu,
+                                     (int32_t)(uintptr_t)cd_obj, 0, 0);
+            break;
+        case 4:
+            if (m171_rd32(cd_obj, 0x24) != 0) {
+                uint32_t thread = m171_rd32(cd_obj, 0x1C);
+                if (thread != 0) {
+                    (void)ops->terminate_thread(thread, 0);
+                    m171_wr32(cd_obj, 0x1C, 0);
+                }
+                if (m171_rd32(cd_obj, 0x24) != 0) {
+                    uint32_t status[4];
+                    memset(status, 0, sizeof status);
+                    status[2] = 4u; /* MCI_STATUS_MODE */
+                    err = ops->mci_send_command(m171_rd32(cd_obj, 0),
+                                                0x814u, 0x100u, status);
+                    if (err == 0 && status[1] != 0x20Du) {
+                        uint32_t gen[2];
+                        memset(gen, 0, sizeof gen);
+                        err = ops->mci_send_command(m171_rd32(cd_obj, 0),
+                                                    0x809u, 0u, gen);
+                    }
+                }
+            }
+            break;
+        case 5:
+            if (m171_rd32(cd_obj, 0x24) != 0) {
+                uint32_t thread = m171_rd32(cd_obj, 0x1C);
+                uint32_t gen[2];
+                if (thread != 0) {
+                    (void)ops->terminate_thread(thread, 0);
+                    m171_wr32(cd_obj, 0x1C, 0);
+                }
+                memset(gen, 0, sizeof gen);
+                err = ops->mci_send_command(m171_rd32(cd_obj, 0),
+                                            0x808u, 0u, gen);
+            }
+            break;
+        case 6:
+            err = (uint32_t)snd_call(vops, 0x4F82DCu,
+                                     (int32_t)(uintptr_t)cd_obj, 0, 0);
+            break;
+        case 7:
+            if (m171_rd32(cd_obj, 0x24) != 0) {
+                uint32_t setp[3];
+                memset(setp, 0, sizeof setp);
+                err = ops->mci_send_command(m171_rd32(cd_obj, 0),
+                                            0x80Du, 0x100u, setp);
+            }
+            break;
+        case 8:
+            if (m171_rd32(cd_obj, 0x24) != 0) {
+                uint32_t setp[3];
+                memset(setp, 0, sizeof setp);
+                err = ops->mci_send_command(m171_rd32(cd_obj, 0),
+                                            0x80Du, 0x200u, setp);
+            }
+            break;
+        case 9:
+            err = (uint32_t)snd_call(vops, 0x4F83A0u,
+                                     (int32_t)(uintptr_t)cd_obj, 0, 0);
+            break;
+        default:
+            err = 0;
+            break;
+        }
+        if (err != 0) {
+            char errbuf[0x80];
+            (void)ops->mci_get_error_string(err, errbuf, 0x80u);
+            if (err == 0x123u) {
+                ow_cb_args a;
+                memset(&a, 0, sizeof a);
+                a.stack[0] = 0;
+                if (vops->call_regs(0x5023B0u, &a) == 4)
+                    retry = 1;
+            }
+        }
+    } while (retry);
+    return (int32_t)err;
+}
+
+/* cd_has_audio_tracks (0x4F84A8). Returns EDX:EAX (EDX keeps out when
+ * closed, or mirrors err when open). */
+uint64_t ow_cd_has_audio_tracks(const uint8_t *cd_obj, int32_t *out,
+                                const ow_cd_audio_ops *ops)
+{
+    uint32_t status[4];
+    uint32_t err;
+    if (m171_rd32(cd_obj, 0x24) == 0)
+        return ((uint64_t)(uint32_t)(uintptr_t)out << 32);
+    memset(status, 0, sizeof status);
+    status[2] = 5u; /* MCI_STATUS_MEDIA_PRESENT */
+    err = ops->mci_send_command(m171_rd32(cd_obj, 0), 0x814u, 0x100u, status);
+    *out = err == 0 ? (int32_t)status[1] : 0;
+    return ((uint64_t)err << 32) | err;
+}
+
+/* cd_music_available (0x4B629C). Preserves upper 24 bits of EAX from the
+ * last intermediate read, matching mov al, 1 / xor al, al. */
+int32_t ow_cd_music_available(uint8_t *cd_obj, const int32_t *cd_open_flag,
+                              const int32_t *cd_track_word,
+                              const ow_sound_ops *ops)
+{
+    int32_t out = 0;
+    int32_t discs;
+    uint32_t eax_hi;
+    if (*cd_open_flag == 0)
+        return 0;
+    (void)snd_call(ops, 0x4F84A8u, (int32_t)(uintptr_t)cd_obj,
+                   (int32_t)(uintptr_t)&out, 0);
+    discs = snd_call(ops, 0x4CEC78u, 0, 0, 0);
+    eax_hi = (uint32_t)discs;
+    if (discs >= 1 && discs <= 3) {
+        int32_t raw = *cd_track_word;
+        int32_t tag = raw < 0
+            ? (int32_t)(~((~(uint32_t)raw) >> 16))
+            : (int32_t)((uint32_t)raw >> 16);
+        eax_hi = (uint32_t)tag;
+        if (tag != 0x1B)
+            return (int32_t)(eax_hi & ~0xFFu);
+    }
+    if (out == 0)
+        return (int32_t)(eax_hi & ~0xFFu);
+    return (int32_t)((eax_hi & ~0xFFu) | 1u);
+}
+
+static void menu171_load_strings(uint8_t *menu,
+                                 const ow_mission_menu_init_globals *g,
+                                 const ow_sound_ops *ops,
+                                 const ow_string_load_ops *sops)
+{
+    int32_t net = snd_call(ops, 0x455578u, 0, 0, 0);
+    int32_t title_id = (int32_t)m171_rd32(menu, (net & 0xFF) != 0 ? 8u : 0xCu);
+    int32_t i;
+    (void)ow_string_load(*g->string_handle_slot, title_id,
+                         (char *)(menu + 0x10), 0x28, NULL, sops);
+    for (i = 0; i < (int32_t)m171_rd32(menu, 0); i++) {
+        int32_t item_id = (int32_t)m171_rd32(menu, 0x38u + (size_t)i * 0x3Cu);
+        (void)ow_string_load(*g->string_handle_slot, item_id,
+                             (char *)(menu + 0x3Cu + (size_t)i * 0x3Cu),
+                             0x28, NULL, sops);
+    }
+}
+
+/* mission_menu_init (0x46BE14). */
+int32_t ow_mission_menu_init(const ow_mission_menu_init_globals *g,
+                             const ow_sound_ops *ops,
+                             const ow_string_load_ops *sops)
+{
+    int32_t i, modes, height;
+    for (i = 0; i < 17; i++) {
+        char buf[0x50];
+        buf[0] = '\0';
+        (void)ow_string_load(*g->string_handle_slot, 0x7A2E + i,
+                             buf, 0x50, NULL, sops);
+        g->shortcut_keys[i] =
+            (uint8_t)snd_call(ops, 0x4F396Bu, (int32_t)(uintptr_t)buf, 0, 0);
+    }
+
+    menu171_load_strings(g->menu_main, g, ops, sops);
+
+    if ((snd_call(ops, 0x4B629Cu, (int32_t)*g->audio_obj_slot, 0, 0) & 0xFF) != 0) {
+        memcpy(g->menu_audio, g->tpl_audio_cd, 0x290u);
+        m171_wr32(g->menu_main, 0x70u, g->cb_audio_cd);
+    } else {
+        memcpy(g->menu_audio, g->tpl_audio_nocd, 0x290u);
+        m171_wr32(g->menu_main, 0x70u, g->cb_audio_nocd);
+    }
+    menu171_load_strings(g->menu_audio, g, ops, sops);
+
+    for (i = 0; i < 4; i++)
+        menu171_load_strings(g->menu_other[i], g, ops, sops);
+
+    m171_wr32(g->toggle_fog, 0, 2u);
+    m171_wr32(g->toggle_fog, 4, (uint32_t)*g->fog_val);
+    m171_wr32(g->toggle_fog, 0x198u, g->cb_fog);
+    m171_wr32(g->toggle_fog, 0x19Cu, 0u);
+    (void)ow_string_load(*g->string_handle_slot, 0x7935,
+                         (char *)(g->toggle_fog + 8), 0x28, NULL, sops);
+    (void)ow_string_load(*g->string_handle_slot, 0x7936,
+                         (char *)(g->toggle_fog + 0x30), 0x28, NULL, sops);
+
+    m171_wr32(g->toggle_music, 0, 2u);
+    m171_wr32(g->toggle_music, 4, (uint32_t)*g->music_val);
+    m171_wr32(g->toggle_music, 0x198u, g->cb_music);
+    m171_wr32(g->toggle_music, 0x19Cu, 0u);
+    (void)ow_string_load(*g->string_handle_slot, 0x7940,
+                         (char *)(g->toggle_music + 8), 0x28, NULL, sops);
+    (void)ow_string_load(*g->string_handle_slot, 0x793F,
+                         (char *)(g->toggle_music + 0x30), 0x28, NULL, sops);
+
+    modes = snd_call(ops, 0x4EED00u, (int32_t)g->display_dev, 0, 0);
+    if (modes > 10)
+        modes = 10;
+    m171_wr32(g->menu_res, 0, (uint32_t)modes);
+    for (i = 0; i < (int32_t)m171_rd32(g->menu_res, 0); i++) {
+        int32_t inserts[2];
+        inserts[0] = (int32_t)m171_rd32(g->display_modes, (size_t)i * 12u);
+        inserts[1] = (int32_t)m171_rd32(g->display_modes, (size_t)i * 12u + 4u);
+        (void)ow_string_load(*g->string_handle_slot, 0x7937,
+                             (char *)(g->menu_res + 8 + (size_t)i * 0x28u),
+                             0x28, inserts, sops);
+    }
+
+    m171_wr32(g->menu_res, 0x198u, 0u);
+    m171_wr32(g->menu_res, 0x19Cu, g->cb_res);
+    height = snd_call(ops, 0x4ED7C0u, (int32_t)g->font_obj,
+                      (int32_t)(uintptr_t)(g->menu_main + 0x3C), 0);
+    *g->menu_item_h = height;
+    *g->menu_current = (uint32_t)(uintptr_t)g->menu_main;
+    m171_wr32(g->menu_main, 4u, 0u);
+    *g->menu_x = 20;
+    *g->menu_active = 0;
+    *g->menu_state_fc = 0;
+    *g->menu_state_800 = 1;
+    *g->menu_state_804 = 0;
+    m171_wr32(g->menu_other[3], 4u, 0u);
+    *g->menu_y = (int32_t)((double)height * 1.5 + 52.0);
     return 0;
 }

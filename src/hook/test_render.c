@@ -6321,6 +6321,65 @@ static void sprite157_cases(void)
     expect_f("fourth V", v[3][4], -16384);
 }
 
+static int fh171_seq, fh171_dc, fh171_len;
+static uint8_t fh171_disp[16];
+
+static int32_t fh171_strlen(const char *s)
+{
+    expect_i("fh171 strlen after getdc", fh171_seq, 1);
+    fh171_seq = 2;
+    fh171_len = (int)strlen(s);
+    return fh171_len;
+}
+
+static int32_t fh171_extent(int32_t hdc, const char *s, int32_t len, int32_t *sz)
+{
+    expect_i("fh171 extent after strlen", fh171_seq, 2);
+    expect_i("fh171 extent hdc", hdc, 0x4321);
+    expect_i("fh171 extent len", len, fh171_len);
+    expect_i("fh171 extent str", strcmp(s, "Resume") == 0, 1);
+    fh171_seq = 3;
+    sz[0] = 88;
+    sz[1] = 17;
+    return 1;
+}
+
+static int32_t fh171_call(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4EFA68u) {
+        expect_i("fh171 getdc first", fh171_seq, 0);
+        expect_i("fh171 getdc disp", a->eax, (int32_t)(uintptr_t)fh171_disp);
+        expect_i("fh171 getdc ebx", a->ebx, 0);
+        *(int32_t *)(uintptr_t)a->edx = 0x4321;
+        fh171_seq = 1;
+        return 0;
+    }
+    if (va == 0x4EFA7Cu) {
+        expect_i("fh171 reldc last", fh171_seq, 3);
+        expect_i("fh171 reldc disp", a->eax, (int32_t)(uintptr_t)fh171_disp);
+        expect_i("fh171 reldc hdc", a->edx, 0x4321);
+        fh171_dc = a->edx;
+        fh171_seq = 4;
+        return 0;
+    }
+    expect_i("fh171 unexpected va", (int32_t)va, 0);
+    return 0;
+}
+
+static void disp171_cases(void)
+{
+    static const ow_font_height_ops ops = { fh171_strlen, fh171_extent, fh171_call };
+    int32_t cnt = 7;
+    expect_i("mode_count 171", ow_display_mode_count(&cnt), 7);
+    cnt = 0;
+    expect_i("mode_count 171 zero", ow_display_mode_count(&cnt), 0);
+    fh171_seq = 0;
+    fh171_dc = 0;
+    expect_i("fh171 height", ow_font_text_height(fh171_disp, "Resume", &ops), 17);
+    expect_i("fh171 full seq", fh171_seq, 4);
+    expect_i("fh171 released dc", fh171_dc, 0x4321);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -6600,6 +6659,7 @@ int main(void)
     packet156_cases();
     sprite157_cases();
     hier137_cases();
+    disp171_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

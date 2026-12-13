@@ -1064,6 +1064,58 @@ def check_ui(source, hooks, lines, counts):
     return f"UI matched {16 * len(UI_ENTRIES)} cases, {active} entries reached outside fixtures"
 
 
+CLEANUP171_ENTRIES = {
+    0x44A708: "listbox_scrollbar_setup",
+    0x44DF2C: "listview_scrollbar_setup",
+    0x453408: "live_object_release",
+    0x46BE14: "mission_menu_init",
+    0x490A90: "control_pictures_dtor",
+    0x4A31D8: "textbox_dtor",
+    0x4B59D0: "music_stop",
+    0x4B629C: "cd_music_available",
+    0x4D03D4: "sound_activate",
+    0x4D0488: "sound_deactivate",
+    0x4ED7C0: "font_text_height",
+    0x4EED00: "display_mode_count",
+    0x4F84A8: "cd_has_audio_tracks",
+    0x4F86C4: "cd_audio_command",
+    0x4F96A0: "cd_music_stop",
+}
+CLEANUP171_FIXTURE_ONLY = frozenset((0x44DF2C, 0x490A90, 0x4D0488))
+
+
+def check_cleanup171(source, hooks, lines, counts):
+    """Separate batch 171 pre/post fixtures from live mission setup/cleanup calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("CLEANUP171", "CLEANUPTEST171"))]
+    if (not rows and CLEANUP171_ENTRIES.keys().isdisjoint(hooks)
+            and "run171(" not in source and "CLEANUP171" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in CLEANUP171_ENTRIES.items()),
+            "Missing or mislabeled batch 171 hook")
+    require(all(token in source for token in ("run171(0);", "run171(1);",
+                                              "CLEANUP171 ", "CLEANUPTEST171 ")),
+            "Missing batch 171 comparison driver")
+    require(len(rows) == len(CLEANUP171_ENTRIES) + 1
+            and rows[-1] == "CLEANUPTEST171 bad=0 diff=0",
+            "Missing or different batch 171 comparison")
+    active = 0
+    for addr in CLEANUP171_ENTRIES:
+        record = one(rows, f"CLEANUP171 {addr:06X} ")
+        match = re.fullmatch(
+            r"CLEANUP171 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 171 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 171 hook missed adapter calls at {addr:06X}")
+        if addr not in CLEANUP171_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 171 calls at {addr:06X}")
+        active += live > 0
+    return (f"Cleanup171 matched {8 * len(CLEANUP171_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1214,6 +1266,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if ui is not None:
             require(rules is not None, "Missing motion driver for UI build")
             result.append(ui)
+        cleanup171 = check_cleanup171(source, hooks, lines, counts)
+        if cleanup171 is not None:
+            require(ui is not None, "Missing UI driver for batch 171 build")
+            result.append(cleanup171)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

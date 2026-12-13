@@ -5744,3 +5744,53 @@ Live: installs; motion loads are gameplay-gated.
       geometry, copying and both chat setup calls.
       [Comparisons](handoff.md#ui-comparisons) cover 16 inputs per
       entry. The guarded fault cases run in C tests only.
+
+171. **Mission cleanup, pause menu init, CD audio and display helpers.**
+    - [mission.c](../src/hook/mission.c) implements `sound_activate`
+      (`0x4D03D4`) and `sound_deactivate` (`0x4D0488`) via shared
+      `ow_sound_set_active`, `live_object_release` (`0x453408`),
+      `music_stop` (`0x4B59D0`), `cd_music_stop` (`0x4F96A0`),
+      `cd_audio_command` (`0x4F86C4`), `cd_has_audio_tracks`
+      (`0x4F84A8`), `cd_music_available` (`0x4B629C`) and
+      `mission_menu_init` (`0x46BE14`). The sound pair checks the
+      QMixer disabled/session globals, calls `QSWaveMixActivate`,
+      reports errors via `snd_error_report` and stores the active flag.
+      `live_object_release` iterates the live slot table, invoking each
+      object's vtable destructor with flags `2` and zeroing the slot.
+      `music_stop` resets `0xF8C028`/`0xF8C1D4`, forwards to
+      `cd_music_stop` (`0x4F96A0`, command 5 of `cd_audio_command`),
+      and clears track state entries. `cd_audio_command` dispatches
+      commands 0–9 via `0x4CE970`/`0x4F7DCC`, `0x4F7F80`, `0x4F804C`,
+      `0x4F811C`, `0x4F82DC`, `0x4F83A0` and direct
+      `TerminateThread`/`mciSendCommandA` calls with MCI error retry
+      handling, `cd_has_audio_tracks` queries `MCI_STATUS_MEDIA_PRESENT`
+      via `mciSendCommandA`, and `cd_music_available` combines
+      `0x4F84A8` with `cd_detect_discs` (`0x4CEC78`).
+      `mission_menu_init` loads 17 shortcut keys and the
+      pause-menu string tables from `owres.dll` via `ow_string_load`,
+      selecting the CD or no-CD audio template and scaling menu layout
+      from `display_mode_count` and `font_text_height`.
+    - [spt.c](../src/hook/spt.c) implements `control_pictures_dtor`
+      (`0x490A90`), `textbox_dtor` (`0x4A31D8`),
+      `listbox_scrollbar_setup` (`0x44A708`) and
+      `listview_scrollbar_setup` (`0x44DF2C`). `control_pictures_dtor`
+      releases up to four owned picture slots; `textbox_dtor` handles
+      array (`flags & 4`) and scalar (`flags & 2`) deletion, releases
+      the optional picture at `+0x374` with a defensive null check on
+      the picture pointer, and invokes `ow_control_pictures_dtor`. The
+      scrollbar setup pair positions and sizes each child scrollbar
+      against the parent control offsets and calls `0x48AD24`,
+      `0x490DB0` and `0x48AB40`.
+    - [render.c](../src/hook/render.c) implements `display_mode_count`
+      (`0x4EED00`), returning `g_displayModeCount`, and
+      `font_text_height` (`0x4ED7C0`), acquiring the display DC via
+      `0x4EFA68`, measuring text via `GetTextExtentPoint32A`, releasing
+      the DC via `0x4EFA7C` and returning `size.cy`.
+    - [Thunks](../src/hook/thunks.asm) use `selector_thunk` for
+      `0x490A90`, `0x4A31D8` and `0x4F84A8` and `reg_thunk` for the
+      other 12 entries. [Mission](../src/hook/test_mission.c),
+      [UI](../src/hook/test_spt.c) and [render](../src/hook/test_render.c)
+      offline tests cover all 15 entries including fault-guarded cases.
+      [Native comparisons](handoff.md#batch-171-comparisons) matched
+      all 120 cases (8 per entry) on both Mik01 walks, with 12 entries
+      executed live during mission play and 732 total hooks installed.

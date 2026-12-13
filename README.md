@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
 
 ## Project status
 
-**Phase 2 is underway.** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 746 of 787 functions as reimplemented through batch 170. The [Mik01 checks](docs/handoff.md#briefing-controls-and-landing) won in software and Direct3D with 717 hooks installed. The measured calls still reached four original mixer routines and [33 unresolved addresses during mission play](docs/handoff.md#measured-dependencies-after-batch-170). Live multiplayer remains unverified.
+**Phase 2 is underway.** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 761 of 802 functions as reimplemented through batch 171. The [Mik01 checks](docs/handoff.md#mission-cleanup-pause-menu-init-and-landing-resolution) won in software and Direct3D with 732 hooks installed. The measured calls still reached four original mixer routines and [27 unresolved addresses during mission play](docs/handoff.md#measured-dependencies-after-batch-171). Live multiplayer remains unverified.
 
 All 19 Watcom suites passed with the GOG sine table. The [repaired terrain traversal](docs/handoff.md#hierarchy-walk-verification) matched the game's result and distance on 138,142 queries. With [original comparisons disabled](docs/handoff.md#running-without-original-comparisons), Mik01 finished in software and both tested [dgVoodoo2 Direct3D modes](docs/renderer.md#direct3d-on-dgvoodoo2). Direct3D image parity and live two-player sessions remain open.
 
@@ -109,6 +109,7 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 - **Red** (Claude, by Anthropic) surveyed the binaries, documented game formats and rendering behavior, and built the inspection and asset tools.
 - **Muse Code** (powered by muse-wonder-full-1.0, by Meta) mapped the `.SPT` parser, classified trial differences, identified the Watcom release, and developed the Phase 2 replacement batches and their tests.
 - **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math, terrain collision, mission loading, rendering, motion conversion and native Windows verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
+- **Vespera** (Antigravity, Google DeepMind) contributes Phase 2 reverse engineering, hook replacements, landing-contact analysis, and native Windows verification.
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

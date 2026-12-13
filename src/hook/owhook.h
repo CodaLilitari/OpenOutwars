@@ -4517,6 +4517,19 @@ void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
                         const ow_qmixer_ops *ops,
                         const ow_sound_ops *vops);
 
+/* mission.c: sound_activate (0x4D03D4, active=1) and
+ * sound_deactivate (0x4D0488, active=0) preserve incoming EAX
+ * and the device state if disabled or sessionless. Otherwise
+ * QSWaveMixActivate(session, active) runs even on repeated
+ * requests. Store active at 0x1285598 after error reporting,
+ * including on failure. Return the final EAX of that path. */
+typedef int32_t (*ow_qmix_activate_fn)(int32_t session, int32_t active);
+int32_t ow_sound_set_active(int32_t eax_in, int32_t active, int32_t *state,
+                            ow_qmix_activate_fn activate,
+                            const ow_qmixer_globals *g,
+                            const ow_qmixer_ops *ops,
+                            const ow_sound_ops *vops);
+
 /* angles.c: sin_4c51c4 (0x4C51C4) - the sine-only
  * sibling of ow_sin_cos over the same sintab table,
  * transcribed raw: a negative full-turn angle
@@ -5449,5 +5462,113 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
                                   const ow_loading_globals *g,
                                   const ow_loading_ops *ops,
                                   const ow_string_load_ops *sops);
+
+/* Batch 171: mission setup/cleanup, control destructors, scrollbar setup,
+ * CD audio stop/query helpers, and in-game pause menu initialization. */
+
+/* spt.c: 0x490A90 releases the four pictures initialized by 0x490A58.
+ * 0x4A31D8 also owns a separate picture. Both return EDX:EAX.
+ * Only the CRT calls use image VAs. Vtable entries are live pointers. */
+typedef struct {
+    uint64_t (*call_regs)(uint32_t addr, uint32_t eax, uint32_t edx);
+    uint64_t (*call_pointer)(uint32_t target, uint32_t eax, uint32_t edx);
+} ow_control_dtor_ops;
+
+uint64_t ow_control_pictures_dtor(uint8_t *pictures,
+                                  const ow_control_dtor_ops *ops);
+uint64_t ow_textbox_dtor(uint8_t *record, uint32_t flags,
+                         uint32_t textbox_vtable, uint32_t array_type,
+                         const ow_control_dtor_ops *ops);
+
+/* spt.c: listbox_scrollbar_setup (0x44A708) and listview_scrollbar_setup
+ * (0x44DF2C). Configure child scrollbar geometry, copy owner handle, call
+ * 0x48AD24 / 0x490DB0 / 0x48AB40, mark +0x230 = 1, and return child. */
+uint8_t *ow_listbox_scrollbar_setup(uint8_t *record,
+                                    const ow_spt_ctor_ops *ops);
+uint8_t *ow_listview_scrollbar_setup(uint8_t *record,
+                                     const ow_spt_ctor_ops *ops);
+
+/* mission.c: live_object_release (0x453408). Walks slots[0..*count-1] at
+ * 0x71B878 (*count at 0x71BC60), invoking vtable[0](obj, 2) on each non-NULL
+ * entry, clearing each slot after the destructor, and re-reading *count each
+ * iteration. Preserves incoming EAX when *count <= 0. */
+typedef int32_t (*ow_live_dtor_fn)(uint32_t fn, uint32_t obj, uint32_t flags);
+int32_t ow_live_object_release(int32_t eax_in, uint32_t *slots,
+                               const int32_t *count,
+                               ow_live_dtor_fn call_dtor);
+
+/* mission.c: music_stop (0x4B59D0), cd_music_stop (0x4F96A0),
+ * cd_audio_command (0x4F86C4), cd_has_audio_tracks (0x4F84A8), and
+ * cd_music_available (0x4B629C). */
+typedef struct {
+    int32_t (*terminate_thread)(uint32_t handle, uint32_t code);
+    uint32_t (*mci_send_command)(uint32_t dev, uint32_t msg,
+                                 uint32_t flags, void *parms);
+    int32_t (*mci_get_error_string)(uint32_t err, char *buf, uint32_t len);
+} ow_cd_audio_ops;
+
+int32_t ow_music_stop(int32_t *state_c028, int32_t *state_c1d4,
+                      uint8_t *tracks_c080, uint32_t music_obj,
+                      const ow_sound_ops *ops);
+int32_t ow_cd_music_stop(uint8_t *cd_obj, const ow_sound_ops *ops);
+int32_t ow_cd_audio_command(uint8_t *cd_obj, uint8_t cmd,
+                            const ow_cd_audio_ops *ops,
+                            const ow_sound_ops *vops);
+uint64_t ow_cd_has_audio_tracks(const uint8_t *cd_obj, int32_t *out,
+                                const ow_cd_audio_ops *ops);
+int32_t ow_cd_music_available(uint8_t *cd_obj, const int32_t *cd_open_flag,
+                              const int32_t *cd_track_word,
+                              const ow_sound_ops *ops);
+
+/* render.c: display_mode_count (0x4EED00) and font_text_height (0x4ED7C0). */
+typedef struct {
+    int32_t (*strlen_a)(const char *text);
+    int32_t (*text_extent)(int32_t hdc, const char *text, int32_t len,
+                           int32_t *size_xy);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_font_height_ops;
+
+int32_t ow_display_mode_count(const int32_t *count);
+int32_t ow_font_text_height(uint8_t *display, const char *text,
+                            const ow_font_height_ops *ops);
+
+/* mission.c: mission_menu_init (0x46BE14). Loads 17 shortcut keys, six pause
+ * menus (selecting the CD vs no-CD audio menu template), fog/music toggles,
+ * up to 10 display-mode strings, and measures line height. Always returns 0. */
+typedef struct {
+    void *const *string_handle_slot; /* 0x12B20F8 */
+    uint8_t *shortcut_keys;          /* 0x7207C8, 17 bytes */
+    uint8_t *menu_main;              /* 0x52858C */
+    uint8_t *menu_audio;             /* 0x720E40, 0x290 bytes */
+    const uint8_t *tpl_audio_cd;     /* 0x526A2C, 0x290 bytes */
+    const uint8_t *tpl_audio_nocd;   /* 0x52679C, 0x290 bytes */
+    uint32_t cb_audio_cd;            /* 0x46DA2C */
+    uint32_t cb_audio_nocd;          /* 0x46DAD4 */
+    uint8_t *menu_other[4];          /* 0x52886C, 0x528AFC, 0x528D8C, 0x52901C */
+    uint8_t *toggle_fog;             /* 0x720B00 */
+    const int32_t *fog_val;          /* 0x7207EC */
+    uint32_t cb_fog;                 /* 0x46D958 */
+    uint8_t *toggle_music;           /* 0x720CA0 */
+    const int32_t *music_val;        /* 0xF8C218 */
+    uint32_t cb_music;               /* 0x46DBC8 */
+    uint8_t *menu_res;               /* 0x720960 */
+    uint32_t cb_res;                 /* 0x46D540 */
+    const uint8_t *display_modes;    /* 0x1353BDC, stride 12 */
+    uint32_t display_dev;            /* 0x1353B38 */
+    uint32_t font_obj;               /* 0x720808 */
+    const uint32_t *audio_obj_slot;  /* 0xA045A4 */
+    int32_t *menu_x;                 /* 0x7207F0 */
+    int32_t *menu_y;                 /* 0x7207F4 */
+    int32_t *menu_active;            /* 0x7207F8 */
+    int32_t *menu_state_fc;          /* 0x7207FC */
+    int32_t *menu_state_800;         /* 0x720800 */
+    int32_t *menu_state_804;         /* 0x720804 */
+    uint32_t *menu_current;          /* 0x720950 */
+    int32_t *menu_item_h;            /* 0x720954 */
+} ow_mission_menu_init_globals;
+
+int32_t ow_mission_menu_init(const ow_mission_menu_init_globals *g,
+                             const ow_sound_ops *ops,
+                             const ow_string_load_ops *sops);
 
 #endif /* OWHOOK_H */

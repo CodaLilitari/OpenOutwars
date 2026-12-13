@@ -1,8 +1,142 @@
 # Handoff, December 2026
 
-Red started this handoff. Muse Code recorded the Phase 2 replacements. See [AGENTS.md](../AGENTS.md) for contribution rules.
+Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
 ## Native Windows mission check
+
+### Mission cleanup, pause menu init and landing resolution
+
+[Batch 171](replacements.md) replaces 15 cleanup, pause-menu, scrollbar,
+sound, CD-audio and display routines. Both selected Mik01 walks reached
+Charlie, won, returned 4 and exited normally. The instrumented DLL
+installed 732 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `cleanup171d-soft` | 1,858 | 42871, 63476, 4288 | 47 / 21 | 775,443 |
+| `cleanup171b-flip` | 1,856 | 42898, 63462, 4288 | 44 / 20 | 769,289 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 171 comparisons
+
+The external `phase2-display/cleanup_live_171b.py` driver invokes each
+of the 15 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 120 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x46BE14` (`mission_menu_init`) the driver temporarily maps `owres.dll`
+as a datafile into `0x12B20F8` so `LoadStringA` resolves real resource
+strings on both sides, then restores the handle and globals.
+
+Twelve entries ran outside the fixtures on both walks (`0x44A708`,
+`0x453408`, `0x46BE14`, `0x4A31D8`, `0x4B59D0`, `0x4B629C`, `0x4D03D4`,
+`0x4ED7C0`, `0x4EED00`, `0x4F84A8`, `0x4F86C4` and `0x4F96A0`). Three
+entries — `listview_scrollbar_setup` (`0x44DF2C`), `control_pictures_dtor`
+(`0x490A90`) and `sound_deactivate` (`0x4D0488`) — have direct comparison
+and offline C test evidence only on Mik01. In `ow_textbox_dtor`
+(`0x4A31D8`), original `0x4A3209` checks only `owner != 0` before
+dereferencing `[record+0x374]->+0x34`; the C replacement adds a defensive
+null check on the picture pointer, exercised in
+[the UI tests](../src/hook/test_spt.c) without sending a null picture
+with a non-null owner to the original game.
+
+#### Landing contact resolution
+
+The open [landing question](#landing-measurements) from batch 170 is
+closed. Replaying `structs/mik01.dpc` directly against all 306 opening
+frames across six saved traces (`ui170-soft`, `ui170b-flip`, `ui170-flip`,
+`rules169-soft`, `rules169b-soft`, `rules169-flip`) reproduced every
+frame with zero mismatches. All hooked routines on the path match
+original `outwars.exe`; the `+9` push and frame-51 shifts are 100%
+deterministic original engine physics.
+
+In `mik01.dpc`, heightfield node `0x7B074` sits under an opcode-12 scale
+node with `shift = 3` (versus header `base_shift = 5`), giving a shift
+delta of −2 (`>> 2` into heightfield coordinates, `<< 2` back to world
+units). On frame 21 at `(23072, 22240, 3179)`, player feet mover 4
+`(0, 0, -96)` from `0x431A60` queries `(5768, 5560, 770)` against cell
+`(15, 2)` triangle 1 plane `(2220, 634, 3383), D = -4625` (~34.3° slope),
+giving `depth_hf = -3` and world depth `wdepth = +12`. Contact routine
+`0x42F8E0` first raycasts the floor at `0x431052` (`3339 - 245 = 3094`,
+`clearance = -11`) and then adds slot 4's push from `0x431734`:
+`((2220*12)>>12, (634*12)>>12, (3383*12)>>12) = (+6, +1, +9)`, raising Z
+from 3,179 to saved 3,188 before `0x4C650C` smooths +1 to 3,189.
+
+While grounded (`vz = 0`), `0x42B3A2` steps Z down −1 per frame across
+`Z % 4 == 3` boundaries (`depth_hf = -1`, `wdepth = +4`), triggering
+`(+2, 0, +3)` slot-4 pushes. Early QPC timing spikes shift the landing
+bucket and advance that ratchet: `ui170-flip` exits frame 21 at
+`(23078, 22241, 3188)` — the exact frame-23 state of `ui170-soft` — and
+reaches `23092, 22241, 3181` one ratchet frame ahead, while
+`rules169-soft` reaches `23097, 22243, 3172`. Two earlier batch 171
+software runs under host CPU load (`cleanup171b-soft` and
+`cleanup171c-soft`, retained in `cleanup-history-171.json`) experienced
+frames 2–9 QPC spikes of 43–51 ms, landed at `clearance = -23`
+(`depth_hf = -5`, `wdepth = +20`, `+16` Z push) and won normally while
+missing the nominal frame-51 coordinate. On idle CPU, both selected runs
+matched `23090, 22241, 3179`.
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `cleanup171d-soft` | 37,967 | -3 | 102 | 23090, 22241, 3179 |
+| `cleanup171b-flip` | 39,633 | -3 | 102 | 23090, 22241, 3179 |
+| `cleanup171b-soft` | 43,356 | -3 | 106 | 23096, 22243, 3176 |
+| `cleanup171c-soft` | 48,949 | -3 | 105 | 23096, 22243, 3175 |
+
+`0x42F8E0` itself (7,404 bytes, 39 direct callees, 11 indirect calls) is
+not among the unresolved mission-active targets in `targets-171.csv` and
+is deferred in favor of the remaining mission-active targets.
+
+#### Measured dependencies after batch 171
+
+The instrumented C adapters reached 465 distinct targets across the
+selected runs. These included 277 installed replacements, four imports,
+the retained GOG CD stub, ten mapped originals and 173 unresolved
+targets (0 outside the selected source inventory).
+
+During mission play **27** targets remain unresolved, down from 33.
+Comparing `targets-170.csv` and `targets-171.csv` accounts for all six
+removed from mission play (`0x44A708`, `0x453408`, `0x46BE14`,
+`0x4A31D8`, `0x4B59D0` and `0x4D03D4`). Two previously before-mission
+unresolved targets (`0x4ED7C0` and `0x4EED00`) also moved to installed,
+while two unresolved targets were observed outside mission play:
+`0x433E9C` before Direct3D mission start and `0x4F804C` from
+`ow_cd_audio_command` before and after mission play.
+
+#### Rechecking batch 171
+
+The ordinary DLL SHA-256 is
+`ab0c333395a86f5acaf9027234394a96f6f44cfde03907365c57ebe04e589dc5`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `cleanup-171.json`,
+`targets-171.csv`, `cleanup-history-171.json` and `clip-171.json`.
+The build extensions are `cleanup_live_171b.py` and `movie_cleanup171.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" --root "$lab/carePacketCleanup171"
+python -B tools/check_phase2_calls.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" --root "$lab/carePacketCleanup171" --details
+python -B tools/check_mik01.py "$driver/cleanup171d-soft" "$lab/careRayCleanup171QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB"
+python -B tools/check_movie.py "$driver/cleanup171-end" "$driver/cleanup171-quit" "$lab/careRayCleanup171ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" "$lab/phase2-display/targets-171.csv" --root "$lab/carePacketCleanup171"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft171 careRayCleanup171QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip171 careRayCleanup171QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end171 careRayCleanup171ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit171 careRayCleanup171ClipQA GOG 25 mik01 0 clipcheck-quit
+```
 
 ### Briefing controls and landing
 

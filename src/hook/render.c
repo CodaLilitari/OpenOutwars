@@ -6764,3 +6764,30 @@ int32_t ow_dd_enum_probe_callback_4f2dfc(
         (void)ops->release((void *)(uintptr_t)(uint32_t)dd1);
     return 1;
 }
+
+/* Batch 171: display_mode_count (0x4EED00) and font_text_height (0x4ED7C0). */
+int32_t ow_display_mode_count(const int32_t *count)
+{
+    return *count;
+}
+
+int32_t ow_font_text_height(uint8_t *display, const char *text,
+                            const ow_font_height_ops *ops)
+{
+    ow_cb_args a;
+    int32_t hdc = 0;
+    int32_t size[2] = {0, 0};
+    int32_t len;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)display;
+    a.edx = (int32_t)(uintptr_t)&hdc;
+    a.ebx = 0;
+    (void)ops->call_regs(0x4EFA68u, &a);
+    len = ops->strlen_a(text);
+    (void)ops->text_extent(hdc, text, len, size);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)display;
+    a.edx = hdc;
+    (void)ops->call_regs(0x4EFA7Cu, &a);
+    return size[1];
+}
