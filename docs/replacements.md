@@ -5808,7 +5808,7 @@ Live: installs; motion loads are gameplay-gated.
       (`0x4E06D4`) and `view_center` (`0x4E1C8C`). `text_draw` acquires
       the display DC via `0x4EFA68`, measures the string with
       `KERNEL32!lstrlenA`, resolves the font slot (inline `+0x40` when
-      `font_id == -1`, otherwise `font_select` `0x48D85C` with
+      `font_id == -1`, otherwise `font_slot` `0x48D85C` with
       sign-extended low byte), draws an optional offset shadow pass and
       foreground pass via `GDI32!SelectObject`, `SetBkColor`,
       `SetTextColor`, `SetBkMode` and `TextOutA`, restores the previous
@@ -5864,4 +5864,65 @@ Live: installs; motion loads are gameplay-gated.
       entries. [Native comparisons](handoff.md#batch-172-comparisons)
       matched all 168 cases (8 per entry) on both Mik01 walks, with 20
       entries executed live during mission play and 753 total hooks
+      installed.
+173. **View transform/setup closure, pause menu cluster and particle draw**:
+    - [render.c](../src/hook/render.c) implements six view routines:
+      `view_scale_set_4c576c` (`0x4C576C`) and `view_center_set_4c56b0`
+      (`0x4C56B0`), writing integer and float projection scale/center
+      globals (`0xF8D340..0xF8D35F`) with software-vs-D3D branching via
+      `d3d_is_enabled` (`0x4E729C`, software scale `((s << 5) - 0.5)`
+      and center `c + 16` / `(c << 5) + 0x200`);
+      `view_frustum_init_4e0d04` (`0x4E0D04`, 6 stack arguments,
+      `ret 24`), computing viewport bounds, horizontal/vertical FOV
+      tangents/cosines/sines (reloading 32-bit `float` `trig_f[0]` at
+      `0x12D7340` before `tan`/`cos`/`sin` to match `0x4E0E5E`/`0x4E0E70`),
+      Q12 trig cache (`0x12D7358`) and frustum matrices A/B in the
+      `0x94`-byte view record at `0x12D6D6C`; `view_zoom_4e11b0`
+      (`0x4E11B0`), clamping negative zoom deltas to `(100 - W) / 2`
+      rounded to multiples of 8, updating viewport extents and
+      re-invoking `sw_view_setup` (`0x4F9B24`); `view_setup_4e1498`
+      (`0x4E1498`, 6 stack arguments, `ret 24`), initializing view
+      index `< 2` via `0x4E0D04`, `0x4F9B24` and `0x4E11B0`, lazily
+      allocating root/camera parts (`0x12D6CC4`, `0x12D6CD0`) via
+      `part_alloc` (`0x4CC988`) and transposing frustum matrices A/B
+      into `cam + 0x54..0xB0`; and `view_transform_4e1750` (`0x4E1750`),
+      computing camera/parent rotation matrices (`0x4C5DB0`), view
+      scale/basis/offset transforms (`0x4C5500`, `0x4C55E8`, `0x4C5AA0`,
+      `0x4C6684`, `0x4C66F8`), saving camera pose/matrix (`0x12D6CE8`,
+      `0x12D6D00`), rotating frustum planes through transposed bases
+      (`0x4C57DC`) into `current_node` (`0x4CC834`), and committing
+      scale/center via `0x4C576C` and `0x4C56B0`.
+    - [mission.c](../src/hook/mission.c) implements five routines:
+      `input_consume_key` (`0x4DD0DC`), testing enable flag `0x12B2418`
+      and consuming/clearing `0x12B262C[key & 0xFF]`;
+      `mission_menu_draw` (`0x46CC74`), rendering active pause menu
+      titles, options (`kind == 1`), `USER32!wsprintfA` (`0x14106FC`)
+      formatted `"%i"` sliders (`kind == 2`, `0x521FF4`) and aligned
+      dot-leaders (`0x5292AC`) via `0x4ED8DC`, `0x4ED8B4`, `0x4ED774`,
+      `0x4E72C8` and `text_draw` (`0x4ECE34`); `mission_menu_input`
+      (`0x46CFF4`), polling navigation/camera actions via `0x4CDC84`,
+      shortcuts/fog/taunts/hotkey-menu via `input_consume_key`
+      (`0x4DD0DC`) and `net_game_active` (`0x455578`), and flushing
+      input (`0x4CDC24`) while active; `mission_menu_update`
+      (`0x46C698`), driving ESC open/close edge latching, first-open
+      CD/no-CD audio-menu template cloning (`0x526A2C`/`0x52679C` ->
+      `0x720E40`, `ui_string_load` `0x4D9BB4`, `0x4B629C`, `0x4F8654`,
+      `0x4F96B4`, `0x4F86C4`, `0x4D0488`), closed-menu CD/sound resume
+      (`0x4B5A0C`, `0x4F86C4`, `0x4B4F08`, `0x4D03D4`) and latched
+      Up/Down/Left/Right/Confirm option, slider and submenu callbacks;
+      and `particles_draw` (`0x4320C0`), walking all 100 `0x30`-byte
+      particle slots at `0x6488F8` through reusable local
+      `ow_sprite_pkt_*` packet builders (`kind 5`, alpha, RGB0, UV
+      rects/beam-rotated UVs, texture ID, vectors, mode `0`/`2`,
+      preserving the original `0x43232E..0x432353` parent-offset `p->x`
+      quirk) and submitting each active particle to `sprite_bounds`
+      (`0x4D4E18`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 9 entries
+      and register-preserving 6-stack-argument thunks (`ret 24`) for
+      `view_frustum_init_4e0d04` (`0x4E0D04`) and `view_setup_4e1498`
+      (`0x4E1498`). [Render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 11
+      entries. [Native comparisons](handoff.md#batch-173-comparisons)
+      matched all 88 cases (8 per entry) on both Mik01 walks, with all
+      11 entries executed live during mission play and 764 total hooks
       installed.

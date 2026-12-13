@@ -11339,3 +11339,637 @@ void ow_mission_hotkeys_poll(int32_t player_idx,
         }
     }
 }
+
+/* ---- Batch 173: input_consume_key, pause menu cluster, particles_draw ---- */
+
+static int32_t m173_call4(int32_t (*fn)(uint32_t, ow_cb_args *), uint32_t va,
+                          int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return fn(va, &a);
+}
+
+static int32_t m173_call5(int32_t (*fn)(uint32_t, ow_cb_args *), uint32_t va,
+                          int32_t eax, int32_t edx, int32_t ebx, int32_t ecx,
+                          int32_t s0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = s0;
+    return fn(va, &a);
+}
+
+/* input_consume_key (0x4DD0DC). */
+uint32_t ow_input_consume_key(uint32_t key, const int32_t *kb_active,
+                              uint8_t *key_state)
+{
+    uint32_t idx = key & 0xFFu;
+    if (*kb_active == 0)
+        return 0u;
+    if (key_state[idx] == 0)
+        return 0u;
+    key_state[idx] = 0;
+    return 1u;
+}
+
+/* mission_menu_draw (0x46CC74). */
+void ow_mission_menu_draw(const ow_mission_menu_draw_globals *g,
+                          const ow_mission_menu_draw_ops *ops)
+{
+    char dots[6];
+    const uint8_t *menu;
+    int32_t w[3], wtot, whalf;
+    int32_t x, y, i, count;
+    int32_t style_va = (int32_t)(uintptr_t)g->style;
+
+    memcpy(dots, g->dots6, 6);
+    if (*g->menu_active == 0)
+        return;
+    menu = *g->menu_current;
+    if (menu == NULL)
+        return;
+
+    (void)m173_call4(ops->call_regs, 0x4ED8DCu, style_va, 1, 1, 0xFF);
+    (void)m173_call4(ops->call_regs, 0x4ED8B4u, style_va, 0, 0xFF, 0xFF);
+    (void)m173_call5(ops->call_regs, 0x4ECE34u, style_va,
+                     (int32_t)(uintptr_t)(menu + 0x10), 0x14, 0x34, 2);
+
+    x = *g->menu_x;
+    y = *g->menu_y;
+    w[0] = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                      (int32_t)(uintptr_t)(dots + 0), 0, 0);
+    w[1] = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                      (int32_t)(uintptr_t)(dots + 2), 0, 0);
+    w[2] = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                      (int32_t)(uintptr_t)(dots + 4), 0, 0);
+    wtot = w[0] + w[1] + w[2];
+    whalf = wtot / 2;
+
+    for (i = 0; ; i++) {
+        int32_t sel, val_right = 0;
+        const uint8_t *item;
+        uint8_t kind;
+
+        menu = *g->menu_current;
+        count = (int32_t)m171_rd32(menu, 0u);
+        if (i >= count)
+            break;
+        sel = (int32_t)m171_rd32(menu, 4u);
+        if (i == sel) {
+            y--;
+            (void)m173_call4(ops->call_regs, 0x4ED8DCu, style_va, 1, 2, 0);
+            (void)m173_call4(ops->call_regs, 0x4ED8B4u, style_va, 0xFF, 0xFF, 0);
+            x--;
+        } else {
+            (void)m173_call4(ops->call_regs, 0x4ED8DCu, style_va, 1, 1, 0xFF);
+            (void)m173_call4(ops->call_regs, 0x4ED8B4u, style_va, 0xFF, 0xFF, 0xFF);
+        }
+
+        menu = *g->menu_current;
+        item = menu + (size_t)i * 0x3Cu;
+        (void)m173_call5(ops->call_regs, 0x4ECE34u, style_va,
+                         (int32_t)(uintptr_t)(item + 0x3C), x, y, 1);
+
+        menu = *g->menu_current;
+        item = menu + (size_t)i * 0x3Cu;
+        kind = item[0x64];
+        if (kind == 1u) {
+            const uint8_t *opt = (const uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (opt != NULL) {
+                int32_t osel = (int32_t)m171_rd32(opt, 4u);
+                const char *ostr = (const char *)(opt + 8u + (size_t)osel * 0x28u);
+                int32_t dw;
+                val_right = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                                       (int32_t)(uintptr_t)ostr, 0, 0) + 0x14;
+                dw = m173_call4(ops->call_regs, 0x4E72C8u, 0, 0, 0, 0);
+                osel = (int32_t)m171_rd32(opt, 4u);
+                ostr = (const char *)(opt + 8u + (size_t)osel * 0x28u);
+                (void)m173_call5(ops->call_regs, 0x4ECE34u, style_va,
+                                 (int32_t)(uintptr_t)ostr, dw - val_right, y, 1);
+            }
+        } else if (kind == 2u) {
+            const uint8_t *sl = (const uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (sl != NULL) {
+                char num[40];
+                int32_t dw;
+                (void)ops->fmt_int(num, g->fmt_int, (int32_t)m171_rd32(sl, 0x0Cu));
+                val_right = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                                       (int32_t)(uintptr_t)num, 0, 0) + 0x14;
+                dw = m173_call4(ops->call_regs, 0x4E72C8u, 0, 0, 0, 0);
+                (void)m173_call5(ops->call_regs, 0x4ECE34u, style_va,
+                                 (int32_t)(uintptr_t)num, dw - val_right, y, 1);
+            }
+        }
+
+        menu = *g->menu_current;
+        item = menu + (size_t)i * 0x3Cu;
+        kind = item[0x64];
+        if ((kind == 1u || kind == 2u) && wtot > 0) {
+            int32_t lw = m173_call4(ops->call_regs, 0x4ED774u, style_va,
+                                    (int32_t)(uintptr_t)(item + 0x3C), 0, 0);
+            int32_t start = ((x + lw + wtot) / wtot) * wtot;
+            int32_t r_al = ((val_right + whalf) / wtot) * wtot;
+            int32_t is_sel = ((int32_t)m171_rd32(*g->menu_current, 4u) == i) ? 1 : 0;
+            int32_t end = m173_call4(ops->call_regs, 0x4E72C8u, 0, 0, 0, 0) - r_al;
+            int32_t prev = start;
+            int32_t cur = start + w[0];
+            int32_t phase = 0;
+
+            while (cur < end) {
+                if (phase == 1) {
+                    (void)m173_call5(ops->call_regs, 0x4ECE34u, style_va,
+                                     (int32_t)(uintptr_t)(dots + 2),
+                                     prev - is_sel, y, 1);
+                }
+                phase++;
+                if (phase > 2)
+                    phase = 0;
+                prev = cur;
+                cur += w[phase];
+            }
+        }
+
+        y += *g->menu_item_h;
+        if ((int32_t)m171_rd32(*g->menu_current, 4u) == i) {
+            x++;
+            y++;
+        }
+    }
+}
+
+/* mission_menu_input (0x46CFF4). */
+int32_t ow_mission_menu_input(const ow_mission_menu_input_globals *g,
+                              const ow_sound_ops *ops)
+{
+    static const int32_t nav_acts[7] = { 0x14, 0, 1, 2, 3, 4, 0x12 };
+    static const struct { int idx; uint32_t va; } shortcuts[5] = {
+        { 1, 0x46D458u }, /* 0x7207C9 */
+        { 2, 0x46D4A8u }, /* 0x7207CA */
+        { 6, 0x46D7A8u }, /* 0x7207CE */
+        { 5, 0x46D844u }, /* 0x7207CD */
+        { 4, 0x46D8D8u }  /* 0x7207CC */
+    };
+    int i;
+
+    for (i = 0; i < 7; i++)
+        g->nav_flags[i] = (uint8_t)(snd_call(ops, 0x4CDC84u, nav_acts[i], 0, 0) & 0xFF);
+
+    if ((snd_call(ops, 0x4CDC84u, 0x5F, 0, 0) & 0xFF) != 0)
+        (void)snd_call(ops, 0x46D9CCu, 0, 0, 0);
+    if ((snd_call(ops, 0x4CDC84u, 0x60, 0, 0) & 0xFF) != 0)
+        (void)snd_call(ops, 0x46D9DCu, 0, 0, 0);
+
+    for (i = 0; i < 5; i++) {
+        if ((snd_call(ops, 0x4DD0DCu, (int32_t)g->keys[shortcuts[i].idx], 0, 0) & 0xFF) != 0)
+            (void)snd_call(ops, shortcuts[i].va, 0, 0, 0);
+    }
+
+    /* Fog toggle key at 0x7207C8 (keys[0]). */
+    if ((snd_call(ops, 0x4DD0DCu, (int32_t)g->keys[0], 0, 0) & 0xFF) != 0) {
+        if (*g->fog_latch != 0) {
+            uint8_t *world;
+            uint8_t *opt;
+            int32_t prev, next;
+            *g->fog_latch = 0;
+            world = (uint8_t *)(uintptr_t)(uint32_t)snd_call(ops, 0x4843D4u, 0, 0, 0);
+            opt = *g->fog_opt;
+            prev = (int32_t)m171_rd32(opt, 4u);
+            *g->fog_state = prev;
+            next = 1 - prev;
+            m171_wr32(opt, 4u, (uint32_t)next);
+            *g->fog_state = next;
+            (void)snd_call(ops, 0x4E7DB4u, world[0x3BAA] != 0 ? next : 0, 0, 0);
+        }
+    } else {
+        *g->fog_latch = 1;
+    }
+
+    /* Taunts (keys[7..16] = 0x7207CF..0x7207D8) when net game active. */
+    if ((snd_call(ops, 0x455578u, 0, 0, 0) & 0xFF) != 0) {
+        for (i = 0; i < 10; i++) {
+            int32_t tid = (i < 9) ? (i + 1) : 0;
+            if ((snd_call(ops, 0x4DD0DCu, (int32_t)g->keys[7 + i], 0, 0) & 0xFF) != 0) {
+                if (g->taunt_latches[i] != 0) {
+                    g->taunt_latches[i] = 0;
+                    (void)snd_call(ops, 0x457488u, tid, 0, 0);
+                }
+            } else {
+                g->taunt_latches[i] = 1;
+            }
+        }
+    }
+
+    /* Hotkey menu key at 0x7207CB (keys[3]). */
+    if ((snd_call(ops, 0x4DD0DCu, (int32_t)g->keys[3], 0, 0) & 0xFF) != 0) {
+        *g->menu_active = 1;
+        (void)snd_call(ops, 0x4375ACu, 0, 0, 0);
+        *g->menu_current = g->menu_hotkey;
+        m171_wr32(g->menu_hotkey, 4u, 0u);
+        *g->menu_state_800 = 1;
+    }
+
+    if (*g->menu_active != 0)
+        (void)snd_call(ops, 0x4CDC24u, 0, 0, 0);
+    return 0;
+}
+
+/* mission_menu_update (0x46C698). */
+void ow_mission_menu_update(const ow_mission_menu_update_globals *g,
+                            const ow_mission_menu_update_ops *ops)
+{
+    int32_t sel_snap = 0;
+    uint8_t *menu, *item;
+
+    /* ESC edge-latch toggle (nav_flags[0] = 0x7207DC). */
+    if (g->nav_flags[0] != 0) {
+        if (*g->esc_ready != 0) {
+            if (*g->menu_active == 1) {
+                if (*g->menu_state_800 == 1)
+                    *g->menu_active = 0;
+            } else {
+                uint8_t *old;
+                *g->menu_active = 1;
+                (void)m173_call4(ops->call_regs, 0x4375ACu, 0, 0, 0, 0);
+                old = *g->menu_current;
+                *g->menu_state_800 = 1;
+                *g->menu_current = g->menu_main;
+                if (old != NULL)
+                    m171_wr32(old, 4u, 0u);
+            }
+            *g->esc_ready = 0;
+        }
+    } else {
+        if (*g->menu_active == 0)
+            *g->esc_ready = 1;
+        if (*g->esc_ready == 0 && g->nav_flags[0] == 0)
+            *g->esc_ready = 1;
+    }
+
+    /* Closed menu path. */
+    if (*g->menu_active == 0) {
+        if ((m173_call4(ops->call_regs, 0x455578u, 0, 0, 0, 0) & 0xFF) != 0)
+            return;
+        if (*g->menu_was_open != 0) {
+            if (*g->cd_was_playing != 0) {
+                if (*g->cd_track_cur != *g->cd_track_saved) {
+                    (void)m173_call4(ops->call_regs, 0x4B5A0Cu,
+                                     *g->music_mgr, *g->cd_track_cur, 0, 0);
+                } else {
+                    *g->cd_was_playing = 0;
+                    (void)m173_call4(ops->call_regs, 0x4F86C4u,
+                                     (int32_t)(uintptr_t)g->cd_dev, 3, 0, 0);
+                    (void)m173_call4(ops->call_regs, 0x4B4F08u, 0, 0, 0, 0);
+                }
+            }
+            (void)m173_call4(ops->call_regs, 0x4D03D4u, *g->sound_mgr, 0, 0, 0);
+            *g->menu_was_open = 0;
+        }
+        *g->menu_need_init = 1;
+        return;
+    }
+
+    /* First-open initialization. */
+    if (*g->menu_need_init != 0) {
+        int has_cd = (m173_call4(ops->call_regs, 0x4B629Cu,
+                                 *g->music_mgr, 0, 0, 0) & 0xFF) != 0;
+        uint32_t title_id;
+        int32_t cnt, i;
+
+        if (has_cd) {
+            memcpy(g->audio_menu, g->tpl_cd, 0x290u);
+            *g->audio_cb_slot = 0x46DA2Cu;
+        } else {
+            memcpy(g->audio_menu, g->tpl_nocd, 0x290u);
+            *g->audio_cb_slot = 0x46DAD4u;
+        }
+
+        if ((m173_call4(ops->call_regs, 0x455578u, 0, 0, 0, 0) & 0xFF) != 0)
+            title_id = m171_rd32(g->audio_menu, 8u);
+        else
+            title_id = m171_rd32(g->audio_menu, 0x0Cu);
+        ops->load_string(title_id, (char *)(g->audio_menu + 0x10), 0x28);
+
+        cnt = (int32_t)m171_rd32(g->audio_menu, 0u);
+        for (i = 0; i < cnt; i++) {
+            uint32_t iid = m171_rd32(g->audio_menu, 0x38u + (size_t)i * 0x3Cu);
+            ops->load_string(iid, (char *)(g->audio_menu + 0x3Cu + (size_t)i * 0x3Cu),
+                             0x28);
+            cnt = (int32_t)m171_rd32(g->audio_menu, 0u);
+        }
+
+        if ((m173_call4(ops->call_regs, 0x455578u, 0, 0, 0, 0) & 0xFF) == 0) {
+            (void)m173_call4(ops->call_regs, 0x4F8654u,
+                             (int32_t)(uintptr_t)g->cd_dev,
+                             (int32_t)(uintptr_t)g->cd_mode_out, 0, 0);
+            *g->cd_was_playing = (*g->cd_mode_out == 0x20E) ? 1 : 0;
+            if (*g->cd_was_playing != 0) {
+                uint32_t pos = 0;
+                (void)m173_call4(ops->call_regs, 0x4F96B4u,
+                                 (int32_t)(uintptr_t)g->cd_obj_b8,
+                                 (int32_t)(uintptr_t)&pos, 0, 0);
+                pos &= 0xFFu;
+                *g->cd_track_saved = (int32_t)pos;
+                *g->cd_track_cur = (int32_t)pos;
+                (void)m173_call4(ops->call_regs, 0x4F86C4u,
+                                 (int32_t)(uintptr_t)g->cd_dev, 4, 0, 0);
+            }
+            (void)m173_call4(ops->call_regs, 0x4D0488u, *g->sound_mgr, 0, 0, 0);
+        } else {
+            *g->cd_was_playing = 1;
+        }
+        *g->menu_need_init = 0;
+    }
+
+    *g->menu_was_open = 1;
+    if (*g->nav_latch != 0) {
+        if (g->nav_flags[1] || g->nav_flags[2] || g->nav_flags[3]
+            || g->nav_flags[4] || g->nav_flags[5] || g->nav_flags[6])
+            return;
+        *g->nav_latch = 0;
+        return;
+    }
+
+    /* Up (nav_flags[1] = 0x7207DD). */
+    if (g->nav_flags[1] != 0) {
+        menu = *g->menu_current;
+        item = menu + (size_t)m171_rd32(menu, 4u) * 0x3Cu;
+        *g->nav_latch = 1;
+        if (item[0x64] == 1u) {
+            uint8_t *opt = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            uint32_t fn = m171_rd32(opt, 0x19Cu);
+            if (fn != 0u)
+                ops->call_cb(fn, opt);
+        }
+        menu = *g->menu_current;
+        if ((int32_t)m171_rd32(menu, 0u) > 0) {
+            int32_t s = (int32_t)m171_rd32(menu, 4u) - 1;
+            if (s < 0)
+                s = (int32_t)m171_rd32(menu, 0u) - 1;
+            m171_wr32(menu, 4u, (uint32_t)s);
+        }
+    }
+
+    /* Down (nav_flags[2] = 0x7207DE or nav_flags[5] = 0x7207E1). */
+    if (g->nav_flags[2] != 0 || g->nav_flags[5] != 0) {
+        menu = *g->menu_current;
+        item = menu + (size_t)m171_rd32(menu, 4u) * 0x3Cu;
+        *g->nav_latch = 1;
+        if (item[0x64] == 1u) {
+            uint8_t *opt = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            uint32_t fn = m171_rd32(opt, 0x19Cu);
+            if (fn != 0u)
+                ops->call_cb(fn, opt);
+        }
+        menu = *g->menu_current;
+        if ((int32_t)m171_rd32(menu, 0u) > 0) {
+            int32_t s = (int32_t)m171_rd32(menu, 4u) + 1;
+            if (s >= (int32_t)m171_rd32(menu, 0u))
+                s = 0;
+            m171_wr32(menu, 4u, (uint32_t)s);
+        }
+    }
+
+    if (*g->menu_current != NULL)
+        sel_snap = (int32_t)m171_rd32(*g->menu_current, 4u);
+
+    /* Left (nav_flags[3] = 0x7207DF). */
+    if (g->nav_flags[3] != 0) {
+        *g->nav_latch = 1;
+        item = *g->menu_current + (size_t)sel_snap * 0x3Cu;
+        if (item[0x64] == 1u) {
+            uint8_t *opt = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (opt != NULL) {
+                int32_t osel = (int32_t)m171_rd32(opt, 4u);
+                uint32_t fn;
+                if (osel > 0)
+                    m171_wr32(opt, 4u, (uint32_t)(osel - 1));
+                fn = m171_rd32(opt, 0x198u);
+                if (fn != 0u)
+                    ops->call_cb(fn, opt);
+            }
+        } else if (item[0x64] == 2u) {
+            uint8_t *sl = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (sl != NULL) {
+                int32_t v = (int32_t)m171_rd32(sl, 0x0Cu) - (int32_t)m171_rd32(sl, 8u);
+                int32_t mn = (int32_t)m171_rd32(sl, 0u);
+                uint32_t fn;
+                if (v < mn)
+                    v = mn;
+                m171_wr32(sl, 0x0Cu, (uint32_t)v);
+                fn = m171_rd32(sl, 0x10u);
+                if (fn != 0u)
+                    ops->call_cb(fn, sl);
+            }
+        }
+    }
+
+    /* Right (nav_flags[4] = 0x7207E0). */
+    if (g->nav_flags[4] != 0) {
+        *g->nav_latch = 1;
+        item = *g->menu_current + (size_t)sel_snap * 0x3Cu;
+        if (item[0x64] == 1u) {
+            uint8_t *opt = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (opt != NULL) {
+                int32_t ocnt = (int32_t)m171_rd32(opt, 0u);
+                int32_t osel = (int32_t)m171_rd32(opt, 4u);
+                uint32_t fn;
+                if (osel < ocnt - 1)
+                    m171_wr32(opt, 4u, (uint32_t)(osel + 1));
+                fn = m171_rd32(opt, 0x198u);
+                if (fn != 0u)
+                    ops->call_cb(fn, opt);
+            }
+        } else if (item[0x64] == 2u) {
+            uint8_t *sl = (uint8_t *)(uintptr_t)m171_rd32(item, 0x68u);
+            if (sl != NULL) {
+                int32_t v = (int32_t)m171_rd32(sl, 0x0Cu) + (int32_t)m171_rd32(sl, 8u);
+                int32_t mx = (int32_t)m171_rd32(sl, 4u);
+                uint32_t fn;
+                if (v > mx)
+                    v = mx;
+                m171_wr32(sl, 0x0Cu, (uint32_t)v);
+                fn = m171_rd32(sl, 0x10u);
+                if (fn != 0u)
+                    ops->call_cb(fn, sl);
+            }
+        }
+    }
+
+    /* Confirm (nav_flags[6] = 0x7207E2). */
+    if (g->nav_flags[6] != 0) {
+        uint32_t fn, sub;
+        *g->nav_latch = 1;
+        item = *g->menu_current + (size_t)sel_snap * 0x3Cu;
+        fn = m171_rd32(item, 0x70u);
+        sub = m171_rd32(item, 0x6Cu);
+        if (sub != 0u)
+            *g->menu_current = (uint8_t *)(uintptr_t)sub;
+        if (fn != 0u)
+            ops->call_cb(fn, item);
+    }
+}
+
+/* Shared local sprite packet builders (0x4D48D8..0x4D4D14) for particles_draw
+ * (0x4320C0) and future World-FX drawers. */
+static void ow_sprite_pkt_init_kind5(uint8_t pkt[0x74])
+{
+    memset(pkt, 0, 0x74u);
+    pkt[0x00] = 0x04u;
+    pkt[0x01] = 0x01u;
+    pkt[0x02] = 0x1Du;
+    pkt[0x03] = 0x0Bu;
+    m172_wr16(pkt, 0x36u, 0x1784u);
+    pkt[0x3A] = 0x3Fu;
+    pkt[0x3F] = 0x2Eu; /* 0x4D48D8 case 5 (0x2C) | 0x4D4B30(1) (0x02) */
+}
+
+static void ow_sprite_pkt_set_alpha(uint8_t pkt[0x74], int32_t alpha)
+{
+    uint32_t flag = (alpha >= 100) ? 1u : 0u;
+    uint32_t val = (uint32_t)((alpha >= 100) ? (alpha - 100) : alpha);
+    uint16_t w;
+    pkt[0x38] = (uint8_t)((pkt[0x38] & 0xBFu) | ((flag & 1u) << 6));
+    w = m172_rd16(pkt, 0x38u);
+    w = (uint16_t)((w & 0xE07Fu) | ((val & 0x3Fu) << 7));
+    m172_wr16(pkt, 0x38u, w);
+}
+
+static void ow_sprite_pkt_set_rgb0(uint8_t pkt[0x74], uint8_t r, uint8_t g, uint8_t b)
+{
+    pkt[0x3C] = r;
+    pkt[0x3D] = g;
+    pkt[0x3E] = b;
+}
+
+static void ow_sprite_pkt_set_uv(uint8_t pkt[0x74], int idx, uint16_t u, uint16_t v)
+{
+    size_t off = 0x40u + (size_t)idx * 4u;
+    m172_wr16(pkt, off, u);
+    m172_wr16(pkt, off + 2u, v);
+}
+
+static void ow_sprite_pkt_set_uv_rect(uint8_t pkt[0x74],
+                                      uint16_t u, uint16_t v,
+                                      uint16_t du, uint16_t dv)
+{
+    ow_sprite_pkt_set_uv(pkt, 0, u, v);
+    ow_sprite_pkt_set_uv(pkt, 1, (uint16_t)(u + du), v);
+    ow_sprite_pkt_set_uv(pkt, 2, (uint16_t)(u + du), (uint16_t)(v + dv));
+    ow_sprite_pkt_set_uv(pkt, 3, u, (uint16_t)(v + dv));
+}
+
+static void ow_sprite_pkt_set_tex(uint8_t pkt[0x74], uint16_t tex_id)
+{
+    m172_wr16(pkt, 0x50u, tex_id);
+}
+
+static void ow_sprite_pkt_set_vec(uint8_t pkt[0x74], int idx,
+                                  int32_t x, int32_t y, int32_t z)
+{
+    size_t off = 4u + (size_t)idx * 12u;
+    m171_wr32(pkt, off, (uint32_t)x);
+    m171_wr32(pkt, off + 4u, (uint32_t)y);
+    m171_wr32(pkt, off + 8u, (uint32_t)z);
+}
+
+static void ow_sprite_pkt_set_mode(uint8_t pkt[0x74], uint8_t mode)
+{
+    if (mode == 0u) {
+        pkt[0x36] &= 0xF8u;
+        pkt[0x38] &= 0xFEu;
+    } else if (mode == 2u) {
+        pkt[0x36] = (uint8_t)((pkt[0x36] & 0xF8u) | 1u);
+        pkt[0x38] |= 1u;
+    } else {
+        pkt[0x36] = (uint8_t)((pkt[0x36] & 0xF8u) | 1u);
+        pkt[0x38] &= 0xFEu;
+    }
+}
+
+static int32_t m173_sar3(int32_t v)
+{
+    return (v < 0) ? (int32_t)(~((uint32_t)(~v) >> 3)) : (int32_t)((uint32_t)v >> 3);
+}
+
+/* particles_draw (0x4320C0). */
+void ow_particles_draw(int32_t render_ctx, const uint8_t *slots,
+                       const ow_sound_ops *ops)
+{
+    uint8_t pkt[0x74];
+    int i;
+
+    ow_sprite_pkt_init_kind5(pkt);
+    for (i = 0; i < 100; i++) {
+        const uint8_t *p = slots + (size_t)i * 0x30u;
+        const uint8_t *desc, *f;
+        int32_t px, py, pz, v0x, v0y, v0z;
+        int32_t sz;
+        int is_beam;
+
+        if (p[0] == 0)
+            continue;
+        desc = (const uint8_t *)(uintptr_t)m171_rd32(p, 0x0Cu);
+        px = (int32_t)m171_rd32(p, 0x10u);
+        py = (int32_t)m171_rd32(p, 0x14u);
+        pz = (int32_t)m171_rd32(p, 0x18u);
+
+        if (p[1] != 0) {
+            /* Original quirk at 0x43232E..0x432353: adds p->x ([p+0x10]) to
+             * all three parent coordinates. Preserve for exact parity. */
+            const uint8_t *parent = (const uint8_t *)(uintptr_t)m171_rd32(p, 0x28u);
+            v0x = (int32_t)m171_rd32(parent, 0u) + px;
+            v0y = (int32_t)m171_rd32(parent, 4u) + px;
+            v0z = (int32_t)m171_rd32(parent, 8u) + px;
+        } else {
+            v0x = px;
+            v0y = py;
+            v0z = pz;
+        }
+
+        ow_sprite_pkt_set_alpha(pkt, (int32_t)m171_rd32(desc, 8u));
+        if (desc[0x12] != 0)
+            ow_sprite_pkt_set_rgb0(pkt, desc[0x0F], desc[0x10], desc[0x11]);
+        else
+            ow_sprite_pkt_set_rgb0(pkt, 0xFFu, 0xFFu, 0xFFu);
+
+        f = (const uint8_t *)(uintptr_t)m171_rd32(desc, 0u)
+            + (ptrdiff_t)((int32_t)(int8_t)p[0x0A] * 8);
+        is_beam = ((int8_t)desc[0x0C] == 1);
+        if (!is_beam) {
+            ow_sprite_pkt_set_uv_rect(pkt, f[0], f[1], f[2], f[3]);
+        } else {
+            uint16_t u0 = f[0], v0 = f[1];
+            uint16_t u1 = (uint16_t)(f[0] + f[2]);
+            uint16_t v1 = (uint16_t)(f[1] + f[3]);
+            ow_sprite_pkt_set_uv(pkt, 2, u0, v0);
+            ow_sprite_pkt_set_uv(pkt, 3, u1, v0);
+            ow_sprite_pkt_set_uv(pkt, 0, u1, v1);
+            ow_sprite_pkt_set_uv(pkt, 1, u0, v1);
+        }
+        ow_sprite_pkt_set_tex(pkt, m172_rd16(f, 4u));
+        ow_sprite_pkt_set_vec(pkt, 0, v0x, v0y, v0z);
+
+        sz = (int32_t)(uint16_t)m172_rd16(p, 4u);
+        if (is_beam) {
+            int32_t hscale = (int32_t)(int16_t)m172_rd16(desc, 0x14u);
+            int32_t beam_h = m173_sar3(hscale * sz);
+            ow_sprite_pkt_set_mode(pkt, 2u);
+            ow_sprite_pkt_set_vec(pkt, 1, px, py, pz + beam_h);
+            ow_sprite_pkt_set_vec(pkt, 2, sz, 0, 0);
+        } else {
+            ow_sprite_pkt_set_mode(pkt, 0u);
+            ow_sprite_pkt_set_vec(pkt, 1, sz, sz, 0);
+        }
+
+        (void)snd_call(ops, 0x4D4E18u, render_ctx, (int32_t)(uintptr_t)pkt, 0);
+    }
+}

@@ -497,6 +497,17 @@
         extern ow_hud_overlay_draw_win32 : proc
         extern ow_binding_key_code_win32 : proc
         extern ow_mission_hotkeys_poll_win32 : proc
+        extern ow_view_scale_set_4c576c_win32 : proc
+        extern ow_view_center_set_4c56b0_win32 : proc
+        extern ow_view_frustum_init_4e0d04_win32 : proc
+        extern ow_view_zoom_4e11b0_win32 : proc
+        extern ow_view_setup_4e1498_win32 : proc
+        extern ow_view_transform_4e1750_win32 : proc
+        extern ow_input_consume_key_win32 : proc
+        extern ow_mission_menu_draw_win32 : proc
+        extern ow_mission_menu_input_win32 : proc
+        extern ow_mission_menu_update_win32 : proc
+        extern ow_particles_draw_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4516,6 +4527,41 @@ endm
         reg_thunk ow_hook_hud_overlay_draw_, ow_hud_overlay_draw_win32
         reg_thunk ow_hook_binding_key_code_, ow_binding_key_code_win32
         reg_thunk ow_hook_mission_hotkeys_poll_, ow_mission_hotkeys_poll_win32
+        reg_thunk ow_hook_view_scale_set_4c576c_, ow_view_scale_set_4c576c_win32
+        reg_thunk ow_hook_view_center_set_4c56b0_, ow_view_center_set_4c56b0_win32
+        reg_thunk ow_hook_view_zoom_4e11b0_, ow_view_zoom_4e11b0_win32
+        reg_thunk ow_hook_view_transform_4e1750_, ow_view_transform_4e1750_win32
+        reg_thunk ow_hook_input_consume_key_, ow_input_consume_key_win32
+        reg_thunk ow_hook_mission_menu_draw_, ow_mission_menu_draw_win32
+        reg_thunk ow_hook_mission_menu_input_, ow_mission_menu_input_win32
+        reg_thunk ow_hook_mission_menu_update_, ow_mission_menu_update_win32
+        reg_thunk ow_hook_particles_draw_, ow_particles_draw_win32
+
+        public ow_hook_view_frustum_init_4e0d04_
+ow_hook_view_frustum_init_4e0d04_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        lea     edx, [esp+16]
+        call    ow_view_frustum_init_4e0d04_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     24
+ow_hook_view_frustum_init_4e0d04_ endp
+
+        public ow_hook_view_setup_4e1498_
+ow_hook_view_setup_4e1498_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        lea     edx, [esp+16]
+        call    ow_view_setup_4e1498_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     24
+ow_hook_view_setup_4e1498_ endp
 
         public ow_hook_text_draw_
 ow_hook_text_draw_ proc near

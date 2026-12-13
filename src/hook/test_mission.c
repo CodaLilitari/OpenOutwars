@@ -350,6 +350,7 @@ static void snd124_cases(void);
 static void snd171_cases(void);
 static void cleanup171_cases(void);
 static void mission172_cases(void);
+static void mission173_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2370,6 +2371,7 @@ int main(int argc, char **argv)
     snd171_cases();
     cleanup171_cases();
     mission172_cases();
+    mission173_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -10697,5 +10699,486 @@ static void mission172_cases(void)
         m172_reset();
         ow_mission_hotkeys_poll(1, &g, &m172_ops);
         expect_i("hk172 gate clear", m172_n, 10);
+    }
+}
+
+/* ---- Batch 173 unit tests ---- */
+static int m173_n;
+static uint32_t m173_vas[128];
+static ow_cb_args m173_args[128];
+static uint8_t m173_input_st[256];
+static uint8_t m173_consume_st[256];
+static int32_t m173_net;
+static int32_t m173_cd_avail;
+static int32_t m173_cd_mode_ret;
+static uint32_t m173_cd_pos_ret;
+static uint8_t m173_world[0x3C00];
+static int m173_cb_n;
+static uint32_t m173_cb_fn[8];
+static uint8_t *m173_cb_arg[8];
+static int m173_str_n;
+static uint32_t m173_str_ids[16];
+static uint8_t m173_pkts[4][0x74];
+static int m173_pkt_n;
+
+static void m173_reset(void)
+{
+    m173_n = 0;
+    m173_cb_n = 0;
+    m173_str_n = 0;
+    m173_pkt_n = 0;
+    memset(m173_vas, 0, sizeof m173_vas);
+    memset(m173_args, 0, sizeof m173_args);
+    memset(m173_input_st, 0, sizeof m173_input_st);
+    memset(m173_consume_st, 0, sizeof m173_consume_st);
+    memset(m173_world, 0, sizeof m173_world);
+    memset(m173_pkts, 0, sizeof m173_pkts);
+}
+
+static int32_t m173_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m173_n < 128) {
+        m173_vas[m173_n] = va;
+        m173_args[m173_n] = *a;
+    }
+    m173_n++;
+    if (va == 0x4ED774u) {
+        const char *s = (const char *)(uintptr_t)a->edx;
+        return (int32_t)strlen(s) * 8;
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4CDC84u)
+        return m173_input_st[a->eax & 0xFF];
+    if (va == 0x4DD0DCu) {
+        uint8_t k = (uint8_t)(a->eax & 0xFF);
+        if (m173_consume_st[k]) {
+            m173_consume_st[k] = 0;
+            return 1;
+        }
+        return 0;
+    }
+    if (va == 0x4843D4u)
+        return (int32_t)(uintptr_t)m173_world;
+    if (va == 0x455578u)
+        return m173_net;
+    if (va == 0x4B629Cu)
+        return m173_cd_avail;
+    if (va == 0x4F8654u) {
+        int32_t *out = (int32_t *)(uintptr_t)a->edx;
+        *out = m173_cd_mode_ret;
+        return 0;
+    }
+    if (va == 0x4F96B4u) {
+        uint32_t *out = (uint32_t *)(uintptr_t)a->edx;
+        *out = m173_cd_pos_ret;
+        return 0;
+    }
+    if (va == 0x4D4E18u) {
+        if (m173_pkt_n < 4)
+            memcpy(m173_pkts[m173_pkt_n], (const void *)(uintptr_t)a->edx, 0x74);
+        m173_pkt_n++;
+        return 0;
+    }
+    return 0;
+}
+
+static int32_t m173_fmt_int(char *buf, const char *fmt, int32_t val)
+{
+    return (int32_t)sprintf(buf, fmt, val);
+}
+
+static void m173_load_str(uint32_t id, char *buf, int32_t size)
+{
+    if (m173_str_n < 16)
+        m173_str_ids[m173_str_n] = id;
+    m173_str_n++;
+    if (size > 0)
+        sprintf(buf, "S%u", (unsigned)id);
+}
+
+static void m173_cb(uint32_t fn, uint8_t *arg)
+{
+    if (m173_cb_n < 8) {
+        m173_cb_fn[m173_cb_n] = fn;
+        m173_cb_arg[m173_cb_n] = arg;
+    }
+    m173_cb_n++;
+}
+
+static const ow_sound_ops m173_sops = { m173_call_regs };
+static const ow_mission_menu_draw_ops m173_dops = { m173_call_regs, m173_fmt_int };
+static const ow_mission_menu_update_ops m173_uops = {
+    m173_call_regs, m173_load_str, m173_cb
+};
+
+static void mission173_cases(void)
+{
+    /* 1. input_consume_key (0x4DD0DC) */
+    {
+        int32_t active = 0;
+        uint8_t keys[256];
+        memset(keys, 0, sizeof keys);
+        keys[0x1E] = 1;
+        expect_i("ick173 inactive", (int32_t)ow_input_consume_key(0x1E, &active, keys), 0);
+        expect_i("ick173 inactive kept", keys[0x1E], 1);
+        active = 1;
+        expect_i("ick173 miss", (int32_t)ow_input_consume_key(0x1F, &active, keys), 0);
+        expect_i("ick173 hit hi bits",
+                 (int32_t)ow_input_consume_key(0xABCD001Eu, &active, keys), 1);
+        expect_i("ick173 cleared", keys[0x1E], 0);
+        expect_i("ick173 second miss", (int32_t)ow_input_consume_key(0x1E, &active, keys), 0);
+    }
+
+    /* 2. mission_menu_draw (0x46CC74) */
+    {
+        int32_t m_active = 0, mx = 20, my = 80, mh = 24;
+        uint8_t style[0x50];
+        uint8_t menu[0x200];
+        uint8_t opt[0x1B0];
+        uint8_t sl[0x20];
+        uint8_t *cur = menu;
+        static const char dots6[6] = { ' ', 0, '.', 0, ' ', 0 };
+        ow_mission_menu_draw_globals dg;
+        int i, td_cnt = 0, dot_cnt = 0, found_sel_yellow = 0, found_slider = 0;
+
+        memset(style, 0, sizeof style);
+        memset(menu, 0, sizeof menu);
+        memset(opt, 0, sizeof opt);
+        memset(sl, 0, sizeof sl);
+        dg.menu_active = &m_active; dg.menu_current = &cur;
+        dg.menu_x = &mx; dg.menu_y = &my; dg.menu_item_h = &mh;
+        dg.style = style; dg.dots6 = dots6; dg.fmt_int = "%i";
+
+        /* Closed -> 0 calls */
+        m173_reset();
+        ow_mission_menu_draw(&dg, &m173_dops);
+        expect_i("mmd173 closed", m173_n, 0);
+
+        /* Active but NULL cur -> 0 calls */
+        m_active = 1; cur = NULL;
+        ow_mission_menu_draw(&dg, &m173_dops);
+        expect_i("mmd173 null cur", m173_n, 0);
+
+        /* Open with 3 items: kind 0, kind 1 (selected), kind 2 (slider) */
+        cur = menu;
+        m172_t_wr32(menu, 0x00, 3u); /* count */
+        m172_t_wr32(menu, 0x04, 1u); /* sel = 1 */
+        strcpy((char *)(menu + 0x10), "PAUSE");
+        strcpy((char *)(menu + 0x3C), "Resume");
+        menu[0x64] = 0;
+        strcpy((char *)(menu + 0x3C + 0x3C), "Fog");
+        menu[0x3C + 0x64] = 1;
+        m172_t_wr32(menu + 0x3C, 0x68, (uint32_t)(uintptr_t)opt);
+        m172_t_wr32(opt, 0x00, 2u);
+        m172_t_wr32(opt, 0x04, 1u);
+        strcpy((char *)(opt + 8 + 0x28), "On");
+        strcpy((char *)(menu + 2 * 0x3C + 0x3C), "Vol");
+        menu[2 * 0x3C + 0x64] = 2;
+        m172_t_wr32(menu + 2 * 0x3C, 0x68, (uint32_t)(uintptr_t)sl);
+        m172_t_wr32(sl, 0x0C, 75u);
+
+        m173_reset();
+        ow_mission_menu_draw(&dg, &m173_dops);
+        for (i = 0; i < m173_n; i++) {
+            if (m173_vas[i] == 0x4ED8B4u && m173_args[i].edx == 0xFF
+                && m173_args[i].ebx == 0xFF && m173_args[i].ecx == 0)
+                found_sel_yellow = 1;
+            if (m173_vas[i] == 0x4ECE34u) {
+                const char *s = (const char *)(uintptr_t)m173_args[i].edx;
+                td_cnt++;
+                if (strcmp(s, ".") == 0)
+                    dot_cnt++;
+                if (strcmp(s, "75") == 0) {
+                    found_slider = 1;
+                    /* right-aligned: 640 - (2*8 + 20) = 604; y = 80 + 24 + 24 = 128 */
+                    expect_i("mmd173 slider x", m173_args[i].ebx, 604);
+                    expect_i("mmd173 slider y", m173_args[i].ecx, 128);
+                }
+            }
+        }
+        expect_i("mmd173 sel yellow", found_sel_yellow, 1);
+        expect_i("mmd173 slider drawn", found_slider, 1);
+        expect_i("mmd173 dot leaders", dot_cnt > 10, 1);
+        expect_i("mmd173 text_draws", td_cnt > 16, 1);
+    }
+
+    /* 3. mission_menu_input (0x46CFF4) */
+    {
+        uint8_t nav[7], keys[17], fog_opt_buf[0x20], hk_menu[0x20];
+        uint8_t *fog_opt = fog_opt_buf, *cur_menu = NULL;
+        int32_t fog_latch = 1, fog_state = 0, taunts[10];
+        int32_t m_active = 0, st800 = 0;
+        ow_mission_menu_input_globals ig;
+        int i, saw_fog = 0, saw_taunt0 = 0, saw_flush = 0;
+
+        memset(nav, 0, sizeof nav);
+        memset(fog_opt_buf, 0, sizeof fog_opt_buf);
+        memset(hk_menu, 0, sizeof hk_menu);
+        for (i = 0; i < 17; i++)
+            keys[i] = (uint8_t)(0x10 + i);
+        for (i = 0; i < 10; i++)
+            taunts[i] = 1;
+        ig.nav_flags = nav; ig.keys = keys; ig.fog_latch = &fog_latch;
+        ig.fog_opt = &fog_opt; ig.fog_state = &fog_state;
+        ig.taunt_latches = taunts; ig.menu_active = &m_active;
+        ig.menu_current = &cur_menu; ig.menu_hotkey = hk_menu;
+        ig.menu_state_800 = &st800;
+
+        m173_reset();
+        m173_net = 1;
+        m173_world[0x3BAA] = 1;
+        m173_input_st[0x14] = 1;
+        m173_input_st[0x5F] = 1;
+        m173_consume_st[keys[0]] = 1;  /* fog */
+        m173_consume_st[keys[1]] = 1;  /* shortcut 46D458 */
+        m173_consume_st[keys[16]] = 1; /* taunt 0 */
+        m173_consume_st[keys[3]] = 1;  /* hotkey menu */
+        m172_t_wr32(hk_menu, 4, 9u);
+
+        expect_i("mmi173 ret", ow_mission_menu_input(&ig, &m173_sops), 0);
+        expect_i("mmi173 nav0", nav[0], 1);
+        expect_i("mmi173 fog toggled", fog_state, 1);
+        expect_i("mmi173 fog latch0", fog_latch, 0);
+        expect_i("mmi173 taunt9 latch0", taunts[9], 0);
+        expect_i("mmi173 hk active", m_active, 1);
+        expect_i("mmi173 hk cur", cur_menu == hk_menu, 1);
+        expect_i("mmi173 hk sel0", (int32_t)m172_t_rd32(hk_menu, 4), 0);
+        for (i = 0; i < m173_n; i++) {
+            if (m173_vas[i] == 0x4E7DB4u && m173_args[i].eax == 1) saw_fog = 1;
+            if (m173_vas[i] == 0x457488u && m173_args[i].eax == 0) saw_taunt0 = 1;
+            if (m173_vas[i] == 0x4CDC24u) saw_flush = 1;
+        }
+        expect_i("mmi173 fog set 1", saw_fog, 1);
+        expect_i("mmi173 taunt 0", saw_taunt0, 1);
+        expect_i("mmi173 flush", saw_flush, 1);
+
+        /* Fog latch resets when fog key not consumed */
+        m173_reset();
+        m173_net = 0;
+        m_active = 0;
+        (void)ow_mission_menu_input(&ig, &m173_sops);
+        expect_i("mmi173 fog latch reset", fog_latch, 1);
+    }
+
+    /* 4. mission_menu_update (0x46C698) */
+    {
+        uint8_t nav[7];
+        int32_t m_active = 0, esc_ready = 1, st800 = 1, nav_latch = 0;
+        int32_t cd_was = 0, was_open = 0, need_init = 1;
+        int32_t cd_mode = 0, trk_saved = 0, trk_cur = 0;
+        uint32_t cb_slot = 0;
+        int32_t music_mgr = 0x1111, sound_mgr = 0x2222;
+        uint8_t menu_main[0x200], old_menu[0x80], sub_menu[0x80];
+        uint8_t audio_menu[0x290], tpl_cd[0x290], tpl_nocd[0x290];
+        uint8_t cd_b8[0x20], cd_dev[0x20];
+        uint8_t opt[0x1B0], sl[0x20];
+        uint8_t *cur = old_menu;
+        ow_mission_menu_update_globals ug;
+
+        memset(nav, 0, sizeof nav);
+        memset(menu_main, 0, sizeof menu_main);
+        memset(old_menu, 0, sizeof old_menu);
+        memset(sub_menu, 0, sizeof sub_menu);
+        memset(audio_menu, 0, sizeof audio_menu);
+        memset(tpl_cd, 0, sizeof tpl_cd);
+        memset(tpl_nocd, 0, sizeof tpl_nocd);
+        memset(opt, 0, sizeof opt);
+        memset(sl, 0, sizeof sl);
+
+        m172_t_wr32(tpl_cd, 0x00, 1u);
+        m172_t_wr32(tpl_cd, 0x0C, 501u);
+        m172_t_wr32(tpl_cd, 0x38, 502u);
+        m172_t_wr32(tpl_nocd, 0x00, 1u);
+        m172_t_wr32(tpl_nocd, 0x0C, 601u);
+        m172_t_wr32(tpl_nocd, 0x38, 602u);
+
+        /* Setup menu_main with 2 items: item 0 = option, item 1 = slider + submenu/cb */
+        m172_t_wr32(menu_main, 0x00, 2u);
+        m172_t_wr32(menu_main, 0x04, 0u);
+        menu_main[0x64] = 1;
+        m172_t_wr32(menu_main, 0x68, (uint32_t)(uintptr_t)opt);
+        m172_t_wr32(opt, 0x00, 3u);
+        m172_t_wr32(opt, 0x04, 1u);
+        m172_t_wr32(opt, 0x198, 0x12340001u);
+        m172_t_wr32(opt, 0x19C, 0x12340002u);
+
+        menu_main[0x3C + 0x64] = 2;
+        m172_t_wr32(menu_main + 0x3C, 0x68, (uint32_t)(uintptr_t)sl);
+        m172_t_wr32(menu_main + 0x3C, 0x6C, (uint32_t)(uintptr_t)sub_menu);
+        m172_t_wr32(menu_main + 0x3C, 0x70, 0x12340004u);
+        m172_t_wr32(sl, 0x00, 0u);   /* min */
+        m172_t_wr32(sl, 0x04, 100u); /* max */
+        m172_t_wr32(sl, 0x08, 10u);  /* step */
+        m172_t_wr32(sl, 0x0C, 95u);  /* val */
+        m172_t_wr32(sl, 0x10, 0x12340003u);
+
+        ug.nav_flags = nav; ug.menu_active = &m_active; ug.esc_ready = &esc_ready;
+        ug.menu_state_800 = &st800; ug.nav_latch = &nav_latch;
+        ug.menu_current = &cur; ug.menu_main = menu_main;
+        ug.cd_was_playing = &cd_was; ug.menu_was_open = &was_open;
+        ug.menu_need_init = &need_init; ug.cd_mode_out = &cd_mode;
+        ug.cd_track_saved = &trk_saved; ug.cd_track_cur = &trk_cur;
+        ug.audio_cb_slot = &cb_slot; ug.audio_menu = audio_menu;
+        ug.tpl_cd = tpl_cd; ug.tpl_nocd = tpl_nocd;
+        ug.music_mgr = &music_mgr; ug.cd_obj_b8 = cd_b8;
+        ug.cd_dev = cd_dev; ug.sound_mgr = &sound_mgr;
+
+        /* Closed Mik01 path */
+        m173_reset(); m173_net = 0; need_init = 0;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 closed need_init", need_init, 1);
+        expect_i("mmu173 closed 1 call", m173_n, 1);
+
+        /* ESC opens menu, zeroes old->sel, runs CD-avail init + pauses CD + deactivates sound */
+        m173_reset();
+        m172_t_wr32(old_menu, 4, 5u);
+        m173_cd_avail = 1;
+        m173_cd_mode_ret = 0x20E;
+        m173_cd_pos_ret = 0x1204u;
+        nav[0] = 1;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 opened", m_active, 1);
+        expect_i("mmu173 esc latched", esc_ready, 0);
+        expect_i("mmu173 old sel zeroed", (int32_t)m172_t_rd32(old_menu, 4), 0);
+        expect_i("mmu173 cur main", cur == menu_main, 1);
+        expect_i("mmu173 cd cb slot", (int32_t)cb_slot, 0x46DA2C);
+        expect_i("mmu173 cd paused", cd_was, 1);
+        expect_i("mmu173 trk saved", trk_saved, 4);
+        expect_i("mmu173 str loaded", m173_str_n, 2);
+        expect_i("mmu173 was_open", was_open, 1);
+
+        /* Right on option item 0: increments opt sel 1->2, calls opt+0x198 */
+        m173_reset(); nav[0] = 0; nav[4] = 1;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 esc released", esc_ready, 1);
+        expect_i("mmu173 opt sel inc", (int32_t)m172_t_rd32(opt, 4), 2);
+        expect_i("mmu173 opt change cb", (int32_t)m173_cb_fn[0], 0x12340001);
+        expect_i("mmu173 nav latched", nav_latch, 1);
+
+        /* Release nav clears latch */
+        nav[4] = 0;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 nav unlatched", nav_latch, 0);
+
+        /* Down moves sel 0->1 and fires opt+0x19C leave cb; simultaneous right clamps slider 95+10->100 */
+        m173_reset(); nav[2] = 1; nav[4] = 1;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 sel down", (int32_t)m172_t_rd32(menu_main, 4), 1);
+        expect_i("mmu173 slider clamped", (int32_t)m172_t_rd32(sl, 0x0C), 100);
+        expect_i("mmu173 leave cb", (int32_t)m173_cb_fn[0], 0x12340002);
+        expect_i("mmu173 slider cb", (int32_t)m173_cb_fn[1], 0x12340003);
+
+        /* Release nav, then confirm switches menu_current -> sub_menu and calls item+0x70(item) */
+        nav[2] = 0; nav[4] = 0;
+        ow_mission_menu_update(&ug, &m173_uops);
+        m173_reset(); nav[6] = 1;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 confirm sub", cur == sub_menu, 1);
+        expect_i("mmu173 confirm cb", (int32_t)m173_cb_fn[0], 0x12340004);
+        expect_i("mmu173 confirm arg", m173_cb_arg[0] == menu_main + 0x3C, 1);
+
+        /* ESC closes menu, resumes CD (same track) and activates sound */
+        m173_reset(); nav[6] = 0; nav[0] = 1;
+        ow_mission_menu_update(&ug, &m173_uops);
+        expect_i("mmu173 closed", m_active, 0);
+        expect_i("mmu173 was_open0", was_open, 0);
+        expect_i("mmu173 cd resumed", cd_was, 0);
+        expect_i("mmu173 resume cmd", (int32_t)m173_vas[1], 0x4F86C4);
+        expect_i("mmu173 resume arg3", m173_args[1].edx, 3);
+        expect_i("mmu173 snd act", (int32_t)m173_vas[3], 0x4D03D4);
+    }
+
+    /* 5. particles_draw (0x4320C0) billboard, beam, tint, alpha>=100, parent-offset quirk */
+    {
+        uint8_t slots[100 * 0x30];
+        uint8_t desc_bb[0x20], desc_bm[0x20];
+        uint8_t frames[16];
+        int32_t parent_pos[3] = { 1000, 2000, 3000 };
+
+        memset(slots, 0, sizeof slots);
+        memset(desc_bb, 0, sizeof desc_bb);
+        memset(desc_bm, 0, sizeof desc_bm);
+        memset(frames, 0, sizeof frames);
+
+        /* Frame 0 (billboard): u=10, v=20, du=30, dv=40, tex=0x1234 */
+        frames[0] = 10; frames[1] = 20; frames[2] = 30; frames[3] = 40;
+        m172_t_wr16(frames, 4, 0x1234u);
+        /* Frame 1 (beam): u=4, v=8, du=12, dv=16, tex=0x5678 */
+        frames[8] = 4; frames[9] = 8; frames[10] = 12; frames[11] = 16;
+        m172_t_wr16(frames + 8, 4, 0x5678u);
+
+        /* Billboard desc: alpha=45 (<100), tint=0 -> white */
+        m172_t_wr32(desc_bb, 0x00, (uint32_t)(uintptr_t)frames);
+        m172_t_wr32(desc_bb, 0x08, 45u);
+        desc_bb[0x0C] = 0;
+        desc_bb[0x12] = 0;
+
+        /* Beam desc: alpha=125 (>=100 -> flag=1, val=25), tint=1 (11,22,33), hscale=-16 */
+        m172_t_wr32(desc_bm, 0x00, (uint32_t)(uintptr_t)frames);
+        m172_t_wr32(desc_bm, 0x08, 125u);
+        desc_bm[0x0C] = 1;
+        desc_bm[0x0F] = 11; desc_bm[0x10] = 22; desc_bm[0x11] = 33;
+        desc_bm[0x12] = 1;
+        m172_t_wr16(desc_bm, 0x14, (uint16_t)(int16_t)-16);
+
+        /* Slot 0: active billboard, p[1]=0 */
+        slots[0] = 1; slots[1] = 0; slots[0x0A] = 0;
+        m172_t_wr16(slots, 4, 64u);
+        m172_t_wr32(slots, 0x0C, (uint32_t)(uintptr_t)desc_bb);
+        m172_t_wr32(slots, 0x10, 100u);
+        m172_t_wr32(slots, 0x14, 200u);
+        m172_t_wr32(slots, 0x18, 300u);
+
+        /* Slot 2: active beam, p[1]=1 (parent quirk: adds p->x=50 to all 3 parent coords!) */
+        slots[2 * 0x30 + 0] = 1; slots[2 * 0x30 + 1] = 1; slots[2 * 0x30 + 0x0A] = 1;
+        m172_t_wr16(slots + 2 * 0x30, 4, 32u);
+        m172_t_wr32(slots + 2 * 0x30, 0x0C, (uint32_t)(uintptr_t)desc_bm);
+        m172_t_wr32(slots + 2 * 0x30, 0x10, 50u);
+        m172_t_wr32(slots + 2 * 0x30, 0x14, 60u);
+        m172_t_wr32(slots + 2 * 0x30, 0x18, 70u);
+        m172_t_wr32(slots + 2 * 0x30, 0x28, (uint32_t)(uintptr_t)parent_pos);
+
+        m173_reset();
+        ow_particles_draw(0x7777, slots, &m173_sops);
+        expect_i("pd173 count", m173_pkt_n, 2);
+        expect_i("pd173 ctx", m173_args[0].eax, 0x7777);
+
+        /* Billboard checks */
+        expect_i("pd173 bb hdr0", m173_pkts[0][0], 0x04);
+        expect_i("pd173 bb hdr2", m173_pkts[0][2], 0x1D);
+        expect_i("pd173 bb hdr3", m173_pkts[0][3], 0x0B);
+        expect_i("pd173 bb 3F", m173_pkts[0][0x3F], 0x2E);
+        expect_i("pd173 bb mode0 36", m173_pkts[0][0x36], 0x80);
+        expect_i("pd173 bb alpha", (m172_t_rd16(m173_pkts[0], 0x38) >> 7) & 0x3F, 45);
+        expect_i("pd173 bb rgb white", m173_pkts[0][0x3C] == 0xFF && m173_pkts[0][0x3E] == 0xFF, 1);
+        expect_i("pd173 bb uv0", m172_t_rd16(m173_pkts[0], 0x40), 10);
+        expect_i("pd173 bb uv2u", m172_t_rd16(m173_pkts[0], 0x48), 40);
+        expect_i("pd173 bb uv2v", m172_t_rd16(m173_pkts[0], 0x4A), 60);
+        expect_i("pd173 bb tex", m172_t_rd16(m173_pkts[0], 0x50), 0x1234);
+        expect_i("pd173 bb v0x", (int32_t)m172_t_rd32(m173_pkts[0], 0x04), 100);
+        expect_i("pd173 bb v1x", (int32_t)m172_t_rd32(m173_pkts[0], 0x10), 64);
+        expect_i("pd173 bb v1y", (int32_t)m172_t_rd32(m173_pkts[0], 0x14), 64);
+
+        /* Beam + parent quirk checks */
+        expect_i("pd173 bm mode2 36", m173_pkts[1][0x36] & 7, 1);
+        expect_i("pd173 bm mode2 38b0", m173_pkts[1][0x38] & 1, 1);
+        expect_i("pd173 bm alpha flag", (m173_pkts[1][0x38] >> 6) & 1, 1);
+        expect_i("pd173 bm alpha val", (m172_t_rd16(m173_pkts[1], 0x38) >> 7) & 0x3F, 25);
+        expect_i("pd173 bm rgb", m173_pkts[1][0x3C] == 11 && m173_pkts[1][0x3D] == 22 && m173_pkts[1][0x3E] == 33, 1);
+        /* Beam UVs: idx0=(16,24), idx1=(4,24), idx2=(4,8), idx3=(16,8) */
+        expect_i("pd173 bm uv0u", m172_t_rd16(m173_pkts[1], 0x40), 16);
+        expect_i("pd173 bm uv0v", m172_t_rd16(m173_pkts[1], 0x42), 24);
+        expect_i("pd173 bm uv2u", m172_t_rd16(m173_pkts[1], 0x48), 4);
+        expect_i("pd173 bm uv2v", m172_t_rd16(m173_pkts[1], 0x4A), 8);
+        expect_i("pd173 bm tex", m172_t_rd16(m173_pkts[1], 0x50), 0x5678);
+        /* Parent quirk: parent[0..2] + p->x (50) */
+        expect_i("pd173 bm quirk v0x", (int32_t)m172_t_rd32(m173_pkts[1], 0x04), 1050);
+        expect_i("pd173 bm quirk v0y", (int32_t)m172_t_rd32(m173_pkts[1], 0x08), 2050);
+        expect_i("pd173 bm quirk v0z", (int32_t)m172_t_rd32(m173_pkts[1], 0x0C), 3050);
+        /* beam_h = (-16 * 32) >> 3 = -64 -> v1z = 70 + (-64) = 6 */
+        expect_i("pd173 bm v1x", (int32_t)m172_t_rd32(m173_pkts[1], 0x10), 50);
+        expect_i("pd173 bm v1z", (int32_t)m172_t_rd32(m173_pkts[1], 0x18), 6);
+        expect_i("pd173 bm v2x", (int32_t)m172_t_rd32(m173_pkts[1], 0x1C), 32);
     }
 }

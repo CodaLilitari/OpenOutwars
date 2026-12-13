@@ -15,6 +15,7 @@ from check_phase2_calls import (
     UI_ENTRIES, check_ui, check_ground,
     CLEANUP171_ENTRIES, CLEANUP171_FIXTURE_ONLY, check_cleanup171,
     MISSION172_ENTRIES, MISSION172_FIXTURE_ONLY, check_mission172,
+    VIEWMENU173_ENTRIES, VIEWMENU173_FIXTURE_ONLY, check_viewmenu173,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -185,6 +186,41 @@ class Mission172Checks(unittest.TestCase):
             check_mission172("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_mission172(self.source, {}, self.rows, {})
+
+
+class ViewMenu173Checks(unittest.TestCase):
+    source = "run173(0); run173(1); VIEWMENU173 VIEWMENUTEST173 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in VIEWMENU173_ENTRIES.items()}
+        self.rows = [
+            f"VIEWMENU173 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in VIEWMENU173_FIXTURE_ONLY)} errors=0000"
+            for a in VIEWMENU173_ENTRIES
+        ] + ["VIEWMENUTEST173 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_viewmenu173("", {}, [], {}))
+        self.assertIn(f"{8 * len(VIEWMENU173_ENTRIES)} cases, "
+                      f"{len(VIEWMENU173_ENTRIES) - len(VIEWMENU173_FIXTURE_ONLY)} entries",
+                      check_viewmenu173(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_viewmenu173(self.source, self.hooks, self.rows, {0x4E1498: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_viewmenu173(self.source, self.hooks,
+                                  [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_viewmenu173(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_viewmenu173("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_viewmenu173(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):

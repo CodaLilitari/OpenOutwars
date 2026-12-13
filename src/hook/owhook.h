@@ -5714,4 +5714,156 @@ void ow_mission_hotkeys_poll(int32_t player_idx,
                              const ow_mission_hotkeys_globals *g,
                              const ow_sound_ops *ops);
 
+/* ---- Batch 173: view transform/setup, pause menu, particles draw ---- */
+
+/* render.c: view_scale_set_4c576c (0x4C576C), view_center_set_4c56b0 (0x4C56B0). */
+typedef struct {
+    int32_t *ix; /* 0xF8D348 / 0xF8D340 */
+    int32_t *iy; /* 0xF8D34C / 0xF8D344 */
+    float *fx;   /* 0xF8D358 / 0xF8D350 */
+    float *fy;   /* 0xF8D35C / 0xF8D354 */
+} ow_view_proj_set_globals;
+
+void ow_view_scale_set_4c576c(int32_t sx, int32_t sy,
+                              const ow_view_proj_set_globals *g,
+                              const ow_render_ops *ops);
+void ow_view_center_set_4c56b0(int32_t cx, int32_t cy,
+                               const ow_view_proj_set_globals *g,
+                               const ow_render_ops *ops);
+
+/* render.c: view_frustum_init_4e0d04 (0x4E0D04), view_zoom_4e11b0 (0x4E11B0),
+ * view_setup_4e1498 (0x4E1498), view_transform_4e1750 (0x4E1750). */
+typedef struct {
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+    float *trig_f;         /* 0x12D7340, 6 floats: r_h, r_v, ch, sh, cv, sv */
+    int32_t *trig_q12;     /* 0x12D7358, 4 ints: c_h, s_h, c_v, s_v */
+} ow_view_frustum_globals;
+
+int32_t ow_view_frustum_init_4e0d04(int32_t index, const int32_t args6[6],
+                                    const ow_view_frustum_globals *g);
+
+typedef struct {
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+} ow_view_zoom_globals;
+
+int32_t ow_view_zoom_4e11b0(int32_t index, int32_t delta,
+                            const ow_view_zoom_globals *g,
+                            const ow_render_ops *ops);
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
+} ow_view_setup_4e1498_ops;
+
+typedef struct {
+    int32_t *max_index;    /* 0x12D7338 */
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+    int32_t *slots;        /* 0x12D6CE0 */
+    uint8_t **root_part;   /* 0x12D6CC4 */
+    uint8_t **cam_parts;   /* 0x12D6CD0 */
+} ow_view_setup_4e1498_globals;
+
+int32_t ow_view_setup_4e1498(int32_t index, const int32_t args6[6],
+                             const ow_view_setup_4e1498_globals *g,
+                             const ow_view_setup_4e1498_ops *ops);
+
+typedef struct {
+    uint8_t **cam_parts;   /* 0x12D6CD0 */
+    const int32_t *slots;  /* 0x12D6CE0 */
+    const uint8_t *views;  /* 0x12D6D6C, stride 0x94 */
+    int32_t *scale_mat;    /* 0x12D6C94 */
+    int32_t *saved_pos;    /* 0x12D6CE8, 3 dwords/view */
+    int32_t *saved_mat;    /* 0x12D6D00, 12 dwords/view */
+} ow_view_transform_globals;
+
+void ow_view_transform_4e1750(int32_t index,
+                              const ow_view_transform_globals *g,
+                              const ow_render_ops *ops);
+
+/* mission.c: input_consume_key (0x4DD0DC). */
+uint32_t ow_input_consume_key(uint32_t key, const int32_t *kb_active,
+                              uint8_t *key_state);
+
+/* mission.c: mission_menu_draw (0x46CC74). */
+typedef struct {
+    const int32_t *menu_active;   /* 0x7207F8 */
+    uint8_t *const *menu_current; /* 0x720950 */
+    const int32_t *menu_x;        /* 0x7207F0 */
+    const int32_t *menu_y;        /* 0x7207F4 */
+    const int32_t *menu_item_h;   /* 0x720954 */
+    uint8_t *style;               /* 0x720808 */
+    const char *dots6;            /* 0x5292AC (" \0.\0 \0") */
+    const char *fmt_int;          /* 0x521FF4 ("%i") */
+} ow_mission_menu_draw_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*fmt_int)(char *buf, const char *fmt, int32_t val);
+} ow_mission_menu_draw_ops;
+
+void ow_mission_menu_draw(const ow_mission_menu_draw_globals *g,
+                          const ow_mission_menu_draw_ops *ops);
+
+/* mission.c: mission_menu_input (0x46CFF4). */
+typedef struct {
+    uint8_t *nav_flags;      /* 0x7207DC..0x7207E2 (7 bytes) */
+    const uint8_t *keys;     /* 0x7207C8..0x7207D8 (17 bytes) */
+    int32_t *fog_latch;      /* 0x528540 */
+    uint8_t *const *fog_opt; /* 0x528EA8 */
+    int32_t *fog_state;      /* 0x7207EC */
+    int32_t *taunt_latches;  /* 0x528544..0x528568 (10 dwords) */
+    int32_t *menu_active;    /* 0x7207F8 */
+    uint8_t **menu_current;  /* 0x720950 */
+    uint8_t *menu_hotkey;    /* 0x52901C (+4 is sel at 0x529020) */
+    int32_t *menu_state_800; /* 0x720800 */
+} ow_mission_menu_input_globals;
+
+int32_t ow_mission_menu_input(const ow_mission_menu_input_globals *g,
+                              const ow_sound_ops *ops);
+
+/* mission.c: mission_menu_update (0x46C698). */
+typedef struct {
+    const uint8_t *nav_flags; /* 0x7207DC..0x7207E2 (7 bytes) */
+    int32_t *menu_active;     /* 0x7207F8 */
+    int32_t *esc_ready;       /* 0x7207FC */
+    int32_t *menu_state_800;  /* 0x720800 */
+    int32_t *nav_latch;       /* 0x720804 */
+    uint8_t **menu_current;   /* 0x720950 */
+    uint8_t *menu_main;       /* 0x52858C */
+    int32_t *cd_was_playing;  /* 0x720958 */
+    int32_t *menu_was_open;   /* 0x72095C */
+    int32_t *menu_need_init;  /* 0x528588 */
+    int32_t *cd_mode_out;     /* 0x52857C */
+    int32_t *cd_track_saved;  /* 0x528580 */
+    int32_t *cd_track_cur;    /* 0x528584 */
+    uint32_t *audio_cb_slot;  /* 0x5285FC */
+    uint8_t *audio_menu;      /* 0x720E40 (0x290 bytes) */
+    const uint8_t *tpl_cd;    /* 0x526A2C (0x290 bytes) */
+    const uint8_t *tpl_nocd;  /* 0x52679C (0x290 bytes) */
+    const int32_t *music_mgr; /* 0xA045A4 */
+    uint8_t *cd_obj_b8;       /* 0xA045B8 */
+    uint8_t *cd_dev;          /* 0x135631C */
+    const int32_t *sound_mgr; /* 0x135638C */
+} ow_mission_menu_update_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*load_string)(uint32_t id, char *buf, int32_t size);
+    void (*call_cb)(uint32_t fn, uint8_t *arg);
+} ow_mission_menu_update_ops;
+
+void ow_mission_menu_update(const ow_mission_menu_update_globals *g,
+                            const ow_mission_menu_update_ops *ops);
+
+/* mission.c: particles_draw (0x4320C0). */
+void ow_particles_draw(int32_t render_ctx, const uint8_t *slots,
+                       const ow_sound_ops *ops);
+
 #endif /* OWHOOK_H */

@@ -4,6 +4,115 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### View setup, pause menu and particles
+
+[Batch 173](replacements.md) replaces 11 view-transform/setup, pause-menu
+and particle-draw routines. Both selected Mik01 walks reached Charlie,
+won, returned 4 and exited normally. The instrumented DLL installed 764
+hooks on a private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`.
+Software used simulated immediate input. Direct3D used simulated
+buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `viewmenu173c-soft` | 1,850 | 42898, 63460, 4288 | 47 / 21 | 779,248 |
+| `viewmenu173b-flip` | 1,850 | 42897, 63458, 4288 | 46 / 20 | 777,891 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 173 comparisons
+
+The external `phase2-display/viewmenu_live_173b.py` driver invokes each
+of the 11 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 88 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x4DD0DC` (`input_consume_key`), the original routine leaves the key
+byte in `AH` while returning `0/1` in `AL`, so the harness masks
+`EAX & 0xFF`. For `0x4320C0` (`particles_draw`), the harness intercepts
+`0x4D4E18` (`sprite_bounds`) to hash every defined field of each
+emitted sprite packet (header, vectors, alpha/mode flags, RGB, UVs and
+texture ID) without comparing uninitialized stack padding from the
+original `0x74`-byte local buffer. For `0x4E0D04`
+(`view_frustum_init_4e0d04`), `ow_view_frustum_init_4e0d04` forces the
+32-bit `float` rounding boundary on `trig_f[0]` (`0x12D7340`) before
+`tan`/`cos`/`sin` to match original `0x4E0E5E`/`0x4E0E70` bit-for-bit
+across `views`, `trig_f[0..5]` and `trig_q12[0..3]`.
+
+All eleven entries ran outside the fixtures on both walks (`0x4320C0`,
+`0x46C698`, `0x46CC74`, `0x46CFF4`, `0x4C56B0`, `0x4C576C`, `0x4DD0DC`,
+`0x4E0D04`, `0x4E11B0`, `0x4E1498` and `0x4E1750`).
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,916 µs software
+and 37,633 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+software walk (`viewmenu173b-soft`, retained in
+`viewmenu-history-173.json`) experienced QPC host-load jitter on frame 2
+(60,491 µs, displacement −4, `ticks=4`) and frames 4/6/7/9 (42.3–48.6 ms),
+landed at `clearance = -35` (saved 3,180, smoothed 3,181), passed
+frame 51 at `23089, 22244, 3179` (`ticks=108`), and won normally
+(`42872, 63476, 4288`, 39 / 17, `VIEWMENUTEST173 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `viewmenu173c-soft` | 37,916 | -3 | 102 | 23090, 22241, 3179 |
+| `viewmenu173b-flip` | 37,633 | -3 | 102 | 23090, 22241, 3179 |
+| `viewmenu173b-soft` | 60,491 | -4 | 108 | 23089, 22244, 3179 |
+
+#### Measured dependencies after batch 173
+
+The instrumented C adapters reached 487 distinct targets across the
+selected runs (725 in the static source inventory). These included 316
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 156 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **11** targets remain unresolved, down from 17.
+Comparing `targets-172.csv` and `targets-173.csv` accounts for all six
+removed from mission play (`0x4320C0`, `0x46C698`, `0x46CC74`,
+`0x46CFF4`, `0x4E1498` and `0x4E1750`) plus pre-mission `0x4E11B0`
+(`view_zoom_4e11b0`, reducing unresolved observed targets from 163 to
+156), with zero new unresolved targets observed anywhere. All eight
+newly observed targets are already installed: the four newly reached
+batch 173 callees (`0x4C56B0`, `0x4C576C`, `0x4DD0DC` and `0x4E0D04`)
+plus four previously installed routines (`0x433B54` `impact_spawn`,
+`0x4C66F8` `mat3_mul_vec_clone`, `0x4CC988` `part_alloc` and `0x4F9B24`
+`sw_view_setup`) now reached from the new C adapters (while `0x4DEFB0`
+`node_bounce` did not trigger in the selected walks).
+
+#### Rechecking batch 173
+
+The ordinary DLL SHA-256 is
+`41a0b7fa68c302f13d8a134f54458f363d751aa7a27dd2ff15c87cce9c11d183`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `viewmenu-173.json`,
+`targets-173.csv`, `viewmenu-history-173.json` and `clip-173.json`.
+The build extensions are `viewmenu_live_173b.py` and `movie_viewmenu173b.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" --root "$lab/carePacketViewMenu173"
+python -B tools/check_phase2_calls.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" --root "$lab/carePacketViewMenu173" --details
+python -B tools/check_mik01.py "$driver/viewmenu173c-soft" "$lab/careRayViewMenu173QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB"
+python -B tools/check_movie.py "$driver/viewmenu173b-end" "$driver/viewmenu173b-quit" "$lab/careRayViewMenu173ClipQAB" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" "$lab/phase2-display/targets-173.csv" --root "$lab/carePacketViewMenu173"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft173 careRayViewMenu173QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip173 careRayViewMenu173QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end173 careRayViewMenu173ClipQAB GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit173 careRayViewMenu173ClipQAB GOG 25 mik01 0 clipcheck-quit
+```
+
 ### Mission HUD, camera, particles, pickups and hotkeys
 
 [Batch 172](replacements.md) replaces 21 mission-loop HUD, camera,

@@ -1181,6 +1181,54 @@ def check_mission172(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+VIEWMENU173_ENTRIES = {
+    0x4320C0: "particles_draw",
+    0x46C698: "mission_menu_update",
+    0x46CC74: "mission_menu_draw",
+    0x46CFF4: "mission_menu_input",
+    0x4C56B0: "view_center_set_4c56b0",
+    0x4C576C: "view_scale_set_4c576c",
+    0x4DD0DC: "input_consume_key",
+    0x4E0D04: "view_frustum_init_4e0d04",
+    0x4E11B0: "view_zoom_4e11b0",
+    0x4E1498: "view_setup_4e1498",
+    0x4E1750: "view_transform_4e1750",
+}
+VIEWMENU173_FIXTURE_ONLY = frozenset()
+
+
+def check_viewmenu173(source, hooks, lines, counts):
+    """Separate batch 173 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("VIEWMENU173", "VIEWMENUTEST173"))]
+    if (not rows and VIEWMENU173_ENTRIES.keys().isdisjoint(hooks)
+            and "run173(" not in source and "VIEWMENU173" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in VIEWMENU173_ENTRIES.items()),
+            "Missing or mislabeled batch 173 hook")
+    require(all(token in source for token in ("run173(0);", "run173(1);",
+                                              "VIEWMENU173 ", "VIEWMENUTEST173 ")),
+            "Missing batch 173 comparison driver")
+    require(len(rows) == len(VIEWMENU173_ENTRIES) + 1
+            and rows[-1] == "VIEWMENUTEST173 bad=0 diff=0",
+            "Missing or different batch 173 comparison")
+    active = 0
+    for addr in VIEWMENU173_ENTRIES:
+        record = one(rows, f"VIEWMENU173 {addr:06X} ")
+        match = re.fullmatch(
+            r"VIEWMENU173 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 173 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 173 hook missed adapter calls at {addr:06X}")
+        if addr not in VIEWMENU173_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 173 calls at {addr:06X}")
+        active += live > 0
+    return (f"ViewMenu173 matched {8 * len(VIEWMENU173_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1339,6 +1387,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if mission172 is not None:
             require(cleanup171 is not None, "Missing batch 171 driver for batch 172 build")
             result.append(mission172)
+        viewmenu173 = check_viewmenu173(source, hooks, lines, counts)
+        if viewmenu173 is not None:
+            require(mission172 is not None, "Missing batch 172 driver for batch 173 build")
+            result.append(viewmenu173)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))
