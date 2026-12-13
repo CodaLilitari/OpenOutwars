@@ -832,6 +832,18 @@ static int gl3_submit_d3d_packet(ow_renderer *r, const uint8_t *packet,
     if (rc <= 0) {
         return rc;
     }
+    /* Kind 0x80 specular alpha encodes normalized [0..1] D3D fog fraction
+     * (z / d3d_fog_end); rescale to world distance so scene fog shaders do not
+     * divide by d3d_fog_end/fog_range a second time. */
+    if (packet != NULL && packet_bytes >= 8u && (packet[7] & 0xFDu) == 0x80u) {
+        float fog_scale = (s->atmo.d3d_fog_end > 0.001f)
+                        ? s->atmo.d3d_fog_end
+                        : ((s->atmo.fog_range > 0.001f) ? s->atmo.fog_range : 1.0f);
+        uint32_t vi;
+        for (vi = 0; vi < dec.vcount; vi++) {
+            dec.verts[vi].view_dist *= fog_scale;
+        }
+    }
     return gl3_draw_primitives(r, dec.verts, dec.vcount, dec.indices, dec.icount, &dec.state);
 }
 

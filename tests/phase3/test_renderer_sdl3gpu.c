@@ -637,6 +637,103 @@ static void test_sdl3gpu_mik01_gl3_parity(void)
     ow_vfs_unmount(vfs);
 }
 
+static void wr_le32_gpu(uint8_t *dst, uint32_t v)
+{
+    dst[0] = (uint8_t)(v & 0xFFu);
+    dst[1] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void wr_f32_gpu(uint8_t *dst, float f)
+{
+    uint32_t b = 0u;
+    memcpy(&b, &f, sizeof(b));
+    wr_le32_gpu(dst, b);
+}
+
+static void test_sdl3gpu_0x80_fog_and_per_draw_atmo(void)
+{
+    ow_renderer_config rcfg;
+    ow_renderer *ren_gl3 = NULL;
+    ow_renderer *ren_gpu = NULL;
+    ow_p3_atmosphere atmo_red, atmo_blue;
+    const uint8_t fog_red[3]  = { 240u, 20u, 20u };
+    const uint8_t fog_blue[3] = { 20u, 40u, 230u };
+    const uint8_t bg_rgb[3]   = { 0u, 0u, 0u };
+    const float   fog_pwr[3]  = { 1.0f, 1.0f, 1.0f };
+    uint8_t pkt_l[0x14 + 4 * 32], pkt_r[0x14 + 4 * 32];
+    uint8_t *buf_gl3, *buf_gpu;
+    uint8_t pl[4], pr[4];
+    parity_metrics pm;
+    uint32_t ci;
+
+    memset(&rcfg, 0, sizeof(rcfg));
+    ow_visual_preset_classic_d3d(&rcfg.visual);
+    rcfg.visual.width = 64;
+    rcfg.visual.height = 64;
+    rcfg.offscreen = 1;
+    OW_ASSERT_EQ_INT(ow_renderer_create_gl3(&rcfg, &ren_gl3), 0);
+    OW_ASSERT_EQ_INT(ow_renderer_create_sdl3gpu(&rcfg, &ren_gpu), 0);
+
+    ow_atmosphere_build(&atmo_red,  1u, 2u, fog_red,  bg_rgb, 16000.0f, 32000.0f, fog_pwr);
+    ow_atmosphere_build(&atmo_blue, 1u, 2u, fog_blue, bg_rgb, 16000.0f, 32000.0f, fog_pwr);
+
+    memset(pkt_l, 0, sizeof(pkt_l));
+    memset(pkt_r, 0, sizeof(pkt_r));
+    pkt_l[4] = 0x00u; pkt_l[6] = 4u; pkt_l[7] = 0x80u;
+    pkt_r[4] = 0x00u; pkt_r[6] = 4u; pkt_r[7] = 0x80u;
+    {
+        static const float cl[4][2] = { { 4.0f, 8.0f }, { 28.0f, 8.0f }, { 28.0f, 56.0f }, { 4.0f, 56.0f } };
+        static const float cr[4][2] = { { 36.0f, 8.0f }, { 60.0f, 8.0f }, { 60.0f, 56.0f }, { 36.0f, 56.0f } };
+        for (ci = 0; ci < 4u; ci++) {
+            uint8_t *vl = pkt_l + 0x14u + ci * 32u;
+            uint8_t *vr = pkt_r + 0x14u + ci * 32u;
+            wr_f32_gpu(vl + 0u, cl[ci][0]); wr_f32_gpu(vl + 4u, cl[ci][1]);
+            wr_f32_gpu(vl + 8u, 0.5f);      wr_f32_gpu(vl + 12u, 1.0f);
+            wr_le32_gpu(vl + 16u, 0xFFFFFFFFu); wr_le32_gpu(vl + 20u, 0x40000000u);
+            wr_f32_gpu(vr + 0u, cr[ci][0]); wr_f32_gpu(vr + 4u, cr[ci][1]);
+            wr_f32_gpu(vr + 8u, 0.5f);      wr_f32_gpu(vr + 12u, 1.0f);
+            wr_le32_gpu(vr + 16u, 0xFFFFFFFFu); wr_le32_gpu(vr + 20u, 0x40000000u);
+        }
+    }
+
+    /* Single frame changing atmosphere mid-frame: left=red fog, right=blue fog. */
+    ow_renderer_set_atmosphere(ren_gl3, &atmo_red);
+    ow_renderer_begin_frame(ren_gl3);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren_gl3, pkt_l, (uint32_t)sizeof(pkt_l)), 0);
+    ow_renderer_set_atmosphere(ren_gl3, &atmo_blue);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren_gl3, pkt_r, (uint32_t)sizeof(pkt_r)), 0);
+    ow_renderer_end_frame(ren_gl3);
+
+    ow_renderer_set_atmosphere(ren_gpu, &atmo_red);
+    ow_renderer_begin_frame(ren_gpu);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren_gpu, pkt_l, (uint32_t)sizeof(pkt_l)), 0);
+    ow_renderer_set_atmosphere(ren_gpu, &atmo_blue);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren_gpu, pkt_r, (uint32_t)sizeof(pkt_r)), 0);
+    ow_renderer_end_frame(ren_gpu);
+
+    buf_gl3 = (uint8_t *)malloc(64u * 64u * 4u);
+    buf_gpu = (uint8_t *)malloc(64u * 64u * 4u);
+    OW_ASSERT(buf_gl3 != NULL && buf_gpu != NULL);
+    OW_ASSERT_EQ_INT(ow_renderer_readback_rgba(ren_gl3, buf_gl3, 64, 64), 0);
+    OW_ASSERT_EQ_INT(ow_renderer_readback_rgba(ren_gpu, buf_gpu, 64, 64), 0);
+
+    pixel_at(buf_gpu, 64, 16, 32, pl);
+    pixel_at(buf_gpu, 64, 48, 32, pr);
+    OW_ASSERT(pl[0] > 220u && pl[2] < 100u); /* left quad captured red fog */
+    OW_ASSERT(pr[2] > 215u && pr[0] < 100u); /* right quad captured blue fog */
+
+    pm = compute_rgb_parity(buf_gl3, buf_gpu, 64u * 64u);
+    OW_ASSERT(pm.mae < 0.25);
+    OW_ASSERT(pm.psnr_db > 50.0);
+
+    free(buf_gl3);
+    free(buf_gpu);
+    ow_renderer_destroy(ren_gl3);
+    ow_renderer_destroy(ren_gpu);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_sdl3gpu_availability_and_driver);
@@ -645,6 +742,7 @@ int main(void)
     OW_RUN_TEST(test_sdl3gpu_see_through_and_blend_modes);
     OW_RUN_TEST(test_sdl3gpu_dither_bayer_parity_with_gl3);
     OW_RUN_TEST(test_sdl3gpu_2d_overlay_and_movie_quad);
+    OW_RUN_TEST(test_sdl3gpu_0x80_fog_and_per_draw_atmo);
     OW_RUN_TEST(test_sdl3gpu_mik01_gl3_parity);
     OW_TEST_FINISH("test_renderer_sdl3gpu");
 }

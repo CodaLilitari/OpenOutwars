@@ -54,12 +54,13 @@ typedef struct ow_gpu_tex_slot {
 } ow_gpu_tex_slot;
 
 typedef struct ow_gpu_draw_cmd {
-    uint32_t      first_vertex;
-    uint32_t      vcount;
-    uint32_t      first_index;
-    uint32_t      icount;
-    ow_draw_state state;
-    float         mvp[16];
+    uint32_t         first_vertex;
+    uint32_t         vcount;
+    uint32_t         first_index;
+    uint32_t         icount;
+    ow_draw_state    state;
+    ow_p3_atmosphere atmo;
+    float            mvp[16];
 } ow_gpu_draw_cmd;
 
 typedef struct ow_sdl3gpu_impl {
@@ -865,6 +866,7 @@ static int gpu_draw_primitives(ow_renderer *r,
     s->frame_draws[s->frame_dcount].first_index  = first_i;
     s->frame_draws[s->frame_dcount].icount       = icount;
     s->frame_draws[s->frame_dcount].state        = *state;
+    s->frame_draws[s->frame_dcount].atmo         = s->atmo;
     memcpy(s->frame_draws[s->frame_dcount].mvp, s->mvp, sizeof(s->mvp));
 
     s->frame_vcount += vcount;
@@ -881,6 +883,18 @@ static int gpu_submit_d3d_packet(ow_renderer *r, const uint8_t *packet,
     int rc = ow_2d_decode_d3d_packet(packet, packet_bytes, s->tex_cache,
                                      s->visual.half_texel_uv, &dec);
     if (rc <= 0) return rc;
+    /* Kind 0x80 specular alpha encodes normalized [0..1] D3D fog fraction
+     * (z / d3d_fog_end); rescale to world distance before submitting so fog
+     * shaders do not divide by d3d_fog_end/fog_range a second time. */
+    if (packet != NULL && packet_bytes >= 8u && (packet[7] & 0xFDu) == 0x80u) {
+        float fog_scale = (s->atmo.d3d_fog_end > 0.001f)
+                        ? s->atmo.d3d_fog_end
+                        : ((s->atmo.fog_range > 0.001f) ? s->atmo.fog_range : 1.0f);
+        uint32_t vi;
+        for (vi = 0; vi < dec.vcount; vi++) {
+            dec.verts[vi].view_dist *= fog_scale;
+        }
+    }
     return gpu_draw_primitives(r, dec.verts, dec.vcount, dec.indices, dec.icount, &dec.state);
 }
 
@@ -1128,14 +1142,14 @@ static void gpu_end_frame(ow_renderer *r)
                 SDL_PushGPUVertexUniformData(cmd, 0u, &vubo, (Uint32)sizeof(vubo));
 
                 memset(&fubo, 0, sizeof(fubo));
-                fubo.fog_color_range[0] = (float)s->atmo.fog_rgb[0] / 255.0f;
-                fubo.fog_color_range[1] = (float)s->atmo.fog_rgb[1] / 255.0f;
-                fubo.fog_color_range[2] = (float)s->atmo.fog_rgb[2] / 255.0f;
-                fubo.fog_color_range[3] = s->atmo.fog_range;
-                fubo.sw_fog_d3d_end[0]  = s->atmo.sw_fog_factor[0];
-                fubo.sw_fog_d3d_end[1]  = s->atmo.sw_fog_factor[1];
-                fubo.sw_fog_d3d_end[2]  = s->atmo.sw_fog_factor[2];
-                fubo.sw_fog_d3d_end[3]  = s->atmo.d3d_fog_end;
+                fubo.fog_color_range[0] = (float)dc->atmo.fog_rgb[0] / 255.0f;
+                fubo.fog_color_range[1] = (float)dc->atmo.fog_rgb[1] / 255.0f;
+                fubo.fog_color_range[2] = (float)dc->atmo.fog_rgb[2] / 255.0f;
+                fubo.fog_color_range[3] = dc->atmo.fog_range;
+                fubo.sw_fog_d3d_end[0]  = dc->atmo.sw_fog_factor[0];
+                fubo.sw_fog_d3d_end[1]  = dc->atmo.sw_fog_factor[1];
+                fubo.sw_fog_d3d_end[2]  = dc->atmo.sw_fog_factor[2];
+                fubo.sw_fog_d3d_end[3]  = dc->atmo.d3d_fog_end;
                 fubo.tex_viewport[0]    = tex_w;
                 fubo.tex_viewport[1]    = tex_h;
                 fubo.tex_viewport[2]    = (float)s->rt_w;
@@ -1143,7 +1157,7 @@ static void gpu_end_frame(ow_renderer *r)
                 fubo.flags0[0]          = use_tex;
                 fubo.flags0[1]          = alpha_test;
                 fubo.flags0[2]          = half_texel;
-                fubo.flags0[3]          = (s->atmo.fog_enabled != 0u && dc->state.fog_enabled != 0u) ? 1 : 0;
+                fubo.flags0[3]          = (dc->atmo.fog_enabled != 0u && dc->state.fog_enabled != 0u) ? 1 : 0;
                 fubo.flags1[0]          = s->visual.fog_mode;
                 fubo.flags1[1]          = s->visual.dither_16bit ? 1 : 0;
                 SDL_PushGPUFragmentUniformData(cmd, 0u, &fubo, (Uint32)sizeof(fubo));

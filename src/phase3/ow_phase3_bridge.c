@@ -44,6 +44,10 @@ static ow_vfs              *g_vfs = NULL;
 static ow_renderer         *g_ren = NULL;
 #endif
 
+#if defined(OW_BRIDGE_HAVE_INPUT) && OW_BRIDGE_HAVE_INPUT
+static ow_p3_input_api      g_sdl_input_api;
+#endif
+
 #if defined(OW_BRIDGE_HAVE_NET) && OW_BRIDGE_HAVE_NET
 static ow_net_transport    *g_net = NULL;
 static ow_net_loopback_hub *g_loopback_hub = NULL;
@@ -702,6 +706,27 @@ static int32_t OW_P3_CALL p3_bridge_init(const ow_phase3_config *cfg)
     return 0;
 }
 
+#if defined(OW_BRIDGE_HAVE_INPUT) && OW_BRIDGE_HAVE_INPUT
+static int32_t OW_P3_CALL p3_input_init_bridge(void)
+{
+    int32_t rc = g_sdl_input_api.init();
+    if (rc != 0) {
+        return rc;
+    }
+    if (g_cfg.input_config[0] != '\0' && g_sdl_input_api.reload_bindings != NULL) {
+        FILE *f = fopen(g_cfg.input_config, "rb");
+        if (f != NULL) {
+            fclose(f);
+            if (g_sdl_input_api.reload_bindings(g_cfg.input_config) != 0) {
+                g_sdl_input_api.shutdown();
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
 static void populate_api_table(void)
 {
     if (g_api_populated) {
@@ -734,7 +759,9 @@ static void populate_api_table(void)
     g_api.renderer.readback_rgba     = p3_ren_readback_rgba;
 
 #if defined(OW_BRIDGE_HAVE_INPUT) && OW_BRIDGE_HAVE_INPUT
-    ow_sdl3_input_fill_api(&g_api.input);
+    ow_sdl3_input_fill_api(&g_sdl_input_api);
+    g_api.input      = g_sdl_input_api;
+    g_api.input.init = p3_input_init_bridge;
 #else
     g_api.input.init            = stub_input_init;
     g_api.input.shutdown        = stub_input_shutdown;

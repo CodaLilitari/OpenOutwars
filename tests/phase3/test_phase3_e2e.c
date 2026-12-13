@@ -1054,14 +1054,27 @@ static void test_phase3_dynamic_e2e(void)
         free(dpc_buf);
     }
 
-    /* 4. Input via ABI */
+    /* 4. Input via ABI (including OW_INPUT_CONFIG / cfg.input_config auto-load on init) */
     {
         uint8_t dik[256];
         ow_p3_dik_event evs[8];
         ow_p3_pointer_state ptr;
         ow_p3_gamepad_state pad;
+        char bad_ini_path[512];
+        char missing_ini_path[512];
+        ow_phase3_config icfg;
         FILE *f;
 
+        snprintf(ini_path, sizeof(ini_path), "%s/e2e_input.ini", work_dir);
+        f = fopen(ini_path, "wb");
+        OW_ASSERT(f != NULL);
+        fputs("[bindings]\nfire_primary = KEY:SPACE, MOUSE_BTN:LEFT\njumpjet = KEY:LSHIFT, PAD_BTN:SOUTH\n", f);
+        fclose(f);
+
+        /* Valid cfg.input_config auto-loads cleanly during api->input.init() */
+        icfg = cfg;
+        snprintf(icfg.input_config, sizeof(icfg.input_config), "%s", ini_path);
+        OW_ASSERT_EQ_INT(api->init(&icfg), 0);
         OW_ASSERT_EQ_INT(api->input.init(), 0);
         OW_ASSERT_EQ_INT(api->input.pump_events(), 1);
         api->input.read_dik_state(dik);
@@ -1069,14 +1082,29 @@ static void test_phase3_dynamic_e2e(void)
         api->input.read_pointer(&ptr);
         api->input.read_gamepad(&pad);
         OW_ASSERT(pad.pov_angle >= -1 && pad.pov_angle < 36000);
-
-        snprintf(ini_path, sizeof(ini_path), "%s/e2e_input.ini", work_dir);
-        f = fopen(ini_path, "wb");
-        OW_ASSERT(f != NULL);
-        fputs("[bindings]\nfire_primary = KEY:SPACE, MOUSE_BTN:LEFT\njumpjet = KEY:LSHIFT, PAD_BTN:SOUTH\n", f);
-        fclose(f);
         OW_ASSERT_EQ_INT(api->input.reload_bindings(ini_path), 0);
         api->input.shutdown();
+
+        /* Malformed existing cfg.input_config fails api->input.init() (proving auto-load ran) */
+        snprintf(bad_ini_path, sizeof(bad_ini_path), "%s/e2e_bad_input.ini", work_dir);
+        f = fopen(bad_ini_path, "wb");
+        OW_ASSERT(f != NULL);
+        fputs("[bindings]\nfire_primary = BOGUS_INVALID_TOKEN\n", f);
+        fclose(f);
+        snprintf(icfg.input_config, sizeof(icfg.input_config), "%s", bad_ini_path);
+        OW_ASSERT_EQ_INT(api->init(&icfg), 0);
+        OW_ASSERT(api->input.init() != 0);
+
+        /* Nonexistent first-run cfg.input_config falls back cleanly to defaults */
+        snprintf(missing_ini_path, sizeof(missing_ini_path), "%s/e2e_missing_input.ini", work_dir);
+        snprintf(icfg.input_config, sizeof(icfg.input_config), "%s", missing_ini_path);
+        OW_ASSERT_EQ_INT(api->init(&icfg), 0);
+        OW_ASSERT_EQ_INT(api->input.init(), 0);
+        api->input.shutdown();
+
+        /* Restore base cfg (remounting VFS as before) */
+        OW_ASSERT_EQ_INT(api->init(&cfg), 0);
+        OW_ASSERT_EQ_INT(api->vfs.mount(has_gog ? game_dir : syn_base, ov_dir), 0);
     }
 
     /* 5. Audio via ABI (3D QMixer math + .gry + MS-ADPCM + OGG CD music + HD dump) */

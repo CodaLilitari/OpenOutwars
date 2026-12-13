@@ -682,7 +682,14 @@ void ow_audio_flush_channels(ow_audio_ctx *ctx, int32_t channel)
 
 int32_t ow_audio_available_channels(const ow_audio_ctx *ctx)
 {
-    return ctx ? ctx->pool.available : 0;
+    int32_t avail;
+    if (!ctx) {
+        return 0;
+    }
+    SDL_LockMutex(ctx->lock);
+    avail = ctx->pool.available;
+    SDL_UnlockMutex(ctx->lock);
+    return avail;
 }
 
 int32_t ow_audio_voice_load_pcm16(ow_audio_ctx *ctx, const ow_pcm16 *pcm,
@@ -799,15 +806,19 @@ void ow_audio_voice_free(ow_audio_ctx *ctx, int32_t slot_index)
 int32_t ow_audio_voice_is_done(const ow_audio_ctx *ctx)
 {
     uint32_t i;
+    int32_t done = 1;
     if (!ctx) {
         return 1;
     }
+    SDL_LockMutex(ctx->lock);
     for (i = 0; i < OW_QMIX_MAX_2D_SLOTS; ++i) {
         if (ctx->voices_2d[i].loaded && ctx->voices_2d[i].playing) {
-            return 0;
+            done = 0;
+            break;
         }
     }
-    return 1;
+    SDL_UnlockMutex(ctx->lock);
+    return done;
 }
 
 const ow_sound_buffer *ow_audio_get_voice_buffer(const ow_audio_ctx *ctx, int32_t slot_id)

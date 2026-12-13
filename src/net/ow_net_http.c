@@ -328,6 +328,11 @@ static int platform_http_get(const char *url, uint32_t timeout_ms,
     if (h_req == NULL) {
         goto cleanup;
     }
+    {
+        DWORD disable_feat = WINHTTP_DISABLE_REDIRECTS;
+        (void)WinHttpSetOption(h_req, WINHTTP_OPTION_DISABLE_FEATURE,
+                               &disable_feat, (DWORD)sizeof(disable_feat));
+    }
     if (!WinHttpSendRequest(h_req, WINHTTP_NO_ADDITIONAL_HEADERS, 0u,
                             WINHTTP_NO_REQUEST_DATA, 0u, 0u, 0u) ||
         !WinHttpReceiveResponse(h_req, NULL)) {
@@ -338,8 +343,16 @@ static int platform_http_get(const char *url, uint32_t timeout_ms,
                             WINHTTP_NO_HEADER_INDEX)) {
         *out_status = (uint32_t)status;
     }
+    if (status == 404u) {
+        rc = OW_NET_ERR_NOT_FOUND;
+        goto cleanup;
+    }
+    if (status == 403u || status == 400u) {
+        rc = OW_NET_ERR_SECURITY;
+        goto cleanup;
+    }
     if (status != 200u) {
-        rc = (status == 404u) ? OW_NET_ERR_NOT_FOUND : OW_NET_ERR_IO;
+        rc = OW_NET_ERR_IO;
         goto cleanup;
     }
     for (;;) {

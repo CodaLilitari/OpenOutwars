@@ -182,15 +182,15 @@ int ow_2d_decode_d3d_packet(const uint8_t *packet, uint32_t packet_bytes,
                 memcpy(v->rgba, rgba, 4u);
             }
         } else if (kind == 0x24u || kind == 0x2Cu) {
+            /* Textured tri/quad read vertices sequentially (only flat quad 0x28
+             * applies the 0,1,3,2 bowtie swap; see src/hook/render.c:4361). */
             uint32_t count = (kind == 0x24u) ? 3u : 4u;
-            static const uint32_t quad_order[4] = { 0u, 1u, 3u, 2u };
             if (8u + count * 8u > packet_bytes) {
                 return -1;
             }
             out_pkt->vcount = count;
             for (i = 0; i < count; i++) {
-                uint32_t src_i = (count == 4u) ? quad_order[i] : i;
-                const uint8_t *rec = packet + 8u + src_i * 8u;
+                const uint8_t *rec = packet + 8u + i * 8u;
                 ow_gpu_vertex *v = &out_pkt->verts[i];
                 v->x = (float)rd_le16s(rec + 0u);
                 v->y = (float)rd_le16s(rec + 2u);

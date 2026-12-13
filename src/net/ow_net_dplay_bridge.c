@@ -177,34 +177,72 @@ static const GUID k_iid_idirectplay3a = {
     { 0x9Cu, 0xFBu, 0x00u, 0xA0u, 0xC9u, 0x0Au, 0x43u, 0xCBu }
 };
 
+/* IDirectPlay3A COM vtable (0-based slots matching DX5 dplay.h / outwars.exe):
+ *  0..2   IUnknown (QueryInterface, AddRef, Release)
+ *  3      AddPlayerToGroup
+ *  4      Close           (+0x10 on 32-bit)
+ *  5      CreateGroup
+ *  6      CreatePlayer    (+0x18)
+ *  7..8   DeletePlayerFromGroup, DestroyGroup
+ *  9      DestroyPlayer   (+0x24)
+ * 10..12  EnumGroupPlayers, EnumGroups, EnumPlayers
+ * 13      EnumSessions    (+0x34)
+ * 14..21  GetCaps..GetPlayerName (8 slots; GetCaps at +0x38)
+ * 22      GetSessionDesc  (+0x58)
+ * 23      Initialize
+ * 24      Open            (+0x60)
+ * 25      Receive         (+0x64)
+ * 26      Send            (+0x68)
+ * 27..30  SetGroupData..SetPlayerName (4 slots)
+ * 31      SetSessionDesc  (+0x7C)
+ */
 typedef struct ow_idirectplay3a_vtbl {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, const GUID *riid, void **ppv);
     ULONG   (STDMETHODCALLTYPE *AddRef)(void *This);
     ULONG   (STDMETHODCALLTYPE *Release)(void *This);
-    void   *reserved_03[6]; /* AddPlayerToGroup..CreateGroup */
+    void   *reserved_03;    /* 3: AddPlayerToGroup */
+    HRESULT (STDMETHODCALLTYPE *Close)(void *This); /* 4 (+0x10) */
+    void   *reserved_05;    /* 5: CreateGroup */
     HRESULT (STDMETHODCALLTYPE *CreatePlayer)(void *This, ow_dpid *lpidPlayer,
                                               ow_dpname_win32 *lpPlayerName,
                                               HANDLE hEvent, void *lpData,
-                                              DWORD dwDataSize, DWORD dwFlags);
-    void   *reserved_10[2]; /* DeletePlayerFromGroup, DestroyGroup */
-    HRESULT (STDMETHODCALLTYPE *DestroyPlayer)(void *This, ow_dpid idPlayer);
-    void   *reserved_13[5]; /* EnumGroupPlayers..EnumPlayers */
+                                              DWORD dwDataSize, DWORD dwFlags); /* 6 (+0x18) */
+    void   *reserved_07[2]; /* 7..8: DeletePlayerFromGroup, DestroyGroup */
+    HRESULT (STDMETHODCALLTYPE *DestroyPlayer)(void *This, ow_dpid idPlayer); /* 9 (+0x24) */
+    void   *reserved_10[3]; /* 10..12: EnumGroupPlayers, EnumGroups, EnumPlayers */
     HRESULT (STDMETHODCALLTYPE *EnumSessions)(void *This, ow_dpsessiondesc2_win32 *lpsd,
                                               DWORD dwTimeout, void *lpEnumCb,
-                                              void *lpContext, DWORD dwFlags);
-    void   *reserved_19[4]; /* GetCaps..GetMessageCount */
-    HRESULT (STDMETHODCALLTYPE *GetSessionDesc)(void *This, void *lpData, DWORD *lpdwDataSize);
-    void   *reserved_24[1]; /* Initialize */
-    HRESULT (STDMETHODCALLTYPE *Open)(void *This, ow_dpsessiondesc2_win32 *lpsd, DWORD dwFlags);
+                                              void *lpContext, DWORD dwFlags); /* 13 (+0x34) */
+    void   *reserved_14[8]; /* 14..21: GetCaps..GetPlayerName */
+    HRESULT (STDMETHODCALLTYPE *GetSessionDesc)(void *This, void *lpData,
+                                                DWORD *lpdwDataSize); /* 22 (+0x58) */
+    void   *reserved_23;    /* 23: Initialize */
+    HRESULT (STDMETHODCALLTYPE *Open)(void *This, ow_dpsessiondesc2_win32 *lpsd,
+                                      DWORD dwFlags); /* 24 (+0x60) */
     HRESULT (STDMETHODCALLTYPE *Receive)(void *This, ow_dpid *lpidFrom, ow_dpid *lpidTo,
-                                         DWORD dwFlags, void *lpData, DWORD *lpdwDataSize);
+                                         DWORD dwFlags, void *lpData,
+                                         DWORD *lpdwDataSize); /* 25 (+0x64) */
     HRESULT (STDMETHODCALLTYPE *Send)(void *This, ow_dpid idFrom, ow_dpid idTo,
-                                      DWORD dwFlags, void *lpData, DWORD dwDataSize);
-    void   *reserved_28[3]; /* SetGroupData..SetPlayerName */
+                                      DWORD dwFlags, void *lpData,
+                                      DWORD dwDataSize); /* 26 (+0x68) */
+    void   *reserved_27[4]; /* 27..30: SetGroupData, SetGroupName, SetPlayerData, SetPlayerName */
     HRESULT (STDMETHODCALLTYPE *SetSessionDesc)(void *This, ow_dpsessiondesc2_win32 *lpSessDesc,
-                                                DWORD dwFlags);
-    HRESULT (STDMETHODCALLTYPE *Close)(void *This);
+                                                DWORD dwFlags); /* 31 (+0x7C) */
 } ow_idirectplay3a_vtbl;
+
+#define OW_DP3_CHECK_SLOT(member, slot) \
+    typedef char ow_dp3_slot_##member[(offsetof(ow_idirectplay3a_vtbl, member) == (size_t)(slot) * sizeof(void *)) ? 1 : -1]
+
+OW_DP3_CHECK_SLOT(Close,          4);
+OW_DP3_CHECK_SLOT(CreatePlayer,   6);
+OW_DP3_CHECK_SLOT(DestroyPlayer,  9);
+OW_DP3_CHECK_SLOT(EnumSessions,   13);
+OW_DP3_CHECK_SLOT(GetSessionDesc, 22);
+OW_DP3_CHECK_SLOT(Open,           24);
+OW_DP3_CHECK_SLOT(Receive,        25);
+OW_DP3_CHECK_SLOT(Send,           26);
+OW_DP3_CHECK_SLOT(SetSessionDesc, 31);
+#undef OW_DP3_CHECK_SLOT
 
 typedef struct ow_idirectplay3a {
     const ow_idirectplay3a_vtbl *lpVtbl;

@@ -491,6 +491,120 @@ static void test_2d_packets_rgb565_and_iv50_movie(void)
     ow_renderer_destroy(ren);
 }
 
+static void wr_le32_gl3(uint8_t *dst, uint32_t v)
+{
+    dst[0] = (uint8_t)(v & 0xFFu);
+    dst[1] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void wr_f32_gl3(uint8_t *dst, float f)
+{
+    uint32_t b = 0u;
+    memcpy(&b, &f, sizeof(b));
+    wr_le32_gl3(dst, b);
+}
+
+static void test_d3d_packet_0x2c_order_and_0x80_fog(void)
+{
+    ow_renderer_config rcfg;
+    ow_renderer *ren = NULL;
+    ow_p3_atmosphere atmo;
+    const uint8_t fog_rgb[3] = { 20u, 40u, 220u };
+    const uint8_t bg_rgb[3]  = { 0u, 0u, 0u };
+    const float   fog_pwr[3] = { 1.0f, 1.0f, 1.0f };
+    uint8_t white_tex[16 * 16 * 4];
+    uint8_t pkt2c[0x2Cu];
+    uint8_t pkt80[0x14 + 4 * 32];
+    ow_decoded_packet dec;
+    uint8_t *buf;
+    uint8_t px[4];
+
+    memset(white_tex, 255, sizeof(white_tex));
+    memset(&rcfg, 0, sizeof(rcfg));
+    ow_visual_preset_classic_d3d(&rcfg.visual);
+    rcfg.visual.width = 64;
+    rcfg.visual.height = 64;
+    rcfg.offscreen = 1;
+    OW_ASSERT_EQ_INT(ow_renderer_create_gl3(&rcfg, &ren), 0);
+    OW_ASSERT_EQ_INT(ow_renderer_upload_texture_rgba(ren, 0u, white_tex, 16u, 16u, 0u, 0u), 0);
+
+    /* 1. Kind 0x2C textured quad: vertices MUST be read sequentially 0,1,2,3
+     *    (no bowtie 0,1,3,2 swap; only flat quad 0x28 swaps). Texture slot at +0x28. */
+    memset(pkt2c, 0, sizeof(pkt2c));
+    pkt2c[4] = 240u; pkt2c[5] = 80u; pkt2c[6] = 40u; pkt2c[7] = 0x2Cu;
+    /* Clockwise quad (10,10)->(54,10)->(54,54)->(10,54) */
+    wr_le16s(pkt2c + 8,  10); wr_le16s(pkt2c + 10, 10); pkt2c[12] = 0u;  pkt2c[13] = 0u;
+    wr_le16s(pkt2c + 16, 54); wr_le16s(pkt2c + 18, 10); pkt2c[20] = 16u; pkt2c[21] = 0u;
+    wr_le16s(pkt2c + 24, 54); wr_le16s(pkt2c + 26, 54); pkt2c[28] = 16u; pkt2c[29] = 16u;
+    wr_le16s(pkt2c + 32, 10); wr_le16s(pkt2c + 34, 54); pkt2c[36] = 0u;  pkt2c[37] = 16u;
+    wr_le32_gl3(pkt2c + 0x28u, 0u); /* texture slot 0 */
+
+    OW_ASSERT_EQ_INT(ow_2d_decode_d3d_packet(pkt2c, (uint32_t)sizeof(pkt2c),
+                                             ow_renderer_get_tex_cache(ren), 1, &dec), 1);
+    OW_ASSERT_EQ_U32(dec.vcount, 4u);
+    OW_ASSERT(fabsf(dec.verts[2].x - 54.0f) < 0.01f);
+    OW_ASSERT(fabsf(dec.verts[2].y - 54.0f) < 0.01f);
+    OW_ASSERT(fabsf(dec.verts[3].x - 10.0f) < 0.01f);
+    OW_ASSERT(fabsf(dec.verts[3].y - 54.0f) < 0.01f);
+
+    buf = (uint8_t *)malloc(64u * 64u * 4u);
+    OW_ASSERT(buf != NULL);
+
+    ow_renderer_begin_frame(ren);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren, pkt2c, (uint32_t)sizeof(pkt2c)), 0);
+    ow_renderer_end_frame(ren);
+    OW_ASSERT_EQ_INT(ow_renderer_readback_rgba(ren, buf, 64, 64), 0);
+
+    /* All 4 interior quadrants must be solid orange (a bowtie swap leaves left/right empty). */
+    pixel_at(buf, 64, 20, 32, px); OW_ASSERT(px[0] > 220u && px[1] > 60u && px[2] < 60u);
+    pixel_at(buf, 64, 44, 32, px); OW_ASSERT(px[0] > 220u && px[1] > 60u && px[2] < 60u);
+    pixel_at(buf, 64, 32, 20, px); OW_ASSERT(px[0] > 220u && px[1] > 60u && px[2] < 60u);
+    pixel_at(buf, 64, 32, 44, px); OW_ASSERT(px[0] > 220u && px[1] > 60u && px[2] < 60u);
+
+    /* 2. Kind 0x80 D3DTLVERTEX fog with real large d3d_fog_end (16000.0):
+     *    specular alpha=0x40 => fog_frac=(255-64)/255=0.749 must NOT double-divide! */
+    ow_atmosphere_build(&atmo, 1u, 2u, fog_rgb, bg_rgb, 16000.0f, 32000.0f, fog_pwr);
+    ow_renderer_set_atmosphere(ren, &atmo);
+
+    memset(pkt80, 0, sizeof(pkt80));
+    pkt80[4] = 0x00u; /* untextured, bit6=0 => fog ENABLED */
+    pkt80[6] = 4u;
+    pkt80[7] = 0x80u;
+    {
+        static const float coords[4][2] = {
+            { 8.0f, 8.0f }, { 56.0f, 8.0f }, { 56.0f, 56.0f }, { 8.0f, 56.0f }
+        };
+        uint32_t ci;
+        for (ci = 0; ci < 4u; ci++) {
+            uint8_t *vp = pkt80 + 0x14u + ci * 32u;
+            wr_f32_gl3(vp + 0u,  coords[ci][0]);
+            wr_f32_gl3(vp + 4u,  coords[ci][1]);
+            wr_f32_gl3(vp + 8u,  0.5f);
+            wr_f32_gl3(vp + 12u, 1.0f);
+            wr_le32_gl3(vp + 16u, 0xFFFFFFFFu); /* white diffuse */
+            wr_le32_gl3(vp + 20u, 0x40000000u); /* specular alpha=64 => 74.9% fog */
+            wr_f32_gl3(vp + 24u, 0.0f);
+            wr_f32_gl3(vp + 28u, 0.0f);
+        }
+    }
+
+    ow_renderer_begin_frame(ren);
+    OW_ASSERT_EQ_INT(ow_renderer_submit_d3d_packet(ren, pkt80, (uint32_t)sizeof(pkt80)), 0);
+    ow_renderer_end_frame(ren);
+    OW_ASSERT_EQ_INT(ow_renderer_readback_rgba(ren, buf, 64, 64), 0);
+
+    /* Expected mix(255, fog_rgb, 0.749) ~= (79, 94, 229). */
+    pixel_at(buf, 64, 32, 32, px);
+    OW_ASSERT(px[0] >= 65u && px[0] <= 95u);
+    OW_ASSERT(px[1] >= 80u && px[1] <= 110u);
+    OW_ASSERT(px[2] >= 215u && px[2] <= 245u);
+
+    free(buf);
+    ow_renderer_destroy(ren);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_shaders_gl33_and_es30);
@@ -499,5 +613,6 @@ int main(void)
     OW_RUN_TEST(test_see_through_and_blend_modes);
     OW_RUN_TEST(test_dither_fov_and_viewport);
     OW_RUN_TEST(test_2d_packets_rgb565_and_iv50_movie);
+    OW_RUN_TEST(test_d3d_packet_0x2c_order_and_0x80_fog);
     OW_TEST_FINISH("test_renderer_gl3");
 }
