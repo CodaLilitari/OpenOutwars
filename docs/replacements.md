@@ -6362,3 +6362,89 @@ Live: installs; motion loads are gameplay-gated.
       installed, observed unresolved targets dropping from 144 to 143
       (`0x4335E4` promoted to installed) and unresolved mission-active
       targets unchanged at 1 (`0x433F70`).
+179. **Projectile and environment pool tick (29 functions: `0x416F0C`,
+     `0x41E59C`, `0x426AFC`, `0x431734`, `0x431E54`, `0x433698`,
+     `0x433874`, `0x437F04`, `0x438070`, `0x45161C`, `0x451624`,
+     `0x451760`, `0x451770`, `0x451A80`, `0x477AA0`, `0x48FEE0`,
+     `0x48FF48`, `0x4A8B58`, `0x4A8C4C`, `0x4A8D28`, `0x4A9888`,
+     `0x4AB374`, `0x4B2920`, `0x4C5140`, `0x4DFB18`, `0x4EAFF0`,
+     `0x4EB8EC`, `0x4EBA08`, `0x4EBFB4`)** — replaces the `0x4A9888`
+     projectile and environment pool sub-tick beneath `0x433F70` and 28
+     Mik01-active sub-routines (`15,259B` total), with zero relocation
+     hazards, zero IAT dependencies and zero new active unresolved
+     targets (the cluster-burst callback `0x4AD57C` stays guarded and
+     was never invoked on Mik01).
+    - [mission.c](../src/hook/mission.c) implements the 14 pool, mover,
+      burn and lifecycle routines: `trail_ribbon_tick` (`0x416F0C`,
+      advancing ribbon rings in `0xF8846C[24]` stride `0x7C`),
+      `proj_linear_step` (`0x41E59C`, `ret 8`, stepping projectile
+      position in double precision `pos + v*dt` with optional gravity
+      subtraction on `vz`), `ballistic_slot_free` (`0x45161C`),
+      `ballistic_mover_tick` (`0x451624`, stepping `0xF8900C[48]`
+      stride `0x14`), `homing_slot_free` (`0x451760`),
+      `homing_steer_angles` (`0x451770`, `ret 4`, steering yaw/pitch
+      toward target), `homing_mover_tick` (`0x451A80`, stepping
+      `0xF87E0C[24]` stride `0x3C`, preserving the original x87
+      ramp-down check), `swarm_slot_free` (`0x48FEE0`),
+      `swarm_mover_tick` (`0x48FF48`, stepping `0xF8969C[20]` stride
+      `0x20`), `burn_slot_step` (`0x433698`, `ret 4`, stepping one
+      `0x64A60C[16]` slot stride `0x20`), `burn_pool_tick` (`0x433874`,
+      `ret 4`, iterating all 16 burn slots and dispatching `0x433698`),
+      `proj_free` (`0x4A8B58`, clearing slot state, stopping looping
+      sound via `0x4AE940`, and releasing visual `+0x41`, mover `+0x43`
+      and trail `+0x42` attachments via jump tables
+      `0x4A8B24`/`0x4A8B34`/`0x4A8B48`, including `<5B` inlines
+      `0x4172FC` and `0x438300`), `proj_loop_sound_id` (`0x4B2920`,
+      mapping projectile type through jump table `0x4B2878`) and
+      `proj_env_pool_tick` (`0x4A9888`, `ret 4`, ticking trails,
+      ballistic/homing/swarm movers, lightning sweep `0x4385C4`, 90
+      projectile slots in `0xF85454` stride `0x44`, light updates and
+      `0x4E71CC` cleanup in `0xF87484`, and burn pool `0x433874`).
+    - [mission.c](../src/hook/mission.c) implements the 15 collision,
+      raycast, terrain, detonation and splash routines:
+      `vec3_normalize_q12` (`0x4C5140`, scaling a 3D vector to Q12 unit
+      length), `voxel_grid_cell_empty` (`0x4DFB18`, checking voxel cell
+      occupancy in `0x12D6C44..0x12D6C70`), `collide_push_vec`
+      (`0x431734`, computing push-out vector from collision hit),
+      `part_collide_world` (`0x4EAFF0`, `ret 4`, culling probe points
+      via `0x4DFB18`, colliding `current_node` `0x4CC834` gated by
+      `test_terrain` and `render_part_head` `0x4CC82C` via `0x4E82E4`,
+      testing plane/sphere boundaries in `0x1353758`, and dispatching
+      queued `node_command` `0x4DF204` types 7/8), `world_cell_ray`
+      (`0x4EB8EC`, setting ray mode `0x1353748=1`, calling `0x4E82E4`
+      on `current_node` `0x4CC834` and copying the first hit
+      `oid`/`sid`/point to `out`), `world_ray_segment` (`0x4EBA08`,
+      populating the scratch probe part at `0x135379C` — midpoint
+      `0x1353888` and probes `0x1353894..` — and passing caller `out`
+      to `0x4EB8EC`), `terrain_height_at` (`0x4EBFB4`, 56B wrapper
+      saving previous XY/XYZ per `u8[q+0x25]`, copying `pos` and
+      tail-calling `0x4EBFEC` `world_ground_at`), `ground_height_query`
+      (`0x438070`, combining `0x4EBFB4`, `0x4EAFF0` and `0x431734` in
+      `0x657258`), `ballistic_ground_test` (`0x437F04`, combining
+      `0x4EBFB4` and vertical `world_raycast` `0x4C8F38` while updating
+      `0x657274`), `actor_segment_hit` (`0x477AA0`, `ret 8`, testing a
+      segment against actor bounds via `0x4C68B8` and `0x4C8FD0` with
+      the original `v = d1 - d0` projection sign), `proj_world_ray_hit`
+      (`0x4A8C4C`, wrapping `0x4EBA08` into `0xF85424`),
+      `proj_collide_step` (`0x4A8D28`, running `0x477AA0` plus actor
+      `vtable+0x0C`/`+0x08`, grapple and MP damage, `0x438070` ground
+      bounce/mine freeze, and `0x4A8C4C` world ray/Outball/destructible
+      `0x426674`/`0x426A04` handling), `explosion_particle_spawn`
+      (`0x431E54`, spawning explosion FX via `0x431EC8`),
+      `destructible_splash_loop` (`0x426AFC`, applying radial damage
+      across `0x647920` destructibles via `0x42649C`) and
+      `proj_detonate` (`0x4AB374`, dispatching detonation type through
+      jump table `0x4AB2DC` including `0x4AB4CF` `ecx=0x1A` and
+      `0x4AB7E9` `0x1D` fallthrough, triggering nukes, radial actor and
+      `0x426AFC` destructible splash damage, burn/napalm spawn, sound
+      and guarded `0x4AD57C` cluster burst).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 22 entries
+      and tail-jump thunks for the 7 stack-popping entries (`ret 4`:
+      `0x4A9888`, `0x451770`, `0x433874`, `0x433698`, `0x4EAFF0`;
+      `ret 8`: `0x41E59C`, `0x477AA0`).
+      [Mission](../src/hook/test_mission.c) offline tests cover all 29
+      entries. [Native comparisons](handoff.md#batch-179-comparisons)
+      matched all 232 cases (8 per entry) on both Mik01 walks, with 24
+      entries reached live during mission play (5 fixture-only), 923
+      total hooks installed and unresolved mission-active targets
+      unchanged at 1 (`0x433F70`).

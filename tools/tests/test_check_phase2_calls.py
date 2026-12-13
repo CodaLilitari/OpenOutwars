@@ -21,6 +21,7 @@ from check_phase2_calls import (
     AUDIO176_ENTRIES, AUDIO176_FIXTURE_ONLY, check_audio176,
     SIM177_ENTRIES, SIM177_FIXTURE_ONLY, check_sim177,
     UNITS178_ENTRIES, UNITS178_FIXTURE_ONLY, check_units178,
+    PROJ179_ENTRIES, PROJ179_FIXTURE_ONLY, check_proj179,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -401,6 +402,41 @@ class Units178Checks(unittest.TestCase):
             check_units178("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_units178(self.source, {}, self.rows, {})
+
+
+class Proj179Checks(unittest.TestCase):
+    source = "run179(0); run179(1); PROJ179 PROJTEST179 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in PROJ179_ENTRIES.items()}
+        self.rows = [
+            f"PROJ179 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in PROJ179_FIXTURE_ONLY)} errors=0000"
+            for a in PROJ179_ENTRIES
+        ] + ["PROJTEST179 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_proj179("", {}, [], {}))
+        self.assertIn(f"{8 * len(PROJ179_ENTRIES)} cases, "
+                      f"{len(PROJ179_ENTRIES) - len(PROJ179_FIXTURE_ONLY)} entries",
+                      check_proj179(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_proj179(self.source, self.hooks, self.rows, {0x4A9888: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_proj179(self.source, self.hooks,
+                              [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_proj179(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_proj179("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_proj179(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):
@@ -1017,6 +1053,27 @@ class CallTraceTests(unittest.TestCase):
         lines1, counts1, _ = make((0, 1, 0))
         with self.assertRaises(ValueError):
             check_collect(lines1, counts1, hooks | {0x4740E4}, 2, True)
+
+    def test_collect_render_part_head_allows_batch179_caller(self):
+        base_counts, base_lines = self.collect_trace()
+        base_counts.update({a: (0, 2, 0) for a in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4,
+                                                   0x4E0704, 0x4CC630, 0x4D7E70, 0x4F15B4)})
+        def make(head_triple):
+            counts = base_counts | {0x4CC82C: head_triple}
+            hits = {a: sum(counts.get(a, ())) for a in COLLECT_ENTRIES}
+            hits.update({0x4EFA68: 1, 0x4EFA7C: 1, 0x4F0DEC: 2, 0x4D4E18: 2})
+            lines = base_lines + [f"ENTRY {name} {hits[a]}" for a, name in COLLECT_ENTRIES.items()]
+            lines.append("ENTRY render_mesh 2")
+            return lines, counts, set(hits)
+
+        lines8, counts8, hooks = make((0, 8, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines8, counts8, hooks, 2, True)
+        self.assertIn("2 blend calls", check_collect(lines8, counts8, hooks | {0x4EAFF0}, 2, True))
+        for bad_triple in ((0, 1, 0), (1, 8, 0), (0, 8, 1)):
+            blines, bcounts, _ = make(bad_triple)
+            with self.subTest(head=bad_triple), self.assertRaises(ValueError):
+                check_collect(blines, bcounts, hooks | {0x4EAFF0}, 2, True)
 
     def walk_trace(self):
         counts = {a: (0, 3, 0) for a in (0x4F31A8, 0x4F32EC, 0x433BE8, 0x433CA0,

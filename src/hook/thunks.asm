@@ -638,6 +638,35 @@
         extern ow_nav_point_get_win32 : proc
         extern ow_trigger_event_fire_win32 : proc
         extern ow_mission_unit_find_win32 : proc
+        extern ow_proj_env_pool_tick_win32 : proc
+        extern ow_trail_ribbon_tick_win32 : proc
+        extern ow_homing_mover_tick_win32 : proc
+        extern ow_homing_steer_angles_win32 : proc
+        extern ow_ballistic_mover_tick_win32 : proc
+        extern ow_swarm_mover_tick_win32 : proc
+        extern ow_burn_pool_tick_win32 : proc
+        extern ow_burn_slot_step_win32 : proc
+        extern ow_proj_linear_step_win32 : proc
+        extern ow_proj_free_win32 : proc
+        extern ow_proj_loop_sound_id_win32 : proc
+        extern ow_ballistic_slot_free_win32 : proc
+        extern ow_homing_slot_free_win32 : proc
+        extern ow_swarm_slot_free_win32 : proc
+        extern ow_proj_collide_step_win32 : proc
+        extern ow_actor_segment_hit_win32 : proc
+        extern ow_ground_height_query_win32 : proc
+        extern ow_terrain_height_at_win32 : proc
+        extern ow_collide_push_vec_win32 : proc
+        extern ow_part_collide_world_win32 : proc
+        extern ow_voxel_grid_cell_empty_win32 : proc
+        extern ow_vec3_normalize_q12_win32 : proc
+        extern ow_proj_world_ray_hit_win32 : proc
+        extern ow_world_ray_segment_win32 : proc
+        extern ow_world_cell_ray_win32 : proc
+        extern ow_ballistic_ground_test_win32 : proc
+        extern ow_proj_detonate_win32 : proc
+        extern ow_explosion_particle_spawn_win32 : proc
+        extern ow_destructible_splash_loop_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4789,6 +4818,63 @@ endm
         reg_thunk ow_hook_nav_point_get_, ow_nav_point_get_win32
         reg_thunk ow_hook_trigger_event_fire_, ow_trigger_event_fire_win32
         reg_thunk ow_hook_mission_unit_find_, ow_mission_unit_find_win32
+        reg_thunk ow_hook_trail_ribbon_tick_, ow_trail_ribbon_tick_win32
+        reg_thunk ow_hook_homing_mover_tick_, ow_homing_mover_tick_win32
+        reg_thunk ow_hook_ballistic_mover_tick_, ow_ballistic_mover_tick_win32
+        reg_thunk ow_hook_swarm_mover_tick_, ow_swarm_mover_tick_win32
+        reg_thunk ow_hook_proj_free_, ow_proj_free_win32
+        reg_thunk ow_hook_proj_loop_sound_id_, ow_proj_loop_sound_id_win32
+        reg_thunk ow_hook_ballistic_slot_free_, ow_ballistic_slot_free_win32
+        reg_thunk ow_hook_homing_slot_free_, ow_homing_slot_free_win32
+        reg_thunk ow_hook_swarm_slot_free_, ow_swarm_slot_free_win32
+        reg_thunk ow_hook_proj_collide_step_, ow_proj_collide_step_win32
+        reg_thunk ow_hook_ground_height_query_, ow_ground_height_query_win32
+        reg_thunk ow_hook_terrain_height_at_, ow_terrain_height_at_win32
+        reg_thunk ow_hook_collide_push_vec_, ow_collide_push_vec_win32
+        reg_thunk ow_hook_voxel_grid_cell_empty_, ow_voxel_grid_cell_empty_win32
+        reg_thunk ow_hook_vec3_normalize_q12_, ow_vec3_normalize_q12_win32
+        reg_thunk ow_hook_proj_world_ray_hit_, ow_proj_world_ray_hit_win32
+        reg_thunk ow_hook_world_ray_segment_, ow_world_ray_segment_win32
+        reg_thunk ow_hook_world_cell_ray_, ow_world_cell_ray_win32
+        reg_thunk ow_hook_ballistic_ground_test_, ow_ballistic_ground_test_win32
+        reg_thunk ow_hook_proj_detonate_, ow_proj_detonate_win32
+        reg_thunk ow_hook_explosion_particle_spawn_, ow_explosion_particle_spawn_win32
+        reg_thunk ow_hook_destructible_splash_loop_, ow_destructible_splash_loop_win32
+
+        public ow_hook_proj_env_pool_tick_
+ow_hook_proj_env_pool_tick_ proc near
+        jmp     ow_proj_env_pool_tick_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_proj_env_pool_tick_ endp
+
+        public ow_hook_homing_steer_angles_
+ow_hook_homing_steer_angles_ proc near
+        jmp     ow_homing_steer_angles_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_homing_steer_angles_ endp
+
+        public ow_hook_burn_pool_tick_
+ow_hook_burn_pool_tick_ proc near
+        jmp     ow_burn_pool_tick_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_burn_pool_tick_ endp
+
+        public ow_hook_burn_slot_step_
+ow_hook_burn_slot_step_ proc near
+        jmp     ow_burn_slot_step_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_burn_slot_step_ endp
+
+        public ow_hook_proj_linear_step_
+ow_hook_proj_linear_step_ proc near
+        jmp     ow_proj_linear_step_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_proj_linear_step_ endp
+
+        public ow_hook_actor_segment_hit_
+ow_hook_actor_segment_hit_ proc near
+        jmp     ow_actor_segment_hit_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_actor_segment_hit_ endp
+
+        public ow_hook_part_collide_world_
+ow_hook_part_collide_world_ proc near
+        jmp     ow_part_collide_world_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_part_collide_world_ endp
 
         public ow_hook_formation_offset_world_
 ow_hook_formation_offset_world_ proc near

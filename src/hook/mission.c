@@ -18962,3 +18962,2094 @@ void ow_units_update_tick(const int32_t *focus_pts, int32_t focus_cnt,
             (void)call_regs4(0x411808u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
     }
 }
+
+/* =========================================================================
+ * Batch 179: 0x4A9888 Projectile & Env Pool Tick (29 hooks + 3 <5B inlines:
+ * 0x4172FC u8[t]=2, 0x438300 u8[t]=0, 0x48257C actor+0x24).
+ * ========================================================================= */
+
+static int32_t ray_call(const ow_proj_ops *ops, uint32_t va,
+                        int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t p179_f32_bits(float v)
+{
+    int32_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    return bits;
+}
+
+static float p179_rdf32(const uint8_t *p, size_t off)
+{
+    float v;
+    memcpy(&v, p + off, sizeof v);
+    return v;
+}
+
+static void p179_wrf32(uint8_t *p, size_t off, float v)
+{
+    memcpy(p + off, &v, sizeof v);
+}
+
+static int32_t p179_abs32(int32_t v)
+{
+    return v < 0 ? (int32_t)(0u - (uint32_t)v) : v;
+}
+
+static int32_t p179_isqrt(int32_t n)
+{
+    uint32_t root = 0u;
+    uint32_t bit = 0x40000000u;
+    int32_t rem = n;
+    while (bit != 0u) {
+        if (rem >= (int32_t)bit) {
+            int32_t t = rem - (int32_t)bit;
+            if (t >= (int32_t)root) {
+                rem = t - (int32_t)root;
+                root = (root >> 1) | bit;
+                bit >>= 2;
+                continue;
+            }
+        }
+        root >>= 1;
+        bit >>= 2;
+    }
+    return (int32_t)root;
+}
+
+static void p179_stop_loop_snd(uint8_t *proj, const ow_proj_globals *g,
+                               const ow_proj_ops *ops)
+{
+    int32_t sid = (int32_t)(int16_t)ray_call(
+        ops, 0x4B2920u, (int32_t)(*g->sound_obj_a045a4),
+        (int32_t)m171_rd32(proj, 0x2Cu), 0, 0);
+    m171_wr32(g->snd_req_fa265c, 0x00u, (uint32_t)sid);
+    m171_wr32(g->snd_req_fa265c, 0x04u,
+              (uint32_t)(int32_t)m177_rds16(proj, 0x36u));
+    (void)ray_call(ops, 0x4AE940u, (int32_t)(*g->sound_obj_a045a4), 0, 0, 0);
+}
+
+static void p179_play_pos_snd(const uint8_t *pos, uint32_t snd_id, int32_t mode,
+                              const ow_proj_globals *g, const ow_proj_ops *ops)
+{
+    uint8_t *pos_dst = g->snd_req_fa265c + 0xD4u;
+    memcpy(pos_dst, pos, 12u);
+    m171_wr32(g->snd_req_fa265c, 0x00u, snd_id);
+    m171_wr32(g->snd_req_fa265c, 0x28u, (uint32_t)(uintptr_t)pos_dst);
+    (void)ray_call(ops, 0x4AE6B4u, mode, 0, 0, 0);
+}
+
+int32_t ow_proj_loop_sound_id(uint32_t type)
+{
+    static const int16_t lut[42] = {
+        0x41, 0x35, 0x3A, 0x3D, 0x39, 0x43, 0x46, 0x40,
+        0x40, 0x42, 0x34, 0x37, 0x3B, 0x44,   -1, 0x3A,
+        0x38, 0x3C, 0x3F, 0x36, 0x24, 0x23, 0x2D, 0x26,
+        0x22, 0x27, 0x2A, 0x29, 0x2C, 0x29, 0x2B, 0x28,
+        0x45, 0x2C, 0x4A, 0x97, 0x22, 0x22, 0x28, 0x2B,
+        0x9D, 0x37
+    };
+    if (type > 0x29u)
+        return -1;
+    return (int32_t)lut[type];
+}
+
+void ow_ballistic_slot_free(uint8_t *proj)
+{
+    uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+    m[0] = 0u;
+}
+
+void ow_homing_slot_free(uint8_t *proj)
+{
+    uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+    m[0] = 0u;
+    m171_wr32(m, 0x04u, 0u);
+}
+
+void ow_swarm_slot_free(uint8_t *proj)
+{
+    uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+    m[0x1E] = 0u;
+}
+
+void ow_proj_linear_step(uint8_t *proj, float dt_sec, int32_t gravity)
+{
+    uint8_t *m;
+    int k;
+
+    memcpy(proj + 0x0Cu, proj, 12u);
+    m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+    if (m[0x14] != 0u) {
+        float vz = (float)((double)p179_rdf32(m, 0x0Cu) -
+                           (double)gravity * (double)dt_sec);
+        p179_wrf32(m, 0x0Cu, vz);
+    }
+    m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+    for (k = 0; k < 3; k++) {
+        double v = (double)p179_rdf32(m, 4u + (size_t)k * 4u) * (double)dt_sec;
+        int32_t p = (int32_t)(v + (double)m177_rds32(proj, (size_t)k * 4u));
+        m171_wr32(proj, (size_t)k * 4u, (uint32_t)p);
+    }
+}
+
+void ow_proj_free(uint8_t *proj, const ow_proj_globals *g,
+                  const ow_proj_ops *ops)
+{
+    uint32_t type = m171_rd32(proj, 0x2Cu);
+    uint8_t vk, mk, tk;
+
+    m177_wr16(proj, 0x30u, 0);
+    proj[0x40] = 0u;
+    if (type == 0x18u || type == 0x24u || type == 0x25u ||
+        type == 0x16u || type == 0x0Au) {
+        p179_stop_loop_snd(proj, g, ops);
+    }
+
+    vk = proj[0x41];
+    if (vk == 1u || vk == 3u) {
+        uint8_t *vis = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x20u);
+        vis[0] = 0u;
+    } else if (vk == 2u) {
+        uint8_t *vis = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x20u);
+        uint8_t *sub;
+        vis[0] = 0u;
+        sub = (uint8_t *)(uintptr_t)m171_rd32(vis, 0x04u);
+        m171_wr32(sub, 0x0Cu, 0u);
+    }
+
+    mk = proj[0x43];
+    if (mk == 1u) {
+        uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+        m[0] = 0u;
+    } else if (mk == 2u) {
+        (void)ray_call(ops, 0x451760u, (int32_t)(uintptr_t)proj, 0, 0, 0);
+    } else if (mk == 3u) {
+        (void)ray_call(ops, 0x45161Cu, (int32_t)(uintptr_t)proj, 0, 0, 0);
+    } else if (mk == 4u) {
+        (void)ray_call(ops, 0x48FEE0u, (int32_t)(uintptr_t)proj, 0, 0, 0);
+    }
+
+    tk = proj[0x42];
+    if (tk == 1u) {
+        uint8_t *t = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x24u);
+        t[0] = 0u;
+    } else if (tk == 2u) {
+        /* inline 4B 0x4172FC */
+        uint8_t *t = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x24u);
+        t[0] = 2u;
+    } else if (tk == 3u) {
+        /* inline 4B 0x438300 */
+        uint8_t *t = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x24u);
+        t[0] = 0u;
+    }
+
+    proj[0x43] = 0u;
+    proj[0x42] = 0u;
+    proj[0x41] = 0u;
+}
+
+void ow_trail_ribbon_tick(uint8_t *pool, int32_t cnt, int8_t dt)
+{
+    int32_t i;
+    uint8_t *p = pool;
+
+    for (i = 0; i < cnt; i++, p += 0x7Cu) {
+        int16_t acc, step;
+        int32_t drift;
+        if (p[0] == 0u)
+            continue;
+        acc = (int16_t)(m177_rds16(p, 0x72u) + (int16_t)dt);
+        step = m177_rds16(p, 0x74u);
+        m177_wr16(p, 0x72u, acc);
+        if (acc >= step) {
+            acc = (int16_t)(acc - step);
+            m177_wr16(p, 0x72u, acc);
+            if (acc >= m177_rds16(p, 0x74u))
+                m177_wr16(p, 0x72u, 0);
+            if ((int8_t)p[0] == 1) {
+                if ((int8_t)p[1] < (int8_t)p[2])
+                    p[1] = (uint8_t)((int8_t)p[1] + 1);
+                p[3] = (uint8_t)((int8_t)p[3] + 1);
+                if ((int8_t)p[3] > 8)
+                    p[3] = 0u;
+            } else {
+                p[1] = (uint8_t)((int8_t)p[1] - 1);
+                p[0] = (uint8_t)(p[0] + 1u);
+                if ((int8_t)p[1] == 0) {
+                    p[3] = 0u;
+                    p[1] = 0u;
+                    p[0] = 0u;
+                }
+            }
+        }
+        drift = (int32_t)(int8_t)p[0x70];
+        if (drift != 0) {
+            int k;
+            for (k = 0; k < 9; k++) {
+                size_t zoff = 0x0Cu + (size_t)k * 12u;
+                m171_wr32(p, zoff, (uint32_t)(m177_rds32(p, zoff) + drift));
+            }
+        }
+        if ((int8_t)p[0] == 1) {
+            int32_t idx = (int32_t)(int8_t)p[3];
+            const uint8_t *src = (const uint8_t *)(uintptr_t)m171_rd32(p, 0x78u);
+            uint8_t *dst = p + 4 + idx * 12;
+            memcpy(dst, src, 12u);
+        }
+    }
+}
+
+void ow_homing_steer_angles(uint8_t *slot, float dt, const ow_proj_ops *ops)
+{
+    const uint8_t *tgt = (const uint8_t *)(uintptr_t)m171_rd32(slot, 0x18u);
+    const uint8_t *pos = (const uint8_t *)(uintptr_t)m171_rd32(slot, 0x10u);
+    int32_t dx = m177_rds32(tgt, 0u) - m177_rds32(pos, 0u);
+    int32_t dy = m177_rds32(tgt, 4u) - m177_rds32(pos, 4u);
+    int32_t dz = m177_rds32(tgt, 8u) - m177_rds32(pos, 8u);
+    int32_t ax = p179_abs32(dx);
+    int32_t ay = p179_abs32(dy);
+    int32_t hdist = (ax < ay) ? ((ax >> 1) + ay) : ((ay >> 1) + ax);
+    int32_t yaw = (ray_call(ops, 0x4C52BCu, dx, dy, 0, 0) + 0x1000) % 0x1000;
+    int32_t pitch = (0x1000 - ray_call(ops, 0x4C52BCu, dz, hdist, 0, 0)) % 0x1000;
+    int32_t cur, adiff;
+    float step;
+
+    if (pitch > 0x400 && pitch < 0xC00)
+        pitch = (0x400 - pitch + 0x1000) % 0x1000;
+
+    /* Yaw at +0x0C */
+    cur = (int32_t)m177_rds16(slot, 0x0Cu);
+    if (cur - yaw > 0x800)
+        yaw += 0x1000;
+    if (yaw - cur > 0x800)
+        yaw -= 0x1000;
+    adiff = p179_abs32(cur - yaw);
+    step = (float)((double)m177_rds16(slot, 0x28u) * (double)dt);
+    if (!((double)adiff > (double)step)) {
+        m177_wr16(slot, 0x0Cu, (int16_t)yaw);
+    } else if (cur < yaw) {
+        m177_wr16(slot, 0x0Cu,
+                  (int16_t)(int32_t)((double)m177_rds16(slot, 0x0Cu) + (double)step));
+    } else {
+        m177_wr16(slot, 0x0Cu,
+                  (int16_t)(int32_t)((double)m177_rds16(slot, 0x0Cu) - (double)step));
+    }
+    if (m177_rds16(slot, 0x34u) > 0) {
+        double w = (double)m177_rds16(slot, 0x34u) * (double)dt;
+        int32_t mod = (int32_t)(w * 0.5);
+        int32_t r = ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) % mod;
+        int32_t ny = (int32_t)((double)r - w * 0.25 + (double)m177_rds16(slot, 0x0Cu));
+        m177_wr16(slot, 0x0Cu, (int16_t)ny);
+    }
+    if (m177_rds16(slot, 0x0Cu) >= 0x1000)
+        m177_wr16(slot, 0x0Cu, (int16_t)(m177_rds16(slot, 0x0Cu) - 0x1000));
+    if (m177_rds16(slot, 0x0Cu) < 0)
+        m177_wr16(slot, 0x0Cu, (int16_t)(m177_rds16(slot, 0x0Cu) + 0x1000));
+
+    /* Pitch at +0x08 */
+    cur = (int32_t)m177_rds16(slot, 0x08u);
+    if (cur - pitch > 0x800)
+        pitch += 0x1000;
+    if (pitch - cur > 0x800)
+        pitch -= 0x1000;
+    adiff = p179_abs32(cur - pitch);
+    step = (float)((double)m177_rds16(slot, 0x28u) * (double)dt);
+    if (!((double)adiff > (double)step)) {
+        m177_wr16(slot, 0x08u, (int16_t)pitch);
+    } else if (cur < pitch) {
+        m177_wr16(slot, 0x08u,
+                  (int16_t)(int32_t)((double)m177_rds16(slot, 0x08u) + (double)step));
+    } else {
+        m177_wr16(slot, 0x08u,
+                  (int16_t)(int32_t)((double)m177_rds16(slot, 0x08u) - (double)step));
+    }
+    if (m177_rds16(slot, 0x34u) > 0) {
+        double w = (double)m177_rds16(slot, 0x34u) * (double)dt;
+        int32_t mod = (int32_t)(w * 0.5);
+        int32_t r = ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) % mod;
+        int32_t np = (int32_t)((double)r - w * 0.25 + (double)m177_rds16(slot, 0x08u));
+        m177_wr16(slot, 0x08u, (int16_t)np);
+    }
+    if (m177_rds16(slot, 0x08u) >= 0x1000)
+        m177_wr16(slot, 0x08u, (int16_t)(m177_rds16(slot, 0x08u) - 0x1000));
+    if (m177_rds16(slot, 0x08u) < 0)
+        m177_wr16(slot, 0x08u, (int16_t)(m177_rds16(slot, 0x08u) + 0x1000));
+}
+
+void ow_homing_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                          const ow_proj_ops *ops)
+{
+    float dt = ops->frame_dt_scaled_sec();
+    int32_t i;
+    uint8_t *s = pool;
+
+    for (i = 0; i < cnt; i++, s += 0x3Cu) {
+        uint8_t *vis;
+        int32_t local_mat[9];
+        void *mat_ptr;
+        int16_t cur_spd, tgt_spd;
+        int32_t v_in[3], v_out[3];
+        uint8_t *pos;
+
+        if (s[0] == 0u)
+            continue;
+        if (s[1] != 0u || m177_rds16(s, 0x30u) > 0) {
+            int32_t rem = (int32_t)m177_rds16(s, 0x30u);
+            int32_t drop = (int32_t)m177_rds16(s, 0x32u);
+            int32_t ng;
+            if (rem > 0 && drop <= rem)
+                drop = rem;
+            m177_wr16(s, 0x30u, (int16_t)(rem - drop));
+            pos = (uint8_t *)(uintptr_t)m171_rd32(s, 0x10u);
+            m171_wr32(pos, 8u, (uint32_t)(m177_rds32(pos, 8u) - drop));
+            ng = (int32_t)((double)(int16_t)grav * (double)dt +
+                           (double)m177_rds16(s, 0x32u));
+            m177_wr16(s, 0x32u, (int16_t)ng);
+        }
+        if (s[0x14] == 2u)
+            m171_wr32(s, 0x18u, (uint32_t)(uintptr_t)(s + 0x1Cu));
+        if (s[0x14] != 0u) {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)s;
+            a.stack[0] = p179_f32_bits(dt);
+            (void)ops->call_regs(0x451770u, &a);
+        }
+
+        vis = (uint8_t *)(uintptr_t)m171_rd32(s, 0x04u);
+        if (vis != NULL) {
+            m177_wr16(vis, 0xE4u, m177_rds16(s, 0x08u));
+            m177_wr16(vis, 0xE6u, m177_rds16(s, 0x0Au));
+            m177_wr16(vis, 0xE8u, m177_rds16(s, 0x0Cu));
+            mat_ptr = vis + 0xB4u;
+        } else {
+            mat_ptr = local_mat;
+        }
+        if (vis == NULL || s[0x14] != 0u) {
+            (void)ray_call(ops, 0x4C5DB0u, (int32_t)(uintptr_t)(s + 0x08u),
+                           (int32_t)(uintptr_t)mat_ptr, 0, 0);
+        }
+
+        cur_spd = m177_rds16(s, 0x2Au);
+        tgt_spd = m177_rds16(s, 0x2Cu);
+        if (cur_spd < tgt_spd) {
+            float delta = (float)((double)m177_rds16(s, 0x2Eu) * (double)dt);
+            float ftgt = (float)tgt_spd;
+            float nv = (float)((double)cur_spd + (double)delta);
+            float picked = (nv < ftgt) ? nv : ftgt;
+            int16_t nc = (int16_t)(int32_t)picked;
+            int16_t t2 = m177_rds16(s, 0x2Cu);
+            if (nc > t2)
+                nc = t2;
+            m177_wr16(s, 0x2Au, nc);
+        } else if (cur_spd > tgt_spd) {
+            /* Original Watcom bug at 0x451B7F: picks min(nv, ftgt) then clamps >= tgt. */
+            float delta = (float)((double)m177_rds16(s, 0x2Eu) * (double)dt);
+            float ftgt = (float)tgt_spd;
+            float nv = (float)((double)cur_spd - (double)delta);
+            float picked = (nv < ftgt) ? nv : ftgt;
+            int16_t nc = (int16_t)(int32_t)picked;
+            int16_t t2 = m177_rds16(s, 0x2Cu);
+            if (nc < t2)
+                nc = t2;
+            m177_wr16(s, 0x2Au, nc);
+        }
+
+        v_in[0] = 0;
+        v_in[1] = (int32_t)((double)m177_rds16(s, 0x2Au) * (double)dt);
+        v_in[2] = 0;
+        (void)ray_call(ops, 0x4C6684u, (int32_t)(uintptr_t)mat_ptr,
+                       (int32_t)(uintptr_t)v_in, (int32_t)(uintptr_t)v_out, 0);
+        if (s[2] == 1u)
+            (void)ray_call(ops, 0x43883Cu, (int32_t)(uintptr_t)s, 0, 0, 0);
+        pos = (uint8_t *)(uintptr_t)m171_rd32(s, 0x10u);
+        m171_wr32(pos, 0u, (uint32_t)(m177_rds32(pos, 0u) + v_out[0]));
+        m171_wr32(pos, 4u, (uint32_t)(m177_rds32(pos, 4u) + v_out[1]));
+        m171_wr32(pos, 8u, (uint32_t)(m177_rds32(pos, 8u) + v_out[2]));
+    }
+}
+
+void ow_ballistic_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                             const ow_proj_ops *ops)
+{
+    float dt = ops->frame_dt_scaled_sec();
+    int32_t i;
+    uint8_t *s = pool;
+
+    for (i = 0; i < cnt; i++, s += 0x14u) {
+        float vx, vy, vz;
+        double drag;
+        uint8_t *pos;
+
+        if (s[0] == 0u || s[3] != 0u)
+            continue;
+        vz = (float)((double)p179_rdf32(s, 0x0Cu) -
+                     (double)(int16_t)grav * (double)dt);
+        if (vz < -4096.0f)
+            vz = -4096.0f;
+        p179_wrf32(s, 0x0Cu, vz);
+
+        vx = p179_rdf32(s, 0x04u);
+        vy = p179_rdf32(s, 0x08u);
+        pos = (uint8_t *)(uintptr_t)m171_rd32(s, 0x10u);
+        m171_wr32(pos, 0u,
+                  (uint32_t)(int32_t)((double)m177_rds32(pos, 0u) +
+                                      (double)vx * (double)dt));
+        m171_wr32(pos, 4u,
+                  (uint32_t)(int32_t)((double)m177_rds32(pos, 4u) +
+                                      (double)vy * (double)dt));
+        m171_wr32(pos, 8u,
+                  (uint32_t)(int32_t)((double)m177_rds32(pos, 8u) +
+                                      (double)vz * (double)dt));
+        drag = 1.0 - (double)dt * 0.1;
+        p179_wrf32(s, 0x04u, (float)((double)vx * drag));
+        p179_wrf32(s, 0x08u, (float)((double)vy * drag));
+    }
+}
+
+void ow_swarm_mover_tick(uint8_t *pool, int32_t cnt, const ow_proj_ops *ops)
+{
+    float dt = ops->frame_dt_scaled_sec();
+    int32_t i;
+    uint8_t *s = pool;
+
+    for (i = 0; i < cnt; i++, s += 0x20u) {
+        int32_t step;
+        const uint8_t *tgt;
+        uint8_t *pos;
+        int32_t mat[9], v_in[3], v_out[3];
+        int k;
+
+        if (s[0x1E] == 0u)
+            continue;
+        step = (int32_t)((double)m177_rds16(s, 0x1Cu) * (double)dt);
+        tgt = (const uint8_t *)(uintptr_t)m171_rd32(s, 0x08u);
+        if (tgt != NULL) {
+            int32_t dx, dy, dz, dist;
+            pos = (uint8_t *)(uintptr_t)m171_rd32(s, 0x0Cu);
+            dx = m177_rds32(tgt, 0u) - m177_rds32(pos, 0u);
+            dy = m177_rds32(tgt, 4u) - m177_rds32(pos, 4u);
+            dz = m177_rds32(tgt, 8u) - m177_rds32(pos, 8u);
+            dist = ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)tgt,
+                            (int32_t)(uintptr_t)pos, 0, 0);
+            if (dist < 2)
+                dist = 2;
+            m171_wr32(pos, 0u, (uint32_t)(m177_rds32(pos, 0u) + (dx * step) / dist));
+            m171_wr32(pos, 4u, (uint32_t)(m177_rds32(pos, 4u) + (dy * step) / dist));
+            m171_wr32(pos, 8u, (uint32_t)(m177_rds32(pos, 8u) + (dz * step) / dist));
+        }
+
+        for (k = 0; k < 3; k++) {
+            size_t ao = (size_t)k * 2u;
+            double ang = (double)m177_rds16(s, ao) +
+                         ((double)m177_rds16(s, 0x14u + ao) * (double)dt) * 60.0;
+            m177_wr16(s, ao, (int16_t)(int32_t)ang);
+        }
+
+        (void)ray_call(ops, 0x4C5DB0u, (int32_t)(uintptr_t)s,
+                       (int32_t)(uintptr_t)mat, 0, 0);
+        v_in[0] = 0;
+        v_in[1] = (step * 3) >> 3;
+        v_in[2] = 0;
+        (void)ray_call(ops, 0x4C6684u, (int32_t)(uintptr_t)mat,
+                       (int32_t)(uintptr_t)v_in, (int32_t)(uintptr_t)v_out, 0);
+        pos = (uint8_t *)(uintptr_t)m171_rd32(s, 0x0Cu);
+        m171_wr32(pos, 0u, (uint32_t)(m177_rds32(pos, 0u) + v_out[0]));
+        m171_wr32(pos, 4u, (uint32_t)(m177_rds32(pos, 4u) + v_out[1]));
+        m171_wr32(pos, 8u, (uint32_t)(m177_rds32(pos, 8u) + v_out[2]));
+
+        if ((ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0x1F) == 0) {
+            m177_wr16(s, 0x14u,
+                      (int16_t)((ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0x7F) - 0x40));
+            m177_wr16(s, 0x16u,
+                      (int16_t)((ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0x7F) - 0x40));
+            m177_wr16(s, 0x18u,
+                      (int16_t)((ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0x7F) - 0x40));
+        }
+    }
+}
+
+void ow_burn_slot_step(uint8_t *slot, float dt, const ow_proj_ops *ops)
+{
+    float ttl;
+    uint8_t *vis;
+    int32_t rad;
+
+    if (slot[0x11] == 0u)
+        return;
+    ttl = p179_rdf32(slot, 0x14u) - dt;
+    p179_wrf32(slot, 0x14u, ttl);
+    if ((int32_t)m171_rd32(slot, 0x14u) < 0x3F800000) {
+        slot[0x11] = 0u;
+        m171_wr32(slot, 0x14u, 0u);
+        vis = (uint8_t *)(uintptr_t)m171_rd32(slot, 0x18u);
+        if (vis != NULL) {
+            vis[0] = 0u;
+            m171_wr32(slot, 0x18u, 0u);
+        }
+        return;
+    }
+
+    vis = (uint8_t *)(uintptr_t)m171_rd32(slot, 0x18u);
+    if (vis != NULL)
+        vis[0x08] = 3u;
+    if ((int8_t)slot[0x10] != 0)
+        return;
+    rad = m177_rds32(slot, 0x0Cu);
+    if (rad < 16)
+        return;
+
+    {
+        int n;
+        for (n = 0; n < 2; n++) {
+            int32_t p[3];
+            int k;
+            for (k = 0; k < 3; k++) {
+                int32_t r = m177_rds32(slot, 0x0Cu);
+                int32_t rnd = ray_call(ops, 0x4C65D9u, 0, 0, 0, 0);
+                p[k] = m177_rds32(slot, (size_t)k * 4u) + (rnd % (2 * r)) -
+                       m177_rds32(slot, 0x0Cu);
+            }
+            (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)p,
+                           m177_rds32(slot, 0x0Cu) >> 3, 7, 0);
+        }
+    }
+}
+
+int32_t ow_burn_pool_tick(float dt, const ow_proj_globals *g,
+                          const ow_proj_ops *ops)
+{
+    int32_t best_idx[2];
+    int32_t best_dist[2];
+    int32_t cam[3];
+    const int32_t *vo;
+    int32_t i;
+
+    best_idx[0] = -1;
+    best_idx[1] = -1;
+    best_dist[0] = -1;
+    best_dist[1] = -1;
+
+    vo = (const int32_t *)(uintptr_t)(uint32_t)ray_call(ops, 0x4E1D00u, 0, 0, 0, 0);
+    cam[0] = -vo[0];
+    cam[1] = -vo[1];
+    cam[2] = -vo[2];
+
+    for (i = 0; i < 16; i++) {
+        uint8_t *slot = g->burns_64a60c + (size_t)i * 0x20u;
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)slot;
+        a.stack[0] = p179_f32_bits(dt);
+        (void)ops->call_regs(0x433698u, &a);
+
+        if (slot[0x11] != 0u && (int8_t)slot[0x10] == 1) {
+            int32_t d = ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)slot,
+                                 (int32_t)(uintptr_t)cam, 0, 0);
+            if (best_dist[0] == -1) {
+                best_idx[0] = i;
+                best_dist[0] = d;
+            } else if (d < best_dist[0]) {
+                best_dist[1] = best_dist[0];
+                best_idx[1] = best_idx[0];
+                best_dist[0] = d;
+                best_idx[0] = i;
+            } else if (best_dist[1] == -1 || d < best_dist[1]) {
+                best_idx[1] = i;
+                best_dist[1] = d;
+            }
+        }
+    }
+
+    for (i = 0; i < 2; i++) {
+        m171_wr32(g->snd_req_fa265c, 0x04u, (uint32_t)i);
+        m171_wr32(g->snd_req_fa265c, 0x00u, 0x59u);
+        if (best_idx[i] == -1) {
+            (void)ray_call(ops, 0x4AE940u, (int32_t)(*g->sound_obj_a045a4),
+                           0, 0, 0);
+        } else {
+            const uint8_t *slot = g->burns_64a60c + (size_t)best_idx[i] * 0x20u;
+            uint8_t *pos_dst = g->snd_req_fa265c + 0xD4u;
+            memcpy(pos_dst, slot, 12u);
+            m171_wr32(g->snd_req_fa265c, 0x28u, (uint32_t)(uintptr_t)pos_dst);
+            (void)ray_call(ops, 0x4AE6B4u, 0, 0, 0, 0);
+        }
+    }
+    return 1;
+}
+
+void ow_vec3_normalize_q12(const int32_t *in, int32_t *out)
+{
+    int32_t d2 = in[1] * in[1] + in[0] * in[0] + in[2] * in[2];
+    int32_t len = p179_isqrt(d2);
+    int32_t s;
+    if (len == 0)
+        len = 1;
+    s = 0x0FFF0000 / len;
+    out[0] = (in[0] * s) >> 16;
+    out[1] = (in[1] * s) >> 16;
+    out[2] = (in[2] * s) >> 16;
+}
+
+int32_t ow_voxel_grid_cell_empty(int32_t x, int32_t y, int32_t z,
+                                 const uint8_t *voxel_12d6c44)
+{
+    const uint32_t *bits = (const uint32_t *)(uintptr_t)m171_rd32(voxel_12d6c44, 0x2Cu);
+    int32_t min_x, min_y, min_z, cell_sz, ix, iy, iz, bit;
+
+    if (bits == NULL)
+        return 0;
+    min_x = m177_rds32(voxel_12d6c44, 0x00u);
+    if (x < min_x || x > min_x + m177_rds32(voxel_12d6c44, 0x0Cu))
+        return 0;
+    min_y = m177_rds32(voxel_12d6c44, 0x04u);
+    if (y < min_y || y > min_y + m177_rds32(voxel_12d6c44, 0x10u))
+        return 0;
+    min_z = m177_rds32(voxel_12d6c44, 0x08u);
+    if (z < min_z || z > min_z + m177_rds32(voxel_12d6c44, 0x14u))
+        return 0;
+
+    cell_sz = m177_rds32(voxel_12d6c44, 0x18u);
+    iz = (z - min_z) / cell_sz;
+    iy = (y - min_y) / cell_sz;
+    ix = (x - min_x) / cell_sz;
+    bit = ix + iy * m177_rds32(voxel_12d6c44, 0x1Cu) +
+          iz * m177_rds32(voxel_12d6c44, 0x28u);
+    return (bits[bit >> 5] & (1u << (bit & 31))) == 0u ? 1 : 0;
+}
+
+void ow_collide_push_vec(int32_t *out, const uint8_t *hits, int16_t idx)
+{
+    const uint8_t *h = hits + (int32_t)idx * 32;
+    int32_t depth = m177_rds32(h, 0x14u);
+    out[0] = (-m177_rds32(h, 0x08u) * depth) >> 12;
+    out[1] = (-m177_rds32(h, 0x0Cu) * depth) >> 12;
+    out[2] = (-m177_rds32(h, 0x10u) * depth) >> 12;
+}
+
+int32_t ow_terrain_height_at(uint8_t *q, const int32_t *pos,
+                             void *const *world_656b48,
+                             const ow_proj_ops *ops)
+{
+    if (q[0x25] != 0u) {
+        m171_wr32(q, 0x0Cu, m171_rd32(q, 0x00u));
+        m171_wr32(q, 0x10u, m171_rd32(q, 0x04u));
+    } else {
+        memcpy(q + 0x0Cu, q, 12u);
+    }
+    memcpy(q, pos, 12u);
+    return ray_call(ops, 0x4EBFECu, (int32_t)(uintptr_t)(*world_656b48),
+                    (int32_t)(uintptr_t)q, 0, 0);
+}
+
+void ow_part_collide_world(uint8_t *part, uint8_t *hits, int32_t test_terrain,
+                           void *extra, void *arg4, const ow_proj_globals *g,
+                           const ow_proj_ops *ops)
+{
+    /* Offsets inside g->col_block_1353698 (base 0x1353698):
+     * +0x00 arg4, +0x04 extra, +0x08 part, +0x0C pts[...],
+     * +0x9C rem (1353734), +0xA0 flag (1353738), +0xA8 cur (1353740),
+     * +0xAC rad (1353744), +0xB0 ray_mode (1353748),
+     * +0xB4..B9 i16 norm[3] (135374C..50), +0xBC plane_d (1353754),
+     * +0xC0 btype (1353758), +0xC1 bmat (1353759), +0xC4 boid (135375C),
+     * +0xC8..D0 sphere center (1353760..68), +0xD4 sphere r_sq (135376C),
+     * +0xD8 cmd_cnt (1353770), +0xDC..100 cmds[10] (1353774..98) */
+    uint8_t *cb = g->col_block_1353698;
+    int32_t nprobes = m177_rds32(part, 0xF8u);
+    int32_t culled = 0;
+    int32_t i, rad, r_sq;
+    const uint8_t *bounds;
+    uint8_t btype;
+
+    m171_wr32(cb, 0xB0u, 0u);
+    m171_wr32(cb, 0x9Cu, (uint32_t)nprobes);
+    m171_wr32(cb, 0xA0u, 0u);
+    m171_wr32(hits, 0x00u, 0u);
+    m171_wr32(cb, 0xD8u, 0u);
+
+    if (nprobes > 0) {
+        const uint8_t *pr = part + 0xFCu;
+        uint8_t *h = hits;
+        uint8_t shift = *g->voxel_shift_52d2b8;
+        for (i = 0; i < m177_rds32(cb, 0x9Cu); i++, pr += 8u, h += 0x20u) {
+            int32_t wpos[3];
+            m171_wr32(h, 0x04u, 0u);
+            m177_wr16(h, 0x1Eu, 0);
+            m171_wr32(h, 0x18u, 0u);
+            m177_wr16(h, 0x22u, -1);
+            m177_wr16(h, 0x20u, 0);
+            m177_wr16(h, 0x1Cu, 0);
+            (void)ray_call(ops, 0x4C676Cu, (int32_t)(uintptr_t)(part + 0xB4u),
+                           (int32_t)(uintptr_t)pr, (int32_t)(uintptr_t)wpos, 0);
+            wpos[0] += m177_rds32(part, 0xECu);
+            wpos[1] += m177_rds32(part, 0xF0u);
+            wpos[2] += m177_rds32(part, 0xF4u);
+            if (ray_call(ops, 0x4DFB18u, wpos[0] >> shift, wpos[1] >> shift,
+                         wpos[2] >> shift, 0) != 0) {
+                culled++;
+                m171_wr32(h, 0x04u, 2u);
+            }
+        }
+    }
+
+    for (i = 0; i < 10; i++)
+        m171_wr32(cb, 0xDCu + (size_t)i * 4u, 0u);
+
+    m171_wr32(cb, 0x08u, (uint32_t)(uintptr_t)part);
+    m171_wr32(cb, 0x04u, (uint32_t)(uintptr_t)extra);
+    m171_wr32(cb, 0x00u, (uint32_t)(uintptr_t)arg4);
+
+    bounds = (const uint8_t *)(uintptr_t)m171_rd32(part, 0x160u);
+    if (bounds != NULL && bounds[0] == 1u)
+        rad = m177_rds32(bounds, 0x10u);
+    else
+        rad = 1000;
+    m171_wr32(cb, 0xACu, (uint32_t)rad);
+    r_sq = rad * rad;
+
+    if (culled != m177_rds32(part, 0xF8u)) {
+        uint8_t *cn = (uint8_t *)(uintptr_t)(uint32_t)ray_call(ops, 0x4CC834u, 0, 0, 0, 0);
+        m171_wr32(cb, 0xA8u, (uint32_t)(uintptr_t)cn);
+        if (m171_rd32(cn, 0x160u) != 0u && test_terrain != 0) {
+            *g->col_mode_1353054 = 0;
+            (void)ray_call(ops, 0x4E82E4u, (int32_t)(uintptr_t)cn,
+                           (int32_t)(uintptr_t)(part + 0xECu),
+                           (int32_t)(uintptr_t)hits, r_sq);
+        }
+    }
+
+    nprobes = m177_rds32(part, 0xF8u);
+    if (nprobes > 0) {
+        uint8_t *h = hits;
+        for (i = 0; i < m177_rds32(part, 0xF8u); i++, h += 0x20u) {
+            if (m171_rd32(h, 0x04u) == 2u || m171_rd32(cb, 0xA0u) != 0u) {
+                m171_wr32(cb, 0x9Cu, m171_rd32(cb, 0x9Cu) + 1u);
+                m171_wr32(h, 0x04u, 0u);
+            }
+        }
+    }
+
+    {
+        uint8_t *cur = (uint8_t *)(uintptr_t)(uint32_t)ray_call(ops, 0x4CC82Cu, 0, 0, 0, 0);
+        m171_wr32(cb, 0xA8u, (uint32_t)(uintptr_t)cur);
+        while (m177_rds32(cb, 0x9Cu) > 0) {
+            cur = (uint8_t *)(uintptr_t)m171_rd32(cb, 0xA8u);
+            if (cur == NULL)
+                break;
+            *g->col_mode_1353054 = 0;
+            if (m171_rd32(cur, 0x0Cu) != 0u && cur != part &&
+                m171_rd32(cur, 0x10u) != 0u && m171_rd32(cur, 0x160u) != 0u) {
+                int32_t diff[3], loc[3];
+                *g->col_mat_1353058 = cur + 0xB4u;
+                diff[0] = m177_rds32(part, 0xECu) - m177_rds32(cur, 0xECu);
+                diff[1] = m177_rds32(part, 0xF0u) - m177_rds32(cur, 0xF0u);
+                diff[2] = m177_rds32(part, 0xF4u) - m177_rds32(cur, 0xF4u);
+                *g->col_mode_1353054 = 1;
+                (void)ray_call(ops, 0x4C6610u, (int32_t)(uintptr_t)(*g->col_mat_1353058),
+                               (int32_t)(uintptr_t)diff, (int32_t)(uintptr_t)loc, r_sq);
+                (void)ray_call(ops, 0x4E82E4u, (int32_t)(uintptr_t)m171_rd32(cb, 0xA8u),
+                               (int32_t)(uintptr_t)loc, (int32_t)(uintptr_t)hits, r_sq);
+            }
+            cur = (uint8_t *)(uintptr_t)m171_rd32(cb, 0xA8u);
+            m171_wr32(cb, 0xA8u, m171_rd32(cur, 0x164u));
+        }
+    }
+
+    btype = cb[0xC0u];
+    if (btype == 1u) {
+        if (m177_rds32(part, 0xF8u) > 0) {
+            const uint8_t *pr = part + 0xFCu;
+            uint8_t *h = hits;
+            for (i = 0; i < m177_rds32(part, 0xF8u); i++, pr += 8u, h += 0x20u) {
+                int32_t wpos[3], nx, ny, nz, depth;
+                if (m171_rd32(h, 0x04u) != 0u)
+                    continue;
+                (void)ray_call(ops, 0x4C676Cu, (int32_t)(uintptr_t)(part + 0xB4u),
+                               (int32_t)(uintptr_t)pr, (int32_t)(uintptr_t)wpos, 0);
+                wpos[0] += m177_rds32(part, 0xECu);
+                wpos[1] += m177_rds32(part, 0xF0u);
+                wpos[2] += m177_rds32(part, 0xF4u);
+                nx = (int32_t)m177_rds16(cb, 0xB4u);
+                ny = (int32_t)m177_rds16(cb, 0xB6u);
+                nz = (int32_t)m177_rds16(cb, 0xB8u);
+                depth = (wpos[0] * nx + wpos[1] * ny + wpos[2] * nz) / 4096 +
+                        m177_rds32(cb, 0xBCu);
+                if (depth > 0) {
+                    m171_wr32(h, 0x18u, 0u);
+                    m177_wr16(h, 0x20u, 0);
+                    m171_wr32(h, 0x04u, 1u);
+                    m171_wr32(h, 0x08u, (uint32_t)nx);
+                    m177_wr16(h, 0x22u, m177_rds16(cb, 0xC4u));
+                    m171_wr32(h, 0x0Cu, (uint32_t)ny);
+                    m171_wr32(h, 0x14u, (uint32_t)depth);
+                    m177_wr16(h, 0x1Cu, (int16_t)(uint16_t)cb[0xC1u]);
+                    m171_wr32(h, 0x10u, (uint32_t)nz);
+                }
+            }
+        }
+    } else if (btype == 2u) {
+        if (m177_rds32(part, 0xF8u) > 0) {
+            const uint8_t *pr = part + 0xFCu;
+            uint8_t *h = hits;
+            for (i = 0; i < m177_rds32(part, 0xF8u); i++, pr += 8u, h += 0x20u) {
+                int32_t wpos[3], diff[3], d2;
+                if (m171_rd32(h, 0x04u) != 0u)
+                    continue;
+                (void)ray_call(ops, 0x4C676Cu, (int32_t)(uintptr_t)(part + 0xB4u),
+                               (int32_t)(uintptr_t)pr, (int32_t)(uintptr_t)wpos, 0);
+                wpos[0] += m177_rds32(part, 0xECu);
+                wpos[1] += m177_rds32(part, 0xF0u);
+                wpos[2] += m177_rds32(part, 0xF4u);
+                diff[0] = wpos[0] - m177_rds32(cb, 0xC8u);
+                diff[1] = wpos[1] - m177_rds32(cb, 0xCCu);
+                diff[2] = wpos[2] - m177_rds32(cb, 0xD0u);
+                d2 = diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2];
+                if (d2 > m177_rds32(cb, 0xD4u)) {
+                    int32_t norm[3];
+                    m171_wr32(h, 0x04u, 1u);
+                    m177_wr16(h, 0x22u, m177_rds16(cb, 0xC4u));
+                    m171_wr32(h, 0x18u, 0u);
+                    m177_wr16(h, 0x1Cu, (int16_t)(uint16_t)cb[0xC1u]);
+                    m177_wr16(h, 0x20u, 0);
+                    (void)ray_call(ops, 0x4C5140u, (int32_t)(uintptr_t)diff,
+                                   (int32_t)(uintptr_t)norm, 0, 0);
+                    m171_wr32(h, 0x08u, (uint32_t)norm[0]);
+                    m171_wr32(h, 0x0Cu, (uint32_t)norm[1]);
+                    m171_wr32(h, 0x10u, (uint32_t)norm[2]);
+                    m171_wr32(h, 0x14u,
+                              (uint32_t)(p179_isqrt(d2 - m177_rds32(cb, 0xD4u)) >> 1));
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < m177_rds32(cb, 0xD8u); i++) {
+        const uint8_t *cmd = (const uint8_t *)(uintptr_t)m171_rd32(cb, 0xDCu + (size_t)i * 4u);
+        if (cmd[0] == 8u || cmd[0] == 7u) {
+            (void)ray_call(ops, 0x4DF204u, (int32_t)m171_rd32(cmd, 0x0Cu),
+                           (int32_t)(uint32_t)cmd[0x0Bu], 0, 0);
+        }
+    }
+}
+
+void ow_world_cell_ray(uint8_t *part, uint8_t *out, int32_t rad,
+                       const ow_proj_globals *g, const ow_proj_ops *ops)
+{
+    uint8_t *cb = g->col_block_1353698;
+    uint8_t stk_hits[0x184];
+    int32_t r_sq = rad * rad;
+    int32_t nprobes = m177_rds32(part, 0xF8u);
+    int32_t i;
+    uint8_t *cn;
+
+    m171_wr32(cb, 0xACu, (uint32_t)rad);
+    m171_wr32(out, 0x00u, 0u);
+    m171_wr32(cb, 0xB0u, 1u);
+    m171_wr32(cb, 0x9Cu, (uint32_t)nprobes);
+    m171_wr32(cb, 0xA0u, 0u);
+    m171_wr32(stk_hits, 0x00u, 0u);
+
+    for (i = 0; i < nprobes; i++) {
+        uint8_t *h = stk_hits + (size_t)i * 0x20u;
+        m171_wr32(h, 0x04u, 0u);
+        m171_wr32(h, 0x18u, 0u);
+        m177_wr16(h, 0x1Eu, 0);
+        m177_wr16(h, 0x22u, -1);
+        m177_wr16(h, 0x20u, 0);
+        m177_wr16(h, 0x1Cu, 0);
+    }
+
+    m171_wr32(cb, 0x08u, (uint32_t)(uintptr_t)part);
+    cn = (uint8_t *)(uintptr_t)(uint32_t)ray_call(ops, 0x4CC834u, 0, 0, 0, 0);
+    m171_wr32(cb, 0xA8u, (uint32_t)(uintptr_t)cn);
+    if (m171_rd32(cn, 0x160u) != 0u) {
+        *g->col_mode_1353054 = 0;
+        (void)ray_call(ops, 0x4E82E4u, (int32_t)(uintptr_t)cn,
+                       (int32_t)(uintptr_t)(part + 0xECu),
+                       (int32_t)(uintptr_t)stk_hits, r_sq);
+    }
+
+    for (i = 0; i < m177_rds32(part, 0xF8u); i++) {
+        const uint8_t *h = stk_hits + (size_t)i * 0x20u;
+        if (m171_rd32(h, 0x04u) != 0u) {
+            size_t pt_off = 0x0Cu + (size_t)i * 12u;
+            m171_wr32(out, 0x00u, 1u);
+            m177_wr16(out, 0x0Au, m177_rds16(h, 0x22u));
+            m177_wr16(out, 0x0Cu, m177_rds16(h, 0x20u));
+            m171_wr32(out, 0x24u, m171_rd32(cb, pt_off));
+            m171_wr32(out, 0x28u, m171_rd32(cb, pt_off + 4u));
+            m171_wr32(out, 0x2Cu, m171_rd32(cb, pt_off + 8u));
+            break;
+        }
+    }
+}
+
+void ow_world_ray_segment(const int32_t *p0, const int32_t *p1, int32_t steps,
+                          uint8_t *out, uint8_t *col_block_1353698,
+                          const ow_proj_ops *ops)
+{
+    /* part at 0x135379C = col_block + 0x104:
+     * +0xEC (0x1353888 = +0x1F0) midpoint[3],
+     * +0xF8 (0x1353894 = +0x1FC) probe_cnt,
+     * +0xFC (0x1353898 = +0x200) probes[9] stride 8 */
+    uint8_t *part = col_block_1353698 + 0x104u;
+    uint8_t *mid = col_block_1353698 + 0x1F0u;
+    uint8_t *probes = col_block_1353698 + 0x200u;
+    int32_t dist, dx, dy, dz, k;
+    int16_t p0x, p0y, p0z;
+
+    if (steps > 8)
+        steps = 8;
+    if (steps <= 0)
+        return;
+
+    m171_wr32(mid, 0u, (uint32_t)((p0[0] + p1[0]) >> 1));
+    m171_wr32(mid, 4u, (uint32_t)((p0[1] + p1[1]) >> 1));
+    m171_wr32(mid, 8u, (uint32_t)((p0[2] + p1[2]) >> 1));
+
+    dist = ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)p0,
+                    (int32_t)(uintptr_t)mid, 0, 0);
+    dx = (p1[0] - p0[0]) / steps;
+    dy = (p1[1] - p0[1]) / steps;
+    dz = (p1[2] - p0[2]) / steps;
+
+    p0x = (int16_t)(p0[0] - m177_rds32(mid, 0u));
+    p0y = (int16_t)(p0[1] - m177_rds32(mid, 4u));
+    p0z = (int16_t)(p0[2] - m177_rds32(mid, 8u));
+    m177_wr16(probes, 0u, p0x);
+    m177_wr16(probes, 2u, p0y);
+    m177_wr16(probes, 4u, p0z);
+    m171_wr32(col_block_1353698, 0x1FCu, 1u);
+
+    for (k = 1; k <= steps; k++) {
+        size_t off = (size_t)k * 8u;
+        m177_wr16(probes, off + 0u, (int16_t)(p0x + dx * k));
+        m177_wr16(probes, off + 2u, (int16_t)(p0y + dy * k));
+        m177_wr16(probes, off + 4u, (int16_t)(p0z + dz * k));
+        m171_wr32(col_block_1353698, 0x1FCu, m171_rd32(col_block_1353698, 0x1FCu) + 1u);
+    }
+
+    (void)ray_call(ops, 0x4EB8ECu, (int32_t)(uintptr_t)part,
+                   (int32_t)(uintptr_t)out, dist, 0);
+}
+
+int32_t ow_proj_world_ray_hit(uint8_t *proj, int32_t *oid, int32_t *sid,
+                              uint8_t *ray_hit_f85424, const ow_proj_ops *ops)
+{
+    int32_t dx = m177_rds32(proj, 0u) - m177_rds32(proj, 0x0Cu);
+    int32_t dy = m177_rds32(proj, 4u) - m177_rds32(proj, 0x10u);
+    int32_t dz = m177_rds32(proj, 8u) - m177_rds32(proj, 0x14u);
+    int32_t steps = (p179_abs32(dx) + p179_abs32(dy) + p179_abs32(dz)) >> 8;
+    int32_t hit;
+
+    if (steps > 8)
+        steps = 8;
+    if (steps < 1)
+        steps = 1;
+
+    m171_wr32(ray_hit_f85424, 0x00u, 0u);
+    (void)ray_call(ops, 0x4EBA08u, (int32_t)(uintptr_t)proj,
+                   (int32_t)(uintptr_t)(proj + 0x0Cu), steps,
+                   (int32_t)(uintptr_t)ray_hit_f85424);
+    hit = m177_rds32(ray_hit_f85424, 0x00u);
+    if (hit == 1) {
+        int32_t ov = (int32_t)m177_rds16(ray_hit_f85424, 0x0Au);
+        int32_t sv = (int32_t)m177_rds16(ray_hit_f85424, 0x0Cu);
+        *oid = ov;
+        *sid = sv;
+        if (ov > 2000 && ov < 3000)
+            hit = 0;
+        if (ov == 100 || ov == 200 || ov == 300 || ov == 400)
+            hit = 0;
+    }
+    return hit;
+}
+
+void *ow_ground_height_query(const int32_t *pos, const ow_proj_globals *g,
+                             const ow_proj_ops *ops)
+{
+    /* Offsets from g->ground_657258 (base 0x657258):
+     * +0x00 push_vec[3], +0x0C out (0x657264): +0x0C b0, +0x0D is_terr,
+     * +0x10 z (0x657268), +0x14..18 norm_i16[3], +0x1C ray_f5 (0x657274),
+     * +0x20 q (0x657278), +0x44 q_found (0x65729C), +0x46..4A q_norm[3],
+     * +0x50 part (0x6572A8), +0x104 extra (0x65735C), +0x13C part_pos (0x657394) */
+    uint8_t *gb = g->ground_657258;
+    uint8_t stk_hits[0x184];
+    int32_t tz;
+    ow_cb_args a;
+
+    gb[0x0Cu] = 0u;
+    tz = ray_call(ops, 0x4EBFB4u, (int32_t)(uintptr_t)(gb + 0x20u),
+                  (int32_t)(uintptr_t)pos, 0, 0);
+    m171_wr32(gb, 0x10u, (uint32_t)tz);
+    if (gb[0x44u] != 0u) {
+        m177_wr16(gb, 0x14u, m177_rds16(gb, 0x46u));
+        m177_wr16(gb, 0x16u, m177_rds16(gb, 0x48u));
+        m177_wr16(gb, 0x18u, m177_rds16(gb, 0x4Au));
+    }
+
+    gb[0x0Du] = 0u;
+    memcpy(gb + 0x13Cu, pos, 12u);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)(gb + 0x50u);
+    a.edx = (int32_t)(uintptr_t)stk_hits;
+    a.ebx = 1;
+    a.ecx = (int32_t)(uintptr_t)(gb + 0x104u);
+    a.stack[0] = (int32_t)(uintptr_t)pos;
+    (void)ops->call_regs(0x4EAFF0u, &a);
+
+    if (m171_rd32(stk_hits, 0x04u) != 0u &&
+        (uint32_t)ray_call(ops, 0x4CC834u, 0, 0, 0, 0) == m171_rd32(stk_hits, 0x18u) &&
+        m177_rds32(stk_hits, 0x10u) < -0x400) {
+        int32_t mz;
+        (void)ray_call(ops, 0x431734u, (int32_t)(uintptr_t)gb,
+                       (int32_t)(uintptr_t)stk_hits, 0, 0);
+        mz = pos[2] - 0x140 + m177_rds32(gb, 0x08u);
+        if (gb[0x44u] != 0u) {
+            if (mz > m177_rds32(gb, 0x10u)) {
+                m171_wr32(gb, 0x10u, (uint32_t)mz);
+                m177_wr16(gb, 0x14u, (int16_t)m177_rds32(stk_hits, 0x08u));
+                m177_wr16(gb, 0x16u, (int16_t)m177_rds32(stk_hits, 0x0Cu));
+                gb[0x0Du] = 0u;
+                m177_wr16(gb, 0x18u, (int16_t)m177_rds32(stk_hits, 0x10u));
+            } else {
+                gb[0x0Du] = 1u;
+            }
+        } else {
+            m171_wr32(gb, 0x10u, (uint32_t)mz);
+            m177_wr16(gb, 0x14u, (int16_t)m177_rds32(stk_hits, 0x08u));
+            m177_wr16(gb, 0x16u, (int16_t)m177_rds32(stk_hits, 0x0Cu));
+            gb[0x0Du] = 0u;
+            m177_wr16(gb, 0x18u, (int16_t)m177_rds32(stk_hits, 0x10u));
+        }
+    } else if (gb[0x44u] != 0u) {
+        m177_wr16(gb, 0x14u, m177_rds16(gb, 0x46u));
+        m177_wr16(gb, 0x16u, m177_rds16(gb, 0x48u));
+        gb[0x0Du] = 1u;
+        m177_wr16(gb, 0x18u, m177_rds16(gb, 0x4Au));
+    } else {
+        m177_wr16(gb, 0x14u, 0);
+        m177_wr16(gb, 0x16u, 0);
+        m177_wr16(gb, 0x18u, -4095);
+        m171_wr32(gb, 0x10u, 0xFFFB1E00u);
+    }
+    return gb + 0x0Cu;
+}
+
+void *ow_ballistic_ground_test(const int32_t *pos, int32_t up_tiles,
+                               int32_t down_tiles, const ow_proj_globals *g,
+                               const ow_proj_ops *ops)
+{
+    uint8_t *gb = g->ground_657258;
+    int32_t p_hi[3], p_lo[3];
+    int32_t tz;
+    const uint8_t *ray;
+    ow_cb_args a;
+
+    p_hi[0] = pos[0];
+    p_hi[1] = pos[1];
+    p_hi[2] = pos[2] + (int32_t)((uint32_t)up_tiles << 5);
+    p_lo[0] = pos[0];
+    p_lo[1] = pos[1];
+    p_lo[2] = pos[2] - (int32_t)((uint32_t)down_tiles << 5);
+
+    gb[0x0Cu] = 0u;
+    tz = ray_call(ops, 0x4EBFB4u, (int32_t)(uintptr_t)(gb + 0x20u),
+                  (int32_t)(uintptr_t)pos, 0, 0);
+    m171_wr32(gb, 0x10u, (uint32_t)tz);
+    if (gb[0x44u] != 0u) {
+        m177_wr16(gb, 0x14u, m177_rds16(gb, 0x46u));
+        m177_wr16(gb, 0x16u, m177_rds16(gb, 0x48u));
+        m177_wr16(gb, 0x18u, m177_rds16(gb, 0x4Au));
+    }
+
+    gb[0x0Du] = 0u;
+    memset(&a, 0, sizeof a);
+    a.eax = 0x4D2;
+    a.edx = 0;
+    a.ebx = (int32_t)(uintptr_t)p_hi;
+    a.ecx = (int32_t)(uintptr_t)p_lo;
+    a.stack[0] = 0;
+    a.stack[1] = 0;
+    ray = (const uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x4C8F38u, &a);
+
+    m171_wr32(gb, 0x1Cu, ((ray[0] & 5u) == 5u) ? 1u : 0u);
+    if (m171_rd32(ray, 0x00u) != 0u) {
+        m171_wr32(gb, 0x10u, m171_rd32(ray, 0x2Cu));
+        gb[0x0Du] = 0u;
+        m177_wr16(gb, 0x14u, m177_rds16(ray, 0x14u));
+        m177_wr16(gb, 0x16u, m177_rds16(ray, 0x18u));
+        m177_wr16(gb, 0x18u, m177_rds16(ray, 0x1Cu));
+    } else if (gb[0x44u] != 0u) {
+        m177_wr16(gb, 0x14u, m177_rds16(gb, 0x46u));
+        m177_wr16(gb, 0x16u, m177_rds16(gb, 0x48u));
+        gb[0x0Du] = 1u;
+        m177_wr16(gb, 0x18u, m177_rds16(gb, 0x4Au));
+    } else {
+        m177_wr16(gb, 0x14u, 0);
+        m177_wr16(gb, 0x16u, 0);
+        m177_wr16(gb, 0x18u, -4095);
+        m171_wr32(gb, 0x10u, 0xFFFB1E00u);
+    }
+    return gb + 0x0Cu;
+}
+
+int32_t ow_actor_segment_hit(uint8_t *const *actors, int32_t cnt,
+                             const int32_t *p0, const int32_t *p1,
+                             int32_t seg_len, int32_t rad,
+                             const ow_proj_ops *ops)
+{
+    int32_t i;
+
+    if (seg_len < 1)
+        seg_len = 1;
+
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *actor = actors[i];
+        const uint8_t *vis = (const uint8_t *)(uintptr_t)m171_rd32(actor, 0x04u);
+        const uint8_t *bounds;
+        int32_t r, outer_r, inner_sq, outer_sq;
+        int32_t d0[3], d1[3], max_d0, d1_sq, d0_sq;
+
+        if (vis == NULL)
+            continue;
+        if (m171_rd32(actor, 0x00u) == 2u) {
+            if (m171_rd32(vis, 0x0Cu) == 0u || m171_rd32(vis, 0x10u) == 0u)
+                continue;
+        }
+        bounds = (const uint8_t *)(uintptr_t)m171_rd32(vis, 0x160u);
+        if (bounds == NULL)
+            continue;
+        if (ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)p1,
+                     (int32_t)(uintptr_t)(vis + 0xECu), 0, 0) <= rad) {
+            return i;
+        }
+        if ((uint16_t)m177_rds16(bounds, 0x02u) == 0u)
+            continue;
+
+        r = p179_abs32(bounds[0] == 0u ? m177_rds32(bounds, 0x28u)
+                                       : m177_rds32(bounds, 0x10u));
+        inner_sq = (r >> 1) + rad;
+        inner_sq *= inner_sq;
+        outer_r = r + rad;
+        outer_sq = outer_r * outer_r;
+
+        d0[0] = m177_rds32(vis, 0xECu) - p0[0];
+        d0[1] = m177_rds32(vis, 0xF0u) - p0[1];
+        d0[2] = m177_rds32(vis, 0xF4u) - p0[2];
+        d1[0] = m177_rds32(vis, 0xECu) - p1[0];
+        d1[1] = m177_rds32(vis, 0xF0u) - p1[1];
+        d1[2] = m177_rds32(vis, 0xF4u) - p1[2];
+
+        max_d0 = p179_abs32(d0[0]);
+        if (p179_abs32(d0[1]) > max_d0)
+            max_d0 = p179_abs32(d0[1]);
+        if (p179_abs32(d0[2]) > max_d0)
+            max_d0 = p179_abs32(d0[2]);
+        if (max_d0 - seg_len > outer_r)
+            continue;
+
+        d1_sq = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];
+        if ((int32_t)((uint32_t)d1_sq - (uint32_t)outer_sq) < 0) {
+            ow_cb_args a;
+            const uint8_t *ray;
+            if ((int32_t)((uint32_t)d1_sq - (uint32_t)inner_sq) < 0)
+                return i;
+            memset(&a, 0, sizeof a);
+            a.eax = -1;
+            a.edx = -1;
+            a.ebx = (int32_t)(uintptr_t)p0;
+            a.ecx = (int32_t)(uintptr_t)p1;
+            a.stack[0] = 0;
+            a.stack[1] = 1;
+            a.stack[2] = (int32_t)(uintptr_t)vis;
+            ray = (const uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x4C8FD0u, &a);
+            if (m171_rd32(ray, 0x00u) == 1u)
+                return i;
+            continue;
+        }
+
+        d0_sq = d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2];
+        if ((int32_t)((uint32_t)d0_sq - (uint32_t)outer_sq) < 0) {
+            ow_cb_args a;
+            const uint8_t *ray;
+            if ((int32_t)((uint32_t)d0_sq - (uint32_t)inner_sq) < 0)
+                return i;
+            memset(&a, 0, sizeof a);
+            a.eax = -1;
+            a.edx = -1;
+            a.ebx = (int32_t)(uintptr_t)p0;
+            a.ecx = (int32_t)(uintptr_t)p1;
+            a.stack[0] = 0;
+            a.stack[1] = 1;
+            a.stack[2] = (int32_t)(uintptr_t)vis;
+            ray = (const uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x4C8FD0u, &a);
+            if (m171_rd32(ray, 0x00u) == 1u)
+                return i;
+            continue;
+        }
+
+        {
+            int32_t vx = d1[0] - d0[0];
+            int32_t vy = d1[1] - d0[1];
+            int32_t vz = d1[2] - d0[2];
+            int32_t t = (d0[0] * vx + d0[1] * vy + d0[2] * vz) / seg_len;
+            int32_t perp_sq;
+            ow_cb_args a;
+            const uint8_t *ray;
+
+            if (t < 0)
+                continue;
+            perp_sq = d0_sq - t * t;
+            if (perp_sq <= inner_sq)
+                return i;
+            if (perp_sq > outer_sq)
+                continue;
+            memset(&a, 0, sizeof a);
+            a.eax = 0;
+            a.edx = 0;
+            a.ebx = (int32_t)(uintptr_t)p0;
+            a.ecx = (int32_t)(uintptr_t)p1;
+            a.stack[0] = 0;
+            a.stack[1] = 1;
+            a.stack[2] = (int32_t)(uintptr_t)vis;
+            ray = (const uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x4C8FD0u, &a);
+            if (m171_rd32(ray, 0x00u) == 1u)
+                return i;
+        }
+    }
+    return -1;
+}
+
+int32_t ow_proj_collide_step(uint8_t *proj, const ow_proj_globals *g,
+                             const ow_proj_ops *ops)
+{
+    static const float k02 = 0.2f; /* 0x3E4CCCCD */
+    uint8_t *const *actors = (uint8_t *const *)(uintptr_t)(uint32_t)ray_call(
+        ops, 0x436754u, 0, 0, 0, 0);
+    int32_t actor_cnt = ray_call(ops, 0x436738u, 0, 0, 0, 0);
+    uint32_t type = m171_rd32(proj, 0x2Cu);
+    int32_t hit_idx = 0;
+    int32_t base_idx = 0;
+    uint8_t done = 0u;
+
+    if (type == 6u || type == 9u) {
+        hit_idx = -1;
+        base_idx = -1;
+        done = 1u;
+    }
+
+    while (!done) {
+        int32_t adx = p179_abs32(m177_rds32(proj, 0u) - m177_rds32(proj, 0x0Cu));
+        int32_t ady = p179_abs32(m177_rds32(proj, 4u) - m177_rds32(proj, 0x10u));
+        int32_t adz = p179_abs32(m177_rds32(proj, 8u) - m177_rds32(proj, 0x14u));
+        int32_t md = adx;
+        ow_cb_args a;
+        int32_t rel;
+
+        if (ady > md)
+            md = ady;
+        if (adz > md)
+            md = adz;
+
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)(actors + hit_idx);
+        a.edx = actor_cnt - hit_idx;
+        a.ebx = (int32_t)(uintptr_t)(proj + 0x0Cu);
+        a.ecx = (int32_t)(uintptr_t)proj;
+        a.stack[0] = (md * 3) >> 1;
+        a.stack[1] = (int32_t)m177_rds16(proj, 0x3Au);
+        rel = ops->call_regs(0x477AA0u, &a);
+        hit_idx = rel;
+        if (rel < 0) {
+            done = 1u;
+            break;
+        }
+
+        {
+            int32_t idx = rel + base_idx;
+            uint8_t *t = actors[idx];
+            const uint8_t *vis = (const uint8_t *)(uintptr_t)m171_rd32(t, 0x04u);
+            const uint8_t *bounds = (const uint8_t *)(uintptr_t)m171_rd32(vis, 0x160u);
+            int32_t owner_idx = (int32_t)m177_rds16(proj, 0x34u);
+            int32_t owner_grp = (int32_t)m177_rds16(proj, 0x32u);
+            uint32_t ptype = m171_rd32(proj, 0x2Cu);
+            uint8_t ignore = 0u;
+
+            if (owner_idx == idx)
+                ignore = 1u;
+            if (owner_grp >= 1000 &&
+                owner_grp == (int32_t)(uint16_t)m177_rds16(bounds, 0x02u))
+                ignore = 1u;
+            if (owner_grp < 1000 &&
+                (uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) == 0u) {
+                uint8_t *owner = actors[owner_idx];
+                if (m171_rd32(owner, 0x18u) == m171_rd32(t, 0x18u) &&
+                    m171_rd32(t, 0x00u) != 2u) {
+                    ignore = 1u;
+                }
+            }
+            if ((ptype == 7u || ptype == 8u) && owner_grp < 1000) {
+                uint8_t mp = (uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0);
+                uint8_t *owner = actors[owner_idx];
+                if (mp == 0u) {
+                    if (m171_rd32(owner, 0x18u) == m171_rd32(t, 0x18u))
+                        ignore = 1u;
+                } else if (m171_rd32(t, 0x18u) == m171_rd32(owner, 0x18u)) {
+                    int32_t mode = ray_call(ops, 0x4556F8u, 0, 0, 0, 0);
+                    if (mode == 3 ||
+                        ray_call(ops, 0x4556F8u, 0, 0, 0, 0) == 4) {
+                        ignore = 1u;
+                    }
+                }
+            }
+            if (m171_rd32(proj, 0x2Cu) == 0x13u &&
+                (double)m177_rds16(proj, 0x30u) < 1800.0) {
+                ignore = 0u;
+            }
+
+            if (ignore != 0u) {
+                hit_idx = idx + 1;
+                base_idx = idx + 1;
+            } else {
+                hit_idx = idx;
+                done = 1u;
+                if (m171_rd32(proj, 0x2Cu) == 0x17u &&
+                    m171_rd32(actors[idx], 0x00u) == 0u) {
+                    p179_play_pos_snd(proj, 0x25u, 0, g, ops);
+                }
+            }
+        }
+    }
+
+    type = m171_rd32(proj, 0x2Cu);
+    if ((type == 7u || type == 8u) && m177_rds16(proj, 0x30u) >= 0xD98)
+        hit_idx = -1;
+
+    if (hit_idx >= 0) {
+        if (m171_rd32(proj, 0x2Cu) == 0x0Au) {
+            uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+            float vx = p179_rdf32(m, 0x04u);
+            float vy = p179_rdf32(m, 0x08u);
+            int32_t vz_i = (int32_t)p179_rdf32(m, 0x0Cu);
+            p179_wrf32(m, 0x04u, (float)(((-vx) * 4.0f) * k02));
+            p179_wrf32(m, 0x08u, (float)(((-vy) * 4.0f) * k02));
+            p179_wrf32(m, 0x0Cu, (float)((p179_abs32(vz_i) * 4) / 5));
+            memcpy(proj, proj + 0x0Cu, 12u);
+            return 0;
+        }
+        {
+            uint8_t *t = actors[hit_idx];
+            /* inline 4B 0x48257C: actor + 0x24 */
+            m171_wr32(proj, 0u, (uint32_t)((m177_rds32(proj, 0u) + m177_rds32(t, 0x24u)) / 2));
+            m171_wr32(proj, 4u, (uint32_t)((m177_rds32(proj, 4u) + m177_rds32(t, 0x28u)) / 2));
+            m171_wr32(proj, 8u, (uint32_t)((m177_rds32(proj, 8u) + m177_rds32(t, 0x2Cu)) / 2));
+
+            if (t != NULL) {
+                const uint8_t *dmg_desc = (const uint8_t *)(uintptr_t)m171_rd32(proj, 0x1Cu);
+                if (m177_rds16(dmg_desc, 0u) <= 0) {
+                    int16_t dir[3];
+                    dir[0] = (int16_t)(m177_rds16(proj, 0u) - m177_rds16(proj, 0x0Cu));
+                    dir[1] = (int16_t)(m177_rds16(proj, 4u) - m177_rds16(proj, 0x10u));
+                    dir[2] = (int16_t)(m177_rds16(proj, 8u) - m177_rds16(proj, 0x14u));
+                    if (m171_rd32(t, 0x00u) == 0u &&
+                        (uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) != 0u) {
+                        ow_cb_args a;
+                        memset(&a, 0, sizeof a);
+                        a.eax = (int32_t)(int16_t)m177_rds32(t, 0x0Cu);
+                        a.edx = 0;
+                        a.ebx = (int32_t)m177_rds16(proj, 0x38u);
+                        a.ecx = (int32_t)m177_rds16(dmg_desc, 0x02u);
+                        a.stack[0] = (int32_t)(uintptr_t)dir;
+                        a.stack[1] = (int32_t)m177_rds16(proj, 0x32u);
+                        a.stack[2] = (int32_t)m177_rds16(proj, 0x34u);
+                        (void)ops->call_regs(0x472728u, &a);
+                        return 1;
+                    }
+                    ops->vcall0C(t, (int32_t)m177_rds16(proj, 0x34u),
+                                 (int32_t)m177_rds16(proj, 0x2Cu));
+                    ops->vcall08(t, 0, (int32_t)m177_rds16(proj, 0x38u),
+                                 (int32_t)m177_rds16(dmg_desc, 0x02u), dir);
+                    if (proj[0x42] == 3u) {
+                        uint8_t *trail = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x24u);
+                        if ((int8_t)trail[0xD9u] == 0) {
+                            m171_wr32(g->snd_req_fa265c, 0x00u, 0x4Bu);
+                            (void)ray_call(ops, 0x4AE6B4u, 0, 0, 0, 0);
+                            if (m171_rd32(t, 0x00u) == 0u) {
+                                uint32_t sid = 0x32u + ((int8_t)t[0x46u] == 0 ? 1u : 0u);
+                                m171_wr32(g->snd_req_fa265c, 0x00u, sid);
+                                (void)ray_call(ops, 0x4AE6B4u, 0, 0, 0, 0);
+                            }
+                        }
+                        trail = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x24u);
+                        trail[0xD9u] = 1u;
+                        m177_wr16(trail, 0xDAu, (int16_t)hit_idx);
+                    }
+                } else {
+                    ops->vcall0C(t, (int32_t)m177_rds16(proj, 0x34u),
+                                 (int32_t)m177_rds16(proj, 0x2Cu));
+                }
+            }
+            return 1;
+        }
+    }
+
+    /* Ground pass */
+    {
+        uint8_t *gr = (uint8_t *)(uintptr_t)(uint32_t)ray_call(
+            ops, 0x438070u, (int32_t)(uintptr_t)proj, 0, 0, 0);
+        int32_t gz;
+        if (m171_rd32(proj, 0x2Cu) == 0x13u)
+            m171_wr32(gr, 0x04u, (uint32_t)(m177_rds32(gr, 0x04u) + 0x18));
+        gz = m177_rds32(gr, 0x04u);
+        if (gz >= m177_rds32(proj, 0x08u)) {
+            uint32_t ptype = m171_rd32(proj, 0x2Cu);
+            if (ptype == 6u || ptype == 7u || ptype == 8u || ptype == 9u) {
+                uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+                if (m[3] == 0u) {
+                    m171_wr32(g->snd_req_fa265c, 0x0Cu, 0x50u);
+                    p179_play_pos_snd(proj, 0x3Eu, 0, g, ops);
+                }
+                (void)ray_call(ops, 0x451724u, (int32_t)m171_rd32(proj, 0x28u), 0, 0, 0);
+                m171_wr32(proj, 0x08u, (uint32_t)m177_rds32(gr, 0x04u));
+                return 0;
+            }
+            if (ptype == 2u || ptype == 0x0Au || ptype == 0x0Bu ||
+                ptype == 0x13u || ptype == 0x1Fu) {
+                uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+                float vx = p179_rdf32(m, 0x04u);
+                float vy = p179_rdf32(m, 0x08u);
+                float vz = p179_rdf32(m, 0x0Cu);
+                float nvx = (float)((vx * 4.0f) * k02);
+                float nvy = (float)((vy * 4.0f) * k02);
+                float nvz = (float)((-(vz * 3.0f)) * 0.25f);
+                int32_t nz, sum;
+                double avx, avy, avz;
+
+                p179_wrf32(m, 0x04u, nvx);
+                p179_wrf32(m, 0x08u, nvy);
+                p179_wrf32(m, 0x0Cu, nvz);
+                nz = gz + ((gz - m177_rds32(proj, 0x08u)) * 5) / 6;
+                m171_wr32(proj, 0x08u, (uint32_t)nz);
+
+                avx = nvx < 0.0f ? -(double)nvx : (double)nvx;
+                avy = nvy < 0.0f ? -(double)nvy : (double)nvy;
+                avz = nvz < 0.0f ? -(double)nvz : (double)nvz;
+                sum = (int32_t)(avx + avy + avz);
+                if (sum > 0x28A) {
+                    int32_t vol = sum / 12;
+                    if (vol < 0x32)
+                        vol = 0x32;
+                    if (vol > 0x63)
+                        vol = 0x63;
+                    m171_wr32(g->snd_req_fa265c, 0x0Cu, (uint32_t)vol);
+                    p179_play_pos_snd(proj, 0x62u, 0, g, ops);
+                }
+                if (m171_rd32(proj, 0x2Cu) == 0x13u &&
+                    (int32_t)m171_rd32(m, 0x0Cu) < 0x40000000) {
+                    uint8_t *vis = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x20u);
+                    m171_wr32(vis, 0x08u, 0u);
+                    m171_wr32(vis, 0x0Cu, 0u);
+                    m171_wr32(vis, 0x10u, 0u);
+                    return 0;
+                }
+                return (int32_t)m171_rd32(m, 0x0Cu) >= 0x3F800000 ? 0 : 1;
+            }
+            if (ptype == 0u || ptype == 1u) {
+                if ((ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0xF) <= 1)
+                    p179_play_pos_snd(proj, 0x50u, 0, g, ops);
+            }
+            return 1;
+        }
+    }
+
+    /* World ray pass */
+    {
+        int32_t oid = 0, sid = 0;
+        if (proj[0x43] == 3u) {
+            uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+            if (m[3] != 0u)
+                return 0;
+            if (ray_call(ops, 0x4A8C4Cu, (int32_t)(uintptr_t)proj,
+                         (int32_t)(uintptr_t)&oid, (int32_t)(uintptr_t)&sid, 0) == 0)
+                return 0;
+            {
+                const uint8_t *bg = (const uint8_t *)(uintptr_t)(uint32_t)ray_call(
+                    ops, 0x437F04u, (int32_t)(uintptr_t)(proj + 0x0Cu), 0, 20, 0);
+                int32_t bz = m177_rds32(bg, 0x04u);
+                if (bz >= m177_rds32(proj, 0x08u))
+                    m171_wr32(proj, 0x08u, (uint32_t)bz);
+                else
+                    memcpy(proj, proj + 0x0Cu, 12u);
+                m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+                m[3] = 1u;
+                return 0;
+            }
+        }
+
+        if (ray_call(ops, 0x4A8C4Cu, (int32_t)(uintptr_t)proj,
+                     (int32_t)(uintptr_t)&oid, (int32_t)(uintptr_t)&sid, 0) == 0)
+            return 0;
+
+        type = m171_rd32(proj, 0x2Cu);
+        if (type == 0x13u) {
+            uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+            if (oid == 0xC1E) {
+                if ((uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) == 0u ||
+                    (int32_t)m177_rds16(proj, 0x34u) ==
+                        ray_call(ops, 0x4555F0u, 0, 0, 0, 0)) {
+                    if ((uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) != 0u) {
+                        (void)ray_call(ops, 0x4672F4u, 5,
+                                       (int32_t)(uint16_t)m177_rds16(proj, 0x34u),
+                                       1, 0);
+                    }
+                    (void)ray_call(ops, 0x436764u,
+                                   (int32_t)m177_rds16(proj, 0x34u), 1, 0, 0);
+                    (void)ray_call(ops, 0x48616Cu, 0, 0, 0, 0);
+                }
+            } else if (oid == 0xC20) {
+                if ((uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) == 0u ||
+                    (int32_t)m177_rds16(proj, 0x34u) ==
+                        ray_call(ops, 0x4555F0u, 0, 0, 0, 0)) {
+                    if ((uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) != 0u) {
+                        (void)ray_call(ops, 0x4672F4u, 6,
+                                       (int32_t)(uint16_t)m177_rds16(proj, 0x34u),
+                                       1, 0);
+                    }
+                    (void)ray_call(ops, 0x436764u,
+                                   (int32_t)m177_rds16(proj, 0x34u), 1, 0, 0);
+                    (void)ray_call(ops, 0x48616Cu, 0, 0, 0, 0);
+                    return 1;
+                }
+            }
+            p179_wrf32(m, 0x04u, (float)(((-p179_rdf32(m, 0x04u)) * 4.0f) * k02));
+            p179_wrf32(m, 0x08u, (float)(((-p179_rdf32(m, 0x08u)) * 4.0f) * k02));
+            memcpy(proj, proj + 0x0Cu, 12u);
+            return 0;
+        }
+        if (type == 0x0Au) {
+            uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(proj, 0x28u);
+            p179_wrf32(m, 0x04u, (float)(((-p179_rdf32(m, 0x04u)) * 4.0f) * k02));
+            p179_wrf32(m, 0x08u, (float)(((-p179_rdf32(m, 0x08u)) * 4.0f) * k02));
+            memcpy(proj, proj + 0x0Cu, 12u);
+            return 0;
+        }
+        if (oid == 0xFA5)
+            (void)ray_call(ops, 0x426A04u, sid, (int32_t)(uintptr_t)proj, 0, 0);
+        if ((oid >= 0xFA0 && oid < 0x1194) || oid == 1) {
+            if (oid != 1) {
+                (void)ray_call(ops, 0x426674u, (int32_t)(uint16_t)oid,
+                               (int32_t)(uint16_t)sid,
+                               (int32_t)m177_rds16(proj, 0x38u), 0);
+            }
+            type = m171_rd32(proj, 0x2Cu);
+            if ((type == 0u || type == 1u) &&
+                (ray_call(ops, 0x4C65D9u, 0, 0, 0, 0) & 0xF) <= 1) {
+                p179_play_pos_snd(proj, 0x50u, 0, g, ops);
+            }
+        }
+        return 1;
+    }
+}
+
+void *ow_explosion_particle_spawn(const int32_t *pos, int32_t scale,
+                                  int8_t kind, int32_t flash,
+                                  const ow_proj_ops *ops)
+{
+    uint8_t *p = (uint8_t *)(uintptr_t)(uint32_t)ray_call(
+        ops, 0x431EC8u, (int32_t)(uintptr_t)pos, scale, (int32_t)kind, flash);
+    if (p != NULL) {
+        ow_cb_args a;
+        int32_t light;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)pos;
+        a.edx = 1;
+        a.ebx = ((int32_t)((uint32_t)scale << 2)) / 32;
+        a.ecx = flash;
+        a.stack[0] = 0xFF;
+        light = ops->call_regs(0x4E7020u, &a);
+        m171_wr32(p, 0x2Cu, (uint32_t)light);
+    }
+    return p;
+}
+
+void ow_destructible_splash_loop(const int32_t *pos, int32_t rad, int16_t dmg,
+                                 const ow_proj_globals *g,
+                                 const ow_proj_ops *ops)
+{
+    int32_t i;
+    uint8_t *d = g->destr_647920;
+
+    for (i = 0; i < *g->destr_count_64791c; i++, d += 0x2Cu) {
+        int32_t dx, dy, dz, m;
+        if ((int8_t)d[0x28u] != 1)
+            continue;
+        if (m177_rds16(d, 0x0Eu) <= 0)
+            continue;
+        dx = p179_abs32(m177_rds32(d, 0x1Cu) - pos[0]);
+        dy = p179_abs32(m177_rds32(d, 0x20u) - pos[1]);
+        dz = p179_abs32(m177_rds32(d, 0x24u) - pos[2]);
+        m = dy >= dz ? dy : dz;
+        if (dx >= m)
+            m = dx;
+        if (m - m177_rds32(d, 0x14u) <= rad) {
+            (void)ray_call(ops, 0x42649Cu, (int32_t)(uintptr_t)d,
+                           (int32_t)dmg, 0, 0);
+        }
+    }
+}
+
+uint8_t ow_proj_detonate(int16_t slot_idx, const ow_proj_globals *g,
+                         const ow_proj_ops *ops)
+{
+    uint8_t *s = g->projs_f85454 + (int32_t)slot_idx * 0x44;
+    const uint8_t *dmg_desc = (const uint8_t *)(uintptr_t)m171_rd32(s, 0x1Cu);
+    int32_t rad = (int32_t)m177_rds16(dmg_desc, 0x00u);
+    uint32_t type = m171_rd32(s, 0x2Cu);
+    int32_t do_default = 0;
+
+    switch (type) {
+    case 0x00u:
+    case 0x11u:
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x40, 7, 0);
+        break;
+    case 0x14u:
+    case 0x15u:
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x20, 9, 0);
+        break;
+    case 0x20u:
+        (void)ray_call(ops, 0x431E54u, (int32_t)(uintptr_t)s, 0xA0, 3, 0x14);
+        break;
+    case 0x01u:
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x60, 8, 0);
+        break;
+    case 0x04u:
+    case 0x1Eu:
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x20, 7, 0);
+        break;
+    case 0x0Au:
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x60, 7, 0);
+        break;
+    case 0x12u: {
+        ow_cb_args a;
+        p179_stop_loop_snd(s, g, ops);
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)s;
+        a.edx = 0x1E0;
+        a.ebx = 1;
+        a.ecx = 0x1A;
+        a.stack[0] = 0x44960000; /* 1200.0f */
+        a.stack[1] = (int32_t)m177_rds16(s, 0x34u);
+        (void)ops->call_regs(0x433814u, &a);
+        /* Quirk at 0x4AB4CF: passes ecx=0x1A preserved across 0x433814 */
+        (void)ray_call(ops, 0x431E54u, (int32_t)(uintptr_t)s, 0x280, 2, 0x1A);
+        break;
+    }
+    case 0x0Bu:
+        p179_stop_loop_snd(s, g, ops);
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x80, 7, 0);
+        (void)ray_call(ops, 0x4AD57Cu, (int32_t)(uintptr_t)s,
+                       (int32_t)m177_rds16(s, 0x32u),
+                       (int32_t)m177_rds16(s, 0x34u), 0);
+        break;
+    case 0x16u:
+        p179_play_pos_snd(s, 0x4Du, 0, g, ops);
+        (void)ray_call(ops, 0x431EC8u, (int32_t)(uintptr_t)s, 0x30, 0x0A, 0);
+        p179_stop_loop_snd(s, g, ops);
+        break;
+    case 0x02u:
+    case 0x03u:
+    case 0x05u:
+    case 0x07u:
+    case 0x08u:
+    case 0x09u:
+    case 0x1Au:
+    case 0x1Cu:
+    case 0x1Fu:
+    case 0x21u:
+    case 0x22u: {
+        int32_t r;
+        if (type == 0x03u || type == 0x05u || type == 0x02u ||
+            type == 0x1Au || type == 0x1Fu || type == 0x21u || type == 0x1Cu) {
+            p179_stop_loop_snd(s, g, ops);
+        }
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        if (m171_rd32(s, 0x2Cu) == 0x1Cu)
+            p179_play_pos_snd(s, 0x4Eu, 0, g, ops);
+        r = ray_call(ops, 0x4C65D9u, 0, 0, 0, 0);
+        (void)ray_call(ops, 0x431E54u, (int32_t)(uintptr_t)s,
+                       (rad * 3) >> 1, (r & 1) ? 2 : 3, 0x1B);
+        break;
+    }
+    case 0x06u: {
+        uint8_t *p;
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        p = (uint8_t *)(uintptr_t)(uint32_t)ray_call(
+            ops, 0x431E54u, (int32_t)(uintptr_t)s, 0x300, 2, 0x1D);
+        if (p != NULL)
+            m171_wr32(p, 0x18u, (uint32_t)(m177_rds32(p, 0x18u) + 0x100));
+        break;
+    }
+    case 0x18u:
+    case 0x19u:
+    case 0x23u:
+    case 0x24u:
+    case 0x25u: {
+        uint8_t *p;
+        if (type == 0x19u || type == 0x18u || type == 0x24u || type == 0x25u)
+            p179_stop_loop_snd(s, g, ops);
+        if (m171_rd32(s, 0x2Cu) == 0x23u) {
+            m171_wr32(g->snd_req_fa265c, 0x00u, 0x9Bu);
+            m171_wr32(g->snd_req_fa265c, 0x04u,
+                      (uint32_t)(int32_t)m177_rds16(s, 0x36u));
+            (void)ray_call(ops, 0x4AE940u, (int32_t)(*g->sound_obj_a045a4),
+                           0, 0, 0);
+        }
+        p179_play_pos_snd(s, 0x4Cu, 0, g, ops);
+        p = (uint8_t *)(uintptr_t)(uint32_t)ray_call(
+            ops, 0x431E54u, (int32_t)(uintptr_t)s, (rad / 4) + 0x10, 4, 0x10);
+        if (p != NULL)
+            m177_wr16(p, 0x06u, 0x10);
+        break;
+    }
+    case 0x1Du:
+        (void)ray_call(ops, 0x431E54u, (int32_t)(uintptr_t)s, 0x80, 2, 0x14);
+        p179_stop_loop_snd(s, g, ops);
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        m171_wr32(s, 0x08u, (uint32_t)(m177_rds32(s, 0x08u) + 0x60));
+        (void)ray_call(ops, 0x4AD57Cu, (int32_t)(uintptr_t)s,
+                       (int32_t)m177_rds16(s, 0x32u),
+                       (int32_t)m177_rds16(s, 0x34u), 0);
+        /* Original falls through at 0x4AB873 into default explosion handler! */
+        do_default = 1;
+        break;
+    case 0x10u:
+    case 0x13u:
+        break;
+    default:
+        do_default = 1;
+        break;
+    }
+
+    if (do_default) {
+        uint32_t t2 = m171_rd32(s, 0x2Cu);
+        int32_t r;
+        if (t2 == 0x1Au || t2 == 0x17u || t2 == 0x0Cu ||
+            t2 == 0x0Au || t2 == 0x1Bu) {
+            p179_stop_loop_snd(s, g, ops);
+        }
+        p179_play_pos_snd(s, 0x4Fu, 0, g, ops);
+        r = ray_call(ops, 0x4C65D9u, 0, 0, 0, 0);
+        (void)ray_call(ops, 0x431E54u, (int32_t)(uintptr_t)s,
+                       ((rad * 3) >> 1) + 0x20, (r & 1) ? 2 : 3, 0x14);
+    }
+
+    if (rad > 0) {
+        uint8_t *const *actors = (uint8_t *const *)(uintptr_t)(uint32_t)ray_call(
+            ops, 0x436754u, 0, 0, 0, 0);
+        int32_t cnt = ray_call(ops, 0x436738u, 0, 0, 0, 0);
+        int32_t i;
+
+        for (i = 0; i < cnt; i++) {
+            uint8_t *a = actors[i];
+            int32_t ar = 0;
+            int32_t dx, dy, dz, md;
+            uint32_t ptype;
+            ow_cb_args ra;
+            const uint8_t *ray;
+
+            if (a[0x10u] == 0u || ops->vcall04(a) == 0u)
+                continue;
+            if (m171_rd32(a, 0x00u) == 2u) {
+                if (a[0x08u] != 0u) {
+                    const uint8_t *vis = (const uint8_t *)(uintptr_t)m171_rd32(a, 0x04u);
+                    const uint8_t *b = (const uint8_t *)(uintptr_t)m171_rd32(vis, 0x160u);
+                    int32_t ogrp = (int32_t)m177_rds16(s, 0x32u);
+                    uint16_t bid = (uint16_t)m177_rds16(b, 0x02u);
+                    if ((int32_t)bid == ogrp && ogrp >= 1000)
+                        continue;
+                    if (bid != 0u) {
+                        ar = p179_abs32(b[0] == 0u ? m177_rds32(b, 0x28u)
+                                                   : m177_rds32(b, 0x10u));
+                    }
+                }
+            } else {
+                ar = 0xA0;
+            }
+            if (a[0x10u] == 0u)
+                continue;
+
+            dx = p179_abs32(m177_rds32(a, 0x24u) - m177_rds32(s, 0x00u));
+            dy = p179_abs32(m177_rds32(a, 0x28u) - m177_rds32(s, 0x04u));
+            dz = p179_abs32(m177_rds32(a, 0x2Cu) - m177_rds32(s, 0x08u));
+            md = dx >= dy ? dx : dy;
+            if (dz > md)
+                md = dz;
+            if (md > ar + rad)
+                continue;
+
+            ptype = m171_rd32(s, 0x2Cu);
+            if (ptype >= 6u && ptype <= 9u)
+                m171_wr32(s, 0x08u, (uint32_t)(m177_rds32(s, 0x08u) + 0x20));
+
+            memset(&ra, 0, sizeof ra);
+            ra.eax = 0;
+            ra.edx = 0;
+            ra.ebx = (int32_t)(uintptr_t)(a + 0x24u);
+            ra.ecx = (int32_t)(uintptr_t)s;
+            ra.stack[0] = 0;
+            ra.stack[1] = 1;
+            ray = (const uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x4C8F38u, &ra);
+            if (m171_rd32(ray, 0x00u) != 0u)
+                continue;
+
+            {
+                const uint8_t *dd = (const uint8_t *)(uintptr_t)m171_rd32(s, 0x1Cu);
+                int16_t dir[3];
+                dir[0] = (int16_t)(m177_rds16(s, 0u) - m177_rds16(s, 0x0Cu));
+                dir[1] = (int16_t)(m177_rds16(s, 4u) - m177_rds16(s, 0x10u));
+                dir[2] = (int16_t)(m177_rds16(s, 8u) - m177_rds16(s, 0x14u));
+                if (m171_rd32(a, 0x00u) == 0u &&
+                    (uint8_t)ray_call(ops, 0x455578u, 0, 0, 0, 0) != 0u) {
+                    ow_cb_args da;
+                    memset(&da, 0, sizeof da);
+                    da.eax = (int32_t)(int16_t)m177_rds32(a, 0x0Cu);
+                    da.edx = 0;
+                    da.ebx = (int32_t)m177_rds16(s, 0x38u);
+                    da.ecx = (int32_t)m177_rds16(dd, 0x02u);
+                    da.stack[0] = (int32_t)(uintptr_t)dir;
+                    da.stack[1] = (int32_t)m177_rds16(s, 0x32u);
+                    da.stack[2] = (int32_t)m177_rds16(s, 0x34u);
+                    (void)ops->call_regs(0x472728u, &da);
+                } else {
+                    ops->vcall08(a, 0, (int32_t)m177_rds16(s, 0x38u),
+                                 (int32_t)m177_rds16(dd, 0x02u), dir);
+                }
+            }
+        }
+
+        {
+            const uint8_t *dd = (const uint8_t *)(uintptr_t)m171_rd32(s, 0x1Cu);
+            (void)ray_call(ops, 0x426AFCu, (int32_t)(uintptr_t)s, rad,
+                           (int32_t)m177_rds16(s, 0x38u),
+                           (int32_t)m177_rds16(dd, 0x02u));
+        }
+    }
+
+    (void)ray_call(ops, 0x4A8B58u,
+                   (int32_t)(uintptr_t)(g->projs_f85454 + (int32_t)slot_idx * 0x44),
+                   0, 0, 0);
+    return 1u;
+}
+
+uint8_t ow_proj_env_pool_tick(float dt_frames, const ow_proj_globals *g,
+                              const ow_proj_ops *ops)
+{
+    float dt_sec = (float)((double)dt_frames * (1.0 / 60.0));
+    uint8_t outball_expired = 0u;
+    int32_t i;
+    uint8_t *s;
+
+    /* Pass 1: snapshot prev positions & update Outball radar */
+    for (i = 0, s = g->projs_f85454; i < 90; i++, s += 0x44u) {
+        if (m177_rds16(s, 0x30u) <= 0)
+            continue;
+        memcpy(s + 0x0Cu, s, 12u);
+        if (m171_rd32(s, 0x2Cu) == 0x13u)
+            (void)ray_call(ops, 0x4722FCu, (int32_t)(uintptr_t)s, 0x7D00, 2, 0);
+    }
+
+    /* 6 unconditional sub-ticks */
+    (void)ray_call(ops, 0x416F0Cu, (int32_t)(uintptr_t)g->trails_f8846c, 24,
+                   (int32_t)(int8_t)(int32_t)dt_frames, 0);
+    (void)ray_call(ops, 0x451A80u, (int32_t)(uintptr_t)g->homing_f87e0c, 24, 0, 0);
+    (void)ray_call(ops, 0x451624u, (int32_t)(uintptr_t)g->ballistic_f8900c, 48, 0x480, 0);
+    (void)ray_call(ops, 0x48FF48u, (int32_t)(uintptr_t)g->swarm_f8969c, 20, 0, 0);
+    {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.stack[0] = p179_f32_bits(dt_frames);
+        (void)ops->call_regs(0x433874u, &a);
+    }
+    (void)ray_call(ops, 0x4385C4u, (int32_t)(uintptr_t)g->lightning_f8991c, 3, 0, 0);
+
+    /* Pass 2: linear step, flare lure, collision/TTL, dynamic light, loop sound */
+    for (i = 0, s = g->projs_f85454; i < 90; i++, s += 0x44u) {
+        uint32_t type;
+        void *light;
+
+        if (m177_rds16(s, 0x30u) <= 0)
+            continue;
+
+        if (s[0x43u] == 1u) {
+            ow_cb_args a;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)s;
+            a.stack[0] = p179_f32_bits(dt_sec);
+            a.stack[1] = 0x480;
+            (void)ops->call_regs(0x41E59Cu, &a);
+        }
+
+        if (m171_rd32(s, 0x2Cu) == 0x0Au) {
+            int32_t j;
+            uint8_t *sj = g->projs_f85454;
+            for (j = 0; j < 90; j++, sj += 0x44u) {
+                uint8_t mk;
+                if (j == i || sj[0x40u] == 0u)
+                    continue;
+                mk = sj[0x43u];
+                if (mk != 2u && mk != 4u)
+                    continue;
+                if (ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)s,
+                             (int32_t)(uintptr_t)sj, 0, 0) > 0x2580)
+                    continue;
+                mk = sj[0x43u];
+                if (mk == 2u) {
+                    uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(sj, 0x28u);
+                    if (m[0x14u] != 0u)
+                        m171_wr32(m, 0x18u, (uint32_t)(uintptr_t)s);
+                } else if (mk == 4u) {
+                    uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(sj, 0x28u);
+                    m171_wr32(m, 0x08u, (uint32_t)(uintptr_t)s);
+                }
+            }
+        }
+
+        if (ray_call(ops, 0x4A8D28u, (int32_t)(uintptr_t)s, 0, 0, 0) != 0) {
+            type = m171_rd32(s, 0x2Cu);
+            if (type == 0x22u) {
+                uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(s, 0x28u);
+                if (m[2] == 0u) {
+                    uint8_t *dd = (uint8_t *)(uintptr_t)m171_rd32(s, 0x1Cu);
+                    m177_wr16(s, 0x30u, 0x0F);
+                    m177_wr16(dd, 0x02u, 0);
+                    m177_wr16(s, 0x38u, m177_rds16(dd, 0x02u));
+                }
+                m = (uint8_t *)(uintptr_t)m171_rd32(s, 0x28u);
+                m[2] = 1u;
+            } else if (type == 0xAF1u) {
+                if ((double)m177_rds16(s, 0x30u) < 4.0)
+                    m177_wr16(s, 0x30u, 4);
+            } else {
+                m177_wr16(s, 0x30u, 0);
+                (void)ray_call(ops, 0x4AB374u, 0, (int32_t)(int16_t)i, 0, 0);
+                if (g->lights_f87484[i] != NULL) {
+                    (void)ray_call(ops, 0x4E71CCu,
+                                   (int32_t)(uintptr_t)g->lights_f87484[i], 0, 0, 0);
+                    g->lights_f87484[i] = NULL;
+                }
+            }
+        } else {
+            if (m171_rd32(s, 0x2Cu) == 0x13u &&
+                (double)m177_rds16(s, 0x30u) > 3.0) {
+                const uint8_t *w = (const uint8_t *)(uintptr_t)(uint32_t)ray_call(
+                    ops, 0x4843D4u, 0, 0, 0, 0);
+                if (w[0x3BA9u] != 0u) {
+                    const uint8_t *w2 = (const uint8_t *)(uintptr_t)(uint32_t)ray_call(
+                        ops, 0x4843D4u, 0, 0, 0, 0);
+                    if (m177_rds32(s, 0x08u) < m177_rds32(w2, 0x3BA0u))
+                        m177_wr16(s, 0x30u, 3);
+                }
+            }
+            m177_wr16(s, 0x30u,
+                      (int16_t)(int32_t)((double)m177_rds16(s, 0x30u) -
+                                         (double)dt_frames));
+            if (m177_rds16(s, 0x30u) <= 0 && m171_rd32(s, 0x2Cu) == 0x22u) {
+                uint8_t *m = (uint8_t *)(uintptr_t)m171_rd32(s, 0x28u);
+                if (m[2] == 0u) {
+                    m177_wr16(s, 0x30u, 0x0F);
+                    m[2] = 1u;
+                }
+            }
+            if (m177_rds16(s, 0x30u) <= 0) {
+                const uint8_t *dd;
+                type = m171_rd32(s, 0x2Cu);
+                if (type == 0x13u)
+                    outball_expired = 1u;
+                else if (type == 0x0Bu)
+                    p179_play_pos_snd(s, 0x74u, 0, g, ops);
+                dd = (const uint8_t *)(uintptr_t)m171_rd32(s, 0x1Cu);
+                if (m177_rds16(dd, 0x00u) > 0)
+                    (void)ray_call(ops, 0x4AB374u, 0, (int32_t)(int16_t)i, 0, 0);
+                else
+                    (void)ray_call(ops, 0x4A8B58u, (int32_t)(uintptr_t)s, 0, 0, 0);
+                if (g->lights_f87484[i] != NULL) {
+                    (void)ray_call(ops, 0x4E71CCu,
+                                   (int32_t)(uintptr_t)g->lights_f87484[i], 0, 0, 0);
+                    g->lights_f87484[i] = NULL;
+                }
+            }
+        }
+
+        light = g->lights_f87484[i];
+        if (light != NULL) {
+            type = m171_rd32(s, 0x2Cu);
+            if (type == 0u || type == 3u || type == 5u || type == 0x18u ||
+                type == 0x1Bu || type == 0x1Cu || type == 0x1Du ||
+                type == 0x21u || type == 0x23u || type == 0x24u || type == 0x25u) {
+                (void)ray_call(ops, 0x4E71DCu, (int32_t)(uintptr_t)light,
+                               (int32_t)(uintptr_t)s, 0, 0);
+            } else if ((type >= 6u && type <= 9u) || type == 0x11u) {
+                /* no-op */
+            } else {
+                const uint8_t *lb = (const uint8_t *)light;
+                int32_t lvl = m177_rds32(lb, 0x48u);
+                if (lvl <= 3) {
+                    (void)ray_call(ops, 0x4E71CCu, (int32_t)(uintptr_t)light, 0, 0, 0);
+                    g->lights_f87484[i] = NULL;
+                } else {
+                    int32_t dec = (m171_rd32(s, 0x2Cu) == 1u) ? 12 : 3;
+                    (void)ray_call(ops, 0x4E723Cu, (int32_t)(uintptr_t)light,
+                                   lvl - dec, 0, 0);
+                }
+            }
+        }
+
+        /* Sound switch (runs even after detonation cleared lights_f87484[i]) */
+        type = m171_rd32(s, 0x2Cu);
+        if (type == 0x10u) {
+            const int32_t *vo = (const int32_t *)(uintptr_t)(uint32_t)ray_call(
+                ops, 0x4E1D00u, 0, 0, 0, 0);
+            int32_t cam[3], dist, cur_best;
+            cam[0] = -vo[0];
+            cam[1] = -vo[1];
+            cam[2] = -vo[2];
+            dist = ray_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)s,
+                            (int32_t)(uintptr_t)cam, 0, 0);
+            cur_best = m177_rds32(g->beam_f8c008, 0x00u);
+            if (cur_best == -1 || dist <= cur_best) {
+                m171_wr32(g->beam_f8c008, 0x00u, (uint32_t)dist);
+                memcpy(g->beam_f8c008 + 0x04u, s, 12u);
+                g->beam_f8c008[0x10u] = 1u;
+            }
+        } else if (type == 0x23u) {
+            m171_wr32(g->snd_req_fa265c, 0x04u,
+                      (uint32_t)(int32_t)m177_rds16(s, 0x36u));
+            p179_play_pos_snd(s, 0x9Bu, 1, g, ops);
+        } else if (type <= 5u || (type >= 0x0Au && type <= 0x0Du) ||
+                   (type >= 0x11u && type <= 0x21u) ||
+                   (type >= 0x24u && type <= 0x29u)) {
+            int32_t sid = (int32_t)(int16_t)ray_call(
+                ops, 0x4B2920u, (int32_t)(*g->sound_obj_a045a4),
+                (int32_t)type, 0, 0);
+            m171_wr32(g->snd_req_fa265c, 0x04u,
+                      (uint32_t)(int32_t)m177_rds16(s, 0x36u));
+            p179_play_pos_snd(s, (uint32_t)sid, 1, g, ops);
+        }
+    }
+
+    if (outball_expired == 1u)
+        (void)ray_call(ops, 0x48616Cu, 0, 0, 0, 0);
+    return 1u;
+}

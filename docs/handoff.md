@@ -4,6 +4,137 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### Projectiles and environment pool tick
+
+[Batch 179](replacements.md) replaces the `0x4A9888` projectile and
+environment pool tick and 28 Mik01-active sub-routines (`15,259B`
+total): ribbon trails, ballistic/homing/swarm movers and slot frees,
+burn pool ticking, linear projectile stepping, projectile cleanup and
+loop-sound lookup, projectile collision, actor segment hit testing,
+world/voxel/terrain collision and ray traversal (`part_collide_world`,
+`world_ray_segment`, `world_cell_ray`, `voxel_grid_cell_empty`,
+`terrain_height_at`, `ground_height_query`, `ballistic_ground_test`,
+`collide_push_vec`, `vec3_normalize_q12`), projectile detonation,
+explosion particle spawning and destructible splash loops. Both
+selected Mik01 walks reached Charlie, won, returned 4 and exited
+normally. The instrumented DLL installed 923 hooks on a private desktop
+with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated
+immediate input. Direct3D used simulated buffered repeat through
+dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `proj179-soft` | 1,849 | 42897, 63456, 4288 | 47 / 21 | 782,463 |
+| `proj179-flip` | 1,849 | 42897, 63456, 4288 | 42 / 19 | 781,388 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 179 comparisons
+
+The external `phase2-display/proj_live_179.py` driver invokes each of
+the 29 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 232 cases (`bad=0 diff=0`), comparing return
+values (including 8-bit `AL` for `0x4A9888` and `0x4AB374`, `ret 4`
+stack balance for `0x4A9888`, `0x451770`, `0x433874`, `0x433698` and
+`0x4EAFF0`, and `ret 8` stack balance for `0x41E59C` and `0x477AA0`),
+modified projectile/mover/burn/collision buffers, actor vtable
+callbacks (`+0x04`, `+0x08` `ret 4`, `+0x0C` `ret 0`), and globals.
+During `run179`, 27 external callees (`0x4C65D9`, `0x4AE6B4`,
+`0x4AE940`, `0x431EC8`, `0x4E7020`, `0x4E71CC`, `0x4E71DC`, `0x4E723C`,
+`0x4DF204`, `0x4E82E4`, `0x4EBFEC`, `0x4C8F38`, `0x4C8FD0`, `0x455578`,
+`0x4555F0`, `0x4556F8`, `0x4722FC`, `0x48616C`, `0x43883C`, `0x472728`,
+`0x451724`, `0x4672F4`, `0x426A04`, `0x426674`, `0x42649C`, `0x433814`
+and `0x4AD57C`) are temporarily redirected to deterministic mocks with
+full state save/restore so pre-CRT `DllMain` invocations never touch
+live mission state while exercising identical paths before and after
+install.
+
+Twenty-four entries ran outside the fixtures on both walks
+(`0x416F0C`, `0x41E59C`, `0x426AFC`, `0x431734`, `0x431E54`,
+`0x433698`, `0x433874`, `0x437F04`, `0x438070`, `0x451624`,
+`0x451A80`, `0x477AA0`, `0x48FF48`, `0x4A8B58`, `0x4A8C4C`,
+`0x4A8D28`, `0x4A9888`, `0x4AB374`, `0x4B2920`, `0x4DFB18`,
+`0x4EAFF0`, `0x4EB8EC`, `0x4EBA08` and `0x4EBFB4`). Five entries were
+fixture-only on Mik01 (`0x45161C` `ballistic_slot_free`, `0x451760`
+`homing_slot_free`, `0x451770` `homing_steer_angles`, `0x48FEE0`
+`swarm_slot_free` and `0x4C5140` `vec3_normalize_q12` sphere-boundary
+normalization).
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 39,047 µs software
+and 38,169 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `proj179-soft` | 39,047 | -3 | 102 | 23090, 22241, 3179 |
+| `proj179-flip` | 38,169 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 179
+
+The instrumented C adapters reached 603 distinct targets across the
+selected runs (884 in the static source inventory). These included 446
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 142 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved (`0x433F70`), with
+zero new unresolved targets reached during play or overall (the guarded
+cluster-burst callback `0x4AD57C` was never invoked on Mik01). Overall
+observed unresolved targets moved from 143 to 142 because both runs
+took Mik01's 6-TPC-load randomized pre-mission branch (skipping the
+optional pre-mission `0x433E9C` node, matching `worldfx174-soft` and
+`worldfx174-flip`). Comparing `targets-178.csv` and `targets-179.csv`
+shows all twenty-nine newly observed targets are installed: twenty-two
+newly observed batch 179 sub-callees (`0x416F0C`, `0x41E59C`,
+`0x426AFC`, `0x431734`, `0x431E54`, `0x433698`, `0x433874`, `0x438070`,
+`0x451624`, `0x451A80`, `0x477AA0`, `0x48FF48`, `0x4A8B58`, `0x4A8C4C`,
+`0x4A8D28`, `0x4AB374`, `0x4B2920`, `0x4DFB18`, `0x4EAFF0`, `0x4EB8EC`,
+`0x4EBA08` and `0x4EBFB4`) plus seven previously installed routines
+(`0x4385C4` `lightning_sweep`, `0x4AE940` `sound_stop_current`,
+`0x4E7020` `nuke_create`, `0x4E71DC` `nuke_set_position`, `0x4E82E4`
+`hierarchy_collide`, `0x4EBFEC` `world_ground_at` and post-mission
+`0x4F966C` `cd_music_play`), while `0x4A9888` (`proj_env_pool_tick`,
+1,849/1,849) and `0x437F04` (`ballistic_ground_test`, 43,319/43,818)
+ran directly from unhooked callers. Once `0x4EAFF0`
+(`part_collide_world`) is installed, `0x4CC82C` (`render_part_head`) is
+also reached through its adapter (`1,849 + 7,613 = 9,462` software,
+`1,849 + 7,540 = 9,389` Direct3D), and `tools/check_phase2_calls.py`
+accounts for that caller alongside Batch 172's `0x4E0704`.
+
+#### Rechecking batch 179
+
+The ordinary DLL SHA-256 is
+`9187144ecd1dc66327a47015026056372ffabb9b00afd87afd1ac44e4d819a1e`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `proj-179.json`, `targets-179.csv`
+and `clip-179.json`. The build extensions are `proj_live_179.py` and
+`movie_proj179.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" --root "$lab/carePacketProj179"
+python -B tools/check_phase2_calls.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" --root "$lab/carePacketProj179" --details
+python -B tools/check_mik01.py "$driver/proj179-soft" "$lab/careRayProj179QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/proj179-flip" "$lab/careRayProj179QA"
+python -B tools/check_movie.py "$driver/proj179-end" "$driver/proj179-quit" "$lab/careRayProj179ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" "$lab/phase2-display/targets-179.csv" --root "$lab/carePacketProj179"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft179 careRayProj179QA GOG 120 mik01 0 walk
+python -B "$driver/play.py" repeat-flip179 careRayProj179QA DG 120 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end179 careRayProj179ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit179 careRayProj179ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
 ### Units and AI squad tick
 
 [Batch 178](replacements.md) replaces the `0x411E78` units/AI tick and

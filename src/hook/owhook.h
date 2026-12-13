@@ -6415,4 +6415,94 @@ int32_t ow_mission_unit_find(int32_t mis_id, int32_t *out_is_player,
                              const int16_t *player_id_a026d2,
                              const ow_units_ops *ops);
 
+/* mission.c: batch 179 — 0x4A9888 Projectile & Env Pool Tick (29 hooks). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    float (*frame_dt_scaled_sec)(void);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    void (*vcall0C)(void *actor, int32_t owner_idx, int32_t proj_type);
+} ow_proj_ops;
+
+typedef struct {
+    uint8_t *projs_f85454;          /* 0xF85454, 90 slots, stride 0x44 */
+    void **lights_f87484;           /* 0xF87484, 90 light handles */
+    uint8_t *homing_f87e0c;         /* 0xF87E0C, 24 slots, stride 0x3C */
+    uint8_t *trails_f8846c;         /* 0xF8846C, 24 slots, stride 0x7C */
+    uint8_t *ballistic_f8900c;      /* 0xF8900C, 48 slots, stride 0x14 */
+    uint8_t *swarm_f8969c;          /* 0xF8969C, 20 slots, stride 0x20 */
+    uint8_t *lightning_f8991c;      /* 0xF8991C, 3 slots, stride 0xEC */
+    uint8_t *ray_hit_f85424;        /* 0xF85424, 0x30-byte ray result */
+    uint8_t *beam_f8c008;           /* 0xF8C008: i32 dist, i32[3] pos, u8 flag */
+    uint8_t *snd_req_fa265c;        /* 0xFA265C (+0xD4 = 0xFA2730 pos buf) */
+    const uint32_t *sound_obj_a045a4; /* 0xA045A4 */
+    uint8_t *burns_64a60c;          /* 0x64A60C, 16 slots, stride 0x20 */
+    const int32_t *destr_count_64791c; /* 0x64791C */
+    uint8_t *destr_647920;          /* 0x647920, stride 0x2C */
+    void *const *world_656b48;      /* 0x656B48 */
+    uint8_t *ground_657258;         /* 0x657258..0x65739F (0x148 bytes) */
+    const uint8_t *voxel_12d6c44;   /* 0x12D6C44..0x12D6C73 (0x30 bytes) */
+    int32_t *col_mode_1353054;      /* 0x1353054 */
+    void **col_mat_1353058;         /* 0x1353058 */
+    uint8_t *col_block_1353698;     /* 0x1353698..0x13538DF (0x248 bytes) */
+    const uint8_t *voxel_shift_52d2b8; /* 0x52D2B8 */
+} ow_proj_globals;
+
+uint8_t ow_proj_env_pool_tick(float dt_frames, const ow_proj_globals *g,
+                              const ow_proj_ops *ops);
+void ow_trail_ribbon_tick(uint8_t *pool, int32_t cnt, int8_t dt);
+void ow_homing_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                          const ow_proj_ops *ops);
+void ow_homing_steer_angles(uint8_t *slot, float dt, const ow_proj_ops *ops);
+void ow_ballistic_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                             const ow_proj_ops *ops);
+void ow_swarm_mover_tick(uint8_t *pool, int32_t cnt, const ow_proj_ops *ops);
+int32_t ow_burn_pool_tick(float dt, const ow_proj_globals *g,
+                          const ow_proj_ops *ops);
+void ow_burn_slot_step(uint8_t *slot, float dt, const ow_proj_ops *ops);
+void ow_proj_linear_step(uint8_t *proj, float dt_sec, int32_t gravity);
+void ow_proj_free(uint8_t *proj, const ow_proj_globals *g,
+                  const ow_proj_ops *ops);
+int32_t ow_proj_loop_sound_id(uint32_t type);
+void ow_ballistic_slot_free(uint8_t *proj);
+void ow_homing_slot_free(uint8_t *proj);
+void ow_swarm_slot_free(uint8_t *proj);
+int32_t ow_proj_collide_step(uint8_t *proj, const ow_proj_globals *g,
+                             const ow_proj_ops *ops);
+int32_t ow_actor_segment_hit(uint8_t *const *actors, int32_t cnt,
+                             const int32_t *p0, const int32_t *p1,
+                             int32_t seg_len, int32_t rad,
+                             const ow_proj_ops *ops);
+void *ow_ground_height_query(const int32_t *pos, const ow_proj_globals *g,
+                             const ow_proj_ops *ops);
+int32_t ow_terrain_height_at(uint8_t *q, const int32_t *pos,
+                             void *const *world_656b48,
+                             const ow_proj_ops *ops);
+void ow_collide_push_vec(int32_t *out, const uint8_t *hits, int16_t idx);
+void ow_part_collide_world(uint8_t *part, uint8_t *hits, int32_t test_terrain,
+                           void *extra, void *arg4, const ow_proj_globals *g,
+                           const ow_proj_ops *ops);
+int32_t ow_voxel_grid_cell_empty(int32_t x, int32_t y, int32_t z,
+                                 const uint8_t *voxel_12d6c44);
+void ow_vec3_normalize_q12(const int32_t *in, int32_t *out);
+int32_t ow_proj_world_ray_hit(uint8_t *proj, int32_t *oid, int32_t *sid,
+                              uint8_t *ray_hit_f85424, const ow_proj_ops *ops);
+void ow_world_ray_segment(const int32_t *p0, const int32_t *p1, int32_t steps,
+                          uint8_t *out, uint8_t *col_block_1353698,
+                          const ow_proj_ops *ops);
+void ow_world_cell_ray(uint8_t *part, uint8_t *out, int32_t rad,
+                       const ow_proj_globals *g, const ow_proj_ops *ops);
+void *ow_ballistic_ground_test(const int32_t *pos, int32_t up_tiles,
+                               int32_t down_tiles, const ow_proj_globals *g,
+                               const ow_proj_ops *ops);
+uint8_t ow_proj_detonate(int16_t slot_idx, const ow_proj_globals *g,
+                         const ow_proj_ops *ops);
+void *ow_explosion_particle_spawn(const int32_t *pos, int32_t scale,
+                                  int8_t kind, int32_t flash,
+                                  const ow_proj_ops *ops);
+void ow_destructible_splash_loop(const int32_t *pos, int32_t rad, int16_t dmg,
+                                 const ow_proj_globals *g,
+                                 const ow_proj_ops *ops);
+
 #endif /* OWHOOK_H */

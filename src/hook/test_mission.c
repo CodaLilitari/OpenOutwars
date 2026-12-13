@@ -356,6 +356,7 @@ static void mission175_cases(void);
 static void mission176_cases(void);
 static void mission177_cases(void);
 static void mission178_cases(void);
+static void mission179_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2382,6 +2383,7 @@ int main(int argc, char **argv)
     mission176_cases();
     mission177_cases();
     mission178_cases();
+    mission179_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -14229,5 +14231,628 @@ static void mission178_cases(void)
                  && m172_t_rd32(s0, 0x54u) == 777u
                  && m172_t_rd32(s0, 0x48u) == 888u
                  && s0[0xAC] == 9u && m178_count_va(0x411808u) == 1, 1);
+    }
+}
+
+/* Batch 179: 0x4A9888 Projectile & Env Pool Tick (29 hooks). */
+static uint32_t m179_vas[128];
+static int32_t m179_a0[128], m179_a1[128], m179_a2[128], m179_a3[128];
+static int32_t m179_st0[128], m179_st1[128], m179_st2[128];
+static int m179_n;
+static float m179_dt_sec;
+static int32_t m179_rand_seq[16], m179_rand_i;
+static int32_t m179_dist_ret, m179_atan_ret, m179_ray_hit_ret;
+static int32_t m179_collide_ret, m179_net_active, m179_net_mode, m179_local_id;
+static int32_t m179_seg_hit_ret, m179_world_ray_hit_ret, m179_world_ray_oid, m179_world_ray_sid;
+static int32_t m179_terr_ret, m179_vox_ret;
+static int32_t m179_view_off[3];
+static uint8_t m179_world[0x3C00];
+static uint8_t m179_ray_res[0x40];
+static uint8_t m179_hray_res[0x40];
+static uint8_t m179_part_ret[0x40];
+static uint8_t m179_cnode[0x170];
+static uint8_t m179_rhead[0x170];
+static uint8_t m179_actors_buf[4][0x80];
+static uint8_t *m179_actor_ptrs[4];
+static int32_t m179_actor_cnt;
+static uint8_t m179_ground_ret[0x20];
+static int32_t m179_hcol_set_hit;
+static int m179_v04_ret, m179_v08_n, m179_v0C_n;
+static int32_t m179_v08_dmg, m179_v08_ht, m179_v0C_own, m179_v0C_type;
+
+static void m179_reset(void)
+{
+    m179_n = 0;
+    m179_dt_sec = 0.5f;
+    m179_rand_i = 0;
+    m179_dist_ret = 100;
+    m179_atan_ret = 0x200;
+    m179_ray_hit_ret = 0;
+    m179_collide_ret = 0;
+    m179_net_active = 0;
+    m179_net_mode = 0;
+    m179_local_id = 0;
+    m179_seg_hit_ret = -1;
+    m179_world_ray_hit_ret = 0;
+    m179_world_ray_oid = 0;
+    m179_world_ray_sid = 0;
+    m179_terr_ret = 0;
+    m179_vox_ret = 0;
+    m179_hcol_set_hit = 0;
+    m179_v04_ret = 1;
+    m179_v08_n = 0;
+    m179_v0C_n = 0;
+    memset(m179_ray_res, 0, sizeof m179_ray_res);
+    memset(m179_hray_res, 0, sizeof m179_hray_res);
+    memset(m179_part_ret, 0, sizeof m179_part_ret);
+    memset(m179_ground_ret, 0, sizeof m179_ground_ret);
+}
+
+static int m179_count_va(uint32_t va)
+{
+    int i, c = 0;
+    for (i = 0; i < m179_n; i++)
+        if (m179_vas[i] == va)
+            c++;
+    return c;
+}
+
+static float m179_get_dt(void) { return m179_dt_sec; }
+static uint8_t m179_v04(void *a) { (void)a; return (uint8_t)m179_v04_ret; }
+static void m179_v08(void *a, int32_t a1, int32_t dmg, int32_t ht, void *dir)
+{
+    (void)a; (void)a1; (void)dir;
+    m179_v08_n++;
+    m179_v08_dmg = dmg;
+    m179_v08_ht = ht;
+}
+static void m179_v0C(void *a, int32_t own, int32_t pt)
+{
+    (void)a;
+    m179_v0C_n++;
+    m179_v0C_own = own;
+    m179_v0C_type = pt;
+}
+
+static int32_t m179_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m179_n < 128) {
+        m179_vas[m179_n] = va;
+        m179_a0[m179_n] = a->eax;
+        m179_a1[m179_n] = a->edx;
+        m179_a2[m179_n] = a->ebx;
+        m179_a3[m179_n] = a->ecx;
+        m179_st0[m179_n] = a->stack[0];
+        m179_st1[m179_n] = a->stack[1];
+        m179_st2[m179_n] = a->stack[2];
+        m179_n++;
+    }
+    switch (va) {
+    case 0x4C65D9u:
+        return m179_rand_seq[m179_rand_i++ & 15];
+    case 0x4C68B8u:
+        return m179_dist_ret;
+    case 0x4C52BCu:
+        return m179_atan_ret;
+    case 0x4C5DB0u:
+        return 0;
+    case 0x4C6684u:
+    case 0x4C6610u: {
+        const int32_t *v = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
+        return 0;
+    }
+    case 0x4C676Cu: {
+        const int16_t *v = (const int16_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
+        return 0;
+    }
+    case 0x4E1D00u:
+        return (int32_t)(uintptr_t)m179_view_off;
+    case 0x4843D4u:
+        return (int32_t)(uintptr_t)m179_world;
+    case 0x4B2920u:
+        return ow_proj_loop_sound_id((uint32_t)a->edx);
+    case 0x4A8D28u:
+        return m179_collide_ret;
+    case 0x436754u:
+        return (int32_t)(uintptr_t)m179_actor_ptrs;
+    case 0x436738u:
+        return m179_actor_cnt;
+    case 0x455578u:
+        return m179_net_active;
+    case 0x4556F8u:
+        return m179_net_mode;
+    case 0x4555F0u:
+        return m179_local_id;
+    case 0x477AA0u:
+        return m179_seg_hit_ret;
+    case 0x438070u:
+        return (int32_t)(uintptr_t)m179_ground_ret;
+    case 0x437F04u:
+        return (int32_t)(uintptr_t)m179_ground_ret;
+    case 0x4A8C4Cu:
+        if (a->edx != 0)
+            *(int32_t *)(uintptr_t)(uint32_t)a->edx = m179_world_ray_oid;
+        if (a->ebx != 0)
+            *(int32_t *)(uintptr_t)(uint32_t)a->ebx = m179_world_ray_sid;
+        return m179_world_ray_hit_ret;
+    case 0x4EBFB4u:
+    case 0x4EBFECu:
+        return m179_terr_ret;
+    case 0x4CC834u:
+        return (int32_t)(uintptr_t)m179_cnode;
+    case 0x4CC82Cu:
+        return (int32_t)(uintptr_t)m179_rhead;
+    case 0x4DFB18u:
+        return m179_vox_ret;
+    case 0x4E82E4u:
+        if (m179_hcol_set_hit) {
+            uint8_t *h = (uint8_t *)(uintptr_t)(uint32_t)a->ebx;
+            m172_t_wr32(h, 0x04u, 1u);
+            m172_t_wr16(h, 0x20u, 77u);
+            m172_t_wr16(h, 0x22u, 88u);
+        }
+        return 0;
+    case 0x4EAFF0u:
+        if (m179_hcol_set_hit) {
+            uint8_t *h = (uint8_t *)(uintptr_t)(uint32_t)a->edx;
+            m172_t_wr32(h, 0x04u, 1u);
+            m172_t_wr32(h, 0x08u, 0u);
+            m172_t_wr32(h, 0x0Cu, 0u);
+            m172_t_wr32(h, 0x10u, (uint32_t)-4096);
+            m172_t_wr32(h, 0x14u, 0x100u);
+            m172_t_wr32(h, 0x18u, (uint32_t)(uintptr_t)m179_cnode);
+        } else {
+            uint8_t *h = (uint8_t *)(uintptr_t)(uint32_t)a->edx;
+            m172_t_wr32(h, 0x04u, 0u);
+        }
+        return 0;
+    case 0x431734u: {
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->eax;
+        ow_collide_push_vec(out, (const uint8_t *)(uintptr_t)(uint32_t)a->edx,
+                            (int16_t)a->ebx);
+        return 0;
+    }
+    case 0x4C5140u:
+        ow_vec3_normalize_q12((const int32_t *)(uintptr_t)(uint32_t)a->eax,
+                              (int32_t *)(uintptr_t)(uint32_t)a->edx);
+        return 0;
+    case 0x4C8F38u:
+        return (int32_t)(uintptr_t)m179_ray_res;
+    case 0x4C8FD0u:
+        return (int32_t)(uintptr_t)m179_hray_res;
+    case 0x431EC8u:
+        return (int32_t)(uintptr_t)m179_part_ret;
+    case 0x431E54u:
+        return (int32_t)(uintptr_t)m179_part_ret;
+    case 0x4E7020u:
+        return 0x12345678;
+    default:
+        return 0;
+    }
+}
+
+static const ow_proj_ops m179_ops = {
+    m179_call_regs, m179_get_dt, m179_v04, m179_v08, m179_v0C
+};
+
+static uint8_t m179_projs[90 * 0x44];
+static void *m179_lights[90];
+static uint8_t m179_homing[24 * 0x3C];
+static uint8_t m179_trails[24 * 0x7C];
+static uint8_t m179_ball[48 * 0x14];
+static uint8_t m179_swarm[20 * 0x20];
+static uint8_t m179_lt[3 * 0xEC];
+static uint8_t m179_ray_f85424[0x30];
+static uint8_t m179_beam[0x20];
+static uint8_t m179_snd_req[0x100];
+static uint32_t m179_snd_obj;
+static uint8_t m179_burns[16 * 0x20];
+static int32_t m179_destr_cnt;
+static uint8_t m179_destr[4 * 0x2C];
+static void *m179_wptr;
+static uint8_t m179_ground[0x148];
+static uint8_t m179_voxel[0x30];
+static int32_t m179_col_mode;
+static void *m179_col_mat;
+static uint8_t m179_col_blk[0x248];
+static uint8_t m179_vox_shift;
+
+static void m179_fill_g(ow_proj_globals *g)
+{
+    g->projs_f85454 = m179_projs;
+    g->lights_f87484 = m179_lights;
+    g->homing_f87e0c = m179_homing;
+    g->trails_f8846c = m179_trails;
+    g->ballistic_f8900c = m179_ball;
+    g->swarm_f8969c = m179_swarm;
+    g->lightning_f8991c = m179_lt;
+    g->ray_hit_f85424 = m179_ray_f85424;
+    g->beam_f8c008 = m179_beam;
+    g->snd_req_fa265c = m179_snd_req;
+    g->sound_obj_a045a4 = &m179_snd_obj;
+    g->burns_64a60c = m179_burns;
+    g->destr_count_64791c = &m179_destr_cnt;
+    g->destr_647920 = m179_destr;
+    g->world_656b48 = &m179_wptr;
+    g->ground_657258 = m179_ground;
+    g->voxel_12d6c44 = m179_voxel;
+    g->col_mode_1353054 = &m179_col_mode;
+    g->col_mat_1353058 = &m179_col_mat;
+    g->col_block_1353698 = m179_col_blk;
+    g->voxel_shift_52d2b8 = &m179_vox_shift;
+}
+
+static void mission179_cases(void)
+{
+    ow_proj_globals g;
+    m179_fill_g(&g);
+    m179_snd_obj = 0x55550000u;
+    m179_vox_shift = 3u;
+
+    /* 1. proj_loop_sound_id (0x4B2920) & slot frees (0x45161C/451760/48FEE0) */
+    {
+        uint8_t proj[0x44], m[0x24];
+        expect_i("p179 snd lut 0/0xE/0x23/0x29/0x2A",
+                 ow_proj_loop_sound_id(0u) == 0x41
+                 && ow_proj_loop_sound_id(0x0Eu) == -1
+                 && ow_proj_loop_sound_id(0x23u) == 0x97
+                 && ow_proj_loop_sound_id(0x29u) == 0x37
+                 && ow_proj_loop_sound_id(0x2Au) == -1, 1);
+        memset(proj, 0, sizeof proj);
+        memset(m, 0xFF, sizeof m);
+        m172_t_wr32(proj, 0x28u, (uint32_t)(uintptr_t)m);
+        ow_ballistic_slot_free(proj);
+        expect_i("p179 ball free", m[0] == 0u && m[4] == 0xFFu, 1);
+        m[0] = 1u;
+        ow_homing_slot_free(proj);
+        expect_i("p179 homing free", m[0] == 0u && m172_t_rd32(m, 4u) == 0u, 1);
+        ow_swarm_slot_free(proj);
+        expect_i("p179 swarm free", m[0x1E] == 0u, 1);
+    }
+
+    /* 2. proj_linear_step (0x41E59C) & proj_free (0x4A8B58) */
+    {
+        uint8_t proj[0x44], mov[0x20], vis[0x10], sub[0x14], trl[8];
+        float f;
+        memset(proj, 0, sizeof proj);
+        memset(mov, 0, sizeof mov);
+        m172_t_wr32(proj, 0u, 100u); m172_t_wr32(proj, 4u, 200u); m172_t_wr32(proj, 8u, 300u);
+        m172_t_wr32(proj, 0x28u, (uint32_t)(uintptr_t)mov);
+        f = 40.0f; memcpy(mov + 4, &f, 4);
+        f = -20.0f; memcpy(mov + 8, &f, 4);
+        f = 100.0f; memcpy(mov + 12, &f, 4);
+        mov[0x14] = 1u;
+        ow_proj_linear_step(proj, 0.5f, 40);
+        memcpy(&f, mov + 12, 4);
+        expect_i("p179 linear step grav",
+                 m172_t_rd32(proj, 0x0Cu) == 100u
+                 && m172_t_rd32(proj, 0u) == 120u
+                 && m172_t_rd32(proj, 4u) == 190u
+                 && m172_t_rd32(proj, 8u) == 340u && f == 80.0f, 1);
+
+        memset(vis, 0xAA, sizeof vis); memset(sub, 0xAA, sizeof sub); memset(trl, 0xAA, sizeof trl);
+        m172_t_wr32(vis, 4u, (uint32_t)(uintptr_t)sub);
+        m172_t_wr32(proj, 0x20u, (uint32_t)(uintptr_t)vis);
+        m172_t_wr32(proj, 0x24u, (uint32_t)(uintptr_t)trl);
+        m172_t_wr32(proj, 0x2Cu, 0x18u);
+        m172_t_wr16(proj, 0x30u, 10u);
+        proj[0x40] = 1u; proj[0x41] = 2u; proj[0x42] = 2u; proj[0x43] = 3u;
+        m179_reset();
+        ow_proj_free(proj, &g, &m179_ops);
+        expect_i("p179 proj_free",
+                 m172_t_rd16(proj, 0x30u) == 0u && proj[0x40] == 0u
+                 && vis[0] == 0u && m172_t_rd32(sub, 0x0Cu) == 0u
+                 && trl[0] == 2u && proj[0x41] == 0u && proj[0x42] == 0u && proj[0x43] == 0u
+                 && m179_count_va(0x4AE940u) == 1 && m179_count_va(0x45161Cu) == 1, 1);
+    }
+
+    /* 3. trail_ribbon_tick (0x416F0C), homing_steer_angles (0x451770), homing_mover_tick (0x451A80) */
+    {
+        uint8_t tr[0x7C], src_p[12], hm[0x3C], hpos[12], htgt[12], hvis[0xF0];
+        memset(tr, 0, sizeof tr);
+        tr[0] = 1u; tr[1] = 2u; tr[2] = 4u; tr[3] = 8u; tr[0x70] = 5u;
+        m172_t_wr16(tr, 0x72u, 9u); m172_t_wr16(tr, 0x74u, 5u);
+        m172_t_wr32(src_p, 0u, 11u); m172_t_wr32(src_p, 4u, 22u); m172_t_wr32(src_p, 8u, 33u);
+        m172_t_wr32(tr, 0x78u, (uint32_t)(uintptr_t)src_p);
+        ow_trail_ribbon_tick(tr, 1, 4);
+        expect_i("p179 trail wrap+drift",
+                 m172_t_rd16(tr, 0x72u) == 0u && tr[1] == 3u && tr[3] == 0u
+                 && m172_t_rd32(tr, 4u) == 11u && m172_t_rd32(tr, 0x0Cu) == 33u
+                 && m172_t_rd32(tr, 0x18u) == 5u, 1);
+
+        memset(hm, 0, sizeof hm); memset(hpos, 0, sizeof hpos);
+        memset(htgt, 0, sizeof htgt); memset(hvis, 0, sizeof hvis);
+        m172_t_wr32(htgt, 0u, 100u); m172_t_wr32(htgt, 4u, 200u); m172_t_wr32(htgt, 8u, 50u);
+        m172_t_wr32(hm, 0x10u, (uint32_t)(uintptr_t)hpos);
+        m172_t_wr32(hm, 0x18u, (uint32_t)(uintptr_t)htgt);
+        m172_t_wr16(hm, 0x08u, 0x100u); m172_t_wr16(hm, 0x0Cu, 0x100u);
+        m172_t_wr16(hm, 0x28u, 0x400u); m172_t_wr16(hm, 0x34u, 0u);
+        m179_reset();
+        m179_atan_ret = 0x500;
+        ow_homing_steer_angles(hm, 1.0f, &m179_ops);
+        /* pitch = (0x1000 - 0x500) % 0x1000 = 0xB00 in (0x400,0xC00) -> (0x400-0xB00+0x1000)%0x1000 = 0x900 */
+        expect_i("p179 steer yaw+pitch fold",
+                 m172_t_rd16(hm, 0x0Cu) == 0x500u && m172_t_rd16(hm, 0x08u) == 0x500u, 1);
+
+        hm[0] = 1u; hm[1] = 1u; hm[2] = 1u; hm[0x14] = 2u;
+        m172_t_wr32(hm, 4u, (uint32_t)(uintptr_t)hvis);
+        m172_t_wr16(hm, 0x2Au, 100u); m172_t_wr16(hm, 0x2Cu, 40u); m172_t_wr16(hm, 0x2Eu, 10u);
+        m172_t_wr16(hm, 0x30u, 20u); m172_t_wr16(hm, 0x32u, 5u);
+        m179_reset();
+        m179_dt_sec = 0.5f;
+        ow_homing_mover_tick(hm, 1, 20, &m179_ops);
+        /* Ramp-down original bug snaps speed 100 -> 40 immediately; pos.y += trunc(40*0.5)=20 */
+        expect_i("p179 homing tick ramp-down+tether",
+                 m172_t_rd16(hm, 0x2Au) == 40u && m172_t_rd16(hm, 0x30u) == 0u
+                 && m172_t_rd32(hpos, 4u) == 20u && m179_count_va(0x43883Cu) == 1
+                 && m179_count_va(0x451770u) == 1, 1);
+    }
+
+    /* 4. ballistic_mover_tick (0x451624), swarm_mover_tick (0x48FF48), burn_slot_step/burn_pool_tick */
+    {
+        uint8_t bm[0x14], bpos[12], sw[0x20], spos[12], stgt[12];
+        float vx, vy, vz;
+        memset(bm, 0, sizeof bm); memset(bpos, 0, sizeof bpos);
+        bm[0] = 1u; m172_t_wr32(bm, 0x10u, (uint32_t)(uintptr_t)bpos);
+        vx = 100.0f; vy = 200.0f; vz = -4090.0f;
+        memcpy(bm + 4, &vx, 4); memcpy(bm + 8, &vy, 4); memcpy(bm + 12, &vz, 4);
+        m179_reset();
+        m179_dt_sec = 1.0f;
+        ow_ballistic_mover_tick(bm, 1, 20, &m179_ops);
+        memcpy(&vx, bm + 4, 4); memcpy(&vz, bm + 12, 4);
+        expect_i("p179 ballistic floor+drag",
+                 vz == -4096.0f && (int32_t)m172_t_rd32(bpos, 8u) == -4096
+                 && vx == 90.0f && m172_t_rd32(bpos, 0u) == 100u, 1);
+
+        memset(sw, 0, sizeof sw); memset(spos, 0, sizeof spos); memset(stgt, 0, sizeof stgt);
+        sw[0x1E] = 1u; m172_t_wr16(sw, 0x1Cu, 16u);
+        m172_t_wr32(stgt, 0u, 20u);
+        m172_t_wr32(sw, 0x08u, (uint32_t)(uintptr_t)stgt);
+        m172_t_wr32(sw, 0x0Cu, (uint32_t)(uintptr_t)spos);
+        m179_reset(); m179_dt_sec = 1.0f; m179_dist_ret = 1; /* clamped to 2 */
+        m179_rand_seq[0] = 0; m179_rand_seq[1] = 0x50; m179_rand_seq[2] = 0x40; m179_rand_seq[3] = 0x30;
+        ow_swarm_mover_tick(sw, 1, &m179_ops);
+        expect_i("p179 swarm clamp+reroll",
+                 m172_t_rd32(spos, 0u) == 160u && m172_t_rd32(spos, 4u) == 6u
+                 && m172_t_rd16(sw, 0x14u) == 0x10u, 1);
+
+        memset(m179_burns, 0, sizeof m179_burns);
+        m179_burns[0x11] = 1u; m179_burns[0x10] = 0u;
+        m172_t_wr32(m179_burns, 0x0Cu, 32u);
+        vz = 5.0f; memcpy(m179_burns + 0x14, &vz, 4);
+        m179_reset();
+        ow_burn_slot_step(m179_burns, 1.0f, &m179_ops);
+        expect_i("p179 burn step 2 particles",
+                 m179_count_va(0x431EC8u) == 2 && m179_burns[0x11] == 1u, 1);
+        ow_burn_slot_step(m179_burns, 3.5f, &m179_ops);
+        expect_i("p179 burn expire <1.0f",
+                 m179_burns[0x11] == 0u && m172_t_rd32(m179_burns, 0x14u) == 0u, 1);
+
+        m179_burns[0x11] = 1u; m179_burns[0x10] = 1u;
+        m179_reset();
+        expect_i("p179 burn pool tick",
+                 ow_burn_pool_tick(1.0f, &g, &m179_ops) == 1
+                 && m179_count_va(0x433698u) == 16
+                 && m179_count_va(0x4AE6B4u) == 1 && m179_count_va(0x4AE940u) == 1, 1);
+    }
+
+    /* 5. Geometry helpers: vec3_normalize_q12, voxel_grid_cell_empty, collide_push_vec, terrain_height_at */
+    {
+        int32_t vin[3], vout[3], zvec[3];
+        uint32_t vbits[2];
+        uint8_t hits[64], tq[0x30];
+        vin[0] = 300; vin[1] = 400; vin[2] = 0;
+        ow_vec3_normalize_q12(vin, vout);
+        zvec[0] = 0; zvec[1] = 0; zvec[2] = 0;
+        ow_vec3_normalize_q12(zvec, vin);
+        expect_i("p179 normalize_q12",
+                 vout[0] > 2400 && vout[0] < 2500 && vout[1] > 3200 && vout[1] < 3300
+                 && vin[0] == 0 && vin[1] == 0 && vin[2] == 0, 1);
+
+        memset(m179_voxel, 0, sizeof m179_voxel);
+        vbits[0] = 0x2u; vbits[1] = 0u;
+        m172_t_wr32(m179_voxel, 0x0Cu, 100u); m172_t_wr32(m179_voxel, 0x10u, 100u);
+        m172_t_wr32(m179_voxel, 0x14u, 100u); m172_t_wr32(m179_voxel, 0x18u, 10u);
+        m172_t_wr32(m179_voxel, 0x1Cu, 10u); m172_t_wr32(m179_voxel, 0x28u, 100u);
+        m172_t_wr32(m179_voxel, 0x2Cu, (uint32_t)(uintptr_t)vbits);
+        expect_i("p179 voxel empty bit",
+                 ow_voxel_grid_cell_empty(0, 0, 0, m179_voxel) == 1
+                 && ow_voxel_grid_cell_empty(10, 0, 0, m179_voxel) == 0
+                 && ow_voxel_grid_cell_empty(-1, 0, 0, m179_voxel) == 0, 1);
+
+        memset(hits, 0, sizeof hits);
+        m172_t_wr32(hits + 32, 0x08u, 4096u);
+        m172_t_wr32(hits + 32, 0x14u, 50u);
+        ow_collide_push_vec(vout, hits, 1);
+        expect_i("p179 collide_push_vec", vout[0] == -50 && vout[1] == 0, 1);
+
+        memset(tq, 0, sizeof tq);
+        m172_t_wr32(tq, 0u, 1u); m172_t_wr32(tq, 4u, 2u); m172_t_wr32(tq, 8u, 3u);
+        tq[0x25] = 1u;
+        vin[0] = 7; vin[1] = 8; vin[2] = 9;
+        m179_reset(); m179_terr_ret = 42;
+        expect_i("p179 terrain_height_at",
+                 ow_terrain_height_at(tq, vin, &m179_wptr, &m179_ops) == 42
+                 && m172_t_rd32(tq, 0x0Cu) == 1u && m172_t_rd32(tq, 0x14u) == 0u
+                 && m172_t_rd32(tq, 8u) == 9u, 1);
+    }
+
+    /* 6. part_collide_world, world_cell_ray, world_ray_segment, proj_world_ray_hit */
+    {
+        uint8_t part[0x170], hits[0x60], cmd[0x10], rout[0x30], proj[0x44];
+        int32_t p0[3], p1[3], oid = 0, sid = 0;
+        memset(part, 0, sizeof part); memset(hits, 0, sizeof hits);
+        memset(m179_col_blk, 0, sizeof m179_col_blk);
+        memset(m179_cnode, 0, sizeof m179_cnode);
+        memset(m179_rhead, 0, sizeof m179_rhead);
+        m172_t_wr32(part, 0xF8u, 1u);
+        m172_t_wr32(part, 0xECu, 100u);
+        m179_col_blk[0xC0] = 1u; /* plane boundary */
+        m172_t_wr16(m179_col_blk, 0xB4u, 4096u);
+        m172_t_wr32(m179_col_blk, 0xBCu, 10u);
+        m172_t_wr16(m179_col_blk, 0xC4u, 99u);
+        m179_reset();
+        ow_part_collide_world(part, hits, 0, NULL, NULL, &g, &m179_ops);
+        expect_i("p179 part_collide plane",
+                 m172_t_rd32(hits, 4u) == 1u && m172_t_rd32(hits, 0x14u) == 110u
+                 && m172_t_rd16(hits, 0x22u) == 99u, 1);
+
+        /* sphere boundary + queued node_command type 7 */
+        memset(hits, 0, sizeof hits);
+        m179_col_blk[0xC0] = 2u;
+        m172_t_wr32(m179_col_blk, 0xD4u, 100u); /* r_sq=100, d2=10000 */
+        memset(cmd, 0, sizeof cmd); cmd[0] = 7u; cmd[0x0B] = 3u; m172_t_wr32(cmd, 0x0Cu, 0x7777u);
+        m179_reset();
+        ow_part_collide_world(part, hits, 0, NULL, NULL, &g, &m179_ops);
+        expect_i("p179 part_collide sphere",
+                 m172_t_rd32(hits, 4u) == 1u && m172_t_rd32(hits, 0x14u) == (99 >> 1), 1);
+
+        /* world_cell_ray + world_ray_segment + proj_world_ray_hit */
+        memset(rout, 0, sizeof rout);
+        m172_t_wr32(m179_cnode, 0x160u, 1u);
+        m179_reset(); m179_hcol_set_hit = 1;
+        ow_world_cell_ray(part, rout, 10, &g, &m179_ops);
+        expect_i("p179 world_cell_ray",
+                 m172_t_rd32(rout, 0u) == 1u && m172_t_rd16(rout, 0x0Au) == 88u
+                 && m172_t_rd16(rout, 0x0Cu) == 77u, 1);
+
+        p0[0] = 0; p0[1] = 0; p0[2] = 0;
+        p1[0] = 80; p1[1] = 0; p1[2] = 0;
+        m179_reset();
+        ow_world_ray_segment(p0, p1, 20, rout, m179_col_blk, &m179_ops);
+        expect_i("p179 ray_segment clamp 8",
+                 m172_t_rd32(m179_col_blk, 0x1FCu) == 9u && m179_count_va(0x4EB8ECu) == 1, 1);
+
+        memset(proj, 0, sizeof proj);
+        m172_t_wr32(m179_ray_f85424, 0u, 1u);
+        m172_t_wr16(m179_ray_f85424, 0x0Au, 2500u);
+        m172_t_wr16(m179_ray_f85424, 0x0Cu, 7u);
+        /* Note proj_world_ray_hit zeroes ray_hit_f85424 before calling 0x4EBA08, so mock returns 0;
+         * test suppression by verifying call + clamp */
+        m179_reset();
+        expect_i("p179 world_ray_hit call",
+                 ow_proj_world_ray_hit(proj, &oid, &sid, m179_ray_f85424, &m179_ops) == 0
+                 && m179_count_va(0x4EBA08u) == 1 && m179_a2[0] == 1, 1);
+    }
+
+    /* 7. ground_height_query, ballistic_ground_test, actor_segment_hit */
+    {
+        int32_t pos[3], p0[3], p1[3];
+        uint8_t *gr, avis[0x170], abnd[0x30];
+        pos[0] = 0; pos[1] = 0; pos[2] = 500;
+        memset(m179_ground, 0, sizeof m179_ground);
+        m179_reset(); m179_hcol_set_hit = 0;
+        gr = (uint8_t *)ow_ground_height_query(pos, &g, &m179_ops);
+        expect_i("p179 ground sentinel",
+                 m172_t_rd32(gr, 4u) == 0xFFFB1E00u && (int16_t)m172_t_rd16(gr, 0x0Cu) == -4095, 1);
+
+        m179_hcol_set_hit = 1; m179_terr_ret = 100; m179_ground[0x44] = 1u;
+        gr = (uint8_t *)ow_ground_height_query(pos, &g, &m179_ops);
+        /* mz = 500 - 0x140 + 0x100 = 436 > 100 */
+        expect_i("p179 ground mesh > terr",
+                 m172_t_rd32(gr, 4u) == 436u && gr[1] == 0u, 1);
+
+        m179_reset();
+        m179_ray_res[0] = 5u; m172_t_wr32(m179_ray_res, 0x2Cu, 321u);
+        gr = (uint8_t *)ow_ballistic_ground_test(pos, 2, 4, &g, &m179_ops);
+        expect_i("p179 ballistic ground ray",
+                 m172_t_rd32(gr, 4u) == 321u && m172_t_rd32(gr, 0x10u) == 1u, 1);
+
+        memset(m179_actors_buf[0], 0, 0x80);
+        memset(avis, 0, sizeof avis); memset(abnd, 0, sizeof abnd);
+        m179_actor_ptrs[0] = m179_actors_buf[0];
+        m172_t_wr32(m179_actors_buf[0], 4u, (uint32_t)(uintptr_t)avis);
+        m172_t_wr32(avis, 0x160u, (uint32_t)(uintptr_t)abnd);
+        m172_t_wr16(abnd, 2u, 1u); m172_t_wr32(abnd, 0x28u, 50u);
+        p0[0] = 0; p0[1] = 0; p0[2] = 0; p1[0] = 10; p1[1] = 0; p1[2] = 0;
+        m179_reset(); m179_dist_ret = 5;
+        expect_i("p179 actor_seg early p1",
+                 ow_actor_segment_hit(m179_actor_ptrs, 1, p0, p1, 10, 8, &m179_ops) == 0, 1);
+        m179_reset(); m179_dist_ret = 999;
+        m172_t_wr32(avis, 0xECu, 40u); /* d1=30 -> 625 <= 900 < 2500 -> p1 shell raycast */
+        m172_t_wr32(m179_hray_res, 0u, 1u);
+        expect_i("p179 actor_seg p1 raycast -1,-1",
+                 ow_actor_segment_hit(m179_actor_ptrs, 1, p0, p1, 10, 0, &m179_ops) == 0
+                 && m179_count_va(0x4C8FD0u) == 1 && m179_a0[1] == -1 && m179_a1[1] == -1, 1);
+        m179_reset(); m179_dist_ret = 999;
+        p0[0] = 200; p0[1] = 0; p0[2] = 0; p1[0] = 0; p1[1] = 0; p1[2] = 0;
+        /* d0=(100,30,0), d1=(300,30,0), v=d1-d0=(200,0,0) -> t=100, perp_sq=900 in [625,2500] */
+        m172_t_wr32(avis, 0xECu, 300u); m172_t_wr32(avis, 0xF0u, 30u);
+        m172_t_wr32(m179_hray_res, 0u, 1u);
+        expect_i("p179 actor_seg mid raycast 0,0",
+                 ow_actor_segment_hit(m179_actor_ptrs, 1, p0, p1, 200, 0, &m179_ops) == 0
+                 && m179_count_va(0x4C8FD0u) == 1 && m179_a0[1] == 0 && m179_a1[1] == 0, 1);
+    }
+
+    /* 8. proj_collide_step, explosion_particle_spawn, destructible_splash_loop, proj_detonate, proj_env_pool_tick */
+    {
+        uint8_t proj[0x44], mov[0x20], dd[8], light[0x50];
+        int32_t pos[3];
+        float vz;
+        memset(proj, 0, sizeof proj); memset(mov, 0, sizeof mov); memset(dd, 0, sizeof dd);
+        m172_t_wr32(proj, 0x2Cu, 2u);
+        m172_t_wr32(proj, 0x28u, (uint32_t)(uintptr_t)mov);
+        m172_t_wr32(proj, 0x1Cu, (uint32_t)(uintptr_t)dd);
+        m172_t_wr32(proj, 8u, 10u);
+        vz = -1000.0f; memcpy(mov + 12, &vz, 4);
+        m179_reset();
+        m172_t_wr32(m179_ground_ret, 4u, 16u);
+        expect_i("p179 collide ground bounce",
+                 ow_proj_collide_step(proj, &g, &m179_ops) == 0
+                 && m172_t_rd32(proj, 8u) == 21u && m179_count_va(0x4AE6B4u) == 1, 1);
+
+        pos[0] = 10; pos[1] = 20; pos[2] = 30;
+        m179_reset();
+        expect_i("p179 explosion_particle_spawn",
+                 ow_explosion_particle_spawn(pos, 64, 2, 0x1Bu, &m179_ops) == m179_part_ret
+                 && m179_count_va(0x4E7020u) == 1 && m179_a3[1] == 0x1B
+                 && m172_t_rd32(m179_part_ret, 0x2Cu) == 0x12345678u, 1);
+
+        memset(m179_destr, 0, sizeof m179_destr);
+        m179_destr_cnt = 1; m179_destr[0x28] = 1u;
+        m172_t_wr16(m179_destr, 0x0Eu, 50u);
+        m172_t_wr32(m179_destr, 0x14u, 20u);
+        m172_t_wr32(m179_destr, 0x1Cu, 30u); m172_t_wr32(m179_destr, 0x20u, 20u); m172_t_wr32(m179_destr, 0x24u, 30u);
+        m179_reset();
+        ow_destructible_splash_loop(pos, 10, 25, &g, &m179_ops);
+        expect_i("p179 destructible splash", m179_count_va(0x42649Cu) == 1 && m179_a1[0] == 25, 1);
+
+        memset(m179_projs, 0, sizeof m179_projs);
+        m172_t_wr32(m179_projs, 0x1Cu, (uint32_t)(uintptr_t)dd);
+        m172_t_wr16(dd, 0u, 100u); m172_t_wr16(dd, 2u, 3u);
+        m172_t_wr16(m179_projs, 0x38u, 40u);
+        m172_t_wr32(m179_projs, 0x2Cu, 0x1Du); /* 0x1D fallthrough -> cluster + default! */
+        m179_actor_cnt = 1; m179_actors_buf[0][0x10] = 1u;
+        m172_t_wr32(m179_actors_buf[0], 0u, 0u);
+        m172_t_wr32(m179_actors_buf[0], 0x24u, 10u);
+        m179_reset();
+        expect_i("p179 detonate 0x1D fallthrough+splash",
+                 ow_proj_detonate(0, &g, &m179_ops) == 1
+                 && m179_count_va(0x4AD57Cu) == 1
+                 && m179_count_va(0x431E54u) == 2
+                 && m179_v08_n == 1 && m179_v08_dmg == 40
+                 && m179_count_va(0x426AFCu) == 1 && m179_count_va(0x4A8B58u) == 1, 1);
+
+        /* proj_env_pool_tick end-to-end: TTL expiry + light clear + post-detonation sound + 6 sub-ticks */
+        memset(m179_projs, 0, sizeof m179_projs);
+        memset(m179_lights, 0, sizeof m179_lights);
+        memset(light, 0, sizeof light);
+        m172_t_wr32(light, 0x48u, 10u);
+        m172_t_wr16(m179_projs, 0x30u, 1u);
+        m172_t_wr32(m179_projs, 0x2Cu, 0x23u);
+        m172_t_wr32(m179_projs, 0x1Cu, (uint32_t)(uintptr_t)dd);
+        m179_lights[0] = light;
+        m179_reset();
+        expect_i("p179 env pool tick",
+                 ow_proj_env_pool_tick(2.0f, &g, &m179_ops) == 1
+                 && m179_count_va(0x416F0Cu) == 1 && m179_count_va(0x451A80u) == 1
+                 && m179_count_va(0x451624u) == 1 && m179_count_va(0x48FF48u) == 1
+                 && m179_count_va(0x433874u) == 1 && m179_count_va(0x4385C4u) == 1
+                 && m179_count_va(0x4AB374u) == 1 && m179_count_va(0x4E71CCu) == 1
+                 && m179_lights[0] == NULL && m179_count_va(0x4AE6B4u) == 1, 1);
     }
 }

@@ -374,8 +374,14 @@ def check_collect(lines, counts, installed, polls, direct3d):
     for addr, name in COLLECT_ENTRIES.items():
         hits[addr] = int(one(lines, f"ENTRY {name} ").split()[2])
         require(hits[addr] >= total(addr), f"Missing collection entries for {name}")
-    for addr in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4):
+    for addr in (0x4D4E00, 0x4D4E58, 0x4D4EA4):
         require(counts.get(addr) == (0, polls, 0), f"Missing nested call at {addr:06X}")
+    head_calls = counts.get(0x4CC82C, (0, 0, 0))
+    if 0x4EAFF0 in installed:
+        require(head_calls[0] == 0 and head_calls[1] >= polls and head_calls[2] == 0,
+                "Missing nested call at 4CC82C")
+    else:
+        require(head_calls == (0, polls, 0), "Missing nested call at 4CC82C")
     view_calls = counts.get(0x4E0704, (0, 0, 0))
     if 0x4ADB58 in installed or 0x4740E4 in installed:
         min_views = polls + (2 * polls if 0x4ADB58 in installed else 0)
@@ -1571,6 +1577,80 @@ def check_units178(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+PROJ179_ENTRIES = {
+    0x416F0C: "trail_ribbon_tick",
+    0x41E59C: "proj_linear_step",
+    0x426AFC: "destructible_splash_loop",
+    0x431734: "collide_push_vec",
+    0x431E54: "explosion_particle_spawn",
+    0x433698: "burn_slot_step",
+    0x433874: "burn_pool_tick",
+    0x437F04: "ballistic_ground_test",
+    0x438070: "ground_height_query",
+    0x45161C: "ballistic_slot_free",
+    0x451624: "ballistic_mover_tick",
+    0x451760: "homing_slot_free",
+    0x451770: "homing_steer_angles",
+    0x451A80: "homing_mover_tick",
+    0x477AA0: "actor_segment_hit",
+    0x48FEE0: "swarm_slot_free",
+    0x48FF48: "swarm_mover_tick",
+    0x4A8B58: "proj_free",
+    0x4A8C4C: "proj_world_ray_hit",
+    0x4A8D28: "proj_collide_step",
+    0x4A9888: "proj_env_pool_tick",
+    0x4AB374: "proj_detonate",
+    0x4B2920: "proj_loop_sound_id",
+    0x4C5140: "vec3_normalize_q12",
+    0x4DFB18: "voxel_grid_cell_empty",
+    0x4EAFF0: "part_collide_world",
+    0x4EB8EC: "world_cell_ray",
+    0x4EBA08: "world_ray_segment",
+    0x4EBFB4: "terrain_height_at",
+}
+
+PROJ179_FIXTURE_ONLY = frozenset({
+    0x45161C,  # ballistic_slot_free: ballistic projectile expiry only
+    0x451760,  # homing_slot_free: homing missile expiry only
+    0x451770,  # homing_steer_angles: active homing missile only
+    0x48FEE0,  # swarm_slot_free: swarm missile expiry only
+    0x4C5140,  # vec3_normalize_q12: sphere world boundary collision only
+})
+
+
+def check_proj179(source, hooks, lines, counts):
+    """Compare batch 179 projectile/env fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("PROJ179 ", "PROJTEST179 "))]
+    if (not rows and PROJ179_ENTRIES.keys().isdisjoint(hooks)
+            and "run179(" not in source and "PROJ179 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in PROJ179_ENTRIES.items()),
+            "Missing or mislabeled batch 179 hook")
+    require(all(token in source for token in ("run179(0);", "run179(1);",
+                                              "PROJ179 ", "PROJTEST179 ")),
+            "Missing batch 179 comparison driver")
+    require(len(rows) == len(PROJ179_ENTRIES) + 1
+            and rows[-1] == "PROJTEST179 bad=0 diff=0",
+            "Missing or different batch 179 comparison")
+    active = 0
+    for addr in PROJ179_ENTRIES:
+        record = one(rows, f"PROJ179 {addr:06X} ")
+        match = re.fullmatch(
+            r"PROJ179 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 179 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 179 hook missed adapter calls at {addr:06X}")
+        if addr not in PROJ179_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 179 calls at {addr:06X}")
+        active += live > 0
+    return (f"Proj179 matched {8 * len(PROJ179_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1753,6 +1833,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if units178 is not None:
             require(sim177 is not None, "Missing batch 177 driver for batch 178 build")
             result.append(units178)
+        proj179 = check_proj179(source, hooks, lines, counts)
+        if proj179 is not None:
+            require(units178 is not None, "Missing batch 178 driver for batch 179 build")
+            result.append(proj179)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))
