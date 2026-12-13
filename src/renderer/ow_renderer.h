@@ -108,6 +108,9 @@ struct ow_renderer {
 /* OpenGL 3.3 Core backend (strict ES 3.0 / WebGL 2 shader subset). */
 int ow_renderer_create_gl3(const ow_renderer_config *cfg, ow_renderer **out_ren);
 
+/* SDL3 GPU API backend (Vulkan SPIR-V / Direct3D 12 DXIL / Metal MSL). */
+int ow_renderer_create_sdl3gpu(const ow_renderer_config *cfg, ow_renderer **out_ren);
+
 /* Inline dispatch helpers over ow_renderer_vtbl. */
 static inline void ow_renderer_destroy(ow_renderer *r)
 {
