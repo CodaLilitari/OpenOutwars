@@ -118,3 +118,4 @@ endif()
 
 include(cmake/Module3B.cmake)
 include(cmake/Module3C.cmake)
+include(cmake/Module3D.cmake)
