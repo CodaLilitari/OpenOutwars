@@ -5906,7 +5906,7 @@ Live: installs; motion loads are gameplay-gated.
       input (`0x4CDC24`) while active; `mission_menu_update`
       (`0x46C698`), driving ESC open/close edge latching, first-open
       CD/no-CD audio-menu template cloning (`0x526A2C`/`0x52679C` ->
-      `0x720E40`, `ui_string_load` `0x4D9BB4`, `0x4B629C`, `0x4F8654`,
+      `0x720E40`, `string_load` `0x4D9BB4`, `0x4B629C`, `0x4F8654`,
       `0x4F96B4`, `0x4F86C4`, `0x4D0488`), closed-menu CD/sound resume
       (`0x4B5A0C`, `0x4F86C4`, `0x4B4F08`, `0x4D03D4`) and latched
       Up/Down/Left/Right/Confirm option, slider and submenu callbacks;
@@ -5925,4 +5925,72 @@ Live: installs; motion loads are gameplay-gated.
       entries. [Native comparisons](handoff.md#batch-173-comparisons)
       matched all 88 cases (8 per entry) on both Mik01 walks, with all
       11 entries executed live during mission play and 764 total hooks
+      installed.
+174. **World-FX dispatch/drawers, 3D health bars/beacon reticle and sky geometry**:
+    - [mission.c](../src/hook/mission.c) implements eight world-FX
+      routines reusing local `ow_sprite_pkt_*` packet builders (`kind 3`
+      and `kind 5` raw headers, `flag2` at `+0x3F`): `fx_draw_dispatch`
+      (`0x4A9F34`), dispatching beams (`0xF86DA4`, `0x28`), flares
+      (`0xF893CC`, `0x0F`), streams (`0xF883AC`, `8`), ribbons
+      (`0xF8846C`, `0x18`), lightning bolts (`0xF8991C`, `3`), active
+      `state == 2` debris sync over `0xF85454` (`0x17E8` bytes, stride
+      `0x44`) and trigger lightning, returning `1`; `fx_beams_draw`
+      (`0x448C10`), submitting textured rotated-UV (`0x657610`) or
+      untextured RGB mode-2 sprite packets to `sprite_bounds`
+      (`0x4D4E18`) while wrapping frame index; `fx_flares_draw`
+      (`0x41D750`), submitting billboard sprites (`0x643388`) with
+      `flag2`, post-write size growth `((g + 8) * s) >> 3` and random
+      (`0x4C65D9`) or sequential frame advance; `fx_stream_spawn`
+      (`0x490160`), interpolating random (`w / 32`) or uniform endpoints
+      and spawning particles via `particle_spawn` (`0x431EC8`) with
+      `vz = (int8_t)rec[0x14]`; `fx_ribbons_draw` (`0x417028`), walking
+      9-point ring buffers (`0 -> 8` wrap) with `0x643264` frame offset
+      and clamp, RGB `0xAA` and `flag2`; `fx_lightning_draw`
+      (`0x438324`), submitting 16 mode-2 bolt segments over 17 points
+      with `0x657424` random/base frames and RGB `0xAA`;
+      `fx_trigger_lightning_draw` (`0x4879E4`), forwarding to
+      `0x438324` over the 4-slot pool at `0xA03CE0` when `0xA039B0` or
+      `0xA039B4` is non-zero; and `fx_debris_sync` (`0x437C10`),
+      copying world position into the debris sub-object and advancing
+      Euler angles + basis via `0x4C5DB0` when rotation is enabled.
+    - [mission.c](../src/hook/mission.c) also implements five 3D HUD
+      bar, beacon and line-clipping routines: `health_bars_draw`
+      (`0x438D54`), calling `beacon_reticle_draw` (`0x4392F8`),
+      checking `0x527C48`, projecting up to 8 slots at `0x6574B8`
+      through `0x4E0610`/`0x4E0630`/`0x4E06D4`/`0x4E1C8C`/`0x4E1D00`/
+      `0x4E1D20`/`0x4C6610` and emitting clipped green/red `0x28` quad
+      packets via `packet_draw` (`0x4F32C4`) with the `0.8` vertical
+      cutoff and `bot + 1` clamp; `clip_point_to_rect` (`0x4391C4`,
+      3 stack arguments, `ret 12`), clipping screen coordinates toward
+      `(cx, cy)` onto `[xmin..xmax] × [ymin..ymax]` in Y-then-X order;
+      `beacon_reticle_draw` (`0x4392F8`), projecting active waypoint
+      `0x6575D8`/`0x6575E4`, setting clip bounds via `view_words`
+      (`0x4E0704`) and `clip_rect_set` (`0x4ADA44`), clipping via
+      `0x4391C4` and drawing a 4-segment yellow (`0xC8, 0xC8, 0`) or
+      grey (`0xDC, 0xDC, 0xDC`) diamond through
+      `line_packet_draw_clipped` (`0x4AD9E0`); `clip_rect_set`
+      (`0x4ADA44`), writing bounds, width, height and center to
+      `0xF89C28..0xF89C3A`; and `line_packet_draw_clipped` (`0x4AD9E0`),
+      culling `0x40` line packets against inclusive X and strict Y
+      bounds (`[y0 + 1, y1 - 1]`) before `0x4F32C4`.
+    - [render.c](../src/hook/render.c) implements two sky/geometry
+      routines: `poly_backface_cull` (`0x4D85C0`), returning `1` iff the
+      2D signed area of the first three projected vertices of
+      `*[0x52D1B4]` is strictly positive; and `sky_geometry_draw`
+      (`0x4E427C`), walking the four `0x2B0`-byte sky slots at
+      `0x12D7784`, composing camera-relative transforms via `0x4CC834`/
+      `0x4C57DC`/`0x4C5500`/`0x4C5AA0`/`0x4C5554`/`0x4C5624`/
+      `0x4C6610`/`0x4C5FF8`, saving/restoring `[ctx + 0x8008]` via
+      `0x1291DD4`, applying mesh depth override (`+0x18`/`+0x1A`),
+      texture flags (`0x1288908`, `0x1291E90`), 5-plane clipping via
+      `clip_plane` (`0x4D5BD4`), projection (`0x4C623C`), culling
+      (`0x4D85C0`) and software (`0x4D5E70` + `0x4D638C`) or Direct3D
+      (`0x4D7950`) submission via `0x4E729C`.
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 14 entries
+      and a tail-jump thunk (`ret 12`) for `clip_point_to_rect`
+      (`0x4391C4`). [Render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 15
+      entries. [Native comparisons](handoff.md#batch-174-comparisons)
+      matched all 120 cases (8 per entry) on both Mik01 walks, with all
+      15 entries executed live during mission play and 779 total hooks
       installed.

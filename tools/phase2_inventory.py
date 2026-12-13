@@ -36,8 +36,9 @@ ADDRESS_FIRST = frozenset("""
 """.split())
 OPS_FIRST = frozenset("""
     act_regs bv_call call1 col_mat3 fit_call_s fog_regs hud_va ld_regs lt_call
-    lt_call_s mm_call mot_call movie_call ms_regs pl_va ray_call ray_mat3 ren_call
-    ren_va set_call snd_call spt_call tu_call tu_regs uc_call ul_regs un_regs
+    lt_call_s m174_call4 mm_call mot_call movie_call ms_regs pl_va ray_call
+    ray_mat3 ren_call ren_va set_call snd_call spt_call tu_call tu_regs uc_call
+    ul_regs un_regs
 """.split())
 CALL = re.compile(r"\b(\w+)\s*\(\s*(?:([A-Za-z_]\w*)\s*,\s*)?" + HEX + r"\s*[,)]")
 # A typed invocation through va() is distinct from assigning a callback,

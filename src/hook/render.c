@@ -7294,3 +7294,253 @@ void ow_view_transform_4e1750(int32_t index,
          + (int32_t)r172_rd32(v_idx, 0x24u);
     (void)ren_call(ops, 0x4C56B0u, cx, cy, 0, 0);
 }
+
+/* ---- Batch 174: poly_backface_cull (0x4D85C0) and sky_geometry_draw (0x4E427C) ---- */
+static uint16_t r174_rd16(const uint8_t *p, size_t off)
+{
+    uint16_t v;
+    memcpy(&v, p + off, sizeof v);
+    return v;
+}
+
+static void r174_wr_f32(uint8_t *p, size_t off, float v)
+{
+    memcpy(p + off, &v, sizeof v);
+}
+
+int32_t ow_poly_backface_cull(const uint8_t *const *poly_slot)
+{
+    const uint8_t *poly = *poly_slot;
+    const uint8_t *v0 = (const uint8_t *)(uintptr_t)r172_rd32(poly, 4u);
+    const uint8_t *v1 = (const uint8_t *)(uintptr_t)r172_rd32(poly, 8u);
+    const uint8_t *v2 = (const uint8_t *)(uintptr_t)r172_rd32(poly, 12u);
+    float x0 = r173_rd_f32(v0, 0x14u), y0 = r173_rd_f32(v0, 0x18u);
+    float x1 = r173_rd_f32(v1, 0x14u), y1 = r173_rd_f32(v1, 0x18u);
+    float x2 = r173_rd_f32(v2, 0x14u), y2 = r173_rd_f32(v2, 0x18u);
+    double a = (double)x0 * (double)y1
+               + (double)x1 * (double)y2
+               + (double)x2 * (double)y0
+               - (double)x0 * (double)y2
+               - (double)x1 * (double)y0
+               - (double)x2 * (double)y1;
+    return (0.0 < a) ? 1 : 0;
+}
+
+void ow_sky_geometry_draw(uint8_t *ctx, const ow_sky_geometry_globals *g,
+                          const ow_render_ops *ops)
+{
+    static const int32_t clip_plane_id[5] = { 0xA, 0, 0, 1, 1 };
+    static const int32_t clip_sign[5] = { 1, 1, -1, 1, -1 };
+    size_t slot_off;
+
+    for (slot_off = 0u; slot_off < 0xAC0u; slot_off += 0x2B0u) {
+        uint8_t *slot = g->slots + slot_off;
+        uint8_t *node;
+        int32_t m1[12], m2[12], zero3[3];
+        int32_t count, k;
+
+        if (r172_rd32(slot, 0u) == 0u)
+            continue;
+
+        node = (uint8_t *)(uintptr_t)(uint32_t)ren_call(ops, 0x4CC834u, 0, 0, 0, 0);
+        memset(m1, 0, sizeof m1);
+        memset(m2, 0, sizeof m2);
+        (void)ren_call(ops, 0x4C57DCu, (int32_t)(uintptr_t)(slot + 0x140u),
+                       (int32_t)(uintptr_t)m1, 0, 0);
+        (void)ren_call(ops, 0x4C5500u, (int32_t)(uintptr_t)(node + 0x24u), 0, 0, 0);
+        (void)ren_call(ops, 0x4C5AA0u, (int32_t)(uintptr_t)m1,
+                       (int32_t)(uintptr_t)m2, 0, 0);
+        (void)ren_call(ops, 0x4C5554u, (int32_t)(uintptr_t)m2, 0, 0, 0);
+        /* Original 0x4E48FC..0x4E4917 calls 0x4C57D8 (1-byte ret no-op) 3x. */
+        zero3[0] = 0;
+        zero3[1] = 0;
+        zero3[2] = 0;
+        (void)ren_call(ops, 0x4C5624u, (int32_t)(uintptr_t)zero3, 0, 0, 0);
+
+        *g->dd4 = r172_rd32(ctx, 0x8008u);
+        if ((ren_call(ops, 0x4E729Cu, 0, 0, 0, 0) & 0xFF) == 1) {
+            *g->d98 = 0;
+            *g->dd8 = 3;
+            *g->de0 = 0x1F;
+            *g->flags |= 0x40u;
+        }
+
+        count = (int32_t)r172_rd32(slot, 4u);
+        for (k = 0; k < count; k++) {
+            const uint8_t *rec = slot + (size_t)k * 0x14u;
+            int32_t acc[3], local_pts[8][3];
+            const uint8_t *mesh, *verts, *poly;
+            uint32_t scale_shift, npolys, pi;
+            float inv_scale;
+            int j;
+
+            acc[0] = (int32_t)r172_rd32(node, 0x18u)
+                     + (int32_t)r172_rd32(rec, 0x174u);
+            acc[1] = (int32_t)r172_rd32(node, 0x1Cu)
+                     + (int32_t)r172_rd32(rec, 0x178u);
+            acc[2] = (int32_t)r172_rd32(node, 0x20u)
+                     + (int32_t)r172_rd32(rec, 0x17Cu);
+            for (j = 0; j < 8; j++) {
+                size_t o = 0x70u + (size_t)j * 12u;
+                acc[0] += (int32_t)r172_rd32(slot, o);
+                acc[1] += (int32_t)r172_rd32(slot, o + 4u);
+                acc[2] += (int32_t)r172_rd32(slot, o + 8u);
+                (void)ren_call(ops, 0x4C6610u,
+                               (int32_t)(uintptr_t)(slot + 0x140u),
+                               (int32_t)(uintptr_t)acc,
+                               (int32_t)(uintptr_t)local_pts[j], 0);
+            }
+
+            mesh = (const uint8_t *)(uintptr_t)r172_rd32(rec, 0x170u);
+            scale_shift = r172_rd32(rec, 0x180u) & 31u;
+            inv_scale = 1.0f / (float)(int32_t)(1u << scale_shift);
+            verts = (const uint8_t *)(uintptr_t)r172_rd32(mesh, 4u);
+            poly = (const uint8_t *)(uintptr_t)r172_rd32(mesh, 0x0Cu);
+            *g->far_z = *g->far_const;
+            npolys = r172_rd32(mesh, 0x10u);
+
+            for (pi = 0u; pi < npolys; pi++) {
+                uint32_t p10 = r172_rd32(poly, 0x10u);
+                int32_t nverts = (int32_t)((p10 << 13) >> 29);
+                uint32_t step = (uint32_t)poly[2] * 4u;
+                const uint8_t *col_ptr, *uv_ptr;
+                int32_t v, out_cnt, i;
+                int clipped_out = 0;
+
+                r172_wr32(g->poly_in, 0u, (uint32_t)nverts);
+                if (nverts < 3) {
+                    poly += step;
+                    continue;
+                }
+
+                *g->flags = (*g->d8c == 0) ? 0x50u : 0x10u;
+                *g->poly_out_ptr = g->poly_out;
+                *g->poly_in_ptr = g->poly_in;
+                *g->db0 = r172_rd32(poly, 0x18u);
+                *g->da4 = 0;
+                *g->max_z = 0.0f;
+                *g->ddc = 0;
+                *g->min_z = 32767.0f; /* 0x46FFFE00 */
+
+                col_ptr = poly + 0x18u;
+                uv_ptr = col_ptr + (size_t)((p10 << 1) >> 29) * 4u;
+
+                for (v = 0; v < nverts; v++) {
+                    int16_t v_idx = (int16_t)r174_rd16(poly, 4u + (size_t)v * 2u);
+                    const uint8_t *vp = verts + (ptrdiff_t)v_idx * 8;
+                    uint32_t chunk = ((uint32_t)r174_rd16(poly, 0x14u) >> 13) & 7u;
+                    int16_t sp[3];
+                    uint8_t *vout = g->vpool + (size_t)v * 0x34u;
+                    float vz;
+
+                    sp[0] = (int16_t)((uint16_t)r174_rd16(vp, 0u)
+                                      + (uint16_t)(int16_t)local_pts[chunk][0]);
+                    sp[1] = (int16_t)((uint16_t)r174_rd16(vp, 2u)
+                                      + (uint16_t)(int16_t)local_pts[chunk][1]);
+                    sp[2] = (int16_t)((uint16_t)r174_rd16(vp, 4u)
+                                      + (uint16_t)(int16_t)local_pts[chunk][2]);
+
+                    r172_wr32(g->poly_in, 4u + (size_t)v * 4u,
+                              (uint32_t)(uintptr_t)vout);
+                    r172_wr32(vout, 0x28u, 0x3DCCCCCDu); /* 0.1f */
+                    r174_wr_f32(vout, 0x2Cu, *g->z_clip_far);
+                    (void)ren_call(ops, 0x4C5FF8u, (int32_t)(uintptr_t)sp,
+                                   (int32_t)(uintptr_t)vout, 0, 0);
+
+                    r174_wr_f32(vout, 0u, r173_rd_f32(vout, 0u) * inv_scale);
+                    r174_wr_f32(vout, 4u, r173_rd_f32(vout, 4u) * inv_scale);
+                    vz = r173_rd_f32(vout, 8u) * inv_scale;
+                    r174_wr_f32(vout, 8u, vz);
+
+                    if (!(*g->min_z < vz))
+                        *g->min_z = vz;
+                    if (*g->max_z < vz)
+                        *g->max_z = vz;
+
+                    if ((poly[0] & 0x7Fu) != 0u) {
+                        uint32_t u = (uint32_t)r174_rd16(uv_ptr, 0u);
+                        uint32_t tv = (uint32_t)r174_rd16(uv_ptr, 2u);
+                        r174_wr_f32(vout, 0x0Cu,
+                                    (float)(int32_t)((u << 12) + 0x800u));
+                        r174_wr_f32(vout, 0x10u,
+                                    (float)(int32_t)((tv << 12) + 0x800u));
+                        uv_ptr += 4u;
+                    }
+
+                    if ((*g->flags & 0x1000u) != 0u) {
+                        uint32_t col = r172_rd32(col_ptr, 0u);
+                        int32_t r = (int32_t)(((col >> 16) & 0xFFu) << 8) - 0x7FFE;
+                        int32_t gv = (int32_t)(((col >> 8) & 0xFFu) << 8) - 0x7FFE;
+                        int32_t bv = (int32_t)((col & 0xFFu) << 8) - 0x7FFE;
+                        r174_wr_f32(vout, 0x1Cu, (float)r);
+                        r174_wr_f32(vout, 0x20u, (float)gv);
+                        r174_wr_f32(vout, 0x24u, (float)bv);
+                        col_ptr += 4u;
+                    }
+                }
+
+                *g->db4 = (int32_t)(*g->max_z);
+                if (*g->db4 <= 0) {
+                    poly += step;
+                    continue;
+                }
+
+                if ((r174_rd16(mesh, 0x1Au) & 0x7FF8u) != 0u) {
+                    uint32_t m18 = r172_rd32(mesh, 0x18u);
+                    *g->da4 = 1;
+                    *g->db4 = (int32_t)((m18 << 1) >> 20);
+                }
+
+                if ((poly[0] & 0x7Fu) != 0u) {
+                    uint16_t tex = (uint16_t)(r174_rd16(uv_ptr, 0u) & 0x1FFu);
+                    *g->tex_out = tex;
+                    if (r172_rd32(g->tex_flags, (size_t)tex * 0x30u) != 0u)
+                        *g->flags |= 8u;
+                    *g->flags |= 1u;
+                }
+
+                *g->vpool_next = g->vpool + (size_t)nverts * 0x34u;
+                for (i = 0; i < 5; i++) {
+                    uint8_t *src_p = (i & 1) ? *g->poly_out_ptr : *g->poly_in_ptr;
+                    uint8_t *dst_p = (i & 1) ? *g->poly_in_ptr : *g->poly_out_ptr;
+                    int32_t stk = clip_sign[i];
+                    (void)fit_call_s(ops, 0x4D5BD4u,
+                                     (int32_t)(uintptr_t)src_p,
+                                     (int32_t)(uintptr_t)dst_p,
+                                     2, clip_plane_id[i], &stk, 1);
+                    if ((int32_t)r172_rd32((i & 1) ? g->poly_in : g->poly_out, 0u) < 3) {
+                        clipped_out = 1;
+                        break;
+                    }
+                }
+                if (clipped_out) {
+                    poly += step;
+                    continue;
+                }
+
+                out_cnt = (int32_t)r172_rd32(*g->poly_out_ptr, 0u);
+                for (i = 0; i < out_cnt; i++) {
+                    uint32_t vp = r172_rd32(*g->poly_out_ptr,
+                                            4u + (size_t)i * 4u);
+                    (void)ren_call(ops, 0x4C623Cu, (int32_t)vp, 0, 0, 0);
+                }
+
+                if (ren_call(ops, 0x4D85C0u, 0, 0, 0, 0) != 0) {
+                    if ((ren_call(ops, 0x4E729Cu, 0, 0, 0, 0) & 0xFF) == 0) {
+                        if ((*g->flags & 0x10u) != 0u)
+                            (void)ren_call(ops, 0x4D5E70u, 0, 0, 0, 0);
+                        (void)ren_call(ops, 0x4D638Cu,
+                                       (int32_t)(uintptr_t)ctx, 0, 0, 0);
+                    } else {
+                        (void)ren_call(ops, 0x4D7950u,
+                                       (int32_t)(uintptr_t)ctx, 0, 0, 0);
+                    }
+                }
+
+                poly += step;
+            }
+        }
+
+        r172_wr32(ctx, 0x8008u, *g->dd4);
+    }
+}

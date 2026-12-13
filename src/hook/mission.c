@@ -11973,3 +11973,653 @@ void ow_particles_draw(int32_t render_ctx, const uint8_t *slots,
         (void)snd_call(ops, 0x4D4E18u, render_ctx, (int32_t)(uintptr_t)pkt, 0);
     }
 }
+
+/* ---- Batch 174: World-FX dispatch/drawers & 3D health bars / beacon reticle ---- */
+static void ow_sprite_pkt_init_kind5_raw(uint8_t pkt[0x74])
+{
+    memset(pkt, 0, 0x74u);
+    pkt[0x00] = 0x04u;
+    pkt[0x01] = 0x01u;
+    pkt[0x02] = 0x1Du;
+    pkt[0x03] = 0x0Bu;
+    m172_wr16(pkt, 0x36u, 0x1784u);
+    pkt[0x3A] = 0x3Fu;
+    pkt[0x3F] = 0x2Cu;
+}
+
+static void ow_sprite_pkt_init_kind3(uint8_t pkt[0x74])
+{
+    memset(pkt, 0, 0x74u);
+    pkt[0x00] = 0x00u;
+    pkt[0x01] = 0x01u;
+    pkt[0x02] = 0x18u;
+    pkt[0x03] = 0x06u;
+    m172_wr16(pkt, 0x36u, 0x0144u);
+    pkt[0x3A] = 0x3Fu;
+    pkt[0x3F] = 0x28u;
+}
+
+static void ow_sprite_pkt_set_flag2(uint8_t pkt[0x74], int on)
+{
+    if (on)
+        pkt[0x3F] |= 0x02u;
+    else
+        pkt[0x3F] &= 0xFDu;
+}
+
+static int32_t m174_call4(const ow_sound_ops *ops, uint32_t va,
+                          int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+/* fx_draw_dispatch (0x4A9F34). */
+int32_t ow_fx_draw_dispatch(int32_t ctx, int32_t unused_edx,
+                            const ow_fx_dispatch_globals *g,
+                            const ow_sound_ops *ops)
+{
+    size_t off;
+
+    (void)m174_call4(ops, 0x448C10u, ctx, unused_edx,
+                     (int32_t)(uintptr_t)g->beams_pool, 0x28);
+    (void)m174_call4(ops, 0x41D750u, ctx, unused_edx,
+                     (int32_t)(uintptr_t)g->flares_pool, 0x0F);
+    (void)m174_call4(ops, 0x490160u, (int32_t)(uintptr_t)g->streams_pool,
+                     8, (int32_t)(uintptr_t)g->ribbons_pool, 0x18);
+    (void)m174_call4(ops, 0x417028u, ctx, unused_edx,
+                     (int32_t)(uintptr_t)g->ribbons_pool, 0x18);
+    (void)m174_call4(ops, 0x438324u, ctx, unused_edx,
+                     (int32_t)(uintptr_t)g->bolts_pool, 3);
+    for (off = 0u; off < 0x17E8u; off += 0x44u) {
+        if (g->debris_pool[off + 0x41u] == 2u) {
+            (void)m174_call4(ops, 0x437C10u,
+                             (int32_t)(uintptr_t)(g->debris_pool + off),
+                             0, 0, 0);
+        }
+    }
+    (void)m174_call4(ops, 0x4879E4u, ctx, 0, 0, 0);
+    return 1;
+}
+
+/* fx_beams_draw (0x448C10). */
+void ow_fx_beams_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                      int32_t count, const uint8_t *beam_tbl,
+                      const ow_sound_ops *ops)
+{
+    uint8_t pkt3[0x74], pkt5[0x74];
+    int32_t i;
+
+    (void)unused_edx;
+    ow_sprite_pkt_init_kind3(pkt3);
+    ow_sprite_pkt_set_mode(pkt3, 2u);
+    ow_sprite_pkt_set_alpha(pkt3, 0);
+
+    ow_sprite_pkt_init_kind5_raw(pkt5);
+    ow_sprite_pkt_set_mode(pkt5, 2u);
+    ow_sprite_pkt_set_alpha(pkt5, 0);
+
+    for (i = 0; i < count; i++) {
+        uint8_t *rec = pool + (size_t)i * 0x2Cu;
+        int32_t tid;
+        uint8_t *pkt;
+        const uint8_t *p0, *p1;
+
+        if (rec[0] == 0u)
+            continue;
+        tid = (int32_t)(int8_t)rec[0x28];
+        pkt = (tid < 0) ? pkt3 : pkt5;
+
+        p0 = (const uint8_t *)(uintptr_t)m171_rd32(rec, 4u);
+        p1 = (const uint8_t *)(uintptr_t)m171_rd32(rec, 8u);
+        ow_sprite_pkt_set_vec(pkt, 0, (int32_t)m171_rd32(p0, 0u),
+                              (int32_t)m171_rd32(p0, 4u),
+                              (int32_t)m171_rd32(p0, 8u));
+        ow_sprite_pkt_set_vec(pkt, 1, (int32_t)m171_rd32(p1, 0u),
+                              (int32_t)m171_rd32(p1, 4u),
+                              (int32_t)m171_rd32(p1, 8u));
+        ow_sprite_pkt_set_vec(pkt, 2, (int32_t)(int8_t)rec[0x2A], 0, 0);
+
+        if (tid >= 0) {
+            const uint8_t *base = (const uint8_t *)(uintptr_t)m171_rd32(
+                beam_tbl, (size_t)tid * 8u);
+            const uint8_t *f = base + (ptrdiff_t)((int32_t)(int8_t)rec[0x29] * 8);
+            int8_t nf = (int8_t)beam_tbl[(size_t)tid * 8u + 4u];
+            uint8_t nxt = (uint8_t)(rec[0x29] + 1u);
+            uint16_t u0 = f[0], v0 = f[1];
+            uint16_t u1 = (uint16_t)(f[0] + f[2]);
+            uint16_t v1 = (uint16_t)(f[1] + f[3]);
+
+            rec[0x29] = ((int8_t)nxt >= nf) ? 0u : nxt;
+            ow_sprite_pkt_set_tex(pkt, m172_rd16(f, 4u));
+            ow_sprite_pkt_set_uv(pkt, 1, u0, v0);
+            ow_sprite_pkt_set_uv(pkt, 2, u1, v0);
+            ow_sprite_pkt_set_uv(pkt, 3, u1, v1);
+            ow_sprite_pkt_set_uv(pkt, 0, u0, v1);
+        } else {
+            ow_sprite_pkt_set_rgb0(pkt, rec[0x0C], rec[0x0D], rec[0x0E]);
+        }
+        (void)snd_call(ops, 0x4D4E18u, ctx, (int32_t)(uintptr_t)pkt, 0);
+    }
+}
+
+/* fx_flares_draw (0x41D750). */
+void ow_fx_flares_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                       int32_t count, const uint8_t *flare_tbl,
+                       const ow_sound_ops *ops)
+{
+    uint8_t pkt3[0x74], pkt5[0x74];
+    int32_t i;
+
+    (void)unused_edx;
+    ow_sprite_pkt_init_kind3(pkt3);
+    ow_sprite_pkt_set_mode(pkt3, 0u);
+    ow_sprite_pkt_set_alpha(pkt3, 0);
+
+    ow_sprite_pkt_init_kind5_raw(pkt5);
+    ow_sprite_pkt_set_mode(pkt5, 0u);
+    ow_sprite_pkt_set_alpha(pkt5, 0);
+
+    for (i = 0; i < count; i++) {
+        uint8_t *rec = pool + (size_t)i * 0x30u;
+        int32_t tid, g;
+        int16_t sx, sy;
+        uint8_t *pkt;
+        const uint8_t *p0;
+
+        if (rec[0] == 0u)
+            continue;
+        tid = (int32_t)(int8_t)rec[0x28];
+        pkt = (tid < 0) ? pkt3 : pkt5;
+
+        p0 = (const uint8_t *)(uintptr_t)m171_rd32(rec, 8u);
+        sx = (int16_t)m172_rd16(rec, 0x2Au);
+        sy = (int16_t)m172_rd16(rec, 0x2Cu);
+        ow_sprite_pkt_set_vec(pkt, 0, (int32_t)m171_rd32(p0, 0u),
+                              (int32_t)m171_rd32(p0, 4u),
+                              (int32_t)m171_rd32(p0, 8u));
+        ow_sprite_pkt_set_vec(pkt, 1, (int32_t)sx, (int32_t)sy, 0);
+        ow_sprite_pkt_set_flag2(pkt, 1);
+
+        g = (int32_t)(int8_t)rec[0x2E];
+        if (g > 0) {
+            int16_t nx = (int16_t)m173_sar3((g + 8) * (int32_t)sx);
+            int16_t ny = (int16_t)m173_sar3((g + 8) * (int32_t)sy);
+            m172_wr16(rec, 0x2Au, (uint16_t)nx);
+            m172_wr16(rec, 0x2Cu, (uint16_t)ny);
+        }
+
+        if (tid >= 0) {
+            const uint8_t *base = (const uint8_t *)(uintptr_t)m171_rd32(
+                flare_tbl, (size_t)tid * 8u);
+            const uint8_t *f = base + (ptrdiff_t)((int32_t)(int8_t)rec[0x29] * 8);
+            int32_t nf = (int32_t)(int8_t)flare_tbl[(size_t)tid * 8u + 4u];
+
+            if (rec[0x2F] != 0u) {
+                if (nf > 1)
+                    rec[0x29] = (uint8_t)(snd_call(ops, 0x4C65D9u, 0, 0, 0) % nf);
+                else
+                    rec[0x29] = 0u;
+            } else {
+                uint8_t nxt = (uint8_t)(rec[0x29] + 1u);
+                rec[0x29] = ((int32_t)(int8_t)nxt >= nf) ? 0u : nxt;
+            }
+
+            ow_sprite_pkt_set_tex(pkt, m172_rd16(f, 4u));
+            ow_sprite_pkt_set_uv_rect(pkt, f[0], f[1], f[2], f[3]);
+        } else {
+            ow_sprite_pkt_set_rgb0(pkt, rec[0x0C], rec[0x0D], rec[0x0E]);
+        }
+        (void)snd_call(ops, 0x4D4E18u, ctx, (int32_t)(uintptr_t)pkt, 0);
+    }
+}
+
+/* fx_stream_spawn (0x490160). */
+void ow_fx_stream_spawn(uint8_t *pool, int32_t count,
+                        const ow_sound_ops *ops)
+{
+    int32_t i;
+
+    for (i = 0; i < count; i++) {
+        uint8_t *rec = pool + (size_t)i * 0x18u;
+        int32_t n, j;
+
+        if (rec[0] == 0u)
+            continue;
+        n = (int32_t)m171_rd32(rec, 0x0Cu);
+        for (j = 0; j < n; j++) {
+            int32_t w1, w2, denom, pos[3];
+            const uint8_t *pA, *pB;
+            uint8_t *slot;
+            int a;
+
+            if (rec[1] != 0u) {
+                w1 = snd_call(ops, 0x4C65D9u, 0, 0, 0) & 0x1F;
+                w2 = 32 - w1;
+                denom = 32;
+            } else {
+                denom = (int32_t)(int16_t)m172_rd16(rec, 0x0Cu);
+                w1 = (int32_t)(int16_t)j;
+                w2 = (int32_t)(int16_t)(denom - j);
+            }
+            pA = (const uint8_t *)(uintptr_t)m171_rd32(rec, 4u);
+            pB = (const uint8_t *)(uintptr_t)m171_rd32(rec, 8u);
+            for (a = 0; a < 3; a++) {
+                int32_t va = (int32_t)m171_rd32(pA, (size_t)a * 4u);
+                int32_t vb = (int32_t)m171_rd32(pB, (size_t)a * 4u);
+                pos[a] = (va * w1 + vb * w2) / denom;
+            }
+            slot = (uint8_t *)(uintptr_t)(uint32_t)snd_call(
+                ops, 0x431EC8u, (int32_t)(uintptr_t)pos, 0x20,
+                (int32_t)(int8_t)rec[0x10]);
+            if (slot != NULL) {
+                m171_wr32(slot, 0x1Cu, 0u);
+                m171_wr32(slot, 0x20u, 0u);
+                m171_wr32(slot, 0x24u, (uint32_t)(int32_t)(int8_t)rec[0x14]);
+            }
+        }
+    }
+}
+
+/* fx_ribbons_draw (0x417028). */
+void ow_fx_ribbons_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                        int32_t count, const uint8_t *ribbon_tbl,
+                        const ow_sound_ops *ops)
+{
+    uint8_t pkt[0x74];
+    int32_t i;
+
+    (void)unused_edx;
+    ow_sprite_pkt_init_kind5_raw(pkt);
+    ow_sprite_pkt_set_mode(pkt, 2u);
+    ow_sprite_pkt_set_alpha(pkt, 0);
+
+    for (i = 0; i < count; i++) {
+        const uint8_t *rec = pool + (size_t)i * 0x7Cu;
+        int32_t nseg, cur, k;
+
+        if (rec[0] == 0u)
+            continue;
+        nseg = (int32_t)(int8_t)rec[1];
+        cur = (int32_t)(int8_t)rec[3];
+        for (k = 0; k < nseg; k++) {
+            int32_t prev = (cur - 1 < 0) ? 8 : (cur - 1);
+            size_t o_cur = 4u + (size_t)cur * 12u;
+            size_t o_prev = 4u + (size_t)prev * 12u;
+            int32_t tid = (int32_t)(int8_t)rec[0x77];
+            const uint8_t *base = (const uint8_t *)(uintptr_t)m171_rd32(
+                ribbon_tbl, (size_t)tid * 8u);
+            int32_t nf = (int32_t)(int8_t)ribbon_tbl[(size_t)tid * 8u + 4u];
+            int32_t r0 = (int32_t)(int8_t)rec[0];
+            const uint8_t *f;
+            uint16_t u0, v0, u1, v1;
+
+            ow_sprite_pkt_set_vec(pkt, 0,
+                                  (int32_t)m171_rd32(rec, o_cur),
+                                  (int32_t)m171_rd32(rec, o_cur + 4u),
+                                  (int32_t)m171_rd32(rec, o_cur + 8u));
+            ow_sprite_pkt_set_vec(pkt, 1,
+                                  (int32_t)m171_rd32(rec, o_prev),
+                                  (int32_t)m171_rd32(rec, o_prev + 4u),
+                                  (int32_t)m171_rd32(rec, o_prev + 8u));
+            ow_sprite_pkt_set_vec(pkt, 2, (int32_t)(int8_t)rec[0x76], 0, 0);
+
+            f = base + (size_t)k * 8u + ((r0 > 1) ? (size_t)(r0 - 2) * 8u : 0u);
+            if (k >= nf)
+                f = base;
+            u0 = f[0]; v0 = f[1];
+            u1 = (uint16_t)(f[0] + f[2]);
+            v1 = (uint16_t)(f[1] + f[3]);
+
+            ow_sprite_pkt_set_rgb0(pkt, 0xAAu, 0xAAu, 0xAAu);
+            ow_sprite_pkt_set_tex(pkt, m172_rd16(f, 4u));
+            ow_sprite_pkt_set_uv(pkt, 1, u0, v0);
+            ow_sprite_pkt_set_uv(pkt, 2, u1, v0);
+            ow_sprite_pkt_set_uv(pkt, 3, u1, v1);
+            ow_sprite_pkt_set_uv(pkt, 0, u0, v1);
+            ow_sprite_pkt_set_flag2(pkt, 1);
+
+            (void)snd_call(ops, 0x4D4E18u, ctx, (int32_t)(uintptr_t)pkt, 0);
+            cur = prev;
+        }
+    }
+}
+
+/* fx_lightning_draw (0x438324). */
+void ow_fx_lightning_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                          int32_t count, const uint8_t *bolt_tbl,
+                          const ow_sound_ops *ops)
+{
+    uint8_t pkt[0x74];
+    int32_t i;
+
+    (void)unused_edx;
+    ow_sprite_pkt_init_kind5_raw(pkt);
+    ow_sprite_pkt_set_mode(pkt, 2u);
+    ow_sprite_pkt_set_alpha(pkt, 0);
+
+    for (i = 0; i < count; i++) {
+        const uint8_t *rec = pool + (size_t)i * 0xECu;
+        int s;
+
+        if (rec[0] == 0u)
+            continue;
+        for (s = 0; s < 16; s++) {
+            size_t o0 = 4u + (size_t)(s + 1) * 12u;
+            size_t o1 = 4u + (size_t)s * 12u;
+            int32_t tid = (int32_t)(int8_t)rec[0xD8];
+            const uint8_t *base = (const uint8_t *)(uintptr_t)m171_rd32(
+                bolt_tbl, (size_t)tid * 8u);
+            int32_t nf = (int32_t)(int8_t)bolt_tbl[(size_t)tid * 8u + 4u];
+            const uint8_t *f = base;
+
+            ow_sprite_pkt_set_vec(pkt, 0,
+                                  (int32_t)m171_rd32(rec, o0),
+                                  (int32_t)m171_rd32(rec, o0 + 4u),
+                                  (int32_t)m171_rd32(rec, o0 + 8u));
+            ow_sprite_pkt_set_vec(pkt, 1,
+                                  (int32_t)m171_rd32(rec, o1),
+                                  (int32_t)m171_rd32(rec, o1 + 4u),
+                                  (int32_t)m171_rd32(rec, o1 + 8u));
+            ow_sprite_pkt_set_vec(pkt, 2,
+                                  (int32_t)(int16_t)m172_rd16(rec, 0xD6u),
+                                  0, 0);
+            if (nf > 1)
+                f = base + (size_t)(snd_call(ops, 0x4C65D9u, 0, 0, 0) % nf) * 8u;
+
+            ow_sprite_pkt_set_rgb0(pkt, 0xAAu, 0xAAu, 0xAAu);
+            ow_sprite_pkt_set_tex(pkt, m172_rd16(f, 4u));
+            ow_sprite_pkt_set_uv_rect(pkt, f[0], f[1], f[2], f[3]);
+            (void)snd_call(ops, 0x4D4E18u, ctx, (int32_t)(uintptr_t)pkt, 0);
+        }
+    }
+}
+
+/* fx_trigger_lightning_draw (0x4879E4). */
+void ow_fx_trigger_lightning_draw(int32_t ctx, const int32_t *flag0,
+                                  const int32_t *flag1, uint8_t *pool,
+                                  const ow_sound_ops *ops)
+{
+    if (*flag0 != 0 || *flag1 != 0) {
+        (void)m174_call4(ops, 0x438324u, ctx, 0,
+                         (int32_t)(uintptr_t)pool, 4);
+    }
+}
+
+/* fx_debris_sync (0x437C10). */
+void ow_fx_debris_sync(uint8_t *rec, const ow_sound_ops *ops)
+{
+    const uint8_t *sub;
+    uint8_t *obj;
+
+    if (rec[0x40] == 0u)
+        return;
+    sub = (const uint8_t *)(uintptr_t)m171_rd32(rec, 0x20u);
+    if (sub[0] == 0u)
+        return;
+    obj = (uint8_t *)(uintptr_t)m171_rd32(sub, 4u);
+    m171_wr32(obj, 0xECu, m171_rd32(rec, 0u));
+    m171_wr32(obj, 0xF0u, m171_rd32(rec, 4u));
+    m171_wr32(obj, 0xF4u, m171_rd32(rec, 8u));
+    if (sub[1] == 0u) {
+        m172_wr16(obj, 0xE4u,
+                  (uint16_t)(m172_rd16(obj, 0xE4u) + m172_rd16(sub, 8u)));
+        m172_wr16(obj, 0xE6u,
+                  (uint16_t)(m172_rd16(obj, 0xE6u) + m172_rd16(sub, 0x0Cu)));
+        m172_wr16(obj, 0xE8u,
+                  (uint16_t)(m172_rd16(obj, 0xE8u) + m172_rd16(sub, 0x10u)));
+        (void)snd_call(ops, 0x4C5DB0u,
+                       (int32_t)(uintptr_t)(obj + 0xE4u),
+                       (int32_t)(uintptr_t)(obj + 0xB4u), 0);
+    }
+}
+
+static void m174_draw_bar_quad(uint8_t pkt[0x18], uint8_t r, uint8_t g,
+                               uint8_t b, int32_t xl, int32_t xr, int32_t py,
+                               int32_t cx, int32_t cy, int32_t hw, int32_t hh,
+                               const ow_sound_ops *ops)
+{
+    int32_t left = cx - hw;
+    int32_t right = cx + hw;
+    int32_t top = cy - hh;
+    int32_t bot = cy + hh;
+    int32_t yt = py - 4;
+    int32_t x0, x1, y0, y1;
+
+    if (left >= xr || right <= xl)
+        return;
+    if (!((double)yt < (double)cy + (double)hh * 0.8))
+        return;
+    if (top >= py)
+        return;
+
+    pkt[4] = r;
+    pkt[5] = g;
+    pkt[6] = b;
+    x0 = (left + 1 > xl) ? (left + 1) : xl;
+    y0 = (top + 1 > yt) ? (top + 1) : yt;
+    x1 = (right - 1 < xr) ? (right - 1) : xr;
+    y1 = (bot + 1 < py) ? (bot + 1) : py;
+    m172_wr16(pkt, 0x08u, (uint16_t)(int16_t)x0);
+    m172_wr16(pkt, 0x0Au, (uint16_t)(int16_t)y0);
+    m172_wr16(pkt, 0x0Cu, (uint16_t)(int16_t)x1);
+    m172_wr16(pkt, 0x0Eu, (uint16_t)(int16_t)y0);
+    m172_wr16(pkt, 0x10u, (uint16_t)(int16_t)x0);
+    m172_wr16(pkt, 0x12u, (uint16_t)(int16_t)y1);
+    m172_wr16(pkt, 0x14u, (uint16_t)(int16_t)x1);
+    m172_wr16(pkt, 0x16u, (uint16_t)(int16_t)y1);
+    (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt, 0, 0);
+}
+
+/* health_bars_draw (0x438D54). */
+void ow_health_bars_draw(int32_t view_idx, const ow_health_bars_globals *g,
+                         const ow_sound_ops *ops)
+{
+    int16_t sx = (int16_t)snd_call(ops, 0x4E0610u, 0, 0, 0);
+    int16_t sy = (int16_t)snd_call(ops, 0x4E0630u, 0, 0, 0);
+    int32_t vw = 0, vh = 0, cx = 0, cy = 0, hw, hh;
+    const int32_t *voff;
+    int32_t vbasis;
+    uint8_t pkt[0x18];
+    size_t off;
+
+    (void)snd_call(ops, 0x4392F8u, view_idx, 0, 0);
+    if (*g->enabled == 0u)
+        return;
+
+    memset(pkt, 0, sizeof pkt);
+    pkt[7] = 0x28u;
+    (void)snd_call(ops, 0x4E06D4u, (int32_t)(uintptr_t)&vw,
+                   (int32_t)(uintptr_t)&vh, 0);
+    (void)snd_call(ops, 0x4E1C8Cu, view_idx, (int32_t)(uintptr_t)&cx,
+                   (int32_t)(uintptr_t)&cy);
+    voff = (const int32_t *)(uintptr_t)(uint32_t)snd_call(
+        ops, 0x4E1D00u, view_idx, 0, 0);
+    vbasis = snd_call(ops, 0x4E1D20u, view_idx, 0, 0);
+    hw = vw / 2;
+    hh = vh / 2;
+
+    for (off = 0u; off < 0x120u; off += 0x24u) {
+        const uint8_t *s = g->slots + off;
+        int32_t rel[3], cam[3], px, py, total_w, cur_w, x0, xmid, x1;
+
+        if ((int32_t)m171_rd32(s, 0x14u) < 1)
+            continue;
+        rel[0] = (int32_t)m171_rd32(s, 0u) + voff[0];
+        rel[1] = (int32_t)m171_rd32(s, 4u) + voff[1];
+        rel[2] = (int32_t)m171_rd32(s, 8u) + voff[2];
+        (void)snd_call(ops, 0x4C6610u, vbasis, (int32_t)(uintptr_t)rel,
+                       (int32_t)(uintptr_t)cam);
+        if (cam[2] < 1 || cam[2] > 0x6400)
+            continue;
+
+        px = ((int32_t)sx * cam[0]) / cam[2] + cx;
+        py = ((int32_t)sy * cam[1]) / cam[2] + cy
+             - ((int32_t)sy * (int32_t)m171_rd32(s, 0x20u)) / cam[2];
+        total_w = (int32_t)m171_rd32(s, 0x0Cu);
+        cur_w = (int32_t)m171_rd32(s, 0x10u);
+        x0 = px - total_w / 2;
+        xmid = x0 + cur_w;
+        x1 = xmid + (total_w - cur_w);
+
+        if (cur_w > 0)
+            m174_draw_bar_quad(pkt, 0u, 0xC8u, 0u, x0, xmid, py,
+                               cx, cy, hw, hh, ops);
+        if (total_w > cur_w)
+            m174_draw_bar_quad(pkt, 0xC8u, 0u, 0u, xmid, x1, py,
+                               cx, cy, hw, hh, ops);
+    }
+}
+
+/* clip_point_to_rect (0x4391C4, ret 0xC). */
+int32_t ow_clip_point_to_rect(int32_t *pt, int32_t xmin, int32_t ymin,
+                              int32_t xmax, int32_t ymax, int32_t cx,
+                              int32_t cy)
+{
+    int32_t dx, dy;
+
+    if (pt[0] >= xmin && pt[0] <= xmax && pt[1] >= ymin && pt[1] <= ymax)
+        return 0;
+
+    dx = pt[0] - cx;
+    dy = pt[1] - cy;
+    if (pt[1] < ymin) {
+        pt[0] = (int32_t)((double)(ymin - cy) * ((double)dx / (double)dy)
+                          + (double)cx);
+        pt[1] = ymin;
+    } else if (pt[1] > ymax) {
+        pt[0] = (int32_t)((double)(ymax - cy) * ((double)dx / (double)dy)
+                          + (double)cx);
+        pt[1] = ymax;
+    }
+    if (pt[0] < xmin) {
+        pt[1] = (int32_t)((double)(xmin - cx) * ((double)dy / (double)dx)
+                          + (double)cy);
+        pt[0] = xmin;
+    } else if (pt[0] > xmax) {
+        pt[1] = (int32_t)((double)(xmax - cx) * ((double)dy / (double)dx)
+                          + (double)cy);
+        pt[0] = xmax;
+    }
+    return 1;
+}
+
+static void m174_draw_line_seg(uint8_t pkt[0x10], int32_t x0, int32_t y0,
+                               int32_t x1, int32_t y1,
+                               const ow_sound_ops *ops)
+{
+    m172_wr16(pkt, 0x08u, (uint16_t)(int16_t)x0);
+    m172_wr16(pkt, 0x0Au, (uint16_t)(int16_t)y0);
+    m172_wr16(pkt, 0x0Cu, (uint16_t)(int16_t)x1);
+    m172_wr16(pkt, 0x0Eu, (uint16_t)(int16_t)y1);
+    (void)snd_call(ops, 0x4AD9E0u, (int32_t)(uintptr_t)pkt, 0, 0);
+}
+
+/* beacon_reticle_draw (0x4392F8). */
+void ow_beacon_reticle_draw(int32_t view_idx,
+                            const ow_beacon_reticle_globals *g,
+                            const ow_sound_ops *ops)
+{
+    int16_t sx = (int16_t)snd_call(ops, 0x4E0610u, 0, 0, 0);
+    int16_t sy = (int16_t)snd_call(ops, 0x4E0630u, 0, 0, 0);
+    const int16_t *vw;
+    int32_t cx = 0, cy = 0, rel[3], cam[3], pt[2];
+    const int32_t *voff;
+    int32_t vbasis, clipped;
+    ow_cb_args a;
+    uint8_t pkt[0x10];
+
+    if (*g->active == 0)
+        return;
+
+    memset(pkt, 0, sizeof pkt);
+    pkt[7] = 0x40u;
+    vw = (const int16_t *)(uintptr_t)(uint32_t)snd_call(ops, 0x4E0704u, 0, 0, 0);
+    (void)snd_call(ops, 0x4E1C8Cu, view_idx, (int32_t)(uintptr_t)&cx,
+                   (int32_t)(uintptr_t)&cy);
+    voff = (const int32_t *)(uintptr_t)(uint32_t)snd_call(
+        ops, 0x4E1D00u, view_idx, 0, 0);
+    vbasis = snd_call(ops, 0x4E1D20u, view_idx, 0, 0);
+
+    rel[0] = g->pos[0] + voff[0];
+    rel[1] = g->pos[1] + voff[1];
+    rel[2] = g->pos[2] + voff[2];
+    (void)snd_call(ops, 0x4C6610u, vbasis, (int32_t)(uintptr_t)rel,
+                   (int32_t)(uintptr_t)cam);
+    if (cam[2] < 1)
+        return;
+
+    pt[0] = ((int32_t)sx * cam[0]) / cam[2] + cx;
+    pt[1] = ((int32_t)sy * cam[1]) / cam[2] + cy;
+
+    (void)m174_call4(ops, 0x4ADA44u,
+                     (int32_t)vw[0], (int32_t)vw[1],
+                     (int32_t)(int16_t)(vw[0] + vw[2] - 1),
+                     (int32_t)(int16_t)(vw[1] + vw[3] - 1));
+
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)pt;
+    a.edx = (int32_t)vw[0] + 2;
+    a.ebx = (int32_t)vw[1] + 2;
+    a.ecx = (int32_t)vw[0] + (int32_t)vw[2] - 3;
+    a.stack[0] = (int32_t)vw[1] + (int32_t)vw[3] - 3;
+    a.stack[1] = cx;
+    a.stack[2] = cy;
+    clipped = ops->call_regs(0x4391C4u, &a) & 0xFF;
+
+    if (clipped == 0) {
+        pkt[4] = 0xC8u;
+        pkt[5] = 0xC8u;
+        pkt[6] = 0u;
+    } else {
+        pkt[4] = 0xDCu;
+        pkt[5] = 0xDCu;
+        pkt[6] = 0xDCu;
+    }
+
+    m174_draw_line_seg(pkt, pt[0] - 1, pt[1] - 3, pt[0] - 3, pt[1] - 1, ops);
+    m174_draw_line_seg(pkt, pt[0] + 3, pt[1] - 1, pt[0] + 1, pt[1] - 3, ops);
+    m174_draw_line_seg(pkt, pt[0] - 1, pt[1] + 3, pt[0] - 3, pt[1] + 1, ops);
+    m174_draw_line_seg(pkt, pt[0] + 3, pt[1] + 1, pt[0] + 1, pt[1] + 3, ops);
+}
+
+/* clip_rect_set (0x4ADA44). */
+void ow_clip_rect_set(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                      const ow_clip_rect_globals *g)
+{
+    int16_t w = (int16_t)((x1 - x0) + 1);
+    int16_t h = (int16_t)((y1 - y0) + 1);
+
+    *g->x0 = (int16_t)x0;
+    *g->x1 = (int16_t)x1;
+    *g->y0 = (int16_t)y0;
+    *g->y1 = (int16_t)y1;
+    *g->w = w;
+    *g->h = h;
+    *g->cx = (int32_t)(int16_t)((int32_t)w / 2 + (int16_t)x0);
+    *g->cy = (int32_t)(int16_t)((int32_t)h / 2 + (int16_t)y0);
+}
+
+/* line_packet_draw_clipped (0x4AD9E0). */
+void ow_line_packet_draw_clipped(uint8_t *pkt, const ow_clip_rect_globals *g,
+                                 const ow_sound_ops *ops)
+{
+    int16_t x0 = (int16_t)m172_rd16(pkt, 0x08u);
+    int16_t y0 = (int16_t)m172_rd16(pkt, 0x0Au);
+    int16_t x1 = (int16_t)m172_rd16(pkt, 0x0Cu);
+    int16_t y1 = (int16_t)m172_rd16(pkt, 0x0Eu);
+    int32_t ymin = (int32_t)*g->y0 + 1;
+    int32_t ymax = (int32_t)*g->y1 - 1;
+
+    if (x0 < *g->x0 || x1 < *g->x0 || x0 > *g->x1 || x1 > *g->x1)
+        return;
+    if ((int32_t)y0 < ymin || (int32_t)y1 < ymin
+        || (int32_t)y0 > ymax || (int32_t)y1 > ymax)
+        return;
+    (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt, 0, 0);
+}

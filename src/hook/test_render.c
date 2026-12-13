@@ -6942,6 +6942,321 @@ static void disp173_cases(void)
     }
 }
 
+/* ---- Batch 174 unit tests: poly_backface_cull & sky_geometry_draw ---- */
+static int s174_n;
+static uint32_t s174_vas[64];
+static ow_cb_args s174_args[64];
+static int32_t s174_d3d;
+static int32_t s174_clip_abort_at;
+static int32_t s174_clip_seen;
+static int32_t s174_set_rgb_flag;
+static int32_t s174_proj_mode; /* 0 = CCW, 1 = CW */
+static uint8_t s174_node[0x60];
+static uint8_t s174_vpool[0x400];
+static uint8_t s174_poly_in[0x60];
+static uint8_t s174_poly_out[0x60];
+static uint8_t *s174_poly_in_ptr;
+static uint8_t *s174_poly_out_ptr;
+static uint32_t s174_flags;
+
+static void s174_wr32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static void s174_wr16(uint8_t *p, size_t off, uint16_t v)
+{
+    memcpy(p + off, &v, 2);
+}
+
+static void s174_wrf(uint8_t *p, size_t off, float v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static uint32_t s174_rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static float s174_rdf(const uint8_t *p, size_t off)
+{
+    float v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static void s174_reset(void)
+{
+    s174_n = 0;
+    s174_d3d = 0;
+    s174_clip_abort_at = -1;
+    s174_clip_seen = 0;
+    s174_set_rgb_flag = 0;
+    s174_proj_mode = 0;
+    memset(s174_vas, 0, sizeof s174_vas);
+    memset(s174_args, 0, sizeof s174_args);
+    memset(s174_node, 0, sizeof s174_node);
+    memset(s174_vpool, 0, sizeof s174_vpool);
+    memset(s174_poly_in, 0, sizeof s174_poly_in);
+    memset(s174_poly_out, 0, sizeof s174_poly_out);
+    s174_poly_in_ptr = s174_poly_in;
+    s174_poly_out_ptr = s174_poly_out;
+    s174_flags = 0;
+}
+
+static int32_t s174_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (s174_n < 64) {
+        s174_vas[s174_n] = va;
+        s174_args[s174_n] = *a;
+    }
+    s174_n++;
+    if (va == 0x4CC834u)
+        return (int32_t)(uintptr_t)s174_node;
+    if (va == 0x4E729Cu)
+        return s174_d3d;
+    if (va == 0x4C6610u) {
+        const int32_t *in_v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out_v = (int32_t *)(uintptr_t)a->ebx;
+        out_v[0] = in_v[0];
+        out_v[1] = in_v[1];
+        out_v[2] = in_v[2];
+        return 0;
+    }
+    if (va == 0x4C5FF8u) {
+        const int16_t *sp = (const int16_t *)(uintptr_t)a->eax;
+        uint8_t *vout = (uint8_t *)(uintptr_t)a->edx;
+        s174_wrf(vout, 0u, (float)sp[0]);
+        s174_wrf(vout, 4u, (float)sp[1]);
+        s174_wrf(vout, 8u, (float)sp[2]);
+        if (s174_set_rgb_flag)
+            s174_flags |= 0x1000u;
+        return 0;
+    }
+    if (va == 0x4D5BD4u) {
+        const uint8_t *src = (const uint8_t *)(uintptr_t)a->eax;
+        uint8_t *dst = (uint8_t *)(uintptr_t)a->edx;
+        if (s174_clip_abort_at == s174_clip_seen) {
+            s174_wr32(dst, 0u, 2u);
+        } else {
+            memcpy(dst, src, 0x40u);
+        }
+        s174_clip_seen++;
+        return 0;
+    }
+    if (va == 0x4C623Cu) {
+        uint8_t *v = (uint8_t *)(uintptr_t)a->eax;
+        float x = s174_rdf(v, 0u);
+        float y = s174_rdf(v, 4u);
+        if (s174_proj_mode == 1) {
+            float tmp = x;
+            x = y;
+            y = tmp;
+        }
+        s174_wrf(v, 0x14u, x);
+        s174_wrf(v, 0x18u, y);
+        return 0;
+    }
+    if (va == 0x4D85C0u)
+        return ow_poly_backface_cull((const uint8_t *const *)&s174_poly_out_ptr);
+    return 0;
+}
+
+static const ow_render_ops s174_ops = { s174_call_regs };
+
+static void disp174_cases(void)
+{
+    /* 1. poly_backface_cull (0x4D85C0) */
+    {
+        uint8_t v0[0x34], v1[0x34], v2[0x34];
+        uint8_t poly[0x20];
+        const uint8_t *slot = poly;
+
+        memset(v0, 0, sizeof v0);
+        memset(v1, 0, sizeof v1);
+        memset(v2, 0, sizeof v2);
+        memset(poly, 0, sizeof poly);
+        s174_wr32(poly, 0u, 3u);
+        s174_wr32(poly, 4u, (uint32_t)(uintptr_t)v0);
+        s174_wr32(poly, 8u, (uint32_t)(uintptr_t)v1);
+        s174_wr32(poly, 12u, (uint32_t)(uintptr_t)v2);
+
+        /* CCW: (0,0),(10,0),(0,10) -> area = +100 -> 1 */
+        s174_wrf(v0, 0x14u, 0.0f);  s174_wrf(v0, 0x18u, 0.0f);
+        s174_wrf(v1, 0x14u, 10.0f); s174_wrf(v1, 0x18u, 0.0f);
+        s174_wrf(v2, 0x14u, 0.0f);  s174_wrf(v2, 0x18u, 10.0f);
+        expect_i("pbc174 ccw", ow_poly_backface_cull(&slot), 1);
+
+        /* CW: swap v1/v2 -> area = -100 -> 0 */
+        s174_wr32(poly, 8u, (uint32_t)(uintptr_t)v2);
+        s174_wr32(poly, 12u, (uint32_t)(uintptr_t)v1);
+        expect_i("pbc174 cw", ow_poly_backface_cull(&slot), 0);
+
+        /* Collinear: (0,0),(5,5),(10,10) -> area = 0 -> 0 */
+        s174_wrf(v1, 0x14u, 5.0f);  s174_wrf(v1, 0x18u, 5.0f);
+        s174_wrf(v2, 0x14u, 10.0f); s174_wrf(v2, 0x18u, 10.0f);
+        expect_i("pbc174 collinear", ow_poly_backface_cull(&slot), 0);
+    }
+
+    /* 2. sky_geometry_draw (0x4E427C) */
+    {
+        static uint8_t ctx[0x8010];
+        static uint8_t slots[0xAC0];
+        static uint8_t tex_flags[0x6000];
+        uint8_t mesh[0x24], verts[3 * 8], poly[0x40];
+        uint8_t *vpool_next = NULL;
+        float max_z = 0.0f, far_z = 0.0f, min_z = 0.0f;
+        float far_const = 1000.0f, z_clip_far = 5000.0f;
+        int32_t d8c = 0, d98 = 9, da4 = 9, db4 = 0;
+        uint32_t db0 = 0, dd4 = 0;
+        int32_t dd8 = 0, ddc = 9, de0 = 0;
+        uint16_t tex_out = 0;
+        ow_sky_geometry_globals sg;
+        int i, saw_grad, saw_sw, saw_d3d;
+
+        memset(ctx, 0, sizeof ctx);
+        memset(slots, 0, sizeof slots);
+        memset(tex_flags, 0, sizeof tex_flags);
+        memset(mesh, 0, sizeof mesh);
+        memset(verts, 0, sizeof verts);
+        memset(poly, 0, sizeof poly);
+
+        sg.slots = slots;
+        sg.vpool = s174_vpool;
+        sg.vpool_next = &vpool_next;
+        sg.poly_in = s174_poly_in;
+        sg.poly_out = s174_poly_out;
+        sg.poly_in_ptr = &s174_poly_in_ptr;
+        sg.poly_out_ptr = &s174_poly_out_ptr;
+        sg.flags = &s174_flags;
+        sg.max_z = &max_z;
+        sg.far_z = &far_z;
+        sg.d8c = &d8c;
+        sg.min_z = &min_z;
+        sg.d98 = &d98;
+        sg.da4 = &da4;
+        sg.db0 = &db0;
+        sg.db4 = &db4;
+        sg.dd4 = &dd4;
+        sg.dd8 = &dd8;
+        sg.ddc = &ddc;
+        sg.de0 = &de0;
+        sg.tex_out = &tex_out;
+        sg.tex_flags = tex_flags;
+        sg.far_const = &far_const;
+        sg.z_clip_far = &z_clip_far;
+
+        /* All inactive slots: 0 callbacks */
+        s174_reset();
+        s174_wr32(ctx, 0x8008u, 0xCAFEBABEu);
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 inactive calls", s174_n, 0);
+
+        /* Golden textured 3-vert poly on SW path, scale_shift=1 (inv_scale=0.5) */
+        s174_reset();
+        s174_wr32(slots, 0u, 1u);       /* active */
+        s174_wr32(slots, 4u, 1u);       /* count = 1 */
+        s174_wr32(slots, 0x70u, 10u);   /* delta[0] = (10, 0, 20) */
+        s174_wr32(slots, 0x78u, 20u);
+        s174_wr32(slots, 0x170u, (uint32_t)(uintptr_t)mesh);
+        s174_wr32(slots, 0x174u, 0u);
+        s174_wr32(slots, 0x180u, 1u);   /* scale_shift = 1 -> inv_scale = 0.5 */
+
+        /* 3 verts: (0,0,80), (20,0,80), (0,20,100); after +delta0 (10,0,20) and *0.5:
+         * (5,0,50), (15,0,50), (5,10,60) -> CCW, min_z=50, max_z=60 */
+        s174_wr16(verts, 0u, 0u);  s174_wr16(verts, 2u, 0u);  s174_wr16(verts, 4u, 80u);
+        s174_wr16(verts, 8u, 20u); s174_wr16(verts, 10u, 0u); s174_wr16(verts, 12u, 80u);
+        s174_wr16(verts, 16u, 0u); s174_wr16(verts, 18u, 20u); s174_wr16(verts, 20u, 100u);
+
+        s174_wr32(mesh, 4u, (uint32_t)(uintptr_t)verts);
+        s174_wr32(mesh, 0x0Cu, (uint32_t)(uintptr_t)poly);
+        s174_wr32(mesh, 0x10u, 1u);
+
+        /* poly: textured (poly[0]=1), step=12 dwords, nverts=3 ((p10<<13)>>29=3),
+         * col_count=1 ((p10<<1)>>29=1 -> uv_ptr at poly+0x1C), chunk=0 */
+        poly[0] = 1u;
+        poly[2] = 12u;
+        s174_wr16(poly, 4u, 0u);
+        s174_wr16(poly, 6u, 1u);
+        s174_wr16(poly, 8u, 2u);
+        s174_wr32(poly, 0x10u, 0x10030000u);
+        s174_wr16(poly, 0x14u, 0u);
+        s174_wr32(poly, 0x18u, 0x000080FFu); /* col0: R=0, G=0x80, B=0xFF */
+        /* UVs at poly+0x1C: v0=(1,2), v1=(3,4), v2=(5,6), tex=0x205 -> 5 */
+        s174_wr16(poly, 0x1Cu, 1u); s174_wr16(poly, 0x1Eu, 2u);
+        s174_wr16(poly, 0x20u, 3u); s174_wr16(poly, 0x22u, 4u);
+        s174_wr16(poly, 0x24u, 5u); s174_wr16(poly, 0x26u, 6u);
+        s174_wr16(poly, 0x28u, 0x0205u);
+        s174_wr32(tex_flags, 5u * 0x30u, 1u);
+
+        s174_set_rgb_flag = 1; /* exercise RGB unpack branch */
+        s174_wr32(ctx, 0x8008u, 0x12345678u);
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+
+        expect_i("sky174 sw min_z", (int32_t)min_z, 50);
+        expect_i("sky174 sw max_z", (int32_t)max_z, 60);
+        expect_i("sky174 sw far_z", (int32_t)far_z, 1000);
+        expect_i("sky174 sw db4", db4, 60);
+        expect_i("sky174 sw tex_out", tex_out, 5);
+        expect_u("sky174 sw flags tex+8", s174_flags & 0x59u, 0x59u);
+        expect_i("sky174 sw uv0 u", (int32_t)s174_rdf(s174_vpool, 0x0Cu), 6144);
+        expect_i("sky174 sw uv0 v", (int32_t)s174_rdf(s174_vpool, 0x10u), 10240);
+        expect_i("sky174 sw rgb r0", (int32_t)s174_rdf(s174_vpool, 0x1Cu), -32766);
+        expect_i("sky174 sw rgb g0", (int32_t)s174_rdf(s174_vpool, 0x20u), 2);
+        expect_i("sky174 sw rgb b0", (int32_t)s174_rdf(s174_vpool, 0x24u), 32514);
+        expect_i("sky174 sw clips", s174_clip_seen, 5);
+        expect_u("sky174 sw ctx restore", s174_rd32(ctx, 0x8008u), 0x12345678u);
+        expect_i("sky174 sw vpool_next", (int32_t)(vpool_next - s174_vpool), 3 * 0x34);
+        saw_grad = saw_sw = saw_d3d = 0;
+        for (i = 0; i < s174_n; i++) {
+            if (s174_vas[i] == 0x4D5E70u) saw_grad = 1;
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+            if (s174_vas[i] == 0x4D7950u) saw_d3d = 1;
+        }
+        expect_i("sky174 sw grad", saw_grad, 1);
+        expect_i("sky174 sw submit", saw_sw, 1);
+        expect_i("sky174 sw no d3d", saw_d3d, 0);
+
+        /* D3D path + mesh depth override + d8c!=0 */
+        s174_reset();
+        s174_d3d = 1;
+        d8c = 1;
+        s174_wr32(mesh, 0x18u, (77u << 19)); /* (m18<<1)>>20 = 77, word[0x1A] & 0x7FF8 != 0 */
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 d3d d98", d98, 0);
+        expect_i("sky174 d3d dd8", dd8, 3);
+        expect_i("sky174 d3d de0", de0, 0x1F);
+        expect_i("sky174 d3d da4 override", da4, 1);
+        expect_i("sky174 d3d db4 override", db4, 77);
+        expect_u("sky174 d3d flags d8c1", s174_flags, 0x19u);
+        saw_sw = saw_d3d = 0;
+        for (i = 0; i < s174_n; i++) {
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+            if (s174_vas[i] == 0x4D7950u) saw_d3d = 1;
+        }
+        expect_i("sky174 d3d submit", saw_d3d, 1);
+        expect_i("sky174 d3d no sw", saw_sw, 0);
+
+        /* Backface cull skip (CW) */
+        s174_reset();
+        s174_proj_mode = 1;
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        saw_sw = 0;
+        for (i = 0; i < s174_n; i++)
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+        expect_i("sky174 cw culled", saw_sw, 0);
+
+        /* Clip plane < 3 early abort on plane 2 */
+        s174_reset();
+        s174_clip_abort_at = 2;
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 clip abort count", s174_clip_seen, 3);
+    }
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -7224,6 +7539,7 @@ int main(void)
     disp171_cases();
     disp172_cases();
     disp173_cases();
+    disp174_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

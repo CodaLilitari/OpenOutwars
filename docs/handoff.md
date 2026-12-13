@@ -4,6 +4,118 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### World-FX, health bars, beacon reticle and sky geometry
+
+[Batch 174](replacements.md) replaces 15 world-FX, 3D health-bar,
+beacon-reticle, line-clipping and sky-geometry routines. Both selected
+Mik01 walks reached Charlie, won, returned 4 and exited normally. The
+instrumented DLL installed 779 hooks on a private desktop with
+`OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated immediate
+input. Direct3D used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `worldfx174b-soft` | 1,859 | 42866, 63473, 4288 | 50 / 22 | 778,232 |
+| `worldfx174-flip` | 1,856 | 42896, 63459, 4288 | 44 / 20 | 786,519 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 174 comparisons
+
+The external `phase2-display/worldfx_live_174.py` driver invokes each
+of the 15 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 120 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run174`, `0x4C65D9` (`rand`) is redirected to a deterministic LCG mock
+so pre-CRT `DllMain` invocations never dereference uninitialized Watcom
+thread data while still exercising identical pseudo-random sequences
+before and after install. Terminal packet and particle sinks
+(`0x4D4E18`, `0x4F32C4`, `0x431EC8`, `0x4D638C`, `0x4D7950`) are mocked
+to hash all defined fields and render state without touching live
+DirectDraw surfaces or bucket memory. For `0x4A9F34`
+(`fx_draw_dispatch`) and `0x4391C4` (`clip_point_to_rect`), the harness
+masks `EAX & 0xFF` to match their 8-bit `AL` return contracts; caller-saved
+scratch registers clobbered by original `0x4391C4` (`EDX`/`EBX`/`ECX`),
+`0x490160` (`EDX`) and `0x4ADA44` (`EDX`/`EBX`/`ECX`) are zeroed in the
+comparison snapshot.
+
+All fifteen entries ran outside the fixtures on both walks (`0x417028`,
+`0x41D750`, `0x437C10`, `0x438324`, `0x438D54`, `0x4391C4`, `0x4392F8`,
+`0x448C10`, `0x4879E4`, `0x490160`, `0x4A9F34`, `0x4AD9E0`, `0x4ADA44`,
+`0x4D85C0` and `0x4E427C`).
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 39,418 µs software
+and 38,021 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+software walk (`worldfx174-soft`, retained in
+`worldfx-history-174.json`) experienced QPC host-load jitter on frame 2
+(51,025 µs, displacement −4, `ticks=3`), landed at `clearance = -11`
+(saved 3,187, smoothed 3,188), passed frame 51 at `23092, 22241, 3181`
+(`ticks=103`), and won normally (`42867, 63471, 4288`, 40 / 18,
+`WORLDFXTEST174 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `worldfx174b-soft` | 39,418 | -3 | 102 | 23090, 22241, 3179 |
+| `worldfx174-flip` | 38,021 | -3 | 102 | 23090, 22241, 3179 |
+| `worldfx174-soft` | 51,025 | -4 | 103 | 23092, 22241, 3181 |
+
+#### Measured dependencies after batch 174
+
+The instrumented C adapters reached 499 distinct targets across the
+selected runs (737 in the static source inventory). These included 332
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 152 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **8** targets remain unresolved, down from 11
+(breaking into single digits). Comparing `targets-173.csv` and
+`targets-174.csv` accounts for all three removed from mission play
+(`0x438D54`, `0x4A9F34` and `0x4E427C`), with zero new unresolved
+targets observed anywhere (pre-mission `0x433E9C` also did not trigger
+in the selected runs, reducing unresolved observed targets from 156 to
+152). All 14 newly observed targets are already installed: the 12 newly
+reached batch 174 sub-callees (`0x417028`, `0x41D750`, `0x437C10`,
+`0x438324`, `0x4391C4`, `0x4392F8`, `0x448C10`, `0x4879E4`, `0x490160`,
+`0x4AD9E0`, `0x4ADA44` and `0x4D85C0`) plus two previously installed
+routines (`0x431EC8` `particle_spawn` reached from `fx_stream_spawn`,
+and `0x4DEFB0` `node_bounce`), while `0x433B54` (`impact_spawn`) and
+pre-mission `0x433E9C` did not trigger in the selected walks.
+
+#### Rechecking batch 174
+
+The ordinary DLL SHA-256 is
+`1db587dee7b3a450bff2496be915594eb827a6c148ca0884e2c7f789bcd0fa8e`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `worldfx-174.json`,
+`targets-174.csv`, `worldfx-history-174.json` and `clip-174.json`.
+The build extensions are `worldfx_live_174.py` and `movie_worldfx174.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" --root "$lab/carePacketWorldFX174"
+python -B tools/check_phase2_calls.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" --root "$lab/carePacketWorldFX174" --details
+python -B tools/check_mik01.py "$driver/worldfx174b-soft" "$lab/careRayWorldFX174QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA"
+python -B tools/check_movie.py "$driver/worldfx174-end" "$driver/worldfx174-quit" "$lab/careRayWorldFX174ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" "$lab/phase2-display/targets-174.csv" --root "$lab/carePacketWorldFX174"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft174 careRayWorldFX174QA GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip174 careRayWorldFX174QA DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end174 careRayWorldFX174ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit174 careRayWorldFX174ClipQA GOG 25 mik01 0 clipcheck-quit
+```
+
 ### View setup, pause menu and particles
 
 [Batch 173](replacements.md) replaces 11 view-transform/setup, pause-menu

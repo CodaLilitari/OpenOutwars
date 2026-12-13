@@ -508,6 +508,21 @@
         extern ow_mission_menu_input_win32 : proc
         extern ow_mission_menu_update_win32 : proc
         extern ow_particles_draw_win32 : proc
+        extern ow_fx_draw_dispatch_win32 : proc
+        extern ow_fx_beams_draw_win32 : proc
+        extern ow_fx_flares_draw_win32 : proc
+        extern ow_fx_stream_spawn_win32 : proc
+        extern ow_fx_ribbons_draw_win32 : proc
+        extern ow_fx_lightning_draw_win32 : proc
+        extern ow_fx_trigger_lightning_draw_win32 : proc
+        extern ow_fx_debris_sync_win32 : proc
+        extern ow_health_bars_draw_win32 : proc
+        extern ow_clip_point_to_rect_win32 : proc
+        extern ow_beacon_reticle_draw_win32 : proc
+        extern ow_line_packet_draw_clipped_win32 : proc
+        extern ow_clip_rect_set_win32 : proc
+        extern ow_poly_backface_cull_win32 : proc
+        extern ow_sky_geometry_draw_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4536,6 +4551,25 @@ endm
         reg_thunk ow_hook_mission_menu_input_, ow_mission_menu_input_win32
         reg_thunk ow_hook_mission_menu_update_, ow_mission_menu_update_win32
         reg_thunk ow_hook_particles_draw_, ow_particles_draw_win32
+        reg_thunk ow_hook_fx_draw_dispatch_, ow_fx_draw_dispatch_win32
+        reg_thunk ow_hook_fx_beams_draw_, ow_fx_beams_draw_win32
+        reg_thunk ow_hook_fx_flares_draw_, ow_fx_flares_draw_win32
+        reg_thunk ow_hook_fx_stream_spawn_, ow_fx_stream_spawn_win32
+        reg_thunk ow_hook_fx_ribbons_draw_, ow_fx_ribbons_draw_win32
+        reg_thunk ow_hook_fx_lightning_draw_, ow_fx_lightning_draw_win32
+        reg_thunk ow_hook_fx_trigger_lightning_draw_, ow_fx_trigger_lightning_draw_win32
+        reg_thunk ow_hook_fx_debris_sync_, ow_fx_debris_sync_win32
+        reg_thunk ow_hook_health_bars_draw_, ow_health_bars_draw_win32
+        reg_thunk ow_hook_beacon_reticle_draw_, ow_beacon_reticle_draw_win32
+        reg_thunk ow_hook_line_packet_draw_clipped_, ow_line_packet_draw_clipped_win32
+        reg_thunk ow_hook_clip_rect_set_, ow_clip_rect_set_win32
+        reg_thunk ow_hook_poly_backface_cull_, ow_poly_backface_cull_win32
+        reg_thunk ow_hook_sky_geometry_draw_, ow_sky_geometry_draw_win32
+
+        public ow_hook_clip_point_to_rect_
+ow_hook_clip_point_to_rect_ proc near
+        jmp     ow_clip_point_to_rect_win32 ; 3 stack args (ret 0Ch): tail-jmp
+ow_hook_clip_point_to_rect_ endp
 
         public ow_hook_view_frustum_init_4e0d04_
 ow_hook_view_frustum_init_4e0d04_ proc near

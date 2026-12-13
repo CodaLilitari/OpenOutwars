@@ -1229,6 +1229,58 @@ def check_viewmenu173(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+WORLDFX174_ENTRIES = {
+    0x417028: "fx_ribbons_draw",
+    0x41D750: "fx_flares_draw",
+    0x437C10: "fx_debris_sync",
+    0x438324: "fx_lightning_draw",
+    0x438D54: "health_bars_draw",
+    0x4391C4: "clip_point_to_rect",
+    0x4392F8: "beacon_reticle_draw",
+    0x448C10: "fx_beams_draw",
+    0x4879E4: "fx_trigger_lightning_draw",
+    0x490160: "fx_stream_spawn",
+    0x4A9F34: "fx_draw_dispatch",
+    0x4AD9E0: "line_packet_draw_clipped",
+    0x4ADA44: "clip_rect_set",
+    0x4D85C0: "poly_backface_cull",
+    0x4E427C: "sky_geometry_draw",
+}
+WORLDFX174_FIXTURE_ONLY = frozenset()
+
+
+def check_worldfx174(source, hooks, lines, counts):
+    """Separate batch 174 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("WORLDFX174", "WORLDFXTEST174"))]
+    if (not rows and WORLDFX174_ENTRIES.keys().isdisjoint(hooks)
+            and "run174(" not in source and "WORLDFX174" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in WORLDFX174_ENTRIES.items()),
+            "Missing or mislabeled batch 174 hook")
+    require(all(token in source for token in ("run174(0);", "run174(1);",
+                                              "WORLDFX174 ", "WORLDFXTEST174 ")),
+            "Missing batch 174 comparison driver")
+    require(len(rows) == len(WORLDFX174_ENTRIES) + 1
+            and rows[-1] == "WORLDFXTEST174 bad=0 diff=0",
+            "Missing or different batch 174 comparison")
+    active = 0
+    for addr in WORLDFX174_ENTRIES:
+        record = one(rows, f"WORLDFX174 {addr:06X} ")
+        match = re.fullmatch(
+            r"WORLDFX174 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 174 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 174 hook missed adapter calls at {addr:06X}")
+        if addr not in WORLDFX174_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 174 calls at {addr:06X}")
+        active += live > 0
+    return (f"WorldFX174 matched {8 * len(WORLDFX174_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1391,6 +1443,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if viewmenu173 is not None:
             require(mission172 is not None, "Missing batch 172 driver for batch 173 build")
             result.append(viewmenu173)
+        worldfx174 = check_worldfx174(source, hooks, lines, counts)
+        if worldfx174 is not None:
+            require(viewmenu173 is not None, "Missing batch 173 driver for batch 174 build")
+            result.append(worldfx174)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

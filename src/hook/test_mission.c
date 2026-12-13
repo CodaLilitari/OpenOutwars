@@ -351,6 +351,7 @@ static void snd171_cases(void);
 static void cleanup171_cases(void);
 static void mission172_cases(void);
 static void mission173_cases(void);
+static void mission174_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2372,6 +2373,7 @@ int main(int argc, char **argv)
     cleanup171_cases();
     mission172_cases();
     mission173_cases();
+    mission174_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -11180,5 +11182,523 @@ static void mission173_cases(void)
         expect_i("pd173 bm v1x", (int32_t)m172_t_rd32(m173_pkts[1], 0x10), 50);
         expect_i("pd173 bm v1z", (int32_t)m172_t_rd32(m173_pkts[1], 0x18), 6);
         expect_i("pd173 bm v2x", (int32_t)m172_t_rd32(m173_pkts[1], 0x1C), 32);
+    }
+}
+
+/* ---- Batch 174 unit tests: World-FX + 3D health bars / beacon reticle ---- */
+static int m174_n;
+static uint32_t m174_vas[128];
+static ow_cb_args m174_args[128];
+static uint8_t m174_pkts[32][0x74];
+static int m174_pkt_n;
+static uint8_t m174_draw_pkts[16][0x18];
+static int m174_draw_n;
+static int32_t m174_rands[32];
+static int m174_rand_i;
+static int32_t m174_spawn_pos[8][3];
+static int m174_spawn_n;
+static uint8_t m174_spawn_slots[8][0x30];
+static int m174_spawn_null;
+static int32_t m174_voff[3];
+static int16_t m174_vw[4];
+static ow_clip_rect_globals m174_cg_active;
+
+static void m174_reset(void)
+{
+    m174_n = 0;
+    m174_pkt_n = 0;
+    m174_draw_n = 0;
+    m174_rand_i = 0;
+    m174_spawn_n = 0;
+    m174_spawn_null = 0;
+    memset(m174_vas, 0, sizeof m174_vas);
+    memset(m174_args, 0, sizeof m174_args);
+    memset(m174_pkts, 0, sizeof m174_pkts);
+    memset(m174_draw_pkts, 0, sizeof m174_draw_pkts);
+    memset(m174_spawn_pos, 0, sizeof m174_spawn_pos);
+    memset(m174_spawn_slots, 0, sizeof m174_spawn_slots);
+}
+
+static int32_t m174_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m174_n < 128) {
+        m174_vas[m174_n] = va;
+        m174_args[m174_n] = *a;
+    }
+    m174_n++;
+    if (va == 0x4D4E18u) {
+        if (m174_pkt_n < 32)
+            memcpy(m174_pkts[m174_pkt_n], (const void *)(uintptr_t)a->edx, 0x74u);
+        m174_pkt_n++;
+        return 0;
+    }
+    if (va == 0x4C65D9u) {
+        int32_t r = m174_rands[m174_rand_i & 31];
+        m174_rand_i++;
+        return r;
+    }
+    if (va == 0x431EC8u) {
+        const int32_t *pos = (const int32_t *)(uintptr_t)a->eax;
+        int idx = m174_spawn_n++;
+        if (idx < 8) {
+            m174_spawn_pos[idx][0] = pos[0];
+            m174_spawn_pos[idx][1] = pos[1];
+            m174_spawn_pos[idx][2] = pos[2];
+        }
+        if (m174_spawn_null)
+            return 0;
+        return (int32_t)(uintptr_t)m174_spawn_slots[idx & 7];
+    }
+    if (va == 0x4E0610u) return 320;
+    if (va == 0x4E0630u) return 240;
+    if (va == 0x4E06D4u) {
+        *(int32_t *)(uintptr_t)a->eax = 640;
+        *(int32_t *)(uintptr_t)a->edx = 480;
+        return 0;
+    }
+    if (va == 0x4E0704u) return (int32_t)(uintptr_t)m174_vw;
+    if (va == 0x4E1C8Cu) {
+        *(int32_t *)(uintptr_t)a->edx = 320;
+        *(int32_t *)(uintptr_t)a->ebx = 240;
+        return 0;
+    }
+    if (va == 0x4E1D00u) return (int32_t)(uintptr_t)m174_voff;
+    if (va == 0x4E1D20u) return 0x4444;
+    if (va == 0x4C6610u) {
+        const int32_t *in_v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out_v = (int32_t *)(uintptr_t)a->ebx;
+        out_v[0] = in_v[0];
+        out_v[1] = in_v[1];
+        out_v[2] = in_v[2];
+        return 0;
+    }
+    if (va == 0x4ADA44u) {
+        ow_clip_rect_set(a->eax, a->edx, a->ebx, a->ecx, &m174_cg_active);
+        return 0;
+    }
+    if (va == 0x4391C4u) {
+        return ow_clip_point_to_rect((int32_t *)(uintptr_t)a->eax,
+                                     a->edx, a->ebx, a->ecx,
+                                     a->stack[0], a->stack[1], a->stack[2]);
+    }
+    if (va == 0x4AD9E0u) {
+        ow_sound_ops self_ops;
+        self_ops.call_regs = m174_call_regs;
+        ow_line_packet_draw_clipped((uint8_t *)(uintptr_t)a->eax,
+                                    &m174_cg_active, &self_ops);
+        return 0;
+    }
+    if (va == 0x4F32C4u) {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)a->eax;
+        size_t sz = (p[7] == 0x40u) ? 0x10u : 0x18u;
+        if (m174_draw_n < 16)
+            memcpy(m174_draw_pkts[m174_draw_n], p, sz);
+        m174_draw_n++;
+        return 0;
+    }
+    return 0;
+}
+
+static const ow_sound_ops m174_sops = { m174_call_regs };
+
+static void mission174_cases(void)
+{
+    /* 1. fx_draw_dispatch (0x4A9F34) */
+    {
+        static uint8_t beams[8], flares[8], streams[8], ribbons[8], bolts[8];
+        static uint8_t debris[0x17E8];
+        ow_fx_dispatch_globals fg;
+        int32_t ret;
+
+        memset(debris, 0, sizeof debris);
+        debris[0x41] = 1u;             /* slot 0: != 2, skip */
+        debris[0x44 + 0x41] = 2u;      /* slot 1: == 2, call */
+        debris[3 * 0x44 + 0x41] = 2u;  /* slot 3: == 2, call */
+
+        fg.beams_pool = beams;
+        fg.flares_pool = flares;
+        fg.streams_pool = streams;
+        fg.ribbons_pool = ribbons;
+        fg.bolts_pool = bolts;
+        fg.debris_pool = debris;
+
+        m174_reset();
+        ret = ow_fx_draw_dispatch(0x1111, 0x2222, &fg, &m174_sops);
+        expect_i("fx174 dispatch ret", ret, 1);
+        expect_i("fx174 dispatch calls", m174_n, 8);
+        expect_i("fx174 dispatch 0 beams", (int32_t)m174_vas[0], 0x448C10);
+        expect_i("fx174 dispatch 0 cnt", m174_args[0].ecx, 0x28);
+        expect_i("fx174 dispatch 1 flares", (int32_t)m174_vas[1], 0x41D750);
+        expect_i("fx174 dispatch 1 cnt", m174_args[1].ecx, 0x0F);
+        expect_i("fx174 dispatch 2 streams", (int32_t)m174_vas[2], 0x490160);
+        expect_i("fx174 dispatch 2 cnt", m174_args[2].edx, 8);
+        expect_i("fx174 dispatch 3 ribbons", (int32_t)m174_vas[3], 0x417028);
+        expect_i("fx174 dispatch 4 bolts", (int32_t)m174_vas[4], 0x438324);
+        expect_i("fx174 dispatch 5 deb1", (int32_t)m174_vas[5], 0x437C10);
+        expect_i("fx174 dispatch 5 ptr", m174_args[5].eax, (int32_t)(uintptr_t)(debris + 0x44));
+        expect_i("fx174 dispatch 6 deb3", (int32_t)m174_vas[6], 0x437C10);
+        expect_i("fx174 dispatch 6 ptr", m174_args[6].eax, (int32_t)(uintptr_t)(debris + 3 * 0x44));
+        expect_i("fx174 dispatch 7 trig", (int32_t)m174_vas[7], 0x4879E4);
+    }
+
+    /* 2. fx_beams_draw (0x448C10): textured wrap + rotated UV & untextured RGB */
+    {
+        uint8_t pool[2 * 0x2C], tbl[16], frames[16];
+        int32_t p0[3] = { 10, 20, 30 }, p1[3] = { 40, 50, 60 };
+
+        memset(pool, 0, sizeof pool);
+        memset(tbl, 0, sizeof tbl);
+        memset(frames, 0, sizeof frames);
+        frames[8] = 4; frames[9] = 8; frames[10] = 12; frames[11] = 16;
+        m172_t_wr16(frames + 8, 4u, 0x1357u);
+        m172_t_wr32(tbl, 0u, (uint32_t)(uintptr_t)frames);
+        tbl[4] = 2; /* nf = 2 */
+
+        /* rec 0: textured, tid=0, frame=1 -> wraps to 0 */
+        pool[0] = 1u;
+        m172_t_wr32(pool, 4u, (uint32_t)(uintptr_t)p0);
+        m172_t_wr32(pool, 8u, (uint32_t)(uintptr_t)p1);
+        pool[0x28] = 0u;
+        pool[0x29] = 1u;
+        pool[0x2A] = 15u;
+
+        /* rec 1: untextured, tid=-1, rgb=(11,22,33) */
+        pool[0x2C + 0] = 1u;
+        m172_t_wr32(pool + 0x2C, 4u, (uint32_t)(uintptr_t)p0);
+        m172_t_wr32(pool + 0x2C, 8u, (uint32_t)(uintptr_t)p1);
+        pool[0x2C + 0x0C] = 11u; pool[0x2C + 0x0D] = 22u; pool[0x2C + 0x0E] = 33u;
+        pool[0x2C + 0x28] = 0xFFu;
+        pool[0x2C + 0x2A] = 9u;
+
+        m174_reset();
+        ow_fx_beams_draw(0x5555, 0, pool, 2, tbl, &m174_sops);
+        expect_i("beams174 count", m174_pkt_n, 2);
+        expect_i("beams174 wrap frame", pool[0x29], 0);
+        expect_i("beams174 tex kind5", m174_pkts[0][0], 4);
+        expect_i("beams174 tex id", m172_t_rd16(m174_pkts[0], 0x50u), 0x1357);
+        /* Rotated UVs: idx0=(4,24), idx1=(4,8), idx2=(16,8), idx3=(16,24) */
+        expect_i("beams174 uv0u", m172_t_rd16(m174_pkts[0], 0x40u), 4);
+        expect_i("beams174 uv0v", m172_t_rd16(m174_pkts[0], 0x42u), 24);
+        expect_i("beams174 uv2u", m172_t_rd16(m174_pkts[0], 0x48u), 16);
+        expect_i("beams174 uv2v", m172_t_rd16(m174_pkts[0], 0x4Au), 8);
+        expect_i("beams174 untex kind3", m174_pkts[1][0], 0);
+        expect_i("beams174 untex rgb", m174_pkts[1][0x3C] == 11 && m174_pkts[1][0x3E] == 33, 1);
+        expect_i("beams174 untex w", (int32_t)m172_t_rd32(m174_pkts[1], 0x1Cu), 9);
+    }
+
+    /* 3. fx_flares_draw (0x41D750): growth after vec1, rand vs seq, flag2 */
+    {
+        uint8_t pool[2 * 0x30], tbl[16], frames[24];
+        int32_t p0[3] = { 100, 200, 300 };
+
+        memset(pool, 0, sizeof pool);
+        memset(tbl, 0, sizeof tbl);
+        memset(frames, 0, sizeof frames);
+        frames[0] = 2; frames[1] = 3; frames[2] = 5; frames[3] = 7;
+        m172_t_wr16(frames, 4u, 0x2468u);
+        m172_t_wr32(tbl, 0u, (uint32_t)(uintptr_t)frames);
+        tbl[4] = 3; /* nf = 3 */
+
+        /* rec 0: textured, growth=4 -> (12*16)>>3 = 24, random frame (rand=5 -> 5%3=2) */
+        pool[0] = 1u;
+        m172_t_wr32(pool, 8u, (uint32_t)(uintptr_t)p0);
+        pool[0x28] = 0u;
+        pool[0x29] = 0u;
+        m172_t_wr16(pool, 0x2Au, 16u);
+        m172_t_wr16(pool, 0x2Cu, 8u);
+        pool[0x2E] = 4u;
+        pool[0x2F] = 1u;
+
+        /* rec 1: untextured, growth=0, rgb=(7,8,9) */
+        pool[0x30 + 0] = 1u;
+        m172_t_wr32(pool + 0x30, 8u, (uint32_t)(uintptr_t)p0);
+        pool[0x30 + 0x0C] = 7u; pool[0x30 + 0x0D] = 8u; pool[0x30 + 0x0E] = 9u;
+        pool[0x30 + 0x28] = 0xFFu;
+        m172_t_wr16(pool + 0x30, 0x2Au, 10u);
+        m172_t_wr16(pool + 0x30, 0x2Cu, 20u);
+
+        m174_reset();
+        m174_rands[0] = 5;
+        ow_fx_flares_draw(0x6666, 0, pool, 2, tbl, &m174_sops);
+        expect_i("flares174 count", m174_pkt_n, 2);
+        expect_i("flares174 vec1 pre-growth", (int32_t)m172_t_rd32(m174_pkts[0], 0x10u), 16);
+        expect_i("flares174 grown sx", (int16_t)m172_t_rd16(pool, 0x2Au), 24);
+        expect_i("flares174 grown sy", (int16_t)m172_t_rd16(pool, 0x2Cu), 12);
+        expect_i("flares174 rand frame", pool[0x29], 2);
+        expect_i("flares174 flag2", m174_pkts[0][0x3F] & 2, 2);
+        expect_i("flares174 untex flag2", m174_pkts[1][0x3F] & 2, 2);
+        expect_i("flares174 untex rgb", m174_pkts[1][0x3C] == 7 && m174_pkts[1][0x3E] == 9, 1);
+    }
+
+    /* 4. fx_stream_spawn (0x490160): random vs uniform interpolation + velocity */
+    {
+        uint8_t pool[2 * 0x18];
+        int32_t pA[3] = { 320, 640, 960 }, pB[3] = { 0, 0, 0 };
+
+        memset(pool, 0, sizeof pool);
+        /* rec 0: random (rec[1]=1), n=1, rand=8 -> w1=8, w2=24, denom=32 -> (80,160,240) */
+        pool[0] = 1u; pool[1] = 1u;
+        m172_t_wr32(pool, 4u, (uint32_t)(uintptr_t)pA);
+        m172_t_wr32(pool, 8u, (uint32_t)(uintptr_t)pB);
+        m172_t_wr32(pool, 0x0Cu, 1u);
+        pool[0x10] = 5u;
+        pool[0x14] = (uint8_t)(int8_t)-12;
+
+        /* rec 1: uniform (rec[1]=0), n=2 -> j=0:(0,0,0), j=1:(160,320,480) */
+        pool[0x18 + 0] = 1u; pool[0x18 + 1] = 0u;
+        m172_t_wr32(pool + 0x18, 4u, (uint32_t)(uintptr_t)pA);
+        m172_t_wr32(pool + 0x18, 8u, (uint32_t)(uintptr_t)pB);
+        m172_t_wr32(pool + 0x18, 0x0Cu, 2u);
+        pool[0x18 + 0x10] = 3u;
+        pool[0x18 + 0x14] = 9u;
+
+        m174_reset();
+        m174_rands[0] = 8;
+        ow_fx_stream_spawn(pool, 2, &m174_sops);
+        expect_i("stream174 count", m174_spawn_n, 3);
+        expect_i("stream174 rand x", m174_spawn_pos[0][0], 80);
+        expect_i("stream174 rand vz", (int32_t)m172_t_rd32(m174_spawn_slots[0], 0x24u), -12);
+        expect_i("stream174 uni0 x", m174_spawn_pos[1][0], 0);
+        expect_i("stream174 uni1 x", m174_spawn_pos[2][0], 160);
+        expect_i("stream174 uni1 vz", (int32_t)m172_t_rd32(m174_spawn_slots[2], 0x24u), 9);
+    }
+
+    /* 5. fx_ribbons_draw (0x417028): 9-pt wrap 0->8, r0>1 offset, k>=nf clamp */
+    {
+        uint8_t pool[0x7C], tbl[8], frames[32];
+
+        memset(pool, 0, sizeof pool);
+        memset(tbl, 0, sizeof tbl);
+        memset(frames, 0, sizeof frames);
+        m172_t_wr16(frames + 0, 4u, 0x100u);
+        m172_t_wr16(frames + 8, 4u, 0x101u);
+        m172_t_wr16(frames + 16, 4u, 0x102u);
+        m172_t_wr32(tbl, 0u, (uint32_t)(uintptr_t)frames);
+        tbl[4] = 1; /* nf = 1: k=0 uses base+(r0-2)*8 = frames+8, k=1 clamps to base */
+
+        pool[0] = 3u;   /* r0=3 -> offset (3-2)*8 = +8 */
+        pool[1] = 2u;   /* nseg = 2 */
+        pool[3] = 0u;   /* cur = 0 -> prev = 8, then cur=8 -> prev=7 */
+        m172_t_wr32(pool, 4u + 0u * 12u, 100u);
+        m172_t_wr32(pool, 4u + 8u * 12u, 800u);
+        m172_t_wr32(pool, 4u + 7u * 12u, 700u);
+        pool[0x76] = 14u;
+        pool[0x77] = 0u;
+
+        m174_reset();
+        ow_fx_ribbons_draw(0x7777, 0, pool, 1, tbl, &m174_sops);
+        expect_i("rib174 count", m174_pkt_n, 2);
+        expect_i("rib174 seg0 v0x", (int32_t)m172_t_rd32(m174_pkts[0], 0x04u), 100);
+        expect_i("rib174 seg0 v1x wrap8", (int32_t)m172_t_rd32(m174_pkts[0], 0x10u), 800);
+        expect_i("rib174 seg0 tex off", m172_t_rd16(m174_pkts[0], 0x50u), 0x101);
+        expect_i("rib174 seg0 rgb AA", m174_pkts[0][0x3C], 0xAA);
+        expect_i("rib174 seg0 flag2", m174_pkts[0][0x3F] & 2, 2);
+        expect_i("rib174 seg1 v1x", (int32_t)m172_t_rd32(m174_pkts[1], 0x10u), 700);
+        expect_i("rib174 seg1 tex clamp", m172_t_rd16(m174_pkts[1], 0x50u), 0x100);
+    }
+
+    /* 6. fx_lightning_draw (0x438324) + fx_trigger_lightning_draw (0x4879E4) */
+    {
+        uint8_t pool[0xEC], tbl[8], frames[16];
+        int32_t f0 = 0, f1 = 0;
+        int p;
+
+        memset(pool, 0, sizeof pool);
+        memset(tbl, 0, sizeof tbl);
+        memset(frames, 0, sizeof frames);
+        m172_t_wr16(frames + 0, 4u, 0x200u);
+        m172_t_wr16(frames + 8, 4u, 0x201u);
+        m172_t_wr32(tbl, 0u, (uint32_t)(uintptr_t)frames);
+        tbl[4] = 2; /* nf = 2 */
+
+        pool[0] = 1u;
+        for (p = 0; p < 17; p++)
+            m172_t_wr32(pool, 4u + (size_t)p * 12u, (uint32_t)(p * 10));
+        m172_t_wr16(pool, 0xD6u, 22u);
+        pool[0xD8] = 0u;
+
+        m174_reset();
+        m174_rands[0] = 1;
+        ow_fx_lightning_draw(0x8888, 0, pool, 1, tbl, &m174_sops);
+        expect_i("bolt174 16 segs", m174_pkt_n, 16);
+        expect_i("bolt174 seg0 v0x pt1", (int32_t)m172_t_rd32(m174_pkts[0], 0x04u), 10);
+        expect_i("bolt174 seg0 v1x pt0", (int32_t)m172_t_rd32(m174_pkts[0], 0x10u), 0);
+        expect_i("bolt174 seg0 w", (int32_t)m172_t_rd32(m174_pkts[0], 0x1Cu), 22);
+        expect_i("bolt174 seg0 rand tex", m172_t_rd16(m174_pkts[0], 0x50u), 0x201);
+        expect_i("bolt174 seg0 no flag2", m174_pkts[0][0x3F] & 2, 0);
+
+        m174_reset();
+        ow_fx_trigger_lightning_draw(0x8888, &f0, &f1, pool, &m174_sops);
+        expect_i("trig174 off", m174_n, 0);
+        f1 = 1;
+        ow_fx_trigger_lightning_draw(0x8888, &f0, &f1, pool, &m174_sops);
+        expect_i("trig174 on calls", m174_n, 1);
+        expect_i("trig174 on va", (int32_t)m174_vas[0], 0x438324);
+        expect_i("trig174 on cnt4", m174_args[0].ecx, 4);
+    }
+
+    /* 7. fx_debris_sync (0x437C10) */
+    {
+        uint8_t rec[0x44], sub[0x18], obj[0x100];
+
+        memset(rec, 0, sizeof rec);
+        memset(sub, 0, sizeof sub);
+        memset(obj, 0, sizeof obj);
+        m172_t_wr32(rec, 0u, 111u);
+        m172_t_wr32(rec, 4u, 222u);
+        m172_t_wr32(rec, 8u, 333u);
+        m172_t_wr32(rec, 0x20u, (uint32_t)(uintptr_t)sub);
+        m172_t_wr32(sub, 4u, (uint32_t)(uintptr_t)obj);
+        m172_t_wr16(sub, 8u, 10u);
+        m172_t_wr16(sub, 0x0Cu, 20u);
+        m172_t_wr16(sub, 0x10u, 30u);
+        m172_t_wr16(obj, 0xE4u, 1u);
+        m172_t_wr16(obj, 0xE6u, 2u);
+        m172_t_wr16(obj, 0xE8u, 3u);
+
+        m174_reset();
+        ow_fx_debris_sync(rec, &m174_sops); /* rec[0x40]==0 -> skip */
+        expect_i("deb174 skip0", (int32_t)m172_t_rd32(obj, 0xECu), 0);
+
+        rec[0x40] = 1u; sub[0] = 1u; sub[1] = 0u;
+        ow_fx_debris_sync(rec, &m174_sops);
+        expect_i("deb174 pos x", (int32_t)m172_t_rd32(obj, 0xECu), 111);
+        expect_i("deb174 ang0", m172_t_rd16(obj, 0xE4u), 11);
+        expect_i("deb174 ang1", m172_t_rd16(obj, 0xE6u), 22);
+        expect_i("deb174 ang2", m172_t_rd16(obj, 0xE8u), 33);
+        expect_i("deb174 euler va", (int32_t)m174_vas[0], 0x4C5DB0);
+
+        m174_reset();
+        sub[1] = 1u; /* skip angle update & 4C5DB0 */
+        ow_fx_debris_sync(rec, &m174_sops);
+        expect_i("deb174 no euler", m174_n, 0);
+    }
+
+    /* 8. clip_point_to_rect (0x4391C4) */
+    {
+        int32_t pt[2];
+
+        pt[0] = 300; pt[1] = 200;
+        expect_i("cpr174 inside",
+                 ow_clip_point_to_rect(pt, 2, 2, 637, 477, 320, 240), 0);
+        expect_i("cpr174 inside x", pt[0], 300);
+
+        pt[0] = 420; pt[1] = 540;
+        expect_i("cpr174 bot clip",
+                 ow_clip_point_to_rect(pt, 2, 2, 637, 477, 320, 240), 1);
+        expect_i("cpr174 bot x", pt[0], 399);
+        expect_i("cpr174 bot y", pt[1], 477);
+
+        pt[0] = 1000; pt[1] = 600;
+        expect_i("cpr174 corner clip",
+                 ow_clip_point_to_rect(pt, 2, 2, 637, 477, 320, 240), 1);
+        expect_i("cpr174 corner x", pt[0], 637);
+        expect_i("cpr174 corner y", pt[1], 407);
+    }
+
+    /* 9. clip_rect_set (0x4ADA44) + line_packet_draw_clipped (0x4AD9E0) */
+    {
+        int16_t rx0, rx1, ry0, ry1, rw, rh;
+        int32_t rcx, rcy;
+        ow_clip_rect_globals cg;
+        uint8_t lpkt[0x10];
+
+        cg.x0 = &rx0; cg.x1 = &rx1; cg.y0 = &ry0; cg.y1 = &ry1;
+        cg.w = &rw; cg.h = &rh; cg.cx = &rcx; cg.cy = &rcy;
+
+        ow_clip_rect_set(-10, 5, 19, 24, &cg);
+        expect_i("cr174 w", rw, 30);
+        expect_i("cr174 h", rh, 20);
+        expect_i("cr174 cx", rcx, 5);
+        expect_i("cr174 cy", rcy, 15);
+
+        memset(lpkt, 0, sizeof lpkt);
+        lpkt[7] = 0x40u;
+        /* x inclusive [-10,19], y strict [6,23] */
+        m174_reset();
+        m172_t_wr16(lpkt, 0x08u, (uint16_t)(int16_t)-10);
+        m172_t_wr16(lpkt, 0x0Au, 6u);
+        m172_t_wr16(lpkt, 0x0Cu, 19u);
+        m172_t_wr16(lpkt, 0x0Eu, 23u);
+        ow_line_packet_draw_clipped(lpkt, &cg, &m174_sops);
+        expect_i("lpc174 edge ok", m174_draw_n, 1);
+
+        m174_reset();
+        m172_t_wr16(lpkt, 0x0Au, 5u); /* y0 == ry0 -> rejected! */
+        ow_line_packet_draw_clipped(lpkt, &cg, &m174_sops);
+        expect_i("lpc174 y0 reject", m174_draw_n, 0);
+
+        m172_t_wr16(lpkt, 0x0Au, 6u);
+        m172_t_wr16(lpkt, 0x0Eu, 24u); /* y1 == ry1 -> rejected! */
+        ow_line_packet_draw_clipped(lpkt, &cg, &m174_sops);
+        expect_i("lpc174 y1 reject", m174_draw_n, 0);
+    }
+
+    /* 10. health_bars_draw (0x438D54) & beacon_reticle_draw (0x4392F8) */
+    {
+        uint8_t enabled = 0;
+        uint8_t slots[0x120];
+        ow_health_bars_globals hg;
+        int32_t b_active = 1, b_pos[3] = { 0, 0, 100 };
+        ow_beacon_reticle_globals bg;
+        int16_t rx0, rx1, ry0, ry1, rw, rh;
+        int32_t rcx, rcy;
+
+        memset(slots, 0, sizeof slots);
+        hg.enabled = &enabled;
+        hg.slots = slots;
+
+        /* Disabled: still calls beacon_reticle_draw (0x4392F8), emits 0 quads */
+        m174_reset();
+        ow_health_bars_draw(0, &hg, &m174_sops);
+        expect_i("hb174 dis beacon", (int32_t)m174_vas[2], 0x4392F8);
+        expect_i("hb174 dis quads", m174_draw_n, 0);
+
+        /* Enabled: slot 0 active at cam=(0,0,100), total_w=40, cur_w=10, yoff=0 -> green+red */
+        /* Slot 1 active at py=436 -> yt=432 == 240 + 240*0.8 -> cut off by 0.8 check! */
+        enabled = 1;
+        m174_voff[0] = m174_voff[1] = m174_voff[2] = 0;
+        m172_t_wr32(slots, 0x08u, 100u);
+        m172_t_wr32(slots, 0x0Cu, 40u);
+        m172_t_wr32(slots, 0x10u, 10u);
+        m172_t_wr32(slots, 0x14u, 1u);
+
+        /* Slot 1: cam_y = 81.6 -> py = (240*82)/100 + 240 = 436 -> yt = 432 >= 432.0 -> skipped */
+        m172_t_wr32(slots + 0x24, 0x04u, 82u);
+        m172_t_wr32(slots + 0x24, 0x08u, 100u);
+        m172_t_wr32(slots + 0x24, 0x0Cu, 40u);
+        m172_t_wr32(slots + 0x24, 0x10u, 20u);
+        m172_t_wr32(slots + 0x24, 0x14u, 1u);
+
+        m174_reset();
+        ow_health_bars_draw(0, &hg, &m174_sops);
+        expect_i("hb174 en quads", m174_draw_n, 2);
+        expect_i("hb174 green", m174_draw_pkts[0][5], 0xC8);
+        expect_i("hb174 green x0", (int16_t)m172_t_rd16(m174_draw_pkts[0], 0x08u), 300);
+        expect_i("hb174 green x1", (int16_t)m172_t_rd16(m174_draw_pkts[0], 0x0Cu), 310);
+        expect_i("hb174 red", m174_draw_pkts[1][4], 0xC8);
+        expect_i("hb174 red x0", (int16_t)m172_t_rd16(m174_draw_pkts[1], 0x08u), 310);
+        expect_i("hb174 red x1", (int16_t)m172_t_rd16(m174_draw_pkts[1], 0x0Cu), 340);
+
+        /* beacon_reticle_draw: inside -> yellow (C8,C8,00), clipped -> grey (DC,DC,DC) */
+        m174_cg_active.x0 = &rx0; m174_cg_active.x1 = &rx1;
+        m174_cg_active.y0 = &ry0; m174_cg_active.y1 = &ry1;
+        m174_cg_active.w = &rw; m174_cg_active.h = &rh;
+        m174_cg_active.cx = &rcx; m174_cg_active.cy = &rcy;
+        m174_vw[0] = 0; m174_vw[1] = 0; m174_vw[2] = 640; m174_vw[3] = 480;
+        bg.active = &b_active;
+        bg.pos = b_pos;
+
+        m174_reset();
+        ow_beacon_reticle_draw(0, &bg, &m174_sops);
+        expect_i("bcn174 inside 4 segs", m174_draw_n, 4);
+        expect_i("bcn174 inside yellow", m174_draw_pkts[0][4] == 0xC8 && m174_draw_pkts[0][6] == 0, 1);
+
+        /* Far off-screen -> clipped -> grey diamond (may lose top/bottom segments to strict y clip) */
+        b_pos[0] = 5000; b_pos[1] = 0; b_pos[2] = 100;
+        m174_reset();
+        ow_beacon_reticle_draw(0, &bg, &m174_sops);
+        expect_i("bcn174 clip drew", m174_draw_n > 0, 1);
+        expect_i("bcn174 clip grey", m174_draw_pkts[0][4] == 0xDC && m174_draw_pkts[0][6] == 0xDC, 1);
     }
 }

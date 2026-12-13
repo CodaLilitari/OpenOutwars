@@ -5866,4 +5866,110 @@ void ow_mission_menu_update(const ow_mission_menu_update_globals *g,
 void ow_particles_draw(int32_t render_ctx, const uint8_t *slots,
                        const ow_sound_ops *ops);
 
+/* ---- Batch 174: World-FX dispatch/drawers, 3D health bars/beacon reticle,
+ * and sky/geometry pass ---- */
+
+/* mission.c: fx_draw_dispatch (0x4A9F34) and 7 World-FX sub-ticks. */
+typedef struct {
+    uint8_t *beams_pool;    /* 0xF86DA4 (0x28 slots, stride 0x2C) */
+    uint8_t *flares_pool;   /* 0xF893CC (0x0F slots, stride 0x30) */
+    uint8_t *streams_pool;  /* 0xF883AC (8 slots, stride 0x18) */
+    uint8_t *ribbons_pool;  /* 0xF8846C (0x18 slots, stride 0x7C) */
+    uint8_t *bolts_pool;    /* 0xF8991C (3 slots, stride 0xEC) */
+    uint8_t *debris_pool;   /* 0xF85454 (90 slots, stride 0x44) */
+} ow_fx_dispatch_globals;
+
+int32_t ow_fx_draw_dispatch(int32_t ctx, int32_t unused_edx,
+                            const ow_fx_dispatch_globals *g,
+                            const ow_sound_ops *ops);
+void ow_fx_beams_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                      int32_t count, const uint8_t *beam_tbl,
+                      const ow_sound_ops *ops);
+void ow_fx_flares_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                       int32_t count, const uint8_t *flare_tbl,
+                       const ow_sound_ops *ops);
+void ow_fx_stream_spawn(uint8_t *pool, int32_t count,
+                        const ow_sound_ops *ops);
+void ow_fx_ribbons_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                        int32_t count, const uint8_t *ribbon_tbl,
+                        const ow_sound_ops *ops);
+void ow_fx_lightning_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                          int32_t count, const uint8_t *bolt_tbl,
+                          const ow_sound_ops *ops);
+void ow_fx_trigger_lightning_draw(int32_t ctx, const int32_t *flag0,
+                                  const int32_t *flag1, uint8_t *pool,
+                                  const ow_sound_ops *ops);
+void ow_fx_debris_sync(uint8_t *rec, const ow_sound_ops *ops);
+
+/* mission.c: health bars (0x438D54), beacon reticle (0x4392F8),
+ * point clip (0x4391C4), clip rect (0x4ADA44) and line clip (0x4AD9E0). */
+typedef struct {
+    const uint8_t *enabled; /* 0x527C48 */
+    const uint8_t *slots;   /* 0x6574B8 (8 slots, stride 0x24) */
+} ow_health_bars_globals;
+
+void ow_health_bars_draw(int32_t view_idx, const ow_health_bars_globals *g,
+                         const ow_sound_ops *ops);
+int32_t ow_clip_point_to_rect(int32_t *pt, int32_t xmin, int32_t ymin,
+                              int32_t xmax, int32_t ymax, int32_t cx,
+                              int32_t cy);
+
+typedef struct {
+    const int32_t *pos;    /* 0x6575D8 (3 dwords) */
+    const int32_t *active; /* 0x6575E4 */
+} ow_beacon_reticle_globals;
+
+void ow_beacon_reticle_draw(int32_t view_idx,
+                            const ow_beacon_reticle_globals *g,
+                            const ow_sound_ops *ops);
+
+typedef struct {
+    int16_t *w;  /* 0xF89C28 */
+    int16_t *h;  /* 0xF89C2A */
+    int32_t *cx; /* 0xF89C2C */
+    int32_t *cy; /* 0xF89C30 */
+    int16_t *x0; /* 0xF89C34 */
+    int16_t *x1; /* 0xF89C36 */
+    int16_t *y0; /* 0xF89C38 */
+    int16_t *y1; /* 0xF89C3A */
+} ow_clip_rect_globals;
+
+void ow_clip_rect_set(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                      const ow_clip_rect_globals *g);
+void ow_line_packet_draw_clipped(uint8_t *pkt, const ow_clip_rect_globals *g,
+                                 const ow_sound_ops *ops);
+
+/* render.c: poly_backface_cull (0x4D85C0) and sky_geometry_draw (0x4E427C). */
+int32_t ow_poly_backface_cull(const uint8_t *const *poly_slot);
+
+typedef struct {
+    uint8_t *slots;          /* 0x12D7784 (4 slots, stride 0x2B0) */
+    uint8_t *vpool;          /* 0x1291910 */
+    float *max_z;            /* 0x1291D7C */
+    float *far_z;            /* 0x1291D80 */
+    const int32_t *d8c;      /* 0x1291D8C */
+    float *min_z;            /* 0x1291D90 */
+    int32_t *d98;            /* 0x1291D98 */
+    int32_t *da4;            /* 0x1291DA4 */
+    uint32_t *db0;           /* 0x1291DB0 */
+    int32_t *db4;            /* 0x1291DB4 */
+    uint32_t *dd4;           /* 0x1291DD4 */
+    int32_t *dd8;            /* 0x1291DD8 */
+    int32_t *ddc;            /* 0x1291DDC */
+    int32_t *de0;            /* 0x1291DE0 */
+    uint8_t *poly_out;       /* 0x1291DE4 */
+    uint8_t **vpool_next;    /* 0x1291E38 */
+    uint8_t *poly_in;        /* 0x1291E3C */
+    uint16_t *tex_out;       /* 0x1291E90 */
+    uint8_t **poly_in_ptr;   /* 0x52D1B0 */
+    uint8_t **poly_out_ptr;  /* 0x52D1B4 */
+    const float *z_clip_far; /* 0x52D1D8 */
+    const float *far_const;  /* 0x52D414 */
+    uint32_t *flags;         /* 0x13FAE24 */
+    const uint8_t *tex_flags;/* 0x1288908 (stride 0x30) */
+} ow_sky_geometry_globals;
+
+void ow_sky_geometry_draw(uint8_t *ctx, const ow_sky_geometry_globals *g,
+                          const ow_render_ops *ops);
+
 #endif /* OWHOOK_H */
