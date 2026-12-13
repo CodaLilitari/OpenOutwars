@@ -117,3 +117,4 @@ if(OW_ENABLE_TESTS)
 endif()
 
 include(cmake/Module3B.cmake)
+include(cmake/Module3C.cmake)
