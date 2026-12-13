@@ -5571,4 +5571,147 @@ int32_t ow_mission_menu_init(const ow_mission_menu_init_globals *g,
                              const ow_sound_ops *ops,
                              const ow_string_load_ops *sops);
 
+/* ---- Batch 172: mission cleanup, HUD, view getters, text draw ---- */
+
+/* ff.c: file_size (0x4CE674). Opens via 0x4CE158, closes via 0x4CD6CC when
+ * g_ffCurrent != NULL and g_ffCurrentFlag == 1, else CloseHandle. */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*close_handle)(uintptr_t handle);
+} ow_file_size_ops;
+
+uint32_t ow_file_size(const char *path, void *const *ff_current,
+                      const int32_t *ff_flag, const ow_file_size_ops *ops);
+
+/* render.c: text_draw (0x4ECE34) and four pure view getters (0x4E0610,
+ * 0x4E0630, 0x4E06D4, 0x4E1C8C). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*strlen_a)(const char *text);
+    uint32_t (*select_object)(int32_t hdc, uint32_t obj);
+    uint32_t (*set_bk_color)(int32_t hdc, uint32_t color);
+    uint32_t (*set_text_color)(int32_t hdc, uint32_t color);
+    int32_t (*set_bk_mode)(int32_t hdc, int32_t mode);
+    int32_t (*text_out)(int32_t hdc, int32_t x, int32_t y,
+                        const char *text, int32_t len);
+} ow_text_draw_ops;
+
+int32_t ow_text_draw(uint8_t *display, uint8_t *style, const char *text,
+                     int32_t x, int32_t y, int32_t font_id,
+                     const ow_text_draw_ops *ops);
+int32_t ow_view_scale_x(int32_t index, const int32_t *slots,
+                        const uint8_t *views);
+int32_t ow_view_scale_y(int32_t index, const int32_t *slots,
+                        const uint8_t *views);
+void ow_view_dimensions(int32_t *w, int32_t *h, const int32_t *slots,
+                        const uint8_t *views);
+void ow_view_center(int32_t index, int32_t *cx, int32_t *cy,
+                    const int32_t *slots, const uint8_t *views);
+
+/* mission.c: qmix_open_wave_search (0x4D363C). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*open_wave)(int32_t session, const char *path,
+                         int32_t a3, int32_t flags);
+} ow_qmix_open_wave_ops;
+
+typedef struct {
+    const uint8_t *disabled;     /* 0x1285594 */
+    const int32_t *search_count; /* 0xFA2B6C */
+    const char *const *dirs;     /* 0xFA2B70 */
+    const int32_t *types;        /* 0xFA2BD4 */
+} ow_qmix_open_wave_globals;
+
+int32_t ow_qmix_open_wave_search(int32_t session, const char *rel_path,
+                                 int32_t a3, int32_t flags,
+                                 const ow_qmix_open_wave_globals *g,
+                                 const ow_qmix_open_wave_ops *ops);
+
+/* mission.c: pickups_draw (0x46E184). */
+typedef struct {
+    const int16_t *count_word; /* 0x7210D0 */
+    uint8_t *records;          /* 0x721158, stride 0x94 */
+} ow_pickups_draw_globals;
+
+int32_t ow_pickups_draw(uint8_t *display_obj, const ow_pickups_draw_globals *g,
+                        const ow_sound_ops *ops);
+
+/* mission.c: nuke_clear (0x4E71CC) and particles_step (0x431F88). */
+uint8_t *ow_nuke_clear(uint8_t *nuke);
+void ow_particles_step(int32_t dt, uint8_t *slots, const ow_sound_ops *ops);
+
+/* mission.c: countdown_draw (0x437238). */
+typedef struct {
+    int32_t *visible;           /* 0x65716C */
+    const int32_t *mins;        /* 0x657164 */
+    const int32_t *secs;        /* 0x657168 */
+    const char *label;          /* 0x657170 */
+    const char *fmt_countdown;  /* 0x520EB0 ("%s: %02d:%02d") */
+    uint8_t *style;             /* 0x64AF48 */
+    const uint8_t *status_flag; /* 0x64AF44 */
+    const char *status_lines;   /* 0x656DB0, 5 x 0x80 */
+    const char *status_line5_a; /* 0x657030 */
+    const char *status_line5_b; /* 0x6570B0 */
+} ow_countdown_draw_globals;
+
+void ow_countdown_draw(const ow_countdown_draw_globals *g,
+                       const ow_sound_ops *ops);
+
+/* mission.c: hud_view_project_offset (0x4ADFF4), hud_reticle (0x4ADB58),
+ * player_camera_update (0x474CC0). */
+int32_t ow_hud_view_project_offset(const int32_t *a, const int32_t *mat,
+                                   const int32_t *b, int32_t *out,
+                                   int32_t *saved_xy, const ow_sound_ops *ops);
+
+typedef struct {
+    uint8_t *packets; /* 0xF89BE8, stride 0x40 per slot */
+    uint8_t *state;   /* 0xF89C28: +0 w, +2 h, +4 cx, +8 cy, +C x0, +E x1, +10 y0, +12 y1 */
+} ow_hud_reticle_globals;
+
+void ow_hud_reticle(int32_t slot, int32_t *vec, int32_t mode,
+                    const ow_hud_reticle_globals *g, const ow_sound_ops *ops);
+
+void ow_player_camera_update(int32_t player_idx, int32_t *out_vec,
+                             uint8_t *players, const ow_sound_ops *ops);
+
+/* mission.c: player_hud_message_push (0x4740E4), hud_msg_set (0x441614),
+ * player_hud_message_tick (0x474354). */
+void ow_player_hud_message_push(uint8_t *player, const char *text,
+                                const ow_sound_ops *ops);
+
+typedef int32_t (*ow_lstrcpy_a_fn)(char *dst, const char *src);
+int32_t ow_hud_msg_set(uint8_t *hud, const char *text, int32_t line,
+                       ow_lstrcpy_a_fn lstrcpy_a);
+
+typedef struct {
+    const char *empty0; /* 0x522095 */
+    const char *empty1; /* 0x522096 */
+    const char *empty2; /* 0x522097 */
+} ow_hud_msg_tick_globals;
+
+int32_t ow_player_hud_message_tick(uint8_t *player, int32_t dt,
+                                   const ow_hud_msg_tick_globals *g,
+                                   const ow_sound_ops *ops);
+
+/* mission.c: hud_panel_bg_draw (0x43DABC) and hud_overlay_draw (0x442644). */
+void ow_hud_panel_bg_draw(uint8_t *panel, const ow_sound_ops *ops);
+
+typedef void (*ow_hud_sub_draw_fn)(uint32_t fn, uint32_t sub, uint32_t vt);
+void ow_hud_overlay_draw(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                         const ow_sound_ops *ops);
+
+/* mission.c: binding_key_code (0x4F36FC) and mission_hotkeys_poll (0x46E714). */
+uint32_t ow_binding_key_code(uint32_t action, int32_t slot,
+                             const uint8_t *bindings);
+
+typedef struct {
+    int32_t *hotkey_slot;       /* 0x748518 */
+    const int32_t *clear_gate;  /* 0x748514 */
+    const uint8_t *player_flag; /* 0x727C8B, stride 0x48E4 */
+} ow_mission_hotkeys_globals;
+
+void ow_mission_hotkeys_poll(int32_t player_idx,
+                             const ow_mission_hotkeys_globals *g,
+                             const ow_sound_ops *ops);
+
 #endif /* OWHOOK_H */

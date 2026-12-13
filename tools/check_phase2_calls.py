@@ -374,8 +374,15 @@ def check_collect(lines, counts, installed, polls, direct3d):
     for addr, name in COLLECT_ENTRIES.items():
         hits[addr] = int(one(lines, f"ENTRY {name} ").split()[2])
         require(hits[addr] >= total(addr), f"Missing collection entries for {name}")
-    for addr in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4, 0x4E0704):
+    for addr in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4):
         require(counts.get(addr) == (0, polls, 0), f"Missing nested call at {addr:06X}")
+    view_calls = counts.get(0x4E0704, (0, 0, 0))
+    if 0x4ADB58 in installed or 0x4740E4 in installed:
+        min_views = polls + (2 * polls if 0x4ADB58 in installed else 0)
+        require(view_calls[0] == 0 and view_calls[1] >= min_views and view_calls[2] == 0,
+                "Missing nested call at 4E0704")
+    else:
+        require(view_calls == (0, polls, 0), "Missing nested call at 4E0704")
     mesh = int(one(lines, "ENTRY render_mesh ").split()[2])
     require(mesh == hits[0x4D4E58] == polls and total(0x4CC630) > 0
             and hits[0x4D4E18] == total(0x4D7E70) == hits[0x4D7E70] == sprites,
@@ -1116,6 +1123,64 @@ def check_cleanup171(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+MISSION172_ENTRIES = {
+    0x431F88: "particles_step",
+    0x437238: "countdown_draw",
+    0x43DABC: "hud_panel_bg_draw",
+    0x441614: "hud_msg_set",
+    0x442644: "hud_overlay_draw",
+    0x46E184: "pickups_draw",
+    0x46E714: "mission_hotkeys_poll",
+    0x4740E4: "player_hud_message_push",
+    0x474354: "player_hud_message_tick",
+    0x474CC0: "player_camera_update",
+    0x4ADB58: "hud_reticle",
+    0x4ADFF4: "hud_view_project_offset",
+    0x4CE674: "file_size",
+    0x4D363C: "qmix_open_wave_search",
+    0x4E0610: "view_scale_x",
+    0x4E0630: "view_scale_y",
+    0x4E06D4: "view_dimensions",
+    0x4E1C8C: "view_center",
+    0x4E71CC: "nuke_clear",
+    0x4ECE34: "text_draw",
+    0x4F36FC: "binding_key_code",
+}
+MISSION172_FIXTURE_ONLY = frozenset((0x4F36FC,))
+
+
+def check_mission172(source, hooks, lines, counts):
+    """Separate batch 172 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("MISSION172", "MISSIONTEST172"))]
+    if (not rows and MISSION172_ENTRIES.keys().isdisjoint(hooks)
+            and "run172(" not in source and "MISSION172" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in MISSION172_ENTRIES.items()),
+            "Missing or mislabeled batch 172 hook")
+    require(all(token in source for token in ("run172(0);", "run172(1);",
+                                              "MISSION172 ", "MISSIONTEST172 ")),
+            "Missing batch 172 comparison driver")
+    require(len(rows) == len(MISSION172_ENTRIES) + 1
+            and rows[-1] == "MISSIONTEST172 bad=0 diff=0",
+            "Missing or different batch 172 comparison")
+    active = 0
+    for addr in MISSION172_ENTRIES:
+        record = one(rows, f"MISSION172 {addr:06X} ")
+        match = re.fullmatch(
+            r"MISSION172 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 172 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 172 hook missed adapter calls at {addr:06X}")
+        if addr not in MISSION172_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 172 calls at {addr:06X}")
+        active += live > 0
+    return (f"Mission172 matched {8 * len(MISSION172_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1270,6 +1335,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if cleanup171 is not None:
             require(ui is not None, "Missing UI driver for batch 171 build")
             result.append(cleanup171)
+        mission172 = check_mission172(source, hooks, lines, counts)
+        if mission172 is not None:
+            require(cleanup171 is not None, "Missing batch 171 driver for batch 172 build")
+            result.append(mission172)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

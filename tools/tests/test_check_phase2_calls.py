@@ -14,6 +14,7 @@ from check_phase2_calls import (
     RULE_ENTRIES, check_rules, check_opening_motion,
     UI_ENTRIES, check_ui, check_ground,
     CLEANUP171_ENTRIES, CLEANUP171_FIXTURE_ONLY, check_cleanup171,
+    MISSION172_ENTRIES, MISSION172_FIXTURE_ONLY, check_mission172,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -147,6 +148,43 @@ class Cleanup171Checks(unittest.TestCase):
             check_cleanup171("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_cleanup171(self.source, {}, self.rows, {})
+
+
+class Mission172Checks(unittest.TestCase):
+    source = "run172(0); run172(1); MISSION172 MISSIONTEST172 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in MISSION172_ENTRIES.items()}
+        self.rows = [
+            f"MISSION172 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in MISSION172_FIXTURE_ONLY)} errors=0000"
+            for a in MISSION172_ENTRIES
+        ] + ["MISSIONTEST172 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_mission172("", {}, [], {}))
+        self.assertIn(f"{8 * len(MISSION172_ENTRIES)} cases, "
+                      f"{len(MISSION172_ENTRIES) - len(MISSION172_FIXTURE_ONLY)} entries",
+                      check_mission172(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, self.hooks, self.rows, {0x4F36FC: (0, 1, 0)})
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, self.hooks, self.rows, {0x4CE674: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_mission172(self.source, self.hooks,
+                                 [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_mission172(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_mission172("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):
@@ -731,6 +769,38 @@ class CallTraceTests(unittest.TestCase):
                 check_collect([s.replace(old, new) for s in lines], counts, hooks, 2, True)
         with self.assertRaises(ValueError):
             check_collect(lines, counts, hooks - {0x4D4E58}, 2, True)
+
+    def test_collect_view_words_allows_batch172_callers(self):
+        base_counts, base_lines = self.collect_trace()
+        base_counts.update({a: (0, 2, 0) for a in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4,
+                                                   0x4E0704, 0x4CC630, 0x4D7E70, 0x4F15B4)})
+        def make(view_triple):
+            counts = base_counts | {0x4E0704: view_triple}
+            hits = {a: sum(counts.get(a, ())) for a in COLLECT_ENTRIES}
+            hits.update({0x4EFA68: 1, 0x4EFA7C: 1, 0x4F0DEC: 2, 0x4D4E18: 2})
+            lines = base_lines + [f"ENTRY {name} {hits[a]}" for a, name in COLLECT_ENTRIES.items()]
+            lines.append("ENTRY render_mesh 2")
+            return lines, counts, set(hits)
+
+        # Pre-172 rejects extra 4E0704 calls.
+        lines6, counts6, hooks = make((0, 6, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines6, counts6, hooks, 2, True)
+        # With hud_reticle (0x4ADB58) installed, requires at least 3*polls in-mission and 0 outside.
+        self.assertIn("2 blend calls", check_collect(lines6, counts6, hooks | {0x4ADB58}, 2, True))
+        lines11, counts11, _ = make((0, 11, 0))
+        self.assertIn("2 blend calls", check_collect(lines11, counts11,
+                                                     hooks | {0x4ADB58, 0x4740E4}, 2, True))
+        for bad_triple in ((0, 5, 0), (1, 6, 0), (0, 6, 1)):
+            blines, bcounts, _ = make(bad_triple)
+            with self.subTest(view=bad_triple), self.assertRaises(ValueError):
+                check_collect(blines, bcounts, hooks | {0x4ADB58}, 2, True)
+        # With only player_hud_message_push (0x4740E4) installed, requires >= polls in-mission.
+        lines4, counts4, _ = make((0, 4, 0))
+        self.assertIn("2 blend calls", check_collect(lines4, counts4, hooks | {0x4740E4}, 2, True))
+        lines1, counts1, _ = make((0, 1, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines1, counts1, hooks | {0x4740E4}, 2, True)
 
     def walk_trace(self):
         counts = {a: (0, 3, 0) for a in (0x4F31A8, 0x4F32EC, 0x433BE8, 0x433CA0,

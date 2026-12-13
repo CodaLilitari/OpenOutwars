@@ -10729,3 +10729,613 @@ int32_t ow_mission_menu_init(const ow_mission_menu_init_globals *g,
     *g->menu_y = (int32_t)((double)height * 1.5 + 52.0);
     return 0;
 }
+
+/* ---- Batch 172: mission cleanup, HUD, reticle, particles, hotkeys ---- */
+static uint16_t m172_rd16(const uint8_t *p, size_t off)
+{
+    uint16_t v;
+    memcpy(&v, p + off, sizeof v);
+    return v;
+}
+
+static void m172_wr16(uint8_t *p, size_t off, uint16_t v)
+{
+    memcpy(p + off, &v, sizeof v);
+}
+
+/* qmix_open_wave_search (0x4D363C). */
+int32_t ow_qmix_open_wave_search(int32_t session, const char *rel_path,
+                                 int32_t a3, int32_t flags,
+                                 const ow_qmix_open_wave_globals *g,
+                                 const ow_qmix_open_wave_ops *ops)
+{
+    char buf[0x12C];
+    int32_t i;
+    if (*g->disabled != 0 || session == 0)
+        return 0;
+    if (*g->search_count <= 0)
+        return 0;
+    for (i = 0; i < *g->search_count; i++) {
+        if (g->types[i] != 5) {
+            ow_cb_args a;
+            int32_t wave;
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)buf;
+            a.edx = 0x12C;
+            a.ebx = (int32_t)(uintptr_t)g->dirs[i];
+            a.ecx = (int32_t)(uintptr_t)rel_path;
+            (void)ops->call_regs(0x4CEC10u, &a);
+            wave = ops->open_wave(session, buf, a3, flags);
+            if (wave != 0)
+                return wave;
+        }
+    }
+    return 0;
+}
+
+/* pickups_draw (0x46E184). */
+int32_t ow_pickups_draw(uint8_t *display_obj, const ow_pickups_draw_globals *g,
+                        const ow_sound_ops *ops)
+{
+    uint8_t *node = (uint8_t *)(uintptr_t)(uint32_t)snd_call(
+        ops, 0x4CC834u, 0, 0, 0);
+    const int32_t *voff = (const int32_t *)(uintptr_t)(uint32_t)snd_call(
+        ops, 0x4E1D00u, 0, 0, 0);
+    int32_t neg_off[3];
+    uint8_t *mat_a = node + 0x54;
+    uint8_t *mat_b = node + 0x84;
+    int32_t i;
+
+    neg_off[0] = -voff[0];
+    neg_off[1] = -voff[1];
+    neg_off[2] = -voff[2];
+
+    for (i = 0; ; i++) {
+        int32_t count = (int32_t)(*g->count_word);
+        uint8_t *rec;
+        int32_t delta[3], t1[3], t2[3];
+        int32_t neg_r;
+        if (i >= count)
+            return count;
+        rec = g->records + (size_t)i * 0x94u;
+        if (rec[0x90] == 0 || rec[0x91] != 0)
+            continue;
+        if (snd_call(ops, 0x4C68B8u, (int32_t)(uintptr_t)neg_off,
+                     (int32_t)(uintptr_t)rec, 0)
+            > (int32_t)m171_rd32(rec, 0x0Cu))
+            continue;
+        delta[0] = voff[0] + (int32_t)m171_rd32(rec, 0u);
+        delta[1] = voff[1] + (int32_t)m171_rd32(rec, 4u);
+        delta[2] = voff[2] + (int32_t)m171_rd32(rec, 8u);
+        (void)snd_call(ops, 0x4C6684u, (int32_t)(uintptr_t)mat_a,
+                       (int32_t)(uintptr_t)delta, (int32_t)(uintptr_t)t1);
+        neg_r = -(int32_t)m171_rd32(rec, 0x10u);
+        if (neg_r > t1[0] || neg_r > t1[1] || neg_r > t1[2])
+            continue;
+        (void)snd_call(ops, 0x4C6684u, (int32_t)(uintptr_t)mat_b,
+                       (int32_t)(uintptr_t)delta, (int32_t)(uintptr_t)t2);
+        neg_r = -(int32_t)m171_rd32(rec, 0x10u);
+        if (neg_r > t2[0] || neg_r > t2[1])
+            continue;
+        (void)snd_call(ops, 0x4D4E18u, (int32_t)(uintptr_t)display_obj,
+                       (int32_t)(uintptr_t)(rec + 0x18), 0);
+    }
+}
+
+/* nuke_clear (0x4E71CC). */
+uint8_t *ow_nuke_clear(uint8_t *nuke)
+{
+    m171_wr32(nuke, 0x50u, 0u);
+    m171_wr32(nuke, 4u, 0u);
+    return nuke;
+}
+
+/* particles_step (0x431F88). */
+void ow_particles_step(int32_t dt, uint8_t *slots, const ow_sound_ops *ops)
+{
+    int i;
+    for (i = 0; i < 100; i++) {
+        uint8_t *p = slots + (size_t)i * 0x30u;
+        const uint8_t *kind;
+        int32_t dx, dy, dz;
+        if (p[0] == 0)
+            continue;
+        kind = (const uint8_t *)(uintptr_t)m171_rd32(p, 0x0Cu);
+        p[9] = (uint8_t)(p[9] + (uint8_t)dt);
+        if (p[9] > kind[0x0E]) {
+            int32_t step = (int32_t)kind[0x0E];
+            int32_t rem;
+            uint8_t *nuke;
+            p[0x0A] = (uint8_t)(p[0x0A] + 1u);
+            m172_wr16(p, 4u, (uint16_t)(m172_rd16(p, 4u) + m172_rd16(p, 6u)));
+            rem = (int32_t)p[9] - step;
+            p[9] = (uint8_t)(rem >= step - 1 ? step - 1 : rem);
+            nuke = (uint8_t *)(uintptr_t)m171_rd32(p, 0x2Cu);
+            if (nuke != NULL) {
+                if ((int8_t)p[0x0A] < 3) {
+                    int32_t lvl = (int32_t)m171_rd32(nuke, 0x48u);
+                    if (lvl < 0x1E)
+                        (void)snd_call(ops, 0x4E723Cu,
+                                       (int32_t)(uintptr_t)nuke, lvl + 2, 0);
+                } else {
+                    int32_t lvl = (int32_t)m171_rd32(nuke, 0x48u);
+                    if (lvl > 0x0E) {
+                        (void)snd_call(ops, 0x4E723Cu,
+                                       (int32_t)(uintptr_t)nuke, lvl - 2, 0);
+                    } else {
+                        (void)snd_call(ops, 0x4E71CCu,
+                                       (int32_t)(uintptr_t)nuke, 0, 0);
+                        m171_wr32(p, 0x2Cu, 0u);
+                    }
+                }
+            }
+            if ((int32_t)(int8_t)p[0x0A] >= (int32_t)(uint8_t)kind[0x0D]) {
+                if (p[8] > 0) {
+                    p[0x0A] = 0;
+                    p[8] = (uint8_t)(p[8] - 1u);
+                } else {
+                    nuke = (uint8_t *)(uintptr_t)m171_rd32(p, 0x2Cu);
+                    if (nuke != NULL)
+                        (void)snd_call(ops, 0x4E71CCu,
+                                       (int32_t)(uintptr_t)nuke, 0, 0);
+                    p[0] = 0;
+                }
+            }
+        }
+        dx = (int32_t)((uint32_t)m171_rd32(p, 0x1Cu) * (uint32_t)dt) / 2;
+        dy = (int32_t)((uint32_t)m171_rd32(p, 0x20u) * (uint32_t)dt) / 2;
+        dz = (int32_t)((uint32_t)m171_rd32(p, 0x24u) * (uint32_t)dt) / 2;
+        m171_wr32(p, 0x10u, (uint32_t)((int32_t)m171_rd32(p, 0x10u) + dx));
+        m171_wr32(p, 0x14u, (uint32_t)((int32_t)m171_rd32(p, 0x14u) + dy));
+        m171_wr32(p, 0x18u, (uint32_t)((int32_t)m171_rd32(p, 0x18u) + dz));
+    }
+}
+
+/* countdown_draw (0x437238). */
+void ow_countdown_draw(const ow_countdown_draw_globals *g,
+                       const ow_sound_ops *ops)
+{
+    ow_cb_args a;
+    if (*g->visible != 0) {
+        char buf[0x40];
+        int32_t h, y;
+        memset(&a, 0, sizeof a);
+        a.stack[0] = (int32_t)(uintptr_t)buf;
+        a.stack[1] = (int32_t)(uintptr_t)g->fmt_countdown;
+        a.stack[2] = (int32_t)(uintptr_t)g->label;
+        a.stack[3] = *g->mins;
+        a.stack[4] = *g->secs;
+        (void)ops->call_regs(0x4EE38Au, &a);
+        (void)snd_call(ops, 0x4E72C8u, 0, 0, 0);
+        h = snd_call(ops, 0x4E72D4u, 0, 0, 0);
+        y = (int32_t)((double)h * 0.6875);
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)g->style;
+        a.edx = (int32_t)(uintptr_t)buf;
+        a.ebx = 11;
+        a.ecx = y;
+        a.stack[0] = 1;
+        (void)ops->call_regs(0x4ECE34u, &a);
+        *g->visible = 0;
+    }
+    if (*g->status_flag != 0) {
+        int i;
+        const char *last;
+        for (i = 0; i < 5; i++) {
+            memset(&a, 0, sizeof a);
+            a.eax = (int32_t)(uintptr_t)g->style;
+            a.edx = (int32_t)(uintptr_t)(g->status_lines + (size_t)i * 0x80u);
+            a.ebx = 0x28;
+            a.ecx = 0x3C + i * 0x14;
+            a.stack[0] = 1;
+            (void)ops->call_regs(0x4ECE34u, &a);
+        }
+        last = ((int8_t)*g->status_flag == 1) ? g->status_line5_a
+                                              : g->status_line5_b;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)g->style;
+        a.edx = (int32_t)(uintptr_t)last;
+        a.ebx = 0x28;
+        a.ecx = 0xA0;
+        a.stack[0] = 1;
+        (void)ops->call_regs(0x4ECE34u, &a);
+    }
+}
+
+/* hud_view_project_offset (0x4ADFF4). */
+int32_t ow_hud_view_project_offset(const int32_t *a, const int32_t *mat,
+                                   const int32_t *b, int32_t *out,
+                                   int32_t *saved_xy, const ow_sound_ops *ops)
+{
+    int32_t sum[3];
+    sum[0] = b[0] + a[0];
+    sum[1] = b[1] + a[1];
+    sum[2] = b[2] + a[2];
+    (void)snd_call(ops, 0x4C6610u, (int32_t)(uintptr_t)mat,
+                   (int32_t)(uintptr_t)sum, (int32_t)(uintptr_t)out);
+    saved_xy[0] = out[0];
+    saved_xy[1] = out[1];
+    return out[1];
+}
+
+/* hud_reticle (0x4ADB58). */
+void ow_hud_reticle(int32_t slot, int32_t *vec, int32_t mode,
+                    const ow_hud_reticle_globals *g, const ow_sound_ops *ops)
+{
+    uint8_t *dst = g->packets + ((size_t)slot << 6);
+    int16_t sx = (int16_t)snd_call(ops, 0x4E0610u, 0, 0, 0);
+    int16_t sy = (int16_t)snd_call(ops, 0x4E0630u, 0, 0, 0);
+    const uint8_t *vw = (const uint8_t *)(uintptr_t)(uint32_t)snd_call(
+        ops, 0x4E0704u, 0, 0, 0);
+    int16_t x0 = (int16_t)m172_rd16(vw, 0u);
+    int16_t y0 = (int16_t)m172_rd16(vw, 2u);
+    int16_t w_in = (int16_t)m172_rd16(vw, 4u);
+    int16_t h_in = (int16_t)m172_rd16(vw, 6u);
+    int16_t x_max = (int16_t)(x0 + w_in - 1);
+    int16_t y_max = (int16_t)(y0 + h_in - 1);
+    int16_t w = (int16_t)(x_max - x0 + 1);
+    int16_t h = (int16_t)(y_max - y0 + 1);
+    int32_t cx, cy, h_now, outer, inner, px, py;
+
+    m172_wr16(g->state, 0x0Eu, (uint16_t)x_max);
+    m172_wr16(g->state, 0x12u, (uint16_t)y_max);
+    m172_wr16(g->state, 0x00u, (uint16_t)w);
+    m172_wr16(g->state, 0x02u, (uint16_t)h);
+    cx = (int32_t)(int16_t)((int32_t)w / 2 + (int32_t)x0);
+    cy = (int32_t)(int16_t)((int32_t)h / 2 + (int32_t)y0);
+    m171_wr32(g->state, 0x04u, (uint32_t)cx);
+    m172_wr16(g->state, 0x0Cu, (uint16_t)x0);
+    m171_wr32(g->state, 0x08u, (uint32_t)cy);
+    m172_wr16(g->state, 0x10u, (uint16_t)y0);
+    (void)snd_call(ops, 0x4E1C8Cu, 0, (int32_t)(uintptr_t)(g->state + 4),
+                   (int32_t)(uintptr_t)(g->state + 8));
+
+    if (vec[2] < 0)
+        vec[2] = -vec[2];
+    if (vec[2] == 0)
+        vec[2] = 50;
+
+    vec[0] = ((int32_t)sx * vec[0]) / vec[2]
+             + (int32_t)m171_rd32(g->state, 4u);
+    vec[1] = ((int32_t)sy * vec[1]) / vec[2]
+             + (int32_t)m171_rd32(g->state, 8u);
+
+    h_now = (int32_t)(int16_t)m172_rd16(g->state, 2u);
+    outer = h_now / 60;
+    inner = h_now / 120;
+    px = (int32_t)(int16_t)vec[0];
+    py = (int32_t)(int16_t)vec[1];
+
+    m172_wr16(dst, 0x08u, (uint16_t)(px - outer));
+    m172_wr16(dst, 0x0Au, (uint16_t)(py - outer));
+    m172_wr16(dst, 0x0Cu, (uint16_t)(px - inner));
+    m172_wr16(dst, 0x0Eu, (uint16_t)(py - inner));
+
+    m172_wr16(dst, 0x18u, (uint16_t)(px + outer));
+    m172_wr16(dst, 0x1Au, (uint16_t)(py - outer));
+    m172_wr16(dst, 0x1Cu, (uint16_t)(px + inner));
+    m172_wr16(dst, 0x1Eu, (uint16_t)(py - inner));
+
+    m172_wr16(dst, 0x28u, (uint16_t)(px + outer));
+    m172_wr16(dst, 0x2Au, (uint16_t)(py + outer));
+    m172_wr16(dst, 0x2Cu, (uint16_t)(px + inner));
+    m172_wr16(dst, 0x2Eu, (uint16_t)(py + inner));
+
+    m172_wr16(dst, 0x38u, (uint16_t)(px - outer));
+    m172_wr16(dst, 0x3Au, (uint16_t)(py + outer));
+    m172_wr16(dst, 0x3Cu, (uint16_t)(px - inner));
+    m172_wr16(dst, 0x3Eu, (uint16_t)(py + inner));
+
+    if ((int8_t)(mode & 0xFF) != -1) {
+        int k;
+        if ((uint8_t)(mode & 0xFF) == 0) {
+            for (k = 0; k < 4; k++) {
+                dst[k * 0x10 + 4] = 0;
+                dst[k * 0x10 + 5] = 0xF8u;
+                dst[k * 0x10 + 6] = 0;
+            }
+        } else {
+            for (k = 0; k < 4; k++) {
+                dst[k * 0x10 + 4] = 0xF8u;
+                dst[k * 0x10 + 5] = 0;
+                dst[k * 0x10 + 6] = 0;
+            }
+        }
+    }
+}
+
+/* player_camera_update (0x474CC0). Inlines 4-byte leaf 0x48257C (player+0x24). */
+void ow_player_camera_update(int32_t player_idx, int32_t *out_vec,
+                             uint8_t *players, const ow_sound_ops *ops)
+{
+    uint8_t *player = players + (size_t)player_idx * 0x48E4u;
+    int32_t mat[12];
+    int32_t fwd[3];
+    int32_t target[3];
+    int32_t basis, voff;
+    ow_cb_args a;
+
+    (void)snd_call(ops, 0x4C5DB0u, (int32_t)(uintptr_t)(player + 0x2AC),
+                   (int32_t)(uintptr_t)mat, 0);
+    fwd[0] = 0;
+    fwd[1] = 0x7D00;
+    fwd[2] = 0;
+    (void)snd_call(ops, 0x4C6684u, (int32_t)(uintptr_t)mat,
+                   (int32_t)(uintptr_t)fwd, (int32_t)(uintptr_t)target);
+    target[0] += (int32_t)m171_rd32(player, 0x24u);
+    target[1] += (int32_t)m171_rd32(player, 0x28u);
+    target[2] += (int32_t)m171_rd32(player, 0x2Cu);
+
+    basis = snd_call(ops, 0x4E1D20u, 0, 0, 0);
+    voff = snd_call(ops, 0x4E1D00u, 0, 0, 0);
+
+    memset(&a, 0, sizeof a);
+    a.eax = voff;
+    a.edx = basis;
+    a.ebx = (int32_t)(uintptr_t)target;
+    a.ecx = (int32_t)(uintptr_t)out_vec;
+    (void)ops->call_regs(0x4ADFF4u, &a);
+
+    (void)snd_call(ops, 0x4ADB58u, 0, (int32_t)(uintptr_t)out_vec, -1);
+}
+
+/* player_hud_message_push (0x4740E4). */
+static void hud172_enqueue_str(uint8_t *player, const char *src)
+{
+    int32_t widx = (int32_t)m171_rd32(player, 0x48DCu);
+    uint8_t *slot = player + 0x4654u + (size_t)widx * 0x50u;
+    int32_t count;
+
+    strcpy((char *)slot, src);
+    widx = (int32_t)m171_rd32(player, 0x48DCu);
+    slot = player + 0x4654u + (size_t)widx * 0x50u;
+    count = (int32_t)m171_rd32(player, 0x48D8u);
+    m171_wr32(player, 0x4634u + (size_t)count * 4u, (uint32_t)(uintptr_t)slot);
+    if (count == 0)
+        m171_wr32(player, 0x48D4u, 0u);
+    widx++;
+    count++;
+    m171_wr32(player, 0x48DCu, (uint32_t)(widx >= 8 ? 0 : widx));
+    m171_wr32(player, 0x48D8u, (uint32_t)count);
+}
+
+void ow_player_hud_message_push(uint8_t *player, const char *text,
+                                const ow_sound_ops *ops)
+{
+    char buf[0xA0];
+    int32_t count;
+    size_t len;
+    int need_wrap = 0;
+
+    memset(buf, 0, sizeof buf);
+    (void)snd_call(ops, 0x5000D6u, (int32_t)(uintptr_t)buf,
+                   (int32_t)(uintptr_t)text, 0x9C);
+
+    count = (int32_t)m171_rd32(player, 0x48D8u);
+    if (count == 8)
+        return;
+    if (count > 0) {
+        uint32_t tail = m171_rd32(player, 0x4634u + (size_t)(count - 1) * 4u);
+        if (snd_call(ops, 0x4CEF20u, (int32_t)(uintptr_t)buf,
+                     (int32_t)tail, 0) == 0)
+            return;
+    }
+
+    len = strlen(buf);
+    if (len > 0x4Eu) {
+        need_wrap = 1;
+    } else if (len > 0x28u) {
+        const uint8_t *vw = (const uint8_t *)(uintptr_t)(uint32_t)snd_call(
+            ops, 0x4E0704u, 0, 0, 0);
+        if ((int16_t)m172_rd16(vw, 4u) < 0x200)
+            need_wrap = 1;
+    }
+
+    if (need_wrap) {
+        size_t half = (len + 1u) >> 1;
+        const char *p;
+        size_t first_len;
+        int32_t widx;
+        uint8_t *slot;
+        if ((int32_t)half > 0x4E)
+            return;
+        p = strchr(buf + half, ' ');
+        if (p == NULL || *p == '\0' || (int32_t)(p - buf) > 0x4E)
+            p = buf + half;
+        first_len = (size_t)(p - buf);
+        widx = (int32_t)m171_rd32(player, 0x48DCu);
+        slot = player + 0x4654u + (size_t)widx * 0x50u;
+        (void)snd_call(ops, 0x5000D6u, (int32_t)(uintptr_t)slot,
+                       (int32_t)(uintptr_t)buf, (int32_t)first_len);
+        slot[first_len] = '\0';
+        count = (int32_t)m171_rd32(player, 0x48D8u);
+        m171_wr32(player, 0x4634u + (size_t)count * 4u,
+                  (uint32_t)(uintptr_t)slot);
+        if (count == 0)
+            m171_wr32(player, 0x48D4u, 0u);
+        widx++;
+        count++;
+        m171_wr32(player, 0x48DCu, (uint32_t)(widx >= 8 ? 0 : widx));
+        m171_wr32(player, 0x48D8u, (uint32_t)count);
+        if (count == 8)
+            return;
+        if (*p == ' ')
+            p++;
+        hud172_enqueue_str(player, p);
+    } else {
+        hud172_enqueue_str(player, buf);
+    }
+}
+
+/* hud_msg_set (0x441614). */
+int32_t ow_hud_msg_set(uint8_t *hud, const char *text, int32_t line,
+                       ow_lstrcpy_a_fn lstrcpy_a)
+{
+    uint8_t *dst;
+    if (line == 0)
+        dst = hud + 0x1AC4u;
+    else if (line == 1)
+        dst = hud + 0x1CC8u;
+    else if (line == 2)
+        dst = hud + 0x1ECCu;
+    else
+        return (int32_t)(uintptr_t)text;
+    if (text == NULL)
+        return 0;
+    return lstrcpy_a((char *)dst, text);
+}
+
+/* player_hud_message_tick (0x474354). */
+int32_t ow_player_hud_message_tick(uint8_t *player, int32_t dt,
+                                   const ow_hud_msg_tick_globals *g,
+                                   const ow_sound_ops *ops)
+{
+    uint8_t *hud = player + 0x56Cu;
+    int32_t count = (int32_t)m171_rd32(player, 0x48D8u);
+    int32_t timer;
+
+    if (count == 0)
+        return snd_call(ops, 0x441614u, (int32_t)(uintptr_t)hud,
+                        (int32_t)(uintptr_t)g->empty0, 0);
+
+    timer = (int32_t)m171_rd32(player, 0x48D4u) + (int32_t)(int16_t)dt;
+    m171_wr32(player, 0x48D4u, (uint32_t)timer);
+    if (timer > 0xF0) {
+        int i;
+        for (i = 0; i < 7; i++)
+            m171_wr32(player, 0x4634u + (size_t)i * 4u,
+                      m171_rd32(player, 0x4638u + (size_t)i * 4u));
+        m171_wr32(player, 0x48D4u, 0u);
+        m171_wr32(player, 0x48D8u,
+                  (uint32_t)((int32_t)m171_rd32(player, 0x48D8u) - 1));
+    }
+
+    (void)snd_call(ops, 0x441614u, (int32_t)(uintptr_t)hud,
+                   (int32_t)m171_rd32(player, 0x4634u), 0);
+    count = (int32_t)m171_rd32(player, 0x48D8u);
+    (void)snd_call(ops, 0x441614u, (int32_t)(uintptr_t)hud,
+                   count > 1 ? (int32_t)m171_rd32(player, 0x4638u)
+                             : (int32_t)(uintptr_t)g->empty1, 1);
+    count = (int32_t)m171_rd32(player, 0x48D8u);
+    return snd_call(ops, 0x441614u, (int32_t)(uintptr_t)hud,
+                    count > 2 ? (int32_t)m171_rd32(player, 0x463Cu)
+                              : (int32_t)(uintptr_t)g->empty2, 2);
+}
+
+/* hud_panel_bg_draw (0x43DABC). */
+void ow_hud_panel_bg_draw(uint8_t *panel, const ow_sound_ops *ops)
+{
+    int32_t vw = 0, vh = 0;
+    int32_t p1e, p20, p24, p26;
+    int32_t x0, y0, x1, y1, y2;
+    uint8_t pkt_a[24], pkt_b[24];
+
+    if (m171_rd32(panel, 0x1F8u) != 0u && m171_rd32(panel, 0x1FCu) == 0u)
+        return;
+
+    (void)snd_call(ops, 0x4E06D4u, (int32_t)(uintptr_t)&vw,
+                   (int32_t)(uintptr_t)&vh, 0);
+
+    p1e = (int32_t)(int16_t)m172_rd16(panel, 0x1Eu);
+    p20 = (int32_t)(int16_t)m172_rd16(panel, 0x20u);
+    p24 = (int32_t)(int16_t)m172_rd16(panel, 0x24u);
+    p26 = (int32_t)(int16_t)m172_rd16(panel, 0x26u);
+
+    x0 = (p1e * vw) / 640;
+    y0 = (p20 * vh) / 480 - 1;
+    x1 = (p24 * vw) / 640;
+    y1 = (p26 * vh) / 480;
+    y2 = ((p20 + 3) * vh) / 480;
+
+    memset(pkt_a, 0, sizeof pkt_a);
+    memset(pkt_b, 0, sizeof pkt_b);
+
+    pkt_a[4] = 0;
+    pkt_a[5] = 0x22u;
+    pkt_a[6] = 0;
+    pkt_a[7] = 0x28u;
+    m172_wr16(pkt_a, 0x08u, (uint16_t)x0);
+    m172_wr16(pkt_a, 0x0Au, (uint16_t)y0);
+    m172_wr16(pkt_a, 0x0Cu, (uint16_t)x1);
+    m172_wr16(pkt_a, 0x0Eu, (uint16_t)y0);
+    m172_wr16(pkt_a, 0x10u, (uint16_t)x0);
+    m172_wr16(pkt_a, 0x12u, (uint16_t)y1);
+    m172_wr16(pkt_a, 0x14u, (uint16_t)x1);
+    m172_wr16(pkt_a, 0x16u, (uint16_t)y2);
+
+    pkt_b[4] = 0;
+    pkt_b[5] = 0x29u;
+    pkt_b[6] = 0;
+    pkt_b[7] = 0x28u;
+    m172_wr16(pkt_b, 0x08u, (uint16_t)x0);
+    m172_wr16(pkt_b, 0x0Au, (uint16_t)y0);
+    m172_wr16(pkt_b, 0x0Cu, (uint16_t)x1);
+    m172_wr16(pkt_b, 0x0Eu, (uint16_t)y0);
+    m172_wr16(pkt_b, 0x10u, (uint16_t)x0);
+    m172_wr16(pkt_b, 0x12u, (uint16_t)y1);
+    m172_wr16(pkt_b, 0x14u, (uint16_t)x1);
+    m172_wr16(pkt_b, 0x16u, (uint16_t)y1);
+
+    if ((snd_call(ops, 0x4E729Cu, 0, 0, 0) & 0xFF) == 0) {
+        (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt_a, 0, 0);
+        (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt_b, 0, 0);
+    } else {
+        (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt_b, 0, 0);
+        (void)snd_call(ops, 0x4F32C4u, (int32_t)(uintptr_t)pkt_a, 0, 0);
+    }
+}
+
+/* hud_overlay_draw (0x442644). */
+void ow_hud_overlay_draw(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                         const ow_sound_ops *ops)
+{
+    int i;
+    if ((int8_t)hud[1] != 1)
+        return;
+    for (i = 0; i < 5; i++) {
+        uint8_t *sub = hud + 0x16E4u + (size_t)i * 0x40u;
+        uint32_t vt = m171_rd32(sub, 0x10u);
+        uint32_t fn = m171_rd32((const uint8_t *)(uintptr_t)vt, 0x0Cu);
+        call_sub(fn, (uint32_t)(uintptr_t)sub, vt);
+    }
+    for (i = 0; i < 6; i++) {
+        m171_wr32(hud, 0x24C8u + (size_t)i * 0x5Cu + 0x58u, 4u);
+        m171_wr32(hud, 0x26F0u + (size_t)(i + 1) * 0x204u - 8u, 4u);
+    }
+    (void)snd_call(ops, 0x43DABCu, (int32_t)(uintptr_t)(hud + 0x20A8u), 0, 0);
+    m171_wr32(hud, 0x22A4u, 4u);
+}
+
+/* binding_key_code (0x4F36FC). */
+uint32_t ow_binding_key_code(uint32_t action, int32_t slot,
+                             const uint8_t *bindings)
+{
+    return (uint32_t)bindings[slot + (int32_t)(action & 0xFFu) * 2];
+}
+
+/* mission_hotkeys_poll (0x46E714). */
+void ow_mission_hotkeys_poll(int32_t player_idx,
+                             const ow_mission_hotkeys_globals *g,
+                             const ow_sound_ops *ops)
+{
+    static const int32_t map[6][2] = {
+        {0x67, 1}, {0x68, 2}, {0x6B, 3},
+        {0x6A, 4}, {0x6C, 5}, {0x69, 6}
+    };
+    int i;
+    *g->hotkey_slot = 0;
+    for (i = 0; i < 6; i++) {
+        int32_t bind = map[i][0];
+        if ((snd_call(ops, 0x4CDC84u, bind, 0, 0) & 0xFF) != 0) {
+            *g->hotkey_slot = map[i][1];
+            if (g->player_flag[(size_t)player_idx * 0x48E4u] != 0
+                || *g->clear_gate != 0) {
+                int32_t k0 = snd_call(ops, 0x4F36FCu, bind, 0, 0) & 0xFF;
+                int32_t k1;
+                (void)snd_call(ops, 0x4DD0ACu, k0, 1, 0);
+                k1 = snd_call(ops, 0x4F36FCu, bind, 1, 0) & 0xFF;
+                (void)snd_call(ops, 0x4DD0ACu, k1, 0, 0);
+            }
+        }
+    }
+}

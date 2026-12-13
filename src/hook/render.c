@@ -6791,3 +6791,117 @@ int32_t ow_font_text_height(uint8_t *display, const char *text,
     (void)ops->call_regs(0x4EFA7Cu, &a);
     return size[1];
 }
+
+/* Batch 172: text_draw (0x4ECE34) and pure view getters (0x4E0610, 0x4E0630,
+ * 0x4E06D4, 0x4E1C8C). */
+static uint32_t r172_rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, sizeof v);
+    return v;
+}
+
+static void r172_wr32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, sizeof v);
+}
+
+int32_t ow_text_draw(uint8_t *display, uint8_t *style, const char *text,
+                     int32_t x, int32_t y, int32_t font_id,
+                     const ow_text_draw_ops *ops)
+{
+    ow_cb_args a;
+    int32_t hdc = 0;
+    int32_t len, ret;
+    uint8_t *slot;
+    uint32_t bg, fg;
+
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)display;
+    a.edx = (int32_t)(uintptr_t)&hdc;
+    a.ebx = 0;
+    (void)ops->call_regs(0x4EFA68u, &a);
+
+    len = ops->strlen_a(text);
+    if (font_id == -1) {
+        slot = style + 0x40;
+    } else {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(int8_t)(font_id & 0xFF);
+        slot = (uint8_t *)(uintptr_t)(uint32_t)ops->call_regs(0x48D85Cu, &a);
+    }
+
+    if (slot != NULL)
+        r172_wr32(style, 0x44, ops->select_object(hdc, r172_rd32(slot, 0)));
+
+    if (r172_rd32(style, 0x38) != 0u) {
+        int32_t off = (int32_t)r172_rd32(style, 0x3C);
+        bg = (uint32_t)style[0x0C]
+             | ((uint32_t)style[0x10] << 8)
+             | ((uint32_t)style[0x14] << 16);
+        fg = (uint32_t)style[0x18]
+             | ((uint32_t)style[0x1C] << 8)
+             | ((uint32_t)style[0x20] << 16);
+        (void)ops->set_bk_color(hdc, bg);
+        (void)ops->set_text_color(hdc, fg);
+        (void)ops->set_bk_mode(hdc, (int32_t)r172_rd32(style, 0x24));
+        (void)ops->text_out(hdc, x + off, y + off, text, len);
+    }
+
+    bg = (uint32_t)style[0x0C]
+         | ((uint32_t)style[0x10] << 8)
+         | ((uint32_t)style[0x14] << 16);
+    fg = (uint32_t)style[0x00]
+         | ((uint32_t)style[0x04] << 8)
+         | ((uint32_t)style[0x08] << 16);
+    (void)ops->set_bk_color(hdc, bg);
+    (void)ops->set_text_color(hdc, fg);
+    (void)ops->set_bk_mode(hdc, (int32_t)r172_rd32(style, 0x24));
+    ret = ops->text_out(hdc, x, y, text, len);
+
+    if (slot != NULL)
+        (void)ops->select_object(hdc, r172_rd32(style, 0x44));
+
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)display;
+    a.edx = hdc;
+    a.ebx = 0;
+    (void)ops->call_regs(0x4EFA7Cu, &a);
+    return ret;
+}
+
+int32_t ow_view_scale_x(int32_t index, const int32_t *slots,
+                        const uint8_t *views)
+{
+    int32_t slot = slots[index];
+    return (int32_t)r172_rd32(views + (size_t)slot * 0x94u, 0u);
+}
+
+int32_t ow_view_scale_y(int32_t index, const int32_t *slots,
+                        const uint8_t *views)
+{
+    int32_t slot = slots[index];
+    return (int32_t)r172_rd32(views + (size_t)slot * 0x94u, 4u);
+}
+
+void ow_view_dimensions(int32_t *w, int32_t *h, const int32_t *slots,
+                        const uint8_t *views)
+{
+    int32_t slot = slots[0];
+    const uint8_t *view = views + (size_t)slot * 0x94u;
+    *w = (int32_t)r172_rd32(view, 8u);
+    *h = (int32_t)r172_rd32(view, 0x0Cu);
+}
+
+void ow_view_center(int32_t index, int32_t *cx, int32_t *cy,
+                    const int32_t *slots, const uint8_t *views)
+{
+    int32_t slot = slots[index];
+    const uint8_t *view = views + (size_t)slot * 0x94u;
+    *cx = (int32_t)r172_rd32(view, 0x10u) / 2
+          + (int32_t)r172_rd32(view, 0x18u);
+    slot = slots[index];
+    view = views + (size_t)slot * 0x94u;
+    *cy = (int32_t)r172_rd32(view, 0x14u) / 2
+          + (int32_t)r172_rd32(view, 0x1Cu);
+}

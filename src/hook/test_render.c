@@ -6380,6 +6380,204 @@ static void disp171_cases(void)
     expect_i("fh171 released dc", fh171_dc, 0x4321);
 }
 
+/* Batch 172: text_draw (0x4ECE34) and pure view getters (0x4E0610, 0x4E0630,
+ * 0x4E06D4, 0x4E1C8C). */
+static int td172_getdc_n, td172_reldc_n, td172_font_n, td172_sel_n, td172_out_n;
+static int32_t td172_font_arg, td172_reldc_ebx;
+static uint32_t td172_slot_val, td172_sel_args[4], td172_bk_cols[4], td172_fg_cols[4];
+static int32_t td172_bk_modes[4], td172_out_x[4], td172_out_y[4], td172_out_len[4];
+static int td172_font_null;
+
+static int32_t td172_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4EFA68u) {
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->edx;
+        *out = 0x5555;
+        td172_getdc_n++;
+        return 0;
+    }
+    if (va == 0x48D85Cu) {
+        td172_font_n++;
+        td172_font_arg = a->eax;
+        return td172_font_null ? 0 : (int32_t)(uintptr_t)&td172_slot_val;
+    }
+    if (va == 0x4EFA7Cu) {
+        td172_reldc_n++;
+        td172_reldc_ebx = a->ebx;
+        return 0;
+    }
+    return 0;
+}
+
+static int32_t td172_strlen(const char *s)
+{
+    return (int32_t)strlen(s);
+}
+
+static uint32_t td172_select(int32_t hdc, uint32_t obj)
+{
+    (void)hdc;
+    if (td172_sel_n < 4)
+        td172_sel_args[td172_sel_n] = obj;
+    td172_sel_n++;
+    return 0x99990000u + (uint32_t)td172_sel_n;
+}
+
+static uint32_t td172_set_bk(int32_t hdc, uint32_t col)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_bk_cols[td172_out_n] = col;
+    return 0;
+}
+
+static uint32_t td172_set_fg(int32_t hdc, uint32_t col)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_fg_cols[td172_out_n] = col;
+    return 0;
+}
+
+static int32_t td172_set_mode(int32_t hdc, int32_t mode)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_bk_modes[td172_out_n] = mode;
+    return 0;
+}
+
+static int32_t td172_text_out(int32_t hdc, int32_t x, int32_t y,
+                              const char *text, int32_t len)
+{
+    (void)hdc;
+    (void)text;
+    if (td172_out_n < 4) {
+        td172_out_x[td172_out_n] = x;
+        td172_out_y[td172_out_n] = y;
+        td172_out_len[td172_out_n] = len;
+    }
+    td172_out_n++;
+    return td172_out_n == 1 ? 7 : 13;
+}
+
+static const ow_text_draw_ops td172_ops = {
+    td172_call_regs, td172_strlen, td172_select, td172_set_bk,
+    td172_set_fg, td172_set_mode, td172_text_out
+};
+
+static void td172_reset(void)
+{
+    td172_getdc_n = td172_reldc_n = td172_font_n = td172_sel_n = td172_out_n = 0;
+    td172_font_arg = 0;
+    td172_reldc_ebx = -1;
+    td172_font_null = 0;
+    memset(td172_sel_args, 0, sizeof td172_sel_args);
+    memset(td172_bk_cols, 0, sizeof td172_bk_cols);
+    memset(td172_fg_cols, 0, sizeof td172_fg_cols);
+    memset(td172_bk_modes, 0, sizeof td172_bk_modes);
+}
+
+static void disp172_cases(void)
+{
+    uint8_t disp[16];
+    uint8_t style[0x50];
+    uint8_t views[3 * 0x94];
+    int32_t slots[4];
+    int32_t w = 0, h = 0, cx = 0, cy = 0;
+    uint32_t v;
+
+    memset(disp, 0, sizeof disp);
+    memset(style, 0, sizeof style);
+    style[0x00] = 10; style[0x04] = 20; style[0x08] = 30;
+    style[0x0C] = 1;  style[0x10] = 2;  style[0x14] = 3;
+    style[0x18] = 40; style[0x1C] = 50; style[0x20] = 60;
+    v = 2u; memcpy(style + 0x24, &v, 4);
+    v = 1u; memcpy(style + 0x38, &v, 4);
+    v = 3u; memcpy(style + 0x3C, &v, 4);
+    v = 0xABCDu; memcpy(style + 0x40, &v, 4);
+
+    /* Case 1: font_id == -1 with shadow enabled */
+    td172_reset();
+    expect_i("td172 shadow ret",
+             ow_text_draw(disp, style, "Hello", 100, 200, -1, &td172_ops), 13);
+    expect_i("td172 getdc", td172_getdc_n, 1);
+    expect_i("td172 reldc", td172_reldc_n, 1);
+    expect_i("td172 reldc ebx 0", td172_reldc_ebx, 0);
+    expect_i("td172 font_id -1 no lookup", td172_font_n, 0);
+    expect_i("td172 sel count", td172_sel_n, 2);
+    expect_i("td172 sel inline font", (int32_t)td172_sel_args[0], 0xABCD);
+    expect_i("td172 sel restore", (int32_t)td172_sel_args[1], (int32_t)0x99990001u);
+    expect_i("td172 out count", td172_out_n, 2);
+    expect_i("td172 shadow x", td172_out_x[0], 103);
+    expect_i("td172 shadow y", td172_out_y[0], 203);
+    expect_i("td172 shadow fg", (int32_t)td172_fg_cols[0], 40 | (50 << 8) | (60 << 16));
+    expect_i("td172 shadow bk", (int32_t)td172_bk_cols[0], 1 | (2 << 8) | (3 << 16));
+    expect_i("td172 main x", td172_out_x[1], 100);
+    expect_i("td172 main y", td172_out_y[1], 200);
+    expect_i("td172 main len", td172_out_len[1], 5);
+    expect_i("td172 main fg", (int32_t)td172_fg_cols[1], 10 | (20 << 8) | (30 << 16));
+    expect_i("td172 main bkmode", td172_bk_modes[1], 2);
+
+    /* Case 2: shadow off, font_id = 0x1FE (sign-extends low byte -> -2) */
+    v = 0u; memcpy(style + 0x38, &v, 4);
+    td172_reset();
+    td172_slot_val = 0xCAFEu;
+    expect_i("td172 noshadow ret",
+             ow_text_draw(disp, style, "Hi", 10, 20, 0x1FE, &td172_ops), 7);
+    expect_i("td172 font lookup count", td172_font_n, 1);
+    expect_i("td172 font lookup sext", td172_font_arg, -2);
+    expect_i("td172 sel lookup font", (int32_t)td172_sel_args[0], 0xCAFE);
+    expect_i("td172 noshadow out count", td172_out_n, 1);
+
+    /* Case 3: NULL font slot skips SelectObject */
+    td172_reset();
+    td172_font_null = 1;
+    expect_i("td172 null slot ret",
+             ow_text_draw(disp, style, "Z", 5, 6, 2, &td172_ops), 7);
+    expect_i("td172 null slot sel 0", td172_sel_n, 0);
+    expect_i("td172 null slot out 1", td172_out_n, 1);
+
+    /* Pure view getters: 0x4E0610, 0x4E0630, 0x4E06D4, 0x4E1C8C */
+    memset(views, 0, sizeof views);
+    slots[0] = 2;
+    slots[1] = 1;
+    slots[2] = 0;
+    {
+        int32_t sx2 = 512, sy2 = 384, w2 = 640, h2 = 480;
+        int32_t vw2 = 640, vh2 = 480, ox2 = 10, oy2 = 20;
+        int32_t sx1 = 320, sy1 = 240, vw1 = -7, vh1 = -9, ox1 = 100, oy1 = 200;
+        memcpy(views + 2 * 0x94 + 0x00, &sx2, 4);
+        memcpy(views + 2 * 0x94 + 0x04, &sy2, 4);
+        memcpy(views + 2 * 0x94 + 0x08, &w2, 4);
+        memcpy(views + 2 * 0x94 + 0x0C, &h2, 4);
+        memcpy(views + 2 * 0x94 + 0x10, &vw2, 4);
+        memcpy(views + 2 * 0x94 + 0x14, &vh2, 4);
+        memcpy(views + 2 * 0x94 + 0x18, &ox2, 4);
+        memcpy(views + 2 * 0x94 + 0x1C, &oy2, 4);
+
+        memcpy(views + 1 * 0x94 + 0x00, &sx1, 4);
+        memcpy(views + 1 * 0x94 + 0x04, &sy1, 4);
+        memcpy(views + 1 * 0x94 + 0x10, &vw1, 4);
+        memcpy(views + 1 * 0x94 + 0x14, &vh1, 4);
+        memcpy(views + 1 * 0x94 + 0x18, &ox1, 4);
+        memcpy(views + 1 * 0x94 + 0x1C, &oy1, 4);
+    }
+    expect_i("view172 scale_x[0]", ow_view_scale_x(0, slots, views), 512);
+    expect_i("view172 scale_y[0]", ow_view_scale_y(0, slots, views), 384);
+    expect_i("view172 scale_x[1]", ow_view_scale_x(1, slots, views), 320);
+    expect_i("view172 scale_y[1]", ow_view_scale_y(1, slots, views), 240);
+    ow_view_dimensions(&w, &h, slots, views);
+    expect_i("view172 dim w", w, 640);
+    expect_i("view172 dim h", h, 480);
+    ow_view_center(0, &cx, &cy, slots, views);
+    expect_i("view172 center0 x", cx, 330);
+    expect_i("view172 center0 y", cy, 260);
+    ow_view_center(1, &cx, &cy, slots, views);
+    expect_i("view172 center1 neg odd x", cx, 97);
+    expect_i("view172 center1 neg odd y", cy, 196);
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -6660,6 +6858,7 @@ int main(void)
     sprite157_cases();
     hier137_cases();
     disp171_cases();
+    disp172_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

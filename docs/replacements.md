@@ -5794,3 +5794,74 @@ Live: installs; motion loads are gameplay-gated.
       [Native comparisons](handoff.md#batch-171-comparisons) matched
       all 120 cases (8 per entry) on both Mik01 walks, with 12 entries
       executed live during mission play and 732 total hooks installed.
+
+172. **Mission HUD, camera, particles, pickups, hotkeys and view getters.**
+    - [ff.c](../src/hook/ff.c) implements `file_size` (`0x4CE674`),
+      opening a path via `file_open` (`0x4CE158`) with
+      `(ebx=0, ecx=1, stack0=0)`, returning `0` when `handle == -1`,
+      closing via `0x4CD6CC` when `*0xFA347C != NULL && *0xFA3480 == 1`
+      or `KERNEL32!CloseHandle` otherwise, and returning the reported
+      byte size.
+    - [render.c](../src/hook/render.c) implements `text_draw`
+      (`0x4ECE34`) and four pure view getters: `view_scale_x`
+      (`0x4E0610`), `view_scale_y` (`0x4E0630`), `view_dimensions`
+      (`0x4E06D4`) and `view_center` (`0x4E1C8C`). `text_draw` acquires
+      the display DC via `0x4EFA68`, measures the string with
+      `KERNEL32!lstrlenA`, resolves the font slot (inline `+0x40` when
+      `font_id == -1`, otherwise `font_select` `0x48D85C` with
+      sign-extended low byte), draws an optional offset shadow pass and
+      foreground pass via `GDI32!SelectObject`, `SetBkColor`,
+      `SetTextColor`, `SetBkMode` and `TextOutA`, restores the previous
+      GDI object, releases the DC via `0x4EFA7C` and returns the
+      foreground `TextOutA` result. The four view getters read view
+      scale, dimensions and center offsets from the `0x94`-byte view
+      table at `0x12D6D74` indexed through `0x12D6CE0`.
+    - [mission.c](../src/hook/mission.c) implements 15 routines:
+      `qmix_open_wave_search` (`0x4D363C`, `__stdcall`), searching the
+      `0xFA2B70` directory table (count at `0xFA2B6C`, skipping type `5`
+      in `0xFA2BD4`) via `path_join` (`0x4CEC10`) and calling
+      `QMIXER!QSWaveMixOpenWave`; `pickups_draw` (`0x46E184`), walking
+      the `*0x7210D0` `0x94`-byte pickup records at `0x721158` against
+      current node (`0x4CC834`) and view offset (`0x4E1D00`), filtering
+      by active/hidden flags, distance (`0x4C68B8`) and two matrix
+      transforms (`0x4C6684`) before drawing via `0x4D4E18`;
+      `particles_step` (`0x431F88`) and paired leaf `nuke_clear`
+      (`0x4E71CC`), advancing 100 `0x30`-byte particle slots at
+      `0x6488F8` with signed-truncation half-scale velocity integration,
+      frame-step accumulation, loop counters and `nuke_set_level`
+      (`0x4E723C`) / `nuke_clear` flash ramping; `countdown_draw`
+      (`0x437238`), formatting `"%s: %02d:%02d"` via `sprintf`
+      (`0x4EE38A`) and drawing at `trunc(display_height * 0.6875)` plus
+      the six status lines through `text_draw` (`0x4ECE34`);
+      `player_camera_update` (`0x474CC0`, inlining the 4-byte
+      `player + 0x24` getter `0x48257C`), `hud_view_project_offset`
+      (`0x4ADFF4`) and `hud_reticle` (`0x4ADB58`), maintaining camera
+      and reticle projection across `0x4C5DB0`/`0x4C6684`/`0x4C6610`/
+      `0x4E0610`/`0x4E0630`/`0x4E1C8C`/`0x4E0704`;
+      `player_hud_message_push` (`0x4740E4`), `player_hud_message_tick`
+      (`0x474354`) and paired leaf `hud_msg_set` (`0x441614`, copying
+      via `KERNEL32!lstrcpyA`), handling tail deduplication via
+      `strcmp` (`0x4CEF20`), viewport-width word wrapping via `strncpy`
+      (`0x5000D6`) and `view_words` (`0x4E0704`), 8-slot queue shifting
+      and 240-tick expiry; `hud_overlay_draw` (`0x442644`) and paired
+      `hud_panel_bg_draw` (`0x43DABC`), dispatching the five subpanel
+      vtable draw calls, marking the six panel pairs dirty, and
+      submitting the two scaled `0x28` background packets at
+      `view_dimensions` (`0x4E06D4`) via `0x4F32C4` in order selected
+      by `0x4E729C`; and `mission_hotkeys_poll` (`0x46E714`) with
+      paired leaf `binding_key_code` (`0x4F36FC`), polling bindings
+      `0x67`, `0x68`, `0x6B`, `0x6A`, `0x6C` and `0x69` (`1..6`) via
+      `0x4CDC84` and clearing bound keys via `0x4F36FC` + `0x4DD0AC`
+      when either player flag (`0x727C8B`) or clear gate (`0x748514`)
+      is active.
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 19 entries,
+      a tail-jump thunk for `text_draw` (`0x4ECE34`, 5th argument on
+      stack with `ret 4`) and a register-preserving 5-argument
+      `__stdcall` thunk (`ret 0x14`) for `qmix_open_wave_search`
+      (`0x4D363C`). [File](../src/hook/test_ff.c),
+      [render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 21
+      entries. [Native comparisons](handoff.md#batch-172-comparisons)
+      matched all 168 cases (8 per entry) on both Mik01 walks, with 20
+      entries executed live during mission play and 753 total hooks
+      installed.

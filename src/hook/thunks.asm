@@ -476,6 +476,27 @@
         extern ow_font_text_height_win32 : proc
         extern ow_cd_music_available_win32 : proc
         extern ow_mission_menu_init_win32 : proc
+        extern ow_file_size_win32 : proc
+        extern ow_qmix_open_wave_search_win32 : proc
+        extern ow_pickups_draw_win32 : proc
+        extern ow_nuke_clear_win32 : proc
+        extern ow_particles_step_win32 : proc
+        extern ow_countdown_draw_win32 : proc
+        extern ow_text_draw_win32 : proc
+        extern ow_hud_view_project_offset_win32 : proc
+        extern ow_hud_reticle_win32 : proc
+        extern ow_player_camera_update_win32 : proc
+        extern ow_view_scale_x_win32 : proc
+        extern ow_view_scale_y_win32 : proc
+        extern ow_view_dimensions_win32 : proc
+        extern ow_view_center_win32 : proc
+        extern ow_player_hud_message_push_win32 : proc
+        extern ow_hud_msg_set_win32 : proc
+        extern ow_player_hud_message_tick_win32 : proc
+        extern ow_hud_panel_bg_draw_win32 : proc
+        extern ow_hud_overlay_draw_win32 : proc
+        extern ow_binding_key_code_win32 : proc
+        extern ow_mission_hotkeys_poll_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4476,6 +4497,47 @@ endm
         reg_thunk ow_hook_font_text_height_, ow_font_text_height_win32
         reg_thunk ow_hook_cd_music_available_, ow_cd_music_available_win32
         reg_thunk ow_hook_mission_menu_init_, ow_mission_menu_init_win32
+        reg_thunk ow_hook_file_size_, ow_file_size_win32
+        reg_thunk ow_hook_pickups_draw_, ow_pickups_draw_win32
+        reg_thunk ow_hook_nuke_clear_, ow_nuke_clear_win32
+        reg_thunk ow_hook_particles_step_, ow_particles_step_win32
+        reg_thunk ow_hook_countdown_draw_, ow_countdown_draw_win32
+        reg_thunk ow_hook_hud_view_project_offset_, ow_hud_view_project_offset_win32
+        reg_thunk ow_hook_hud_reticle_, ow_hud_reticle_win32
+        reg_thunk ow_hook_player_camera_update_, ow_player_camera_update_win32
+        reg_thunk ow_hook_view_scale_x_, ow_view_scale_x_win32
+        reg_thunk ow_hook_view_scale_y_, ow_view_scale_y_win32
+        reg_thunk ow_hook_view_dimensions_, ow_view_dimensions_win32
+        reg_thunk ow_hook_view_center_, ow_view_center_win32
+        reg_thunk ow_hook_player_hud_message_push_, ow_player_hud_message_push_win32
+        reg_thunk ow_hook_hud_msg_set_, ow_hud_msg_set_win32
+        reg_thunk ow_hook_player_hud_message_tick_, ow_player_hud_message_tick_win32
+        reg_thunk ow_hook_hud_panel_bg_draw_, ow_hud_panel_bg_draw_win32
+        reg_thunk ow_hook_hud_overlay_draw_, ow_hud_overlay_draw_win32
+        reg_thunk ow_hook_binding_key_code_, ow_binding_key_code_win32
+        reg_thunk ow_hook_mission_hotkeys_poll_, ow_mission_hotkeys_poll_win32
+
+        public ow_hook_text_draw_
+ow_hook_text_draw_ proc near
+        jmp     ow_text_draw_win32      ; 5th arg on stack (ret 4): tail-jmp
+ow_hook_text_draw_ endp
+
+        public ow_hook_qmix_open_wave_search_
+ow_hook_qmix_open_wave_search_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+20h]     ; arg4 (flags)
+        push    dword ptr [esp+20h]     ; arg3 (a3)
+        push    dword ptr [esp+20h]     ; arg2 (rel_path)
+        push    dword ptr [esp+20h]     ; arg1 (session)
+        push    dword ptr [esp+20h]     ; arg0 (obj)
+        call    ow_qmix_open_wave_search_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     14h
+ow_hook_qmix_open_wave_search_ endp
 
         public ow_hook_render_part_transform_
 ow_hook_render_part_transform_ proc near

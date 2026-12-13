@@ -349,6 +349,7 @@ static void snd123_cases(void);
 static void snd124_cases(void);
 static void snd171_cases(void);
 static void cleanup171_cases(void);
+static void mission172_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2368,6 +2369,7 @@ int main(int argc, char **argv)
     snd124_cases();
     snd171_cases();
     cleanup171_cases();
+    mission172_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -9975,5 +9977,725 @@ static void loadscr141_cases(void)
         expect_i("ls1 sw n", ls1_fn, 1);
         expect_i("ls1 sw g", ls1_fg, 0);
         expect_i("ls1 sw no play", ls1_play_n, 0);
+    }
+}
+
+/* ---- Batch 172 unit tests ---- */
+static uint32_t m172_t_rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static void m172_t_wr32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static uint16_t m172_t_rd16(const uint8_t *p, size_t off)
+{
+    uint16_t v;
+    memcpy(&v, p + off, 2);
+    return v;
+}
+
+static void m172_t_wr16(uint8_t *p, size_t off, uint16_t v)
+{
+    memcpy(p + off, &v, 2);
+}
+
+/* qmix_open_wave_search fake ops */
+static int qm172_join_n, qm172_open_n;
+static char qm172_paths[4][64];
+static int32_t qm172_ret[4];
+static int32_t *qm172_mut_cnt;
+
+static int32_t qm172_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4CEC10u) {
+        char *dst = (char *)(uintptr_t)(uint32_t)a->eax;
+        const char *dir = (const char *)(uintptr_t)(uint32_t)a->ebx;
+        const char *rel = (const char *)(uintptr_t)(uint32_t)a->ecx;
+        qm172_join_n++;
+        strcpy(dst, dir);
+        strcat(dst, "\\");
+        strcat(dst, rel);
+    }
+    return 0;
+}
+
+static int32_t qm172_open_wave(int32_t session, const char *path,
+                               int32_t a3, int32_t flags)
+{
+    int idx = qm172_open_n++;
+    (void)session;
+    (void)a3;
+    (void)flags;
+    if (idx < 4)
+        strcpy(qm172_paths[idx], path);
+    if (qm172_mut_cnt != NULL && idx == 0)
+        *qm172_mut_cnt = 1;
+    return idx < 4 ? qm172_ret[idx] : 0;
+}
+
+static const ow_qmix_open_wave_ops qm172_ops = {
+    qm172_call_regs, qm172_open_wave
+};
+
+/* Shared call recorder for mission172 functions */
+static int m172_n;
+static uint32_t m172_vas[64];
+static ow_cb_args m172_args[64];
+static uint8_t m172_node[0xC0];
+static int32_t m172_voff[3];
+static int32_t m172_vbasis[9];
+static uint8_t m172_vw[8];
+static int32_t m172_dist_ret;
+static int32_t m172_t1_ret[3], m172_t2_ret[3];
+static int m172_mul_idx;
+static int32_t m172_disp_h;
+static int32_t m172_d3d_flag;
+static uint8_t m172_pkts[4][24];
+static int m172_pkt_n;
+static int32_t m172_view_w, m172_view_h, m172_sx, m172_sy, m172_cx, m172_cy;
+static uint8_t m172_keys[128];
+static uint8_t m172_binds[256 * 2];
+static uint32_t m172_sub_fns[8], m172_sub_objs[8], m172_sub_vts[8];
+static int m172_sub_n;
+static uint8_t *m172_hud_check;
+static int32_t m172_hud_22a4_at_dabc;
+
+static void m172_reset(void)
+{
+    m172_n = 0;
+    m172_mul_idx = 0;
+    m172_pkt_n = 0;
+    m172_sub_n = 0;
+    m172_hud_check = NULL;
+    m172_hud_22a4_at_dabc = -1;
+    memset(m172_vas, 0, sizeof m172_vas);
+    memset(m172_args, 0, sizeof m172_args);
+    memset(m172_pkts, 0, sizeof m172_pkts);
+}
+
+static int32_t m172_call_regs(uint32_t va, ow_cb_args *a)
+{
+    int idx = m172_n++;
+    if (idx < 64) {
+        m172_vas[idx] = va;
+        m172_args[idx] = *a;
+    }
+    if (va == 0x4CC834u)
+        return (int32_t)(uintptr_t)m172_node;
+    if (va == 0x4E1D00u)
+        return (int32_t)(uintptr_t)m172_voff;
+    if (va == 0x4E1D20u)
+        return (int32_t)(uintptr_t)m172_vbasis;
+    if (va == 0x4C68B8u)
+        return m172_dist_ret;
+    if (va == 0x4C6684u) {
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        const int32_t *src = (m172_mul_idx++ & 1) == 0 ? m172_t1_ret : m172_t2_ret;
+        out[0] = src[0];
+        out[1] = src[1];
+        out[2] = src[2];
+        return 0;
+    }
+    if (va == 0x4C6610u) {
+        const int32_t *in = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        out[0] = in[0] * 2;
+        out[1] = in[1] * 3;
+        out[2] = in[2] * 4;
+        return 0;
+    }
+    if (va == 0x4EE38Au) {
+        char *buf = (char *)(uintptr_t)(uint32_t)a->stack[0];
+        const char *fmt = (const char *)(uintptr_t)(uint32_t)a->stack[1];
+        const char *lbl = (const char *)(uintptr_t)(uint32_t)a->stack[2];
+        sprintf(buf, fmt, lbl, (int)a->stack[3], (int)a->stack[4]);
+        return (int32_t)strlen(buf);
+    }
+    if (va == 0x4E72C8u)
+        return 640;
+    if (va == 0x4E72D4u)
+        return m172_disp_h;
+    if (va == 0x4E0610u)
+        return m172_sx;
+    if (va == 0x4E0630u)
+        return m172_sy;
+    if (va == 0x4E0704u)
+        return (int32_t)(uintptr_t)m172_vw;
+    if (va == 0x4E1C8Cu) {
+        int32_t *cx = (int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *cy = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        *cx = m172_cx;
+        *cy = m172_cy;
+        return 0;
+    }
+    if (va == 0x4E06D4u) {
+        int32_t *w = (int32_t *)(uintptr_t)(uint32_t)a->eax;
+        int32_t *h = (int32_t *)(uintptr_t)(uint32_t)a->edx;
+        *w = m172_view_w;
+        *h = m172_view_h;
+        return 0;
+    }
+    if (va == 0x4E729Cu)
+        return m172_d3d_flag;
+    if (va == 0x4F32C4u) {
+        if (m172_pkt_n < 4)
+            memcpy(m172_pkts[m172_pkt_n], (const void *)(uintptr_t)(uint32_t)a->eax, 24);
+        m172_pkt_n++;
+        return 0;
+    }
+    if (va == 0x43DABCu) {
+        if (m172_hud_check != NULL)
+            m172_hud_22a4_at_dabc = (int32_t)m172_t_rd32(m172_hud_check, 0x22A4u);
+        return 0;
+    }
+    if (va == 0x5000D6u) {
+        char *dst = (char *)(uintptr_t)(uint32_t)a->eax;
+        const char *src = (const char *)(uintptr_t)(uint32_t)a->edx;
+        strncpy(dst, src, (size_t)a->ebx);
+        return a->eax;
+    }
+    if (va == 0x4CEF20u) {
+        const char *s1 = (const char *)(uintptr_t)(uint32_t)a->eax;
+        const char *s2 = (const char *)(uintptr_t)(uint32_t)a->edx;
+        return strcmp(s1, s2);
+    }
+    if (va == 0x4CDC84u)
+        return (int32_t)m172_keys[a->eax & 0x7F];
+    if (va == 0x4F36FCu)
+        return (int32_t)ow_binding_key_code((uint32_t)a->eax, a->edx, m172_binds);
+    return 0;
+}
+
+static const ow_sound_ops m172_ops = { m172_call_regs };
+
+static int32_t m172_lstrcpy(char *dst, const char *src)
+{
+    strcpy(dst, src);
+    return (int32_t)(uintptr_t)dst;
+}
+
+static void m172_sub_draw(uint32_t fn, uint32_t sub, uint32_t vt)
+{
+    if (m172_sub_n < 8) {
+        m172_sub_fns[m172_sub_n] = fn;
+        m172_sub_objs[m172_sub_n] = sub;
+        m172_sub_vts[m172_sub_n] = vt;
+    }
+    m172_sub_n++;
+}
+
+static void mission172_cases(void)
+{
+    /* 1. qmix_open_wave_search (0x4D363C) */
+    {
+        uint8_t dis = 1;
+        int32_t cnt = 3;
+        const char *dirs[3] = { "A", "B", "C" };
+        int32_t types[3] = { 5, 1, 2 };
+        ow_qmix_open_wave_globals g;
+        g.disabled = &dis;
+        g.search_count = &cnt;
+        g.dirs = dirs;
+        g.types = types;
+
+        qm172_join_n = qm172_open_n = 0;
+        qm172_mut_cnt = NULL;
+        expect_i("qm172 disabled",
+                 ow_qmix_open_wave_search(1, "x.wav", 0, 0, &g, &qm172_ops), 0);
+        dis = 0;
+        expect_i("qm172 session0",
+                 ow_qmix_open_wave_search(0, "x.wav", 0, 0, &g, &qm172_ops), 0);
+        cnt = 0;
+        expect_i("qm172 cnt0",
+                 ow_qmix_open_wave_search(1, "x.wav", 0, 0, &g, &qm172_ops), 0);
+
+        cnt = 3;
+        qm172_ret[0] = 0;
+        qm172_ret[1] = 0x777;
+        expect_i("qm172 skip5 win2",
+                 ow_qmix_open_wave_search(1, "hit.wav", 2, 3, &g, &qm172_ops), 0x777);
+        expect_i("qm172 join count", qm172_join_n, 2);
+        expect_i("qm172 path0", strcmp(qm172_paths[0], "B\\hit.wav"), 0);
+        expect_i("qm172 path1", strcmp(qm172_paths[1], "C\\hit.wav"), 0);
+
+        /* Mid-loop count mutation */
+        cnt = 3;
+        types[0] = 1;
+        qm172_join_n = qm172_open_n = 0;
+        qm172_ret[0] = 0;
+        qm172_ret[1] = 0x999;
+        qm172_mut_cnt = &cnt;
+        expect_i("qm172 mut stop",
+                 ow_qmix_open_wave_search(1, "m.wav", 0, 0, &g, &qm172_ops), 0);
+        expect_i("qm172 mut calls", qm172_open_n, 1);
+        qm172_mut_cnt = NULL;
+    }
+
+    /* 2. pickups_draw (0x46E184) */
+    {
+        static uint8_t recs[4 * 0x94];
+        int16_t cnt = -1;
+        uint8_t disp_obj[8];
+        ow_pickups_draw_globals g;
+        g.count_word = &cnt;
+        g.records = recs;
+        memset(recs, 0, sizeof recs);
+        m172_voff[0] = 10; m172_voff[1] = 20; m172_voff[2] = 30;
+
+        m172_reset();
+        expect_i("pk172 neg cnt", ow_pickups_draw(disp_obj, &g, &m172_ops), -1);
+        expect_i("pk172 neg calls", m172_n, 2);
+
+        cnt = 3;
+        /* Slot 0: inactive */
+        recs[0 * 0x94 + 0x90] = 0;
+        /* Slot 1: active + hidden */
+        recs[1 * 0x94 + 0x90] = 1;
+        recs[1 * 0x94 + 0x91] = 1;
+        /* Slot 2: active + visible, boundary exact == passes */
+        recs[2 * 0x94 + 0x90] = 1;
+        recs[2 * 0x94 + 0x91] = 0;
+        m172_t_wr32(recs + 2 * 0x94, 0x0Cu, 100u);
+        m172_t_wr32(recs + 2 * 0x94, 0x10u, 50u); /* neg_r = -50 */
+        m172_dist_ret = 100; /* == passes */
+        m172_t1_ret[0] = -50; m172_t1_ret[1] = -50; m172_t1_ret[2] = -50;
+        m172_t2_ret[0] = -50; m172_t2_ret[1] = -50; m172_t2_ret[2] = -999; /* t2.z ignored! */
+        m172_reset();
+        expect_i("pk172 draw ret", ow_pickups_draw(disp_obj, &g, &m172_ops), 3);
+        expect_i("pk172 sprite called", m172_vas[m172_n - 1] == 0x4D4E18u, 1);
+        expect_i("pk172 sprite arg", m172_args[m172_n - 1].edx,
+                 (int32_t)(uintptr_t)(recs + 2 * 0x94 + 0x18));
+
+        /* Distance > fails */
+        m172_dist_ret = 101;
+        m172_reset();
+        (void)ow_pickups_draw(disp_obj, &g, &m172_ops);
+        expect_i("pk172 dist culled", m172_vas[m172_n - 1] == 0x4D4E18u, 0);
+
+        /* t1.z < neg_r fails */
+        m172_dist_ret = 50;
+        m172_t1_ret[2] = -51;
+        m172_reset();
+        (void)ow_pickups_draw(disp_obj, &g, &m172_ops);
+        expect_i("pk172 t1 culled", m172_vas[m172_n - 1] == 0x4D4E18u, 0);
+    }
+
+    /* 3. nuke_clear (0x4E71CC) and particles_step (0x431F88) */
+    {
+        static uint8_t slots[100 * 0x30];
+        uint8_t nuke[0x60], nuke2[0x60], kind[0x20];
+        memset(nuke, 0xAA, sizeof nuke);
+        expect_i("nk172 ret", ow_nuke_clear(nuke) == nuke, 1);
+        expect_i("nk172 off4", (int32_t)m172_t_rd32(nuke, 4u), 0);
+        expect_i("nk172 off50", (int32_t)m172_t_rd32(nuke, 0x50u), 0);
+        expect_i("nk172 keep8", (int32_t)nuke[8], 0xAA);
+
+        memset(slots, 0, sizeof slots);
+        memset(kind, 0, sizeof kind);
+        kind[0x0D] = 4; /* max frame */
+        kind[0x0E] = 5; /* step */
+
+        /* Slot 0: active, ramps nuke up (frame 1 -> 2 < 3, lvl 20 < 30 -> +2),
+         * rem = (4 + 8) - 5 = 7 >= 4 -> clamps to 4, neg odd vel*dt truncates toward 0 */
+        memset(nuke, 0, sizeof nuke);
+        m172_t_wr32(nuke, 0x48u, 20u);
+        slots[0] = 1;
+        m172_t_wr16(slots, 4u, 10u);
+        m172_t_wr16(slots, 6u, 3u);
+        slots[8] = 0;
+        slots[9] = 4;
+        slots[0x0A] = 1;
+        m172_t_wr32(slots, 0x0Cu, (uint32_t)(uintptr_t)kind);
+        m172_t_wr32(slots, 0x10u, 100u);
+        m172_t_wr32(slots, 0x1Cu, (uint32_t)-3); /* (-3 * 3) / 2 = -4 (not -5!) */
+        m172_t_wr32(slots, 0x2Cu, (uint32_t)(uintptr_t)nuke);
+
+        /* Slot 1: frame 3 -> 4 >= max_frame, nuke lvl 14 <= 0x0E -> cleared & zeroed,
+         * p[8]==0 -> expires p[0]=0, STILL steps position */
+        memset(nuke2, 0, sizeof nuke2);
+        m172_t_wr32(nuke2, 0x48u, 0x0Eu);
+        slots[0x30 + 0] = 1;
+        slots[0x30 + 8] = 0;
+        slots[0x30 + 9] = 4;
+        slots[0x30 + 0x0A] = 3;
+        m172_t_wr32(slots + 0x30, 0x0Cu, (uint32_t)(uintptr_t)kind);
+        m172_t_wr32(slots + 0x30, 0x10u, 50u);
+        m172_t_wr32(slots + 0x30, 0x1Cu, 10u);
+        m172_t_wr32(slots + 0x30, 0x2Cu, (uint32_t)(uintptr_t)nuke2);
+
+        /* Slot 2: loop counter p[8]=2 decrements instead of expiring */
+        slots[0x60 + 0] = 1;
+        slots[0x60 + 8] = 2;
+        slots[0x60 + 9] = 5;
+        slots[0x60 + 0x0A] = 3;
+        m172_t_wr32(slots + 0x60, 0x0Cu, (uint32_t)(uintptr_t)kind);
+
+        m172_reset();
+        ow_particles_step(3, slots, &m172_ops);
+        expect_i("pt172 s0 frame", slots[0x0A], 2);
+        expect_i("pt172 s0 w4", (int32_t)m172_t_rd16(slots, 4u), 13);
+        expect_i("pt172 s0 rem", slots[9], 2); /* (4+3)-5=2 < 4 */
+        expect_i("pt172 s0 nuke up va", (int32_t)m172_vas[0], 0x4E723C);
+        expect_i("pt172 s0 nuke up lvl", m172_args[0].edx, 22);
+        expect_i("pt172 s0 neg trunc", (int32_t)m172_t_rd32(slots, 0x10u), 96);
+        expect_i("pt172 s1 nuke clr va", (int32_t)m172_vas[1], 0x4E71CC);
+        expect_i("pt172 s1 nuke ptr0", (int32_t)m172_t_rd32(slots + 0x30, 0x2Cu), 0);
+        expect_i("pt172 s1 expired", slots[0x30], 0);
+        expect_i("pt172 s1 pos stepped", (int32_t)m172_t_rd32(slots + 0x30, 0x10u), 65);
+        expect_i("pt172 s2 loop reset", slots[0x60 + 0x0A], 0);
+        expect_i("pt172 s2 loop dec", slots[0x60 + 8], 1);
+        expect_i("pt172 s2 still live", slots[0x60], 1);
+
+        /* Step == 0 clamps p[9] to 0xFF; nuke ramp down lvl 20 -> 18;
+         * final expiry with non-NULL nuke calls 4E71CC without zeroing +0x2C */
+        memset(slots, 0, sizeof slots);
+        kind[0x0E] = 0;
+        kind[0x0D] = 4;
+        m172_t_wr32(nuke2, 0x48u, 20u);
+        slots[0] = 1;
+        slots[8] = 0;
+        slots[9] = 0;
+        slots[0x0A] = 3;
+        m172_t_wr32(slots, 0x0Cu, (uint32_t)(uintptr_t)kind);
+        m172_t_wr32(slots, 0x2Cu, (uint32_t)(uintptr_t)nuke2);
+        m172_reset();
+        ow_particles_step(1, slots, &m172_ops);
+        expect_i("pt172 step0 clamp ff", slots[9], 0xFF);
+        expect_i("pt172 down va", (int32_t)m172_vas[0], 0x4E723C);
+        expect_i("pt172 down lvl", m172_args[0].edx, 18);
+        expect_i("pt172 expire nuke va", (int32_t)m172_vas[1], 0x4E71CC);
+        expect_i("pt172 expire keep ptr",
+                 m172_t_rd32(slots, 0x2Cu) == (uint32_t)(uintptr_t)nuke2, 1);
+    }
+
+    /* 4. countdown_draw (0x437238) */
+    {
+        int32_t vis = 0, mins = 2, secs = 5;
+        uint8_t sflag = 0;
+        uint8_t style[0x50];
+        char lines[5 * 0x80];
+        ow_countdown_draw_globals g;
+        memset(style, 0, sizeof style);
+        memset(lines, 0, sizeof lines);
+        strcpy(lines + 0 * 0x80, "L0");
+        strcpy(lines + 4 * 0x80, "L4");
+        g.visible = &vis;
+        g.mins = &mins;
+        g.secs = &secs;
+        g.label = "TIME";
+        g.fmt_countdown = "%s: %02d:%02d";
+        g.style = style;
+        g.status_flag = &sflag;
+        g.status_lines = lines;
+        g.status_line5_a = "WIN";
+        g.status_line5_b = "LOSE";
+
+        m172_reset();
+        ow_countdown_draw(&g, &m172_ops);
+        expect_i("cd172 idle calls", m172_n, 0);
+
+        vis = 1;
+        sflag = 1;
+        m172_disp_h = 481; /* 481 * 0.6875 = 330.6875 -> trunc 330 */
+        m172_reset();
+        ow_countdown_draw(&g, &m172_ops);
+        expect_i("cd172 vis cleared", vis, 0);
+        expect_i("cd172 sprintf va", (int32_t)m172_vas[0], 0x4EE38A);
+        expect_i("cd172 draw y", m172_args[3].ecx, 330);
+        expect_i("cd172 draw s0", m172_args[3].stack[0], 1);
+        expect_i("cd172 total calls", m172_n, 10);
+        expect_i("cd172 line5 a",
+                 strcmp((const char *)(uintptr_t)(uint32_t)m172_args[9].edx, "WIN"), 0);
+
+        sflag = 2;
+        m172_reset();
+        ow_countdown_draw(&g, &m172_ops);
+        expect_i("cd172 status2 calls", m172_n, 6);
+        expect_i("cd172 line5 b",
+                 strcmp((const char *)(uintptr_t)(uint32_t)m172_args[5].edx, "LOSE"), 0);
+    }
+
+    /* 5. hud_view_project_offset (0x4ADFF4), hud_reticle (0x4ADB58),
+     *    player_camera_update (0x474CC0) */
+    {
+        int32_t a[3] = {10, 20, 30}, b[3] = {1, 2, 3}, mat[9], out[3], saved[2];
+        uint8_t pkts[2 * 0x40], state[0x18];
+        ow_hud_reticle_globals rg;
+        int32_t vec[3];
+        static uint8_t players[2 * 0x48E4];
+
+        m172_reset();
+        expect_i("hv172 ret",
+                 ow_hud_view_project_offset(a, mat, b, out, saved, &m172_ops), 66);
+        expect_i("hv172 saved0", saved[0], 22);
+        expect_i("hv172 saved1", saved[1], 66);
+
+        memset(pkts, 0x77, sizeof pkts);
+        memset(state, 0, sizeof state);
+        rg.packets = pkts;
+        rg.state = state;
+        m172_sx = 500;
+        m172_sy = 400;
+        m172_t_wr16(m172_vw, 0u, 0u);
+        m172_t_wr16(m172_vw, 2u, 0u);
+        m172_t_wr16(m172_vw, 4u, 640u);
+        m172_t_wr16(m172_vw, 6u, 480u);
+        m172_cx = 320;
+        m172_cy = 240;
+
+        /* vec[2] < 0 -> negated, mode == -1 leaves RGB untouched */
+        vec[0] = 20; vec[1] = -10; vec[2] = -100;
+        m172_reset();
+        ow_hud_reticle(1, vec, -1, &rg, &m172_ops);
+        expect_i("hr172 z abs", vec[2], 100);
+        expect_i("hr172 proj x", vec[0], 420);
+        expect_i("hr172 proj y", vec[1], 200);
+        expect_i("hr172 tl x0", (int32_t)(int16_t)m172_t_rd16(pkts + 0x40, 8u), 412);
+        expect_i("hr172 tl x1", (int32_t)(int16_t)m172_t_rd16(pkts + 0x40, 0x0Cu), 416);
+        expect_i("hr172 br y0", (int32_t)(int16_t)m172_t_rd16(pkts + 0x40, 0x2Au), 208);
+        expect_i("hr172 mode-1 rgb", pkts[0x40 + 4], 0x77);
+
+        /* vec[2] == 0 -> 50, mode == 0 -> green (0,0xF8,0), mode == 1 -> red (0xF8,0,0) */
+        vec[0] = 10; vec[1] = 5; vec[2] = 0;
+        ow_hud_reticle(0, vec, 0, &rg, &m172_ops);
+        expect_i("hr172 z50", vec[2], 50);
+        expect_i("hr172 mode0 r", pkts[4], 0);
+        expect_i("hr172 mode0 g", pkts[5], 0xF8);
+        expect_i("hr172 mode0 b", pkts[6], 0);
+        ow_hud_reticle(0, vec, 1, &rg, &m172_ops);
+        expect_i("hr172 mode1 r", pkts[4], 0xF8);
+        expect_i("hr172 mode1 g", pkts[5], 0);
+
+        /* player_camera_update (0x474CC0) */
+        memset(players, 0, sizeof players);
+        m172_t_wr32(players + 0x48E4, 0x24u, 1000u);
+        m172_t_wr32(players + 0x48E4, 0x28u, 2000u);
+        m172_t_wr32(players + 0x48E4, 0x2Cu, 3000u);
+        m172_t1_ret[0] = 1; m172_t1_ret[1] = 2; m172_t1_ret[2] = 3;
+        m172_reset();
+        ow_player_camera_update(1, vec, players, &m172_ops);
+        expect_i("pc172 calls", m172_n, 6);
+        expect_i("pc172 angles ptr", m172_args[0].eax,
+                 (int32_t)(uintptr_t)(players + 0x48E4 + 0x2AC));
+        expect_i("pc172 reticle va", (int32_t)m172_vas[5], 0x4ADB58);
+        expect_i("pc172 reticle mode", m172_args[5].ebx, -1);
+    }
+
+    /* 6. player_hud_message_push (0x4740E4), hud_msg_set (0x441614),
+     *    player_hud_message_tick (0x474354) */
+    {
+        static uint8_t player[0x48E4];
+        static uint8_t hud[0x2400];
+        ow_hud_msg_tick_globals tg;
+        char long45[46];
+        char long85[86];
+
+        memset(player, 0, sizeof player);
+        m172_t_wr32(player, 0x48D4u, 99u);
+        m172_t_wr16(m172_vw, 4u, 640u);
+
+        /* Push first message clears timer */
+        ow_player_hud_message_push(player, "First", &m172_ops);
+        expect_i("mp172 cnt1", (int32_t)m172_t_rd32(player, 0x48D8u), 1);
+        expect_i("mp172 timer0", (int32_t)m172_t_rd32(player, 0x48D4u), 0);
+        /* Dedup tail */
+        ow_player_hud_message_push(player, "First", &m172_ops);
+        expect_i("mp172 dedup", (int32_t)m172_t_rd32(player, 0x48D8u), 1);
+        /* Non-tail duplicate allowed */
+        m172_t_wr32(player, 0x48D4u, 55u);
+        ow_player_hud_message_push(player, "Second", &m172_ops);
+        expect_i("mp172 timer keep", (int32_t)m172_t_rd32(player, 0x48D4u), 55);
+        ow_player_hud_message_push(player, "First", &m172_ops);
+        expect_i("mp172 nontail ok", (int32_t)m172_t_rd32(player, 0x48D8u), 3);
+
+        /* 45-char line: no wrap at width 640, wraps at width 320 */
+        memset(long45, 'a', 45);
+        long45[25] = ' ';
+        long45[45] = '\0';
+        ow_player_hud_message_push(player, long45, &m172_ops);
+        expect_i("mp172 w640 nowrap", (int32_t)m172_t_rd32(player, 0x48D8u), 4);
+        m172_t_wr16(m172_vw, 4u, 320u);
+        long45[0] = 'b';
+        ow_player_hud_message_push(player, long45, &m172_ops);
+        expect_i("mp172 w320 wrap", (int32_t)m172_t_rd32(player, 0x48D8u), 6);
+
+        /* >78 chars with no space hard-splits; at count==7 drops 2nd line;
+         * write_idx wraps 7 -> 0; count==8 drops completely */
+        m172_t_wr16(m172_vw, 4u, 640u);
+        ow_player_hud_message_push(player, "Seven", &m172_ops);
+        expect_i("mp172 cnt7", (int32_t)m172_t_rd32(player, 0x48D8u), 7);
+        memset(long85, 'z', 85);
+        long85[85] = '\0';
+        ow_player_hud_message_push(player, long85, &m172_ops);
+        expect_i("mp172 cnt7->8 drop2", (int32_t)m172_t_rd32(player, 0x48D8u), 8);
+        expect_i("mp172 widx wrap0", (int32_t)m172_t_rd32(player, 0x48DCu), 0);
+        ow_player_hud_message_push(player, "DropFull", &m172_ops);
+        expect_i("mp172 full drop", (int32_t)m172_t_rd32(player, 0x48D8u), 8);
+
+        /* hud_msg_set (0x441614) */
+        memset(hud, 0, sizeof hud);
+        expect_i("ms172 line0", ow_hud_msg_set(hud, "A", 0, m172_lstrcpy),
+                 (int32_t)(uintptr_t)(hud + 0x1AC4));
+        expect_i("ms172 line1", ow_hud_msg_set(hud, "B", 1, m172_lstrcpy),
+                 (int32_t)(uintptr_t)(hud + 0x1CC8));
+        expect_i("ms172 line2", ow_hud_msg_set(hud, "C", 2, m172_lstrcpy),
+                 (int32_t)(uintptr_t)(hud + 0x1ECC));
+        expect_i("ms172 null", ow_hud_msg_set(hud, NULL, 0, m172_lstrcpy), 0);
+        expect_i("ms172 badline", ow_hud_msg_set(hud, "D", 3, m172_lstrcpy),
+                 (int32_t)(uintptr_t)"D");
+        expect_i("ms172 txt0", strcmp((char *)(hud + 0x1AC4), "A"), 0);
+        expect_i("ms172 txt2", strcmp((char *)(hud + 0x1ECC), "C"), 0);
+
+        /* player_hud_message_tick (0x474354) */
+        tg.empty0 = "";
+        tg.empty1 = "";
+        tg.empty2 = "";
+        memset(player, 0, sizeof player);
+        m172_reset();
+        (void)ow_player_hud_message_tick(player, 10, &tg, &m172_ops);
+        expect_i("mt172 cnt0 calls", m172_n, 1);
+        expect_i("mt172 cnt0 line0", m172_args[0].ebx, 0);
+
+        m172_t_wr32(player, 0x48D8u, 1u);
+        m172_t_wr32(player, 0x48D4u, 200u);
+        m172_t_wr32(player, 0x4634u, (uint32_t)(uintptr_t)"M0");
+        m172_t_wr32(player, 0x4638u, (uint32_t)(uintptr_t)"M1");
+        m172_reset();
+        (void)ow_player_hud_message_tick(player, 40, &tg, &m172_ops); /* 240: no shift */
+        expect_i("mt172 t240 noshift", (int32_t)m172_t_rd32(player, 0x48D8u), 1);
+        expect_i("mt172 t240 timer", (int32_t)m172_t_rd32(player, 0x48D4u), 240);
+        expect_i("mt172 t240 calls", m172_n, 3);
+
+        m172_reset();
+        (void)ow_player_hud_message_tick(player, 1, &tg, &m172_ops); /* 241: shift 1->0 */
+        expect_i("mt172 t241 cnt0", (int32_t)m172_t_rd32(player, 0x48D8u), 0);
+        expect_i("mt172 t241 timer0", (int32_t)m172_t_rd32(player, 0x48D4u), 0);
+        expect_i("mt172 t241 shifted ptr0",
+                 strcmp((const char *)(uintptr_t)(uint32_t)m172_args[0].edx, "M1"), 0);
+        /* Signed 16-bit dt sign-extension: 0xFFFF -> -1 */
+        m172_t_wr32(player, 0x48D8u, 1u);
+        m172_t_wr32(player, 0x48D4u, 10u);
+        (void)ow_player_hud_message_tick(player, 0x0000FFFF, &tg, &m172_ops);
+        expect_i("mt172 dt16 neg", (int32_t)m172_t_rd32(player, 0x48D4u), 9);
+    }
+
+    /* 7. hud_panel_bg_draw (0x43DABC) and hud_overlay_draw (0x442644) */
+    {
+        static uint8_t panel[0x210];
+        static uint8_t hud[0x3400];
+        static uint32_t vts[5][4];
+        int i;
+
+        memset(panel, 0, sizeof panel);
+        m172_t_wr32(panel, 0x1F8u, 1u);
+        m172_t_wr32(panel, 0x1FCu, 0u);
+        m172_reset();
+        ow_hud_panel_bg_draw(panel, &m172_ops);
+        expect_i("bg172 gated skip", m172_n, 0);
+
+        m172_t_wr32(panel, 0x1FCu, 1u);
+        m172_t_wr16(panel, 0x1Eu, 64u);
+        m172_t_wr16(panel, 0x20u, 48u);
+        m172_t_wr16(panel, 0x24u, 320u);
+        m172_t_wr16(panel, 0x26u, 240u);
+        m172_view_w = 640;
+        m172_view_h = 480;
+        m172_d3d_flag = 0;
+        m172_reset();
+        ow_hud_panel_bg_draw(panel, &m172_ops);
+        expect_i("bg172 sw pkts", m172_pkt_n, 2);
+        expect_i("bg172 sw first 22", m172_pkts[0][5], 0x22);
+        expect_i("bg172 sw second 29", m172_pkts[1][5], 0x29);
+        expect_i("bg172 y0 -1", (int32_t)(int16_t)m172_t_rd16(m172_pkts[0], 0x0Au), 47);
+        expect_i("bg172 pktA y2", (int32_t)(int16_t)m172_t_rd16(m172_pkts[0], 0x16u), 51);
+        expect_i("bg172 pktB y1", (int32_t)(int16_t)m172_t_rd16(m172_pkts[1], 0x16u), 240);
+
+        m172_d3d_flag = 1;
+        m172_reset();
+        ow_hud_panel_bg_draw(panel, &m172_ops);
+        expect_i("bg172 d3d first 29", m172_pkts[0][5], 0x29);
+        expect_i("bg172 d3d second 22", m172_pkts[1][5], 0x22);
+
+        memset(hud, 0, sizeof hud);
+        m172_reset();
+        ow_hud_overlay_draw(hud, m172_sub_draw, &m172_ops);
+        expect_i("ov172 skip when !=1", m172_sub_n + m172_n, 0);
+
+        hud[1] = 1;
+        for (i = 0; i < 5; i++) {
+            vts[i][3] = 0x5000u + (uint32_t)i;
+            m172_t_wr32(hud, 0x16E4u + (size_t)i * 0x40u + 0x10u,
+                        (uint32_t)(uintptr_t)vts[i]);
+        }
+        m172_reset();
+        m172_hud_check = hud;
+        ow_hud_overlay_draw(hud, m172_sub_draw, &m172_ops);
+        expect_i("ov172 5 vcalls", m172_sub_n, 5);
+        expect_i("ov172 vcall4 fn", (int32_t)m172_sub_fns[4], 0x5004);
+        expect_i("ov172 stamp a0", (int32_t)m172_t_rd32(hud, 0x2520u), 4);
+        expect_i("ov172 stamp a5", (int32_t)m172_t_rd32(hud, 0x26ECu), 4);
+        expect_i("ov172 stamp b0", (int32_t)m172_t_rd32(hud, 0x28ECu), 4);
+        expect_i("ov172 stamp b5", (int32_t)m172_t_rd32(hud, 0x3300u), 4);
+        expect_i("ov172 dabc before 22a4", m172_hud_22a4_at_dabc, 0);
+        expect_i("ov172 final 22a4", (int32_t)m172_t_rd32(hud, 0x22A4u), 4);
+    }
+
+    /* 8. binding_key_code (0x4F36FC) and mission_hotkeys_poll (0x46E714) */
+    {
+        int32_t hk = 9, gate = 0;
+        static uint8_t pflags[2 * 0x48E4];
+        ow_mission_hotkeys_globals g;
+        memset(m172_binds, 0, sizeof m172_binds);
+        memset(m172_keys, 0, sizeof m172_keys);
+        memset(pflags, 0, sizeof pflags);
+        m172_binds[0x67 * 2 + 0] = 0x11;
+        m172_binds[0x67 * 2 + 1] = 0x12;
+        m172_binds[0x6A * 2 + 0] = 0x41;
+        m172_binds[0x6A * 2 + 1] = 0x42;
+        m172_binds[0x69 * 2 + 0] = 0x61;
+        m172_binds[0x69 * 2 + 1] = 0x62;
+        expect_i("bk172 mask hi",
+                 (int32_t)ow_binding_key_code(0x12340067u, 1, m172_binds), 0x12);
+
+        g.hotkey_slot = &hk;
+        g.clear_gate = &gate;
+        g.player_flag = pflags;
+        m172_reset();
+        ow_mission_hotkeys_poll(0, &g, &m172_ops);
+        expect_i("hk172 none", hk, 0);
+        expect_i("hk172 6 polls", m172_n, 6);
+
+        /* Precedence: 0x67 (1), 0x6A (4), 0x69 (6) -> 6 wins; both gates 0 -> no clear */
+        m172_keys[0x67] = 1;
+        m172_keys[0x6A] = 1;
+        m172_keys[0x69] = 1;
+        m172_reset();
+        ow_mission_hotkeys_poll(1, &g, &m172_ops);
+        expect_i("hk172 prec 69 wins", hk, 6);
+        expect_i("hk172 noclear", m172_n, 6);
+
+        /* Player flag non-zero clears both slots for active binding */
+        memset(m172_keys, 0, sizeof m172_keys);
+        m172_keys[0x6A] = 1;
+        pflags[1 * 0x48E4] = 1;
+        m172_reset();
+        ow_mission_hotkeys_poll(1, &g, &m172_ops);
+        expect_i("hk172 slot4", hk, 4);
+        expect_i("hk172 clear calls", m172_n, 10); /* 6 polls + 2 bind + 2 clear */
+        expect_i("hk172 clear k0", m172_args[5].eax, 0x41);
+        expect_i("hk172 clear k1", m172_args[7].eax, 0x42);
+
+        /* clear_gate non-zero also clears even with player_flag==0 */
+        pflags[1 * 0x48E4] = 0;
+        gate = 1;
+        m172_reset();
+        ow_mission_hotkeys_poll(1, &g, &m172_ops);
+        expect_i("hk172 gate clear", m172_n, 10);
     }
 }

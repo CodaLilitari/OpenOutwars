@@ -163,6 +163,47 @@ static void build_archive(void)
     arc.max_slots = 3;
 }
 
+/* batch 172: file_size fake ops */
+static int fs172_open_n, fs172_ffclose_n, fs172_osclose_n;
+static int32_t fs172_ret_handle;
+static uint32_t fs172_ret_size;
+static const char *fs172_last_path;
+static int32_t fs172_last_ebx, fs172_last_ecx, fs172_last_s0;
+static uintptr_t fs172_last_ff_arc, fs172_last_closed_h;
+
+static int32_t fs172_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4CE158u) {
+        fs172_open_n++;
+        fs172_last_path = (const char *)(uintptr_t)(uint32_t)a->eax;
+        fs172_last_ebx = a->ebx;
+        fs172_last_ecx = a->ecx;
+        fs172_last_s0 = a->stack[0];
+        if (fs172_ret_handle != -1) {
+            uint32_t *out = (uint32_t *)(uintptr_t)(uint32_t)a->edx;
+            *out = fs172_ret_size;
+        }
+        return fs172_ret_handle;
+    }
+    if (va == 0x4CD6CCu) {
+        fs172_ffclose_n++;
+        fs172_last_ff_arc = (uintptr_t)(uint32_t)a->eax;
+        fs172_last_closed_h = (uintptr_t)(uint32_t)a->edx;
+        return 1;
+    }
+    return 0;
+}
+
+static void fs172_close_handle(uintptr_t handle)
+{
+    fs172_osclose_n++;
+    fs172_last_closed_h = handle;
+}
+
+static const ow_file_size_ops fs172_ops = {
+    fs172_call_regs, fs172_close_handle
+};
+
 int main(void)
 {
     /* layout: the hook build talks to the game's structs directly */
@@ -568,6 +609,61 @@ int main(void)
                  ow_file_set_buffer(0x123400, 4096, &g), 0x123400);
         expect_i("set_buffer buf", bslot, 0x123400);
         expect_i("set_buffer size", sslot, 4096);
+    }
+
+    /* batch 172: file_size (0x4CE674) */
+    {
+        int dummy_arc = 0;
+        void *cur = &dummy_arc;
+        int32_t flag = 1;
+
+        fs172_open_n = fs172_ffclose_n = fs172_osclose_n = 0;
+        fs172_ret_handle = -1;
+        fs172_ret_size = 999u;
+        expect_i("file_size miss ret",
+                 (int32_t)ow_file_size("missing.dat", &cur, &flag, &fs172_ops),
+                 0);
+        expect_i("file_size miss open", fs172_open_n, 1);
+        expect_i("file_size miss no ffclose", fs172_ffclose_n, 0);
+        expect_i("file_size miss no osclose", fs172_osclose_n, 0);
+        expect_i("file_size open path", strcmp(fs172_last_path, "missing.dat"), 0);
+        expect_i("file_size open ebx", fs172_last_ebx, 0);
+        expect_i("file_size open ecx", fs172_last_ecx, 1);
+        expect_i("file_size open s0", fs172_last_s0, 0);
+
+        fs172_open_n = fs172_ffclose_n = fs172_osclose_n = 0;
+        fs172_ret_handle = 7;
+        fs172_ret_size = 12345u;
+        expect_i("file_size ff ret",
+                 (int32_t)ow_file_size("packed.dat", &cur, &flag, &fs172_ops),
+                 12345);
+        expect_i("file_size ff closed", fs172_ffclose_n, 1);
+        expect_i("file_size ff no osclose", fs172_osclose_n, 0);
+        expect_ptr("file_size ff arc", (void *)fs172_last_ff_arc, &dummy_arc);
+        expect_i("file_size ff handle", (int32_t)fs172_last_closed_h, 7);
+
+        flag = 0;
+        fs172_ffclose_n = fs172_osclose_n = 0;
+        fs172_ret_handle = 0x55;
+        fs172_ret_size = 6789u;
+        expect_i("file_size os flag0 ret",
+                 (int32_t)ow_file_size("loose.dat", &cur, &flag, &fs172_ops),
+                 6789);
+        expect_i("file_size os flag0 no ffclose", fs172_ffclose_n, 0);
+        expect_i("file_size os flag0 osclose", fs172_osclose_n, 1);
+        expect_i("file_size os flag0 handle", (int32_t)fs172_last_closed_h, 0x55);
+
+        cur = NULL;
+        flag = 1;
+        fs172_ffclose_n = fs172_osclose_n = 0;
+        fs172_ret_handle = 0x77;
+        fs172_ret_size = 42u;
+        expect_i("file_size os nullcur ret",
+                 (int32_t)ow_file_size("loose2.dat", &cur, &flag, &fs172_ops),
+                 42);
+        expect_i("file_size os nullcur no ffclose", fs172_ffclose_n, 0);
+        expect_i("file_size os nullcur osclose", fs172_osclose_n, 1);
+        expect_i("file_size os nullcur handle", (int32_t)fs172_last_closed_h, 0x77);
     }
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);

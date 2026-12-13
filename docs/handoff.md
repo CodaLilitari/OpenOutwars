@@ -4,6 +4,113 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### Mission HUD, camera, particles, pickups and hotkeys
+
+[Batch 172](replacements.md) replaces 21 mission-loop HUD, camera,
+reticle, message, particle, pickup, hotkey, text-draw, view-getter,
+file-size and wave-search routines. Both selected Mik01 walks reached
+Charlie, won, returned 4 and exited normally. The instrumented DLL
+installed 753 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `mission172b-soft` | 1,845 | 42896, 63460, 4288 | 47 / 21 | 778,510 |
+| `mission172c-flip` | 1,860 | 42895, 63452, 4288 | 47 / 21 | 783,708 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 172 comparisons
+
+The external `phase2-display/mission_live_172b.py` driver invokes each
+of the 21 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 168 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x441614` (`hud_msg_set`), the original routine leaves `EDX` clobbered
+by Win32 `lstrcpyA` whereas `reg_thunk` preserves `EDX`, so the harness
+masks `EDX` while comparing `EAX` and the full output buffer hash.
+
+Twenty entries ran outside the fixtures on both walks (`0x431F88`,
+`0x437238`, `0x43DABC`, `0x441614`, `0x442644`, `0x46E184`, `0x46E714`,
+`0x4740E4`, `0x474354`, `0x474CC0`, `0x4ADB58`, `0x4ADFF4`, `0x4CE674`,
+`0x4D363C`, `0x4E0610`, `0x4E0630`, `0x4E06D4`, `0x4E1C8C`, `0x4E71CC`
+and `0x4ECE34`). One entry — `binding_key_code` (`0x4F36FC`) — has
+direct comparison and offline C test evidence only on Mik01.
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,808 µs software
+and 38,039 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+Direct3D walk (`mission172b-flip`, retained in `mission-history-172.json`)
+experienced frames 8–9 QPC timing jitter (37.7–40.8 ms), landed at
+`clearance = -19` (saved 3,183, smoothed 3,184), passed frame 51 at
+`23094, 22242, 3177` (`ticks=102`), and won normally
+(`42868, 63480, 4288`, 40 / 18, `MISSIONTEST172 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `mission172b-soft` | 37,808 | -3 | 102 | 23090, 22241, 3179 |
+| `mission172c-flip` | 38,039 | -3 | 102 | 23090, 22241, 3179 |
+| `mission172b-flip` | 38,907 | -3 | 102 | 23094, 22242, 3177 |
+
+#### Measured dependencies after batch 172
+
+The instrumented C adapters reached 480 distinct targets across the
+selected runs (716 in the static source inventory). These included 302
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 163 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **17** targets remain unresolved, down from 27.
+Comparing `targets-171.csv` and `targets-172.csv` accounts for all ten
+removed from mission play (`0x431F88`, `0x437238`, `0x442644`,
+`0x46E184`, `0x46E714`, `0x4740E4`, `0x474354`, `0x474CC0`, `0x4CE674`
+and `0x4D363C`), with zero new unresolved targets observed anywhere.
+All 15 newly observed targets are already installed: the ten paired
+batch 172 callees (`0x43DABC`, `0x441614`, `0x4ADB58`, `0x4ADFF4`,
+`0x4E0610`, `0x4E0630`, `0x4E06D4`, `0x4E1C8C`, `0x4E71CC` and
+`0x4ECE34`) plus five previously installed routines (`0x4CE158`
+`file_open`, `0x4CEC10` `path_join`, `0x4CEF20` `strcmp`, `0x4E723C`
+`nuke_set_level` and `0x5000D6` `strncpy`) now reached from the new C
+adapters. Installing `hud_reticle` (`0x4ADB58`) and
+`player_hud_message_push` (`0x4740E4`) also adds nested `view_words`
+(`0x4E0704`) adapter calls during mission play (`5,540` software and
+`5,585` Direct3D, verified by `check_phase2_calls.py`).
+
+#### Rechecking batch 172
+
+The ordinary DLL SHA-256 is
+`e19e0242d7c07bbbd91c933b24230d9f47f7c5693a8fbf79352de95a84ec9f3f`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `mission-172.json`,
+`targets-172.csv`, `mission-history-172.json` and `clip-172.json`.
+The build extensions are `mission_live_172b.py` and `movie_mission172.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" --root "$lab/carePacketMission172"
+python -B tools/check_phase2_calls.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" --root "$lab/carePacketMission172" --details
+python -B tools/check_mik01.py "$driver/mission172b-soft" "$lab/careRayMission172QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/mission172c-flip" "$lab/careRayMission172QAB"
+python -B tools/check_movie.py "$driver/mission172-end" "$driver/mission172-quit" "$lab/careRayMission172ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" "$lab/phase2-display/targets-172.csv" --root "$lab/carePacketMission172"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft172 careRayMission172QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip172 careRayMission172QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end172 careRayMission172ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit172 careRayMission172ClipQA GOG 25 mik01 0 clipcheck-quit
+```
+
 ### Mission cleanup, pause menu init and landing resolution
 
 [Batch 171](replacements.md) replaces 15 cleanup, pause-menu, scrollbar,
