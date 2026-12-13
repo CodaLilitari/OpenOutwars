@@ -4,6 +4,123 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### Simulation sub-ticks, camera and demolition/shatter FX
+
+[Batch 177](replacements.md) replaces 37 small and medium single-player
+sub-ticks beneath `0x433F70`: frame-delta float getters, sound/voice
+state leaves, powerup respawn, target overlays, door animation, patrol
+movement, the camera subsystem and scripted demolition/shatter FX. Both
+selected Mik01 walks reached Charlie, won, returned 4 and exited
+normally. The instrumented DLL installed 873 hooks on a private desktop
+with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated
+immediate input. Direct3D used simulated buffered repeat through
+dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `sim177-soft` | 1,865 | 42871, 63475, 4288 | 45 / 20 | 780,585 |
+| `sim177-flip` | 1,858 | 42871, 63476, 4288 | 42 / 19 | 783,241 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 177 comparisons
+
+The external `phase2-display/sim_live_177.py` driver invokes each of
+the 37 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 296 cases (`bad=0 diff=0`), comparing return
+values (including exact IEEE-754 `st(0)` float bits for `0x4CC52C` and
+`0x4CC534`, 8-bit `AL` for `0x4B6A94` and `ret 8` stack balance for
+`0x4C8F38`), modified structures, mock callbacks and globals. During
+`run177`, `0x4C65D9` (`rand`), `0x4AE6B4` (`sound_play`), `0x4CD044`
+(`sound_stop_request`), `0x4D03CC` (`sound_device_state`), `0x431EC8`
+(`particle_spawn`), `0x4CDC84` (`input_action`), `0x4C8FD0`
+(`hierarchy_raycast`), `0x4DF204` (`node_command`), `0x4CC630`
+(`render_part_transform`), `0x4DDB1C` (`render_hierarchy`), `0x455578`
+(`net_game_active`), `0x4555D0` (`net_field8_4555d0`), `0x4555F0`
+(`net_local_player`), `0x46E4C0` (`player_body`) and `0x47271C`
+(`player_record`) are temporarily redirected to deterministic mocks so
+pre-CRT `DllMain` invocations never touch live audio, input, render
+or player state while exercising identical control paths before and
+after install.
+
+Twenty-nine of the thirty-seven entries ran outside the fixtures on
+both walks (`0x4235A0`, `0x426C94`, `0x427324`, `0x427D84`, `0x436740`,
+`0x438B88`, `0x46E01C`, `0x473B50`, `0x49DE00`, `0x49DF20`, `0x4A2AEC`,
+`0x4A690C`, `0x4A8458`, `0x4AE940`, `0x4B5F08`, `0x4B5F18`, `0x4B5F20`,
+`0x4B5F28`, `0x4C6404`, `0x4C8F38`, `0x4CC52C`, `0x4CC534`, `0x4DF1CC`,
+`0x4DF6CC`, `0x4E1AF8`, `0x4E1B78`, `0x4E1BD0`, `0x4E4B08` and
+`0x4E5960`). The remaining eight entries (`0x4270C4`, `0x427C28`,
+`0x431E0C`, `0x433E68`, `0x466F28`, `0x4AF21C`, `0x4AF264` and
+`0x4B6A94`) are gated on scripted demolition events, closing doors,
+active patrol emitters or multiplayer respawn broadcasts and were
+verified through the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,771 µs software
+and 37,535 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `sim177-soft` | 37,771 | -3 | 102 | 23090, 22241, 3179 |
+| `sim177-flip` | 37,535 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 177
+
+The instrumented C adapters reached 549 distinct targets across the
+selected runs (820 in the static source inventory). These included 390
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 144 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved (`0x433F70`), with
+zero new unresolved targets reached during play or overall (144
+unresolved observed overall, unchanged from batch 176). Comparing
+`targets-176.csv` and `targets-177.csv` shows all sixteen newly
+observed targets are already installed: ten newly reached batch 177
+sub-callees (`0x436740`, `0x4A8458`, `0x4C6404`, `0x4C8F38`, `0x4CC534`,
+`0x4DF1CC`, `0x4DF6CC`, `0x4E1B78`, `0x4E1BD0` and `0x4E5960`) plus six
+previously installed routines (`0x4C52BC` `atan2_fixed`, `0x4C6324`
+`angles_wrap_i16`, `0x4C63DC` `angle_wrap_i16`, `0x4C8FD0`
+`hierarchy_raycast`, `0x4CC544` `frame_scale_get` and `0x4CC55C`
+`frame_count_get`), while the other nineteen live batch 177 entries ran
+from unhooked callers and three intermittent installed targets observed
+in batch 176 (`0x433B54` `impact_spawn`, `0x4DEFB0` `node_bounce` and
+post-mission `0x4F966C` `cd_music_play`) did not trigger in this pair.
+
+#### Rechecking batch 177
+
+The ordinary DLL SHA-256 is
+`a9759e237640384fda021fed139e90432524c5e90a2fd907583f78d7a6b948ca`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `sim-177.json`, `targets-177.csv`
+and `clip-177.json`. The build extensions are `sim_live_177.py` and
+`movie_sim177.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" --root "$lab/carePacketSim177"
+python -B tools/check_phase2_calls.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" --root "$lab/carePacketSim177" --details
+python -B tools/check_mik01.py "$driver/sim177-soft" "$lab/careRaySim177QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/sim177-flip" "$lab/careRaySim177QA"
+python -B tools/check_movie.py "$driver/sim177-end" "$driver/sim177-quit" "$lab/careRaySim177ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" "$lab/phase2-display/targets-177.csv" --root "$lab/carePacketSim177"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft177 careRaySim177QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip177 careRaySim177QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end177 careRaySim177ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit177 careRaySim177ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
 ### Audio event, ambient and music loops
 
 [Batch 176](replacements.md) replaces 29 audio-loop, music-state,

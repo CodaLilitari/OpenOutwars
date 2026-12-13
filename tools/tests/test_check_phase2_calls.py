@@ -19,6 +19,7 @@ from check_phase2_calls import (
     WORLDFX174_ENTRIES, WORLDFX174_FIXTURE_ONLY, check_worldfx174,
     HUD175_ENTRIES, HUD175_FIXTURE_ONLY, check_hud175,
     AUDIO176_ENTRIES, AUDIO176_FIXTURE_ONLY, check_audio176,
+    SIM177_ENTRIES, SIM177_FIXTURE_ONLY, check_sim177,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -329,6 +330,41 @@ class Audio176Checks(unittest.TestCase):
             check_audio176("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_audio176(self.source, {}, self.rows, {})
+
+
+class Sim177Checks(unittest.TestCase):
+    source = "run177(0); run177(1); SIM177 SIMTEST177 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in SIM177_ENTRIES.items()}
+        self.rows = [
+            f"SIM177 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in SIM177_FIXTURE_ONLY)} errors=0000"
+            for a in SIM177_ENTRIES
+        ] + ["SIMTEST177 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_sim177("", {}, [], {}))
+        self.assertIn(f"{8 * len(SIM177_ENTRIES)} cases, "
+                      f"{len(SIM177_ENTRIES) - len(SIM177_FIXTURE_ONLY)} entries",
+                      check_sim177(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_sim177(self.source, self.hooks, self.rows, {0x4A690C: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_sim177(self.source, self.hooks,
+                             [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_sim177(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_sim177("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_sim177(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):

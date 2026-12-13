@@ -231,6 +231,19 @@ int main(int argc, char **argv)
         printf("ok   cos_4c5230 full-turn raw read\n");
     }
 
+    /* batch 177: frame_dt_sec (0x4CC52C) & frame_dt_scaled_sec (0x4CC534) */
+    {
+        static const float vals[] = { 0.0f, 0.033333335f, 0.5f, -1.25f, 123.75f };
+        size_t i;
+        for (i = 0; i < sizeof vals / sizeof vals[0]; i++) {
+            float g1 = ow_frame_dt_sec(&vals[i]);
+            float g2 = ow_frame_dt_scaled_sec(&vals[i]);
+            expect_close("frame_dt_sec", (double)g1, (double)vals[i], 0.0);
+            expect_close("frame_dt_scaled_sec", (double)g2, (double)vals[i], 0.0);
+        }
+        printf("ok   frame_dt_sec / frame_dt_scaled_sec\n");
+    }
+
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
 }

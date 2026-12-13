@@ -169,3 +169,13 @@ int32_t ow_fps_get_4cc524(const int32_t *fps)
 {
     return *fps;
 }
+
+float ow_frame_dt_sec(const float *dt_sec_f8ffe8)
+{
+    return *dt_sec_f8ffe8;
+}
+
+float ow_frame_dt_scaled_sec(const float *dt_scaled_f8ffec)
+{
+    return *dt_scaled_f8ffec;
+}

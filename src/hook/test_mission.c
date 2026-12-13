@@ -354,6 +354,7 @@ static void mission173_cases(void);
 static void mission174_cases(void);
 static void mission175_cases(void);
 static void mission176_cases(void);
+static void mission177_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2378,6 +2379,7 @@ int main(int argc, char **argv)
     mission174_cases();
     mission175_cases();
     mission176_cases();
+    mission177_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -12979,5 +12981,710 @@ static void mission176_cases(void)
                  m176_call_n == 2 && m176_call_va[0] == 0x4B2740u
                  && m176_call_a[0] == 0x55 && m176_call_va[1] == 0x4AE6B4u
                  && m172_t_rd32(req, 0u) == 0x9Cu, 1);
+    }
+}
+
+/* ---- Batch 177 tests: 35 SP sub-ticks beneath 0x433F70 ---- */
+static uint32_t m177_va[128];
+static int32_t m177_a[128], m177_d[128], m177_b[128], m177_c[128];
+static int32_t m177_s0[128], m177_s1[128], m177_s2[128];
+static int m177_n;
+static int32_t m177_dev_state, m177_dt_ms, m177_fscale, m177_fcount;
+static int32_t m177_net_on, m177_net_host, m177_net_lp;
+static int32_t m177_rand_seq[32];
+static int m177_rand_pos, m177_rand_len;
+static uint8_t m177_unit_buf[0x40];
+static uint8_t m177_ent_buf[0x40];
+static int32_t m177_door_pos[3];
+static uint8_t m177_player_rec[0x400];
+static uint8_t m177_player_body[0x400];
+static int32_t m177_dist_ret;
+static uint8_t m177_ray_res[0x40];
+static uint8_t m177_part_buf[0x40];
+static int32_t m177_jitter_buf[3];
+static int32_t m177_cur_node;
+static uint32_t m177_input_mask;
+static float m177_dt_scaled_val;
+static int m177_last_snd_id;
+static int m177_cam_clip_calls;
+
+static void m177_reset(void)
+{
+    m177_n = 0;
+    m177_dev_state = 1;
+    m177_dt_ms = 20;
+    m177_fscale = 20;
+    m177_fcount = 1;
+    m177_net_on = 0;
+    m177_net_host = 0;
+    m177_net_lp = 0;
+    m177_rand_pos = 0;
+    m177_rand_len = 0;
+    m177_dist_ret = 100;
+    m177_cur_node = 0x11223344;
+    m177_input_mask = 0u;
+    m177_last_snd_id = -1;
+    m177_cam_clip_calls = 0;
+}
+
+static int32_t m177_next_rand(void)
+{
+    if (m177_rand_pos < m177_rand_len)
+        return m177_rand_seq[m177_rand_pos++];
+    return 0;
+}
+
+static float m177_get_dt_scaled(void)
+{
+    return m177_dt_scaled_val;
+}
+
+static int32_t m177_call(uint32_t va, ow_cb_args *a)
+{
+    if (m177_n < 128) {
+        m177_va[m177_n] = va;
+        m177_a[m177_n] = a->eax;
+        m177_d[m177_n] = a->edx;
+        m177_b[m177_n] = a->ebx;
+        m177_c[m177_n] = a->ecx;
+        m177_s0[m177_n] = a->stack[0];
+        m177_s1[m177_n] = a->stack[1];
+        m177_s2[m177_n] = a->stack[2];
+        m177_n++;
+    }
+    switch (va) {
+    case 0x4D03CCu: return m177_dev_state;
+    case 0x4CC53Cu: return m177_dt_ms;
+    case 0x4CC544u: return m177_fscale;
+    case 0x4CC55Cu: return m177_fcount;
+    case 0x455578u: return m177_net_on;
+    case 0x4555D0u: return m177_net_host;
+    case 0x4555F0u: return m177_net_lp;
+    case 0x4C65D9u: return m177_next_rand();
+    case 0x436740u: return (int32_t)(uintptr_t)m177_unit_buf;
+    case 0x426958u: return (int32_t)(uintptr_t)m177_ent_buf;
+    case 0x4AF21Cu:
+    case 0x4AF264u: return (int32_t)(uintptr_t)m177_door_pos;
+    case 0x4C68B8u: return m177_dist_ret;
+    case 0x4C52BCu: return (a->eax >= 0 ? 100 : -100) + (a->edx >= 0 ? 20 : -20);
+    case 0x435AF0u: return 0;
+    case 0x47271Cu: return (int32_t)(uintptr_t)m177_player_rec;
+    case 0x46E4C0u: return (int32_t)(uintptr_t)m177_player_body;
+    case 0x4CC834u: return m177_cur_node;
+    case 0x4C8FD0u: return 0x5A5Au;
+    case 0x4C8F38u: return (int32_t)(uintptr_t)m177_ray_res;
+    case 0x4CDC84u:
+        if (a->eax >= 0x50 && a->eax <= 0x55)
+            return (int32_t)((m177_input_mask >> (a->eax - 0x50)) & 1u);
+        return 0;
+    case 0x4C650Cu: return a->edx; /* approach -> jump directly to tgt */
+    case 0x4C6404u: return a->edx; /* angle_approach -> jump directly to tgt */
+    case 0x4C6610u:
+    case 0x4C6684u: {
+        const int32_t *in = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        out[0] = in[0]; out[1] = in[1]; out[2] = in[2];
+        return 0;
+    }
+    case 0x4A8458u:
+        m177_cam_clip_calls++;
+        return 0;
+    case 0x431EC8u: return (int32_t)(uintptr_t)m177_part_buf;
+    case 0x427C28u: return (int32_t)(uintptr_t)m177_jitter_buf;
+    case 0x4AE6B4u:
+        m177_last_snd_id++;
+        return 0;
+    default: return 0;
+    }
+}
+
+static const ow_sound_ops m177_ops = { m177_call };
+
+static int m177_count_va(uint32_t va)
+{
+    int i, c = 0;
+    for (i = 0; i < m177_n; i++)
+        if (m177_va[i] == va)
+            c++;
+    return c;
+}
+
+static void mission177_cases(void)
+{
+    /* 1. 177a tiny leaves */
+    {
+        static uint8_t v0[0x100], v1[0x100];
+        uint8_t *views[2];
+        int32_t pos[3] = { 11, -22, 33 };
+        int32_t dst_pos[3] = { 0, 0, 0 };
+        uint8_t pl[0x40];
+        int32_t hp_g = 0;
+        uint8_t uw_g = 0u;
+        uint8_t sp_flag = 0u;
+        uint8_t req[0xE0];
+        int32_t dev = 7;
+        ow_splash_globals spg;
+        int32_t vtimer = 0x2B0, vid = 5;
+        uint8_t vstate = 0u;
+        ow_voice_timer_globals vtg;
+
+        memset(v0, 0, sizeof v0);
+        memset(v1, 0, sizeof v1);
+        views[0] = v0; views[1] = v1;
+        ow_camera_set_look_target(pos, 1, views);
+        ow_camera_set_look_target(pos, 2, views);
+        expect_i("cam177 look target",
+                 m172_t_rd32(v1, 0xECu) == 11u
+                 && m172_t_rd32(v1, 0xF0u) == (uint32_t)(-22)
+                 && m172_t_rd32(v1, 0xF4u) == 33u
+                 && m172_t_rd32(v0, 0xECu) == 0u, 1);
+
+        ow_sound_set_player_pos(pos, dst_pos);
+        expect_i("snd177 player pos",
+                 dst_pos[0] == 11 && dst_pos[1] == -22 && dst_pos[2] == 33, 1);
+
+        memset(pl, 0, sizeof pl);
+        m172_t_wr16(pl, 0x20u, 37u);
+        m172_t_wr16(pl, 0x22u, 150u);
+        expect_i("hp177 pct trunc", ow_player_health_pct(pl), 24);
+
+        ow_sound_set_player_hp(88, &hp_g);
+        ow_sound_set_underwater(1u, &uw_g);
+        expect_i("snd177 hp+uw", hp_g == 88 && uw_g == 1u, 1);
+
+        /* sound_set_splash_state: rising (0x53), steady 1 (no-op), falling (stop 0x80 + 0x6C), steady 0 (stop 0x80 only) */
+        memset(req, 0, sizeof req);
+        spg.splash_f8c2d0 = &sp_flag;
+        spg.player_pos_f8c2c4 = dst_pos;
+        spg.snd_req_fa265c = req;
+        spg.snd_dev_135638c = &dev;
+        m177_reset();
+        ow_sound_set_splash_state(1u, &spg, &m177_ops);
+        expect_i("spl177 rising 0x53",
+                 sp_flag == 1u && m172_t_rd32(req, 0u) == 0x53u
+                 && m177_n == 1 && m177_va[0] == 0x4AE6B4u, 1);
+        m177_reset();
+        ow_sound_set_splash_state(1u, &spg, &m177_ops);
+        expect_i("spl177 steady1 noop", sp_flag == 1u && m177_n == 0, 1);
+        m177_reset();
+        ow_sound_set_splash_state(0u, &spg, &m177_ops);
+        expect_i("spl177 falling stop80+6C",
+                 sp_flag == 0u && m172_t_rd32(req, 0u) == 0x6Cu
+                 && m177_n == 3 && m177_va[0] == 0x4D03CCu
+                 && m177_va[1] == 0x4CD044u && m177_a[1] == 0x80
+                 && m177_va[2] == 0x4AE6B4u, 1);
+        m177_reset();
+        ow_sound_set_splash_state(0u, &spg, &m177_ops);
+        expect_i("spl177 steady0 stop80 only",
+                 m177_n == 2 && m177_va[1] == 0x4CD044u && m177_a[1] == 0x80, 1);
+
+        /* mission_voice_timer_tick clamp at 0x2BC */
+        vtg.timer_f852bc = &vtimer;
+        vtg.state_f852b8 = &vstate;
+        vtg.voice_id_52bbcc = &vid;
+        m177_reset(); m177_dt_ms = 5;
+        ow_mission_voice_timer_tick(&vtg, &m177_ops);
+        expect_i("vt177 below clamp", vtimer == 0x2B5 && vstate == 0u && vid == 5, 1);
+        m177_reset(); m177_dt_ms = 20;
+        ow_mission_voice_timer_tick(&vtg, &m177_ops);
+        expect_i("vt177 clamp 0x2BC", vtimer == 0x2BC && vstate == 0x13u && vid == -1, 1);
+    }
+
+    /* 2. 177a powerup_respawn_tick (0x46E01C) + net_queue_event4 (0x466F28) */
+    {
+        static uint8_t nbuf[0x500];
+        static uint8_t pslots[3 * 0x94];
+        int32_t npos = 0x10, nslot = 1;
+        ow_net_event4_globals ng;
+        uint8_t en = 1u;
+        int16_t cnt = 3, timer = 0x4A0;
+        ow_powerup_respawn_globals pg;
+
+        memset(nbuf, 0, sizeof nbuf);
+        ng.pos_7205f8 = &npos;
+        ng.slot_720630 = &nslot;
+        ng.buf_71f3e0 = nbuf;
+        m177_reset();
+        ow_net_queue_event4(0x11u, 0x02u, &ng, &m177_ops);
+        expect_i("nev177 write4",
+                 npos == 0x14 && nbuf[0x24C + 0x10] == 0x2Au
+                 && nbuf[0x24C + 0x11] == 0x11u
+                 && nbuf[0x24C + 0x12] == 0x02u
+                 && nbuf[0x24C + 0x13] == 0u && m177_n == 0, 1);
+        npos = 0x201;
+        m177_reset();
+        ow_net_queue_event4(0x11u, 0x02u, &ng, &m177_ops);
+        expect_i("nev177 0x201 overflow guard",
+                 npos == 0x201 && m177_n == 1 && m177_va[0] == 0x455578u, 1);
+
+        memset(pslots, 0, sizeof pslots);
+        pg.enabled_7210d2 = &en;
+        pg.count_7210d0 = &cnt;
+        pg.timer_7210d4 = &timer;
+        pg.slots_7211e8 = pslots;
+        /* occupied slot -> +0x258 retry */
+        pslots[1 * 0x94] = 1u;
+        m177_reset();
+        m177_rand_seq[0] = 4; m177_rand_len = 1; /* 4 % 3 = 1 */
+        ow_powerup_respawn_tick(0x20, &pg, &m177_ops);
+        expect_i("pwr177 occupied +0x258", timer == 0x258 && m177_count_va(0x466F28u) == 0, 1);
+        /* empty slot + net host -> spawn + net_queue_event4(0x11, 2) */
+        timer = 0x4B0;
+        m177_reset();
+        m177_net_on = 1; m177_net_host = 1;
+        m177_rand_seq[0] = 5; m177_rand_len = 1; /* 5 % 3 = 2 */
+        ow_powerup_respawn_tick(0, &pg, &m177_ops);
+        expect_i("pwr177 empty spawn+net",
+                 timer == 0 && pslots[2 * 0x94] == 1u && pslots[2 * 0x94 + 1] == 0u
+                 && m177_count_va(0x466F28u) == 1
+                 && m177_va[m177_n - 1] == 0x466F28u
+                 && m177_a[m177_n - 1] == 0x11 && m177_d[m177_n - 1] == 2, 1);
+    }
+
+    /* 3. 177a unit_slot_436740 (0x436740) + target_overlay_tick (0x438B88) */
+    {
+        void *utab[3] = { (void *)0x1000, (void *)0x2000, (void *)0x3000 };
+        int32_t ucnt = 2;
+        static uint8_t ov[8 * 0x24];
+        uint8_t en = 1u;
+        ow_target_overlay_globals og;
+
+        expect_i("us177 in+oob",
+                 ow_unit_slot_436740(1, &ucnt, utab) == (void *)0x2000
+                 && ow_unit_slot_436740(2, &ucnt, utab) == NULL, 1);
+
+        memset(ov, 0, sizeof ov);
+        memset(m177_unit_buf, 0, sizeof m177_unit_buf);
+        memset(m177_ent_buf, 0, sizeof m177_ent_buf);
+        /* unit: hp=7, max=10 (<0x20 -> 16/10*7 = 11.2 -> 11) */
+        m172_t_wr16(m177_unit_buf, 0x20u, 7u);
+        m172_t_wr16(m177_unit_buf, 0x22u, 10u);
+        m172_t_wr32(m177_unit_buf, 0x24u, 111u);
+        m172_t_wr32(m177_unit_buf, 0x28u, 222u);
+        m172_t_wr32(m177_unit_buf, 0x2Cu, 333u);
+        /* entity: hp=150, max=200 (>0x80 -> 64/200*150 = 48) */
+        m172_t_wr16(m177_ent_buf, 0x0Cu, 200u);
+        m172_t_wr16(m177_ent_buf, 0x0Eu, 150u);
+        m172_t_wr32(m177_ent_buf, 0x14u, 0x99u);
+        m172_t_wr32(m177_ent_buf, 0x1Cu, 444u);
+        /* slot 0: kind 0 (<0x20), slot 1: kind 1 (>0x80), slot 2: invalid kind 5 */
+        m172_t_wr32(ov + 0 * 0x24, 0x14u, 50u); ov[0 * 0x24 + 0x18] = 0u;
+        m172_t_wr32(ov + 1 * 0x24, 0x14u, 50u); ov[1 * 0x24 + 0x18] = 1u;
+        m172_t_wr32(ov + 2 * 0x24, 0x14u, 50u); ov[2 * 0x24 + 0x18] = 5u;
+        og.enabled_527c48 = &en;
+        og.slots_6574b8 = ov;
+        m177_reset(); m177_dt_ms = 10;
+        ow_target_overlay_tick(&og, &m177_ops);
+        expect_i("ov177 kind0 <0x20",
+                 m172_t_rd32(ov, 0u) == 111u && m172_t_rd32(ov, 0x20u) == 0xC0u
+                 && m172_t_rd32(ov, 0x0Cu) == 0x10u && m172_t_rd32(ov, 0x10u) == 11u, 1);
+        expect_i("ov177 kind1 >0x80",
+                 m172_t_rd32(ov + 0x24, 0u) == 444u && m172_t_rd32(ov + 0x24, 0x20u) == 0x99u
+                 && m172_t_rd32(ov + 0x24, 0x0Cu) == 0x40u
+                 && m172_t_rd32(ov + 0x24, 0x10u) == 48u, 1);
+        expect_i("ov177 invalid kind clears", m172_t_rd32(ov + 2 * 0x24, 0x14u), 0);
+        /* 0x20..0x80 halving */
+        m172_t_wr16(m177_unit_buf, 0x20u, 0x33u);
+        m172_t_wr16(m177_unit_buf, 0x22u, 0x64u);
+        ow_target_overlay_tick(&og, &m177_ops);
+        expect_i("ov177 mid 0x20..0x80",
+                 m172_t_rd32(ov, 0x0Cu) == 0x32u && m172_t_rd32(ov, 0x10u) == 0x19u, 1);
+    }
+
+    /* 4. 177a door cluster (0x4AE940, 0x4AF21C, 0x4AF264, 0x4235A0) */
+    {
+        static uint8_t dtable[30 * 12];
+        int32_t spec_pos[3] = { 0, 0x280, -0x65E0 };
+        int32_t dev = 1, sid = 0x5C;
+        static uint8_t doors[20 * 0x14];
+        uint8_t dnode[16];
+        uint8_t req[0xE0];
+        uint32_t sobj = 0xABCDu;
+        ow_door_anim_globals dg;
+
+        m177_reset();
+        ow_sound_stop_current(&dev, &sid, &m177_ops);
+        expect_i("dr177 stop_current",
+                 m177_n == 2 && m177_va[1] == 0x4CD044u && m177_a[1] == 0x5C, 1);
+        expect_i("dr177 door_pos_get",
+                 ow_sound_door_pos_get(5, dtable) == dtable + 60
+                 && ow_sound_door_pos_get(0x1E, dtable) == NULL
+                 && ow_sound_special_door_pos(spec_pos) == spec_pos, 1);
+
+        memset(doors, 0, sizeof doors);
+        memset(dnode, 0, sizeof dnode);
+        memset(req, 0, sizeof req);
+        dnode[6] = 2u; dnode[7] = 0u;
+        m172_t_wr32(doors, 0u, (uint32_t)(uintptr_t)dnode);
+        doors[4] = 1u; doors[0x10] = 2u; doors[0x11] = 1u;
+        m172_t_wr32(doors, 0x0Cu, 0x1B69u); /* special door */
+        dg.doors_647754 = doors;
+        dg.sound_obj_a045a4 = &sobj;
+        dg.snd_req_fa265c = req;
+        /* state 2 -> frame 1 -> state 1 */
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 open step", dnode[7] == 1u && doors[0x10] == 2u, 1);
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 2->1", doors[0x10] == 1u && m172_t_rd32(doors, 8u) == 0x78u, 1);
+        /* state 1 special (0, 0x280, -0x65E0) -> stop 0x5C & 1->3 */
+        m177_door_pos[0] = 0; m177_door_pos[1] = 0x280; m177_door_pos[2] = -0x65E0;
+        m177_reset(); m177_dt_ms = 0x78;
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 1->3 special 0x5C",
+                 doors[0x10] == 3u && m172_t_rd32(req, 0u) == 0x5Cu
+                 && m172_t_rd32(req, 4u) == 0x14Du
+                 && m177_va[1] == 0x4AF264u && m177_va[2] == 0x4AE940u, 1);
+        /* state 1 regular door -> play 0x6E */
+        doors[0x10] = 1u; m172_t_wr32(doors, 8u, 5u); m172_t_wr32(doors, 0x0Cu, 0x100u);
+        m177_door_pos[0] = 10; m177_door_pos[1] = 20; m177_door_pos[2] = 30;
+        m177_reset(); m177_dt_ms = 5;
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 1->3 regular 0x6E",
+                 doors[0x10] == 3u && m172_t_rd32(req, 0u) == 0x6Eu
+                 && m177_va[1] == 0x4AF21Cu && m177_va[2] == 0x4AE6B4u, 1);
+        /* state 3 -> frame 0 -> state 0 */
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 close step", dnode[7] == 0u && doors[0x10] == 3u, 1);
+        ow_door_anim_tick(&dg, &m177_ops);
+        expect_i("dr177 3->0", doors[0x10] == 0u, 1);
+    }
+
+    /* 5. 177a patrol mover cluster (0x49DF20, 0x4B6A94, 0x427D84) */
+    {
+        int16_t ang[3];
+        int32_t fpos[3] = { 0, 0, 0 }, tpos[3] = { 10, 20, 30 };
+        uint8_t emit[2 * 24];
+        static uint8_t ents[2 * 44];
+        uint8_t pnode[0x40];
+        uint8_t *pnode_ptr = pnode;
+        int32_t wps[12] = { 0,0,0, 100,0,0, 100,100,0, 0,100,0 };
+        int32_t eidx = 0, wp_prev = 2, wp_next = 3;
+        float pt = 0.96f;
+        uint32_t sobj = 0x5555u;
+        ow_patrol_mover_globals pmg;
+
+        m177_reset();
+        ow_vec3_look_angles(ang, fpos, tpos, &m177_ops);
+        expect_i("vla177 pitch/yaw",
+                 ang[0] == -120 && ang[1] == 0 && ang[2] == 120, 1);
+
+        memset(emit, 0, sizeof emit);
+        expect_i("em177 inactive 0xFF",
+                 (int32_t)ow_sound_emitter_set_pos(1, tpos, emit), 0xFF);
+        emit[24 + 0x14] = 1u;
+        expect_i("em177 active 0",
+                 (int32_t)ow_sound_emitter_set_pos(1, tpos, emit) == 0
+                 && m172_t_rd32(emit + 24, 8u) == 10u
+                 && m172_t_rd32(emit + 24, 16u) == 30u, 1);
+
+        memset(ents, 0, sizeof ents);
+        memset(pnode, 0, sizeof pnode);
+        memset(m177_player_rec, 0, sizeof m177_player_rec);
+        m172_t_wr16(ents, 0x0Eu, 50u); /* hp >= 1 */
+        ents[0x19] = 2u;               /* emitter slot >= 0 */
+        ents[0x28] = 1u;               /* active */
+        m172_t_wr32(m177_player_rec, 0x298u, 10u);
+        m172_t_wr32(m177_player_rec, 0x29Cu, 90u);
+        m172_t_wr32(m177_player_rec, 0x2A0u, 0x80u); /* > pos[2]+0x60 (0+0x60) */
+        pmg.ent_idx_648850 = &eidx;
+        pmg.entities_647920 = ents;
+        pmg.wps_648854 = wps;
+        pmg.t_648884 = &pt;
+        pmg.prev_648888 = &wp_prev;
+        pmg.next_64888c = &wp_next;
+        pmg.node_648890 = &pnode_ptr;
+        pmg.sound_obj_a045a4 = &sobj;
+        m177_reset();
+        m177_dt_scaled_val = 1.0f; /* 0.96 + 0.05 = 1.01 >= 1.0 -> wraps 3->0 */
+        m177_dist_ret = 0x100;     /* < 0x1C0 -> nudge */
+        ow_patrol_mover_tick(&pmg, m177_get_dt_scaled, &m177_ops);
+        expect_i("pat177 wrap 3->0",
+                 wp_prev == 3 && wp_next == 0 && pt == 0.0f
+                 && m172_t_rd32(pnode, 0x2Cu) == 100u
+                 && m177_count_va(0x4B6A94u) == 1, 1);
+        expect_i("pat177 nudge <0x1C0",
+                 m172_t_rd32(m177_player_rec, 0x298u) == (uint32_t)(10 + 0x40)
+                 && m172_t_rd32(m177_player_rec, 0x29Cu) == (uint32_t)(90 - 0x40)
+                 && m172_t_rd32(m177_player_rec, 0x2A0u) == (uint32_t)(0x80 + 0x40), 1);
+    }
+
+    /* 6. 177b camera subsystem (0x4C6404, 0x4C8F38, 0x4E1B78, 0x4E1BD0, 0x4A8458, 0x4A690C) */
+    {
+        uint32_t rflag = 99u;
+        static uint8_t vw[0x100];
+        uint8_t *vws[2];
+        int16_t vang[4] = { 10, 20, 30, 40 };
+        int32_t vpos[3] = { 100, 200, 300 };
+        static uint8_t pl[0x400], f8[0x200];
+        int32_t ti[3], to[3], mat[9], pp[3];
+        int16_t ta[3];
+        ow_camera_globals cg;
+
+        m177_reset(); m177_fscale = 20;
+        expect_i("ang177 wrap +minstep",
+                 ow_angle_approach_i16(0x7FA, -0x7FA, 1, &m177_ops), 0x7FB);
+        expect_i("ang177 wrap overshoot",
+                 ow_angle_approach_i16(0x7FA, -0x7FA, 500, &m177_ops), -0x7FA);
+        expect_i("ang177 neg minstep",
+                 ow_angle_approach_i16(10, 5, 1, &m177_ops), 9);
+
+        m177_reset();
+        expect_i("wray177 forward+clr",
+                 ow_world_raycast(1, 2, 3, 4, 5, 6, &rflag, &m177_ops) == 0x5A5A
+                 && rflag == 0u && m177_va[1] == 0x4C8FD0u
+                 && m177_s0[1] == 5 && m177_s1[1] == 6 && m177_s2[1] == 0x11223344, 1);
+
+        memset(vw, 0, sizeof vw);
+        vws[0] = vw; vws[1] = NULL;
+        ow_view_set_angles(vang, 0, vws);
+        ow_view_set_pos(vpos, 0, vws);
+        expect_i("vw177 set ang+pos",
+                 m172_t_rd32(vw, 0xE4u) == (uint32_t)(10 | (20 << 16))
+                 && m172_t_rd32(vw, 0xECu) == 100u && m172_t_rd32(vw, 0xF4u) == 300u, 1);
+
+        /* camera_wall_clip hit & miss */
+        memset(pl, 0, sizeof pl);
+        memset(f8, 0, sizeof f8);
+        memset(m177_ray_res, 0, sizeof m177_ray_res);
+        m172_t_wr32(pl, 0xF8u, (uint32_t)(uintptr_t)f8);
+        m172_t_wr32(pl, 0x254u, 100u); m172_t_wr32(pl, 0x258u, 200u); m172_t_wr32(pl, 0x25Cu, 300u);
+        m172_t_wr32(pl, 0x390u, 5u);
+        cg.tmp_in_f853c8 = ti; cg.tmp_ang_f853d4 = ta; cg.tmp_out_f853dc = to;
+        cg.mat_f853e8 = mat; cg.prev_pos_f85418 = pp;
+        m177_reset();
+        ow_camera_wall_clip(pl, &cg, &m177_ops);
+        expect_i("cwc177 miss zeroes 0x390", m172_t_rd32(pl, 0x390u), 0);
+        m172_t_wr32(m177_ray_res, 0u, 1u);
+        m172_t_wr32(m177_ray_res, 0x24u, 110u);
+        m172_t_wr32(m177_ray_res, 0x28u, 180u); /* delta y = -20 -> +0x60=+76 > -0x80 -> clamped -0x80 */
+        m172_t_wr32(m177_ray_res, 0x2Cu, 290u); /* z=290 < 300+0x60 -> clamped 396 */
+        m177_reset();
+        ow_camera_wall_clip(pl, &cg, &m177_ops);
+        expect_i("cwc177 hit+zclamp",
+                 m172_t_rd32(pl, 0x390u) == 1u
+                 && m172_t_rd32(pl, 0x380u) == (uint32_t)(200 - 0x80)
+                 && m172_t_rd32(pl, 0x384u) == (uint32_t)(300 + 0x60), 1);
+
+        /* camera_tick modes 0x0A, 0x0B, 0x0D/0x0E (-0xAA/-0x38), 0x10 (/32) + recoil shake */
+        memset(pl, 0, sizeof pl);
+        pl[3] = 0x0Au;
+        m172_t_wr32(pl, 0x254u, 10u); m172_t_wr32(pl, 0x258u, 20u); m172_t_wr32(pl, 0x25Cu, 30u);
+        m172_t_wr16(pl, 0x268u, 100u); m172_t_wr16(pl, 0x26Cu, 200u);
+        m172_t_wr32(pl, 0x394u, 30u); /* shake -> pitch += 30, shake = -(60/3) = -20 */
+        m177_reset();
+        ow_camera_tick(pl, &cg, &m177_ops);
+        expect_i("cam177 mode0A+shake",
+                 m172_t_rd32(pl, 0x36Cu) == (uint32_t)(30 + 0x60)
+                 && (int16_t)m172_t_rd16(pl, 0x35Cu) == 130
+                 && (int32_t)m172_t_rd32(pl, 0x394u) == -20
+                 && m177_count_va(0x4E1B78u) == 1 && m177_count_va(0x4E1BD0u) == 1, 1);
+
+        /* mode 0x0D pitch bias -0xAA, mode 0x0E pitch bias -0x38 */
+        memset(pl, 0, sizeof pl);
+        pl[3] = 0x0Du;
+        m172_t_wr32(pl, 0x254u, 10u); m172_t_wr32(pl, 0x258u, 10u); m172_t_wr32(pl, 0x25Cu, 10u);
+        m177_reset();
+        ow_camera_tick(pl, &cg, &m177_ops);
+        expect_i("cam177 mode0D -0xAA",
+                 m177_cam_clip_calls == 1
+                 && (int16_t)m172_t_rd16(pl, 0x35Cu) == (int16_t)(-120 - 0xAA), 1);
+        memset(pl, 0, sizeof pl);
+        pl[3] = 0x0Eu;
+        m172_t_wr32(pl, 0x254u, 10u); m172_t_wr32(pl, 0x258u, 10u); m172_t_wr32(pl, 0x25Cu, 10u);
+        m177_reset();
+        ow_camera_tick(pl, &cg, &m177_ops);
+        expect_i("cam177 mode0E -0x38",
+                 m177_cam_clip_calls == 0
+                 && (int16_t)m172_t_rd16(pl, 0x35Cu) == (int16_t)(-120 - 0x38), 1);
+
+        /* mode 0x10 /32 round-toward-zero: -31 / 32 == 0, -64 / 32 == -2 */
+        memset(pl, 0, sizeof pl);
+        pl[3] = 0x10u;
+        m172_t_wr32(pl, 0x37Cu, 64u); m172_t_wr32(pl, 0x380u, 31u); m172_t_wr32(pl, 0x384u, 0u);
+        m172_t_wr32(pl, 0x370u, 0u);  m172_t_wr32(pl, 0x374u, 0u);  m172_t_wr32(pl, 0x378u, 0u);
+        m177_reset();
+        ow_camera_tick(pl, &cg, &m177_ops);
+        expect_i("cam177 mode10 /32 rtz",
+                 m177_count_va(0x4C52BCu) == 2
+                 && m172_t_rd32(pl, 0x364u) == 64u, 1);
+
+        /* mode 0x0B & 0x0F normal + input look */
+        memset(pl, 0, sizeof pl);
+        pl[3] = 0x0Bu; pl[0x3A] = 1u;
+        m177_reset(); m177_input_mask = (1u << 5) | (1u << 2); /* mod + 0x52 */
+        ow_camera_tick(pl, &cg, &m177_ops);
+        expect_i("cam177 mode0B+look",
+                 m177_cam_clip_calls == 1 && (int16_t)m172_t_rd16(pl, 0x354u) == 0x400, 1);
+    }
+
+    /* 7. 177b demolition & shatter helpers */
+    {
+        int32_t base[3] = { 1000, 2000, 3000 };
+        int32_t jout[3] = { 77, 88, 99 };
+        int32_t vel[3] = { -1, 2, -3 };
+        uint8_t marker[0x100];
+        uint8_t *mptr = marker;
+        uint8_t sw_nodes[8][16];
+        uint8_t *sws[8];
+        uint8_t tgt_obj[16];
+        int i;
+        int32_t c1 = 9, c2 = 9, c3 = 9, fa = 0, fb = 0, xctx = 0x777, scur = 0, ssrc = 5;
+        ow_shatter_collect_globals scg;
+        uint8_t sh_root[0x180], sh_ctx[0x40], sh_node[0x20];
+        uint8_t *sh_root_p = sh_root, *sh_ctx_p = sh_ctx, *sh_cur = NULL;
+        static uint8_t sh_slots[4 * 0x2B0];
+        ow_shatter_spawn_globals ssg;
+        static uint8_t rec_in[18 * 0x20], rec_mats[2 * 0x30];
+        static uint8_t dstate[0x108], dreq[0xE0], dnode_a0[16], part_nodes[10][0x40];
+        int32_t dvel[6];
+        ow_demolition_globals dg;
+
+        /* vec3_jitter_rand quotient rand()/range quirk + range==0 preservation */
+        m177_reset();
+        m177_rand_seq[0] = 1; m177_rand_seq[1] = 250; /* + (250/10 = 25) */
+        m177_rand_seq[2] = 0; m177_rand_seq[3] = 250; /* - (250/20 = 12) */
+        m177_rand_len = 4;
+        ow_vec3_jitter_rand(base, 10, 0, 20, jout, &m177_ops);
+        expect_i("jit177 quot+zero",
+                 jout[0] == 1025 && jout[1] == 88 && jout[2] == 2988, 1);
+
+        /* particle_spawn_vel + collapse_marker_trigger */
+        memset(m177_part_buf, 0, sizeof m177_part_buf);
+        m177_reset();
+        expect_i("psv177 vel write",
+                 ow_particle_spawn_vel(base, vel, 0x300, 0x0D, &m177_ops) == m177_part_buf
+                 && m172_t_rd32(m177_part_buf, 0x1Cu) == (uint32_t)(-1)
+                 && m172_t_rd32(m177_part_buf, 0x24u) == (uint32_t)(-3), 1);
+
+        memset(marker, 0, sizeof marker);
+        m177_reset();
+        ow_collapse_marker_trigger(base, &mptr, &m177_ops);
+        expect_i("cmt177 pos+0xC0A",
+                 m172_t_rd32(marker, 0xECu) == 1000u && m177_n == 1
+                 && m177_va[0] == 0x49DE00u && m177_a[0] == 0xC0A && m177_b[0] == 1, 1);
+
+        /* world_switch_set_state all 8 IDs + anim_node_set_frame trigger */
+        {
+            static const uint16_t ids[8] = {
+                0x0067u, 0x0C08u, 0x0C09u, 0x0BBAu,
+                0x0C0Au, 0x0BE1u, 0x1B89u, 0x1B58u
+            };
+            int ok8 = 1;
+            for (i = 0; i < 8; i++) sws[i] = sw_nodes[i];
+            m177_reset();
+            for (i = 0; i < 8; i++)
+                ow_world_switch_set_state(ids[i], (uint16_t)(i + 1), sws, &m177_ops);
+            ow_world_switch_set_state(0x9999u, 1u, sws, &m177_ops);
+            if (m177_n != 8) ok8 = 0;
+            for (i = 0; i < 8; i++) {
+                if (m177_va[i] != 0x4DF1CCu
+                    || m177_a[i] != (int32_t)(uintptr_t)sws[i]
+                    || m177_d[i] != i + 1)
+                    ok8 = 0;
+            }
+            expect_i("wsw177 all 8 ids", ok8, 1);
+        }
+        memset(sw_nodes[0], 0, 16);
+        sw_nodes[0][0] = 9u; sw_nodes[0][6] = 4u; sw_nodes[0][8] = 0x22u; sw_nodes[0][9] = 2u;
+        m172_t_wr32(sw_nodes[0], 0x0Cu, (uint32_t)(uintptr_t)tgt_obj);
+        m177_reset();
+        ow_anim_node_set_frame(sw_nodes[0], 2u, &m177_ops);
+        expect_i("anf177 trigger 0x4DF204",
+                 sw_nodes[0][7] == 2u && m177_n == 1 && m177_va[0] == 0x4DF204u
+                 && m177_a[0] == (int32_t)(uintptr_t)tgt_obj && m177_d[0] == 0x22, 1);
+
+        /* shatter_collect_tris */
+        memset(sh_root, 0, sizeof sh_root);
+        m172_t_wr32(sh_root, 0x160u, 0x44332211u);
+        scg.tri_count_12d6a1c = &c1; scg.batch_count_12d6a20 = &c2; scg.aux_count_12d6a24 = &c3;
+        scg.flag_a_12d6a4c = &fa; scg.flag_b_12d6a50 = &fb; scg.xform_ctx_12d6a54 = &xctx;
+        scg.scale_cur_52d210 = &scur; scg.scale_src_52d214 = &ssrc;
+        scg.parts_buf_va = 0x12BA6D8u; scg.mats_buf_va = 0x12C23D8u; scg.scratch_va = 0x12C6ED8u;
+        m177_reset();
+        ow_shatter_collect_tris(sh_root, &scg, &m177_ops);
+        expect_i("shc177 collect sequence",
+                 c1 == 0 && c2 == 1 && fa == 0 && fb == 0 && scur == 5
+                 && m177_n == 3 && m177_va[0] == 0x4CC630u && m177_b[0] == 0x777
+                 && m177_va[1] == 0x4DDB1Cu && m177_d[1] == 0x44332211
+                 && m177_va[2] == 0x4E5960u, 1);
+
+        /* shatter_spawn: node[0]==4 subtraction + 4-slot exhaustion */
+        memset(sh_slots, 0, sizeof sh_slots);
+        memset(sh_node, 0, sizeof sh_node);
+        sh_node[0] = 4u;
+        m172_t_wr32(sh_node, 4u, 100u); m172_t_wr32(sh_node, 8u, 200u); m172_t_wr32(sh_node, 0x0Cu, 300u);
+        ssg.root_12d7780 = &sh_root_p; ssg.ctx_12d777c = &sh_ctx_p;
+        ssg.slots_12d7784 = sh_slots; ssg.cur_slot_12d8244 = &sh_cur;
+        m177_reset();
+        ow_shatter_spawn(sh_node, base, 0x14, 0x4B, &ssg, &m177_ops);
+        expect_i("shs177 type4 sub + alloc",
+                 m172_t_rd32(sh_root, 0xECu) == 900u
+                 && m172_t_rd32(sh_root, 0xF0u) == 1800u
+                 && m172_t_rd32(sh_root, 0xF4u) == 2700u
+                 && sh_cur == sh_slots && m172_t_rd32(sh_slots, 0u) == 1u
+                 && m172_t_rd32(sh_slots, 0x0Cu) == 0x4Bu, 1);
+        for (i = 0; i < 4; i++) m172_t_wr32(sh_slots + i * 0x2B0, 0u, 1u);
+        m177_reset();
+        ow_shatter_spawn(sh_node, base, 0x14, 0x4B, &ssg, &m177_ops);
+        expect_i("shs177 4-slot exhaustion", m177_n, 0);
+
+        /* shatter_record_parts 16-part cap */
+        memset(rec_in, 0, sizeof rec_in);
+        memset(rec_mats, 0, sizeof rec_mats);
+        m172_t_wr32(sh_slots, 4u, 0u);
+        sh_cur = sh_slots;
+        m177_reset();
+        ow_shatter_record_parts(rec_in, 18, rec_mats, &sh_cur, &m177_ops);
+        expect_i("shr177 16-part cap",
+                 m172_t_rd32(sh_slots, 4u) == 16u && m177_count_va(0x4C6610u) == 16, 1);
+
+        /* structure_collapse_reset 0x6482BC zeroing quirk */
+        memset(dstate, 0, sizeof dstate);
+        dg.state_648294 = dstate; dg.vel_6478ec = dvel; dg.snd_req_fa265c = dreq;
+        ow_structure_collapse_reset(0x1B89, (void *)0xDEAD0001u, &dg);
+        expect_i("scr177 0x6482BC zero quirk",
+                 m172_t_rd32(dstate + (0x6482BCu - 0x648294u), 0u) == 0u
+                 && m172_t_rd32(dstate + (0x648390u - 0x648294u), 0u) == (uint32_t)(-0x540), 1);
+        ow_structure_collapse_reset(0x1B76, (void *)0xBEEF0002u, &dg);
+        expect_i("scr177 0x1B76 binds 6482B8",
+                 m172_t_rd32(dstate + (0x6482B8u - 0x648294u), 0u), 0xBEEF0002u);
+
+        /* blow_tower_tick init + final */
+        memset(dstate, 0, sizeof dstate);
+        memset(dreq, 0, sizeof dreq);
+        memset(dnode_a0, 0, sizeof dnode_a0);
+        dnode_a0[6] = 5u;
+        m172_t_wr16(dstate, 0u, 1u); /* active */
+        m172_t_wr16(dstate, 2u, 0u); /* tick 0 */
+        m172_t_wr16(dstate, 4u, 1u); /* old_prob < 2 -> clamps to 2 */
+        m172_t_wr16(dstate, 6u, 1u); /* end == 1 -> final fires same tick */
+        m172_t_wr32(dstate, 0x0Cu, (uint32_t)(uintptr_t)dnode_a0);
+        m172_t_wr32(dstate, 0x10u, 100u); m172_t_wr32(dstate, 0x18u, 0x1000u);
+        m177_reset();
+        m177_rand_seq[0] = 1; m177_rand_seq[1] = 1; m177_rand_len = 2; /* skip mid blast, final kind=2 */
+        ow_blow_tower_tick(&dg, &m177_ops);
+        expect_i("bt177 init+final",
+                 m172_t_rd16(dstate, 0u) == 0u && dnode_a0[7] == 4u
+                 && m172_t_rd16(dstate, 4u) == 0x14u
+                 && m177_count_va(0x4E4B08u) == 1 && m177_count_va(0x433E68u) == 2, 1);
+
+        /* structure_collapse_tick tick0 + final */
+        memset(dstate, 0, sizeof dstate);
+        memset(part_nodes, 0, sizeof part_nodes);
+        for (i = 0; i < 9; i++) {
+            m172_t_wr32(part_nodes[i], 0x30u, 0x500u);
+            m172_t_wr32(dstate + (0x6482C0u - 0x648294u) + (size_t)i * 4u, 0u,
+                        (uint32_t)(uintptr_t)part_nodes[i]);
+        }
+        m172_t_wr16(dstate + (0x6482B0u - 0x648294u), 0u, 1u);
+        m172_t_wr16(dstate + (0x6482B2u - 0x648294u), 0u, 0u);
+        m172_t_wr16(dstate + (0x6482B4u - 0x648294u), 0u, 5u);
+        m172_t_wr16(dstate + (0x6482B6u - 0x648294u), 0u, 10u);
+        m177_reset(); m177_dt_ms = 10;
+        m177_rand_seq[0] = 1; m177_rand_seq[1] = 0; m177_rand_len = 2;
+        ow_structure_collapse_tick(&dg, &m177_ops);
+        expect_i("sct177 tick0+final",
+                 m177_count_va(0x49DE00u) == 2 && m177_count_va(0x4270C4u) == 1
+                 && m172_t_rd16(dstate + (0x6482B4u - 0x648294u), 0u) == 2u, 1);
     }
 }

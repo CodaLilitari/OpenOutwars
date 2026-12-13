@@ -6146,3 +6146,123 @@ Live: installs; motion loads are gameplay-gated.
       entries reached live on Software and 18 on Direct3D, 836 total
       hooks installed and unresolved mission-active targets reduced from
       4 to 1 (`0x433F70`).
+177. **Simulation sub-ticks, camera and demolition/shatter FX (37 routines)** —
+    - [angles.c](../src/hook/angles.c) implements the two x87 `st(0)`
+      frame-delta getters `frame_dt_sec` (`0x4CC52C`, returning
+      `f32[0xF8FFE8]`) and `frame_dt_scaled_sec` (`0x4CC534`, returning
+      `f32[0xF8FFEC]`).
+    - [mission.c](../src/hook/mission.c) implements the seven remaining
+      177a single-player leaves: `camera_set_look_target` (`0x4E1AF8`,
+      copying 12 bytes to `[0x12D6CC8 + idx * 4] + 0xEC` when signed
+      `idx < 2` and non-null), `sound_set_player_pos` (`0x4B5F08`,
+      copying 12 bytes to `0xF8C2C4`), `player_health_pct` (`0x473B50`,
+      returning `(i16[player + 0x20] * 100) / i16[player + 0x22]`),
+      `sound_set_player_hp` (`0x4B5F18`, storing `i32[0xF8C1EC]`),
+      `sound_set_underwater` (`0x4B5F20`, storing `u8[0xF8C2D1]`),
+      `sound_set_splash_state` (`0x4B5F28`, playing sound `0x53` at
+      `0xF8C2C4` via `0x4AE6B4` on rising edge, stopping `0x80` via
+      `0x4D03CC`/`0x4CD044` when inactive and playing `0x6C` on falling
+      edge while storing `u8[0xF8C2D0]`) and `mission_voice_timer_tick`
+      (`0x4A2AEC`, adding `(int16_t)` `0x4CC53C` to `i32[0xF852BC]` and
+      clamping at `0x2BC` with `u8[0xF852B8] = 0x13` and
+      `i32[0x52BBCC] = -1`).
+    - [mission.c](../src/hook/mission.c) implements the four 177a
+      clusters (11 routines): `powerup_respawn_tick` (`0x46E01C`, gating
+      on `u8[0x7210D2]`, `i16[0x7210D0] >= 1` and `0x455578`/`0x4555D0`,
+      stepping `i16[0x7210D4]` to `0x4B0`, indexing `0x94`-byte slots at
+      `0x7211E8` by `0x4C65D9 % count`, retrying `+0x258` on occupied
+      slots or activating and calling `0x466F28` on net host) and
+      `net_queue_event4` (`0x466F28`, writing `{0x2A, type, param, 0}`
+      at `0x71F3E0 + i32[0x720630] * 0x24C + pos` while
+      `i32[0x7205F8] < 0x201`, else calling `0x455578`);
+      `unit_slot_436740` (`0x436740`, returning `0x64B1DC[idx]` for
+      signed `idx < i32[0x64B5E8]`, else `NULL`) and
+      `target_overlay_tick` (`0x438B88`, gated by `u8[0x527C48]`,
+      stepping eight `0x24`-byte slots at `0x6574B8` by `0x4CC53C`,
+      loading kind `0` via `0x436740` or kind `1` via `0x426958` and
+      scaling bars across `< 0x20` using `16.0f`, `0x20..0x80` via
+      `>> 1` and `> 0x80` using `64.0f`); `sound_stop_current`
+      (`0x4AE940`, calling `0x4CD044` on `i32[0xFA265C]` when `0x4D03CC`
+      is nonzero and id `!= -1`), `sound_door_pos_get` (`0x4AF21C`,
+      returning `0xF89C88 + idx * 12` for signed `idx < 0x1E`, else
+      `NULL`), `sound_special_door_pos` (`0x4AF264`, returning
+      `0xF89DF0`) and `door_anim_tick` (`0x4235A0`, stepping twenty
+      `0x14`-byte slots at `0x647754` across states `2 -> 1 -> 3 -> 0`,
+      querying `0x4AF264` for IDs `0x1B69`/`0x1B66` else `0x4AF21C`,
+      stopping `0x5C` via `0x4AE940` at `(0, 0x280, -0x65E0)` else
+      playing `0x6E` via `0x4AE6B4`); and `vec3_look_angles`
+      (`0x49DF20`, computing pitch and yaw via `0x4C68B8` and
+      `0x4C52BC`), `sound_emitter_set_pos` (`0x4B6A94`, updating
+      `0xF8BB54 + slot * 24 + 8` when `+0x14` is nonzero, returning `0`
+      or `0xFF` in `AL`) and `patrol_mover_tick` (`0x427D84`, reading
+      `0x4CC534` via native `st(0)` call, advancing `f32[0x648884]` by
+      `dt * 0.05` across four waypoints at `0x648854` wrapping `3 -> 0`,
+      orienting via `0x49DF20`/`0x4C5DB0`, updating emitter `0x4B6A94`
+      and nudging the local player from `0x435AF0`/`0x47271C` when
+      `0x4C68B8 < 0x1C0`).
+    - [mission.c](../src/hook/mission.c) implements the six 177b camera
+      routines: `angle_approach_i16` (`0x4C6404`, wrapping deltas into
+      `[-0x7FF, 0x7FF)` modulo `0xFFF` and stepping through `0x4CC544`
+      with a `±1` minimum step and overshoot clamp), `world_raycast`
+      (`0x4C8F38`, `ret 8`, zeroing `u32[0xF8D390]` and forwarding
+      `0x4CC834` and both stack words to `0x4C8FD0`), `view_set_angles`
+      (`0x4E1B78`, copying 8 bytes to `[0x12D6CD0 + idx * 4] + 0xE4`),
+      `view_set_pos` (`0x4E1BD0`, copying 12 bytes to
+      `[0x12D6CD0 + idx * 4] + 0xEC`), `camera_wall_clip` (`0x4A8458`,
+      raycasting via `0x4C8F38`, pulling local Y `+0x60` clamped to
+      `<= -0x80` through `0x4C6610`/`0x4C6684` over `0xF853E8` and
+      enforcing `z >= player.z + 0x60` when `player[0x19] == 0`) and
+      `camera_tick` (`0x4A690C`, polling actions `0x50..0x55` via
+      `0x4CDC84`, stepping modes `0x0A`, `0x0B`/`0x0C`/`0x0F` with local
+      clamps, `0x0D`/`0x0E` with `-0xAA`/`-0x38` pitch bias and `0x10`
+      with signed `/ 32` deltas, applying recoil shake `-((sh * 2) / 3)`
+      at `+0x394` and committing pose through `0x4C6404`, `0x4C650C`,
+      `0x4C5DB0`, `0x4C6610`, `0x4C6684`, `0x4A8458`, `0x4CC544`,
+      `0x4CC55C`, `0x4C52BC`, `0x4C63DC`, `0x4C6324`, `0x4E1B78` and
+      `0x4E1BD0`).
+    - [mission.c](../src/hook/mission.c) implements the eleven 177b
+      demolition and mesh-shatter routines: `vec3_jitter_rand`
+      (`0x427C28`, writing `base[i] ± (rand() / range)` quotient via
+      `0x4C65D9` into `0x647910` and preserving zero-range components),
+      `particle_spawn_vel` (`0x431E0C`, spawning through `0x431EC8` and
+      storing velocity at `+0x1C..+0x24`), `collapse_marker_trigger`
+      (`0x433E68`, copying 12 bytes to `[0x64AC2C] + 0xEC` and calling
+      `0x49DE00(0xC0A, 0, 1)`), `world_switch_set_state` (`0x49DE00`,
+      mapping IDs `0x67`, `0xC08`, `0xC09`, `0xBBA`, `0xC0A`, `0xBE1`,
+      `0x1B89` and `0x1B58` through `0xF8528C` into `0x4DF1CC`),
+      `anim_node_set_frame` (`0x4DF1CC`, testing unsigned
+      `frame < node[6]` and `node[0] == 9`, setting `node[7]` and
+      calling `0x4DF204` when `node[7] == node[9]`),
+      `shatter_collect_tris` (`0x4DF6CC`, clearing `0x12D6A1C..24`,
+      setting `0x12D6A4C`/`0x12D6A50` and `0x52D210 = i32[0x52D214]`,
+      calling `0x4CC630` with `i32[0x12D6A54]`, `0x4DDB1C` and
+      `0x4E5960`), `shatter_spawn` (`0x4E4B08`, writing `[0x12D7780]`
+      subtracting `node+4..C` when `node[0] == 4`, zeroing
+      `[0x12D777C]+0x18..20`, allocating one of four `0x2B0`-byte slots
+      at `0x12D7784`, seeding eight velocities via `0x4C65D9` and
+      calling `0x4DF6CC`/`0x4C5DB0`), `shatter_record_parts`
+      (`0x4E5960`, transforming up to 16 `0x20`-byte entries from
+      `0x12BA6D8` by `0x12C23D8` via `0x4C6610` into
+      `[0x12D8244] + 0x170`), `blow_tower_tick` (`0x426C94`, stepping
+      `0x648294`, clamping pre-decrement `old_prob < 2` to `2`, calling
+      `0x433E68`/`0x431E0C`/`0x427C28`/`0x431EC8`/`0x4E4B08`/`0x4AE6B4`
+      and zeroing `0x6482A4..AC` before the final blast sounds),
+      `structure_collapse_reset` (`0x4270C4`, resetting `0x6482B0..B6`,
+      binding `part_id - 0x1B76` across `0x6482B8..E0` while preserving
+      the unconditional clear of `0x6482BC` at `0x42713B`, and resetting
+      `0x6482E4..0x648398`) and `structure_collapse_tick` (`0x427324`,
+      stepping the nine parts at `0x6482C0..E0` via `0x4C5DB0`/
+      `0x4C650C`, decrementing `0x6482B4` by `0x4CC53C` clamping
+      post-decrement `< 2` to `2`, spawning blasts via `0x427C28`/
+      `0x431EC8`/`0x431E0C`/`0x4AE6B4` and finishing with
+      `0x49DE00(0x1B89, 0, 2)` and `0x4270C4(0, 0)`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 36 entries
+      (preserving x87 `st(0)` on `0x4CC52C` and `0x4CC534`) and a
+      tail-jump thunk (`ret 8`) for `world_raycast` (`0x4C8F38`).
+      [Angles](../src/hook/test_angles.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 37
+      entries. [Native comparisons](handoff.md#batch-177-comparisons)
+      matched all 296 cases (8 per entry) on both Mik01 walks, with 29
+      entries reached live during mission play, 873 total hooks
+      installed and unresolved mission-active targets unchanged at 1
+      (`0x433F70`).

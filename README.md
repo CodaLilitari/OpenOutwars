@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
 
 ## Project status
 
-**Phase 2 is underway.** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 865 of 906 functions as reimplemented through batch 176. The [Mik01 checks](docs/handoff.md#audio-event-ambient-and-music-loops) won in software and Direct3D with 836 hooks installed. The measured calls still reached four original mixer routines and [1 unresolved address during mission play](docs/handoff.md#measured-dependencies-after-batch-176). Live multiplayer remains unverified.
+**Phase 2 is underway.** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 902 of 943 functions as reimplemented through batch 177. The [Mik01 checks](docs/handoff.md#simulation-sub-ticks-camera-and-demolitionshatter-fx) won in software and Direct3D with 873 hooks installed. The measured calls still reached four original mixer routines and [1 unresolved address during mission play](docs/handoff.md#measured-dependencies-after-batch-177). Live multiplayer remains unverified.
 
 All 19 Watcom suites passed with the GOG sine table. The [repaired terrain traversal](docs/handoff.md#hierarchy-walk-verification) matched the game's result and distance on 138,142 queries. With [original comparisons disabled](docs/handoff.md#running-without-original-comparisons), Mik01 finished in software and both tested [dgVoodoo2 Direct3D modes](docs/renderer.md#direct3d-on-dgvoodoo2). Direct3D image parity and live two-player sessions remain open.
 

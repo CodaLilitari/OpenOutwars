@@ -580,6 +580,43 @@
         extern ow_mixer_apply_preset_win32 : proc
         extern ow_mixer_set_line_volume_win32 : proc
         extern ow_crt_strstr_win32 : proc
+        extern ow_door_anim_tick_win32 : proc
+        extern ow_blow_tower_tick_win32 : proc
+        extern ow_structure_collapse_reset_win32 : proc
+        extern ow_structure_collapse_tick_win32 : proc
+        extern ow_vec3_jitter_rand_win32 : proc
+        extern ow_patrol_mover_tick_win32 : proc
+        extern ow_particle_spawn_vel_win32 : proc
+        extern ow_collapse_marker_trigger_win32 : proc
+        extern ow_unit_slot_436740_win32 : proc
+        extern ow_target_overlay_tick_win32 : proc
+        extern ow_net_queue_event4_win32 : proc
+        extern ow_powerup_respawn_tick_win32 : proc
+        extern ow_player_health_pct_win32 : proc
+        extern ow_world_switch_set_state_win32 : proc
+        extern ow_vec3_look_angles_win32 : proc
+        extern ow_mission_voice_timer_tick_win32 : proc
+        extern ow_camera_tick_win32 : proc
+        extern ow_camera_wall_clip_win32 : proc
+        extern ow_sound_stop_current_win32 : proc
+        extern ow_sound_door_pos_get_win32 : proc
+        extern ow_sound_special_door_pos_win32 : proc
+        extern ow_sound_set_player_pos_win32 : proc
+        extern ow_sound_set_player_hp_win32 : proc
+        extern ow_sound_set_underwater_win32 : proc
+        extern ow_sound_set_splash_state_win32 : proc
+        extern ow_sound_emitter_set_pos_win32 : proc
+        extern ow_angle_approach_i16_win32 : proc
+        extern ow_world_raycast_win32 : proc
+        extern ow_frame_dt_sec_win32 : proc
+        extern ow_frame_dt_scaled_sec_win32 : proc
+        extern ow_anim_node_set_frame_win32 : proc
+        extern ow_shatter_collect_tris_win32 : proc
+        extern ow_camera_set_look_target_win32 : proc
+        extern ow_view_set_angles_win32 : proc
+        extern ow_view_set_pos_win32 : proc
+        extern ow_shatter_spawn_win32 : proc
+        extern ow_shatter_record_parts_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4675,6 +4712,47 @@ endm
         reg_thunk ow_hook_mixer_apply_preset_, ow_mixer_apply_preset_win32
         reg_thunk ow_hook_mixer_set_line_volume_, ow_mixer_set_line_volume_win32
         reg_thunk ow_hook_crt_strstr_, ow_crt_strstr_win32
+        reg_thunk ow_hook_door_anim_tick_, ow_door_anim_tick_win32
+        reg_thunk ow_hook_blow_tower_tick_, ow_blow_tower_tick_win32
+        reg_thunk ow_hook_structure_collapse_reset_, ow_structure_collapse_reset_win32
+        reg_thunk ow_hook_structure_collapse_tick_, ow_structure_collapse_tick_win32
+        reg_thunk ow_hook_vec3_jitter_rand_, ow_vec3_jitter_rand_win32
+        reg_thunk ow_hook_patrol_mover_tick_, ow_patrol_mover_tick_win32
+        reg_thunk ow_hook_particle_spawn_vel_, ow_particle_spawn_vel_win32
+        reg_thunk ow_hook_collapse_marker_trigger_, ow_collapse_marker_trigger_win32
+        reg_thunk ow_hook_unit_slot_436740_, ow_unit_slot_436740_win32
+        reg_thunk ow_hook_target_overlay_tick_, ow_target_overlay_tick_win32
+        reg_thunk ow_hook_net_queue_event4_, ow_net_queue_event4_win32
+        reg_thunk ow_hook_powerup_respawn_tick_, ow_powerup_respawn_tick_win32
+        reg_thunk ow_hook_player_health_pct_, ow_player_health_pct_win32
+        reg_thunk ow_hook_world_switch_set_state_, ow_world_switch_set_state_win32
+        reg_thunk ow_hook_vec3_look_angles_, ow_vec3_look_angles_win32
+        reg_thunk ow_hook_mission_voice_timer_tick_, ow_mission_voice_timer_tick_win32
+        reg_thunk ow_hook_camera_tick_, ow_camera_tick_win32
+        reg_thunk ow_hook_camera_wall_clip_, ow_camera_wall_clip_win32
+        reg_thunk ow_hook_sound_stop_current_, ow_sound_stop_current_win32
+        reg_thunk ow_hook_sound_door_pos_get_, ow_sound_door_pos_get_win32
+        reg_thunk ow_hook_sound_special_door_pos_, ow_sound_special_door_pos_win32
+        reg_thunk ow_hook_sound_set_player_pos_, ow_sound_set_player_pos_win32
+        reg_thunk ow_hook_sound_set_player_hp_, ow_sound_set_player_hp_win32
+        reg_thunk ow_hook_sound_set_underwater_, ow_sound_set_underwater_win32
+        reg_thunk ow_hook_sound_set_splash_state_, ow_sound_set_splash_state_win32
+        reg_thunk ow_hook_sound_emitter_set_pos_, ow_sound_emitter_set_pos_win32
+        reg_thunk ow_hook_angle_approach_i16_, ow_angle_approach_i16_win32
+        reg_thunk ow_hook_frame_dt_sec_, ow_frame_dt_sec_win32
+        reg_thunk ow_hook_frame_dt_scaled_sec_, ow_frame_dt_scaled_sec_win32
+        reg_thunk ow_hook_anim_node_set_frame_, ow_anim_node_set_frame_win32
+        reg_thunk ow_hook_shatter_collect_tris_, ow_shatter_collect_tris_win32
+        reg_thunk ow_hook_camera_set_look_target_, ow_camera_set_look_target_win32
+        reg_thunk ow_hook_view_set_angles_, ow_view_set_angles_win32
+        reg_thunk ow_hook_view_set_pos_, ow_view_set_pos_win32
+        reg_thunk ow_hook_shatter_spawn_, ow_shatter_spawn_win32
+        reg_thunk ow_hook_shatter_record_parts_, ow_shatter_record_parts_win32
+
+        public ow_hook_world_raycast_
+ow_hook_world_raycast_ proc near
+        jmp     ow_world_raycast_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_world_raycast_ endp
 
         public ow_hook_sound_closest2_vec3_
 ow_hook_sound_closest2_vec3_ proc near

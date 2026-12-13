@@ -1428,6 +1428,89 @@ def check_audio176(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+SIM177_ENTRIES = {
+    0x4235A0: "door_anim_tick",
+    0x426C94: "blow_tower_tick",
+    0x4270C4: "structure_collapse_reset",
+    0x427324: "structure_collapse_tick",
+    0x427C28: "vec3_jitter_rand",
+    0x427D84: "patrol_mover_tick",
+    0x431E0C: "particle_spawn_vel",
+    0x433E68: "collapse_marker_trigger",
+    0x436740: "unit_slot_436740",
+    0x438B88: "target_overlay_tick",
+    0x466F28: "net_queue_event4",
+    0x46E01C: "powerup_respawn_tick",
+    0x473B50: "player_health_pct",
+    0x49DE00: "world_switch_set_state",
+    0x49DF20: "vec3_look_angles",
+    0x4A2AEC: "mission_voice_timer_tick",
+    0x4A690C: "camera_tick",
+    0x4A8458: "camera_wall_clip",
+    0x4AE940: "sound_stop_current",
+    0x4AF21C: "sound_door_pos_get",
+    0x4AF264: "sound_special_door_pos",
+    0x4B5F08: "sound_set_player_pos",
+    0x4B5F18: "sound_set_player_hp",
+    0x4B5F20: "sound_set_underwater",
+    0x4B5F28: "sound_set_splash_state",
+    0x4B6A94: "sound_emitter_set_pos",
+    0x4C6404: "angle_approach_i16",
+    0x4C8F38: "world_raycast",
+    0x4CC52C: "frame_dt_sec",
+    0x4CC534: "frame_dt_scaled_sec",
+    0x4DF1CC: "anim_node_set_frame",
+    0x4DF6CC: "shatter_collect_tris",
+    0x4E1AF8: "camera_set_look_target",
+    0x4E1B78: "view_set_angles",
+    0x4E1BD0: "view_set_pos",
+    0x4E4B08: "shatter_spawn",
+    0x4E5960: "shatter_record_parts",
+}
+SIM177_FIXTURE_ONLY = frozenset({
+    0x4270C4,  # structure_collapse_reset: demolition mission only
+    0x427C28,  # vec3_jitter_rand: demolition explosions only
+    0x431E0C,  # particle_spawn_vel: demolition/explosion FX only
+    0x433E68,  # collapse_marker_trigger: blow_tower_tick only
+    0x466F28,  # net_queue_event4: multiplayer respawn broadcast only
+    0x4AF21C,  # sound_door_pos_get: active door close only
+    0x4AF264,  # sound_special_door_pos: special door close only
+    0x4B6A94,  # sound_emitter_set_pos: active patrol mover emitter only
+})
+
+
+def check_sim177(source, hooks, lines, counts):
+    """Separate batch 177 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("SIM177", "SIMTEST177"))]
+    if (not rows and SIM177_ENTRIES.keys().isdisjoint(hooks)
+            and "run177(" not in source and "SIM177" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in SIM177_ENTRIES.items()),
+            "Missing or mislabeled batch 177 hook")
+    require(all(token in source for token in ("run177(0);", "run177(1);",
+                                              "SIM177 ", "SIMTEST177 ")),
+            "Missing batch 177 comparison driver")
+    require(len(rows) == len(SIM177_ENTRIES) + 1
+            and rows[-1] == "SIMTEST177 bad=0 diff=0",
+            "Missing or different batch 177 comparison")
+    active = 0
+    for addr in SIM177_ENTRIES:
+        record = one(rows, f"SIM177 {addr:06X} ")
+        match = re.fullmatch(
+            r"SIM177 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 177 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 177 hook missed adapter calls at {addr:06X}")
+        if addr not in SIM177_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 177 calls at {addr:06X}")
+        active += live > 0
+    return (f"Sim177 matched {8 * len(SIM177_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1602,6 +1685,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if audio176 is not None:
             require(hud175 is not None, "Missing batch 175 driver for batch 176 build")
             result.append(audio176)
+        sim177 = check_sim177(source, hooks, lines, counts)
+        if sim177 is not None:
+            require(audio176 is not None, "Missing batch 176 driver for batch 177 build")
+            result.append(sim177)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))
