@@ -729,6 +729,27 @@ extern void ow_hook_view_set_angles(void);
 extern void ow_hook_view_set_pos(void);
 extern void ow_hook_shatter_spawn(void);
 extern void ow_hook_shatter_record_parts(void);
+extern void ow_hook_unit_count_get(void);
+extern void ow_hook_squad_waypoint_tick(void);
+extern void ow_hook_squad_abstract_combat(void);
+extern void ow_hook_squad_unmaterialized_order_tick(void);
+extern void ow_hook_units_update_tick(void);
+extern void ow_hook_squad_materialize(void);
+extern void ow_hook_squad_abstract_move(void);
+extern void ow_hook_units_lod_materialize(void);
+extern void ow_hook_squad_acquire_target(void);
+extern void ow_hook_formation_offset_local(void);
+extern void ow_hook_formation_offset_world(void);
+extern void ow_hook_actor_list_count(void);
+extern void ow_hook_actor_list_base(void);
+extern void ow_hook_live_unit_attach_visual(void);
+extern void ow_hook_live_unit_arrived(void);
+extern void ow_hook_actor_bind_node(void);
+extern void ow_hook_actor_set_pos(void);
+extern void ow_hook_actor_set_angles(void);
+extern void ow_hook_nav_point_get(void);
+extern void ow_hook_trigger_event_fire(void);
+extern void ow_hook_mission_unit_find(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -12472,6 +12493,250 @@ void __watcall ow_shatter_record_parts_win32(const uint8_t *entries,
         (uint8_t *const *)va(ow_exe_base, 0x012D8244u), &ow_game_sound_ops);
 }
 
+/* batch 178: 0x411E78 Units/AI tick and 20 sub-routines. */
+typedef uint8_t (__watcall *ow_u178_vcall04_fn)(void *);
+typedef void (__watcall *ow_u178_vcall08_fn)(void *, int32_t, int32_t, int32_t, void *);
+typedef void (__watcall *ow_u178_vcall14_fn)(void *, int32_t, int32_t);
+typedef void (__watcall *ow_u178_vcall28_fn)(void *, int32_t);
+
+static uint8_t game_u178_vcall04(void *actor)
+{
+    const void *const *vt;
+    memcpy(&vt, (const uint8_t *)actor + 0x3C, sizeof vt);
+    return ((ow_u178_vcall04_fn)vt[0x04 / 4])(actor);
+}
+
+static void game_u178_vcall08(void *actor, int32_t a1, int32_t dmg,
+                            int32_t hit_type, void *dir)
+{
+    const void *const *vt;
+    memcpy(&vt, (const uint8_t *)actor + 0x3C, sizeof vt);
+    ((ow_u178_vcall08_fn)vt[0x08 / 4])(actor, a1, dmg, hit_type, dir);
+}
+
+static void game_u178_vcall14(void *actor, int32_t squad_idx, int32_t rank)
+{
+    const void *const *vt;
+    memcpy(&vt, (const uint8_t *)actor + 0x3C, sizeof vt);
+    ((ow_u178_vcall14_fn)vt[0x14 / 4])(actor, squad_idx, rank);
+}
+
+static void game_u178_vcall28(void *actor, int32_t dt)
+{
+    const void *const *vt;
+    memcpy(&vt, (const uint8_t *)actor + 0x3C, sizeof vt);
+    ((ow_u178_vcall28_fn)vt[0x28 / 4])(actor, dt);
+}
+
+static const ow_units_ops ow_game_units178_ops = {
+    game_tu_call_regs, game_u178_vcall04, game_u178_vcall08,
+    game_u178_vcall14, game_u178_vcall28
+};
+
+static void game_units_globals_178(ow_units_globals *g)
+{
+    g->unit_count_530010 = (int32_t *)va(ow_exe_base, 0x00530010u);
+    g->squads_530014 = (uint8_t *)va(ow_exe_base, 0x00530014u);
+    g->vis_nodes_533a14 = (uint8_t **)va(ow_exe_base, 0x00533A14u);
+    g->vis_owners_533ad4 = (uint8_t *)va(ow_exe_base, 0x00533AD4u);
+}
+
+int32_t __watcall ow_unit_count_get_win32(void);
+#pragma aux ow_unit_count_get_win32 "*"
+int32_t __watcall ow_unit_count_get_win32(void)
+{
+    return ow_unit_count_get((const int32_t *)va(ow_exe_base, 0x00530010u));
+}
+
+void __watcall ow_squad_waypoint_tick_win32(uint8_t *squad);
+#pragma aux ow_squad_waypoint_tick_win32 "*"
+void __watcall ow_squad_waypoint_tick_win32(uint8_t *squad)
+{
+    ow_squad_waypoint_tick(squad, &ow_game_units178_ops);
+}
+
+void __watcall ow_squad_abstract_combat_win32(uint8_t *squad);
+#pragma aux ow_squad_abstract_combat_win32 "*"
+void __watcall ow_squad_abstract_combat_win32(uint8_t *squad)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_squad_abstract_combat(squad, &g, &ow_game_units178_ops);
+}
+
+void __watcall ow_squad_unmaterialized_order_tick_win32(uint8_t *squad,
+                                                        int32_t dt);
+#pragma aux ow_squad_unmaterialized_order_tick_win32 "*"
+void __watcall ow_squad_unmaterialized_order_tick_win32(uint8_t *squad,
+                                                        int32_t dt)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_squad_unmaterialized_order_tick(squad, dt, &g, &ow_game_units178_ops);
+}
+
+void __watcall ow_units_update_tick_win32(const int32_t *focus_pts,
+                                          int32_t focus_cnt);
+#pragma aux ow_units_update_tick_win32 "*"
+void __watcall ow_units_update_tick_win32(const int32_t *focus_pts,
+                                          int32_t focus_cnt)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_units_update_tick(focus_pts, focus_cnt, &g, &ow_game_units178_ops);
+}
+
+void __watcall ow_squad_materialize_win32(int32_t squad_idx);
+#pragma aux ow_squad_materialize_win32 "*"
+void __watcall ow_squad_materialize_win32(int32_t squad_idx)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_squad_materialize(squad_idx, &g, &ow_game_units178_ops);
+}
+
+void __watcall ow_squad_abstract_move_win32(uint8_t *squad,
+                                            const int32_t *dst, int32_t dt);
+#pragma aux ow_squad_abstract_move_win32 "*"
+void __watcall ow_squad_abstract_move_win32(uint8_t *squad,
+                                            const int32_t *dst, int32_t dt)
+{
+    ow_squad_abstract_move(squad, dst, dt);
+}
+
+void __watcall ow_units_lod_materialize_win32(const int32_t *focus_pts,
+                                              int32_t focus_cnt, int32_t dt);
+#pragma aux ow_units_lod_materialize_win32 "*"
+void __watcall ow_units_lod_materialize_win32(const int32_t *focus_pts,
+                                              int32_t focus_cnt, int32_t dt)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_units_lod_materialize(focus_pts, focus_cnt, dt, &g, &ow_game_units178_ops);
+}
+
+void __watcall ow_squad_acquire_target_win32(uint8_t *squad);
+#pragma aux ow_squad_acquire_target_win32 "*"
+void __watcall ow_squad_acquire_target_win32(uint8_t *squad)
+{
+    ow_units_globals g;
+    game_units_globals_178(&g);
+    ow_squad_acquire_target(squad, &g, &ow_game_units178_ops);
+}
+
+int32_t * __watcall ow_formation_offset_local_win32(int32_t form, int32_t rank,
+                                                    int32_t spacing,
+                                                    int32_t *out);
+#pragma aux ow_formation_offset_local_win32 "*"
+int32_t * __watcall ow_formation_offset_local_win32(int32_t form, int32_t rank,
+                                                    int32_t spacing,
+                                                    int32_t *out)
+{
+    return ow_formation_offset_local(
+        form, rank, spacing, out,
+        (const int32_t *)va(ow_exe_base, 0x00527B80u),
+        (const int32_t *)va(ow_exe_base, 0x00527BC8u));
+}
+
+int32_t * __watcall ow_formation_offset_world_win32(int32_t form, int32_t rank,
+                                                    int32_t spacing,
+                                                    int32_t *out,
+                                                    const int32_t *mat);
+#pragma aux ow_formation_offset_world_win32 "*"
+int32_t * __watcall ow_formation_offset_world_win32(int32_t form, int32_t rank,
+                                                    int32_t spacing,
+                                                    int32_t *out,
+                                                    const int32_t *mat)
+{
+    return ow_formation_offset_world(
+        (int8_t)form, rank, spacing, out, mat, &ow_game_units178_ops);
+}
+
+int32_t __watcall ow_actor_list_count_win32(void);
+#pragma aux ow_actor_list_count_win32 "*"
+int32_t __watcall ow_actor_list_count_win32(void)
+{
+    return ow_actor_list_count((const int32_t *)va(ow_exe_base, 0x0064B5E8u));
+}
+
+void * __watcall ow_actor_list_base_win32(void);
+#pragma aux ow_actor_list_base_win32 "*"
+void * __watcall ow_actor_list_base_win32(void)
+{
+    return ow_actor_list_base(va(ow_exe_base, 0x0064B1DCu));
+}
+
+int32_t __watcall ow_live_unit_attach_visual_win32(int32_t idx, uint8_t *vis);
+#pragma aux ow_live_unit_attach_visual_win32 "*"
+int32_t __watcall ow_live_unit_attach_visual_win32(int32_t idx, uint8_t *vis)
+{
+    return ow_live_unit_attach_visual(
+        idx, vis, (uint8_t *const *)va(ow_exe_base, 0x0071B878u),
+        &ow_game_units178_ops);
+}
+
+uint8_t __watcall ow_live_unit_arrived_win32(int32_t idx, const int32_t *nav,
+                                             int32_t rad);
+#pragma aux ow_live_unit_arrived_win32 "*"
+uint8_t __watcall ow_live_unit_arrived_win32(int32_t idx, const int32_t *nav,
+                                             int32_t rad)
+{
+    return ow_live_unit_arrived(
+        idx, nav, rad, (const int32_t *)va(ow_exe_base, 0x0071BC60u),
+        (uint8_t *const *)va(ow_exe_base, 0x0071B878u), &ow_game_units178_ops);
+}
+
+void __watcall ow_actor_bind_node_win32(uint8_t *actor, void *node);
+#pragma aux ow_actor_bind_node_win32 "*"
+void __watcall ow_actor_bind_node_win32(uint8_t *actor, void *node)
+{
+    ow_actor_bind_node(actor, node);
+}
+
+void __watcall ow_actor_set_pos_win32(uint8_t *actor, const int32_t *pos);
+#pragma aux ow_actor_set_pos_win32 "*"
+void __watcall ow_actor_set_pos_win32(uint8_t *actor, const int32_t *pos)
+{
+    ow_actor_set_pos(actor, pos);
+}
+
+void __watcall ow_actor_set_angles_win32(uint8_t *actor, const int16_t *ang);
+#pragma aux ow_actor_set_angles_win32 "*"
+void __watcall ow_actor_set_angles_win32(uint8_t *actor, const int16_t *ang)
+{
+    ow_actor_set_angles(actor, ang);
+}
+
+void * __watcall ow_nav_point_get_win32(int32_t idx);
+#pragma aux ow_nav_point_get_win32 "*"
+void * __watcall ow_nav_point_get_win32(int32_t idx)
+{
+    return ow_nav_point_get(idx, va(ow_exe_base, 0x00A01AC0u));
+}
+
+void __watcall ow_trigger_event_fire_win32(const uint8_t *ev);
+#pragma aux ow_trigger_event_fire_win32 "*"
+void __watcall ow_trigger_event_fire_win32(const uint8_t *ev)
+{
+    ow_trigger_fire_globals g;
+    g.trig_count_a026ec = (uint32_t *)va(ow_exe_base, 0x00A026ECu);
+    g.trigs_a026f0 = (uint8_t *)va(ow_exe_base, 0x00A026F0u);
+    g.act_count_a02ad8 = (uint32_t *)va(ow_exe_base, 0x00A02AD8u);
+    g.acts_a02adc = (uint8_t *)va(ow_exe_base, 0x00A02ADCu);
+    ow_trigger_event_fire(ev, &g, &ow_game_units178_ops);
+}
+
+int32_t __watcall ow_mission_unit_find_win32(int32_t mis_id,
+                                             int32_t *out_is_player);
+#pragma aux ow_mission_unit_find_win32 "*"
+int32_t __watcall ow_mission_unit_find_win32(int32_t mis_id,
+                                             int32_t *out_is_player)
+{
+    return ow_mission_unit_find(
+        mis_id, out_is_player,
+        (const int16_t *)va(ow_exe_base, 0x00A026D2u), &ow_game_units178_ops);
+}
+
 /* batch 125: sine helper + lightning sweep */
 int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
 #pragma aux ow_sin_4c51c4_win32 "*"
@@ -16130,6 +16395,49 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_shatter_spawn, NULL, "shatter_spawn"},
             {0x004E5960u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x08}, 6, -1,
              (const void *)ow_hook_shatter_record_parts, NULL, "shatter_record_parts"},
+            /* batch 178: 0x411E78 Units/AI tick and 20 sub-routines */
+            {0x004117E8u, {0xA1, 0x10, 0x00, 0x53, 0x00}, 5, -1,
+             (const void *)ow_hook_unit_count_get, NULL, "unit_count_get"},
+            {0x00411808u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_squad_waypoint_tick, NULL, "squad_waypoint_tick"},
+            {0x004119C4u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_squad_abstract_combat, NULL, "squad_abstract_combat"},
+            {0x00411B7Cu, {0x53, 0x51, 0x56, 0x57, 0x83, 0xEC, 0x04}, 7, -1,
+             (const void *)ow_hook_squad_unmaterialized_order_tick, NULL, "squad_unmaterialized_order_tick"},
+            {0x00411E78u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_units_update_tick, NULL, "units_update_tick"},
+            {0x0041230Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_squad_materialize, NULL, "squad_materialize"},
+            {0x004124DCu, {0x51, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x0C}, 7, -1,
+             (const void *)ow_hook_squad_abstract_move, NULL, "squad_abstract_move"},
+            {0x00412760u, {0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x54, 0x01, 0x00, 0x00}, 10, -1,
+             (const void *)ow_hook_units_lod_materialize, NULL, "units_lod_materialize"},
+            {0x00413FE0u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_squad_acquire_target, NULL, "squad_acquire_target"},
+            {0x004334B0u, {0x56, 0x89, 0xD6, 0x85, 0xD2}, 5, -1,
+             (const void *)ow_hook_formation_offset_local, NULL, "formation_offset_local"},
+            {0x004335E4u, {0x56, 0x83, 0xEC, 0x0C, 0x89, 0xCE}, 6, -1,
+             (const void *)ow_hook_formation_offset_world, NULL, "formation_offset_world"},
+            {0x00436738u, {0xA1, 0xE8, 0xB5, 0x64, 0x00}, 5, -1,
+             (const void *)ow_hook_actor_list_count, NULL, "actor_list_count"},
+            {0x00436754u, {0xB8, 0xDC, 0xB1, 0x64, 0x00}, 5, -1,
+             (const void *)ow_hook_actor_list_base, NULL, "actor_list_base"},
+            {0x00453464u, {0x53, 0x51, 0x89, 0xC1, 0x89, 0xD3}, 6, -1,
+             (const void *)ow_hook_live_unit_attach_visual, NULL, "live_unit_attach_visual"},
+            {0x00454A34u, {0x51, 0x56, 0x89, 0xD1, 0x89, 0xDE}, 6, -1,
+             (const void *)ow_hook_live_unit_arrived, NULL, "live_unit_arrived"},
+            {0x004824B0u, {0xC6, 0x40, 0x08, 0x01, 0x89, 0x50, 0x04}, 7, -1,
+             (const void *)ow_hook_actor_bind_node, NULL, "actor_bind_node"},
+            {0x004824F8u, {0x53, 0x8B, 0x1A, 0x89, 0x58, 0x24}, 6, -1,
+             (const void *)ow_hook_actor_set_pos, NULL, "actor_set_pos"},
+            {0x0048250Cu, {0x53, 0x66, 0x8B, 0x1A, 0x66, 0x89, 0x58, 0x30}, 8, -1,
+             (const void *)ow_hook_actor_set_angles, NULL, "actor_set_angles"},
+            {0x004843A8u, {0x52, 0x89, 0xC2, 0xC1, 0xE0, 0x02}, 6, -1,
+             (const void *)ow_hook_nav_point_get, NULL, "nav_point_get"},
+            {0x00485E2Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_trigger_event_fire, NULL, "trigger_event_fire"},
+            {0x004860C4u, {0x53, 0x51, 0x89, 0xC3, 0xA1, 0xD0, 0x26, 0xA0, 0x00}, 9, -1,
+             (const void *)ow_hook_mission_unit_find, NULL, "mission_unit_find"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

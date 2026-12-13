@@ -6349,4 +6349,70 @@ void ow_structure_collapse_reset(int32_t part_id, void *node,
 void ow_structure_collapse_tick(const ow_demolition_globals *g,
                                 const ow_sound_ops *ops);
 
+/* mission.c: batch 178 — 0x411E78 Units/AI tick and 20 sub-routines. */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    void (*vcall14)(void *actor, int32_t squad_idx, int32_t rank);
+    void (*vcall28)(void *actor, int32_t dt);
+} ow_units_ops;
+
+typedef struct {
+    int32_t *unit_count_530010;    /* 0x530010 */
+    uint8_t *squads_530014;        /* 0x530014, stride 0xE8 */
+    uint8_t **vis_nodes_533a14;    /* 0x533A14, 48 ptrs */
+    uint8_t *vis_owners_533ad4;    /* 0x533AD4, 48 bytes (i8) */
+} ow_units_globals;
+
+typedef struct {
+    uint32_t *trig_count_a026ec;   /* 0xA026EC */
+    uint8_t *trigs_a026f0;         /* 0xA026F0, stride 0x14 */
+    uint32_t *act_count_a02ad8;    /* 0xA02AD8 */
+    uint8_t *acts_a02adc;          /* 0xA02ADC, stride 0x18 */
+} ow_trigger_fire_globals;
+
+int32_t ow_unit_count_get(const int32_t *count_530010);
+void ow_squad_waypoint_tick(uint8_t *squad, const ow_units_ops *ops);
+void ow_squad_abstract_combat(uint8_t *squad, const ow_units_globals *g,
+                              const ow_units_ops *ops);
+void ow_squad_unmaterialized_order_tick(uint8_t *squad, int32_t dt,
+                                        const ow_units_globals *g,
+                                        const ow_units_ops *ops);
+void ow_units_update_tick(const int32_t *focus_pts, int32_t focus_cnt,
+                          const ow_units_globals *g, const ow_units_ops *ops);
+void ow_squad_materialize(int32_t squad_idx, const ow_units_globals *g,
+                          const ow_units_ops *ops);
+void ow_squad_abstract_move(uint8_t *squad, const int32_t *dst, int32_t dt);
+void ow_units_lod_materialize(const int32_t *focus_pts, int32_t focus_cnt,
+                              int32_t dt, const ow_units_globals *g,
+                              const ow_units_ops *ops);
+void ow_squad_acquire_target(uint8_t *squad, const ow_units_globals *g,
+                             const ow_units_ops *ops);
+int32_t *ow_formation_offset_local(int32_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *tab6_527b80,
+                                   const int32_t *tab7_527bc8);
+int32_t *ow_formation_offset_world(int8_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *mat,
+                                   const ow_units_ops *ops);
+int32_t ow_actor_list_count(const int32_t *count_64b5e8);
+void *ow_actor_list_base(void *base_64b1dc);
+int32_t ow_live_unit_attach_visual(int32_t idx, uint8_t *vis,
+                                   uint8_t *const *live_71b878,
+                                   const ow_units_ops *ops);
+uint8_t ow_live_unit_arrived(int32_t idx, const int32_t *nav, int32_t rad,
+                             const int32_t *count_71bc60,
+                             uint8_t *const *live_71b878,
+                             const ow_units_ops *ops);
+void ow_actor_bind_node(uint8_t *actor, void *node);
+void ow_actor_set_pos(uint8_t *actor, const int32_t *pos);
+void ow_actor_set_angles(uint8_t *actor, const int16_t *ang);
+void *ow_nav_point_get(int32_t idx, uint8_t *nav_a01ac0);
+void ow_trigger_event_fire(const uint8_t *ev, const ow_trigger_fire_globals *g,
+                           const ow_units_ops *ops);
+int32_t ow_mission_unit_find(int32_t mis_id, int32_t *out_is_player,
+                             const int16_t *player_id_a026d2,
+                             const ow_units_ops *ops);
+
 #endif /* OWHOOK_H */

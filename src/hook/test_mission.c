@@ -355,6 +355,7 @@ static void mission174_cases(void);
 static void mission175_cases(void);
 static void mission176_cases(void);
 static void mission177_cases(void);
+static void mission178_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2380,6 +2381,7 @@ int main(int argc, char **argv)
     mission175_cases();
     mission176_cases();
     mission177_cases();
+    mission178_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -13686,5 +13688,546 @@ static void mission177_cases(void)
         expect_i("sct177 tick0+final",
                  m177_count_va(0x49DE00u) == 2 && m177_count_va(0x4270C4u) == 1
                  && m172_t_rd16(dstate + (0x6482B4u - 0x648294u), 0u) == 2u, 1);
+    }
+}
+
+/* Batch 178: 0x411E78 Units/AI tick and 20 sub-routines */
+static uint32_t m178_va[128];
+static int32_t m178_a[128], m178_d[128], m178_b[128], m178_c[128], m178_s0[128];
+static int m178_n;
+static int32_t m178_dt_ms;
+static int32_t m178_rand_seq[32];
+static int m178_rand_len, m178_rand_pos;
+static uint8_t m178_squads[12 * 0xE8];
+static int32_t m178_unit_cnt;
+static uint8_t m178_live_buf[24][0x180];
+static uint8_t *m178_live_ptrs[24];
+static int32_t m178_live_cnt;
+static uint8_t m178_vis_buf[48][0x170];
+static uint8_t *m178_vis_ptrs[48];
+static uint8_t m178_vis_own[48];
+static uint8_t *m178_actors[8];
+static int32_t m178_actor_cnt;
+static uint8_t m178_navs[8 * 24];
+static uint8_t m178_player[0x60];
+static uint8_t m178_world[0x3100];
+static uint8_t m178_v04_alive[24];
+static int m178_v08_n, m178_v14_n, m178_v28_n;
+static int32_t m178_v08_dmg[16], m178_v08_ht[16];
+static void *m178_v08_dir[16];
+static int32_t m178_v14_sq[16], m178_v14_rk[16];
+static int32_t m178_v28_dt[16];
+static int32_t m178_trig_match_mask;
+static int32_t m178_dist_ret;
+static int32_t m178_find_ret, m178_find_is_pl;
+
+static void m178_reset_log(void)
+{
+    m178_n = 0;
+    m178_rand_len = 0;
+    m178_rand_pos = 0;
+    m178_v08_n = 0;
+    m178_v14_n = 0;
+    m178_v28_n = 0;
+    m178_trig_match_mask = 0;
+    m178_dist_ret = 0;
+}
+
+static int m178_count_va(uint32_t va)
+{
+    int i, c = 0;
+    for (i = 0; i < m178_n; i++) {
+        if (m178_va[i] == va)
+            c++;
+    }
+    return c;
+}
+
+static uint8_t m178_vcall04(void *actor)
+{
+    int i;
+    for (i = 0; i < 24; i++) {
+        if ((uint8_t *)actor == m178_live_buf[i])
+            return m178_v04_alive[i];
+    }
+    return 1u;
+}
+
+static void m178_vcall08(void *actor, int32_t src, int32_t dmg,
+                         int32_t hit_type, void *dir)
+{
+    (void)actor;
+    (void)src;
+    if (m178_v08_n < 16) {
+        m178_v08_dmg[m178_v08_n] = dmg;
+        m178_v08_ht[m178_v08_n] = hit_type;
+        m178_v08_dir[m178_v08_n] = dir;
+    }
+    m178_v08_n++;
+}
+
+static void m178_vcall14(void *actor, int32_t squad_idx, int32_t rank)
+{
+    (void)actor;
+    if (m178_v14_n < 16) {
+        m178_v14_sq[m178_v14_n] = squad_idx;
+        m178_v14_rk[m178_v14_n] = rank;
+    }
+    m178_v14_n++;
+}
+
+static void m178_vcall28(void *actor, int32_t dt)
+{
+    (void)actor;
+    if (m178_v28_n < 16)
+        m178_v28_dt[m178_v28_n] = dt;
+    m178_v28_n++;
+}
+
+static int32_t m178_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m178_n < 128) {
+        m178_va[m178_n] = va;
+        m178_a[m178_n] = a->eax;
+        m178_d[m178_n] = a->edx;
+        m178_b[m178_n] = a->ebx;
+        m178_c[m178_n] = a->ecx;
+        m178_s0[m178_n] = a->stack[0];
+    }
+    m178_n++;
+    if (va == 0x4117E8u)
+        return m178_unit_cnt;
+    if (va == 0x4117F0u)
+        return (int32_t)(uintptr_t)(m178_squads + (size_t)a->eax * 0xE8u);
+    if (va == 0x436738u)
+        return m178_actor_cnt;
+    if (va == 0x436754u)
+        return (int32_t)(uintptr_t)m178_actors;
+    if (va == 0x436740u)
+        return (a->eax >= 0 && a->eax < m178_actor_cnt)
+            ? (int32_t)(uintptr_t)m178_actors[a->eax] : 0;
+    if (va == 0x453450u)
+        return (int32_t)(uintptr_t)m178_live_ptrs[a->eax];
+    if (va == 0x472714u || va == 0x47271Cu)
+        return (int32_t)(uintptr_t)m178_player;
+    if (va == 0x4843A8u)
+        return (int32_t)(uintptr_t)(m178_navs + (size_t)a->eax * 24u);
+    if (va == 0x4843D4u)
+        return (int32_t)(uintptr_t)m178_world;
+    if (va == 0x485B98u) {
+        int32_t idx = (int32_t)(((uintptr_t)a->eax - (uintptr_t)m178_navs) / 0x14u);
+        (void)idx;
+        return m178_trig_match_mask ? ((m178_trig_match_mask >>= 1) & 1) : 0;
+    }
+    if (va == 0x4860C4u) {
+        if (a->edx)
+            *(int32_t *)(uintptr_t)a->edx = m178_find_is_pl;
+        return m178_find_ret;
+    }
+    if (va == 0x4C65D9u) {
+        if (m178_rand_pos < m178_rand_len)
+            return m178_rand_seq[m178_rand_pos++];
+        return 0;
+    }
+    if (va == 0x4C68B8u)
+        return m178_dist_ret;
+    if (va == 0x4CC53Cu)
+        return m178_dt_ms;
+    if (va == 0x4CCB58u)
+        return 0x7000 + a->eax;
+    if (va == 0x454A34u)
+        return (m178_v04_alive[a->eax] && m178_dist_ret <= a->ebx) ? 1 : 0;
+    if (va == 0x4335E4u) {
+        int32_t *out = (int32_t *)(uintptr_t)a->ecx;
+        out[0] = a->edx * 10;
+        out[1] = a->edx * 20;
+        out[2] = 0;
+        return a->ecx;
+    }
+    if (va == 0x4824B0u) {
+        ow_actor_bind_node((uint8_t *)(uintptr_t)a->eax, (void *)(uintptr_t)a->edx);
+        return 0;
+    }
+    if (va == 0x4824F8u) {
+        ow_actor_set_pos((uint8_t *)(uintptr_t)a->eax, (const int32_t *)(uintptr_t)a->edx);
+        return 0;
+    }
+    if (va == 0x48250Cu) {
+        ow_actor_set_angles((uint8_t *)(uintptr_t)a->eax, (const int16_t *)(uintptr_t)a->edx);
+        return 0;
+    }
+    return 0;
+}
+
+static const ow_units_ops m178_ops = {
+    m178_call_regs, m178_vcall04, m178_vcall08, m178_vcall14, m178_vcall28
+};
+
+static void mission178_cases(void)
+{
+    static const int32_t tab6[18] = {
+        0, 0, -1, 0, 1, 0, 0, -1, -1, -1, 1, -1, 0, -2, -1, -2, 1, -2
+    };
+    static const int32_t tab7[18] = {
+        0, 0, 1, 0, 0, -1, -1, 0, 0, 1, 1, -1, -1, -1, -1, 1, 1, 1
+    };
+    ow_units_globals ug;
+    int i;
+
+    memset(m178_squads, 0, sizeof m178_squads);
+    memset(m178_live_buf, 0, sizeof m178_live_buf);
+    memset(m178_vis_buf, 0, sizeof m178_vis_buf);
+    memset(m178_navs, 0, sizeof m178_navs);
+    memset(m178_player, 0, sizeof m178_player);
+    memset(m178_world, 0, sizeof m178_world);
+    for (i = 0; i < 24; i++) {
+        m178_live_ptrs[i] = m178_live_buf[i];
+        m178_v04_alive[i] = 1u;
+    }
+    for (i = 0; i < 48; i++) {
+        m178_vis_ptrs[i] = m178_vis_buf[i];
+        m178_vis_own[i] = 0xFFu;
+    }
+    ug.unit_count_530010 = &m178_unit_cnt;
+    ug.squads_530014 = m178_squads;
+    ug.vis_nodes_533a14 = m178_vis_ptrs;
+    ug.vis_owners_533ad4 = m178_vis_own;
+
+    /* 1. Simple accessors & actor setters */
+    m178_unit_cnt = 7;
+    m178_actor_cnt = 5;
+    expect_i("u178 unit_count_get", ow_unit_count_get(&m178_unit_cnt), 7);
+    expect_i("u178 actor_list_count", ow_actor_list_count(&m178_actor_cnt), 5);
+    expect_i("u178 actor_list_base",
+             ow_actor_list_base(m178_actors) == (void *)m178_actors, 1);
+    expect_i("u178 nav_point_get",
+             ow_nav_point_get(3, m178_navs) == (void *)(m178_navs + 72), 1);
+    {
+        uint8_t act[0x40];
+        int32_t pos[3];
+        int16_t ang[3];
+        memset(act, 0, sizeof act);
+        pos[0] = 11; pos[1] = -22; pos[2] = 33;
+        ang[0] = 100; ang[1] = -200; ang[2] = 300;
+        ow_actor_bind_node(act, m178_vis_buf[0]);
+        ow_actor_set_pos(act, pos);
+        ow_actor_set_angles(act, ang);
+        expect_i("u178 actor bind+pos+ang",
+                 act[8] == 1u && m172_t_rd32(act, 4u) == (uint32_t)(uintptr_t)m178_vis_buf[0]
+                 && (int32_t)m172_t_rd32(act, 0x24u) == 11
+                 && (int32_t)m172_t_rd32(act, 0x28u) == -22
+                 && (int32_t)m172_t_rd32(act, 0x2Cu) == 33
+                 && (int16_t)m172_t_rd16(act, 0x30u) == 100
+                 && (int16_t)m172_t_rd16(act, 0x32u) == -200
+                 && (int16_t)m172_t_rd16(act, 0x34u) == 300, 1);
+    }
+
+    /* 2. live_unit_attach_visual & live_unit_arrived */
+    m178_reset_log();
+    expect_i("u178 attach ret",
+             ow_live_unit_attach_visual(2, m178_vis_buf[1], m178_live_ptrs, &m178_ops), 1);
+    expect_i("u178 attach side-effects",
+             m178_live_buf[2][0x10] == 1u && m178_live_buf[2][8] == 1u
+             && m172_t_rd32(m178_vis_buf[1], 0x15Cu) == 3u, 1);
+    {
+        int32_t navp[3];
+        navp[0] = 10; navp[1] = 20; navp[2] = 30;
+        m178_live_cnt = 4;
+        m178_live_buf[4][0x46] = 0u;
+        m178_v04_alive[4] = 1u;
+        m178_dist_ret = 500;
+        expect_i("u178 arrived oob neg",
+                 ow_live_unit_arrived(-1, navp, 100, &m178_live_cnt, m178_live_ptrs, &m178_ops), 0);
+        expect_i("u178 arrived oob hi",
+                 ow_live_unit_arrived(5, navp, 100, &m178_live_cnt, m178_live_ptrs, &m178_ops), 0);
+        expect_i("u178 arrived far",
+                 ow_live_unit_arrived(4, navp, 100, &m178_live_cnt, m178_live_ptrs, &m178_ops), 0);
+        expect_i("u178 arrived far flag", m178_live_buf[4][0x46], 0);
+        m178_dist_ret = 100;
+        expect_i("u178 arrived exact eq",
+                 ow_live_unit_arrived(4, navp, 100, &m178_live_cnt, m178_live_ptrs, &m178_ops), 1);
+        expect_i("u178 arrived latched", m178_live_buf[4][0x46], 1);
+        m178_reset_log();
+        m178_dist_ret = 99999;
+        expect_i("u178 arrived cached",
+                 ow_live_unit_arrived(4, navp, 10, &m178_live_cnt, m178_live_ptrs, &m178_ops), 1);
+        expect_i("u178 arrived cached no dist", m178_n, 0);
+        m178_v04_alive[4] = 0u;
+        expect_i("u178 arrived dead",
+                 ow_live_unit_arrived(4, navp, 100, &m178_live_cnt, m178_live_ptrs, &m178_ops), 0);
+        m178_v04_alive[4] = 1u;
+    }
+
+    /* 3. formation_offset_local (all 8 cases + rank 0 + default) & world */
+    {
+        int32_t out[3], mat[9];
+        memset(mat, 0, sizeof mat);
+        ow_formation_offset_local(3, 0, 100, out, tab6, tab7);
+        expect_i("u178 form rank0", out[0] == 0 && out[1] == 0 && out[2] == 0, 1);
+        ow_formation_offset_local(0, 2, 100, out, tab6, tab7);
+        expect_i("u178 form0", out[0] == -200 && out[1] == 0, 1);
+        ow_formation_offset_local(1, 2, 100, out, tab6, tab7);
+        expect_i("u178 form1", out[0] == 200 && out[1] == 0, 1);
+        ow_formation_offset_local(2, 2, 100, out, tab6, tab7);
+        expect_i("u178 form2", out[0] == 0 && out[1] == -200, 1);
+        ow_formation_offset_local(3, 2, 100, out, tab6, tab7);
+        expect_i("u178 form3", out[0] == -200 && out[1] == -200, 1);
+        ow_formation_offset_local(4, 2, 100, out, tab6, tab7);
+        expect_i("u178 form4", out[0] == 200 && out[1] == -200, 1);
+        ow_formation_offset_local(5, 3, 100, out, tab6, tab7);
+        expect_i("u178 form5 odd", out[0] == 200 && out[1] == -200, 1);
+        ow_formation_offset_local(5, 4, 100, out, tab6, tab7);
+        expect_i("u178 form5 even", out[0] == -200 && out[1] == -200, 1);
+        ow_formation_offset_local(6, 4, 100, out, tab6, tab7);
+        expect_i("u178 form6 tab", out[0] == -100 && out[1] == -100, 1);
+        ow_formation_offset_local(7, 5, 100, out, tab6, tab7);
+        expect_i("u178 form7 tab", out[0] == 100 && out[1] == -100, 1);
+        ow_formation_offset_local(9, 2, 100, out, tab6, tab7);
+        expect_i("u178 form default", out[0] == 0 && out[1] == 0 && out[2] == 0, 1);
+        m178_reset_log();
+        expect_i("u178 form world ret",
+                 ow_formation_offset_world(2, 1, 0x100, out, mat, &m178_ops) == out, 1);
+        expect_i("u178 form world calls",
+                 m178_n == 2 && m178_va[0] == 0x4334B0u && m178_va[1] == 0x4C6684u
+                 && m178_a[1] == (int32_t)(uintptr_t)mat, 1);
+    }
+
+    /* 4. trigger_event_fire & mission_unit_find */
+    {
+        uint32_t tcnt = 2u, acnt = 2u;
+        uint8_t trigs[2 * 0x14], acts[2 * 0x18], ev[0x14];
+        ow_trigger_fire_globals tfg;
+        int16_t pl_id = 42;
+        int32_t is_pl = 9;
+        memset(trigs, 0, sizeof trigs);
+        memset(acts, 0, sizeof acts);
+        memset(ev, 0, sizeof ev);
+        trigs[0] = 1u;
+        trigs[0x14] = 5u; /* oneshot kind 5 */
+        m172_t_wr32(acts, 0u, 1u); /* action 0 belongs to trigger 1 */
+        m172_t_wr32(acts + 0x18, 0u, 0u); /* action 1 belongs to trigger 0 */
+        tfg.trig_count_a026ec = &tcnt;
+        tfg.trigs_a026f0 = trigs;
+        tfg.act_count_a02ad8 = &acnt;
+        tfg.acts_a02adc = acts;
+        m178_reset_log();
+        m178_trig_match_mask = 0x4; /* bit1=0 (trig0 miss), bit2=1 (trig1 hit) */
+        ow_trigger_event_fire(ev, &tfg, &m178_ops);
+        expect_i("u178 trigger fire + kind5 oneshot",
+                 m178_count_va(0x485B98u) == 2 && m178_count_va(0x484F30u) == 1
+                 && m178_count_va(0x41427Cu) == 1
+                 && m172_t_rd32(trigs, 0x10u) == 0u
+                 && m172_t_rd32(trigs + 0x14, 0x10u) == 1u, 1);
+
+        m178_unit_cnt = 2;
+        m178_squads[0x20] = 11u;
+        m178_squads[0xE8 + 0x20] = 42u;
+        expect_i("u178 find player match",
+                 ow_mission_unit_find(42, &is_pl, &pl_id, &m178_ops), 1);
+        expect_i("u178 find is_pl=1", is_pl, 1);
+        expect_i("u178 find miss",
+                 ow_mission_unit_find(99, &is_pl, &pl_id, &m178_ops), -1);
+        expect_i("u178 find is_pl=0", is_pl, 0);
+    }
+
+    /* 5. squad_abstract_move (flying vs ground) */
+    {
+        uint8_t *s = m178_squads;
+        int32_t dst[3];
+        memset(s, 0, 0xE8);
+        m172_t_wr32(s, 0x34u, 0x1394u); /* flying */
+        dst[0] = 1000; dst[1] = 0; dst[2] = 0;
+        ow_squad_abstract_move(s, dst, 2);
+        expect_i("u178 move flying dt<<7", (int32_t)m172_t_rd32(s, 0x48u), 256);
+        m172_t_wr32(s, 0x34u, 0x9999u); /* ground */
+        m172_t_wr32(s, 0x48u, 0u);
+        ow_squad_abstract_move(s, dst, 2);
+        expect_i("u178 move ground (dt<<5)/2", (int32_t)m172_t_rd32(s, 0x48u), 32);
+    }
+
+    /* 6. squad_abstract_combat (rand order, vcall08 NULL dir, 0x3E80 cutoff, both-mat skip) */
+    {
+        uint8_t *s0 = m178_squads;
+        uint8_t *s1 = m178_squads + 0xE8;
+        memset(s0, 0, 2 * 0xE8);
+        memset(m178_live_buf[0], 0, 0x180);
+        m178_actors[0] = m178_live_buf[0];
+        m178_actor_cnt = 1;
+        m172_t_wr32(m178_live_buf[0], 0u, 2u);
+        m172_t_wr32(m178_live_buf[0], 0x14Cu, 1u);
+        s0[0x3B] = 2u; s0[0xDA] = 1u; s0[0x3F] = 1u;
+        m172_t_wr16(s0, 0xDCu, 0u);
+        s1[0x3F] = 1u; /* both materialized -> skip */
+        m178_reset_log();
+        ow_squad_abstract_combat(s0, &ug, &m178_ops);
+        expect_i("u178 combat both mat skip", m178_v08_n, 0);
+
+        s1[0x3F] = 0u;
+        m172_t_wr32(s1, 0x48u, 0x3E81u); /* > 0x3E80 -> skip */
+        ow_squad_abstract_combat(s0, &ug, &m178_ops);
+        expect_i("u178 combat dist skip", m178_v08_n, 0);
+
+        m172_t_wr32(s1, 0x48u, 0x3E80u); /* exact boundary -> hit */
+        m178_reset_log();
+        m178_rand_seq[0] = 8;  /* member 0: &7 == 0 -> hit */
+        m178_rand_seq[1] = 6;  /* hit_type = 6 & 3 = 2 */
+        m178_rand_seq[2] = 13; /* dmg = (13 % 5) + 1 = 4 */
+        m178_rand_seq[3] = 3;  /* member 1: &7 != 0 -> miss */
+        m178_rand_seq[4] = 0x110; /* cooldown = 0x10 + 0xB4 = 0xC4 */
+        m178_rand_len = 5;
+        ow_squad_abstract_combat(s0, &ug, &m178_ops);
+        expect_i("u178 combat roll+vcall08+cd",
+                 m178_v08_n == 1 && m178_v08_dmg[0] == 4 && m178_v08_ht[0] == 2
+                 && m178_v08_dir[0] == NULL && m172_t_rd32(s0, 0xE4u) == 0xC4u, 1);
+    }
+
+    /* 7. squad_materialize (slot alloc, vcall14, ret 4, slot exhaustion) */
+    {
+        uint8_t *s0 = m178_squads;
+        memset(s0, 0, 0xE8);
+        for (i = 0; i < 48; i++) m178_vis_own[i] = 0xFFu;
+        s0[0x30] = 3u; /* squad_idx */
+        s0[0x38] = 5u; /* selector row */
+        s0[0x39] = 2u; /* count */
+        m172_t_wr16(s0, 0x3Cu, 10u); /* first live idx */
+        s0[0x3E] = 4u; /* formation type */
+        s0[0x44] = 2u; /* side */
+        m172_t_wr32(s0, 0x48u, 100u);
+        m172_t_wr32(s0, 0x98u, 7u);
+        m178_v04_alive[10] = 1u;
+        m178_v04_alive[11] = 0u;
+        m178_reset_log();
+        ow_squad_materialize(0, &ug, &m178_ops);
+        expect_i("u178 materialize full",
+                 s0[0x3F] == 1u && m172_t_rd16(s0, 0x42u) == 0x5Au
+                 && m178_vis_own[0] == 10u && m178_vis_own[1] == 11u
+                 && m172_t_rd32(m178_vis_buf[0], 0x10u) == 1u
+                 && m172_t_rd32(m178_vis_buf[1], 0x10u) == 0u
+                 && m172_t_rd32(m178_live_buf[10], 0x18u) == 2u
+                 && m178_live_buf[10][0x16B] == 7u
+                 && m178_v14_n == 1 && m178_v14_sq[0] == 3 && m178_v14_rk[0] == 0, 1);
+
+        /* Slot exhaustion: returns early without setting +0x3F or +0x42 */
+        s0[0x3F] = 0u; m172_t_wr16(s0, 0x42u, 0u);
+        for (i = 0; i < 48; i++) m178_vis_own[i] = 1u;
+        ow_squad_materialize(0, &ug, &m178_ops);
+        expect_i("u178 materialize exhausted",
+                 s0[0x3F] == 0u && m172_t_rd16(s0, 0x42u) == 0u, 1);
+        for (i = 0; i < 48; i++) m178_vis_own[i] = 0xFFu;
+        m178_v04_alive[11] = 1u;
+    }
+
+    /* 8. units_lod_materialize (top-9 cutoff, hysteresis, inactive penalty) */
+    {
+        int32_t focus[3];
+        focus[0] = 0; focus[1] = 0; focus[2] = 0;
+        memset(m178_squads, 0, sizeof m178_squads);
+        m178_unit_cnt = 11;
+        for (i = 0; i < 11; i++) {
+            uint8_t *s = m178_squads + (size_t)i * 0xE8u;
+            s[0x39] = 1u; s[0x3B] = 1u; s[0x40] = 1u;
+            m172_t_wr16(s, 0x3Cu, (uint16_t)i);
+            m172_t_wr32(s, 0x48u, (uint32_t)((i + 1) * 1000));
+        }
+        /* Squad 10 far (11000) and materialized -> evicted outside top 9 */
+        m178_squads[10 * 0xE8 + 0x3F] = 1u;
+        /* Squad 0 closest (1000) but inactive -> penalized >= 0x2000000 -> bumped out */
+        m178_squads[0x40] = 0u;
+        /* Squad 9 materialized with cooldown>0 -> score 10000>>2 = 2500 -> stays in top 9 */
+        m178_squads[9 * 0xE8 + 0x3F] = 1u;
+        m172_t_wr16(m178_squads + 9 * 0xE8, 0x42u, 20u);
+        m178_reset_log();
+        ow_units_lod_materialize(focus, 1, 5, &ug, &m178_ops);
+        expect_i("u178 lod top9+hyst+pen",
+                 m178_squads[10 * 0xE8 + 0x3F] == 0u
+                 && m178_squads[9 * 0xE8 + 0x3F] == 1u
+                 && m172_t_rd16(m178_squads + 9 * 0xE8, 0x42u) == 15u
+                 && m178_count_va(0x453490u) == 1
+                 && m178_count_va(0x41230Cu) == 8, 1);
+    }
+
+    /* 9. squad_acquire_target (hysteresis +0x14, order-3 +0xC8, int16 cmp) */
+    {
+        uint8_t *s0 = m178_squads;
+        uint8_t *s1 = m178_squads + 0xE8;
+        memset(s0, 0, 2 * 0xE8);
+        memset(m178_live_buf[0], 0, 0x180);
+        memset(m178_live_buf[1], 0, 0x180);
+        m178_actors[0] = m178_live_buf[0];
+        m178_actors[1] = m178_live_buf[1];
+        m178_actor_cnt = 2;
+        s0[0x44] = 1u; /* side 1 */
+        s0[0xA7] = 0u;
+        s0[0xAC] = 3u; /* order 3 target bonus */
+        s0[0xAF] = 77u; /* target mis id */
+        s0[0xDA] = 1u; m172_t_wr16(s0, 0xDCu, 0u); /* current target = 0 */
+        s1[0x20] = 77u;
+        m172_t_wr32(m178_live_buf[0], 0x18u, 2u);
+        m172_t_wr16(m178_live_buf[0], 0x12u, 100u);
+        m172_t_wr32(m178_live_buf[0], 0x24u, 320u); /* dist32=10 -> 100-10+20 = 110 */
+        m172_t_wr32(m178_live_buf[1], 0u, 2u);
+        m172_t_wr32(m178_live_buf[1], 0x18u, 2u);
+        m172_t_wr16(m178_live_buf[1], 0x12u, 100u);
+        m172_t_wr32(m178_live_buf[1], 0x24u, 3200u); /* dist32=100 -> 100-100+200 = 200 */
+        m172_t_wr32(m178_live_buf[1], 0x14Cu, 1u);
+        ow_squad_acquire_target(s0, &ug, &m178_ops);
+        expect_i("u178 acquire order3 bonus",
+                 s0[0xDA] == 1u && m172_t_rd16(s0, 0xDCu) == 1u
+                 && m172_t_rd16(s0, 0xDEu) == 200u && s0[0xA4] == 1u, 1);
+        /* Remove order-3 bonus -> hysteresis keeps actor 0 */
+        s0[0xAC] = 0u; m172_t_wr16(s0, 0xDCu, 0u);
+        ow_squad_acquire_target(s0, &ug, &m178_ops);
+        expect_i("u178 acquire hyst +0x14",
+                 m172_t_rd16(s0, 0xDCu) == 0u && m172_t_rd16(s0, 0xDEu) == 110u, 1);
+    }
+
+    /* 10. squad_waypoint_tick, squad_unmaterialized_order_tick & units_update_tick */
+    {
+        uint8_t *s0 = m178_squads;
+        int32_t focus[3];
+        focus[0] = 0; focus[1] = 0; focus[2] = 0;
+        memset(s0, 0, 0xE8);
+        s0[0x20] = 5u; s0[0x39] = 1u; s0[0x3B] = 1u; s0[0x3F] = 1u; s0[0x40] = 1u;
+        m172_t_wr16(s0, 0x3Cu, 0u);
+        s0[0xAE] = 1u; /* 1 waypoint -> triggers wrap */
+        s0[0xAF] = 2u; /* nav 2 */
+        m172_t_wr32(m178_navs + 48, 0x0Cu, 100u);
+        m178_dist_ret = 50;
+        m178_reset_log();
+        ow_squad_waypoint_tick(s0, &m178_ops);
+        expect_i("u178 waypoint wrap+double reset",
+                 m172_t_rd32(s0, 0x98u) == 0u && m178_count_va(0x485E2Cu) == 1
+                 && m178_count_va(0x453450u) == 4 && m178_live_buf[0][0x169] == 1u, 1);
+
+        /* unmaterialized order 3 (player) + order 7 */
+        s0[0xAC] = 3u; s0[0xAD] = 0u; s0[0xDA] = 1u;
+        m178_find_is_pl = 1; m178_find_ret = 0;
+        m178_reset_log();
+        ow_squad_unmaterialized_order_tick(s0, 4, &ug, &m178_ops);
+        expect_i("u178 unmat order3 player",
+                 m178_count_va(0x472714u) == 1 && m178_count_va(0x4124DCu) == 1
+                 && m178_count_va(0x4119C4u) == 1, 1);
+        s0[0xAC] = 7u; s0[0x3F] = 1u; s0[0x40] = 1u; s0[0x30] = 0u;
+        ow_squad_unmaterialized_order_tick(s0, 4, &ug, &m178_ops);
+        expect_i("u178 unmat order7 demat", s0[0x3F] == 0u && s0[0x40] == 0u, 1);
+
+        /* units_update_tick end-to-end */
+        m178_unit_cnt = 1;
+        s0[0x3F] = 1u; s0[0x40] = 1u; s0[0x39] = 1u; s0[0x3B] = 1u;
+        s0[0xAC] = 1u; s0[0xA5] = 1u;
+        m172_t_wr16(s0, 0xE0u, 0u);
+        m178_live_buf[0][0x10] = 1u;
+        m172_t_wr32(m178_live_buf[0], 0x24u, 777u);
+        m172_t_wr32(m178_player, 0x24u, 888u);
+        m178_world[0x30BC] = 9u;
+        m178_dt_ms = 3;
+        m178_reset_log();
+        ow_units_update_tick(focus, 1, &ug, &m178_ops);
+        expect_i("u178 update tick",
+                 m178_count_va(0x412760u) == 1 && m178_count_va(0x413FE0u) == 1
+                 && m178_v28_n == 1 && m178_v28_dt[0] == 3
+                 && m172_t_rd32(s0, 0x54u) == 777u
+                 && m172_t_rd32(s0, 0x48u) == 888u
+                 && s0[0xAC] == 9u && m178_count_va(0x411808u) == 1, 1);
     }
 }

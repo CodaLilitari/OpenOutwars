@@ -6266,3 +6266,99 @@ Live: installs; motion loads are gameplay-gated.
       entries reached live during mission play, 873 total hooks
       installed and unresolved mission-active targets unchanged at 1
       (`0x433F70`).
+178. **Units/AI tick and squad management (21 functions: `0x4117E8`,
+     `0x411808`, `0x4119C4`, `0x411B7C`, `0x411E78`, `0x41230C`,
+     `0x4124DC`, `0x412760`, `0x413FE0`, `0x4334B0`, `0x4335E4`,
+     `0x436738`, `0x436754`, `0x453464`, `0x454A34`, `0x4824B0`,
+     `0x4824F8`, `0x48250C`, `0x4843A8`, `0x485E2C`, `0x4860C4`)** —
+     replaces the `0x411E78` units/AI sub-tick beneath `0x433F70` and
+     all 20 of its unhooked sub-routines (plus four `<5B` trivial
+     inlines: `0x4548C4` no-op, `0x482550` `actor+0x18=side`,
+     `0x4824F4` `actor+0x30`, `0x48257C` `actor+0x24`), with zero
+     relocation hazards, zero IAT dependencies and zero new active
+     unresolved targets.
+    - [mission.c](../src/hook/mission.c) implements the 13 core
+      accessors, formation helpers, actor setters and trigger helpers:
+      `unit_count_get` (`0x4117E8`, returning `i32[0x530010]`),
+      `actor_list_count` (`0x436738`, returning `i32[0x64B5E8]`),
+      `actor_list_base` (`0x436754`, returning `0x64B1DC`),
+      `actor_bind_node` (`0x4824B0`, setting `u8[+0x08] = 1` and
+      `u32[+0x04] = node`), `actor_set_pos` (`0x4824F8`, copying 3
+      dwords into `+0x24..+0x2C`), `actor_set_angles` (`0x48250C`,
+      copying 3 words into `+0x30..+0x34`), `nav_point_get` (`0x4843A8`,
+      returning `0xA01AC0 + idx * 24`), `live_unit_attach_visual`
+      (`0x453464`, calling `0x4824B0` on `[0x71B878 + idx * 4]`,
+      setting `+0x10 = 1`, storing `idx + 1` at `vis+0x15C`, returning
+      `1`), `live_unit_arrived` (`0x454A34`, validating
+      `0 <= idx <= i32[0x71BC60]`, calling actor `vtable+0x04`,
+      returning `AL = 1` when `+0x46 != 0` or `0x4C68B8 <= rad` and
+      latching `+0x46 = 1`), `formation_offset_local` (`0x4334B0`,
+      dispatching `0..7` via `0x433490`, zeroing for `rank == 0` or
+      default, and indexing the 9-pair DGROUP tables `0x527B80` and
+      `0x527BC8` for formations `6`/`7`), `formation_offset_world`
+      (`0x4335E4`, `ret 4`, calling `0x4334B0` into a stack temporary
+      and transforming by `mat` via `0x4C6684`), `trigger_event_fire`
+      (`0x485E2C`, scanning `u32[0xA026EC]` triggers at `0xA026F0` via
+      `0x485B98`, executing matching `u32[0xA02AD8]` actions at
+      `0xA02ADC` via `0x484F30`, calling `0x41427C` and setting
+      `+0x10 = 1` on kind-5 oneshots) and `mission_unit_find`
+      (`0x4860C4`, comparing `mis_id` to `i16[0xA026D2]` for
+      `*out_is_player` and scanning `0x4117E8`/`0x4117F0` for
+      `s8[+0x20] == mis_id` else `-1`).
+    - [mission.c](../src/hook/mission.c) implements the 8 squad AI and
+      LOD routines: `squad_waypoint_tick` (`0x411808`, skipping
+      `+0xA5 != 0`, testing materialized members via `0x454A34` or
+      unmaterialized distance via `0x4C68B8` against `0x4843A8` radius
+      `+0x0C`, calling `0x4843D4` and firing `0x485E2C` kind `1` with
+      `s8[+0x20]`, code `4` and `nav_id`, advancing/wrapping `+0x98`,
+      and resetting live `+0x46 = 0` / `+0x169 = 1` via `0x453450`
+      twice on wrap), `squad_abstract_combat` (`0x4119C4`, resolving
+      target `0x436740(i16[+0xDC])`, skipping when target kind `!= 2`,
+      dead via `vtable+0x04` while clearing `+0xDA`, both materialized,
+      or Manhattan distance to target squad `+0x48..50 > 0x3E80`,
+      rolling `0x4C65D9` `&7 == 0`, `&3` hit type and `%5 + 1` damage
+      into `vtable+0x08` (`ret 4`, 5th arg `NULL`), and setting
+      `+0xE4 = (rand() & 0xFF) + 0xB4`), `squad_abstract_move`
+      (`0x4124DC`, stepping `+0x48..50` using
+      `min(|dx|,|dy|)/2 + max(|dx|,|dy|) + |dz|/4` clamped `>= 1` at
+      speed `dt << 7` for flying models `0x1394`/`0x410`/`0x424`/
+      `0x13A4`/`0x4B0`/`0x514` else `(dt << 5) / 2`),
+      `squad_unmaterialized_order_tick` (`0x411B7C`, switching on
+      `u8[+0xAC + oidx*16]` via `0x411B50` across orders `0..10` with
+      `6`/`8`/`9`/`10` no-op, moving via `0x4124DC` toward `0x4843A8`,
+      player `+0x24` from `0x472714`, or squad `+0x48` via `0x4860C4`,
+      invoking `0x4119C4`, or dematerializing and clearing `+0x40` on
+      order `7`), `squad_materialize` (`0x41230C`, building squad
+      matrix via `0x4C5DB0`, resolving parent via `0x4CCB58`,
+      allocating up to `s8[+0x39]` free slots in `0x533AD4[48]` with
+      early return on exhaustion, attaching `0x533A14[slot]` via
+      `0x453464`, positioning alive members via `0x4335E4`/`0x4824F8`/
+      `0x48250C`, inline `0x482550` and `vtable+0x14`, and setting
+      `+0x3F = 1`, `+0x42 = 0x5A`), `units_lod_materialize`
+      (`0x412760`, decrementing `+0x42` by `(int16_t)dt`, scoring
+      nearest focus `|dx| + |dy| + (|dz| >> 2)` with `>> 2`/`<< 2`
+      hysteresis while `+0x42 > 0` and `>= 0x2000000` inactive penalty,
+      keeping closest 9, dematerializing evicted squads via `0x453490`
+      and freeing `0x533AD4[48]`, and materializing selected active
+      squads via `0x41230C`), `squad_acquire_target` (`0x413FE0`,
+      scanning `0x436738`/`0x436754` for alive opposing-side actors,
+      scoring `u16[+0x12] - max(1, (mx + (mn>>1) + (az>>2)) / 32)` plus
+      `+0x14` current-target hysteresis and `+0xC8` order-3 squad
+      bonus with signed 16-bit comparison, updating `+0xDA/+0xDC/+0xDE`
+      and `+0xA4`) and `units_update_tick` (`0x411E78`, reading
+      `0x4CC53C`, running `0x412760`, then iterating `[0x530010]`
+      squads for target acquisition `0x413FE0`, materialized
+      `vtable+0x28`/`+0x04` live recount and leader sync, `0x4119C4`/
+      order-7 dematerialize or unmaterialized `0x411B7C`, alive
+      centroid sync `+0x54..5C` via `0x453450`, player squad sync
+      (`+0xA5`) from `0x47271C(0)` and `0x4843D4`, and `0x411808`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 20 entries
+      and a tail-jump thunk (`ret 4`) for `formation_offset_world`
+      (`0x4335E4`). [Mission](../src/hook/test_mission.c) offline tests
+      cover all 21 entries.
+      [Native comparisons](handoff.md#batch-178-comparisons) matched
+      all 168 cases (8 per entry) on both Mik01 walks, with all 21
+      entries reached live during mission play, 894 total hooks
+      installed, observed unresolved targets dropping from 144 to 143
+      (`0x4335E4` promoted to installed) and unresolved mission-active
+      targets unchanged at 1 (`0x433F70`).

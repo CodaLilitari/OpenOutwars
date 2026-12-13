@@ -617,6 +617,27 @@
         extern ow_view_set_pos_win32 : proc
         extern ow_shatter_spawn_win32 : proc
         extern ow_shatter_record_parts_win32 : proc
+        extern ow_unit_count_get_win32 : proc
+        extern ow_squad_waypoint_tick_win32 : proc
+        extern ow_squad_abstract_combat_win32 : proc
+        extern ow_squad_unmaterialized_order_tick_win32 : proc
+        extern ow_units_update_tick_win32 : proc
+        extern ow_squad_materialize_win32 : proc
+        extern ow_squad_abstract_move_win32 : proc
+        extern ow_units_lod_materialize_win32 : proc
+        extern ow_squad_acquire_target_win32 : proc
+        extern ow_formation_offset_local_win32 : proc
+        extern ow_formation_offset_world_win32 : proc
+        extern ow_actor_list_count_win32 : proc
+        extern ow_actor_list_base_win32 : proc
+        extern ow_live_unit_attach_visual_win32 : proc
+        extern ow_live_unit_arrived_win32 : proc
+        extern ow_actor_bind_node_win32 : proc
+        extern ow_actor_set_pos_win32 : proc
+        extern ow_actor_set_angles_win32 : proc
+        extern ow_nav_point_get_win32 : proc
+        extern ow_trigger_event_fire_win32 : proc
+        extern ow_mission_unit_find_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4748,6 +4769,31 @@ endm
         reg_thunk ow_hook_view_set_pos_, ow_view_set_pos_win32
         reg_thunk ow_hook_shatter_spawn_, ow_shatter_spawn_win32
         reg_thunk ow_hook_shatter_record_parts_, ow_shatter_record_parts_win32
+        reg_thunk ow_hook_unit_count_get_, ow_unit_count_get_win32
+        reg_thunk ow_hook_squad_waypoint_tick_, ow_squad_waypoint_tick_win32
+        reg_thunk ow_hook_squad_abstract_combat_, ow_squad_abstract_combat_win32
+        reg_thunk ow_hook_squad_unmaterialized_order_tick_, ow_squad_unmaterialized_order_tick_win32
+        reg_thunk ow_hook_units_update_tick_, ow_units_update_tick_win32
+        reg_thunk ow_hook_squad_materialize_, ow_squad_materialize_win32
+        reg_thunk ow_hook_squad_abstract_move_, ow_squad_abstract_move_win32
+        reg_thunk ow_hook_units_lod_materialize_, ow_units_lod_materialize_win32
+        reg_thunk ow_hook_squad_acquire_target_, ow_squad_acquire_target_win32
+        reg_thunk ow_hook_formation_offset_local_, ow_formation_offset_local_win32
+        reg_thunk ow_hook_actor_list_count_, ow_actor_list_count_win32
+        reg_thunk ow_hook_actor_list_base_, ow_actor_list_base_win32
+        reg_thunk ow_hook_live_unit_attach_visual_, ow_live_unit_attach_visual_win32
+        reg_thunk ow_hook_live_unit_arrived_, ow_live_unit_arrived_win32
+        reg_thunk ow_hook_actor_bind_node_, ow_actor_bind_node_win32
+        reg_thunk ow_hook_actor_set_pos_, ow_actor_set_pos_win32
+        reg_thunk ow_hook_actor_set_angles_, ow_actor_set_angles_win32
+        reg_thunk ow_hook_nav_point_get_, ow_nav_point_get_win32
+        reg_thunk ow_hook_trigger_event_fire_, ow_trigger_event_fire_win32
+        reg_thunk ow_hook_mission_unit_find_, ow_mission_unit_find_win32
+
+        public ow_hook_formation_offset_world_
+ow_hook_formation_offset_world_ proc near
+        jmp     ow_formation_offset_world_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_formation_offset_world_ endp
 
         public ow_hook_world_raycast_
 ow_hook_world_raycast_ proc near

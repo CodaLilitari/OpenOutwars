@@ -18140,3 +18140,825 @@ void ow_structure_collapse_tick(const ow_demolition_globals *g,
         (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
     }
 }
+
+/* =========================================================================
+ * Batch 178: 0x411E78 Units/AI tick and 20 sub-routines (+ 4 <5B inlines:
+ * 0x4548C4 no-op, 0x482550 actor+0x18=side, 0x4824F4 actor+0x30,
+ * 0x48257C actor+0x24).
+ * ========================================================================= */
+
+static int32_t call_regs4(uint32_t va, const ow_units_ops *ops,
+                          int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t call_regs4_s1(uint32_t va, const ow_units_ops *ops,
+                             int32_t eax, int32_t edx, int32_t ebx,
+                             int32_t ecx, int32_t s0)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    a.stack[0] = s0;
+    return ops->call_regs(va, &a);
+}
+
+static int32_t u178_abs(int32_t x)
+{
+    return x < 0 ? -x : x;
+}
+
+static void u178_dematerialize(uint8_t *s, const ow_units_globals *g,
+                               const ow_units_ops *ops)
+{
+    int32_t m;
+    for (m = 0; m < (int32_t)(int8_t)s[0x39]; m++) {
+        int32_t slot;
+        int32_t mem = (int32_t)m177_rds16(s, 0x3Cu) + m;
+        (void)call_regs4(0x453490u, ops, mem, 0, 0, 0);
+        for (slot = 0; slot < 0x30; slot++) {
+            int32_t cur_mem = (int32_t)m177_rds16(s, 0x3Cu) + m;
+            if ((int32_t)(int8_t)g->vis_owners_533ad4[slot] == cur_mem)
+                g->vis_owners_533ad4[slot] = 0xFFu;
+        }
+    }
+    s[0x3F] = 0u;
+    m177_wr16(s, 0x42u, 0x5A);
+}
+
+int32_t ow_unit_count_get(const int32_t *count_530010)
+{
+    return *count_530010;
+}
+
+int32_t ow_actor_list_count(const int32_t *count_64b5e8)
+{
+    return *count_64b5e8;
+}
+
+void *ow_actor_list_base(void *base_64b1dc)
+{
+    return base_64b1dc;
+}
+
+void ow_actor_bind_node(uint8_t *actor, void *node)
+{
+    actor[8] = 1u;
+    m171_wr32(actor, 4u, (uint32_t)(uintptr_t)node);
+}
+
+void ow_actor_set_pos(uint8_t *actor, const int32_t *pos)
+{
+    m171_wr32(actor, 0x24u, (uint32_t)pos[0]);
+    m171_wr32(actor, 0x28u, (uint32_t)pos[1]);
+    m171_wr32(actor, 0x2Cu, (uint32_t)pos[2]);
+}
+
+void ow_actor_set_angles(uint8_t *actor, const int16_t *ang)
+{
+    m177_wr16(actor, 0x30u, ang[0]);
+    m177_wr16(actor, 0x32u, ang[1]);
+    m177_wr16(actor, 0x34u, ang[2]);
+}
+
+void *ow_nav_point_get(int32_t idx, uint8_t *nav_a01ac0)
+{
+    return nav_a01ac0 + (ptrdiff_t)idx * 24;
+}
+
+int32_t ow_live_unit_attach_visual(int32_t idx, uint8_t *vis,
+                                   uint8_t *const *live_71b878,
+                                   const ow_units_ops *ops)
+{
+    (void)call_regs4(0x4824B0u, ops, (int32_t)(uintptr_t)live_71b878[idx],
+                     (int32_t)(uintptr_t)vis, 0, 0);
+    live_71b878[idx][0x10] = 1u;
+    m171_wr32(vis, 0x15Cu, (uint32_t)(idx + 1));
+    return 1;
+}
+
+uint8_t ow_live_unit_arrived(int32_t idx, const int32_t *nav, int32_t rad,
+                             const int32_t *count_71bc60,
+                             uint8_t *const *live_71b878,
+                             const ow_units_ops *ops)
+{
+    uint8_t *u;
+    if (idx < 0 || idx > *count_71bc60)
+        return 0u;
+    u = live_71b878[idx];
+    if (ops->vcall04(u) == 0u)
+        return 0u;
+    if (u[0x46] != 0u)
+        return 1u;
+    if (call_regs4(0x4C68B8u, ops, (int32_t)(uintptr_t)nav,
+                   (int32_t)(uintptr_t)(u + 0x24u), 0, 0) > rad)
+        return 0u;
+    u[0x46] = 1u;
+    return 1u;
+}
+
+int32_t *ow_formation_offset_local(int32_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *tab6_527b80,
+                                   const int32_t *tab7_527bc8)
+{
+    if (rank == 0) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 0;
+        return out;
+    }
+    switch ((uint8_t)form) {
+    case 0u:
+        out[0] = (-spacing) * rank;
+        out[1] = 0;
+        out[2] = 0;
+        return out;
+    case 1u:
+        out[0] = spacing * rank;
+        out[1] = 0;
+        out[2] = 0;
+        return out;
+    case 2u:
+        out[0] = 0;
+        out[1] = (-spacing) * rank;
+        out[2] = 0;
+        return out;
+    case 3u:
+        out[0] = (-spacing) * rank;
+        out[1] = (-spacing) * rank;
+        out[2] = 0;
+        return out;
+    case 4u:
+        out[0] = spacing * rank;
+        out[1] = (-spacing) * rank;
+        out[2] = 0;
+        return out;
+    case 5u: {
+        int32_t k = (rank + 1) / 2;
+        int32_t mag = spacing * k;
+        out[0] = (rank & 1) ? mag : (-spacing) * k;
+        out[1] = -mag;
+        out[2] = 0;
+        return out;
+    }
+    case 6u:
+        out[0] = tab6_527b80[(size_t)rank * 2u + 0u] * spacing;
+        out[1] = tab6_527b80[(size_t)rank * 2u + 1u] * spacing;
+        out[2] = 0;
+        return out;
+    case 7u:
+        out[0] = tab7_527bc8[(size_t)rank * 2u + 0u] * spacing;
+        out[1] = tab7_527bc8[(size_t)rank * 2u + 1u] * spacing;
+        out[2] = 0;
+        return out;
+    default:
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 0;
+        return out;
+    }
+}
+
+int32_t *ow_formation_offset_world(int8_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *mat,
+                                   const ow_units_ops *ops)
+{
+    int32_t tmp[3];
+    (void)call_regs4(0x4334B0u, ops, (int32_t)form, rank, spacing,
+                     (int32_t)(uintptr_t)tmp);
+    (void)call_regs4(0x4C6684u, ops, (int32_t)(uintptr_t)mat,
+                     (int32_t)(uintptr_t)tmp, (int32_t)(uintptr_t)out, 0);
+    return out;
+}
+
+void ow_trigger_event_fire(const uint8_t *ev, const ow_trigger_fire_globals *g,
+                           const ow_units_ops *ops)
+{
+    uint32_t i;
+    for (i = 0u; i < *g->trig_count_a026ec; i++) {
+        uint8_t *trig = g->trigs_a026f0 + (size_t)i * 0x14u;
+        if (call_regs4(0x485B98u, ops, (int32_t)(uintptr_t)trig,
+                       (int32_t)(uintptr_t)ev, 0, 0) != 0) {
+            uint32_t j;
+            for (j = 0u; j < *g->act_count_a02ad8; j++) {
+                const uint8_t *act = g->acts_a02adc + (size_t)j * 0x18u;
+                if (m171_rd32(act, 0u) == i)
+                    (void)call_regs4(0x484F30u, ops, (int32_t)j, 0, 0, 0);
+            }
+            (void)call_regs4(0x41427Cu, ops, (int32_t)i, 0, 0, 0);
+            if (trig[0] == 5u)
+                m171_wr32(trig, 0x10u, 1u);
+        }
+    }
+}
+
+int32_t ow_mission_unit_find(int32_t mis_id, int32_t *out_is_player,
+                             const int16_t *player_id_a026d2,
+                             const ow_units_ops *ops)
+{
+    int32_t cnt, i;
+    *out_is_player = (mis_id == (int32_t)(*player_id_a026d2)) ? 1 : 0;
+    cnt = call_regs4(0x4117E8u, ops, 0, 0, 0, 0);
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *s = (const uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+            0x4117F0u, ops, i, 0, 0, 0);
+        if ((int32_t)(int8_t)s[0x20] == mis_id)
+            return i;
+    }
+    return -1;
+}
+
+void ow_squad_waypoint_tick(uint8_t *s, const ow_units_ops *ops)
+{
+    int32_t oidx = (int32_t)(int8_t)s[0xA7];
+    int32_t step = m177_rds32(s, 0x98u);
+    uint8_t nav_id = s[oidx * 16 + step + 0xAF];
+    const uint8_t *nav = (const uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+        0x4843A8u, ops, (int32_t)(uint32_t)nav_id, 0, 0, 0);
+    uint8_t trig[0x14];
+    int32_t nsteps, idx;
+
+    if (s[0xA5] != 0u)
+        return;
+
+    if (s[0x3F] != 0u) {
+        int32_t arrived = 0;
+        int32_t first = (int32_t)m177_rds16(s, 0x3Cu);
+        int32_t m;
+        for (m = first; m < (int32_t)(int8_t)s[0x39] + (int32_t)m177_rds16(s, 0x3Cu); m++) {
+            if ((uint8_t)call_regs4(0x454A34u, ops, m, (int32_t)(uintptr_t)nav,
+                                    m177_rds32(nav, 0x0Cu), 0) != 0u) {
+                arrived++;
+            }
+        }
+        if (arrived < (int32_t)(int8_t)s[0x3B]) {
+            for (idx = (int32_t)m177_rds16(s, 0x3Cu);
+                 idx < (int32_t)(int8_t)s[0x39] + (int32_t)m177_rds16(s, 0x3Cu);
+                 idx++) {
+                uint8_t *u = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                    0x453450u, ops, idx, 0, 0, 0);
+                u[0x169] = 0u;
+            }
+            return;
+        }
+    } else {
+        if (call_regs4(0x4C68B8u, ops, (int32_t)(uintptr_t)nav,
+                       (int32_t)(uintptr_t)(s + 0x48u), 0, 0)
+            > m177_rds32(nav, 0x0Cu)) {
+            return;
+        }
+    }
+
+    (void)call_regs4(0x4843D4u, ops, 0, 0, 0, 0);
+    memset(trig, 0, sizeof trig);
+    trig[0] = 1u;
+    m171_wr32(trig, 4u, (uint32_t)(int32_t)(int8_t)s[0x20]);
+    m171_wr32(trig, 8u, 4u);
+    oidx = (int32_t)(int8_t)s[0xA7];
+    step = m177_rds32(s, 0x98u);
+    m171_wr32(trig, 0x0Cu, (uint32_t)s[oidx * 16 + step + 0xAF]);
+    m171_wr32(trig, 0x10u, 0u);
+    (void)call_regs4(0x485E2Cu, ops, (int32_t)(uintptr_t)trig, 0, 0, 0);
+
+    step = m177_rds32(s, 0x98u) + 1;
+    m171_wr32(s, 0x98u, (uint32_t)step);
+    oidx = (int32_t)(int8_t)s[0xA7];
+    nsteps = (int32_t)(uint32_t)s[oidx * 16 + 0xAE];
+    if (nsteps <= step) {
+        m171_wr32(s, 0xA0u, 0u);
+        m171_wr32(s, 0x98u, 0u);
+        for (idx = (int32_t)m177_rds16(s, 0x3Cu);
+             idx < (int32_t)(int8_t)s[0x39] + (int32_t)m177_rds16(s, 0x3Cu);
+             idx++) {
+            uint8_t *u1 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                0x453450u, ops, idx, 0, 0, 0);
+            uint8_t *u2;
+            u1[0x46] = 0u;
+            u2 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                0x453450u, ops, idx, 0, 0, 0);
+            u2[0x169] = 1u;
+        }
+    }
+    m171_wr32(s, 0xA0u, 0u);
+    for (idx = (int32_t)m177_rds16(s, 0x3Cu);
+         idx < (int32_t)(int8_t)s[0x39] + (int32_t)m177_rds16(s, 0x3Cu);
+         idx++) {
+        uint8_t *u1 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+            0x453450u, ops, idx, 0, 0, 0);
+        uint8_t *u2;
+        u1[0x46] = 0u;
+        u2 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+            0x453450u, ops, idx, 0, 0, 0);
+        u2[0x169] = 1u;
+    }
+}
+
+void ow_squad_abstract_combat(uint8_t *s, const ow_units_globals *g,
+                              const ow_units_ops *ops)
+{
+    uint8_t *t;
+    const uint8_t *ts;
+    int32_t mdist, i;
+
+    if ((int32_t)(int8_t)s[0x3B] < 1 || s[0xDA] != 1u
+        || m177_rds32(s, 0xE4u) > 0)
+        return;
+
+    t = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+        0x436740u, ops, (int32_t)m177_rds16(s, 0xDCu), 0, 0, 0);
+    if (t == NULL || m177_rds32(t, 0u) != 2)
+        return;
+    if (ops->vcall04(t) == 0u) {
+        s[0xDA] = 0u;
+        return;
+    }
+
+    ts = g->squads_530014 + (size_t)m177_rds32(t, 0x14Cu) * 0xE8u;
+    if (ts[0x3F] != 0u && s[0x3F] != 0u)
+        return;
+
+    mdist = u178_abs(m177_rds32(s, 0x48u) - m177_rds32(ts, 0x48u))
+          + u178_abs(m177_rds32(s, 0x4Cu) - m177_rds32(ts, 0x4Cu))
+          + u178_abs(m177_rds32(s, 0x50u) - m177_rds32(ts, 0x50u));
+    if (mdist > 0x3E80)
+        return;
+
+    for (i = 0; i < (int32_t)(int8_t)s[0x3B]; i++) {
+        int32_t hit_type, dmg;
+        if ((call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) & 7) != 0)
+            continue;
+        hit_type = (int32_t)(int16_t)(uint8_t)(call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) & 3);
+        dmg = (int32_t)(int16_t)((call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) % 5) + 1);
+        ops->vcall08(t, 0, dmg, hit_type, NULL);
+    }
+    m171_wr32(s, 0xE4u,
+              (uint32_t)((call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) & 0xFF) + 0xB4));
+}
+
+void ow_squad_abstract_move(uint8_t *s, const int32_t *dst, int32_t dt)
+{
+    int32_t dx = dst[0] - m177_rds32(s, 0x48u);
+    int32_t dy = dst[1] - m177_rds32(s, 0x4Cu);
+    int32_t dz = dst[2] - m177_rds32(s, 0x50u);
+    int32_t ax = u178_abs(dx), ay = u178_abs(dy), az = u178_abs(dz);
+    int32_t mn = (ax < ay) ? ax : ay;
+    int32_t mx = (ax < ay) ? ay : ax;
+    int32_t dist = (mn / 2) + mx + (az / 4);
+    int32_t step;
+    int32_t kind = m177_rds32(s, 0x34u);
+
+    if (dist < 1)
+        dist = 1;
+    if (kind == 0x1394 || kind == 0x410 || kind == 0x424
+        || kind == 0x13A4 || kind == 0x4B0 || kind == 0x514) {
+        step = (int32_t)((uint32_t)dt << 7);
+    } else {
+        step = (int32_t)((uint32_t)dt << 5) / 2;
+    }
+
+    m171_wr32(s, 0x48u, (uint32_t)(m177_rds32(s, 0x48u) + (dx * step) / dist));
+    m171_wr32(s, 0x4Cu, (uint32_t)(m177_rds32(s, 0x4Cu) + (dy * step) / dist));
+    m171_wr32(s, 0x50u, (uint32_t)(m177_rds32(s, 0x50u) + (dz * step) / dist));
+}
+
+void ow_squad_unmaterialized_order_tick(uint8_t *s, int32_t dt,
+                                        const ow_units_globals *g,
+                                        const ow_units_ops *ops)
+{
+    int32_t oidx = (int32_t)(int8_t)s[0xA7];
+    uint8_t *ord = s + oidx * 16;
+    uint8_t otype = ord[0xAC];
+
+    if (otype > 0x0Au)
+        return;
+
+    switch (otype) {
+    case 0u: {
+        uint8_t nav_id = ord[m177_rds32(s, 0x98u) + 0xAF];
+        int32_t nav = call_regs4(0x4843A8u, ops, (int32_t)(uint32_t)nav_id, 0, 0, 0);
+        (void)call_regs4(0x4124DCu, ops, (int32_t)(uintptr_t)s, nav, dt, 0);
+        break;
+    }
+    case 1u: {
+        uint8_t nav_id = ord[m177_rds32(s, 0x98u) + 0xAF];
+        int32_t nav = call_regs4(0x4843A8u, ops, (int32_t)(uint32_t)nav_id, 0, 0, 0);
+        (void)call_regs4(0x4124DCu, ops, (int32_t)(uintptr_t)s, nav, dt, 0);
+        if (m177_rds32(s, 0xE4u) < 1 && s[0xDA] == 1u)
+            (void)call_regs4(0x4119C4u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+        break;
+    }
+    case 2u:
+        if (s[0xDA] == 0u) {
+            uint8_t nav_id = ord[m177_rds32(s, 0x98u) + 0xAF];
+            int32_t nav = call_regs4(0x4843A8u, ops, (int32_t)(uint32_t)nav_id, 0, 0, 0);
+            (void)call_regs4(0x4124DCu, ops, (int32_t)(uintptr_t)s, nav, dt, 0);
+        } else if (m177_rds32(s, 0xE4u) < 1 && s[0xDA] == 1u) {
+            (void)call_regs4(0x4119C4u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+        }
+        break;
+    case 3u: {
+        uint8_t sub = ord[0xAD];
+        const void *dst = NULL;
+        if (sub == 0u) {
+            int32_t is_player = 0;
+            int32_t idx = call_regs4(0x4860C4u, ops, (int32_t)(uint32_t)ord[0xAF],
+                                     (int32_t)(uintptr_t)&is_player, 0, 0);
+            if (is_player != 0) {
+                uint8_t *p = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                    0x472714u, ops, 0, 0, 0, 0);
+                dst = p + 0x24u; /* inline 0x48257C */
+            } else {
+                const uint8_t *ts = g->squads_530014 + (ptrdiff_t)idx * 0xE8;
+                if ((int32_t)(int8_t)ts[0x3B] > 0)
+                    dst = ts + 0x48u;
+            }
+        } else if (sub == 2u) {
+            uint8_t nav_id = ord[m177_rds32(s, 0x98u) + 0xAF];
+            dst = (const void *)(uintptr_t)(uint32_t)call_regs4(
+                0x4843A8u, ops, (int32_t)(uint32_t)nav_id, 0, 0, 0);
+        }
+        if (dst != NULL) {
+            (void)call_regs4(0x4124DCu, ops, (int32_t)(uintptr_t)s,
+                             (int32_t)(uintptr_t)dst, dt, 0);
+        }
+        if (m177_rds32(s, 0xE4u) < 1 && s[0xDA] == 1u)
+            (void)call_regs4(0x4119C4u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+        break;
+    }
+    case 4u:
+    case 5u:
+        if (m177_rds32(s, 0xE4u) < 1 && s[0xDA] == 1u)
+            (void)call_regs4(0x4119C4u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+        break;
+    case 7u:
+        if (s[0x3F] != 0u) {
+            uint8_t *s2 = g->squads_530014 + (size_t)(int32_t)(int8_t)s[0x30] * 0xE8u;
+            u178_dematerialize(s2, g, ops);
+        }
+        s[0x40] = 0u;
+        break;
+    default:
+        break;
+    }
+}
+
+void ow_squad_materialize(int32_t squad_idx, const ow_units_globals *g,
+                          const ow_units_ops *ops)
+{
+    uint8_t *s = g->squads_530014 + (size_t)squad_idx * 0xE8u;
+    int32_t parent;
+    int32_t m, rank = 0;
+
+    (void)call_regs4(0x4C5DB0u, ops, (int32_t)(uintptr_t)(s + 0x60u),
+                     (int32_t)(uintptr_t)(s + 0x68u), 0, 0);
+    parent = call_regs4(0x4CCB58u, ops, (int32_t)(int8_t)s[0x38], 0, 0, 0);
+
+    for (m = 0; m < (int32_t)(int8_t)s[0x39]; m++) {
+        int32_t slot = -1;
+        int32_t k, mem_id;
+        uint8_t *live;
+
+        for (k = 0; k < 0x30; k++) {
+            if ((int8_t)g->vis_owners_533ad4[k] < 0) {
+                slot = k;
+                break;
+            }
+        }
+        if (slot < 0)
+            return;
+
+        mem_id = (int32_t)m177_rds16(s, 0x3Cu) + m;
+        (void)call_regs4(0x453464u, ops, mem_id,
+                         (int32_t)(uintptr_t)g->vis_nodes_533a14[slot], 0, 0);
+        g->vis_owners_533ad4[slot] = (uint8_t)(s[0x3C] + (uint8_t)m);
+
+        if (s[0xA5] != 0u) {
+            uint8_t *lu = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                0x453450u, ops, mem_id, 0, 0, 0);
+            parent = call_regs4(0x4CCB58u, ops, (int32_t)m177_rds16(lu, 0x148u),
+                                0, 0, 0);
+        }
+        m171_wr32(g->vis_nodes_533a14[slot], 0x160u, (uint32_t)parent);
+
+        live = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+            0x453450u, ops, mem_id, 0, 0, 0);
+        if (ops->vcall04(live) != 0u) {
+            int32_t off[3];
+            (void)call_regs4_s1(0x4335E4u, ops, (int32_t)(int8_t)s[0x3E],
+                                rank, 0x100, (int32_t)(uintptr_t)off,
+                                (int32_t)(uintptr_t)(s + 0x68u));
+            off[0] += m177_rds32(s, 0x48u);
+            off[1] += m177_rds32(s, 0x4Cu);
+            off[2] += m177_rds32(s, 0x50u);
+            (void)call_regs4(0x4824F8u, ops, (int32_t)(uintptr_t)live,
+                             (int32_t)(uintptr_t)off, 0, 0);
+            (void)call_regs4(0x48250Cu, ops, (int32_t)(uintptr_t)live,
+                             (int32_t)(uintptr_t)(s + 0x60u), 0, 0);
+            m171_wr32(live, 0x18u, (uint32_t)(int32_t)(int8_t)s[0x44]); /* inline 0x482550 */
+            ops->vcall14(live, (int32_t)(int8_t)s[0x30], rank);
+            /* inline 0x4548C4 no-op */
+            m171_wr32(g->vis_nodes_533a14[slot], 0x10u, 1u);
+            live[0x16B] = s[0x98];
+            rank++;
+        } else {
+            m171_wr32(g->vis_nodes_533a14[slot], 0x10u, 0u);
+        }
+    }
+    s[0x3F] = 1u;
+    m177_wr16(s, 0x42u, 0x5A);
+}
+
+void ow_units_lod_materialize(const int32_t *focus_pts, int32_t focus_cnt,
+                              int32_t dt, const ow_units_globals *g,
+                              const ow_units_ops *ops)
+{
+    int32_t scores[64];
+    int32_t top9[9];
+    int32_t i, j, k, n, worst;
+
+    for (i = 0; i < *g->unit_count_530010; i++) {
+        uint8_t *s = g->squads_530014 + (size_t)i * 0xE8u;
+        int32_t cd = (int32_t)m177_rds16(s, 0x42u) - (int32_t)(int16_t)dt;
+        int32_t best;
+
+        if (cd < 0)
+            cd = 0;
+        m177_wr16(s, 0x42u, (int16_t)cd);
+
+        best = u178_abs(m177_rds32(s, 0x48u) - focus_pts[0])
+             + u178_abs(m177_rds32(s, 0x4Cu) - focus_pts[1])
+             + (u178_abs(m177_rds32(s, 0x50u) - focus_pts[2]) >> 2);
+        for (j = 1; j < focus_cnt; j++) {
+            int32_t d = u178_abs(m177_rds32(s, 0x48u) - focus_pts[(size_t)j * 3u + 0u])
+                      + u178_abs(m177_rds32(s, 0x4Cu) - focus_pts[(size_t)j * 3u + 1u])
+                      + (u178_abs(m177_rds32(s, 0x50u) - focus_pts[(size_t)j * 3u + 2u]) >> 2);
+            if (d < best)
+                best = d;
+        }
+
+        if (m177_rds16(s, 0x42u) > 0) {
+            if (s[0x3F] != 0u)
+                best >>= 2;
+            else
+                best <<= 2;
+        }
+        if (s[0xA5] == 0u && (s[0x40] == 0u || (int32_t)(int8_t)s[0x3B] < 1)) {
+            if (best < 0x2000000)
+                best = 0x2000000;
+        }
+        scores[i] = best;
+    }
+
+    n = *g->unit_count_530010;
+    if (n >= 1) {
+        worst = 0;
+        for (k = 0; k < 9; k++) {
+            if (k < n) {
+                top9[k] = k;
+                if (scores[worst] < scores[k])
+                    worst = k;
+            }
+        }
+        for (i = 9; i < n; i++) {
+            if (scores[i] < scores[top9[worst]]) {
+                top9[worst] = i;
+                worst = 0;
+                for (k = 1; k < 9; k++) {
+                    if (scores[top9[worst]] < scores[top9[k]])
+                        worst = k;
+                }
+            }
+        }
+    }
+
+    n = *g->unit_count_530010;
+    for (i = 0; i < n; i++)
+        scores[i] = 0;
+    for (k = 0; k < 9; k++) {
+        if (k < n)
+            scores[top9[k]] = 1;
+    }
+
+    for (i = 0; i < *g->unit_count_530010; i++) {
+        uint8_t *s = g->squads_530014 + (size_t)i * 0xE8u;
+        if (s[0x3F] != 0u && scores[i] == 0)
+            u178_dematerialize(s, g, ops);
+    }
+
+    for (i = 0; i < *g->unit_count_530010; i++) {
+        uint8_t *s = g->squads_530014 + (size_t)i * 0xE8u;
+        if (s[0x3F] == 0u && scores[i] == 1 && s[0x40] != 0u)
+            (void)call_regs4(0x41230Cu, ops, i, 0, 0, 0);
+    }
+}
+
+void ow_squad_acquire_target(uint8_t *s, const ow_units_globals *g,
+                             const ow_units_ops *ops)
+{
+    uint8_t found = 0u;
+    int32_t best_score = 0;
+    int32_t best_idx = 0;
+    int32_t cnt = call_regs4(0x436738u, ops, 0, 0, 0, 0);
+    uint8_t *const *list = (uint8_t *const *)(uintptr_t)(uint32_t)call_regs4(
+        0x436754u, ops, 0, 0, 0, 0);
+    int32_t i;
+
+    if (cnt < 1)
+        return;
+
+    for (i = 0; i < cnt; i++) {
+        uint8_t *a = list[i];
+        int32_t dx, dy, dz, ax, ay, az, mn, mx, dist32, score;
+        int32_t oidx;
+        const uint8_t *ord;
+
+        if (ops->vcall04(a) == 0u)
+            continue;
+        if (m177_rds32(a, 0x18u) == (int32_t)(int8_t)s[0x44])
+            continue;
+
+        /* inline 0x48257C: a + 0x24 */
+        dx = m177_rds32(a, 0x24u) - m177_rds32(s, 0x48u);
+        dy = m177_rds32(a, 0x28u) - m177_rds32(s, 0x4Cu);
+        dz = m177_rds32(a, 0x2Cu) - m177_rds32(s, 0x50u);
+        ax = u178_abs(dx);
+        ay = u178_abs(dy);
+        az = u178_abs(dz);
+        mn = (ax < ay) ? ax : ay;
+        mx = (ax < ay) ? ay : ax;
+        dist32 = (mx + (mn >> 1) + (az >> 2)) / 32;
+        if (dist32 < 1)
+            dist32 = 1;
+
+        score = (int32_t)(uint16_t)m177_rds16(a, 0x12u) - dist32;
+        if ((int32_t)m177_rds16(s, 0xDCu) == i && s[0xDA] == 1u)
+            score += 0x14;
+
+        oidx = (int32_t)(int8_t)s[0xA7];
+        ord = s + oidx * 16;
+        if (ord[0xAC] == 3u && m177_rds32(a, 0u) == 2) {
+            const uint8_t *ts = g->squads_530014 + (size_t)m177_rds32(a, 0x14Cu) * 0xE8u;
+            if ((int32_t)(int8_t)ts[0x20] == (int32_t)(uint32_t)ord[0xAF])
+                score += 0xC8;
+        }
+
+        if ((int16_t)score > (int16_t)best_score) {
+            best_score = score;
+            best_idx = i;
+            found = 1u;
+        }
+    }
+
+    s[0xDA] = found;
+    m177_wr16(s, 0xDCu, (int16_t)best_idx);
+    m177_wr16(s, 0xDEu, (int16_t)best_score);
+    if (found != 0u) {
+        if (s[0xA4] == 0u)
+            s[0xA4] = 1u;
+    } else {
+        s[0xA4] = 0u;
+    }
+}
+
+void ow_units_update_tick(const int32_t *focus_pts, int32_t focus_cnt,
+                          const ow_units_globals *g, const ow_units_ops *ops)
+{
+    int32_t dt = (int32_t)(int16_t)call_regs4(0x4CC53Cu, ops, 0, 0, 0, 0);
+    int32_t i;
+
+    (void)call_regs4(0x412760u, ops, (int32_t)(uintptr_t)focus_pts,
+                     focus_cnt, dt, 0);
+
+    for (i = 0; i < *g->unit_count_530010; i++) {
+        uint8_t *s = g->squads_530014 + (size_t)i * 0xE8u;
+        int32_t alive;
+
+        if (s[0x40] != 0u && (int32_t)(int8_t)s[0x3B] > 0) {
+            int32_t cd = m177_rds32(s, 0xE4u);
+            if (cd > 0) {
+                cd -= dt;
+                if (cd <= 0)
+                    cd = 0;
+                m171_wr32(s, 0xE4u, (uint32_t)cd);
+            }
+
+            if (s[0x3F] != 0u) {
+                int32_t m, rank;
+                int32_t oidx;
+                uint8_t otype;
+
+                (void)call_regs4(0x4C5DB0u, ops, (int32_t)(uintptr_t)(s + 0x60u),
+                                 (int32_t)(uintptr_t)(s + 0x68u), 0, 0);
+                if (m177_rds16(s, 0xE0u) <= 0) {
+                    (void)call_regs4(0x413FE0u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+                    m177_wr16(s, 0xE0u,
+                              (int16_t)((call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) & 0x1F) + 0x69));
+                } else {
+                    m177_wr16(s, 0xE0u, (int16_t)(m177_rds16(s, 0xE0u) - (int16_t)dt));
+                }
+
+                for (m = 0; m < (int32_t)(int8_t)s[0x39]; m++) {
+                    uint8_t *u = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                        0x453450u, ops, (int32_t)m177_rds16(s, 0x3Cu) + m, 0, 0, 0);
+                    if (u[0x10] != 0u)
+                        ops->vcall28(u, (int32_t)(int16_t)dt);
+                }
+
+                s[0x3B] = 0u;
+                rank = 0;
+                for (m = 0; m < (int32_t)(int8_t)s[0x39]; m++) {
+                    uint8_t *u = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                        0x453450u, ops, (int32_t)m177_rds16(s, 0x3Cu) + m, 0, 0, 0);
+                    if (ops->vcall04(u) == 0u)
+                        continue;
+                    m171_wr32(u, 0x150u, (uint32_t)rank);
+                    if (rank == 0) {
+                        /* inline 0x48257C (u+0x24) and 0x4824F4 (u+0x30) */
+                        m171_wr32(s, 0x48u, m171_rd32(u, 0x24u));
+                        m171_wr32(s, 0x4Cu, m171_rd32(u, 0x28u));
+                        m171_wr32(s, 0x50u, m171_rd32(u, 0x2Cu));
+                        m177_wr16(s, 0x60u, m177_rds16(u, 0x30u));
+                        m177_wr16(s, 0x62u, m177_rds16(u, 0x32u));
+                        m177_wr16(s, 0x64u, m177_rds16(u, 0x34u));
+                    }
+                    s[0x3B] = (uint8_t)(s[0x3B] + 1u);
+                    rank++;
+                }
+
+                oidx = (int32_t)(int8_t)s[0xA7];
+                otype = s[oidx * 16 + 0xAC];
+                if (otype >= 1u && otype <= 5u) {
+                    if (m177_rds32(s, 0xE4u) < 1 && s[0xDA] == 1u)
+                        (void)call_regs4(0x4119C4u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+                } else if (otype == 7u) {
+                    if (s[0x3F] != 0u) {
+                        uint8_t *s2 = g->squads_530014 + (size_t)(int32_t)(int8_t)s[0x30] * 0xE8u;
+                        u178_dematerialize(s2, g, ops);
+                    }
+                    s[0x40] = 0u;
+                }
+            } else {
+                if (m177_rds16(s, 0xE0u) <= 0) {
+                    (void)call_regs4(0x413FE0u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+                    m177_wr16(s, 0xE0u,
+                              (int16_t)((call_regs4(0x4C65D9u, ops, 0, 0, 0, 0) & 0x1F) + 0x69));
+                } else {
+                    m177_wr16(s, 0xE0u, (int16_t)(m177_rds16(s, 0xE0u) - (int16_t)dt));
+                }
+                (void)call_regs4(0x411B7Cu, ops, (int32_t)(uintptr_t)s, dt, 0, 0);
+            }
+        }
+
+        alive = (int32_t)(int8_t)s[0x3B];
+        if (alive > 0) {
+            int32_t sx = 0, sy = 0, sz = 0, d;
+            for (d = 0; d < (int32_t)(int8_t)s[0x3B]; d++) {
+                uint8_t *u1 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                    0x453450u, ops, (int32_t)m177_rds16(s, 0x3Cu) + d, 0, 0, 0);
+                uint8_t *u2, *u3;
+                sx += m177_rds32(u1, 0x24u);
+                u2 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                    0x453450u, ops, (int32_t)m177_rds16(s, 0x3Cu) + d, 0, 0, 0);
+                sy += m177_rds32(u2, 0x28u);
+                u3 = (uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                    0x453450u, ops, (int32_t)m177_rds16(s, 0x3Cu) + d, 0, 0, 0);
+                sz += m177_rds32(u3, 0x2Cu);
+            }
+            alive = (int32_t)(int8_t)s[0x3B];
+            m171_wr32(s, 0x54u, (uint32_t)(sx / alive));
+            m171_wr32(s, 0x58u, (uint32_t)(sy / (int32_t)(int8_t)s[0x3B]));
+            m171_wr32(s, 0x5Cu, (uint32_t)(sz / (int32_t)(int8_t)s[0x3B]));
+        }
+
+        if (s[0xA5] != 0u) {
+            const uint8_t *p = (const uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                0x47271Cu, ops, 0, 0, 0, 0);
+            const uint8_t *w = (const uint8_t *)(uintptr_t)(uint32_t)call_regs4(
+                0x4843D4u, ops, 0, 0, 0, 0);
+            /* inline 0x48257C (p+0x24) and 0x4824F4 (p+0x30) */
+            m171_wr32(s, 0x48u, m171_rd32(p, 0x24u));
+            m171_wr32(s, 0x4Cu, m171_rd32(p, 0x28u));
+            m171_wr32(s, 0x50u, m171_rd32(p, 0x2Cu));
+            m177_wr16(s, 0x60u, m177_rds16(p, 0x30u));
+            m177_wr16(s, 0x62u, m177_rds16(p, 0x32u));
+            s[0xA7] = 0u;
+            m177_wr16(s, 0x64u, m177_rds16(p, 0x34u));
+            s[0xAC] = w[0x30BC];
+            s[0xAD] = w[0x30BD];
+            s[0xAF] = w[0x30BF];
+        }
+
+        if (s[0x40] != 0u && (int32_t)(int8_t)s[0x3B] > 0)
+            (void)call_regs4(0x411808u, ops, (int32_t)(uintptr_t)s, 0, 0, 0);
+    }
+}

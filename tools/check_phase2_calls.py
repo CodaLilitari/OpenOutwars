@@ -1511,6 +1511,66 @@ def check_sim177(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+UNITS178_ENTRIES = {
+    0x4117E8: "unit_count_get",
+    0x411808: "squad_waypoint_tick",
+    0x4119C4: "squad_abstract_combat",
+    0x411B7C: "squad_unmaterialized_order_tick",
+    0x411E78: "units_update_tick",
+    0x41230C: "squad_materialize",
+    0x4124DC: "squad_abstract_move",
+    0x412760: "units_lod_materialize",
+    0x413FE0: "squad_acquire_target",
+    0x4334B0: "formation_offset_local",
+    0x4335E4: "formation_offset_world",
+    0x436738: "actor_list_count",
+    0x436754: "actor_list_base",
+    0x453464: "live_unit_attach_visual",
+    0x454A34: "live_unit_arrived",
+    0x4824B0: "actor_bind_node",
+    0x4824F8: "actor_set_pos",
+    0x48250C: "actor_set_angles",
+    0x4843A8: "nav_point_get",
+    0x485E2C: "trigger_event_fire",
+    0x4860C4: "mission_unit_find",
+}
+
+UNITS178_FIXTURE_ONLY = frozenset()
+
+
+def check_units178(source, hooks, lines, counts):
+    """Compare batch 178 units/AI fixtures separately from live Mik01 walk calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("UNITS178 ", "UNITSTEST178 "))]
+    if (not rows and UNITS178_ENTRIES.keys().isdisjoint(hooks)
+            and "run178(" not in source and "UNITS178 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in UNITS178_ENTRIES.items()),
+            "Missing or mislabeled batch 178 hook")
+    require(all(token in source for token in ("run178(0);", "run178(1);",
+                                              "UNITS178 ", "UNITSTEST178 ")),
+            "Missing batch 178 comparison driver")
+    require(len(rows) == len(UNITS178_ENTRIES) + 1
+            and rows[-1] == "UNITSTEST178 bad=0 diff=0",
+            "Missing or different batch 178 comparison")
+    active = 0
+    for addr in UNITS178_ENTRIES:
+        record = one(rows, f"UNITS178 {addr:06X} ")
+        match = re.fullmatch(
+            r"UNITS178 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 178 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 178 hook missed adapter calls at {addr:06X}")
+        if addr not in UNITS178_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 178 calls at {addr:06X}")
+        active += live > 0
+    return (f"Units178 matched {8 * len(UNITS178_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1689,6 +1749,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if sim177 is not None:
             require(audio176 is not None, "Missing batch 176 driver for batch 177 build")
             result.append(sim177)
+        units178 = check_units178(source, hooks, lines, counts)
+        if units178 is not None:
+            require(sim177 is not None, "Missing batch 177 driver for batch 178 build")
+            result.append(units178)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))
