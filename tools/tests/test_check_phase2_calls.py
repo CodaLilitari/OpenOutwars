@@ -18,6 +18,7 @@ from check_phase2_calls import (
     VIEWMENU173_ENTRIES, VIEWMENU173_FIXTURE_ONLY, check_viewmenu173,
     WORLDFX174_ENTRIES, WORLDFX174_FIXTURE_ONLY, check_worldfx174,
     HUD175_ENTRIES, HUD175_FIXTURE_ONLY, check_hud175,
+    AUDIO176_ENTRIES, AUDIO176_FIXTURE_ONLY, check_audio176,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -293,6 +294,41 @@ class Hud175Checks(unittest.TestCase):
             check_hud175("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_hud175(self.source, {}, self.rows, {})
+
+
+class Audio176Checks(unittest.TestCase):
+    source = "run176(0); run176(1); AUDIO176 AUDIOTEST176 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in AUDIO176_ENTRIES.items()}
+        self.rows = [
+            f"AUDIO176 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in AUDIO176_FIXTURE_ONLY)} errors=0000"
+            for a in AUDIO176_ENTRIES
+        ] + ["AUDIOTEST176 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_audio176("", {}, [], {}))
+        self.assertIn(f"{8 * len(AUDIO176_ENTRIES)} cases, "
+                      f"{len(AUDIO176_ENTRIES) - len(AUDIO176_FIXTURE_ONLY)} entries",
+                      check_audio176(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_audio176(self.source, self.hooks, self.rows, {0x4B5008: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_audio176(self.source, self.hooks,
+                               [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_audio176(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_audio176("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_audio176(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):

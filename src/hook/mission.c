@@ -14786,3 +14786,1753 @@ void ow_hud_stat_update(uint8_t *hud, int32_t kind, int32_t val, int32_t sel,
         break;
     }
 }
+
+/* batch 176: all 3 mission-active audio loops + transitive closure (29 hooks
+ * including ow_crt_strstr in crt.c). */
+
+static int32_t snd_call4(const ow_sound_ops *ops, uint32_t va,
+                         int32_t eax, int32_t edx, int32_t ebx, int32_t ecx)
+{
+    ow_cb_args a;
+    memset(&a, 0, sizeof a);
+    a.eax = eax;
+    a.edx = edx;
+    a.ebx = ebx;
+    a.ecx = ecx;
+    return ops->call_regs(va, &a);
+}
+
+static uint8_t *a176_ptr(const ow_audio_state *s, uint32_t va)
+{
+    return s->audio_base + (size_t)(va - 0x00F89C3Cu);
+}
+
+static uint8_t a176_rd8(const ow_audio_state *s, uint32_t va)
+{
+    return *a176_ptr(s, va);
+}
+
+static int32_t a176_rds8(const ow_audio_state *s, uint32_t va)
+{
+    return (int32_t)(int8_t)(*a176_ptr(s, va));
+}
+
+static void a176_wr8(const ow_audio_state *s, uint32_t va, uint8_t v)
+{
+    *a176_ptr(s, va) = v;
+}
+
+static int32_t a176_rds16(const ow_audio_state *s, uint32_t va)
+{
+    return (int32_t)(int16_t)m172_rd16(a176_ptr(s, va), 0u);
+}
+
+static void a176_wr16(const ow_audio_state *s, uint32_t va, uint16_t v)
+{
+    m172_wr16(a176_ptr(s, va), 0u, v);
+}
+
+static uint32_t a176_rd32(const ow_audio_state *s, uint32_t va)
+{
+    return m171_rd32(a176_ptr(s, va), 0u);
+}
+
+static int32_t a176_rds32(const ow_audio_state *s, uint32_t va)
+{
+    return (int32_t)m171_rd32(a176_ptr(s, va), 0u);
+}
+
+static void a176_wr32(const ow_audio_state *s, uint32_t va, uint32_t v)
+{
+    m171_wr32(a176_ptr(s, va), 0u, v);
+}
+
+static uint8_t *d176_ptr(const ow_audio_state *s, uint32_t va)
+{
+    return s->dgroup_52bbe0 + (size_t)(va - 0x0052BBE0u);
+}
+
+static uint8_t d176_rd8(const ow_audio_state *s, uint32_t va)
+{
+    return *d176_ptr(s, va);
+}
+
+static int32_t d176_rds8(const ow_audio_state *s, uint32_t va)
+{
+    return (int32_t)(int8_t)(*d176_ptr(s, va));
+}
+
+static void d176_wr8(const ow_audio_state *s, uint32_t va, uint8_t v)
+{
+    *d176_ptr(s, va) = v;
+}
+
+static int32_t d176_rds32(const ow_audio_state *s, uint32_t va)
+{
+    return (int32_t)m171_rd32(d176_ptr(s, va), 0u);
+}
+
+static void d176_wr32(const ow_audio_state *s, uint32_t va, uint32_t v)
+{
+    m171_wr32(d176_ptr(s, va), 0u, v);
+}
+
+static void req176_set_pos(uint8_t *req, const void *vec3_src)
+{
+    uint8_t *dst = req + 0xD4u;
+    memcpy(dst, vec3_src, 12u);
+    m171_wr32(req, 0x28u, (uint32_t)(uintptr_t)dst);
+}
+
+static void req176_stop_if_active(const ow_audio_state *s,
+                                  const ow_sound_ops *ops)
+{
+    if (snd_call(ops, 0x4D03CCu, *s->snd_dev, 0, 0) != 0) {
+        int32_t sid = (int32_t)m171_rd32(s->snd_req_fa265c, 0u);
+        if (sid != -1)
+            (void)snd_call(ops, 0x4CD044u, sid, 0, 0);
+    }
+}
+
+static uint32_t pack_tmsf_4b5c9c(int8_t t, int8_t m, int8_t sec, int8_t f)
+{
+    uint32_t hi = ((((uint32_t)(int32_t)f & 0xFFFFu) << 8)
+                   | ((uint32_t)(int32_t)sec & 0xFFu)) << 16;
+    uint32_t lo = ((uint32_t)(uint16_t)(int16_t)m << 8)
+                  | ((uint32_t)(int32_t)t & 0xFFu);
+    return hi | lo;
+}
+
+/* Group F: Win32 mixer helpers (0x4FF408, 0x4FF604, 0x4FFC50). */
+
+void ow_mixer_set_cd_volume(uint8_t *mixer, uint32_t vol,
+                            const int32_t *dev_count_13fafac,
+                            uint32_t *preset2_52d4f4,
+                            const ow_sound_ops *ops)
+{
+    int32_t i = 0;
+    while (i < *dev_count_13fafac) {
+        preset2_52d4f4[(size_t)i * 5u + 2u] = vol;
+        (void)snd_call(ops, 0x4FF604u, (int32_t)(uintptr_t)mixer, 2, 0);
+        i++;
+    }
+}
+
+static void mixer_apply_tone_176(uint8_t *mixer, uint32_t ctrl_type,
+                                 uint32_t val, const ow_mixer_ops *mops)
+{
+    uint8_t mxl[0xA8];
+    uint8_t mc[0x94];
+    uint8_t mxlc[0x18];
+    uint8_t mcd[0x18];
+    uint32_t vals[2];
+    uint32_t dev_id = m171_rd32(mixer, 8u);
+
+    memset(mxl, 0, sizeof mxl);
+    memset(mc, 0, sizeof mc);
+    memset(mxlc, 0, sizeof mxlc);
+    memset(mcd, 0, sizeof mcd);
+
+    m171_wr32(mxl, 0x00u, 0xA8u);
+    m171_wr32(mxl, 0x18u, 4u); /* MIXERLINE_COMPONENTTYPE_DST_SPEAKERS */
+    if (mops->get_line_info(dev_id, mxl, 3u) != 0u) {
+        m171_wr32(mixer, 4u, 0u);
+        return;
+    }
+
+    m171_wr32(mxlc, 0x00u, 0x18u);
+    m171_wr32(mxlc, 0x04u, m171_rd32(mxl, 0x0Cu));
+    m171_wr32(mxlc, 0x08u, ctrl_type);
+    m171_wr32(mxlc, 0x0Cu, m171_rd32(mxl, 0x24u));
+    m171_wr32(mxlc, 0x10u, 0x94u);
+    m171_wr32(mxlc, 0x14u, (uint32_t)(uintptr_t)mc);
+    if (mops->get_line_controls(dev_id, mxlc, 2u) != 0u) {
+        m171_wr32(mixer, 4u, 0u);
+        return;
+    }
+
+    vals[0] = val;
+    vals[1] = val;
+    m171_wr32(mcd, 0x00u, 0x18u);
+    m171_wr32(mcd, 0x04u, m171_rd32(mc, 0x04u));
+    m171_wr32(mcd, 0x08u, m171_rd32(mxl, 0x1Cu));
+    m171_wr32(mcd, 0x0Cu, 0u);
+    m171_wr32(mcd, 0x10u, 4u);
+    m171_wr32(mcd, 0x14u, (uint32_t)(uintptr_t)vals);
+    (void)mops->set_control_details(dev_id, mcd, 0u);
+}
+
+void ow_mixer_apply_preset(uint8_t *mixer, uint32_t preset,
+                           const ow_mixer_preset_tables *t,
+                           const ow_mixer_ops *mops,
+                           const ow_sound_ops *ops)
+{
+    uint32_t p[5];
+    memset(p, 0, sizeof p);
+    if (preset <= 3u) {
+        uint32_t dev_id = m171_rd32(mixer, 8u);
+        memcpy(p, t->presets[preset] + (size_t)dev_id * 5u, sizeof p);
+    }
+    (void)snd_call(ops, 0x4FFC50u, (int32_t)(uintptr_t)mixer, 0x4, (int32_t)p[0]);
+    (void)snd_call(ops, 0x4FFC50u, (int32_t)(uintptr_t)mixer, 0x1005, (int32_t)p[2]);
+    (void)snd_call(ops, 0x4FFC50u, (int32_t)(uintptr_t)mixer, 0x1008, (int32_t)p[1]);
+    if (m171_rd32(mixer, 4u) == 0u)
+        return;
+    mixer_apply_tone_176(mixer, 0x50030002u, p[3], mops);
+    if (m171_rd32(mixer, 4u) == 0u)
+        return;
+    mixer_apply_tone_176(mixer, 0x50030003u, p[4], mops);
+}
+
+void ow_mixer_set_line_volume(uint8_t *mixer, uint32_t comp_type, uint32_t vol,
+                              const char *str_cd_524cdb,
+                              const ow_mixer_ops *mops,
+                              const ow_sound_ops *ops)
+{
+    uint8_t mxl[0xA8];
+    uint8_t mc[0x94];
+    uint8_t mxlc[0x18];
+    uint8_t mcd[0x18];
+    uint32_t vals[2];
+    uint32_t dev_id = m171_rd32(mixer, 8u);
+
+    memset(mxl, 0, sizeof mxl);
+    memset(mc, 0, sizeof mc);
+    memset(mxlc, 0, sizeof mxlc);
+    memset(mcd, 0, sizeof mcd);
+
+    m171_wr32(mxl, 0x00u, 0xA8u);
+    m171_wr32(mxl, 0x18u, comp_type);
+    if (mops->get_line_info(dev_id, mxl, 3u) != 0u && comp_type == 0x1005u) {
+        int32_t n = (int32_t)mops->aux_get_num_devs();
+        while (n > 0) {
+            n--;
+            m171_wr32(mxl, 0x00u, 0xA8u);
+            (void)mops->get_line_info((uint32_t)n, mxl, 0x50000000u);
+            if (snd_call(ops, 0x513A7Cu,
+                         (int32_t)(uintptr_t)(mxl + 0x38u),
+                         (int32_t)(uintptr_t)str_cd_524cdb, 0) != 0)
+                break;
+        }
+    }
+
+    m171_wr32(mxlc, 0x00u, 0x18u);
+    m171_wr32(mxlc, 0x04u, m171_rd32(mxl, 0x0Cu));
+    m171_wr32(mxlc, 0x08u, 0x50030001u); /* MIXERCONTROL_CONTROLTYPE_VOLUME */
+    m171_wr32(mxlc, 0x0Cu, m171_rd32(mxl, 0x24u));
+    m171_wr32(mxlc, 0x10u, 0x94u);
+    m171_wr32(mxlc, 0x14u, (uint32_t)(uintptr_t)mc);
+    (void)mops->get_line_controls(dev_id, mxlc, 2u);
+
+    vals[0] = vol;
+    vals[1] = vol;
+    m171_wr32(mcd, 0x00u, 0x18u);
+    m171_wr32(mcd, 0x04u, m171_rd32(mc, 0x04u));
+    m171_wr32(mcd, 0x08u, m171_rd32(mxl, 0x1Cu));
+    m171_wr32(mcd, 0x0Cu, 0u);
+    m171_wr32(mcd, 0x10u, 4u);
+    m171_wr32(mcd, 0x14u, (uint32_t)(uintptr_t)vals);
+    (void)mops->set_control_details(dev_id, mcd, 0u);
+}
+
+/* Group E: CD / MCI / timer helpers (0x4F8478, 0x4F84F8, 0x4F8654,
+ * 0x4F966C, 0x4F968C, 0x4F96B4, 0x4CC564). */
+
+int32_t ow_cd_set_play_range(uint8_t *cd_obj, uint32_t from, uint32_t to)
+{
+    if (m171_rd32(cd_obj, 0x24u) == 0u)
+        return 0;
+    m171_wr32(cd_obj, 0x14u, to);
+    m171_wr32(cd_obj, 0x10u, from);
+    if (from != 0u && m171_rd32(cd_obj, 0x24u) != 0u) {
+        m171_wr32(cd_obj, 0x08u, 0xFFFFFFFFu);
+        m171_wr32(cd_obj, 0x04u, 0xFFFFFFFFu);
+    }
+    return 1;
+}
+
+uint32_t ow_cd_status_pos(const uint8_t *cd_obj, uint32_t *out_pos,
+                          const ow_cd_audio_ops *ops)
+{
+    uint32_t status[4];
+    uint32_t err;
+    if (m171_rd32(cd_obj, 0x24u) == 0u)
+        return 0u;
+    memset(status, 0, sizeof status);
+    status[2] = 2u; /* MCI_STATUS_POSITION */
+    err = ops->mci_send_command(m171_rd32(cd_obj, 0u), 0x814u, 0x100u, status);
+    *out_pos = status[1];
+    return err;
+}
+
+uint32_t ow_cd_status_mode(const uint8_t *cd_obj, uint32_t *out_mode,
+                           const ow_cd_audio_ops *ops)
+{
+    uint32_t status[4];
+    uint32_t err;
+    if (m171_rd32(cd_obj, 0x24u) == 0u)
+        return 0u;
+    memset(status, 0, sizeof status);
+    status[2] = 4u; /* MCI_STATUS_MODE */
+    err = ops->mci_send_command(m171_rd32(cd_obj, 0u), 0x814u, 0x100u, status);
+    if (err == 0u)
+        *out_mode = status[1];
+    return err;
+}
+
+int32_t ow_cd_music_play(uint8_t *cd_obj, uint32_t from, uint32_t to,
+                         const ow_sound_ops *ops)
+{
+    int32_t obj = (int32_t)(uintptr_t)cd_obj;
+    (void)snd_call(ops, 0x4F8478u, obj, (int32_t)from, (int32_t)to);
+    (void)snd_call(ops, 0x4F86C4u, obj, 2, 0);
+    return snd_call(ops, 0x4CC564u, 0, 0, 0);
+}
+
+int32_t ow_cd_music_pause(uint8_t *cd_obj, const ow_sound_ops *ops)
+{
+    return snd_call(ops, 0x4F86C4u, (int32_t)(uintptr_t)cd_obj, 4, 0);
+}
+
+int32_t ow_cd_music_pos(uint8_t *cd_obj, uint32_t *out_pos,
+                        const ow_sound_ops *ops)
+{
+    return snd_call(ops, 0x4F84F8u, (int32_t)(uintptr_t)cd_obj,
+                    (int32_t)(uintptr_t)out_pos, 0);
+}
+
+int32_t ow_time_mark_us(const ow_time_globals *g, uint32_t *baseline_us,
+                        const ow_time_ops *ops)
+{
+    int32_t now = ow_time_now_us(g, ops);
+    *baseline_us = (uint32_t)now;
+    return now;
+}
+
+/* Group C: QMixer ambient & music-loop wrappers (0x4D24E0..0x4D2D78). */
+
+void ow_qmix_music_play(const int32_t *waves, int32_t slot, int32_t vol,
+                        int32_t pos, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops, const ow_sound_ops *vops)
+{
+    int32_t err;
+    (void)pos; /* original fills stack params on pos!=0 yet still passes NULL */
+    if (*g->disabled != 0 || *g->session == 0)
+        return;
+    err = ops->set_volume(*g->session, *g->channel, 0, (vol * 32767) / 127);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->play_ex(*g->session, *g->channel, 0, waves[slot], -1, NULL);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}
+
+int32_t ow_qmix_music_get_pos(const ow_qmixer_globals *g,
+                              const ow_qmixer_ops *ops,
+                              const ow_sound_ops *vops)
+{
+    int32_t out0 = 0;
+    int32_t out1 = 0;
+    int32_t err;
+    if (*g->disabled != 0 || *g->session == 0)
+        return 0;
+    err = ops->get_play_position(*g->session, *g->channel, &out0, &out1, 1);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    return out1;
+}
+
+void ow_qmix_channel_set_vol(int32_t vol, const ow_qmixer_globals *g,
+                             const ow_qmixer_ops *ops,
+                             const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0 || *g->session == 0)
+        return;
+    err = ops->set_volume(*g->session, *g->channel, 0, (vol * 32767) / 127);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}
+
+void ow_qmix_channel_stop(uint8_t flush, const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0 || *g->session == 0)
+        return;
+    if (flush != 0u)
+        err = ops->flush_channel(*g->session, *g->channel, 0);
+    else
+        err = ops->stop_channel(*g->session, *g->channel, 0x1000);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}
+
+void ow_qmix_ambient_play(const int32_t *waves, int32_t slot, int32_t vol,
+                          const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops)
+{
+    int32_t err;
+    if (*g->disabled != 0 || *g->session == 0)
+        return;
+    err = ops->set_volume(*g->session, *g->channel, 0, (vol * 32767) / 127);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+    err = ops->play_ex(*g->session, *g->channel, 0, waves[slot], -1, NULL);
+    if (err != 0)
+        (void)snd_error_report(err, g, ops, vops);
+}
+
+/* Group D: sound_event_loop helpers (0x426958, 0x4B24D0, 0x4B2740). */
+
+uint8_t *ow_entity_slot_426958(int32_t idx, uint8_t *table_647920)
+{
+    return table_647920 + (intptr_t)idx * 44;
+}
+
+void ow_sound_closest2_vec3(const int32_t *pts, int32_t count,
+                            int32_t *out_idx, int32_t *out_dist,
+                            const int32_t *listener_f8c2b8,
+                            const ow_sound_ops *ops)
+{
+    int32_t best_dist[2];
+    int32_t best_idx[2];
+    int32_t i;
+
+    best_dist[0] = -1;
+    best_dist[1] = -1;
+    best_idx[0] = -1;
+    best_idx[1] = -1;
+    for (i = 0; i < count; i++) {
+        int32_t d = snd_call(ops, 0x4C68B8u,
+                             (int32_t)(uintptr_t)(pts + (size_t)i * 3u),
+                             (int32_t)(uintptr_t)listener_f8c2b8, 0);
+        if (best_dist[0] == -1) {
+            best_idx[0] = i;
+            best_dist[0] = d;
+        } else if (d < best_dist[0]) {
+            best_dist[1] = best_dist[0];
+            best_idx[1] = best_idx[0];
+            best_dist[0] = d;
+            best_idx[0] = i;
+        } else if (best_dist[1] == -1 || d < best_dist[1]) {
+            best_idx[1] = i;
+            best_dist[1] = d;
+        }
+    }
+    out_idx[0] = best_idx[0];
+    out_dist[0] = best_dist[0];
+    out_idx[1] = best_idx[1];
+    out_dist[1] = best_dist[1];
+}
+
+void ow_sound_mission7_emitter(int32_t this_obj,
+                               const ow_sound_mission7_globals *g,
+                               const ow_sound_ops *ops)
+{
+    int32_t idx[2];
+    int32_t dist[2];
+    uint32_t limit;
+    ow_cb_args a;
+
+    idx[0] = 0;
+    idx[1] = 1;
+    dist[0] = -1;
+    dist[1] = -1;
+    memset(&a, 0, sizeof a);
+    a.eax = this_obj;
+    a.edx = (int32_t)(uintptr_t)g->pts_52bd98;
+    a.ebx = 2;
+    a.ecx = (int32_t)(uintptr_t)idx;
+    a.stack[0] = (int32_t)(uintptr_t)dist;
+    (void)ops->call_regs(0x4B24D0u, &a);
+
+    m171_wr32(g->snd_req_fa265c, 0u, 0x87u);
+    m171_wr32(g->snd_req_fa265c, 4u, 0u);
+    limit = (uint32_t)(*g->radius_52cb34 * 300);
+    if ((uint32_t)dist[0] <= limit) {
+        req176_set_pos(g->snd_req_fa265c,
+                       g->pts_52bd98 + (size_t)idx[0] * 3u);
+        m171_wr32(g->snd_req_fa265c, 0x0Cu,
+                  *g->underwater_f8c2d1 != 0u ? 0x21u : 0x63u);
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    } else if (snd_call(ops, 0x4D03CCu, *g->snd_dev_135638c, 0, 0) != 0) {
+        int32_t sid = (int32_t)m171_rd32(g->snd_req_fa265c, 0u);
+        if (sid != -1)
+            (void)snd_call(ops, 0x4CD044u, sid, 0, 0);
+    }
+}
+
+/* Group B: music state machine & cue helpers (0x4B29F8, 0x4B4DFC, 0x4B5C9C,
+ * 0x4B380C, 0x4B4A24). */
+
+void ow_music_cue_set(uint8_t *cue, uint8_t *hdr, uint8_t vol,
+                      const uint32_t s[12])
+{
+    hdr[0] = (uint8_t)s[1];
+    hdr[1] = (uint8_t)s[11];
+    hdr[2] = (uint8_t)s[0];
+    cue[0x1C] = 1u;
+    cue[0x09] = 0u;
+    m171_wr32(cue, 0x10u, 0u);
+    cue[0x0B] = vol;
+    cue[0x0C] = vol;
+    m171_wr32(cue, 0x04u, s[9]);
+    cue[0x08] = (uint8_t)s[10];
+    cue[0x0A] = (uint8_t)s[11];
+    cue[0x14] = (uint8_t)s[1];
+    cue[0x15] = (uint8_t)s[2];
+    cue[0x16] = (uint8_t)s[3];
+    cue[0x17] = (uint8_t)s[4];
+    cue[0x18] = (uint8_t)s[5];
+    cue[0x19] = (uint8_t)s[6];
+    cue[0x1A] = (uint8_t)s[7];
+    cue[0x1B] = (uint8_t)s[8];
+}
+
+uint8_t ow_music_combat_check(const ow_audio_state *s)
+{
+    int32_t c_dc = a176_rds32(s, 0xF8C1DCu);
+    int32_t c_e8 = a176_rds32(s, 0xF8C1E8u);
+    int32_t hp = a176_rds32(s, 0xF8C1ECu);
+    int32_t cd_slot = a176_rds32(s, 0xF8C1F8u);
+    uint8_t res = 0u;
+
+    if (cd_slot == 3) {
+        if (a176_rds32(s, 0xF8C1D8u) == 2 && (c_dc > 0 || c_e8 > 0)) {
+            res = 1u;
+        } else if (c_e8 > 0) {
+            if (hp <= 0x41) {
+                if (c_e8 >= 2 || (c_e8 >= 1 && c_dc >= 1))
+                    res = 1u;
+            } else {
+                if (c_e8 >= 3 || (c_e8 >= 1 && c_dc >= 2))
+                    res = 1u;
+            }
+        }
+    } else if (cd_slot == 2) {
+        if (a176_rds32(s, 0xF8C1D4u) == -1)
+            res = 1u;
+        if (a176_rds32(s, 0xF8C1D8u) == 2 && (c_dc > 0 || c_e8 > 0))
+            res = 1u;
+        if (c_e8 > 1 || c_dc > 1)
+            res = 1u;
+    } else if (cd_slot == 1) {
+        if (a176_rds32(s, 0xF8C1D8u) == 2 && c_dc > 0) {
+            res = 1u;
+        } else if (c_dc > 0) {
+            if (hp <= 0x2D) {
+                if (c_dc >= 2)
+                    res = 1u;
+            } else if (hp <= 0x4B) {
+                if (c_dc >= 3)
+                    res = 1u;
+            } else if (hp <= 0x64) {
+                if (c_dc >= 4)
+                    res = 1u;
+            }
+        }
+    }
+    return res;
+}
+
+static void cd_update_segment_bounds_176(const ow_audio_state *s,
+                                         const ow_sound_ops *ops)
+{
+    uint32_t cur, end_val, cur_min, cur_sec, end_min, end_sec;
+    int32_t idx;
+    const uint8_t *cue;
+
+    a176_wr32(s, 0xF89C54u, (uint32_t)snd_call(ops, 0x4CC318u, 0, 0, 0));
+    (void)snd_call(ops, 0x4F96B4u, (int32_t)s->cd_music_obj_va,
+                   (int32_t)(uintptr_t)a176_ptr(s, 0xF89C58u), 0);
+    cur = a176_rd32(s, 0xF89C58u) >> 8;
+    a176_wr32(s, 0xF89C58u, cur);
+
+    idx = a176_rds32(s, 0xF8C1F8u);
+    cue = a176_ptr(s, 0xF8C09Cu + (uint32_t)idx * 0x20u);
+    end_val = pack_tmsf_4b5c9c((int8_t)cue[0x18], (int8_t)cue[0x19],
+                               (int8_t)cue[0x1A], (int8_t)cue[0x1B]) >> 8;
+    a176_wr32(s, 0xF89C5Cu, end_val);
+    a176_wr16(s, 0xF89C5Au, 0u);
+    cur_min = cur & 0xFFu;
+    cur_sec = (a176_rd32(s, 0xF89C58u) >> 8) & 0xFFu;
+    a176_wr16(s, 0xF89C5Eu, 0u);
+    a176_wr32(s, 0xF89C60u, cur_min * 60u + cur_sec);
+    end_min = end_val & 0xFFu;
+    end_sec = (a176_rd32(s, 0xF89C5Cu) >> 8) & 0xFFu;
+    a176_wr32(s, 0xF89C64u, end_min * 60u + end_sec);
+}
+
+void ow_cd_track_play_segment(const ow_audio_state *s,
+                              const ow_sound_ops *ops)
+{
+    int32_t mid = a176_rds16(s, 0xF8C096u);
+    int32_t idx;
+    uint8_t *cue;
+    uint32_t from_tmsf, to_tmsf;
+    int32_t vol;
+
+    if (mid == 0x12 && a176_rds32(s, 0xF89C44u) > 0)
+        return;
+    if (mid == 6 && a176_rds32(s, 0xF8C1D4u) == 2
+        && a176_rds32(s, 0xF89C44u) > 0)
+        return;
+
+    idx = a176_rds32(s, 0xF8C1F8u);
+    cue = a176_ptr(s, 0xF8C09Cu + (uint32_t)idx * 0x20u);
+    from_tmsf = pack_tmsf_4b5c9c((int8_t)cue[0x14], (int8_t)cue[0x15],
+                                 (int8_t)cue[0x16], (int8_t)cue[0x17]);
+    to_tmsf = pack_tmsf_4b5c9c((int8_t)cue[0x18], (int8_t)cue[0x19],
+                               (int8_t)cue[0x1A], (int8_t)cue[0x1B]);
+    m171_wr32(cue, 0x04u, from_tmsf);
+    if (idx == a176_rds32(s, 0xF8C1D4u)) {
+        int32_t va = (int32_t)(int8_t)cue[0x0B];
+        int32_t vb = (int32_t)(int8_t)cue[0x0C];
+        vol = (va * a176_rds32(s, 0xF8C234u) * vb) / 0x3F01;
+    } else {
+        vol = 0;
+    }
+    (void)snd_call(ops, 0x4FF408u, (int32_t)s->mixer_obj_va, vol, 0);
+    (void)snd_call(ops, 0x47AC64u, 4, 0, 0);
+    (void)snd_call(ops, 0x4F966Cu, (int32_t)s->cd_music_obj_va,
+                   (int32_t)from_tmsf, (int32_t)to_tmsf);
+    cd_update_segment_bounds_176(s, ops);
+    a176_wr32(s, 0xF89C44u, a176_rd32(s, 0xF89C44u) + 1u);
+}
+
+static void music_cd_pause_capture_176(const ow_audio_state *s,
+                                       const ow_sound_ops *ops)
+{
+    uint32_t pos = 0u;
+    int32_t cur;
+    (void)snd_call(ops, 0x4F968Cu, (int32_t)s->cd_music_obj_va,
+                   (int32_t)(uintptr_t)&pos, 0);
+    (void)snd_call(ops, 0x4F96B4u, (int32_t)s->cd_music_obj_va,
+                   (int32_t)(uintptr_t)&pos, 0);
+    a176_wr32(s, 0xF8C028u, 0xFFFFFFFEu);
+    cur = a176_rds32(s, 0xF8C1D4u);
+    a176_wr32(s, 0xF8C0A0u + (uint32_t)cur * 0x20u, pos);
+}
+
+void ow_music_track_switch(int8_t slot, const ow_audio_state *s,
+                           const ow_sound_ops *ops)
+{
+    int32_t new_slot = (int32_t)slot;
+    int32_t old_slot = a176_rds32(s, 0xF8C1D4u);
+    int32_t old_is_qmix;
+    int32_t cd_vol_a;
+    uint32_t cd_mode = 0u;
+    int32_t mode_err;
+    int32_t cd_vol;
+
+    a176_wr32(s, 0xF8C1D4u, (uint32_t)new_slot);
+    a176_wr32(s, 0xF8C1D8u,
+              (uint32_t)a176_rds8(s, 0xF8C0A6u + (uint32_t)new_slot * 0x20u));
+    old_is_qmix = a176_rds8(s, 0xF8C0A5u + (uint32_t)old_slot * 0x20u);
+    if (old_is_qmix == 1 && a176_rds16(s, 0xF8C096u) != 0x1A) {
+        int32_t pos = snd_call(ops, 0x4D2694u, *s->snd_dev, 0, 0);
+        a176_wr32(s, 0xF8C0A0u + (uint32_t)old_slot * 0x20u, (uint32_t)pos);
+    }
+
+    cd_vol_a = a176_rds8(s, 0xF8C0A7u + (uint32_t)a176_rds32(s, 0xF8C1F8u) * 0x20u);
+    mode_err = snd_call(ops, 0x4F8654u, (int32_t)s->cd_obj_va,
+                        (int32_t)(uintptr_t)&cd_mode, 0);
+    if (mode_err == 0 && a176_rd8(s, 0xF89C72u) != 0u && cd_mode != 0x20Du)
+        (void)snd_call(ops, 0x4F96A0u, (int32_t)s->cd_music_obj_va, 0, 0);
+
+    if (a176_rds32(s, 0xF8C1D4u) == 0) {
+        cd_vol_a = 0;
+        if (old_slot != -1)
+            (void)snd_call(ops, 0x4D288Cu, *s->snd_dev, 1, 0);
+        a176_wr32(s, 0xF89C54u, 0u);
+    } else if (a176_rd8(s, 0xF8C0A5u + (uint32_t)new_slot * 0x20u) == 1u) {
+        cd_vol_a = 0;
+        if (old_slot != -1)
+            (void)snd_call(ops, 0x4D288Cu, *s->snd_dev, 1, 0);
+        if (a176_rd8(s, 0xF89C85u) == 0u) {
+            uint32_t off = (uint32_t)new_slot * 0x20u;
+            int32_t va = a176_rds8(s, 0xF8C0A7u + off);
+            int32_t vb = a176_rds8(s, 0xF8C0A8u + off);
+            int32_t pos = a176_rds32(s, 0xF8C0A0u + off);
+            int32_t qvol = (va * a176_rds32(s, 0xF8C230u) * vb) / 0x7EFF81;
+            (void)snd_call4(ops, 0x4D24E0u, *s->snd_dev, new_slot, qvol, pos);
+        }
+        if (a176_rds16(s, 0xF8C096u) == 0x1A)
+            music_cd_pause_capture_176(s, ops);
+        a176_wr32(s, 0xF89C54u, 0u);
+    } else {
+        if (old_is_qmix == 1 && old_slot != -1) {
+            (void)snd_call(ops, 0x4D288Cu, *s->snd_dev, 1, 0);
+            if (a176_rd8(s, 0xF8C1CCu) != 0u) {
+                music_cd_pause_capture_176(s, ops);
+                (void)snd_call(ops, 0x4B5C9Cu, 0, 0, 0);
+            }
+            if (a176_rds16(s, 0xF8C096u) == 0x1A || cd_mode != 0x20Eu)
+                (void)snd_call(ops, 0x4B5C9Cu, 0, 0, 0);
+        } else if (old_slot != -1 || cd_mode != 0x20Eu) {
+            music_cd_pause_capture_176(s, ops);
+            (void)snd_call(ops, 0x4B5C9Cu, 0, 0, 0);
+        }
+        a176_wr32(s, 0xF89C54u, (uint32_t)snd_call(ops, 0x4CC318u, 0, 0, 0));
+    }
+
+    cd_vol = (cd_vol_a * a176_rds32(s, 0xF8C234u)
+              * a176_rds8(s, 0xF8C0A8u + (uint32_t)new_slot * 0x20u)) / 0x3F01;
+    (void)snd_call(ops, 0x4FF408u, (int32_t)s->mixer_obj_va, cd_vol, 0);
+    (void)snd_call(ops, 0x47AC64u, 4, 0, 0);
+    a176_wr8(s, 0xF8C02Cu, 1u);
+}
+
+static void music_play_sting_176(const ow_audio_state *s,
+                                 int32_t vol_src,
+                                 const ow_sound_ops *ops)
+{
+    int32_t old_vol = *s->sfx_vol_cur;
+    int32_t scale = d176_rds8(s, 0x52BC1Cu);
+    int32_t tmp;
+
+    if (scale >= 0 && scale <= 0x7F)
+        tmp = (scale * vol_src) / 0x7F;
+    else
+        tmp = vol_src;
+    if (tmp < *s->sfx_vol_min)
+        tmp = *s->sfx_vol_min;
+    *s->sfx_vol_cur = tmp;
+
+    m171_wr32(s->snd_req_fa265c, 0u, 0x5Du);
+    (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    m171_wr32(s->snd_req_fa265c, 0u, 0x71u);
+    (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    m171_wr32(s->snd_req_fa265c, 0u, 0x72u);
+    (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+
+    if (old_vol < *s->sfx_vol_min)
+        old_vol = *s->sfx_vol_min;
+    *s->sfx_vol_cur = old_vol;
+}
+
+void ow_music_state_transition(int8_t target, const ow_audio_state *s,
+                               const ow_sound_ops *ops)
+{
+    int32_t timer = a176_rds32(s, 0xF8C028u);
+    int32_t cur = a176_rds32(s, 0xF8C1D4u);
+    int32_t tgt = (int32_t)target;
+    uint8_t do_switch = 0u;
+    uint8_t did_initial = 0u;
+
+    if (cur == -1) {
+        (void)snd_call(ops, 0x4B380Cu, tgt, 0, 0);
+        did_initial = 1u;
+        timer = -2;
+    } else if (tgt != cur) {
+        if (cur == 4 || a176_rds16(s, 0xF8C096u) == 0x1A)
+            timer = -1;
+        if (timer == -2)
+            timer = a176_rds8(s, 0xF8C0A4u + (uint32_t)tgt * 0x20u);
+        if (timer == -1) {
+            do_switch = 1u;
+            timer = -2;
+        } else if (timer != -2) {
+            int32_t delay = a176_rds8(s, 0xF8C0A4u + (uint32_t)tgt * 0x20u);
+            if (timer > delay)
+                timer = delay;
+            else
+                timer--;
+            if (timer <= 6 && a176_rd8(s, 0xF8C02Cu) != 0u) {
+                int32_t mid = a176_rds16(s, 0xF8C096u);
+                int skip = 0;
+                if (mid == 0x0E)
+                    skip = 1;
+                else if (mid == 0x0B && a176_rds32(s, 0xF8C2CCu) < -43000)
+                    skip = 1;
+                else if (mid == 0x0C && a176_rd8(s, 0xF8C23Bu) == 0u)
+                    skip = 1;
+                if (!skip) {
+                    a176_wr32(s, 0xF8C028u, (uint32_t)timer);
+                    music_play_sting_176(s, a176_rds32(s, 0xF8C230u), ops);
+                    timer = a176_rds32(s, 0xF8C028u);
+                    a176_wr8(s, 0xF8C02Cu, 0u);
+                }
+            }
+        }
+    } else {
+        timer = -2;
+        a176_wr8(s, 0xF8C02Cu, 1u);
+    }
+
+    a176_wr32(s, 0xF8C028u, (uint32_t)timer);
+    if (do_switch != 0u) {
+        if (a176_rds16(s, 0xF8C096u) == 8 && target == 6)
+            a176_wr32(s, 0xF89C50u, 0u);
+        (void)snd_call(ops, 0x4B380Cu, tgt, 0, 0);
+    }
+
+    if (a176_rd8(s, 0xF8C238u) != 0u
+        && a176_rds32(s, 0xF8C1D4u) != a176_rds32(s, 0xF8C1F8u)) {
+        uint32_t off = (uint32_t)a176_rds32(s, 0xF8C1D4u) * 0x20u;
+        int32_t va = a176_rds8(s, 0xF8C0A7u + off);
+        int32_t vb = a176_rds8(s, 0xF8C0A8u + off);
+        int32_t qvol = (va * a176_rds32(s, 0xF8C230u) * vb) / 0x7EFF81;
+        (void)snd_call(ops, 0x4D2770u, *s->snd_dev, qvol, 0);
+    }
+    if (a176_rd8(s, 0xF8C238u) != 0u
+        && a176_rds32(s, 0xF8C1F8u) == a176_rds32(s, 0xF8C1D4u)) {
+        uint32_t off = (uint32_t)a176_rds32(s, 0xF8C1D4u) * 0x20u;
+        int32_t va = a176_rds8(s, 0xF8C0A7u + off);
+        int32_t vb = a176_rds8(s, 0xF8C0A8u + off);
+        int32_t cvol = (va * a176_rds32(s, 0xF8C234u) * vb) / 0x3F01;
+        (void)snd_call(ops, 0x4FF408u, (int32_t)s->mixer_obj_va, cvol, 0);
+        (void)snd_call(ops, 0x47AC64u, 4, 0, 0);
+    }
+    if (a176_rds32(s, 0xF8C1F8u) == a176_rds32(s, 0xF8C1D4u)
+        && (do_switch != 0u || did_initial != 0u)) {
+        cd_update_segment_bounds_176(s, ops);
+    }
+}
+
+/* Group A: primary mission-active audio loops (0x4B5008, 0x4B3BA0, 0x4AF288). */
+
+void ow_music_mission_tick(int32_t this_obj, const ow_audio_state *s,
+                           const ow_sound_ops *ops)
+{
+    int32_t id = a176_rds16(s, 0xF8C096u);
+    int32_t next_state = -1;
+    int call_trans = 0;
+
+    if (d176_rd8(s, 0x52BC1Du) == 0u && id != 0x1A)
+        return;
+
+    if (snd_call(ops, 0x4D03CCu, *s->snd_dev, 0, 0) != 0
+        && a176_rds32(s, 0xF8C1D4u) == a176_rds32(s, 0xF8C1F8u)
+        && a176_rds16(s, 0xF8C096u) != 0x1A) {
+        uint32_t now = (uint32_t)snd_call(ops, 0x4CC318u, 0, 0, 0);
+        uint32_t elap = (now - a176_rd32(s, 0xF89C54u)) / 1000000u;
+        if (elap + a176_rd32(s, 0xF89C60u) >= a176_rd32(s, 0xF89C64u) - 1u)
+            music_play_sting_176(s, a176_rds32(s, 0xF8C234u), ops);
+    }
+
+    if (a176_rds32(s, 0xF8C1ECu) <= 0) {
+        id = a176_rds16(s, 0xF8C096u);
+        if (id != 0x1A && id != 0x1B)
+            return;
+    }
+
+    id = a176_rds16(s, 0xF8C096u);
+    if (id == 8 && a176_rds32(s, 0xF8C1D4u) == 6) {
+        int32_t t = a176_rds32(s, 0xF89C50u);
+        int32_t q = (t * 0x59) / 0xFA0;
+        a176_wr8(s, 0xF8C238u, 1u);
+        if (t <= 0xFA0) {
+            a176_wr8(s, 0xF8C168u, (uint8_t)(0x7F - q));
+        } else {
+            a176_wr8(s, 0xF8C168u, (uint8_t)(q - 0x33));
+            if (t >= 0x1F40)
+                a176_wr32(s, 0xF89C50u, 0u);
+        }
+    }
+
+    if (a176_rd8(s, 0xF8C098u) == 0u) {
+        next_state = 2;
+        call_trans = 1;
+    } else {
+        int32_t cur = a176_rds32(s, 0xF8C1D4u);
+        int32_t c_dc = a176_rds32(s, 0xF8C1DCu);
+        int32_t c_e0 = a176_rds32(s, 0xF8C1E0u);
+        int32_t c_e4 = a176_rds32(s, 0xF8C1E4u);
+        int32_t c_e8 = a176_rds32(s, 0xF8C1E8u);
+
+        id = a176_rds16(s, 0xF8C096u);
+        switch (id) {
+        case 0x1B:
+            next_state = 2;
+            call_trans = 1;
+            break;
+        case 0x00:
+            if (cur == -1 || c_dc > 3 || c_e0 > 2 || (cur == 2 && c_dc > 0))
+                next_state = 2;
+            else
+                next_state = 3;
+            call_trans = 1;
+            break;
+        case 0x01:
+            next_state = 3;
+            call_trans = 1;
+            break;
+        case 0x02:
+        case 0x03:
+        case 0x04:
+            next_state = a176_rd8(s, 0xF8C1C8u) != 0u ? 2 : 3;
+            call_trans = 1;
+            break;
+        case 0x05:
+            if (a176_rds32(s, 0xF89C48u) < 0x1F4) {
+                next_state = 3;
+            } else {
+                uint8_t combat = (uint8_t)snd_call(ops, 0x4B4DFCu, this_obj, 0, 0);
+                if (combat != 0u
+                    || (a176_rds32(s, 0xF8C1D4u) == 2
+                        && a176_rds32(s, 0xF8C1DCu) > 0))
+                    next_state = 2;
+                else
+                    next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x06:
+            if (a176_rd8(s, 0xF8C1C9u) == 0u) {
+                next_state = 3;
+            } else {
+                if (a176_rds32(s, 0xF8C1C4u) != -1) {
+                    static const uint32_t s6[12] = {
+                        1u, 0xAu, 0u, 0u, 0u, 0xBu, 0u, 0u, 0u, 0u, 0u, 2u
+                    };
+                    uint8_t *hdr = a176_ptr(s, 0xF8A448u);
+                    uint8_t *cue = a176_ptr(s, 0xF8A46Cu);
+                    a176_wr32(s, 0xF89C44u, 0u);
+                    ow_music_cue_set(cue, hdr, 0x7Fu, s6);
+                    a176_wr32(s, 0xF8C1F4u, (uint32_t)(int32_t)(int8_t)hdr[0]);
+                    a176_wr32(s, 0xF8BB50u, (uint32_t)(uintptr_t)hdr);
+                    a176_wr32(s, 0xF8C1F8u, (uint32_t)(int32_t)(int8_t)hdr[1]);
+                    a176_wr32(s, 0xF8C1F0u, (uint32_t)(int32_t)(int8_t)hdr[2]);
+                    memcpy(a176_ptr(s, 0xF8C0DCu), cue, 32u);
+                }
+                next_state = 2;
+            }
+            call_trans = 1;
+            break;
+        case 0x07:
+            if (cur == -1) {
+                next_state = 3;
+            } else if ((a176_rds32(s, 0xF8C1D8u) == 2
+                        && (c_e4 > 0 || c_e8 > 0))
+                       || (c_e0 > 2 && c_e8 > 0)) {
+                next_state = 2;
+            } else {
+                next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x08:
+            if (cur == -1) {
+                next_state = 6;
+            } else if ((c_e8 > 0 && c_dc > 1) || c_e8 > 1
+                       || (cur == 2 && c_e0 > 0)) {
+                next_state = 2;
+            } else {
+                next_state = 6;
+            }
+            call_trans = 1;
+            break;
+        case 0x09:
+            if (a176_rds32(s, 0xF89C80u) <= 1) {
+                next_state = 2;
+            } else {
+                if (a176_rd8(s, 0xF89C70u) == 0u)
+                    a176_wr8(s, 0xF8C108u, 0u);
+                next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x0A:
+            next_state = a176_rd8(s, 0xF8C2D0u) != 0u ? 1 : 3;
+            call_trans = 1;
+            break;
+        case 0x0B:
+            if (cur == -1) {
+                next_state = 3;
+            } else if (a176_rds32(s, 0xF8C2CCu) >= -43000) {
+                uint8_t combat = (uint8_t)snd_call(ops, 0x4B4DFCu, this_obj, 0, 0);
+                if (combat != 0u
+                    || (a176_rds32(s, 0xF8C1D4u) == 2
+                        && a176_rds32(s, 0xF8C1DCu) > 0))
+                    next_state = 2;
+                else
+                    next_state = 3;
+            } else {
+                a176_wr8(s, 0xF89C72u, 1u);
+                if (c_e8 > 4 || c_dc > 4)
+                    next_state = 3;
+                else if (c_e8 > 1 || c_dc > 1)
+                    next_state = 3;
+                else
+                    next_state = 0;
+            }
+            call_trans = 1;
+            break;
+        case 0x0C:
+            if (a176_rds32(s, 0xF8C2CCu) > -19000 && c_e4 > 0)
+                next_state = 3;
+            else if (a176_rd8(s, 0xF8C23Bu) != 0u)
+                next_state = 5;
+            else
+                next_state = 0;
+            call_trans = 1;
+            break;
+        case 0x0D:
+            if (cur == -1)
+                next_state = 6;
+            else if (c_e0 >= 3 || (cur == 2 && c_e0 >= 1))
+                next_state = 2;
+            else
+                next_state = 6;
+            call_trans = 1;
+            break;
+        case 0x0E:
+            if (a176_rds32(s, 0xF8C2C4u) <= -24000
+                && a176_rds32(s, 0xF8C2CCu) <= 0x8CA0
+                && a176_rd8(s, 0xF89C73u) != 0u) {
+                next_state = 0;
+            } else if (a176_rd8(s, 0xF89C73u) != 0u) {
+                next_state = 3;
+            } else {
+                a176_wr8(s, 0xF89C72u, 1u);
+                next_state = 2;
+            }
+            call_trans = 1;
+            break;
+        case 0x0F:
+            if (cur == -1) {
+                next_state = 2;
+            } else if ((c_dc >= 8 && c_e8 >= 7)
+                       || (c_dc >= 5 && c_e0 >= 2)
+                       || c_e0 >= 3
+                       || (cur == 2 && c_e0 > 0 && c_e4 > 0)) {
+                next_state = 2;
+            } else {
+                next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x10:
+            if (a176_rd8(s, 0xF89C6Bu) != 0u) {
+                a176_wr8(s, 0xF89C72u, 1u);
+                next_state = 3;
+                call_trans = 1;
+            } else if (cur == -1) {
+                next_state = 6;
+                call_trans = 1;
+            } else if (a176_rds32(s, 0xF89C48u) >= 0xBB8 && cur == 3) {
+                next_state = 6;
+                call_trans = 1;
+            } else if ((c_e0 >= 2 && c_e8 >= 1)
+                       || (cur == 3 && c_e0 > 0)
+                       || (a176_rd8(s, 0xF89C6Cu) != 0u && c_e8 >= 1)) {
+                if (a176_rd8(s, 0xF89C6Cu) != 0u && c_e8 >= 1)
+                    a176_wr8(s, 0xF89C6Bu, 1u);
+                (void)snd_call(ops, 0x4B4A24u, this_obj, 3, 0);
+                a176_wr32(s, 0xF89C48u, 0u);
+            } else {
+                next_state = 6;
+                call_trans = 1;
+            }
+            break;
+        case 0x11:
+            next_state = (a176_rd8(s, 0xF8C2D0u) != 0u
+                          || a176_rd8(s, 0xF89C6Eu) != 0u) ? 1 : 2;
+            call_trans = 1;
+            break;
+        case 0x12:
+            next_state = a176_rd8(s, 0xF89C87u) != 0u ? 2 : 0;
+            call_trans = 1;
+            break;
+        case 0x13:
+            d176_wr8(s, 0x52BC1Cu, 0x64u);
+            next_state = (a176_rd8(s, 0xF89C6Du) != 0u
+                          || a176_rd8(s, 0xF89C6Cu) != 0u
+                          || a176_rd8(s, 0xF89C6Fu) != 0u) ? 2 : 3;
+            call_trans = 1;
+            break;
+        case 0x14:
+            d176_wr8(s, 0x52BC1Cu, 0x64u);
+            next_state = a176_rd8(s, 0xF8C2D0u) != 0u ? 1 : 3;
+            call_trans = 1;
+            break;
+        case 0x15:
+            next_state = 5;
+            call_trans = 1;
+            break;
+        case 0x16:
+            if (cur == -1)
+                next_state = 3;
+            else if ((c_e0 >= 2 && c_e8 > 0) || (cur == 2 && c_dc > 1))
+                next_state = 2;
+            else
+                next_state = 3;
+            call_trans = 1;
+            break;
+        case 0x17:
+            if (cur == -1) {
+                next_state = 0;
+            } else if (c_dc > 0 && c_e8 > 0) {
+                a176_wr8(s, 0xF89C68u, 1u);
+                next_state = 2;
+            } else if (a176_rd8(s, 0xF89C68u) == 0u) {
+                next_state = 0;
+            } else {
+                next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x18:
+            if (a176_rd8(s, 0xF8C2D0u) != 0u)
+                next_state = 1;
+            else if (c_dc >= 3 || (cur == 2 && c_dc > 0))
+                next_state = 2;
+            else
+                next_state = 3;
+            call_trans = 1;
+            break;
+        case 0x19:
+            if (a176_rd8(s, 0xF8C23Bu) != 0u) {
+                if (a176_rds32(s, 0xF8C1F4u) != 0x0E) {
+                    static const uint32_t s19[12] = {
+                        2u, 0xEu, 0u, 0u, 0u, 0xEu, 2u, 3u, 0u, 0u, 7u, 5u
+                    };
+                    uint8_t *hdr = a176_ptr(s, 0xF8B82Cu);
+                    uint8_t *cue = a176_ptr(s, 0xF8B8B0u);
+                    ow_music_cue_set(cue, hdr, 0x64u, s19);
+                    a176_wr32(s, 0xF8C1F4u, (uint32_t)(int32_t)(int8_t)hdr[0]);
+                    a176_wr32(s, 0xF8C1F8u, (uint32_t)(int32_t)(int8_t)hdr[1]);
+                    a176_wr32(s, 0xF8BB50u, (uint32_t)(uintptr_t)hdr);
+                    a176_wr32(s, 0xF8C1F0u, (uint32_t)(int32_t)(int8_t)hdr[2]);
+                    memcpy(a176_ptr(s, 0xF8C13Cu), cue, 32u);
+                }
+                if (cur != 5) {
+                    if (a176_rd8(s, 0xF8C0A5u + (uint32_t)cur * 0x20u) == 1u)
+                        a176_wr8(s, 0xF8C1CCu, 1u);
+                } else {
+                    a176_wr8(s, 0xF8C1CCu, 0u);
+                }
+                next_state = 5;
+            } else if (c_dc > 3 || c_e0 > 2) {
+                next_state = 2;
+            } else {
+                next_state = 3;
+            }
+            call_trans = 1;
+            break;
+        case 0x1A:
+            if (a176_rds32(s, 0xF8C2D8u) != 2 || d176_rd8(s, 0x52BC1Du) != 0u) {
+                next_state = a176_rds8(s, 0xF8C2D8u);
+                call_trans = 1;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (call_trans)
+        (void)snd_call(ops, 0x4B4A24u, this_obj, next_state, 0);
+
+    a176_wr32(s, 0xF8C1DCu, 0u);
+    a176_wr32(s, 0xF8C1E0u, 0u);
+    a176_wr32(s, 0xF8C1E4u, 0u);
+    a176_wr32(s, 0xF8C1ECu, 0x64u);
+    a176_wr32(s, 0xF8C1E8u, 0u);
+}
+
+static int32_t amb_slot_vol_176(const ow_audio_state *s, int32_t slot)
+{
+    intptr_t off = (intptr_t)slot * 12;
+    int32_t va = (int32_t)(int8_t)(*(a176_ptr(s, 0xF8C17Du) + off));
+    int32_t vb = (int32_t)(int8_t)(*(a176_ptr(s, 0xF8C17Eu) + off));
+    return (va * (*s->sfx_vol_cur) * vb) / 0x7EFF81;
+}
+
+static void amb_select_slot_176(const ow_audio_state *s, int32_t slot,
+                                const ow_sound_ops *ops)
+{
+    if (a176_rds32(s, 0xF8C1D0u) != slot) {
+        (void)snd_call(ops, 0x4D2D78u, *s->snd_dev, 1, 0);
+        if (a176_rd8(s, 0xF89C85u) == 0u)
+            (void)snd_call(ops, 0x4D2B3Cu, *s->snd_dev, slot,
+                           amb_slot_vol_176(s, slot));
+        a176_wr32(s, 0xF8C1D0u, (uint32_t)slot);
+    }
+    if (a176_rd8(s, 0xF8C239u) != 0u && a176_rds32(s, 0xF8C1D0u) == slot)
+        (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                       amb_slot_vol_176(s, slot), 0);
+}
+
+void ow_ambient_sound_tick(const ow_audio_state *s, const ow_sound_ops *ops)
+{
+    int32_t id = a176_rds16(s, 0xF8C094u);
+
+    if (id >= 0x1C && id < 0)
+        return;
+
+    if ((id == 0x17 || id == 0x12) && a176_rds32(s, 0xF8C1D4u) == 0)
+        a176_wr8(s, 0xF8C2D3u, 1u);
+
+    id = a176_rds16(s, 0xF8C094u);
+    if (id == 0x10 || id == 0x14 || id == 0x13 || id == 0x16) {
+        int32_t t = a176_rds32(s, 0xF89C4Cu);
+        if (t <= 0x3E8) {
+            a176_wr8(s, 0xF8C17Eu, (uint8_t)(((0x3E8 - t) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 0)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 0), 0);
+        } else {
+            a176_wr8(s, 0xF8C17Eu, (uint8_t)(((t - 0x3E8) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 0)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 0), 0);
+            if (a176_rds32(s, 0xF89C4Cu) >= 0x7D0)
+                a176_wr32(s, 0xF89C4Cu, 0u);
+        }
+        if (a176_rds16(s, 0xF8C094u) == 0x10 && a176_rd8(s, 0xF89C71u) != 0u)
+            a176_wr8(s, 0xF8C2D5u, 0u);
+        else
+            a176_wr8(s, 0xF8C2D5u, 1u);
+    } else if (id == 0x19) {
+        int32_t cur = a176_rds32(s, 0xF8C1D0u);
+        int32_t t = a176_rds32(s, 0xF89C4Cu);
+        int32_t q = t / 10;
+        if (t <= 0x3E8) {
+            *(a176_ptr(s, 0xF8C17Eu) + (intptr_t)cur * 12) =
+                (uint8_t)(0x7F - q);
+            if ((int32_t)(int8_t)a176_rds32(s, 0xF8C1D0u)
+                == a176_rds32(s, 0xF8C1D0u))
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, a176_rds32(s, 0xF8C1D0u)), 0);
+        } else {
+            *(a176_ptr(s, 0xF8C17Eu) + (intptr_t)cur * 12) =
+                (uint8_t)(q - 0x49);
+            if ((int32_t)(int8_t)a176_rds32(s, 0xF8C1D0u)
+                == a176_rds32(s, 0xF8C1D0u))
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, a176_rds32(s, 0xF8C1D0u)), 0);
+            if (a176_rds32(s, 0xF89C4Cu) >= 0x7D0)
+                a176_wr32(s, 0xF89C4Cu, 0u);
+        }
+        if (a176_rds16(s, 0xF8C094u) == 0x10 && a176_rd8(s, 0xF89C71u) != 0u)
+            a176_wr8(s, 0xF8C2D5u, 0u);
+        else
+            a176_wr8(s, 0xF8C2D5u, 1u);
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 9 && a176_rds32(s, 0xF89C80u) >= 2)
+        a176_wr8(s, 0xF8C2D4u, 1u);
+
+    if (a176_rds16(s, 0xF8C094u) == 0x0D) {
+        int32_t t = a176_rds32(s, 0xF89C4Cu);
+        if (t <= 0x3E8) {
+            a176_wr8(s, 0xF8C1BAu, (uint8_t)(((0x3E8 - t) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+        } else {
+            a176_wr8(s, 0xF8C1BAu, (uint8_t)(((t - 0x3E8) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+            if (a176_rds32(s, 0xF89C4Cu) >= 0x7D0)
+                a176_wr32(s, 0xF89C4Cu, 0u);
+        }
+        a176_wr8(s, 0xF8C2D4u, 1u);
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 8) {
+        int32_t t = a176_rds32(s, 0xF89C4Cu);
+        int32_t dist;
+        if (t <= 0x3E8) {
+            a176_wr8(s, 0xF8C1BAu, (uint8_t)(((0x3E8 - t) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+        } else {
+            a176_wr8(s, 0xF8C1BAu, (uint8_t)(((t - 0x3E8) * 0x7F) / 0x3E8));
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+            if (a176_rds32(s, 0xF89C4Cu) >= 0x7D0)
+                a176_wr32(s, 0xF89C4Cu, 0u);
+        }
+        dist = snd_call(ops, 0x4C68B8u,
+                        (int32_t)(uintptr_t)d176_ptr(s, 0x52BBF0u),
+                        (int32_t)(uintptr_t)a176_ptr(s, 0xF8C2B8u), 0);
+        if (dist > 0x14B4) {
+            a176_wr8(s, 0xF8C1BAu, 0x7Fu);
+            a176_wr8(s, 0xF8C2D4u, 1u);
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+        } else if (dist >= 0x1068) {
+            a176_wr8(s, 0xF8C2D4u, 1u);
+            a176_wr8(s, 0xF8C1BAu, (uint8_t)(((dist - 0x1068) * 0x7F) / 0x708));
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+        }
+    }
+
+    id = a176_rds16(s, 0xF8C094u);
+    if (id == 1 || id == 5) {
+        int32_t y = a176_rds32(s, 0xF8C2BCu);
+        a176_wr8(s, 0xF8C1A2u, 0x7Fu);
+        if (y >= 0x9470 && y <= 0xE740) {
+            int32_t z = a176_rds32(s, 0xF8C2C0u);
+            if (z <= 0x4128) {
+                if (z >= 0x2A80)
+                    a176_wr8(s, 0xF8C1A2u,
+                             (uint8_t)(((0x4128 - z) * 0x7F) / 0x16A8));
+                y = a176_rds32(s, 0xF8C2BCu);
+                if (y <= 0x9F2E)
+                    a176_wr8(s, 0xF8C1A2u,
+                             (uint8_t)((a176_rds8(s, 0xF8C1A2u) * (y - 0x9470)) / 0xABE));
+                else if (y >= 0xDEA8)
+                    a176_wr8(s, 0xF8C1A2u,
+                             (uint8_t)((a176_rds8(s, 0xF8C1A2u) * (0xE740 - y)) / 0x898));
+                if (a176_rds32(s, 0xF8C1D0u) == 3)
+                    (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                                   amb_slot_vol_176(s, 3), 0);
+                if (a176_rd8(s, 0xF8C2D1u) == 0u)
+                    a176_wr8(s, 0xF8C2D2u, 1u);
+            }
+        }
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 0x0C) {
+        int32_t p = a176_rds32(s, 0xF8C2CCu);
+        if (p >= -19000) {
+            if (p <= -18000)
+                a176_wr8(s, 0xF8C1A2u, (uint8_t)(((p + 0x4A38) * 0x7F) / 0x3E8));
+            else
+                a176_wr8(s, 0xF8C1A2u, 0x7Fu);
+            if (a176_rds32(s, 0xF8C1D0u) == 3)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 3), 0);
+            if (a176_rd8(s, 0xF8C2D1u) == 0u)
+                a176_wr8(s, 0xF8C2D2u, 1u);
+        }
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 0x0C) {
+        int32_t p = a176_rds32(s, 0xF8C2CCu);
+        if (p < -19000) {
+            if (p >= -20000)
+                a176_wr8(s, 0xF8C1BAu,
+                         (uint8_t)(((-19000 - p) * 0x7F) / 0x3E8));
+            else
+                a176_wr8(s, 0xF8C1BAu, 0x7Fu);
+            if (a176_rds32(s, 0xF8C1D0u) == 5)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 5), 0);
+            a176_wr8(s, 0xF8C2D4u, 1u);
+        }
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 0x0B) {
+        int32_t p = a176_rds32(s, 0xF8C2CCu);
+        if (p <= -42000) {
+            if (p >= -52000)
+                a176_wr8(s, 0xF8C1A2u,
+                         (uint8_t)(((-42000 - p) * 0x7F) / 0x2710));
+            else
+                a176_wr8(s, 0xF8C1A2u, 0x7Fu);
+            if (a176_rds32(s, 0xF8C1D0u) == 3)
+                (void)snd_call(ops, 0x4D2CACu, *s->snd_dev,
+                               amb_slot_vol_176(s, 3), 0);
+            if (a176_rd8(s, 0xF8C2D1u) == 0u)
+                a176_wr8(s, 0xF8C2D2u, 1u);
+        }
+    }
+
+    if (a176_rds16(s, 0xF8C094u) == 0x0E) {
+        if (a176_rds32(s, 0xF8C2C4u) <= -24000) {
+            int32_t p = a176_rds32(s, 0xF8C2CCu);
+            if (p <= 0x9150) {
+                if (p >= 0x8CA0) {
+                    a176_wr8(s, 0xF8C108u,
+                             (uint8_t)(0x7F - (((0x9150 - p) * 0x7F) / 0x4B0)));
+                    a176_wr8(s, 0xF8C238u, 1u);
+                }
+                a176_wr8(s, 0xF8C2D2u, 1u);
+            }
+        }
+    }
+
+    if (a176_rd8(s, 0xF8C098u) != 0u && a176_rd8(s, 0xF8C1B4u) != 0u
+        && a176_rd8(s, 0xF8C23Bu) != 0u) {
+        amb_select_slot_176(s, 4, ops);
+    } else if (a176_rd8(s, 0xF8C098u) != 0u && a176_rd8(s, 0xF8C184u) != 0u
+               && a176_rd8(s, 0xF8C2D5u) != 0u) {
+        amb_select_slot_176(s, 0, ops);
+    } else if (a176_rd8(s, 0xF8C098u) != 0u && a176_rd8(s, 0xF8C190u) != 0u
+               && a176_rd8(s, 0xF8C2D3u) != 0u) {
+        amb_select_slot_176(s, 1, ops);
+    } else if (a176_rd8(s, 0xF8C098u) != 0u && a176_rd8(s, 0xF8C1A8u) != 0u
+               && a176_rd8(s, 0xF8C2D2u) != 0u) {
+        amb_select_slot_176(s, 3, ops);
+    } else if (a176_rd8(s, 0xF8C098u) != 0u && a176_rd8(s, 0xF8C1C0u) != 0u
+               && a176_rd8(s, 0xF8C2D4u) != 0u) {
+        amb_select_slot_176(s, 5, ops);
+    } else if (a176_rd8(s, 0xF8C19Cu) != 0u && a176_rd8(s, 0xF8C2D1u) != 0u) {
+        amb_select_slot_176(s, 2, ops);
+    } else {
+        (void)snd_call(ops, 0x4D2D78u, *s->snd_dev, 1, 0);
+        a176_wr32(s, 0xF8C1D0u, 0xFFFFFFFFu);
+    }
+}
+
+static void a176_closest_point(const int32_t *pts, int32_t count,
+                               const uint8_t *listener,
+                               const ow_sound_ops *ops,
+                               int32_t *out_idx, int32_t *out_dist)
+{
+    int32_t best_idx = -1;
+    int32_t best_dist = -1;
+    int32_t i;
+
+    for (i = 0; i < count; i++) {
+        int32_t d = snd_call(ops, 0x4C68B8u,
+                             (int32_t)(uintptr_t)(pts + (size_t)i * 3u),
+                             (int32_t)(uintptr_t)listener, 0);
+        if (best_dist == -1 || d < best_dist) {
+            best_idx = i;
+            best_dist = d;
+        }
+    }
+    *out_idx = best_idx;
+    *out_dist = best_dist;
+}
+
+void ow_sound_event_loop(int32_t this_obj, const ow_audio_state *s,
+                         const ow_sound_ops *ops)
+{
+    int32_t pts_8b[50][3];
+    int32_t pts_98[50][3];
+    int32_t n_8b = 0;
+    int32_t n_98 = 0;
+    uint8_t has_8b = 0u;
+    uint8_t has_98 = 0u;
+    int32_t i;
+    uint8_t m;
+    int32_t trig_14, trig_18;
+
+    for (i = 0; i < 0x32; i++) {
+        uint32_t base = 0xF8BB54u + (uint32_t)i * 0x18u;
+        int32_t sid = a176_rds16(s, base + 4u);
+        int32_t disabled = a176_rds8(s, base + 6u);
+        int32_t ent_idx = a176_rds8(s, base + 7u);
+        uint8_t *pos = a176_ptr(s, base + 8u);
+
+        if (sid == 0x83) {
+            uint8_t *ent = (uint8_t *)(uintptr_t)(uint32_t)snd_call(
+                ops, 0x426958u, ent_idx, 0, 0);
+            uint8_t *p0 = (uint8_t *)(uintptr_t)m171_rd32(ent, 0u);
+            uint8_t *p1 = (uint8_t *)(uintptr_t)m171_rd32(p0, 0x10u);
+            uint8_t *p2 = (uint8_t *)(uintptr_t)m171_rd32(p1, 0x1Cu);
+            m171_wr32(s->snd_req_fa265c, 0u, 0x83u);
+            req176_set_pos(s->snd_req_fa265c, ent + 0x1Cu);
+            m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)ent_idx);
+            if (p0[7] == 0u && (p2[0x0C] == 1u || p2[0x0C] == 0x31u
+                                || p2[0x0C] == 0x61u)) {
+                req176_stop_if_active(s, ops);
+                m171_wr32(s->snd_req_fa265c, 0u, 0x83u);
+                m171_wr32(s->snd_req_fa265c, 4u,
+                          (uint32_t)a176_rds8(s, base + 7u));
+                req176_set_pos(s->snd_req_fa265c, ent + 0x1Cu);
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            } else {
+                (void)snd_call(ops, 0x4AE6B4u, 1, 0, 0);
+            }
+        } else if (sid == 0x84) {
+            uint8_t *ent = (uint8_t *)(uintptr_t)(uint32_t)snd_call(
+                ops, 0x426958u, ent_idx, 0, 0);
+            uint8_t *p0 = (uint8_t *)(uintptr_t)m171_rd32(ent, 0u);
+            uint8_t *p1 = (uint8_t *)(uintptr_t)m171_rd32(p0, 0x10u);
+            uint8_t *p2 = (uint8_t *)(uintptr_t)m171_rd32(p1, 0x18u);
+            uint8_t *p3 = (uint8_t *)(uintptr_t)m171_rd32(p2, 0x18u);
+            uint8_t *p4 = (uint8_t *)(uintptr_t)m171_rd32(p3, 0x14u);
+            uint8_t *p5 = (uint8_t *)(uintptr_t)m171_rd32(p4, 0x08u);
+            uint8_t *p6 = (uint8_t *)(uintptr_t)m171_rd32(p5, 0x18u);
+            m171_wr32(s->snd_req_fa265c, 0u, 0x85u);
+            m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)i);
+            req176_set_pos(s->snd_req_fa265c, ent + 0x1Cu);
+            if (p0[7] == 0u && p6[0x0C] == 5u
+                && a176_rds8(s, 0xF89C74u + (uint32_t)i) == 0) {
+                a176_wr8(s, 0xF89C74u + (uint32_t)i, 1u);
+                req176_stop_if_active(s, ops);
+                m171_wr32(s->snd_req_fa265c, 0u, 0x85u);
+                req176_set_pos(s->snd_req_fa265c, ent + 0x1Cu);
+                m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)i);
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            } else if (((uint8_t *)(uintptr_t)m171_rd32(ent, 0u))[7] == 0u
+                       && p6[0x0C] == 5u
+                       && a176_rds8(s, 0xF89C74u + (uint32_t)i) == 1) {
+                (void)snd_call(ops, 0x4CD1D4u, 1, 0, 0);
+                a176_wr8(s, 0xF89C74u + (uint32_t)i, 0u);
+            } else {
+                (void)snd_call(ops, 0x4AE6B4u, 1, 0, 0);
+            }
+        } else if (sid == 0x85) {
+            if (disabled == 0) {
+                uint8_t *ent, *p0, *p1, *p2;
+                uint8_t state;
+                if (a176_rd8(s, 0xF8C24Cu) == 0u) {
+                    a176_wr8(s, 0xF8C24Cu, 1u);
+                    memcpy(a176_ptr(s, 0xF8C240u), pos, 12u);
+                } else {
+                    int32_t d_cur = snd_call(ops, 0x4C68B8u,
+                                             (int32_t)(uintptr_t)a176_ptr(s, 0xF8C240u),
+                                             (int32_t)(uintptr_t)a176_ptr(s, 0xF8C2B8u), 0);
+                    int32_t d_new = snd_call(ops, 0x4C68B8u,
+                                             (int32_t)(uintptr_t)pos,
+                                             (int32_t)(uintptr_t)a176_ptr(s, 0xF8C2B8u), 0);
+                    if (d_new < d_cur) {
+                        a176_wr8(s, 0xF8C24Cu, 1u);
+                        memcpy(a176_ptr(s, 0xF8C240u), pos, 12u);
+                    }
+                }
+                ent = (uint8_t *)(uintptr_t)(uint32_t)snd_call(
+                    ops, 0x426958u, ent_idx, 0, 0);
+                p0 = (uint8_t *)(uintptr_t)m171_rd32(ent, 0u);
+                p1 = (uint8_t *)(uintptr_t)m171_rd32(p0, 0x10u);
+                p2 = (uint8_t *)(uintptr_t)m171_rd32(p1, 0x20u);
+                m171_wr32(s->snd_req_fa265c, 0u, 0x85u);
+                m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)i);
+                req176_set_pos(s->snd_req_fa265c, pos);
+                state = p2[0x0C];
+                if (state == 1u && a176_rds32(s, 0xF89C3Cu) == 0
+                    && a176_rds8(s, 0xF89C78u) == 0) {
+                    a176_wr8(s, 0xF89C78u, 1u);
+                    (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+                } else if (state == 2u && a176_rds8(s, 0xF89C78u) == 1) {
+                    a176_wr8(s, 0xF89C78u, 0u);
+                } else {
+                    (void)snd_call(ops, 0x4AE6B4u, 1, 0, 0);
+                }
+                a176_wr32(s, 0xF89C3Cu, (uint32_t)p2[0x0C]);
+            }
+        } else if (sid == 0x91) {
+            int32_t k;
+            for (k = 0; k < 2; k++) {
+                if (a176_rds8(s, base + 6u) == 0) {
+                    m171_wr32(s->snd_req_fa265c, 0u, 0x91u);
+                    m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)k);
+                    req176_set_pos(s->snd_req_fa265c,
+                                   d176_ptr(s, 0x52BD74u + (uint32_t)k * 12u));
+                    (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+                }
+            }
+        } else if (sid == 0x8E) {
+            if (disabled == 0) {
+                m171_wr32(s->snd_req_fa265c, 0u, 0x8Eu);
+                m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)i);
+                req176_set_pos(s->snd_req_fa265c, pos);
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            }
+        } else if (sid == 0x90) {
+            if (a176_rd8(s, 0xF89C73u) == 0u && disabled == 0) {
+                m171_wr32(s->snd_req_fa265c, 0u, 0x90u);
+                m171_wr32(s->snd_req_fa265c, 4u, (uint32_t)i);
+                req176_set_pos(s->snd_req_fa265c, pos);
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            }
+        } else if (sid == 0x8B) {
+            if (disabled == 0) {
+                has_8b = 1u;
+                memcpy(pts_8b[n_8b], pos, 12u);
+                a176_wr32(s, 0xF89C80u, a176_rd32(s, 0xF89C80u) + 1u);
+                n_8b++;
+            }
+        } else if (sid == 0x98) {
+            if (disabled == 0) {
+                has_98 = 1u;
+                memcpy(pts_98[n_98], pos, 12u);
+                n_98++;
+            }
+        }
+    }
+
+    m = a176_rd8(s, 0xF89DFCu);
+    if (m == 0x0Bu) {
+        int32_t bi, bd;
+        a176_closest_point(&pts_8b[0][0], n_8b, a176_ptr(s, 0xF8C2B8u),
+                           ops, &bi, &bd);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x8Bu);
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        if (bi != -1 && bi < 5 && bd != -1 && has_8b != 0u) {
+            req176_set_pos(s->snd_req_fa265c, pts_8b[bi]);
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        }
+        /* original falls through unconditionally to stop check (0x4AF961) */
+        req176_stop_if_active(s, ops);
+    } else if (m == 0x18u && a176_rd8(s, 0xF89C84u) == 0u) {
+        int32_t bi, bd;
+        a176_closest_point(&pts_98[0][0], n_98, a176_ptr(s, 0xF8C2B8u),
+                           ops, &bi, &bd);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x98u);
+        m171_wr32(s->snd_req_fa265c, 4u, 2u);
+        if (bi != -1 && bi < 5 && bd != -1 && has_98 != 0u) {
+            req176_set_pos(s->snd_req_fa265c, pts_98[bi]);
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        }
+        /* original falls through unconditionally to stop check (0x4AFA9C) */
+        req176_stop_if_active(s, ops);
+        if (a176_rd8(s, 0xF8C1CAu) != 0u) {
+            int32_t cnt = d176_rds32(s, 0x52BBE0u);
+            if (cnt < 1) {
+                int32_t r1 = snd_call(ops, 0x4C65D9u, 0, 0, 0);
+                int32_t r2;
+                int32_t pick;
+                m171_wr32(s->snd_req_fa265c, 0u, 0x9Au);
+                d176_wr32(s, 0x52BBE0u, (uint32_t)((r1 & 7) + 1));
+                r2 = snd_call(ops, 0x4C65D9u, 0, 0, 0);
+                pick = r2 % 8;
+                req176_set_pos(s->snd_req_fa265c,
+                               d176_ptr(s, 0x52BC60u + (uint32_t)pick * 12u));
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            } else {
+                d176_wr32(s, 0x52BBE0u, (uint32_t)(cnt - 1));
+            }
+        }
+    } else if (m == 0x07u) {
+        (void)snd_call(ops, 0x4B2740u, this_obj, 0, 0);
+    } else if (m == 0x09u) {
+        if (a176_rd8(s, 0xF89C69u) == 0u && a176_rd8(s, 0xF89C6Au) != 0u) {
+            m171_wr32(s->snd_req_fa265c, 0u, 0x89u);
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            m171_wr32(s->snd_req_fa265c, 0u, 0x88u);
+            req176_stop_if_active(s, ops);
+        }
+        a176_wr8(s, 0xF89C6Au, a176_rd8(s, 0xF89C69u));
+        a176_wr8(s, 0xF89C69u, 0u);
+    } else if (a176_rd8(s, 0xF89C86u) != 0u) {
+        int32_t bi, bd;
+        a176_closest_point((const int32_t *)d176_ptr(s, 0x52BE28u), 7,
+                           a176_ptr(s, 0xF8C2B8u), ops, &bi, &bd);
+        m171_wr32(s->snd_req_fa265c, 4u, 7u + 0x1Eu);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x59u);
+        if ((uint32_t)bd <= (uint32_t)(*s->dist_52c6e4)) {
+            req176_set_pos(s->snd_req_fa265c,
+                           d176_ptr(s, 0x52BE28u + (uint32_t)bi * 12u));
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        } else {
+            req176_stop_if_active(s, ops);
+        }
+    } else if (m == 0x10u) {
+        int32_t bi, bd;
+        a176_closest_point((const int32_t *)d176_ptr(s, 0x52BDBCu), 9,
+                           a176_ptr(s, 0xF8C2B8u), ops, &bi, &bd);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x8Eu);
+        m171_wr32(s->snd_req_fa265c, 4u, 3u);
+        if (bi != -1 && bi < 9 && bd != -1 && a176_rd8(s, 0xF89C73u) != 0u) {
+            req176_set_pos(s->snd_req_fa265c,
+                           d176_ptr(s, 0x52BDBCu + (uint32_t)bi * 12u));
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        } else {
+            req176_stop_if_active(s, ops);
+        }
+        m171_wr32(s->snd_req_fa265c, 0u, 0x8Fu);
+        if (a176_rd8(s, 0xF89C73u) != 0u
+            && !(a176_rds16(s, 0xF8C094u) == 0x0E
+                 && a176_rds32(s, 0xF8C2C4u) <= -24000
+                 && a176_rds32(s, 0xF8C2CCu) <= 0x9150)) {
+            m171_wr32(s->snd_req_fa265c, 4u, 2u);
+            req176_set_pos(s->snd_req_fa265c, d176_ptr(s, 0x52BC08u));
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        } else {
+            req176_stop_if_active(s, ops);
+        }
+    } else if (m == 0x18u && a176_rd8(s, 0xF89C84u) != 0u) {
+        int32_t lz = a176_rds32(s, 0xF8C2C0u);
+        int32_t zmin = d176_rds32(s, 0x52BC2Cu);
+        int32_t zuse = lz > zmin ? lz : zmin;
+        int32_t k, bi, bd;
+        m171_wr32(s->snd_req_fa265c, 0u, 0x98u);
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        req176_set_pos(s->snd_req_fa265c, d176_ptr(s, 0x52BBFCu));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        for (k = 0; k < 4; k++)
+            d176_wr32(s, 0x52BC38u + (uint32_t)k * 12u, (uint32_t)zuse);
+        a176_closest_point((const int32_t *)d176_ptr(s, 0x52BC30u), 4,
+                           a176_ptr(s, 0xF8C2B8u), ops, &bi, &bd);
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x95u);
+        req176_set_pos(s->snd_req_fa265c,
+                       d176_ptr(s, 0x52BC30u + (uint32_t)bi * 12u));
+        if (bi != -1 && bi < 4 && bd > -1)
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        else
+            req176_stop_if_active(s, ops);
+    } else if (m == 0x19u && a176_rd8(s, 0xF89C6Fu) != 0u) {
+        m171_wr32(s->snd_req_fa265c, 0u, 0x9Fu);
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        req176_set_pos(s->snd_req_fa265c, d176_ptr(s, 0x52BBE4u));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    }
+
+    m171_wr32(s->snd_req_fa265c, 4u, 1u);
+    m171_wr32(s->snd_req_fa265c, 0u, 0x9Cu);
+    if (a176_rd8(s, 0xF8C25Cu) != 0u) {
+        req176_set_pos(s->snd_req_fa265c, a176_ptr(s, 0xF8C250u));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    } else {
+        req176_stop_if_active(s, ops);
+    }
+
+    if (a176_rd8(s, 0xF8C1C9u) != 0u) {
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        req176_set_pos(s->snd_req_fa265c, a176_ptr(s, 0xF8C2B8u));
+        m171_wr32(s->snd_req_fa265c, 0u, 0x82u);
+        if (a176_rds32(s, 0xF89C7Cu) < 0x0C
+            && a176_rds32(s, 0xF89C50u) > 0x190) {
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            a176_wr32(s, 0xF89C50u, 0u);
+            a176_wr32(s, 0xF89C7Cu, a176_rd32(s, 0xF89C7Cu) + 1u);
+        } else {
+            (void)snd_call(ops, 0x4AE6B4u, 1, 0, 0);
+        }
+        m171_wr32(s->snd_req_fa265c, 0u, 0x8Au);
+        m171_wr32(s->snd_req_fa265c, 4u, 2u);
+        req176_set_pos(s->snd_req_fa265c, d176_ptr(s, 0x52BDB0u));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    }
+
+    trig_14 = d176_rds32(s, 0x52BC14u);
+    if (trig_14 >= 0 && trig_14 <= 3) {
+        m171_wr32(s->snd_req_fa265c, 4u, 1u);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x81u);
+        req176_set_pos(s->snd_req_fa265c,
+                       d176_ptr(s, 0x52BD50u + (uint32_t)trig_14 * 12u));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    }
+
+    trig_18 = d176_rds32(s, 0x52BC18u);
+    if (trig_18 == 2) {
+        m171_wr32(s->snd_req_fa265c, 4u, 2u);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x77u);
+        if (a176_rd8(s, 0xF8C2D1u) != 0u)
+            req176_set_pos(s->snd_req_fa265c, a176_ptr(s, 0xF8C2B8u));
+        else
+            req176_set_pos(s->snd_req_fa265c, d176_ptr(s, 0x52BC20u));
+        (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+    } else if (trig_18 == 5 || trig_18 == 4) {
+        m171_wr32(s->snd_req_fa265c, 4u, 4u);
+        m171_wr32(s->snd_req_fa265c, 0u, 0x77u);
+        if (a176_rd8(s, 0xF8C2D1u) != 0u) {
+            req176_set_pos(s->snd_req_fa265c, a176_ptr(s, 0xF8C2B8u));
+            (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+        } else {
+            int32_t bi, bd;
+            uint32_t tbl_va = d176_rds32(s, 0x52BC18u) == 4
+                              ? 0x52BD08u : 0x52BCC0u;
+            a176_closest_point((const int32_t *)d176_ptr(s, tbl_va), 6,
+                               a176_ptr(s, 0xF8C2B8u), ops, &bi, &bd);
+            if (bi != -1 && bi < 6 && bd > -1) {
+                uint32_t pick_va = d176_rds32(s, 0x52BC18u) == 4
+                                   ? 0x52BD08u : 0x52BCC0u;
+                req176_set_pos(s->snd_req_fa265c,
+                               d176_ptr(s, pick_va + (uint32_t)bi * 12u));
+                m171_wr32(s->snd_req_fa265c, 0x0Cu, 0x3Cu);
+                (void)snd_call(ops, 0x4AE6B4u, 0, 0, 0);
+            } else {
+                req176_stop_if_active(s, ops);
+            }
+        }
+    }
+}

@@ -4361,6 +4361,7 @@ char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
  * loop head, so a negative count runs to a NUL or a
  * difference like the original. */
 int32_t ow_strnicmp(const char *a, const char *b, int32_t n);
+const char *ow_crt_strstr(const char *haystack, const char *needle);
 
 /* 0x4556F8 and 0x45576C..0x455990 read the settings pointer at
  * 0x71EAA8. The enum values are shifts in the dword at +0x68,
@@ -4465,6 +4466,9 @@ typedef struct {
                        const int32_t *params);
     int32_t (*flush_channel)(int32_t session, int32_t channel,
                              int32_t a3);
+    /* batch 176 addition, appended */
+    int32_t (*stop_channel)(int32_t session, int32_t channel,
+                            int32_t flags);
 } ow_qmixer_ops;
 
 int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
@@ -6058,5 +6062,107 @@ void ow_hud_prepare_inner(uint8_t *hud, const ow_hud_prepare_globals *g,
                           const ow_view_setup_4e1498_ops *ops);
 void ow_hud_stat_update(uint8_t *hud, int32_t kind, int32_t val, int32_t sel,
                         ow_lstrcpy_a_fn lstrcpy_a, const ow_sound_ops *ops);
+
+/* mission.c: batch 176 — audio loops, music state machine, QMixer wrappers,
+ * CD/MCI/timer helpers, and Win32 mixer presets. */
+typedef struct {
+    uint32_t (*aux_get_num_devs)(void);
+    uint32_t (*get_line_info)(uint32_t obj, void *mxl, uint32_t flags);
+    uint32_t (*get_line_controls)(uint32_t obj, void *mxlc, uint32_t flags);
+    uint32_t (*set_control_details)(uint32_t obj, void *mcd, uint32_t flags);
+} ow_mixer_ops;
+
+typedef struct {
+    uint32_t *presets[4]; /* 0: 0x13FAF70, 1: 0x52D4B8, 2: 0x52D4F4, 3: 0x52D530 */
+} ow_mixer_preset_tables;
+
+void ow_mixer_set_cd_volume(uint8_t *mixer, uint32_t vol,
+                            const int32_t *dev_count_13fafac,
+                            uint32_t *preset2_52d4f4,
+                            const ow_sound_ops *ops);
+void ow_mixer_apply_preset(uint8_t *mixer, uint32_t preset,
+                           const ow_mixer_preset_tables *t,
+                           const ow_mixer_ops *mops,
+                           const ow_sound_ops *ops);
+void ow_mixer_set_line_volume(uint8_t *mixer, uint32_t comp_type, uint32_t vol,
+                              const char *str_cd_524cdb,
+                              const ow_mixer_ops *mops,
+                              const ow_sound_ops *ops);
+
+int32_t ow_cd_set_play_range(uint8_t *cd_obj, uint32_t from, uint32_t to);
+uint32_t ow_cd_status_pos(const uint8_t *cd_obj, uint32_t *out_pos,
+                          const ow_cd_audio_ops *ops);
+uint32_t ow_cd_status_mode(const uint8_t *cd_obj, uint32_t *out_mode,
+                           const ow_cd_audio_ops *ops);
+int32_t ow_cd_music_play(uint8_t *cd_obj, uint32_t from, uint32_t to,
+                         const ow_sound_ops *ops);
+int32_t ow_cd_music_pause(uint8_t *cd_obj, const ow_sound_ops *ops);
+int32_t ow_cd_music_pos(uint8_t *cd_obj, uint32_t *out_pos,
+                        const ow_sound_ops *ops);
+int32_t ow_time_mark_us(const ow_time_globals *g, uint32_t *baseline_us,
+                        const ow_time_ops *ops);
+
+void ow_qmix_music_play(const int32_t *waves, int32_t slot, int32_t vol,
+                        int32_t pos, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+int32_t ow_qmix_music_get_pos(const ow_qmixer_globals *g,
+                              const ow_qmixer_ops *ops,
+                              const ow_sound_ops *vops);
+void ow_qmix_channel_set_vol(int32_t vol, const ow_qmixer_globals *g,
+                             const ow_qmixer_ops *ops,
+                             const ow_sound_ops *vops);
+void ow_qmix_channel_stop(uint8_t flush, const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+void ow_qmix_ambient_play(const int32_t *waves, int32_t slot, int32_t vol,
+                          const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+
+uint8_t *ow_entity_slot_426958(int32_t idx, uint8_t *table_647920);
+void ow_sound_closest2_vec3(const int32_t *pts, int32_t count,
+                            int32_t *out_idx, int32_t *out_dist,
+                            const int32_t *listener_f8c2b8,
+                            const ow_sound_ops *ops);
+
+typedef struct {
+    const int32_t *pts_52bd98;
+    const int32_t *radius_52cb34;
+    const uint8_t *underwater_f8c2d1;
+    uint8_t *snd_req_fa265c; /* +0 id, +4 key, +0xC vol, +0x28 ptr, +0xD4 pos */
+    const int32_t *snd_dev_135638c;
+} ow_sound_mission7_globals;
+
+void ow_sound_mission7_emitter(int32_t this_obj,
+                               const ow_sound_mission7_globals *g,
+                               const ow_sound_ops *ops);
+
+void ow_music_cue_set(uint8_t *cue, uint8_t *hdr, uint8_t vol,
+                      const uint32_t s[12]);
+
+typedef struct {
+    uint8_t *audio_base;         /* 0xF89C3C (0x26A0 bytes through 0xF8C2DB) */
+    uint8_t *dgroup_52bbe0;      /* 0x52BBE0 (0x029C bytes through 0x52BE7B) */
+    const int32_t *dist_52c6e4;  /* 0x52C6E4 */
+    uint8_t *snd_req_fa265c;     /* 0xFA265C (0xE0 bytes through 0xFA273B) */
+    const int32_t *snd_dev;      /* 0x135638C */
+    const int32_t *sfx_vol_min;  /* 0x13FAFCC */
+    const int32_t *sfx_vol_max;  /* 0x13FAFD0 */
+    int32_t *sfx_vol_cur;        /* 0x13FAFDC */
+    uint32_t cd_obj_va;          /* 0x135631C */
+    uint32_t mixer_obj_va;       /* 0xA045AC */
+    uint32_t cd_music_obj_va;    /* 0xA045B8 */
+} ow_audio_state;
+
+uint8_t ow_music_combat_check(const ow_audio_state *s);
+void ow_cd_track_play_segment(const ow_audio_state *s,
+                              const ow_sound_ops *ops);
+void ow_music_track_switch(int8_t slot, const ow_audio_state *s,
+                           const ow_sound_ops *ops);
+void ow_music_state_transition(int8_t target, const ow_audio_state *s,
+                               const ow_sound_ops *ops);
+void ow_music_mission_tick(int32_t this_obj, const ow_audio_state *s,
+                           const ow_sound_ops *ops);
+void ow_ambient_sound_tick(const ow_audio_state *s, const ow_sound_ops *ops);
+void ow_sound_event_loop(int32_t this_obj, const ow_audio_state *s,
+                         const ow_sound_ops *ops);
 
 #endif /* OWHOOK_H */

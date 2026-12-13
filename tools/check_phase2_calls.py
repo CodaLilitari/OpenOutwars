@@ -1349,6 +1349,85 @@ def check_hud175(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+AUDIO176_ENTRIES = {
+    0x426958: "entity_slot_426958",
+    0x4AF288: "sound_event_loop",
+    0x4B24D0: "sound_closest2_vec3",
+    0x4B2740: "sound_mission7_emitter",
+    0x4B29F8: "music_cue_set",
+    0x4B380C: "music_track_switch",
+    0x4B3BA0: "ambient_sound_tick",
+    0x4B4A24: "music_state_transition",
+    0x4B4DFC: "music_combat_check",
+    0x4B5008: "music_mission_tick",
+    0x4B5C9C: "cd_track_play_segment",
+    0x4CC564: "time_mark_us",
+    0x4D24E0: "qmix_music_play",
+    0x4D2694: "qmix_music_get_pos",
+    0x4D2770: "qmix_music_set_vol",
+    0x4D288C: "qmix_music_stop",
+    0x4D2B3C: "qmix_ambient_play",
+    0x4D2CAC: "qmix_ambient_set_vol",
+    0x4D2D78: "qmix_ambient_stop",
+    0x4F8478: "cd_set_play_range",
+    0x4F84F8: "cd_status_pos",
+    0x4F8654: "cd_status_mode",
+    0x4F966C: "cd_music_play",
+    0x4F968C: "cd_music_pause",
+    0x4F96B4: "cd_music_pos",
+    0x4FF408: "mixer_set_cd_volume",
+    0x4FF604: "mixer_apply_preset",
+    0x4FFC50: "mixer_set_line_volume",
+    0x513A7C: "crt_strstr",
+}
+AUDIO176_FIXTURE_ONLY = frozenset({
+    0x426958,  # entity_slot_426958: 0x83/0x84/0x85 emitters absent on Mik01
+    0x4B24D0,  # sound_closest2_vec3: only called by mission 7 emitter
+    0x4B2740,  # sound_mission7_emitter: mission 7 only
+    0x4B4DFC,  # music_combat_check: missions 5 and 11 only
+    0x4B5C9C,  # cd_track_play_segment: CD segment restart (0 on Software, 1 on D3D)
+    0x4D24E0,  # qmix_music_play: no QMixer music streams started in GOG Mik01
+    0x4D2694,  # qmix_music_get_pos: only queried when QMixer music stream active
+    0x4D2770,  # qmix_music_set_vol: only when QMixer music volume dirty
+    0x4D2B3C,  # qmix_ambient_play: no QMixer ambient stream started on Mik01
+    0x4D2CAC,  # qmix_ambient_set_vol: only when QMixer ambient stream active
+    0x4F968C,  # cd_music_pause: pause menu only
+    0x513A7C,  # crt_strstr: only on CD mixer aux fallback
+})
+
+
+def check_audio176(source, hooks, lines, counts):
+    """Separate batch 176 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("AUDIO176", "AUDIOTEST176"))]
+    if (not rows and AUDIO176_ENTRIES.keys().isdisjoint(hooks)
+            and "run176(" not in source and "AUDIO176" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in AUDIO176_ENTRIES.items()),
+            "Missing or mislabeled batch 176 hook")
+    require(all(token in source for token in ("run176(0);", "run176(1);",
+                                              "AUDIO176 ", "AUDIOTEST176 ")),
+            "Missing batch 176 comparison driver")
+    require(len(rows) == len(AUDIO176_ENTRIES) + 1
+            and rows[-1] == "AUDIOTEST176 bad=0 diff=0",
+            "Missing or different batch 176 comparison")
+    active = 0
+    for addr in AUDIO176_ENTRIES:
+        record = one(rows, f"AUDIO176 {addr:06X} ")
+        match = re.fullmatch(
+            r"AUDIO176 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 176 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 176 hook missed adapter calls at {addr:06X}")
+        if addr not in AUDIO176_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 176 calls at {addr:06X}")
+        active += live > 0
+    return (f"Audio176 matched {8 * len(AUDIO176_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1519,6 +1598,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if hud175 is not None:
             require(worldfx174 is not None, "Missing batch 174 driver for batch 175 build")
             result.append(hud175)
+        audio176 = check_audio176(source, hooks, lines, counts)
+        if audio176 is not None:
+            require(hud175 is not None, "Missing batch 175 driver for batch 176 build")
+            result.append(audio176)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

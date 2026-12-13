@@ -4,6 +4,124 @@ Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacement
 
 ## Native Windows mission check
 
+### Audio event, ambient and music loops
+
+[Batch 176](replacements.md) replaces 29 audio-loop, music-state,
+QMixer stream, CD-audio MCI, Windows mixer and CRT routines, closing all
+three remaining audio loops (`0x4AF288`, `0x4B3BA0` and `0x4B5008`) and
+their transitive callees. Both selected Mik01 walks reached Charlie,
+won, returned 4 and exited normally. The instrumented DLL installed 836
+hooks on a private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`.
+Software used simulated immediate input. Direct3D used simulated
+buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `audio176-soft` | 1,858 | 42894, 63455, 4288 | 47 / 21 | 766,342 |
+| `audio176-flip` | 1,860 | 42898, 63459, 4288 | 41 / 18 | 777,471 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 176 comparisons
+
+The external `phase2-display/audio_live_176.py` driver invokes each of
+the 29 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 232 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run176`, `0x4C65D9` (`rand`), `0x4AE6B4` (`sound_play`), `0x4CD044`
+(`sound_stop_request`), `0x4CD1D4` (`sound_request_reset`), `0x4D03CC`
+(`sound_device_state`), `0x4F86C4` (`cd_audio_command`), `0x4F96A0`
+(`cd_music_stop`), `0x5023B0` (`msgbox_show`) and 14 Win32/QMixer IAT
+slots (`0x14106A8` `QueryPerformanceCounter`, `0x141056C`
+`timeGetTime`, `0x1410540` `mciSendCommandA`, `0x1410524`
+`auxGetNumDevs`, `0x1410554` `mixerGetLineInfoA`, `0x1410550`
+`mixerGetLineControlsA`, `0x141055C` `mixerSetControlDetails` and
+`0x141091C`/`0x1410928`/`0x141092C`/`0x1410930`/`0x1410948`/`0x1410970`/
+`0x1410978` QMixer functions) are temporarily redirected to
+deterministic mocks so pre-CRT `DllMain` invocations never touch live
+audio hardware, MCI handles or wall-clock timers while exercising
+identical control paths before and after install. Caller-saved scratch
+register `EDX` clobbered by original `0x4F84F8`, `0x4F8654`, `0x4F966C`,
+`0x4F96B4` and `0x513A7C` is zeroed in the comparison snapshot, and
+`0x4FF604` tone-control error injection skips the three `0x4FFC50`
+calls so original `0x4FFC50` never forwards uninitialized stack fields.
+
+Seventeen entries ran outside the fixtures on both walks (`0x4AF288`,
+`0x4B29F8`, `0x4B380C`, `0x4B3BA0`, `0x4B4A24`, `0x4B5008`, `0x4CC564`,
+`0x4D288C`, `0x4D2D78`, `0x4F8478`, `0x4F84F8`, `0x4F8654`, `0x4F966C`,
+`0x4F96B4`, `0x4FF408`, `0x4FF604` and `0x4FFC50`), and `0x4B5C9C`
+(`cd_track_play_segment`) also ran once live on the Direct3D walk. The
+remaining eleven entries (`0x426958`, `0x4B24D0`, `0x4B2740`, `0x4B4DFC`,
+`0x4D24E0`, `0x4D2694`, `0x4D2770`, `0x4D2B3C`, `0x4D2CAC`, `0x4F968C`
+and `0x513A7C`) are gated on other missions, active QMixer music/ambient
+streams, pause menu or CD-mixer aux fallback and were verified through
+the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 40,219 µs software
+and 37,982 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `audio176-soft` | 40,219 | -3 | 102 | 23090, 22241, 3179 |
+| `audio176-flip` | 37,982 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 176
+
+The instrumented C adapters reached 536 distinct targets across the
+selected runs (796 in the static source inventory). These included 377
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 144 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved, down from 4
+(`0x433F70`). Comparing `targets-175.csv` and `targets-176.csv`
+accounts for all three audio loops removed from mission play
+(`0x4AF288`, `0x4B3BA0` and `0x4B5008`) plus pre/post-mission
+`0x4D288C`, with zero new unresolved targets reached during play or
+overall (144 unresolved observed overall, down from 148). All fourteen
+newly observed targets are already installed: twelve newly reached
+batch 176 sub-callees (`0x4B380C`, `0x4B4A24`, `0x4CC564`, `0x4D2D78`,
+`0x4F8478`, `0x4F84F8`, `0x4F8654`, `0x4F966C`, `0x4F96B4`, `0x4FF408`,
+`0x4FF604` and `0x4FFC50`) plus two previously installed routines
+(`0x47AC64` `hud_set_redraw_5299d0` and `0x4C68B8` `vec3_distance`),
+while `0x4B29F8` (`music_cue_set`) and Direct3D `0x4B5C9C`
+(`cd_track_play_segment`) ran from unhooked callers.
+
+#### Rechecking batch 176
+
+The ordinary DLL SHA-256 is
+`22508b748db02134bd9d80e698e840bfa8be07ab1c12c8817e2634607dc1b85b`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `audio-176.json`, `targets-176.csv`
+and `clip-176.json`. The build extensions are `audio_live_176.py` and
+`movie_audio176.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" --root "$lab/carePacketAudio176"
+python -B tools/check_phase2_calls.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" --root "$lab/carePacketAudio176" --details
+python -B tools/check_mik01.py "$driver/audio176-soft" "$lab/careRayAudio176QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/audio176-flip" "$lab/careRayAudio176QA"
+python -B tools/check_movie.py "$driver/audio176-end" "$driver/audio176-quit" "$lab/careRayAudio176ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" "$lab/phase2-display/targets-176.csv" --root "$lab/carePacketAudio176"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft176 careRayAudio176QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip176 careRayAudio176QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end176 careRayAudio176ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit176 careRayAudio176ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
 ### HUD inner loop, widgets, radar and scoreboard
 
 [Batch 175](replacements.md) replaces 28 HUD inner-loop, widget,

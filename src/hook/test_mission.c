@@ -353,6 +353,7 @@ static void mission172_cases(void);
 static void mission173_cases(void);
 static void mission174_cases(void);
 static void mission175_cases(void);
+static void mission176_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2376,6 +2377,7 @@ int main(int argc, char **argv)
     mission173_cases();
     mission174_cases();
     mission175_cases();
+    mission176_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -7811,7 +7813,7 @@ static int32_t qm_flush(int32_t s, int32_t c, int32_t a3)
 }
 static const ow_qmixer_ops qm_ops = {
     qm_enable, qm_free, qm_text, qm_last, qm_done, qm_polar,
-    qm_getpos, qm_setvol, qm_playex, qm_flush
+    qm_getpos, qm_setvol, qm_playex, qm_flush, NULL
 };
 static int32_t qm_va_stack[5];
 static int qm_msg_calls;
@@ -12368,5 +12370,614 @@ static void mission175_cases(void)
                  m172_t_rd32(hud + 0x26F0u, 0x1FCu) == 5u
                  && m172_t_rd32(hud + 0x26F0u, 0x200u) == 1u
                  && m172_t_rd32(hud + 0x20A8u, 0x1FCu) == 5u, 1);
+    }
+}
+
+/* batch 176 unit tests: all 29 audio/CD/timer/mixer hooks */
+static int m176_call_n;
+static uint32_t m176_call_va[64];
+static int32_t m176_call_a[64], m176_call_d[64], m176_call_b[64], m176_call_c[64];
+static int32_t m176_call_s0[64];
+static int32_t m176_snd_dev_state;
+static int32_t m176_time_us;
+static uint32_t m176_cd_mode_ret, m176_cd_mode_val;
+static uint32_t m176_cd_pos_val;
+static int32_t m176_qmix_pos_val;
+static int32_t m176_combat_ret;
+static int32_t m176_rand_seq[4];
+static int m176_rand_idx;
+static uint8_t m176_ent_table[4 * 44];
+
+static void m176_reset(void)
+{
+    m176_call_n = 0;
+    m176_snd_dev_state = 1;
+    m176_time_us = 0;
+    m176_cd_mode_ret = 0u;
+    m176_cd_mode_val = 0x20Du;
+    m176_cd_pos_val = 0u;
+    m176_qmix_pos_val = 0;
+    m176_combat_ret = 0;
+    m176_rand_idx = 0;
+    memset(m176_call_va, 0, sizeof m176_call_va);
+}
+
+static int32_t m176_regs(uint32_t va, ow_cb_args *a)
+{
+    if (m176_call_n < 64) {
+        m176_call_va[m176_call_n] = va;
+        m176_call_a[m176_call_n] = a->eax;
+        m176_call_d[m176_call_n] = a->edx;
+        m176_call_b[m176_call_n] = a->ebx;
+        m176_call_c[m176_call_n] = a->ecx;
+        m176_call_s0[m176_call_n] = a->stack[0];
+        m176_call_n++;
+    }
+    if (va == 0x4D03CCu)
+        return m176_snd_dev_state;
+    if (va == 0x4CC318u)
+        return m176_time_us;
+    if (va == 0x4D2694u)
+        return m176_qmix_pos_val;
+    if (va == 0x4F8654u) {
+        if (m176_cd_mode_ret == 0u && a->edx != 0)
+            *(uint32_t *)(uintptr_t)(uint32_t)a->edx = m176_cd_mode_val;
+        return (int32_t)m176_cd_mode_ret;
+    }
+    if (va == 0x4F96B4u) {
+        if (a->edx != 0)
+            *(uint32_t *)(uintptr_t)(uint32_t)a->edx = m176_cd_pos_val;
+        return 0;
+    }
+    if (va == 0x4B4DFCu)
+        return m176_combat_ret;
+    if (va == 0x4C68B8u) {
+        const int32_t *p1 = (const int32_t *)(uintptr_t)(uint32_t)a->eax;
+        const int32_t *p2 = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t dx = p1[0] - p2[0];
+        if (dx < 0)
+            dx = -dx;
+        return dx;
+    }
+    if (va == 0x426958u)
+        return (int32_t)(uintptr_t)ow_entity_slot_426958(a->eax, m176_ent_table);
+    if (va == 0x4C65D9u)
+        return m176_rand_seq[m176_rand_idx++ & 3];
+    if (va == 0x513A7Cu)
+        return (int32_t)(uintptr_t)ow_crt_strstr(
+            (const char *)(uintptr_t)(uint32_t)a->eax,
+            (const char *)(uintptr_t)(uint32_t)a->edx);
+    if (va == 0x4B24D0u) {
+        const int32_t *pts = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        int32_t *out_i = (int32_t *)(uintptr_t)(uint32_t)a->ecx;
+        int32_t *out_d = (int32_t *)(uintptr_t)(uint32_t)a->stack[0];
+        static const int32_t zero_l[3] = {0, 0, 0};
+        ow_sound_ops sops_self;
+        sops_self.call_regs = m176_regs;
+        ow_sound_closest2_vec3(pts, a->ebx, out_i, out_d, zero_l, &sops_self);
+        return 0;
+    }
+    return 0;
+}
+
+static const ow_sound_ops m176_sops = { m176_regs };
+
+/* QMixer mock with stop_channel */
+static int m176_qm_stop_calls, m176_qm_flush_calls, m176_qm_setvol_calls;
+static int m176_qm_playex_calls, m176_qm_getpos_calls;
+static int32_t m176_qm_last_vol, m176_qm_last_wave, m176_qm_last_ch;
+static int32_t m176_qm_last_flags;
+static const int32_t *m176_qm_last_params;
+static int32_t m176_qm_pos_a, m176_qm_pos_b;
+
+static int32_t m176_qm_setvol(int32_t s, int32_t c, int32_t a3, int32_t v)
+{
+    (void)s; (void)a3;
+    m176_qm_setvol_calls++;
+    m176_qm_last_ch = c;
+    m176_qm_last_vol = v;
+    return 0;
+}
+static int32_t m176_qm_playex(int32_t s, int32_t c, int32_t a3, int32_t w,
+                              int32_t a5, const int32_t *p)
+{
+    (void)s; (void)a3; (void)a5;
+    m176_qm_playex_calls++;
+    m176_qm_last_ch = c;
+    m176_qm_last_wave = w;
+    m176_qm_last_params = p;
+    return 0;
+}
+static int32_t m176_qm_getpos(int32_t s, int32_t c, int32_t *o0, int32_t *o1,
+                              int32_t fl)
+{
+    (void)s; (void)fl;
+    m176_qm_getpos_calls++;
+    m176_qm_last_ch = c;
+    *o0 = m176_qm_pos_a;
+    *o1 = m176_qm_pos_b;
+    return 0;
+}
+static int32_t m176_qm_flush(int32_t s, int32_t c, int32_t fl)
+{
+    (void)s;
+    m176_qm_flush_calls++;
+    m176_qm_last_ch = c;
+    m176_qm_last_flags = fl;
+    return 0;
+}
+static int32_t m176_qm_stop(int32_t s, int32_t c, int32_t fl)
+{
+    (void)s;
+    m176_qm_stop_calls++;
+    m176_qm_last_ch = c;
+    m176_qm_last_flags = fl;
+    return 0;
+}
+static int32_t m176_qm_dummy4(int32_t a, int32_t b, int32_t c, int32_t d)
+{ (void)a; (void)b; (void)c; (void)d; return 0; }
+static int32_t m176_qm_dummy2(int32_t a, int32_t b)
+{ (void)a; (void)b; return 0; }
+static int32_t m176_qm_dummy_txt(int32_t a, char *b, int32_t c)
+{ (void)a; if (c > 0) b[0] = '\0'; return 0; }
+static int32_t m176_qm_dummy0(void) { return 0; }
+static int32_t m176_qm_dummy_pol(int32_t a, int32_t b, int32_t c, const int32_t *d)
+{ (void)a; (void)b; (void)c; (void)d; return 0; }
+
+static const ow_qmixer_ops m176_qops = {
+    m176_qm_dummy4, m176_qm_dummy2, m176_qm_dummy_txt, m176_qm_dummy0,
+    m176_qm_dummy2, m176_qm_dummy_pol, m176_qm_getpos, m176_qm_setvol,
+    m176_qm_playex, m176_qm_flush, m176_qm_stop
+};
+
+/* MCI mock */
+static uint32_t m176_mci_err, m176_mci_ret_val, m176_mci_last_item;
+static int m176_mci_calls;
+static uint32_t m176_mci_send(uint32_t dev, uint32_t msg, uint32_t fl, void *p)
+{
+    uint32_t *s = (uint32_t *)p;
+    (void)dev; (void)msg; (void)fl;
+    m176_mci_calls++;
+    m176_mci_last_item = s[2];
+    s[1] = m176_mci_ret_val;
+    return m176_mci_err;
+}
+static int32_t m176_mci_term(uint32_t h, uint32_t c) { (void)h; (void)c; return 1; }
+static int32_t m176_mci_errstr(uint32_t e, char *b, uint32_t l)
+{ (void)e; if (l > 0) b[0] = '\0'; return 1; }
+static const ow_cd_audio_ops m176_cd_ops = {
+    m176_mci_term, m176_mci_send, m176_mci_errstr
+};
+
+/* Time mock */
+static int32_t m176_qpc_lo, m176_qpc_hi, m176_qpc_ok, m176_tgt_val;
+static int32_t m176_qpc(int32_t *lo, int32_t *hi)
+{ *lo = m176_qpc_lo; *hi = m176_qpc_hi; return m176_qpc_ok; }
+static int32_t m176_tgt(void) { return m176_tgt_val; }
+static const ow_time_ops m176_tops = { m176_qpc, m176_tgt };
+
+/* Win32 mixer mock */
+static uint32_t m176_aux_devs;
+static int m176_mx_info_fail_first;
+static int m176_mx_ctrl_fail_on;
+static int m176_mx_info_calls, m176_mx_ctrl_calls, m176_mx_set_calls;
+static uint32_t m176_mx_last_ctrl_type, m176_mx_last_val[2], m176_mx_last_line_id;
+static uint32_t m176_mx_aux(void) { return m176_aux_devs; }
+static uint32_t m176_mx_info(uint32_t obj, void *mxl, uint32_t fl)
+{
+    uint8_t *b = (uint8_t *)mxl;
+    m176_mx_info_calls++;
+    if (fl == 3u && m176_mx_info_fail_first)
+        return 1u;
+    if (fl == 0x50000000u) {
+        m172_t_wr32(b, 0x0Cu, 0x100u + obj);
+        m172_t_wr32(b, 0x1Cu, 2u);
+        m172_t_wr32(b, 0x24u, 1u);
+        strcpy((char *)(b + 0x38u), obj == 1u ? "Aux CD Audio" : "Line In");
+        return 0u;
+    }
+    m172_t_wr32(b, 0x0Cu, 0x200u + obj);
+    m172_t_wr32(b, 0x1Cu, 2u);
+    m172_t_wr32(b, 0x24u, 1u);
+    return 0u;
+}
+static uint32_t m176_mx_ctrl(uint32_t obj, void *mxlc, uint32_t fl)
+{
+    uint8_t *b = (uint8_t *)mxlc;
+    uint8_t *mc = (uint8_t *)(uintptr_t)m172_t_rd32(b, 0x14u);
+    (void)obj; (void)fl;
+    m176_mx_ctrl_calls++;
+    m176_mx_last_line_id = m172_t_rd32(b, 0x04u);
+    m176_mx_last_ctrl_type = m172_t_rd32(b, 0x08u);
+    if (m176_mx_ctrl_fail_on == m176_mx_ctrl_calls)
+        return 7u;
+    m172_t_wr32(mc, 0x04u, 0x555u);
+    return 0u;
+}
+static uint32_t m176_mx_set(uint32_t obj, void *mcd, uint32_t fl)
+{
+    uint8_t *b = (uint8_t *)mcd;
+    const uint32_t *v = (const uint32_t *)(uintptr_t)m172_t_rd32(b, 0x14u);
+    (void)obj; (void)fl;
+    m176_mx_set_calls++;
+    m176_mx_last_val[0] = v[0];
+    m176_mx_last_val[1] = v[1];
+    return 0u;
+}
+static const ow_mixer_ops m176_mops = {
+    m176_mx_aux, m176_mx_info, m176_mx_ctrl, m176_mx_set
+};
+
+static void m176_init_state(ow_audio_state *s, uint8_t *abuf, uint8_t *dbuf,
+                            uint8_t *req, int32_t *dev, int32_t *vmin,
+                            int32_t *vmax, int32_t *vcur, int32_t *dlim)
+{
+    memset(abuf, 0, 0x26A4);
+    memset(dbuf, 0, 0x02A0);
+    memset(req, 0, 0xE0);
+    *dev = 0x1234;
+    *vmin = 0;
+    *vmax = 65535;
+    *vcur = 65535;
+    *dlim = 5000;
+    s->audio_base = abuf;
+    s->dgroup_52bbe0 = dbuf;
+    s->dist_52c6e4 = dlim;
+    s->snd_req_fa265c = req;
+    s->snd_dev = dev;
+    s->sfx_vol_min = vmin;
+    s->sfx_vol_max = vmax;
+    s->sfx_vol_cur = vcur;
+    s->cd_obj_va = 0x135631Cu;
+    s->mixer_obj_va = 0xA045ACu;
+    s->cd_music_obj_va = 0xA045B8u;
+}
+
+static void mission176_cases(void)
+{
+    static uint8_t abuf[0x26A4];
+    static uint8_t dbuf[0x02A0];
+    static uint8_t req[0xE0];
+    int32_t dev, vmin, vmax, vcur, dlim;
+    ow_audio_state st;
+
+    /* 1. music_cue_set (0x4B29F8) */
+    {
+        uint8_t cue[32], hdr[4];
+        static const uint32_t args[12] = {
+            2u, 0xEu, 1u, 2u, 3u, 0xFu, 4u, 5u, 6u, 0x11223344u, 7u, 5u
+        };
+        memset(cue, 0xAA, sizeof cue);
+        memset(hdr, 0xBB, sizeof hdr);
+        ow_music_cue_set(cue, hdr, 0x64u, args);
+        expect_i("cue176 hdr0", hdr[0], 0x0E);
+        expect_i("cue176 hdr1", hdr[1], 5);
+        expect_i("cue176 hdr2", hdr[2], 2);
+        expect_i("cue176 flag1c", cue[0x1C], 1);
+        expect_i("cue176 qm9", cue[0x09], 0);
+        expect_i("cue176 volbc", cue[0x0B] == 0x64 && cue[0x0C] == 0x64, 1);
+        expect_i("cue176 pos4", (int32_t)m172_t_rd32(cue, 0x04u), 0x11223344);
+        expect_i("cue176 d8a", cue[0x08] == 7 && cue[0x0A] == 5, 1);
+        expect_i("cue176 tmsf",
+                 cue[0x14] == 0xE && cue[0x15] == 1 && cue[0x16] == 2
+                 && cue[0x17] == 3 && cue[0x18] == 0xF && cue[0x19] == 4
+                 && cue[0x1A] == 5 && cue[0x1B] == 6, 1);
+    }
+
+    /* 2. QMixer wrappers (0x4D24E0..0x4D2D78) */
+    {
+        ow_qmixer_globals qg;
+        uint8_t dis = 0, shown = 0;
+        int32_t sess = 99, ch = 7, waves[4] = {10, 20, 30, 40};
+        memset(&qg, 0, sizeof qg);
+        qg.disabled = &dis; qg.session = &sess; qg.channel = &ch;
+        qg.error_shown = &shown;
+        m176_qm_setvol_calls = m176_qm_playex_calls = m176_qm_getpos_calls = 0;
+        m176_qm_flush_calls = m176_qm_stop_calls = 0;
+        m176_qm_last_params = (const int32_t *)&ch;
+        ow_qmix_music_play(waves, 2, 127, 42, &qg, &m176_qops, &m176_sops);
+        expect_i("qm176 play vol", m176_qm_last_vol, 32767);
+        expect_i("qm176 play wave", m176_qm_last_wave, 30);
+        expect_i("qm176 play null params", m176_qm_last_params == NULL, 1);
+        m176_qm_pos_a = 111; m176_qm_pos_b = 222;
+        expect_i("qm176 getpos b", ow_qmix_music_get_pos(&qg, &m176_qops, &m176_sops), 222);
+        ow_qmix_channel_set_vol(63, &qg, &m176_qops, &m176_sops);
+        expect_i("qm176 setvol", m176_qm_last_vol, (63 * 32767) / 127);
+        ow_qmix_channel_stop(1u, &qg, &m176_qops, &m176_sops);
+        expect_i("qm176 flush", m176_qm_flush_calls == 1 && m176_qm_last_flags == 0, 1);
+        ow_qmix_channel_stop(0u, &qg, &m176_qops, &m176_sops);
+        expect_i("qm176 stop 0x1000", m176_qm_stop_calls == 1 && m176_qm_last_flags == 0x1000, 1);
+        ow_qmix_ambient_play(waves, 1, 100, &qg, &m176_qops, &m176_sops);
+        expect_i("qm176 amb wave", m176_qm_last_wave, 20);
+    }
+
+    /* 3. CD / MCI / time_mark_us (0x4F8478..0x4F96B4, 0x4CC564) */
+    {
+        uint8_t cd[0x28];
+        uint32_t out = 0xDEADBEEFu;
+        ow_time_globals tg;
+        int32_t qf = 0;
+        double qsc = 1.0;
+        uint32_t base_us = 0u;
+
+        memset(cd, 0, sizeof cd);
+        expect_i("cd176 range closed", ow_cd_set_play_range(cd, 10u, 20u), 0);
+        m172_t_wr32(cd, 0x24u, 1u);
+        expect_i("cd176 range open", ow_cd_set_play_range(cd, 10u, 20u), 1);
+        expect_i("cd176 range fields",
+                 m172_t_rd32(cd, 0x10u) == 10u && m172_t_rd32(cd, 0x14u) == 20u
+                 && m172_t_rd32(cd, 0x04u) == 0xFFFFFFFFu, 1);
+
+        m176_mci_err = 5u; m176_mci_ret_val = 0x1234u;
+        expect_i("cd176 pos err", (int32_t)ow_cd_status_pos(cd, &out, &m176_cd_ops), 5);
+        expect_i("cd176 pos always writes", (int32_t)out, 0x1234);
+
+        out = 0xCAFEu; m176_mci_err = 5u; m176_mci_ret_val = 0x20Eu;
+        expect_i("cd176 mode err", (int32_t)ow_cd_status_mode(cd, &out, &m176_cd_ops), 5);
+        expect_i("cd176 mode preserves on err", (int32_t)out, 0xCAFE);
+        m176_mci_err = 0u;
+        expect_i("cd176 mode ok", (int32_t)ow_cd_status_mode(cd, &out, &m176_cd_ops), 0);
+        expect_i("cd176 mode writes on ok", (int32_t)out, 0x20E);
+
+        m176_reset();
+        (void)ow_cd_music_play(cd, 1u, 2u, &m176_sops);
+        expect_i("cd176 play calls",
+                 m176_call_n == 3 && m176_call_va[0] == 0x4F8478u
+                 && m176_call_va[1] == 0x4F86C4u && m176_call_d[1] == 2
+                 && m176_call_va[2] == 0x4CC564u, 1);
+        m176_reset();
+        (void)ow_cd_music_pause(cd, &m176_sops);
+        expect_i("cd176 pause", m176_call_n == 1 && m176_call_va[0] == 0x4F86C4u
+                 && m176_call_d[0] == 4, 1);
+        m176_reset();
+        (void)ow_cd_music_pos(cd, &out, &m176_sops);
+        expect_i("cd176 mpos", m176_call_n == 1 && m176_call_va[0] == 0x4F84F8u, 1);
+
+        tg.qpc_flag = &qf; tg.qpc_scale = &qsc;
+        m176_tgt_val = 77;
+        expect_i("tm176 mark ret", ow_time_mark_us(&tg, &base_us, &m176_tops), 77000);
+        expect_i("tm176 mark store", (int32_t)base_us, 77000);
+    }
+
+    /* 4. Win32 mixer helpers (0x4FF408, 0x4FF604, 0x4FFC50) */
+    {
+        uint8_t mx[16];
+        uint32_t p0[10], p1[10], p2[10], p3[10];
+        ow_mixer_preset_tables pt;
+        int32_t dcnt = 2;
+
+        memset(mx, 0, sizeof mx);
+        m172_t_wr32(mx, 4u, 1u);
+        m172_t_wr32(mx, 8u, 0u);
+        memset(p2, 0, sizeof p2);
+        m176_reset();
+        ow_mixer_set_cd_volume(mx, 0x4321u, &dcnt, p2, &m176_sops);
+        expect_i("mx176 cd vol",
+                 p2[2] == 0x4321u && p2[7] == 0x4321u
+                 && m176_call_n == 2 && m176_call_va[0] == 0x4FF604u
+                 && m176_call_d[0] == 2, 1);
+
+        m176_reset();
+        m176_aux_devs = 3u;
+        m176_mx_info_fail_first = 1;
+        m176_mx_ctrl_fail_on = 0;
+        m176_mx_info_calls = m176_mx_ctrl_calls = m176_mx_set_calls = 0;
+        ow_mixer_set_line_volume(mx, 0x1005u, 0x7777u, "CD", &m176_mops, &m176_sops);
+        expect_i("mx176 aux cd fallback",
+                 m176_mx_last_line_id == 0x101u && m176_mx_last_val[0] == 0x7777u
+                 && m176_mx_last_val[1] == 0x7777u, 1);
+
+        memset(p0, 0, sizeof p0); memset(p1, 0, sizeof p1); memset(p3, 0, sizeof p3);
+        p1[0] = 10u; p1[1] = 20u; p1[2] = 30u; p1[3] = 40u; p1[4] = 50u;
+        pt.presets[0] = p0; pt.presets[1] = p1; pt.presets[2] = p2; pt.presets[3] = p3;
+        m176_reset();
+        m176_mx_info_fail_first = 0;
+        m176_mx_ctrl_fail_on = 1; /* fail bass control -> clears mixer+4 and skips treble */
+        m176_mx_info_calls = m176_mx_ctrl_calls = m176_mx_set_calls = 0;
+        ow_mixer_apply_preset(mx, 1u, &pt, &m176_mops, &m176_sops);
+        expect_i("mx176 preset lines",
+                 m176_call_n == 3 && m176_call_d[0] == 4 && m176_call_b[0] == 10
+                 && m176_call_d[1] == 0x1005 && m176_call_b[1] == 30
+                 && m176_call_d[2] == 0x1008 && m176_call_b[2] == 20, 1);
+        expect_i("mx176 tone err clears +4",
+                 m172_t_rd32(mx, 4u) == 0u && m176_mx_ctrl_calls == 1
+                 && m176_mx_set_calls == 0, 1);
+    }
+
+    /* 5. Group D: entity_slot_426958, sound_closest2_vec3, sound_mission7_emitter */
+    {
+        int32_t pts[9] = { 500, 0, 0, 100, 0, 0, 300, 0, 0 };
+        int32_t listener[3] = { 0, 0, 0 };
+        int32_t oi[2], od[2];
+        ow_sound_mission7_globals g7;
+        int32_t m7pts[6] = { 900, 0, 0, 300, 0, 0 };
+        int32_t rad = 1;
+        uint8_t uw = 1u;
+
+        expect_i("ent176 stride",
+                 (int32_t)(ow_entity_slot_426958(3, m176_ent_table) - m176_ent_table),
+                 3 * 44);
+        m176_reset();
+        ow_sound_closest2_vec3(pts, 3, oi, od, listener, &m176_sops);
+        expect_i("c2_176 order",
+                 oi[0] == 1 && od[0] == 100 && oi[1] == 2 && od[1] == 300, 1);
+
+        g7.pts_52bd98 = m7pts; g7.radius_52cb34 = &rad;
+        g7.underwater_f8c2d1 = &uw; g7.snd_req_fa265c = req;
+        g7.snd_dev_135638c = &dev; dev = 1;
+        m176_reset();
+        ow_sound_mission7_emitter(0, &g7, &m176_sops);
+        expect_i("m7_176 boundary <=300 uw",
+                 m172_t_rd32(req, 0u) == 0x87u && m172_t_rd32(req, 0x0Cu) == 0x21u
+                 && m176_call_va[m176_call_n - 1] == 0x4AE6B4u, 1);
+        uw = 0u; m7pts[3] = 301;
+        m176_reset();
+        ow_sound_mission7_emitter(0, &g7, &m176_sops);
+        expect_i("m7_176 >300 stops",
+                 m176_call_va[m176_call_n - 1] == 0x4CD044u, 1);
+    }
+
+    /* 6. cd_track_play_segment + music_combat_check + music_track_switch + music_state_transition */
+    {
+        m176_init_state(&st, abuf, dbuf, req, &dev, &vmin, &vmax, &vcur, &dlim);
+        /* early exit for mission 0x12 with play count > 0 */
+        m172_t_wr16(abuf + (0xF8C096u - 0xF89C3Cu), 0u, 0x12u);
+        m172_t_wr32(abuf + (0xF89C44u - 0xF89C3Cu), 0u, 1u);
+        m176_reset();
+        ow_cd_track_play_segment(&st, &m176_sops);
+        expect_i("cdseg176 m12 early", m176_call_n, 0);
+
+        /* early exit for mission 6 && state 2 && count > 0 */
+        m172_t_wr16(abuf + (0xF8C096u - 0xF89C3Cu), 0u, 6u);
+        m172_t_wr32(abuf + (0xF8C1D4u - 0xF89C3Cu), 0u, 2u);
+        ow_cd_track_play_segment(&st, &m176_sops);
+        expect_i("cdseg176 m6s2 early", m176_call_n, 0);
+
+        /* active TMSF packing & m*60+s calculation */
+        m172_t_wr32(abuf + (0xF89C44u - 0xF89C3Cu), 0u, 0u);
+        m172_t_wr32(abuf + (0xF8C1F8u - 0xF89C3Cu), 0u, 2u);
+        m172_t_wr32(abuf + (0xF8C234u - 0xF89C3Cu), 0u, 0x3F01u);
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x0Bu) - 0xF89C3Cu] = 10u;
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x0Cu) - 0xF89C3Cu] = 5u;
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x14u) - 0xF89C3Cu] = 2u; /* track */
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x15u) - 0xF89C3Cu] = 1u; /* min */
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x16u) - 0xF89C3Cu] = 5u; /* sec */
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x18u) - 0xF89C3Cu] = 2u;
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x19u) - 0xF89C3Cu] = 3u;
+        abuf[(0xF8C09Cu + 2u * 0x20u + 0x1Au) - 0xF89C3Cu] = 10u;
+        m176_reset();
+        m176_cd_pos_val = 0x00050102u; /* t=2, m=1, s=5 */
+        m176_time_us = 123456;
+        ow_cd_track_play_segment(&st, &m176_sops);
+        expect_i("cdseg176 vol", m176_call_va[0] == 0x4FF408u && m176_call_d[0] == 50, 1);
+        expect_i("cdseg176 from_to",
+                 m176_call_va[2] == 0x4F966Cu && m176_call_d[2] == 0x00050102
+                 && m176_call_b[2] == 0x000A0302, 1);
+        expect_i("cdseg176 secs",
+                 m172_t_rd32(abuf + (0xF89C60u - 0xF89C3Cu), 0u) == 65u
+                 && m172_t_rd32(abuf + (0xF89C64u - 0xF89C3Cu), 0u) == 190u
+                 && m172_t_rd32(abuf + (0xF89C44u - 0xF89C3Cu), 0u) == 1u, 1);
+
+        /* music_combat_check */
+        m172_t_wr32(abuf + (0xF8C1F8u - 0xF89C3Cu), 0u, 1u);
+        m172_t_wr32(abuf + (0xF8C1ECu - 0xF89C3Cu), 0u, 0x2Du);
+        m172_t_wr32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u, 2u);
+        expect_i("cmb176 s1 hp45 dc2", ow_music_combat_check(&st), 1);
+        m172_t_wr32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u, 1u);
+        expect_i("cmb176 s1 hp45 dc1", ow_music_combat_check(&st), 0);
+
+        /* music_state_transition initial switch (cur == -1) */
+        m172_t_wr32(abuf + (0xF8C1D4u - 0xF89C3Cu), 0u, 0xFFFFFFFFu);
+        m176_reset();
+        ow_music_state_transition(3, &st, &m176_sops);
+        expect_i("mst176 init switch",
+                 m176_call_n >= 1 && m176_call_va[0] == 0x4B380Cu
+                 && m176_call_a[0] == 3
+                 && m172_t_rd32(abuf + (0xF8C028u - 0xF89C3Cu), 0u) == 0xFFFFFFFEu, 1);
+
+        /* music_track_switch to slot 0 stops old QMixer and clears timer */
+        m172_t_wr32(abuf + (0xF8C1D4u - 0xF89C3Cu), 0u, 2u);
+        m172_t_wr32(abuf + (0xF89C54u - 0xF89C3Cu), 0u, 999u);
+        m176_reset();
+        ow_music_track_switch(0, &st, &m176_sops);
+        expect_i("mts176 slot0",
+                 m172_t_rd32(abuf + (0xF8C1D4u - 0xF89C3Cu), 0u) == 0u
+                 && m172_t_rd32(abuf + (0xF89C54u - 0xF89C3Cu), 0u) == 0u
+                 && abuf[0xF8C02Cu - 0xF89C3Cu] == 1u, 1);
+    }
+
+    /* 7. music_mission_tick (0x4B5008) */
+    {
+        m176_init_state(&st, abuf, dbuf, req, &dev, &vmin, &vmax, &vcur, &dlim);
+        /* gate skipped when [0x52BC1D]==0 && id!=0x1A */
+        dbuf[0x52BC1Du - 0x52BBE0u] = 0u;
+        m172_t_wr16(abuf + (0xF8C096u - 0xF89C3Cu), 0u, 1u);
+        m172_t_wr32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u, 9u);
+        m176_reset();
+        ow_music_mission_tick(0, &st, &m176_sops);
+        expect_i("mmt176 gate skip",
+                 m176_call_n == 0
+                 && m172_t_rd32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u) == 9u, 1);
+
+        /* CD sting fires 0x5D/0x71/0x72, restores vol, resets counters & HP=100 */
+        dbuf[0x52BC1Du - 0x52BBE0u] = 1u;
+        dbuf[0x52BC1Cu - 0x52BBE0u] = 0xFFu; /* -1 -> uses [0xF8C234] */
+        m172_t_wr16(abuf + (0xF8C096u - 0xF89C3Cu), 0u, 1u);
+        m172_t_wr32(abuf + (0xF8C1D4u - 0xF89C3Cu), 0u, 2u);
+        m172_t_wr32(abuf + (0xF8C1F8u - 0xF89C3Cu), 0u, 2u);
+        m172_t_wr32(abuf + (0xF89C54u - 0xF89C3Cu), 0u, 1000000u);
+        m172_t_wr32(abuf + (0xF89C60u - 0xF89C3Cu), 0u, 50u);
+        m172_t_wr32(abuf + (0xF89C64u - 0xF89C3Cu), 0u, 60u);
+        m172_t_wr32(abuf + (0xF8C234u - 0xF89C3Cu), 0u, 12000u);
+        m172_t_wr32(abuf + (0xF8C1ECu - 0xF89C3Cu), 0u, 50u);
+        m172_t_wr32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u, 7u);
+        abuf[0xF8C098u - 0xF89C3Cu] = 1u;
+        vcur = 40000; vmin = 1000;
+        m176_reset();
+        m176_time_us = 11000000; /* +10s -> 60 >= 59 */
+        ow_music_mission_tick(0, &st, &m176_sops);
+        expect_i("mmt176 sting vol restored", vcur, 40000);
+        expect_i("mmt176 sting 3 plays + trans",
+                 m176_call_n == 6 && m176_call_va[2] == 0x4AE6B4u
+                 && m176_call_va[3] == 0x4AE6B4u && m176_call_va[4] == 0x4AE6B4u
+                 && m176_call_va[5] == 0x4B4A24u && m176_call_d[5] == 3, 1);
+        expect_i("mmt176 exit reset",
+                 m172_t_rd32(abuf + (0xF8C1DCu - 0xF89C3Cu), 0u) == 0u
+                 && m172_t_rd32(abuf + (0xF8C1ECu - 0xF89C3Cu), 0u) == 100u, 1);
+    }
+
+    /* 8. ambient_sound_tick (0x4B3BA0) */
+    {
+        m176_init_state(&st, abuf, dbuf, req, &dev, &vmin, &vmax, &vcur, &dlim);
+        m172_t_wr32(abuf + (0xF8C1D0u - 0xF89C3Cu), 0u, 0xFFFFFFFFu);
+        /* fallback when nothing active -> stop + [-1] */
+        m176_reset();
+        ow_ambient_sound_tick(&st, &m176_sops);
+        expect_i("amb176 fallback",
+                 m176_call_n == 1 && m176_call_va[0] == 0x4D2D78u
+                 && m172_t_rd32(abuf + (0xF8C1D0u - 0xF89C3Cu), 0u) == 0xFFFFFFFFu, 1);
+
+        /* slot 2 ignores [0xF8C098]==0 while slot 4 requires it */
+        abuf[0xF8C098u - 0xF89C3Cu] = 0u;
+        abuf[0xF8C1B4u - 0xF89C3Cu] = 1u;
+        abuf[0xF8C23Bu - 0xF89C3Cu] = 1u;
+        abuf[0xF8C19Cu - 0xF89C3Cu] = 1u;
+        abuf[0xF8C2D1u - 0xF89C3Cu] = 1u;
+        abuf[0xF8C195u - 0xF89C3Cu] = 127u;
+        abuf[0xF8C196u - 0xF89C3Cu] = 127u;
+        vcur = 65535;
+        m176_reset();
+        ow_ambient_sound_tick(&st, &m176_sops);
+        expect_i("amb176 slot2 ignores 0xF8C098==0",
+                 m172_t_rd32(abuf + (0xF8C1D0u - 0xF89C3Cu), 0u) == 2u
+                 && m176_call_va[1] == 0x4D2B3Cu && m176_call_d[1] == 2
+                 && m176_call_b[1] == 127, 1);
+
+        /* priority 4 > 0 > 1 > 3 > 5 > 2 when [0xF8C098]==1 */
+        abuf[0xF8C098u - 0xF89C3Cu] = 1u;
+        abuf[0xF8C1ADu - 0xF89C3Cu] = 64u;
+        abuf[0xF8C1AEu - 0xF89C3Cu] = 127u;
+        m176_reset();
+        ow_ambient_sound_tick(&st, &m176_sops);
+        expect_i("amb176 slot4 wins + scaling",
+                 m172_t_rd32(abuf + (0xF8C1D0u - 0xF89C3Cu), 0u) == 4u
+                 && m176_call_va[1] == 0x4D2B3Cu && m176_call_d[1] == 4
+                 && m176_call_b[1] == 64, 1);
+    }
+
+    /* 9. sound_event_loop (0x4AF288) */
+    {
+        m176_init_state(&st, abuf, dbuf, req, &dev, &vmin, &vmax, &vcur, &dlim);
+        m172_t_wr32(dbuf + (0x52BC14u - 0x52BBE0u), 0u, 0xFFFFFFFFu);
+        m172_t_wr32(dbuf + (0x52BC18u - 0x52BBE0u), 0u, 0xFFFFFFFFu);
+        /* mission 7 dispatches to 0x4B2740, plus [0xF8C25C]==1 plays 0x9C */
+        abuf[0xF89DFCu - 0xF89C3Cu] = 7u;
+        abuf[0xF8C25Cu - 0xF89C3Cu] = 1u;
+        m176_reset();
+        ow_sound_event_loop(0x55, &st, &m176_sops);
+        expect_i("sel176 m7 + 0x9C",
+                 m176_call_n == 2 && m176_call_va[0] == 0x4B2740u
+                 && m176_call_a[0] == 0x55 && m176_call_va[1] == 0x4AE6B4u
+                 && m172_t_rd32(req, 0u) == 0x9Cu, 1);
     }
 }

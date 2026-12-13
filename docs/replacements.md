@@ -6067,3 +6067,82 @@ Live: installs; motion loads are gameplay-gated.
       entries reached live during mission play, 807 total hooks
       installed and unresolved mission-active targets reduced from 8 to
       4.
+176. **Audio event, ambient and music loops (29 routines)** —
+    - [crt.c](../src/hook/crt.c) implements `crt_strstr` (`0x513A7C`),
+      matching Watcom's `strstr` contract (empty needle returns haystack;
+      otherwise returns first match or `NULL`).
+    - [mission.c](../src/hook/mission.c) implements the three
+      mission-active audio loops: `sound_event_loop` (`0x4AF288`),
+      walking the 50 `0x18`-byte emitter records at `0xF8BB54` and
+      mission-specific positional/event triggers across missions `7`,
+      `9`, `0x0B`, `0x10`, `0x18` and `0x19` plus the `0xF89C86` branch
+      (preserving the `0x0B` and `0x18` fallthrough into
+      `sound_stop_request` at `0x4CD044`, inline `0xF89C86` 7-point
+      closest-one selection over `0x52BE28` via `0x4C68B8`,
+      `entity_slot_426958` at `0x426958`, `sound_mission7_emitter` at
+      `0x4B2740`, `sound_play` at `0x4AE6B4`, `sound_request_reset` at
+      `0x4CD1D4` and `rand` at `0x4C65D9`); `ambient_sound_tick` (`0x4B3BA0`), stepping ambient
+      QMixer playback (`0x4D2B3C`, `0x4D2CAC`, `0x4D2D78`) across
+      mission ID `0xF8C094`, active slot `0xF8C1D0`, 12-byte slot table
+      `0xF8C17D`/`0xF8C17E`/`0xF8C1BA`, oscillation timer `0xF89C4C`,
+      distance attenuation against `0x52BBF0` via `0x4C68B8` and
+      priority/underwater flags `0xF8C2D1`..`0xF8C2D5`; and
+      `music_mission_tick` (`0x4B5008`), gating on `0x52BC1D`/`0xF8C096`,
+      checking CD segment stings via `0x4D03CC` and `0x4CC318`,
+      dispatching mission `0x00`..`0x1B` music rules through `0x4B4DFC`
+      and `0x4B4A24` (with dynamic cue updates into `0xF8A448`/`0xF8A46C`
+      and `0xF8B82C`/`0xF8B8B0`) and resetting per-frame counters
+      `0xF8C1DC`..`0xF8C1EC`.
+    - [mission.c](../src/hook/mission.c) also implements the eight music
+      and emitter helper callees: `entity_slot_426958` (`0x426958`,
+      indexing the 44-byte table at `0x647920`), `sound_closest2_vec3`
+      (`0x4B24D0`, `ret 4` stack arg, selecting the two nearest vectors
+      via `0x4C68B8`), `sound_mission7_emitter` (`0x4B2740`, calling
+      `0x4B24D0` on the 2-point table at `0x52BD98`, testing
+      `<= [0x52CB34] * 300` and writing `0xFA265C`), `music_cue_set` (`0x4B29F8`, `ret 48`,
+      copying 12 stack dwords into caller cue/header buffers),
+      `music_track_switch` (`0x4B380C`, updating `0xF8C1D4`/`0xF8C1D8`,
+      saving QMixer position via `0x4D2694`, stopping CD/QMixer music
+      via `0x4F8654`/`0x4F96A0`/`0x4D288C`, starting QMixer `0x4D24E0`
+      or CD `0x4F968C`/`0x4F96B4`/`0x4B5C9C` and setting CD volume via
+      `0x4FF408`/`0x47AC64`), `music_state_transition` (`0x4B4A24`,
+      stepping transition timer `0xF8C028` against `0xF8C1D4`, playing
+      stings via `0x4AE6B4`, calling `0x4B380C`, refreshing dirty volume
+      via `0x4D2770`/`0x4FF408`/`0x47AC64` and updating CD segment
+      bounds via `0x4CC318`/`0x4F96B4`), `music_combat_check`
+      (`0x4B4DFC`, evaluating `0xF8C1DC`/`0xF8C1E8`/`0xF8C1EC` against
+      `0xF8C1F8`/`0xF8C1D4`/`0xF8C1D8`) and `cd_track_play_segment`
+      (`0x4B5C9C`, packing `MCI_MAKE_TMSF` from `0xF8C09C` cues into
+      `0x4F966C`).
+    - [mission.c](../src/hook/mission.c) closes all seventeen QMixer,
+      CD-MCI, timer and Windows mixer callees: `time_mark_us`
+      (`0x4CC564`, sampling `time_now_us` via game IAT `0x14106A8`
+      `QueryPerformanceCounter` and storing `0xF8FFF8`),
+      `qmix_music_play` (`0x4D24E0`), `qmix_music_get_pos` (`0x4D2694`),
+      `qmix_music_set_vol` (`0x4D2770`), `qmix_music_stop` (`0x4D288C`),
+      `qmix_ambient_play` (`0x4D2B3C`), `qmix_ambient_set_vol`
+      (`0x4D2CAC`), `qmix_ambient_stop` (`0x4D2D78`, using `0x141091C`,
+      `0x1410928`, `0x141092C`, `0x1410930`, `0x1410948`, `0x1410970`,
+      `0x1410978` and `0x5023B0`), `cd_set_play_range` (`0x4F8478`),
+      `cd_status_pos` (`0x4F84F8`), `cd_status_mode` (`0x4F8654`, via
+      `0x1410540` `mciSendCommandA`), `cd_music_play` (`0x4F966C`, via
+      `0x4F8478`/`0x4F86C4`/`0x4CC564`), `cd_music_pause` (`0x4F968C`,
+      via `0x4F86C4`), `cd_music_pos` (`0x4F96B4`, forwarding to
+      `0x4F84F8`), `mixer_set_cd_volume` (`0x4FF408`, updating CD volume
+      slots at `0x52D4F4`+`8` across `0x13FAFAC` devices and calling
+      `0x4FF604`), `mixer_apply_preset` (`0x4FF604`, reading presets
+      `0..3` from `0x13FAF70`, `0x52D4B8`, `0x52D4F4` and `0x52D530`,
+      applying master/CD/wave lines via `0x4FFC50` plus bass and treble
+      tone controls) and `mixer_set_line_volume` (`0x4FFC50`,
+      using `0x1410524`, `0x1410550`, `0x1410554`, `0x141055C` and
+      `"CD"` at `0x524CDB` with `0x513A7C`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 27 entries, a
+      tail-jump thunk (`ret 4`) for `sound_closest2_vec3` (`0x4B24D0`)
+      and a custom `ret 48` thunk for `music_cue_set` (`0x4B29F8`).
+      [CRT](../src/hook/test_crt.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 29
+      entries. [Native comparisons](handoff.md#batch-176-comparisons)
+      matched all 232 cases (8 per entry) on both Mik01 walks, with 17
+      entries reached live on Software and 18 on Direct3D, 836 total
+      hooks installed and unresolved mission-active targets reduced from
+      4 to 1 (`0x433F70`).

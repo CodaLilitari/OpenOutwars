@@ -551,6 +551,35 @@
         extern ow_hud_draw_inner_win32 : proc
         extern ow_hud_prepare_inner_win32 : proc
         extern ow_hud_stat_update_win32 : proc
+        extern ow_entity_slot_426958_win32 : proc
+        extern ow_sound_event_loop_win32 : proc
+        extern ow_sound_closest2_vec3_win32 : proc
+        extern ow_sound_mission7_emitter_win32 : proc
+        extern ow_music_cue_set_win32 : proc
+        extern ow_music_track_switch_win32 : proc
+        extern ow_ambient_sound_tick_win32 : proc
+        extern ow_music_state_transition_win32 : proc
+        extern ow_music_combat_check_win32 : proc
+        extern ow_music_mission_tick_win32 : proc
+        extern ow_cd_track_play_segment_win32 : proc
+        extern ow_time_mark_us_win32 : proc
+        extern ow_qmix_music_play_win32 : proc
+        extern ow_qmix_music_get_pos_win32 : proc
+        extern ow_qmix_music_set_vol_win32 : proc
+        extern ow_qmix_music_stop_win32 : proc
+        extern ow_qmix_ambient_play_win32 : proc
+        extern ow_qmix_ambient_set_vol_win32 : proc
+        extern ow_qmix_ambient_stop_win32 : proc
+        extern ow_cd_set_play_range_win32 : proc
+        extern ow_cd_status_pos_win32 : proc
+        extern ow_cd_status_mode_win32 : proc
+        extern ow_cd_music_play_win32 : proc
+        extern ow_cd_music_pause_win32 : proc
+        extern ow_cd_music_pos_win32 : proc
+        extern ow_mixer_set_cd_volume_win32 : proc
+        extern ow_mixer_apply_preset_win32 : proc
+        extern ow_mixer_set_line_volume_win32 : proc
+        extern ow_crt_strstr_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4619,6 +4648,52 @@ endm
         reg_thunk ow_hook_hud_draw_inner_, ow_hud_draw_inner_win32
         reg_thunk ow_hook_hud_prepare_inner_, ow_hud_prepare_inner_win32
         reg_thunk ow_hook_hud_stat_update_, ow_hud_stat_update_win32
+        reg_thunk ow_hook_entity_slot_426958_, ow_entity_slot_426958_win32
+        reg_thunk ow_hook_sound_event_loop_, ow_sound_event_loop_win32
+        reg_thunk ow_hook_sound_mission7_emitter_, ow_sound_mission7_emitter_win32
+        reg_thunk ow_hook_music_track_switch_, ow_music_track_switch_win32
+        reg_thunk ow_hook_ambient_sound_tick_, ow_ambient_sound_tick_win32
+        reg_thunk ow_hook_music_state_transition_, ow_music_state_transition_win32
+        reg_thunk ow_hook_music_combat_check_, ow_music_combat_check_win32
+        reg_thunk ow_hook_music_mission_tick_, ow_music_mission_tick_win32
+        reg_thunk ow_hook_cd_track_play_segment_, ow_cd_track_play_segment_win32
+        reg_thunk ow_hook_time_mark_us_, ow_time_mark_us_win32
+        reg_thunk ow_hook_qmix_music_play_, ow_qmix_music_play_win32
+        reg_thunk ow_hook_qmix_music_get_pos_, ow_qmix_music_get_pos_win32
+        reg_thunk ow_hook_qmix_music_set_vol_, ow_qmix_music_set_vol_win32
+        reg_thunk ow_hook_qmix_music_stop_, ow_qmix_music_stop_win32
+        reg_thunk ow_hook_qmix_ambient_play_, ow_qmix_ambient_play_win32
+        reg_thunk ow_hook_qmix_ambient_set_vol_, ow_qmix_ambient_set_vol_win32
+        reg_thunk ow_hook_qmix_ambient_stop_, ow_qmix_ambient_stop_win32
+        reg_thunk ow_hook_cd_set_play_range_, ow_cd_set_play_range_win32
+        reg_thunk ow_hook_cd_status_pos_, ow_cd_status_pos_win32
+        reg_thunk ow_hook_cd_status_mode_, ow_cd_status_mode_win32
+        reg_thunk ow_hook_cd_music_play_, ow_cd_music_play_win32
+        reg_thunk ow_hook_cd_music_pause_, ow_cd_music_pause_win32
+        reg_thunk ow_hook_cd_music_pos_, ow_cd_music_pos_win32
+        reg_thunk ow_hook_mixer_set_cd_volume_, ow_mixer_set_cd_volume_win32
+        reg_thunk ow_hook_mixer_apply_preset_, ow_mixer_apply_preset_win32
+        reg_thunk ow_hook_mixer_set_line_volume_, ow_mixer_set_line_volume_win32
+        reg_thunk ow_hook_crt_strstr_, ow_crt_strstr_win32
+
+        public ow_hook_sound_closest2_vec3_
+ow_hook_sound_closest2_vec3_ proc near
+        jmp     ow_sound_closest2_vec3_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_sound_closest2_vec3_ endp
+
+        public ow_hook_music_cue_set_
+ow_hook_music_cue_set_ proc near
+        push    edx
+        push    ecx
+        push    esi
+        lea     esi, [esp+10h]       ; 3 saves (12) + retaddr (4) -> &s[0]
+        push    esi                  ; 5th __watcall arg (popped by ret 4)
+        call    ow_music_cue_set_win32
+        pop     esi
+        pop     ecx
+        pop     edx
+        ret     30h                  ; pop 12 caller stack dwords (0x30)
+ow_hook_music_cue_set_ endp
 
         public ow_hook_hud_blip_shape_draw_
 ow_hook_hud_blip_shape_draw_ proc near

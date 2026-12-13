@@ -663,6 +663,35 @@ extern void ow_hook_hud_finish_inner(void);
 extern void ow_hook_hud_draw_inner(void);
 extern void ow_hook_hud_prepare_inner(void);
 extern void ow_hook_hud_stat_update(void);
+extern void ow_hook_entity_slot_426958(void);
+extern void ow_hook_sound_event_loop(void);
+extern void ow_hook_sound_closest2_vec3(void);
+extern void ow_hook_sound_mission7_emitter(void);
+extern void ow_hook_music_cue_set(void);
+extern void ow_hook_music_track_switch(void);
+extern void ow_hook_ambient_sound_tick(void);
+extern void ow_hook_music_state_transition(void);
+extern void ow_hook_music_combat_check(void);
+extern void ow_hook_music_mission_tick(void);
+extern void ow_hook_cd_track_play_segment(void);
+extern void ow_hook_time_mark_us(void);
+extern void ow_hook_qmix_music_play(void);
+extern void ow_hook_qmix_music_get_pos(void);
+extern void ow_hook_qmix_music_set_vol(void);
+extern void ow_hook_qmix_music_stop(void);
+extern void ow_hook_qmix_ambient_play(void);
+extern void ow_hook_qmix_ambient_set_vol(void);
+extern void ow_hook_qmix_ambient_stop(void);
+extern void ow_hook_cd_set_play_range(void);
+extern void ow_hook_cd_status_pos(void);
+extern void ow_hook_cd_status_mode(void);
+extern void ow_hook_cd_music_play(void);
+extern void ow_hook_cd_music_pause(void);
+extern void ow_hook_cd_music_pos(void);
+extern void ow_hook_mixer_set_cd_volume(void);
+extern void ow_hook_mixer_apply_preset(void);
+extern void ow_hook_mixer_set_line_volume(void);
+extern void ow_hook_crt_strstr(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -7526,14 +7555,15 @@ uint8_t * __watcall ow_nuke_create_4e7138_win32(const int32_t *pos_a, const int3
                                  &ow_game_sound_ops);
 }
 
-extern ow_bool OW_STD QueryPerformanceCounter(int64_t *count);
-
+typedef ow_bool (OW_STD *ow_qpc_fn)(int64_t *count);
 typedef uint32_t (OW_STD *ow_time_get_time_fn)(void);
 
 static int32_t win_query_counter(int32_t *lo, int32_t *hi)
 {
     int64_t count = 0;
-    int32_t ok = (int32_t)QueryPerformanceCounter(&count);
+    /* the game's own KERNEL32 QueryPerformanceCounter import slot */
+    int32_t ok = (int32_t)(*(ow_qpc_fn *)va(ow_exe_base,
+                                            0x014106A8u))(&count);
     *lo = (int32_t)(uint32_t)count;
     *hi = (int32_t)(uint32_t)((uint64_t)count >> 32);
     return ok;
@@ -9099,12 +9129,17 @@ static int32_t game_qmix_flush(int32_t s, int32_t c, int32_t a3)
     return (*(ow_qmix_i3_fn *)va(ow_exe_base, 0x0141091Cu))(
         s, c, a3);
 }
+static int32_t game_qmix_stop(int32_t s, int32_t c, int32_t flags)
+{
+    return (*(ow_qmix_i3_fn *)va(ow_exe_base, 0x01410978u))(
+        s, c, flags);
+}
 
 static const ow_qmixer_ops ow_game_qmixer_ops = {
     game_qmix_enable, game_qmix_free_wave, game_qmix_error_text,
     game_qmix_last_error, game_qmix_is_done, game_qmix_set_polar,
     game_qmix_get_pos, game_qmix_set_volume, game_qmix_play_ex,
-    game_qmix_flush
+    game_qmix_flush, game_qmix_stop
 };
 
 /* 0x4D0BAC, 0x4D1448 and 0x4D1870 pop 0x34 bytes. Occupy the
@@ -11643,6 +11678,359 @@ void __watcall ow_hud_stat_update_win32(uint8_t *hud, int32_t kind,
 {
     ow_hud_stat_update(hud, kind, val, sel, game_lstrcpy_172,
                        &ow_game_sound_ops);
+}
+
+/* batch 176: all 3 audio loops + transitive closure (29 hooks). */
+typedef uint32_t (OW_STD *ow_aux_num_devs_fn)(void);
+typedef uint32_t (OW_STD *ow_mixer_api_fn)(uint32_t, void *, uint32_t);
+
+static uint32_t game_aux_get_num_devs(void)
+{
+    return (*(ow_aux_num_devs_fn *)va(ow_exe_base, 0x01410524u))();
+}
+static uint32_t game_mixer_get_line_info(uint32_t obj, void *mxl, uint32_t flags)
+{
+    return (*(ow_mixer_api_fn *)va(ow_exe_base, 0x01410554u))(obj, mxl, flags);
+}
+static uint32_t game_mixer_get_line_controls(uint32_t obj, void *mxlc, uint32_t flags)
+{
+    return (*(ow_mixer_api_fn *)va(ow_exe_base, 0x01410550u))(obj, mxlc, flags);
+}
+static uint32_t game_mixer_set_control_details(uint32_t obj, void *mcd, uint32_t flags)
+{
+    return (*(ow_mixer_api_fn *)va(ow_exe_base, 0x0141055Cu))(obj, mcd, flags);
+}
+
+static const ow_mixer_ops ow_game_mixer_ops = {
+    game_aux_get_num_devs,
+    game_mixer_get_line_info,
+    game_mixer_get_line_controls,
+    game_mixer_set_control_details
+};
+
+static void game_audio_state_fill(ow_audio_state *s)
+{
+    s->audio_base = (uint8_t *)va(ow_exe_base, 0x00F89C3Cu);
+    s->dgroup_52bbe0 = (uint8_t *)va(ow_exe_base, 0x0052BBE0u);
+    s->dist_52c6e4 = (const int32_t *)va(ow_exe_base, 0x0052C6E4u);
+    s->snd_req_fa265c = (uint8_t *)va(ow_exe_base, 0x00FA265Cu);
+    s->snd_dev = (const int32_t *)va(ow_exe_base, 0x0135638Cu);
+    s->sfx_vol_min = (const int32_t *)va(ow_exe_base, 0x013FAFCCu);
+    s->sfx_vol_max = (const int32_t *)va(ow_exe_base, 0x013FAFD0u);
+    s->sfx_vol_cur = (int32_t *)va(ow_exe_base, 0x013FAFDCu);
+    s->cd_obj_va = (uint32_t)(uintptr_t)va(ow_exe_base, 0x0135631Cu);
+    s->mixer_obj_va = (uint32_t)(uintptr_t)va(ow_exe_base, 0x00A045ACu);
+    s->cd_music_obj_va = (uint32_t)(uintptr_t)va(ow_exe_base, 0x00A045B8u);
+}
+
+uint8_t * __watcall ow_entity_slot_426958_win32(int32_t idx);
+#pragma aux ow_entity_slot_426958_win32 "*"
+uint8_t * __watcall ow_entity_slot_426958_win32(int32_t idx)
+{
+    return ow_entity_slot_426958(idx, (uint8_t *)va(ow_exe_base, 0x00647920u));
+}
+
+void __watcall ow_sound_event_loop_win32(int32_t this_obj);
+#pragma aux ow_sound_event_loop_win32 "*"
+void __watcall ow_sound_event_loop_win32(int32_t this_obj)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    ow_sound_event_loop(this_obj, &s, &ow_game_sound_ops);
+}
+
+void __watcall ow_sound_closest2_vec3_win32(int32_t unused_eax,
+                                            const int32_t *pts,
+                                            int32_t count,
+                                            int32_t *out_idx,
+                                            int32_t *out_dist);
+#pragma aux ow_sound_closest2_vec3_win32 "*"
+void __watcall ow_sound_closest2_vec3_win32(int32_t unused_eax,
+                                            const int32_t *pts,
+                                            int32_t count,
+                                            int32_t *out_idx,
+                                            int32_t *out_dist)
+{
+    (void)unused_eax;
+    ow_sound_closest2_vec3(pts, count, out_idx, out_dist,
+                           (const int32_t *)va(ow_exe_base, 0x00F8C2B8u),
+                           &ow_game_sound_ops);
+}
+
+void __watcall ow_sound_mission7_emitter_win32(int32_t this_obj);
+#pragma aux ow_sound_mission7_emitter_win32 "*"
+void __watcall ow_sound_mission7_emitter_win32(int32_t this_obj)
+{
+    ow_sound_mission7_globals g;
+    g.pts_52bd98 = (const int32_t *)va(ow_exe_base, 0x0052BD98u);
+    g.radius_52cb34 = (const int32_t *)va(ow_exe_base, 0x0052CB34u);
+    g.underwater_f8c2d1 = (const uint8_t *)va(ow_exe_base, 0x00F8C2D1u);
+    g.snd_req_fa265c = (uint8_t *)va(ow_exe_base, 0x00FA265Cu);
+    g.snd_dev_135638c = (const int32_t *)va(ow_exe_base, 0x0135638Cu);
+    ow_sound_mission7_emitter(this_obj, &g, &ow_game_sound_ops);
+}
+
+void __watcall ow_music_cue_set_win32(int32_t unused_eax, uint8_t *cue,
+                                      uint8_t *hdr, int32_t vol,
+                                      const uint32_t *s);
+#pragma aux ow_music_cue_set_win32 "*"
+void __watcall ow_music_cue_set_win32(int32_t unused_eax, uint8_t *cue,
+                                      uint8_t *hdr, int32_t vol,
+                                      const uint32_t *s)
+{
+    (void)unused_eax;
+    ow_music_cue_set(cue, hdr, (uint8_t)vol, s);
+}
+
+void __watcall ow_music_track_switch_win32(int32_t slot);
+#pragma aux ow_music_track_switch_win32 "*"
+void __watcall ow_music_track_switch_win32(int32_t slot)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    ow_music_track_switch((int8_t)slot, &s, &ow_game_sound_ops);
+}
+
+void __watcall ow_ambient_sound_tick_win32(void);
+#pragma aux ow_ambient_sound_tick_win32 "*"
+void __watcall ow_ambient_sound_tick_win32(void)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    ow_ambient_sound_tick(&s, &ow_game_sound_ops);
+}
+
+void __watcall ow_music_state_transition_win32(int32_t unused_eax,
+                                               int32_t target);
+#pragma aux ow_music_state_transition_win32 "*"
+void __watcall ow_music_state_transition_win32(int32_t unused_eax,
+                                               int32_t target)
+{
+    ow_audio_state s;
+    (void)unused_eax;
+    game_audio_state_fill(&s);
+    ow_music_state_transition((int8_t)target, &s, &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_music_combat_check_win32(int32_t eax_in);
+#pragma aux ow_music_combat_check_win32 "*"
+int32_t __watcall ow_music_combat_check_win32(int32_t eax_in)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    return (int32_t)(((uint32_t)eax_in & 0xFFFFFF00u)
+                     | (uint32_t)ow_music_combat_check(&s));
+}
+
+void __watcall ow_music_mission_tick_win32(int32_t this_obj);
+#pragma aux ow_music_mission_tick_win32 "*"
+void __watcall ow_music_mission_tick_win32(int32_t this_obj)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    ow_music_mission_tick(this_obj, &s, &ow_game_sound_ops);
+}
+
+void __watcall ow_cd_track_play_segment_win32(void);
+#pragma aux ow_cd_track_play_segment_win32 "*"
+void __watcall ow_cd_track_play_segment_win32(void)
+{
+    ow_audio_state s;
+    game_audio_state_fill(&s);
+    ow_cd_track_play_segment(&s, &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_time_mark_us_win32(void);
+#pragma aux ow_time_mark_us_win32 "*"
+int32_t __watcall ow_time_mark_us_win32(void)
+{
+    ow_time_globals g;
+    g.qpc_flag = (int32_t *)va(ow_exe_base, 0x00F9000Cu);
+    g.qpc_scale = (const double *)va(ow_exe_base, 0x00F90004u);
+    return ow_time_mark_us(&g, (uint32_t *)va(ow_exe_base, 0x00F8FFF8u),
+                           &ow_game_time_ops);
+}
+
+void __watcall ow_qmix_music_play_win32(const int32_t *dev, int32_t slot,
+                                        int32_t vol, int32_t pos);
+#pragma aux ow_qmix_music_play_win32 "*"
+void __watcall ow_qmix_music_play_win32(const int32_t *dev, int32_t slot,
+                                        int32_t vol, int32_t pos)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38BCu);
+    ow_qmix_music_play(dev, slot, vol, pos, &g,
+                       &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_qmix_music_get_pos_win32(void);
+#pragma aux ow_qmix_music_get_pos_win32 "*"
+int32_t __watcall ow_qmix_music_get_pos_win32(void)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38BCu);
+    return ow_qmix_music_get_pos(&g, &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_qmix_music_set_vol_win32(int32_t unused_eax, int32_t vol);
+#pragma aux ow_qmix_music_set_vol_win32 "*"
+void __watcall ow_qmix_music_set_vol_win32(int32_t unused_eax, int32_t vol)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38BCu);
+    ow_qmix_channel_set_vol(vol, &g, &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_qmix_music_stop_win32(int32_t unused_eax, int32_t flush);
+#pragma aux ow_qmix_music_stop_win32 "*"
+void __watcall ow_qmix_music_stop_win32(int32_t unused_eax, int32_t flush)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38BCu);
+    ow_qmix_channel_stop((uint8_t)flush, &g,
+                         &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_qmix_ambient_play_win32(const uint8_t *dev, int32_t slot,
+                                          int32_t vol);
+#pragma aux ow_qmix_ambient_play_win32 "*"
+void __watcall ow_qmix_ambient_play_win32(const uint8_t *dev, int32_t slot,
+                                          int32_t vol)
+{
+    ow_qmixer_globals g;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38C0u);
+    ow_qmix_ambient_play((const int32_t *)(dev + 0x20u), slot, vol, &g,
+                         &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_qmix_ambient_set_vol_win32(int32_t unused_eax, int32_t vol);
+#pragma aux ow_qmix_ambient_set_vol_win32 "*"
+void __watcall ow_qmix_ambient_set_vol_win32(int32_t unused_eax, int32_t vol)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38C0u);
+    ow_qmix_channel_set_vol(vol, &g, &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_qmix_ambient_stop_win32(int32_t unused_eax, int32_t flush);
+#pragma aux ow_qmix_ambient_stop_win32 "*"
+void __watcall ow_qmix_ambient_stop_win32(int32_t unused_eax, int32_t flush)
+{
+    ow_qmixer_globals g;
+    (void)unused_eax;
+    ow_qmixer_globals_fill(&g);
+    g.channel = (const int32_t *)va(ow_exe_base, 0x00FA38C0u);
+    ow_qmix_channel_stop((uint8_t)flush, &g,
+                         &ow_game_qmixer_ops, &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_cd_set_play_range_win32(uint8_t *cd_obj,
+                                             uint32_t from, uint32_t to);
+#pragma aux ow_cd_set_play_range_win32 "*"
+int32_t __watcall ow_cd_set_play_range_win32(uint8_t *cd_obj,
+                                             uint32_t from, uint32_t to)
+{
+    return ow_cd_set_play_range(cd_obj, from, to);
+}
+
+uint32_t __watcall ow_cd_status_pos_win32(const uint8_t *cd_obj,
+                                          uint32_t *out_pos);
+#pragma aux ow_cd_status_pos_win32 "*"
+uint32_t __watcall ow_cd_status_pos_win32(const uint8_t *cd_obj,
+                                          uint32_t *out_pos)
+{
+    return ow_cd_status_pos(cd_obj, out_pos, &ow_game_cd_audio_ops);
+}
+
+uint32_t __watcall ow_cd_status_mode_win32(const uint8_t *cd_obj,
+                                           uint32_t *out_mode);
+#pragma aux ow_cd_status_mode_win32 "*"
+uint32_t __watcall ow_cd_status_mode_win32(const uint8_t *cd_obj,
+                                           uint32_t *out_mode)
+{
+    return ow_cd_status_mode(cd_obj, out_mode, &ow_game_cd_audio_ops);
+}
+
+int32_t __watcall ow_cd_music_play_win32(int32_t unused_eax,
+                                         uint32_t from, uint32_t to);
+#pragma aux ow_cd_music_play_win32 "*"
+int32_t __watcall ow_cd_music_play_win32(int32_t unused_eax,
+                                         uint32_t from, uint32_t to)
+{
+    (void)unused_eax;
+    return ow_cd_music_play((uint8_t *)va(ow_exe_base, 0x0135631Cu),
+                            from, to, &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_cd_music_pause_win32(void);
+#pragma aux ow_cd_music_pause_win32 "*"
+int32_t __watcall ow_cd_music_pause_win32(void)
+{
+    return ow_cd_music_pause((uint8_t *)va(ow_exe_base, 0x0135631Cu),
+                             &ow_game_sound_ops);
+}
+
+int32_t __watcall ow_cd_music_pos_win32(int32_t unused_eax, uint32_t *out_pos);
+#pragma aux ow_cd_music_pos_win32 "*"
+int32_t __watcall ow_cd_music_pos_win32(int32_t unused_eax, uint32_t *out_pos)
+{
+    (void)unused_eax;
+    return ow_cd_music_pos((uint8_t *)va(ow_exe_base, 0x0135631Cu),
+                           out_pos, &ow_game_sound_ops);
+}
+
+void __watcall ow_mixer_set_cd_volume_win32(uint8_t *mixer, uint32_t vol);
+#pragma aux ow_mixer_set_cd_volume_win32 "*"
+void __watcall ow_mixer_set_cd_volume_win32(uint8_t *mixer, uint32_t vol)
+{
+    ow_mixer_set_cd_volume(mixer, vol,
+                           (const int32_t *)va(ow_exe_base, 0x013FAFACu),
+                           (uint32_t *)va(ow_exe_base, 0x0052D4F4u),
+                           &ow_game_sound_ops);
+}
+
+void __watcall ow_mixer_apply_preset_win32(uint8_t *mixer, uint32_t preset);
+#pragma aux ow_mixer_apply_preset_win32 "*"
+void __watcall ow_mixer_apply_preset_win32(uint8_t *mixer, uint32_t preset)
+{
+    ow_mixer_preset_tables t;
+    t.presets[0] = (uint32_t *)va(ow_exe_base, 0x013FAF70u);
+    t.presets[1] = (uint32_t *)va(ow_exe_base, 0x0052D4B8u);
+    t.presets[2] = (uint32_t *)va(ow_exe_base, 0x0052D4F4u);
+    t.presets[3] = (uint32_t *)va(ow_exe_base, 0x0052D530u);
+    ow_mixer_apply_preset(mixer, preset, &t,
+                          &ow_game_mixer_ops, &ow_game_sound_ops);
+}
+
+void __watcall ow_mixer_set_line_volume_win32(uint8_t *mixer,
+                                              uint32_t comp_type,
+                                              uint32_t vol);
+#pragma aux ow_mixer_set_line_volume_win32 "*"
+void __watcall ow_mixer_set_line_volume_win32(uint8_t *mixer,
+                                              uint32_t comp_type,
+                                              uint32_t vol)
+{
+    ow_mixer_set_line_volume(mixer, comp_type, vol,
+                             (const char *)va(ow_exe_base, 0x00524CDBu),
+                             &ow_game_mixer_ops, &ow_game_sound_ops);
+}
+
+const char * __watcall ow_crt_strstr_win32(const char *haystack,
+                                           const char *needle);
+#pragma aux ow_crt_strstr_win32 "*"
+const char * __watcall ow_crt_strstr_win32(const char *haystack,
+                                           const char *needle)
+{
+    return ow_crt_strstr(haystack, needle);
 }
 
 /* batch 125: sine helper + lightning sweep */
@@ -15170,6 +15558,64 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_text_set_fg_rgb, NULL, "text_set_fg_rgb"},
             {0x004ED8C0u, {0x89, 0x58, 0x10, 0x89, 0x48, 0x14}, 6, -1,
              (const void *)ow_hook_text_set_bg_rgb, NULL, "text_set_bg_rgb"},
+            {0x00426958u, {0x52, 0x89, 0xC2, 0xC1, 0xE0, 0x02}, 6, -1,
+             (const void *)ow_hook_entity_slot_426958, NULL, "entity_slot_426958"},
+            {0x004AF288u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_sound_event_loop, NULL, "sound_event_loop"},
+            {0x004B24D0u, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x38}, 6, -1,
+             (const void *)ow_hook_sound_closest2_vec3, NULL, "sound_closest2_vec3"},
+            {0x004B2740u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_sound_mission7_emitter, NULL, "sound_mission7_emitter"},
+            {0x004B29F8u, {0x8B, 0x44, 0x24, 0x08, 0x88, 0x03}, 6, -1,
+             (const void *)ow_hook_music_cue_set, NULL, "music_cue_set"},
+            {0x004B380Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_music_track_switch, NULL, "music_track_switch"},
+            {0x004B3BA0u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_ambient_sound_tick, NULL, "ambient_sound_tick"},
+            {0x004B4A24u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_music_state_transition, NULL, "music_state_transition"},
+            {0x004B4DFCu, {0x53, 0x51, 0x52, 0x56, 0x8B, 0x15, 0xDC, 0xC1, 0xF8, 0x00}, 10, -1,
+             (const void *)ow_hook_music_combat_check, NULL, "music_combat_check"},
+            {0x004B5008u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_music_mission_tick, NULL, "music_mission_tick"},
+            {0x004B5C9Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_cd_track_play_segment, NULL, "cd_track_play_segment"},
+            {0x004CC564u, {0x53, 0x51, 0x52, 0x55, 0x89, 0xE5}, 6, -1,
+             (const void *)ow_hook_time_mark_us, NULL, "time_mark_us"},
+            {0x004D24E0u, {0x56, 0x57, 0x55, 0x81, 0xEC, 0x24, 0x02, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_qmix_music_play, NULL, "qmix_music_play"},
+            {0x004D2694u, {0x53, 0x51, 0x52, 0x56, 0x81, 0xEC, 0x08, 0x01, 0x00, 0x00}, 10, -1,
+             (const void *)ow_hook_qmix_music_get_pos, NULL, "qmix_music_get_pos"},
+            {0x004D2770u, {0x53, 0x51, 0x56, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_qmix_music_set_vol, NULL, "qmix_music_set_vol"},
+            {0x004D288Cu, {0x53, 0x51, 0x57, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_qmix_music_stop, NULL, "qmix_music_stop"},
+            {0x004D2B3Cu, {0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00}, 10, -1,
+             (const void *)ow_hook_qmix_ambient_play, NULL, "qmix_ambient_play"},
+            {0x004D2CACu, {0x53, 0x51, 0x56, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_qmix_ambient_set_vol, NULL, "qmix_ambient_set_vol"},
+            {0x004D2D78u, {0x53, 0x51, 0x57, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_qmix_ambient_stop, NULL, "qmix_ambient_stop"},
+            {0x004F8478u, {0x83, 0x78, 0x24, 0x00, 0x75, 0x03}, 6, -1,
+             (const void *)ow_hook_cd_set_play_range, NULL, "cd_set_play_range"},
+            {0x004F84F8u, {0x53, 0x51, 0x56, 0x83, 0xEC, 0x10}, 6, -1,
+             (const void *)ow_hook_cd_status_pos, NULL, "cd_status_pos"},
+            {0x004F8654u, {0x53, 0x51, 0x56, 0x83, 0xEC, 0x10}, 6, -1,
+             (const void *)ow_hook_cd_status_mode, NULL, "cd_status_mode"},
+            {0x004F966Cu, {0xB8, 0x1C, 0x63, 0x35, 0x01}, 5, -1,
+             (const void *)ow_hook_cd_music_play, NULL, "cd_music_play"},
+            {0x004F968Cu, {0x52, 0xBA, 0x04, 0x00, 0x00, 0x00}, 6, -1,
+             (const void *)ow_hook_cd_music_pause, NULL, "cd_music_pause"},
+            {0x004F96B4u, {0xB8, 0x1C, 0x63, 0x35, 0x01}, 5, -1,
+             (const void *)ow_hook_cd_music_pos, NULL, "cd_music_pos"},
+            {0x004FF408u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_mixer_set_cd_volume, NULL, "mixer_set_cd_volume"},
+            {0x004FF604u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_mixer_apply_preset, NULL, "mixer_apply_preset"},
+            {0x004FFC50u, {0x51, 0x56, 0x57, 0x55, 0x81, 0xEC, 0x74, 0x01, 0x00, 0x00}, 10, -1,
+             (const void *)ow_hook_mixer_set_line_volume, NULL, "mixer_set_line_volume"},
+            {0x00513A7Cu, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_crt_strstr, NULL, "crt_strstr"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

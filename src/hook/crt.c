@@ -108,3 +108,39 @@ uint32_t *ow_rand_seed_ptr(void *thread_base)
 {
     return (uint32_t *)((uint8_t *)thread_base + 0x0C);
 }
+
+/* crt_strstr (0x513A7C): standard substring search matching Watcom's
+ * strstr (empty needle returns haystack, single-byte fast path, else scan). */
+const char *ow_crt_strstr(const char *haystack, const char *needle)
+{
+    size_t nlen;
+    if (needle[0] == '\0')
+        return haystack;
+    if (needle[1] == '\0') {
+        char ch = needle[0];
+        const char *p = haystack;
+        for (;;) {
+            if (*p == ch)
+                return p;
+            if (*p == '\0')
+                return NULL;
+            p++;
+        }
+    }
+    nlen = strlen(needle);
+    {
+        size_t hlen = strlen(haystack);
+        const char *p = haystack;
+        const char *end = haystack + hlen;
+        while ((size_t)(end - p) >= nlen) {
+            const char *m = (const char *)memchr(p, (unsigned char)needle[0],
+                                                 (size_t)(end - p));
+            if (m == NULL || (size_t)(end - m) < nlen)
+                return NULL;
+            if (memcmp(m, needle, nlen) == 0)
+                return m;
+            p = m + 1;
+        }
+    }
+    return NULL;
+}
