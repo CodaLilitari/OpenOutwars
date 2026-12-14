@@ -805,6 +805,7 @@ void ow_dpc_free(ow_dpc_scene *scene)
     if (scene == NULL) {
         return;
     }
+    free(scene->raw_data);
     for (i = 0u; i < scene->heightfield_count; i++) {
         free(scene->heightfields[i].cells);
     }
@@ -813,6 +814,23 @@ void ow_dpc_free(ow_dpc_scene *scene)
         dpc_batch_free(&scene->textured[i]);
     }
     memset(scene, 0, sizeof(*scene));
+}
+
+void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t state)
+{
+    ow_dpc_switch *sw;
+    if (scene == NULL || switch_idx >= scene->switch_count) {
+        return;
+    }
+    sw = &scene->switches[switch_idx];
+    if (sw->child_count > 0u && state >= sw->child_count) {
+        return;
+    }
+    sw->state = state;
+    if (scene->raw_data != NULL && (size_t)sw->node_offset + 8u <= scene->raw_size &&
+        scene->raw_data[sw->node_offset] == 9u) {
+        scene->raw_data[sw->node_offset + 7u] = state;
+    }
 }
 
 static int dpc_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
@@ -1032,6 +1050,96 @@ typedef struct dpc_walk_frame {
     int32_t  parent_tx[3]; /* integer translation accumulator in current shift units */
 } dpc_walk_frame;
 
+/* Locate the primary terrain collision root (first special_id == 1, 0x420BE0)
+ * and all trigger/hazard volume roots (special_id == 6, 0x420C04) across all
+ * DPC header roots without render-culling (matching ow_environment_dpc_setup). */
+static void dpc_find_collision_roots(const uint8_t *data, size_t size,
+                                     uint32_t base, uint32_t roots_off,
+                                     uint32_t root_cnt, ow_dpc_scene *out)
+{
+    uint32_t stack[512];
+    size_t sp = 0u;
+    uint32_t iters = 0u;
+    uint32_t i;
+    int found_terrain = 0;
+
+    for (i = 0u; i < root_cnt; i++) {
+        uint32_t ridx = root_cnt - 1u - i;
+        uint32_t roff = 0u;
+        if (dpc_at(rd_le32(data + roots_off + 4u + ridx * 4u), base, size, &roff) == 0) {
+            if (ridx == 0u) {
+                out->root_offset = roff;
+            }
+            if (sp < 512u) {
+                stack[sp++] = roff;
+            }
+        }
+    }
+
+    while (sp > 0u && iters < 65536u) {
+        uint32_t o = stack[--sp];
+        uint8_t op;
+        uint16_t sid;
+        uint32_t kids[64];
+        uint32_t nkids = 0u;
+
+        iters++;
+        if ((size_t)o + 4u > size) {
+            continue;
+        }
+        op  = data[o];
+        sid = rd_le16(data + o + 2u);
+
+        if (sid == 1u && !found_terrain) {
+            out->root_offset = o;
+            found_terrain = 1;
+        }
+        if (sid == 6u) {
+            uint32_t vi;
+            int dup = 0;
+            for (vi = 0u; vi < out->volume_root_count; vi++) {
+                if (out->volume_roots[vi] == o) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup && out->volume_root_count < OW_DPC_MAX_VOLUME_ROOTS) {
+                out->volume_roots[out->volume_root_count++] = o;
+            }
+        }
+
+        /* Only descend non-leaf top-level grouping containers to find nested sid==1/6
+         * (e.g. dead04.dpc wraps sid==1 and sid==6 inside root[0] with sid==0). */
+        if (sid != 0u && sid != 1u) {
+            continue;
+        }
+        if (op == 1u && (size_t)o + 0x18u <= size) {
+            uint32_t cnt = data[o + 0x14u];
+            for (i = 0u; i < cnt && nkids < 64u; i++) {
+                uint32_t c = 0u;
+                if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &c) == 0) {
+                    kids[nkids++] = c;
+                }
+            }
+        } else if (op == 4u && (size_t)o + 0x14u <= size) {
+            uint32_t cnt = data[o + 0x12u];
+            for (i = 0u; i < cnt && nkids < 64u; i++) {
+                uint32_t c = 0u;
+                if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &c) == 0) {
+                    kids[nkids++] = c;
+                }
+            }
+        }
+        for (i = 0u; i < nkids; i++) {
+            if (sp < 512u) {
+                stack[sp++] = kids[nkids - 1u - i];
+            }
+        }
+    }
+}
+
 int ow_dpc_parse(const uint8_t *data, size_t size,
                  const ow_tpc_bank *tpc, ow_dpc_scene *out)
 {
@@ -1065,8 +1173,19 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
         return -1;
     }
 
+    /* Preserve raw DPC image for 64-bit offset-based hierarchy_collide (0x4E82E4) */
+    out->raw_data = (uint8_t *)malloc(size);
+    if (out->raw_data == NULL) {
+        return -1;
+    }
+    memcpy(out->raw_data, data, size);
+    out->raw_size = size;
+    out->raw_base = base;
+    dpc_find_collision_roots(data, size, base, roots_off, root_cnt, out);
+
     stack = (dpc_walk_frame *)calloc(scap, sizeof(dpc_walk_frame));
     if (stack == NULL) {
+        ow_dpc_free(out);
         return -1;
     }
 
@@ -1846,6 +1965,8 @@ int ow_ramps_ground_at(const ow_ramps_world *rw, int32_t wx, int32_t wy, int32_t
         r_last = (rw->ramp_count > 0u) ? (uint16_t)(rw->ramp_count - 1u) : 0u;
     }
 
+    int matched = 0;
+
     for (ri = (uint32_t)r_first; ri <= (uint32_t)r_last && ri < rw->ramp_count; ri++) {
         const uint8_t *rmp = rw->ramps + (size_t)ri * 40u;
         int32_t span0 = rd_le16s(rmp + 2u);
@@ -1882,9 +2003,13 @@ int ow_ramps_ground_at(const ow_ramps_world *rw, int32_t wx, int32_t wy, int32_t
         }
         if (h > ground && wz + 0xA0 > h) {
             ground = h;
+            matched = 1;
         }
     }
 
+    if (!matched) {
+        return 0;
+    }
     *out_ground_z = ground;
     return 1;
 }

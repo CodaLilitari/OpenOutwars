@@ -297,6 +297,8 @@ typedef struct ow_dpc_batch {
     uint32_t       wrap_uv;
 } ow_dpc_batch;
 
+#define OW_DPC_MAX_VOLUME_ROOTS 8u
+
 typedef struct ow_dpc_scene {
     uint32_t           timestamp;
     uint32_t           root_shift;
@@ -307,6 +309,15 @@ typedef struct ow_dpc_scene {
     float              bounds_min[3];
     float              bounds_max[3];
     int                has_bounds;
+
+    /* Raw DPC image preserved for 64-bit offset-based hierarchy_collide (0x4E82E4),
+     * hierarchy_raycast (0x4C8FD0), and world_point_query (0x4E32A0). */
+    uint8_t           *raw_data;
+    size_t             raw_size;
+    uint32_t           raw_base;
+    uint32_t           root_offset;
+    uint32_t           volume_root_count;
+    uint32_t           volume_roots[OW_DPC_MAX_VOLUME_ROOTS];
 
     uint32_t           heightfield_count;
     ow_dpc_heightfield heightfields[OW_DPC_MAX_HEIGHTFIELDS];
@@ -341,6 +352,7 @@ int  ow_dpc_parse(const uint8_t *data, size_t size,
 int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
                      const ow_tpc_bank *tpc, ow_dpc_scene *out);
 void ow_dpc_free(ow_dpc_scene *scene);
+void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t state);
 
 /* Exact Phase 2 heightfield_point_test (0x50EE30) on a single extracted heightfield. */
 int  ow_dpc_heightfield_point_test(const ow_dpc_heightfield *hf,

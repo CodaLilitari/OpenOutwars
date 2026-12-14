@@ -9,6 +9,7 @@
 
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
+#include "standalone/ow_collide.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -38,6 +39,9 @@ typedef struct ow_combat_ctx {
     int32_t         jet_tick_counter[OW_SIM_MAX_PLAYERS];
     int32_t         weapon_regen_ticks[OW_SIM_MAX_PLAYERS][OW_SIM_MAX_WEAPON_SLOTS];
     float           knock_vel[OW_SIM_MAX_PLAYERS][2];
+    int32_t         prev_pos[OW_SIM_MAX_PLAYERS][3];
+    float           prev_yaw_deg[OW_SIM_MAX_PLAYERS];
+    float           prev_pitch_deg[OW_SIM_MAX_PLAYERS];
     int32_t         team_wipe_awarded[2];
     int32_t         in_step;
 } ow_combat_ctx;
@@ -326,6 +330,16 @@ static int combat_in_volume(const ow_sim *sim, uint16_t special_id, const int32_
 {
     uint32_t vi;
     if (sim == NULL || !sim->has_dpc) return 0;
+    if (sim->dpc.raw_data != NULL) {
+        ow_col_point_query_result pq;
+        ow_col_world_point_query(&sim->dpc, pos, &pq);
+        for (vi = 0u; vi < pq.count; vi++) {
+            if ((uint16_t)pq.tags[vi] == special_id) {
+                return 1;
+            }
+        }
+        return 0;
+    }
     for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
         const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
         if (vol->special_id == special_id && ow_dpc_volume_contains(vol, pos)) {
@@ -339,90 +353,104 @@ static int combat_query_ground_z(const ow_sim *sim, int32_t wx, int32_t wy, int3
                                  int32_t *out_z)
 {
     int16_t surf_n[3] = { 0, 0, 4096 };
+    int found = 0;
+    int32_t best_z = OW_COL_NO_GROUND_Z;
     if (sim == NULL || out_z == NULL) return 0;
-    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
-        if (ow_dpc_query_heightfield_surface_z(&sim->dpc, wx, wy, ref_wz, out_z, surf_n)) {
-            return 1;
+    if (sim->has_dpc && sim->dpc.raw_data != NULL) {
+        int32_t p_hi[3], p_lo[3];
+        ow_col_ray_result ray;
+        p_hi[0] = wx; p_hi[1] = wy; p_hi[2] = combat_sat_add_i32(ref_wz, 0xA0);
+        p_lo[0] = wx; p_lo[1] = wy; p_lo[2] = combat_sat_add_i32(ref_wz, -0x400);
+        if (ow_col_hierarchy_raycast(&sim->dpc, p_hi, p_lo, 0, &ray) &&
+            ray.normal[2] < OW_COL_WALKABLE_NZ) {
+            best_z = ray.hit_pos[2];
+            found = 1;
+        }
+    } else if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
+        if (ow_dpc_query_heightfield_surface_z(&sim->dpc, wx, wy, ref_wz, &best_z, surf_n)) {
+            found = 1;
         }
     }
     if (sim->ramps.loaded) {
-        if (ow_ramps_ground_at(&sim->ramps, wx, wy, ref_wz, out_z)) {
-            return 1;
+        int32_t qpos[3] = { wx, wy, ref_wz };
+        ow_col_ramp_ground rg;
+        if (ow_col_ramps_ground_at(&sim->ramps, qpos, qpos, &rg) &&
+            rg.found && (int32_t)rg.normal[2] < OW_COL_WALKABLE_NZ &&
+            (!found || rg.ground_z > best_z)) {
+            best_z = rg.ground_z;
+            found = 1;
         }
+    }
+    if (found) {
+        *out_z = best_z;
+        return 1;
     }
     return 0;
 }
 
-/* Exact Phase 2 mover-4 terrain contact + slope-hug (mission.c:25122-25150) */
-static void combat_apply_terrain_contact(ow_sim *sim, ow_sim_remote_player *rp,
+/* Exact Phase 2 player_physics_collide (0x42F8E0) -> part_collide_world (0x4EAFF0)
+ * -> hierarchy_collide (0x4E82E4) + downward raycast (0x4C8F38) + ramps (0x4EBFEC) */
+static void combat_apply_terrain_contact(ow_sim *sim, ow_combat_ctx *ctx, int slot,
+                                         ow_sim_remote_player *rp,
                                          int was_grounded, int thrusting,
                                          int is_local)
 {
-    static const int32_t feet_mover[3] = { 0, 0, -96 };
-    ow_hf_contact contact;
-    int32_t surf_z = 0;
-    int16_t surf_n[3] = { 0, 0, 4096 };
-    int have_ground = 0;
-    int32_t snap_margin = (was_grounded && !thrusting && !rp->combat.glider_active) ? 0xA0 : 8;
+    ow_col_player_params params;
+    ow_col_player_result res;
+    int32_t cur_yaw_ow   = combat_lround_i32((double)rp->yaw_deg * (4096.0 / 360.0));
+    int32_t cur_pitch_ow = -combat_lround_i32((double)rp->pitch_deg * (4096.0 / 360.0));
+    int32_t prev_yaw_ow  = combat_lround_i32((double)ctx->prev_yaw_deg[slot] * (4096.0 / 360.0));
+    int32_t prev_pitch_ow = -combat_lround_i32((double)ctx->prev_pitch_deg[slot] * (4096.0 / 360.0));
+
+    memset(&params, 0, sizeof(params));
+    params.prev_pos[0]       = ctx->prev_pos[slot][0];
+    params.prev_pos[1]       = ctx->prev_pos[slot][1];
+    params.prev_pos[2]       = ctx->prev_pos[slot][2];
+    params.prev_angles_ow[0] = prev_pitch_ow;
+    params.prev_angles_ow[1] = 0;
+    params.prev_angles_ow[2] = prev_yaw_ow;
+    params.cur_angles_ow[0]  = cur_pitch_ow;
+    params.cur_angles_ow[1]  = 0;
+    params.cur_angles_ow[2]  = cur_yaw_ow;
+    params.was_grounded      = was_grounded ? 1 : 0;
+    params.glider_active     = rp->combat.glider_active ? 1 : 0;
+    params.thrusting         = thrusting ? 1 : 0;
+    params.forward_speed     = rp->combat.glider_active
+                             ? combat_lround_i32((double)rp->combat.glider_speed)
+                             : combat_lround_i32(combat_dist_3d_d(rp->vel[0], rp->vel[1], 0.0,
+                                                                  0.0, 0.0, 0.0));
+    params.max_walk_speed    = rp->combat.glider_active
+                             ? OW_COMBAT_GLIDER_MAX_SPEED : 0x200;
+
+    ow_col_player_physics_step(sim->has_dpc ? &sim->dpc : NULL,
+                               sim->ramps.loaded ? &sim->ramps : NULL,
+                               rp->pos, rp->pos_frac, rp->vel, &params, &res);
+
+    rp->grounded = res.grounded;
+
+    if (rp->combat.glider_active && !rp->grounded) {
+        if (res.glider_crash) {
+            /* 0x42F8E0 (mission.c:22826-22851): high-speed head-on glider impact */
+            rp->combat.glider_active  = 0;
+            rp->combat.glider_stalled = 0;
+            rp->combat.glider_speed   = 0.0f;
+            rp->pitch_deg             = 0.0f;
+            (void)ow_combat_apply_player_hit(sim, slot, 20, 1, -1, 0.0f, 0.0f, 0.0f);
+        } else if (res.glider_bounce && res.glider_pitch_nudge != 0) {
+            rp->pitch_deg = combat_clampf(rp->pitch_deg - (float)res.glider_pitch_nudge * 8.0f,
+                                          -65.0f, 65.0f);
+        }
+    }
 
     if (is_local) {
-        sim->player.last_hf_hit     = 0;
-        sim->player.last_hf_depth   = 0;
-        sim->player.last_hf_push[0] = 0;
-        sim->player.last_hf_push[1] = 0;
-        sim->player.last_hf_push[2] = 0;
-    }
-
-    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
-        if (ow_dpc_query_heightfield_contact(&sim->dpc, rp->pos, feet_mover, &contact)) {
-            rp->pos[0] += contact.push[0];
-            rp->pos[1] += contact.push[1];
-            rp->pos[2] += contact.push[2];
-            if (rp->vel[2] < 0.0f) rp->vel[2] = 0.0f;
-            rp->pos_frac[2] = 0.0f;
-            rp->grounded    = 1;
-            if (is_local) {
-                sim->player.last_hf_hit     = 1;
-                sim->player.last_hf_depth   = contact.depth_hf;
-                sim->player.last_hf_push[0] = contact.push[0];
-                sim->player.last_hf_push[1] = contact.push[1];
-                sim->player.last_hf_push[2] = contact.push[2];
-                sim->player.last_ground_z   = contact.surface_z_world;
-            }
-            have_ground = 1;
+        sim->player.last_hf_hit     = res.hf_hit;
+        sim->player.last_hf_depth   = res.hf_depth;
+        sim->player.last_hf_push[0] = res.hf_push[0];
+        sim->player.last_hf_push[1] = res.hf_push[1];
+        sim->player.last_hf_push[2] = res.hf_push[2];
+        if (res.ground_z != OW_COL_NO_GROUND_Z) {
+            sim->player.last_ground_z = res.ground_z;
         }
-        if (!have_ground &&
-            ow_dpc_query_heightfield_surface_z(&sim->dpc, rp->pos[0], rp->pos[1], rp->pos[2],
-                                               &surf_z, surf_n)) {
-            int32_t min_z = surf_z + 96;
-            if (is_local) sim->player.last_ground_z = surf_z;
-            if (rp->pos[2] <= min_z + snap_margin && rp->vel[2] <= 0.0f) {
-                rp->pos[2]      = min_z;
-                rp->pos_frac[2] = 0.0f;
-                rp->vel[2]      = 0.0f;
-                rp->grounded    = 1;
-                have_ground     = 1;
-            }
-        }
-    }
-
-    if (!have_ground && sim->ramps.loaded) {
-        int32_t rz = 0;
-        if (ow_ramps_ground_at(&sim->ramps, rp->pos[0], rp->pos[1], rp->pos[2], &rz)) {
-            int32_t min_z = rz + 96;
-            if (is_local) sim->player.last_ground_z = rz;
-            if (rp->pos[2] <= min_z + snap_margin && rp->vel[2] <= 0.0f) {
-                rp->pos[2]      = min_z;
-                rp->pos_frac[2] = 0.0f;
-                rp->vel[2]      = 0.0f;
-                rp->grounded    = 1;
-                have_ground     = 1;
-            }
-        }
-    }
-
-    if (!have_ground) {
-        rp->grounded = 0;
     }
 }
 
@@ -909,6 +937,31 @@ void ow_combat_reset(ow_sim *sim)
         sim->cyball_active       = 1;
         sim->cyball_carrier_slot = -1;
     }
+
+    /* 0x482FA4 / 0x483586 -> 0x42EB52 -> 0x42EDAC / 0x472D09:
+     * mission_start == 2 ("Glider Wing") deploys glider wings at spawn with
+     * initial forward airspeed 0x2F0 (752 units/s). */
+    if (sim->mission.mission_start == 2) {
+        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+            ow_sim_remote_player *lp = &sim->players[i];
+            const ow_suit_spec *lsp = ow_suit_get(lp->combat.suit_class);
+            if (lp->active && lsp != NULL && lsp->has_glider && lp->jets_enabled) {
+                lp->combat.glider_active  = 1;
+                lp->combat.glider_stalled = 0;
+                lp->combat.glider_speed   = 752.0f;
+                lp->grounded              = 0;
+            }
+        }
+    }
+
+    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+        ctx->prev_pos[i][0]   = sim->players[i].pos[0];
+        ctx->prev_pos[i][1]   = sim->players[i].pos[1];
+        ctx->prev_pos[i][2]   = sim->players[i].pos[2];
+        ctx->prev_yaw_deg[i]  = sim->players[i].yaw_deg;
+        ctx->prev_pitch_deg[i] = sim->players[i].pitch_deg;
+    }
+    combat_sync_local_legacy_fields(sim);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1750,6 +1803,7 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     if (!found_spawn && sim->player.unit_index >= 0 &&
         (uint32_t)sim->player.unit_index < sim->mission.unit_count) {
         memcpy(spawn_pos, sim->mission.units[sim->player.unit_index].world_pos, sizeof(spawn_pos));
+        spawn_pos[2] += (sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0;
         found_spawn = 1;
     }
 
@@ -1779,10 +1833,20 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     rp->combat.glider_active        = 0;
     rp->combat.glider_stalled       = 0;
     rp->combat.glider_speed         = 0.0f;
+    if (sim->mission.mission_start == 2 && sp->has_glider && rp->jets_enabled) {
+        /* 0x472D09 / 0x42EDAC: Glider Wing maps respawn players airborne in glider */
+        rp->combat.glider_active = 1;
+        rp->combat.glider_speed  = 752.0f;
+    }
     rp->combat.carrying_flag_team   = -1;
     rp->combat.radar_sig            = sp->radar_sig;
     ctx->knock_vel[player_slot][0]  = 0.0f;
     ctx->knock_vel[player_slot][1]  = 0.0f;
+    ctx->prev_pos[player_slot][0]   = rp->pos[0];
+    ctx->prev_pos[player_slot][1]   = rp->pos[1];
+    ctx->prev_pos[player_slot][2]   = rp->pos[2];
+    ctx->prev_yaw_deg[player_slot]  = rp->yaw_deg;
+    ctx->prev_pitch_deg[player_slot] = rp->pitch_deg;
     memset(ctx->weapon_regen_ticks[player_slot], 0,
            sizeof(ctx->weapon_regen_ticks[player_slot]));
 
@@ -2254,20 +2318,43 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 #if !defined(OW_STAGE2_HAVE_AI_CAMPAIGN) || !OW_STAGE2_HAVE_AI_CAMPAIGN
     if ((pressed & OW_SIM_ACT_USE_SWITCH) != 0u && sim->has_dpc && sim->ai_ctx == NULL) {
         uint32_t vi, si;
-        for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
-            const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-            if ((vol->special_id == OW_SW_DOOR_A || vol->special_id == OW_SW_DOOR_B ||
-                 vol->special_id == OW_SW_DOOR_C || vol->special_id == OW_SW_DOOR_D) &&
-                ow_dpc_volume_contains(vol, rp->pos)) {
-                for (si = 0u; si < sim->dpc.switch_count; si++) {
-                    ow_dpc_switch *sw = &sim->dpc.switches[si];
-                    if (!sw->destroyed && sw->child_count > 1u &&
-                        sw->special_id == vol->special_id &&
-                        (vol->instance == 0u || sw->instance == vol->instance)) {
-                        sw->state = (uint8_t)((sw->state + 1u) % sw->child_count);
-                    }
+        uint16_t hit_sid = 0u, hit_inst = 0u;
+        int found_door = 0;
+        if (sim->dpc.raw_data != NULL) {
+            ow_col_point_query_result pq;
+            ow_col_world_point_query(&sim->dpc, rp->pos, &pq);
+            for (vi = 0u; vi < pq.count; vi++) {
+                uint16_t sid = (uint16_t)pq.tags[vi];
+                if (sid == OW_SW_DOOR_A || sid == OW_SW_DOOR_B ||
+                    sid == OW_SW_DOOR_C || sid == OW_SW_DOOR_D) {
+                    hit_sid    = sid;
+                    hit_inst   = (uint16_t)pq.subs[vi];
+                    found_door = 1;
+                    break;
                 }
-                break;
+            }
+        } else {
+            for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
+                const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+                if ((vol->special_id == OW_SW_DOOR_A || vol->special_id == OW_SW_DOOR_B ||
+                     vol->special_id == OW_SW_DOOR_C || vol->special_id == OW_SW_DOOR_D) &&
+                    ow_dpc_volume_contains(vol, rp->pos)) {
+                    hit_sid    = vol->special_id;
+                    hit_inst   = vol->instance;
+                    found_door = 1;
+                    break;
+                }
+            }
+        }
+        if (found_door) {
+            for (si = 0u; si < sim->dpc.switch_count; si++) {
+                ow_dpc_switch *sw = &sim->dpc.switches[si];
+                if (!sw->destroyed && sw->child_count > 1u &&
+                    sw->special_id == hit_sid &&
+                    (hit_inst == 0u || sw->instance == hit_inst)) {
+                    ow_dpc_set_switch_state(&sim->dpc, si,
+                        (uint8_t)((sw->state + 1u) % sw->child_count));
+                }
             }
         }
     }
@@ -2362,13 +2449,21 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                     }
                 } else if (ow_pitch <= 0) {
                     /* Climb / level bleeds airspeed -> stall at <= 0xB0 (mission.c:24356-24381) */
-                    float bleed = (ow_pitch < -OW_COMBAT_GLIDER_DIVE_PITCH) ? 20.0f : 6.0f;
+                    float bleed = (ow_pitch < -OW_COMBAT_GLIDER_DIVE_PITCH) ? 20.0f : 3.0f;
                     rp->combat.glider_speed -= bleed * (float)dt_ticks;
                     if (rp->combat.glider_speed <= (float)OW_COMBAT_GLIDER_STALL_SPEED) {
                         rp->combat.glider_speed   = (float)OW_COMBAT_GLIDER_STALL_SPEED;
                         rp->combat.glider_stalled = 1;
                     }
                 }
+            }
+
+            /* 0x428980 (mission.c:24360-24385): on stall, nose automatically pitches down
+             * (vp = +0x580) so dive acceleration restores airspeed past 0x230 and exits stall. */
+            if (rp->combat.glider_stalled && !thrusting && rp->pitch_deg > -28.0f) {
+                rp->pitch_deg -= 4.5f * (float)dt_ticks;
+                if (rp->pitch_deg < -28.0f) rp->pitch_deg = -28.0f;
+                pitch_r = rp->pitch_deg * (OW_PI_F / 180.0f);
             }
 
             /* Stall recovery when speed > 0x230 (mission.c:24383) */
@@ -2390,10 +2485,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                 rp->vel[0] = fx * rp->combat.glider_speed;
                 rp->vel[1] = fy * rp->combat.glider_speed;
                 if (rp->combat.glider_stalled) {
-                    rp->vel[2] -= (float)(OW_COMBAT_GRAVITY_PER_TICK * dt_ticks);
-                    if (rp->vel[2] < -(float)OW_COMBAT_TERMINAL_FALL) {
-                        rp->vel[2] = -(float)OW_COMBAT_TERMINAL_FALL;
-                    }
+                    rp->vel[2] = fz * rp->combat.glider_speed - 180.0f;
                 } else {
                     rp->vel[2] = fz * rp->combat.glider_speed - 16.0f;
                 }
@@ -2488,9 +2580,15 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
             }
         }
 
-        /* Save pre-landing vz for exact fall damage calculation */
+        /* Save pre-landing vz & pre-step pose for swept opcode-8 collision */
         {
             int32_t pre_vz = combat_lround_i32((double)rp->vel[2]);
+
+            ctx->prev_pos[slot][0]   = rp->pos[0];
+            ctx->prev_pos[slot][1]   = rp->pos[1];
+            ctx->prev_pos[slot][2]   = rp->pos[2];
+            ctx->prev_yaw_deg[slot]  = rp->yaw_deg;
+            ctx->prev_pitch_deg[slot] = rp->pitch_deg;
 
             /* Deterministic fractional-accumulator integer stepping */
             for (axis = 0; axis < 3; axis++) {
@@ -2502,7 +2600,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                 rp->pos_frac[axis] = combat_clampf((float)(delta - (double)step), -1.0f, 1.0f);
             }
 
-            combat_apply_terrain_contact(sim, rp, was_grounded, thrusting, is_local);
+            combat_apply_terrain_contact(sim, ctx, slot, rp, was_grounded, thrusting, is_local);
 
             /* Decay knockback impulse velocity (light air drag, strong ground friction) */
             if (ctx->knock_vel[slot][0] != 0.0f || ctx->knock_vel[slot][1] != 0.0f) {
@@ -2542,6 +2640,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                     if (rp->combat.glider_active) {
                         rp->combat.glider_active  = 0;
                         rp->combat.glider_stalled = 0;
+                        rp->combat.glider_speed   = 0.0f;
+                        rp->pitch_deg             = 0.0f;
                     }
                 }
                 rp->combat.air_frames = 0;

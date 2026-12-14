@@ -233,6 +233,11 @@ typedef struct ow_sim_player {
     int32_t last_hf_push[3];
     int32_t last_ground_z;
 
+    /* Previous-tick pose for swept two-point opcode-8 collision (0x4E82E4) */
+    int32_t prev_pos[3];
+    float   prev_yaw_deg;
+    float   prev_pitch_deg;
+
     /* Stage 2 additive combat/suit/glider state */
     ow_player_combat_ext combat;
 } ow_sim_player;
