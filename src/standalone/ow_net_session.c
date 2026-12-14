@@ -197,6 +197,7 @@ struct ow_net_session {
     uint32_t            slot_peer_ids[OW_SIM_MAX_PLAYERS];
     uint32_t            slot_last_input_seq[OW_SIM_MAX_PLAYERS];
     int                 slot_has_input[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_welcomed[OW_SIM_MAX_PLAYERS];
     int32_t             prev_hp[OW_SIM_MAX_PLAYERS];
     int32_t             prev_kills[OW_SIM_MAX_PLAYERS];
     int32_t             prev_deaths[OW_SIM_MAX_PLAYERS];
@@ -250,8 +251,10 @@ static int ci_eq(const char *a, const char *b)
 
 static float norm_deg(float d)
 {
-    while (d >= 180.0f) d -= 360.0f;
-    while (d < -180.0f) d += 360.0f;
+    if (!isfinite(d)) return 0.0f;
+    d = fmodf(d, 360.0f);
+    if (d >= 180.0f) d -= 360.0f;
+    else if (d < -180.0f) d += 360.0f;
     return d;
 }
 
@@ -259,6 +262,14 @@ static float lerp_angle_deg(float a, float b, float t)
 {
     float diff = norm_deg(b - a);
     return norm_deg(a + diff * t);
+}
+
+static int32_t clamp_f64_to_i32(double v)
+{
+    if (!isfinite(v)) return 0;
+    if (v >= (double)INT32_MAX) return INT32_MAX;
+    if (v <= (double)INT32_MIN) return INT32_MIN;
+    return (int32_t)llround(v);
 }
 
 static int16_t clamp_i16(int32_t v)
@@ -273,7 +284,9 @@ static int32_t dist_3d_i32(const int32_t a[3], const int32_t b[3])
     double dx = (double)a[0] - (double)b[0];
     double dy = (double)a[1] - (double)b[1];
     double dz = (double)a[2] - (double)b[2];
-    return (int32_t)sqrt(dx * dx + dy * dy + dz * dz);
+    double d  = sqrt(dx * dx + dy * dy + dz * dz);
+    if (!isfinite(d) || d >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
 }
 
 #if !defined(__EMSCRIPTEN__)
@@ -515,6 +528,8 @@ static void relay_forward_single_offer(ow_net_session *sess, const char *offer_o
     char *cands_raw = NULL;
     char *req_buf = NULL;
     char *ans_buf = NULL;
+    char *ans_sdp = NULL;
+    char *ans_cands = NULL;
     char local_url[128];
     uint32_t local_status = 0u;
     uint8_t *local_body = NULL;
@@ -533,8 +548,11 @@ static void relay_forward_single_offer(ow_net_session *sess, const char *offer_o
     cands_raw    = (char *)calloc(1u, 24576u);
     req_buf      = (char *)calloc(1u, 52000u);
     ans_buf      = (char *)calloc(1u, 52000u);
+    ans_sdp      = (char *)calloc(1u, 24576u);
+    ans_cands    = (char *)calloc(1u, 24576u);
     if (guid_raw == NULL || callsign_raw == NULL || pass_raw == NULL ||
-        sdp_raw == NULL || cands_raw == NULL || req_buf == NULL || ans_buf == NULL) {
+        sdp_raw == NULL || cands_raw == NULL || req_buf == NULL || ans_buf == NULL ||
+        ans_sdp == NULL || ans_cands == NULL) {
         goto done;
     }
 
@@ -566,38 +584,63 @@ static void relay_forward_single_offer(ow_net_session *sess, const char *offer_o
         local_status == 200u && local_body != NULL) {
         char peer_raw[32] = "2";
         char host_raw[32] = "1";
-        char ans_sdp[24576];
-        char ans_cands[24576];
         uint32_t cur_p = 1u;
 
         (void)rj_obj_copy_raw((const char *)local_body, "peer_id", peer_raw, sizeof(peer_raw));
         (void)rj_obj_copy_raw((const char *)local_body, "host_peer_id", host_raw, sizeof(host_raw));
         ans_sdp[0] = '\0';
-        copy_str(ans_cands, sizeof(ans_cands), "[]");
-        if (rj_obj_copy_raw((const char *)local_body, "sdp", ans_sdp, sizeof(ans_sdp))) {
-            (void)rj_obj_copy_raw((const char *)local_body, "candidates", ans_cands, sizeof(ans_cands));
+        copy_str(ans_cands, 24576u, "[]");
+        if (rj_obj_copy_raw((const char *)local_body, "sdp", ans_sdp, 24576u)) {
+            ow_jw jw;
+            char num_buf[64];
+            (void)rj_obj_copy_raw((const char *)local_body, "candidates", ans_cands, 24576u);
             ow_smtx_lock(&sess->relay_mtx);
             cur_p = sess->relay_cur_players;
             ow_smtx_unlock(&sess->relay_mtx);
-            (void)snprintf(ans_buf, 52000u,
-                           "{\"offer_id\":\"%s\",\"status\":\"ok\",\"peer_id\":%s,"
-                           "\"host_peer_id\":%s,\"sdp\":%s,\"candidates\":%s,\"cur_players\":%u}",
-                           offer_id, peer_raw, host_raw, ans_sdp, ans_cands, (unsigned)cur_p);
-            (void)ow_lobby_http_request(sess->lobby_answer_url, "POST",
-                                        "X-Host-Token", sess->lobby_host_token,
-                                        (const uint8_t *)ans_buf, strlen(ans_buf),
-                                        4000u, 16384u, &ans_status, NULL, NULL);
+            jw.buf = ans_buf;
+            jw.cap = 52000u;
+            jw.pos = 0u;
+            jw.overflow = 0;
+            ans_buf[0] = '\0';
+            jw_raw(&jw, "{\"offer_id\":");
+            jw_str(&jw, offer_id);
+            jw_raw(&jw, ",\"status\":\"ok\",\"peer_id\":");
+            jw_raw(&jw, peer_raw);
+            jw_raw(&jw, ",\"host_peer_id\":");
+            jw_raw(&jw, host_raw);
+            jw_raw(&jw, ",\"sdp\":");
+            jw_raw(&jw, ans_sdp);
+            jw_raw(&jw, ",\"candidates\":");
+            jw_raw(&jw, ans_cands);
+            (void)snprintf(num_buf, sizeof(num_buf), ",\"cur_players\":%u}", (unsigned)cur_p);
+            jw_raw(&jw, num_buf);
+            if (!jw.overflow) {
+                (void)ow_lobby_http_request(sess->lobby_answer_url, "POST",
+                                            "X-Host-Token", sess->lobby_host_token,
+                                            (const uint8_t *)ans_buf, jw.pos,
+                                            4000u, 16384u, &ans_status, NULL, NULL);
+            }
         }
     } else {
         const char *st = (local_status == 403u) ? "auth"
                        : (local_status == 503u) ? "full" : "rejected";
-        (void)snprintf(ans_buf, 52000u,
-                       "{\"offer_id\":\"%s\",\"status\":\"%s\",\"error\":\"local host rejected offer\"}",
-                       offer_id, st);
-        (void)ow_lobby_http_request(sess->lobby_answer_url, "POST",
-                                    "X-Host-Token", sess->lobby_host_token,
-                                    (const uint8_t *)ans_buf, strlen(ans_buf),
-                                    4000u, 16384u, &ans_status, NULL, NULL);
+        ow_jw jw;
+        jw.buf = ans_buf;
+        jw.cap = 52000u;
+        jw.pos = 0u;
+        jw.overflow = 0;
+        ans_buf[0] = '\0';
+        jw_raw(&jw, "{\"offer_id\":");
+        jw_str(&jw, offer_id);
+        jw_raw(&jw, ",\"status\":");
+        jw_str(&jw, st);
+        jw_raw(&jw, ",\"error\":\"local host rejected offer\"}");
+        if (!jw.overflow) {
+            (void)ow_lobby_http_request(sess->lobby_answer_url, "POST",
+                                        "X-Host-Token", sess->lobby_host_token,
+                                        (const uint8_t *)ans_buf, jw.pos,
+                                        4000u, 16384u, &ans_status, NULL, NULL);
+        }
     }
 
 done:
@@ -609,6 +652,8 @@ done:
     free(cands_raw);
     free(req_buf);
     free(ans_buf);
+    free(ans_sdp);
+    free(ans_cands);
 }
 
 static void relay_loop_body(ow_net_session *sess)
@@ -692,7 +737,7 @@ static void sess_stop_relay(ow_net_session *sess)
     if (sess->relay_active) {
 #if defined(_WIN32)
         if (sess->relay_thread != NULL) {
-            (void)WaitForSingleObject(sess->relay_thread, 4000u);
+            (void)WaitForSingleObject(sess->relay_thread, INFINITE);
             CloseHandle(sess->relay_thread);
             sess->relay_thread = NULL;
         }
@@ -834,6 +879,7 @@ static int alloc_slot_for_peer(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             sess->slot_peer_ids[i] = peer_id;
             sess->slot_has_input[i] = 0;
             sess->slot_last_input_seq[i] = 0u;
+            sess->slot_welcomed[i] = 0u;
             return (int)i;
         }
     }
@@ -862,11 +908,11 @@ static void cache_players_from_sim(ow_net_session *sess, const ow_sim *sim)
         dst->pos[0]        = rp->pos[0];
         dst->pos[1]        = rp->pos[1];
         dst->pos[2]        = rp->pos[2];
-        dst->vel[0]        = clamp_i16((int32_t)lroundf(rp->vel[0]));
-        dst->vel[1]        = clamp_i16((int32_t)lroundf(rp->vel[1]));
-        dst->vel[2]        = clamp_i16((int32_t)lroundf(rp->vel[2]));
-        dst->yaw_cdeg      = clamp_i16((int32_t)lroundf(rp->yaw_deg * 100.0f));
-        dst->pitch_cdeg    = clamp_i16((int32_t)lroundf(rp->pitch_deg * 100.0f));
+        dst->vel[0]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[0]));
+        dst->vel[1]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[1]));
+        dst->vel[2]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[2]));
+        dst->yaw_cdeg      = clamp_i16(clamp_f64_to_i32((double)norm_deg(rp->yaw_deg) * 100.0));
+        dst->pitch_cdeg    = clamp_i16(clamp_f64_to_i32((double)rp->pitch_deg * 100.0));
         dst->hp            = clamp_i16(rp->hp);
         dst->armor         = clamp_i16(rp->armor);
         dst->jet_fuel      = clamp_i16(rp->jet_fuel);
@@ -921,11 +967,11 @@ static void build_snapshot_from_sim(const ow_sim *sim, ow_msg_world_snapshot *sn
         ps->pos[0]        = rp->pos[0];
         ps->pos[1]        = rp->pos[1];
         ps->pos[2]        = rp->pos[2];
-        ps->vel[0]        = clamp_i16((int32_t)lroundf(rp->vel[0]));
-        ps->vel[1]        = clamp_i16((int32_t)lroundf(rp->vel[1]));
-        ps->vel[2]        = clamp_i16((int32_t)lroundf(rp->vel[2]));
-        ps->yaw_cdeg      = clamp_i16((int32_t)lroundf(rp->yaw_deg * 100.0f));
-        ps->pitch_cdeg    = clamp_i16((int32_t)lroundf(rp->pitch_deg * 100.0f));
+        ps->vel[0]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[0]));
+        ps->vel[1]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[1]));
+        ps->vel[2]        = clamp_i16(clamp_f64_to_i32((double)rp->vel[2]));
+        ps->yaw_cdeg      = clamp_i16(clamp_f64_to_i32((double)norm_deg(rp->yaw_deg) * 100.0));
+        ps->pitch_cdeg    = clamp_i16(clamp_f64_to_i32((double)rp->pitch_deg * 100.0));
         ps->hp            = clamp_i16(rp->hp);
         ps->armor         = clamp_i16(rp->armor);
         ps->jet_fuel      = clamp_i16(rp->jet_fuel);
@@ -1499,13 +1545,18 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         uint8_t pkt[2048];
         size_t plen = 0u;
         int slot;
+        int is_new;
         uint32_t k;
 
+        if (peer_id == OW_NET_PEER_NONE || peer_id == OW_NET_PEER_HOST) return;
         if (ow_net_proto_unpack_hello(data, (size_t)len, &hello, NULL) != 0) return;
         slot = alloc_slot_for_peer(sess, sim, peer_id);
-        if (slot < 0) return;
+        if (slot < 1 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) return;
 
-        {
+        is_new = !sess->slot_welcomed[slot];
+        sess->slot_welcomed[slot] = 1u;
+
+        if (is_new && sim != NULL) {
             ow_sim_remote_player *rp = &sim->players[slot];
             int32_t spos[3];
             float syaw = 0.0f;
@@ -1526,7 +1577,7 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             rp->pos[0]  = spos[0];
             rp->pos[1]  = spos[1];
             rp->pos[2]  = spos[2];
-            rp->yaw_deg = syaw;
+            rp->yaw_deg = norm_deg(syaw);
             rp->combat.suit_class = hello.suit_class;
             rp->combat.gender     = hello.gender;
             rp->combat.team       = slot & 1;
@@ -1540,34 +1591,38 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             sess->prev_deaths[slot] = rp->combat.deaths;
         }
 
-        /* Send WELCOME reliably to the joining peer */
+        /* Send WELCOME reliably to the joining peer (safe on duplicate HELLO retry) */
         memset(&wel, 0, sizeof(wel));
         wel.assigned_slot = slot;
         wel.seed          = sess->seed;
-        wel.mp_mode       = sim->mp_mode;
+        wel.mp_mode       = (sim != NULL) ? sim->mp_mode : sess->mp_mode;
         copy_str(wel.mission, sizeof(wel.mission),
-                 sess->mission[0] ? sess->mission : sim->mission_name);
+                 sess->mission[0] ? sess->mission : (sim != NULL ? sim->mission_name : ""));
         copy_str(wel.custom_mis_url, sizeof(wel.custom_mis_url), sess->custom_mis_url);
         if (ow_net_proto_pack_welcome(&wel, ++sess->rel_seq, pkt, sizeof(pkt), &plen) == 0) {
             (void)ow_net_send(sess->transport, peer_id, pkt, (uint32_t)plen, 1);
         }
 
-        /* Announce the new player to everyone and send all existing players to the new peer */
-        host_send_spawn_and_loadout(sess, sim, OW_NET_PEER_BROADCAST, slot);
-        for (k = 0u; k < OW_SIM_MAX_PLAYERS; k++) {
-            if ((int)k != slot && sim->players[k].active) {
-                host_send_spawn_and_loadout(sess, sim, peer_id, (int32_t)k);
+        if (sim != NULL) {
+            if (is_new) {
+                /* Announce the new player to everyone and send all existing players to the new peer */
+                host_send_spawn_and_loadout(sess, sim, OW_NET_PEER_BROADCAST, slot);
+                for (k = 0u; k < OW_SIM_MAX_PLAYERS; k++) {
+                    if ((int)k != slot && sim->players[k].active) {
+                        host_send_spawn_and_loadout(sess, sim, peer_id, (int32_t)k);
+                    }
+                }
             }
-        }
 
-        /* Push immediate initial world snapshot so client syncs right away */
-        ow_sim_sync_local_player_to_slot(sim);
-        build_snapshot_from_sim(sim, &snap);
-        if (ow_net_proto_pack_snapshot(&snap, ++sess->snap_seq, pkt, sizeof(pkt), &plen) == 0) {
-            (void)ow_net_send(sess->transport, peer_id, pkt, (uint32_t)plen, 0);
-            sess->snapshots_tx++;
+            /* Push immediate world snapshot so client syncs right away */
+            ow_sim_sync_local_player_to_slot(sim);
+            build_snapshot_from_sim(sim, &snap);
+            if (ow_net_proto_pack_snapshot(&snap, ++sess->snap_seq, pkt, sizeof(pkt), &plen) == 0) {
+                (void)ow_net_send(sess->transport, peer_id, pkt, (uint32_t)plen, 0);
+                sess->snapshots_tx++;
+            }
+            cache_players_from_sim(sess, sim);
         }
-        cache_players_from_sim(sess, sim);
         break;
     }
 
@@ -1576,9 +1631,30 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         uint8_t pkt[128];
         size_t plen = 0u;
         int slot = find_slot_by_peer(sess, peer_id);
-        if (slot < 1 || ow_net_proto_unpack_loadout(data, (size_t)len, &lo, NULL) != 0) return;
+        int32_t new_team;
+        if (sim == NULL || slot < 1 ||
+            ow_net_proto_unpack_loadout(data, (size_t)len, &lo, NULL) != 0) return;
         lo.player_slot = slot; /* Enforce sender slot */
-        sim->players[slot].combat.team = lo.team & 1;
+        new_team = lo.team & 1;
+        /* Disallow mid-match team flip while carrying a CTF flag (prevents self-capture / instant-return exploit). */
+        if (sim->mp_mode == OW_MP_MODE_CTF &&
+            (sim->players[slot].combat.team & 1) != new_team) {
+            uint32_t fi;
+            int carrying = 0;
+            for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
+                if (sim->ctf_flags[fi].active &&
+                    sim->ctf_flags[fi].state == OW_FLAG_CARRIED &&
+                    sim->ctf_flags[fi].carrier_slot == slot) {
+                    carrying = 1;
+                    break;
+                }
+            }
+            if (carrying) {
+                new_team = sim->players[slot].combat.team & 1;
+                lo.team  = new_team;
+            }
+        }
+        sim->players[slot].combat.team = new_team;
         ow_combat_apply_suit_loadout(sim, slot, lo.suit_class, lo.gender, lo.weapons);
         if (ow_net_proto_pack_loadout(&lo, ++sess->rel_seq, pkt, sizeof(pkt), &plen) == 0) {
             (void)ow_net_send(sess->transport, OW_NET_PEER_BROADCAST, pkt, (uint32_t)plen, 1);
@@ -1590,7 +1666,8 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         ow_msg_client_input inp;
         int slot = find_slot_by_peer(sess, peer_id);
         ow_sim_remote_player *rp;
-        if (slot < 1 || ow_net_proto_unpack_input(data, (size_t)len, &inp) != 0) return;
+        if (sim == NULL || slot < 1 ||
+            ow_net_proto_unpack_input(data, (size_t)len, &inp) != 0) return;
         if (sess->slot_has_input[slot] &&
             (int32_t)(inp.seq - sess->slot_last_input_seq[slot]) <= 0) {
             return; /* Drop stale/duplicate unreliable input */
@@ -1605,8 +1682,9 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         rp->last_input.mouse_dy      = 0.0f;
         rp->last_input_seq           = inp.seq;
         rp->yaw_deg                  = norm_deg(inp.yaw_deg);
-        rp->pitch_deg                = (inp.pitch_deg > 75.0f) ? 75.0f
-                                     : ((inp.pitch_deg < -75.0f) ? -75.0f : inp.pitch_deg);
+        rp->pitch_deg                = (!isfinite(inp.pitch_deg)) ? 0.0f
+                                     : ((inp.pitch_deg > 75.0f) ? 75.0f
+                                     : ((inp.pitch_deg < -75.0f) ? -75.0f : inp.pitch_deg));
         rp->combat.active_weapon_slot = inp.weapon_slot;
         break;
     }
@@ -1618,7 +1696,7 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         int slot = find_slot_by_peer(sess, peer_id);
         if (slot < 1 || ow_net_proto_unpack_chat(data, (size_t)len, &chat, NULL) != 0) return;
         chat.sender_slot = slot;
-        if (sim->players[slot].callsign[0] != '\0') {
+        if (sim != NULL && sim->players[slot].callsign[0] != '\0') {
             copy_str(chat.sender, sizeof(chat.sender), sim->players[slot].callsign);
         }
         sess_record_chat(sess, sim, &chat);
@@ -1786,7 +1864,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
             rp->pos[0]            = pos[0];
             rp->pos[1]            = pos[1];
             rp->pos[2]            = pos[2];
-            rp->yaw_deg           = yaw;
+            rp->yaw_deg           = norm_deg(yaw);
             rp->hp                = hp;
             rp->max_hp            = (hp > rp->max_hp) ? hp : rp->max_hp;
             rp->armor             = armor;
@@ -1820,6 +1898,10 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
 
         for (i = 0u; i < OW_SIM_MAX_CTF_FLAGS; i++) {
             sim->ctf_flags[i] = snap.ctf_flags[i];
+            if (sim->ctf_flags[i].team < 0 ||
+                sim->ctf_flags[i].team >= (int32_t)OW_SIM_MAX_CTF_FLAGS) {
+                sim->ctf_flags[i].team = (int32_t)i;
+            }
         }
 
         /* Sync active projectiles from authoritative host snapshot */
@@ -1869,7 +1951,8 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
             if (rp->max_armor <= 0) rp->max_armor = 25;
             rp->jet_fuel                   = (int32_t)ps->jet_fuel;
             rp->jets_enabled               = (ps->suit_class == 0u) ? 0 : 1;
-            rp->combat.active_weapon_slot  = (int32_t)ps->active_weapon;
+            rp->combat.active_weapon_slot  = (ps->active_weapon < OW_SIM_MAX_WEAPON_SLOTS)
+                                           ? (int32_t)ps->active_weapon : 0;
             rp->grounded                   = (ps->state_bits & 1u) ? 1 : 0;
             rp->combat.glider_active       = (ps->state_bits & 2u) ? 1 : 0;
             rp->combat.score               = (int32_t)ps->score;
@@ -1887,9 +1970,12 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                     rp->pos[1] = ps->pos[1];
                     rp->pos[2] = ps->pos[2];
                 } else {
-                    rp->pos[0] = sim->player.pos[0] + (ps->pos[0] - sim->player.pos[0]) / 2;
-                    rp->pos[1] = sim->player.pos[1] + (ps->pos[1] - sim->player.pos[1]) / 2;
-                    rp->pos[2] = sim->player.pos[2] + (ps->pos[2] - sim->player.pos[2]) / 2;
+                    rp->pos[0] = (int32_t)((int64_t)sim->player.pos[0] +
+                                           ((int64_t)ps->pos[0] - (int64_t)sim->player.pos[0]) / 2);
+                    rp->pos[1] = (int32_t)((int64_t)sim->player.pos[1] +
+                                           ((int64_t)ps->pos[1] - (int64_t)sim->player.pos[1]) / 2);
+                    rp->pos[2] = (int32_t)((int64_t)sim->player.pos[2] +
+                                           ((int64_t)ps->pos[2] - (int64_t)sim->player.pos[2]) / 2);
                 }
                 rp->yaw_deg   = sim->player.yaw_deg;
                 rp->pitch_deg = sim->player.pitch_deg;
@@ -2136,8 +2222,22 @@ void ow_net_session_disconnect(ow_net_session *sess)
     sess->snap_accum_ms = 0u;
     sess->input_accum_ms = 0u;
     sess->local_signal_port = 0u;
+    sess->snapshots_tx   = 0u;
+    sess->snapshots_rx   = 0u;
+    sess->inputs_tx      = 0u;
+    sess->inputs_rx      = 0u;
+    sess->signal_url[0]  = '\0';
+    sess->mission[0]     = '\0';
+    sess->custom_mis_url[0] = '\0';
+    sess->last_downloaded_mis[0] = '\0';
+    sess->chat_hist_count  = 0u;
+    sess->chat_total_count = 0u;
     memset(sess->slot_peer_ids, 0, sizeof(sess->slot_peer_ids));
     memset(sess->slot_has_input, 0, sizeof(sess->slot_has_input));
+    memset(sess->slot_welcomed, 0, sizeof(sess->slot_welcomed));
+    memset(sess->cached_players, 0, sizeof(sess->cached_players));
+    memset(sess->cached_callsigns, 0, sizeof(sess->cached_callsigns));
+    memset(sess->chat_hist, 0, sizeof(sess->chat_hist));
     memset(sess->interp, 0, sizeof(sess->interp));
 }
 
@@ -2428,13 +2528,18 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
                     uint32_t fi;
                     sess->slot_peer_ids[slot]  = OW_NET_PEER_NONE;
                     sess->slot_has_input[slot] = 0;
+                    sess->slot_welcomed[slot]  = 0u;
                     if (sim != NULL) {
                         for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
                             if (sim->ctf_flags[fi].active &&
                                 sim->ctf_flags[fi].state == OW_FLAG_CARRIED &&
                                 sim->ctf_flags[fi].carrier_slot == slot) {
-                                sim->ctf_flags[fi].state        = OW_FLAG_DROPPED;
-                                sim->ctf_flags[fi].carrier_slot = -1;
+                                sim->ctf_flags[fi].state         = OW_FLAG_DROPPED;
+                                sim->ctf_flags[fi].carrier_slot  = -1;
+                                sim->ctf_flags[fi].drop_timer_ms = 15000;
+                                memcpy(sim->ctf_flags[fi].pos, sim->players[slot].pos,
+                                       sizeof(sim->ctf_flags[fi].pos));
+                                sim->players[slot].combat.carrying_flag_team = -1;
                                 host_broadcast_flag_event(sess, (int32_t)fi, slot, 1,
                                                           sim->players[slot].pos);
                             }
@@ -2535,9 +2640,12 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
             ip->elapsed_s += dt_s;
             alpha = (ip->duration_s > 0.0001f) ? (ip->elapsed_s / ip->duration_s) : 1.0f;
             if (alpha > 1.0f) alpha = 1.0f;
-            rp->pos[0]  = (int32_t)lroundf(ip->prev_pos[0] + (ip->target_pos[0] - ip->prev_pos[0]) * alpha);
-            rp->pos[1]  = (int32_t)lroundf(ip->prev_pos[1] + (ip->target_pos[1] - ip->prev_pos[1]) * alpha);
-            rp->pos[2]  = (int32_t)lroundf(ip->prev_pos[2] + (ip->target_pos[2] - ip->prev_pos[2]) * alpha);
+            rp->pos[0]  = clamp_f64_to_i32((double)ip->prev_pos[0] +
+                                           ((double)ip->target_pos[0] - (double)ip->prev_pos[0]) * (double)alpha);
+            rp->pos[1]  = clamp_f64_to_i32((double)ip->prev_pos[1] +
+                                           ((double)ip->target_pos[1] - (double)ip->prev_pos[1]) * (double)alpha);
+            rp->pos[2]  = clamp_f64_to_i32((double)ip->prev_pos[2] +
+                                           ((double)ip->target_pos[2] - (double)ip->prev_pos[2]) * (double)alpha);
             rp->yaw_deg = lerp_angle_deg(ip->prev_yaw, ip->target_yaw, alpha);
         }
         cache_players_from_sim(sess, sim);

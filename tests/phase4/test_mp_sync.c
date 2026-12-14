@@ -114,6 +114,11 @@ extern int ow_net_session_serialize_roster_json(const ow_net_session *sess, cons
                                                 char *out_buf, size_t out_cap);
 extern uint32_t ow_net_session_get_chat_count(const ow_net_session *sess);
 extern int ow_lobby_list_rooms_json(const char *lobby_url, char *out_buf, size_t out_cap);
+extern int ow_lobby_http_request(const char *url, const char *method,
+                                 const char *extra_header_name, const char *extra_header_val,
+                                 const uint8_t *req_body, size_t req_len,
+                                 uint32_t timeout_ms, size_t max_resp_bytes,
+                                 uint32_t *out_status, uint8_t **out_body, size_t *out_len);
 
 /* ---------------------------------------------------------------------------
  * Synthetic Mission Builder Helper
@@ -544,6 +549,30 @@ static void test_owp2_codec_all_13_and_fuzz(void)
             (void)ow_net_proto_unpack_snapshot(fuzz, flen, &snap, NULL);
         }
     }
+
+    /* Regression #7: Reject out-of-range active_weapon and ctf_flags[i].team in WORLD_SNAPSHOT */
+    {
+        ow_msg_world_snapshot bad_in, bad_out;
+        memset(&bad_in, 0, sizeof(bad_in));
+        bad_in.tick = 5u;
+        bad_in.mp_mode = OW_MP_MODE_CTF;
+        bad_in.player_count = 1u;
+        bad_in.players[0].active = 1u;
+        bad_in.players[0].alive = 1u;
+        bad_in.players[0].suit_class = 1u;
+        bad_in.players[0].active_weapon = 255u; /* OOB >= OW_SIM_MAX_WEAPON_SLOTS */
+        bad_in.ctf_flags[0].active = 1;
+        bad_in.ctf_flags[0].team = 0;
+        bad_in.ctf_flags[1].active = 1;
+        bad_in.ctf_flags[1].team = 1;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_snapshot(&bad_in, 1u, buf, sizeof(buf), &len), 0);
+        OW_ASSERT(ow_net_proto_unpack_snapshot(buf, len, &bad_out, NULL) != 0);
+
+        bad_in.players[0].active_weapon = 0u;
+        bad_in.ctf_flags[0].team = -999; /* OOB flag team */
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_snapshot(&bad_in, 2u, buf, sizeof(buf), &len), 0);
+        OW_ASSERT(ow_net_proto_unpack_snapshot(buf, len, &bad_out, NULL) != 0);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -734,10 +763,38 @@ static void test_host_client_loopback_session(void)
     OW_ASSERT_EQ_U32(csim->mp_mode, OW_MP_MODE_FFA);
     OW_ASSERT_EQ_U32(csim->seed, 99u);
 
-    /* 7. Clean disconnect */
+    /* 7. Regression #8: Disconnect while carrying flag sets drop_timer_ms & flag pos,
+     *    and ow_net_session_disconnect clears stale session/chat/cached state */
+    OW_ASSERT_EQ_INT(ow_net_session_host_change_mission(host, hsim, "arena_ctf", "", OW_MP_MODE_CTF, 42u), 0);
+    step_pair(host, hsim, cli, csim, hub, 2);
+    hsim->players[1].alive = 1;
+    hsim->players[1].hp = 50;
+    hsim->players[1].combat.team = 1;
+    hsim->ctf_flags[0].active = 1;
+    hsim->ctf_flags[0].state = OW_FLAG_CARRIED;
+    hsim->ctf_flags[0].carrier_slot = 1;
+    hsim->ctf_flags[0].drop_timer_ms = 0;
+    hsim->players[1].pos[0] = 3333;
+    hsim->players[1].pos[1] = 4444;
+    hsim->players[1].pos[2] = 55;
     ow_net_session_disconnect(cli);
     step_pair(host, hsim, cli, csim, hub, 3);
     OW_ASSERT_EQ_INT(hsim->players[1].active, 0);
+    OW_ASSERT_EQ_INT(hsim->ctf_flags[0].state, OW_FLAG_DROPPED);
+    OW_ASSERT_EQ_INT(hsim->ctf_flags[0].carrier_slot, -1);
+    OW_ASSERT(hsim->ctf_flags[0].drop_timer_ms > 14000 &&
+              hsim->ctf_flags[0].drop_timer_ms <= 15000);
+    OW_ASSERT_EQ_INT(hsim->ctf_flags[0].pos[0], 3333);
+    OW_ASSERT_EQ_INT(hsim->ctf_flags[0].pos[1], 4444);
+    OW_ASSERT_EQ_U32(ow_net_session_get_chat_count(cli), 0u);
+    {
+        char sbuf[128];
+        OW_ASSERT(ow_net_session_get_signal_url(cli, sbuf, sizeof(sbuf)) != 0);
+        OW_ASSERT(ow_net_session_serialize_status_json(cli, jbuf, sizeof(jbuf)) > 0);
+        OW_ASSERT(strstr(jbuf, "\"role\":\"offline\"") != NULL);
+        OW_ASSERT(strstr(jbuf, "\"players\":[]") != NULL);
+        OW_ASSERT(strstr(jbuf, "\"recent_chat\":[]") != NULL);
+    }
 
     ow_net_session_destroy(cli);
     ow_net_session_destroy(host);
@@ -746,6 +803,209 @@ static void test_host_client_loopback_session(void)
     ow_sim_destroy(csim);
     free(hsim);
     free(csim);
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 2b: Host Authority, norm_deg DoS, Duplicate HELLO, NULL sim & Flag Flip
+ * --------------------------------------------------------------------------- */
+
+static void test_host_authority_and_dos_regressions(void)
+{
+    t_bbuf mbuf;
+    ow_mis_mission mis;
+    ow_sim *hsim = NULL;
+    ow_net_loopback_hub *hub = NULL;
+    ow_net_session *host = NULL;
+    ow_net_transport *evil = NULL;
+    ow_net_session_config hcfg;
+    ow_net_config ncfg;
+    ow_net_session_desc desc;
+    uint8_t pkt[512];
+    size_t plen = 0u;
+    int i;
+
+    build_mp_arena_mis(&mbuf);
+    OW_ASSERT_EQ_INT(ow_mis_parse(mbuf.data, mbuf.len, &mis), 0);
+    tbb_free(&mbuf);
+
+    hsim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+    OW_ASSERT(hsim != NULL);
+    ow_sim_init(hsim);
+    OW_ASSERT_EQ_INT(ow_sim_load(hsim, "sec_arena", &mis, NULL, NULL, 7u), 0);
+
+    hub = ow_net_loopback_hub_create();
+    OW_ASSERT(hub != NULL);
+    OW_ASSERT_EQ_INT(ow_net_session_create(&host), OW_NET_OK);
+
+    ow_net_session_config_defaults(&hcfg);
+    hcfg.backend      = "loopback";
+    hcfg.callsign     = "Vespera";
+    hcfg.session_name = "Security Regression";
+    hcfg.mission      = "sec_arena";
+    hcfg.mp_mode      = OW_MP_MODE_CTF;
+    hcfg.max_players  = 8u;
+    hcfg.loopback_hub = hub;
+    OW_ASSERT_EQ_INT(ow_net_session_host(host, hsim, &hcfg), OW_NET_OK);
+
+    evil = ow_net_create_loopback();
+    OW_ASSERT(evil != NULL);
+    ow_net_config_defaults(&ncfg);
+    ncfg.local_callsign = "Mallory";
+    ncfg.backend_ctx    = hub;
+    OW_ASSERT_EQ_INT(ow_net_init(evil, &ncfg), OW_NET_OK);
+    ow_net_session_desc_defaults(&desc);
+    OW_ASSERT_EQ_INT(ow_net_join(evil, "loopback://host", &desc), OW_NET_OK);
+
+    /* Initial legitimate HELLO */
+    {
+        ow_msg_hello hello;
+        memset(&hello, 0, sizeof(hello));
+        snprintf(hello.callsign, sizeof(hello.callsign), "Mallory");
+        hello.suit_class = 1;
+        hello.proto_ver  = OW_NET_PROTO_VERSION;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_hello(&hello, 1u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+    }
+    for (i = 0; i < 4; i++) {
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+    }
+    OW_ASSERT_EQ_INT(hsim->players[1].active, 1);
+    OW_ASSERT_EQ_INT(hsim->players[1].alive, 1);
+
+    /* Regression #1: Extreme finite yaw (1e10f / -1e10f) must NOT hang norm_deg() */
+    {
+        ow_msg_client_input inp;
+        memset(&inp, 0, sizeof(inp));
+        inp.seq     = 1u;
+        inp.yaw_deg = 1.0e10f;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_input(&inp, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 0), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT(isfinite(hsim->players[1].yaw_deg));
+        OW_ASSERT(hsim->players[1].yaw_deg >= -180.0f && hsim->players[1].yaw_deg <= 180.0f);
+
+        inp.seq     = 2u;
+        inp.yaw_deg = -1.0e10f;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_input(&inp, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 0), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT(isfinite(hsim->players[1].yaw_deg));
+        OW_ASSERT(hsim->players[1].yaw_deg >= -180.0f && hsim->players[1].yaw_deg <= 180.0f);
+    }
+
+    /* Regression #4b: Team flip via LOADOUT while carrying CTF flag is blocked */
+    {
+        int32_t host_suit_before = hsim->players[0].combat.suit_class;
+        ow_msg_loadout lo;
+        hsim->players[1].combat.team = 1;
+        hsim->ctf_flags[0].active = 1;
+        hsim->ctf_flags[0].state = OW_FLAG_CARRIED;
+        hsim->ctf_flags[0].carrier_slot = 1;
+        hsim->players[1].combat.carrying_flag_team = 0;
+        memset(&lo, 0, sizeof(lo));
+        lo.player_slot = 0; /* Spoofed host slot -> host enforces slot 1 */
+        lo.suit_class  = (host_suit_before == 2) ? 3 : 2;
+        lo.team        = 0; /* Attempt flip from team 1 -> team 0 while carrying flag 0 */
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 2u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.team, 1); /* Team flip denied while carrying */
+        OW_ASSERT_EQ_INT(hsim->ctf_flags[0].state, OW_FLAG_CARRIED);
+        OW_ASSERT_EQ_INT(hsim->ctf_flags[0].carrier_slot, 1);
+        OW_ASSERT_EQ_INT(hsim->players[0].combat.suit_class, host_suit_before); /* Host slot untouched */
+    }
+
+    /* Regression #4a: Duplicate OW_MSG_HELLO must NOT revive/heal/reset deaths/teleport */
+    {
+        float dir[3] = { 1.0f, 0.0f, 0.0f };
+        ow_msg_hello hello2;
+        hsim->players[1].pos[0] = 9999;
+        OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 0, 1, 200, 200, 0, dir), 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.deaths, 1);
+
+        memset(&hello2, 0, sizeof(hello2));
+        snprintf(hello2.callsign, sizeof(hello2.callsign), "Cheater");
+        hello2.suit_class = 3;
+        hello2.proto_ver  = OW_NET_PROTO_VERSION;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_hello(&hello2, 3u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+
+        OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.deaths, 1);
+        OW_ASSERT_EQ_INT(hsim->players[1].pos[0], 9999);
+    }
+
+    ow_net_leave(evil);
+    ow_net_shutdown(evil);
+    ow_net_destroy(evil);
+    ow_net_session_destroy(host);
+    ow_net_loopback_hub_destroy(hub);
+    ow_sim_destroy(hsim);
+    free(hsim);
+
+    /* Regression #4c: Host with NULL sim safely handles HELLO / INPUT / LOADOUT / CHAT */
+    hub = ow_net_loopback_hub_create();
+    OW_ASSERT(hub != NULL);
+    OW_ASSERT_EQ_INT(ow_net_session_create(&host), OW_NET_OK);
+    ow_net_session_config_defaults(&hcfg);
+    hcfg.backend      = "loopback";
+    hcfg.callsign     = "Vespera";
+    hcfg.mission      = "null_sim";
+    hcfg.loopback_hub = hub;
+    OW_ASSERT_EQ_INT(ow_net_session_host(host, NULL, &hcfg), OW_NET_OK);
+
+    evil = ow_net_create_loopback();
+    OW_ASSERT(evil != NULL);
+    ow_net_config_defaults(&ncfg);
+    ncfg.local_callsign = "NullSimGuest";
+    ncfg.backend_ctx    = hub;
+    OW_ASSERT_EQ_INT(ow_net_init(evil, &ncfg), OW_NET_OK);
+    ow_net_session_desc_defaults(&desc);
+    OW_ASSERT_EQ_INT(ow_net_join(evil, "loopback://host", &desc), OW_NET_OK);
+
+    {
+        ow_msg_hello hello;
+        ow_msg_client_input inp;
+        ow_msg_loadout lo;
+        ow_msg_chat ch;
+        memset(&hello, 0, sizeof(hello));
+        snprintf(hello.callsign, sizeof(hello.callsign), "NullSimGuest");
+        hello.proto_ver = OW_NET_PROTO_VERSION;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_hello(&hello, 1u, pkt, sizeof(pkt), &plen), 0);
+        (void)ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1);
+        memset(&inp, 0, sizeof(inp));
+        inp.seq = 1u;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_input(&inp, pkt, sizeof(pkt), &plen), 0);
+        (void)ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 0);
+        memset(&lo, 0, sizeof(lo));
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 2u, pkt, sizeof(pkt), &plen), 0);
+        (void)ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1);
+        memset(&ch, 0, sizeof(ch));
+        snprintf(ch.sender, sizeof(ch.sender), "NullSimGuest");
+        snprintf(ch.text, sizeof(ch.text), "Hi headless host");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&ch, 3u, pkt, sizeof(pkt), &plen), 0);
+        (void)ow_net_send(evil, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1);
+    }
+    for (i = 0; i < 4; i++) {
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, NULL, 33u);
+    }
+    OW_ASSERT_EQ_U32(ow_net_session_get_chat_count(host), 1u);
+
+    ow_net_leave(evil);
+    ow_net_shutdown(evil);
+    ow_net_destroy(evil);
+    ow_net_session_destroy(host);
+    ow_net_loopback_hub_destroy(hub);
 }
 
 /* ---------------------------------------------------------------------------
@@ -834,6 +1094,45 @@ static void mock_dropzone_serve(mock_dropzone *m)
                          "\"answer_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01/answer\"}",
                          (unsigned)m->port, (unsigned)m->port, (unsigned)m->port);
                 send_http_resp(cfd, 201, "Created", "application/json", body, strlen(body));
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=trunc_u") == 0) {
+                /* Regression #2: 1023-byte JSON ending in "\u (heap OOB read guard) */
+                char evil_json[1024];
+                memset(evil_json, ' ', 1023u);
+                memcpy(evil_json, "{\"games\":[{\"id\":\"", 17u);
+                evil_json[1021] = '\\';
+                evil_json[1022] = 'u';
+                evil_json[1023] = '\0';
+                send_http_resp(cfd, 200, "OK", "application/json", evil_json, 1023u);
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=unchunked_hdr") == 0) {
+                /* Regression #6a: "unchunked" in Server header must NOT trigger chunked decoding */
+                const char *raw_resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Server: unchunked-proxy\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: 12\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                    "{\"games\":[]}";
+                (void)send(cfd, raw_resp, (int)strlen(raw_resp), 0);
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=valid_chunked") == 0) {
+                /* Regression #6b: Proper Transfer-Encoding: chunked */
+                const char *raw_resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                    "c\r\n{\"games\":[]}\r\n0\r\n\r\n";
+                (void)send(cfd, raw_resp, (int)strlen(raw_resp), 0);
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=trunc_chunked") == 0) {
+                /* Regression #6c: Truncated chunked response missing terminating 0\r\n\r\n */
+                const char *raw_resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                    "5\r\nhello\r\n";
+                (void)send(cfd, raw_resp, (int)strlen(raw_resp), 0);
             } else if (strcmp(method, "GET") == 0 && strncmp(path, "/api/v1/games", 13u) == 0) {
                 if (m->game_active) {
                     snprintf(body, sizeof(body),
@@ -1008,11 +1307,83 @@ static void test_dropzone_http_client_roundtrip(void)
         (void)remove(saved_path);
     }
 
-    /* Security: reject invalid .MIS magic and path traversal */
+    /* Security: reject invalid .MIS magic, path traversal, mixed-case %2e%2E, CRLF injection */
     OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "bad_magic.mis", dest_dir,
                                                saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
     OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "../evil.mis", dest_dir,
                                                saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    {
+        char mixed_url[256];
+        snprintf(mixed_url, sizeof(mixed_url), "%s/mission/%%2e%%2E/evil.mis", lobby_url);
+        OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, mixed_url, dest_dir,
+                                                   saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+        snprintf(mixed_url, sizeof(mixed_url), "%s/mission/a%%2fb.mis", lobby_url);
+        OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, mixed_url, dest_dir,
+                                                   saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    }
+
+    /* Regression #3: Reject HTTP header CRLF injection in both curl and no-curl modes */
+    OW_ASSERT_EQ_INT(ow_lobby_heartbeat_game(lobby_url, created.game_id,
+                                             "tok123\r\nX-Injected: pwned", 2u),
+                     OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_close_game(lobby_url, created.game_id, "tok\nEvil: 1"),
+                     OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_http_request(lobby_url, "GET\r\nX: 1", NULL, NULL,
+                                           NULL, 0u, 2000u, 1024u, NULL, NULL, NULL),
+                     OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_http_request(lobby_url, "GET", "X-Bad:Hdr", "ok",
+                                           NULL, 0u, 2000u, 1024u, NULL, NULL, NULL),
+                     OW_NET_ERR_SECURITY);
+
+    /* Regression #2: Truncated \u in JSON must not trigger heap OOB read */
+    (void)ow_lobby_list_games(lobby_url, "trunc_u", games, 8u, &gcount);
+
+    /* Regression #6: Unchunked Server header, valid chunked, and truncated chunked rejection */
+    OW_ASSERT_EQ_INT(ow_lobby_list_games(lobby_url, "unchunked_hdr", games, 8u, &gcount), OW_NET_OK);
+    OW_ASSERT_EQ_U32(gcount, 0u);
+    OW_ASSERT_EQ_INT(ow_lobby_list_games(lobby_url, "valid_chunked", games, 8u, &gcount), OW_NET_OK);
+    OW_ASSERT_EQ_U32(gcount, 0u);
+    OW_ASSERT(ow_lobby_list_games(lobby_url, "trunc_chunked", games, 8u, &gcount) != OW_NET_OK);
+
+#if !defined(_WIN32)
+    /* Regression #5: Predictable .tmp symlink and target symlink must never be clobbered */
+    {
+        char victim_path[384];
+        char tmp_link[384];
+        char tgt_link[384];
+        char vbuf[32];
+        FILE *vf;
+        snprintf(victim_path, sizeof(victim_path), "%s/victim_guard.txt", dest_dir);
+        snprintf(tmp_link, sizeof(tmp_link), "%s/dropzone_test.mis.tmp", dest_dir);
+        snprintf(tgt_link, sizeof(tgt_link), "%s/dropzone_test.mis", dest_dir);
+        (void)unlink(tmp_link);
+        (void)unlink(tgt_link);
+        vf = fopen(victim_path, "wb");
+        OW_ASSERT(vf != NULL);
+        OW_ASSERT_EQ_SIZE(fwrite("KEEP_ME", 1u, 7u, vf), 7u);
+        fclose(vf);
+
+        OW_ASSERT_EQ_INT(symlink(victim_path, tmp_link), 0);
+        OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "dropzone_test.mis", dest_dir,
+                                                   saved_path, sizeof(saved_path)), OW_NET_OK);
+        (void)unlink(saved_path);
+        (void)unlink(tmp_link);
+
+        vf = fopen(victim_path, "rb");
+        OW_ASSERT(vf != NULL);
+        memset(vbuf, 0, sizeof(vbuf));
+        OW_ASSERT_EQ_SIZE(fread(vbuf, 1u, 7u, vf), 7u);
+        fclose(vf);
+        OW_ASSERT_STREQ(vbuf, "KEEP_ME");
+
+        OW_ASSERT_EQ_INT(symlink(victim_path, tgt_link), 0);
+        OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "dropzone_test.mis", dest_dir,
+                                                   saved_path, sizeof(saved_path)),
+                         OW_NET_ERR_SECURITY);
+        (void)unlink(tgt_link);
+        (void)unlink(victim_path);
+    }
+#endif
 
     /* 7. DELETE /api/v1/games/{id} */
     OW_ASSERT_EQ_INT(ow_lobby_close_game(lobby_url, created.game_id, created.host_token), OW_NET_OK);
@@ -1124,6 +1495,7 @@ int main(void)
 {
     OW_RUN_TEST(test_owp2_codec_all_13_and_fuzz);
     OW_RUN_TEST(test_host_client_loopback_session);
+    OW_RUN_TEST(test_host_authority_and_dos_regressions);
     OW_RUN_TEST(test_dropzone_http_client_roundtrip);
 #if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
     OW_RUN_TEST(test_native_webrtc_owp2_session);

@@ -1149,7 +1149,10 @@ int ow_net_proto_unpack_snapshot(const uint8_t *buf, size_t len,
         p->score         = br_i16(&r);
         p->kills         = br_i16(&r);
         p->deaths        = br_i16(&r);
-        if (r.err || p->suit_class > 4u || p->team > 1u) return -1;
+        if (r.err || p->suit_class > 4u || p->team > 1u ||
+            p->active_weapon >= OW_SIM_MAX_WEAPON_SLOTS) {
+            return -1;
+        }
     }
 
     for (i = 0u; i < (uint32_t)tmp.proj_count; i++) {
@@ -1179,7 +1182,8 @@ int ow_net_proto_unpack_snapshot(const uint8_t *buf, size_t len,
         fl->pos[1]        = br_i32(&r);
         fl->pos[2]        = br_i32(&r);
         fl->drop_timer_ms = br_i32(&r);
-        if (r.err || fl->carrier_slot < -1 || fl->carrier_slot >= (int32_t)OW_SIM_MAX_PLAYERS ||
+        if (r.err || fl->team < 0 || fl->team >= (int32_t)OW_SIM_MAX_CTF_FLAGS ||
+            fl->carrier_slot < -1 || fl->carrier_slot >= (int32_t)OW_SIM_MAX_PLAYERS ||
             fl->state < OW_FLAG_AT_BASE || fl->state > OW_FLAG_DROPPED) {
             return -1;
         }
