@@ -185,6 +185,9 @@ static void sk_euler_from_mat3(float r[3][3], float out_rad[3])
 static int sk_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
 {
     uint32_t base = b->vcount;
+    if (b->vcount > 0x3FFFFFFCu || b->icount > 0x3FFFFFFCu) {
+        return -1;
+    }
     if (b->vcount + 3u > b->vcap) {
         uint32_t ncap = (b->vcap == 0u) ? 64u : (b->vcap * 2u);
         ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
@@ -310,8 +313,9 @@ static void sk_emit_mesh_into_node(const uint8_t *data, size_t size, uint32_t ba
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
-            uint32_t uv_at = p + 0x18u + 4u * (uint32_t)((data[p + 0x13u] >> 4) & 7u);
-            if ((size_t)uv_at + (size_t)uv_count * 4u + 2u <= size) {
+            uint64_t uv_at64 = (uint64_t)p + 0x18u + 4u * (uint64_t)((data[p + 0x13u] >> 4) & 7u);
+            if (uv_at64 + (uint64_t)uv_count * 4u + 2u <= (uint64_t)size) {
+                uint32_t uv_at = (uint32_t)uv_at64;
                 uint32_t ui;
                 uint16_t tword;
                 for (ui = 0u; ui < uv_count; ui++) {
@@ -338,12 +342,14 @@ static void sk_emit_mesh_into_node(const uint8_t *data, size_t size, uint32_t ba
 
             for (ci = 0; ci < n_corners; ci++) {
                 int sidx = ord[ci];
-                uint32_t voff = vbase + (uint32_t)slots[sidx] * 8u;
+                uint64_t voff64 = (uint64_t)vbase + (uint64_t)slots[sidx] * 8u;
+                uint32_t voff;
                 float vx, vy, vz, lx, ly, lz;
-                if ((size_t)voff + 6u > size) {
+                if (voff64 + 6u > (uint64_t)size) {
                     n_corners = 0;
                     break;
                 }
+                voff = (uint32_t)voff64;
                 vx = (float)sk_rd16s(data + voff + 0u);
                 vy = (float)sk_rd16s(data + voff + 2u);
                 vz = (float)sk_rd16s(data + voff + 4u);
@@ -454,7 +460,7 @@ int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
         return -1;
     }
     root_cnt = sk_rd32(dpc_data + roots_off);
-    if ((size_t)roots_off + 4u + (size_t)root_cnt * 4u > dpc_size) {
+    if ((uint64_t)root_cnt > ((uint64_t)dpc_size - (uint64_t)roots_off - 4u) / 4u) {
         return -1;
     }
 
@@ -550,15 +556,21 @@ int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
              * without a near==0 band fall back to the nearest band. */
             if ((size_t)o + 0x14u <= dpc_size) {
                 uint32_t cnt = sk_rd32(dpc_data + o + 0x10u);
+                uint32_t max_cnt = (uint32_t)(((uint64_t)dpc_size - (uint64_t)o - 0x14u) / 4u);
                 uint32_t best_near = 0xFFFFFFFFu;
                 uint32_t best_child = 0u;
                 int found_zero = 0;
                 int found_any = 0;
+                if (cnt > max_cnt) {
+                    cnt = max_cnt;
+                }
                 for (i = 0u; i < cnt; i++) {
                     uint32_t rec = 0u, child = 0u;
-                    if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= dpc_size &&
-                        sk_dpc_at(sk_rd32(dpc_data + o + 0x14u + i * 4u), base, dpc_size, &rec) == 0 &&
-                        (size_t)rec + 12u <= dpc_size) {
+                    if ((uint64_t)o + 0x14u + (uint64_t)i * 4u + 4u > (uint64_t)dpc_size) {
+                        break;
+                    }
+                    if (sk_dpc_at(sk_rd32(dpc_data + o + 0x14u + i * 4u), base, dpc_size, &rec) == 0 &&
+                        (uint64_t)rec + 12u <= (uint64_t)dpc_size) {
                         uint32_t far_d  = sk_rd32(dpc_data + rec + 0u);
                         uint32_t near_d = sk_rd32(dpc_data + rec + 4u);
                         if (sk_dpc_at(sk_rd32(dpc_data + rec + 8u), base, dpc_size, &child) == 0) {
@@ -872,9 +884,23 @@ void ow_skeleton_eval_mc(const ow_dpc_skeleton *skel, const ow_mc_motion *clip,
 
     memset(&pose, 0, sizeof(pose));
     if (clip != NULL && clip->frames != NULL && clip->frame_count > 0u) {
-        /* 30 Hz retail .MC playback cadence (2 ticks per frame @ 60 Hz). */
-        float frame_f = (time_s >= 0.0f) ? (time_s * 30.0f) : 0.0f;
-        ow_mc_sample(clip, frame_f, loop, &pose);
+        /* 30 Hz retail .MC playback cadence (2 ticks per frame @ 60 Hz).
+         * Guard against NaN/Inf/huge time_s so ow_mc_sample never hits float-cast-overflow. */
+        double frame_d = 0.0;
+        if (isfinite(time_s) && time_s > 0.0f) {
+            frame_d = (double)time_s * 30.0;
+            if (!isfinite(frame_d)) {
+                frame_d = 0.0;
+            } else if (loop) {
+                double span = (double)clip->frame_count;
+                frame_d = fmod(frame_d, span);
+                if (frame_d < 0.0 || !isfinite(frame_d)) frame_d = 0.0;
+            } else {
+                double max_f = (double)(clip->frame_count - 1u);
+                if (frame_d > max_f) frame_d = max_f;
+            }
+        }
+        ow_mc_sample(clip, (float)frame_d, loop, &pose);
         have_pose = 1;
     }
 

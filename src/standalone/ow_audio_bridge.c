@@ -80,36 +80,43 @@ static int ab_starts_with_ci(const char *s, const char *prefix)
     return 1;
 }
 
+/* Parse the first multi-digit decimal number inside mission stem (safe at NUL). */
+static int ab_parse_mission_num(const char *s)
+{
+    int val = 0;
+    int saw = 0;
+    if (s == NULL) return 0;
+    while (*s != '\0' && (*s < '0' || *s > '9')) {
+        s++;
+    }
+    while (*s >= '0' && *s <= '9') {
+        saw = 1;
+        if (val < 10000) {
+            val = val * 10 + (*s - '0');
+        }
+        s++;
+    }
+    return saw ? val : 0;
+}
+
 static int32_t ab_select_music_track(const ow_sim *sim)
 {
     const char *m;
+    int num, idx;
     if (sim == NULL) return 2;
     if (sim->mission.atmo_raw.cd_track >= 2 && sim->mission.atmo_raw.cd_track <= 31) {
         return (int32_t)sim->mission.atmo_raw.cd_track;
     }
     m = sim->mission_name;
-    if (ab_starts_with_ci(m, "mik"))   return 2;
-    if (ab_starts_with_ci(m, "oasis")) {
-        int n = (m[5] >= '1' && m[5] <= '7') ? (m[5] - '1') : 0;
-        return 3 + n;
-    }
-    if (ab_starts_with_ci(m, "anub")) {
-        int n = (m[4] >= '0' && m[4] <= '9') ? (m[4] - '0') : ((m[5] >= '1' && m[5] <= '5') ? (m[5] - '1') : 0);
-        return 10 + (n % 5);
-    }
-    if (ab_starts_with_ci(m, "rag")) {
-        int n = (m[3] >= '0' && m[3] <= '9') ? (m[3] - '0') : ((m[4] >= '1' && m[4] <= '6') ? (m[4] - '1') : 0);
-        return 15 + (n % 6);
-    }
-    if (ab_starts_with_ci(m, "jug")) {
-        int n = (m[3] >= '0' && m[3] <= '9') ? (m[3] - '0') : ((m[4] >= '1' && m[4] <= '3') ? (m[4] - '1') : 0);
-        return 21 + (n % 3);
-    }
-    if (ab_starts_with_ci(m, "dead")) {
-        int n = (m[4] >= '0' && m[4] <= '9') ? (m[4] - '0') : ((m[5] >= '1' && m[5] <= '4') ? (m[5] - '1') : 0);
-        return 24 + (n % 4);
-    }
-    if (ab_starts_with_ci(m, "ia01")) return 28;
+    num = ab_parse_mission_num(m);
+    idx = (num > 0) ? (num - 1) : 0;
+    if (ab_starts_with_ci(m, "mik"))   return 2 + (idx % 5);
+    if (ab_starts_with_ci(m, "oasis")) return 3 + (idx % 7);
+    if (ab_starts_with_ci(m, "anub"))  return 10 + (idx % 5);
+    if (ab_starts_with_ci(m, "rag"))   return 15 + (idx % 6);
+    if (ab_starts_with_ci(m, "jug"))   return 21 + (idx % 3);
+    if (ab_starts_with_ci(m, "dead"))  return 24 + (idx % 4);
+    if (ab_starts_with_ci(m, "ia01"))  return 28;
     return 2;
 }
 
@@ -233,12 +240,19 @@ static void ab_push_web_event(ow_audio_bridge *bridge, const ow_sim_audio_event 
         float dx = (float)((int64_t)ev->pos[0] - (int64_t)bridge->listener_pos[0]);
         float dy = (float)((int64_t)ev->pos[1] - (int64_t)bridge->listener_pos[1]);
         float dz = (float)((int64_t)ev->pos[2] - (int64_t)bridge->listener_pos[2]);
-        float yaw_r = bridge->listener_yaw_deg * (OW_PI_F / 180.0f);
+        float yaw_d = isfinite(bridge->listener_yaw_deg) ? bridge->listener_yaw_deg : 0.0f;
+        float yaw_r = fmodf(yaw_d, 360.0f) * (OW_PI_F / 180.0f);
         float rx = cosf(yaw_r);
         float ry = -sinf(yaw_r);
         dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!isfinite(dist) || dist < 0.0f) {
+            dist = 0.0f;
+        } else if (dist > 1e9f) {
+            dist = 1e9f;
+        }
         if (dist > 1.0f) {
             pan = (dx * rx + dy * ry) / dist;
+            if (!isfinite(pan)) pan = 0.0f;
             if (pan < -1.0f) pan = -1.0f;
             if (pan > 1.0f)  pan = 1.0f;
         }
@@ -364,12 +378,12 @@ int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
     bridge->listener_pos[0]  = sim->player.pos[0];
     bridge->listener_pos[1]  = sim->player.pos[1];
     bridge->listener_pos[2]  = sim->player.pos[2];
-    bridge->listener_yaw_deg = sim->player.yaw_deg;
+    bridge->listener_yaw_deg = isfinite(sim->player.yaw_deg) ? sim->player.yaw_deg : 0.0f;
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
         ow_p3_listener lst;
-        float yaw_r = sim->player.yaw_deg * (OW_PI_F / 180.0f);
+        float yaw_r = fmodf(bridge->listener_yaw_deg, 360.0f) * (OW_PI_F / 180.0f);
         int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
         int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
 
@@ -507,7 +521,7 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
         bridge->listener_pos[0]  = sim->player.pos[0];
         bridge->listener_pos[1]  = sim->player.pos[1];
         bridge->listener_pos[2]  = sim->player.pos[2];
-        bridge->listener_yaw_deg = sim->player.yaw_deg;
+        bridge->listener_yaw_deg = isfinite(sim->player.yaw_deg) ? sim->player.yaw_deg : 0.0f;
         n = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
         for (i = 0u; i < n; i++) {
             ab_push_web_event(bridge, &evs[i]);
@@ -530,30 +544,44 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
             }
         }
 
-        for (i = 0u; i < bridge->web_count; i++) {
-            const ow_ab_web_event *e = &bridge->web_queue[i];
-            char tmp[224];
-            int w = snprintf(tmp, sizeof(tmp),
-                             "%s{\"kind\":\"%s\",\"sfx_id\":%d,\"param\":%d,"
-                             "\"positional\":%s,\"pos\":[%d,%d,%d],"
-                             "\"dist\":%.1f,\"pan\":%.2f,\"vol\":%d}",
-                             first ? "" : ",",
-                             ab_kind_name(e->kind),
-                             (int)e->sfx_id,
-                             (int)e->param,
-                             e->positional ? "true" : "false",
-                             (int)e->pos[0], (int)e->pos[1], (int)e->pos[2],
-                             (double)e->dist,
-                             (double)e->pan,
-                             (int)e->vol_pct);
-            if (w < 0 || pos + (size_t)w + 2u >= out_cap) {
-                break;
+        {
+            uint32_t drained = 0u;
+            for (i = 0u; i < bridge->web_count; i++) {
+                const ow_ab_web_event *e = &bridge->web_queue[i];
+                char tmp[224];
+                double d_safe = isfinite(e->dist) ? (double)e->dist : 0.0;
+                double p_safe = isfinite(e->pan)  ? (double)e->pan  : 0.0;
+                int w = snprintf(tmp, sizeof(tmp),
+                                 "%s{\"kind\":\"%s\",\"sfx_id\":%d,\"param\":%d,"
+                                 "\"positional\":%s,\"pos\":[%d,%d,%d],"
+                                 "\"dist\":%.1f,\"pan\":%.2f,\"vol\":%d}",
+                                 first ? "" : ",",
+                                 ab_kind_name(e->kind),
+                                 (int)e->sfx_id,
+                                 (int)e->param,
+                                 e->positional ? "true" : "false",
+                                 (int)e->pos[0], (int)e->pos[1], (int)e->pos[2],
+                                 d_safe,
+                                 p_safe,
+                                 (int)e->vol_pct);
+                if (w < 0 || pos + (size_t)w + 2u >= out_cap) {
+                    break;
+                }
+                memcpy(out_buf + pos, tmp, (size_t)w);
+                pos += (size_t)w;
+                first = 0;
+                drained++;
             }
-            memcpy(out_buf + pos, tmp, (size_t)w);
-            pos += (size_t)w;
-            first = 0;
+            if (drained > 0u) {
+                if (drained < bridge->web_count) {
+                    memmove(&bridge->web_queue[0], &bridge->web_queue[drained],
+                            (size_t)(bridge->web_count - drained) * sizeof(ow_ab_web_event));
+                    bridge->web_count -= drained;
+                } else {
+                    bridge->web_count = 0u;
+                }
+            }
         }
-        bridge->web_count = 0u;
     }
 
     out_buf[pos++] = ']';

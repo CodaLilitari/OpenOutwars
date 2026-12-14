@@ -387,6 +387,19 @@ static void sh_refresh_catalogs(ow_shell *sh, ow_game *game)
                 ow_vfs_free(buf);
             }
         }
+        /* Defensively force NUL termination on all fixed string fields of every .CMP record. */
+        if (sh->has_cmp) {
+            uint32_t r, m;
+            for (r = 0u; r < sh->campaign.count && r < OW_CMP_MAX_MISSIONS; r++) {
+                ow_cmp_record *rec = &sh->campaign.records[r];
+                rec->mission_name[sizeof(rec->mission_name) - 1u] = '\0';
+                rec->world_pcx[sizeof(rec->world_pcx) - 1u]       = '\0';
+                rec->mission_pcx[sizeof(rec->mission_pcx) - 1u]   = '\0';
+                for (m = 0u; m < OW_CMP_MOVIE_SLOTS; m++) {
+                    rec->movies[m][OW_CMP_MOVIE_NAME_CAP - 1u] = '\0';
+                }
+            }
+        }
     }
 
     sh->skirmish_count = 0u;
@@ -929,8 +942,8 @@ static void sh_fb_text(const uint8_t *font, uint16_t *fb, int32_t fw, int32_t fh
 {
     int32_t cx = x;
     int32_t n = 0;
-    if (s == NULL) return;
-    while (*s != '\0' && (max_chars <= 0 || n < max_chars)) {
+    if (s == NULL || max_chars <= 0) return;
+    while (*s != '\0' && n < max_chars) {
         sh_fb_char(font, fb, fw, fh, cx, y, (unsigned char)*s, col);
         cx += 8;
         s++;
@@ -966,6 +979,24 @@ static void sh_add_button(ow_shell *sh, const uint8_t *font,
 /* ---------------------------------------------------------------------------
  * Public Lifecycle & API
  * --------------------------------------------------------------------------- */
+
+static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
+{
+    switch (screen) {
+    case OW_SHELL_CAMPAIGN:
+        return (idx == 0 || idx == 1);
+    case OW_SHELL_LOADOUT:
+        return (idx >= 0 && idx <= 6);
+    case OW_SHELL_PAUSE:
+        return (idx == 1);
+    case OW_SHELL_SKIRMISH:
+        return (idx == 0 || idx == 1);
+    case OW_SHELL_OPTIONS:
+        return (idx >= 0 && idx <= 3);
+    default:
+        return 0;
+    }
+}
 
 int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
 {
@@ -1220,27 +1251,44 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             return 1;
         }
         if (ev->dik_code == OW_DIK_UP || ev->dik_code == OW_DIK_W) {
-            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
-                shell->brief_scroll--;
-            } else if (cnt > 0) {
+            if (cnt > 0) {
                 shell->selected_idx = (shell->selected_idx + cnt - 1) % cnt;
             }
             return 1;
         }
         if (ev->dik_code == OW_DIK_DOWN || ev->dik_code == OW_DIK_S) {
-            if (shell->screen == OW_SHELL_BRIEFING && shell->selected_idx == 0) {
-                shell->brief_scroll++;
-            } else if (cnt > 0) {
+            if (cnt > 0) {
                 shell->selected_idx = (shell->selected_idx + 1) % cnt;
             }
             return 1;
         }
+        if (ev->dik_code == OW_DIK_PRIOR) {
+            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                shell->brief_scroll -= 3;
+                if (shell->brief_scroll < 0) shell->brief_scroll = 0;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_NEXT) {
+            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                shell->brief_scroll += 3;
+            }
+            return 1;
+        }
         if (ev->dik_code == OW_DIK_LEFT || ev->dik_code == OW_DIK_A) {
-            sh_execute_item(shell, game, shell->selected_idx, -1);
+            if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
+                sh_execute_item(shell, game, shell->selected_idx, -1);
+            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                shell->brief_scroll--;
+            }
             return 1;
         }
         if (ev->dik_code == OW_DIK_RIGHT || ev->dik_code == OW_DIK_D) {
-            sh_execute_item(shell, game, shell->selected_idx, 1);
+            if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
+                sh_execute_item(shell, game, shell->selected_idx, 1);
+            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                shell->brief_scroll++;
+            }
             return 1;
         }
         if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER ||
@@ -1301,7 +1349,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     char line[192];
     uint8_t dim_rgba[4] = { 6u, 12u, 18u, 196u };
 
-    if (shell == NULL || ren == NULL || fb_w <= 0 || fb_h <= 0) {
+    if (shell == NULL || ren == NULL || fb_w <= 0 || fb_h <= 0 || fb_w > 8192 || fb_h > 8192) {
         return 0;
     }
     if (shell->screen == OW_SHELL_IN_GAME) {
@@ -1340,6 +1388,8 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 
     pw = (fb_w >= 800) ? 620 : (fb_w - 40);
     ph = (fb_h >= 600) ? 440 : (fb_h - 40);
+    if (pw < 16) pw = fb_w;
+    if (ph < 16) ph = fb_h;
     px = (fb_w - pw) / 2;
     py = (fb_h - ph) / 2;
 
@@ -1437,9 +1487,12 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     case OW_SHELL_BRIEFING: {
         int32_t box_h = ph - 128;
         int32_t cols = (pw - 44) / 8;
-        int32_t max_lines = (box_h - 12) / 11;
+        int32_t max_lines = (box_h > 12) ? ((box_h - 12) / 11) : 0;
         const char *p = shell->brief_buf;
         int32_t line_no = 0, drawn = 0;
+
+        if (cols < 1) cols = 1;
+        if (box_h < 0) box_h = 0;
 
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
                    "MISSION BRIEFING // ORDERS & INTEL", c_title, (pw - 24) / 8);
@@ -1643,6 +1696,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
 {
     char esc_status[256];
     char esc_draft[200];
+    char esc_mission[132];
     int n;
 
     if (out_buf == NULL || out_cap < 64u) return -1;
@@ -1653,6 +1707,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
 
     sh_json_escape(shell->status_msg, esc_status, sizeof(esc_status));
     sh_json_escape(shell->chat_draft, esc_draft, sizeof(esc_draft));
+    sh_json_escape(sh_campaign_stem(shell, shell->campaign_idx), esc_mission, sizeof(esc_mission));
 
     n = snprintf(out_buf, out_cap,
                  "{\"active\":%s,\"screen\":\"%s\",\"screen_id\":%d,"
@@ -1666,7 +1721,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  (int)shell->screen,
                  (int)shell->selected_idx,
                  (unsigned)shell->campaign_idx,
-                 sh_campaign_stem(shell, shell->campaign_idx),
+                 esc_mission,
                  (int)shell->save.suit_class,
                  (int)shell->save.gender,
                  (unsigned)shell->skirmish_mode,

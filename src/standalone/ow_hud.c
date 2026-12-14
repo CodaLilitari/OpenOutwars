@@ -232,8 +232,8 @@ static void hud_draw_text(const ow_hud *hud, int32_t x, int32_t y,
                           const char *s, uint16_t col, int32_t max_chars)
 {
     int32_t cx = x, n = 0;
-    if (hud == NULL || hud->fb == NULL || s == NULL) return;
-    while (*s != '\0' && (max_chars <= 0 || n < max_chars)) {
+    if (hud == NULL || hud->fb == NULL || s == NULL || max_chars <= 0) return;
+    while (*s != '\0' && n < max_chars) {
         unsigned char ch = (unsigned char)*s++;
         uint8_t fb_glyph[8];
         const uint8_t *g;
@@ -324,7 +324,8 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
     int32_t r  = (hud->fb_w >= 1000) ? 70 : 52;
     int32_t cx = hud->fb_w - r - 14;
     int32_t cy = r + 14;
-    float yaw_r = sim->player.yaw_deg * (OW_PI_F / 180.0f);
+    float yaw_d = isfinite(sim->player.yaw_deg) ? fmodf(sim->player.yaw_deg, 360.0f) : 0.0f;
+    float yaw_r = yaw_d * (OW_PI_F / 180.0f);
     float cyaw = cosf(yaw_r), syaw = sinf(yaw_r);
     float radar_range = 14000.0f;
     uint8_t bg_rgba[4] = { 6u, 22u, 18u, 178u };
@@ -519,7 +520,8 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     int chat_open = 0;
     char chat_draft[160];
 
-    if (hud == NULL || sim == NULL || ren == NULL || fb_w <= 0 || fb_h <= 0) {
+    if (hud == NULL || sim == NULL || ren == NULL ||
+        fb_w <= 0 || fb_h <= 0 || fb_w > 8192 || fb_h > 8192) {
         return 0;
     }
 
@@ -535,7 +537,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
 
     chat_draft[0] = '\0';
     if (shell != NULL) {
-        char sjson[512];
+        char sjson[1024];
         if (ow_shell_serialize_state_json(shell, sjson, sizeof(sjson)) > 0) {
             if (strstr(sjson, "\"scoreboard_open\":true") != NULL) scoreboard_open = 1;
             if (strstr(sjson, "\"chat_open\":true") != NULL) {
@@ -561,10 +563,18 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_draw_quad_alpha(ren, 8.0f, 8.0f, (float)bw, 38.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, 8, 8, bw, 38, c_hi, c_lo);
 
-        snprintf(line, sizeof(line), "%s  T:%lu  HDG:%03d",
-                 sim->mission_name[0] ? sim->mission_name : "MISSION",
-                 (unsigned long)sim->tick,
-                 (int)(((int)sim->player.yaw_deg % 360 + 360) % 360));
+        {
+            int hdg = 0;
+            if (isfinite(sim->player.yaw_deg)) {
+                float ym = fmodf(sim->player.yaw_deg, 360.0f);
+                if (ym < 0.0f) ym += 360.0f;
+                hdg = ((int)ym) % 360;
+            }
+            snprintf(line, sizeof(line), "%s  T:%lu  HDG:%03d",
+                     sim->mission_name[0] ? sim->mission_name : "MISSION",
+                     (unsigned long)sim->tick,
+                     hdg);
+        }
         hud_draw_text(hud, 14, 14, line, c_txt, (bw - 12) / 8);
 
         /* Nearest visible Nav objective */
@@ -577,7 +587,9 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                 {
                     float dx = (float)((int64_t)np->world_pos[0] - (int64_t)sim->player.pos[0]);
                     float dy = (float)((int64_t)np->world_pos[1] - (int64_t)sim->player.pos[1]);
-                    int dist_m = (int)(sqrtf(dx * dx + dy * dy) / 32.0f);
+                    float dist_f = sqrtf(dx * dx + dy * dy) / 32.0f;
+                    int dist_m = (isfinite(dist_f) && dist_f >= 0.0f && dist_f < 1e7f)
+                               ? (int)dist_f : 0;
                     snprintf(line, sizeof(line), "OBJ: %s (%dm)",
                              np->label[0] ? np->label : "NAV", dist_m);
                     found_nav = 1;
@@ -656,8 +668,13 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
 
         /* Glider airspeed & stall warning / powerups */
         if (sim->player.combat.glider_active) {
-            int32_t spd = (int32_t)sim->player.combat.glider_speed;
-            int32_t gw = (spd * 96) / OW_COMBAT_GLIDER_MAX_SPEED;
+            float gspd = isfinite(sim->player.combat.glider_speed) ? sim->player.combat.glider_speed : 0.0f;
+            int32_t spd;
+            int32_t gw;
+            if (gspd < 0.0f) gspd = 0.0f;
+            if (gspd > 1e6f) gspd = 1e6f;
+            spd = (int32_t)gspd;
+            gw = (spd * 96) / OW_COMBAT_GLIDER_MAX_SPEED;
             if (gw < 0) gw = 0;
             if (gw > 96) gw = 96;
             hud_draw_text(hud, px + 8, py + 62,
@@ -687,6 +704,14 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         int32_t by     = fb_h - 56;
         uint32_t s;
 
+        int use_legacy_slots = 1;
+        for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
+            if (sim->player.combat.weapon_ids[s] != 0 || sim->player.combat.weapon_ammo[s] != 0) {
+                use_legacy_slots = 0;
+                break;
+            }
+        }
+
         if (bx < 230) bx = 230;
         hud_draw_quad_alpha(ren, (float)bx, (float)by, (float)bar_w, 48.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, bx, by, bar_w, 48, c_hi, c_lo);
@@ -700,17 +725,19 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
             int32_t cd   = sim->player.combat.weapon_cd_ticks[s];
             const char *wlabel = NULL;
 
-            if (wid <= 0 && ammo == 0) {
-                /* Populate readable legacy defaults when combat module isn't overriding slots */
+            if (use_legacy_slots) {
+                /* Populate readable legacy defaults only when combat slots are completely uninitialized */
                 static const int32_t k_def_ids[6] = { 0, 1, 2, 5, 7, 17 };
                 wid  = k_def_ids[s];
                 ammo = (s < 4u) ? sim->player.ammo[s] : 0;
             }
-            {
+            if (wid < 0) {
+                wlabel = "---";
+            } else {
                 const ow_weapon_spec *ws = ow_weapon_get(wid);
                 if (ws != NULL && ws->name != NULL) {
                     wlabel = ws->name;
-                } else if (wid >= 0 && wid < 20) {
+                } else if (wid < 20) {
                     wlabel = k_hud_weap_short[wid];
                 } else {
                     wlabel = "---";
@@ -722,8 +749,13 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
             snprintf(line, sizeof(line), "%u:%s", (unsigned)(s + 1u), wlabel);
             hud_draw_text(hud, sx + 3, sy + 4, line, active ? c_gold : c_txt, (slot_w - 10) / 8);
 
-            snprintf(line, sizeof(line), "A:%d", (int)ammo);
-            hud_draw_text(hud, sx + 3, sy + 18, line, (ammo > 0) ? c_txt : c_red, (slot_w - 10) / 8);
+            if (wid < 0) {
+                snprintf(line, sizeof(line), "---");
+                hud_draw_text(hud, sx + 3, sy + 18, line, c_lo, (slot_w - 10) / 8);
+            } else {
+                snprintf(line, sizeof(line), "A:%d", (int)ammo);
+                hud_draw_text(hud, sx + 3, sy + 18, line, (ammo > 0) ? c_txt : c_red, (slot_w - 10) / 8);
+            }
 
             /* Cooldown / pulse regen bar */
             {

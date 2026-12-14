@@ -20,6 +20,10 @@
 #include "standalone/ow_shell.h"
 #include "standalone/ow_sim.h"
 
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+#include "renderer/ow_renderer.h"
+#endif
+
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
 #include "audio/ow_audio.h"
 #endif
@@ -329,6 +333,11 @@ static void test_real_gog_scout_skeleton(void)
     }
     OW_ASSERT(diff == 1);
 
+    /* Verify forward orientation math: in Outwars skeleton space bone 12 (rifle)
+     * sits at negative Y, so rotating model space 180 deg around +Z maps rifle
+     * forward into world +Y at yaw=0. */
+    OW_ASSERT(m0[12][13] < 0.0f);
+
     printf("  PASS GOG scout_ma.dpc + mwalk1.mc: bones=%u/18 tris=%u tpc=%u\n",
            (unsigned)bound_bones, (unsigned)total_tris, (unsigned)skel.tpc.count);
 
@@ -493,6 +502,10 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT_STREQ(json, "[]");
 
     /* Optional real GOG oc.gry offline mixer check */
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+#include "renderer/ow_renderer.h"
+#endif
+
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     {
         const char *game_dir = getenv("OW_TEST_GAME_DIR");
@@ -646,6 +659,296 @@ static void test_offscreen_gl3_mik01_all_modes(void)
 #endif
 }
 
+/* ---------------------------------------------------------------------------
+ * Test 6: Security, Bounds, Orientation, Navigation & UBSan Regressions
+ * --------------------------------------------------------------------------- */
+
+static void test_verifier_regressions(void)
+{
+    /* 1a. Malformed DPC op=2 LOD with cnt=0xFFFFFFFF must not hang! */
+    {
+        uint8_t bad_lod[64];
+        ow_dpc_skeleton sk;
+        memset(bad_lod, 0, sizeof(bad_lod));
+        memcpy(bad_lod, "DCPM", 4u);
+        bad_lod[4] = 0x43u;                      /* ver = 0x43 */
+        /* base = 0x1000, root_shift = 5, roots_ptr = 0x1018 */
+        bad_lod[0x0C] = 0x00u; bad_lod[0x0D] = 0x10u;
+        bad_lod[0x10] = 5u;
+        bad_lod[0x14] = 0x18u; bad_lod[0x15] = 0x10u;
+        /* roots table at 0x18: count=1, root[0] = 0x1020 */
+        bad_lod[0x18] = 1u;
+        bad_lod[0x1C] = 0x20u; bad_lod[0x1D] = 0x10u;
+        /* node at 0x20: op=2 (LOD), cnt at +0x10 = 0xFFFFFFFF */
+        bad_lod[0x20] = 2u;
+        bad_lod[0x30] = 0xFFu; bad_lod[0x31] = 0xFFu;
+        bad_lod[0x32] = 0xFFu; bad_lod[0x33] = 0xFFu;
+
+        OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(bad_lod, sizeof(bad_lod), NULL, &sk), 0);
+        ow_skeleton_free(&sk);
+    }
+
+    /* 1b. Malformed DPC with 32-bit size_t-wrapping root_cnt=0x40000001 must reject cleanly */
+    {
+        uint8_t bad_roots[64];
+        ow_dpc_skeleton sk;
+        memset(bad_roots, 0, sizeof(bad_roots));
+        memcpy(bad_roots, "DCPM", 4u);
+        bad_roots[4] = 0x43u;
+        bad_roots[0x0C] = 0x00u; bad_roots[0x0D] = 0x10u;
+        bad_roots[0x14] = 0x18u; bad_roots[0x15] = 0x10u;
+        bad_roots[0x18] = 0x01u; bad_roots[0x19] = 0x00u;
+        bad_roots[0x1A] = 0x00u; bad_roots[0x1B] = 0x40u;
+
+        OW_ASSERT(ow_skeleton_parse_dpc(bad_roots, sizeof(bad_roots), NULL, &sk) != 0);
+    }
+
+    /* 6a. Extreme time_s (1e20f, NAN) in ow_skeleton_eval_mc must not trigger float-cast-overflow */
+    {
+        rs_bbuf dpc, mc;
+        ow_dpc_skeleton sk;
+        ow_mc_motion clip;
+        float mats[OW_SKEL_MAX_BONES][16];
+        build_synthetic_rigged_dpc(&dpc);
+        build_synthetic_mc(&mc);
+        OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(dpc.data, dpc.len, NULL, &sk), 0);
+        OW_ASSERT_EQ_INT(ow_mc_parse(mc.data, mc.len, &clip), 0);
+        ow_skeleton_eval_mc(&sk, &clip, 1e20f, 1, mats);
+        OW_ASSERT(isfinite(mats[1][12]) && isfinite(mats[1][13]) && isfinite(mats[1][14]));
+        ow_skeleton_eval_mc(&sk, &clip, 1e20f, 0, mats);
+        OW_ASSERT(isfinite(mats[1][12]));
+        ow_skeleton_eval_mc(&sk, &clip, (float)NAN, 1, mats);
+        OW_ASSERT(isfinite(mats[1][12]));
+        ow_mc_free(&clip);
+        ow_skeleton_free(&sk);
+        rbb_free(&dpc);
+        rbb_free(&mc);
+    }
+
+    /* 4. Planet music tracks (multi-digit zero-padded), partial WebAudio drain, & NaN yaw safety */
+    {
+        ow_audio_bridge *ab = NULL;
+        ow_sim sim;
+        char jbuf[256];
+        int tr_mik1, tr_mik2, tr_mik5, tr_an1, tr_an5, tr_rag1, tr_rag6, tr_jug1, tr_jug3, tr_d1, tr_d4;
+        const char *p;
+        int i, drained_total = 0;
+
+        OW_ASSERT_EQ_INT(ow_audio_bridge_init(&ab, NULL), 0);
+
+        memset(&sim, 0, sizeof(sim));
+        sim.loaded = 1;
+        /* Helper lambda-style check via mission_load + music track JSON */
+        #define CHECK_TRACK(name_, out_var_) do { \
+            snprintf(sim.mission_name, sizeof(sim.mission_name), "%s", (name_)); \
+            OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(ab, &sim, NULL), 0); \
+            OW_ASSERT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)) > 0); \
+            p = strstr(jbuf, "\"track\":"); \
+            OW_ASSERT(p != NULL); \
+            (out_var_) = atoi(p + 8); \
+            OW_ASSERT((out_var_) >= 2 && (out_var_) <= 31); \
+        } while (0)
+
+        CHECK_TRACK("Mik01",  tr_mik1);
+        CHECK_TRACK("Mik02",  tr_mik2);
+        CHECK_TRACK("Mik05",  tr_mik5);
+        CHECK_TRACK("Anub01", tr_an1);
+        CHECK_TRACK("Anub05", tr_an5);
+        CHECK_TRACK("Rag01",  tr_rag1);
+        CHECK_TRACK("Rag06",  tr_rag6);
+        CHECK_TRACK("Jug01",  tr_jug1);
+        CHECK_TRACK("Jug03",  tr_jug3);
+        CHECK_TRACK("Dead01", tr_d1);
+        CHECK_TRACK("Dead04", tr_d4);
+        /* Short 4-char name must not overread past NUL */
+        {
+            int tr_short = 0;
+            CHECK_TRACK("anub", tr_short);
+            OW_ASSERT_EQ_INT(tr_short, 10);
+        }
+        #undef CHECK_TRACK
+
+        OW_ASSERT(tr_mik1 != tr_mik2 && tr_mik2 != tr_mik5);
+        OW_ASSERT(tr_an1 != tr_an5);
+        OW_ASSERT(tr_rag1 != tr_rag6);
+        OW_ASSERT(tr_jug1 != tr_jug3);
+        OW_ASSERT(tr_d1 != tr_d4);
+
+        /* Partial drain into 128-byte buffer must NOT silently drop remaining events */
+        sim.player.yaw_deg = 0.0f;
+        for (i = 0; i < 8; i++) {
+            ow_sim_audio_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.kind = OW_SFX_EVT_WEAPON;
+            ev.sfx_id = i + 1;
+            ev.positional = 1;
+            ev.pos[0] = 100 * (i + 1);
+            ev.vol_pct = 90;
+            ow_sim_push_audio_event(&sim, &ev);
+        }
+        (void)ow_audio_bridge_sync(ab, &sim, NULL, 16u);
+        for (i = 0; i < 12; i++) {
+            char small_buf[128];
+            int n = ow_audio_bridge_drain_web_events_json(ab, NULL, small_buf, sizeof(small_buf));
+            OW_ASSERT(n >= 2);
+            if (strstr(small_buf, "\"kind\":\"weapon\"") != NULL) {
+                drained_total++;
+            } else {
+                break;
+            }
+        }
+        OW_ASSERT_EQ_INT(drained_total, 8);
+
+        /* NaN listener yaw must never emit invalid -nan/nan JSON */
+        sim.player.yaw_deg = (float)NAN;
+        {
+            ow_sim_audio_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.kind = OW_SFX_EVT_EXPLOSION;
+            ev.positional = 1;
+            ev.pos[0] = 500;
+            ev.vol_pct = 100;
+            ow_sim_push_audio_event(&sim, &ev);
+        }
+        (void)ow_audio_bridge_sync(ab, &sim, NULL, 16u);
+        OW_ASSERT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)) > 2);
+        OW_ASSERT(strstr(jbuf, "nan") == NULL && strstr(jbuf, "NaN") == NULL && strstr(jbuf, "inf") == NULL);
+
+        ow_audio_bridge_shutdown(ab);
+    }
+
+    /* 3 & 5. Non-NUL 416B .CMP escaping + Briefing DOWN focus + MAIN_MENU RIGHT no-quit */
+    {
+        char tmp_dir[128];
+        char cmp_path[256];
+        uint8_t bad_cmp[416];
+        FILE *f;
+        ow_game_config cfg;
+        ow_game *game = NULL;
+        ow_shell *sh = NULL;
+        char jbuf[1024];
+
+        snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/ow_s2_reg_cmp_%d", (int)4242);
+        (void)ow_rs_mkdir(tmp_dir);
+        snprintf(cmp_path, sizeof(cmp_path), "%s/outwars.cmp", tmp_dir);
+
+        memset(bad_cmp, 'A', sizeof(bad_cmp));
+        memcpy(bad_cmp, "Mik\"01\\bad\n", 11u);
+        f = fopen(cmp_path, "wb");
+        OW_ASSERT(f != NULL);
+        OW_ASSERT_EQ_INT((int)fwrite(bad_cmp, 1u, sizeof(bad_cmp), f), 416);
+        fclose(f);
+
+        ow_game_config_defaults(&cfg);
+        cfg.game_dir      = tmp_dir;
+        cfg.headless      = 0;
+        cfg.offscreen     = 1;
+        cfg.enable_audio  = 0;
+        cfg.enable_input  = 0;
+        cfg.renderer_name = "none";
+        OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+        sh = ow_game_shell(game);
+        OW_ASSERT(sh != NULL);
+
+        /* Go to MAIN_MENU -> CAMPAIGN to trigger .CMP refresh */
+        ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_CAMPAIGN);
+
+        /* Verify serialized JSON escapes quotes/backslashes/newlines and does not overread 416B */
+        {
+            int jlen = ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf));
+            const char *mpos;
+            OW_ASSERT(jlen > 20 && jlen < 512);
+            mpos = strstr(jbuf, "\"campaign_mission\":\"");
+            OW_ASSERT(mpos != NULL);
+            OW_ASSERT(strstr(mpos, "Mik\\\"01\\\\bad") != NULL);
+            OW_ASSERT(strchr(jbuf, '\n') == NULL);
+        }
+
+        /* Briefing keyboard DOWN must advance selected_item (0 -> 1 -> 2), never trapped on 0 */
+        ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
+        OW_ASSERT(strstr(jbuf, "\"selected_item\":1") != NULL);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
+        OW_ASSERT(strstr(jbuf, "\"selected_item\":2") != NULL);
+
+        /* MAIN_MENU item 5 (EXIT TO DESKTOP) + RIGHT/LEFT must NOT quit! */
+        ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        send_shell_key(sh, game, OW_DIK_UP); /* wraps 0 -> 5 (EXIT TO DESKTOP) */
+        OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
+        OW_ASSERT(strstr(jbuf, "\"selected_item\":5") != NULL);
+        send_shell_key(sh, game, OW_DIK_RIGHT);
+        send_shell_key(sh, game, OW_DIK_LEFT);
+        OW_ASSERT_EQ_INT(ow_game_should_quit(game), 0);
+
+        ow_game_destroy(game);
+        (void)remove(cmp_path);
+        (void)remove(tmp_dir);
+    }
+
+    /* 5b & 6b. Narrow/huge FB + NaN/1e20 yaw + dry slot-0 HUD/Shell render safety */
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    {
+        ow_game_config cfg;
+        ow_game *game = NULL;
+        ow_shell *sh = NULL;
+        ow_hud *hud = NULL;
+        ow_sim *sim = NULL;
+        ow_renderer_config rcfg;
+        ow_renderer *ren = NULL;
+
+        ow_game_config_defaults(&cfg);
+        cfg.game_dir      = NULL;
+        cfg.headless      = 0;
+        cfg.offscreen     = 1;
+        cfg.enable_audio  = 0;
+        cfg.enable_input  = 0;
+        cfg.renderer_name = "none";
+        OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+        sh  = ow_game_shell(game);
+        sim = ow_game_sim(game);
+        OW_ASSERT(sh != NULL && sim != NULL);
+
+        memset(&rcfg, 0, sizeof(rcfg));
+        ow_visual_preset_classic_d3d(&rcfg.visual);
+        rcfg.offscreen = 1;
+        rcfg.window_w  = 640;
+        rcfg.window_h  = 480;
+        OW_ASSERT_EQ_INT(ow_renderer_create_gl3(&rcfg, &ren), 0);
+        OW_ASSERT_EQ_INT(ow_hud_init(&hud, NULL), 0);
+
+        /* Narrow FB (48x48) on BRIEFING with scroll > 0 must not hang; huge FB must return 0 */
+        ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        send_shell_key(sh, game, OW_DIK_RIGHT);
+        send_shell_key(sh, game, OW_DIK_RIGHT);
+        OW_ASSERT_EQ_INT(ow_shell_render(sh, game, ren, 48, 48), 1);
+        OW_ASSERT_EQ_INT(ow_shell_render(sh, game, ren, 100000, 100000), 0);
+
+        /* HUD with extreme yaw (1e20f, NAN), dry slot-0 + empty slot-4, narrow & huge FB */
+        sim->player.yaw_deg = 1e20f;
+        sim->player.combat.weapon_ids[0]  = 0;
+        sim->player.combat.weapon_ammo[0] = 0;
+        sim->player.combat.weapon_ids[1]  = 1;
+        sim->player.combat.weapon_ammo[1] = 12;
+        sim->player.combat.weapon_ids[4]  = -1;
+        sim->player.combat.weapon_ids[5]  = -1;
+        OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 48, 48), 1);
+        sim->player.yaw_deg = (float)NAN;
+        OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 640, 480), 1);
+        OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 100000, 100000), 0);
+
+        ow_hud_shutdown(hud);
+        ow_renderer_destroy(ren);
+        ow_game_destroy(game);
+    }
+#endif
+
+    printf("  PASS verifier regressions (DPC LOD DoS, 32-bit wrap, CMP NUL/JSON, music/drain/NaN, briefing/quit, HUD/MC float-cast)\n");
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_synthetic_skeleton_and_mc);
@@ -653,5 +956,6 @@ int main(void)
     OW_RUN_TEST(test_shell_all_11_screens);
     OW_RUN_TEST(test_audio_bridge_and_web_json);
     OW_RUN_TEST(test_offscreen_gl3_mik01_all_modes);
+    OW_RUN_TEST(test_verifier_regressions);
     OW_TEST_FINISH("phase4_render_shell");
 }

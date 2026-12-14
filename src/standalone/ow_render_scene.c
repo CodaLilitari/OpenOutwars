@@ -235,10 +235,16 @@ static void rs_mat3_mul(float a[3][3], float b[3][3], float out[3][3])
 
 static int rs_ensure_scratch(ow_render_scene *s, uint32_t vc, uint32_t ic)
 {
+    if (vc > 0x10000000u || ic > 0x10000000u) {
+        return -1;
+    }
     if (vc > s->scratch_vcap) {
         uint32_t ncap = (s->scratch_vcap == 0u) ? 512u : s->scratch_vcap;
         ow_gpu_vertex *nv;
-        while (ncap < vc) ncap *= 2u;
+        while (ncap < vc) {
+            if (ncap >= 0x40000000u) { ncap = vc; break; }
+            ncap *= 2u;
+        }
         nv = (ow_gpu_vertex *)realloc(s->scratch_verts, (size_t)ncap * sizeof(ow_gpu_vertex));
         if (nv == NULL) return -1;
         s->scratch_verts = nv;
@@ -247,7 +253,10 @@ static int rs_ensure_scratch(ow_render_scene *s, uint32_t vc, uint32_t ic)
     if (ic > s->scratch_icap) {
         uint32_t ncap = (s->scratch_icap == 0u) ? 1024u : s->scratch_icap;
         uint32_t *ni;
-        while (ncap < ic) ncap *= 2u;
+        while (ncap < ic) {
+            if (ncap >= 0x40000000u) { ncap = ic; break; }
+            ncap *= 2u;
+        }
         ni = (uint32_t *)realloc(s->scratch_idx, (size_t)ncap * sizeof(uint32_t));
         if (ni == NULL) return -1;
         s->scratch_idx  = ni;
@@ -289,6 +298,9 @@ static void rs_world_free(ow_render_scene *s)
 static int rs_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
 {
     uint32_t base = b->vcount;
+    if (b->vcount > 0x3FFFFFFCu || b->icount > 0x3FFFFFFCu) {
+        return -1;
+    }
     if (b->vcount + 3u > b->vcap) {
         uint32_t ncap = (b->vcap == 0u) ? 128u : (b->vcap * 2u);
         ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
@@ -401,8 +413,9 @@ static void rs_emit_world_mesh(const uint8_t *data, size_t size, uint32_t base,
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
-            uint32_t uv_at = p + 0x18u + 4u * (uint32_t)((data[p + 0x13u] >> 4) & 7u);
-            if ((size_t)uv_at + (size_t)uv_count * 4u + 2u <= size) {
+            uint64_t uv_at64 = (uint64_t)p + 0x18u + 4u * (uint64_t)((data[p + 0x13u] >> 4) & 7u);
+            if (uv_at64 + (uint64_t)uv_count * 4u + 2u <= (uint64_t)size) {
+                uint32_t uv_at = (uint32_t)uv_at64;
                 uint32_t ui;
                 uint16_t tword;
                 for (ui = 0u; ui < uv_count; ui++) {
@@ -430,12 +443,14 @@ static void rs_emit_world_mesh(const uint8_t *data, size_t size, uint32_t base,
 
             for (ci = 0; ci < n_corners; ci++) {
                 int sidx = ord[ci];
-                uint32_t voff = vbase + (uint32_t)slots[sidx] * 8u;
+                uint64_t voff64 = (uint64_t)vbase + (uint64_t)slots[sidx] * 8u;
+                uint32_t voff;
                 float vx, vy, vz;
-                if ((size_t)voff + 6u > size) {
+                if (voff64 + 6u > (uint64_t)size) {
                     n_corners = 0;
                     break;
                 }
+                voff = (uint32_t)voff64;
                 vx = (float)rs_rd16s(data + voff + 0u);
                 vy = (float)rs_rd16s(data + voff + 2u);
                 vz = (float)rs_rd16s(data + voff + 4u);
@@ -536,7 +551,7 @@ static int rs_load_split_world_dpc(ow_render_scene *scene, const ow_vfs *vfs,
         return -1;
     }
     root_cnt = rs_rd32(data + roots_off);
-    if ((size_t)roots_off + 4u + (size_t)root_cnt * 4u > size) {
+    if ((uint64_t)root_cnt > ((uint64_t)size - (uint64_t)roots_off - 4u) / 4u) {
         if (has_tpc) ow_tpc_free(&tpc);
         ow_vfs_free(data);
         return -1;
@@ -613,13 +628,19 @@ static int rs_load_split_world_dpc(ow_render_scene *scene, const ow_vfs *vfs,
         } else if (op == 2u) {
             if ((size_t)o + 0x14u <= size) {
                 uint32_t cnt = rs_rd32(data + o + 0x10u);
+                uint32_t max_cnt = (uint32_t)(((uint64_t)size - (uint64_t)o - 0x14u) / 4u);
                 uint32_t best_near = 0xFFFFFFFFu, best_ch = 0u;
                 int found_zero = 0, found_any = 0;
+                if (cnt > max_cnt) {
+                    cnt = max_cnt;
+                }
                 for (i = 0u; i < cnt; i++) {
                     uint32_t rec = 0u, ch = 0u;
-                    if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x14u + i * 4u), base, size, &rec) == 0 &&
-                        (size_t)rec + 12u <= size) {
+                    if ((uint64_t)o + 0x14u + (uint64_t)i * 4u + 4u > (uint64_t)size) {
+                        break;
+                    }
+                    if (rs_dpc_at(rs_rd32(data + o + 0x14u + i * 4u), base, size, &rec) == 0 &&
+                        (uint64_t)rec + 12u <= (uint64_t)size) {
                         uint32_t far_d  = rs_rd32(data + rec + 0u);
                         uint32_t near_d = rs_rd32(data + rec + 4u);
                         if (rs_dpc_at(rs_rd32(data + rec + 8u), base, size, &ch) == 0) {
@@ -1199,7 +1220,8 @@ static void rs_draw_fallback_unit(ow_renderer *ren, const float pos[3], float ya
                                   const uint8_t body_col[4], float anim_t, int moving,
                                   int glider, int jet_on, const float eye[3])
 {
-    float yaw_r = yaw_deg * (OW_PI_F / 180.0f);
+    float yaw_d = isfinite(yaw_deg) ? fmodf(yaw_deg, 360.0f) : 0.0f;
+    float yaw_r = yaw_d * (OW_PI_F / 180.0f);
     float cy = cosf(yaw_r), sy = sinf(yaw_r);
     float stride = moving ? sinf(anim_t * 9.0f) * 18.0f : 0.0f;
     float c[3];
@@ -1255,10 +1277,16 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
                              int glider, int jet_on, const float eye[3])
 {
     float bone_mats[OW_SKEL_MAX_BONES][16];
-    float yaw_r = yaw_deg * (OW_PI_F / 180.0f);
+    float yaw_d = isfinite(yaw_deg) ? fmodf(yaw_deg, 360.0f) : 0.0f;
+    float yaw_r = yaw_d * (OW_PI_F / 180.0f);
     float cy = cosf(yaw_r), sy = sinf(yaw_r);
     uint32_t n, m, vi;
     float base_z = pos[2] + ent->z_bias;
+
+    /* Ensure lazily-loaded unit textures are uploaded BEFORE the first draw. */
+    if (!s->unit_textures_uploaded || s->uploaded_ren != ren) {
+        rs_upload_unit_textures(s, ren);
+    }
 
     ow_skeleton_eval_mc(&ent->skel, ent->has_mc_bones ? clip : NULL,
                         anim_time_s, loop, bone_mats);
@@ -1292,9 +1320,14 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
                 float mx = bm[0] * src->x + bm[4] * src->y + bm[8]  * src->z + bm[12];
                 float my = bm[1] * src->x + bm[5] * src->y + bm[9]  * src->z + bm[13];
                 float mz = bm[2] * src->x + bm[6] * src->y + bm[10] * src->z + bm[14];
-                /* Model space -> world space (Rz(-yaw_r) + pos) */
-                float wx = pos[0] + mx * cy + my * sy;
-                float wy = pos[1] - mx * sy + my * cy;
+                /* Model space -> world space:
+                 * Evaluated Outwars unit skeletons face -Y (visor/rifle) with
+                 * backpack at +Y and right arm at -X, while world forward is
+                 * (+sin(yaw), +cos(yaw)) and world right is (+cos(yaw), -sin(yaw)).
+                 * Rotate model space 180 deg around +Z before applying Rz(-yaw):
+                 *   (-mx, -my) -> world ( -mx*cy - my*sy, +mx*sy - my*cy ). */
+                float wx = pos[0] - mx * cy - my * sy;
+                float wy = pos[1] + mx * sy - my * cy;
                 float wz = base_z + mz;
                 float dx = wx - eye[0];
                 float dy = wy - eye[1];
