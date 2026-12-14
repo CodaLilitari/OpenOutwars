@@ -37,7 +37,11 @@ distinguishes entries, folded helpers and remaining original calls.
   [mission tests](handoff.md#running-without-original-comparisons).
   Run `python -B tools/phase2_inventory.py --hook-log PATH` with one
   launch in the log to verify the installed names and comparison flags.
-  A missing, duplicate or unexpected entry fails that check.
+  A missing, duplicate or unexpected entry fails that check. Offline Watcom
+  unit suites run via `src/hook/build.ps1 -Test`; note that the external
+  lab drivers and JSON/CSV receipts behind the batch 168–181 live
+  comparisons are not yet committed to this repository (tracked in
+  [handoff Item 9](handoff-vespera-2026-12-14.md#9-bring-the-phase-2-evidence-into-the-repo)).
 - **Logging.** `owhook.log` beside the executable records installation
   results and selected runtime events. For example, the motion comparison
   reports cumulative calls and mismatches at 100, 10,000 and 100,000 calls.

@@ -1,26 +1,28 @@
 # Handoff, December 2026
 
-Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements, Phase 3 modernization, Phase 4 standalone engine, Stage 2 standalone gameplay parity, Rust modding tools, Outwars Dropzone lobby, and multi-platform packaging. See [AGENTS.md](../AGENTS.md) for contribution rules.
+Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements, Phase 3 modernization, Phase 4 standalone engine, Stage 2 standalone engine modules, Rust modding tools, Outwars Dropzone lobby, and multi-platform packaging. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
 **Review, 14 December.** Red reviewed `main` at `7bac922`: [review-2026-12-14.md](review-2026-12-14.md). Two issues are open from it: [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8), the lobby's direct mode forwards requests to any address, and [#9](https://github.com/CodaLilitari/OpenOutwars/issues/9), the standalone player falls out of the level in 14 of 38 missions. The work that follows from the review is laid out, in order, in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md).
 
-## Stage 2 Unified Standalone Parity (`vespera/standalone-parity`)
+## Stage 2 Standalone Engine Modules (Early Preview — Self-Tested)
 
-Unified branch `vespera/standalone-parity` merges all five independently verified Stage 2 Wave 1 tracks (`--no-ff`, `0` merge conflicts) atop `vespera/stage2-base` (`466ed8c3`), activates all five feature macros together (`ow_stage2_compiled_features_mask() == 0x1Fu`: `OW_STAGE2_HAVE_COMBAT=1`, `OW_STAGE2_HAVE_AI_CAMPAIGN=1`, `OW_STAGE2_HAVE_RENDER_SHELL=1`, `OW_STAGE2_HAVE_MP_PROTO=1`, `OW_STAGE2_HAVE_ASSETS=1`), wires all 5 tracks into `android/app/src/main/cpp/CMakeLists.txt`, and resolves all cross-module integration findings (legacy `cloak_ms` sync, unified `ctf_flags[].drop_timer_ms` countdown, CTF flag-carrier `OW_MSG_LOADOUT` rejection, `OW_VOL_KILLZONE` SP failure parity, headless `--renderer sdl3gpu` capture dispatch, and MSVC `/W4 /WX` clean zero-init):
+> **Scope note ([review-2026-12-14.md](review-2026-12-14.md)):** The standalone engine builds and repeats deterministically across platforms, but has **not yet been compared tick-for-tick with `outwars.exe`**. Its tests in `tests/phase4/` check cross-platform repeatability and self-consistency; its ground contact uses a heightfield-and-ramp shortcut rather than `hierarchy_collide`, causing the idle player to fall out of the level or die falling in 14 of 38 GOG missions ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)).
 
-1. **Combat (`vespera/s2-combat` @ `3f510424`):** 40 retail weapons (`0/40` mismatches vs `outwars.exe` VA `0x00529364`), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack/glider/fall/armor physics, pickups, mines/napalm, and all 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby).
-2. **AI & Campaign (`vespera/s2-ai-campaign` @ `f810aab2`):** DPC+ramp raycaster, 36-class unit table, 8 formations, LOD-9 targeting & all 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves across **40/40 real missions** (26 SP + `ia01` + 11 MP + 2 fan missions).
-3. **3D Animated Rendering, Audio Bridge, 11-Screen Shell & HUD (`vespera/s2-render-shell` @ `f2dc4e58`):** animated `.DPC`+`.MC` skeletons (`scout_ma.dpc`, `infan_ma.dpc`, `mwalk1.mc`), world switches/FX, 3D QMixer + WebAudio JSON drain, interactive 11-screen Shell (including First-Run Asset Setup), and full tactical HUD.
+The Stage 2 integration merges all five Wave 1 standalone tracks (`--no-ff`, `0` merge conflicts) atop `vespera/stage2-base` (`466ed8c3`), activates all five feature macros together (`ow_stage2_compiled_features_mask() == 0x1Fu`: `OW_STAGE2_HAVE_COMBAT=1`, `OW_STAGE2_HAVE_AI_CAMPAIGN=1`, `OW_STAGE2_HAVE_RENDER_SHELL=1`, `OW_STAGE2_HAVE_MP_PROTO=1`, `OW_STAGE2_HAVE_ASSETS=1`), wires all 5 tracks into `android/app/src/main/cpp/CMakeLists.txt`, and resolves cross-module integration findings (legacy `cloak_ms` sync, unified `ctf_flags[].drop_timer_ms` countdown, CTF flag-carrier `OW_MSG_LOADOUT` rejection, `OW_VOL_KILLZONE` SP failure handling, headless `--renderer sdl3gpu` capture dispatch, and MSVC `/W4 /WX` clean zero-init):
+
+1. **Combat (`vespera/s2-combat` @ `3f510424`):** 40 retail weapons (`0/40` mismatches vs `outwars.exe` VA `0x00529364` per [review](review-2026-12-14.md#what-held-up); 26 names are project labels), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), simplified jetpack/glider/fall/armor physics, pickups, mines/napalm, and 6 MP ruleset prototypes (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby).
+2. **AI & Campaign (`vespera/s2-ai-campaign` @ `f810aab2`):** DPC+ramp raycaster, 36-class unit table, 8 formations, LOD-9 targeting & 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves (60-frame repeatability tested across 40 missions: 26 SP + `ia01` + 11 MP + 2 fan missions).
+3. **3D Animated Rendering, Audio Bridge, Custom Shell & HUD (`vespera/s2-render-shell` @ `f2dc4e58`):** animated `.DPC`+`.MC` skeletons (`scout_ma.dpc`, `infan_ma.dpc`, `mwalk1.mc`, load-time LOD/zone flattening), world switches/FX, 3D QMixer + WebAudio JSON drain, custom 11-screen Shell (not `.SPT`, includes First-Run Asset Setup), and custom tactical HUD.
 4. **Authoritative OWP2 Multiplayer & Dropzone E2E (`vespera/s2-mp-dogfood` @ `64172dc9`):** 13-message OWP2 protocol (`ow-rel` + 30 Hz `ow-unrel`), native Dropzone HTTP client (`libcurl` + POSIX/WinSock fallback), browser `web/mp_client.js`, and automated live Chrome WASM ↔ native `openoutwars` E2E (`tests/phase4/dogfood_e2e.mjs`).
 5. **Retail Asset Targeting, Android APK & Multi-Platform Releases (`vespera/s2-assets-android` @ `d0577fc0`):** zero-extraction pure-C11 ISO 9660 + Joliet / raw 2352-byte `.bin` VFS, pure-C11 RFC 1951 DEFLATE/STORE `.zip` extractor, GOG Inno Setup `.exe` importer (`innoextract`), atomic `config.ini` + auto-detect, universal Android APK (`arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0), 7-job CI (`.github/workflows/ci.yml`), and `v0.1.0`-ready 7-job release workflow (`.github/workflows/release.yml`, [docs/assets-and-platforms.md](assets-and-platforms.md)).
 
-### Unified Stage 2 Multi-Platform & Live Hardware Matrix (`vespera/standalone-parity`)
+### Stage 2 Multi-Platform Build & Repeatability Matrix
 
 All builds ran strictly out-of-tree (`/root/openoutwars-build/s2-final/`, temp Win64 dir deleted after inspection) against read-only GOG assets (`outwars-gog/`), live read-only GOG installer (`setup_outwars_1.0_(39823).exe`), and community fan missions (`owup/netmisn/{abyss.mis, anub1-sml.mis}`):
 
-| Target / Suite | Result | Key Verified Receipts |
+| Target / Suite | Result | Measured Build & Test Receipts |
 | --- | --- | --- |
-| **Linux x64 GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`)** | **18/18 CTests PASS** (synthetic `1.80s` & GOG+fan `40/40`; `320/320` targets, `0` warnings) | `phase4_standalone_sim` `136/136`, `phase4_mcp_server` `169/169`, `phase4_combat_parity` `673/673` (`612edd99...`), `phase4_ai_campaign` `7,776/7,776` (`40/40` missions), `phase4_render_shell` `1,404/1,404`, `phase4_mp_sync` `1,139/1,139`, `phase4_iso_and_assets` PASS (real `Mik01` ISO + live GOG `.exe`); `Mik01` victory `frames=1382`, `pos=(44408,61142,4288)`, `result=4`, `hash=70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f`. |
+| **Linux x64 GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`)** | **18/18 CTests PASS** (synthetic `1.80s` & GOG+fan `40/40` 60f repeatability; `320/320` targets, `0` warnings) | `phase4_standalone_sim` `136/136`, `phase4_mcp_server` `169/169`, `phase4_combat_parity` `673/673` (`612edd99...`), `phase4_ai_campaign` `7,776/7,776` (`40/40` missions, 60f), `phase4_render_shell` `1,404/1,404`, `phase4_mp_sync` `1,139/1,139`, `phase4_iso_and_assets` PASS (real `Mik01` ISO + live GOG `.exe`); scripted `Mik01` replay `frames=1382`, `pos=(44408,61142,4288)`, `result=4`, `hash=70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f`. |
 | **Linux x64 Clang 21.1.8 (`-Wall -Wextra -Wpedantic -Werror`)** | **18/18 CTests PASS** (GOG+fan `40/40`, `70.91s`; `320/320` targets, `0` warnings) | Bit-identical `Mik01` victory (`70a33509...`), combat determinism (`612edd99...`), `40/40` missions (`7,776/7,776`), `phase4_render_shell` (`1,404/1,404`), `phase4_mp_sync` (`1,139/1,139`), `phase4_iso_and_assets` PASS. |
 | **GCC 15 ASan + UBSan + `float-cast-overflow` + LSan** | **7/7 unified binaries PASS** (`0` sanitizer errors, `0` OpenOutwars leaks) | `test_combat_parity` (`673/673`), `test_ai_campaign_all_missions` (`7,776/7,776`, `40/40`), `test_mp_sync` (`1,139/1,139`), `test_iso_and_assets`, `test_render_shell` (`1,404/1,404`), `test_standalone_sim` (`136/136`), `test_mcp_server` (`169/169`) with `halt_on_error=1`, `detect_leaks=1`. |
 | **Native Windows x64 MSVC 18 (`19.51.36260`, `/W4 /WX`) + Live RTX 5070 Ti** | **17/17 CTests PASS** (`10.52s`; `383/383` targets, `0` warnings) + **4/4 live GPU PNGs visually inspected** | `phase3_renderer_sdl3gpu` (`direct3d12`, Mik01 Classic:D3D GL3 vs D3D12 `PSNR=93.80 dB`, `99.99%` exact); bit-identical `Mik01` victory (`70a33509...`); live RTX 5070 Ti `openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30` (`hash=1dce7988...`): `gl3 classic_d3d` (`640×480`, `80.11%`, `3fe60208...`), `gl3 enhanced` (`1280×720`, `73.33%`, `6538763d...`), `sdl3gpu (D3D12) classic_d3d` (`640×480`, `80.11%`, `f874da4d...`), `sdl3gpu (D3D12) enhanced` (`1280×720`, `73.33%`, `417fc5a4...`) — visually confirmed textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD. Temp Win64 build & PNGs deleted. |
@@ -30,18 +32,18 @@ All builds ran strictly out-of-tree (`/root/openoutwars-build/s2-final/`, temp W
 
 ## Phase 4, Modding Tools, Blender Extension & Zone-Style Lobby
 
-Unified branch `vespera/phase4-and-tools` merges three independently verified Apache-2.0 tracks atop `vespera/phase2-phase3` (`55d5d5c1`):
+Unified branch `vespera/phase4-and-tools` merges three Apache-2.0 tracks atop `vespera/phase2-phase3` (`55d5d5c1`):
 
 - **Phase 4 standalone engine, MCP hooks, WebAssembly + WebGL 2, and CI** (`vespera/phase4-standalone` @ `46983387`, [docs/phase4.md](phase4.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md)).
 - **Apache-2.0 Rust modding tools suite & `.ff` archive packing** (`vespera/modding-tools` @ `75fb986c`, [docs/modding-tools.md](modding-tools.md), [skills/owedit/SKILL.md](../skills/owedit/SKILL.md)).
 - **Outwars Dropzone — Zone-style lobby, chat, custom `.MIS` host & WebRTC signalling** (`vespera/zone-lobby` @ `9ad5a83a`, [docs/lobby.md](lobby.md), [skills/ow-lobby/SKILL.md](../skills/ow-lobby/SKILL.md)).
-- **Separate GPL-3.0 Blender extension repository (`blender-outwars`):** verified independently at `main` @ `21f87656` (`27/27` tests PASS, `96/96` GOG `.DPC`/`.TPC` + `59/59` `.MC` verified, `10`-tool sandboxed MCP server, deterministic Blender 4.2+ extension package with optional `owformats-py` wheel slot). Kept strictly separate from Apache-2.0 OpenOutwars to preserve license separation (`GPL-3.0-or-later` vs `Apache-2.0`).
+- **Separate GPL-3.0 Blender extension repository (`blender-outwars`):** tested independently at `main` @ `21f87656` (`27/27` tests PASS, `96/96` GOG `.DPC`/`.TPC` + `59/59` `.MC` roundtrip-tested, `10`-tool sandboxed MCP server, deterministic Blender 4.2+ extension package with optional `owformats-py` wheel slot). Kept strictly separate from Apache-2.0 OpenOutwars to preserve license separation (`GPL-3.0-or-later` vs `Apache-2.0`).
 
 ### Unified regression matrix (`vespera/phase4-and-tools`)
 
 All builds ran strictly out-of-tree against read-only GOG assets (`outwars-gog/`) and community fan missions (`owup/netmisn/{abyss.mis, anub1-sml.mis}`):
 
-| Target / Suite | Result | Key Verified Receipts |
+| Target / Suite | Result | Measured Build & Test Receipts |
 | --- | --- | --- |
 | **Linux x64 GCC 15.2.0 (CMake + Ninja)** | **13/13 CTests PASS** (`0` warnings) | Phase 3 `11/11` + `phase4_standalone_sim` `136/136` + `phase4_mcp_server` `169/169`; `libow_phase3.so` `77b6192c...`; Mik01 victory `6fd1ed7c...`; headless 120f `9041ebb4...`; offscreen GL3 3-mode PNGs (`classic_sw` `0c9c1ba2...`, `classic_d3d` `15be9982...`, `enhanced` `a740d831...`). |
 | **Linux x64 Clang 21.1.8 (CMake + Ninja)** | **13/13 CTests PASS** (`0` warnings) | Phase 3 `11/11` + `phase4_standalone_sim` `136/136` + `phase4_mcp_server` `169/169`; `libow_phase3.so` `908d2c0b...`; Mik01 victory `6fd1ed7c...`, headless 120f `9041ebb4...`, and all 3 offscreen GL3 PNGs bit-identical to GCC 15. |
@@ -70,7 +72,7 @@ export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
 #### Layer 1: Phase 2 legacy zero-regression (`OW_*` unset)
 
 - **Static & unit suites:** `tools/phase2_inventory.py` matches `993 / 1,034`
-  CSV functions, `965` potential hook sites (`964` with `OW_CD_FINDER=gog`),
+  named CSV functions ([review Finding 3](review-2026-12-14.md#3-993-of-1034-functions-counts-named-functions-not-the-game)), `965` potential hook sites (`964` with `OW_CD_FINDER=gog`),
   `0` hooks without function rows, and `2,866` literal calls. All **20/20**
   Open Watcom 2.0 suites pass (`0` warnings, including `test_angles` with GOG
   `sintab.dat` and `test_phase3_bridge`); **126/126** Python `tools/tests`
@@ -88,8 +90,8 @@ export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
     (`Frame 2 37,706 µs`), `682,043` D3D `0x80` packets (`16,365` bit `0x02`).
   - `p3legacy-end-final` (`8.029s`) and `p3legacy-quit-final` (`4.565s`):
     `Both exits passed with 964 installs, 11 commands on completion and 10 on early quit`.
-  - `check_phase2_calls.py`: all 14 batch fixture suites (`168..181`) matched
-    `100%`, `Observed outside selected source inventory 0`.
+  - `check_phase2_calls.py`: all 14 external batch fixture suites (`168..181`) matched
+    every recorded case (external lab drivers not yet committed; see [handoff Item 9](handoff-vespera-2026-12-14.md#9-bring-the-phase-2-evidence-into-the-repo)), `Observed outside selected source inventory 0`.
   - `check_phase2_targets.py`: `Checked 1017 targets, 141 unresolved observed, 0 during play`.
 
 #### Layer 2: Unified Phase 3 cross-platform rebuilds (from merged tree)
@@ -108,7 +110,7 @@ export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
 
 Six sequential live Mik01 runs (`DG\outwars.exe`, `OW_SHADOW=0`,
 `SDL_AUDIO_DRIVER=dummy`) loaded 32-bit `ow_phase3.dll` post-`DllMain`,
-returned `RESULT ret=4 AL=4`, exited `0` naturally, and verified real-time 3D
+returned `RESULT ret=4 AL=4`, exited `0` naturally, and exercised offscreen 3D
 rendering, VFS case-folding, SDL3 3D audio (`0` legacy QMixer calls to
 `0x4D0BAC`/`0x4D1448`/`0x4D1870`/`0x4D1AA8`), asset dumping, and live HD pack
 replacement + fallback (see full table and honest Phase 3 → Phase 4 boundaries
@@ -674,7 +676,7 @@ both walks (`0x4235A0`, `0x426C94`, `0x427324`, `0x427D84`, `0x436740`,
 `0x431E0C`, `0x433E68`, `0x466F28`, `0x4AF21C`, `0x4AF264` and
 `0x4B6A94`) are gated on scripted demolition events, closing doors,
 active patrol emitters or multiplayer respawn broadcasts and were
-verified through the 8-case pre/post fixtures and offline Watcom tests.
+checked through the external 8-case pre/post fixtures ([handoff Item 9](handoff-vespera-2026-12-14.md#9-bring-the-phase-2-evidence-into-the-repo)) and offline Watcom tests.
 
 Both runs matched the nominal opening frame-51 coordinate
 `23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,771 µs software
@@ -792,8 +794,8 @@ Seventeen entries ran outside the fixtures on both walks (`0x4AF288`,
 remaining eleven entries (`0x426958`, `0x4B24D0`, `0x4B2740`, `0x4B4DFC`,
 `0x4D24E0`, `0x4D2694`, `0x4D2770`, `0x4D2B3C`, `0x4D2CAC`, `0x4F968C`
 and `0x513A7C`) are gated on other missions, active QMixer music/ambient
-streams, pause menu or CD-mixer aux fallback and were verified through
-the 8-case pre/post fixtures and offline Watcom tests.
+streams, pause menu or CD-mixer aux fallback and were checked through
+the external 8-case pre/post fixtures ([handoff Item 9](handoff-vespera-2026-12-14.md#9-bring-the-phase-2-evidence-into-the-repo)) and offline Watcom tests.
 
 Both runs matched the nominal opening frame-51 coordinate
 `23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 40,219 µs software
@@ -901,7 +903,7 @@ walks (`0x43B270`, `0x43B944`, `0x43D874`, `0x43D9D8`, `0x43DC14`,
 `0x4ED820`, `0x4ED8B4` and `0x4ED8C0`). The remaining two entries
 (`0x4375AC` `hud_help_close` and `0x4CC524` `fps_get_4cc524`) are gated
 on closing the help overlay or enabling FPS-cheat flag `0xC` and were
-verified through the 8-case pre/post fixtures and offline Watcom tests.
+checked through the external 8-case pre/post fixtures ([handoff Item 9](handoff-vespera-2026-12-14.md#9-bring-the-phase-2-evidence-into-the-repo)) and offline Watcom tests.
 
 Both runs matched the nominal opening frame-51 coordinate
 `23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,772 µs software
@@ -1264,7 +1266,7 @@ batch 172 callees (`0x43DABC`, `0x441614`, `0x4ADB58`, `0x4ADFF4`,
 adapters. Installing `hud_reticle` (`0x4ADB58`) and
 `player_hud_message_push` (`0x4740E4`) also adds nested `view_words`
 (`0x4E0704`) adapter calls during mission play (`5,540` software and
-`5,585` Direct3D, verified by `check_phase2_calls.py`).
+`5,585` Direct3D, checked by `tools/check_phase2_calls.py`).
 
 #### Rechecking batch 172
 
@@ -1344,7 +1346,7 @@ closed. Replaying `structs/mik01.dpc` directly against all 306 opening
 frames across six saved traces (`ui170-soft`, `ui170b-flip`, `ui170-flip`,
 `rules169-soft`, `rules169b-soft`, `rules169-flip`) reproduced every
 frame with zero mismatches. All hooked routines on the path match
-original `outwars.exe`; the `+9` push and frame-51 shifts are 100%
+original `outwars.exe`; the `+9` push and frame-51 shifts are
 deterministic original engine physics.
 
 In `mik01.dpc`, heightfield node `0x7B074` sits under an opcode-12 scale
@@ -3971,7 +3973,7 @@ The models and their textures are now readable end to end. What changed since th
 - **Vertical sprites and opcode 15 are read.** A polygon of type 1 is a sprite that turns only about z, sized by two signed half-extents; opcode-15 nodes draw their children as they are.
 - **Fog, clip range and detail level are traced** from the `.MIS` atmosphere block to the renderer ([renderer.md](renderer.md#fog-clip-range-and-detail-level)), with 17 more symbols. The software renderer fogs each colour channel at its own rate, while the Direct3D path averages them. Andrei decided that classic mode comes in two versions, one for each of the original's renderers ([renderer.md](renderer.md#classic-modes-parity)). The player's detail level scales the fog and clip ranges by 0.5, 0.75 or 1 and moves where levels of detail switch.
 - **Levels of detail are decoded,** and the OBJ export now takes each one's nearest band. 767 of the 3,060 in the GOG levels list their farthest band first, so the export used to draw those coarsely; `mik01` now has 6,020 faces where it had 2,671.
-- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems-complete--milestone-3e-3),** to start from the methods of Andrei's Jedi Knight sound work.
+- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems-milestone-3e-3--opt-in-bridge-implemented),** to start from the methods of Andrei's Jedi Knight sound work.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:

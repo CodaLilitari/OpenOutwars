@@ -55,7 +55,7 @@ When launched without `--game-dir` or `--game-iso`, `ow_asset_autodetect()` prob
 
 ## 3. Browser (WebAssembly + WebGL 2)
 
-The static bundle in `web/` (`index.html`, `app.js`, `asset_picker.js`, `openoutwars.js`, `openoutwars.wasm`) processes all files **100% locally in the browser** — no files are ever uploaded:
+The static bundle in `web/` (`index.html`, `app.js`, `asset_picker.js`, `openoutwars.js`, `openoutwars.wasm`) processes all files **locally in the browser** — no files are ever uploaded:
 
 1. **Open Outwars Folder**: File System Access API (`showDirectoryPicker`) or `<input webkitdirectory>` fallback loads files into Emscripten MEMFS `/game`.
 2. **Mount CD Image (`.iso` / `.bin`)**: Loads the CD image into a single reusable WASM heap buffer and mounts it in-place via `ow_vfs_mount_iso_memory` (zero extraction to MEMFS).
@@ -65,7 +65,7 @@ The static bundle in `web/` (`index.html`, `app.js`, `asset_picker.js`, `openout
 
 ## 4. Android (SDL3 + OpenGL ES 3.0)
 
-The complete Android project lives under `android/` (`minSdk 26`, `targetSdk 35`, `compileSdk 35`, universal `arm64-v8a` + `armeabi-v7a`):
+The Android project lives under `android/` (`minSdk 26`, `targetSdk 35`, `compileSdk 35`, universal `arm64-v8a` + `armeabi-v7a`):
 
 - **Renderer**: Reuses `src/renderer/gl3/ow_gl3_backend.c` via `android/app/src/main/cpp/ow_android_window.c`, forcing OpenGL ES 3.0 (`#version 300 es`) with zero desktop-GL edits.
 - **Audio & Input**: Full SDL3 3D audio (`ow_qmixer_math`, `.gry` MS-ADPCM, `stb_vorbis` OGG music) plus native Bluetooth/USB SDL3 gamepads and a toggleable translucent virtual touch HUD (`TouchOverlayView.java`).
@@ -93,4 +93,4 @@ Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or trigg
 - `OpenOutwars-<tag>-linux-arm64.tar.gz`
 - `OpenOutwars-<tag>-android-universal.apk` (`arm64-v8a` + `armeabi-v7a`)
 - `OpenOutwars-<tag>-wasm-webgl2.zip`
-- `SHA256SUMS.txt` (verify with `sha256sum -c SHA256SUMS.txt`)
+- `SHA256SUMS.txt` (check with `sha256sum -c SHA256SUMS.txt`)

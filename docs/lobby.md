@@ -2,7 +2,9 @@
 
 **Outwars Dropzone** (`ow-lobby`, source in `lobby/`) is OpenOutwars' unified, self-hostable multiplayer lobby, live room chat server, custom `.MIS` mission host, and WebRTC SDP/ICE signalling relay ([roadmap.md](roadmap.md#down-the-road-a-zone-style-lobby), [multiplayer.md](multiplayer.md#no-port-forwarding)).
 
-It evokes the classic 1998 Internet Gaming Zone room/chat/game-table experience using **100% original branding and vector artwork** (zero Microsoft, MSN, or Gaming Zone trademarks or logos) compiled into a **single self-contained Rust binary** (`axum` + `tokio`, zero external CDN dependencies).
+It evokes the classic 1998 Internet Gaming Zone room/chat/game-table experience using **original branding and vector artwork** (zero Microsoft, MSN, or Gaming Zone trademarks or logos) compiled into a **single self-contained Rust binary** (`axum` + `tokio`, zero external CDN dependencies).
+
+> **Security warning ([issue #8](https://github.com/CodaLilitari/OpenOutwars/issues/8)):** `signaling_mode: "direct"` currently checks only URL syntax and the lobby's own port, allowing the lobby server to forward HTTP requests to loopback, private, and link-local addresses. Until issue #8 is fixed, do not expose `ow-lobby` to untrusted clients.
 
 ---
 
@@ -17,7 +19,7 @@ One binary serves both:
    - Automatic TTL expiry reaper removes stale tables (default `60 s`) and idle HTTP-only presence entries.
 
 2. **Phase 3 Desktop (`libdatachannel`) & Phase 4 Browser WebRTC Signalling:**
-   - **100% wire-compatible** with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp`:
+   - **Wire-compatible** with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp`:
      - Validates the Outwars retail/trial DirectPlay application GUID `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`.
      - Emits flat top-level (`depth == 1`) JSON keys with `Content-Length` responses (no chunked transfer encoding) so Phase 3's micro-HTTP client parses responses verbatim.
      - Preserves Phase 3's exact HTTP status mapping: `200` (`OW_NET_OK`), `403` (`OW_NET_ERR_AUTH`), `503` (`OW_NET_ERR_FULL`), `404` (`OW_NET_ERR_NOT_FOUND`).
@@ -153,7 +155,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ow-lobby
 
 ---
 
-## 5. Verified Build, Test & Live Phase 3 Interop Receipts
+## 5. Build, Test & Phase 3 Interop Receipts
 
 All checks below ran out-of-tree (`CARGO_TARGET_DIR=/root/openoutwars-build/lobby-target`) with `rustc 1.93.1` / `cargo 1.93.1` and strictly read-only GOG assets (`outwars-gog/` unmodified):
 
@@ -162,16 +164,16 @@ All checks below ran out-of-tree (`CARGO_TARGET_DIR=/root/openoutwars-build/lobb
 | Check | Result | Measured Details |
 | --- | --- | --- |
 | `RUSTFLAGS="-D warnings" cargo test --all-targets` | **14/14 PASS** (`0` warnings) | `7/7` unit tests (GUID normalization, callsign/URL/IPv6/port parsing, `.MIS` filename/URL-safety rules, 38-file retail stock blocklist, `v1.8`/`v1.9` magic & `256 KB` cap) + `7/7` async HTTP/WebSocket integration tests (embedded UI & zero-trademark/zero-CDN check, 2-peer WS + HTTP fallback chat, game lifecycle/filter/TTL reaper, `.MIS` upload immutability/`409` conflict/single-file disk persistence across restart, sync+async SDP relay + direct proxy, capacity `503` + delete-unblocks-offer, security hardening: `kind: "system"` spoof `400`, rate limits `429`, pending-offer cap `429`, unknown-game mission `404`, PATCH stale custom-mission clear, self-proxy/malformed URL `400`, unreachable direct host `502`, WS `Ping->Pong` & 4 KiB frame cap, graceful shutdown). |
-| `RUSTFLAGS="-D warnings" cargo build --release --bin ow-lobby` | **PASS** (`0` warnings) | Single static-asset ELF64 binary: `4.8 MB`, SHA-256 `167fdafbf716afc7b5a6a47c37f1212939eb92036b54703a95c58a92a80f9921`. *(Note: container toolchain ships `rustc`/`cargo 1.93.1` without `cargo-clippy`; strict `-D warnings` verified all targets.)* |
+| `RUSTFLAGS="-D warnings" cargo build --release --bin ow-lobby` | **PASS** (`0` warnings) | Single static-asset ELF64 binary: `4.8 MB`, SHA-256 `167fdafbf716afc7b5a6a47c37f1212939eb92036b54703a95c58a92a80f9921`. *(Note: container toolchain ships `rustc`/`cargo 1.93.1` without `cargo-clippy`; strict `-D warnings` checked all targets.)* |
 
 ### Live Phase 3 `libow_phase3.so` (`libdatachannel v0.25.0`) Cross-Process Interop
 
 Executed via `OW_TEST_GAME_DIR=/mnt/c/Users/Andrei/OpenOutwars-work/outwars-gog lobby/scripts/run_phase3_interop.sh` against `/root/openoutwars-build/p2p3-gcc/libow_phase3.so` (`gcc -std=c11 -Wall -Wextra -Werror`, two separate OS processes `dlopen()`-ing `libow_phase3.so`):
 
-| Scenario | Verified Path | Result & Receipt |
+| Scenario | Tested Path | Result & Receipt |
 | --- | --- | --- |
 | **Stock Retail Upload Guard** | `POST /api/v1/missions/Mik01.mis` | **PASS** — Rejected with `HTTP 403` (original retail game filenames blocked). |
-| **Scenario A — Lobby Relay** | Host `libow_phase3.so` registers `signaling_mode: "relay"` -> Guest discovers `signal_url` via `GET /api/v1/games` -> `POST /api/v1/games/{id}/offer` <-> Host `GET /poll-offers` + `POST /answer` -> DTLS+SCTP `"ow-rel"` & `"ow-unrel"` | **PASS** — Guest joined as `peer_id=2`; bidirectional reliable (`ow-rel`) & unreliable (`ow-unrel`) payloads verified byte-for-byte on both peers. |
-| **Scenario B — Root `OW_NET_SIGNAL` Drop-In** | Host registers `signaling_mode: "direct"` -> Guest sets bare `OW_NET_SIGNAL=http://127.0.0.1:<port>` (zero path suffix) -> root `GET /info` + `POST /offer` transparent proxy -> DTLS+SCTP `"ow-rel"` & `"ow-unrel"` | **PASS** — Root `/info` returned `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`; Guest joined as `peer_id=2`; bidirectional reliable & unreliable payloads verified byte-for-byte on both peers. |
+| **Scenario A — Lobby Relay** | Host `libow_phase3.so` registers `signaling_mode: "relay"` -> Guest discovers `signal_url` via `GET /api/v1/games` -> `POST /api/v1/games/{id}/offer` <-> Host `GET /poll-offers` + `POST /answer` -> DTLS+SCTP `"ow-rel"` & `"ow-unrel"` | **PASS** — Guest joined as `peer_id=2`; bidirectional reliable (`ow-rel`) & unreliable (`ow-unrel`) payloads matched byte-for-byte on both peers (`lobby/scripts/run_phase3_interop.sh`). |
+| **Scenario B — Root `OW_NET_SIGNAL` Drop-In** | Host registers `signaling_mode: "direct"` -> Guest sets bare `OW_NET_SIGNAL=http://127.0.0.1:<port>` (zero path suffix) -> root `GET /info` + `POST /offer` transparent proxy -> DTLS+SCTP `"ow-rel"` & `"ow-unrel"` | **PASS** — Root `/info` returned `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`; Guest joined as `peer_id=2`; bidirectional reliable & unreliable payloads matched byte-for-byte on both peers (`lobby/scripts/run_phase3_interop.sh`). |
 | **Custom `.MIS` Download (Synthetic v1.9)** | Guest `api->net.download_mission("dropzone_synth_v19.mis", ...)` via game-scoped `/api/v1/games/{id}/mission/dropzone_synth_v19.mis` (`libcurl`) | **PASS** — Exact byte-for-byte SHA-256 `d74603e927f8fb8f3d28b81443d997d6be2bdefeb33d0d9af9a7c8fee10a30cb`. |
 | **Real `.MIS` Download (Read-Only `Mik01.mis`)** | Guest `api->net.download_mission("http://.../mission/interop_mik01_ro.mis", ...)` (`libcurl`, source read-only from `outwars-gog/misn/Mik01.mis`) | **PASS** — Exact `7,325` bytes, SHA-256 `eafc26bd7ccbdee0700e2694db8d95399c22dd61cb694e8270f71d83468efe61`. |
