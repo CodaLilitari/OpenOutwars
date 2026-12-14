@@ -128,7 +128,8 @@ class Dpc:
 
         render_hierarchy (0x4DDE3F) draws the first record with near <= d < far,
         where d is the camera's squared distance from the centre at +4 in
-        units of 2^shift, times 4096 / the detail level's divisor (0x52D21C).
+        units of 2^shift, divided by the detail level's divisor (0x52D21C) as
+        a whole number and then multiplied by 4096.
         """
         count = self.u32(o + 0x10)
         bands = []

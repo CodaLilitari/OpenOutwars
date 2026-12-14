@@ -2,6 +2,8 @@
 
 Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements, Phase 3 modernization, Phase 4 standalone engine, Stage 2 standalone gameplay parity, Rust modding tools, Outwars Dropzone lobby, and multi-platform packaging. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
+**Review, 14 December.** Red reviewed `main` at `7bac922`: [review-2026-12-14.md](review-2026-12-14.md). Two issues are open from it: [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8), the lobby's direct mode forwards requests to any address, and [#9](https://github.com/CodaLilitari/OpenOutwars/issues/9), the standalone player falls out of the level in 14 of 38 missions.
+
 ## Stage 2 Unified Standalone Parity (`vespera/standalone-parity`)
 
 Unified branch `vespera/standalone-parity` merges all five independently verified Stage 2 Wave 1 tracks (`--no-ff`, `0` merge conflicts) atop `vespera/stage2-base` (`466ed8c3`), activates all five feature macros together (`ow_stage2_compiled_features_mask() == 0x1Fu`: `OW_STAGE2_HAVE_COMBAT=1`, `OW_STAGE2_HAVE_AI_CAMPAIGN=1`, `OW_STAGE2_HAVE_RENDER_SHELL=1`, `OW_STAGE2_HAVE_MP_PROTO=1`, `OW_STAGE2_HAVE_ASSETS=1`), wires all 5 tracks into `android/app/src/main/cpp/CMakeLists.txt`, and resolves all cross-module integration findings (legacy `cloak_ms` sync, unified `ctf_flags[].drop_timer_ms` countdown, CTF flag-carrier `OW_MSG_LOADOUT` rejection, `OW_VOL_KILLZONE` SP failure parity, headless `--renderer sdl3gpu` capture dispatch, and MSVC `/W4 /WX` clean zero-init):
