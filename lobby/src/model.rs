@@ -142,8 +142,17 @@ pub fn sanitize_chat_text(raw: &str) -> Result<String, &'static str> {
 }
 
 /// Validate an optional direct-IP `http://` signalling URL supplied by a host.
+/// Refuses syntax errors, `localhost`, and any non-public IP literal (including IPv4-mapped IPv6).
 pub fn validate_direct_signal_url(raw: &str) -> Result<String, String> {
     let parsed = crate::http_proxy::parse_http_endpoint(raw)?;
+    if crate::http_proxy::is_localhost_name(&parsed.host) {
+        return Err("direct_signal_url cannot target localhost".to_string());
+    }
+    if let Ok(ip) = parsed.host.parse::<std::net::IpAddr>() {
+        if crate::http_proxy::is_disallowed_direct_ip(ip) {
+            return Err("direct_signal_url cannot target a non-public IP address".to_string());
+        }
+    }
     Ok(parsed.normalized_url())
 }
 
@@ -485,6 +494,7 @@ pub struct LobbyPublicConfig {
     pub max_mis_bytes: usize,
     pub max_players: u32,
     pub game_ttl_secs: u64,
+    pub allow_direct_signaling: bool,
 }
 
 #[cfg(test)]
@@ -507,15 +517,21 @@ mod tests {
         assert!(sanitize_callsign("<script>").is_err());
         assert!(sanitize_callsign("a\nb").is_err());
         assert_eq!(
-            validate_direct_signal_url("http://127.0.0.1:27916/").unwrap(),
-            "http://127.0.0.1:27916"
+            validate_direct_signal_url("http://93.184.216.34:27916/").unwrap(),
+            "http://93.184.216.34:27916"
         );
-        assert!(validate_direct_signal_url("file:///etc/passwd").is_err());
-        assert!(validate_direct_signal_url("http://127.0.0.1/bad path").is_err());
-        assert!(validate_direct_signal_url("http://127.0.0.1:notaport").is_err());
         assert_eq!(
-            validate_direct_signal_url("http://[::1]:27916/").unwrap(),
-            "http://[::1]:27916"
+            validate_direct_signal_url("http://[2606:4700:4700::1111]:27916/").unwrap(),
+            "http://[2606:4700:4700::1111]:27916"
         );
+        assert!(validate_direct_signal_url("http://127.0.0.1:27916/").is_err());
+        assert!(validate_direct_signal_url("http://[::1]:27916/").is_err());
+        assert!(validate_direct_signal_url("http://[::ffff:127.0.0.1]:27916/").is_err());
+        assert!(validate_direct_signal_url("http://10.0.0.1:27916/").is_err());
+        assert!(validate_direct_signal_url("http://169.254.169.254/").is_err());
+        assert!(validate_direct_signal_url("http://localhost:27916/").is_err());
+        assert!(validate_direct_signal_url("file:///etc/passwd").is_err());
+        assert!(validate_direct_signal_url("http://93.184.216.34/bad path").is_err());
+        assert!(validate_direct_signal_url("http://93.184.216.34:notaport").is_err());
     }
 }

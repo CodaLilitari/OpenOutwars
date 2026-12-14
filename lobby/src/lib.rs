@@ -106,10 +106,11 @@ pub async fn run_server<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let direct_enabled = config.allow_direct_signaling;
     let running = spawn_lobby(config).await?;
     let addr = running.addr;
     tracing::info!(
-        "Outwars Dropzone listening on http://{addr} (GUID {})",
+        "Outwars Dropzone listening on http://{addr} (GUID {}, direct_signaling={direct_enabled})",
         model::OW_OUTWARS_APP_GUID
     );
     shutdown_signal.await;

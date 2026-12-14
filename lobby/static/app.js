@@ -447,6 +447,16 @@
       els.hostMode.append(o2);
     }
     els.hostIceServers.value = (state.config.default_ice_servers || []).join(", ");
+    const directOpt = els.hostSignalMode.querySelector('option[value="direct"]');
+    if (directOpt) {
+      const enabled = Boolean(state.config.allow_direct_signaling);
+      directOpt.disabled = !enabled;
+      directOpt.hidden = !enabled;
+      if (!enabled && els.hostSignalMode.value === "direct") {
+        els.hostSignalMode.value = "relay";
+        els.hostDirectWrap.classList.add("hidden");
+      }
+    }
     populateMissionSelect();
   }
 
