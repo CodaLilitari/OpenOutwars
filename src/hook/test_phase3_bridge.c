@@ -128,6 +128,8 @@ typedef struct mock_state {
     int32_t  aud_voice_stops;
     int32_t  aud_voice_frees;
     int32_t  aud_cds;
+    uint32_t last_cd_cmd;
+    int32_t  last_cd_arg;
     ow_p3_sound_packet last_snd;
     ow_p3_listener last_lis;
 
@@ -275,7 +277,7 @@ static int32_t OW_P3_CALL m_aud_vplay(int32_t s) { (void)s; g_mock.aud_voice_pla
 static void OW_P3_CALL m_aud_vstop(void) { g_mock.aud_voice_stops++; }
 static void OW_P3_CALL m_aud_vfree(int32_t s) { (void)s; g_mock.aud_voice_frees++; }
 static int32_t OW_P3_CALL m_aud_vdone(void) { return 1; }
-static int32_t OW_P3_CALL m_aud_cd(uint32_t c, int32_t a) { (void)c; (void)a; g_mock.aud_cds++; return 0; }
+static int32_t OW_P3_CALL m_aud_cd(uint32_t c, int32_t a) { g_mock.aud_cds++; g_mock.last_cd_cmd = c; g_mock.last_cd_arg = a; return 0; }
 
 static int32_t OW_P3_CALL m_net_init(int32_t b) { (void)b; g_mock.net_inits++; return 0; }
 static void OW_P3_CALL m_net_shutdown(void) {}
@@ -459,7 +461,7 @@ static void test_packet_scaling(void)
     uint8_t pkt80[0x14 + 3 * 32];
     uint8_t out80[0x14 + 3 * 32];
     uint8_t pkt74[20];
-    uint8_t out74[20];
+    uint8_t out74[24];
     uint8_t bad[16];
     float f;
     int16_t s16;
@@ -483,18 +485,35 @@ static void test_packet_scaling(void)
     memcpy(&f, out80 + 0x14 + 36, 4); check_f("pkt80 v1 y", f, 720.0f);
 
     memset(pkt74, 0, sizeof(pkt74));
-    pkt74[7] = 0x74u;
+    pkt74[7] = 0x76u; /* 0x74 + semi-trans bit 0x02 */
     s16 = 100; memcpy(pkt74 + 8, &s16, 2);
     s16 = 200; memcpy(pkt74 + 10, &s16, 2);
     u16 = 50;  memcpy(pkt74 + 12, &u16, 2);
     u16 = 40;  memcpy(pkt74 + 14, &u16, 2);
-    check_u("pkt74 size", ow_p3_d3d_packet_bytes(pkt74), 20u);
-    sz = ow_p3_scale_d3d_packet(pkt74, 20u, 640, 480, 1280, 720, out74, sizeof(out74));
-    check_u("pkt74 scaled size", sz, 20u);
-    memcpy(&s16, out74 + 8, 2);  check_i("pkt74 x0", s16, 200);
-    memcpy(&s16, out74 + 10, 2); check_i("pkt74 y0", s16, 300);
-    memcpy(&u16, out74 + 12, 2); check_u("pkt74 w", u16, 100u);
-    memcpy(&u16, out74 + 14, 2); check_u("pkt74 h", u16, 60u);
+    {
+        uint32_t tid = 0x123u;
+        uint32_t got_tid = 0u;
+        memcpy(pkt74 + 16, &tid, 4);
+        check_u("pkt74 size", ow_p3_d3d_packet_bytes(pkt74), 20u);
+        /* 1:1 scale leaves kind 0x74 intact (20 bytes) */
+        sz = ow_p3_scale_d3d_packet(pkt74, 20u, 640, 480, 640, 480, out74, sizeof(out74));
+        check_u("pkt74 1:1 size", sz, 20u);
+        check_u("pkt74 1:1 kind", out74[7], 0x76u);
+        /* 640x480 -> 1280x720 promotes 0x74 -> 0x7C (24 bytes) preserving original UV rect */
+        sz = ow_p3_scale_d3d_packet(pkt74, 20u, 640, 480, 1280, 720, out74, sizeof(out74));
+        check_u("pkt74 promoted size", sz, 24u);
+        check_u("pkt74 promoted kind", out74[7], 0x7Eu);
+        memcpy(&s16, out74 + 8, 2);  check_i("pkt74 x0", s16, 200);
+        memcpy(&s16, out74 + 10, 2); check_i("pkt74 y0", s16, 300);
+        memcpy(&u16, out74 + 12, 2); check_u("pkt74 w", u16, 100u);
+        memcpy(&u16, out74 + 14, 2); check_u("pkt74 h", u16, 60u);
+        check_u("pkt74 uv u0", out74[16], 0u);
+        check_u("pkt74 uv v0", out74[17], 0u);
+        check_u("pkt74 uv u1", out74[18], 50u);
+        check_u("pkt74 uv v1", out74[19], 40u);
+        memcpy(&got_tid, out74 + 20, 4);
+        check_u("pkt74 moved tex_id", got_tid, 0x123u);
+    }
 
     memset(bad, 0, sizeof(bad));
     bad[7] = 0x55u;
@@ -782,6 +801,25 @@ static void test_all_five_cut_points(void)
     ow_p3_audio_voice_free(0);
     check_i("aud voice done", ow_p3_audio_voice_is_done(), 1);
     check_i("aud cd", ow_p3_audio_cd_command(5u, 0), 0);
+    {
+        uint8_t cd_obj[0x28];
+        uint32_t open_flag = 0u;
+        uint32_t from_tmsf = 0x00020107u; /* track 7 in low byte */
+        memset(cd_obj, 0, sizeof(cd_obj));
+        check_i("aud cd_obj open", ow_p3_audio_cd_command_obj(cd_obj, 0u), 0);
+        memcpy(&open_flag, cd_obj + 0x24u, 4);
+        check_u("aud cd_obj open_flag=1", open_flag, 1u);
+        memcpy(cd_obj + 0x10u, &from_tmsf, 4);
+        check_i("aud cd_obj play_track", ow_p3_audio_cd_command_obj(cd_obj, 1u), 0);
+        check_u("aud cd_obj play_track cmd", g_mock.last_cd_cmd, 1u);
+        check_i("aud cd_obj play_track arg", g_mock.last_cd_arg, 7);
+        check_i("aud cd_obj play_range", ow_p3_audio_cd_command_obj(cd_obj, 2u), 0);
+        check_u("aud cd_obj play_range cmd", g_mock.last_cd_cmd, 2u);
+        check_i("aud cd_obj play_range arg", g_mock.last_cd_arg, 7);
+        check_i("aud cd_obj close", ow_p3_audio_cd_command_obj(cd_obj, 8u), 0);
+        memcpy(&open_flag, cd_obj + 0x24u, 4);
+        check_u("aud cd_obj open_flag=0", open_flag, 0u);
+    }
     check_i("aud starts", g_mock.aud_starts, 1);
     check_i("aud updates", g_mock.aud_updates, 1);
     check_i("aud stops", g_mock.aud_stops, 1);
@@ -790,7 +828,9 @@ static void test_all_five_cut_points(void)
     /* 4. Input */
     check_i("inp dik", ow_p3_input_read_dik_state(dik), 0);
     check_u("inp DIK_W", dik[0x11], 0x80u);
+    check_i("inp pumps after dik", g_mock.inp_pumps, 1);
     check_i("inp events", ow_p3_input_read_dik_events(evs, &ev_cnt), 0);
+    check_i("inp pumps after events", g_mock.inp_pumps, 2);
     check_u("inp ev_cnt", ev_cnt, 1u);
     check_u("inp ev0 scan", evs[0], 0x39u);
     check_u("inp ev0 pressed", evs[1], 0x80u);

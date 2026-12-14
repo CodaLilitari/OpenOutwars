@@ -4137,14 +4137,22 @@ static void game_fog_globals(ow_fog_globals *g)
     g->display = (int32_t)(uintptr_t)va(ow_exe_base, 0x01353B38u);
 }
 
+static float g_p3_fog_factors[3];
+static int g_p3_fog_factors_valid = 0;
+
 static void p3_sync_atmo_from_globals(void)
 {
+    const float *factors = g_p3_fog_factors_valid
+        ? g_p3_fog_factors
+        : (const float *)va(ow_exe_base, 0x0052D41Cu);
+    uint32_t fog_on = (*(const uint32_t *)va(ow_exe_base, 0x0052D410u) != 0u)
+        ? 1u : 0u;
     ow_p3_ren_sync_atmosphere(
-        (uint32_t)*va(ow_exe_base, 0x00A031CAu),
+        fog_on,
         (const uint8_t *)va(ow_exe_base, 0x0052D2A8u),
         *(const float *)va(ow_exe_base, 0x0052D2B4u),
         *(const float *)va(ow_exe_base, 0x01353048u),
-        (const float *)va(ow_exe_base, 0x0052D41Cu));
+        factors);
 }
 
 void __watcall ow_fog_set_enabled_win32(int32_t on);
@@ -4154,8 +4162,9 @@ void __watcall ow_fog_set_enabled_win32(int32_t on)
     ow_fog_globals g;
     game_fog_globals(&g);
     ow_fog_set_enabled(on, &g, &ow_game_fog_ops);
-    if (ow_p3_ren_active())
+    if (ow_p3_ren_active()) {
         p3_sync_atmo_from_globals();
+    }
 }
 
 void __watcall ow_fog_set_colour_win32(int32_t r, int32_t gg, int32_t b);
@@ -4165,8 +4174,9 @@ void __watcall ow_fog_set_colour_win32(int32_t r, int32_t gg, int32_t b)
     ow_fog_globals g;
     game_fog_globals(&g);
     ow_fog_set_colour(r, gg, b, &g, &ow_game_fog_ops);
-    if (ow_p3_ren_active())
+    if (ow_p3_ren_active()) {
         p3_sync_atmo_from_globals();
+    }
 }
 
 void __watcall ow_fog_get_colour_win32(uint8_t *r, uint8_t *gg,
@@ -4196,8 +4206,9 @@ void __watcall ow_fog_set_range_win32(float range)
     ow_fog_globals g;
     game_fog_globals(&g);
     ow_fog_set_range(range, &g, &ow_game_fog_ops);
-    if (ow_p3_ren_active())
+    if (ow_p3_ren_active()) {
         p3_sync_atmo_from_globals();
+    }
 }
 
 void __watcall ow_fog_set_factors_win32(float x, float y, float z);
@@ -4205,10 +4216,15 @@ void __watcall ow_fog_set_factors_win32(float x, float y, float z);
 void __watcall ow_fog_set_factors_win32(float x, float y, float z)
 {
     ow_fog_globals g;
+    g_p3_fog_factors[0] = x;
+    g_p3_fog_factors[1] = y;
+    g_p3_fog_factors[2] = z;
+    g_p3_fog_factors_valid = 1;
     game_fog_globals(&g);
     ow_fog_set_factors(x, y, z, &g, &ow_game_fog_ops);
-    if (ow_p3_ren_active())
+    if (ow_p3_ren_active()) {
         p3_sync_atmo_from_globals();
+    }
 }
 
 /* settings adapters. */
@@ -10885,7 +10901,7 @@ int32_t __watcall ow_cd_audio_command_win32(uint8_t *cd_obj, int32_t cmd);
 int32_t __watcall ow_cd_audio_command_win32(uint8_t *cd_obj, int32_t cmd)
 {
     if (ow_p3_audio_active()) {
-        return ow_p3_audio_cd_command((uint32_t)(uint8_t)cmd, 0);
+        return ow_p3_audio_cd_command_obj(cd_obj, (uint32_t)(uint8_t)cmd);
     }
     return ow_cd_audio_command(cd_obj, (uint8_t)cmd,
                                &ow_game_cd_audio_ops, &ow_game_sound_ops);

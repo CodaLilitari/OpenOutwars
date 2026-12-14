@@ -27,16 +27,16 @@ export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
   pass; `tools/check_trampolines.py` reports **56/56** shadow trampolines
   with `0` errors.
 - **Native Windows legacy Mik01 & movie walks (`OW_SHADOW=0`, `OW_*` unset):**
-  production `dinput.dll` (`26e2bcf8...`), QA `careRayPhase3BridgeQA`
-  (`16a890b6...`), and ClipQA `careRayPhase3BridgeClipQA` (`b820891b...`)
+  production `dinput.dll` (`a3d3e6fb...`), QA `careRayPhase3BridgeQA`
+  (`06e2a569...`), and ClipQA `careRayPhase3BridgeClipQA` (`1735044a...`)
   produced **`0` `[p3]` lines** in every `owhook.log` (`ow_phase3.dll` never
   loaded) and passed all 7 Phase 2 validators:
-  - `p3legacy-soft-final`: `exit=0` (`63.585s`), `964` installs, `1,845`
-    polls, exact Frame 51 `23090, 22241, 3179` (`Frame 2 37,991 µs`).
-  - `p3legacy-flip-final3`: `exit=0` (`64.224s`), `964` installs, `1,845`
+  - `p3legacy-soft-final`: `exit=0` (`63.827s`), `964` installs, `1,847`
+    polls, exact Frame 51 `23090, 22241, 3179` (`Frame 2 37,788 µs`).
+  - `p3legacy-flip-final3`: `exit=0` (`64.122s`), `964` installs, `1,853`
     polls, `16` surface samples, exact Frame 51 `23090, 22241, 3179`
-    (`Frame 2 37,771 µs`), `677,629` D3D `0x80` packets (`20,162` bit `0x02`).
-  - `p3legacy-end-final` (`6.471s`) and `p3legacy-quit-final` (`3.455s`):
+    (`Frame 2 37,706 µs`), `682,043` D3D `0x80` packets (`16,365` bit `0x02`).
+  - `p3legacy-end-final` (`8.029s`) and `p3legacy-quit-final` (`4.565s`):
     `Both exits passed with 964 installs, 11 commands on completion and 10 on early quit`.
   - `check_phase2_calls.py`: all 14 batch fixture suites (`168..181`) matched
     `100%`, `Observed outside selected source inventory 0`.
@@ -67,8 +67,8 @@ in [docs/phase3.md](phase3.md#live-native-windows-outwarsexe--dinputdll--ow_phas
 | Run | Mode & Stack | Time (s) | Key Live Counts | `scene_0250.png` |
 | --- | --- | ---: | --- | --- |
 | `p3live-gl3-d3d` | GL3 `classic_d3d` + SDL3 audio/input + loopback net + VFS + dumps | `66.064` | `vfs=21`, `pkts=763,274`, `tex=204`, `tex_dump=200`, `aud=3,556`, `sfx_dump=134`, `qmix=0` | `640×480` `84.9%` non-black `(51.4, 52.2, 51.8)` |
-| `p3live-gl3-sw` | GL3 `classic_sw` (nearest, SW per-channel fog, 4×4 Bayer dither) | `68.849` | `frames=1,840`, `pkts=776,458`, `tex=204` | `640×480` `85.1%` non-black `(44.6, 53.4, 53.0)` |
-| `p3live-gl3-enh` | GL3 `enhanced` (`1280×720`, MSAA 4×, aniso) | `67.064` | `frames=1,810`, `pkts=760,323`, `tex=204` | `1280×720` `84.9%` non-black `(49.4, 50.2, 49.7)` |
+| `p3live-gl3-sw` | GL3 `classic_sw` (nearest, true Mik01 SW per-channel fog, 4×4 Bayer dither) | `64.804` | `frames=1,819`, `pkts=770,140`, `tex=197` | `640×480` `85.1%` non-black `(47.1, 55.4, 55.2)` |
+| `p3live-gl3-enh` | GL3 `enhanced` (`1280×720`, MSAA 4×, aniso, `0x74→0x7C` UV preservation) | `68.945` | `frames=1,817`, `pkts=765,173`, `tex=197` | `1280×720` `84.8%` non-black `(49.5, 50.3, 49.9)` |
 | `p3live-gpu-d3d` | SDL3 GPU D3D12 DXIL `classic_d3d` + all 5 subsystems | `64.823` | `D3D12.dll`, `vfs=21`, `pkts=787,711`, `aud=3,722`, `qmix=0` | `640×480` `85.0%` non-black `(51.0, 51.8, 51.4)` |
 | `p3live-gpu-enh` | SDL3 GPU D3D12 DXIL `enhanced` (`1280×720`, MSAA 4×, aniso) | `65.105` | `D3D12.dll`, `frames=1,826`, `pkts=768,246`, `tex=197` | `1280×720` `84.8%` non-black `(49.4, 50.2, 49.8)` |
 | `p3live-hd-packs` | GL3 `enhanced` + SDL3 audio + VFS + 2× HD tex + 48 kHz HD SFX + corrupt fallbacks | `66.549` | `tex_hd_hits=5`, `tex_hd_fallbacks=192`, `sfx_replaced=5`, `sfx_fallback=130` | `1280×720` `84.8%` non-black `(50.3, 51.1, 50.8)` |
@@ -3921,7 +3921,7 @@ The models and their textures are now readable end to end. What changed since th
 - **Vertical sprites and opcode 15 are read.** A polygon of type 1 is a sprite that turns only about z, sized by two signed half-extents; opcode-15 nodes draw their children as they are.
 - **Fog, clip range and detail level are traced** from the `.MIS` atmosphere block to the renderer ([renderer.md](renderer.md#fog-clip-range-and-detail-level)), with 17 more symbols. The software renderer fogs each colour channel at its own rate, while the Direct3D path averages them. Andrei decided that classic mode comes in two versions, one for each of the original's renderers ([renderer.md](renderer.md#classic-modes-parity)). The player's detail level scales the fog and clip ranges by 0.5, 0.75 or 1 and moves where levels of detail switch.
 - **Levels of detail are decoded,** and the OBJ export now takes each one's nearest band. 767 of the 3,060 in the GOG levels list their farthest band first, so the export used to draw those coarsely; `mik01` now has 6,020 faces where it had 2,671.
-- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems),** to start from the methods of Andrei's Jedi Knight sound work.
+- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems-complete--milestone-3e-3),** to start from the methods of Andrei's Jedi Knight sound work.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:

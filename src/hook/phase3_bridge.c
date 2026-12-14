@@ -1282,10 +1282,24 @@ uint32_t ow_p3_scale_d3d_packet(const uint8_t *packet, uint32_t packet_bytes,
             p3_wr16(vp + 2u, (uint16_t)p3_scale_i16(p3_rd16s(vp + 2u), sy));
         }
     } else if (kind == 0x74u || kind == 0x7Cu) {
-        p3_wr16(out_buf + 8u,  (uint16_t)p3_scale_i16(p3_rd16s(out_buf + 8u), sx));
-        p3_wr16(out_buf + 10u, (uint16_t)p3_scale_i16(p3_rd16s(out_buf + 10u), sy));
-        p3_wr16(out_buf + 12u, p3_scale_u16(p3_rd16(out_buf + 12u), sx));
-        p3_wr16(out_buf + 14u, p3_scale_u16(p3_rd16(out_buf + 14u), sy));
+        uint16_t orig_w = p3_rd16(packet + 12u);
+        uint16_t orig_h = p3_rd16(packet + 14u);
+        p3_wr16(out_buf + 8u,  (uint16_t)p3_scale_i16(p3_rd16s(packet + 8u), sx));
+        p3_wr16(out_buf + 10u, (uint16_t)p3_scale_i16(p3_rd16s(packet + 10u), sy));
+        p3_wr16(out_buf + 12u, p3_scale_u16(orig_w, sx));
+        p3_wr16(out_buf + 14u, p3_scale_u16(orig_h, sy));
+        if (kind == 0x74u && out_cap >= 24u && orig_w <= 255u && orig_h <= 255u) {
+            /* Promote 0x74 -> 0x7C so texel UVs stay locked to original
+             * (orig_w, orig_h) instead of stretching by (sx, sy). */
+            uint32_t tex_id = p3_rd32(packet + 16u);
+            out_buf[7] = (uint8_t)(0x7Cu | (packet[7] & 2u));
+            out_buf[16] = 0u;
+            out_buf[17] = 0u;
+            out_buf[18] = (uint8_t)orig_w;
+            out_buf[19] = (uint8_t)orig_h;
+            p3_wr32(out_buf + 20u, tex_id);
+            return 24u;
+        }
     }
 
     return packet_bytes;
@@ -1708,6 +1722,25 @@ int32_t ow_p3_audio_cd_command(uint32_t cmd, int32_t track_or_arg)
     return g_api->audio.cd_command(cmd, track_or_arg);
 }
 
+int32_t ow_p3_audio_cd_command_obj(uint8_t *cd_obj, uint32_t cmd)
+{
+    int32_t track_or_arg = 0;
+    int32_t rc;
+
+    if ((cmd == 1u || cmd == 2u) && cd_obj != NULL) {
+        track_or_arg = (int32_t)(p3_rd32(cd_obj + 0x10u) & 0xFFu);
+    }
+    rc = ow_p3_audio_cd_command(cmd, track_or_arg);
+    if (cd_obj != NULL) {
+        if (cmd == 0u && rc == 0) {
+            p3_wr32(cd_obj + 0x24u, 1u);
+        } else if (cmd == 8u) {
+            p3_wr32(cd_obj + 0x24u, 0u);
+        }
+    }
+    return rc;
+}
+
 /* ---------------------------------------------------------------------------
  * Cut-Point 4: Input (OW_INPUT=sdl3)
  * --------------------------------------------------------------------------- */
@@ -1741,6 +1774,9 @@ int32_t ow_p3_input_read_dik_events(uint32_t *out_events_4dw,
         out_events_4dw == NULL || in_out_count == NULL) {
         return -1;
     }
+    if (g_api->input.pump_events != NULL) {
+        (void)g_api->input.pump_events();
+    }
     cap = *in_out_count;
     if (cap > 10u) {
         cap = 10u;
@@ -1758,6 +1794,7 @@ int32_t ow_p3_input_read_dik_events(uint32_t *out_events_4dw,
         out_events_4dw[i * 4u + 3u] = ++g_inp_seq;
     }
     *in_out_count = got;
+    g_stat_inp_reads++;
     return 0;
 }
 

@@ -143,7 +143,7 @@ watcom_abi_test.exe
 
 | Platform & Compiler | Artifact | Format / Size | Public Export(s) | SHA-256 |
 | --- | --- | --- | --- | --- |
-| Win32 Open Watcom 2.0 (`-3r`, production `build.ps1`) | `dinput.dll` | PE32 i386, 716 KB | `DirectInputCreateA` | `26e2bcf811c059c9f045cd0915381787e36227a5a2e88bed9d2059873637ad36` |
+| Win32 Open Watcom 2.0 (`-3r`, production `build.ps1`) | `dinput.dll` | PE32 i386, 716 KB | `DirectInputCreateA` | `a3d3e6fbf77956cb98aaf47b8e73e3a9ecb3be811f066620fa24d8b57338114b` |
 | Win32 MSVC 19.51 (`Hostx64\x86`, `/W4 /WX`, Release) | `ow_phase3.dll` | PE32 i386, 3.9 MB | `ow_phase3_get_api` (1 export) | `abdc08e07274636ec4b063a28ecac913328a1d91565828a8ce67d8bb40b11029` |
 | Linux GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64, 7.5 MB | `ow_phase3_get_api` (1 `T` export) | `264b02f3a3f8f260b9d2187ab59ba9f6e0d439062a551125009fd7da6d633094` |
 | Linux Clang 21.1.8 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64, 6.6 MB | `ow_phase3_get_api` (1 `T` export) | `32ec6cff6d82e09f349bc9cfd8fa21a9929a84ee7688c2b16eafd42a2463e236` |
@@ -165,8 +165,8 @@ All 6 live Phase 3 runs executed sequentially on native Windows (`DG\outwars.exe
 | Run Tag | Active Phase 3 Stack | Time (s) | Loaded Driver DLL | Live Telemetry (`owhook.log` / `p3_stats.txt`) | `scene_0250.png` Pixels |
 | --- | --- | ---: | --- | --- | --- |
 | `p3live-gl3-d3d` | `gl3` (`classic_d3d` 640×480) + `sdl3` audio + `sdl3` input + `loopback` net + `casefold` VFS + tex/SFX dump | `66.064` | `nvoglv32.dll` | `vfs_hits=21`, `ren_frames=1,809`, `ren_pkts=763,274`, `ren_tex=204`, `tex_dumps=200`, `aud_start=3,556`, `aud_cd=5`, `sfx_dumped=134`, `net_dp3=2`, **`0` legacy QMixer calls** | `640×480`, `84.9%` non-black, mean `(51.4, 52.2, 51.8)` |
-| `p3live-gl3-sw` | `gl3` (`classic_sw` 640×480: nearest, SW per-channel cyan fog, 4×4 Bayer dither) | `68.849` | `nvoglv32.dll` | `ren_frames=1,840`, `ren_pkts=776,458`, `ren_tex=204` | `640×480`, `85.1%` non-black, mean `(44.6, 53.4, 53.0)` |
-| `p3live-gl3-enh` | `gl3` (`enhanced` 1280×720: MSAA 4×, aniso, viewport-scaled packets) | `67.064` | `nvoglv32.dll` | `ren_frames=1,810`, `ren_pkts=760,323`, `ren_tex=204` | `1280×720`, `84.9%` non-black, mean `(49.4, 50.2, 49.7)` |
+| `p3live-gl3-sw` | `gl3` (`classic_sw` 640×480: nearest, true Mik01 SW per-channel fog, 4×4 Bayer dither) | `64.804` | `nvoglv32.dll` | `ren_frames=1,819`, `ren_pkts=770,140`, `ren_tex=197` | `640×480`, `85.1%` non-black, mean `(47.1, 55.4, 55.2)` |
+| `p3live-gl3-enh` | `gl3` (`enhanced` 1280×720: MSAA 4×, aniso, viewport-scaled packets w/ `0x74→0x7C` UV preservation) | `68.945` | `nvoglv32.dll` | `ren_frames=1,817`, `ren_pkts=765,173`, `ren_tex=197` | `1280×720`, `84.8%` non-black, mean `(49.5, 50.3, 49.9)` |
 | `p3live-gpu-d3d` | `sdl3gpu` (`classic_d3d` 640×480) + `sdl3` audio + `sdl3` input + `loopback` net + `casefold` VFS | `64.823` | `D3D12.dll` (DXIL SM 6.0) | `vfs_hits=21`, `ren_frames=1,843`, `ren_pkts=787,711`, `ren_tex=204`, `aud_start=3,722`, `aud_cd=5`, `net_dp3=2`, **`0` legacy QMixer calls** | `640×480`, `85.0%` non-black, mean `(51.0, 51.8, 51.4)` |
 | `p3live-gpu-enh` | `sdl3gpu` (`enhanced` 1280×720: D3D12 DXIL SM 6.0, MSAA 4×, aniso) | `65.105` | `D3D12.dll` (DXIL SM 6.0) | `ren_frames=1,826`, `ren_pkts=768,246`, `ren_tex=197` | `1280×720`, `84.8%` non-black, mean `(49.4, 50.2, 49.8)` |
 | `p3live-hd-packs` | `gl3` (`enhanced` 1280×720) + `sdl3` audio + `casefold` VFS + 2× HD textures + 48 kHz stereo HD SFX + 1 corrupt PNG + 1 corrupt WAV | `66.549` | `nvoglv32.dll` | `tex_hd_hits=5`, `tex_hd_fallbacks=192` (incl. 1 corrupt PNG fallback), `sfx_replaced=5`, `sfx_fallback=130` (incl. 1 corrupt WAV fallback), `aud_start=3,553` | `1280×720`, `84.8%` non-black, mean `(50.3, 51.1, 50.8)` |

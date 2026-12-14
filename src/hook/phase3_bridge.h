@@ -113,6 +113,7 @@ void    ow_p3_audio_voice_stop(void);
 void    ow_p3_audio_voice_free(int32_t slot_index);
 int32_t ow_p3_audio_voice_is_done(void);
 int32_t ow_p3_audio_cd_command(uint32_t cmd, int32_t track_or_arg);
+int32_t ow_p3_audio_cd_command_obj(uint8_t *cd_obj, uint32_t cmd);
 
 /* ---------------------------------------------------------------------------
  * Cut-Point 4: Input (OW_INPUT=sdl3)
