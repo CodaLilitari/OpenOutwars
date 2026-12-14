@@ -38,10 +38,21 @@
 #if defined(_WIN32)
 #include <direct.h>
 #define ow_rs_mkdir(p) _mkdir(p)
+#define ow_rs_rmdir(p) _rmdir(p)
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define ow_rs_mkdir(p) mkdir((p), 0755)
+#define ow_rs_rmdir(p) rmdir(p)
 #endif
+
+static float rs_make_qnan_f(void)
+{
+    uint32_t bits = 0x7FC00000u;
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
 
 /* ---------------------------------------------------------------------------
  * Binary Writers for Synthetic DPC Skeleton & .MC Animation Fixtures
@@ -722,7 +733,7 @@ static void test_verifier_regressions(void)
         OW_ASSERT(isfinite(mats[1][12]) && isfinite(mats[1][13]) && isfinite(mats[1][14]));
         ow_skeleton_eval_mc(&sk, &clip, 1e20f, 0, mats);
         OW_ASSERT(isfinite(mats[1][12]));
-        ow_skeleton_eval_mc(&sk, &clip, (float)NAN, 1, mats);
+        ow_skeleton_eval_mc(&sk, &clip, rs_make_qnan_f(), 1, mats);
         OW_ASSERT(isfinite(mats[1][12]));
         ow_mc_free(&clip);
         ow_skeleton_free(&sk);
@@ -805,7 +816,7 @@ static void test_verifier_regressions(void)
         OW_ASSERT_EQ_INT(drained_total, 8);
 
         /* NaN listener yaw must never emit invalid -nan/nan JSON */
-        sim.player.yaw_deg = (float)NAN;
+        sim.player.yaw_deg = rs_make_qnan_f();
         {
             ow_sim_audio_event ev;
             memset(&ev, 0, sizeof(ev));
@@ -824,8 +835,9 @@ static void test_verifier_regressions(void)
 
     /* 3 & 5. Non-NUL 416B .CMP escaping + Briefing DOWN focus + MAIN_MENU RIGHT no-quit */
     {
-        char tmp_dir[128];
-        char cmp_path[256];
+        const char *base_tmp = getenv("OW_TEST_TEMP_DIR");
+        char tmp_dir[512];
+        char cmp_path[640];
         uint8_t bad_cmp[416];
         FILE *f;
         ow_game_config cfg;
@@ -833,7 +845,11 @@ static void test_verifier_regressions(void)
         ow_shell *sh = NULL;
         char jbuf[1024];
 
-        snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/ow_s2_reg_cmp_%d", (int)4242);
+        if (base_tmp == NULL || base_tmp[0] == '\0') base_tmp = getenv("TEMP");
+        if (base_tmp == NULL || base_tmp[0] == '\0') base_tmp = getenv("TMP");
+        if (base_tmp == NULL || base_tmp[0] == '\0') base_tmp = "/tmp";
+        (void)ow_rs_mkdir(base_tmp);
+        snprintf(tmp_dir, sizeof(tmp_dir), "%s/ow_s2_reg_cmp_%d", base_tmp, (int)4242);
         (void)ow_rs_mkdir(tmp_dir);
         snprintf(cmp_path, sizeof(cmp_path), "%s/outwars.cmp", tmp_dir);
 
@@ -891,7 +907,7 @@ static void test_verifier_regressions(void)
 
         ow_game_destroy(game);
         (void)remove(cmp_path);
-        (void)remove(tmp_dir);
+        (void)ow_rs_rmdir(tmp_dir);
     }
 
     /* 5b & 6b. Narrow/huge FB + NaN/1e20 yaw + dry slot-0 HUD/Shell render safety */
@@ -941,7 +957,7 @@ static void test_verifier_regressions(void)
         sim->player.combat.weapon_ids[4]  = -1;
         sim->player.combat.weapon_ids[5]  = -1;
         OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 48, 48), 1);
-        sim->player.yaw_deg = (float)NAN;
+        sim->player.yaw_deg = rs_make_qnan_f();
         OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 640, 480), 1);
         OW_ASSERT_EQ_INT(ow_hud_render(hud, sim, sh, ren, 100000, 100000), 0);
 

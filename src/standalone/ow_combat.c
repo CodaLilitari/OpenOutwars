@@ -113,7 +113,7 @@ static double combat_dist_3d_d(double ax, double ay, double az,
     double m  = fabs(dx);
     if (fabs(dy) > m) m = fabs(dy);
     if (fabs(dz) > m) m = fabs(dz);
-    if (!isfinite(m)) return 1e300;
+    if (!isfinite(m)) return 1e30;
     if (m == 0.0) return 0.0;
     dx /= m;
     dy /= m;

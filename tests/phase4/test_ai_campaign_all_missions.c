@@ -228,8 +228,13 @@ static void test_raycast_world_and_sim(void)
     h = ow_raycast_world(dpc, ramps, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -5.0f);
     OW_ASSERT_EQ_INT(h.hit, 0);
 
-    h = ow_raycast_world(dpc, ramps, 0.0f, 0.0f, 0.0f, (float)NAN, 0.0f, 0.0f, 100.0f);
-    OW_ASSERT_EQ_INT(h.hit, 0);
+    {
+        uint32_t qnan_bits = 0x7FC00000u;
+        float qnan_f = 0.0f;
+        memcpy(&qnan_f, &qnan_bits, sizeof(qnan_f));
+        h = ow_raycast_world(dpc, ramps, 0.0f, 0.0f, 0.0f, qnan_f, 0.0f, 0.0f, 100.0f);
+        OW_ASSERT_EQ_INT(h.hit, 0);
+    }
 
     /* 1b. Shift-3 heightfield under root_shift=5 (shift_delta = -2 -> local = world / 4)
      * Cell covers local [0..256] x [0..256] -> world [0..1024] x [0..1024].

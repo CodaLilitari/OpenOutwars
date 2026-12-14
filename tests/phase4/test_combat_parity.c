@@ -1074,14 +1074,19 @@ static void test_adversarial_and_audit_regressions(void)
     {
         float huge_vel[3] = { 1e20f, 0.0f, 0.0f };
         int32_t p0[3] = { 0, 0, 128 };
+        uint32_t qnan_bits = 0x7FC00000u;
+        uint32_t inf_bits  = 0x7F800000u;
+        float qnan_f = 0.0f, inf_f = 0.0f;
+        memcpy(&qnan_f, &qnan_bits, sizeof(qnan_f));
+        memcpy(&inf_f,  &inf_bits,  sizeof(inf_f));
         build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_SCOUT);
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_nan", &mis, &dpc, NULL, 77u), 0);
 
         memset(&in, 0, sizeof(in));
-        in.mouse_dx = NAN;
-        in.mouse_dy = NAN;
+        in.mouse_dx = qnan_f;
+        in.mouse_dy = qnan_f;
         in.actions  = OW_SIM_ACT_GLIDER | OW_SIM_ACT_FORWARD;
         ow_sim_set_input(&sim, &in);
         ow_sim_step(&sim, 33u);
@@ -1092,14 +1097,14 @@ static void test_adversarial_and_audit_regressions(void)
         OW_ASSERT(isfinite(sim.players[0].vel[2]));
 
         /* NaN yaw/pitch passed into ow_combat_fire_slot */
-        sim.players[0].yaw_deg   = NAN;
-        sim.players[0].pitch_deg = NAN;
+        sim.players[0].yaw_deg   = qnan_f;
+        sim.players[0].pitch_deg = qnan_f;
         OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
         OW_ASSERT(isfinite(sim.players[0].yaw_deg));
         OW_ASSERT(isfinite(sim.players[0].pitch_deg));
 
         /* INFINITY direction vector in heavy hit must not poison vel with NaN */
-        (void)ow_combat_apply_player_hit(&sim, 0, 50, 30, -1, INFINITY, 0.0f, 0.0f);
+        (void)ow_combat_apply_player_hit(&sim, 0, 50, 30, -1, inf_f, 0.0f, 0.0f);
         OW_ASSERT(isfinite(sim.players[0].vel[0]));
         OW_ASSERT(isfinite(sim.players[0].vel[1]));
         OW_ASSERT(isfinite(sim.players[0].vel[2]));
