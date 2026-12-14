@@ -3,6 +3,125 @@
 
 #include <string.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+
+static void em_BufferData(OWGLenum target, OWGLsizeiptr size,
+                          const void *data, OWGLenum usage)
+{
+    glBufferData((GLenum)target, (GLsizeiptr)size, data, (GLenum)usage);
+}
+
+static void em_TexParameterf(OWGLenum target, OWGLenum pname, OWGLfloat param)
+{
+    glTexParameterf((GLenum)target, (GLenum)pname, (GLfloat)param);
+}
+
+int ow_gl3_load_procs(ow_gl3_procs *gl)
+{
+    OWGLint num_ext = 0;
+    OWGLint i;
+
+    if (gl == NULL) {
+        return -1;
+    }
+    memset(gl, 0, sizeof(*gl));
+
+    gl->GetError                      = glGetError;
+    gl->GetString                     = glGetString;
+    gl->GetStringi                    = glGetStringi;
+    gl->GetIntegerv                   = glGetIntegerv;
+    gl->GetFloatv                     = glGetFloatv;
+
+    gl->Enable                        = glEnable;
+    gl->Disable                       = glDisable;
+    gl->DepthFunc                     = glDepthFunc;
+    gl->DepthMask                     = glDepthMask;
+    gl->BlendFunc                     = glBlendFunc;
+    gl->Viewport                      = glViewport;
+    gl->ClearColor                    = glClearColor;
+    gl->Clear                         = glClear;
+    gl->PixelStorei                   = glPixelStorei;
+    gl->ReadPixels                    = glReadPixels;
+
+    gl->GenTextures                   = glGenTextures;
+    gl->DeleteTextures                = glDeleteTextures;
+    gl->ActiveTexture                 = glActiveTexture;
+    gl->BindTexture                   = glBindTexture;
+    gl->TexParameteri                 = glTexParameteri;
+    gl->TexParameterf                 = em_TexParameterf;
+    gl->TexImage2D                    = glTexImage2D;
+    gl->GenerateMipmap                = glGenerateMipmap;
+
+    gl->GenVertexArrays               = glGenVertexArrays;
+    gl->DeleteVertexArrays            = glDeleteVertexArrays;
+    gl->BindVertexArray               = glBindVertexArray;
+
+    gl->GenBuffers                    = glGenBuffers;
+    gl->DeleteBuffers                 = glDeleteBuffers;
+    gl->BindBuffer                    = glBindBuffer;
+    gl->BufferData                    = em_BufferData;
+    gl->EnableVertexAttribArray       = glEnableVertexAttribArray;
+    gl->VertexAttribPointer           = glVertexAttribPointer;
+    gl->DrawElements                  = glDrawElements;
+    gl->DrawArrays                    = glDrawArrays;
+
+    gl->CreateShader                  = glCreateShader;
+    gl->DeleteShader                  = glDeleteShader;
+    gl->ShaderSource                  = glShaderSource;
+    gl->CompileShader                 = glCompileShader;
+    gl->GetShaderiv                   = glGetShaderiv;
+    gl->GetShaderInfoLog              = glGetShaderInfoLog;
+
+    gl->CreateProgram                 = glCreateProgram;
+    gl->DeleteProgram                 = glDeleteProgram;
+    gl->AttachShader                  = glAttachShader;
+    gl->LinkProgram                   = glLinkProgram;
+    gl->GetProgramiv                  = glGetProgramiv;
+    gl->GetProgramInfoLog             = glGetProgramInfoLog;
+    gl->UseProgram                    = glUseProgram;
+    gl->GetUniformLocation            = glGetUniformLocation;
+    gl->Uniform1i                     = glUniform1i;
+    gl->Uniform1f                     = glUniform1f;
+    gl->Uniform2f                     = glUniform2f;
+    gl->Uniform3f                     = glUniform3f;
+    gl->UniformMatrix4fv              = glUniformMatrix4fv;
+
+    gl->GenFramebuffers               = glGenFramebuffers;
+    gl->DeleteFramebuffers            = glDeleteFramebuffers;
+    gl->BindFramebuffer               = glBindFramebuffer;
+    gl->FramebufferTexture2D          = glFramebufferTexture2D;
+    gl->FramebufferRenderbuffer       = glFramebufferRenderbuffer;
+    gl->CheckFramebufferStatus        = glCheckFramebufferStatus;
+    gl->BlitFramebuffer               = glBlitFramebuffer;
+
+    gl->GenRenderbuffers              = glGenRenderbuffers;
+    gl->DeleteRenderbuffers           = glDeleteRenderbuffers;
+    gl->BindRenderbuffer              = glBindRenderbuffer;
+    gl->RenderbufferStorage           = glRenderbufferStorage;
+    gl->RenderbufferStorageMultisample= glRenderbufferStorageMultisample;
+
+    gl->max_anisotropy = 1.0f;
+    gl->GetIntegerv(OW_GL_MAX_SAMPLES, &gl->max_msaa_samples);
+    gl->GetIntegerv(OW_GL_NUM_EXTENSIONS, &num_ext);
+    for (i = 0; i < num_ext; i++) {
+        const char *ext = (const char *)gl->GetStringi(OW_GL_EXTENSIONS, (OWGLuint)i);
+        if (ext != NULL &&
+            (strcmp(ext, "GL_EXT_texture_filter_anisotropic") == 0 ||
+             strcmp(ext, "EXT_texture_filter_anisotropic") == 0)) {
+            gl->has_anisotropy = 1;
+            gl->GetFloatv(OW_GL_MAX_TEXTURE_MAX_ANISO_EXT, &gl->max_anisotropy);
+            if (gl->max_anisotropy < 1.0f) {
+                gl->max_anisotropy = 1.0f;
+            }
+            break;
+        }
+    }
+    return 0;
+}
+
+#else /* !__EMSCRIPTEN__ */
+
 static int load_proc_ptr(void *dst_fn_ptr, const char *name)
 {
     void *p = ow_window_get_gl_proc(name);
@@ -123,3 +242,5 @@ int ow_gl3_load_procs(ow_gl3_procs *gl)
 
     return 0;
 }
+
+#endif /* __EMSCRIPTEN__ */

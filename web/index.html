@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenOutwars — WebAssembly + WebGL 2</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="ow-header">
+    <div class="ow-brand">
+      <span class="ow-badge">OW64 // WASM</span>
+      <h1>OpenOutwars Browser Engine</h1>
+    </div>
+    <div class="ow-notice">
+      Zero bundled game data — loads directly from your own local Outwars installation in-browser (MEMFS).
+    </div>
+  </header>
+
+  <main class="ow-layout">
+    <aside class="ow-sidebar">
+      <section class="ow-panel">
+        <h2>1. Local Game Data</h2>
+        <p class="ow-hint">Select your Outwars folder (containing <code>misn/</code>, <code>structs/</code>, <code>units.ff</code>). Files never leave your machine.</p>
+        <div class="ow-btn-row">
+          <button id="btn-pick-dir" class="ow-btn ow-btn-primary">Open Outwars Folder</button>
+          <label class="ow-btn ow-btn-secondary" for="input-dir-fallback">Browse Folder…</label>
+          <input id="input-dir-fallback" type="file" webkitdirectory directory multiple hidden />
+        </div>
+        <div id="mount-status" class="ow-status">No game directory loaded.</div>
+      </section>
+
+      <section class="ow-panel">
+        <h2>2. Mission &amp; Visual Mode</h2>
+        <label class="ow-field">
+          <span>Mission</span>
+          <select id="select-mission" disabled>
+            <option value="">Mount Outwars folder first…</option>
+          </select>
+        </label>
+        <label class="ow-field">
+          <span>Visual Mode</span>
+          <select id="select-visual-mode">
+            <option value="0">Classic: Software (640×480, per-channel fog, Bayer 16-bit)</option>
+            <option value="1" selected>Classic: Direct3D (640×480, scalar fog, flag-80 filter)</option>
+            <option value="2">Enhanced (1280×720, Hor+ FOV, MSAA, aniso)</option>
+          </select>
+        </label>
+        <div class="ow-btn-row">
+          <button id="btn-launch" class="ow-btn ow-btn-primary" disabled>Launch Mission</button>
+          <button id="btn-audio" class="ow-btn ow-btn-secondary" aria-pressed="true">Audio: ON</button>
+        </div>
+      </section>
+
+      <section class="ow-panel">
+        <h2>3. WebRTC Multiplayer</h2>
+        <p class="ow-hint">Connects via browser <code>RTCPeerConnection</code> (<code>ow-rel</code> / <code>ow-unrel</code> + HTTP <code>/offer</code>) to desktop OpenOutwars or Dropzone Lobby.</p>
+        <label class="ow-field">
+          <span>Signaling Endpoint</span>
+          <input id="input-signal-url" type="text" placeholder="http://127.0.0.1:27916" />
+        </label>
+        <label class="ow-field">
+          <span>Callsign</span>
+          <input id="input-callsign" type="text" value="Vespera" maxlength="31" />
+        </label>
+        <label class="ow-field">
+          <span>Password (optional)</span>
+          <input id="input-password" type="password" placeholder="" />
+        </label>
+        <div class="ow-btn-row">
+          <button id="btn-net-connect" class="ow-btn ow-btn-primary" disabled>Connect WebRTC</button>
+          <button id="btn-net-disconnect" class="ow-btn ow-btn-secondary" disabled>Leave</button>
+        </div>
+        <div id="net-status" class="ow-status">Offline (local simulation)</div>
+      </section>
+
+      <section class="ow-panel">
+        <h2>Controls</h2>
+        <ul class="ow-keys">
+          <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move / Strafe</li>
+          <li><kbd>Mouse</kbd> Click canvas for Pointer Lock look</li>
+          <li><kbd>Space</kbd> Jump / Jetpack</li>
+          <li><kbd>Click</kbd> / <kbd>Ctrl</kbd> Primary Fire</li>
+          <li><kbd>C</kbd> Cycle Camera (3rd / 1st / Free)</li>
+          <li><kbd>F1</kbd><kbd>F2</kbd><kbd>F3</kbd> Classic SW / Classic D3D / Enhanced</li>
+        </ul>
+      </section>
+    </aside>
+
+    <section class="ow-viewport">
+      <div class="ow-canvas-wrap">
+        <canvas id="canvas" width="640" height="480" tabindex="0"></canvas>
+      </div>
+      <div id="telemetry" class="ow-telemetry">
+        Waiting for WASM module &amp; player Outwars directory…
+      </div>
+    </section>
+  </main>
+
+  <script src="openoutwars.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

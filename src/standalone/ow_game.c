@@ -1,0 +1,1225 @@
+#include "standalone/ow_game.h"
+
+#include "renderer/ow_visual_mode.h"
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+#include "renderer/ow_renderer.h"
+#include "renderer/ow_tex_cache.h"
+#endif
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+#include "audio/ow_audio.h"
+#endif
+
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+#include "platform/ow_input.h"
+#endif
+
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+#include "net/ow_net_transport.h"
+#endif
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef OW_PI_F
+#define OW_PI_F 3.14159265358979323846f
+#endif
+
+struct ow_game {
+    ow_game_config     cfg;
+    char               game_dir[OW_PHASE3_PATH_CAP];
+    char               overlay_dir[OW_PHASE3_PATH_CAP];
+    char               renderer_pref[32];
+    char               net_backend[32];
+    char               net_signal_url[OW_PHASE3_PATH_CAP];
+    char               net_callsign[64];
+    char               tex_dump_dir[OW_PHASE3_PATH_CAP];
+    char               tex_pack_dir[OW_PHASE3_PATH_CAP];
+    char               sfx_dump_dir[OW_PHASE3_PATH_CAP];
+    char               sfx_pack_dir[OW_PHASE3_PATH_CAP];
+    char               music_dir[OW_PHASE3_PATH_CAP];
+    char               input_config_path[OW_PHASE3_PATH_CAP];
+
+    ow_vfs            *vfs;
+    ow_asset_archives  archives;
+    ow_mml_list        mml;
+    int                has_mml;
+    ow_spt_screen      main_menu_spt;
+    int                has_main_spt;
+    char               briefing_text[2048];
+    uint8_t            font_8x8[2048];
+    int                has_font;
+
+    ow_sim             sim;
+    ow_tpc_bank        tpc;
+    int                has_tpc;
+    ow_mc_motion       walk_motion;
+    int                has_walk_motion;
+
+    ow_visual_switches visual;
+    int32_t            visual_mode;
+    int                quit_requested;
+    int                audio_muted;
+    int                textures_uploaded;
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    ow_renderer       *renderer;
+    uint16_t          *hud_rgb565;
+    int32_t            hud_w;
+    int32_t            hud_h;
+#endif
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    ow_audio_ctx      *audio;
+#endif
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+    ow_input_ctx      *input;
+#endif
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    ow_net_transport  *net;
+    int                net_connected;
+#endif
+};
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t len;
+    if (dst == NULL || cap == 0u) return;
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    len = strlen(src);
+    if (len >= cap) len = cap - 1u;
+    if (len > 0u) memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static int ci_eq(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL) return 0;
+    while (*a != '\0' && *b != '\0') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+int ow_parse_visual_mode_str(const char *s, int32_t *out_mode)
+{
+    if (s == NULL || out_mode == NULL) return -1;
+    if (ci_eq(s, "classic_sw") || ci_eq(s, "sw") || ci_eq(s, "software")) {
+        *out_mode = OW_VMODE_CLASSIC_SW;
+        return 0;
+    }
+    if (ci_eq(s, "classic_d3d") || ci_eq(s, "d3d") || ci_eq(s, "direct3d")) {
+        *out_mode = OW_VMODE_CLASSIC_D3D;
+        return 0;
+    }
+    if (ci_eq(s, "enhanced") || ci_eq(s, "enh")) {
+        *out_mode = OW_VMODE_ENHANCED;
+        return 0;
+    }
+    return -1;
+}
+
+const char *ow_visual_mode_name(int32_t mode)
+{
+    if (mode == OW_VMODE_CLASSIC_SW) return "classic_sw";
+    if (mode == OW_VMODE_ENHANCED)   return "enhanced";
+    return "classic_d3d";
+}
+
+static void resolve_visual_switches(int32_t mode, int32_t w, int32_t h, ow_visual_switches *out)
+{
+    if (mode == OW_VMODE_CLASSIC_SW) {
+        ow_visual_preset_classic_sw(out);
+    } else if (mode == OW_VMODE_ENHANCED) {
+        ow_visual_preset_enhanced(out, w, h);
+    } else {
+        ow_visual_preset_classic_d3d(out);
+    }
+    if (w >= 320 && h >= 200) {
+        out->width  = w;
+        out->height = h;
+    }
+}
+
+void ow_game_config_defaults(ow_game_config *cfg)
+{
+    if (cfg == NULL) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->renderer_name = "gl3";
+    cfg->visual_mode   = OW_VMODE_CLASSIC_D3D;
+    cfg->headless      = 0;
+    cfg->offscreen     = 0;
+    cfg->enable_audio  = 1;
+    cfg->enable_input  = 1;
+    cfg->net_backend   = "none";
+    cfg->net_callsign  = "Vespera";
+}
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+
+/* ---------------------------------------------------------------------------
+ * 3D Camera Math, Dynamic Markers & 2D RGB565 HUD Overlay
+ * --------------------------------------------------------------------------- */
+
+static void mat4_mul(const float a[16], const float b[16], float out[16])
+{
+    int c, r, k;
+    for (c = 0; c < 4; c++) {
+        for (r = 0; r < 4; r++) {
+            float sum = 0.0f;
+            for (k = 0; k < 4; k++) {
+                sum += a[k * 4 + r] * b[c * 4 + k];
+            }
+            out[c * 4 + r] = sum;
+        }
+    }
+}
+
+static void build_view_proj(const float eye[3], const float target[3],
+                            float fov_y_rad, int32_t w, int32_t h, int wide_fov,
+                            float znear, float zfar, float out_mvp[16])
+{
+    float fx = target[0] - eye[0];
+    float fy = target[1] - eye[1];
+    float fz = target[2] - eye[2];
+    float flen = sqrtf(fx * fx + fy * fy + fz * fz);
+    float rx, ry, rz, rlen;
+    float ux, uy, uz;
+    float view[16], proj[16];
+    float aspect = (wide_fov && h > 0) ? ((float)w / (float)h) : (4.0f / 3.0f);
+    float f = 1.0f / tanf(fov_y_rad * 0.5f);
+
+    if (flen < 0.001f) flen = 1.0f;
+    fx /= flen; fy /= flen; fz /= flen;
+    rx = fy;
+    ry = -fx;
+    rz = 0.0f;
+    rlen = sqrtf(rx * rx + ry * ry + rz * rz);
+    if (rlen < 0.001f) {
+        rx = 1.0f; ry = 0.0f; rz = 0.0f;
+    } else {
+        rx /= rlen; ry /= rlen; rz /= rlen;
+    }
+    ux = ry * fz - rz * fy;
+    uy = rz * fx - rx * fz;
+    uz = rx * fy - ry * fx;
+
+    memset(view, 0, sizeof(view));
+    view[0]  = rx;  view[4]  = ry;  view[8]  = rz;  view[12] = -(rx * eye[0] + ry * eye[1] + rz * eye[2]);
+    view[1]  = ux;  view[5]  = uy;  view[9]  = uz;  view[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
+    view[2]  = -fx; view[6]  = -fy; view[10] = -fz; view[14] =  (fx * eye[0] + fy * eye[1] + fz * eye[2]);
+    view[15] = 1.0f;
+
+    memset(proj, 0, sizeof(proj));
+    proj[0]  = f / aspect;
+    proj[5]  = f;
+    proj[10] = (zfar + znear) / (znear - zfar);
+    proj[11] = -1.0f;
+    proj[14] = (2.0f * zfar * znear) / (znear - zfar);
+
+    mat4_mul(proj, view, out_mvp);
+}
+
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((uint16_t)(r >> 3) << 11u) |
+                      ((uint16_t)(g >> 2) << 5u) |
+                      ((uint16_t)(b >> 3)));
+}
+
+static void hud_fill_rect(uint16_t *fb, int32_t fw, int32_t fh,
+                          int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col)
+{
+    int32_t yy, xx;
+    for (yy = y; yy < y + h; yy++) {
+        if (yy < 0 || yy >= fh) continue;
+        for (xx = x; xx < x + w; xx++) {
+            if (xx < 0 || xx >= fw) continue;
+            fb[yy * fw + xx] = col;
+        }
+    }
+}
+
+static void hud_draw_char(const ow_game *g, uint16_t *fb, int32_t fw, int32_t fh,
+                          int32_t x, int32_t y, unsigned char ch, uint16_t col)
+{
+    int row, col_bit;
+    if (g->has_font) {
+        const uint8_t *glyph = &g->font_8x8[(size_t)ch * 8u];
+        for (row = 0; row < 8; row++) {
+            int32_t py = y + row;
+            if (py < 0 || py >= fh) continue;
+            for (col_bit = 0; col_bit < 8; col_bit++) {
+                if ((glyph[row] & (uint8_t)(1u << col_bit)) != 0u) {
+                    int32_t px = x + col_bit;
+                    if (px >= 0 && px < fw) {
+                        fb[py * fw + px] = col;
+                    }
+                }
+            }
+        }
+    } else if (ch != ' ') {
+        /* Compact fallback block glyph when vga8x8.fnt is absent */
+        hud_fill_rect(fb, fw, fh, x + 1, y + 1, 5, 6, col);
+    }
+}
+
+static void hud_draw_text(const ow_game *g, uint16_t *fb, int32_t fw, int32_t fh,
+                          int32_t x, int32_t y, const char *s, uint16_t col)
+{
+    int32_t cx = x;
+    if (s == NULL) return;
+    while (*s != '\0') {
+        hud_draw_char(g, fb, fw, fh, cx, y, (unsigned char)*s, col);
+        cx += 8;
+        s++;
+    }
+}
+
+static void draw_marker_box(ow_renderer *ren, const float center[3], float half_xy, float half_z,
+                            const uint8_t rgba[4], const float eye[3])
+{
+    static const uint32_t idx[36] = {
+        0,1,2, 0,2,3,  4,6,5, 4,7,6,
+        0,4,5, 0,5,1,  1,5,6, 1,6,2,
+        2,6,7, 2,7,3,  3,7,4, 3,4,0
+    };
+    ow_gpu_vertex v[8];
+    ow_draw_state st;
+    float dx = center[0] - eye[0];
+    float dy = center[1] - eye[1];
+    float dz = center[2] - eye[2];
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        v[i].x = center[0] + ((i == 1 || i == 2 || i == 5 || i == 6) ? half_xy : -half_xy);
+        v[i].y = center[1] + ((i == 2 || i == 3 || i == 6 || i == 7) ? half_xy : -half_xy);
+        v[i].z = center[2] + ((i >= 4) ? half_z : -half_z);
+        v[i].w = 1.0f;
+        v[i].u = 0.0f;
+        v[i].v = 0.0f;
+        memcpy(v[i].rgba, rgba, 4u);
+        v[i].view_dist = dist;
+    }
+
+    memset(&st, 0, sizeof(st));
+    st.texture_slot = -1;
+    st.blend_mode   = OW_BLEND_OPAQUE;
+    st.fog_enabled  = 1u;
+    st.primitive    = OW_PRIM_TRIANGLES;
+    st.depth_test   = 1u;
+    st.depth_write  = 1u;
+    (void)ow_renderer_draw_primitives(ren, v, 8u, idx, 36u, &st);
+}
+
+static void game_upload_textures(ow_game *g)
+{
+    uint32_t i;
+    if (g->renderer == NULL || !g->has_tpc) return;
+    ow_renderer_clear_textures(g->renderer);
+    for (i = 0u; i < g->tpc.count; i++) {
+        (void)ow_renderer_upload_texture(g->renderer, i, &g->tpc.tex[i]);
+    }
+    g->textures_uploaded = 1;
+}
+
+static void game_render_hud(ow_game *g)
+{
+    int32_t w = g->visual.width > 0 ? g->visual.width : 640;
+    int32_t h = g->visual.height > 0 ? g->visual.height : 480;
+    char line[160];
+    uint16_t c_bg, c_hp, c_ar, c_txt, c_hi, c_cross;
+
+    if (g->renderer == NULL) return;
+    if (g->hud_rgb565 == NULL || g->hud_w != w || g->hud_h != h) {
+        free(g->hud_rgb565);
+        g->hud_rgb565 = (uint16_t *)calloc((size_t)w * (size_t)h, sizeof(uint16_t));
+        if (g->hud_rgb565 == NULL) return;
+        g->hud_w = w;
+        g->hud_h = h;
+    } else {
+        memset(g->hud_rgb565, 0, (size_t)w * (size_t)h * sizeof(uint16_t));
+    }
+
+    c_bg    = rgb565(12, 24, 18);
+    c_hp    = rgb565(64, 232, 96);
+    c_ar    = rgb565(64, 180, 248);
+    c_txt   = rgb565(180, 255, 192);
+    c_hi    = rgb565(255, 224, 96);
+    c_cross = rgb565(96, 255, 128);
+
+    /* Top tactical bar */
+    hud_fill_rect(g->hud_rgb565, w, h, 8, 8, w - 16, 22, c_bg);
+    snprintf(line, sizeof(line), "OPENOUTWARS [%s] %s  T:%lu  POS:(%d,%d,%d)",
+             ow_visual_mode_name(g->visual_mode),
+             g->sim.mission_name[0] ? g->sim.mission_name : "NO MISSION",
+             (unsigned long)g->sim.tick,
+             (int)g->sim.player.pos[0],
+             (int)g->sim.player.pos[1],
+             (int)g->sim.player.pos[2]);
+    hud_draw_text(g, g->hud_rgb565, w, h, 14, 15, line, c_txt);
+
+    /* Bottom HP & Armor bars */
+    hud_fill_rect(g->hud_rgb565, w, h, 8, h - 38, 220, 30, c_bg);
+    {
+        int32_t hp_w = (g->sim.player.max_hp > 0)
+                     ? (g->sim.player.hp * 100 / g->sim.player.max_hp) : 0;
+        int32_t ar_w = (g->sim.player.max_armor > 0)
+                     ? (g->sim.player.armor * 100 / g->sim.player.max_armor) : 0;
+        if (hp_w < 0) hp_w = 0;
+        if (ar_w < 0) ar_w = 0;
+        hud_draw_text(g, g->hud_rgb565, w, h, 14, h - 32, "HP", c_hp);
+        hud_fill_rect(g->hud_rgb565, w, h, 38, h - 32, hp_w, 8, c_hp);
+        hud_draw_text(g, g->hud_rgb565, w, h, 14, h - 20, "AR", c_ar);
+        hud_fill_rect(g->hud_rgb565, w, h, 38, h - 20, ar_w, 8, c_ar);
+    }
+
+    /* Mission countdown / status */
+    if (g->sim.mission_result == OW_MISSION_VICTORY) {
+        hud_fill_rect(g->hud_rgb565, w, h, w / 2 - 90, 40, 180, 22, c_bg);
+        hud_draw_text(g, g->hud_rgb565, w, h, w / 2 - 64, 47, "MISSION COMPLETE", c_hi);
+    } else if (g->sim.mission_result == OW_MISSION_FAILED) {
+        hud_fill_rect(g->hud_rgb565, w, h, w / 2 - 80, 40, 160, 22, c_bg);
+        hud_draw_text(g, g->hud_rgb565, w, h, w / 2 - 56, 47, "MISSION FAILED", rgb565(255, 80, 80));
+    } else if (g->sim.countdown_active) {
+        long sec = (long)(g->sim.countdown_remaining_us / 1000000);
+        snprintf(line, sizeof(line), "TIMER %02ld:%02ld", sec / 60, sec % 60);
+        hud_fill_rect(g->hud_rgb565, w, h, w - 132, 36, 124, 20, c_bg);
+        hud_draw_text(g, g->hud_rgb565, w, h, w - 124, 42, line, c_hi);
+    }
+
+    /* Latest radio message */
+    if (g->sim.text_log_count > 0u) {
+        const char *msg = g->sim.text_log[g->sim.text_log_count - 1u];
+        hud_fill_rect(g->hud_rgb565, w, h, 8, h - 62, w - 16, 18, c_bg);
+        hud_draw_text(g, g->hud_rgb565, w, h, 14, h - 57, msg, c_hi);
+    }
+
+    /* Center crosshair */
+    hud_fill_rect(g->hud_rgb565, w, h, w / 2 - 8, h / 2, 6, 1, c_cross);
+    hud_fill_rect(g->hud_rgb565, w, h, w / 2 + 3, h / 2, 6, 1, c_cross);
+    hud_fill_rect(g->hud_rgb565, w, h, w / 2, h / 2 - 8, 1, 6, c_cross);
+    hud_fill_rect(g->hud_rgb565, w, h, w / 2, h / 2 + 3, 1, 6, c_cross);
+
+    ow_renderer_upload_2d_rgb565(g->renderer, g->hud_rgb565, w, h, w * 2, 1);
+}
+
+static void update_batch_view_dist(ow_dpc_batch *b, const float eye[3])
+{
+    uint32_t i;
+    for (i = 0u; i < b->vcount; i++) {
+        float dx = b->verts[i].x - eye[0];
+        float dy = b->verts[i].y - eye[1];
+        float dz = b->verts[i].z - eye[2];
+        b->verts[i].view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    }
+}
+
+static void game_render_frame(ow_game *g)
+{
+    float eye[3], target[3], up[3], mvp[16];
+    ow_draw_state st;
+    uint32_t i;
+
+    if (g->renderer == NULL || !g->sim.loaded) {
+        return;
+    }
+    if (g->has_tpc && !g->textures_uploaded) {
+        game_upload_textures(g);
+    }
+
+    ow_sim_get_camera(&g->sim, eye, target, up);
+    (void)up;
+    {
+        float zfar = g->sim.mission.atmosphere.clip_range * 4.0f;
+        if (zfar < 32000.0f) zfar = 32000.0f;
+        build_view_proj(eye, target, 60.0f * OW_PI_F / 180.0f,
+                        g->visual.width, g->visual.height,
+                        g->visual.wide_fov, 16.0f, zfar, mvp);
+    }
+
+    ow_renderer_set_atmosphere(g->renderer, &g->sim.mission.atmosphere);
+    ow_renderer_set_view_proj(g->renderer, mvp);
+    ow_renderer_begin_frame(g->renderer);
+
+    memset(&st, 0, sizeof(st));
+    st.fog_enabled     = 1u;
+    st.is_screen_space = 0u;
+    st.primitive       = OW_PRIM_TRIANGLES;
+    st.wrap_uv         = 1u;
+    st.depth_test      = 1u;
+    st.depth_write     = 1u;
+
+    /* 1. World .DPC geometry */
+    if (g->sim.has_dpc) {
+        if (g->sim.dpc.untextured.icount > 0u) {
+            update_batch_view_dist(&g->sim.dpc.untextured, eye);
+            st.texture_slot = -1;
+            st.blend_mode   = OW_BLEND_OPAQUE;
+            (void)ow_renderer_draw_primitives(g->renderer,
+                                              g->sim.dpc.untextured.verts,
+                                              g->sim.dpc.untextured.vcount,
+                                              g->sim.dpc.untextured.indices,
+                                              g->sim.dpc.untextured.icount, &st);
+        }
+        for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
+            ow_dpc_batch *b = &g->sim.dpc.textured[i];
+            if (b->icount == 0u) continue;
+            update_batch_view_dist(b, eye);
+            st.texture_slot = (int32_t)i;
+            st.blend_mode   = b->blend_mode;
+            st.wrap_uv      = b->wrap_uv;
+            (void)ow_renderer_draw_primitives(g->renderer,
+                                              b->verts, b->vcount,
+                                              b->indices, b->icount, &st);
+        }
+    }
+
+    /* 2. Active units */
+    for (i = 0u; i < g->sim.unit_count; i++) {
+        const ow_sim_unit *u = &g->sim.units[i];
+        float c[3];
+        uint8_t col[4];
+        if (!u->active || !u->alive) continue;
+        c[0] = (float)u->pos[0];
+        c[1] = (float)u->pos[1];
+        c[2] = (float)u->pos[2] + 64.0f;
+        if (u->is_player || (int32_t)i == g->sim.player.unit_index) {
+            col[0] = 64u; col[1] = 220u; col[2] = 255u; col[3] = 255u;
+        } else if (u->side == 0) {
+            col[0] = 64u; col[1] = 232u; col[2] = 112u; col[3] = 255u;
+        } else if (u->side == 1) {
+            col[0] = 240u; col[1] = 72u; col[2] = 56u; col[3] = 255u;
+        } else {
+            col[0] = 240u; col[1] = 216u; col[2] = 64u; col[3] = 255u;
+        }
+        draw_marker_box(g->renderer, c, 48.0f, 80.0f, col, eye);
+    }
+
+    /* 3. Pickups */
+    for (i = 0u; i < g->sim.pickup_count; i++) {
+        const ow_sim_pickup *pk = &g->sim.pickups[i];
+        float c[3];
+        static const uint8_t pk_col[4] = { 48u, 255u, 112u, 255u };
+        if (!pk->active) continue;
+        c[0] = (float)pk->pos[0];
+        c[1] = (float)pk->pos[1];
+        c[2] = (float)pk->pos[2] + 32.0f;
+        draw_marker_box(g->renderer, c, 28.0f, 28.0f, pk_col, eye);
+    }
+
+    /* 4. Visible Nav beacons */
+    for (i = 0u; i < g->sim.mission.nav_count; i++) {
+        const ow_mis_nav_point *np = &g->sim.mission.nav_points[i];
+        float c[3];
+        static const uint8_t nav_col[4] = { 64u, 240u, 255u, 255u };
+        if ((np->flags & 1u) != 0u) continue;
+        c[0] = (float)np->world_pos[0];
+        c[1] = (float)np->world_pos[1];
+        c[2] = (float)np->world_pos[2] + 120.0f;
+        draw_marker_box(g->renderer, c, 24.0f, 120.0f, nav_col, eye);
+    }
+
+    /* 5. HUD 2D overlay */
+    game_render_hud(g);
+
+    ow_renderer_end_frame(g->renderer);
+    ow_renderer_present(g->renderer);
+}
+
+static int game_create_renderer(ow_game *g, const char *backend_name, int offscreen)
+{
+    ow_renderer_config rcfg;
+    memset(&rcfg, 0, sizeof(rcfg));
+    rcfg.visual       = g->visual;
+    rcfg.offscreen    = offscreen ? 1 : 0;
+    rcfg.window_w     = g->visual.width;
+    rcfg.window_h     = g->visual.height;
+    rcfg.title        = "OpenOutwars (64-bit Standalone)";
+    rcfg.tex_dump_dir = g->tex_dump_dir[0] ? g->tex_dump_dir : NULL;
+    rcfg.tex_pack_dir = g->tex_pack_dir[0] ? g->tex_pack_dir : NULL;
+
+#if defined(OW_STANDALONE_HAVE_SDL3GPU) && OW_STANDALONE_HAVE_SDL3GPU
+    if (backend_name != NULL && (ci_eq(backend_name, "sdl3gpu") || ci_eq(backend_name, "gpu"))) {
+        if (ow_renderer_create_sdl3gpu(&rcfg, &g->renderer) == 0) {
+            return 0;
+        }
+    }
+#else
+    (void)backend_name;
+#endif
+    return ow_renderer_create_gl3(&rcfg, &g->renderer);
+}
+
+#endif /* OW_STANDALONE_HAVE_RENDERER */
+
+/* ---------------------------------------------------------------------------
+ * Game Lifecycle & Asset Mounting
+ * --------------------------------------------------------------------------- */
+
+int ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_dir)
+{
+    uint8_t *fbuf = NULL;
+    size_t fsz = 0u;
+
+    if (game == NULL || game_dir == NULL || game_dir[0] == '\0') {
+        return -1;
+    }
+
+    ow_asset_archives_close(&game->archives);
+    ow_mc_free(&game->walk_motion);
+    game->has_walk_motion = 0;
+    if (game->vfs != NULL) {
+        ow_vfs_unmount(game->vfs);
+        game->vfs = NULL;
+    }
+
+    if (ow_vfs_mount(&game->vfs, game_dir,
+                     (overlay_dir != NULL && overlay_dir[0] != '\0') ? overlay_dir : NULL) != OW_VFS_OK) {
+        return -1;
+    }
+
+    copy_str(game->game_dir, sizeof(game->game_dir), game_dir);
+    copy_str(game->overlay_dir, sizeof(game->overlay_dir), overlay_dir);
+
+    /* Optional game-wide catalogs: .MML, units.ff + motion.ff, shelldb/MAIN.SPT, vga8x8.fnt */
+    game->has_mml      = (ow_mml_load_vfs(game->vfs, "outwars.mml", &game->mml) == 0) ? 1 : 0;
+    game->has_main_spt = (ow_spt_load_vfs(game->vfs, "shelldb/MAIN.SPT", &game->main_menu_spt) == 0) ? 1 : 0;
+    (void)ow_asset_archives_open(game->vfs, &game->archives);
+    if (game->archives.motion_ff != NULL) {
+        if (ow_mc_load_ff(game->archives.motion_ff, "mwalk1.mc", &game->walk_motion) == 0) {
+            game->has_walk_motion = 1;
+        }
+    }
+    game->has_font = 0;
+    if (ow_vfs_read_all(game->vfs, "vga8x8.fnt", &fbuf, &fsz) == OW_VFS_OK) {
+        if (fsz >= sizeof(game->font_8x8)) {
+            memcpy(game->font_8x8, fbuf, sizeof(game->font_8x8));
+            game->has_font = 1;
+        }
+        ow_vfs_free(fbuf);
+    }
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio != NULL) {
+        (void)ow_audio_load_gry_bank(game->audio, 0u, "gry/oc.gry");
+    }
+#endif
+    return 0;
+}
+
+int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
+{
+    ow_game *g;
+    ow_game_config local_cfg;
+
+    if (out_game == NULL) return -1;
+    *out_game = NULL;
+
+    ow_game_config_defaults(&local_cfg);
+    if (cfg != NULL) local_cfg = *cfg;
+
+    g = (ow_game *)calloc(1u, sizeof(ow_game));
+    if (g == NULL) return -1;
+
+    g->cfg         = local_cfg;
+    g->visual_mode = local_cfg.visual_mode;
+    resolve_visual_switches(local_cfg.visual_mode, local_cfg.width, local_cfg.height, &g->visual);
+    copy_str(g->renderer_pref, sizeof(g->renderer_pref), local_cfg.renderer_name ? local_cfg.renderer_name : "gl3");
+    copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
+    copy_str(g->net_signal_url, sizeof(g->net_signal_url), local_cfg.net_signal_url);
+    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Vespera");
+    copy_str(g->tex_dump_dir, sizeof(g->tex_dump_dir), local_cfg.tex_dump_dir);
+    copy_str(g->tex_pack_dir, sizeof(g->tex_pack_dir), local_cfg.tex_pack_dir);
+    copy_str(g->sfx_dump_dir, sizeof(g->sfx_dump_dir), local_cfg.sfx_dump_dir);
+    copy_str(g->sfx_pack_dir, sizeof(g->sfx_pack_dir), local_cfg.sfx_pack_dir);
+    copy_str(g->music_dir, sizeof(g->music_dir), local_cfg.music_dir);
+    copy_str(g->input_config_path, sizeof(g->input_config_path), local_cfg.input_config_path);
+
+    ow_sim_init(&g->sim);
+
+    if (local_cfg.game_dir != NULL && local_cfg.game_dir[0] != '\0') {
+        if (ow_game_mount_dir(g, local_cfg.game_dir, local_cfg.overlay_dir) != 0) {
+            ow_game_destroy(g);
+            return -1;
+        }
+    }
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (!local_cfg.headless && !ci_eq(g->renderer_pref, "none")) {
+        if (game_create_renderer(g, g->renderer_pref, local_cfg.offscreen) != 0) {
+            ow_game_destroy(g);
+            return -1;
+        }
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+    if (!local_cfg.headless && local_cfg.enable_input) {
+        if (ow_input_create(&g->input, 1) == 0) {
+            if (g->input_config_path[0] != '\0') {
+                (void)ow_input_reload_bindings(g->input, g->input_config_path);
+            }
+        }
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (!local_cfg.headless && local_cfg.enable_audio) {
+        ow_audio_config acfg;
+        ow_audio_config_defaults(&acfg);
+        acfg.vfs          = g->vfs;
+        acfg.sfx_dump_dir = g->sfx_dump_dir[0] ? g->sfx_dump_dir : NULL;
+        acfg.sfx_pack_dir = g->sfx_pack_dir[0] ? g->sfx_pack_dir : NULL;
+        acfg.music_dir    = g->music_dir[0] ? g->music_dir : NULL;
+        acfg.open_device  = local_cfg.offscreen ? 0 : 1;
+        acfg.start_paused = 0;
+        if (ow_audio_create(&g->audio, &acfg) == 0 && g->vfs != NULL) {
+            (void)ow_audio_load_gry_bank(g->audio, 0u, "gry/oc.gry");
+        }
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    {
+        ow_net_config ncfg;
+        ow_net_config_defaults(&ncfg);
+        ncfg.local_callsign = g->net_callsign;
+        ncfg.signal_url     = g->net_signal_url[0] ? g->net_signal_url : NULL;
+
+        if (ci_eq(g->net_backend, "webrtc")) {
+            g->net = ow_net_create_webrtc();
+        } else if (ci_eq(g->net_backend, "loopback")) {
+            g->net = ow_net_create_loopback();
+        } else {
+            g->net = ow_net_create_none();
+        }
+        if (g->net != NULL) {
+            (void)ow_net_init(g->net, &ncfg);
+        }
+    }
+#endif
+
+    *out_game = g;
+    return 0;
+}
+
+void ow_game_destroy(ow_game *g)
+{
+    if (g == NULL) return;
+
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    if (g->net != NULL) {
+        ow_net_shutdown(g->net);
+        ow_net_destroy(g->net);
+        g->net = NULL;
+    }
+#endif
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (g->audio != NULL) {
+        ow_audio_destroy(g->audio);
+        g->audio = NULL;
+    }
+#endif
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+    if (g->input != NULL) {
+        ow_input_destroy(g->input);
+        g->input = NULL;
+    }
+#endif
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (g->renderer != NULL) {
+        ow_renderer_destroy(g->renderer);
+        g->renderer = NULL;
+    }
+    free(g->hud_rgb565);
+    g->hud_rgb565 = NULL;
+#endif
+
+    ow_sim_destroy(&g->sim);
+    ow_tpc_free(&g->tpc);
+    ow_mc_free(&g->walk_motion);
+    ow_asset_archives_close(&g->archives);
+    if (g->vfs != NULL) {
+        ow_vfs_unmount(g->vfs);
+        g->vfs = NULL;
+    }
+    free(g);
+}
+
+int ow_game_load_mission(ow_game *game, const char *mission_name,
+                         const char *extra_mis_path, uint32_t seed)
+{
+    ow_mis_mission *mis = NULL;
+    ow_dpc_scene *dpc = NULL;
+    ow_ramps_world *ramps = NULL;
+    int have_dpc = 0;
+    int have_ramps = 0;
+    char stem[128];
+    char rel[256];
+    int rc = -1;
+
+    if (game == NULL) return -1;
+    if ((mission_name == NULL || mission_name[0] == '\0') &&
+        (extra_mis_path == NULL || extra_mis_path[0] == '\0')) {
+        return -1;
+    }
+
+    mis   = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
+    dpc   = (ow_dpc_scene *)calloc(1u, sizeof(ow_dpc_scene));
+    ramps = (ow_ramps_world *)calloc(1u, sizeof(ow_ramps_world));
+    if (mis == NULL || dpc == NULL || ramps == NULL) {
+        free(mis);
+        free(dpc);
+        free(ramps);
+        return -1;
+    }
+
+    if (extra_mis_path != NULL && extra_mis_path[0] != '\0') {
+        if (ow_mis_load_file(extra_mis_path, mis) != 0) {
+            goto done;
+        }
+    } else if (game->vfs != NULL) {
+        /* Try direct path, misn/<name>.mis, netmisn/<name>.mis, or as-is */
+        int ok = (ow_mis_load_vfs(game->vfs, mission_name, mis) == 0);
+        if (!ok) {
+            snprintf(rel, sizeof(rel), "misn/%s.mis", mission_name);
+            ok = (ow_mis_load_vfs(game->vfs, rel, mis) == 0);
+        }
+        if (!ok) {
+            snprintf(rel, sizeof(rel), "netmisn/%s.mis", mission_name);
+            ok = (ow_mis_load_vfs(game->vfs, rel, mis) == 0);
+        }
+        if (!ok) {
+            snprintf(rel, sizeof(rel), "misn/%s", mission_name);
+            ok = (ow_mis_load_vfs(game->vfs, rel, mis) == 0);
+        }
+        if (!ok) {
+            snprintf(rel, sizeof(rel), "netmisn/%s", mission_name);
+            ok = (ow_mis_load_vfs(game->vfs, rel, mis) == 0);
+        }
+        if (!ok) {
+            goto done;
+        }
+    } else {
+        goto done;
+    }
+
+    /* Determine display stem */
+    if (mission_name != NULL && mission_name[0] != '\0') {
+        copy_str(stem, sizeof(stem), mission_name);
+    } else {
+        copy_str(stem, sizeof(stem), mis->title[0] ? mis->title : "custom");
+    }
+
+    /* Reset & load paired .TPC, .DPC, .GPC/.RPC from VFS if mounted */
+    ow_tpc_free(&game->tpc);
+    game->has_tpc = 0;
+    game->textures_uploaded = 0;
+    game->briefing_text[0] = '\0';
+
+    if (game->vfs != NULL && mis->environment_stem[0] != '\0') {
+        snprintf(rel, sizeof(rel), "structs/%s.tpc", mis->environment_stem);
+        if (ow_tpc_load_vfs(game->vfs, rel, &game->tpc) == 0) {
+            game->has_tpc = 1;
+        }
+        snprintf(rel, sizeof(rel), "structs/%s.dpc", mis->environment_stem);
+        if (ow_dpc_load_vfs(game->vfs, rel, game->has_tpc ? &game->tpc : NULL, dpc) == 0) {
+            have_dpc = 1;
+        }
+        if (ow_ramps_load_vfs(game->vfs, mis->environment_stem, ramps) == 0) {
+            have_ramps = 1;
+        }
+        (void)ow_briefing_load_vfs(game->vfs, stem, game->briefing_text, sizeof(game->briefing_text));
+    }
+
+    if (ow_sim_load(&game->sim, stem, mis, have_dpc ? dpc : NULL,
+                    have_ramps ? ramps : NULL, seed) != 0) {
+        if (have_dpc) ow_dpc_free(dpc);
+        goto done;
+    }
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (game->renderer != NULL && game->has_tpc) {
+        game_upload_textures(game);
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio != NULL && mis->atmo_raw.cd_track >= 2) {
+        (void)ow_audio_cd_command(game->audio, 0u, 0);
+        (void)ow_audio_cd_command(game->audio, 2u, (int32_t)mis->atmo_raw.cd_track);
+    }
+#endif
+
+    rc = 0;
+
+done:
+    free(mis);
+    free(dpc);
+    free(ramps);
+    return rc;
+}
+
+int ow_game_step(ow_game *game, uint32_t dt_ms)
+{
+    if (game == NULL) return -1;
+
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+    if (game->input != NULL) {
+        ow_sim_input sin;
+        ow_p3_pointer_state ptr;
+        ow_p3_gamepad_state pad;
+        if (!ow_input_pump_events(game->input)) {
+            game->quit_requested = 1;
+            return 0;
+        }
+        memset(&sin, 0, sizeof(sin));
+        ow_input_read_dik_state(game->input, sin.dik_keys);
+        sin.has_dik = 1;
+        if (sin.dik_keys[OW_DIK_ESCAPE] & 0x80u) {
+            game->quit_requested = 1;
+        }
+        if (sin.dik_keys[OW_DIK_F1] & 0x80u) {
+            (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_SW, 0, 0);
+        } else if (sin.dik_keys[OW_DIK_F2] & 0x80u) {
+            (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, 0, 0);
+        } else if (sin.dik_keys[OW_DIK_F3] & 0x80u) {
+            (void)ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, 0, 0);
+        }
+
+        ow_input_read_pointer(game->input, &ptr);
+        sin.mouse_dx = (float)ptr.rel_x;
+        sin.mouse_dy = (float)ptr.rel_y;
+        if (ptr.buttons & 1u) sin.actions |= OW_SIM_ACT_FIRE_PRIMARY;
+        if (ptr.buttons & 2u) sin.actions |= OW_SIM_ACT_FIRE_SECONDARY;
+
+        ow_input_read_gamepad(game->input, &pad);
+        if (pad.half_axes[1] > 200) sin.actions |= OW_SIM_ACT_FORWARD;
+        if (pad.half_axes[0] > 200) sin.actions |= OW_SIM_ACT_BACK;
+        if (pad.half_axes[3] > 200) sin.actions |= OW_SIM_ACT_STRAFE_RIGHT;
+        if (pad.half_axes[2] > 200) sin.actions |= OW_SIM_ACT_STRAFE_LEFT;
+        if (pad.buttons & 1u)       sin.actions |= OW_SIM_ACT_JUMP;
+        if (pad.buttons & 2u)       sin.actions |= OW_SIM_ACT_FIRE_PRIMARY;
+
+        ow_sim_set_input(&game->sim, &sin);
+    }
+#endif
+
+    if (game->sim.loaded) {
+        ow_sim_step(&game->sim, dt_ms);
+    }
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
+        ow_p3_listener lst;
+        float yaw_r = game->sim.player.yaw_deg * (OW_PI_F / 180.0f);
+        int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
+        int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
+        int32_t cues[OW_SIM_AUDIO_QUEUE_CAP];
+        memset(&lst, 0, sizeof(lst));
+        lst.offset[0]  = game->sim.player.pos[0];
+        lst.offset[1]  = game->sim.player.pos[1];
+        lst.offset[2]  = game->sim.player.pos[2];
+        /* 3x3 fixed 4.12 basis: right, forward, up */
+        lst.basis[0]   = cy;  lst.basis[1] = -sx; lst.basis[2] = 0;
+        lst.basis[3]   = sx;  lst.basis[4] =  cy; lst.basis[5] = 0;
+        lst.basis[6]   = 0;   lst.basis[7] =   0; lst.basis[8] = 4096;
+        lst.master_vol = 32767;
+        ow_audio_refresh_listener(game->audio, &lst);
+        (void)ow_sim_drain_audio_cues(&game->sim, cues, OW_SIM_AUDIO_QUEUE_CAP);
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    if (game->net != NULL && game->net_connected) {
+        ow_net_event evs[8];
+        uint32_t n = ow_net_poll(game->net, evs, 8u);
+        uint32_t ei;
+        for (ei = 0u; ei < n; ei++) {
+            if (evs[ei].type == OW_NET_EVT_DISCONNECTED) {
+                game->net_connected = 0;
+            }
+        }
+    }
+#endif
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (game->renderer != NULL && game->sim.loaded) {
+        game_render_frame(game);
+    }
+#endif
+
+    return 0;
+}
+
+int ow_game_set_visual_mode(ow_game *game, int32_t visual_mode, int32_t width, int32_t height)
+{
+    if (game == NULL) return -1;
+    game->visual_mode = visual_mode;
+    resolve_visual_switches(visual_mode, width, height, &game->visual);
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (game->renderer != NULL) {
+        return ow_renderer_set_visual_mode(game->renderer, &game->visual);
+    }
+#endif
+    return 0;
+}
+
+int32_t ow_game_get_visual_mode(const ow_game *game)
+{
+    return (game != NULL) ? game->visual_mode : OW_VMODE_CLASSIC_D3D;
+}
+
+void ow_game_set_input(ow_game *game, const ow_sim_input *in)
+{
+    if (game != NULL) {
+        ow_sim_set_input(&game->sim, in);
+    }
+}
+
+void ow_game_set_audio_muted(ow_game *game, int muted)
+{
+    if (game == NULL) return;
+    game->audio_muted = muted ? 1 : 0;
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio != NULL) {
+        ow_audio_set_device_paused(game->audio, game->audio_muted);
+    }
+#endif
+}
+
+int ow_game_is_audio_muted(const ow_game *game)
+{
+    return (game != NULL) ? game->audio_muted : 1;
+}
+
+int ow_game_should_quit(const ow_game *game)
+{
+    return (game != NULL) ? game->quit_requested : 1;
+}
+
+ow_sim *ow_game_sim(ow_game *game)
+{
+    return (game != NULL) ? &game->sim : NULL;
+}
+
+const ow_sim *ow_game_sim_const(const ow_game *game)
+{
+    return (game != NULL) ? &game->sim : NULL;
+}
+
+const ow_vfs *ow_game_vfs(const ow_game *game)
+{
+    return (game != NULL) ? game->vfs : NULL;
+}
+
+const ow_mml_list *ow_game_mml(const ow_game *game)
+{
+    return (game != NULL && game->has_mml) ? &game->mml : NULL;
+}
+
+const ow_spt_screen *ow_game_main_menu_spt(const ow_game *game)
+{
+    return (game != NULL && game->has_main_spt) ? &game->main_menu_spt : NULL;
+}
+
+const char *ow_game_briefing_text(const ow_game *game)
+{
+    return (game != NULL) ? game->briefing_text : "";
+}
+
+const char *ow_game_renderer_name(const ow_game *game)
+{
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    if (game != NULL && game->renderer != NULL && game->renderer->vtbl != NULL) {
+        return game->renderer->vtbl->backend_name;
+    }
+#else
+    (void)game;
+#endif
+    return "headless";
+}
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+static int compute_file_sha256(const char *path, char out_hex[OW_SHA256_HEX_SIZE])
+{
+    FILE *fp = fopen(path, "rb");
+    ow_sha256_ctx ctx;
+    uint8_t buf[4096];
+    uint8_t digest[OW_SHA256_DIGEST_SIZE];
+    size_t n;
+
+    if (fp == NULL) return -1;
+    ow_sha256_init(&ctx);
+    while ((n = fread(buf, 1u, sizeof(buf), fp)) > 0u) {
+        ow_sha256_update(&ctx, buf, n);
+    }
+    fclose(fp);
+    ow_sha256_final(&ctx, digest);
+    ow_sha256_to_hex(digest, out_hex);
+    return 0;
+}
+#endif
+
+int ow_game_capture_frame(ow_game *game, const char *out_png,
+                          int32_t visual_mode, int32_t width, int32_t height,
+                          ow_capture_receipt *out_receipt)
+{
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    int32_t prev_mode;
+    ow_visual_switches prev_vis;
+    int32_t target_mode;
+    int32_t w, h;
+    uint8_t *rgba;
+    size_t npix, i, non_black = 0u;
+    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
+
+    if (game == NULL || !game->sim.loaded || out_png == NULL || out_png[0] == '\0') {
+        return -1;
+    }
+    if (out_receipt != NULL) {
+        memset(out_receipt, 0, sizeof(*out_receipt));
+    }
+
+    prev_mode = game->visual_mode;
+    prev_vis  = game->visual;
+    target_mode = (visual_mode >= 0) ? visual_mode : game->visual_mode;
+    resolve_visual_switches(target_mode, width, height, &game->visual);
+    game->visual_mode = target_mode;
+    w = game->visual.width;
+    h = game->visual.height;
+
+    /* Lazily create offscreen GL3 context if started headless */
+    if (game->renderer == NULL) {
+        if (game_create_renderer(game, "gl3", 1) != 0) {
+            game->visual_mode = prev_mode;
+            game->visual      = prev_vis;
+            return -1;
+        }
+        game->textures_uploaded = 0;
+    } else {
+        (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
+    }
+
+    game_render_frame(game);
+
+    npix = (size_t)w * (size_t)h;
+    rgba = (uint8_t *)malloc(npix * 4u);
+    if (rgba == NULL) {
+        return -1;
+    }
+    if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) {
+        free(rgba);
+        return -1;
+    }
+
+    for (i = 0u; i < npix; i++) {
+        uint8_t r = rgba[i * 4u + 0u];
+        uint8_t gg = rgba[i * 4u + 1u];
+        uint8_t b = rgba[i * 4u + 2u];
+        sum_r += (double)r;
+        sum_g += (double)gg;
+        sum_b += (double)b;
+        if (r > 4u || gg > 4u || b > 4u) {
+            non_black++;
+        }
+    }
+
+    if (ow_png_write_rgba(out_png, (uint32_t)w, (uint32_t)h, rgba) != 0) {
+        free(rgba);
+        return -1;
+    }
+    free(rgba);
+
+    if (out_receipt != NULL) {
+        copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
+        (void)compute_file_sha256(out_png, out_receipt->sha256_hex);
+        out_receipt->width         = w;
+        out_receipt->height        = h;
+        out_receipt->visual_mode   = target_mode;
+        out_receipt->non_black_pct = (npix > 0u) ? (float)((double)non_black * 100.0 / (double)npix) : 0.0f;
+        out_receipt->mean_rgb[0]   = (npix > 0u) ? (sum_r / (double)npix) : 0.0;
+        out_receipt->mean_rgb[1]   = (npix > 0u) ? (sum_g / (double)npix) : 0.0;
+        out_receipt->mean_rgb[2]   = (npix > 0u) ? (sum_b / (double)npix) : 0.0;
+    }
+    return 0;
+#else
+    (void)game; (void)out_png; (void)visual_mode; (void)width; (void)height; (void)out_receipt;
+    return -1;
+#endif
+}
+
+int ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
+                        const char *password)
+{
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    ow_net_session_desc desc;
+    int rc;
+
+    if (game == NULL || signal_url == NULL || signal_url[0] == '\0') {
+        return -1;
+    }
+    if (game->net != NULL) {
+        ow_net_shutdown(game->net);
+        ow_net_destroy(game->net);
+        game->net = NULL;
+    }
+    game->net = ow_net_create_webrtc();
+    if (game->net == NULL) return -1;
+
+    {
+        ow_net_config ncfg;
+        ow_net_config_defaults(&ncfg);
+        ncfg.local_callsign = (callsign != NULL && callsign[0] != '\0') ? callsign : game->net_callsign;
+        ncfg.signal_url     = signal_url;
+        if (ow_net_init(game->net, &ncfg) != OW_NET_OK) {
+            return -1;
+        }
+    }
+    ow_net_session_desc_defaults(&desc);
+    if (password != NULL) {
+        copy_str(desc.password, sizeof(desc.password), password);
+    }
+    rc = ow_net_join(game->net, signal_url, &desc);
+    if (rc == OW_NET_OK) {
+        game->net_connected = 1;
+        return 0;
+    }
+    return rc;
+#else
+    (void)game; (void)signal_url; (void)callsign; (void)password;
+    return -1;
+#endif
+}
+
+void ow_game_net_disconnect(ow_game *game)
+{
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    if (game != NULL && game->net != NULL) {
+        ow_net_leave(game->net);
+        game->net_connected = 0;
+    }
+#else
+    (void)game;
+#endif
+}
+
+int ow_game_net_is_connected(const ow_game *game)
+{
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
+    return (game != NULL) ? game->net_connected : 0;
+#else
+    (void)game;
+    return 0;
+#endif
+}
