@@ -1,0 +1,521 @@
+name: OpenOutwars Multi-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+      draft:
+        description: "Create/update release as a draft"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  release-windows-x64:
+    name: Package Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build OpenOutwars Engine (MSVC x64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (echo ERROR: Visual Studio with VC tools not found & exit /b 1)
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64 || exit /b 1
+          cmake -S . -B build-win-x64 -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DOW_ENABLE_RENDERER=ON ^
+            -DOW_ENABLE_SDL3GPU=OFF ^
+            -DOW_ENABLE_INPUT=ON ^
+            -DOW_ENABLE_AUDIO=ON ^
+            -DOW_ENABLE_NET=ON ^
+            -DOW_ENABLE_WEBRTC=OFF ^
+            -DOW_ENABLE_PHASE3_SHARED=OFF ^
+            -DOW_ENABLE_STANDALONE=ON ^
+            -DOW_ENABLE_TESTS=OFF || exit /b 1
+          cmake --build build-win-x64 --parallel --target openoutwars openoutwars-mcp || exit /b 1
+
+      - name: Build Rust Modding Tools and Dropzone Lobby (Windows x64)
+        shell: pwsh
+        run: |
+          cargo build --release -p owedit -p owedit-agent -p owedit-mcp
+          cargo build --release --manifest-path lobby/Cargo.toml --bin ow-lobby
+
+      - name: Stage and Zip Windows x64 Bundle
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          $stage = "stage/OpenOutwars-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build-win-x64/openoutwars.exe" "$stage/"
+          Copy-Item "build-win-x64/openoutwars-mcp.exe" "$stage/"
+          Get-ChildItem "build-win-x64" -Filter "*.dll" | ForEach-Object { Copy-Item $_.FullName "$stage/" }
+          Copy-Item "target/release/owedit.exe" "$stage/"
+          Copy-Item "target/release/owedit-agent.exe" "$stage/"
+          Copy-Item "target/release/owedit-mcp.exe" "$stage/"
+          Copy-Item "lobby/target/release/ow-lobby.exe" "$stage/"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "NOTICE" "$stage/NOTICE"
+          @"
+          OpenOutwars $tag (Windows x64)
+          ==============================
+          Zero bundled retail game data: supply your own legal copy of Outwars.
+
+          Quick Start:
+            1. Existing install / GOG folder:
+                 openoutwars.exe --game-dir "C:\GOG Games\Outwars"
+            2. Retail CD ISO/BIN image (mounts directly, zero extraction):
+                 openoutwars.exe --game-iso "Outwars.iso"
+            3. Import from ZIP or GOG installer (requires innoextract for GOG .exe):
+                 openoutwars.exe --import-assets "setup_outwars_1.0_(39823).exe"
+                 openoutwars.exe
+          "@ | Set-Content -Path "$stage/README.txt" -Encoding UTF8
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/OpenOutwars-$tag-windows-x64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64
+          path: dist/OpenOutwars-*-windows-x64.zip
+
+  release-windows-arm64:
+    name: Package Windows arm64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build OpenOutwars Engine (MSVC arm64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (echo ERROR: Visual Studio with VC tools not found & exit /b 1)
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 || exit /b 1
+          cmake -S . -B build-win-arm64 -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_SYSTEM_NAME=Windows ^
+            -DCMAKE_SYSTEM_PROCESSOR=ARM64 ^
+            -DOW_ENABLE_RENDERER=ON ^
+            -DOW_ENABLE_SDL3GPU=OFF ^
+            -DOW_ENABLE_INPUT=ON ^
+            -DOW_ENABLE_AUDIO=ON ^
+            -DOW_ENABLE_NET=ON ^
+            -DOW_ENABLE_WEBRTC=OFF ^
+            -DOW_ENABLE_PHASE3_SHARED=OFF ^
+            -DOW_ENABLE_STANDALONE=ON ^
+            -DOW_ENABLE_TESTS=OFF || exit /b 1
+          cmake --build build-win-arm64 --parallel --target openoutwars openoutwars-mcp || exit /b 1
+
+      - name: Stage and Zip Windows arm64 Bundle
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          $stage = "stage/OpenOutwars-$tag-windows-arm64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build-win-arm64/openoutwars.exe" "$stage/"
+          Copy-Item "build-win-arm64/openoutwars-mcp.exe" "$stage/"
+          Get-ChildItem "build-win-arm64" -Filter "*.dll" | ForEach-Object { Copy-Item $_.FullName "$stage/" }
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "NOTICE" "$stage/NOTICE"
+          @"
+          OpenOutwars $tag (Windows arm64)
+          ================================
+          Zero bundled retail game data: supply your own legal copy of Outwars.
+          Run: openoutwars.exe --game-dir "C:\GOG Games\Outwars" (or --game-iso / --import-assets)
+          "@ | Set-Content -Path "$stage/README.txt" -Encoding UTF8
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/OpenOutwars-$tag-windows-arm64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-arm64
+          path: dist/OpenOutwars-*-windows-arm64.zip
+
+  release-macos:
+    name: Package macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install macOS build tools
+        run: brew install ninja pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build OpenOutwars Engine (macOS ${{ matrix.arch }})
+        run: |
+          cmake -S . -B build-macos -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOW_ENABLE_RENDERER=ON \
+            -DOW_ENABLE_SDL3GPU=OFF \
+            -DOW_ENABLE_INPUT=ON \
+            -DOW_ENABLE_AUDIO=ON \
+            -DOW_ENABLE_NET=ON \
+            -DOW_ENABLE_WEBRTC=OFF \
+            -DOW_ENABLE_PHASE3_SHARED=OFF \
+            -DOW_ENABLE_STANDALONE=ON \
+            -DOW_ENABLE_TESTS=OFF
+          cmake --build build-macos --parallel --target openoutwars openoutwars-mcp
+
+      - name: Build Rust Modding Tools and Dropzone Lobby (macOS ${{ matrix.arch }})
+        run: |
+          cargo build --release -p owedit -p owedit-agent -p owedit-mcp
+          cargo build --release --manifest-path lobby/Cargo.toml --bin ow-lobby
+
+      - name: Assemble OpenOutwars.app Bundle and Tarball
+        run: |
+          TAG="${RELEASE_TAG}"
+          VER="${TAG#v}"
+          STAGE="stage/OpenOutwars-${TAG}-macos-${{ matrix.arch }}"
+          APP="${STAGE}/OpenOutwars.app"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources" dist
+          cp build-macos/openoutwars "${APP}/Contents/MacOS/openoutwars"
+          chmod +x "${APP}/Contents/MacOS/openoutwars"
+          cat > "${APP}/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>openoutwars</string>
+            <key>CFBundleIdentifier</key>
+            <string>org.openoutwars.app</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>OpenOutwars</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER}</string>
+            <key>CFBundleVersion</key>
+            <string>${VER}</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          cp build-macos/openoutwars-mcp "${STAGE}/"
+          cp target/release/owedit "${STAGE}/"
+          cp target/release/owedit-agent "${STAGE}/"
+          cp target/release/owedit-mcp "${STAGE}/"
+          cp lobby/target/release/ow-lobby "${STAGE}/"
+          cp LICENSE NOTICE "${STAGE}/"
+          cat > "${STAGE}/README.txt" <<EOF
+          OpenOutwars ${TAG} (macOS ${{ matrix.arch }})
+          Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
+          Launch CLI: ./OpenOutwars.app/Contents/MacOS/openoutwars --game-dir ~/Games/Outwars
+          EOF
+          tar -C stage -czf "dist/OpenOutwars-${TAG}-macos-${{ matrix.arch }}.tar.gz" "OpenOutwars-${TAG}-macos-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/OpenOutwars-*-macos-${{ matrix.arch }}.tar.gz
+
+  release-linux:
+    name: Package Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            build_gui_and_wheel: true
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            build_gui_and_wheel: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 python3-pip \
+            libpng-dev libvorbis-dev libcurl4-openssl-dev libssl-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libx11-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libdrm-dev libgbm-dev libudev-dev \
+            libwayland-dev libxkbcommon-dev libdbus-1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            glslc libvulkan1 mesa-vulkan-drivers
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build OpenOutwars Engine (Linux ${{ matrix.arch }})
+        run: |
+          cmake -S . -B build-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOW_ENABLE_RENDERER=ON \
+            -DOW_ENABLE_SDL3GPU=ON \
+            -DOW_ENABLE_INPUT=ON \
+            -DOW_ENABLE_AUDIO=ON \
+            -DOW_ENABLE_NET=ON \
+            -DOW_ENABLE_WEBRTC=ON \
+            -DOW_ENABLE_PHASE3_SHARED=OFF \
+            -DOW_ENABLE_STANDALONE=ON \
+            -DOW_ENABLE_TESTS=OFF
+          cmake --build build-linux --parallel --target openoutwars openoutwars-mcp
+
+      - name: Build Rust Tools and Dropzone Lobby (Linux ${{ matrix.arch }})
+        run: |
+          cargo build --release -p owedit-agent -p owedit-mcp
+          cargo build --release --manifest-path lobby/Cargo.toml --bin ow-lobby
+          if [ "${{ matrix.build_gui_and_wheel }}" = "true" ]; then
+            cargo build --release -p owedit
+          fi
+
+      - name: Build owformats Python Wheel (Linux x64)
+        if: ${{ matrix.build_gui_and_wheel }}
+        run: |
+          python3 -m pip install --break-system-packages maturin
+          maturin build --release --manifest-path crates/owformats-py/Cargo.toml --out dist-wheels
+
+      - name: Stage and Tar Linux ${{ matrix.arch }} Bundle
+        run: |
+          TAG="${RELEASE_TAG}"
+          STAGE="stage/OpenOutwars-${TAG}-linux-${{ matrix.arch }}"
+          mkdir -p "${STAGE}" dist
+          cp build-linux/openoutwars build-linux/openoutwars-mcp "${STAGE}/"
+          cp target/release/owedit-agent target/release/owedit-mcp "${STAGE}/"
+          cp lobby/target/release/ow-lobby "${STAGE}/"
+          if [ "${{ matrix.build_gui_and_wheel }}" = "true" ]; then
+            cp target/release/owedit "${STAGE}/"
+            cp dist-wheels/owformats-*.whl "${STAGE}/"
+          fi
+          cp LICENSE NOTICE "${STAGE}/"
+          cat > "${STAGE}/README.txt" <<EOF
+          OpenOutwars ${TAG} (Linux ${{ matrix.arch }})
+          Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
+          Run: ./openoutwars --game-dir ~/Games/Outwars (or --game-iso Outwars.iso / --import-assets ...)
+          EOF
+          tar -C stage -czf "dist/OpenOutwars-${TAG}-linux-${{ matrix.arch }}.tar.gz" "OpenOutwars-${TAG}-linux-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/OpenOutwars-*-linux-${{ matrix.arch }}.tar.gz
+
+  release-android:
+    name: Package Android Universal APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.12
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
+
+      - name: Install Ninja and unzip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build unzip
+
+      - name: Ensure Android SDK 35, CMake 3.22.1, and detect NDK
+        id: android-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
+          NDK_VER="$(ls "$SDK_ROOT/ndk" 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$NDK_VER" ]; then
+            "$SDKMANAGER" --install "ndk;27.3.13750724"
+            NDK_VER="27.3.13750724"
+          fi
+          echo "ndk_version=$NDK_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Clone pinned SDL3 (release-3.4.22) and stb headers
+        run: |
+          git clone --depth 1 --branch release-3.4.22 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl3-src"
+          git clone https://github.com/nothings/stb.git "$RUNNER_TEMP/stb-src"
+          git -C "$RUNNER_TEMP/stb-src" checkout 21866938dc8288aec83f31bb02e655a0d3847cd7
+
+      - name: Build Android Universal APK (arm64-v8a + armeabi-v7a)
+        run: |
+          TAG="${RELEASE_TAG}"
+          VER="${TAG#v}"
+          gradle --project-dir android assembleRelease \
+            -PowVersionName="${VER}" \
+            -Psdl3SourceDir="$RUNNER_TEMP/sdl3-src" \
+            -PstbSourceDir="$RUNNER_TEMP/stb-src" \
+            -PowNdkVersion="${{ steps.android-sdk.outputs.ndk_version }}" \
+            -PowCmakeVersion="3.22.1" \
+            --stacktrace
+          mkdir -p dist
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          test -f "$APK"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libmain.so"
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libmain.so"
+          cp "$APK" "dist/OpenOutwars-${TAG}-android-universal.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/OpenOutwars-*-android-universal.apk
+
+  release-wasm:
+    name: Package WebAssembly + WebGL 2
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Ninja and zip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zip
+
+      - name: Build WebAssembly + WebGL 2
+        run: |
+          emcmake cmake -S . -B build-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOW_ENABLE_RENDERER=OFF \
+            -DOW_ENABLE_SDL3GPU=OFF \
+            -DOW_ENABLE_INPUT=OFF \
+            -DOW_ENABLE_AUDIO=OFF \
+            -DOW_ENABLE_NET=OFF \
+            -DOW_ENABLE_WEBRTC=OFF \
+            -DOW_ENABLE_PHASE3_SHARED=OFF \
+            -DOW_ENABLE_TESTS=OFF \
+            -DOW_ENABLE_STANDALONE=OFF \
+            -DOW_ENABLE_WASM=ON
+          cmake --build build-wasm --parallel
+          node tests/phase4/test_wasm_smoke.js build-wasm/openoutwars.js
+
+      - name: Stage and Zip Static Web Bundle
+        run: |
+          TAG="${RELEASE_TAG}"
+          STAGE="stage/OpenOutwars-${TAG}-wasm-webgl2"
+          mkdir -p "${STAGE}" dist
+          cp -r web/* "${STAGE}/"
+          cp build-wasm/openoutwars.js build-wasm/openoutwars.wasm "${STAGE}/"
+          cp LICENSE NOTICE "${STAGE}/"
+          (cd stage && zip -r "../dist/OpenOutwars-${TAG}-wasm-webgl2.zip" "OpenOutwars-${TAG}-wasm-webgl2")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-wasm
+          path: dist/OpenOutwars-*-wasm-webgl2.zip
+
+  publish-release:
+    name: Checksum & Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs:
+      - release-windows-x64
+      - release-windows-arm64
+      - release-macos
+      - release-linux
+      - release-android
+      - release-wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All Platform Bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Audit Zero Bundled Retail Assets & Compute SHA256SUMS.txt
+        run: |
+          cd dist
+          ls -la
+          for f in OpenOutwars-*.zip OpenOutwars-*.apk; do
+            [ -f "$f" ] || continue
+            if unzip -l "$f" | grep -iE '\.(mis|dpc|tpc|gpc|rpc|ff|gry)$'; then
+              echo "ERROR: Forbidden retail game asset found inside $f"
+              exit 1
+            fi
+          done
+          for f in OpenOutwars-*.tar.gz; do
+            [ -f "$f" ] || continue
+            if tar -tzf "$f" | grep -iE '\.(mis|dpc|tpc|gpc|rpc|ff|gry)$'; then
+              echo "ERROR: Forbidden retail game asset found inside $f"
+              exit 1
+            fi
+          done
+          sha256sum OpenOutwars-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+        run: |
+          TAG="${RELEASE_TAG}"
+          cat > release-notes.md <<EOF
+          ## OpenOutwars ${TAG}
+
+          **Zero bundled retail game data** — bring your own legal Outwars installation (installed folder, retail CD \`.iso\` / raw 2352-byte \`.bin\`, \`.zip\` archive, or GOG Inno Setup installer).
+
+          ### Included Platform Bundles
+          - **Windows x64** (\`OpenOutwars-${TAG}-windows-x64.zip\`): \`openoutwars.exe\`, \`openoutwars-mcp.exe\`, \`owedit.exe\`, \`owedit-agent.exe\`, \`owedit-mcp.exe\`, \`ow-lobby.exe\`
+          - **Windows arm64** (\`OpenOutwars-${TAG}-windows-arm64.zip\`): \`openoutwars.exe\`, \`openoutwars-mcp.exe\`
+          - **macOS arm64 & x64** (\`OpenOutwars-${TAG}-macos-{arm64,x64}.tar.gz\`): \`OpenOutwars.app\`, CLI/modding tools, and Dropzone lobby
+          - **Linux x64 & arm64** (\`OpenOutwars-${TAG}-linux-{x64,arm64}.tar.gz\`): \`openoutwars\`, \`openoutwars-mcp\`, modding tools, Dropzone lobby, and \`owformats\` wheel (x64)
+          - **Android Universal** (\`OpenOutwars-${TAG}-android-universal.apk\`): \`arm64-v8a\` + \`armeabi-v7a\`, SDL3 + OpenGL ES 3.0, SAF folder/ISO/ZIP picker, touch HUD + gamepad support
+          - **WebAssembly + WebGL 2** (\`OpenOutwars-${TAG}-wasm-webgl2.zip\`): static web bundle with in-browser folder, in-memory ISO/BIN, and pure-C ZIP pickers
+          - **Verification**: \`SHA256SUMS.txt\`
+
+          See \`docs/assets-and-platforms.md\` for retail asset targeting instructions.
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt --clobber
+          else
+            DRAFT_FLAG=""
+            if [ "${IS_DRAFT}" = "true" ]; then
+              DRAFT_FLAG="--draft"
+            fi
+            gh release create "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt \
+              --title "OpenOutwars ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes \
+              ${DRAFT_FLAG}
+          fi

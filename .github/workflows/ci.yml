@@ -235,3 +235,71 @@ jobs:
 
       - name: Run tools/tests unittest suite
         run: python3 -m unittest discover -s tools/tests -v
+
+  android:
+    name: Android APK (arm64-v8a + armeabi-v7a / SDL3 + GLES 3.0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.12
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
+
+      - name: Install Ninja and unzip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build unzip
+
+      - name: Ensure Android SDK 35, CMake 3.22.1, and detect NDK
+        id: android-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
+          NDK_VER="$(ls "$SDK_ROOT/ndk" 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$NDK_VER" ]; then
+            "$SDKMANAGER" --install "ndk;27.3.13750724"
+            NDK_VER="27.3.13750724"
+          fi
+          echo "ndk_version=$NDK_VER" >> "$GITHUB_OUTPUT"
+          echo "Using Android NDK $NDK_VER"
+
+      - name: Clone pinned SDL3 (release-3.4.22) and stb headers
+        run: |
+          git clone --depth 1 --branch release-3.4.22 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl3-src"
+          git clone https://github.com/nothings/stb.git "$RUNNER_TEMP/stb-src"
+          git -C "$RUNNER_TEMP/stb-src" checkout 21866938dc8288aec83f31bb02e655a0d3847cd7
+
+      - name: Build Android Universal Debug APK (arm64-v8a + armeabi-v7a)
+        run: |
+          gradle --project-dir android assembleDebug \
+            -Psdl3SourceDir="$RUNNER_TEMP/sdl3-src" \
+            -PstbSourceDir="$RUNNER_TEMP/stb-src" \
+            -PowNdkVersion="${{ steps.android-sdk.outputs.ndk_version }}" \
+            -PowCmakeVersion="3.22.1" \
+            --stacktrace
+
+      - name: Verify APK contains arm64-v8a and armeabi-v7a native libraries
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          unzip -l "$APK"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libmain.so"
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libSDL3.so"
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libmain.so"
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libSDL3.so"
+          echo "VERIFIED: $APK contains libmain.so and libSDL3.so for arm64-v8a and armeabi-v7a"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openoutwars-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7

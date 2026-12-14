@@ -1,0 +1,138 @@
+plugins {
+    id 'com.android.application'
+}
+
+def owBuildRoot = rootProject.layout.buildDirectory.get().asFile
+def sdl3Dir = project.hasProperty('sdl3SourceDir')
+        ? file(project.property('sdl3SourceDir'))
+        : new File(owBuildRoot, 'sdl3-src')
+def stbDir = project.hasProperty('stbSourceDir')
+        ? file(project.property('stbSourceDir'))
+        : new File(owBuildRoot, 'stb-src')
+
+def owVersionName = project.hasProperty('owVersionName')
+        ? project.property('owVersionName').toString()
+        : '0.1.0'
+def owVersionCode = project.hasProperty('owVersionCode')
+        ? Integer.parseInt(project.property('owVersionCode').toString())
+        : 1
+
+tasks.register('fetchNativeDeps') {
+    description = 'Clones pinned SDL3 (release-3.4.22) and stb sources into build/ when not pre-supplied.'
+    doLast {
+        if (!new File(sdl3Dir, 'CMakeLists.txt').exists()) {
+            sdl3Dir.parentFile.mkdirs()
+            exec {
+                commandLine 'git', 'clone', '--depth', '1', '--branch', 'release-3.4.22',
+                        'https://github.com/libsdl-org/SDL.git', sdl3Dir.absolutePath
+            }
+        }
+        if (!new File(stbDir, 'stb_image.h').exists()) {
+            stbDir.parentFile.mkdirs()
+            exec {
+                commandLine 'git', 'clone', 'https://github.com/nothings/stb.git', stbDir.absolutePath
+            }
+            exec {
+                workingDir stbDir
+                commandLine 'git', 'checkout', '21866938dc8288aec83f31bb02e655a0d3847cd7'
+            }
+        }
+    }
+}
+
+android {
+    namespace = 'org.openoutwars.app'
+    compileSdk = 35
+    if (project.hasProperty('owNdkVersion')) {
+        ndkVersion = project.property('owNdkVersion').toString()
+    }
+
+    defaultConfig {
+        applicationId = 'org.openoutwars.app'
+        minSdk = 26
+        targetSdk = 35
+        versionCode = owVersionCode
+        versionName = owVersionName
+
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_PLATFORM=android-26',
+                        '-DANDROID_STL=c++_static',
+                        "-DOW_SDL3_SOURCE_DIR=${sdl3Dir.absolutePath}",
+                        "-DOW_STB_SOURCE_DIR=${stbDir.absolutePath}"
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = [
+                    'src/main/java',
+                    "${sdl3Dir.absolutePath}/android-project/app/src/main/java"
+            ]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        release {
+            if (System.getenv('OW_ANDROID_KEYSTORE') != null &&
+                file(System.getenv('OW_ANDROID_KEYSTORE')).exists()) {
+                storeFile file(System.getenv('OW_ANDROID_KEYSTORE'))
+                storePassword System.getenv('OW_ANDROID_KEYSTORE_PASS') ?: ''
+                keyAlias System.getenv('OW_ANDROID_KEY_ALIAS') ?: 'openoutwars'
+                keyPassword System.getenv('OW_ANDROID_KEY_PASS') ?: ''
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv('OW_ANDROID_KEYSTORE') != null &&
+                file(System.getenv('OW_ANDROID_KEYSTORE')).exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            if (project.hasProperty('owCmakeVersion')) {
+                version = project.property('owCmakeVersion').toString()
+            }
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name == 'preBuild' ||
+        task.name.startsWith('configureCMake') ||
+        task.name.startsWith('compile')) {
+        task.dependsOn(tasks.named('fetchNativeDeps'))
+    }
+}
+
+dependencies {
+    // Pure Android SDK + SDL3 Java sources (zero third-party JAR/AndroidX bloat)
+}
