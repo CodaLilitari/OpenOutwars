@@ -1,0 +1,237 @@
+name: OpenOutwars Multi-Platform CI
+
+on:
+  push:
+    branches: ["main", "vespera/**"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }} / ${{ matrix.compiler }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            compiler: gcc
+            cc: gcc
+            cxx: g++
+          - arch: x64
+            runner: ubuntu-24.04
+            compiler: clang
+            cc: clang
+            cxx: clang++
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            compiler: gcc
+            cc: gcc
+            cxx: g++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config \
+            libpng-dev libvorbis-dev libcurl4-openssl-dev libssl-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libx11-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libdrm-dev libgbm-dev libudev-dev \
+            libwayland-dev libxkbcommon-dev libdbus-1-dev \
+            mesa-utils libgl1-mesa-dri \
+            glslc libvulkan1 mesa-vulkan-drivers
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            sudo apt-get install -y --no-install-recommends clang
+          fi
+
+      - name: Configure (CMake + Ninja)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DOW_ENABLE_RENDERER=ON \
+            -DOW_ENABLE_SDL3GPU=ON \
+            -DOW_ENABLE_INPUT=ON \
+            -DOW_ENABLE_AUDIO=ON \
+            -DOW_ENABLE_NET=ON \
+            -DOW_ENABLE_WEBRTC=ON \
+            -DOW_ENABLE_STANDALONE=ON \
+            -DOW_ENABLE_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test (Phase 3 + Phase 4 CTests)
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_AUDIODRIVER: dummy
+        run: ctest --test-dir build --output-on-failure -V
+
+  windows:
+    name: Windows (${{ matrix.arch }} / MSVC)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            vcvars: amd64
+            run_tests: true
+          - arch: arm64
+            vcvars: amd64_arm64
+            run_tests: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build (MSVC ${{ matrix.arch }})
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (echo ERROR: Visual Studio with VC tools not found & exit /b 1)
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }} || exit /b 1
+          cmake -S . -B build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DOW_ENABLE_RENDERER=OFF ^
+            -DOW_ENABLE_SDL3GPU=OFF ^
+            -DOW_ENABLE_INPUT=OFF ^
+            -DOW_ENABLE_AUDIO=OFF ^
+            -DOW_ENABLE_NET=ON ^
+            -DOW_ENABLE_WEBRTC=OFF ^
+            -DOW_ENABLE_PHASE3_SHARED=OFF ^
+            -DOW_ENABLE_STANDALONE=ON ^
+            -DOW_ENABLE_TESTS=ON || exit /b 1
+          cmake --build build --parallel || exit /b 1
+
+      - name: Test (Windows x64 CTests)
+        if: ${{ matrix.run_tests }}
+        shell: cmd
+        run: ctest --test-dir build --output-on-failure -V
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install macOS build tools
+        run: brew install ninja pkg-config
+
+      - name: Configure (CMake + Ninja)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOW_ENABLE_RENDERER=OFF \
+            -DOW_ENABLE_SDL3GPU=OFF \
+            -DOW_ENABLE_INPUT=OFF \
+            -DOW_ENABLE_AUDIO=OFF \
+            -DOW_ENABLE_NET=ON \
+            -DOW_ENABLE_WEBRTC=OFF \
+            -DOW_ENABLE_PHASE3_SHARED=OFF \
+            -DOW_ENABLE_STANDALONE=ON \
+            -DOW_ENABLE_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test (Phase 3 + Phase 4 CTests)
+        run: ctest --test-dir build --output-on-failure -V
+
+  wasm-webgl2:
+    name: WebAssembly + WebGL 2 (Emscripten)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Configure & Build WebAssembly + WebGL 2
+        run: |
+          emcmake cmake -S . -B build-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOW_ENABLE_RENDERER=OFF \
+            -DOW_ENABLE_SDL3GPU=OFF \
+            -DOW_ENABLE_INPUT=OFF \
+            -DOW_ENABLE_AUDIO=OFF \
+            -DOW_ENABLE_NET=OFF \
+            -DOW_ENABLE_WEBRTC=OFF \
+            -DOW_ENABLE_PHASE3_SHARED=OFF \
+            -DOW_ENABLE_TESTS=OFF \
+            -DOW_ENABLE_STANDALONE=OFF \
+            -DOW_ENABLE_WASM=ON
+          cmake --build build-wasm --parallel
+
+      - name: Run Node.js WASM Smoke Test
+        run: node tests/phase4/test_wasm_smoke.js build-wasm/openoutwars.js
+
+  rust-workspace:
+    name: Rust Modding Tools & Dropzone Lobby
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI / headless wgpu dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libegl1-mesa-dev libvulkan1 mesa-vulkan-drivers \
+            libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check & Test (owformats / owedit workspace)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo check --workspace --all-targets
+          cargo test --workspace
+
+      - name: Check & Test (Dropzone lobby)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo check --manifest-path lobby/Cargo.toml --all-targets
+          cargo test --manifest-path lobby/Cargo.toml --all-targets
+
+  python-tools:
+    name: Python Reference Tools (tools/tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tools/tests unittest suite
+        run: python3 -m unittest discover -s tools/tests -v

@@ -1,5 +1,8 @@
 #if !defined(_WIN32)
-#define _POSIX_C_SOURCE 200809L
+#  if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#    define _DARWIN_C_SOURCE 1
+#  endif
+#  define _POSIX_C_SOURCE 200809L
 #endif
 
 #include "net/ow_net_lan_signal.h"

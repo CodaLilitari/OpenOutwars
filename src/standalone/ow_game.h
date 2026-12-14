@@ -1,0 +1,123 @@
+#ifndef OW_GAME_H
+#define OW_GAME_H
+
+/* OpenOutwars Phase 4: Unified 64-bit Standalone Engine Runtime.
+ *
+ * Integrates Phase 3 subsystems (ow_vfs, ow_renderer, ow_audio, ow_input, ow_net)
+ * with the Phase 4 deterministic simulation core (ow_sim) and format loaders
+ * (ow_formats) behind a single non-blocking frame tick: ow_game_step(game, dt_ms).
+ */
+
+#include "phase3/ow_phase3_abi.h"
+#include "renderer/ow_sha256.h"
+#include "standalone/ow_formats.h"
+#include "standalone/ow_replay.h"
+#include "standalone/ow_sim.h"
+#include "vfs/ow_vfs.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ow_game ow_game;
+
+typedef struct ow_game_config {
+    const char *game_dir;          /* Read-only base Outwars data directory */
+    const char *overlay_dir;       /* Optional writable overlay directory */
+    const char *renderer_name;     /* "gl3" | "sdl3gpu" | "none" */
+    int32_t     visual_mode;       /* OW_VMODE_CLASSIC_SW / CLASSIC_D3D / ENHANCED */
+    int32_t     width;             /* 0 = visual mode default (640 / 1280) */
+    int32_t     height;            /* 0 = visual mode default (480 / 720) */
+    int         headless;          /* 1 = no window/audio/interactive input */
+    int         offscreen;         /* 1 = hidden offscreen GL3/GPU FBO target */
+    int         enable_audio;      /* 1 = initialize Phase 3 3D SDL3 audio */
+    int         enable_input;      /* 1 = initialize Phase 3 SDL3 input */
+    const char *net_backend;       /* "none" | "loopback" | "webrtc" */
+    const char *net_signal_url;    /* Optional signaling URL for webrtc */
+    const char *net_callsign;      /* Local multiplayer callsign */
+    const char *tex_dump_dir;
+    const char *tex_pack_dir;
+    const char *sfx_dump_dir;
+    const char *sfx_pack_dir;
+    const char *music_dir;
+    const char *input_config_path;
+} ow_game_config;
+
+typedef struct ow_capture_receipt {
+    char     out_png[OW_PHASE3_PATH_CAP];
+    char     sha256_hex[OW_SHA256_HEX_SIZE];
+    int32_t  width;
+    int32_t  height;
+    int32_t  visual_mode;
+    float    non_black_pct;
+    double   mean_rgb[3];
+} ow_capture_receipt;
+
+void ow_game_config_defaults(ow_game_config *cfg);
+
+/* Lifecycle */
+int  ow_game_create(const ow_game_config *cfg, ow_game **out_game);
+void ow_game_destroy(ow_game *game);
+
+/* Mount/remount a read-only game directory (and optional writable overlay). */
+int  ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_dir);
+
+/* Load a mission by name ("Mik01", "Rag01", "Anub03", "mikhal1m") from VFS
+ * (misn/ or netmisn/), OR from an explicit external OS .mis file path
+ * (extra_mis_path != NULL, e.g. fan-made missions while still loading
+ * structs .dpc/.tpc/.gpc/.rpc from game_dir via VFS). */
+int  ow_game_load_mission(ow_game *game, const char *mission_name,
+                          const char *extra_mis_path, uint32_t seed);
+
+/* Single non-blocking frame tick (shared by desktop loop, headless CLI, MCP, and WASM). */
+int  ow_game_step(ow_game *game, uint32_t dt_ms);
+
+/* Live visual mode switching (classic_sw / classic_d3d / enhanced). */
+int  ow_game_set_visual_mode(ow_game *game, int32_t visual_mode, int32_t width, int32_t height);
+int32_t ow_game_get_visual_mode(const ow_game *game);
+
+/* Inject input for the next simulation step (used by headless, MCP, and WASM). */
+void ow_game_set_input(ow_game *game, const ow_sim_input *in);
+
+/* Audio mute/unmute helper. */
+void ow_game_set_audio_muted(ow_game *game, int muted);
+int  ow_game_is_audio_muted(const ow_game *game);
+
+/* Query quit signal (from SDL_EVENT_QUIT or ESC in windowed mode). */
+int  ow_game_should_quit(const ow_game *game);
+
+/* Accessors */
+ow_sim            *ow_game_sim(ow_game *game);
+const ow_sim      *ow_game_sim_const(const ow_game *game);
+const ow_vfs      *ow_game_vfs(const ow_game *game);
+const ow_mml_list *ow_game_mml(const ow_game *game);
+const ow_spt_screen *ow_game_main_menu_spt(const ow_game *game);
+const char        *ow_game_briefing_text(const ow_game *game);
+const char        *ow_game_renderer_name(const ow_game *game);
+const char        *ow_game_game_dir(const ow_game *game);
+
+/* Offscreen/active frame capture to PNG + SHA-256 receipt.
+ * If visual_mode < 0, keeps the current visual mode.
+ * If width/height <= 0, uses the visual mode's default resolution. */
+int  ow_game_capture_frame(ow_game *game, const char *out_png,
+                           int32_t visual_mode, int32_t width, int32_t height,
+                           ow_capture_receipt *out_receipt);
+
+/* Networking helpers (none / loopback / webrtc). */
+int  ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
+                         const char *password);
+void ow_game_net_disconnect(ow_game *game);
+int  ow_game_net_is_connected(const ow_game *game);
+
+/* Utility: parse visual mode string ("classic_sw", "classic_d3d", "enhanced"). */
+int  ow_parse_visual_mode_str(const char *s, int32_t *out_mode);
+const char *ow_visual_mode_name(int32_t mode);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OW_GAME_H */

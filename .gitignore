@@ -26,6 +26,8 @@ sintab.dat
 
 # Build and tool output
 /build/
+/target/
+/lobby/target/
 __pycache__/
 *.pyc
 

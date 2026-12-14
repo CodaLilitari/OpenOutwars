@@ -1,0 +1,133 @@
+# Phase 4: 64-bit Standalone OpenOutwars (`openoutwars`), Headless Agent/MCP
+# Server (`openoutwars-mcp`), and Phase 4 CTest Suites.
+
+option(OW_ENABLE_STANDALONE "Build Phase 4 64-bit standalone engine and MCP server" ON)
+set(OW_TEST_FAN_DIR "" CACHE PATH "Optional read-only path to community fan missions (e.g. owup or owup/netmisn)")
+
+if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
+    set(_ow_p4_defs "")
+    set(_ow_p4_libs ow_phase3_core)
+
+    if(TARGET ow_renderer)
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_RENDERER=1)
+        list(APPEND _ow_p4_libs ow_renderer)
+        if(OW_ENABLE_SDL3GPU)
+            list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_SDL3GPU=1)
+        else()
+            list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_SDL3GPU=0)
+        endif()
+    else()
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_RENDERER=0 OW_STANDALONE_HAVE_SDL3GPU=0)
+    endif()
+
+    if(TARGET ow_audio)
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_AUDIO=1)
+        list(APPEND _ow_p4_libs ow_audio)
+    else()
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_AUDIO=0)
+    endif()
+
+    if(TARGET ow_input)
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_INPUT=1)
+        list(APPEND _ow_p4_libs ow_input)
+    else()
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_INPUT=0)
+    endif()
+
+    if(TARGET ow_net)
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=1)
+        list(APPEND _ow_p4_libs ow_net)
+    else()
+        list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=0)
+    endif()
+
+    add_library(ow_standalone_core STATIC
+        src/standalone/ow_formats.c
+        src/standalone/ow_sim.c
+        src/standalone/ow_replay.c
+        src/standalone/ow_game.c
+        src/standalone/ow_mcp_server.c
+    )
+    target_include_directories(ow_standalone_core PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(ow_standalone_core PUBLIC ${_ow_p4_defs})
+    target_link_libraries(ow_standalone_core
+        PUBLIC  ${_ow_p4_libs}
+        PRIVATE ow_warnings
+    )
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(ow_standalone_core PUBLIC m)
+    endif()
+
+    add_executable(openoutwars
+        src/standalone/ow_main.c
+    )
+    target_link_libraries(openoutwars PRIVATE ow_standalone_core ow_warnings)
+    if(MINGW AND OW_MINGW_STATIC_LINK_FLAGS)
+        target_link_options(openoutwars PRIVATE ${OW_MINGW_STATIC_LINK_FLAGS})
+    endif()
+
+    add_executable(openoutwars-mcp
+        src/standalone/ow_mcp_main.c
+    )
+    target_link_libraries(openoutwars-mcp PRIVATE ow_standalone_core ow_warnings)
+    if(MINGW AND OW_MINGW_STATIC_LINK_FLAGS)
+        target_link_options(openoutwars-mcp PRIVATE ${OW_MINGW_STATIC_LINK_FLAGS})
+    endif()
+
+    if(OW_ENABLE_TESTS)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_standalone_sim.c")
+            add_executable(test_standalone_sim
+                tests/phase4/test_standalone_sim.c
+            )
+            target_link_libraries(test_standalone_sim PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_standalone_sim COMMAND test_standalone_sim)
+            set(_ow_p4_test_env
+                "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"
+                "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4"
+            )
+            if(NOT WIN32)
+                list(APPEND _ow_p4_test_env
+                    "SDL_VIDEODRIVER=offscreen"
+                    "SDL_AUDIODRIVER=dummy"
+                )
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_test_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            if(OW_TEST_FAN_DIR)
+                list(APPEND _ow_p4_test_env "OW_TEST_FAN_DIR=${OW_TEST_FAN_DIR}")
+            elseif(DEFINED ENV{OW_TEST_FAN_DIR})
+                list(APPEND _ow_p4_test_env "OW_TEST_FAN_DIR=$ENV{OW_TEST_FAN_DIR}")
+            endif()
+            set_tests_properties(phase4_standalone_sim PROPERTIES
+                ENVIRONMENT "${_ow_p4_test_env}"
+            )
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_mcp_server.c")
+            add_executable(test_mcp_server
+                tests/phase4/test_mcp_server.c
+            )
+            target_link_libraries(test_mcp_server PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_mcp_server COMMAND test_mcp_server)
+            set(_ow_p4_mcp_env
+                "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"
+                "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4"
+            )
+            if(NOT WIN32)
+                list(APPEND _ow_p4_mcp_env
+                    "SDL_VIDEODRIVER=offscreen"
+                    "SDL_AUDIODRIVER=dummy"
+                )
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_mcp_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_mcp_server PROPERTIES
+                ENVIRONMENT "${_ow_p4_mcp_env}"
+            )
+        endif()
+    endif()
+endif()
