@@ -1,0 +1,17 @@
+QA mode=mik01 renderer=0 opts=clipcheck-quit
+CLIP begin MIK01B
+MCI status=0 playing=0 alias=0 device=0 cmd=open avivideo
+MCI status=0 playing=0 alias=0 device=1 cmd=open path
+MCI status=0 playing=0 alias=1 device=1 cmd=where mov source
+MCI status=0 playing=0 alias=1 device=1 cmd=put mov window client at 0 0 96 128
+MCI status=0 playing=0 alias=1 device=1 cmd=window mov state show
+MCI status=0 playing=0 alias=1 device=1 cmd=status mov window handle
+MCI status=0 playing=0 alias=1 device=1 cmd=setaudio mov volume to 0
+MCI status=0 playing=0 alias=1 device=1 cmd=play mov window notify
+CLIP entered wait
+CLIP waiting with active alias
+CLIP posting quit
+CLIP movie_close
+MCI status=0 playing=1 alias=1 device=0 cmd=close mov
+MCI status=0 playing=0 alias=0 device=0 cmd=close avivideo
+CLIP transfer=1 state=0 alias=0 device=0 close=1 finished=0 plays=1 waits=1

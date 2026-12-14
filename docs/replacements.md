@@ -49,6 +49,129 @@ distinguishes entries, folded helpers and remaining original calls.
   (`src/hook/thunks.asm`) that preserves ECX/EDX around the `__watcall`
   body — the original saved them, `__watcall` does not.
 
+## Reproducing the Phase 2 live comparisons
+
+The earlier Dec 13 external lab directories (`phase2-display/`, `wrappers-1212/`,
+`close_live_181.py`, `movie_close181.py`) were cleared during disk cleanup and
+are superseded by the portable, standard-library drivers in
+[`tools/phase2/`](../tools/phase2/) and the fresh batch-181 rerun saved in
+[`docs/evidence/phase2/`](evidence/phase2/).
+
+### Committed drivers and evidence
+
+- **Drivers (`tools/phase2/`, Python 3 stdlib only):**
+  - [`tools/phase2/launch.py`](../tools/phase2/launch.py) — parameterized private-desktop
+    and Win32 Job-object runner (`outwars.exe /g`, serialized per game copy, hard timeout).
+  - [`tools/phase2/care_route.txt`](../tools/phase2/care_route.txt) — scripted 3-waypoint
+    Mik01 steering controller (Up/Left/Right keyboard bits only).
+  - [`tools/phase2/qa_instrument.py`](../tools/phase2/qa_instrument.py) — out-of-tree QA
+    builder (`production`, `mission_qa`, `tile_ref`, `movie_qa`) that never modifies
+    repository `src/hook/` and stages disposable copies of a read-only GOG 1.0 install.
+  - [`tools/phase2/run_live_comparisons.py`](../tools/phase2/run_live_comparisons.py) —
+    builds unmodified production `dinput.dll` + 20 Open Watcom test suites, builds
+    out-of-tree QA drivers, runs `mik01-soft`, `mik01-tile-ref`, `mik01-soft-shadow`,
+    and `mik01-d3d`, runs the repository checkers, and exports clean text/CSV/JSON/Markdown
+    evidence.
+  - [`tools/phase2/run_movie_comparison.py`](../tools/phase2/run_movie_comparison.py) —
+    builds the out-of-tree ClipQA driver, runs `movies/MIK01B.AVI` natural completion and
+    early-quit checks, and invokes [`tools/check_movie.py`](../tools/check_movie.py).
+  - [`tools/phase2/verify_evidence.py`](../tools/phase2/verify_evidence.py) — cross-platform
+    offline verifier (Linux/macOS/Windows, zero game files or DLLs needed) that checks
+    all committed logs, tile hashes, packet counts, movie traces, and target tables using
+    the repository checkers and enforces zero binary files or host user paths.
+- **Committed batch-181 evidence (`docs/evidence/phase2/`, text/CSV/JSON/Markdown only):**
+  - [`batch181_summary.md`](evidence/phase2/batch181_summary.md) — overview table, hashes,
+    checker verdicts, and scope limits.
+  - [`batch181_close.json`](evidence/phase2/batch181_close.json) — machine-readable build,
+    Mik01 run, packet kind, shadow trampoline, and target coverage report.
+  - [`batch181_targets.csv`](evidence/phase2/batch181_targets.csv) — 12-column static vs.
+    measured call table across all `1,017` distinct targets (`tools/check_phase2_targets.py`
+    schema).
+  - [`batch181_movie.json`](evidence/phase2/batch181_movie.json) — `MIK01B.AVI` completion
+    and early-quit report (`tools/check_movie.py` schema).
+  - `docs/evidence/phase2/runs/{mik01-soft,mik01-tile-ref,mik01-soft-shadow,mik01-d3d,movie-end,movie-quit}/{end.json,owhook.log,trace.txt}` —
+    sanitized plain-text run logs.
+
+### Step-by-step rerun instructions (Windows)
+
+Prerequisites: Windows (32-bit/64-bit), Open Watcom 2.0 (`C:\watcom` or equivalent),
+Python 3 (optional `capstone` + `pefile` for `tools/check_trampolines.py`), and your own
+read-only GOG 1.0 Outwars install (`outwars.exe` SHA-256
+`484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3`, `sintab.dat`, and
+`movies\MIK01B.AVI` SHA-256 `05324303b621ed0458b26c0960ecc89f0c49f55be48ab7a184e7e768e95e96dc`).
+
+1. **Build unmodified `src/hook/dinput.dll` and run all 20 Open Watcom test suites:**
+
+   ```powershell
+   powershell -NoProfile -InputFormat None -File src\hook\build.ps1 `
+     -Watcom C:\watcom -Out C:\temp\ow-hook-build -Test `
+     -SinTable C:\path\to\outwars-gog\sintab.dat
+   ```
+
+2. **Check static inventory and shadow trampoline signatures:**
+
+   ```powershell
+   python -B tools\phase2_inventory.py
+   python -B tools\check_trampolines.py
+   ```
+
+3. **Run all 4 Mik01 live comparisons (`mik01-soft`, `mik01-tile-ref`, `mik01-soft-shadow`, `mik01-d3d`):**
+
+   Use a temporary `--out-dir` outside both the repository and your GOG directory. Never
+   run two `outwars.exe` processes concurrently.
+
+   ```powershell
+   python -B tools\phase2\run_live_comparisons.py `
+     --game-dir C:\path\to\outwars-gog `
+     --watcom C:\watcom `
+     --out-dir C:\temp\ow-phase2-live `
+     --results-dir C:\temp\ow-phase2-results
+   ```
+
+   To run Direct3D in flip-chain mode with 16 offscreen render-target surface readbacks
+   (`SAMPLE` records checked by `tools/check_mik01.py`), supply a directory containing
+   dgVoodoo2 `DDraw.dll` and `D3DImm.dll` via `--dgvoodoo-dir C:\path\to\dgvoodoo2\MS\x86`.
+   Without `--dgvoodoo-dir`, Direct3D runs in windowed mode against GOG's bundled
+   `ddraw.dll` (`walk-win-repeat`), which executes the Direct3D packet path (`0x4F15B4`)
+   and buffered repeating keyboard events (`ow_input_sequence`) cleanly but cannot sample
+   surfaces because GOG's `ddraw.dll` returns `0x80070057` on
+   `IDirect3DDevice2::GetRenderTarget` (see [renderer.md](renderer.md#direct3d-readback-limit)).
+
+4. **Run the `MIK01B.AVI` natural-completion and early-quit checks:**
+
+   ```powershell
+   python -B tools\phase2\run_movie_comparison.py `
+     --game-dir C:\path\to\outwars-gog `
+     --watcom C:\watcom `
+     --out-dir C:\temp\ow-phase2-movie `
+     --results-dir C:\temp\ow-phase2-results
+   ```
+
+5. **Verify the committed evidence offline (Linux, macOS, or Windows — no game files needed):**
+
+   ```bash
+   python3 tools/phase2/verify_evidence.py docs/evidence/phase2
+   python3 tools/phase2_inventory.py --hook-log docs/evidence/phase2/runs/mik01-soft/owhook.log
+   python3 -m unittest discover -s tools/tests -v
+   ```
+
+   If `symbols/outwars_gog_1.00.csv` later adds names for previously unresolved targets,
+   `python3 tools/phase2/verify_evidence.py docs/evidence/phase2 --regenerate-table`
+   recomputes `batch181_targets.csv` directly from the saved run traces without requiring
+   Windows.
+
+### What the committed batch-181 rerun measured (and what it does not)
+
+- **Measured in [`docs/evidence/phase2/`](evidence/phase2/):**
+  - Unmodified `src/hook/dinput.dll` SHA-256 `404aedf3df437f19d256bd422bfd3fbd420655d283fae87a9e6c0b41926ee2ff`, `20` Open Watcom test suites passing with `0` warnings; `tools/check_trampolines.py` reports `56 shadow trampolines checked, 0 errors`.
+  - `mik01-soft` (`964` hooks installed, `1,877` polls, `795,535` software packets) and `mik01-tile-ref` (`958` hooks installed, original exe tile setup) both finish Mik01 (`ret=4 AL=4 setup=0`, `win=1,1`, `exit=0`, opening frame 51 at `23090,22241,3179`) and match all `5/5` software tile hashes in `tools/check_mik01.py`.
+  - `mik01-soft-shadow` (`964` hooks installed, `OW_SHADOW` unset) exercises all `56` live shadow trampolines across `1,869` polls with `0` mismatches.
+  - `mik01-d3d` (`964` hooks installed, GOG windowed D3D `walk-win-repeat`, `1,876` polls, `794,325` Direct3D packets, `1,550` buffered press events / `45` releases) finishes Mik01 cleanly (`ret=4`, `win=1,1`, `exit=0`) with `0` surface readbacks because dgVoodoo2 was not installed on disk (`GetRenderTarget` `0x80070057`).
+  - Batch-181 live original-vs-installed check on `0x452244` (`unit_stats_init_by_type`) matched `40/40` cases (`0` diffs; `77` live mission calls on both software and Direct3D).
+  - `movie-end` and `movie-quit` pass `tools/check_movie.py` (`964` installs, `11` MCI commands on natural completion, `10` on early quit, both `exit=0`).
+  - Across all `1,017` static targets in [`batch181_targets.csv`](evidence/phase2/batch181_targets.csv), **`0` unresolved targets ran during Mik01 mission play** (`137` unresolved targets ran outside mission play during startup/shutdown; `214` were unobserved on this route). The Dec 13 dgVoodoo2 run recorded `142` outside-play / `209` unobserved targets — five additional startup/wrapper calls under dgVoodoo2 flip-chain mode versus GOG windowed mode.
+- **Limits:** These runs exercise only the scripted 3-waypoint Mik01 route and muted `MIK01B.AVI` playback. They do not establish coverage of other campaign missions, shell menus, multiplayer, save/load, physical hardware input, or visual/audio equivalence (and do not include dgVoodoo2 flip-chain `SAMPLE` readbacks unless rerun with `--dgvoodoo-dir`).
+
 ## 1. `cd_find_drive_by_label` — `0x4CE89C`
 
 **Original:** `EAX` = wanted volume label; returns the drive letter in
@@ -6615,3 +6738,8 @@ Live: installs; motion loads are gameplay-gated.
       both Mik01 walks (`bad=0 diff=0`), with five entries active live
       outside fixtures (`0x41EFD4` fixture-only), 964 total hooks
       installed, and **0 unresolved targets during mission play**.
+      Portable in-repo drivers and a fresh batch-181 rerun (replacing the
+      removed Dec 13 external lab folders) are committed under
+      [`tools/phase2/`](../tools/phase2/) and
+      [`docs/evidence/phase2/`](evidence/phase2/); see
+      [Reproducing the Phase 2 live comparisons](#reproducing-the-phase-2-live-comparisons).

@@ -1,0 +1,384 @@
+{
+  "schema_version": 1,
+  "batch": 181,
+  "generated_utc": "2026-12-14T20:13:58Z",
+  "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+  "d3d_mode": "gog-windowed",
+  "inventory": {
+    "csv_functions": 1034,
+    "reimplemented": 993,
+    "potential_hook_sites": 965,
+    "active_hook_sites_gog": 964
+  },
+  "production_build": {
+    "dll_sha256": "404aedf3df437f19d256bd422bfd3fbd420655d283fae87a9e6c0b41926ee2ff",
+    "build_log_sha256": "9e2c2eab70be3fbc9391df1100b30743bcbe974c8ad6a37ee4b7310736eaf9ba",
+    "suites_passed": 20,
+    "warnings": []
+  },
+  "qa_builds": {
+    "qa-mission-181": {
+      "dll_sha256": "827c3c68fbbb3691bdacdd08eb6b972865462e22f46dc0486a802629b6425c27",
+      "warnings": []
+    },
+    "qa-tile-ref-181": {
+      "dll_sha256": "cc66135d6cd4794f27b05e4f7972013539f534046e14b30bc594cee9c90de986",
+      "warnings": []
+    }
+  },
+  "verdicts": {
+    "mik01_soft_with_tile_ref": "mik01-soft passed with 964 installs, 1877 polls, 0 surface samples, 5 matching software tile samples against mik01-tile-ref",
+    "mik01_d3d": "mik01-d3d passed (GOG windowed D3D) with 964 installs, 1876 polls, 0 surface samples (GOG ddraw.dll GetRenderTarget returns 0x80070057)",
+    "mik01_soft_shadow": "mik01-soft-shadow passed with 964 installs, 56 shadow trampolines, 0 mismatches, 1869 polls",
+    "targets_table": "Checked 1017 targets, 137 unresolved observed, 0 during play"
+  },
+  "runs": {
+    "mik01-soft": {
+      "run": "mik01-soft",
+      "version": "qa-mission-181",
+      "place": "GOG",
+      "renderer": "software",
+      "options": [
+        "walk"
+      ],
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512",
+      "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+      "proxy_sha256": "827c3c68fbbb3691bdacdd08eb6b972865462e22f46dc0486a802629b6425c27",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 64.271,
+      "hook_installs": 964,
+      "shadow_comparisons": 0,
+      "shadow_summaries": [],
+      "polls": 1877,
+      "draws": 1877,
+      "present_blt": 3763,
+      "present_flip": 0,
+      "surface_samples": 0,
+      "tile_samples": 5,
+      "opening_frame51_xy": "23090,22241,3179",
+      "end_xy": "42894,63456,4288",
+      "end_hp": 45,
+      "end_armor": 0,
+      "end_win": "1,1",
+      "result": "ret=4 AL=4 setup=0",
+      "fixture": {
+        "bad": 0,
+        "immediate": 1877,
+        "presses": 0,
+        "releases": 0
+      },
+      "batch181_entries": {
+        "action_cheat_dispatch": 0,
+        "player_body_control_tick": 1877,
+        "mission_sim_tick": 1877,
+        "unit_stats_init_by_type": 77,
+        "player_local_actions_tick": 1877,
+        "player_sim_tick": 1877
+      },
+      "close181_live": {
+        "address": "0x452244",
+        "original_cases": 40,
+        "installed_cases": 40,
+        "diffs": 0,
+        "live_calls": 77
+      }
+    },
+    "mik01-tile-ref": {
+      "run": "mik01-tile-ref",
+      "version": "qa-tile-ref-181",
+      "place": "GOG",
+      "renderer": "software",
+      "options": [
+        "walk"
+      ],
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512",
+      "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+      "proxy_sha256": "cc66135d6cd4794f27b05e4f7972013539f534046e14b30bc594cee9c90de986",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 64.271,
+      "hook_installs": 958,
+      "shadow_comparisons": 0,
+      "shadow_summaries": [],
+      "polls": 1877,
+      "draws": 1877,
+      "present_blt": 3763,
+      "present_flip": 0,
+      "surface_samples": 0,
+      "tile_samples": 5,
+      "opening_frame51_xy": "23090,22241,3179",
+      "end_xy": "42895,63456,4288",
+      "end_hp": 43,
+      "end_armor": 0,
+      "end_win": "1,1",
+      "result": "ret=4 AL=4 setup=0",
+      "fixture": {
+        "bad": 0,
+        "immediate": 1877,
+        "presses": 0,
+        "releases": 0
+      },
+      "batch181_entries": {
+        "action_cheat_dispatch": 0,
+        "player_body_control_tick": 1877,
+        "mission_sim_tick": 1877,
+        "unit_stats_init_by_type": 77,
+        "player_local_actions_tick": 1877,
+        "player_sim_tick": 1877
+      },
+      "close181_live": {
+        "address": "0x452244",
+        "original_cases": 40,
+        "installed_cases": 40,
+        "diffs": 0,
+        "live_calls": 77
+      }
+    },
+    "mik01-soft-shadow": {
+      "run": "mik01-soft-shadow",
+      "version": "qa-mission-181",
+      "place": "GOG",
+      "renderer": "software",
+      "options": [
+        "walk"
+      ],
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512",
+      "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+      "proxy_sha256": "827c3c68fbbb3691bdacdd08eb6b972865462e22f46dc0486a802629b6425c27",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 63.985,
+      "hook_installs": 964,
+      "shadow_comparisons": 56,
+      "shadow_summaries": [
+        "owhook: atoi shadow check: 100 calls, 0 mismatches",
+        "owhook: crt shadow check: 100 calls, 0 mismatches",
+        "owhook: ff shadow check: 100 calls, 0 mismatches",
+        "owhook: approach shadow check: 100 calls, 0 mismatches",
+        "owhook: mat3 shadow check: 100 calls, 0 mismatches",
+        "owhook: vec shadow check: 100 calls, 0 mismatches",
+        "owhook: ground shadow check: 100 calls, 0 mismatches",
+        "owhook: vec shadow check: 10000 calls, 0 mismatches",
+        "owhook: mat3 shadow check: 10000 calls, 0 mismatches",
+        "owhook: approach shadow check: 10000 calls, 0 mismatches",
+        "owhook: angles_to_matrix shadow check: 1000 calls, 0 mismatches",
+        "owhook: vec shadow check: 100000 calls, 0 mismatches",
+        "owhook: mat3 shadow check: 100000 calls, 0 mismatches",
+        "owhook: approach shadow check: 100000 calls, 0 mismatches",
+        "owhook: ground shadow check: 10000 calls, 0 mismatches",
+        "owhook: angles_to_matrix shadow check: 100000 calls, 0 mismatches",
+        "owhook: ground shadow check: 100000 calls, 0 mismatches"
+      ],
+      "polls": 1869,
+      "draws": 1869,
+      "present_blt": 3747,
+      "present_flip": 0,
+      "surface_samples": 0,
+      "tile_samples": 5,
+      "opening_frame51_xy": "23090,22241,3179",
+      "end_xy": "42868,63480,4288",
+      "end_hp": 45,
+      "end_armor": 0,
+      "end_win": "1,1",
+      "result": "ret=4 AL=4 setup=0",
+      "fixture": {
+        "bad": 0,
+        "immediate": 1869,
+        "presses": 0,
+        "releases": 0
+      },
+      "batch181_entries": {
+        "action_cheat_dispatch": 0,
+        "player_body_control_tick": 1869,
+        "mission_sim_tick": 1869,
+        "unit_stats_init_by_type": 77,
+        "player_local_actions_tick": 1869,
+        "player_sim_tick": 1869
+      },
+      "close181_live": {
+        "address": "0x452244",
+        "original_cases": 40,
+        "installed_cases": 40,
+        "diffs": 0,
+        "live_calls": 77
+      }
+    },
+    "mik01-d3d": {
+      "run": "mik01-d3d",
+      "version": "qa-mission-181",
+      "place": "GOG",
+      "renderer": "direct3d",
+      "options": [
+        "walk-win-repeat"
+      ],
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512",
+      "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+      "proxy_sha256": "827c3c68fbbb3691bdacdd08eb6b972865462e22f46dc0486a802629b6425c27",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 64.252,
+      "hook_installs": 964,
+      "shadow_comparisons": 0,
+      "shadow_summaries": [],
+      "polls": 1876,
+      "draws": 1876,
+      "present_blt": 3861,
+      "present_flip": 0,
+      "surface_samples": 0,
+      "tile_samples": 0,
+      "opening_frame51_xy": "23090,22241,3179",
+      "end_xy": "42870,63478,4288",
+      "end_hp": 39,
+      "end_armor": 0,
+      "end_win": "1,1",
+      "result": "ret=4 AL=4 setup=0",
+      "fixture": {
+        "bad": 0,
+        "immediate": 0,
+        "presses": 1550,
+        "releases": 45
+      },
+      "batch181_entries": {
+        "action_cheat_dispatch": 0,
+        "player_body_control_tick": 1876,
+        "mission_sim_tick": 1876,
+        "unit_stats_init_by_type": 77,
+        "player_local_actions_tick": 1876,
+        "player_sim_tick": 1876
+      },
+      "close181_live": {
+        "address": "0x452244",
+        "original_cases": 40,
+        "installed_cases": 40,
+        "diffs": 0,
+        "live_calls": 77
+      }
+    }
+  },
+  "packet_kinds": {
+    "mik01-soft": [
+      {
+        "kind": "28",
+        "single": 20972,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 20972
+      },
+      {
+        "kind": "40",
+        "single": 61119,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 61119
+      },
+      {
+        "kind": "7C",
+        "single": 7953,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 7953
+      },
+      {
+        "kind": "90",
+        "single": 0,
+        "grouped": 18658,
+        "with_bit_02": 0,
+        "total": 18658
+      },
+      {
+        "kind": "A0",
+        "single": 0,
+        "grouped": 331108,
+        "with_bit_02": 0,
+        "total": 331108
+      },
+      {
+        "kind": "B0",
+        "single": 0,
+        "grouped": 339728,
+        "with_bit_02": 0,
+        "total": 339728
+      }
+    ],
+    "mik01-d3d": [
+      {
+        "kind": "28",
+        "single": 21074,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 21074
+      },
+      {
+        "kind": "40",
+        "single": 62174,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 62174
+      },
+      {
+        "kind": "7C",
+        "single": 7949,
+        "grouped": 0,
+        "with_bit_02": 0,
+        "total": 7949
+      },
+      {
+        "kind": "80",
+        "single": 0,
+        "grouped": 703128,
+        "with_bit_02": 20211,
+        "total": 703128
+      }
+    ]
+  },
+  "targets": {
+    "static_targets_total": 1017,
+    "software_observed": 626,
+    "d3d_observed": 627,
+    "combined_observed": 650,
+    "combined_unobserved": 367,
+    "by_classification": {
+      "unresolved": {
+        "total": 351,
+        "observed": 137,
+        "unobserved": 214,
+        "observed_in_mission": 0,
+        "observed_outside_only": 137
+      },
+      "installed": {
+        "total": 645,
+        "observed": 501,
+        "unobserved": 144,
+        "observed_in_mission": 422,
+        "observed_outside_only": 79
+      },
+      "mapped original": {
+        "total": 12,
+        "observed": 7,
+        "unobserved": 5,
+        "observed_in_mission": 4,
+        "observed_outside_only": 3
+      },
+      "retained GOG CD stub": {
+        "total": 1,
+        "observed": 1,
+        "unobserved": 0,
+        "observed_in_mission": 1,
+        "observed_outside_only": 0
+      },
+      "import": {
+        "total": 8,
+        "observed": 4,
+        "unobserved": 4,
+        "observed_in_mission": 0,
+        "observed_outside_only": 4
+      }
+    },
+    "check_table_verdict": "Checked 1017 targets, 137 unresolved observed, 0 during play"
+  }
+}
