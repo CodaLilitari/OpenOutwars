@@ -13,6 +13,7 @@
 
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_formats.h"
+#include "vfs/ow_pe_rsrc.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -395,6 +396,7 @@ typedef struct ow_sim {
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */
     void                *net_ctx;      /* optional back-pointer to ow_net_session */
+    const ow_pe_string_table *res_strings; /* optional non-owning owres.dll string table */
 } ow_sim;
 
 /* Lifecycle */
@@ -423,6 +425,7 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids);
 
 /* Stage 2 physics mode, multiplayer input, trigger/message & audio/FX ring buffer helpers. */
+void     ow_sim_set_res_strings(ow_sim *sim, const ow_pe_string_table *tbl);
 void     ow_sim_set_physics_mode(ow_sim *sim, int32_t mode);
 int32_t  ow_sim_get_physics_mode(const ow_sim *sim);
 void     ow_sim_set_player_input(ow_sim *sim, int32_t player_slot, const ow_sim_input *in);

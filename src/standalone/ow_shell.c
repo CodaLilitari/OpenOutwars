@@ -25,6 +25,7 @@
 #include "standalone/ow_combat.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_net_proto.h"
+#include "standalone/ow_spt_runtime.h"
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
@@ -269,6 +270,18 @@ struct ow_shell {
     int32_t           mouse_y;
     uint32_t          btn_count;
     ow_sh_button      buttons[OW_SH_MAX_BUTTONS];
+
+    /* Classic-mode retail .SPT screen runtime + dynamic screen art cache */
+    ow_spt_runtime    spt;
+    int               spt_loaded_screen;
+    const ow_vfs     *spt_loaded_vfs;
+    int               spt_loadout_tab; /* 0 = armor.spt, 1 = weapons.spt */
+    ow_pcx_image      brief_map_img;
+    int               has_brief_map;
+    char              brief_map_stem[64];
+    ow_pcx_image      loadout_suit_img;
+    int               has_loadout_suit;
+    int32_t           loadout_suit_key;
 
     /* Reusable RGB565 2D overlay buffer */
     uint16_t         *fb;
@@ -589,7 +602,7 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
     case OW_SHELL_DEBRIEF:          return 3;
     case OW_SHELL_SKIRMISH:         return 4;
     case OW_SHELL_MP_BROWSER:       return 5;
-    case OW_SHELL_OPTIONS:          return 6;
+    case OW_SHELL_OPTIONS:          return 7;
     case OW_SHELL_IN_GAME:
     default:                        return 0;
     }
@@ -823,19 +836,22 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
             int32_t m = (ow_game_get_visual_mode(game) + (dir >= 0 ? 1 : 2)) % 3;
             (void)ow_game_set_visual_mode(game, m, 0, 0);
         } else if (idx == 1 && game != NULL) {
+            int32_t hs = (ow_game_get_hud_style(game) + (dir >= 0 ? 1 : 2)) % 3;
+            ow_game_set_hud_style(game, hs);
+        } else if (idx == 2 && game != NULL) {
             sh->res_preset = (sh->res_preset + (dir >= 0 ? 1 : 2)) % 3;
             (void)ow_game_set_visual_mode(game, ow_game_get_visual_mode(game),
                                           k_res_dims[sh->res_preset][0],
                                           k_res_dims[sh->res_preset][1]);
-        } else if (idx == 2 && game != NULL) {
+        } else if (idx == 3 && game != NULL) {
             ow_game_set_audio_muted(game, !ow_game_is_audio_muted(game));
-        } else if (idx == 3) {
+        } else if (idx == 4) {
             sh->audio_vol_pct += (dir >= 0) ? 10 : -10;
             if (sh->audio_vol_pct > 100) sh->audio_vol_pct = 100;
             if (sh->audio_vol_pct < 0)   sh->audio_vol_pct = 0;
-        } else if (idx == 4) {
-            ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
         } else if (idx == 5) {
+            ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
+        } else if (idx == 6) {
             ow_shell_set_screen(sh, sh->options_return_screen);
         }
         break;
@@ -992,9 +1008,506 @@ static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
     case OW_SHELL_SKIRMISH:
         return (idx == 0 || idx == 1);
     case OW_SHELL_OPTIONS:
-        return (idx >= 0 && idx <= 3);
+        return (idx >= 0 && idx <= 4);
     default:
         return 0;
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Classic-Mode Retail .SPT Menu Integration (shelldb/<screen>.spt + .ff)
+ * --------------------------------------------------------------------------- */
+
+static const uint32_t k_sh_weap_res_ids[20] = {
+    1301u, 120u, 101u, 102u, 122u, 100u, 110u, 111u, 111u, 112u,
+    104u,  106u, 107u, 105u, 197u, 197u, 121u, 123u, 103u, 25u
+};
+
+static const char *sh_resolve_weapon_name(const ow_game *game, int wid)
+{
+    if (wid >= 0 && wid < 20) {
+        if (game != NULL) {
+            const char *rs = ow_game_get_res_string(game, k_sh_weap_res_ids[wid]);
+            if (rs != NULL && rs[0] != '\0') {
+                return rs;
+            }
+        }
+        return k_weapon_names[wid];
+    }
+    return "Pulse Rifle";
+}
+
+static int sh_is_classic_visual_mode(const ow_game *game)
+{
+    if (game == NULL) return 0;
+    return (ow_game_get_visual_mode(game) != OW_VMODE_ENHANCED) ? 1 : 0;
+}
+
+static int sh_screen_spt_paths(const ow_shell *sh, ow_shell_screen scr,
+                               const char **out_spt, const char **out_ff)
+{
+    switch (scr) {
+    case OW_SHELL_MAIN_MENU:
+        *out_spt = "shelldb/MAIN.SPT";
+        *out_ff  = "shelldb/main.ff";
+        return 1;
+    case OW_SHELL_CAMPAIGN:
+        *out_spt = "shelldb/solo.spt";
+        *out_ff  = "shelldb/solo.ff";
+        return 1;
+    case OW_SHELL_SKIRMISH:
+        *out_spt = "shelldb/IACTION.SPT";
+        *out_ff  = "shelldb/iaction.ff";
+        return 1;
+    case OW_SHELL_MP_BROWSER:
+        *out_spt = "shelldb/netmain.txt";
+        *out_ff  = "shelldb/netmain.ff";
+        return 1;
+    case OW_SHELL_LOADOUT:
+        if (sh != NULL && sh->spt_loadout_tab != 0) {
+            *out_spt = "shelldb/weapons.spt";
+            *out_ff  = "shelldb/weapons.ff";
+        } else {
+            *out_spt = "shelldb/armor.spt";
+            *out_ff  = "shelldb/armor.ff";
+        }
+        return 1;
+    case OW_SHELL_BRIEFING:
+        *out_spt = "shelldb/BRIEFING.SPT";
+        *out_ff  = "shelldb/briefing.ff";
+        return 1;
+    case OW_SHELL_DEBRIEF:
+        *out_spt = "shelldb/dbriefng.spt";
+        *out_ff  = "shelldb/dbriefng.ff";
+        return 1;
+    case OW_SHELL_OPTIONS:
+        *out_spt = "shelldb/OPTIONS.SPT";
+        *out_ff  = "shelldb/options.ff";
+        return 1;
+    default:
+        *out_spt = NULL;
+        *out_ff  = NULL;
+        return 0;
+    }
+}
+
+static int sh_sync_spt_screen(ow_shell *sh, ow_game *game)
+{
+    const ow_vfs *vfs = (game != NULL) ? ow_game_vfs(game) : NULL;
+    const char *spt_path = NULL;
+    const char *ff_path = NULL;
+
+    if (sh == NULL || vfs == NULL || !sh_is_classic_visual_mode(game) ||
+        !sh_screen_spt_paths(sh, sh->screen, &spt_path, &ff_path)) {
+        if (sh != NULL && sh->spt.loaded) {
+            ow_spt_runtime_free(&sh->spt);
+            sh->spt_loaded_screen = -1;
+            sh->spt_loaded_vfs    = NULL;
+        }
+        return 0;
+    }
+
+    if (sh->spt.loaded &&
+        sh->spt_loaded_screen == (int)sh->screen &&
+        sh->spt_loaded_vfs == vfs &&
+        ow_vfs_stricmp(sh->spt.script_path, spt_path) == 0) {
+        return 1;
+    }
+
+    if (ow_spt_runtime_load(&sh->spt, vfs, spt_path, ff_path) == 0 &&
+        (sh->spt.has_bg || sh->spt.screen.control_count > 0u)) {
+        sh->spt_loaded_screen = (int)sh->screen;
+        sh->spt_loaded_vfs    = vfs;
+        return 1;
+    }
+
+    ow_spt_runtime_free(&sh->spt);
+    sh->spt_loaded_screen = -1;
+    sh->spt_loaded_vfs    = NULL;
+    return 0;
+}
+
+static int sh_spt_toggle_query(int32_t ctrl_id, void *ctx)
+{
+    const ow_shell *sh = (const ow_shell *)ctx;
+    if (sh == NULL) return 0;
+    if (sh->screen == OW_SHELL_LOADOUT) {
+        if (ctrl_id == 1) return sh->spt_loadout_tab ? 1 : 0;
+        if (ctrl_id == 2) return sh->spt_loadout_tab ? 0 : 1;
+        if (ctrl_id == 3) return sh->save.gender ? 1 : 0;
+    }
+    return 0;
+}
+
+static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id, int dir)
+{
+    sh_push_ui_click_sfx(game);
+
+    switch (sh->screen) {
+    case OW_SHELL_MAIN_MENU:
+        if (ctrl_id == 100) {
+            sh_refresh_catalogs(sh, game);
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        } else if (ctrl_id == 101) {
+            sh_refresh_catalogs(sh, game);
+            ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
+        } else if (ctrl_id == 102) {
+            ow_shell_set_screen(sh, OW_SHELL_MP_BROWSER);
+        } else if (ctrl_id == 103) {
+            sh->options_return_screen = OW_SHELL_MAIN_MENU;
+            ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
+        } else if (ctrl_id == 301 && game != NULL) {
+            ow_game_request_quit(game);
+        }
+        break;
+
+    case OW_SHELL_CAMPAIGN:
+        if (ctrl_id == 100) {
+            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
+            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        } else if (ctrl_id == 101) {
+            sh->spt_loadout_tab = 0;
+            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        } else if (ctrl_id == 102) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        } else if (ctrl_id == 200) {
+            uint32_t cnt = sh_campaign_count(sh);
+            if (cnt > 0u) {
+                sh->campaign_idx = (sh->campaign_idx + (uint32_t)(dir >= 0 ? 1 : (int)cnt - 1)) % cnt;
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Campaign mission: %s", sh_campaign_stem(sh, sh->campaign_idx));
+            }
+        }
+        break;
+
+    case OW_SHELL_SKIRMISH:
+        if (ctrl_id == 100) {
+            if (sh->skirmish_count > 0u) {
+                sh_launch_mission(sh, game, sh->skirmish_maps[sh->skirmish_idx], 1);
+            }
+        } else if (ctrl_id == 101) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        } else if (ctrl_id == 200 && sh->skirmish_count > 0u) {
+            sh->skirmish_idx = (sh->skirmish_idx + (uint32_t)(dir >= 0 ? 1 : (int)sh->skirmish_count - 1)) %
+                               sh->skirmish_count;
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Instant Action: %s (%s)", sh->skirmish_maps[sh->skirmish_idx],
+                     k_mp_mode_names[sh->skirmish_mode % 6u]);
+        }
+        break;
+
+    case OW_SHELL_MP_BROWSER:
+        if (ctrl_id == 180) {
+            sh_execute_item(sh, game, 1, dir);
+        } else if (ctrl_id == 181) {
+            sh_execute_item(sh, game, 2, dir);
+        } else if (ctrl_id == 182) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        } else if (ctrl_id >= 125 && ctrl_id <= 128) {
+            sh_execute_item(sh, game, 0, dir);
+        } else if (ctrl_id == 120 && sh->lobby_game_count > 0u) {
+            sh->lobby_selected_game = (sh->lobby_selected_game + 1u) % sh->lobby_game_count;
+        }
+        break;
+
+    case OW_SHELL_LOADOUT:
+        if (ctrl_id == 1) {
+            sh->spt_loadout_tab = 1;
+            sh->spt_loaded_screen = -1;
+        } else if (ctrl_id == 2) {
+            sh->spt_loadout_tab = 0;
+            sh->spt_loaded_screen = -1;
+        } else if (ctrl_id == 3) {
+            sh->save.gender = sh->save.gender ? 0 : 1;
+        } else if (ctrl_id == 4) {
+            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
+            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        } else if (ctrl_id == 301) {
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        } else if (ctrl_id == 200) {
+            sh->save.suit_class = (sh->save.suit_class + (dir >= 0 ? 1 : 4)) % 5;
+        } else if (ctrl_id >= 100 && ctrl_id <= 104) {
+            int slot = ctrl_id - 100;
+            sh->save.weapons[slot] = (sh->save.weapons[slot] + (dir >= 0 ? 1 : 18)) % 19;
+        }
+        break;
+
+    case OW_SHELL_BRIEFING:
+        if (ctrl_id == 100 || ctrl_id == 2001) {
+            sh_launch_mission(sh, game, sh_campaign_stem(sh, sh->campaign_idx), 0);
+        } else if (ctrl_id == 101 || ctrl_id == 2002) {
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        } else if (ctrl_id == 10) {
+            sh->brief_scroll = 0;
+        } else if (ctrl_id == 11) {
+            sh->brief_scroll = 8;
+        } else if (ctrl_id == 15 || ctrl_id == 30) {
+            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        } else if (ctrl_id == 610) {
+            sh->brief_scroll += (dir >= 0) ? 2 : -2;
+            if (sh->brief_scroll < 0) sh->brief_scroll = 0;
+        }
+        break;
+
+    case OW_SHELL_DEBRIEF:
+        if (ctrl_id == 100) {
+            sh_execute_item(sh, game, 0, dir);
+        } else if (ctrl_id == 101) {
+            sh_execute_item(sh, game, 1, dir);
+        } else if (ctrl_id == 610 || ctrl_id == 612) {
+            sh->brief_scroll += (dir >= 0) ? 2 : -2;
+            if (sh->brief_scroll < 0) sh->brief_scroll = 0;
+        }
+        break;
+
+    case OW_SHELL_OPTIONS:
+        if (ctrl_id == 100 && game != NULL) {
+            int32_t m = (ow_game_get_visual_mode(game) + (dir >= 0 ? 1 : 2)) % 3;
+            (void)ow_game_set_visual_mode(game, m, 0, 0);
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Visual Mode: %s", ow_visual_mode_name(m));
+        } else if (ctrl_id == 101 && game != NULL) {
+            ow_game_set_audio_muted(game, !ow_game_is_audio_muted(game));
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Audio: %s", ow_game_is_audio_muted(game) ? "MUTED" : "ENABLED");
+        } else if (ctrl_id == 102 && game != NULL) {
+            int32_t hs = (ow_game_get_hud_style(game) + (dir >= 0 ? 1 : 2)) % 3;
+            ow_game_set_hud_style(game, hs);
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "HUD Style: %s (effective: %s)", ow_hud_style_name(hs),
+                     ow_hud_style_name(ow_game_effective_hud_style(game)));
+        } else if (ctrl_id == 103) {
+            ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
+        } else if (ctrl_id == 300) {
+            ow_shell_set_screen(sh, sh->options_return_screen);
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    (void)sh_sync_spt_screen(sh, game);
+}
+
+static void sh_render_spt_listbox_text(const ow_shell *sh, const uint8_t *font,
+                                       const ow_spt_control *lb, const char *text,
+                                       int32_t scroll_lines, uint16_t col)
+{
+    int32_t bx, by, bw, bh, cols, max_lines;
+    const char *p;
+    int32_t line_no = 0, drawn = 0;
+
+    if (sh == NULL || lb == NULL || text == NULL) return;
+    bx = (lb->x * sh->fb_w) / 640;
+    by = (lb->y * sh->fb_h) / 480;
+    bw = ((lb->w > 0 ? lb->w : 200) * sh->fb_w) / 640;
+    bh = ((lb->h > 0 ? lb->h : 160) * sh->fb_h) / 480;
+    cols = (bw > 16) ? ((bw - 12) / 8) : 1;
+    max_lines = (bh > 12) ? ((bh - 8) / 10) : 0;
+    p = text;
+
+    while (*p != '\0' && drawn < max_lines) {
+        char row_buf[128];
+        int32_t len = 0;
+        while (*p != '\0' && *p != '\n' && len < cols && len < (int32_t)sizeof(row_buf) - 1) {
+            if (*p != '\r') row_buf[len++] = *p;
+            p++;
+        }
+        if (*p == '\n') p++;
+        row_buf[len] = '\0';
+        if (line_no >= scroll_lines) {
+            sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                       bx + 4, by + 4 + drawn * 10, row_buf, col, cols);
+            drawn++;
+        }
+        line_no++;
+    }
+}
+
+static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *font)
+{
+    const ow_vfs *vfs = (game != NULL) ? ow_game_vfs(game) : NULL;
+    uint16_t c_txt  = sh_rgb565(220, 240, 224);
+    uint16_t c_hi   = sh_rgb565(255, 228, 88);
+    uint16_t c_sub  = sh_rgb565(132, 212, 240);
+    uint16_t c_sel  = sh_rgb565(28, 72, 48);
+    char line[160];
+
+    if (sh->screen == OW_SHELL_CAMPAIGN) {
+        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
+        if (lb != NULL) {
+            int32_t bx = (lb->x * sh->fb_w) / 640;
+            int32_t by = (lb->y * sh->fb_h) / 480;
+            int32_t bw = ((lb->w > 24 ? lb->w - 24 : 120) * sh->fb_w) / 640;
+            int32_t bh = ((lb->h > 0 ? lb->h : 190) * sh->fb_h) / 480;
+            int32_t max_rows = (bh > 12) ? ((bh - 8) / 12) : 1;
+            uint32_t cnt = sh_campaign_count(sh);
+            uint32_t start = 0u, row;
+            if (sh->campaign_idx >= (uint32_t)max_rows) {
+                start = sh->campaign_idx - (uint32_t)max_rows + 1u;
+            }
+            for (row = 0u; row < (uint32_t)max_rows && start + row < cnt; row++) {
+                uint32_t idx = start + row;
+                const char *stem = sh_campaign_stem(sh, idx);
+                int sel = (idx == sh->campaign_idx);
+                if (sel) {
+                    sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, bx + 2, by + 3 + (int32_t)row * 12,
+                               bw - 4, 11, c_sel);
+                }
+                snprintf(line, sizeof(line), "%s%02u %s", sel ? ">" : " ", (unsigned)(idx + 1u), stem);
+                sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                           bx + 4, by + 5 + (int32_t)row * 12, line, sel ? c_hi : c_txt, (bw - 8) / 8);
+            }
+        }
+    } else if (sh->screen == OW_SHELL_SKIRMISH) {
+        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
+        if (lb != NULL) {
+            int32_t bx = (lb->x * sh->fb_w) / 640;
+            int32_t by = (lb->y * sh->fb_h) / 480;
+            int32_t bw = ((lb->w > 24 ? lb->w - 24 : 120) * sh->fb_w) / 640;
+            int32_t bh = ((lb->h > 0 ? lb->h : 190) * sh->fb_h) / 480;
+            int32_t max_rows = (bh > 12) ? ((bh - 8) / 12) : 1;
+            uint32_t start = 0u, row;
+            if (sh->skirmish_idx >= (uint32_t)max_rows) {
+                start = sh->skirmish_idx - (uint32_t)max_rows + 1u;
+            }
+            for (row = 0u; row < (uint32_t)max_rows && start + row < sh->skirmish_count; row++) {
+                uint32_t idx = start + row;
+                int sel = (idx == sh->skirmish_idx);
+                if (sel) {
+                    sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, bx + 2, by + 3 + (int32_t)row * 12,
+                               bw - 4, 11, c_sel);
+                }
+                snprintf(line, sizeof(line), "%s%s", sel ? ">" : " ", sh->skirmish_maps[idx]);
+                sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                           bx + 4, by + 5 + (int32_t)row * 12, line, sel ? c_hi : c_txt, (bw - 8) / 8);
+            }
+        }
+    } else if (sh->screen == OW_SHELL_BRIEFING) {
+        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 610);
+        const ow_spt_control *map_lbl = ow_spt_runtime_find_control(&sh->spt, 2);
+        const char *stem = sh_campaign_stem(sh, sh->campaign_idx);
+        if (vfs != NULL && map_lbl != NULL) {
+            if (!sh->has_brief_map || ow_vfs_stricmp(sh->brief_map_stem, stem) != 0) {
+                char mpath[128];
+                ow_pcx_free(&sh->brief_map_img);
+                sh->has_brief_map = 0;
+                sh_copy_str(sh->brief_map_stem, sizeof(sh->brief_map_stem), stem);
+                snprintf(mpath, sizeof(mpath), "misn/%s.pcx", stem);
+                if (ow_pcx_load_shell(vfs, sh->spt.screen_ff, mpath, &sh->brief_map_img) == 0 ||
+                    ow_pcx_load_shell(vfs, sh->spt.screen_ff, "misn/nomap.pcx", &sh->brief_map_img) == 0) {
+                    sh->has_brief_map = 1;
+                }
+            }
+            if (sh->has_brief_map) {
+                ow_spt_blit_pcx_scaled(sh->fb, sh->fb_w, sh->fb_h, &sh->brief_map_img,
+                                       map_lbl->x, map_lbl->y, 0, 0, 1);
+            }
+        }
+        sh_load_briefing_text(sh, game, stem, OW_BRIEF_MISSION);
+        if (lb != NULL) {
+            uint16_t tcol = lb->has_text_rgb
+                          ? sh_rgb565(lb->text_rgb[0], lb->text_rgb[1], lb->text_rgb[2])
+                          : c_txt;
+            sh_render_spt_listbox_text(sh, font, lb, sh->brief_buf, sh->brief_scroll, tcol);
+        }
+    } else if (sh->screen == OW_SHELL_DEBRIEF) {
+        const ow_spt_control *lb1 = ow_spt_runtime_find_control(&sh->spt, 610);
+        const ow_spt_control *lb2 = ow_spt_runtime_find_control(&sh->spt, 612);
+        const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
+        if (lb1 != NULL) {
+            sh_render_spt_listbox_text(sh, font, lb1, sh->brief_buf, sh->brief_scroll, c_txt);
+        }
+        if (lb2 != NULL && sim != NULL) {
+            snprintf(line, sizeof(line), "MISSION: %s\nTIME: %lus\nKILLS: %d\nSCORE: %d",
+                     sim->mission_name, (unsigned long)(sim->sim_time_us / 1000000u),
+                     (int)sim->player.combat.kills, (int)sim->player.combat.score);
+            sh_render_spt_listbox_text(sh, font, lb2, line, 0, c_hi);
+        }
+    } else if (sh->screen == OW_SHELL_LOADOUT) {
+        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
+        int32_t suit_key = (sh->save.suit_class & 7) | ((sh->save.gender ? 1 : 0) << 4) |
+                           ((sh->spt_loadout_tab ? 1 : 0) << 5);
+        if (vfs != NULL && (!sh->has_loadout_suit || sh->loadout_suit_key != suit_key)) {
+            static const char k_suit_ch[5] = { 's', 's', 'c', 'a', 'd' };
+            char spath[64];
+            int sc = (sh->save.suit_class >= 0 && sh->save.suit_class < 5) ? sh->save.suit_class : 1;
+            ow_pcx_free(&sh->loadout_suit_img);
+            sh->has_loadout_suit = 0;
+            sh->loadout_suit_key = suit_key;
+            snprintf(spath, sizeof(spath), "%c_%ca%s.pcx",
+                     k_suit_ch[sc], sh->save.gender ? 'f' : 'm',
+                     sh->spt_loadout_tab ? "_ws" : "");
+            if (ow_pcx_load_shell(vfs, sh->spt.screen_ff, spath, &sh->loadout_suit_img) == 0) {
+                sh->has_loadout_suit = 1;
+            }
+        }
+        if (sh->has_loadout_suit) {
+            ow_spt_blit_pcx_scaled(sh->fb, sh->fb_w, sh->fb_h, &sh->loadout_suit_img,
+                                   416, 84, 0, 0, 1);
+        }
+        if (lb != NULL) {
+            int s;
+            int32_t bx = (lb->x * sh->fb_w) / 640;
+            int32_t by = (lb->y * sh->fb_h) / 480;
+            int32_t bw = ((lb->w > 0 ? lb->w : 180) * sh->fb_w) / 640;
+            if (!sh->spt_loadout_tab) {
+                for (s = 0; s < 5; s++) {
+                    int sel = (s == sh->save.suit_class);
+                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                               bx + 4, by + 4 + s * 14, k_suit_names[s],
+                               sel ? c_hi : c_txt, (bw - 8) / 8);
+                }
+            } else {
+                for (s = 0; s < 5; s++) {
+                    snprintf(line, sizeof(line), "%d: %s", s + 1,
+                             sh_resolve_weapon_name(game, sh->save.weapons[s]));
+                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                               bx + 4, by + 4 + s * 14, line, c_txt, (bw - 8) / 8);
+                }
+            }
+        }
+    } else if (sh->screen == OW_SHELL_OPTIONS && game != NULL) {
+        int32_t tx = (230 * sh->fb_w) / 640;
+        snprintf(line, sizeof(line), "VISUAL: %s", ow_visual_mode_name(ow_game_get_visual_mode(game)));
+        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (182 * sh->fb_h) / 480, line, c_hi, 36);
+        snprintf(line, sizeof(line), "AUDIO:  %s (%d%%)",
+                 ow_game_is_audio_muted(game) ? "MUTED" : "ON", (int)sh->audio_vol_pct);
+        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (248 * sh->fb_h) / 480, line, c_txt, 36);
+        snprintf(line, sizeof(line), "HUD:    %s (%s)",
+                 ow_hud_style_name(ow_game_get_hud_style(game)),
+                 ow_hud_style_name(ow_game_effective_hud_style(game)));
+        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (316 * sh->fb_h) / 480, line, c_sub, 36);
+    } else if (sh->screen == OW_SHELL_MP_BROWSER) {
+        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 120);
+        if (lb != NULL) {
+            int32_t bx = (lb->x * sh->fb_w) / 640;
+            int32_t by = (lb->y * sh->fb_h) / 480;
+            int32_t bw = ((lb->w > 0 ? lb->w : 260) * sh->fb_w) / 640;
+            if (sh->lobby_game_count == 0u) {
+                sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, bx + 4, by + 6,
+                           sh->lobby_url, c_sub, (bw - 8) / 8);
+            } else {
+                uint32_t g;
+                for (g = 0u; g < sh->lobby_game_count && g < 8u; g++) {
+                    snprintf(line, sizeof(line), "%s %s (%s)",
+                             (g == sh->lobby_selected_game) ? ">" : " ",
+                             sh->lobby_games[g].name, sh->lobby_games[g].mission);
+                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
+                               bx + 4, by + 6 + (int32_t)g * 12, line,
+                               (g == sh->lobby_selected_game) ? c_hi : c_txt, (bw - 8) / 8);
+                }
+            }
+        }
+    }
+
+    if (sh->status_msg[0] != '\0') {
+        int32_t sy = sh->fb_h - 14;
+        if (sy > 0) {
+            sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, 8, sy,
+                       sh->status_msg, c_hi, (sh->fb_w - 16) / 8);
+        }
     }
 }
 
@@ -1007,6 +1520,8 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
     sh = (ow_shell *)calloc(1u, sizeof(ow_shell));
     if (sh == NULL) return -1;
 
+    ow_spt_runtime_init(&sh->spt);
+    sh->spt_loaded_screen     = -1;
     sh->active                = 1;
     sh->screen                = (game == NULL || ow_game_vfs(game) == NULL)
                               ? OW_SHELL_FIRST_RUN_ASSETS : OW_SHELL_IN_GAME;
@@ -1037,6 +1552,9 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
 void ow_shell_shutdown(ow_shell *shell)
 {
     if (shell == NULL) return;
+    ow_spt_runtime_free(&shell->spt);
+    ow_pcx_free(&shell->brief_map_img);
+    ow_pcx_free(&shell->loadout_suit_img);
     free(shell->fb);
     free(shell);
 }
@@ -1058,6 +1576,7 @@ void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
     shell->selected_idx      = 0;
     shell->item_count        = sh_screen_item_count(shell);
     shell->typing_asset_path = 0;
+    shell->spt_loaded_screen = -1;
     if (screen != OW_SHELL_IN_GAME) {
         shell->chat_open       = 0;
         shell->scoreboard_open = 0;
@@ -1148,6 +1667,143 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
     }
 
     /* Non-gameplay menu screens consume all input */
+    if (sh_sync_spt_screen(shell, game)) {
+        int32_t fw = (shell->fb_w > 0) ? shell->fb_w : 640;
+        int32_t fh = (shell->fb_h > 0) ? shell->fb_h : 480;
+
+        if (ev->type == OW_SHELL_EVT_MOUSE_MOVE) {
+            int32_t x640 = (ev->x * 640) / fw;
+            int32_t y480 = (ev->y * 480) / fh;
+            int32_t hid  = ow_spt_runtime_hit_test(&shell->spt, x640, y480);
+            shell->mouse_x     = ev->x;
+            shell->mouse_y     = ev->y;
+            shell->spt.hover_id = hid;
+            if (hid >= 0) {
+                shell->spt.focus_id = hid;
+            }
+            return 1;
+        }
+        if (ev->type == OW_SHELL_EVT_MOUSE_DOWN && ev->button == 0) {
+            int32_t x640 = (ev->x * 640) / fw;
+            int32_t y480 = (ev->y * 480) / fh;
+            int32_t hid  = ow_spt_runtime_hit_test(&shell->spt, x640, y480);
+            shell->mouse_x = ev->x;
+            shell->mouse_y = ev->y;
+            if (hid >= 0) {
+                shell->spt.focus_id   = hid;
+                shell->spt.pressed_id = hid;
+                sh_execute_spt_control(shell, game, hid, 1);
+            }
+            return 1;
+        }
+        if (ev->type == OW_SHELL_EVT_MOUSE_UP) {
+            shell->spt.pressed_id = -1;
+            return 1;
+        }
+        if (ev->type == OW_SHELL_EVT_MOUSE_WHEEL) {
+            if (shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) {
+                shell->brief_scroll -= ev->wheel_y * 2;
+                if (shell->brief_scroll < 0) shell->brief_scroll = 0;
+            } else {
+                (void)ow_spt_runtime_move_focus(&shell->spt,
+                                                ev->wheel_y < 0 ? OW_SPT_NAV_BELOW : OW_SPT_NAV_ABOVE);
+            }
+            return 1;
+        }
+        if (ev->type == OW_SHELL_EVT_GAMEPAD_BTN) {
+            if (ev->button == 0 && shell->spt.focus_id >= 0) {
+                sh_execute_spt_control(shell, game, shell->spt.focus_id, 1);
+            } else if (ev->button == 1 && shell->screen != OW_SHELL_MAIN_MENU) {
+                ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+                (void)sh_sync_spt_screen(shell, game);
+            } else if (ev->button == 2) {
+                (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_ABOVE);
+            } else if (ev->button == 3) {
+                (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_BELOW);
+            }
+            return 1;
+        }
+        if (ev->type == OW_SHELL_EVT_KEY_DOWN) {
+            const ow_spt_control *fc = ow_spt_runtime_find_control(&shell->spt, shell->spt.focus_id);
+            if (ev->dik_code == OW_DIK_ESCAPE) {
+                if (shell->screen == OW_SHELL_OPTIONS) {
+                    ow_shell_set_screen(shell, shell->options_return_screen);
+                } else if (shell->screen != OW_SHELL_MAIN_MENU) {
+                    ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+                }
+                (void)sh_sync_spt_screen(shell, game);
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_UP || ev->dik_code == OW_DIK_W) {
+                (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_ABOVE);
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_DOWN || ev->dik_code == OW_DIK_S) {
+                (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_BELOW);
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_TAB) {
+                (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_NEXT);
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_LEFT || ev->dik_code == OW_DIK_A) {
+                if (fc != NULL && fc->nav_left >= 0) {
+                    (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_LEFT);
+                } else if (fc != NULL && strcmp(fc->kind, "LISTBOX") == 0) {
+                    sh_execute_spt_control(shell, game, fc->id, -1);
+                } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                    shell->brief_scroll--;
+                }
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_RIGHT || ev->dik_code == OW_DIK_D) {
+                if (fc != NULL && fc->nav_right >= 0) {
+                    (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_RIGHT);
+                } else if (fc != NULL && strcmp(fc->kind, "LISTBOX") == 0) {
+                    sh_execute_spt_control(shell, game, fc->id, 1);
+                } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                    shell->brief_scroll++;
+                }
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_PRIOR && shell->brief_scroll > 0) {
+                shell->brief_scroll -= 3;
+                if (shell->brief_scroll < 0) shell->brief_scroll = 0;
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_NEXT && shell->brief_scroll < 512) {
+                shell->brief_scroll += 3;
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER ||
+                ev->dik_code == OW_DIK_SPACE) {
+                if (shell->spt.focus_id >= 0) {
+                    sh_execute_spt_control(shell, game, shell->spt.focus_id, 1);
+                }
+                return 1;
+            }
+            if (ev->dik_code >= OW_DIK_1 && ev->dik_code <= OW_DIK_6) {
+                int32_t target_ord = (int32_t)(ev->dik_code - OW_DIK_1);
+                int32_t seen = 0;
+                uint32_t ci;
+                for (ci = 0u; ci < shell->spt.screen.control_count; ci++) {
+                    const ow_spt_control *c = &shell->spt.screen.controls[ci];
+                    if (ow_spt_runtime_is_focusable(c) &&
+                        (strcmp(c->kind, "BUTTON") == 0 || strcmp(c->kind, "TOGGLE") == 0)) {
+                        if (seen == target_ord) {
+                            shell->spt.focus_id = c->id;
+                            sh_execute_spt_control(shell, game, c->id, 1);
+                            break;
+                        }
+                        seen++;
+                    }
+                }
+                return 1;
+            }
+        }
+        return 1;
+    }
+
     cnt = sh_screen_item_count(shell);
     shell->item_count = cnt;
 
@@ -1313,6 +1969,9 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
 {
     if (shell == NULL) return 0;
     shell->clock_ms += (uint64_t)dt_ms;
+    if (shell->screen != OW_SHELL_IN_GAME && sh_sync_spt_screen(shell, game)) {
+        ow_spt_runtime_step(&shell->spt, dt_ms);
+    }
 
     if (shell->has_pending_picked_path && game != NULL) {
         char path_copy[OW_PHASE3_PATH_CAP];
@@ -1371,6 +2030,14 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         memset(shell->fb, 0, (size_t)fb_w * (size_t)fb_h * sizeof(uint16_t));
     }
     shell->btn_count = 0u;
+
+    /* Classic visual modes drive menus from retail shelldb/<screen>.spt + .ff */
+    if (sh_sync_spt_screen(shell, game)) {
+        ow_spt_runtime_render(&shell->spt, shell->fb, fb_w, fb_h, sh_spt_toggle_query, shell);
+        sh_render_spt_overlays(shell, game, font);
+        ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 0);
+        return 1;
+    }
 
     /* Translucent backdrop over live 3D scene (darker for menus, softer for pause) */
     if (shell->screen != OW_SHELL_PAUSE) {
@@ -1475,7 +2142,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         sh_add_button(shell, font, px + 20, row_y + 30, pw - 40, 26, 1, line);
         for (s = 0; s < 5; s++) {
             int wid = shell->save.weapons[s];
-            const char *wn = (wid >= 0 && wid < 20) ? k_weapon_names[wid] : "Pulse Rifle";
+            const char *wn = sh_resolve_weapon_name(game, wid);
             snprintf(line, sizeof(line), "< SLOT %d: %s >", s + 1, wn);
             sh_add_button(shell, font, px + 20, row_y + 60 + s * 30, pw - 40, 26, 2 + s, line);
         }
@@ -1610,19 +2277,23 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 
     case OW_SHELL_OPTIONS: {
         const char *vm = (game != NULL) ? ow_visual_mode_name(ow_game_get_visual_mode(game)) : "classic_d3d";
+        const char *hs = (game != NULL) ? ow_hud_style_name(ow_game_get_hud_style(game)) : "auto";
+        const char *he = (game != NULL) ? ow_hud_style_name(ow_game_effective_hud_style(game)) : "classic";
         int muted = (game != NULL) ? ow_game_is_audio_muted(game) : 0;
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "OPTIONS // VISUALS, AUDIO & ASSETS", c_title, (pw - 24) / 8);
+                   "OPTIONS // VISUALS, HUD, AUDIO & ASSETS", c_title, (pw - 24) / 8);
         snprintf(line, sizeof(line), "< VISUAL MODE: %s (SW / D3D / ENHANCED) >", vm);
-        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 32, 0, line);
+        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 30, 0, line);
+        snprintf(line, sizeof(line), "< HUD STYLE: %s (EFFECTIVE: %s) >", hs, he);
+        sh_add_button(shell, font, px + 32, row_y + 36,  pw - 64, 30, 1, line);
         snprintf(line, sizeof(line), "< RESOLUTION / FOV: %s >", k_res_labels[shell->res_preset % 3]);
-        sh_add_button(shell, font, px + 32, row_y + 40,  pw - 64, 32, 1, line);
+        sh_add_button(shell, font, px + 32, row_y + 72,  pw - 64, 30, 2, line);
         snprintf(line, sizeof(line), "< AUDIO: %s >", muted ? "MUTED" : "ENABLED");
-        sh_add_button(shell, font, px + 32, row_y + 80,  pw - 64, 32, 2, line);
+        sh_add_button(shell, font, px + 32, row_y + 108, pw - 64, 30, 3, line);
         snprintf(line, sizeof(line), "< MASTER VOLUME: %d%% >", (int)shell->audio_vol_pct);
-        sh_add_button(shell, font, px + 32, row_y + 120, pw - 64, 32, 3, line);
-        sh_add_button(shell, font, px + 32, row_y + 160, pw - 64, 32, 4, "RECONFIGURE RETAIL ASSET PATH...");
-        sh_add_button(shell, font, px + 32, row_y + 200, pw - 64, 32, 5, "BACK");
+        sh_add_button(shell, font, px + 32, row_y + 144, pw - 64, 30, 4, line);
+        sh_add_button(shell, font, px + 32, row_y + 180, pw - 64, 30, 5, "RECONFIGURE RETAIL ASSET PATH...");
+        sh_add_button(shell, font, px + 32, row_y + 216, pw - 64, 30, 6, "BACK");
         break;
     }
 
@@ -1697,6 +2368,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     char esc_status[256];
     char esc_draft[200];
     char esc_mission[132];
+    char esc_spt[160];
     int n;
 
     if (out_buf == NULL || out_cap < 64u) return -1;
@@ -1708,6 +2380,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     sh_json_escape(shell->status_msg, esc_status, sizeof(esc_status));
     sh_json_escape(shell->chat_draft, esc_draft, sizeof(esc_draft));
     sh_json_escape(sh_campaign_stem(shell, shell->campaign_idx), esc_mission, sizeof(esc_mission));
+    sh_json_escape(shell->spt.loaded ? shell->spt.script_path : "", esc_spt, sizeof(esc_spt));
 
     n = snprintf(out_buf, out_cap,
                  "{\"active\":%s,\"screen\":\"%s\",\"screen_id\":%d,"
@@ -1715,7 +2388,8 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  "\"campaign_mission\":\"%s\",\"suit_class\":%d,"
                  "\"gender\":%d,\"mp_mode\":%u,\"audio_vol_pct\":%d,"
                  "\"scoreboard_open\":%s,\"chat_open\":%s,"
-                 "\"chat_draft\":\"%s\",\"status\":\"%s\"}",
+                 "\"chat_draft\":\"%s\",\"status\":\"%s\","
+                 "\"spt_active\":%s,\"spt_script\":\"%s\",\"spt_focus_id\":%d}",
                  shell->active ? "true" : "false",
                  sh_screen_name(shell->screen),
                  (int)shell->screen,
@@ -1729,6 +2403,9 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  shell->scoreboard_open ? "true" : "false",
                  shell->chat_open ? "true" : "false",
                  esc_draft,
-                 esc_status);
+                 esc_status,
+                 shell->spt.loaded ? "true" : "false",
+                 esc_spt,
+                 shell->spt.loaded ? (int)shell->spt.focus_id : -1);
     return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
 }

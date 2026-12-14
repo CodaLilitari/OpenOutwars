@@ -63,6 +63,7 @@ static void print_usage(FILE *fp)
         "  --password <pw>          Optional multiplayer session password\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"
+        "  --hud <style>            auto | classic | enhanced (default: auto; classic modes use original HUD)\n"
         "  --width <W> --height <H> Override internal render resolution\n"
         "  --headless               Run headless deterministic mode (no window/audio)\n"
         "  --seed <N>               Deterministic PRNG seed (default: 1)\n"
@@ -148,6 +149,11 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--visual-mode") == 0 && i + 1 < argc) {
             if (ow_parse_visual_mode_str(argv[++i], &cfg.visual_mode) != 0) {
                 fprintf(stderr, "openoutwars: unknown visual mode '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--hud") == 0 && i + 1 < argc) {
+            if (ow_parse_hud_style_str(argv[++i], &cfg.hud_style) != 0) {
+                fprintf(stderr, "openoutwars: unknown hud style '%s'\n", argv[i]);
                 return 2;
             }
         } else if (strcmp(a, "--width") == 0 && i + 1 < argc) {

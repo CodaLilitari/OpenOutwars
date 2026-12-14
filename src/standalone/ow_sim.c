@@ -250,10 +250,16 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             sim_push_audio(sim, p0);
         } else if (p0 >= 0 && p0 < (int32_t)OW_MIS_TEXT_LINE_COUNT) {
             sim_push_text(sim, sim->mission.text_lines[p0]);
-        } else {
-            char res_msg[64];
-            snprintf(res_msg, sizeof(res_msg), "[RES#%d]", (int)(29990 + p0));
-            sim_push_text(sim, res_msg);
+        } else if (p0 >= (int32_t)OW_MIS_TEXT_LINE_COUNT) {
+            uint32_t res_id = (uint32_t)(29990 + p0);
+            const char *resolved = ow_pe_string_table_get(sim->res_strings, res_id);
+            if (resolved != NULL && resolved[0] != '\0') {
+                sim_push_text(sim, resolved);
+            } else {
+                char res_msg[64];
+                snprintf(res_msg, sizeof(res_msg), "[RES#%u]", (unsigned)res_id);
+                sim_push_text(sim, res_msg);
+            }
         }
         break;
 
@@ -729,6 +735,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_ai_reset(sim);
 }
 
+void ow_sim_set_res_strings(ow_sim *sim, const ow_pe_string_table *tbl)
+{
+    if (sim != NULL) {
+        sim->res_strings = tbl;
+    }
+}
+
 int ow_sim_load(ow_sim *sim, const char *mission_name,
                 const ow_mis_mission *mis,
                 ow_dpc_scene *dpc_move_in,
@@ -736,13 +749,16 @@ int ow_sim_load(ow_sim *sim, const char *mission_name,
                 uint32_t seed)
 {
     int32_t saved_physics_mode;
+    const ow_pe_string_table *saved_res_strings;
     if (sim == NULL || mis == NULL) {
         return -1;
     }
     saved_physics_mode = sim->physics_mode;
+    saved_res_strings  = sim->res_strings;
     ow_sim_destroy(sim);
     ow_sim_init(sim);
     sim->physics_mode = saved_physics_mode;
+    sim->res_strings  = saved_res_strings;
 
     sim->mission = *mis;
     copy_cstr(sim->mission_name, sizeof(sim->mission_name),

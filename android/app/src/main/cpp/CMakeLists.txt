@@ -128,6 +128,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/phase3/ow_phase3_config.c"
     "${OW_REPO_ROOT}/src/vfs/ow_vfs.c"
     "${OW_REPO_ROOT}/src/vfs/ow_ff_vfs.c"
+    "${OW_REPO_ROOT}/src/vfs/ow_pe_rsrc.c"
     "${OW_REPO_ROOT}/src/vfs/ow_vfs_iso_stub.c"
     ${_ow_android_vfs_extra}
 
