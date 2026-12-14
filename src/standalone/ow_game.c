@@ -1363,9 +1363,11 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     w = game->visual.width;
     h = game->visual.height;
 
-    /* Lazily create offscreen GL3 context if started headless */
+    /* Lazily create offscreen renderer (honoring --renderer gl3|sdl3gpu) if started headless */
     if (game->renderer == NULL) {
-        if (game_create_renderer(game, "gl3", 1) != 0) {
+        const char *rpref = (game->renderer_pref[0] != '\0' && !ci_eq(game->renderer_pref, "none"))
+                          ? game->renderer_pref : "gl3";
+        if (game_create_renderer(game, rpref, 1) != 0) {
             goto restore;
         }
         game->textures_uploaded = 0;

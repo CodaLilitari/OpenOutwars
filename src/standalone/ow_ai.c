@@ -807,8 +807,12 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
             active_vol = (int)sid;
             break;
 
-        case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg */
+        case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg (instant mission failure in SP, matches ow_combat bounds kill) */
             ai_apply_damage_to_player(sim, player_slot, 500, 500, 0.0f, 0.0f, 1.0f);
+            if (player_slot == sim->local_player_slot && sim->player.hp <= 0 &&
+                !sim->mission.multiplayer && sim->mission_result == OW_MISSION_RUNNING) {
+                sim->mission_result = OW_MISSION_FAILED;
+            }
             active_vol = (int)sid;
             break;
 

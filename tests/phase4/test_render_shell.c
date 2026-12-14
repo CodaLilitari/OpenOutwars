@@ -563,6 +563,11 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     ow_sim *sim;
     ow_sim_fx_event fx;
 
+    memset(&r_sw, 0, sizeof(r_sw));
+    memset(&r_d3d, 0, sizeof(r_d3d));
+    memset(&r_enh, 0, sizeof(r_enh));
+    memset(&r_menu, 0, sizeof(r_menu));
+
     if (game_dir == NULL || game_dir[0] == '\0') {
         printf("  SKIP offscreen GL3 Mik01 render (OW_TEST_GAME_DIR unset)\n");
         return;

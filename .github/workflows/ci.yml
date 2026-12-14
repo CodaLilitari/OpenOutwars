@@ -188,8 +188,10 @@ jobs:
             -DOW_ENABLE_WASM=ON
           cmake --build build-wasm --parallel
 
-      - name: Run Node.js WASM Smoke Test
-        run: node tests/phase4/test_wasm_smoke.js build-wasm/openoutwars.js
+      - name: Run Node.js WASM Smoke Test & Web JS Syntax Checks
+        run: |
+          for f in web/*.js; do node --check "$f"; done
+          node tests/phase4/test_wasm_smoke.js build-wasm/openoutwars.js
 
   rust-workspace:
     name: Rust Modding Tools & Dropzone Lobby

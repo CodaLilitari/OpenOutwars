@@ -19,7 +19,7 @@
 #endif
 
 #define OW_COMBAT_CTF_TOUCH_RADIUS    320
-#define OW_COMBAT_CTF_RETURN_MS       30000
+#define OW_COMBAT_CTF_RETURN_MS       15000
 #define OW_COMBAT_ECM_LURE_DIST       0x2580 /* 9600 world units (mission.c:20915) */
 #define OW_COMBAT_BALLISTIC_GRAV      1152.0f /* 0x480 world units/s^2 (mission.c:20877) */
 #define OW_COMBAT_BALLISTIC_TERM_VZ   (-4096.0f) /* 0xC5800000 (0x45167C) */
@@ -444,7 +444,7 @@ static void combat_drop_carried_objectives(ow_sim *sim, int player_slot)
             fl->pos[0]        = rp->pos[0];
             fl->pos[1]        = rp->pos[1];
             fl->pos[2]        = rp->pos[2];
-            fl->drop_timer_ms = 0;
+            fl->drop_timer_ms = OW_COMBAT_CTF_RETURN_MS;
             combat_push_sfx(sim, OW_SFX_EVT_FLAG, 0x53, 1, 1, rp->pos, 100, player_slot);
             ow_sim_push_text_message(sim, f == 0 ? "BLUE FLAG DROPPED" : "RED FLAG DROPPED");
         }
@@ -1964,13 +1964,14 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
                     sim->players[fl->carrier_slot].alive) {
                     memcpy(fl->pos, sim->players[fl->carrier_slot].pos, sizeof(fl->pos));
                 } else {
-                    fl->state        = OW_FLAG_DROPPED;
-                    fl->carrier_slot = -1;
-                    fl->drop_timer_ms = 0;
+                    fl->state         = OW_FLAG_DROPPED;
+                    fl->carrier_slot  = -1;
+                    fl->drop_timer_ms = OW_COMBAT_CTF_RETURN_MS;
                 }
             } else if (fl->state == OW_FLAG_DROPPED) {
-                fl->drop_timer_ms = combat_sat_add_i32(fl->drop_timer_ms, (int32_t)dt_ms);
-                if (fl->drop_timer_ms >= OW_COMBAT_CTF_RETURN_MS) {
+                if (fl->drop_timer_ms > (int32_t)dt_ms) {
+                    fl->drop_timer_ms -= (int32_t)dt_ms;
+                } else {
                     fl->state         = OW_FLAG_AT_BASE;
                     fl->carrier_slot  = -1;
                     fl->drop_timer_ms = 0;
@@ -3071,6 +3072,16 @@ int ow_combat_step(ow_sim *sim, uint32_t dt_ms)
                 pk->respawn_ms = 0;
             }
         }
+    }
+
+    /* Preserve legacy sim->player.cloak_ms if set directly by caller/AI tests */
+    if (combat_valid_slot(sim->local_player_slot) &&
+        sim->player.cloak_ms > 0 &&
+        sim->players[sim->local_player_slot].combat.cloak_ticks <= 0) {
+        int64_t ct = ((int64_t)sim->player.cloak_ms * (int64_t)OW_COMBAT_TICKS_PER_SEC + 999) / 1000;
+        if (ct > 2147483647) ct = 2147483647;
+        sim->players[sim->local_player_slot].combat.cloak_ticks = (int32_t)ct;
+        sim->player.combat.cloak_ticks                          = (int32_t)ct;
     }
 
     /* 2. Step all active players (suit movement, jets, glider, fall damage, weapons, pickups) */

@@ -920,8 +920,8 @@ static void test_special_volumes_and_destructibles(void)
     OW_ASSERT_EQ_INT(sim->dpc.switches[1].state, 1);
     OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
     {
-        ow_sim_fx_event fx[8];
-        uint32_t nfx = ow_sim_drain_fx_events(sim, fx, 8u);
+        ow_sim_fx_event fx[OW_SIM_MAX_FX_EVENTS];
+        uint32_t nfx = ow_sim_drain_fx_events(sim, fx, OW_SIM_MAX_FX_EVENTS);
         int saw_collapse = 0;
         uint32_t k;
         for (k = 0u; k < nfx; k++) {

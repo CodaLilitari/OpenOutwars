@@ -1,8 +1,8 @@
-# Phase 4 — 64-bit Standalone Engine, Agent/MCP Hooks, WebAssembly + WebGL 2 & Multi-Platform CI
+# Phase 4 & Stage 2 — 64-bit Standalone Engine (Full Gameplay Parity), Agent/MCP Hooks, WebAssembly + WebGL 2, Android APK & Multi-Platform Releases
 
-OpenOutwars Phase 4 delivers a pure 64-bit C11 standalone executable (`openoutwars`) that runs directly from the player's own Outwars game data with **no `outwars.exe` required**, an official JSON-RPC 2.0 / MCP stdio control server (`openoutwars-mcp`), an Emscripten **WebAssembly + WebGL 2 + WebRTC** browser build (`openoutwars.js` + `openoutwars.wasm`), and a multi-platform GitHub Actions CI matrix across Linux (`x64`/`arm64`), Windows (`x64`/`arm64`), macOS (`arm64`/`x64`), WebAssembly, Rust, and Python.
+OpenOutwars Phase 4 + Stage 2 delivers a pure 64-bit C11 standalone executable (`openoutwars`) achieving full standalone gameplay parity directly from the player's own Outwars game data with **no `outwars.exe` required** (40 retail weapons, 5 marine suits, all 6 MP rulesets, 36-class LOD-9 AI across 40/40 missions, animated `.DPC`+`.MC` skeletons, interactive 11-screen Shell & tactical HUD, authoritative OWP2 multiplayer + Dropzone client, and zero-extraction ISO 9660 / pure-C ZIP / GOG installer asset targeting), an official JSON-RPC 2.0 / MCP stdio control server (`openoutwars-mcp`), an Emscripten **WebAssembly + WebGL 2 + WebRTC** browser build (`openoutwars.js` + `openoutwars.wasm`), a universal **Android APK** (`android/`, `arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0), a 7-job CI matrix (`.github/workflows/ci.yml`), and a `v0.1.0`-ready 7-job multi-platform GitHub Release workflow (`.github/workflows/release.yml`).
 
-All Phase 4 code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror`), uses zero 32-bit pointer casts, and executes through a single non-blocking frame step (`ow_game_step(game, dt_ms)`) shared identically by desktop interactive play, deterministic headless CLI runs, MCP agent automation, and browser `emscripten_set_main_loop`.
+All Phase 4 / Stage 2 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror` on GCC/Clang/Emscripten/Android and `/W4 /WX` on MSVC), uses zero 32-bit pointer casts, and executes through a single non-blocking frame step (`ow_game_step(game, dt_ms)`) shared identically by desktop interactive play, deterministic headless CLI runs, MCP agent automation, Android, and browser `emscripten_set_main_loop`.
 
 ---
 
@@ -25,7 +25,13 @@ All Phase 4 code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic -
 | `cmake/Module4Standalone.cmake` | Phase 4 native CMake targets (`ow_standalone_core`, `openoutwars`, `openoutwars-mcp`, `phase4_standalone_sim`, `phase4_mcp_server`). |
 | `cmake/Module4Wasm.cmake` | Emscripten WebAssembly + WebGL 2 CMake target (`openoutwars.js` + `openoutwars.wasm`). |
 | `cmake/Module4Mingw64Toolchain.cmake` | 64-bit Windows (`x86_64-w64-mingw32-gcc-posix`) cross-compilation toolchain. |
-| `.github/workflows/ci.yml` | Multi-platform GitHub Actions CI workflow (`linux` x64/arm64, `windows` x64/arm64, `macos` arm64/x64, `wasm-webgl2`, `rust-workspace`, `python-tools`). |
+| `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Stage 2 combat parity (`OW_STAGE2_HAVE_COMBAT=1`): all 40 weapons verified `0/40` mismatches vs retail `0x00529364`, all 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack + glider + fall-damage + armor absorption, pickups, mines/napalm, and all 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
+| `src/standalone/ow_raycast.c`, `ow_ai.{h,c}`, `ow_campaign.{h,c}` | Stage 2 AI & campaign (`OW_STAGE2_HAVE_AI_CAMPAIGN=1`): DPC+ramp world raycaster, 36-class unit table, 8 formations, LOD-9 targeting & all 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves. |
+| `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Stage 2 animated rendering, audio, Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across all 3 visual modes, 3D QMixer + WebAudio JSON drain, interactive 11-screen Shell (including First-Run Asset Setup), and full tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
+| `src/standalone/ow_net_proto.{h,c}`, `ow_net_session.c`, `ow_lobby_client.c`, `src/wasm/ow_wasm_mp.c`, `web/mp_client.js`, `tests/phase4/dogfood_e2e.mjs` | Stage 2 multiplayer & E2E (`OW_STAGE2_HAVE_MP_PROTO=1`): 13-message authoritative OWP2 protocol (`ow-rel` + 30 Hz `ow-unrel`), native Dropzone HTTP client (`libcurl` + POSIX/WinSock fallback), browser Dropzone/WebRTC UI, and live native ↔ Chrome WASM E2E harness. |
+| `src/vfs/ow_iso9660.{h,c}`, `ow_zip_extract.c`, `ow_asset_setup.{h,c}`, `ow_vfs_iso_bridge.c`, `src/wasm/ow_wasm_assets.c`, `web/asset_picker.js`, `android/` | Stage 2 retail asset targeting & Android (`OW_STAGE2_HAVE_ASSETS=1`): zero-extraction pure-C11 ISO 9660 + Joliet / raw 2352-byte `.bin` VFS, pure-C11 RFC 1951 DEFLATE/STORE `.zip` extractor, GOG Inno Setup importer (`innoextract`), atomic `config.ini` + auto-detect, universal Android APK (`arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0 + SAF pickers + touch/gamepad HUD). See [docs/assets-and-platforms.md](assets-and-platforms.md). |
+| `cmake/Stage2_*.cmake` | Modular plugin hooks auto-loaded by desktop, Emscripten WASM, and Android CMake (`Stage2_Combat`, `Stage2_AiCampaign`, `Stage2_RenderShell`, `Stage2_MpDogfood`, `Stage2_Assets`). |
+| `.github/workflows/{ci,release}.yml` | 7-job multi-platform CI (`linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`, `android`) and `v0.1.0`-ready 7-job release workflow with zero-retail-asset audit and `SHA256SUMS.txt`. |
 | `skills/openoutwars-engine/SKILL.md` | Agent skill guide for driving `openoutwars` and `openoutwars-mcp`. |
 
 ---
@@ -151,27 +157,31 @@ Querying world `(23072, 22240, 3179)` with feet mover 4 `(0, 0, -96)` against `m
 
 Matches the measured Phase 2 `outwars.exe` contact resolution (`docs/handoff.md`) exactly across all four toolchains.
 
-### Cross-Architecture Bit-Identical Replay & Mission Receipts
+### Unified Stage 2 Cross-Architecture Verification Receipts (`vespera/standalone-parity`, all 5 `OW_STAGE2_HAVE_*=1` active)
 
-| Target / Toolchain | Suite Result | Mik01 Victory (`seed=42`, `frames=1857`, `result=4`, `pos=(44452,61154,4288)`) | Fan Missions (`abyss` / `anub1-sml`, `seed=99`, `60f`) |
+| Target / Toolchain | Suite Result | Mik01 Victory (`seed=42`, `frames=1382`, `result=4`, `pos=(44408,61142,4288)`) | 40/40 Real Missions & Fan Missions (`abyss` / `anub1-sml`, `seed=99`, `60f`) |
 | --- | --- | --- | --- |
-| **Linux x64 (GCC 15.2.0)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `136` sim + `169` MCP checks; ASan+UBSan+LSan clean) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **Linux x64 (Clang 21.1.8)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `136` sim + `169` MCP checks) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **Windows x64 PE32+ (MinGW-w64 13, native Windows exec)** | **PASS** (`120` sim + `152` MCP checks + `openoutwars.exe --headless`) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **WebAssembly + WebGL 2 (Emscripten 6.0.12 + Node v22)** | **PASS** (`openoutwars.js` 109 KB, `openoutwars.wasm` 143 KB, synthetic + real Mik01) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | verified via MEMFS loader |
+| **Linux x64 (GCC 15.2.0, `-Wall -Wextra -Wpedantic -Werror`)** | **18/18 PASS** (synthetic `1.80s` & GOG+fan `40/40`; ASan+UBSan+`float-cast-overflow`+LSan `7/7` clean, `0` OpenOutwars leaks) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | `40/40` (`7,776/7,776`); `ad1f57b3...` / `0e053002...` |
+| **Linux x64 (Clang 21.1.8, `-Wall -Wextra -Wpedantic -Werror`)** | **18/18 PASS** (GOG+fan `40/40`, `70.91s`; `0` warnings) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | `40/40` (`7,776/7,776`); `ad1f57b3...` / `0e053002...` |
+| **Native Windows x64 (MSVC 18 `19.51.36260`, `/W4 /WX`, RTX 5070 Ti)** | **17/17 PASS** (`10.52s`, `0` warnings; `phase3_renderer_sdl3gpu` `direct3d12` GL3 vs D3D12 `PSNR=93.80 dB` + 4 live GPU PNGs visually verified) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | `40/40` (`7,776/7,776`); `ad1f57b3...` / `0e053002...` |
+| **WebAssembly + WebGL 2 (Emscripten + Node v22)** | **PASS** (`42/42`, `0` warnings; `openoutwars.js` `115 KB` `6881a86e...`, `openoutwars.wasm` `405 KB` `c99232fe...`; synthetic `d8157d34...`) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | verified via MEMFS & ISO VFS |
 
-Additional mission, rendering, and agent-hook receipts verified identically across toolchains:
-- **Live headless CLI (`Mik01`, `seed=42`, `120` frames):** `pos=(23252,22277,3068)`, `triggers=1`, state hash `9041ebb49751535c49d1a3d762e617c1606b5a67f630ff33d85b019ffe11fec6` (bit-identical on Linux GCC 15, Linux Clang 21, and native Windows x64 `openoutwars.exe`).
-- **Live stdio `openoutwars-mcp` pipe (`initialize` -> `tools/list` -> `load_mission Mik01` -> `step_frames 30` -> `read_state`):** `tick=30`, `pos=[23090, 22245, 3181]`, state hash `dfb955c9765517719cdbcf77c4b8de4aa8b05917b6a47147c560b8fee6a10717`.
-- **Offscreen GL3 3-mode Mik01 PNG captures (bit-identical between GCC 15 and Clang 21, visually inspected for 3D terrain, markers, crosshair, HP/AR bars, and left-to-right `vga8x8.fnt` LSB-first HUD text):**
-  - `classic_sw`: `0c9c1ba27bb5a30408f4484e97f444dd930c4e6c10f5e376ad8863e907fe8094`
-  - `classic_d3d`: `15be9982002b0058d3e586b37939848066a4cdf832eb872b798d3b7ccc3e1f47`
-  - `enhanced`: `a740d831a6dd87065654bd23fb8c20d72ea787e1368ceb46429da3a65df9f2d7`
-- **Rag01:** destructible `4003` triggers standalone victory (`result=4`, hash `7222995c3a7d666116c79d4c2a0ff3e8ffd4af8e09551463679145962abbc8e4`).
-- **Anub03:** killing turret unit 4 decrements counter 0 (`13 -> 12`) and destroying tunnel `4011` triggers victory (`result=4`).
-- **Mik01 triggers verified in standalone replay:** `Game Start` (`0:00`, Effect 12 `TurnOffJets`), `Time for sgt to die` (`0:04`, eliminates `Sgt Deathwish`), `Time for Base Message` (`0:09`, starts `3:01` countdown), and `ReachShip` at `nav Charlie` (`result=4`).
-- **Fan missions (`owup/netmisn/`):** both `abyss.mis` (18 units, 0 trailing bytes, `seed=99` 60f hash `19cc0826fe2a04ba3ce3f7cb326882365335ada08270940d5dc9e550878d5774`) and `anub1-sml.mis` (25 units, 0 trailing bytes, trigger 0 `GameStart` at `0:01` fires switch `4901`, `seed=99` 60f hash `23747f77b411da25da1f8818bd17d066e7976770c7a7a278caf14c892d92f921`) load, simulate deterministically, and reproduce identical state hashes across runs.
-- **CI & Python regression:** `.github/workflows/ci.yml` validated with `yaml.safe_load` (`6` jobs: `linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`); `python3 -m unittest discover -s tools/tests` passes (`123` OK, 1 skipped).
+Additional unified Stage 2 receipts verified identically across toolchains:
+- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9`, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
+  - `--renderer gl3 --visual-mode classic_d3d` (`640×480`, `non_black=80.11%`): `3fe6020814274003f5779dba12b0ba8104881173a4e6fd39c810f11ca2b553e2`
+  - `--renderer gl3 --visual-mode enhanced` (`1280×720`, `non_black=73.33%`): `6538763d9d8eecc3c14007abb8e5b1966c0c3b4577a7ea7f697e12caeb3892a5`
+  - `--renderer sdl3gpu --visual-mode classic_d3d` (D3D12 DXIL SM 6.0, `640×480`, `non_black=80.11%`): `f874da4d7e2a076f5e7bfc8ccefaa3204a7d3ab6fecbcbeea4a75b0722147152`
+  - `--renderer sdl3gpu --visual-mode enhanced` (D3D12 DXIL SM 6.0, `1280×720`, `non_black=73.33%`): `417fc5a410d058f03e6a082ef7c288056bfed584b1853028d8a239fced7eaca6`
+- **Live All-5-Modules Dogfood E2E (`node tests/phase4/dogfood_e2e.mjs`, Google Chrome `158.0.8127.107`):**
+  - (a) `owedit-agent` custom `.MIS` (`dropzone_dogfood.mis`, `2,960 B`, SHA-256 `83c80c5a...`) → live `ow-lobby` → unified `openoutwars --headless` (`tick=60`, `sim_state_hash=8fb2391c...`).
+  - (b) Unified native `openoutwars` ↔ Chrome `158` WASM WebGL 2 via Dropzone WebRTC relay (`gm_faa9055dbb641134`, `slot=1`, `players=2`, `inputs_tx=37`, `snapshots_rx=41`, `moved=619u`, `chat_echo="Hello native host from Chrome WASM!"`, MEMFS `.MIS` SHA-256 matched).
+  - (c) `/root/blender-outwars` real GOG `scout_ma.dpc` + `mwalk1.mc` audit (`errors=0`, `bones=15`, `anims=1`, `glb=60,396 B`, SHA-256 `a734c568...`).
+- **Offscreen GL3 3-mode Mik01 captures (`test_standalone_sim`, bit-identical across GCC 15 & Clang 21):**
+  - `classic_sw` (`64.8%`): `e4b59e985838cc44b89344b8146dd3c91a7b4d7fee058ef855a8ac36d191aa25`
+  - `classic_d3d` (`64.9%`): `fe79ced66dbb35e082dcdf1194b94b27ee2938c9b57a429c8951bfeaf017bf24`
+  - `enhanced` (`58.2%`): `cbf2d659c82b58bbecc0173cea13a67be56b72b622cdfa97aace5bf23f549a04`
+- **40/40 Real Missions & Combat/AI/ISO Receipts:** `phase4_combat_parity` (`673/673`, `0/40` retail weapon table mismatches, determinism `612edd99...`); `phase4_ai_campaign` (`7,776/7,776`, all 40/40 real missions verified for 60f deterministic replay: `units_moved=136`, `lod9_squads=192`, `targets_acquired=36`, `raycast_hits=35`); `Rag01` victory (`f4a3ee39...`), `Anub03` counter0 `13->12` & tunnel `4011` victory; `phase4_iso_and_assets` real `Mik01` ISO (`70a33509...`) & live GOG Inno installer detection.
+- **Android, CI/Release, Rust & Python Regression:** Android C11+C++20 (`-D__ANDROID__`, all 5 `OW_STAGE2_HAVE_*=1`) `31/31` Clang strict syntax check PASS (`0` warnings) + `4/4` Android XML; `.github/workflows/{ci,release}.yml` (`7` jobs each) valid YAML; Rust root workspace (`18/18`) + Dropzone lobby (`14/14`) PASS (`-D warnings`); Python `tools/tests` (`130` OK, `1` optional `capstone` skip); `git diff 5145b2d1 -- src/hook/` == `0` lines.
 
 ---
 

@@ -91,6 +91,7 @@ set(OW_STAGE2_TEST_SETUP "")
 include("${OW_REPO_ROOT}/cmake/Stage2_Combat.cmake" OPTIONAL)
 include("${OW_REPO_ROOT}/cmake/Stage2_AiCampaign.cmake" OPTIONAL)
 include("${OW_REPO_ROOT}/cmake/Stage2_RenderShell.cmake" OPTIONAL)
+include("${OW_REPO_ROOT}/cmake/Stage2_MpDogfood.cmake" OPTIONAL)
 include("${OW_REPO_ROOT}/cmake/Stage2_Assets.cmake" OPTIONAL)
 
 set(_ow_android_vfs_extra "")
@@ -113,6 +114,9 @@ endforeach()
 
 if(OW_STAGE2_DEFS)
     list(REMOVE_DUPLICATES OW_STAGE2_DEFS)
+endif()
+if(OW_STAGE2_EXTRA_LIBS)
+    list(REMOVE_DUPLICATES OW_STAGE2_EXTRA_LIBS)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -148,6 +152,12 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/audio/ow_ogg_music.c"
     "${OW_REPO_ROOT}/src/audio/ow_sdl3_audio.c"
 
+    # Networking Transports (OWP2 + Dropzone HTTP lobby; WebRTC compiled off on NDK)
+    "${OW_REPO_ROOT}/src/net/ow_net_none.c"
+    "${OW_REPO_ROOT}/src/net/ow_net_loopback.c"
+    "${OW_REPO_ROOT}/src/net/ow_net_dplay_bridge.c"
+    "${OW_REPO_ROOT}/src/net/ow_net_webrtc.cpp"
+
     # Standalone 64-bit / ARM Simulation & Engine Core
     "${OW_REPO_ROOT}/src/standalone/ow_formats.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
@@ -166,7 +176,8 @@ target_compile_definitions(ow_android_core PUBLIC
     OW_STANDALONE_HAVE_SDL3GPU=0
     OW_STANDALONE_HAVE_AUDIO=1
     OW_STANDALONE_HAVE_INPUT=1
-    OW_STANDALONE_HAVE_NET=0
+    OW_STANDALONE_HAVE_NET=1
+    OW_HAVE_WEBRTC=0
     OW_HAVE_LIBPNG=0
     OW_HAVE_STB_IMAGE=1
     OW_HAVE_STB_VORBIS=1
@@ -176,7 +187,7 @@ target_compile_definitions(ow_android_core PUBLIC
 )
 
 target_link_libraries(ow_android_core
-    PUBLIC  ${OW_SDL3_TARGET} ow_stb_impl GLESv3 EGL android log m
+    PUBLIC  ${OW_SDL3_TARGET} ow_stb_impl ${OW_STAGE2_EXTRA_LIBS} GLESv3 EGL android log m
     PRIVATE ow_android_warnings
 )
 

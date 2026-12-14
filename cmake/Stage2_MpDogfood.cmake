@@ -35,7 +35,7 @@ if(NOT EMSCRIPTEN)
 
     if(WIN32)
         list(APPEND OW_STAGE2_EXTRA_LIBS ws2_32)
-    else()
+    elseif(NOT ANDROID)
         find_package(CURL QUIET)
         if(CURL_FOUND AND TARGET CURL::libcurl)
             list(APPEND OW_STAGE2_DEFS OW_HAVE_CURL=1)

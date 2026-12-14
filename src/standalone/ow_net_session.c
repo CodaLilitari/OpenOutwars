@@ -1636,9 +1636,9 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             ow_net_proto_unpack_loadout(data, (size_t)len, &lo, NULL) != 0) return;
         lo.player_slot = slot; /* Enforce sender slot */
         new_team = lo.team & 1;
-        /* Disallow mid-match team flip while carrying a CTF flag (prevents self-capture / instant-return exploit). */
-        if (sim->mp_mode == OW_MP_MODE_CTF &&
-            (sim->players[slot].combat.team & 1) != new_team) {
+        /* Disallow mid-match loadout / team change while carrying a CTF flag
+         * (prevents self-capture, instant-return, and mid-carry suit/heal exploits). */
+        if (sim->mp_mode == OW_MP_MODE_CTF) {
             uint32_t fi;
             int carrying = 0;
             for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
@@ -1650,8 +1650,7 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
                 }
             }
             if (carrying) {
-                new_team = sim->players[slot].combat.team & 1;
-                lo.team  = new_team;
+                return;
             }
         }
         sim->players[slot].combat.team = new_team;
