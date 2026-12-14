@@ -1,0 +1,27 @@
+[package]
+name = "owedit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform egui desktop mission editor for OpenOutwars"
+
+[lib]
+name = "owedit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "owedit"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { workspace = true }
+egui = { workspace = true }
+owedit-core = { workspace = true }
+owformats = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }
+tempfile = { workspace = true }

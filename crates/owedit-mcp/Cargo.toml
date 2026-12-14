@@ -1,0 +1,24 @@
+[package]
+name = "owedit-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Official rmcp Model Context Protocol stdio server for OpenOutwars mission editing"
+
+[[bin]]
+name = "owedit-mcp"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+owedit-core = { workspace = true }
+owformats = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

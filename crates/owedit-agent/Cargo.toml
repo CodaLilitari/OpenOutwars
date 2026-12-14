@@ -1,0 +1,21 @@
+[package]
+name = "owedit-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Scriptable mission editing and archive CLI for OpenOutwars"
+
+[[bin]]
+name = "owedit-agent"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+owedit-core = { workspace = true }
+owformats = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

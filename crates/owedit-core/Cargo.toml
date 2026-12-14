@@ -1,0 +1,18 @@
+[package]
+name = "owedit-core"
+description = "Unified operation registry (serde + schemars Draft 2020-12), validation, diffing, map rendering, and inspect/plan/apply engine for Outwars missions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+owformats = { workspace = true, features = ["schemars"] }
+png.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
