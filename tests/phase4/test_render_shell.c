@@ -1,0 +1,657 @@
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+/* OpenOutwars Stage 2 Track 3/5 Verification Suite:
+ *   1. Synthetic & Real GOG units.ff:scout_ma.dpc + motion.ff:mwalk1.mc
+ *      DPC op-5 skeleton extraction, ancestor scale shift, and .MC evaluation
+ *   2. All 11 interactive Shell UI screen transitions (including FIRST_RUN_ASSETS
+ *      when no assets configured & ESC -> PAUSE without quitting!)
+ *   3. Audio bridge 3D event draining, native QMixer playback, and WebAudio JSON
+ *   4. Offscreen GL3 rendering of Mik01 (animated units, dynamic switches, FX,
+ *      full tactical HUD) & Shell screens across all 3 visual modes
+ */
+
+#include "platform/ow_dik_map.h"
+#include "standalone/ow_combat.h"
+#include "standalone/ow_formats.h"
+#include "standalone/ow_game.h"
+#include "standalone/ow_render_scene.h"
+#include "standalone/ow_shell.h"
+#include "standalone/ow_sim.h"
+
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+#include "audio/ow_audio.h"
+#endif
+
+#include "../phase3/ow_test.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#define ow_rs_mkdir(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define ow_rs_mkdir(p) mkdir((p), 0755)
+#endif
+
+/* ---------------------------------------------------------------------------
+ * Binary Writers for Synthetic DPC Skeleton & .MC Animation Fixtures
+ * --------------------------------------------------------------------------- */
+
+typedef struct rs_bbuf {
+    uint8_t *data;
+    size_t   len;
+    size_t   cap;
+} rs_bbuf;
+
+static void rbb_free(rs_bbuf *b)
+{
+    free(b->data);
+    b->data = NULL;
+    b->len = b->cap = 0u;
+}
+
+static void rbb_put(rs_bbuf *b, const void *src, size_t n)
+{
+    if (b->len + n > b->cap) {
+        size_t ncap = (b->cap == 0u) ? 512u : (b->cap * 2u);
+        while (ncap < b->len + n) ncap *= 2u;
+        b->data = (uint8_t *)realloc(b->data, ncap);
+        b->cap  = ncap;
+    }
+    if (n > 0u) {
+        memcpy(b->data + b->len, src, n);
+        b->len += n;
+    }
+}
+
+static void rbb_u8(rs_bbuf *b, uint8_t v)  { rbb_put(b, &v, 1u); }
+static void rbb_u16(rs_bbuf *b, uint16_t v)
+{
+    uint8_t d[2];
+    d[0] = (uint8_t)(v & 0xFFu);
+    d[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    rbb_put(b, d, 2u);
+}
+static void rbb_i16(rs_bbuf *b, int16_t v) { rbb_u16(b, (uint16_t)v); }
+static void rbb_u32(rs_bbuf *b, uint32_t v)
+{
+    uint8_t d[4];
+    d[0] = (uint8_t)(v & 0xFFu);
+    d[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    d[2] = (uint8_t)((v >> 16u) & 0xFFu);
+    d[3] = (uint8_t)((v >> 24u) & 0xFFu);
+    rbb_put(b, d, 4u);
+}
+static void rbb_i32(rs_bbuf *b, int32_t v) { rbb_u32(b, (uint32_t)v); }
+
+static void rbb_patch_u32(rs_bbuf *b, size_t off, uint32_t v)
+{
+    b->data[off + 0u] = (uint8_t)(v & 0xFFu);
+    b->data[off + 1u] = (uint8_t)((v >> 8u) & 0xFFu);
+    b->data[off + 2u] = (uint8_t)((v >> 16u) & 0xFFu);
+    b->data[off + 3u] = (uint8_t)((v >> 24u) & 0xFFu);
+}
+
+/* Build a valid binary DCPM model with op=12 (shift 5->8 => 0.125),
+ * op=5 bone 0 fixer ([-1,0,0; 0,0,1; 0,1,0]), op=5 bone 1 pelvis,
+ * op=5 bone 2 torso with a 1-triangle op=0 mesh attached. */
+static void build_synthetic_rigged_dpc(rs_bbuf *b)
+{
+    const uint32_t base = 0x1000u;
+    uint32_t off_roots, off_op12, off_b0, off_b1, off_b2, off_mesh, off_verts, off_polys;
+    int i;
+
+    memset(b, 0, sizeof(*b));
+    /* Header (0x18 bytes) */
+    rbb_put(b, "DCPM", 4u);
+    rbb_u32(b, 0x43u);      /* version */
+    rbb_u32(b, 1u);         /* timestamp */
+    rbb_u32(b, base);       /* base pointer */
+    rbb_u32(b, 5u);         /* root_shift = 5 */
+    rbb_u32(b, 0u);         /* roots ptr (patched) */
+
+    /* Vertices (3 x 8 bytes) */
+    off_verts = (uint32_t)b->len;
+    rbb_i16(b, 0);   rbb_i16(b, 0);   rbb_i16(b, 0);   rbb_i16(b, 0);
+    rbb_i16(b, 160); rbb_i16(b, 0);   rbb_i16(b, 0);   rbb_i16(b, 0);
+    rbb_i16(b, 0);   rbb_i16(b, 200); rbb_i16(b, 0);   rbb_i16(b, 0);
+
+    /* Polygons (1 triangle, 7 dwords = 0x1C bytes) */
+    off_polys = (uint32_t)b->len;
+    rbb_u8(b, 0u);          /* uv_count = 0 */
+    rbb_u8(b, 0u);
+    rbb_u8(b, 7u);          /* length_words = 7 (28B) */
+    rbb_u8(b, 0u);
+    rbb_u16(b, 0u); rbb_u16(b, 1u); rbb_u16(b, 2u); rbb_u16(b, 0u);
+    rbb_i16(b, 0);  rbb_i16(b, 0);  rbb_i16(b, 4096); /* normal +Z */
+    rbb_u8(b, 3u);          /* kind = 3 (tri) */
+    rbb_u8(b, 0u);
+    rbb_u32(b, 0u);         /* pad to 0x18 */
+    rbb_u32(b, 0x40C0FFu);  /* RGB color */
+
+    /* Mesh node (op=0, 0x14 bytes) */
+    off_mesh = (uint32_t)b->len;
+    rbb_u8(b, 0u); rbb_u8(b, 0u); rbb_u16(b, 0u);
+    rbb_u32(b, base + off_verts);
+    rbb_u32(b, 3u);
+    rbb_u32(b, base + off_polys);
+    rbb_u32(b, 1u);         /* n_polys = 1 */
+
+    /* Bone 2 (op=5, torso, pivot=(0, 102, 0), identity rot, 1 child = mesh) */
+    off_b2 = (uint32_t)b->len;
+    rbb_u8(b, 5u); rbb_u8(b, 0u); rbb_u16(b, 100u);
+    {
+        static const int32_t id3[9] = { 4096,0,0, 0,4096,0, 0,0,4096 };
+        for (i = 0; i < 9; i++) rbb_i32(b, id3[i]);
+    }
+    rbb_i32(b, 0); rbb_i32(b, 102); rbb_i32(b, 0);
+    rbb_u16(b, 2u);         /* +0x34 bone_id = 2 */
+    rbb_u8(b, 1u);          /* +0x36 child_count = 1 */
+    rbb_u8(b, 0u);          /* +0x37 flags */
+    rbb_u32(b, base + off_mesh);
+
+    /* Bone 1 (op=5, pelvis, pivot=(0,0,0), identity rot, 1 child = bone 2) */
+    off_b1 = (uint32_t)b->len;
+    rbb_u8(b, 5u); rbb_u8(b, 0u); rbb_u16(b, 100u);
+    {
+        static const int32_t id3[9] = { 4096,0,0, 0,4096,0, 0,0,4096 };
+        for (i = 0; i < 9; i++) rbb_i32(b, id3[i]);
+    }
+    rbb_i32(b, 0); rbb_i32(b, 0); rbb_i32(b, 0);
+    rbb_u16(b, 1u);         /* +0x34 bone_id = 1 */
+    rbb_u8(b, 1u);          /* +0x36 child_count = 1 */
+    rbb_u8(b, 0u);
+    rbb_u32(b, base + off_b2);
+
+    /* Bone 0 fixer (op=5, [-1,0,0; 0,0,1; 0,1,0], pivot=(0,0,0), 1 child = bone 1) */
+    off_b0 = (uint32_t)b->len;
+    rbb_u8(b, 5u); rbb_u8(b, 0u); rbb_u16(b, 0u);
+    {
+        static const int32_t fix[9] = { -4096,0,0, 0,0,4096, 0,4096,0 };
+        for (i = 0; i < 9; i++) rbb_i32(b, fix[i]);
+    }
+    rbb_i32(b, 0); rbb_i32(b, 0); rbb_i32(b, 0);
+    rbb_u16(b, 0u);         /* +0x34 bone_id = 0 */
+    rbb_u8(b, 1u);          /* +0x36 child_count = 1 */
+    rbb_u8(b, 0u);
+    rbb_u32(b, base + off_b1);
+
+    /* Scale node (op=12, child_shift=8 => scale 2^(5-8) = 0.125) */
+    off_op12 = (uint32_t)b->len;
+    rbb_u8(b, 12u); rbb_u8(b, 0u); rbb_u16(b, 0u);
+    rbb_u16(b, 8u);         /* child_shift = 8 */
+    rbb_u16(b, 1u);         /* child_count = 1 */
+    rbb_u32(b, base + off_b0);
+
+    /* Roots list */
+    off_roots = (uint32_t)b->len;
+    rbb_u32(b, 1u);
+    rbb_u32(b, base + off_op12);
+    rbb_patch_u32(b, 0x14u, base + off_roots);
+}
+
+static void build_synthetic_mc(rs_bbuf *b)
+{
+    uint32_t f, v;
+    memset(b, 0, sizeof(*b));
+    rbb_u32(b, 4u); /* 4 frames */
+    for (f = 0u; f < 4u; f++) {
+        /* vec[0]: root pos (raw Y = 680 -> after -578.56 = 101) */
+        rbb_i16(b, (int16_t)(f * 16u));
+        rbb_i16(b, (int16_t)(680 + (int)f * 20));
+        rbb_i16(b, 0);
+        rbb_u16(b, 0xBFF7u);
+        for (v = 1u; v < OW_MC_VECTORS_PER_FRAME; v++) {
+            int16_t ang = (v == 2u) ? (int16_t)(f * 256u) : 0;
+            rbb_i16(b, ang);
+            rbb_i16(b, (int16_t)(f * 128u));
+            rbb_i16(b, 0);
+            rbb_u16(b, 0xBFF7u);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 1: Synthetic Skeleton Extraction & .MC Evaluation
+ * --------------------------------------------------------------------------- */
+
+static void test_synthetic_skeleton_and_mc(void)
+{
+    rs_bbuf dpc_buf, mc_buf;
+    ow_dpc_skeleton skel;
+    ow_mc_motion clip;
+    float m0[OW_SKEL_MAX_BONES][16];
+    float m1[OW_SKEL_MAX_BONES][16];
+    int b, k, diff = 0;
+
+    build_synthetic_rigged_dpc(&dpc_buf);
+    build_synthetic_mc(&mc_buf);
+
+    OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(dpc_buf.data, dpc_buf.len, NULL, &skel), 0);
+    OW_ASSERT_EQ_U32(skel.root_shift, 5u);
+    OW_ASSERT(skel.bone_to_node[0] >= 0);
+    OW_ASSERT(skel.bone_to_node[1] >= 0);
+    OW_ASSERT(skel.bone_to_node[2] >= 0);
+    OW_ASSERT(skel.nodes[skel.bone_to_node[2]].mesh_count == 1u);
+    OW_ASSERT_EQ_U32(skel.nodes[skel.bone_to_node[2]].meshes[0].batch.icount, 3u);
+
+    OW_ASSERT_EQ_INT(ow_mc_parse(mc_buf.data, mc_buf.len, &clip), 0);
+    OW_ASSERT_EQ_U32(clip.frame_count, 4u);
+    /* Verify -578.56 root Y offset: (int16_t)(680 - 578.56) == 101 */
+    OW_ASSERT_EQ_INT(clip.frames[0].root_pos[1], 101);
+
+    ow_skeleton_eval_mc(&skel, &clip, 0.0f, 1, m0);
+    ow_skeleton_eval_mc(&skel, &clip, 0.066f, 1, m1);
+
+    /* Bone 0 fixer under op-12 shift 5->8 should scale by 0.125 and map Y->+Z:
+     * col0=(-0.125,0,0), col1=(0,0,0.125), col2=(0,0.125,0) */
+    OW_ASSERT(fabsf(m0[0][0] - (-0.125f)) < 0.002f);
+    OW_ASSERT(fabsf(m0[0][6] - ( 0.125f)) < 0.002f);
+    OW_ASSERT(fabsf(m0[0][9] - ( 0.125f)) < 0.002f);
+
+    /* Bone 1 Z translation at t=0: root_pos.y (101) * 0.125 == 12.625 */
+    OW_ASSERT(fabsf(m0[1][14] - 12.625f) < 0.05f);
+
+    for (b = 0; b < (int)OW_SKEL_MAX_BONES; b++) {
+        for (k = 0; k < 16; k++) {
+            OW_ASSERT(isfinite(m0[b][k]));
+            OW_ASSERT(isfinite(m1[b][k]));
+            if (fabsf(m0[b][k] - m1[b][k]) > 0.01f) diff = 1;
+        }
+    }
+    OW_ASSERT(diff == 1);
+
+    ow_mc_free(&clip);
+    ow_skeleton_free(&skel);
+    rbb_free(&dpc_buf);
+    rbb_free(&mc_buf);
+    printf("  PASS synthetic skeleton + .MC evaluation (bone0 fixer + 0.125 scale + -578.56 Y)\n");
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 2: Real GOG units.ff:scout_ma.dpc + motion.ff:mwalk1.mc
+ * --------------------------------------------------------------------------- */
+
+static void test_real_gog_scout_skeleton(void)
+{
+    const char *game_dir = getenv("OW_TEST_GAME_DIR");
+    ow_vfs *vfs = NULL;
+    ow_asset_archives arc;
+    ow_dpc_skeleton skel;
+    ow_mc_motion clip;
+    float m0[OW_SKEL_MAX_BONES][16], m1[OW_SKEL_MAX_BONES][16];
+    uint32_t total_tris = 0u, bound_bones = 0u, n, m;
+    int diff = 0;
+
+    if (game_dir == NULL || game_dir[0] == '\0') {
+        printf("  SKIP real GOG scout_ma skeleton (OW_TEST_GAME_DIR unset)\n");
+        return;
+    }
+
+    OW_ASSERT_EQ_INT(ow_vfs_mount(&vfs, game_dir, NULL), OW_VFS_OK);
+    OW_ASSERT_EQ_INT(ow_asset_archives_open(vfs, &arc), 0);
+    OW_ASSERT(arc.units_ff != NULL);
+    OW_ASSERT(arc.motion_ff != NULL);
+
+    OW_ASSERT_EQ_INT(ow_skeleton_load_ff(arc.units_ff, "scout_ma.dpc", &skel), 0);
+    OW_ASSERT_EQ_INT(skel.has_tpc, 1);
+    OW_ASSERT_EQ_U32(skel.tpc.count, 6u);
+    for (n = 1u; n < OW_SKEL_MAX_BONES; n++) {
+        if (skel.bone_to_node[n] >= 0) bound_bones++;
+    }
+    OW_ASSERT_EQ_U32(bound_bones, 15u);
+
+    for (n = 0u; n < skel.node_count; n++) {
+        for (m = 0u; m < skel.nodes[n].mesh_count; m++) {
+            total_tris += skel.nodes[n].meshes[m].batch.icount / 3u;
+        }
+    }
+    OW_ASSERT(total_tris > 40u);
+
+    OW_ASSERT_EQ_INT(ow_mc_load_ff(arc.motion_ff, "mwalk1.mc", &clip), 0);
+    OW_ASSERT_EQ_U32(clip.frame_count, 33u);
+
+    ow_skeleton_eval_mc(&skel, &clip, 0.0f, 1, m0);
+    ow_skeleton_eval_mc(&skel, &clip, 0.35f, 1, m1);
+
+    for (n = 0u; n < OW_SKEL_MAX_BONES; n++) {
+        for (m = 0u; m < 16u; m++) {
+            OW_ASSERT(isfinite(m0[n][m]));
+            OW_ASSERT(isfinite(m1[n][m]));
+            if (fabsf(m0[n][m] - m1[n][m]) > 0.05f) diff = 1;
+        }
+    }
+    OW_ASSERT(diff == 1);
+
+    printf("  PASS GOG scout_ma.dpc + mwalk1.mc: bones=%u/18 tris=%u tpc=%u\n",
+           (unsigned)bound_bones, (unsigned)total_tris, (unsigned)skel.tpc.count);
+
+    ow_mc_free(&clip);
+    ow_skeleton_free(&skel);
+    ow_asset_archives_close(&arc);
+    ow_vfs_unmount(vfs);
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 3: All 11 Shell Screen Transitions (incl. FIRST_RUN_ASSETS & ESC->PAUSE)
+ * --------------------------------------------------------------------------- */
+
+static void send_shell_key(ow_shell *sh, ow_game *game, uint8_t dik)
+{
+    ow_shell_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type     = OW_SHELL_EVT_KEY_DOWN;
+    ev.dik_code = dik;
+    (void)ow_shell_handle_event(sh, game, &ev);
+}
+
+static void test_shell_all_11_screens(void)
+{
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_shell *sh = NULL;
+    ow_shell_chat_line chat[4];
+    char jbuf[1024];
+
+    /* Start with NO game_dir configured -> must land on FIRST_RUN_ASSETS! */
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir      = NULL;
+    cfg.headless      = 0;
+    cfg.offscreen     = 1;
+    cfg.enable_audio  = 0;
+    cfg.enable_input  = 0;
+    cfg.renderer_name = "none";
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+
+    sh = ow_game_shell(game);
+    OW_ASSERT(sh != NULL);
+    OW_ASSERT_EQ_INT(ow_shell_is_active(sh), 1);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_FIRST_RUN_ASSETS);
+
+    /* 0 FIRST_RUN_ASSETS -> [5] Continue -> 1 MAIN_MENU */
+    send_shell_key(sh, game, OW_DIK_5);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+
+    /* 1 MAIN_MENU -> [1] Solo Campaign -> 2 CAMPAIGN */
+    send_shell_key(sh, game, OW_DIK_1);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_CAMPAIGN);
+
+    /* 2 CAMPAIGN -> [3] Loadout -> 3 LOADOUT */
+    send_shell_key(sh, game, OW_DIK_3);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_LOADOUT);
+
+    /* 3 LOADOUT -> cycle suit & jump to 4 BRIEFING */
+    send_shell_key(sh, game, OW_DIK_RIGHT);
+    ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_BRIEFING);
+
+    /* 4 BRIEFING -> 5 IN_GAME -> ESC opens 6 PAUSE (MUST NOT quit!) */
+    ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_IN_GAME);
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_PAUSE);
+    OW_ASSERT_EQ_INT(ow_game_should_quit(game), 0);
+
+    /* 6 PAUSE -> [3] Options -> 10 OPTIONS -> ESC returns to 6 PAUSE */
+    send_shell_key(sh, game, OW_DIK_3);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_OPTIONS);
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_PAUSE);
+
+    /* 6 PAUSE -> ESC resumes 5 IN_GAME */
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_IN_GAME);
+
+    /* 7 DEBRIEF -> [3] Main Menu -> 1 MAIN_MENU */
+    ow_shell_set_screen(sh, OW_SHELL_DEBRIEF);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_DEBRIEF);
+    send_shell_key(sh, game, OW_DIK_3);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+
+    /* 1 MAIN_MENU -> [2] Skirmish -> 8 SKIRMISH -> ESC -> MAIN_MENU */
+    send_shell_key(sh, game, OW_DIK_2);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_SKIRMISH);
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+
+    /* 1 MAIN_MENU -> [3] MP Browser -> 9 MP_BROWSER -> ESC -> MAIN_MENU */
+    send_shell_key(sh, game, OW_DIK_3);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MP_BROWSER);
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+
+    /* Chat & JSON serialization */
+    ow_shell_push_chat(sh, "Vespera", "Dropzone ready!", 0);
+    OW_ASSERT_EQ_U32(ow_shell_get_chat(sh, chat, 4u), 1u);
+    OW_ASSERT_STREQ(chat[0].sender, "Vespera");
+    OW_ASSERT_STREQ(chat[0].text, "Dropzone ready!");
+    OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 20);
+    OW_ASSERT(strstr(jbuf, "\"screen\":\"main_menu\"") != NULL);
+
+    ow_game_destroy(game);
+    printf("  PASS all 11 Shell UI screen transitions, ESC->PAUSE, chat & JSON\n");
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 4: Audio Bridge Event Draining & WebAudio JSON
+ * --------------------------------------------------------------------------- */
+
+static void test_audio_bridge_and_web_json(void)
+{
+    ow_sim sim;
+    ow_audio_bridge *bridge = NULL;
+    ow_sim_audio_event ev;
+    char json[4096];
+    int n;
+
+    ow_sim_init(&sim);
+    sim.loaded = 1;
+    snprintf(sim.mission_name, sizeof(sim.mission_name), "Mik01");
+    sim.player.pos[0] = 0; sim.player.pos[1] = 0; sim.player.pos[2] = 0;
+    sim.player.yaw_deg = 0.0f;
+
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge, NULL), 0);
+    OW_ASSERT(bridge != NULL);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, &sim, NULL), 0);
+
+    /* Push positional weapon fire (right of player -> pan > 0) & explosion & pickup & flag */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = OW_SFX_EVT_WEAPON; ev.sfx_id = -1; ev.param = OW_WEAP_PULSE_RIFLE;
+    ev.positional = 1; ev.pos[0] = 500; ev.pos[1] = 0; ev.pos[2] = 0; ev.vol_pct = 90;
+    ow_sim_push_audio_event(&sim, &ev);
+
+    ev.kind = OW_SFX_EVT_EXPLOSION; ev.param = 320; ev.pos[0] = -400; ev.pos[1] = 400;
+    ow_sim_push_audio_event(&sim, &ev);
+
+    ev.kind = OW_SFX_EVT_PICKUP; ev.param = OW_ITEM_HEALTH; ev.positional = 0;
+    ow_sim_push_audio_event(&sim, &ev);
+
+    ev.kind = OW_SFX_EVT_FLAG; ev.param = 2; ev.positional = 0;
+    ow_sim_push_audio_event(&sim, &ev);
+
+    OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
+    OW_ASSERT_EQ_U32(sim.audio_event_count, 0u);
+
+    n = ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
+    OW_ASSERT(n > 40);
+    OW_ASSERT(strstr(json, "\"kind\":\"music\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"weapon\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"explosion\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"pickup\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"flag\"") != NULL);
+    OW_ASSERT(strstr(json, "\"pan\":1.00") != NULL);
+
+    /* Second drain returns empty JSON array */
+    n = ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
+    OW_ASSERT_EQ_INT(n, 2);
+    OW_ASSERT_STREQ(json, "[]");
+
+    /* Optional real GOG oc.gry offline mixer check */
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    {
+        const char *game_dir = getenv("OW_TEST_GAME_DIR");
+        if (game_dir != NULL && game_dir[0] != '\0') {
+            ow_vfs *vfs = NULL;
+            ow_audio_config acfg;
+            ow_audio_ctx *audio = NULL;
+            float mix_buf[256 * 2];
+            double energy = 0.0;
+            size_t k;
+
+            OW_ASSERT_EQ_INT(ow_vfs_mount(&vfs, game_dir, NULL), OW_VFS_OK);
+            ow_audio_config_defaults(&acfg);
+            acfg.vfs         = vfs;
+            acfg.open_device = 0;
+            OW_ASSERT_EQ_INT(ow_audio_create(&audio, &acfg), 0);
+            OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, &sim, audio), 0);
+
+            memset(&ev, 0, sizeof(ev));
+            ev.kind = OW_SFX_EVT_WEAPON; ev.sfx_id = -1; ev.param = OW_WEAP_PULSE_RIFLE;
+            ev.positional = 0; ev.vol_pct = 99;
+            ow_sim_push_audio_event(&sim, &ev);
+            OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, audio, 33u), 1);
+
+            ow_audio_mix_frames(audio, mix_buf, 256u);
+            for (k = 0u; k < 512u; k++) energy += fabs((double)mix_buf[k]);
+            OW_ASSERT(energy > 0.001);
+
+            ow_audio_destroy(audio);
+            ow_vfs_unmount(vfs);
+            printf("  PASS GOG oc.gry offline 3D SFX mix energy=%.4f\n", energy);
+        }
+    }
+#endif
+
+    ow_audio_bridge_shutdown(bridge);
+    ow_sim_destroy(&sim);
+    printf("  PASS audio bridge sync + WebAudio JSON drain\n");
+}
+
+/* ---------------------------------------------------------------------------
+ * Test 5: Offscreen GL3 Mik01 Animated Units + Switches + HUD Across 3 Visual Modes
+ * --------------------------------------------------------------------------- */
+
+static void test_offscreen_gl3_mik01_all_modes(void)
+{
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    const char *game_dir = getenv("OW_TEST_GAME_DIR");
+    const char *cap_dir  = getenv("OW_CAPTURE_DIR");
+    int temp_caps = 0;
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    char p_sw[512], p_d3d[512], p_enh[512], p_menu[512];
+    ow_capture_receipt r_sw, r_d3d, r_enh, r_menu;
+    ow_sim *sim;
+    ow_sim_fx_event fx;
+
+    if (game_dir == NULL || game_dir[0] == '\0') {
+        printf("  SKIP offscreen GL3 Mik01 render (OW_TEST_GAME_DIR unset)\n");
+        return;
+    }
+    if (cap_dir == NULL || cap_dir[0] == '\0') {
+        cap_dir   = "/tmp";
+        temp_caps = 1;
+    } else {
+        (void)ow_rs_mkdir(cap_dir);
+    }
+
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir      = game_dir;
+    cfg.headless      = 0;
+    cfg.offscreen     = 1;
+    cfg.enable_audio  = 0;
+    cfg.enable_input  = 0;
+    cfg.renderer_name = "gl3";
+    cfg.visual_mode   = OW_VMODE_CLASSIC_D3D;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 42u), 0);
+
+    sim = ow_game_sim(game);
+    /* Inject active projectile, explosion FX, CTF flag, and chat to exercise full pipeline */
+    sim->projectiles[0].active    = 1;
+    sim->projectiles[0].weapon_id = OW_WEAP_PLASMA_CANNON;
+    sim->projectiles[0].pos[0]    = sim->player.pos[0] + 220;
+    sim->projectiles[0].pos[1]    = sim->player.pos[1] - 320;
+    sim->projectiles[0].pos[2]    = sim->player.pos[2] + 90;
+    sim->projectiles[0].vel[0]    = 1200.0f;
+    sim->projectiles[0].vel[1]    = -1200.0f;
+    sim->projectiles[0].ttl_ms    = 1000;
+
+    memset(&fx, 0, sizeof(fx));
+    fx.kind   = OW_FX_EVT_EXPLOSION;
+    fx.pos[0] = sim->player.pos[0] - 260;
+    fx.pos[1] = sim->player.pos[1] - 360;
+    fx.pos[2] = sim->player.pos[2] + 100;
+    fx.radius = 180.0f;
+    fx.ttl_ms = 600u;
+    fx.rgba[0] = 255u; fx.rgba[1] = 156u; fx.rgba[2] = 48u; fx.rgba[3] = 235u;
+    ow_sim_push_fx_event(sim, &fx);
+
+    if (ow_game_shell(game) != NULL) {
+        ow_shell_push_chat(ow_game_shell(game), "Vespera", "Stage 2 render check", 0);
+    }
+
+    (void)ow_game_step(game, 33u);
+
+    snprintf(p_sw,   sizeof(p_sw),   "%s/s2_mik01_sw.png",   cap_dir);
+    snprintf(p_d3d,  sizeof(p_d3d),  "%s/s2_mik01_d3d.png",  cap_dir);
+    snprintf(p_enh,  sizeof(p_enh),  "%s/s2_mik01_enh.png",  cap_dir);
+    snprintf(p_menu, sizeof(p_menu), "%s/s2_shell_menu.png", cap_dir);
+
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw,  OW_VMODE_CLASSIC_SW,  0, 0, &r_sw),  0);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &r_d3d), 0);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED,    0, 0, &r_enh), 0);
+
+    OW_ASSERT_EQ_INT(r_sw.width, 640);
+    OW_ASSERT_EQ_INT(r_sw.height, 480);
+    OW_ASSERT_EQ_INT(r_enh.width, 1280);
+    OW_ASSERT_EQ_INT(r_enh.height, 720);
+    OW_ASSERT(r_sw.non_black_pct > 15.0f);
+    OW_ASSERT(r_d3d.non_black_pct > 15.0f);
+    OW_ASSERT(r_enh.non_black_pct > 15.0f);
+    OW_ASSERT(strcmp(r_sw.sha256_hex, r_d3d.sha256_hex) != 0);
+    OW_ASSERT(strcmp(r_d3d.sha256_hex, r_enh.sha256_hex) != 0);
+
+    /* Exercise dynamic switch destruction & Shell MAIN_MENU capture */
+    if (sim->has_dpc && sim->dpc.switch_count > 0u) {
+        sim->dpc.switches[0].destroyed = 1;
+        sim->dpc.switches[0].state     = 1u;
+    }
+    if (ow_game_shell(game) != NULL) {
+        ow_shell_set_screen(ow_game_shell(game), OW_SHELL_MAIN_MENU);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_CLASSIC_D3D, 0, 0, &r_menu), 0);
+        OW_ASSERT(r_menu.non_black_pct > 25.0f);
+        OW_ASSERT(strcmp(r_menu.sha256_hex, r_d3d.sha256_hex) != 0);
+    }
+
+    printf("  PASS GL3 Mik01 3-mode + Shell captures: sw=%.1f%% d3d=%.1f%% enh=%.1f%% menu=%.1f%%\n",
+           (double)r_sw.non_black_pct, (double)r_d3d.non_black_pct,
+           (double)r_enh.non_black_pct, (double)r_menu.non_black_pct);
+
+    ow_game_destroy(game);
+    if (temp_caps) {
+        (void)remove(p_sw);
+        (void)remove(p_d3d);
+        (void)remove(p_enh);
+        (void)remove(p_menu);
+    }
+#else
+    printf("  SKIP offscreen GL3 Mik01 render (renderer disabled)\n");
+#endif
+}
+
+int main(void)
+{
+    OW_RUN_TEST(test_synthetic_skeleton_and_mc);
+    OW_RUN_TEST(test_real_gog_scout_skeleton);
+    OW_RUN_TEST(test_shell_all_11_screens);
+    OW_RUN_TEST(test_audio_bridge_and_web_json);
+    OW_RUN_TEST(test_offscreen_gl3_mik01_all_modes);
+    OW_TEST_FINISH("phase4_render_shell");
+}
