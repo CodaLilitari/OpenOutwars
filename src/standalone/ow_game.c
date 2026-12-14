@@ -1309,24 +1309,8 @@ struct ow_render_scene *ow_game_render_scene(ow_game *game)
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-static int compute_file_sha256(const char *path, char out_hex[OW_SHA256_HEX_SIZE])
-{
-    FILE *fp = fopen(path, "rb");
-    ow_sha256_ctx ctx;
-    uint8_t buf[4096];
-    uint8_t digest[OW_SHA256_DIGEST_SIZE];
-    size_t n;
-
-    if (fp == NULL) return -1;
-    ow_sha256_init(&ctx);
-    while ((n = fread(buf, 1u, sizeof(buf), fp)) > 0u) {
-        ow_sha256_update(&ctx, buf, n);
-    }
-    fclose(fp);
-    ow_sha256_final(&ctx, digest);
-    ow_sha256_to_hex(digest, out_hex);
-    return 0;
-}
+/* SHA-256 is computed directly from the in-memory encoded PNG buffer inside
+ * ow_png_write_rgba_atomic() to eliminate post-write path re-open TOCTOU races. */
 #endif
 
 int ow_game_capture_frame(ow_game *game, const char *out_png,
@@ -1398,13 +1382,13 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
         }
     }
 
-    if (ow_png_write_rgba(out_png, (uint32_t)w, (uint32_t)h, rgba) != 0) {
+    if (ow_png_write_rgba_atomic(out_png, (uint32_t)w, (uint32_t)h, rgba,
+                                 (out_receipt != NULL) ? out_receipt->sha256_hex : NULL) != 0) {
         goto restore;
     }
 
     if (out_receipt != NULL) {
         copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
-        (void)compute_file_sha256(out_png, out_receipt->sha256_hex);
         out_receipt->width         = w;
         out_receipt->height        = h;
         out_receipt->visual_mode   = target_mode;

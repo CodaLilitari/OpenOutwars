@@ -1,12 +1,29 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "standalone/ow_formats.h"
 
 #include "renderer/ow_visual_mode.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 /* ---------------------------------------------------------------------------
  * Portable Little-Endian & Fixed-Point Helpers (strict C11, 64-bit clean)
@@ -40,7 +57,18 @@ static float rd_f32(const uint8_t *p)
     uint32_t bits = rd_le32(p);
     float f = 0.0f;
     memcpy(&f, &bits, sizeof(f));
+    if (!isfinite(f)) {
+        return 0.0f;
+    }
     return f;
+}
+
+static int32_t scale_i32_x32_clamp(int32_t v)
+{
+    int64_t scaled = (int64_t)v * 32;
+    if (scaled > (int64_t)INT32_MAX) return INT32_MAX;
+    if (scaled < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)scaled;
 }
 
 /* Well-defined arithmetic right shift for signed 32-bit values in C11. */
@@ -465,9 +493,9 @@ int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
             np->file_pos[0]       = v[0];
             np->file_pos[1]       = v[1];
             np->file_pos[2]       = v[2];
-            np->world_pos[0]      = v[0] * 32;
-            np->world_pos[1]      = v[1] * 32;
-            np->world_pos[2]      = v[2] * 32;
+            np->world_pos[0]      = scale_i32_x32_clamp(v[0]);
+            np->world_pos[1]      = scale_i32_x32_clamp(v[1]);
+            np->world_pos[2]      = scale_i32_x32_clamp(v[2]);
             np->acceptance_radius = v[3];
             np->deviation_radius  = v[4];
             np->flags             = fl;
@@ -495,7 +523,7 @@ int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
             obj->type_id = tid;
             for (j = 0; j < 3; j++) {
                 obj->file_pos[j]  = pos[j];
-                obj->world_pos[j] = pos[j] * 32;
+                obj->world_pos[j] = scale_i32_x32_clamp(pos[j]);
                 obj->angles[j]    = ang[j];
             }
         }
@@ -537,7 +565,7 @@ int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
             dst->flags           = uflags;
             for (j = 0; j < 3; j++) {
                 dst->file_pos[j]  = upos[j];
-                dst->world_pos[j] = upos[j] * 32;
+                dst->world_pos[j] = scale_i32_x32_clamp(upos[j]);
                 dst->angles[j]    = uang[j];
             }
         }
@@ -576,9 +604,9 @@ int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
             pk->file_pos[0]     = v[3];
             pk->file_pos[1]     = v[4];
             pk->file_pos[2]     = v[5];
-            pk->world_pos[0]    = v[3] * 32;
-            pk->world_pos[1]    = v[4] * 32;
-            pk->world_pos[2]    = v[5] * 32;
+            pk->world_pos[0]    = scale_i32_x32_clamp(v[3]);
+            pk->world_pos[1]    = scale_i32_x32_clamp(v[4]);
+            pk->world_pos[2]    = scale_i32_x32_clamp(v[5]);
         }
     }
 
@@ -606,40 +634,87 @@ int ow_mis_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_mis_mission *out
 
 int ow_mis_load_file(const char *os_path, ow_mis_mission *out)
 {
-    FILE *fp;
-    long flen;
-    uint8_t *buf;
+    uint8_t *buf = NULL;
+    size_t flen = 0u;
     int rc;
 
-    if (os_path == NULL || out == NULL) {
+    if (os_path == NULL || os_path[0] == '\0' || out == NULL) {
         return -1;
     }
-    fp = fopen(os_path, "rb");
-    if (fp == NULL) {
-        return -1;
+
+#if defined(_WIN32)
+    {
+        HANDLE h = CreateFileA(os_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER fsz;
+        size_t off = 0u;
+        if (h == INVALID_HANDLE_VALUE) {
+            return -1;
+        }
+        if (GetFileType(h) != FILE_TYPE_DISK || !GetFileSizeEx(h, &fsz) ||
+            fsz.QuadPart <= 0 || fsz.QuadPart > (LONGLONG)(4 * 1024 * 1024)) {
+            CloseHandle(h);
+            return -1;
+        }
+        flen = (size_t)fsz.QuadPart;
+        buf = (uint8_t *)malloc(flen);
+        if (buf == NULL) {
+            CloseHandle(h);
+            return -1;
+        }
+        while (off < flen) {
+            DWORD chunk = (flen - off > 65536u) ? 65536u : (DWORD)(flen - off);
+            DWORD nr = 0u;
+            if (!ReadFile(h, buf + off, chunk, &nr, NULL) || nr == 0u) {
+                free(buf);
+                CloseHandle(h);
+                return -1;
+            }
+            off += (size_t)nr;
+        }
+        CloseHandle(h);
     }
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
-        return -1;
+#else
+    {
+        /* Open with O_NONBLOCK and verify S_ISREG via fstat before reading so
+         * FIFOs, named pipes, and device nodes cannot deadlock the caller. */
+        int fd = open(os_path, O_RDONLY | O_NONBLOCK);
+        struct stat st;
+        size_t off = 0u;
+        if (fd < 0) {
+            return -1;
+        }
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size <= 0 || st.st_size > (off_t)(4 * 1024 * 1024)) {
+            (void)close(fd);
+            return -1;
+        }
+        flen = (size_t)st.st_size;
+        buf = (uint8_t *)malloc(flen);
+        if (buf == NULL) {
+            (void)close(fd);
+            return -1;
+        }
+        while (off < flen) {
+            ssize_t nr = read(fd, buf + off, flen - off);
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                free(buf);
+                (void)close(fd);
+                return -1;
+            }
+            if (nr == 0) {
+                free(buf);
+                (void)close(fd);
+                return -1;
+            }
+            off += (size_t)nr;
+        }
+        (void)close(fd);
     }
-    flen = ftell(fp);
-    if (flen <= 0 || flen > (4 * 1024 * 1024)) {
-        fclose(fp);
-        return -1;
-    }
-    rewind(fp);
-    buf = (uint8_t *)malloc((size_t)flen);
-    if (buf == NULL) {
-        fclose(fp);
-        return -1;
-    }
-    if (fread(buf, 1u, (size_t)flen, fp) != (size_t)flen) {
-        free(buf);
-        fclose(fp);
-        return -1;
-    }
-    fclose(fp);
-    rc = ow_mis_parse(buf, (size_t)flen, out);
+#endif
+
+    rc = ow_mis_parse(buf, flen, out);
     free(buf);
     return rc;
 }

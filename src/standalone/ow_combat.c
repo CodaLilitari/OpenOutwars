@@ -286,7 +286,8 @@ static uint32_t combat_resolve_actions(const ow_sim_input *in)
     return acts;
 }
 
-/* Retail .MIS loadout index -> weapon ID mapper (0x4729B4) */
+/* Retail .MIS loadout index -> weapon ID mapper (0x4729B4).
+ * Out-of-range indices MUST return -1 (never fall through to top-tier weapons). */
 static int32_t combat_map_rifle_weapon(int32_t idx)
 {
     switch (idx) {
@@ -294,7 +295,8 @@ static int32_t combat_map_rifle_weapon(int32_t idx)
     case 0:  return OW_WEAP_AUTO_RIFLE;     /* 1 */
     case 1:  return OW_WEAP_FLAMETHROWER;   /* 16 */
     case 2:  return OW_WEAP_FLECHETTE;      /* 4 */
-    default: return OW_WEAP_PLASMA_CANNON;  /* 17 */
+    case 3:  return OW_WEAP_PLASMA_CANNON;  /* 17 */
+    default: return -1;
     }
 }
 
@@ -310,16 +312,20 @@ static int32_t combat_map_heavy_weapon(int32_t idx)
     case 5:  return OW_WEAP_SWARM_MISSILE;   /* 13 */
     case 6:  return OW_WEAP_CLUSTER_GRENADE; /* 11 */
     case 7:  return OW_WEAP_ANTI_JUMP;       /* 12 */
-    default: return OW_WEAP_DESIGNATOR;      /* 14 */
+    case 8:  return OW_WEAP_DESIGNATOR;      /* 14 */
+    default: return -1;
     }
 }
 
 static int32_t combat_map_mine_weapon(int32_t idx)
 {
-    if (idx == -1) return -1;
-    if (idx <= 0)  return OW_WEAP_TIMED_MINE;  /* 6 */
-    if (idx == 1)  return OW_WEAP_PROX_MINE;   /* 7 */
-    return OW_WEAP_REMOTE_MINE;                /* 9 */
+    switch (idx) {
+    case -1: return -1;
+    case 0:  return OW_WEAP_TIMED_MINE;   /* 6 */
+    case 1:  return OW_WEAP_PROX_MINE;    /* 7 */
+    case 2:  return OW_WEAP_REMOTE_MINE;  /* 9 */
+    default: return -1;
+    }
 }
 
 static int combat_in_volume(const ow_sim *sim, uint16_t special_id, const int32_t pos[3])

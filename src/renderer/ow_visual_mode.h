@@ -86,6 +86,9 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
     out->detail_level = detail_level;
     for (i = 0; i < 3; i++) {
         float p = (raw_fog_power != NULL) ? raw_fog_power[i] : 1.0f;
+        if (!isfinite(p)) {
+            p = 1.0f;
+        }
         if (p > 1.0f) {
             p = 1.0f;
         }
@@ -98,6 +101,12 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
         out->sw_fog_factor[i] = 2.0f / p;
     }
 
+    if (!isfinite(raw_fog_range) || raw_fog_range < 0.0f) {
+        raw_fog_range = 0.0f;
+    }
+    if (!isfinite(raw_clip_range) || raw_clip_range < 0.0f) {
+        raw_clip_range = 0.0f;
+    }
     out->fog_range  = raw_fog_range * scale;
     out->clip_range = floorf(raw_clip_range * scale);
     if (out->clip_range < 1.0f) {

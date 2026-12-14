@@ -81,6 +81,13 @@ int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height, const u
     return -1;
 }
 
+int ow_png_write_rgba_atomic(const char *path, uint32_t width, uint32_t height,
+                             const uint8_t *rgba, char out_sha256_hex[OW_SHA256_HEX_SIZE])
+{
+    (void)path; (void)width; (void)height; (void)rgba; (void)out_sha256_hex;
+    return -1;
+}
+
 int ow_png_read_rgba(const char *path, uint8_t **out_rgba, uint32_t *out_width, uint32_t *out_height)
 {
     (void)path; (void)out_rgba; (void)out_width; (void)out_height;

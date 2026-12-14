@@ -17,6 +17,17 @@
   const MAX_MIS_BYTES = 256 * 1024;
   const MIS_HDR_V18 = '\x14Mission Builder v1.8';
   const MIS_HDR_V19 = '\x14Mission Builder v1.9';
+  const STOCK_RETAIL_MISSIONS = new Set([
+    'anub1m.mis', 'anub2m.mis', 'anub3m.mis', 'dead1m.mis', 'dead2m.mis',
+    'mikhal1m.mis', 'oasis1m.mis', 'oasis6m.mis', 'rag2m.mis', 'rag3m.mis', 'rag4m.mis',
+    'anub01.mis', 'anub02.mis', 'anub03.mis', 'anub04.mis', 'anub05.mis',
+    'dead01.mis', 'dead02.mis', 'dead03.mis', 'dead04.mis', 'ia01.mis',
+    'jug01.mis', 'jug02.mis', 'jug03.mis', 'mik01.mis',
+    'oasis1.mis', 'oasis2.mis', 'oasis3.mis', 'oasis4.mis',
+    'oasis5.mis', 'oasis6.mis', 'oasis7.mis',
+    'rag01.mis', 'rag02.mis', 'rag03.mis', 'rag04.mis', 'rag05.mis', 'rag06.mis'
+  ]);
+  const DOS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
   let appRef = null;
   let modRef = null;
@@ -48,11 +59,15 @@
     const base = String(rawName || '').trim();
     if (!base || base.length > 120) return null;
     if (base.startsWith('.') || base.includes('/') || base.includes('\\') ||
-        base.includes('..') || base.includes(':') || /[\x00-\x1f\x7f*?"<>|]/.test(base)) {
+        base.includes('..') || base.includes(':') || /[\x00-\x20\x7f*?"<>|%#&;'@]/.test(base)) {
       return null;
     }
     const clean = base.toLowerCase().endsWith('.mis') ? base : (base + '.mis');
-    if (clean.length < 5) return null;
+    if (clean.length < 5 || clean.length > 120) return null;
+    const firstDot = clean.indexOf('.');
+    const stem = (firstDot >= 0 ? clean.slice(0, firstDot) : clean).replace(/[ .]+$/, '');
+    if (!stem || DOS_RESERVED_RE.test(stem)) return null;
+    if (STOCK_RETAIL_MISSIONS.has(clean.toLowerCase())) return null;
     return clean;
   }
 
@@ -64,7 +79,85 @@
     for (let i = 0; i < 21; i++) {
       hdr += String.fromCharCode(u8[i]);
     }
-    return hdr === MIS_HDR_V18 || hdr === MIS_HDR_V19;
+    let isV19 = false;
+    if (hdr === MIS_HDR_V19) isV19 = true;
+    else if (hdr !== MIS_HDR_V18) return false;
+
+    /* Structural validation matching ow_mis_parse (src/standalone/ow_formats.c) */
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let pos = 21;
+    const take = (n) => {
+      if (n < 0 || pos + n > u8.length) return false;
+      pos += n;
+      return true;
+    };
+    const skipPstr = () => {
+      if (pos + 1 > u8.length) return false;
+      const n = u8[pos++];
+      return take(n);
+    };
+    const readI32 = () => {
+      if (pos + 4 > u8.length) return null;
+      const v = dv.getInt32(pos, true);
+      pos += 4;
+      return v;
+    };
+
+    if (!skipPstr() || !take(4) || !skipPstr() || !take(49) || !skipPstr() || !take(18)) return false;
+
+    let cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 10000) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(2)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 10000) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(2)) return false; }
+
+    if (!take(112) || !skipPstr()) return false;
+    if (isV19) {
+      for (let i = 1; i < 4; i++) { if (!skipPstr()) return false; }
+      if (!take(32)) return false;
+    }
+    if (!take(16) || !skipPstr() || !take(12)) return false;
+    for (let i = 0; i < 5; i++) { if (!skipPstr()) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 256) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(4)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 256) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(4)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 256) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(20)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 1000) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(24)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 1000) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !take(21)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 1000) return false;
+    for (let i = 0; i < cnt; i++) { if (!skipPstr() || !skipPstr() || !take(34)) return false; }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 1000) return false;
+    for (let i = 0; i < cnt; i++) {
+      if (!skipPstr() || !take(8) || !skipPstr() || !take(43)) return false;
+      const norders = readI32();
+      if (norders === null || norders < 0 || norders > 64) return false;
+      if (!take(norders * 48)) return false;
+    }
+
+    cnt = readI32();
+    if (cnt === null || cnt < 0 || cnt > 256) return false;
+    if (!take(cnt * 24)) return false;
+    return true;
   }
 
   async function sha256Hex(uint8) {
@@ -100,7 +193,7 @@
   async function fetchRooms(lobbyUrl) {
     const base = trimTrailingSlashes(lobbyUrl || currentLobbyUrl);
     if (!base) throw new Error('Dropzone URL is required');
-    const resp = await fetch(base + '/api/v1/rooms');
+    const resp = await fetch(base + '/api/v1/rooms', { redirect: 'error' });
     if (!resp.ok) throw new Error('GET /api/v1/rooms failed: HTTP ' + resp.status);
     const data = await resp.json();
     return Array.isArray(data.rooms) ? data.rooms : [];
@@ -110,7 +203,7 @@
     const base = trimTrailingSlashes(lobbyUrl || currentLobbyUrl);
     if (!base) throw new Error('Dropzone URL is required');
     const q = roomId ? ('?room=' + encodeURIComponent(roomId)) : '';
-    const resp = await fetch(base + '/api/v1/games' + q);
+    const resp = await fetch(base + '/api/v1/games' + q, { redirect: 'error' });
     if (!resp.ok) throw new Error('GET /api/v1/games failed: HTTP ' + resp.status);
     const data = await resp.json();
     cachedGames = Array.isArray(data.games) ? data.games : [];
@@ -120,26 +213,45 @@
   async function fetchMissions(lobbyUrl) {
     const base = trimTrailingSlashes(lobbyUrl || currentLobbyUrl);
     if (!base) throw new Error('Dropzone URL is required');
-    const resp = await fetch(base + '/api/v1/missions');
+    const resp = await fetch(base + '/api/v1/missions', { redirect: 'error' });
     if (!resp.ok) throw new Error('GET /api/v1/missions failed: HTTP ' + resp.status);
     const data = await resp.json();
     cachedMissions = Array.isArray(data.missions) ? data.missions : [];
     return cachedMissions;
   }
 
-  async function fetchAndMountMission(lobbyUrl, missionName, autoLoad) {
+  async function fetchAndMountMission(lobbyUrl, missionName, autoLoad, expectedSha256) {
     const base = trimTrailingSlashes(lobbyUrl || currentLobbyUrl);
     const clean = sanitizeMisFilename(missionName);
     if (!base) throw new Error('Dropzone URL is required');
-    if (!clean) throw new Error('Invalid custom mission filename: ' + missionName);
+    if (!clean) throw new Error('Invalid or forbidden custom mission filename: ' + missionName);
     if (!modRef || !modRef.FS) throw new Error('WASM module not ready');
 
-    const url = base + '/mission/' + encodeURIComponent(clean);
-    const resp = await fetch(url);
+    let baseUrl;
+    try {
+      baseUrl = new URL(base);
+    } catch (e) {
+      throw new Error('Invalid Dropzone URL: ' + base);
+    }
+    if ((baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') ||
+        baseUrl.username || baseUrl.password) {
+      throw new Error('Dropzone URL must be http(s) without credentials');
+    }
+
+    const url = baseUrl.origin + '/mission/' + encodeURIComponent(clean);
+    const resp = await fetch(url, { redirect: 'error' });
     if (!resp.ok) throw new Error('GET /mission/' + clean + ' failed: HTTP ' + resp.status);
     const buf = new Uint8Array(await resp.arrayBuffer());
     if (!validateMisBytes(buf)) {
-      throw new Error('Downloaded mission failed Outwars .MIS v1.8/v1.9 header validation');
+      throw new Error('Downloaded mission failed Outwars .MIS v1.8/v1.9 structural validation');
+    }
+
+    const digest = await sha256Hex(buf);
+    const wantSha = String(expectedSha256 || resp.headers.get('x-mission-sha256') || '').trim().toLowerCase();
+    if (wantSha) {
+      if (!/^[0-9a-f]{64}$/.test(wantSha) || !digest || digest !== wantSha) {
+        throw new Error('Downloaded mission SHA-256 mismatch (expected ' + wantSha + ', got ' + digest + ')');
+      }
     }
 
     const relPath = 'netmisn/' + clean;
@@ -152,7 +264,6 @@
     }
 
     const memfsPath = '/game/' + relPath;
-    const digest = await sha256Hex(buf);
     if (autoLoad && appRef && appRef.isEngineReady && appRef.isEngineReady() &&
         typeof modRef.ccall === 'function') {
       const stem = clean.replace(/\.mis$/i, '');
@@ -173,6 +284,7 @@
     const lobbyBase = trimTrailingSlashes(options.lobbyUrl || currentLobbyUrl);
     let signalUrl = '';
     let customMisName = '';
+    let customMisSha = '';
 
     if (typeof gameOrUrl === 'string') {
       signalUrl = gameOrUrl.trim();
@@ -180,13 +292,16 @@
       signalUrl = String(gameOrUrl.signal_url || '').trim();
       if (gameOrUrl.custom_mission && gameOrUrl.custom_mission.name) {
         customMisName = String(gameOrUrl.custom_mission.name);
+        if (gameOrUrl.custom_mission.sha256) {
+          customMisSha = String(gameOrUrl.custom_mission.sha256);
+        }
       }
     }
     if (!signalUrl) throw new Error('Missing game signal_url');
 
     if (customMisName && lobbyBase) {
       try {
-        await fetchAndMountMission(lobbyBase, customMisName, true);
+        await fetchAndMountMission(lobbyBase, customMisName, true, customMisSha);
       } catch (err) {
         setStatusText('Custom mission fetch warning: ' + err.message);
       }
@@ -356,7 +471,7 @@
       btn.className = 'ow-btn ow-btn-secondary';
       btn.textContent = 'Fetch .MIS';
       btn.addEventListener('click', () => {
-        fetchAndMountMission(currentLobbyUrl, m.name, true)
+        fetchAndMountMission(currentLobbyUrl, m.name, true, m.sha256 || '')
           .catch((err) => setStatusText('Fetch error: ' + err.message));
       });
 

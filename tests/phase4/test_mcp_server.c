@@ -13,6 +13,8 @@
  */
 
 #include "standalone/ow_mcp_server.h"
+#include "renderer/ow_tex_cache.h"
+#include "vfs/ow_vfs.h"
 
 #include "../phase3/ow_test.h"
 
@@ -490,9 +492,314 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     ow_mcp_server_destroy(srv);
 }
 
+static void test_mcp_security_hardening_regressions(void)
+{
+    const char *tmp_base = getenv("OW_TEST_TEMP_DIR");
+    const char *orig_cap = getenv("OW_CAPTURE_DIR");
+    char saved_cap[512] = "";
+    char base_dir[512];
+    char mis_path[600];
+    char req[4096];
+    char resp[65536];
+    ow_mcp_server *srv;
+
+    if (orig_cap != NULL) {
+        snprintf(saved_cap, sizeof(saved_cap), "%s", orig_cap);
+    }
+    if (tmp_base == NULL || tmp_base[0] == '\0') {
+        tmp_base = "/tmp";
+    }
+    (void)ow_mcp_mkdir(tmp_base);
+    snprintf(base_dir, sizeof(base_dir), "%s/mcp_sec_audit", tmp_base);
+    (void)ow_mcp_mkdir(base_dir);
+    snprintf(mis_path, sizeof(mis_path), "%s/sec_synth.mis", base_dir);
+    write_synthetic_mis_file(mis_path);
+
+    srv = ow_mcp_server_create(NULL);
+    OW_ASSERT(srv != NULL);
+
+    /* 1. load_mission MUST force headless=true even if caller passes headless=false */
+    {
+        char esc_mis[1024];
+        json_escape_str(mis_path, esc_mis, sizeof(esc_mis));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"load_mission\",\"arguments\":{"
+                 "\"mission_name\":\"sec_synth\",\"mission_file\":\"%s\",\"seed\":1,\"headless\":false}}}",
+                 esc_mis);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
+        OW_ASSERT(strstr(resp, "\"headless\":true") != NULL);
+    }
+
+#if !defined(_WIN32)
+    /* 2. When OW_CAPTURE_DIR is unset, capture_frame MUST enforce a per-UID 0700
+     *    default temp sandbox: reject paths outside it, reject pre-existing 0777 /
+     *    group-accessible / symlink squatted sandbox dirs, and accept a clean 0700 dir. */
+    {
+        const char *orig_tmpdir = getenv("TMPDIR");
+        char saved_tmpdir[512] = "";
+        char isolated_tmp[600], uid_sandbox[680], squat_target[640];
+        char outside_png[600], inside_png[740], esc_path[1536];
+        struct stat st;
+
+        if (orig_tmpdir != NULL) {
+            snprintf(saved_tmpdir, sizeof(saved_tmpdir), "%s", orig_tmpdir);
+        }
+        (void)unsetenv("OW_CAPTURE_DIR");
+
+        snprintf(isolated_tmp, sizeof(isolated_tmp), "%s/isolated_tmpdir", base_dir);
+        snprintf(uid_sandbox, sizeof(uid_sandbox), "%s/openoutwars-mcp-captures-%lu",
+                 isolated_tmp, (unsigned long)geteuid());
+        snprintf(squat_target, sizeof(squat_target), "%s/squat_real_dir", isolated_tmp);
+        snprintf(inside_png, sizeof(inside_png), "%s/shot.png", uid_sandbox);
+        (void)ow_mcp_mkdir(isolated_tmp);
+        (void)setenv("TMPDIR", isolated_tmp, 1);
+
+        /* 2a. Pre-existing 0777 default sandbox dir MUST be rejected (multi-user /tmp squat) */
+        (void)unlink(uid_sandbox);
+        (void)rmdir(uid_sandbox);
+        OW_ASSERT_EQ_INT(mkdir(uid_sandbox, 0777), 0);
+        OW_ASSERT_EQ_INT(chmod(uid_sandbox, 0777), 0);
+        (void)remove(inside_png);
+        json_escape_str(inside_png, esc_path, sizeof(esc_path));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":1021,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s\",\"visual_mode\":\"__probe_invalid__\"}}}",
+                 esc_path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "default capture sandbox") != NULL);
+        OW_ASSERT(strstr(resp, "invalid visual_mode") == NULL);
+        OW_ASSERT(fopen(inside_png, "rb") == NULL);
+
+        /* 2b. Group-readable 0750 default sandbox dir MUST also be rejected */
+        OW_ASSERT_EQ_INT(chmod(uid_sandbox, 0750), 0);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "default capture sandbox") != NULL);
+        OW_ASSERT(strstr(resp, "invalid visual_mode") == NULL);
+
+        /* 2c. Pre-existing symlink at UID sandbox path MUST be rejected */
+        OW_ASSERT_EQ_INT(rmdir(uid_sandbox), 0);
+        (void)mkdir(squat_target, 0700);
+        OW_ASSERT_EQ_INT(symlink(squat_target, uid_sandbox), 0);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "default capture sandbox") != NULL);
+        OW_ASSERT(strstr(resp, "invalid visual_mode") == NULL);
+        OW_ASSERT_EQ_INT(unlink(uid_sandbox), 0);
+        OW_ASSERT_EQ_INT(rmdir(squat_target), 0);
+
+        /* 2d. Arbitrary path outside default sandbox MUST be rejected (and sandbox created 0700) */
+        snprintf(outside_png, sizeof(outside_png), "%s/outside_default_sandbox.png", base_dir);
+        (void)remove(outside_png);
+        json_escape_str(outside_png, esc_path, sizeof(esc_path));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{\"out_png\":\"%s\"}}}",
+                 esc_path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "sandbox") != NULL);
+        OW_ASSERT(fopen(outside_png, "rb") == NULL);
+        OW_ASSERT_EQ_INT(lstat(uid_sandbox, &st), 0);
+        OW_ASSERT(S_ISDIR(st.st_mode));
+        OW_ASSERT_EQ_INT((int)st.st_uid, (int)geteuid());
+        OW_ASSERT_EQ_INT((int)(st.st_mode & 0077), 0);
+
+        /* 2e. Path inside clean UID-scoped 0700 default sandbox passes path validation */
+        json_escape_str(inside_png, esc_path, sizeof(esc_path));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":1022,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s\",\"visual_mode\":\"__probe_invalid__\"}}}",
+                 esc_path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "invalid visual_mode") != NULL);
+
+        (void)rmdir(uid_sandbox);
+        (void)rmdir(isolated_tmp);
+        if (saved_tmpdir[0] != '\0') {
+            (void)setenv("TMPDIR", saved_tmpdir, 1);
+        } else {
+            (void)unsetenv("TMPDIR");
+        }
+    }
+
+    /* 3. Ancestor .git worktree walk blocks capture inside ANY git repo or worktree
+     *    (both .git file worktree pointers AND .git directories), even if OW_CAPTURE_DIR points inside! */
+    {
+        char wt_root[600], wt_git[640], wt_docs[640], wt_png[700], esc_png[1024];
+        FILE *gf;
+        snprintf(wt_root, sizeof(wt_root), "%s/fake_git_worktree", base_dir);
+        snprintf(wt_git,  sizeof(wt_git),  "%s/.git", wt_root);
+        snprintf(wt_docs, sizeof(wt_docs), "%s/docs", wt_root);
+        snprintf(wt_png,  sizeof(wt_png),  "%s/shot.png", wt_docs);
+        (void)ow_mcp_mkdir(wt_root);
+        (void)ow_mcp_mkdir(wt_docs);
+        gf = fopen(wt_git, "wb");
+        OW_ASSERT(gf != NULL);
+        fputs("gitdir: /nonexistent/.git/worktrees/test\n", gf);
+        fclose(gf);
+
+        (void)setenv("OW_CAPTURE_DIR", wt_docs, 1);
+        json_escape_str(wt_png, esc_png, sizeof(esc_png));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{\"out_png\":\"%s\"}}}",
+                 esc_png);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "git worktree") != NULL);
+        OW_ASSERT(fopen(wt_png, "rb") == NULL);
+
+        (void)remove(wt_git);
+        (void)rmdir(wt_docs);
+        (void)rmdir(wt_root);
+    }
+
+    /* 4. DOS reserved filename stem (CON.png / NUL.png) rejected */
+    {
+        char dos_png[640], esc_dos[1024];
+        (void)setenv("OW_CAPTURE_DIR", base_dir, 1);
+        snprintf(dos_png, sizeof(dos_png), "%s/CON.png", base_dir);
+        json_escape_str(dos_png, esc_dos, sizeof(esc_dos));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{\"out_png\":\"%s\"}}}",
+                 esc_dos);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+    }
+
+    /* 5. FIFO deadlock prevention on load_mission (mission_file) & run_replay (replay_csv is_path) */
+    {
+        char fifo_mis[640], fifo_csv[640], esc_fifo[1024];
+        snprintf(fifo_mis, sizeof(fifo_mis), "%s/trap_mis.fifo", base_dir);
+        snprintf(fifo_csv, sizeof(fifo_csv), "%s/trap_csv.fifo", base_dir);
+        (void)unlink(fifo_mis);
+        (void)unlink(fifo_csv);
+        OW_ASSERT_EQ_INT(mkfifo(fifo_mis, 0600), 0);
+        OW_ASSERT_EQ_INT(mkfifo(fifo_csv, 0600), 0);
+
+        json_escape_str(fifo_mis, esc_fifo, sizeof(esc_fifo));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":105,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"load_mission\",\"arguments\":{"
+                 "\"mission_name\":\"trap\",\"mission_file\":\"%s\"}}}", esc_fifo);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+        json_escape_str(fifo_csv, esc_fifo, sizeof(esc_fifo));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":106,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"run_replay\",\"arguments\":{"
+                 "\"replay_csv\":\"%s\",\"is_path\":true}}}", esc_fifo);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+        (void)unlink(fifo_mis);
+        (void)unlink(fifo_csv);
+    }
+
+    /* 6. ow_vfs scan_directory uses lstat() to skip symlink cycles and outside-file symlinks */
+    {
+        char vfs_root[600], real_file[640], outside_file[640], sym_file[640], sym_loop[640];
+        FILE *fp;
+        ow_vfs *vfs = NULL;
+
+        snprintf(vfs_root,     sizeof(vfs_root),     "%s/vfs_sym_test", base_dir);
+        snprintf(real_file,    sizeof(real_file),    "%s/real.txt", vfs_root);
+        snprintf(outside_file, sizeof(outside_file), "%s/outside_secret.txt", base_dir);
+        snprintf(sym_file,     sizeof(sym_file),     "%s/escape.txt", vfs_root);
+        snprintf(sym_loop,     sizeof(sym_loop),     "%s/loop_dir", vfs_root);
+        (void)ow_mcp_mkdir(vfs_root);
+
+        fp = fopen(real_file, "wb"); OW_ASSERT(fp != NULL); fputs("OK", fp); fclose(fp);
+        fp = fopen(outside_file, "wb"); OW_ASSERT(fp != NULL); fputs("SECRET", fp); fclose(fp);
+        (void)unlink(sym_file);
+        (void)unlink(sym_loop);
+        OW_ASSERT_EQ_INT(symlink(outside_file, sym_file), 0);
+        OW_ASSERT_EQ_INT(symlink(vfs_root, sym_loop), 0);
+
+        OW_ASSERT_EQ_INT(ow_vfs_mount(&vfs, vfs_root, NULL), OW_VFS_OK);
+        OW_ASSERT_EQ_SIZE(ow_vfs_base_file_count(vfs), 1u); /* Only real.txt; symlinks skipped cleanly */
+        OW_ASSERT(!ow_vfs_exists(vfs, "escape.txt"));
+        OW_ASSERT(ow_vfs_exists(vfs, "real.txt"));
+        ow_vfs_unmount(vfs);
+
+        (void)unlink(sym_file);
+        (void)unlink(sym_loop);
+        (void)remove(real_file);
+        (void)remove(outside_file);
+        (void)rmdir(vfs_root);
+    }
+
+    /* 7. Atomic PNG write rejects symlink targets without clobbering victim & returns exact SHA-256 */
+    {
+        uint8_t rgba[4 * 4 * 4];
+        char ok_png[640], victim_txt[640], sym_png[640];
+        char sha_out[OW_SHA256_HEX_SIZE];
+        char sha_disk[OW_SHA256_HEX_SIZE];
+        FILE *fp;
+        uint8_t *disk = NULL;
+        size_t dlen;
+        char vbuf[16];
+
+        memset(rgba, 0xA5, sizeof(rgba));
+        snprintf(ok_png,     sizeof(ok_png),     "%s/atomic_ok.png", base_dir);
+        snprintf(victim_txt, sizeof(victim_txt), "%s/png_victim.txt", base_dir);
+        snprintf(sym_png,    sizeof(sym_png),    "%s/atomic_sym.png", base_dir);
+        (void)remove(ok_png);
+        (void)unlink(sym_png);
+
+        memset(sha_out, 0, sizeof(sha_out));
+        OW_ASSERT_EQ_INT(ow_png_write_rgba_atomic(ok_png, 4u, 4u, rgba, sha_out), 0);
+        OW_ASSERT_EQ_SIZE(strlen(sha_out), 64u);
+
+        fp = fopen(ok_png, "rb");
+        OW_ASSERT(fp != NULL);
+        disk = (uint8_t *)malloc(65536u);
+        OW_ASSERT(disk != NULL);
+        dlen = fread(disk, 1u, 65536u, fp);
+        fclose(fp);
+        OW_ASSERT(dlen > 8u);
+        ow_sha256_hex(disk, dlen, sha_disk);
+        OW_ASSERT_STREQ(sha_out, sha_disk);
+        free(disk);
+        (void)remove(ok_png);
+
+        fp = fopen(victim_txt, "wb"); OW_ASSERT(fp != NULL); fputs("INTACT", fp); fclose(fp);
+        OW_ASSERT_EQ_INT(symlink(victim_txt, sym_png), 0);
+        OW_ASSERT(ow_png_write_rgba_atomic(sym_png, 4u, 4u, rgba, sha_out) != 0);
+        fp = fopen(victim_txt, "rb");
+        OW_ASSERT(fp != NULL);
+        memset(vbuf, 0, sizeof(vbuf));
+        OW_ASSERT_EQ_SIZE(fread(vbuf, 1u, 6u, fp), 6u);
+        fclose(fp);
+        OW_ASSERT_STREQ(vbuf, "INTACT");
+        (void)unlink(sym_png);
+        (void)remove(victim_txt);
+    }
+
+    if (saved_cap[0] != '\0') {
+        (void)setenv("OW_CAPTURE_DIR", saved_cap, 1);
+    } else {
+        (void)unsetenv("OW_CAPTURE_DIR");
+    }
+#endif
+
+    ow_mcp_server_destroy(srv);
+    (void)remove(mis_path);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_mcp_protocol_and_synthetic_tools);
+    OW_RUN_TEST(test_mcp_security_hardening_regressions);
     OW_RUN_TEST(test_mcp_real_gog_mik01_and_capture);
     OW_TEST_FINISH("phase4_mcp_server");
 }

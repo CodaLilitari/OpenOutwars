@@ -24,12 +24,62 @@
 
 namespace {
 
-constexpr uint8_t kFrameData          = 1u;
-constexpr uint8_t kFrameCtrlPeerJoin  = 2u;
-constexpr uint8_t kFrameCtrlPeerLeave = 3u;
-constexpr uint8_t kFrameCtrlSession   = 4u;
-constexpr uint8_t kFrameCtrlGoodbye   = 5u;
-constexpr size_t  kFrameHeaderBytes   = 12u;
+constexpr uint8_t  kFrameData                 = 1u;
+constexpr uint8_t  kFrameCtrlPeerJoin         = 2u;
+constexpr uint8_t  kFrameCtrlPeerLeave        = 3u;
+constexpr uint8_t  kFrameCtrlSession          = 4u;
+constexpr uint8_t  kFrameCtrlGoodbye          = 5u;
+constexpr size_t   kFrameHeaderBytes          = 12u;
+constexpr size_t   kMaxEventQueueDepth        = 1024u;
+constexpr size_t   kMaxPerPeerQueuedData      = 256u;
+constexpr uint64_t kDefaultHandshakeTimeoutMs = 15000u;
+
+bool ci_eq_ascii(const std::string &a, const char *b)
+{
+    if (b == nullptr) return false;
+    size_t blen = std::strlen(b);
+    if (a.size() != blen) return false;
+    for (size_t i = 0u; i < blen; i++) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb + 32);
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+bool starts_with_http_scheme_ci(const char *s)
+{
+    if (s == nullptr) return false;
+    auto lo = [](char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+    };
+    if (std::strlen(s) >= 7u &&
+        lo(s[0]) == 'h' && lo(s[1]) == 't' && lo(s[2]) == 't' && lo(s[3]) == 'p') {
+        if (s[4] == ':' && s[5] == '/' && s[6] == '/') {
+            return true;
+        }
+        if (std::strlen(s) >= 8u && lo(s[4]) == 's' &&
+            s[5] == ':' && s[6] == '/' && s[7] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint64_t configured_handshake_timeout_ms()
+{
+    const char *env = std::getenv("OW_WEBRTC_HANDSHAKE_TIMEOUT_MS");
+    if (env != nullptr && env[0] != '\0') {
+        char *endp = nullptr;
+        unsigned long v = std::strtoul(env, &endp, 10);
+        if (endp != env && *endp == '\0' && v >= 200ul && v <= 60000ul) {
+            return static_cast<uint64_t>(v);
+        }
+    }
+    return kDefaultHandshakeTimeoutMs;
+}
 
 std::atomic<int> g_webrtc_active_instances{0};
 std::once_flag   g_webrtc_logger_once;
@@ -130,13 +180,15 @@ struct QueuedEvent {
 };
 
 struct PeerSlot {
-    uint32_t                          peer_id = OW_NET_PEER_NONE;
-    std::string                       callsign;
+    uint32_t                             peer_id = OW_NET_PEER_NONE;
+    std::string                          callsign;
     std::shared_ptr<rtc::PeerConnection> pc;
     std::shared_ptr<rtc::DataChannel>    rel_dc;
     std::shared_ptr<rtc::DataChannel>    unrel_dc;
-    bool                              ready = false;
-    bool                              closed = false;
+    std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
+    size_t                               queued_data_events = 0u;
+    bool                                 ready = false;
+    bool                                 closed = false;
 
     void close_quietly()
     {
@@ -191,9 +243,46 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
     std::deque<QueuedEvent>          event_queue;
     std::vector<std::vector<uint8_t>> poll_hold;
 
-    void enqueue_locked(uint32_t type, uint32_t peer_id, uint32_t reliable,
+    /* Returns false only when a guest data flood exceeds queue bounds and the
+     * host should disconnect that abusive peer (outside core.mutex). */
+    bool enqueue_locked(uint32_t type, uint32_t peer_id, uint32_t reliable,
                         const uint8_t *data, size_t len, const std::string &name)
     {
+        if (type == OW_NET_EVT_DATA) {
+            if (is_host) {
+                auto it = host_peers.find(peer_id);
+                if (it == host_peers.end() || !it->second || it->second->closed) {
+                    return true;
+                }
+                if (it->second->queued_data_events >= kMaxPerPeerQueuedData ||
+                    event_queue.size() >= kMaxEventQueueDepth) {
+                    return false;
+                }
+                it->second->queued_data_events++;
+            } else if (event_queue.size() >= kMaxEventQueueDepth) {
+                /* Client side: shed incoming data frame rather than growing unboundedly. */
+                return true;
+            }
+        } else if (event_queue.size() >= kMaxEventQueueDepth) {
+            /* Always preserve lifecycle control events by evicting the oldest data event. */
+            for (auto it = event_queue.begin(); it != event_queue.end(); ++it) {
+                if (it->type == OW_NET_EVT_DATA) {
+                    if (is_host) {
+                        auto pit = host_peers.find(it->peer_id);
+                        if (pit != host_peers.end() && pit->second &&
+                            pit->second->queued_data_events > 0u) {
+                            pit->second->queued_data_events--;
+                        }
+                    }
+                    event_queue.erase(it);
+                    break;
+                }
+            }
+            if (event_queue.size() >= kMaxEventQueueDepth) {
+                event_queue.pop_front();
+            }
+        }
+
         QueuedEvent ev;
         ev.type      = type;
         ev.peer_id   = peer_id;
@@ -203,6 +292,37 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
             ev.data.assign(data, data + len);
         }
         event_queue.push_back(std::move(ev));
+        return true;
+    }
+
+    void host_reap_stale_slots()
+    {
+        const auto timeout = std::chrono::milliseconds(configured_handshake_timeout_ms());
+        const auto now     = std::chrono::steady_clock::now();
+        std::vector<std::shared_ptr<PeerSlot>> stale;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            if (!is_host) {
+                return;
+            }
+            for (auto it = host_peers.begin(); it != host_peers.end(); ) {
+                auto &slot = it->second;
+                if (!slot || slot->closed ||
+                    (!slot->ready && (now - slot->created_at) >= timeout)) {
+                    if (slot) {
+                        slot->closed = true;
+                        slot->ready  = false;
+                        stale.push_back(slot);
+                    }
+                    it = host_peers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (auto &s : stale) {
+            s->close_quietly();
+        }
     }
 
     static bool send_on_slot(const std::shared_ptr<PeerSlot> &slot,
@@ -327,6 +447,12 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
         if (raw == nullptr || raw_len < kFrameHeaderBytes) {
             return;
         }
+        if (raw_len > kFrameHeaderBytes + OW_NET_MAX_PACKET_BYTES) {
+            if (is_host) {
+                host_mark_peer_gone(from_slot_peer_id);
+            }
+            return;
+        }
         uint8_t  kind     = raw[0];
         bool     reliable = (raw[1] != 0u) && via_reliable;
         uint32_t src_peer = read_le32(raw + 4);
@@ -344,57 +470,51 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
             if (kind != kFrameData) {
                 return;
             }
+            /* Security: guests may send data ONLY to the authoritative host.
+             * Never blind-relay guest->guest or guest->broadcast frames. */
+            if (dst_peer != OW_NET_PEER_HOST) {
+                return;
+            }
 
-            std::vector<std::shared_ptr<PeerSlot>> relay_targets;
+            bool disconnect_flooder = false;
             {
                 std::lock_guard<std::mutex> lk(mutex);
                 std::string sender_name;
                 auto sit = host_peers.find(src_peer);
-                if (sit != host_peers.end() && sit->second) {
-                    sender_name = sit->second->callsign;
+                if (sit == host_peers.end() || !sit->second ||
+                    sit->second->closed || !sit->second->ready) {
+                    return;
                 }
-                if (dst_peer == OW_NET_PEER_HOST || dst_peer == OW_NET_PEER_BROADCAST) {
-                    enqueue_locked(OW_NET_EVT_DATA, src_peer, reliable ? 1u : 0u,
-                                   payload, payload_len, sender_name);
-                }
-                if (dst_peer == OW_NET_PEER_BROADCAST) {
-                    for (const auto &kv : host_peers) {
-                        if (kv.first != src_peer && kv.second &&
-                            !kv.second->closed && kv.second->ready) {
-                            relay_targets.push_back(kv.second);
-                        }
-                    }
-                } else if (dst_peer != OW_NET_PEER_HOST && dst_peer != src_peer) {
-                    auto dit = host_peers.find(dst_peer);
-                    if (dit != host_peers.end() && dit->second &&
-                        !dit->second->closed && dit->second->ready) {
-                        relay_targets.push_back(dit->second);
-                    }
+                sender_name = sit->second->callsign;
+                if (!enqueue_locked(OW_NET_EVT_DATA, src_peer, reliable ? 1u : 0u,
+                                    payload, payload_len, sender_name)) {
+                    disconnect_flooder = true;
                 }
             }
-            if (!relay_targets.empty()) {
-                rtc::binary relay_frame = make_frame(kFrameData, reliable, src_peer, dst_peer,
-                                                     payload, payload_len);
-                for (const auto &t : relay_targets) {
-                    (void)send_on_slot(t, relay_frame, reliable);
-                }
+            if (disconnect_flooder) {
+                host_mark_peer_gone(from_slot_peer_id);
             }
             return;
         }
 
-        /* Client side */
+        /* Client side: data packets may only originate from the authoritative host. */
         if (kind == kFrameData) {
+            if (src_peer != OW_NET_PEER_HOST) {
+                return;
+            }
             std::lock_guard<std::mutex> lk(mutex);
-            enqueue_locked(OW_NET_EVT_DATA, src_peer, reliable ? 1u : 0u,
-                           payload, payload_len, "");
+            (void)enqueue_locked(OW_NET_EVT_DATA, OW_NET_PEER_HOST, reliable ? 1u : 0u,
+                                 payload, payload_len, "");
         } else if (kind == kFrameCtrlPeerJoin) {
-            std::string name(reinterpret_cast<const char *>(payload), payload_len);
+            size_t nlen = std::min(payload_len, static_cast<size_t>(OW_NET_NAME_CAP - 1u));
+            std::string name(reinterpret_cast<const char *>(payload), nlen);
             std::lock_guard<std::mutex> lk(mutex);
-            enqueue_locked(OW_NET_EVT_PEER_JOIN, src_peer, 1u, nullptr, 0u, name);
+            (void)enqueue_locked(OW_NET_EVT_PEER_JOIN, src_peer, 1u, nullptr, 0u, name);
         } else if (kind == kFrameCtrlPeerLeave) {
-            std::string name(reinterpret_cast<const char *>(payload), payload_len);
+            size_t nlen = std::min(payload_len, static_cast<size_t>(OW_NET_NAME_CAP - 1u));
+            std::string name(reinterpret_cast<const char *>(payload), nlen);
             std::lock_guard<std::mutex> lk(mutex);
-            enqueue_locked(OW_NET_EVT_PEER_LEAVE, src_peer, 1u, nullptr, 0u, name);
+            (void)enqueue_locked(OW_NET_EVT_PEER_LEAVE, src_peer, 1u, nullptr, 0u, name);
         } else if (kind == kFrameCtrlSession) {
             if (payload_len == sizeof(ow_net_session_desc)) {
                 std::lock_guard<std::mutex> lk(mutex);
@@ -402,15 +522,15 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
                 std::memcpy(&updated, payload, sizeof(updated));
                 std::memset(updated.password, 0, sizeof(updated.password));
                 session = updated;
-                enqueue_locked(OW_NET_EVT_SESSION_UPDATED, OW_NET_PEER_HOST, 1u,
-                               nullptr, 0u, "");
+                (void)enqueue_locked(OW_NET_EVT_SESSION_UPDATED, OW_NET_PEER_HOST, 1u,
+                                     nullptr, 0u, "");
             }
         } else if (kind == kFrameCtrlGoodbye) {
             std::lock_guard<std::mutex> lk(mutex);
             if (in_session) {
                 in_session = false;
-                enqueue_locked(OW_NET_EVT_DISCONNECTED, OW_NET_PEER_HOST, 1u,
-                               nullptr, 0u, "");
+                (void)enqueue_locked(OW_NET_EVT_DISCONNECTED, OW_NET_PEER_HOST, 1u,
+                                     nullptr, 0u, "");
             }
         }
     }
@@ -477,8 +597,13 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
             return OW_NET_ERR_INVALID;
         }
 
+        /* Reap stale un-ready zombie slots before checking capacity so
+         * incomplete HTTP signaling offers cannot permanently exhaust host slots. */
+        host_reap_stale_slots();
+
         uint32_t assigned_id = OW_NET_PEER_NONE;
         rtc::Configuration rtc_cfg;
+        bool has_ice_servers = false;
         ow_net_session_desc session_snap{};
         auto slot = std::make_shared<PeerSlot>();
 
@@ -500,11 +625,13 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
             if (1u + active_guests >= session.max_players || 1u + active_guests >= OW_NET_MAX_PEERS) {
                 return OW_NET_ERR_FULL;
             }
-            assigned_id   = next_peer_id++;
-            rtc_cfg       = build_rtc_config(ice_servers);
-            session_snap  = session;
-            slot->peer_id = assigned_id;
-            slot->callsign = (req->callsign[0] != '\0') ? req->callsign : "Guest";
+            assigned_id      = next_peer_id++;
+            rtc_cfg          = build_rtc_config(ice_servers);
+            has_ice_servers  = !rtc_cfg.iceServers.empty();
+            session_snap     = session;
+            slot->peer_id    = assigned_id;
+            slot->created_at = std::chrono::steady_clock::now();
+            slot->callsign   = (req->callsign[0] != '\0') ? req->callsign : "Guest";
             host_peers[assigned_id] = slot;
         }
 
@@ -591,7 +718,10 @@ struct WebRtcCore : public std::enable_shared_from_this<WebRtcCore> {
 
             {
                 std::unique_lock<std::mutex> lk(gsync->m);
-                (void)gsync->cv.wait_for(lk, std::chrono::seconds(4),
+                auto gather_wait = has_ice_servers
+                    ? std::chrono::milliseconds(4000)
+                    : std::chrono::milliseconds(1500);
+                (void)gsync->cv.wait_for(lk, gather_wait,
                                          [&gsync]() { return gsync->done; });
             }
 
@@ -828,7 +958,15 @@ int webrtc_host(ow_net_transport *self, const ow_net_session_desc *desc)
         }
         s.cur_players = 1u;
 
-        scfg.bind_addr          = nullptr;
+        /* Bind loopback-only in Dropzone relay mode so local signaling never
+         * exposes an unauthenticated HTTP offer endpoint on external interfaces. */
+        if (ci_eq_ascii(core.signal_url, "relay") ||
+            ci_eq_ascii(core.signal_url, "127.0.0.1") ||
+            ci_eq_ascii(core.signal_url, "localhost")) {
+            scfg.bind_addr = "127.0.0.1";
+        } else {
+            scfg.bind_addr = nullptr;
+        }
         scfg.lan_port           = (core.lan_port != 0u) ? core.lan_port : s.lan_port;
         scfg.http_port          = (core.signal_port != 0u) ? core.signal_port : s.signal_port;
         scfg.ephemeral_lan_port = core.ephemeral_lan_port ? 1 : 0;
@@ -1128,6 +1266,10 @@ int webrtc_send(ow_net_transport *self, uint32_t peer_id,
                 targets.push_back(it->second);
             }
         } else {
+            /* Security: guests may send solely to the authoritative host. */
+            if (peer_id != OW_NET_PEER_HOST) {
+                return OW_NET_ERR_SECURITY;
+            }
             if (!core.client_host_slot || core.client_host_slot->closed) {
                 return OW_NET_ERR_CLOSED;
             }
@@ -1151,6 +1293,7 @@ uint32_t webrtc_poll(ow_net_transport *self, ow_net_event *out_events, uint32_t 
         return 0u;
     }
     auto &core = *impl->core;
+    core.host_reap_stale_slots();
     std::lock_guard<std::mutex> lk(core.mutex);
     core.poll_hold.clear();
 
@@ -1158,6 +1301,13 @@ uint32_t webrtc_poll(ow_net_transport *self, ow_net_event *out_events, uint32_t 
     while (n < max_events && !core.event_queue.empty()) {
         QueuedEvent ev = std::move(core.event_queue.front());
         core.event_queue.pop_front();
+        if (core.is_host && ev.type == OW_NET_EVT_DATA) {
+            auto pit = core.host_peers.find(ev.peer_id);
+            if (pit != core.host_peers.end() && pit->second &&
+                pit->second->queued_data_events > 0u) {
+                pit->second->queued_data_events--;
+            }
+        }
 
         std::memset(&out_events[n], 0, sizeof(out_events[n]));
         out_events[n].type     = ev.type;
@@ -1277,29 +1427,33 @@ int webrtc_download_mission(ow_net_transport *self, const char *url_or_name,
         return OW_NET_ERR_STATE;
     }
 
+    if (endpoint.empty()) {
+        return OW_NET_ERR_STATE;
+    }
+
+    std::string ep_url = starts_with_http_scheme_ci(endpoint.c_str())
+        ? endpoint
+        : ("http://" + endpoint);
+    char pinned_origin[256];
+    if (ow_net_http_extract_origin(ep_url.c_str(), pinned_origin, sizeof(pinned_origin)) != OW_NET_OK) {
+        return OW_NET_ERR_SECURITY;
+    }
+
     std::string full_url;
-    if (std::strncmp(url_or_name, "http://", 7u) == 0 ||
-        std::strncmp(url_or_name, "https://", 8u) == 0) {
+    if (starts_with_http_scheme_ci(url_or_name)) {
         full_url = url_or_name;
     } else {
-        if (endpoint.empty()) {
-            return OW_NET_ERR_STATE;
+        /* Reject path traversal, query smuggling, encoded slashes, and DOS stems
+         * on relative mission names before joining onto /mission/<name>. */
+        if (ow_net_http_validate_mis_name(url_or_name) != OW_NET_OK) {
+            return OW_NET_ERR_SECURITY;
         }
-        if (endpoint.rfind("http://", 0u) != 0u && endpoint.rfind("https://", 0u) != 0u) {
-            full_url = "http://" + endpoint;
-        } else {
-            full_url = endpoint;
-        }
-        if (!full_url.empty() && full_url.back() == '/') {
-            full_url.pop_back();
-        }
-        full_url += "/mission/";
-        full_url += url_or_name;
+        full_url = std::string(pinned_origin) + "/mission/" + url_or_name;
     }
 
     ow_net_http_download_result res{};
-    int rc = ow_net_http_download_mission(full_url.c_str(), custom_dir.c_str(),
-                                          dest_name, 10000u, &res);
+    int rc = ow_net_http_download_mission_pinned(full_url.c_str(), pinned_origin, nullptr,
+                                                 custom_dir.c_str(), dest_name, 10000u, &res);
     if (rc == OW_NET_OK && out_saved_path != nullptr && out_cap > 0u) {
         copy_cstr(out_saved_path, out_cap, res.saved_path);
     }

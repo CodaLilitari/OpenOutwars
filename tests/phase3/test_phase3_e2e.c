@@ -854,11 +854,38 @@ static void test_phase3_dynamic_e2e(void)
         f = fopen(fp_path, "wb");
         OW_ASSERT(f != NULL);
         {
-            const uint8_t hdr[21] = {
-                0x14u, 'M','i','s','s','i','o','n',' ','B','u','i','l','d','e','r',' ','v','1','.','8'
-            };
-            fwrite(hdr, 1u, sizeof(hdr), f);
-            fputs(" synthetic payload for E2E HTTP mission download", f);
+            uint8_t mbuf[1024];
+            size_t mpos = 0u;
+            int mi;
+#define E_W8(v)  do { mbuf[mpos++] = (uint8_t)(v); } while (0)
+#define E_W16(v) do { uint16_t _x = (uint16_t)(v); mbuf[mpos++] = (uint8_t)(_x & 0xFFu); mbuf[mpos++] = (uint8_t)(_x >> 8u); } while (0)
+#define E_W32(v) do { uint32_t _x = (uint32_t)(v); mbuf[mpos++] = (uint8_t)(_x & 0xFFu); mbuf[mpos++] = (uint8_t)((_x >> 8u) & 0xFFu); mbuf[mpos++] = (uint8_t)((_x >> 16u) & 0xFFu); mbuf[mpos++] = (uint8_t)((_x >> 24u) & 0xFFu); } while (0)
+#define E_WP(s)  do { size_t _n = strlen(s); E_W8(_n); memcpy(mbuf + mpos, (s), _n); mpos += _n; } while (0)
+#define E_WZ(n)  do { memset(mbuf + mpos, 0, (n)); mpos += (n); } while (0)
+            E_WP("Mission Builder v1.8");
+            E_WP("E2E Synth");
+            E_W32(0);
+            E_WP("E2EOp");
+            E_W32(4); E_W32(0); E_W8(0x1Fu); E_W32(1);
+            E_W32((uint32_t)-1); E_W32((uint32_t)-1); E_W32((uint32_t)-1);
+            E_W32(1);
+            for (mi = 0; mi < 5; mi++) E_W32(0);
+            E_WP("synth.dpc"); E_W16(1); E_W32(0); E_WZ(12);
+            E_W32(0); E_W32(0); E_W32(0);
+            E_W32(2000); E_W32(2000); E_W32(0);
+            for (mi = 0; mi < 6; mi++) { E_W32((mi % 2 == 0) ? 32000u : (uint32_t)-32000); E_W32(0); }
+            E_WZ(48);
+            E_WP("");
+            E_W32(2000); E_W32(2000); E_W32(0); E_W32(0); E_WP("");
+            E_WZ(12);
+            E_WP("E2E"); E_WP(""); E_WP(""); E_WP(""); E_WP("");
+            E_W32(0); E_W32(0); E_W32(0); E_W32(0); E_W32(0); E_W32(0); E_W32(0); E_W32(0);
+#undef E_W8
+#undef E_W16
+#undef E_W32
+#undef E_WP
+#undef E_WZ
+            OW_ASSERT_EQ_SIZE(fwrite(mbuf, 1u, mpos, f), mpos);
         }
         fclose(f);
     }
