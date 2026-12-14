@@ -32,6 +32,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_formats.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
+        src/standalone/ow_updater.c
         src/standalone/ow_game.c
         src/standalone/ow_stage2_stubs.c
         src/wasm/ow_wasm_window.c
@@ -56,6 +57,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         OW_STANDALONE_HAVE_AUDIO=0
         OW_STANDALONE_HAVE_INPUT=0
         OW_STANDALONE_HAVE_NET=1
+        "OW_CLIENT_VERSION=\"${OW_CLIENT_VERSION}\""
         ${OW_STAGE2_DEFS}
     )
 
@@ -84,6 +86,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         _ow_wasm_drain_audio_events_json _ow_wasm_set_suit _ow_wasm_select_weapon
         _ow_wasm_read_state_json _ow_wasm_get_mission_result _ow_wasm_run_replay_csv
         _ow_wasm_start_main_loop _ow_wasm_stop_main_loop _ow_wasm_shutdown
+        _ow_wasm_get_version _ow_wasm_updater_evaluate_release_json
         _ow_wasm_webrtc_on_connected _ow_wasm_webrtc_on_disconnected _ow_wasm_webrtc_on_frame
     )
     if(OW_STAGE2_WASM_EXPORTS)

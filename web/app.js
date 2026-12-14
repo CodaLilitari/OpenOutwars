@@ -48,6 +48,7 @@
   const elNetLeave     = document.getElementById('btn-net-disconnect');
   const elNetStatus    = document.getElementById('net-status');
   const elTelemetry    = document.getElementById('telemetry');
+  const elUpdateBanner = document.getElementById('ow-update-banner');
 
   function ensureMemfsDir(FS, fullPath) {
     const parts = fullPath.split('/').filter(Boolean);
@@ -490,12 +491,87 @@
     }
   }
 
+  async function checkForBrowserUpdates() {
+    if (!mod || !elUpdateBanner || typeof mod.ccall !== 'function') return;
+    if (typeof mod._ow_wasm_updater_evaluate_release_json !== 'function') return;
+    try {
+      if (window.localStorage && window.localStorage.getItem('ow_no_update_check') === '1') {
+        return;
+      }
+    } catch (e) {
+      /* ignore storage errors */
+    }
+    try {
+      const resp = await fetch('https://api.github.com/repos/CodaLilitari/OpenOutwars/releases/latest', {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      if (!resp.ok) return;
+      const bodyText = await resp.text();
+      if (!bodyText || bodyText.length > 524288) return;
+      const raw = mod.ccall('ow_wasm_updater_evaluate_release_json', 'string',
+        ['string', 'number'], [bodyText, 0]);
+      const info = JSON.parse(raw);
+      if (!info || !info.ok || !info.available) return;
+      if (typeof info.html_url !== 'string' || !info.html_url.startsWith('https://github.com/')) return;
+      let parsedHtmlUrl;
+      try {
+        parsedHtmlUrl = new URL(info.html_url);
+      } catch (e) {
+        return;
+      }
+      if (parsedHtmlUrl.origin !== 'https://github.com') return;
+
+      elUpdateBanner.replaceChildren();
+      const msg = document.createElement('span');
+      msg.textContent = `OpenOutwars ${info.tag} is available (running v${info.current}).`;
+      const actions = document.createElement('div');
+      actions.className = 'ow-btn-row';
+
+      const link = document.createElement('a');
+      link.className = 'ow-btn ow-btn-primary';
+      link.href = info.html_url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'View Release on GitHub';
+
+      const laterBtn = document.createElement('button');
+      laterBtn.type = 'button';
+      laterBtn.className = 'ow-btn ow-btn-secondary';
+      laterBtn.textContent = 'Later';
+      laterBtn.addEventListener('click', () => {
+        elUpdateBanner.hidden = true;
+      });
+
+      const disableBtn = document.createElement('button');
+      disableBtn.type = 'button';
+      disableBtn.className = 'ow-btn ow-btn-secondary';
+      disableBtn.textContent = 'Disable Update Checks';
+      disableBtn.addEventListener('click', () => {
+        try {
+          if (window.localStorage) window.localStorage.setItem('ow_no_update_check', '1');
+        } catch (e) { /* ignore */ }
+        elUpdateBanner.hidden = true;
+      });
+
+      actions.appendChild(link);
+      actions.appendChild(laterBtn);
+      actions.appendChild(disableBtn);
+      elUpdateBanner.appendChild(msg);
+      elUpdateBanner.appendChild(actions);
+      elUpdateBanner.hidden = false;
+    } catch (e) {
+      /* Offline or API unavailable — fail silently without interrupting play */
+    }
+  }
+
   /* Boot modularized Emscripten runtime */
   if (typeof createOpenOutwars === 'function') {
     createOpenOutwars({ canvas: elCanvas }).then((instance) => {
       mod = instance;
       elTelemetry.textContent = 'WASM module ready. Open your local Outwars directory to begin.';
       dispatchStage2Hook('onWasmReady', mod);
+      checkForBrowserUpdates();
     }).catch((err) => {
       elTelemetry.textContent = 'WASM load error: ' + err;
     });

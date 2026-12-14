@@ -27,6 +27,7 @@ struct ow_shell;
 struct ow_net_session;
 struct ow_audio_bridge;
 struct ow_render_scene;
+struct ow_updater;
 
 typedef struct ow_game_config {
     const char *game_dir;          /* Read-only base Outwars data directory */
@@ -58,6 +59,11 @@ typedef struct ow_game_config {
     const char *mp_password;       /* Optional MP room password */
     int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
+
+    /* Auto-updater configuration (opt-in for interactive desktop; disabled headless/offline) */
+    int         enable_update_check; /* 1 = non-blocking background GitHub Release check */
+    int         update_channel;      /* 0 = stable, 1 = prerelease */
+    int         offline;             /* 1 = offline mode (disables update check) */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -124,6 +130,7 @@ struct ow_shell         *ow_game_shell(ow_game *game);
 struct ow_net_session   *ow_game_net_session(ow_game *game);
 struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
 struct ow_render_scene  *ow_game_render_scene(ow_game *game);
+struct ow_updater       *ow_game_updater(ow_game *game);
 
 /* Offscreen/active frame capture to PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.

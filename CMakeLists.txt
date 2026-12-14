@@ -6,6 +6,9 @@ project(OpenOutwarsPhase3
     LANGUAGES C CXX
 )
 
+# Single source of truth for standalone client release version (SemVer).
+set(OW_CLIENT_VERSION "0.1.0" CACHE STRING "OpenOutwars client release version (SemVer)")
+
 # Strictly C11 (no GNU extensions) for portable C cores; C++20 for optional
 # libdatachannel WebRTC wrapper in Milestone 3D.
 set(CMAKE_C_STANDARD 11)

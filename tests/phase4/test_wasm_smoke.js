@@ -82,6 +82,34 @@ async function main() {
   assert(typeof mod._ow_wasm_set_visual_mode === 'function', 'ow_wasm_set_visual_mode export missing');
   assert(typeof mod._ow_wasm_read_state_json === 'function', 'ow_wasm_read_state_json export missing');
   assert(typeof mod._ow_wasm_net_connect === 'function', 'ow_wasm_net_connect export missing');
+  assert(typeof mod._ow_wasm_get_version === 'function', 'ow_wasm_get_version export missing');
+  assert(typeof mod._ow_wasm_updater_evaluate_release_json === 'function', 'ow_wasm_updater_evaluate_release_json export missing');
+
+  /* 0. Updater version & release-JSON evaluation check in WASM */
+  const clientVer = mod.UTF8ToString(mod._ow_wasm_get_version());
+  assert(/^\d+\.\d+\.\d+/.test(clientVer), `unexpected WASM client version: ${clientVer}`);
+  const sampleRelease = JSON.stringify({
+    tag_name: 'v9.9.9',
+    draft: false,
+    prerelease: false,
+    html_url: 'https://github.com/CodaLilitari/OpenOutwars/releases/tag/v9.9.9',
+    assets: []
+  });
+  const updSummary = JSON.parse(mod.ccall('ow_wasm_updater_evaluate_release_json', 'string',
+    ['string', 'number'], [sampleRelease, 0]));
+  assert(updSummary.ok === true && updSummary.available === true && updSummary.tag === 'v9.9.9',
+    `unexpected WASM updater summary: ${JSON.stringify(updSummary)}`);
+  const evilRelease = JSON.stringify({
+    tag_name: 'v9.9.9',
+    draft: false,
+    prerelease: false,
+    html_url: 'https://evil.example/phish',
+    assets: []
+  });
+  const evilSummary = JSON.parse(mod.ccall('ow_wasm_updater_evaluate_release_json', 'string',
+    ['string', 'number'], [evilRelease, 0]));
+  assert(evilSummary.ok === false && evilSummary.error === 'security_rejected',
+    `expected security_rejected for evil URL in WASM, got: ${JSON.stringify(evilSummary)}`);
 
   /* 1. Synthetic MEMFS test */
   const FS = mod.FS;

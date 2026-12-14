@@ -13,6 +13,7 @@ All Phase 4 / Stage 2 C code stays strictly within C11 (`-std=c11 -Wall -Wextra 
 | `src/standalone/ow_formats.{h,c}` | Pure 64-bit read-only data loaders over `ow_vfs`: `.MML`, `.MIS` (v1.8 & v1.9, zero trailing bytes), `.DPC` (hierarchy, meshes, opcodes 0–15, scale nodes, switches, convex volumes, and heightfields), `.TPC` (8-bit paletted RGB555 + flags + shared palettes), `.GPC`/`.RPC` (exact `world_ground_at` ramp math), `.MC` (`motion.ff` skeletons + shortest-arc 4096-step interpolation), `units.ff`, `shelldb/*.spt`, and mission briefing text (`misn/<name>a.txt`). |
 | `src/standalone/ow_sim.{h,c}` | Pure deterministic fixed-timestep simulation core (`ow_sim_step`): seeded PRNG, exact Phase 2 shift-delta heightfield contact math (`0x50EE30` / `0x42F8E0`), `.GPC`/`.RPC` ramp fallback, full trigger & action evaluator (kinds 0–6 triggers, kinds 0–7 actions, cascading flag/counter/switch/unit events, countdowns, Effect 12 `TurnOffJets`, mission victory `result=4` / failure `result=5`), AI nav-point route stepping, pickups, projectiles, camera modes (3rd/1st/free), canonical SHA-256 state hash, and JSON snapshot serializer. |
 | `src/standalone/ow_replay.{h,c}` | Deterministic keyframe CSV replay parser & runner (`ow_replay_run`) reporting state hash, sampled trajectory, fired triggers, and mission victory/failure. |
+| `src/standalone/ow_updater.{h,c}` | Pure-C11 GitHub Release auto-updater: SemVer 2.0.0 comparator, HTTPS-only allowlisted fetcher with manual `<= 5`-hop redirect validation, mandatory `SHA256SUMS.txt` constant-time digest check, hardened ZIP + pure-C11 streaming `tar.gz` extraction, atomic binary swap with rollback and `.old` cleanup, and non-blocking background Shell UI banner. |
 | `src/standalone/ow_game.{h,c}` | Unified runtime integrating `ow_vfs`, `ow_sim`, `ow_renderer` (`gl3` & `sdl3gpu`, all 3 visual modes + HD texture packs), `ow_audio` (3D QMixer math + `.gry` + MS-ADPCM + OGG CD music + HD sound packs), `ow_input` (raw mouse + DIK + gamepad + INI rebinding), `ow_net` (`none`/`loopback`/`webrtc`), 2D RGB565 HUD overlay (`vga8x8.fnt` LSB-first glyphs), and offscreen GL3 PNG frame capture with SHA-256 receipts. |
 | `src/standalone/ow_mcp_server.{h,c}` | Self-contained JSON-RPC 2.0 / MCP stdio server (auto-detecting newline JSON and `Content-Length:` framing) and plain JSON control dispatcher (`openoutwars --json-control`). |
 | `src/standalone/ow_main.c` | `openoutwars` 64-bit standalone CLI (interactive windowed, headless deterministic, replay runner, `--capture-png`, and `--json-control`). |
@@ -129,6 +130,36 @@ openoutwars --headless --game-dir /path/to/outwars-gog --mission Mik01 \
 openoutwars --headless --game-dir /path/to/outwars-gog \
   --mission abyss --mission-file /path/to/owup/netmisn/abyss.mis --seed 99 --frames 60
 ```
+
+### Client Auto-Updater (GitHub Releases)
+
+The standalone client includes an opt-in GitHub Release auto-updater (`src/standalone/ow_updater.{h,c}`) targeting `CodaLilitari/OpenOutwars` releases (`OW_CLIENT_VERSION`, currently `0.1.0`):
+
+```bash
+# Print current client version and detected platform asset target
+openoutwars --version
+
+# Check GitHub Releases without downloading or modifying local files
+openoutwars --check-update
+openoutwars --check-update --update-channel prerelease
+
+# Download, check SHA256SUMS.txt, and install after explicit [y/N] confirmation
+openoutwars --install-update
+openoutwars --install-update --yes   # non-interactive explicit opt-in
+
+# Opt out of startup background checks
+openoutwars --no-update-check
+openoutwars --offline
+OW_NO_UPDATE_CHECK=1 openoutwars --shell
+```
+
+**Security model and opt-out controls:**
+
+- **Explicit user consent:** Updates are never installed silently. Interactive desktop launches check GitHub Releases asynchronously on a background thread and surface a dismissible main-menu banner offering **Download & Install**, **Later**, or **Disable Checks** (persisted under `[updates]` in `config.ini`). Background checks are automatically disabled under `--headless`, `--offline`, `--no-update-check`, `OW_NO_UPDATE_CHECK=1`, `--json-control`, `--replay`, `--frames`, and `--capture-png`.
+- **Allowlisted HTTPS & manual redirect inspection:** Only `https://` URLs (port `443`, zero userinfo `@`, zero backslashes) on exact hosts `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, and `github-releases.githubusercontent.com` are permitted. Automatic redirects are disabled (`CURLOPT_FOLLOWLOCATION=0` / `WINHTTP_DISABLE_REDIRECTS`), TLS peer/host certificate validation stays enabled, and every redirect hop (up to 5) is re-validated against the allowlist. Builds with `-DOW_ENABLE_NET=OFF` compile cleanly with an offline stub returning `OW_UPDATE_ERR_NET_DISABLED`.
+- **Mandatory `SHA256SUMS.txt` check:** Before extraction or touching any target directory, the updater downloads `SHA256SUMS.txt` over the same allowlisted HTTPS transport, parses the matching platform archive entry, and compares the streamed download digest in constant time. Missing or mismatched checksums immediately abort and delete staged files.
+- **Safe extraction & atomic install without shell calls:** Archives extract into a unique private temporary staging directory (`mkdtemp` / atomic Win32 temp dir) using hardened ZIP extraction (`src/vfs/ow_zip_extract.c`) and a pure-C11 streaming RFC 1952/1951 `tar.gz` extractor that rejects absolute paths, `..` traversal, backslashes, colons/ADS, symlinks, hardlinks, device/FIFO entries, Windows DOS reserved names (`CON`, `NUL`, `AUX`, `PRN`, `COM1..9`, `LPT1..9`), setuid/setgid bits, and zip/tar bombs. Binaries are swapped atomically via `rename()` (POSIX) or `MoveFileExW()` (Windows) with `.old` backups cleaned on next startup and automatic rollback on mid-swap error. If the install directory is read-only, the downloaded archive and extracted payload are staged under user cache (`$XDG_CACHE_HOME/openoutwars/updates/<tag>`, `~/Library/Caches/OpenOutwars/updates/<tag>`, or `%LOCALAPPDATA%\OpenOutwars\updates\<tag>`) with manual copy instructions.
+- **Android & WebAssembly:** `ow_android_main.c` exposes JNI version, release-JSON evaluation, and `SHA256SUMS.txt` APK check entrypoints for Android package installer handoff; `web/app.js` validates GitHub Release JSON through `_ow_wasm_updater_evaluate_release_json` and displays a dismissible top banner with `localStorage` opt-out.
 
 ### MCP Server (`openoutwars-mcp`) & `--json-control`
 

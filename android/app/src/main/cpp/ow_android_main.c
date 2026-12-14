@@ -13,6 +13,7 @@
 #include "platform/ow_platform.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 #include "vfs/ow_vfs.h"
 
@@ -95,6 +96,75 @@ Java_org_openoutwars_app_OutwarsActivity_nativeSelectVisualMode(JNIEnv *env, jcl
     pthread_mutex_lock(&g_bridge_lock);
     g_pending_visual_mode = (int32_t)mode;
     pthread_mutex_unlock(&g_bridge_lock);
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterGetVersion(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    return (*env)->NewStringUTF(env, ow_updater_current_version());
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterEvaluateReleaseJson(JNIEnv *env, jclass cls,
+                                                                          jstring release_json,
+                                                                          jboolean prerelease)
+{
+    const char *utf;
+    char out_buf[4096];
+    ow_update_channel ch = prerelease ? OW_UPDATE_CHANNEL_PRERELEASE : OW_UPDATE_CHANNEL_STABLE;
+    (void)cls;
+    if (release_json == NULL) {
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"available\":false,\"error\":\"invalid_argument\"}");
+    }
+    utf = (*env)->GetStringUTFChars(env, release_json, NULL);
+    if (utf == NULL) {
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"available\":false,\"error\":\"io_error\"}");
+    }
+    if (ow_updater_evaluate_json_summary(utf, strlen(utf), ch, ow_updater_platform_id(),
+                                         out_buf, sizeof(out_buf)) < 0) {
+        snprintf(out_buf, sizeof(out_buf),
+                 "{\"ok\":false,\"available\":false,\"error\":\"parse_error\"}");
+    }
+    (*env)->ReleaseStringUTFChars(env, release_json, utf);
+    return (*env)->NewStringUTF(env, out_buf);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterVerifyApkSha256Sums(JNIEnv *env, jclass cls,
+                                                                          jstring apk_path,
+                                                                          jstring sums_text,
+                                                                          jstring asset_name)
+{
+    const char *p_utf;
+    const char *s_utf;
+    const char *a_utf;
+    char exp_hex[OW_SHA256_HEX_SIZE];
+    char act_hex[OW_SHA256_HEX_SIZE];
+    int rc;
+    (void)cls;
+    if (apk_path == NULL || sums_text == NULL || asset_name == NULL) {
+        return JNI_FALSE;
+    }
+    p_utf = (*env)->GetStringUTFChars(env, apk_path, NULL);
+    s_utf = (*env)->GetStringUTFChars(env, sums_text, NULL);
+    a_utf = (*env)->GetStringUTFChars(env, asset_name, NULL);
+    if (p_utf == NULL || s_utf == NULL || a_utf == NULL) {
+        if (p_utf != NULL) (*env)->ReleaseStringUTFChars(env, apk_path, p_utf);
+        if (s_utf != NULL) (*env)->ReleaseStringUTFChars(env, sums_text, s_utf);
+        if (a_utf != NULL) (*env)->ReleaseStringUTFChars(env, asset_name, a_utf);
+        return JNI_FALSE;
+    }
+    rc = ow_updater_verify_file_sha256sums(p_utf, s_utf, strlen(s_utf), a_utf, exp_hex, act_hex);
+    if (rc == OW_UPDATE_OK) {
+        OW_LOGI("Verified Android APK %s (SHA-256 %.16s...)", a_utf, act_hex);
+    } else {
+        OW_LOGE("Android APK SHA-256 verification FAILED for %s (%s)", a_utf, ow_updater_status_name(rc));
+    }
+    (*env)->ReleaseStringUTFChars(env, apk_path, p_utf);
+    (*env)->ReleaseStringUTFChars(env, sums_text, s_utf);
+    (*env)->ReleaseStringUTFChars(env, asset_name, a_utf);
+    return (rc == OW_UPDATE_OK) ? JNI_TRUE : JNI_FALSE;
 }
 
 static int ci_ends_with_mis(const char *s)

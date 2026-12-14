@@ -162,6 +162,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_formats.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_replay.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_updater.c"
     "${OW_REPO_ROOT}/src/standalone/ow_game.c"
     "${OW_REPO_ROOT}/src/standalone/ow_stage2_stubs.c"
     ${_ow_android_standalone_extra}
@@ -183,6 +184,7 @@ target_compile_definitions(ow_android_core PUBLIC
     OW_HAVE_STB_VORBIS=1
     OW_HAVE_FFMPEG=0
     OW_GL3_GLES3=1
+    "OW_CLIENT_VERSION=\"${PROJECT_VERSION}\""
     ${OW_STAGE2_DEFS}
 )
 

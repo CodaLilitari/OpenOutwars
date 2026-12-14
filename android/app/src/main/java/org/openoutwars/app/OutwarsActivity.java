@@ -53,6 +53,9 @@ public class OutwarsActivity extends SDLActivity {
     public static native void nativeOnAssetPathSelected(String localPath);
     public static native void nativeSetTouchInput(int actionsMask, float lookDx, float lookDy);
     public static native void nativeSelectVisualMode(int mode);
+    public static native String nativeUpdaterGetVersion();
+    public static native String nativeUpdaterEvaluateReleaseJson(String releaseJson, boolean prerelease);
+    public static native boolean nativeUpdaterVerifyApkSha256Sums(String apkPath, String sumsText, String assetName);
 
     @Override
     protected String[] getLibraries() {

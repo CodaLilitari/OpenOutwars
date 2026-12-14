@@ -1,12 +1,28 @@
+#if !defined(_WIN32)
+#  ifndef _POSIX_C_SOURCE
+#    define _POSIX_C_SOURCE 200809L
+#  endif
+#endif
+
 #include "standalone/ow_game.h"
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_replay.h"
+#include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  include <io.h>
+#  define ow_stdin_isatty() _isatty(_fileno(stdin))
+#else
+#  include <unistd.h>
+#  define ow_stdin_isatty() isatty(fileno(stdin))
+#endif
 
 static int cli_ci_eq(const char *a, const char *b)
 {
@@ -78,7 +94,146 @@ static void print_usage(FILE *fp)
         "  --input-config <ini>     Runtime key/gamepad rebinding .ini\n"
         "  --json-control           Enter JSON-RPC / JSON control loop on stdin/stdout\n"
         "  --print-state            Print final JSON simulation snapshot to stdout\n"
+        "  --check-update           Check GitHub Releases for a newer OpenOutwars release\n"
+        "  --install-update         Download, verify SHA256SUMS.txt, and install update (prompts [y/N])\n"
+        "  --yes, -y                Confirm --install-update without interactive prompt\n"
+        "  --no-update-check        Disable startup update check for this session\n"
+        "  --offline                Run offline (disables update checks and defaults --net none)\n"
+        "  --update-channel <ch>    Release channel: stable | prerelease (default: stable)\n"
+        "  --version, -V            Print client version and platform, then exit\n"
         "  --help                   Show this help text\n");
+}
+
+static int cli_update_progress_cb(ow_update_ui_state phase, uint64_t done_bytes,
+                                  uint64_t total_bytes, const char *detail, void *ctx)
+{
+    static uint64_t s_last_pct = 101u;
+    (void)ctx;
+    if (detail != NULL && detail[0] != '\0') {
+        printf("  [%s] %s\n", ow_updater_ui_state_name(phase), detail);
+        fflush(stdout);
+        s_last_pct = 101u;
+        return 0;
+    }
+    if (phase == OW_UPD_STATE_DOWNLOADING && total_bytes > 0u) {
+        uint64_t pct = (done_bytes * 100ULL) / total_bytes;
+        if (pct > 100u) pct = 100u;
+        if (s_last_pct > 100u || pct == 100u || pct >= s_last_pct + 10u) {
+            printf("  [downloading] %" PRIu64 "%% (%" PRIu64 " / %" PRIu64 " KB)\n",
+                   pct,
+                   (uint64_t)(done_bytes / UINT64_C(1024)),
+                   (uint64_t)(total_bytes / UINT64_C(1024)));
+            fflush(stdout);
+            s_last_pct = pct;
+        }
+    }
+    return 0;
+}
+
+static int cli_run_update_command(int do_install, int auto_yes, ow_update_channel channel)
+{
+    ow_update_release_info info;
+    char err[256];
+    int rc;
+
+    memset(&info, 0, sizeof(info));
+    err[0] = '\0';
+
+    rc = ow_updater_check_sync(channel, &info, err, sizeof(err));
+    if (rc < 0) {
+        fprintf(stderr, "openoutwars: update check failed (%s): %s\n",
+                ow_updater_status_name(rc), err[0] ? err : "unknown error");
+        return 1;
+    }
+
+    printf("OpenOutwars %s (%s, channel=%s)\n",
+           ow_updater_current_version(),
+           ow_updater_platform_id(),
+           ow_updater_channel_name(channel));
+    printf("Latest release: %s%s\n",
+           info.tag_name, info.prerelease ? " [prerelease]" : "");
+    if (info.html_url[0] != '\0') {
+        printf("Release URL:    %s\n", info.html_url);
+    }
+    if (info.has_asset) {
+        printf("Platform asset: %s (%" PRIu64 " bytes)\n", info.asset_name, info.asset_size);
+    } else {
+        printf("Platform asset: (none published for %s)\n", ow_updater_platform_id());
+    }
+    printf("SHA256SUMS.txt: %s\n", info.has_checksums ? "present (required)" : "MISSING");
+
+    if (rc == OW_UPDATE_UP_TO_DATE) {
+        printf("Status:         up to date.\n");
+        return 0;
+    }
+
+    printf("Status:         update available (%s -> %s).\n",
+           ow_updater_current_version(), info.tag_name);
+
+    if (!do_install) {
+        printf("Run `openoutwars --install-update` to download, verify SHA-256, and install.\n");
+        return 0;
+    }
+
+    if (!info.has_asset) {
+        fprintf(stderr, "openoutwars: no release archive matches platform '%s'.\n",
+                ow_updater_platform_id());
+        return 1;
+    }
+    if (!info.has_checksums) {
+        fprintf(stderr, "openoutwars: refusing to install %s because SHA256SUMS.txt is missing.\n",
+                info.tag_name);
+        return 1;
+    }
+
+    if (!auto_yes) {
+        char ans[32];
+        size_t alen;
+        if (!ow_stdin_isatty()) {
+            fprintf(stderr,
+                    "openoutwars: refusing non-interactive --install-update without --yes.\n");
+            return 2;
+        }
+        printf("Download, verify SHA-256, and install OpenOutwars %s? [y/N]: ", info.tag_name);
+        fflush(stdout);
+        if (fgets(ans, (int)sizeof(ans), stdin) == NULL) {
+            printf("Update cancelled.\n");
+            return 0;
+        }
+        alen = strlen(ans);
+        while (alen > 0u && (ans[alen - 1u] == '\n' || ans[alen - 1u] == '\r' ||
+                             ans[alen - 1u] == ' ' || ans[alen - 1u] == '\t')) {
+            ans[--alen] = '\0';
+        }
+        if (!cli_ci_eq(ans, "y") && !cli_ci_eq(ans, "yes")) {
+            printf("Update cancelled.\n");
+            return 0;
+        }
+    }
+
+    {
+        ow_update_install_result res;
+        int irc = ow_updater_download_and_install_sync(&info, cli_update_progress_cb, NULL, &res);
+        if (res.expected_sha256[0] != '\0') {
+            printf("Expected SHA-256: %s\n", res.expected_sha256);
+        }
+        if (res.actual_sha256[0] != '\0') {
+            printf("Computed SHA-256: %s\n", res.actual_sha256);
+        }
+        if (irc == OW_UPDATE_OK) {
+            printf("SUCCESS: %s\n", res.message);
+            return 0;
+        }
+        if (irc == OW_UPDATE_ERR_READONLY_DIR && res.manual_copy_required) {
+            printf("STAGED (read-only install dir): %s\n", res.message);
+            printf("  Verified archive:  %s\n", res.archive_path);
+            printf("  Extracted payload: %s\n", res.staged_dir);
+            return 0;
+        }
+        fprintf(stderr, "openoutwars: update install failed (%s): %s\n",
+                ow_updater_status_name(irc), res.message);
+        return 1;
+    }
 }
 
 int main(int argc, char **argv)
@@ -96,6 +251,12 @@ int main(int argc, char **argv)
     uint32_t dt_ms           = OW_SIM_DEFAULT_DT_MS;
     int json_control         = 0;
     int print_state          = 0;
+    int check_update         = 0;
+    int install_update       = 0;
+    int update_yes           = 0;
+    int no_update_check      = 0;
+    int channel_explicit     = 0;
+    ow_update_channel update_channel = OW_UPDATE_CHANNEL_STABLE;
     int i;
     ow_game *game = NULL;
 
@@ -107,6 +268,27 @@ int main(int argc, char **argv)
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             print_usage(stdout);
             return 0;
+        } else if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
+            printf("OpenOutwars %s (%s)\n", ow_updater_current_version(), ow_updater_platform_id());
+            return 0;
+        } else if (strcmp(a, "--check-update") == 0) {
+            check_update = 1;
+        } else if (strcmp(a, "--install-update") == 0) {
+            install_update = 1;
+        } else if (strcmp(a, "--yes") == 0 || strcmp(a, "-y") == 0) {
+            update_yes = 1;
+        } else if (strcmp(a, "--no-update-check") == 0) {
+            no_update_check = 1;
+        } else if (strcmp(a, "--offline") == 0) {
+            cfg.offline = 1;
+            cfg.net_backend = "none";
+            no_update_check = 1;
+        } else if (strcmp(a, "--update-channel") == 0 && i + 1 < argc) {
+            if (ow_updater_parse_channel(argv[++i], &update_channel) != OW_UPDATE_OK) {
+                fprintf(stderr, "openoutwars: unknown update channel '%s' (use stable|prerelease)\n", argv[i]);
+                return 2;
+            }
+            channel_explicit = 1;
         } else if (strcmp(a, "--game-dir") == 0 && i + 1 < argc) {
             cfg.game_dir = argv[++i];
         } else if (strcmp(a, "--game-iso") == 0 && i + 1 < argc) {
@@ -196,6 +378,35 @@ int main(int argc, char **argv)
             print_usage(stderr);
             return 2;
         }
+    }
+
+    /* Clean up any leftover OpenOutwars `.old` backup files from a previous update. */
+    (void)ow_updater_cleanup_old_backups(NULL);
+
+    /* Load persisted update preferences (CLI flags override saved config). */
+    {
+        ow_asset_config acfg;
+        int cfg_update_en = 1;
+        ow_asset_config_defaults(&acfg);
+        if (ow_asset_config_load(&acfg) == OW_ASSET_OK) {
+            cfg_update_en = acfg.update_check_enabled ? 1 : 0;
+            if (!channel_explicit && acfg.update_channel[0] != '\0') {
+                (void)ow_updater_parse_channel(acfg.update_channel, &update_channel);
+            }
+        }
+        cfg.update_channel = (int)update_channel;
+        if (!cfg.headless && !cfg.offscreen && !cfg.offline &&
+            !no_update_check && !json_control &&
+            replay_path == NULL && frames == 0u && capture_png == NULL &&
+            !ow_updater_env_disabled() && cfg_update_en) {
+            cfg.enable_update_check = 1;
+        } else {
+            cfg.enable_update_check = 0;
+        }
+    }
+
+    if (check_update || install_update) {
+        return cli_run_update_command(install_update, update_yes, update_channel);
     }
 
     if (import_src != NULL) {
