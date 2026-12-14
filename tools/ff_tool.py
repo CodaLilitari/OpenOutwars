@@ -77,6 +77,17 @@ def read_table(data: bytes) -> list[tuple[str, int, int]]:
     return entries
 
 
+def validate_flat_name(name: str) -> str:
+    """Validate that an archive entry name is a safe flat filename."""
+    if not name or name in (".", ".."):
+        raise ValueError(f"unsafe archive entry name: {name!r}")
+    if "/" in name or "\\" in name or "\0" in name:
+        raise ValueError(
+            f"entry name {name!r} must be a flat filename without path separators or NUL"
+        )
+    return name
+
+
 def pack_entries(entries: Iterable[tuple[str, bytes]]) -> bytes:
     """Build an Outwars .ff archive from (name, payload) pairs.
 
@@ -87,10 +98,7 @@ def pack_entries(entries: Iterable[tuple[str, bytes]]) -> bytes:
     normalized: list[tuple[bytes, str, bytes, bytes]] = []
     seen: dict[bytes, str] = {}
     for name, payload in entries:
-        if not name:
-            raise ValueError("entry name must not be empty")
-        if "/" in name or "\\" in name or "\0" in name:
-            raise ValueError(f"entry name {name!r} must be a flat filename without path separators or NUL")
+        validate_flat_name(name)
         try:
             name_bytes = name.encode("latin-1")
         except UnicodeEncodeError as exc:
@@ -188,11 +196,16 @@ def main(argv: list[str]) -> int:
         print(f"{len(entries)} entries, {len(data)} bytes")
         return 0
     out = Path(argv[3])
+    try:
+        validated = [(validate_flat_name(name), offset, size) for name, offset, size in entries]
+    except ValueError as exc:
+        print(f"extract error: {exc}", file=sys.stderr)
+        return 1
     out.mkdir(parents=True, exist_ok=True)
-    for name, offset, size in entries:
-        target = out / Path(name).name  # names are flat; never allow path components
+    for name, offset, size in validated:
+        target = out / name
         target.write_bytes(data[offset:offset + size])
-    print(f"extracted {len(entries)} entries to {out}")
+    print(f"extracted {len(validated)} entries to {out}")
     return 0
 
 

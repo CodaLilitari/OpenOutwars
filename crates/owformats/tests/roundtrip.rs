@@ -282,7 +282,7 @@ fn synthetic_dpc_tpc_mc_export_and_roundtrip() {
     let dpc_bytes = build_synthetic_dpc();
     let dpc = DpcFile::from_bytes(&dpc_bytes).unwrap();
     assert_eq!(dpc.file_special_id(), Some(1020));
-    assert_eq!(dpc.to_bytes(), dpc_bytes);
+    assert_eq!(dpc.raw_bytes(), dpc_bytes.as_slice());
 
     let tpc = build_synthetic_tpc();
     let tpc_bytes = tpc.to_bytes().unwrap();
@@ -561,7 +561,8 @@ fn real_game_files_byte_for_byte_roundtrip() {
     for p in &dpc_files {
         let orig = std::fs::read(p).unwrap();
         let dpc = DpcFile::from_bytes(&orig).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        assert_eq!(sha256_hex(&dpc.to_bytes()), sha256_hex(&orig));
+        assert!(!dpc.nodes.is_empty(), "{}: expected parsed DPC nodes", p.display());
+        let _ = dpc.instances(false, None).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let _ = dpc.heightfields().unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let _ = dpc.ids(DPC_OPCODE_SWITCH);
         let _ = dpc.ids(DPC_OPCODE_VOLUME);
@@ -596,7 +597,10 @@ fn real_game_files_byte_for_byte_roundtrip() {
         if lower.ends_with(".dpc") {
             let dpc = DpcFile::from_bytes(&entry.data)
                 .unwrap_or_else(|e| panic!("units.ff/{}: {e}", entry.name));
-            assert_eq!(sha256_hex(&dpc.to_bytes()), sha256_hex(&entry.data));
+            assert!(!dpc.nodes.is_empty());
+            let _ = dpc
+                .instances(false, None)
+                .unwrap_or_else(|e| panic!("units.ff/{}: {e}", entry.name));
             unit_dpc_count += 1;
         } else if lower.ends_with(".tpc") {
             let tpc = TpcFile::from_bytes(&entry.data)
@@ -643,6 +647,10 @@ fn real_game_files_byte_for_byte_roundtrip() {
     let mml = MmlFile::from_bytes(&mml_orig).unwrap();
     assert_eq!(sha256_hex(&mml.to_bytes().unwrap()), sha256_hex(&mml_orig));
     assert!(mml.validate(Some(&game_dir)).is_empty());
+    let mut mml_mut = mml.clone();
+    mml_mut.entries[0].name = "vespera.mis".into();
+    let mml_reparsed = MmlFile::from_bytes(&mml_mut.to_bytes().unwrap()).unwrap();
+    assert_eq!(mml_reparsed.entries[0].name, "vespera.mis");
 
     // 6. All 11 .gry sound banks
     let gry_files = collect_files_with_ext(&game_dir.join("gry"), "gry");
@@ -674,4 +682,86 @@ fn real_game_files_byte_for_byte_roundtrip() {
     assert_eq!(cmp.entries[0].mission_name, "mik01");
     assert_eq!(cmp.entries[25].mission_name, "dead04");
     assert_eq!(sha256_hex(&cmp.to_bytes().unwrap()), sha256_hex(&cmp_orig));
+    let mut cmp_mut = cmp.clone();
+    cmp_mut.entries[0].mission_name = "VESPERA01".into();
+    let cmp_reparsed = CmpFile::from_bytes(&cmp_mut.to_bytes().unwrap()).unwrap();
+    assert_eq!(cmp_reparsed.entries[0].mission_name, "VESPERA01");
+}
+
+#[test]
+fn regression_malformed_dpc_tpc_cmp_mml_and_ff_guards() {
+    // 1. Malformed DPC with 24-byte header + root list pointing to 21-byte opcode-1 node must return Err, never panic
+    let mut bad_dpc = Vec::new();
+    bad_dpc.extend_from_slice(b"DCPM");
+    bad_dpc.extend_from_slice(&0x43u32.to_le_bytes()); // version
+    bad_dpc.extend_from_slice(&0u32.to_le_bytes()); // timestamp
+    bad_dpc.extend_from_slice(&0u32.to_le_bytes()); // base
+    bad_dpc.extend_from_slice(&0u32.to_le_bytes()); // root_shift at +0x10
+    bad_dpc.extend_from_slice(&24u32.to_le_bytes()); // roots pointer at +0x14 -> offset 24
+    bad_dpc.extend_from_slice(&1u32.to_le_bytes()); // root_count = 1
+    bad_dpc.extend_from_slice(&32u32.to_le_bytes()); // root[0] = offset 32
+    let mut node1 = vec![0u8; 21]; // truncated opcode-1 node (missing hidden byte at +0x15)
+    node1[0] = 1; // DPC_OPCODE_GROUP
+    bad_dpc.extend_from_slice(&node1);
+    assert_eq!(bad_dpc.len(), 53);
+    let parsed_bad = DpcFile::from_bytes(&bad_dpc).unwrap();
+    assert!(parsed_bad.export_obj("bad.dpc", "bad", None, None).is_err());
+
+    // 2. CMP & MML mutations must persist even when original record had dirty post-NUL padding
+    let mut dirty_mml_bytes = vec![0u8; 64 + 44];
+    dirty_mml_bytes[..8].copy_from_slice(b"mikhal1m");
+    dirty_mml_bytes[8] = 0;
+    dirty_mml_bytes[9..15].copy_from_slice(b"JUNK99");
+    let mml = MmlFile::from_bytes(&dirty_mml_bytes).unwrap();
+    assert_eq!(mml.to_bytes().unwrap(), dirty_mml_bytes);
+    let mut mml_mut = mml.clone();
+    mml_mut.entries[0].name = "vespera.mis".into();
+    let mml_reparsed = MmlFile::from_bytes(&mml_mut.to_bytes().unwrap()).unwrap();
+    assert_eq!(mml_reparsed.entries[0].name, "vespera.mis");
+
+    let mut dirty_cmp_bytes = vec![0u8; 0x1A0];
+    dirty_cmp_bytes[..5].copy_from_slice(b"mik01");
+    dirty_cmp_bytes[5] = 0;
+    dirty_cmp_bytes[6..12].copy_from_slice(b"OLDJNK");
+    dirty_cmp_bytes[0x40..0x44].copy_from_slice(&1u32.to_le_bytes());
+    let cmp = CmpFile::from_bytes(&dirty_cmp_bytes).unwrap();
+    assert_eq!(cmp.to_bytes().unwrap(), dirty_cmp_bytes);
+    let mut cmp_mut = cmp.clone();
+    cmp_mut.entries[0].mission_name = "VESPERA01".into();
+    cmp_mut.entries[0].disc = 2;
+    let cmp_reparsed = CmpFile::from_bytes(&cmp_mut.to_bytes().unwrap()).unwrap();
+    assert_eq!(cmp_reparsed.entries[0].mission_name, "VESPERA01");
+    assert_eq!(cmp_reparsed.entries[0].disc, 2);
+
+    // 3. TPC non-mod-4 body (2x1 8-bit texture = 546 bytes) pads cleanly to 4-byte alignment
+    let mut tpc = build_synthetic_tpc();
+    tpc.textures[0].width = 2;
+    tpc.textures[0].height = 1;
+    tpc.textures[0].pixels = vec![1, 2];
+    tpc.textures[0].record_padding.clear();
+    let tpc_blob = tpc.to_bytes().unwrap();
+    let tpc_back = TpcFile::from_bytes(&tpc_blob).unwrap();
+    assert_eq!(tpc_back.textures[0].width, 2);
+    assert_eq!(tpc_back.textures[0].height, 1);
+    assert_eq!(tpc_back.textures[0].pixels, vec![1, 2]);
+
+    // TPC width overflow (stored_width > 32767) returns InvalidData instead of wrapping
+    let mut bad_tpc = tpc_blob.clone();
+    let img_w_off = 16 + 4 + 8 + (12 + 512) + 8;
+    bad_tpc[img_w_off..img_w_off + 2].copy_from_slice(&40000u16.to_le_bytes());
+    assert!(TpcFile::from_bytes(&bad_tpc).is_err());
+
+    // 4. FF archive packer rejects ".", "..", and path separators
+    for bad_name in ["", ".", "..", "../evil.txt", "..\\evil.txt", "a/b.txt"] {
+        let bad_arc = FfArchive {
+            entries: vec![FfEntry {
+                name: bad_name.into(),
+                data: b"x".to_vec(),
+            }],
+        };
+        assert!(
+            bad_arc.to_bytes().is_err(),
+            "expected FfArchive::to_bytes to reject {bad_name:?}"
+        );
+    }
 }

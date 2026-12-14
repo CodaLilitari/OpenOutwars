@@ -107,7 +107,7 @@ impl Default for NewModelDraft {
         Self {
             label: "Flag".into(),
             model: "flag_b.dpc".into(),
-            object_type: 2800,
+            object_type: 0x0AFA,
         }
     }
 }

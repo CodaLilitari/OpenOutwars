@@ -165,14 +165,15 @@ impl FfArchive {
         let mut seen: HashMap<Vec<u8>, &str> = HashMap::with_capacity(self.entries.len());
 
         for entry in &self.entries {
-            if entry.name.is_empty() {
-                return Err(FormatError::InvalidData(
-                    ".ff entry name must not be empty".into(),
-                ));
-            }
-            if entry.name.contains('/') || entry.name.contains('\\') || entry.name.contains('\0') {
+            if entry.name.is_empty()
+                || entry.name == "."
+                || entry.name == ".."
+                || entry.name.contains('/')
+                || entry.name.contains('\\')
+                || entry.name.contains('\0')
+            {
                 return Err(FormatError::InvalidData(format!(
-                    ".ff entry name {:?} must be a flat filename without path separators or NUL",
+                    ".ff entry name {:?} must be a safe flat filename without path separators, dot-segments, or NUL",
                     entry.name
                 )));
             }

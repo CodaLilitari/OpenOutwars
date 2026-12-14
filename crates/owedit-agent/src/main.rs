@@ -185,9 +185,16 @@ fn print_json<T: Serialize>(value: &T) -> Result<(), String> {
     Ok(())
 }
 
-fn collect_ff_inputs(inputs: &[PathBuf]) -> Result<Vec<FfEntry>, String> {
+fn collect_ff_inputs(inputs: &[PathBuf], out_path: &Path) -> Result<Vec<FfEntry>, String> {
     let mut entries = Vec::new();
     for path in inputs {
+        if paths_refer_to_same_file(path, out_path) {
+            return Err(format!(
+                "refusing to overwrite input path {} with packed archive {}",
+                path.display(),
+                out_path.display()
+            ));
+        }
         if path.is_dir() {
             let mut children: Vec<PathBuf> = std::fs::read_dir(path)
                 .map_err(|e| format!("failed to read dir {}: {e}", path.display()))?
@@ -196,6 +203,13 @@ fn collect_ff_inputs(inputs: &[PathBuf]) -> Result<Vec<FfEntry>, String> {
                 .collect();
             children.sort();
             for child in children {
+                if paths_refer_to_same_file(&child, out_path) {
+                    return Err(format!(
+                        "refusing to overwrite input file {} with packed archive {}",
+                        child.display(),
+                        out_path.display()
+                    ));
+                }
                 let name = child
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -482,7 +496,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             Ok(true)
         }
         Commands::PackFf { out, inputs } => {
-            let mut entries = collect_ff_inputs(&inputs)?;
+            let mut entries = collect_ff_inputs(&inputs, &out)?;
             entries.sort_by(|a, b| owformats::ow_ff_stricmp(&a.name, &b.name));
             let archive = FfArchive { entries };
             let bytes = archive.to_bytes().map_err(|e| e.to_string())?;

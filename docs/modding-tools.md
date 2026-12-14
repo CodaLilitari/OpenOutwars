@@ -28,13 +28,13 @@ Exact binary readers and writers verified byte-for-byte against `docs/data-files
 |---|---|
 | `.MIS` (v1.8 & v1.9) | Full reader/writer, JSON serialization, `format_summary`, `format_script`, `describe_trigger`, `describe_action`, `describe_order` matching `tools/mis_tool.py --script` |
 | `.FF` | Reader, fast table-info reader, and sorted packer using exact `ow_ff_stricmp` (`0x5000FB` / `src/hook/ff.c` unsigned A-Z fold) + sentinel record |
-| `.DPC` | Full opcode/node/geometry/heightfield reader & writer, switch/volume ID tables, skeleton extraction, and OBJ/MTL export |
-| `.TPC` | 8-bit paletted TIM + 256-color RGB555 palette reader/writer, RGBA expansion (`0x10` transparency key), and PNG export |
+| `.DPC` | Bounds-checked opcode/node/geometry/heightfield reader & inspector, switch/volume ID tables, skeleton extraction, and OBJ/MTL export |
+| `.TPC` | 8-bit paletted TIM + 256-color RGB555 palette reader/writer (with 4-byte record alignment), RGBA expansion (`0x10` transparency key), and PNG export |
 | `.MC` | 19-vector skeletal motion clip reader/writer (including trailing padding preservation) and BVH export |
-| `.MML` | Fixed 64-byte record multiplayer mission list reader/writer + filename validator |
+| `.MML` | Fixed 64-byte record multiplayer mission list reader/writer (preserving untouched post-NUL bytes while persisting edits) + filename validator |
 | `.GRY` | Sound bank reader/writer preserving exact table layout, `0x00` separator, and `0x03287522` footer |
-| `.SPT` | Shell script reader/writer |
-| `.CMP` | Campaign descriptor (`outwars.cmp`, 416-byte / `0x1A0` records) reader/writer preserving exact post-NUL padding |
+| `.SPT` | Shell UI script reader/parser (`parse_spt`, `SptScreen`) matching `tools/spt_tool.py` |
+| `.CMP` | Campaign descriptor (`outwars.cmp`, 416-byte / `0x1A0` records) reader/writer preserving untouched post-NUL bytes while persisting field edits |
 
 ### `crates/owformats-py` (PyO3 `abi3-py310`)
 
@@ -53,8 +53,8 @@ The built `libowformats.so` can be packaged or imported as `owformats.abi3.so` i
 - **21 `MissionOp` variants:** `place_unit`, `move_unit`, `remove_unit`, `place_model`, `move_model`, `remove_model`, `place_pickup`, `move_pickup`, `remove_pickup`, `place_nav_point`, `move_nav_point`, `remove_nav_point`, `add_trigger`, `update_trigger`, `remove_trigger`, `add_action`, `update_action`, `remove_action`, `set_mission_params`, `set_fog`, `set_atmosphere`.
 - **Atomic `plan` / `apply` transactions:** 1..=1000 ops applied all-or-nothing to a clone before touching disk.
 - **Safety guarantees:**
-  - Always refuses to overwrite the original `.MIS` path (`EditError::OverwriteRefused`).
-  - Validates Outwars hard limits (`<= 50` triggers, `<= 200` actions, `<= 200` units, `<= 200` models, `<= 64` pickups, `<= 100` nav points, `<= 100` flags/counters, unit name `<= 31` chars, pickup ranges), internal entity/trigger/order references, optional `game_dir` asset & environment `.DPC` switch/volume cross-checks, and byte-for-byte re-serialization roundtrip before writing.
+  - Always refuses to overwrite the original `.MIS` path (`EditError::OverwriteRefused`), including relative, non-existent `..` parent traversal, symlink, and Unix hardlink aliases.
+  - Validates Outwars hard limits (`<= 50` triggers, `<= 200` actions, `<= 1000` units, `<= 1000` models, `<= 64` orders/unit, `<= 64` pickups, `<= 100` nav points, `<= 32` flags, `<= 32` counters, unit name `<= 31` chars, pickup ranges), internal entity/trigger/order references (refusing removal of referenced entities and reindexing higher references cleanly), optional `game_dir` asset & environment `.DPC` switch/volume cross-checks, and byte-for-byte re-serialization roundtrip before writing.
   - Emits structured SHA-256 read and read-back write receipts (`FileReceipt`, `ApplyReceipt`).
 - **Map renderer (`render_mission_map_png`):** Pure-Rust top-down 2D PNG renderer showing grid, patrol routes, nav points, models, pickups, side-colored units with heading ticks, and optional before-and-after `MissionDiff` overlays.
 

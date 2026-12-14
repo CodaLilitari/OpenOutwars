@@ -160,7 +160,7 @@ fn cli_full_mission_and_ff_workflow() {
     assert_eq!(plan["can_apply"].as_bool(), Some(true));
     assert_eq!(plan["ops_applied"].as_u64(), Some(3));
 
-    // Overwrite refusal
+    // Overwrite refusal (direct, non-existent parent .., and Unix hardlink)
     let bad = Command::new(bin())
         .args([
             "apply",
@@ -174,6 +174,40 @@ fn cli_full_mission_and_ff_workflow() {
         .unwrap();
     assert!(!bad.status.success());
     assert_eq!(sha256_hex(&std::fs::read(&mis_path).unwrap()), base_sha);
+
+    let sneaky_out = dir.path().join("nonexistent_cli").join("..").join("base.mis");
+    let bad_sneaky = Command::new(bin())
+        .args([
+            "apply",
+            mis_path.to_str().unwrap(),
+            "--patch",
+            patch_path.to_str().unwrap(),
+            "--out",
+            sneaky_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_sneaky.status.success());
+    assert_eq!(sha256_hex(&std::fs::read(&mis_path).unwrap()), base_sha);
+
+    #[cfg(unix)]
+    {
+        let hard = dir.path().join("base_hardlink.mis");
+        std::fs::hard_link(&mis_path, &hard).unwrap();
+        let bad_hard = Command::new(bin())
+            .args([
+                "apply",
+                mis_path.to_str().unwrap(),
+                "--patch",
+                patch_path.to_str().unwrap(),
+                "--out",
+                hard.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!bad_hard.status.success());
+        assert_eq!(sha256_hex(&std::fs::read(&mis_path).unwrap()), base_sha);
+    }
 
     // Apply to new path
     let out = Command::new(bin())
@@ -259,6 +293,29 @@ fn cli_full_mission_and_ff_workflow() {
     std::fs::write(ff_src.join("z_last.bin"), b"zeta").unwrap();
     std::fs::write(ff_src.join("a_first.bin"), b"alpha").unwrap();
     std::fs::write(ff_src.join("M_mid.bin"), b"middle").unwrap();
+
+    // pack-ff must refuse overwriting any direct input file or file inside input dir
+    let self_pack = Command::new(bin())
+        .args([
+            "pack-ff",
+            ff_src.join("a_first.bin").to_str().unwrap(),
+            ff_src.join("a_first.bin").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!self_pack.status.success());
+    assert_eq!(std::fs::read(ff_src.join("a_first.bin")).unwrap(), b"alpha");
+
+    let dir_overwrite = Command::new(bin())
+        .args([
+            "pack-ff",
+            ff_src.join("a_first.bin").to_str().unwrap(),
+            ff_src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!dir_overwrite.status.success());
+    assert_eq!(std::fs::read(ff_src.join("a_first.bin")).unwrap(), b"alpha");
 
     let out = Command::new(bin())
         .args(["pack-ff", ff_out.to_str().unwrap(), ff_src.to_str().unwrap()])

@@ -46,7 +46,7 @@ fn read_cstr(slice: &[u8]) -> (String, bool) {
     (s, has_dirty_pad)
 }
 
-fn write_cstr(dst: &mut [u8], s: &str) -> Result<()> {
+fn patch_cstr(dst: &mut [u8], s: &str) -> Result<()> {
     let bytes = encode_latin1(s)?;
     if bytes.len() >= dst.len() {
         return Err(FormatError::LimitExceeded(format!(
@@ -55,8 +55,12 @@ fn write_cstr(dst: &mut [u8], s: &str) -> Result<()> {
             dst.len() - 1
         )));
     }
-    dst.fill(0);
+    let cur_nul = dst.iter().position(|&b| b == 0).unwrap_or(dst.len());
+    if cur_nul != bytes.len() || &dst[..cur_nul] != bytes.as_slice() {
+        dst.fill(0);
+    }
     dst[..bytes.len()].copy_from_slice(&bytes);
+    dst[bytes.len()] = 0;
     Ok(())
 }
 
@@ -119,6 +123,7 @@ impl CmpFile {
         let mut out =
             Vec::with_capacity(self.entries.len() * CMP_RECORD_SIZE + self.trailing_bytes.len());
         for entry in &self.entries {
+            let mut rec = [0u8; CMP_RECORD_SIZE];
             if let Some(raw) = &entry.raw_record {
                 if raw.len() != CMP_RECORD_SIZE {
                     return Err(FormatError::InvalidData(format!(
@@ -127,23 +132,21 @@ impl CmpFile {
                         raw.len()
                     )));
                 }
-                out.extend_from_slice(raw);
-                continue;
+                rec.copy_from_slice(raw);
             }
-            let mut rec = [0u8; CMP_RECORD_SIZE];
-            write_cstr(&mut rec[0x00..0x40], &entry.mission_name)?;
+            patch_cstr(&mut rec[0x00..0x40], &entry.mission_name)?;
             rec[0x40..0x44].copy_from_slice(&entry.disc.to_le_bytes());
-            write_cstr(&mut rec[0x44..0x84], &entry.planet_image)?;
-            write_cstr(&mut rec[0x84..0xC4], &entry.mission_image)?;
+            patch_cstr(&mut rec[0x44..0x84], &entry.planet_image)?;
+            patch_cstr(&mut rec[0x84..0xC4], &entry.mission_image)?;
             for (k, &val) in entry.params.iter().enumerate() {
                 let off = 0xC4 + k * 4;
                 rec[off..off + 4].copy_from_slice(&val.to_le_bytes());
             }
-            write_cstr(&mut rec[0xDC..0x11C], &entry.movies[0].filename)?;
+            patch_cstr(&mut rec[0xDC..0x11C], &entry.movies[0].filename)?;
             rec[0x11C] = entry.movies[0].code;
-            write_cstr(&mut rec[0x11D..0x15D], &entry.movies[1].filename)?;
+            patch_cstr(&mut rec[0x11D..0x15D], &entry.movies[1].filename)?;
             rec[0x15D] = entry.movies[1].code;
-            write_cstr(&mut rec[0x15E..0x19E], &entry.movies[2].filename)?;
+            patch_cstr(&mut rec[0x15E..0x19E], &entry.movies[2].filename)?;
             rec[0x19E] = entry.movies[2].code;
             rec[0x19F] = entry.tail_pad;
             out.extend_from_slice(&rec);

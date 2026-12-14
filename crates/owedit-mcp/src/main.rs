@@ -182,7 +182,7 @@ fn to_mcp_err(err: impl std::fmt::Display) -> McpError {
     McpError::invalid_params(err.to_string(), None)
 }
 
-fn collect_ff_inputs(inputs: &[String]) -> Result<Vec<FfEntry>, McpError> {
+fn collect_ff_inputs(inputs: &[String], out_path: &Path) -> Result<Vec<FfEntry>, McpError> {
     if inputs.is_empty() {
         return Err(McpError::invalid_params(
             "input_paths must contain at least one file or directory",
@@ -192,6 +192,12 @@ fn collect_ff_inputs(inputs: &[String]) -> Result<Vec<FfEntry>, McpError> {
     let mut entries = Vec::new();
     for raw_path in inputs {
         let path = Path::new(raw_path);
+        if paths_refer_to_same_file(path, out_path) {
+            return Err(to_mcp_err(format!(
+                "refusing to overwrite input path {raw_path} with packed archive {}",
+                out_path.display()
+            )));
+        }
         if path.is_dir() {
             let mut children: Vec<PathBuf> = std::fs::read_dir(path)
                 .map_err(|e| to_mcp_err(format!("failed to read dir {raw_path}: {e}")))?
@@ -200,6 +206,13 @@ fn collect_ff_inputs(inputs: &[String]) -> Result<Vec<FfEntry>, McpError> {
                 .collect();
             children.sort();
             for child in children {
+                if paths_refer_to_same_file(&child, out_path) {
+                    return Err(to_mcp_err(format!(
+                        "refusing to overwrite input file {} with packed archive {}",
+                        child.display(),
+                        out_path.display()
+                    )));
+                }
                 let name = child
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -470,15 +483,7 @@ impl OwEditMcpServer {
         Parameters(p): Parameters<PackFfParams>,
     ) -> Result<Json<PackFfOutput>, McpError> {
         let out_path = Path::new(&p.output_path);
-        for inp in &p.input_paths {
-            if paths_refer_to_same_file(Path::new(inp), out_path) {
-                return Err(to_mcp_err(format!(
-                    "refusing to overwrite input file {inp} with packed archive {}",
-                    p.output_path
-                )));
-            }
-        }
-        let entries = collect_ff_inputs(&p.input_paths)?;
+        let entries = collect_ff_inputs(&p.input_paths, out_path)?;
         let archive = FfArchive { entries };
         let bytes = archive.to_bytes().map_err(to_mcp_err)?;
         if let Some(parent) = out_path.parent()

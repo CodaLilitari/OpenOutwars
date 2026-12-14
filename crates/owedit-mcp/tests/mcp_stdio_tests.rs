@@ -264,22 +264,36 @@ fn live_mcp_stdio_initialize_list_and_call_all_tools() {
     assert_eq!(plan_res["ops_applied"].as_u64(), Some(6));
     let preview_sha = plan_res["preview_output_sha256"].as_str().unwrap().to_string();
 
-    // 7. apply_patch overwrite refusal (negative test)
-    let bad_resp = client.request(
-        "tools/call",
-        json!({
-            "name": "apply_patch",
-            "arguments": {
-                "input_path": base_mis.to_str().unwrap(),
-                "output_path": base_mis.to_str().unwrap(),
-                "patch": patch,
-            }
-        }),
-    );
-    let refused = bad_resp.get("error").is_some()
-        || bad_resp["result"].get("isError").and_then(|v| v.as_bool()) == Some(true);
-    assert!(refused, "expected overwrite refusal, got: {bad_resp}");
-    assert_eq!(sha256_hex(&std::fs::read(&base_mis).unwrap()), base_sha);
+    // 7. apply_patch overwrite refusal (direct, nonexistent parent .., and Unix hardlink)
+    let sneaky = dir.path().join("nonexistent_mcp").join("..").join("base.mis");
+    let mut bad_targets = vec![base_mis.clone(), sneaky];
+    #[cfg(unix)]
+    {
+        let hard = dir.path().join("base_mcp_hardlink.mis");
+        std::fs::hard_link(&base_mis, &hard).unwrap();
+        bad_targets.push(hard);
+    }
+    for bad_out in bad_targets {
+        let bad_resp = client.request(
+            "tools/call",
+            json!({
+                "name": "apply_patch",
+                "arguments": {
+                    "input_path": base_mis.to_str().unwrap(),
+                    "output_path": bad_out.to_str().unwrap(),
+                    "patch": patch,
+                }
+            }),
+        );
+        let refused = bad_resp.get("error").is_some()
+            || bad_resp["result"].get("isError").and_then(|v| v.as_bool()) == Some(true);
+        assert!(
+            refused,
+            "expected overwrite refusal for {}, got: {bad_resp}",
+            bad_out.display()
+        );
+        assert_eq!(sha256_hex(&std::fs::read(&base_mis).unwrap()), base_sha);
+    }
 
     // 8. apply_patch positive test
     let apply_res = client.call_tool_json(
@@ -353,6 +367,25 @@ fn live_mcp_stdio_initialize_list_and_call_all_tools() {
     std::fs::create_dir_all(&ff_src).unwrap();
     std::fs::write(ff_src.join("beta.dat"), b"hello beta").unwrap();
     std::fs::write(ff_src.join("Alpha.dat"), b"hello alpha").unwrap();
+
+    // pack_ff must refuse overwriting an input file inside an input directory
+    let bad_pack = client.request(
+        "tools/call",
+        json!({
+            "name": "pack_ff",
+            "arguments": {
+                "output_path": ff_src.join("Alpha.dat").to_str().unwrap(),
+                "input_paths": [ff_src.to_str().unwrap()],
+            }
+        }),
+    );
+    let pack_refused = bad_pack.get("error").is_some()
+        || bad_pack["result"].get("isError").and_then(|v| v.as_bool()) == Some(true);
+    assert!(pack_refused, "expected pack_ff overwrite refusal, got: {bad_pack}");
+    assert_eq!(
+        std::fs::read(ff_src.join("Alpha.dat")).unwrap(),
+        b"hello alpha"
+    );
 
     let pack_res = client.call_tool_json(
         "pack_ff",

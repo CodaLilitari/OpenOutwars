@@ -73,7 +73,32 @@ class FfPackSyntheticTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ff_tool.pack_entries([("sub\\file.bin", b"x")])
         with self.assertRaises(ValueError):
+            ff_tool.pack_entries([(".", b"x")])
+        with self.assertRaises(ValueError):
+            ff_tool.pack_entries([("..", b"x")])
+        with self.assertRaises(ValueError):
             ff_tool.pack_entries([("dup.bin", b"1"), ("DUP.BIN", b"2")])
+
+    def test_extract_rejects_unsafe_archive_entry_names(self):
+        import struct
+
+        for bad_name in (".", "..", "../evil_fs.txt", "..\\evil_bs.txt"):
+            name_bytes = bad_name.encode("latin-1")
+            table_end = 4 + 2 * ff_tool.ENTRY.size
+            blob = (
+                struct.pack("<I", 2)
+                + ff_tool.ENTRY.pack(table_end, name_bytes + bytes(40 - len(name_bytes)))
+                + ff_tool.ENTRY.pack(table_end + 3, bytes(40))
+                + b"abc"
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                arc = tmp_path / "malicious.ff"
+                out = tmp_path / "out"
+                arc.write_bytes(blob)
+                rc = ff_tool.main(["ff_tool.py", "extract", str(arc), str(out)])
+                self.assertEqual(rc, 1, f"expected extract to reject {bad_name!r}")
+                self.assertFalse(out.exists(), f"extract must not create files for {bad_name!r}")
 
     def test_cli_extract_and_pack_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

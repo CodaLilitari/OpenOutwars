@@ -118,9 +118,9 @@ pub fn show_map_canvas(app: &mut OwEditApp, ui: &mut egui::Ui) {
     for (idx, obj) in display_mission.body.objects.iter().enumerate() {
         let p = world_to_screen(obj.pos[0], obj.pos[1]);
         let col = match obj.object_type {
-            0x0AF0 => Color32::from_rgb(80, 145, 255),
-            0x0AF1 => Color32::from_rgb(245, 80, 80),
-            0x0AF2 => Color32::from_rgb(245, 220, 60),
+            0x0AFA => Color32::from_rgb(80, 145, 255), // flag_blue
+            0x0AFB => Color32::from_rgb(245, 80, 80),  // flag_red
+            0x0AF2 => Color32::from_rgb(245, 220, 60), // cyball
             _ => Color32::from_rgb(240, 168, 56),
         };
         let r = Rect::from_center_size(p, Vec2::splat(9.0));

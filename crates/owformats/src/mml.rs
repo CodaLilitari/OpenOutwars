@@ -74,6 +74,15 @@ impl MmlFile {
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(self.entries.len() * MML_RECORD_SIZE + self.tail.len());
         for entry in &self.entries {
+            let bytes = encode_latin1(&entry.name)?;
+            if bytes.len() >= MML_RECORD_SIZE {
+                return Err(FormatError::LimitExceeded(format!(
+                    "MML mission name {:?} exceeds {} bytes",
+                    entry.name,
+                    MML_RECORD_SIZE - 1
+                )));
+            }
+            let mut rec = [0u8; MML_RECORD_SIZE];
             if let Some(raw) = &entry.raw_record {
                 if raw.len() != MML_RECORD_SIZE {
                     return Err(FormatError::InvalidData(format!(
@@ -82,19 +91,15 @@ impl MmlFile {
                         raw.len()
                     )));
                 }
-                out.extend_from_slice(raw);
-            } else {
-                let bytes = encode_latin1(&entry.name)?;
-                if bytes.len() >= MML_RECORD_SIZE {
-                    return Err(FormatError::LimitExceeded(format!(
-                        "MML mission name {:?} exceeds {} bytes",
-                        entry.name,
-                        MML_RECORD_SIZE - 1
-                    )));
+                rec.copy_from_slice(raw);
+                let cur_nul = rec.iter().position(|&b| b == 0).unwrap_or(MML_RECORD_SIZE);
+                if cur_nul != bytes.len() || &rec[..cur_nul] != bytes.as_slice() {
+                    rec.fill(0);
                 }
-                out.extend_from_slice(&bytes);
-                out.resize(out.len() + (MML_RECORD_SIZE - bytes.len()), 0);
             }
+            rec[..bytes.len()].copy_from_slice(&bytes);
+            rec[bytes.len()] = 0;
+            out.extend_from_slice(&rec);
         }
         out.extend_from_slice(&self.tail);
         Ok(out)

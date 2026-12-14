@@ -202,12 +202,19 @@ impl DpcFile {
         Ok(dpc)
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.raw.clone()
-    }
-
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    pub fn u8_at(&self, offset: usize) -> Result<u8> {
+        self.raw
+            .get(offset)
+            .copied()
+            .ok_or(FormatError::UnexpectedEof {
+                offset,
+                wanted: 1,
+                remaining: 0,
+            })
     }
 
     pub fn u16_at(&self, offset: usize) -> Result<u16> {
@@ -350,7 +357,7 @@ impl DpcFile {
                 continue;
             }
             shifts.insert(o, sh);
-            if self.raw[o] == DPC_OPCODE_SCALE {
+            if self.u8_at(o)? == DPC_OPCODE_SCALE {
                 sh = self.u16_at(o + 4)? as u32;
             }
             for k in self.children(o)?.into_iter().rev() {
@@ -394,14 +401,21 @@ impl DpcFile {
                     remaining: self.raw.len().saturating_sub(t),
                 });
             }
-            let sx = self.raw[t + 0x18];
-            let subx = self.raw[t + 0x19];
-            let sy = self.raw[t + 0x1A];
-            let suby = self.raw[t + 0x1B];
-            let two = (self.raw[t + 0x1C] & 1) != 0;
+            let sx = self.u8_at(t + 0x18)?;
+            let subx = self.u8_at(t + 0x19)?;
+            let sy = self.u8_at(t + 0x1A)?;
+            let suby = self.u8_at(t + 0x1B)?;
+            let two = (self.u8_at(t + 0x1C)? & 1) != 0;
             let node_shift = shifts.get(&o).copied().unwrap_or(self.root_shift);
-            let cx = (w >> (sx as u32 + node_shift)) as usize;
-            let cy = (h >> (sy as u32 + node_shift)) as usize;
+            let sh_x = (sx as u32).saturating_add(node_shift);
+            let sh_y = (sy as u32).saturating_add(node_shift);
+            if w < 0 || h < 0 || sh_x >= 31 || sh_y >= 31 {
+                return Err(FormatError::InvalidData(format!(
+                    "heightfield at {o:#x}: invalid extent ({w}, {h}) or shifts ({sh_x}, {sh_y})"
+                )));
+            }
+            let cx = (w >> sh_x) as usize;
+            let cy = (h >> sh_y) as usize;
             let expected_total = 0x20 + ((cx + 1) * (cy + 1) * 20) as i32;
             if total != expected_total {
                 return Err(FormatError::InvalidData(format!(
@@ -464,7 +478,7 @@ impl DpcFile {
                     remaining: b.len().saturating_sub(p),
                 });
             }
-            let length = b[p + 2] as usize;
+            let length = self.u8_at(p + 2)? as usize;
             if length == 0 {
                 return Err(FormatError::InvalidData(format!(
                     "empty polygon record at {p:#x}"
@@ -481,22 +495,26 @@ impl DpcFile {
                 self.i16_at(p + 0x0E)?,
                 self.i16_at(p + 0x10)?,
             ];
-            let poly_type = b[p + 0x12] & 7;
-            let lighting = (b[p + 0x12] >> 3) & 7;
+            let b_p12 = self.u8_at(p + 0x12)?;
+            let b_p13 = self.u8_at(p + 0x13)?;
+            let b_p0 = self.u8_at(p)?;
+            let b_p1 = self.u8_at(p + 1)?;
+            let poly_type = b_p12 & 7;
+            let lighting = (b_p12 >> 3) & 7;
             let packed = self.u32_at(p + 0x14)?;
             let fog = ((packed & 0x7F) >> 1) as u8;
             let sort_bias = ((packed.wrapping_shl(19)) as i32) >> 26;
             let color_word = self.u32_at(p + 0x18)?;
-            let command = b[p + 0x1B];
+            let command = self.u8_at(p + 0x1B)?;
             let colour = color_word & 0x00FF_FFFF;
-            let repeats = (b[p] & 0x80) != 0;
+            let repeats = (b_p0 & 0x80) != 0;
 
-            let uv_count = (b[p] & 0x7F) as usize;
+            let uv_count = (b_p0 & 0x7F) as usize;
             let mut uvs = Vec::new();
             let mut texture = None;
             let mut blend = 0u8;
             if uv_count > 0 {
-                let uv_at = p + 0x18 + 4 * (((b[p + 0x13] >> 4) & 7) as usize);
+                let uv_at = p + 0x18 + 4 * (((b_p13 >> 4) & 7) as usize);
                 uvs.reserve(uv_count);
                 for i in 0..uv_count {
                     uvs.push([
@@ -510,10 +528,10 @@ impl DpcFile {
             }
 
             let corner_normals = if (command & GPU_CMD_SMOOTH) != 0
-                && b[p + 1] == 1
+                && b_p1 == 1
                 && normal_table_offset.is_some()
             {
-                let at = p + 0x18 + 4 * ((b[p + 0x13] & 0x0F) as usize);
+                let at = p + 0x18 + 4 * ((b_p13 & 0x0F) as usize);
                 let n = if (command & GPU_CMD_QUAD) != 0 { 4 } else { 3 };
                 let mut cn = Vec::with_capacity(n);
                 for i in 0..n {
@@ -590,8 +608,15 @@ impl DpcFile {
             .map(|&r| (r, IDENTITY, [0.0, 0.0, 0.0], 1.0, self.root_shift))
             .collect();
 
+        let mut steps = 0usize;
         while let Some((o, mut rot, mut mv, mut scale, mut shift)) = stack.pop() {
-            let op = self.raw[o];
+            steps += 1;
+            if steps > 262_144 {
+                return Err(FormatError::InvalidData(
+                    "DPC instance traversal exceeded 262144 steps (cyclic graph?)".into(),
+                ));
+            }
+            let op = self.u8_at(o)?;
             let hidden_off = match op {
                 1 => Some(0x15usize),
                 4 => Some(0x13),
@@ -600,7 +625,7 @@ impl DpcFile {
                 _ => None,
             };
             if let Some(ho) = hidden_off
-                && (self.raw[o + ho] & 2) != 0
+                && (self.u8_at(o + ho)? & 2) != 0
             {
                 continue;
             }
@@ -628,11 +653,11 @@ impl DpcFile {
                     }
                 }
                 DPC_OPCODE_ANIM => {
-                    let idx = self.raw[o + 0x0C] as usize;
+                    let idx = self.u8_at(o + 0x0C)? as usize;
                     kids = kids.get(idx).copied().into_iter().collect();
                 }
                 DPC_OPCODE_SWITCH => {
-                    let idx = self.raw[o + 0x07] as usize;
+                    let idx = self.u8_at(o + 0x07)? as usize;
                     kids = kids.get(idx).copied().into_iter().collect();
                 }
                 DPC_OPCODE_ZONE => {
@@ -731,8 +756,15 @@ impl DpcFile {
         let mut bones: BTreeMap<u16, (u16, Mat3, [f64; 3], f64)> = BTreeMap::new();
         let mut order: Vec<u16> = Vec::new();
 
+        let mut steps = 0usize;
         while let Some((o, mut rot, mut mv, mut scale, mut shift, mut parent_bone)) = stack.pop() {
-            let op = self.raw[o];
+            steps += 1;
+            if steps > 262_144 {
+                return Err(FormatError::InvalidData(
+                    "DPC skeleton traversal exceeded 262144 steps (cyclic graph?)".into(),
+                ));
+            }
+            let op = self.u8_at(o)?;
             let bone = if op == DPC_OPCODE_TRANSFORM {
                 Some(self.u16_at(o + 0x34)?)
             } else {
@@ -753,11 +785,11 @@ impl DpcFile {
                         .unwrap_or_default();
                 }
                 DPC_OPCODE_ANIM => {
-                    let idx = self.raw[o + 0x0C] as usize;
+                    let idx = self.u8_at(o + 0x0C)? as usize;
                     kids = kids.get(idx).copied().into_iter().collect();
                 }
                 DPC_OPCODE_SWITCH => {
-                    let idx = self.raw[o + 0x07] as usize;
+                    let idx = self.u8_at(o + 0x07)? as usize;
                     kids = kids.get(idx).copied().into_iter().collect();
                 }
                 DPC_OPCODE_ZONE => {

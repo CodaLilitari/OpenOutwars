@@ -438,7 +438,54 @@ impl MissionOp {
                 if *index >= len {
                     return Err(fail(format!("unit index {index} out of range (len {len})")));
                 }
+                let k = *index as i32;
+                for (ti, t) in mission.body.triggers.iter().enumerate() {
+                    if t.kind == 1 && t.params[0] == k {
+                        return Err(fail(format!(
+                            "cannot remove unit #{index}: still referenced by trigger #{ti} {:?}",
+                            t.label
+                        )));
+                    }
+                }
+                for (ai, a) in mission.body.actions.iter().enumerate() {
+                    if a.kind == 2 && a.params[0] == k {
+                        return Err(fail(format!(
+                            "cannot remove unit #{index}: still referenced by action #{ai} {:?}",
+                            a.label
+                        )));
+                    }
+                }
+                for (ui, u) in mission.body.units.iter().enumerate() {
+                    if ui == *index {
+                        continue;
+                    }
+                    for (oi, o) in u.orders.iter().enumerate() {
+                        if o.target == 0 && o.params[0] == k {
+                            return Err(fail(format!(
+                                "cannot remove unit #{index}: still referenced by unit #{ui} {:?} order #{oi}",
+                                u.name
+                            )));
+                        }
+                    }
+                }
                 let removed = mission.body.units.remove(*index);
+                for t in &mut mission.body.triggers {
+                    if t.kind == 1 && t.params[0] > k {
+                        t.params[0] -= 1;
+                    }
+                }
+                for a in &mut mission.body.actions {
+                    if a.kind == 2 && a.params[0] > k {
+                        a.params[0] -= 1;
+                    }
+                }
+                for u in &mut mission.body.units {
+                    for o in &mut u.orders {
+                        if o.target == 0 && o.params[0] > k {
+                            o.params[0] -= 1;
+                        }
+                    }
+                }
                 Ok(OpOutcome {
                     index: op_idx,
                     op: op.into(),
@@ -506,7 +553,51 @@ impl MissionOp {
                 if *index >= len {
                     return Err(fail(format!("model index {index} out of range (len {len})")));
                 }
+                let k = *index as i32;
+                for (ti, t) in mission.body.triggers.iter().enumerate() {
+                    if t.kind == 0 && t.params[0] == k {
+                        return Err(fail(format!(
+                            "cannot remove model #{index}: still referenced by trigger #{ti} {:?}",
+                            t.label
+                        )));
+                    }
+                }
+                for (ai, a) in mission.body.actions.iter().enumerate() {
+                    if a.kind == 1 && a.params[0] == k {
+                        return Err(fail(format!(
+                            "cannot remove model #{index}: still referenced by action #{ai} {:?}",
+                            a.label
+                        )));
+                    }
+                }
+                for (ui, u) in mission.body.units.iter().enumerate() {
+                    for (oi, o) in u.orders.iter().enumerate() {
+                        if o.target == 1 && o.params[0] == k {
+                            return Err(fail(format!(
+                                "cannot remove model #{index}: still referenced by unit #{ui} {:?} order #{oi}",
+                                u.name
+                            )));
+                        }
+                    }
+                }
                 let removed = mission.body.objects.remove(*index);
+                for t in &mut mission.body.triggers {
+                    if t.kind == 0 && t.params[0] > k {
+                        t.params[0] -= 1;
+                    }
+                }
+                for a in &mut mission.body.actions {
+                    if a.kind == 1 && a.params[0] > k {
+                        a.params[0] -= 1;
+                    }
+                }
+                for u in &mut mission.body.units {
+                    for o in &mut u.orders {
+                        if o.target == 1 && o.params[0] > k {
+                            o.params[0] -= 1;
+                        }
+                    }
+                }
                 Ok(OpOutcome {
                     index: op_idx,
                     op: op.into(),
@@ -641,7 +732,54 @@ impl MissionOp {
                         "nav point index {index} out of range (len {len})"
                     )));
                 }
+                let k = *index as i32;
+                for (ti, t) in mission.body.triggers.iter().enumerate() {
+                    if t.kind == 1 && t.params[1] == 4 && t.params[2] == k {
+                        return Err(fail(format!(
+                            "cannot remove nav point #{index}: still referenced by trigger #{ti} {:?}",
+                            t.label
+                        )));
+                    }
+                }
+                for (ui, u) in mission.body.units.iter().enumerate() {
+                    for (oi, o) in u.orders.iter().enumerate() {
+                        if o.target == 2 && o.params[1] == k {
+                            return Err(fail(format!(
+                                "cannot remove nav point #{index}: still referenced by unit #{ui} {:?} order #{oi}",
+                                u.name
+                            )));
+                        }
+                        if o.target == 3 {
+                            let count = o.params[0].clamp(0, 8) as usize;
+                            if o.params[1..1 + count].contains(&k) {
+                                return Err(fail(format!(
+                                    "cannot remove nav point #{index}: still referenced by unit #{ui} {:?} order #{oi} route",
+                                    u.name
+                                )));
+                            }
+                        }
+                    }
+                }
                 let removed = mission.body.nav_points.remove(*index);
+                for t in &mut mission.body.triggers {
+                    if t.kind == 1 && t.params[1] == 4 && t.params[2] > k {
+                        t.params[2] -= 1;
+                    }
+                }
+                for u in &mut mission.body.units {
+                    for o in &mut u.orders {
+                        if o.target == 2 && o.params[1] > k {
+                            o.params[1] -= 1;
+                        } else if o.target == 3 {
+                            let count = o.params[0].clamp(0, 8) as usize;
+                            for slot in &mut o.params[1..1 + count] {
+                                if *slot > k {
+                                    *slot -= 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(OpOutcome {
                     index: op_idx,
                     op: op.into(),
@@ -708,7 +846,38 @@ impl MissionOp {
                         "trigger index {index} out of range (len {len})"
                     )));
                 }
+                let k = *index as i32;
+                for (ai, a) in mission.body.actions.iter().enumerate() {
+                    if a.trigger == k {
+                        return Err(fail(format!(
+                            "cannot remove trigger #{index}: still referenced by action #{ai} {:?}",
+                            a.label
+                        )));
+                    }
+                }
+                for (ui, u) in mission.body.units.iter().enumerate() {
+                    for (oi, o) in u.orders.iter().enumerate() {
+                        if o.trigger == k {
+                            return Err(fail(format!(
+                                "cannot remove trigger #{index}: still referenced by unit #{ui} {:?} order #{oi}",
+                                u.name
+                            )));
+                        }
+                    }
+                }
                 let removed = mission.body.triggers.remove(*index);
+                for a in &mut mission.body.actions {
+                    if a.trigger > k {
+                        a.trigger -= 1;
+                    }
+                }
+                for u in &mut mission.body.units {
+                    for o in &mut u.orders {
+                        if o.trigger > k {
+                            o.trigger -= 1;
+                        }
+                    }
+                }
                 Ok(OpOutcome {
                     index: op_idx,
                     op: op.into(),

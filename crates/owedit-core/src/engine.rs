@@ -131,22 +131,66 @@ pub fn plan_mission_patch_file(
 }
 
 fn normalized_path(p: &Path) -> PathBuf {
-    if let Ok(c) = std::fs::canonicalize(p) {
-        return c;
+    use std::path::Component;
+
+    let mut cur = if p.is_absolute() {
+        PathBuf::new()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    };
+    if cur.exists()
+        && let Ok(c) = std::fs::canonicalize(&cur)
+    {
+        cur = c;
     }
-    if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
-        let parent_abs = if parent.as_os_str().is_empty() {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        } else {
-            std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
-        };
-        return parent_abs.join(name);
+
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pref) => cur.push(pref.as_os_str()),
+            Component::RootDir => cur.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if cur.exists()
+                    && let Ok(c) = std::fs::canonicalize(&cur)
+                {
+                    cur = c;
+                }
+                cur.pop();
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if cur.exists()
+                    && let Ok(c) = std::fs::canonicalize(&cur)
+                {
+                    cur = c;
+                }
+            }
+        }
     }
-    p.to_path_buf()
+    cur
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
-    normalized_path(a) == normalized_path(b)
+    let na = normalized_path(a);
+    let nb = normalized_path(b);
+    if na == nb {
+        return true;
+    }
+    same_inode(a, b) || same_inode(&na, &nb)
 }
 
 /// Apply `patch` atomically to `input_path` and write the validated mission to a NEW `output_path`.
@@ -195,6 +239,13 @@ pub fn apply_mission_patch_file(
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
+    }
+    if paths_refer_to_same_file(input_path, output_path) {
+        return Err(EditError::OverwriteRefused(format!(
+            "output path {} matches input path {}",
+            output_path.display(),
+            input_path.display()
+        )));
     }
     std::fs::write(output_path, &out_bytes)?;
 

@@ -154,13 +154,18 @@ impl TpcFile {
             }
             let record_padding = r.take(next_rec - r.pos())?.to_vec();
 
+            let width = width_u16.checked_mul(2).ok_or_else(|| {
+                FormatError::InvalidData(format!(
+                    "texture {i} at {rec_start:#x}: stored width {width_u16} exceeds u16 pixel limit"
+                ))
+            })?;
             textures.push(TpcTexture {
                 index: i,
                 flags,
                 palette,
                 image_x,
                 image_y,
-                width: width_u16 * 2,
+                width,
                 height,
                 pixels,
                 size_low_bits: (declared_size & 3) as u8,
@@ -256,7 +261,10 @@ impl TpcFile {
             body.raw(&t.pixels);
             body.raw(&t.record_padding);
 
-            let body_bytes = body.into_bytes();
+            let mut body_bytes = body.into_bytes();
+            while !body_bytes.len().is_multiple_of(4) {
+                body_bytes.push(0);
+            }
             let size_field = (body_bytes.len() as u32) | ((t.size_low_bits & 3) as u32);
             w.u32(size_field);
             w.raw(&body_bytes);

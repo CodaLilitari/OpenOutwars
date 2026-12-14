@@ -13,8 +13,9 @@ Use `owedit-agent` (CLI) or `owedit-mcp` (official `rmcp` MCP stdio server) when
 2. **Always run `inspect` -> `schemas` -> `plan` -> `apply`.** Never hand-edit raw `.MIS` binaries or guess field names.
 3. **Pass `--game-dir` (`game_dir`) whenever an Outwars install is available.** That cross-checks `environment_file`, `unit_files`, `model_files`, `map_files`, and environment `.DPC` switch/volume IDs against real game assets.
 4. **Verify SHA-256 receipts.** Confirm `apply`'s `input.sha256` matches the file you inspected and `output.sha256` matches `plan`'s `preview_output_sha256`.
-5. **Respect Outwars hard engine limits:**
-   - Units `<= 200` (name `<= 31` chars, `<= 10` orders/unit), Models/objects `<= 200`, Pickups `<= 64` (`visible_range` in `-4000..=4000`, `collision_range` in `0..=50`), Nav points `<= 100`, Triggers `<= 50`, Actions `<= 200`, Flags `<= 100`, Counters `<= 100`.
+5. **Respect Outwars hard engine limits (`docs/data-files.md` / `owformats::mis`):**
+   - Units `<= 1000` (name `<= 31` chars, `<= 64` orders/unit), Models/objects `<= 1000`, Pickups `<= 64` (`visible_range` in `-4000..=4000`, `collision_range` in `0..=50`), Nav points `<= 100`, Triggers `<= 50`, Actions `<= 200`, Flags `<= 32`, Counters `<= 32`.
+   - Removing a referenced unit, model, nav point, or trigger is refused atomically; removing an unreferenced item cleanly reindexes all higher references.
    - Every placed unit/model needs its `(file, type)` entry in header `unit_files`/`model_files` (`auto_include: true` handles this automatically).
 
 ## Standard Agent Workflow

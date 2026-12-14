@@ -42,12 +42,14 @@ fn placement_tools_drive_mission_ops_and_undo() {
     assert_eq!(harness.state().mission.body.nav_points.len(), 1);
     assert!(harness.state().validation.ok);
 
-    // 2. Place Model
+    // 2. Place Model (verifies default CTF blue flag object_type 0x0AFA)
+    assert_eq!(harness.state().model_draft.object_type, 0x0AFA);
     harness.get_by_label("Place Model").click();
     harness.run();
     assert_eq!(harness.state().tool, EditorTool::PlaceModel);
     click_at(&mut harness, c + Vec2::new(60.0, -40.0));
     assert_eq!(harness.state().mission.body.objects.len(), 1);
+    assert_eq!(harness.state().mission.body.objects[0].object_type, 0x0AFA);
     assert_eq!(harness.state().mission.model_files.len(), 1);
     assert!(harness.state().validation.ok);
 

@@ -368,3 +368,205 @@ fn validates_all_real_gog_missions_when_game_dir_set() {
     assert!(receipt.validation.ok);
     assert_eq!(receipt.ops_applied, 2);
 }
+
+#[test]
+fn regression_overwrite_refusal_nonexistent_parent_and_hardlink() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src.mis");
+    let base = Mission::empty_v19("Guard Test", "mik01.dpc");
+    let orig_bytes = base.to_bytes().unwrap();
+    std::fs::write(&src, &orig_bytes).unwrap();
+
+    let patch = MissionPatch {
+        description: Some("trivial".into()),
+        ops: vec![MissionOp::SetFog {
+            fog_on: Some(true),
+            fog_range: Some(1200),
+            fog_rgb: None,
+            fog_power: None,
+        }],
+    };
+
+    // 1. Non-existent intermediate directory + ".." traversal back to src.mis
+    let sneaky = dir.path().join("nonexistent_dir").join("..").join("src.mis");
+    let err = apply_mission_patch_file(&src, &sneaky, &patch, None).unwrap_err();
+    assert!(matches!(err, EditError::OverwriteRefused(_)));
+    assert_eq!(std::fs::read(&src).unwrap(), orig_bytes);
+    assert!(!dir.path().join("nonexistent_dir").exists());
+
+    // 2. Unix hardlink pointing to same inode
+    #[cfg(unix)]
+    {
+        let hard = dir.path().join("hardlink_alias.mis");
+        std::fs::hard_link(&src, &hard).unwrap();
+        let err = apply_mission_patch_file(&src, &hard, &patch, None).unwrap_err();
+        assert!(matches!(err, EditError::OverwriteRefused(_)));
+        assert_eq!(std::fs::read(&src).unwrap(), orig_bytes);
+    }
+}
+
+#[test]
+fn regression_remove_ops_refuse_referenced_and_reindex_higher_refs() {
+    use owformats::UnitOrder;
+
+    let mut base = Mission::empty_v19("Reindex Test", "mik01.dpc");
+    let setup = MissionPatch {
+        description: Some("populate two of each + refs to higher indices".into()),
+        ops: vec![
+            MissionOp::PlaceNavPoint {
+                label: "Nav0_Unused".into(),
+                pos: [0, 0, 0],
+                acceptance_radius: 10,
+                deviation_radius: 20,
+                flags: 0,
+            },
+            MissionOp::PlaceNavPoint {
+                label: "Nav1_Used".into(),
+                pos: [100, 0, 0],
+                acceptance_radius: 10,
+                deviation_radius: 20,
+                flags: 0,
+            },
+            MissionOp::PlaceNavPoint {
+                label: "Nav2_Route".into(),
+                pos: [200, 0, 0],
+                acceptance_radius: 10,
+                deviation_radius: 20,
+                flags: 0,
+            },
+            MissionOp::PlaceModel {
+                label: "Model0_Unused".into(),
+                model: "flag_b.dpc".into(),
+                object_type: 0x0AFA,
+                pos: [10, 10, 0],
+                angles: [0, 0, 0],
+                auto_include: true,
+            },
+            MissionOp::PlaceModel {
+                label: "Model1_Used".into(),
+                model: "flag_r.dpc".into(),
+                object_type: 0x0AFB,
+                pos: [20, 20, 0],
+                angles: [0, 0, 0],
+                auto_include: true,
+            },
+            MissionOp::PlaceUnit {
+                name: "Unit0_Unused".into(),
+                size: 1,
+                formation: 5,
+                unit_file: "Laborer.dpc".into(),
+                unit_type: 1020,
+                side: 0,
+                pos: [0, 50, 0],
+                angles: [0, 0, 0],
+                ammunition_type: 0,
+                flags: 1,
+                orders: vec![],
+                auto_include: true,
+            },
+            MissionOp::PlaceUnit {
+                name: "Unit1_Used".into(),
+                size: 1,
+                formation: 5,
+                unit_file: "Laborer.dpc".into(),
+                unit_type: 1020,
+                side: 0,
+                pos: [50, 50, 0],
+                angles: [0, 0, 0],
+                ammunition_type: 0,
+                flags: 1,
+                orders: vec![
+                    UnitOrder {
+                        trigger: 1,
+                        command: 0,
+                        command_hi: 0,
+                        target: 2,
+                        target_hi: 0,
+                        params: [0, 1, 0, 0, 0, 0, 0, 0, 0], // nav point 1
+                    },
+                    UnitOrder {
+                        trigger: 1,
+                        command: 0,
+                        command_hi: 0,
+                        target: 3,
+                        target_hi: 0,
+                        params: [2, 1, 2, 0, 0, 0, 0, 0, 0], // route [nav 1, nav 2]
+                    },
+                    UnitOrder {
+                        trigger: 1,
+                        command: 3,
+                        command_hi: 0,
+                        target: 1,
+                        target_hi: 0,
+                        params: [1, 0, 0, 0, 0, 0, 0, 0, 0], // model 1
+                    },
+                ],
+                auto_include: true,
+            },
+            MissionOp::AddTrigger {
+                label: "Trig0_Unused".into(),
+                kind: 5,
+                params: [0, 5, 0, 0],
+            },
+            MissionOp::AddTrigger {
+                label: "Trig1_Unit1AtNav1".into(),
+                kind: 1,
+                params: [1, 4, 1, 0], // unit 1 reaches nav point 1
+            },
+            MissionOp::AddTrigger {
+                label: "Trig2_Model1".into(),
+                kind: 0,
+                params: [1, 0, 0, 0], // model 1
+            },
+            MissionOp::AddAction {
+                label: "Act0_OnTrig1_Unit1".into(),
+                trigger: 1,
+                kind: 2,
+                params: [1, 0, 0, 0], // unit 1
+            },
+        ],
+    };
+    let (populated, rep) = plan_mission_patch(&base, &setup, None).unwrap();
+    assert!(rep.can_apply, "{:?}", rep.validation.issues);
+    base = populated;
+
+    // Removing ANY referenced index must fail atomically
+    for bad_op in [
+        MissionOp::RemoveUnit { index: 1 },
+        MissionOp::RemoveModel { index: 1 },
+        MissionOp::RemoveNavPoint { index: 1 },
+        MissionOp::RemoveNavPoint { index: 2 },
+        MissionOp::RemoveTrigger { index: 1 },
+    ] {
+        let p = MissionPatch {
+            description: None,
+            ops: vec![bad_op.clone()],
+        };
+        assert!(
+            plan_mission_patch(&base, &p, None).is_err(),
+            "expected {bad_op:?} to be refused while referenced"
+        );
+    }
+
+    // Removing unreferenced index 0 of each category succeeds and cleanly decrements higher references
+    let cleanup = MissionPatch {
+        description: Some("remove unreferenced index 0 items".into()),
+        ops: vec![
+            MissionOp::RemoveTrigger { index: 0 },
+            MissionOp::RemoveUnit { index: 0 },
+            MissionOp::RemoveModel { index: 0 },
+            MissionOp::RemoveNavPoint { index: 0 },
+        ],
+    };
+    let (after, rep) = plan_mission_patch(&base, &cleanup, None).unwrap();
+    assert!(rep.can_apply, "{:?}", rep.validation.issues);
+    assert_eq!(after.body.triggers.len(), 2);
+    assert_eq!(after.body.triggers[0].params, [0, 4, 0, 0]); // unit 1->0, nav 1->0
+    assert_eq!(after.body.triggers[1].params[0], 0); // model 1->0
+    assert_eq!(after.body.actions[0].trigger, 0); // trigger 1->0
+    assert_eq!(after.body.actions[0].params[0], 0); // unit 1->0
+    assert_eq!(after.body.units[0].orders[0].trigger, 0); // trigger 1->0
+    assert_eq!(after.body.units[0].orders[0].params[1], 0); // nav 1->0
+    assert_eq!(after.body.units[0].orders[1].route(), Some(vec![0, 1])); // route [1,2]->[0,1]
+    assert_eq!(after.body.units[0].orders[2].params[0], 0); // model 1->0
+}
