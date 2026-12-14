@@ -1,0 +1,443 @@
+#ifndef OW_FORMATS_H
+#define OW_FORMATS_H
+
+/* OpenOutwars Phase 4: Pure 64-bit C11 data format loaders over ow_vfs.
+ *
+ * Strictly read-only parsers matching docs/data-files.md and tools Python scripts:
+ *   - .MML  network mission list (outwars.mml)
+ *   - .MIS  Mission Builder v1.8 / v1.9 missions (campaign, network & fan-made)
+ *   - .DPC  3D hierarchy, meshes, switches, volumes, scale nodes & heightfields
+ *   - .TPC  8-bit paletted textures + flags (own & shared palettes)
+ *   - .GPC/.RPC terrain ramp groups & ramps (exact world_ground_at math)
+ *   - .MC   marine skeleton animations inside motion.ff
+ *   - .SPT  shell front-end scripts & mission briefing text (shelldb/, misn/)
+ */
+
+#include "phase3/ow_phase3_abi.h"
+#include "renderer/ow_renderer.h"
+#include "vfs/ow_vfs.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Game-wide format limits matching Builder.exe & outwars.exe */
+#define OW_MML_MAX_ENTRIES        32u
+#define OW_MML_RECORD_BYTES       64u
+
+#define OW_MIS_MAX_MODELS         64u
+#define OW_MIS_MAX_UNIT_FILES     64u
+#define OW_MIS_MAX_FLAGS          32u
+#define OW_MIS_MAX_COUNTERS       32u
+#define OW_MIS_MAX_TRIGGERS       50u
+#define OW_MIS_MAX_ACTIONS        200u
+#define OW_MIS_MAX_NAV_POINTS     100u
+#define OW_MIS_MAX_OBJECTS        64u
+#define OW_MIS_MAX_UNITS          64u
+#define OW_MIS_MAX_UNIT_ORDERS    16u
+#define OW_MIS_MAX_PICKUPS        64u
+#define OW_MIS_TEXT_LINE_COUNT    5u
+#define OW_MIS_STR_CAP            160u
+#define OW_MIS_LABEL_CAP          64u
+
+#define OW_DPC_MAX_SWITCHES       64u
+#define OW_DPC_MAX_VOLUMES        64u
+#define OW_DPC_MAX_HEIGHTFIELDS   64u
+
+#define OW_RAMPS_MAX_GROUPS       200u
+#define OW_RAMPS_MAX_RAMPS        1000u
+
+#define OW_MC_VECTORS_PER_FRAME   19u
+
+#define OW_SPT_MAX_CONTROLS       120u
+#define OW_SPT_MAX_IMAGES         64u
+
+/* ---------------------------------------------------------------------------
+ * .MML Mission List
+ * --------------------------------------------------------------------------- */
+typedef struct ow_mml_list {
+    uint32_t count;
+    char     names[OW_MML_MAX_ENTRIES][OW_MML_RECORD_BYTES];
+    uint32_t tail_bytes;
+} ow_mml_list;
+
+int ow_mml_parse(const uint8_t *data, size_t size, ow_mml_list *out);
+int ow_mml_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_mml_list *out);
+
+/* ---------------------------------------------------------------------------
+ * .MIS Mission (v1.8 & v1.9)
+ * --------------------------------------------------------------------------- */
+typedef struct ow_mis_include_file {
+    char     name[OW_MIS_STR_CAP];
+    uint16_t special_id;
+} ow_mis_include_file;
+
+typedef struct ow_mis_bound {
+    int32_t value;
+    uint8_t type; /* 0 = soft, 1 = hard, 2 = death */
+} ow_mis_bound;
+
+typedef struct ow_mis_atmosphere_raw {
+    uint16_t fog_on;
+    uint32_t fog_range;
+    uint8_t  fog_rgb[3];
+    float    fog_power[3];
+    uint8_t  background_rgb[3];
+    uint32_t clip_range;
+    uint32_t sensor_degradation;
+    uint32_t lantern_range;
+    uint32_t lantern_intensity;
+    int16_t  sound_use_special_id;
+    int16_t  cd_track;
+} ow_mis_atmosphere_raw;
+
+typedef struct ow_mis_flag {
+    char    label[OW_MIS_LABEL_CAP];
+    uint8_t initial_value;
+} ow_mis_flag;
+
+typedef struct ow_mis_counter {
+    char    label[OW_MIS_LABEL_CAP];
+    int32_t initial_value;
+} ow_mis_counter;
+
+typedef struct ow_mis_trigger {
+    char    label[OW_MIS_LABEL_CAP];
+    uint8_t kind;      /* 0 model, 1 unit, 2 destructible, 3 flag, 4 counter, 5 time, 6 random */
+    int32_t params[4];
+} ow_mis_trigger;
+
+typedef struct ow_mis_action {
+    char    label[OW_MIS_LABEL_CAP];
+    int32_t trigger_index;
+    uint8_t kind;      /* 0 multimedia, 1 model, 2 unit, 3 flag, 4 counter, 5 switch, 6 end, 7 countdown */
+    int32_t params[4];
+} ow_mis_action;
+
+typedef struct ow_mis_nav_point {
+    char    label[OW_MIS_LABEL_CAP];
+    int32_t file_pos[3];
+    int32_t world_pos[3];         /* file_pos * 32 */
+    int32_t acceptance_radius;    /* file units */
+    int32_t deviation_radius;     /* file units */
+    uint8_t flags;                /* bit 0 = invisible */
+} ow_mis_nav_point;
+
+typedef struct ow_mis_object {
+    char    label[OW_MIS_LABEL_CAP];
+    char    model[OW_MIS_STR_CAP];
+    int16_t type_id;
+    int32_t file_pos[3];
+    int32_t world_pos[3];
+    int32_t angles[3];
+} ow_mis_object;
+
+typedef struct ow_mis_unit_order {
+    int32_t trigger_index; /* -1 = active from start */
+    uint8_t command;       /* 0..12 */
+    uint8_t target;        /* 0 unit, 1 model, 2 point, 3 point list, 4 area, 5 current, 255 none */
+    int32_t params[9];
+} ow_mis_unit_order;
+
+typedef struct ow_mis_unit {
+    char              name[OW_MIS_LABEL_CAP];
+    uint8_t           squad_size;
+    uint8_t           formation;
+    char              unit_file[OW_MIS_STR_CAP];
+    int16_t           type_id;
+    int32_t           side;            /* 0 friend, 1 enemy, 2 neutral */
+    int32_t           file_pos[3];
+    int32_t           world_pos[3];    /* file_pos * 32 */
+    int32_t           angles[3];       /* degrees H, P, R */
+    int32_t           ammunition_type;
+    uint8_t           flags;           /* 0x01 active, 0x02 invuln, 0x04 unarmed, 0x08 wounded, 0x10 striker, 0x20 player */
+    uint32_t          order_count;
+    ow_mis_unit_order orders[OW_MIS_MAX_UNIT_ORDERS];
+} ow_mis_unit;
+
+typedef struct ow_mis_pickup {
+    int32_t item_id;
+    int32_t visible_range;
+    int32_t collision_range;
+    int32_t file_pos[3];
+    int32_t world_pos[3];
+} ow_mis_pickup;
+
+typedef struct ow_mis_mission {
+    char                  version[32];
+    int                   is_v19;
+    char                  title[OW_MIS_STR_CAP];
+    int32_t               multiplayer;
+    char                  default_codename[OW_MIS_STR_CAP];
+    int32_t               max_players;
+    int32_t               game_type;
+    uint8_t               game_options;
+    int32_t               tech_level;
+    int32_t               squadmates[3];
+    int32_t               suit;
+    int32_t               weapons[5];
+    char                  environment_file[OW_MIS_STR_CAP];
+    char                  environment_stem[OW_MIS_STR_CAP];
+    uint16_t              environment_id;
+    int32_t               climate;
+    uint32_t              model_file_count;
+    ow_mis_include_file   model_files[OW_MIS_MAX_MODELS];
+    uint32_t              unit_file_count;
+    ow_mis_include_file   unit_files[OW_MIS_MAX_UNIT_FILES];
+    int32_t               time_limit;
+
+    /* Environment block */
+    int32_t               map_size[2];
+    int32_t               mission_start;
+    ow_mis_bound          bounds[6]; /* N, S, E, W, Top, Bottom */
+    ow_mis_atmosphere_raw atmo_raw;
+    ow_p3_atmosphere      atmosphere;
+    char                  map_files[4][OW_MIS_STR_CAP];
+    int32_t               map_z[4][2];
+    int32_t               map_dimensions[2];
+    int32_t               map_offset[2];
+    char                  panorama_file[OW_MIS_STR_CAP];
+
+    /* Body */
+    char                  text_lines[OW_MIS_TEXT_LINE_COUNT][OW_MIS_STR_CAP];
+    uint32_t              flag_count;
+    ow_mis_flag           flags[OW_MIS_MAX_FLAGS];
+    uint32_t              counter_count;
+    ow_mis_counter        counters[OW_MIS_MAX_COUNTERS];
+    uint32_t              trigger_count;
+    ow_mis_trigger        triggers[OW_MIS_MAX_TRIGGERS];
+    uint32_t              action_count;
+    ow_mis_action         actions[OW_MIS_MAX_ACTIONS];
+    uint32_t              nav_count;
+    ow_mis_nav_point      nav_points[OW_MIS_MAX_NAV_POINTS];
+    uint32_t              object_count;
+    ow_mis_object         objects[OW_MIS_MAX_OBJECTS];
+    uint32_t              unit_count;
+    ow_mis_unit           units[OW_MIS_MAX_UNITS];
+    uint32_t              pickup_count;
+    ow_mis_pickup         pickups[OW_MIS_MAX_PICKUPS];
+
+    size_t                decoded_bytes;
+    size_t                trailing_bytes;
+} ow_mis_mission;
+
+int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out);
+int ow_mis_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_mis_mission *out);
+int ow_mis_load_file(const char *os_path, ow_mis_mission *out);
+
+/* ---------------------------------------------------------------------------
+ * .TPC Texture Bank
+ * --------------------------------------------------------------------------- */
+typedef struct ow_tpc_bank {
+    uint8_t       *raw_buf;
+    size_t         raw_size;
+    uint32_t       timestamp;
+    uint32_t       count;
+    ow_p3_tex_desc tex[OW_RENDERER_MAX_TEXTURES];
+    uint32_t       palette_owner[OW_RENDERER_MAX_TEXTURES];
+} ow_tpc_bank;
+
+int  ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out);
+int  ow_tpc_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_tpc_bank *out);
+void ow_tpc_free(ow_tpc_bank *bank);
+
+/* ---------------------------------------------------------------------------
+ * .DPC Model / Level Database (Geometry + Heightfields + Switches + Volumes)
+ * --------------------------------------------------------------------------- */
+typedef struct ow_dpc_heightfield {
+    uint32_t node_offset;
+    uint16_t special_id;
+    int32_t  node_shift;   /* e.g. 3 under opcode-12 scale node in mik01.dpc */
+    int32_t  root_shift;   /* header root shift, e.g. 5 */
+    int32_t  origin[3];
+    int32_t  extent[2];
+    int32_t  world_offset[3]; /* accumulated parent translation in node-local shift units */
+    uint8_t  cell_shift_x;
+    uint8_t  sub_shift_x;
+    uint8_t  cell_shift_y;
+    uint8_t  sub_shift_y;
+    uint8_t  flags;        /* bit 0 = two layers */
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t stride;       /* 20 or 40 bytes per cell */
+    uint8_t *cells;        /* heap-owned copy of cell table */
+    size_t   cells_bytes;
+} ow_dpc_heightfield;
+
+typedef struct ow_dpc_switch {
+    uint32_t node_offset;
+    uint16_t special_id;
+    uint16_t instance;
+    uint8_t  child_count;
+    uint8_t  initial_state;
+    uint8_t  state;
+    int      destroyed;
+} ow_dpc_switch;
+
+typedef struct ow_dpc_volume {
+    uint32_t node_offset;
+    uint16_t special_id;
+    uint16_t instance;
+    uint8_t  plane_count;
+    int32_t  planes[6][4]; /* nx, ny, nz (4.12 fixed), d */
+    int32_t  origin[3];
+} ow_dpc_volume;
+
+typedef struct ow_dpc_batch {
+    ow_gpu_vertex *verts;
+    uint32_t      *indices;
+    uint32_t       vcount;
+    uint32_t       vcap;
+    uint32_t       icount;
+    uint32_t       icap;
+    uint32_t       blend_mode;
+    uint32_t       wrap_uv;
+} ow_dpc_batch;
+
+typedef struct ow_dpc_scene {
+    uint32_t           timestamp;
+    uint32_t           root_shift;
+    uint16_t           root_special_id;
+    uint32_t           total_nodes;
+    uint32_t           total_meshes;
+    uint32_t           total_tris;
+    float              bounds_min[3];
+    float              bounds_max[3];
+    int                has_bounds;
+
+    uint32_t           heightfield_count;
+    ow_dpc_heightfield heightfields[OW_DPC_MAX_HEIGHTFIELDS];
+
+    uint32_t           switch_count;
+    ow_dpc_switch      switches[OW_DPC_MAX_SWITCHES];
+
+    uint32_t           volume_count;
+    ow_dpc_volume      volumes[OW_DPC_MAX_VOLUMES];
+
+    ow_dpc_batch       untextured;
+    ow_dpc_batch       textured[OW_RENDERER_MAX_TEXTURES];
+} ow_dpc_scene;
+
+/* Result of a heightfield contact query matching Phase 2 0x50EE30 / 0x42F8E0 */
+typedef struct ow_hf_contact {
+    int     hit;
+    int32_t hf_index;
+    int32_t node_shift;
+    int32_t root_shift;
+    int32_t shift_delta;     /* node_shift - root_shift (e.g. -2 for shift-3 in shift-5 root) */
+    int32_t local_pt[3];     /* queried point in heightfield coordinates */
+    int16_t plane[4];        /* A, B, C (4.12 fixed), D */
+    int32_t depth_hf;        /* signed distance in heightfield units (< 0 = penetrating) */
+    int32_t world_depth;     /* positive penetration depth in world units */
+    int32_t push[3];         /* exact integer normal push ((n*wdepth)>>12) */
+    int32_t surface_z_world; /* ground surface Z at (wx, wy) in world units */
+} ow_hf_contact;
+
+int  ow_dpc_parse(const uint8_t *data, size_t size,
+                  const ow_tpc_bank *tpc, ow_dpc_scene *out);
+int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
+                     const ow_tpc_bank *tpc, ow_dpc_scene *out);
+void ow_dpc_free(ow_dpc_scene *scene);
+
+/* Exact Phase 2 heightfield_point_test (0x50EE30) on a single extracted heightfield. */
+int  ow_dpc_heightfield_point_test(const ow_dpc_heightfield *hf,
+                                   const int32_t local_pt[3],
+                                   int16_t out1[4], int16_t out2[4]);
+
+/* Exact Phase 2 shift-delta heightfield contact query (matching mik01.dpc shift=3
+ * under root_shift=5 with mover offset (0, 0, -96) from docs/handoff.md:1300-1315). */
+int  ow_dpc_query_heightfield_contact(const ow_dpc_scene *scene,
+                                      const int32_t world_pos[3],
+                                      const int32_t mover_offset[3],
+                                      ow_hf_contact *out_contact);
+
+/* Query heightfield surface Z at world (wx, wy) near reference wz. Returns 1 if found. */
+int  ow_dpc_query_heightfield_surface_z(const ow_dpc_scene *scene,
+                                        int32_t wx, int32_t wy, int32_t ref_wz,
+                                        int32_t *out_z, int16_t out_normal[3]);
+
+/* Test if world point is inside an opcode-13 convex volume. */
+int  ow_dpc_volume_contains(const ow_dpc_volume *vol, const int32_t world_pos[3]);
+
+/* ---------------------------------------------------------------------------
+ * .GPC / .RPC Ramps & Groups Ground Height Table (matching src/hook/world.c)
+ * --------------------------------------------------------------------------- */
+typedef struct ow_ramps_world {
+    uint32_t group_count;
+    uint32_t ramp_count;
+    uint32_t timestamp_gpc;
+    uint32_t timestamp_rpc;
+    uint8_t  groups[OW_RAMPS_MAX_GROUPS * 32u];
+    uint8_t  ramps[OW_RAMPS_MAX_RAMPS * 40u];
+    int      loaded;
+} ow_ramps_world;
+
+int ow_ramps_parse(const uint8_t *gpc_data, size_t gpc_size,
+                   const uint8_t *rpc_data, size_t rpc_size,
+                   ow_ramps_world *out);
+int ow_ramps_load_vfs(const ow_vfs *vfs, const char *env_stem, ow_ramps_world *out);
+int ow_ramps_ground_at(const ow_ramps_world *rw, int32_t wx, int32_t wy, int32_t wz,
+                       int32_t *out_ground_z);
+
+/* ---------------------------------------------------------------------------
+ * .MC Skeleton Animations (motion.ff)
+ * --------------------------------------------------------------------------- */
+typedef struct ow_mc_frame {
+    int16_t root_pos[3];
+    int16_t bone_angles[18][3]; /* 4096 steps per turn */
+} ow_mc_frame;
+
+typedef struct ow_mc_motion {
+    uint32_t     frame_count;
+    ow_mc_frame *frames;
+} ow_mc_motion;
+
+int  ow_mc_parse(const uint8_t *data, size_t size, ow_mc_motion *out);
+int  ow_mc_load_ff(const ow_ff_vfs_archive *motion_ff, const char *mc_name, ow_mc_motion *out);
+void ow_mc_sample(const ow_mc_motion *m, float frame_f, int loop, ow_mc_frame *out_pose);
+void ow_mc_free(ow_mc_motion *m);
+
+/* ---------------------------------------------------------------------------
+ * .SPT Front-End Shell Script & Mission Briefing Loader
+ * --------------------------------------------------------------------------- */
+typedef struct ow_spt_control {
+    int32_t id;
+    char    kind[24];
+    int32_t x, y, w, h;
+    char    text[128];
+    int32_t disabled;
+    int32_t invisible;
+} ow_spt_control;
+
+typedef struct ow_spt_screen {
+    char           db_path[128];
+    char           background[128];
+    uint32_t       controls_mask;
+    uint32_t       control_count;
+    ow_spt_control controls[OW_SPT_MAX_CONTROLS];
+} ow_spt_screen;
+
+int ow_spt_parse(const char *text, size_t len, ow_spt_screen *out);
+int ow_spt_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_spt_screen *out);
+int ow_briefing_load_vfs(const ow_vfs *vfs, const char *mission_name,
+                         char *out_buf, size_t out_cap);
+
+/* ---------------------------------------------------------------------------
+ * Unit & Motion Archive Catalog (units.ff + motion.ff)
+ * --------------------------------------------------------------------------- */
+typedef struct ow_asset_archives {
+    ow_ff_vfs_archive *units_ff;
+    ow_ff_vfs_archive *motion_ff;
+} ow_asset_archives;
+
+int  ow_asset_archives_open(const ow_vfs *vfs, ow_asset_archives *out);
+void ow_asset_archives_close(ow_asset_archives *arc);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OW_FORMATS_H */
