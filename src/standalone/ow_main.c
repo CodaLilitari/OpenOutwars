@@ -1,20 +1,66 @@
 #include "standalone/ow_game.h"
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_replay.h"
+#include "vfs/ow_asset_setup.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static int cli_ci_eq(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL) return 0;
+    while (*a != '\0' && *b != '\0') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int parse_mp_mode_str(const char *s, int32_t *out_mode)
+{
+    if (s == NULL || out_mode == NULL) return -1;
+    if (cli_ci_eq(s, "0") || cli_ci_eq(s, "ffa"))      { *out_mode = OW_MP_MODE_FFA; return 0; }
+    if (cli_ci_eq(s, "1") || cli_ci_eq(s, "assassin")) { *out_mode = OW_MP_MODE_ASSASSIN; return 0; }
+    if (cli_ci_eq(s, "2") || cli_ci_eq(s, "smear"))    { *out_mode = OW_MP_MODE_SMEAR_CYBORG; return 0; }
+    if (cli_ci_eq(s, "3") || cli_ci_eq(s, "team"))     { *out_mode = OW_MP_MODE_TEAM_WAR; return 0; }
+    if (cli_ci_eq(s, "4") || cli_ci_eq(s, "ctf"))      { *out_mode = OW_MP_MODE_CTF; return 0; }
+    if (cli_ci_eq(s, "5") || cli_ci_eq(s, "rugby"))    { *out_mode = OW_MP_MODE_RUGBY; return 0; }
+    return -1;
+}
+
+static int parse_suit_str(const char *s, int32_t *out_suit)
+{
+    if (s == NULL || out_suit == NULL) return -1;
+    if (cli_ci_eq(s, "0") || cli_ci_eq(s, "infantry"))  { *out_suit = 0; return 0; }
+    if (cli_ci_eq(s, "1") || cli_ci_eq(s, "scout"))     { *out_suit = 1; return 0; }
+    if (cli_ci_eq(s, "2") || cli_ci_eq(s, "combat"))    { *out_suit = 2; return 0; }
+    if (cli_ci_eq(s, "3") || cli_ci_eq(s, "assault"))   { *out_suit = 3; return 0; }
+    if (cli_ci_eq(s, "4") || cli_ci_eq(s, "dreadnaut")) { *out_suit = 4; return 0; }
+    return -1;
+}
+
 static void print_usage(FILE *fp)
 {
     fprintf(fp,
-        "OpenOutwars 64-bit Standalone Engine (Phase 4)\n"
+        "OpenOutwars 64-bit Standalone Engine\n"
         "Usage: openoutwars [options]\n"
-        "  --game-dir <dir>         Read-only Outwars game directory (required unless --json-control)\n"
+        "  --game-dir <dir>         Read-only Outwars game directory\n"
+        "  --game-iso <iso|bin>     Read-only retail CD ISO 9660 / Joliet image\n"
+        "  --import-assets <src>    Import retail assets from folder/ISO/ZIP/GOG setup.exe\n"
         "  --overlay-dir <dir>      Optional writable overlay directory\n"
         "  --mission <name>         Mission stem (e.g. Mik01, Rag01, Anub03, mikhal1m)\n"
         "  --mission-file <path>    Optional external/fan-made .mis file\n"
+        "  --shell                  Launch into front-end Shell UI / First-Run Asset Setup\n"
+        "  --suit <0..4|name>       Override marine suit (infantry|scout|combat|assault|dreadnaut)\n"
+        "  --mp-mode <0..5|name>    Override MP mode (ffa|assassin|smear|team|ctf|rugby)\n"
+        "  --host                   Host authoritative OWP2 multiplayer match\n"
+        "  --join <url>             Join OWP2 multiplayer match (direct signal or Dropzone URL)\n"
+        "  --lobby <url>            Dropzone lobby server base URL\n"
+        "  --callsign <name>        Multiplayer pilot callsign (default: Vespera)\n"
+        "  --password <pw>          Optional multiplayer session password\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"
         "  --width <W> --height <H> Override internal render resolution\n"
@@ -38,10 +84,13 @@ static void print_usage(FILE *fp)
 int main(int argc, char **argv)
 {
     ow_game_config cfg;
-    const char *mission_name = "Mik01";
-    const char *mission_file = NULL;
-    const char *replay_path  = NULL;
-    const char *capture_png  = NULL;
+    const char *mission_name  = "Mik01";
+    const char *mission_file  = NULL;
+    const char *replay_path   = NULL;
+    const char *capture_png   = NULL;
+    const char *import_src    = NULL;
+    char        auto_dir[OW_PHASE3_PATH_CAP];
+    int         mission_explicit = 0;
     uint32_t seed            = 1u;
     uint64_t frames          = 0u;
     uint32_t dt_ms           = OW_SIM_DEFAULT_DT_MS;
@@ -50,6 +99,7 @@ int main(int argc, char **argv)
     int i;
     ow_game *game = NULL;
 
+    auto_dir[0] = '\0';
     ow_game_config_defaults(&cfg);
 
     for (i = 1; i < argc; i++) {
@@ -59,12 +109,40 @@ int main(int argc, char **argv)
             return 0;
         } else if (strcmp(a, "--game-dir") == 0 && i + 1 < argc) {
             cfg.game_dir = argv[++i];
+        } else if (strcmp(a, "--game-iso") == 0 && i + 1 < argc) {
+            cfg.game_iso = argv[++i];
+        } else if (strcmp(a, "--import-assets") == 0 && i + 1 < argc) {
+            import_src = argv[++i];
         } else if (strcmp(a, "--overlay-dir") == 0 && i + 1 < argc) {
             cfg.overlay_dir = argv[++i];
         } else if (strcmp(a, "--mission") == 0 && i + 1 < argc) {
             mission_name = argv[++i];
+            mission_explicit = 1;
         } else if (strcmp(a, "--mission-file") == 0 && i + 1 < argc) {
             mission_file = argv[++i];
+            mission_explicit = 1;
+        } else if (strcmp(a, "--shell") == 0) {
+            cfg.enable_shell = 1;
+        } else if (strcmp(a, "--suit") == 0 && i + 1 < argc) {
+            if (parse_suit_str(argv[++i], &cfg.suit_class) != 0) {
+                fprintf(stderr, "openoutwars: unknown suit '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--mp-mode") == 0 && i + 1 < argc) {
+            if (parse_mp_mode_str(argv[++i], &cfg.mp_mode) != 0) {
+                fprintf(stderr, "openoutwars: unknown mp-mode '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--host") == 0) {
+            cfg.mp_host = 1;
+        } else if (strcmp(a, "--join") == 0 && i + 1 < argc) {
+            cfg.mp_join_url = argv[++i];
+        } else if (strcmp(a, "--lobby") == 0 && i + 1 < argc) {
+            cfg.mp_lobby_url = argv[++i];
+        } else if (strcmp(a, "--callsign") == 0 && i + 1 < argc) {
+            cfg.net_callsign = argv[++i];
+        } else if (strcmp(a, "--password") == 0 && i + 1 < argc) {
+            cfg.mp_password = argv[++i];
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
             cfg.renderer_name = argv[++i];
         } else if (strcmp(a, "--visual-mode") == 0 && i + 1 < argc) {
@@ -120,11 +198,35 @@ int main(int argc, char **argv)
         }
     }
 
+    if (import_src != NULL) {
+        ow_asset_import_result imp;
+        const char *dest = (cfg.game_dir != NULL) ? cfg.game_dir : cfg.overlay_dir;
+        memset(&imp, 0, sizeof(imp));
+        if (ow_asset_import(import_src, dest, NULL, NULL, &imp) != OW_ASSET_OK) {
+            fprintf(stderr, "openoutwars: --import-assets failed (%d): %s\n",
+                    imp.status, imp.message[0] ? imp.message : "unsupported or invalid source");
+            return 1;
+        }
+        {
+            ow_asset_config acfg;
+            ow_asset_config_defaults(&acfg);
+            (void)ow_asset_config_load(&acfg);
+            snprintf(acfg.game_dir, sizeof(acfg.game_dir), "%s", imp.dest_dir);
+            (void)ow_asset_config_save(&acfg);
+        }
+        printf("IMPORTED files=%u bytes=%lu dest=%s (%s)\n",
+               (unsigned)imp.files_imported,
+               (unsigned long)imp.bytes_imported,
+               imp.dest_dir,
+               imp.message);
+        return 0;
+    }
+
     if (json_control) {
         ow_mcp_server *srv;
-        if (cfg.game_dir != NULL) {
+        if (cfg.game_dir != NULL || cfg.game_iso != NULL) {
             if (ow_game_create(&cfg, &game) != 0) {
-                fprintf(stderr, "openoutwars: failed to initialize game dir '%s'\n", cfg.game_dir);
+                fprintf(stderr, "openoutwars: failed to initialize game assets\n");
                 return 1;
             }
         }
@@ -139,24 +241,51 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    if (cfg.game_dir == NULL && mission_file == NULL) {
-        fprintf(stderr, "openoutwars: --game-dir or --mission-file is required\n");
-        print_usage(stderr);
-        return 2;
+    if (cfg.game_dir == NULL && cfg.game_iso == NULL && mission_file == NULL) {
+        ow_asset_validation val;
+        if (ow_asset_autodetect(auto_dir, sizeof(auto_dir), &val) == OW_ASSET_OK && auto_dir[0] != '\0') {
+            cfg.game_dir = auto_dir;
+        } else if (!cfg.enable_shell) {
+            fprintf(stderr, "openoutwars: --game-dir, --game-iso, or --mission-file is required\n");
+            print_usage(stderr);
+            return 2;
+        }
     }
 
     if (ow_game_create(&cfg, &game) != 0) {
-        fprintf(stderr, "openoutwars: failed to create engine (game_dir=%s, renderer=%s)\n",
+        fprintf(stderr, "openoutwars: failed to create engine (game_dir=%s, game_iso=%s, renderer=%s)\n",
                 cfg.game_dir ? cfg.game_dir : "(none)",
+                cfg.game_iso ? cfg.game_iso : "(none)",
                 cfg.renderer_name ? cfg.renderer_name : "(none)");
         return 1;
     }
 
-    if (ow_game_load_mission(game, mission_name, mission_file, seed) != 0) {
-        fprintf(stderr, "openoutwars: failed to load mission '%s'\n",
-                mission_file ? mission_file : mission_name);
-        ow_game_destroy(game);
-        return 1;
+    if (!cfg.enable_shell || mission_explicit || replay_path != NULL || cfg.headless ||
+        cfg.mp_host || cfg.mp_join_url != NULL) {
+        if (ow_game_load_mission(game, mission_name, mission_file, seed) != 0) {
+            fprintf(stderr, "openoutwars: failed to load mission '%s'\n",
+                    mission_file ? mission_file : mission_name);
+            ow_game_destroy(game);
+            return 1;
+        }
+    }
+
+    if (cfg.mp_host) {
+        uint8_t mode = (cfg.mp_mode >= 0 && cfg.mp_mode <= 5)
+                     ? (uint8_t)cfg.mp_mode : ow_game_sim_const(game)->mp_mode;
+        if (ow_game_net_host(game, mission_name, mode, cfg.mp_lobby_url,
+                             NULL, cfg.mp_password) != 0) {
+            fprintf(stderr, "openoutwars: failed to host multiplayer session\n");
+            ow_game_destroy(game);
+            return 1;
+        }
+    } else if (cfg.mp_join_url != NULL) {
+        if (ow_game_net_connect(game, cfg.mp_join_url, cfg.net_callsign,
+                                cfg.mp_password) != 0) {
+            fprintf(stderr, "openoutwars: failed to join '%s'\n", cfg.mp_join_url);
+            ow_game_destroy(game);
+            return 1;
+        }
     }
 
     if (replay_path != NULL) {

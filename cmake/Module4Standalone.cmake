@@ -5,7 +5,26 @@ option(OW_ENABLE_STANDALONE "Build Phase 4 64-bit standalone engine and MCP serv
 set(OW_TEST_FAN_DIR "" CACHE PATH "Optional read-only path to community fan missions (e.g. owup or owup/netmisn)")
 
 if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
-    set(_ow_p4_defs "")
+    if(NOT _OW_STAGE2_CONFIGS_LOADED)
+        set(_OW_STAGE2_CONFIGS_LOADED TRUE)
+        include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Combat.cmake OPTIONAL)
+        include(${CMAKE_SOURCE_DIR}/cmake/Stage2_AiCampaign.cmake OPTIONAL)
+        include(${CMAKE_SOURCE_DIR}/cmake/Stage2_RenderShell.cmake OPTIONAL)
+        include(${CMAKE_SOURCE_DIR}/cmake/Stage2_MpDogfood.cmake OPTIONAL)
+        include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Assets.cmake OPTIONAL)
+    endif()
+
+    if(OW_STAGE2_STANDALONE_SOURCES)
+        list(REMOVE_DUPLICATES OW_STAGE2_STANDALONE_SOURCES)
+    endif()
+    if(OW_STAGE2_DEFS)
+        list(REMOVE_DUPLICATES OW_STAGE2_DEFS)
+    endif()
+    if(OW_STAGE2_EXTRA_LIBS)
+        list(REMOVE_DUPLICATES OW_STAGE2_EXTRA_LIBS)
+    endif()
+
+    set(_ow_p4_defs ${OW_STAGE2_DEFS})
     set(_ow_p4_libs ow_phase3_core)
 
     if(TARGET ow_renderer)
@@ -47,13 +66,15 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_replay.c
         src/standalone/ow_game.c
         src/standalone/ow_mcp_server.c
+        src/standalone/ow_stage2_stubs.c
+        ${OW_STAGE2_STANDALONE_SOURCES}
     )
     target_include_directories(ow_standalone_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_compile_definitions(ow_standalone_core PUBLIC ${_ow_p4_defs})
     target_link_libraries(ow_standalone_core
-        PUBLIC  ${_ow_p4_libs}
+        PUBLIC  ${_ow_p4_libs} ${OW_STAGE2_EXTRA_LIBS}
         PRIVATE ow_warnings
     )
     if(UNIX AND NOT APPLE)
@@ -128,6 +149,17 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             set_tests_properties(phase4_mcp_server PROPERTIES
                 ENVIRONMENT "${_ow_p4_mcp_env}"
             )
+        endif()
+
+        if(OW_STAGE2_TEST_SETUP)
+            list(REMOVE_DUPLICATES OW_STAGE2_TEST_SETUP)
+            foreach(_ow_s2_test_hook IN LISTS OW_STAGE2_TEST_SETUP)
+                if(COMMAND "${_ow_s2_test_hook}")
+                    cmake_language(CALL "${_ow_s2_test_hook}")
+                elseif(EXISTS "${_ow_s2_test_hook}")
+                    include("${_ow_s2_test_hook}")
+                endif()
+            endforeach()
         endif()
     endif()
 endif()

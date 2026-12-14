@@ -1,6 +1,11 @@
 #include "standalone/ow_game.h"
 
 #include "renderer/ow_visual_mode.h"
+#include "standalone/ow_combat.h"
+#include "standalone/ow_net_proto.h"
+#include "standalone/ow_render_scene.h"
+#include "standalone/ow_shell.h"
+#include "vfs/ow_asset_setup.h"
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 #include "renderer/ow_renderer.h"
@@ -32,10 +37,12 @@
 struct ow_game {
     ow_game_config     cfg;
     char               game_dir[OW_PHASE3_PATH_CAP];
+    char               game_iso[OW_PHASE3_PATH_CAP];
     char               overlay_dir[OW_PHASE3_PATH_CAP];
     char               renderer_pref[32];
     char               net_backend[32];
     char               net_signal_url[OW_PHASE3_PATH_CAP];
+    char               net_lobby_url[OW_PHASE3_PATH_CAP];
     char               net_callsign[64];
     char               tex_dump_dir[OW_PHASE3_PATH_CAP];
     char               tex_pack_dir[OW_PHASE3_PATH_CAP];
@@ -65,6 +72,14 @@ struct ow_game {
     int                quit_requested;
     int                audio_muted;
     int                textures_uploaded;
+    uint8_t            prev_dik[256];
+
+    /* Stage 2 modular subsystems (NULL or no-op stubs in Wave 0) */
+    ow_render_scene   *render_scene;
+    ow_audio_bridge   *audio_bridge;
+    ow_shell          *shell;
+    ow_hud            *hud;
+    ow_net_session    *net_session;
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     ow_renderer       *renderer;
@@ -161,6 +176,8 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->enable_input  = 1;
     cfg->net_backend   = "none";
     cfg->net_callsign  = "Vespera";
+    cfg->mp_mode       = -1;
+    cfg->suit_class    = -1;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -424,13 +441,18 @@ static void update_batch_view_dist(ow_dpc_batch *b, const float eye[3])
     }
 }
 
-static void game_render_frame(ow_game *g)
+static void game_render_frame(ow_game *g, uint32_t dt_ms)
 {
     float eye[3], target[3], up[3], mvp[16];
+    ow_camera cam;
     ow_draw_state st;
     uint32_t i;
+    int shell_active = (g->shell != NULL && ow_shell_is_active(g->shell));
+    int in_shell_menu = (shell_active && ow_shell_get_screen(g->shell) != OW_SHELL_IN_GAME);
+    int fb_w = (g->visual.width > 0) ? g->visual.width : 640;
+    int fb_h = (g->visual.height > 0) ? g->visual.height : 480;
 
-    if (g->renderer == NULL || !g->sim.loaded) {
+    if (g->renderer == NULL || (!g->sim.loaded && !in_shell_menu)) {
         return;
     }
     if (g->has_tpc && !g->textures_uploaded) {
@@ -438,99 +460,121 @@ static void game_render_frame(ow_game *g)
     }
 
     ow_sim_get_camera(&g->sim, eye, target, up);
-    (void)up;
     {
-        float zfar = g->sim.mission.atmosphere.clip_range * 4.0f;
+        float zfar = g->sim.loaded ? (g->sim.mission.atmosphere.clip_range * 4.0f) : 32000.0f;
         if (zfar < 32000.0f) zfar = 32000.0f;
         build_view_proj(eye, target, 60.0f * OW_PI_F / 180.0f,
-                        g->visual.width, g->visual.height,
+                        fb_w, fb_h,
                         g->visual.wide_fov, 16.0f, zfar, mvp);
+        memset(&cam, 0, sizeof(cam));
+        memcpy(cam.eye, eye, sizeof(eye));
+        memcpy(cam.target, target, sizeof(target));
+        memcpy(cam.up, up, sizeof(up));
+        cam.fov_y_rad = 60.0f * OW_PI_F / 180.0f;
+        cam.znear     = 16.0f;
+        cam.zfar      = zfar;
+        cam.width     = fb_w;
+        cam.height    = fb_h;
+        cam.wide_fov  = g->visual.wide_fov;
+        memcpy(cam.view_proj, mvp, sizeof(mvp));
     }
 
-    ow_renderer_set_atmosphere(g->renderer, &g->sim.mission.atmosphere);
+    if (g->sim.loaded) {
+        ow_renderer_set_atmosphere(g->renderer, &g->sim.mission.atmosphere);
+    }
     ow_renderer_set_view_proj(g->renderer, mvp);
     ow_renderer_begin_frame(g->renderer);
 
-    memset(&st, 0, sizeof(st));
-    st.fog_enabled     = 1u;
-    st.is_screen_space = 0u;
-    st.primitive       = OW_PRIM_TRIANGLES;
-    st.wrap_uv         = 1u;
-    st.depth_test      = 1u;
-    st.depth_write     = 1u;
+    /* Stage 2 animated 3D scene renderer hook (falls back to Phase 4 when stubbed) */
+    if (g->sim.loaded &&
+        !ow_render_scene_draw_frame(g->render_scene, &g->sim, g->renderer, &cam, dt_ms)) {
+        memset(&st, 0, sizeof(st));
+        st.fog_enabled     = 1u;
+        st.is_screen_space = 0u;
+        st.primitive       = OW_PRIM_TRIANGLES;
+        st.wrap_uv         = 1u;
+        st.depth_test      = 1u;
+        st.depth_write     = 1u;
 
-    /* 1. World .DPC geometry */
-    if (g->sim.has_dpc) {
-        if (g->sim.dpc.untextured.icount > 0u) {
-            update_batch_view_dist(&g->sim.dpc.untextured, eye);
-            st.texture_slot = -1;
-            st.blend_mode   = OW_BLEND_OPAQUE;
-            (void)ow_renderer_draw_primitives(g->renderer,
-                                              g->sim.dpc.untextured.verts,
-                                              g->sim.dpc.untextured.vcount,
-                                              g->sim.dpc.untextured.indices,
-                                              g->sim.dpc.untextured.icount, &st);
+        /* 1. World .DPC geometry */
+        if (g->sim.has_dpc) {
+            if (g->sim.dpc.untextured.icount > 0u) {
+                update_batch_view_dist(&g->sim.dpc.untextured, eye);
+                st.texture_slot = -1;
+                st.blend_mode   = OW_BLEND_OPAQUE;
+                (void)ow_renderer_draw_primitives(g->renderer,
+                                                  g->sim.dpc.untextured.verts,
+                                                  g->sim.dpc.untextured.vcount,
+                                                  g->sim.dpc.untextured.indices,
+                                                  g->sim.dpc.untextured.icount, &st);
+            }
+            for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
+                ow_dpc_batch *b = &g->sim.dpc.textured[i];
+                if (b->icount == 0u) continue;
+                update_batch_view_dist(b, eye);
+                st.texture_slot = (int32_t)i;
+                st.blend_mode   = b->blend_mode;
+                st.wrap_uv      = b->wrap_uv;
+                (void)ow_renderer_draw_primitives(g->renderer,
+                                                  b->verts, b->vcount,
+                                                  b->indices, b->icount, &st);
+            }
         }
-        for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
-            ow_dpc_batch *b = &g->sim.dpc.textured[i];
-            if (b->icount == 0u) continue;
-            update_batch_view_dist(b, eye);
-            st.texture_slot = (int32_t)i;
-            st.blend_mode   = b->blend_mode;
-            st.wrap_uv      = b->wrap_uv;
-            (void)ow_renderer_draw_primitives(g->renderer,
-                                              b->verts, b->vcount,
-                                              b->indices, b->icount, &st);
+
+        /* 2. Active units */
+        for (i = 0u; i < g->sim.unit_count; i++) {
+            const ow_sim_unit *u = &g->sim.units[i];
+            float c[3];
+            uint8_t col[4];
+            if (!u->active || !u->alive) continue;
+            c[0] = (float)u->pos[0];
+            c[1] = (float)u->pos[1];
+            c[2] = (float)u->pos[2] + 64.0f;
+            if (u->is_player || (int32_t)i == g->sim.player.unit_index) {
+                col[0] = 64u; col[1] = 220u; col[2] = 255u; col[3] = 255u;
+            } else if (u->side == 0) {
+                col[0] = 64u; col[1] = 232u; col[2] = 112u; col[3] = 255u;
+            } else if (u->side == 1) {
+                col[0] = 240u; col[1] = 72u; col[2] = 56u; col[3] = 255u;
+            } else {
+                col[0] = 240u; col[1] = 216u; col[2] = 64u; col[3] = 255u;
+            }
+            draw_marker_box(g->renderer, c, 48.0f, 80.0f, col, eye);
+        }
+
+        /* 3. Pickups */
+        for (i = 0u; i < g->sim.pickup_count; i++) {
+            const ow_sim_pickup *pk = &g->sim.pickups[i];
+            float c[3];
+            static const uint8_t pk_col[4] = { 48u, 255u, 112u, 255u };
+            if (!pk->active) continue;
+            c[0] = (float)pk->pos[0];
+            c[1] = (float)pk->pos[1];
+            c[2] = (float)pk->pos[2] + 32.0f;
+            draw_marker_box(g->renderer, c, 28.0f, 28.0f, pk_col, eye);
+        }
+
+        /* 4. Visible Nav beacons */
+        for (i = 0u; i < g->sim.mission.nav_count; i++) {
+            const ow_mis_nav_point *np = &g->sim.mission.nav_points[i];
+            float c[3];
+            static const uint8_t nav_col[4] = { 64u, 240u, 255u, 255u };
+            if ((np->flags & 1u) != 0u) continue;
+            c[0] = (float)np->world_pos[0];
+            c[1] = (float)np->world_pos[1];
+            c[2] = (float)np->world_pos[2] + 120.0f;
+            draw_marker_box(g->renderer, c, 24.0f, 120.0f, nav_col, eye);
         }
     }
 
-    /* 2. Active units */
-    for (i = 0u; i < g->sim.unit_count; i++) {
-        const ow_sim_unit *u = &g->sim.units[i];
-        float c[3];
-        uint8_t col[4];
-        if (!u->active || !u->alive) continue;
-        c[0] = (float)u->pos[0];
-        c[1] = (float)u->pos[1];
-        c[2] = (float)u->pos[2] + 64.0f;
-        if (u->is_player || (int32_t)i == g->sim.player.unit_index) {
-            col[0] = 64u; col[1] = 220u; col[2] = 255u; col[3] = 255u;
-        } else if (u->side == 0) {
-            col[0] = 64u; col[1] = 232u; col[2] = 112u; col[3] = 255u;
-        } else if (u->side == 1) {
-            col[0] = 240u; col[1] = 72u; col[2] = 56u; col[3] = 255u;
-        } else {
-            col[0] = 240u; col[1] = 216u; col[2] = 64u; col[3] = 255u;
+    /* 5. Stage 2 Shell UI or Tactical HUD overlay (fallback to Phase 4 bar HUD) */
+    if (in_shell_menu) {
+        (void)ow_shell_render(g->shell, g, g->renderer, fb_w, fb_h);
+    } else if (g->sim.loaded) {
+        if (!ow_hud_render(g->hud, &g->sim, g->shell, g->renderer, fb_w, fb_h)) {
+            game_render_hud(g);
         }
-        draw_marker_box(g->renderer, c, 48.0f, 80.0f, col, eye);
     }
-
-    /* 3. Pickups */
-    for (i = 0u; i < g->sim.pickup_count; i++) {
-        const ow_sim_pickup *pk = &g->sim.pickups[i];
-        float c[3];
-        static const uint8_t pk_col[4] = { 48u, 255u, 112u, 255u };
-        if (!pk->active) continue;
-        c[0] = (float)pk->pos[0];
-        c[1] = (float)pk->pos[1];
-        c[2] = (float)pk->pos[2] + 32.0f;
-        draw_marker_box(g->renderer, c, 28.0f, 28.0f, pk_col, eye);
-    }
-
-    /* 4. Visible Nav beacons */
-    for (i = 0u; i < g->sim.mission.nav_count; i++) {
-        const ow_mis_nav_point *np = &g->sim.mission.nav_points[i];
-        float c[3];
-        static const uint8_t nav_col[4] = { 64u, 240u, 255u, 255u };
-        if ((np->flags & 1u) != 0u) continue;
-        c[0] = (float)np->world_pos[0];
-        c[1] = (float)np->world_pos[1];
-        c[2] = (float)np->world_pos[2] + 120.0f;
-        draw_marker_box(g->renderer, c, 24.0f, 120.0f, nav_col, eye);
-    }
-
-    /* 5. HUD 2D overlay */
-    game_render_hud(g);
 
     ow_renderer_end_frame(g->renderer);
     ow_renderer_present(g->renderer);
@@ -566,30 +610,24 @@ static int game_create_renderer(ow_game *g, const char *backend_name, int offscr
  * Game Lifecycle & Asset Mounting
  * --------------------------------------------------------------------------- */
 
-int ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_dir)
+static void game_unmount_assets(ow_game *game)
 {
-    uint8_t *fbuf = NULL;
-    size_t fsz = 0u;
-
-    if (game == NULL || game_dir == NULL || game_dir[0] == '\0') {
-        return -1;
-    }
-
     ow_asset_archives_close(&game->archives);
     ow_mc_free(&game->walk_motion);
     game->has_walk_motion = 0;
+    game->has_mml         = 0;
+    game->has_main_spt    = 0;
+    game->has_font        = 0;
     if (game->vfs != NULL) {
         ow_vfs_unmount(game->vfs);
         game->vfs = NULL;
     }
+}
 
-    if (ow_vfs_mount(&game->vfs, game_dir,
-                     (overlay_dir != NULL && overlay_dir[0] != '\0') ? overlay_dir : NULL) != OW_VFS_OK) {
-        return -1;
-    }
-
-    copy_str(game->game_dir, sizeof(game->game_dir), game_dir);
-    copy_str(game->overlay_dir, sizeof(game->overlay_dir), overlay_dir);
+static void game_load_common_catalogs(ow_game *game)
+{
+    uint8_t *fbuf = NULL;
+    size_t fsz = 0u;
 
     /* Optional game-wide catalogs: .MML, units.ff + motion.ff, shelldb/MAIN.SPT, vga8x8.fnt */
     game->has_mml      = (ow_mml_load_vfs(game->vfs, "outwars.mml", &game->mml) == 0) ? 1 : 0;
@@ -614,6 +652,66 @@ int ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_d
         (void)ow_audio_load_gry_bank(game->audio, 0u, "gry/oc.gry");
     }
 #endif
+}
+
+int ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_dir)
+{
+    if (game == NULL || game_dir == NULL || game_dir[0] == '\0') {
+        return -1;
+    }
+
+    game_unmount_assets(game);
+
+    if (ow_vfs_mount(&game->vfs, game_dir,
+                     (overlay_dir != NULL && overlay_dir[0] != '\0') ? overlay_dir : NULL) != OW_VFS_OK) {
+        return -1;
+    }
+
+    copy_str(game->game_dir, sizeof(game->game_dir), game_dir);
+    game->game_iso[0] = '\0';
+    copy_str(game->overlay_dir, sizeof(game->overlay_dir), overlay_dir);
+    game_load_common_catalogs(game);
+    return 0;
+}
+
+int ow_game_mount_iso(ow_game *game, const char *iso_path, const char *overlay_dir)
+{
+    if (game == NULL || iso_path == NULL || iso_path[0] == '\0') {
+        return -1;
+    }
+
+    game_unmount_assets(game);
+
+    if (ow_vfs_mount_iso(&game->vfs, iso_path,
+                         (overlay_dir != NULL && overlay_dir[0] != '\0') ? overlay_dir : NULL) != OW_VFS_OK) {
+        return -1;
+    }
+
+    copy_str(game->game_iso, sizeof(game->game_iso), iso_path);
+    copy_str(game->game_dir, sizeof(game->game_dir), iso_path);
+    copy_str(game->overlay_dir, sizeof(game->overlay_dir), overlay_dir);
+    game_load_common_catalogs(game);
+    return 0;
+}
+
+int ow_game_mount_iso_memory(ow_game *game, const uint8_t *data, size_t size,
+                             int copy_data, const char *overlay_dir)
+{
+    if (game == NULL || data == NULL || size == 0u) {
+        return -1;
+    }
+
+    game_unmount_assets(game);
+
+    if (ow_vfs_mount_iso_memory(&game->vfs, data, size, copy_data,
+                                (overlay_dir != NULL && overlay_dir[0] != '\0') ? overlay_dir : NULL) != OW_VFS_OK) {
+        return -1;
+    }
+
+    copy_str(game->game_iso, sizeof(game->game_iso), "<memory.iso>");
+    copy_str(game->game_dir, sizeof(game->game_dir), "<memory.iso>");
+    copy_str(game->overlay_dir, sizeof(game->overlay_dir), overlay_dir);
+    game_load_common_catalogs(game);
     return 0;
 }
 
@@ -637,6 +735,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     copy_str(g->renderer_pref, sizeof(g->renderer_pref), local_cfg.renderer_name ? local_cfg.renderer_name : "gl3");
     copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
     copy_str(g->net_signal_url, sizeof(g->net_signal_url), local_cfg.net_signal_url);
+    copy_str(g->net_lobby_url, sizeof(g->net_lobby_url), local_cfg.mp_lobby_url);
     copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Vespera");
     copy_str(g->tex_dump_dir, sizeof(g->tex_dump_dir), local_cfg.tex_dump_dir);
     copy_str(g->tex_pack_dir, sizeof(g->tex_pack_dir), local_cfg.tex_pack_dir);
@@ -647,7 +746,12 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
 
     ow_sim_init(&g->sim);
 
-    if (local_cfg.game_dir != NULL && local_cfg.game_dir[0] != '\0') {
+    if (local_cfg.game_iso != NULL && local_cfg.game_iso[0] != '\0') {
+        if (ow_game_mount_iso(g, local_cfg.game_iso, local_cfg.overlay_dir) != 0) {
+            ow_game_destroy(g);
+            return -1;
+        }
+    } else if (local_cfg.game_dir != NULL && local_cfg.game_dir[0] != '\0') {
         if (ow_game_mount_dir(g, local_cfg.game_dir, local_cfg.overlay_dir) != 0) {
             ow_game_destroy(g);
             return -1;
@@ -709,6 +813,23 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     }
 #endif
 
+    /* Initialize optional Stage 2 subsystems (no-ops in Wave 0 stubs). */
+    (void)ow_render_scene_init(&g->render_scene, g->vfs, &g->archives);
+    (void)ow_audio_bridge_init(&g->audio_bridge, g->vfs);
+    (void)ow_hud_init(&g->hud, g->vfs);
+    if (!local_cfg.headless) {
+        (void)ow_shell_init(&g->shell, g);
+        if (g->shell != NULL && ow_shell_is_active(g->shell)) {
+            if (g->vfs == NULL) {
+                ow_shell_set_screen(g->shell, OW_SHELL_FIRST_RUN_ASSETS);
+            } else if (local_cfg.enable_shell) {
+                ow_shell_set_screen(g->shell, OW_SHELL_MAIN_MENU);
+            }
+        }
+    }
+    (void)ow_net_session_create(&g->net_session);
+    g->sim.net_ctx = g->net_session;
+
     *out_game = g;
     return 0;
 }
@@ -716,6 +837,27 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
 void ow_game_destroy(ow_game *g)
 {
     if (g == NULL) return;
+
+    if (g->net_session != NULL) {
+        ow_net_session_destroy(g->net_session);
+        g->net_session = NULL;
+    }
+    if (g->shell != NULL) {
+        ow_shell_shutdown(g->shell);
+        g->shell = NULL;
+    }
+    if (g->hud != NULL) {
+        ow_hud_shutdown(g->hud);
+        g->hud = NULL;
+    }
+    if (g->audio_bridge != NULL) {
+        ow_audio_bridge_shutdown(g->audio_bridge);
+        g->audio_bridge = NULL;
+    }
+    if (g->render_scene != NULL) {
+        ow_render_scene_shutdown(g->render_scene);
+        g->render_scene = NULL;
+    }
 
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     if (g->net != NULL) {
@@ -847,19 +989,39 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         if (have_dpc) ow_dpc_free(dpc);
         goto done;
     }
+    game->sim.net_ctx = game->net_session;
+
+    if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
+        game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;
+    }
+    if (game->cfg.suit_class >= 0 && game->cfg.suit_class <= 4) {
+        ow_combat_apply_suit_loadout(&game->sim, game->sim.local_player_slot,
+                                     game->cfg.suit_class, 0, game->sim.mission.weapons);
+    }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     if (game->renderer != NULL && game->has_tpc) {
         game_upload_textures(game);
     }
+    if (game->render_scene != NULL) {
+        (void)ow_render_scene_load_mission(game->render_scene, &game->sim,
+                                           game->vfs, &game->archives, game->renderer);
+    }
 #endif
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio_bridge != NULL) {
+        (void)ow_audio_bridge_on_mission_load(game->audio_bridge, &game->sim, game->audio);
+    }
     if (game->audio != NULL && mis->atmo_raw.cd_track >= 2) {
         (void)ow_audio_cd_command(game->audio, 0u, 0);
         (void)ow_audio_cd_command(game->audio, 2u, (int32_t)mis->atmo_raw.cd_track);
     }
 #endif
+
+    if (game->shell != NULL && ow_shell_is_active(game->shell) && !game->cfg.enable_shell) {
+        ow_shell_set_screen(game->shell, OW_SHELL_IN_GAME);
+    }
 
     rc = 0;
 
@@ -872,7 +1034,11 @@ done:
 
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
+    int shell_active;
+    int shell_blocks_sim = 0;
+
     if (game == NULL) return -1;
+    shell_active = (game->shell != NULL && ow_shell_is_active(game->shell));
 
 #if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
     if (game->input != NULL) {
@@ -886,9 +1052,33 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         memset(&sin, 0, sizeof(sin));
         ow_input_read_dik_state(game->input, sin.dik_keys);
         sin.has_dik = 1;
-        if (sin.dik_keys[OW_DIK_ESCAPE] & 0x80u) {
-            game->quit_requested = 1;
+        if ((sin.dik_keys[OW_DIK_ESCAPE] & 0x80u) != 0u &&
+            (game->prev_dik[OW_DIK_ESCAPE] & 0x80u) == 0u) {
+            if (shell_active) {
+                ow_shell_event sev;
+                memset(&sev, 0, sizeof(sev));
+                sev.type     = OW_SHELL_EVT_KEY_DOWN;
+                sev.dik_code = OW_DIK_ESCAPE;
+                (void)ow_shell_handle_event(game->shell, game, &sev);
+            } else {
+                game->quit_requested = 1;
+            }
         }
+        if (shell_active) {
+            uint32_t k;
+            for (k = 1u; k < 256u; k++) {
+                if (k == OW_DIK_ESCAPE) continue;
+                if ((sin.dik_keys[k] & 0x80u) != 0u && (game->prev_dik[k] & 0x80u) == 0u) {
+                    ow_shell_event sev;
+                    memset(&sev, 0, sizeof(sev));
+                    sev.type     = OW_SHELL_EVT_KEY_DOWN;
+                    sev.dik_code = (uint8_t)k;
+                    (void)ow_shell_handle_event(game->shell, game, &sev);
+                }
+            }
+        }
+        memcpy(game->prev_dik, sin.dik_keys, sizeof(game->prev_dik));
+
         if (sin.dik_keys[OW_DIK_F1] & 0x80u) {
             (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_SW, 0, 0);
         } else if (sin.dik_keys[OW_DIK_F2] & 0x80u) {
@@ -915,28 +1105,44 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
     }
 #endif
 
-    if (game->sim.loaded) {
+    if (shell_active) {
+        (void)ow_shell_step(game->shell, game, dt_ms);
+        shell_blocks_sim = (ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME);
+    }
+
+    if (game->sim.loaded && !shell_blocks_sim) {
         ow_sim_step(&game->sim, dt_ms);
+    }
+
+    if (game->net_session != NULL &&
+        ow_net_session_get_role(game->net_session) != OW_NET_ROLE_OFFLINE) {
+        (void)ow_net_session_step(game->net_session, &game->sim, dt_ms);
     }
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
-        ow_p3_listener lst;
-        float yaw_r = game->sim.player.yaw_deg * (OW_PI_F / 180.0f);
-        int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
-        int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
-        int32_t cues[OW_SIM_AUDIO_QUEUE_CAP];
-        memset(&lst, 0, sizeof(lst));
-        lst.offset[0]  = game->sim.player.pos[0];
-        lst.offset[1]  = game->sim.player.pos[1];
-        lst.offset[2]  = game->sim.player.pos[2];
-        /* 3x3 fixed 4.12 basis: right, forward, up */
-        lst.basis[0]   = cy;  lst.basis[1] = -sx; lst.basis[2] = 0;
-        lst.basis[3]   = sx;  lst.basis[4] =  cy; lst.basis[5] = 0;
-        lst.basis[6]   = 0;   lst.basis[7] =   0; lst.basis[8] = 4096;
-        lst.master_vol = 32767;
-        ow_audio_refresh_listener(game->audio, &lst);
-        (void)ow_sim_drain_audio_cues(&game->sim, cues, OW_SIM_AUDIO_QUEUE_CAP);
+        if (!ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms)) {
+            ow_p3_listener lst;
+            float yaw_r = game->sim.player.yaw_deg * (OW_PI_F / 180.0f);
+            int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
+            int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
+            int32_t cues[OW_SIM_AUDIO_QUEUE_CAP];
+            memset(&lst, 0, sizeof(lst));
+            lst.offset[0]  = game->sim.player.pos[0];
+            lst.offset[1]  = game->sim.player.pos[1];
+            lst.offset[2]  = game->sim.player.pos[2];
+            /* 3x3 fixed 4.12 basis: right, forward, up */
+            lst.basis[0]   = cy;  lst.basis[1] = -sx; lst.basis[2] = 0;
+            lst.basis[3]   = sx;  lst.basis[4] =  cy; lst.basis[5] = 0;
+            lst.basis[6]   = 0;   lst.basis[7] =   0; lst.basis[8] = 4096;
+            lst.master_vol = 32767;
+            ow_audio_refresh_listener(game->audio, &lst);
+            (void)ow_sim_drain_audio_cues(&game->sim, cues, OW_SIM_AUDIO_QUEUE_CAP);
+        }
+    }
+#else
+    if (game->audio_bridge != NULL && game->sim.loaded && !game->audio_muted) {
+        (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, NULL, dt_ms);
     }
 #endif
 
@@ -961,8 +1167,8 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
 #endif
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-    if (game->renderer != NULL && game->sim.loaded) {
-        game_render_frame(game);
+    if (game->renderer != NULL && (game->sim.loaded || shell_blocks_sim)) {
+        game_render_frame(game, dt_ms);
     }
 #endif
 
@@ -1015,6 +1221,13 @@ int ow_game_should_quit(const ow_game *game)
     return (game != NULL) ? game->quit_requested : 1;
 }
 
+void ow_game_request_quit(ow_game *game)
+{
+    if (game != NULL) {
+        game->quit_requested = 1;
+    }
+}
+
 ow_sim *ow_game_sim(ow_game *game)
 {
     return (game != NULL) ? &game->sim : NULL;
@@ -1028,6 +1241,11 @@ const ow_sim *ow_game_sim_const(const ow_game *game)
 const ow_vfs *ow_game_vfs(const ow_game *game)
 {
     return (game != NULL) ? game->vfs : NULL;
+}
+
+const ow_asset_archives *ow_game_archives(const ow_game *game)
+{
+    return (game != NULL) ? &game->archives : NULL;
 }
 
 const ow_mml_list *ow_game_mml(const ow_game *game)
@@ -1060,6 +1278,34 @@ const char *ow_game_renderer_name(const ow_game *game)
 const char *ow_game_game_dir(const ow_game *game)
 {
     return (game != NULL) ? game->game_dir : "";
+}
+
+const uint8_t *ow_game_font_8x8(const ow_game *game, int *out_has_font)
+{
+    if (out_has_font != NULL) {
+        *out_has_font = (game != NULL) ? game->has_font : 0;
+    }
+    return (game != NULL && game->has_font) ? game->font_8x8 : NULL;
+}
+
+struct ow_shell *ow_game_shell(ow_game *game)
+{
+    return (game != NULL) ? game->shell : NULL;
+}
+
+struct ow_net_session *ow_game_net_session(ow_game *game)
+{
+    return (game != NULL) ? game->net_session : NULL;
+}
+
+struct ow_audio_bridge *ow_game_audio_bridge(ow_game *game)
+{
+    return (game != NULL) ? game->audio_bridge : NULL;
+}
+
+struct ow_render_scene *ow_game_render_scene(ow_game *game)
+{
+    return (game != NULL) ? game->render_scene : NULL;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -1127,7 +1373,7 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
 
-    game_render_frame(game);
+    game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
 
     npix = (size_t)w * (size_t)h;
     rgba = (uint8_t *)malloc(npix * 4u);
@@ -1181,9 +1427,43 @@ restore:
 #endif
 }
 
+int ow_game_net_host(ow_game *game, const char *mission, uint8_t mp_mode,
+                     const char *lobby_url, const char *session_name,
+                     const char *password)
+{
+    ow_net_session_config scfg;
+    if (game == NULL || game->net_session == NULL) {
+        return -1;
+    }
+    ow_net_session_config_defaults(&scfg);
+    scfg.backend      = (game->net_backend[0] != '\0' && !ci_eq(game->net_backend, "none"))
+                      ? game->net_backend : "webrtc";
+    scfg.lobby_url    = (lobby_url != NULL && lobby_url[0] != '\0')
+                      ? lobby_url : (game->net_lobby_url[0] ? game->net_lobby_url : NULL);
+    scfg.callsign     = game->net_callsign;
+    scfg.session_name = (session_name != NULL && session_name[0] != '\0') ? session_name : "OpenOutwars Match";
+    scfg.mission      = (mission != NULL && mission[0] != '\0') ? mission : game->sim.mission_name;
+    scfg.password     = password;
+    scfg.mp_mode      = mp_mode;
+    scfg.seed         = game->sim.seed ? game->sim.seed : 1u;
+    return ow_net_session_host(game->net_session, &game->sim, &scfg);
+}
+
 int ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
                         const char *password)
 {
+#if defined(OW_STAGE2_HAVE_MP_PROTO) && OW_STAGE2_HAVE_MP_PROTO
+    if (game != NULL && game->net_session != NULL && signal_url != NULL && signal_url[0] != '\0') {
+        ow_net_session_config scfg;
+        ow_net_session_config_defaults(&scfg);
+        scfg.backend    = "webrtc";
+        scfg.signal_url = signal_url;
+        scfg.lobby_url  = game->net_lobby_url[0] ? game->net_lobby_url : NULL;
+        scfg.callsign   = (callsign != NULL && callsign[0] != '\0') ? callsign : game->net_callsign;
+        scfg.password   = password;
+        return ow_net_session_join(game->net_session, &game->sim, &scfg);
+    }
+#endif
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     ow_net_session_desc desc;
     int rc;
@@ -1229,6 +1509,9 @@ int ow_game_net_connect(ow_game *game, const char *signal_url, const char *calls
 
 void ow_game_net_disconnect(ow_game *game)
 {
+    if (game != NULL && game->net_session != NULL) {
+        ow_net_session_disconnect(game->net_session);
+    }
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     if (game != NULL && game->net != NULL) {
         ow_net_leave(game->net);
@@ -1241,6 +1524,9 @@ void ow_game_net_disconnect(ow_game *game)
 
 int ow_game_net_is_connected(const ow_game *game)
 {
+    if (game != NULL && game->net_session != NULL && ow_net_session_is_connected(game->net_session)) {
+        return 1;
+    }
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     if (game == NULL || game->net == NULL) {
         return 0;

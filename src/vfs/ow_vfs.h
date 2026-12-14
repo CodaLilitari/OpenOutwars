@@ -83,6 +83,60 @@ size_t ow_vfs_overlay_file_count(const ow_vfs *vfs);
 size_t ow_vfs_dir_count(const ow_vfs *vfs);
 int ow_vfs_foreach_base(const ow_vfs *vfs, ow_vfs_enum_fn cb, void *ctx);
 
+/* Check whether a normalized relative path exists in overlay or base (disk or virtual).
+ * Returns 1 if present, 0 if missing, <0 on invalid path / traversal. */
+int ow_vfs_exists(const ow_vfs *vfs, const char *rel_path);
+
+/* Enumerate indexed files under `rel_dir` (NULL or "" = all files; otherwise
+ * normalized directory prefix match across overlay and base, overlay first). */
+int ow_vfs_list_dir(const ow_vfs *vfs, const char *rel_dir,
+                    ow_vfs_enum_fn cb, void *ctx);
+
+/* ---------------------------------------------------------------------------
+ * Stage 2 Read-Only Virtual Mount Backend Hook (e.g. ISO 9660 / Joliet)
+ *
+ * Allows pluggable read-only virtual filesystems (`src/vfs/ow_vfs_iso_bridge.c`)
+ * to back ow_vfs transparently without modifying ow_vfs.c.
+ * --------------------------------------------------------------------------- */
+
+typedef struct ow_vfs_virtual_entry {
+    const char *rel_path; /* POSIX relative path inside virtual image */
+    uint64_t    size;
+    int         is_dir;
+} ow_vfs_virtual_entry;
+
+typedef int (*ow_vfs_virtual_enum_cb)(const ow_vfs_virtual_entry *entry, void *user_ctx);
+
+typedef struct ow_vfs_virtual_backend {
+    const char *name; /* e.g. "iso9660" */
+    /* Enumerate all files/dirs in the virtual image; return OW_VFS_OK on success. */
+    int  (*enumerate)(void *impl, ow_vfs_virtual_enum_cb cb, void *user_ctx);
+    /* Read a file by normalized lowercase POSIX key into a malloc()-allocated
+     * buffer (+1 trailing NUL byte preferred; caller frees via ow_vfs_free). */
+    int  (*read_all)(void *impl, const char *key_lower,
+                     uint8_t **out_data, size_t *out_size);
+    /* Optional destructor invoked on ow_vfs_unmount(). */
+    void (*destroy)(void *impl);
+} ow_vfs_virtual_backend;
+
+/* Mount a read-only virtual backend as the VFS base (plus optional writable overlay).
+ * Takes ownership of `backend_impl` on OW_VFS_OK; caller retains ownership on error. */
+int ow_vfs_mount_virtual(ow_vfs **out_vfs,
+                         const ow_vfs_virtual_backend *backend,
+                         void *backend_impl,
+                         const char *virtual_root_label,
+                         const char *overlay_dir);
+
+/* Returns 1 if the VFS base is backed by a virtual backend (e.g. ISO 9660), 0 if disk. */
+int ow_vfs_is_virtual(const ow_vfs *vfs);
+
+/* Convenience ISO 9660 / Joliet mounts implemented by parity-assets-android
+ * (`src/vfs/ow_vfs_iso_bridge.c`) when OW_STAGE2_HAVE_ASSETS is enabled,
+ * or returning OW_VFS_ERR_BAD_FORMAT in Wave 0 stub (`ow_vfs_iso_stub.c`). */
+int ow_vfs_mount_iso(ow_vfs **out_vfs, const char *iso_path, const char *overlay_dir);
+int ow_vfs_mount_iso_memory(ow_vfs **out_vfs, const uint8_t *data, size_t size,
+                            int copy_data, const char *overlay_dir);
+
 /* ---------------------------------------------------------------------------
  * .ff Archive Reader over ow_vfs (ow_ff_vfs.c)
  * Format: u32 count, count * { u32 offset; char name[40]; }, data...

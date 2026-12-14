@@ -4,8 +4,13 @@
  * emscripten_set_main_loop (browser) or direct JS calls (Node.js smoke test).
  */
 
+#include "standalone/ow_combat.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_net_proto.h"
+#include "standalone/ow_render_scene.h"
 #include "standalone/ow_replay.h"
+#include "standalone/ow_shell.h"
+#include "vfs/ow_asset_setup.h"
 
 #include <emscripten/emscripten.h>
 
@@ -20,6 +25,14 @@ static uint32_t g_wasm_actions = 0u;
 static float    g_wasm_mouse_dx = 0.0f;
 static float    g_wasm_mouse_dy = 0.0f;
 static char     g_state_json_buf[65536];
+static char     g_aux_json_buf[16384];
+
+/* Shared accessor for Stage 2 WASM modules (src/wasm/ow_wasm_mp.c, ow_wasm_assets.c). */
+ow_game *ow_wasm_get_game(void);
+ow_game *ow_wasm_get_game(void)
+{
+    return g_wasm_game;
+}
 
 static void wasm_push_pending_input(void)
 {
@@ -226,6 +239,147 @@ void ow_wasm_stop_main_loop(void)
     if (!g_loop_running) return;
     emscripten_cancel_main_loop();
     g_loop_running = 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_mount_iso(const char *iso_path)
+{
+    if (g_wasm_game == NULL || iso_path == NULL || iso_path[0] == '\0') {
+        return -1;
+    }
+    return ow_game_mount_iso(g_wasm_game, iso_path, NULL);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_import_zip(const char *zip_path, const char *dest_dir)
+{
+    uint32_t files = 0u;
+    uint64_t bytes = 0u;
+    if (zip_path == NULL || zip_path[0] == '\0' || dest_dir == NULL || dest_dir[0] == '\0') {
+        return -1;
+    }
+    if (ow_zip_extract_file(zip_path, dest_dir, NULL, NULL, &files, &bytes) != OW_ASSET_OK) {
+        return -1;
+    }
+    return (int)files;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_validate_dir(const char *dir_path)
+{
+    ow_asset_validation val;
+    if (dir_path == NULL || dir_path[0] == '\0') {
+        return 0;
+    }
+    memset(&val, 0, sizeof(val));
+    if (ow_asset_validate_dir(dir_path, &val) != OW_ASSET_OK) {
+        return 0;
+    }
+    return val.valid ? (int)val.mis_count + 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *ow_wasm_shell_get_state_json(void)
+{
+    if (g_wasm_game == NULL || ow_game_shell(g_wasm_game) == NULL) {
+        return "{\"active\":false,\"screen\":\"in_game\"}";
+    }
+    if (ow_shell_serialize_state_json(ow_game_shell(g_wasm_game),
+                                      g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
+        return "{\"active\":false,\"screen\":\"in_game\"}";
+    }
+    return g_aux_json_buf;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_shell_send_key(int dik_code, int pressed)
+{
+    ow_shell_event ev;
+    if (g_wasm_game == NULL || ow_game_shell(g_wasm_game) == NULL) {
+        return 0;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type     = pressed ? OW_SHELL_EVT_KEY_DOWN : OW_SHELL_EVT_KEY_UP;
+    ev.dik_code = (uint8_t)(dik_code & 0xFF);
+    return ow_shell_handle_event(ow_game_shell(g_wasm_game), g_wasm_game, &ev);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_shell_send_pointer(int x, int y, int button, int down)
+{
+    ow_shell_event ev;
+    if (g_wasm_game == NULL || ow_game_shell(g_wasm_game) == NULL) {
+        return 0;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type   = (button < 0) ? OW_SHELL_EVT_MOUSE_MOVE
+                             : (down ? OW_SHELL_EVT_MOUSE_DOWN : OW_SHELL_EVT_MOUSE_UP);
+    ev.x      = (int32_t)x;
+    ev.y      = (int32_t)y;
+    ev.button = (int32_t)button;
+    return ow_shell_handle_event(ow_game_shell(g_wasm_game), g_wasm_game, &ev);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *ow_wasm_drain_audio_events_json(void)
+{
+    if (g_wasm_game == NULL) {
+        return "[]";
+    }
+    if (ow_audio_bridge_drain_web_events_json(ow_game_audio_bridge(g_wasm_game),
+                                              ow_game_sim(g_wasm_game),
+                                              g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
+        return "[]";
+    }
+    return g_aux_json_buf;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_mp_send_chat(const char *text)
+{
+    if (g_wasm_game == NULL || text == NULL || text[0] == '\0') {
+        return -1;
+    }
+    return ow_net_session_send_chat(ow_game_net_session(g_wasm_game), text);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *ow_wasm_mp_status_json(void)
+{
+    if (g_wasm_game == NULL || ow_game_net_session(g_wasm_game) == NULL) {
+        return "{\"role\":\"offline\",\"connected\":false,\"slot\":0}";
+    }
+    if (ow_net_session_serialize_status_json(ow_game_net_session(g_wasm_game),
+                                             g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
+        return "{\"role\":\"offline\",\"connected\":false,\"slot\":0}";
+    }
+    return g_aux_json_buf;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_set_suit(int suit_class, int gender)
+{
+    ow_sim *sim;
+    if (g_wasm_game == NULL || suit_class < 0 || suit_class > 4) {
+        return -1;
+    }
+    sim = ow_game_sim(g_wasm_game);
+    ow_combat_apply_suit_loadout(sim, sim->local_player_slot, suit_class,
+                                 gender ? 1 : 0, sim->mission.weapons);
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_select_weapon(int slot_idx)
+{
+    ow_sim *sim;
+    if (g_wasm_game == NULL || slot_idx < 0 || (uint32_t)slot_idx >= OW_SIM_MAX_WEAPON_SLOTS) {
+        return -1;
+    }
+    sim = ow_game_sim(g_wasm_game);
+    sim->player.combat.active_weapon_slot = slot_idx;
+    ow_sim_sync_local_player_to_slot(sim);
+    return 0;
 }
 
 EMSCRIPTEN_KEEPALIVE

@@ -16,6 +16,13 @@
   const OW_ACT_FIRE_PRIMARY   = 1 << 8;
   const OW_ACT_FIRE_SECONDARY = 1 << 9;
   const OW_ACT_CAMERA_TOGGLE  = 1 << 10;
+  const OW_ACT_USE            = 1 << 11;
+  const OW_ACT_GLIDER         = 1 << 12;
+  const OW_ACT_RELOAD         = 1 << 13;
+  const OW_ACT_WEAP_NEXT      = 1 << 14;
+  const OW_ACT_WEAP_PREV      = 1 << 15;
+  const OW_ACT_USE_SWITCH     = 1 << 16;
+  const OW_ACT_REMOTE_DET     = 1 << 17;
 
   let mod = null;
   let engineReady = false;
@@ -78,7 +85,9 @@
       relLower.endsWith('.spt') ||
       relLower.endsWith('.fnt') ||
       relLower.endsWith('.txt') ||
-      relLower.endsWith('.gry')
+      relLower.endsWith('.gry') ||
+      relLower.endsWith('.cmp') ||
+      relLower.endsWith('.pcx')
     );
   }
 
@@ -225,6 +234,7 @@
         `MISSION: ${st.mission} [${resLabel}] | TICK: ${st.tick} | ` +
         `POS: (${p.pos[0]}, ${p.pos[1]}, ${p.pos[2]}) | YAW: ${p.angles[0]}° | ` +
         `HP: ${p.hp} AR: ${p.armor} | HASH: ${(st.state_hash || '').slice(0, 12)}`;
+      dispatchStage2Hook('onTelemetry', st);
     } catch (e) {
       /* ignore */
     }
@@ -245,15 +255,25 @@
       case 'Space':                   return OW_ACT_JUMP;
       case 'ControlLeft':             return OW_ACT_FIRE_PRIMARY;
       case 'KeyC':                    return OW_ACT_CAMERA_TOGGLE;
+      case 'KeyG':                    return OW_ACT_GLIDER;
+      case 'KeyR':                    return OW_ACT_RELOAD;
+      case 'KeyE': case 'BracketRight': return OW_ACT_WEAP_NEXT;
+      case 'KeyQ': case 'BracketLeft':  return OW_ACT_WEAP_PREV;
+      case 'KeyF':                    return OW_ACT_USE_SWITCH;
+      case 'KeyX':                    return OW_ACT_REMOTE_DET;
       default: return 0;
     }
   }
 
   window.addEventListener('keydown', (ev) => {
-    if (document.activeElement && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
     if (ev.code === 'F1') { ev.preventDefault(); elVisualSel.value = '0'; applyVisualMode(); return; }
     if (ev.code === 'F2') { ev.preventDefault(); elVisualSel.value = '1'; applyVisualMode(); return; }
     if (ev.code === 'F3') { ev.preventDefault(); elVisualSel.value = '2'; applyVisualMode(); return; }
+    if (engineReady && ev.code >= 'Digit1' && ev.code <= 'Digit6' && typeof mod._ow_wasm_select_weapon === 'function') {
+      mod._ow_wasm_select_weapon(parseInt(ev.code.slice(5), 10) - 1);
+      return;
+    }
     const bit = keyToAction(ev.code);
     if (bit) {
       ev.preventDefault();
@@ -380,11 +400,102 @@
     elNetStatus.textContent = 'Disconnected.';
   });
 
+  function dispatchStage2Hook(hookName, arg) {
+    if (!window.OWStage2 || !window.OWStage2.modules) return;
+    for (const key of Object.keys(window.OWStage2.modules)) {
+      const m = window.OWStage2.modules[key];
+      if (m && typeof m[hookName] === 'function') {
+        try {
+          m[hookName](arg, mod, window.OWApp);
+        } catch (e) {
+          console.error(`OWStage2[${key}].${hookName} error:`, e);
+        }
+      }
+    }
+  }
+
+  function mountIsoMemfs(isoMemfsPath, missions) {
+    if (!mod) return -1;
+    const mode = selectedVisualMode();
+    const w = (mode === 2) ? 1280 : 640;
+    const h = (mode === 2) ? 720 : 480;
+    elCanvas.width = w;
+    elCanvas.height = h;
+    let rc = mod.ccall('ow_wasm_init', 'number',
+      ['string', 'number', 'number', 'number', 'number'],
+      ['', 0, mode, w, h]);
+    if (rc !== 0) {
+      rc = mod.ccall('ow_wasm_init', 'number',
+        ['string', 'number', 'number', 'number', 'number'],
+        ['', 1, mode, w, h]);
+    }
+    if (rc !== 0) return rc;
+    rc = mod.ccall('ow_wasm_mount_iso', 'number', ['string'], [isoMemfsPath]);
+    if (rc !== 0) return rc;
+    engineReady = true;
+    if (Array.isArray(missions) && missions.length > 0) {
+      missions.sort((a, b) => a.stem.localeCompare(b.stem));
+      elMissionSel.replaceChildren();
+      for (const m of missions) {
+        const opt = document.createElement('option');
+        opt.value = m.rel;
+        opt.textContent = `${m.stem} (${m.rel})`;
+        if (m.stem.toLowerCase() === 'mik01') opt.selected = true;
+        elMissionSel.appendChild(opt);
+      }
+      elMissionSel.disabled = false;
+      elLaunchBtn.disabled  = false;
+      elNetConnect.disabled = false;
+    }
+    dispatchStage2Hook('onAssetsMounted', { kind: 'iso', path: isoMemfsPath });
+    return 0;
+  }
+
+  window.OWApp = {
+    getModule: () => mod,
+    isEngineReady: () => engineReady,
+    getCanvas: () => elCanvas,
+    getAudioContext: () => audioCtx,
+    isAudioMuted: () => audioMuted,
+    ensureMemfsDir,
+    writeMemfsFile,
+    isWantedGameFile,
+    finishMount: (fileCount, missions) => {
+      finishMount(fileCount, missions);
+      dispatchStage2Hook('onAssetsMounted', { kind: 'dir', fileCount, missions });
+    },
+    mountIsoMemfs,
+    launchSelectedMission,
+    setMountStatus: (txt) => { elMountStatus.textContent = txt; },
+    setNetStatus: (txt) => { elNetStatus.textContent = txt; },
+    setTelemetry: (txt) => { elTelemetry.textContent = txt; },
+    slots: {
+      asset: document.getElementById('ow-stage2-asset-slot'),
+      shell: document.getElementById('ow-stage2-shell-slot'),
+      mp:    document.getElementById('ow-stage2-mp-slot')
+    },
+    _onModuleRegistered: (name, api) => {
+      if (api && typeof api.init === 'function') {
+        try { api.init(window.OWApp); } catch (e) { console.error(`OWStage2[${name}].init:`, e); }
+      }
+      if (mod && api && typeof api.onWasmReady === 'function') {
+        try { api.onWasmReady(mod, window.OWApp); } catch (e) { console.error(`OWStage2[${name}].onWasmReady:`, e); }
+      }
+    }
+  };
+
+  if (window.OWStage2 && window.OWStage2.modules) {
+    for (const name of Object.keys(window.OWStage2.modules)) {
+      window.OWApp._onModuleRegistered(name, window.OWStage2.modules[name]);
+    }
+  }
+
   /* Boot modularized Emscripten runtime */
   if (typeof createOpenOutwars === 'function') {
     createOpenOutwars({ canvas: elCanvas }).then((instance) => {
       mod = instance;
       elTelemetry.textContent = 'WASM module ready. Open your local Outwars directory to begin.';
+      dispatchStage2Hook('onWasmReady', mod);
     }).catch((err) => {
       elTelemetry.textContent = 'WASM load error: ' + err;
     });

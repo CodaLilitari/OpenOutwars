@@ -59,6 +59,36 @@ endif()
 include(cmake/FetchDeps.cmake)
 
 # ---------------------------------------------------------------------------
+# Stage 2 Optional Parallel Module Hooks (zero shared-file edits for Wave 1!)
+# See src/standalone/ow_stage2_stubs.c for full hook variable documentation.
+# ---------------------------------------------------------------------------
+set(OW_STAGE2_VFS_SOURCES "")
+set(OW_STAGE2_VFS_LIBS "")
+set(OW_STAGE2_STANDALONE_SOURCES "")
+set(OW_STAGE2_WASM_SOURCES "")
+set(OW_STAGE2_WASM_EXPORTS "")
+set(OW_STAGE2_WASM_LIBS "")
+set(OW_STAGE2_DEFS "")
+set(OW_STAGE2_EXTRA_LIBS "")
+set(OW_STAGE2_TEST_SETUP "")
+
+if(NOT _OW_STAGE2_CONFIGS_LOADED)
+    set(_OW_STAGE2_CONFIGS_LOADED TRUE)
+    include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Combat.cmake OPTIONAL)
+    include(${CMAKE_SOURCE_DIR}/cmake/Stage2_AiCampaign.cmake OPTIONAL)
+    include(${CMAKE_SOURCE_DIR}/cmake/Stage2_RenderShell.cmake OPTIONAL)
+    include(${CMAKE_SOURCE_DIR}/cmake/Stage2_MpDogfood.cmake OPTIONAL)
+    include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Assets.cmake OPTIONAL)
+endif()
+
+if(OW_STAGE2_VFS_SOURCES)
+    list(REMOVE_DUPLICATES OW_STAGE2_VFS_SOURCES)
+endif()
+if(OW_STAGE2_DEFS)
+    list(REMOVE_DUPLICATES OW_STAGE2_DEFS)
+endif()
+
+# ---------------------------------------------------------------------------
 # Milestone 3A Core Libraries (zero collisions with src/hook/)
 # ---------------------------------------------------------------------------
 
@@ -73,11 +103,19 @@ target_link_libraries(ow_sha256 PRIVATE ow_warnings)
 add_library(ow_vfs STATIC
     src/vfs/ow_vfs.c
     src/vfs/ow_ff_vfs.c
+    src/vfs/ow_vfs_iso_stub.c
+    ${OW_STAGE2_VFS_SOURCES}
 )
 target_include_directories(ow_vfs PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+if(OW_STAGE2_DEFS)
+    target_compile_definitions(ow_vfs PUBLIC ${OW_STAGE2_DEFS})
+endif()
 target_link_libraries(ow_vfs PRIVATE ow_warnings)
+if(NOT EMSCRIPTEN AND OW_STAGE2_VFS_LIBS)
+    target_link_libraries(ow_vfs PUBLIC ${OW_STAGE2_VFS_LIBS})
+endif()
 
 add_library(ow_phase3_config STATIC
     src/phase3/ow_phase3_config.c

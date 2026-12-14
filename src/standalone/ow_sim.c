@@ -1,6 +1,8 @@
 #include "standalone/ow_sim.h"
 
 #include "platform/ow_dik_map.h"
+#include "standalone/ow_ai.h"
+#include "standalone/ow_combat.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -132,9 +134,17 @@ static void sim_push_text(ow_sim *sim, const char *raw)
 
 static void sim_push_audio(ow_sim *sim, int32_t clip_id)
 {
+    ow_sim_audio_event ev;
     if (sim->audio_queue_count < OW_SIM_AUDIO_QUEUE_CAP) {
         sim->audio_queue[sim->audio_queue_count++] = clip_id;
     }
+    memset(&ev, 0, sizeof(ev));
+    ev.kind        = OW_SFX_EVT_MISSION;
+    ev.sfx_id      = clip_id;
+    ev.positional  = 0;
+    ev.vol_pct     = 100;
+    ev.source_slot = -1;
+    ow_sim_push_audio_event(sim, &ev);
 }
 
 /* ---------------------------------------------------------------------------
@@ -489,6 +499,12 @@ static uint32_t sim_resolve_actions(const ow_sim_input *in)
         if (in->dik_keys[OW_DIK_SPACE] & 0x80u) acts |= OW_SIM_ACT_JUMP;
         if (in->dik_keys[OW_DIK_LCONTROL] & 0x80u) acts |= OW_SIM_ACT_FIRE_PRIMARY;
         if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_CAMERA_TOGGLE;
+        if (in->dik_keys[OW_DIK_G] & 0x80u) acts |= OW_SIM_ACT_GLIDER;
+        if (in->dik_keys[OW_DIK_R] & 0x80u) acts |= OW_SIM_ACT_RELOAD;
+        if (in->dik_keys[OW_DIK_E] & 0x80u) acts |= OW_SIM_ACT_WEAP_NEXT;
+        if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
+        if (in->dik_keys[OW_DIK_F] & 0x80u) acts |= OW_SIM_ACT_USE_SWITCH;
+        if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
     }
     return acts;
 }
@@ -532,11 +548,21 @@ void ow_sim_init(ow_sim *sim)
     if (sim == NULL) return;
     memset(sim, 0, sizeof(*sim));
     sim->player.unit_index = -1;
+    sim->local_player_slot = 0;
+    sim->mp_winner_slot    = -1;
+    sim->cyball_carrier_slot = -1;
+#if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
+    sim->physics_mode = OW_SIM_PHYSICS_PARITY;
+#else
+    sim->physics_mode = OW_SIM_PHYSICS_LEGACY;
+#endif
 }
 
 void ow_sim_destroy(ow_sim *sim)
 {
     if (sim == NULL) return;
+    ow_combat_shutdown(sim);
+    ow_ai_shutdown(sim);
     if (sim->has_dpc) {
         ow_dpc_free(&sim->dpc);
         sim->has_dpc = 0;
@@ -565,6 +591,24 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->total_triggers_fired   = 0u;
     sim->text_log_count         = 0u;
     sim->audio_queue_count      = 0u;
+    sim->audio_event_count      = 0u;
+    sim->fx_event_count         = 0u;
+    sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
+                                             sim->mission.game_type >= 0 &&
+                                             sim->mission.game_type <= 5)
+                                            ? sim->mission.game_type : 0);
+    sim->mp_team_scores[0]      = 0;
+    sim->mp_team_scores[1]      = 0;
+    sim->mp_match_over          = 0;
+    sim->mp_winner_slot         = -1;
+    sim->cyball_active          = 0;
+    sim->cyball_carrier_slot    = -1;
+    memset(sim->players, 0, sizeof(sim->players));
+    memset(sim->ctf_flags, 0, sizeof(sim->ctf_flags));
+    sim->ctf_flags[0].team         = 0;
+    sim->ctf_flags[0].carrier_slot = -1;
+    sim->ctf_flags[1].team         = 1;
+    sim->ctf_flags[1].carrier_slot = -1;
 
     memset(&sim->input, 0, sizeof(sim->input));
     memset(sim->flags, 0, sizeof(sim->flags));
@@ -602,6 +646,11 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->player.jets_enabled = 1;
     sim->player.jet_fuel     = 1000;
     sim->player.camera_mode  = OW_CAM_THIRD_PERSON;
+    sim->player.combat.suit_class = (sim->mission.suit >= 0 && sim->mission.suit <= 4)
+                                  ? sim->mission.suit : 1;
+    sim->player.combat.locked_target_unit   = -1;
+    sim->player.combat.locked_target_player = -1;
+    sim->player.combat.carrying_flag_team   = -1;
 
     /* Populate units */
     sim->unit_count = sim->mission.unit_count;
@@ -628,6 +677,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         u->yaw_deg      = norm_deg((float)mu->angles[0]);
         u->active_order = -1;
         u->last_nav_hit = -1;
+        u->formation    = mu->formation;
+        u->target_unit  = -1;
+        u->target_player = -1;
         for (oi = 0u; oi < mu->order_count; oi++) {
             if (mu->orders[oi].trigger_index < 0) {
                 u->active_order = (int32_t)oi;
@@ -671,6 +723,10 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         pk->active          = 1;
         pk->respawn_ms      = 0;
     }
+
+    ow_sim_sync_local_player_to_slot(sim);
+    ow_combat_reset(sim);
+    ow_ai_reset(sim);
 }
 
 int ow_sim_load(ow_sim *sim, const char *mission_name,
@@ -679,11 +735,14 @@ int ow_sim_load(ow_sim *sim, const char *mission_name,
                 const ow_ramps_world *ramps_opt,
                 uint32_t seed)
 {
+    int32_t saved_physics_mode;
     if (sim == NULL || mis == NULL) {
         return -1;
     }
+    saved_physics_mode = sim->physics_mode;
     ow_sim_destroy(sim);
     ow_sim_init(sim);
+    sim->physics_mode = saved_physics_mode;
 
     sim->mission = *mis;
     copy_cstr(sim->mission_name, sizeof(sim->mission_name),
@@ -698,6 +757,8 @@ int ow_sim_load(ow_sim *sim, const char *mission_name,
         sim->ramps = *ramps_opt;
     }
     sim->loaded = 1;
+    (void)ow_combat_init(sim);
+    (void)ow_ai_init(sim);
     ow_sim_reset(sim, seed);
     return 0;
 }
@@ -801,7 +862,27 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
     }
     sim->prev_actions = acts;
 
-    /* 1. Player orientation & movement integration */
+    /* Stage 2 thin dispatch hooks:
+     * - When physics_mode == OW_SIM_PHYSICS_PARITY and Stage 2 combat is linked,
+     *   ow_combat_step() returns 1 and owns player movement, weapons, projectiles,
+     *   mines, napalm, pickups, and MP rules.
+     * - When Stage 2 AI is linked, ow_ai_step() returns 1 and owns squad/turret AI,
+     *   volume hazards, and destructibles.
+     * - Any stubbed subsystem returns 0 and seamlessly falls back to legacy Phase 4 loops. */
+    {
+        int combat_handled = 0;
+        int ai_handled = 0;
+
+        if (sim->physics_mode == OW_SIM_PHYSICS_PARITY) {
+            ow_sim_sync_local_player_to_slot(sim);
+            combat_handled = ow_combat_step(sim, dt_ms);
+            if (combat_handled) {
+                ow_sim_sync_slot_to_local_player(sim);
+            }
+        }
+
+        if (!combat_handled) {
+    /* 1. Legacy Phase 4 player orientation & movement integration */
     if (sim->mission_result == OW_MISSION_RUNNING && sim->player.hp > 0) {
         float turn_speed = 110.0f; /* deg/sec for digital keys */
         float move_speed = 780.0f; /* world units/sec (~25.7/frame @ 33ms -> ~60s Mik01 walk) */
@@ -950,8 +1031,11 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
         sim->input.mouse_dx = 0.0f;
         sim->input.mouse_dy = 0.0f;
     }
+        } /* !combat_handled (player step) */
 
-    /* 2. Step AI units along their active nav-point orders */
+    /* 2. Step AI units (Stage 2 AI hook with legacy Phase 4 fallback) */
+    ai_handled = ow_ai_step(sim, dt_ms);
+    if (!ai_handled) {
     for (i = 0u; i < sim->unit_count; i++) {
         ow_sim_unit *u = &sim->units[i];
         const ow_mis_unit *mu = &sim->mission.units[i];
@@ -1005,8 +1089,10 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
             }
         }
     }
+    } /* !ai_handled */
 
-    /* 3. Step projectiles & check collisions against enemy units */
+    if (!combat_handled) {
+    /* 3. Legacy Phase 4 projectiles & pickups */
     for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
         uint32_t ui;
@@ -1071,6 +1157,9 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
             }
         }
     }
+    ow_sim_sync_local_player_to_slot(sim);
+    } /* !combat_handled (projectiles + pickups) */
+    } /* Stage 2 dispatch block */
 
     /* 5. Evaluate Time, Nav-Point, Volume, and Random triggers */
     for (i = 0u; i < sim->mission.trigger_count; i++) {
@@ -1152,6 +1241,168 @@ uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids
                     (size_t)(sim->audio_queue_count - n) * sizeof(int32_t));
         }
         sim->audio_queue_count -= n;
+    }
+    return n;
+}
+
+void ow_sim_set_physics_mode(ow_sim *sim, int32_t mode)
+{
+    if (sim == NULL) return;
+    sim->physics_mode = (mode == OW_SIM_PHYSICS_PARITY)
+                      ? OW_SIM_PHYSICS_PARITY : OW_SIM_PHYSICS_LEGACY;
+}
+
+int32_t ow_sim_get_physics_mode(const ow_sim *sim)
+{
+    return (sim != NULL) ? sim->physics_mode : OW_SIM_PHYSICS_LEGACY;
+}
+
+void ow_sim_set_player_input(ow_sim *sim, int32_t player_slot, const ow_sim_input *in)
+{
+    if (sim == NULL || player_slot < 0 || (uint32_t)player_slot >= OW_SIM_MAX_PLAYERS) {
+        return;
+    }
+    if (in == NULL) {
+        memset(&sim->players[player_slot].last_input, 0, sizeof(ow_sim_input));
+    } else {
+        sim->players[player_slot].last_input = *in;
+    }
+    if (player_slot == sim->local_player_slot) {
+        ow_sim_set_input(sim, in);
+    }
+}
+
+void ow_sim_sync_local_player_to_slot(ow_sim *sim)
+{
+    ow_sim_remote_player *rp;
+    int32_t slot;
+    if (sim == NULL) return;
+    slot = sim->local_player_slot;
+    if (slot < 0 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) slot = 0;
+    rp = &sim->players[slot];
+    rp->active           = 1;
+    rp->alive            = (sim->player.hp > 0) ? 1 : 0;
+    rp->pos[0]           = sim->player.pos[0];
+    rp->pos[1]           = sim->player.pos[1];
+    rp->pos[2]           = sim->player.pos[2];
+    rp->pos_frac[0]      = sim->player.pos_frac[0];
+    rp->pos_frac[1]      = sim->player.pos_frac[1];
+    rp->pos_frac[2]      = sim->player.pos_frac[2];
+    rp->vel[0]           = sim->player.vel[0];
+    rp->vel[1]           = sim->player.vel[1];
+    rp->vel[2]           = sim->player.vel[2];
+    rp->yaw_deg          = sim->player.yaw_deg;
+    rp->pitch_deg        = sim->player.pitch_deg;
+    rp->roll_deg         = sim->player.roll_deg;
+    rp->hp               = sim->player.hp;
+    rp->max_hp           = sim->player.max_hp;
+    rp->armor            = sim->player.armor;
+    rp->max_armor        = sim->player.max_armor;
+    rp->grounded         = sim->player.grounded;
+    rp->jets_enabled     = sim->player.jets_enabled;
+    rp->jet_fuel         = sim->player.jet_fuel;
+    rp->fire_cooldown_ms = sim->player.fire_cooldown_ms;
+    rp->last_input       = sim->input;
+    rp->combat           = sim->player.combat;
+}
+
+void ow_sim_sync_slot_to_local_player(ow_sim *sim)
+{
+    const ow_sim_remote_player *rp;
+    int32_t slot;
+    if (sim == NULL) return;
+    slot = sim->local_player_slot;
+    if (slot < 0 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) slot = 0;
+    rp = &sim->players[slot];
+    if (!rp->active) return;
+    sim->player.pos[0]           = rp->pos[0];
+    sim->player.pos[1]           = rp->pos[1];
+    sim->player.pos[2]           = rp->pos[2];
+    sim->player.pos_frac[0]      = rp->pos_frac[0];
+    sim->player.pos_frac[1]      = rp->pos_frac[1];
+    sim->player.pos_frac[2]      = rp->pos_frac[2];
+    sim->player.vel[0]           = rp->vel[0];
+    sim->player.vel[1]           = rp->vel[1];
+    sim->player.vel[2]           = rp->vel[2];
+    sim->player.yaw_deg          = rp->yaw_deg;
+    sim->player.pitch_deg        = rp->pitch_deg;
+    sim->player.roll_deg         = rp->roll_deg;
+    sim->player.hp               = rp->hp;
+    sim->player.max_hp           = rp->max_hp;
+    sim->player.armor            = rp->armor;
+    sim->player.max_armor        = rp->max_armor;
+    sim->player.grounded         = rp->grounded;
+    sim->player.jets_enabled     = rp->jets_enabled;
+    sim->player.jet_fuel         = rp->jet_fuel;
+    sim->player.fire_cooldown_ms = rp->fire_cooldown_ms;
+    sim->player.combat           = rp->combat;
+}
+
+void ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
+                                    int32_t ea, int32_t eb, int32_t ec, int32_t ed)
+{
+    if (sim == NULL || !sim->loaded) return;
+    sim_broadcast_event(sim, kind, ea, eb, ec, ed, 0);
+}
+
+void ow_sim_push_text_message(ow_sim *sim, const char *msg)
+{
+    if (sim == NULL || msg == NULL) return;
+    sim_push_text(sim, msg);
+}
+
+void ow_sim_push_audio_event(ow_sim *sim, const ow_sim_audio_event *ev)
+{
+    if (sim == NULL || ev == NULL) return;
+    if (sim->audio_event_count < OW_SIM_MAX_AUDIO_EVENTS) {
+        sim->audio_events[sim->audio_event_count++] = *ev;
+    } else {
+        memmove(&sim->audio_events[0], &sim->audio_events[1],
+                (OW_SIM_MAX_AUDIO_EVENTS - 1u) * sizeof(ow_sim_audio_event));
+        sim->audio_events[OW_SIM_MAX_AUDIO_EVENTS - 1u] = *ev;
+    }
+}
+
+uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uint32_t max_evs)
+{
+    uint32_t n;
+    if (sim == NULL || out_evs == NULL || max_evs == 0u) return 0u;
+    n = (sim->audio_event_count < max_evs) ? sim->audio_event_count : max_evs;
+    if (n > 0u) {
+        memcpy(out_evs, sim->audio_events, (size_t)n * sizeof(ow_sim_audio_event));
+        if (n < sim->audio_event_count) {
+            memmove(sim->audio_events, sim->audio_events + n,
+                    (size_t)(sim->audio_event_count - n) * sizeof(ow_sim_audio_event));
+        }
+        sim->audio_event_count -= n;
+    }
+    return n;
+}
+
+void ow_sim_push_fx_event(ow_sim *sim, const ow_sim_fx_event *ev)
+{
+    if (sim == NULL || ev == NULL) return;
+    if (sim->fx_event_count < OW_SIM_MAX_FX_EVENTS) {
+        sim->fx_events[sim->fx_event_count++] = *ev;
+    } else {
+        memmove(&sim->fx_events[0], &sim->fx_events[1],
+                (OW_SIM_MAX_FX_EVENTS - 1u) * sizeof(ow_sim_fx_event));
+        sim->fx_events[OW_SIM_MAX_FX_EVENTS - 1u] = *ev;
+    }
+}
+
+uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t max_evs)
+{
+    uint32_t n;
+    if (sim == NULL || out_evs == NULL || max_evs == 0u) return 0u;
+    n = (sim->fx_event_count < max_evs) ? sim->fx_event_count : max_evs;
+    if (n > 0u) {
+        memcpy(out_evs, sim->fx_events, (size_t)n * sizeof(ow_sim_fx_event));
+        if (n < sim->fx_event_count) {
+            memmove(sim->fx_events, sim->fx_events + n,
+                    (size_t)(sim->fx_event_count - n) * sizeof(ow_sim_fx_event));
+        }
+        sim->fx_event_count -= n;
     }
     return n;
 }
@@ -1263,6 +1514,16 @@ void ow_sim_compute_state_hash(const ow_sim *sim, char out_hex[OW_SHA256_HEX_SIZ
                 sha_i32(&ctx, sim->dpc.switches[i].destroyed);
             }
         }
+        if (sim->physics_mode == OW_SIM_PHYSICS_PARITY) {
+            sha_i32(&ctx, sim->physics_mode);
+            sha_u32(&ctx, (uint32_t)sim->mp_mode);
+            sha_i32(&ctx, sim->player.combat.suit_class);
+            sha_i32(&ctx, sim->player.combat.active_weapon_slot);
+            sha_i32(&ctx, sim->player.combat.glider_active);
+            sha_i32(&ctx, sim->player.jet_fuel);
+            sha_i32(&ctx, sim->mp_team_scores[0]);
+            sha_i32(&ctx, sim->mp_team_scores[1]);
+        }
     }
     ow_sha256_final(&ctx, digest);
     ow_sha256_to_hex(digest, out_hex);
@@ -1353,7 +1614,8 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              "\"player\":{\"unit_index\":%d,\"pos\":[%d,%d,%d],\"vel\":[%.2f,%.2f,%.2f],"
              "\"angles\":[%.2f,%.2f,%.2f],\"hp\":%d,\"armor\":%d,\"grounded\":%s,"
              "\"jets_enabled\":%s,\"camera_mode\":%d,\"last_hf_hit\":%s,\"last_hf_depth\":%d,"
-             "\"last_hf_push\":[%d,%d,%d],\"last_ground_z\":%d},",
+             "\"last_hf_push\":[%d,%d,%d],\"last_ground_z\":%d,"
+             "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s},",
              (int)sim->player.unit_index,
              (int)sim->player.pos[0], (int)sim->player.pos[1], (int)sim->player.pos[2],
              (double)sim->player.vel[0], (double)sim->player.vel[1], (double)sim->player.vel[2],
@@ -1365,7 +1627,11 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              sim->player.last_hf_hit ? "true" : "false",
              (int)sim->player.last_hf_depth,
              (int)sim->player.last_hf_push[0], (int)sim->player.last_hf_push[1], (int)sim->player.last_hf_push[2],
-             (int)sim->player.last_ground_z);
+             (int)sim->player.last_ground_z,
+             (int)sim->player.combat.suit_class,
+             (int)sim->player.combat.active_weapon_slot,
+             (int)sim->player.jet_fuel,
+             sim->player.combat.glider_active ? "true" : "false");
     jw_raw(&w, tmp);
 
     /* Flags */

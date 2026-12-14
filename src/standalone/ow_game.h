@@ -23,6 +23,10 @@ extern "C" {
 #endif
 
 typedef struct ow_game ow_game;
+struct ow_shell;
+struct ow_net_session;
+struct ow_audio_bridge;
+struct ow_render_scene;
 
 typedef struct ow_game_config {
     const char *game_dir;          /* Read-only base Outwars data directory */
@@ -44,6 +48,16 @@ typedef struct ow_game_config {
     const char *sfx_pack_dir;
     const char *music_dir;
     const char *input_config_path;
+
+    /* Stage 2 additive configuration fields */
+    const char *game_iso;          /* Optional read-only ISO 9660 / Joliet .iso/.bin */
+    int         enable_shell;      /* 1 = start in Shell UI / First-Run Asset Setup */
+    int         mp_host;           /* 1 = host authoritative MP session */
+    const char *mp_join_url;       /* Optional join URL (direct signal or Dropzone game) */
+    const char *mp_lobby_url;      /* Optional Dropzone lobby base URL */
+    const char *mp_password;       /* Optional MP room password */
+    int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
+    int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -64,6 +78,11 @@ void ow_game_destroy(ow_game *game);
 
 /* Mount/remount a read-only game directory (and optional writable overlay). */
 int  ow_game_mount_dir(ow_game *game, const char *game_dir, const char *overlay_dir);
+
+/* Mount/remount a read-only ISO 9660 / Joliet CD image (.iso / raw .bin). */
+int  ow_game_mount_iso(ow_game *game, const char *iso_path, const char *overlay_dir);
+int  ow_game_mount_iso_memory(ow_game *game, const uint8_t *data, size_t size,
+                              int copy_data, const char *overlay_dir);
 
 /* Load a mission by name ("Mik01", "Rag01", "Anub03", "mikhal1m") from VFS
  * (misn/ or netmisn/), OR from an explicit external OS .mis file path
@@ -86,18 +105,25 @@ void ow_game_set_input(ow_game *game, const ow_sim_input *in);
 void ow_game_set_audio_muted(ow_game *game, int muted);
 int  ow_game_is_audio_muted(const ow_game *game);
 
-/* Query quit signal (from SDL_EVENT_QUIT or ESC in windowed mode). */
+/* Query or signal quit (from SDL_EVENT_QUIT, ESC in direct mode, or Shell Exit). */
 int  ow_game_should_quit(const ow_game *game);
+void ow_game_request_quit(ow_game *game);
 
 /* Accessors */
-ow_sim            *ow_game_sim(ow_game *game);
-const ow_sim      *ow_game_sim_const(const ow_game *game);
-const ow_vfs      *ow_game_vfs(const ow_game *game);
-const ow_mml_list *ow_game_mml(const ow_game *game);
-const ow_spt_screen *ow_game_main_menu_spt(const ow_game *game);
-const char        *ow_game_briefing_text(const ow_game *game);
-const char        *ow_game_renderer_name(const ow_game *game);
-const char        *ow_game_game_dir(const ow_game *game);
+ow_sim                  *ow_game_sim(ow_game *game);
+const ow_sim            *ow_game_sim_const(const ow_game *game);
+const ow_vfs            *ow_game_vfs(const ow_game *game);
+const ow_asset_archives *ow_game_archives(const ow_game *game);
+const ow_mml_list       *ow_game_mml(const ow_game *game);
+const ow_spt_screen     *ow_game_main_menu_spt(const ow_game *game);
+const char              *ow_game_briefing_text(const ow_game *game);
+const char              *ow_game_renderer_name(const ow_game *game);
+const char              *ow_game_game_dir(const ow_game *game);
+const uint8_t           *ow_game_font_8x8(const ow_game *game, int *out_has_font);
+struct ow_shell         *ow_game_shell(ow_game *game);
+struct ow_net_session   *ow_game_net_session(ow_game *game);
+struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
+struct ow_render_scene  *ow_game_render_scene(ow_game *game);
 
 /* Offscreen/active frame capture to PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.
@@ -106,7 +132,10 @@ int  ow_game_capture_frame(ow_game *game, const char *out_png,
                            int32_t visual_mode, int32_t width, int32_t height,
                            ow_capture_receipt *out_receipt);
 
-/* Networking helpers (none / loopback / webrtc). */
+/* Networking helpers (none / loopback / webrtc / OWP2 session). */
+int  ow_game_net_host(ow_game *game, const char *mission, uint8_t mp_mode,
+                      const char *lobby_url, const char *session_name,
+                      const char *password);
 int  ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
                          const char *password);
 void ow_game_net_disconnect(ow_game *game);
