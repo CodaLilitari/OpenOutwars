@@ -20,6 +20,6 @@ ENV OW_LOBBY_BIND=0.0.0.0 \
     OW_LOBBY_ICE_SERVERS=stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-  CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/${OW_LOBBY_PORT:-27920} && printf 'GET /api/v1/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'Outwars Dropzone' <&3"]
+  CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${OW_LOBBY_PORT:-27920} && printf 'GET /api/v1/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'Outwars Dropzone' <&3"]
 
 ENTRYPOINT ["/usr/local/bin/ow-lobby"]

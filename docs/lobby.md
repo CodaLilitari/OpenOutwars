@@ -28,11 +28,17 @@ One binary serves both:
 
 3. **Sandboxed Custom `.MIS` Hosting ([multiplayer.md](multiplayer.md#downloads)):**
    - Strictly enforces the same validation rules as `src/net/ow_net_http.c`:
-     - Flat ASCII filename ending in `.mis` (`5..=120` bytes, zero `/`, `\`, `..`, control chars, or drive prefixes).
+     - Flat URL-safe ASCII filename ending in `.mis` (`5..=120` bytes, zero `/`, `\`, `..`, whitespace, `#`, `%`, `&`, `;`, control chars, or drive prefixes).
      - Exact 21-byte Outwars Pascal header: `\x14Mission Builder v1.8` or `\x14Mission Builder v1.9`.
      - Hard `256 KB` (`262,144` bytes) size ceiling (`413 Payload Too Large` above cap).
      - **Original game-data guard:** Rejects uploads matching any of the 38 shipped retail Outwars `.MIS` filenames (`11` `netmisn/` arenas + `27` `misn/` campaign files) with `403 Forbidden`. Only fan-made custom missions are hosted.
+     - **Immutable uploads (anti-poisoning & single canonical disk file):** Re-uploading identical bytes under the same case-insensitive name returns idempotent `200 OK` without writing a duplicate file; attempting to overwrite an existing name with different bytes is rejected with `409 Conflict`.
    - Computes lowercase hex SHA-256 on upload, persists atomically inside `<data_dir>/missions/` when `--data-dir` is set, and serves raw bytes directly with `X-Mission-SHA256` and zero HTTP redirects (matching `CURLOPT_FOLLOWLOCATION = 0L` / `WINHTTP_DISABLE_REDIRECTS`).
+
+4. **Security Hardening & Resource Caps:**
+   - **Per-IP sliding-window rate limits (`429 Too Many Requests`):** Applied to mutating endpoints (`POST /chat`, WS chat/action, `POST /api/v1/games`, `POST`/`PUT /api/v1/missions/*`, `POST /offer`, `POST /api/v1/games/{id}/offer`).
+   - **Bounded resources:** Configurable caps on active games (`256`), stored custom missions (`256`), players per room (`256`), and queued offers per game (`16`, pruned automatically by the TTL reaper).
+   - **WebSocket & input guards:** `4 KiB` WebSocket message/frame caps, post-upgrade presence registration (zero leaked ghost entries on aborted handshakes), `ping` -> `pong` keepalive responses, public chat restricted strictly to `chat`/`action` (rejects spoofed `system` notices with `400`), `direct_signal_url` strict IPv4/hostname/`[IPv6]` parser with self-proxy loop rejection (`400`) and `502 Bad Gateway` on unreachable direct hosts, and game-existence checks on `/api/v1/games/{id}/mission/{name}` (`404` for unknown games).
 
 ---
 
@@ -84,7 +90,7 @@ One binary serves both:
 | `PATCH /api/v1/games/{id}` / `POST .../heartbeat` | Host updates players/mission/status or refreshes TTL (`X-Host-Token`). |
 | `DELETE /api/v1/games/{id}` | Host closes game table and unblocks any waiting offers (`X-Host-Token`). |
 | `GET /api/v1/missions` | List uploaded custom `.MIS` files with SHA-256 receipts. |
-| `POST` / `PUT /api/v1/missions/{name}` | Upload raw `.MIS` bytes (`?uploader=` or `X-Uploader`), returning `201 Created` SHA-256 receipt. |
+| `POST` / `PUT /api/v1/missions/{name}` | Upload raw `.MIS` bytes (`?uploader=` or `X-Uploader`), returning `201 Created` (new), `200 OK` (idempotent same SHA-256), or `409 Conflict` (different bytes for existing case-insensitive name). |
 | `GET /api/v1/missions/{name}` | Metadata & SHA-256 receipt JSON for an uploaded `.MIS`. |
 
 ---
@@ -155,8 +161,8 @@ All checks below ran out-of-tree (`CARGO_TARGET_DIR=/root/openoutwars-build/lobb
 
 | Check | Result | Measured Details |
 | --- | --- | --- |
-| `RUSTFLAGS="-D warnings" cargo test --all-targets` | **11/11 PASS** (`0` warnings) | `5/5` unit tests (GUID normalization, callsign/URL sanitization, `.MIS` filename rules, 38-file retail stock blocklist, `v1.8`/`v1.9` magic & `256 KB` cap) + `6/6` async HTTP/WebSocket integration tests (embedded UI & zero-trademark/zero-CDN check, 2-peer WS + HTTP fallback chat, game lifecycle/filter/TTL reaper, `.MIS` upload validation + disk persistence across restart, sync+async SDP relay + direct proxy, capacity `503` + delete-unblocks-offer + graceful shutdown). |
-| `RUSTFLAGS="-D warnings" cargo build --release --bin ow-lobby` | **PASS** (`0` warnings) | Single static-asset ELF64 binary: `4.7 MB`, SHA-256 `1bd26a5417b3c33193e2907209ac4570ce4f1a768c949540d8f0e793b660edea`. *(Note: container toolchain ships `rustc`/`cargo 1.93.1` without `cargo-clippy`; strict `-D warnings` verified all targets.)* |
+| `RUSTFLAGS="-D warnings" cargo test --all-targets` | **14/14 PASS** (`0` warnings) | `7/7` unit tests (GUID normalization, callsign/URL/IPv6/port parsing, `.MIS` filename/URL-safety rules, 38-file retail stock blocklist, `v1.8`/`v1.9` magic & `256 KB` cap) + `7/7` async HTTP/WebSocket integration tests (embedded UI & zero-trademark/zero-CDN check, 2-peer WS + HTTP fallback chat, game lifecycle/filter/TTL reaper, `.MIS` upload immutability/`409` conflict/single-file disk persistence across restart, sync+async SDP relay + direct proxy, capacity `503` + delete-unblocks-offer, security hardening: `kind: "system"` spoof `400`, rate limits `429`, pending-offer cap `429`, unknown-game mission `404`, PATCH stale custom-mission clear, self-proxy/malformed URL `400`, unreachable direct host `502`, WS `Ping->Pong` & 4 KiB frame cap, graceful shutdown). |
+| `RUSTFLAGS="-D warnings" cargo build --release --bin ow-lobby` | **PASS** (`0` warnings) | Single static-asset ELF64 binary: `4.8 MB`, SHA-256 `167fdafbf716afc7b5a6a47c37f1212939eb92036b54703a95c58a92a80f9921`. *(Note: container toolchain ships `rustc`/`cargo 1.93.1` without `cargo-clippy`; strict `-D warnings` verified all targets.)* |
 
 ### Live Phase 3 `libow_phase3.so` (`libdatachannel v0.25.0`) Cross-Process Interop
 

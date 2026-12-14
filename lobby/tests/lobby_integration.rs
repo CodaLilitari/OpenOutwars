@@ -342,8 +342,8 @@ async fn test_game_lifecycle_filtering_and_ttl_expiry() {
 
 #[tokio::test]
 async fn test_custom_mission_upload_validation_and_persistence() {
-    let tmp_dir = std::path::PathBuf::from(format!(
-        "/root/openoutwars-build/lobby-target/test_mis_store_{}",
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "ow_lobby_test_mis_store_{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -449,6 +449,53 @@ async fn test_custom_mission_upload_validation_and_persistence() {
         .await;
         assert_eq!(st, 403, "stock mission {stock} must be forbidden");
     }
+
+    // 5b. Immutable mission protection & zero case-variant disk orphans
+    // Same bytes under different case -> idempotent 200 OK, no second file on disk
+    let (st, _, body) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/missions/Custom_Arena_V19.mis",
+        &[("Content-Type", "application/octet-stream")],
+        &v19,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let same_meta: CustomMissionMeta = serde_json::from_slice(&body).unwrap();
+    assert_eq!(same_meta.name, "custom_arena_v19.mis");
+    assert_eq!(same_meta.sha256, v19_sha);
+
+    // Different bytes under same/case-variant name -> 409 Conflict, original intact
+    let mut altered = v19.clone();
+    altered.push(0x42);
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/missions/Custom_Arena_V19.mis",
+        &[("Content-Type", "application/octet-stream")],
+        &altered,
+    )
+    .await;
+    assert_eq!(st, 409);
+
+    // URL-unsafe '#' in filename rejected with 403
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/missions/bad%23hash.mis",
+        &[("Content-Type", "application/octet-stream")],
+        &v19,
+    )
+    .await;
+    assert_eq!(st, 403);
+
+    // Verify strictly 2 files exist on disk (no case-variant orphan)
+    let on_disk: Vec<String> = std::fs::read_dir(tmp_dir.join("missions"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(on_disk.len(), 2, "expected strictly 2 mission files on disk, got {on_disk:?}");
 
     // 6. Restart lobby on same data_dir -> persisted custom missions reload with same SHA-256
     lobby.shutdown().await.unwrap();
@@ -825,6 +872,265 @@ async fn test_offer_edge_cases_full_rejection_and_game_close() {
     .await;
     assert_eq!(st, 404);
     closer.await.unwrap();
+
+    lobby.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
+    let mut cfg = test_config();
+    cfg.max_games = 2;
+    cfg.max_players_per_room = 2;
+    cfg.max_pending_offers_per_game = 2;
+    cfg.rate_limit_chat = 4; // 1 rejected spoof + 3 valid = 4; 5th hits 429
+    let lobby = spawn_lobby(cfg).await.unwrap();
+
+    // 1. Public chat must reject spoofed "kind": "system"
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/rooms/drop-bay-alpha/chat",
+        &[("Content-Type", "application/json")],
+        br#"{"callsign":"Spoofer","text":"Fake notice","kind":"system"}"#,
+    )
+    .await;
+    assert_eq!(st, 400);
+
+    // 2. Chat rate limit (3 permitted in window, 4th -> 429)
+    for i in 0..3 {
+        let payload = serde_json::json!({
+            "callsign": "Vespera",
+            "text": format!("msg {i}"),
+            "kind": "chat"
+        });
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            "/api/v1/rooms/drop-bay-alpha/chat",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&payload).unwrap(),
+        )
+        .await;
+        assert_eq!(st, 201);
+    }
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/rooms/drop-bay-alpha/chat",
+        &[("Content-Type", "application/json")],
+        br#"{"callsign":"Vespera","text":"over limit"}"#,
+    )
+    .await;
+    assert_eq!(st, 429);
+
+    // 3. Upload custom mission & verify nonexistent game_id on /api/v1/games/{id}/mission/{name} -> 404
+    let v19 = build_synthetic_mis(true, false);
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/missions/hardening_map.mis",
+        &[("Content-Type", "application/octet-stream")],
+        &v19,
+    )
+    .await;
+    assert_eq!(st, 201);
+
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "GET",
+        "/api/v1/games/gm_does_not_exist/mission/hardening_map.mis",
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(st, 404);
+
+    // 4. Reject malformed direct_signal_url and self-proxy loop with 400
+    for bad_url in [
+        "http://127.0.0.1:notaport".to_string(),
+        format!("http://127.0.0.1:{}", lobby.addr.port()),
+        format!("http://localhost:{}", lobby.addr.port()),
+        "http://::1:27916".to_string(),
+    ] {
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            "/api/v1/games",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&serde_json::json!({
+                "name": "Bad Direct",
+                "mission": "anub1m.mis",
+                "signaling_mode": "direct",
+                "direct_signal_url": bad_url
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 400, "direct_signal_url '{bad_url}' must fail with 400");
+    }
+
+    // 5. Create custom-mission relay game, then PATCH mission to stock map -> custom_mission cleared
+    let (st, _, body) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "room_id": "custom-missions",
+            "name": "Custom Then Stock",
+            "mission": "hardening_map.mis",
+            "custom_mission": "hardening_map.mis",
+            "signaling_mode": "relay"
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, 201);
+    let g1: CreateGameResponse = serde_json::from_slice(&body).unwrap();
+    assert!(g1.game.custom_mission.is_some());
+
+    let (st, _, body) = http_req(
+        lobby.addr,
+        "PATCH",
+        &format!("/api/v1/games/{}", g1.game.id),
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Host-Token", &g1.host_token),
+        ],
+        br#"{"mission":"anub1m.mis"}"#,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let patched: GameListing = serde_json::from_slice(&body).unwrap();
+    assert_eq!(patched.mission, "anub1m.mis");
+    assert!(patched.custom_mission.is_none());
+
+    let (st, _, body) = http_req(
+        lobby.addr,
+        "GET",
+        &format!("/api/v1/games/{}/info", g1.game.id),
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(st, 200);
+    let p3_info: Phase3SessionInfo = serde_json::from_slice(&body).unwrap();
+    assert!(p3_info.custom_mission_url.is_none());
+    assert!(p3_info.custom_mission_sha256.is_none());
+
+    // 6. Pending offer cap per game (max_pending_offers_per_game = 2 -> 3rd returns 429)
+    let offer_body = serde_json::to_vec(&serde_json::json!({
+        "guid": OW_OUTWARS_APP_GUID,
+        "callsign": "Guest",
+        "password": "",
+        "sdp": "v=0\r\na=setup:actpass\r\n",
+        "candidates": []
+    }))
+    .unwrap();
+    for expected in [202u16, 202u16, 429u16] {
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            &format!("/api/v1/games/{}/offer?mode=async", g1.game.id),
+            &[("Content-Type", "application/json")],
+            &offer_body,
+        )
+        .await;
+        assert_eq!(st, expected);
+    }
+
+    // 7. Direct proxy connection refused -> 502 Bad Gateway (not 504)
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let (st, _, body) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "room_id": "drop-bay-alpha",
+            "name": "Dead Direct Host",
+            "mission": "anub1m.mis",
+            "signaling_mode": "direct",
+            "direct_signal_url": format!("http://127.0.0.1:{dead_port}")
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, 201);
+    let g2: CreateGameResponse = serde_json::from_slice(&body).unwrap();
+
+    // 8. Global max_games cap (=2) -> 3rd game returns 503
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        br#"{"name":"Overflow Table","mission":"anub1m.mis"}"#,
+    )
+    .await;
+    assert_eq!(st, 503);
+
+    // Direct offer to closed host port -> 502 Bad Gateway
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        &format!("/api/v1/games/{}/offer", g2.game.id),
+        &[("Content-Type", "application/json")],
+        &offer_body,
+    )
+    .await;
+    assert_eq!(st, 502);
+
+    // 9. WebSocket Ping -> Pong & oversized WS message (>4096 bytes) rejected cleanly with no ghost leak
+    let ws_url = format!("ws://{}/ws/rooms/team-war?callsign=PingPilot", lobby.addr);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let _welcome = ws.next().await.unwrap().unwrap();
+    ws.send(WsMsg::Text(r#"{"cmd":"ping"}"#.into())).await.unwrap();
+    let pong_txt = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_text()
+        .unwrap();
+    let pong_ev: RoomWsEvent = serde_json::from_str(&pong_txt).unwrap();
+    assert!(matches!(pong_ev, RoomWsEvent::Pong { timestamp_ms } if timestamp_ms > 0));
+
+    // Sending oversized 8192-byte frame triggers server disconnect & clean presence removal
+    let big_msg = "A".repeat(8192);
+    let _ = ws.send(WsMsg::Text(big_msg.into())).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let (st, _, body) =
+        http_req(lobby.addr, "GET", "/api/v1/rooms/team-war/players", &[], &[]).await;
+    assert_eq!(st, 200);
+    let plist: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(plist["players"].as_array().unwrap().len(), 0);
+
+    // 10. Room player cap (=2) -> 3rd join returns 503
+    for name in ["P1", "P2"] {
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            "/api/v1/rooms/team-war/join",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&serde_json::json!({ "callsign": name })).unwrap(),
+        )
+        .await;
+        assert_eq!(st, 201);
+    }
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/rooms/team-war/join",
+        &[("Content-Type", "application/json")],
+        br#"{"callsign":"P3"}"#,
+    )
+    .await;
+    assert_eq!(st, 503);
 
     lobby.shutdown().await.unwrap();
 }

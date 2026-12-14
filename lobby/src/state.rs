@@ -1,20 +1,20 @@
+use crate::http_proxy::{parse_http_endpoint, ProxyError};
 use crate::mission::{MissionError, MissionStore};
 use crate::model::{
     is_valid_outwars_guid, sanitize_callsign, sanitize_chat_text, sanitize_short_field,
-    validate_direct_signal_url, AsyncOfferStatus, ChatMessage, CreateGameRequest,
-    CreateGameResponse, CustomMissionMeta, GameListing, GameStatus, HealthResponse,
-    HostAnswerRequest, LobbyPublicConfig, PendingOfferDto, Phase3OfferRequest,
-    Phase3OfferResponse, Phase3SessionInfo, PlayerPresence, PollOffersResponse, RoomSummary,
-    RoomWsEvent, SignalingMode, UpdateGameRequest, DEFAULT_ROOMS, OW_CLASSIC_NET_MISSIONS,
-    OW_GAME_MODES, OW_MAX_CHAT_HISTORY, OW_NET_DEFAULT_LAN_PORT, OW_NET_DEFAULT_LOBBY_PORT,
-    OW_NET_MAX_PEERS, OW_NET_PEER_HOST, OW_OUTWARS_APP_GUID, OW_SIGNAL_MAX_CANDIDATES,
-    OW_SIGNAL_MAX_SDP_LEN,
+    AsyncOfferStatus, ChatMessage, CreateGameRequest, CreateGameResponse, CustomMissionMeta,
+    GameListing, GameStatus, HealthResponse, HostAnswerRequest, LobbyPublicConfig, PendingOfferDto,
+    Phase3OfferRequest, Phase3OfferResponse, Phase3SessionInfo, PlayerPresence, PollOffersResponse,
+    RoomSummary, RoomWsEvent, SignalingMode, UpdateGameRequest, DEFAULT_ROOMS,
+    OW_CLASSIC_NET_MISSIONS, OW_GAME_MODES, OW_MAX_CHAT_HISTORY, OW_MAX_PENDING_OFFERS_PER_GAME,
+    OW_NET_DEFAULT_LAN_PORT, OW_NET_DEFAULT_LOBBY_PORT, OW_NET_MAX_PEERS, OW_NET_PEER_HOST,
+    OW_OUTWARS_APP_GUID, OW_SIGNAL_MAX_CANDIDATES, OW_SIGNAL_MAX_SDP_LEN,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, oneshot, Notify, RwLock};
 
@@ -30,6 +30,15 @@ pub struct LobbyConfig {
     pub player_ttl: Duration,
     pub offer_timeout: Duration,
     pub reject_stock_missions: bool,
+    pub max_games: usize,
+    pub max_missions: usize,
+    pub max_players_per_room: usize,
+    pub max_pending_offers_per_game: usize,
+    pub rate_limit_window: Duration,
+    pub rate_limit_chat: usize,
+    pub rate_limit_create_game: usize,
+    pub rate_limit_upload_mission: usize,
+    pub rate_limit_submit_offer: usize,
 }
 
 impl Default for LobbyConfig {
@@ -48,6 +57,15 @@ impl Default for LobbyConfig {
             player_ttl: Duration::from_secs(120),
             offer_timeout: Duration::from_millis(4500),
             reject_stock_missions: true,
+            max_games: 256,
+            max_missions: 256,
+            max_players_per_room: 256,
+            max_pending_offers_per_game: OW_MAX_PENDING_OFFERS_PER_GAME,
+            rate_limit_window: Duration::from_secs(10),
+            rate_limit_chat: 30,
+            rate_limit_create_game: 20,
+            rate_limit_upload_mission: 20,
+            rate_limit_submit_offer: 30,
         }
     }
 }
@@ -58,8 +76,11 @@ pub enum LobbyError {
     Unauthorized(String),
     Forbidden(String),
     NotFound(String),
-    ServiceUnavailable(String),
+    Conflict(String),
     PayloadTooLarge(String),
+    TooManyRequests(String),
+    BadGateway(String),
+    ServiceUnavailable(String),
     GatewayTimeout(String),
     Internal(String),
 }
@@ -69,11 +90,20 @@ impl LobbyError {
         match err {
             MissionError::InvalidFilename(m) => Self::Forbidden(m.to_string()),
             MissionError::StockMissionForbidden(m) => Self::Forbidden(m.to_string()),
+            MissionError::Conflict(existing) => Self::Conflict(format!(
+                "mission '{existing}' already exists with different content"
+            )),
             MissionError::Oversized(sz) => {
                 Self::PayloadTooLarge(format!("mission exceeds 256 KB limit ({sz} bytes)"))
             }
             MissionError::InvalidMagic(m) => Self::BadRequest(m.to_string()),
-            MissionError::Io(m) => Self::Internal(m),
+            MissionError::Io(m) => {
+                if m.contains("reached capacity") {
+                    Self::ServiceUnavailable(m)
+                } else {
+                    Self::Internal(m)
+                }
+            }
         }
     }
 }
@@ -145,6 +175,7 @@ pub struct LobbyState {
     secret_seed: [u8; 32],
     id_counter: AtomicU64,
     table_counter: AtomicU32,
+    rate_buckets: Mutex<HashMap<(String, String), VecDeque<Instant>>>,
     inner: RwLock<InnerState>,
 }
 
@@ -214,6 +245,7 @@ impl LobbyState {
             secret_seed: generate_seed(),
             id_counter: AtomicU64::new(1),
             table_counter: AtomicU32::new(1),
+            rate_buckets: Mutex::new(HashMap::new()),
             inner: RwLock::new(InnerState {
                 rooms,
                 room_order,
@@ -226,6 +258,79 @@ impl LobbyState {
 
     pub fn config(&self) -> &LobbyConfig {
         &self.config
+    }
+
+    pub fn check_rate_limit(
+        &self,
+        bucket: &str,
+        client_key: &str,
+        limit: usize,
+    ) -> Result<(), LobbyError> {
+        if limit == 0 {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let window = self.config.rate_limit_window;
+        let mut map = self
+            .rate_buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() > 2048 {
+            map.retain(|_, q| {
+                while let Some(&front) = q.front() {
+                    if now.duration_since(front) > window {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                !q.is_empty()
+            });
+        }
+        let entry = map
+            .entry((bucket.to_string(), client_key.to_string()))
+            .or_default();
+        while let Some(&front) = entry.front() {
+            if now.duration_since(front) > window {
+                entry.pop_front();
+            } else {
+                break;
+            }
+        }
+        if entry.len() >= limit {
+            return Err(LobbyError::TooManyRequests(format!(
+                "rate limit exceeded for '{bucket}' ({limit} per {}s)",
+                window.as_secs().max(1)
+            )));
+        }
+        entry.push_back(now);
+        Ok(())
+    }
+
+    pub async fn validate_ws_join(&self, room_id: &str, callsign: &str) -> Result<String, LobbyError> {
+        let clean =
+            sanitize_callsign(callsign).map_err(|e| LobbyError::BadRequest(e.to_string()))?;
+        let guard = self.inner.read().await;
+        let room = guard
+            .rooms
+            .get(room_id)
+            .ok_or_else(|| LobbyError::NotFound(format!("unknown room '{room_id}'")))?;
+        if room.players.len() >= self.config.max_players_per_room {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "room '{room_id}' is at player capacity ({})",
+                self.config.max_players_per_room
+            )));
+        }
+        Ok(clean)
+    }
+
+    pub async fn ensure_game_exists(&self, game_id: &str) -> Result<(), LobbyError> {
+        let guard = self.inner.read().await;
+        if guard.games.contains_key(game_id) {
+            Ok(())
+        } else {
+            Err(LobbyError::NotFound(format!("game '{game_id}' not found")))
+        }
     }
 
     pub async fn set_bound_port(&self, port: u16) {
@@ -428,6 +533,12 @@ impl LobbyState {
             .rooms
             .get_mut(room_id)
             .ok_or_else(|| LobbyError::NotFound(format!("unknown room '{room_id}'")))?;
+        if room.players.len() >= self.config.max_players_per_room {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "room '{room_id}' is at player capacity ({})",
+                self.config.max_players_per_room
+            )));
+        }
 
         let presence = PlayerPresence {
             player_id: player_id.clone(),
@@ -460,6 +571,12 @@ impl LobbyState {
             .rooms
             .get_mut(room_id)
             .ok_or_else(|| LobbyError::NotFound(format!("unknown room '{room_id}'")))?;
+        if room.players.len() >= self.config.max_players_per_room {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "room '{room_id}' is at player capacity ({})",
+                self.config.max_players_per_room
+            )));
+        }
         if let Some(removed) = room.players.remove(player_id) {
             let _ = room.events_tx.send(RoomWsEvent::PresenceLeave {
                 player_id: removed.player_id,
@@ -481,6 +598,12 @@ impl LobbyState {
             .rooms
             .get_mut(room_id)
             .ok_or_else(|| LobbyError::NotFound(format!("unknown room '{room_id}'")))?;
+        if room.players.len() >= self.config.max_players_per_room {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "room '{room_id}' is at player capacity ({})",
+                self.config.max_players_per_room
+            )));
+        }
         let player = room
             .players
             .get_mut(player_id)
@@ -546,9 +669,13 @@ impl LobbyState {
         let clean_text =
             sanitize_chat_text(text).map_err(|e| LobbyError::BadRequest(e.to_string()))?;
         let clean_kind = match kind {
+            "chat" | "" => "chat",
             "action" => "action",
-            "system" => "system",
-            _ => "chat",
+            _ => {
+                return Err(LobbyError::BadRequest(
+                    "invalid chat kind; only 'chat' and 'action' are permitted".to_string(),
+                ));
+            }
         };
         let now = now_unix_ms();
 
@@ -557,6 +684,12 @@ impl LobbyState {
             .rooms
             .get_mut(room_id)
             .ok_or_else(|| LobbyError::NotFound(format!("unknown room '{room_id}'")))?;
+        if room.players.len() >= self.config.max_players_per_room {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "room '{room_id}' is at player capacity ({})",
+                self.config.max_players_per_room
+            )));
+        }
 
         for p in room.players.values_mut() {
             if p.callsign.eq_ignore_ascii_case(&clean_sender) {
@@ -644,14 +777,13 @@ impl LobbyState {
         }
 
         let signaling_mode = req.signaling_mode.unwrap_or(SignalingMode::Relay);
-        let direct_signal_url = match req.direct_signal_url.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => Some(
-                validate_direct_signal_url(raw)
-                    .map_err(|e| LobbyError::BadRequest(e.to_string()))?,
-            ),
+        let parsed_direct = match req.direct_signal_url.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                Some(parse_http_endpoint(raw).map_err(LobbyError::BadRequest)?)
+            }
             _ => None,
         };
-        if signaling_mode == SignalingMode::Direct && direct_signal_url.is_none() {
+        if signaling_mode == SignalingMode::Direct && parsed_direct.is_none() {
             return Err(LobbyError::BadRequest(
                 "signaling_mode 'direct' requires direct_signal_url".to_string(),
             ));
@@ -676,6 +808,26 @@ impl LobbyState {
         let table_number = self.table_counter.fetch_add(1, Ordering::Relaxed);
 
         let mut guard = self.inner.write().await;
+        if guard.games.len() >= self.config.max_games {
+            return Err(LobbyError::ServiceUnavailable(format!(
+                "lobby reached maximum active game tables ({})",
+                self.config.max_games
+            )));
+        }
+        let direct_signal_url = if let Some(ep) = parsed_direct {
+            if ep.port == guard.bound_port
+                && (ep.is_loopback_or_unspecified()
+                    || ep.host.eq_ignore_ascii_case(&self.config.bind_addr))
+            {
+                return Err(LobbyError::BadRequest(
+                    "direct_signal_url cannot point back to this lobby server (self-proxy loop)"
+                        .to_string(),
+                ));
+            }
+            Some(ep.normalized_url())
+        } else {
+            None
+        };
         if !guard.rooms.contains_key(&room_id) {
             return Err(LobbyError::NotFound(format!("unknown room '{room_id}'")));
         }
@@ -864,6 +1016,21 @@ impl LobbyState {
             if let Some(ref m) = req.mission {
                 g.mission =
                     sanitize_short_field(m, 63, "mission").map_err(LobbyError::BadRequest)?;
+                if req.custom_mission.is_none() {
+                    g.custom_mission_name = missions.get_meta(&g.mission).map(|meta| meta.name);
+                }
+            }
+            if let Some(ref cm) = req.custom_mission {
+                let cm_trim = cm.trim();
+                if cm_trim.is_empty() {
+                    g.custom_mission_name = None;
+                } else if let Some(meta) = missions.get_meta(cm_trim) {
+                    g.custom_mission_name = Some(meta.name);
+                } else {
+                    return Err(LobbyError::BadRequest(format!(
+                        "custom mission '{cm_trim}' is not uploaded to this lobby"
+                    )));
+                }
             }
             if let Some(ref md) = req.mode {
                 g.mode = sanitize_short_field(md, 40, "mode").map_err(LobbyError::BadRequest)?;
@@ -1008,6 +1175,13 @@ impl LobbyState {
                 })?;
                 (target_id, Some(url), String::new(), None)
             } else {
+                if g.pending_offers.len() >= self.config.max_pending_offers_per_game
+                    || g.awaiting_answers.len() >= self.config.max_pending_offers_per_game * 2
+                {
+                    return Err(LobbyError::TooManyRequests(
+                        "too many pending offers queued for this game".to_string(),
+                    ));
+                }
                 let offer_id = self.next_token("off", 8);
                 let now = now_unix_ms();
                 let callsign = if req.callsign.trim().is_empty() {
@@ -1066,7 +1240,11 @@ impl LobbyState {
                 self.config.offer_timeout,
             )
             .await
-            .map_err(LobbyError::GatewayTimeout)?;
+            .map_err(|e| match e {
+                ProxyError::Timeout(m) => LobbyError::GatewayTimeout(m),
+                ProxyError::Unreachable(m) => LobbyError::BadGateway(m),
+                ProxyError::InvalidEndpoint(m) => LobbyError::BadRequest(m),
+            })?;
             return Ok(OfferSubmitResult::DirectProxy(resp));
         }
 
@@ -1299,7 +1477,7 @@ impl LobbyState {
         name: &str,
         bytes: Vec<u8>,
         uploader: Option<&str>,
-    ) -> Result<CustomMissionMeta, LobbyError> {
+    ) -> Result<(CustomMissionMeta, bool), LobbyError> {
         let clean_uploader = match uploader {
             Some(u) if !u.trim().is_empty() => {
                 sanitize_callsign(u).unwrap_or_else(|_| "Pilot".to_string())
@@ -1309,17 +1487,19 @@ impl LobbyState {
         let now = now_unix_ms();
 
         let mut guard = self.inner.write().await;
-        let meta = guard
+        let (meta, created) = guard
             .missions
-            .put(name, bytes, clean_uploader, now)
+            .put(name, bytes, clean_uploader, now, self.config.max_missions)
             .map_err(LobbyError::from_mission_err)?;
 
-        for room in guard.rooms.values() {
-            let _ = room.events_tx.send(RoomWsEvent::MissionUploaded {
-                mission: meta.clone(),
-            });
+        if created {
+            for room in guard.rooms.values() {
+                let _ = room.events_tx.send(RoomWsEvent::MissionUploaded {
+                    mission: meta.clone(),
+                });
+            }
         }
-        Ok(meta)
+        Ok((meta, created))
     }
 
     pub async fn list_missions(&self) -> Vec<CustomMissionMeta> {
@@ -1386,8 +1566,14 @@ impl LobbyState {
             }
         }
 
-        // Clean stale completed async offers inside remaining games.
+        // Clean stale pending offers & completed async offers inside remaining games.
+        let pending_offer_ttl_ms = (self.config.offer_timeout.as_millis() as u64)
+            .saturating_mul(2)
+            .max(5_000)
+            .min(async_offer_ttl_ms);
         for g in guard.games.values_mut() {
+            g.pending_offers
+                .retain(|o| now.saturating_sub(o.created_at_ms) <= pending_offer_ttl_ms);
             g.awaiting_answers
                 .retain(|_, slot| now.saturating_sub(slot.created_at_ms) <= async_offer_ttl_ms);
         }

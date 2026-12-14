@@ -16,6 +16,7 @@
     wsReconnectTimer: null,
     pollTimer: null,
     httpPlayerId: null,
+    httpPlayerRoom: null,
     hostedTokens: new Map(), // game_id -> host_token
   };
 
@@ -510,16 +511,38 @@
     }
   }
 
+  function leaveHttpPresence() {
+    if (!state.httpPlayerId || !state.httpPlayerRoom) return;
+    const pid = state.httpPlayerId;
+    const rid = state.httpPlayerRoom;
+    state.httpPlayerId = null;
+    state.httpPlayerRoom = null;
+    fetch(
+      `/api/v1/rooms/${encodeURIComponent(rid)}/players/${encodeURIComponent(pid)}`,
+      { method: "DELETE", keepalive: true }
+    ).catch(() => {});
+  }
+
   async function startHttpPollingFallback() {
     stopPolling();
+    leaveHttpPresence();
     setConnMode("poll", "HTTP POLL");
+    const targetRoom = state.activeRoom;
     try {
-      const joined = await apiJson(`/api/v1/rooms/${encodeURIComponent(state.activeRoom)}/join`, {
+      const joined = await apiJson(`/api/v1/rooms/${encodeURIComponent(targetRoom)}/join`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ callsign: state.callsign }),
       });
-      state.httpPlayerId = joined.player.player_id;
+      if (state.activeRoom === targetRoom && state.wsMode === "poll") {
+        state.httpPlayerId = joined.player.player_id;
+        state.httpPlayerRoom = targetRoom;
+      } else {
+        fetch(
+          `/api/v1/rooms/${encodeURIComponent(targetRoom)}/players/${encodeURIComponent(joined.player.player_id)}`,
+          { method: "DELETE", keepalive: true }
+        ).catch(() => {});
+      }
     } catch (_) {}
 
     const tick = async () => {
@@ -567,6 +590,7 @@
 
     ws.addEventListener("open", () => {
       stopPolling();
+      leaveHttpPresence();
       setConnMode("ws", "WS LIVE");
     });
 
@@ -636,6 +660,8 @@
 
   function switchRoom(roomId) {
     if (roomId === state.activeRoom) return;
+    stopPolling();
+    leaveHttpPresence();
     state.activeRoom = roomId;
     state.lastChatSeq = 0;
     renderRooms();
@@ -736,9 +762,17 @@
     refreshRoomsAndGames().then(() => showToast("Synced dropzone directory")).catch(() => {});
   });
 
-  els.btnOpenHost.addEventListener("click", () => {
+  function resetHostForm() {
+    els.hostForm.reset();
+    els.hostDirectWrap.classList.add("hidden");
+    els.hostDirectUrl.value = "";
+    els.hostIceServers.value = (state.config?.default_ice_servers || []).join(", ");
     populateRoomSelect();
     populateMissionSelect();
+  }
+
+  els.btnOpenHost.addEventListener("click", () => {
+    resetHostForm();
     openModal("host-modal");
     els.hostName.focus();
   });
@@ -796,7 +830,7 @@
       });
       state.hostedTokens.set(created.game.id, created.host_token);
       closeModal("host-modal");
-      els.hostForm.reset();
+      resetHostForm();
       showToast(`Table #${created.game.table_number} live! Signal URL ready.`);
       await refreshRoomsAndGames();
     } catch (err) {
@@ -837,6 +871,10 @@
       }).catch(() => state.hostedTokens.delete(gameId));
     }
   }, 20000);
+
+  window.addEventListener("beforeunload", () => {
+    leaveHttpPresence();
+  });
 
   // Boot sequence
   (async function boot() {

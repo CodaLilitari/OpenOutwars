@@ -5,15 +5,36 @@ use crate::model::{
 use crate::state::{now_unix_ms, LobbyError, LobbyState, OfferSubmitResult};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
+
+const WS_MAX_MESSAGE_BYTES: usize = 4096;
+const WS_MAX_FRAME_BYTES: usize = 4096;
+
+struct ClientIp(String);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let key = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(a)| a.ip().to_string())
+            .unwrap_or_else(|| "local".to_string());
+        Ok(Self(key))
+    }
+}
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const STYLE_CSS: &str = include_str!("../static/style.css");
@@ -27,7 +48,10 @@ impl IntoResponse for LobbyError {
             LobbyError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             LobbyError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             LobbyError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            LobbyError::Conflict(m) => (StatusCode::CONFLICT, m),
             LobbyError::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
+            LobbyError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
+            LobbyError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m),
             LobbyError::ServiceUnavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             LobbyError::GatewayTimeout(m) => (StatusCode::GATEWAY_TIMEOUT, m),
             LobbyError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -275,8 +299,10 @@ async fn api_poll_chat(
 async fn api_post_chat(
     State(state): State<Arc<LobbyState>>,
     Path(room_id): Path<String>,
+    ClientIp(key): ClientIp,
     Json(req): Json<PostChatRequest>,
 ) -> Result<impl IntoResponse, LobbyError> {
+    state.check_rate_limit("chat", &key, state.config().rate_limit_chat)?;
     let kind = req.kind.as_deref().unwrap_or("chat");
     let message = state
         .post_chat(&room_id, &req.callsign, &req.text, kind)
@@ -294,27 +320,45 @@ async fn ws_room_handler(
     State(state): State<Arc<LobbyState>>,
     Path(room_id): Path<String>,
     Query(q): Query<WsJoinQuery>,
+    ClientIp(rate_key): ClientIp,
     headers: HeaderMap,
 ) -> Result<Response, LobbyError> {
-    let callsign = q
-        .callsign
-        .unwrap_or_else(|| "Trooper".to_string());
-    let (player, _room, rx) = state.join_room(&room_id, &callsign, true).await?;
+    let callsign = q.callsign.unwrap_or_else(|| "Trooper".to_string());
+    let clean_callsign = state.validate_ws_join(&room_id, &callsign).await?;
     let host_owned = host_header(&headers).map(|s| s.to_string());
-    Ok(ws.on_upgrade(move |socket| {
-        handle_room_ws(socket, state, room_id, player, rx, host_owned)
-    }))
+    Ok(ws
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| {
+            handle_room_ws(socket, state, room_id, clean_callsign, rate_key, host_owned)
+        }))
 }
 
 async fn handle_room_ws(
     socket: WebSocket,
     state: Arc<LobbyState>,
     room_id: String,
-    player: crate::model::PlayerPresence,
-    mut rx: tokio::sync::broadcast::Receiver<RoomWsEvent>,
+    callsign: String,
+    rate_key: String,
     host_owned: Option<String>,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
+
+    let (player, _room, mut rx) = match state.join_room(&room_id, &callsign, true).await {
+        Ok(joined) => joined,
+        Err(err) => {
+            let msg = match err {
+                LobbyError::BadRequest(m)
+                | LobbyError::ServiceUnavailable(m)
+                | LobbyError::NotFound(m) => m,
+                _ => "failed to join room".to_string(),
+            };
+            if let Ok(json) = serde_json::to_string(&RoomWsEvent::Error { message: msg }) {
+                let _ = ws_tx.send(Message::Text(json.into())).await;
+            }
+            return;
+        }
+    };
 
     if let Ok((room, players, recent_chat, games, missions)) =
         state.room_snapshot(&room_id, host_owned.as_deref()).await
@@ -335,16 +379,35 @@ async fn handle_room_ws(
         }
     }
 
+    let (direct_tx, mut direct_rx) = tokio::sync::mpsc::channel::<RoomWsEvent>(32);
+
     let state_in = Arc::clone(&state);
     let room_in = room_id.clone();
     let callsign_in = player.callsign.clone();
     let player_id_in = player.player_id.clone();
 
     let mut send_task = tokio::spawn(async move {
-        while let Ok(ev) = rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&ev) {
-                if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                    break;
+        loop {
+            tokio::select! {
+                Some(direct_ev) = direct_rx.recv() => {
+                    if let Ok(json) = serde_json::to_string(&direct_ev) {
+                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                res = rx.recv() => {
+                    match res {
+                        Ok(ev) => {
+                            if let Ok(json) = serde_json::to_string(&ev) {
+                                if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             }
         }
@@ -355,21 +418,50 @@ async fn handle_room_ws(
             match msg {
                 Message::Text(txt) => {
                     let _ = state_in.heartbeat_player(&room_in, &player_id_in).await;
-                    if let Ok(cmd) = serde_json::from_str::<RoomWsCommand>(txt.as_str()) {
-                        match cmd {
-                            RoomWsCommand::Chat { text } => {
-                                let _ = state_in
-                                    .post_chat(&room_in, &callsign_in, &text, "chat")
-                                    .await;
+                    match serde_json::from_str::<RoomWsCommand>(txt.as_str()) {
+                        Ok(RoomWsCommand::Chat { text }) => {
+                            if let Err(LobbyError::TooManyRequests(m)) = state_in.check_rate_limit(
+                                "chat",
+                                &rate_key,
+                                state_in.config().rate_limit_chat,
+                            ) {
+                                let _ = direct_tx.send(RoomWsEvent::Error { message: m }).await;
+                                continue;
                             }
-                            RoomWsCommand::Action { text } => {
-                                let _ = state_in
-                                    .post_chat(&room_in, &callsign_in, &text, "action")
-                                    .await;
+                            if let Err(LobbyError::BadRequest(m)) =
+                                state_in.post_chat(&room_in, &callsign_in, &text, "chat").await
+                            {
+                                let _ = direct_tx.send(RoomWsEvent::Error { message: m }).await;
                             }
-                            RoomWsCommand::Ping => {
-                                let _ = state_in.heartbeat_player(&room_in, &player_id_in).await;
+                        }
+                        Ok(RoomWsCommand::Action { text }) => {
+                            if let Err(LobbyError::TooManyRequests(m)) = state_in.check_rate_limit(
+                                "chat",
+                                &rate_key,
+                                state_in.config().rate_limit_chat,
+                            ) {
+                                let _ = direct_tx.send(RoomWsEvent::Error { message: m }).await;
+                                continue;
                             }
+                            if let Err(LobbyError::BadRequest(m)) =
+                                state_in.post_chat(&room_in, &callsign_in, &text, "action").await
+                            {
+                                let _ = direct_tx.send(RoomWsEvent::Error { message: m }).await;
+                            }
+                        }
+                        Ok(RoomWsCommand::Ping) => {
+                            let _ = direct_tx
+                                .send(RoomWsEvent::Pong {
+                                    timestamp_ms: now_unix_ms(),
+                                })
+                                .await;
+                        }
+                        Err(_) => {
+                            let _ = direct_tx
+                                .send(RoomWsEvent::Error {
+                                    message: "invalid websocket command".to_string(),
+                                })
+                                .await;
                         }
                     }
                 }
@@ -423,9 +515,11 @@ async fn api_list_games(
 
 async fn api_create_game(
     State(state): State<Arc<LobbyState>>,
+    ClientIp(key): ClientIp,
     headers: HeaderMap,
     Json(req): Json<CreateGameRequest>,
 ) -> Result<impl IntoResponse, LobbyError> {
+    state.check_rate_limit("create_game", &key, state.config().rate_limit_create_game)?;
     let created = state.create_game(req, host_header(&headers)).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -474,6 +568,7 @@ async fn api_heartbeat_game(
         max_players: None,
         flags: None,
         status: None,
+        custom_mission: None,
     });
     let updated = state
         .update_game(&game_id, token, req, host_header(&headers))
@@ -541,9 +636,11 @@ fn offer_result_to_response(res: OfferSubmitResult) -> Response {
 
 async fn root_phase3_offer(
     State(state): State<Arc<LobbyState>>,
+    ClientIp(key): ClientIp,
     Query(q): Query<OfferQuery>,
     Json(req): Json<Phase3OfferRequest>,
 ) -> Result<Response, LobbyError> {
+    state.check_rate_limit("offer", &key, state.config().rate_limit_submit_offer)?;
     let async_mode = q.mode.as_deref() == Some("async");
     let res = state
         .submit_offer(q.game_id.as_deref(), req, async_mode)
@@ -554,9 +651,11 @@ async fn root_phase3_offer(
 async fn api_game_offer(
     State(state): State<Arc<LobbyState>>,
     Path(game_id): Path<String>,
+    ClientIp(key): ClientIp,
     Query(q): Query<OfferQuery>,
     Json(req): Json<Phase3OfferRequest>,
 ) -> Result<Response, LobbyError> {
+    state.check_rate_limit("offer", &key, state.config().rate_limit_submit_offer)?;
     let async_mode = q.mode.as_deref() == Some("async");
     let res = state.submit_offer(Some(&game_id), req, async_mode).await?;
     Ok(offer_result_to_response(res))
@@ -628,17 +727,24 @@ struct UploadMissionQuery {
 async fn api_upload_mission(
     State(state): State<Arc<LobbyState>>,
     Path(name): Path<String>,
+    ClientIp(key): ClientIp,
     Query(q): Query<UploadMissionQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<impl IntoResponse, LobbyError> {
+    state.check_rate_limit("upload_mission", &key, state.config().rate_limit_upload_mission)?;
     let uploader = q.uploader.as_deref().or_else(|| {
         headers
             .get("x-uploader")
             .and_then(|v| v.to_str().ok())
     });
-    let meta = state.upload_mission(&name, body.to_vec(), uploader).await?;
-    Ok((StatusCode::CREATED, Json(meta)))
+    let (meta, created) = state.upload_mission(&name, body.to_vec(), uploader).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(meta)))
 }
 
 async fn download_mission(
@@ -650,8 +756,9 @@ async fn download_mission(
 
 async fn download_game_mission(
     State(state): State<Arc<LobbyState>>,
-    Path((_game_id, name)): Path<(String, String)>,
+    Path((game_id, name)): Path<(String, String)>,
 ) -> Result<Response, LobbyError> {
+    state.ensure_game_exists(&game_id).await?;
     serve_mission_bytes(&state, &name).await
 }
 

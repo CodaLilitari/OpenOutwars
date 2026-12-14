@@ -74,15 +74,18 @@ pub async fn spawn_lobby(config: LobbyConfig) -> Result<RunningLobby, Box<dyn st
 
     let app = build_router(Arc::clone(&state));
     let server_task = tokio::spawn(async move {
-        let res = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                while !*shutdown_rx.borrow() {
-                    if shutdown_rx.changed().await.is_err() {
-                        break;
-                    }
+        let res = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
                 }
-            })
-            .await;
+            }
+        })
+        .await;
         let _ = reaper_handle.await;
         res
     });

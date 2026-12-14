@@ -14,6 +14,7 @@ pub const OW_SIGNAL_MAX_SDP_LEN: usize = 16 * 1024;
 pub const OW_SIGNAL_MAX_CANDIDATES: usize = 32;
 pub const OW_MAX_CHAT_HISTORY: usize = 200;
 pub const OW_MAX_CHAT_LEN: usize = 512;
+pub const OW_MAX_PENDING_OFFERS_PER_GAME: usize = 16;
 
 /// Classic Outwars multiplayer game varieties (`docs/multiplayer.md:24`).
 pub const OW_GAME_MODES: &[&str] = &[
@@ -141,22 +142,9 @@ pub fn sanitize_chat_text(raw: &str) -> Result<String, &'static str> {
 }
 
 /// Validate an optional direct-IP `http://` signalling URL supplied by a host.
-pub fn validate_direct_signal_url(raw: &str) -> Result<String, &'static str> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.len() > 256 {
-        return Err("invalid direct_signal_url length");
-    }
-    if !trimmed.starts_with("http://") {
-        return Err("direct_signal_url must use http://");
-    }
-    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
-        return Err("direct_signal_url contains whitespace or control characters");
-    }
-    let rest = &trimmed[7..];
-    if rest.is_empty() || rest.starts_with('/') {
-        return Err("direct_signal_url missing host");
-    }
-    Ok(trimmed.to_string())
+pub fn validate_direct_signal_url(raw: &str) -> Result<String, String> {
+    let parsed = crate::http_proxy::parse_http_endpoint(raw)?;
+    Ok(parsed.normalized_url())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -285,6 +273,7 @@ pub struct UpdateGameRequest {
     pub max_players: Option<u32>,
     pub flags: Option<u32>,
     pub status: Option<GameStatus>,
+    pub custom_mission: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -523,5 +512,10 @@ mod tests {
         );
         assert!(validate_direct_signal_url("file:///etc/passwd").is_err());
         assert!(validate_direct_signal_url("http://127.0.0.1/bad path").is_err());
+        assert!(validate_direct_signal_url("http://127.0.0.1:notaport").is_err());
+        assert_eq!(
+            validate_direct_signal_url("http://[::1]:27916/").unwrap(),
+            "http://[::1]:27916"
+        );
     }
 }

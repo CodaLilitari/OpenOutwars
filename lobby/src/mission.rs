@@ -56,6 +56,7 @@ const STOCK_RETAIL_MISSIONS: &[&str] = &[
 pub enum MissionError {
     InvalidFilename(&'static str),
     StockMissionForbidden(&'static str),
+    Conflict(String),
     Oversized(usize),
     InvalidMagic(&'static str),
     Io(String),
@@ -66,6 +67,10 @@ impl std::fmt::Display for MissionError {
         match self {
             Self::InvalidFilename(msg) => write!(f, "invalid mission filename: {msg}"),
             Self::StockMissionForbidden(msg) => write!(f, "stock mission forbidden: {msg}"),
+            Self::Conflict(existing) => write!(
+                f,
+                "mission '{existing}' already exists with different content (immutable upload)"
+            ),
             Self::Oversized(sz) => {
                 write!(f, "mission exceeds {OW_NET_MAX_MIS_BYTES} byte limit ({sz} bytes)")
             }
@@ -93,14 +98,29 @@ pub fn validate_mis_filename(name: &str) -> Result<(), MissionError> {
         return Err(MissionError::InvalidFilename("must end with .mis"));
     }
     for (i, &c) in bytes.iter().enumerate() {
-        if !(0x20..0x7F).contains(&c) {
-            return Err(MissionError::InvalidFilename("non-ASCII or control character"));
+        if !(0x21..0x7F).contains(&c) {
+            return Err(MissionError::InvalidFilename(
+                "whitespace, non-ASCII, or control character",
+            ));
         }
         if matches!(
             c,
-            b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|' | b'%'
+            b'/' | b'\\'
+                | b':'
+                | b'*'
+                | b'?'
+                | b'"'
+                | b'<'
+                | b'>'
+                | b'|'
+                | b'%'
+                | b'#'
+                | b'&'
+                | b';'
+                | b'\''
+                | b'`'
         ) {
-            return Err(MissionError::InvalidFilename("disallowed path character"));
+            return Err(MissionError::InvalidFilename("disallowed path or URL character"));
         }
         if c == b'.' && i + 1 < bytes.len() && bytes[i + 1] == b'.' {
             return Err(MissionError::InvalidFilename("parent directory traversal '..'"));
@@ -244,13 +264,19 @@ impl MissionStore {
         Ok(())
     }
 
+    /// Store a validated custom `.MIS` mission immutably.
+    /// Returns `(meta, created)`:
+    /// - `created = true` when newly stored;
+    /// - `created = false` when an identical SHA-256 already exists (idempotent, no duplicate file);
+    /// - `Err(MissionError::Conflict)` when the same case-insensitive name exists with different bytes.
     pub fn put(
         &mut self,
         name: &str,
         bytes: Vec<u8>,
         uploader: String,
         now_ms: u64,
-    ) -> Result<CustomMissionMeta, MissionError> {
+        max_missions: usize,
+    ) -> Result<(CustomMissionMeta, bool), MissionError> {
         validate_mis_filename(name)?;
         if self.reject_stock_names && is_stock_retail_mission(name) {
             return Err(MissionError::StockMissionForbidden(
@@ -258,6 +284,20 @@ impl MissionStore {
             ));
         }
         let info = validate_mis_bytes(&bytes)?;
+        let key = name.to_ascii_lowercase();
+
+        if let Some(existing) = self.entries.get(&key) {
+            if existing.meta.sha256 == info.sha256 {
+                return Ok((existing.meta.clone(), false));
+            }
+            return Err(MissionError::Conflict(existing.meta.name.clone()));
+        }
+
+        if self.entries.len() >= max_missions {
+            return Err(MissionError::Io(format!(
+                "custom mission store reached capacity ({max_missions})"
+            )));
+        }
 
         if let Some(dir) = &self.storage_dir {
             let final_path = dir.join(name);
@@ -284,7 +324,6 @@ impl MissionStore {
             uploaded_at_ms: now_ms,
             url: format!("/mission/{name}"),
         };
-        let key = name.to_ascii_lowercase();
         self.entries.insert(
             key,
             StoredMission {
@@ -292,7 +331,7 @@ impl MissionStore {
                 bytes,
             },
         );
-        Ok(meta)
+        Ok((meta, true))
     }
 
     pub fn get(&self, name: &str) -> Result<Option<&StoredMission>, MissionError> {
@@ -337,6 +376,8 @@ mod tests {
         assert!(validate_mis_filename("a..b.mis").is_err());
         assert!(validate_mis_filename("payload.exe").is_err());
         assert!(validate_mis_filename(".mis").is_err());
+        assert!(validate_mis_filename("bad#hash.mis").is_err());
+        assert!(validate_mis_filename("has space.mis").is_err());
     }
 
     #[test]
