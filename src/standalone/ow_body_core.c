@@ -906,13 +906,13 @@ void ow_body_control_tick(ow_body_state *b,
     if (b->dead == 0u) {
         if (isfinite(mouse_dx) && mouse_dx != 0.0f) {
             double dyaw_steps = (double)mouse_dx * 0.25 * (4096.0 / 360.0);
-            b->angles[2]  = ow_body_angle_wrap_16((int32_t)b->angles[2] + b_d_to_i32(llround(dyaw_steps)));
+            b->angles[2]  = ow_body_angle_wrap_16((int32_t)b->angles[2] + b_d_to_i32((double)llround(dyaw_steps)));
             b->ang_vel[2] = 0;
         }
         if (isfinite(mouse_dy) && mouse_dy != 0.0f) {
             /* Standalone mouse_dy: +dy pitches down -> +ow_pitch */
             double dpitch_steps = (double)mouse_dy * 0.20 * (4096.0 / 360.0);
-            int32_t np = (int32_t)b->angles[0] + b_d_to_i32(llround(dpitch_steps));
+            int32_t np = (int32_t)b->angles[0] + b_d_to_i32((double)llround(dpitch_steps));
             if (np > 0x355)  np = 0x355;  /* +75 deg */
             if (np < -0x355) np = -0x355; /* -75 deg */
             b->angles[0]  = (int16_t)np;

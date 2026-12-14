@@ -448,11 +448,11 @@ static void combat_sync_player_to_body(ow_sim_remote_player *rp)
         b->ang_vel[0] = 0;
     }
     if (rp->grounded != rp->combat.sync_grounded) {
-        b->airborne      = rp->grounded ? 0u : 1u;
+        b->airborne      = (uint8_t)(rp->grounded ? 0u : 1u);
         b->prev_airborne = b->airborne;
     }
     if (rp->combat.glider_active != rp->combat.sync_glider) {
-        b->glider_active = rp->combat.glider_active ? 1u : 0u;
+        b->glider_active = (uint8_t)(rp->combat.glider_active ? 1u : 0u);
     }
     if (isfinite(rp->vel[2]) && fabsf(rp->vel[2] - rp->combat.sync_vel[2]) > 0.5f) {
         b->vel[2] = combat_lround_i32((double)combat_clampf(rp->vel[2], -4000.0f, 4000.0f));

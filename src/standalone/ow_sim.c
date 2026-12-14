@@ -212,11 +212,11 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             case 6: sim->active_effects |= OW_EFF_BOMBS; break;
             case 7:
                 sim->active_effects |= OW_EFF_LIGHTNING;
-                sim->active_effects &= ~OW_EFF_FORCE_FIELDS;
+                sim->active_effects &= ~(uint32_t)OW_EFF_FORCE_FIELDS;
                 break;
             case 8:
                 sim->active_effects |= OW_EFF_FORCE_FIELDS;
-                sim->active_effects &= ~OW_EFF_LIGHTNING;
+                sim->active_effects &= ~(uint32_t)OW_EFF_LIGHTNING;
                 break;
             case 10:
                 sim->player.ammo[2] = 0; /* take mines */
