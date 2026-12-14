@@ -1,5 +1,6 @@
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
+#define _FILE_OFFSET_BITS 64
 #endif
 
 #include "vfs/ow_asset_setup.h"
@@ -20,6 +21,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -176,6 +178,53 @@ static int as_join_path(const char *a, const char *b, char *out, size_t cap)
     return (n < 0 || (size_t)n >= cap) ? -1 : 0;
 }
 
+static int as_path_is_symlink(const char *path)
+{
+    if (path == NULL || path[0] == '\0') return 0;
+#if defined(_WIN32)
+    {
+        DWORD attr = GetFileAttributesA(path);
+        return (attr != INVALID_FILE_ATTRIBUTES &&
+                (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) ? 1 : 0;
+    }
+#else
+    {
+        struct stat st;
+        if (lstat(path, &st) != 0) return 0;
+        return S_ISLNK(st.st_mode) ? 1 : 0;
+    }
+#endif
+}
+
+static FILE *as_open_write_nofollow(const char *path, int *out_security_err)
+{
+    if (out_security_err != NULL) *out_security_err = 0;
+    if (as_path_is_symlink(path)) {
+        if (out_security_err != NULL) *out_security_err = 1;
+        return NULL;
+    }
+#if defined(_WIN32)
+    return fopen(path, "wb");
+#else
+    {
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+        FILE *fp;
+        if (fd < 0) {
+            if (errno == ELOOP && out_security_err != NULL) {
+                *out_security_err = 1;
+            }
+            return NULL;
+        }
+        fp = fdopen(fd, "wb");
+        if (fp == NULL) {
+            close(fd);
+            return NULL;
+        }
+        return fp;
+    }
+#endif
+}
+
 static int as_copy_file(const char *src, const char *dst, uint64_t *out_bytes)
 {
     FILE *in_fp;
@@ -185,6 +234,10 @@ static int as_copy_file(const char *src, const char *dst, uint64_t *out_bytes)
     uint64_t total = 0u;
     char parent[OW_AS_PATH_MAX];
     char *sep;
+
+    if (as_path_is_symlink(src) || as_path_is_symlink(dst)) {
+        return -1;
+    }
 
     as_copy_str(parent, sizeof(parent), dst);
     sep = strrchr(parent, '/');
@@ -199,7 +252,7 @@ static int as_copy_file(const char *src, const char *dst, uint64_t *out_bytes)
 
     in_fp = fopen(src, "rb");
     if (in_fp == NULL) return -1;
-    out_fp = fopen(dst, "wb");
+    out_fp = as_open_write_nofollow(dst, NULL);
     if (out_fp == NULL) {
         fclose(in_fp);
         return -1;
@@ -253,6 +306,7 @@ static int as_copy_dir_recursive(const char *src_dir, const char *dst_dir, int d
             char c_dst[OW_AS_PATH_MAX];
             const char *name = ffd.cFileName;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
             if (as_join_path(src_dir, name, c_src, sizeof(c_src)) != 0 ||
                 as_join_path(dst_dir, name, c_dst, sizeof(c_dst)) != 0) {
                 continue;
@@ -295,7 +349,7 @@ static int as_copy_dir_recursive(const char *src_dir, const char *dst_dir, int d
                 as_join_path(dst_dir, name, c_dst, sizeof(c_dst)) != 0) {
                 continue;
             }
-            if (stat(c_src, &st) != 0) continue;
+            if (lstat(c_src, &st) != 0 || S_ISLNK(st.st_mode)) continue;
             if (S_ISDIR(st.st_mode)) {
                 if (depth == 0 && as_skip_copy_dirname(name)) continue;
                 if (as_copy_dir_recursive(c_src, c_dst, depth + 1, io_files, io_bytes,
@@ -338,6 +392,7 @@ static void as_count_dir_files(const char *dir_path, int depth,
             char child[OW_AS_PATH_MAX];
             const char *name = ffd.cFileName;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
             if (as_join_path(dir_path, name, child, sizeof(child)) != 0) continue;
             if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
                 as_count_dir_files(child, depth + 1, io_files, io_bytes);
@@ -360,7 +415,7 @@ static void as_count_dir_files(const char *dir_path, int depth,
             const char *name = ent->d_name;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
             if (as_join_path(dir_path, name, child, sizeof(child)) != 0) continue;
-            if (stat(child, &st) != 0) continue;
+            if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
             if (S_ISDIR(st.st_mode)) {
                 as_count_dir_files(child, depth + 1, io_files, io_bytes);
             } else if (S_ISREG(st.st_mode)) {
@@ -391,6 +446,7 @@ static int as_move_tree_up(const char *src_dir, const char *dst_dir, int depth)
             char c_dst[OW_AS_PATH_MAX];
             const char *name = ffd.cFileName;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
             if (as_join_path(src_dir, name, c_src, sizeof(c_src)) != 0 ||
                 as_join_path(dst_dir, name, c_dst, sizeof(c_dst)) != 0) {
                 continue;
@@ -402,6 +458,10 @@ static int as_move_tree_up(const char *src_dir, const char *dst_dir, int depth)
                 }
                 (void)_rmdir(c_src);
             } else {
+                if (as_path_is_symlink(c_dst)) {
+                    FindClose(hfind);
+                    return -1;
+                }
                 if (!MoveFileExA(c_src, c_dst, MOVEFILE_REPLACE_EXISTING)) {
                     if (as_copy_file(c_src, c_dst, NULL) != 0) {
                         FindClose(hfind);
@@ -428,7 +488,7 @@ static int as_move_tree_up(const char *src_dir, const char *dst_dir, int depth)
                 as_join_path(dst_dir, name, c_dst, sizeof(c_dst)) != 0) {
                 continue;
             }
-            if (stat(c_src, &st) != 0) continue;
+            if (lstat(c_src, &st) != 0 || S_ISLNK(st.st_mode)) continue;
             if (S_ISDIR(st.st_mode)) {
                 if (as_move_tree_up(c_src, c_dst, depth + 1) != 0) {
                     closedir(d);
@@ -436,6 +496,10 @@ static int as_move_tree_up(const char *src_dir, const char *dst_dir, int depth)
                 }
                 (void)rmdir(c_src);
             } else if (S_ISREG(st.st_mode)) {
+                if (as_path_is_symlink(c_dst)) {
+                    closedir(d);
+                    return -1;
+                }
                 if (rename(c_src, c_dst) != 0) {
                     if (as_copy_file(c_src, c_dst, NULL) != 0) {
                         closedir(d);
@@ -468,7 +532,7 @@ static int as_try_flatten_nested_root(const char *root_dir, ow_asset_validation 
 
     /* Check `app` first (GOG Inno Setup convention), then any single top-level dir. */
     if (as_join_path(root_dir, "app", candidate, sizeof(candidate)) == 0 &&
-        as_path_is_dir(candidate)) {
+        !as_path_is_symlink(candidate) && as_path_is_dir(candidate)) {
         memset(&val, 0, sizeof(val));
         if (ow_asset_validate_dir(candidate, &val) == OW_ASSET_OK && val.valid) {
             found_nested = 1;
@@ -490,6 +554,7 @@ static int as_try_flatten_nested_root(const char *root_dir, ow_asset_validation 
                     do {
                         const char *name = ffd.cFileName;
                         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+                        if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
                         if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
                             char sub[OW_AS_PATH_MAX];
                             if (as_join_path(root_dir, name, sub, sizeof(sub)) == 0) {
@@ -518,7 +583,7 @@ static int as_try_flatten_nested_root(const char *root_dir, ow_asset_validation 
                     struct stat st;
                     if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
                     if (as_join_path(root_dir, ent->d_name, sub, sizeof(sub)) != 0) continue;
-                    if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+                    if (lstat(sub, &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode)) {
                         ow_asset_validation sval;
                         memset(&sval, 0, sizeof(sval));
                         if (ow_asset_validate_dir(sub, &sval) == OW_ASSET_OK && sval.valid) {
@@ -789,23 +854,76 @@ int ow_asset_config_load(ow_asset_config *out_cfg)
 
 int ow_asset_config_save(const ow_asset_config *cfg)
 {
+    static uint32_t s_tmp_seq = 0u;
     char cfg_dir[OW_AS_PATH_MAX];
     char ini_path[OW_AS_PATH_MAX];
     char tmp_path[OW_AS_PATH_MAX];
-    FILE *fp;
+    FILE *fp = NULL;
     int rc;
 
     if (cfg == NULL) return OW_ASSET_ERR_INVALID;
 
     rc = ow_asset_default_config_dir(cfg_dir, sizeof(cfg_dir));
     if (rc != OW_ASSET_OK) return rc;
+    if (as_path_is_symlink(cfg_dir)) return OW_ASSET_ERR_SECURITY;
     if (as_mkdirs(cfg_dir) != 0) return OW_ASSET_ERR_IO;
-    if (as_join_path(cfg_dir, "config.ini", ini_path, sizeof(ini_path)) != 0 ||
-        as_join_path(cfg_dir, "config.ini.tmp", tmp_path, sizeof(tmp_path)) != 0) {
+    if (as_join_path(cfg_dir, "config.ini", ini_path, sizeof(ini_path)) != 0) {
         return OW_ASSET_ERR_IO;
     }
+    if (as_path_is_symlink(ini_path)) {
+        return OW_ASSET_ERR_SECURITY;
+    }
 
-    fp = fopen(tmp_path, "wb");
+    /* Create an exclusive, non-symlink unique temporary file next to config.ini. */
+#if defined(_WIN32)
+    {
+        unsigned long pid = (unsigned long)GetCurrentProcessId();
+        int attempt;
+        for (attempt = 0; attempt < 32; attempt++) {
+            char tmp_name[96];
+            HANDLE h;
+            snprintf(tmp_name, sizeof(tmp_name), "config.ini.%lu.%u.tmp",
+                     pid, (unsigned)(++s_tmp_seq));
+            if (as_join_path(cfg_dir, tmp_name, tmp_path, sizeof(tmp_path)) != 0) {
+                return OW_ASSET_ERR_IO;
+            }
+            h = CreateFileA(tmp_path, GENERIC_WRITE, 0u, NULL, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+                fp = fopen(tmp_path, "wb");
+                break;
+            }
+        }
+    }
+#else
+    {
+        unsigned long pid = (unsigned long)getpid();
+        int attempt;
+        for (attempt = 0; attempt < 32; attempt++) {
+            char tmp_name[96];
+            int fd;
+            snprintf(tmp_name, sizeof(tmp_name), "config.ini.%lu.%u.tmp",
+                     pid, (unsigned)(++s_tmp_seq));
+            if (as_join_path(cfg_dir, tmp_name, tmp_path, sizeof(tmp_path)) != 0) {
+                return OW_ASSET_ERR_IO;
+            }
+            fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+            if (fd >= 0) {
+                fp = fdopen(fd, "wb");
+                if (fp == NULL) {
+                    close(fd);
+                    (void)remove(tmp_path);
+                    return OW_ASSET_ERR_IO;
+                }
+                break;
+            }
+            if (errno != EEXIST) {
+                return (errno == ELOOP) ? OW_ASSET_ERR_SECURITY : OW_ASSET_ERR_IO;
+            }
+        }
+    }
+#endif
     if (fp == NULL) return OW_ASSET_ERR_IO;
 
     fprintf(fp,
@@ -841,15 +959,15 @@ int ow_asset_config_save(const ow_asset_config *cfg)
         (void)remove(tmp_path);
         return OW_ASSET_ERR_IO;
     }
+#if !defined(_WIN32)
+    (void)fsync(fileno(fp));
+#endif
     fclose(fp);
 
 #if defined(_WIN32)
     if (!MoveFileExA(tmp_path, ini_path, MOVEFILE_REPLACE_EXISTING)) {
-        (void)remove(ini_path);
-        if (rename(tmp_path, ini_path) != 0) {
-            (void)remove(tmp_path);
-            return OW_ASSET_ERR_IO;
-        }
+        (void)remove(tmp_path);
+        return OW_ASSET_ERR_IO;
     }
 #else
     if (rename(tmp_path, ini_path) != 0) {
@@ -1358,75 +1476,97 @@ static int win32_append_quoted_arg(char *dst, size_t cap, size_t *io_len, const 
 
 static int as_run_innoextract(const char *inno_exe, const char *src_exe, const char *dest_dir)
 {
+    char safe_src[OW_AS_PATH_MAX];
+    const char *src_arg = src_exe;
+
+    /* Protect against relative filenames starting with '-' being parsed as flags. */
+    if (src_exe[0] == '-') {
 #if defined(_WIN32)
-    char cmdline[OW_AS_PATH_MAX * 3u];
-    size_t cmdlen = 0u;
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    DWORD exit_code = 1u;
-    const char *args[7];
-    size_t i;
-
-    args[0] = inno_exe;
-    args[1] = "--extract";
-    args[2] = "--silent";
-    args[3] = "--exclude-temp";
-    args[4] = "--output-dir";
-    args[5] = dest_dir;
-    args[6] = src_exe;
-
-    cmdline[0] = '\0';
-    for (i = 0u; i < 7u; i++) {
-        if (win32_append_quoted_arg(cmdline, sizeof(cmdline), &cmdlen, args[i]) != 0) {
-            return OW_ASSET_ERR_IO;
-        }
-    }
-
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
-
-    if (!CreateProcessA(inno_exe, cmdline, NULL, NULL, FALSE,
-                        CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        return OW_ASSET_ERR_IO;
-    }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    (void)GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return (exit_code == 0u) ? OW_ASSET_OK : OW_ASSET_ERR_BAD_ARCHIVE;
+        int n = snprintf(safe_src, sizeof(safe_src), ".\\%s", src_exe);
 #else
-    pid_t pid;
-    int status = 0;
-
-    pid = fork();
-    if (pid < 0) {
-        return OW_ASSET_ERR_IO;
-    }
-    if (pid == 0) {
-        char *argv_exec[8];
-        /* Safe POSIX execv argument array — zero shell interpretation! */
-        argv_exec[0] = (char *)(uintptr_t)inno_exe;
-        argv_exec[1] = (char *)(uintptr_t)"--extract";
-        argv_exec[2] = (char *)(uintptr_t)"--silent";
-        argv_exec[3] = (char *)(uintptr_t)"--exclude-temp";
-        argv_exec[4] = (char *)(uintptr_t)"--output-dir";
-        argv_exec[5] = (char *)(uintptr_t)dest_dir;
-        argv_exec[6] = (char *)(uintptr_t)src_exe;
-        argv_exec[7] = NULL;
-        execv(inno_exe, argv_exec);
-        _exit(127);
+        int n = snprintf(safe_src, sizeof(safe_src), "./%s", src_exe);
+#endif
+        if (n < 0 || (size_t)n >= sizeof(safe_src)) {
+            return OW_ASSET_ERR_INVALID;
+        }
+        src_arg = safe_src;
     }
 
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
+#if defined(_WIN32)
+    {
+        char cmdline[OW_AS_PATH_MAX * 3u];
+        size_t cmdlen = 0u;
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        DWORD exit_code = 1u;
+        const char *args[8];
+        size_t i;
+
+        args[0] = inno_exe;
+        args[1] = "--extract";
+        args[2] = "--silent";
+        args[3] = "--exclude-temp";
+        args[4] = "--output-dir";
+        args[5] = dest_dir;
+        args[6] = "--";
+        args[7] = src_arg;
+
+        cmdline[0] = '\0';
+        for (i = 0u; i < 8u; i++) {
+            if (win32_append_quoted_arg(cmdline, sizeof(cmdline), &cmdlen, args[i]) != 0) {
+                return OW_ASSET_ERR_IO;
+            }
+        }
+
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        memset(&pi, 0, sizeof(pi));
+
+        if (!CreateProcessA(inno_exe, cmdline, NULL, NULL, FALSE,
+                            CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             return OW_ASSET_ERR_IO;
         }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        (void)GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return (exit_code == 0u) ? OW_ASSET_OK : OW_ASSET_ERR_BAD_ARCHIVE;
     }
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-        return OW_ASSET_OK;
+#else
+    {
+        pid_t pid;
+        int status = 0;
+
+        pid = fork();
+        if (pid < 0) {
+            return OW_ASSET_ERR_IO;
+        }
+        if (pid == 0) {
+            char *argv_exec[9];
+            /* Safe POSIX execv argument array — zero shell interpretation! */
+            argv_exec[0] = (char *)(uintptr_t)inno_exe;
+            argv_exec[1] = (char *)(uintptr_t)"--extract";
+            argv_exec[2] = (char *)(uintptr_t)"--silent";
+            argv_exec[3] = (char *)(uintptr_t)"--exclude-temp";
+            argv_exec[4] = (char *)(uintptr_t)"--output-dir";
+            argv_exec[5] = (char *)(uintptr_t)dest_dir;
+            argv_exec[6] = (char *)(uintptr_t)"--";
+            argv_exec[7] = (char *)(uintptr_t)src_arg;
+            argv_exec[8] = NULL;
+            execv(inno_exe, argv_exec);
+            _exit(127);
+        }
+
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) {
+                return OW_ASSET_ERR_IO;
+            }
+        }
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            return OW_ASSET_OK;
+        }
+        return OW_ASSET_ERR_BAD_ARCHIVE;
     }
-    return OW_ASSET_ERR_BAD_ARCHIVE;
 #endif
 }
 
@@ -1491,11 +1631,14 @@ static int iso_extract_entry_cb(const ow_iso9660_entry *entry, void *ctx)
         *sep = saved;
     }
 
-    fp = fopen(full_dst, "wb");
-    if (fp == NULL) {
-        ow_iso9660_free(data);
-        ec->err = OW_ASSET_ERR_IO;
-        return 1;
+    {
+        int sec_err = 0;
+        fp = as_open_write_nofollow(full_dst, &sec_err);
+        if (fp == NULL) {
+            ow_iso9660_free(data);
+            ec->err = sec_err ? OW_ASSET_ERR_SECURITY : OW_ASSET_ERR_IO;
+            return 1;
+        }
     }
     if (sz > 0u && fwrite(data, 1u, sz, fp) != sz) {
         fclose(fp);

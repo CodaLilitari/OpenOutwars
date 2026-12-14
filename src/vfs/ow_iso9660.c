@@ -1,9 +1,11 @@
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
+#define _FILE_OFFSET_BITS 64
 #endif
 
 #include "vfs/ow_iso9660.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,11 +22,6 @@ typedef struct ow_iso_hash_slot {
     size_t   entry_index;
     int      occupied;
 } ow_iso_hash_slot;
-
-typedef struct ow_iso_visited_dir {
-    uint32_t lba;
-    uint32_t len;
-} ow_iso_visited_dir;
 
 struct ow_iso9660 {
     FILE             *fp;
@@ -155,16 +152,21 @@ static int iso_read_raw(const ow_iso9660 *iso, uint64_t offset, uint8_t *dst, si
     return OW_ISO_ERR_INVALID;
 }
 
-static int iso_read_sector(const ow_iso9660 *iso, uint32_t lba, uint8_t out_sector[OW_ISO_SECTOR_COOKED])
+static int iso_read_sector(const ow_iso9660 *iso, uint64_t lba, uint8_t out_sector[OW_ISO_SECTOR_COOKED])
 {
     uint64_t stride = (uint64_t)iso->info.sector_stride;
     uint64_t data_off = (uint64_t)iso->info.data_offset;
+    uint64_t max_sectors;
     uint64_t byte_off;
 
-    if (stride < OW_ISO_SECTOR_COOKED) {
+    if (stride < OW_ISO_SECTOR_COOKED || data_off > stride - OW_ISO_SECTOR_COOKED) {
         return OW_ISO_ERR_FORMAT;
     }
-    byte_off = (uint64_t)lba * stride + data_off;
+    max_sectors = iso->total_bytes / stride;
+    if (lba > max_sectors) {
+        return OW_ISO_ERR_TRUNCATED;
+    }
+    byte_off = lba * stride + data_off;
     return iso_read_raw(iso, byte_off, out_sector, OW_ISO_SECTOR_COOKED);
 }
 
@@ -456,38 +458,35 @@ static int decode_dir_entry_name(const uint8_t *raw_id, size_t id_len,
  * --------------------------------------------------------------------------- */
 
 typedef struct iso_walk_ctx {
-    ow_iso9660        *iso;
-    int                is_joliet;
-    ow_iso_visited_dir *visited;
-    size_t             visited_count;
-    size_t             visited_cap;
+    ow_iso9660 *iso;
+    int         is_joliet;
+    uint64_t   *visited_lbas;
+    size_t      visited_count;
+    size_t      visited_cap;
 } iso_walk_ctx;
 
-static int visited_has_or_add(iso_walk_ctx *w, uint32_t lba, uint32_t len)
+static int visited_has_or_add(iso_walk_ctx *w, uint64_t lba)
 {
     size_t i;
     for (i = 0u; i < w->visited_count; i++) {
-        if (w->visited[i].lba == lba && w->visited[i].len == len) {
+        if (w->visited_lbas[i] == lba) {
             return 1;
         }
     }
     if (w->visited_count == w->visited_cap) {
         size_t new_cap = (w->visited_cap == 0u) ? 64u : (w->visited_cap * 2u);
-        ow_iso_visited_dir *grown = (ow_iso_visited_dir *)realloc(
-            w->visited, new_cap * sizeof(ow_iso_visited_dir));
+        uint64_t *grown = (uint64_t *)realloc(w->visited_lbas, new_cap * sizeof(uint64_t));
         if (grown == NULL) {
             return -1;
         }
-        w->visited = grown;
+        w->visited_lbas = grown;
         w->visited_cap = new_cap;
     }
-    w->visited[w->visited_count].lba = lba;
-    w->visited[w->visited_count].len = len;
-    w->visited_count++;
+    w->visited_lbas[w->visited_count++] = lba;
     return 0;
 }
 
-static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
+static int walk_directory(iso_walk_ctx *w, uint64_t dir_lba, uint32_t dir_len,
                           const char *prefix, uint32_t depth)
 {
     uint32_t sectors;
@@ -499,15 +498,15 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
     if (depth > OW_ISO_MAX_DIR_DEPTH) {
         return OW_ISO_OK;
     }
-    if (dir_len == 0u || dir_len > OW_ISO_MAX_DIR_BYTES) {
+    if (dir_len == 0u || dir_len > OW_ISO_MAX_DIR_BYTES || dir_lba > (uint64_t)UINT32_MAX) {
         return OW_ISO_ERR_FORMAT;
     }
-    seen = visited_has_or_add(w, dir_lba, dir_len);
+    seen = visited_has_or_add(w, dir_lba);
     if (seen < 0) {
         return OW_ISO_ERR_NOMEM;
     }
     if (seen > 0) {
-        return OW_ISO_OK; /* prevent directory cycle */
+        return OW_ISO_OK; /* prevent directory cycle & varying-len amplification */
     }
 
     sectors = (dir_len + OW_ISO_SECTOR_COOKED - 1u) / OW_ISO_SECTOR_COOKED;
@@ -517,7 +516,7 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
     }
 
     for (s = 0u; s < sectors; s++) {
-        rc = iso_read_sector(w->iso, dir_lba + s, dir_buf + (size_t)s * OW_ISO_SECTOR_COOKED);
+        rc = iso_read_sector(w->iso, dir_lba + (uint64_t)s, dir_buf + (size_t)s * OW_ISO_SECTOR_COOKED);
         if (rc != OW_ISO_OK) {
             free(dir_buf);
             return rc;
@@ -540,7 +539,7 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
             const uint8_t *rec = dir_buf + sec_base + pos;
             uint8_t rec_len = rec[0];
             uint8_t ext_attr_len;
-            uint32_t child_lba;
+            uint64_t child_lba64;
             uint32_t child_size;
             uint8_t flags;
             uint8_t id_len;
@@ -557,7 +556,7 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
             }
 
             ext_attr_len = rec[1];
-            child_lba    = rd_le32(rec + 2u) + (uint32_t)ext_attr_len;
+            child_lba64  = (uint64_t)rd_le32(rec + 2u) + (uint64_t)ext_attr_len;
             child_size   = rd_le32(rec + 10u);
             flags        = rec[25];
             id_len       = rec[32];
@@ -565,6 +564,10 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
 
             pos += (size_t)rec_len;
 
+            if (child_lba64 > (uint64_t)UINT32_MAX) {
+                free(dir_buf);
+                return OW_ISO_ERR_FORMAT;
+            }
             if (33u + (size_t)id_len > (size_t)rec_len) {
                 continue;
             }
@@ -585,14 +588,14 @@ static int walk_directory(iso_walk_ctx *w, uint32_t dir_lba, uint32_t dir_len,
                 }
             }
 
-            rc = iso_add_entry(w->iso, full_rel, child_lba, child_size, is_dir);
+            rc = iso_add_entry(w->iso, full_rel, (uint32_t)child_lba64, child_size, is_dir);
             if (rc != OW_ISO_OK) {
                 free(dir_buf);
                 return rc;
             }
 
             if (is_dir) {
-                rc = walk_directory(w, child_lba, child_size, full_rel, depth + 1u);
+                rc = walk_directory(w, child_lba64, child_size, full_rel, depth + 1u);
                 if (rc != OW_ISO_OK) {
                     free(dir_buf);
                     return rc;
@@ -621,21 +624,36 @@ static int detect_joliet_level(const uint8_t esc[32])
 
 static int probe_sector_geometry(ow_iso9660 *iso)
 {
+    static const uint8_t raw_cd_sync[12] = {
+        0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
+        0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u
+    };
     static const struct {
         uint32_t stride;
         uint32_t data_off;
+        uint8_t  expected_mode;
     } candidates[3] = {
-        { OW_ISO_SECTOR_COOKED,  0u  }, /* Standard 2048B .iso */
-        { OW_ISO_SECTOR_RAW2352, 16u }, /* Raw 2352B Mode 1 .bin */
-        { OW_ISO_SECTOR_RAW2352, 24u }  /* Raw 2352B Mode 2 Form 1 .bin */
+        { OW_ISO_SECTOR_COOKED,  0u,  0u }, /* Standard 2048B .iso */
+        { OW_ISO_SECTOR_RAW2352, 16u, 1u }, /* Raw 2352B Mode 1 .bin */
+        { OW_ISO_SECTOR_RAW2352, 24u, 2u }  /* Raw 2352B Mode 2 Form 1 .bin */
     };
     size_t i;
 
     for (i = 0u; i < 3u; i++) {
         uint8_t sec[OW_ISO_SECTOR_COOKED];
+        if (candidates[i].stride == OW_ISO_SECTOR_RAW2352) {
+            uint8_t raw_hdr[16];
+            if (iso_read_raw(iso, 16ULL * OW_ISO_SECTOR_RAW2352, raw_hdr, sizeof(raw_hdr)) != OW_ISO_OK) {
+                continue;
+            }
+            if (memcmp(raw_hdr, raw_cd_sync, sizeof(raw_cd_sync)) != 0 ||
+                raw_hdr[15] != candidates[i].expected_mode) {
+                continue;
+            }
+        }
         iso->info.sector_stride = candidates[i].stride;
         iso->info.data_offset   = candidates[i].data_off;
-        if (iso_read_sector(iso, 16u, sec) == OW_ISO_OK) {
+        if (iso_read_sector(iso, 16ULL, sec) == OW_ISO_OK) {
             if (memcmp(sec + 1u, "CD001", 5u) == 0 && sec[6] == 1u) {
                 return OW_ISO_OK;
             }
@@ -648,10 +666,10 @@ static int parse_iso_volume(ow_iso9660 *iso)
 {
     uint32_t vd_lba;
     int have_pvd = 0;
-    uint32_t pvd_root_lba = 0u;
+    uint64_t pvd_root_lba = 0u;
     uint32_t pvd_root_len = 0u;
     int best_joliet_lvl = 0;
-    uint32_t joliet_root_lba = 0u;
+    uint64_t joliet_root_lba = 0u;
     uint32_t joliet_root_len = 0u;
     char joliet_vol_id[64];
     iso_walk_ctx walk;
@@ -668,7 +686,7 @@ static int parse_iso_volume(ow_iso9660 *iso)
         uint8_t sec[OW_ISO_SECTOR_COOKED];
         uint8_t vd_type;
 
-        rc = iso_read_sector(iso, vd_lba, sec);
+        rc = iso_read_sector(iso, (uint64_t)vd_lba, sec);
         if (rc != OW_ISO_OK) {
             break;
         }
@@ -687,21 +705,27 @@ static int parse_iso_volume(ow_iso9660 *iso)
             }
             iso->info.volume_blocks = rd_le32(sec + 80u);
             trim_ascii_field(sec + 40u, 32u, iso->info.volume_id, sizeof(iso->info.volume_id));
-            pvd_root_lba = rd_le32(sec + 156u + 2u) + (uint32_t)sec[156u + 1u];
+            pvd_root_lba = (uint64_t)rd_le32(sec + 156u + 2u) + (uint64_t)sec[156u + 1u];
             pvd_root_len = rd_le32(sec + 156u + 10u);
+            if (pvd_root_lba > (uint64_t)UINT32_MAX) {
+                return OW_ISO_ERR_FORMAT;
+            }
             have_pvd = 1;
         } else if (vd_type == 2u) {
             int lvl = detect_joliet_level(sec + 88u);
             uint16_t blk_sz = rd_le16(sec + 128u);
             if (lvl > best_joliet_lvl && blk_sz == OW_ISO_SECTOR_COOKED) {
-                best_joliet_lvl = lvl;
-                joliet_root_lba = rd_le32(sec + 156u + 2u) + (uint32_t)sec[156u + 1u];
-                joliet_root_len = rd_le32(sec + 156u + 10u);
-                decode_ucs2be_to_utf8(sec + 40u, 32u, joliet_vol_id, sizeof(joliet_vol_id));
-                {
-                    size_t jlen = strlen(joliet_vol_id);
-                    while (jlen > 0u && joliet_vol_id[jlen - 1u] == ' ') {
-                        joliet_vol_id[--jlen] = '\0';
+                uint64_t j_lba = (uint64_t)rd_le32(sec + 156u + 2u) + (uint64_t)sec[156u + 1u];
+                if (j_lba <= (uint64_t)UINT32_MAX) {
+                    best_joliet_lvl = lvl;
+                    joliet_root_lba = j_lba;
+                    joliet_root_len = rd_le32(sec + 156u + 10u);
+                    decode_ucs2be_to_utf8(sec + 40u, 32u, joliet_vol_id, sizeof(joliet_vol_id));
+                    {
+                        size_t jlen = strlen(joliet_vol_id);
+                        while (jlen > 0u && joliet_vol_id[jlen - 1u] == ' ') {
+                            joliet_vol_id[--jlen] = '\0';
+                        }
                     }
                 }
             }
@@ -727,7 +751,7 @@ static int parse_iso_volume(ow_iso9660 *iso)
         rc = walk_directory(&walk, pvd_root_lba, pvd_root_len, "", 0u);
     }
 
-    free(walk.visited);
+    free(walk.visited_lbas);
     return rc;
 }
 
@@ -898,9 +922,9 @@ int ow_iso9660_read_entry(const ow_iso9660 *iso, const ow_iso9660_entry *entry,
     uint8_t *buf;
     size_t remaining;
     size_t written = 0u;
-    uint32_t cur_lba;
-    uint64_t sectors_needed;
-    uint64_t end_byte;
+    uint64_t cur_lba;
+    uint64_t stride;
+    uint64_t data_off;
 
     if (iso == NULL || entry == NULL || out_data == NULL || out_size == NULL) {
         return OW_ISO_ERR_INVALID;
@@ -915,20 +939,23 @@ int ow_iso9660_read_entry(const ow_iso9660 *iso, const ow_iso9660_entry *entry,
         return OW_ISO_ERR_NOMEM;
     }
 
+    stride   = (uint64_t)iso->info.sector_stride;
+    data_off = (uint64_t)iso->info.data_offset;
+    if (stride < OW_ISO_SECTOR_COOKED || data_off > stride - OW_ISO_SECTOR_COOKED) {
+        return OW_ISO_ERR_FORMAT;
+    }
+
     if (entry->size > 0u) {
-        sectors_needed = ((uint64_t)entry->size + OW_ISO_SECTOR_COOKED - 1u) / OW_ISO_SECTOR_COOKED;
-        if ((uint64_t)entry->extent_lba + sectors_needed < (uint64_t)entry->extent_lba) {
+        uint64_t sectors_needed = ((uint64_t)entry->size + OW_ISO_SECTOR_COOKED - 1u) / OW_ISO_SECTOR_COOKED;
+        uint64_t last_lba = (uint64_t)entry->extent_lba + (sectors_needed - 1u);
+        uint32_t last_chunk = entry->size % OW_ISO_SECTOR_COOKED;
+        uint64_t max_sectors = iso->total_bytes / stride;
+        uint64_t end_byte;
+        if (last_chunk == 0u) last_chunk = OW_ISO_SECTOR_COOKED;
+        if (last_lba > (uint64_t)UINT32_MAX || last_lba > max_sectors) {
             return OW_ISO_ERR_TRUNCATED;
         }
-        end_byte = ((uint64_t)entry->extent_lba + sectors_needed - 1u) * (uint64_t)iso->info.sector_stride
-                 + (uint64_t)iso->info.data_offset + OW_ISO_SECTOR_COOKED;
-        /* Allow final sector to be clipped at actual file end if cooked image wasn't padded. */
-        {
-            uint32_t last_chunk = entry->size % OW_ISO_SECTOR_COOKED;
-            if (last_chunk == 0u) last_chunk = OW_ISO_SECTOR_COOKED;
-            end_byte = ((uint64_t)entry->extent_lba + sectors_needed - 1u) * (uint64_t)iso->info.sector_stride
-                     + (uint64_t)iso->info.data_offset + (uint64_t)last_chunk;
-        }
+        end_byte = last_lba * stride + data_off + (uint64_t)last_chunk;
         if (end_byte > iso->total_bytes) {
             return OW_ISO_ERR_TRUNCATED;
         }
@@ -940,11 +967,10 @@ int ow_iso9660_read_entry(const ow_iso9660 *iso, const ow_iso9660_entry *entry,
     }
 
     remaining = (size_t)entry->size;
-    cur_lba = entry->extent_lba;
+    cur_lba = (uint64_t)entry->extent_lba;
     while (remaining > 0u) {
         size_t chunk = (remaining < OW_ISO_SECTOR_COOKED) ? remaining : OW_ISO_SECTOR_COOKED;
-        uint64_t off = (uint64_t)cur_lba * (uint64_t)iso->info.sector_stride
-                     + (uint64_t)iso->info.data_offset;
+        uint64_t off = cur_lba * stride + data_off;
         int rc = iso_read_raw(iso, off, buf + written, chunk);
         if (rc != OW_ISO_OK) {
             free(buf);

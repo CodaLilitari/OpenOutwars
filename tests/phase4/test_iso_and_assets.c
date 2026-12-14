@@ -1198,6 +1198,223 @@ static void test_config_autodetect_and_gog_inno(const char *tmp_dir)
     printf("PASS test_config_autodetect_and_gog_inno\n");
 }
 
+/* ---------------------------------------------------------------------------
+ * Test 5: Adversarial Security & Verifier Regression Suite
+ * --------------------------------------------------------------------------- */
+
+static void test_adversarial_regressions(const char *tmp_dir)
+{
+    /* 1. ISO 9660 uint32 LBA + ext_attr_len wraparound to sector 0 must be rejected */
+    {
+        uint8_t img[20u * 2048u];
+        uint8_t *pvd = img + 16u * 2048u;
+        uint8_t *term = img + 17u * 2048u;
+        uint8_t *root = img + 18u * 2048u;
+        size_t pos = 0u;
+        ow_iso9660 *iso = NULL;
+
+        memset(img, 0, sizeof(img));
+        memcpy(img, "SECTOR_ZERO_LEAK", 16u);
+        pvd[0] = 1u; memcpy(pvd + 1u, "CD001", 5u); pvd[6] = 1u;
+        wr_both32(pvd + 80u, 20u); wr_both16(pvd + 120u, 1u);
+        wr_both16(pvd + 124u, 1u); wr_both16(pvd + 128u, 2048u);
+        append_dir_rec(pvd, 156u, 18u, 2048u, 1, NULL, 0);
+        term[0] = 255u; memcpy(term + 1u, "CD001", 5u); term[6] = 1u;
+
+        pos = append_dir_rec(root, pos, 18u, 2048u, 1, NULL, 0);
+        pos = append_dir_rec(root, pos, 18u, 2048u, 1, "..", 0);
+        {
+            size_t fpos = pos;
+            pos = append_dir_rec(root, pos, 0xFFFFFFFFu, 16u, 0, "WRAP.TXT;1", 0);
+            root[fpos + 1u] = 1u; /* ext_attr_len=1 -> 0xFFFFFFFF + 1 wraps in 32-bit! */
+        }
+        CHECK(ow_iso9660_open_memory(img, sizeof(img), 1, &iso) == OW_ISO_ERR_FORMAT,
+              "ISO LBA+ext_attr_len 32-bit wraparound rejected with OW_ISO_ERR_FORMAT");
+        if (iso != NULL) ow_iso9660_close(iso);
+    }
+
+    /* 2. ISO varying-len directory cycle amplification (deduplicate by LBA alone) */
+    {
+        uint8_t img[20u * 2048u];
+        uint8_t *pvd = img + 16u * 2048u;
+        uint8_t *term = img + 17u * 2048u;
+        uint8_t *root = img + 18u * 2048u;
+        size_t pos = 0u;
+        ow_iso9660 *iso = NULL;
+        ow_iso9660_info info;
+
+        memset(img, 0, sizeof(img));
+        pvd[0] = 1u; memcpy(pvd + 1u, "CD001", 5u); pvd[6] = 1u;
+        wr_both32(pvd + 80u, 20u); wr_both16(pvd + 120u, 1u);
+        wr_both16(pvd + 124u, 1u); wr_both16(pvd + 128u, 2048u);
+        append_dir_rec(pvd, 156u, 18u, 2048u, 1, NULL, 0);
+        term[0] = 255u; memcpy(term + 1u, "CD001", 5u); term[6] = 1u;
+
+        pos = append_dir_rec(root, pos, 18u, 2048u, 1, NULL, 0);
+        pos = append_dir_rec(root, pos, 18u, 2048u, 1, "..", 0);
+        pos = append_dir_rec(root, pos, 18u, 2047u, 1, "SUBA", 0);
+        pos = append_dir_rec(root, pos, 18u, 2046u, 1, "SUBB", 0);
+
+        CHECK(ow_iso9660_open_memory(img, sizeof(img), 1, &iso) == OW_ISO_OK,
+              "ISO varying-len cycle opens safely without amplification");
+        if (iso != NULL) {
+            CHECK(ow_iso9660_get_info(iso, &info) == OW_ISO_OK && info.dir_count == 2u,
+                  "ISO cycle deduplicated by LBA alone (dir_count == 2, not amplified)");
+            ow_iso9660_close(iso);
+        }
+    }
+
+    /* 3. Raw 2352B .bin without valid CD-ROM sync pattern (00 FF*10 00) rejected */
+    {
+        uint8_t raw[18u * 2352u];
+        uint8_t *sec16 = raw + 16u * 2352u + 16u;
+        ow_iso9660 *iso = NULL;
+        memset(raw, 0, sizeof(raw));
+        sec16[0] = 1u; memcpy(sec16 + 1u, "CD001", 5u); sec16[6] = 1u;
+        CHECK(ow_iso9660_open_memory(raw, sizeof(raw), 1, &iso) == OW_ISO_ERR_FORMAT,
+              "raw 2352B buffer without CD-ROM sync header rejected");
+        if (iso != NULL) ow_iso9660_close(iso);
+    }
+
+    /* 4. ZIP macOS symlink (ver_made >> 8 == 19) & extreme DEFLATE ratio zip bomb */
+    {
+        static const uint8_t payload[12] = { 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        char sec_dir[512];
+        syn_zip_item it;
+        uint8_t *zbuf;
+        size_t zlen = 0u;
+
+        join_p(sec_dir, sizeof(sec_dir), tmp_dir, "adv_zip_sec");
+        memset(&it, 0, sizeof(it));
+        it.name = "mac_symlink";
+        it.method = 0u;
+        it.comp_data = payload;
+        it.comp_len = 4u;
+        it.uncomp_size = 4u;
+        it.crc32 = test_crc32(payload, 4u);
+        it.ver_made = (19u << 8u) | 20u; /* macOS/OSX */
+        it.ext_attr = (0xA1FFu << 16u);  /* S_IFLNK */
+        zbuf = build_synthetic_zip(&it, 1u, &zlen);
+        CHECK(ow_zip_extract_memory(zbuf, zlen, sec_dir, NULL, NULL, NULL, NULL) == OW_ASSET_ERR_SECURITY,
+              "macOS (host_os=19) symlink ZIP entry rejected with OW_ASSET_ERR_SECURITY");
+        free(zbuf);
+
+        /* Extreme DEFLATE compression-ratio zip bomb (12B -> 10 MiB > 100x cap) */
+        memset(&it, 0, sizeof(it));
+        it.name = "ratio_bomb.bin";
+        it.method = 8u;
+        it.comp_data = payload;
+        it.comp_len = sizeof(payload);
+        it.uncomp_size = 10u * 1024u * 1024u;
+        it.crc32 = 0u;
+        zbuf = build_synthetic_zip(&it, 1u, &zlen);
+        CHECK(ow_zip_extract_memory(zbuf, zlen, sec_dir, NULL, NULL, NULL, NULL) == OW_ASSET_ERR_SECURITY,
+              "extreme DEFLATE ratio (>100x) zip bomb rejected with OW_ASSET_ERR_SECURITY");
+        free(zbuf);
+    }
+
+#if !defined(_WIN32)
+    /* 5. POSIX symlink security tests: ZIP O_NOFOLLOW, folder import lstat, config.ini symlink guard */
+    {
+        char outside[512], zdest[512], zlink[512];
+        char fsrc[512], fsrc_misn[512], fsrc_structs[512], flink[512], fdst[512], fleaked[512], fbuf[512];
+        char scfg_dir[512], victim[512], tmplink[512], inilink[512];
+        uint8_t *rd = NULL;
+        size_t rd_sz = 0u;
+
+        /* 5a. Pre-existing symlink in ZIP dest_dir must NOT be followed */
+        join_p(outside, sizeof(outside), tmp_dir, "outside_victim.txt");
+        join_p(zdest, sizeof(zdest), tmp_dir, "zip_nofollow_dst");
+        join_p(zlink, sizeof(zlink), zdest, "target.txt");
+        CHECK(write_bytes_file(outside, (const uint8_t *)"ORIGINAL", 8u) == 0, "write outside victim");
+        make_dir(zdest);
+        (void)unlink(zlink);
+        CHECK(symlink(outside, zlink) == 0, "create dest symlink");
+        {
+            static const uint8_t evil[] = "CLOBBERED";
+            syn_zip_item it;
+            uint8_t *zbuf;
+            size_t zlen = 0u;
+            memset(&it, 0, sizeof(it));
+            it.name = "target.txt";
+            it.method = 0u;
+            it.comp_data = evil;
+            it.comp_len = sizeof(evil) - 1u;
+            it.uncomp_size = (uint32_t)(sizeof(evil) - 1u);
+            it.crc32 = test_crc32(evil, sizeof(evil) - 1u);
+            zbuf = build_synthetic_zip(&it, 1u, &zlen);
+            CHECK(ow_zip_extract_memory(zbuf, zlen, zdest, NULL, NULL, NULL, NULL) == OW_ASSET_ERR_SECURITY,
+                  "ZIP extraction rejects pre-existing dest symlink via O_NOFOLLOW");
+            free(zbuf);
+        }
+        CHECK(read_bytes_file(outside, &rd, &rd_sz) == 0 && rd_sz == 8u && memcmp(rd, "ORIGINAL", 8u) == 0,
+              "outside victim untouched after ZIP symlink attack");
+        free(rd); rd = NULL;
+
+        /* 5b. Folder import skips symlinks instead of copying external files */
+        join_p(fsrc, sizeof(fsrc), tmp_dir, "folder_sym_src");
+        join_p(fsrc_misn, sizeof(fsrc_misn), fsrc, "misn");
+        join_p(fsrc_structs, sizeof(fsrc_structs), fsrc, "structs");
+        join_p(fdst, sizeof(fdst), tmp_dir, "folder_sym_dst");
+        make_dir(fsrc); make_dir(fsrc_misn); make_dir(fsrc_structs);
+        join_p(fbuf, sizeof(fbuf), fsrc, "outwars.mml");
+        (void)write_bytes_file(fbuf, (const uint8_t *)"Mik01\n", 6u);
+        join_p(fbuf, sizeof(fbuf), fsrc_misn, "Mik01.mis");
+        (void)write_bytes_file(fbuf, (const uint8_t *)"MIS", 3u);
+        join_p(fbuf, sizeof(fbuf), fsrc_structs, "mik01.dpc");
+        (void)write_bytes_file(fbuf, (const uint8_t *)"DPC", 3u);
+        join_p(flink, sizeof(flink), fsrc, "leak_link.txt");
+        (void)unlink(flink);
+        CHECK(symlink(outside, flink) == 0, "create folder source symlink");
+        {
+            ow_asset_import_result imp;
+            CHECK(ow_asset_import(fsrc, fdst, NULL, NULL, &imp) == OW_ASSET_OK,
+                  "folder import succeeds while skipping symlinks");
+            join_p(fleaked, sizeof(fleaked), fdst, "leak_link.txt");
+            {
+                FILE *probe = fopen(fleaked, "rb");
+                CHECK(probe == NULL, "symlinked outside file NOT copied during folder import");
+                if (probe != NULL) fclose(probe);
+            }
+        }
+
+        /* 5c. config.ini.tmp & config.ini symlink clobber protection */
+        join_p(scfg_dir, sizeof(scfg_dir), tmp_dir, "cfg_sym_guard");
+        join_p(victim, sizeof(victim), tmp_dir, "cfg_victim.txt");
+        join_p(tmplink, sizeof(tmplink), scfg_dir, "config.ini.tmp");
+        join_p(inilink, sizeof(inilink), scfg_dir, "config.ini");
+        make_dir(scfg_dir);
+        CHECK(write_bytes_file(victim, (const uint8_t *)"SAFE_VICTIM", 11u) == 0, "write cfg victim");
+        (void)unlink(tmplink);
+        (void)unlink(inilink);
+        CHECK(symlink(victim, tmplink) == 0, "plant config.ini.tmp symlink");
+        set_env_var("OW_CONFIG_DIR", scfg_dir);
+        {
+            ow_asset_config cfg;
+            ow_asset_config_defaults(&cfg);
+            CHECK(ow_asset_config_save(&cfg) == OW_ASSET_OK,
+                  "config_save uses unique O_EXCL temp file ignoring config.ini.tmp symlink");
+            CHECK(read_bytes_file(victim, &rd, &rd_sz) == 0 && rd_sz == 11u &&
+                  memcmp(rd, "SAFE_VICTIM", 11u) == 0,
+                  "cfg victim untouched despite planted config.ini.tmp symlink");
+            free(rd); rd = NULL;
+
+            /* Now replace config.ini itself with a symlink -> must reject with OW_ASSET_ERR_SECURITY */
+            (void)unlink(inilink);
+            CHECK(symlink(victim, inilink) == 0, "plant config.ini symlink");
+            CHECK(ow_asset_config_save(&cfg) == OW_ASSET_ERR_SECURITY,
+                  "config_save rejects symlinked config.ini with OW_ASSET_ERR_SECURITY");
+            CHECK(read_bytes_file(victim, &rd, &rd_sz) == 0 && rd_sz == 11u &&
+                  memcmp(rd, "SAFE_VICTIM", 11u) == 0,
+                  "cfg victim still untouched after symlinked config.ini attempt");
+            free(rd); rd = NULL;
+        }
+    }
+#endif
+
+    printf("PASS test_adversarial_regressions\n");
+}
+
 int main(void)
 {
     const char *tmp_base = getenv("OW_TEST_TEMP_DIR");
@@ -1213,6 +1430,7 @@ int main(void)
     test_real_mik01_iso_end_to_end(tmp_dir);
     test_zip_extract_and_security(tmp_dir);
     test_config_autodetect_and_gog_inno(tmp_dir);
+    test_adversarial_regressions(tmp_dir);
 
     if (g_failures != 0) {
         fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);

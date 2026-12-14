@@ -22,6 +22,7 @@ extern ow_game *ow_wasm_get_game(void);
 
 static uint8_t *g_iso_staging_buf = NULL;
 static size_t   g_iso_staging_cap = 0u;
+static uint8_t *g_iso_active_buf  = NULL;
 static char     g_missions_json[32768];
 static char     g_info_json[1024];
 
@@ -107,8 +108,9 @@ static int wasm_mis_enum_cb(const ow_vfs_entry_view *entry, void *ctx)
     return 0;
 }
 
-/* Allocate or resize a single reusable WASM heap buffer for browser ISO upload
- * so zero-copy ow_vfs_mount_iso_memory avoids doubling RAM usage in 32-bit WASM. */
+/* Allocate or resize a staging WASM heap buffer for browser ISO upload.
+ * Keeps g_iso_active_buf untouched so any currently mounted zero-copy ISO VFS
+ * never sees a use-after-free while a new ISO is being staged! */
 EMSCRIPTEN_KEEPALIVE
 uintptr_t ow_wasm_alloc_iso_buffer(size_t size)
 {
@@ -146,15 +148,32 @@ int ow_wasm_write_iso_chunk(const uint8_t *chunk, size_t offset, size_t len)
 }
 
 /* Mount the ISO image previously written into ow_wasm_alloc_iso_buffer() directly
- * in memory (copy_data=0; ow_wasm_assets.c keeps the buffer alive until next mount). */
+ * in memory (copy_data=0). Safely frees the previous active buffer ONLY after
+ * ow_game_mount_iso_memory() has unmounted the old VFS. */
 EMSCRIPTEN_KEEPALIVE
 int ow_wasm_mount_iso_buffer(size_t size)
 {
     ow_game *g = ow_wasm_get_game();
+    uint8_t *old_active;
+    int rc;
+
     if (g == NULL || g_iso_staging_buf == NULL || size == 0u || size > g_iso_staging_cap) {
         return -1;
     }
-    return ow_game_mount_iso_memory(g, g_iso_staging_buf, size, 0, NULL);
+
+    old_active = g_iso_active_buf;
+    rc = ow_game_mount_iso_memory(g, g_iso_staging_buf, size, 0, NULL);
+    /* ow_game_mount_iso_memory unmounts the prior VFS before mounting the new one,
+     * so old_active is no longer referenced even if the new mount failed. */
+    free(old_active);
+    g_iso_active_buf = NULL;
+
+    if (rc == 0) {
+        g_iso_active_buf  = g_iso_staging_buf;
+        g_iso_staging_buf = NULL;
+        g_iso_staging_cap = 0u;
+    }
+    return rc;
 }
 
 /* Direct memory mount variant (copies data internally so caller may free immediately). */
@@ -162,10 +181,14 @@ EMSCRIPTEN_KEEPALIVE
 int ow_wasm_mount_iso_memory(const uint8_t *data, size_t size)
 {
     ow_game *g = ow_wasm_get_game();
+    int rc;
     if (g == NULL || data == NULL || size == 0u) {
         return -1;
     }
-    return ow_game_mount_iso_memory(g, data, size, 1, NULL);
+    rc = ow_game_mount_iso_memory(g, data, size, 1, NULL);
+    free(g_iso_active_buf);
+    g_iso_active_buf = NULL;
+    return rc;
 }
 
 /* Import an archive file in MEMFS (e.g. /tmp_import.zip or /tmp_import.iso)

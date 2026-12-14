@@ -1,5 +1,6 @@
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
+#define _FILE_OFFSET_BITS 64
 #endif
 
 #include "vfs/ow_asset_setup.h"
@@ -10,11 +11,15 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
 #include <direct.h>
 #include <sys/stat.h>
+#include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 
 #define OW_ZIP_MAX_ENTRIES      65000u
@@ -63,14 +68,63 @@ static int z_mkdir_one(const char *path)
 {
     int rc;
 #if defined(_WIN32)
+    DWORD attr = GetFileAttributesA(path);
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) return -1;
+        return ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0u) ? 0 : -1;
+    }
     rc = _mkdir(path);
 #else
+    struct stat st;
+    if (lstat(path, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) return -1;
+        return S_ISDIR(st.st_mode) ? 0 : -1;
+    }
     rc = mkdir(path, 0755);
 #endif
     if (rc == 0 || errno == EEXIST) {
         return 0;
     }
     return -1;
+}
+
+static FILE *z_open_write_nofollow(const char *path, int *out_security_err)
+{
+    if (out_security_err != NULL) *out_security_err = 0;
+#if defined(_WIN32)
+    {
+        DWORD attr = GetFileAttributesA(path);
+        if (attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+            if (out_security_err != NULL) *out_security_err = 1;
+            return NULL;
+        }
+        return fopen(path, "wb");
+    }
+#else
+    {
+        struct stat st;
+        int fd;
+        FILE *fp;
+        if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+            if (out_security_err != NULL) *out_security_err = 1;
+            return NULL;
+        }
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+        if (fd < 0) {
+            if (errno == ELOOP && out_security_err != NULL) {
+                *out_security_err = 1;
+            }
+            return NULL;
+        }
+        fp = fdopen(fd, "wb");
+        if (fp == NULL) {
+            close(fd);
+            return NULL;
+        }
+        return fp;
+    }
+#endif
 }
 
 static int z_mkdirs(const char *dir_path)
@@ -204,12 +258,13 @@ static int z_sanitize_entry_path(const char *raw, size_t raw_len,
 
 #define INF_MAX_BITS   15
 #define INF_MAX_LCODES 286
+#define INF_MAX_SYMS   288
 #define INF_MAX_DCODES 30
 #define INF_MAX_CODES  (INF_MAX_LCODES + INF_MAX_DCODES)
 
 typedef struct inf_huff {
     int16_t  count[INF_MAX_BITS + 1];
-    uint16_t symbol[INF_MAX_LCODES];
+    uint16_t symbol[INF_MAX_SYMS];
 } inf_huff;
 
 typedef struct inf_stream {
@@ -246,6 +301,10 @@ static int inf_build_huff(inf_huff *h, const uint8_t *lengths, int num_syms)
     int len;
     int sym;
     int left;
+
+    if (num_syms <= 0 || num_syms > INF_MAX_SYMS) {
+        return -1;
+    }
 
     for (len = 0; len <= INF_MAX_BITS; len++) {
         h->count[len] = 0;
@@ -758,12 +817,17 @@ static int z_extract_from_reader(const z_reader *r, const char *dest_dir,
                 return OW_ASSET_ERR_BAD_ARCHIVE;
             }
 
-            /* Reject UNIX symlinks (mode S_IFLNK = 0120000 = 0xA000). */
-            if ((ver_made >> 8u) == 3u) {
-                uint32_t posix_mode = (ext_attr >> 16u) & 0xF000u;
-                if (posix_mode == 0xA000u) {
-                    free(cd_buf);
-                    return OW_ASSET_ERR_SECURITY;
+            /* Reject UNIX (3) & macOS/OSX (19) symlinks (S_IFLNK = 0xA000) and
+             * any special non-regular/non-directory POSIX file modes. */
+            {
+                uint8_t host_os = (uint8_t)(ver_made >> 8u);
+                if (host_os == 3u || host_os == 19u) {
+                    uint32_t posix_mode = (ext_attr >> 16u) & 0xF000u;
+                    if (posix_mode == 0xA000u ||
+                        (posix_mode != 0u && posix_mode != 0x8000u && posix_mode != 0x4000u)) {
+                        free(cd_buf);
+                        return OW_ASSET_ERR_SECURITY;
+                    }
                 }
             }
 
@@ -786,6 +850,11 @@ static int z_extract_from_reader(const z_reader *r, const char *dest_dir,
             if (!is_dir) {
                 if ((uint64_t)uncomp_size > OW_ZIP_MAX_ENTRY_BYTES ||
                     (uint64_t)comp_size > OW_ZIP_MAX_ENTRY_BYTES) {
+                    free(cd_buf);
+                    return OW_ASSET_ERR_SECURITY;
+                }
+                if (method == 8u && (uint64_t)uncomp_size > (1024ULL * 1024ULL) &&
+                    (comp_size == 0u || (uint64_t)uncomp_size > (uint64_t)comp_size * 100ULL)) {
                     free(cd_buf);
                     return OW_ASSET_ERR_SECURITY;
                 }
@@ -939,11 +1008,14 @@ static int z_extract_from_reader(const z_reader *r, const char *dest_dir,
                 *last_slash = '/';
             }
 
-            ofp = fopen(full_out, "wb");
-            if (ofp == NULL) {
-                free(out_buf);
-                free(cd_buf);
-                return OW_ASSET_ERR_IO;
+            {
+                int sec_err = 0;
+                ofp = z_open_write_nofollow(full_out, &sec_err);
+                if (ofp == NULL) {
+                    free(out_buf);
+                    free(cd_buf);
+                    return sec_err ? OW_ASSET_ERR_SECURITY : OW_ASSET_ERR_IO;
+                }
             }
             if (uncomp_size > 0u && fwrite(out_buf, 1u, (size_t)uncomp_size, ofp) != (size_t)uncomp_size) {
                 fclose(ofp);

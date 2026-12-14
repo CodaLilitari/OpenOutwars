@@ -9,8 +9,10 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#include "platform/ow_input.h"
 #include "platform/ow_platform.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_shell.h"
 #include "vfs/ow_asset_setup.h"
 #include "vfs/ow_vfs.h"
 
@@ -179,14 +181,25 @@ static void apply_selected_asset_path(ow_game *game, const char *path)
             OW_LOGE("ZIP import failed: %s", imp.message);
         }
     } else if (kind == OW_ASSET_SRC_FOLDER) {
-        if (ow_game_mount_dir(game, path, NULL) == 0) {
-            snprintf(acfg.game_dir, sizeof(acfg.game_dir), "%s", path);
+        ow_asset_validation val;
+        const char *mount_path = path;
+        char app_sub[OW_PHASE3_PATH_CAP];
+        memset(&val, 0, sizeof(val));
+        if (ow_asset_validate_dir(path, &val) != OW_ASSET_OK || !val.valid) {
+            int n = snprintf(app_sub, sizeof(app_sub), "%s/app", path);
+            if (n > 0 && (size_t)n < sizeof(app_sub) &&
+                ow_asset_validate_dir(app_sub, &val) == OW_ASSET_OK && val.valid) {
+                mount_path = app_sub;
+            }
+        }
+        if (ow_game_mount_dir(game, mount_path, NULL) == 0) {
+            snprintf(acfg.game_dir, sizeof(acfg.game_dir), "%s", mount_path);
             acfg.game_iso[0] = '\0';
             (void)ow_asset_config_save(&acfg);
-            OW_LOGI("Mounted retail folder: %s", path);
+            OW_LOGI("Mounted retail folder: %s", mount_path);
             load_default_mission(game);
         } else {
-            OW_LOGE("Failed to mount folder: %s", path);
+            OW_LOGE("Failed to mount folder: %s", mount_path);
         }
     } else {
         OW_LOGW("Unsupported asset source selected: %s", path);
@@ -198,10 +211,13 @@ int main(int argc, char *argv[])
     ow_asset_config acfg;
     ow_game_config gcfg;
     ow_game *game = NULL;
+    ow_input_ctx *android_input = NULL;
+    uint8_t prev_dik[256];
     char auto_dir[OW_PHASE3_PATH_CAP];
     (void)argc;
     (void)argv;
 
+    memset(prev_dik, 0, sizeof(prev_dik));
     OW_LOGI("OpenOutwars Android starting (SDL3 + OpenGL ES 3.0)");
 
     /* Ensure OW_ANDROID_DATA_DIR is set even if nativeSetDataDir wasn't called yet. */
@@ -221,7 +237,9 @@ int main(int argc, char *argv[])
     gcfg.headless      = 0;
     gcfg.offscreen     = 0;
     gcfg.enable_audio  = 1;
-    gcfg.enable_input  = 1;
+    /* Keep ow_game's internal input disabled so we can merge SDL3 gamepad/keyboard
+     * with the virtual TouchOverlayView cleanly without ow_game_step clobbering it. */
+    gcfg.enable_input  = 0;
     gcfg.enable_shell  = 1;
     gcfg.net_backend   = "none";
     gcfg.net_callsign  = acfg.callsign[0] ? acfg.callsign : "Vespera";
@@ -246,6 +264,7 @@ int main(int argc, char *argv[])
         OW_LOGE("ow_game_create failed");
         return 1;
     }
+    (void)ow_input_create(&android_input, 1);
 
     if (ow_game_vfs(game) != NULL) {
         load_default_mission(game);
@@ -257,9 +276,12 @@ int main(int argc, char *argv[])
         char pending_path[OW_PHASE3_PATH_CAP];
         int has_pending = 0;
         int32_t new_vmode = -1;
-        ow_sim_input touch_in;
+        ow_sim_input merged;
+        uint32_t touch_acts;
+        float touch_dx;
+        float touch_dy;
 
-        memset(&touch_in, 0, sizeof(touch_in));
+        memset(&merged, 0, sizeof(merged));
         pending_path[0] = '\0';
 
         pthread_mutex_lock(&g_bridge_lock);
@@ -272,9 +294,9 @@ int main(int argc, char *argv[])
             new_vmode = g_pending_visual_mode;
             g_pending_visual_mode = -1;
         }
-        touch_in.actions  = g_touch_actions;
-        touch_in.mouse_dx = g_touch_look_dx;
-        touch_in.mouse_dy = g_touch_look_dy;
+        touch_acts        = g_touch_actions;
+        touch_dx          = g_touch_look_dx;
+        touch_dy          = g_touch_look_dy;
         g_touch_look_dx   = 0.0f;
         g_touch_look_dy   = 0.0f;
         pthread_mutex_unlock(&g_bridge_lock);
@@ -287,14 +309,78 @@ int main(int argc, char *argv[])
             int32_t h = (new_vmode == OW_VMODE_ENHANCED) ? 720  : 480;
             (void)ow_game_set_visual_mode(game, new_vmode, w, h);
         }
-        if (touch_in.actions != 0u || touch_in.mouse_dx != 0.0f || touch_in.mouse_dy != 0.0f) {
-            ow_game_set_input(game, &touch_in);
+
+        /* Pump SDL3 events & merge Bluetooth/USB gamepad + keyboard with TouchOverlayView. */
+        if (android_input != NULL) {
+            ow_p3_pointer_state ptr;
+            ow_p3_gamepad_state pad;
+            ow_shell *sh = ow_game_shell(game);
+            int shell_active = (sh != NULL && ow_shell_is_active(sh));
+
+            if (!ow_input_pump_events(android_input)) {
+                ow_game_request_quit(game);
+                break;
+            }
+            ow_input_read_dik_state(android_input, merged.dik_keys);
+            merged.has_dik = 1;
+            if ((merged.dik_keys[OW_DIK_ESCAPE] & 0x80u) != 0u &&
+                (prev_dik[OW_DIK_ESCAPE] & 0x80u) == 0u) {
+                if (shell_active) {
+                    ow_shell_event sev;
+                    memset(&sev, 0, sizeof(sev));
+                    sev.type     = OW_SHELL_EVT_KEY_DOWN;
+                    sev.dik_code = OW_DIK_ESCAPE;
+                    (void)ow_shell_handle_event(sh, game, &sev);
+                } else {
+                    ow_game_request_quit(game);
+                }
+            }
+            if (shell_active) {
+                uint32_t k;
+                for (k = 1u; k < 256u; k++) {
+                    if (k == OW_DIK_ESCAPE) continue;
+                    if ((merged.dik_keys[k] & 0x80u) != 0u && (prev_dik[k] & 0x80u) == 0u) {
+                        ow_shell_event sev;
+                        memset(&sev, 0, sizeof(sev));
+                        sev.type     = OW_SHELL_EVT_KEY_DOWN;
+                        sev.dik_code = (uint8_t)k;
+                        (void)ow_shell_handle_event(sh, game, &sev);
+                    }
+                }
+            }
+            memcpy(prev_dik, merged.dik_keys, sizeof(prev_dik));
+
+            ow_input_read_pointer(android_input, &ptr);
+            merged.mouse_dx = (float)ptr.rel_x;
+            merged.mouse_dy = (float)ptr.rel_y;
+            if (ptr.buttons & 1u) merged.actions |= OW_SIM_ACT_FIRE_PRIMARY;
+            if (ptr.buttons & 2u) merged.actions |= OW_SIM_ACT_FIRE_SECONDARY;
+
+            ow_input_read_gamepad(android_input, &pad);
+            if (pad.half_axes[1] > 200u) merged.actions |= OW_SIM_ACT_FORWARD;
+            if (pad.half_axes[0] > 200u) merged.actions |= OW_SIM_ACT_BACK;
+            if (pad.half_axes[3] > 200u) merged.actions |= OW_SIM_ACT_STRAFE_RIGHT;
+            if (pad.half_axes[2] > 200u) merged.actions |= OW_SIM_ACT_STRAFE_LEFT;
+            if (pad.buttons & 1u)        merged.actions |= OW_SIM_ACT_JUMP;
+            if (pad.buttons & 2u)        merged.actions |= OW_SIM_ACT_FIRE_PRIMARY;
+            if (pad.buttons & 4u)        merged.actions |= OW_SIM_ACT_FIRE_SECONDARY;
+            if (pad.buttons & 8u)        merged.actions |= OW_SIM_ACT_GLIDER;
         }
+
+        merged.actions  |= touch_acts;
+        merged.mouse_dx += touch_dx;
+        merged.mouse_dy += touch_dy;
+
+        /* Always push merged state every frame so touch/button releases clear promptly. */
+        ow_game_set_input(game, &merged);
 
         (void)ow_game_step(game, OW_SIM_DEFAULT_DT_MS);
         ow_time_sleep_ns(16000000ULL);
     }
 
+    if (android_input != NULL) {
+        ow_input_destroy(android_input);
+    }
     ow_game_destroy(game);
     OW_LOGI("OpenOutwars Android exiting cleanly");
     return 0;

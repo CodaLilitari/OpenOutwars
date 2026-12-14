@@ -353,7 +353,7 @@ jobs:
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
-          NDK_VER="$(ls "$SDK_ROOT/ndk" | sort -V | tail -n 1)"
+          NDK_VER="$(ls "$SDK_ROOT/ndk" 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$NDK_VER" ]; then
             "$SDKMANAGER" --install "ndk;27.3.13750724"
             NDK_VER="27.3.13750724"
