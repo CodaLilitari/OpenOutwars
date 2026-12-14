@@ -6540,3 +6540,78 @@ Live: installs; motion loads are gameplay-gated.
       total hooks installed and zero new mission-active unresolved
       targets (`0x433F70` on both walks plus pre-existing `0x452244`
       from `mission.c:2763` three times on `player180-soft`).
+
+181. **Phase 2 closing batch: mission and player ticks, cheat dispatch
+    and unit stats** (`0x41EFD4` `action_cheat_dispatch`, `0x428980`
+    `player_body_control_tick`, `0x433F70` `mission_sim_tick`,
+    `0x452244` `unit_stats_init_by_type`, `0x46E974`
+    `player_local_actions_tick`, `0x47117C` `player_sim_tick`; 6 hooks,
+    `36,815B` inclusive).
+    - [mission.c](../src/hook/mission.c) implements all six closing
+      routines behind `ow_close181_globals` and `ow_close181_ops`
+      (`call_regs` via stack-neutral `ow_regs9_neutral`, `frame_dt_sec`,
+      `vcall08`, and `time_get_ms` reusing `game_load_text_tick()` with
+      zero new Win32 IATs):
+      - `unit_stats_init_by_type` (`0x452244`, stolen 9B): writes HP
+        (`+0x20`/`+0x22`), armor (`+0xC8`) and class/dispatch code
+        (`+0x148`) on `[0x71B878 + slot*4]` for all 36 unit type IDs
+        (`0x64..0x13C4`), leaving unknown IDs untouched.
+      - `action_cheat_dispatch` (`0x41EFD4`, stolen 5B): entry gate on
+        `0x4D94F8()==0 && [0x527B34]==0`, plays `snd_req=0x68` via
+        `0x4AE6B4`, caches `0x472714` in `0x647524`, locates the local
+        player (`+0x10!=0 && +0x00==0`), writes SP gate `0x455578` to
+        `F[0]`, dispatches all 33 cheat/debug actions (`0..32`) with
+        exact SP/MP/MP-host gates, call order (Case 14 `0x4740E4`
+        before `0x473988`/`0x47399C`; Case 16 pre-flip HUD + `F[16]=0`;
+        Case 28 `F[61..65]` clear + `0x4DC1B0`/`0x4DC328`; Case 30
+        `BIGBROTHER` distinct DGROUP ON/OFF strings `0x520A00..0x520AC6`
+        with `Hangman`/`Thrasher`/`Kirk`; Case 32 `0x7BA` on both
+        edges), and returns `0x4D94F8()`.
+      - `player_body_control_tick` (`0x428980`, stolen 5B): local action
+        polling (`0x26 -> body[0x46]`, `0x27 -> body[0x45]`) or reading
+        pre-populated remote `body` fields directly, walking/swimming/
+        jetpack/glider acceleration, pitch/turn/roll/strafe/stall recovery (preserving
+        the pitch mouse `9C - 9B` branch, dead remote glider flip, and
+        16-bit `cwde` stores), fall damage (`0x472728` `ret 12` /
+        `vcall08` `ret 4`), landing thud (`0x49`), flashlight (`0x56`),
+        sex-change key (`0x65`), bitwise underwater bubble check
+        `((int8_t)body[7] & ((rand()&7)==0)) != 0` spawning via
+        `0x431E0C`, shadow/CTF/thruster attachments, and integration
+        (`0x42B9D4`/`0x42BBCC`/`0x42F8E0`/`0x416434`).
+      - `player_local_actions_tick` (`0x46E974`, stolen 5B): shield and
+        cloak `<=0x12C` countdown warnings, weapon/satchel cycling
+        (`0x32..0x39`/`0x6F`), squad order menu (`0x5B`), aim & two-pass
+        target lock separated by `0x474CC0`, target box projection and
+        reticle update, quick-fire (`0x3A..0x3F`) and weapon/satchel
+        firing (`0x475418` `ret 8`, `0x475628` `ret 4`, `0x46720C`
+        `ret 4`), burn hazard (SP `vcall08` / MP `0x472728` `ret 12`),
+        death timers (`0x4612`/`0x4614`/`0x4610`, preserving `post==0x11`
+        double `rand()`), and the nine looping audio channels.
+      - `player_sim_tick` (`0x47117C`, stolen 5B): clamps `60/fps` via
+        `0x4CC544`, iterates all 8 player slots (`0x72365C`, stride
+        `0x48E4`), computes suit + glider (`+0x15E`) sensor signature
+        and double-`0x4CC53C` decay, drives MP respawn (`timeGetTime`
+        `>0x7D0`, `0x4732C0` `ret 4`), `p+0x290==0x18` gender frame
+        sound, skeleton init/step (`0x414D68`/`0x41580C`), wing fold,
+        pickup collection (`0x473B9C` reading `i16[pk+0x14]` vs
+        `0x46E13C` reading `i32[pk+0x14]`), remote `0x47247C` (`ret 4`),
+        bounds check (`0x470EA4`), and burn/HP clamp.
+      - `mission_sim_tick` (`0x433F70`, stolen 5B): per-frame cascade
+        (`0x46E01C`, `0x4A9888` float `ret 4`, `0x438B88`, `0x4235A0`,
+        `0x427D84`), camera/HUD/glider/MP-chat hotkeys (`0x49..0x4F`,
+        `0x58`, `0x63`, `0x64`, `0x30`, `0x55`, `0x57`), MP time/score/
+        LMS rules (preserving mode-4 `0x436E08` return discard and
+        5-arg `__cdecl` `0x4D9BB4` for `0x71F`), `0x47117C` + `0x4843FC`
+        + `0x411E78(p0+0x24, 1)`, `0x4E1AF8` with `{body+0x364,
+        body+0x368, 0}`, first/third/spectator/weaponcam cameras, and
+        the spatial audio listener tail (`0x4B5F08`..`0x4A2AEC`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for all six
+      entries (all `ret 0`), with stack-arg outbound calls routed
+      through `ow_regs9_neutral`. [Mission](../src/hook/test_mission.c)
+      offline tests cover all six routines (all 19 Watcom suites pass
+      with zero warnings). [Native comparisons](handoff.md#batch-181-comparisons)
+      matched all 120 live original-vs-replacement cases (`48` for
+      `0x41EFD4`, `40` for `0x452244`, `8` each for the four ticks) on
+      both Mik01 walks (`bad=0 diff=0`), with five entries active live
+      outside fixtures (`0x41EFD4` fixture-only), 964 total hooks
+      installed, and **0 unresolved targets during mission play**.

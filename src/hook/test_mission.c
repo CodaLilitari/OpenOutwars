@@ -358,6 +358,7 @@ static void mission177_cases(void);
 static void mission178_cases(void);
 static void mission179_cases(void);
 static void mission180_cases(void);
+static void mission181_cases(void);
 static void lt125_cases(void);
 static void pl126_cases(void);
 static void addr130_cases(void);
@@ -2386,6 +2387,7 @@ int main(int argc, char **argv)
     mission178_cases();
     mission179_cases();
     mission180_cases();
+    mission181_cases();
     lt125_cases();
     pl126_cases();
     addr130_cases();
@@ -15552,5 +15554,551 @@ static void mission180_cases(void)
         expect_i("p180 anim idle fidget voice 0x22",
                  pb[0x24C] == 0x19u && m180_count_va(0x487A10u) == 1 &&
                  m180_log_a0[m180_find_va(0x487A10u)] == 0x22, 1);
+    }
+}
+
+/* ============================================================================
+ * Batch 181 tests: 0x452244, 0x41EFD4, 0x428980, 0x46E974, 0x47117C, 0x433F70
+ * ============================================================================ */
+static uint32_t m181_va[256];
+static int32_t m181_eax[256], m181_edx[256], m181_ebx[256], m181_ecx[256];
+static int32_t m181_s0[256], m181_s1[256], m181_s2[256], m181_s4[256];
+static int m181_n;
+static int m181_vc_n;
+static int32_t m181_vc_a1, m181_vc_dmg, m181_vc_ht;
+
+static uint8_t m181_players[8 * 0x48E4];
+static uint8_t m181_world[0x4400];
+static uint8_t m181_pickup[0xA0];
+static uint8_t m181_target_actor[0x40];
+static uint8_t m181_proj_node[0x120];
+static uint8_t m181_cam_obj[0x120];
+static uint8_t m181_pobj[0x120];
+static int32_t m181_cam_pos[3];
+static int32_t m181_cam_mat[9];
+static uint8_t m181_net_mgr[0x40];
+static uint8_t m181_live_u[4][0x180];
+static uint8_t *m181_live_ptrs[4];
+
+static int32_t m181_d94f8_ret;
+static int32_t m181_net_active;
+static int32_t m181_net_host;
+static int32_t m181_net_mode;
+static int32_t m181_net_rule0;
+static int32_t m181_net_rule1;
+static int32_t m181_net_score_lim;
+static int32_t m181_net_time_lim;
+static int32_t m181_dt_ticks;
+static float m181_dt_sec;
+static uint32_t m181_time_ms;
+static int32_t m181_rand_val;
+static int32_t m181_rand_calls;
+static const char *m181_player_name;
+static int32_t m181_burn_ret;
+static int32_t m181_pickup_near;
+static int32_t m181_pickup_take_ret;
+static int32_t m181_target_scan_ret;
+static int32_t m181_target_val_ret;
+static int32_t m181_hud_flag_ret;
+static int32_t m181_fire_ret;
+static int32_t m181_action_down[128];
+static int32_t m181_action_edge[128];
+static int32_t m181_team_score[8];
+static int32_t m181_last_4e1af8[3];
+
+static void m181_reset(void)
+{
+    m181_n = 0;
+    m181_vc_n = 0;
+    m181_vc_a1 = m181_vc_dmg = m181_vc_ht = 0;
+    m181_rand_calls = 0;
+    memset(m181_last_4e1af8, 0, sizeof m181_last_4e1af8);
+}
+
+static int m181_count_va(uint32_t va)
+{
+    int i, c = 0;
+    for (i = 0; i < m181_n; i++)
+        if (m181_va[i] == va) c++;
+    return c;
+}
+
+static int m181_find_va(uint32_t va)
+{
+    int i;
+    for (i = 0; i < m181_n; i++)
+        if (m181_va[i] == va) return i;
+    return -1;
+}
+
+static float m181_frame_dt_sec(void)
+{
+    return m181_dt_sec;
+}
+
+static uint32_t m181_time_get_ms(void)
+{
+    return m181_time_ms;
+}
+
+static void m181_vcall08(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                         void *dir)
+{
+    (void)actor; (void)dir;
+    m181_vc_n++;
+    m181_vc_a1 = a1;
+    m181_vc_dmg = dmg;
+    m181_vc_ht = hit_type;
+}
+
+static int32_t m181_call_regs(uint32_t addr, ow_cb_args *a)
+{
+    if (m181_n < 256) {
+        m181_va[m181_n] = addr;
+        m181_eax[m181_n] = a->eax;
+        m181_edx[m181_n] = a->edx;
+        m181_ebx[m181_n] = a->ebx;
+        m181_ecx[m181_n] = a->ecx;
+        m181_s0[m181_n] = a->stack[0];
+        m181_s1[m181_n] = a->stack[1];
+        m181_s2[m181_n] = a->stack[2];
+        m181_s4[m181_n] = a->stack[4];
+        m181_n++;
+    }
+    switch (addr) {
+    case 0x4D94F8u: return m181_d94f8_ret;
+    case 0x472714u: return (int32_t)(uintptr_t)m181_players;
+    case 0x47271Cu: return (int32_t)(uintptr_t)(m181_players + (size_t)a->eax * 0x48E4u);
+    case 0x46E4C0u: return (int32_t)(uintptr_t)(m181_players + (size_t)a->eax * 0x48E4u + 0x44u);
+    case 0x4E1D00u: return (int32_t)(uintptr_t)m181_cam_pos;
+    case 0x4E1D20u: return (int32_t)(uintptr_t)m181_cam_mat;
+    case 0x4A8B10u: return (int32_t)(uintptr_t)m181_proj_node;
+    case 0x455578u: return m181_net_active;
+    case 0x4555D0u: return m181_net_host;
+    case 0x4556F8u: return m181_net_mode;
+    case 0x45576Cu: return m181_net_rule0;
+    case 0x455770u: return m181_net_rule1;
+    case 0x455774u:
+    case 0x455790u: return m181_net_score_lim;
+    case 0x455630u: return 1;
+    case 0x45577Cu: return m181_net_time_lim;
+    case 0x4555F0u: return 1;
+    case 0x4555DCu: return (int32_t)(uintptr_t)m181_player_name;
+    case 0x4843D4u: return (int32_t)(uintptr_t)m181_world;
+    case 0x4CC53Cu: return m181_dt_ticks;
+    case 0x4CC544u: return 30;
+    case 0x4C65D9u:
+    case 0x506B0Cu: m181_rand_calls++; return m181_rand_val;
+    case 0x4CDC84u:
+        if (a->eax >= 0 && a->eax < 128) return m181_action_edge[a->eax];
+        return 0;
+    case 0x4CDCF8u:
+        if (a->eax >= 0 && a->eax < 128) return m181_action_down[a->eax];
+        return 0;
+    case 0x4D9BB4u:
+        if (a->stack[2] != 0) {
+            char *dst = (char *)(uintptr_t)(uint32_t)a->stack[2];
+            dst[0] = 'S'; dst[1] = '\0';
+        }
+        return 1;
+    case 0x433A14u: return m181_burn_ret;
+    case 0x46E2B0u: return m181_pickup_near ? (int32_t)(uintptr_t)m181_pickup : 0;
+    case 0x473B9Cu: return m181_pickup_take_ret;
+    case 0x436554u: return m181_target_scan_ret;
+    case 0x44F21Cu: return m181_target_val_ret;
+    case 0x436740u: return (int32_t)(uintptr_t)m181_target_actor;
+    case 0x4371F4u: return m181_hud_flag_ret;
+    case 0x475418u:
+    case 0x475628u: return m181_fire_ret;
+    case 0x436E08u:
+        return (a->eax >= 0 && a->eax < 8) ? m181_team_score[a->eax] : 0;
+    case 0x4E1AF8u:
+        if (a->eax != 0) {
+            const int32_t *v = (const int32_t *)(uintptr_t)(uint32_t)a->eax;
+            m181_last_4e1af8[0] = v[0];
+            m181_last_4e1af8[1] = v[1];
+            m181_last_4e1af8[2] = v[2];
+        }
+        return 0;
+    case 0x439344u: return (int32_t)(uintptr_t)m181_proj_node;
+    case 0x4E182Cu: return (int32_t)(uintptr_t)m181_cam_obj;
+    case 0x4C650Cu: {
+        int32_t cur = a->eax, tgt = a->edx, step = a->ebx;
+        if (cur < tgt) return (cur + step > tgt) ? tgt : cur + step;
+        if (cur > tgt) return (cur - step < tgt) ? tgt : cur - step;
+        return cur;
+    }
+    default:
+        return 0;
+    }
+}
+
+static const ow_close181_ops m181_ops = {
+    m181_call_regs, m181_frame_dt_sec, m181_vcall08, m181_time_get_ms
+};
+
+static void mission181_cases(void)
+{
+    ow_close181_globals g;
+    int32_t action_gate = 0, cheat_flags[66], saved_sig = 0, lobby_open = 0;
+    uint8_t *players_ptr = m181_players;
+    uint8_t cam_latch[4];
+    int32_t hud_latch = 1, cheat31_latch = 1, cam_idx = 0, cam_mode = 0;
+    uint8_t hud_vis = 1u;
+    uint16_t glider_latch = 1u;
+    int32_t mp_timer_on = 0, mp_timer_val = 0, mp_done[8], mp_score[8];
+    uint32_t sound_obj = 0x1234u, voice_obj = 0x5678u;
+    uint8_t death_flag = 0u, fall_snd = 0u;
+    uint32_t respawn_t0 = 0u, respawn_now = 0u, respawn_dt = 0u;
+    int32_t sig_scale = 0, saved_suit = 0, order_ack = 0, order_sel = 0, order_latch = 1;
+    uint8_t snd_req[0x100], kbd_scr[0x60];
+    int32_t hud_tog_latch = 1, light_latch = 1, sex_latch = 1;
+    double d50 = 50.0, d001 = 0.01, d095 = 0.95;
+    uint8_t str_handle[8];
+    int i;
+
+    memset(&g, 0, sizeof g);
+    memset(cheat_flags, 0, sizeof cheat_flags);
+    memset(cam_latch, 0, sizeof cam_latch);
+    cam_latch[0] = 1u; cam_latch[1] = 1u;
+    memset(mp_done, 0, sizeof mp_done);
+    memset(mp_score, 0, sizeof mp_score);
+    memset(snd_req, 0, sizeof snd_req);
+    memset(kbd_scr, 0, sizeof kbd_scr);
+    memset(str_handle, 0, sizeof str_handle);
+    for (i = 0; i < 4; i++) {
+        memset(m181_live_u[i], 0, sizeof m181_live_u[i]);
+        m181_live_ptrs[i] = m181_live_u[i];
+    }
+
+    g.action_gate_527b34 = &action_gate;
+    g.cheat_flags_647418 = cheat_flags;
+    g.saved_sig_647520 = &saved_sig;
+    g.players_ptr_647524 = &players_ptr;
+    g.lobby_open_71f278 = &lobby_open;
+    g.net_mgr_71bed4 = m181_net_mgr;
+    g.str_handle_12b20f8 = str_handle;
+    g.str_gizmo_on_520a00 = "GIZMO_ON";
+    g.str_lynden_on_520a1f = "LYNDEN_ON";
+    g.str_jon_on_520a4d = "JON_ON";
+    g.str_gizmo_off_520a79 = "GIZMO_OFF";
+    g.str_lynden_off_520a98 = "LYNDEN_OFF";
+    g.str_jon_off_520ac6 = "JON_OFF";
+    g.cam_latch_527c3c = cam_latch;
+    g.hud_latch_527c38 = &hud_latch;
+    g.hud_vis_64b1d8 = &hud_vis;
+    g.glider_latch_527c34 = &glider_latch;
+    g.cheat31_latch_527c40 = &cheat31_latch;
+    g.cam_idx_64af3c = &cam_idx;
+    g.cam_mode_64af40 = &cam_mode;
+    g.mp_timer_on_64b5f8 = &mp_timer_on;
+    g.mp_timer_val_64b5f4 = &mp_timer_val;
+    g.mp_done_656d4c = mp_done;
+    g.mp_score_656d6c = mp_score;
+    g.sound_obj_a045a4 = &sound_obj;
+    g.wav_520d44 = "w0"; g.wav_520d60 = "w1"; g.wav_520d7c = "w2";
+    g.wav_520d98 = "w3"; g.wav_520db4 = "w4"; g.wav_520dd0 = "w5";
+    g.wav_520dec = "w6"; g.wav_520e08 = "w7"; g.wav_520e24 = "w8";
+    g.wav_520e40 = "w9"; g.wav_520e5c = "w10"; g.wav_520e78 = "w11";
+    g.wav_520e94 = "w12";
+    g.players_72365c = m181_players;
+    g.death_flag_723658 = &death_flag;
+    g.fall_snd_723659 = &fall_snd;
+    g.respawn_t0_748500 = &respawn_t0;
+    g.respawn_now_748504 = &respawn_now;
+    g.respawn_dt_7484fc = &respawn_dt;
+    g.sig_scale_748508 = &sig_scale;
+    g.saved_suit_748510 = &saved_suit;
+    g.order_ack_748514 = &order_ack;
+    g.order_sel_748518 = &order_sel;
+    g.order_latch_5292c0 = &order_latch;
+    g.msg_full_747f7c = "FULL";
+    g.msg_shield_747dfc = "SHLD";
+    g.msg_cloak_747d7c = "CLOK";
+    g.snd_req_fa265c = snd_req;
+    g.voice_obj_135638c = &voice_obj;
+    g.dbl_50_522074 = &d50;
+    g.dbl_001_52207c = &d001;
+    g.dbl_095_522084 = &d095;
+    g.hud_toggle_latch_527b40 = &hud_tog_latch;
+    g.light_latch_527b38 = &light_latch;
+    g.sex_latch_527b3c = &sex_latch;
+    g.str_sex_520c20 = "Snip,snip. OUCH! Sex Change!";
+    g.kbd_scratch_648898 = kbd_scr;
+    g.live_units_71b878 = m181_live_ptrs;
+
+    /* 181-1: unit_stats_init_by_type (0x452244) */
+    {
+        static const int32_t sample_ids[6] = {
+            0x0064, 0x03E8, 0x0456, 0x0474, 0x04BA, 0x13C4
+        };
+        static const uint16_t sample_hp[6] = { 50u, 20u, 15u, 240u, 25u, 105u };
+        static const uint16_t sample_arm[6] = { 2u, 2u, 0u, 10u, 2u, 8u };
+        static const uint16_t sample_code[6] = { 0x14u, 0x00u, 0x0Fu, 0x21u, 0x07u, 0x1Du };
+        int k;
+        for (k = 0; k < 6; k++) {
+            memset(m181_live_u[1], 0x5Au, sizeof m181_live_u[1]);
+            ow_unit_stats_init_by_type(1, sample_ids[k], m181_live_ptrs);
+            expect_i("c181 unit_stats sample",
+                     m172_t_rd16(m181_live_u[1], 0x20u) == sample_hp[k] &&
+                     m172_t_rd16(m181_live_u[1], 0x22u) == sample_hp[k] &&
+                     m172_t_rd16(m181_live_u[1], 0xC8u) == sample_arm[k] &&
+                     m172_t_rd16(m181_live_u[1], 0x148u) == sample_code[k], 1);
+        }
+        memset(m181_live_u[2], 0x33u, sizeof m181_live_u[2]);
+        ow_unit_stats_init_by_type(2, 0x0455, m181_live_ptrs);
+        ow_unit_stats_init_by_type(2, 0x13C5, m181_live_ptrs);
+        expect_i("c181 unit_stats unknown untouched",
+                 m172_t_rd16(m181_live_u[2], 0x20u) == 0x3333u &&
+                 m172_t_rd16(m181_live_u[2], 0x148u) == 0x3333u, 1);
+    }
+
+    /* 181-2: action_cheat_dispatch (0x41EFD4) */
+    {
+        int id;
+        memset(m181_players, 0, sizeof m181_players);
+        m181_players[3 * 0x48E4 + 0x10] = 1u; /* local slot = 3 */
+
+        /* Entry gate (0, 0) -> 0 without playing sound */
+        m181_d94f8_ret = 0; action_gate = 0; m181_reset();
+        expect_i("c181 cheat gate closed", ow_action_cheat_dispatch(1, &g, &m181_ops), 0);
+        expect_i("c181 cheat gate closed calls", m181_n, 1);
+
+        /* Out of range -1 and 33 */
+        m181_d94f8_ret = 1; action_gate = 0; m181_net_active = 0; m181_reset();
+        expect_i("c181 cheat oob -1", ow_action_cheat_dispatch(-1, &g, &m181_ops), 1);
+        expect_i("c181 cheat oob 33", ow_action_cheat_dispatch(33, &g, &m181_ops), 1);
+        expect_i("c181 cheat oob no hud", m181_count_va(0x4740E4u), 0);
+
+        /* Sweep all 33 IDs in SP with F[28]=1 and lobby=1, both ON and OFF */
+        action_gate = 1; m181_d94f8_ret = 0; m181_net_active = 0; m181_net_host = 1;
+        lobby_open = 1; m181_player_name = "Hangman";
+        memset(cheat_flags, 0, sizeof cheat_flags);
+        cheat_flags[28] = 1;
+        for (id = 0; id <= 32; id++) {
+            if (id == 28) continue;
+            m181_reset();
+            (void)ow_action_cheat_dispatch(id, &g, &m181_ops);
+            (void)ow_action_cheat_dispatch(id, &g, &m181_ops);
+        }
+        /* Specific Case 14 call order: 0x4740E4 before 0x473988/0x47399C */
+        cheat_flags[14] = 0; m181_reset();
+        (void)ow_action_cheat_dispatch(14, &g, &m181_ops);
+        expect_i("c181 cheat14 ON order",
+                 cheat_flags[14] == 1 && m181_find_va(0x4740E4u) >= 0 &&
+                 m181_find_va(0x473988u) > m181_find_va(0x4740E4u), 1);
+        m181_reset();
+        (void)ow_action_cheat_dispatch(14, &g, &m181_ops);
+        expect_i("c181 cheat14 OFF order",
+                 cheat_flags[14] == 0 && m181_find_va(0x47399Cu) > m181_find_va(0x4740E4u), 1);
+
+        /* Case 16 SNIPSNIP flips +0x46 after HUD and resets F[16]=0 */
+        m181_players[3 * 0x48E4 + 0x46] = 0u;
+        m181_reset();
+        (void)ow_action_cheat_dispatch(16, &g, &m181_ops);
+        expect_i("c181 cheat16 flip+clear",
+                 m181_players[3 * 0x48E4 + 0x46] == 1u && cheat_flags[16] == 0 &&
+                 m181_eax[m181_find_va(0x4740E4u)] ==
+                 (int32_t)(uintptr_t)(m181_players + 3 * 0x48E4), 1);
+
+        /* Case 28 DASBAK POWER ON/OFF in MP lobby: F[61..65] cleared + 0x4DC1B0 + 0x4DC328 */
+        m181_net_active = 1; m181_net_host = 1; m181_d94f8_ret = 0;
+        action_gate = 1; lobby_open = 1; cheat_flags[28] = 0;
+        m181_reset();
+        (void)ow_action_cheat_dispatch(28, &g, &m181_ops);
+        expect_i("c181 cheat28 MP ON",
+                 cheat_flags[28] == 1 && m181_count_va(0x4DC1B0u) == 1 &&
+                 m181_count_va(0x4DC328u) == 1 &&
+                 m181_ebx[m181_find_va(0x4DC328u)] == 1, 1);
+        for (i = 61; i < 66; i++) cheat_flags[i] = 9;
+        m181_reset();
+        (void)ow_action_cheat_dispatch(28, &g, &m181_ops);
+        expect_i("c181 cheat28 MP OFF clears F[61..65]",
+                 cheat_flags[28] == 0 && cheat_flags[61] == 0 && cheat_flags[65] == 0 &&
+                 m181_ebx[m181_find_va(0x4DC328u)] == 0, 1);
+
+        /* Case 30 BIGBROTHER ON/OFF string pointers & NULL name safety */
+        cheat_flags[28] = 1; cheat_flags[30] = 0;
+        m181_player_name = "Thrasher"; m181_reset();
+        (void)ow_action_cheat_dispatch(30, &g, &m181_ops);
+        expect_i("c181 cheat30 ON Thrasher",
+                 cheat_flags[30] == 1 && m181_count_va(0x4740E4u) == 1 &&
+                 m181_edx[m181_find_va(0x4740E4u)] == (int32_t)(uintptr_t)g.str_lynden_on_520a1f, 1);
+        m181_player_name = "Kirk"; m181_reset();
+        (void)ow_action_cheat_dispatch(30, &g, &m181_ops);
+        expect_i("c181 cheat30 OFF Kirk",
+                 cheat_flags[30] == 0 && m181_count_va(0x4740E4u) == 1 &&
+                 m181_edx[m181_find_va(0x4740E4u)] == (int32_t)(uintptr_t)g.str_jon_off_520ac6, 1);
+        m181_player_name = NULL; m181_reset();
+        (void)ow_action_cheat_dispatch(30, &g, &m181_ops);
+        expect_i("c181 cheat30 NULL safe", m181_count_va(0x4740E4u), 0);
+
+        /* Case 32 DEREK7 ON/OFF loads 0x7BA */
+        cheat_flags[32] = 0; m181_reset();
+        (void)ow_action_cheat_dispatch(32, &g, &m181_ops);
+        expect_i("c181 cheat32 ON",
+                 cheat_flags[32] == 1 && m181_s1[m181_find_va(0x4D9BB4u)] == 0x7BA, 1);
+    }
+
+    /* 181-3: player_body_control_tick (0x428980) */
+    {
+        uint8_t *p = m181_players;
+        uint8_t *body = p + 0x44u;
+        memset(m181_players, 0, sizeof m181_players);
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        memset(kbd_scr, 0, sizeof kbd_scr);
+        m181_dt_ticks = 1; m181_dt_sec = 0.04f; m181_net_active = 0;
+        p[0x10] = 1u; /* local: p+0x00 == 0 */
+        body[0x23] = 1u; /* on ground */
+        m172_t_wr32(body, 0xD0u, 0x4B0u); /* max fall speed -> max_d=31 */
+        body[0x39] = 12u; /* fall damage */
+        body[0x07] = 1u; /* underwater bit 0 set */
+        m181_action_down[0x26] = 1; /* -> body[0x46] */
+        m181_action_down[0x27] = 1; /* -> body[0x45] */
+        m181_rand_val = 0; /* (rand() & 7) == 0 -> underwater bubble */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 body walk+fall+bubble+phys",
+                 body[0x46] == 1u && body[0x45] == 1u &&
+                 m181_vc_n == 1 && m181_vc_a1 == 0x64 &&
+                 m181_count_va(0x42B9D4u) == 1 && m181_count_va(0x42BBCCu) == 1 &&
+                 m181_count_va(0x42F8E0u) == 1 && m181_count_va(0x416434u) == 1 &&
+                 m181_count_va(0x431E0Cu) == 1, 1);
+
+        /* Bitwise bubble quirk: body[7]=2 does NOT trigger bubble */
+        body[0x07] = 2u; body[0x39] = 0u;
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 body underwater bit0 quirk", m181_count_va(0x431E0Cu), 0);
+    }
+
+    /* 181-4: player_local_actions_tick (0x46E974) */
+    {
+        uint8_t *p = m181_players;
+        memset(m181_players, 0, sizeof m181_players);
+        memset(m181_pobj, 0, sizeof m181_pobj);
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        p[0x10] = 1u;
+        m172_t_wr32(p, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
+        m172_t_wr32(p, 0x4624u, 0x12Du); /* shield powerup crosses <= 0x12C */
+        m172_t_wr16(p, 0x45F8u, 0x20u); /* alive HP */
+        p[0x55D] = 2u; /* 2 weapons */
+        p[0x55C] = 0u; /* selected slot 0 -> cycled to 1 by 0x32 */
+        m172_t_wr32(p, 0x40Cu + 0x38u, 3u); /* weapon slot 1 id 3 -> 0x475418 */
+        p[0x74] = 1u; /* trigger firing */
+        m181_action_edge[0x32] = 1; /* weapon cycle 0 -> 1 */
+        m181_fire_ret = 1; m181_net_active = 1; m181_net_mode = 0;
+        m181_target_scan_ret = 1; m181_target_val_ret = 1;
+        m181_burn_ret = 0; m181_dt_ticks = 2;
+        m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 local_actions lock+fire+net",
+                 p[0x55C] == 1u &&
+                 m181_count_va(0x474CC0u) == 1 &&
+                 m181_count_va(0x475418u) >= 1 &&
+                 m181_count_va(0x46720Cu) >= 1, 1);
+
+        /* Death timer 0x4610: post==0x11 calls rand() twice */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        p[0x74] = 0u;
+        m172_t_wr16(p, 0x45F8u, 0u);
+        p[0x44u + 0x32u] = 1u; /* dead */
+        p[0x292u] = 0x11u; /* posture 0x11 */
+        death_flag = 1u;
+        m172_t_wr16(p, 0x4610u, 0x1EAu);
+        m181_net_active = 0; m181_dt_ticks = 1; m181_reset();
+        ow_player_local_actions_tick(0, 1, &g, &m181_ops);
+        expect_i("c181 local_actions post 0x11 2x rand",
+                 m181_rand_calls >= 2 && death_flag == 0u, 1);
+    }
+
+    /* 181-5: player_sim_tick (0x47117C) */
+    {
+        uint8_t *p0 = m181_players;
+        uint8_t *p1 = m181_players + 0x48E4;
+        memset(m181_players, 0, sizeof m181_players);
+        memset(m181_pobj, 0, sizeof m181_pobj);
+        memset(m181_pickup, 0, sizeof m181_pickup);
+        p0[0x10] = 1u; /* local slot 0 */
+        m172_t_wr32(p0, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
+        p0[0x290] = 0x18u; /* gender frame sound */
+        p0[0x291] = 0x05u; /* prev != 0x18 */
+        p0[0x49] = 1u; /* glider active (+0x15E sig) */
+        m172_t_wr16(p0, 0x45F8u, 50u);
+        m172_t_wr16(p0, 0x45F2u, 1000u); /* high sig -> double 0x4CC53C decay */
+        m172_t_wr32(m181_pickup, 0x14u, 0x00020007u); /* i16=7, i32=0x20007 */
+        p1[0x10] = 1u;
+        m172_t_wr32(p1, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
+        m172_t_wr32(p1, 0x00u, 1u); /* remote slot 1 */
+        m172_t_wr16(p1, 0x45F8u, 50u);
+        m181_dt_ticks = 2; m181_net_active = 1; m181_pickup_near = 1;
+        m181_pickup_take_ret = 1;
+        m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        {
+            int idx_3b9c = m181_find_va(0x473B9Cu);
+            int idx_e13c = m181_find_va(0x46E13Cu);
+            int idx_247c = m181_find_va(0x47247Cu);
+            expect_i("c181 player_sim pickup i16/i32 + remote 0x47247C",
+                     idx_3b9c >= 0 && m181_edx[idx_3b9c] == 7 &&
+                     idx_e13c >= 0 && m181_eax[idx_e13c] == 0x00020007 &&
+                     idx_247c >= 0 && m181_s0[idx_247c] == 1 &&
+                     m181_count_va(0x4CC53Cu) >= 2 &&
+                     m181_count_va(0x428980u) == 2 &&
+                     m181_count_va(0x46E974u) == 1, 1);
+        }
+    }
+
+    /* 181-6: mission_sim_tick (0x433F70) */
+    {
+        uint8_t *p0 = m181_players;
+        uint8_t *body = p0 + 0x44u;
+        memset(m181_players, 0, sizeof m181_players);
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        p0[0x10] = 1u;
+        m172_t_wr32(body, 0x364u, 111u);
+        m172_t_wr32(body, 0x368u, 222u);
+        cam_idx = 0; cam_mode = 0;
+        m181_dt_ticks = 2; m181_dt_sec = 0.05f;
+        m181_net_active = 1; m181_net_mode = 4; m181_net_score_lim = 10;
+        mp_timer_on = 0; m181_team_score[0] = 15;
+        m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 mission_sim cascade + 4843FC + 4E1AF8 look + mode4 discard",
+                 m181_count_va(0x46E01Cu) == 1 &&
+                 m181_count_va(0x4A9888u) == 1 &&
+                 m181_count_va(0x438B88u) == 1 &&
+                 m181_count_va(0x4235A0u) == 1 &&
+                 m181_count_va(0x427D84u) == 1 &&
+                 m181_count_va(0x47117Cu) == 1 &&
+                 m181_count_va(0x4843FCu) == 1 &&
+                 m181_count_va(0x411E78u) == 1 &&
+                 m181_count_va(0x436E08u) >= 1 &&
+                 m181_count_va(0x47AC6Cu) == 0 &&
+                 m181_last_4e1af8[0] == 111 && m181_last_4e1af8[1] == 222 &&
+                 m181_last_4e1af8[2] == 0 &&
+                 m181_count_va(0x4B5F08u) == 1 &&
+                 m181_count_va(0x4A2AECu) == 1, 1);
+
+        /* Mode 3 adds 0x436E08 -> >= 10 -> triggers 5-arg 0x4D9BB4(0x71F, lim=10) */
+        m181_net_mode = 3;
+        m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        {
+            int idx_lim = -1;
+            for (i = 0; i < m181_n; i++) {
+                if (m181_va[i] == 0x4D9BB4u && m181_s1[i] == 0x71F) {
+                    idx_lim = i;
+                    break;
+                }
+            }
+            expect_i("c181 mission_sim mode3 score limit 5-arg 0x4D9BB4",
+                     m181_count_va(0x47AC6Cu) == 1 && idx_lim >= 0 &&
+                     m181_s4[idx_lim] == 10, 1);
+        }
     }
 }

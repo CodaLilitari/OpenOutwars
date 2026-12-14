@@ -702,6 +702,12 @@
         extern ow_world_query_scale_get_win32 : proc
         extern ow_player_slide_response_win32 : proc
         extern ow_player_anim_posture_step_win32 : proc
+        extern ow_action_cheat_dispatch_win32 : proc
+        extern ow_player_body_control_tick_win32 : proc
+        extern ow_mission_sim_tick_win32 : proc
+        extern ow_unit_stats_init_by_type_win32 : proc
+        extern ow_player_local_actions_tick_win32 : proc
+        extern ow_player_sim_tick_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4944,6 +4950,12 @@ ow_hook_part_collide_world_ endp
         reg_thunk ow_hook_world_query_scale_get_, ow_world_query_scale_get_win32
         reg_thunk ow_hook_player_slide_response_, ow_player_slide_response_win32
         reg_thunk ow_hook_player_anim_posture_step_, ow_player_anim_posture_step_win32
+        reg_thunk ow_hook_action_cheat_dispatch_, ow_action_cheat_dispatch_win32
+        reg_thunk ow_hook_player_body_control_tick_, ow_player_body_control_tick_win32
+        reg_thunk ow_hook_mission_sim_tick_, ow_mission_sim_tick_win32
+        reg_thunk ow_hook_unit_stats_init_by_type_, ow_unit_stats_init_by_type_win32
+        reg_thunk ow_hook_player_local_actions_tick_, ow_player_local_actions_tick_win32
+        reg_thunk ow_hook_player_sim_tick_, ow_player_sim_tick_win32
 
         public ow_hook_auto_target_scan_
 ow_hook_auto_target_scan_ proc near

@@ -16,13 +16,19 @@ The GOG [symbol map](../symbols/outwars_gog_1.00.csv) and its Ghidra importer co
 
 The trial comparison classifies 246 changed functions. The runtime routines identify Watcom C/C++ 11.0. The retail CD executable hashes, exact Watcom patch level and historical compiler flags are still wanted. [Trial comparison](trial-vs-retail.md#code) · [Binary notes](binary-notes.md)
 
-## Phase 2: hook-and-replace runtime (in progress)
+## Phase 2: hook-and-replace runtime (mission-play milestone complete)
 
 The 32-bit `dinput.dll` loads C replacements into the original game. Small assembly thunks bridge Watcom's register calling convention. Platform-independent cores are intended for reuse in the standalone build. The [replacement ledger](replacements.md) records addresses, behavior and test evidence.
 
-The [symbol map](../symbols/outwars_gog_1.00.csv) marks 746 of 787 functions as reimplemented through batch 170. Use the [dependency inventory](handoff.md#phase-2-dependencies) to track original calls, callbacks and functions folded into callers. Before closing Phase 2, account for retained runtime services and confirm which game paths still depend on original code. The map alone cannot measure completion.
+The [symbol map](../symbols/outwars_gog_1.00.csv) marks 993 of 1,034 functions as reimplemented through [batch 181](handoff.md#phase-2-closing-batch-mission-and-player-ticks-cheat-dispatch-and-unit-stats). With 964 hooks installed on native Windows (`OW_SHADOW=0`, `OW_CD_FINDER=gog`), both software and dgVoodoo2 Direct3D Mik01 walks won cleanly with **0 unresolved targets during mission play** (`Checked 1017 targets, 142 unresolved observed, 0 during play`; see [measured dependencies after batch 181](handoff.md#measured-dependencies-after-batch-181)).
 
-[Batch 170](handoff.md#briefing-controls-and-landing) covers ten UI entries. All 19 Watcom suites passed. The instrumented DLL matched the original in 160 UI comparisons per walk. Eight entries also ran outside the comparisons. Both rendering modes reached victory with the expected opening position. The [first Direct3D walk](handoff.md#landing-measurements) won but missed that position. Keep the timing evidence and the exact check together.
+The Phase 2 closure boundary is explicitly accounted for from measured traces:
+
+- **Mission-play active (431 distinct targets):** 423 installed C replacements, 4 QMixer audio backend routines (`0x4D0BAC`, `0x4D1448`, `0x4D1870`, `0x4D1AA8`, whose callers already run in C — forming the clean Phase 3 SDL3 audio boundary), 3 Watcom CRT helpers (`0x4EE38A` `sprintf`, `0x4F4AC0` `malloc`, `0x4F4BAF` `free`), 1 retained GOG CD stub (`0x4CE89C` `cd_find_drive_by_label`), and **0 unresolved**.
+- **Outside mission play:** 142 observed unresolved targets (130 pre-mission load/init only, 7 post-mission teardown only, 5 pre+post only), 3 pre-mission CRT helpers (`fgetc`, `ungetc`, `operator_new`), 4 observed Win32 import thunks, and 209 unobserved static entries (multiplayer, rare/cheat and error paths).
+- **Still open for Phase 3 and interactive verification:** physical input, Direct3D whole-frame image parity, audible QMixer/SDL3 audio playback, and live two-player multiplayer sessions.
+
+[Batch 181](handoff.md#batch-181-comparisons) replaced the final six mission/player routines (`36,815B`), matching 120 live original-vs-replacement comparisons per walk (`48` for `action_cheat_dispatch` covering all 33 action IDs, `40` for `unit_stats_init_by_type` covering all 36 unit types, and `8` each for the four top-level ticks) with all 19 Watcom suites passing and zero warnings. Earlier milestones through [batch 170](handoff.md#briefing-controls-and-landing) and batches 171–180 (UI, mission loaders, menus/viewports, world FX, HUD, audio/music, physics/world queries, units/AI, projectiles and player helpers) are recorded in [docs/handoff.md](handoff.md) and [docs/replacements.md](replacements.md).
 
 [Batch 169](handoff.md#match-settings-and-opening-motion) matched 1,152 controlled calls to local settings and slot routines. The mode reader also ran in both Mik01 walks. [Opening motion](handoff.md#vertical-motion-in-the-opening) now has per-step evidence through frame 51. The other 17 settings entries still need multiplayer observation.
 

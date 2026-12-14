@@ -23,6 +23,7 @@ from check_phase2_calls import (
     UNITS178_ENTRIES, UNITS178_FIXTURE_ONLY, check_units178,
     PROJ179_ENTRIES, PROJ179_FIXTURE_ONLY, check_proj179,
     PLAYER180_ENTRIES, PLAYER180_FIXTURE_ONLY, check_player180,
+    CLOSE181_ENTRIES, CLOSE181_CASES, CLOSE181_FIXTURE_ONLY, check_close181,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -473,6 +474,41 @@ class Player180Checks(unittest.TestCase):
             check_player180("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_player180(self.source, {}, self.rows, {})
+
+
+class Close181Checks(unittest.TestCase):
+    source = "run181(0); run181(1); CLOSE181 CLOSETEST181 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in CLOSE181_ENTRIES.items()}
+        self.rows = [
+            f"CLOSE181 {a:06X} original={CLOSE181_CASES[a]} installed={CLOSE181_CASES[a]} "
+            f"calls={CLOSE181_CASES[a]} live={int(a not in CLOSE181_FIXTURE_ONLY)} errors=0000"
+            for a in CLOSE181_ENTRIES
+        ] + ["CLOSETEST181 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_close181("", {}, [], {}))
+        self.assertIn(f"{sum(CLOSE181_CASES.values())} cases, "
+                      f"{len(CLOSE181_ENTRIES) - len(CLOSE181_FIXTURE_ONLY)} entries",
+                      check_close181(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_close181(self.source, self.hooks, self.rows, {0x433F70: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=48", "original=47"), ("installed=40", "installed=39"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_close181(self.source, self.hooks,
+                               [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_close181(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_close181("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_close181(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):

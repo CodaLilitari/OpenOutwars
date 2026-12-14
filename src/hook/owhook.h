@@ -6609,4 +6609,102 @@ void ow_player_slide_response(const uint8_t *p, const int32_t *nrm,
 void ow_player_anim_posture_step(uint8_t *p, const ow_player_globals *g,
                                  const ow_player_ops *ops);
 
+/* batch 181: Phase 2 closing batch — 0x41EFD4 action_cheat_dispatch,
+ * 0x452244 unit_stats_init_by_type, and the 4 top-level gameplay/player
+ * tick orchestrators (0x433F70, 0x47117C, 0x46E974, 0x428980). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t addr, ow_cb_args *a);
+    float (*frame_dt_sec)(void);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    uint32_t (*time_get_ms)(void);
+} ow_close181_ops;
+
+typedef struct {
+    /* 0x41EFD4 action_cheat_dispatch */
+    const int32_t *action_gate_527b34;  /* 0x527B34 */
+    int32_t *cheat_flags_647418;        /* 0x647418 (66 dwords: F[0..65]) */
+    int32_t *saved_sig_647520;          /* 0x647520 */
+    uint8_t **players_ptr_647524;       /* 0x647524 */
+    const int32_t *lobby_open_71f278;   /* 0x71F278 */
+    void *net_mgr_71bed4;               /* 0x71BED4 */
+    void *str_handle_12b20f8;           /* 0x12B20F8 */
+    const char *str_gizmo_on_520a00;    /* 0x520A00 */
+    const char *str_lynden_on_520a1f;   /* 0x520A1F */
+    const char *str_jon_on_520a4d;      /* 0x520A4D */
+    const char *str_gizmo_off_520a79;   /* 0x520A79 */
+    const char *str_lynden_off_520a98;  /* 0x520A98 */
+    const char *str_jon_off_520ac6;     /* 0x520AC6 */
+    /* 0x433F70 mission_sim_tick */
+    uint8_t *cam_latch_527c3c;          /* 0x527C3C */
+    int32_t *hud_latch_527c38;          /* 0x527C38 */
+    uint8_t *hud_vis_64b1d8;            /* 0x64B1D8 */
+    uint16_t *glider_latch_527c34;      /* 0x527C34 */
+    int32_t *cheat31_latch_527c40;      /* 0x527C40 */
+    int32_t *cam_idx_64af3c;            /* 0x64AF3C */
+    int32_t *cam_mode_64af40;           /* 0x64AF40 */
+    const int32_t *mp_timer_on_64b5f8;  /* 0x64B5F8 */
+    int32_t *mp_timer_val_64b5f4;       /* 0x64B5F4 */
+    int32_t *mp_done_656d4c;            /* 0x656D4C (8 dwords) */
+    int32_t *mp_score_656d6c;           /* 0x656D6C (8 dwords) */
+    const uint32_t *sound_obj_a045a4;   /* 0xA045A4 */
+    const char *wav_520d44;             /* 0x520D44 */
+    const char *wav_520d60;             /* 0x520D60 */
+    const char *wav_520d7c;             /* 0x520D7C */
+    const char *wav_520d98;             /* 0x520D98 */
+    const char *wav_520db4;             /* 0x520DB4 */
+    const char *wav_520dd0;             /* 0x520DD0 */
+    const char *wav_520dec;             /* 0x520DEC */
+    const char *wav_520e08;             /* 0x520E08 */
+    const char *wav_520e24;             /* 0x520E24 */
+    const char *wav_520e40;             /* 0x520E40 */
+    const char *wav_520e5c;             /* 0x520E5C */
+    const char *wav_520e78;             /* 0x520E78 */
+    const char *wav_520e94;             /* 0x520E94 */
+    /* 0x47117C player_sim_tick & 0x46E974 player_local_actions_tick */
+    uint8_t *players_72365c;            /* 0x72365C (8 x 0x48E4) */
+    uint8_t *death_flag_723658;         /* 0x723658 */
+    uint8_t *fall_snd_723659;           /* 0x723659 */
+    uint32_t *respawn_t0_748500;        /* 0x748500 */
+    uint32_t *respawn_now_748504;       /* 0x748504 */
+    uint32_t *respawn_dt_7484fc;        /* 0x7484FC */
+    int32_t *sig_scale_748508;          /* 0x748508 */
+    int32_t *saved_suit_748510;         /* 0x748510 */
+    int32_t *order_ack_748514;          /* 0x748514 */
+    const int32_t *order_sel_748518;    /* 0x748518 */
+    int32_t *order_latch_5292c0;        /* 0x5292C0 */
+    const char *msg_full_747f7c;        /* 0x747F7C */
+    const char *msg_shield_747dfc;      /* 0x747DFC */
+    const char *msg_cloak_747d7c;       /* 0x747D7C */
+    uint8_t *snd_req_fa265c;            /* 0xFA265C (+0xD4 = 0xFA2730) */
+    const uint32_t *voice_obj_135638c;  /* 0x135638C */
+    const double *dbl_50_522074;        /* 0x522074 (50.0) */
+    const double *dbl_001_52207c;       /* 0x52207C (0.01) */
+    const double *dbl_095_522084;       /* 0x522084 (0.95) */
+    /* 0x428980 player_body_control_tick */
+    int32_t *hud_toggle_latch_527b40;   /* 0x527B40 */
+    int32_t *light_latch_527b38;        /* 0x527B38 */
+    int32_t *sex_latch_527b3c;          /* 0x527B3C */
+    const char *str_sex_520c20;         /* 0x520C20 */
+    uint8_t *kbd_scratch_648898;        /* 0x648898..0x6488DF */
+    /* 0x452244 unit_stats_init_by_type */
+    uint8_t *const *live_units_71b878;  /* 0x71B878 */
+} ow_close181_globals;
+
+int32_t ow_action_cheat_dispatch(int32_t action_id,
+                                 const ow_close181_globals *g,
+                                 const ow_close181_ops *ops);
+void ow_player_body_control_tick(uint8_t *body, int16_t slot,
+                                 const ow_close181_globals *g,
+                                 const ow_close181_ops *ops);
+void ow_mission_sim_tick(const ow_close181_globals *g,
+                         const ow_close181_ops *ops);
+void ow_unit_stats_init_by_type(int32_t slot, int32_t type_id,
+                                uint8_t *const *live_units_71b878);
+void ow_player_local_actions_tick(int32_t slot, int32_t dt_ticks,
+                                  const ow_close181_globals *g,
+                                  const ow_close181_ops *ops);
+void ow_player_sim_tick(const ow_close181_globals *g,
+                        const ow_close181_ops *ops);
+
 #endif /* OWHOOK_H */

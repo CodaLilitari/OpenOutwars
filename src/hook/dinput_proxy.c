@@ -814,6 +814,12 @@ extern void ow_hook_world_point_query(void);
 extern void ow_hook_world_query_scale_get(void);
 extern void ow_hook_player_slide_response(void);
 extern void ow_hook_player_anim_posture_step(void);
+extern void ow_hook_action_cheat_dispatch(void);
+extern void ow_hook_player_body_control_tick(void);
+extern void ow_hook_mission_sim_tick(void);
+extern void ow_hook_unit_stats_init_by_type(void);
+extern void ow_hook_player_local_actions_tick(void);
+extern void ow_hook_player_sim_tick(void);
 extern int32_t ow_hook_listbox_load_file(uint8_t *record, const char *path);
 extern void ow_hook_hud_broadcast_text(int32_t param);
 extern void ow_hook_stat_add_436764(int32_t index, int32_t value);
@@ -13431,6 +13437,137 @@ void __watcall ow_player_anim_posture_step_win32(uint8_t *p)
     ow_player_anim_posture_step(p, &g, &ow_game_player180_ops);
 }
 
+/* batch 181: Phase 2 closing batch (6 hooks). */
+static uint32_t game_time_get_ms_181(void)
+{
+    return (uint32_t)game_load_text_tick();
+}
+
+static const ow_close181_ops ow_game_close181_ops = {
+    game_tu_call_regs, game_frame_dt_sec_180,
+    game_u178_vcall08, game_time_get_ms_181
+};
+
+static void game_close181_globals(ow_close181_globals *g)
+{
+    g->action_gate_527b34 = (const int32_t *)va(ow_exe_base, 0x00527B34u);
+    g->cheat_flags_647418 = (int32_t *)va(ow_exe_base, 0x00647418u);
+    g->saved_sig_647520 = (int32_t *)va(ow_exe_base, 0x00647520u);
+    g->players_ptr_647524 = (uint8_t **)va(ow_exe_base, 0x00647524u);
+    g->lobby_open_71f278 = (const int32_t *)va(ow_exe_base, 0x0071F278u);
+    g->net_mgr_71bed4 = (void *)va(ow_exe_base, 0x0071BED4u);
+    g->str_handle_12b20f8 = (void *)va(ow_exe_base, 0x012B20F8u);
+    g->str_gizmo_on_520a00 = (const char *)va(ow_exe_base, 0x00520A00u);
+    g->str_lynden_on_520a1f = (const char *)va(ow_exe_base, 0x00520A1Fu);
+    g->str_jon_on_520a4d = (const char *)va(ow_exe_base, 0x00520A4Du);
+    g->str_gizmo_off_520a79 = (const char *)va(ow_exe_base, 0x00520A79u);
+    g->str_lynden_off_520a98 = (const char *)va(ow_exe_base, 0x00520A98u);
+    g->str_jon_off_520ac6 = (const char *)va(ow_exe_base, 0x00520AC6u);
+    g->cam_latch_527c3c = (uint8_t *)va(ow_exe_base, 0x00527C3Cu);
+    g->hud_latch_527c38 = (int32_t *)va(ow_exe_base, 0x00527C38u);
+    g->hud_vis_64b1d8 = (uint8_t *)va(ow_exe_base, 0x0064B1D8u);
+    g->glider_latch_527c34 = (uint16_t *)va(ow_exe_base, 0x00527C34u);
+    g->cheat31_latch_527c40 = (int32_t *)va(ow_exe_base, 0x00527C40u);
+    g->cam_idx_64af3c = (int32_t *)va(ow_exe_base, 0x0064AF3Cu);
+    g->cam_mode_64af40 = (int32_t *)va(ow_exe_base, 0x0064AF40u);
+    g->mp_timer_on_64b5f8 = (const int32_t *)va(ow_exe_base, 0x0064B5F8u);
+    g->mp_timer_val_64b5f4 = (int32_t *)va(ow_exe_base, 0x0064B5F4u);
+    g->mp_done_656d4c = (int32_t *)va(ow_exe_base, 0x00656D4Cu);
+    g->mp_score_656d6c = (int32_t *)va(ow_exe_base, 0x00656D6Cu);
+    g->sound_obj_a045a4 = (const uint32_t *)va(ow_exe_base, 0x00A045A4u);
+    g->wav_520d44 = (const char *)va(ow_exe_base, 0x00520D44u);
+    g->wav_520d60 = (const char *)va(ow_exe_base, 0x00520D60u);
+    g->wav_520d7c = (const char *)va(ow_exe_base, 0x00520D7Cu);
+    g->wav_520d98 = (const char *)va(ow_exe_base, 0x00520D98u);
+    g->wav_520db4 = (const char *)va(ow_exe_base, 0x00520DB4u);
+    g->wav_520dd0 = (const char *)va(ow_exe_base, 0x00520DD0u);
+    g->wav_520dec = (const char *)va(ow_exe_base, 0x00520DECu);
+    g->wav_520e08 = (const char *)va(ow_exe_base, 0x00520E08u);
+    g->wav_520e24 = (const char *)va(ow_exe_base, 0x00520E24u);
+    g->wav_520e40 = (const char *)va(ow_exe_base, 0x00520E40u);
+    g->wav_520e5c = (const char *)va(ow_exe_base, 0x00520E5Cu);
+    g->wav_520e78 = (const char *)va(ow_exe_base, 0x00520E78u);
+    g->wav_520e94 = (const char *)va(ow_exe_base, 0x00520E94u);
+    g->players_72365c = (uint8_t *)va(ow_exe_base, 0x0072365Cu);
+    g->death_flag_723658 = (uint8_t *)va(ow_exe_base, 0x00723658u);
+    g->fall_snd_723659 = (uint8_t *)va(ow_exe_base, 0x00723659u);
+    g->respawn_t0_748500 = (uint32_t *)va(ow_exe_base, 0x00748500u);
+    g->respawn_now_748504 = (uint32_t *)va(ow_exe_base, 0x00748504u);
+    g->respawn_dt_7484fc = (uint32_t *)va(ow_exe_base, 0x007484FCu);
+    g->sig_scale_748508 = (int32_t *)va(ow_exe_base, 0x00748508u);
+    g->saved_suit_748510 = (int32_t *)va(ow_exe_base, 0x00748510u);
+    g->order_ack_748514 = (int32_t *)va(ow_exe_base, 0x00748514u);
+    g->order_sel_748518 = (const int32_t *)va(ow_exe_base, 0x00748518u);
+    g->order_latch_5292c0 = (int32_t *)va(ow_exe_base, 0x005292C0u);
+    g->msg_full_747f7c = (const char *)va(ow_exe_base, 0x00747F7Cu);
+    g->msg_shield_747dfc = (const char *)va(ow_exe_base, 0x00747DFCu);
+    g->msg_cloak_747d7c = (const char *)va(ow_exe_base, 0x00747D7Cu);
+    g->snd_req_fa265c = (uint8_t *)va(ow_exe_base, 0x00FA265Cu);
+    g->voice_obj_135638c = (const uint32_t *)va(ow_exe_base, 0x0135638Cu);
+    g->dbl_50_522074 = (const double *)va(ow_exe_base, 0x00522074u);
+    g->dbl_001_52207c = (const double *)va(ow_exe_base, 0x0052207Cu);
+    g->dbl_095_522084 = (const double *)va(ow_exe_base, 0x00522084u);
+    g->hud_toggle_latch_527b40 = (int32_t *)va(ow_exe_base, 0x00527B40u);
+    g->light_latch_527b38 = (int32_t *)va(ow_exe_base, 0x00527B38u);
+    g->sex_latch_527b3c = (int32_t *)va(ow_exe_base, 0x00527B3Cu);
+    g->str_sex_520c20 = (const char *)va(ow_exe_base, 0x00520C20u);
+    g->kbd_scratch_648898 = (uint8_t *)va(ow_exe_base, 0x00648898u);
+    g->live_units_71b878 = (uint8_t *const *)va(ow_exe_base, 0x0071B878u);
+}
+
+int32_t __watcall ow_action_cheat_dispatch_win32(int32_t action_id);
+#pragma aux ow_action_cheat_dispatch_win32 "*"
+int32_t __watcall ow_action_cheat_dispatch_win32(int32_t action_id)
+{
+    ow_close181_globals g;
+    game_close181_globals(&g);
+    return ow_action_cheat_dispatch(action_id, &g, &ow_game_close181_ops);
+}
+
+void __watcall ow_player_body_control_tick_win32(uint8_t *body, int32_t slot);
+#pragma aux ow_player_body_control_tick_win32 "*"
+void __watcall ow_player_body_control_tick_win32(uint8_t *body, int32_t slot)
+{
+    ow_close181_globals g;
+    game_close181_globals(&g);
+    ow_player_body_control_tick(body, (int16_t)slot, &g, &ow_game_close181_ops);
+}
+
+void __watcall ow_mission_sim_tick_win32(void);
+#pragma aux ow_mission_sim_tick_win32 "*"
+void __watcall ow_mission_sim_tick_win32(void)
+{
+    ow_close181_globals g;
+    game_close181_globals(&g);
+    ow_mission_sim_tick(&g, &ow_game_close181_ops);
+}
+
+void __watcall ow_unit_stats_init_by_type_win32(int32_t slot, int32_t type_id);
+#pragma aux ow_unit_stats_init_by_type_win32 "*"
+void __watcall ow_unit_stats_init_by_type_win32(int32_t slot, int32_t type_id)
+{
+    ow_unit_stats_init_by_type(slot, type_id,
+                               (uint8_t *const *)va(ow_exe_base, 0x0071B878u));
+}
+
+void __watcall ow_player_local_actions_tick_win32(int32_t slot, int32_t dt_ticks);
+#pragma aux ow_player_local_actions_tick_win32 "*"
+void __watcall ow_player_local_actions_tick_win32(int32_t slot, int32_t dt_ticks)
+{
+    ow_close181_globals g;
+    game_close181_globals(&g);
+    ow_player_local_actions_tick(slot, dt_ticks, &g, &ow_game_close181_ops);
+}
+
+void __watcall ow_player_sim_tick_win32(void);
+#pragma aux ow_player_sim_tick_win32 "*"
+void __watcall ow_player_sim_tick_win32(void)
+{
+    ow_close181_globals g;
+    game_close181_globals(&g);
+    ow_player_sim_tick(&g, &ow_game_close181_ops);
+}
+
 /* batch 125: sine helper + lightning sweep */
 int32_t __watcall ow_sin_4c51c4_win32(int32_t angle);
 #pragma aux ow_sin_4c51c4_win32 "*"
@@ -17261,6 +17398,18 @@ static void install_hooks(ow_handle base)
              (const void *)ow_hook_world_point_query, NULL, "world_point_query"},
             {0x00505A1Cu, {0x52, 0x89, 0xC2, 0x30, 0xC0}, 5, -1,
              (const void *)ow_hook_input_dev_any_pressed, NULL, "input_dev_any_pressed"},
+            {0x0041EFD4u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_action_cheat_dispatch, NULL, "action_cheat_dispatch"},
+            {0x00428980u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_player_body_control_tick, NULL, "player_body_control_tick"},
+            {0x00433F70u, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_mission_sim_tick, NULL, "mission_sim_tick"},
+            {0x00452244u, {0x53, 0x89, 0xD3, 0x81, 0xFA, 0x56, 0x04, 0x00, 0x00}, 9, -1,
+             (const void *)ow_hook_unit_stats_init_by_type, NULL, "unit_stats_init_by_type"},
+            {0x0046E974u, {0x53, 0x51, 0x56, 0x57, 0x55}, 5, -1,
+             (const void *)ow_hook_player_local_actions_tick, NULL, "player_local_actions_tick"},
+            {0x0047117Cu, {0x53, 0x51, 0x52, 0x56, 0x57}, 5, -1,
+             (const void *)ow_hook_player_sim_tick, NULL, "player_sim_tick"},
         };
         size_t i;
         for (i = 0; i < sizeof ff_hooks / sizeof ff_hooks[0]; i++) {

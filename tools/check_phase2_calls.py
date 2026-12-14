@@ -1733,6 +1733,65 @@ def check_player180(source, hooks, lines, counts):
             f"{active} entries reached outside fixtures")
 
 
+CLOSE181_ENTRIES = {
+    0x41EFD4: "action_cheat_dispatch",
+    0x428980: "player_body_control_tick",
+    0x433F70: "mission_sim_tick",
+    0x452244: "unit_stats_init_by_type",
+    0x46E974: "player_local_actions_tick",
+    0x47117C: "player_sim_tick",
+}
+
+CLOSE181_CASES = {
+    0x41EFD4: 48,
+    0x428980: 8,
+    0x433F70: 8,
+    0x452244: 40,
+    0x46E974: 8,
+    0x47117C: 8,
+}
+
+CLOSE181_FIXTURE_ONLY = frozenset({
+    0x41EFD4,  # action_cheat_dispatch: cheat key sequences unused on Mik01 walk
+})
+
+
+def check_close181(source, hooks, lines, counts):
+    """Compare batch 181 closing mission/player/cheat fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("CLOSE181 ", "CLOSETEST181 "))]
+    if (not rows and CLOSE181_ENTRIES.keys().isdisjoint(hooks)
+            and "run181(" not in source and "CLOSE181 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in CLOSE181_ENTRIES.items()),
+            "Missing or mislabeled batch 181 hook")
+    require(all(token in source for token in ("run181(0);", "run181(1);",
+                                              "CLOSE181 ", "CLOSETEST181 ")),
+            "Missing batch 181 comparison driver")
+    require(len(rows) == len(CLOSE181_ENTRIES) + 1
+            and rows[-1] == "CLOSETEST181 bad=0 diff=0",
+            "Missing or different batch 181 comparison")
+    active = 0
+    total_cases = 0
+    for addr in CLOSE181_ENTRIES:
+        ncases = CLOSE181_CASES[addr]
+        total_cases += ncases
+        record = one(rows, f"CLOSE181 {addr:06X} ")
+        match = re.fullmatch(
+            rf"CLOSE181 [0-9A-F]{{6}} original={ncases} installed={ncases} calls={ncases} "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 181 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 181 hook missed adapter calls at {addr:06X}")
+        if addr not in CLOSE181_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 181 calls at {addr:06X}")
+        active += live > 0
+    return (f"Close181 matched {total_cases} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1923,6 +1982,10 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if player180 is not None:
             require(proj179 is not None, "Missing batch 179 driver for batch 180 build")
             result.append(player180)
+        close181 = check_close181(source, hooks, lines, counts)
+        if close181 is not None:
+            require(player180 is not None, "Missing batch 180 driver for batch 181 build")
+            result.append(close181)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))
