@@ -1,0 +1,3 @@
+-keep class org.libsdl.app.** { *; }
+-keep class org.openoutwars.app.** { *; }
+-dontwarn org.libsdl.app.**
