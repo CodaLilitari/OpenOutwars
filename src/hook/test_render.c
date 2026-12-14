@@ -6321,6 +6321,942 @@ static void sprite157_cases(void)
     expect_f("fourth V", v[3][4], -16384);
 }
 
+static int fh171_seq, fh171_dc, fh171_len;
+static uint8_t fh171_disp[16];
+
+static int32_t fh171_strlen(const char *s)
+{
+    expect_i("fh171 strlen after getdc", fh171_seq, 1);
+    fh171_seq = 2;
+    fh171_len = (int)strlen(s);
+    return fh171_len;
+}
+
+static int32_t fh171_extent(int32_t hdc, const char *s, int32_t len, int32_t *sz)
+{
+    expect_i("fh171 extent after strlen", fh171_seq, 2);
+    expect_i("fh171 extent hdc", hdc, 0x4321);
+    expect_i("fh171 extent len", len, fh171_len);
+    expect_i("fh171 extent str", strcmp(s, "Resume") == 0, 1);
+    fh171_seq = 3;
+    sz[0] = 88;
+    sz[1] = 17;
+    return 1;
+}
+
+static int32_t fh171_call(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4EFA68u) {
+        expect_i("fh171 getdc first", fh171_seq, 0);
+        expect_i("fh171 getdc disp", a->eax, (int32_t)(uintptr_t)fh171_disp);
+        expect_i("fh171 getdc ebx", a->ebx, 0);
+        *(int32_t *)(uintptr_t)a->edx = 0x4321;
+        fh171_seq = 1;
+        return 0;
+    }
+    if (va == 0x4EFA7Cu) {
+        expect_i("fh171 reldc last", fh171_seq, 3);
+        expect_i("fh171 reldc disp", a->eax, (int32_t)(uintptr_t)fh171_disp);
+        expect_i("fh171 reldc hdc", a->edx, 0x4321);
+        fh171_dc = a->edx;
+        fh171_seq = 4;
+        return 0;
+    }
+    expect_i("fh171 unexpected va", (int32_t)va, 0);
+    return 0;
+}
+
+static void disp171_cases(void)
+{
+    static const ow_font_height_ops ops = { fh171_strlen, fh171_extent, fh171_call };
+    int32_t cnt = 7;
+    expect_i("mode_count 171", ow_display_mode_count(&cnt), 7);
+    cnt = 0;
+    expect_i("mode_count 171 zero", ow_display_mode_count(&cnt), 0);
+    fh171_seq = 0;
+    fh171_dc = 0;
+    expect_i("fh171 height", ow_font_text_height(fh171_disp, "Resume", &ops), 17);
+    expect_i("fh171 full seq", fh171_seq, 4);
+    expect_i("fh171 released dc", fh171_dc, 0x4321);
+}
+
+/* Batch 172: text_draw (0x4ECE34) and pure view getters (0x4E0610, 0x4E0630,
+ * 0x4E06D4, 0x4E1C8C). */
+static int td172_getdc_n, td172_reldc_n, td172_font_n, td172_sel_n, td172_out_n;
+static int32_t td172_font_arg, td172_reldc_ebx;
+static uint32_t td172_slot_val, td172_sel_args[4], td172_bk_cols[4], td172_fg_cols[4];
+static int32_t td172_bk_modes[4], td172_out_x[4], td172_out_y[4], td172_out_len[4];
+static int td172_font_null;
+
+static int32_t td172_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (va == 0x4EFA68u) {
+        int32_t *out = (int32_t *)(uintptr_t)(uint32_t)a->edx;
+        *out = 0x5555;
+        td172_getdc_n++;
+        return 0;
+    }
+    if (va == 0x48D85Cu) {
+        td172_font_n++;
+        td172_font_arg = a->eax;
+        return td172_font_null ? 0 : (int32_t)(uintptr_t)&td172_slot_val;
+    }
+    if (va == 0x4EFA7Cu) {
+        td172_reldc_n++;
+        td172_reldc_ebx = a->ebx;
+        return 0;
+    }
+    return 0;
+}
+
+static int32_t td172_strlen(const char *s)
+{
+    return (int32_t)strlen(s);
+}
+
+static uint32_t td172_select(int32_t hdc, uint32_t obj)
+{
+    (void)hdc;
+    if (td172_sel_n < 4)
+        td172_sel_args[td172_sel_n] = obj;
+    td172_sel_n++;
+    return 0x99990000u + (uint32_t)td172_sel_n;
+}
+
+static uint32_t td172_set_bk(int32_t hdc, uint32_t col)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_bk_cols[td172_out_n] = col;
+    return 0;
+}
+
+static uint32_t td172_set_fg(int32_t hdc, uint32_t col)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_fg_cols[td172_out_n] = col;
+    return 0;
+}
+
+static int32_t td172_set_mode(int32_t hdc, int32_t mode)
+{
+    (void)hdc;
+    if (td172_out_n < 4)
+        td172_bk_modes[td172_out_n] = mode;
+    return 0;
+}
+
+static int32_t td172_text_out(int32_t hdc, int32_t x, int32_t y,
+                              const char *text, int32_t len)
+{
+    (void)hdc;
+    (void)text;
+    if (td172_out_n < 4) {
+        td172_out_x[td172_out_n] = x;
+        td172_out_y[td172_out_n] = y;
+        td172_out_len[td172_out_n] = len;
+    }
+    td172_out_n++;
+    return td172_out_n == 1 ? 7 : 13;
+}
+
+static const ow_text_draw_ops td172_ops = {
+    td172_call_regs, td172_strlen, td172_select, td172_set_bk,
+    td172_set_fg, td172_set_mode, td172_text_out
+};
+
+static void td172_reset(void)
+{
+    td172_getdc_n = td172_reldc_n = td172_font_n = td172_sel_n = td172_out_n = 0;
+    td172_font_arg = 0;
+    td172_reldc_ebx = -1;
+    td172_font_null = 0;
+    memset(td172_sel_args, 0, sizeof td172_sel_args);
+    memset(td172_bk_cols, 0, sizeof td172_bk_cols);
+    memset(td172_fg_cols, 0, sizeof td172_fg_cols);
+    memset(td172_bk_modes, 0, sizeof td172_bk_modes);
+}
+
+static void disp172_cases(void)
+{
+    uint8_t disp[16];
+    uint8_t style[0x50];
+    uint8_t views[3 * 0x94];
+    int32_t slots[4];
+    int32_t w = 0, h = 0, cx = 0, cy = 0;
+    uint32_t v;
+
+    memset(disp, 0, sizeof disp);
+    memset(style, 0, sizeof style);
+    style[0x00] = 10; style[0x04] = 20; style[0x08] = 30;
+    style[0x0C] = 1;  style[0x10] = 2;  style[0x14] = 3;
+    style[0x18] = 40; style[0x1C] = 50; style[0x20] = 60;
+    v = 2u; memcpy(style + 0x24, &v, 4);
+    v = 1u; memcpy(style + 0x38, &v, 4);
+    v = 3u; memcpy(style + 0x3C, &v, 4);
+    v = 0xABCDu; memcpy(style + 0x40, &v, 4);
+
+    /* Case 1: font_id == -1 with shadow enabled */
+    td172_reset();
+    expect_i("td172 shadow ret",
+             ow_text_draw(disp, style, "Hello", 100, 200, -1, &td172_ops), 13);
+    expect_i("td172 getdc", td172_getdc_n, 1);
+    expect_i("td172 reldc", td172_reldc_n, 1);
+    expect_i("td172 reldc ebx 0", td172_reldc_ebx, 0);
+    expect_i("td172 font_id -1 no lookup", td172_font_n, 0);
+    expect_i("td172 sel count", td172_sel_n, 2);
+    expect_i("td172 sel inline font", (int32_t)td172_sel_args[0], 0xABCD);
+    expect_i("td172 sel restore", (int32_t)td172_sel_args[1], (int32_t)0x99990001u);
+    expect_i("td172 out count", td172_out_n, 2);
+    expect_i("td172 shadow x", td172_out_x[0], 103);
+    expect_i("td172 shadow y", td172_out_y[0], 203);
+    expect_i("td172 shadow fg", (int32_t)td172_fg_cols[0], 40 | (50 << 8) | (60 << 16));
+    expect_i("td172 shadow bk", (int32_t)td172_bk_cols[0], 1 | (2 << 8) | (3 << 16));
+    expect_i("td172 main x", td172_out_x[1], 100);
+    expect_i("td172 main y", td172_out_y[1], 200);
+    expect_i("td172 main len", td172_out_len[1], 5);
+    expect_i("td172 main fg", (int32_t)td172_fg_cols[1], 10 | (20 << 8) | (30 << 16));
+    expect_i("td172 main bkmode", td172_bk_modes[1], 2);
+
+    /* Case 2: shadow off, font_id = 0x1FE (sign-extends low byte -> -2) */
+    v = 0u; memcpy(style + 0x38, &v, 4);
+    td172_reset();
+    td172_slot_val = 0xCAFEu;
+    expect_i("td172 noshadow ret",
+             ow_text_draw(disp, style, "Hi", 10, 20, 0x1FE, &td172_ops), 7);
+    expect_i("td172 font lookup count", td172_font_n, 1);
+    expect_i("td172 font lookup sext", td172_font_arg, -2);
+    expect_i("td172 sel lookup font", (int32_t)td172_sel_args[0], 0xCAFE);
+    expect_i("td172 noshadow out count", td172_out_n, 1);
+
+    /* Case 3: NULL font slot skips SelectObject */
+    td172_reset();
+    td172_font_null = 1;
+    expect_i("td172 null slot ret",
+             ow_text_draw(disp, style, "Z", 5, 6, 2, &td172_ops), 7);
+    expect_i("td172 null slot sel 0", td172_sel_n, 0);
+    expect_i("td172 null slot out 1", td172_out_n, 1);
+
+    /* Pure view getters: 0x4E0610, 0x4E0630, 0x4E06D4, 0x4E1C8C */
+    memset(views, 0, sizeof views);
+    slots[0] = 2;
+    slots[1] = 1;
+    slots[2] = 0;
+    {
+        int32_t sx2 = 512, sy2 = 384, w2 = 640, h2 = 480;
+        int32_t vw2 = 640, vh2 = 480, ox2 = 10, oy2 = 20;
+        int32_t sx1 = 320, sy1 = 240, vw1 = -7, vh1 = -9, ox1 = 100, oy1 = 200;
+        memcpy(views + 2 * 0x94 + 0x00, &sx2, 4);
+        memcpy(views + 2 * 0x94 + 0x04, &sy2, 4);
+        memcpy(views + 2 * 0x94 + 0x08, &w2, 4);
+        memcpy(views + 2 * 0x94 + 0x0C, &h2, 4);
+        memcpy(views + 2 * 0x94 + 0x10, &vw2, 4);
+        memcpy(views + 2 * 0x94 + 0x14, &vh2, 4);
+        memcpy(views + 2 * 0x94 + 0x18, &ox2, 4);
+        memcpy(views + 2 * 0x94 + 0x1C, &oy2, 4);
+
+        memcpy(views + 1 * 0x94 + 0x00, &sx1, 4);
+        memcpy(views + 1 * 0x94 + 0x04, &sy1, 4);
+        memcpy(views + 1 * 0x94 + 0x10, &vw1, 4);
+        memcpy(views + 1 * 0x94 + 0x14, &vh1, 4);
+        memcpy(views + 1 * 0x94 + 0x18, &ox1, 4);
+        memcpy(views + 1 * 0x94 + 0x1C, &oy1, 4);
+    }
+    expect_i("view172 scale_x[0]", ow_view_scale_x(0, slots, views), 512);
+    expect_i("view172 scale_y[0]", ow_view_scale_y(0, slots, views), 384);
+    expect_i("view172 scale_x[1]", ow_view_scale_x(1, slots, views), 320);
+    expect_i("view172 scale_y[1]", ow_view_scale_y(1, slots, views), 240);
+    ow_view_dimensions(&w, &h, slots, views);
+    expect_i("view172 dim w", w, 640);
+    expect_i("view172 dim h", h, 480);
+    ow_view_center(0, &cx, &cy, slots, views);
+    expect_i("view172 center0 x", cx, 330);
+    expect_i("view172 center0 y", cy, 260);
+    ow_view_center(1, &cx, &cy, slots, views);
+    expect_i("view172 center1 neg odd x", cx, 97);
+    expect_i("view172 center1 neg odd y", cy, 196);
+}
+
+/* Batch 173: view_scale_set_4c576c, view_center_set_4c56b0,
+ * view_frustum_init_4e0d04, view_zoom_4e11b0, view_setup_4e1498,
+ * view_transform_4e1750. */
+static int32_t v173_d3d;
+static int v173_n;
+static uint32_t v173_vas[48];
+static ow_cb_args v173_args[48];
+static uint8_t v173_node[0x120];
+static uint8_t v173_alloc_buf[2][0x120];
+static int v173_alloc_i;
+static int32_t v173_s6_va;
+static int32_t v173_s6_idx;
+static int32_t v173_s6_vals[6];
+static ow_view_frustum_globals v173_fg_active;
+static int v173_run_frustum_in_s6;
+
+static void v173_reset(void)
+{
+    v173_n = 0;
+    v173_alloc_i = 0;
+    v173_s6_va = 0;
+    v173_s6_idx = -1;
+    v173_run_frustum_in_s6 = 0;
+    memset(v173_vas, 0, sizeof v173_vas);
+    memset(v173_args, 0, sizeof v173_args);
+    memset(v173_node, 0, sizeof v173_node);
+    memset(v173_alloc_buf, 0, sizeof v173_alloc_buf);
+}
+
+static int32_t v173_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (v173_n < 48) {
+        v173_vas[v173_n] = va;
+        v173_args[v173_n] = *a;
+    }
+    v173_n++;
+    if (va == 0x4E729Cu)
+        return v173_d3d;
+    if (va == 0x4F9B24u)
+        return 77;
+    if (va == 0x4CC988u)
+        return (int32_t)(uintptr_t)v173_alloc_buf[v173_alloc_i++ & 1];
+    if (va == 0x4CC834u)
+        return (int32_t)(uintptr_t)v173_node;
+    if (va == 0x4C6684u) {
+        const int32_t *v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)a->ebx;
+        out[0] = v[0] + 10;
+        out[1] = v[1] + 20;
+        out[2] = v[2] + 30;
+        return 0;
+    }
+    if (va == 0x4C66F8u) {
+        const int32_t *v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out = (int32_t *)(uintptr_t)a->ebx;
+        out[0] = v[0] * 2;
+        out[1] = v[1] * 2;
+        out[2] = v[2] * 2;
+        return 0;
+    }
+    if (va == 0x4C5AA0u) {
+        int32_t *out = (int32_t *)(uintptr_t)a->edx;
+        int k;
+        for (k = 0; k < 9; k++)
+            out[k] = 100 + k;
+        return 0;
+    }
+    return 0;
+}
+
+static int32_t v173_call_s6(uint32_t va, int32_t idx, const int32_t vals[6])
+{
+    v173_s6_va = (int32_t)va;
+    v173_s6_idx = idx;
+    memcpy(v173_s6_vals, vals, sizeof v173_s6_vals);
+    if (v173_run_frustum_in_s6 && va == 0x4E0D04u)
+        return ow_view_frustum_init_4e0d04(idx, vals, &v173_fg_active);
+    return 0;
+}
+
+static const ow_render_ops v173_rops = { v173_call_regs };
+static const ow_view_setup_4e1498_ops v173_sops = { v173_call_regs, v173_call_s6 };
+
+static int32_t v173_f2i(float f)
+{
+    int32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+static int32_t v173_rd32(const uint8_t *p, size_t off)
+{
+    int32_t v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static void v173_wr32(uint8_t *p, size_t off, int32_t v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static void disp173_cases(void)
+{
+    /* 1. view_scale_set_4c576c (0x4C576C) & view_center_set_4c56b0 (0x4C56B0) */
+    {
+        int32_t ix = 0, iy = 0;
+        float fx = 0.0f, fy = 0.0f;
+        ow_view_proj_set_globals g;
+        g.ix = &ix; g.iy = &iy; g.fx = &fx; g.fy = &fy;
+
+        v173_d3d = 0;
+        v173_reset();
+        ow_view_scale_set_4c576c(319, 240, &g, &v173_rops);
+        expect_i("v173 scale sw ix", ix, 319);
+        expect_i("v173 scale sw iy", iy, 240);
+        expect_i("v173 scale sw fx", fx == 10207.5f, 1);
+        expect_i("v173 scale sw fy", fy == 7679.5f, 1);
+
+        v173_d3d = 1;
+        ow_view_scale_set_4c576c(319, 240, &g, &v173_rops);
+        expect_i("v173 scale d3d fx", fx == 319.0f, 1);
+        expect_i("v173 scale d3d fy", fy == 240.0f, 1);
+
+        v173_d3d = 0;
+        ow_view_center_set_4c56b0(320, 240, &g, &v173_rops);
+        expect_i("v173 center sw ix", ix, 336);
+        expect_i("v173 center sw iy", iy, 256);
+        expect_i("v173 center sw fx", fx == 10752.0f, 1);
+        expect_i("v173 center sw fy", fy == 8192.0f, 1);
+
+        v173_d3d = 1;
+        ow_view_center_set_4c56b0(320, 240, &g, &v173_rops);
+        expect_i("v173 center d3d ix", ix, 320);
+        expect_i("v173 center d3d iy", iy, 240);
+        expect_i("v173 center d3d fx", fx == 320.0f, 1);
+        expect_i("v173 center d3d fy", fy == 240.0f, 1);
+    }
+
+    /* 2. view_frustum_init_4e0d04 (0x4E0D04) golden 640x480 FOV-70 vector */
+    {
+        int32_t W = 640, H = 480;
+        uint8_t views[2 * 0x94];
+        float trig_f[6];
+        int32_t trig_q12[4];
+        ow_view_frustum_globals fg;
+        int32_t args6[6];
+        int32_t ret;
+
+        memset(views, 0, sizeof views);
+        memset(trig_f, 0, sizeof trig_f);
+        memset(trig_q12, 0, sizeof trig_q12);
+        fg.disp_w = &W; fg.disp_h = &H; fg.views = views;
+        fg.trig_f = trig_f; fg.trig_q12 = trig_q12;
+        args6[0] = v173_f2i(0.0f);
+        args6[1] = v173_f2i(0.0f);
+        args6[2] = v173_f2i(1.0f);
+        args6[3] = v173_f2i(1.0f);
+        args6[4] = 70;
+        args6[5] = 0;
+
+        ret = ow_view_frustum_init_4e0d04(0, args6, &fg);
+        expect_i("v173 frust ret c_v", ret, 3633);
+        expect_i("v173 frust d84", v173_rd32(views, 0x18), 640);
+        expect_i("v173 frust d88", v173_rd32(views, 0x1C), 480);
+        expect_i("v173 frust d8c", v173_rd32(views, 0x20), 0);
+        expect_i("v173 frust d90", v173_rd32(views, 0x24), 0);
+        expect_i("v173 frust d74", v173_rd32(views, 0x08), 319);
+        expect_i("v173 frust d78", v173_rd32(views, 0x0C), 240);
+        expect_i("v173 frust d70", v173_rd32(views, 0x04), 55);
+        expect_i("v173 frust da4", v173_rd32(views, 0x38), 5849);
+        expect_i("v173 frust da8", v173_rd32(views, 0x3C), 4095);
+        expect_i("v173 frust dac", v173_rd32(views, 0x40), 7868);
+        expect_i("v173 frust c_h", trig_q12[0], 3355);
+        expect_i("v173 frust s_h", trig_q12[1], 2349);
+        expect_i("v173 frust c_v", trig_q12[2], 3633);
+        expect_i("v173 frust s_v", trig_q12[3], 1891);
+        expect_i("v173 frust A00", v173_rd32(views, 0x44), -3355);
+        expect_i("v173 frust A01", v173_rd32(views, 0x48), 2349);
+        expect_i("v173 frust A10", v173_rd32(views, 0x50), 3355);
+        expect_i("v173 frust A21", v173_rd32(views, 0x60), 4095);
+        expect_i("v173 frust B01", v173_rd32(views, 0x6C), 1891);
+        expect_i("v173 frust B02", v173_rd32(views, 0x70), -3633);
+        expect_i("v173 frust B12", v173_rd32(views, 0x7C), 3633);
+        expect_i("v173 frust B21", v173_rd32(views, 0x84), -4095);
+
+        /* Non-zero pad & sub-rect on slot 1 */
+        v173_wr32(views + 0x94, 0x8C, -40);
+        v173_wr32(views + 0x94, 0x90, -30);
+        args6[0] = v173_f2i(0.25f);
+        args6[1] = v173_f2i(0.25f);
+        args6[2] = v173_f2i(0.5f);
+        args6[3] = v173_f2i(0.5f);
+        args6[4] = 90;
+        (void)ow_view_frustum_init_4e0d04(1, args6, &fg);
+        expect_i("v173 sub d84", v173_rd32(views + 0x94, 0x18), 240);
+        expect_i("v173 sub d88", v173_rd32(views + 0x94, 0x1C), 180);
+        expect_i("v173 sub d8c", v173_rd32(views + 0x94, 0x20), 200);
+        expect_i("v173 sub d90", v173_rd32(views + 0x94, 0x24), 150);
+        expect_i("v173 sub d74", v173_rd32(views + 0x94, 0x08), 159);
+        expect_i("v173 sub d78", v173_rd32(views + 0x94, 0x0C), 90);
+    }
+
+    /* 3. view_zoom_4e11b0 (0x4E11B0) golden delta=-45 + clamps */
+    {
+        int32_t W = 640, H = 480;
+        uint8_t views[2 * 0x94];
+        ow_view_zoom_globals zg;
+        int32_t ret;
+
+        memset(views, 0, sizeof views);
+        v173_wr32(views, 0x28, v173_f2i(0.0f));
+        v173_wr32(views, 0x2C, v173_f2i(0.0f));
+        v173_wr32(views, 0x30, v173_f2i(1.0f));
+        v173_wr32(views, 0x34, v173_f2i(1.0f));
+        zg.disp_w = &W; zg.disp_h = &H; zg.views = views;
+
+        v173_reset();
+        ret = ow_view_zoom_4e11b0(0, -45, &zg, &v173_rops);
+        expect_i("v173 zoom ret", ret, 77);
+        expect_i("v173 zoom px", v173_rd32(views, 0x8C), -40);
+        expect_i("v173 zoom py", v173_rd32(views, 0x90), -30);
+        expect_i("v173 zoom d84", v173_rd32(views, 0x18), 560);
+        expect_i("v173 zoom d88", v173_rd32(views, 0x1C), 420);
+        expect_i("v173 zoom d8c", v173_rd32(views, 0x20), 40);
+        expect_i("v173 zoom d90", v173_rd32(views, 0x24), 30);
+        expect_i("v173 zoom d74", v173_rd32(views, 0x08), 280);
+        expect_i("v173 zoom d78", v173_rd32(views, 0x0C), 210);
+        expect_u("v173 zoom sw va", v173_vas[0], 0x4F9B24u);
+        expect_i("v173 zoom sw right", v173_args[0].stack[0], 599);
+        expect_i("v173 zoom sw top", v173_args[0].stack[1], 30);
+        expect_i("v173 zoom sw bot", v173_args[0].stack[2], 449);
+
+        /* Positive delta clamps px to 0; extreme negative clamps 2*px+W>=100 */
+        (void)ow_view_zoom_4e11b0(0, 25, &zg, &v173_rops);
+        expect_i("v173 zoom pos px", v173_rd32(views, 0x8C), 0);
+        expect_i("v173 zoom pos d84", v173_rd32(views, 0x18), 640);
+        (void)ow_view_zoom_4e11b0(0, -500, &zg, &v173_rops);
+        expect_i("v173 zoom min px", v173_rd32(views, 0x8C), -264);
+        expect_i("v173 zoom min d84", v173_rd32(views, 0x18), 112);
+    }
+
+    /* 4. view_setup_4e1498 (0x4E1498) guard, alloc, transposed matrices */
+    {
+        int32_t max_i = 0, W = 640, H = 480;
+        uint8_t views[2 * 0x94];
+        float trig_f[6];
+        int32_t trig_q12[4];
+        int32_t slots[2] = { -1, -1 };
+        uint8_t *root = NULL;
+        uint8_t *cams[2] = { NULL, NULL };
+        ow_view_setup_4e1498_globals sg;
+        int32_t args6[6];
+        int32_t ret;
+
+        memset(views, 0, sizeof views);
+        v173_wr32(views, 0x8C, -40);
+        v173_wr32(views, 0x90, -30);
+        sg.max_index = &max_i; sg.disp_w = &W; sg.disp_h = &H;
+        sg.views = views; sg.slots = slots;
+        sg.root_part = &root; sg.cam_parts = cams;
+        v173_fg_active.disp_w = &W; v173_fg_active.disp_h = &H;
+        v173_fg_active.views = views; v173_fg_active.trig_f = trig_f;
+        v173_fg_active.trig_q12 = trig_q12;
+        args6[0] = v173_f2i(0.0f); args6[1] = v173_f2i(0.0f);
+        args6[2] = v173_f2i(1.0f); args6[3] = v173_f2i(1.0f);
+        args6[4] = 70; args6[5] = 0;
+
+        /* Guard index >= 2 */
+        v173_reset();
+        expect_i("v173 setup guard", ow_view_setup_4e1498(2, args6, &sg, &v173_sops), 2);
+        expect_i("v173 setup guard nocalls", v173_n, 0);
+
+        /* Index 0: allocates root + cam[0], zeroes old pad before 4E0D04, passes old_px to 4E11B0 */
+        v173_reset();
+        v173_run_frustum_in_s6 = 1;
+        ret = ow_view_setup_4e1498(0, args6, &sg, &v173_sops);
+        expect_i("v173 setup s6 va", v173_s6_va, 0x4E0D04);
+        expect_i("v173 setup ret cam0", ret, (int32_t)(uintptr_t)cams[0]);
+        expect_i("v173 setup slot0", slots[0], 0);
+        expect_i("v173 setup link root", v173_rd32(cams[0], 0x14), (int32_t)(uintptr_t)root);
+        expect_i("v173 setup zoom old_px", v173_args[1].edx, -40);
+        /* Verify transposed matrix A in cam+0x54..0x74 & B in cam+0x84..0xA4 */
+        expect_i("v173 setup A_T[0,0]", v173_rd32(cams[0], 0x54), -3355);
+        expect_i("v173 setup A_T[1,0]", v173_rd32(cams[0], 0x60), 2349);
+        expect_i("v173 setup A_T[0,1]", v173_rd32(cams[0], 0x58), 3355);
+        expect_i("v173 setup A_T[1,2]", v173_rd32(cams[0], 0x68), 4095);
+        expect_i("v173 setup B_T[1,0]", v173_rd32(cams[0], 0x90), 1891);
+        expect_i("v173 setup B_T[2,0]", v173_rd32(cams[0], 0x9C), -3633);
+        expect_i("v173 setup B_T[2,1]", v173_rd32(cams[0], 0xA0), 3633);
+        expect_i("v173 setup B_T[1,2]", v173_rd32(cams[0], 0x98), -4095);
+        expect_i("v173 setup zero 78", v173_rd32(cams[0], 0x78), 0);
+        expect_i("v173 setup zero b0", v173_rd32(cams[0], 0xB0), 0);
+
+        /* Second call on index 0 reuses existing root & cam[0] (no 4CC988 calls) */
+        v173_reset();
+        v173_run_frustum_in_s6 = 1;
+        (void)ow_view_setup_4e1498(0, args6, &sg, &v173_sops);
+        expect_i("v173 setup reuse calls", v173_n, 2); /* only 4F9B24 + 4E11B0 */
+    }
+
+    /* 5. view_transform_4e1750 (0x4E1750) guard + slot vs index distinction */
+    {
+        uint8_t parent[0x120], cam[0x120];
+        uint8_t *cams[2];
+        int32_t slots[2] = { 0, 0 }; /* index 1 maps to slot 0! */
+        uint8_t views[2 * 0x94];
+        int32_t scale_mat[12];
+        int32_t saved_pos[6], saved_mat[24];
+        ow_view_transform_globals tg;
+
+        cams[0] = NULL;
+        cams[1] = cam;
+
+        memset(parent, 0, sizeof parent);
+        memset(cam, 0, sizeof cam);
+        memset(views, 0, sizeof views);
+        memset(scale_mat, 0, sizeof scale_mat);
+        memset(saved_pos, 0, sizeof saved_pos);
+        memset(saved_mat, 0, sizeof saved_mat);
+
+        v173_wr32(cam, 0x14, (int32_t)(uintptr_t)parent);
+        v173_wr32(cam, 0xEC, 100); v173_wr32(cam, 0xF0, 200); v173_wr32(cam, 0xF4, 300);
+        v173_wr32(parent, 0xEC, 5); v173_wr32(parent, 0xF0, 6); v173_wr32(parent, 0xF4, 7);
+        /* slot 0 has da4/da8/dac */
+        v173_wr32(views, 0x38, 5849);
+        v173_wr32(views, 0x3C, 4095);
+        v173_wr32(views, 0x40, 7868);
+        /* index 1 has distinct scale_x/scale_y/vw/vh/vx/vy */
+        v173_wr32(views + 0x94, 0x08, 319);
+        v173_wr32(views + 0x94, 0x0C, 240);
+        v173_wr32(views + 0x94, 0x18, 600);
+        v173_wr32(views + 0x94, 0x1C, 400);
+        v173_wr32(views + 0x94, 0x20, 20);
+        v173_wr32(views + 0x94, 0x24, 40);
+
+        tg.cam_parts = cams; tg.slots = slots; tg.views = views;
+        tg.scale_mat = scale_mat; tg.saved_pos = saved_pos; tg.saved_mat = saved_mat;
+
+        v173_reset();
+        ow_view_transform_4e1750(2, &tg, &v173_rops);
+        expect_i("v173 xform guard", v173_n, 0);
+
+        v173_reset();
+        ow_view_transform_4e1750(1, &tg, &v173_rops);
+        expect_i("v173 xform scale0", scale_mat[0], 5849);
+        expect_i("v173 xform scale5 neg", scale_mat[5], -7868);
+        expect_i("v173 xform scale7", scale_mat[7], 4095);
+        /* rot_cam = (-100+10, -200+20, -300+30) = (-90,-180,-270); - parent(5,6,7) = (-95,-186,-277) */
+        expect_i("v173 xform pos0", saved_pos[3], -95);
+        expect_i("v173 xform pos1", saved_pos[4], -186);
+        expect_i("v173 xform pos2", saved_pos[5], -277);
+        expect_i("v173 xform saved_mat0", saved_mat[12], 100);
+        expect_i("v173 xform saved_mat9 clone", saved_mat[21], -190);
+        /* Last two calls: 4C576C(319, 240) and 4C56B0(320, 240) from views[1] */
+        expect_u("v173 xform tail scale va", v173_vas[v173_n - 2], 0x4C576Cu);
+        expect_i("v173 xform tail scale x", v173_args[v173_n - 2].eax, 319);
+        expect_i("v173 xform tail scale y", v173_args[v173_n - 2].edx, 240);
+        expect_u("v173 xform tail center va", v173_vas[v173_n - 1], 0x4C56B0u);
+        expect_i("v173 xform tail center x", v173_args[v173_n - 1].eax, 320);
+        expect_i("v173 xform tail center y", v173_args[v173_n - 1].edx, 240);
+    }
+}
+
+/* ---- Batch 174 unit tests: poly_backface_cull & sky_geometry_draw ---- */
+static int s174_n;
+static uint32_t s174_vas[64];
+static ow_cb_args s174_args[64];
+static int32_t s174_d3d;
+static int32_t s174_clip_abort_at;
+static int32_t s174_clip_seen;
+static int32_t s174_set_rgb_flag;
+static int32_t s174_proj_mode; /* 0 = CCW, 1 = CW */
+static uint8_t s174_node[0x60];
+static uint8_t s174_vpool[0x400];
+static uint8_t s174_poly_in[0x60];
+static uint8_t s174_poly_out[0x60];
+static uint8_t *s174_poly_in_ptr;
+static uint8_t *s174_poly_out_ptr;
+static uint32_t s174_flags;
+
+static void s174_wr32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static void s174_wr16(uint8_t *p, size_t off, uint16_t v)
+{
+    memcpy(p + off, &v, 2);
+}
+
+static void s174_wrf(uint8_t *p, size_t off, float v)
+{
+    memcpy(p + off, &v, 4);
+}
+
+static uint32_t s174_rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static float s174_rdf(const uint8_t *p, size_t off)
+{
+    float v;
+    memcpy(&v, p + off, 4);
+    return v;
+}
+
+static void s174_reset(void)
+{
+    s174_n = 0;
+    s174_d3d = 0;
+    s174_clip_abort_at = -1;
+    s174_clip_seen = 0;
+    s174_set_rgb_flag = 0;
+    s174_proj_mode = 0;
+    memset(s174_vas, 0, sizeof s174_vas);
+    memset(s174_args, 0, sizeof s174_args);
+    memset(s174_node, 0, sizeof s174_node);
+    memset(s174_vpool, 0, sizeof s174_vpool);
+    memset(s174_poly_in, 0, sizeof s174_poly_in);
+    memset(s174_poly_out, 0, sizeof s174_poly_out);
+    s174_poly_in_ptr = s174_poly_in;
+    s174_poly_out_ptr = s174_poly_out;
+    s174_flags = 0;
+}
+
+static int32_t s174_call_regs(uint32_t va, ow_cb_args *a)
+{
+    if (s174_n < 64) {
+        s174_vas[s174_n] = va;
+        s174_args[s174_n] = *a;
+    }
+    s174_n++;
+    if (va == 0x4CC834u)
+        return (int32_t)(uintptr_t)s174_node;
+    if (va == 0x4E729Cu)
+        return s174_d3d;
+    if (va == 0x4C6610u) {
+        const int32_t *in_v = (const int32_t *)(uintptr_t)a->edx;
+        int32_t *out_v = (int32_t *)(uintptr_t)a->ebx;
+        out_v[0] = in_v[0];
+        out_v[1] = in_v[1];
+        out_v[2] = in_v[2];
+        return 0;
+    }
+    if (va == 0x4C5FF8u) {
+        const int16_t *sp = (const int16_t *)(uintptr_t)a->eax;
+        uint8_t *vout = (uint8_t *)(uintptr_t)a->edx;
+        s174_wrf(vout, 0u, (float)sp[0]);
+        s174_wrf(vout, 4u, (float)sp[1]);
+        s174_wrf(vout, 8u, (float)sp[2]);
+        if (s174_set_rgb_flag)
+            s174_flags |= 0x1000u;
+        return 0;
+    }
+    if (va == 0x4D5BD4u) {
+        const uint8_t *src = (const uint8_t *)(uintptr_t)a->eax;
+        uint8_t *dst = (uint8_t *)(uintptr_t)a->edx;
+        if (s174_clip_abort_at == s174_clip_seen) {
+            s174_wr32(dst, 0u, 2u);
+        } else {
+            memcpy(dst, src, 0x40u);
+        }
+        s174_clip_seen++;
+        return 0;
+    }
+    if (va == 0x4C623Cu) {
+        uint8_t *v = (uint8_t *)(uintptr_t)a->eax;
+        float x = s174_rdf(v, 0u);
+        float y = s174_rdf(v, 4u);
+        if (s174_proj_mode == 1) {
+            float tmp = x;
+            x = y;
+            y = tmp;
+        }
+        s174_wrf(v, 0x14u, x);
+        s174_wrf(v, 0x18u, y);
+        return 0;
+    }
+    if (va == 0x4D85C0u)
+        return ow_poly_backface_cull((const uint8_t *const *)&s174_poly_out_ptr);
+    return 0;
+}
+
+static const ow_render_ops s174_ops = { s174_call_regs };
+
+static void disp174_cases(void)
+{
+    /* 1. poly_backface_cull (0x4D85C0) */
+    {
+        uint8_t v0[0x34], v1[0x34], v2[0x34];
+        uint8_t poly[0x20];
+        const uint8_t *slot = poly;
+
+        memset(v0, 0, sizeof v0);
+        memset(v1, 0, sizeof v1);
+        memset(v2, 0, sizeof v2);
+        memset(poly, 0, sizeof poly);
+        s174_wr32(poly, 0u, 3u);
+        s174_wr32(poly, 4u, (uint32_t)(uintptr_t)v0);
+        s174_wr32(poly, 8u, (uint32_t)(uintptr_t)v1);
+        s174_wr32(poly, 12u, (uint32_t)(uintptr_t)v2);
+
+        /* CCW: (0,0),(10,0),(0,10) -> area = +100 -> 1 */
+        s174_wrf(v0, 0x14u, 0.0f);  s174_wrf(v0, 0x18u, 0.0f);
+        s174_wrf(v1, 0x14u, 10.0f); s174_wrf(v1, 0x18u, 0.0f);
+        s174_wrf(v2, 0x14u, 0.0f);  s174_wrf(v2, 0x18u, 10.0f);
+        expect_i("pbc174 ccw", ow_poly_backface_cull(&slot), 1);
+
+        /* CW: swap v1/v2 -> area = -100 -> 0 */
+        s174_wr32(poly, 8u, (uint32_t)(uintptr_t)v2);
+        s174_wr32(poly, 12u, (uint32_t)(uintptr_t)v1);
+        expect_i("pbc174 cw", ow_poly_backface_cull(&slot), 0);
+
+        /* Collinear: (0,0),(5,5),(10,10) -> area = 0 -> 0 */
+        s174_wrf(v1, 0x14u, 5.0f);  s174_wrf(v1, 0x18u, 5.0f);
+        s174_wrf(v2, 0x14u, 10.0f); s174_wrf(v2, 0x18u, 10.0f);
+        expect_i("pbc174 collinear", ow_poly_backface_cull(&slot), 0);
+    }
+
+    /* 2. sky_geometry_draw (0x4E427C) */
+    {
+        static uint8_t ctx[0x8010];
+        static uint8_t slots[0xAC0];
+        static uint8_t tex_flags[0x6000];
+        uint8_t mesh[0x24], verts[3 * 8], poly[0x40];
+        uint8_t *vpool_next = NULL;
+        float max_z = 0.0f, far_z = 0.0f, min_z = 0.0f;
+        float far_const = 1000.0f, z_clip_far = 5000.0f;
+        int32_t d8c = 0, d98 = 9, da4 = 9, db4 = 0;
+        uint32_t db0 = 0, dd4 = 0;
+        int32_t dd8 = 0, ddc = 9, de0 = 0;
+        uint16_t tex_out = 0;
+        ow_sky_geometry_globals sg;
+        int i, saw_grad, saw_sw, saw_d3d;
+
+        memset(ctx, 0, sizeof ctx);
+        memset(slots, 0, sizeof slots);
+        memset(tex_flags, 0, sizeof tex_flags);
+        memset(mesh, 0, sizeof mesh);
+        memset(verts, 0, sizeof verts);
+        memset(poly, 0, sizeof poly);
+
+        sg.slots = slots;
+        sg.vpool = s174_vpool;
+        sg.vpool_next = &vpool_next;
+        sg.poly_in = s174_poly_in;
+        sg.poly_out = s174_poly_out;
+        sg.poly_in_ptr = &s174_poly_in_ptr;
+        sg.poly_out_ptr = &s174_poly_out_ptr;
+        sg.flags = &s174_flags;
+        sg.max_z = &max_z;
+        sg.far_z = &far_z;
+        sg.d8c = &d8c;
+        sg.min_z = &min_z;
+        sg.d98 = &d98;
+        sg.da4 = &da4;
+        sg.db0 = &db0;
+        sg.db4 = &db4;
+        sg.dd4 = &dd4;
+        sg.dd8 = &dd8;
+        sg.ddc = &ddc;
+        sg.de0 = &de0;
+        sg.tex_out = &tex_out;
+        sg.tex_flags = tex_flags;
+        sg.far_const = &far_const;
+        sg.z_clip_far = &z_clip_far;
+
+        /* All inactive slots: 0 callbacks */
+        s174_reset();
+        s174_wr32(ctx, 0x8008u, 0xCAFEBABEu);
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 inactive calls", s174_n, 0);
+
+        /* Golden textured 3-vert poly on SW path, scale_shift=1 (inv_scale=0.5) */
+        s174_reset();
+        s174_wr32(slots, 0u, 1u);       /* active */
+        s174_wr32(slots, 4u, 1u);       /* count = 1 */
+        s174_wr32(slots, 0x70u, 10u);   /* delta[0] = (10, 0, 20) */
+        s174_wr32(slots, 0x78u, 20u);
+        s174_wr32(slots, 0x170u, (uint32_t)(uintptr_t)mesh);
+        s174_wr32(slots, 0x174u, 0u);
+        s174_wr32(slots, 0x180u, 1u);   /* scale_shift = 1 -> inv_scale = 0.5 */
+
+        /* 3 verts: (0,0,80), (20,0,80), (0,20,100); after +delta0 (10,0,20) and *0.5:
+         * (5,0,50), (15,0,50), (5,10,60) -> CCW, min_z=50, max_z=60 */
+        s174_wr16(verts, 0u, 0u);  s174_wr16(verts, 2u, 0u);  s174_wr16(verts, 4u, 80u);
+        s174_wr16(verts, 8u, 20u); s174_wr16(verts, 10u, 0u); s174_wr16(verts, 12u, 80u);
+        s174_wr16(verts, 16u, 0u); s174_wr16(verts, 18u, 20u); s174_wr16(verts, 20u, 100u);
+
+        s174_wr32(mesh, 4u, (uint32_t)(uintptr_t)verts);
+        s174_wr32(mesh, 0x0Cu, (uint32_t)(uintptr_t)poly);
+        s174_wr32(mesh, 0x10u, 1u);
+
+        /* poly: textured (poly[0]=1), step=12 dwords, nverts=3 ((p10<<13)>>29=3),
+         * col_count=1 ((p10<<1)>>29=1 -> uv_ptr at poly+0x1C), chunk=0 */
+        poly[0] = 1u;
+        poly[2] = 12u;
+        s174_wr16(poly, 4u, 0u);
+        s174_wr16(poly, 6u, 1u);
+        s174_wr16(poly, 8u, 2u);
+        s174_wr32(poly, 0x10u, 0x10030000u);
+        s174_wr16(poly, 0x14u, 0u);
+        s174_wr32(poly, 0x18u, 0x000080FFu); /* col0: R=0, G=0x80, B=0xFF */
+        /* UVs at poly+0x1C: v0=(1,2), v1=(3,4), v2=(5,6), tex=0x205 -> 5 */
+        s174_wr16(poly, 0x1Cu, 1u); s174_wr16(poly, 0x1Eu, 2u);
+        s174_wr16(poly, 0x20u, 3u); s174_wr16(poly, 0x22u, 4u);
+        s174_wr16(poly, 0x24u, 5u); s174_wr16(poly, 0x26u, 6u);
+        s174_wr16(poly, 0x28u, 0x0205u);
+        s174_wr32(tex_flags, 5u * 0x30u, 1u);
+
+        s174_set_rgb_flag = 1; /* exercise RGB unpack branch */
+        s174_wr32(ctx, 0x8008u, 0x12345678u);
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+
+        expect_i("sky174 sw min_z", (int32_t)min_z, 50);
+        expect_i("sky174 sw max_z", (int32_t)max_z, 60);
+        expect_i("sky174 sw far_z", (int32_t)far_z, 1000);
+        expect_i("sky174 sw db4", db4, 60);
+        expect_i("sky174 sw tex_out", tex_out, 5);
+        expect_u("sky174 sw flags tex+8", s174_flags & 0x59u, 0x59u);
+        expect_i("sky174 sw uv0 u", (int32_t)s174_rdf(s174_vpool, 0x0Cu), 6144);
+        expect_i("sky174 sw uv0 v", (int32_t)s174_rdf(s174_vpool, 0x10u), 10240);
+        expect_i("sky174 sw rgb r0", (int32_t)s174_rdf(s174_vpool, 0x1Cu), -32766);
+        expect_i("sky174 sw rgb g0", (int32_t)s174_rdf(s174_vpool, 0x20u), 2);
+        expect_i("sky174 sw rgb b0", (int32_t)s174_rdf(s174_vpool, 0x24u), 32514);
+        expect_i("sky174 sw clips", s174_clip_seen, 5);
+        expect_u("sky174 sw ctx restore", s174_rd32(ctx, 0x8008u), 0x12345678u);
+        expect_i("sky174 sw vpool_next", (int32_t)(vpool_next - s174_vpool), 3 * 0x34);
+        saw_grad = saw_sw = saw_d3d = 0;
+        for (i = 0; i < s174_n; i++) {
+            if (s174_vas[i] == 0x4D5E70u) saw_grad = 1;
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+            if (s174_vas[i] == 0x4D7950u) saw_d3d = 1;
+        }
+        expect_i("sky174 sw grad", saw_grad, 1);
+        expect_i("sky174 sw submit", saw_sw, 1);
+        expect_i("sky174 sw no d3d", saw_d3d, 0);
+
+        /* D3D path + mesh depth override + d8c!=0 */
+        s174_reset();
+        s174_d3d = 1;
+        d8c = 1;
+        s174_wr32(mesh, 0x18u, (77u << 19)); /* (m18<<1)>>20 = 77, word[0x1A] & 0x7FF8 != 0 */
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 d3d d98", d98, 0);
+        expect_i("sky174 d3d dd8", dd8, 3);
+        expect_i("sky174 d3d de0", de0, 0x1F);
+        expect_i("sky174 d3d da4 override", da4, 1);
+        expect_i("sky174 d3d db4 override", db4, 77);
+        expect_u("sky174 d3d flags d8c1", s174_flags, 0x19u);
+        saw_sw = saw_d3d = 0;
+        for (i = 0; i < s174_n; i++) {
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+            if (s174_vas[i] == 0x4D7950u) saw_d3d = 1;
+        }
+        expect_i("sky174 d3d submit", saw_d3d, 1);
+        expect_i("sky174 d3d no sw", saw_sw, 0);
+
+        /* Backface cull skip (CW) */
+        s174_reset();
+        s174_proj_mode = 1;
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        saw_sw = 0;
+        for (i = 0; i < s174_n; i++)
+            if (s174_vas[i] == 0x4D638Cu) saw_sw = 1;
+        expect_i("sky174 cw culled", saw_sw, 0);
+
+        /* Clip plane < 3 early abort on plane 2 */
+        s174_reset();
+        s174_clip_abort_at = 2;
+        ow_sky_geometry_draw(ctx, &sg, &s174_ops);
+        expect_i("sky174 clip abort count", s174_clip_seen, 3);
+    }
+}
+
 int main(void)
 {
     /* mode set: clamp to [1, 0xFFE] */
@@ -6600,6 +7536,10 @@ int main(void)
     packet156_cases();
     sprite157_cases();
     hier137_cases();
+    disp171_cases();
+    disp172_cases();
+    disp173_cases();
+    disp174_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n",
            failures);

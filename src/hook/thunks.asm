@@ -461,6 +461,253 @@
         extern ow_font_slot_win32 : proc
         extern ow_control_rect_win32 : proc
         extern ow_input_set_keyboard_flag_win32 : proc
+        extern ow_sound_activate_win32 : proc
+        extern ow_sound_deactivate_win32 : proc
+        extern ow_control_pictures_dtor_win32 : proc
+        extern ow_textbox_dtor_win32 : proc
+        extern ow_live_object_release_win32 : proc
+        extern ow_music_stop_win32 : proc
+        extern ow_cd_music_stop_win32 : proc
+        extern ow_cd_audio_command_win32 : proc
+        extern ow_cd_has_audio_tracks_win32 : proc
+        extern ow_listbox_scrollbar_setup_win32 : proc
+        extern ow_listview_scrollbar_setup_win32 : proc
+        extern ow_display_mode_count_win32 : proc
+        extern ow_font_text_height_win32 : proc
+        extern ow_cd_music_available_win32 : proc
+        extern ow_mission_menu_init_win32 : proc
+        extern ow_file_size_win32 : proc
+        extern ow_qmix_open_wave_search_win32 : proc
+        extern ow_pickups_draw_win32 : proc
+        extern ow_nuke_clear_win32 : proc
+        extern ow_particles_step_win32 : proc
+        extern ow_countdown_draw_win32 : proc
+        extern ow_text_draw_win32 : proc
+        extern ow_hud_view_project_offset_win32 : proc
+        extern ow_hud_reticle_win32 : proc
+        extern ow_player_camera_update_win32 : proc
+        extern ow_view_scale_x_win32 : proc
+        extern ow_view_scale_y_win32 : proc
+        extern ow_view_dimensions_win32 : proc
+        extern ow_view_center_win32 : proc
+        extern ow_player_hud_message_push_win32 : proc
+        extern ow_hud_msg_set_win32 : proc
+        extern ow_player_hud_message_tick_win32 : proc
+        extern ow_hud_panel_bg_draw_win32 : proc
+        extern ow_hud_overlay_draw_win32 : proc
+        extern ow_binding_key_code_win32 : proc
+        extern ow_mission_hotkeys_poll_win32 : proc
+        extern ow_view_scale_set_4c576c_win32 : proc
+        extern ow_view_center_set_4c56b0_win32 : proc
+        extern ow_view_frustum_init_4e0d04_win32 : proc
+        extern ow_view_zoom_4e11b0_win32 : proc
+        extern ow_view_setup_4e1498_win32 : proc
+        extern ow_view_transform_4e1750_win32 : proc
+        extern ow_input_consume_key_win32 : proc
+        extern ow_mission_menu_draw_win32 : proc
+        extern ow_mission_menu_input_win32 : proc
+        extern ow_mission_menu_update_win32 : proc
+        extern ow_particles_draw_win32 : proc
+        extern ow_fx_draw_dispatch_win32 : proc
+        extern ow_fx_beams_draw_win32 : proc
+        extern ow_fx_flares_draw_win32 : proc
+        extern ow_fx_stream_spawn_win32 : proc
+        extern ow_fx_ribbons_draw_win32 : proc
+        extern ow_fx_lightning_draw_win32 : proc
+        extern ow_fx_trigger_lightning_draw_win32 : proc
+        extern ow_fx_debris_sync_win32 : proc
+        extern ow_health_bars_draw_win32 : proc
+        extern ow_clip_point_to_rect_win32 : proc
+        extern ow_beacon_reticle_draw_win32 : proc
+        extern ow_line_packet_draw_clipped_win32 : proc
+        extern ow_clip_rect_set_win32 : proc
+        extern ow_poly_backface_cull_win32 : proc
+        extern ow_sky_geometry_draw_win32 : proc
+        extern ow_cos_4c5230_win32 : proc
+        extern ow_fps_get_4cc524_win32 : proc
+        extern ow_hud_help_close_win32 : proc
+        extern ow_hud_set_redraw_5299d0_win32 : proc
+        extern ow_hud_icon_set_frames_win32 : proc
+        extern ow_hud_damage_level_set_win32 : proc
+        extern ow_text_set_fg_rgb_win32 : proc
+        extern ow_text_set_bg_rgb_win32 : proc
+        extern ow_text_measure_4ed820_win32 : proc
+        extern ow_text_style_ctor_win32 : proc
+        extern ow_text_style_dtor_win32 : proc
+        extern ow_hud_line_draw_clipped_win32 : proc
+        extern ow_hud_blip_shape_draw_win32 : proc
+        extern ow_clip_line_2d_win32 : proc
+        extern ow_hud_bitmap_draw_win32 : proc
+        extern ow_hud_weapon_icon_draw_win32 : proc
+        extern ow_hud_label_draw_win32 : proc
+        extern ow_hud_centered_label_draw_win32 : proc
+        extern ow_hud_damage_icon_draw_win32 : proc
+        extern ow_hud_bar_draw_win32 : proc
+        extern ow_hud_target_brackets_draw_win32 : proc
+        extern ow_hud_unit_names_draw_win32 : proc
+        extern ow_hud_radar_draw_win32 : proc
+        extern ow_hud_overlay_screen_draw_win32 : proc
+        extern ow_hud_finish_inner_win32 : proc
+        extern ow_hud_draw_inner_win32 : proc
+        extern ow_hud_prepare_inner_win32 : proc
+        extern ow_hud_stat_update_win32 : proc
+        extern ow_entity_slot_426958_win32 : proc
+        extern ow_sound_event_loop_win32 : proc
+        extern ow_sound_closest2_vec3_win32 : proc
+        extern ow_sound_mission7_emitter_win32 : proc
+        extern ow_music_cue_set_win32 : proc
+        extern ow_music_track_switch_win32 : proc
+        extern ow_ambient_sound_tick_win32 : proc
+        extern ow_music_state_transition_win32 : proc
+        extern ow_music_combat_check_win32 : proc
+        extern ow_music_mission_tick_win32 : proc
+        extern ow_cd_track_play_segment_win32 : proc
+        extern ow_time_mark_us_win32 : proc
+        extern ow_qmix_music_play_win32 : proc
+        extern ow_qmix_music_get_pos_win32 : proc
+        extern ow_qmix_music_set_vol_win32 : proc
+        extern ow_qmix_music_stop_win32 : proc
+        extern ow_qmix_ambient_play_win32 : proc
+        extern ow_qmix_ambient_set_vol_win32 : proc
+        extern ow_qmix_ambient_stop_win32 : proc
+        extern ow_cd_set_play_range_win32 : proc
+        extern ow_cd_status_pos_win32 : proc
+        extern ow_cd_status_mode_win32 : proc
+        extern ow_cd_music_play_win32 : proc
+        extern ow_cd_music_pause_win32 : proc
+        extern ow_cd_music_pos_win32 : proc
+        extern ow_mixer_set_cd_volume_win32 : proc
+        extern ow_mixer_apply_preset_win32 : proc
+        extern ow_mixer_set_line_volume_win32 : proc
+        extern ow_crt_strstr_win32 : proc
+        extern ow_door_anim_tick_win32 : proc
+        extern ow_blow_tower_tick_win32 : proc
+        extern ow_structure_collapse_reset_win32 : proc
+        extern ow_structure_collapse_tick_win32 : proc
+        extern ow_vec3_jitter_rand_win32 : proc
+        extern ow_patrol_mover_tick_win32 : proc
+        extern ow_particle_spawn_vel_win32 : proc
+        extern ow_collapse_marker_trigger_win32 : proc
+        extern ow_unit_slot_436740_win32 : proc
+        extern ow_target_overlay_tick_win32 : proc
+        extern ow_net_queue_event4_win32 : proc
+        extern ow_powerup_respawn_tick_win32 : proc
+        extern ow_player_health_pct_win32 : proc
+        extern ow_world_switch_set_state_win32 : proc
+        extern ow_vec3_look_angles_win32 : proc
+        extern ow_mission_voice_timer_tick_win32 : proc
+        extern ow_camera_tick_win32 : proc
+        extern ow_camera_wall_clip_win32 : proc
+        extern ow_sound_stop_current_win32 : proc
+        extern ow_sound_door_pos_get_win32 : proc
+        extern ow_sound_special_door_pos_win32 : proc
+        extern ow_sound_set_player_pos_win32 : proc
+        extern ow_sound_set_player_hp_win32 : proc
+        extern ow_sound_set_underwater_win32 : proc
+        extern ow_sound_set_splash_state_win32 : proc
+        extern ow_sound_emitter_set_pos_win32 : proc
+        extern ow_angle_approach_i16_win32 : proc
+        extern ow_world_raycast_win32 : proc
+        extern ow_frame_dt_sec_win32 : proc
+        extern ow_frame_dt_scaled_sec_win32 : proc
+        extern ow_anim_node_set_frame_win32 : proc
+        extern ow_shatter_collect_tris_win32 : proc
+        extern ow_camera_set_look_target_win32 : proc
+        extern ow_view_set_angles_win32 : proc
+        extern ow_view_set_pos_win32 : proc
+        extern ow_shatter_spawn_win32 : proc
+        extern ow_shatter_record_parts_win32 : proc
+        extern ow_unit_count_get_win32 : proc
+        extern ow_squad_waypoint_tick_win32 : proc
+        extern ow_squad_abstract_combat_win32 : proc
+        extern ow_squad_unmaterialized_order_tick_win32 : proc
+        extern ow_units_update_tick_win32 : proc
+        extern ow_squad_materialize_win32 : proc
+        extern ow_squad_abstract_move_win32 : proc
+        extern ow_units_lod_materialize_win32 : proc
+        extern ow_squad_acquire_target_win32 : proc
+        extern ow_formation_offset_local_win32 : proc
+        extern ow_formation_offset_world_win32 : proc
+        extern ow_actor_list_count_win32 : proc
+        extern ow_actor_list_base_win32 : proc
+        extern ow_live_unit_attach_visual_win32 : proc
+        extern ow_live_unit_arrived_win32 : proc
+        extern ow_actor_bind_node_win32 : proc
+        extern ow_actor_set_pos_win32 : proc
+        extern ow_actor_set_angles_win32 : proc
+        extern ow_nav_point_get_win32 : proc
+        extern ow_trigger_event_fire_win32 : proc
+        extern ow_mission_unit_find_win32 : proc
+        extern ow_proj_env_pool_tick_win32 : proc
+        extern ow_trail_ribbon_tick_win32 : proc
+        extern ow_homing_mover_tick_win32 : proc
+        extern ow_homing_steer_angles_win32 : proc
+        extern ow_ballistic_mover_tick_win32 : proc
+        extern ow_swarm_mover_tick_win32 : proc
+        extern ow_burn_pool_tick_win32 : proc
+        extern ow_burn_slot_step_win32 : proc
+        extern ow_proj_linear_step_win32 : proc
+        extern ow_proj_free_win32 : proc
+        extern ow_proj_loop_sound_id_win32 : proc
+        extern ow_ballistic_slot_free_win32 : proc
+        extern ow_homing_slot_free_win32 : proc
+        extern ow_swarm_slot_free_win32 : proc
+        extern ow_proj_collide_step_win32 : proc
+        extern ow_actor_segment_hit_win32 : proc
+        extern ow_ground_height_query_win32 : proc
+        extern ow_terrain_height_at_win32 : proc
+        extern ow_collide_push_vec_win32 : proc
+        extern ow_part_collide_world_win32 : proc
+        extern ow_voxel_grid_cell_empty_win32 : proc
+        extern ow_vec3_normalize_q12_win32 : proc
+        extern ow_proj_world_ray_hit_win32 : proc
+        extern ow_world_ray_segment_win32 : proc
+        extern ow_world_cell_ray_win32 : proc
+        extern ow_ballistic_ground_test_win32 : proc
+        extern ow_proj_detonate_win32 : proc
+        extern ow_explosion_particle_spawn_win32 : proc
+        extern ow_destructible_splash_loop_win32 : proc
+        extern ow_player_world_bounds_check_win32 : proc
+        extern ow_pickup_find_near_win32 : proc
+        extern ow_trigger_player_area_tick_win32 : proc
+        extern ow_player_hud_nav_markers_win32 : proc
+        extern ow_player_hud_trail_push_win32 : proc
+        extern ow_hud_marker_init_win32 : proc
+        extern ow_hud_marker_add_win32 : proc
+        extern ow_hud_compass_marker_push_win32 : proc
+        extern ow_player_aim_origin_set_win32 : proc
+        extern ow_auto_target_scan_win32 : proc
+        extern ow_target_slot_clear_win32 : proc
+        extern ow_target_validate_win32 : proc
+        extern ow_reticle_state_set_win32 : proc
+        extern ow_target_box_update_win32 : proc
+        extern ow_target_box_clear_win32 : proc
+        extern ow_weapon_cooldown_tick_win32 : proc
+        extern ow_hud_ammo_format_win32 : proc
+        extern ow_hud_player_pos_update_win32 : proc
+        extern ow_burn_zone_check_win32 : proc
+        extern ow_hud_flag_get_win32 : proc
+        extern ow_hud_flag_set_win32 : proc
+        extern ow_input_action_read_win32 : proc
+        extern ow_input_dev_any_pressed_win32 : proc
+        extern ow_input_any_move_pressed_win32 : proc
+        extern ow_kbd_turn_read_win32 : proc
+        extern ow_kbd_walk_read_win32 : proc
+        extern ow_kbd_pitch_read_win32 : proc
+        extern ow_kbd_airborne_read_win32 : proc
+        extern ow_player_angles_integrate_win32 : proc
+        extern ow_player_pos_integrate_win32 : proc
+        extern ow_player_physics_collide_win32 : proc
+        extern ow_world_point_query_win32 : proc
+        extern ow_world_query_scale_get_win32 : proc
+        extern ow_player_slide_response_win32 : proc
+        extern ow_player_anim_posture_step_win32 : proc
+        extern ow_action_cheat_dispatch_win32 : proc
+        extern ow_player_body_control_tick_win32 : proc
+        extern ow_mission_sim_tick_win32 : proc
+        extern ow_unit_stats_init_by_type_win32 : proc
+        extern ow_player_local_actions_tick_win32 : proc
+        extern ow_player_sim_tick_win32 : proc
         extern ow_input_keyboard_flag_win32 : proc
         extern ow_input_merge_keys_win32 : proc
         extern ow_input_joystick_win32 : proc
@@ -4446,6 +4693,399 @@ endm
         reg_thunk ow_hook_sound_frame_, ow_sound_frame_win32
         reg_thunk ow_hook_sound_frame_38_, ow_sound_frame_38_win32
         reg_thunk ow_hook_sound_frame_positions_, ow_sound_frame_positions_win32
+        reg_thunk ow_hook_sound_activate_, ow_sound_activate_win32
+        reg_thunk ow_hook_sound_deactivate_, ow_sound_deactivate_win32
+        selector_thunk ow_hook_control_pictures_dtor_, ow_control_pictures_dtor_win32
+        selector_thunk ow_hook_textbox_dtor_, ow_textbox_dtor_win32
+        reg_thunk ow_hook_live_object_release_, ow_live_object_release_win32
+        reg_thunk ow_hook_music_stop_, ow_music_stop_win32
+        reg_thunk ow_hook_cd_music_stop_, ow_cd_music_stop_win32
+        reg_thunk ow_hook_cd_audio_command_, ow_cd_audio_command_win32
+        selector_thunk ow_hook_cd_has_audio_tracks_, ow_cd_has_audio_tracks_win32
+        reg_thunk ow_hook_listbox_scrollbar_setup_, ow_listbox_scrollbar_setup_win32
+        reg_thunk ow_hook_listview_scrollbar_setup_, ow_listview_scrollbar_setup_win32
+        reg_thunk ow_hook_display_mode_count_, ow_display_mode_count_win32
+        reg_thunk ow_hook_font_text_height_, ow_font_text_height_win32
+        reg_thunk ow_hook_cd_music_available_, ow_cd_music_available_win32
+        reg_thunk ow_hook_mission_menu_init_, ow_mission_menu_init_win32
+        reg_thunk ow_hook_file_size_, ow_file_size_win32
+        reg_thunk ow_hook_pickups_draw_, ow_pickups_draw_win32
+        reg_thunk ow_hook_nuke_clear_, ow_nuke_clear_win32
+        reg_thunk ow_hook_particles_step_, ow_particles_step_win32
+        reg_thunk ow_hook_countdown_draw_, ow_countdown_draw_win32
+        reg_thunk ow_hook_hud_view_project_offset_, ow_hud_view_project_offset_win32
+        reg_thunk ow_hook_hud_reticle_, ow_hud_reticle_win32
+        reg_thunk ow_hook_player_camera_update_, ow_player_camera_update_win32
+        reg_thunk ow_hook_view_scale_x_, ow_view_scale_x_win32
+        reg_thunk ow_hook_view_scale_y_, ow_view_scale_y_win32
+        reg_thunk ow_hook_view_dimensions_, ow_view_dimensions_win32
+        reg_thunk ow_hook_view_center_, ow_view_center_win32
+        reg_thunk ow_hook_player_hud_message_push_, ow_player_hud_message_push_win32
+        reg_thunk ow_hook_hud_msg_set_, ow_hud_msg_set_win32
+        reg_thunk ow_hook_player_hud_message_tick_, ow_player_hud_message_tick_win32
+        reg_thunk ow_hook_hud_panel_bg_draw_, ow_hud_panel_bg_draw_win32
+        reg_thunk ow_hook_hud_overlay_draw_, ow_hud_overlay_draw_win32
+        reg_thunk ow_hook_binding_key_code_, ow_binding_key_code_win32
+        reg_thunk ow_hook_mission_hotkeys_poll_, ow_mission_hotkeys_poll_win32
+        reg_thunk ow_hook_view_scale_set_4c576c_, ow_view_scale_set_4c576c_win32
+        reg_thunk ow_hook_view_center_set_4c56b0_, ow_view_center_set_4c56b0_win32
+        reg_thunk ow_hook_view_zoom_4e11b0_, ow_view_zoom_4e11b0_win32
+        reg_thunk ow_hook_view_transform_4e1750_, ow_view_transform_4e1750_win32
+        reg_thunk ow_hook_input_consume_key_, ow_input_consume_key_win32
+        reg_thunk ow_hook_mission_menu_draw_, ow_mission_menu_draw_win32
+        reg_thunk ow_hook_mission_menu_input_, ow_mission_menu_input_win32
+        reg_thunk ow_hook_mission_menu_update_, ow_mission_menu_update_win32
+        reg_thunk ow_hook_particles_draw_, ow_particles_draw_win32
+        reg_thunk ow_hook_fx_draw_dispatch_, ow_fx_draw_dispatch_win32
+        reg_thunk ow_hook_fx_beams_draw_, ow_fx_beams_draw_win32
+        reg_thunk ow_hook_fx_flares_draw_, ow_fx_flares_draw_win32
+        reg_thunk ow_hook_fx_stream_spawn_, ow_fx_stream_spawn_win32
+        reg_thunk ow_hook_fx_ribbons_draw_, ow_fx_ribbons_draw_win32
+        reg_thunk ow_hook_fx_lightning_draw_, ow_fx_lightning_draw_win32
+        reg_thunk ow_hook_fx_trigger_lightning_draw_, ow_fx_trigger_lightning_draw_win32
+        reg_thunk ow_hook_fx_debris_sync_, ow_fx_debris_sync_win32
+        reg_thunk ow_hook_health_bars_draw_, ow_health_bars_draw_win32
+        reg_thunk ow_hook_beacon_reticle_draw_, ow_beacon_reticle_draw_win32
+        reg_thunk ow_hook_line_packet_draw_clipped_, ow_line_packet_draw_clipped_win32
+        reg_thunk ow_hook_clip_rect_set_, ow_clip_rect_set_win32
+        reg_thunk ow_hook_poly_backface_cull_, ow_poly_backface_cull_win32
+        reg_thunk ow_hook_sky_geometry_draw_, ow_sky_geometry_draw_win32
+        reg_thunk ow_hook_cos_4c5230_, ow_cos_4c5230_win32
+        reg_thunk ow_hook_fps_get_4cc524_, ow_fps_get_4cc524_win32
+        reg_thunk ow_hook_hud_help_close_, ow_hud_help_close_win32
+        reg_thunk ow_hook_hud_set_redraw_5299d0_, ow_hud_set_redraw_5299d0_win32
+        reg_thunk ow_hook_hud_icon_set_frames_, ow_hud_icon_set_frames_win32
+        reg_thunk ow_hook_hud_damage_level_set_, ow_hud_damage_level_set_win32
+        reg_thunk ow_hook_text_set_fg_rgb_, ow_text_set_fg_rgb_win32
+        reg_thunk ow_hook_text_set_bg_rgb_, ow_text_set_bg_rgb_win32
+        reg_thunk ow_hook_text_measure_4ed820_, ow_text_measure_4ed820_win32
+        reg_thunk ow_hook_text_style_ctor_, ow_text_style_ctor_win32
+        reg_thunk ow_hook_text_style_dtor_, ow_text_style_dtor_win32
+        reg_thunk ow_hook_hud_line_draw_clipped_, ow_hud_line_draw_clipped_win32
+        reg_thunk ow_hook_hud_bitmap_draw_, ow_hud_bitmap_draw_win32
+        reg_thunk ow_hook_hud_weapon_icon_draw_, ow_hud_weapon_icon_draw_win32
+        reg_thunk ow_hook_hud_label_draw_, ow_hud_label_draw_win32
+        reg_thunk ow_hook_hud_centered_label_draw_, ow_hud_centered_label_draw_win32
+        reg_thunk ow_hook_hud_damage_icon_draw_, ow_hud_damage_icon_draw_win32
+        reg_thunk ow_hook_hud_bar_draw_, ow_hud_bar_draw_win32
+        reg_thunk ow_hook_hud_target_brackets_draw_, ow_hud_target_brackets_draw_win32
+        reg_thunk ow_hook_hud_unit_names_draw_, ow_hud_unit_names_draw_win32
+        reg_thunk ow_hook_hud_radar_draw_, ow_hud_radar_draw_win32
+        reg_thunk ow_hook_hud_overlay_screen_draw_, ow_hud_overlay_screen_draw_win32
+        reg_thunk ow_hook_hud_finish_inner_, ow_hud_finish_inner_win32
+        reg_thunk ow_hook_hud_draw_inner_, ow_hud_draw_inner_win32
+        reg_thunk ow_hook_hud_prepare_inner_, ow_hud_prepare_inner_win32
+        reg_thunk ow_hook_hud_stat_update_, ow_hud_stat_update_win32
+        reg_thunk ow_hook_entity_slot_426958_, ow_entity_slot_426958_win32
+        reg_thunk ow_hook_sound_event_loop_, ow_sound_event_loop_win32
+        reg_thunk ow_hook_sound_mission7_emitter_, ow_sound_mission7_emitter_win32
+        reg_thunk ow_hook_music_track_switch_, ow_music_track_switch_win32
+        reg_thunk ow_hook_ambient_sound_tick_, ow_ambient_sound_tick_win32
+        reg_thunk ow_hook_music_state_transition_, ow_music_state_transition_win32
+        reg_thunk ow_hook_music_combat_check_, ow_music_combat_check_win32
+        reg_thunk ow_hook_music_mission_tick_, ow_music_mission_tick_win32
+        reg_thunk ow_hook_cd_track_play_segment_, ow_cd_track_play_segment_win32
+        reg_thunk ow_hook_time_mark_us_, ow_time_mark_us_win32
+        reg_thunk ow_hook_qmix_music_play_, ow_qmix_music_play_win32
+        reg_thunk ow_hook_qmix_music_get_pos_, ow_qmix_music_get_pos_win32
+        reg_thunk ow_hook_qmix_music_set_vol_, ow_qmix_music_set_vol_win32
+        reg_thunk ow_hook_qmix_music_stop_, ow_qmix_music_stop_win32
+        reg_thunk ow_hook_qmix_ambient_play_, ow_qmix_ambient_play_win32
+        reg_thunk ow_hook_qmix_ambient_set_vol_, ow_qmix_ambient_set_vol_win32
+        reg_thunk ow_hook_qmix_ambient_stop_, ow_qmix_ambient_stop_win32
+        reg_thunk ow_hook_cd_set_play_range_, ow_cd_set_play_range_win32
+        reg_thunk ow_hook_cd_status_pos_, ow_cd_status_pos_win32
+        reg_thunk ow_hook_cd_status_mode_, ow_cd_status_mode_win32
+        reg_thunk ow_hook_cd_music_play_, ow_cd_music_play_win32
+        reg_thunk ow_hook_cd_music_pause_, ow_cd_music_pause_win32
+        reg_thunk ow_hook_cd_music_pos_, ow_cd_music_pos_win32
+        reg_thunk ow_hook_mixer_set_cd_volume_, ow_mixer_set_cd_volume_win32
+        reg_thunk ow_hook_mixer_apply_preset_, ow_mixer_apply_preset_win32
+        reg_thunk ow_hook_mixer_set_line_volume_, ow_mixer_set_line_volume_win32
+        reg_thunk ow_hook_crt_strstr_, ow_crt_strstr_win32
+        reg_thunk ow_hook_door_anim_tick_, ow_door_anim_tick_win32
+        reg_thunk ow_hook_blow_tower_tick_, ow_blow_tower_tick_win32
+        reg_thunk ow_hook_structure_collapse_reset_, ow_structure_collapse_reset_win32
+        reg_thunk ow_hook_structure_collapse_tick_, ow_structure_collapse_tick_win32
+        reg_thunk ow_hook_vec3_jitter_rand_, ow_vec3_jitter_rand_win32
+        reg_thunk ow_hook_patrol_mover_tick_, ow_patrol_mover_tick_win32
+        reg_thunk ow_hook_particle_spawn_vel_, ow_particle_spawn_vel_win32
+        reg_thunk ow_hook_collapse_marker_trigger_, ow_collapse_marker_trigger_win32
+        reg_thunk ow_hook_unit_slot_436740_, ow_unit_slot_436740_win32
+        reg_thunk ow_hook_target_overlay_tick_, ow_target_overlay_tick_win32
+        reg_thunk ow_hook_net_queue_event4_, ow_net_queue_event4_win32
+        reg_thunk ow_hook_powerup_respawn_tick_, ow_powerup_respawn_tick_win32
+        reg_thunk ow_hook_player_health_pct_, ow_player_health_pct_win32
+        reg_thunk ow_hook_world_switch_set_state_, ow_world_switch_set_state_win32
+        reg_thunk ow_hook_vec3_look_angles_, ow_vec3_look_angles_win32
+        reg_thunk ow_hook_mission_voice_timer_tick_, ow_mission_voice_timer_tick_win32
+        reg_thunk ow_hook_camera_tick_, ow_camera_tick_win32
+        reg_thunk ow_hook_camera_wall_clip_, ow_camera_wall_clip_win32
+        reg_thunk ow_hook_sound_stop_current_, ow_sound_stop_current_win32
+        reg_thunk ow_hook_sound_door_pos_get_, ow_sound_door_pos_get_win32
+        reg_thunk ow_hook_sound_special_door_pos_, ow_sound_special_door_pos_win32
+        reg_thunk ow_hook_sound_set_player_pos_, ow_sound_set_player_pos_win32
+        reg_thunk ow_hook_sound_set_player_hp_, ow_sound_set_player_hp_win32
+        reg_thunk ow_hook_sound_set_underwater_, ow_sound_set_underwater_win32
+        reg_thunk ow_hook_sound_set_splash_state_, ow_sound_set_splash_state_win32
+        reg_thunk ow_hook_sound_emitter_set_pos_, ow_sound_emitter_set_pos_win32
+        reg_thunk ow_hook_angle_approach_i16_, ow_angle_approach_i16_win32
+        reg_thunk ow_hook_frame_dt_sec_, ow_frame_dt_sec_win32
+        reg_thunk ow_hook_frame_dt_scaled_sec_, ow_frame_dt_scaled_sec_win32
+        reg_thunk ow_hook_anim_node_set_frame_, ow_anim_node_set_frame_win32
+        reg_thunk ow_hook_shatter_collect_tris_, ow_shatter_collect_tris_win32
+        reg_thunk ow_hook_camera_set_look_target_, ow_camera_set_look_target_win32
+        reg_thunk ow_hook_view_set_angles_, ow_view_set_angles_win32
+        reg_thunk ow_hook_view_set_pos_, ow_view_set_pos_win32
+        reg_thunk ow_hook_shatter_spawn_, ow_shatter_spawn_win32
+        reg_thunk ow_hook_shatter_record_parts_, ow_shatter_record_parts_win32
+        reg_thunk ow_hook_unit_count_get_, ow_unit_count_get_win32
+        reg_thunk ow_hook_squad_waypoint_tick_, ow_squad_waypoint_tick_win32
+        reg_thunk ow_hook_squad_abstract_combat_, ow_squad_abstract_combat_win32
+        reg_thunk ow_hook_squad_unmaterialized_order_tick_, ow_squad_unmaterialized_order_tick_win32
+        reg_thunk ow_hook_units_update_tick_, ow_units_update_tick_win32
+        reg_thunk ow_hook_squad_materialize_, ow_squad_materialize_win32
+        reg_thunk ow_hook_squad_abstract_move_, ow_squad_abstract_move_win32
+        reg_thunk ow_hook_units_lod_materialize_, ow_units_lod_materialize_win32
+        reg_thunk ow_hook_squad_acquire_target_, ow_squad_acquire_target_win32
+        reg_thunk ow_hook_formation_offset_local_, ow_formation_offset_local_win32
+        reg_thunk ow_hook_actor_list_count_, ow_actor_list_count_win32
+        reg_thunk ow_hook_actor_list_base_, ow_actor_list_base_win32
+        reg_thunk ow_hook_live_unit_attach_visual_, ow_live_unit_attach_visual_win32
+        reg_thunk ow_hook_live_unit_arrived_, ow_live_unit_arrived_win32
+        reg_thunk ow_hook_actor_bind_node_, ow_actor_bind_node_win32
+        reg_thunk ow_hook_actor_set_pos_, ow_actor_set_pos_win32
+        reg_thunk ow_hook_actor_set_angles_, ow_actor_set_angles_win32
+        reg_thunk ow_hook_nav_point_get_, ow_nav_point_get_win32
+        reg_thunk ow_hook_trigger_event_fire_, ow_trigger_event_fire_win32
+        reg_thunk ow_hook_mission_unit_find_, ow_mission_unit_find_win32
+        reg_thunk ow_hook_trail_ribbon_tick_, ow_trail_ribbon_tick_win32
+        reg_thunk ow_hook_homing_mover_tick_, ow_homing_mover_tick_win32
+        reg_thunk ow_hook_ballistic_mover_tick_, ow_ballistic_mover_tick_win32
+        reg_thunk ow_hook_swarm_mover_tick_, ow_swarm_mover_tick_win32
+        reg_thunk ow_hook_proj_free_, ow_proj_free_win32
+        reg_thunk ow_hook_proj_loop_sound_id_, ow_proj_loop_sound_id_win32
+        reg_thunk ow_hook_ballistic_slot_free_, ow_ballistic_slot_free_win32
+        reg_thunk ow_hook_homing_slot_free_, ow_homing_slot_free_win32
+        reg_thunk ow_hook_swarm_slot_free_, ow_swarm_slot_free_win32
+        reg_thunk ow_hook_proj_collide_step_, ow_proj_collide_step_win32
+        reg_thunk ow_hook_ground_height_query_, ow_ground_height_query_win32
+        reg_thunk ow_hook_terrain_height_at_, ow_terrain_height_at_win32
+        reg_thunk ow_hook_collide_push_vec_, ow_collide_push_vec_win32
+        reg_thunk ow_hook_voxel_grid_cell_empty_, ow_voxel_grid_cell_empty_win32
+        reg_thunk ow_hook_vec3_normalize_q12_, ow_vec3_normalize_q12_win32
+        reg_thunk ow_hook_proj_world_ray_hit_, ow_proj_world_ray_hit_win32
+        reg_thunk ow_hook_world_ray_segment_, ow_world_ray_segment_win32
+        reg_thunk ow_hook_world_cell_ray_, ow_world_cell_ray_win32
+        reg_thunk ow_hook_ballistic_ground_test_, ow_ballistic_ground_test_win32
+        reg_thunk ow_hook_proj_detonate_, ow_proj_detonate_win32
+        reg_thunk ow_hook_explosion_particle_spawn_, ow_explosion_particle_spawn_win32
+        reg_thunk ow_hook_destructible_splash_loop_, ow_destructible_splash_loop_win32
+
+        public ow_hook_proj_env_pool_tick_
+ow_hook_proj_env_pool_tick_ proc near
+        jmp     ow_proj_env_pool_tick_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_proj_env_pool_tick_ endp
+
+        public ow_hook_homing_steer_angles_
+ow_hook_homing_steer_angles_ proc near
+        jmp     ow_homing_steer_angles_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_homing_steer_angles_ endp
+
+        public ow_hook_burn_pool_tick_
+ow_hook_burn_pool_tick_ proc near
+        jmp     ow_burn_pool_tick_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_burn_pool_tick_ endp
+
+        public ow_hook_burn_slot_step_
+ow_hook_burn_slot_step_ proc near
+        jmp     ow_burn_slot_step_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_burn_slot_step_ endp
+
+        public ow_hook_proj_linear_step_
+ow_hook_proj_linear_step_ proc near
+        jmp     ow_proj_linear_step_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_proj_linear_step_ endp
+
+        public ow_hook_actor_segment_hit_
+ow_hook_actor_segment_hit_ proc near
+        jmp     ow_actor_segment_hit_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_actor_segment_hit_ endp
+
+        public ow_hook_part_collide_world_
+ow_hook_part_collide_world_ proc near
+        jmp     ow_part_collide_world_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_part_collide_world_ endp
+
+        reg_thunk ow_hook_player_world_bounds_check_, ow_player_world_bounds_check_win32
+        reg_thunk ow_hook_pickup_find_near_, ow_pickup_find_near_win32
+        reg_thunk ow_hook_trigger_player_area_tick_, ow_trigger_player_area_tick_win32
+        reg_thunk ow_hook_player_hud_nav_markers_, ow_player_hud_nav_markers_win32
+        reg_thunk ow_hook_player_hud_trail_push_, ow_player_hud_trail_push_win32
+        reg_thunk ow_hook_hud_marker_init_, ow_hud_marker_init_win32
+        reg_thunk ow_hook_hud_marker_add_, ow_hud_marker_add_win32
+        reg_thunk ow_hook_hud_compass_marker_push_, ow_hud_compass_marker_push_win32
+        reg_thunk ow_hook_player_aim_origin_set_, ow_player_aim_origin_set_win32
+        reg_thunk ow_hook_target_slot_clear_, ow_target_slot_clear_win32
+        reg_thunk ow_hook_reticle_state_set_, ow_reticle_state_set_win32
+        reg_thunk ow_hook_target_box_update_, ow_target_box_update_win32
+        reg_thunk ow_hook_target_box_clear_, ow_target_box_clear_win32
+        reg_thunk ow_hook_weapon_cooldown_tick_, ow_weapon_cooldown_tick_win32
+        reg_thunk ow_hook_hud_ammo_format_, ow_hud_ammo_format_win32
+        reg_thunk ow_hook_hud_player_pos_update_, ow_hud_player_pos_update_win32
+        reg_thunk ow_hook_burn_zone_check_, ow_burn_zone_check_win32
+        reg_thunk ow_hook_hud_flag_get_, ow_hud_flag_get_win32
+        reg_thunk ow_hook_hud_flag_set_, ow_hud_flag_set_win32
+        reg_thunk ow_hook_input_action_read_, ow_input_action_read_win32
+        reg_thunk ow_hook_input_dev_any_pressed_, ow_input_dev_any_pressed_win32
+        reg_thunk ow_hook_input_any_move_pressed_, ow_input_any_move_pressed_win32
+        reg_thunk ow_hook_kbd_turn_read_, ow_kbd_turn_read_win32
+        reg_thunk ow_hook_kbd_walk_read_, ow_kbd_walk_read_win32
+        reg_thunk ow_hook_kbd_pitch_read_, ow_kbd_pitch_read_win32
+        reg_thunk ow_hook_kbd_airborne_read_, ow_kbd_airborne_read_win32
+        reg_thunk ow_hook_player_angles_integrate_, ow_player_angles_integrate_win32
+        reg_thunk ow_hook_player_pos_integrate_, ow_player_pos_integrate_win32
+        reg_thunk ow_hook_player_physics_collide_, ow_player_physics_collide_win32
+        reg_thunk ow_hook_world_point_query_, ow_world_point_query_win32
+        reg_thunk ow_hook_world_query_scale_get_, ow_world_query_scale_get_win32
+        reg_thunk ow_hook_player_slide_response_, ow_player_slide_response_win32
+        reg_thunk ow_hook_player_anim_posture_step_, ow_player_anim_posture_step_win32
+        reg_thunk ow_hook_action_cheat_dispatch_, ow_action_cheat_dispatch_win32
+        reg_thunk ow_hook_player_body_control_tick_, ow_player_body_control_tick_win32
+        reg_thunk ow_hook_mission_sim_tick_, ow_mission_sim_tick_win32
+        reg_thunk ow_hook_unit_stats_init_by_type_, ow_unit_stats_init_by_type_win32
+        reg_thunk ow_hook_player_local_actions_tick_, ow_player_local_actions_tick_win32
+        reg_thunk ow_hook_player_sim_tick_, ow_player_sim_tick_win32
+
+        public ow_hook_auto_target_scan_
+ow_hook_auto_target_scan_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        push    dword ptr [esp+1ch]  ; float scale (ret 4)
+        call    ow_auto_target_scan_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     4
+ow_hook_auto_target_scan_ endp
+
+        public ow_hook_target_validate_
+ow_hook_target_validate_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    esi
+        push    edi
+        push    ebp
+        push    dword ptr [esp+1ch]  ; float scale (ret 4)
+        call    ow_target_validate_win32
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     4
+ow_hook_target_validate_ endp
+
+        public ow_hook_formation_offset_world_
+ow_hook_formation_offset_world_ proc near
+        jmp     ow_formation_offset_world_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_formation_offset_world_ endp
+
+        public ow_hook_world_raycast_
+ow_hook_world_raycast_ proc near
+        jmp     ow_world_raycast_win32 ; 2 stack args (ret 8): tail-jmp
+ow_hook_world_raycast_ endp
+
+        public ow_hook_sound_closest2_vec3_
+ow_hook_sound_closest2_vec3_ proc near
+        jmp     ow_sound_closest2_vec3_win32 ; 1 stack arg (ret 4): tail-jmp
+ow_hook_sound_closest2_vec3_ endp
+
+        public ow_hook_music_cue_set_
+ow_hook_music_cue_set_ proc near
+        push    edx
+        push    ecx
+        push    esi
+        lea     esi, [esp+10h]       ; 3 saves (12) + retaddr (4) -> &s[0]
+        push    esi                  ; 5th __watcall arg (popped by ret 4)
+        call    ow_music_cue_set_win32
+        pop     esi
+        pop     ecx
+        pop     edx
+        ret     30h                  ; pop 12 caller stack dwords (0x30)
+ow_hook_music_cue_set_ endp
+
+        public ow_hook_hud_blip_shape_draw_
+ow_hook_hud_blip_shape_draw_ proc near
+        jmp     ow_hud_blip_shape_draw_win32 ; 4 stack args (ret 10h): tail-jmp
+ow_hook_hud_blip_shape_draw_ endp
+
+        public ow_hook_clip_line_2d_
+ow_hook_clip_line_2d_ proc near
+        jmp     ow_clip_line_2d_win32 ; 4 stack args (ret 10h): tail-jmp
+ow_hook_clip_line_2d_ endp
+
+        public ow_hook_clip_point_to_rect_
+ow_hook_clip_point_to_rect_ proc near
+        jmp     ow_clip_point_to_rect_win32 ; 3 stack args (ret 0Ch): tail-jmp
+ow_hook_clip_point_to_rect_ endp
+
+        public ow_hook_view_frustum_init_4e0d04_
+ow_hook_view_frustum_init_4e0d04_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        lea     edx, [esp+16]
+        call    ow_view_frustum_init_4e0d04_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     24
+ow_hook_view_frustum_init_4e0d04_ endp
+
+        public ow_hook_view_setup_4e1498_
+ow_hook_view_setup_4e1498_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        lea     edx, [esp+16]
+        call    ow_view_setup_4e1498_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     24
+ow_hook_view_setup_4e1498_ endp
+
+        public ow_hook_text_draw_
+ow_hook_text_draw_ proc near
+        jmp     ow_text_draw_win32      ; 5th arg on stack (ret 4): tail-jmp
+ow_hook_text_draw_ endp
+
+        public ow_hook_qmix_open_wave_search_
+ow_hook_qmix_open_wave_search_ proc near
+        push    ebx
+        push    ecx
+        push    edx
+        push    dword ptr [esp+20h]     ; arg4 (flags)
+        push    dword ptr [esp+20h]     ; arg3 (a3)
+        push    dword ptr [esp+20h]     ; arg2 (rel_path)
+        push    dword ptr [esp+20h]     ; arg1 (session)
+        push    dword ptr [esp+20h]     ; arg0 (obj)
+        call    ow_qmix_open_wave_search_win32
+        pop     edx
+        pop     ecx
+        pop     ebx
+        ret     14h
+ow_hook_qmix_open_wave_search_ endp
 
         public ow_hook_render_part_transform_
 ow_hook_render_part_transform_ proc near

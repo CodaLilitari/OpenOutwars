@@ -4361,6 +4361,7 @@ char *ow_net_set_str_74_4f7074(uint8_t *obj, const char *src,
  * loop head, so a negative count runs to a NUL or a
  * difference like the original. */
 int32_t ow_strnicmp(const char *a, const char *b, int32_t n);
+const char *ow_crt_strstr(const char *haystack, const char *needle);
 
 /* 0x4556F8 and 0x45576C..0x455990 read the settings pointer at
  * 0x71EAA8. The enum values are shifts in the dword at +0x68,
@@ -4465,6 +4466,9 @@ typedef struct {
                        const int32_t *params);
     int32_t (*flush_channel)(int32_t session, int32_t channel,
                              int32_t a3);
+    /* batch 176 addition, appended */
+    int32_t (*stop_channel)(int32_t session, int32_t channel,
+                            int32_t flags);
 } ow_qmixer_ops;
 
 int32_t ow_snd_load_4d2f20(int32_t obj, const char *path,
@@ -4516,6 +4520,19 @@ int32_t ow_snd_play_4d32e0(int32_t obj, int32_t id,
 void ow_snd_stop_4d34f0(const ow_qmixer_globals *g,
                         const ow_qmixer_ops *ops,
                         const ow_sound_ops *vops);
+
+/* mission.c: sound_activate (0x4D03D4, active=1) and
+ * sound_deactivate (0x4D0488, active=0) preserve incoming EAX
+ * and the device state if disabled or sessionless. Otherwise
+ * QSWaveMixActivate(session, active) runs even on repeated
+ * requests. Store active at 0x1285598 after error reporting,
+ * including on failure. Return the final EAX of that path. */
+typedef int32_t (*ow_qmix_activate_fn)(int32_t session, int32_t active);
+int32_t ow_sound_set_active(int32_t eax_in, int32_t active, int32_t *state,
+                            ow_qmix_activate_fn activate,
+                            const ow_qmixer_globals *g,
+                            const ow_qmixer_ops *ops,
+                            const ow_sound_ops *vops);
 
 /* angles.c: sin_4c51c4 (0x4C51C4) - the sine-only
  * sibling of ow_sin_cos over the same sintab table,
@@ -5449,5 +5466,1245 @@ int32_t ow_mission_loading_screen(int32_t argc, char **argv,
                                   const ow_loading_globals *g,
                                   const ow_loading_ops *ops,
                                   const ow_string_load_ops *sops);
+
+/* Batch 171: mission setup/cleanup, control destructors, scrollbar setup,
+ * CD audio stop/query helpers, and in-game pause menu initialization. */
+
+/* spt.c: 0x490A90 releases the four pictures initialized by 0x490A58.
+ * 0x4A31D8 also owns a separate picture. Both return EDX:EAX.
+ * Only the CRT calls use image VAs. Vtable entries are live pointers. */
+typedef struct {
+    uint64_t (*call_regs)(uint32_t addr, uint32_t eax, uint32_t edx);
+    uint64_t (*call_pointer)(uint32_t target, uint32_t eax, uint32_t edx);
+} ow_control_dtor_ops;
+
+uint64_t ow_control_pictures_dtor(uint8_t *pictures,
+                                  const ow_control_dtor_ops *ops);
+uint64_t ow_textbox_dtor(uint8_t *record, uint32_t flags,
+                         uint32_t textbox_vtable, uint32_t array_type,
+                         const ow_control_dtor_ops *ops);
+
+/* spt.c: listbox_scrollbar_setup (0x44A708) and listview_scrollbar_setup
+ * (0x44DF2C). Configure child scrollbar geometry, copy owner handle, call
+ * 0x48AD24 / 0x490DB0 / 0x48AB40, mark +0x230 = 1, and return child. */
+uint8_t *ow_listbox_scrollbar_setup(uint8_t *record,
+                                    const ow_spt_ctor_ops *ops);
+uint8_t *ow_listview_scrollbar_setup(uint8_t *record,
+                                     const ow_spt_ctor_ops *ops);
+
+/* mission.c: live_object_release (0x453408). Walks slots[0..*count-1] at
+ * 0x71B878 (*count at 0x71BC60), invoking vtable[0](obj, 2) on each non-NULL
+ * entry, clearing each slot after the destructor, and re-reading *count each
+ * iteration. Preserves incoming EAX when *count <= 0. */
+typedef int32_t (*ow_live_dtor_fn)(uint32_t fn, uint32_t obj, uint32_t flags);
+int32_t ow_live_object_release(int32_t eax_in, uint32_t *slots,
+                               const int32_t *count,
+                               ow_live_dtor_fn call_dtor);
+
+/* mission.c: music_stop (0x4B59D0), cd_music_stop (0x4F96A0),
+ * cd_audio_command (0x4F86C4), cd_has_audio_tracks (0x4F84A8), and
+ * cd_music_available (0x4B629C). */
+typedef struct {
+    int32_t (*terminate_thread)(uint32_t handle, uint32_t code);
+    uint32_t (*mci_send_command)(uint32_t dev, uint32_t msg,
+                                 uint32_t flags, void *parms);
+    int32_t (*mci_get_error_string)(uint32_t err, char *buf, uint32_t len);
+} ow_cd_audio_ops;
+
+int32_t ow_music_stop(int32_t *state_c028, int32_t *state_c1d4,
+                      uint8_t *tracks_c080, uint32_t music_obj,
+                      const ow_sound_ops *ops);
+int32_t ow_cd_music_stop(uint8_t *cd_obj, const ow_sound_ops *ops);
+int32_t ow_cd_audio_command(uint8_t *cd_obj, uint8_t cmd,
+                            const ow_cd_audio_ops *ops,
+                            const ow_sound_ops *vops);
+uint64_t ow_cd_has_audio_tracks(const uint8_t *cd_obj, int32_t *out,
+                                const ow_cd_audio_ops *ops);
+int32_t ow_cd_music_available(uint8_t *cd_obj, const int32_t *cd_open_flag,
+                              const int32_t *cd_track_word,
+                              const ow_sound_ops *ops);
+
+/* render.c: display_mode_count (0x4EED00) and font_text_height (0x4ED7C0). */
+typedef struct {
+    int32_t (*strlen_a)(const char *text);
+    int32_t (*text_extent)(int32_t hdc, const char *text, int32_t len,
+                           int32_t *size_xy);
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+} ow_font_height_ops;
+
+int32_t ow_display_mode_count(const int32_t *count);
+int32_t ow_font_text_height(uint8_t *display, const char *text,
+                            const ow_font_height_ops *ops);
+
+/* mission.c: mission_menu_init (0x46BE14). Loads 17 shortcut keys, six pause
+ * menus (selecting the CD vs no-CD audio menu template), fog/music toggles,
+ * up to 10 display-mode strings, and measures line height. Always returns 0. */
+typedef struct {
+    void *const *string_handle_slot; /* 0x12B20F8 */
+    uint8_t *shortcut_keys;          /* 0x7207C8, 17 bytes */
+    uint8_t *menu_main;              /* 0x52858C */
+    uint8_t *menu_audio;             /* 0x720E40, 0x290 bytes */
+    const uint8_t *tpl_audio_cd;     /* 0x526A2C, 0x290 bytes */
+    const uint8_t *tpl_audio_nocd;   /* 0x52679C, 0x290 bytes */
+    uint32_t cb_audio_cd;            /* 0x46DA2C */
+    uint32_t cb_audio_nocd;          /* 0x46DAD4 */
+    uint8_t *menu_other[4];          /* 0x52886C, 0x528AFC, 0x528D8C, 0x52901C */
+    uint8_t *toggle_fog;             /* 0x720B00 */
+    const int32_t *fog_val;          /* 0x7207EC */
+    uint32_t cb_fog;                 /* 0x46D958 */
+    uint8_t *toggle_music;           /* 0x720CA0 */
+    const int32_t *music_val;        /* 0xF8C218 */
+    uint32_t cb_music;               /* 0x46DBC8 */
+    uint8_t *menu_res;               /* 0x720960 */
+    uint32_t cb_res;                 /* 0x46D540 */
+    const uint8_t *display_modes;    /* 0x1353BDC, stride 12 */
+    uint32_t display_dev;            /* 0x1353B38 */
+    uint32_t font_obj;               /* 0x720808 */
+    const uint32_t *audio_obj_slot;  /* 0xA045A4 */
+    int32_t *menu_x;                 /* 0x7207F0 */
+    int32_t *menu_y;                 /* 0x7207F4 */
+    int32_t *menu_active;            /* 0x7207F8 */
+    int32_t *menu_state_fc;          /* 0x7207FC */
+    int32_t *menu_state_800;         /* 0x720800 */
+    int32_t *menu_state_804;         /* 0x720804 */
+    uint32_t *menu_current;          /* 0x720950 */
+    int32_t *menu_item_h;            /* 0x720954 */
+} ow_mission_menu_init_globals;
+
+int32_t ow_mission_menu_init(const ow_mission_menu_init_globals *g,
+                             const ow_sound_ops *ops,
+                             const ow_string_load_ops *sops);
+
+/* ---- Batch 172: mission cleanup, HUD, view getters, text draw ---- */
+
+/* ff.c: file_size (0x4CE674). Opens via 0x4CE158, closes via 0x4CD6CC when
+ * g_ffCurrent != NULL and g_ffCurrentFlag == 1, else CloseHandle. */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*close_handle)(uintptr_t handle);
+} ow_file_size_ops;
+
+uint32_t ow_file_size(const char *path, void *const *ff_current,
+                      const int32_t *ff_flag, const ow_file_size_ops *ops);
+
+/* render.c: text_draw (0x4ECE34) and four pure view getters (0x4E0610,
+ * 0x4E0630, 0x4E06D4, 0x4E1C8C). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*strlen_a)(const char *text);
+    uint32_t (*select_object)(int32_t hdc, uint32_t obj);
+    uint32_t (*set_bk_color)(int32_t hdc, uint32_t color);
+    uint32_t (*set_text_color)(int32_t hdc, uint32_t color);
+    int32_t (*set_bk_mode)(int32_t hdc, int32_t mode);
+    int32_t (*text_out)(int32_t hdc, int32_t x, int32_t y,
+                        const char *text, int32_t len);
+} ow_text_draw_ops;
+
+int32_t ow_text_draw(uint8_t *display, uint8_t *style, const char *text,
+                     int32_t x, int32_t y, int32_t font_id,
+                     const ow_text_draw_ops *ops);
+int32_t ow_view_scale_x(int32_t index, const int32_t *slots,
+                        const uint8_t *views);
+int32_t ow_view_scale_y(int32_t index, const int32_t *slots,
+                        const uint8_t *views);
+void ow_view_dimensions(int32_t *w, int32_t *h, const int32_t *slots,
+                        const uint8_t *views);
+void ow_view_center(int32_t index, int32_t *cx, int32_t *cy,
+                    const int32_t *slots, const uint8_t *views);
+
+/* mission.c: qmix_open_wave_search (0x4D363C). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*open_wave)(int32_t session, const char *path,
+                         int32_t a3, int32_t flags);
+} ow_qmix_open_wave_ops;
+
+typedef struct {
+    const uint8_t *disabled;     /* 0x1285594 */
+    const int32_t *search_count; /* 0xFA2B6C */
+    const char *const *dirs;     /* 0xFA2B70 */
+    const int32_t *types;        /* 0xFA2BD4 */
+} ow_qmix_open_wave_globals;
+
+int32_t ow_qmix_open_wave_search(int32_t session, const char *rel_path,
+                                 int32_t a3, int32_t flags,
+                                 const ow_qmix_open_wave_globals *g,
+                                 const ow_qmix_open_wave_ops *ops);
+
+/* mission.c: pickups_draw (0x46E184). */
+typedef struct {
+    const int16_t *count_word; /* 0x7210D0 */
+    uint8_t *records;          /* 0x721158, stride 0x94 */
+} ow_pickups_draw_globals;
+
+int32_t ow_pickups_draw(uint8_t *display_obj, const ow_pickups_draw_globals *g,
+                        const ow_sound_ops *ops);
+
+/* mission.c: nuke_clear (0x4E71CC) and particles_step (0x431F88). */
+uint8_t *ow_nuke_clear(uint8_t *nuke);
+void ow_particles_step(int32_t dt, uint8_t *slots, const ow_sound_ops *ops);
+
+/* mission.c: countdown_draw (0x437238). */
+typedef struct {
+    int32_t *visible;           /* 0x65716C */
+    const int32_t *mins;        /* 0x657164 */
+    const int32_t *secs;        /* 0x657168 */
+    const char *label;          /* 0x657170 */
+    const char *fmt_countdown;  /* 0x520EB0 ("%s: %02d:%02d") */
+    uint8_t *style;             /* 0x64AF48 */
+    const uint8_t *status_flag; /* 0x64AF44 */
+    const char *status_lines;   /* 0x656DB0, 5 x 0x80 */
+    const char *status_line5_a; /* 0x657030 */
+    const char *status_line5_b; /* 0x6570B0 */
+} ow_countdown_draw_globals;
+
+void ow_countdown_draw(const ow_countdown_draw_globals *g,
+                       const ow_sound_ops *ops);
+
+/* mission.c: hud_view_project_offset (0x4ADFF4), hud_reticle (0x4ADB58),
+ * player_camera_update (0x474CC0). */
+int32_t ow_hud_view_project_offset(const int32_t *a, const int32_t *mat,
+                                   const int32_t *b, int32_t *out,
+                                   int32_t *saved_xy, const ow_sound_ops *ops);
+
+typedef struct {
+    uint8_t *packets; /* 0xF89BE8, stride 0x40 per slot */
+    uint8_t *state;   /* 0xF89C28: +0 w, +2 h, +4 cx, +8 cy, +C x0, +E x1, +10 y0, +12 y1 */
+} ow_hud_reticle_globals;
+
+void ow_hud_reticle(int32_t slot, int32_t *vec, int32_t mode,
+                    const ow_hud_reticle_globals *g, const ow_sound_ops *ops);
+
+void ow_player_camera_update(int32_t player_idx, int32_t *out_vec,
+                             uint8_t *players, const ow_sound_ops *ops);
+
+/* mission.c: player_hud_message_push (0x4740E4), hud_msg_set (0x441614),
+ * player_hud_message_tick (0x474354). */
+void ow_player_hud_message_push(uint8_t *player, const char *text,
+                                const ow_sound_ops *ops);
+
+typedef int32_t (*ow_lstrcpy_a_fn)(char *dst, const char *src);
+int32_t ow_hud_msg_set(uint8_t *hud, const char *text, int32_t line,
+                       ow_lstrcpy_a_fn lstrcpy_a);
+
+typedef struct {
+    const char *empty0; /* 0x522095 */
+    const char *empty1; /* 0x522096 */
+    const char *empty2; /* 0x522097 */
+} ow_hud_msg_tick_globals;
+
+int32_t ow_player_hud_message_tick(uint8_t *player, int32_t dt,
+                                   const ow_hud_msg_tick_globals *g,
+                                   const ow_sound_ops *ops);
+
+/* mission.c: hud_panel_bg_draw (0x43DABC) and hud_overlay_draw (0x442644). */
+void ow_hud_panel_bg_draw(uint8_t *panel, const ow_sound_ops *ops);
+
+typedef void (*ow_hud_sub_draw_fn)(uint32_t fn, uint32_t sub, uint32_t vt);
+void ow_hud_overlay_draw(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                         const ow_sound_ops *ops);
+
+/* mission.c: binding_key_code (0x4F36FC) and mission_hotkeys_poll (0x46E714). */
+uint32_t ow_binding_key_code(uint32_t action, int32_t slot,
+                             const uint8_t *bindings);
+
+typedef struct {
+    int32_t *hotkey_slot;       /* 0x748518 */
+    const int32_t *clear_gate;  /* 0x748514 */
+    const uint8_t *player_flag; /* 0x727C8B, stride 0x48E4 */
+} ow_mission_hotkeys_globals;
+
+void ow_mission_hotkeys_poll(int32_t player_idx,
+                             const ow_mission_hotkeys_globals *g,
+                             const ow_sound_ops *ops);
+
+/* ---- Batch 173: view transform/setup, pause menu, particles draw ---- */
+
+/* render.c: view_scale_set_4c576c (0x4C576C), view_center_set_4c56b0 (0x4C56B0). */
+typedef struct {
+    int32_t *ix; /* 0xF8D348 / 0xF8D340 */
+    int32_t *iy; /* 0xF8D34C / 0xF8D344 */
+    float *fx;   /* 0xF8D358 / 0xF8D350 */
+    float *fy;   /* 0xF8D35C / 0xF8D354 */
+} ow_view_proj_set_globals;
+
+void ow_view_scale_set_4c576c(int32_t sx, int32_t sy,
+                              const ow_view_proj_set_globals *g,
+                              const ow_render_ops *ops);
+void ow_view_center_set_4c56b0(int32_t cx, int32_t cy,
+                               const ow_view_proj_set_globals *g,
+                               const ow_render_ops *ops);
+
+/* render.c: view_frustum_init_4e0d04 (0x4E0D04), view_zoom_4e11b0 (0x4E11B0),
+ * view_setup_4e1498 (0x4E1498), view_transform_4e1750 (0x4E1750). */
+typedef struct {
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+    float *trig_f;         /* 0x12D7340, 6 floats: r_h, r_v, ch, sh, cv, sv */
+    int32_t *trig_q12;     /* 0x12D7358, 4 ints: c_h, s_h, c_v, s_v */
+} ow_view_frustum_globals;
+
+int32_t ow_view_frustum_init_4e0d04(int32_t index, const int32_t args6[6],
+                                    const ow_view_frustum_globals *g);
+
+typedef struct {
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+} ow_view_zoom_globals;
+
+int32_t ow_view_zoom_4e11b0(int32_t index, int32_t delta,
+                            const ow_view_zoom_globals *g,
+                            const ow_render_ops *ops);
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*call_eax_stack6)(uint32_t va, int32_t eax_val,
+                               const int32_t vals[6]);
+} ow_view_setup_4e1498_ops;
+
+typedef struct {
+    int32_t *max_index;    /* 0x12D7338 */
+    const int32_t *disp_w; /* 0x52D284 */
+    const int32_t *disp_h; /* 0x52D288 */
+    uint8_t *views;        /* 0x12D6D6C, stride 0x94 */
+    int32_t *slots;        /* 0x12D6CE0 */
+    uint8_t **root_part;   /* 0x12D6CC4 */
+    uint8_t **cam_parts;   /* 0x12D6CD0 */
+} ow_view_setup_4e1498_globals;
+
+int32_t ow_view_setup_4e1498(int32_t index, const int32_t args6[6],
+                             const ow_view_setup_4e1498_globals *g,
+                             const ow_view_setup_4e1498_ops *ops);
+
+typedef struct {
+    uint8_t **cam_parts;   /* 0x12D6CD0 */
+    const int32_t *slots;  /* 0x12D6CE0 */
+    const uint8_t *views;  /* 0x12D6D6C, stride 0x94 */
+    int32_t *scale_mat;    /* 0x12D6C94 */
+    int32_t *saved_pos;    /* 0x12D6CE8, 3 dwords/view */
+    int32_t *saved_mat;    /* 0x12D6D00, 12 dwords/view */
+} ow_view_transform_globals;
+
+void ow_view_transform_4e1750(int32_t index,
+                              const ow_view_transform_globals *g,
+                              const ow_render_ops *ops);
+
+/* mission.c: input_consume_key (0x4DD0DC). */
+uint32_t ow_input_consume_key(uint32_t key, const int32_t *kb_active,
+                              uint8_t *key_state);
+
+/* mission.c: mission_menu_draw (0x46CC74). */
+typedef struct {
+    const int32_t *menu_active;   /* 0x7207F8 */
+    uint8_t *const *menu_current; /* 0x720950 */
+    const int32_t *menu_x;        /* 0x7207F0 */
+    const int32_t *menu_y;        /* 0x7207F4 */
+    const int32_t *menu_item_h;   /* 0x720954 */
+    uint8_t *style;               /* 0x720808 */
+    const char *dots6;            /* 0x5292AC (" \0.\0 \0") */
+    const char *fmt_int;          /* 0x521FF4 ("%i") */
+} ow_mission_menu_draw_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*fmt_int)(char *buf, const char *fmt, int32_t val);
+} ow_mission_menu_draw_ops;
+
+void ow_mission_menu_draw(const ow_mission_menu_draw_globals *g,
+                          const ow_mission_menu_draw_ops *ops);
+
+/* mission.c: mission_menu_input (0x46CFF4). */
+typedef struct {
+    uint8_t *nav_flags;      /* 0x7207DC..0x7207E2 (7 bytes) */
+    const uint8_t *keys;     /* 0x7207C8..0x7207D8 (17 bytes) */
+    int32_t *fog_latch;      /* 0x528540 */
+    uint8_t *const *fog_opt; /* 0x528EA8 */
+    int32_t *fog_state;      /* 0x7207EC */
+    int32_t *taunt_latches;  /* 0x528544..0x528568 (10 dwords) */
+    int32_t *menu_active;    /* 0x7207F8 */
+    uint8_t **menu_current;  /* 0x720950 */
+    uint8_t *menu_hotkey;    /* 0x52901C (+4 is sel at 0x529020) */
+    int32_t *menu_state_800; /* 0x720800 */
+} ow_mission_menu_input_globals;
+
+int32_t ow_mission_menu_input(const ow_mission_menu_input_globals *g,
+                              const ow_sound_ops *ops);
+
+/* mission.c: mission_menu_update (0x46C698). */
+typedef struct {
+    const uint8_t *nav_flags; /* 0x7207DC..0x7207E2 (7 bytes) */
+    int32_t *menu_active;     /* 0x7207F8 */
+    int32_t *esc_ready;       /* 0x7207FC */
+    int32_t *menu_state_800;  /* 0x720800 */
+    int32_t *nav_latch;       /* 0x720804 */
+    uint8_t **menu_current;   /* 0x720950 */
+    uint8_t *menu_main;       /* 0x52858C */
+    int32_t *cd_was_playing;  /* 0x720958 */
+    int32_t *menu_was_open;   /* 0x72095C */
+    int32_t *menu_need_init;  /* 0x528588 */
+    int32_t *cd_mode_out;     /* 0x52857C */
+    int32_t *cd_track_saved;  /* 0x528580 */
+    int32_t *cd_track_cur;    /* 0x528584 */
+    uint32_t *audio_cb_slot;  /* 0x5285FC */
+    uint8_t *audio_menu;      /* 0x720E40 (0x290 bytes) */
+    const uint8_t *tpl_cd;    /* 0x526A2C (0x290 bytes) */
+    const uint8_t *tpl_nocd;  /* 0x52679C (0x290 bytes) */
+    const int32_t *music_mgr; /* 0xA045A4 */
+    uint8_t *cd_obj_b8;       /* 0xA045B8 */
+    uint8_t *cd_dev;          /* 0x135631C */
+    const int32_t *sound_mgr; /* 0x135638C */
+} ow_mission_menu_update_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*load_string)(uint32_t id, char *buf, int32_t size);
+    void (*call_cb)(uint32_t fn, uint8_t *arg);
+} ow_mission_menu_update_ops;
+
+void ow_mission_menu_update(const ow_mission_menu_update_globals *g,
+                            const ow_mission_menu_update_ops *ops);
+
+/* mission.c: particles_draw (0x4320C0). */
+void ow_particles_draw(int32_t render_ctx, const uint8_t *slots,
+                       const ow_sound_ops *ops);
+
+/* ---- Batch 174: World-FX dispatch/drawers, 3D health bars/beacon reticle,
+ * and sky/geometry pass ---- */
+
+/* mission.c: fx_draw_dispatch (0x4A9F34) and 7 World-FX sub-ticks. */
+typedef struct {
+    uint8_t *beams_pool;    /* 0xF86DA4 (0x28 slots, stride 0x2C) */
+    uint8_t *flares_pool;   /* 0xF893CC (0x0F slots, stride 0x30) */
+    uint8_t *streams_pool;  /* 0xF883AC (8 slots, stride 0x18) */
+    uint8_t *ribbons_pool;  /* 0xF8846C (0x18 slots, stride 0x7C) */
+    uint8_t *bolts_pool;    /* 0xF8991C (3 slots, stride 0xEC) */
+    uint8_t *debris_pool;   /* 0xF85454 (90 slots, stride 0x44) */
+} ow_fx_dispatch_globals;
+
+int32_t ow_fx_draw_dispatch(int32_t ctx, int32_t unused_edx,
+                            const ow_fx_dispatch_globals *g,
+                            const ow_sound_ops *ops);
+void ow_fx_beams_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                      int32_t count, const uint8_t *beam_tbl,
+                      const ow_sound_ops *ops);
+void ow_fx_flares_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                       int32_t count, const uint8_t *flare_tbl,
+                       const ow_sound_ops *ops);
+void ow_fx_stream_spawn(uint8_t *pool, int32_t count,
+                        const ow_sound_ops *ops);
+void ow_fx_ribbons_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                        int32_t count, const uint8_t *ribbon_tbl,
+                        const ow_sound_ops *ops);
+void ow_fx_lightning_draw(int32_t ctx, int32_t unused_edx, uint8_t *pool,
+                          int32_t count, const uint8_t *bolt_tbl,
+                          const ow_sound_ops *ops);
+void ow_fx_trigger_lightning_draw(int32_t ctx, const int32_t *flag0,
+                                  const int32_t *flag1, uint8_t *pool,
+                                  const ow_sound_ops *ops);
+void ow_fx_debris_sync(uint8_t *rec, const ow_sound_ops *ops);
+
+/* mission.c: health bars (0x438D54), beacon reticle (0x4392F8),
+ * point clip (0x4391C4), clip rect (0x4ADA44) and line clip (0x4AD9E0). */
+typedef struct {
+    const uint8_t *enabled; /* 0x527C48 */
+    const uint8_t *slots;   /* 0x6574B8 (8 slots, stride 0x24) */
+} ow_health_bars_globals;
+
+void ow_health_bars_draw(int32_t view_idx, const ow_health_bars_globals *g,
+                         const ow_sound_ops *ops);
+int32_t ow_clip_point_to_rect(int32_t *pt, int32_t xmin, int32_t ymin,
+                              int32_t xmax, int32_t ymax, int32_t cx,
+                              int32_t cy);
+
+typedef struct {
+    const int32_t *pos;    /* 0x6575D8 (3 dwords) */
+    const int32_t *active; /* 0x6575E4 */
+} ow_beacon_reticle_globals;
+
+void ow_beacon_reticle_draw(int32_t view_idx,
+                            const ow_beacon_reticle_globals *g,
+                            const ow_sound_ops *ops);
+
+typedef struct {
+    int16_t *w;  /* 0xF89C28 */
+    int16_t *h;  /* 0xF89C2A */
+    int32_t *cx; /* 0xF89C2C */
+    int32_t *cy; /* 0xF89C30 */
+    int16_t *x0; /* 0xF89C34 */
+    int16_t *x1; /* 0xF89C36 */
+    int16_t *y0; /* 0xF89C38 */
+    int16_t *y1; /* 0xF89C3A */
+} ow_clip_rect_globals;
+
+void ow_clip_rect_set(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                      const ow_clip_rect_globals *g);
+void ow_line_packet_draw_clipped(uint8_t *pkt, const ow_clip_rect_globals *g,
+                                 const ow_sound_ops *ops);
+
+/* render.c: poly_backface_cull (0x4D85C0) and sky_geometry_draw (0x4E427C). */
+int32_t ow_poly_backface_cull(const uint8_t *const *poly_slot);
+
+typedef struct {
+    uint8_t *slots;          /* 0x12D7784 (4 slots, stride 0x2B0) */
+    uint8_t *vpool;          /* 0x1291910 */
+    float *max_z;            /* 0x1291D7C */
+    float *far_z;            /* 0x1291D80 */
+    const int32_t *d8c;      /* 0x1291D8C */
+    float *min_z;            /* 0x1291D90 */
+    int32_t *d98;            /* 0x1291D98 */
+    int32_t *da4;            /* 0x1291DA4 */
+    uint32_t *db0;           /* 0x1291DB0 */
+    int32_t *db4;            /* 0x1291DB4 */
+    uint32_t *dd4;           /* 0x1291DD4 */
+    int32_t *dd8;            /* 0x1291DD8 */
+    int32_t *ddc;            /* 0x1291DDC */
+    int32_t *de0;            /* 0x1291DE0 */
+    uint8_t *poly_out;       /* 0x1291DE4 */
+    uint8_t **vpool_next;    /* 0x1291E38 */
+    uint8_t *poly_in;        /* 0x1291E3C */
+    uint16_t *tex_out;       /* 0x1291E90 */
+    uint8_t **poly_in_ptr;   /* 0x52D1B0 */
+    uint8_t **poly_out_ptr;  /* 0x52D1B4 */
+    const float *z_clip_far; /* 0x52D1D8 */
+    const float *far_const;  /* 0x52D414 */
+    uint32_t *flags;         /* 0x13FAE24 */
+    const uint8_t *tex_flags;/* 0x1288908 (stride 0x30) */
+} ow_sky_geometry_globals;
+
+void ow_sky_geometry_draw(uint8_t *ctx, const ow_sky_geometry_globals *g,
+                          const ow_render_ops *ops);
+
+/* ---- Batch 175: Full HUD inner + widgets + scoreboard closure (28 hooks) ---- */
+
+/* angles.c: cos_4c5230 (0x4C5230) and fps_get_4cc524 (0x4CC524). */
+int32_t ow_cos_4c5230(const int32_t *table, int32_t angle);
+int32_t ow_fps_get_4cc524(const int32_t *fps);
+
+/* mission.c: HUD helpers and text style/measure primitives. */
+void ow_hud_help_close(uint8_t *help_flag_64af44, const ow_sound_ops *ops);
+int32_t ow_hud_set_redraw_5299d0(int32_t val, int32_t *slot_5299d0);
+uint8_t *ow_hud_icon_set_frames(uint8_t *icon, const uint8_t *frame_a,
+                                const uint8_t *frame_b);
+void ow_hud_damage_level_set(uint8_t *widget, int32_t value);
+uint8_t *ow_text_set_fg_rgb(uint8_t *style, int32_t r, int32_t g, int32_t b);
+uint8_t *ow_text_set_bg_rgb(uint8_t *style, int32_t r, int32_t g, int32_t b);
+void ow_text_measure_4ed820(uint8_t *display, const char *text,
+                            int32_t *out_w, int32_t *out_h,
+                            const ow_font_height_ops *ops);
+uint8_t *ow_text_style_ctor(uint8_t *style, const char *font_name,
+                            ow_lstrcpy_a_fn lstrcpy_a);
+typedef void (*ow_delete_object_fn)(uint32_t obj);
+uint8_t *ow_text_style_dtor(uint8_t *style, ow_delete_object_fn del_obj);
+
+/* mission.c: 2D line clip and HUD blip/line primitives. */
+void ow_hud_line_draw_clipped(uint8_t *pkt, const ow_sound_ops *ops);
+void ow_hud_blip_shape_draw(int32_t shape, int32_t x, int32_t y,
+                            int32_t r, int32_t g, int32_t b,
+                            int32_t size, int32_t jitter_mask,
+                            const ow_sound_ops *ops);
+int32_t ow_clip_line_2d(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2,
+                        int32_t min_x, int32_t min_y,
+                        int32_t max_x, int32_t max_y);
+
+/* mission.c: 7 HUD widgets + 2 vtable methods. */
+void ow_hud_bitmap_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_weapon_icon_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_label_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_centered_label_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_damage_icon_draw(uint8_t *w, const ow_sound_ops *ops);
+void ow_hud_bar_draw(uint8_t *w, const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    int32_t (*time_get_time)(void);
+} ow_hud_target_brackets_ops;
+
+void ow_hud_target_brackets_draw(uint8_t *obj,
+                                 const ow_hud_target_brackets_ops *ops);
+void ow_hud_unit_names_draw(uint8_t *obj, ow_lstrcpy_a_fn lstrcpy_a,
+                            const ow_sound_ops *ops);
+void ow_hud_radar_draw(uint8_t *radar, const ow_sound_ops *ops);
+
+/* mission.c: scoreboard / help / objectives overlay screen (0x43B944). */
+typedef struct {
+    const char *str_na_full;     /* 0x521024 ("N/A") */
+    const char *str_na_compact;  /* 0x521028 ("N/A") */
+    const char *help_hdr[5][3];  /* 0x52102C..0x5210EE */
+} ow_hud_overlay_screen_globals;
+
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    void (*load_string)(uint32_t id, char *buf, int32_t size);
+} ow_hud_overlay_screen_ops;
+
+void ow_hud_overlay_screen_draw(uint8_t *sb,
+                                const ow_hud_overlay_screen_globals *g,
+                                const ow_hud_overlay_screen_ops *ops);
+
+/* mission.c: 4 mission-active HUD inner targets. */
+void ow_hud_finish_inner(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                         const ow_sound_ops *ops);
+void ow_hud_draw_inner(uint8_t *hud, ow_hud_sub_draw_fn call_sub,
+                       ow_lstrcpy_a_fn lstrcpy_a, const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t *latch_hud;   /* 0x6575E8 (action 0x59) */
+    int32_t *latch_radar; /* 0x6575EC (action 0x57) */
+    int32_t *latch_sb;    /* 0x6575F0 (action 0x5C) */
+    int32_t *latch_obj;   /* 0x6575F4 (action 0x5A) */
+    int32_t *latch_help;  /* 0x6575F8 (action 0x0B) */
+    int32_t *latch_close; /* 0x6575FC (action 0x62) */
+} ow_hud_prepare_globals;
+
+void ow_hud_prepare_inner(uint8_t *hud, const ow_hud_prepare_globals *g,
+                          const ow_view_setup_4e1498_ops *ops);
+void ow_hud_stat_update(uint8_t *hud, int32_t kind, int32_t val, int32_t sel,
+                        ow_lstrcpy_a_fn lstrcpy_a, const ow_sound_ops *ops);
+
+/* mission.c: batch 176 — audio loops, music state machine, QMixer wrappers,
+ * CD/MCI/timer helpers, and Win32 mixer presets. */
+typedef struct {
+    uint32_t (*aux_get_num_devs)(void);
+    uint32_t (*get_line_info)(uint32_t obj, void *mxl, uint32_t flags);
+    uint32_t (*get_line_controls)(uint32_t obj, void *mxlc, uint32_t flags);
+    uint32_t (*set_control_details)(uint32_t obj, void *mcd, uint32_t flags);
+} ow_mixer_ops;
+
+typedef struct {
+    uint32_t *presets[4]; /* 0: 0x13FAF70, 1: 0x52D4B8, 2: 0x52D4F4, 3: 0x52D530 */
+} ow_mixer_preset_tables;
+
+void ow_mixer_set_cd_volume(uint8_t *mixer, uint32_t vol,
+                            const int32_t *dev_count_13fafac,
+                            uint32_t *preset2_52d4f4,
+                            const ow_sound_ops *ops);
+void ow_mixer_apply_preset(uint8_t *mixer, uint32_t preset,
+                           const ow_mixer_preset_tables *t,
+                           const ow_mixer_ops *mops,
+                           const ow_sound_ops *ops);
+void ow_mixer_set_line_volume(uint8_t *mixer, uint32_t comp_type, uint32_t vol,
+                              const char *str_cd_524cdb,
+                              const ow_mixer_ops *mops,
+                              const ow_sound_ops *ops);
+
+int32_t ow_cd_set_play_range(uint8_t *cd_obj, uint32_t from, uint32_t to);
+uint32_t ow_cd_status_pos(const uint8_t *cd_obj, uint32_t *out_pos,
+                          const ow_cd_audio_ops *ops);
+uint32_t ow_cd_status_mode(const uint8_t *cd_obj, uint32_t *out_mode,
+                           const ow_cd_audio_ops *ops);
+int32_t ow_cd_music_play(uint8_t *cd_obj, uint32_t from, uint32_t to,
+                         const ow_sound_ops *ops);
+int32_t ow_cd_music_pause(uint8_t *cd_obj, const ow_sound_ops *ops);
+int32_t ow_cd_music_pos(uint8_t *cd_obj, uint32_t *out_pos,
+                        const ow_sound_ops *ops);
+int32_t ow_time_mark_us(const ow_time_globals *g, uint32_t *baseline_us,
+                        const ow_time_ops *ops);
+
+void ow_qmix_music_play(const int32_t *waves, int32_t slot, int32_t vol,
+                        int32_t pos, const ow_qmixer_globals *g,
+                        const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+int32_t ow_qmix_music_get_pos(const ow_qmixer_globals *g,
+                              const ow_qmixer_ops *ops,
+                              const ow_sound_ops *vops);
+void ow_qmix_channel_set_vol(int32_t vol, const ow_qmixer_globals *g,
+                             const ow_qmixer_ops *ops,
+                             const ow_sound_ops *vops);
+void ow_qmix_channel_stop(uint8_t flush, const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+void ow_qmix_ambient_play(const int32_t *waves, int32_t slot, int32_t vol,
+                          const ow_qmixer_globals *g,
+                          const ow_qmixer_ops *ops, const ow_sound_ops *vops);
+
+uint8_t *ow_entity_slot_426958(int32_t idx, uint8_t *table_647920);
+void ow_sound_closest2_vec3(const int32_t *pts, int32_t count,
+                            int32_t *out_idx, int32_t *out_dist,
+                            const int32_t *listener_f8c2b8,
+                            const ow_sound_ops *ops);
+
+typedef struct {
+    const int32_t *pts_52bd98;
+    const int32_t *radius_52cb34;
+    const uint8_t *underwater_f8c2d1;
+    uint8_t *snd_req_fa265c; /* +0 id, +4 key, +0xC vol, +0x28 ptr, +0xD4 pos */
+    const int32_t *snd_dev_135638c;
+} ow_sound_mission7_globals;
+
+void ow_sound_mission7_emitter(int32_t this_obj,
+                               const ow_sound_mission7_globals *g,
+                               const ow_sound_ops *ops);
+
+void ow_music_cue_set(uint8_t *cue, uint8_t *hdr, uint8_t vol,
+                      const uint32_t s[12]);
+
+typedef struct {
+    uint8_t *audio_base;         /* 0xF89C3C (0x26A0 bytes through 0xF8C2DB) */
+    uint8_t *dgroup_52bbe0;      /* 0x52BBE0 (0x029C bytes through 0x52BE7B) */
+    const int32_t *dist_52c6e4;  /* 0x52C6E4 */
+    uint8_t *snd_req_fa265c;     /* 0xFA265C (0xE0 bytes through 0xFA273B) */
+    const int32_t *snd_dev;      /* 0x135638C */
+    const int32_t *sfx_vol_min;  /* 0x13FAFCC */
+    const int32_t *sfx_vol_max;  /* 0x13FAFD0 */
+    int32_t *sfx_vol_cur;        /* 0x13FAFDC */
+    uint32_t cd_obj_va;          /* 0x135631C */
+    uint32_t mixer_obj_va;       /* 0xA045AC */
+    uint32_t cd_music_obj_va;    /* 0xA045B8 */
+} ow_audio_state;
+
+uint8_t ow_music_combat_check(const ow_audio_state *s);
+void ow_cd_track_play_segment(const ow_audio_state *s,
+                              const ow_sound_ops *ops);
+void ow_music_track_switch(int8_t slot, const ow_audio_state *s,
+                           const ow_sound_ops *ops);
+void ow_music_state_transition(int8_t target, const ow_audio_state *s,
+                               const ow_sound_ops *ops);
+void ow_music_mission_tick(int32_t this_obj, const ow_audio_state *s,
+                           const ow_sound_ops *ops);
+void ow_ambient_sound_tick(const ow_audio_state *s, const ow_sound_ops *ops);
+void ow_sound_event_loop(int32_t this_obj, const ow_audio_state *s,
+                         const ow_sound_ops *ops);
+
+/* angles.c: batch 177 — float frame-delta getters (0x4CC52C, 0x4CC534). */
+float ow_frame_dt_sec(const float *dt_sec_f8ffe8);
+float ow_frame_dt_scaled_sec(const float *dt_scaled_f8ffec);
+
+/* mission.c: batch 177 — 35 SP sub-ticks beneath 0x433F70 (tiny leaves,
+ * powerup/overlay/door/patrol clusters, camera subsystem, and scripted
+ * structure demolition / mesh shatter FX). */
+void ow_camera_set_look_target(const int32_t *pos, int32_t idx,
+                               uint8_t *const *views_12d6cc8);
+void ow_sound_set_player_pos(const int32_t *pos, int32_t *dst_f8c2c4);
+int32_t ow_player_health_pct(const uint8_t *player);
+void ow_sound_set_player_hp(int32_t hp, int32_t *hp_f8c1ec);
+void ow_sound_set_underwater(uint8_t flag, uint8_t *flag_f8c2d1);
+
+typedef struct {
+    uint8_t *splash_f8c2d0;
+    const int32_t *player_pos_f8c2c4;
+    uint8_t *snd_req_fa265c;
+    const int32_t *snd_dev_135638c;
+} ow_splash_globals;
+
+void ow_sound_set_splash_state(uint8_t active, const ow_splash_globals *g,
+                               const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t *timer_f852bc;
+    uint8_t *state_f852b8;
+    int32_t *voice_id_52bbcc;
+} ow_voice_timer_globals;
+
+void ow_mission_voice_timer_tick(const ow_voice_timer_globals *g,
+                                 const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t *pos_7205f8;
+    const int32_t *slot_720630;
+    uint8_t *buf_71f3e0;
+} ow_net_event4_globals;
+
+void ow_net_queue_event4(uint8_t type, uint8_t param,
+                         const ow_net_event4_globals *g,
+                         const ow_sound_ops *ops);
+
+typedef struct {
+    const uint8_t *enabled_7210d2;
+    const int16_t *count_7210d0;
+    int16_t *timer_7210d4;
+    uint8_t *slots_7211e8; /* stride 0x94 (148) */
+} ow_powerup_respawn_globals;
+
+void ow_powerup_respawn_tick(int32_t dt, const ow_powerup_respawn_globals *g,
+                             const ow_sound_ops *ops);
+
+void *ow_unit_slot_436740(int32_t idx, const int32_t *count_64b5e8,
+                          void *const *table_64b1dc);
+
+typedef struct {
+    const uint8_t *enabled_527c48;
+    uint8_t *slots_6574b8; /* 8 slots, stride 0x24 */
+} ow_target_overlay_globals;
+
+void ow_target_overlay_tick(const ow_target_overlay_globals *g,
+                            const ow_sound_ops *ops);
+
+void ow_sound_stop_current(const int32_t *snd_dev_135638c,
+                           const int32_t *snd_req_id_fa265c,
+                           const ow_sound_ops *ops);
+void *ow_sound_door_pos_get(int32_t idx, uint8_t *table_f89c88);
+void *ow_sound_special_door_pos(void *pos_f89df0);
+
+typedef struct {
+    uint8_t *doors_647754; /* 20 slots, stride 0x14 */
+    const uint32_t *sound_obj_a045a4;
+    uint8_t *snd_req_fa265c;
+} ow_door_anim_globals;
+
+void ow_door_anim_tick(const ow_door_anim_globals *g,
+                       const ow_sound_ops *ops);
+
+void ow_vec3_look_angles(int16_t *out, const int32_t *from, const int32_t *to,
+                         const ow_sound_ops *ops);
+uint8_t ow_sound_emitter_set_pos(int8_t slot, const int32_t *pos,
+                                 uint8_t *emitters_f8bb54);
+
+typedef struct {
+    const int32_t *ent_idx_648850;
+    uint8_t *entities_647920;  /* stride 44 */
+    const int32_t *wps_648854; /* 4 vec3s */
+    float *t_648884;
+    int32_t *prev_648888;
+    int32_t *next_64888c;
+    uint8_t *const *node_648890;
+    const uint32_t *sound_obj_a045a4;
+} ow_patrol_mover_globals;
+
+typedef float (*ow_ret_f32_cb)(void);
+
+void ow_patrol_mover_tick(const ow_patrol_mover_globals *g,
+                          ow_ret_f32_cb get_dt_scaled,
+                          const ow_sound_ops *ops);
+
+int32_t ow_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate,
+                              const ow_sound_ops *ops);
+int32_t ow_world_raycast(int32_t a0, int32_t a1, int32_t a2, int32_t a3,
+                         int32_t st0, int32_t st1, uint32_t *flag_f8d390,
+                         const ow_sound_ops *ops);
+void ow_view_set_angles(const void *ang, int32_t idx,
+                        uint8_t *const *views_12d6cd0);
+void ow_view_set_pos(const void *pos, int32_t idx,
+                     uint8_t *const *views_12d6cd0);
+
+typedef struct {
+    int32_t *tmp_in_f853c8;  /* 3 i32s: 0xF853C8..D0 */
+    int16_t *tmp_ang_f853d4; /* 3 i16s: 0xF853D4..D8 */
+    int32_t *tmp_out_f853dc; /* 3 i32s: 0xF853DC..E4 */
+    int32_t *mat_f853e8;     /* 9 i32s: 0xF853E8..5408 */
+    int32_t *prev_pos_f85418;/* 3 i32s: 0xF85418..20 */
+} ow_camera_globals;
+
+void ow_camera_wall_clip(uint8_t *player, const ow_camera_globals *g,
+                         const ow_sound_ops *ops);
+void ow_camera_tick(uint8_t *player, const ow_camera_globals *g,
+                    const ow_sound_ops *ops);
+
+int32_t *ow_vec3_jitter_rand(const int32_t *base, int32_t rx, int32_t ry,
+                             int32_t rz, int32_t *out_647910,
+                             const ow_sound_ops *ops);
+void *ow_particle_spawn_vel(const int32_t *pos, const int32_t *vel,
+                            int32_t scale, int8_t kind,
+                            const ow_sound_ops *ops);
+void ow_collapse_marker_trigger(const int32_t *pos,
+                                uint8_t *const *marker_64ac2c,
+                                const ow_sound_ops *ops);
+void ow_world_switch_set_state(uint16_t id, uint16_t state,
+                               uint8_t *const *switches_f8528c,
+                               const ow_sound_ops *ops);
+void ow_anim_node_set_frame(uint8_t *node, uint32_t frame,
+                            const ow_sound_ops *ops);
+
+typedef struct {
+    int32_t *tri_count_12d6a1c;
+    int32_t *batch_count_12d6a20;
+    int32_t *aux_count_12d6a24;
+    int32_t *flag_a_12d6a4c;
+    int32_t *flag_b_12d6a50;
+    const int32_t *xform_ctx_12d6a54;
+    int32_t *scale_cur_52d210;
+    const int32_t *scale_src_52d214;
+    uint32_t parts_buf_va;  /* 0x12BA6D8 */
+    uint32_t mats_buf_va;   /* 0x12C23D8 */
+    uint32_t scratch_va;    /* 0x12C6ED8 */
+} ow_shatter_collect_globals;
+
+void ow_shatter_collect_tris(uint8_t *node,
+                             const ow_shatter_collect_globals *g,
+                             const ow_sound_ops *ops);
+
+typedef struct {
+    uint8_t *const *root_12d7780;
+    uint8_t *const *ctx_12d777c;
+    uint8_t *slots_12d7784;    /* 4 slots, stride 0x2B0 */
+    uint8_t **cur_slot_12d8244;
+} ow_shatter_spawn_globals;
+
+void ow_shatter_spawn(uint8_t *node, const int32_t *pos, int32_t base_vz,
+                      int32_t ttl, const ow_shatter_spawn_globals *g,
+                      const ow_sound_ops *ops);
+void ow_shatter_record_parts(const uint8_t *entries, int32_t count,
+                             const uint8_t *mats, uint8_t *const *slot_12d8244,
+                             const ow_sound_ops *ops);
+
+typedef struct {
+    uint8_t *state_648294; /* 0x648294..0x64839B (0x108 bytes) */
+    int32_t *vel_6478ec;   /* 0x6478EC..0x647903 (6 i32s: tower & struct vel) */
+    uint8_t *snd_req_fa265c;
+} ow_demolition_globals;
+
+void ow_blow_tower_tick(const ow_demolition_globals *g,
+                        const ow_sound_ops *ops);
+void ow_structure_collapse_reset(int32_t part_id, void *node,
+                                 const ow_demolition_globals *g);
+void ow_structure_collapse_tick(const ow_demolition_globals *g,
+                                const ow_sound_ops *ops);
+
+/* mission.c: batch 178 — 0x411E78 Units/AI tick and 20 sub-routines. */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    void (*vcall14)(void *actor, int32_t squad_idx, int32_t rank);
+    void (*vcall28)(void *actor, int32_t dt);
+} ow_units_ops;
+
+typedef struct {
+    int32_t *unit_count_530010;    /* 0x530010 */
+    uint8_t *squads_530014;        /* 0x530014, stride 0xE8 */
+    uint8_t **vis_nodes_533a14;    /* 0x533A14, 48 ptrs */
+    uint8_t *vis_owners_533ad4;    /* 0x533AD4, 48 bytes (i8) */
+} ow_units_globals;
+
+typedef struct {
+    uint32_t *trig_count_a026ec;   /* 0xA026EC */
+    uint8_t *trigs_a026f0;         /* 0xA026F0, stride 0x14 */
+    uint32_t *act_count_a02ad8;    /* 0xA02AD8 */
+    uint8_t *acts_a02adc;          /* 0xA02ADC, stride 0x18 */
+} ow_trigger_fire_globals;
+
+int32_t ow_unit_count_get(const int32_t *count_530010);
+void ow_squad_waypoint_tick(uint8_t *squad, const ow_units_ops *ops);
+void ow_squad_abstract_combat(uint8_t *squad, const ow_units_globals *g,
+                              const ow_units_ops *ops);
+void ow_squad_unmaterialized_order_tick(uint8_t *squad, int32_t dt,
+                                        const ow_units_globals *g,
+                                        const ow_units_ops *ops);
+void ow_units_update_tick(const int32_t *focus_pts, int32_t focus_cnt,
+                          const ow_units_globals *g, const ow_units_ops *ops);
+void ow_squad_materialize(int32_t squad_idx, const ow_units_globals *g,
+                          const ow_units_ops *ops);
+void ow_squad_abstract_move(uint8_t *squad, const int32_t *dst, int32_t dt);
+void ow_units_lod_materialize(const int32_t *focus_pts, int32_t focus_cnt,
+                              int32_t dt, const ow_units_globals *g,
+                              const ow_units_ops *ops);
+void ow_squad_acquire_target(uint8_t *squad, const ow_units_globals *g,
+                             const ow_units_ops *ops);
+int32_t *ow_formation_offset_local(int32_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *tab6_527b80,
+                                   const int32_t *tab7_527bc8);
+int32_t *ow_formation_offset_world(int8_t form, int32_t rank, int32_t spacing,
+                                   int32_t *out, const int32_t *mat,
+                                   const ow_units_ops *ops);
+int32_t ow_actor_list_count(const int32_t *count_64b5e8);
+void *ow_actor_list_base(void *base_64b1dc);
+int32_t ow_live_unit_attach_visual(int32_t idx, uint8_t *vis,
+                                   uint8_t *const *live_71b878,
+                                   const ow_units_ops *ops);
+uint8_t ow_live_unit_arrived(int32_t idx, const int32_t *nav, int32_t rad,
+                             const int32_t *count_71bc60,
+                             uint8_t *const *live_71b878,
+                             const ow_units_ops *ops);
+void ow_actor_bind_node(uint8_t *actor, void *node);
+void ow_actor_set_pos(uint8_t *actor, const int32_t *pos);
+void ow_actor_set_angles(uint8_t *actor, const int16_t *ang);
+void *ow_nav_point_get(int32_t idx, uint8_t *nav_a01ac0);
+void ow_trigger_event_fire(const uint8_t *ev, const ow_trigger_fire_globals *g,
+                           const ow_units_ops *ops);
+int32_t ow_mission_unit_find(int32_t mis_id, int32_t *out_is_player,
+                             const int16_t *player_id_a026d2,
+                             const ow_units_ops *ops);
+
+/* mission.c: batch 179 — 0x4A9888 Projectile & Env Pool Tick (29 hooks). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t va, ow_cb_args *args);
+    float (*frame_dt_scaled_sec)(void);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    void (*vcall0C)(void *actor, int32_t owner_idx, int32_t proj_type);
+} ow_proj_ops;
+
+typedef struct {
+    uint8_t *projs_f85454;          /* 0xF85454, 90 slots, stride 0x44 */
+    void **lights_f87484;           /* 0xF87484, 90 light handles */
+    uint8_t *homing_f87e0c;         /* 0xF87E0C, 24 slots, stride 0x3C */
+    uint8_t *trails_f8846c;         /* 0xF8846C, 24 slots, stride 0x7C */
+    uint8_t *ballistic_f8900c;      /* 0xF8900C, 48 slots, stride 0x14 */
+    uint8_t *swarm_f8969c;          /* 0xF8969C, 20 slots, stride 0x20 */
+    uint8_t *lightning_f8991c;      /* 0xF8991C, 3 slots, stride 0xEC */
+    uint8_t *ray_hit_f85424;        /* 0xF85424, 0x30-byte ray result */
+    uint8_t *beam_f8c008;           /* 0xF8C008: i32 dist, i32[3] pos, u8 flag */
+    uint8_t *snd_req_fa265c;        /* 0xFA265C (+0xD4 = 0xFA2730 pos buf) */
+    const uint32_t *sound_obj_a045a4; /* 0xA045A4 */
+    uint8_t *burns_64a60c;          /* 0x64A60C, 16 slots, stride 0x20 */
+    const int32_t *destr_count_64791c; /* 0x64791C */
+    uint8_t *destr_647920;          /* 0x647920, stride 0x2C */
+    void *const *world_656b48;      /* 0x656B48 */
+    uint8_t *ground_657258;         /* 0x657258..0x65739F (0x148 bytes) */
+    const uint8_t *voxel_12d6c44;   /* 0x12D6C44..0x12D6C73 (0x30 bytes) */
+    int32_t *col_mode_1353054;      /* 0x1353054 */
+    void **col_mat_1353058;         /* 0x1353058 */
+    uint8_t *col_block_1353698;     /* 0x1353698..0x13538DF (0x248 bytes) */
+    const uint8_t *voxel_shift_52d2b8; /* 0x52D2B8 */
+} ow_proj_globals;
+
+uint8_t ow_proj_env_pool_tick(float dt_frames, const ow_proj_globals *g,
+                              const ow_proj_ops *ops);
+void ow_trail_ribbon_tick(uint8_t *pool, int32_t cnt, int8_t dt);
+void ow_homing_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                          const ow_proj_ops *ops);
+void ow_homing_steer_angles(uint8_t *slot, float dt, const ow_proj_ops *ops);
+void ow_ballistic_mover_tick(uint8_t *pool, int32_t cnt, int32_t grav,
+                             const ow_proj_ops *ops);
+void ow_swarm_mover_tick(uint8_t *pool, int32_t cnt, const ow_proj_ops *ops);
+int32_t ow_burn_pool_tick(float dt, const ow_proj_globals *g,
+                          const ow_proj_ops *ops);
+void ow_burn_slot_step(uint8_t *slot, float dt, const ow_proj_ops *ops);
+void ow_proj_linear_step(uint8_t *proj, float dt_sec, int32_t gravity);
+void ow_proj_free(uint8_t *proj, const ow_proj_globals *g,
+                  const ow_proj_ops *ops);
+int32_t ow_proj_loop_sound_id(uint32_t type);
+void ow_ballistic_slot_free(uint8_t *proj);
+void ow_homing_slot_free(uint8_t *proj);
+void ow_swarm_slot_free(uint8_t *proj);
+int32_t ow_proj_collide_step(uint8_t *proj, const ow_proj_globals *g,
+                             const ow_proj_ops *ops);
+int32_t ow_actor_segment_hit(uint8_t *const *actors, int32_t cnt,
+                             const int32_t *p0, const int32_t *p1,
+                             int32_t seg_len, int32_t rad,
+                             const ow_proj_ops *ops);
+void *ow_ground_height_query(const int32_t *pos, const ow_proj_globals *g,
+                             const ow_proj_ops *ops);
+int32_t ow_terrain_height_at(uint8_t *q, const int32_t *pos,
+                             void *const *world_656b48,
+                             const ow_proj_ops *ops);
+void ow_collide_push_vec(int32_t *out, const uint8_t *hits, int16_t idx);
+void ow_part_collide_world(uint8_t *part, uint8_t *hits, int32_t test_terrain,
+                           void *extra, void *arg4, const ow_proj_globals *g,
+                           const ow_proj_ops *ops);
+int32_t ow_voxel_grid_cell_empty(int32_t x, int32_t y, int32_t z,
+                                 const uint8_t *voxel_12d6c44);
+void ow_vec3_normalize_q12(const int32_t *in, int32_t *out);
+int32_t ow_proj_world_ray_hit(uint8_t *proj, int32_t *oid, int32_t *sid,
+                              uint8_t *ray_hit_f85424, const ow_proj_ops *ops);
+void ow_world_ray_segment(const int32_t *p0, const int32_t *p1, int32_t steps,
+                          uint8_t *out, uint8_t *col_block_1353698,
+                          const ow_proj_ops *ops);
+void ow_world_cell_ray(uint8_t *part, uint8_t *out, int32_t rad,
+                       const ow_proj_globals *g, const ow_proj_ops *ops);
+void *ow_ballistic_ground_test(const int32_t *pos, int32_t up_tiles,
+                               int32_t down_tiles, const ow_proj_globals *g,
+                               const ow_proj_ops *ops);
+uint8_t ow_proj_detonate(int16_t slot_idx, const ow_proj_globals *g,
+                         const ow_proj_ops *ops);
+void *ow_explosion_particle_spawn(const int32_t *pos, int32_t scale,
+                                  int8_t kind, int32_t flash,
+                                  const ow_proj_ops *ops);
+void ow_destructible_splash_loop(const int32_t *pos, int32_t rad, int16_t dmg,
+                                 const ow_proj_globals *g,
+                                 const ow_proj_ops *ops);
+
+/* batch 180: player helpers, HUD nav/auto-target, physics collision & kbd readers (35 hooks) */
+typedef struct {
+    int32_t (*call_regs)(uint32_t addr, ow_cb_args *a);
+    float (*frame_dt_sec)(void);
+    uint8_t (*vcall04)(void *actor);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+} ow_player_ops;
+
+typedef struct {
+    const char *msg_oob_kill_747e7c;    /* 0x747E7C */
+    const char *msg_oob_warn_747ffc;    /* 0x747FFC */
+    const char *msg_oob_clear_747efc;   /* 0x747EFC */
+    const int16_t *pickup_cnt_7210d0;   /* 0x7210D0 */
+    uint8_t *pickups_721158;            /* 0x721158 (+0x91 = 0x7211E9) */
+    const uint8_t *area_cnt_a026a1;     /* 0xA026A1 */
+    const uint8_t *area_idx_a026a2;     /* 0xA026A2 */
+    uint8_t *area_done_a026ba;          /* 0xA026BA */
+    const uint8_t *nav_a01ac0;          /* 0xA01AC0 */
+    const int16_t *player_mis_a026d2;   /* 0xA026D2 */
+    const uint32_t *trig_cnt_a026ec;    /* 0xA026EC */
+    uint8_t *trigs_a026f0;              /* 0xA026F0 */
+    const uint32_t *act_cnt_a02ad8;     /* 0xA02AD8 */
+    const uint8_t *acts_a02adc;         /* 0xA02ADC */
+    int32_t *aim_origin_6575d8;         /* 0x6575D8..0x6575E7 (pos[3], valid) */
+    uint8_t *const *actors_64b1dc;      /* 0x64B1DC */
+    const int32_t *actor_cnt_64b5e8;    /* 0x64B5E8 */
+    uint8_t *reticle_f89be8;            /* 0xF89BE8 */
+    uint8_t *target_box_657130;         /* 0x657130..0x657163 */
+    const uint8_t *burns_64a60c;        /* 0x64A60C */
+    uint8_t *hud_flag_656dac;           /* 0x656DAC */
+    uint8_t *input_hist_fa273c;         /* 0xFA273C */
+    uint8_t *kbd_scratch_648898;        /* 0x648898..0x6488F7 (0x60 bytes) */
+    void *str_handle_12b20f8;           /* 0x12B20F8 */
+    const uint32_t *sound_obj_a045a4;   /* 0xA045A4 */
+    uint8_t *snd_req_fa265c;            /* 0xFA265C (+0xD4 = 0xFA2730) */
+    const int32_t *switch_pos_f8c2b8;   /* 0xF8C2B8 */
+    const int32_t *debris_vel_527b74;   /* 0x527B74 ({0, 0, 32}) */
+    uint8_t *const *world_root_12d7368; /* 0x12D7368 */
+    int32_t *wpq_sp_12d736c;            /* 0x12D736C */
+    uint8_t *const *wpq_stack_52d28c;   /* 0x52D28C */
+    const int32_t *wpq_scale_52d218;    /* 0x52D218 */
+    int32_t *fidget_idx_643260;         /* 0x643260 */
+} ow_player_globals;
+
+void ow_player_world_bounds_check(uint8_t *player, const ow_player_globals *g,
+                                  const ow_player_ops *ops);
+void *ow_pickup_find_near(const int32_t *pos, int32_t radius,
+                          const ow_player_globals *g,
+                          const ow_player_ops *ops);
+uint8_t ow_trigger_player_area_tick(const int32_t *pos,
+                                    const ow_player_globals *g,
+                                    const ow_player_ops *ops);
+void ow_player_hud_nav_markers(uint8_t *player, const ow_player_ops *ops);
+void ow_player_hud_trail_push(uint8_t *hud, int32_t val);
+void *ow_hud_marker_init(uint8_t *m);
+int32_t ow_hud_marker_add(uint8_t *hud, uint8_t *m, const ow_player_ops *ops);
+void ow_hud_compass_marker_push(uint8_t *c, const uint8_t *m);
+void ow_player_aim_origin_set(const int32_t *pos, int32_t *aim_origin_6575d8);
+uint8_t ow_auto_target_scan(const int32_t *mat, const int32_t *orig,
+                            uint8_t *slot, float scale,
+                            const ow_player_globals *g,
+                            const ow_player_ops *ops);
+void ow_target_slot_clear(uint8_t *slot);
+void ow_target_validate(uint8_t *slot, const int32_t *orig, float scale,
+                        const ow_player_ops *ops);
+void ow_reticle_state_set(int32_t idx, uint8_t locked, uint8_t *reticle_f89be8);
+void ow_target_box_update(const char *name, int16_t dx, int16_t bx, int32_t ecx,
+                          uint8_t *target_box_657130);
+void ow_target_box_clear(uint8_t *target_box_657130);
+void ow_weapon_cooldown_tick(uint8_t *w, int32_t dt);
+void ow_hud_ammo_format(uint8_t *hud, int16_t slot, int16_t val);
+void ow_hud_player_pos_update(uint8_t *hud, int32_t x, int32_t y, int32_t z,
+                              const ow_player_ops *ops);
+int32_t ow_burn_zone_check(const int32_t *pos, const uint8_t *burns_64a60c,
+                           const ow_player_ops *ops);
+uint8_t ow_hud_flag_get(const uint8_t *hud_flag_656dac);
+void ow_hud_flag_set(uint8_t v, uint8_t *hud_flag_656dac);
+uint8_t ow_input_action_read(int32_t act, int32_t slot, int32_t dev,
+                             uint8_t *input_hist_fa273c,
+                             const ow_player_ops *ops);
+uint8_t ow_input_dev_any_pressed(int32_t dev, const ow_player_ops *ops);
+uint8_t ow_input_any_move_pressed(const ow_player_ops *ops);
+void ow_kbd_turn_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                      const ow_player_ops *ops);
+void ow_kbd_walk_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                      const ow_player_ops *ops);
+void ow_kbd_pitch_read(uint8_t *p, uint8_t *kbd_scratch_648898);
+void ow_kbd_airborne_read(uint8_t *p, uint8_t *kbd_scratch_648898,
+                          const ow_player_ops *ops);
+void ow_player_angles_integrate(uint8_t *p, const ow_player_ops *ops);
+void ow_player_pos_integrate(uint8_t *p, uint8_t *kbd_scratch_648898,
+                             const ow_player_ops *ops);
+void ow_player_physics_collide(uint8_t *p, const ow_player_globals *g,
+                               const ow_player_ops *ops);
+void ow_world_point_query(const int32_t *pos, uint8_t *out,
+                          const ow_player_globals *g,
+                          const ow_player_ops *ops);
+int32_t ow_world_query_scale_get(const int32_t *wpq_scale_52d218);
+void ow_player_slide_response(const uint8_t *p, const int32_t *nrm,
+                              int16_t *out, const ow_player_ops *ops);
+void ow_player_anim_posture_step(uint8_t *p, const ow_player_globals *g,
+                                 const ow_player_ops *ops);
+
+/* batch 181: Phase 2 closing batch — 0x41EFD4 action_cheat_dispatch,
+ * 0x452244 unit_stats_init_by_type, and the 4 top-level gameplay/player
+ * tick orchestrators (0x433F70, 0x47117C, 0x46E974, 0x428980). */
+typedef struct {
+    int32_t (*call_regs)(uint32_t addr, ow_cb_args *a);
+    float (*frame_dt_sec)(void);
+    void (*vcall08)(void *actor, int32_t a1, int32_t dmg, int32_t hit_type,
+                    void *dir);
+    uint32_t (*time_get_ms)(void);
+} ow_close181_ops;
+
+typedef struct {
+    /* 0x41EFD4 action_cheat_dispatch */
+    const int32_t *action_gate_527b34;  /* 0x527B34 */
+    int32_t *cheat_flags_647418;        /* 0x647418 (66 dwords: F[0..65]) */
+    int32_t *saved_sig_647520;          /* 0x647520 */
+    uint8_t **players_ptr_647524;       /* 0x647524 */
+    const int32_t *lobby_open_71f278;   /* 0x71F278 */
+    void *net_mgr_71bed4;               /* 0x71BED4 */
+    void *str_handle_12b20f8;           /* 0x12B20F8 */
+    const char *str_gizmo_on_520a00;    /* 0x520A00 */
+    const char *str_lynden_on_520a1f;   /* 0x520A1F */
+    const char *str_jon_on_520a4d;      /* 0x520A4D */
+    const char *str_gizmo_off_520a79;   /* 0x520A79 */
+    const char *str_lynden_off_520a98;  /* 0x520A98 */
+    const char *str_jon_off_520ac6;     /* 0x520AC6 */
+    /* 0x433F70 mission_sim_tick */
+    uint8_t *cam_latch_527c3c;          /* 0x527C3C */
+    int32_t *hud_latch_527c38;          /* 0x527C38 */
+    uint8_t *hud_vis_64b1d8;            /* 0x64B1D8 */
+    uint16_t *glider_latch_527c34;      /* 0x527C34 */
+    int32_t *cheat31_latch_527c40;      /* 0x527C40 */
+    int32_t *cam_idx_64af3c;            /* 0x64AF3C */
+    int32_t *cam_mode_64af40;           /* 0x64AF40 */
+    const int32_t *mp_timer_on_64b5f8;  /* 0x64B5F8 */
+    int32_t *mp_timer_val_64b5f4;       /* 0x64B5F4 */
+    int32_t *mp_done_656d4c;            /* 0x656D4C (8 dwords) */
+    int32_t *mp_score_656d6c;           /* 0x656D6C (8 dwords) */
+    const uint32_t *sound_obj_a045a4;   /* 0xA045A4 */
+    const char *wav_520d44;             /* 0x520D44 */
+    const char *wav_520d60;             /* 0x520D60 */
+    const char *wav_520d7c;             /* 0x520D7C */
+    const char *wav_520d98;             /* 0x520D98 */
+    const char *wav_520db4;             /* 0x520DB4 */
+    const char *wav_520dd0;             /* 0x520DD0 */
+    const char *wav_520dec;             /* 0x520DEC */
+    const char *wav_520e08;             /* 0x520E08 */
+    const char *wav_520e24;             /* 0x520E24 */
+    const char *wav_520e40;             /* 0x520E40 */
+    const char *wav_520e5c;             /* 0x520E5C */
+    const char *wav_520e78;             /* 0x520E78 */
+    const char *wav_520e94;             /* 0x520E94 */
+    /* 0x47117C player_sim_tick & 0x46E974 player_local_actions_tick */
+    uint8_t *players_72365c;            /* 0x72365C (8 x 0x48E4) */
+    uint8_t *death_flag_723658;         /* 0x723658 */
+    uint8_t *fall_snd_723659;           /* 0x723659 */
+    uint32_t *respawn_t0_748500;        /* 0x748500 */
+    uint32_t *respawn_now_748504;       /* 0x748504 */
+    uint32_t *respawn_dt_7484fc;        /* 0x7484FC */
+    int32_t *sig_scale_748508;          /* 0x748508 */
+    int32_t *saved_suit_748510;         /* 0x748510 */
+    int32_t *order_ack_748514;          /* 0x748514 */
+    const int32_t *order_sel_748518;    /* 0x748518 */
+    int32_t *order_latch_5292c0;        /* 0x5292C0 */
+    const char *msg_full_747f7c;        /* 0x747F7C */
+    const char *msg_shield_747dfc;      /* 0x747DFC */
+    const char *msg_cloak_747d7c;       /* 0x747D7C */
+    uint8_t *snd_req_fa265c;            /* 0xFA265C (+0xD4 = 0xFA2730) */
+    const uint32_t *voice_obj_135638c;  /* 0x135638C */
+    const double *dbl_50_522074;        /* 0x522074 (50.0) */
+    const double *dbl_001_52207c;       /* 0x52207C (0.01) */
+    const double *dbl_095_522084;       /* 0x522084 (0.95) */
+    /* 0x428980 player_body_control_tick */
+    int32_t *hud_toggle_latch_527b40;   /* 0x527B40 */
+    int32_t *light_latch_527b38;        /* 0x527B38 */
+    int32_t *sex_latch_527b3c;          /* 0x527B3C */
+    const char *str_sex_520c20;         /* 0x520C20 */
+    uint8_t *kbd_scratch_648898;        /* 0x648898..0x6488DF */
+    /* 0x452244 unit_stats_init_by_type */
+    uint8_t *const *live_units_71b878;  /* 0x71B878 */
+} ow_close181_globals;
+
+int32_t ow_action_cheat_dispatch(int32_t action_id,
+                                 const ow_close181_globals *g,
+                                 const ow_close181_ops *ops);
+void ow_player_body_control_tick(uint8_t *body, int16_t slot,
+                                 const ow_close181_globals *g,
+                                 const ow_close181_ops *ops);
+void ow_mission_sim_tick(const ow_close181_globals *g,
+                         const ow_close181_ops *ops);
+void ow_unit_stats_init_by_type(int32_t slot, int32_t type_id,
+                                uint8_t *const *live_units_71b878);
+void ow_player_local_actions_tick(int32_t slot, int32_t dt_ticks,
+                                  const ow_close181_globals *g,
+                                  const ow_close181_ops *ops);
+void ow_player_sim_tick(const ow_close181_globals *g,
+                        const ow_close181_ops *ops);
 
 #endif /* OWHOOK_H */

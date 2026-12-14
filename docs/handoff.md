@@ -1,8 +1,1382 @@
 # Handoff, December 2026
 
-Red started this handoff. Muse Code recorded the Phase 2 replacements. See [AGENTS.md](../AGENTS.md) for contribution rules.
+Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements and Phase 3 modernization. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
 ## Native Windows mission check
+
+### Phase 2 + Phase 3 unified runtime bridge (Milestone 3E-3)
+
+Branch `vespera/phase2-phase3` merges Phase 3 modernization (`4e07fa9f`) into
+the closed Phase 2 runtime (`a14ac9bc`, merge commit `5fce583`) and wires a
+strictly opt-in 32-bit runtime bridge (`src/hook/phase3_bridge.h`,
+`src/hook/phase3_bridge.c`, `src/hook/test_phase3_bridge.c`, and guarded
+cut-points in `src/hook/dinput_proxy.c`) connecting Open Watcom 2.0
+`dinput.dll` (`-3r`) to MSVC-built 32-bit `ow_phase3.dll` (`__cdecl`, single
+export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
+`ow_p3_probe_env` inspects `OW_*` environment variables only, and
+`ow_phase3.dll` is lazy-loaded post-`DllMain` solely when one or more of
+`OW_RENDERER`, `OW_AUDIO`, `OW_INPUT`, `OW_NET`, or `OW_VFS` is non-legacy.
+
+#### Layer 1: Phase 2 legacy zero-regression (`OW_*` unset)
+
+- **Static & unit suites:** `tools/phase2_inventory.py` matches `993 / 1,034`
+  CSV functions, `965` potential hook sites (`964` with `OW_CD_FINDER=gog`),
+  `0` hooks without function rows, and `2,866` literal calls. All **20/20**
+  Open Watcom 2.0 suites pass (`0` warnings, including `test_angles` with GOG
+  `sintab.dat` and `test_phase3_bridge`); **126/126** Python `tools/tests`
+  pass; `tools/check_trampolines.py` reports **56/56** shadow trampolines
+  with `0` errors.
+- **Native Windows legacy Mik01 & movie walks (`OW_SHADOW=0`, `OW_*` unset):**
+  production `dinput.dll` (`a3d3e6fb...`), QA `careRayPhase3BridgeQA`
+  (`06e2a569...`), and ClipQA `careRayPhase3BridgeClipQA` (`1735044a...`)
+  produced **`0` `[p3]` lines** in every `owhook.log` (`ow_phase3.dll` never
+  loaded) and passed all 7 Phase 2 validators:
+  - `p3legacy-soft-final`: `exit=0` (`63.827s`), `964` installs, `1,847`
+    polls, exact Frame 51 `23090, 22241, 3179` (`Frame 2 37,788 µs`).
+  - `p3legacy-flip-final3`: `exit=0` (`64.122s`), `964` installs, `1,853`
+    polls, `16` surface samples, exact Frame 51 `23090, 22241, 3179`
+    (`Frame 2 37,706 µs`), `682,043` D3D `0x80` packets (`16,365` bit `0x02`).
+  - `p3legacy-end-final` (`8.029s`) and `p3legacy-quit-final` (`4.565s`):
+    `Both exits passed with 964 installs, 11 commands on completion and 10 on early quit`.
+  - `check_phase2_calls.py`: all 14 batch fixture suites (`168..181`) matched
+    `100%`, `Observed outside selected source inventory 0`.
+  - `check_phase2_targets.py`: `Checked 1017 targets, 141 unresolved observed, 0 during play`.
+
+#### Layer 2: Unified Phase 3 cross-platform rebuilds (from merged tree)
+
+- **Linux GCC 15.2.0** (`libow_phase3.so`, SHA-256 `264b02f3...`, 1 export):
+  `0` warnings, **11/11** synthetic + **11/11** real GOG CTest PASS.
+- **Linux Clang 21.1.8** (`libow_phase3.so`, SHA-256 `32ec6cff...`, 1 export):
+  `0` warnings, **11/11** synthetic + **11/11** real GOG CTest PASS.
+- **Native Win32 MSVC 19.51** (`ow_phase3.dll`, SHA-256 `abdc08e0...`, 1 export):
+  `0` warnings, **11/11** synthetic (`47.12s`) + **11/11** real GOG (`28.15s`)
+  CTest PASS on RTX 5070 Ti OpenGL 3.3 Core + D3D12 DXIL SM 6.0.
+- **Open Watcom 2.0 ABI check:** **43/43** checks, `0` failures against
+  merged `ow_phase3.dll` (`struct_size=220`).
+
+#### Layer 3: Live native Windows `outwars.exe` + `dinput.dll` + `ow_phase3.dll` Mik01 runs
+
+Six sequential live Mik01 runs (`DG\outwars.exe`, `OW_SHADOW=0`,
+`SDL_AUDIO_DRIVER=dummy`) loaded 32-bit `ow_phase3.dll` post-`DllMain`,
+returned `RESULT ret=4 AL=4`, exited `0` naturally, and verified real-time 3D
+rendering, VFS case-folding, SDL3 3D audio (`0` legacy QMixer calls to
+`0x4D0BAC`/`0x4D1448`/`0x4D1870`/`0x4D1AA8`), asset dumping, and live HD pack
+replacement + fallback (see full table and honest Phase 3 → Phase 4 boundaries
+in [docs/phase3.md](phase3.md#live-native-windows-outwarsexe--dinputdll--ow_phase3dll-mik01-runs)):
+
+| Run | Mode & Stack | Time (s) | Key Live Counts | `scene_0250.png` |
+| --- | --- | ---: | --- | --- |
+| `p3live-gl3-d3d` | GL3 `classic_d3d` + SDL3 audio/input + loopback net + VFS + dumps | `66.064` | `vfs=21`, `pkts=763,274`, `tex=204`, `tex_dump=200`, `aud=3,556`, `sfx_dump=134`, `qmix=0` | `640×480` `84.9%` non-black `(51.4, 52.2, 51.8)` |
+| `p3live-gl3-sw` | GL3 `classic_sw` (nearest, true Mik01 SW per-channel fog, 4×4 Bayer dither) | `64.804` | `frames=1,819`, `pkts=770,140`, `tex=197` | `640×480` `85.1%` non-black `(47.1, 55.4, 55.2)` |
+| `p3live-gl3-enh` | GL3 `enhanced` (`1280×720`, MSAA 4×, aniso, `0x74→0x7C` UV preservation) | `68.945` | `frames=1,817`, `pkts=765,173`, `tex=197` | `1280×720` `84.8%` non-black `(49.5, 50.3, 49.9)` |
+| `p3live-gpu-d3d` | SDL3 GPU D3D12 DXIL `classic_d3d` + all 5 subsystems | `64.823` | `D3D12.dll`, `vfs=21`, `pkts=787,711`, `aud=3,722`, `qmix=0` | `640×480` `85.0%` non-black `(51.0, 51.8, 51.4)` |
+| `p3live-gpu-enh` | SDL3 GPU D3D12 DXIL `enhanced` (`1280×720`, MSAA 4×, aniso) | `65.105` | `D3D12.dll`, `frames=1,826`, `pkts=768,246`, `tex=197` | `1280×720` `84.8%` non-black `(49.4, 50.2, 49.8)` |
+| `p3live-hd-packs` | GL3 `enhanced` + SDL3 audio + VFS + 2× HD tex + 48 kHz HD SFX + corrupt fallbacks | `66.549` | `tex_hd_hits=5`, `tex_hd_fallbacks=192`, `sfx_replaced=5`, `sfx_fallback=130` | `1280×720` `84.8%` non-black `(50.3, 51.1, 50.8)` |
+
+### Phase 2 closing batch: mission and player ticks, cheat dispatch and unit stats
+
+[Batch 181](replacements.md) closes the Phase 2 mission-play replacement
+milestone by replacing the final six mission/player top-level functions
+(`36,815B` total across inclusive `ret` spans): `action_cheat_dispatch`
+(`0x41EFD4`, `4,533B`), `player_body_control_tick` (`0x428980`,
+`12,371B`), `mission_sim_tick` (`0x433F70`, `5,877B`),
+`unit_stats_init_by_type` (`0x452244`, `2,662B`),
+`player_local_actions_tick` (`0x46E974`, `9,520B`) and
+`player_sim_tick` (`0x47117C`, `1,852B`). Both selected Mik01 walks
+reached Charlie, won, returned 4 and exited normally. The instrumented
+DLL installed 964 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `close181-soft` | 1,858 | 42898, 63458, 4288 | 37 / 17 | 775,443 |
+| `close181-flip` | 1,858 | 42895, 63456, 4288 | 47 / 21 | 772,622 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 181 comparisons
+
+The external `phase2-display/close_live_181.py` driver invokes all six
+entries before and after installing the hooks across 120 controlled
+cases (`48` for `0x41EFD4` covering all 33 cheat action IDs `0..32`,
+ON/OFF toggles, SP/MP/MP-host gates, entry gate and out-of-range IDs;
+`40` for `0x452244` covering all 36 valid unit type IDs plus 4 invalid
+boundary IDs; and `8` each for `0x428980`, `0x433F70`, `0x46E974` and
+`0x47117C`). Each walk matched all 120 cases (`bad=0 diff=0`),
+comparing return values, modified cheat flags, player records, live
+unit stat blocks, camera/HUD/multiplayer globals, stack-arg calls
+(`0x436390`, `0x436554`, `0x44F21C`, `0x46720C`, `0x47247C`,
+`0x472728`, `0x4732C0`, `0x475418`, `0x475628`, `0x4A9888`, `0x4D9BB4`
+and `0x4DC328`) and `vtable+0x08` callbacks. During `run181`, 172
+external callees (plus nested `0x47117C` during `0x433F70`, and nested
+`0x428980`/`0x46E974` during `0x47117C`) are temporarily redirected to
+a unified register-and-stack mock dispatcher with full state save and
+restore so pre-CRT `DllMain` comparisons never disturb live mission
+state.
+
+Five of the six entries ran outside the fixtures on both walks:
+`0x428980` (`1,858`), `0x433F70` (`1,858`), `0x46E974` (`1,858`),
+`0x47117C` (`1,858`) and `0x452244` (`77` pre-mission unit setup
+calls). `0x41EFD4` (`action_cheat_dispatch`) was fixture-only on Mik01.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (frame 2 elapsed 37,790 µs software and
+38,585 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `close181-soft` | 37,790 | -3 | 102 | 23090, 22241, 3179 |
+| `close181-flip` | 38,585 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 181
+
+The instrumented C adapters reached 659 distinct targets across the
+selected runs (1,017 in the static source inventory). These included
+502 installed replacements (up from 459 in batch 180; 44 newly
+adapter-observed installed targets exposed by the newly replaced
+top-level orchestrators, minus `0x4143E0` `unit_activate` which did
+not trigger on these walks), four imports, the retained GOG CD stub,
+ten mapped originals and 142 unresolved targets (0 outside the selected
+source inventory).
+
+**During mission play, unresolved targets dropped to strictly 0**
+(`Checked 1017 targets, 142 unresolved observed, 0 during play`).
+Across the 431 distinct targets hit during mission play in the union of
+`close181-soft` and `close181-flip`:
+
+- **423** are installed C replacements.
+- **4** are QMixer audio backend routines (`0x4D0BAC`
+  `mixer_start_packet`, `0x4D1448` `mixer_update_packet`, `0x4D1870`
+  `mixer_stop_packet` and `0x4D1AA8` `mixer_flush_channels`); all of
+  their callers already run in C, leaving this four-function seam as
+  the clean Phase 3 SDL3 audio boundary.
+- **3** are Watcom CRT helpers (`0x4EE38A` `sprintf`, `0x4F4AC0`
+  `malloc` and `0x4F4BAF` `free`).
+- **1** is the retained GOG CD stub (`0x4CE89C`
+  `cd_find_drive_by_label` under `OW_CD_FINDER=gog`).
+- **0** are unresolved.
+
+All 142 observed unresolved targets occur strictly outside mission play
+(`130` pre-mission only, `7` post-mission only and `5` pre- and
+post-mission only, alongside 3 pre-mission CRT helpers `0x4CDFEC`
+`fgetc`, `0x4CE02C` `ungetc` and `0x4D91AC` `operator_new`, plus 4
+Win32 import thunks); the remaining 209 static unresolved entries were
+unobserved on Mik01 (multiplayer, rare/cheat and error paths).
+
+#### Rechecking batch 181
+
+The ordinary DLL SHA-256 is
+`0f01efea29d58d3dc3cd8aefd2c68a7580ed6b69490f0f22f60400523173c0aa`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `close-181.json`, `targets-181.csv`
+and `clip-181.json`. The build extensions are `close_live_181.py` and
+`movie_close181.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/close181-soft" "$driver/close181-flip" "$lab/careRayClose181QA" --root "$lab/carePacketClose181"
+python -B tools/check_phase2_calls.py "$driver/close181-soft" "$driver/close181-flip" "$lab/careRayClose181QA" --root "$lab/carePacketClose181" --details
+python -B tools/check_mik01.py "$driver/close181-soft" "$lab/careRayClose181QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/close181-flip" "$lab/careRayClose181QA"
+python -B tools/check_movie.py "$driver/close181-end" "$driver/close181-quit" "$lab/careRayClose181ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/close181-soft" "$driver/close181-flip" "$lab/careRayClose181QA" "$lab/phase2-display/targets-181.csv" --root "$lab/carePacketClose181"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft181 careRayClose181QA GOG 120 mik01 0 walk
+python -B "$driver/play.py" repeat-flip181 careRayClose181QA DG 120 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end181 careRayClose181ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit181 careRayClose181ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### Player helpers, HUD, physics collision and keyboard readers
+
+[Batch 180](replacements.md) replaces 35 player-helper, HUD/targeting,
+physics-collision, world point-query and keyboard/input routines
+(`18,826B` total: 19 in 180a `4,299B` and 16 in 180b `14,527B`):
+world bounds enforcement, pickup search, area-trigger ticking, HUD nav
+markers/compass/trail/ammo/position updates, auto-targeting and reticle/box
+updates, weapon cooldown/regen, burn-zone checks, HUD flag and input
+action/move readers, the four keyboard motion readers, player angle and
+position integrators, `world_point_query` (`0x4E32A0`) and scale getter,
+`player_slide_response` (`0x4315CC`), `player_physics_collide` (`0x42F8E0`)
+and `player_anim_posture_step` (`0x416434`). Both selected Mik01 walks
+reached Charlie, won, returned 4 and exited normally. The instrumented
+DLL installed 958 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `player180-soft` | 1,838 | 42879, 63476, 4288 | 45 / 20 | 762,026 |
+| `player180-flip` | 1,852 | 42894, 63457, 4288 | 46 / 21 | 766,145 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 180 comparisons
+
+The external `phase2-display/player_live_180.py` driver invokes each of
+the 35 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 280 cases (`bad=0 diff=0`), comparing return
+values (including 8-bit `AL` for `0x485EB8`, `0x436554`, `0x4371F4`,
+`0x4CDCF8`, `0x505A1C` and `0x4CDC6C`, and `ret 4` stack balance plus
+register preservation for `0x436554` and `0x44F21C`), modified player,
+HUD, compass, target-slot, trigger, query and scratch buffers, actor
+vtable callbacks (`+0x04` `ret 0`, `+0x08` `ret 4`), and globals.
+During `run180`, 54 external callees (`0x4C65D9`, `0x4843D4`, `0x47271C`,
+`0x4740E4`, `0x455578`, `0x4555F0`, `0x4556F8`, `0x4569E4`, `0x456DAC`,
+`0x485B98`, `0x484F30`, `0x41427C`, `0x420254`, `0x410010`, `0x435AF0`,
+`0x435EB0`, `0x4C8F38`, `0x43F29C`, `0x4F380C`, `0x4F3C7C`, `0x4E6960`,
+`0x4F37F0`, `0x4F3BB0`, `0x4E6354`, `0x4CC53C`, `0x4E7EA8`, `0x4D4DEC`,
+`0x433E28`, `0x472728`, `0x485E2C`, `0x456364`, `0x4232C4`, `0x4D9BB4`,
+`0x4AF264`, `0x4AE6B4`, `0x423484`, `0x423768`, `0x4EAFF0`, `0x455D80`,
+`0x456C84`, `0x473B9C`, `0x474C3C`, `0x427C28`, `0x431EC8`, `0x431E0C`,
+`0x4EBFB4`, `0x435E54`, `0x46E4C0`, `0x431A60`, `0x4DF204`, `0x415B0C`,
+`0x4D32AC`, `0x487A10` and `0x414E88`) are temporarily redirected to
+deterministic mocks with full state save/restore so pre-CRT `DllMain`
+invocations never touch live mission state while exercising identical
+paths before and after install.
+
+Twenty-eight entries ran outside the fixtures on both walks (`0x416434`,
+`0x42B9D4`, `0x42BBCC`, `0x42DD84`, `0x42F8E0`, `0x4315CC`, `0x433A14`,
+`0x436554`, `0x4371F4`, `0x4373F4`, `0x4392D0`, `0x43E598`, `0x43EBE4`,
+`0x4412D0`, `0x441340`, `0x441520`, `0x441664`, `0x44F1E0`, `0x46E2B0`,
+`0x46E4D0`, `0x470EA4`, `0x475808`, `0x485EB8`, `0x4ADD90`, `0x4CDC6C`,
+`0x4CDCF8`, `0x4DF86C` and `0x4E32A0`). Seven entries were fixture-only
+on Mik01 (`0x42C314` `kbd_turn_read`, `0x42CAE4` `kbd_walk_read`,
+`0x42D094` `kbd_pitch_read`, `0x4371EC` `hud_flag_set`, `0x4373B0`
+`target_box_update`, `0x44F21C` `target_validate` and `0x505A1C`
+`input_dev_any_pressed`).
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (frame 2 elapsed 43,696 µs software and
+39,837 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `player180-soft` | 43,696 | -3 | 103 | 23090, 22241, 3179 |
+| `player180-flip` | 39,837 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 180
+
+The instrumented C adapters reached 618 distinct targets across the
+selected runs (913 in the static source inventory). These included 459
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 144 unresolved targets (0 outside the selected
+source inventory).
+
+Batch 180 added zero new active unresolved targets (all 16 guarded
+callbacks in `ow_player_ops` stayed at 0 hits on Mik01). During mission
+play, `0x433F70` remains unresolved in both runs (`1,838` software,
+`1,852` Direct3D); `player180-soft` also hit pre-existing `0x452244`
+three times from `src/hook/mission.c:2763` (`ow_unit_spawn`, previously
+observed three times in Batch 157 when combat timing triggers an extra
+squad respawn, paired with `0x4143E0` `unit_activate`) and hit Mik01's
+optional pre-mission `0x433E9C` once (moving overall observed unresolved
+targets from 142 to 144, and unresolved during play to 2 in the union
+and 1 in `player180-flip`). Comparing `targets-179.csv` and
+`targets-180.csv` shows 15 newly observed installed targets: seven
+newly observed batch 180 sub-callees (`0x4315CC`, `0x43E598`,
+`0x43EBE4`, `0x441340`, `0x44F1E0`, `0x4DF86C` and `0x4E32A0`) plus
+eight previously installed routines (`0x4143E0` `unit_activate`,
+`0x414E88` `motion_set_start`, `0x415B0C` `motion_ended_or_looping`,
+`0x47271C` `player_record`, `0x4CC52C` `frame_dt_sec`, `0x4E6354`
+`binding_first_joystick`, `0x4F37F0` `binding_first_key` and
+`0x4F3BB0` `binding_first_pointer`), while the remaining 21 live batch
+180 hooks ran directly from unhooked callers.
+
+#### Rechecking batch 180
+
+The ordinary DLL SHA-256 is
+`37e4c7c30150df00222d7abde9856de5b5ee2de0dbd75c6ed959e250f09fac00`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `player-180.json`, `targets-180.csv`
+and `clip-180.json`. The build extensions are `player_live_180.py` and
+`movie_player180.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/player180-soft" "$driver/player180-flip" "$lab/careRayPlayer180QA" --root "$lab/carePacketPlayer180"
+python -B tools/check_phase2_calls.py "$driver/player180-soft" "$driver/player180-flip" "$lab/careRayPlayer180QA" --root "$lab/carePacketPlayer180" --details
+python -B tools/check_mik01.py "$driver/player180-soft" "$lab/careRayPlayer180QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/player180-flip" "$lab/careRayPlayer180QA"
+python -B tools/check_movie.py "$driver/player180-end" "$driver/player180-quit" "$lab/careRayPlayer180ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/player180-soft" "$driver/player180-flip" "$lab/careRayPlayer180QA" "$lab/phase2-display/targets-180.csv" --root "$lab/carePacketPlayer180"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft180 careRayPlayer180QA GOG 120 mik01 0 walk
+python -B "$driver/play.py" repeat-flip180 careRayPlayer180QA DG 120 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end180 careRayPlayer180ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit180 careRayPlayer180ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### Projectiles and environment pool tick
+
+[Batch 179](replacements.md) replaces the `0x4A9888` projectile and
+environment pool tick and 28 Mik01-active sub-routines (`15,259B`
+total): ribbon trails, ballistic/homing/swarm movers and slot frees,
+burn pool ticking, linear projectile stepping, projectile cleanup and
+loop-sound lookup, projectile collision, actor segment hit testing,
+world/voxel/terrain collision and ray traversal (`part_collide_world`,
+`world_ray_segment`, `world_cell_ray`, `voxel_grid_cell_empty`,
+`terrain_height_at`, `ground_height_query`, `ballistic_ground_test`,
+`collide_push_vec`, `vec3_normalize_q12`), projectile detonation,
+explosion particle spawning and destructible splash loops. Both
+selected Mik01 walks reached Charlie, won, returned 4 and exited
+normally. The instrumented DLL installed 923 hooks on a private desktop
+with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated
+immediate input. Direct3D used simulated buffered repeat through
+dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `proj179-soft` | 1,849 | 42897, 63456, 4288 | 47 / 21 | 782,463 |
+| `proj179-flip` | 1,849 | 42897, 63456, 4288 | 42 / 19 | 781,388 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 179 comparisons
+
+The external `phase2-display/proj_live_179.py` driver invokes each of
+the 29 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 232 cases (`bad=0 diff=0`), comparing return
+values (including 8-bit `AL` for `0x4A9888` and `0x4AB374`, `ret 4`
+stack balance for `0x4A9888`, `0x451770`, `0x433874`, `0x433698` and
+`0x4EAFF0`, and `ret 8` stack balance for `0x41E59C` and `0x477AA0`),
+modified projectile/mover/burn/collision buffers, actor vtable
+callbacks (`+0x04`, `+0x08` `ret 4`, `+0x0C` `ret 0`), and globals.
+During `run179`, 27 external callees (`0x4C65D9`, `0x4AE6B4`,
+`0x4AE940`, `0x431EC8`, `0x4E7020`, `0x4E71CC`, `0x4E71DC`, `0x4E723C`,
+`0x4DF204`, `0x4E82E4`, `0x4EBFEC`, `0x4C8F38`, `0x4C8FD0`, `0x455578`,
+`0x4555F0`, `0x4556F8`, `0x4722FC`, `0x48616C`, `0x43883C`, `0x472728`,
+`0x451724`, `0x4672F4`, `0x426A04`, `0x426674`, `0x42649C`, `0x433814`
+and `0x4AD57C`) are temporarily redirected to deterministic mocks with
+full state save/restore so pre-CRT `DllMain` invocations never touch
+live mission state while exercising identical paths before and after
+install.
+
+Twenty-four entries ran outside the fixtures on both walks
+(`0x416F0C`, `0x41E59C`, `0x426AFC`, `0x431734`, `0x431E54`,
+`0x433698`, `0x433874`, `0x437F04`, `0x438070`, `0x451624`,
+`0x451A80`, `0x477AA0`, `0x48FF48`, `0x4A8B58`, `0x4A8C4C`,
+`0x4A8D28`, `0x4A9888`, `0x4AB374`, `0x4B2920`, `0x4DFB18`,
+`0x4EAFF0`, `0x4EB8EC`, `0x4EBA08` and `0x4EBFB4`). Five entries were
+fixture-only on Mik01 (`0x45161C` `ballistic_slot_free`, `0x451760`
+`homing_slot_free`, `0x451770` `homing_steer_angles`, `0x48FEE0`
+`swarm_slot_free` and `0x4C5140` `vec3_normalize_q12` sphere-boundary
+normalization).
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 39,047 µs software
+and 38,169 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `proj179-soft` | 39,047 | -3 | 102 | 23090, 22241, 3179 |
+| `proj179-flip` | 38,169 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 179
+
+The instrumented C adapters reached 603 distinct targets across the
+selected runs (884 in the static source inventory). These included 446
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 142 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved (`0x433F70`), with
+zero new unresolved targets reached during play or overall (the guarded
+cluster-burst callback `0x4AD57C` was never invoked on Mik01). Overall
+observed unresolved targets moved from 143 to 142 because both runs
+took Mik01's 6-TPC-load randomized pre-mission branch (skipping the
+optional pre-mission `0x433E9C` node, matching `worldfx174-soft` and
+`worldfx174-flip`). Comparing `targets-178.csv` and `targets-179.csv`
+shows all twenty-nine newly observed targets are installed: twenty-two
+newly observed batch 179 sub-callees (`0x416F0C`, `0x41E59C`,
+`0x426AFC`, `0x431734`, `0x431E54`, `0x433698`, `0x433874`, `0x438070`,
+`0x451624`, `0x451A80`, `0x477AA0`, `0x48FF48`, `0x4A8B58`, `0x4A8C4C`,
+`0x4A8D28`, `0x4AB374`, `0x4B2920`, `0x4DFB18`, `0x4EAFF0`, `0x4EB8EC`,
+`0x4EBA08` and `0x4EBFB4`) plus seven previously installed routines
+(`0x4385C4` `lightning_sweep`, `0x4AE940` `sound_stop_current`,
+`0x4E7020` `nuke_create`, `0x4E71DC` `nuke_set_position`, `0x4E82E4`
+`hierarchy_collide`, `0x4EBFEC` `world_ground_at` and post-mission
+`0x4F966C` `cd_music_play`), while `0x4A9888` (`proj_env_pool_tick`,
+1,849/1,849) and `0x437F04` (`ballistic_ground_test`, 43,319/43,818)
+ran directly from unhooked callers. Once `0x4EAFF0`
+(`part_collide_world`) is installed, `0x4CC82C` (`render_part_head`) is
+also reached through its adapter (`1,849 + 7,613 = 9,462` software,
+`1,849 + 7,540 = 9,389` Direct3D), and `tools/check_phase2_calls.py`
+accounts for that caller alongside Batch 172's `0x4E0704`.
+
+#### Rechecking batch 179
+
+The ordinary DLL SHA-256 is
+`9187144ecd1dc66327a47015026056372ffabb9b00afd87afd1ac44e4d819a1e`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `proj-179.json`, `targets-179.csv`
+and `clip-179.json`. The build extensions are `proj_live_179.py` and
+`movie_proj179.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" --root "$lab/carePacketProj179"
+python -B tools/check_phase2_calls.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" --root "$lab/carePacketProj179" --details
+python -B tools/check_mik01.py "$driver/proj179-soft" "$lab/careRayProj179QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/proj179-flip" "$lab/careRayProj179QA"
+python -B tools/check_movie.py "$driver/proj179-end" "$driver/proj179-quit" "$lab/careRayProj179ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/proj179-soft" "$driver/proj179-flip" "$lab/careRayProj179QA" "$lab/phase2-display/targets-179.csv" --root "$lab/carePacketProj179"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft179 careRayProj179QA GOG 120 mik01 0 walk
+python -B "$driver/play.py" repeat-flip179 careRayProj179QA DG 120 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end179 careRayProj179ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit179 careRayProj179ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### Units and AI squad tick
+
+[Batch 178](replacements.md) replaces the `0x411E78` units/AI tick and
+20 sub-routines (`5,501B` total plus four `<5B` trivial inline getters/setters):
+squad LOD materialization and visual slot pooling, formation local/world
+offsets, target acquisition, offscreen abstract movement and combat,
+unmaterialized order execution, waypoint progression, mission trigger
+firing, and actor/nav/squad accessors. Both selected Mik01 walks reached
+Charlie, won, returned 4 and exited normally. The instrumented DLL
+installed 894 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `units178-soft` | 1,860 | 42895, 63452, 4288 | 42 / 19 | 781,016 |
+| `units178-flip` | 1,858 | 42896, 63455, 4288 | 47 / 21 | 777,101 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 178 comparisons
+
+The external `phase2-display/units_live_178.py` driver invokes each of
+the 21 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 168 cases (`bad=0 diff=0`), comparing return
+values (including 8-bit `AL` for `0x454A34` and `ret 4` stack balance
+for `0x4335E4`), modified squad/actor/visual/trigger buffers, actor
+vtable callbacks (`+0x04`, `+0x08` `ret 4`, `+0x14`, `+0x28`), and
+globals. During `run178`, `0x4C65D9` (`rand`), `0x453490`
+(`unit_release_link`), `0x4CCB58` (`selector_parent`), `0x485B98`
+(`trigger_match`), `0x484F30` (`action_run`) and `0x41427C`
+(`orders_on_trigger`) are temporarily redirected to deterministic mocks
+so pre-CRT `DllMain` invocations never touch live mission or actor
+state while exercising identical control paths before and after
+install.
+
+All twenty-one entries ran outside the fixtures on both walks
+(`0x4117E8`, `0x411808`, `0x4119C4`, `0x411B7C`, `0x411E78`, `0x41230C`,
+`0x4124DC`, `0x412760`, `0x413FE0`, `0x4334B0`, `0x4335E4`, `0x436738`,
+`0x436754`, `0x453464`, `0x454A34`, `0x4824B0`, `0x4824F8`, `0x48250C`,
+`0x4843A8`, `0x485E2C` and `0x4860C4`), with zero fixture-only entries.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 38,406 µs software
+and 38,163 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `units178-soft` | 38,406 | -3 | 102 | 23090, 22241, 3179 |
+| `units178-flip` | 38,163 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 178
+
+The instrumented C adapters reached 575 distinct targets across the
+selected runs (844 in the static source inventory). These included 417
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 143 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved (`0x433F70`), with
+zero new unresolved targets reached during play or overall. Overall
+observed unresolved targets dropped from 144 to 143 as `0x4335E4`
+(`formation_offset_world`, previously called from `unit_spawn_pos`
+during mission load) moved from unresolved to installed. Comparing
+`targets-177.csv` and `targets-178.csv` shows all twenty-six newly
+observed targets are installed (zero dropped): nineteen newly observed
+batch 178 sub-callees (`0x4117E8`, `0x411808`, `0x4119C4`, `0x411B7C`,
+`0x41230C`, `0x4124DC`, `0x412760`, `0x413FE0`, `0x4334B0`, `0x436738`,
+`0x436754`, `0x453464`, `0x454A34`, `0x4824B0`, `0x4824F8`, `0x48250C`,
+`0x4843A8`, `0x485E2C` and `0x4860C4`) plus seven previously installed
+routines (`0x453450` `live_unit_at`, `0x453490` `unit_release_link`,
+`0x484F30` `action_run`, `0x485B98` `trigger_match`, `0x4CCB58`
+`selector_parent`, `0x433B54` `impact_spawn` and `0x4DEFB0`
+`node_bounce`), while `0x411E78` (`units_update_tick`) ran directly
+from unhooked `0x433F70` on every frame (1,860 software / 1,858
+Direct3D).
+
+#### Rechecking batch 178
+
+The ordinary DLL SHA-256 is
+`f7a09fa5ad16ae95818fc493dd641d6862351fac1ec0ad0fc92204acfa204f75`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `units-178.json`, `targets-178.csv`
+and `clip-178.json`. The build extensions are `units_live_178.py` and
+`movie_units178.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/units178-soft" "$driver/units178-flip" "$lab/careRayUnits178QA" --root "$lab/carePacketUnits178"
+python -B tools/check_phase2_calls.py "$driver/units178-soft" "$driver/units178-flip" "$lab/careRayUnits178QA" --root "$lab/carePacketUnits178" --details
+python -B tools/check_mik01.py "$driver/units178-soft" "$lab/careRayUnits178QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/units178-flip" "$lab/careRayUnits178QA"
+python -B tools/check_movie.py "$driver/units178-end" "$driver/units178-quit" "$lab/careRayUnits178ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/units178-soft" "$driver/units178-flip" "$lab/careRayUnits178QA" "$lab/phase2-display/targets-178.csv" --root "$lab/carePacketUnits178"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft178 careRayUnits178QA GOG 120 mik01 0 walk
+python -B "$driver/play.py" repeat-flip178 careRayUnits178QA DG 120 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end178 careRayUnits178ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit178 careRayUnits178ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### Simulation sub-ticks, camera and demolition/shatter FX
+
+[Batch 177](replacements.md) replaces 37 small and medium single-player
+sub-ticks beneath `0x433F70`: frame-delta float getters, sound/voice
+state leaves, powerup respawn, target overlays, door animation, patrol
+movement, the camera subsystem and scripted demolition/shatter FX. Both
+selected Mik01 walks reached Charlie, won, returned 4 and exited
+normally. The instrumented DLL installed 873 hooks on a private desktop
+with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated
+immediate input. Direct3D used simulated buffered repeat through
+dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `sim177-soft` | 1,865 | 42871, 63475, 4288 | 45 / 20 | 780,585 |
+| `sim177-flip` | 1,858 | 42871, 63476, 4288 | 42 / 19 | 783,241 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 177 comparisons
+
+The external `phase2-display/sim_live_177.py` driver invokes each of
+the 37 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 296 cases (`bad=0 diff=0`), comparing return
+values (including exact IEEE-754 `st(0)` float bits for `0x4CC52C` and
+`0x4CC534`, 8-bit `AL` for `0x4B6A94` and `ret 8` stack balance for
+`0x4C8F38`), modified structures, mock callbacks and globals. During
+`run177`, `0x4C65D9` (`rand`), `0x4AE6B4` (`sound_play`), `0x4CD044`
+(`sound_stop_request`), `0x4D03CC` (`sound_device_state`), `0x431EC8`
+(`particle_spawn`), `0x4CDC84` (`input_action`), `0x4C8FD0`
+(`hierarchy_raycast`), `0x4DF204` (`node_command`), `0x4CC630`
+(`render_part_transform`), `0x4DDB1C` (`render_hierarchy`), `0x455578`
+(`net_game_active`), `0x4555D0` (`net_field8_4555d0`), `0x4555F0`
+(`net_local_player`), `0x46E4C0` (`player_body`) and `0x47271C`
+(`player_record`) are temporarily redirected to deterministic mocks so
+pre-CRT `DllMain` invocations never touch live audio, input, render
+or player state while exercising identical control paths before and
+after install.
+
+Twenty-nine of the thirty-seven entries ran outside the fixtures on
+both walks (`0x4235A0`, `0x426C94`, `0x427324`, `0x427D84`, `0x436740`,
+`0x438B88`, `0x46E01C`, `0x473B50`, `0x49DE00`, `0x49DF20`, `0x4A2AEC`,
+`0x4A690C`, `0x4A8458`, `0x4AE940`, `0x4B5F08`, `0x4B5F18`, `0x4B5F20`,
+`0x4B5F28`, `0x4C6404`, `0x4C8F38`, `0x4CC52C`, `0x4CC534`, `0x4DF1CC`,
+`0x4DF6CC`, `0x4E1AF8`, `0x4E1B78`, `0x4E1BD0`, `0x4E4B08` and
+`0x4E5960`). The remaining eight entries (`0x4270C4`, `0x427C28`,
+`0x431E0C`, `0x433E68`, `0x466F28`, `0x4AF21C`, `0x4AF264` and
+`0x4B6A94`) are gated on scripted demolition events, closing doors,
+active patrol emitters or multiplayer respawn broadcasts and were
+verified through the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,771 µs software
+and 37,535 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `sim177-soft` | 37,771 | -3 | 102 | 23090, 22241, 3179 |
+| `sim177-flip` | 37,535 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 177
+
+The instrumented C adapters reached 549 distinct targets across the
+selected runs (820 in the static source inventory). These included 390
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 144 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved (`0x433F70`), with
+zero new unresolved targets reached during play or overall (144
+unresolved observed overall, unchanged from batch 176). Comparing
+`targets-176.csv` and `targets-177.csv` shows all sixteen newly
+observed targets are already installed: ten newly reached batch 177
+sub-callees (`0x436740`, `0x4A8458`, `0x4C6404`, `0x4C8F38`, `0x4CC534`,
+`0x4DF1CC`, `0x4DF6CC`, `0x4E1B78`, `0x4E1BD0` and `0x4E5960`) plus six
+previously installed routines (`0x4C52BC` `atan2_fixed`, `0x4C6324`
+`angles_wrap_i16`, `0x4C63DC` `angle_wrap_i16`, `0x4C8FD0`
+`hierarchy_raycast`, `0x4CC544` `frame_scale_get` and `0x4CC55C`
+`frame_count_get`), while the other nineteen live batch 177 entries ran
+from unhooked callers and three intermittent installed targets observed
+in batch 176 (`0x433B54` `impact_spawn`, `0x4DEFB0` `node_bounce` and
+post-mission `0x4F966C` `cd_music_play`) did not trigger in this pair.
+
+#### Rechecking batch 177
+
+The ordinary DLL SHA-256 is
+`a9759e237640384fda021fed139e90432524c5e90a2fd907583f78d7a6b948ca`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `sim-177.json`, `targets-177.csv`
+and `clip-177.json`. The build extensions are `sim_live_177.py` and
+`movie_sim177.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" --root "$lab/carePacketSim177"
+python -B tools/check_phase2_calls.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" --root "$lab/carePacketSim177" --details
+python -B tools/check_mik01.py "$driver/sim177-soft" "$lab/careRaySim177QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/sim177-flip" "$lab/careRaySim177QA"
+python -B tools/check_movie.py "$driver/sim177-end" "$driver/sim177-quit" "$lab/careRaySim177ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/sim177-soft" "$driver/sim177-flip" "$lab/careRaySim177QA" "$lab/phase2-display/targets-177.csv" --root "$lab/carePacketSim177"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft177 careRaySim177QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip177 careRaySim177QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end177 careRaySim177ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit177 careRaySim177ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### Audio event, ambient and music loops
+
+[Batch 176](replacements.md) replaces 29 audio-loop, music-state,
+QMixer stream, CD-audio MCI, Windows mixer and CRT routines, closing all
+three remaining audio loops (`0x4AF288`, `0x4B3BA0` and `0x4B5008`) and
+their transitive callees. Both selected Mik01 walks reached Charlie,
+won, returned 4 and exited normally. The instrumented DLL installed 836
+hooks on a private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`.
+Software used simulated immediate input. Direct3D used simulated
+buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `audio176-soft` | 1,858 | 42894, 63455, 4288 | 47 / 21 | 766,342 |
+| `audio176-flip` | 1,860 | 42898, 63459, 4288 | 41 / 18 | 777,471 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 176 comparisons
+
+The external `phase2-display/audio_live_176.py` driver invokes each of
+the 29 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 232 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run176`, `0x4C65D9` (`rand`), `0x4AE6B4` (`sound_play`), `0x4CD044`
+(`sound_stop_request`), `0x4CD1D4` (`sound_request_reset`), `0x4D03CC`
+(`sound_device_state`), `0x4F86C4` (`cd_audio_command`), `0x4F96A0`
+(`cd_music_stop`), `0x5023B0` (`msgbox_show`) and 14 Win32/QMixer IAT
+slots (`0x14106A8` `QueryPerformanceCounter`, `0x141056C`
+`timeGetTime`, `0x1410540` `mciSendCommandA`, `0x1410524`
+`auxGetNumDevs`, `0x1410554` `mixerGetLineInfoA`, `0x1410550`
+`mixerGetLineControlsA`, `0x141055C` `mixerSetControlDetails` and
+`0x141091C`/`0x1410928`/`0x141092C`/`0x1410930`/`0x1410948`/`0x1410970`/
+`0x1410978` QMixer functions) are temporarily redirected to
+deterministic mocks so pre-CRT `DllMain` invocations never touch live
+audio hardware, MCI handles or wall-clock timers while exercising
+identical control paths before and after install. Caller-saved scratch
+register `EDX` clobbered by original `0x4F84F8`, `0x4F8654`, `0x4F966C`,
+`0x4F96B4` and `0x513A7C` is zeroed in the comparison snapshot, and
+`0x4FF604` tone-control error injection skips the three `0x4FFC50`
+calls so original `0x4FFC50` never forwards uninitialized stack fields.
+
+Seventeen entries ran outside the fixtures on both walks (`0x4AF288`,
+`0x4B29F8`, `0x4B380C`, `0x4B3BA0`, `0x4B4A24`, `0x4B5008`, `0x4CC564`,
+`0x4D288C`, `0x4D2D78`, `0x4F8478`, `0x4F84F8`, `0x4F8654`, `0x4F966C`,
+`0x4F96B4`, `0x4FF408`, `0x4FF604` and `0x4FFC50`), and `0x4B5C9C`
+(`cd_track_play_segment`) also ran once live on the Direct3D walk. The
+remaining eleven entries (`0x426958`, `0x4B24D0`, `0x4B2740`, `0x4B4DFC`,
+`0x4D24E0`, `0x4D2694`, `0x4D2770`, `0x4D2B3C`, `0x4D2CAC`, `0x4F968C`
+and `0x513A7C`) are gated on other missions, active QMixer music/ambient
+streams, pause menu or CD-mixer aux fallback and were verified through
+the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 40,219 µs software
+and 37,982 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `audio176-soft` | 40,219 | -3 | 102 | 23090, 22241, 3179 |
+| `audio176-flip` | 37,982 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 176
+
+The instrumented C adapters reached 536 distinct targets across the
+selected runs (796 in the static source inventory). These included 377
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 144 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **1** target remains unresolved, down from 4
+(`0x433F70`). Comparing `targets-175.csv` and `targets-176.csv`
+accounts for all three audio loops removed from mission play
+(`0x4AF288`, `0x4B3BA0` and `0x4B5008`) plus pre/post-mission
+`0x4D288C`, with zero new unresolved targets reached during play or
+overall (144 unresolved observed overall, down from 148). All fourteen
+newly observed targets are already installed: twelve newly reached
+batch 176 sub-callees (`0x4B380C`, `0x4B4A24`, `0x4CC564`, `0x4D2D78`,
+`0x4F8478`, `0x4F84F8`, `0x4F8654`, `0x4F966C`, `0x4F96B4`, `0x4FF408`,
+`0x4FF604` and `0x4FFC50`) plus two previously installed routines
+(`0x47AC64` `hud_set_redraw_5299d0` and `0x4C68B8` `vec3_distance`),
+while `0x4B29F8` (`music_cue_set`) and Direct3D `0x4B5C9C`
+(`cd_track_play_segment`) ran from unhooked callers.
+
+#### Rechecking batch 176
+
+The ordinary DLL SHA-256 is
+`22508b748db02134bd9d80e698e840bfa8be07ab1c12c8817e2634607dc1b85b`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `audio-176.json`, `targets-176.csv`
+and `clip-176.json`. The build extensions are `audio_live_176.py` and
+`movie_audio176.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" --root "$lab/carePacketAudio176"
+python -B tools/check_phase2_calls.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" --root "$lab/carePacketAudio176" --details
+python -B tools/check_mik01.py "$driver/audio176-soft" "$lab/careRayAudio176QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/audio176-flip" "$lab/careRayAudio176QA"
+python -B tools/check_movie.py "$driver/audio176-end" "$driver/audio176-quit" "$lab/careRayAudio176ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/audio176-soft" "$driver/audio176-flip" "$lab/careRayAudio176QA" "$lab/phase2-display/targets-176.csv" --root "$lab/carePacketAudio176"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft176 careRayAudio176QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip176 careRayAudio176QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end176 careRayAudio176ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit176 careRayAudio176ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### HUD inner loop, widgets, radar and scoreboard
+
+[Batch 175](replacements.md) replaces 28 HUD inner-loop, widget,
+radar, 2D line-clipping, text-style, scoreboard and math-helper
+routines. Both selected Mik01 walks reached Charlie, won, returned 4
+and exited normally. The instrumented DLL installed 807 hooks on a
+private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software
+used simulated immediate input. Direct3D used simulated buffered repeat
+through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `hud175-soft` | 1,849 | 42897, 63456, 4288 | 41 / 18 | 789,516 |
+| `hud175-flip` | 1,849 | 42897, 63456, 4288 | 47 / 21 | 767,613 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 175 comparisons
+
+The external `phase2-display/hud_live_175.py` driver invokes each of
+the 28 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 224 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run175`, `0x4C65D9` (`rand`), `0x4EFA68`/`0x4EFA7C` (`surface_get_dc`/
+`surface_release_dc`), `0x4F32C4` (`packet_draw`), `0x4ECE34`
+(`text_draw`), `0x4ED364` (`text_draw_box`), `0x4D9BB4`
+(`string_load`) and three Win32 IAT slots (`0x1410218`
+`GetTextExtentPoint32A`, `0x141056C` `timeGetTime` and `0x1410200`
+`DeleteObject`) are temporarily redirected to deterministic mocks so
+pre-CRT `DllMain` invocations never touch live DirectDraw surfaces, GDI
+DCs or wall-clock timers while exercising identical control paths
+before and after install.
+
+Twenty-six of the twenty-eight entries ran outside the fixtures on both
+walks (`0x43B270`, `0x43B944`, `0x43D874`, `0x43D9D8`, `0x43DC14`,
+`0x43DF34`, `0x43DFE8`, `0x43E0EC`, `0x43E1F4`, `0x43E30C`, `0x43E644`,
+`0x43E6D0`, `0x43EE14`, `0x43F438`, `0x43F878`, `0x441754`, `0x441E48`,
+`0x442030`, `0x4424E0`, `0x47AC64`, `0x4C5230`, `0x4ECB40`, `0x4ECBD8`,
+`0x4ED820`, `0x4ED8B4` and `0x4ED8C0`). The remaining two entries
+(`0x4375AC` `hud_help_close` and `0x4CC524` `fps_get_4cc524`) are gated
+on closing the help overlay or enabling FPS-cheat flag `0xC` and were
+verified through the 8-case pre/post fixtures and offline Watcom tests.
+
+Both runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,772 µs software
+and 38,066 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `hud175-soft` | 37,772 | -3 | 102 | 23090, 22241, 3179 |
+| `hud175-flip` | 38,066 | -3 | 102 | 23090, 22241, 3179 |
+
+#### Measured dependencies after batch 175
+
+The instrumented C adapters reached 522 distinct targets across the
+selected runs (773 in the static source inventory). These included 359
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 148 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **4** targets remain unresolved, down from 8
+(`0x433F70`, `0x4AF288`, `0x4B3BA0` and `0x4B5008`). Comparing
+`targets-174.csv` and `targets-175.csv` accounts for all four HUD inner
+entries removed from mission play (`0x441754`, `0x441E48`, `0x442030`
+and `0x4424E0`) plus pre-mission `0x4ED8B4`, with zero new unresolved
+targets reached during play (pre-mission `0x433E9C` triggered once
+before mission start in both walks, yielding 148 unresolved observed
+overall). Twenty-two of the twenty-three newly observed targets are
+already installed: 18 newly reached batch 175 sub-callees (`0x43B270`,
+`0x43B944`, `0x43D9D8`, `0x43DC14`, `0x43DF34`, `0x43E0EC`, `0x43E1F4`,
+`0x43E30C`, `0x43E644`, `0x43E6D0`, `0x43EE14`, `0x43F438`, `0x43F878`,
+`0x4C5230`, `0x4ECB40`, `0x4ECBD8`, `0x4ED820` and `0x4ED8C0`) plus
+four previously installed routines (`0x420254` `action_flag_get`,
+`0x433B54` `impact_spawn`, `0x4556F8` `net_mode` and `0x4C51C4`
+`sin_4c51c4`), while `0x43D874` and `0x43DFE8` ran via indirect vtable
+calls (`+0xC`) and `0x47AC64` ran from unhooked pre-mission setup.
+
+#### Rechecking batch 175
+
+The ordinary DLL SHA-256 is
+`db835d142e0fa2af004a0275e18ae36ab85914d7877806845d9baf44bb5ecc85`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `hud-175.json`, `targets-175.csv`
+and `clip-175.json`. The build extensions are `hud_live_175.py` and
+`movie_hud175.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" --root "$lab/carePacketHud175"
+python -B tools/check_phase2_calls.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" --root "$lab/carePacketHud175" --details
+python -B tools/check_mik01.py "$driver/hud175-soft" "$lab/careRayHud175QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/hud175-flip" "$lab/careRayHud175QA"
+python -B tools/check_movie.py "$driver/hud175-end" "$driver/hud175-quit" "$lab/careRayHud175ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/hud175-soft" "$driver/hud175-flip" "$lab/careRayHud175QA" "$lab/phase2-display/targets-175.csv" --root "$lab/carePacketHud175"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft175 careRayHud175QA GOG 110 mik01 0 walk
+python -B "$driver/play.py" repeat-flip175 careRayHud175QA DG 110 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end175 careRayHud175ClipQA GOG 60 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit175 careRayHud175ClipQA GOG 60 mik01 0 clipcheck-quit
+```
+
+### World-FX, health bars, beacon reticle and sky geometry
+
+[Batch 174](replacements.md) replaces 15 world-FX, 3D health-bar,
+beacon-reticle, line-clipping and sky-geometry routines. Both selected
+Mik01 walks reached Charlie, won, returned 4 and exited normally. The
+instrumented DLL installed 779 hooks on a private desktop with
+`OW_SHADOW=0` and `OW_CD_FINDER=gog`. Software used simulated immediate
+input. Direct3D used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `worldfx174b-soft` | 1,859 | 42866, 63473, 4288 | 50 / 22 | 778,232 |
+| `worldfx174-flip` | 1,856 | 42896, 63459, 4288 | 44 / 20 | 786,519 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+301 successful general lock/unlock pairs (197 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 174 comparisons
+
+The external `phase2-display/worldfx_live_174.py` driver invokes each
+of the 15 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 120 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. During
+`run174`, `0x4C65D9` (`rand`) is redirected to a deterministic LCG mock
+so pre-CRT `DllMain` invocations never dereference uninitialized Watcom
+thread data while still exercising identical pseudo-random sequences
+before and after install. Terminal packet and particle sinks
+(`0x4D4E18`, `0x4F32C4`, `0x431EC8`, `0x4D638C`, `0x4D7950`) are mocked
+to hash all defined fields and render state without touching live
+DirectDraw surfaces or bucket memory. For `0x4A9F34`
+(`fx_draw_dispatch`) and `0x4391C4` (`clip_point_to_rect`), the harness
+masks `EAX & 0xFF` to match their 8-bit `AL` return contracts; caller-saved
+scratch registers clobbered by original `0x4391C4` (`EDX`/`EBX`/`ECX`),
+`0x490160` (`EDX`) and `0x4ADA44` (`EDX`/`EBX`/`ECX`) are zeroed in the
+comparison snapshot.
+
+All fifteen entries ran outside the fixtures on both walks (`0x417028`,
+`0x41D750`, `0x437C10`, `0x438324`, `0x438D54`, `0x4391C4`, `0x4392F8`,
+`0x448C10`, `0x4879E4`, `0x490160`, `0x4A9F34`, `0x4AD9E0`, `0x4ADA44`,
+`0x4D85C0` and `0x4E427C`).
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 39,418 µs software
+and 38,021 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+software walk (`worldfx174-soft`, retained in
+`worldfx-history-174.json`) experienced QPC host-load jitter on frame 2
+(51,025 µs, displacement −4, `ticks=3`), landed at `clearance = -11`
+(saved 3,187, smoothed 3,188), passed frame 51 at `23092, 22241, 3181`
+(`ticks=103`), and won normally (`42867, 63471, 4288`, 40 / 18,
+`WORLDFXTEST174 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `worldfx174b-soft` | 39,418 | -3 | 102 | 23090, 22241, 3179 |
+| `worldfx174-flip` | 38,021 | -3 | 102 | 23090, 22241, 3179 |
+| `worldfx174-soft` | 51,025 | -4 | 103 | 23092, 22241, 3181 |
+
+#### Measured dependencies after batch 174
+
+The instrumented C adapters reached 499 distinct targets across the
+selected runs (737 in the static source inventory). These included 332
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 152 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **8** targets remain unresolved, down from 11
+(breaking into single digits). Comparing `targets-173.csv` and
+`targets-174.csv` accounts for all three removed from mission play
+(`0x438D54`, `0x4A9F34` and `0x4E427C`), with zero new unresolved
+targets observed anywhere (pre-mission `0x433E9C` also did not trigger
+in the selected runs, reducing unresolved observed targets from 156 to
+152). All 14 newly observed targets are already installed: the 12 newly
+reached batch 174 sub-callees (`0x417028`, `0x41D750`, `0x437C10`,
+`0x438324`, `0x4391C4`, `0x4392F8`, `0x448C10`, `0x4879E4`, `0x490160`,
+`0x4AD9E0`, `0x4ADA44` and `0x4D85C0`) plus two previously installed
+routines (`0x431EC8` `particle_spawn` reached from `fx_stream_spawn`,
+and `0x4DEFB0` `node_bounce`), while `0x433B54` (`impact_spawn`) and
+pre-mission `0x433E9C` did not trigger in the selected walks.
+
+#### Rechecking batch 174
+
+The ordinary DLL SHA-256 is
+`1db587dee7b3a450bff2496be915594eb827a6c148ca0884e2c7f789bcd0fa8e`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `worldfx-174.json`,
+`targets-174.csv`, `worldfx-history-174.json` and `clip-174.json`.
+The build extensions are `worldfx_live_174.py` and `movie_worldfx174.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" --root "$lab/carePacketWorldFX174"
+python -B tools/check_phase2_calls.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" --root "$lab/carePacketWorldFX174" --details
+python -B tools/check_mik01.py "$driver/worldfx174b-soft" "$lab/careRayWorldFX174QA" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA"
+python -B tools/check_movie.py "$driver/worldfx174-end" "$driver/worldfx174-quit" "$lab/careRayWorldFX174ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/worldfx174b-soft" "$driver/worldfx174-flip" "$lab/careRayWorldFX174QA" "$lab/phase2-display/targets-174.csv" --root "$lab/carePacketWorldFX174"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft174 careRayWorldFX174QA GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip174 careRayWorldFX174QA DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end174 careRayWorldFX174ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit174 careRayWorldFX174ClipQA GOG 25 mik01 0 clipcheck-quit
+```
+
+### View setup, pause menu and particles
+
+[Batch 173](replacements.md) replaces 11 view-transform/setup, pause-menu
+and particle-draw routines. Both selected Mik01 walks reached Charlie,
+won, returned 4 and exited normally. The instrumented DLL installed 764
+hooks on a private desktop with `OW_SHADOW=0` and `OW_CD_FINDER=gog`.
+Software used simulated immediate input. Direct3D used simulated
+buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `viewmenu173c-soft` | 1,850 | 42898, 63460, 4288 | 47 / 21 | 779,248 |
+| `viewmenu173b-flip` | 1,850 | 42897, 63458, 4288 | 46 / 20 | 777,891 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 173 comparisons
+
+The external `phase2-display/viewmenu_live_173b.py` driver invokes each
+of the 11 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 88 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x4DD0DC` (`input_consume_key`), the original routine leaves the key
+byte in `AH` while returning `0/1` in `AL`, so the harness masks
+`EAX & 0xFF`. For `0x4320C0` (`particles_draw`), the harness intercepts
+`0x4D4E18` (`sprite_bounds`) to hash every defined field of each
+emitted sprite packet (header, vectors, alpha/mode flags, RGB, UVs and
+texture ID) without comparing uninitialized stack padding from the
+original `0x74`-byte local buffer. For `0x4E0D04`
+(`view_frustum_init_4e0d04`), `ow_view_frustum_init_4e0d04` forces the
+32-bit `float` rounding boundary on `trig_f[0]` (`0x12D7340`) before
+`tan`/`cos`/`sin` to match original `0x4E0E5E`/`0x4E0E70` bit-for-bit
+across `views`, `trig_f[0..5]` and `trig_q12[0..3]`.
+
+All eleven entries ran outside the fixtures on both walks (`0x4320C0`,
+`0x46C698`, `0x46CC74`, `0x46CFF4`, `0x4C56B0`, `0x4C576C`, `0x4DD0DC`,
+`0x4E0D04`, `0x4E11B0`, `0x4E1498` and `0x4E1750`).
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,916 µs software
+and 37,633 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+software walk (`viewmenu173b-soft`, retained in
+`viewmenu-history-173.json`) experienced QPC host-load jitter on frame 2
+(60,491 µs, displacement −4, `ticks=4`) and frames 4/6/7/9 (42.3–48.6 ms),
+landed at `clearance = -35` (saved 3,180, smoothed 3,181), passed
+frame 51 at `23089, 22244, 3179` (`ticks=108`), and won normally
+(`42872, 63476, 4288`, 39 / 17, `VIEWMENUTEST173 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `viewmenu173c-soft` | 37,916 | -3 | 102 | 23090, 22241, 3179 |
+| `viewmenu173b-flip` | 37,633 | -3 | 102 | 23090, 22241, 3179 |
+| `viewmenu173b-soft` | 60,491 | -4 | 108 | 23089, 22244, 3179 |
+
+#### Measured dependencies after batch 173
+
+The instrumented C adapters reached 487 distinct targets across the
+selected runs (725 in the static source inventory). These included 316
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 156 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **11** targets remain unresolved, down from 17.
+Comparing `targets-172.csv` and `targets-173.csv` accounts for all six
+removed from mission play (`0x4320C0`, `0x46C698`, `0x46CC74`,
+`0x46CFF4`, `0x4E1498` and `0x4E1750`) plus pre-mission `0x4E11B0`
+(`view_zoom_4e11b0`, reducing unresolved observed targets from 163 to
+156), with zero new unresolved targets observed anywhere. All eight
+newly observed targets are already installed: the four newly reached
+batch 173 callees (`0x4C56B0`, `0x4C576C`, `0x4DD0DC` and `0x4E0D04`)
+plus four previously installed routines (`0x433B54` `impact_spawn`,
+`0x4C66F8` `mat3_mul_vec_clone`, `0x4CC988` `part_alloc` and `0x4F9B24`
+`sw_view_setup`) now reached from the new C adapters (while `0x4DEFB0`
+`node_bounce` did not trigger in the selected walks).
+
+#### Rechecking batch 173
+
+The ordinary DLL SHA-256 is
+`41a0b7fa68c302f13d8a134f54458f363d751aa7a27dd2ff15c87cce9c11d183`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `viewmenu-173.json`,
+`targets-173.csv`, `viewmenu-history-173.json` and `clip-173.json`.
+The build extensions are `viewmenu_live_173b.py` and `movie_viewmenu173b.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" --root "$lab/carePacketViewMenu173"
+python -B tools/check_phase2_calls.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" --root "$lab/carePacketViewMenu173" --details
+python -B tools/check_mik01.py "$driver/viewmenu173c-soft" "$lab/careRayViewMenu173QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB"
+python -B tools/check_movie.py "$driver/viewmenu173b-end" "$driver/viewmenu173b-quit" "$lab/careRayViewMenu173ClipQAB" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/viewmenu173c-soft" "$driver/viewmenu173b-flip" "$lab/careRayViewMenu173QAB" "$lab/phase2-display/targets-173.csv" --root "$lab/carePacketViewMenu173"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft173 careRayViewMenu173QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip173 careRayViewMenu173QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end173 careRayViewMenu173ClipQAB GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit173 careRayViewMenu173ClipQAB GOG 25 mik01 0 clipcheck-quit
+```
+
+### Mission HUD, camera, particles, pickups and hotkeys
+
+[Batch 172](replacements.md) replaces 21 mission-loop HUD, camera,
+reticle, message, particle, pickup, hotkey, text-draw, view-getter,
+file-size and wave-search routines. Both selected Mik01 walks reached
+Charlie, won, returned 4 and exited normally. The instrumented DLL
+installed 753 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `mission172b-soft` | 1,845 | 42896, 63460, 4288 | 47 / 21 | 778,510 |
+| `mission172c-flip` | 1,860 | 42895, 63452, 4288 | 47 / 21 | 783,708 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 172 comparisons
+
+The external `phase2-display/mission_live_172b.py` driver invokes each
+of the 21 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 168 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x441614` (`hud_msg_set`), the original routine leaves `EDX` clobbered
+by Win32 `lstrcpyA` whereas `reg_thunk` preserves `EDX`, so the harness
+masks `EDX` while comparing `EAX` and the full output buffer hash.
+
+Twenty entries ran outside the fixtures on both walks (`0x431F88`,
+`0x437238`, `0x43DABC`, `0x441614`, `0x442644`, `0x46E184`, `0x46E714`,
+`0x4740E4`, `0x474354`, `0x474CC0`, `0x4ADB58`, `0x4ADFF4`, `0x4CE674`,
+`0x4D363C`, `0x4E0610`, `0x4E0630`, `0x4E06D4`, `0x4E1C8C`, `0x4E71CC`
+and `0x4ECE34`). One entry — `binding_key_code` (`0x4F36FC`) — has
+direct comparison and offline C test evidence only on Mik01.
+
+Both selected runs matched the nominal opening frame-51 coordinate
+`23090, 22241, 3179` (`ticks=102`, frame 2 elapsed 37,808 µs software
+and 38,039 µs Direct3D, displacement −3, Z 3709, landing at
+`clearance = -11` with `+9` push and `+1` smoothing). One earlier
+Direct3D walk (`mission172b-flip`, retained in `mission-history-172.json`)
+experienced frames 8–9 QPC timing jitter (37.7–40.8 ms), landed at
+`clearance = -19` (saved 3,183, smoothed 3,184), passed frame 51 at
+`23094, 22242, 3177` (`ticks=102`), and won normally
+(`42868, 63480, 4288`, 40 / 18, `MISSIONTEST172 bad=0 diff=0`).
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `mission172b-soft` | 37,808 | -3 | 102 | 23090, 22241, 3179 |
+| `mission172c-flip` | 38,039 | -3 | 102 | 23090, 22241, 3179 |
+| `mission172b-flip` | 38,907 | -3 | 102 | 23094, 22242, 3177 |
+
+#### Measured dependencies after batch 172
+
+The instrumented C adapters reached 480 distinct targets across the
+selected runs (716 in the static source inventory). These included 302
+installed replacements, four imports, the retained GOG CD stub, ten
+mapped originals and 163 unresolved targets (0 outside the selected
+source inventory).
+
+During mission play **17** targets remain unresolved, down from 27.
+Comparing `targets-171.csv` and `targets-172.csv` accounts for all ten
+removed from mission play (`0x431F88`, `0x437238`, `0x442644`,
+`0x46E184`, `0x46E714`, `0x4740E4`, `0x474354`, `0x474CC0`, `0x4CE674`
+and `0x4D363C`), with zero new unresolved targets observed anywhere.
+All 15 newly observed targets are already installed: the ten paired
+batch 172 callees (`0x43DABC`, `0x441614`, `0x4ADB58`, `0x4ADFF4`,
+`0x4E0610`, `0x4E0630`, `0x4E06D4`, `0x4E1C8C`, `0x4E71CC` and
+`0x4ECE34`) plus five previously installed routines (`0x4CE158`
+`file_open`, `0x4CEC10` `path_join`, `0x4CEF20` `strcmp`, `0x4E723C`
+`nuke_set_level` and `0x5000D6` `strncpy`) now reached from the new C
+adapters. Installing `hud_reticle` (`0x4ADB58`) and
+`player_hud_message_push` (`0x4740E4`) also adds nested `view_words`
+(`0x4E0704`) adapter calls during mission play (`5,540` software and
+`5,585` Direct3D, verified by `check_phase2_calls.py`).
+
+#### Rechecking batch 172
+
+The ordinary DLL SHA-256 is
+`e19e0242d7c07bbbd91c933b24230d9f47f7c5693a8fbf79352de95a84ec9f3f`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `mission-172.json`,
+`targets-172.csv`, `mission-history-172.json` and `clip-172.json`.
+The build extensions are `mission_live_172b.py` and `movie_mission172.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" --root "$lab/carePacketMission172"
+python -B tools/check_phase2_calls.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" --root "$lab/carePacketMission172" --details
+python -B tools/check_mik01.py "$driver/mission172b-soft" "$lab/careRayMission172QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/mission172c-flip" "$lab/careRayMission172QAB"
+python -B tools/check_movie.py "$driver/mission172-end" "$driver/mission172-quit" "$lab/careRayMission172ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/mission172b-soft" "$driver/mission172c-flip" "$lab/careRayMission172QAB" "$lab/phase2-display/targets-172.csv" --root "$lab/carePacketMission172"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft172 careRayMission172QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip172 careRayMission172QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end172 careRayMission172ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit172 careRayMission172ClipQA GOG 25 mik01 0 clipcheck-quit
+```
+
+### Mission cleanup, pause menu init and landing resolution
+
+[Batch 171](replacements.md) replaces 15 cleanup, pause-menu, scrollbar,
+sound, CD-audio and display routines. Both selected Mik01 walks reached
+Charlie, won, returned 4 and exited normally. The instrumented DLL
+installed 732 hooks on a private desktop with `OW_SHADOW=0` and
+`OW_CD_FINDER=gog`. Software used simulated immediate input. Direct3D
+used simulated buffered repeat through dgVoodoo2.
+
+| Run | Polls | Final XYZ | Health / armor | Packets |
+| --- | ---: | --- | --- | ---: |
+| `cleanup171d-soft` | 1,858 | 42871, 63476, 4288 | 47 / 21 | 775,443 |
+| `cleanup171b-flip` | 1,856 | 42898, 63462, 4288 | 44 / 20 | 769,289 |
+
+Software matched all five `pump-soft` tile samples. Direct3D passed
+16 [surface checks](renderer.md#direct3d-readback-limit) and logged
+307 successful general lock/unlock pairs (204 with explicit selectors).
+Movie playback completed with 11 commands and early quit with 10.
+Physical input, whole-frame parity, audible playback and live
+multiplayer remain unverified.
+
+#### Batch 171 comparisons
+
+The external `phase2-display/cleanup_live_171b.py` driver invokes each
+of the 15 entries with 8 inputs before and after installing the hooks.
+Each walk matched all 120 cases (`bad=0 diff=0`), comparing return
+registers, modified structures, mock callbacks and globals. For
+`0x46BE14` (`mission_menu_init`) the driver temporarily maps `owres.dll`
+as a datafile into `0x12B20F8` so `LoadStringA` resolves real resource
+strings on both sides, then restores the handle and globals.
+
+Twelve entries ran outside the fixtures on both walks (`0x44A708`,
+`0x453408`, `0x46BE14`, `0x4A31D8`, `0x4B59D0`, `0x4B629C`, `0x4D03D4`,
+`0x4ED7C0`, `0x4EED00`, `0x4F84A8`, `0x4F86C4` and `0x4F96A0`). Three
+entries — `listview_scrollbar_setup` (`0x44DF2C`), `control_pictures_dtor`
+(`0x490A90`) and `sound_deactivate` (`0x4D0488`) — have direct comparison
+and offline C test evidence only on Mik01. In `ow_textbox_dtor`
+(`0x4A31D8`), original `0x4A3209` checks only `owner != 0` before
+dereferencing `[record+0x374]->+0x34`; the C replacement adds a defensive
+null check on the picture pointer, exercised in
+[the UI tests](../src/hook/test_spt.c) without sending a null picture
+with a non-null owner to the original game.
+
+#### Landing contact resolution
+
+The open [landing question](#landing-measurements) from batch 170 is
+closed. Replaying `structs/mik01.dpc` directly against all 306 opening
+frames across six saved traces (`ui170-soft`, `ui170b-flip`, `ui170-flip`,
+`rules169-soft`, `rules169b-soft`, `rules169-flip`) reproduced every
+frame with zero mismatches. All hooked routines on the path match
+original `outwars.exe`; the `+9` push and frame-51 shifts are 100%
+deterministic original engine physics.
+
+In `mik01.dpc`, heightfield node `0x7B074` sits under an opcode-12 scale
+node with `shift = 3` (versus header `base_shift = 5`), giving a shift
+delta of −2 (`>> 2` into heightfield coordinates, `<< 2` back to world
+units). On frame 21 at `(23072, 22240, 3179)`, player feet mover 4
+`(0, 0, -96)` from `0x431A60` queries `(5768, 5560, 770)` against cell
+`(15, 2)` triangle 1 plane `(2220, 634, 3383), D = -4625` (~34.3° slope),
+giving `depth_hf = -3` and world depth `wdepth = +12`. Contact routine
+`0x42F8E0` first raycasts the floor at `0x431052` (`3339 - 245 = 3094`,
+`clearance = -11`) and then adds slot 4's push from `0x431734`:
+`((2220*12)>>12, (634*12)>>12, (3383*12)>>12) = (+6, +1, +9)`, raising Z
+from 3,179 to saved 3,188 before `0x4C650C` smooths +1 to 3,189.
+
+While grounded (`vz = 0`), `0x42B3A2` steps Z down −1 per frame across
+`Z % 4 == 3` boundaries (`depth_hf = -1`, `wdepth = +4`), triggering
+`(+2, 0, +3)` slot-4 pushes. Early QPC timing spikes shift the landing
+bucket and advance that ratchet: `ui170-flip` exits frame 21 at
+`(23078, 22241, 3188)` — the exact frame-23 state of `ui170-soft` — and
+reaches `23092, 22241, 3181` one ratchet frame ahead, while
+`rules169-soft` reaches `23097, 22243, 3172`. Two earlier batch 171
+software runs under host CPU load (`cleanup171b-soft` and
+`cleanup171c-soft`, retained in `cleanup-history-171.json`) experienced
+frames 2–9 QPC spikes of 43–51 ms, landed at `clearance = -23`
+(`depth_hf = -5`, `wdepth = +20`, `+16` Z push) and won normally while
+missing the nominal frame-51 coordinate. On idle CPU, both selected runs
+matched `23090, 22241, 3179`.
+
+| Run | Frame 2 elapsed (µs) | Frame 2 displacement | Frame 51 ticks | Frame 51 XYZ |
+| --- | ---: | ---: | ---: | --- |
+| `cleanup171d-soft` | 37,967 | -3 | 102 | 23090, 22241, 3179 |
+| `cleanup171b-flip` | 39,633 | -3 | 102 | 23090, 22241, 3179 |
+| `cleanup171b-soft` | 43,356 | -3 | 106 | 23096, 22243, 3176 |
+| `cleanup171c-soft` | 48,949 | -3 | 105 | 23096, 22243, 3175 |
+
+`0x42F8E0` itself (7,404 bytes, 39 direct callees, 11 indirect calls) is
+not among the unresolved mission-active targets in `targets-171.csv` and
+is deferred in favor of the remaining mission-active targets.
+
+#### Measured dependencies after batch 171
+
+The instrumented C adapters reached 465 distinct targets across the
+selected runs. These included 277 installed replacements, four imports,
+the retained GOG CD stub, ten mapped originals and 173 unresolved
+targets (0 outside the selected source inventory).
+
+During mission play **27** targets remain unresolved, down from 33.
+Comparing `targets-170.csv` and `targets-171.csv` accounts for all six
+removed from mission play (`0x44A708`, `0x453408`, `0x46BE14`,
+`0x4A31D8`, `0x4B59D0` and `0x4D03D4`). Two previously before-mission
+unresolved targets (`0x4ED7C0` and `0x4EED00`) also moved to installed,
+while two unresolved targets were observed outside mission play:
+`0x433E9C` before Direct3D mission start and `0x4F804C` from
+`ow_cd_audio_command` before and after mission play.
+
+#### Rechecking batch 171
+
+The ordinary DLL SHA-256 is
+`ab0c333395a86f5acaf9027234394a96f6f44cfde03907365c57ebe04e589dc5`.
+All 19 Watcom suites passed with zero warnings. The external lab's
+`phase2-display` directory contains `cleanup-171.json`,
+`targets-171.csv`, `cleanup-history-171.json` and `clip-171.json`.
+The build extensions are `cleanup_live_171b.py` and `movie_cleanup171.py`.
+
+```powershell
+$lab = Join-Path $HOME 'OpenOutwars-work/build/native-7611ec5'
+$driver = Join-Path $lab 'wrappers-1212'
+python -B tools/check_packet_kinds.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" --root "$lab/carePacketCleanup171"
+python -B tools/check_phase2_calls.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" --root "$lab/carePacketCleanup171" --details
+python -B tools/check_mik01.py "$driver/cleanup171d-soft" "$lab/careRayCleanup171QAB" --tile-reference "$driver/pump-soft" "$lab/careRayPumpQA"
+python -B tools/check_mik01.py "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB"
+python -B tools/check_movie.py "$driver/cleanup171-end" "$driver/cleanup171-quit" "$lab/careRayCleanup171ClipQA" "$driver/GOG/movies/MIK01B.AVI"
+python -B tools/check_phase2_targets.py "$driver/cleanup171d-soft" "$driver/cleanup171b-flip" "$lab/careRayCleanup171QAB" "$lab/phase2-display/targets-171.csv" --root "$lab/carePacketCleanup171"
+```
+
+```powershell
+$env:OW_SHADOW = '0'
+python -B "$driver/play.py" repeat-soft171 careRayCleanup171QAB GOG 100 mik01 0 walk
+python -B "$driver/play.py" repeat-flip171 careRayCleanup171QAB DG 100 mik01 1 walk-flip-repeat
+python -B "$driver/play.py" repeat-end171 careRayCleanup171ClipQA GOG 25 mik01 0 clipcheck
+python -B "$driver/play.py" repeat-quit171 careRayCleanup171ClipQA GOG 25 mik01 0 clipcheck-quit
+```
 
 ### Briefing controls and landing
 
@@ -2547,7 +3921,7 @@ The models and their textures are now readable end to end. What changed since th
 - **Vertical sprites and opcode 15 are read.** A polygon of type 1 is a sprite that turns only about z, sized by two signed half-extents; opcode-15 nodes draw their children as they are.
 - **Fog, clip range and detail level are traced** from the `.MIS` atmosphere block to the renderer ([renderer.md](renderer.md#fog-clip-range-and-detail-level)), with 17 more symbols. The software renderer fogs each colour channel at its own rate, while the Direct3D path averages them. Andrei decided that classic mode comes in two versions, one for each of the original's renderers ([renderer.md](renderer.md#classic-modes-parity)). The player's detail level scales the fog and clip ranges by 0.5, 0.75 or 1 and moves where levels of detail switch.
 - **Levels of detail are decoded,** and the OBJ export now takes each one's nearest band. 767 of the 3,060 in the GOG levels list their farthest band first, so the export used to draw those coarsely; `mik01` now has 6,020 faces where it had 2,671.
-- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems),** to start from the methods of Andrei's Jedi Knight sound work.
+- **Optional HD sound packs are on the [roadmap](roadmap.md#phase-3-modernise-subsystems-complete--milestone-3e-3),** to start from the methods of Andrei's Jedi Knight sound work.
 - **The DirectPlay application GUID is found:** `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, which both builds put in their sessions. Neither build reads a lobby's connection settings, so a `.reg` file for lobby launchers would not help ([multiplayer.md](multiplayer.md#sessions-and-lobbies)).
 
 The details, with the evidence for each, are in [data-files.md](data-files.md#other-formats-preliminary). To check the work yourself, with your own copy of the game:

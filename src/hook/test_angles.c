@@ -183,11 +183,65 @@ int main(int argc, char **argv)
     {
         int16_t dt = -5;
         int32_t scale = 0x12345678;
+        int32_t fps = 60;
         expect_i("frame dt neg", ow_frame_dt_ms(&dt), -5);
         dt = 0x7FFF;
         expect_i("frame dt max", ow_frame_dt_ms(&dt), 0x7FFF);
         expect_i("frame scale", ow_frame_scale_get(&scale),
                  0x12345678);
+        expect_i("fps get", ow_fps_get_4cc524(&fps), 60);
+        fps = -7;
+        expect_i("fps get neg", ow_fps_get_4cc524(&fps), -7);
+    }
+
+    /* batch 175: cos_4c5230 matches ow_sin_cos' cosine across all quadrants
+     * and preserves the raw table[0x400] full-turn read for -4096. */
+    {
+        static const int32_t qangles[] = {
+            0, 0x3FF, 0x400, 0x7FF, 0x800, 0xBFF, 0xC00, 0xFFF,
+            -1, -0x400, -0x800, -0xC00, 0x1000, 0x1234, -0x1234
+        };
+        size_t i;
+        int32_t ang;
+        for (i = 0; i < sizeof qangles / sizeof qangles[0]; i++) {
+            int32_t s, c;
+            ow_sin_cos(table, qangles[i], &s, &c);
+            expect_i("cos_4c5230 quad", ow_cos_4c5230(table, qangles[i]), c);
+        }
+        for (ang = -8191; ang <= 8192; ang += 137) {
+            int32_t s, c;
+            ow_sin_cos(table, ang, &s, &c);
+            if (ow_cos_4c5230(table, ang) != c) {
+                printf("FAIL cos_4c5230 vs sin_cos at %d\n", (int)ang);
+                failures++;
+                break;
+            }
+        }
+        if (ang > 8192)
+            printf("ok   cos_4c5230 sweep\n");
+        {
+            static int32_t extended[1025];
+            int k;
+            for (k = 0; k < 1024; k++)
+                extended[k] = table[k];
+            extended[1024] = 0x13572468;
+            expect_i("cos_4c5230 -4096 raw",
+                     ow_cos_4c5230(extended, -4096), 0x13572468);
+        }
+        printf("ok   cos_4c5230 full-turn raw read\n");
+    }
+
+    /* batch 177: frame_dt_sec (0x4CC52C) & frame_dt_scaled_sec (0x4CC534) */
+    {
+        static const float vals[] = { 0.0f, 0.033333335f, 0.5f, -1.25f, 123.75f };
+        size_t i;
+        for (i = 0; i < sizeof vals / sizeof vals[0]; i++) {
+            float g1 = ow_frame_dt_sec(&vals[i]);
+            float g2 = ow_frame_dt_scaled_sec(&vals[i]);
+            expect_close("frame_dt_sec", (double)g1, (double)vals[i], 0.0);
+            expect_close("frame_dt_scaled_sec", (double)g2, (double)vals[i], 0.0);
+        }
+        printf("ok   frame_dt_sec / frame_dt_scaled_sec\n");
     }
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);

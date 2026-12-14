@@ -761,6 +761,8 @@ static void lbf101_cases(void)
 
 static void listbox170_cases(void);
 static void menu140_cases(void);
+static void ctrl171_cases(void);
+static void sbsetup171_cases(void);
 
 int main(int argc, char **argv)
 {
@@ -2541,6 +2543,8 @@ int main(int argc, char **argv)
     ui102_cases();
     listbox170_cases();
     menu140_cases();
+    ctrl171_cases();
+    sbsetup171_cases();
 
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
@@ -2714,4 +2718,222 @@ static void menu140_cases(void)
     ow_main_menu_event_handler(0x42, &g, &mn_ops);
     expect_i("menu140 other calls", mn_n, 0);
     expect_i("menu140 other flag", mn_flag, 0);
+}
+
+/* Batch 171: control_pictures_dtor (0x490A90), textbox_dtor (0x4A31D8),
+ * listbox_scrollbar_setup (0x44A708), and listview_scrollbar_setup (0x44DF2C). */
+static int d171_n;
+static uint32_t d171_kind[16], d171_fn[16], d171_eax[16], d171_edx[16];
+static uint32_t *d171_zero_slot;
+static uint8_t *d171_swap_slot_pic;
+static uint32_t *d171_swap_vt;
+
+static uint64_t d171_regs(uint32_t addr, uint32_t eax, uint32_t edx)
+{
+    int i = d171_n++;
+    d171_kind[i] = 1;
+    d171_fn[i] = addr;
+    d171_eax[i] = eax;
+    d171_edx[i] = edx;
+    if (addr == 0x4D91F8u)
+        return ((uint64_t)0xAA000001u << 32) | 0xBB000002u;
+    if (addr == 0x4D9218u)
+        return ((uint64_t)0xCC000003u << 32) | 0xDD000004u;
+    return ((uint64_t)0xEE000005u << 32) | 0xFF000006u;
+}
+
+static uint64_t d171_ptr(uint32_t target, uint32_t eax, uint32_t edx)
+{
+    int i = d171_n++;
+    d171_kind[i] = 2;
+    d171_fn[i] = target;
+    d171_eax[i] = eax;
+    d171_edx[i] = edx;
+    if (target == 0x1008u && d171_zero_slot != NULL)
+        *d171_zero_slot = 0;
+    if (target == 0x2008u && d171_swap_slot_pic != NULL)
+        psf_w32(d171_swap_slot_pic, 0x34, (uint32_t)(uintptr_t)d171_swap_vt);
+    return ((uint64_t)(0x77000000u + (uint32_t)i) << 32) | (0x66000000u + (uint32_t)i);
+}
+
+static const ow_control_dtor_ops d171_ops = { d171_regs, d171_ptr };
+
+static void ctrl171_cases(void)
+{
+    static uint8_t rec[0x390], picA[0x40], picB[0x40], picSep[0x40];
+    static uint32_t vtA[4] = { 0x1000u, 0, 0x1008u, 0 };
+    static uint32_t vtB[4] = { 0x2000u, 0, 0x2008u, 0 };
+    static uint32_t vtB2[4] = { 0x2220u, 0, 0x2228u, 0 };
+    static uint32_t vtSep[4] = { 0x3000u, 0, 0x3008u, 0 };
+    uint8_t pics[0x20];
+    uint64_t r;
+
+    /* All empty -> EDX=0, EAX=pics */
+    memset(pics, 0, sizeof pics);
+    d171_n = 0;
+    d171_zero_slot = NULL;
+    d171_swap_slot_pic = NULL;
+    r = ow_control_pictures_dtor(pics, &d171_ops);
+    expect_i("ctrl171 empty eax", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)pics);
+    expect_i("ctrl171 empty edx", (int32_t)(uint32_t)(r >> 32), 0);
+    expect_i("ctrl171 empty calls", d171_n, 0);
+
+    /* Last slot non-NULL with owner==0 skipped -> EDX = picture pointer */
+    psf_w32(pics, 0x0C, (uint32_t)(uintptr_t)picA);
+    psf_w32(pics, 0x1C, 0);
+    r = ow_control_pictures_dtor(pics, &d171_ops);
+    expect_i("ctrl171 skipped edx", (int32_t)(uint32_t)(r >> 32), (int32_t)(uintptr_t)picA);
+    expect_i("ctrl171 skipped no calls", d171_n, 0);
+
+    /* Slot 0 reloads vtable after +8; slot 3 zeroed during +8 skips +0 and keeps +8 EDX */
+    memset(pics, 0, sizeof pics);
+    psf_w32(picA, 0x34, (uint32_t)(uintptr_t)vtA);
+    psf_w32(picB, 0x34, (uint32_t)(uintptr_t)vtB);
+    psf_w32(pics, 0x00, (uint32_t)(uintptr_t)picB);
+    psf_w32(pics, 0x10, 1);
+    psf_w32(pics, 0x0C, (uint32_t)(uintptr_t)picA);
+    psf_w32(pics, 0x1C, 7);
+    d171_n = 0;
+    d171_swap_slot_pic = picB;
+    d171_swap_vt = vtB2;
+    d171_zero_slot = (uint32_t *)(pics + 0x0C);
+    r = ow_control_pictures_dtor(pics, &d171_ops);
+    expect_i("ctrl171 calls count", d171_n, 3);
+    expect_i("ctrl171 slot0 +8 fn", (int32_t)d171_fn[0], 0x2008);
+    expect_i("ctrl171 slot0 +8 edx is vt", (int32_t)d171_edx[0], (int32_t)(uintptr_t)vtB);
+    expect_i("ctrl171 slot0 reloaded +0 fn", (int32_t)d171_fn[1], 0x2220);
+    expect_i("ctrl171 slot0 +0 edx is 2", (int32_t)d171_edx[1], 2);
+    expect_i("ctrl171 slot3 +8 fn", (int32_t)d171_fn[2], 0x1008);
+    expect_i("ctrl171 slot3 zeroed keeps +8 edx", (int32_t)(uint32_t)(r >> 32), 0x77000002);
+    expect_i("ctrl171 eax preserved", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)pics);
+
+    /* Textbox dtor: flags=6 (array priority over scalar delete) */
+    memset(rec, 0, sizeof rec);
+    psf_w32(rec, 0xD8, 0x12345678u);
+    d171_n = 0;
+    d171_zero_slot = NULL;
+    d171_swap_slot_pic = NULL;
+    r = ow_textbox_dtor(rec, 6u, 0x527184u, 0x526D5Cu, &d171_ops);
+    expect_i("tb171 array calls", d171_n, 2);
+    expect_i("tb171 array fn0", (int32_t)d171_fn[0], 0x4D91F8);
+    expect_i("tb171 array fn0 edx", (int32_t)d171_edx[0], 0x526D5C);
+    expect_i("tb171 array fn1", (int32_t)d171_fn[1], 0x4D9218);
+    expect_i("tb171 array fn1 eax", (int32_t)d171_eax[1], (int32_t)0xBB000002u);
+    expect_i("tb171 array fn1 edx", (int32_t)d171_edx[1], (int32_t)0xAA000001u);
+    expect_i("tb171 array no vtable stamp", (int32_t)get32(rec, 0xD8), 0x12345678);
+    expect_i("tb171 array ret eax", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)rec);
+    expect_i("tb171 array ret edx", (int32_t)(uint32_t)(r >> 32), (int32_t)0xCC000003u);
+
+    /* Textbox dtor: flags=0 vs flags=2, separate pic passes owner in EDX */
+    memset(rec, 0, sizeof rec);
+    psf_w32(picSep, 0x34, (uint32_t)(uintptr_t)vtSep);
+    psf_w32(rec, 0x374, (uint32_t)(uintptr_t)picSep);
+    psf_w32(rec, 0x378, 0x42u);
+    psf_w32(rec, 0x354 + 0x0C, (uint32_t)(uintptr_t)picA);
+    d171_n = 0;
+    r = ow_textbox_dtor(rec, 0u, 0x527184u, 0x526D5Cu, &d171_ops);
+    expect_i("tb171 flags0 vtable", (int32_t)get32(rec, 0xD8), 0x527184);
+    expect_i("tb171 flags0 calls", d171_n, 2);
+    expect_i("tb171 sep +8 edx is owner", (int32_t)d171_edx[0], 0x42);
+    expect_i("tb171 sep +0 fn", (int32_t)d171_fn[1], 0x3000);
+    expect_i("tb171 flags0 ret eax", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)rec);
+    expect_i("tb171 flags0 ret edx", (int32_t)(uint32_t)(r >> 32), (int32_t)(uintptr_t)picA);
+
+    d171_n = 0;
+    r = ow_textbox_dtor(rec, 2u, 0x527184u, 0x526D5Cu, &d171_ops);
+    expect_i("tb171 flags2 calls", d171_n, 3);
+    expect_i("tb171 flags2 delete va", (int32_t)d171_fn[2], 0x4D9220);
+    expect_i("tb171 flags2 delete eax", (int32_t)d171_eax[2], (int32_t)(uintptr_t)rec);
+    expect_i("tb171 flags2 delete edx", (int32_t)d171_edx[2], (int32_t)(uintptr_t)picA);
+    expect_i("tb171 flags2 ret eax", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)rec);
+    expect_i("tb171 flags2 ret edx", (int32_t)(uint32_t)(r >> 32), (int32_t)0xEE000005u);
+
+    /* Textbox dtor: defensive guard skips null +0x374 even when +0x378 != 0,
+     * still stamping vtable and dropping owned common pictures. */
+    memset(rec, 0, sizeof rec);
+    psf_w32(picA, 0x34, (uint32_t)(uintptr_t)vtA);
+    psf_w32(rec, 0x374, 0u);
+    psf_w32(rec, 0x378, 0x42u);
+    psf_w32(rec, 0x354 + 0x0C, (uint32_t)(uintptr_t)picA);
+    psf_w32(rec, 0x354 + 0x1C, 1u);
+    d171_n = 0;
+    d171_zero_slot = NULL;
+    d171_swap_slot_pic = NULL;
+    r = ow_textbox_dtor(rec, 0u, 0x527184u, 0x526D5Cu, &d171_ops);
+    expect_i("tb171 null-pic vtable", (int32_t)get32(rec, 0xD8), 0x527184);
+    expect_i("tb171 null-pic calls", d171_n, 2);
+    expect_i("tb171 null-pic common +8 fn", (int32_t)d171_fn[0], 0x1008);
+    expect_i("tb171 null-pic common +8 eax", (int32_t)d171_eax[0], (int32_t)(uintptr_t)picA);
+    expect_i("tb171 null-pic common +0 fn", (int32_t)d171_fn[1], 0x1000);
+    expect_i("tb171 null-pic ret eax", (int32_t)(uint32_t)r, (int32_t)(uintptr_t)rec);
+    expect_i("tb171 null-pic ret edx", (int32_t)(uint32_t)(r >> 32), 0x77000001);
+}
+
+static int sb171_n;
+static uint32_t sb171_vas[8];
+static ow_cb_args sb171_args[8];
+
+static int32_t sb171_call(uint32_t va, ow_cb_args *a)
+{
+    int i = sb171_n++;
+    if (i < 8) {
+        sb171_vas[i] = va;
+        sb171_args[i] = *a;
+    }
+    return 0;
+}
+
+static void sbsetup171_cases(void)
+{
+    static uint8_t lv_rec[0xC4470];
+    static uint8_t child[0x280];
+    static const ow_spt_ctor_ops ops = { sb171_call, NULL };
+    uint8_t *ret;
+
+    /* Listbox (0x44A708) */
+    memset(lv_rec, 0, 0x142B0);
+    memset(child, 0, sizeof child);
+    psf_w32(lv_rec, 0x00, 0x123456u);
+    psf_w32(lv_rec, 0x14, 180u);
+    psf_w32(lv_rec, 0x14224, 50u);  /* top */
+    psf_w32(lv_rec, 0x14228, 300u); /* right */
+    psf_w32(lv_rec, 0x142A8, (uint32_t)(uintptr_t)child);
+    psf_w32(child, 0x244, 24u);     /* width */
+    sb171_n = 0;
+    ret = ow_listbox_scrollbar_setup(lv_rec, &ops);
+    expect_i("lb_sb ret", ret == child, 1);
+    expect_i("lb_sb calls", sb171_n, 3);
+    expect_i("lb_sb va0", (int32_t)sb171_vas[0], 0x48AD24);
+    expect_i("lb_sb va0 edx", sb171_args[0].edx, 1);
+    expect_i("lb_sb va1", (int32_t)sb171_vas[1], 0x490DB0);
+    expect_i("lb_sb rect x", sb171_args[1].edx, 276);
+    expect_i("lb_sb rect y", sb171_args[1].ebx, 50);
+    expect_i("lb_sb rect w", sb171_args[1].ecx, 24);
+    expect_i("lb_sb rect h", sb171_args[1].stack[0], 180);
+    expect_i("lb_sb va2", (int32_t)sb171_vas[2], 0x48AB40);
+    expect_i("lb_sb child+0", (int32_t)get32(child, 0), 0x123456);
+    expect_i("lb_sb child+8", (int32_t)get32(child, 8), 276);
+    expect_i("lb_sb child+C", (int32_t)get32(child, 0xC), 50);
+    expect_i("lb_sb child+10", (int32_t)get32(child, 0x10), 24);
+    expect_i("lb_sb child+14", (int32_t)get32(child, 0x14), 180);
+    expect_i("lb_sb child+230", (int32_t)get32(child, 0x230), 1);
+
+    /* Listview (0x44DF2C) */
+    memset(child, 0, sizeof child);
+    psf_w32(lv_rec, 0x00, 0x654321u);
+    psf_w32(lv_rec, 0x14, 210u);
+    psf_w32(lv_rec, 0xC43F0, 70u);  /* top */
+    psf_w32(lv_rec, 0xC43F4, 420u); /* right */
+    psf_w32(lv_rec, 0xC4464, (uint32_t)(uintptr_t)child);
+    psf_w32(child, 0x244, 18u);
+    sb171_n = 0;
+    ret = ow_listview_scrollbar_setup(lv_rec, &ops);
+    expect_i("lv_sb ret", ret == child, 1);
+    expect_i("lv_sb calls", sb171_n, 3);
+    expect_i("lv_sb rect x", sb171_args[1].edx, 402);
+    expect_i("lv_sb rect y", sb171_args[1].ebx, 70);
+    expect_i("lv_sb rect w", sb171_args[1].ecx, 18);
+    expect_i("lv_sb rect h", sb171_args[1].stack[0], 210);
+    expect_i("lv_sb child+0", (int32_t)get32(child, 0), 0x654321);
+    expect_i("lv_sb child+230", (int32_t)get32(child, 0x230), 1);
 }

@@ -374,8 +374,21 @@ def check_collect(lines, counts, installed, polls, direct3d):
     for addr, name in COLLECT_ENTRIES.items():
         hits[addr] = int(one(lines, f"ENTRY {name} ").split()[2])
         require(hits[addr] >= total(addr), f"Missing collection entries for {name}")
-    for addr in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4, 0x4E0704):
+    for addr in (0x4D4E00, 0x4D4E58, 0x4D4EA4):
         require(counts.get(addr) == (0, polls, 0), f"Missing nested call at {addr:06X}")
+    head_calls = counts.get(0x4CC82C, (0, 0, 0))
+    if 0x4EAFF0 in installed:
+        require(head_calls[0] == 0 and head_calls[1] >= polls and head_calls[2] == 0,
+                "Missing nested call at 4CC82C")
+    else:
+        require(head_calls == (0, polls, 0), "Missing nested call at 4CC82C")
+    view_calls = counts.get(0x4E0704, (0, 0, 0))
+    if 0x4ADB58 in installed or 0x4740E4 in installed:
+        min_views = polls + (2 * polls if 0x4ADB58 in installed else 0)
+        require(view_calls[0] == 0 and view_calls[1] >= min_views and view_calls[2] == 0,
+                "Missing nested call at 4E0704")
+    else:
+        require(view_calls == (0, polls, 0), "Missing nested call at 4E0704")
     mesh = int(one(lines, "ENTRY render_mesh ").split()[2])
     require(mesh == hits[0x4D4E58] == polls and total(0x4CC630) > 0
             and hits[0x4D4E18] == total(0x4D7E70) == hits[0x4D7E70] == sprites,
@@ -1064,6 +1077,721 @@ def check_ui(source, hooks, lines, counts):
     return f"UI matched {16 * len(UI_ENTRIES)} cases, {active} entries reached outside fixtures"
 
 
+CLEANUP171_ENTRIES = {
+    0x44A708: "listbox_scrollbar_setup",
+    0x44DF2C: "listview_scrollbar_setup",
+    0x453408: "live_object_release",
+    0x46BE14: "mission_menu_init",
+    0x490A90: "control_pictures_dtor",
+    0x4A31D8: "textbox_dtor",
+    0x4B59D0: "music_stop",
+    0x4B629C: "cd_music_available",
+    0x4D03D4: "sound_activate",
+    0x4D0488: "sound_deactivate",
+    0x4ED7C0: "font_text_height",
+    0x4EED00: "display_mode_count",
+    0x4F84A8: "cd_has_audio_tracks",
+    0x4F86C4: "cd_audio_command",
+    0x4F96A0: "cd_music_stop",
+}
+CLEANUP171_FIXTURE_ONLY = frozenset((0x44DF2C, 0x490A90, 0x4D0488))
+
+
+def check_cleanup171(source, hooks, lines, counts):
+    """Separate batch 171 pre/post fixtures from live mission setup/cleanup calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("CLEANUP171", "CLEANUPTEST171"))]
+    if (not rows and CLEANUP171_ENTRIES.keys().isdisjoint(hooks)
+            and "run171(" not in source and "CLEANUP171" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in CLEANUP171_ENTRIES.items()),
+            "Missing or mislabeled batch 171 hook")
+    require(all(token in source for token in ("run171(0);", "run171(1);",
+                                              "CLEANUP171 ", "CLEANUPTEST171 ")),
+            "Missing batch 171 comparison driver")
+    require(len(rows) == len(CLEANUP171_ENTRIES) + 1
+            and rows[-1] == "CLEANUPTEST171 bad=0 diff=0",
+            "Missing or different batch 171 comparison")
+    active = 0
+    for addr in CLEANUP171_ENTRIES:
+        record = one(rows, f"CLEANUP171 {addr:06X} ")
+        match = re.fullmatch(
+            r"CLEANUP171 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 171 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 171 hook missed adapter calls at {addr:06X}")
+        if addr not in CLEANUP171_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 171 calls at {addr:06X}")
+        active += live > 0
+    return (f"Cleanup171 matched {8 * len(CLEANUP171_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+MISSION172_ENTRIES = {
+    0x431F88: "particles_step",
+    0x437238: "countdown_draw",
+    0x43DABC: "hud_panel_bg_draw",
+    0x441614: "hud_msg_set",
+    0x442644: "hud_overlay_draw",
+    0x46E184: "pickups_draw",
+    0x46E714: "mission_hotkeys_poll",
+    0x4740E4: "player_hud_message_push",
+    0x474354: "player_hud_message_tick",
+    0x474CC0: "player_camera_update",
+    0x4ADB58: "hud_reticle",
+    0x4ADFF4: "hud_view_project_offset",
+    0x4CE674: "file_size",
+    0x4D363C: "qmix_open_wave_search",
+    0x4E0610: "view_scale_x",
+    0x4E0630: "view_scale_y",
+    0x4E06D4: "view_dimensions",
+    0x4E1C8C: "view_center",
+    0x4E71CC: "nuke_clear",
+    0x4ECE34: "text_draw",
+    0x4F36FC: "binding_key_code",
+}
+MISSION172_FIXTURE_ONLY = frozenset((0x4F36FC,))
+
+
+def check_mission172(source, hooks, lines, counts):
+    """Separate batch 172 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("MISSION172", "MISSIONTEST172"))]
+    if (not rows and MISSION172_ENTRIES.keys().isdisjoint(hooks)
+            and "run172(" not in source and "MISSION172" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in MISSION172_ENTRIES.items()),
+            "Missing or mislabeled batch 172 hook")
+    require(all(token in source for token in ("run172(0);", "run172(1);",
+                                              "MISSION172 ", "MISSIONTEST172 ")),
+            "Missing batch 172 comparison driver")
+    require(len(rows) == len(MISSION172_ENTRIES) + 1
+            and rows[-1] == "MISSIONTEST172 bad=0 diff=0",
+            "Missing or different batch 172 comparison")
+    active = 0
+    for addr in MISSION172_ENTRIES:
+        record = one(rows, f"MISSION172 {addr:06X} ")
+        match = re.fullmatch(
+            r"MISSION172 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 172 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 172 hook missed adapter calls at {addr:06X}")
+        if addr not in MISSION172_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 172 calls at {addr:06X}")
+        active += live > 0
+    return (f"Mission172 matched {8 * len(MISSION172_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+VIEWMENU173_ENTRIES = {
+    0x4320C0: "particles_draw",
+    0x46C698: "mission_menu_update",
+    0x46CC74: "mission_menu_draw",
+    0x46CFF4: "mission_menu_input",
+    0x4C56B0: "view_center_set_4c56b0",
+    0x4C576C: "view_scale_set_4c576c",
+    0x4DD0DC: "input_consume_key",
+    0x4E0D04: "view_frustum_init_4e0d04",
+    0x4E11B0: "view_zoom_4e11b0",
+    0x4E1498: "view_setup_4e1498",
+    0x4E1750: "view_transform_4e1750",
+}
+VIEWMENU173_FIXTURE_ONLY = frozenset()
+
+
+def check_viewmenu173(source, hooks, lines, counts):
+    """Separate batch 173 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("VIEWMENU173", "VIEWMENUTEST173"))]
+    if (not rows and VIEWMENU173_ENTRIES.keys().isdisjoint(hooks)
+            and "run173(" not in source and "VIEWMENU173" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in VIEWMENU173_ENTRIES.items()),
+            "Missing or mislabeled batch 173 hook")
+    require(all(token in source for token in ("run173(0);", "run173(1);",
+                                              "VIEWMENU173 ", "VIEWMENUTEST173 ")),
+            "Missing batch 173 comparison driver")
+    require(len(rows) == len(VIEWMENU173_ENTRIES) + 1
+            and rows[-1] == "VIEWMENUTEST173 bad=0 diff=0",
+            "Missing or different batch 173 comparison")
+    active = 0
+    for addr in VIEWMENU173_ENTRIES:
+        record = one(rows, f"VIEWMENU173 {addr:06X} ")
+        match = re.fullmatch(
+            r"VIEWMENU173 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 173 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 173 hook missed adapter calls at {addr:06X}")
+        if addr not in VIEWMENU173_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 173 calls at {addr:06X}")
+        active += live > 0
+    return (f"ViewMenu173 matched {8 * len(VIEWMENU173_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+WORLDFX174_ENTRIES = {
+    0x417028: "fx_ribbons_draw",
+    0x41D750: "fx_flares_draw",
+    0x437C10: "fx_debris_sync",
+    0x438324: "fx_lightning_draw",
+    0x438D54: "health_bars_draw",
+    0x4391C4: "clip_point_to_rect",
+    0x4392F8: "beacon_reticle_draw",
+    0x448C10: "fx_beams_draw",
+    0x4879E4: "fx_trigger_lightning_draw",
+    0x490160: "fx_stream_spawn",
+    0x4A9F34: "fx_draw_dispatch",
+    0x4AD9E0: "line_packet_draw_clipped",
+    0x4ADA44: "clip_rect_set",
+    0x4D85C0: "poly_backface_cull",
+    0x4E427C: "sky_geometry_draw",
+}
+WORLDFX174_FIXTURE_ONLY = frozenset()
+
+
+def check_worldfx174(source, hooks, lines, counts):
+    """Separate batch 174 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("WORLDFX174", "WORLDFXTEST174"))]
+    if (not rows and WORLDFX174_ENTRIES.keys().isdisjoint(hooks)
+            and "run174(" not in source and "WORLDFX174" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in WORLDFX174_ENTRIES.items()),
+            "Missing or mislabeled batch 174 hook")
+    require(all(token in source for token in ("run174(0);", "run174(1);",
+                                              "WORLDFX174 ", "WORLDFXTEST174 ")),
+            "Missing batch 174 comparison driver")
+    require(len(rows) == len(WORLDFX174_ENTRIES) + 1
+            and rows[-1] == "WORLDFXTEST174 bad=0 diff=0",
+            "Missing or different batch 174 comparison")
+    active = 0
+    for addr in WORLDFX174_ENTRIES:
+        record = one(rows, f"WORLDFX174 {addr:06X} ")
+        match = re.fullmatch(
+            r"WORLDFX174 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 174 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 174 hook missed adapter calls at {addr:06X}")
+        if addr not in WORLDFX174_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 174 calls at {addr:06X}")
+        active += live > 0
+    return (f"WorldFX174 matched {8 * len(WORLDFX174_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+HUD175_ENTRIES = {
+    0x4375AC: "hud_help_close",
+    0x43B270: "clip_line_2d",
+    0x43B944: "hud_overlay_screen_draw",
+    0x43D874: "hud_bitmap_draw",
+    0x43D9D8: "hud_label_draw",
+    0x43DC14: "hud_centered_label_draw",
+    0x43DF34: "hud_icon_set_frames",
+    0x43DFE8: "hud_weapon_icon_draw",
+    0x43E0EC: "hud_damage_level_set",
+    0x43E1F4: "hud_damage_icon_draw",
+    0x43E30C: "hud_bar_draw",
+    0x43E644: "hud_line_draw_clipped",
+    0x43E6D0: "hud_blip_shape_draw",
+    0x43EE14: "hud_target_brackets_draw",
+    0x43F438: "hud_unit_names_draw",
+    0x43F878: "hud_radar_draw",
+    0x441754: "hud_stat_update",
+    0x441E48: "hud_draw_inner",
+    0x442030: "hud_prepare_inner",
+    0x4424E0: "hud_finish_inner",
+    0x47AC64: "hud_set_redraw_5299d0",
+    0x4C5230: "cos_4c5230",
+    0x4CC524: "fps_get_4cc524",
+    0x4ECB40: "text_style_ctor",
+    0x4ECBD8: "text_style_dtor",
+    0x4ED820: "text_measure_4ed820",
+    0x4ED8B4: "text_set_fg_rgb",
+    0x4ED8C0: "text_set_bg_rgb",
+}
+HUD175_FIXTURE_ONLY = frozenset({
+    0x4375AC,  # hud_help_close: only when closing help/overlay or pressing hotkey
+    0x4CC524,  # fps_get_4cc524: only when FPS cheat flag 0xC is enabled
+})
+
+
+def check_hud175(source, hooks, lines, counts):
+    """Separate batch 175 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("HUD175", "HUDTEST175"))]
+    if (not rows and HUD175_ENTRIES.keys().isdisjoint(hooks)
+            and "run175(" not in source and "HUD175" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in HUD175_ENTRIES.items()),
+            "Missing or mislabeled batch 175 hook")
+    require(all(token in source for token in ("run175(0);", "run175(1);",
+                                              "HUD175 ", "HUDTEST175 ")),
+            "Missing batch 175 comparison driver")
+    require(len(rows) == len(HUD175_ENTRIES) + 1
+            and rows[-1] == "HUDTEST175 bad=0 diff=0",
+            "Missing or different batch 175 comparison")
+    active = 0
+    for addr in HUD175_ENTRIES:
+        record = one(rows, f"HUD175 {addr:06X} ")
+        match = re.fullmatch(
+            r"HUD175 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 175 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 175 hook missed adapter calls at {addr:06X}")
+        if addr not in HUD175_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 175 calls at {addr:06X}")
+        active += live > 0
+    return (f"Hud175 matched {8 * len(HUD175_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+AUDIO176_ENTRIES = {
+    0x426958: "entity_slot_426958",
+    0x4AF288: "sound_event_loop",
+    0x4B24D0: "sound_closest2_vec3",
+    0x4B2740: "sound_mission7_emitter",
+    0x4B29F8: "music_cue_set",
+    0x4B380C: "music_track_switch",
+    0x4B3BA0: "ambient_sound_tick",
+    0x4B4A24: "music_state_transition",
+    0x4B4DFC: "music_combat_check",
+    0x4B5008: "music_mission_tick",
+    0x4B5C9C: "cd_track_play_segment",
+    0x4CC564: "time_mark_us",
+    0x4D24E0: "qmix_music_play",
+    0x4D2694: "qmix_music_get_pos",
+    0x4D2770: "qmix_music_set_vol",
+    0x4D288C: "qmix_music_stop",
+    0x4D2B3C: "qmix_ambient_play",
+    0x4D2CAC: "qmix_ambient_set_vol",
+    0x4D2D78: "qmix_ambient_stop",
+    0x4F8478: "cd_set_play_range",
+    0x4F84F8: "cd_status_pos",
+    0x4F8654: "cd_status_mode",
+    0x4F966C: "cd_music_play",
+    0x4F968C: "cd_music_pause",
+    0x4F96B4: "cd_music_pos",
+    0x4FF408: "mixer_set_cd_volume",
+    0x4FF604: "mixer_apply_preset",
+    0x4FFC50: "mixer_set_line_volume",
+    0x513A7C: "crt_strstr",
+}
+AUDIO176_FIXTURE_ONLY = frozenset({
+    0x426958,  # entity_slot_426958: 0x83/0x84/0x85 emitters absent on Mik01
+    0x4B24D0,  # sound_closest2_vec3: only called by mission 7 emitter
+    0x4B2740,  # sound_mission7_emitter: mission 7 only
+    0x4B4DFC,  # music_combat_check: missions 5 and 11 only
+    0x4B5C9C,  # cd_track_play_segment: CD segment restart (0 on Software, 1 on D3D)
+    0x4D24E0,  # qmix_music_play: no QMixer music streams started in GOG Mik01
+    0x4D2694,  # qmix_music_get_pos: only queried when QMixer music stream active
+    0x4D2770,  # qmix_music_set_vol: only when QMixer music volume dirty
+    0x4D2B3C,  # qmix_ambient_play: no QMixer ambient stream started on Mik01
+    0x4D2CAC,  # qmix_ambient_set_vol: only when QMixer ambient stream active
+    0x4F968C,  # cd_music_pause: pause menu only
+    0x513A7C,  # crt_strstr: only on CD mixer aux fallback
+})
+
+
+def check_audio176(source, hooks, lines, counts):
+    """Separate batch 176 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("AUDIO176", "AUDIOTEST176"))]
+    if (not rows and AUDIO176_ENTRIES.keys().isdisjoint(hooks)
+            and "run176(" not in source and "AUDIO176" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in AUDIO176_ENTRIES.items()),
+            "Missing or mislabeled batch 176 hook")
+    require(all(token in source for token in ("run176(0);", "run176(1);",
+                                              "AUDIO176 ", "AUDIOTEST176 ")),
+            "Missing batch 176 comparison driver")
+    require(len(rows) == len(AUDIO176_ENTRIES) + 1
+            and rows[-1] == "AUDIOTEST176 bad=0 diff=0",
+            "Missing or different batch 176 comparison")
+    active = 0
+    for addr in AUDIO176_ENTRIES:
+        record = one(rows, f"AUDIO176 {addr:06X} ")
+        match = re.fullmatch(
+            r"AUDIO176 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 176 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 176 hook missed adapter calls at {addr:06X}")
+        if addr not in AUDIO176_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 176 calls at {addr:06X}")
+        active += live > 0
+    return (f"Audio176 matched {8 * len(AUDIO176_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+SIM177_ENTRIES = {
+    0x4235A0: "door_anim_tick",
+    0x426C94: "blow_tower_tick",
+    0x4270C4: "structure_collapse_reset",
+    0x427324: "structure_collapse_tick",
+    0x427C28: "vec3_jitter_rand",
+    0x427D84: "patrol_mover_tick",
+    0x431E0C: "particle_spawn_vel",
+    0x433E68: "collapse_marker_trigger",
+    0x436740: "unit_slot_436740",
+    0x438B88: "target_overlay_tick",
+    0x466F28: "net_queue_event4",
+    0x46E01C: "powerup_respawn_tick",
+    0x473B50: "player_health_pct",
+    0x49DE00: "world_switch_set_state",
+    0x49DF20: "vec3_look_angles",
+    0x4A2AEC: "mission_voice_timer_tick",
+    0x4A690C: "camera_tick",
+    0x4A8458: "camera_wall_clip",
+    0x4AE940: "sound_stop_current",
+    0x4AF21C: "sound_door_pos_get",
+    0x4AF264: "sound_special_door_pos",
+    0x4B5F08: "sound_set_player_pos",
+    0x4B5F18: "sound_set_player_hp",
+    0x4B5F20: "sound_set_underwater",
+    0x4B5F28: "sound_set_splash_state",
+    0x4B6A94: "sound_emitter_set_pos",
+    0x4C6404: "angle_approach_i16",
+    0x4C8F38: "world_raycast",
+    0x4CC52C: "frame_dt_sec",
+    0x4CC534: "frame_dt_scaled_sec",
+    0x4DF1CC: "anim_node_set_frame",
+    0x4DF6CC: "shatter_collect_tris",
+    0x4E1AF8: "camera_set_look_target",
+    0x4E1B78: "view_set_angles",
+    0x4E1BD0: "view_set_pos",
+    0x4E4B08: "shatter_spawn",
+    0x4E5960: "shatter_record_parts",
+}
+SIM177_FIXTURE_ONLY = frozenset({
+    0x4270C4,  # structure_collapse_reset: demolition mission only
+    0x427C28,  # vec3_jitter_rand: demolition explosions only
+    0x431E0C,  # particle_spawn_vel: demolition/explosion FX only
+    0x433E68,  # collapse_marker_trigger: blow_tower_tick only
+    0x466F28,  # net_queue_event4: multiplayer respawn broadcast only
+    0x4AF21C,  # sound_door_pos_get: active door close only
+    0x4AF264,  # sound_special_door_pos: special door close only
+    0x4B6A94,  # sound_emitter_set_pos: active patrol mover emitter only
+})
+
+
+def check_sim177(source, hooks, lines, counts):
+    """Separate batch 177 pre/post fixtures from live mission calls."""
+    rows = [line for line in lines if line.lstrip().startswith(("SIM177", "SIMTEST177"))]
+    if (not rows and SIM177_ENTRIES.keys().isdisjoint(hooks)
+            and "run177(" not in source and "SIM177" not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in SIM177_ENTRIES.items()),
+            "Missing or mislabeled batch 177 hook")
+    require(all(token in source for token in ("run177(0);", "run177(1);",
+                                              "SIM177 ", "SIMTEST177 ")),
+            "Missing batch 177 comparison driver")
+    require(len(rows) == len(SIM177_ENTRIES) + 1
+            and rows[-1] == "SIMTEST177 bad=0 diff=0",
+            "Missing or different batch 177 comparison")
+    active = 0
+    for addr in SIM177_ENTRIES:
+        record = one(rows, f"SIM177 {addr:06X} ")
+        match = re.fullmatch(
+            r"SIM177 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 177 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 177 hook missed adapter calls at {addr:06X}")
+        if addr not in SIM177_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 177 calls at {addr:06X}")
+        active += live > 0
+    return (f"Sim177 matched {8 * len(SIM177_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+UNITS178_ENTRIES = {
+    0x4117E8: "unit_count_get",
+    0x411808: "squad_waypoint_tick",
+    0x4119C4: "squad_abstract_combat",
+    0x411B7C: "squad_unmaterialized_order_tick",
+    0x411E78: "units_update_tick",
+    0x41230C: "squad_materialize",
+    0x4124DC: "squad_abstract_move",
+    0x412760: "units_lod_materialize",
+    0x413FE0: "squad_acquire_target",
+    0x4334B0: "formation_offset_local",
+    0x4335E4: "formation_offset_world",
+    0x436738: "actor_list_count",
+    0x436754: "actor_list_base",
+    0x453464: "live_unit_attach_visual",
+    0x454A34: "live_unit_arrived",
+    0x4824B0: "actor_bind_node",
+    0x4824F8: "actor_set_pos",
+    0x48250C: "actor_set_angles",
+    0x4843A8: "nav_point_get",
+    0x485E2C: "trigger_event_fire",
+    0x4860C4: "mission_unit_find",
+}
+
+UNITS178_FIXTURE_ONLY = frozenset()
+
+
+def check_units178(source, hooks, lines, counts):
+    """Compare batch 178 units/AI fixtures separately from live Mik01 walk calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("UNITS178 ", "UNITSTEST178 "))]
+    if (not rows and UNITS178_ENTRIES.keys().isdisjoint(hooks)
+            and "run178(" not in source and "UNITS178 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in UNITS178_ENTRIES.items()),
+            "Missing or mislabeled batch 178 hook")
+    require(all(token in source for token in ("run178(0);", "run178(1);",
+                                              "UNITS178 ", "UNITSTEST178 ")),
+            "Missing batch 178 comparison driver")
+    require(len(rows) == len(UNITS178_ENTRIES) + 1
+            and rows[-1] == "UNITSTEST178 bad=0 diff=0",
+            "Missing or different batch 178 comparison")
+    active = 0
+    for addr in UNITS178_ENTRIES:
+        record = one(rows, f"UNITS178 {addr:06X} ")
+        match = re.fullmatch(
+            r"UNITS178 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 178 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 178 hook missed adapter calls at {addr:06X}")
+        if addr not in UNITS178_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 178 calls at {addr:06X}")
+        active += live > 0
+    return (f"Units178 matched {8 * len(UNITS178_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+PROJ179_ENTRIES = {
+    0x416F0C: "trail_ribbon_tick",
+    0x41E59C: "proj_linear_step",
+    0x426AFC: "destructible_splash_loop",
+    0x431734: "collide_push_vec",
+    0x431E54: "explosion_particle_spawn",
+    0x433698: "burn_slot_step",
+    0x433874: "burn_pool_tick",
+    0x437F04: "ballistic_ground_test",
+    0x438070: "ground_height_query",
+    0x45161C: "ballistic_slot_free",
+    0x451624: "ballistic_mover_tick",
+    0x451760: "homing_slot_free",
+    0x451770: "homing_steer_angles",
+    0x451A80: "homing_mover_tick",
+    0x477AA0: "actor_segment_hit",
+    0x48FEE0: "swarm_slot_free",
+    0x48FF48: "swarm_mover_tick",
+    0x4A8B58: "proj_free",
+    0x4A8C4C: "proj_world_ray_hit",
+    0x4A8D28: "proj_collide_step",
+    0x4A9888: "proj_env_pool_tick",
+    0x4AB374: "proj_detonate",
+    0x4B2920: "proj_loop_sound_id",
+    0x4C5140: "vec3_normalize_q12",
+    0x4DFB18: "voxel_grid_cell_empty",
+    0x4EAFF0: "part_collide_world",
+    0x4EB8EC: "world_cell_ray",
+    0x4EBA08: "world_ray_segment",
+    0x4EBFB4: "terrain_height_at",
+}
+
+PROJ179_FIXTURE_ONLY = frozenset({
+    0x45161C,  # ballistic_slot_free: ballistic projectile expiry only
+    0x451760,  # homing_slot_free: homing missile expiry only
+    0x451770,  # homing_steer_angles: active homing missile only
+    0x48FEE0,  # swarm_slot_free: swarm missile expiry only
+    0x4C5140,  # vec3_normalize_q12: sphere world boundary collision only
+})
+
+
+def check_proj179(source, hooks, lines, counts):
+    """Compare batch 179 projectile/env fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("PROJ179 ", "PROJTEST179 "))]
+    if (not rows and PROJ179_ENTRIES.keys().isdisjoint(hooks)
+            and "run179(" not in source and "PROJ179 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in PROJ179_ENTRIES.items()),
+            "Missing or mislabeled batch 179 hook")
+    require(all(token in source for token in ("run179(0);", "run179(1);",
+                                              "PROJ179 ", "PROJTEST179 ")),
+            "Missing batch 179 comparison driver")
+    require(len(rows) == len(PROJ179_ENTRIES) + 1
+            and rows[-1] == "PROJTEST179 bad=0 diff=0",
+            "Missing or different batch 179 comparison")
+    active = 0
+    for addr in PROJ179_ENTRIES:
+        record = one(rows, f"PROJ179 {addr:06X} ")
+        match = re.fullmatch(
+            r"PROJ179 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 179 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 179 hook missed adapter calls at {addr:06X}")
+        if addr not in PROJ179_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 179 calls at {addr:06X}")
+        active += live > 0
+    return (f"Proj179 matched {8 * len(PROJ179_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+PLAYER180_ENTRIES = {
+    0x416434: "player_anim_posture_step",
+    0x42B9D4: "player_angles_integrate",
+    0x42BBCC: "player_pos_integrate",
+    0x42C314: "kbd_turn_read",
+    0x42CAE4: "kbd_walk_read",
+    0x42D094: "kbd_pitch_read",
+    0x42DD84: "kbd_airborne_read",
+    0x42F8E0: "player_physics_collide",
+    0x4315CC: "player_slide_response",
+    0x433A14: "burn_zone_check",
+    0x436554: "auto_target_scan",
+    0x4371EC: "hud_flag_set",
+    0x4371F4: "hud_flag_get",
+    0x4373B0: "target_box_update",
+    0x4373F4: "target_box_clear",
+    0x4392D0: "player_aim_origin_set",
+    0x43E598: "hud_marker_init",
+    0x43EBE4: "hud_compass_marker_push",
+    0x4412D0: "player_hud_trail_push",
+    0x441340: "hud_marker_add",
+    0x441520: "hud_player_pos_update",
+    0x441664: "hud_ammo_format",
+    0x44F1E0: "target_slot_clear",
+    0x44F21C: "target_validate",
+    0x46E2B0: "pickup_find_near",
+    0x46E4D0: "player_hud_nav_markers",
+    0x470EA4: "player_world_bounds_check",
+    0x475808: "weapon_cooldown_tick",
+    0x485EB8: "trigger_player_area_tick",
+    0x4ADD90: "reticle_state_set",
+    0x4CDC6C: "input_any_move_pressed",
+    0x4CDCF8: "input_action_read",
+    0x4DF86C: "world_query_scale_get",
+    0x4E32A0: "world_point_query",
+    0x505A1C: "input_dev_any_pressed",
+}
+
+PLAYER180_FIXTURE_ONLY = frozenset({
+    0x42C314,  # kbd_turn_read: keyboard turn inactive on Mik01 walk
+    0x42CAE4,  # kbd_walk_read: keyboard walk inactive on Mik01 walk
+    0x42D094,  # kbd_pitch_read: keyboard pitch inactive on Mik01 walk
+    0x4371EC,  # hud_flag_set: HUD toggle unused on Mik01 walk
+    0x4373B0,  # target_box_update: locked target only
+    0x44F21C,  # target_validate: locked target validation only
+    0x505A1C,  # input_dev_any_pressed: action 7 slot 0 only
+})
+
+
+def check_player180(source, hooks, lines, counts):
+    """Compare batch 180 player/HUD/physics fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("PLAYER180 ", "PLAYERTEST180 "))]
+    if (not rows and PLAYER180_ENTRIES.keys().isdisjoint(hooks)
+            and "run180(" not in source and "PLAYER180 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in PLAYER180_ENTRIES.items()),
+            "Missing or mislabeled batch 180 hook")
+    require(all(token in source for token in ("run180(0);", "run180(1);",
+                                              "PLAYER180 ", "PLAYERTEST180 ")),
+            "Missing batch 180 comparison driver")
+    require(len(rows) == len(PLAYER180_ENTRIES) + 1
+            and rows[-1] == "PLAYERTEST180 bad=0 diff=0",
+            "Missing or different batch 180 comparison")
+    active = 0
+    for addr in PLAYER180_ENTRIES:
+        record = one(rows, f"PLAYER180 {addr:06X} ")
+        match = re.fullmatch(
+            r"PLAYER180 [0-9A-F]{6} original=8 installed=8 calls=8 "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 180 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 180 hook missed adapter calls at {addr:06X}")
+        if addr not in PLAYER180_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 180 calls at {addr:06X}")
+        active += live > 0
+    return (f"Player180 matched {8 * len(PLAYER180_ENTRIES)} cases, "
+            f"{active} entries reached outside fixtures")
+
+
+CLOSE181_ENTRIES = {
+    0x41EFD4: "action_cheat_dispatch",
+    0x428980: "player_body_control_tick",
+    0x433F70: "mission_sim_tick",
+    0x452244: "unit_stats_init_by_type",
+    0x46E974: "player_local_actions_tick",
+    0x47117C: "player_sim_tick",
+}
+
+CLOSE181_CASES = {
+    0x41EFD4: 48,
+    0x428980: 8,
+    0x433F70: 8,
+    0x452244: 40,
+    0x46E974: 8,
+    0x47117C: 8,
+}
+
+CLOSE181_FIXTURE_ONLY = frozenset({
+    0x41EFD4,  # action_cheat_dispatch: cheat key sequences unused on Mik01 walk
+})
+
+
+def check_close181(source, hooks, lines, counts):
+    """Compare batch 181 closing mission/player/cheat fixtures separately from live Mik01 calls."""
+    rows = [line for line in lines
+            if line.lstrip().startswith(("CLOSE181 ", "CLOSETEST181 "))]
+    if (not rows and CLOSE181_ENTRIES.keys().isdisjoint(hooks)
+            and "run181(" not in source and "CLOSE181 " not in source):
+        return None
+    require(all(addr in hooks and hooks[addr][1] == name
+                for addr, name in CLOSE181_ENTRIES.items()),
+            "Missing or mislabeled batch 181 hook")
+    require(all(token in source for token in ("run181(0);", "run181(1);",
+                                              "CLOSE181 ", "CLOSETEST181 ")),
+            "Missing batch 181 comparison driver")
+    require(len(rows) == len(CLOSE181_ENTRIES) + 1
+            and rows[-1] == "CLOSETEST181 bad=0 diff=0",
+            "Missing or different batch 181 comparison")
+    active = 0
+    total_cases = 0
+    for addr in CLOSE181_ENTRIES:
+        ncases = CLOSE181_CASES[addr]
+        total_cases += ncases
+        record = one(rows, f"CLOSE181 {addr:06X} ")
+        match = re.fullmatch(
+            rf"CLOSE181 [0-9A-F]{{6}} original={ncases} installed={ncases} calls={ncases} "
+            r"live=(\d+) errors=0000", record)
+        require(match, f"Invalid batch 181 comparison at {addr:06X}")
+        live = int(match[1])
+        require(live >= sum(counts.get(addr, ())),
+                f"Batch 181 hook missed adapter calls at {addr:06X}")
+        if addr not in CLOSE181_FIXTURE_ONLY:
+            require(live > 0, f"Missing in-game batch 181 calls at {addr:06X}")
+        active += live > 0
+    return (f"Close181 matched {total_cases} cases, "
+            f"{active} entries reached outside fixtures")
+
+
 RULE_ENTRIES = {
     0x4556F8: "net_mode",
     0x455730: "net_slot_status",
@@ -1214,6 +1942,50 @@ def check_pair(software, direct3d, build, root=ROOT, comparison=False, details=F
         if ui is not None:
             require(rules is not None, "Missing motion driver for UI build")
             result.append(ui)
+        cleanup171 = check_cleanup171(source, hooks, lines, counts)
+        if cleanup171 is not None:
+            require(ui is not None, "Missing UI driver for batch 171 build")
+            result.append(cleanup171)
+        mission172 = check_mission172(source, hooks, lines, counts)
+        if mission172 is not None:
+            require(cleanup171 is not None, "Missing batch 171 driver for batch 172 build")
+            result.append(mission172)
+        viewmenu173 = check_viewmenu173(source, hooks, lines, counts)
+        if viewmenu173 is not None:
+            require(mission172 is not None, "Missing batch 172 driver for batch 173 build")
+            result.append(viewmenu173)
+        worldfx174 = check_worldfx174(source, hooks, lines, counts)
+        if worldfx174 is not None:
+            require(viewmenu173 is not None, "Missing batch 173 driver for batch 174 build")
+            result.append(worldfx174)
+        hud175 = check_hud175(source, hooks, lines, counts)
+        if hud175 is not None:
+            require(worldfx174 is not None, "Missing batch 174 driver for batch 175 build")
+            result.append(hud175)
+        audio176 = check_audio176(source, hooks, lines, counts)
+        if audio176 is not None:
+            require(hud175 is not None, "Missing batch 175 driver for batch 176 build")
+            result.append(audio176)
+        sim177 = check_sim177(source, hooks, lines, counts)
+        if sim177 is not None:
+            require(audio176 is not None, "Missing batch 176 driver for batch 177 build")
+            result.append(sim177)
+        units178 = check_units178(source, hooks, lines, counts)
+        if units178 is not None:
+            require(sim177 is not None, "Missing batch 177 driver for batch 178 build")
+            result.append(units178)
+        proj179 = check_proj179(source, hooks, lines, counts)
+        if proj179 is not None:
+            require(units178 is not None, "Missing batch 178 driver for batch 179 build")
+            result.append(proj179)
+        player180 = check_player180(source, hooks, lines, counts)
+        if player180 is not None:
+            require(proj179 is not None, "Missing batch 179 driver for batch 180 build")
+            result.append(player180)
+        close181 = check_close181(source, hooks, lines, counts)
+        if close181 is not None:
+            require(player180 is not None, "Missing batch 180 driver for batch 181 build")
+            result.append(close181)
         if rules is not None:
             result.append(rules)
             result.append(check_opening_motion(lines, ground=ui is not None))

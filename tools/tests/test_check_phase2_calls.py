@@ -13,6 +13,17 @@ from check_phase2_calls import (
     WALK_ENTRIES, check_walk, check_surfaces,
     RULE_ENTRIES, check_rules, check_opening_motion,
     UI_ENTRIES, check_ui, check_ground,
+    CLEANUP171_ENTRIES, CLEANUP171_FIXTURE_ONLY, check_cleanup171,
+    MISSION172_ENTRIES, MISSION172_FIXTURE_ONLY, check_mission172,
+    VIEWMENU173_ENTRIES, VIEWMENU173_FIXTURE_ONLY, check_viewmenu173,
+    WORLDFX174_ENTRIES, WORLDFX174_FIXTURE_ONLY, check_worldfx174,
+    HUD175_ENTRIES, HUD175_FIXTURE_ONLY, check_hud175,
+    AUDIO176_ENTRIES, AUDIO176_FIXTURE_ONLY, check_audio176,
+    SIM177_ENTRIES, SIM177_FIXTURE_ONLY, check_sim177,
+    UNITS178_ENTRIES, UNITS178_FIXTURE_ONLY, check_units178,
+    PROJ179_ENTRIES, PROJ179_FIXTURE_ONLY, check_proj179,
+    PLAYER180_ENTRIES, PLAYER180_FIXTURE_ONLY, check_player180,
+    CLOSE181_ENTRIES, CLOSE181_CASES, CLOSE181_FIXTURE_ONLY, check_close181,
     COLLECT_ENTRIES, check_collect, check_submit,
     TILE_DRAWS, TILE_ENTRIES, TILE_OBSERVERS, check_draws, check_tiles, tile_mode,
     TRACK_ENTRIES, check_tracks,
@@ -110,6 +121,394 @@ class UiChecks(unittest.TestCase):
             check_ui("", self.hooks, self.rows, {})
         with self.assertRaises(ValueError):
             check_ui(self.source, {}, self.rows, {})
+
+
+class Cleanup171Checks(unittest.TestCase):
+    source = "run171(0); run171(1); CLEANUP171 CLEANUPTEST171 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in CLEANUP171_ENTRIES.items()}
+        self.rows = [
+            f"CLEANUP171 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in CLEANUP171_FIXTURE_ONLY)} errors=0000"
+            for a in CLEANUP171_ENTRIES
+        ] + ["CLEANUPTEST171 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_cleanup171("", {}, [], {}))
+        self.assertIn("120 cases, 12 entries",
+                      check_cleanup171(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_cleanup171(self.source, self.hooks, self.rows, {0x44DF2C: (0, 1, 0)})
+        with self.assertRaises(ValueError):
+            check_cleanup171(self.source, self.hooks, self.rows, {0x453408: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_cleanup171(self.source, self.hooks,
+                                 [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_cleanup171(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_cleanup171("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_cleanup171(self.source, {}, self.rows, {})
+
+
+class Mission172Checks(unittest.TestCase):
+    source = "run172(0); run172(1); MISSION172 MISSIONTEST172 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in MISSION172_ENTRIES.items()}
+        self.rows = [
+            f"MISSION172 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in MISSION172_FIXTURE_ONLY)} errors=0000"
+            for a in MISSION172_ENTRIES
+        ] + ["MISSIONTEST172 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_mission172("", {}, [], {}))
+        self.assertIn(f"{8 * len(MISSION172_ENTRIES)} cases, "
+                      f"{len(MISSION172_ENTRIES) - len(MISSION172_FIXTURE_ONLY)} entries",
+                      check_mission172(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, self.hooks, self.rows, {0x4F36FC: (0, 1, 0)})
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, self.hooks, self.rows, {0x4CE674: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_mission172(self.source, self.hooks,
+                                 [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_mission172(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_mission172("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_mission172(self.source, {}, self.rows, {})
+
+
+class ViewMenu173Checks(unittest.TestCase):
+    source = "run173(0); run173(1); VIEWMENU173 VIEWMENUTEST173 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in VIEWMENU173_ENTRIES.items()}
+        self.rows = [
+            f"VIEWMENU173 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in VIEWMENU173_FIXTURE_ONLY)} errors=0000"
+            for a in VIEWMENU173_ENTRIES
+        ] + ["VIEWMENUTEST173 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_viewmenu173("", {}, [], {}))
+        self.assertIn(f"{8 * len(VIEWMENU173_ENTRIES)} cases, "
+                      f"{len(VIEWMENU173_ENTRIES) - len(VIEWMENU173_FIXTURE_ONLY)} entries",
+                      check_viewmenu173(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_viewmenu173(self.source, self.hooks, self.rows, {0x4E1498: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_viewmenu173(self.source, self.hooks,
+                                  [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_viewmenu173(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_viewmenu173("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_viewmenu173(self.source, {}, self.rows, {})
+
+
+class WorldFX174Checks(unittest.TestCase):
+    source = "run174(0); run174(1); WORLDFX174 WORLDFXTEST174 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in WORLDFX174_ENTRIES.items()}
+        self.rows = [
+            f"WORLDFX174 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in WORLDFX174_FIXTURE_ONLY)} errors=0000"
+            for a in WORLDFX174_ENTRIES
+        ] + ["WORLDFXTEST174 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_worldfx174("", {}, [], {}))
+        self.assertIn(f"{8 * len(WORLDFX174_ENTRIES)} cases, "
+                      f"{len(WORLDFX174_ENTRIES) - len(WORLDFX174_FIXTURE_ONLY)} entries",
+                      check_worldfx174(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_worldfx174(self.source, self.hooks, self.rows, {0x4A9F34: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_worldfx174(self.source, self.hooks,
+                                 [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_worldfx174(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_worldfx174("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_worldfx174(self.source, {}, self.rows, {})
+
+
+class Hud175Checks(unittest.TestCase):
+    source = "run175(0); run175(1); HUD175 HUDTEST175 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in HUD175_ENTRIES.items()}
+        self.rows = [
+            f"HUD175 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in HUD175_FIXTURE_ONLY)} errors=0000"
+            for a in HUD175_ENTRIES
+        ] + ["HUDTEST175 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_hud175("", {}, [], {}))
+        self.assertIn(f"{8 * len(HUD175_ENTRIES)} cases, "
+                      f"{len(HUD175_ENTRIES) - len(HUD175_FIXTURE_ONLY)} entries",
+                      check_hud175(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_hud175(self.source, self.hooks, self.rows, {0x4424E0: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_hud175(self.source, self.hooks,
+                             [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_hud175(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_hud175("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_hud175(self.source, {}, self.rows, {})
+
+
+class Audio176Checks(unittest.TestCase):
+    source = "run176(0); run176(1); AUDIO176 AUDIOTEST176 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in AUDIO176_ENTRIES.items()}
+        self.rows = [
+            f"AUDIO176 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in AUDIO176_FIXTURE_ONLY)} errors=0000"
+            for a in AUDIO176_ENTRIES
+        ] + ["AUDIOTEST176 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_audio176("", {}, [], {}))
+        self.assertIn(f"{8 * len(AUDIO176_ENTRIES)} cases, "
+                      f"{len(AUDIO176_ENTRIES) - len(AUDIO176_FIXTURE_ONLY)} entries",
+                      check_audio176(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_audio176(self.source, self.hooks, self.rows, {0x4B5008: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_audio176(self.source, self.hooks,
+                               [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_audio176(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_audio176("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_audio176(self.source, {}, self.rows, {})
+
+
+class Sim177Checks(unittest.TestCase):
+    source = "run177(0); run177(1); SIM177 SIMTEST177 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in SIM177_ENTRIES.items()}
+        self.rows = [
+            f"SIM177 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in SIM177_FIXTURE_ONLY)} errors=0000"
+            for a in SIM177_ENTRIES
+        ] + ["SIMTEST177 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_sim177("", {}, [], {}))
+        self.assertIn(f"{8 * len(SIM177_ENTRIES)} cases, "
+                      f"{len(SIM177_ENTRIES) - len(SIM177_FIXTURE_ONLY)} entries",
+                      check_sim177(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_sim177(self.source, self.hooks, self.rows, {0x4A690C: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_sim177(self.source, self.hooks,
+                             [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_sim177(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_sim177("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_sim177(self.source, {}, self.rows, {})
+
+
+class Units178Checks(unittest.TestCase):
+    source = "run178(0); run178(1); UNITS178 UNITSTEST178 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in UNITS178_ENTRIES.items()}
+        self.rows = [
+            f"UNITS178 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in UNITS178_FIXTURE_ONLY)} errors=0000"
+            for a in UNITS178_ENTRIES
+        ] + ["UNITSTEST178 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_units178("", {}, [], {}))
+        self.assertIn(f"{8 * len(UNITS178_ENTRIES)} cases, "
+                      f"{len(UNITS178_ENTRIES) - len(UNITS178_FIXTURE_ONLY)} entries",
+                      check_units178(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_units178(self.source, self.hooks, self.rows, {0x411E78: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_units178(self.source, self.hooks,
+                               [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_units178(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_units178("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_units178(self.source, {}, self.rows, {})
+
+
+class Proj179Checks(unittest.TestCase):
+    source = "run179(0); run179(1); PROJ179 PROJTEST179 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in PROJ179_ENTRIES.items()}
+        self.rows = [
+            f"PROJ179 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in PROJ179_FIXTURE_ONLY)} errors=0000"
+            for a in PROJ179_ENTRIES
+        ] + ["PROJTEST179 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_proj179("", {}, [], {}))
+        self.assertIn(f"{8 * len(PROJ179_ENTRIES)} cases, "
+                      f"{len(PROJ179_ENTRIES) - len(PROJ179_FIXTURE_ONLY)} entries",
+                      check_proj179(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_proj179(self.source, self.hooks, self.rows, {0x4A9888: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_proj179(self.source, self.hooks,
+                              [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_proj179(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_proj179("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_proj179(self.source, {}, self.rows, {})
+
+
+class Player180Checks(unittest.TestCase):
+    source = "run180(0); run180(1); PLAYER180 PLAYERTEST180 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in PLAYER180_ENTRIES.items()}
+        self.rows = [
+            f"PLAYER180 {a:06X} original=8 installed=8 calls=8 "
+            f"live={int(a not in PLAYER180_FIXTURE_ONLY)} errors=0000"
+            for a in PLAYER180_ENTRIES
+        ] + ["PLAYERTEST180 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_player180("", {}, [], {}))
+        self.assertIn(f"{8 * len(PLAYER180_ENTRIES)} cases, "
+                      f"{len(PLAYER180_ENTRIES) - len(PLAYER180_FIXTURE_ONLY)} entries",
+                      check_player180(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_player180(self.source, self.hooks, self.rows, {0x42F8E0: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=8", "original=7"), ("installed=8", "installed=7"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_player180(self.source, self.hooks,
+                                [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_player180(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_player180("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_player180(self.source, {}, self.rows, {})
+
+
+class Close181Checks(unittest.TestCase):
+    source = "run181(0); run181(1); CLOSE181 CLOSETEST181 "
+
+    def setUp(self):
+        self.hooks = {a: (1, name, False) for a, name in CLOSE181_ENTRIES.items()}
+        self.rows = [
+            f"CLOSE181 {a:06X} original={CLOSE181_CASES[a]} installed={CLOSE181_CASES[a]} "
+            f"calls={CLOSE181_CASES[a]} live={int(a not in CLOSE181_FIXTURE_ONLY)} errors=0000"
+            for a in CLOSE181_ENTRIES
+        ] + ["CLOSETEST181 bad=0 diff=0"]
+
+    def test_outside_fixtures(self):
+        self.assertIsNone(check_close181("", {}, [], {}))
+        self.assertIn(f"{sum(CLOSE181_CASES.values())} cases, "
+                      f"{len(CLOSE181_ENTRIES) - len(CLOSE181_FIXTURE_ONLY)} entries",
+                      check_close181(self.source, self.hooks, self.rows, {}))
+        with self.assertRaises(ValueError):
+            check_close181(self.source, self.hooks, self.rows, {0x433F70: (1, 1, 0)})
+
+    def test_missing_or_different(self):
+        for old, new in (("original=48", "original=47"), ("installed=40", "installed=39"),
+                         ("calls=8", "calls=9"), ("errors=0000", "errors=0001"),
+                         ("live=1", "live=0"), ("diff=0", "diff=1"), ("bad=0", "bad=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_close181(self.source, self.hooks,
+                               [s.replace(old, new) for s in self.rows], {})
+        for rows in ([], self.rows[:-1], self.rows[:1] + self.rows):
+            with self.assertRaises(ValueError):
+                check_close181(self.source, self.hooks, rows, {})
+        with self.assertRaises(ValueError):
+            check_close181("", self.hooks, self.rows, {})
+        with self.assertRaises(ValueError):
+            check_close181(self.source, {}, self.rows, {})
 
 
 class RuleChecks(unittest.TestCase):
@@ -694,6 +1093,59 @@ class CallTraceTests(unittest.TestCase):
                 check_collect([s.replace(old, new) for s in lines], counts, hooks, 2, True)
         with self.assertRaises(ValueError):
             check_collect(lines, counts, hooks - {0x4D4E58}, 2, True)
+
+    def test_collect_view_words_allows_batch172_callers(self):
+        base_counts, base_lines = self.collect_trace()
+        base_counts.update({a: (0, 2, 0) for a in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4,
+                                                   0x4E0704, 0x4CC630, 0x4D7E70, 0x4F15B4)})
+        def make(view_triple):
+            counts = base_counts | {0x4E0704: view_triple}
+            hits = {a: sum(counts.get(a, ())) for a in COLLECT_ENTRIES}
+            hits.update({0x4EFA68: 1, 0x4EFA7C: 1, 0x4F0DEC: 2, 0x4D4E18: 2})
+            lines = base_lines + [f"ENTRY {name} {hits[a]}" for a, name in COLLECT_ENTRIES.items()]
+            lines.append("ENTRY render_mesh 2")
+            return lines, counts, set(hits)
+
+        # Pre-172 rejects extra 4E0704 calls.
+        lines6, counts6, hooks = make((0, 6, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines6, counts6, hooks, 2, True)
+        # With hud_reticle (0x4ADB58) installed, requires at least 3*polls in-mission and 0 outside.
+        self.assertIn("2 blend calls", check_collect(lines6, counts6, hooks | {0x4ADB58}, 2, True))
+        lines11, counts11, _ = make((0, 11, 0))
+        self.assertIn("2 blend calls", check_collect(lines11, counts11,
+                                                     hooks | {0x4ADB58, 0x4740E4}, 2, True))
+        for bad_triple in ((0, 5, 0), (1, 6, 0), (0, 6, 1)):
+            blines, bcounts, _ = make(bad_triple)
+            with self.subTest(view=bad_triple), self.assertRaises(ValueError):
+                check_collect(blines, bcounts, hooks | {0x4ADB58}, 2, True)
+        # With only player_hud_message_push (0x4740E4) installed, requires >= polls in-mission.
+        lines4, counts4, _ = make((0, 4, 0))
+        self.assertIn("2 blend calls", check_collect(lines4, counts4, hooks | {0x4740E4}, 2, True))
+        lines1, counts1, _ = make((0, 1, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines1, counts1, hooks | {0x4740E4}, 2, True)
+
+    def test_collect_render_part_head_allows_batch179_caller(self):
+        base_counts, base_lines = self.collect_trace()
+        base_counts.update({a: (0, 2, 0) for a in (0x4CC82C, 0x4D4E00, 0x4D4E58, 0x4D4EA4,
+                                                   0x4E0704, 0x4CC630, 0x4D7E70, 0x4F15B4)})
+        def make(head_triple):
+            counts = base_counts | {0x4CC82C: head_triple}
+            hits = {a: sum(counts.get(a, ())) for a in COLLECT_ENTRIES}
+            hits.update({0x4EFA68: 1, 0x4EFA7C: 1, 0x4F0DEC: 2, 0x4D4E18: 2})
+            lines = base_lines + [f"ENTRY {name} {hits[a]}" for a, name in COLLECT_ENTRIES.items()]
+            lines.append("ENTRY render_mesh 2")
+            return lines, counts, set(hits)
+
+        lines8, counts8, hooks = make((0, 8, 0))
+        with self.assertRaises(ValueError):
+            check_collect(lines8, counts8, hooks, 2, True)
+        self.assertIn("2 blend calls", check_collect(lines8, counts8, hooks | {0x4EAFF0}, 2, True))
+        for bad_triple in ((0, 1, 0), (1, 8, 0), (0, 8, 1)):
+            blines, bcounts, _ = make(bad_triple)
+            with self.subTest(head=bad_triple), self.assertRaises(ValueError):
+                check_collect(blines, bcounts, hooks | {0x4EAFF0}, 2, True)
 
     def walk_trace(self):
         counts = {a: (0, 3, 0) for a in (0x4F31A8, 0x4F32EC, 0x433BE8, 0x433CA0,

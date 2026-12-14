@@ -123,6 +123,19 @@ int main(void)
                  ow_rand(ow_rand_seed_ptr(tbase)), 16838);
     }
 
+    /* batch 176: crt_strstr (0x513A7C) */
+    {
+        static const char *h = "CD Audio Mixer CD";
+        expect_p("strstr empty needle", ow_crt_strstr(h, ""), h);
+        expect_p("strstr 1char hit", ow_crt_strstr(h, "A"), h + 3);
+        expect_p("strstr 1char miss", ow_crt_strstr(h, "Z"), NULL);
+        expect_p("strstr start hit", ow_crt_strstr(h, "CD"), h);
+        expect_p("strstr mid hit", ow_crt_strstr(h, "Audio"), h + 3);
+        expect_p("strstr tail hit", ow_crt_strstr(h, "Mixer CD"), h + 9);
+        expect_p("strstr miss", ow_crt_strstr(h, "DVD"), NULL);
+        expect_p("strstr needle longer", ow_crt_strstr("CD", "CDA"), NULL);
+    }
+
     printf(failures ? "%d failure(s)\n" : "all cases passed\n", failures);
     return failures;
 }

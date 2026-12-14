@@ -5744,3 +5744,874 @@ Live: installs; motion loads are gameplay-gated.
       geometry, copying and both chat setup calls.
       [Comparisons](handoff.md#ui-comparisons) cover 16 inputs per
       entry. The guarded fault cases run in C tests only.
+
+171. **Mission cleanup, pause menu init, CD audio and display helpers.**
+    - [mission.c](../src/hook/mission.c) implements `sound_activate`
+      (`0x4D03D4`) and `sound_deactivate` (`0x4D0488`) via shared
+      `ow_sound_set_active`, `live_object_release` (`0x453408`),
+      `music_stop` (`0x4B59D0`), `cd_music_stop` (`0x4F96A0`),
+      `cd_audio_command` (`0x4F86C4`), `cd_has_audio_tracks`
+      (`0x4F84A8`), `cd_music_available` (`0x4B629C`) and
+      `mission_menu_init` (`0x46BE14`). The sound pair checks the
+      QMixer disabled/session globals, calls `QSWaveMixActivate`,
+      reports errors via `snd_error_report` and stores the active flag.
+      `live_object_release` iterates the live slot table, invoking each
+      object's vtable destructor with flags `2` and zeroing the slot.
+      `music_stop` resets `0xF8C028`/`0xF8C1D4`, forwards to
+      `cd_music_stop` (`0x4F96A0`, command 5 of `cd_audio_command`),
+      and clears track state entries. `cd_audio_command` dispatches
+      commands 0–9 via `0x4CE970`/`0x4F7DCC`, `0x4F7F80`, `0x4F804C`,
+      `0x4F811C`, `0x4F82DC`, `0x4F83A0` and direct
+      `TerminateThread`/`mciSendCommandA` calls with MCI error retry
+      handling, `cd_has_audio_tracks` queries `MCI_STATUS_MEDIA_PRESENT`
+      via `mciSendCommandA`, and `cd_music_available` combines
+      `0x4F84A8` with `cd_detect_discs` (`0x4CEC78`).
+      `mission_menu_init` loads 17 shortcut keys and the
+      pause-menu string tables from `owres.dll` via `ow_string_load`,
+      selecting the CD or no-CD audio template and scaling menu layout
+      from `display_mode_count` and `font_text_height`.
+    - [spt.c](../src/hook/spt.c) implements `control_pictures_dtor`
+      (`0x490A90`), `textbox_dtor` (`0x4A31D8`),
+      `listbox_scrollbar_setup` (`0x44A708`) and
+      `listview_scrollbar_setup` (`0x44DF2C`). `control_pictures_dtor`
+      releases up to four owned picture slots; `textbox_dtor` handles
+      array (`flags & 4`) and scalar (`flags & 2`) deletion, releases
+      the optional picture at `+0x374` with a defensive null check on
+      the picture pointer, and invokes `ow_control_pictures_dtor`. The
+      scrollbar setup pair positions and sizes each child scrollbar
+      against the parent control offsets and calls `0x48AD24`,
+      `0x490DB0` and `0x48AB40`.
+    - [render.c](../src/hook/render.c) implements `display_mode_count`
+      (`0x4EED00`), returning `g_displayModeCount`, and
+      `font_text_height` (`0x4ED7C0`), acquiring the display DC via
+      `0x4EFA68`, measuring text via `GetTextExtentPoint32A`, releasing
+      the DC via `0x4EFA7C` and returning `size.cy`.
+    - [Thunks](../src/hook/thunks.asm) use `selector_thunk` for
+      `0x490A90`, `0x4A31D8` and `0x4F84A8` and `reg_thunk` for the
+      other 12 entries. [Mission](../src/hook/test_mission.c),
+      [UI](../src/hook/test_spt.c) and [render](../src/hook/test_render.c)
+      offline tests cover all 15 entries including fault-guarded cases.
+      [Native comparisons](handoff.md#batch-171-comparisons) matched
+      all 120 cases (8 per entry) on both Mik01 walks, with 12 entries
+      executed live during mission play and 732 total hooks installed.
+
+172. **Mission HUD, camera, particles, pickups, hotkeys and view getters.**
+    - [ff.c](../src/hook/ff.c) implements `file_size` (`0x4CE674`),
+      opening a path via `file_open` (`0x4CE158`) with
+      `(ebx=0, ecx=1, stack0=0)`, returning `0` when `handle == -1`,
+      closing via `0x4CD6CC` when `*0xFA347C != NULL && *0xFA3480 == 1`
+      or `KERNEL32!CloseHandle` otherwise, and returning the reported
+      byte size.
+    - [render.c](../src/hook/render.c) implements `text_draw`
+      (`0x4ECE34`) and four pure view getters: `view_scale_x`
+      (`0x4E0610`), `view_scale_y` (`0x4E0630`), `view_dimensions`
+      (`0x4E06D4`) and `view_center` (`0x4E1C8C`). `text_draw` acquires
+      the display DC via `0x4EFA68`, measures the string with
+      `KERNEL32!lstrlenA`, resolves the font slot (inline `+0x40` when
+      `font_id == -1`, otherwise `font_slot` `0x48D85C` with
+      sign-extended low byte), draws an optional offset shadow pass and
+      foreground pass via `GDI32!SelectObject`, `SetBkColor`,
+      `SetTextColor`, `SetBkMode` and `TextOutA`, restores the previous
+      GDI object, releases the DC via `0x4EFA7C` and returns the
+      foreground `TextOutA` result. The four view getters read view
+      scale, dimensions and center offsets from the `0x94`-byte view
+      table at `0x12D6D74` indexed through `0x12D6CE0`.
+    - [mission.c](../src/hook/mission.c) implements 15 routines:
+      `qmix_open_wave_search` (`0x4D363C`, `__stdcall`), searching the
+      `0xFA2B70` directory table (count at `0xFA2B6C`, skipping type `5`
+      in `0xFA2BD4`) via `path_join` (`0x4CEC10`) and calling
+      `QMIXER!QSWaveMixOpenWave`; `pickups_draw` (`0x46E184`), walking
+      the `*0x7210D0` `0x94`-byte pickup records at `0x721158` against
+      current node (`0x4CC834`) and view offset (`0x4E1D00`), filtering
+      by active/hidden flags, distance (`0x4C68B8`) and two matrix
+      transforms (`0x4C6684`) before drawing via `0x4D4E18`;
+      `particles_step` (`0x431F88`) and paired leaf `nuke_clear`
+      (`0x4E71CC`), advancing 100 `0x30`-byte particle slots at
+      `0x6488F8` with signed-truncation half-scale velocity integration,
+      frame-step accumulation, loop counters and `nuke_set_level`
+      (`0x4E723C`) / `nuke_clear` flash ramping; `countdown_draw`
+      (`0x437238`), formatting `"%s: %02d:%02d"` via `sprintf`
+      (`0x4EE38A`) and drawing at `trunc(display_height * 0.6875)` plus
+      the six status lines through `text_draw` (`0x4ECE34`);
+      `player_camera_update` (`0x474CC0`, inlining the 4-byte
+      `player + 0x24` getter `0x48257C`), `hud_view_project_offset`
+      (`0x4ADFF4`) and `hud_reticle` (`0x4ADB58`), maintaining camera
+      and reticle projection across `0x4C5DB0`/`0x4C6684`/`0x4C6610`/
+      `0x4E0610`/`0x4E0630`/`0x4E1C8C`/`0x4E0704`;
+      `player_hud_message_push` (`0x4740E4`), `player_hud_message_tick`
+      (`0x474354`) and paired leaf `hud_msg_set` (`0x441614`, copying
+      via `KERNEL32!lstrcpyA`), handling tail deduplication via
+      `strcmp` (`0x4CEF20`), viewport-width word wrapping via `strncpy`
+      (`0x5000D6`) and `view_words` (`0x4E0704`), 8-slot queue shifting
+      and 240-tick expiry; `hud_overlay_draw` (`0x442644`) and paired
+      `hud_panel_bg_draw` (`0x43DABC`), dispatching the five subpanel
+      vtable draw calls, marking the six panel pairs dirty, and
+      submitting the two scaled `0x28` background packets at
+      `view_dimensions` (`0x4E06D4`) via `0x4F32C4` in order selected
+      by `0x4E729C`; and `mission_hotkeys_poll` (`0x46E714`) with
+      paired leaf `binding_key_code` (`0x4F36FC`), polling bindings
+      `0x67`, `0x68`, `0x6B`, `0x6A`, `0x6C` and `0x69` (`1..6`) via
+      `0x4CDC84` and clearing bound keys via `0x4F36FC` + `0x4DD0AC`
+      when either player flag (`0x727C8B`) or clear gate (`0x748514`)
+      is active.
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 19 entries,
+      a tail-jump thunk for `text_draw` (`0x4ECE34`, 5th argument on
+      stack with `ret 4`) and a register-preserving 5-argument
+      `__stdcall` thunk (`ret 0x14`) for `qmix_open_wave_search`
+      (`0x4D363C`). [File](../src/hook/test_ff.c),
+      [render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 21
+      entries. [Native comparisons](handoff.md#batch-172-comparisons)
+      matched all 168 cases (8 per entry) on both Mik01 walks, with 20
+      entries executed live during mission play and 753 total hooks
+      installed.
+173. **View transform/setup closure, pause menu cluster and particle draw**:
+    - [render.c](../src/hook/render.c) implements six view routines:
+      `view_scale_set_4c576c` (`0x4C576C`) and `view_center_set_4c56b0`
+      (`0x4C56B0`), writing integer and float projection scale/center
+      globals (`0xF8D340..0xF8D35F`) with software-vs-D3D branching via
+      `d3d_is_enabled` (`0x4E729C`, software scale `((s << 5) - 0.5)`
+      and center `c + 16` / `(c << 5) + 0x200`);
+      `view_frustum_init_4e0d04` (`0x4E0D04`, 6 stack arguments,
+      `ret 24`), computing viewport bounds, horizontal/vertical FOV
+      tangents/cosines/sines (reloading 32-bit `float` `trig_f[0]` at
+      `0x12D7340` before `tan`/`cos`/`sin` to match `0x4E0E5E`/`0x4E0E70`),
+      Q12 trig cache (`0x12D7358`) and frustum matrices A/B in the
+      `0x94`-byte view record at `0x12D6D6C`; `view_zoom_4e11b0`
+      (`0x4E11B0`), clamping negative zoom deltas to `(100 - W) / 2`
+      rounded to multiples of 8, updating viewport extents and
+      re-invoking `sw_view_setup` (`0x4F9B24`); `view_setup_4e1498`
+      (`0x4E1498`, 6 stack arguments, `ret 24`), initializing view
+      index `< 2` via `0x4E0D04`, `0x4F9B24` and `0x4E11B0`, lazily
+      allocating root/camera parts (`0x12D6CC4`, `0x12D6CD0`) via
+      `part_alloc` (`0x4CC988`) and transposing frustum matrices A/B
+      into `cam + 0x54..0xB0`; and `view_transform_4e1750` (`0x4E1750`),
+      computing camera/parent rotation matrices (`0x4C5DB0`), view
+      scale/basis/offset transforms (`0x4C5500`, `0x4C55E8`, `0x4C5AA0`,
+      `0x4C6684`, `0x4C66F8`), saving camera pose/matrix (`0x12D6CE8`,
+      `0x12D6D00`), rotating frustum planes through transposed bases
+      (`0x4C57DC`) into `current_node` (`0x4CC834`), and committing
+      scale/center via `0x4C576C` and `0x4C56B0`.
+    - [mission.c](../src/hook/mission.c) implements five routines:
+      `input_consume_key` (`0x4DD0DC`), testing enable flag `0x12B2418`
+      and consuming/clearing `0x12B262C[key & 0xFF]`;
+      `mission_menu_draw` (`0x46CC74`), rendering active pause menu
+      titles, options (`kind == 1`), `USER32!wsprintfA` (`0x14106FC`)
+      formatted `"%i"` sliders (`kind == 2`, `0x521FF4`) and aligned
+      dot-leaders (`0x5292AC`) via `0x4ED8DC`, `0x4ED8B4`, `0x4ED774`,
+      `0x4E72C8` and `text_draw` (`0x4ECE34`); `mission_menu_input`
+      (`0x46CFF4`), polling navigation/camera actions via `0x4CDC84`,
+      shortcuts/fog/taunts/hotkey-menu via `input_consume_key`
+      (`0x4DD0DC`) and `net_game_active` (`0x455578`), and flushing
+      input (`0x4CDC24`) while active; `mission_menu_update`
+      (`0x46C698`), driving ESC open/close edge latching, first-open
+      CD/no-CD audio-menu template cloning (`0x526A2C`/`0x52679C` ->
+      `0x720E40`, `string_load` `0x4D9BB4`, `0x4B629C`, `0x4F8654`,
+      `0x4F96B4`, `0x4F86C4`, `0x4D0488`), closed-menu CD/sound resume
+      (`0x4B5A0C`, `0x4F86C4`, `0x4B4F08`, `0x4D03D4`) and latched
+      Up/Down/Left/Right/Confirm option, slider and submenu callbacks;
+      and `particles_draw` (`0x4320C0`), walking all 100 `0x30`-byte
+      particle slots at `0x6488F8` through reusable local
+      `ow_sprite_pkt_*` packet builders (`kind 5`, alpha, RGB0, UV
+      rects/beam-rotated UVs, texture ID, vectors, mode `0`/`2`,
+      preserving the original `0x43232E..0x432353` parent-offset `p->x`
+      quirk) and submitting each active particle to `sprite_bounds`
+      (`0x4D4E18`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 9 entries
+      and register-preserving 6-stack-argument thunks (`ret 24`) for
+      `view_frustum_init_4e0d04` (`0x4E0D04`) and `view_setup_4e1498`
+      (`0x4E1498`). [Render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 11
+      entries. [Native comparisons](handoff.md#batch-173-comparisons)
+      matched all 88 cases (8 per entry) on both Mik01 walks, with all
+      11 entries executed live during mission play and 764 total hooks
+      installed.
+174. **World-FX dispatch/drawers, 3D health bars/beacon reticle and sky geometry**:
+    - [mission.c](../src/hook/mission.c) implements eight world-FX
+      routines reusing local `ow_sprite_pkt_*` packet builders (`kind 3`
+      and `kind 5` raw headers, `flag2` at `+0x3F`): `fx_draw_dispatch`
+      (`0x4A9F34`), dispatching beams (`0xF86DA4`, `0x28`), flares
+      (`0xF893CC`, `0x0F`), streams (`0xF883AC`, `8`), ribbons
+      (`0xF8846C`, `0x18`), lightning bolts (`0xF8991C`, `3`), active
+      `state == 2` debris sync over `0xF85454` (`0x17E8` bytes, stride
+      `0x44`) and trigger lightning, returning `1`; `fx_beams_draw`
+      (`0x448C10`), submitting textured rotated-UV (`0x657610`) or
+      untextured RGB mode-2 sprite packets to `sprite_bounds`
+      (`0x4D4E18`) while wrapping frame index; `fx_flares_draw`
+      (`0x41D750`), submitting billboard sprites (`0x643388`) with
+      `flag2`, post-write size growth `((g + 8) * s) >> 3` and random
+      (`0x4C65D9`) or sequential frame advance; `fx_stream_spawn`
+      (`0x490160`), interpolating random (`w / 32`) or uniform endpoints
+      and spawning particles via `particle_spawn` (`0x431EC8`) with
+      `vz = (int8_t)rec[0x14]`; `fx_ribbons_draw` (`0x417028`), walking
+      9-point ring buffers (`0 -> 8` wrap) with `0x643264` frame offset
+      and clamp, RGB `0xAA` and `flag2`; `fx_lightning_draw`
+      (`0x438324`), submitting 16 mode-2 bolt segments over 17 points
+      with `0x657424` random/base frames and RGB `0xAA`;
+      `fx_trigger_lightning_draw` (`0x4879E4`), forwarding to
+      `0x438324` over the 4-slot pool at `0xA03CE0` when `0xA039B0` or
+      `0xA039B4` is non-zero; and `fx_debris_sync` (`0x437C10`),
+      copying world position into the debris sub-object and advancing
+      Euler angles + basis via `0x4C5DB0` when rotation is enabled.
+    - [mission.c](../src/hook/mission.c) also implements five 3D HUD
+      bar, beacon and line-clipping routines: `health_bars_draw`
+      (`0x438D54`), calling `beacon_reticle_draw` (`0x4392F8`),
+      checking `0x527C48`, projecting up to 8 slots at `0x6574B8`
+      through `0x4E0610`/`0x4E0630`/`0x4E06D4`/`0x4E1C8C`/`0x4E1D00`/
+      `0x4E1D20`/`0x4C6610` and emitting clipped green/red `0x28` quad
+      packets via `packet_draw` (`0x4F32C4`) with the `0.8` vertical
+      cutoff and `bot + 1` clamp; `clip_point_to_rect` (`0x4391C4`,
+      3 stack arguments, `ret 12`), clipping screen coordinates toward
+      `(cx, cy)` onto `[xmin..xmax] × [ymin..ymax]` in Y-then-X order;
+      `beacon_reticle_draw` (`0x4392F8`), projecting active waypoint
+      `0x6575D8`/`0x6575E4`, setting clip bounds via `view_words`
+      (`0x4E0704`) and `clip_rect_set` (`0x4ADA44`), clipping via
+      `0x4391C4` and drawing a 4-segment yellow (`0xC8, 0xC8, 0`) or
+      grey (`0xDC, 0xDC, 0xDC`) diamond through
+      `line_packet_draw_clipped` (`0x4AD9E0`); `clip_rect_set`
+      (`0x4ADA44`), writing bounds, width, height and center to
+      `0xF89C28..0xF89C3A`; and `line_packet_draw_clipped` (`0x4AD9E0`),
+      culling `0x40` line packets against inclusive X and strict Y
+      bounds (`[y0 + 1, y1 - 1]`) before `0x4F32C4`.
+    - [render.c](../src/hook/render.c) implements two sky/geometry
+      routines: `poly_backface_cull` (`0x4D85C0`), returning `1` iff the
+      2D signed area of the first three projected vertices of
+      `*[0x52D1B4]` is strictly positive; and `sky_geometry_draw`
+      (`0x4E427C`), walking the four `0x2B0`-byte sky slots at
+      `0x12D7784`, composing camera-relative transforms via `0x4CC834`/
+      `0x4C57DC`/`0x4C5500`/`0x4C5AA0`/`0x4C5554`/`0x4C5624`/
+      `0x4C6610`/`0x4C5FF8`, saving/restoring `[ctx + 0x8008]` via
+      `0x1291DD4`, applying mesh depth override (`+0x18`/`+0x1A`),
+      texture flags (`0x1288908`, `0x1291E90`), 5-plane clipping via
+      `clip_plane` (`0x4D5BD4`), projection (`0x4C623C`), culling
+      (`0x4D85C0`) and software (`0x4D5E70` + `0x4D638C`) or Direct3D
+      (`0x4D7950`) submission via `0x4E729C`.
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 14 entries
+      and a tail-jump thunk (`ret 12`) for `clip_point_to_rect`
+      (`0x4391C4`). [Render](../src/hook/test_render.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 15
+      entries. [Native comparisons](handoff.md#batch-174-comparisons)
+      matched all 120 cases (8 per entry) on both Mik01 walks, with all
+      15 entries executed live during mission play and 779 total hooks
+      installed.
+175. **HUD inner loop, widgets, radar and scoreboard (28 routines)** —
+    - [angles.c](../src/hook/angles.c) implements two scalar helpers:
+      `cos_4c5230` (`0x4C5230`), quarter-wave cosine lookup over the
+      `0x1329B18` sine table (preserving the raw `table[0x400]` read on
+      `-0x1000`); and `fps_get_4cc524` (`0x4CC524`), returning the
+      32-bit FPS counter at `0x52CECC`.
+    - [mission.c](../src/hook/mission.c) implements the four mission-active
+      HUD inner routines: `hud_finish_inner` (`0x4424E0`), dispatching
+      `hud_unit_names_draw` (`0x43F438`, gated by `0x455578`/`0x4557FC`),
+      `hud_target_brackets_draw` (`0x43EE14`), `hud_damage_icon_draw`
+      (`0x43E1F4`), five `hud_bar_draw` (`0x43E30C`) panels,
+      `hud_panel_bg_draw` (`0x43DABC`), `hud_radar_draw` (`0x43F878`,
+      gated by `0x455578`/`0x4557EC`), six weapon icon vtable calls
+      (`+0xC`) and three bitmap vtable calls ordered before or after
+      depending on `d3d_is_enabled` (`0x4E729C`); `hud_draw_inner`
+      (`0x441E48`), drawing three `hud_label_draw` (`0x43D9D8`) strips,
+      unit names (`0x43F438`), `hud_overlay_screen_draw` (`0x43B944`),
+      optional FPS overlay (`0x420254` flag `0x0C` + `0x4CC524`), six
+      weapon label panels via vtable `+0xC` and `hud_centered_label_draw`
+      (`0x43DC14`); `hud_prepare_inner` (`0x442030`), polling the six
+      edge-latched HUD hotkeys (`0x59`, `0x57`, `0x5C`, `0x5A`, `0x62`,
+      `0x0B`) at `0x6575E8..0x6575FC` via `0x4CDC84`, updating viewports
+      through `view_setup_4e1498` (`0x4E1498`), `hud_set_redraw_5299d0`
+      (`0x47AC64`) and `hud_help_close` (`0x4375AC`), preserving the
+      help-page `6 -> 1 -> 2` wrap and auto-minimizing below `512×384`
+      via `0x4E72C8`/`0x4E72D4`; and `hud_stat_update` (`0x441754`),
+      dispatching 12 stat kinds (`1..12` with 16-bit index wrap) across
+      health (`0x43E0EC`), weapon slot icons (`0x43DF34` + fade refresh)
+      and meter values.
+    - [mission.c](../src/hook/mission.c) also implements ten HUD widgets
+      and scoreboard routines: `hud_bitmap_draw` (`0x43D874`),
+      `hud_weapon_icon_draw` (`0x43DFE8`), `hud_label_draw` (`0x43D9D8`),
+      `hud_centered_label_draw` (`0x43DC14`), `hud_damage_icon_draw`
+      (`0x43E1F4`), `hud_bar_draw` (`0x43E30C`, clamping value, applying
+      jitter via `0x4C65D9`, swapping degenerate fill colour and flipping
+      D3D vs software packet order), `hud_target_brackets_draw`
+      (`0x43EE14`, projecting targets via `0x4E1C8C`/`0x4E06D4`/
+      `0x4E0704`/`0x4E1D00`/`0x4E1D20`/`0x4C6610`/`0x4E0610`/`0x4E0630`,
+      blinking locked targets via `timeGetTime` and mutating `vp[3]`),
+      `hud_unit_names_draw` (`0x43F438`, mutating `e[+0x20] += 0x80` and
+      `vp` inset bounds before `0x43DC14`), `hud_radar_draw` (`0x43F878`,
+      preserving `((scale / 100) * out[1]) / out[2]` Y division,
+      clamped waypoint edge arrows via `0x43B270`/`0x43E6D0` and the
+      3-segment sweep line using `0x4C51C4`/`0x4C5230`) and
+      `hud_overlay_screen_draw` (`0x43B944`, fast-returning when
+      `sb[+0xC] == 0` and handling MP scoreboard page `0`, key-binding
+      help pages `1..5` via `0x4F36FC` and objectives page `6` via
+      `0x47AE88`).
+    - [mission.c](../src/hook/mission.c) closes twelve transitive helper
+      callees: `hud_help_close` (`0x4375AC`, clearing `0x72365C+0x462F`
+      via `0x47271C`, `0x64AF44` and `0x472600`), `hud_set_redraw_5299d0`
+      (`0x47AC64`, storing `0x5299D0`), `hud_icon_set_frames`
+      (`0x43DF34`), `hud_damage_level_set` (`0x43E0EC`),
+      `text_set_fg_rgb` (`0x4ED8B4`), `text_set_bg_rgb` (`0x4ED8C0`),
+      `text_measure_4ed820` (`0x4ED820`, dual `0x4EFA68`/`0x4EFA7C` DC
+      acquire around `GetTextExtentPoint32A`), `text_style_ctor`
+      (`0x4ECB40`, `"Verdana Bold"` at `0x524BAC`), `text_style_dtor`
+      (`0x4ECBD8`, `DeleteObject` via `0x1410200`),
+      `hud_line_draw_clipped` (`0x43E644`, `[0, vw] × [1, vh - 1]` clip
+      before `0x4F32C4`), `hud_blip_shape_draw` (`0x43E6D0`, 4 stack
+      args, `ret 16`, 3× `rand` jitter and 8 shapes) and `clip_line_2d`
+      (`0x43B270`, 4 stack args, `ret 16`, two-stage `+0.5` truncating
+      clip).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 26 entries
+      and tail-jump thunks (`ret 16`) for `hud_blip_shape_draw`
+      (`0x43E6D0`) and `clip_line_2d` (`0x43B270`).
+      [Angles](../src/hook/test_angles.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 28
+      entries. [Native comparisons](handoff.md#batch-175-comparisons)
+      matched all 224 cases (8 per entry) on both Mik01 walks, with 26
+      entries reached live during mission play, 807 total hooks
+      installed and unresolved mission-active targets reduced from 8 to
+      4.
+176. **Audio event, ambient and music loops (29 routines)** —
+    - [crt.c](../src/hook/crt.c) implements `crt_strstr` (`0x513A7C`),
+      matching Watcom's `strstr` contract (empty needle returns haystack;
+      otherwise returns first match or `NULL`).
+    - [mission.c](../src/hook/mission.c) implements the three
+      mission-active audio loops: `sound_event_loop` (`0x4AF288`),
+      walking the 50 `0x18`-byte emitter records at `0xF8BB54` and
+      mission-specific positional/event triggers across missions `7`,
+      `9`, `0x0B`, `0x10`, `0x18` and `0x19` plus the `0xF89C86` branch
+      (preserving the `0x0B` and `0x18` fallthrough into
+      `sound_stop_request` at `0x4CD044`, inline `0xF89C86` 7-point
+      closest-one selection over `0x52BE28` via `0x4C68B8`,
+      `entity_slot_426958` at `0x426958`, `sound_mission7_emitter` at
+      `0x4B2740`, `sound_play` at `0x4AE6B4`, `sound_request_reset` at
+      `0x4CD1D4` and `rand` at `0x4C65D9`); `ambient_sound_tick` (`0x4B3BA0`), stepping ambient
+      QMixer playback (`0x4D2B3C`, `0x4D2CAC`, `0x4D2D78`) across
+      mission ID `0xF8C094`, active slot `0xF8C1D0`, 12-byte slot table
+      `0xF8C17D`/`0xF8C17E`/`0xF8C1BA`, oscillation timer `0xF89C4C`,
+      distance attenuation against `0x52BBF0` via `0x4C68B8` and
+      priority/underwater flags `0xF8C2D1`..`0xF8C2D5`; and
+      `music_mission_tick` (`0x4B5008`), gating on `0x52BC1D`/`0xF8C096`,
+      checking CD segment stings via `0x4D03CC` and `0x4CC318`,
+      dispatching mission `0x00`..`0x1B` music rules through `0x4B4DFC`
+      and `0x4B4A24` (with dynamic cue updates into `0xF8A448`/`0xF8A46C`
+      and `0xF8B82C`/`0xF8B8B0`) and resetting per-frame counters
+      `0xF8C1DC`..`0xF8C1EC`.
+    - [mission.c](../src/hook/mission.c) also implements the eight music
+      and emitter helper callees: `entity_slot_426958` (`0x426958`,
+      indexing the 44-byte table at `0x647920`), `sound_closest2_vec3`
+      (`0x4B24D0`, `ret 4` stack arg, selecting the two nearest vectors
+      via `0x4C68B8`), `sound_mission7_emitter` (`0x4B2740`, calling
+      `0x4B24D0` on the 2-point table at `0x52BD98`, testing
+      `<= [0x52CB34] * 300` and writing `0xFA265C`), `music_cue_set` (`0x4B29F8`, `ret 48`,
+      copying 12 stack dwords into caller cue/header buffers),
+      `music_track_switch` (`0x4B380C`, updating `0xF8C1D4`/`0xF8C1D8`,
+      saving QMixer position via `0x4D2694`, stopping CD/QMixer music
+      via `0x4F8654`/`0x4F96A0`/`0x4D288C`, starting QMixer `0x4D24E0`
+      or CD `0x4F968C`/`0x4F96B4`/`0x4B5C9C` and setting CD volume via
+      `0x4FF408`/`0x47AC64`), `music_state_transition` (`0x4B4A24`,
+      stepping transition timer `0xF8C028` against `0xF8C1D4`, playing
+      stings via `0x4AE6B4`, calling `0x4B380C`, refreshing dirty volume
+      via `0x4D2770`/`0x4FF408`/`0x47AC64` and updating CD segment
+      bounds via `0x4CC318`/`0x4F96B4`), `music_combat_check`
+      (`0x4B4DFC`, evaluating `0xF8C1DC`/`0xF8C1E8`/`0xF8C1EC` against
+      `0xF8C1F8`/`0xF8C1D4`/`0xF8C1D8`) and `cd_track_play_segment`
+      (`0x4B5C9C`, packing `MCI_MAKE_TMSF` from `0xF8C09C` cues into
+      `0x4F966C`).
+    - [mission.c](../src/hook/mission.c) closes all seventeen QMixer,
+      CD-MCI, timer and Windows mixer callees: `time_mark_us`
+      (`0x4CC564`, sampling `time_now_us` via game IAT `0x14106A8`
+      `QueryPerformanceCounter` and storing `0xF8FFF8`),
+      `qmix_music_play` (`0x4D24E0`), `qmix_music_get_pos` (`0x4D2694`),
+      `qmix_music_set_vol` (`0x4D2770`), `qmix_music_stop` (`0x4D288C`),
+      `qmix_ambient_play` (`0x4D2B3C`), `qmix_ambient_set_vol`
+      (`0x4D2CAC`), `qmix_ambient_stop` (`0x4D2D78`, using `0x141091C`,
+      `0x1410928`, `0x141092C`, `0x1410930`, `0x1410948`, `0x1410970`,
+      `0x1410978` and `0x5023B0`), `cd_set_play_range` (`0x4F8478`),
+      `cd_status_pos` (`0x4F84F8`), `cd_status_mode` (`0x4F8654`, via
+      `0x1410540` `mciSendCommandA`), `cd_music_play` (`0x4F966C`, via
+      `0x4F8478`/`0x4F86C4`/`0x4CC564`), `cd_music_pause` (`0x4F968C`,
+      via `0x4F86C4`), `cd_music_pos` (`0x4F96B4`, forwarding to
+      `0x4F84F8`), `mixer_set_cd_volume` (`0x4FF408`, updating CD volume
+      slots at `0x52D4F4`+`8` across `0x13FAFAC` devices and calling
+      `0x4FF604`), `mixer_apply_preset` (`0x4FF604`, reading presets
+      `0..3` from `0x13FAF70`, `0x52D4B8`, `0x52D4F4` and `0x52D530`,
+      applying master/CD/wave lines via `0x4FFC50` plus bass and treble
+      tone controls) and `mixer_set_line_volume` (`0x4FFC50`,
+      using `0x1410524`, `0x1410550`, `0x1410554`, `0x141055C` and
+      `"CD"` at `0x524CDB` with `0x513A7C`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 27 entries, a
+      tail-jump thunk (`ret 4`) for `sound_closest2_vec3` (`0x4B24D0`)
+      and a custom `ret 48` thunk for `music_cue_set` (`0x4B29F8`).
+      [CRT](../src/hook/test_crt.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 29
+      entries. [Native comparisons](handoff.md#batch-176-comparisons)
+      matched all 232 cases (8 per entry) on both Mik01 walks, with 17
+      entries reached live on Software and 18 on Direct3D, 836 total
+      hooks installed and unresolved mission-active targets reduced from
+      4 to 1 (`0x433F70`).
+177. **Simulation sub-ticks, camera and demolition/shatter FX (37 routines)** —
+    - [angles.c](../src/hook/angles.c) implements the two x87 `st(0)`
+      frame-delta getters `frame_dt_sec` (`0x4CC52C`, returning
+      `f32[0xF8FFE8]`) and `frame_dt_scaled_sec` (`0x4CC534`, returning
+      `f32[0xF8FFEC]`).
+    - [mission.c](../src/hook/mission.c) implements the seven remaining
+      177a single-player leaves: `camera_set_look_target` (`0x4E1AF8`,
+      copying 12 bytes to `[0x12D6CC8 + idx * 4] + 0xEC` when signed
+      `idx < 2` and non-null), `sound_set_player_pos` (`0x4B5F08`,
+      copying 12 bytes to `0xF8C2C4`), `player_health_pct` (`0x473B50`,
+      returning `(i16[player + 0x20] * 100) / i16[player + 0x22]`),
+      `sound_set_player_hp` (`0x4B5F18`, storing `i32[0xF8C1EC]`),
+      `sound_set_underwater` (`0x4B5F20`, storing `u8[0xF8C2D1]`),
+      `sound_set_splash_state` (`0x4B5F28`, playing sound `0x53` at
+      `0xF8C2C4` via `0x4AE6B4` on rising edge, stopping `0x80` via
+      `0x4D03CC`/`0x4CD044` when inactive and playing `0x6C` on falling
+      edge while storing `u8[0xF8C2D0]`) and `mission_voice_timer_tick`
+      (`0x4A2AEC`, adding `(int16_t)` `0x4CC53C` to `i32[0xF852BC]` and
+      clamping at `0x2BC` with `u8[0xF852B8] = 0x13` and
+      `i32[0x52BBCC] = -1`).
+    - [mission.c](../src/hook/mission.c) implements the four 177a
+      clusters (11 routines): `powerup_respawn_tick` (`0x46E01C`, gating
+      on `u8[0x7210D2]`, `i16[0x7210D0] >= 1` and `0x455578`/`0x4555D0`,
+      stepping `i16[0x7210D4]` to `0x4B0`, indexing `0x94`-byte slots at
+      `0x7211E8` by `0x4C65D9 % count`, retrying `+0x258` on occupied
+      slots or activating and calling `0x466F28` on net host) and
+      `net_queue_event4` (`0x466F28`, writing `{0x2A, type, param, 0}`
+      at `0x71F3E0 + i32[0x720630] * 0x24C + pos` while
+      `i32[0x7205F8] < 0x201`, else calling `0x455578`);
+      `unit_slot_436740` (`0x436740`, returning `0x64B1DC[idx]` for
+      signed `idx < i32[0x64B5E8]`, else `NULL`) and
+      `target_overlay_tick` (`0x438B88`, gated by `u8[0x527C48]`,
+      stepping eight `0x24`-byte slots at `0x6574B8` by `0x4CC53C`,
+      loading kind `0` via `0x436740` or kind `1` via `0x426958` and
+      scaling bars across `< 0x20` using `16.0f`, `0x20..0x80` via
+      `>> 1` and `> 0x80` using `64.0f`); `sound_stop_current`
+      (`0x4AE940`, calling `0x4CD044` on `i32[0xFA265C]` when `0x4D03CC`
+      is nonzero and id `!= -1`), `sound_door_pos_get` (`0x4AF21C`,
+      returning `0xF89C88 + idx * 12` for signed `idx < 0x1E`, else
+      `NULL`), `sound_special_door_pos` (`0x4AF264`, returning
+      `0xF89DF0`) and `door_anim_tick` (`0x4235A0`, stepping twenty
+      `0x14`-byte slots at `0x647754` across states `2 -> 1 -> 3 -> 0`,
+      querying `0x4AF264` for IDs `0x1B69`/`0x1B66` else `0x4AF21C`,
+      stopping `0x5C` via `0x4AE940` at `(0, 0x280, -0x65E0)` else
+      playing `0x6E` via `0x4AE6B4`); and `vec3_look_angles`
+      (`0x49DF20`, computing pitch and yaw via `0x4C68B8` and
+      `0x4C52BC`), `sound_emitter_set_pos` (`0x4B6A94`, updating
+      `0xF8BB54 + slot * 24 + 8` when `+0x14` is nonzero, returning `0`
+      or `0xFF` in `AL`) and `patrol_mover_tick` (`0x427D84`, reading
+      `0x4CC534` via native `st(0)` call, advancing `f32[0x648884]` by
+      `dt * 0.05` across four waypoints at `0x648854` wrapping `3 -> 0`,
+      orienting via `0x49DF20`/`0x4C5DB0`, updating emitter `0x4B6A94`
+      and nudging the local player from `0x435AF0`/`0x47271C` when
+      `0x4C68B8 < 0x1C0`).
+    - [mission.c](../src/hook/mission.c) implements the six 177b camera
+      routines: `angle_approach_i16` (`0x4C6404`, wrapping deltas into
+      `[-0x7FF, 0x7FF)` modulo `0xFFF` and stepping through `0x4CC544`
+      with a `±1` minimum step and overshoot clamp), `world_raycast`
+      (`0x4C8F38`, `ret 8`, zeroing `u32[0xF8D390]` and forwarding
+      `0x4CC834` and both stack words to `0x4C8FD0`), `view_set_angles`
+      (`0x4E1B78`, copying 8 bytes to `[0x12D6CD0 + idx * 4] + 0xE4`),
+      `view_set_pos` (`0x4E1BD0`, copying 12 bytes to
+      `[0x12D6CD0 + idx * 4] + 0xEC`), `camera_wall_clip` (`0x4A8458`,
+      raycasting via `0x4C8F38`, pulling local Y `+0x60` clamped to
+      `<= -0x80` through `0x4C6610`/`0x4C6684` over `0xF853E8` and
+      enforcing `z >= player.z + 0x60` when `player[0x19] == 0`) and
+      `camera_tick` (`0x4A690C`, polling actions `0x50..0x55` via
+      `0x4CDC84`, stepping modes `0x0A`, `0x0B`/`0x0C`/`0x0F` with local
+      clamps, `0x0D`/`0x0E` with `-0xAA`/`-0x38` pitch bias and `0x10`
+      with signed `/ 32` deltas, applying recoil shake `-((sh * 2) / 3)`
+      at `+0x394` and committing pose through `0x4C6404`, `0x4C650C`,
+      `0x4C5DB0`, `0x4C6610`, `0x4C6684`, `0x4A8458`, `0x4CC544`,
+      `0x4CC55C`, `0x4C52BC`, `0x4C63DC`, `0x4C6324`, `0x4E1B78` and
+      `0x4E1BD0`).
+    - [mission.c](../src/hook/mission.c) implements the eleven 177b
+      demolition and mesh-shatter routines: `vec3_jitter_rand`
+      (`0x427C28`, writing `base[i] ± (rand() / range)` quotient via
+      `0x4C65D9` into `0x647910` and preserving zero-range components),
+      `particle_spawn_vel` (`0x431E0C`, spawning through `0x431EC8` and
+      storing velocity at `+0x1C..+0x24`), `collapse_marker_trigger`
+      (`0x433E68`, copying 12 bytes to `[0x64AC2C] + 0xEC` and calling
+      `0x49DE00(0xC0A, 0, 1)`), `world_switch_set_state` (`0x49DE00`,
+      mapping IDs `0x67`, `0xC08`, `0xC09`, `0xBBA`, `0xC0A`, `0xBE1`,
+      `0x1B89` and `0x1B58` through `0xF8528C` into `0x4DF1CC`),
+      `anim_node_set_frame` (`0x4DF1CC`, testing unsigned
+      `frame < node[6]` and `node[0] == 9`, setting `node[7]` and
+      calling `0x4DF204` when `node[7] == node[9]`),
+      `shatter_collect_tris` (`0x4DF6CC`, clearing `0x12D6A1C..24`,
+      setting `0x12D6A4C`/`0x12D6A50` and `0x52D210 = i32[0x52D214]`,
+      calling `0x4CC630` with `i32[0x12D6A54]`, `0x4DDB1C` and
+      `0x4E5960`), `shatter_spawn` (`0x4E4B08`, writing `[0x12D7780]`
+      subtracting `node+4..C` when `node[0] == 4`, zeroing
+      `[0x12D777C]+0x18..20`, allocating one of four `0x2B0`-byte slots
+      at `0x12D7784`, seeding eight velocities via `0x4C65D9` and
+      calling `0x4DF6CC`/`0x4C5DB0`), `shatter_record_parts`
+      (`0x4E5960`, transforming up to 16 `0x20`-byte entries from
+      `0x12BA6D8` by `0x12C23D8` via `0x4C6610` into
+      `[0x12D8244] + 0x170`), `blow_tower_tick` (`0x426C94`, stepping
+      `0x648294`, clamping pre-decrement `old_prob < 2` to `2`, calling
+      `0x433E68`/`0x431E0C`/`0x427C28`/`0x431EC8`/`0x4E4B08`/`0x4AE6B4`
+      and zeroing `0x6482A4..AC` before the final blast sounds),
+      `structure_collapse_reset` (`0x4270C4`, resetting `0x6482B0..B6`,
+      binding `part_id - 0x1B76` across `0x6482B8..E0` while preserving
+      the unconditional clear of `0x6482BC` at `0x42713B`, and resetting
+      `0x6482E4..0x648398`) and `structure_collapse_tick` (`0x427324`,
+      stepping the nine parts at `0x6482C0..E0` via `0x4C5DB0`/
+      `0x4C650C`, decrementing `0x6482B4` by `0x4CC53C` clamping
+      post-decrement `< 2` to `2`, spawning blasts via `0x427C28`/
+      `0x431EC8`/`0x431E0C`/`0x4AE6B4` and finishing with
+      `0x49DE00(0x1B89, 0, 2)` and `0x4270C4(0, 0)`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 36 entries
+      (preserving x87 `st(0)` on `0x4CC52C` and `0x4CC534`) and a
+      tail-jump thunk (`ret 8`) for `world_raycast` (`0x4C8F38`).
+      [Angles](../src/hook/test_angles.c) and
+      [mission](../src/hook/test_mission.c) offline tests cover all 37
+      entries. [Native comparisons](handoff.md#batch-177-comparisons)
+      matched all 296 cases (8 per entry) on both Mik01 walks, with 29
+      entries reached live during mission play, 873 total hooks
+      installed and unresolved mission-active targets unchanged at 1
+      (`0x433F70`).
+178. **Units/AI tick and squad management (21 functions: `0x4117E8`,
+     `0x411808`, `0x4119C4`, `0x411B7C`, `0x411E78`, `0x41230C`,
+     `0x4124DC`, `0x412760`, `0x413FE0`, `0x4334B0`, `0x4335E4`,
+     `0x436738`, `0x436754`, `0x453464`, `0x454A34`, `0x4824B0`,
+     `0x4824F8`, `0x48250C`, `0x4843A8`, `0x485E2C`, `0x4860C4`)** —
+     replaces the `0x411E78` units/AI sub-tick beneath `0x433F70` and
+     all 20 of its unhooked sub-routines (plus four `<5B` trivial
+     inlines: `0x4548C4` no-op, `0x482550` `actor+0x18=side`,
+     `0x4824F4` `actor+0x30`, `0x48257C` `actor+0x24`), with zero
+     relocation hazards, zero IAT dependencies and zero new active
+     unresolved targets.
+    - [mission.c](../src/hook/mission.c) implements the 13 core
+      accessors, formation helpers, actor setters and trigger helpers:
+      `unit_count_get` (`0x4117E8`, returning `i32[0x530010]`),
+      `actor_list_count` (`0x436738`, returning `i32[0x64B5E8]`),
+      `actor_list_base` (`0x436754`, returning `0x64B1DC`),
+      `actor_bind_node` (`0x4824B0`, setting `u8[+0x08] = 1` and
+      `u32[+0x04] = node`), `actor_set_pos` (`0x4824F8`, copying 3
+      dwords into `+0x24..+0x2C`), `actor_set_angles` (`0x48250C`,
+      copying 3 words into `+0x30..+0x34`), `nav_point_get` (`0x4843A8`,
+      returning `0xA01AC0 + idx * 24`), `live_unit_attach_visual`
+      (`0x453464`, calling `0x4824B0` on `[0x71B878 + idx * 4]`,
+      setting `+0x10 = 1`, storing `idx + 1` at `vis+0x15C`, returning
+      `1`), `live_unit_arrived` (`0x454A34`, validating
+      `0 <= idx <= i32[0x71BC60]`, calling actor `vtable+0x04`,
+      returning `AL = 1` when `+0x46 != 0` or `0x4C68B8 <= rad` and
+      latching `+0x46 = 1`), `formation_offset_local` (`0x4334B0`,
+      dispatching `0..7` via `0x433490`, zeroing for `rank == 0` or
+      default, and indexing the 9-pair DGROUP tables `0x527B80` and
+      `0x527BC8` for formations `6`/`7`), `formation_offset_world`
+      (`0x4335E4`, `ret 4`, calling `0x4334B0` into a stack temporary
+      and transforming by `mat` via `0x4C6684`), `trigger_event_fire`
+      (`0x485E2C`, scanning `u32[0xA026EC]` triggers at `0xA026F0` via
+      `0x485B98`, executing matching `u32[0xA02AD8]` actions at
+      `0xA02ADC` via `0x484F30`, calling `0x41427C` and setting
+      `+0x10 = 1` on kind-5 oneshots) and `mission_unit_find`
+      (`0x4860C4`, comparing `mis_id` to `i16[0xA026D2]` for
+      `*out_is_player` and scanning `0x4117E8`/`0x4117F0` for
+      `s8[+0x20] == mis_id` else `-1`).
+    - [mission.c](../src/hook/mission.c) implements the 8 squad AI and
+      LOD routines: `squad_waypoint_tick` (`0x411808`, skipping
+      `+0xA5 != 0`, testing materialized members via `0x454A34` or
+      unmaterialized distance via `0x4C68B8` against `0x4843A8` radius
+      `+0x0C`, calling `0x4843D4` and firing `0x485E2C` kind `1` with
+      `s8[+0x20]`, code `4` and `nav_id`, advancing/wrapping `+0x98`,
+      and resetting live `+0x46 = 0` / `+0x169 = 1` via `0x453450`
+      twice on wrap), `squad_abstract_combat` (`0x4119C4`, resolving
+      target `0x436740(i16[+0xDC])`, skipping when target kind `!= 2`,
+      dead via `vtable+0x04` while clearing `+0xDA`, both materialized,
+      or Manhattan distance to target squad `+0x48..50 > 0x3E80`,
+      rolling `0x4C65D9` `&7 == 0`, `&3` hit type and `%5 + 1` damage
+      into `vtable+0x08` (`ret 4`, 5th arg `NULL`), and setting
+      `+0xE4 = (rand() & 0xFF) + 0xB4`), `squad_abstract_move`
+      (`0x4124DC`, stepping `+0x48..50` using
+      `min(|dx|,|dy|)/2 + max(|dx|,|dy|) + |dz|/4` clamped `>= 1` at
+      speed `dt << 7` for flying models `0x1394`/`0x410`/`0x424`/
+      `0x13A4`/`0x4B0`/`0x514` else `(dt << 5) / 2`),
+      `squad_unmaterialized_order_tick` (`0x411B7C`, switching on
+      `u8[+0xAC + oidx*16]` via `0x411B50` across orders `0..10` with
+      `6`/`8`/`9`/`10` no-op, moving via `0x4124DC` toward `0x4843A8`,
+      player `+0x24` from `0x472714`, or squad `+0x48` via `0x4860C4`,
+      invoking `0x4119C4`, or dematerializing and clearing `+0x40` on
+      order `7`), `squad_materialize` (`0x41230C`, building squad
+      matrix via `0x4C5DB0`, resolving parent via `0x4CCB58`,
+      allocating up to `s8[+0x39]` free slots in `0x533AD4[48]` with
+      early return on exhaustion, attaching `0x533A14[slot]` via
+      `0x453464`, positioning alive members via `0x4335E4`/`0x4824F8`/
+      `0x48250C`, inline `0x482550` and `vtable+0x14`, and setting
+      `+0x3F = 1`, `+0x42 = 0x5A`), `units_lod_materialize`
+      (`0x412760`, decrementing `+0x42` by `(int16_t)dt`, scoring
+      nearest focus `|dx| + |dy| + (|dz| >> 2)` with `>> 2`/`<< 2`
+      hysteresis while `+0x42 > 0` and `>= 0x2000000` inactive penalty,
+      keeping closest 9, dematerializing evicted squads via `0x453490`
+      and freeing `0x533AD4[48]`, and materializing selected active
+      squads via `0x41230C`), `squad_acquire_target` (`0x413FE0`,
+      scanning `0x436738`/`0x436754` for alive opposing-side actors,
+      scoring `u16[+0x12] - max(1, (mx + (mn>>1) + (az>>2)) / 32)` plus
+      `+0x14` current-target hysteresis and `+0xC8` order-3 squad
+      bonus with signed 16-bit comparison, updating `+0xDA/+0xDC/+0xDE`
+      and `+0xA4`) and `units_update_tick` (`0x411E78`, reading
+      `0x4CC53C`, running `0x412760`, then iterating `[0x530010]`
+      squads for target acquisition `0x413FE0`, materialized
+      `vtable+0x28`/`+0x04` live recount and leader sync, `0x4119C4`/
+      order-7 dematerialize or unmaterialized `0x411B7C`, alive
+      centroid sync `+0x54..5C` via `0x453450`, player squad sync
+      (`+0xA5`) from `0x47271C(0)` and `0x4843D4`, and `0x411808`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 20 entries
+      and a tail-jump thunk (`ret 4`) for `formation_offset_world`
+      (`0x4335E4`). [Mission](../src/hook/test_mission.c) offline tests
+      cover all 21 entries.
+      [Native comparisons](handoff.md#batch-178-comparisons) matched
+      all 168 cases (8 per entry) on both Mik01 walks, with all 21
+      entries reached live during mission play, 894 total hooks
+      installed, observed unresolved targets dropping from 144 to 143
+      (`0x4335E4` promoted to installed) and unresolved mission-active
+      targets unchanged at 1 (`0x433F70`).
+179. **Projectile and environment pool tick (29 functions: `0x416F0C`,
+     `0x41E59C`, `0x426AFC`, `0x431734`, `0x431E54`, `0x433698`,
+     `0x433874`, `0x437F04`, `0x438070`, `0x45161C`, `0x451624`,
+     `0x451760`, `0x451770`, `0x451A80`, `0x477AA0`, `0x48FEE0`,
+     `0x48FF48`, `0x4A8B58`, `0x4A8C4C`, `0x4A8D28`, `0x4A9888`,
+     `0x4AB374`, `0x4B2920`, `0x4C5140`, `0x4DFB18`, `0x4EAFF0`,
+     `0x4EB8EC`, `0x4EBA08`, `0x4EBFB4`)** — replaces the `0x4A9888`
+     projectile and environment pool sub-tick beneath `0x433F70` and 28
+     Mik01-active sub-routines (`15,259B` total), with zero relocation
+     hazards, zero IAT dependencies and zero new active unresolved
+     targets (the cluster-burst callback `0x4AD57C` stays guarded and
+     was never invoked on Mik01).
+    - [mission.c](../src/hook/mission.c) implements the 14 pool, mover,
+      burn and lifecycle routines: `trail_ribbon_tick` (`0x416F0C`,
+      advancing ribbon rings in `0xF8846C[24]` stride `0x7C`),
+      `proj_linear_step` (`0x41E59C`, `ret 8`, stepping projectile
+      position in double precision `pos + v*dt` with optional gravity
+      subtraction on `vz`), `ballistic_slot_free` (`0x45161C`),
+      `ballistic_mover_tick` (`0x451624`, stepping `0xF8900C[48]`
+      stride `0x14`), `homing_slot_free` (`0x451760`),
+      `homing_steer_angles` (`0x451770`, `ret 4`, steering yaw/pitch
+      toward target), `homing_mover_tick` (`0x451A80`, stepping
+      `0xF87E0C[24]` stride `0x3C`, preserving the original x87
+      ramp-down check), `swarm_slot_free` (`0x48FEE0`),
+      `swarm_mover_tick` (`0x48FF48`, stepping `0xF8969C[20]` stride
+      `0x20`), `burn_slot_step` (`0x433698`, `ret 4`, stepping one
+      `0x64A60C[16]` slot stride `0x20`), `burn_pool_tick` (`0x433874`,
+      `ret 4`, iterating all 16 burn slots and dispatching `0x433698`),
+      `proj_free` (`0x4A8B58`, clearing slot state, stopping looping
+      sound via `0x4AE940`, and releasing visual `+0x41`, mover `+0x43`
+      and trail `+0x42` attachments via jump tables
+      `0x4A8B24`/`0x4A8B34`/`0x4A8B48`, including `<5B` inlines
+      `0x4172FC` and `0x438300`), `proj_loop_sound_id` (`0x4B2920`,
+      mapping projectile type through jump table `0x4B2878`) and
+      `proj_env_pool_tick` (`0x4A9888`, `ret 4`, ticking trails,
+      ballistic/homing/swarm movers, lightning sweep `0x4385C4`, 90
+      projectile slots in `0xF85454` stride `0x44`, light updates and
+      `0x4E71CC` cleanup in `0xF87484`, and burn pool `0x433874`).
+    - [mission.c](../src/hook/mission.c) implements the 15 collision,
+      raycast, terrain, detonation and splash routines:
+      `vec3_normalize_q12` (`0x4C5140`, scaling a 3D vector to Q12 unit
+      length), `voxel_grid_cell_empty` (`0x4DFB18`, checking voxel cell
+      occupancy in `0x12D6C44..0x12D6C70`), `collide_push_vec`
+      (`0x431734`, computing push-out vector from collision hit),
+      `part_collide_world` (`0x4EAFF0`, `ret 4`, culling probe points
+      via `0x4DFB18`, colliding `current_node` `0x4CC834` gated by
+      `test_terrain` and `render_part_head` `0x4CC82C` via `0x4E82E4`,
+      testing plane/sphere boundaries in `0x1353758`, and dispatching
+      queued `node_command` `0x4DF204` types 7/8), `world_cell_ray`
+      (`0x4EB8EC`, setting ray mode `0x1353748=1`, calling `0x4E82E4`
+      on `current_node` `0x4CC834` and copying the first hit
+      `oid`/`sid`/point to `out`), `world_ray_segment` (`0x4EBA08`,
+      populating the scratch probe part at `0x135379C` — midpoint
+      `0x1353888` and probes `0x1353894..` — and passing caller `out`
+      to `0x4EB8EC`), `terrain_height_at` (`0x4EBFB4`, 56B wrapper
+      saving previous XY/XYZ per `u8[q+0x25]`, copying `pos` and
+      tail-calling `0x4EBFEC` `world_ground_at`), `ground_height_query`
+      (`0x438070`, combining `0x4EBFB4`, `0x4EAFF0` and `0x431734` in
+      `0x657258`), `ballistic_ground_test` (`0x437F04`, combining
+      `0x4EBFB4` and vertical `world_raycast` `0x4C8F38` while updating
+      `0x657274`), `actor_segment_hit` (`0x477AA0`, `ret 8`, testing a
+      segment against actor bounds via `0x4C68B8` and `0x4C8FD0` with
+      the original `v = d1 - d0` projection sign), `proj_world_ray_hit`
+      (`0x4A8C4C`, wrapping `0x4EBA08` into `0xF85424`),
+      `proj_collide_step` (`0x4A8D28`, running `0x477AA0` plus actor
+      `vtable+0x0C`/`+0x08`, grapple and MP damage, `0x438070` ground
+      bounce/mine freeze, and `0x4A8C4C` world ray/Outball/destructible
+      `0x426674`/`0x426A04` handling), `explosion_particle_spawn`
+      (`0x431E54`, spawning explosion FX via `0x431EC8`),
+      `destructible_splash_loop` (`0x426AFC`, applying radial damage
+      across `0x647920` destructibles via `0x42649C`) and
+      `proj_detonate` (`0x4AB374`, dispatching detonation type through
+      jump table `0x4AB2DC` including `0x4AB4CF` `ecx=0x1A` and
+      `0x4AB7E9` `0x1D` fallthrough, triggering nukes, radial actor and
+      `0x426AFC` destructible splash damage, burn/napalm spawn, sound
+      and guarded `0x4AD57C` cluster burst).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 22 entries
+      and tail-jump thunks for the 7 stack-popping entries (`ret 4`:
+      `0x4A9888`, `0x451770`, `0x433874`, `0x433698`, `0x4EAFF0`;
+      `ret 8`: `0x41E59C`, `0x477AA0`).
+      [Mission](../src/hook/test_mission.c) offline tests cover all 29
+      entries. [Native comparisons](handoff.md#batch-179-comparisons)
+      matched all 232 cases (8 per entry) on both Mik01 walks, with 24
+      entries reached live during mission play (5 fixture-only), 923
+      total hooks installed and unresolved mission-active targets
+      unchanged at 1 (`0x433F70`).
+180. **Player helpers, HUD nav/auto-target, physics collision and keyboard readers** (35 hooks, `18,826B`, 180a 19 hooks `4,299B` + 180b 16 hooks `14,527B`):
+    - [mission.c](../src/hook/mission.c) implements the 19 Batch 180a
+      player-helper, HUD and auto-targeting routines:
+      `player_world_bounds_check` (`0x470EA4`, checking the six world
+      bounds at `w+0x3B8C..3BA0` with modes `w+0x3BA4..3BA9`,
+      preserving the North `(max_y << 5) + 1` clamp quirk, Bottom
+      `mode==2` `p+0x49` clamp, OOB warning edge messages
+      `0x747E7C`/`0x747FFC`/`0x747EFC` and guarded MP callbacks
+      `0x4569E4`/`0x456DAC`), `pickup_find_near` (`0x46E2B0`, scanning
+      `0x721158` stride `0x94` up to `i16[0x7210D0]` with the original
+      fixed `u8[0x7211E9]` check), `trigger_player_area_tick`
+      (`0x485EB8`, Chebyshev-testing `0xA026A2` nav areas in `0xA01AC0`
+      stride `0x18`, setting one-shot `0xA026BA[i]=1` for positive
+      radius and firing `0x485B98`/`0x484F30`/`0x41427C` across
+      `0xA026F0` and `0xA02ADC`), `player_hud_nav_markers` (`0x46E4D0`,
+      pushing active kind-3 nav markers from `w+0x24A0`/`w+0x3081` via
+      `0x43E598` and `0x441340`), `player_hud_trail_push` (`0x4412D0`,
+      shifting `hud+0x33AC+0x97C..0x988` and wrapping `+0x978` by
+      `0x80`), `hud_marker_init` (`0x43E598`, zeroing marker fields and
+      terminating `m+0x18`), `hud_marker_add` (`0x441340`, computing
+      `0x4C68B8` distance, range-gating with `0x420254(3)`, and
+      dispatching jump table `0x44132C[5]` to `0x43EBE4` for kinds
+      1–3 and guarded MP radar `0x410010`/`0x435EB0`/`0x4C8F38`/
+      `0x43F29C` for kind 5), `hud_compass_marker_push` (`0x43EBE4`,
+      maintaining 20-slot `c+0x14` stride `0x74`, farthest non-2/3
+      `c+0x934` and nearest kind-3 `c+0x936`), `player_aim_origin_set`
+      (`0x4392D0`, storing `{x,y,z,1}` at `0x6575D8..0x6575E4`),
+      `auto_target_scan` (`0x436554`, `ret 4`, scanning `0x64B1DC`
+      actors via `vtable+0x04`, `0x4C68B8`, `0x4C6610`, cone check and
+      `0x4C8F38` LOS, calling `0x44F1E0` on miss and returning `AL`),
+      `target_slot_clear` (`0x44F1E0`, zeroing `s+8`, `s+0x10`,
+      `s+0xC`), `target_validate` (`0x44F21C`, `ret 4`, leaving
+      inactive `s+8==0` slots untouched, checking `vtable+0x04`,
+      `scale+0.01` Chebyshev range, model `0x44C` `+0x1E0` Z offset and
+      `0x4C8F38` LOS), `reticle_state_set` (`0x4ADD90`, setting
+      green/red vertex colours in `0xF89BE8 + (idx << 6)`),
+      `target_box_update` (`0x4373B0`, writing `0x657130..0x657163`),
+      `target_box_clear` (`0x4373F4`, clearing `u8[0x657130]`),
+      `weapon_cooldown_tick` (`0x475808`, decrementing `w+0x10` or
+      advancing regen `w+0x18` capped at `interval-1` and ammo `w+0xE`
+      capped at `w+0xC`), `hud_ammo_format` (`0x441664`, formatting
+      signed base-10 integers in pure C into `hud+0x26F0+(slot-3)*0x204`
+      replacing Watcom CRT `0x4F3695`/`0x4F364B`),
+      `hud_player_pos_update` (`0x441520`, updating `hud+0x3D0C..3D14`,
+      `hud+0x24B0..24B8` and speed `hud+0x24C4` unless `-10000`), and
+      `burn_zone_check` (`0x433A14`, testing `0x64A60C[16]` stride
+      `0x20` burn zones via `0x4C68B8`).
+    - [mission.c](../src/hook/mission.c) implements the 16 Batch 180b
+      HUD-flag, input, keyboard, integrator, physics-collision,
+      point-query and posture-animation routines: `hud_flag_get`
+      (`0x4371F4`) and `hud_flag_set` (`0x4371EC`) on `u8[0x656DAC]`,
+      `input_action_read` (`0x4CDCF8`, routing `slot==0 && act==7` to
+      `0x505A1C` and caching keyboard/pointer/joystick bindings in
+      `0xFA273C`), `input_dev_any_pressed` (`0x505A1C`),
+      `input_any_move_pressed` (`0x4CDC6C`, calling `0x4F3BB0`,
+      `0x4E6354` and `0x4F37F0` unconditionally and ORing results),
+      `kbd_turn_read` (`0x42C314`), `kbd_walk_read` (`0x42CAE4`),
+      `kbd_pitch_read` (`0x42D094`) and `kbd_airborne_read`
+      (`0x42DD84`, updating `0x648898..9C` scratch and angular rates/
+      banking), `player_angles_integrate` (`0x42B9D4`) and
+      `player_pos_integrate` (`0x42BBCC`, clamping `frame_dt_sec`
+      `0x4CC52C` to `10.0`, scaling by `float32(dt/3)`, handling
+      underwater `>>1` and dead `approach_i32/16` without mutating
+      `p+0x70/74`), `player_physics_collide` (`0x42F8E0`, running
+      `0x4E32A0` trigger/water/acid/fog/`"anub05"`/lava/current/updraft/
+      switch/MP-base checks, `0x4EAFF0` sphere collision, item/debris
+      handling with DGROUP `0x527B74={0,0,32}`, pinch and wall-slide
+      resolution via `0x4315CC`/`0x431734`/`0x4C6404`, ground raycast
+      `0x4C8F38` + `0x4EBFB4`, landing snap/fall damage with the
+      original `hits[3].nz` glider pitch read, and glider crash),
+      `world_point_query` (`0x4E32A0`, iterative 200-slot DFS over
+      `*(0x12D7368)+0x160` using stack `*(0x52D28C)` and `0x12D736C`
+      through jump table `0x4E3268[14]` for node types `1..5,8,9,11..13`),
+      `world_query_scale_get` (`0x4DF86C`, reading `i32[0x52D218]`),
+      `player_slide_response` (`0x4315CC`, exact integer square-root,
+      `ny`/`h` zero-clamp to `1`, `0x4C52BC` `atan2` and `±0x400`
+      wall-slide yaw/speed attenuation), and `player_anim_posture_step`
+      (`0x416434`, full dead/alive state priority chain, `0x29`
+      `prev==0xA` -> `2` quirk, idle fidget jump table `0x416410[9]`
+      with both original `rand()` calls and gender voice IDs,
+      `0x414E88` transition start, and underwater speed halving).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for 33 entries
+      and custom register-saving `ret 4` thunks (preserving
+      `EBX/ECX/EDX/ESI/EDI/EBP` around `_win32`) for the two
+      stack-popping entries (`0x436554` and `0x44F21C`).
+      [Mission](../src/hook/test_mission.c) offline tests cover all 35
+      entries. [Native comparisons](handoff.md#batch-180-comparisons)
+      matched all 280 cases (8 per entry) on both Mik01 walks, with 28
+      entries reached live during mission play (7 fixture-only), 958
+      total hooks installed and zero new mission-active unresolved
+      targets (`0x433F70` on both walks plus pre-existing `0x452244`
+      from `mission.c:2763` three times on `player180-soft`).
+
+181. **Phase 2 closing batch: mission and player ticks, cheat dispatch
+    and unit stats** (`0x41EFD4` `action_cheat_dispatch`, `0x428980`
+    `player_body_control_tick`, `0x433F70` `mission_sim_tick`,
+    `0x452244` `unit_stats_init_by_type`, `0x46E974`
+    `player_local_actions_tick`, `0x47117C` `player_sim_tick`; 6 hooks,
+    `36,815B` inclusive).
+    - [mission.c](../src/hook/mission.c) implements all six closing
+      routines behind `ow_close181_globals` and `ow_close181_ops`
+      (`call_regs` via stack-neutral `ow_regs9_neutral`, `frame_dt_sec`,
+      `vcall08`, and `time_get_ms` reusing `game_load_text_tick()` with
+      zero new Win32 IATs):
+      - `unit_stats_init_by_type` (`0x452244`, stolen 9B): writes HP
+        (`+0x20`/`+0x22`), armor (`+0xC8`) and class/dispatch code
+        (`+0x148`) on `[0x71B878 + slot*4]` for all 36 unit type IDs
+        (`0x64..0x13C4`), leaving unknown IDs untouched.
+      - `action_cheat_dispatch` (`0x41EFD4`, stolen 5B): entry gate on
+        `0x4D94F8()==0 && [0x527B34]==0`, plays `snd_req=0x68` via
+        `0x4AE6B4`, caches `0x472714` in `0x647524`, locates the local
+        player (`+0x10!=0 && +0x00==0`), writes SP gate `0x455578` to
+        `F[0]`, dispatches all 33 cheat/debug actions (`0..32`) with
+        exact SP/MP/MP-host gates, call order (Case 14 `0x4740E4`
+        before `0x473988`/`0x47399C`; Case 16 pre-flip HUD + `F[16]=0`;
+        Case 28 `F[61..65]` clear + `0x4DC1B0`/`0x4DC328`; Case 30
+        `BIGBROTHER` distinct DGROUP ON/OFF strings `0x520A00..0x520AC6`
+        with `Hangman`/`Thrasher`/`Kirk`; Case 32 `0x7BA` on both
+        edges), and returns `0x4D94F8()`.
+      - `player_body_control_tick` (`0x428980`, stolen 5B): local action
+        polling (`0x26 -> body[0x46]`, `0x27 -> body[0x45]`) or reading
+        pre-populated remote `body` fields directly, walking/swimming/
+        jetpack/glider acceleration, pitch/turn/roll/strafe/stall recovery (preserving
+        the pitch mouse `9C - 9B` branch, dead remote glider flip, and
+        16-bit `cwde` stores), fall damage (`0x472728` `ret 12` /
+        `vcall08` `ret 4`), landing thud (`0x49`), flashlight (`0x56`),
+        sex-change key (`0x65`), bitwise underwater bubble check
+        `((int8_t)body[7] & ((rand()&7)==0)) != 0` spawning via
+        `0x431E0C`, shadow/CTF/thruster attachments, and integration
+        (`0x42B9D4`/`0x42BBCC`/`0x42F8E0`/`0x416434`).
+      - `player_local_actions_tick` (`0x46E974`, stolen 5B): shield and
+        cloak `<=0x12C` countdown warnings, weapon/satchel cycling
+        (`0x32..0x39`/`0x6F`), squad order menu (`0x5B`), aim & two-pass
+        target lock separated by `0x474CC0`, target box projection and
+        reticle update, quick-fire (`0x3A..0x3F`) and weapon/satchel
+        firing (`0x475418` `ret 8`, `0x475628` `ret 4`, `0x46720C`
+        `ret 4`), burn hazard (SP `vcall08` / MP `0x472728` `ret 12`),
+        death timers (`0x4612`/`0x4614`/`0x4610`, preserving `post==0x11`
+        double `rand()`), and the nine looping audio channels.
+      - `player_sim_tick` (`0x47117C`, stolen 5B): clamps `60/fps` via
+        `0x4CC544`, iterates all 8 player slots (`0x72365C`, stride
+        `0x48E4`), computes suit + glider (`+0x15E`) sensor signature
+        and double-`0x4CC53C` decay, drives MP respawn (`timeGetTime`
+        `>0x7D0`, `0x4732C0` `ret 4`), `p+0x290==0x18` gender frame
+        sound, skeleton init/step (`0x414D68`/`0x41580C`), wing fold,
+        pickup collection (`0x473B9C` reading `i16[pk+0x14]` vs
+        `0x46E13C` reading `i32[pk+0x14]`), remote `0x47247C` (`ret 4`),
+        bounds check (`0x470EA4`), and burn/HP clamp.
+      - `mission_sim_tick` (`0x433F70`, stolen 5B): per-frame cascade
+        (`0x46E01C`, `0x4A9888` float `ret 4`, `0x438B88`, `0x4235A0`,
+        `0x427D84`), camera/HUD/glider/MP-chat hotkeys (`0x49..0x4F`,
+        `0x58`, `0x63`, `0x64`, `0x30`, `0x55`, `0x57`), MP time/score/
+        LMS rules (preserving mode-4 `0x436E08` return discard and
+        5-arg `__cdecl` `0x4D9BB4` for `0x71F`), `0x47117C` + `0x4843FC`
+        + `0x411E78(p0+0x24, 1)`, `0x4E1AF8` with `{body+0x364,
+        body+0x368, 0}`, first/third/spectator/weaponcam cameras, and
+        the spatial audio listener tail (`0x4B5F08`..`0x4A2AEC`).
+    - [Thunks](../src/hook/thunks.asm) use `reg_thunk` for all six
+      entries (all `ret 0`), with stack-arg outbound calls routed
+      through `ow_regs9_neutral`. [Mission](../src/hook/test_mission.c)
+      offline tests cover all six routines (all 19 Watcom suites pass
+      with zero warnings). [Native comparisons](handoff.md#batch-181-comparisons)
+      matched all 120 live original-vs-replacement cases (`48` for
+      `0x41EFD4`, `40` for `0x452244`, `8` each for the four ticks) on
+      both Mik01 walks (`bad=0 diff=0`), with five entries active live
+      outside fixtures (`0x41EFD4` fixture-only), 964 total hooks
+      installed, and **0 unresolved targets during mission play**.

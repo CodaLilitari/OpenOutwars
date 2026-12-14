@@ -4414,3 +4414,126 @@ void ow_main_menu_event_handler(int32_t arg0,
                       st, 4);
     }
 }
+
+/* Batch 171: control_pictures_dtor (0x490A90), textbox_dtor (0x4A31D8),
+ * listbox_scrollbar_setup (0x44A708), and listview_scrollbar_setup
+ * (0x44DF2C). */
+
+/* 0x490AA4 and 0x4A3205 reload both the slot and the vtable after
+ * +8. The separate textbox picture passes the ownership word in EDX.
+ * The four common slots pass the vtable address instead. */
+static uint32_t spt_drop_picture(uint8_t *slot, uint32_t owner,
+                                 int separate, const ow_control_dtor_ops *ops)
+{
+    uint32_t picture = spt_rd32(slot, 0);
+    uint32_t vt, fn;
+    uint64_t r;
+    if (!picture || !owner)
+        return picture;
+    vt = spt_rd32((const uint8_t *)(uintptr_t)picture, 0x34);
+    fn = spt_rd32((const uint8_t *)(uintptr_t)vt, 8);
+    r = ops->call_pointer(fn, picture, separate ? owner : vt);
+    picture = spt_rd32(slot, 0);
+    if (picture) {
+        vt = spt_rd32((const uint8_t *)(uintptr_t)picture, 0x34);
+        fn = spt_rd32((const uint8_t *)(uintptr_t)vt, 0);
+        r = ops->call_pointer(fn, picture, 2);
+    }
+    return (uint32_t)(r >> 32);
+}
+
+/* 0x490A90. A skipped last slot leaves its pointer in EDX. */
+uint64_t ow_control_pictures_dtor(uint8_t *pictures,
+                                  const ow_control_dtor_ops *ops)
+{
+    uint32_t edx = 0;
+    size_t at;
+    for (at = 0; at < 0x10; at += 4)
+        edx = spt_drop_picture(pictures + at, spt_rd32(pictures, at + 0x10),
+                               0, ops);
+    return ((uint64_t)edx << 32) | (uint32_t)(uintptr_t)pictures;
+}
+
+/* 0x4A31D8. Array destruction takes priority over the scalar delete.
+ * The outer return value is always the original record address. */
+uint64_t ow_textbox_dtor(uint8_t *record, uint32_t flags,
+                         uint32_t textbox_vtable, uint32_t array_type,
+                         const ow_control_dtor_ops *ops)
+{
+    uint32_t base = (uint32_t)(uintptr_t)record;
+    uint64_t r;
+    if (flags & 4u) {
+        r = ops->call_regs(0x4D91F8u, base, array_type);
+        r = ops->call_regs(0x4D9218u, (uint32_t)r, (uint32_t)(r >> 32));
+    } else {
+        uint32_t owner = spt_rd32(record, 0x378);
+        spt_wr32(record, 0xD8, textbox_vtable);
+        if (owner)
+            (void)spt_drop_picture(record + 0x374, owner, 1, ops);
+        r = ow_control_pictures_dtor(record + 0x354, ops);
+        if (flags & 2u)
+            r = ops->call_regs(0x4D9220u, base, (uint32_t)(r >> 32));
+    }
+    return (r & ((uint64_t)0xFFFFFFFFu << 32)) | base;
+}
+
+static uint8_t *spt_scrollbar_child_setup(uint8_t *record,
+                                          size_t child_off,
+                                          size_t top_off,
+                                          size_t right_off,
+                                          const ow_spt_ctor_ops *ops)
+{
+    ow_cb_args a;
+    uint8_t *child;
+    uint32_t x, y, w, h;
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)spt_rd32(record, child_off);
+    a.edx = 1;
+    (void)ops->call_regs(0x48AD24u, &a);
+
+    child = (uint8_t *)(uintptr_t)spt_rd32(record, child_off);
+    x = spt_rd32(record, right_off) - spt_rd32(child, 0x244);
+    y = spt_rd32(record, top_off);
+    spt_wr32(child, 8, x);
+    spt_wr32(child, 0xC, y);
+
+    child = (uint8_t *)(uintptr_t)spt_rd32(record, child_off);
+    h = spt_rd32(record, 0x14);
+    w = spt_rd32(child, 0x244);
+    spt_wr32(child, 0x14, h);
+    spt_wr32(child, 0x10, w);
+
+    child = (uint8_t *)(uintptr_t)spt_rd32(record, child_off);
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)child;
+    a.edx = (int32_t)x;
+    a.ebx = (int32_t)y;
+    a.ecx = (int32_t)spt_rd32(child, 0x244);
+    a.stack[0] = (int32_t)spt_rd32(record, 0x14);
+    (void)ops->call_regs(0x490DB0u, &a);
+
+    child = (uint8_t *)(uintptr_t)spt_rd32(record, child_off);
+    spt_wr32(child, 0, spt_rd32(record, 0));
+
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)spt_rd32(record, child_off);
+    (void)ops->call_regs(0x48AB40u, &a);
+
+    child = (uint8_t *)(uintptr_t)spt_rd32(record, child_off);
+    spt_wr32(child, 0x230, 1u);
+    return child;
+}
+
+/* listbox_scrollbar_setup (0x44A708). */
+uint8_t *ow_listbox_scrollbar_setup(uint8_t *record,
+                                    const ow_spt_ctor_ops *ops)
+{
+    return spt_scrollbar_child_setup(record, 0x142A8u, 0x14224u, 0x14228u, ops);
+}
+
+/* listview_scrollbar_setup (0x44DF2C). */
+uint8_t *ow_listview_scrollbar_setup(uint8_t *record,
+                                     const ow_spt_ctor_ops *ops)
+{
+    return spt_scrollbar_child_setup(record, 0xC4464u, 0xC43F0u, 0xC43F4u, ops);
+}

@@ -400,3 +400,34 @@ int32_t ow_file_set_buffer(int32_t buffer, int32_t size,
     *g->buffer_slot = buffer;
     return buffer;
 }
+
+/* Batch 172: file_size (0x4CE674). */
+uint32_t ow_file_size(const char *path, void *const *ff_current,
+                      const int32_t *ff_flag, const ow_file_size_ops *ops)
+{
+    ow_cb_args a;
+    uint32_t size = 0;
+    int32_t handle;
+    void *cur;
+
+    memset(&a, 0, sizeof a);
+    a.eax = (int32_t)(uintptr_t)path;
+    a.edx = (int32_t)(uintptr_t)&size;
+    a.ebx = 0;
+    a.ecx = 1;
+    a.stack[0] = 0;
+    handle = ops->call_regs(0x4CE158u, &a);
+    if (handle == -1)
+        return 0u;
+
+    cur = *ff_current;
+    if (cur != NULL && *ff_flag == 1) {
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)cur;
+        a.edx = handle;
+        (void)ops->call_regs(0x4CD6CCu, &a);
+    } else {
+        ops->close_handle((uintptr_t)(uint32_t)handle);
+    }
+    return size;
+}

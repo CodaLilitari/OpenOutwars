@@ -145,3 +145,37 @@ int32_t ow_sin_4c51c4(const int32_t *table, int32_t angle)
         return -table[a - 0x800];
     return -table[0xFFF - a];
 }
+
+/* cos_4c5230 (0x4C5230): cosine only, raw quadrant folds matching the game
+ * (including a == 0x1000 -> table[0x400] for negative multiples of 4096). */
+int32_t ow_cos_4c5230(const int32_t *table, int32_t angle)
+{
+    int32_t a;
+    if (angle < 0)
+        a = 0x1000 - (int32_t)((0u - (uint32_t)angle) & 0xFFFu);
+    else
+        a = (int32_t)((uint32_t)angle & 0xFFFu);
+    if (a < 0x400)
+        return table[0x3FF - a];
+    if (a < 0x800)
+        return -table[a - 0x400];
+    if (a < 0xC00)
+        return -table[0xBFF - a];
+    return table[a - 0xC00];
+}
+
+/* fps_get_4cc524 (0x4CC524): mov eax, [0x52CECC]. */
+int32_t ow_fps_get_4cc524(const int32_t *fps)
+{
+    return *fps;
+}
+
+float ow_frame_dt_sec(const float *dt_sec_f8ffe8)
+{
+    return *dt_sec_f8ffe8;
+}
+
+float ow_frame_dt_scaled_sec(const float *dt_scaled_f8ffec)
+{
+    return *dt_scaled_f8ffec;
+}
