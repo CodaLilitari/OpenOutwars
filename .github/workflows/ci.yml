@@ -44,6 +44,7 @@ jobs:
             libpng-dev libvorbis-dev libcurl4-openssl-dev libssl-dev \
             libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libx11-dev \
             libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libdrm-dev libgbm-dev libudev-dev \
             libwayland-dev libxkbcommon-dev libdbus-1-dev \
             mesa-utils libgl1-mesa-dri \
             glslc libvulkan1 mesa-vulkan-drivers
