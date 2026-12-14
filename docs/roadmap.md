@@ -46,80 +46,61 @@ Each subsystem now lives behind a portable **SDL3** platform layer in collision-
 - **Files (`src/vfs/`):** case-insensitive lookup (`\` ↔ `/`, path-traversal rejection, read-only base + writable overlay) and `.ff` archive reader (`OW_VFS=casefold`), verified read-only against the GOG install and live inside `outwars.exe`.
 - **Current boundary before Phase 4:** inside the hooked 1998 binary, Phase 3 mirrors live 3D rendering offscreen alongside `ddraw.dll` (supporting headless PNG capture and parity testing); full standalone window ownership, 64-bit native executables, and WebAssembly/WebGL 2 browser builds belong to Phase 4.
 
-## Phase 4: standalone, on every platform
+## Phase 4: standalone, on every platform (complete)
 
-Once everything is replaced, build a 64-bit executable that needs only the original game data, as OpenJKDF2 does. Supporting several platforms is a goal from the start, not a late port:
+The 64-bit C11 standalone executable (`openoutwars`), JSON-RPC 2.0 / MCP stdio server (`openoutwars-mcp`), Emscripten WebAssembly + WebGL 2 browser build (`web/`), and multi-platform CI workflow (`.github/workflows/ci.yml`) now run directly from your own Outwars game data with **no `outwars.exe` required** ([phase4.md](phase4.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md)):
 
-- **Targets:** Windows, Linux and macOS, on x64 and arm64, Apple Silicon included. All of them are little-endian, like the file formats, so the readers need no byte swapping.
-- **CI:** once the standalone build exists, build every target on every push so that no platform rots.
-- **Browser play, similar to jkweb:**
-  - **Build:** a WebAssembly build of the same code, drawing through WebGL 2.
-  - **Game data:** read from the player's own copy, which stays on their machine. We never host or bundle game data.
-  - **Main loop:** it has to hand control back to the browser every frame, so reimplemented code avoids blocking loops from the start.
-  - **Multiplayer:** the modern transport only.
+- **Targets & CI:** `.github/workflows/ci.yml` defines a 6-job CI matrix covering Linux (`x64`/`arm64`, GCC & Clang), Windows (`x64`/`arm64`, MSVC), macOS (`arm64`/`x64`), WebAssembly + WebGL 2 (Emscripten + Node 22), the Rust modding-tools workspace & Dropzone lobby (`RUSTFLAGS="-D warnings"`), and Python `tools/tests`. Verified locally across Linux x64 GCC 15 (`13/13` CTests), Linux x64 Clang 21 (`13/13` CTests), Windows x64 PE32+ via MinGW-w64 POSIX (`120` sim + `152` MCP checks + native Windows `openoutwars.exe --headless`), and Emscripten WASM + WebGL 2 (`Node v22`), with bit-identical simulation hashes on GOG (`Mik01`, `Rag01`, `Anub03`) and community fan missions (`abyss.mis`, `anub1-sml.mis`).
+- **Browser play (`src/wasm/`, `web/`):** Emscripten WebAssembly + WebGL 2 build (`openoutwars.js` + `openoutwars.wasm`) reusing `ow_gl3_backend.c`'s ES 3.0 shader path, non-blocking single-frame `ow_game_step` loop (`emscripten_set_main_loop`), zero bundled game data (mounts the player's local install directory into MEMFS), and browser `RTCPeerConnection` + dual `RTCDataChannel` (`ow-rel` / `ow-unrel`) WebRTC transport speaking the exact same 12-byte wire frame and HTTP signalling protocol as desktop `ow_net_webrtc.cpp` and `ow-lobby`.
 - **Later, if wanted:** further targets, the way OpenJKDF2 has added them over time.
 
-## Modding tools
+## Modding tools (complete)
 
-The only Outwars modding tool ever released is SingleTrac's own Mission Builder. Every tool we build has two front doors: a GUI for people and a headless interface for agents, over the same operations. Andrei's rule is agentic hooks in everything. The pattern comes from two of our other projects: [RED](https://github.com/CodaLilitari/RED), our Sith level editor, whose Qt editor, `red-agent` CLI and `red-mcp` server share one editing core, and our [Blender-Sith fork](https://github.com/CodaLilitari/blender-sith).
+The only Outwars modding tool ever released is SingleTrac's own Mission Builder. Every tool we built has two front doors: a GUI for people and a headless CLI / MCP server for agents, over the same operations. The pattern follows [RED](https://github.com/CodaLilitari/RED) and our [Blender-Sith fork](https://github.com/CodaLilitari/blender-sith). Full build, CLI, MCP, and schema documentation lives in [docs/modding-tools.md](modding-tools.md) and [skills/owedit/SKILL.md](../skills/owedit/SKILL.md).
 
-### The shared pattern
+### The shared pattern (implemented)
 
-- **One operation registry.** Every change is a named operation with a JSON Schema (Draft 2020-12): place a unit, move a pickup, add a trigger, set the fog. The GUI, the command-line tool and the MCP server all call the same operations, so anything a person can do, an agent can do, and the other way round.
-- **Inspect, plan, apply.** An agent reads the mission, sends a patch of 1 to 1000 operations, gets a preview of what would change, and applies the patch whole or not at all. The tool prints its own schemas.
-- **Checks before writing.** Output goes to a new file; the original is never overwritten. Before anything is written, the result must rebuild byte for byte, stay within the game's limits (50 triggers, 64 pickups, 100 nav points and so on), keep its references valid (actions to triggers, units to the header's unit list), and name only files that exist in the player's install.
-- **Review.** In the GUI, a patch an agent proposes shows as a before-and-after view, on the map and in the lists, for a person to accept or reject.
-- **Receipts.** Headless runs report what they read and wrote, with hashes.
-- **Agent skills.** Each tool ships short guides that tell an agent what to run at each step, as RED and Blender-Sith do.
-- **One format crate.** `owformats`, a Rust crate ported from the readers in `tools/`, reads and writes every decoded format. The editor and its command-line tool and MCP server link it directly, and Python code, the Blender tools included, uses it as a Python module built with PyO3. Each format is written once. The Python tools stay as the reference: the crate must rebuild every shipped and fan-made file byte for byte, as they do.
+- **One operation registry (`crates/owedit-core`):** 21 named `MissionOp` variants deriving `serde` and `schemars` (JSON Schema Draft 2020-12), compiled exhaustively across `owedit`, `owedit-agent`, and `owedit-mcp`.
+- **Inspect, plan, apply:** atomic transactions of 1 to 1,000 operations applied to a clone with before-and-after diffs (`MissionDiff`), overwrite refusal on source paths (including relative/non-existent `..` paths, symlinks, and Unix hardlinks), engine limit checks (`<= 50` triggers, `<= 200` actions, `<= 1000` units/models, `<= 64` orders/unit, `<= 64` pickups, `<= 100` nav points, `<= 32` flags/counters, unit name `<= 31` chars), reference-integrity guards, optional `game_dir` asset cross-checks, byte-for-byte re-serialization verification, and SHA-256 read/write receipts.
+- **Review & skills:** `owedit` renders proposed agent patches visually as a before-and-after overlay on the 2D map and change lists with **Accept Patch** / **Reject Patch**. Agent guides ship in [skills/owedit/SKILL.md](../skills/owedit/SKILL.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md), and [skills/ow-lobby/SKILL.md](../skills/ow-lobby/SKILL.md).
+- **One Apache-2.0 format crate (`crates/owformats` + `crates/owformats-py`):** reads/writes `.MIS` (v1.8/v1.9), `.FF`, `.TPC`, `.MC`, `.MML`, `.GRY`, and `.CMP` (verified byte-for-byte against GOG & fan files) and reads/inspects/exports `.DPC` (bounds-checked, OBJ/MTL) and `.SPT`, exposed to Python 3.10–3.14 via a PyO3 `abi3-py310` wheel (`owformats-py`). The Python tools in `tools/` remain as the reference suite.
 
-### Mission editor
+### Mission editor (complete — [docs/modding-tools.md](modding-tools.md))
 
-A desktop application for Windows, Linux and macOS, modelled on RED. It doesn't run in a browser.
+A desktop application for Windows, Linux and macOS in Rust (`Cargo.toml` workspace, `18/18` workspace tests passing with `RUSTFLAGS="-D warnings"`, both synthetic and against read-only GOG assets):
 
-- **Language: Rust, with egui for the GUI.** Agents are first-class users of this tool, and Rust serves them best:
-  - one static binary per platform, which an agent can run anywhere without a Python environment or a Qt install, and which starts in milliseconds;
-  - the compiler checks agent-written code. Each operation is one variant of a Rust enum, so an operation that the GUI, the CLI or the MCP server fails to handle is a build error rather than a parity gap;
-  - the types that read and write patches also generate their JSON Schemas (serde and schemars), so the schemas can't drift from the code;
-  - the MCP server uses rmcp, the official Rust MCP SDK;
-  - egui_kittest drives an egui interface through its accessibility tree and takes image snapshots without a screen, so agents can test the GUI too.
+- **`crates/owedit` (`egui` / `eframe` GUI):** 2D map canvas with Select/drag and all four Builder placement tools (nav points, models, units, pickups), Undo, readable English trigger/action sentences, mission-parameter and fog/atmosphere tabs, `outwars.mml` editor, custom-missions directory browser, visual agent patch review, live validation, safe Save As, and a Test Play launcher (`OPENOUTWARS_BIN`). Verified headlessly through `egui_kittest` AccessKit + offscreen `wgpu` rendering (`4/4` GUI tests).
+- **`crates/owedit-agent` (CLI) & `crates/owedit-mcp` (`rmcp` MCP stdio server):** share the exact 10-command surface (`inspect`, `validate`, `schemas`, `plan`, `apply`, `diff`, `render-map`, `export-json`, `pack-ff`, `unpack-ff`) over `owedit-core`.
+- **Later:** an interactive 3D viewport inside `owedit`, building on the decoded `.dpc`/`.tpc` loaders.
 
-  On 9 December Andrei asked for the tools to suit agents as well as people. That tipped the choice from Python with PySide6, the first proposal, to Rust. Python stays for the reverse-engineering scripts, where quick experiments matter more.
-- **Parity with the Builder.** The same four placement tools (nav points, models, units, pickups) over the mission map, triggers and actions in lists, and the mission-parameter tabs. Field names follow `Builder.exe` itself ([data-files.md](data-files.md#mis-missions)). It reads and writes v1.8 and v1.9 files.
-- **Beyond the Builder.** Trigger and action logic shown as readable sentences (as `mis_tool.py --script` prints it), validation while you edit, the mission lists (`outwars.mml` now, `outwars.cmp` once decoded), a custom-missions folder for OpenOutwars (so a custom mission no longer has to take an existing mission's name), and a test-play button that starts OpenOutwars on the mission through the engine hooks below.
-- **Headless.** Working names: `owedit` for the GUI, `owedit-agent` for the CLI (validate, plan, apply, diff two missions, render the map to an image, export JSON) and `owedit-mcp` for the MCP server, with the same command set in both, as RED's CLI and MCP server share theirs.
-- **Later:** a 3D view, now that `.dpc` and `.tpc` are decoded.
+### Models: Blender tools with agent hooks (complete — separate GPL-3.0 `blender-outwars` repository)
 
-### Models: Blender tools with agent hooks
+Implemented in its own standalone **`GPL-3.0-or-later`** repository (`blender-outwars`, kept strictly outside Apache-2.0 OpenOutwars because Blender add-ons built on Blender's `bpy` Python API are treated as GPL; zero GPL code is merged into OpenOutwars):
 
-Modelled on our Blender-Sith fork; we don't fork Blender itself.
+- **Blender 4.2+ Extension (`blender_manifest.toml`, `blender_outwars/addon/`):** imports and exports `.DPC` units, structures, and levels with paired `.TPC` textures, imports and exports `motion.ff` / `.MC` armatures and animations, exports glTF 2.0 (`.glb`/`.gltf`) for the Enhanced Renderer, and runs in-Blender audits from the 3D View **Outwars** panel.
+- **Standalone Python + NumPy Core & Audits (`blender_outwars/core/`, `blender_outwars/audits/`):** runs without Blender (`27/27` tests PASS; `96/96` GOG `.DPC` + `96/96` `.TPC` + `59/59` `.MC` roundtrip-verified, including `ow_dpc_fixup` pointer relocation across `72,052` nodes / `164` auxiliary pointers). Includes an optional `wheels` slot for bundling Apache-2.0 `owformats-py` wheels alongside a pure-Python + NumPy fallback.
+- **Companion MCP Server (`blender_outwars/mcp_server.py`):** local path-sandboxed JSON-RPC 2.0 / MCP stdio server exposing 10 Draft 2020-12 tools with SHA-256 receipts.
 
-- **A Blender extension** that imports and exports units, structures and levels (`.dpc`) with their textures (`.tpc`), and animations (`motion.ff`).
-- **An MCP companion** that runs bounded jobs on allowed files, with receipts and hashes, next to Blender's official MCP server.
-- **Audits that run without Blender,** in plain Python and NumPy, so an agent or CI can check a model against the game's limits before it ships.
+### Agent hooks in the engine (complete — [docs/phase4.md](phase4.md))
 
-It lives in its own repository under the GPL, because Blender add-ons built on Blender's Python API are treated as GPL. `owformats` stays Apache-2.0; the extension bundles its Python module as a wheel for each platform, which Blender's extension format supports. `.dpc`, `.tpc` and the `.mc` motions in `motion.ff` are decoded, bones included, so the work can start; it needed the file loaders rather than the whole decompilation. The original pipeline, a customized MultiGen, is gone, and these tools take its place. The enhanced renderer can also take glTF for replacement models.
+- **Headless mode (`openoutwars --headless`):** fixed-timestep, seeded deterministic simulation (`ow_sim.c`) with canonical SHA-256 state hashes and no window, renderer, or sound required.
+- **Control (`openoutwars-mcp` & `openoutwars --json-control`):** MCP stdio server and plain JSON control exposing `load_mission`, `step_frames`, `send_input`, `read_state`, `run_replay`, and `capture_frame` (offscreen GL3 PNG capture with SHA-256 receipts).
+- **Replays & fan-made missions:** deterministic CSV keyframe replay (`ow_replay.c`) verified bit-for-bit across GCC 15, Clang 21, Win64, and WebAssembly on GOG (`Mik01`, `Rag01`, `Anub03`) and community fan missions (`abyss.mis`, `anub1-sml.mis`). Phase 2's parity traces remain in `src/hook/` unchanged.
 
-### Agent hooks in the engine
+### Archives (complete)
 
-- **Headless mode:** no window, renderer or sound, with a fixed timestep and seeded randomness so that a run repeats exactly.
-- **Control:** an MCP server and a plain JSON interface to load a mission, step frames, read state (units, positions, flags, counters, which triggers fired), send input and capture frames offscreen.
-- **Parity traces:** in phase 2 the hook DLL records the same state traces from the original exe, so the two can be compared frame by frame. That is how each replaced function gets tested.
-- **Replays:** recorded input that plays back to the same result, for regression tests.
-- **Fan-made missions** join the test set: they must play the same in OpenOutwars as in the original.
-
-### Archives
-
-`tools/ff_tool.py` lists and extracts `.ff` archives. Adding packing would let mods ship as archives.
+`tools/ff_tool.py` now supports `pack` / `--pack` alongside `list` and `extract` (and `owedit-agent pack-ff` / `unpack-ff` + `owedit-mcp` provide the Rust equivalent), using Outwars's exact `ow_ff_stricmp` comparator verified byte-for-byte across all 22 GOG `.ff` archives (`tools/tests/test_ff_tool.py`).
 
 ## Down the road: a Zone-style lobby
 
-Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Explorer 4.01 for Zone play ([multiplayer.md](multiplayer.md)). The goal is to do what jediknight.zone does for Jedi Knight: a lobby with the Zone's look and feel.
+**Status: complete — Outwars Dropzone (`lobby/`, [docs/lobby.md](lobby.md), [skills/ow-lobby/SKILL.md](../skills/ow-lobby/SKILL.md)).**
 
-- **Rooms, chat and game lists** in the Zone's style, both on the web and inside the game.
-- **One service.** It grows out of the lobby and signalling service that the modern transport needs anyway, so there is only one thing to host.
-- **Joining from the lobby.** OpenOutwars and the browser build join directly from the lobby. The original exe can't be connected by a lobby: it uses DirectPlay's lobby API only to build addresses and never reads a lobby's connection settings ([multiplayer.md](multiplayer.md#sessions-and-lobbies)). Players on the original exe would join by address, unless the hook DLL adds lobby support.
-- **Our own name and artwork.** Evoke the Zone's style without Microsoft's names or logos.
+Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Explorer 4.01 for Zone play ([multiplayer.md](multiplayer.md)). **Outwars Dropzone** (`ow-lobby`) delivers a Zone-inspired lobby in the spirit of jediknight.zone as a single self-contained Rust binary (`axum` + `tokio`, `14/14` unit/integration tests passing with `RUSTFLAGS="-D warnings"`, Dockerfile + systemd unit):
+
+- **Rooms, chat and game lists:** five built-in staging rooms, live pilot rosters, WebSocket room chat with HTTP polling fallback, filterable game tables, and an embedded retro web UI compiled directly into the binary with zero external CDNs.
+- **One service:** combines the human lobby, sandboxed custom `.MIS` hosting (256 KB cap, `v1.8`/`v1.9` magic, 38-file retail stock blocklist, immutable SHA-256 uploads), and WebRTC SDP/ICE signalling (`relay` and `direct` proxy modes) in one deployable binary. Verified live end-to-end against Phase 3's `libow_phase3.so` (`lobby/scripts/run_phase3_interop.sh`).
+- **Joining from the lobby:** OpenOutwars desktop (`OW_NET_SIGNAL` / `openoutwars://join?...`) and the browser WebAssembly build join directly from the lobby. The original unhooked exe still uses DirectPlay's lobby API only to build addresses ([multiplayer.md](multiplayer.md#sessions-and-lobbies)); hooked Phase 2 + Phase 3 (`OW_NET=webrtc`) connects via `OW_NET_SIGNAL`.
+- **Our own name and artwork:** 100% original **Outwars Dropzone** branding and vector `logo.svg`, zero Microsoft, MSN, or Gaming Zone trademarks or logos.
 
 ## Matching decompilation (optional, parallel)
 
@@ -127,6 +108,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Next steps
 
-1. Repeat Mik01 from the menus with the normal DLL. Compare physical input, messages, hit indicators, audio and shutdown on Windows against GOG. [Handoff](handoff.md#native-windows-mission-check)
-2. Compare interactive gameplay in both original rendering modes. Run a TCP/IP session between two GOG installs and exercise the CD/Spawn rule. [Renderer](renderer.md) · [Multiplayer](multiplayer.md)
+1. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Handoff](handoff.md#native-windows-mission-check)
+2. Compare interactive gameplay in both original rendering modes, and run live two-player sessions across DirectPlay TCP/IP (exercising the CD/Spawn rule) and Outwars Dropzone WebRTC. [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
 3. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)
+4. Optional follow-on: interactive 3D viewport in `owedit` and additional standalone platform packaging.

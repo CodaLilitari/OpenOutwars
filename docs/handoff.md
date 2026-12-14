@@ -1,6 +1,30 @@
 # Handoff, December 2026
 
-Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements and Phase 3 modernization. See [AGENTS.md](../AGENTS.md) for contribution rules.
+Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements, Phase 3 modernization, Phase 4 standalone engine, Rust modding tools, and Outwars Dropzone lobby. See [AGENTS.md](../AGENTS.md) for contribution rules.
+
+## Phase 4, Modding Tools, Blender Extension & Zone-Style Lobby
+
+Unified branch `vespera/phase4-and-tools` merges three independently verified Apache-2.0 tracks atop `vespera/phase2-phase3` (`55d5d5c1`):
+
+- **Phase 4 standalone engine, MCP hooks, WebAssembly + WebGL 2, and CI** (`vespera/phase4-standalone` @ `46983387`, [docs/phase4.md](phase4.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md)).
+- **Apache-2.0 Rust modding tools suite & `.ff` archive packing** (`vespera/modding-tools` @ `75fb986c`, [docs/modding-tools.md](modding-tools.md), [skills/owedit/SKILL.md](../skills/owedit/SKILL.md)).
+- **Outwars Dropzone — Zone-style lobby, chat, custom `.MIS` host & WebRTC signalling** (`vespera/zone-lobby` @ `9ad5a83a`, [docs/lobby.md](lobby.md), [skills/ow-lobby/SKILL.md](../skills/ow-lobby/SKILL.md)).
+- **Separate GPL-3.0 Blender extension repository (`blender-outwars`):** verified independently at `main` @ `21f87656` (`27/27` tests PASS, `96/96` GOG `.DPC`/`.TPC` + `59/59` `.MC` verified, `10`-tool sandboxed MCP server, deterministic Blender 4.2+ extension package with optional `owformats-py` wheel slot). Kept strictly separate from Apache-2.0 OpenOutwars to preserve license separation (`GPL-3.0-or-later` vs `Apache-2.0`).
+
+### Unified regression matrix (`vespera/phase4-and-tools`)
+
+All builds ran strictly out-of-tree against read-only GOG assets (`outwars-gog/`) and community fan missions (`owup/netmisn/{abyss.mis, anub1-sml.mis}`):
+
+| Target / Suite | Result | Key Verified Receipts |
+| --- | --- | --- |
+| **Linux x64 GCC 15.2.0 (CMake + Ninja)** | **13/13 CTests PASS** (`0` warnings) | Phase 3 `11/11` + `phase4_standalone_sim` `136/136` + `phase4_mcp_server` `169/169`; `libow_phase3.so` `77b6192c...`; Mik01 victory `6fd1ed7c...`; headless 120f `9041ebb4...`; offscreen GL3 3-mode PNGs (`classic_sw` `0c9c1ba2...`, `classic_d3d` `15be9982...`, `enhanced` `a740d831...`). |
+| **Linux x64 Clang 21.1.8 (CMake + Ninja)** | **13/13 CTests PASS** (`0` warnings) | Phase 3 `11/11` + `phase4_standalone_sim` `136/136` + `phase4_mcp_server` `169/169`; `libow_phase3.so` `908d2c0b...`; Mik01 victory `6fd1ed7c...`, headless 120f `9041ebb4...`, and all 3 offscreen GL3 PNGs bit-identical to GCC 15. |
+| **Windows x64 PE32+ (MinGW-w64 13, native Windows exec)** | **PASS** (`0` warnings) | `test_standalone_sim.exe` `120/120` (GOG `Mik01`/`Rag01`/`Anub03` + fan `abyss`/`anub1-sml`), `test_mcp_server.exe` `152/152`, `openoutwars.exe --headless` Mik01 120f `9041ebb4...` bit-identical. |
+| **Emscripten WASM + WebGL 2 (`Node v22`)** | **PASS** | `openoutwars.js` (`109 KB`, `c044b245...`) + `openoutwars.wasm` (`143 KB`, `72a0be0a...`); synthetic smoke (`a9baa54a...`) + real GOG `Mik01` victory (`6fd1ed7c...`, bit-identical across all 4 targets). |
+| **Rust modding workspace (`Cargo.toml`, `-D warnings`)** | **18/18 PASS** (synthetic & GOG) | `cargo check --workspace --all-targets` + `cargo test --workspace`: `owformats` `6/6`, `owedit-core` `6/6`, `owedit-agent` `1/1`, `owedit-mcp` `1/1`, `owedit` `4/4` headless `egui_kittest` offscreen `wgpu`; `0` ignored, `0` warnings. |
+| **Rust Dropzone lobby (`lobby/Cargo.toml`, `-D warnings`)** | **14/14 PASS** + live interop **PASS** | `7/7` unit + `7/7` HTTP/WS integration (`0` warnings); live `lobby/scripts/run_phase3_interop.sh` against newly built unified `linux-gcc/libow_phase3.so`: `Mik01.mis` stock `403`, Scenario A `relay` + Scenario B bare-root `direct` DTLS+SCTP `"ow-rel"` & `"ow-unrel"` PASS, synthetic `.MIS` (`d74603e9...`) & real read-only `Mik01.mis` (`7,325 B`, `eafc26bd...`) SHA-256 matched. |
+| **Python `tools/tests`** | **130 OK** (`1` optional `capstone` skip) | Passes both without and with `OW_TEST_GAME_DIR` (including `test_ff_tool.py` 22/22 GOG `.ff` unpack/repack SHA-256 identity). |
+| **CI workflow & Phase 2 zero-regression** | **PASS** | `.github/workflows/ci.yml` validated via `yaml.safe_load` (`6` jobs: `linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`); `git diff 55d5d5c1 -- src/hook/` is strictly empty (`0` lines changed in Phase 2 hooks). |
 
 ## Native Windows mission check
 
