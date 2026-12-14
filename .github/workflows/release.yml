@@ -73,6 +73,7 @@ jobs:
           Copy-Item "lobby/target/release/ow-lobby.exe" "$stage/"
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "NOTICE" "$stage/NOTICE"
+          Copy-Item "LICENSE-ADDENDUM.md" "$stage/LICENSE-ADDENDUM.md"
           @"
           OpenOutwars $tag (Windows x64)
           ==============================
@@ -133,6 +134,7 @@ jobs:
           Get-ChildItem "build-win-arm64" -Filter "*.dll" | ForEach-Object { Copy-Item $_.FullName "$stage/" }
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "NOTICE" "$stage/NOTICE"
+          Copy-Item "LICENSE-ADDENDUM.md" "$stage/LICENSE-ADDENDUM.md"
           @"
           OpenOutwars $tag (Windows arm64)
           ================================
@@ -227,7 +229,8 @@ jobs:
           cp target/release/owedit-agent "${STAGE}/"
           cp target/release/owedit-mcp "${STAGE}/"
           cp lobby/target/release/ow-lobby "${STAGE}/"
-          cp LICENSE NOTICE "${STAGE}/"
+          cp LICENSE NOTICE LICENSE-ADDENDUM.md "${STAGE}/"
+          cp LICENSE NOTICE LICENSE-ADDENDUM.md "${APP}/Contents/Resources/"
           cat > "${STAGE}/README.txt" <<EOF
           OpenOutwars ${TAG} (macOS ${{ matrix.arch }})
           Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
@@ -313,7 +316,7 @@ jobs:
             cp target/release/owedit "${STAGE}/"
             cp dist-wheels/owformats-*.whl "${STAGE}/"
           fi
-          cp LICENSE NOTICE "${STAGE}/"
+          cp LICENSE NOTICE LICENSE-ADDENDUM.md "${STAGE}/"
           cat > "${STAGE}/README.txt" <<EOF
           OpenOutwars ${TAG} (Linux ${{ matrix.arch }})
           Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
@@ -385,6 +388,9 @@ jobs:
           test -f "$APK"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libmain.so"
           unzip -l "$APK" | grep -q "lib/armeabi-v7a/libmain.so"
+          unzip -l "$APK" | grep -qE "[[:space:]]assets/LICENSE$"
+          unzip -l "$APK" | grep -qE "[[:space:]]assets/NOTICE$"
+          unzip -l "$APK" | grep -qE "[[:space:]]assets/LICENSE-ADDENDUM.md$"
           cp "$APK" "dist/OpenOutwars-${TAG}-android-universal.apk"
 
       - uses: actions/upload-artifact@v4
@@ -435,7 +441,7 @@ jobs:
           mkdir -p "${STAGE}" dist
           cp -r web/* "${STAGE}/"
           cp build-wasm/openoutwars.js build-wasm/openoutwars.wasm "${STAGE}/"
-          cp LICENSE NOTICE "${STAGE}/"
+          cp LICENSE NOTICE LICENSE-ADDENDUM.md "${STAGE}/"
           (cd stage && zip -r "../dist/OpenOutwars-${TAG}-wasm-webgl2.zip" "OpenOutwars-${TAG}-wasm-webgl2")
 
       - uses: actions/upload-artifact@v4
@@ -462,7 +468,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Audit Zero Bundled Retail Assets & Compute SHA256SUMS.txt
+      - name: Audit Bundles (Zero Retail Assets + Required License Files) & Compute SHA256SUMS.txt
         run: |
           cd dist
           ls -la
@@ -472,6 +478,12 @@ jobs:
               echo "ERROR: Forbidden retail game asset found inside $f"
               exit 1
             fi
+            for req in LICENSE NOTICE LICENSE-ADDENDUM.md; do
+              if ! unzip -l "$f" | grep -qE "([[:space:]]|/)${req}$"; then
+                echo "ERROR: Required license file ${req} missing from $f"
+                exit 1
+              fi
+            done
           done
           for f in OpenOutwars-*.tar.gz; do
             [ -f "$f" ] || continue
@@ -479,6 +491,12 @@ jobs:
               echo "ERROR: Forbidden retail game asset found inside $f"
               exit 1
             fi
+            for req in LICENSE NOTICE LICENSE-ADDENDUM.md; do
+              if ! tar -tzf "$f" | grep -qE "(^|/)${req}$"; then
+                echo "ERROR: Required license file ${req} missing from $f"
+                exit 1
+              fi
+            done
           done
           sha256sum OpenOutwars-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
