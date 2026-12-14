@@ -3919,6 +3919,118 @@ static int upd_is_known_bundle_backup(const char *filename)
     return 0;
 }
 
+#if !defined(_WIN32)
+/* Detect macOS `.app` bundle layout: `<parent>/<Name>.app/Contents/MacOS`.
+ * Kept platform-independent on POSIX so Linux CI tests exercise the exact
+ * `release.yml` macOS bundle install & cleanup logic too. */
+static int upd_detect_macos_app_bundle(const char *install_dir,
+                                       char *out_contents_dir, size_t contents_cap,
+                                       char *out_bundle_parent, size_t parent_cap)
+{
+    static const char k_suffix[] = "/Contents/MacOS";
+    const size_t suffix_len = sizeof(k_suffix) - 1u;
+    size_t len;
+    size_t bundle_len;
+    char bundle_root[OW_UPD_PATH_CAP];
+
+    if (out_contents_dir != NULL && contents_cap > 0u) out_contents_dir[0] = '\0';
+    if (out_bundle_parent != NULL && parent_cap > 0u) out_bundle_parent[0] = '\0';
+    if (install_dir == NULL || install_dir[0] == '\0') return 0;
+
+    len = strlen(install_dir);
+    while (len > 1u && install_dir[len - 1u] == '/') {
+        len--;
+    }
+    if (len <= suffix_len + 5u) return 0;
+    if (memcmp(install_dir + len - suffix_len, k_suffix, suffix_len) != 0) {
+        return 0;
+    }
+
+    bundle_len = len - suffix_len;
+    if (bundle_len >= sizeof(bundle_root)) return 0;
+    /* Require `<Name>.app` with non-empty `<Name>` before `.app`. */
+    if (bundle_len < 5u || memcmp(install_dir + bundle_len - 4u, ".app", 4u) != 0 ||
+        install_dir[bundle_len - 5u] == '/') {
+        return 0;
+    }
+
+    memcpy(bundle_root, install_dir, bundle_len);
+    bundle_root[bundle_len] = '\0';
+
+    if (out_contents_dir != NULL && contents_cap > 0u) {
+        if (upd_join_path(bundle_root, "Contents", out_contents_dir, contents_cap) != 0) {
+            return 0;
+        }
+    }
+    if (out_bundle_parent != NULL && parent_cap > 0u) {
+        if (upd_dirname(bundle_root, out_bundle_parent, parent_cap) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int upd_cleanup_known_old_in_dir(const char *dir)
+{
+    DIR *d;
+    struct dirent *ent;
+    int removed = 0;
+
+    if (dir == NULL || dir[0] == '\0' || upd_is_symlink(dir) || !upd_is_dir_nofollow(dir)) {
+        return 0;
+    }
+    d = opendir(dir);
+    if (d == NULL) return 0;
+    while ((ent = readdir(d)) != NULL) {
+        char full[OW_UPD_PATH_CAP];
+        if (!upd_is_known_bundle_backup(ent->d_name)) continue;
+        if (upd_join_path(dir, ent->d_name, full, sizeof(full)) != 0) continue;
+        if (upd_is_regular_file(full)) {
+            if (upd_unlink_file(full) == 0) removed++;
+        }
+    }
+    closedir(d);
+    return removed;
+}
+
+/* Inside `<Name>.app/Contents/Resources`, remove `<res>.old` backups only when
+ * the companion updated `<res>` regular file exists alongside it. */
+static int upd_cleanup_resources_old_in_dir(const char *res_dir)
+{
+    DIR *d;
+    struct dirent *ent;
+    int removed = 0;
+
+    if (res_dir == NULL || res_dir[0] == '\0' ||
+        upd_is_symlink(res_dir) || !upd_is_dir_nofollow(res_dir)) {
+        return 0;
+    }
+    d = opendir(res_dir);
+    if (d == NULL) return 0;
+    while ((ent = readdir(d)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        char base_name[260];
+        char full_old[OW_UPD_PATH_CAP];
+        char full_cur[OW_UPD_PATH_CAP];
+        if (nlen <= 4u || nlen >= sizeof(base_name) || !upd_ci_endswith(ent->d_name, ".old")) {
+            continue;
+        }
+        memcpy(base_name, ent->d_name, nlen - 4u);
+        base_name[nlen - 4u] = '\0';
+        if (!asset_name_safe(base_name)) continue;
+        if (upd_join_path(res_dir, ent->d_name, full_old, sizeof(full_old)) != 0 ||
+            upd_join_path(res_dir, base_name, full_cur, sizeof(full_cur)) != 0) {
+            continue;
+        }
+        if (upd_is_regular_file(full_old) && upd_is_regular_file(full_cur)) {
+            if (upd_unlink_file(full_old) == 0) removed++;
+        }
+    }
+    closedir(d);
+    return removed;
+}
+#endif
+
 int ow_updater_cleanup_old_backups(const char *install_dir)
 {
     char dir_buf[OW_UPD_PATH_CAP];
@@ -3962,19 +4074,18 @@ int ow_updater_cleanup_old_backups(const char *install_dir)
         }
     }
 #else
+    removed += upd_cleanup_known_old_in_dir(dir);
     {
-        DIR *d = opendir(dir);
-        struct dirent *ent;
-        if (d != NULL) {
-            while ((ent = readdir(d)) != NULL) {
-                char full[OW_UPD_PATH_CAP];
-                if (!upd_is_known_bundle_backup(ent->d_name)) continue;
-                if (upd_join_path(dir, ent->d_name, full, sizeof(full)) != 0) continue;
-                if (upd_is_regular_file(full)) {
-                    if (upd_unlink_file(full) == 0) removed++;
-                }
+        char contents_dir[OW_UPD_PATH_CAP];
+        char bundle_parent[OW_UPD_PATH_CAP];
+        if (upd_detect_macos_app_bundle(dir, contents_dir, sizeof(contents_dir),
+                                        bundle_parent, sizeof(bundle_parent))) {
+            char res_dir[OW_UPD_PATH_CAP];
+            removed += upd_cleanup_known_old_in_dir(contents_dir);
+            if (upd_join_path(contents_dir, "Resources", res_dir, sizeof(res_dir)) == 0) {
+                removed += upd_cleanup_resources_old_in_dir(res_dir);
             }
-            closedir(d);
+            removed += upd_cleanup_known_old_in_dir(bundle_parent);
         }
     }
 #endif
@@ -4072,6 +4183,46 @@ static int upd_is_executable_name(const char *name)
 }
 #endif
 
+static int upd_add_swap_entry(swap_entry *entries, size_t *io_count, size_t max_entries,
+                              const char *src, const char *dst, int is_exec)
+{
+    size_t i;
+    swap_entry *e;
+
+    if (entries == NULL || io_count == NULL || src == NULL || dst == NULL) {
+        return OW_UPDATE_ERR_INVALID;
+    }
+    /* Reject duplicate destination paths so backups (*.old) can never collide or clobber. */
+    for (i = 0u; i < *io_count; i++) {
+#if defined(_WIN32)
+        if (upd_ci_eq(entries[i].dst_path, dst)) {
+            return OW_UPDATE_ERR_SECURITY;
+        }
+#else
+        if (strcmp(entries[i].dst_path, dst) == 0) {
+            return OW_UPDATE_ERR_SECURITY;
+        }
+#endif
+    }
+    if (*io_count >= max_entries) {
+        return OW_UPDATE_ERR_SECURITY;
+    }
+
+    e = &entries[*io_count];
+    memset(e, 0, sizeof(*e));
+    if (strlen(src) >= sizeof(e->src_path) || strlen(dst) >= sizeof(e->dst_path)) {
+        return OW_UPDATE_ERR_IO;
+    }
+    upd_copy_str(e->src_path, sizeof(e->src_path), src);
+    upd_copy_str(e->dst_path, sizeof(e->dst_path), dst);
+    if (snprintf(e->bak_path, sizeof(e->bak_path), "%s.old", dst) >= (int)sizeof(e->bak_path)) {
+        return OW_UPDATE_ERR_IO;
+    }
+    e->is_exec = is_exec ? 1 : 0;
+    (*io_count)++;
+    return OW_UPDATE_OK;
+}
+
 static int upd_collect_swap_files(const char *payload_root, const char *install_dir,
                                   swap_entry *entries, size_t max_entries, size_t *out_count)
 {
@@ -4084,27 +4235,6 @@ static int upd_collect_swap_files(const char *payload_root, const char *install_
 #endif
 
     *out_count = 0u;
-
-    /* On macOS .tar.gz bundles, the main binary lives under OpenOutwars.app/Contents/MacOS/openoutwars.
-     * Check if payload_root has OpenOutwars.app/Contents/MacOS/openoutwars when installing directly. */
-#if defined(__APPLE__)
-    {
-        char app_bin[OW_UPD_PATH_CAP];
-        if (upd_join_path(payload_root, "OpenOutwars.app/Contents/MacOS/openoutwars",
-                          app_bin, sizeof(app_bin)) == 0 &&
-            upd_is_regular_file(app_bin)) {
-            swap_entry *e = &entries[count++];
-            memset(e, 0, sizeof(*e));
-            upd_copy_str(e->src_path, sizeof(e->src_path), app_bin);
-            if (upd_join_path(install_dir, "openoutwars", e->dst_path, sizeof(e->dst_path)) != 0 ||
-                snprintf(e->bak_path, sizeof(e->bak_path), "%s.old", e->dst_path) >= (int)sizeof(e->bak_path)) {
-                return OW_UPDATE_ERR_IO;
-            }
-            e->is_exec = 1;
-            found_main_bin = 1;
-        }
-    }
-#endif
 
 #if defined(_WIN32)
     {
@@ -4122,26 +4252,22 @@ static int upd_collect_swap_files(const char *payload_root, const char *install_
             char name[260];
             char src[OW_UPD_PATH_CAP];
             char dst[OW_UPD_PATH_CAP];
-            swap_entry *e;
+            int rc;
             if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
             if ((ffd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u) {
                 continue;
             }
             if (upd_wide_to_utf8(ffd.cFileName, name, (int)sizeof(name)) != 0) continue;
             if (!asset_name_safe(name) || upd_ci_endswith(name, ".old")) continue;
-            if (count >= max_entries) { FindClose(hfind); return OW_UPDATE_ERR_SECURITY; }
             if (upd_join_path(payload_root, name, src, sizeof(src)) != 0 ||
                 upd_join_path(install_dir, name, dst, sizeof(dst)) != 0) {
                 FindClose(hfind);
                 return OW_UPDATE_ERR_IO;
             }
-            e = &entries[count++];
-            memset(e, 0, sizeof(*e));
-            upd_copy_str(e->src_path, sizeof(e->src_path), src);
-            upd_copy_str(e->dst_path, sizeof(e->dst_path), dst);
-            if (snprintf(e->bak_path, sizeof(e->bak_path), "%s.old", dst) >= (int)sizeof(e->bak_path)) {
+            rc = upd_add_swap_entry(entries, &count, max_entries, src, dst, 0);
+            if (rc != OW_UPDATE_OK) {
                 FindClose(hfind);
-                return OW_UPDATE_ERR_IO;
+                return rc;
             }
             if (upd_ci_eq(name, main_bin)) found_main_bin = 1;
         } while (FindNextFileW(hfind, &ffd) != 0);
@@ -4149,38 +4275,182 @@ static int upd_collect_swap_files(const char *payload_root, const char *install_
     }
 #else
     {
-        DIR *d = opendir(payload_root);
-        struct dirent *ent;
-        if (d == NULL) return OW_UPDATE_ERR_ARCHIVE;
-        while ((ent = readdir(d)) != NULL) {
-            char src[OW_UPD_PATH_CAP];
-            char dst[OW_UPD_PATH_CAP];
-            struct stat st;
-            swap_entry *e;
-            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-            if (!asset_name_safe(ent->d_name) || upd_ci_endswith(ent->d_name, ".old")) continue;
-            if (upd_join_path(payload_root, ent->d_name, src, sizeof(src)) != 0) {
-                closedir(d);
+        char dst_contents[OW_UPD_PATH_CAP];
+        char dst_bundle_parent[OW_UPD_PATH_CAP];
+        char payload_app_bin[OW_UPD_PATH_CAP];
+        int is_app_bundle = upd_detect_macos_app_bundle(install_dir,
+                                                        dst_contents, sizeof(dst_contents),
+                                                        dst_bundle_parent, sizeof(dst_bundle_parent));
+        int has_payload_app = (upd_join_path(payload_root, "OpenOutwars.app/Contents/MacOS/openoutwars",
+                                             payload_app_bin, sizeof(payload_app_bin)) == 0 &&
+                               upd_is_regular_file(payload_app_bin));
+
+        /* Branch A: macOS `.app` bundle layout (`<parent>/OpenOutwars.app/Contents/MacOS`).
+         * Keep `Contents/MacOS/` clean (executable only), update `Contents/Info.plist` and
+         * `Contents/Resources/` at their bundle paths, and only update top-level sibling
+         * CLI/doc files in `<parent>` if they ALREADY exist there (never pollute `/Applications`). */
+        if (is_app_bundle && has_payload_app) {
+            char dst_bin[OW_UPD_PATH_CAP];
+            char src_plist[OW_UPD_PATH_CAP];
+            char dst_plist[OW_UPD_PATH_CAP];
+            char src_res_dir[OW_UPD_PATH_CAP];
+            char dst_res_dir[OW_UPD_PATH_CAP];
+            int rc;
+
+            if (upd_is_symlink(dst_contents) || !upd_is_dir_nofollow(dst_contents)) {
+                return OW_UPDATE_ERR_SECURITY;
+            }
+            if (upd_join_path(install_dir, "openoutwars", dst_bin, sizeof(dst_bin)) != 0) {
                 return OW_UPDATE_ERR_IO;
             }
-            if (lstat(src, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-            if (upd_join_path(install_dir, ent->d_name, dst, sizeof(dst)) != 0) {
-                closedir(d);
-                return OW_UPDATE_ERR_IO;
+            rc = upd_add_swap_entry(entries, &count, max_entries, payload_app_bin, dst_bin, 1);
+            if (rc != OW_UPDATE_OK) return rc;
+            found_main_bin = 1;
+
+            /* Contents/Info.plist */
+            if (upd_join_path(payload_root, "OpenOutwars.app/Contents/Info.plist",
+                              src_plist, sizeof(src_plist)) == 0 &&
+                upd_is_regular_file(src_plist)) {
+                if (upd_join_path(dst_contents, "Info.plist", dst_plist, sizeof(dst_plist)) != 0) {
+                    return OW_UPDATE_ERR_IO;
+                }
+                rc = upd_add_swap_entry(entries, &count, max_entries, src_plist, dst_plist, 0);
+                if (rc != OW_UPDATE_OK) return rc;
             }
-            if (count >= max_entries) { closedir(d); return OW_UPDATE_ERR_SECURITY; }
-            e = &entries[count++];
-            memset(e, 0, sizeof(*e));
-            upd_copy_str(e->src_path, sizeof(e->src_path), src);
-            upd_copy_str(e->dst_path, sizeof(e->dst_path), dst);
-            if (snprintf(e->bak_path, sizeof(e->bak_path), "%s.old", dst) >= (int)sizeof(e->bak_path)) {
-                closedir(d);
-                return OW_UPDATE_ERR_IO;
+
+            /* Contents/Resources/<files> */
+            if (upd_join_path(payload_root, "OpenOutwars.app/Contents/Resources",
+                              src_res_dir, sizeof(src_res_dir)) == 0 &&
+                !upd_is_symlink(src_res_dir) && upd_is_dir_nofollow(src_res_dir)) {
+                DIR *rd = opendir(src_res_dir);
+                struct dirent *rent;
+                if (rd != NULL) {
+                    int dst_res_ready = 0;
+                    if (upd_join_path(dst_contents, "Resources", dst_res_dir, sizeof(dst_res_dir)) != 0) {
+                        closedir(rd);
+                        return OW_UPDATE_ERR_IO;
+                    }
+                    while ((rent = readdir(rd)) != NULL) {
+                        char rsrc[OW_UPD_PATH_CAP];
+                        char rdst[OW_UPD_PATH_CAP];
+                        struct stat rst;
+                        if (strcmp(rent->d_name, ".") == 0 || strcmp(rent->d_name, "..") == 0) continue;
+                        if (!asset_name_safe(rent->d_name) || upd_ci_endswith(rent->d_name, ".old")) continue;
+                        if (upd_join_path(src_res_dir, rent->d_name, rsrc, sizeof(rsrc)) != 0) {
+                            closedir(rd);
+                            return OW_UPDATE_ERR_IO;
+                        }
+                        if (lstat(rsrc, &rst) != 0 || !S_ISREG(rst.st_mode)) continue;
+                        if (!dst_res_ready) {
+                            if (upd_is_symlink(dst_res_dir)) {
+                                closedir(rd);
+                                return OW_UPDATE_ERR_SECURITY;
+                            }
+                            if (!upd_is_dir_nofollow(dst_res_dir) && upd_mkdirs(dst_res_dir) != 0) {
+                                closedir(rd);
+                                return OW_UPDATE_ERR_IO;
+                            }
+                            dst_res_ready = 1;
+                        }
+                        if (upd_join_path(dst_res_dir, rent->d_name, rdst, sizeof(rdst)) != 0) {
+                            closedir(rd);
+                            return OW_UPDATE_ERR_IO;
+                        }
+                        rc = upd_add_swap_entry(entries, &count, max_entries, rsrc, rdst, 0);
+                        if (rc != OW_UPDATE_OK) {
+                            closedir(rd);
+                            return rc;
+                        }
+                    }
+                    closedir(rd);
+                }
             }
-            e->is_exec = (upd_is_executable_name(ent->d_name) || ((st.st_mode & 0111) != 0)) ? 1 : 0;
-            if (strcmp(ent->d_name, main_bin) == 0) found_main_bin = 1;
+
+            /* Top-level sibling files (openoutwars-mcp, owedit*, ow-lobby, docs) in
+             * `<bundle_parent>` ONLY if `<bundle_parent>` is writable AND the sibling
+             * file already exists there as a regular non-symlink file. */
+            if (!upd_is_symlink(dst_bundle_parent) &&
+                upd_is_dir_nofollow(dst_bundle_parent) &&
+                access(dst_bundle_parent, W_OK) == 0) {
+                DIR *sd = opendir(payload_root);
+                struct dirent *sent;
+                if (sd != NULL) {
+                    while ((sent = readdir(sd)) != NULL) {
+                        char ssrc[OW_UPD_PATH_CAP];
+                        char sdst[OW_UPD_PATH_CAP];
+                        struct stat sst;
+                        int is_exec;
+                        if (strcmp(sent->d_name, ".") == 0 || strcmp(sent->d_name, "..") == 0) continue;
+                        if (strcmp(sent->d_name, main_bin) == 0) continue;
+                        if (!asset_name_safe(sent->d_name) || upd_ci_endswith(sent->d_name, ".old")) continue;
+                        if (upd_join_path(payload_root, sent->d_name, ssrc, sizeof(ssrc)) != 0) {
+                            closedir(sd);
+                            return OW_UPDATE_ERR_IO;
+                        }
+                        if (lstat(ssrc, &sst) != 0 || !S_ISREG(sst.st_mode)) continue;
+                        if (upd_join_path(dst_bundle_parent, sent->d_name, sdst, sizeof(sdst)) != 0) {
+                            closedir(sd);
+                            return OW_UPDATE_ERR_IO;
+                        }
+                        if (!upd_is_regular_file(sdst)) continue; /* do not pollute parent dir */
+                        is_exec = (upd_is_executable_name(sent->d_name) || ((sst.st_mode & 0111) != 0)) ? 1 : 0;
+                        rc = upd_add_swap_entry(entries, &count, max_entries, ssrc, sdst, is_exec);
+                        if (rc != OW_UPDATE_OK) {
+                            closedir(sd);
+                            return rc;
+                        }
+                    }
+                    closedir(sd);
+                }
+            }
+
+            *out_count = count;
+            return OW_UPDATE_OK;
         }
-        closedir(d);
+
+        /* Branch B: Flat directory install (Linux tarball or standalone CLI binary). */
+        if (has_payload_app) {
+            char dst_bin[OW_UPD_PATH_CAP];
+            int rc;
+            if (upd_join_path(install_dir, main_bin, dst_bin, sizeof(dst_bin)) != 0) {
+                return OW_UPDATE_ERR_IO;
+            }
+            rc = upd_add_swap_entry(entries, &count, max_entries, payload_app_bin, dst_bin, 1);
+            if (rc != OW_UPDATE_OK) return rc;
+            found_main_bin = 1;
+        }
+
+        {
+            DIR *d = opendir(payload_root);
+            struct dirent *ent;
+            if (d == NULL) return OW_UPDATE_ERR_ARCHIVE;
+            while ((ent = readdir(d)) != NULL) {
+                char src[OW_UPD_PATH_CAP];
+                char dst[OW_UPD_PATH_CAP];
+                struct stat st;
+                int is_exec;
+                int rc;
+                if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                if (!asset_name_safe(ent->d_name) || upd_ci_endswith(ent->d_name, ".old")) continue;
+                if (upd_join_path(payload_root, ent->d_name, src, sizeof(src)) != 0) {
+                    closedir(d);
+                    return OW_UPDATE_ERR_IO;
+                }
+                if (lstat(src, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+                if (upd_join_path(install_dir, ent->d_name, dst, sizeof(dst)) != 0) {
+                    closedir(d);
+                    return OW_UPDATE_ERR_IO;
+                }
+                is_exec = (upd_is_executable_name(ent->d_name) || ((st.st_mode & 0111) != 0)) ? 1 : 0;
+                rc = upd_add_swap_entry(entries, &count, max_entries, src, dst, is_exec);
+                if (rc != OW_UPDATE_OK) {
+                    closedir(d);
+                    return rc;
+                }
+                if (strcmp(ent->d_name, main_bin) == 0) found_main_bin = 1;
+            }
+            closedir(d);
+        }
     }
 #endif
 
@@ -4284,6 +4554,8 @@ int ow_updater_check_sync(ow_update_channel channel,
         if (out_err != NULL) {
             if (rc == OW_UPDATE_ERR_NET_DISABLED) {
                 upd_copy_str(out_err, out_err_cap, "Update check unavailable (built with OW_ENABLE_NET=OFF).");
+            } else if (rc == OW_UPDATE_ERR_UNSUPPORTED) {
+                upd_copy_str(out_err, out_err_cap, "Use the Android or Web platform update dialog on this target.");
             } else if (rc == OW_UPDATE_ERR_HTTP && http_status == 404u) {
                 upd_copy_str(out_err, out_err_cap, "No published GitHub releases found yet.");
             } else if (rc == OW_UPDATE_ERR_HTTP && (http_status == 403u || http_status == 429u)) {

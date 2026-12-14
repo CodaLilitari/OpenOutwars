@@ -832,7 +832,9 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     (void)ow_net_session_create(&g->net_session);
     g->sim.net_ctx = g->net_session;
 
-    /* Non-blocking background GitHub Release check ONLY in interactive non-headless/non-offline mode. */
+    /* Non-blocking background GitHub Release check ONLY in interactive desktop non-headless/non-offline mode.
+     * Android (OutwarsActivity.java) and WebAssembly (web/app.js) drive checks via their platform HTTPS bridges. */
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     if (!local_cfg.headless && !local_cfg.offscreen && !local_cfg.offline) {
         ow_update_channel uch = (local_cfg.update_channel == 1)
                               ? OW_UPDATE_CHANNEL_PRERELEASE
@@ -842,6 +844,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
             (void)ow_updater_start_check(g->updater);
         }
     }
+#endif
 
     *out_game = g;
     return 0;

@@ -916,6 +916,13 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
                      sh->upd_enabled ? "Automatic update checks enabled (saved)."
                                      : "Automatic update checks disabled (saved).");
         } else if (idx == 6 && game != NULL) {
+#if defined(__ANDROID__)
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Use the Android Update toolbar button to check GitHub Releases.");
+#elif defined(__EMSCRIPTEN__)
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Web builds check GitHub Releases via the top page banner.");
+#else
             ow_updater *u = ow_game_updater(game);
             if (u != NULL && ow_updater_start_check(u) == OW_UPDATE_OK) {
                 snprintf(sh->status_msg, sizeof(sh->status_msg),
@@ -924,6 +931,7 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
                 snprintf(sh->status_msg, sizeof(sh->status_msg),
                          "Update check unavailable in offline/headless mode.");
             }
+#endif
         } else if (idx == 7) {
             ow_shell_set_screen(sh, sh->options_return_screen);
         }
@@ -1568,7 +1576,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 
                 if (shell->upd_snap.state == OW_UPD_STATE_AVAILABLE) {
                     int32_t bw = (pw - 64) / 3;
-                    snprintf(line, sizeof(line), "NEW RELEASE %s AVAILABLE (CURRENT v%s) - SHA-256 VERIFIED",
+                    snprintf(line, sizeof(line), "NEW RELEASE %s AVAILABLE (CURRENT v%s) - SHA-256 CHECKED ON INSTALL",
                              shell->upd_snap.release.tag_name, ow_updater_current_version());
                     sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6, line, c_warn, (pw - 48) / 8);
                     sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6, "DOWNLOAD & INSTALL");

@@ -1384,6 +1384,261 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
 }
 
 /* ---------------------------------------------------------------------------
+ * Test 6b: macOS `.app` Bundle Layout (release.yml) & Duplicate dst_path Guard
+ * --------------------------------------------------------------------------- */
+
+#if !defined(_WIN32)
+static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
+{
+    t_buf tar = {0}, gz = {0};
+    char sha[OW_SHA256_HEX_SIZE];
+    char sums_txt[256];
+    char rel_json[1024];
+    e2e_mock_ctx mock;
+    ow_update_release_info info;
+    ow_update_install_result ires;
+    char err[256];
+    char rd[128];
+
+    /* Build exact `.github/workflows/release.yml` macOS tarball layout. */
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/", '5', 0755u, NULL, 0u, 0u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/", '5', 0755u, NULL, 0u, 0u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/", '5', 0755u, NULL, 0u, 0u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/MacOS/", '5', 0755u, NULL, 0u, 0u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/Resources/", '5', 0755u, NULL, 0u, 0u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/MacOS/openoutwars",
+                  '0', 0755u, "NEW_MAC_BIN_020", 15u, 15u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/Info.plist",
+                  '0', 0644u, "<string>0.2.0</string>", 22u, 22u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/OpenOutwars.app/Contents/Resources/icon.dat",
+                  '0', 0644u, "NEW_ICON_020", 12u, 12u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/openoutwars-mcp", '0', 0755u, "NEW_MCP_020", 11u, 11u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/owedit", '0', 0755u, "NEW_OWEDIT_020", 14u, 14u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/ow-lobby", '0', 0755u, "NEW_LOBBY_020", 13u, 13u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/LICENSE", '0', 0644u, "NEW_LICENSE", 11u, 11u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/NOTICE", '0', 0644u, "NEW_NOTICE", 10u, 10u);
+    tar_add_entry(&tar, "OpenOutwars-v0.2.0-macos-arm64/README.txt", '0', 0644u, "NEW_README_020", 14u, 14u);
+    tar_finish(&tar);
+    gzip_wrap_stored(tar.data, tar.len, &gz);
+    tb_free(&tar);
+
+    ow_sha256_hex(gz.data, gz.len, sha);
+    snprintf(sums_txt, sizeof(sums_txt), "%s  OpenOutwars-v0.2.0-macos-arm64.tar.gz\n", sha);
+    snprintf(rel_json, sizeof(rel_json),
+             "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,"
+             "\"html_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/tag/v0.2.0\","
+             "\"assets\":["
+             "{\"name\":\"OpenOutwars-v0.2.0-macos-arm64.tar.gz\",\"size\":%lu,"
+             "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/mac.tar.gz\"},"
+             "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,"
+             "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"}]}",
+             (unsigned long)gz.len, (unsigned long)strlen(sums_txt));
+
+    memset(&mock, 0, sizeof(mock));
+    mock.release_json = rel_json;
+    mock.sums_txt     = sums_txt;
+    mock.archive_data = gz.data;
+    mock.archive_len  = gz.len;
+    mock.asset_url    = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/mac.tar.gz";
+    mock.sums_url     = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt";
+
+    /* Case 1: Unpacked release directory containing OpenOutwars.app + pre-existing sibling tools/docs */
+    {
+        char parent_dir[512], app_dir[512], contents_dir[512], macos_dir[512], res_dir[512];
+        char bin_path[512], plist_path[512], icon_path[512];
+        char sib_mcp[512], sib_owedit[512], sib_readme[512], sib_lobby[512], sib_lic[512];
+        char bad_macos_file[512];
+        struct stat st;
+
+        t_join(parent_dir, sizeof(parent_dir), tmp_dir, "mac_full");
+        t_join(app_dir, sizeof(app_dir), parent_dir, "OpenOutwars.app");
+        t_join(contents_dir, sizeof(contents_dir), app_dir, "Contents");
+        t_join(macos_dir, sizeof(macos_dir), contents_dir, "MacOS");
+        t_join(res_dir, sizeof(res_dir), contents_dir, "Resources");
+        mk_dir_one(parent_dir);
+        mk_dir_one(app_dir);
+        mk_dir_one(contents_dir);
+        mk_dir_one(macos_dir);
+        mk_dir_one(res_dir);
+
+        t_join(bin_path, sizeof(bin_path), macos_dir, "openoutwars");
+        t_join(plist_path, sizeof(plist_path), contents_dir, "Info.plist");
+        t_join(icon_path, sizeof(icon_path), res_dir, "icon.dat");
+        t_join(sib_mcp, sizeof(sib_mcp), parent_dir, "openoutwars-mcp");
+        t_join(sib_owedit, sizeof(sib_owedit), parent_dir, "owedit");
+        t_join(sib_readme, sizeof(sib_readme), parent_dir, "README.txt");
+        t_join(sib_lobby, sizeof(sib_lobby), parent_dir, "ow-lobby");
+        t_join(sib_lic, sizeof(sib_lic), parent_dir, "LICENSE");
+
+        write_file_bytes(bin_path, "OLD_MAC_BIN", 11u);
+        write_file_bytes(plist_path, "<string>0.1.0</string>", 22u);
+        write_file_bytes(icon_path, "OLD_ICON", 8u);
+        write_file_bytes(sib_mcp, "OLD_MCP", 7u);
+        write_file_bytes(sib_owedit, "OLD_OWEDIT", 10u);
+        write_file_bytes(sib_readme, "OLD_README", 10u);
+
+        ow_updater_test_reset();
+        ow_updater_test_set_platform("macos-arm64");
+        ow_updater_test_set_current_version("0.1.0");
+        ow_updater_test_set_exe_path(bin_path);
+        ow_updater_test_set_transport(e2e_mock_transport, &mock);
+
+        OW_ASSERT_EQ_INT(ow_updater_check_sync(OW_UPDATE_CHANNEL_STABLE, &info, err, sizeof(err)),
+                         OW_UPDATE_AVAILABLE);
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_OK);
+        OW_ASSERT_EQ_INT(ires.installed_in_place, 1);
+
+        /* Bundle files updated in their exact Apple bundle locations */
+        OW_ASSERT(read_file_str(bin_path, rd, sizeof(rd)) == 15);
+        OW_ASSERT_STREQ(rd, "NEW_MAC_BIN_020");
+        OW_ASSERT(lstat(bin_path, &st) == 0 && (st.st_mode & 0111) != 0);
+        OW_ASSERT(read_file_str(plist_path, rd, sizeof(rd)) == 22);
+        OW_ASSERT_STREQ(rd, "<string>0.2.0</string>");
+        OW_ASSERT(read_file_str(icon_path, rd, sizeof(rd)) == 12);
+        OW_ASSERT_STREQ(rd, "NEW_ICON_020");
+
+        /* Contents/MacOS/ MUST NOT contain dumped top-level siblings/docs! */
+        t_join(bad_macos_file, sizeof(bad_macos_file), macos_dir, "LICENSE");
+        OW_ASSERT(!file_exists_local(bad_macos_file));
+        t_join(bad_macos_file, sizeof(bad_macos_file), macos_dir, "NOTICE");
+        OW_ASSERT(!file_exists_local(bad_macos_file));
+        t_join(bad_macos_file, sizeof(bad_macos_file), macos_dir, "README.txt");
+        OW_ASSERT(!file_exists_local(bad_macos_file));
+        t_join(bad_macos_file, sizeof(bad_macos_file), macos_dir, "openoutwars-mcp");
+        OW_ASSERT(!file_exists_local(bad_macos_file));
+        t_join(bad_macos_file, sizeof(bad_macos_file), macos_dir, "owedit");
+        OW_ASSERT(!file_exists_local(bad_macos_file));
+
+        /* Existing siblings in <parent> updated; non-existing siblings NOT created */
+        OW_ASSERT(read_file_str(sib_mcp, rd, sizeof(rd)) == 11);
+        OW_ASSERT_STREQ(rd, "NEW_MCP_020");
+        OW_ASSERT(read_file_str(sib_owedit, rd, sizeof(rd)) == 14);
+        OW_ASSERT_STREQ(rd, "NEW_OWEDIT_020");
+        OW_ASSERT(read_file_str(sib_readme, rd, sizeof(rd)) == 14);
+        OW_ASSERT_STREQ(rd, "NEW_README_020");
+        OW_ASSERT(!file_exists_local(sib_lobby));
+        OW_ASSERT(!file_exists_local(sib_lic));
+
+        /* Backup cleanup cleans .old across Contents/MacOS, Contents, Contents/Resources & parent */
+        OW_ASSERT_EQ_INT(ow_updater_cleanup_old_backups(macos_dir), 6);
+        OW_ASSERT_EQ_INT(ow_updater_cleanup_old_backups(macos_dir), 0);
+    }
+
+    /* Case 2: Standalone /Applications-style bundle (no sibling files in parent) */
+    {
+        char apps_dir[512], app_dir[512], contents_dir[512], macos_dir[512], res_dir[512];
+        char bin_path[512], plist_path[512], icon_path[512], stray[512];
+
+        t_join(apps_dir, sizeof(apps_dir), tmp_dir, "mac_apps_only");
+        t_join(app_dir, sizeof(app_dir), apps_dir, "OpenOutwars.app");
+        t_join(contents_dir, sizeof(contents_dir), app_dir, "Contents");
+        t_join(macos_dir, sizeof(macos_dir), contents_dir, "MacOS");
+        t_join(res_dir, sizeof(res_dir), contents_dir, "Resources");
+        mk_dir_one(apps_dir);
+        mk_dir_one(app_dir);
+        mk_dir_one(contents_dir);
+        mk_dir_one(macos_dir);
+        mk_dir_one(res_dir);
+
+        t_join(bin_path, sizeof(bin_path), macos_dir, "openoutwars");
+        t_join(plist_path, sizeof(plist_path), contents_dir, "Info.plist");
+        t_join(icon_path, sizeof(icon_path), res_dir, "icon.dat");
+        write_file_bytes(bin_path, "OLD_APP_BIN", 11u);
+        write_file_bytes(plist_path, "<string>0.1.0</string>", 22u);
+        write_file_bytes(icon_path, "OLD_APP_ICON", 12u);
+
+        ow_updater_test_reset();
+        ow_updater_test_set_platform("macos-arm64");
+        ow_updater_test_set_current_version("0.1.0");
+        ow_updater_test_set_exe_path(bin_path);
+        ow_updater_test_set_transport(e2e_mock_transport, &mock);
+
+        OW_ASSERT_EQ_INT(ow_updater_check_sync(OW_UPDATE_CHANNEL_STABLE, &info, err, sizeof(err)),
+                         OW_UPDATE_AVAILABLE);
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_OK);
+        OW_ASSERT(read_file_str(bin_path, rd, sizeof(rd)) == 15);
+        OW_ASSERT_STREQ(rd, "NEW_MAC_BIN_020");
+        OW_ASSERT(read_file_str(plist_path, rd, sizeof(rd)) == 22);
+        OW_ASSERT_STREQ(rd, "<string>0.2.0</string>");
+        OW_ASSERT(read_file_str(icon_path, rd, sizeof(rd)) == 12);
+        OW_ASSERT_STREQ(rd, "NEW_ICON_020");
+
+        /* /Applications parent MUST remain completely unpolluted */
+        t_join(stray, sizeof(stray), apps_dir, "openoutwars-mcp");
+        OW_ASSERT(!file_exists_local(stray));
+        t_join(stray, sizeof(stray), apps_dir, "owedit");
+        OW_ASSERT(!file_exists_local(stray));
+        t_join(stray, sizeof(stray), apps_dir, "README.txt");
+        OW_ASSERT(!file_exists_local(stray));
+        t_join(stray, sizeof(stray), apps_dir, "LICENSE");
+        OW_ASSERT(!file_exists_local(stray));
+        OW_ASSERT_EQ_INT(ow_updater_cleanup_old_backups(macos_dir), 3);
+    }
+
+    /* Case 3: Duplicate dst_path rejection (ambiguous tarball with both .app bin and flat bin) */
+    {
+        t_buf dtar = {0}, dgz = {0};
+        char dsha[OW_SHA256_HEX_SIZE];
+        char dsums[256];
+        char djson[1024];
+        char flat_dir[512], flat_bin[512], flat_old[512];
+        e2e_mock_ctx dmock;
+
+        tar_add_entry(&dtar, "pkg/OpenOutwars.app/Contents/MacOS/openoutwars", '0', 0755u, "APP_BIN", 7u, 7u);
+        tar_add_entry(&dtar, "pkg/openoutwars", '0', 0755u, "FLAT_BIN", 8u, 8u);
+        tar_finish(&dtar);
+        gzip_wrap_stored(dtar.data, dtar.len, &dgz);
+        tb_free(&dtar);
+
+        ow_sha256_hex(dgz.data, dgz.len, dsha);
+        snprintf(dsums, sizeof(dsums), "%s  OpenOutwars-v0.2.0-linux-x64.tar.gz\n", dsha);
+        snprintf(djson, sizeof(djson),
+                 "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+                 "{\"name\":\"OpenOutwars-v0.2.0-linux-x64.tar.gz\",\"size\":%lu,"
+                 "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/dup.tar.gz\"},"
+                 "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,"
+                 "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"}]}",
+                 (unsigned long)dgz.len, (unsigned long)strlen(dsums));
+
+        t_join(flat_dir, sizeof(flat_dir), tmp_dir, "flat_dedup");
+        mk_dir_one(flat_dir);
+        t_join(flat_bin, sizeof(flat_bin), flat_dir, "openoutwars");
+        t_join(flat_old, sizeof(flat_old), flat_dir, "openoutwars.old");
+        write_file_bytes(flat_bin, "ORIG_FLAT_BIN", 13u);
+
+        memset(&dmock, 0, sizeof(dmock));
+        dmock.release_json = djson;
+        dmock.sums_txt     = dsums;
+        dmock.archive_data = dgz.data;
+        dmock.archive_len  = dgz.len;
+        dmock.asset_url    = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/dup.tar.gz";
+        dmock.sums_url     = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt";
+
+        ow_updater_test_reset();
+        ow_updater_test_set_platform("linux-x64");
+        ow_updater_test_set_current_version("0.1.0");
+        ow_updater_test_set_exe_path(flat_bin);
+        ow_updater_test_set_transport(e2e_mock_transport, &dmock);
+
+        OW_ASSERT_EQ_INT(ow_updater_check_sync(OW_UPDATE_CHANNEL_STABLE, &info, err, sizeof(err)),
+                         OW_UPDATE_AVAILABLE);
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_ERR_SECURITY);
+        OW_ASSERT(read_file_str(flat_bin, rd, sizeof(rd)) == 13);
+        OW_ASSERT_STREQ(rd, "ORIG_FLAT_BIN");
+        OW_ASSERT(!file_exists_local(flat_old));
+        tb_free(&dgz);
+    }
+
+    ow_updater_test_reset();
+    tb_free(&gz);
+    printf("  PASS macOS .app bundle layout, non-pollution, backup cleanup & duplicate dst_path guard\n");
+}
+#endif
+
+/* ---------------------------------------------------------------------------
  * Test 7: Config Persistence, OW_NO_UPDATE_CHECK Env & OW_ENABLE_NET=OFF Stub
  * --------------------------------------------------------------------------- */
 
@@ -1449,6 +1704,9 @@ int main(void)
     test_sha256sums_parsing();
     test_archive_extraction_security(tmp_dir);
     test_e2e_mock_update_flows(tmp_dir);
+#if !defined(_WIN32)
+    test_macos_app_bundle_and_dedup(tmp_dir);
+#endif
     test_config_and_net_disabled(tmp_dir);
 
     rm_tree_test(tmp_dir, 0);
