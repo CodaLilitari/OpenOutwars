@@ -759,21 +759,25 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
             }
 
             switch (sid) {
-            case OW_VOL_WATER: /* 0x1644 */
+            case OW_VOL_WATER: /* 0x1644 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
                 in_water_or_acid = 1;
                 ctx->in_water_ticks[player_slot]++;
-                vel[0] *= 0.88f;
-                vel[1] *= 0.88f;
-                vel[2] *= 0.85f;
+                if (sim->dpc.raw_data == NULL) {
+                    vel[0] *= 0.88f;
+                    vel[1] *= 0.88f;
+                    vel[2] *= 0.85f;
+                }
                 active_vol = (int)sid;
                 break;
 
-            case OW_VOL_ACID: /* 0x1648 */
+            case OW_VOL_ACID: /* 0x1648 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
                 in_water_or_acid = 1;
                 ctx->in_water_ticks[player_slot]++;
-                vel[0] *= 0.88f;
-                vel[1] *= 0.88f;
-                vel[2] *= 0.85f;
+                if (sim->dpc.raw_data == NULL) {
+                    vel[0] *= 0.88f;
+                    vel[1] *= 0.88f;
+                    vel[2] *= 0.85f;
+                }
                 /* Retail mission.c:22249: rand15() < 0x800 (1/16 per tick) deals 1 dmg */
                 if ((ow_sim_next_rand(sim) & 0x7FFFu) < 0x800u) {
                     ai_apply_damage_to_player(sim, player_slot, 1, 1, 0.0f, 0.0f, 1.0f);
@@ -794,23 +798,23 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
                 break;
             }
 
-            case OW_VOL_CURRENT_0: /* 0x1649 */
-                vel[2] -= (float)(0x10 * dt_ticks);
+            case OW_VOL_CURRENT_0: /* 0x1649 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
+                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x10 * dt_ticks);
                 active_vol = (int)sid;
                 break;
 
             case OW_VOL_CURRENT_1: /* 0x164A */
-                vel[2] -= (float)(0x20 * dt_ticks);
+                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x20 * dt_ticks);
                 active_vol = (int)sid;
                 break;
 
             case OW_VOL_CURRENT_2: /* 0x164B */
-                vel[2] -= (float)(0x30 * dt_ticks);
+                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x30 * dt_ticks);
                 active_vol = (int)sid;
                 break;
 
-            case OW_VOL_UPDRAFT: /* 0x164C */
-                if (combat->glider_active || vel[2] < 400.0f) {
+            case OW_VOL_UPDRAFT:   /* 0x164C (glider-only; real DPC vel handled by 0x42F8E0/ow_body_core.c) */
+                if (sim->dpc.raw_data == NULL && combat->glider_active) {
                     vel[2] += 240.0f * dt_s;
                     if (vel[2] > 640.0f) vel[2] = 640.0f;
                 }

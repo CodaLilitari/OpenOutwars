@@ -1202,91 +1202,55 @@ int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
  * Host Authoritative Remote Player & CTF Simulation (when ow_combat stubbed)
  * --------------------------------------------------------------------------- */
 
+static int32_t net_body_rand15(void *user)
+{
+    return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
+}
+
 static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
 {
-    float dt_s = (float)dt_ms * 0.001f;
     uint32_t s;
 
     for (s = 1u; s < OW_SIM_MAX_PLAYERS; s++) {
         ow_sim_remote_player *rp = &sim->players[s];
+        ow_body_tick_events bev;
         uint32_t acts;
-        float yaw_rad, fx, fy, rx, ry, wx = 0.0f, wy = 0.0f, wlen;
-        int axis;
+        float yaw_rad, fx, fy;
 
         if (!rp->active || !rp->alive) continue;
         acts = rp->last_input.actions;
 
-        if ((acts & OW_SIM_ACT_TURN_LEFT) != 0u)  rp->yaw_deg = norm_deg(rp->yaw_deg - 110.0f * dt_s);
-        if ((acts & OW_SIM_ACT_TURN_RIGHT) != 0u) rp->yaw_deg = norm_deg(rp->yaw_deg + 110.0f * dt_s);
+        if (!rp->combat.body.initialized) {
+            int16_t ang[3] = { 0, 0, ow_body_mis_deg_to_ow((int32_t)rp->yaw_deg) };
+            ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, ang, 0);
+        }
+
+        ow_body_control_tick(&rp->combat.body,
+                             rp->pos,
+                             &rp->jet_fuel,
+                             340,
+                             rp->jets_enabled,
+                             0,
+                             acts,
+                             rp->last_input.mouse_dx,
+                             rp->last_input.mouse_dy,
+                             0,
+                             &sim->clock,
+                             sim->has_dpc ? &sim->dpc : NULL,
+                             sim->ramps.loaded ? &sim->ramps : NULL,
+                             net_body_rand15, sim,
+                             &bev);
+        rp->yaw_deg   = (float)rp->combat.body.angles[2] * (360.0f / 4096.0f);
+        rp->pitch_deg = -(float)rp->combat.body.angles[0] * (360.0f / 4096.0f);
+        rp->roll_deg  = (float)rp->combat.body.angles[1] * (360.0f / 4096.0f);
+        rp->vel[0]    = (float)rp->combat.body.vel[0];
+        rp->vel[1]    = (float)rp->combat.body.vel[1];
+        rp->vel[2]    = (float)rp->combat.body.vel[2];
+        rp->grounded  = (rp->combat.body.airborne == 0u) ? 1 : 0;
 
         yaw_rad = rp->yaw_deg * (OW_PI_F / 180.0f);
         fx = sinf(yaw_rad);
         fy = cosf(yaw_rad);
-        rx = cosf(yaw_rad);
-        ry = -sinf(yaw_rad);
-
-        if ((acts & OW_SIM_ACT_FORWARD) != 0u)      { wx += fx; wy += fy; }
-        if ((acts & OW_SIM_ACT_BACK) != 0u)         { wx -= fx; wy -= fy; }
-        if ((acts & OW_SIM_ACT_STRAFE_RIGHT) != 0u) { wx += rx; wy += ry; }
-        if ((acts & OW_SIM_ACT_STRAFE_LEFT) != 0u)  { wx -= rx; wy -= ry; }
-
-        wlen = sqrtf(wx * wx + wy * wy);
-        if (wlen > 0.0001f) {
-            wx /= wlen;
-            wy /= wlen;
-        }
-        rp->vel[0] = wx * 780.0f;
-        rp->vel[1] = wy * 780.0f;
-
-        if ((acts & OW_SIM_ACT_JUMP) != 0u) {
-            if (rp->grounded) {
-                rp->vel[2]   = 620.0f;
-                rp->grounded = 0;
-            } else if (rp->jets_enabled && rp->jet_fuel > 0) {
-                rp->vel[2] += 1300.0f * dt_s;
-                if (rp->vel[2] > 650.0f) rp->vel[2] = 650.0f;
-                rp->jet_fuel -= (int32_t)(dt_ms / 2u);
-                if (rp->jet_fuel < 0) rp->jet_fuel = 0;
-            }
-        } else if (rp->grounded && rp->jet_fuel < 340) {
-            rp->jet_fuel += (int32_t)(dt_ms / 4u);
-            if (rp->jet_fuel > 340) rp->jet_fuel = 340;
-        }
-
-        rp->vel[2] -= 1100.0f * dt_s;
-        if (rp->vel[2] < -1600.0f) rp->vel[2] = -1600.0f;
-
-        for (axis = 0; axis < 3; axis++) {
-            float delta = rp->vel[axis] * dt_s + rp->pos_frac[axis];
-            int32_t step = (int32_t)truncf(delta);
-            rp->pos[axis]     += step;
-            rp->pos_frac[axis] = delta - (float)step;
-        }
-
-        /* Floor / heightfield contact */
-        if (sim->has_dpc) {
-            static const int32_t k_mover_off[3] = { 0, 0, -96 };
-            ow_hf_contact hfc;
-            if (ow_dpc_query_heightfield_contact(&sim->dpc, rp->pos, k_mover_off, &hfc)) {
-                rp->pos[0] += hfc.push[0];
-                rp->pos[1] += hfc.push[1];
-                rp->pos[2] += hfc.push[2];
-                if (rp->vel[2] < 0.0f) rp->vel[2] = 0.0f;
-                rp->grounded = 1;
-            } else if (rp->pos[2] < 0) {
-                rp->pos[2]   = 0;
-                rp->vel[2]   = 0.0f;
-                rp->grounded = 1;
-            } else {
-                rp->grounded = 0;
-            }
-        } else if (rp->pos[2] <= 0) {
-            rp->pos[2]   = 0;
-            rp->vel[2]   = 0.0f;
-            rp->grounded = 1;
-        } else {
-            rp->grounded = 0;
-        }
 
         /* Weapon firing cooldown */
         if (rp->fire_cooldown_ms > 0) {

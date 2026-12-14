@@ -198,7 +198,7 @@ typedef struct ow_suit_spec {
     int32_t     suit_class;      /* ow_suit_class 0..4 */
     const char *name;
     int32_t     max_hp;          /* 50 (0x32) for all 5 suits */
-    int32_t     max_armor;       /* 20, 25, 40, 35, 20 */
+    int32_t     max_armor;       /* 22, 28, 40, 35, 22 (0x47317A..0x4731D3) */
     int32_t     max_fuel;        /* 0, 340, 300, 280, 250 */
     int32_t     run_speed;       /* 0x410, 0x410, 0x360, 0x2A0, 0x310 */
     int32_t     walk_speed;      /* 0x90 */
@@ -269,6 +269,7 @@ void ow_combat_reset(ow_sim *sim);
  * pickups, and MP rules.
  * Returns 1 if Stage 2 combat stepped the simulation, 0 if running in stub/legacy mode. */
 int  ow_combat_step(ow_sim *sim, uint32_t dt_ms);
+int  ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms);
 
 /* Configure a player slot's suit class (0..4), gender (0/1), and .MIS 5-int weapon loadout. */
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,

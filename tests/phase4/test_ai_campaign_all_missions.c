@@ -1485,13 +1485,15 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "glider_start_test", mis, NULL, NULL, 42u), 0);
         OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
         OW_ASSERT(fabsf(sim->player.combat.glider_speed - 752.0f) < 1.0f);
-        for (f = 0; f < 300; f++) {
+        for (f = 0; f < 450; f++) {
             ow_sim_step(sim, 33u);
         }
         OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
         OW_ASSERT_EQ_INT(sim->player.combat.glider_stalled, 0);
         OW_ASSERT(sim->player.pitch_deg < -10.0f);
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
+        /* Authentic 0x428980 + 0x42BBCC: glider decelerates from 752->176, stalls nose-down
+         * (~-18 deg), recovers to > 560, and cruises > 10000 units forward by frame 450. */
         OW_ASSERT(sim->player.pos[1] > 10000);
         ow_sim_destroy(sim);
         free(mis);
@@ -1847,9 +1849,10 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         /* Never in terminal free fall */
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
 
-        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03")) {
+        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "anub3m")) {
             /* Verified mission_start == 2 ("Glider Wing": 0x482FA4 / 0x42EB52 / 0x42EDAC):
-             * high-altitude glider drop still gliding smoothly inside canyon at frame 900. */
+             * high-altitude glider drop gliding smoothly inside canyon at frame 900
+             * (anub3m MP respawns into glider drop after hitting the canyon killplane). */
             OW_ASSERT_EQ_INT(sim->mission.mission_start, 2);
             OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
             OW_ASSERT(sim->player.hp > 0);

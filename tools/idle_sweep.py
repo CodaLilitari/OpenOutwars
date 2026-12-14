@@ -24,13 +24,14 @@ import mis_tool  # noqa: E402
 
 # Missions with verified non-trivial 900-frame idle outcomes matching
 # tests/phase4/test_ai_campaign_all_missions.c:
-# - anub03, dead03: mission_start == 2 ("Glider Wing": 0x482FA4/0x42EB52/0x42EDAC)
-#   high-altitude canyon drops still gliding smoothly at frame 900.
+# - anub03, dead03, anub3m: mission_start == 2 ("Glider Wing": 0x482FA4/0x42EB52/0x42EDAC)
+#   high-altitude canyon drops gliding inside canyon at frame 900 (anub3m MP respawns
+#   into glider drop after crashing and hitting the canyon killplane).
 # - jug01: grounded on op8 floor (-10937); LabGroup1 triggers Lab1TouchesAlarm
 #   -> END act[30] (mission_result == 5, player alive).
 # - dead04: grounded on Level-1 op8 floor (~188441); shot by nearby L1BaddieA.
 # - rag02: grounded on op8 floor (~37411); shot by nearby Assassin1/Defender4.
-_GLIDER_HIGH_DROP_MISSIONS = frozenset({"anub03", "dead03"})
+_GLIDER_HIGH_DROP_MISSIONS = frozenset({"anub03", "dead03", "anub3m"})
 _GROUNDED_ALARM_MISSIONS = frozenset({"jug01"})
 _GROUNDED_COMBAT_DEATH_FLOORS = {
     "dead04": (188000, 189000),

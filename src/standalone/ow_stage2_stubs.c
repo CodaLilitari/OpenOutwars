@@ -134,7 +134,14 @@ int ow_combat_step(ow_sim *sim, uint32_t dt_ms)
 {
     (void)sim;
     (void)dt_ms;
-    return 0; /* Stub: fall back to legacy Phase 4 sim step */
+    return 0; /* Stub: fall back to core body tick in ow_sim.c */
+}
+
+int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
 }
 
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,

@@ -115,13 +115,19 @@ typedef struct ow_col_player_result {
     ow_col_hit hits[OW_COL_PLAYER_PROBES];
 } ow_col_player_result;
 
-/* Fixed-point math helpers (0x4C6610, 0x4C6684, 0x4C676C, 0x4C5140, 0x4C5DB0, 0x431734) */
+/* Fixed-point math helpers (0x4C6610, 0x4C6684, 0x4C676C, 0x4C5140, 0x4C52BC, 0x4C5DB0, 0x431734) */
 void    ow_col_mat3_mul_vec(const int32_t m[9], const int32_t v[3], int32_t out[3]);
 void    ow_col_mat3_mul_vec_t(const int32_t m[9], const int32_t v[3], int32_t out[3]);
 void    ow_col_mat3_mul_vec_i16(const int32_t m[9], const int16_t v[3], int32_t out[3]);
 void    ow_col_vec3_normalize_q12(const int32_t v[3], int32_t out[3]);
+int32_t ow_col_atan2_fixed(int32_t y, int32_t x);
 void    ow_col_angles_to_matrix(const int16_t angles[3], int32_t out[9]);
 void    ow_col_collide_push_vec(const ow_col_hit *hit, int32_t out_push[3]);
+void    ow_col_slide_response(int32_t local_vy, int16_t cur_yaw,
+                              int walk_flag, int run_flag,
+                              int airborne, int glider_active,
+                              int32_t walk_speed, int32_t run_speed, int32_t glider_max,
+                              const int32_t nrm[3], int16_t out[3]);
 
 /* Setup the 6 exact player collision probes from 0x431A60 (walking vs glider) */
 void    ow_col_setup_player_part(ow_col_part *part,

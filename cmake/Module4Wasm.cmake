@@ -31,6 +31,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/net/ow_net_loopback.c
         src/standalone/ow_formats.c
         src/standalone/ow_collide.c
+        src/standalone/ow_body_core.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_game.c

@@ -150,7 +150,7 @@ async function main() {
     rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['Mik01', 42]);
     assert(rc === 0, `ow_wasm_load_mission(Mik01) failed: ${rc}`);
 
-    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,590.35,0.0,33\n2200,0x00,0.0,0.0,33\n';
+    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,580.0,0.0,33\n160,0x01,-210.0,0.0,33\n161,0x01,0.0,0.0,33\n1320,0x01,360.0,0.0,33\n1321,0x01,0.0,0.0,33\n1800,0x00,0.0,0.0,33\n';
     const res1 = mod.ccall('ow_wasm_run_replay_csv', 'number', ['string', 'number', 'number'], [csv, 42, 33]);
     assert(res1 === 4, `WASM Mik01 replay expected result=4, got ${res1}`);
     const st1 = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));
