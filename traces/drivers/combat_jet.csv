@@ -1,0 +1,16 @@
+# Combat + jetpack thrust + weapon fire/cycle driver (Anub01, Combat suit)
+# Bitmask: 0x01=FWD 0x04=STRAFE_L 0x08=STRAFE_R 0x10=TURN_L 0x20=TURN_R
+#          0x40=JUMP/JET 0x100=FIRE_PRIMARY 0x4000=WEAP_NEXT
+tick,actions_hex,mouse_dx,mouse_dy
+0,0x0,0,0
+20,0x1,0,0
+60,0x101,0,0
+110,0x41,0,0
+170,0x141,0,0
+220,0x4000,0,0
+225,0x100,0,0
+260,0x121,0,0
+320,0x111,0,0
+380,0x41,0,0
+440,0x101,0,0
+520,0x0,0,0

@@ -1,0 +1,6 @@
+# Retract glider at high altitude on ANUB03 to exercise fatal canyon plunge / player death
+tick,actions_hex,mouse_dx,mouse_dy
+0,0x0,0,0
+15,0x1000,0,0
+20,0x1,0,0
+60,0x0,0,0
