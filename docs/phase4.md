@@ -155,10 +155,10 @@ Matches the measured Phase 2 `outwars.exe` contact resolution (`docs/handoff.md`
 
 | Target / Toolchain | Suite Result | Mik01 Victory (`seed=42`, `frames=1857`, `result=4`, `pos=(44452,61154,4288)`) | Fan Missions (`abyss` / `anub1-sml`, `seed=99`, `60f`) |
 | --- | --- | --- | --- |
-| **Linux x64 (GCC 15.2.0)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `118` sim + `40` MCP checks) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **Linux x64 (Clang 21.1.8)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `118` sim + `40` MCP checks) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **Windows x64 PE32+ (MinGW-w64 13, native Windows exec)** | **PASS** (`106` sim + `37` MCP checks + `openoutwars.exe --headless`) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
-| **WebAssembly + WebGL 2 (Emscripten 6.0.12 + Node v22)** | **PASS** (`openoutwars.js` 109 KB, `openoutwars.wasm` 142 KB, synthetic + real Mik01) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | verified via MEMFS loader |
+| **Linux x64 (GCC 15.2.0)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `136` sim + `139` MCP checks) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
+| **Linux x64 (Clang 21.1.8)** | **13/13 PASS** (Phase 3 11/11 + Phase 4 2/2: `136` sim + `139` MCP checks) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
+| **Windows x64 PE32+ (MinGW-w64 13, native Windows exec)** | **PASS** (`120` sim + `133` MCP checks + `openoutwars.exe --headless`) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | `19cc0826...` / `23747f77...` |
+| **WebAssembly + WebGL 2 (Emscripten 6.0.12 + Node v22)** | **PASS** (`openoutwars.js` 109 KB, `openoutwars.wasm` 143 KB, synthetic + real Mik01) | `6fd1ed7cdcdcda37a904cc8e3d0ea80fe07e41edf3044b47146901e5f110d00b` | verified via MEMFS loader |
 
 Additional mission, rendering, and agent-hook receipts verified identically across toolchains:
 - **Live headless CLI (`Mik01`, `seed=42`, `120` frames):** `pos=(23252,22277,3068)`, `triggers=1`, state hash `9041ebb49751535c49d1a3d762e617c1606b5a67f630ff33d85b019ffe11fec6` (bit-identical on Linux GCC 15, Linux Clang 21, and native Windows x64 `openoutwars.exe`).

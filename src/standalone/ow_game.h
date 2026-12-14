@@ -97,6 +97,7 @@ const ow_mml_list *ow_game_mml(const ow_game *game);
 const ow_spt_screen *ow_game_main_menu_spt(const ow_game *game);
 const char        *ow_game_briefing_text(const ow_game *game);
 const char        *ow_game_renderer_name(const ow_game *game);
+const char        *ow_game_game_dir(const ow_game *game);
 
 /* Offscreen/active frame capture to PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.

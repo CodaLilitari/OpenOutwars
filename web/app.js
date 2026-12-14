@@ -139,6 +139,11 @@
     finishMount(fileCount, missions);
   }
 
+  function selectedVisualMode() {
+    const parsed = parseInt(elVisualSel.value, 10);
+    return Number.isNaN(parsed) ? 1 : parsed;
+  }
+
   function finishMount(fileCount, missions) {
     missions.sort((a, b) => a.stem.localeCompare(b.stem));
     elMissionSel.replaceChildren();
@@ -154,7 +159,7 @@
     elNetConnect.disabled = missions.length === 0;
     elMountStatus.textContent = `Mounted ${fileCount} files (${missions.length} missions) in local MEMFS.`;
 
-    const mode = parseInt(elVisualSel.value, 10) || 1;
+    const mode = selectedVisualMode();
     const w = (mode === 2) ? 1280 : 640;
     const h = (mode === 2) ? 720 : 480;
     elCanvas.width = w;
@@ -192,7 +197,7 @@
 
   function applyVisualMode() {
     if (!engineReady) return;
-    const mode = parseInt(elVisualSel.value, 10) || 1;
+    const mode = selectedVisualMode();
     const w = (mode === 2) ? 1280 : 640;
     const h = (mode === 2) ? 720 : 480;
     elCanvas.width = w;
@@ -265,9 +270,27 @@
     }
   });
 
+  function clearHeldInputs() {
+    heldActions = 0;
+    mouseDx = 0;
+    mouseDy = 0;
+    pushInputToWasm();
+  }
+
   elCanvas.addEventListener('click', () => {
     if (elCanvas.requestPointerLock) {
       elCanvas.requestPointerLock();
+    }
+  });
+
+  elCanvas.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+  });
+
+  window.addEventListener('blur', clearHeldInputs);
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement !== elCanvas) {
+      clearHeldInputs();
     }
   });
 

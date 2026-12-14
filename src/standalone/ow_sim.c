@@ -2,6 +2,7 @@
 
 #include "platform/ow_dik_map.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -582,6 +583,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     /* Reset DPC switch states */
     if (sim->has_dpc) {
         for (i = 0u; i < sim->dpc.switch_count; i++) {
+            sim->dpc.switches[i].state     = sim->dpc.switches[i].initial_state;
             sim->dpc.switches[i].destroyed = 0;
         }
     }
@@ -1334,15 +1336,15 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
     jw_raw(&w, ",\"mission\":");
     jw_str(&w, sim->mission_name);
     snprintf(tmp, sizeof(tmp),
-             ",\"tick\":%lu,\"sim_time_ms\":%lu,\"seed\":%u,\"mission_result\":%d,"
-             "\"victory\":%s,\"countdown_active\":%s,\"countdown_ms\":%ld,\"state_hash\":\"%s\",",
-             (unsigned long)sim->tick,
-             (unsigned long)(sim->sim_time_us / 1000u),
+             ",\"tick\":%" PRIu64 ",\"sim_time_ms\":%" PRIu64 ",\"seed\":%u,\"mission_result\":%d,"
+             "\"victory\":%s,\"countdown_active\":%s,\"countdown_ms\":%" PRId64 ",\"state_hash\":\"%s\",",
+             sim->tick,
+             sim->sim_time_us / 1000u,
              (unsigned)sim->seed,
              (int)sim->mission_result,
              (sim->mission_result == OW_MISSION_VICTORY) ? "true" : "false",
              sim->countdown_active ? "true" : "false",
-             (long)(sim->countdown_remaining_us / 1000),
+             sim->countdown_remaining_us / 1000,
              hash);
     jw_raw(&w, tmp);
 

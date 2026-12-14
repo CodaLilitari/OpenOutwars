@@ -95,6 +95,20 @@ async function main() {
   rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['wasm_synth', 77]);
   assert(rc === 0, `ow_wasm_load_mission(wasm_synth) failed: ${rc}`);
 
+  /* Regression: multiple ow_wasm_set_input calls accumulate mouse deltas before step */
+  mod._ow_wasm_set_input(0, 10.0, 0.0);
+  mod._ow_wasm_set_input(0, 15.0, 0.0);
+  assert(mod._ow_wasm_step(33) === 0, 'ow_wasm_step mouse accum failed');
+  const yawAfter = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json())).player.angles[0];
+  assert(Math.abs(yawAfter - (25.0 * 0.25)) < 0.05, `expected accumulated yaw=6.25, got ${yawAfter}`);
+
+  /* Regression: Classic Software visual mode (0) succeeds cleanly */
+  assert(mod._ow_wasm_set_visual_mode(0, 640, 480) === 0, 'Classic Software visual mode (0) failed');
+
+  /* Reload clean synthetic mission for victory check */
+  rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['wasm_synth', 77]);
+  assert(rc === 0, `ow_wasm_load_mission(wasm_synth) #2 failed: ${rc}`);
+
   mod._ow_wasm_set_input(1, 0.0, 0.0); /* OW_SIM_ACT_FORWARD */
   for (let i = 0; i < 80; i++) {
     assert(mod._ow_wasm_step(33) === 0, 'ow_wasm_step failed');
@@ -108,6 +122,7 @@ async function main() {
   const netRc = mod.ccall('ow_wasm_net_connect', 'number', ['string', 'string', 'string'],
                           ['http://127.0.0.1:27916', 'Vespera', '']);
   assert(netRc === -3 || netRc === -1, `unexpected headless netRc=${netRc}`);
+  assert(mod._ow_wasm_net_is_connected() === 0, 'expected net_is_connected === 0 when unconnected');
 
   /* 2. Real GOG Mik01 test in WASM MEMFS (strictly read-only!) */
   const gameDir = process.env.OW_TEST_GAME_DIR;

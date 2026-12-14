@@ -68,6 +68,12 @@ static int64_t ashr64(int64_t v, uint32_t shift)
     return (int64_t)(~((~(uint64_t)v) >> s));
 }
 
+static int32_t lsh32(int32_t v, uint32_t shift)
+{
+    uint32_t s = shift & 31u;
+    return (int32_t)((uint32_t)v << s);
+}
+
 static void copy_str(char *dst, size_t cap, const char *src)
 {
     size_t len;
@@ -674,8 +680,10 @@ int ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out)
         size_t q;
         uint32_t img_len;
         uint16_t w_words, h;
+        uint32_t aligned;
+        uint64_t expected_img;
 
-        if (o + 12u > size) {
+        if (o > size || size - o < 12u) {
             ow_tpc_free(out);
             return -1;
         }
@@ -690,20 +698,20 @@ int ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out)
         q = o + 12u;
         if ((flags & 8u) != 0u) {
             uint32_t pal_len;
-            if (q + 12u > size) {
+            if (size - q < 12u) {
                 ow_tpc_free(out);
                 return -1;
             }
             pal_len = rd_le32(out->raw_buf + q);
-            if (q + pal_len > size || pal_len < 12u + 512u) {
+            if (pal_len < 12u + 512u || (size_t)pal_len > size - q) {
                 ow_tpc_free(out);
                 return -1;
             }
             out->tex[i].palette = (const uint16_t *)(const void *)(out->raw_buf + q + 12u);
             out->palette_owner[i] = i;
-            q += pal_len;
+            q += (size_t)pal_len;
         } else {
-            if (q + 4u > size) {
+            if (size - q < 4u) {
                 ow_tpc_free(out);
                 return -1;
             }
@@ -712,14 +720,15 @@ int ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out)
             q += 4u;
         }
 
-        if (q + 12u > size) {
+        if (size - q < 12u) {
             ow_tpc_free(out);
             return -1;
         }
         img_len = rd_le32(out->raw_buf + q);
         w_words = rd_le16(out->raw_buf + q + 8u);
         h       = rd_le16(out->raw_buf + q + 10u);
-        if (q + img_len > size || img_len != 12u + (uint32_t)w_words * 2u * (uint32_t)h) {
+        expected_img = 12ull + (uint64_t)w_words * 2ull * (uint64_t)h;
+        if ((size_t)img_len > size - q || (uint64_t)img_len != expected_img) {
             ow_tpc_free(out);
             return -1;
         }
@@ -732,7 +741,12 @@ int ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out)
         out->tex[i].flag_80     = (flags & 0x80u) ? 1u : 0u;
         out->tex[i].is_565      = 0u;
 
-        o += 4u + (size_t)(rec_sz & ~3u);
+        aligned = rec_sz & ~3u;
+        if (aligned < 12u || aligned > 0xFFFFFFFBu || (size_t)aligned + 4u > size - o) {
+            ow_tpc_free(out);
+            return -1;
+        }
+        o += 4u + (size_t)aligned;
     }
 
     for (i = 0u; i < count; i++) {
@@ -1094,6 +1108,12 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
         if ((size_t)o >= size) {
             continue;
         }
+        if (out->total_nodes >= 262144u) {
+            /* Guard against cyclic pointer graphs in malformed .DPC files */
+            free(stack);
+            ow_dpc_free(out);
+            return -1;
+        }
         op = data[o];
         out->total_nodes++;
 
@@ -1217,12 +1237,13 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                 uint8_t  sel  = data[o + 7u];
                 if (out->switch_count < OW_DPC_MAX_SWITCHES) {
                     ow_dpc_switch *sw = &out->switches[out->switch_count++];
-                    sw->node_offset = o;
-                    sw->special_id  = sid;
-                    sw->instance    = inst;
-                    sw->child_count = cnt;
-                    sw->state       = sel;
-                    sw->destroyed   = 0;
+                    sw->node_offset   = o;
+                    sw->special_id    = sid;
+                    sw->instance      = inst;
+                    sw->child_count   = cnt;
+                    sw->initial_state = sel;
+                    sw->state         = sel;
+                    sw->destroyed     = 0;
                 }
                 if (sel < cnt && (size_t)o + 0x10u + (size_t)sel * 4u + 4u <= size) {
                     uint32_t ch = 0u;
@@ -1253,9 +1274,10 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                     cur.parent_tx[1] = ashr32(cur.parent_tx[1], (uint32_t)diff);
                     cur.parent_tx[2] = ashr32(cur.parent_tx[2], (uint32_t)diff);
                 } else if (diff < 0) {
-                    cur.parent_tx[0] <<= (uint32_t)(-diff & 31);
-                    cur.parent_tx[1] <<= (uint32_t)(-diff & 31);
-                    cur.parent_tx[2] <<= (uint32_t)(-diff & 31);
+                    uint32_t sh = (uint32_t)(-diff);
+                    cur.parent_tx[0] = lsh32(cur.parent_tx[0], sh);
+                    cur.parent_tx[1] = lsh32(cur.parent_tx[1], sh);
+                    cur.parent_tx[2] = lsh32(cur.parent_tx[2], sh);
                 }
                 cur.shift = child_shift;
                 for (i = 0u; i < cnt && nkids < 256u; i++) {
@@ -1320,10 +1342,12 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                     uint32_t cols  = (ext_x > 0) ? ((uint32_t)ext_x >> tot_x) : 0u;
                     uint32_t rows  = (ext_y > 0) ? ((uint32_t)ext_y >> tot_y) : 0u;
                     uint32_t stride = (hfl & 1u) ? 40u : 20u;
-                    size_t cell_bytes = (size_t)cols * (size_t)rows * (size_t)stride;
+                    uint64_t cell_bytes64 = (uint64_t)cols * (uint64_t)rows * (uint64_t)stride;
+                    size_t avail = size - ((size_t)hfoff + 0x20u);
 
-                    if (cols > 0u && rows > 0u &&
-                        (size_t)hfoff + 0x20u + cell_bytes <= size) {
+                    if (cols > 0u && rows > 0u && cols <= 4096u && rows <= 4096u &&
+                        cell_bytes64 <= (uint64_t)avail) {
+                        size_t cell_bytes = (size_t)cell_bytes64;
                         uint8_t *copy = (uint8_t *)malloc(cell_bytes);
                         if (copy != NULL) {
                             ow_dpc_heightfield *hf = &out->heightfields[out->heightfield_count++];
@@ -1370,7 +1394,13 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                 nxt.offset = kids[kidx];
                 if (sp >= scap) {
                     size_t ncap = scap * 2u;
-                    dpc_walk_frame *ns = (dpc_walk_frame *)realloc(stack, ncap * sizeof(dpc_walk_frame));
+                    dpc_walk_frame *ns;
+                    if (ncap > 65536u) {
+                        free(stack);
+                        ow_dpc_free(out);
+                        return -1;
+                    }
+                    ns = (dpc_walk_frame *)realloc(stack, ncap * sizeof(dpc_walk_frame));
                     if (ns == NULL) {
                         free(stack);
                         ow_dpc_free(out);

@@ -312,6 +312,38 @@ static void test_synthetic_formats(void)
         OW_ASSERT_EQ_INT(scr.controls[0].x, 120);
         OW_ASSERT_STREQ(scr.controls[0].text, "SINGLE PLAYER");
     }
+
+    /* Regression: malformed TPC overflow/zero-advance & cyclic DPC pointer guards */
+    {
+        uint8_t bad_tpc[48];
+        ow_tpc_bank tpc_out;
+        memset(bad_tpc, 0, sizeof(bad_tpc));
+        memcpy(bad_tpc, "TCPM", 4u);
+        bad_tpc[4] = 0x43u; /* version */
+        bad_tpc[12] = 1u;   /* count = 1 */
+        /* rec_sz = 0 (would zero-advance), tim_id = 0x10, flags = 9 (palette bit) */
+        bad_tpc[20] = 0x10u;
+        bad_tpc[24] = 0x09u;
+        /* pal_len = 0xFFFFFFF0 (32-bit wrap hazard on WASM32) */
+        bad_tpc[28] = 0xF0u; bad_tpc[29] = 0xFFu; bad_tpc[30] = 0xFFu; bad_tpc[31] = 0xFFu;
+        OW_ASSERT(ow_tpc_parse_copy(bad_tpc, sizeof(bad_tpc), &tpc_out) != 0);
+    }
+    {
+        /* Cyclic DPC: op=1 group node at offset 0x20 pointing back to itself */
+        uint8_t cyc_dpc[0x40];
+        ow_dpc_scene dpc_out;
+        memset(cyc_dpc, 0, sizeof(cyc_dpc));
+        /* header: base=0x1000, root_shift=5, root_count=1, root[0]=0x1020 */
+        cyc_dpc[0] = 0x00u; cyc_dpc[1] = 0x10u;
+        cyc_dpc[8] = 5u;
+        cyc_dpc[12] = 1u;
+        cyc_dpc[16] = 0x20u; cyc_dpc[17] = 0x10u;
+        /* node at 0x20: op=1, cnt=1 at +0x14, child[0]=0x1020 at +0x18 */
+        cyc_dpc[0x20] = 1u;
+        cyc_dpc[0x34] = 1u;
+        cyc_dpc[0x38] = 0x20u; cyc_dpc[0x39] = 0x10u;
+        OW_ASSERT(ow_dpc_parse(cyc_dpc, sizeof(cyc_dpc), NULL, &dpc_out) != 0);
+    }
 }
 
 static void test_synthetic_sim_and_replay_determinism(void)
@@ -355,6 +387,48 @@ static void test_synthetic_sim_and_replay_determinism(void)
         OW_ASSERT(strstr(jbuf, "\"mission_result\":4") != NULL);
         OW_ASSERT(strstr(jbuf, "\"victory\":true") != NULL);
         OW_ASSERT(strstr(jbuf, r1.state_hash) != NULL);
+    }
+
+    /* Regression: unsorted replay keyframes produce exact same state hash as sorted */
+    {
+        ow_replay_script s_sorted, s_unsorted;
+        ow_replay_result r_sorted, r_unsorted;
+        OW_ASSERT_EQ_INT(ow_replay_parse_csv("0,0x01,0,0,33\n5,0x00,0,0,33\n", &s_sorted), 0);
+        OW_ASSERT_EQ_INT(ow_replay_parse_csv("5,0x00,0,0,33\n0,0x01,0,0,33\n", &s_unsorted), 0);
+        ow_sim_reset(&sim1, 42u);
+        OW_ASSERT_EQ_INT(ow_replay_run(&sim1, &s_sorted, 33u, 0, &r_sorted), 0);
+        ow_sim_reset(&sim2, 42u);
+        OW_ASSERT_EQ_INT(ow_replay_run(&sim2, &s_unsorted, 33u, 0, &r_unsorted), 0);
+        OW_ASSERT_STREQ(r_sorted.state_hash, r_unsorted.state_hash);
+        OW_ASSERT_EQ_INT(r_sorted.final_pos[0], r_unsorted.final_pos[0]);
+        OW_ASSERT_EQ_INT(r_sorted.final_pos[1], r_unsorted.final_pos[1]);
+        ow_replay_free(&s_sorted);
+        ow_replay_free(&s_unsorted);
+    }
+
+    /* Regression: held dt_ms persists across frames until overridden */
+    {
+        ow_replay_script s_dt;
+        ow_replay_result r_dt;
+        OW_ASSERT_EQ_INT(ow_replay_parse_csv("0,0x01,0,0,50\n3,0x00,0,0,50\n", &s_dt), 0);
+        ow_sim_reset(&sim1, 42u);
+        OW_ASSERT_EQ_INT(ow_replay_run(&sim1, &s_dt, 33u, 0, &r_dt), 0);
+        OW_ASSERT_EQ_U32((uint32_t)(sim1.sim_time_us / 1000u), 200u);
+        ow_replay_free(&s_dt);
+    }
+
+    /* Regression: ow_sim_reset restores DPC switch initial_state */
+    {
+        sim1.has_dpc = 1;
+        sim1.dpc.switch_count = 1u;
+        sim1.dpc.switches[0].special_id    = 4901u;
+        sim1.dpc.switches[0].initial_state = 2u;
+        sim1.dpc.switches[0].state         = 0u;
+        sim1.dpc.switches[0].destroyed     = 1;
+        ow_sim_reset(&sim1, 42u);
+        OW_ASSERT_EQ_INT((int)sim1.dpc.switches[0].state, 2);
+        OW_ASSERT_EQ_INT(sim1.dpc.switches[0].destroyed, 0);
+        sim1.has_dpc = 0;
     }
 
     ow_replay_free(&script);
@@ -482,6 +556,11 @@ static void test_real_gog_mik01_heightfield_and_victory(void)
             OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw,  OW_VMODE_CLASSIC_SW,  0, 0, &r_sw),  0);
             OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &r_d3d), 0);
             OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED,    0, 0, &r_enh), 0);
+            /* Regression: capture_frame restores game visual mode and rejects invalid dims */
+            OW_ASSERT_EQ_INT(ow_game_get_visual_mode(game), OW_VMODE_CLASSIC_D3D);
+            OW_ASSERT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 65536, 65536, &r_enh) != 0);
+            OW_ASSERT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 100, 100, &r_enh) != 0);
+            OW_ASSERT_EQ_INT(ow_game_get_visual_mode(game), OW_VMODE_CLASSIC_D3D);
 
             OW_ASSERT_EQ_INT(r_sw.width, 640);
             OW_ASSERT_EQ_INT(r_sw.height, 480);

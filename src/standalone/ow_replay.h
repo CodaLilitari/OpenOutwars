@@ -28,7 +28,8 @@
 extern "C" {
 #endif
 
-#define OW_REPLAY_TRAJ_CAP 64u
+#define OW_REPLAY_TRAJ_CAP       64u
+#define OW_REPLAY_MCP_MAX_FRAMES 100000u
 
 typedef struct ow_replay_keyframe {
     uint64_t frame;

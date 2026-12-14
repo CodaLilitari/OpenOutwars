@@ -16,7 +16,21 @@
 static ow_game *g_wasm_game = NULL;
 static int      g_loop_running = 0;
 static double   g_last_frame_ms = 0.0;
+static uint32_t g_wasm_actions = 0u;
+static float    g_wasm_mouse_dx = 0.0f;
+static float    g_wasm_mouse_dy = 0.0f;
 static char     g_state_json_buf[65536];
+
+static void wasm_push_pending_input(void)
+{
+    ow_sim_input sin;
+    if (g_wasm_game == NULL) return;
+    memset(&sin, 0, sizeof(sin));
+    sin.actions  = g_wasm_actions;
+    sin.mouse_dx = g_wasm_mouse_dx;
+    sin.mouse_dy = g_wasm_mouse_dy;
+    ow_game_set_input(g_wasm_game, &sin);
+}
 
 static void wasm_main_loop_tick(void)
 {
@@ -34,7 +48,10 @@ static void wasm_main_loop_tick(void)
         }
     }
     g_last_frame_ms = now_ms;
+    wasm_push_pending_input();
     (void)ow_game_step(g_wasm_game, dt_ms);
+    g_wasm_mouse_dx = 0.0f;
+    g_wasm_mouse_dy = 0.0f;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -51,6 +68,10 @@ int ow_wasm_init(const char *game_dir, int headless, int32_t visual_mode,
         ow_game_destroy(g_wasm_game);
         g_wasm_game = NULL;
     }
+
+    g_wasm_actions  = 0u;
+    g_wasm_mouse_dx = 0.0f;
+    g_wasm_mouse_dy = 0.0f;
 
     ow_game_config_defaults(&cfg);
     cfg.game_dir      = (game_dir != NULL && game_dir[0] != '\0') ? game_dir : NULL;
@@ -97,22 +118,24 @@ int ow_wasm_load_mission_file(const char *mis_path, const char *mission_name, ui
 EMSCRIPTEN_KEEPALIVE
 int ow_wasm_step(uint32_t dt_ms)
 {
+    int rc;
     if (g_wasm_game == NULL) {
         return -1;
     }
-    return ow_game_step(g_wasm_game, (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS);
+    wasm_push_pending_input();
+    rc = ow_game_step(g_wasm_game, (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS);
+    g_wasm_mouse_dx = 0.0f;
+    g_wasm_mouse_dy = 0.0f;
+    return rc;
 }
 
 EMSCRIPTEN_KEEPALIVE
 void ow_wasm_set_input(uint32_t actions, float mouse_dx, float mouse_dy)
 {
-    ow_sim_input sin;
-    if (g_wasm_game == NULL) return;
-    memset(&sin, 0, sizeof(sin));
-    sin.actions  = actions;
-    sin.mouse_dx = mouse_dx;
-    sin.mouse_dy = mouse_dy;
-    ow_game_set_input(g_wasm_game, &sin);
+    g_wasm_actions  = actions;
+    g_wasm_mouse_dx += mouse_dx;
+    g_wasm_mouse_dy += mouse_dy;
+    wasm_push_pending_input();
 }
 
 EMSCRIPTEN_KEEPALIVE

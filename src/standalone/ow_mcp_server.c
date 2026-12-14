@@ -1,11 +1,23 @@
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 #include "standalone/ow_mcp_server.h"
 
 #include "platform/ow_dik_map.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 struct ow_mcp_server {
     ow_game *game;
@@ -149,33 +161,101 @@ static const char *skip_json_value(const char *p)
     return p;
 }
 
-/* Decode a JSON string literal starting at *p == '"' into out_buf. */
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return 10 + (int)(c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (int)(c - 'A');
+    return -1;
+}
+
+static int parse_hex4(const char *s, uint32_t *out)
+{
+    int a = hex_nibble(s[0]);
+    int b = hex_nibble(s[1]);
+    int c = hex_nibble(s[2]);
+    int d = hex_nibble(s[3]);
+    if (a < 0 || b < 0 || c < 0 || d < 0) return 0;
+    *out = ((uint32_t)a << 12) | ((uint32_t)b << 8) | ((uint32_t)c << 4) | (uint32_t)d;
+    return 1;
+}
+
+static void emit_utf8(uint32_t cp, char *out_buf, size_t *o, size_t out_cap)
+{
+    uint8_t tmp[4];
+    size_t n = 0u, i;
+    if (cp <= 0x7Fu) {
+        tmp[n++] = (uint8_t)cp;
+    } else if (cp <= 0x7FFu) {
+        tmp[n++] = (uint8_t)(0xC0u | (cp >> 6));
+        tmp[n++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+    } else if (cp <= 0xFFFFu) {
+        tmp[n++] = (uint8_t)(0xE0u | (cp >> 12));
+        tmp[n++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+        tmp[n++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+    } else if (cp <= 0x10FFFFu) {
+        tmp[n++] = (uint8_t)(0xF0u | (cp >> 18));
+        tmp[n++] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+        tmp[n++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+        tmp[n++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+    }
+    for (i = 0u; i < n; i++) {
+        if (*o + 1u < out_cap) {
+            out_buf[(*o)++] = (char)tmp[i];
+        }
+    }
+}
+
+/* Decode a JSON string literal starting at *p == '"' into out_buf (supports \uXXXX + UTF-16 surrogates). */
 static int decode_json_string(const char *p, char *out_buf, size_t out_cap)
 {
     size_t o = 0u;
     if (p == NULL || *p != '"' || out_buf == NULL || out_cap == 0u) return 0;
     p++;
     while (*p != '\0' && *p != '"') {
-        char ch;
-        if (*p == '\\' && p[1] != '\0') {
-            p++;
-            switch (*p) {
-            case '"':  ch = '"'; break;
-            case '\\': ch = '\\'; break;
-            case '/':  ch = '/'; break;
-            case 'n':  ch = '\n'; break;
-            case 'r':  ch = '\r'; break;
-            case 't':  ch = '\t'; break;
-            case 'b':  ch = '\b'; break;
-            case 'f':  ch = '\f'; break;
-            default:   ch = *p; break;
-            }
-            p++;
-        } else {
-            ch = *p++;
+        if ((unsigned char)*p < 0x20u) {
+            return 0; /* Unescaped control characters are invalid JSON */
         }
-        if (o + 1u < out_cap) {
-            out_buf[o++] = ch;
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0') return 0;
+            if (*p == 'u') {
+                uint32_t cp = 0u;
+                p++;
+                if (!parse_hex4(p, &cp)) return 0;
+                p += 4;
+                /* Combine UTF-16 surrogate pair if present */
+                if (cp >= 0xD800u && cp <= 0xDBFFu && p[0] == '\\' && p[1] == 'u') {
+                    uint32_t low = 0u;
+                    if (parse_hex4(p + 2, &low) && low >= 0xDC00u && low <= 0xDFFFu) {
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (low - 0xDC00u);
+                        p += 6;
+                    }
+                }
+                emit_utf8(cp, out_buf, &o, out_cap);
+            } else {
+                char ch;
+                switch (*p) {
+                case '"':  ch = '"'; break;
+                case '\\': ch = '\\'; break;
+                case '/':  ch = '/'; break;
+                case 'n':  ch = '\n'; break;
+                case 'r':  ch = '\r'; break;
+                case 't':  ch = '\t'; break;
+                case 'b':  ch = '\b'; break;
+                case 'f':  ch = '\f'; break;
+                default:   return 0;
+                }
+                p++;
+                if (o + 1u < out_cap) {
+                    out_buf[o++] = ch;
+                }
+            }
+        } else {
+            char ch = *p++;
+            if (o + 1u < out_cap) {
+                out_buf[o++] = ch;
+            }
         }
     }
     out_buf[o] = '\0';
@@ -258,16 +338,80 @@ static int json_obj_get_bool(const char *obj, const char *key, int *out)
     return 0;
 }
 
-/* Extract raw JSON token for "id" (number, string, or null). */
+static int is_json_delim(char c)
+{
+    return c == '\0' || c == ',' || c == '}' || c == ']' ||
+           c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* Validate & extract raw JSON token for "id" (strictly JSON string, finite number, or null).
+ * Returns: 1 = valid id extracted, 0 = "id" key absent, -1 = "id" key present but invalid. */
 static int json_obj_get_raw_id(const char *obj, char *out, size_t cap)
 {
     const char *v = json_obj_find(obj, "id");
     const char *end;
     size_t len;
-    if (v == NULL || cap < 8u) return 0;
-    end = skip_json_value(v);
+
+    if (v == NULL) return 0;
+    if (cap < 8u) return -1;
+
+    if (strncmp(v, "null", 4u) == 0 && is_json_delim(v[4])) {
+        memcpy(out, "null", 5u);
+        return 1;
+    }
+
+    if (*v == '"') {
+        const char *q = v + 1;
+        while (*q != '\0' && *q != '"') {
+            if ((unsigned char)*q < 0x20u) return -1;
+            if (*q == '\\') {
+                q++;
+                if (*q == '\0') return -1;
+                if (*q == 'u') {
+                    uint32_t dummy = 0u;
+                    if (!parse_hex4(q + 1, &dummy)) return -1;
+                    q += 5;
+                    continue;
+                }
+                if (*q != '"' && *q != '\\' && *q != '/' && *q != 'b' &&
+                    *q != 'f' && *q != 'n' && *q != 'r' && *q != 't') {
+                    return -1;
+                }
+            }
+            q++;
+        }
+        if (*q != '"' || !is_json_delim(q[1])) return -1;
+        end = q + 1;
+    } else if (*v == '-' || isdigit((unsigned char)*v)) {
+        const char *q = v;
+        if (*q == '-') q++;
+        if (*q == '0') {
+            q++;
+            if (isdigit((unsigned char)*q)) return -1; /* no leading zeros in JSON */
+        } else if (isdigit((unsigned char)*q)) {
+            while (isdigit((unsigned char)*q)) q++;
+        } else {
+            return -1;
+        }
+        if (*q == '.') {
+            q++;
+            if (!isdigit((unsigned char)*q)) return -1;
+            while (isdigit((unsigned char)*q)) q++;
+        }
+        if (*q == 'e' || *q == 'E') {
+            q++;
+            if (*q == '+' || *q == '-') q++;
+            if (!isdigit((unsigned char)*q)) return -1;
+            while (isdigit((unsigned char)*q)) q++;
+        }
+        if (!is_json_delim(*q)) return -1;
+        end = q;
+    } else {
+        return -1;
+    }
+
     len = (size_t)(end - v);
-    if (len == 0u || len >= cap) return 0;
+    if (len == 0u || len >= cap) return -1;
     memcpy(out, v, len);
     out[len] = '\0';
     return 1;
@@ -355,6 +499,201 @@ static const char *const k_mcp_tools_list_json =
     "\"height\":{\"type\":\"integer\",\"default\":0}"
     "},\"required\":[\"out_png\"]}}"
     "]}";
+
+/* ---------------------------------------------------------------------------
+ * Path Sandboxing & String Helpers
+ * --------------------------------------------------------------------------- */
+
+static int ci_eq_n(const char *a, const char *b, size_t n)
+{
+    size_t i;
+    for (i = 0u; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+    }
+    return 1;
+}
+
+static void normalize_slashes(const char *in, char *out, size_t cap)
+{
+    size_t i = 0u;
+    if (in == NULL || out == NULL || cap == 0u) return;
+    while (in[i] != '\0' && i + 1u < cap) {
+        out[i] = (in[i] == '\\') ? '/' : in[i];
+        i++;
+    }
+    out[i] = '\0';
+    while (i > 1u && out[i - 1u] == '/') {
+        /* Preserve drive root like "C:/" */
+        if (i == 3u && out[1] == ':') break;
+        out[--i] = '\0';
+    }
+}
+
+static int path_is_within(const char *candidate, const char *root)
+{
+    char c_norm[2048], r_norm[2048];
+    size_t clen, rlen;
+    if (candidate == NULL || root == NULL || root[0] == '\0') return 0;
+    normalize_slashes(candidate, c_norm, sizeof(c_norm));
+    normalize_slashes(root, r_norm, sizeof(r_norm));
+    clen = strlen(c_norm);
+    rlen = strlen(r_norm);
+    if (rlen == 0u || clen < rlen) return 0;
+#if defined(_WIN32)
+    if (!ci_eq_n(c_norm, r_norm, rlen)) return 0;
+#else
+    if (memcmp(c_norm, r_norm, rlen) != 0) return 0;
+#endif
+    if (clen == rlen) return 1;
+    if (r_norm[rlen - 1u] == '/') return 1;
+    return c_norm[rlen] == '/';
+}
+
+static int path_has_forbidden_segment(const char *path)
+{
+    const char *p = path;
+    while (*p != '\0') {
+        const char *start;
+        size_t len;
+        while (*p == '/' || *p == '\\') p++;
+        if (*p == '\0') break;
+        start = p;
+        while (*p != '\0' && *p != '/' && *p != '\\') p++;
+        len = (size_t)(p - start);
+        if (len == 2u && start[0] == '.' && start[1] == '.') return 1;
+        if (len == 4u && ci_eq_n(start, ".git", 4u)) return 1;
+    }
+    return 0;
+}
+
+static int resolve_existing_dir(const char *dir, char *out, size_t cap)
+{
+#if defined(_WIN32)
+    char tmp[1024];
+    if (_fullpath(tmp, dir, sizeof(tmp)) == NULL) return 0;
+    normalize_slashes(tmp, out, cap);
+    return 1;
+#else
+    char tmp[PATH_MAX];
+    if (realpath(dir, tmp) == NULL) return 0;
+    normalize_slashes(tmp, out, cap);
+    return 1;
+#endif
+}
+
+static int validate_capture_png_path(const char *out_png, const char *game_dir,
+                                     char *err_msg, size_t err_cap)
+{
+    const char *cap_dir = getenv("OW_CAPTURE_DIR");
+    const char *p;
+    const char *last_sep = NULL;
+    size_t len;
+    char parent[OW_PHASE3_PATH_CAP];
+    char resolved_parent[1024];
+    char resolved_target[2048];
+    const char *base_name;
+
+    if (out_png == NULL || out_png[0] == '\0') {
+        snprintf(err_msg, err_cap, "out_png is required");
+        return -1;
+    }
+    len = strlen(out_png);
+    if (len >= OW_PHASE3_PATH_CAP) {
+        snprintf(err_msg, err_cap, "out_png path too long");
+        return -1;
+    }
+    for (p = out_png; *p != '\0'; p++) {
+        if ((unsigned char)*p < 0x20u || (unsigned char)*p == 0x7Fu) {
+            snprintf(err_msg, err_cap, "out_png contains control characters");
+            return -1;
+        }
+        if (*p == '/' || *p == '\\') {
+            last_sep = p;
+        }
+    }
+    if (len < 4u || !ci_eq_n(out_png + len - 4u, ".png", 4u)) {
+        snprintf(err_msg, err_cap, "out_png must end with .png");
+        return -1;
+    }
+    if (path_has_forbidden_segment(out_png)) {
+        snprintf(err_msg, err_cap, "out_png contains forbidden path component (.. or .git)");
+        return -1;
+    }
+
+    if (last_sep != NULL) {
+        size_t plen = (size_t)(last_sep - out_png);
+        base_name = last_sep + 1;
+        if (plen == 0u) {
+            snprintf(parent, sizeof(parent), "/");
+        } else if (plen == 2u && out_png[1] == ':') {
+            snprintf(parent, sizeof(parent), "%c:/", out_png[0]);
+        } else {
+            if (plen >= sizeof(parent)) plen = sizeof(parent) - 1u;
+            memcpy(parent, out_png, plen);
+            parent[plen] = '\0';
+        }
+    } else {
+        snprintf(parent, sizeof(parent), ".");
+        base_name = out_png;
+    }
+
+    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0) {
+        snprintf(err_msg, err_cap, "invalid out_png filename");
+        return -1;
+    }
+
+    if (!resolve_existing_dir(parent, resolved_parent, sizeof(resolved_parent))) {
+        snprintf(err_msg, err_cap, "out_png parent directory does not exist");
+        return -1;
+    }
+    {
+        size_t rp_len = strlen(resolved_parent);
+        if (rp_len > 0u && resolved_parent[rp_len - 1u] == '/') {
+            snprintf(resolved_target, sizeof(resolved_target), "%s%s", resolved_parent, base_name);
+        } else {
+            snprintf(resolved_target, sizeof(resolved_target), "%s/%s", resolved_parent, base_name);
+        }
+    }
+
+    if (path_has_forbidden_segment(resolved_target)) {
+        snprintf(err_msg, err_cap, "resolved out_png targets forbidden .git path");
+        return -1;
+    }
+
+    /* If the file itself already exists (e.g. symlink), resolve its real target too */
+    {
+        char resolved_existing[1024];
+        if (resolve_existing_dir(out_png, resolved_existing, sizeof(resolved_existing))) {
+            if (path_has_forbidden_segment(resolved_existing)) {
+                snprintf(err_msg, err_cap, "resolved out_png target is forbidden");
+                return -1;
+            }
+            snprintf(resolved_target, sizeof(resolved_target), "%s", resolved_existing);
+        }
+    }
+
+    if (game_dir != NULL && game_dir[0] != '\0') {
+        char resolved_game[1024];
+        const char *gcheck = resolve_existing_dir(game_dir, resolved_game, sizeof(resolved_game))
+                           ? resolved_game : game_dir;
+        if (path_is_within(resolved_target, gcheck)) {
+            snprintf(err_msg, err_cap, "out_png cannot write inside read-only game_dir");
+            return -1;
+        }
+    }
+
+    if (cap_dir != NULL && cap_dir[0] != '\0') {
+        char resolved_cap[1024];
+        const char *ccheck = resolve_existing_dir(cap_dir, resolved_cap, sizeof(resolved_cap))
+                           ? resolved_cap : cap_dir;
+        if (!path_is_within(resolved_target, ccheck)) {
+            snprintf(err_msg, err_cap, "out_png must stay inside OW_CAPTURE_DIR");
+            return -1;
+        }
+    }
+
+    return 0;
+}
 
 /* ---------------------------------------------------------------------------
  * Tool Execution Core
@@ -673,6 +1012,13 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         }
         free(csv_arg);
 
+        if (script.total_frames > OW_REPLAY_MCP_MAX_FRAMES) {
+            ow_replay_free(&script);
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":\"replay exceeds maximum frame limit (100000)\"}");
+            return 0;
+        }
+
         if (ow_replay_run(ow_game_sim(srv->game), &script, (uint32_t)dt_i, stop_on_end, &res) != 0) {
             ow_replay_free(&script);
             *out_is_err = 1;
@@ -682,9 +1028,9 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         ow_replay_free(&script);
 
         snprintf(tmp, sizeof(tmp),
-                 "{\"ok\":true,\"frames_executed\":%lu,\"mission_result\":%d,\"victory\":%s,"
+                 "{\"ok\":true,\"frames_executed\":%" PRIu64 ",\"mission_result\":%d,\"victory\":%s,"
                  "\"fired_trigger_count\":%u,\"final_pos\":[%d,%d,%d],\"state_hash\":\"%s\",\"trajectory\":[",
-                 (unsigned long)res.frames_executed,
+                 res.frames_executed,
                  (int)res.mission_result,
                  res.victory ? "true" : "false",
                  (unsigned)res.fired_trigger_count,
@@ -695,8 +1041,8 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             const ow_replay_sample *sp = &res.trajectory[ti];
             if (ti > 0u) jb_puts(out_payload, ",");
             snprintf(tmp, sizeof(tmp),
-                     "{\"tick\":%lu,\"pos\":[%d,%d,%d],\"yaw\":%.2f,\"result\":%d}",
-                     (unsigned long)sp->tick,
+                     "{\"tick\":%" PRIu64 ",\"pos\":[%d,%d,%d],\"yaw\":%.2f,\"result\":%d}",
+                     sp->tick,
                      (int)sp->pos[0], (int)sp->pos[1], (int)sp->pos[2],
                      (double)sp->yaw_deg, (int)sp->mission_result);
             jb_puts(out_payload, tmp);
@@ -708,6 +1054,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
     if (strcmp(tool_name, "capture_frame") == 0) {
         char out_png[OW_PHASE3_PATH_CAP] = "";
         char vmode_str[32] = "";
+        char path_err[256] = "";
         int32_t vmode = -1;
         int64_t w_i = 0, h_i = 0;
         ow_capture_receipt rec;
@@ -722,6 +1069,14 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             jb_puts(out_payload, "{\"error\":\"out_png is required\"}");
             return 0;
         }
+        if (validate_capture_png_path(out_png, ow_game_game_dir(srv->game),
+                                      path_err, sizeof(path_err)) != 0) {
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":");
+            jb_put_json_str(out_payload, path_err);
+            jb_puts(out_payload, "}");
+            return 0;
+        }
         if (json_obj_get_string(args_json, "visual_mode", vmode_str, sizeof(vmode_str)) && vmode_str[0] != '\0') {
             if (ow_parse_visual_mode_str(vmode_str, &vmode) != 0) {
                 *out_is_err = 1;
@@ -731,6 +1086,13 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         }
         (void)json_obj_get_int(args_json, "width", &w_i);
         (void)json_obj_get_int(args_json, "height", &h_i);
+        if (w_i < 0 || h_i < 0 ||
+            (w_i > 0 && (w_i < 320 || w_i > 4096)) ||
+            (h_i > 0 && (h_i < 320 || h_i > 4096))) {
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":\"invalid capture dimensions (expected 0 or 320..4096)\"}");
+            return 0;
+        }
 
         if (ow_game_capture_frame(srv->game, out_png, vmode, (int32_t)w_i, (int32_t)h_i, &rec) != 0) {
             *out_is_err = 1;
@@ -817,9 +1179,14 @@ int ow_mcp_server_handle_message(ow_mcp_server *srv, const char *req_json,
     }
 
     has_id = json_obj_get_raw_id(req_json, id_raw, sizeof(id_raw));
+    if (has_id < 0) {
+        snprintf(out_resp, out_cap,
+                 "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"invalid request id\"}}");
+        return 1;
+    }
 
     /* Notifications have no id and produce no reply */
-    if (!has_id || strncmp(method, "notifications/", 14u) == 0) {
+    if (has_id == 0 || strncmp(method, "notifications/", 14u) == 0) {
         if (strcmp(method, "notifications/initialized") == 0) {
             srv->initialized = 1;
         }
@@ -884,6 +1251,38 @@ int ow_mcp_server_handle_message(ow_mcp_server *srv, const char *req_json,
     return 1;
 }
 
+static int is_http_header_line(const char *p)
+{
+    const char *q = p;
+    if (p == NULL || !isalpha((unsigned char)*q)) return 0;
+    while (*q != '\0' && (isalnum((unsigned char)*q) || *q == '-' || *q == '_')) {
+        q++;
+    }
+    return (*q == ':') ? 1 : 0;
+}
+
+static void drain_bytes(FILE *fp, uint64_t count)
+{
+    char scratch[4096];
+    while (count > 0u) {
+        size_t chunk = (count > sizeof(scratch)) ? sizeof(scratch) : (size_t)count;
+        size_t got = fread(scratch, 1u, chunk, fp);
+        if (got == 0u) break;
+        count -= (uint64_t)got;
+    }
+}
+
+static void emit_framed_or_line(FILE *out_fp, int framed, const char *payload)
+{
+    if (framed) {
+        fprintf(out_fp, "Content-Length: %lu\r\n\r\n%s",
+                (unsigned long)strlen(payload), payload);
+    } else {
+        fprintf(out_fp, "%s\n", payload);
+    }
+    fflush(out_fp);
+}
+
 int ow_mcp_server_run_stdio(ow_mcp_server *srv, FILE *in_fp, FILE *out_fp)
 {
     char *line = NULL;
@@ -892,6 +1291,16 @@ int ow_mcp_server_run_stdio(ow_mcp_server *srv, FILE *in_fp, FILE *out_fp)
     size_t resp_cap = 131072u;
 
     if (srv == NULL || in_fp == NULL || out_fp == NULL) return -1;
+
+#if defined(_WIN32)
+    if (in_fp == stdin) {
+        (void)_setmode(_fileno(stdin), _O_BINARY);
+    }
+    if (out_fp == stdout) {
+        (void)_setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
+
     line = (char *)malloc(line_cap);
     resp = (char *)malloc(resp_cap);
     if (line == NULL || resp == NULL) {
@@ -905,27 +1314,59 @@ int ow_mcp_server_run_stdio(ow_mcp_server *srv, FILE *in_fp, FILE *out_fp)
         const char *p = skip_ws(line);
         if (*p == '\0') continue;
 
-        /* Detect Content-Length: N framed MCP/LSP message */
-        if (strncmp(p, "Content-Length:", 15u) == 0 || strncmp(p, "content-length:", 15u) == 0) {
-            size_t clen = (size_t)strtoul(p + 15u, NULL, 10);
+        /* Detect HTTP/LSP-style framed headers in any order (e.g. Content-Type before Content-Length) */
+        if (*p != '{' && *p != '[' && is_http_header_line(p)) {
+            uint64_t clen = 0u;
+            int has_clen = 0;
+            int invalid_clen = 0;
             use_content_length = 1;
-            /* Consume remaining headers until blank line */
-            while (fgets(line, (int)line_cap, in_fp) != NULL) {
-                if (line[0] == '\r' || line[0] == '\n') break;
+
+            for (;;) {
+                const char *hp = skip_ws(line);
+                if (*hp == '\0') {
+                    break; /* Blank line terminates header block */
+                }
+                if (strlen(hp) >= 15u && ci_eq_n(hp, "content-length:", 15u)) {
+                    const char *vp = skip_ws(hp + 15u);
+                    char *endp = NULL;
+                    errno = 0;
+                    if (!isdigit((unsigned char)*vp)) {
+                        invalid_clen = 1;
+                    } else {
+                        clen = (uint64_t)strtoull(vp, &endp, 10);
+                        if (errno == ERANGE || endp == vp) {
+                            invalid_clen = 1;
+                        } else {
+                            has_clen = 1;
+                        }
+                    }
+                }
+                if (fgets(line, (int)line_cap, in_fp) == NULL) {
+                    free(line);
+                    free(resp);
+                    return 0;
+                }
             }
-            if (clen == 0u || clen >= line_cap) continue;
-            if (fread(line, 1u, clen, in_fp) != clen) break;
-            line[clen] = '\0';
+
+            if (!has_clen || invalid_clen || clen == 0u) {
+                emit_framed_or_line(out_fp, 1,
+                    "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"missing or invalid Content-Length\"}}");
+                continue;
+            }
+            if (clen >= (uint64_t)line_cap) {
+                drain_bytes(in_fp, clen);
+                emit_framed_or_line(out_fp, 1,
+                    "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"message too large\"}}");
+                continue;
+            }
+            if (fread(line, 1u, (size_t)clen, in_fp) != (size_t)clen) {
+                break;
+            }
+            line[(size_t)clen] = '\0';
         }
 
         if (ow_mcp_server_handle_message(srv, line, resp, resp_cap) == 1) {
-            if (use_content_length) {
-                fprintf(out_fp, "Content-Length: %lu\r\n\r\n%s",
-                        (unsigned long)strlen(resp), resp);
-            } else {
-                fprintf(out_fp, "%s\n", resp);
-            }
-            fflush(out_fp);
+            emit_framed_or_line(out_fp, use_content_length, resp);
         }
     }
 

@@ -3,6 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 int main(int argc, char **argv)
 {
     ow_mcp_server *srv;
@@ -16,6 +21,11 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     srv = ow_mcp_server_create(NULL);
     if (srv == NULL) {

@@ -38,6 +38,7 @@ typedef struct wasm_net_evt_slot {
 
 typedef struct wasm_webrtc_impl {
     int                 initialized;
+    int                 connecting;
     int                 connected;
     uint32_t            local_peer_id;
     char                callsign[OW_NET_NAME_CAP];
@@ -116,6 +117,7 @@ void ow_wasm_webrtc_on_connected(uint32_t assigned_peer_id, const char *session_
 {
     wasm_webrtc_impl *w = g_active_wasm_rtc;
     if (w == NULL) return;
+    w->connecting    = 0;
     w->connected     = 1;
     w->local_peer_id = (assigned_peer_id != 0u) ? assigned_peer_id : 2u;
     if (session_name != NULL) copy_str(w->session.name, sizeof(w->session.name), session_name);
@@ -128,8 +130,10 @@ void ow_wasm_webrtc_on_disconnected(void)
 {
     wasm_webrtc_impl *w = g_active_wasm_rtc;
     if (w == NULL) return;
-    if (w->connected) {
-        w->connected = 0;
+    if (w->connected || w->connecting) {
+        w->connected     = 0;
+        w->connecting    = 0;
+        w->local_peer_id = OW_NET_PEER_NONE;
         push_evt(w, OW_NET_EVT_DISCONNECTED, OW_NET_PEER_HOST, 1u, NULL, 0u, "");
     }
 }
@@ -184,11 +188,40 @@ EM_JS(int, ow_js_webrtc_join, (const char *endpoint_ptr, const char *callsign_pt
         try { Module._owRtc.pc.close(); } catch (e) {}
     }
     const pc = new RTCPeerConnection({ iceServers });
-    const state = { pc, rel: null, unrel: null, candidates: [] };
+    const state = {
+        pc,
+        rel: null,
+        unrel: null,
+        relOpen: false,
+        unrelOpen: false,
+        answer: null,
+        notifiedConnected: false,
+        candidates: []
+    };
     Module._owRtc = state;
+
+    function maybeNotifyConnected() {
+        if (!state.relOpen || !state.unrelOpen || !state.answer || state.notifiedConnected) {
+            return;
+        }
+        state.notifiedConnected = true;
+        const ans = state.answer;
+        const sName = ans.name || "WebRTC Game";
+        const mName = ans.mission || "";
+        const sPtr = stringToNewUTF8(sName);
+        const mPtr = stringToNewUTF8(mName);
+        _ow_wasm_webrtc_on_connected(ans.peer_id || 2, sPtr, mPtr);
+        _free(sPtr);
+        _free(mPtr);
+    }
 
     function wireChannel(dc, reliable) {
         dc.binaryType = "arraybuffer";
+        dc.onopen = () => {
+            if (reliable) state.relOpen = true;
+            else state.unrelOpen = true;
+            maybeNotifyConnected();
+        };
         dc.onmessage = (ev) => {
             const bytes = new Uint8Array(ev.data);
             const ptr = _malloc(bytes.length);
@@ -198,6 +231,7 @@ EM_JS(int, ow_js_webrtc_join, (const char *endpoint_ptr, const char *callsign_pt
             _free(ptr);
         };
         dc.onclose = () => { _ow_wasm_webrtc_on_disconnected(); };
+        dc.onerror = () => { _ow_wasm_webrtc_on_disconnected(); };
     }
 
     state.rel   = pc.createDataChannel("ow-rel", { ordered: true });
@@ -251,16 +285,15 @@ EM_JS(int, ow_js_webrtc_join, (const char *endpoint_ptr, const char *callsign_pt
             await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
             if (Array.isArray(ans.candidates)) {
                 for (const c of ans.candidates) {
-                    try { await pc.addIceCandidate({ candidate: c, sdpMid: "0" }); } catch (e) {}
+                    const raw = String(c || "").trim();
+                    const cand = raw.startsWith("a=") ? raw.slice(2) : raw;
+                    if (cand) {
+                        try { await pc.addIceCandidate({ candidate: cand, sdpMid: "0" }); } catch (e) {}
+                    }
                 }
             }
-            const sName = ans.name || "WebRTC Game";
-            const mName = ans.mission || "";
-            const sPtr = stringToNewUTF8(sName);
-            const mPtr = stringToNewUTF8(mName);
-            _ow_wasm_webrtc_on_connected(ans.peer_id || 2, sPtr, mPtr);
-            _free(sPtr);
-            _free(mPtr);
+            state.answer = ans;
+            maybeNotifyConnected();
         } catch (err) {
             console.error("[ow-webrtc-wasm] join error:", err);
             _ow_wasm_webrtc_on_disconnected();
@@ -332,6 +365,7 @@ static void w_leave(ow_net_transport *self)
         (void)ow_js_webrtc_send(bye, 12u, 1);
     }
     ow_js_webrtc_close();
+    w->connecting    = 0;
     w->connected     = 0;
     w->local_peer_id = OW_NET_PEER_NONE;
     for (i = 0u; i < OW_WASM_NET_QCAP; i++) {
@@ -375,11 +409,19 @@ static int w_join(ow_net_transport *self, const char *addr_or_session,
 {
     wasm_webrtc_impl *w = (wasm_webrtc_impl *)self->impl;
     const char *pwd = (desc != NULL) ? desc->password : "";
+    int rc;
     if (w == NULL || !w->initialized || addr_or_session == NULL || addr_or_session[0] == '\0') {
         return OW_NET_ERR_INVALID;
     }
+    w->connected     = 0;
+    w->local_peer_id = OW_NET_PEER_NONE;
+    w->connecting    = 1;
     copy_str(w->session.host_addr, sizeof(w->session.host_addr), addr_or_session);
-    return ow_js_webrtc_join(addr_or_session, w->callsign, pwd, w->ice_servers);
+    rc = ow_js_webrtc_join(addr_or_session, w->callsign, pwd, w->ice_servers);
+    if (rc != 0) {
+        w->connecting = 0;
+    }
+    return rc;
 }
 
 static int w_send(ow_net_transport *self, uint32_t peer_id,

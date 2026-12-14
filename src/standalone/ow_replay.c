@@ -1,6 +1,7 @@
 #include "standalone/ow_replay.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,8 +67,11 @@ int ow_replay_parse_csv(const char *csv_text, ow_replay_script *out)
             char *end1 = NULL, *end2 = NULL, *end3 = NULL, *end4 = NULL;
             memset(&kf, 0, sizeof(kf));
 
+            errno = 0;
             kf.frame = (uint64_t)strtoull(q, &end1, 10);
-            if (end1 == q || *end1 != ',') continue;
+            if (errno == ERANGE || end1 == q || *end1 != ',' || kf.frame >= UINT64_MAX - 1u) {
+                continue;
+            }
             q = end1 + 1;
             while (*q == ' ' || *q == '\t') q++;
             kf.actions = (uint32_t)strtoul(q, &end2, 0);
@@ -90,7 +94,25 @@ int ow_replay_parse_csv(const char *csv_text, ow_replay_script *out)
         }
     }
 
-    return (out->count > 0u) ? 0 : -1;
+    if (out->count == 0u) {
+        return -1;
+    }
+
+    /* Stable insertion sort by frame ascending so out-of-order CSV rows work deterministically */
+    {
+        uint32_t si;
+        for (si = 1u; si < out->count; si++) {
+            ow_replay_keyframe key = out->frames[si];
+            uint32_t sj = si;
+            while (sj > 0u && out->frames[sj - 1u].frame > key.frame) {
+                out->frames[sj] = out->frames[sj - 1u];
+                sj--;
+            }
+            out->frames[sj] = key;
+        }
+        out->total_frames = out->frames[out->count - 1u].frame + 1u;
+    }
+    return 0;
 }
 
 int ow_replay_load_csv_file(const char *path, ow_replay_script *out)
@@ -137,7 +159,7 @@ int ow_replay_run(ow_sim *sim, const ow_replay_script *script,
     uint64_t f;
     uint32_t kf_idx = 0u;
     uint32_t held_actions = 0u;
-    uint32_t step_dt = (default_dt_ms > 0u) ? default_dt_ms : OW_SIM_DEFAULT_DT_MS;
+    uint32_t held_dt = (default_dt_ms > 0u) ? default_dt_ms : OW_SIM_DEFAULT_DT_MS;
     uint64_t sample_stride;
 
     if (sim == NULL || !sim->loaded || script == NULL || script->count == 0u || out_res == NULL) {
@@ -151,7 +173,6 @@ int ow_replay_run(ow_sim *sim, const ow_replay_script *script,
 
     for (f = 0u; f < script->total_frames; f++) {
         ow_sim_input in;
-        uint32_t cur_dt = step_dt;
         memset(&in, 0, sizeof(in));
 
         while (kf_idx < script->count && script->frames[kf_idx].frame == f) {
@@ -159,13 +180,13 @@ int ow_replay_run(ow_sim *sim, const ow_replay_script *script,
             in.mouse_dx += script->frames[kf_idx].mouse_dx;
             in.mouse_dy += script->frames[kf_idx].mouse_dy;
             if (script->frames[kf_idx].dt_ms > 0u) {
-                cur_dt = script->frames[kf_idx].dt_ms;
+                held_dt = script->frames[kf_idx].dt_ms;
             }
             kf_idx++;
         }
         in.actions = held_actions;
         ow_sim_set_input(sim, &in);
-        ow_sim_step(sim, cur_dt);
+        ow_sim_step(sim, held_dt);
         out_res->frames_executed++;
 
         if ((f % sample_stride == 0u || sim->mission_result != OW_MISSION_RUNNING) &&

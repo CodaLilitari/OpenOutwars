@@ -941,14 +941,21 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
 #endif
 
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    if (game->net != NULL && game->net_connected) {
+    if (game->net != NULL) {
         ow_net_event evs[8];
         uint32_t n = ow_net_poll(game->net, evs, 8u);
         uint32_t ei;
         for (ei = 0u; ei < n; ei++) {
-            if (evs[ei].type == OW_NET_EVT_DISCONNECTED) {
+            if (evs[ei].type == OW_NET_EVT_PEER_JOIN) {
+                game->net_connected = 1;
+            } else if (evs[ei].type == OW_NET_EVT_DISCONNECTED) {
                 game->net_connected = 0;
             }
+        }
+        if (ow_net_local_peer_id(game->net) == OW_NET_PEER_NONE) {
+            game->net_connected = 0;
+        } else {
+            game->net_connected = 1;
         }
     }
 #endif
@@ -1050,6 +1057,11 @@ const char *ow_game_renderer_name(const ow_game *game)
     return "headless";
 }
 
+const char *ow_game_game_dir(const ow_game *game)
+{
+    return (game != NULL) ? game->game_dir : "";
+}
+
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 static int compute_file_sha256(const char *path, char out_hex[OW_SHA256_HEX_SIZE])
 {
@@ -1080,11 +1092,17 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     ow_visual_switches prev_vis;
     int32_t target_mode;
     int32_t w, h;
-    uint8_t *rgba;
+    uint8_t *rgba = NULL;
     size_t npix, i, non_black = 0u;
     double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
+    int rc = -1;
 
     if (game == NULL || !game->sim.loaded || out_png == NULL || out_png[0] == '\0') {
+        return -1;
+    }
+    if (width < 0 || height < 0 ||
+        (width > 0 && (width < 320 || width > 4096)) ||
+        (height > 0 && (height < 320 || height > 4096))) {
         return -1;
     }
     if (out_receipt != NULL) {
@@ -1102,9 +1120,7 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     /* Lazily create offscreen GL3 context if started headless */
     if (game->renderer == NULL) {
         if (game_create_renderer(game, "gl3", 1) != 0) {
-            game->visual_mode = prev_mode;
-            game->visual      = prev_vis;
-            return -1;
+            goto restore;
         }
         game->textures_uploaded = 0;
     } else {
@@ -1116,11 +1132,10 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     npix = (size_t)w * (size_t)h;
     rgba = (uint8_t *)malloc(npix * 4u);
     if (rgba == NULL) {
-        return -1;
+        goto restore;
     }
     if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) {
-        free(rgba);
-        return -1;
+        goto restore;
     }
 
     for (i = 0u; i < npix; i++) {
@@ -1136,10 +1151,8 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     }
 
     if (ow_png_write_rgba(out_png, (uint32_t)w, (uint32_t)h, rgba) != 0) {
-        free(rgba);
-        return -1;
+        goto restore;
     }
-    free(rgba);
 
     if (out_receipt != NULL) {
         copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
@@ -1152,7 +1165,16 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
         out_receipt->mean_rgb[1]   = (npix > 0u) ? (sum_g / (double)npix) : 0.0;
         out_receipt->mean_rgb[2]   = (npix > 0u) ? (sum_b / (double)npix) : 0.0;
     }
-    return 0;
+    rc = 0;
+
+restore:
+    free(rgba);
+    game->visual_mode = prev_mode;
+    game->visual      = prev_vis;
+    if (game->renderer != NULL) {
+        (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
+    }
+    return rc;
 #else
     (void)game; (void)out_png; (void)visual_mode; (void)width; (void)height; (void)out_receipt;
     return -1;
@@ -1192,9 +1214,12 @@ int ow_game_net_connect(ow_game *game, const char *signal_url, const char *calls
     }
     rc = ow_net_join(game->net, signal_url, &desc);
     if (rc == OW_NET_OK) {
-        game->net_connected = 1;
+        /* For async transports (e.g. browser WebRTC), local_peer_id stays
+         * OW_NET_PEER_NONE until both DataChannels open and handshake completes. */
+        game->net_connected = (ow_net_local_peer_id(game->net) != OW_NET_PEER_NONE) ? 1 : 0;
         return 0;
     }
+    game->net_connected = 0;
     return rc;
 #else
     (void)game; (void)signal_url; (void)callsign; (void)password;
@@ -1217,7 +1242,10 @@ void ow_game_net_disconnect(ow_game *game)
 int ow_game_net_is_connected(const ow_game *game)
 {
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    return (game != NULL) ? game->net_connected : 0;
+    if (game == NULL || game->net == NULL) {
+        return 0;
+    }
+    return (ow_net_local_peer_id(game->net) != OW_NET_PEER_NONE) ? 1 : 0;
 #else
     (void)game;
     return 0;

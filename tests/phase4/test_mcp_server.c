@@ -187,6 +187,134 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"victory\":true") != NULL);
     OW_ASSERT(strstr(resp, "\"state_hash\":") != NULL);
 
+    /* 8. Regression: run_replay huge frame cap (>100000) rejected immediately */
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
+        srv, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
+             "\"params\":{\"name\":\"run_replay\",\"arguments\":{"
+             "\"replay_csv\":\"999999999999,0x01,0,0,33\\n\",\"seed\":77}}}",
+        resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+    /* 9. Regression: JSON \uXXXX escape decoding in string params */
+    {
+        char esc_mis[1024];
+        json_escape_str(mis_path, esc_mis, sizeof(esc_mis));
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"load_mission\",\"arguments\":{"
+                 "\"mission_name\":\"mcp_\\u0073ynth\",\"mission_file\":\"%s\",\"seed\":77,\"headless\":true}}}",
+                 esc_mis);
+    }
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
+    OW_ASSERT(strstr(resp, "\"mission\":\"mcp_synth\"") != NULL);
+
+    /* 10. Regression: invalid JSON-RPC id rejected cleanly (not echoed verbatim) */
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
+        srv, "{\"jsonrpc\":\"2.0\",\"id\":{\"bad\":1},\"method\":\"ping\"}",
+        resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "\"id\":null") != NULL);
+    OW_ASSERT(strstr(resp, "-32600") != NULL);
+    OW_ASSERT(strstr(resp, "\"bad\"") == NULL);
+
+    /* 11. Regression: capture_frame path sandboxing & dimension bounds */
+    {
+        char esc_tmp[1024];
+        json_escape_str(tmp_dir, esc_tmp, sizeof(esc_tmp));
+        /* Traversal with .. */
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s/sub/../pwned.png\"}}}", esc_tmp);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+        /* Non-.png extension */
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s/pwned.txt\"}}}", esc_tmp);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+        /* .git segment */
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s/.git/evil.png\"}}}", esc_tmp);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+
+        /* Huge / invalid dimensions */
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                 "\"out_png\":\"%s/huge.png\",\"width\":65536,\"height\":65536}}}", esc_tmp);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+    }
+
+    /* 12. Regression: stdio Content-Type before Content-Length + oversized drain + UTF-8 byte count */
+    {
+        char in_path[512], out_path[512];
+        FILE *fp_in, *fp_out;
+        const char *msg1 = "{\"jsonrpc\":\"2.0\",\"id\":\"utf8-caf\\u00e9\",\"method\":\"ping\"}";
+        const char *msg2 = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}";
+        char *out_buf;
+        size_t out_n;
+
+        snprintf(in_path, sizeof(in_path), "%s/mcp_stdio_in.bin", tmp_dir);
+        snprintf(out_path, sizeof(out_path), "%s/mcp_stdio_out.bin", tmp_dir);
+        fp_in = fopen(in_path, "wb");
+        OW_ASSERT(fp_in != NULL);
+
+        /* Frame 1: Content-Type header BEFORE Content-Length (case-mixed) */
+        fprintf(fp_in, "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n"
+                       "content-length: %lu\r\n\r\n%s",
+                (unsigned long)strlen(msg1), msg1);
+
+        /* Frame 2: Oversized payload (70000 bytes) that must be drained without desync */
+        fprintf(fp_in, "Content-Length: 70000\r\n\r\n");
+        {
+            char pad[1000];
+            int k;
+            memset(pad, ' ', sizeof(pad));
+            for (k = 0; k < 70; k++) {
+                OW_ASSERT_EQ_SIZE(fwrite(pad, 1u, sizeof(pad), fp_in), sizeof(pad));
+            }
+        }
+
+        /* Frame 3: Valid framed ping after oversized frame */
+        fprintf(fp_in, "Content-Length: %lu\r\n\r\n%s",
+                (unsigned long)strlen(msg2), msg2);
+        fclose(fp_in);
+
+        fp_in  = fopen(in_path, "rb");
+        fp_out = fopen(out_path, "wb");
+        OW_ASSERT(fp_in != NULL && fp_out != NULL);
+        OW_ASSERT_EQ_INT(ow_mcp_server_run_stdio(srv, fp_in, fp_out), 0);
+        fclose(fp_in);
+        fclose(fp_out);
+
+        fp_out = fopen(out_path, "rb");
+        OW_ASSERT(fp_out != NULL);
+        out_buf = (char *)calloc(1u, 16384u);
+        OW_ASSERT(out_buf != NULL);
+        out_n = fread(out_buf, 1u, 16383u, fp_out);
+        fclose(fp_out);
+        out_buf[out_n] = '\0';
+
+        /* Must start with Content-Length: (zero stray unframed errors!) */
+        OW_ASSERT(strncmp(out_buf, "Content-Length: ", 16u) == 0);
+        OW_ASSERT(strstr(out_buf, "\"id\":\"utf8-caf\\u00e9\",\"result\":{}") != NULL);
+        OW_ASSERT(strstr(out_buf, "message too large") != NULL);
+        OW_ASSERT(strstr(out_buf, "\"id\":99,\"result\":{}") != NULL);
+
+        free(out_buf);
+        (void)remove(in_path);
+        (void)remove(out_path);
+    }
+
     ow_mcp_server_destroy(srv);
     (void)remove(mis_path);
 }
@@ -246,11 +374,30 @@ static void test_mcp_real_gog_mik01_and_capture(void)
         snprintf(req, sizeof(req),
                  "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\","
                  "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
-                 "\"out_png\":\"%s\",\"visual_mode\":\"classic_d3d\"}}}",
+                 "\"out_png\":\"%s\",\"visual_mode\":\"enhanced\"}}}",
                  esc_png);
-        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
-        OW_ASSERT(strstr(resp1, "\"isError\":false") != NULL);
-        OW_ASSERT(strstr(resp1, "\"sha256\":") != NULL);
+        {
+            int32_t mode_before = ow_game_get_visual_mode(ow_mcp_server_game(srv));
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
+            OW_ASSERT(strstr(resp1, "\"isError\":false") != NULL);
+            OW_ASSERT(strstr(resp1, "\"sha256\":") != NULL);
+            /* Regression: capture_frame must restore prior visual_mode after completion */
+            OW_ASSERT_EQ_INT(ow_game_get_visual_mode(ow_mcp_server_game(srv)), mode_before);
+        }
+
+        /* Regression: reject writing inside read-only game_dir */
+        {
+            char evil_in_game[512], esc_evil[1024];
+            snprintf(evil_in_game, sizeof(evil_in_game), "%s/evil_mcp.png", game_dir);
+            json_escape_str(evil_in_game, esc_evil, sizeof(esc_evil));
+            snprintf(req, sizeof(req),
+                     "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\","
+                     "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                     "\"out_png\":\"%s\"}}}",
+                     esc_evil);
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
+            OW_ASSERT(strstr(resp1, "\"isError\":true") != NULL);
+        }
     }
 #endif
 

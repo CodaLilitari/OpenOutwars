@@ -272,6 +272,7 @@ typedef struct ow_dpc_switch {
     uint16_t special_id;
     uint16_t instance;
     uint8_t  child_count;
+    uint8_t  initial_state;
     uint8_t  state;
     int      destroyed;
 } ow_dpc_switch;
