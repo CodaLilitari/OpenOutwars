@@ -15,8 +15,14 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <sys/stat.h>
 #endif
 
 struct ow_mcp_server {
@@ -171,11 +177,16 @@ static int hex_nibble(char c)
 
 static int parse_hex4(const char *s, uint32_t *out)
 {
-    int a = hex_nibble(s[0]);
-    int b = hex_nibble(s[1]);
-    int c = hex_nibble(s[2]);
-    int d = hex_nibble(s[3]);
-    if (a < 0 || b < 0 || c < 0 || d < 0) return 0;
+    int a, b, c, d;
+    if (s == NULL) return 0;
+    a = hex_nibble(s[0]);
+    if (a < 0) return 0;
+    b = hex_nibble(s[1]);
+    if (b < 0) return 0;
+    c = hex_nibble(s[2]);
+    if (c < 0) return 0;
+    d = hex_nibble(s[3]);
+    if (d < 0) return 0;
     *out = ((uint32_t)a << 12) | ((uint32_t)b << 8) | ((uint32_t)c << 4) | (uint32_t)d;
     return 1;
 }
@@ -222,7 +233,7 @@ static int decode_json_string(const char *p, char *out_buf, size_t out_cap)
             if (*p == 'u') {
                 uint32_t cp = 0u;
                 p++;
-                if (!parse_hex4(p, &cp)) return 0;
+                if (!parse_hex4(p, &cp) || cp == 0u) return 0;
                 p += 4;
                 /* Combine UTF-16 surrogate pair if present */
                 if (cp >= 0xD800u && cp <= 0xDBFFu && p[0] == '\\' && p[1] == 'u') {
@@ -369,7 +380,7 @@ static int json_obj_get_raw_id(const char *obj, char *out, size_t cap)
                 if (*q == '\0') return -1;
                 if (*q == 'u') {
                     uint32_t dummy = 0u;
-                    if (!parse_hex4(q + 1, &dummy)) return -1;
+                    if (!parse_hex4(q + 1, &dummy) || dummy == 0u) return -1;
                     q += 5;
                     continue;
                 }
@@ -581,6 +592,28 @@ static int resolve_existing_dir(const char *dir, char *out, size_t cap)
 #endif
 }
 
+static int path_is_symlink_or_reparse(const char *path)
+{
+    if (path == NULL || path[0] == '\0') return 0;
+#if defined(_WIN32)
+    {
+        DWORD attrs = GetFileAttributesA(path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+            return 1;
+        }
+    }
+    return 0;
+#else
+    {
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+            return 1;
+        }
+    }
+    return 0;
+#endif
+}
+
 static int validate_capture_png_path(const char *out_png, const char *game_dir,
                                      char *err_msg, size_t err_cap)
 {
@@ -655,12 +688,18 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
         }
     }
 
+    /* Reject dangling or existing symlinks / reparse points outright */
+    if (path_is_symlink_or_reparse(out_png) || path_is_symlink_or_reparse(resolved_target)) {
+        snprintf(err_msg, err_cap, "out_png cannot be a symlink");
+        return -1;
+    }
+
     if (path_has_forbidden_segment(resolved_target)) {
         snprintf(err_msg, err_cap, "resolved out_png targets forbidden .git path");
         return -1;
     }
 
-    /* If the file itself already exists (e.g. symlink), resolve its real target too */
+    /* If the file itself already exists, resolve its real target and re-check extension & path */
     {
         char resolved_existing[1024];
         if (resolve_existing_dir(out_png, resolved_existing, sizeof(resolved_existing))) {
@@ -669,6 +708,13 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
                 return -1;
             }
             snprintf(resolved_target, sizeof(resolved_target), "%s", resolved_existing);
+        }
+    }
+    {
+        size_t rt_len = strlen(resolved_target);
+        if (rt_len < 4u || !ci_eq_n(resolved_target + rt_len - 4u, ".png", 4u)) {
+            snprintf(err_msg, err_cap, "resolved out_png target must end with .png");
+            return -1;
         }
     }
 
@@ -1334,7 +1380,7 @@ int ow_mcp_server_run_stdio(ow_mcp_server *srv, FILE *in_fp, FILE *out_fp)
                         invalid_clen = 1;
                     } else {
                         clen = (uint64_t)strtoull(vp, &endp, 10);
-                        if (errno == ERANGE || endp == vp) {
+                        if (errno == ERANGE || endp == vp || *skip_ws(endp) != '\0') {
                             invalid_clen = 1;
                         } else {
                             has_clen = 1;

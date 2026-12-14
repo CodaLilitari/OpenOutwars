@@ -25,6 +25,7 @@
 #define ow_mcp_mkdir(p) _mkdir(p)
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define ow_mcp_mkdir(p) mkdir((p), 0755)
 #endif
 
@@ -209,13 +210,34 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp, "\"mission\":\"mcp_synth\"") != NULL);
 
-    /* 10. Regression: invalid JSON-RPC id rejected cleanly (not echoed verbatim) */
+    /* 10. Regression: invalid JSON-RPC id & truncated \u / \u0000 escapes (ASan-safe) */
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
         srv, "{\"jsonrpc\":\"2.0\",\"id\":{\"bad\":1},\"method\":\"ping\"}",
         resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"id\":null") != NULL);
     OW_ASSERT(strstr(resp, "-32600") != NULL);
     OW_ASSERT(strstr(resp, "\"bad\"") == NULL);
+    {
+        /* Tight heap-allocated buffers so ASan immediately flags any 1-byte over-read */
+        static const char *const k_trunc_cases[] = {
+            "{\"method\":\"\\u",
+            "{\"method\":\"\\u12",
+            "{\"id\":\"\\u",
+            "{\"id\":\"\\u123",
+            "{\"method\":\"\\u0000\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"\\u0000\",\"method\":\"ping\"}"
+        };
+        size_t ci;
+        for (ci = 0u; ci < sizeof(k_trunc_cases) / sizeof(k_trunc_cases[0]); ci++) {
+            size_t slen = strlen(k_trunc_cases[ci]);
+            char *tight = (char *)malloc(slen + 1u);
+            OW_ASSERT(tight != NULL);
+            memcpy(tight, k_trunc_cases[ci], slen + 1u);
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, tight, resp, sizeof(resp)), 1);
+            OW_ASSERT(strstr(resp, "-32600") != NULL);
+            free(tight);
+        }
+    }
 
     /* 11. Regression: capture_frame path sandboxing & dimension bounds */
     {
@@ -284,6 +306,9 @@ static void test_mcp_protocol_and_synthetic_tools(void)
             }
         }
 
+        /* Frame 2b: Trailing garbage in Content-Length header rejected cleanly */
+        fprintf(fp_in, "Content-Length: 10abc\r\n\r\n");
+
         /* Frame 3: Valid framed ping after oversized frame */
         fprintf(fp_in, "Content-Length: %lu\r\n\r\n%s",
                 (unsigned long)strlen(msg2), msg2);
@@ -308,6 +333,7 @@ static void test_mcp_protocol_and_synthetic_tools(void)
         OW_ASSERT(strncmp(out_buf, "Content-Length: ", 16u) == 0);
         OW_ASSERT(strstr(out_buf, "\"id\":\"utf8-caf\\u00e9\",\"result\":{}") != NULL);
         OW_ASSERT(strstr(out_buf, "message too large") != NULL);
+        OW_ASSERT(strstr(out_buf, "missing or invalid Content-Length") != NULL);
         OW_ASSERT(strstr(out_buf, "\"id\":99,\"result\":{}") != NULL);
 
         free(out_buf);
@@ -398,6 +424,66 @@ static void test_mcp_real_gog_mik01_and_capture(void)
             OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
             OW_ASSERT(strstr(resp1, "\"isError\":true") != NULL);
         }
+
+#if !defined(_WIN32)
+        /* Regression: reject dangling symlink escaping OW_CAPTURE_DIR & existing symlink to non-.png */
+        {
+            const char *tmp_dir = getenv("OW_TEST_TEMP_DIR");
+            char outside_txt[512], dangling_link[512];
+            char inside_txt[512], txt_link[512];
+            char esc_link[1024];
+            FILE *fp;
+            char check_buf[16];
+
+            if (tmp_dir == NULL || tmp_dir[0] == '\0') tmp_dir = "/tmp";
+            (void)ow_mcp_mkdir(tmp_dir);
+            snprintf(outside_txt,   sizeof(outside_txt),   "%s/escaped_outside.txt", tmp_dir);
+            snprintf(dangling_link, sizeof(dangling_link), "%s/dangling_escape.png", cap_dir);
+            snprintf(inside_txt,    sizeof(inside_txt),    "%s/do_not_overwrite.txt", cap_dir);
+            snprintf(txt_link,      sizeof(txt_link),      "%s/link_to_txt.png", cap_dir);
+
+            (void)remove(outside_txt);
+            (void)remove(dangling_link);
+            (void)remove(txt_link);
+
+            /* Dangling symlink -> outside target */
+            OW_ASSERT_EQ_INT(symlink(outside_txt, dangling_link), 0);
+            json_escape_str(dangling_link, esc_link, sizeof(esc_link));
+            snprintf(req, sizeof(req),
+                     "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\","
+                     "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                     "\"out_png\":\"%s\"}}}", esc_link);
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
+            OW_ASSERT(strstr(resp1, "\"isError\":true") != NULL);
+            OW_ASSERT(fopen(outside_txt, "rb") == NULL);
+
+            /* Existing symlink -> non-.png inside cap_dir */
+            fp = fopen(inside_txt, "wb");
+            OW_ASSERT(fp != NULL);
+            fputs("SAFE", fp);
+            fclose(fp);
+            OW_ASSERT_EQ_INT(symlink(inside_txt, txt_link), 0);
+            json_escape_str(txt_link, esc_link, sizeof(esc_link));
+            snprintf(req, sizeof(req),
+                     "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\","
+                     "\"params\":{\"name\":\"capture_frame\",\"arguments\":{"
+                     "\"out_png\":\"%s\"}}}", esc_link);
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
+            OW_ASSERT(strstr(resp1, "\"isError\":true") != NULL);
+
+            /* Verify inside_txt was NOT overwritten */
+            fp = fopen(inside_txt, "rb");
+            OW_ASSERT(fp != NULL);
+            memset(check_buf, 0, sizeof(check_buf));
+            OW_ASSERT_EQ_SIZE(fread(check_buf, 1u, 4u, fp), 4u);
+            fclose(fp);
+            OW_ASSERT_STREQ(check_buf, "SAFE");
+
+            (void)remove(dangling_link);
+            (void)remove(txt_link);
+            (void)remove(inside_txt);
+        }
+#endif
     }
 #endif
 
