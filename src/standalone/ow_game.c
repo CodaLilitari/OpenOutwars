@@ -175,7 +175,7 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->enable_audio  = 1;
     cfg->enable_input  = 1;
     cfg->net_backend   = "none";
-    cfg->net_callsign  = "Vespera";
+    cfg->net_callsign  = "Pilot";
     cfg->mp_mode       = -1;
     cfg->suit_class    = -1;
 }
@@ -736,7 +736,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
     copy_str(g->net_signal_url, sizeof(g->net_signal_url), local_cfg.net_signal_url);
     copy_str(g->net_lobby_url, sizeof(g->net_lobby_url), local_cfg.mp_lobby_url);
-    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Vespera");
+    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Pilot");
     copy_str(g->tex_dump_dir, sizeof(g->tex_dump_dir), local_cfg.tex_dump_dir);
     copy_str(g->tex_pack_dir, sizeof(g->tex_pack_dir), local_cfg.tex_pack_dir);
     copy_str(g->sfx_dump_dir, sizeof(g->sfx_dump_dir), local_cfg.sfx_dump_dir);

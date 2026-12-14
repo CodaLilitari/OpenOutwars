@@ -32,6 +32,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
+
 #if !defined(__EMSCRIPTEN__)
 #  if defined(_WIN32)
 #    ifndef WIN32_LEAN_AND_MEAN
@@ -1725,7 +1727,7 @@ static void client_send_hello(ow_net_session *sess, const ow_sim *sim)
     if (sess == NULL || sess->transport == NULL) return;
     memset(&hello, 0, sizeof(hello));
     copy_str(hello.callsign, sizeof(hello.callsign),
-             sess->callsign[0] ? sess->callsign : "Vespera");
+             sess->callsign[0] ? sess->callsign : "Pilot");
     hello.suit_class = (sim != NULL && sim->player.combat.suit_class >= 0 &&
                         sim->player.combat.suit_class <= 4)
                      ? sim->player.combat.suit_class : 1;
@@ -2153,7 +2155,7 @@ void ow_net_session_config_defaults(ow_net_session_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->backend     = "webrtc";
     cfg->room        = "drop-bay-alpha";
-    cfg->callsign    = "Vespera";
+    cfg->callsign    = "Pilot";
     cfg->max_players = OW_NET_MAX_PEERS;
     cfg->seed        = 1u;
 }
@@ -2259,7 +2261,7 @@ int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
     copy_str(sess->backend, sizeof(sess->backend),
              local_cfg.backend ? local_cfg.backend : "webrtc");
     copy_str(sess->callsign, sizeof(sess->callsign),
-             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Vespera");
+             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Pilot");
     copy_str(sess->session_name, sizeof(sess->session_name),
              (local_cfg.session_name && local_cfg.session_name[0])
                  ? local_cfg.session_name : "OpenOutwars Match");
@@ -2424,7 +2426,7 @@ int ow_net_session_join(ow_net_session *sess, ow_sim *sim,
     copy_str(sess->backend, sizeof(sess->backend),
              local_cfg.backend ? local_cfg.backend : "webrtc");
     copy_str(sess->callsign, sizeof(sess->callsign),
-             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Vespera");
+             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Pilot");
     copy_str(sess->signal_url, sizeof(sess->signal_url), local_cfg.signal_url);
     copy_str(sess->lobby_url, sizeof(sess->lobby_url), local_cfg.lobby_url);
     copy_str(sess->password, sizeof(sess->password), local_cfg.password);
@@ -2691,7 +2693,7 @@ int ow_net_session_send_chat(ow_net_session *sess, const char *text)
 
     memset(&chat, 0, sizeof(chat));
     chat.sender_slot = sess->local_slot;
-    copy_str(chat.sender, sizeof(chat.sender), sess->callsign[0] ? sess->callsign : "Vespera");
+    copy_str(chat.sender, sizeof(chat.sender), sess->callsign[0] ? sess->callsign : "Pilot");
     copy_str(chat.text, sizeof(chat.text), text);
 
     if (ow_net_proto_pack_chat(&chat, ++sess->rel_seq, pkt, sizeof(pkt), &plen) != 0) {
@@ -2940,3 +2942,188 @@ int ow_net_session_serialize_status_json(const ow_net_session *sess,
     jw_raw(&w, "]}");
     return w.overflow ? -1 : (int)w.pos;
 }
+
+#else /* OW_STANDALONE_HAVE_NET == 0: offline compile/link-safe stubs */
+
+int ow_net_session_host_apply_damage(ow_net_session *sess, ow_sim *sim,
+                                     int32_t attacker_slot, int32_t victim_slot,
+                                     int32_t raw_dmg, int32_t min_dmg, int32_t weapon_id,
+                                     const float dir[3]);
+int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
+                                       const char *mission, const char *custom_mis_url,
+                                       uint8_t mp_mode, uint32_t seed);
+int ow_net_session_serialize_chat_json(const ow_net_session *sess,
+                                       char *out_buf, size_t out_cap);
+int ow_net_session_serialize_roster_json(const ow_net_session *sess, const ow_sim *sim,
+                                         char *out_buf, size_t out_cap);
+uint32_t ow_net_session_get_chat_count(const ow_net_session *sess);
+int ow_net_session_get_last_downloaded_mission(const ow_net_session *sess,
+                                               char *out_buf, size_t out_cap);
+
+struct ow_net_session {
+    uint8_t offline_only;
+};
+
+void ow_net_session_config_defaults(ow_net_session_config *cfg)
+{
+    if (cfg == NULL) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->backend     = "none";
+    cfg->room        = "drop-bay-alpha";
+    cfg->callsign    = "Pilot";
+    cfg->max_players = OW_NET_MAX_PEERS;
+    cfg->seed        = 1u;
+}
+
+int ow_net_session_create(ow_net_session **out_sess)
+{
+    ow_net_session *s;
+    if (out_sess == NULL) return OW_NET_ERR_INVALID;
+    *out_sess = NULL;
+    s = (ow_net_session *)calloc(1u, sizeof(ow_net_session));
+    if (s == NULL) return OW_NET_ERR_NOMEM;
+    s->offline_only = 1u;
+    *out_sess = s;
+    return OW_NET_OK;
+}
+
+void ow_net_session_destroy(ow_net_session *sess)
+{
+    free(sess);
+}
+
+void ow_net_session_disconnect(ow_net_session *sess)
+{
+    (void)sess;
+}
+
+int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
+                        const ow_net_session_config *cfg)
+{
+    (void)sim;
+    (void)cfg;
+    if (sess == NULL) return OW_NET_ERR_INVALID;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_join(ow_net_session *sess, ow_sim *sim,
+                        const ow_net_session_config *cfg)
+{
+    (void)sim;
+    (void)cfg;
+    if (sess == NULL) return OW_NET_ERR_INVALID;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sess;
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
+int ow_net_session_send_chat(ow_net_session *sess, const char *text)
+{
+    (void)sess;
+    (void)text;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+ow_net_session_role ow_net_session_get_role(const ow_net_session *sess)
+{
+    (void)sess;
+    return OW_NET_ROLE_OFFLINE;
+}
+
+int ow_net_session_is_connected(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0;
+}
+
+int ow_net_session_local_slot(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0;
+}
+
+int ow_net_session_get_signal_url(const ow_net_session *sess,
+                                  char *out_buf, size_t out_cap)
+{
+    (void)sess;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    return -1;
+}
+
+uint32_t ow_net_session_get_chat_count(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0u;
+}
+
+int ow_net_session_get_last_downloaded_mission(const ow_net_session *sess,
+                                               char *out_buf, size_t out_cap)
+{
+    (void)sess;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    return -1;
+}
+
+int ow_net_session_host_apply_damage(ow_net_session *sess, ow_sim *sim,
+                                     int32_t attacker_slot, int32_t victim_slot,
+                                     int32_t raw_dmg, int32_t min_dmg, int32_t weapon_id,
+                                     const float dir[3])
+{
+    (void)sess; (void)sim; (void)attacker_slot; (void)victim_slot;
+    (void)raw_dmg; (void)min_dmg; (void)weapon_id; (void)dir;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
+                                       const char *mission, const char *custom_mis_url,
+                                       uint8_t mp_mode, uint32_t seed)
+{
+    (void)sess; (void)sim; (void)mission; (void)custom_mis_url;
+    (void)mp_mode; (void)seed;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_serialize_chat_json(const ow_net_session *sess,
+                                       char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 4u) return -1;
+    n = snprintf(out_buf, out_cap, "[]");
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+int ow_net_session_serialize_roster_json(const ow_net_session *sess, const ow_sim *sim,
+                                         char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 32u) return -1;
+    n = snprintf(out_buf, out_cap,
+                 "{\"local_slot\":%d,\"mp_mode\":%u,\"team_scores\":[%d,%d],"
+                 "\"players\":[],\"ctf_flags\":[]}",
+                 sim ? (int)sim->local_player_slot : 0,
+                 (unsigned)(sim ? sim->mp_mode : 0u),
+                 (int)(sim ? sim->mp_team_scores[0] : 0),
+                 (int)(sim ? sim->mp_team_scores[1] : 0));
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+int ow_net_session_serialize_status_json(const ow_net_session *sess,
+                                         char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 48u) return -1;
+    n = snprintf(out_buf, out_cap,
+                 "{\"role\":\"offline\",\"connected\":false,\"welcomed\":false,\"slot\":0}");
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+#endif /* OW_STANDALONE_HAVE_NET */

@@ -74,7 +74,7 @@ int ow_wasm_mp_connect_dropzone(const char *signal_url, const char *callsign,
     cfg.backend    = "webrtc";
     cfg.signal_url = signal_url;
     cfg.lobby_url  = (lobby_url != NULL && lobby_url[0] != '\0') ? lobby_url : NULL;
-    cfg.callsign   = (callsign != NULL && callsign[0] != '\0') ? callsign : "Vespera";
+    cfg.callsign   = (callsign != NULL && callsign[0] != '\0') ? callsign : "Pilot";
     cfg.password   = (password != NULL) ? password : "";
 
     return ow_net_session_join(sess, ow_game_sim(game), &cfg);

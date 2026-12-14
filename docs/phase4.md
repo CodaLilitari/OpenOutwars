@@ -110,6 +110,20 @@ OW_TEST_GAME_DIR=/path/to/outwars-gog \
 
 To run in a browser, serve `web/` alongside the built `openoutwars.js` and `openoutwars.wasm` from any local static HTTP server (e.g. `python3 -m http.server`) and select your own local Outwars directory in the UI. **No game files are ever bundled or uploaded.**
 
+### Local Real-Mission Verification (`tools/run_local_tests.py`)
+
+CI has no retail/GOG game data, so the real-mission CTest suites only run locally. Run the single local verification script against your own read-only Outwars install and paste its Markdown summary block into pull requests that touch the engine:
+
+```bash
+python3 tools/run_local_tests.py --game-dir /path/to/outwars-gog
+```
+
+Useful flags:
+- `--build-dir /path/to/build` — custom out-of-tree CMake build directory (defaults to `<tempdir>/openoutwars-local-tests`)
+- `--compiler gcc|clang` — select GCC or Clang explicitly
+- `--sdl3gpu auto|on|off`, `--net on|off`, `--webrtc on|off` — match custom subsystem toggles (`--sdl3gpu auto` enables SDL3 GPU only when `glslc` or `dxc` is available)
+- `--skip-cmake`, `--skip-python`, `--skip-rust`, `--skip-lobby`, `--keep-going`, `--markdown-out summary.md`
+
 ---
 
 ## 3. Standalone CLI & MCP Agent Protocol
