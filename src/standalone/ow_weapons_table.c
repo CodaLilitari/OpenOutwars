@@ -369,7 +369,9 @@ const ow_suit_spec *ow_suit_get(int cls)
 int32_t ow_suit_model_id(int suit_cls, int gender)
 {
     int32_t g = gender ? 50 : 0;
-    if (suit_cls <= 0) {
+    if (suit_cls < 0) suit_cls = 0;
+    if (suit_cls >= (int)OW_COMBAT_SUIT_COUNT) suit_cls = (int)OW_COMBAT_SUIT_COUNT - 1;
+    if (suit_cls == 0) {
         return 100 + g;
     }
     return 100 * (suit_cls - 1) + 100 + g;

@@ -19,6 +19,7 @@
 
 #include "../phase3/ow_test.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1061,6 +1062,267 @@ static void test_determinism_and_legacy_compat(void)
     ow_sim_destroy(&sim);
 }
 
+static void test_adversarial_and_audit_regressions(void)
+{
+    ow_mis_mission mis;
+    ow_dpc_scene dpc;
+    ow_sim sim;
+    ow_sim_input in;
+    int f;
+
+    /* 1. UBSan float-cast-overflow & NaN/Inf velocity poisoning */
+    {
+        float huge_vel[3] = { 1e20f, 0.0f, 0.0f };
+        int32_t p0[3] = { 0, 0, 128 };
+        build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_SCOUT);
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_nan", &mis, &dpc, NULL, 77u), 0);
+
+        memset(&in, 0, sizeof(in));
+        in.mouse_dx = NAN;
+        in.mouse_dy = NAN;
+        in.actions  = OW_SIM_ACT_GLIDER | OW_SIM_ACT_FORWARD;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT(isfinite(sim.players[0].yaw_deg));
+        OW_ASSERT(isfinite(sim.players[0].pitch_deg));
+        OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        OW_ASSERT(isfinite(sim.players[0].vel[1]));
+        OW_ASSERT(isfinite(sim.players[0].vel[2]));
+
+        /* NaN yaw/pitch passed into ow_combat_fire_slot */
+        sim.players[0].yaw_deg   = NAN;
+        sim.players[0].pitch_deg = NAN;
+        OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
+        OW_ASSERT(isfinite(sim.players[0].yaw_deg));
+        OW_ASSERT(isfinite(sim.players[0].pitch_deg));
+
+        /* INFINITY direction vector in heavy hit must not poison vel with NaN */
+        (void)ow_combat_apply_player_hit(&sim, 0, 50, 30, -1, INFINITY, 0.0f, 0.0f);
+        OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        OW_ASSERT(isfinite(sim.players[0].vel[1]));
+        OW_ASSERT(isfinite(sim.players[0].vel[2]));
+
+        /* Huge finite floats in explode & spawn_projectile must not overflow int32 */
+        ow_combat_explode(&sim, 1e20f, -1e20f, 1e20f, 1e20f, 10, 5, 1e20f, -1);
+        OW_ASSERT(ow_combat_spawn_projectile(&sim, OW_WEAP_PULSE_RIFLE, -1, 0, p0, huge_vel, -1, -1) >= 0);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        ow_sim_destroy(&sim);
+    }
+
+    /* 2. Unclamped dt_ms (0xFFFFFFFFu) must clamp cleanly without negative timers / UBSan */
+    {
+        build_test_mission(&mis, 1, OW_MP_MODE_CTF, OW_SUIT_SCOUT);
+        mis.pickup_count = 2u;
+        mis.pickups[0].item_id = OW_ITEM_FLAG_BLUE; mis.pickups[0].world_pos[0] = -2000;
+        mis.pickups[1].item_id = OW_ITEM_FLAG_RED;  mis.pickups[1].world_pos[0] =  2000;
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_dt", &mis, &dpc, NULL, 78u), 0);
+        sim.ctf_flags[1].state         = OW_FLAG_DROPPED;
+        sim.ctf_flags[1].carrier_slot  = -1;
+        sim.ctf_flags[1].drop_timer_ms = 0;
+        ow_combat_mp_rules_step(&sim, 0xFFFFFFFFu);
+        OW_ASSERT(sim.ctf_flags[1].drop_timer_ms >= 0);
+        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_AT_BASE);
+
+        memset(&in, 0, sizeof(in));
+        in.actions = OW_SIM_ACT_FORWARD;
+        ow_sim_set_input(&sim, &in);
+        OW_ASSERT_EQ_INT(ow_combat_step(&sim, 0xFFFFFFFFu), 1);
+        OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        ow_sim_destroy(&sim);
+    }
+
+    /* 3. Signed int overflow: ow_suit_model_id & extreme mission.bounds + top-bound kill */
+    {
+        OW_ASSERT_EQ_INT(ow_suit_model_id(INT_MAX, 0), 400);
+        OW_ASSERT_EQ_INT(ow_suit_model_id(INT_MAX, 1), 450);
+        OW_ASSERT_EQ_INT(ow_suit_model_id(INT_MIN, 0), 100);
+        OW_ASSERT_EQ_INT(ow_suit_model_id(INT_MIN, 1), 150);
+
+        build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
+        mis.bounds[0].value = 100000000;
+        mis.bounds[1].value = -100000000;
+        mis.bounds[2].value = 100000000;
+        mis.bounds[3].value = -100000000;
+        mis.bounds[4].value = 100000000;
+        mis.bounds[5].value = -100000000;
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_bnds", &mis, &dpc, NULL, 79u), 0);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.players[0].alive, 1);
+
+        /* Top bound kill type == 2u */
+        sim.mission.bounds[4].value = 10; /* 320 world units */
+        sim.mission.bounds[4].type  = 2u;
+        sim.mission.bounds[5].value = -10;
+        sim.players[0].pos[2]   = 500;
+        sim.players[0].grounded = 0;
+        ow_sim_sync_slot_to_local_player(&sim);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.players[0].alive, 0);
+        OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_FAILED);
+        ow_sim_destroy(&sim);
+    }
+
+    /* 4. Target Designator (wid=14, regen=1t) must NOT starve Pulse Rifle (wid=0, regen=30t) */
+    {
+        build_test_mission(&mis, 0, 0, OW_SUIT_ASSAULT);
+        mis.weapons[0] = 8; /* Target Designator (wid=14) in slot 2 */
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_regen", &mis, &dpc, NULL, 80u), 0);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ids[0], OW_WEAP_PULSE_RIFLE);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ids[2], OW_WEAP_DESIGNATOR);
+        sim.players[0].combat.weapon_ammo[0] = 0;
+        sim.players[0].combat.weapon_ammo[2] = 0;
+        for (f = 0; f < 300; f++) {
+            ow_sim_step(&sim, 33u);
+        }
+        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ammo[0], 12);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ammo[2], 6);
+        ow_sim_destroy(&sim);
+    }
+
+    /* 5. Explosion & heavy-hit horizontal knockback must actually displace player */
+    {
+        int32_t x_before;
+        build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_DREADNAUT);
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_kb", &mis, &dpc, NULL, 81u), 0);
+        sim.players[0].pos[0] = 100;
+        sim.players[0].pos[1] = 0;
+        sim.players[0].pos[2] = 96;
+        ow_sim_sync_slot_to_local_player(&sim);
+        x_before = sim.players[0].pos[0];
+        /* Timed Mine impulse=1600 at origin pushes player at x=100 in +X */
+        ow_combat_explode(&sim, 0.0f, 0.0f, 96.0f, 640.0f, 10, 5, 1600.0f, -1);
+        OW_ASSERT(sim.players[0].vel[0] > 500.0f);
+        for (f = 0; f < 10; f++) {
+            ow_sim_step(&sim, 33u);
+        }
+        OW_ASSERT(sim.players[0].pos[0] > x_before + 200);
+        ow_sim_destroy(&sim);
+    }
+
+    /* 6. Battlesuit Rugby own-goal awards +10 to OPPOSING team, not thrower's team */
+    {
+        build_test_mission(&mis, 1, OW_MP_MODE_RUGBY, OW_SUIT_SCOUT);
+        build_flat_dpc(&dpc, 0, 0);
+        dpc.volume_count = 2u;
+        dpc.volumes[0].special_id = OW_VOL_RUGBY_GOAL_0; /* Blue's goal at -2000 */
+        dpc.volumes[0].origin[0]  = -2000;
+        dpc.volumes[1].special_id = OW_VOL_RUGBY_GOAL_1; /* Red's goal at +2000 */
+        dpc.volumes[1].origin[0]  =  2000;
+
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_owngoal", &mis, &dpc, NULL, 82u), 0);
+        /* Blue (team 0) faces -X (-90 deg) toward Blue's OWN goal at -2000 */
+        setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, -1400, 0, 96, -90.0f);
+        (void)ow_combat_apply_player_hit(&sim, 0, OW_DMG_MODE_OUTBALL, 0, -1, 0.0f, 0.0f, 0.0f);
+        OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
+        for (f = 0; f < 40; f++) {
+            ow_sim_step(&sim, 33u);
+            if (sim.mp_team_scores[1] > 0 || sim.mp_team_scores[0] > 0) break;
+        }
+        OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 0);
+        OW_ASSERT_EQ_INT(sim.mp_team_scores[1], 10);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.score, 0);
+        ow_sim_destroy(&sim);
+    }
+
+    /* 7. ow_combat_apply_suit_loadout drops carried CTF flag cleanly & SUIT_NEXT blocked in MP */
+    {
+        build_test_mission(&mis, 1, OW_MP_MODE_CTF, OW_SUIT_SCOUT);
+        mis.pickup_count = 2u;
+        mis.pickups[0].item_id = OW_ITEM_FLAG_BLUE; mis.pickups[0].world_pos[0] = -2000;
+        mis.pickups[1].item_id = OW_ITEM_FLAG_RED;  mis.pickups[1].world_pos[0] =  2000;
+        build_flat_dpc(&dpc, 0, 0);
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_ctf_suit", &mis, &dpc, NULL, 83u), 0);
+        setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, 2000, 0, 96, 0.0f);
+        ow_combat_mp_rules_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.carrying_flag_team, 1);
+
+        /* Switching loadout must drop Red's flag cleanly rather than orphaning it */
+        ow_combat_apply_suit_loadout(&sim, 0, OW_SUIT_COMBAT, 0, mis.weapons);
+        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_DROPPED);
+        OW_ASSERT_EQ_INT(sim.ctf_flags[1].carrier_slot, -1);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.carrying_flag_team, -1);
+
+        /* Player can immediately re-pickup the dropped flag and score at Blue base */
+        ow_combat_mp_rules_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
+        sim.players[0].pos[0] = -2000;
+        ow_combat_mp_rules_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 10);
+
+        /* Mid-life SUIT_NEXT in MP must not give free full-heal exploit */
+        sim.players[0].hp = 40;
+        ow_sim_sync_slot_to_local_player(&sim);
+        memset(&in, 0, sizeof(in));
+        in.actions = OW_SIM_ACT_SUIT_NEXT;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.players[0].hp, 40);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.suit_class, OW_SUIT_COMBAT);
+        ow_sim_destroy(&sim);
+    }
+
+    /* 8. OW_SIM_ACT_USE_SWITCH must not toggle distant doors outside player's volume */
+    {
+        build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
+        build_flat_dpc(&dpc, 0, 0);
+        dpc.switch_count = 1u;
+        dpc.switches[0].special_id  = OW_SW_DOOR_C;
+        dpc.switches[0].instance    = 1u;
+        dpc.switches[0].child_count = 2u;
+        dpc.switches[0].state       = 0u;
+        dpc.volume_count = 1u;
+        dpc.volumes[0].special_id  = OW_SW_DOOR_C;
+        dpc.volumes[0].instance    = 1u;
+        dpc.volumes[0].origin[0]   = 50000;
+        dpc.volumes[0].origin[1]   = 50000;
+        dpc.volumes[0].origin[2]   = 0;
+        dpc.volumes[0].plane_count = 6u;
+        dpc.volumes[0].planes[0][0] =  4096; dpc.volumes[0].planes[0][3] = 512;
+        dpc.volumes[0].planes[1][0] = -4096; dpc.volumes[0].planes[1][3] = 512;
+        dpc.volumes[0].planes[2][1] =  4096; dpc.volumes[0].planes[2][3] = 512;
+        dpc.volumes[0].planes[3][1] = -4096; dpc.volumes[0].planes[3][3] = 512;
+        dpc.volumes[0].planes[4][2] =  4096; dpc.volumes[0].planes[4][3] = 512;
+        dpc.volumes[0].planes[5][2] = -4096; dpc.volumes[0].planes[5][3] = 512;
+
+        ow_sim_init(&sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_door", &mis, &dpc, NULL, 84u), 0);
+        /* Far away at (0,0,96): pressing USE_SWITCH must NOT toggle distant door */
+        memset(&in, 0, sizeof(in));
+        in.actions = OW_SIM_ACT_USE_SWITCH;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.dpc.switches[0].state, 0);
+
+        /* Release USE_SWITCH, move inside door volume, then press USE_SWITCH -> toggles! */
+        in.actions = 0u;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        sim.players[0].pos[0] = 50000;
+        sim.players[0].pos[1] = 50000;
+        sim.players[0].pos[2] = 96;
+        ow_sim_sync_slot_to_local_player(&sim);
+        in.actions = OW_SIM_ACT_USE_SWITCH;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.dpc.switches[0].state, 1);
+        ow_sim_destroy(&sim);
+    }
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_weapons_and_suits_tables);
@@ -1070,5 +1332,6 @@ int main(void)
     OW_RUN_TEST(test_pickups);
     OW_RUN_TEST(test_all_6_mp_rulesets);
     OW_RUN_TEST(test_determinism_and_legacy_compat);
+    OW_RUN_TEST(test_adversarial_and_audit_regressions);
     OW_TEST_FINISH("phase4_combat_parity");
 }
