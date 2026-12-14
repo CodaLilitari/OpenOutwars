@@ -1,0 +1,157 @@
+# Phase 3 Modernization — Architecture, Bridge ABI, Build & Verification
+
+OpenOutwars Phase 3 replaces the legacy Win32/DirectX 5 platform layer (DirectDraw, Direct3D 5, DirectInput 5, QMixer/DirectSound, MCI CD audio, DirectPlay 5, and case-sensitive OS paths) with portable, modular C11/C++20 subsystems built around **SDL3**, **OpenGL 3.3 Core / OpenGL ES 3.0**, **SDL3 GPU API (Vulkan SPIR-V & Direct3D 12 DXIL)**, **WebRTC (`libdatachannel`)**, and a case-insensitive **VFS**.
+
+All Phase 3 code lives in collision-free directories (`src/vfs/`, `src/platform/`, `src/renderer/`, `src/audio/`, `src/net/`, `src/phase3/`, `cmake/`, `tests/phase3/`, top-level `CMakeLists.txt`) with **zero modifications** to Phase 2 (`src/hook/`, `symbols/`, `tools/`).
+
+---
+
+## 1. Module Layout
+
+| Directory / File | Milestone | Responsibility |
+| --- | --- | --- |
+| `src/vfs/` | 3A | Case-insensitive path normalization (`\` ↔ `/`, traversal rejection), read-only base + writable overlay mount (`ow_vfs.c`), `.ff` archive reader (`ow_ff_vfs.c`). |
+| `src/phase3/ow_phase3_abi.h` | 3A / 3E | Pure C89/C11 flat ABI contract (`OW_PHASE3_ABI_VERSION = 1`, `OW_P3_CALL = __cdecl` on Win32/Watcom, zero SDL/Win32/GL/C++ headers). |
+| `src/phase3/ow_phase3_config.c` | 3A | `OW_*` environment variable parsing and composable visual-mode switch resolution. |
+| `src/phase3/ow_phase3_bridge.c` | 3E-2 | Unified bridge exporting a **single symbol** (`ow_phase3_get_api`) wiring all 5 subsystem vtables (`vfs`, `renderer`, `input`, `audio`, `net`) into `libow_phase3.so` / 32-bit `ow_phase3.dll`. |
+| `src/platform/` | 3B / 3C | SDL3 window/GL context lifecycle (`ow_sdl3_window.c`), SDL3 raw mouse + keyboard + gamepad (`ow_sdl3_input.c`), full DIK scancode table (`ow_dik_map.c`), and INI runtime rebinding (`ow_rebind.c`). |
+| `src/renderer/` | 3B / 3E-1 | Unified `ow_renderer` vtable, 3 composable visual modes (`Classic: Software`, `Classic: Direct3D`, `Enhanced`), `.MIS` dual fog formulas, 2D/HUD RGB565 & AVI movie layer (`ow_2d_layer.c`), content-hashed `<sha256>.png` texture dump/HD replacement cache (`ow_tex_cache.c`, `ow_sha256.c`), OpenGL 3.3 Core / ES 3.0 backend (`gl3/`), and SDL3 GPU backend (`sdl3gpu/`, Vulkan SPIR-V + Direct3D 12 DXIL SM 6.0). |
+| `src/audio/` | 3C | SDL3 3D software mixer reproducing exact `outwars.exe` QMixer math (`1/2400` position scale, `1/4096` basis, `300.0` min distance, dual rolloff, 20 logical channels + 50-slot voice queue), `.gry` & MS-ADPCM/PCM WAV decoder, OGG Vorbis CD music streaming, and `<sha256>.wav` sound pack dump/replacement (`ow_sound_pack.c`). |
+| `src/net/` | 3D | Layered `ow_net_transport` vtable: `none`, `loopback` (in-process star topology), `dplay` (DirectPlay GUID/session bridge), and `webrtc` (`libdatachannel` DTLS+SCTP reliable/unreliable DataChannels, LAN UDP beacon + direct-IP HTTP signaling, ICE/STUN/TURN, and HTTP custom `.mis` download with SHA-256 verification). |
+| `cmake/Module3{B,C,D,E}.cmake` | 3B–3E | Modular CMake subsystem definitions and shared/static library packaging (`ow_phase3_static`, `ow_phase3`). |
+| `tests/phase3/` | 3A–3E | 11 CTest suites (`test_vfs`, `test_bridge_abi`, `test_tex_pack`, `test_renderer_gl3`, `test_mik01_scene`, `test_renderer_sdl3gpu`, `test_input`, `test_audio_qmixer`, `test_audio_packs_ogg`, `test_net_transports`, `test_phase3_e2e`). |
+
+---
+
+## 2. Phase 2 ↔ Phase 3 Runtime Bridge (`ow_phase3.dll` / `libow_phase3.so`)
+
+Phase 2's 32-bit Open Watcom 2.0 `dinput.dll` (compiled with `-3r` register calling convention) remains **100% untouched** when Phase 3 toggles are unset (`OW_* = legacy`). When any Phase 3 backend is enabled, the host loads 32-bit `ow_phase3.dll` via `LoadLibraryA` (or `libow_phase3.so` via `dlopen` on Linux) and resolves its sole public export:
+
+```c
+typedef const ow_phase3_api *(OW_P3_CALL *ow_phase3_get_api_fn)(uint32_t expected_abi);
+const ow_phase3_api *api = get_api(OW_PHASE3_ABI_VERSION);
+```
+
+- **Calling convention:** `OW_P3_CALL` expands to `__cdecl` on Win32 and Open Watcom (`__WATCOMC__`), allowing `-3r` Watcom code to call directly into MSVC-built `ow_phase3.dll` without thunks.
+- **ABI layout invariants:** `sizeof(ow_phase3_api)` is `220` bytes on 32-bit x86 (`432` bytes on 64-bit Linux); `sizeof(ow_phase3_config)` is `5696` bytes; all pointer-free POD structs have fixed cross-architecture sizes (`ow_visual_switches=52`, `ow_p3_atmosphere=52`, `ow_p3_dik_event=12`, `ow_p3_pointer_state=16`, `ow_p3_gamepad_state=24`, `ow_p3_listener=52`, `ow_p3_sound_packet=60`, `ow_p3_net_session_desc=272`).
+- **Symbol hygiene:** Both `libow_phase3.so` (`-fvisibility=hidden -Wl,--exclude-libs,ALL`) and `ow_phase3.dll` export **only** `ow_phase3_get_api`.
+
+---
+
+## 3. Environment Variable Reference (`OW_*`)
+
+All defaults are `legacy` (disabled) so unmodified Phase 2 runs keep identical behavior.
+
+### Subsystem Selectors
+
+| Variable | Values | Default | Notes |
+| --- | --- | --- | --- |
+| `OW_RENDERER` | `legacy`, `gl3` (`opengl`, `opengl33`), `sdl3gpu` (`gpu`) | `legacy` | Selects OpenGL 3.3 Core / ES 3.0 or SDL3 GPU (Vulkan/D3D12). |
+| `OW_INPUT` | `legacy`, `sdl3` | `legacy` | SDL3 raw mouse, DIK keyboard queue, gamepad, and runtime rebinds. |
+| `OW_AUDIO` | `legacy`, `sdl3` | `legacy` | SDL3 3D QMixer mixer, `.gry`/WAV sound packs, and OGG CD music. |
+| `OW_NET` | `legacy`, `none`, `loopback`, `dplay` (`directplay`), `webrtc` | `legacy` | Layered multiplayer transport. |
+| `OW_VFS` | `legacy`, `casefold` (`vfs`) | `legacy` | Case-insensitive path lookup and `\`/`/` translation. |
+
+### Visual Mode Preset & Composable Switches
+
+| Variable | Values | Default | Notes |
+| --- | --- | --- | --- |
+| `OW_VISUAL_MODE` | `classic_sw` (`sw`), `classic_d3d` (`d3d`), `enhanced` | `classic_d3d` | Base preset; individual switches below override preset defaults. |
+| `OW_FOG_MODE` | `auto`, `per_channel` (`sw`), `scalar` (`d3d`) | `auto` | `per_channel` = `0x52D41C..24` SW fog; `scalar` = `0x4E7EA8` D3D fog. |
+| `OW_FILTER_MODE` | `auto`, `nearest`, `d3d_flag80` (`d3d`), `aniso` | `auto` | `d3d_flag80` applies linear except `flag_80 != 0` (`0x4F0D8C`) + half-texel inset (`0x4D7BEC`). |
+| `OW_DITHER` | `auto`, `0`/`off`/`false`, `1`/`on`/`true` | `auto` | Ordered 4×4 Bayer 16-bit RGB565 dithering (`1` in `classic_sw`). |
+| `OW_RES` | `<W>x<H>` (e.g. `640x480`, `1920x1080`) | preset | Internal render resolution (`320..16384` × `200..16384`). |
+| `OW_FPS_CAP` | `auto`, `0` (uncapped), `1..1000` | `auto` | `30` in Classic presets, `0` (uncapped) in Enhanced. |
+| `OW_MSAA` | `auto`, `0`, `1`, `2`, `4`, `8`, `16` | `auto` | `0` in Classic presets, `4` in Enhanced (clamped to device max). |
+| `OW_WIDE_FOV` | `auto`, `0`/`off`, `1`/`on` | `auto` | `0` = 4:3 pillarboxed, `1` = Hor+ widescreen FOV. |
+| `OW_HD_TEX` | `auto`, `0`/`off`, `1`/`on` | `auto` | Enables `<sha256>.png` arbitrary-resolution HD texture replacements. |
+
+### Directories, Packs & Networking Endpoints
+
+| Variable | Purpose |
+| --- | --- |
+| `OW_GAME_DIR` | Base read-only Outwars install directory for `vfs.mount` (test suites also accept `OW_TEST_GAME_DIR`). |
+| `OW_TEX_DUMP_DIR` | Dumps original `.tpc` textures as `<sha256>.png` on first upload. |
+| `OW_TEX_PACK_DIR` | Loads arbitrary-resolution `<sha256>.png` HD texture replacements (falls back to original on miss/invalid PNG). |
+| `OW_CAPTURE_DIR` | Optional diagnostic PNG frame capture output directory (kept outside git tree). |
+| `OW_INPUT_CONFIG` | Path to runtime key/mouse/gamepad rebinding `.ini` file. |
+| `OW_SFX_DUMP_DIR` | Dumps original `.gry`/`.wav` sounds as `<sha256>.wav`. |
+| `OW_SFX_PACK_DIR` | Loads arbitrary sample-rate `<sha256>.wav` HD sound replacements with fallback. |
+| `OW_MUSIC_DIR` | Directory containing `Track02.ogg`..`TrackNN.ogg` CD audio replacements. |
+| `OW_NET_SIGNAL` | Direct-IP signaling address (`host:port`) or signaling URL for `webrtc`. |
+| `OW_ICE_SERVERS` | Comma-separated STUN/TURN URIs for `webrtc` NAT traversal. |
+| `OW_CUSTOM_MISN_DIR` | Writable overlay directory for downloaded custom `.mis` mission files. |
+
+---
+
+## 4. Build & Test Commands
+
+### Linux (GCC 15 or Clang 21, Ninja)
+
+Prerequisites: `cmake`, `ninja`, `gcc`/`clang`, `SDL3`, `libpng`, `libvorbisfile`, `libcurl`, `openssl`, `glslc` (shaderc), and Mesa (`llvmpipe`/`lavapipe` for headless GPU tests; optional `libavformat`/`libavcodec` for IV50 `MIK01B.AVI` decode).
+
+```bash
+# Configure & build (GCC 15)
+cmake -S . -B ../openoutwars-build/p3-unified-gcc -G Ninja \
+  -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+  -DOW_ENABLE_RENDERER=ON -DOW_ENABLE_INPUT=ON -DOW_ENABLE_AUDIO=ON -DOW_ENABLE_NET=ON
+cmake --build ../openoutwars-build/p3-unified-gcc -j"$(nproc)"
+
+# Synthetic suite (no game files required)
+ctest --test-dir ../openoutwars-build/p3-unified-gcc --output-on-failure
+
+# Full real-asset suite (strictly read-only against GOG install)
+OW_TEST_GAME_DIR=/path/to/outwars-gog \
+  ctest --test-dir ../openoutwars-build/p3-unified-gcc --output-on-failure -V
+```
+
+Swap `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++` for Clang 21.
+
+### Native 32-bit Windows (`ow_phase3.dll`, MSVC `Hostx64\x86` + DXC DXIL + SPIR-V)
+
+Produces a self-contained 32-bit `PE32 Intel i386` `ow_phase3.dll` (static SDL3, static MbedTLS 3.6.5, static `libdatachannel`, stb PNG/Vorbis, embedded DXIL SM 6.0 + SPIR-V shaders, WinHTTP downloader, WASAPI audio, single export `ow_phase3_get_api`):
+
+```bat
+call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" amd64_x86
+cmake -S <src> -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+  -DOW_ENABLE_RENDERER=ON -DOW_ENABLE_INPUT=ON -DOW_ENABLE_AUDIO=ON -DOW_ENABLE_NET=ON ^
+  -DOW_DXC_EXECUTABLE="C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/dxc.exe" ^
+  -DOW_SDL3GPU_PREBUILT_SPV_DIR=<dir-with-prebuilt-spv-headers>
+cmake --build <build> -j
+set OW_TEST_GAME_DIR=C:\path\to\outwars-gog
+ctest --test-dir <build> --output-on-failure -V
+```
+
+*(When `OW_DXC_EXECUTABLE` is auto-discovered or provided, `cmake/Module3B.cmake` compiles `src/renderer/sdl3gpu/shaders/ow_{scene,blit}.{vert,frag}.hlsl` into SM 6.0 DXIL headers at build time for Direct3D 12; `OW_SDL3GPU_PREBUILT_SPV_DIR` or `glslc` provides Vulkan SPIR-V headers simultaneously.)*
+
+### Open Watcom 2.0 (`wcc386 -3r`) Consumer Check
+
+```bat
+set WATCOM=C:\Users\Andrei\OpenOutwars-work\tools\watcom
+set PATH=%WATCOM%\binnt64;%WATCOM%\binnt;%PATH%
+set INCLUDE=%WATCOM%\h;%WATCOM%\h\nt
+wcc386 -zq -bt=nt -3r -wx -we -i=<repo>\src watcom_abi_test.c
+wlink system nt option quiet name watcom_abi_test.exe file watcom_abi_test.obj
+watcom_abi_test.exe
+```
+
+---
+
+## 5. Verified Receipts (Milestone 3E-2)
+
+### Shared Library Artifacts & Single-Export Hygiene
+
+| Platform & Compiler | Artifact | Format / Size | Public Export(s) | SHA-256 |
+| --- | --- | --- | --- | --- |
+| Win32 MSVC 19.51 (`Hostx64\x86`, `/W4 /WX`, Release) | `ow_phase3.dll` | PE32 i386, 3.9 MB | `ow_phase3_get_api` (1 export) | `17d4a724e4012ab5d18bf0368bc406ff7a86d63790be1c6387146794f26f703b` |
+| Linux GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64 | `ow_phase3_get_api` (1 `T` export) | `c0684075b2b940e0c18427131ae63fec6e998f259f46012aea162759caac94f0` |
+| Linux Clang 21.1.8 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64 | `ow_phase3_get_api` (1 `T` export) | `1992df2083ff9cb3e31242b1ea47d2ec6631c059a3ffa0ee1fce8bfd054c49d5` |
+
+### Full CTest Matrix (All 11 Suites — 0 Warnings, 0 Failures)
+
+| Environment | Synthetic (`OW_TEST_GAME_DIR` unset) | Real GOG (`outwars-gog`, read-only) | Highlights |
+| --- | --- | --- | --- |
+| **Linux GCC 15.2.0** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** (`1.43s`) | **11/11 PASS** (`4,411` checks, 0 failures) | IV50 `MIK01B.AVI` decode PASS; `0x2C` sequential quad + `0x80` fog + per-draw atmosphere PASS; Mik01 GL3↔Vulkan parity: `SW 78.75 dB (100.00% exact)`, `D3D 78.97 dB (99.99% exact)`, `Enhanced 52.75 dB (99.92% exact)`; E2E `dlopen(libow_phase3.so)` `486/486` (`0x80` parity `80.16 / 90.62 / 49.34 dB`, `OW_INPUT_CONFIG` auto-load, cross-process WebRTC DTLS+SCTP + HTTP `.MIS` PASS). |
+| **Linux Clang 21.1.8** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** (`1.50s`) | **11/11 PASS** (`4,411` checks, 0 failures) | Bit-identical Mik01 frame hashes & parity metrics matching GCC 15; E2E `486/486` PASS. |
+| **Native 32-bit Windows MSVC 19.51** (`Hostx64\x86`, `/W4 /WX`, RTX 5070 Ti OpenGL 3.3 Core + D3D12 DXIL SM 6.0 + WASAPI + WinHTTP + MbedTLS 3.6.5) | **11/11 PASS** (`15.81s`) | **11/11 PASS** (`16.35s`, `4,384` checks, 0 failures) | Bayer 4×4 parity `MAE=0.0000 PSNR=99.99 dB max_diff=0`; `0x2C` quad + `0x80` fog + per-draw atmosphere PASS; Mik01 GL3↔D3D12 parity: `SW 77.86 dB (100.00% exact)`, `D3D 93.80 dB (max_diff=1, 99.99% exact)`, `Enhanced 41.12 dB (MAE=0.2189)`; E2E `LoadLibraryA("ow_phase3.dll")` `486/486` (`0x80` parity `80.41 / 94.77 / 37.59 dB`, `OW_INPUT_CONFIG` auto-load, cross-process 32-bit WebRTC DTLS+SCTP + WinHTTP `Mik01.mis` download PASS). |
+| **Open Watcom 2.0** (`wcc386 -zq -bt=nt -3r -wx -we` + `wlink`) -> MSVC `ow_phase3.dll` | — | **43/43 PASS** (0 warnings, 0 failures) | 17 compile-time `sizeof`/`offsetof` static assertions (`ow_phase3_api=220`, `ow_phase3_config=5696`) + 26 live cross-compiler (`-3r` -> `__cdecl`) DLL calls across VFS (`STRUCTS\MIK01.TPC`, `MISN\MIK01.MIS`), Input, Audio, Net, and lifecycle. |
