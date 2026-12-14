@@ -62,6 +62,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
 
     add_library(ow_standalone_core STATIC
         src/standalone/ow_formats.c
+        src/standalone/ow_collide.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c

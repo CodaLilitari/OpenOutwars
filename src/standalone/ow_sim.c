@@ -2,6 +2,7 @@
 
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
+#include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
 
 #include <inttypes.h>
@@ -223,6 +224,9 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                     uint32_t si;
                     for (si = 0u; si < sim->dpc.switch_count; si++) {
                         sim->dpc.switches[si].destroyed = 1;
+                        if (sim->dpc.switches[si].child_count > 1u) {
+                            ow_dpc_set_switch_state(&sim->dpc, si, 1u);
+                        }
                     }
                 }
                 break;
@@ -342,7 +346,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 ow_dpc_switch *sw = &sim->dpc.switches[si];
                 if ((int32_t)sw->special_id == p0 && (int32_t)sw->instance == p1) {
                     if (p2 >= 0 && p2 < (int32_t)sw->child_count) {
-                        sw->state = (uint8_t)p2;
+                        ow_dpc_set_switch_state(&sim->dpc, si, (uint8_t)p2);
                     }
                 }
             }
@@ -415,70 +419,43 @@ static void sim_apply_terrain_contact(ow_sim *sim, int32_t pos[3], float pos_fra
                                       int32_t *out_hf_hit, int32_t *out_hf_depth,
                                       int32_t out_hf_push[3], int32_t *out_ground_z)
 {
-    static const int32_t feet_mover[3] = { 0, 0, -96 };
-    ow_hf_contact contact;
-    int32_t surf_z = 0;
-    int16_t surf_n[3] = { 0, 0, 4096 };
-    int have_ground = 0;
+    ow_col_player_params params;
+    ow_col_player_result res;
+    int32_t cur_yaw_ow   = (int32_t)llround((double)sim->player.yaw_deg * (4096.0 / 360.0));
+    int32_t cur_pitch_ow = -(int32_t)llround((double)sim->player.pitch_deg * (4096.0 / 360.0));
+    int32_t prev_yaw_ow  = (int32_t)llround((double)sim->player.prev_yaw_deg * (4096.0 / 360.0));
+    int32_t prev_pitch_ow = -(int32_t)llround((double)sim->player.prev_pitch_deg * (4096.0 / 360.0));
 
-    if (out_hf_hit) *out_hf_hit = 0;
-    if (out_hf_depth) *out_hf_depth = 0;
-    if (out_hf_push) {
-        out_hf_push[0] = out_hf_push[1] = out_hf_push[2] = 0;
+    memset(&params, 0, sizeof(params));
+    params.prev_pos[0]       = sim->player.prev_pos[0];
+    params.prev_pos[1]       = sim->player.prev_pos[1];
+    params.prev_pos[2]       = sim->player.prev_pos[2];
+    params.prev_angles_ow[0] = prev_pitch_ow;
+    params.prev_angles_ow[1] = 0;
+    params.prev_angles_ow[2] = prev_yaw_ow;
+    params.cur_angles_ow[0]  = cur_pitch_ow;
+    params.cur_angles_ow[1]  = 0;
+    params.cur_angles_ow[2]  = cur_yaw_ow;
+    params.was_grounded      = (grounded != NULL && *grounded != 0) ? 1 : 0;
+    params.glider_active     = sim->player.combat.glider_active ? 1 : 0;
+    params.thrusting         = ((sim->prev_actions & OW_SIM_ACT_JUMP) != 0u) ? 1 : 0;
+    params.forward_speed     = 0;
+    params.max_walk_speed    = 0x200;
+
+    ow_col_player_physics_step(sim->has_dpc ? &sim->dpc : NULL,
+                               sim->ramps.loaded ? &sim->ramps : NULL,
+                               pos, pos_frac, vel, &params, &res);
+
+    if (grounded != NULL) *grounded = res.grounded;
+    if (out_hf_hit != NULL) *out_hf_hit = res.hf_hit;
+    if (out_hf_depth != NULL) *out_hf_depth = res.hf_depth;
+    if (out_hf_push != NULL) {
+        out_hf_push[0] = res.hf_push[0];
+        out_hf_push[1] = res.hf_push[1];
+        out_hf_push[2] = res.hf_push[2];
     }
-
-    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
-        /* 1. Exact Phase 2 mover-4 heightfield contact (0x50EE30 / 0x42F8E0) */
-        if (ow_dpc_query_heightfield_contact(&sim->dpc, pos, feet_mover, &contact)) {
-            pos[0] += contact.push[0];
-            pos[1] += contact.push[1];
-            pos[2] += contact.push[2];
-            if (vel[2] < 0.0f) vel[2] = 0.0f;
-            pos_frac[2] = 0.0f;
-            *grounded = 1;
-            if (out_hf_hit) *out_hf_hit = 1;
-            if (out_hf_depth) *out_hf_depth = contact.depth_hf;
-            if (out_hf_push) {
-                out_hf_push[0] = contact.push[0];
-                out_hf_push[1] = contact.push[1];
-                out_hf_push[2] = contact.push[2];
-            }
-            if (out_ground_z) *out_ground_z = contact.surface_z_world;
-            have_ground = 1;
-        }
-        /* 2. Surface floor guard so fast slope traversal never tunnels below heightfield */
-        if (!have_ground &&
-            ow_dpc_query_heightfield_surface_z(&sim->dpc, pos[0], pos[1], pos[2], &surf_z, surf_n)) {
-            int32_t min_z = surf_z + 96; /* feet clearance matching mover 4 (0, 0, -96) */
-            if (out_ground_z) *out_ground_z = surf_z;
-            if (pos[2] <= min_z + 8 && vel[2] <= 0.0f) {
-                pos[2] = min_z;
-                pos_frac[2] = 0.0f;
-                vel[2] = 0.0f;
-                *grounded = 1;
-                have_ground = 1;
-            }
-        }
-    }
-
-    /* 3. Fallback to .GPC/.RPC ramps ground query */
-    if (!have_ground && sim->ramps.loaded) {
-        int32_t rz = 0;
-        if (ow_ramps_ground_at(&sim->ramps, pos[0], pos[1], pos[2], &rz)) {
-            int32_t min_z = rz + 96;
-            if (out_ground_z) *out_ground_z = rz;
-            if (pos[2] <= min_z + 8 && vel[2] <= 0.0f) {
-                pos[2] = min_z;
-                pos_frac[2] = 0.0f;
-                vel[2] = 0.0f;
-                *grounded = 1;
-                have_ground = 1;
-            }
-        }
-    }
-
-    if (!have_ground) {
-        *grounded = 0;
+    if (out_ground_z != NULL && res.ground_z != OW_COL_NO_GROUND_Z) {
+        *out_ground_z = res.ground_z;
     }
 }
 
@@ -627,7 +604,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     /* Reset DPC switch states */
     if (sim->has_dpc) {
         for (i = 0u; i < sim->dpc.switch_count; i++) {
-            sim->dpc.switches[i].state     = sim->dpc.switches[i].initial_state;
+            ow_dpc_set_switch_state(&sim->dpc, i, sim->dpc.switches[i].initial_state);
             sim->dpc.switches[i].destroyed = 0;
         }
     }
@@ -691,23 +668,36 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
             sim->player.unit_index = (int32_t)i;
             sim->player.pos[0]     = u->pos[0];
             sim->player.pos[1]     = u->pos[1];
-            sim->player.pos[2]     = u->pos[2];
+            /* 0x472C72-0x472C7B: outwars.exe adds +0x60 (+96) feet clearance to .MIS spawn Z
+             * for real DPC environments (synthetic tests with raw_data==NULL place Z directly). */
+            sim->player.pos[2]     = u->pos[2] +
+                ((sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0);
             sim->player.yaw_deg    = u->yaw_deg;
-            sim->player.pitch_deg  = norm_deg((float)mu->angles[1]);
+            /* .MIS angles[1] is Outwars pitch (+ = nose down, e.g. rag05 +30 deg);
+             * standalone pitch_deg uses + = nose up. */
+            sim->player.pitch_deg  = -norm_deg((float)mu->angles[1]);
         }
     }
 
-    /* If mission had no player-flagged unit (e.g. synthetic test), place at first object/origin */
+    /* If mission had no player-flagged unit (e.g. MP maps with 0xAF1 spawns), place at first 0xAF1 */
     if (!player_found && sim->mission.object_count > 0u) {
         for (i = 0u; i < sim->mission.object_count; i++) {
             if (sim->mission.objects[i].type_id == 0xAF1) {
                 sim->player.pos[0] = sim->mission.objects[i].world_pos[0];
                 sim->player.pos[1] = sim->mission.objects[i].world_pos[1];
-                sim->player.pos[2] = sim->mission.objects[i].world_pos[2];
+                sim->player.pos[2] = sim->mission.objects[i].world_pos[2] +
+                    ((sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0);
                 break;
             }
         }
     }
+
+    /* Initialize previous-tick pose to exact spawn pose */
+    sim->player.prev_pos[0]    = sim->player.pos[0];
+    sim->player.prev_pos[1]    = sim->player.pos[1];
+    sim->player.prev_pos[2]    = sim->player.pos[2];
+    sim->player.prev_yaw_deg   = sim->player.yaw_deg;
+    sim->player.prev_pitch_deg = sim->player.pitch_deg;
 
     /* Populate pickups */
     sim->pickup_count = sim->mission.pickup_count;
@@ -814,7 +804,7 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
             if (sim->dpc.switches[si].special_id == special_id) {
                 sim->dpc.switches[si].destroyed = 1;
                 if (sim->dpc.switches[si].child_count > 1u) {
-                    sim->dpc.switches[si].state = 1u;
+                    ow_dpc_set_switch_state(&sim->dpc, si, 1u);
                 }
             }
         }
@@ -941,6 +931,13 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
             sim->player.vel[2] = -1600.0f;
         }
 
+        /* Save pre-step pose for swept two-point opcode-8 collision (0x4E82E4) */
+        sim->player.prev_pos[0]    = sim->player.pos[0];
+        sim->player.prev_pos[1]    = sim->player.pos[1];
+        sim->player.prev_pos[2]    = sim->player.pos[2];
+        sim->player.prev_yaw_deg   = sim->player.yaw_deg;
+        sim->player.prev_pitch_deg = sim->player.pitch_deg;
+
         /* Deterministic fractional-accumulator integer world stepping */
         for (axis = 0; axis < 3; axis++) {
             float delta = sim->player.vel[axis] * dt_s + sim->player.pos_frac[axis];
@@ -949,7 +946,7 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
             sim->player.pos_frac[axis] = delta - (float)step;
         }
 
-        /* Terrain contact (exact Phase 2 heightfield shift-delta + ramp fallback) */
+        /* Terrain contact (exact Phase 2 hierarchy_collide + raycast + ramps) */
         sim_apply_terrain_contact(sim,
                                   sim->player.pos,
                                   sim->player.pos_frac,
@@ -1207,13 +1204,25 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
                 const ow_sim_unit *u = &sim->units[uidx];
                 uint32_t vi;
                 if (u->active && u->alive) {
-                    for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
-                        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-                        if ((int32_t)vol->special_id == tr->params[2] &&
-                            (int32_t)vol->instance == tr->params[3] &&
-                            ow_dpc_volume_contains(vol, u->pos)) {
-                            sim_fire_trigger(sim, i, 0);
-                            break;
+                    if (sim->dpc.raw_data != NULL) {
+                        ow_col_point_query_result pq;
+                        ow_col_world_point_query(&sim->dpc, u->pos, &pq);
+                        for (vi = 0u; vi < pq.count; vi++) {
+                            if ((int32_t)(uint16_t)pq.tags[vi] == tr->params[2] &&
+                                (int32_t)(uint16_t)pq.subs[vi] == tr->params[3]) {
+                                sim_fire_trigger(sim, i, 0);
+                                break;
+                            }
+                        }
+                    } else {
+                        for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
+                            const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+                            if ((int32_t)vol->special_id == tr->params[2] &&
+                                (int32_t)vol->instance == tr->params[3] &&
+                                ow_dpc_volume_contains(vol, u->pos)) {
+                                sim_fire_trigger(sim, i, 0);
+                                break;
+                            }
                         }
                     }
                 }
