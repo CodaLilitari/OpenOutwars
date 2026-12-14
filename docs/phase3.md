@@ -2,7 +2,7 @@
 
 OpenOutwars Phase 3 replaces the legacy Win32/DirectX 5 platform layer (DirectDraw, Direct3D 5, DirectInput 5, QMixer/DirectSound, MCI CD audio, DirectPlay 5, and case-sensitive OS paths) with portable, modular C11/C++20 subsystems built around **SDL3**, **OpenGL 3.3 Core / OpenGL ES 3.0**, **SDL3 GPU API (Vulkan SPIR-V & Direct3D 12 DXIL)**, **WebRTC (`libdatachannel`)**, and a case-insensitive **VFS**.
 
-All Phase 3 code lives in collision-free directories (`src/vfs/`, `src/platform/`, `src/renderer/`, `src/audio/`, `src/net/`, `src/phase3/`, `cmake/`, `tests/phase3/`, top-level `CMakeLists.txt`) with **zero modifications** to Phase 2 (`src/hook/`, `symbols/`, `tools/`).
+All Phase 3 core code lives in collision-free directories (`src/vfs/`, `src/platform/`, `src/renderer/`, `src/audio/`, `src/net/`, `src/phase3/`, `cmake/`, `tests/phase3/`, top-level `CMakeLists.txt`). Milestone 3E-3 merges Phase 3 into the Phase 2 branch (`vespera/phase2-phase3`) and adds a strictly opt-in 32-bit runtime bridge (`src/hook/phase3_bridge.h`, `src/hook/phase3_bridge.c`, `src/hook/test_phase3_bridge.c`, plus thin guarded dispatch in `src/hook/dinput_proxy.c`) so `dinput.dll` leaves Phase 2 100% untouched by default and lazy-loads 32-bit `ow_phase3.dll` post-`DllMain` only when an `OW_*` backend toggle is enabled.
 
 ---
 
@@ -137,21 +137,42 @@ watcom_abi_test.exe
 
 ---
 
-## 5. Verified Receipts (Milestone 3E-2)
+## 5. Verified Receipts (Milestone 3E-3 — Unified Phase 2 + Phase 3 Branch)
 
-### Shared Library Artifacts & Single-Export Hygiene
+### Shared Library & Hook DLL Artifacts (Single-Export Hygiene)
 
 | Platform & Compiler | Artifact | Format / Size | Public Export(s) | SHA-256 |
 | --- | --- | --- | --- | --- |
-| Win32 MSVC 19.51 (`Hostx64\x86`, `/W4 /WX`, Release) | `ow_phase3.dll` | PE32 i386, 3.9 MB | `ow_phase3_get_api` (1 export) | `17d4a724e4012ab5d18bf0368bc406ff7a86d63790be1c6387146794f26f703b` |
-| Linux GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64 | `ow_phase3_get_api` (1 `T` export) | `c0684075b2b940e0c18427131ae63fec6e998f259f46012aea162759caac94f0` |
-| Linux Clang 21.1.8 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64 | `ow_phase3_get_api` (1 `T` export) | `1992df2083ff9cb3e31242b1ea47d2ec6631c059a3ffa0ee1fce8bfd054c49d5` |
+| Win32 Open Watcom 2.0 (`-3r`, production `build.ps1`) | `dinput.dll` | PE32 i386, 716 KB | `DirectInputCreateA` | `26e2bcf811c059c9f045cd0915381787e36227a5a2e88bed9d2059873637ad36` |
+| Win32 MSVC 19.51 (`Hostx64\x86`, `/W4 /WX`, Release) | `ow_phase3.dll` | PE32 i386, 3.9 MB | `ow_phase3_get_api` (1 export) | `abdc08e07274636ec4b063a28ecac913328a1d91565828a8ce67d8bb40b11029` |
+| Linux GCC 15.2.0 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64, 7.5 MB | `ow_phase3_get_api` (1 `T` export) | `264b02f3a3f8f260b9d2187ab59ba9f6e0d439062a551125009fd7da6d633094` |
+| Linux Clang 21.1.8 (`-Wall -Wextra -Wpedantic -Werror`) | `libow_phase3.so` | ELF64 x86-64, 6.6 MB | `ow_phase3_get_api` (1 `T` export) | `32ec6cff6d82e09f349bc9cfd8fa21a9929a84ee7688c2b16eafd42a2463e236` |
 
-### Full CTest Matrix (All 11 Suites — 0 Warnings, 0 Failures)
+### Full CTest & Unit Matrix (Merged `vespera/phase2-phase3` — 0 Warnings, 0 Failures)
 
 | Environment | Synthetic (`OW_TEST_GAME_DIR` unset) | Real GOG (`outwars-gog`, read-only) | Highlights |
 | --- | --- | --- | --- |
-| **Linux GCC 15.2.0** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** (`1.43s`) | **11/11 PASS** (`4,411` checks, 0 failures) | IV50 `MIK01B.AVI` decode PASS; `0x2C` sequential quad + `0x80` fog + per-draw atmosphere PASS; Mik01 GL3↔Vulkan parity: `SW 78.75 dB (100.00% exact)`, `D3D 78.97 dB (99.99% exact)`, `Enhanced 52.75 dB (99.92% exact)`; E2E `dlopen(libow_phase3.so)` `486/486` (`0x80` parity `80.16 / 90.62 / 49.34 dB`, `OW_INPUT_CONFIG` auto-load, cross-process WebRTC DTLS+SCTP + HTTP `.MIS` PASS). |
-| **Linux Clang 21.1.8** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** (`1.50s`) | **11/11 PASS** (`4,411` checks, 0 failures) | Bit-identical Mik01 frame hashes & parity metrics matching GCC 15; E2E `486/486` PASS. |
-| **Native 32-bit Windows MSVC 19.51** (`Hostx64\x86`, `/W4 /WX`, RTX 5070 Ti OpenGL 3.3 Core + D3D12 DXIL SM 6.0 + WASAPI + WinHTTP + MbedTLS 3.6.5) | **11/11 PASS** (`15.81s`) | **11/11 PASS** (`16.35s`, `4,384` checks, 0 failures) | Bayer 4×4 parity `MAE=0.0000 PSNR=99.99 dB max_diff=0`; `0x2C` quad + `0x80` fog + per-draw atmosphere PASS; Mik01 GL3↔D3D12 parity: `SW 77.86 dB (100.00% exact)`, `D3D 93.80 dB (max_diff=1, 99.99% exact)`, `Enhanced 41.12 dB (MAE=0.2189)`; E2E `LoadLibraryA("ow_phase3.dll")` `486/486` (`0x80` parity `80.41 / 94.77 / 37.59 dB`, `OW_INPUT_CONFIG` auto-load, cross-process 32-bit WebRTC DTLS+SCTP + WinHTTP `Mik01.mis` download PASS). |
-| **Open Watcom 2.0** (`wcc386 -zq -bt=nt -3r -wx -we` + `wlink`) -> MSVC `ow_phase3.dll` | — | **43/43 PASS** (0 warnings, 0 failures) | 17 compile-time `sizeof`/`offsetof` static assertions (`ow_phase3_api=220`, `ow_phase3_config=5696`) + 26 live cross-compiler (`-3r` -> `__cdecl`) DLL calls across VFS (`STRUCTS\MIK01.TPC`, `MISN\MIK01.MIS`), Input, Audio, Net, and lifecycle. |
+| **Linux GCC 15.2.0** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** | **11/11 PASS** (`4,411` checks, 0 failures) | IV50 `MIK01B.AVI` decode PASS; `0x2C` sequential quad + `0x80` fog + per-draw atmosphere PASS; Mik01 GL3↔Vulkan parity: `SW 78.75 dB (100.00% exact)`, `D3D 78.97 dB (99.99% exact)`, `Enhanced 52.75 dB (99.92% exact)`; E2E `dlopen(libow_phase3.so)` `486/486` PASS. |
+| **Linux Clang 21.1.8** (Mesa llvmpipe GL3 + lavapipe Vulkan SPIR-V) | **11/11 PASS** | **11/11 PASS** (`4,411` checks, 0 failures) | Bit-identical Mik01 frame hashes & parity metrics matching GCC 15; E2E `486/486` PASS. |
+| **Native 32-bit Windows MSVC 19.51** (`Hostx64\x86`, `/W4 /WX`, RTX 5070 Ti OpenGL 3.3 Core + D3D12 DXIL SM 6.0 + WASAPI + WinHTTP + MbedTLS 3.6.5) | **11/11 PASS** (`47.12s`) | **11/11 PASS** (`28.15s`, `4,384` checks, 0 failures) | Bayer 4×4 parity `MAE=0.0000 PSNR=99.99 dB max_diff=0`; Mik01 GL3↔D3D12 parity: `SW 77.86 dB`, `D3D 93.80 dB (max_diff=1)`, `Enhanced 41.12 dB`; E2E `LoadLibraryA("ow_phase3.dll")` `486/486` PASS. |
+| **Open Watcom 2.0** (`wcc386 -3r -wx -we` + `wlink`) -> MSVC `ow_phase3.dll` | — | **43/43 PASS** (0 warnings, 0 failures) | 17 compile-time `sizeof`/`offsetof` static assertions (`ow_phase3_api=220`, `ow_phase3_config=5696`) + 26 live cross-compiler (`-3r` -> `__cdecl`) DLL calls. |
+| **Phase 2 Open Watcom 2.0 + Python Tool Suite** | **20/20 Watcom** (incl. `test_phase3_bridge`, `test_angles` w/ GOG `sintab.dat`), **126/126 Python** | **56/56 trampolines** clean; `993/1,034` CSV functions, `964` installs (`OW_CD_FINDER=gog`) | Zero Phase 2 hook-table drift; `test_phase3_bridge` validates lazy post-`DllMain` loading, legacy default no-load, 52-byte sound translation, `640×480 → 1280×720` packet scaling, and 32-bit `IDirectPlay3A` COM vtable layout + lifecycle. |
+
+### Live Native Windows `outwars.exe` + `dinput.dll` + `ow_phase3.dll` Mik01 Runs
+
+All 6 live Phase 3 runs executed sequentially on native Windows (`DG\outwars.exe` SHA-256 `484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3`, `OW_SHADOW=0`, `SDL_AUDIO_DRIVER=dummy`), loaded 32-bit `ow_phase3.dll` (`abdc08e0...`) post-`DllMain`, won Mik01 cleanly (`RESULT ret=4 AL=4`, natural `exit=0`), and left the game directory clean afterward:
+
+| Run Tag | Active Phase 3 Stack | Time (s) | Loaded Driver DLL | Live Telemetry (`owhook.log` / `p3_stats.txt`) | `scene_0250.png` Pixels |
+| --- | --- | ---: | --- | --- | --- |
+| `p3live-gl3-d3d` | `gl3` (`classic_d3d` 640×480) + `sdl3` audio + `sdl3` input + `loopback` net + `casefold` VFS + tex/SFX dump | `66.064` | `nvoglv32.dll` | `vfs_hits=21`, `ren_frames=1,809`, `ren_pkts=763,274`, `ren_tex=204`, `tex_dumps=200`, `aud_start=3,556`, `aud_cd=5`, `sfx_dumped=134`, `net_dp3=2`, **`0` legacy QMixer calls** | `640×480`, `84.9%` non-black, mean `(51.4, 52.2, 51.8)` |
+| `p3live-gl3-sw` | `gl3` (`classic_sw` 640×480: nearest, SW per-channel cyan fog, 4×4 Bayer dither) | `68.849` | `nvoglv32.dll` | `ren_frames=1,840`, `ren_pkts=776,458`, `ren_tex=204` | `640×480`, `85.1%` non-black, mean `(44.6, 53.4, 53.0)` |
+| `p3live-gl3-enh` | `gl3` (`enhanced` 1280×720: MSAA 4×, aniso, viewport-scaled packets) | `67.064` | `nvoglv32.dll` | `ren_frames=1,810`, `ren_pkts=760,323`, `ren_tex=204` | `1280×720`, `84.9%` non-black, mean `(49.4, 50.2, 49.7)` |
+| `p3live-gpu-d3d` | `sdl3gpu` (`classic_d3d` 640×480) + `sdl3` audio + `sdl3` input + `loopback` net + `casefold` VFS | `64.823` | `D3D12.dll` (DXIL SM 6.0) | `vfs_hits=21`, `ren_frames=1,843`, `ren_pkts=787,711`, `ren_tex=204`, `aud_start=3,722`, `aud_cd=5`, `net_dp3=2`, **`0` legacy QMixer calls** | `640×480`, `85.0%` non-black, mean `(51.0, 51.8, 51.4)` |
+| `p3live-gpu-enh` | `sdl3gpu` (`enhanced` 1280×720: D3D12 DXIL SM 6.0, MSAA 4×, aniso) | `65.105` | `D3D12.dll` (DXIL SM 6.0) | `ren_frames=1,826`, `ren_pkts=768,246`, `ren_tex=197` | `1280×720`, `84.8%` non-black, mean `(49.4, 50.2, 49.8)` |
+| `p3live-hd-packs` | `gl3` (`enhanced` 1280×720) + `sdl3` audio + `casefold` VFS + 2× HD textures + 48 kHz stereo HD SFX + 1 corrupt PNG + 1 corrupt WAV | `66.549` | `nvoglv32.dll` | `tex_hd_hits=5`, `tex_hd_fallbacks=192` (incl. 1 corrupt PNG fallback), `sfx_replaced=5`, `sfx_fallback=130` (incl. 1 corrupt WAV fallback), `aud_start=3,553` | `1280×720`, `84.8%` non-black, mean `(50.3, 51.1, 50.8)` |
+
+### Honest Boundaries (Phase 3 → Phase 4)
+
+- **Offscreen mirror inside hooked `outwars.exe`:** During Phase 2+3 coexistence, the Phase 3 renderer mirrors live `tpc_load` textures, atmosphere/fog globals, and `0x80` D3D packets (or menu backbuffers) into its offscreen GL3/SDL3GPU target alongside `ddraw.dll` (capturing milestone PNGs via `OW_CAPTURE_DIR` / `OW_CAPTURE_EVERY`). Full standalone window ownership and dropping `ddraw.dll` / `outwars.exe` arrive in Phase 4.
+- **DirectPlay & Live Two-Player Play:** `OW_NET=dplay` requires native Windows DirectPlay, while `OW_NET=webrtc` is verified cross-process via local UDP LAN beacons, direct-IP HTTP signaling, DTLS+SCTP DataChannels, and WinHTTP/libcurl `.mis` transfer; live two-player interactive sessions remain open.
+- **Physical Input & Audible Playback:** Automated Mik01 walks inject movement in QA and run SDL3 audio with `SDL_AUDIO_DRIVER=dummy` (WASAPI audio device path is verified separately by `test_audio_qmixer` and `test_phase3_e2e`); interactive physical-input and audible gameplay testing remains open.

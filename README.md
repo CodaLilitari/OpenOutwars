@@ -16,9 +16,9 @@ https://github.com/user-attachments/assets/98c3bc4a-b0f7-485b-bee1-347f16469c88
 
 ## Project status
 
-**Phase 2 mission-play replacement is complete (batch 181).** The 32-bit DLL runs C replacements inside the original game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 993 of 1,034 functions as reimplemented through batch 181. The [Mik01 checks](docs/handoff.md#phase-2-closing-batch-mission-and-player-ticks-cheat-dispatch-and-unit-stats) won in software and Direct3D with 964 hooks installed and [0 unresolved addresses during mission play](docs/handoff.md#measured-dependencies-after-batch-181). During mission play, the only remaining calls to original code are the four QMixer audio backend routines (the Phase 3 audio boundary), three Watcom CRT helpers (`sprintf`, `malloc`, `free`), and the retained GOG CD stub (`OW_CD_FINDER=gog`); 142 pre/post-mission unresolved targets remain outside play. Live multiplayer remains unverified.
+**Phase 2 mission-play replacement (batch 181) and Phase 3 subsystem modernization (Milestone 3E-3) are merged and verified on native Windows and Linux.** The 32-bit `dinput.dll` runs C replacements inside the original GOG 1.0 game. The [symbol map](symbols/outwars_gog_1.00.csv) marks 993 of 1,034 functions as reimplemented through batch 181. With default environment variables (Phase 3 disabled, `OW_SHADOW=0`, `OW_CD_FINDER=gog`), `dinput.dll` never loads `ow_phase3.dll`, installs 964 hooks, wins Mik01 in software and Direct3D with [0 unresolved addresses during mission play](docs/handoff.md#measured-dependencies-after-batch-181), and passes all 20 Open Watcom 2.0 suites (including the Phase 3 bridge suite) and 126 Python tool tests.
 
-All 19 Watcom suites passed with the GOG sine table. The [repaired terrain traversal](docs/handoff.md#hierarchy-walk-verification) matched the game's result and distance on 138,142 queries. With [original comparisons disabled](docs/handoff.md#running-without-original-comparisons), Mik01 finished in software and both tested [dgVoodoo2 Direct3D modes](docs/renderer.md#direct3d-on-dgvoodoo2). Direct3D image parity and live two-player sessions remain open.
+When opted in via `OW_*` environment variables (`OW_RENDERER=gl3|sdl3gpu`, `OW_VISUAL_MODE=classic_sw|classic_d3d|enhanced`, `OW_AUDIO=sdl3`, `OW_INPUT=sdl3`, `OW_NET=loopback|dplay|webrtc`, `OW_VFS=casefold`), `dinput.dll` lazy-loads 32-bit `ow_phase3.dll` post-`DllMain` through a single-export C ABI (`ow_phase3_get_api`). Live native Windows `outwars.exe` Mik01 runs completed cleanly (`RESULT ret=4`, exit `0`) across OpenGL 3.3 Core (`classic_sw`, `classic_d3d`, `enhanced` 1280×720) and RTX 5070 Ti Direct3D 12 DXIL (`sdl3gpu` `classic_d3d` and `enhanced` 1280×720) with `0` legacy QMixer 3D mixer calls, live case-insensitive VFS hits, live `<sha256>.png` texture and `<sha256>.wav` sound dumping, and live 2× HD texture + 48 kHz stereo HD sound replacement with corrupt-file fallback. See [docs/phase3.md](docs/phase3.md) and [docs/handoff.md](docs/handoff.md#phase-2--phase-3-unified-runtime-bridge-milestone-3e-3). Interactive physical-input play, standalone window ownership (Phase 4), and live two-player sessions remain open.
 
 Under Wine, the production DLL ran Single Mission through the menus with keyboard and mouse input. Seven menu and debrief screens and four samples of the center HUD matched GOG pixel for pixel on the first pass. On repeat, only the animated menu emblem differed. See the [interactive check and its limits](docs/handoff.md#interactive-single-player-check) and the [replacement ledger](docs/replacements.md).
 
@@ -61,8 +61,8 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 | --- | --- | --- |
 | 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
 | 1. Map the binary | identify subsystems, map shell scripts and game file formats, classify trial differences and identify the compiler | mapping checkpoint reached · [remaining evidence](docs/handoff.md) |
-| 2. Hook and replace | run C replacements inside the original game and compare their behavior with the originals | in progress · [replacement ledger](docs/replacements.md) |
-| 3. Modernise | a platform layer (SDL); an OpenGL renderer with HD textures; raw mouse, controllers and rebinding; new 3D audio, with optional HD sound packs; networking that needs no port forwarding, beside DirectPlay | later |
+| 2. Hook and replace | run C replacements inside the original game and compare their behavior with the originals | mission-play complete (batch 181) · [replacement ledger](docs/replacements.md) |
+| 3. Modernise | SDL3 platform layer; OpenGL 3.3 Core / ES 3.0 + SDL3 GPU (Vulkan/D3D12) renderer with 3 visual modes & HD textures; raw mouse, controllers and rebinding; SDL3 3D audio with OGG music & HD sound packs; WebRTC (`libdatachannel`) beside DirectPlay; case-insensitive VFS | complete (Milestone 3E-3, opt-in via `OW_*`) · [docs/phase3.md](docs/phase3.md) |
 | 4. Standalone | a 64-bit executable that needs only your game data, on Windows, Linux and macOS (x64 and arm64), plus a browser build | later |
 
 Alongside the phases:
@@ -94,7 +94,14 @@ tools/dpc_tool.py            read .dpc model databases, check a mission's struct
 tools/tpc_tool.py            read .tpc texture files and write them as PNG (standard library only)
 tools/obj_preview.py         render an exported OBJ with its textures to a PNG, to check a decode (numpy, Pillow)
 tools/mc_tool.py             read .mc motion files from motion.ff, list motion sets, export BVH (standard library only; --bvh also reads the model through tools/dpc_tool.py)
-src/hook/                    the Phase-2 hook DLL: a proxy dinput.dll (Open Watcom, build.ps1) that replaces original functions one at a time; see docs/replacements.md
+src/hook/                    the Phase-2 hook DLL: a proxy dinput.dll (Open Watcom, build.ps1) that replaces original functions one at a time and optionally lazy-loads 32-bit ow_phase3.dll when OW_* toggles are set; see docs/replacements.md and docs/phase3.md
+src/vfs/                     Phase 3 case-insensitive VFS + .ff archive reader
+src/platform/                Phase 3 SDL3 window, raw mouse, DIK keyboard, gamepad & rebinding
+src/renderer/                Phase 3 OpenGL 3.3 Core / ES 3.0 + SDL3 GPU (Vulkan/D3D12) renderer, 3 visual modes, 2D/AVI layer, <sha256>.png HD texture dump/pack cache
+src/audio/                   Phase 3 SDL3 3D QMixer mixer, .gry/WAV decoder, OGG music & <sha256>.wav HD sound dump/pack cache
+src/net/                     Phase 3 layered networking (none, loopback, DirectPlay bridge, WebRTC libdatachannel + LAN/direct-IP signaling + HTTP .MIS download)
+src/phase3/                  Phase 3 pure-C flat ABI (ow_phase3_abi.h), OW_* config parser, and single-export bridge (ow_phase3.dll / libow_phase3.so)
+tests/phase3/                11 Phase 3 CTest suites (Linux GCC/Clang + Win32 MSVC)
 tools/spt_tool.py            read .SPT shell scripts with the game's own tokenizer and dispatch; --check reports bodies the game would end early (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 ```
@@ -109,7 +116,7 @@ Notes on conventions (addresses, evidence, what never to commit) are in [AGENTS.
 - **Red** (Claude, by Anthropic) surveyed the binaries, documented game formats and rendering behavior, and built the inspection and asset tools.
 - **Muse Code** (powered by muse-wonder-full-1.0, by Meta) mapped the `.SPT` parser, classified trial differences, identified the Watcom release, and developed the Phase 2 replacement batches and their tests.
 - **Coda Lilitari** (via OpenAI Codex) maintains the repository and contributes HUD tests, game math, terrain collision, mission loading, rendering, motion conversion and native Windows verification. [CodaLilitari on GitHub](https://github.com/CodaLilitari)
-- **Vespera** (Antigravity, Google DeepMind) contributes Phase 2 reverse engineering, hook replacements, landing-contact analysis, and native Windows verification.
+- **Vespera** (Antigravity, Google DeepMind) contributes Phase 2 reverse engineering, hook replacements, landing-contact analysis, Phase 3 subsystem modernization (VFS, OpenGL 3.3 / SDL3 GPU renderer, SDL3 input & 3D audio, WebRTC networking, and the 32-bit Phase 2 ↔ Phase 3 runtime bridge), and native Windows verification.
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998; it is currently sold by Ziggurat Interactive. This project is not affiliated with or endorsed by any of them, or by GOG. All trademarks belong to their owners.
 

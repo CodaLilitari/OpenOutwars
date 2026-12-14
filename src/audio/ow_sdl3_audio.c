@@ -876,9 +876,10 @@ void ow_audio_mix_frames(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t num_
  * Phase 3 ABI singleton adapter (ow_p3_audio_api)
  * --------------------------------------------------------------------------- */
 
-static ow_audio_ctx    *g_p3_audio = NULL;
-static ow_audio_config  g_p3_audio_cfg;
-static int              g_p3_audio_cfg_set = 0;
+static ow_audio_ctx       *g_p3_audio = NULL;
+static ow_audio_config     g_p3_audio_cfg;
+static int                 g_p3_audio_cfg_set = 0;
+static ow_sound_pack_stats g_p3_audio_last_stats;
 
 void ow_sdl3_audio_configure_singleton(const ow_audio_config *cfg)
 {
@@ -891,21 +892,46 @@ void ow_sdl3_audio_configure_singleton(const ow_audio_config *cfg)
     }
 }
 
+void ow_sdl3_audio_get_singleton_stats(ow_sound_pack_stats *out_stats)
+{
+    if (!out_stats) {
+        return;
+    }
+    if (g_p3_audio) {
+        ow_audio_get_pack_stats(g_p3_audio, out_stats);
+        g_p3_audio_last_stats = *out_stats;
+    } else {
+        *out_stats = g_p3_audio_last_stats;
+    }
+}
+
 static int32_t OW_P3_CALL p3_audio_init(void)
 {
     if (g_p3_audio) {
         return 0;
     }
+    memset(&g_p3_audio_last_stats, 0, sizeof(g_p3_audio_last_stats));
     if (!g_p3_audio_cfg_set) {
         ow_audio_config_defaults(&g_p3_audio_cfg);
         g_p3_audio_cfg_set = 1;
     }
-    return (ow_audio_create(&g_p3_audio, &g_p3_audio_cfg) == 0) ? 0 : -1;
+    if (ow_audio_create(&g_p3_audio, &g_p3_audio_cfg) == 0) {
+        return 0;
+    }
+    if (g_p3_audio_cfg.open_device) {
+        ow_audio_config offline = g_p3_audio_cfg;
+        offline.open_device = 0;
+        if (ow_audio_create(&g_p3_audio, &offline) == 0) {
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static void OW_P3_CALL p3_audio_shutdown(void)
 {
     if (g_p3_audio) {
+        ow_audio_get_pack_stats(g_p3_audio, &g_p3_audio_last_stats);
         ow_audio_destroy(g_p3_audio);
         g_p3_audio = NULL;
     }

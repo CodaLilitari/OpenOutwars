@@ -17,6 +17,7 @@
 
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
 #  include "renderer/ow_renderer.h"
+#  include "renderer/ow_tex_cache.h"
 #  include "renderer/sdl3gpu/ow_sdl3gpu_backend.h"
 #endif
 
@@ -36,12 +37,30 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  include <direct.h>
+#  define bridge_mkdir_one(p) _mkdir(p)
+#else
+#  include <sys/stat.h>
+#  define bridge_mkdir_one(p) mkdir((p), 0755)
+#endif
+
 static ow_phase3_config     g_cfg;
 static int                  g_initialized = 0;
 static ow_vfs              *g_vfs = NULL;
 
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
 static ow_renderer         *g_ren = NULL;
+static int32_t              g_ren_w = 0;
+static int32_t              g_ren_h = 0;
+static int32_t              g_ren_preset = OW_VMODE_CLASSIC_D3D;
+static uint32_t             g_ren_frames_presented = 0u;
+static uint32_t             g_ren_scene_frames = 0u;
+static uint32_t             g_ren_frames_captured = 0u;
+static uint32_t             g_ren_packets_submitted = 0u;
+static int                  g_ren_frame_had_packets = 0;
+static uint32_t             g_ren_capture_every = 0u;
+static ow_tex_cache_stats   g_ren_last_tex_stats;
 #endif
 
 #if defined(OW_BRIDGE_HAVE_INPUT) && OW_BRIDGE_HAVE_INPUT
@@ -78,6 +97,134 @@ static const char *OW_P3_CALL bridge_std_getenv(const char *name, void *ctx)
     (void)ctx;
     return (name != NULL) ? getenv(name) : NULL;
 }
+
+static void bridge_ensure_dir(const char *path)
+{
+    char tmp[OW_PHASE3_PATH_CAP];
+    size_t len, i;
+
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    copy_cstr_cap(tmp, sizeof(tmp), path);
+    len = strlen(tmp);
+    for (i = 1u; i < len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\\') {
+            char saved = tmp[i];
+            if (i == 2u && tmp[1] == ':') {
+                continue;
+            }
+            tmp[i] = '\0';
+            (void)bridge_mkdir_one(tmp);
+            tmp[i] = saved;
+        }
+    }
+    (void)bridge_mkdir_one(tmp);
+}
+
+static void bridge_write_stats_summary(void)
+{
+    char stats_path[OW_PHASE3_PATH_CAP + 32];
+    FILE *fp;
+    uint32_t tex_uploads = 0u, tex_dumps = 0u, tex_hd_hits = 0u, tex_hd_fallbacks = 0u;
+    uint32_t sfx_dumped = 0u, sfx_replaced = 0u, sfx_fallback = 0u;
+    const char *backend_name = "legacy";
+
+    if (g_cfg.capture_dir[0] == '\0') {
+        return;
+    }
+    bridge_ensure_dir(g_cfg.capture_dir);
+    snprintf(stats_path, sizeof(stats_path), "%s/p3_stats.txt", g_cfg.capture_dir);
+
+#if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
+    if (g_ren != NULL) {
+        const ow_tex_cache *tc = ow_renderer_get_tex_cache(g_ren);
+        if (tc != NULL) {
+            g_ren_last_tex_stats = ow_tex_cache_get_stats(tc);
+        }
+        if (g_ren->vtbl != NULL && g_ren->vtbl->backend_name != NULL) {
+            backend_name = g_ren->vtbl->backend_name;
+        }
+    } else if (g_cfg.renderer == OW_REN_SDL3GPU) {
+        backend_name = "sdl3gpu";
+    } else if (g_cfg.renderer == OW_REN_GL3) {
+        backend_name = "gl3";
+    }
+    tex_uploads      = g_ren_last_tex_stats.uploads;
+    tex_dumps        = g_ren_last_tex_stats.dumps_written;
+    tex_hd_hits      = g_ren_last_tex_stats.hd_hits;
+    tex_hd_fallbacks = g_ren_last_tex_stats.hd_fallbacks;
+#endif
+
+#if defined(OW_BRIDGE_HAVE_AUDIO) && OW_BRIDGE_HAVE_AUDIO
+    {
+        ow_sound_pack_stats astats;
+        memset(&astats, 0, sizeof(astats));
+        ow_sdl3_audio_get_singleton_stats(&astats);
+        sfx_dumped   = astats.dumped_count;
+        sfx_replaced = astats.replaced_count;
+        sfx_fallback = astats.fallback_count;
+    }
+#endif
+
+    fp = fopen(stats_path, "wb");
+    if (fp == NULL) {
+        return;
+    }
+    fprintf(fp, "backend=%s\n", backend_name);
+#if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
+    fprintf(fp, "visual_mode=%d\n", (int)g_ren_preset);
+    fprintf(fp, "width=%d\n", (int)g_ren_w);
+    fprintf(fp, "height=%d\n", (int)g_ren_h);
+    fprintf(fp, "frames_presented=%u\n", (unsigned)g_ren_frames_presented);
+    fprintf(fp, "scene_frames=%u\n", (unsigned)g_ren_scene_frames);
+    fprintf(fp, "frames_captured=%u\n", (unsigned)g_ren_frames_captured);
+    fprintf(fp, "packets_submitted=%u\n", (unsigned)g_ren_packets_submitted);
+#endif
+    fprintf(fp, "tex_uploads=%u\n", (unsigned)tex_uploads);
+    fprintf(fp, "tex_dumps_written=%u\n", (unsigned)tex_dumps);
+    fprintf(fp, "tex_hd_hits=%u\n", (unsigned)tex_hd_hits);
+    fprintf(fp, "tex_hd_fallbacks=%u\n", (unsigned)tex_hd_fallbacks);
+    fprintf(fp, "sfx_dumped=%u\n", (unsigned)sfx_dumped);
+    fprintf(fp, "sfx_replaced=%u\n", (unsigned)sfx_replaced);
+    fprintf(fp, "sfx_fallback=%u\n", (unsigned)sfx_fallback);
+    fclose(fp);
+}
+
+#if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
+static int bridge_should_capture_frame(uint32_t total_f, uint32_t scene_f,
+                                       int had_packets, int *out_is_scene)
+{
+    if (g_cfg.capture_dir[0] == '\0' || g_ren_frames_captured >= 32u) {
+        return 0;
+    }
+    if (g_ren_capture_every > 0u) {
+        if (had_packets && (scene_f % g_ren_capture_every) == 1u) {
+            *out_is_scene = 1;
+            return 1;
+        }
+        if (!had_packets && (total_f % g_ren_capture_every) == 1u) {
+            *out_is_scene = 0;
+            return 1;
+        }
+        return 0;
+    }
+    if (had_packets) {
+        if (scene_f == 1u || scene_f == 5u || scene_f == 15u ||
+            scene_f == 50u || scene_f == 100u || scene_f == 250u ||
+            scene_f == 500u) {
+            *out_is_scene = 1;
+            return 1;
+        }
+        return 0;
+    }
+    if (total_f == 1u || total_f == 2u || total_f == 10u || total_f == 50u) {
+        *out_is_scene = 0;
+        return 1;
+    }
+    return 0;
+}
+#endif
 
 #if defined(OW_BRIDGE_HAVE_AUDIO) && OW_BRIDGE_HAVE_AUDIO
 static void bridge_sync_audio_singleton_cfg(void)
@@ -192,6 +339,20 @@ static int32_t OW_P3_CALL p3_ren_init(void *native_hwnd, const ow_visual_switche
     } else {
         rc = ow_renderer_create_gl3(&rcfg, &g_ren);
     }
+    if (rc == 0) {
+        const char *every_env = getenv("OW_CAPTURE_EVERY");
+        g_ren_w = resolved.width;
+        g_ren_h = resolved.height;
+        g_ren_preset = resolved.preset;
+        g_ren_frames_presented = 0u;
+        g_ren_scene_frames = 0u;
+        g_ren_frames_captured = 0u;
+        g_ren_packets_submitted = 0u;
+        g_ren_frame_had_packets = 0;
+        g_ren_capture_every = (every_env != NULL && atoi(every_env) > 0)
+                            ? (uint32_t)atoi(every_env) : 0u;
+        memset(&g_ren_last_tex_stats, 0, sizeof(g_ren_last_tex_stats));
+    }
     return (int32_t)rc;
 #else
     (void)native_hwnd;
@@ -204,6 +365,7 @@ static void OW_P3_CALL p3_ren_shutdown(void)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
     if (g_ren != NULL) {
+        bridge_write_stats_summary();
         ow_renderer_destroy(g_ren);
         g_ren = NULL;
     }
@@ -213,7 +375,12 @@ static void OW_P3_CALL p3_ren_shutdown(void)
 static int32_t OW_P3_CALL p3_ren_resize(int32_t width, int32_t height)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
-    return g_ren ? (int32_t)ow_renderer_resize(g_ren, width, height) : -1;
+    int rc = g_ren ? ow_renderer_resize(g_ren, width, height) : -1;
+    if (rc == 0) {
+        g_ren_w = width;
+        g_ren_h = height;
+    }
+    return (int32_t)rc;
 #else
     (void)width;
     (void)height;
@@ -224,7 +391,13 @@ static int32_t OW_P3_CALL p3_ren_resize(int32_t width, int32_t height)
 static int32_t OW_P3_CALL p3_ren_set_visual_mode(const ow_visual_switches *sw)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
-    return g_ren ? (int32_t)ow_renderer_set_visual_mode(g_ren, sw) : -1;
+    int rc = g_ren ? ow_renderer_set_visual_mode(g_ren, sw) : -1;
+    if (rc == 0 && sw != NULL) {
+        g_ren_w = sw->width;
+        g_ren_h = sw->height;
+        g_ren_preset = sw->preset;
+    }
+    return (int32_t)rc;
 #else
     (void)sw;
     return -1;
@@ -266,6 +439,7 @@ static void OW_P3_CALL p3_ren_begin_frame(void)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
     if (g_ren != NULL) {
+        g_ren_frame_had_packets = 0;
         ow_renderer_begin_frame(g_ren);
     }
 #endif
@@ -275,7 +449,16 @@ static int32_t OW_P3_CALL p3_ren_submit_d3d_packet(const uint8_t *packet,
                                                    uint32_t packet_bytes)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
-    return g_ren ? (int32_t)ow_renderer_submit_d3d_packet(g_ren, packet, packet_bytes) : -1;
+    int rc;
+    if (g_ren == NULL) {
+        return -1;
+    }
+    rc = ow_renderer_submit_d3d_packet(g_ren, packet, packet_bytes);
+    if (rc >= 0) {
+        g_ren_packets_submitted++;
+        g_ren_frame_had_packets = 1;
+    }
+    return (int32_t)rc;
 #else
     (void)packet;
     (void)packet_bytes;
@@ -288,7 +471,11 @@ static void OW_P3_CALL p3_ren_upload_2d_rgb565(const uint16_t *pixels, int32_t w
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
     if (g_ren != NULL) {
-        ow_renderer_upload_2d_rgb565(g_ren, pixels, w, h, pitch_bytes, transparent_zero);
+        if (pixels == NULL || w <= 0 || h <= 0) {
+            ow_renderer_clear_2d_overlay(g_ren);
+        } else {
+            ow_renderer_upload_2d_rgb565(g_ren, pixels, w, h, pitch_bytes, transparent_zero);
+        }
     }
 #else
     (void)pixels;
@@ -312,7 +499,36 @@ static void OW_P3_CALL p3_ren_present(void)
 {
 #if defined(OW_BRIDGE_HAVE_RENDERER) && OW_BRIDGE_HAVE_RENDERER
     if (g_ren != NULL) {
+        int is_scene = 0;
         ow_renderer_present(g_ren);
+        g_ren_frames_presented++;
+        if (g_ren_frame_had_packets) {
+            g_ren_scene_frames++;
+        }
+        if (bridge_should_capture_frame(g_ren_frames_presented, g_ren_scene_frames,
+                                        g_ren_frame_had_packets, &is_scene) &&
+            g_ren_w > 0 && g_ren_h > 0) {
+            size_t bytes = (size_t)g_ren_w * (size_t)g_ren_h * 4u;
+            uint8_t *rgba = (uint8_t *)malloc(bytes);
+            if (rgba != NULL) {
+                if (ow_renderer_readback_rgba(g_ren, rgba, g_ren_w, g_ren_h) == 0) {
+                    char png_path[OW_PHASE3_PATH_CAP + 48];
+                    bridge_ensure_dir(g_cfg.capture_dir);
+                    if (is_scene) {
+                        snprintf(png_path, sizeof(png_path), "%s/scene_%04u.png",
+                                 g_cfg.capture_dir, (unsigned)g_ren_scene_frames);
+                    } else {
+                        snprintf(png_path, sizeof(png_path), "%s/frame_%04u.png",
+                                 g_cfg.capture_dir, (unsigned)g_ren_frames_presented);
+                    }
+                    if (ow_png_write_rgba(png_path, (uint32_t)g_ren_w, (uint32_t)g_ren_h, rgba) == 0) {
+                        g_ren_frames_captured++;
+                        bridge_write_stats_summary();
+                    }
+                }
+                free(rgba);
+            }
+        }
     }
 #endif
 }
@@ -667,6 +883,7 @@ static int           g_api_populated = 0;
 
 static void OW_P3_CALL p3_bridge_shutdown(void)
 {
+    bridge_write_stats_summary();
     p3_net_shutdown();
     if (g_api_populated) {
         if (g_api.audio.shutdown != NULL) {

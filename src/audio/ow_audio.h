@@ -83,6 +83,7 @@ void ow_audio_mix_frames(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t num_
 
 /* Populate the Phase 3 ABI audio vtable (ow_p3_audio_api). */
 void ow_sdl3_audio_configure_singleton(const ow_audio_config *cfg);
+void ow_sdl3_audio_get_singleton_stats(ow_sound_pack_stats *out_stats);
 void ow_sdl3_audio_fill_api(ow_p3_audio_api *out_api);
 
 #ifdef __cplusplus

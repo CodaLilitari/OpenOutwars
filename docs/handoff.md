@@ -1,8 +1,77 @@
 # Handoff, December 2026
 
-Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements. See [AGENTS.md](../AGENTS.md) for contribution rules.
+Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements and Phase 3 modernization. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
 ## Native Windows mission check
+
+### Phase 2 + Phase 3 unified runtime bridge (Milestone 3E-3)
+
+Branch `vespera/phase2-phase3` merges Phase 3 modernization (`4e07fa9f`) into
+the closed Phase 2 runtime (`a14ac9bc`, merge commit `5fce583`) and wires a
+strictly opt-in 32-bit runtime bridge (`src/hook/phase3_bridge.h`,
+`src/hook/phase3_bridge.c`, `src/hook/test_phase3_bridge.c`, and guarded
+cut-points in `src/hook/dinput_proxy.c`) connecting Open Watcom 2.0
+`dinput.dll` (`-3r`) to MSVC-built 32-bit `ow_phase3.dll` (`__cdecl`, single
+export `ow_phase3_get_api`). No `LoadLibraryA` occurs inside `DllMain`:
+`ow_p3_probe_env` inspects `OW_*` environment variables only, and
+`ow_phase3.dll` is lazy-loaded post-`DllMain` solely when one or more of
+`OW_RENDERER`, `OW_AUDIO`, `OW_INPUT`, `OW_NET`, or `OW_VFS` is non-legacy.
+
+#### Layer 1: Phase 2 legacy zero-regression (`OW_*` unset)
+
+- **Static & unit suites:** `tools/phase2_inventory.py` matches `993 / 1,034`
+  CSV functions, `965` potential hook sites (`964` with `OW_CD_FINDER=gog`),
+  `0` hooks without function rows, and `2,866` literal calls. All **20/20**
+  Open Watcom 2.0 suites pass (`0` warnings, including `test_angles` with GOG
+  `sintab.dat` and `test_phase3_bridge`); **126/126** Python `tools/tests`
+  pass; `tools/check_trampolines.py` reports **56/56** shadow trampolines
+  with `0` errors.
+- **Native Windows legacy Mik01 & movie walks (`OW_SHADOW=0`, `OW_*` unset):**
+  production `dinput.dll` (`26e2bcf8...`), QA `careRayPhase3BridgeQA`
+  (`16a890b6...`), and ClipQA `careRayPhase3BridgeClipQA` (`b820891b...`)
+  produced **`0` `[p3]` lines** in every `owhook.log` (`ow_phase3.dll` never
+  loaded) and passed all 7 Phase 2 validators:
+  - `p3legacy-soft-final`: `exit=0` (`63.585s`), `964` installs, `1,845`
+    polls, exact Frame 51 `23090, 22241, 3179` (`Frame 2 37,991 µs`).
+  - `p3legacy-flip-final3`: `exit=0` (`64.224s`), `964` installs, `1,845`
+    polls, `16` surface samples, exact Frame 51 `23090, 22241, 3179`
+    (`Frame 2 37,771 µs`), `677,629` D3D `0x80` packets (`20,162` bit `0x02`).
+  - `p3legacy-end-final` (`6.471s`) and `p3legacy-quit-final` (`3.455s`):
+    `Both exits passed with 964 installs, 11 commands on completion and 10 on early quit`.
+  - `check_phase2_calls.py`: all 14 batch fixture suites (`168..181`) matched
+    `100%`, `Observed outside selected source inventory 0`.
+  - `check_phase2_targets.py`: `Checked 1017 targets, 141 unresolved observed, 0 during play`.
+
+#### Layer 2: Unified Phase 3 cross-platform rebuilds (from merged tree)
+
+- **Linux GCC 15.2.0** (`libow_phase3.so`, SHA-256 `264b02f3...`, 1 export):
+  `0` warnings, **11/11** synthetic + **11/11** real GOG CTest PASS.
+- **Linux Clang 21.1.8** (`libow_phase3.so`, SHA-256 `32ec6cff...`, 1 export):
+  `0` warnings, **11/11** synthetic + **11/11** real GOG CTest PASS.
+- **Native Win32 MSVC 19.51** (`ow_phase3.dll`, SHA-256 `abdc08e0...`, 1 export):
+  `0` warnings, **11/11** synthetic (`47.12s`) + **11/11** real GOG (`28.15s`)
+  CTest PASS on RTX 5070 Ti OpenGL 3.3 Core + D3D12 DXIL SM 6.0.
+- **Open Watcom 2.0 ABI check:** **43/43** checks, `0` failures against
+  merged `ow_phase3.dll` (`struct_size=220`).
+
+#### Layer 3: Live native Windows `outwars.exe` + `dinput.dll` + `ow_phase3.dll` Mik01 runs
+
+Six sequential live Mik01 runs (`DG\outwars.exe`, `OW_SHADOW=0`,
+`SDL_AUDIO_DRIVER=dummy`) loaded 32-bit `ow_phase3.dll` post-`DllMain`,
+returned `RESULT ret=4 AL=4`, exited `0` naturally, and verified real-time 3D
+rendering, VFS case-folding, SDL3 3D audio (`0` legacy QMixer calls to
+`0x4D0BAC`/`0x4D1448`/`0x4D1870`/`0x4D1AA8`), asset dumping, and live HD pack
+replacement + fallback (see full table and honest Phase 3 → Phase 4 boundaries
+in [docs/phase3.md](phase3.md#live-native-windows-outwarsexe--dinputdll--ow_phase3dll-mik01-runs)):
+
+| Run | Mode & Stack | Time (s) | Key Live Counts | `scene_0250.png` |
+| --- | --- | ---: | --- | --- |
+| `p3live-gl3-d3d` | GL3 `classic_d3d` + SDL3 audio/input + loopback net + VFS + dumps | `66.064` | `vfs=21`, `pkts=763,274`, `tex=204`, `tex_dump=200`, `aud=3,556`, `sfx_dump=134`, `qmix=0` | `640×480` `84.9%` non-black `(51.4, 52.2, 51.8)` |
+| `p3live-gl3-sw` | GL3 `classic_sw` (nearest, SW per-channel fog, 4×4 Bayer dither) | `68.849` | `frames=1,840`, `pkts=776,458`, `tex=204` | `640×480` `85.1%` non-black `(44.6, 53.4, 53.0)` |
+| `p3live-gl3-enh` | GL3 `enhanced` (`1280×720`, MSAA 4×, aniso) | `67.064` | `frames=1,810`, `pkts=760,323`, `tex=204` | `1280×720` `84.9%` non-black `(49.4, 50.2, 49.7)` |
+| `p3live-gpu-d3d` | SDL3 GPU D3D12 DXIL `classic_d3d` + all 5 subsystems | `64.823` | `D3D12.dll`, `vfs=21`, `pkts=787,711`, `aud=3,722`, `qmix=0` | `640×480` `85.0%` non-black `(51.0, 51.8, 51.4)` |
+| `p3live-gpu-enh` | SDL3 GPU D3D12 DXIL `enhanced` (`1280×720`, MSAA 4×, aniso) | `65.105` | `D3D12.dll`, `frames=1,826`, `pkts=768,246`, `tex=197` | `1280×720` `84.8%` non-black `(49.4, 50.2, 49.8)` |
+| `p3live-hd-packs` | GL3 `enhanced` + SDL3 audio + VFS + 2× HD tex + 48 kHz HD SFX + corrupt fallbacks | `66.549` | `tex_hd_hits=5`, `tex_hd_fallbacks=192`, `sfx_replaced=5`, `sfx_fallback=130` | `1280×720` `84.8%` non-black `(50.3, 51.1, 50.8)` |
 
 ### Phase 2 closing batch: mission and player ticks, cheat dispatch and unit stats
 
