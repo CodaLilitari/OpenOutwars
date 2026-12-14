@@ -51,7 +51,7 @@ typedef struct ow_ai_ctx {
     ow_destructible_state destructibles[OW_AI_MAX_DESTRUCTIBLES];
     uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
     uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
-    uint32_t              door_touch_mask[OW_SIM_MAX_PLAYERS];
+    uint64_t              door_touch_mask[OW_SIM_MAX_PLAYERS];
     int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
     uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
 } ow_ai_ctx;
@@ -108,16 +108,16 @@ static int32_t ai_lod_dist(const int32_t a[3], const int32_t b[3])
 
 static float ai_dist_3d_f(const int32_t a[3], const int32_t b[3])
 {
-    float dx = (float)(b[0] - a[0]);
-    float dy = (float)(b[1] - a[1]);
-    float dz = (float)(b[2] - a[2]);
+    float dx = (float)((int64_t)b[0] - (int64_t)a[0]);
+    float dy = (float)((int64_t)b[1] - (int64_t)a[1]);
+    float dz = (float)((int64_t)b[2] - (int64_t)a[2]);
     return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 
 static float ai_dist_2d_f(const int32_t a[3], const int32_t b[3])
 {
-    float dx = (float)(b[0] - a[0]);
-    float dy = (float)(b[1] - a[1]);
+    float dx = (float)((int64_t)b[0] - (int64_t)a[0]);
+    float dy = (float)((int64_t)b[1] - (int64_t)a[1]);
     return sqrtf(dx * dx + dy * dy);
 }
 
@@ -295,7 +295,7 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
     float spacing = (float)OW_AI_FORMATION_SPACING;
     float lx = 0.0f, ly = 0.0f;
     float yaw_r, fwd_x, fwd_y, right_x, right_y;
-    int32_t rank = (int32_t)member_idx;
+    float rank_f = (float)member_idx;
 
     if (out_offset == NULL) return;
     if (member_idx == 0u) {
@@ -307,29 +307,29 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
 
     switch (formation) {
     case OW_FORM_LINE_LEFT:
-        lx = -spacing * (float)rank;
+        lx = -spacing * rank_f;
         ly = 0.0f;
         break;
     case OW_FORM_LINE_RIGHT:
-        lx = spacing * (float)rank;
+        lx = spacing * rank_f;
         ly = 0.0f;
         break;
     case OW_FORM_LINE_ASTERN:
         lx = 0.0f;
-        ly = -spacing * (float)rank;
+        ly = -spacing * rank_f;
         break;
     case OW_FORM_WEDGE_LEFT:
-        lx = -spacing * (float)rank;
-        ly = -spacing * (float)rank;
+        lx = -spacing * rank_f;
+        ly = -spacing * rank_f;
         break;
     case OW_FORM_WEDGE_RIGHT:
-        lx = spacing * (float)rank;
-        ly = -spacing * (float)rank;
+        lx = spacing * rank_f;
+        ly = -spacing * rank_f;
         break;
     case OW_FORM_VEE: {
-        int32_t k = (rank + 1) / 2;
+        uint32_t k = (member_idx / 2u) + (member_idx & 1u);
         float mag = spacing * (float)k;
-        lx = ((rank & 1) != 0) ? mag : -mag;
+        lx = ((member_idx & 1u) != 0u) ? mag : -mag;
         ly = -mag;
         break;
     }
@@ -338,9 +338,9 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
             lx = (float)k_tab6_star[member_idx][0] * spacing;
             ly = (float)k_tab6_star[member_idx][1] * spacing;
         } else {
-            int32_t row = (rank / 3) * 2 + ((rank % 3) != 0 ? 1 : 0);
-            int32_t mod = rank % 3;
-            lx = (mod == 1 ? -2.0f : (mod == 2 ? 2.0f : 0.0f)) * spacing;
+            uint32_t row = (member_idx / 3u) * 2u + ((member_idx % 3u) != 0u ? 1u : 0u);
+            uint32_t mod = member_idx % 3u;
+            lx = (mod == 1u ? -2.0f : (mod == 2u ? 2.0f : 0.0f)) * spacing;
             ly = -(float)row * spacing;
         }
         break;
@@ -349,15 +349,15 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
             lx = (float)k_tab7_cross[member_idx][0] * spacing;
             ly = (float)k_tab7_cross[member_idx][1] * spacing;
         } else {
-            int32_t ring = (rank - 1) / 3 + 1;
-            int32_t arm  = (rank - 1) % 3;
-            lx = (arm == 1 ? -(float)ring : (arm == 2 ? (float)ring : 0.0f)) * spacing;
-            ly = (arm == 0 ? -(float)ring : -1.0f) * spacing;
+            uint32_t ring = (member_idx - 1u) / 3u + 1u;
+            uint32_t arm  = (member_idx - 1u) % 3u;
+            lx = (arm == 1u ? -(float)ring : (arm == 2u ? (float)ring : 0.0f)) * spacing;
+            ly = (arm == 0u ? -(float)ring : -1.0f) * spacing;
         }
         break;
     default:
         lx = 0.0f;
-        ly = -spacing * (float)rank;
+        ly = -spacing * rank_f;
         break;
     }
 
@@ -564,6 +564,11 @@ static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
 
     if (sim == NULL || raw_dmg <= 0) return;
 
+#if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
+    if (player_slot == sim->local_player_slot) {
+        ow_sim_sync_local_player_to_slot(sim);
+    }
+#endif
     dealt = ow_combat_apply_player_hit(sim, player_slot, raw_dmg, min_dmg,
                                        -1, dir_x, dir_y, dir_z);
 #if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
@@ -673,7 +678,7 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
     uint32_t vi;
     int active_vol = 0;
     int in_water_or_acid = 0;
-    uint32_t cur_door_mask = 0u;
+    uint64_t cur_door_mask = 0u;
 
     if (sim == NULL || !sim->loaded || !sim->has_dpc) {
         return 0;
@@ -810,7 +815,7 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
         case OW_SW_DOOR_A: /* 0x1B63 */
         case OW_SW_DOOR_B: /* 0x1B68 */
         case OW_SW_DOOR_D: /* 0x1B6B */ {
-            uint32_t bit = 1u << (vi & 31u);
+            uint64_t bit = UINT64_C(1) << vi;
             cur_door_mask |= bit;
             if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
                 ai_toggle_door_switch(sim, sid, vol->instance, pos);
@@ -820,11 +825,12 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
         }
 
         case OW_SW_DOOR_C: /* 0x1B69: interactive switch/door */ {
-            uint32_t bit = 1u << (vi & 31u);
-            cur_door_mask |= bit;
-            if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u &&
-                (ctx->door_touch_mask[player_slot] & bit) == 0u) {
-                ai_toggle_door_switch(sim, sid, vol->instance, pos);
+            uint64_t bit = UINT64_C(1) << vi;
+            if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u) {
+                cur_door_mask |= bit;
+                if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
+                    ai_toggle_door_switch(sim, sid, vol->instance, pos);
+                }
             }
             active_vol = (int)sid;
             break;
@@ -1136,7 +1142,8 @@ static void ai_acquire_target(ow_sim *sim, uint32_t ui)
                 score += OW_AI_TARGET_HYSTERESIS;
             }
             if (ord != NULL && cmd == OW_ORD_ATTACK && ord->target == 0u &&
-                (ord->params[0] == sim->player.unit_index || ord->params[0] == 0) &&
+                sim->player.unit_index >= 0 &&
+                ord->params[0] == sim->player.unit_index &&
                 (int32_t)j == sim->local_player_slot) {
                 score += OW_AI_ORDER3_BONUS;
             }
@@ -1212,9 +1219,9 @@ static void ai_move_unit_toward(const ow_sim *sim, ow_sim_unit *u,
                                 const int32_t dst[3], float speed_u_s,
                                 float dt_s, int is_flying)
 {
-    float dx = (float)(dst[0] - u->pos[0]);
-    float dy = (float)(dst[1] - u->pos[1]);
-    float dz = is_flying ? (float)(dst[2] - u->pos[2]) : 0.0f;
+    float dx = (float)((int64_t)dst[0] - (int64_t)u->pos[0]);
+    float dy = (float)((int64_t)dst[1] - (int64_t)u->pos[1]);
+    float dz = is_flying ? (float)((int64_t)dst[2] - (int64_t)u->pos[2]) : 0.0f;
     float dist = sqrtf(dx * dx + dy * dy + dz * dz);
     float max_step = speed_u_s * dt_s;
     float vx, vy, vz;
@@ -1357,9 +1364,9 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     to_eye[1]   = aim_pos[1];
     to_eye[2]   = aim_pos[2] + 64;
 
-    dx = (float)(to_eye[0] - from_eye[0]);
-    dy = (float)(to_eye[1] - from_eye[1]);
-    dz = (float)(to_eye[2] - from_eye[2]);
+    dx = (float)((int64_t)to_eye[0] - (int64_t)from_eye[0]);
+    dy = (float)((int64_t)to_eye[1] - (int64_t)from_eye[1]);
+    dz = (float)((int64_t)to_eye[2] - (int64_t)from_eye[2]);
     dist = sqrtf(dx * dx + dy * dy + dz * dz);
     if (!(dist > 1.0f)) return;
 
@@ -1410,7 +1417,8 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     fx.rgba[0]    = 255u; fx.rgba[1] = 210u; fx.rgba[2] = 96u; fx.rgba[3] = 255u;
     ow_sim_push_fx_event(sim, &fx);
 
-    /* Fallback hit resolution when ow_combat_spawn_projectile is stubbed (-1) */
+#if !defined(OW_STAGE2_HAVE_COMBAT) || !OW_STAGE2_HAVE_COMBAT
+    /* Fallback hit resolution ONLY when Stage 2 Combat is stubbed */
     if (proj_idx < 0) {
         /* Distance-scaled hit accuracy so close-range LOS fire hits reliably */
         uint32_t roll = ow_sim_next_rand(sim) % 100u;
@@ -1430,6 +1438,9 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
             }
         }
     }
+#else
+    (void)proj_idx;
+#endif
 }
 
 /* Resolve waypoint destination for target == 2 (single nav) or target == 3 (route) */
@@ -1474,7 +1485,7 @@ static int ai_resolve_order_unit_pos(const ow_sim *sim, const ow_mis_unit_order 
     int32_t tidx;
     if (ord == NULL || ord->target != 0u) return 0;
     tidx = ord->params[0];
-    if (tidx == sim->player.unit_index || (tidx == 0 && sim->player.unit_index == 0)) {
+    if (sim->player.unit_index >= 0 && tidx == sim->player.unit_index) {
         if (sim->player.hp <= 0) return 0;
         out_pos[0] = sim->player.pos[0];
         out_pos[1] = sim->player.pos[1];
@@ -1658,8 +1669,12 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
 
         case OW_ORD_FLEE:
             if (!is_turret && have_target) {
-                dst[0] = u->pos[0] + (u->pos[0] - tgt_pos[0]);
-                dst[1] = u->pos[1] + (u->pos[1] - tgt_pos[1]);
+                float dx = (float)((int64_t)u->pos[0] - (int64_t)tgt_pos[0]);
+                float dy = (float)((int64_t)u->pos[1] - (int64_t)tgt_pos[1]);
+                float len = sqrtf(dx * dx + dy * dy);
+                if (len < 1.0f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
+                dst[0] = u->pos[0] + (int32_t)((dx / len) * 2048.0f);
+                dst[1] = u->pos[1] + (int32_t)((dy / len) * 2048.0f);
                 dst[2] = u->pos[2];
                 ai_abstract_move(sim, u, dst, dt_ticks);
             }
@@ -1682,8 +1697,8 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
             if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
                 if (have_target && ai_dist_2d_f(u->pos, tgt_pos) < 1600.0f) {
                     /* Evade slightly perpendicular to threat while advancing */
-                    float dx = (float)(dst[0] - u->pos[0]);
-                    float dy = (float)(dst[1] - u->pos[1]);
+                    float dx = (float)((int64_t)dst[0] - (int64_t)u->pos[0]);
+                    float dy = (float)((int64_t)dst[1] - (int64_t)u->pos[1]);
                     float dlen = sqrtf(dx * dx + dy * dy);
                     if (dlen > 1.0f) {
                         float s = (float)ctx->units[ui].evade_sign * 320.0f;
@@ -1723,17 +1738,23 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         case OW_ORD_ATTACK:
             if (!is_turret) {
                 int have_dst = 0;
+                int is_nav_dst = 0;
                 if (ai_resolve_order_unit_pos(sim, ord, dst, &eyaw)) {
                     have_dst = 1;
                 } else if (have_target) {
                     dst[0] = tgt_pos[0]; dst[1] = tgt_pos[1]; dst[2] = tgt_pos[2];
                     have_dst = 1;
                 } else if (ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
-                    have_dst = 1;
-                    ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                    have_dst   = 1;
+                    is_nav_dst = 1;
                 }
-                if (have_dst && ai_dist_2d_f(u->pos, dst) > 640.0f) {
-                    ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                if (have_dst) {
+                    if (is_nav_dst) {
+                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                        ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                    } else if (ai_dist_2d_f(u->pos, dst) > 640.0f) {
+                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                    }
                 }
             }
             if (have_target) {
@@ -1783,8 +1804,8 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
             }
             if (has_cover && !is_turret) {
                 if (have_target) {
-                    float dx = (float)(cover[0] - tgt_pos[0]);
-                    float dy = (float)(cover[1] - tgt_pos[1]);
+                    float dx = (float)((int64_t)cover[0] - (int64_t)tgt_pos[0]);
+                    float dy = (float)((int64_t)cover[1] - (int64_t)tgt_pos[1]);
                     float len = sqrtf(dx * dx + dy * dy);
                     if (len > 1.0f) {
                         cover[0] += (int32_t)((dx / len) * 512.0f);
@@ -1884,8 +1905,8 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                     ai_move_unit_toward(sim, u, dst, spd * 1.15f, dt_s, is_flying);
                     ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
                 } else if (have_target) {
-                    float dx = (float)(u->pos[0] - tgt_pos[0]);
-                    float dy = (float)(u->pos[1] - tgt_pos[1]);
+                    float dx = (float)((int64_t)u->pos[0] - (int64_t)tgt_pos[0]);
+                    float dy = (float)((int64_t)u->pos[1] - (int64_t)tgt_pos[1]);
                     float len = sqrtf(dx * dx + dy * dy);
                     if (len < 1.0f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
                     dst[0] = u->pos[0] + (int32_t)((dx / len) * 2048.0f);

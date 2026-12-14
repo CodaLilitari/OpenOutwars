@@ -32,6 +32,7 @@
 #define ow_ai_mkdir(p) _mkdir(p)
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define ow_ai_mkdir(p) mkdir((p), 0755)
 #endif
 
@@ -280,6 +281,55 @@ static void test_raycast_world_and_sim(void)
         /* Ray outside heightfield XY misses */
         h = ow_raycast_world(dpc, NULL, 2000.0f, 2000.0f, 1000.0f, 0.0f, 0.0f, -1.0f, 2000.0f);
         OW_ASSERT_EQ_INT(h.hit, 0);
+
+        /* Regression #3: malformed heightfield (stride < 20 or extreme shift_delta) safely misses */
+        {
+            ow_dpc_scene bad_dpc;
+            uint8_t tiny[8];
+            memset(&bad_dpc, 0, sizeof(bad_dpc));
+            memset(tiny, 0, sizeof(tiny));
+            bad_dpc.root_shift = 5u;
+            bad_dpc.heightfield_count = 1u;
+            bad_dpc.heightfields[0].node_shift  = 3;
+            bad_dpc.heightfields[0].root_shift  = 5;
+            bad_dpc.heightfields[0].extent[0]   = 256;
+            bad_dpc.heightfields[0].extent[1]   = 256;
+            bad_dpc.heightfields[0].cols        = 1u;
+            bad_dpc.heightfields[0].rows        = 1u;
+            bad_dpc.heightfields[0].stride      = 8u; /* < 20 */
+            bad_dpc.heightfields[0].cells       = tiny;
+            bad_dpc.heightfields[0].cells_bytes = sizeof(tiny);
+            h = ow_raycast_world(&bad_dpc, NULL, 100.0f, 100.0f, 500.0f, 0.0f, 0.0f, -1.0f, 1000.0f);
+            OW_ASSERT_EQ_INT(h.hit, 0);
+
+            bad_dpc.heightfields[0].stride = 20u;
+            bad_dpc.heightfields[0].node_shift = 100; /* invalid shift_delta */
+            h = ow_raycast_world(&bad_dpc, NULL, 100.0f, 100.0f, 500.0f, 0.0f, 0.0f, -1.0f, 1000.0f);
+            OW_ASSERT_EQ_INT(h.hit, 0);
+        }
+    }
+
+    /* Regression #5: .GPC flat group floor hit when ramp_count == 0, special_id must be 0 */
+    {
+        ow_ramps_world grp_only;
+        uint8_t *cg;
+        memset(&grp_only, 0, sizeof(grp_only));
+        grp_only.loaded      = 1;
+        grp_only.group_count = 1u;
+        grp_only.ramp_count  = 0u;
+        cg = grp_only.groups;
+        wr_le32(cg + 0x00u, 100u);  /* gx */
+        wr_le32(cg + 0x04u, 100u);  /* gy */
+        wr_le32(cg + 0x08u, 300u);  /* gz */
+        wr_le32(cg + 0x0Cu, 1000u); /* sx */
+        wr_le32(cg + 0x10u, 1000u); /* sy */
+        wr_le16(cg + 0x18u, 42u);   /* r_first (NOT a DPC special_id!) */
+        cg[0x1Du] = 1u;             /* solid floor */
+        h = ow_raycast_world(NULL, &grp_only, 500.0f, 500.0f, 800.0f, 0.0f, 0.0f, -1.0f, 1000.0f);
+        OW_ASSERT_EQ_INT(h.hit, 1);
+        OW_ASSERT_EQ_U32(h.kind, OW_RAY_HIT_RAMP);
+        OW_ASSERT(fabsf(h.pos[2] - 300.0f) < 1.0f);
+        OW_ASSERT_EQ_U32(h.special_id, 0u);
     }
 
     /* 1c. Ramp quad raycast: [2000..3000] x [0..1000], sloped Z from 0 at x=2000 to 500 at x=3000 */
@@ -316,6 +366,12 @@ static void test_raycast_world_and_sim(void)
     OW_ASSERT(fabsf(h.dist - 500.0f) < 1.0f);
     OW_ASSERT(fabsf(h.normal[0] + 1.0f) < 0.01f);
 
+    /* Regression #4: huge finite direction (1e30f, 0, 0) normalizes cleanly without +Inf overflow */
+    h = ow_raycast_world(dpc, NULL, 0.0f, 0.0f, 300.0f, 1e30f, 0.0f, 0.0f, 1000.0f);
+    OW_ASSERT_EQ_INT(h.hit, 1);
+    OW_ASSERT_EQ_U32(h.kind, OW_RAY_HIT_MESH);
+    OW_ASSERT(fabsf(h.dist - 500.0f) < 1.0f);
+
     /* 1e. ow_raycast_sim & ow_ai_has_los against live unit, player, destructible, and wall */
     init_empty_mission(mis);
     add_unit(mis, "EnemyWall", 0x03FC, 1, 1u, 0u, 1000, 0, 200); /* behind wall at x=500 */
@@ -335,6 +391,12 @@ static void test_raycast_world_and_sim(void)
         int32_t p_open[3]   = { 0, 1000, 300 };
         OW_ASSERT_EQ_INT(ow_ai_has_los(sim, p_from, p_behind), 0); /* occluded by x=500 wall */
         OW_ASSERT_EQ_INT(ow_ai_has_los(sim, p_from, p_open), 1);   /* clear north */
+    }
+    /* Regression #4: extreme int32 coords in ow_ai_has_los do not signed-overflow */
+    {
+        int32_t ext_a[3] = { -1500000000, 0, 300 };
+        int32_t ext_b[3] = {  1500000000, 0, 300 };
+        (void)ow_ai_has_los(sim, ext_a, ext_b);
     }
 
     /* Ray north hits unit 2; ignoring unit 2 misses */
@@ -474,6 +536,14 @@ static void test_formations_all_8(void)
     /* Rotation check: yaw = +90 deg (+X East) -> LINE_ASTERN (0, -256) becomes (-256, 0) West */
     ow_ai_formation_offset(OW_FORM_LINE_ASTERN, 1u, 90.0f, off);
     OW_ASSERT(fabsf(off[0] + 256.0f) < 0.5f && fabsf(off[1]) < 0.5f);
+
+    /* Regression #9: huge uint32 member_idx has zero UBSan signed overflow */
+    ow_ai_formation_offset(OW_FORM_VEE, 0x7FFFFFFFu, 0.0f, off);
+    OW_ASSERT(isfinite(off[0]) && isfinite(off[1]) && isfinite(off[2]));
+    ow_ai_formation_offset(OW_FORM_CROSS, 0x80000000u, 0.0f, off);
+    OW_ASSERT(isfinite(off[0]) && isfinite(off[1]) && isfinite(off[2]));
+    ow_ai_formation_offset(OW_FORM_STAR, 0xFFFFFFFFu, 45.0f, off);
+    OW_ASSERT(isfinite(off[0]) && isfinite(off[1]) && isfinite(off[2]));
 }
 
 /* ---------------------------------------------------------------------------
@@ -573,6 +643,48 @@ static void test_lod9_target_scoring_and_13_orders(void)
         }
         OW_ASSERT_EQ_INT(sim->units[pri].alive, 0);
         OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
+    }
+
+    /* Regression #7: OW_ORD_ATTACK nav route advances route_step without stalling at 640u */
+    init_empty_mission(mis);
+    {
+        uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
+        uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
+        uint32_t ra = add_unit(mis, "RouteAtk", 0x03FC, 1, 1u, 0u, 0, 0, 100);
+        add_order(&mis->units[ra], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "atk_route_test", mis, NULL, NULL, 77u), 0);
+        sim->player.cloak_ms = 60000; /* ensure RouteAtk follows nav route */
+        for (f = 0; f < 300 && sim->units[ra].route_step == 0; f++) {
+            ow_sim_step(sim, 33u);
+        }
+        OW_ASSERT_EQ_INT(sim->units[ra].route_step, 1);
+        OW_ASSERT(sim->units[ra].pos[0] > 1600);
+    }
+
+    /* Regression #8: Order 3 target 0 gives +200 to VIP unit 0, NOT player at unit_index=1 */
+    memset(mis, 0, sizeof(*mis));
+    snprintf(mis->version, sizeof(mis->version), "Mission Builder v1.9");
+    mis->is_v19 = 1;
+    mis->suit   = 1;
+    {
+        int bi;
+        for (bi = 0; bi < 6; bi++) {
+            mis->bounds[bi].value = ((bi % 2) == 0) ? 32000 : -32000;
+        }
+        /* Unit 0 = VIP friendly at (3200, 0), Unit 1 = Player at (800, 0), Unit 2 = Enemy at (0,0) */
+        add_unit(mis, "VIP0",   0x0064, 0, 1u, 0u, 3200, 0, 100);
+        add_unit(mis, "Player", 0x0064, 0, 1u, 0u,  800, 0, 100);
+        mis->units[1].flags = 0x21u; /* player is unit 1 */
+        add_unit(mis, "EnAtk",  0x0406, 1, 1u, 0u,    0, 0, 100);
+        add_order(&mis->units[0], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        add_order(&mis->units[2], OW_ORD_ATTACK, 0u, 0, 0, 0); /* attack unit 0 (VIP) */
+
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "ord3_vip_test", mis, NULL, NULL, 77u), 0);
+        OW_ASSERT_EQ_INT(sim->player.unit_index, 1);
+        for (f = 0; f < 30; f++) ow_sim_step(sim, 33u);
+        /* VIP0: 150 - 100 + 200 = 250 > Player: 200 - 25 = 175 -> must pick unit 0! */
+        OW_ASSERT_EQ_INT(sim->units[2].target_unit, 0);
+        OW_ASSERT_EQ_INT(sim->units[2].target_player, -1);
     }
 
     /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort */
@@ -678,20 +790,21 @@ static void test_special_volumes_and_destructibles(void)
     mis->actions[1].params[1]     = 3;
 
     /* Populate DPC volumes at distinct X bands */
-    dpc->volume_count = 10u;
-    make_box_volume(&dpc->volumes[0], OW_VOL_WATER,       0u,  1000,  1200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[1], OW_VOL_FOG,         0u,  2000,  2200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[2], OW_VOL_LAVA,        0u,  3000,  3200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[3], OW_VOL_ACID,        0u,  4000,  4200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[4], OW_VOL_CURRENT_0,   0u,  5000,  5200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[5], OW_VOL_CURRENT_2,   0u,  6000,  6200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[6], OW_VOL_UPDRAFT,     0u,  7000,  7200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[7], OW_VOL_AREA_TRIG_0, 0u,  8000,  8200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[8], OW_SW_DOOR_A,       0u,  9000,  9200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[9], OW_VOL_KILLZONE,    0u, 10000, 10200, -100, 100, -100, 100);
+    dpc->volume_count = 11u;
+    make_box_volume(&dpc->volumes[0],  OW_VOL_WATER,       0u,  1000,  1200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[1],  OW_VOL_FOG,         0u,  2000,  2200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[2],  OW_VOL_LAVA,        0u,  3000,  3200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[3],  OW_VOL_ACID,        0u,  4000,  4200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[4],  OW_VOL_CURRENT_0,   0u,  5000,  5200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[5],  OW_VOL_CURRENT_2,   0u,  6000,  6200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[6],  OW_VOL_UPDRAFT,     0u,  7000,  7200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[7],  OW_VOL_AREA_TRIG_0, 0u,  8000,  8200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[8],  OW_SW_DOOR_A,       0u,  9000,  9200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[9],  OW_VOL_KILLZONE,    0u, 10000, 10200, -100, 100, -100, 100);
+    make_box_volume(&dpc->volumes[10], OW_SW_DOOR_C,       0u, 11000, 11200, -100, 100, -100, 100);
 
-    /* Populate switches: 1 door switch (0x1B63) + 1 destructible (0x0FA3) */
-    dpc->switch_count = 2u;
+    /* Populate switches: door A (0x1B63), destructible (0x0FA3), door C (0x1B69) */
+    dpc->switch_count = 3u;
     dpc->switches[0].special_id    = OW_SW_DOOR_A;
     dpc->switches[0].instance      = 0u;
     dpc->switches[0].child_count   = 2u;
@@ -703,6 +816,12 @@ static void test_special_volumes_and_destructibles(void)
     dpc->switches[1].child_count   = 2u;
     dpc->switches[1].initial_state = 0u;
     dpc->switches[1].state         = 0u;
+
+    dpc->switches[2].special_id    = OW_SW_DOOR_C;
+    dpc->switches[2].instance      = 0u;
+    dpc->switches[2].child_count   = 2u;
+    dpc->switches[2].initial_state = 0u;
+    dpc->switches[2].state         = 0u;
 
     mis->object_count = 1u;
     mis->objects[0].type_id      = 0x0FA3;
@@ -773,6 +892,20 @@ static void test_special_volumes_and_destructibles(void)
     OW_ASSERT_EQ_INT(sim->dpc.switches[0].state, 0);
     OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_A);
     OW_ASSERT_EQ_INT(sim->dpc.switches[0].state, 1);
+
+    /* Regression #6: Interactive door switch (0x1B69) does NOT lock out when entering before USE */
+    sim->player.pos[0] = 11100;
+    sim->input.actions = 0u;
+    sim->prev_actions  = 0u;
+    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
+    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 0);
+    sim->input.actions = OW_SIM_ACT_USE_SWITCH;
+    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
+    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 1);
+    /* Holding USE on next tick stays latched at 1 (no rapid flip-flop) */
+    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
+    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 1);
+    sim->input.actions = 0u;
 
     /* Destructible splash: miss out of range, partial hit, then lethal collapse */
     ow_ai_destructible_splash(sim, 0.0f, 0.0f, 0.0f, 300.0f, 500);
@@ -927,18 +1060,82 @@ static void test_campaign_cmp_saves_and_briefings(void)
         (void)remove(save_ini);
     }
 
-    /* Malformed JSON and missing save file cleanly return -1 */
+    /* Regression #1 & #2: malformed JSON/INI, 64->32 wrap, trailing garbage & symlink security */
     {
+        static const char *const k_bad_saves[] = {
+            "{ \"profile_name\": \"unterminated",
+            "{\"profile_name\":\"V\",\"x\":}",
+            "{\"profile_name\":\"V\",\"x\":[,,,]}",
+            "{\"current_mission\":1} GARBAGE",
+            "{\"unlocked_tech\":4294967297}",
+            "{\"current_mission\":4294967296}",
+            "[campaign]\nunlocked_tech = -1\n",
+            "[campaign]\ncurrent_mission = 4294967296\n"
+        };
         char bad_path[512];
-        FILE *fp;
-        snprintf(bad_path, sizeof(bad_path), "%s/vespera_bad_save.json", tmp_dir);
-        fp = fopen(bad_path, "wb");
-        OW_ASSERT(fp != NULL);
-        fputs("{ \"profile_name\": \"unterminated", fp);
-        fclose(fp);
+        size_t bi;
+        for (bi = 0u; bi < sizeof(k_bad_saves) / sizeof(k_bad_saves[0]); bi++) {
+            FILE *fp;
+            snprintf(bad_path, sizeof(bad_path), "%s/vespera_bad_save_%u.dat", tmp_dir, (unsigned)bi);
+            fp = fopen(bad_path, "wb");
+            OW_ASSERT(fp != NULL);
+            fputs(k_bad_saves[bi], fp);
+            fclose(fp);
+            OW_ASSERT(ow_campaign_save_load(bad_path, &s2) != 0);
+            (void)remove(bad_path);
+        }
         OW_ASSERT(ow_campaign_save_load(bad_path, &s2) != 0);
-        (void)remove(bad_path);
-        OW_ASSERT(ow_campaign_save_load(bad_path, &s2) != 0);
+
+        /* Overlong path (>= OW_PHASE3_PATH_CAP) rejected cleanly */
+        {
+            char long_path[OW_PHASE3_PATH_CAP + 32];
+            memset(long_path, 'a', sizeof(long_path) - 1u);
+            long_path[sizeof(long_path) - 1u] = '\0';
+            OW_ASSERT(ow_campaign_save_write(long_path, &s1) != 0);
+        }
+
+#if !defined(_WIN32)
+        /* Symlink clobber tests: pre-planted .tmp symlink AND target symlink */
+        {
+            char victim[512], tmp_sym[528], target_sym[512], real_save[512], check[16];
+            FILE *fp;
+            snprintf(victim,     sizeof(victim),     "%s/vespera_victim.txt", tmp_dir);
+            snprintf(real_save,  sizeof(real_save),  "%s/vespera_safe.json", tmp_dir);
+            snprintf(tmp_sym,    sizeof(tmp_sym),    "%s.tmp", real_save);
+            snprintf(target_sym, sizeof(target_sym), "%s/vespera_sym_target.json", tmp_dir);
+
+            (void)remove(victim); (void)remove(tmp_sym);
+            (void)remove(target_sym); (void)remove(real_save);
+
+            fp = fopen(victim, "wb");
+            OW_ASSERT(fp != NULL);
+            fputs("KEEPME", fp);
+            fclose(fp);
+
+            OW_ASSERT_EQ_INT(symlink(victim, tmp_sym), 0);
+            OW_ASSERT_EQ_INT(ow_campaign_save_write(real_save, &s1), 0);
+            /* Victim must be untouched! */
+            fp = fopen(victim, "rb");
+            OW_ASSERT(fp != NULL);
+            memset(check, 0, sizeof(check));
+            OW_ASSERT_EQ_SIZE(fread(check, 1u, 6u, fp), 6u);
+            fclose(fp);
+            OW_ASSERT_STREQ(check, "KEEPME");
+
+            /* Target symlink must be refused outright */
+            OW_ASSERT_EQ_INT(symlink(victim, target_sym), 0);
+            OW_ASSERT(ow_campaign_save_write(target_sym, &s1) != 0);
+            fp = fopen(victim, "rb");
+            OW_ASSERT(fp != NULL);
+            memset(check, 0, sizeof(check));
+            OW_ASSERT_EQ_SIZE(fread(check, 1u, 6u, fp), 6u);
+            fclose(fp);
+            OW_ASSERT_STREQ(check, "KEEPME");
+
+            (void)remove(victim); (void)remove(tmp_sym);
+            (void)remove(target_sym); (void)remove(real_save);
+        }
+#endif
     }
 
     /* 6d. Default platform save path */

@@ -30,11 +30,6 @@ static int16_t rc_le16s(const uint8_t *p)
     return (int16_t)u;
 }
 
-static uint16_t rc_le16(const uint8_t *p)
-{
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8u));
-}
-
 static int32_t rc_le32s(const uint8_t *p)
 {
     uint32_t u = (uint32_t)p[0] |
@@ -47,6 +42,32 @@ static int32_t rc_le32s(const uint8_t *p)
 static int rc_finite3(float x, float y, float z)
 {
     return isfinite(x) && isfinite(y) && isfinite(z);
+}
+
+static int rc_normalize_dir(float dx, float dy, float dz, float out_d[3])
+{
+    float ax = fabsf(dx);
+    float ay = fabsf(dy);
+    float az = fabsf(dz);
+    float m = ax;
+    float sx, sy, sz, len;
+
+    if (ay > m) m = ay;
+    if (az > m) m = az;
+    if (!isfinite(m) || !(m > 0.0f)) {
+        return 0;
+    }
+    sx = dx / m;
+    sy = dy / m;
+    sz = dz / m;
+    len = sqrtf(sx * sx + sy * sy + sz * sz);
+    if (!isfinite(len) || !(len > 1e-6f)) {
+        return 0;
+    }
+    out_d[0] = sx / len;
+    out_d[1] = sy / len;
+    out_d[2] = sz / len;
+    return 1;
 }
 
 static void rc_normalize3(float v[3])
@@ -347,11 +368,15 @@ static void rc_raycast_heightfield(const ow_dpc_heightfield *hf,
     int have_prev = 0;
     int last_axis = -1;
 
-    if (hf == NULL || hf->cells == NULL || hf->cols == 0u || hf->rows == 0u) {
+    if (hf == NULL || hf->cells == NULL || hf->cols == 0u || hf->rows == 0u ||
+        hf->stride < 20u || hf->cells_bytes < 20u) {
         return;
     }
 
     shift_delta = hf->node_shift - hf->root_shift;
+    if (shift_delta < -24 || shift_delta > 24) {
+        return;
+    }
     scale = ldexpf(1.0f, shift_delta);
 
     lo[0] = o[0] * scale + (float)hf->world_offset[0];
@@ -360,6 +385,9 @@ static void rc_raycast_heightfield(const ow_dpc_heightfield *hf,
     ld[0] = d[0] * scale;
     ld[1] = d[1] * scale;
     ld[2] = d[2] * scale;
+    if (!rc_finite3(lo[0], lo[1], lo[2]) || !rc_finite3(ld[0], ld[1], ld[2])) {
+        return;
+    }
 
     minx = (float)hf->origin[0];
     miny = (float)hf->origin[1];
@@ -387,12 +415,19 @@ static void rc_raycast_heightfield(const ow_dpc_heightfield *hf,
     {
         float sx = lo[0] + ld[0] * t_enter;
         float sy = lo[1] + ld[1] * t_enter;
-        cx = (int32_t)floorf((sx - minx) * inv_cw);
-        cy = (int32_t)floorf((sy - miny) * inv_ch);
-        if (cx < 0) cx = 0;
-        if ((uint32_t)cx >= hf->cols) cx = (int32_t)(hf->cols - 1u);
-        if (cy < 0) cy = 0;
-        if ((uint32_t)cy >= hf->rows) cy = (int32_t)(hf->rows - 1u);
+        float fx_f = floorf((sx - minx) * inv_cw);
+        float fy_f = floorf((sy - miny) * inv_ch);
+        float max_cx = (float)(hf->cols - 1u);
+        float max_cy = (float)(hf->rows - 1u);
+        if (!isfinite(fx_f) || !isfinite(fy_f)) {
+            return;
+        }
+        if (fx_f < 0.0f) fx_f = 0.0f;
+        if (fx_f > max_cx) fx_f = max_cx;
+        if (fy_f < 0.0f) fy_f = 0.0f;
+        if (fy_f > max_cy) fy_f = max_cy;
+        cx = (int32_t)fx_f;
+        cy = (int32_t)fy_f;
     }
 
     if (ld[0] > 1e-8f) {
@@ -430,7 +465,7 @@ static void rc_raycast_heightfield(const ow_dpc_heightfield *hf,
     for (step = 0u; step < max_steps; step++) {
         float t_next = (t_max_x < t_max_y) ? t_max_x : t_max_y;
         float t_seg_end = (t_next < t_exit) ? t_next : t_exit;
-        size_t cell_off;
+        uint64_t cell_off64;
         const uint8_t *cell;
         float cx0, cy0;
         float hit_t = best->dist;
@@ -447,11 +482,13 @@ static void rc_raycast_heightfield(const ow_dpc_heightfield *hf,
             break;
         }
 
-        cell_off = (size_t)hf->stride * ((size_t)(uint32_t)cy * (size_t)hf->cols + (size_t)(uint32_t)cx);
-        if (cell_off + hf->stride > hf->cells_bytes) {
+        cell_off64 = (uint64_t)hf->stride *
+                     ((uint64_t)(uint32_t)cy * (uint64_t)hf->cols + (uint64_t)(uint32_t)cx);
+        if (cell_off64 > (uint64_t)hf->cells_bytes ||
+            (uint64_t)hf->stride > (uint64_t)hf->cells_bytes - cell_off64) {
             break;
         }
-        cell = hf->cells + cell_off;
+        cell = hf->cells + (size_t)cell_off64;
         cx0 = minx + (float)cx * cell_w;
         cy0 = miny + (float)cy * cell_h;
 
@@ -547,7 +584,8 @@ static void rc_raycast_ramps(const ow_ramps_world *ramps,
 {
     uint32_t ri;
 
-    if (ramps == NULL || !ramps->loaded || ramps->ramp_count == 0u) {
+    if (ramps == NULL || !ramps->loaded ||
+        (ramps->ramp_count == 0u && ramps->group_count == 0u)) {
         return;
     }
 
@@ -674,7 +712,7 @@ static void rc_raycast_ramps(const ow_ramps_world *ramps,
             best->normal[1]    = 0.0f;
             best->normal[2]    = (d[2] < 0.0f) ? 1.0f : -1.0f;
             best->entity_index = -1;
-            best->special_id   = rc_le16(cg + 0x18u);
+            best->special_id   = 0u;
         }
     }
 }
@@ -762,7 +800,6 @@ ow_ray_hit ow_raycast_world(const ow_dpc_scene *dpc, const ow_ramps_world *ramps
 {
     ow_ray_hit best;
     float o[3], d[3];
-    float len;
     uint32_t i;
 
     memset(&best, 0, sizeof(best));
@@ -773,13 +810,11 @@ ow_ray_hit ow_raycast_world(const ow_dpc_scene *dpc, const ow_ramps_world *ramps
         return best;
     }
 
-    len = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!(len > 1e-6f)) {
+    if (!rc_normalize_dir(dx, dy, dz, d)) {
         return best;
     }
 
     o[0] = ox; o[1] = oy; o[2] = oz;
-    d[0] = dx / len; d[1] = dy / len; d[2] = dz / len;
     best.dist = max_dist;
 
     /* 1. DPC heightfields (tightens best.dist quickly via 2D DDA) */
@@ -832,7 +867,6 @@ ow_ray_hit ow_raycast_sim(const ow_sim *sim,
 {
     ow_ray_hit best;
     float o[3], d[3];
-    float len;
     uint32_t i;
 
     memset(&best, 0, sizeof(best));
@@ -845,13 +879,11 @@ ow_ray_hit ow_raycast_sim(const ow_sim *sim,
         !isfinite(max_dist) || max_dist <= 0.0f) {
         return best;
     }
-    len = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!(len > 1e-6f)) {
+    if (!rc_normalize_dir(dx, dy, dz, d)) {
         return best;
     }
 
     o[0] = ox; o[1] = oy; o[2] = oz;
-    d[0] = dx / len; d[1] = dy / len; d[2] = dz / len;
 
     /* 1. Static world geometry */
     best = ow_raycast_world(sim->has_dpc ? &sim->dpc : NULL,
@@ -969,23 +1001,27 @@ ow_ray_hit ow_raycast_sim(const ow_sim *sim,
 int ow_ai_has_los(const ow_sim *sim, const int32_t from_pos[3], const int32_t to_pos[3])
 {
     float dx, dy, dz, dist;
+    float d[3];
     ow_ray_hit hit;
 
     if (sim == NULL || from_pos == NULL || to_pos == NULL) {
         return 0;
     }
 
-    dx = (float)(to_pos[0] - from_pos[0]);
-    dy = (float)(to_pos[1] - from_pos[1]);
-    dz = (float)(to_pos[2] - from_pos[2]);
+    dx = (float)((int64_t)to_pos[0] - (int64_t)from_pos[0]);
+    dy = (float)((int64_t)to_pos[1] - (int64_t)from_pos[1]);
+    dz = (float)((int64_t)to_pos[2] - (int64_t)from_pos[2]);
     dist = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!(dist > 16.0f)) {
+    if (!isfinite(dist) || !(dist > 16.0f)) {
+        return 1;
+    }
+    if (!rc_normalize_dir(dx, dy, dz, d)) {
         return 1;
     }
 
     hit = ow_raycast_world(sim->has_dpc ? &sim->dpc : NULL,
                            sim->ramps.loaded ? &sim->ramps : NULL,
                            (float)from_pos[0], (float)from_pos[1], (float)from_pos[2],
-                           dx / dist, dy / dist, dz / dist, dist - 16.0f);
+                           d[0], d[1], d[2], dist - 16.0f);
     return hit.hit ? 0 : 1;
 }

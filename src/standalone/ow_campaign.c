@@ -19,15 +19,19 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <windows.h>
 #define OW_CMP_MKDIR(p) _mkdir(p)
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #define OW_CMP_MKDIR(p) mkdir((p), 0755)
 #endif
 
@@ -109,14 +113,15 @@ static void cmp_extract_stem(const char *in, char *out, size_t out_cap)
     }
 }
 
-static void cmp_mkdirs_for_file(const char *file_path)
+static int cmp_mkdirs_for_file(const char *file_path)
 {
     char buf[OW_PHASE3_PATH_CAP];
     size_t i, len;
 
-    if (file_path == NULL || file_path[0] == '\0') return;
-    cmp_copy_cstr(buf, sizeof(buf), file_path);
-    len = strlen(buf);
+    if (file_path == NULL || file_path[0] == '\0') return -1;
+    len = strlen(file_path);
+    if (len >= sizeof(buf)) return -1;
+    memcpy(buf, file_path, len + 1u);
     for (i = 1u; i < len; i++) {
         if (buf[i] == '/' || buf[i] == '\\') {
             char saved = buf[i];
@@ -128,6 +133,7 @@ static void cmp_mkdirs_for_file(const char *file_path)
             buf[i] = saved;
         }
     }
+    return 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -383,94 +389,194 @@ int ow_campaign_default_save_path(const char *profile_name, char *out_path, size
  * 3. Atomic JSON Save Writer & JSON/INI Save Loader
  * --------------------------------------------------------------------------- */
 
-static void cmp_write_json_escaped(FILE *fp, const char *s)
+static int cmp_format_save_json(const ow_campaign_save *save, char *out, size_t cap, size_t *out_len)
 {
-    const unsigned char *p = (const unsigned char *)(s != NULL ? s : "");
-    fputc('"', fp);
+    size_t pos = 0u;
+    const unsigned char *p;
+    uint32_t i;
+    int n;
+
+    if (save == NULL || out == NULL || cap < 64u) return -1;
+    n = snprintf(out + pos, cap - pos,
+                 "{\n  \"format\": \"openoutwars_campaign_v1\",\n  \"profile_name\": \"");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+
+    p = (const unsigned char *)save->profile_name;
     while (*p != '\0') {
         unsigned char c = *p++;
-        if (c == '"')       fputs("\\\"", fp);
-        else if (c == '\\') fputs("\\\\", fp);
-        else if (c == '\n') fputs("\\n", fp);
-        else if (c == '\r') fputs("\\r", fp);
-        else if (c == '\t') fputs("\\t", fp);
-        else if (c < 0x20u) fprintf(fp, "\\u%04x", (unsigned)c);
-        else                fputc((int)c, fp);
+        if (c == '"')       n = snprintf(out + pos, cap - pos, "\\\"");
+        else if (c == '\\') n = snprintf(out + pos, cap - pos, "\\\\");
+        else if (c == '\n') n = snprintf(out + pos, cap - pos, "\\n");
+        else if (c == '\r') n = snprintf(out + pos, cap - pos, "\\r");
+        else if (c == '\t') n = snprintf(out + pos, cap - pos, "\\t");
+        else if (c < 0x20u) n = snprintf(out + pos, cap - pos, "\\u%04x", (unsigned)c);
+        else                n = snprintf(out + pos, cap - pos, "%c", (int)c);
+        if (n < 0 || (size_t)n >= cap - pos) return -1;
+        pos += (size_t)n;
     }
-    fputc('"', fp);
+
+    n = snprintf(out + pos, cap - pos,
+                 "\",\n  \"current_mission\": %u,\n"
+                 "  \"unlocked_tech\": %u,\n"
+                 "  \"suit_class\": %d,\n"
+                 "  \"gender\": %d,\n"
+                 "  \"weapons\": [%d, %d, %d, %d, %d],\n"
+                 "  \"squadmates\": [%d, %d, %d],\n"
+                 "  \"difficulty\": %d,\n"
+                 "  \"completed_mask\": %u,\n"
+                 "  \"mission_scores\": [",
+                 (unsigned)save->current_mission,
+                 (unsigned)save->unlocked_tech,
+                 (int)save->suit_class,
+                 (int)save->gender,
+                 (int)save->weapons[0], (int)save->weapons[1], (int)save->weapons[2],
+                 (int)save->weapons[3], (int)save->weapons[4],
+                 (int)save->squadmates[0], (int)save->squadmates[1], (int)save->squadmates[2],
+                 (int)save->difficulty,
+                 (unsigned)save->completed_mask);
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+
+    for (i = 0u; i < OW_CMP_MAX_MISSIONS; i++) {
+        n = snprintf(out + pos, cap - pos, "%s%d", (i > 0u) ? ", " : "", (int)save->mission_scores[i]);
+        if (n < 0 || (size_t)n >= cap - pos) return -1;
+        pos += (size_t)n;
+    }
+
+    n = snprintf(out + pos, cap - pos,
+                 "],\n  \"total_kills\": %u,\n"
+                 "  \"total_playtime_s\": %u\n}\n",
+                 (unsigned)save->total_kills,
+                 (unsigned)save->total_playtime_s);
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+
+    if (out_len != NULL) *out_len = pos;
+    return 0;
 }
 
 int ow_campaign_save_write(const char *path, const ow_campaign_save *save)
 {
-    char tmp_path[OW_PHASE3_PATH_CAP + 8];
-    FILE *fp;
-    uint32_t i;
-    int tn;
+    static uint32_t s_tmp_seq = 0u;
+    char json_buf[4096];
+    size_t json_len = 0u;
+    char tmp_path[OW_PHASE3_PATH_CAP + 48];
+    size_t path_len;
+    unsigned int attempt;
 
     if (path == NULL || path[0] == '\0' || save == NULL) {
         return -1;
     }
-    tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
-    if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) {
+    path_len = strlen(path);
+    if (path_len >= OW_PHASE3_PATH_CAP) {
         return -1;
     }
-
-    cmp_mkdirs_for_file(path);
-
-    fp = fopen(tmp_path, "wb");
-    if (fp == NULL) {
+    if (cmp_format_save_json(save, json_buf, sizeof(json_buf), &json_len) != 0) {
         return -1;
     }
-
-    fputs("{\n  \"format\": \"openoutwars_campaign_v1\",\n  \"profile_name\": ", fp);
-    cmp_write_json_escaped(fp, save->profile_name);
-    fprintf(fp,
-            ",\n  \"current_mission\": %u,\n"
-            "  \"unlocked_tech\": %u,\n"
-            "  \"suit_class\": %d,\n"
-            "  \"gender\": %d,\n"
-            "  \"weapons\": [%d, %d, %d, %d, %d],\n"
-            "  \"squadmates\": [%d, %d, %d],\n"
-            "  \"difficulty\": %d,\n"
-            "  \"completed_mask\": %u,\n"
-            "  \"mission_scores\": [",
-            (unsigned)save->current_mission,
-            (unsigned)save->unlocked_tech,
-            (int)save->suit_class,
-            (int)save->gender,
-            (int)save->weapons[0], (int)save->weapons[1], (int)save->weapons[2],
-            (int)save->weapons[3], (int)save->weapons[4],
-            (int)save->squadmates[0], (int)save->squadmates[1], (int)save->squadmates[2],
-            (int)save->difficulty,
-            (unsigned)save->completed_mask);
-
-    for (i = 0u; i < OW_CMP_MAX_MISSIONS; i++) {
-        fprintf(fp, "%s%d", (i > 0u) ? ", " : "", (int)save->mission_scores[i]);
-    }
-    fprintf(fp,
-            "],\n  \"total_kills\": %u,\n"
-            "  \"total_playtime_s\": %u\n}\n",
-            (unsigned)save->total_kills,
-            (unsigned)save->total_playtime_s);
-
-    if (ferror(fp) || fflush(fp) != 0) {
-        fclose(fp);
-        (void)remove(tmp_path);
-        return -1;
-    }
-    if (fclose(fp) != 0) {
-        (void)remove(tmp_path);
+    if (cmp_mkdirs_for_file(path) != 0) {
         return -1;
     }
 
 #if defined(_WIN32)
-    (void)remove(path);
-#endif
-    if (rename(tmp_path, path) != 0) {
-        (void)remove(tmp_path);
-        return -1;
+    {
+        DWORD attrs = GetFileAttributesA(path);
+        HANDLE h = INVALID_HANDLE_VALUE;
+        DWORD written = 0u;
+        DWORD pid = GetCurrentProcessId();
+
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+            return -1;
+        }
+        for (attempt = 0u; attempt < 64u; attempt++) {
+            uint32_t seq = ++s_tmp_seq;
+            int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu.%u",
+                              path, (unsigned long)pid, (unsigned)seq);
+            if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) return -1;
+            h = CreateFileA(tmp_path, GENERIC_WRITE, 0u, NULL,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h != INVALID_HANDLE_VALUE) break;
+            if (GetLastError() != ERROR_FILE_EXISTS) return -1;
+        }
+        if (h == INVALID_HANDLE_VALUE) return -1;
+        if (!WriteFile(h, json_buf, (DWORD)json_len, &written, NULL) ||
+            written != (DWORD)json_len || !FlushFileBuffers(h)) {
+            CloseHandle(h);
+            DeleteFileA(tmp_path);
+            return -1;
+        }
+        CloseHandle(h);
+        if (!MoveFileExA(tmp_path, path,
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileA(tmp_path);
+            return -1;
+        }
+        return 0;
     }
-    return 0;
+#else
+    {
+        struct stat st;
+        int fd = -1;
+        int flags = O_WRONLY | O_CREAT | O_EXCL;
+        size_t off = 0u;
+        unsigned long pid = (unsigned long)getpid();
+
+#if defined(O_NOFOLLOW)
+        flags |= O_NOFOLLOW;
+#endif
+        /* Refuse to overwrite an existing symlink target */
+        if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+            return -1;
+        }
+
+        for (attempt = 0u; attempt < 64u; attempt++) {
+            uint32_t seq = ++s_tmp_seq;
+            int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu.%u",
+                              path, pid, (unsigned)seq);
+            if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) return -1;
+            fd = open(tmp_path, flags, (mode_t)0600);
+            if (fd >= 0) break;
+            if (errno != EEXIST) return -1;
+        }
+        if (fd < 0) return -1;
+
+        while (off < json_len) {
+            ssize_t w = write(fd, json_buf + off, json_len - off);
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) continue;
+                close(fd);
+                (void)unlink(tmp_path);
+                return -1;
+            }
+            off += (size_t)w;
+        }
+
+#if !defined(__EMSCRIPTEN__)
+        if (fsync(fd) != 0) {
+            close(fd);
+            (void)unlink(tmp_path);
+            return -1;
+        }
+#endif
+        if (close(fd) != 0) {
+            (void)unlink(tmp_path);
+            return -1;
+        }
+
+        /* Re-verify target wasn't swapped to a symlink before atomic replace */
+        if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+            (void)unlink(tmp_path);
+            return -1;
+        }
+        if (rename(tmp_path, path) != 0) {
+            (void)unlink(tmp_path);
+            return -1;
+        }
+        return 0;
+    }
+#endif
 }
 
 /* Compact bounded JSON cursor for save loading */
@@ -569,6 +675,7 @@ static int jc_parse_i32_array(cmp_jcur *c, int32_t *arr, uint32_t max_elems)
     while (c->pos < c->len) {
         int64_t v = 0;
         if (jc_parse_i64(c, &v) != 0) return -1;
+        if (v < (int64_t)INT32_MIN || v > (int64_t)INT32_MAX) return -1;
         if (idx < max_elems) {
             arr[idx] = (int32_t)v;
         }
@@ -626,16 +733,39 @@ static int jc_skip_value(cmp_jcur *c, int depth)
         }
         return -1;
     }
-    /* Primitive number/bool/null */
-    while (c->pos < c->len) {
-        char ch = c->s[c->pos];
-        if (ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' ||
-            ch == '\r' || ch == '\n') {
-            break;
-        }
-        c->pos++;
+    /* Strict primitive: true, false, null, or valid JSON number */
+    if (c->pos + 4u <= c->len && memcmp(c->s + c->pos, "true", 4u) == 0) {
+        c->pos += 4u;
+        return 0;
     }
-    return 0;
+    if (c->pos + 5u <= c->len && memcmp(c->s + c->pos, "false", 5u) == 0) {
+        c->pos += 5u;
+        return 0;
+    }
+    if (c->pos + 4u <= c->len && memcmp(c->s + c->pos, "null", 4u) == 0) {
+        c->pos += 4u;
+        return 0;
+    }
+    {
+        size_t start = c->pos;
+        if (c->pos < c->len && c->s[c->pos] == '-') c->pos++;
+        if (c->pos >= c->len || !(c->s[c->pos] >= '0' && c->s[c->pos] <= '9')) {
+            return -1;
+        }
+        while (c->pos < c->len && c->s[c->pos] >= '0' && c->s[c->pos] <= '9') c->pos++;
+        if (c->pos < c->len && c->s[c->pos] == '.') {
+            c->pos++;
+            if (c->pos >= c->len || !(c->s[c->pos] >= '0' && c->s[c->pos] <= '9')) return -1;
+            while (c->pos < c->len && c->s[c->pos] >= '0' && c->s[c->pos] <= '9') c->pos++;
+        }
+        if (c->pos < c->len && (c->s[c->pos] == 'e' || c->s[c->pos] == 'E')) {
+            c->pos++;
+            if (c->pos < c->len && (c->s[c->pos] == '+' || c->s[c->pos] == '-')) c->pos++;
+            if (c->pos >= c->len || !(c->s[c->pos] >= '0' && c->s[c->pos] <= '9')) return -1;
+            while (c->pos < c->len && c->s[c->pos] >= '0' && c->s[c->pos] <= '9') c->pos++;
+        }
+        return (c->pos > start) ? 0 : -1;
+    }
 }
 
 static int cmp_load_json(const char *buf, size_t len, ow_campaign_save *out)
@@ -668,35 +798,35 @@ static int cmp_load_json(const char *buf, size_t len, ow_campaign_save *out)
             if (jc_parse_str(&c, out->profile_name, sizeof(out->profile_name)) != 0) return -1;
             seen_known = 1;
         } else if (strcmp(key, "current_mission") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0 || iv < 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->current_mission = (uint32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "unlocked_tech") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0 || iv < 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->unlocked_tech = (uint32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "suit_class") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < (int64_t)INT32_MIN || iv > (int64_t)INT32_MAX) return -1;
             out->suit_class = (int32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "gender") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < (int64_t)INT32_MIN || iv > (int64_t)INT32_MAX) return -1;
             out->gender = (int32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "difficulty") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < (int64_t)INT32_MIN || iv > (int64_t)INT32_MAX) return -1;
             out->difficulty = (int32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "completed_mask") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0 || iv < 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->completed_mask = (uint32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "total_kills") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0 || iv < 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->total_kills = (uint32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "total_playtime_s") == 0) {
-            if (jc_parse_i64(&c, &iv) != 0 || iv < 0) return -1;
+            if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->total_playtime_s = (uint32_t)iv;
             seen_known = 1;
         } else if (strcmp(key, "weapons") == 0) {
@@ -719,11 +849,42 @@ static int cmp_load_json(const char *buf, size_t len, ow_campaign_save *out)
         }
         if (c.pos < c.len && c.s[c.pos] == '}') {
             c.pos++;
+            jc_ws(&c);
+            if (c.pos != c.len) return -1;
             return seen_known ? 0 : -1;
         }
         return -1;
     }
     return -1;
+}
+
+static int cmp_parse_strict_u32(const char *s, uint32_t *out)
+{
+    char *endp = NULL;
+    unsigned long long v;
+    if (s == NULL || s[0] == '\0' || s[0] == '-') return -1;
+    errno = 0;
+    v = strtoull(s, &endp, 0);
+    if (errno != 0 || endp == s || *endp != '\0' || v > (unsigned long long)UINT32_MAX) {
+        return -1;
+    }
+    *out = (uint32_t)v;
+    return 0;
+}
+
+static int cmp_parse_strict_i32(const char *s, int32_t *out)
+{
+    char *endp = NULL;
+    long long v;
+    if (s == NULL || s[0] == '\0') return -1;
+    errno = 0;
+    v = strtoll(s, &endp, 0);
+    if (errno != 0 || endp == s || *endp != '\0' ||
+        v < (long long)INT32_MIN || v > (long long)INT32_MAX) {
+        return -1;
+    }
+    *out = (int32_t)v;
+    return 0;
 }
 
 static void cmp_parse_csv_i32(const char *val, int32_t *arr, uint32_t max_elems)
@@ -732,11 +893,12 @@ static void cmp_parse_csv_i32(const char *val, int32_t *arr, uint32_t max_elems)
     const char *p = val;
     while (*p != '\0' && idx < max_elems) {
         char *endp = NULL;
-        long v;
+        long long v;
         while (*p == ' ' || *p == '\t' || *p == ',') p++;
         if (*p == '\0') break;
-        v = strtol(p, &endp, 0);
-        if (endp == p) break;
+        errno = 0;
+        v = strtoll(p, &endp, 0);
+        if (errno != 0 || endp == p || v < (long long)INT32_MIN || v > (long long)INT32_MAX) break;
         arr[idx++] = (int32_t)v;
         p = endp;
     }
@@ -751,6 +913,8 @@ static int cmp_load_ini(const char *buf, size_t len, ow_campaign_save *out)
         char line[512];
         size_t l = 0u;
         char *eq, *k, *v, *end;
+        uint32_t uv = 0u;
+        int32_t iv = 0;
 
         while (pos < len && buf[pos] != '\n') {
             if (buf[pos] != '\r' && l + 1u < sizeof(line)) {
@@ -783,28 +947,36 @@ static int cmp_load_ini(const char *buf, size_t len, ow_campaign_save *out)
             cmp_copy_cstr(out->profile_name, sizeof(out->profile_name), v);
             seen_known = 1;
         } else if (cmp_ci_eq(k, "current_mission")) {
-            out->current_mission = (uint32_t)strtoul(v, NULL, 0);
+            if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
+            out->current_mission = uv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "unlocked_tech")) {
-            out->unlocked_tech = (uint32_t)strtoul(v, NULL, 0);
+            if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
+            out->unlocked_tech = uv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "suit_class")) {
-            out->suit_class = (int32_t)strtol(v, NULL, 0);
+            if (cmp_parse_strict_i32(v, &iv) != 0) return -1;
+            out->suit_class = iv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "gender")) {
-            out->gender = (int32_t)strtol(v, NULL, 0);
+            if (cmp_parse_strict_i32(v, &iv) != 0) return -1;
+            out->gender = iv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "difficulty")) {
-            out->difficulty = (int32_t)strtol(v, NULL, 0);
+            if (cmp_parse_strict_i32(v, &iv) != 0) return -1;
+            out->difficulty = iv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "completed_mask")) {
-            out->completed_mask = (uint32_t)strtoul(v, NULL, 0);
+            if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
+            out->completed_mask = uv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "total_kills")) {
-            out->total_kills = (uint32_t)strtoul(v, NULL, 0);
+            if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
+            out->total_kills = uv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "total_playtime_s")) {
-            out->total_playtime_s = (uint32_t)strtoul(v, NULL, 0);
+            if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
+            out->total_playtime_s = uv;
             seen_known = 1;
         } else if (cmp_ci_eq(k, "weapons")) {
             cmp_parse_csv_i32(v, out->weapons, 5u);
