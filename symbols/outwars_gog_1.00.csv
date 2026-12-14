@@ -1,5 +1,7 @@
 # outwars.exe GOG 1.0 sha256=484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3 image_base=0x400000
 address,name,kind,confidence,comment
+00410010,vec3_to_angles,func,confirmed,"EAX vec3, EDX out_angles: computes yaw/pitch via atan2_fixed and wraps via angles_wrap_i16 (54 callers)"
+00410060,rand_bit_half,func,confirmed,"calls rand() (0x4C65D9), returns rand()%0x1000 < 0x800 coin-flip (33 callers)"
 004117E8,unit_count_get,func,confirmed,returns int32 count of mission squad records at [0x530010]; reimplemented src/hook/mission.c
 004117F0,unit_get,func,confirmed,returns 0x530014 + index*0xE8 (live unit array); reimplemented src/hook/mission.c
 00411808,squad_waypoint_tick,func,confirmed,"EAX squad (0xE8B): skips when +0xA5!=0; checks materialized members via live_unit_arrived (0x454A34) or unmaterialized vec3_distance (0x4C68B8) against nav_point_get (0x4843A8) radius +0x0C, fires trigger_event_fire (0x485E2C) kind 1 (unit s8[+0x20], code 4, nav_id), increments/wraps step +0x98, and resets live +0x46/+0x169 flags; reimplemented src/hook/mission.c"
@@ -45,6 +47,15 @@ address,name,kind,confidence,comment
 00416BBC,track_update,func,confirmed,"Commit pending track unless disabled, publish state and step frames for states 0 through 7; reimplemented src/hook/mission.c"
 00416F0C,trail_ribbon_tick,func,confirmed,"EAX pool (0xF8846C stride 0x7C), EDX count, BL dt_i8: steps active ribbon trails with i16[+0x72] wrap vs +0x74, state-1 ring advance vs decay, Z drift i8[+0x70] across 9 points, and head copy from *(+0x78); reimplemented src/hook/mission.c"
 00417028,fx_ribbons_draw,func,confirmed,"Draw active 9-point ribbon ring buffers as textured mode-2 sprite packets via 0x4D4E18 with RGB 0xAA and flag2; reimplemented src/hook/mission.c"
+00417614,flag8_set_1_417614,func,confirmed,"mov byte [eax+8], 1; ret (79 callers)"
+0041761C,flag8_clear_41761c,func,confirmed,"mov byte [eax+8], 0; ret (44 callers)"
+004176EC,field10_get_4176ec,func,confirmed,"mov eax, [eax+0x10]; ret (174 callers)"
+004176F0,field14_get_4176f0,func,confirmed,"mov eax, [eax+0x14]; ret (26 callers)"
+00417E74,list_head_if_nonempty_417e74,func,confirmed,returns [eax+8] if [eax+4] > 0 else 0 (44 callers)
+00417EFC,table10c_set_417efc,func,confirmed,"mov [eax+edx*4+0x10C], ebx; ret (54 callers)"
+00417F98,table10c_2d0_set_417f98,func,confirmed,"mov [eax+edx*4+0x10C], ebx; mov [eax+edx*4+0x2D0], ecx; ret (123 callers)"
+004180BC,flag2c_set_1_4180bc,func,confirmed,"mov byte [eax+0x2C], 1; ret (45 callers)"
+00418238,field34_set_418238,func,confirmed,"mov [eax+0x34], edx; ret (47 callers)"
 0041D750,fx_flares_draw,func,confirmed,"Draw active flare pool entries as billboard sprite packets via 0x4D4E18 with post-write size growth, random or sequential frame advance and flag2; reimplemented src/hook/mission.c"
 0041E59C,proj_linear_step,func,confirmed,"EAX proj, stack0 dt_sec, stack1 gravity (ret 8): snapshots pos to prev (+0x0C..+0x14), applies optional gravity (u8[m+0x14]!=0) to vz, and integrates pos += trunc(v*dt_sec); reimplemented src/hook/mission.c"
 0041EF00,input_tree_init,func,confirmed,"Register the 320-byte sequence table with 0x41EFD4 and initialize flags at 0x647418 and 0x64750C; reimplemented src/hook/mission.c"
@@ -90,6 +101,8 @@ address,name,kind,confidence,comment
 00431F88,particles_step,func,confirmed,"Step 100 particle slots at 0x6488F8 (stride 0x30): advance frame/scale, ramp/clear nuke via 0x4E723C/0x4E71CC, handle loops/expiry, and step velocity by (vel*dt)/2; reimplemented src/hook/mission.c"
 004320C0,particles_draw,func,confirmed,"Draw active particle pool slots as billboard or beam sprite packets via 0x4D4E18; preserves parent-offset x-to-xyz quirk; reimplemented src/hook/mission.c"
 00432704,dispatch_object_frame,func,confirmed,"Slot 7 at 525D7C, set object+160, select by wrapped angle, update frame and issue sound id 6Bh on selected transitions; reimplemented src/hook/mission.c"
+00432C2C,field184_get_432c2c,func,confirmed,"mov eax, [eax+0x184]; ret (57 callers)"
+00432C34,field188_get_432c34,func,confirmed,"mov eax, [eax+0x188]; ret (53 callers)"
 004334B0,formation_offset_local,func,confirmed,"EAX formation_type (0..7 via table 0x433490), EDX rank, EBX spacing, ECX out_xyz[3]: returns local formation offset (zero for rank==0 or default; geometric for 0..5; 9-pair DGROUP tables 0x527B80/0x527BC8 for 6/7); reimplemented src/hook/mission.c"
 004335E4,formation_offset_world,func,confirmed,"EAX form_i8, EDX rank, EBX spacing, ECX out_xyz[3], stack0 mat[9] (ret 4): computes local offset via formation_offset_local (0x4334B0) and transforms by mat via mat3_mul_vec_t (0x4C6684) into out_xyz; reimplemented src/hook/mission.c"
 00433698,burn_slot_step,func,confirmed,"EAX slot (0x64A60C stride 0x20), stack0 dt (ret 4): decrements f32[+0x14] TTL, deactivates below 1.0f (0x3F800000), updates vis+8=3, and spawns 2 kind-7 particles via 0x431EC8 when i8[+0x10]==0 and +0x0C>=16; reimplemented src/hook/mission.c"
@@ -148,6 +161,7 @@ address,name,kind,confidence,comment
 0043E598,hud_marker_init,func,confirmed,"EAX marker: zeroes +0x2/+0x4/+0x8/+0xC/+0x10/+0x14/+0x72 and NUL-terminates +0x18, returning marker; reimplemented src/hook/mission.c"
 0043E644,hud_line_draw_clipped,func,confirmed,"EAX type-0x40 line packet: clips endpoints against view_dimensions (x in [0,vw], y in [1,vh-1]) and submits via packet_draw when inside; reimplemented src/hook/mission.c"
 0043E6D0,hud_blip_shape_draw,func,confirmed,"EAX shape (1..8), EDX x, EBX y, ECX r, stack g/b/size/mask (ret 0x10): jitters size/x/y via 3x rand() and draws 4 clipped type-0x40 segments via hud_line_draw_clipped; reimplemented src/hook/mission.c"
+0043EB60,vec3_copy_checked,func,confirmed,"EAX dst, EDX src: copies 3 dwords (12 bytes) when both pointers are non-NULL (55 callers)"
 0043EBE4,hud_compass_marker_push,func,confirmed,"EAX compass, EDX marker: appends up to 20 slots at +0x14 stride 0x74 tracking farthest non-2/3 (+0x934) and nearest kind-3 (+0x936), or replaces farthest slot and rescans all 20 when full; reimplemented src/hook/mission.c"
 0043EE14,hud_target_brackets_draw,func,confirmed,"EAX target-brackets object (vt 0x5259D8+0xC): projects +0x926 entries into view 0 (mutating view_words[3]-=10), ticks lock-on blinker via timeGetTime, draws kind 2/3 diamonds via hud_blip_shape_draw, and zeroes counters; reimplemented src/hook/mission.c"
 0043F438,hud_unit_names_draw,func,confirmed,"EAX unit-names object (vt 0x5259C8+0xC): projects +0x924 entries (mutating entry +0x20+=0x80 and view_words inset +30/+20/-60/-40), selects team/FFA color, copies name into +0x928 label, and calls hud_centered_label_draw; reimplemented src/hook/mission.c"
@@ -165,6 +179,10 @@ address,name,kind,confidence,comment
 004424E0,hud_finish_inner,func,confirmed,"EAX hud: draws HUD panel bitmaps (D3D before, SW after), gated unit names, target brackets, damage icon, 5 bars, panel bg, gated radar, and 6 weapon icons when hud[1]==1, or minimal set when minimized; reimplemented src/hook/mission.c"
 00442644,hud_overlay_draw,func,confirmed,"When hud[1]==1 invoke 5 sub-panel vtable +0xC draws (+0x16E4, stride 0x40), stamp 12 status dwords to 4, call 0x43DABC(hud+0x20A8) and stamp +0x22A4 to 4; reimplemented src/hook/mission.c"
 0044425C,startup_callback_44425c,func,confirmed,EAX code and wrapping code-1 in EDX: signed EDX < 1F4h -> 452100(code); EDX < 3E8h -> 474640(code-1F5h); else nothing; the callback mission_start stores through set_startup_callback; reimplemented src/hook/mission.c
+00447C04,actor_get_field180,func,confirmed,"mov eax, [eax+0x180]; ret (50 callers)"
+00447C0C,actor_get_field184,func,confirmed,"mov eax, [eax+0x184]; ret (28 callers)"
+00447C14,actor_get_field188,func,confirmed,"mov eax, [eax+0x188]; ret (157 callers)"
+00447C1C,actor_get_field18c,func,confirmed,"mov eax, [eax+0x18C]; ret (196 callers)"
 00448730,dispatch_object_track,func,confirmed,"Slot 7 virtual method including 525AA4, advance [object+188]+174 through 416BBC; reimplemented src/hook/mission.c"
 00448C10,fx_beams_draw,func,confirmed,"Draw active beam pool entries as textured rotated-UV or untextured RGB mode-2 sprite packets via 0x4D4E18 and advance animation frame; reimplemented src/hook/mission.c"
 004493E0,listbox_layout,func,confirmed,"Refresh visible item bounds and scroll range, return end of pointer walk or count minus one; reimplemented src/hook/spt.c"
@@ -186,6 +204,7 @@ address,name,kind,confidence,comment
 0044AB5C,listbox_colour_k9,func,confirmed,colour packer (EDX/EBX/ECX bytes) -> dword at record+14258h; reimplemented src/hook/spt.c
 0044AB80,listbox_set_gated,func,confirmed,"EAX record, EDX value: stores at +14260h only for values 1 and 2 (TEXT_MODE helper); reimplemented src/hook/spt.c"
 0044AB94,listbox_add_item,func,confirmed,"EAX record, EDX text -> insert index or -1: clears current item's +204h flag, at count 96h runs 4491E8/4493E0, takes first item (of 150, stride 220h from +108h) whose +204h is -1 into the +13FC8 ptr table, assigns the text via [14106DC], marks the new tail's +204h 3 (on the first add that is the item itself), runs 4493E0 and 44B70C(count-1); reimplemented src/hook/spt.c"
+0044B1F4,listbox_get_count,func,confirmed,"mov eax, [eax+0xDC]; ret - item count getter on listbox/container (99 callers)"
 0044B654,listbox_reset,func,confirmed,"Reset 150 items through the text callback and clear links, return record; reimplemented src/hook/spt.c"
 0044B70C,listbox_select,func,confirmed,"Select EDX item, clear old highlights, scroll into view and update thumb, EAX result and EDX residue; reimplemented src/hook/spt.c"
 0044B844,listbox_previous,func,confirmed,"Scan backwards from selection over state 4 with wrap, clear on full cycle; reimplemented src/hook/spt.c"
@@ -216,6 +235,8 @@ address,name,kind,confidence,comment
 00451760,homing_slot_free,func,confirmed,"EAX proj: clears active byte and visual ptr (+0x04) of homing mover at *(proj+0x28); reimplemented src/hook/mission.c"
 00451770,homing_steer_angles,func,confirmed,"EAX slot, stack0 dt (ret 4): computes target yaw and octilinear pitch via atan2_fixed (0x4C52BC), folds pitch inside (0x400,0xC00), approaches yaw/pitch by rate*dt with rand wobble, and wraps [0,0x1000); reimplemented src/hook/mission.c"
 00451A80,homing_mover_tick,func,confirmed,"EAX pool (0xF87E0C stride 0x3C), EDX count, EBX grav: steps homing movers with drop/gravity, homing_steer_angles (0x451770), angles_to_matrix (0x4C5DB0), speed ramp, mat3_mul_vec_t (0x4C6684), and optional 0x43883C tether; reimplemented src/hook/mission.c"
+00451FC8,noop_ret_451fc8,func,confirmed,bare 1-byte ret stub (138 callers)
+00451FCC,actor_state_zero_451fcc,func,confirmed,EAX obj: zeroes dwords +4/+8/+0xC/+0x10/+0x1C and words +0x14/+0x16/+0x18 (201 callers)
 00452100,dispatch_object,func,confirmed,"Table 452070 and objects [71B874+4*index], route by unsigned type word at +148; reimplemented src/hook/mission.c"
 00452244,unit_stats_init_by_type,func,confirmed,"EAX live_unit_slot, EDX unit_type_id: writes HP (+0x20/+0x22), armor (+0xC8), and class/dispatch code (+0x148) words on [0x71B878+slot*4] across all 36 unit type IDs (0x64..0x13C4), leaving unknown IDs untouched; reimplemented src/hook/mission.c"
 00453408,live_object_release,func,confirmed,"Walk live object slots at 0x71B878 up to [0x71BC60], call vtable[0](obj, 2) and clear each slot, preserve EAX when count <= 0; reimplemented src/hook/mission.c"
@@ -310,6 +331,7 @@ address,name,kind,confidence,comment
 0047ADFC,display_select_test_ne_47adfc,func,confirmed,setne twin of display_select_test_47ade8; reimplemented src/hook/mission.c
 0047AE10,obj_47ae10,func,confirmed,"mov eax,0x768580; ret - constant object getter like display_obj_47adc0; reimplemented src/hook/mission.c"
 0047AE18,obj_47ae18,func,confirmed,"mov eax,0x950A00; ret - constant object getter; reimplemented src/hook/mission.c"
+0047D2A4,field4_get_47d2a4,func,confirmed,"mov eax, [eax+4]; ret (126 callers)"
 004824B0,actor_bind_node,func,confirmed,"EAX actor, EDX node: sets byte [actor+0x08]=1 and dword [actor+0x04]=node; reimplemented src/hook/mission.c"
 004824F8,actor_set_pos,func,confirmed,"EAX actor, EDX pos[3]: copies 3 int32 coordinates into actor+0x24..0x2C; reimplemented src/hook/mission.c"
 0048250C,actor_set_angles,func,confirmed,"EAX actor, EDX ang[3]: copies 3 int16 angles into actor+0x30..0x34; reimplemented src/hook/mission.c"
@@ -396,6 +418,9 @@ address,name,kind,confidence,comment
 00490B34,control_ctor,func,confirmed,"EAX SPT control record -> EAX: field initializer (-1/0xFFFF/0x1414 heads, zero groups, +0xC4=1, +0xA8=-1, class pointer 0x526FB0 at +0xD8, copies +0x90/+0xA0/+0xC into +0x8C/+0x94-0x9C/+8-0x14); reimplemented src/hook/spt.c, shadow-checked live in the shell"
 00490C24,control_dirty,func,confirmed,"EAX record -> 1 when byte +4 != dword +0xA8, +0xBC!=+0xAC, +0xC4!=+0xB0, +0xC8!=+0xB4 or +0xB8 nonzero; reimplemented src/hook/spt.c, shadow-checked live"
 00490C7C,control_sync,func,confirmed,"EAX record: +0xB8=0, +0xA8=byte+4, +0xAC=[BC], +0xB0=[C4], +0xB4=[C8]; reimplemented src/hook/spt.c"
+00490CBC,control_set_dirty_490cbc,func,confirmed,"mov byte [eax+4], dl; ret (57 callers)"
+00490D24,control_hide_490d24,func,confirmed,"EAX control: sets [eax+0xC8]=0, byte[eax+4]=0, [eax+0xC4]=1; ret (276 callers)"
+00490D40,control_show_490d40,func,confirmed,"EAX control: sets [eax+0xC0]=0, [eax+0xC4]=0, [eax+0xC8]=1, byte[eax+4]=1, [eax+0xBC]=0; ret (432 callers)"
 00490DB0,control_rect,func,confirmed,"Write four XY corners at +38 starting at top left then bottom left, set +88 to 1 and +30 to 4, stacked height; reimplemented src/hook/mission.c"
 00491618,label_ctor,func,confirmed,"EAX record -> EAX: control_ctor, then zeroes +0x10F4..+0x1118, class pointer 0x526F7C, byte +0xDC=0, colour constants at +0x10DC.. (0xFFFFFF/0xCE/0xFFFF/0x3F3F3F/0xFF00), +0x1114=+0x1118; reimplemented src/hook/spt.c"
 00491818,label_set_text,func,confirmed,"EAX label, EDX text: copies text to +0xDC (NULL goes straight to the final display call), measures each tilde-separated line on the DC from 4EFA68 (SelectObject 4918C6, GetTextExtentPoint32A 491954) and grows (never shrinks) the control to max line width / lineCount*15+base; reimplemented src/hook/spt.c"
@@ -429,6 +454,8 @@ address,name,kind,confidence,comment
 00498E8C,spt_pic_table_add,func,confirmed,"EDX name: spt_load_picture(dir 0x52372A, name, &table[count]) into the picture table at 0xF850B8 counted at 0xF850B4 (ECX 0), then count++; reimplemented src/hook/spt.c"
 00498EB4,spt_parse_file,func,confirmed,"EAX Screen* EDX path -> EAX 1/0: fopen ""r"" (0x52372C) then search dirs 0xFA2B6C/70 via path_join 0x12C (mode 0x52372E); token loop over keyword table 0x52A040 (id byte + 0x50 name x87) - DB->screen+48, TEXTURE_FILE ignored, IMAGE_FILE=pic_table_add, BACKGROUND probes [14106D4] then assigns [14106DC] into bg rec screen+3B8 (+8/+6C/+D4), CONTROLS comma bits keyboard1 pad1 2 pad2 4 mouse8 joystick10 eyepoint20 -> +3B4; controls alloc+ctor+head int+body, appended screen+150 count +14C cap 78h (label/button/toggle/textbox/scrollbar/slider/textdisplay/movie/object3d bodies inlined, listbox/listview/animation/container call bodies, H/VSCROLLBAR append-only, id 13h (no keyword) calls 49858C object19 variant); transrot/moveto/playmovie/runanimation small records (class +0Ch 526F44->final) find target by head id, append screen+334 count +330 cap 20h; ENDSCRIPT ends; bg finalize (vfunc +8/+0 release, load_picture reload) + fclose 4CF7E5; reimplemented src/hook/spt.c"
 0049BA44,shell_screen_load,func,confirmed,"EAX Screen* EDX path EBX handler -> EAX 1/0: stamps display_obj_47adc0 result +0/+4, -1000 +30/+34, 640/480 +40/+44, counts +14C/+330=0, +20=3Ch, +24/+490=-1; resets pic count F850B4 and [F8524C]; setup cluster by VA 4E7B2C(EDX 7F02) 4E08D4 4CC9E0 4E1444(EAX 0 + 6 stack words 0/0/1.0/1.0/46/23 ret 18h) 4E13A0(ECX FF) 4EDD6C idx 0-2 (EBX/ECX/stack FF ret 4) 4EDC6C idx 0-2 (EBX C8 ECX 1E) 4EDDE4 (20h x3); spt_parse_file; on success handler -> +494 and byte +498=0; reimplemented src/hook/spt.c"
+0049BBE0,shell_screen_destroy,func,confirmed,"EAX screen: iterates [eax+0x14C] controls in [eax+0x150] invoking deleting destructor vtable[0](edx=2), frees resources and resets input (59 callers)"
+0049C0DC,shell_screen_find_control,func,confirmed,"EAX screen, EDX control_id: linear scan of [eax+0x14C] control pointers at [eax+0x150] matching *ctrl==EDX, returns control* or NULL (1030 callers)"
 0049DE00,world_switch_set_state,func,confirmed,"Map 8 uint16 switch IDs to node pointers at 0xF8528C..0xF852A8 and tail-jump anim_node_set_frame (0x4DF1CC); reimplemented src/hook/mission.c"
 0049DF20,vec3_look_angles,func,confirmed,"Compute (pitch, 0, yaw) i16 look angles from->to using vec3_distance and atan2_fixed; reimplemented src/hook/mission.c"
 0049E128,dispatch_actor,func,confirmed,"Types 20 through 27, five selectors then conditional motion transition and apply at +364; reimplemented src/hook/mission.c"
@@ -518,6 +545,7 @@ address,name,kind,confidence,comment
 004C2DFF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C3B70,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C4AED,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C4F4C,ui_sound_click_4c4f4c,func,confirmed,"EAX id: calls sound_sweep, stores EAX to [0xFA265C], calls sound_play(0) and sound_sweep (161 callers)"
 004C5140,vec3_normalize_q12,func,confirmed,"EAX in_vec3, EDX out_vec3: normalizes integer vec3 to Q12 (0xFFF) using restoring integer square root with zero-length clamp to 1; reimplemented src/hook/mission.c"
 004C51C4,sin_4c51c4,func,confirmed,"EAX angle (4096 per turn) -> sine in 4.12 fixed point from the quarter-wave table at 0x1329B18, sine-only sibling of sin_cos with raw quadrant folds (a negative full turn normalizes to 0x1000 and reads the dword before the table, negated); reimplemented src/hook/angles.c (ow_sin_4c51c4)"
 004C5230,cos_4c5230,func,confirmed,"EAX angle -> 4.12 fixed-point cosine from sintab 0x1329B18 using exact quadrant folds (including raw table[0x400] at -4096); reimplemented src/hook/angles.c"
@@ -618,6 +646,9 @@ address,name,kind,confidence,comment
 004CDC84,input_state_4cdc84,func,confirmed,"EAX binding, EDX source -> AL: source 0 recomputes (binding 7: OR of 4F3BB0/4E6354/4F37F0 chained EAX; else OR of 4F380C/4F3C7C/4E6960 on the byte-extended binding, cached at FA273C[binding*8]); sources 1..7 read cached byte FA273C[binding*8+source]; else 0; upper EAX is helper residue; reimplemented src/hook/mission.c"
 004CDCF8,input_action_read,func,confirmed,"EAX act, EDX slot, EBX dev: slot 0 dispatches act==7 to 0x505A1C else reads dev 1/2/4 binding (0x4F380C/0x4F3C7C/0x4E6960) and ORs into 0xFA273C[act*8]; slots 1..7 return history byte; reimplemented src/hook/mission.c"
 004CDD80,input_poll,func,confirmed,"mode-gated reset and three input stages, scan 0x29 toggles [0xFA2B54] then clears raw key; reimplemented src/hook/mission.c"
+004CDDF4,crt_ifstream_ctor_default,func,likely,Watcom C++ iostream: ifstream default constructor calling ios/fstreambase init (0x505A64/0x505A6C/0x505ACC)
+004CDE64,crt_ofstream_dtor,func,likely,Watcom C++ iostream: stream destructor (bit-4 array-delete path via 0x4D91F8/0x4D9218; called by motion_read_bvh)
+004CDEEC,crt_ifstream_dtor,func,likely,Watcom C++ iostream: ifstream destructor (bit-4 array-delete path via 0x4D91F8/0x4D9218; called by motion_read_bvh)
 004CDF84,float_round,func,confirmed,Watcom x87 helper: sets the control-word RC field to chop and frndints - the game's ROUND() actually truncates toward zero; every interpolation in the renderer and motion code uses it
 004CDFEC,fgetc,func,likely,Watcom _fgetc fast path (FILE* in EAX; \r and 0x1A take the fill path at 0x505CAC); the .SPT parsers also peek commas with it directly
 004CE02C,ungetc,func,likely,Watcom ungetc (calls 0x505E25); spt_read_token pushes back each token's terminator with it
@@ -627,6 +658,8 @@ address,name,kind,confidence,comment
 004CE080,ff_close_shell_archive,func,confirmed,"ff_close on g_shellArchive, g_ffCurrent=0, g_ffCurrentFlag=1; reimplemented src/hook/ff.c"
 004CE0A4,path_split_dir_name,func,confirmed,"EAX=path, EDX=dir-out (or NULL), EBX=name-out (or NULL): splits at the last backslash (strrchr via USER32 CharPrevA walk); file_open uses it to get the archive entry name; reimplemented src/hook/world.c"
 004CE158,file_open,func,confirmed,"EAX=path, EDX=size-out, EBX=prompt-on-missing, ECX=allow type-5 search dirs, stack=insert-disc flag (ret 4): ff_open_entry in g_ffCurrent under the basename first (sets g_ffCurrentFlag=1, size=slot size; miss clears the flag), else CreateFileA (GENERIC_READ, no share, RANDOM_ACCESS|NORMAL) direct then through g_searchPaths joins (type at 0xFA2BD4[i]==5 skipped when ECX is 0); on total failure with EBX set it retries after ui prompts (0x5023B0: 0x13 twice then 0x14/0x15 by the stack word until answer 2); failure is silent -1 with size 0 when the stack word is 0, else runs 0x4D9980 and still stores GetFileSize(handle); a 1-arg wrapper sits at 0x4CE358; reimplemented src/hook/world.c"
+004CE4D8,file_read,func,confirmed,"EAX handle, EDX dst, EBX size: dispatches to ff_read (0x4CD760) when shell archive [0xFA347C]/[0xFA3480]==1 is active, else KERNEL32!ReadFile (15 callers)"
+004CE640,file_close,func,confirmed,"EAX handle: dispatches to ff_close_entry (0x4CD6CC) when shell archive [0xFA347C]/[0xFA3480]==1 is active, else KERNEL32!CloseHandle (8 callers)"
 004CE674,file_size,func,confirmed,Query file size by opening via 0x4CE158 and closing via 0x4CD6CC when g_ffCurrent active (0xFA347C/0xFA3480) or CloseHandle otherwise; reimplemented src/hook/ff.c
 004CE6C8,file_read_into,func,confirmed,"EAX=buffer, EDX=path, EBX/ECX/stack flag words forwarded to file_open (ret 4): reads the whole file via ff_read when g_ffCurrent is set and g_ffCurrentFlag==1 else ReadFile, closes the same way (both re-checked), returns bytes read or 0; reimplemented src/hook/world.c"
 004CE804,drive_is_cdrom,func,confirmed,"EAX=drive letter; wsprintfA %c:\\ then GetDriveTypeA == 5 (DRIVE_CDROM) via sete+and 0xFF, returns 0/1; reimplemented src/hook/cd_find.c"
@@ -638,9 +671,23 @@ address,name,kind,confidence,comment
 004CEC78,cd_detect_discs,func,confirmed,"-> EAX bits: find(OUTWARS_CD1 @5247E7) >= 'A' sets bit0, find(OUTWARS_CD2 @5247F3) >= 'A' sets bit1 (calls cd_find_drive_by_label); reimplemented src/hook/cd_find.c"
 004CECA8,cd_get_drive,func,confirmed,"EAX disc (0 either) -> letter or -1: disc 0 finds OUTWARS_CD1 @5247FF then OUTWARS_CD2 @52480B; nonzero sprintf(out, OUTWARS_CD%i @524817, disc) via [14106FC] into 20h frame then find; reimplemented src/hook/cd_find.c"
 004CECEC,cd_require_disc,func,confirmed,"EAX disc EDX flag -> letter or -1: search (disc 0: formatted CD1 then CD2; nonzero: formatted disc - the disc==1 direct-label branches at CED45/CEE3A are dead, second jne reuses disc==0 flags), on miss prompts ui_message_box_res 5023B0 (plain 19h disc0 / 16h+disc for misses 1-2, then cancel-capable 1Ah/1Bh resp 17h/18h by flag, answer 2 cancels) and re-searches; flag set + still missing calls insert_disc_4d9980; reimplemented src/hook/cd_find.c"
+004CEE94,crt_ifstream_ctor,func,likely,Watcom C++ iostream: ifstream constructor opening path via fstreambase (0x5061D4; called by motion_read_bvh)
 004CEEFB,strrchr,func,confirmed,"Watcom C library: eax=string, dl=char; last match including the terminating NUL, else NULL; reimplemented src/hook/crt.c"
 004CEF20,strcmp,func,confirmed,"Watcom C library (dword-at-a-time zero-byte scan): eax/EDX strings, returns exactly -1/0/1 by first differing unsigned byte; reimplemented src/hook/crt.c"
+004CEFC4,crt_istream_extract_double,func,likely,Watcom C++ iostream: istream::operator>>(double&) using 0x200-byte stack buffer (called by motion_read_bvh)
+004CF030,crt_istream_extract_str,func,likely,Watcom C++ iostream: istream::operator>>(char*) skipping ctype whitespace [0x5273FC] (called by motion_read_bvh)
+004CF124,crt_istream_extract_int,func,likely,Watcom C++ iostream: istream::operator>>(int&) via 0x506688 (called by motion_read_bvh)
+004CF180,crt_operator_new_array,func,confirmed,Watcom C++ runtime: jmp operator_new (0x4D91AC) (6 callers)
+004CF188,crt_istream_tellg,func,confirmed,Watcom C++ iostream: istream::tellg() (48/48B exact match to Open Watcom plib3r.lib:isttellg.cpp)
+004CF1B8,crt_istream_seekg,func,likely,Watcom C++ iostream: istream::seekg helper forwarding to 0x506814 (called by motion_read_bvh)
+004CF1E0,crt_ifstream_ctor_plain,func,likely,Watcom C++ iostream: stream constructor calling 0x505A64/0x505ACC/0x506904 (called by motion_read_bvh)
+004CF240,crt_istream_getline,func,likely,Watcom C++ iostream: istream line reader calling 0x506974/0x5069FC (called by motion_read_bvh)
+004CF2C8,crt_ifstream_close,func,likely,Watcom C++ iostream: ifstream::close helper calling 0x506A60 (called by motion_read_bvh)
+004CF2FC,crt_ifstream_open,func,likely,Watcom C++ iostream: ifstream::open helper calling 0x506A9C/0x506B30 (called by motion_read_bvh)
 004CF513,fopen,func,likely,Watcom C library
+004CF5FF,crt_fwrite,func,confirmed,Watcom CRT stdio: fwrite with stream lock [0x52DBB0]/[0x52DBB4] and POSIX write 0x506F0F (18 callers)
+004CF7E5,crt_fclose,func,confirmed,Watcom CRT stdio: fclose walking open stream list [0x13FB2B4] under lock [0x52DBC0] (5 callers)
+004CF839,crt_hex_digit,func,confirmed,Watcom CRT: converts 0..35 digit to ASCII '0'..'9'/'a'..'z' (3 callers)
 004D03CC,sound_device_state,func,confirmed,"Read the full device state dword at 0x1285598; reimplemented src/hook/dinput_proxy.c"
 004D03D4,sound_activate,func,confirmed,"Call QSWaveMixActivate(session, 1) with shared QMIXER error reporting, store 1 at 0x1285598, preserve EAX if disabled or sessionless; reimplemented src/hook/mission.c"
 004D0488,sound_deactivate,func,confirmed,"Call QSWaveMixActivate(session, 0) with shared QMIXER error reporting, store 0 at 0x1285598, preserve EAX if disabled or sessionless; reimplemented src/hook/mission.c"
@@ -665,6 +712,8 @@ address,name,kind,confidence,comment
 004D32E0,snd_play_4d32e0,func,confirmed,"EAX snd obj, EDX id -> EAX residue (obj on the gates, scan index on a waveless match, found*8 on an empty found pair, else the final error-block value): first 0x12855B8 pair matching the id decides (waveless match returns at once; no match leaves found at its initial 0), QSWaveMixSetVolume(session, [0xFA38C4] channel, 0, [0x13FAFDC]/2), then QSWaveMixPlayEx(session, channel, 0, wave, 0, params) with the zeroed 0x24-byte params {+0=0x24, +0xC=snd_free_callback_4d2ff8, +0x10=found}; error-0xB reports after each QMIXER call; both callers in sound_play_named; reimplemented src/hook/mission.c"
 004D34F0,snd_stop_4d34f0,func,confirmed,"QSWaveMixSetVolume(session, channel, 0, 0) then QSWaveMixFlushChannel(session, channel, 0), gated on byte [0x1285594]==0 and a QMIXER session, each with the error-0xB report; 5 callers in FUN_0046e974, return value unused; reimplemented src/hook/mission.c"
 004D363C,qmix_open_wave_search,func,confirmed,__stdcall (ret 0x14): search non-type-5 directories at 0xFA2B6C..0xFA2BD4 via 0x4CEC10 and QSWaveMixOpenWave (IAT 0x1410944) when audio active; reimplemented src/hook/mission.c
+004D36F4,crt_vec_ctor,func,confirmed,Watcom C++ runtime: __ARR array constructor loop with EH unwind registration 0x50738D (12 callers)
+004D373C,crt_vec_dtor,func,confirmed,Watcom C++ runtime: __ARD array destructor loop with EH unwind 0x507584 (17 callers)
 004D3BE8,tpc_load,func,confirmed,"EAX .tpc data, EDX 0 to clear the table first (free_tracked_allocs + memset used entries + zero counters, before the magic check); checks TCPM and version 0x43 (-1 otherwise), fills g_textures from g_textureNextSlot with no bounds/TIM-id check, resolves palette sharing (+0x18 conversion flag moves sharer->owner), converts own palettes unless Direct3D (convert_palette_alloc or in-place 565 shift, pixel mode 9); returns the file's first slot, or its timestamp when EDX is 0; reimplemented src/hook/tpc.c"
 004D3F64,textures_clear,func,confirmed,"if d3d_is_enabled (0x4E729C) is false, free_tracked_allocs (0x4FEE5C); zeroes the 0x6000-byte texture slot table at 0x12888F8 and dwords at +0x6000/+0x600C; reimplemented src/hook/render.c"
 004D3F98,texture_bind,func,confirmed,"EAX texture index: 0 unless slot dword [0x12888F8+index*48] and a key match among the 512 24-byte loaded entries at 0x128E908, then calls 0x507C34 (EAX 0x12858F8+index*24, EDX index, EBX entry+0xC, ECX entry+0x10) and returns its result; no direct callers found; reimplemented src/hook/render.c"
@@ -693,6 +742,10 @@ address,name,kind,confidence,comment
 004D85C0,poly_backface_cull,func,confirmed,"Evaluate 2D screen-space signed area of the first three vertices of *[0x52D1B4] and return 1 iff strictly positive; reimplemented src/hook/render.c"
 004D9084,colour_lerp,func,confirmed,"__stdcall (ret 0x14) float a,b,c + two 0xRRGGBB dwords: t=(a-b)/(c-b), each channel fistp(c1+(c2-c1)*t) round-to-nearest-even packed &0xFF; reimplemented src/hook/render.c, shadow-checked live"
 004D91AC,operator_new,func,likely,Watcom C++ operator new (EAX=size): malloc with the new-handler loop; allocates every shell control and action
+004D91F8,crt_vec_delete_prep,func,confirmed,Watcom C++ runtime: operator delete[] helper reading count at [eax-4] and calling crt_vec_dtor 0x4D373C (77 callers)
+004D9218,crt_operator_delete_array,func,confirmed,Watcom C++ runtime: operator delete[] thunk (jmp 0x4D9220; 82 callers)
+004D9220,crt_operator_delete,func,confirmed,"Watcom C++ runtime: test eax,eax; jne free (0x4F4BAF); ret (116 callers)"
+004D9229,crt_pure_virtual,func,confirmed,Watcom C++ runtime: __wcpp_4_pure_error__ printing 'pure virtual function called!' via 0x5057C8
 004D9270,input_tree_build,func,confirmed,"Append 0x204-byte nodes in 0x1291E94 for the sequence reader and register its action callback; reimplemented src/hook/mission.c"
 004D939C,input_sequence,func,confirmed,"advance scan sequence at 0x12B20AC or retry from root, timed terminal calls through 0x12B2094; reimplemented src/hook/mission.c"
 004D94B0,display_change,func,confirmed,"Set mode 0..2, presentation flag and cursor visibility, flipping to GDI in mode zero; reimplemented src/hook/render.c"
@@ -715,6 +768,7 @@ address,name,kind,confidence,comment
 004DB2D8,session_exchange,func,confirmed,"Exchange session field +2978 with incoming EDX, old dword in EAX and EDX; reimplemented src/hook/mission.c"
 004DB2EC,net_field14_4db2ec,func,confirmed,"mov eax,[eax+0x14]; ret - tail target of net_game_active; 4-byte body, mapped only"
 004DB2F0,net_field8_4db2f0,func,confirmed,"mov eax,[eax+8]; ret - tail target of net_field8_4555d0; 4-byte body, mapped only"
+004DC328,net_send_event_packet,func,confirmed,"EAX net, DL subtype, EBX/ECX/stack0/stack1 payload dwords (ret 8): packs 0x20-byte type-0x11 packet and calls 0x4DC1B0 (77 callers)"
 004DCAA0,input_read_keys,func,confirmed,"read 256 immediate keys into 0x12B242C and update modifiers, reacquire on 0x8007001E or 0x8007000C; reimplemented src/hook/mission.c"
 004DCBEC,input_read_events,func,confirmed,"drain 16-byte records into 0x12B252C and 256-byte ring at 0x12B272C, queue all presses and Shift releases; reimplemented src/hook/mission.c"
 004DCF1C,input_merge_keys,func,confirmed,"refresh by mode then copy 256 bytes to 0x12B262C, mode 3 refreshes both but copies bank 0; reimplemented src/hook/mission.c"
@@ -777,6 +831,8 @@ address,name,kind,confidence,comment
 004E427C,sky_geometry_draw,func,confirmed,"Walk 4 sky-geometry slots at 0x12D7784, compose camera-relative transforms, build and 5-plane clip sky polygons, cull via 0x4D85C0 and submit to software (0x4D5E70+0x4D638C) or D3D (0x4D7950); reimplemented src/hook/render.c"
 004E4B08,shatter_spawn,func,confirmed,"Allocate 1 of 4 shatter slots at 0x12D7784 (stride 0x2B0), seed 8 random fragment velocities, collect tris via 0x4DF6CC and set identity matrix; reimplemented src/hook/mission.c"
 004E5960,shatter_record_parts,func,confirmed,"Record up to 16 shatter parts into [0x12D8244]+0x170 transforming offsets by mats[idx*0x30] via mat3_mul_vec (0x4C6610); reimplemented src/hook/mission.c"
+004E5A64,joystick_get_caps_5094,func,confirmed,calls joystick_caps (0x502C30) on 0x12D83B0 and returns dword [eax+0x5094] (16 callers)
+004E5B80,key_flag_set_4e5b80,func,confirmed,"and eax, 0xFF; mov [eax+0x12D8248], dl; ret (69 callers)"
 004E5D08,input_clear_50,func,confirmed,"clear 50 bytes at 0x12D8348 and return destination; reimplemented src/hook/dinput_proxy.c"
 004E6354,binding_first_joystick,func,confirmed,"source 4 gate, first match per button group overrides cardinal POV and earlier matches; reimplemented src/hook/mission.c"
 004E6960,binding_joystick,func,confirmed,"map joystick binding at 0x12D8248, sample 0x12D8348 and clear in nonzero mode; reimplemented src/hook/mission.c"
@@ -834,6 +890,9 @@ address,name,kind,confidence,comment
 004ED820,text_measure_4ed820,func,confirmed,"EAX unused style, EDX text, EBX *out_w, ECX *out_h: acquires/releases backbuffer DC (0x1353B38) twice via 0x4EFA68/0x4EFA7C around GetTextExtentPoint32A to store cx and cy; reimplemented src/hook/mission.c"
 004ED8B4,text_set_fg_rgb,func,confirmed,"EAX style, EDX r, EBX g, ECX b -> EAX: stores foreground RGB dwords at +0/+4/+8; reimplemented src/hook/mission.c"
 004ED8C0,text_set_bg_rgb,func,confirmed,"EAX style, EDX r, EBX g, ECX b -> EAX: stores background RGB dwords at +0xC/+0x10/+0x14; reimplemented src/hook/mission.c"
+004EDAB4,crt_dtor_chain_run,func,confirmed,Watcom C++ runtime: walks global static-destructor chain [0x52DBFC] at shutdown
+004EDB2B,crt_dtor_chain_register,func,confirmed,Watcom C++ runtime: prepends static-destructor node EAX onto [0x52DBFC] (13 callers)
+004EE377,crt_sprintf_putc,func,confirmed,Watcom CRT stdio: character-output callback passed in ECX by sprintf (0x4EE38A)
 004EE38A,sprintf,func,likely,"Watcom C library (cdecl, 210 callers)"
 004EE4AC,ddraw_init,func,confirmed,"EAX display device (0x1353B38), EDX software selector: first-run window/DC block (HWND from 0x50150C into +0x54, client rect to +0x78, bpp caps to +0x88, DirectDrawEnumerateA callback 0x4F2DFC), 0x887600DE when [0x135402C]==0, config reads (DirectDraw GUID + Renderer into +0x50 via 0x4F7620/0x4F76A0/0x4F7870/0x4F7848/0x4F781C), software early-outs, re-init cleanup (d3d_release_device, releases, cached cooperative level 0x52D2C8, 0x4EEB28), HAL GUID copy to +0x34, [0x1355BB4] from (EDX==1 && renderer==1) else forced NULL GUID, DirectDrawCreate+QI IID_IDirectDraw2 (NULL-GUID retry; message boxes 0xE/0xF/4), mode reset + EnumDisplayModes (callback 0x4F0304) between cooperative 0x17/8, sort 0x509431, ddraw_get_caps, d3d_query and [0x1355BA4]=(guid used); reimplemented src/hook/render.c"
 004EEB28,display_release_surfaces,func,confirmed,"detach clipper then release independent target and primary, clear triple only on zero final EDX; reimplemented src/hook/render.c"
@@ -887,6 +946,8 @@ address,name,kind,confidence,comment
 004F3244,buckets_forward,func,confirmed,"Recheck mode, forward links leave last tail untouched; reimplemented src/hook/render.c"
 004F32C4,packet_draw,func,confirmed,"Mode dispatch for single packet with one lock pair in software; reimplemented src/hook/render.c"
 004F32EC,buckets_draw,func,confirmed,"Draw 4095 software lists until next head, or 4096 D3D lists in reverse; reimplemented src/hook/render.c"
+004F364B,crt_ultoa,func,confirmed,Watcom CRT: unsigned integer-to-ASCII conversion using ___Alphabet at 0x4F3626
+004F3695,crt_itoa,func,confirmed,Watcom CRT: signed integer-to-ASCII (base-10 sign check then crt_ultoa 0x4F364B; 57 callers)
 004F36FC,binding_key_code,func,confirmed,Return zero-extended key binding byte at 0x1355BC4 + (action & 0xFF)*2 + slot; reimplemented src/hook/mission.c
 004F37F0,binding_first_key,func,confirmed,"source 1 gate then first nonzero merged scan; reimplemented src/hook/mission.c"
 004F380C,binding_keyboard,func,confirmed,"OR both keyboard slots from 0x1355BC4 and clear selected raw keys in nonzero mode; reimplemented src/hook/mission.c"
@@ -899,6 +960,13 @@ address,name,kind,confidence,comment
 004F3CBC,input_pointer,func,confirmed,"signed X/Y magnitudes and three buttons at 0x1355EC9 after source 2 gate, timer at 0x1355ED0; reimplemented src/hook/mission.c"
 004F4AC0,malloc,func,guess,runtime allocator called by mission_alloc_buffer
 004F4BAF,free,func,guess,runtime free called by mission_free_buffer
+004F4C3D,crt_fread,func,confirmed,Watcom CRT stdio: fread with stream lock [0x52DBB0]/[0x52DBB4] and POSIX read 0x510553 (17 callers)
+004F4E3C,crt_fseek_buffered,func,likely,Watcom CRT stdio: in-buffer seek fast path called by crt_fseek (0x4F4E7E)
+004F4E7E,crt_fseek,func,confirmed,Watcom CRT stdio: fseek with stream lock [0x52DBB0] and POSIX lseek 0x5071BD (3 callers)
+004F4F72,crt_fcos,func,confirmed,Watcom x87 math: IF@COS (10/10B exact match to Open Watcom math387r.lib:trig87; 6 callers)
+004F4F7C,crt_fsin,func,confirmed,"Watcom x87 math: IF@SIN (fsin + range reduction 0x4F4F86, math387r.lib:trig87; 6 callers)"
+004F4F86,crt_trig_reduce,func,confirmed,Watcom x87 math: fnstsw C2-bit range reduction helper for fcos/fsin (math387r.lib:trig87)
+004F4FC9,crt_ftan,func,confirmed,Watcom x87 math: IF@TAN (21/21B exact match to Open Watcom math387r.lib:trig87; 5 callers)
 004F581C,net_player_reset_4f581c,func,confirmed,"EAX player record: zeroes all eight claim dwords at +0x28..+0x44, sets [+4]=1, returns player+0x20 as loop residue; called on [g_net+0x2C28] at host/join; reimplemented src/hook/mission.c"
 004F5844,net_player_claim_4f5844,func,confirmed,"EAX player: claims the first zero dword among the 8 at +0x28 (sets it 1) and returns its index, else -1; reimplemented src/hook/mission.c"
 004F587C,net_player_bump_4f587c,func,confirmed,EAX player: stores ([player+4]==1)+1 back to [player+4] and returns the old value; reimplemented src/hook/mission.c
@@ -957,7 +1025,15 @@ address,name,kind,confidence,comment
 004F7148,net_get_field70,func,confirmed,"mov eax,[eax+0x70]; ret; 4-byte body, mapped only"
 004F714C,net_lock_4f714c,func,confirmed,"EAX obj: WaitForSingleObject([obj+0x208], -1), returns the API result; reimplemented src/hook/mission.c"
 004F7164,net_unlock_4f7164,func,confirmed,"EAX obj: ReleaseMutex([obj+0x208]), returns the API result; reimplemented src/hook/mission.c"
+004F7620,reg_key_ctor,func,confirmed,"EAX reg_obj, EDX subkey: initializes Windows Registry key helper with Software\SingleTrac\default fallback (47 callers)"
+004F76A0,reg_key_open,func,confirmed,"EAX reg_obj, EDX root_hkey, EBX flags: wraps ADVAPI32.dll!RegOpenKeyExA (34 callers)"
+004F781C,reg_key_close,func,confirmed,EAX reg_obj: wraps ADVAPI32.dll!RegCloseKey([eax]) (52 callers)
+004F7848,reg_key_query_dword,func,confirmed,"EAX reg_obj, EDX value_name, EBX out_dword: wraps ADVAPI32.dll!RegQueryValueExA for 4-byte DWORD (34 callers)"
+004F7870,reg_key_query_bytes,func,confirmed,"EAX reg_obj, EDX value_name, EBX out_buf, ECX in_out_len: wraps ADVAPI32.dll!RegQueryValueExA (23 callers)"
+004F78A0,reg_key_write_dword,func,confirmed,"EAX reg_obj, EDX value_name, EBX value: wraps ADVAPI32.dll!RegSetValueExA with REG_DWORD (42 callers)"
+004F78E8,reg_key_write_binary,func,confirmed,"EAX reg_obj, EDX value_name, EBX buf, ECX len: wraps ADVAPI32.dll!RegSetValueExA with REG_BINARY (13 callers)"
 004F7900,net_probe_providers,func,confirmed,"EAX list obj (+0 head, +8 current, +0x10 count, +0x14 gate): error frame init 0x50C660, then per node (next +0x98) DirectPlayCreate (j_ord1, args [node], &slot, 0) - success sets node+0x8C=1, failure formats via 0x50C6CC and sets 0 (Phase 1 note had the flag inverted); created objects closed (vtable +0x10) and released each step; reimplemented src/hook/mission.c"
+004F7D70,crt_memset,func,confirmed,Watcom CRT: memset splatting byte DL across EDX and calling crt_memset_core 0x5106C0 (102 callers)
 004F8478,cd_set_play_range,func,confirmed,"EAX cd_obj, EDX from, EBX to: stores play range +0x10/+0x14 when open (+0x24!=0) and sets +0x04/+0x08=-1 if from!=0; reimplemented src/hook/mission.c"
 004F84A8,cd_has_audio_tracks,func,confirmed,"Query MCI_STATUS media-present (item 5) into *out when cd_obj+0x24 nonzero, return EDX:EAX; reimplemented src/hook/mission.c"
 004F84F8,cd_status_pos,func,confirmed,"EAX cd_obj, EDX out_pos: queries MCI_STATUS_POSITION via mciSendCommandA and unconditionally writes *out_pos; reimplemented src/hook/mission.c"
@@ -1012,6 +1088,9 @@ address,name,kind,confidence,comment
 005009DC,movie_finished,func,confirmed,"Clear playback on window notification and preserve EAX; reimplemented src/hook/mission.c"
 005009E8,movie_wait,func,confirmed,"Drain input edges and pump until active window notification or permitted skip; reimplemented src/hook/mission.c"
 00500AE9,strnicmp,func,confirmed,"Watcom C library: eax=a, edx=b, ebx=n (signed, tested at the loop head); folding A-Z only like stricmp, returns the folded byte difference, 0 when n hits 0 or the folded second byte is NUL once equal; callers 0x48CF53, mission_load_assets (2x), 0x51BDD2; reimplemented src/hook/crt.c"
+00500B3D,crt_exit,func,confirmed,Watcom CRT: exit running exit hook tables [0x52D570]/[0x52D574] then crt__exit 0x500B55 (11 callers)
+00500B55,crt__exit,func,confirmed,Watcom CRT: _exit running shutdown hooks and calling KERNEL32.DLL!ExitProcess
+00501187,crt_tolower,func,confirmed,Watcom CRT: tolower (14/14B exact match to Open Watcom nt/clib3r.lib:tolower.c; 8 callers)
 0050150C,window_handle,func,confirmed,"HWND at window +0 folded into message_pump, ddraw_init and the menu help command; reimplemented src/hook/mission.c, render.c and spt.c"
 00501514,window_accelerator,func,confirmed,"accelerator table at window +0x0C folded into message_pump only; reimplemented src/hook/mission.c"
 005023B0,ui_message_box_res,func,confirmed,"__cdecl varargs (which, inserts...): entry index = low signed byte of which into 3-dword table at 52D57C {buttons, title id, body id}; title via string_load (cap 64h, caller inserts forwarded), body via string_load_args (cap 320h, args=&slot holding the title buffer address); dialog sequence 4D94F8 -> 4D94B0(0) -> 4D99A0 hwnd -> SetClassLongA(hwnd, GCL_HBRBACKGROUND (-10), GetStockObject(4)) -> 4D94B0(saved mode) -> SetClassLongA restore; returns the first SetClassLongA result (previous class brush) - the 18 NOPs at 502482..97 are where retail computed the dialog answer; reimplemented src/hook/mission.c"
@@ -1032,19 +1111,53 @@ address,name,kind,confidence,comment
 00502C00,joystick_pov,func,confirmed,"EDX selects POV 0..3, EBX -1 reads raw value else tests exact equality; reimplemented src/hook/mission.c"
 00502C30,joystick_caps,func,confirmed,"address of selected controller data at +0x314 with stride 0x5098; reimplemented src/hook/mission.c"
 00502C88,joystick_button_count,func,confirmed,"button count at +0x528 with stride 0x5098; reimplemented src/hook/mission.c"
+005042B8,crt_sqrt,func,confirmed,Watcom x87 math: sqrt (48/48B exact match to Open Watcom math387r.lib:sqrt87)
+005042E8,crt_fsqrt,func,confirmed,Watcom x87 math: IF@SQRT inline entry with ftst negative-domain check calling 0x515740
 00505608,render_shift_b,func,confirmed,"Second 4DF84C shift notification stores [52DBF4]; reimplemented src/hook/dinput_proxy.c"
+005057C8,crt_fatal_runtime_error,func,confirmed,Watcom runtime: fatal runtime error writer/exiter via 0x5157BB/0x5157E1 (13 callers)
 005057E5,bsearch,func,confirmed,"Watcom C library: eax=key, edx=base, ebx=num, ecx=size, stack comparator (ret 4); hi stays on the last candidate so duplicates land mid-run; reimplemented src/hook/ff.c"
 00505A1C,input_dev_any_pressed,func,confirmed,"EAX dev: dispatches dev 1/2/4 to binding_first_key (0x4F37F0), binding_first_pointer (0x4F3BB0) or binding_first_joystick (0x4E6354), else 0; reimplemented src/hook/mission.c"
+00505A64,crt_ios_vtable_init,func,confirmed,Watcom C++ iostream: sets ios vtable dword [eax+0x28]=0x5275B4 (9 callers)
+00505CAC,crt_fgetc_fill,func,confirmed,Watcom CRT stdio: __fill_buffer slow path called by fgetc (0x4CDFEC; 3 callers)
+00505E25,crt_ungetc_core,func,confirmed,Watcom CRT stdio: locked ungetc core jumped to by ungetc (0x4CE02C)
+005061D4,crt_fstreambase_ctor,func,likely,"Watcom C++ iostream: fstreambase::fstreambase(const char*, int, int) (prefix match to plib3r.lib:fsbconnm.cpp)"
+0050664A,crt_get_errno_ptr,func,confirmed,Watcom CRT: __get_errno_ptr (10/10B exact match to Open Watcom nt/clib3r.lib:errno.c; 2 callers)
+0050666C,crt_ios_setstate,func,confirmed,Watcom C++ iostream: ios::clear/setstate OR-ing state mask into [eax+0x10] (15 callers)
+00506B49,crt_set_errno,func,confirmed,Watcom CRT: __set_errno (14/14B exact match to Open Watcom nt/clib3r.lib:seterrno.c; 24 callers)
+00506B6E,crt_set_doserrno,func,confirmed,Watcom CRT: __set_doserrno (14/14B exact match to Open Watcom nt/clib3r.lib:doserrno.c)
+00506BA0,crt_os_open,func,confirmed,Watcom CRT POSIX IO: open() wrapping KERNEL32.DLL!CreateFileA (2 callers)
+00506F0F,crt_os_write,func,confirmed,Watcom CRT POSIX IO: write() wrapping SetFilePointer/WriteFile (2 callers)
+00506FB5,crt_fflush_stream,func,likely,Watcom CRT stdio: stream buffer flush helper under [0x52DBB0] lock (9 callers)
+00507162,crt_getpid,func,confirmed,Watcom CRT: getpid() wrapping KERNEL32.DLL!GetCurrentProcessId
+005071BD,crt_os_lseek,func,confirmed,Watcom CRT POSIX IO: lseek() wrapping KERNEL32.DLL!SetFilePointer (9 callers)
+005071F7,crt_os_close,func,confirmed,Watcom CRT POSIX IO: close() wrapping KERNEL32.DLL!CloseHandle (2 callers)
+00507266,crt_os_unlink,func,confirmed,Watcom CRT POSIX IO: unlink()/remove() wrapping KERNEL32.DLL!DeleteFileA
+00507315,crt_get_osfhandle,func,confirmed,Watcom CRT POSIX IO: file-handle bounds check and close helper (2 callers)
 00507C34,texture_upload_507c34,func,confirmed,"EAX dest record (0x18: +0 handle, +4 popcount, +8 texture, +0xC surface, +0x10 palette, +0x14 two-surface flag), EDX texture index, EBX/ECX pointers to the loaded entry scale floats (+0xC/+0x10): scale adjust 0x5079B8 by VA, dims trunc(w/*EBX, h/*ECX) via float_round chop, device chain (display+0x28, vtable +0x40, QI 0x5265E4, +0x90 factory kept after releases), 0x508D8C cleaner, 0x6C surface desc (template dwords from 0x13FB2B8 at +0x48, popcount of +0x64 to dest+4), GetCaps +0xC, CreateSurface +0x18 (second into dest+0xC when caps+8 set), pixel copy 0x5081B4 (10 stack words), palette expand+CreatePalette/SetPalette for desc+0x54 bit depth <=8 (507E61 to 507FA6/507FCE), SetColorKey forms, texture QI 0x5266C4 + GetHandle + Load tail; failures run 0x508D8C and return the HRESULT; reimplemented src/hook/render.c"
+0050BC84,crt_setjmp,func,confirmed,Watcom CRT: _setjmp saving ebx/ecx/edx/esi/edi/ebp/eip into [eax]
+0050BCC3,crt_longjmp,func,confirmed,Watcom CRT: longjmp unwinding SEH fs:[0] and restoring jmp_buf (called by insert_disc_4d9980 and message_pump)
 0050BD48,start,func,confirmed,PE entry point (Watcom startup)
+0050BDDF,crt_eh_stack_corrupt,func,confirmed,Watcom C++ EH: reports 'stack data has been corrupted!' (13 callers)
+0050BFA0,crt_eh_unwind,func,confirmed,Watcom C++ EH: stack unwinder calling KERNEL32.DLL!RtlUnwind
 0050EDBC,render_shift_c,func,confirmed,"Third 4DF84C shift notification stores [52DFBC]; reimplemented src/hook/dinput_proxy.c"
+0050EDC2,crt_fatan,func,confirmed,Watcom x87 math: IF@ATAN (21/21B exact match to Open Watcom math387r.lib:atan87; 3 callers)
+0050EDD7,crt_fatan2,func,confirmed,Watcom x87 math: IF@ATAN2 (21/21B exact match to Open Watcom math387r.lib:atan87)
+0050EE08,crt_vsprintf_putc,func,confirmed,Watcom CRT stdio: character-output callback passed in ECX by vsprintf (0x50EE1B)
+0050EE1B,crt_vsprintf,func,confirmed,Watcom CRT stdio: vsprintf (21/21B exact match to Open Watcom nt/clib3r.lib:vsprintf.c)
 0050EE30,heightfield_point_test,func,confirmed,"EAX opcode-15 node, EDX node-local point (3 x i32), EBX coordinate shift, ECX plane out 1, stack plane out 2 (ret 4): inclusive bounds vs grid(+4) extents/origin, cell via (+0x18/+0x1A + shift), diagonal split by +0x19/+0x1B sub-shifts (x bit-inverted when record byte +6 bit 1), 20-byte triangle pairs (presence +6/+0xE bit 0, constants +0x10/+0x12), second layer at +0x14 when grid +0x1C bit 0 (stride 0x28 vs 0x14); returns 1 with planes per layer, 0 when outside or a triangle is absent (that layer's out untouched); reimplemented src/hook/heightfield.c"
+0050F053,crt_printf,func,confirmed,Watcom CRT stdio: cdecl printf delegating to 0x517199 (6 callers)
+0050F075,crt_fprtf,func,confirmed,Watcom CRT stdio: __fprtf formatted output core called by sprintf and vsprintf (3 callers)
+0050FC3B,crt_strupr,func,confirmed,Watcom CRT: strupr() looping bytes through crt_toupper (0x51722A; 2 callers)
 0050FF60,pointer_refresh,func,confirmed,"read 16 bytes of pointer state or reacquire once, leave sample on failure; reimplemented src/hook/mission.c"
 0051001C,pointer_x,func,confirmed,"scale X by signed sensitivity and binary32 0.2 before truncation; reimplemented src/hook/mission.c"
 00510058,pointer_y,func,confirmed,"scale Y by signed sensitivity and binary32 0.2 before truncation; reimplemented src/hook/mission.c"
 005100F4,pointer_button0,func,confirmed,"return bit 7 of button 0, inactive returns zero; reimplemented src/hook/mission.c"
 00510114,pointer_button2,func,confirmed,"return bit 7 of button 2, inactive returns zero; reimplemented src/hook/mission.c"
 00510134,pointer_button1,func,confirmed,"return bit 7 of button 1, inactive returns EDX; reimplemented src/hook/mission.c"
+00510465,crt_sbrk_alloc,func,confirmed,Watcom heap allocator: VirtualAlloc page-commit backend
+00510553,crt_os_read,func,confirmed,Watcom CRT POSIX IO: read() wrapping KERNEL32.DLL!ReadFile (2 callers)
+00510604,crt_fptan_reduce,func,confirmed,Watcom x87 math: fptan argument reduction called by crt_ftan (0x4F4FC9)
+005106C0,crt_memset_core,func,confirmed,Watcom CRT: dword-aligned memset core called by crt_memset (0x4F7D70)
 00510790,edge_scan,func,confirmed,"Step software edge across tiles, intersect coverage masks and update stamped row limits; reimplemented src/hook/render.c"
 00510A10,solid_fill_mmx,func,confirmed,"Fill queued masked tiles with a repeating 64-bit pattern on whole halves, scalar stores and EMMS; reimplemented src/hook/render.c"
 00510B90,solid_fill_scalar,func,confirmed,"Fill queued masked tiles with a repeating 32-bit pattern on whole halves; reimplemented src/hook/render.c"
@@ -1052,7 +1165,43 @@ address,name,kind,confidence,comment
 00511980,sw_draw_mmx,func,confirmed,"MMX texture addressing and transparency, one row at a time; reimplemented src/hook/render.c"
 00512400,sw_draw_scalar_mode,func,confirmed,"Scalar texture addressing and transparency, repeat full opaque even rows; reimplemented src/hook/render.c"
 00512FB0,sw_draw_scalar,func,confirmed,"Scalar texture addressing and transparency, one row at a time; reimplemented src/hook/render.c"
+00513916,crt_fpow,func,confirmed,Watcom x87 math: IF@POW floating-point power helper (4 callers)
+00513A49,crt_fipow,func,confirmed,Watcom x87 math: IF@IPOW integer-exponent power by squaring (2 callers)
 00513A7C,crt_strstr,func,confirmed,"EAX haystack, EDX needle -> first match pointer or NULL (Watcom CRT strstr); reimplemented src/hook/crt.c"
+00514974,crt_console_ctrl_handler,func,confirmed,Watcom NT runtime: Win32 console control handler registered via SetConsoleCtrlHandler
+00514C24,crt_seh_crash_handler,func,confirmed,Watcom NT runtime: unhandled exception crash dialog ('The instruction at %08lx referenced memory...')
+005152E7,crt_mutex_lock,func,confirmed,Watcom NT runtime: CRT lock helper wrapping CreateMutexA/WaitForSingleObject
+00515349,crt_mutex_unlock,func,confirmed,Watcom NT runtime: CRT unlock helper wrapping ReleaseMutex
+005153CD,crt_tls_alloc,func,confirmed,Watcom NT runtime: thread-local storage allocator wrapping TlsAlloc
+005154BD,crt_tls_free,func,confirmed,Watcom NT runtime: thread-local storage release wrapping TlsFree
+00515838,crt_filebuf_ctor,func,confirmed,Watcom C++ iostream: filebuf::filebuf() (20/20B exact match to Open Watcom plib3r.lib:flfconde.cpp; 2 callers)
+0051584C,crt_ios_init,func,confirmed,Watcom C++ iostream: ios::init(streambuf*) (24/24B prefix match to Open Watcom plib3r.lib:iosinit.cpp; 5 callers)
+00516070,crt_streambuf_ctor,func,confirmed,Watcom C++ iostream: streambuf::streambuf() (74/74B exact match to Open Watcom plib3r.lib:stfconde.cpp; 4 callers)
+00516660,crt_streambuf_sync,func,confirmed,Watcom C++ iostream: streambuf::sync() (53/53B exact match to Open Watcom plib3r.lib:stfsync.cpp)
+005167FD,crt_set_errno_from_win32,func,confirmed,Watcom CRT: maps GetLastError() to errno via 0x5167AC (11 callers)
+0051680C,crt_isatty,func,confirmed,Watcom CRT POSIX IO: isatty() wrapping KERNEL32.DLL!GetFileType (3 callers)
+00516997,crt_fflush,func,confirmed,Watcom CRT stdio: fflush (16/16B exact match to Open Watcom nt/clib3r.lib:fflush.c)
+00516DC2,crt_cstart_win,func,confirmed,Watcom startup: NT Win32 startup core jumped to by start (0x50BD48)
+00517137,crt_itoa_alt,func,confirmed,Watcom CRT: internal signed integer formatter using ___Alphabet at 0x5170C8 (3 callers)
+00517154,crt_fpatan_wrap,func,confirmed,Watcom Pentium FDIV workaround: __fpatan_wrap (24/24B prefix match to Open Watcom nt/clib3r.lib:chipw32.asm; 2 callers)
+0051722A,crt_toupper,func,confirmed,Watcom CRT: toupper (14/14B exact match to Open Watcom nt/clib3r.lib:toupper.c)
+0051726D,crt_sbrk_free,func,confirmed,Watcom heap allocator: VirtualFree page-release backend
+00517474,crt_fdiv_patch,func,confirmed,Watcom Pentium FDIV workaround: chipd32.asm 80-bit division fixup core (45 callers)
+00517A27,crt_fdiv_r_wrap,func,confirmed,Watcom Pentium FDIV workaround: reverse-operand wrapper calling crt_fdiv_patch 0x517474 (4 callers)
+00517A3A,crt_fdiv_wrap,func,confirmed,Watcom Pentium FDIV workaround: forward-operand wrapper calling crt_fdiv_patch 0x517474 (4 callers)
+00517C27,crt_console_open,func,confirmed,Watcom NT runtime: opens conin$/conout$ handles via CreateFileA (2 callers)
+00517D20,crt_thread_data_get,func,confirmed,Watcom NT runtime: fetches per-thread data via TlsGetValue ('Thread has no thread-specific data')
+00517E5D,crt_math1err,func,confirmed,Watcom x87 math: __math1err error dispatcher (math387r.lib:math2err.c; 2 callers)
+005183C8,crt_streambuf_doallocate,func,confirmed,Watcom C++ iostream: streambuf::doallocate() (57/57B exact match to Open Watcom plib3r.lib:stfdoall.cpp)
+00519D28,crt_cpp_terminate,func,confirmed,"Watcom C++ EH: terminate() handler referencing 'return from ""terminate"" function!'"
+0051A9C8,crt_filetime_to_dos,func,confirmed,Watcom NT runtime: converts FILETIME via FileTimeToLocalFileTime/FileTimeToDosDateTime (4 callers)
+0051AEF4,crt_beginthread,func,confirmed,Watcom thread runtime: _beginthread wrapping CreateThread ('__bgnthd')
+0051AFC8,crt_endthread,func,confirmed,Watcom thread runtime: _endthread wrapping ExitThread
+0051B0D4,crt_stack_overflow,func,confirmed,Watcom stack check: prints 'Stack Overflow!' and terminates
+0051B0E4,crt_stack_grow,func,confirmed,Watcom stack check: __GRO (31/31B exact match to Open Watcom nt/clib3r.lib:stk)
+0051B2D2,crt_modf,func,confirmed,Watcom x87 math: modf (24/24B exact match to Open Watcom math387r.lib:modf87; 2 callers)
+0051B8B9,crt_gmtime,func,confirmed,Watcom CRT: _gmtime (30/30B exact match to Open Watcom nt/clib3r.lib:gmtime.c)
+0051BA38,crt_tzset,func,confirmed,Watcom CRT: tzset() wrapping KERNEL32.DLL!GetTimeZoneInformation
 0051D258,j_joyGetPosEx,thunk,confirmed,_INMM.dll!joyGetPosEx
 0051D25E,j_joyGetNumDevs,thunk,confirmed,_INMM.dll!joyGetNumDevs
 0051D264,j_RegOpenKeyA,thunk,confirmed,ADVAPI32.dll!RegOpenKeyA
@@ -1321,6 +1470,10 @@ address,name,kind,confidence,comment
 0051D88E,j_ImmSetOpenStatus,thunk,confirmed,IMM32.dll!ImmSetOpenStatus
 0051D894,j_ImmGetContext,thunk,confirmed,IMM32.dll!ImmGetContext
 0051D89A,j_ImmAssociateContext,thunk,confirmed,IMM32.dll!ImmAssociateContext
+0051D8A0,j_ord116,thunk,confirmed,WSOCK32.dll!ord116
+0051D8A6,j_ord52,thunk,confirmed,WSOCK32.dll!ord52
+0051D8AC,j_ord57,thunk,confirmed,WSOCK32.dll!ord57
+0051D8B2,j_ord115,thunk,confirmed,WSOCK32.dll!ord115
 00520688,g_motionBiasFile,data,confirmed,double -578.56 added (truncated) to each frame word +2 by motion_read_file
 00520690,g_motionBias,data,confirmed,double -578.56 added (truncated) to each frame word +2 by motion_read_named
 005265C4,IID_IDirectDraw2,data,confirmed,{B3A6F3E0-2B43-11CF-A2DE-00AA00B93356}
