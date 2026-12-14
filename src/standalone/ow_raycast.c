@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Internal hook provided by ow_ai.c (compiled in the same Stage 2 module). */
@@ -790,6 +791,138 @@ static void rc_raycast_batch(const ow_dpc_batch *b,
     }
 }
 
+static void rc_raycast_sg_mesh(const ow_dpc_mesh_geom *mg,
+                               const ow_dpc_draw_instance *di,
+                               const float o[3], const float d[3],
+                               const float seg_min[3], const float seg_max[3],
+                               ow_ray_hit *best)
+{
+    uint32_t pi, i;
+    float cx, cy, cz, wx, wy, wz, wr;
+
+    if (mg == NULL || di == NULL) return;
+
+    /* Fast bounding-sphere AABB reject before transforming individual triangles */
+    if (mg->sphere_radius > 0) {
+        cx = (float)mg->sphere_center[0];
+        cy = (float)mg->sphere_center[1];
+        cz = (float)mg->sphere_center[2];
+        wx = (di->rot[0][0] * cx + di->rot[0][1] * cy + di->rot[0][2] * cz) * di->scale + di->move[0];
+        wy = (di->rot[1][0] * cx + di->rot[1][1] * cy + di->rot[1][2] * cz) * di->scale + di->move[1];
+        wz = (di->rot[2][0] * cx + di->rot[2][1] * cy + di->rot[2][2] * cz) * di->scale + di->move[2];
+        wr = (float)mg->sphere_radius * di->scale + 1.0f;
+        {
+            float bmin[3] = { wx - wr, wy - wr, wz - wr };
+            float bmax[3] = { wx + wr, wy + wr, wz + wr };
+            if (!rc_ray_aabb(o, d, best->dist, bmin, bmax, NULL, NULL)) {
+                return;
+            }
+        }
+    }
+
+    for (pi = 0u; pi < mg->part_count; pi++) {
+        const ow_dpc_mesh_part *p = &mg->parts[pi];
+        if (p->verts == NULL || p->indices == NULL || p->icount < 3u) continue;
+        for (i = 0u; i + 2u < p->icount; i += 3u) {
+            uint32_t i0 = p->indices[i + 0u];
+            uint32_t i1 = p->indices[i + 1u];
+            uint32_t i2 = p->indices[i + 2u];
+            const ow_gpu_vertex *gv[3];
+            float v[3][3];
+            float mn, mx;
+            float hit_t, hit_n[3];
+            int k;
+
+            if (i0 >= p->vcount || i1 >= p->vcount || i2 >= p->vcount) continue;
+            gv[0] = &p->verts[i0];
+            gv[1] = &p->verts[i1];
+            gv[2] = &p->verts[i2];
+            for (k = 0; k < 3; k++) {
+                float lx = gv[k]->x, ly = gv[k]->y, lz = gv[k]->z;
+                v[k][0] = (di->rot[0][0] * lx + di->rot[0][1] * ly + di->rot[0][2] * lz) * di->scale + di->move[0];
+                v[k][1] = (di->rot[1][0] * lx + di->rot[1][1] * ly + di->rot[1][2] * lz) * di->scale + di->move[1];
+                v[k][2] = (di->rot[2][0] * lx + di->rot[2][1] * ly + di->rot[2][2] * lz) * di->scale + di->move[2];
+            }
+
+            mn = v[0][0]; mx = v[0][0];
+            if (v[1][0] < mn) mn = v[1][0];
+            if (v[1][0] > mx) mx = v[1][0];
+            if (v[2][0] < mn) mn = v[2][0];
+            if (v[2][0] > mx) mx = v[2][0];
+            if (mx < seg_min[0] || mn > seg_max[0]) continue;
+
+            mn = v[0][1]; mx = v[0][1];
+            if (v[1][1] < mn) mn = v[1][1];
+            if (v[1][1] > mx) mx = v[1][1];
+            if (v[2][1] < mn) mn = v[2][1];
+            if (v[2][1] > mx) mx = v[2][1];
+            if (mx < seg_min[1] || mn > seg_max[1]) continue;
+
+            mn = v[0][2]; mx = v[0][2];
+            if (v[1][2] < mn) mn = v[1][2];
+            if (v[1][2] > mx) mx = v[1][2];
+            if (v[2][2] < mn) mn = v[2][2];
+            if (v[2][2] > mx) mx = v[2][2];
+            if (mx < seg_min[2] || mn > seg_max[2]) continue;
+
+            if (rc_ray_triangle(o, d, best->dist, v[0], v[1], v[2], &hit_t, hit_n)) {
+                best->hit          = 1;
+                best->kind         = OW_RAY_HIT_MESH;
+                best->dist         = hit_t;
+                best->pos[0]       = o[0] + d[0] * hit_t;
+                best->pos[1]       = o[1] + d[1] * hit_t;
+                best->pos[2]       = o[2] + d[2] * hit_t;
+                best->normal[0]    = hit_n[0];
+                best->normal[1]    = hit_n[1];
+                best->normal[2]    = hit_n[2];
+                best->entity_index = -1;
+                best->special_id   = mg->special_id;
+            }
+        }
+    }
+}
+
+static void rc_raycast_scene_graph(const ow_dpc_scene *dpc,
+                                   const float o[3], const float d[3],
+                                   const float seg_min[3], const float seg_max[3],
+                                   ow_ray_hit *best)
+{
+    ow_dpc_eval_options opts;
+    ow_dpc_draw_instance stack_inst[512];
+    ow_dpc_draw_instance *inst = stack_inst;
+    uint32_t cap = 512u;
+    int32_t count, i;
+
+    memset(&opts, 0, sizeof(opts));
+    opts.cam_pos[0]   = (int32_t)lroundf(o[0]);
+    opts.cam_pos[1]   = (int32_t)lroundf(o[1]);
+    opts.cam_pos[2]   = (int32_t)lroundf(o[2]);
+    opts.detail_level = (uint32_t)OW_DETAIL_HIGH;
+    opts.use_switches = 1;
+    opts.clip_range   = best->dist;
+
+    count = ow_dpc_eval_frame(dpc, &opts, inst, cap, NULL);
+    if (count > (int32_t)cap) {
+        inst = (ow_dpc_draw_instance *)malloc((size_t)count * sizeof(ow_dpc_draw_instance));
+        if (inst != NULL) {
+            cap = (uint32_t)count;
+            count = ow_dpc_eval_frame(dpc, &opts, inst, cap, NULL);
+        } else {
+            inst = stack_inst;
+            count = (int32_t)cap;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        int32_t midx = inst[i].mesh_index;
+        if (midx >= 0 && (uint32_t)midx < dpc->sg_mesh_count) {
+            rc_raycast_sg_mesh(&dpc->sg_meshes[midx], &inst[i], o, d, seg_min, seg_max, best);
+        }
+    }
+    if (inst != stack_inst) {
+        free(inst);
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Public API: ow_raycast_world, ow_raycast_sim, ow_ai_has_los
  * --------------------------------------------------------------------------- */
@@ -829,7 +962,7 @@ ow_ray_hit ow_raycast_world(const ow_dpc_scene *dpc, const ow_ramps_world *ramps
         rc_raycast_ramps(ramps, o, d, &best);
     }
 
-    /* 3. DPC static mesh batches (skip completely if ray misses scene bounds) */
+    /* 3. DPC triangle meshes (preserved scene graph or synthetic flat batches) */
     if (dpc != NULL) {
         int test_meshes = 1;
         if (dpc->has_bounds) {
@@ -845,10 +978,14 @@ ow_ray_hit ow_raycast_world(const ow_dpc_scene *dpc, const ow_ramps_world *ramps
                 seg_min[axis] = (o[axis] < e ? o[axis] : e) - 1.0f;
                 seg_max[axis] = (o[axis] > e ? o[axis] : e) + 1.0f;
             }
-            rc_raycast_batch(&dpc->untextured, o, d, seg_min, seg_max, &best);
-            for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
-                if (dpc->textured[i].icount >= 3u) {
-                    rc_raycast_batch(&dpc->textured[i], o, d, seg_min, seg_max, &best);
+            if (dpc->sg_node_count > 0u) {
+                rc_raycast_scene_graph(dpc, o, d, seg_min, seg_max, &best);
+            } else {
+                rc_raycast_batch(&dpc->untextured, o, d, seg_min, seg_max, &best);
+                for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
+                    if (dpc->textured[i].icount >= 3u) {
+                        rc_raycast_batch(&dpc->textured[i], o, d, seg_min, seg_max, &best);
+                    }
                 }
             }
         }

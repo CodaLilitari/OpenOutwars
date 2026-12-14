@@ -151,6 +151,30 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
         endif()
 
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_lod_zones_detail.c")
+            add_executable(test_lod_zones_detail
+                tests/phase4/test_lod_zones_detail.c
+            )
+            target_link_libraries(test_lod_zones_detail PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_lod_zones_detail COMMAND test_lod_zones_detail)
+            set(_ow_p4_lzd_env
+                "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"
+                "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4"
+            )
+            if(NOT WIN32)
+                list(APPEND _ow_p4_lzd_env
+                    "SDL_VIDEODRIVER=offscreen"
+                    "SDL_AUDIODRIVER=dummy"
+                )
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_lzd_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_lod_zones_detail PROPERTIES
+                ENVIRONMENT "${_ow_p4_lzd_env}"
+            )
+        endif()
+
         if(OW_STAGE2_TEST_SETUP)
             list(REMOVE_DUPLICATES OW_STAGE2_TEST_SETUP)
             foreach(_ow_s2_test_hook IN LISTS OW_STAGE2_TEST_SETUP)

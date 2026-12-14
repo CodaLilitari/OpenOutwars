@@ -347,14 +347,16 @@ int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
     out->atmo_raw.sound_use_special_id = (int16_t)(rd_le32s(atm + 0x28u) & 0xFFFF);
     out->atmo_raw.cd_track             = (int16_t)(rd_le32s(atm + 0x2Cu) & 0xFFFF);
 
-    ow_atmosphere_build(&out->atmosphere,
-                        (out->atmo_raw.fog_on & 0xFFu) != 0u ? 1u : 0u,
-                        2u,
-                        out->atmo_raw.fog_rgb,
-                        out->atmo_raw.background_rgb,
-                        (float)out->atmo_raw.fog_range * 32.0f,
-                        (float)out->atmo_raw.clip_range * 32.0f,
-                        out->atmo_raw.fog_power);
+    ow_atmosphere_build_mis(&out->atmosphere,
+                            out->atmo_raw.fog_on,
+                            1u,
+                            (uint32_t)OW_DETAIL_HIGH,
+                            out->atmo_raw.fog_rgb,
+                            out->atmo_raw.background_rgb,
+                            out->atmo_raw.fog_range,
+                            out->atmo_raw.clip_range,
+                            out->atmo_raw.fog_power,
+                            5u);
 
     /* Map files */
     if (mr_pstr(&r, out->map_files[0], sizeof(out->map_files[0])) != 0) return -1;
@@ -789,14 +791,56 @@ void ow_tpc_free(ow_tpc_bank *bank)
 }
 
 /* ---------------------------------------------------------------------------
- * 4. .DPC Loader (Hierarchy, Meshes, Switches, Volumes, Heightfields)
+ * 4. .DPC Loader (Preserved Scene Graph: LOD, Zones, Switches, Volumes, HFs)
  * --------------------------------------------------------------------------- */
+
+static int32_t wadd32(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+static int32_t wmul32(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a * (uint32_t)b);
+}
+
+/* Exact 0x4C6610 (ow_mat3_mul_vec) matching src/hook/mat3.c:17-31. */
+static void dpc_mat3_mul_vec_exact(const int32_t m[9], const int32_t v[3], int32_t out[3])
+{
+    int i;
+    for (i = 0; i < 3; i++) {
+        int32_t acc = wadd32(wmul32(m[3 * i + 1], v[1]), wmul32(v[0], m[3 * i + 0]));
+        acc = wadd32(wmul32(v[2], m[3 * i + 2]), acc);
+        out[i] = ashr32(acc, 12u);
+    }
+}
+
+static uint8_t dpc_clamp_u8(float v)
+{
+    if (v <= 0.0f) return 0u;
+    if (v >= 255.0f) return 255u;
+    return (uint8_t)v;
+}
 
 static void dpc_batch_free(ow_dpc_batch *b)
 {
     free(b->verts);
     free(b->indices);
     memset(b, 0, sizeof(*b));
+}
+
+static void dpc_mesh_geom_free(ow_dpc_mesh_geom *mg)
+{
+    uint32_t i;
+    if (mg == NULL) return;
+    for (i = 0u; i < mg->part_count; i++) {
+        free(mg->parts[i].verts);
+        free(mg->parts[i].normals);
+        free(mg->parts[i].indices);
+    }
+    free(mg->parts);
+    free(mg->sprites);
+    memset(mg, 0, sizeof(*mg));
 }
 
 void ow_dpc_free(ow_dpc_scene *scene)
@@ -808,36 +852,21 @@ void ow_dpc_free(ow_dpc_scene *scene)
     for (i = 0u; i < scene->heightfield_count; i++) {
         free(scene->heightfields[i].cells);
     }
+    for (i = 0u; i < scene->sg_mesh_count; i++) {
+        dpc_mesh_geom_free(&scene->sg_meshes[i]);
+    }
+    free(scene->sg_meshes);
+    free(scene->sg_zone_vols);
+    free(scene->sg_lod_bands);
+    free(scene->sg_children);
+    free(scene->sg_nodes);
+    free(scene->sg_roots);
+
     dpc_batch_free(&scene->untextured);
     for (i = 0u; i < OW_RENDERER_MAX_TEXTURES; i++) {
         dpc_batch_free(&scene->textured[i]);
     }
     memset(scene, 0, sizeof(*scene));
-}
-
-static int dpc_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
-{
-    uint32_t base = b->vcount;
-    if (b->vcount + 3u > b->vcap) {
-        uint32_t ncap = (b->vcap == 0u) ? 256u : (b->vcap * 2u);
-        ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
-        if (nv == NULL) return -1;
-        b->verts = nv;
-        b->vcap = ncap;
-    }
-    if (b->icount + 3u > b->icap) {
-        uint32_t ncap = (b->icap == 0u) ? 256u : (b->icap * 2u);
-        uint32_t *ni = (uint32_t *)realloc(b->indices, (size_t)ncap * sizeof(uint32_t));
-        if (ni == NULL) return -1;
-        b->indices = ni;
-        b->icap = ncap;
-    }
-    memcpy(b->verts + base, tri, 3u * sizeof(ow_gpu_vertex));
-    b->indices[b->icount++] = base + 0u;
-    b->indices[b->icount++] = base + 1u;
-    b->indices[b->icount++] = base + 2u;
-    b->vcount += 3u;
-    return 0;
 }
 
 static int dpc_at(uint32_t ptr, uint32_t base, size_t size, uint32_t *out_off)
@@ -857,15 +886,17 @@ static int dpc_at(uint32_t ptr, uint32_t base, size_t size, uint32_t *out_off)
 static void mat3_mul(float a[3][3], float b[3][3], float out[3][3])
 {
     int r, c, k;
+    float tmp[3][3];
     for (r = 0; r < 3; r++) {
         for (c = 0; c < 3; c++) {
             float sum = 0.0f;
             for (k = 0; k < 3; k++) {
                 sum += a[r][k] * b[k][c];
             }
-            out[r][c] = sum;
+            tmp[r][c] = sum;
         }
     }
+    memcpy(out, tmp, sizeof(tmp));
 }
 
 static void scene_expand_bounds(ow_dpc_scene *s, float x, float y, float z)
@@ -885,60 +916,148 @@ static void scene_expand_bounds(ow_dpc_scene *s, float x, float y, float z)
     }
 }
 
-static void dpc_emit_mesh(const uint8_t *data, size_t size, uint32_t base,
-                          uint32_t mesh_off, float rot[3][3],
-                          const float move[3], float scale,
-                          const ow_tpc_bank *tpc, ow_dpc_scene *scene)
+static ow_dpc_mesh_part *dpc_mesh_get_part(ow_dpc_mesh_geom *mg,
+                                           int32_t tex_slot,
+                                           uint32_t blend_mode,
+                                           uint32_t wrap_uv,
+                                           uint32_t fog_disable)
+{
+    uint32_t i;
+    for (i = 0u; i < mg->part_count; i++) {
+        ow_dpc_mesh_part *p = &mg->parts[i];
+        if (p->tex_slot == tex_slot &&
+            p->blend_mode == blend_mode &&
+            p->wrap_uv == wrap_uv &&
+            p->fog_disable == fog_disable) {
+            return p;
+        }
+    }
+    if (mg->part_count >= mg->part_cap) {
+        uint32_t ncap = (mg->part_cap == 0u) ? 4u : (mg->part_cap * 2u);
+        ow_dpc_mesh_part *np = (ow_dpc_mesh_part *)realloc(
+            mg->parts, (size_t)ncap * sizeof(ow_dpc_mesh_part));
+        if (np == NULL) return NULL;
+        mg->parts = np;
+        mg->part_cap = ncap;
+    }
+    memset(&mg->parts[mg->part_count], 0, sizeof(ow_dpc_mesh_part));
+    mg->parts[mg->part_count].tex_slot    = tex_slot;
+    mg->parts[mg->part_count].blend_mode  = blend_mode;
+    mg->parts[mg->part_count].wrap_uv     = wrap_uv;
+    mg->parts[mg->part_count].fog_disable = fog_disable;
+    return &mg->parts[mg->part_count++];
+}
+
+static int dpc_part_push_tri(ow_dpc_mesh_part *p,
+                             const ow_gpu_vertex tri[3],
+                             const float *nrm9)
+{
+    uint32_t base = p->vcount;
+    if (p->vcount > 0x3FFFFFFCu || p->icount > 0x3FFFFFFCu) {
+        return -1;
+    }
+    if (p->vcount + 3u > p->vcap) {
+        uint32_t ncap = (p->vcap == 0u) ? 24u : (p->vcap * 2u);
+        ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(p->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
+        float *nn;
+        if (nv == NULL) return -1;
+        p->verts = nv;
+        nn = (float *)realloc(p->normals, (size_t)ncap * 3u * sizeof(float));
+        if (nn == NULL) return -1;
+        p->normals = nn;
+        p->vcap = ncap;
+    }
+    if (p->icount + 3u > p->icap) {
+        uint32_t ncap = (p->icap == 0u) ? 24u : (p->icap * 2u);
+        uint32_t *ni = (uint32_t *)realloc(p->indices, (size_t)ncap * sizeof(uint32_t));
+        if (ni == NULL) return -1;
+        p->indices = ni;
+        p->icap = ncap;
+    }
+    memcpy(p->verts + base, tri, 3u * sizeof(ow_gpu_vertex));
+    memcpy(p->normals + (size_t)base * 3u, nrm9, 9u * sizeof(float));
+    p->indices[p->icount++] = base + 0u;
+    p->indices[p->icount++] = base + 1u;
+    p->indices[p->icount++] = base + 2u;
+    p->vcount += 3u;
+    return 0;
+}
+
+static int32_t dpc_parse_mesh_local(const uint8_t *data, size_t size, uint32_t base,
+                                    uint32_t mesh_off, const ow_tpc_bank *tpc,
+                                    ow_dpc_scene *scene)
 {
     uint32_t vbase = 0u, p = 0u, n_polys, pi;
+    ow_dpc_mesh_geom *mg;
+    int32_t mesh_idx;
 
-    if ((size_t)mesh_off + 0x14u > size) return;
-    if (dpc_at(rd_le32(data + mesh_off + 4u), base, size, &vbase) != 0) return;
-    if (dpc_at(rd_le32(data + mesh_off + 0x0Cu), base, size, &p) != 0) return;
+    if ((size_t)mesh_off + 0x14u > size) return -1;
+    if (scene->sg_mesh_count >= scene->sg_mesh_cap) {
+        uint32_t ncap = (scene->sg_mesh_cap == 0u) ? 64u : (scene->sg_mesh_cap * 2u);
+        ow_dpc_mesh_geom *nm = (ow_dpc_mesh_geom *)realloc(
+            scene->sg_meshes, (size_t)ncap * sizeof(ow_dpc_mesh_geom));
+        if (nm == NULL) return -1;
+        scene->sg_meshes = nm;
+        scene->sg_mesh_cap = ncap;
+    }
+    mesh_idx = (int32_t)scene->sg_mesh_count++;
+    mg = &scene->sg_meshes[mesh_idx];
+    memset(mg, 0, sizeof(*mg));
+    mg->node_offset = mesh_off;
+    mg->special_id  = rd_le16(data + mesh_off + 2u);
+    if ((size_t)mesh_off + 0x2Cu <= size) {
+        mg->sphere_center[0] = rd_le32s(data + mesh_off + 0x1Cu);
+        mg->sphere_center[1] = rd_le32s(data + mesh_off + 0x20u);
+        mg->sphere_center[2] = rd_le32s(data + mesh_off + 0x24u);
+        mg->sphere_radius    = rd_le32s(data + mesh_off + 0x28u);
+    }
+
+    if (dpc_at(rd_le32(data + mesh_off + 4u), base, size, &vbase) != 0) return mesh_idx;
+    if (dpc_at(rd_le32(data + mesh_off + 0x0Cu), base, size, &p) != 0) return mesh_idx;
     n_polys = rd_le32(data + mesh_off + 0x10u);
-    scene->total_meshes++;
 
     for (pi = 0u; pi < n_polys; pi++) {
         uint8_t length_words, kind, uv_count, repeat_uv;
-        uint32_t colour;
+        uint32_t colour, fog_disable;
         uint16_t slots[4];
         int32_t tex_slot = -1;
         uint16_t uvs[4][2];
         ow_gpu_vertex corners[4];
+        float fnrm[3];
         int n_corners = 0;
         int ci;
         uint8_t base_r, base_g, base_b;
-        float nx, ny, nz, shade;
 
         if ((size_t)p + 0x1Cu > size) break;
         length_words = data[p + 2u];
         if (length_words == 0u) break;
 
-        slots[0]  = rd_le16(data + p + 4u);
-        slots[1]  = rd_le16(data + p + 6u);
-        slots[2]  = rd_le16(data + p + 8u);
-        slots[3]  = rd_le16(data + p + 10u);
-        kind      = data[p + 0x12u] & 7u;
-        colour    = rd_le32(data + p + 0x18u) & 0xFFFFFFu;
-        uv_count  = data[p] & 0x7Fu;
-        repeat_uv = (data[p] & 0x80u) ? 1u : 0u;
+        slots[0]    = rd_le16(data + p + 4u);
+        slots[1]    = rd_le16(data + p + 6u);
+        slots[2]    = rd_le16(data + p + 8u);
+        slots[3]    = rd_le16(data + p + 10u);
+        kind        = data[p + 0x12u] & 7u;
+        fog_disable = ((rd_le32(data + p + 0x14u) & 0x7Eu) == 0x7Eu) ? 1u : 0u;
+        colour      = rd_le32(data + p + 0x18u) & 0xFFFFFFu;
+        uv_count    = data[p] & 0x7Fu;
+        repeat_uv   = (data[p] & 0x80u) ? 1u : 0u;
 
-        nx = (float)rd_le16s(data + p + 12u) / 4096.0f;
-        ny = (float)rd_le16s(data + p + 14u) / 4096.0f;
-        nz = (float)rd_le16s(data + p + 16u) / 4096.0f;
-        shade = 0.55f + 0.45f * fmaxf(0.0f, nx * 0.4f + ny * 0.3f + nz * 0.866f);
+        fnrm[0] = (float)rd_le16s(data + p + 12u) / 4096.0f;
+        fnrm[1] = (float)rd_le16s(data + p + 14u) / 4096.0f;
+        fnrm[2] = (float)rd_le16s(data + p + 16u) / 4096.0f;
 
-        base_r = (uint8_t)fminf(255.0f, (float)((colour >> 16) & 0xFFu) * shade);
-        base_g = (uint8_t)fminf(255.0f, (float)((colour >> 8) & 0xFFu) * shade);
-        base_b = (uint8_t)fminf(255.0f, (float)(colour & 0xFFu) * shade);
+        base_r = (uint8_t)((colour >> 16) & 0xFFu);
+        base_g = (uint8_t)((colour >> 8) & 0xFFu);
+        base_b = (uint8_t)(colour & 0xFFu);
         if (base_r == 0u && base_g == 0u && base_b == 0u) {
-            base_r = base_g = base_b = (uint8_t)(200.0f * shade);
+            base_r = base_g = base_b = 196u;
         }
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
-            uint32_t uv_at = p + 0x18u + 4u * (uint32_t)((data[p + 0x13u] >> 4) & 7u);
-            if ((size_t)uv_at + (size_t)uv_count * 4u + 2u <= size) {
+            uint64_t uv_at64 = (uint64_t)p + 0x18u + 4u * (uint64_t)((data[p + 0x13u] >> 4) & 7u);
+            if (uv_at64 + (uint64_t)uv_count * 4u + 2u <= (uint64_t)size) {
+                uint32_t uv_at = (uint32_t)uv_at64;
                 uint32_t ui;
                 uint16_t tword;
                 for (ui = 0u; ui < uv_count; ui++) {
@@ -965,254 +1084,721 @@ static void dpc_emit_mesh(const uint8_t *data, size_t size, uint32_t base,
 
             for (ci = 0; ci < n_corners; ci++) {
                 int sidx = ord[ci];
-                uint32_t voff = vbase + (uint32_t)slots[sidx] * 8u;
-                float vx, vy, vz, wx, wy, wz;
-                if ((size_t)voff + 6u > size) {
+                uint64_t voff64 = (uint64_t)vbase + (uint64_t)slots[sidx] * 8u;
+                uint32_t voff;
+                if (voff64 + 6u > (uint64_t)size) {
                     n_corners = 0;
                     break;
                 }
-                vx = (float)rd_le16s(data + voff + 0u);
-                vy = (float)rd_le16s(data + voff + 2u);
-                vz = (float)rd_le16s(data + voff + 4u);
-
-                wx = (rot[0][0] * vx + rot[0][1] * vy + rot[0][2] * vz) * scale + move[0];
-                wy = (rot[1][0] * vx + rot[1][1] * vy + rot[1][2] * vz) * scale + move[1];
-                wz = (rot[2][0] * vx + rot[2][1] * vy + rot[2][2] * vz) * scale + move[2];
-                scene_expand_bounds(scene, wx, wy, wz);
-
-                corners[ci].x = wx;
-                corners[ci].y = wy;
-                corners[ci].z = wz;
+                voff = (uint32_t)voff64;
+                corners[ci].x = (float)rd_le16s(data + voff + 0u);
+                corners[ci].y = (float)rd_le16s(data + voff + 2u);
+                corners[ci].z = (float)rd_le16s(data + voff + 4u);
                 corners[ci].w = 1.0f;
                 corners[ci].u = (tex_slot >= 0 && (uint32_t)sidx < uv_count)
                               ? ((float)uvs[sidx][0] / tw) : 0.0f;
                 corners[ci].v = (tex_slot >= 0 && (uint32_t)sidx < uv_count)
                               ? ((float)uvs[sidx][1] / th) : 0.0f;
-                corners[ci].rgba[0] = (tex_slot >= 0) ? (uint8_t)(255.0f * shade) : base_r;
-                corners[ci].rgba[1] = (tex_slot >= 0) ? (uint8_t)(255.0f * shade) : base_g;
-                corners[ci].rgba[2] = (tex_slot >= 0) ? (uint8_t)(255.0f * shade) : base_b;
+                corners[ci].rgba[0] = (tex_slot >= 0) ? 255u : base_r;
+                corners[ci].rgba[1] = (tex_slot >= 0) ? 255u : base_g;
+                corners[ci].rgba[2] = (tex_slot >= 0) ? 255u : base_b;
                 corners[ci].rgba[3] = 255u;
                 corners[ci].view_dist = 0.0f;
             }
 
             if (n_corners >= 3) {
-                ow_dpc_batch *b = (tex_slot >= 0) ? &scene->textured[tex_slot] : &scene->untextured;
-                ow_gpu_vertex t0[3];
-                if (repeat_uv) {
-                    b->wrap_uv = 1u;
-                }
-                if (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].see_through) {
-                    b->blend_mode = OW_BLEND_ALPHA_KEY;
-                } else {
-                    b->blend_mode = OW_BLEND_OPAQUE;
-                }
-                t0[0] = corners[0]; t0[1] = corners[1]; t0[2] = corners[2];
-                if (dpc_batch_push_tri(b, t0) == 0) {
-                    scene->total_tris++;
-                }
-                if (n_corners == 4) {
-                    ow_gpu_vertex t1[3];
-                    t1[0] = corners[0]; t1[1] = corners[2]; t1[2] = corners[3];
-                    if (dpc_batch_push_tri(b, t1) == 0) {
-                        scene->total_tris++;
+                uint32_t bmode = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].see_through)
+                               ? (uint32_t)OW_BLEND_ALPHA_KEY
+                               : (uint32_t)OW_BLEND_OPAQUE;
+                ow_dpc_mesh_part *part = dpc_mesh_get_part(mg, tex_slot, bmode, repeat_uv, fog_disable);
+                if (part != NULL) {
+                    ow_gpu_vertex t0[3];
+                    float n3[3][3];
+                    n3[0][0] = n3[1][0] = n3[2][0] = fnrm[0];
+                    n3[0][1] = n3[1][1] = n3[2][1] = fnrm[1];
+                    n3[0][2] = n3[1][2] = n3[2][2] = fnrm[2];
+                    t0[0] = corners[0]; t0[1] = corners[1]; t0[2] = corners[2];
+                    if (dpc_part_push_tri(part, t0, &n3[0][0]) == 0) {
+                        mg->tri_count++;
                     }
-                }
-            }
-        }
-        p += (uint32_t)length_words * 4u;
-    }
-}
-
-typedef struct dpc_walk_frame {
-    uint32_t offset;
-    float    rot[3][3];
-    float    move[3];
-    float    scale;
-    int32_t  shift;
-    int32_t  parent_tx[3]; /* integer translation accumulator in current shift units */
-} dpc_walk_frame;
-
-int ow_dpc_parse(const uint8_t *data, size_t size,
-                 const ow_tpc_bank *tpc, ow_dpc_scene *out)
-{
-    uint32_t base, ver, root_shift, roots_off = 0u, root_cnt, i;
-    dpc_walk_frame *stack;
-    size_t sp = 0u, scap = 512u;
-
-    if (data == NULL || size < 0x18u || out == NULL) {
-        return -1;
-    }
-    memset(out, 0, sizeof(*out));
-    if (memcmp(data, "DCPM", 4u) != 0) {
-        return -1;
-    }
-    ver = rd_le32(data + 4u);
-    if (ver != 0x43u) {
-        return -1;
-    }
-    out->timestamp  = rd_le32(data + 8u);
-    base            = rd_le32(data + 0x0Cu);
-    root_shift      = rd_le32(data + 0x10u);
-    out->root_shift = root_shift;
-    if (dpc_at(rd_le32(data + 0x14u), base, size, &roots_off) != 0) {
-        return -1;
-    }
-    if ((size_t)roots_off + 4u > size) {
-        return -1;
-    }
-    root_cnt = rd_le32(data + roots_off);
-    if ((size_t)roots_off + 4u + (size_t)root_cnt * 4u > size) {
-        return -1;
-    }
-
-    stack = (dpc_walk_frame *)calloc(scap, sizeof(dpc_walk_frame));
-    if (stack == NULL) {
-        return -1;
-    }
-
-    for (i = 0u; i < root_cnt; i++) {
-        uint32_t ridx = root_cnt - 1u - i;
-        uint32_t roff = 0u;
-        if (dpc_at(rd_le32(data + roots_off + 4u + ridx * 4u), base, size, &roff) == 0) {
-            dpc_walk_frame fr;
-            memset(&fr, 0, sizeof(fr));
-            fr.offset    = roff;
-            fr.rot[0][0] = fr.rot[1][1] = fr.rot[2][2] = 1.0f;
-            fr.scale     = 1.0f;
-            fr.shift     = (int32_t)root_shift;
-            if (ridx == 0u && (size_t)roff + 4u <= size) {
-                out->root_special_id = rd_le16(data + roff + 2u);
-            }
-            if (sp >= scap) {
-                size_t ncap = scap * 2u;
-                dpc_walk_frame *ns = (dpc_walk_frame *)realloc(stack, ncap * sizeof(dpc_walk_frame));
-                if (ns == NULL) {
-                    free(stack);
-                    ow_dpc_free(out);
-                    return -1;
-                }
-                stack = ns;
-                scap = ncap;
-            }
-            stack[sp++] = fr;
-        }
-    }
-
-    while (sp > 0u) {
-        dpc_walk_frame cur = stack[--sp];
-        uint32_t o = cur.offset;
-        uint8_t op;
-        uint32_t kids[256];
-        uint32_t nkids = 0u;
-
-        if ((size_t)o >= size) {
-            continue;
-        }
-        if (out->total_nodes >= 262144u) {
-            /* Guard against cyclic pointer graphs in malformed .DPC files */
-            free(stack);
-            ow_dpc_free(out);
-            return -1;
-        }
-        op = data[o];
-        out->total_nodes++;
-
-        /* Skip hidden nodes */
-        if ((op == 1u  && (size_t)o + 0x16u <= size && (data[o + 0x15u] & 2u)) ||
-            (op == 4u  && (size_t)o + 0x14u <= size && (data[o + 0x13u] & 2u)) ||
-            (op == 5u  && (size_t)o + 0x38u <= size && (data[o + 0x37u] & 2u)) ||
-            (op == 11u && (size_t)o + 0x05u <= size && (data[o + 0x04u] & 2u))) {
-            continue;
-        }
-
-        if (op == 0u) {
-            dpc_emit_mesh(data, size, base, o, cur.rot, cur.move, cur.scale, tpc, out);
-            continue;
-        } else if (op == 1u) {
-            if ((size_t)o + 0x18u <= size) {
-                uint32_t cnt = data[o + 0x14u];
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t c = 0u;
-                    if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &c) == 0) {
-                        kids[nkids++] = c;
-                    }
-                }
-            }
-        } else if (op == 2u) {
-            if ((size_t)o + 0x14u <= size) {
-                uint32_t cnt = rd_le32(data + o + 0x10u);
-                uint32_t best_near = 0xFFFFFFFFu;
-                uint32_t best_child = 0u;
-                int found = 0;
-                for (i = 0u; i < cnt; i++) {
-                    uint32_t rec = 0u, child = 0u;
-                    if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &rec) == 0 &&
-                        (size_t)rec + 12u <= size) {
-                        uint32_t near_d = rd_le32(data + rec + 4u);
-                        if (dpc_at(rd_le32(data + rec + 8u), base, size, &child) == 0) {
-                            if (!found || near_d < best_near) {
-                                best_near = near_d;
-                                best_child = child;
-                                found = 1;
-                            }
+                    if (n_corners == 4) {
+                        ow_gpu_vertex t1[3];
+                        t1[0] = corners[0]; t1[1] = corners[2]; t1[2] = corners[3];
+                        if (dpc_part_push_tri(part, t1, &n3[0][0]) == 0) {
+                            mg->tri_count++;
                         }
                     }
                 }
-                if (found) {
-                    kids[nkids++] = best_child;
-                }
             }
-        } else if (op == 3u) {
-            if ((size_t)o + 0x20u <= size) {
-                uint32_t cnt = data[o + 0x0Bu];
-                uint32_t sel = data[o + 0x0Cu];
-                if (sel < cnt && (size_t)o + 0x20u + (size_t)sel * 4u + 4u <= size) {
-                    uint32_t c = 0u;
-                    if (dpc_at(rd_le32(data + o + 0x20u + sel * 4u), base, size, &c) == 0) {
-                        kids[nkids++] = c;
+        } else if (kind == 0u || kind == 1u) {
+            /* Sprite (kind 0, 0x4D6E10) or Z-axis vertical sprite (kind 1, 0x4D6F40),
+             * heavily used by Outwars LOD bands 1..2 for pillars, lamps, and foliage. */
+            uint64_t voff64 = (uint64_t)vbase + (uint64_t)slots[0] * 8u;
+            if (voff64 + 6u <= (uint64_t)size) {
+                uint32_t voff = (uint32_t)voff64;
+                float tw = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].width > 0u)
+                         ? (float)tpc->tex[tex_slot].width : 1.0f;
+                float th = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].height > 0u)
+                         ? (float)tpc->tex[tex_slot].height : 1.0f;
+                uint32_t bmode = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].see_through)
+                               ? (uint32_t)OW_BLEND_ALPHA_KEY
+                               : (uint32_t)OW_BLEND_OPAQUE;
+                if (mg->sprite_count >= mg->sprite_cap) {
+                    uint32_t ncap = (mg->sprite_cap == 0u) ? 4u : (mg->sprite_cap * 2u);
+                    ow_dpc_sprite *ns = (ow_dpc_sprite *)realloc(
+                        mg->sprites, (size_t)ncap * sizeof(ow_dpc_sprite));
+                    if (ns != NULL) {
+                        mg->sprites = ns;
+                        mg->sprite_cap = ncap;
                     }
                 }
+                if (mg->sprite_count < mg->sprite_cap) {
+                    ow_dpc_sprite *sp = &mg->sprites[mg->sprite_count++];
+                    uint32_t si;
+                    memset(sp, 0, sizeof(*sp));
+                    sp->tex_slot    = tex_slot;
+                    sp->blend_mode  = bmode;
+                    sp->wrap_uv     = repeat_uv;
+                    sp->fog_disable = fog_disable;
+                    sp->is_vertical = (uint8_t)kind;
+                    sp->rgba[0]     = (tex_slot >= 0) ? 255u : base_r;
+                    sp->rgba[1]     = (tex_slot >= 0) ? 255u : base_g;
+                    sp->rgba[2]     = (tex_slot >= 0) ? 255u : base_b;
+                    sp->rgba[3]     = 255u;
+                    sp->center[0]   = (float)rd_le16s(data + voff + 0u);
+                    sp->center[1]   = (float)rd_le16s(data + voff + 2u);
+                    sp->center[2]   = (float)rd_le16s(data + voff + 4u);
+                    sp->half_w      = (float)(int16_t)slots[1];
+                    sp->half_h      = (float)(int16_t)slots[2];
+                    for (si = 0u; si < 4u; si++) {
+                        sp->u[si] = (tex_slot >= 0 && si < uv_count) ? ((float)uvs[si][0] / tw) : ((si == 1u || si == 2u) ? 1.0f : 0.0f);
+                        sp->v[si] = (tex_slot >= 0 && si < uv_count) ? ((float)uvs[si][1] / th) : ((si == 2u || si == 3u) ? 1.0f : 0.0f);
+                    }
+                    mg->tri_count += 2u;
+                }
             }
-        } else if (op == 4u) {
-            if ((size_t)o + 0x14u <= size) {
-                int32_t ti[3];
-                float tf[3];
-                uint32_t cnt = data[o + 0x12u];
-                ti[0] = rd_le32s(data + o + 4u);
-                ti[1] = rd_le32s(data + o + 8u);
-                ti[2] = rd_le32s(data + o + 12u);
-                tf[0] = (float)ti[0];
-                tf[1] = (float)ti[1];
-                tf[2] = (float)ti[2];
+        }
+        if ((size_t)p + (size_t)length_words * 4u > size) {
+            break;
+        }
+        p += (uint32_t)length_words * 4u;
+    }
+
+    scene->total_meshes++;
+    scene->total_tris += mg->tri_count;
+    return mesh_idx;
+}
+
+typedef struct dpc_map_entry {
+    uint32_t offset;
+    int32_t  node_idx;
+    uint8_t  color; /* 0 = empty, 1 = visiting (on stack), 2 = done */
+} dpc_map_entry;
+
+typedef struct dpc_build_ctx {
+    const uint8_t     *data;
+    size_t             size;
+    uint32_t           base;
+    const ow_tpc_bank *tpc;
+    ow_dpc_scene      *scene;
+    dpc_map_entry     *map;
+    uint32_t           map_cap;
+    uint32_t           map_used;
+    int                fatal_error;
+} dpc_build_ctx;
+
+static int dpc_map_grow(dpc_build_ctx *ctx)
+{
+    uint32_t ncap = (ctx->map_cap == 0u) ? 512u : (ctx->map_cap * 2u);
+    dpc_map_entry *nm = (dpc_map_entry *)calloc(ncap, sizeof(dpc_map_entry));
+    uint32_t i;
+    if (nm == NULL) {
+        ctx->fatal_error = 1;
+        return -1;
+    }
+    for (i = 0u; i < ctx->map_cap; i++) {
+        if (ctx->map[i].color != 0u) {
+            uint32_t slot = (ctx->map[i].offset * 2654435761u) & (ncap - 1u);
+            while (nm[slot].color != 0u) {
+                slot = (slot + 1u) & (ncap - 1u);
+            }
+            nm[slot] = ctx->map[i];
+        }
+    }
+    free(ctx->map);
+    ctx->map = nm;
+    ctx->map_cap = ncap;
+    return 0;
+}
+
+static dpc_map_entry *dpc_map_find(dpc_build_ctx *ctx, uint32_t off)
+{
+    uint32_t slot;
+    if (ctx->map_cap == 0u) return NULL;
+    slot = (off * 2654435761u) & (ctx->map_cap - 1u);
+    while (ctx->map[slot].color != 0u) {
+        if (ctx->map[slot].offset == off) {
+            return &ctx->map[slot];
+        }
+        slot = (slot + 1u) & (ctx->map_cap - 1u);
+    }
+    return NULL;
+}
+
+static dpc_map_entry *dpc_map_insert(dpc_build_ctx *ctx, uint32_t off, int32_t node_idx)
+{
+    uint32_t slot;
+    if (ctx->map_used * 2u >= ctx->map_cap) {
+        if (dpc_map_grow(ctx) != 0) return NULL;
+    }
+    slot = (off * 2654435761u) & (ctx->map_cap - 1u);
+    while (ctx->map[slot].color != 0u) {
+        if (ctx->map[slot].offset == off) {
+            return &ctx->map[slot];
+        }
+        slot = (slot + 1u) & (ctx->map_cap - 1u);
+    }
+    ctx->map[slot].offset   = off;
+    ctx->map[slot].node_idx = node_idx;
+    ctx->map[slot].color    = 1u;
+    ctx->map_used++;
+    return &ctx->map[slot];
+}
+
+static int32_t dpc_sg_alloc_node(ow_dpc_scene *s)
+{
+    int32_t idx;
+    if (s->sg_node_count >= 131072u) return -1;
+    if (s->sg_node_count >= s->sg_node_cap) {
+        uint32_t ncap = (s->sg_node_cap == 0u) ? 256u : (s->sg_node_cap * 2u);
+        ow_dpc_sg_node *nn = (ow_dpc_sg_node *)realloc(
+            s->sg_nodes, (size_t)ncap * sizeof(ow_dpc_sg_node));
+        if (nn == NULL) return -1;
+        s->sg_nodes = nn;
+        s->sg_node_cap = ncap;
+    }
+    idx = (int32_t)s->sg_node_count++;
+    memset(&s->sg_nodes[idx], 0, sizeof(ow_dpc_sg_node));
+    s->sg_nodes[idx].mesh_index   = -1;
+    s->sg_nodes[idx].switch_index = -1;
+    s->sg_nodes[idx].zone_outside = -1;
+    s->sg_nodes[idx].zone_inside  = -1;
+    return idx;
+}
+
+static int dpc_sg_append_children(ow_dpc_scene *s, const int32_t *kids, uint32_t nkids,
+                                  uint32_t *out_first)
+{
+    if (nkids == 0u) {
+        *out_first = s->sg_child_count;
+        return 0;
+    }
+    if (s->sg_child_count + nkids > s->sg_child_cap) {
+        uint32_t ncap = (s->sg_child_cap == 0u) ? 512u : s->sg_child_cap;
+        int32_t *nc;
+        while (ncap < s->sg_child_count + nkids) ncap *= 2u;
+        nc = (int32_t *)realloc(s->sg_children, (size_t)ncap * sizeof(int32_t));
+        if (nc == NULL) return -1;
+        s->sg_children = nc;
+        s->sg_child_cap = ncap;
+    }
+    *out_first = s->sg_child_count;
+    memcpy(s->sg_children + s->sg_child_count, kids, (size_t)nkids * sizeof(int32_t));
+    s->sg_child_count += nkids;
+    return 0;
+}
+
+static int dpc_sg_append_lod_bands(ow_dpc_scene *s, const ow_dpc_lod_band *bands, uint32_t nbands,
+                                   uint32_t *out_first)
+{
+    if (nbands == 0u) {
+        *out_first = s->sg_lod_band_count;
+        return 0;
+    }
+    if (s->sg_lod_band_count + nbands > s->sg_lod_band_cap) {
+        uint32_t ncap = (s->sg_lod_band_cap == 0u) ? 128u : s->sg_lod_band_cap;
+        ow_dpc_lod_band *nb;
+        while (ncap < s->sg_lod_band_count + nbands) ncap *= 2u;
+        nb = (ow_dpc_lod_band *)realloc(s->sg_lod_bands, (size_t)ncap * sizeof(ow_dpc_lod_band));
+        if (nb == NULL) return -1;
+        s->sg_lod_bands = nb;
+        s->sg_lod_band_cap = ncap;
+    }
+    *out_first = s->sg_lod_band_count;
+    memcpy(s->sg_lod_bands + s->sg_lod_band_count, bands, (size_t)nbands * sizeof(ow_dpc_lod_band));
+    s->sg_lod_band_count += nbands;
+    return 0;
+}
+
+static int dpc_sg_append_zone_vols(ow_dpc_scene *s, const ow_dpc_zone_volume *vols, uint32_t nvols,
+                                   uint32_t *out_first)
+{
+    if (nvols == 0u) {
+        *out_first = s->sg_zone_vol_count;
+        return 0;
+    }
+    if (s->sg_zone_vol_count + nvols > s->sg_zone_vol_cap) {
+        uint32_t ncap = (s->sg_zone_vol_cap == 0u) ? 64u : s->sg_zone_vol_cap;
+        ow_dpc_zone_volume *nv;
+        while (ncap < s->sg_zone_vol_count + nvols) ncap *= 2u;
+        nv = (ow_dpc_zone_volume *)realloc(s->sg_zone_vols, (size_t)ncap * sizeof(ow_dpc_zone_volume));
+        if (nv == NULL) return -1;
+        s->sg_zone_vols = nv;
+        s->sg_zone_vol_cap = ncap;
+    }
+    *out_first = s->sg_zone_vol_count;
+    memcpy(s->sg_zone_vols + s->sg_zone_vol_count, vols, (size_t)nvols * sizeof(ow_dpc_zone_volume));
+    s->sg_zone_vol_count += nvols;
+    return 0;
+}
+
+static int32_t dpc_build_node(dpc_build_ctx *ctx, uint32_t o, uint32_t depth)
+{
+    const uint8_t *data = ctx->data;
+    size_t size = ctx->size;
+    uint32_t base = ctx->base;
+    ow_dpc_scene *scene = ctx->scene;
+    dpc_map_entry *ent;
+    int32_t node_idx;
+    uint8_t op;
+    uint32_t i;
+
+    if (ctx->fatal_error || (size_t)o >= size) {
+        return -1;
+    }
+    ent = dpc_map_find(ctx, o);
+    if (ent != NULL) {
+        if (ent->color == 1u) {
+            /* Back-edge cycle in malformed .DPC file */
+            ctx->fatal_error = 1;
+            return -2;
+        }
+        return ent->node_idx;
+    }
+    if (depth >= 128u) {
+        ctx->fatal_error = 1;
+        return -2;
+    }
+
+    node_idx = dpc_sg_alloc_node(scene);
+    if (node_idx < 0) {
+        ctx->fatal_error = 1;
+        return -2;
+    }
+    if (dpc_map_insert(ctx, o, node_idx) == NULL) {
+        ctx->fatal_error = 1;
+        return -2;
+    }
+
+    op = data[o];
+    scene->total_nodes++;
+    scene->sg_nodes[node_idx].opcode      = op;
+    scene->sg_nodes[node_idx].node_offset = o;
+    if ((size_t)o + 4u <= size) {
+        scene->sg_nodes[node_idx].special_id = rd_le16(data + o + 2u);
+    }
+
+    if (op == 0u) {
+        int32_t midx = dpc_parse_mesh_local(data, size, base, o, ctx->tpc, scene);
+        scene->sg_nodes[node_idx].mesh_index = midx;
+    } else if (op == 1u) {
+        if ((size_t)o + 0x18u <= size) {
+            uint32_t cnt = data[o + 0x14u];
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            scene->sg_nodes[node_idx].vec3[0] = rd_le32s(data + o + 0x04u);
+            scene->sg_nodes[node_idx].vec3[1] = rd_le32s(data + o + 0x08u);
+            scene->sg_nodes[node_idx].vec3[2] = rd_le32s(data + o + 0x0Cu);
+            scene->sg_nodes[node_idx].radius  = rd_le32s(data + o + 0x10u);
+            scene->sg_nodes[node_idx].flags   = data[o + 0x15u];
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &coff) == 0) {
+                    int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                    if (ci >= 0) kids[nkids++] = ci;
+                }
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 2u) {
+        if ((size_t)o + 0x14u <= size) {
+            uint32_t cnt = rd_le32(data + o + 0x10u);
+            uint32_t max_cnt = (uint32_t)(((uint64_t)size - (uint64_t)o - 0x14u) / 4u);
+            ow_dpc_lod_band bands[64];
+            uint32_t nbands = 0u, first_b = 0u;
+            if (cnt > max_cnt) cnt = max_cnt;
+            if (cnt > 64u) cnt = 64u;
+            scene->sg_nodes[node_idx].vec3[0] = rd_le32s(data + o + 0x04u);
+            scene->sg_nodes[node_idx].vec3[1] = rd_le32s(data + o + 0x08u);
+            scene->sg_nodes[node_idx].vec3[2] = rd_le32s(data + o + 0x0Cu);
+            for (i = 0u; i < cnt; i++) {
+                uint32_t rec = 0u, coff = 0u;
+                if (dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &rec) == 0 &&
+                    (size_t)rec + 12u <= size) {
+                    ow_dpc_lod_band bnd;
+                    bnd.far_dist   = rd_le32(data + rec + 0u);
+                    bnd.near_dist  = rd_le32(data + rec + 4u);
+                    bnd.child_node = -1;
+                    if (dpc_at(rd_le32(data + rec + 8u), base, size, &coff) == 0) {
+                        int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                        if (ctx->fatal_error) return -2;
+                        bnd.child_node = ci;
+                    }
+                    bands[nbands++] = bnd;
+                }
+            }
+            if (dpc_sg_append_lod_bands(scene, bands, nbands, &first_b) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_band = first_b;
+            scene->sg_nodes[node_idx].band_count = nbands;
+            scene->total_lod_nodes++;
+        }
+    } else if (op == 3u) {
+        if ((size_t)o + 0x20u <= size) {
+            uint32_t cnt = data[o + 0x0Bu];
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            scene->sg_nodes[node_idx].anim_type     = data[o + 0x0Au];
+            scene->sg_nodes[node_idx].default_state = data[o + 0x0Cu];
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                int32_t ci = -1;
+                if ((size_t)o + 0x20u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x20u + i * 4u), base, size, &coff) == 0) {
+                    ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                }
+                kids[nkids++] = ci;
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 4u) {
+        if ((size_t)o + 0x14u <= size) {
+            uint32_t cnt = data[o + 0x12u];
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            scene->sg_nodes[node_idx].vec3[0] = rd_le32s(data + o + 0x04u);
+            scene->sg_nodes[node_idx].vec3[1] = rd_le32s(data + o + 0x08u);
+            scene->sg_nodes[node_idx].vec3[2] = rd_le32s(data + o + 0x0Cu);
+            scene->sg_nodes[node_idx].flags   = data[o + 0x13u];
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &coff) == 0) {
+                    int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                    if (ci >= 0) kids[nkids++] = ci;
+                }
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 5u) {
+        if ((size_t)o + 0x38u <= size) {
+            uint32_t cnt = data[o + 0x36u];
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            for (i = 0u; i < 9u; i++) {
+                scene->sg_nodes[node_idx].mat_fixed[i] = rd_le32s(data + o + 0x04u + i * 4u);
+            }
+            scene->sg_nodes[node_idx].vec3[0]  = rd_le32s(data + o + 0x28u);
+            scene->sg_nodes[node_idx].vec3[1]  = rd_le32s(data + o + 0x2Cu);
+            scene->sg_nodes[node_idx].vec3[2]  = rd_le32s(data + o + 0x30u);
+            scene->sg_nodes[node_idx].bone_id  = rd_le16(data + o + 0x34u);
+            scene->sg_nodes[node_idx].flags    = data[o + 0x37u];
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                if ((size_t)o + 0x38u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x38u + i * 4u), base, size, &coff) == 0) {
+                    int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                    if (ci >= 0) kids[nkids++] = ci;
+                }
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 9u) {
+        if ((size_t)o + 0x10u <= size) {
+            uint16_t sid  = rd_le16(data + o + 2u);
+            uint16_t inst = rd_le16(data + o + 4u);
+            uint8_t  cnt  = data[o + 6u];
+            uint8_t  sel  = data[o + 7u];
+            int32_t  sw_idx = -1;
+            int32_t  kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+
+            for (i = 0u; i < scene->switch_count; i++) {
+                if (scene->switches[i].node_offset == o) {
+                    sw_idx = (int32_t)i;
+                    break;
+                }
+            }
+            if (sw_idx < 0 && scene->switch_count < OW_DPC_MAX_SWITCHES) {
+                ow_dpc_switch *sw = &scene->switches[scene->switch_count];
+                sw_idx            = (int32_t)scene->switch_count++;
+                sw->node_offset   = o;
+                sw->special_id    = sid;
+                sw->instance      = inst;
+                sw->child_count   = cnt;
+                sw->initial_state = sel;
+                sw->state         = sel;
+                sw->destroyed     = 0;
+            }
+            scene->sg_nodes[node_idx].instance      = inst;
+            scene->sg_nodes[node_idx].default_state = sel;
+            scene->sg_nodes[node_idx].switch_index  = sw_idx;
+
+            for (i = 0u; i < (uint32_t)cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                int32_t ci = -1;
+                if ((size_t)o + 0x10u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x10u + i * 4u), base, size, &coff) == 0) {
+                    ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                }
+                kids[nkids++] = ci;
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 11u) {
+        if ((size_t)o + 0x10u <= size) {
+            uint8_t flags   = data[o + 4u];
+            uint32_t vc     = data[o + 6u];
+            uint32_t out_off = 0u, in_off = 0u;
+            int32_t out_node = -1, in_node = -1;
+            ow_dpc_zone_volume vols[64];
+            uint32_t nvols = 0u, first_v = 0u;
+
+            if (vc > 64u) vc = 64u;
+            for (i = 0u; i < vc; i++) {
+                uint32_t voff = 0u;
+                if ((size_t)o + 0x10u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x10u + i * 4u), base, size, &voff) == 0 &&
+                    (size_t)voff + 0x34u <= size) {
+                    ow_dpc_zone_volume zv;
+                    uint8_t pc = data[voff];
+                    int k;
+                    memset(&zv, 0, sizeof(zv));
+                    if (pc > 6u) pc = 6u;
+                    zv.plane_count = pc;
+                    for (k = 0; k < 9; k++) {
+                        zv.m0[k] = rd_le32s(data + voff + 0x04u + (uint32_t)k * 4u);
+                    }
+                    for (k = 0; k < 3; k++) {
+                        zv.d0[k] = rd_le32s(data + voff + 0x28u + (uint32_t)k * 4u);
+                    }
+                    if (pc > 3u && (size_t)voff + 0x64u <= size) {
+                        for (k = 0; k < 9; k++) {
+                            zv.m1[k] = rd_le32s(data + voff + 0x34u + (uint32_t)k * 4u);
+                        }
+                        for (k = 0; k < 3; k++) {
+                            zv.d1[k] = rd_le32s(data + voff + 0x58u + (uint32_t)k * 4u);
+                        }
+                    }
+                    vols[nvols++] = zv;
+                }
+            }
+            if (dpc_sg_append_zone_vols(scene, vols, nvols, &first_v) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            if (dpc_at(rd_le32(data + o + 0x08u), base, size, &out_off) == 0) {
+                out_node = dpc_build_node(ctx, out_off, depth + 1u);
+                if (ctx->fatal_error) return -2;
+            }
+            if (dpc_at(rd_le32(data + o + 0x0Cu), base, size, &in_off) == 0) {
+                in_node = dpc_build_node(ctx, in_off, depth + 1u);
+                if (ctx->fatal_error) return -2;
+            }
+            scene->sg_nodes[node_idx].flags          = flags;
+            scene->sg_nodes[node_idx].zone_outside   = out_node;
+            scene->sg_nodes[node_idx].zone_inside    = in_node;
+            scene->sg_nodes[node_idx].first_zone_vol = first_v;
+            scene->sg_nodes[node_idx].zone_vol_count = nvols;
+            scene->total_zone_nodes++;
+        }
+    } else if (op == 12u) {
+        if ((size_t)o + 0x08u <= size) {
+            int32_t child_shift = (int32_t)rd_le16(data + o + 4u);
+            uint32_t cnt        = rd_le16(data + o + 6u);
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            scene->sg_nodes[node_idx].scale_shift = child_shift;
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                if ((size_t)o + 0x08u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x08u + i * 4u), base, size, &coff) == 0) {
+                    int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                    if (ci >= 0) kids[nkids++] = ci;
+                }
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    } else if (op == 15u) {
+        if ((size_t)o + 0x0Cu <= size) {
+            uint32_t cnt = data[o + 0x0Au];
+            int32_t kids[256];
+            uint32_t nkids = 0u, first_c = 0u;
+            for (i = 0u; i < cnt && nkids < 256u; i++) {
+                uint32_t coff = 0u;
+                if ((size_t)o + 0x0Cu + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x0Cu + i * 4u), base, size, &coff) == 0) {
+                    int32_t ci = dpc_build_node(ctx, coff, depth + 1u);
+                    if (ctx->fatal_error) return -2;
+                    if (ci >= 0) kids[nkids++] = ci;
+                }
+            }
+            if (dpc_sg_append_children(scene, kids, nkids, &first_c) != 0) {
+                ctx->fatal_error = 1;
+                return -2;
+            }
+            scene->sg_nodes[node_idx].first_child = first_c;
+            scene->sg_nodes[node_idx].child_count = nkids;
+        }
+    }
+
+    ent = dpc_map_find(ctx, o);
+    if (ent != NULL) {
+        ent->color = 2u;
+    }
+    return node_idx;
+}
+
+typedef struct dpc_meta_frame {
+    int32_t node_idx;
+    float   rot[3][3];
+    float   move[3];
+    float   scale;
+    int32_t shift;
+    int32_t parent_tx[3];
+} dpc_meta_frame;
+
+/* Pass 2: Extract heightfields (op 15), trigger volumes (op 13), and scene bounds
+ * from the preserved DAG without flattening any mesh triangles. */
+static void dpc_extract_metadata(const uint8_t *data, size_t size, uint32_t base,
+                                 ow_dpc_scene *scene)
+{
+    dpc_meta_frame *stack;
+    size_t sp = 0u, scap = 512u;
+    uint32_t i, visited = 0u;
+
+    stack = (dpc_meta_frame *)calloc(scap, sizeof(dpc_meta_frame));
+    if (stack == NULL) return;
+
+    for (i = 0u; i < scene->sg_root_count; i++) {
+        uint32_t ridx = scene->sg_root_count - 1u - i;
+        if (scene->sg_roots[ridx] >= 0) {
+            dpc_meta_frame fr;
+            memset(&fr, 0, sizeof(fr));
+            fr.node_idx  = scene->sg_roots[ridx];
+            fr.rot[0][0] = fr.rot[1][1] = fr.rot[2][2] = 1.0f;
+            fr.scale     = 1.0f;
+            fr.shift     = (int32_t)scene->root_shift;
+            if (sp < scap) {
+                stack[sp++] = fr;
+            }
+        }
+    }
+
+    while (sp > 0u && visited++ < 262144u) {
+        dpc_meta_frame cur = stack[--sp];
+        const ow_dpc_sg_node *n;
+        int32_t kids[256];
+        uint32_t nkids = 0u;
+
+        if (cur.node_idx < 0 || (uint32_t)cur.node_idx >= scene->sg_node_count) {
+            continue;
+        }
+        n = &scene->sg_nodes[cur.node_idx];
+
+        if (n->opcode == 0u) {
+            if (n->mesh_index >= 0 && (uint32_t)n->mesh_index < scene->sg_mesh_count) {
+                const ow_dpc_mesh_geom *mg = &scene->sg_meshes[n->mesh_index];
+                float cx = (float)mg->sphere_center[0];
+                float cy = (float)mg->sphere_center[1];
+                float cz = (float)mg->sphere_center[2];
+                float wx = (cur.rot[0][0] * cx + cur.rot[0][1] * cy + cur.rot[0][2] * cz) * cur.scale + cur.move[0];
+                float wy = (cur.rot[1][0] * cx + cur.rot[1][1] * cy + cur.rot[1][2] * cz) * cur.scale + cur.move[1];
+                float wz = (cur.rot[2][0] * cx + cur.rot[2][1] * cy + cur.rot[2][2] * cz) * cur.scale + cur.move[2];
+                float wr = (mg->sphere_radius > 0) ? ((float)mg->sphere_radius * cur.scale) : 0.0f;
+                scene_expand_bounds(scene, wx - wr, wy - wr, wz - wr);
+                scene_expand_bounds(scene, wx + wr, wy + wr, wz + wr);
+            }
+            continue;
+        } else if (n->opcode == 1u) {
+            if ((n->flags & 2u) != 0u) continue;
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+        } else if (n->opcode == 2u) {
+            for (i = 0u; i < n->band_count && nkids < 256u; i++) {
+                int32_t ch = scene->sg_lod_bands[n->first_band + i].child_node;
+                if (ch >= 0) kids[nkids++] = ch;
+            }
+        } else if (n->opcode == 3u) {
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                int32_t ch = scene->sg_children[n->first_child + i];
+                if (ch >= 0) kids[nkids++] = ch;
+            }
+        } else if (n->opcode == 4u) {
+            if ((n->flags & 2u) != 0u) continue;
+            {
+                float tf[3] = { (float)n->vec3[0], (float)n->vec3[1], (float)n->vec3[2] };
                 for (i = 0u; i < 3u; i++) {
                     cur.move[i] += cur.scale * (cur.rot[i][0] * tf[0] +
                                                 cur.rot[i][1] * tf[1] +
                                                 cur.rot[i][2] * tf[2]);
-                    cur.parent_tx[i] -= ti[i];
-                }
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t c = 0u;
-                    if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &c) == 0) {
-                        kids[nkids++] = c;
-                    }
+                    cur.parent_tx[i] -= n->vec3[i];
                 }
             }
-        } else if (op == 5u) {
-            if ((size_t)o + 0x38u <= size) {
-                float local[3][3], nrot[3][3], tf[3];
-                uint32_t cnt = data[o + 0x36u];
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+        } else if (n->opcode == 5u) {
+            if ((n->flags & 2u) != 0u) continue;
+            {
+                float local[3][3], nrot[3][3];
+                float tf[3] = { (float)n->vec3[0], (float)n->vec3[1], (float)n->vec3[2] };
                 int r, c;
                 for (c = 0; c < 3; c++) {
                     for (r = 0; r < 3; r++) {
-                        local[r][c] = (float)rd_le32s(data + o + 4u + (uint32_t)(c * 3 + r) * 4u) / 4096.0f;
+                        local[r][c] = (float)n->mat_fixed[c * 3 + r] / 4096.0f;
                     }
                 }
-                tf[0] = (float)rd_le32s(data + o + 0x28u);
-                tf[1] = (float)rd_le32s(data + o + 0x2Cu);
-                tf[2] = (float)rd_le32s(data + o + 0x30u);
                 for (r = 0; r < 3; r++) {
                     cur.move[r] += cur.scale * (cur.rot[r][0] * tf[0] +
                                                 cur.rot[r][1] * tf[1] +
@@ -1220,81 +1806,50 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                 }
                 mat3_mul(cur.rot, local, nrot);
                 memcpy(cur.rot, nrot, sizeof(nrot));
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x38u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x38u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids++] = ch;
-                    }
-                }
             }
-        } else if (op == 9u) {
-            /* Switch node: record metadata + descend active state child */
-            if ((size_t)o + 0x10u <= size) {
-                uint16_t sid  = rd_le16(data + o + 2u);
-                uint16_t inst = rd_le16(data + o + 4u);
-                uint8_t  cnt  = data[o + 6u];
-                uint8_t  sel  = data[o + 7u];
-                if (out->switch_count < OW_DPC_MAX_SWITCHES) {
-                    ow_dpc_switch *sw = &out->switches[out->switch_count++];
-                    sw->node_offset   = o;
-                    sw->special_id    = sid;
-                    sw->instance      = inst;
-                    sw->child_count   = cnt;
-                    sw->initial_state = sel;
-                    sw->state         = sel;
-                    sw->destroyed     = 0;
-                }
-                if (sel < cnt && (size_t)o + 0x10u + (size_t)sel * 4u + 4u <= size) {
-                    uint32_t ch = 0u;
-                    if (dpc_at(rd_le32(data + o + 0x10u + (uint32_t)sel * 4u), base, size, &ch) == 0) {
-                        kids[nkids++] = ch;
-                    }
-                }
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
             }
-        } else if (op == 11u) {
-            /* Zone node: use inside child (+0x0C) for detailed level geometry */
-            if ((size_t)o + 0x10u <= size) {
-                uint32_t ch = 0u;
-                if (dpc_at(rd_le32(data + o + 0x0Cu), base, size, &ch) == 0) {
-                    kids[nkids++] = ch;
-                } else if (dpc_at(rd_le32(data + o + 0x08u), base, size, &ch) == 0) {
-                    kids[nkids++] = ch;
-                }
+        } else if (n->opcode == 9u) {
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                int32_t ch = scene->sg_children[n->first_child + i];
+                if (ch >= 0) kids[nkids++] = ch;
             }
-        } else if (op == 12u) {
-            /* Scale node: adjusts coordinate shift (e.g., 5 -> 3 in mik01.dpc) */
-            if ((size_t)o + 0x08u <= size) {
-                int32_t child_shift = (int32_t)rd_le16(data + o + 4u);
-                uint32_t cnt        = rd_le16(data + o + 6u);
-                int32_t diff        = cur.shift - child_shift;
-                cur.scale *= powf(2.0f, (float)diff);
-                if (diff > 0) {
-                    cur.parent_tx[0] = ashr32(cur.parent_tx[0], (uint32_t)diff);
-                    cur.parent_tx[1] = ashr32(cur.parent_tx[1], (uint32_t)diff);
-                    cur.parent_tx[2] = ashr32(cur.parent_tx[2], (uint32_t)diff);
-                } else if (diff < 0) {
-                    uint32_t sh = (uint32_t)(-diff);
-                    cur.parent_tx[0] = lsh32(cur.parent_tx[0], sh);
-                    cur.parent_tx[1] = lsh32(cur.parent_tx[1], sh);
-                    cur.parent_tx[2] = lsh32(cur.parent_tx[2], sh);
-                }
-                cur.shift = child_shift;
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x08u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x08u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids++] = ch;
-                    }
-                }
+        } else if (n->opcode == 11u) {
+            if ((n->flags & 2u) != 0u) continue;
+            if (n->zone_outside >= 0) kids[nkids++] = n->zone_outside;
+            if (n->zone_inside >= 0)  kids[nkids++] = n->zone_inside;
+        } else if (n->opcode == 12u) {
+            int32_t diff = cur.shift - n->scale_shift;
+            int32_t cdiff = diff;
+            if (cdiff > 24) cdiff = 24;
+            if (cdiff < -24) cdiff = -24;
+            cur.scale *= powf(2.0f, (float)cdiff);
+            if (diff > 0) {
+                cur.parent_tx[0] = ashr32(cur.parent_tx[0], (uint32_t)diff);
+                cur.parent_tx[1] = ashr32(cur.parent_tx[1], (uint32_t)diff);
+                cur.parent_tx[2] = ashr32(cur.parent_tx[2], (uint32_t)diff);
+            } else if (diff < 0) {
+                uint32_t sh = (uint32_t)(-diff);
+                cur.parent_tx[0] = lsh32(cur.parent_tx[0], sh);
+                cur.parent_tx[1] = lsh32(cur.parent_tx[1], sh);
+                cur.parent_tx[2] = lsh32(cur.parent_tx[2], sh);
             }
-        } else if (op == 13u) {
-            /* Volume node: convex region tested by unit touches-volume triggers */
-            if ((size_t)o + 0x0Cu <= size && out->volume_count < OW_DPC_MAX_VOLUMES) {
+            cur.shift = n->scale_shift;
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+        } else if (n->opcode == 13u) {
+            uint32_t o = n->node_offset;
+            int dup = 0;
+            for (i = 0u; i < scene->volume_count; i++) {
+                if (scene->volumes[i].node_offset == o) { dup = 1; break; }
+            }
+            if (!dup && (size_t)o + 0x0Cu <= size && scene->volume_count < OW_DPC_MAX_VOLUMES) {
                 uint32_t voff = 0u;
                 if (dpc_at(rd_le32(data + o + 8u), base, size, &voff) == 0 &&
                     (size_t)voff + 0x34u <= size) {
-                    ow_dpc_volume *vol = &out->volumes[out->volume_count++];
+                    ow_dpc_volume *vol = &scene->volumes[scene->volume_count++];
                     uint8_t pc = data[voff];
                     int pi_idx;
                     if (pc > 6u) pc = 6u;
@@ -1322,13 +1877,16 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                     }
                 }
             }
-        } else if (op == 15u) {
-            /* Heightfield node: extract collision grid + walk visible child group(s) */
-            if ((size_t)o + 0x0Cu <= size) {
+        } else if (n->opcode == 15u) {
+            uint32_t o = n->node_offset;
+            int dup = 0;
+            for (i = 0u; i < scene->heightfield_count; i++) {
+                if (scene->heightfields[i].node_offset == o) { dup = 1; break; }
+            }
+            if (!dup && (size_t)o + 0x0Cu <= size &&
+                scene->heightfield_count < OW_DPC_MAX_HEIGHTFIELDS) {
                 uint32_t hfoff = 0u;
-                uint32_t cnt   = data[o + 0x0Au];
-                if (out->heightfield_count < OW_DPC_MAX_HEIGHTFIELDS &&
-                    dpc_at(rd_le32(data + o + 4u), base, size, &hfoff) == 0 &&
+                if (dpc_at(rd_le32(data + o + 4u), base, size, &hfoff) == 0 &&
                     (size_t)hfoff + 0x20u <= size) {
                     int32_t ext_x = rd_le32s(data + hfoff + 4u);
                     int32_t ext_y = rd_le32s(data + hfoff + 8u);
@@ -1350,12 +1908,12 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                         size_t cell_bytes = (size_t)cell_bytes64;
                         uint8_t *copy = (uint8_t *)malloc(cell_bytes);
                         if (copy != NULL) {
-                            ow_dpc_heightfield *hf = &out->heightfields[out->heightfield_count++];
+                            ow_dpc_heightfield *hf = &scene->heightfields[scene->heightfield_count++];
                             memcpy(copy, data + hfoff + 0x20u, cell_bytes);
                             hf->node_offset     = o;
                             hf->special_id      = rd_le16(data + o + 2u);
                             hf->node_shift      = cur.shift;
-                            hf->root_shift      = (int32_t)root_shift;
+                            hf->root_shift      = (int32_t)scene->root_shift;
                             hf->origin[0]       = rd_le32s(data + hfoff + 0x0Cu);
                             hf->origin[1]       = rd_le32s(data + hfoff + 0x10u);
                             hf->origin[2]       = rd_le32s(data + hfoff + 0x14u);
@@ -1377,45 +1935,717 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
                         }
                     }
                 }
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x0Cu + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x0Cu + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids++] = ch;
-                    }
-                }
+            }
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
             }
         }
 
-        if (nkids > 0u) {
-            for (i = 0u; i < nkids; i++) {
-                uint32_t kidx = nkids - 1u - i;
-                dpc_walk_frame nxt = cur;
-                nxt.offset = kids[kidx];
-                if (sp >= scap) {
-                    size_t ncap = scap * 2u;
-                    dpc_walk_frame *ns;
-                    if (ncap > 65536u) {
-                        free(stack);
-                        ow_dpc_free(out);
-                        return -1;
-                    }
-                    ns = (dpc_walk_frame *)realloc(stack, ncap * sizeof(dpc_walk_frame));
-                    if (ns == NULL) {
-                        free(stack);
-                        ow_dpc_free(out);
-                        return -1;
-                    }
-                    stack = ns;
-                    scap = ncap;
-                }
-                stack[sp++] = nxt;
+        for (i = 0u; i < nkids; i++) {
+            uint32_t kidx = nkids - 1u - i;
+            dpc_meta_frame nxt = cur;
+            nxt.node_idx = kids[kidx];
+            if (sp >= scap) {
+                size_t ncap = scap * 2u;
+                dpc_meta_frame *ns;
+                if (ncap > 65536u) break;
+                ns = (dpc_meta_frame *)realloc(stack, ncap * sizeof(dpc_meta_frame));
+                if (ns == NULL) break;
+                stack = ns;
+                scap  = ncap;
             }
+            stack[sp++] = nxt;
         }
     }
 
     free(stack);
+}
+
+int ow_dpc_parse(const uint8_t *data, size_t size,
+                 const ow_tpc_bank *tpc, ow_dpc_scene *out)
+{
+    uint32_t base, ver, root_shift, roots_off = 0u, root_cnt, i;
+    dpc_build_ctx ctx;
+
+    if (data == NULL || size < 0x18u || out == NULL) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (memcmp(data, "DCPM", 4u) != 0) {
+        return -1;
+    }
+    ver = rd_le32(data + 4u);
+    if (ver != 0x43u) {
+        return -1;
+    }
+    out->timestamp  = rd_le32(data + 8u);
+    base            = rd_le32(data + 0x0Cu);
+    root_shift      = rd_le32(data + 0x10u);
+    out->root_shift = root_shift;
+    if (dpc_at(rd_le32(data + 0x14u), base, size, &roots_off) != 0) {
+        return -1;
+    }
+    if ((size_t)roots_off + 4u > size) {
+        return -1;
+    }
+    root_cnt = rd_le32(data + roots_off);
+    if ((uint64_t)root_cnt > ((uint64_t)size - (uint64_t)roots_off - 4u) / 4u ||
+        root_cnt > 4096u) {
+        return -1;
+    }
+
+    if (root_cnt > 0u) {
+        out->sg_roots = (int32_t *)malloc((size_t)root_cnt * sizeof(int32_t));
+        if (out->sg_roots == NULL) {
+            ow_dpc_free(out);
+            return -1;
+        }
+    }
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.data  = data;
+    ctx.size  = size;
+    ctx.base  = base;
+    ctx.tpc   = tpc;
+    ctx.scene = out;
+
+    for (i = 0u; i < root_cnt; i++) {
+        uint32_t roff = 0u;
+        if (dpc_at(rd_le32(data + roots_off + 4u + i * 4u), base, size, &roff) == 0) {
+            int32_t rnode;
+            if (i == 0u && (size_t)roff + 4u <= size) {
+                out->root_special_id = rd_le16(data + roff + 2u);
+            }
+            rnode = dpc_build_node(&ctx, roff, 0u);
+            if (ctx.fatal_error) {
+                free(ctx.map);
+                ow_dpc_free(out);
+                return -1;
+            }
+            if (rnode >= 0) {
+                out->sg_roots[out->sg_root_count++] = rnode;
+            }
+        }
+    }
+
+    free(ctx.map);
+    dpc_extract_metadata(data, size, base, out);
     return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * Per-Frame Scene Graph Evaluation (Exact 0x4DDB1C / 0x4DDE3F..0x4DDF80)
+ * --------------------------------------------------------------------------- */
+
+int32_t ow_dpc_lod_divisor_for_detail(uint32_t detail_level)
+{
+    return ow_detail_lod_divisor(detail_level);
+}
+
+uint32_t ow_dpc_eval_lod_metric(const int32_t work[3],
+                                const int32_t center[3],
+                                int32_t shift,
+                                int32_t lod_divisor,
+                                int32_t lod_shift)
+{
+    uint32_t sh = (uint32_t)shift & 0x1Fu;
+    int32_t t0 = ashr32(wadd32(work[0], center[0]), sh);
+    int32_t t1 = ashr32(wadd32(work[1], center[1]), sh);
+    int32_t t2 = ashr32(wadd32(work[2], center[2]), sh);
+    int32_t dist = wadd32(wadd32(wmul32(t0, t0), wmul32(t1, t1)), wmul32(t2, t2));
+    int32_t div = (lod_divisor > 0) ? lod_divisor : 4095;
+    int32_t q;
+
+    /* Exact outwars.exe order (0x4DDF42 idiv FIRST, THEN 0x4DDF48 shl 12): */
+    q = (int32_t)(((uint32_t)(dist / div)) << 12u);
+    if (lod_shift > 0) {
+        q = (int32_t)((uint32_t)q << ((uint32_t)lod_shift & 0x1Fu));
+    } else if (lod_shift < 0) {
+        q = ashr32(q, (uint32_t)(-lod_shift) & 0x1Fu);
+    }
+    return (uint32_t)q;
+}
+
+int32_t ow_dpc_select_lod_band(const ow_dpc_lod_band *bands,
+                               uint32_t band_count,
+                               uint32_t q,
+                               int force_first_band)
+{
+    uint32_t i;
+    if (bands == NULL || band_count == 0u) {
+        return -1;
+    }
+    if (force_first_band != 0) {
+        return 0;
+    }
+    for (i = 0u; i < band_count; i++) {
+        if (q >= bands[i].near_dist && q < bands[i].far_dist) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+int ow_dpc_zone_volume_contains(const ow_dpc_zone_volume *zv,
+                                const int32_t work[3])
+{
+    int32_t p[3], r0[3], r1[3];
+
+    if (zv == NULL || work == NULL || zv->plane_count == 0u) {
+        return 0;
+    }
+    p[0] = (int32_t)(0u - (uint32_t)work[0]);
+    p[1] = (int32_t)(0u - (uint32_t)work[1]);
+    p[2] = (int32_t)(0u - (uint32_t)work[2]);
+
+    dpc_mat3_mul_vec_exact(zv->m0, p, r0);
+    if (wadd32(zv->d0[0], r0[0]) <= 0 ||
+        wadd32(zv->d0[1], r0[1]) <= 0 ||
+        wadd32(zv->d0[2], r0[2]) <= 0) {
+        return 0;
+    }
+    if (zv->plane_count <= 3u) {
+        return 1;
+    }
+    dpc_mat3_mul_vec_exact(zv->m1, p, r1);
+    if (wadd32(zv->d1[0], r1[0]) <= 0) {
+        return 0;
+    }
+    if (zv->plane_count <= 4u) {
+        return 1;
+    }
+    if (wadd32(zv->d1[1], r1[1]) <= 0) {
+        return 0;
+    }
+    if (zv->plane_count <= 5u) {
+        return 1;
+    }
+    return (wadd32(zv->d1[2], r1[2]) > 0) ? 1 : 0;
+}
+
+typedef struct dpc_eval_frame {
+    int32_t node_idx;
+    int32_t work[3];
+    int32_t shift;
+    float   rot[3][3];
+    float   move[3];
+    float   scale;
+} dpc_eval_frame;
+
+int32_t ow_dpc_eval_frame(const ow_dpc_scene *scene,
+                          const ow_dpc_eval_options *opts,
+                          ow_dpc_draw_instance *out_instances,
+                          uint32_t max_instances,
+                          ow_dpc_eval_stats *out_stats)
+{
+    ow_dpc_eval_options def_opts;
+    ow_dpc_eval_stats stats;
+    dpc_eval_frame stack_buf[512];
+    dpc_eval_frame *stack = stack_buf;
+    size_t sp = 0u, scap = 512u;
+    int heap_stack = 0;
+    int32_t lod_div;
+    int32_t emitted = 0;
+    uint32_t i;
+    float cam_f[3];
+
+    memset(&stats, 0, sizeof(stats));
+    if (scene == NULL) {
+        if (out_stats != NULL) *out_stats = stats;
+        return -1;
+    }
+    if (opts == NULL) {
+        memset(&def_opts, 0, sizeof(def_opts));
+        def_opts.detail_level = (uint32_t)OW_DETAIL_HIGH;
+        def_opts.use_switches = 1;
+        opts = &def_opts;
+    }
+
+    lod_div = ow_dpc_lod_divisor_for_detail(opts->detail_level);
+    stats.lod_divisor = lod_div;
+    cam_f[0] = (float)opts->cam_pos[0];
+    cam_f[1] = (float)opts->cam_pos[1];
+    cam_f[2] = (float)opts->cam_pos[2];
+
+    if (scene->sg_root_count == 0u || scene->sg_nodes == NULL) {
+        if (out_stats != NULL) *out_stats = stats;
+        return 0;
+    }
+
+    for (i = 0u; i < scene->sg_root_count; i++) {
+        uint32_t ridx = scene->sg_root_count - 1u - i;
+        int32_t rnode = scene->sg_roots[ridx];
+        if (rnode >= 0) {
+            dpc_eval_frame fr;
+            memset(&fr, 0, sizeof(fr));
+            fr.node_idx  = rnode;
+            fr.work[0]   = (int32_t)(0u - (uint32_t)opts->cam_pos[0]);
+            fr.work[1]   = (int32_t)(0u - (uint32_t)opts->cam_pos[1]);
+            fr.work[2]   = (int32_t)(0u - (uint32_t)opts->cam_pos[2]);
+            fr.shift     = (int32_t)scene->root_shift;
+            fr.rot[0][0] = fr.rot[1][1] = fr.rot[2][2] = 1.0f;
+            fr.scale     = 1.0f;
+            if (sp >= scap) {
+                size_t ncap = scap * 2u;
+                dpc_eval_frame *ns = heap_stack
+                    ? (dpc_eval_frame *)realloc(stack, ncap * sizeof(dpc_eval_frame))
+                    : (dpc_eval_frame *)malloc(ncap * sizeof(dpc_eval_frame));
+                if (ns == NULL) break;
+                if (!heap_stack) memcpy(ns, stack_buf, sp * sizeof(dpc_eval_frame));
+                stack = ns;
+                scap = ncap;
+                heap_stack = 1;
+            }
+            stack[sp++] = fr;
+        }
+    }
+
+    while (sp > 0u) {
+        dpc_eval_frame cur = stack[--sp];
+        const ow_dpc_sg_node *n;
+        int32_t kids[256];
+        uint32_t nkids = 0u;
+
+        if (cur.node_idx < 0 || (uint32_t)cur.node_idx >= scene->sg_node_count) {
+            continue;
+        }
+        if (stats.nodes_visited >= 262144u) {
+            break;
+        }
+        n = &scene->sg_nodes[cur.node_idx];
+        stats.nodes_visited++;
+
+        switch (n->opcode) {
+        case 0u: {
+            if (n->mesh_index >= 0 && (uint32_t)n->mesh_index < scene->sg_mesh_count) {
+                const ow_dpc_mesh_geom *mg = &scene->sg_meshes[n->mesh_index];
+                if (opts->clip_range > 0.0f && mg->sphere_radius > 0) {
+                    float cx = (float)mg->sphere_center[0];
+                    float cy = (float)mg->sphere_center[1];
+                    float cz = (float)mg->sphere_center[2];
+                    float wx = (cur.rot[0][0] * cx + cur.rot[0][1] * cy + cur.rot[0][2] * cz) * cur.scale + cur.move[0];
+                    float wy = (cur.rot[1][0] * cx + cur.rot[1][1] * cy + cur.rot[1][2] * cz) * cur.scale + cur.move[1];
+                    float wz = (cur.rot[2][0] * cx + cur.rot[2][1] * cy + cur.rot[2][2] * cz) * cur.scale + cur.move[2];
+                    float dx = wx - cam_f[0];
+                    float dy = wy - cam_f[1];
+                    float dz = wz - cam_f[2];
+                    float wrad = (float)mg->sphere_radius * cur.scale;
+                    float metric = opts->use_cam_fwd
+                                 ? (dx * opts->cam_fwd[0] + dy * opts->cam_fwd[1] + dz * opts->cam_fwd[2])
+                                 : sqrtf(dx * dx + dy * dy + dz * dz);
+                    if (metric - wrad > opts->clip_range) {
+                        stats.meshes_sphere_culled++;
+                        break;
+                    }
+                }
+                if (out_instances != NULL && (uint32_t)emitted < max_instances) {
+                    ow_dpc_draw_instance *di = &out_instances[emitted];
+                    di->mesh_index = n->mesh_index;
+                    memcpy(di->rot, cur.rot, sizeof(di->rot));
+                    memcpy(di->move, cur.move, sizeof(di->move));
+                    di->scale = cur.scale;
+                    di->shift = cur.shift;
+                }
+                emitted++;
+                stats.meshes_emitted++;
+                stats.tris_emitted += mg->tri_count;
+            }
+            break;
+        }
+        case 1u:
+            if ((n->flags & 2u) != 0u) break;
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+            break;
+
+        case 2u: {
+            uint32_t q;
+            int32_t bi;
+            stats.lod_nodes_evaluated++;
+            q = ow_dpc_eval_lod_metric(cur.work, n->vec3, cur.shift, lod_div, opts->lod_shift);
+            bi = ow_dpc_select_lod_band(scene->sg_lod_bands + n->first_band,
+                                        n->band_count, q, opts->force_lod_band0);
+            if (bi >= 0) {
+                int32_t ch = scene->sg_lod_bands[n->first_band + (uint32_t)bi].child_node;
+                if (bi < 8) {
+                    stats.lod_band_hits[bi]++;
+                }
+                if (ch >= 0) {
+                    kids[nkids++] = ch;
+                }
+            } else {
+                stats.lod_culled++;
+            }
+            break;
+        }
+
+        case 3u: {
+            uint32_t sel = n->default_state;
+            if (sel < n->child_count) {
+                int32_t ch = scene->sg_children[n->first_child + sel];
+                if (ch >= 0) kids[nkids++] = ch;
+            }
+            break;
+        }
+
+        case 4u: {
+            float tf[3];
+            if ((n->flags & 2u) != 0u) break;
+            cur.work[0] = wadd32(cur.work[0], n->vec3[0]);
+            cur.work[1] = wadd32(cur.work[1], n->vec3[1]);
+            cur.work[2] = wadd32(cur.work[2], n->vec3[2]);
+            tf[0] = (float)n->vec3[0];
+            tf[1] = (float)n->vec3[1];
+            tf[2] = (float)n->vec3[2];
+            for (i = 0u; i < 3u; i++) {
+                cur.move[i] += cur.scale * (cur.rot[i][0] * tf[0] +
+                                            cur.rot[i][1] * tf[1] +
+                                            cur.rot[i][2] * tf[2]);
+            }
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+            break;
+        }
+
+        case 5u: {
+            int32_t tmp[3];
+            float local[3][3], nrot[3][3], tf[3];
+            int r, c;
+            if ((n->flags & 2u) != 0u) break;
+            tmp[0] = wadd32(cur.work[0], n->vec3[0]);
+            tmp[1] = wadd32(cur.work[1], n->vec3[1]);
+            tmp[2] = wadd32(cur.work[2], n->vec3[2]);
+            dpc_mat3_mul_vec_exact(n->mat_fixed, tmp, cur.work);
+
+            for (c = 0; c < 3; c++) {
+                for (r = 0; r < 3; r++) {
+                    local[r][c] = (float)n->mat_fixed[c * 3 + r] / 4096.0f;
+                }
+            }
+            tf[0] = (float)n->vec3[0];
+            tf[1] = (float)n->vec3[1];
+            tf[2] = (float)n->vec3[2];
+            for (r = 0; r < 3; r++) {
+                cur.move[r] += cur.scale * (cur.rot[r][0] * tf[0] +
+                                            cur.rot[r][1] * tf[1] +
+                                            cur.rot[r][2] * tf[2]);
+            }
+            mat3_mul(cur.rot, local, nrot);
+            memcpy(cur.rot, nrot, sizeof(nrot));
+
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+            break;
+        }
+
+        case 9u: {
+            uint32_t sel = n->default_state;
+            int destroyed = 0;
+            stats.switches_evaluated++;
+            if (opts->use_switches && n->switch_index >= 0 &&
+                (uint32_t)n->switch_index < scene->switch_count) {
+                sel       = scene->switches[n->switch_index].state;
+                destroyed = scene->switches[n->switch_index].destroyed;
+            }
+            if (destroyed && n->child_count <= 1u) {
+                break;
+            }
+            if (destroyed && sel == 0u && n->child_count > 1u) {
+                sel = 1u;
+            }
+            if (sel < n->child_count) {
+                int32_t ch = scene->sg_children[n->first_child + sel];
+                if (ch >= 0) kids[nkids++] = ch;
+            }
+            break;
+        }
+
+        case 11u: {
+            int is_inside = 0;
+            int32_t ch;
+            if ((n->flags & 2u) != 0u) break;
+            stats.zones_evaluated++;
+            for (i = 0u; i < n->zone_vol_count; i++) {
+                if (ow_dpc_zone_volume_contains(&scene->sg_zone_vols[n->first_zone_vol + i],
+                                                cur.work)) {
+                    is_inside = 1;
+                    break;
+                }
+            }
+            if (is_inside) {
+                stats.zones_inside++;
+                ch = n->zone_inside;
+            } else {
+                stats.zones_outside++;
+                ch = n->zone_outside;
+            }
+            if (ch >= 0) {
+                kids[nkids++] = ch;
+            }
+            break;
+        }
+
+        case 12u: {
+            int32_t diff = cur.shift - n->scale_shift;
+            int32_t cdiff = diff;
+            if (diff < 0) {
+                uint32_t sh = (uint32_t)(-diff) & 0x1Fu;
+                cur.work[0] = lsh32(cur.work[0], sh);
+                cur.work[1] = lsh32(cur.work[1], sh);
+                cur.work[2] = lsh32(cur.work[2], sh);
+            } else if (diff > 0) {
+                uint32_t sh = (uint32_t)diff & 0x1Fu;
+                cur.work[0] = ashr32(cur.work[0], sh);
+                cur.work[1] = ashr32(cur.work[1], sh);
+                cur.work[2] = ashr32(cur.work[2], sh);
+            }
+            if (cdiff > 24) cdiff = 24;
+            if (cdiff < -24) cdiff = -24;
+            cur.scale *= powf(2.0f, (float)cdiff);
+            cur.shift = n->scale_shift;
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+            break;
+        }
+
+        case 15u:
+            for (i = 0u; i < n->child_count && nkids < 256u; i++) {
+                kids[nkids++] = scene->sg_children[n->first_child + i];
+            }
+            break;
+
+        default:
+            break;
+        }
+
+        for (i = 0u; i < nkids; i++) {
+            uint32_t kidx = nkids - 1u - i;
+            dpc_eval_frame nxt = cur;
+            nxt.node_idx = kids[kidx];
+            if (sp >= scap) {
+                size_t ncap = scap * 2u;
+                dpc_eval_frame *ns;
+                if (ncap > 65536u) break;
+                ns = heap_stack
+                    ? (dpc_eval_frame *)realloc(stack, ncap * sizeof(dpc_eval_frame))
+                    : (dpc_eval_frame *)malloc(ncap * sizeof(dpc_eval_frame));
+                if (ns == NULL) break;
+                if (!heap_stack) memcpy(ns, stack_buf, sp * sizeof(dpc_eval_frame));
+                stack = ns;
+                scap  = ncap;
+                heap_stack = 1;
+            }
+            stack[sp++] = nxt;
+        }
+    }
+
+    if (heap_stack) {
+        free(stack);
+    }
+    if (out_stats != NULL) {
+        *out_stats = stats;
+    }
+    return emitted;
+}
+
+void ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
+                                const float *rot9,
+                                const float move[3],
+                                float scale,
+                                const float cam_eye[3],
+                                const float cam_fwd[3],
+                                int use_view_z_fog,
+                                ow_gpu_vertex *out_verts)
+{
+    const float sun_x = 0.44f, sun_y = 0.34f, sun_z = 0.83f;
+    uint32_t vi;
+
+    if (part == NULL || rot9 == NULL || out_verts == NULL || part->vcount == 0u) {
+        return;
+    }
+
+    for (vi = 0u; vi < part->vcount; vi++) {
+        const ow_gpu_vertex *src = &part->verts[vi];
+        ow_gpu_vertex *dst = &out_verts[vi];
+        float vx = src->x, vy = src->y, vz = src->z;
+        float wx = (rot9[0] * vx + rot9[1] * vy + rot9[2] * vz) * scale + move[0];
+        float wy = (rot9[3] * vx + rot9[4] * vy + rot9[5] * vz) * scale + move[1];
+        float wz = (rot9[6] * vx + rot9[7] * vy + rot9[8] * vz) * scale + move[2];
+        float nx = part->normals[vi * 3u + 0u];
+        float ny = part->normals[vi * 3u + 1u];
+        float nz = part->normals[vi * 3u + 2u];
+        float wnx = rot9[0] * nx + rot9[1] * ny + rot9[2] * nz;
+        float wny = rot9[3] * nx + rot9[4] * ny + rot9[5] * nz;
+        float wnz = rot9[6] * nx + rot9[7] * ny + rot9[8] * nz;
+        float ndotl = fmaxf(0.0f, wnx * sun_x + wny * sun_y + wnz * sun_z);
+        float hemi  = 0.5f + 0.5f * wnz;
+        float shade_r = 0.42f + 0.16f * hemi + 0.46f * ndotl;
+        float shade_g = 0.44f + 0.16f * hemi + 0.43f * ndotl;
+        float shade_b = 0.48f + 0.18f * hemi + 0.36f * ndotl;
+        float dx = wx - cam_eye[0];
+        float dy = wy - cam_eye[1];
+        float dz = wz - cam_eye[2];
+
+        if (shade_r > 1.0f) shade_r = 1.0f;
+        if (shade_g > 1.0f) shade_g = 1.0f;
+        if (shade_b > 1.0f) shade_b = 1.0f;
+
+        dst->x = wx;
+        dst->y = wy;
+        dst->z = wz;
+        dst->w = 1.0f;
+        dst->u = src->u;
+        dst->v = src->v;
+        dst->rgba[0] = dpc_clamp_u8((float)src->rgba[0] * shade_r);
+        dst->rgba[1] = dpc_clamp_u8((float)src->rgba[1] * shade_g);
+        dst->rgba[2] = dpc_clamp_u8((float)src->rgba[2] * shade_b);
+        dst->rgba[3] = src->rgba[3];
+        if (use_view_z_fog && cam_fwd != NULL) {
+            float vz_cam = dx * cam_fwd[0] + dy * cam_fwd[1] + dz * cam_fwd[2];
+            dst->view_dist = (vz_cam > 0.0f) ? vz_cam : 0.0f;
+        } else {
+            dst->view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        }
+    }
+}
+
+int ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
+                            const float *rot9,
+                            const float move[3],
+                            float scale,
+                            const float cam_eye[3],
+                            const float cam_fwd[3],
+                            int use_view_z_fog,
+                            ow_gpu_vertex out_quad[4])
+{
+    float p[4][3];
+    int i;
+
+    if (sp == NULL || rot9 == NULL || move == NULL || cam_eye == NULL || out_quad == NULL) {
+        return 0;
+    }
+
+    if (sp->is_vertical) {
+        /* Exact 0x4D6F40 vertical sprite: A = center+(0,0,+hh), B = center+(0,0,-hh),
+         * side = normalize((A - cam_eye) x (B - A)) * half_w * scale. */
+        float ax = sp->center[0], ay = sp->center[1], az = sp->center[2] + sp->half_h;
+        float bx = sp->center[0], by = sp->center[1], bz = sp->center[2] - sp->half_h;
+        float aw[3], bw[3], delta[3], vc[3], side[3];
+        float slen, hw;
+
+        aw[0] = (rot9[0] * ax + rot9[1] * ay + rot9[2] * az) * scale + move[0];
+        aw[1] = (rot9[3] * ax + rot9[4] * ay + rot9[5] * az) * scale + move[1];
+        aw[2] = (rot9[6] * ax + rot9[7] * ay + rot9[8] * az) * scale + move[2];
+        bw[0] = (rot9[0] * bx + rot9[1] * by + rot9[2] * bz) * scale + move[0];
+        bw[1] = (rot9[3] * bx + rot9[4] * by + rot9[5] * bz) * scale + move[1];
+        bw[2] = (rot9[6] * bx + rot9[7] * by + rot9[8] * bz) * scale + move[2];
+
+        delta[0] = bw[0] - aw[0];
+        delta[1] = bw[1] - aw[1];
+        delta[2] = bw[2] - aw[2];
+        vc[0] = aw[0] - cam_eye[0];
+        vc[1] = aw[1] - cam_eye[1];
+        vc[2] = aw[2] - cam_eye[2];
+
+        side[0] = vc[1] * delta[2] - vc[2] * delta[1];
+        side[1] = vc[2] * delta[0] - vc[0] * delta[2];
+        side[2] = vc[0] * delta[1] - vc[1] * delta[0];
+        slen = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+        if (slen < 1e-5f) {
+            return 0;
+        }
+        hw = (sp->half_w * scale) / slen;
+        side[0] *= hw; side[1] *= hw; side[2] *= hw;
+
+        p[0][0] = aw[0] + side[0]; p[0][1] = aw[1] + side[1]; p[0][2] = aw[2] + side[2];
+        p[1][0] = aw[0] - side[0]; p[1][1] = aw[1] - side[1]; p[1][2] = aw[2] - side[2];
+        p[2][0] = bw[0] - side[0]; p[2][1] = bw[1] - side[1]; p[2][2] = bw[2] - side[2];
+        p[3][0] = bw[0] + side[0]; p[3][1] = bw[1] + side[1]; p[3][2] = bw[2] + side[2];
+    } else {
+        /* Exact 0x4D6E10 camera-facing billboard sprite. */
+        float cw[3], fwd[3], right[3], up[3];
+        float flen, rlen, ulen, hw = sp->half_w * scale, hh = sp->half_h * scale;
+
+        cw[0] = (rot9[0] * sp->center[0] + rot9[1] * sp->center[1] + rot9[2] * sp->center[2]) * scale + move[0];
+        cw[1] = (rot9[3] * sp->center[0] + rot9[4] * sp->center[1] + rot9[5] * sp->center[2]) * scale + move[1];
+        cw[2] = (rot9[6] * sp->center[0] + rot9[7] * sp->center[1] + rot9[8] * sp->center[2]) * scale + move[2];
+
+        if (cam_fwd != NULL) {
+            fwd[0] = cam_fwd[0]; fwd[1] = cam_fwd[1]; fwd[2] = cam_fwd[2];
+        } else {
+            fwd[0] = cw[0] - cam_eye[0]; fwd[1] = cw[1] - cam_eye[1]; fwd[2] = cw[2] - cam_eye[2];
+        }
+        flen = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+        if (flen < 1e-5f) {
+            return 0;
+        }
+        fwd[0] /= flen; fwd[1] /= flen; fwd[2] /= flen;
+
+        /* right = fwd x (0, 0, 1) */
+        right[0] = fwd[1];
+        right[1] = -fwd[0];
+        right[2] = 0.0f;
+        rlen = sqrtf(right[0] * right[0] + right[1] * right[1]);
+        if (rlen < 1e-5f) {
+            right[0] = 1.0f; right[1] = 0.0f; right[2] = 0.0f;
+        } else {
+            right[0] /= rlen; right[1] /= rlen;
+        }
+        /* up = right x fwd */
+        up[0] = right[1] * fwd[2] - right[2] * fwd[1];
+        up[1] = right[2] * fwd[0] - right[0] * fwd[2];
+        up[2] = right[0] * fwd[1] - right[1] * fwd[0];
+        ulen = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+        if (ulen < 1e-5f) {
+            up[0] = 0.0f; up[1] = 0.0f; up[2] = 1.0f;
+        } else {
+            up[0] /= ulen; up[1] /= ulen; up[2] /= ulen;
+        }
+
+        p[0][0] = cw[0] - right[0] * hw + up[0] * hh;
+        p[0][1] = cw[1] - right[1] * hw + up[1] * hh;
+        p[0][2] = cw[2] - right[2] * hw + up[2] * hh;
+
+        p[1][0] = cw[0] + right[0] * hw + up[0] * hh;
+        p[1][1] = cw[1] + right[1] * hw + up[1] * hh;
+        p[1][2] = cw[2] + right[2] * hw + up[2] * hh;
+
+        p[2][0] = cw[0] + right[0] * hw - up[0] * hh;
+        p[2][1] = cw[1] + right[1] * hw - up[1] * hh;
+        p[2][2] = cw[2] + right[2] * hw - up[2] * hh;
+
+        p[3][0] = cw[0] - right[0] * hw - up[0] * hh;
+        p[3][1] = cw[1] - right[1] * hw - up[1] * hh;
+        p[3][2] = cw[2] - right[2] * hw - up[2] * hh;
+    }
+
+    for (i = 0; i < 4; i++) {
+        ow_gpu_vertex *v = &out_quad[i];
+        float dx = p[i][0] - cam_eye[0];
+        float dy = p[i][1] - cam_eye[1];
+        float dz = p[i][2] - cam_eye[2];
+        v->x = p[i][0];
+        v->y = p[i][1];
+        v->z = p[i][2];
+        v->w = 1.0f;
+        v->u = sp->u[i];
+        v->v = sp->v[i];
+        v->rgba[0] = dpc_clamp_u8((float)sp->rgba[0] * 0.85f);
+        v->rgba[1] = dpc_clamp_u8((float)sp->rgba[1] * 0.85f);
+        v->rgba[2] = dpc_clamp_u8((float)sp->rgba[2] * 0.85f);
+        v->rgba[3] = sp->rgba[3];
+        if (use_view_z_fog && cam_fwd != NULL) {
+            float vz_cam = dx * cam_fwd[0] + dy * cam_fwd[1] + dz * cam_fwd[2];
+            v->view_dist = (vz_cam > 0.0f) ? vz_cam : 0.0f;
+        } else {
+            v->view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    return 1;
 }
 
 int ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,

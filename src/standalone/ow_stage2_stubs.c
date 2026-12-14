@@ -455,6 +455,30 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
     return 0; /* Stub: fall back to Phase 4 marker renderer */
 }
 
+void ow_render_scene_set_detail_level(ow_render_scene *scene, uint32_t detail_level)
+{
+    (void)scene; (void)detail_level;
+}
+
+void ow_render_scene_set_visual_mode(ow_render_scene *scene, int32_t visual_mode)
+{
+    (void)scene; (void)visual_mode;
+}
+
+void ow_render_scene_set_atmosphere(ow_render_scene *scene, const ow_p3_atmosphere *atmo)
+{
+    (void)scene; (void)atmo;
+}
+
+int ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_stats *out_stats)
+{
+    (void)scene;
+    if (out_stats != NULL) {
+        memset(out_stats, 0, sizeof(*out_stats));
+    }
+    return 0;
+}
+
 int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
 {
     (void)vfs;

@@ -297,6 +297,134 @@ typedef struct ow_dpc_batch {
     uint32_t       wrap_uv;
 } ow_dpc_batch;
 
+/* ---------------------------------------------------------------------------
+ * Preserved .DPC Scene Graph (per-frame LOD, Zone, Switch & Scale evaluation,
+ * matching src/hook/render.c ow_render_hierarchy 0x4DDB1C)
+ * --------------------------------------------------------------------------- */
+
+typedef struct ow_dpc_lod_band {
+    uint32_t far_dist;   /* +0x00: exclusive upper bound (q < far_dist) */
+    uint32_t near_dist;  /* +0x04: inclusive lower bound (q >= near_dist) */
+    int32_t  child_node; /* index into sg_nodes[], or -1 */
+} ow_dpc_lod_band;
+
+typedef struct ow_dpc_zone_volume {
+    uint8_t plane_count; /* +0x00: 1..6 convex planes */
+    int32_t m0[9];       /* +0x04: 3x3 4.12 fixed plane normals (planes 0..2) */
+    int32_t d0[3];       /* +0x28: plane distances 0..2 */
+    int32_t m1[9];       /* +0x34: 3x3 4.12 fixed plane normals (planes 3..5) */
+    int32_t d1[3];       /* +0x58: plane distances 3..5 */
+} ow_dpc_zone_volume;
+
+typedef struct ow_dpc_mesh_part {
+    int32_t        tex_slot;    /* -1 = untextured, else 0..OW_RENDERER_MAX_TEXTURES-1 */
+    uint32_t       blend_mode;  /* ow_blend_mode */
+    uint32_t       wrap_uv;     /* 1 = repeat UV */
+    uint32_t       fog_disable; /* 1 = polygon fog index 63 (0x7E) */
+    ow_gpu_vertex *verts;       /* local-space xyz, uv, unshaded base rgba */
+    float         *normals;     /* 3 floats per vertex (unit local face/corner normal) */
+    uint32_t      *indices;
+    uint32_t       vcount;
+    uint32_t       vcap;
+    uint32_t       icount;
+    uint32_t       icap;
+} ow_dpc_mesh_part;
+
+typedef struct ow_dpc_sprite {
+    int32_t  tex_slot;
+    uint32_t blend_mode;
+    uint32_t wrap_uv;
+    uint32_t fog_disable;
+    uint8_t  is_vertical; /* 0 = billboard (0x4D6E10), 1 = Z-vertical sprite (0x4D6F40) */
+    uint8_t  rgba[4];
+    float    center[3];   /* local vertex center */
+    float    half_w;      /* signed half-width in local units */
+    float    half_h;      /* signed half-height in local units */
+    float    u[4];        /* 4 corner UVs (TL, TR, BR, BL) */
+    float    v[4];
+} ow_dpc_sprite;
+
+typedef struct ow_dpc_mesh_geom {
+    uint32_t          node_offset;
+    uint16_t          special_id;
+    int32_t           sphere_center[3]; /* +0x1C */
+    int32_t           sphere_radius;    /* +0x28 */
+    uint32_t          tri_count;
+    ow_dpc_mesh_part *parts;
+    uint32_t          part_count;
+    uint32_t          part_cap;
+    ow_dpc_sprite    *sprites;
+    uint32_t          sprite_count;
+    uint32_t          sprite_cap;
+} ow_dpc_mesh_geom;
+
+typedef struct ow_dpc_sg_node {
+    uint8_t  opcode;         /* 0,1,2,3,4,5,9,11,12,15 */
+    uint8_t  flags;          /* op1:+0x15, op4:+0x13, op5:+0x37, op11:+0x04 */
+    uint16_t special_id;     /* +0x02 */
+    uint16_t instance;       /* op9:+0x04 authored switch instance */
+    uint8_t  default_state;  /* op3:+0x0C or op9:+0x07 */
+    uint8_t  anim_type;      /* op3:+0x0A */
+    uint32_t node_offset;    /* byte offset in .dpc */
+
+    uint32_t first_child;    /* slice in sg_children[] (op 1,3,4,5,9,12,15) */
+    uint32_t child_count;
+
+    int32_t  mesh_index;     /* op0: index in sg_meshes[], else -1 */
+
+    int32_t  vec3[3];        /* op1: sphere center; op2: lod center; op4/5: translation */
+    int32_t  radius;         /* op1: sphere radius */
+
+    uint32_t first_band;     /* op2: slice in sg_lod_bands[] */
+    uint32_t band_count;
+
+    int32_t  mat_fixed[9];   /* op5: verbatim 9 x i32 at +0x04 (rows for 0x4C6610) */
+    uint16_t bone_id;        /* op5: +0x34 */
+
+    int32_t  switch_index;   /* op9: index in switches[] or -1 */
+
+    int32_t  zone_outside;   /* op11: outside child node index (+0x08) or -1 */
+    int32_t  zone_inside;    /* op11: inside child node index (+0x0C) or -1 */
+    uint32_t first_zone_vol; /* op11: slice in sg_zone_vols[] */
+    uint32_t zone_vol_count;
+
+    int32_t  scale_shift;    /* op12: coordinate shift (+0x04) */
+} ow_dpc_sg_node;
+
+typedef struct ow_dpc_eval_options {
+    int32_t  cam_pos[3];      /* camera position in root world units (root_shift) */
+    float    cam_fwd[3];      /* optional unit forward vector for view-Z far-clip culling */
+    int      use_cam_fwd;     /* 1 = test view_z - radius > clip_range (0x4DE950), 0 = radial */
+    uint32_t detail_level;    /* 0=Low, 1=Medium, 2=High */
+    int32_t  lod_shift;       /* 0 normal; matches [0x12D6A40] */
+    int      force_lod_band0; /* 0 normal; 1 matches [0x12D6A50] */
+    int      use_switches;    /* 1 = obey live scene->switches[] state & destroyed */
+    float    clip_range;      /* >0 = cull mesh bounding spheres beyond clip_range (world units) */
+} ow_dpc_eval_options;
+
+typedef struct ow_dpc_draw_instance {
+    int32_t mesh_index; /* index into scene->sg_meshes[] */
+    float   rot[3][3];  /* local-to-world rotation */
+    float   move[3];    /* local-to-world translation */
+    float   scale;      /* 2^(root_shift - node_shift) */
+    int32_t shift;      /* node coordinate shift */
+} ow_dpc_draw_instance;
+
+typedef struct ow_dpc_eval_stats {
+    uint32_t nodes_visited;
+    uint32_t meshes_emitted;
+    uint32_t meshes_sphere_culled;
+    uint32_t tris_emitted;
+    uint32_t lod_nodes_evaluated;
+    uint32_t lod_band_hits[8]; /* selections per band index 0..7 */
+    uint32_t lod_culled;       /* LOD nodes where q matched no band */
+    uint32_t zones_evaluated;
+    uint32_t zones_inside;     /* zones selecting inside child (+0x0C) */
+    uint32_t zones_outside;    /* zones selecting outside child (+0x08) */
+    uint32_t switches_evaluated;
+    int32_t  lod_divisor;      /* 2248 (Low/Med) or 4095 (High) */
+} ow_dpc_eval_stats;
+
 typedef struct ow_dpc_scene {
     uint32_t           timestamp;
     uint32_t           root_shift;
@@ -304,6 +432,8 @@ typedef struct ow_dpc_scene {
     uint32_t           total_nodes;
     uint32_t           total_meshes;
     uint32_t           total_tris;
+    uint32_t           total_lod_nodes;
+    uint32_t           total_zone_nodes;
     float              bounds_min[3];
     float              bounds_max[3];
     int                has_bounds;
@@ -317,6 +447,26 @@ typedef struct ow_dpc_scene {
     uint32_t           volume_count;
     ow_dpc_volume      volumes[OW_DPC_MAX_VOLUMES];
 
+    /* Preserved scene graph (populated by ow_dpc_parse; zero load-time LOD/zone flattening) */
+    int32_t            *sg_roots;
+    uint32_t            sg_root_count;
+    ow_dpc_sg_node     *sg_nodes;
+    uint32_t            sg_node_count;
+    uint32_t            sg_node_cap;
+    int32_t            *sg_children;
+    uint32_t            sg_child_count;
+    uint32_t            sg_child_cap;
+    ow_dpc_lod_band    *sg_lod_bands;
+    uint32_t            sg_lod_band_count;
+    uint32_t            sg_lod_band_cap;
+    ow_dpc_zone_volume *sg_zone_vols;
+    uint32_t            sg_zone_vol_count;
+    uint32_t            sg_zone_vol_cap;
+    ow_dpc_mesh_geom   *sg_meshes;
+    uint32_t            sg_mesh_count;
+    uint32_t            sg_mesh_cap;
+
+    /* Legacy flat batches: unused by ow_dpc_parse(), retained for synthetic in-memory tests */
     ow_dpc_batch       untextured;
     ow_dpc_batch       textured[OW_RENDERER_MAX_TEXTURES];
 } ow_dpc_scene;
@@ -341,6 +491,56 @@ int  ow_dpc_parse(const uint8_t *data, size_t size,
 int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
                      const ow_tpc_bank *tpc, ow_dpc_scene *out);
 void ow_dpc_free(ow_dpc_scene *scene);
+
+/* Exact original LOD arithmetic (0x4DDE3F..0x4DDF80, src/hook/render.c case 2):
+ * divide by detail-level divisor FIRST (0x4DDF42), then multiply by 4096 (0x4DDF48). */
+int32_t  ow_dpc_lod_divisor_for_detail(uint32_t detail_level);
+uint32_t ow_dpc_eval_lod_metric(const int32_t work[3],
+                                const int32_t center[3],
+                                int32_t shift,
+                                int32_t lod_divisor,
+                                int32_t lod_shift);
+int32_t  ow_dpc_select_lod_band(const ow_dpc_lod_band *bands,
+                                uint32_t band_count,
+                                uint32_t q,
+                                int force_first_band);
+
+/* Exact original opcode-11 zone volume test (src/hook/render.c case 0xB). */
+int      ow_dpc_zone_volume_contains(const ow_dpc_zone_volume *zv,
+                                     const int32_t work[3]);
+
+/* Per-frame scene graph evaluation (matching src/hook/render.c ow_render_hierarchy 0x4DDB1C).
+ * Populates up to max_instances visible mesh instances and optional telemetry stats.
+ * Returns total visible mesh instances found (may exceed max_instances), or -1 on error. */
+int32_t  ow_dpc_eval_frame(const ow_dpc_scene *scene,
+                           const ow_dpc_eval_options *opts,
+                           ow_dpc_draw_instance *out_instances,
+                           uint32_t max_instances,
+                           ow_dpc_eval_stats *out_stats);
+
+/* Transform a local-space ow_dpc_mesh_part into world-space ow_gpu_vertex array
+ * with rotated normal lighting and view-space fog distance.
+ * rot9 points to a 3x3 row-major matrix (&di->rot[0][0]). */
+void     ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
+                                    const float *rot9,
+                                    const float move[3],
+                                    float scale,
+                                    const float cam_eye[3],
+                                    const float cam_fwd[3],
+                                    int use_view_z_fog,
+                                    ow_gpu_vertex *out_verts);
+
+/* Expand a local-space DPC billboard (kind 0, 0x4D6E10) or Z-vertical sprite
+ * (kind 1, 0x4D6F40) into 4 world-space corners (TL, TR, BR, BL).
+ * Returns 1 if visible/valid, 0 if degenerate. */
+int      ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
+                                 const float *rot9,
+                                 const float move[3],
+                                 float scale,
+                                 const float cam_eye[3],
+                                 const float cam_fwd[3],
+                                 int use_view_z_fog,
+                                 ow_gpu_vertex out_quad[4]);
 
 /* Exact Phase 2 heightfield_point_test (0x50EE30) on a single extracted heightfield. */
 int  ow_dpc_heightfield_point_test(const ow_dpc_heightfield *hf,
