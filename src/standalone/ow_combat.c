@@ -252,13 +252,15 @@ static void combat_sync_local_legacy_fields(ow_sim *sim)
 
     if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
         ow_sim_unit *pu = &sim->units[sim->player.unit_index];
-        pu->pos[0]  = sim->player.pos[0];
-        pu->pos[1]  = sim->player.pos[1];
-        pu->pos[2]  = sim->player.pos[2];
-        pu->yaw_deg = sim->player.yaw_deg;
-        pu->hp      = sim->player.hp;
-        pu->max_hp  = sim->player.max_hp;
-        pu->alive   = (sim->player.hp > 0) ? 1 : 0;
+        if (pu->wingman_count <= 0) {
+            pu->pos[0]  = sim->player.pos[0];
+            pu->pos[1]  = sim->player.pos[1];
+            pu->pos[2]  = sim->player.pos[2];
+            pu->yaw_deg = sim->player.yaw_deg;
+            pu->hp      = sim->player.hp;
+            pu->max_hp  = sim->player.max_hp;
+            pu->alive   = (sim->player.hp > 0) ? 1 : 0;
+        }
     }
 }
 
@@ -1667,7 +1669,10 @@ void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
             for (i = 0u; i < sim->unit_count; i++) {
                 const ow_sim_unit *u = &sim->units[i];
                 int64_t eff64;
-                if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
+                if (!u->active || !u->alive) {
+                    continue;
+                }
+                if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) {
                     continue;
                 }
                 if (!ow_proj_splash_can_hit(sim->has_dpc ? &sim->dpc : NULL,
@@ -2822,7 +2827,10 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
             if (!hit_something && pr->active) {
                 for (ui = 0u; ui < sim->unit_count; ui++) {
                     const ow_sim_unit *u = &sim->units[ui];
-                    if (!u->active || !u->alive || u->is_player || (int32_t)ui == pr->owner_unit) {
+                    if (!u->active || !u->alive || (int32_t)ui == pr->owner_unit) {
+                        continue;
+                    }
+                    if (u->is_player && u->wingman_count <= 0) {
                         continue;
                     }
                     if (!sim->mission.multiplayer && owner_side >= 0 && u->side == owner_side) {

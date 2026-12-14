@@ -65,6 +65,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_collide.c
         src/standalone/ow_body_core.c
         src/standalone/ow_proj_core.c
+        src/standalone/ow_units_core.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c

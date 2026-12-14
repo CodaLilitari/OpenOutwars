@@ -1857,23 +1857,15 @@ static void verify_one_real_mission(ow_game *game, const char *name,
             OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
-        } else if (str_eq_ci(name, "Jug01")) {
-            /* Grounded on op8 floor (-10937); LabGroup1 trips Lab1TouchesAlarm -> END act[30] */
-            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
-            OW_ASSERT(sim->player.hp > 0);
-            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
         } else if (str_eq_ci(name, "Dead04")) {
-            /* Grounded on Level-1 op8 floor (~188441); killed by nearby L1BaddieA enemy fire */
+            /* Grounded on Level-1 op8 floor (~188441); exposed to nearby L1BaddieA fire */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.pos[2] >= 188000 && sim->player.pos[2] <= 189000);
-        } else if (str_eq_ci(name, "rag02")) {
-            /* Grounded on op8 floor (~37411); killed by nearby Assassin1/Defender4 enemy fire */
-            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
-            OW_ASSERT(sim->player.pos[2] >= 37300 && sim->player.pos[2] <= 37500);
         } else {
-            /* All other 33 retail missions (including ANUB05, Dead01, Dead02, JUG02, jug03,
-             * OASIS2, oasis6, oasis7, RAG04, rag05, Rag06, and all 11 MP maps) must be
-             * grounded, alive, and running at frame 900! */
+            /* All other 34 retail missions (including Jug01, oasis6, rag02, ANUB05 —
+             * verified alive & running at 900f against real outwars.exe Item 4 traces —
+             * plus Dead01, Dead02, JUG02, jug03, OASIS2, oasis7, RAG04, rag05, Rag06,
+             * and all 11 MP maps) must be grounded, alive, and running at frame 900! */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);

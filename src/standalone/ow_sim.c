@@ -644,6 +644,23 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
             sim->player.yaw_deg   = (float)spawn_ang[2] * (360.0f / 4096.0f);
             sim->player.pitch_deg = -(float)spawn_ang[0] * (360.0f / 4096.0f);
             sim->player.roll_deg  = (float)spawn_ang[1] * (360.0f / 4096.0f);
+            /* Exact mission.c:1304-1363 SP player wingman squad (s[0xA5]=1) */
+            if (sim->has_dpc && sim->dpc.raw_data != NULL && !sim->mission.multiplayer) {
+                int32_t wc = 0, sk;
+                for (sk = 0; sk < 3; sk++) {
+                    if (sim->mission.squadmates[sk] >= 0) wc++;
+                }
+                u->wingman_count = wc;
+                if (wc > 0) {
+                    u->squad_size = (uint8_t)wc;
+                    u->type_id    = 0x00C8;
+                    u->side       = 0;
+                    u->active     = 1;
+                    u->alive      = 1;
+                    u->max_hp     = 50 * wc;
+                    u->hp         = u->max_hp;
+                }
+            }
         }
     }
 
@@ -897,11 +914,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
                 if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
                     ow_sim_unit *pu = &sim->units[sim->player.unit_index];
-                    pu->pos[0]  = sim->player.pos[0];
-                    pu->pos[1]  = sim->player.pos[1];
-                    pu->pos[2]  = sim->player.pos[2];
-                    pu->yaw_deg = sim->player.yaw_deg;
-                    pu->hp      = sim->player.hp;
+                    if (pu->wingman_count <= 0) {
+                        pu->pos[0]  = sim->player.pos[0];
+                        pu->pos[1]  = sim->player.pos[1];
+                        pu->pos[2]  = sim->player.pos[2];
+                        pu->yaw_deg = sim->player.yaw_deg;
+                        pu->hp      = sim->player.hp;
+                    }
                 }
 
                 if (sim->player.fire_cooldown_ms > 0) {
@@ -1075,10 +1094,12 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 nidx >= 0 && (uint32_t)nidx < sim->mission.nav_count) {
                 const ow_sim_unit *u = &sim->units[uidx];
                 const ow_mis_nav_point *np = &sim->mission.nav_points[nidx];
-                if (u->active && u->alive) {
+                const int32_t *chk_pos = (uidx == sim->player.unit_index) ? sim->player.pos : u->pos;
+                int chk_alive = (uidx == sim->player.unit_index) ? (sim->player.hp > 0) : (u->active && u->alive);
+                if (chk_alive) {
                     int32_t acc = (np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
                     if (acc < 320) acc = 320;
-                    if (sim_dist_2d(u->pos, np->world_pos) <= acc) {
+                    if (sim_dist_2d(chk_pos, np->world_pos) <= acc) {
                         sim->units[uidx].last_nav_hit = nidx;
                         sim_fire_trigger(sim, i, 0);
                     }
@@ -1090,11 +1111,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
             if (!sim->trigger_fired[i] && sim->has_dpc &&
                 uidx >= 0 && (uint32_t)uidx < sim->unit_count) {
                 const ow_sim_unit *u = &sim->units[uidx];
+                const int32_t *chk_pos = (uidx == sim->player.unit_index) ? sim->player.pos : u->pos;
+                int chk_alive = (uidx == sim->player.unit_index) ? (sim->player.hp > 0) : (u->active && u->alive);
                 uint32_t vi;
-                if (u->active && u->alive) {
+                if (chk_alive) {
                     if (sim->dpc.raw_data != NULL) {
                         ow_col_point_query_result pq;
-                        ow_col_world_point_query(&sim->dpc, u->pos, &pq);
+                        ow_col_world_point_query(&sim->dpc, chk_pos, &pq);
                         for (vi = 0u; vi < pq.count; vi++) {
                             if ((int32_t)(uint16_t)pq.tags[vi] == tr->params[2] &&
                                 (int32_t)(uint16_t)pq.subs[vi] == tr->params[3]) {
@@ -1107,7 +1130,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                             const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
                             if ((int32_t)vol->special_id == tr->params[2] &&
                                 (int32_t)vol->instance == tr->params[3] &&
-                                ow_dpc_volume_contains(vol, u->pos)) {
+                                ow_dpc_volume_contains(vol, chk_pos)) {
                                 sim_fire_trigger(sim, i, 0);
                                 break;
                             }

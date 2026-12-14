@@ -309,6 +309,8 @@ typedef struct ow_sim_unit {
     int32_t  ai_state;
     float    anim_time_s;
     int32_t  anim_clip_id;
+    int32_t  wingman_count;   /* s[0xA5] SP player wingman count (mission.squadmates >= 0) */
+    int32_t  fire_sig_ticks;  /* Firing radar signature bonus timer (+300, 0x46E974) */
 } ow_sim_unit;
 
 typedef struct ow_sim_pickup {
