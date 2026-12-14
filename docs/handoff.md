@@ -2,7 +2,7 @@
 
 Red started this handoff. Muse Code and Vespera recorded the Phase 2 replacements, Phase 3 modernization, Phase 4 standalone engine, Stage 2 standalone gameplay parity, Rust modding tools, Outwars Dropzone lobby, and multi-platform packaging. See [AGENTS.md](../AGENTS.md) for contribution rules.
 
-**Review, 14 December.** Red reviewed `main` at `7bac922`: [review-2026-12-14.md](review-2026-12-14.md). Two issues are open from it: [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8), the lobby's direct mode forwards requests to any address, and [#9](https://github.com/CodaLilitari/OpenOutwars/issues/9), the standalone player falls out of the level in 14 of 38 missions.
+**Review, 14 December.** Red reviewed `main` at `7bac922`: [review-2026-12-14.md](review-2026-12-14.md). Two issues are open from it: [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8), the lobby's direct mode forwards requests to any address, and [#9](https://github.com/CodaLilitari/OpenOutwars/issues/9), the standalone player falls out of the level in 14 of 38 missions. The work that follows from the review is laid out, in order, in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md).
 
 ## Stage 2 Unified Standalone Parity (`vespera/standalone-parity`)
 
