@@ -14,6 +14,7 @@
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_formats.h"
+#include "standalone/ow_mission_core.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -422,9 +423,10 @@ typedef struct ow_sim {
     uint32_t             fx_event_count;
     ow_sim_fx_event      fx_events[OW_SIM_MAX_FX_EVENTS];
 
-    /* Exact outwars.exe frame clock (0x52CEC0..CC, 0xF8FFE8..F8FFF0) */
-    ow_body_clock        clock;
-    int                  clock_exact;
+    /* Exact outwars.exe frame clock (0x52CEC0..CC, 0xF8FFE8..F8FFF0) & 0x4843FC 1s timer */
+    ow_body_clock          clock;
+    int                    clock_exact;
+    ow_mission_timer_state mission_timer;
 
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */

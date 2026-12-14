@@ -3084,7 +3084,8 @@ static void combat_step_napalm(ow_sim *sim, ow_combat_ctx *ctx, int32_t dt_ticks
  * Top-Level Stage 2 Combat Step & Read-Only State Accessor
  * --------------------------------------------------------------------------- */
 
-int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
+/* 0x433F70 Phase A (pre-player): pickups (0x46E01C), projectiles (0x4A9888), mines, napalm */
+int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
 {
     ow_combat_ctx *ctx;
     int32_t dt_ticks;
@@ -3101,7 +3102,7 @@ int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
 
     ctx->in_step = 1;
 
-    /* 1. Step pickup respawn timers (game_options bit 2 = respawning pickups) */
+    /* 1. Step pickup respawn timers (0x46E01C) */
     for (i = 0u; i < sim->pickup_count; i++) {
         ow_sim_pickup *pk = &sim->pickups[i];
         if (!pk->active && (sim->mission.game_options & 0x04u) != 0u && pk->respawn_ms > 0) {
@@ -3117,6 +3118,33 @@ int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
         }
     }
 
+    /* 2. Step projectiles (0x4A9888), mines & napalm burn pools (0x427D84) */
+    combat_step_projectiles(sim, ctx, dt_ms, dt_s);
+    combat_step_mines(sim, ctx, dt_ticks);
+    combat_step_napalm(sim, ctx, dt_ticks);
+
+    ctx->in_step = 0;
+    return 1;
+}
+
+/* 0x433F70 Phase B+C: glider toggle (0x30), player sim (0x47117C -> 0x428980 + 0x46E974), MP rules */
+int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
+{
+    ow_combat_ctx *ctx;
+    int32_t dt_ticks;
+    float dt_s;
+    uint32_t i;
+
+    if (sim == NULL || !sim->loaded) return 0;
+    ctx = combat_ctx_get(sim);
+    if (ctx == NULL) return 0;
+
+    dt_ms    = combat_clamp_dt_ms(dt_ms);
+    dt_ticks = (sim->clock.dt_ticks > 0) ? sim->clock.dt_ticks : combat_ms_to_ticks(dt_ms);
+    dt_s     = (float)((dt_ms > 1000u) ? 1000u : dt_ms) * 0.001f;
+
+    ctx->in_step = 1;
+
     /* Preserve legacy sim->player.cloak_ms if set directly by caller/AI tests */
     if (combat_valid_slot(sim->local_player_slot) &&
         sim->player.cloak_ms > 0 &&
@@ -3127,26 +3155,27 @@ int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
         sim->player.combat.cloak_ticks                          = (int32_t)ct;
     }
 
-    /* 2. Step all active players (0x428980 body tick, jets, glider, fall damage, weapons, pickups) */
+    /* Step all active players (0x428980 body tick, jets, glider, fall damage, weapons, pickups) */
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         if (sim->players[i].active) {
             combat_step_player(sim, ctx, (int)i, dt_ms, dt_ticks, dt_s);
         }
     }
 
-    /* 3. Step projectiles, mines & napalm burn pools */
-    combat_step_projectiles(sim, ctx, dt_ms, dt_s);
-    combat_step_mines(sim, ctx, dt_ticks);
-    combat_step_napalm(sim, ctx, dt_ticks);
-
-    /* 4. Step MP rulesets & respawns */
+    /* Step MP rulesets & respawns */
     ow_combat_mp_rules_step(sim, dt_ms);
 
-    /* 5. Sync local player back to legacy mirror fields */
+    /* Sync local player back to legacy mirror fields */
     combat_sync_local_legacy_fields(sim);
 
     ctx->in_step = 0;
     return 1;
+}
+
+int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
+{
+    if (!ow_combat_step_world_pre(sim, dt_ms)) return 0;
+    return ow_combat_step_players(sim, dt_ms);
 }
 
 int ow_combat_step(ow_sim *sim, uint32_t dt_ms)

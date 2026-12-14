@@ -1713,7 +1713,13 @@ static void test_hierarchy_collide_unit(void)
         sim->mission.actions[0].kind          = 0u; /* Multi-Media Effect 1 */
         sim->mission.actions[0].params[0]     = 1;
         sim->mission.actions[0].params[1]     = 2;
-        ow_sim_step(sim, 33u);
+        {
+            int sf;
+            /* 0x4843FC 1-second timer fires kind=5 Time==0 on first 1.0s pulse (31 frames @ 33ms) */
+            for (sf = 0; sf < 31; sf++) {
+                ow_sim_step(sim, 33u);
+            }
+        }
         OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 1);
         OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 1);
         OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);

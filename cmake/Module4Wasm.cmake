@@ -34,6 +34,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_body_core.c
         src/standalone/ow_proj_core.c
         src/standalone/ow_units_core.c
+        src/standalone/ow_mission_core.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_game.c

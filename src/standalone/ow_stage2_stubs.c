@@ -144,6 +144,20 @@ int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
     return 0;
 }
 
+int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
+int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
                                   int gender, const int32_t weapons_5[5])
 {

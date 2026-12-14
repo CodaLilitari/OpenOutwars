@@ -270,6 +270,11 @@ void ow_combat_reset(ow_sim *sim);
  * Returns 1 if Stage 2 combat stepped the simulation, 0 if running in stub/legacy mode. */
 int  ow_combat_step(ow_sim *sim, uint32_t dt_ms);
 int  ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms);
+/* Exact 0x433F70 split phases:
+ *   Phase A (pre-player): pickups, projectiles (0x4A9888), mines, napalm
+ *   Phase B+C (player):   glider toggle (0x30), player body (0x428980), weapons, MP rules */
+int  ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms);
+int  ow_combat_step_players(ow_sim *sim, uint32_t dt_ms);
 
 /* Configure a player slot's suit class (0..4), gender (0/1), and .MIS 5-int weapon loadout. */
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
