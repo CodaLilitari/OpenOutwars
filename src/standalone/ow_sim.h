@@ -26,6 +26,13 @@ extern "C" {
 #define OW_SIM_TEXT_LOG_CAP       16u
 #define OW_SIM_AUDIO_QUEUE_CAP    16u
 
+/* Stage 2 additive capacity constants */
+#define OW_SIM_MAX_PLAYERS        8u
+#define OW_SIM_MAX_WEAPON_SLOTS   6u
+#define OW_SIM_MAX_CTF_FLAGS      2u
+#define OW_SIM_MAX_AUDIO_EVENTS   64u
+#define OW_SIM_MAX_FX_EVENTS      64u
+
 /* Mission result codes matching outwars.exe (RESULT ret=4 on victory). */
 enum {
     OW_MISSION_RUNNING  = 0,
@@ -46,8 +53,134 @@ enum {
     OW_SIM_ACT_FIRE_PRIMARY   = 1u << 8,
     OW_SIM_ACT_FIRE_SECONDARY = 1u << 9,
     OW_SIM_ACT_CAMERA_TOGGLE  = 1u << 10,
-    OW_SIM_ACT_USE            = 1u << 11
+    OW_SIM_ACT_USE            = 1u << 11,
+    /* Stage 2 additive action bits */
+    OW_SIM_ACT_GLIDER         = 1u << 12,
+    OW_SIM_ACT_RELOAD         = 1u << 13,
+    OW_SIM_ACT_WEAP_NEXT      = 1u << 14,
+    OW_SIM_ACT_WEAP_PREV      = 1u << 15,
+    OW_SIM_ACT_USE_SWITCH     = 1u << 16,
+    OW_SIM_ACT_REMOTE_DET     = 1u << 17,
+    OW_SIM_ACT_CROUCH_TOGGLE  = 1u << 18,
+    OW_SIM_ACT_SUIT_NEXT      = 1u << 19
 };
+
+/* Simulation physics mode: LEGACY preserves Phase 4 baseline hashes;
+ * PARITY enables Stage 2 outwars.exe 5-suit / 40-weapon / glider physics. */
+typedef enum ow_sim_physics_mode {
+    OW_SIM_PHYSICS_LEGACY = 0,
+    OW_SIM_PHYSICS_PARITY = 1
+} ow_sim_physics_mode;
+
+/* Multiplayer game modes matching .MIS game_type (0..5). */
+typedef enum ow_mp_mode {
+    OW_MP_MODE_FFA          = 0,
+    OW_MP_MODE_ASSASSIN     = 1,
+    OW_MP_MODE_SMEAR_CYBORG = 2,
+    OW_MP_MODE_TEAM_WAR     = 3,
+    OW_MP_MODE_CTF          = 4,
+    OW_MP_MODE_RUGBY        = 5
+} ow_mp_mode;
+
+/* CTF flag / carrier state */
+typedef enum ow_flag_carrier_state {
+    OW_FLAG_AT_BASE = 0,
+    OW_FLAG_CARRIED = 1,
+    OW_FLAG_DROPPED = 2
+} ow_flag_carrier_state;
+
+typedef struct ow_flag_state {
+    int32_t active;
+    int32_t team;          /* 0 = blue (2810 / base 0xC21), 1 = red (2811 / base 0xC22) */
+    int32_t state;         /* ow_flag_carrier_state */
+    int32_t carrier_slot;  /* -1 if not carried, else 0..7 */
+    int32_t home_pos[3];
+    int32_t pos[3];
+    int32_t drop_timer_ms;
+} ow_flag_state;
+
+/* Stage 2 per-player combat, suit, glider & animation extension */
+typedef struct ow_player_combat_ext {
+    int32_t suit_class;          /* 0=Infantry, 1=Scout, 2=Combat, 3=Assault, 4=Dreadnaut */
+    int32_t gender;              /* 0=Male, 1=Female */
+    int32_t active_weapon_slot;  /* 0..5 */
+    int32_t weapon_ids[OW_SIM_MAX_WEAPON_SLOTS];      /* 0..39 or -1 */
+    int32_t weapon_ammo[OW_SIM_MAX_WEAPON_SLOTS];
+    int32_t weapon_max_ammo[OW_SIM_MAX_WEAPON_SLOTS];
+    int32_t weapon_cd_ticks[OW_SIM_MAX_WEAPON_SLOTS];
+    int32_t pulse_regen_ticks;
+    int32_t glider_active;       /* 1 = wings deployed (body[0x05]) */
+    int32_t glider_stalled;      /* 1 = speed <= 0xB0 until > 0x230 */
+    float   glider_speed;        /* forward airspeed (max 0x8D0) */
+    int32_t air_frames;          /* airborne ticks for fall damage (>7 && vz<-0x5E0) */
+    int32_t jet_recharge_tick;   /* modulo 2 grounded / modulo 8 airborne */
+    int32_t radar_sig;           /* base suit sig + 350 firing spike */
+    int32_t fire_sig_ticks;
+    int32_t sensor_shield_ticks; /* item 2640 (0x2A30 = 10800t) */
+    int32_t cloak_ticks;         /* item 2630 (0x1C20 = 7200t) */
+    int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
+    int32_t respawn_ticks;       /* 0 = alive; >0 = pending respawn */
+    int32_t respawn_wait_ms;     /* 2000ms MP respawn lock */
+    int32_t locked_target_unit;  /* -1 or unit index */
+    int32_t locked_target_player;/* -1 or player slot */
+    int32_t carrying_flag_team;  /* -1 = none, 0 = blue, 1 = red, 2 = cyball/outball */
+    int32_t team;                /* 0 = blue/alpha, 1 = red/beta */
+    int32_t score;
+    int32_t kills;
+    int32_t deaths;
+    int32_t crouching;
+    int32_t in_hazard_volume;    /* 0 or active DPC volume special_id */
+    float   anim_time_s;
+    int32_t anim_clip_id;
+} ow_player_combat_ext;
+
+/* Typed audio & visual FX event ring buffers (consumed by ow_audio_bridge & ow_render_scene) */
+typedef enum ow_sim_audio_event_kind {
+    OW_SFX_EVT_NONE      = 0,
+    OW_SFX_EVT_MISSION   = 1, /* Action kind 0 mission cue */
+    OW_SFX_EVT_WEAPON    = 2, /* param = weapon_id */
+    OW_SFX_EVT_EXPLOSION = 3, /* param = radius */
+    OW_SFX_EVT_HURT      = 4, /* param = effective_dmg */
+    OW_SFX_EVT_FALL      = 5, /* sfx 0x49 */
+    OW_SFX_EVT_JETPACK   = 6, /* sfx 0x52 */
+    OW_SFX_EVT_GLIDER    = 7, /* stall warning 0x80 / deploy */
+    OW_SFX_EVT_PICKUP    = 8, /* param = item_id */
+    OW_SFX_EVT_FLAG      = 9, /* param: 0=take, 1=drop, 2=cap, 3=return */
+    OW_SFX_EVT_UI        = 10
+} ow_sim_audio_event_kind;
+
+typedef struct ow_sim_audio_event {
+    uint32_t kind;        /* ow_sim_audio_event_kind */
+    int32_t  sfx_id;      /* .GRY wave/clip id or -1 */
+    int32_t  param;       /* weapon_id / item_id / intensity */
+    int32_t  positional;  /* 1 = 3D world position, 0 = 2D */
+    int32_t  pos[3];
+    int32_t  vol_pct;     /* 0..100 (0 = default 100) */
+    int32_t  source_slot; /* player/unit slot or -1 */
+} ow_sim_audio_event;
+
+typedef enum ow_sim_fx_event_kind {
+    OW_FX_EVT_NONE              = 0,
+    OW_FX_EVT_MUZZLE_FLASH      = 1,
+    OW_FX_EVT_EXPLOSION         = 2,
+    OW_FX_EVT_NAPALM_POOL       = 3,
+    OW_FX_EVT_SPARK_HIT         = 4,
+    OW_FX_EVT_BEAM_TRACER       = 5,
+    OW_FX_EVT_FLARE             = 6,
+    OW_FX_EVT_ECM_BURST         = 7,
+    OW_FX_EVT_NUKE_FLASH        = 8,
+    OW_FX_EVT_DESTRUCT_COLLAPSE = 9
+} ow_sim_fx_event_kind;
+
+typedef struct ow_sim_fx_event {
+    uint32_t kind;        /* ow_sim_fx_event_kind */
+    int32_t  pos[3];
+    int32_t  end_pos[3];
+    float    radius;
+    uint32_t ttl_ms;
+    int32_t  weapon_id;
+    uint8_t  rgba[4];
+} ow_sim_fx_event;
 
 /* Camera modes */
 enum {
@@ -99,7 +232,34 @@ typedef struct ow_sim_player {
     int32_t last_hf_depth;
     int32_t last_hf_push[3];
     int32_t last_ground_z;
+
+    /* Stage 2 additive combat/suit/glider state */
+    ow_player_combat_ext combat;
 } ow_sim_player;
+
+typedef struct ow_sim_remote_player {
+    int32_t              active;
+    uint32_t             peer_id;
+    char                 callsign[64];
+    int32_t              alive;
+    int32_t              pos[3];
+    float                pos_frac[3];
+    float                vel[3];
+    float                yaw_deg;
+    float                pitch_deg;
+    float                roll_deg;
+    int32_t              hp;
+    int32_t              max_hp;
+    int32_t              armor;
+    int32_t              max_armor;
+    int32_t              grounded;
+    int32_t              jets_enabled;
+    int32_t              jet_fuel;
+    int32_t              fire_cooldown_ms;
+    ow_sim_input         last_input;
+    uint32_t             last_input_seq;
+    ow_player_combat_ext combat;
+} ow_sim_remote_player;
 
 typedef struct ow_sim_unit {
     char    name[OW_MIS_LABEL_CAP];
@@ -120,6 +280,19 @@ typedef struct ow_sim_unit {
     int32_t active_order;   /* Index into mission.units[i].orders (-1 if none) */
     int32_t route_step;     /* Current index into target==3 point list */
     int32_t last_nav_hit;   /* Last nav index reached to avoid duplicate triggers */
+
+    /* Stage 2 additive AI & animation fields */
+    int32_t  armor;
+    uint16_t class_code;
+    uint8_t  formation;
+    int32_t  lod_materialized;
+    int32_t  target_unit;
+    int32_t  target_player;
+    int32_t  fire_cd_ticks;
+    int32_t  radar_sig;
+    int32_t  ai_state;
+    float    anim_time_s;
+    int32_t  anim_clip_id;
 } ow_sim_unit;
 
 typedef struct ow_sim_pickup {
@@ -139,6 +312,20 @@ typedef struct ow_sim_projectile {
     float   vel[3];
     int32_t damage;
     int32_t ttl_ms;
+
+    /* Stage 2 additive weapon/ballistic fields */
+    int32_t weapon_id;
+    int32_t min_damage;
+    int32_t splash_radius;
+    int32_t impulse;
+    int32_t owner_player_slot;
+    int32_t target_unit;
+    int32_t target_player;
+    int32_t bounces;
+    int32_t armed;
+    int32_t is_mine;
+    int32_t is_remote_mine;
+    int32_t is_napalm;
 } ow_sim_projectile;
 
 typedef struct ow_sim {
@@ -185,6 +372,29 @@ typedef struct ow_sim {
     ow_dpc_scene   dpc;
     ow_ramps_world ramps;
     int            has_dpc;
+
+    /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
+    int32_t              physics_mode; /* ow_sim_physics_mode */
+    uint8_t              mp_mode;      /* ow_mp_mode (0..5) */
+    int32_t              local_player_slot; /* 0..7 (default 0) */
+    int32_t              mp_score_limit;
+    int32_t              mp_team_scores[2];
+    int32_t              mp_match_over;
+    int32_t              mp_winner_slot;
+    ow_sim_remote_player players[OW_SIM_MAX_PLAYERS];
+    ow_flag_state        ctf_flags[OW_SIM_MAX_CTF_FLAGS]; /* Note: mission flags[] is above */
+    int32_t              cyball_active;
+    int32_t              cyball_carrier_slot;
+    int32_t              cyball_pos[3];
+
+    uint32_t             audio_event_count;
+    ow_sim_audio_event   audio_events[OW_SIM_MAX_AUDIO_EVENTS];
+    uint32_t             fx_event_count;
+    ow_sim_fx_event      fx_events[OW_SIM_MAX_FX_EVENTS];
+
+    void                *combat_ctx;   /* owned by ow_combat */
+    void                *ai_ctx;       /* owned by ow_ai */
+    void                *net_ctx;      /* optional back-pointer to ow_net_session */
 } ow_sim;
 
 /* Lifecycle */
@@ -211,6 +421,20 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
 
 /* Drain pending audio clip IDs triggered by Action kind 0 (returns count copied). */
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids);
+
+/* Stage 2 physics mode, multiplayer input, trigger/message & audio/FX ring buffer helpers. */
+void     ow_sim_set_physics_mode(ow_sim *sim, int32_t mode);
+int32_t  ow_sim_get_physics_mode(const ow_sim *sim);
+void     ow_sim_set_player_input(ow_sim *sim, int32_t player_slot, const ow_sim_input *in);
+void     ow_sim_sync_local_player_to_slot(ow_sim *sim);
+void     ow_sim_sync_slot_to_local_player(ow_sim *sim);
+void     ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
+                                        int32_t ea, int32_t eb, int32_t ec, int32_t ed);
+void     ow_sim_push_text_message(ow_sim *sim, const char *msg);
+void     ow_sim_push_audio_event(ow_sim *sim, const ow_sim_audio_event *ev);
+uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uint32_t max_evs);
+void     ow_sim_push_fx_event(ow_sim *sim, const ow_sim_fx_event *ev);
+uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t max_evs);
 
 /* Deterministic seeded PRNG step (exposed for tests). */
 uint32_t ow_sim_next_rand(ow_sim *sim);

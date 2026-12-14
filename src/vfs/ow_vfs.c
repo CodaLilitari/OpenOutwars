@@ -35,10 +35,12 @@ typedef struct ow_vfs_table {
 } ow_vfs_table;
 
 struct ow_vfs {
-    char        *base_dir;
-    char        *overlay_dir;
-    ow_vfs_table base;
-    ow_vfs_table overlay;
+    char                         *base_dir;
+    char                         *overlay_dir;
+    ow_vfs_table                  base;
+    ow_vfs_table                  overlay;
+    const ow_vfs_virtual_backend *virtual_backend;
+    void                         *virtual_impl;
 };
 
 static uint8_t ascii_lower(uint8_t c)
@@ -517,11 +519,129 @@ void ow_vfs_unmount(ow_vfs *vfs)
     if (vfs == NULL) {
         return;
     }
+    if (vfs->virtual_backend != NULL && vfs->virtual_backend->destroy != NULL) {
+        vfs->virtual_backend->destroy(vfs->virtual_impl);
+    }
+    vfs->virtual_backend = NULL;
+    vfs->virtual_impl = NULL;
     table_clear(&vfs->base);
     table_clear(&vfs->overlay);
     free(vfs->base_dir);
     free(vfs->overlay_dir);
     free(vfs);
+}
+
+typedef struct virtual_enum_state {
+    ow_vfs     *vfs;
+    const char *label;
+    int         err;
+} virtual_enum_state;
+
+static int virtual_enum_trampoline(const ow_vfs_virtual_entry *entry, void *user_ctx)
+{
+    virtual_enum_state *st = (virtual_enum_state *)user_ctx;
+    char key[OW_VFS_PATH_MAX];
+    char rel_clean[OW_VFS_PATH_MAX];
+    char virt_os[OW_VFS_PATH_MAX];
+    int rc;
+
+    if (entry == NULL || entry->rel_path == NULL || entry->rel_path[0] == '\0') {
+        return 0;
+    }
+    if (entry->is_dir) {
+        st->vfs->base.dir_count++;
+        return 0;
+    }
+    rc = ow_vfs_normalize_path(entry->rel_path, key, sizeof(key));
+    if (rc != OW_VFS_OK) {
+        return 0; /* skip unsafe/unnormalizable entries inside untrusted archives */
+    }
+    rc = normalize_path_internal(entry->rel_path, 0, rel_clean, sizeof(rel_clean));
+    if (rc != OW_VFS_OK) {
+        return 0;
+    }
+    {
+        int n = snprintf(virt_os, sizeof(virt_os), "virtual://%s/%s",
+                         (st->label != NULL && st->label[0] != '\0') ? st->label : "vfs",
+                         rel_clean);
+        if (n < 0 || (size_t)n >= sizeof(virt_os)) {
+            return 0;
+        }
+    }
+    rc = table_insert(&st->vfs->base, key, rel_clean, virt_os, entry->size);
+    if (rc != OW_VFS_OK) {
+        st->err = rc;
+        return 1;
+    }
+    return 0;
+}
+
+int ow_vfs_mount_virtual(ow_vfs **out_vfs,
+                         const ow_vfs_virtual_backend *backend,
+                         void *backend_impl,
+                         const char *virtual_root_label,
+                         const char *overlay_dir)
+{
+    ow_vfs *vfs;
+    virtual_enum_state st;
+    int rc;
+
+    if (out_vfs == NULL || backend == NULL ||
+        backend->enumerate == NULL || backend->read_all == NULL) {
+        return OW_VFS_ERR_INVALID;
+    }
+    *out_vfs = NULL;
+
+    vfs = (ow_vfs *)calloc(1u, sizeof(ow_vfs));
+    if (vfs == NULL) {
+        return OW_VFS_ERR_NOMEM;
+    }
+
+    vfs->base_dir = ow_strdup((virtual_root_label != NULL && virtual_root_label[0] != '\0')
+                              ? virtual_root_label
+                              : ((backend->name != NULL) ? backend->name : "virtual"));
+    if (vfs->base_dir == NULL) {
+        ow_vfs_unmount(vfs);
+        return OW_VFS_ERR_NOMEM;
+    }
+
+    st.vfs   = vfs;
+    st.label = (backend->name != NULL && backend->name[0] != '\0') ? backend->name : "virtual";
+    st.err   = OW_VFS_OK;
+
+    rc = backend->enumerate(backend_impl, virtual_enum_trampoline, &st);
+    if (st.err != OW_VFS_OK) {
+        ow_vfs_unmount(vfs);
+        return st.err;
+    }
+    if (rc != OW_VFS_OK) {
+        ow_vfs_unmount(vfs);
+        return rc;
+    }
+
+    if (overlay_dir != NULL && overlay_dir[0] != '\0') {
+        vfs->overlay_dir = strip_trailing_seps(overlay_dir);
+        if (vfs->overlay_dir == NULL) {
+            ow_vfs_unmount(vfs);
+            return OW_VFS_ERR_NOMEM;
+        }
+        rc = scan_directory(&vfs->overlay, vfs->overlay_dir, "", 0);
+        if (rc != OW_VFS_OK) {
+            ow_vfs_unmount(vfs);
+            return rc;
+        }
+    }
+
+    /* Take ownership of backend_impl only after all setup steps succeed. */
+    vfs->virtual_backend = backend;
+    vfs->virtual_impl    = backend_impl;
+    *out_vfs = vfs;
+    return OW_VFS_OK;
+}
+
+int ow_vfs_is_virtual(const ow_vfs *vfs)
+{
+    return (vfs != NULL && vfs->virtual_backend != NULL) ? 1 : 0;
 }
 
 int ow_vfs_refresh_overlay(ow_vfs *vfs)
@@ -609,31 +729,14 @@ int ow_vfs_resolve_write(const ow_vfs *vfs, const char *rel_path,
     return join_path(vfs->overlay_dir, safe_rel, sep, out_os_path, out_cap);
 }
 
-FILE *ow_vfs_open_read(const ow_vfs *vfs, const char *rel_path)
-{
-    char os_path[OW_VFS_PATH_MAX];
-    int found = ow_vfs_resolve(vfs, rel_path, os_path, sizeof(os_path), NULL);
-    if (found != 1) {
-        return NULL;
-    }
-    return fopen(os_path, "rb");
-}
-
-int ow_vfs_read_all(const ow_vfs *vfs, const char *rel_path,
-                    uint8_t **out_data, size_t *out_size)
+static int read_all_os_file(const char *os_path, uint8_t **out_data, size_t *out_size)
 {
     FILE *fp;
     long len;
     uint8_t *buf;
     size_t nread;
 
-    if (vfs == NULL || rel_path == NULL || out_data == NULL || out_size == NULL) {
-        return OW_VFS_ERR_INVALID;
-    }
-    *out_data = NULL;
-    *out_size = 0;
-
-    fp = ow_vfs_open_read(vfs, rel_path);
+    fp = fopen(os_path, "rb");
     if (fp == NULL) {
         return OW_VFS_ERR_IO;
     }
@@ -670,6 +773,71 @@ int ow_vfs_read_all(const ow_vfs *vfs, const char *rel_path,
     *out_data = buf;
     *out_size = (size_t)len;
     return OW_VFS_OK;
+}
+
+FILE *ow_vfs_open_read(const ow_vfs *vfs, const char *rel_path)
+{
+    char os_path[OW_VFS_PATH_MAX];
+    int is_overlay = 0;
+    int found = ow_vfs_resolve(vfs, rel_path, os_path, sizeof(os_path), &is_overlay);
+    if (found != 1) {
+        return NULL;
+    }
+    if (!is_overlay && vfs->virtual_backend != NULL) {
+        uint8_t *data = NULL;
+        size_t size = 0u;
+        FILE *tf;
+        if (ow_vfs_read_all(vfs, rel_path, &data, &size) != OW_VFS_OK) {
+            return NULL;
+        }
+        tf = tmpfile();
+        if (tf == NULL) {
+            ow_vfs_free(data);
+            return NULL;
+        }
+        if (size > 0u && fwrite(data, 1u, size, tf) != size) {
+            fclose(tf);
+            ow_vfs_free(data);
+            return NULL;
+        }
+        ow_vfs_free(data);
+        rewind(tf);
+        return tf;
+    }
+    return fopen(os_path, "rb");
+}
+
+int ow_vfs_read_all(const ow_vfs *vfs, const char *rel_path,
+                    uint8_t **out_data, size_t *out_size)
+{
+    char key[OW_VFS_PATH_MAX];
+    const ow_vfs_node *node;
+    int rc;
+
+    if (vfs == NULL || rel_path == NULL || out_data == NULL || out_size == NULL) {
+        return OW_VFS_ERR_INVALID;
+    }
+    *out_data = NULL;
+    *out_size = 0;
+
+    rc = ow_vfs_normalize_path(rel_path, key, sizeof(key));
+    if (rc != OW_VFS_OK) {
+        return rc;
+    }
+
+    node = table_find(&vfs->overlay, key);
+    if (node != NULL) {
+        return read_all_os_file(node->os_path, out_data, out_size);
+    }
+
+    node = table_find(&vfs->base, key);
+    if (node == NULL) {
+        return OW_VFS_ERR_IO;
+    }
+    if (vfs->virtual_backend != NULL) {
+        return vfs->virtual_backend->read_all(vfs->virtual_impl, key, out_data, out_size);
+    }
+    return read_all_os_file(node->os_path, out_data, out_size);
 }
 
 void ow_vfs_free(void *ptr)
@@ -710,6 +878,92 @@ int ow_vfs_foreach_base(const ow_vfs *vfs, ow_vfs_enum_fn cb, void *ctx)
             rc = cb(&view, ctx);
             if (rc != 0) {
                 return rc;
+            }
+        }
+    }
+    return OW_VFS_OK;
+}
+
+int ow_vfs_exists(const ow_vfs *vfs, const char *rel_path)
+{
+    char key[OW_VFS_PATH_MAX];
+    int rc;
+
+    if (vfs == NULL || rel_path == NULL) {
+        return OW_VFS_ERR_INVALID;
+    }
+    rc = ow_vfs_normalize_path(rel_path, key, sizeof(key));
+    if (rc != OW_VFS_OK) {
+        return rc;
+    }
+    if (table_find(&vfs->overlay, key) != NULL) {
+        return 1;
+    }
+    return (table_find(&vfs->base, key) != NULL) ? 1 : 0;
+}
+
+static int path_matches_dir_prefix(const char *key_lower, const char *dir_prefix, size_t dir_len)
+{
+    if (dir_len == 0u) {
+        return 1;
+    }
+    return strncmp(key_lower, dir_prefix, dir_len) == 0 && key_lower[dir_len] == '/';
+}
+
+int ow_vfs_list_dir(const ow_vfs *vfs, const char *rel_dir,
+                    ow_vfs_enum_fn cb, void *ctx)
+{
+    char prefix[OW_VFS_PATH_MAX];
+    size_t prefix_len = 0u;
+    size_t i;
+
+    if (vfs == NULL || cb == NULL) {
+        return OW_VFS_ERR_INVALID;
+    }
+    prefix[0] = '\0';
+    if (rel_dir != NULL && rel_dir[0] != '\0') {
+        int rc = ow_vfs_normalize_path(rel_dir, prefix, sizeof(prefix));
+        if (rc != OW_VFS_OK) {
+            return rc;
+        }
+        prefix_len = strlen(prefix);
+    }
+
+    for (i = 0; i < vfs->overlay.cap; i++) {
+        if (vfs->overlay.slots[i].occupied &&
+            path_matches_dir_prefix(vfs->overlay.slots[i].key_lower, prefix, prefix_len)) {
+            ow_vfs_entry_view view;
+            int rc;
+            view.key_lower = vfs->overlay.slots[i].key_lower;
+            view.rel_orig = vfs->overlay.slots[i].rel_orig;
+            view.os_path = vfs->overlay.slots[i].os_path;
+            view.size = vfs->overlay.slots[i].size;
+            view.is_overlay = 1;
+            rc = cb(&view, ctx);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+    }
+
+    for (i = 0; i < vfs->base.cap; i++) {
+        if (vfs->base.slots[i].occupied &&
+            path_matches_dir_prefix(vfs->base.slots[i].key_lower, prefix, prefix_len)) {
+            if (table_find(&vfs->overlay, vfs->base.slots[i].key_lower) != NULL) {
+                continue; /* shadowed by overlay */
+            }
+            {
+                ow_vfs_entry_view view;
+                int rc;
+                view.key_lower = vfs->base.slots[i].key_lower;
+                view.rel_orig = vfs->base.slots[i].rel_orig;
+                view.os_path = vfs->base.slots[i].os_path;
+                view.size = vfs->base.slots[i].size;
+                view.is_overlay = 0;
+                rc = cb(&view, ctx);
+                if (rc != 0) {
+                    return rc;
+                }
             }
         }
     }

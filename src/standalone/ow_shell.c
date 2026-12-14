@@ -1,0 +1,1734 @@
+/* OpenOutwars Stage 2: Full Interactive Front-End Shell & Menu UI.
+ *
+ * Renders crisply via ow_renderer 2D overlay (translucent screen-space backdrop
+ * quads + RGB565 beveled military-tactical panels & vga8x8.fnt bitmap text,
+ * with built-in 8x8 ASCII fallback glyphs before retail assets are mounted).
+ *
+ * Covers all 11 ow_shell_screen states with keyboard, mouse, and gamepad control:
+ *   0  FIRST_RUN_ASSETS  (Folder / ISO / ZIP / GOG Setup .exe picker & auto-detect)
+ *   1  MAIN_MENU         (shelldb/MAIN.SPT aware)
+ *   2  CAMPAIGN          (all 26 outwars.cmp missions + tech/unlocks + ia01)
+ *   3  LOADOUT           (5 marine suits + gender + 5 weapon slots)
+ *   4  BRIEFING          (scrollable mission briefing .txt)
+ *   5  IN_GAME           (ESC -> Pause, Tab -> Scoreboard, T -> MP Chat)
+ *   6  PAUSE             (Resume / Visual Mode / Options / Restart / Main Menu / Quit)
+ *   7  DEBRIEF           (Victory/Failure + Next Mission progression)
+ *   8  SKIRMISH          (all 11 MP maps + ia01 + fan .MIS + all 6 MP modes)
+ *   9  MP_BROWSER        (Dropzone Lobby room/table browser + Host/Join + custom .MIS)
+ *  10  OPTIONS           (Visual Mode, Resolution/FOV, Audio, Asset Reconfigure)
+ */
+
+#include "standalone/ow_shell.h"
+
+#include "platform/ow_dik_map.h"
+#include "standalone/ow_campaign.h"
+#include "standalone/ow_combat.h"
+#include "standalone/ow_game.h"
+#include "standalone/ow_net_proto.h"
+#include "vfs/ow_asset_setup.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define OW_SH_MAX_BUTTONS     24u
+#define OW_SH_MAX_SKIRMISH    48u
+#define OW_SH_BRIEF_CAP       8192u
+
+/* ---------------------------------------------------------------------------
+ * Canonical Retail Campaign & Skirmish Fallback Catalogs
+ * --------------------------------------------------------------------------- */
+
+typedef struct ow_sh_mission_meta {
+    const char *stem;
+    const char *world;
+    int32_t     tech;
+    int32_t     wingmen;
+    int32_t     disc;
+} ow_sh_mission_meta;
+
+static const ow_sh_mission_meta k_campaign_catalog[27] = {
+    { "mik01",  "Mikhal (Training)",   0, 0, 1 },
+    { "oasis1", "Oasis 1",             1, 0, 1 },
+    { "oasis2", "Oasis 2",             1, 0, 1 },
+    { "oasis3", "Oasis 3",             1, 0, 1 },
+    { "oasis4", "Oasis 4",             1, 1, 1 },
+    { "oasis5", "Oasis 5",             1, 1, 1 },
+    { "oasis6", "Oasis 6",             1, 1, 1 },
+    { "oasis7", "Oasis 7",             1, 0, 1 },
+    { "anub01", "Anubis 1",            2, 1, 1 },
+    { "anub02", "Anubis 2",            2, 2, 1 },
+    { "anub03", "Anubis 3",            2, 1, 1 },
+    { "anub04", "Anubis 4",            2, 1, 1 },
+    { "anub05", "Anubis 5",            2, 0, 1 },
+    { "rag01",  "Ragnarok 1",          3, 0, 2 },
+    { "rag02",  "Ragnarok 2",          3, 1, 2 },
+    { "rag03",  "Ragnarok 3",          3, 2, 2 },
+    { "rag04",  "Ragnarok 4",          3, 0, 2 },
+    { "rag05",  "Ragnarok 5",          3, 1, 2 },
+    { "rag06",  "Ragnarok 6",          3, 0, 2 },
+    { "jug01",  "Juggernaut 1",        4, 0, 2 },
+    { "jug02",  "Juggernaut 2",        4, 1, 2 },
+    { "jug03",  "Juggernaut 3",        4, 1, 2 },
+    { "dead01", "Deadworld 1",         4, 0, 2 },
+    { "dead02", "Deadworld 2",         4, 0, 2 },
+    { "dead03", "Deadworld 3",         4, 0, 2 },
+    { "dead04", "Deadworld 4 (Queen)", 4, 0, 2 },
+    { "ia01",   "Instant Action",      4, 0, 1 }
+};
+
+static const char *const k_default_mp_maps[12] = {
+    "mikhal1m", "oasis1m", "oasis6m",
+    "anub1m", "anub2m", "anub3m",
+    "rag2m", "rag3m", "rag4m",
+    "dead1m", "dead2m", "ia01"
+};
+
+static const char *const k_mp_mode_names[6] = {
+    "Free-For-All",
+    "Assassin",
+    "Smear-the-Cyborg",
+    "Team War",
+    "Capture The Flag",
+    "Battlesuit Rugby"
+};
+
+static const char *const k_suit_names[5] = {
+    "IA-4 Infantry  (AR 20 | NO JETS | RUN 1040)",
+    "PA-9 Scout     (AR 25 | FUEL 340 | RUN 1040)",
+    "PA-11 Combat   (AR 40 | FUEL 300 | RUN 864)",
+    "PAX-15 Assault (AR 35 | FUEL 280 | RUN 672)",
+    "PAX-21 Dread   (AR 20 | FUEL 250 | RUN 784)"
+};
+
+static const char *const k_weapon_names[20] = {
+    "Pulse Rifle", "Auto-Rifle", "Frag Grenade", "Guided Missile",
+    "Flechette", "Rocket Pod", "Timed Mine", "Prox Mine",
+    "Mine B", "Remote Mine", "ECM Grenade", "Cluster Grenade",
+    "Anti-Jump", "Swarm Missile", "Designator", "Flare",
+    "Flamethrower", "Plasma Cannon", "Napalm Grenade", "Outball"
+};
+
+static const char *const k_res_labels[3] = {
+    "640x480 (4:3 Classic)",
+    "1280x720 (Hor+ Wide)",
+    "1920x1080 (Hor+ Full HD)"
+};
+
+static const int32_t k_res_dims[3][2] = {
+    { 640, 480 }, { 1280, 720 }, { 1920, 1080 }
+};
+
+/* ---------------------------------------------------------------------------
+ * Compact Built-In 8x8 ASCII Fallback Bitmap Font (LSB-first, 0x20..0x5F + digits)
+ * Used cleanly on FIRST_RUN_ASSETS before vga8x8.fnt is mounted!
+ * --------------------------------------------------------------------------- */
+
+static void sh_fallback_glyph(unsigned char ch, uint8_t out_rows[8])
+{
+    /* Minimal crisp 5x7 uppercase/symbol strokes stored LSB-first */
+    static const struct { unsigned char c; uint8_t r[7]; } k_glyphs[] = {
+        { ' ', { 0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },
+        { '!', { 0x04,0x04,0x04,0x04,0x04,0x00,0x04 } },
+        { '"', { 0x0A,0x0A,0x00,0x00,0x00,0x00,0x00 } },
+        { '#', { 0x0A,0x1F,0x0A,0x0A,0x1F,0x0A,0x00 } },
+        { '%', { 0x19,0x19,0x08,0x04,0x02,0x13,0x13 } },
+        { '&', { 0x06,0x09,0x06,0x15,0x09,0x09,0x16 } },
+        { '(', { 0x08,0x04,0x02,0x02,0x02,0x04,0x08 } },
+        { ')', { 0x02,0x04,0x08,0x08,0x08,0x04,0x02 } },
+        { '*', { 0x00,0x0A,0x04,0x1F,0x04,0x0A,0x00 } },
+        { '+', { 0x00,0x04,0x04,0x1F,0x04,0x04,0x00 } },
+        { ',', { 0x00,0x00,0x00,0x00,0x04,0x04,0x02 } },
+        { '-', { 0x00,0x00,0x00,0x1F,0x00,0x00,0x00 } },
+        { '.', { 0x00,0x00,0x00,0x00,0x00,0x06,0x06 } },
+        { '/', { 0x10,0x10,0x08,0x04,0x02,0x01,0x01 } },
+        { '0', { 0x0E,0x11,0x19,0x15,0x13,0x11,0x0E } },
+        { '1', { 0x04,0x06,0x04,0x04,0x04,0x04,0x0E } },
+        { '2', { 0x0E,0x11,0x10,0x0C,0x02,0x01,0x1F } },
+        { '3', { 0x1F,0x08,0x04,0x0C,0x10,0x11,0x0E } },
+        { '4', { 0x08,0x0C,0x0A,0x09,0x1F,0x08,0x08 } },
+        { '5', { 0x1F,0x01,0x0F,0x10,0x10,0x11,0x0E } },
+        { '6', { 0x0C,0x02,0x01,0x0F,0x11,0x11,0x0E } },
+        { '7', { 0x1F,0x10,0x08,0x04,0x02,0x02,0x02 } },
+        { '8', { 0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E } },
+        { '9', { 0x0E,0x11,0x11,0x1E,0x10,0x08,0x06 } },
+        { ':', { 0x00,0x06,0x06,0x00,0x06,0x06,0x00 } },
+        { '<', { 0x08,0x04,0x02,0x01,0x02,0x04,0x08 } },
+        { '=', { 0x00,0x00,0x1F,0x00,0x1F,0x00,0x00 } },
+        { '>', { 0x02,0x04,0x08,0x10,0x08,0x04,0x02 } },
+        { '?', { 0x0E,0x11,0x10,0x0C,0x04,0x00,0x04 } },
+        { 'A', { 0x0E,0x11,0x11,0x1F,0x11,0x11,0x11 } },
+        { 'B', { 0x0F,0x11,0x11,0x0F,0x11,0x11,0x0F } },
+        { 'C', { 0x0E,0x11,0x01,0x01,0x01,0x11,0x0E } },
+        { 'D', { 0x07,0x09,0x11,0x11,0x11,0x09,0x07 } },
+        { 'E', { 0x1F,0x01,0x01,0x0F,0x01,0x01,0x1F } },
+        { 'F', { 0x1F,0x01,0x01,0x0F,0x01,0x01,0x01 } },
+        { 'G', { 0x0E,0x11,0x01,0x1D,0x11,0x11,0x1E } },
+        { 'H', { 0x11,0x11,0x11,0x1F,0x11,0x11,0x11 } },
+        { 'I', { 0x0E,0x04,0x04,0x04,0x04,0x04,0x0E } },
+        { 'J', { 0x1C,0x08,0x08,0x08,0x08,0x09,0x06 } },
+        { 'K', { 0x11,0x09,0x05,0x03,0x05,0x09,0x11 } },
+        { 'L', { 0x01,0x01,0x01,0x01,0x01,0x01,0x1F } },
+        { 'M', { 0x11,0x1B,0x15,0x15,0x11,0x11,0x11 } },
+        { 'N', { 0x11,0x13,0x15,0x19,0x11,0x11,0x11 } },
+        { 'O', { 0x0E,0x11,0x11,0x11,0x11,0x11,0x0E } },
+        { 'P', { 0x0F,0x11,0x11,0x0F,0x01,0x01,0x01 } },
+        { 'Q', { 0x0E,0x11,0x11,0x11,0x15,0x09,0x16 } },
+        { 'R', { 0x0F,0x11,0x11,0x0F,0x05,0x09,0x11 } },
+        { 'S', { 0x1E,0x01,0x01,0x0E,0x10,0x10,0x0F } },
+        { 'T', { 0x1F,0x04,0x04,0x04,0x04,0x04,0x04 } },
+        { 'U', { 0x11,0x11,0x11,0x11,0x11,0x11,0x0E } },
+        { 'V', { 0x11,0x11,0x11,0x11,0x11,0x0A,0x04 } },
+        { 'W', { 0x11,0x11,0x11,0x15,0x15,0x1B,0x11 } },
+        { 'X', { 0x11,0x11,0x0A,0x04,0x0A,0x11,0x11 } },
+        { 'Y', { 0x11,0x11,0x0A,0x04,0x04,0x04,0x04 } },
+        { 'Z', { 0x1F,0x10,0x08,0x04,0x02,0x01,0x1F } },
+        { '[', { 0x0E,0x02,0x02,0x02,0x02,0x02,0x0E } },
+        { '\\',{ 0x01,0x01,0x02,0x04,0x08,0x10,0x10 } },
+        { ']', { 0x0E,0x08,0x08,0x08,0x08,0x08,0x0E } },
+        { '_', { 0x00,0x00,0x00,0x00,0x00,0x00,0x1F } },
+        { '|', { 0x04,0x04,0x04,0x04,0x04,0x04,0x04 } }
+    };
+    unsigned char uc = (unsigned char)toupper(ch);
+    size_t i;
+    memset(out_rows, 0, 8u);
+    for (i = 0u; i < sizeof(k_glyphs) / sizeof(k_glyphs[0]); i++) {
+        if (k_glyphs[i].c == uc) {
+            memcpy(out_rows, k_glyphs[i].r, 7u);
+            return;
+        }
+    }
+    if (ch > ' ') {
+        out_rows[1] = 0x1Eu; out_rows[2] = 0x12u; out_rows[3] = 0x12u;
+        out_rows[4] = 0x12u; out_rows[5] = 0x1Eu;
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Shell State & Interactive Widget Hitbox Structs
+ * --------------------------------------------------------------------------- */
+
+typedef struct ow_sh_button {
+    int32_t x, y, w, h;
+    int32_t action_id;
+    char    label[96];
+} ow_sh_button;
+
+struct ow_shell {
+    int               active;
+    ow_shell_screen   screen;
+    ow_shell_screen   options_return_screen;
+    int32_t           selected_idx;
+    int32_t           item_count;
+
+    /* Campaign & Loadout state */
+    ow_cmp_campaign   campaign;
+    int               has_cmp;
+    ow_campaign_save  save;
+    uint32_t          campaign_idx;   /* 0..26 */
+    uint32_t          campaign_scroll;
+    int32_t           brief_scroll;
+    char              brief_buf[OW_SH_BRIEF_CAP];
+    char              brief_loaded_stem[64];
+    int               brief_loaded_kind;
+
+    /* Skirmish & MP Browser state */
+    uint32_t          skirmish_count;
+    char              skirmish_maps[OW_SH_MAX_SKIRMISH][64];
+    uint32_t          skirmish_idx;
+    uint8_t           skirmish_mode; /* 0..5 */
+
+    char              lobby_url[256];
+    char              lobby_room[64];
+    ow_lobby_game_info lobby_games[16];
+    uint32_t          lobby_game_count;
+    uint32_t          lobby_selected_game;
+    char              custom_mis_status[128];
+
+    /* Options & First-Run Asset Setup state */
+    int32_t           res_preset;     /* 0=640x480, 1=1280x720, 2=1920x1080 */
+    int32_t           audio_vol_pct;  /* 0..100 */
+    int               typing_asset_path;
+    char              asset_path_buf[OW_PHASE3_PATH_CAP];
+    char              pending_picked_path[OW_PHASE3_PATH_CAP];
+    int               has_pending_picked_path;
+    char              status_msg[256];
+
+    /* In-game overlays (Chat & Scoreboard) */
+    int               scoreboard_open;
+    int               chat_open;
+    char              chat_draft[160];
+    uint32_t          chat_count;
+    ow_shell_chat_line chat_lines[OW_SHELL_MAX_CHAT_LINES];
+    uint64_t          clock_ms;
+    uint32_t          debrief_delay_ms;
+
+    /* Pointer / clickable hitboxes populated during render */
+    int32_t           mouse_x;
+    int32_t           mouse_y;
+    uint32_t          btn_count;
+    ow_sh_button      buttons[OW_SH_MAX_BUTTONS];
+
+    /* Reusable RGB565 2D overlay buffer */
+    uint16_t         *fb;
+    int32_t           fb_w;
+    int32_t           fb_h;
+};
+
+/* ---------------------------------------------------------------------------
+ * Helpers
+ * --------------------------------------------------------------------------- */
+
+static const char *sh_screen_name(ow_shell_screen s)
+{
+    switch (s) {
+    case OW_SHELL_FIRST_RUN_ASSETS: return "first_run_assets";
+    case OW_SHELL_MAIN_MENU:        return "main_menu";
+    case OW_SHELL_CAMPAIGN:         return "campaign";
+    case OW_SHELL_LOADOUT:          return "loadout";
+    case OW_SHELL_BRIEFING:         return "briefing";
+    case OW_SHELL_IN_GAME:          return "in_game";
+    case OW_SHELL_PAUSE:            return "pause";
+    case OW_SHELL_DEBRIEF:          return "debrief";
+    case OW_SHELL_SKIRMISH:         return "skirmish";
+    case OW_SHELL_MP_BROWSER:       return "mp_browser";
+    case OW_SHELL_OPTIONS:          return "options";
+    default:                        return "unknown";
+    }
+}
+
+static uint16_t sh_rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint16_t c = (uint16_t)(((uint16_t)(r >> 3) << 11u) |
+                            ((uint16_t)(g >> 2) << 5u) |
+                            ((uint16_t)(b >> 3)));
+    return (c == 0u) ? 1u : c; /* preserve 0x0000 as transparent key */
+}
+
+static void sh_copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n;
+    if (dst == NULL || cap == 0u) return;
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap) n = cap - 1u;
+    if (n > 0u) memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int sh_ends_with_ci(const char *s, const char *suf)
+{
+    size_t ls, lf;
+    if (s == NULL || suf == NULL) return 0;
+    ls = strlen(s);
+    lf = strlen(suf);
+    if (lf > ls) return 0;
+    s += ls - lf;
+    while (*suf != '\0') {
+        if (tolower((unsigned char)*s++) != tolower((unsigned char)*suf++)) return 0;
+    }
+    return 1;
+}
+
+static int sh_enum_skirmish_cb(const ow_vfs_entry_view *entry, void *ctx)
+{
+    ow_shell *sh = (ow_shell *)ctx;
+    const char *base, *dot;
+    char stem[64];
+    size_t len;
+    uint32_t i;
+
+    if (sh == NULL || entry == NULL || entry->rel_orig == NULL) return 0;
+    if (!sh_ends_with_ci(entry->rel_orig, ".mis")) return 0;
+    if (sh->skirmish_count >= OW_SH_MAX_SKIRMISH) return 0;
+
+    base = strrchr(entry->rel_orig, '/');
+    base = (base != NULL) ? (base + 1) : entry->rel_orig;
+    dot  = strrchr(base, '.');
+    len  = (dot != NULL) ? (size_t)(dot - base) : strlen(base);
+    if (len == 0u || len >= sizeof(stem)) return 0;
+    memcpy(stem, base, len);
+    stem[len] = '\0';
+
+    for (i = 0u; i < sh->skirmish_count; i++) {
+        if (ow_vfs_stricmp(sh->skirmish_maps[i], stem) == 0) return 0;
+    }
+    sh_copy_str(sh->skirmish_maps[sh->skirmish_count++], sizeof(sh->skirmish_maps[0]), stem);
+    return 0;
+}
+
+static void sh_refresh_catalogs(ow_shell *sh, ow_game *game)
+{
+    const ow_vfs *vfs = (game != NULL) ? ow_game_vfs(game) : NULL;
+    uint32_t i;
+
+    sh->has_cmp = 0;
+    memset(&sh->campaign, 0, sizeof(sh->campaign));
+
+    if (vfs != NULL) {
+        if (ow_cmp_load_vfs(vfs, "outwars.cmp", &sh->campaign) == 0 && sh->campaign.count > 0u) {
+            sh->has_cmp = 1;
+        } else {
+            /* Direct 416-byte record parse fallback if Stage 2 Campaign module is not linked yet */
+            uint8_t *buf = NULL;
+            size_t sz = 0u;
+            if (ow_vfs_read_all(vfs, "outwars.cmp", &buf, &sz) == OW_VFS_OK) {
+                uint32_t cnt = (uint32_t)(sz / OW_CMP_RECORD_BYTES);
+                if (cnt > OW_CMP_MAX_MISSIONS) cnt = OW_CMP_MAX_MISSIONS;
+                if (cnt > 0u) {
+                    memcpy(sh->campaign.records, buf, (size_t)cnt * OW_CMP_RECORD_BYTES);
+                    sh->campaign.count = cnt;
+                    sh->has_cmp = 1;
+                }
+                ow_vfs_free(buf);
+            }
+        }
+        /* Defensively force NUL termination on all fixed string fields of every .CMP record. */
+        if (sh->has_cmp) {
+            uint32_t r, m;
+            for (r = 0u; r < sh->campaign.count && r < OW_CMP_MAX_MISSIONS; r++) {
+                ow_cmp_record *rec = &sh->campaign.records[r];
+                rec->mission_name[sizeof(rec->mission_name) - 1u] = '\0';
+                rec->world_pcx[sizeof(rec->world_pcx) - 1u]       = '\0';
+                rec->mission_pcx[sizeof(rec->mission_pcx) - 1u]   = '\0';
+                for (m = 0u; m < OW_CMP_MOVIE_SLOTS; m++) {
+                    rec->movies[m][OW_CMP_MOVIE_NAME_CAP - 1u] = '\0';
+                }
+            }
+        }
+    }
+
+    sh->skirmish_count = 0u;
+    if (vfs != NULL) {
+        (void)ow_vfs_list_dir(vfs, "netmisn", sh_enum_skirmish_cb, sh);
+    }
+    if (sh->skirmish_count == 0u) {
+        for (i = 0u; i < 12u; i++) {
+            sh_copy_str(sh->skirmish_maps[sh->skirmish_count++],
+                        sizeof(sh->skirmish_maps[0]), k_default_mp_maps[i]);
+        }
+    } else {
+        /* Ensure ia01 is also available in Skirmish if present */
+        int has_ia = 0;
+        for (i = 0u; i < sh->skirmish_count; i++) {
+            if (ow_vfs_stricmp(sh->skirmish_maps[i], "ia01") == 0) has_ia = 1;
+        }
+        if (!has_ia && sh->skirmish_count < OW_SH_MAX_SKIRMISH &&
+            vfs != NULL && ow_vfs_exists(vfs, "misn/ia01.mis") == 1) {
+            sh_copy_str(sh->skirmish_maps[sh->skirmish_count++],
+                        sizeof(sh->skirmish_maps[0]), "ia01");
+        }
+    }
+}
+
+static const char *sh_campaign_stem(const ow_shell *sh, uint32_t idx)
+{
+    if (sh->has_cmp && idx < sh->campaign.count && sh->campaign.records[idx].mission_name[0] != '\0') {
+        return sh->campaign.records[idx].mission_name;
+    }
+    if (idx < 27u) {
+        return k_campaign_catalog[idx].stem;
+    }
+    return "mik01";
+}
+
+static uint32_t sh_campaign_count(const ow_shell *sh)
+{
+    if (sh->has_cmp && sh->campaign.count > 0u) {
+        return (sh->campaign.count < 27u) ? (sh->campaign.count + 1u) : sh->campaign.count;
+    }
+    return 27u;
+}
+
+static void sh_load_briefing_text(ow_shell *sh, ow_game *game, const char *stem, int kind)
+{
+    const ow_vfs *vfs = (game != NULL) ? ow_game_vfs(game) : NULL;
+    if (stem == NULL || stem[0] == '\0') stem = "mik01";
+    if (ow_vfs_stricmp(sh->brief_loaded_stem, stem) == 0 && sh->brief_loaded_kind == kind &&
+        sh->brief_buf[0] != '\0') {
+        return;
+    }
+    sh_copy_str(sh->brief_loaded_stem, sizeof(sh->brief_loaded_stem), stem);
+    sh->brief_loaded_kind = kind;
+    sh->brief_scroll      = 0;
+    sh->brief_buf[0]      = '\0';
+
+    if (vfs != NULL) {
+        if (ow_campaign_load_briefing(vfs, stem, kind, sh->brief_buf, sizeof(sh->brief_buf)) != 0) {
+            (void)ow_briefing_load_vfs(vfs, stem, sh->brief_buf, sizeof(sh->brief_buf));
+        }
+    }
+    if (sh->brief_buf[0] == '\0' && game != NULL && ow_game_briefing_text(game)[0] != '\0') {
+        sh_copy_str(sh->brief_buf, sizeof(sh->brief_buf), ow_game_briefing_text(game));
+    }
+    if (sh->brief_buf[0] == '\0') {
+        snprintf(sh->brief_buf, sizeof(sh->brief_buf),
+                 "TACTICAL BRIEFING: %s\n\n"
+                 "Deploy with your selected Marine battlesuit and weapon loadout.\n"
+                 "Follow nav waypoints on your top-right tactical radar, engage\n"
+                 "hostile Skulls forces, and complete primary mission objectives.",
+                 stem);
+    }
+}
+
+static void sh_picker_callback(const char *selected_path, void *ctx)
+{
+    ow_shell *sh = (ow_shell *)ctx;
+    if (sh == NULL || selected_path == NULL || selected_path[0] == '\0') return;
+    sh_copy_str(sh->pending_picked_path, sizeof(sh->pending_picked_path), selected_path);
+    sh->has_pending_picked_path = 1;
+}
+
+static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
+{
+    ow_asset_source_kind kind;
+    ow_asset_config acfg;
+
+    if (sh == NULL || game == NULL || path == NULL || path[0] == '\0') {
+        return -1;
+    }
+    kind = ow_asset_detect_source(path);
+    if (kind == OW_ASSET_SRC_ISO) {
+        if (ow_game_mount_iso(game, path, NULL) == 0) {
+            ow_asset_config_defaults(&acfg);
+            sh_copy_str(acfg.game_iso, sizeof(acfg.game_iso), path);
+            (void)ow_asset_config_save(&acfg);
+            sh_refresh_catalogs(sh, game);
+            snprintf(sh->status_msg, sizeof(sh->status_msg), "Mounted ISO image: %s", path);
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+            return 0;
+        }
+    } else if (kind == OW_ASSET_SRC_ZIP || kind == OW_ASSET_SRC_INNO_GOG) {
+        ow_asset_import_result res;
+        memset(&res, 0, sizeof(res));
+        if (ow_asset_import(path, NULL, NULL, NULL, &res) == OW_ASSET_OK && res.dest_dir[0] != '\0') {
+            if (ow_game_mount_dir(game, res.dest_dir, NULL) == 0) {
+                ow_asset_config_defaults(&acfg);
+                sh_copy_str(acfg.game_dir, sizeof(acfg.game_dir), res.dest_dir);
+                (void)ow_asset_config_save(&acfg);
+                sh_refresh_catalogs(sh, game);
+                snprintf(sh->status_msg, sizeof(sh->status_msg), "Imported %u files -> %.200s",
+                         (unsigned)res.files_imported, res.dest_dir);
+                ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+                return 0;
+            }
+        }
+        snprintf(sh->status_msg, sizeof(sh->status_msg), "%.250s",
+                 res.message[0] ? res.message : "Import failed (check archive or install innoextract).");
+        return -1;
+    }
+
+    if (ow_game_mount_dir(game, path, NULL) == 0) {
+        ow_asset_config_defaults(&acfg);
+        sh_copy_str(acfg.game_dir, sizeof(acfg.game_dir), path);
+        (void)ow_asset_config_save(&acfg);
+        sh_refresh_catalogs(sh, game);
+        snprintf(sh->status_msg, sizeof(sh->status_msg), "Mounted Outwars folder: %s", path);
+        ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        return 0;
+    }
+
+    snprintf(sh->status_msg, sizeof(sh->status_msg),
+             "Could not mount '%s' (select Outwars folder, .iso, .zip, or GOG setup .exe).", path);
+    return -1;
+}
+
+static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int is_skirmish)
+{
+    ow_sim *sim;
+    if (sh == NULL || game == NULL || stem == NULL) return;
+    if (ow_game_load_mission(game, stem, NULL, 42u) != 0) {
+        snprintf(sh->status_msg, sizeof(sh->status_msg), "Unable to load mission '%s' (check assets).", stem);
+        return;
+    }
+    sim = ow_game_sim(game);
+    if (sim != NULL) {
+        if (is_skirmish) {
+            sim->mp_mode = sh->skirmish_mode;
+        }
+        ow_combat_apply_suit_loadout(sim, sim->local_player_slot,
+                                     sh->save.suit_class, sh->save.gender,
+                                     sh->save.weapons);
+    }
+    sh->debrief_delay_ms = 0u;
+    snprintf(sh->status_msg, sizeof(sh->status_msg), "Deployed: %s", stem);
+    ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+}
+
+static void sh_push_ui_click_sfx(ow_game *game)
+{
+    ow_sim *sim = (game != NULL) ? ow_game_sim(game) : NULL;
+    if (sim != NULL && sim->loaded) {
+        ow_sim_audio_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind       = OW_SFX_EVT_UI;
+        ev.sfx_id     = -1;
+        ev.positional = 0;
+        ev.vol_pct    = 80;
+        ow_sim_push_audio_event(sim, &ev);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Screen Action Execution
+ * --------------------------------------------------------------------------- */
+
+static int32_t sh_screen_item_count(const ow_shell *sh)
+{
+    switch (sh->screen) {
+    case OW_SHELL_FIRST_RUN_ASSETS: return 6;
+    case OW_SHELL_MAIN_MENU:        return 6;
+    case OW_SHELL_CAMPAIGN:         return 5;
+    case OW_SHELL_LOADOUT:          return 9;
+    case OW_SHELL_BRIEFING:         return 3;
+    case OW_SHELL_PAUSE:            return 6;
+    case OW_SHELL_DEBRIEF:          return 3;
+    case OW_SHELL_SKIRMISH:         return 4;
+    case OW_SHELL_MP_BROWSER:       return 5;
+    case OW_SHELL_OPTIONS:          return 6;
+    case OW_SHELL_IN_GAME:
+    default:                        return 0;
+    }
+}
+
+static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
+{
+    sh_push_ui_click_sfx(game);
+
+    switch (sh->screen) {
+    case OW_SHELL_FIRST_RUN_ASSETS:
+        if (idx == 0) {
+            if (ow_asset_show_open_folder_dialog(NULL, NULL, sh_picker_callback, sh) != OW_ASSET_OK) {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Folder dialog unavailable in this build — use Auto-Detect or type path.");
+            }
+        } else if (idx == 1) {
+            if (ow_asset_show_open_file_dialog(NULL, NULL, sh_picker_callback, sh) != OW_ASSET_OK) {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "File dialog unavailable — pass --game-iso / --import-assets or type path.");
+            }
+        } else if (idx == 2) {
+            char found[OW_PHASE3_PATH_CAP];
+            ow_asset_validation val;
+            memset(found, 0, sizeof(found));
+            memset(&val, 0, sizeof(val));
+            if (ow_asset_autodetect(found, sizeof(found), &val) == OW_ASSET_OK && found[0] != '\0') {
+                (void)sh_apply_asset_source(sh, game, found);
+            } else {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "No retail Outwars install auto-detected. Pick folder, .iso, .zip, or GOG .exe.");
+            }
+        } else if (idx == 3) {
+            if (sh->typing_asset_path && sh->asset_path_buf[0] != '\0') {
+                sh->typing_asset_path = 0;
+                (void)sh_apply_asset_source(sh, game, sh->asset_path_buf);
+            } else {
+                sh->typing_asset_path = !sh->typing_asset_path;
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         sh->typing_asset_path ? "Type path and press Enter to mount/import." : "Cancelled path input.");
+            }
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        } else if (idx == 5 && game != NULL) {
+            ow_game_request_quit(game);
+        }
+        break;
+
+    case OW_SHELL_MAIN_MENU:
+        if (idx == 0) {
+            sh_refresh_catalogs(sh, game);
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        } else if (idx == 1) {
+            sh_refresh_catalogs(sh, game);
+            ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
+        } else if (idx == 2) {
+            ow_shell_set_screen(sh, OW_SHELL_MP_BROWSER);
+        } else if (idx == 3) {
+            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        } else if (idx == 4) {
+            sh->options_return_screen = OW_SHELL_MAIN_MENU;
+            ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
+        } else if (idx == 5 && game != NULL) {
+            ow_game_request_quit(game);
+        }
+        break;
+
+    case OW_SHELL_CAMPAIGN:
+        if (idx == 0) {
+            uint32_t cnt = sh_campaign_count(sh);
+            if (cnt > 0u) {
+                sh->campaign_idx = (sh->campaign_idx + (uint32_t)(dir >= 0 ? 1 : (int)cnt - 1)) % cnt;
+            }
+        } else if (idx == 1) {
+            sh->save.difficulty = (sh->save.difficulty + (dir >= 0 ? 1 : 2)) % 3;
+        } else if (idx == 2) {
+            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        } else if (idx == 3) {
+            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
+            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        }
+        break;
+
+    case OW_SHELL_LOADOUT:
+        if (idx == 0) {
+            sh->save.suit_class = (sh->save.suit_class + (dir >= 0 ? 1 : 4)) % 5;
+        } else if (idx == 1) {
+            sh->save.gender = sh->save.gender ? 0 : 1;
+        } else if (idx >= 2 && idx <= 6) {
+            int slot = idx - 2;
+            int w = sh->save.weapons[slot];
+            w = (w + (dir >= 0 ? 1 : 18)) % 19;
+            sh->save.weapons[slot] = w;
+        } else if (idx == 7) {
+            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
+            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        } else if (idx == 8) {
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        }
+        break;
+
+    case OW_SHELL_BRIEFING:
+        if (idx == 0) {
+            sh_launch_mission(sh, game, sh_campaign_stem(sh, sh->campaign_idx), 0);
+        } else if (idx == 1) {
+            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        } else if (idx == 2) {
+            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+        }
+        break;
+
+    case OW_SHELL_PAUSE:
+        if (idx == 0) {
+            ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+        } else if (idx == 1 && game != NULL) {
+            int32_t m = (ow_game_get_visual_mode(game) + (dir >= 0 ? 1 : 2)) % 3;
+            (void)ow_game_set_visual_mode(game, m, 0, 0);
+        } else if (idx == 2) {
+            sh->options_return_screen = OW_SHELL_PAUSE;
+            ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
+        } else if (idx == 3 && game != NULL) {
+            ow_sim *sim = ow_game_sim(game);
+            if (sim != NULL && sim->loaded) {
+                ow_sim_reset(sim, sim->seed);
+            }
+            ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        } else if (idx == 5 && game != NULL) {
+            ow_game_request_quit(game);
+        }
+        break;
+
+    case OW_SHELL_DEBRIEF:
+        if (idx == 0) {
+            const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
+            if (sim != NULL && sim->mission_result == OW_MISSION_VICTORY) {
+                uint32_t cnt = sh_campaign_count(sh);
+                sh->save.completed_mask |= (sh->campaign_idx < 32u) ? (1u << sh->campaign_idx) : 0u;
+                (void)ow_campaign_advance_on_victory(&sh->save, &sh->campaign,
+                                                     sh->campaign_idx, sim->player.combat.score);
+                if (sh->campaign_idx + 1u < cnt) {
+                    sh->campaign_idx++;
+                }
+                sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
+                ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+            } else if (game != NULL) {
+                ow_sim *msim = ow_game_sim(game);
+                if (msim != NULL && msim->loaded) ow_sim_reset(msim, msim->seed);
+                ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+            }
+        } else if (idx == 1 && game != NULL) {
+            ow_sim *msim = ow_game_sim(game);
+            if (msim != NULL && msim->loaded) ow_sim_reset(msim, msim->seed);
+            ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+        } else if (idx == 2) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        }
+        break;
+
+    case OW_SHELL_SKIRMISH:
+        if (idx == 0 && sh->skirmish_count > 0u) {
+            sh->skirmish_idx = (sh->skirmish_idx + (uint32_t)(dir >= 0 ? 1 : (int)sh->skirmish_count - 1)) %
+                               sh->skirmish_count;
+        } else if (idx == 1) {
+            sh->skirmish_mode = (uint8_t)((sh->skirmish_mode + (dir >= 0 ? 1 : 5)) % 6);
+        } else if (idx == 2) {
+            if (sh->skirmish_count > 0u) {
+                sh_launch_mission(sh, game, sh->skirmish_maps[sh->skirmish_idx], 1);
+            }
+        } else if (idx == 3) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        }
+        break;
+
+    case OW_SHELL_MP_BROWSER:
+        if (idx == 0) {
+            uint32_t got = 0u;
+            ow_lobby_mission_info mlist[8];
+            uint32_t mcnt = 0u;
+            if (ow_lobby_list_games(sh->lobby_url, NULL, sh->lobby_games, 16u, &got) == 0) {
+                sh->lobby_game_count = got;
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Dropzone: %u active game(s) listed.", (unsigned)got);
+            } else {
+                sh->lobby_game_count = 0u;
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Dropzone offline/unreachable (%.150s) - ready to host local LAN/WebRTC.",
+                         sh->lobby_url);
+            }
+            if (ow_lobby_list_missions(sh->lobby_url, mlist, 8u, &mcnt) == 0 && mcnt > 0u) {
+                snprintf(sh->custom_mis_status, sizeof(sh->custom_mis_status),
+                         "Dropzone Custom .MIS Library: %u downloadable map(s)", (unsigned)mcnt);
+            }
+        } else if (idx == 1 && game != NULL) {
+            const char *map = (sh->skirmish_count > 0u) ? sh->skirmish_maps[sh->skirmish_idx] : "mikhal1m";
+            if (ow_game_net_host(game, map, sh->skirmish_mode, sh->lobby_url,
+                                 "OpenOutwars Dropzone", NULL) == 0) {
+                snprintf(sh->status_msg, sizeof(sh->status_msg), "Hosting %s (%s)",
+                         map, k_mp_mode_names[sh->skirmish_mode % 6u]);
+                sh_launch_mission(sh, game, map, 1);
+            } else {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Host unavailable (net backend offline or Stage 2 MP not linked).");
+            }
+        } else if (idx == 2 && game != NULL) {
+            if (sh->lobby_game_count > 0u && sh->lobby_selected_game < sh->lobby_game_count) {
+                const ow_lobby_game_info *g = &sh->lobby_games[sh->lobby_selected_game];
+                if (ow_game_net_connect(game, g->signal_url, sh->save.profile_name, NULL) == 0) {
+                    snprintf(sh->status_msg, sizeof(sh->status_msg), "Joining %s...", g->name);
+                    ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+                } else {
+                    snprintf(sh->status_msg, sizeof(sh->status_msg), "Join failed for %s.", g->name);
+                }
+            } else {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "No Dropzone table selected — Refresh or Host a match.");
+            }
+        } else if (idx == 3 && game != NULL) {
+            ow_game_net_disconnect(game);
+            snprintf(sh->status_msg, sizeof(sh->status_msg), "Disconnected from multiplayer session.");
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        }
+        break;
+
+    case OW_SHELL_OPTIONS:
+        if (idx == 0 && game != NULL) {
+            int32_t m = (ow_game_get_visual_mode(game) + (dir >= 0 ? 1 : 2)) % 3;
+            (void)ow_game_set_visual_mode(game, m, 0, 0);
+        } else if (idx == 1 && game != NULL) {
+            sh->res_preset = (sh->res_preset + (dir >= 0 ? 1 : 2)) % 3;
+            (void)ow_game_set_visual_mode(game, ow_game_get_visual_mode(game),
+                                          k_res_dims[sh->res_preset][0],
+                                          k_res_dims[sh->res_preset][1]);
+        } else if (idx == 2 && game != NULL) {
+            ow_game_set_audio_muted(game, !ow_game_is_audio_muted(game));
+        } else if (idx == 3) {
+            sh->audio_vol_pct += (dir >= 0) ? 10 : -10;
+            if (sh->audio_vol_pct > 100) sh->audio_vol_pct = 100;
+            if (sh->audio_vol_pct < 0)   sh->audio_vol_pct = 0;
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
+        } else if (idx == 5) {
+            ow_shell_set_screen(sh, sh->options_return_screen);
+        }
+        break;
+
+    case OW_SHELL_IN_GAME:
+    default:
+        break;
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 2D Overlay Drawing Primitives (Translucent Quads + RGB565 Panels & Text)
+ * --------------------------------------------------------------------------- */
+
+static void sh_draw_quad_alpha(ow_renderer *ren, float x, float y, float w, float h,
+                               const uint8_t rgba[4])
+{
+    static const uint32_t idx[6] = { 0,1,2, 0,2,3 };
+    ow_gpu_vertex v[4];
+    ow_draw_state st;
+    int i;
+
+    memset(v, 0, sizeof(v));
+    v[0].x = x;     v[0].y = y;
+    v[1].x = x + w; v[1].y = y;
+    v[2].x = x + w; v[2].y = y + h;
+    v[3].x = x;     v[3].y = y + h;
+    for (i = 0; i < 4; i++) {
+        v[i].z = 0.0f;
+        v[i].w = 1.0f;
+        memcpy(v[i].rgba, rgba, 4u);
+    }
+
+    memset(&st, 0, sizeof(st));
+    st.texture_slot    = -1;
+    st.blend_mode      = OW_BLEND_SEMI_TRANS;
+    st.fog_enabled     = 0u;
+    st.is_screen_space = 1u;
+    st.primitive       = OW_PRIM_TRIANGLES;
+    st.depth_test      = 0u;
+    st.depth_write     = 0u;
+    (void)ow_renderer_draw_primitives(ren, v, 4u, idx, 6u, &st);
+}
+
+static void sh_fb_rect(uint16_t *fb, int32_t fw, int32_t fh,
+                       int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col)
+{
+    int32_t yy, xx;
+    int32_t x0 = (x < 0) ? 0 : x;
+    int32_t y0 = (y < 0) ? 0 : y;
+    int32_t x1 = (x + w > fw) ? fw : (x + w);
+    int32_t y1 = (y + h > fh) ? fh : (y + h);
+    for (yy = y0; yy < y1; yy++) {
+        uint16_t *row = fb + (size_t)yy * (size_t)fw;
+        for (xx = x0; xx < x1; xx++) {
+            row[xx] = col;
+        }
+    }
+}
+
+static void sh_fb_bevel(uint16_t *fb, int32_t fw, int32_t fh,
+                        int32_t x, int32_t y, int32_t w, int32_t h,
+                        uint16_t fill, uint16_t hi, uint16_t lo)
+{
+    if (fill != 0u) {
+        sh_fb_rect(fb, fw, fh, x + 1, y + 1, w - 2, h - 2, fill);
+    }
+    sh_fb_rect(fb, fw, fh, x, y, w, 1, hi);
+    sh_fb_rect(fb, fw, fh, x, y, 1, h, hi);
+    sh_fb_rect(fb, fw, fh, x, y + h - 1, w, 1, lo);
+    sh_fb_rect(fb, fw, fh, x + w - 1, y, 1, h, lo);
+}
+
+static void sh_fb_char(const uint8_t *font, uint16_t *fb, int32_t fw, int32_t fh,
+                       int32_t x, int32_t y, unsigned char ch, uint16_t col)
+{
+    uint8_t fallback[8];
+    const uint8_t *glyph;
+    int r, c;
+
+    if (font != NULL) {
+        glyph = font + (size_t)ch * 8u;
+    } else {
+        sh_fallback_glyph(ch, fallback);
+        glyph = fallback;
+    }
+    for (r = 0; r < 8; r++) {
+        int32_t py = y + r;
+        uint8_t bits = glyph[r];
+        if (py < 0 || py >= fh || bits == 0u) continue;
+        for (c = 0; c < 8; c++) {
+            if ((bits & (uint8_t)(1u << c)) != 0u) {
+                int32_t px = x + c;
+                if (px >= 0 && px < fw) {
+                    fb[(size_t)py * (size_t)fw + (size_t)px] = col;
+                }
+            }
+        }
+    }
+}
+
+static void sh_fb_text(const uint8_t *font, uint16_t *fb, int32_t fw, int32_t fh,
+                       int32_t x, int32_t y, const char *s, uint16_t col, int32_t max_chars)
+{
+    int32_t cx = x;
+    int32_t n = 0;
+    if (s == NULL || max_chars <= 0) return;
+    while (*s != '\0' && n < max_chars) {
+        sh_fb_char(font, fb, fw, fh, cx, y, (unsigned char)*s, col);
+        cx += 8;
+        s++;
+        n++;
+    }
+}
+
+static void sh_add_button(ow_shell *sh, const uint8_t *font,
+                          int32_t x, int32_t y, int32_t w, int32_t h,
+                          int32_t action_id, const char *label)
+{
+    int sel = (sh->selected_idx == action_id);
+    uint16_t bg  = sel ? sh_rgb565(26, 68, 52)   : sh_rgb565(14, 24, 30);
+    uint16_t hi  = sel ? sh_rgb565(112, 255, 168) : sh_rgb565(56, 98, 92);
+    uint16_t lo  = sel ? sh_rgb565(42, 130, 88)   : sh_rgb565(18, 36, 40);
+    uint16_t txt = sel ? sh_rgb565(255, 242, 140) : sh_rgb565(188, 242, 212);
+
+    if (sh->btn_count < OW_SH_MAX_BUTTONS) {
+        ow_sh_button *b = &sh->buttons[sh->btn_count++];
+        b->x = x; b->y = y; b->w = w; b->h = h;
+        b->action_id = action_id;
+        sh_copy_str(b->label, sizeof(b->label), label);
+    }
+
+    sh_fb_bevel(sh->fb, sh->fb_w, sh->fb_h, x, y, w, h, bg, hi, lo);
+    if (sel) {
+        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, x + 8, y + (h - 8) / 2, ">", sh_rgb565(255, 224, 96), 1);
+    }
+    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, x + 22, y + (h - 8) / 2,
+               label, txt, (w - 28) / 8);
+}
+
+/* ---------------------------------------------------------------------------
+ * Public Lifecycle & API
+ * --------------------------------------------------------------------------- */
+
+static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
+{
+    switch (screen) {
+    case OW_SHELL_CAMPAIGN:
+        return (idx == 0 || idx == 1);
+    case OW_SHELL_LOADOUT:
+        return (idx >= 0 && idx <= 6);
+    case OW_SHELL_PAUSE:
+        return (idx == 1);
+    case OW_SHELL_SKIRMISH:
+        return (idx == 0 || idx == 1);
+    case OW_SHELL_OPTIONS:
+        return (idx >= 0 && idx <= 3);
+    default:
+        return 0;
+    }
+}
+
+int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
+{
+    ow_shell *sh;
+    if (out_shell == NULL) return -1;
+    *out_shell = NULL;
+
+    sh = (ow_shell *)calloc(1u, sizeof(ow_shell));
+    if (sh == NULL) return -1;
+
+    sh->active                = 1;
+    sh->screen                = (game == NULL || ow_game_vfs(game) == NULL)
+                              ? OW_SHELL_FIRST_RUN_ASSETS : OW_SHELL_IN_GAME;
+    sh->options_return_screen = OW_SHELL_MAIN_MENU;
+    sh->audio_vol_pct         = 80;
+    sh->skirmish_mode         = OW_MP_MODE_FFA;
+    sh->brief_loaded_kind     = -1;
+    sh_copy_str(sh->lobby_url, sizeof(sh->lobby_url), "https://dropzone.openoutwars.org");
+    sh_copy_str(sh->lobby_room, sizeof(sh->lobby_room), "free-for-all");
+    sh_copy_str(sh->custom_mis_status, sizeof(sh->custom_mis_status),
+                "Custom .MIS sync ready (Dropzone /mission/{name})");
+
+    ow_campaign_save_defaults(&sh->save, "Vespera");
+    sh->save.weapons[0] = OW_WEAP_PULSE_RIFLE;
+    sh->save.weapons[1] = OW_WEAP_AUTO_RIFLE;
+    sh->save.weapons[2] = OW_WEAP_FRAG_GRENADE;
+    sh->save.weapons[3] = OW_WEAP_ROCKET_POD;
+    sh->save.weapons[4] = OW_WEAP_PROX_MINE;
+
+    if (game != NULL) {
+        sh_refresh_catalogs(sh, game);
+    }
+
+    *out_shell = sh;
+    return 0;
+}
+
+void ow_shell_shutdown(ow_shell *shell)
+{
+    if (shell == NULL) return;
+    free(shell->fb);
+    free(shell);
+}
+
+int ow_shell_is_active(const ow_shell *shell)
+{
+    return (shell != NULL && shell->active) ? 1 : 0;
+}
+
+ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
+{
+    return (shell != NULL) ? shell->screen : OW_SHELL_IN_GAME;
+}
+
+void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
+{
+    if (shell == NULL) return;
+    shell->screen            = screen;
+    shell->selected_idx      = 0;
+    shell->item_count        = sh_screen_item_count(shell);
+    shell->typing_asset_path = 0;
+    if (screen != OW_SHELL_IN_GAME) {
+        shell->chat_open       = 0;
+        shell->scoreboard_open = 0;
+    }
+}
+
+static char sh_dik_to_ascii(uint8_t dik)
+{
+    static const char k_row1[] = "1234567890-=";
+    static const char k_row2[] = "qwertyuiop[]";
+    static const char k_row3[] = "asdfghjkl;'`";
+    static const char k_row4[] = "zxcvbnm,./";
+    if (dik >= OW_DIK_1 && dik <= OW_DIK_EQUALS) return k_row1[dik - OW_DIK_1];
+    if (dik >= OW_DIK_Q && dik <= OW_DIK_RBRACKET) return k_row2[dik - OW_DIK_Q];
+    if (dik >= OW_DIK_A && dik <= OW_DIK_GRAVE) return k_row3[dik - OW_DIK_A];
+    if (dik >= OW_DIK_Z && dik <= OW_DIK_SLASH) return k_row4[dik - OW_DIK_Z];
+    if (dik == OW_DIK_SPACE) return ' ';
+    if (dik == OW_DIK_BACKSLASH) return '/';
+    return '\0';
+}
+
+int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
+                          const ow_shell_event *ev)
+{
+    int32_t cnt;
+
+    if (shell == NULL || ev == NULL || !shell->active) {
+        return 0;
+    }
+
+    /* Handle IN_GAME shell hotkeys: ESC -> Pause, Tab -> Scoreboard, T -> Chat */
+    if (shell->screen == OW_SHELL_IN_GAME) {
+        if (ev->type == OW_SHELL_EVT_KEY_DOWN) {
+            if (shell->chat_open) {
+                if (ev->dik_code == OW_DIK_ESCAPE) {
+                    shell->chat_open     = 0;
+                    shell->chat_draft[0] = '\0';
+                    return 1;
+                }
+                if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER) {
+                    if (shell->chat_draft[0] != '\0') {
+                        ow_shell_push_chat(shell, shell->save.profile_name, shell->chat_draft, 0);
+                        if (game != NULL && ow_game_net_session(game) != NULL) {
+                            (void)ow_net_session_send_chat(ow_game_net_session(game), shell->chat_draft);
+                        }
+                    }
+                    shell->chat_draft[0] = '\0';
+                    shell->chat_open     = 0;
+                    return 1;
+                }
+                if (ev->dik_code == OW_DIK_BACK) {
+                    size_t n = strlen(shell->chat_draft);
+                    if (n > 0u) shell->chat_draft[n - 1u] = '\0';
+                    return 1;
+                }
+                {
+                    char c = sh_dik_to_ascii(ev->dik_code);
+                    size_t n = strlen(shell->chat_draft);
+                    if (c != '\0' && n + 1u < sizeof(shell->chat_draft)) {
+                        shell->chat_draft[n]      = c;
+                        shell->chat_draft[n + 1u] = '\0';
+                    }
+                }
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_ESCAPE) {
+                ow_shell_set_screen(shell, OW_SHELL_PAUSE);
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_TAB) {
+                shell->scoreboard_open = !shell->scoreboard_open;
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_T) {
+                shell->chat_open     = 1;
+                shell->chat_draft[0] = '\0';
+                return 1;
+            }
+        } else if (ev->type == OW_SHELL_EVT_TEXT_INPUT && shell->chat_open) {
+            size_t n = strlen(shell->chat_draft);
+            if (ev->ch >= 0x20 && ev->ch < 0x7F && n + 1u < sizeof(shell->chat_draft)) {
+                shell->chat_draft[n]      = ev->ch;
+                shell->chat_draft[n + 1u] = '\0';
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    /* Non-gameplay menu screens consume all input */
+    cnt = sh_screen_item_count(shell);
+    shell->item_count = cnt;
+
+    if (ev->type == OW_SHELL_EVT_MOUSE_MOVE) {
+        uint32_t i;
+        shell->mouse_x = ev->x;
+        shell->mouse_y = ev->y;
+        for (i = 0u; i < shell->btn_count; i++) {
+            const ow_sh_button *b = &shell->buttons[i];
+            if (ev->x >= b->x && ev->x < b->x + b->w &&
+                ev->y >= b->y && ev->y < b->y + b->h) {
+                shell->selected_idx = b->action_id;
+                break;
+            }
+        }
+        return 1;
+    }
+
+    if (ev->type == OW_SHELL_EVT_MOUSE_DOWN && ev->button == 0) {
+        uint32_t i;
+        shell->mouse_x = ev->x;
+        shell->mouse_y = ev->y;
+        for (i = 0u; i < shell->btn_count; i++) {
+            const ow_sh_button *b = &shell->buttons[i];
+            if (ev->x >= b->x && ev->x < b->x + b->w &&
+                ev->y >= b->y && ev->y < b->y + b->h) {
+                shell->selected_idx = b->action_id;
+                sh_execute_item(shell, game, b->action_id, 1);
+                return 1;
+            }
+        }
+        return 1;
+    }
+
+    if (ev->type == OW_SHELL_EVT_MOUSE_WHEEL) {
+        if (shell->screen == OW_SHELL_BRIEFING) {
+            shell->brief_scroll -= ev->wheel_y * 2;
+            if (shell->brief_scroll < 0) shell->brief_scroll = 0;
+        } else if (cnt > 0) {
+            shell->selected_idx = (shell->selected_idx + (ev->wheel_y < 0 ? 1 : cnt - 1)) % cnt;
+        }
+        return 1;
+    }
+
+    if (ev->type == OW_SHELL_EVT_GAMEPAD_BTN) {
+        if (ev->button == 0) sh_execute_item(shell, game, shell->selected_idx, 1);
+        else if (ev->button == 1 && shell->screen == OW_SHELL_PAUSE) ow_shell_set_screen(shell, OW_SHELL_IN_GAME);
+        else if (ev->button == 1) ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+        else if (ev->button == 2 && cnt > 0) shell->selected_idx = (shell->selected_idx + cnt - 1) % cnt;
+        else if (ev->button == 3 && cnt > 0) shell->selected_idx = (shell->selected_idx + 1) % cnt;
+        return 1;
+    }
+
+    if (ev->type == OW_SHELL_EVT_TEXT_INPUT && shell->typing_asset_path) {
+        size_t n = strlen(shell->asset_path_buf);
+        if (ev->ch >= 0x20 && ev->ch < 0x7F && n + 1u < sizeof(shell->asset_path_buf)) {
+            shell->asset_path_buf[n]      = ev->ch;
+            shell->asset_path_buf[n + 1u] = '\0';
+        }
+        return 1;
+    }
+
+    if (ev->type == OW_SHELL_EVT_KEY_DOWN) {
+        if (shell->typing_asset_path) {
+            if (ev->dik_code == OW_DIK_ESCAPE) {
+                shell->typing_asset_path = 0;
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER) {
+                shell->typing_asset_path = 0;
+                if (shell->asset_path_buf[0] != '\0') {
+                    (void)sh_apply_asset_source(shell, game, shell->asset_path_buf);
+                }
+                return 1;
+            }
+            if (ev->dik_code == OW_DIK_BACK) {
+                size_t n = strlen(shell->asset_path_buf);
+                if (n > 0u) shell->asset_path_buf[n - 1u] = '\0';
+                return 1;
+            }
+            {
+                char c = sh_dik_to_ascii(ev->dik_code);
+                size_t n = strlen(shell->asset_path_buf);
+                if (c != '\0' && n + 1u < sizeof(shell->asset_path_buf)) {
+                    shell->asset_path_buf[n]      = c;
+                    shell->asset_path_buf[n + 1u] = '\0';
+                }
+            }
+            return 1;
+        }
+
+        if (ev->dik_code == OW_DIK_ESCAPE) {
+            if (shell->screen == OW_SHELL_PAUSE) {
+                ow_shell_set_screen(shell, OW_SHELL_IN_GAME);
+            } else if (shell->screen == OW_SHELL_OPTIONS) {
+                ow_shell_set_screen(shell, shell->options_return_screen);
+            } else if (shell->screen != OW_SHELL_MAIN_MENU &&
+                       shell->screen != OW_SHELL_FIRST_RUN_ASSETS) {
+                ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_UP || ev->dik_code == OW_DIK_W) {
+            if (cnt > 0) {
+                shell->selected_idx = (shell->selected_idx + cnt - 1) % cnt;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_DOWN || ev->dik_code == OW_DIK_S) {
+            if (cnt > 0) {
+                shell->selected_idx = (shell->selected_idx + 1) % cnt;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_PRIOR) {
+            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                shell->brief_scroll -= 3;
+                if (shell->brief_scroll < 0) shell->brief_scroll = 0;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_NEXT) {
+            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                shell->brief_scroll += 3;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_LEFT || ev->dik_code == OW_DIK_A) {
+            if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
+                sh_execute_item(shell, game, shell->selected_idx, -1);
+            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                shell->brief_scroll--;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_RIGHT || ev->dik_code == OW_DIK_D) {
+            if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
+                sh_execute_item(shell, game, shell->selected_idx, 1);
+            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                shell->brief_scroll++;
+            }
+            return 1;
+        }
+        if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER ||
+            ev->dik_code == OW_DIK_SPACE) {
+            sh_execute_item(shell, game, shell->selected_idx, 1);
+            return 1;
+        }
+        if (ev->dik_code >= OW_DIK_1 && ev->dik_code <= OW_DIK_6) {
+            int32_t num = (int32_t)(ev->dik_code - OW_DIK_1);
+            if (num < cnt) {
+                shell->selected_idx = num;
+                sh_execute_item(shell, game, num, 1);
+            }
+            return 1;
+        }
+    }
+
+    return 1;
+}
+
+int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
+{
+    if (shell == NULL) return 0;
+    shell->clock_ms += (uint64_t)dt_ms;
+
+    if (shell->has_pending_picked_path && game != NULL) {
+        char path_copy[OW_PHASE3_PATH_CAP];
+        sh_copy_str(path_copy, sizeof(path_copy), shell->pending_picked_path);
+        shell->has_pending_picked_path = 0;
+        (void)sh_apply_asset_source(shell, game, path_copy);
+    }
+
+    /* Refresh debrief delay when mission ends during interactive gameplay */
+    if (shell->screen == OW_SHELL_IN_GAME && game != NULL) {
+        const ow_sim *sim = ow_game_sim_const(game);
+        if (sim != NULL && sim->loaded && sim->mission_result != OW_MISSION_RUNNING) {
+            shell->debrief_delay_ms += dt_ms;
+            if (shell->debrief_delay_ms >= 2500u) {
+                int kind = (sim->mission_result == OW_MISSION_VICTORY)
+                         ? OW_BRIEF_DEBRIEF : OW_BRIEF_FAIL;
+                sh_load_briefing_text(shell, game, sim->mission_name, kind);
+                ow_shell_set_screen(shell, OW_SHELL_DEBRIEF);
+            }
+        } else {
+            shell->debrief_delay_ms = 0u;
+        }
+    }
+    return 0;
+}
+
+int ow_shell_render(ow_shell *shell, struct ow_game *game,
+                    ow_renderer *ren, int fb_w, int fb_h)
+{
+    const uint8_t *font = NULL;
+    int has_font = 0;
+    int32_t px, py, pw, ph, row_y;
+    uint16_t c_panel, c_hi, c_lo, c_title, c_sub, c_txt, c_warn;
+    char line[192];
+    uint8_t dim_rgba[4] = { 6u, 12u, 18u, 196u };
+
+    if (shell == NULL || ren == NULL || fb_w <= 0 || fb_h <= 0 || fb_w > 8192 || fb_h > 8192) {
+        return 0;
+    }
+    if (shell->screen == OW_SHELL_IN_GAME) {
+        return 0;
+    }
+
+    if (game != NULL) {
+        font = ow_game_font_8x8(game, &has_font);
+        if (!has_font) font = NULL;
+    }
+
+    if (shell->fb == NULL || shell->fb_w != fb_w || shell->fb_h != fb_h) {
+        free(shell->fb);
+        shell->fb = (uint16_t *)calloc((size_t)fb_w * (size_t)fb_h, sizeof(uint16_t));
+        if (shell->fb == NULL) return 0;
+        shell->fb_w = fb_w;
+        shell->fb_h = fb_h;
+    } else {
+        memset(shell->fb, 0, (size_t)fb_w * (size_t)fb_h * sizeof(uint16_t));
+    }
+    shell->btn_count = 0u;
+
+    /* Translucent backdrop over live 3D scene (darker for menus, softer for pause) */
+    if (shell->screen != OW_SHELL_PAUSE) {
+        dim_rgba[3] = 235u;
+    }
+    sh_draw_quad_alpha(ren, 0.0f, 0.0f, (float)fb_w, (float)fb_h, dim_rgba);
+
+    c_panel = sh_rgb565(12, 20, 26);
+    c_hi    = sh_rgb565(76, 188, 148);
+    c_lo    = sh_rgb565(22, 54, 48);
+    c_title = sh_rgb565(116, 255, 186);
+    c_sub   = sh_rgb565(140, 210, 240);
+    c_txt   = sh_rgb565(212, 238, 224);
+    c_warn  = sh_rgb565(255, 214, 96);
+
+    pw = (fb_w >= 800) ? 620 : (fb_w - 40);
+    ph = (fb_h >= 600) ? 440 : (fb_h - 40);
+    if (pw < 16) pw = fb_w;
+    if (ph < 16) ph = fb_h;
+    px = (fb_w - pw) / 2;
+    py = (fb_h - ph) / 2;
+
+    /* Main tactical dialog frame */
+    sh_fb_bevel(shell->fb, fb_w, fb_h, px, py, pw, ph, c_panel, c_hi, c_lo);
+    sh_fb_rect(shell->fb, fb_w, fb_h, px + 2, py + 2, pw - 4, 28, sh_rgb565(18, 42, 38));
+
+    row_y = py + 44;
+
+    switch (shell->screen) {
+    case OW_SHELL_FIRST_RUN_ASSETS:
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "OPENOUTWARS // FIRST-RUN RETAIL ASSET SETUP", c_title, (pw - 24) / 8);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y,
+                   "Zero bundled game data. Point to your own copy of Outwars:", c_txt, (pw - 32) / 8);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 14,
+                   "Supported: Installed Folder | Retail .ISO/.BIN | .ZIP | GOG Setup .EXE", c_sub, (pw - 32) / 8);
+        row_y += 38;
+        sh_add_button(shell, font, px + 24, row_y + 0,   pw - 48, 30, 0, "[1] SELECT INSTALLED OUTWARS FOLDER");
+        sh_add_button(shell, font, px + 24, row_y + 38,  pw - 48, 30, 1, "[2] SELECT .ISO / .BIN / .ZIP / GOG SETUP .EXE");
+        sh_add_button(shell, font, px + 24, row_y + 76,  pw - 48, 30, 2, "[3] AUTO-DETECT INSTALLED OUTWARS");
+        snprintf(line, sizeof(line), "[4] IMPORT PATH: %.160s%s",
+                 shell->asset_path_buf[0] ? shell->asset_path_buf : "<press Enter to type>",
+                 shell->typing_asset_path ? "_" : "");
+        sh_add_button(shell, font, px + 24, row_y + 114, pw - 48, 30, 3, line);
+        sh_add_button(shell, font, px + 24, row_y + 152, pw - 48, 30, 4, "[5] CONTINUE TO MAIN MENU");
+        sh_add_button(shell, font, px + 24, row_y + 190, pw - 48, 30, 5, "[6] QUIT");
+        break;
+
+    case OW_SHELL_MAIN_MENU:
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "OPENOUTWARS // 64-BIT TACTICAL COMMAND", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "CALLSIGN: %s  |  ASSETS: %s",
+                 shell->save.profile_name,
+                 (game != NULL && ow_game_game_dir(game)[0] != '\0') ? ow_game_game_dir(game) : "UNCONFIGURED");
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
+        row_y += 28;
+        sh_add_button(shell, font, px + 40, row_y + 0,   pw - 80, 34, 0, "SOLO CAMPAIGN (26 MISSIONS + IA01)");
+        sh_add_button(shell, font, px + 40, row_y + 42,  pw - 80, 34, 1, "INSTANT ACTION / SKIRMISH");
+        sh_add_button(shell, font, px + 40, row_y + 84,  pw - 80, 34, 2, "MULTIPLAYER (OUTWARS DROPZONE)");
+        sh_add_button(shell, font, px + 40, row_y + 126, pw - 80, 34, 3, "ARMORY & BATTLESUIT LOADOUT");
+        sh_add_button(shell, font, px + 40, row_y + 168, pw - 80, 34, 4, "OPTIONS & ASSET SETUP");
+        sh_add_button(shell, font, px + 40, row_y + 210, pw - 80, 34, 5, "EXIT TO DESKTOP");
+        break;
+
+    case OW_SHELL_CAMPAIGN: {
+        uint32_t cnt = sh_campaign_count(shell);
+        const char *stem = sh_campaign_stem(shell, shell->campaign_idx);
+        const char *world = (shell->campaign_idx < 27u) ? k_campaign_catalog[shell->campaign_idx].world : stem;
+        int32_t tech = (shell->has_cmp && shell->campaign_idx < shell->campaign.count)
+                     ? shell->campaign.records[shell->campaign_idx].params[4]
+                     : ((shell->campaign_idx < 27u) ? k_campaign_catalog[shell->campaign_idx].tech : 0);
+        static const char *const k_diff[3] = { "EASY", "NORMAL", "HARD" };
+        int done = (shell->campaign_idx < 32u && (shell->save.completed_mask & (1u << shell->campaign_idx)) != 0u);
+
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "SOLO CAMPAIGN // OUTWARS.CMP MISSION SELECT", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "MISSION %02u/%02u: %s (%s) %s",
+                 (unsigned)(shell->campaign_idx + 1u), (unsigned)cnt,
+                 stem, world, done ? "[COMPLETE]" : "");
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_warn, (pw - 32) / 8);
+        snprintf(line, sizeof(line), "TECH LEVEL: %d  |  UNLOCKED TECH: %u  |  SUIT: %d",
+                 (int)tech, (unsigned)shell->save.unlocked_tech, (int)shell->save.suit_class);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 16, line, c_sub, (pw - 32) / 8);
+        row_y += 42;
+        snprintf(line, sizeof(line), "< MISSION: %s (%s) >", stem, world);
+        sh_add_button(shell, font, px + 28, row_y + 0,   pw - 56, 32, 0, line);
+        snprintf(line, sizeof(line), "< DIFFICULTY: %s >", k_diff[shell->save.difficulty % 3]);
+        sh_add_button(shell, font, px + 28, row_y + 40,  pw - 56, 32, 1, line);
+        sh_add_button(shell, font, px + 28, row_y + 80,  pw - 56, 32, 2, "CONFIGURE SUIT & WEAPON LOADOUT");
+        sh_add_button(shell, font, px + 28, row_y + 120, pw - 56, 32, 3, "PROCEED TO MISSION BRIEFING");
+        sh_add_button(shell, font, px + 28, row_y + 160, pw - 56, 32, 4, "BACK TO MAIN MENU");
+        break;
+    }
+
+    case OW_SHELL_LOADOUT: {
+        int s;
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "ARMORY // BATTLESUIT & WEAPON LOADOUT", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "< SUIT: %s >", k_suit_names[shell->save.suit_class % 5]);
+        sh_add_button(shell, font, px + 20, row_y + 0, pw - 40, 26, 0, line);
+        snprintf(line, sizeof(line), "< MARINE: %s >", shell->save.gender ? "FEMALE" : "MALE");
+        sh_add_button(shell, font, px + 20, row_y + 30, pw - 40, 26, 1, line);
+        for (s = 0; s < 5; s++) {
+            int wid = shell->save.weapons[s];
+            const char *wn = (wid >= 0 && wid < 20) ? k_weapon_names[wid] : "Pulse Rifle";
+            snprintf(line, sizeof(line), "< SLOT %d: %s >", s + 1, wn);
+            sh_add_button(shell, font, px + 20, row_y + 60 + s * 30, pw - 40, 26, 2 + s, line);
+        }
+        sh_add_button(shell, font, px + 20, row_y + 216, (pw - 50) / 2, 30, 7, "PROCEED TO BRIEFING");
+        sh_add_button(shell, font, px + 30 + (pw - 50) / 2, row_y + 216, (pw - 50) / 2, 30, 8, "BACK");
+        break;
+    }
+
+    case OW_SHELL_BRIEFING: {
+        int32_t box_h = ph - 128;
+        int32_t cols = (pw - 44) / 8;
+        int32_t max_lines = (box_h > 12) ? ((box_h - 12) / 11) : 0;
+        const char *p = shell->brief_buf;
+        int32_t line_no = 0, drawn = 0;
+
+        if (cols < 1) cols = 1;
+        if (box_h < 0) box_h = 0;
+
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "MISSION BRIEFING // ORDERS & INTEL", c_title, (pw - 24) / 8);
+        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y, pw - 32, box_h,
+                    sh_rgb565(8, 14, 18), c_lo, c_hi);
+
+        while (*p != '\0' && drawn < max_lines) {
+            char row_buf[128];
+            int32_t len = 0;
+            while (*p != '\0' && *p != '\n' && len < cols && len < (int32_t)sizeof(row_buf) - 1) {
+                if (*p != '\r') row_buf[len++] = *p;
+                p++;
+            }
+            if (*p == '\n') p++;
+            row_buf[len] = '\0';
+            if (line_no >= shell->brief_scroll) {
+                sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, row_y + 8 + drawn * 11,
+                           row_buf, c_txt, cols);
+                drawn++;
+            }
+            line_no++;
+        }
+
+        sh_add_button(shell, font, px + 16, py + ph - 52, (pw - 48) / 3, 30, 0, "DEPLOY MISSION");
+        sh_add_button(shell, font, px + 24 + (pw - 48) / 3, py + ph - 52, (pw - 48) / 3, 30, 1, "LOADOUT");
+        sh_add_button(shell, font, px + 32 + 2 * ((pw - 48) / 3), py + ph - 52, (pw - 48) / 3, 30, 2, "BACK");
+        break;
+    }
+
+    case OW_SHELL_PAUSE: {
+        const char *vm = (game != NULL) ? ow_visual_mode_name(ow_game_get_visual_mode(game)) : "classic_d3d";
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "MISSION PAUSED // PRESS ESC TO RESUME", c_title, (pw - 24) / 8);
+        sh_add_button(shell, font, px + 48, row_y + 0,   pw - 96, 34, 0, "RESUME MISSION");
+        snprintf(line, sizeof(line), "< VISUAL MODE: %s >", vm);
+        sh_add_button(shell, font, px + 48, row_y + 42,  pw - 96, 34, 1, line);
+        sh_add_button(shell, font, px + 48, row_y + 84,  pw - 96, 34, 2, "OPTIONS");
+        sh_add_button(shell, font, px + 48, row_y + 126, pw - 96, 34, 3, "RESTART MISSION");
+        sh_add_button(shell, font, px + 48, row_y + 168, pw - 96, 34, 4, "ABORT TO MAIN MENU");
+        sh_add_button(shell, font, px + 48, row_y + 210, pw - 96, 34, 5, "QUIT TO DESKTOP");
+        break;
+    }
+
+    case OW_SHELL_DEBRIEF: {
+        const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
+        int won = (sim != NULL && sim->mission_result == OW_MISSION_VICTORY);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   won ? "DEBRIEFING // MISSION ACCOMPLISHED" : "DEBRIEFING // MISSION FAILED",
+                   won ? c_title : sh_rgb565(255, 96, 88), (pw - 24) / 8);
+        if (sim != NULL) {
+            snprintf(line, sizeof(line), "MISSION: %s | TIME: %lus | KILLS: %d | SCORE: %d",
+                     sim->mission_name, (unsigned long)(sim->sim_time_us / 1000000u),
+                     (int)sim->player.combat.kills, (int)sim->player.combat.score);
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_warn, (pw - 32) / 8);
+        }
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 24, shell->brief_buf, c_txt, (pw - 32) / 8);
+        sh_add_button(shell, font, px + 48, row_y + 90,  pw - 96, 34, 0,
+                      won ? "NEXT CAMPAIGN MISSION" : "RETRY MISSION");
+        sh_add_button(shell, font, px + 48, row_y + 134, pw - 96, 34, 1, "REPLAY CURRENT MISSION");
+        sh_add_button(shell, font, px + 48, row_y + 178, pw - 96, 34, 2, "RETURN TO MAIN MENU");
+        break;
+    }
+
+    case OW_SHELL_SKIRMISH: {
+        const char *map = (shell->skirmish_count > 0u) ? shell->skirmish_maps[shell->skirmish_idx] : "mikhal1m";
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "SKIRMISH // MP MAPS & INSTANT ACTION", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "AVAILABLE MAPS: %u (11 RETAIL NETMISN + FAN .MIS)", (unsigned)shell->skirmish_count);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
+        row_y += 28;
+        snprintf(line, sizeof(line), "< MAP (%u/%u): %s >",
+                 (unsigned)(shell->skirmish_idx + 1u), (unsigned)shell->skirmish_count, map);
+        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 34, 0, line);
+        snprintf(line, sizeof(line), "< GAME MODE: %s >", k_mp_mode_names[shell->skirmish_mode % 6u]);
+        sh_add_button(shell, font, px + 32, row_y + 44,  pw - 64, 34, 1, line);
+        sh_add_button(shell, font, px + 32, row_y + 88,  pw - 64, 34, 2, "LAUNCH SKIRMISH");
+        sh_add_button(shell, font, px + 32, row_y + 132, pw - 64, 34, 3, "BACK TO MAIN MENU");
+        break;
+    }
+
+    case OW_SHELL_MP_BROWSER: {
+        uint32_t g;
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "MULTIPLAYER // OUTWARS DROPZONE BROWSER", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "LOBBY: %.100s  |  ROOM: %.48s", shell->lobby_url, shell->lobby_room);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 14, shell->custom_mis_status, c_txt, (pw - 32) / 8);
+
+        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y + 30, pw - 32, 96,
+                    sh_rgb565(8, 14, 18), c_lo, c_hi);
+        if (shell->lobby_game_count == 0u) {
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 26, row_y + 44,
+                       "No tables listed yet. Click REFRESH DROPZONE or HOST MATCH.", c_txt, (pw - 52) / 8);
+        } else {
+            for (g = 0u; g < shell->lobby_game_count && g < 6u; g++) {
+                snprintf(line, sizeof(line), "%s %-18s %-10s %-12s %u/%u",
+                         (g == shell->lobby_selected_game) ? ">" : " ",
+                         shell->lobby_games[g].name,
+                         shell->lobby_games[g].mission,
+                         shell->lobby_games[g].mode,
+                         (unsigned)shell->lobby_games[g].cur_players,
+                         (unsigned)shell->lobby_games[g].max_players);
+                sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, row_y + 38 + (int32_t)g * 14,
+                           line, (g == shell->lobby_selected_game) ? c_warn : c_txt, (pw - 48) / 8);
+            }
+        }
+        row_y += 136;
+        sh_add_button(shell, font, px + 24, row_y + 0,   pw - 48, 28, 0, "REFRESH DROPZONE ROOMS & CUSTOM .MIS");
+        sh_add_button(shell, font, px + 24, row_y + 34,  pw - 48, 28, 1, "HOST MATCH (WEBRTC / DROPZONE)");
+        sh_add_button(shell, font, px + 24, row_y + 68,  pw - 48, 28, 2, "JOIN SELECTED TABLE");
+        sh_add_button(shell, font, px + 24, row_y + 102, pw - 48, 28, 3, "DISCONNECT");
+        sh_add_button(shell, font, px + 24, row_y + 136, pw - 48, 28, 4, "BACK TO MAIN MENU");
+        break;
+    }
+
+    case OW_SHELL_OPTIONS: {
+        const char *vm = (game != NULL) ? ow_visual_mode_name(ow_game_get_visual_mode(game)) : "classic_d3d";
+        int muted = (game != NULL) ? ow_game_is_audio_muted(game) : 0;
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
+                   "OPTIONS // VISUALS, AUDIO & ASSETS", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "< VISUAL MODE: %s (SW / D3D / ENHANCED) >", vm);
+        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 32, 0, line);
+        snprintf(line, sizeof(line), "< RESOLUTION / FOV: %s >", k_res_labels[shell->res_preset % 3]);
+        sh_add_button(shell, font, px + 32, row_y + 40,  pw - 64, 32, 1, line);
+        snprintf(line, sizeof(line), "< AUDIO: %s >", muted ? "MUTED" : "ENABLED");
+        sh_add_button(shell, font, px + 32, row_y + 80,  pw - 64, 32, 2, line);
+        snprintf(line, sizeof(line), "< MASTER VOLUME: %d%% >", (int)shell->audio_vol_pct);
+        sh_add_button(shell, font, px + 32, row_y + 120, pw - 64, 32, 3, line);
+        sh_add_button(shell, font, px + 32, row_y + 160, pw - 64, 32, 4, "RECONFIGURE RETAIL ASSET PATH...");
+        sh_add_button(shell, font, px + 32, row_y + 200, pw - 64, 32, 5, "BACK");
+        break;
+    }
+
+    case OW_SHELL_IN_GAME:
+    default:
+        break;
+    }
+
+    /* Footer status bar */
+    sh_fb_rect(shell->fb, fb_w, fb_h, px + 2, py + ph - 22, pw - 4, 20, sh_rgb565(10, 26, 28));
+    sh_fb_text(font, shell->fb, fb_w, fb_h, px + 10, py + ph - 16,
+               shell->status_msg[0] ? shell->status_msg : "Arrows/Mouse: Navigate  |  Enter/Click: Select  |  Esc: Back",
+               c_warn, (pw - 20) / 8);
+
+    ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 1);
+    return 1;
+}
+
+void ow_shell_push_chat(ow_shell *shell, const char *sender,
+                        const char *text, int is_system)
+{
+    ow_shell_chat_line line;
+    if (shell == NULL || text == NULL || text[0] == '\0') return;
+    memset(&line, 0, sizeof(line));
+    sh_copy_str(line.sender, sizeof(line.sender),
+                (sender != NULL && sender[0] != '\0') ? sender : (is_system ? "SYSTEM" : "Vespera"));
+    sh_copy_str(line.text, sizeof(line.text), text);
+    line.timestamp_ms = shell->clock_ms;
+    line.is_system    = is_system ? 1 : 0;
+
+    if (shell->chat_count < OW_SHELL_MAX_CHAT_LINES) {
+        shell->chat_lines[shell->chat_count++] = line;
+    } else {
+        memmove(&shell->chat_lines[0], &shell->chat_lines[1],
+                (OW_SHELL_MAX_CHAT_LINES - 1u) * sizeof(ow_shell_chat_line));
+        shell->chat_lines[OW_SHELL_MAX_CHAT_LINES - 1u] = line;
+    }
+}
+
+uint32_t ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,
+                           uint32_t max_lines)
+{
+    uint32_t n;
+    if (shell == NULL || out_lines == NULL || max_lines == 0u) return 0u;
+    n = (shell->chat_count < max_lines) ? shell->chat_count : max_lines;
+    if (n > 0u) {
+        uint32_t start = shell->chat_count - n;
+        memcpy(out_lines, &shell->chat_lines[start], (size_t)n * sizeof(ow_shell_chat_line));
+    }
+    return n;
+}
+
+static void sh_json_escape(const char *src, char *dst, size_t cap)
+{
+    size_t o = 0u;
+    if (dst == NULL || cap == 0u) return;
+    if (src == NULL) { dst[0] = '\0'; return; }
+    while (*src != '\0' && o + 2u < cap) {
+        unsigned char c = (unsigned char)*src++;
+        if (c == '"' || c == '\\') {
+            dst[o++] = '\\';
+            dst[o++] = (char)c;
+        } else if (c >= 0x20u && c < 0x7Fu) {
+            dst[o++] = (char)c;
+        }
+    }
+    dst[o] = '\0';
+}
+
+int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t out_cap)
+{
+    char esc_status[256];
+    char esc_draft[200];
+    char esc_mission[132];
+    int n;
+
+    if (out_buf == NULL || out_cap < 64u) return -1;
+    if (shell == NULL) {
+        n = snprintf(out_buf, out_cap, "{\"active\":false,\"screen\":\"in_game\"}");
+        return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+    }
+
+    sh_json_escape(shell->status_msg, esc_status, sizeof(esc_status));
+    sh_json_escape(shell->chat_draft, esc_draft, sizeof(esc_draft));
+    sh_json_escape(sh_campaign_stem(shell, shell->campaign_idx), esc_mission, sizeof(esc_mission));
+
+    n = snprintf(out_buf, out_cap,
+                 "{\"active\":%s,\"screen\":\"%s\",\"screen_id\":%d,"
+                 "\"selected_item\":%d,\"campaign_index\":%u,"
+                 "\"campaign_mission\":\"%s\",\"suit_class\":%d,"
+                 "\"gender\":%d,\"mp_mode\":%u,\"audio_vol_pct\":%d,"
+                 "\"scoreboard_open\":%s,\"chat_open\":%s,"
+                 "\"chat_draft\":\"%s\",\"status\":\"%s\"}",
+                 shell->active ? "true" : "false",
+                 sh_screen_name(shell->screen),
+                 (int)shell->screen,
+                 (int)shell->selected_idx,
+                 (unsigned)shell->campaign_idx,
+                 esc_mission,
+                 (int)shell->save.suit_class,
+                 (int)shell->save.gender,
+                 (unsigned)shell->skirmish_mode,
+                 (int)shell->audio_vol_pct,
+                 shell->scoreboard_open ? "true" : "false",
+                 shell->chat_open ? "true" : "false",
+                 esc_draft,
+                 esc_status);
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}

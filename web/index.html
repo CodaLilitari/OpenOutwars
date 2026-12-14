@@ -28,6 +28,7 @@
           <input id="input-dir-fallback" type="file" webkitdirectory directory multiple hidden />
         </div>
         <div id="mount-status" class="ow-status">No game directory loaded.</div>
+        <div id="ow-stage2-asset-slot" class="ow-stage2-slot"></div>
       </section>
 
       <section class="ow-panel">
@@ -72,6 +73,7 @@
           <button id="btn-net-disconnect" class="ow-btn ow-btn-secondary" disabled>Leave</button>
         </div>
         <div id="net-status" class="ow-status">Offline (local simulation)</div>
+        <div id="ow-stage2-mp-slot" class="ow-stage2-slot"></div>
       </section>
 
       <section class="ow-panel">
@@ -90,6 +92,7 @@
     <section class="ow-viewport">
       <div class="ow-canvas-wrap">
         <canvas id="canvas" width="640" height="480" tabindex="0"></canvas>
+        <div id="ow-stage2-shell-slot" class="ow-stage2-overlay"></div>
       </div>
       <div id="telemetry" class="ow-telemetry">
         Waiting for WASM module &amp; player Outwars directory…
@@ -97,7 +100,21 @@
     </section>
   </main>
 
+  <script>
+    window.OWStage2 = window.OWStage2 || {
+      modules: {},
+      register: function (name, api) {
+        this.modules[name] = api;
+        if (window.OWApp && typeof window.OWApp._onModuleRegistered === 'function') {
+          window.OWApp._onModuleRegistered(name, api);
+        }
+      }
+    };
+  </script>
   <script src="openoutwars.js"></script>
   <script src="app.js"></script>
+  <script src="asset_picker.js" defer></script>
+  <script src="shell_hud_audio.js" defer></script>
+  <script src="mp_client.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenOutwars</string>
+    <string name="btn_pick_folder">Folder</string>
+    <string name="btn_pick_archive">ISO / ZIP</string>
+    <string name="btn_toggle_touch">Touch</string>
+    <string name="btn_visual_mode">Mode</string>
+</resources>
