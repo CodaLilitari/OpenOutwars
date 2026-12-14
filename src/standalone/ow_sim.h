@@ -342,6 +342,18 @@ typedef struct ow_sim_projectile {
     int32_t is_mine;
     int32_t is_remote_mine;
     int32_t is_napalm;
+
+    /* Verified 0x4A9888 projectile mover & swept-collision fields */
+    int32_t prev_pos[3];
+    int32_t mover_kind;
+    int32_t ballistic_stopped;
+    int32_t speed_cur;
+    int32_t speed_tgt;
+    int32_t speed_accel;
+    int32_t turn_rate;
+    int32_t ttl_ticks;
+    int16_t steer_angles[3];
+    int16_t swarm_ang_vel[3];
 } ow_sim_projectile;
 
 typedef struct ow_sim {

@@ -10,6 +10,7 @@
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_collide.h"
+#include "standalone/ow_proj_core.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -657,6 +658,11 @@ static void combat_spawn_cluster_submunitions(ow_sim *sim, const ow_sim_projecti
                 sub->splash_radius     = OW_COMBAT_CLUSTER_SPLASH;
                 sub->impulse           = OW_COMBAT_CLUSTER_IMPULSE;
                 sub->ttl_ms            = OW_COMBAT_CLUSTER_TTL_MS;
+                sub->ttl_ticks         = 180;
+                sub->prev_pos[0]       = sub->pos[0];
+                sub->prev_pos[1]       = sub->pos[1];
+                sub->prev_pos[2]       = sub->pos[2];
+                sub->mover_kind        = OW_PROJ_MOVER_BALLISTIC;
                 sub->target_unit       = -1;
                 sub->target_player     = -1;
                 sub->armed             = 1;
@@ -1283,6 +1289,9 @@ int ow_combat_spawn_projectile(ow_sim *sim, int weapon_id, int owner_unit,
             pr->pos[0]            = pos[0];
             pr->pos[1]            = pos[1];
             pr->pos[2]            = pos[2];
+            pr->prev_pos[0]       = pos[0];
+            pr->prev_pos[1]       = pos[1];
+            pr->prev_pos[2]       = pos[2];
             pr->vel[0]            = combat_clampf(vel[0], -100000.0f, 100000.0f);
             pr->vel[1]            = combat_clampf(vel[1], -100000.0f, 100000.0f);
             pr->vel[2]            = combat_clampf(vel[2], -100000.0f, 100000.0f);
@@ -1291,6 +1300,7 @@ int ow_combat_spawn_projectile(ow_sim *sim, int weapon_id, int owner_unit,
             pr->splash_radius     = ws->splash_radius;
             pr->impulse           = ws->impulse;
             pr->ttl_ms            = ttl_ms;
+            pr->ttl_ticks         = (ws->ttl_ticks > 0) ? ws->ttl_ticks : 60;
             pr->weapon_id         = weapon_id;
             pr->target_unit       = target_unit;
             pr->target_player     = target_player;
@@ -1299,6 +1309,31 @@ int ow_combat_spawn_projectile(ow_sim *sim, int weapon_id, int owner_unit,
             pr->is_mine           = 0;
             pr->is_remote_mine    = 0;
             pr->is_napalm         = ((ws->flags & OW_WFLAG_NAPALM) != 0u) ? 1 : 0;
+            /* Classify exact 0x4A9888 mover kind & initialize steering angles */
+            if ((ws->flags & OW_WFLAG_SWARM) != 0u) {
+                pr->mover_kind = OW_PROJ_MOVER_SWARM;
+                pr->speed_cur  = ws->speed;
+                pr->speed_tgt  = ws->speed;
+            } else if ((ws->flags & OW_WFLAG_HOMING) != 0u) {
+                int32_t vx_i = combat_lround_i32((double)pr->vel[0]);
+                int32_t vy_i = combat_lround_i32((double)pr->vel[1]);
+                int32_t vz_i = combat_lround_i32((double)pr->vel[2]);
+                int32_t ax = (vx_i < 0) ? -vx_i : vx_i;
+                int32_t ay = (vy_i < 0) ? -vy_i : vy_i;
+                int32_t hd = (ax < ay) ? ((ax >> 1) + ay) : ((ay >> 1) + ax);
+                pr->mover_kind      = OW_PROJ_MOVER_HOMING;
+                pr->speed_cur       = ws->speed;
+                pr->speed_tgt       = ws->speed;
+                pr->speed_accel     = 400;
+                pr->turn_rate       = 0x480; /* ~101 deg/s */
+                pr->steer_angles[2] = (int16_t)((ow_col_atan2_fixed(vx_i, vy_i != 0 ? vy_i : 1) + 0x1000) % 0x1000);
+                pr->steer_angles[0] = (int16_t)((0x1000 - ow_col_atan2_fixed(vz_i, hd != 0 ? hd : 1)) % 0x1000);
+                pr->steer_angles[1] = 0;
+            } else if ((ws->flags & OW_WFLAG_GRAVITY) != 0u) {
+                pr->mover_kind = OW_PROJ_MOVER_BALLISTIC;
+            } else {
+                pr->mover_kind = OW_PROJ_MOVER_LINEAR;
+            }
             return (int)i;
         }
     }
@@ -1581,61 +1616,77 @@ void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
 
     if (safe_rad <= 0.0f) return;
 
-    /* Splash damage + radial knockback to all active alive players */
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        ow_sim_remote_player *rp = &sim->players[i];
-        double dx, dy, dz, dist;
-        if (!rp->active || !rp->alive || rp->hp <= 0) continue;
-        dx   = (double)rp->pos[0] - (double)x;
-        dy   = (double)rp->pos[1] - (double)y;
-        dz   = (double)rp->pos[2] - (double)z;
-        dist = combat_dist_3d_d((double)rp->pos[0], (double)rp->pos[1], (double)rp->pos[2],
-                                (double)x, (double)y, (double)z);
-        if (dist > (double)safe_rad) continue;
+    /* Splash damage + radial knockback to all active alive players (0x4AB374 Chebyshev + LOS) */
+    {
+        int32_t srad_i = combat_d_to_i32((double)safe_rad);
+        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+            ow_sim_remote_player *rp = &sim->players[i];
+            double dx, dy, dz, dist;
+            if (!rp->active || !rp->alive || rp->hp <= 0) continue;
+            if (!ow_proj_splash_can_hit(sim->has_dpc ? &sim->dpc : NULL,
+                                        epos, rp->pos, srad_i,
+                                        OW_PROJ_PLAYER_HIT_RADIUS, 0)) {
+                continue;
+            }
+            dx   = (double)rp->pos[0] - (double)x;
+            dy   = (double)rp->pos[1] - (double)y;
+            dz   = (double)rp->pos[2] - (double)z;
+            dist = combat_dist_3d_d((double)rp->pos[0], (double)rp->pos[1], (double)rp->pos[2],
+                                    (double)x, (double)y, (double)z);
+            if (sim->dpc.raw_data == NULL && dist > (double)safe_rad) continue;
 
-        {
-            double nx = (dist > 0.001) ? (dx / dist) : 0.0;
-            double ny = (dist > 0.001) ? (dy / dist) : 0.0;
-            double nz = (dist > 0.001) ? (dz / dist) : 1.0;
-            (void)ow_combat_apply_player_hit(sim, (int)i, raw_dmg, min_dmg,
-                                             owner_slot, (float)nx, (float)ny, (float)nz);
-            if (safe_imp > 0.0f && rp->alive) {
-                double scale = (1.0 - 0.5 * (dist / (double)safe_rad)) * (double)safe_imp;
-                float kx = (float)(nx * scale);
-                float ky = (float)(ny * scale);
-                float kz = (float)(((nz > 0.25) ? nz : 0.25) * scale);
-                if (ctx != NULL) {
-                    ctx->knock_vel[i][0] = combat_clampf(ctx->knock_vel[i][0] + kx, -4000.0f, 4000.0f);
-                    ctx->knock_vel[i][1] = combat_clampf(ctx->knock_vel[i][1] + ky, -4000.0f, 4000.0f);
-                }
-                rp->vel[0] = combat_clampf(rp->vel[0] + kx, -4000.0f, 4000.0f);
-                rp->vel[1] = combat_clampf(rp->vel[1] + ky, -4000.0f, 4000.0f);
-                rp->vel[2] = combat_clampf(rp->vel[2] + kz, -4000.0f, 4000.0f);
-                rp->grounded = 0;
-                if ((int)i == sim->local_player_slot) {
-                    combat_sync_local_legacy_fields(sim);
+            {
+                double nx = (dist > 0.001) ? (dx / dist) : 0.0;
+                double ny = (dist > 0.001) ? (dy / dist) : 0.0;
+                double nz = (dist > 0.001) ? (dz / dist) : 1.0;
+                (void)ow_combat_apply_player_hit(sim, (int)i, raw_dmg, min_dmg,
+                                                 owner_slot, (float)nx, (float)ny, (float)nz);
+                if (safe_imp > 0.0f && rp->alive) {
+                    double frac  = (dist < (double)safe_rad) ? (dist / (double)safe_rad) : 1.0;
+                    double scale = (1.0 - 0.5 * frac) * (double)safe_imp;
+                    float kx = (float)(nx * scale);
+                    float ky = (float)(ny * scale);
+                    float kz = (float)(((nz > 0.25) ? nz : 0.25) * scale);
+                    if (ctx != NULL) {
+                        ctx->knock_vel[i][0] = combat_clampf(ctx->knock_vel[i][0] + kx, -4000.0f, 4000.0f);
+                        ctx->knock_vel[i][1] = combat_clampf(ctx->knock_vel[i][1] + ky, -4000.0f, 4000.0f);
+                    }
+                    rp->vel[0] = combat_clampf(rp->vel[0] + kx, -4000.0f, 4000.0f);
+                    rp->vel[1] = combat_clampf(rp->vel[1] + ky, -4000.0f, 4000.0f);
+                    rp->vel[2] = combat_clampf(rp->vel[2] + kz, -4000.0f, 4000.0f);
+                    rp->grounded = 0;
+                    if ((int)i == sim->local_player_slot) {
+                        combat_sync_local_legacy_fields(sim);
+                    }
                 }
             }
         }
-    }
 
-    /* Splash damage to live non-player units */
-    if (raw_dmg > 0) {
-        for (i = 0u; i < sim->unit_count; i++) {
-            const ow_sim_unit *u = &sim->units[i];
-            double dist;
-            int64_t eff64;
-            if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
-                continue;
-            }
-            dist = combat_dist_3d_d((double)x, (double)y, (double)z,
-                                    (double)u->pos[0], (double)u->pos[1], (double)u->pos[2]);
-            if (dist > (double)safe_rad) continue;
-            eff64 = (int64_t)raw_dmg - (int64_t)u->armor;
-            if (eff64 < (int64_t)min_dmg) eff64 = (int64_t)min_dmg;
-            if (eff64 > 2147483647) eff64 = 2147483647;
-            if (eff64 > 0) {
-                ow_sim_damage_unit(sim, i, (int)eff64);
+        /* Splash damage to live non-player units (0x4AB374 Chebyshev + LOS) */
+        if (raw_dmg > 0) {
+            for (i = 0u; i < sim->unit_count; i++) {
+                const ow_sim_unit *u = &sim->units[i];
+                int64_t eff64;
+                if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
+                    continue;
+                }
+                if (!ow_proj_splash_can_hit(sim->has_dpc ? &sim->dpc : NULL,
+                                            epos, u->pos, srad_i,
+                                            OW_PROJ_UNIT_HIT_RADIUS, 0)) {
+                    continue;
+                }
+                if (sim->dpc.raw_data == NULL &&
+                    combat_dist_3d_d((double)x, (double)y, (double)z,
+                                     (double)u->pos[0], (double)u->pos[1], (double)u->pos[2])
+                    > (double)safe_rad) {
+                    continue;
+                }
+                eff64 = (int64_t)raw_dmg - (int64_t)u->armor;
+                if (eff64 < (int64_t)min_dmg) eff64 = (int64_t)min_dmg;
+                if (eff64 > 2147483647) eff64 = 2147483647;
+                if (eff64 > 0) {
+                    ow_sim_damage_unit(sim, i, (int)eff64);
+                }
             }
         }
     }
@@ -2264,31 +2315,26 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
         if (rp->combat.fire_sig_ticks < 0) rp->combat.fire_sig_ticks = 0;
     }
 
-    /* Weapon cooldowns & per-slot recharge (Pulse Rifle 30t, Designator 1t; mission.c:21704) */
+    /* Weapon cooldowns & per-slot recharge (0x475808 ow_weapon_cooldown_tick, mission.c:21704) */
     for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
         int32_t wid = rp->combat.weapon_ids[s];
         const ow_weapon_spec *ws;
+        int32_t regen_iv;
+        int32_t *acc;
         if (wid < 0) continue;
         ws = ow_weapon_get(wid);
         if (ws == NULL) continue;
-        if (rp->combat.weapon_cd_ticks[s] > 0) {
-            rp->combat.weapon_cd_ticks[s] -= dt_ticks;
-            if (rp->combat.weapon_cd_ticks[s] < 0) rp->combat.weapon_cd_ticks[s] = 0;
-        } else if (ws->regen_ticks >= 1 && (ws->flags & OW_WFLAG_REGEN) != 0u) {
-            int32_t *acc = (s == 0u) ? &rp->combat.pulse_regen_ticks
-                                     : &ctx->weapon_regen_ticks[slot][s];
-            *acc += dt_ticks;
-            if (*acc >= ws->regen_ticks) {
-                int32_t rem = *acc - ws->regen_ticks;
-                if (rem >= ws->regen_ticks - 1) rem = ws->regen_ticks - 1;
-                *acc = rem;
-                if (rp->combat.weapon_ammo[s] < rp->combat.weapon_max_ammo[s]) {
-                    rp->combat.weapon_ammo[s]++;
-                }
-            }
-            if (s == 0u) {
-                ctx->weapon_regen_ticks[slot][0] = rp->combat.pulse_regen_ticks;
-            }
+        regen_iv = ((ws->flags & OW_WFLAG_REGEN) != 0u) ? ws->regen_ticks : 0;
+        acc      = (s == 0u) ? &rp->combat.pulse_regen_ticks
+                             : &ctx->weapon_regen_ticks[slot][s];
+        ow_proj_weapon_cooldown_tick(&rp->combat.weapon_cd_ticks[s],
+                                     &rp->combat.weapon_ammo[s],
+                                     rp->combat.weapon_max_ammo[s],
+                                     regen_iv,
+                                     acc,
+                                     dt_ticks);
+        if (s == 0u) {
+            ctx->weapon_regen_ticks[slot][0] = rp->combat.pulse_regen_ticks;
         }
     }
     if (rp->combat.active_weapon_slot >= 0 &&
@@ -2577,20 +2623,34 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 }
 
 /* ---------------------------------------------------------------------------
- * Projectiles, Mines & Napalm Simulation Step
+ * Projectiles, Mines & Napalm Simulation Step (0x4A9888, mission.c:20856-21055)
  * --------------------------------------------------------------------------- */
 
 static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                                     uint32_t dt_ms, float dt_s)
 {
     uint32_t i;
+    float dt_frames = (sim->clock.frames_60hz > 0.0f)
+                    ? sim->clock.frames_60hz
+                    : ((float)dt_ms * 0.06f);
+    float dt_sec    = (float)((double)dt_frames * (1.0 / 60.0));
+    if (!isfinite(dt_sec) || dt_sec <= 0.0f) dt_sec = dt_s;
 
+    /* Pass 1 (0x4A9888 lines 20865-20871): snapshot previous positions */
+    for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
+        ow_sim_projectile *pr = &sim->projectiles[i];
+        if (!pr->active) continue;
+        pr->prev_pos[0] = pr->pos[0];
+        pr->prev_pos[1] = pr->pos[1];
+        pr->prev_pos[2] = pr->pos[2];
+    }
+
+    /* Pass 2 (0x4A9888 lines 20873-21050): movers, ECM flare lure, 0x4A8D28 collide, TTL */
     for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
         const ow_weapon_spec *ws;
-        int32_t prev_pos[3];
-        int axis;
         int hit_something = 0;
+        int mover;
 
         if (!pr->active) continue;
         ws = ow_weapon_get(pr->weapon_id);
@@ -2598,26 +2658,29 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
         pr->vel[1] = combat_clampf(pr->vel[1], -100000.0f, 100000.0f);
         pr->vel[2] = combat_clampf(pr->vel[2], -100000.0f, 100000.0f);
 
-        prev_pos[0] = pr->pos[0];
-        prev_pos[1] = pr->pos[1];
-        prev_pos[2] = pr->pos[2];
+        mover = pr->mover_kind;
+        if (mover == OW_PROJ_MOVER_NONE && ws != NULL) {
+            if ((ws->flags & OW_WFLAG_SWARM) != 0u)        mover = OW_PROJ_MOVER_SWARM;
+            else if ((ws->flags & OW_WFLAG_HOMING) != 0u)  mover = OW_PROJ_MOVER_HOMING;
+            else if ((ws->flags & OW_WFLAG_GRAVITY) != 0u) mover = OW_PROJ_MOVER_BALLISTIC;
+            else                                           mover = OW_PROJ_MOVER_LINEAR;
+            pr->mover_kind = mover;
+        }
 
-        /* Homing & Swarm guidance + ECM decoy lure (0x2580) */
-        if (ws != NULL && (ws->flags & OW_WFLAG_HOMING) != 0u) {
+        /* Mover dispatch matching 0x4A9888 sub-ticks (0x451A80, 0x451624, 0x48FF48, 0x41E59C) */
+        if (mover == OW_PROJ_MOVER_HOMING || mover == OW_PROJ_MOVER_SWARM) {
             int have_tgt = 0;
-            double tx = 0.0, ty = 0.0, tz = 0.0;
+            int32_t tpos[3] = { 0, 0, 0 };
             uint32_t j;
 
-            /* Check nearby ECM grenades first (mission.c:20904-20927) */
+            /* Exact 0x4A9888 lines 20904-20927: ECM flare lure within 0x2580 (9600) */
             for (j = 0u; j < OW_SIM_MAX_PROJECTILES; j++) {
                 const ow_sim_projectile *ecm = &sim->projectiles[j];
                 if (j == i || !ecm->active || ecm->weapon_id != OW_WEAP_ECM_GRENADE) continue;
-                if (combat_dist_3d_d((double)pr->pos[0], (double)pr->pos[1], (double)pr->pos[2],
-                                     (double)ecm->pos[0], (double)ecm->pos[1], (double)ecm->pos[2])
-                    <= (double)OW_COMBAT_ECM_LURE_DIST) {
-                    tx = (double)ecm->pos[0];
-                    ty = (double)ecm->pos[1];
-                    tz = (double)ecm->pos[2];
+                if (ow_proj_dist_approx(pr->pos, ecm->pos) <= OW_PROJ_ECM_LURE_DIST_0x2580) {
+                    tpos[0]  = ecm->pos[0];
+                    tpos[1]  = ecm->pos[1];
+                    tpos[2]  = ecm->pos[2];
                     have_tgt = 1;
                     break;
                 }
@@ -2627,69 +2690,41 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                 sim->players[pr->target_player].active &&
                 sim->players[pr->target_player].alive &&
                 sim->players[pr->target_player].combat.cloak_ticks == 0) {
-                tx = (double)sim->players[pr->target_player].pos[0];
-                ty = (double)sim->players[pr->target_player].pos[1];
-                tz = (double)sim->players[pr->target_player].pos[2] + 48.0;
+                tpos[0]  = sim->players[pr->target_player].pos[0];
+                tpos[1]  = sim->players[pr->target_player].pos[1];
+                tpos[2]  = sim->players[pr->target_player].pos[2] + 48;
                 have_tgt = 1;
             } else if (!have_tgt && pr->target_unit >= 0 &&
                        (uint32_t)pr->target_unit < sim->unit_count &&
                        sim->units[pr->target_unit].active &&
                        sim->units[pr->target_unit].alive) {
-                tx = (double)sim->units[pr->target_unit].pos[0];
-                ty = (double)sim->units[pr->target_unit].pos[1];
-                tz = (double)sim->units[pr->target_unit].pos[2] + 48.0;
+                tpos[0]  = sim->units[pr->target_unit].pos[0];
+                tpos[1]  = sim->units[pr->target_unit].pos[1];
+                tpos[2]  = sim->units[pr->target_unit].pos[2] + 48;
                 have_tgt = 1;
             }
 
-            if (have_tgt) {
-                double dx = tx - (double)pr->pos[0];
-                double dy = ty - (double)pr->pos[1];
-                double dz = tz - (double)pr->pos[2];
-                double d  = combat_dist_3d_d(tx, ty, tz,
-                                             (double)pr->pos[0], (double)pr->pos[1], (double)pr->pos[2]);
-                if (d > 1.0 && isfinite(d)) {
-                    double spd = combat_dist_3d_d((double)pr->vel[0], (double)pr->vel[1], (double)pr->vel[2],
-                                                  0.0, 0.0, 0.0);
-                    double steer = ((ws->flags & OW_WFLAG_SWARM) != 0u) ? 5.5 : 4.0;
-                    double alpha = (double)combat_clampf((float)(steer * (double)dt_s), 0.0f, 1.0f);
-                    double dvx, dvy, dvz, nvx, nvy, nvz, nlen;
-                    if (spd < 100.0) spd = (double)ws->speed;
-                    dvx = (dx / d) * spd;
-                    dvy = (dy / d) * spd;
-                    dvz = (dz / d) * spd;
-                    nvx = (double)pr->vel[0] + (dvx - (double)pr->vel[0]) * alpha;
-                    nvy = (double)pr->vel[1] + (dvy - (double)pr->vel[1]) * alpha;
-                    nvz = (double)pr->vel[2] + (dvz - (double)pr->vel[2]) * alpha;
-                    nlen = combat_dist_3d_d(nvx, nvy, nvz, 0.0, 0.0, 0.0);
-                    if (nlen > 1.0 && isfinite(nlen)) {
-                        pr->vel[0] = (float)((nvx / nlen) * spd);
-                        pr->vel[1] = (float)((nvy / nlen) * spd);
-                        pr->vel[2] = (float)((nvz / nlen) * spd);
-                    }
-                }
+            if (mover == OW_PROJ_MOVER_SWARM) {
+                int32_t spd = (pr->speed_tgt > 0) ? pr->speed_tgt
+                            : (ws != NULL ? ws->speed : 900);
+                ow_proj_swarm_step(pr->pos, pr->vel, pr->steer_angles, pr->swarm_ang_vel,
+                                   spd, have_tgt, tpos, dt_sec, combat_body_rand15, sim);
+            } else {
+                int32_t tgt_spd = (pr->speed_tgt > 0) ? pr->speed_tgt
+                                : (ws != NULL ? ws->speed : 1200);
+                if (pr->speed_cur <= 0) pr->speed_cur = tgt_spd;
+                if (pr->turn_rate <= 0) pr->turn_rate = 0x480;
+                ow_proj_homing_step(pr->pos, pr->vel, pr->steer_angles,
+                                    &pr->speed_cur, tgt_spd, pr->speed_accel,
+                                    pr->turn_rate, have_tgt, tpos, dt_sec);
             }
+        } else if (mover == OW_PROJ_MOVER_BALLISTIC) {
+            ow_proj_ballistic_step(pr->pos, pr->vel, pr->ballistic_stopped, dt_sec);
+        } else {
+            ow_proj_linear_step(pr->pos, pr->vel, 0, dt_sec);
         }
 
-        /* Ballistic gravity (0x451624: 0x480 = 1152/s^2, terminal -4096) */
-        if (ws != NULL && (ws->flags & OW_WFLAG_GRAVITY) != 0u) {
-            pr->vel[2] -= OW_COMBAT_BALLISTIC_GRAV * dt_s;
-            if (pr->vel[2] < OW_COMBAT_BALLISTIC_TERM_VZ) {
-                pr->vel[2] = OW_COMBAT_BALLISTIC_TERM_VZ;
-            }
-        }
-
-        /* Integrate position */
-        for (axis = 0; axis < 3; axis++) {
-            double v = (double)combat_clampf(pr->vel[axis], -100000.0f, 100000.0f);
-            double f = (double)combat_clampf(pr->pos_frac[axis], -1.0f, 1.0f);
-            double delta = v * (double)dt_s + f;
-            int32_t step = combat_d_to_i32(trunc(delta));
-            pr->vel[axis]      = (float)v;
-            pr->pos[axis]      = combat_sat_add_i32(pr->pos[axis], step);
-            pr->pos_frac[axis] = combat_clampf((float)(delta - (double)step), -1.0f, 1.0f);
-        }
-
-        /* Rugby Outball tracking & goal scoring (0xC1E / 0xC20) */
+        /* Rugby Outball tracking & goal volume scoring (0xC1E / 0xC20) */
         if (pr->weapon_id == OW_WEAP_OUTBALL) {
             memcpy(ctx->state.outball_pos, pr->pos, sizeof(pr->pos));
             if (combat_in_volume(sim, OW_VOL_RUGBY_GOAL_0, pr->pos) ||
@@ -2708,101 +2743,54 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
             }
         }
 
-        /* World raycast (ow_raycast_world) + heightfield/ramp ground fallback */
+        /* 0x4A8D28 Pass A: Swept Actor Segment Hit (0x477AA0) BEFORE ground/world ray */
         {
-            double seg_dx  = (double)((int64_t)pr->pos[0] - (int64_t)prev_pos[0]);
-            double seg_dy  = (double)((int64_t)pr->pos[1] - (int64_t)prev_pos[1]);
-            double seg_dz  = (double)((int64_t)pr->pos[2] - (int64_t)prev_pos[2]);
-            double seg_len = combat_dist_3d_d((double)pr->pos[0], (double)pr->pos[1], (double)pr->pos[2],
-                                              (double)prev_pos[0], (double)prev_pos[1], (double)prev_pos[2]);
-            int world_hit = 0;
-            int32_t hit_z = pr->pos[2];
-
-            if (seg_len > 0.5 && isfinite(seg_len)) {
-                float ray_max = (seg_len > 1e7) ? 1e7f : (float)seg_len;
-                ow_ray_hit rh = ow_raycast_world(
-                    sim->has_dpc ? &sim->dpc : NULL,
-                    sim->ramps.loaded ? &sim->ramps : NULL,
-                    (float)prev_pos[0], (float)prev_pos[1], (float)prev_pos[2],
-                    (float)(seg_dx / seg_len), (float)(seg_dy / seg_len), (float)(seg_dz / seg_len),
-                    ray_max);
-                if (rh.hit) {
-                    world_hit = 1;
-                    pr->pos[0] = combat_lround_i32((double)rh.pos[0]);
-                    pr->pos[1] = combat_lround_i32((double)rh.pos[1]);
-                    pr->pos[2] = combat_lround_i32((double)rh.pos[2]);
-                    hit_z      = pr->pos[2];
-                    if (rh.kind == OW_RAY_HIT_DESTRUCTIBLE &&
-                        rh.special_id >= OW_DESTRUCT_OID_MIN &&
-                        rh.special_id <= OW_DESTRUCT_OID_MAX &&
-                        pr->damage > 0) {
-                        ow_sim_damage_destructible(sim, rh.special_id, pr->damage, 0);
-                    }
-                }
+            uint32_t ps, ui;
+            int32_t owner_side = -1;
+            if (combat_valid_slot(pr->owner_player_slot)) {
+                owner_side = 0;
+            } else if (pr->owner_unit >= 0 && (uint32_t)pr->owner_unit < sim->unit_count) {
+                owner_side = sim->units[pr->owner_unit].side;
             }
 
-            if (!world_hit) {
-                int32_t gz = 0;
-                if (combat_query_ground_z(sim, pr->pos[0], pr->pos[1], prev_pos[2], &gz)) {
-                    if (pr->pos[2] <= gz) {
-                        world_hit = 1;
-                        hit_z     = gz;
-                    }
-                } else {
-                    int32_t b_bottom = combat_clamp_i64_i32((int64_t)sim->mission.bounds[5].value * 32);
-                    if (sim->mission.bounds[4].value > sim->mission.bounds[5].value &&
-                        pr->pos[2] <= b_bottom) {
-                        world_hit = 1;
-                        hit_z     = b_bottom;
-                    }
-                }
-            }
-
-            if (world_hit) {
-                if (ws != NULL && (ws->flags & OW_WFLAG_BOUNCE) != 0u) {
-                    /* Exact Phase 2 grenade bounce (mission.c:20432-20434):
-                     * vx *= 0.8f, vy *= 0.8f, vz *= -0.75f */
-                    pr->vel[0] = pr->vel[0] * 0.8f;
-                    pr->vel[1] = pr->vel[1] * 0.8f;
-                    pr->vel[2] = -pr->vel[2] * 0.75f;
-                    pr->pos[2] = hit_z + 1;
-                    pr->pos_frac[2] = 0.0f;
-                    pr->bounces++;
-                    combat_push_sfx(sim, OW_SFX_EVT_WEAPON, 0x62, pr->weapon_id, 1, pr->pos, 75,
-                                    pr->owner_player_slot);
-                    if (pr->weapon_id == OW_WEAP_OUTBALL && fabsf(pr->vel[2]) < 2.0f) {
-                        pr->vel[0] = pr->vel[1] = pr->vel[2] = 0.0f;
-                    } else if (pr->weapon_id != OW_WEAP_OUTBALL &&
-                               pr->weapon_id != OW_WEAP_ECM_GRENADE &&
-                               fabsf(pr->vel[2]) < 1.0f) {
-                        combat_detonate_projectile(sim, pr);
-                        hit_something = 1;
-                    }
-                } else {
-                    combat_detonate_projectile(sim, pr);
-                    hit_something = 1;
-                }
-            }
-        }
-
-        if (hit_something || !pr->active) continue;
-
-        /* Actor collision: Players */
-        {
-            uint32_t ps;
+            /* Players */
             for (ps = 0u; ps < OW_SIM_MAX_PLAYERS; ps++) {
                 ow_sim_remote_player *tp = &sim->players[ps];
-                float d;
+                int32_t pcenter[3];
                 if (!tp->active || !tp->alive || tp->hp <= 0) continue;
-                if ((int)ps == pr->owner_player_slot && pr->bounces < 2) continue;
-                d = combat_dist_3d_f((float)pr->pos[0], (float)pr->pos[1], (float)pr->pos[2],
-                                     (float)tp->pos[0], (float)tp->pos[1], (float)tp->pos[2] + 48.0f);
-                if (d <= 128.0f) {
+                /* 0x4A8D28 lines 20288-20318: ignore owner (except Outball after bounce/delay) */
+                if ((int)ps == pr->owner_player_slot) {
+                    if (!(pr->weapon_id == OW_WEAP_OUTBALL && (pr->bounces >= 2 || pr->ttl_ticks < 1800))) {
+                        continue;
+                    }
+                }
+                /* SP friendly-fire protection (0x4A8D28 lines 20293-20300) */
+                if (!sim->mission.multiplayer && owner_side == 0 &&
+                    pr->weapon_id != OW_WEAP_OUTBALL) {
+                    continue;
+                }
+                pcenter[0] = tp->pos[0];
+                pcenter[1] = tp->pos[1];
+                pcenter[2] = tp->pos[2] + 48;
+                /* 0x477AA0 inner_r = (r >> 1) + rad (~64 + 12 = 76) */
+                if (ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, pcenter, 64)) {
+                    ow_proj_world_hit wh;
+                    if (ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
+                                               sim->ramps.loaded ? &sim->ramps : NULL,
+                                               pr->prev_pos, pr->pos, &wh) &&
+                        ow_proj_dist_approx(pr->prev_pos, wh.pos) <
+                            ow_proj_dist_approx(pr->prev_pos, pcenter)) {
+                        continue;
+                    }
                     if (pr->weapon_id == OW_WEAP_ECM_GRENADE) {
-                        /* ECM bounces off actors (mission.c:20339-20348) */
-                        pr->vel[0] = -pr->vel[0] * 0.8f;
-                        pr->vel[1] = -pr->vel[1] * 0.8f;
-                        pr->vel[2] = fabsf(pr->vel[2]) * 0.8f;
+                        /* Exact 0x4A8D28 lines 20339-20348 ECM actor bounce */
+                        static const float k02 = 0.2f;
+                        int32_t vz_i = combat_d_to_i32((double)pr->vel[2]);
+                        int32_t avz  = (vz_i < 0) ? -vz_i : vz_i;
+                        pr->vel[0] = (float)(((-pr->vel[0]) * 4.0f) * k02);
+                        pr->vel[1] = (float)(((-pr->vel[1]) * 4.0f) * k02);
+                        pr->vel[2] = (float)((avz * 4) / 5);
+                        memcpy(pr->pos, pr->prev_pos, sizeof(pr->pos));
                         pr->bounces++;
                         break;
                     }
@@ -2813,6 +2801,10 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                         hit_something = 1;
                         break;
                     }
+                    /* 0x4A8D28 lines 20353-20355: snap impact midpoint */
+                    pr->pos[0] = (int32_t)(((int64_t)pr->pos[0] + (int64_t)tp->pos[0]) / 2);
+                    pr->pos[1] = (int32_t)(((int64_t)pr->pos[1] + (int64_t)tp->pos[1]) / 2);
+                    pr->pos[2] = (int32_t)(((int64_t)pr->pos[2] + (int64_t)tp->pos[2]) / 2);
                     if (pr->splash_radius > 0) {
                         combat_detonate_projectile(sim, pr);
                     } else {
@@ -2825,50 +2817,149 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     break;
                 }
             }
-        }
 
-        if (hit_something || !pr->active) continue;
-
-        /* Actor collision: Units */
-        {
-            uint32_t ui;
-            for (ui = 0u; ui < sim->unit_count; ui++) {
-                const ow_sim_unit *u = &sim->units[ui];
-                float d;
-                if (!u->active || !u->alive || u->is_player || (int32_t)ui == pr->owner_unit) continue;
-                d = combat_dist_3d_f((float)pr->pos[0], (float)pr->pos[1], (float)pr->pos[2],
-                                     (float)u->pos[0], (float)u->pos[1], (float)u->pos[2]);
-                if (d <= 160.0f) {
-                    if (pr->weapon_id == OW_WEAP_ECM_GRENADE) {
-                        pr->vel[0] = -pr->vel[0] * 0.8f;
-                        pr->vel[1] = -pr->vel[1] * 0.8f;
-                        pr->bounces++;
+            /* Units */
+            if (!hit_something && pr->active) {
+                for (ui = 0u; ui < sim->unit_count; ui++) {
+                    const ow_sim_unit *u = &sim->units[ui];
+                    if (!u->active || !u->alive || u->is_player || (int32_t)ui == pr->owner_unit) {
+                        continue;
+                    }
+                    if (!sim->mission.multiplayer && owner_side >= 0 && u->side == owner_side) {
+                        continue;
+                    }
+                    /* 0x477AA0 inner_r for units (~96 + 12 = 108) */
+                    if (ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96)) {
+                        ow_proj_world_hit wh;
+                        if (ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
+                                                   sim->ramps.loaded ? &sim->ramps : NULL,
+                                                   pr->prev_pos, pr->pos, &wh) &&
+                            ow_proj_dist_approx(pr->prev_pos, wh.pos) <
+                                ow_proj_dist_approx(pr->prev_pos, u->pos)) {
+                            continue;
+                        }
+                        if (pr->weapon_id == OW_WEAP_ECM_GRENADE) {
+                            static const float k02 = 0.2f;
+                            pr->vel[0] = (float)(((-pr->vel[0]) * 4.0f) * k02);
+                            pr->vel[1] = (float)(((-pr->vel[1]) * 4.0f) * k02);
+                            memcpy(pr->pos, pr->prev_pos, sizeof(pr->pos));
+                            pr->bounces++;
+                            break;
+                        }
+                        pr->pos[0] = (int32_t)(((int64_t)pr->pos[0] + (int64_t)u->pos[0]) / 2);
+                        pr->pos[1] = (int32_t)(((int64_t)pr->pos[1] + (int64_t)u->pos[1]) / 2);
+                        pr->pos[2] = (int32_t)(((int64_t)pr->pos[2] + (int64_t)u->pos[2]) / 2);
+                        if (pr->splash_radius > 0) {
+                            combat_detonate_projectile(sim, pr);
+                        } else {
+                            if (pr->damage > 0) {
+                                int64_t eff64 = (int64_t)pr->damage - (int64_t)u->armor;
+                                if (eff64 < (int64_t)pr->min_damage) eff64 = (int64_t)pr->min_damage;
+                                if (eff64 > 2147483647) eff64 = 2147483647;
+                                if (eff64 > 0) ow_sim_damage_unit(sim, ui, (int)eff64);
+                            }
+                            combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos,
+                                           40.0f, 180u, pr->weapon_id, 255u, 220u, 100u, 255u);
+                            pr->active = 0;
+                        }
+                        hit_something = 1;
                         break;
                     }
-                    if (pr->splash_radius > 0) {
-                        combat_detonate_projectile(sim, pr);
-                    } else {
-                        if (pr->damage > 0) {
-                            int64_t eff64 = (int64_t)pr->damage - (int64_t)u->armor;
-                            if (eff64 < (int64_t)pr->min_damage) eff64 = (int64_t)pr->min_damage;
-                            if (eff64 > 2147483647) eff64 = 2147483647;
-                            if (eff64 > 0) ow_sim_damage_unit(sim, ui, (int)eff64);
-                        }
-                        combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos,
-                                       40.0f, 180u, pr->weapon_id, 255u, 220u, 100u, 255u);
-                        pr->active = 0;
-                    }
-                    hit_something = 1;
-                    break;
                 }
             }
         }
 
         if (hit_something || !pr->active) continue;
 
-        /* TTL expiry */
-        pr->ttl_ms -= (int32_t)dt_ms;
-        if (pr->ttl_ms <= 0) {
+        /* 0x4A8D28 Pass B: Ground Pass (mission.c:20406-20473) */
+        {
+            int32_t gz = 0;
+            int ground_hit = 0;
+            if (combat_query_ground_z(sim, pr->pos[0], pr->pos[1], pr->prev_pos[2], &gz)) {
+                int32_t eff_gz = (pr->weapon_id == OW_WEAP_OUTBALL) ? (gz + 0x18) : gz;
+                if (eff_gz >= pr->pos[2]) {
+                    ground_hit = 1;
+                    gz         = eff_gz;
+                }
+            } else {
+                int32_t b_bottom = combat_clamp_i64_i32((int64_t)sim->mission.bounds[5].value * 32);
+                if (sim->mission.bounds[4].value > sim->mission.bounds[5].value &&
+                    pr->pos[2] <= b_bottom) {
+                    ground_hit = 1;
+                    gz         = b_bottom;
+                }
+            }
+
+            if (ground_hit) {
+                if (ws != NULL && (ws->flags & OW_WFLAG_BOUNCE) != 0u) {
+                    int stopped = 0;
+                    int det = ow_proj_ground_bounce(pr->pos, pr->vel, gz,
+                                                    pr->weapon_id == OW_WEAP_OUTBALL,
+                                                    pr->weapon_id == OW_WEAP_ECM_GRENADE,
+                                                    &stopped);
+                    pr->pos_frac[2]       = 0.0f;
+                    pr->ballistic_stopped = stopped;
+                    pr->bounces++;
+                    combat_push_sfx(sim, OW_SFX_EVT_WEAPON, 0x62, pr->weapon_id, 1, pr->pos, 75,
+                                    pr->owner_player_slot);
+                    if (det) {
+                        combat_detonate_projectile(sim, pr);
+                        hit_something = 1;
+                    }
+                } else {
+                    pr->pos[2] = gz;
+                    combat_detonate_projectile(sim, pr);
+                    hit_something = 1;
+                }
+            }
+        }
+
+        if (hit_something || !pr->active) continue;
+
+        /* 0x4A8D28 Pass C: World Ray Pass (0x4A8C4C, mission.c:20475-20561) */
+        if (!pr->ballistic_stopped) {
+            ow_proj_world_hit wh;
+            if (ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
+                                       sim->ramps.loaded ? &sim->ramps : NULL,
+                                       pr->prev_pos, pr->pos, &wh)) {
+                if (pr->weapon_id == OW_WEAP_OUTBALL) {
+                    if (wh.oid == 0xC1E) {
+                        pr->active = 0;
+                        combat_score_rugby_goal(sim, 0, pr->owner_player_slot);
+                        continue;
+                    } else if (wh.oid == 0xC20) {
+                        pr->active = 0;
+                        combat_score_rugby_goal(sim, 1, pr->owner_player_slot);
+                        continue;
+                    }
+                }
+                if (ws != NULL && (ws->flags & OW_WFLAG_BOUNCE) != 0u) {
+                    static const float k02 = 0.2f;
+                    pr->vel[0] = (float)(((-pr->vel[0]) * 4.0f) * k02);
+                    pr->vel[1] = (float)(((-pr->vel[1]) * 4.0f) * k02);
+                    memcpy(pr->pos, pr->prev_pos, sizeof(pr->pos));
+                    pr->bounces++;
+                } else {
+                    pr->pos[0] = wh.pos[0];
+                    pr->pos[1] = wh.pos[1];
+                    pr->pos[2] = wh.pos[2];
+                    if (wh.oid >= (int32_t)OW_DESTRUCT_OID_MIN &&
+                        wh.oid <= (int32_t)OW_DESTRUCT_OID_MAX &&
+                        pr->damage > 0) {
+                        ow_sim_damage_destructible(sim, (uint16_t)wh.oid, pr->damage, 0);
+                    }
+                    combat_detonate_projectile(sim, pr);
+                    hit_something = 1;
+                }
+            }
+        }
+
+        if (hit_something || !pr->active) continue;
+
+        /* TTL expiry (0x4A9888 lines 20965-20993) */
+        pr->ttl_ticks -= (sim->clock.dt_ticks > 0) ? sim->clock.dt_ticks : 2;
+        pr->ttl_ms    -= (int32_t)dt_ms;
+        if (pr->ttl_ms <= 0 || pr->ttl_ticks <= 0) {
             combat_detonate_projectile(sim, pr);
         }
     }

@@ -666,7 +666,9 @@ static void test_weapons_ballistics_mines_and_napalm(void)
             ow_sim_step(&sim, 33u);
             if (sim.projectiles[idx].active && sim.projectiles[idx].bounces > 0) {
                 bounced = 1;
-                OW_ASSERT(fabsf(sim.projectiles[idx].vel[0] - 800.0f) < 1.0f);
+                /* 0x451624 applies 1.0 - dt*0.1 horizontal drag each tick, then 0x4A8D28 * 0.8f on bounce */
+                OW_ASSERT(sim.projectiles[idx].vel[0] > 760.0f &&
+                          sim.projectiles[idx].vel[0] < 800.0f);
                 OW_ASSERT(sim.projectiles[idx].vel[2] > 0.0f);
                 break;
             }
