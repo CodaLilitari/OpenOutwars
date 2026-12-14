@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Outwars Dropzone — OpenOutwars Lobby &amp; WebRTC Signalling</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="dz-shell">
+    <!-- Top Tactical Command Bar -->
+    <header class="dz-header">
+      <div class="dz-brand">
+        <img src="/static/logo.svg" alt="Outwars Dropzone" class="dz-logo" width="42" height="42">
+        <div class="dz-brand-text">
+          <h1>OUTWARS DROPZONE</h1>
+          <span class="dz-subtitle">OPEN-SOURCE LOBBY &amp; WEBRTC SIGNALLING // OPENOUTWARS</span>
+        </div>
+      </div>
+
+      <div class="dz-telemetry">
+        <div class="dz-stat">
+          <span class="dz-stat-label">PILOTS</span>
+          <span class="dz-stat-val" id="stat-pilots">0</span>
+        </div>
+        <div class="dz-stat">
+          <span class="dz-stat-label">TABLES</span>
+          <span class="dz-stat-val" id="stat-games">0</span>
+        </div>
+        <div class="dz-stat">
+          <span class="dz-stat-label">CUSTOM .MIS</span>
+          <span class="dz-stat-val" id="stat-missions">0</span>
+        </div>
+        <div class="dz-conn-pill" id="conn-pill" data-mode="connecting">CONNECTING</div>
+      </div>
+
+      <form class="dz-callsign-form" id="callsign-form">
+        <label for="callsign-input">CALLSIGN</label>
+        <input id="callsign-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" required>
+        <button type="submit" class="dz-btn dz-btn-sm">SET</button>
+      </form>
+    </header>
+
+    <!-- Main Three-Panel 1998 Zone-Style Staging Deck -->
+    <div class="dz-body">
+      <!-- Left Rail: Rooms, Roster, Custom Missions -->
+      <aside class="dz-sidebar">
+        <section class="dz-panel dz-rooms-panel">
+          <div class="dz-panel-bar">
+            <h2>STAGING ROOMS</h2>
+            <span class="dz-tag" id="guid-tag" title="Outwars Retail &amp; Trial Application GUID">GUID OK</span>
+          </div>
+          <ul class="dz-room-list" id="room-list"></ul>
+        </section>
+
+        <section class="dz-panel dz-roster-panel">
+          <div class="dz-panel-bar">
+            <h2>PILOTS IN BAY</h2>
+            <span class="dz-count" id="roster-count">0</span>
+          </div>
+          <ul class="dz-roster-list" id="roster-list"></ul>
+        </section>
+
+        <section class="dz-panel dz-missions-panel">
+          <div class="dz-panel-bar">
+            <h2>CUSTOM .MIS HANGAR</h2>
+            <button type="button" class="dz-btn dz-btn-xs dz-btn-accent" id="btn-open-upload">+ UPLOAD</button>
+          </div>
+          <ul class="dz-mission-list" id="mission-list"></ul>
+        </section>
+      </aside>
+
+      <!-- Center Deck: Active Game Tables + Live Room Chat -->
+      <main class="dz-deck">
+        <!-- Upper Deck: Game Tables -->
+        <section class="dz-panel dz-tables-panel">
+          <div class="dz-panel-bar dz-tables-bar">
+            <div class="dz-room-heading">
+              <h2 id="active-room-title">DROP BAY ALPHA</h2>
+              <span class="dz-room-topic" id="active-room-topic">Loading tactical sector...</span>
+            </div>
+            <div class="dz-table-actions">
+              <button type="button" class="dz-btn dz-btn-primary" id="btn-open-host">+ HOST GAME TABLE</button>
+              <button type="button" class="dz-btn" id="btn-refresh">REFRESH</button>
+            </div>
+          </div>
+
+          <div class="dz-filter-bar">
+            <label class="dz-filter-field">
+              <span>MODE</span>
+              <select id="filter-mode">
+                <option value="">All Modes</option>
+              </select>
+            </label>
+            <label class="dz-filter-field dz-filter-search">
+              <span>SEARCH</span>
+              <input id="filter-query" type="text" placeholder="Table name, host, or mission...">
+            </label>
+            <label class="dz-checkbox">
+              <input id="filter-open" type="checkbox">
+              <span>Open slots only</span>
+            </label>
+            <label class="dz-checkbox">
+              <input id="filter-all-rooms" type="checkbox">
+              <span>All rooms</span>
+            </label>
+          </div>
+
+          <div class="dz-tables-grid" id="tables-grid"></div>
+        </section>
+
+        <!-- Lower Deck: Live Room Chat -->
+        <section class="dz-panel dz-chat-panel">
+          <div class="dz-panel-bar">
+            <h2>BAY COMMS</h2>
+            <span class="dz-hint">Commands: <code>/me &lt;action&gt;</code> &middot; <code>/help</code> &middot; <code>/clear</code></span>
+          </div>
+          <div class="dz-chat-log" id="chat-log" role="log" aria-live="polite"></div>
+          <form class="dz-chat-form" id="chat-form">
+            <input id="chat-input" type="text" maxlength="512" autocomplete="off" placeholder="Transmit to room...">
+            <button type="submit" class="dz-btn dz-btn-accent">SEND</button>
+          </form>
+        </section>
+      </main>
+    </div>
+
+    <footer class="dz-footer">
+      <span>Outwars Dropzone &mdash; Open-source Zone-style lobby &amp; WebRTC SDP/ICE relay for OpenOutwars (Apache-2.0).</span>
+      <span>Phase 3 Desktop: <code>OW_NET=webrtc OW_NET_SIGNAL=&lt;table-signal-url&gt;</code></span>
+    </footer>
+  </div>
+
+  <!-- Host Game Table Modal -->
+  <div class="dz-modal-backdrop hidden" id="host-modal">
+    <div class="dz-modal" role="dialog" aria-modal="true" aria-labelledby="host-modal-title">
+      <div class="dz-panel-bar">
+        <h2 id="host-modal-title">HOST NEW GAME TABLE</h2>
+        <button type="button" class="dz-btn dz-btn-xs" data-close-modal="host-modal">X</button>
+      </div>
+      <form class="dz-modal-body" id="host-form">
+        <div class="dz-form-grid">
+          <label>
+            <span>Session Name *</span>
+            <input id="host-name" type="text" maxlength="63" required placeholder="Anubis Skirmish">
+          </label>
+          <label>
+            <span>Staging Room</span>
+            <select id="host-room"></select>
+          </label>
+          <label>
+            <span>Game Mode</span>
+            <select id="host-mode"></select>
+          </label>
+          <label>
+            <span>Mission (.MIS)</span>
+            <select id="host-mission"></select>
+          </label>
+          <label>
+            <span>Max Players (2–8)</span>
+            <input id="host-max-players" type="number" min="2" max="8" value="4" required>
+          </label>
+          <label>
+            <span>Password (optional)</span>
+            <input id="host-password" type="password" maxlength="63" placeholder="Leave blank for open">
+          </label>
+          <label>
+            <span>Signalling Mode</span>
+            <select id="host-signal-mode">
+              <option value="relay">Lobby Relay (NAT-friendly, no port forwarding)</option>
+              <option value="direct">Host Direct HTTP (LAN / forwarded port)</option>
+            </select>
+          </label>
+          <label id="host-direct-url-wrap" class="hidden">
+            <span>Host Direct Signal URL</span>
+            <input id="host-direct-url" type="text" placeholder="http://192.168.1.50:27916">
+          </label>
+          <label class="dz-span-2">
+            <span>ICE / STUN / TURN Servers (comma-separated, optional override)</span>
+            <input id="host-ice-servers" type="text" placeholder="stun:stun.l.google.com:19302">
+          </label>
+        </div>
+        <div class="dz-modal-actions">
+          <button type="button" class="dz-btn" data-close-modal="host-modal">CANCEL</button>
+          <button type="submit" class="dz-btn dz-btn-primary">OPEN TABLE</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Upload Custom .MIS Modal -->
+  <div class="dz-modal-backdrop hidden" id="upload-modal">
+    <div class="dz-modal" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+      <div class="dz-panel-bar">
+        <h2 id="upload-modal-title">UPLOAD CUSTOM .MIS MISSION</h2>
+        <button type="button" class="dz-btn dz-btn-xs" data-close-modal="upload-modal">X</button>
+      </div>
+      <form class="dz-modal-body" id="upload-form">
+        <p class="dz-note">
+          Fan-made missions only (original retail Outwars missions are rejected).
+          Server enforces exact <code>\x14Mission Builder v1.8</code> or <code>v1.9</code> header,
+          sanitized flat <code>.mis</code> filename, and <code>&lt;= 256 KB</code> size cap with SHA-256 receipt.
+        </p>
+        <div class="dz-form-grid">
+          <label class="dz-span-2">
+            <span>Select .MIS File</span>
+            <input id="upload-file" type="file" accept=".mis,.MIS" required>
+          </label>
+          <label class="dz-span-2">
+            <span>Target Filename (flat .mis)</span>
+            <input id="upload-name" type="text" maxlength="120" required placeholder="my_custom_arena.mis">
+          </label>
+        </div>
+        <div class="dz-upload-receipt hidden" id="upload-receipt"></div>
+        <div class="dz-modal-actions">
+          <button type="button" class="dz-btn" data-close-modal="upload-modal">CLOSE</button>
+          <button type="submit" class="dz-btn dz-btn-accent">VALIDATE &amp; UPLOAD</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="dz-toast hidden" id="toast" role="status"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

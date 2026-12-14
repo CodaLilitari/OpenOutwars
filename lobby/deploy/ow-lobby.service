@@ -1,0 +1,32 @@
+[Unit]
+Description=Outwars Dropzone (OpenOutwars Lobby & WebRTC Signalling Service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ow-lobby
+Group=ow-lobby
+StateDirectory=ow-lobby
+Environment=RUST_LOG=info
+Environment=OW_LOBBY_BIND=0.0.0.0
+Environment=OW_LOBBY_PORT=27920
+Environment=OW_LOBBY_DATA_DIR=/var/lib/ow-lobby
+Environment=OW_LOBBY_ICE_SERVERS=stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478
+Environment=OW_LOBBY_GAME_TTL_SECS=60
+Environment=OW_LOBBY_OFFER_TIMEOUT_MS=4500
+# Optional: set public URL when reverse-proxied behind HTTPS/nginx/Caddy
+# Environment=OW_LOBBY_PUBLIC_URL=https://dropzone.example.org
+# Environment=OW_LOBBY_WASM_URL=https://play.example.org/
+ExecStart=/usr/local/bin/ow-lobby
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ow-lobby
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
