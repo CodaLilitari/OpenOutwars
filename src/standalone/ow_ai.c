@@ -1,0 +1,1996 @@
+/* OpenOutwars Stage 2: Full Enemy/Squad AI, 36-Unit Stats, 13 Orders,
+ * 8 Formations, LOD-9 Materialization, DPC Special Volumes & Destructibles.
+ *
+ * Pure C11, deterministic (uses ow_sim_next_rand), zero OS dependencies,
+ * 32-bit WASM safe.
+ *
+ * Retail constants verified from src/hook/mission.c & outwars.exe:
+ *   - ow_unit_stats_init_by_type (0x452244, mission.c:23490-23543)
+ *   - uc_weapons (mission.c:3296-3413) & 0x529364 weapon table
+ *   - ow_formation_offset_local + tab6_527b80 / tab7_527bc8 (mission.c:18270-18330)
+ *   - ow_units_lod_materialize (LOD-9, 0x5A cooldown, mission.c:18681-18763)
+ *   - ow_squad_acquire_target (sig - max(1,oct/32) + 20 + 200, mission.c:18765-18831)
+ *   - ow_squad_abstract_move / ow_squad_abstract_combat (0x3E80, (rand&0xFF)+0xB4)
+ *   - ow_destructible_splash_loop (OIDs 0xFA0..0x1193, mission.c:20585-20609)
+ *   - DPC special volumes (0x1644..0x164F, 0x15E1, 0x1B63..0x1B6B, mission.c:22234-22460)
+ */
+
+#include "standalone/ow_ai.h"
+#include "standalone/ow_combat.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef OW_PI_F
+#define OW_PI_F 3.14159265358979323846f
+#endif
+
+/* Internal accessor declared extern in ow_raycast.c */
+extern uint32_t ow_ai_internal_get_destructibles(const ow_sim *sim,
+                                                 const ow_destructible_state **out_arr);
+
+/* ---------------------------------------------------------------------------
+ * Internal Runtime State (attached to sim->ai_ctx)
+ * --------------------------------------------------------------------------- */
+
+typedef struct ow_ai_unit_rt {
+    int32_t lod_cd_ticks;
+    int32_t scan_cd_ticks;
+    int32_t abstract_cd_ticks;
+    int32_t home_pos[3];
+    int32_t evade_sign;
+    uint32_t shots_fired;
+} ow_ai_unit_rt;
+
+typedef struct ow_ai_ctx {
+    ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
+    uint32_t              destructible_count;
+    ow_destructible_state destructibles[OW_AI_MAX_DESTRUCTIBLES];
+    uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
+    uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
+    uint64_t              door_touch_mask[OW_SIM_MAX_PLAYERS];
+    int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
+    uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
+} ow_ai_ctx;
+
+/* ---------------------------------------------------------------------------
+ * Math & Utility Helpers (strict C11, zero signed overflow UB)
+ * --------------------------------------------------------------------------- */
+
+static float ai_norm_deg(float d)
+{
+    while (d >= 180.0f) d -= 360.0f;
+    while (d < -180.0f) d += 360.0f;
+    return d;
+}
+
+static int32_t ai_oct_dist32(const int32_t a[3], const int32_t b[3])
+{
+    int64_t dx = (int64_t)a[0] - (int64_t)b[0];
+    int64_t dy = (int64_t)a[1] - (int64_t)b[1];
+    int64_t dz = (int64_t)a[2] - (int64_t)b[2];
+    int64_t ax = (dx < 0) ? -dx : dx;
+    int64_t ay = (dy < 0) ? -dy : dy;
+    int64_t az = (dz < 0) ? -dz : dz;
+    int64_t mn = (ax < ay) ? ax : ay;
+    int64_t mx = (ax < ay) ? ay : ax;
+    int64_t dist32 = (mx + (mn >> 1) + (az >> 2)) / 32;
+    if (dist32 < 1) dist32 = 1;
+    if (dist32 > 0x3FFFFFFF) dist32 = 0x3FFFFFFF;
+    return (int32_t)dist32;
+}
+
+static int32_t ai_manhattan3(const int32_t a[3], const int32_t b[3])
+{
+    int64_t dx = (int64_t)a[0] - (int64_t)b[0];
+    int64_t dy = (int64_t)a[1] - (int64_t)b[1];
+    int64_t dz = (int64_t)a[2] - (int64_t)b[2];
+    int64_t sum = ((dx < 0) ? -dx : dx) + ((dy < 0) ? -dy : dy) + ((dz < 0) ? -dz : dz);
+    if (sum > 0x7FFFFFFF) sum = 0x7FFFFFFF;
+    return (int32_t)sum;
+}
+
+static int32_t ai_lod_dist(const int32_t a[3], const int32_t b[3])
+{
+    int64_t dx = (int64_t)a[0] - (int64_t)b[0];
+    int64_t dy = (int64_t)a[1] - (int64_t)b[1];
+    int64_t dz = (int64_t)a[2] - (int64_t)b[2];
+    int64_t ax = (dx < 0) ? -dx : dx;
+    int64_t ay = (dy < 0) ? -dy : dy;
+    int64_t az = (dz < 0) ? -dz : dz;
+    int64_t sum = ax + ay + (az >> 2);
+    if (sum > 0x1FFFFFF) sum = 0x1FFFFFF;
+    return (int32_t)sum;
+}
+
+static float ai_dist_3d_f(const int32_t a[3], const int32_t b[3])
+{
+    float dx = (float)((int64_t)b[0] - (int64_t)a[0]);
+    float dy = (float)((int64_t)b[1] - (int64_t)a[1]);
+    float dz = (float)((int64_t)b[2] - (int64_t)a[2]);
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static float ai_dist_2d_f(const int32_t a[3], const int32_t b[3])
+{
+    float dx = (float)((int64_t)b[0] - (int64_t)a[0]);
+    float dy = (float)((int64_t)b[1] - (int64_t)a[1]);
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static int ai_is_fast_flyer_type(uint16_t type_id)
+{
+    return (type_id == 0x1394u || type_id == 0x0410u || type_id == 0x0424u ||
+            type_id == 0x13A4u || type_id == 0x04B0u || type_id == 0x0514u);
+}
+
+/* ---------------------------------------------------------------------------
+ * 1. Exact 36-Unit-Class Stats Table (0x452244 + uc_weapons)
+ * --------------------------------------------------------------------------- */
+
+static const ow_unit_class_spec k_unit_specs[OW_AI_UNIT_CLASS_COUNT] = {
+    /* Marines (0x0064..0x01C2) */
+    { 0x0064u, 0x14u, "infantry_m",            50,  2,  720, 150, 12000,  0,  1, OW_UCLASS_MARINE },
+    { 0x0096u, 0x15u, "infantry_f",            50,  2,  720, 150, 12000,  0,  1, OW_UCLASS_MARINE },
+    { 0x00C8u, 0x16u, "combat_m",              50,  3,  680, 220, 13000,  0,  4, OW_UCLASS_MARINE },
+    { 0x00FAu, 0x17u, "combat_f",              50,  3,  680, 220, 13000,  0,  4, OW_UCLASS_MARINE },
+    { 0x012Cu, 0x18u, "assault_m",             50,  3,  600, 260, 14000,  0,  3, OW_UCLASS_MARINE },
+    { 0x015Eu, 0x19u, "assault_f",             50,  3,  600, 260, 14000,  0,  3, OW_UCLASS_MARINE },
+    { 0x0190u, 0x1Au, "dreadnaut_m",           50,  4,  640, 300, 15000,  0, 17, OW_UCLASS_MARINE },
+    { 0x01C2u, 0x1Bu, "dreadnaut_f",           50,  4,  640, 300, 15000,  0, 17, OW_UCLASS_MARINE },
+
+    /* Hydran / Alien & Static Units (0x03E8..0x0514) */
+    { 0x03E8u, 0x00u, "master",                20,  2,  360, 150, 10000, -1, -1, 0u },
+    { 0x03FCu, 0x01u, "laborer",                8,  0,  440, 140, 10000, 20, -1, 0u },
+    { 0x0406u, 0x02u, "defender_mortar",       18,  1,  380, 180, 14000, 27, -1, 0u },
+    { 0x0410u, 0x0Cu, "flying_berzerker",      50,  4, 1100, 260, 16000, 26, -1, OW_UCLASS_FLYING },
+    { 0x0424u, 0x05u, "flying_assassin",       22,  1, 1200, 220, 16000, 21, -1, OW_UCLASS_FLYING },
+    { 0x042Eu, 0x03u, "walking_assassin",      35,  3,  520, 200, 13000, 31, 21, 0u },
+    { 0x0438u, 0x07u, "walking_baby_assassin", 30,  2,  560, 180, 12000, 21, -1, 0u },
+    { 0x0442u, 0x0Eu, "defender_missile",      18,  1,  380, 200, 15000, 26, -1, 0u },
+    { 0x044Cu, 0x0Au, "turret",                20,  3,    0, 240, 16000, 24, -1, OW_UCLASS_TURRET },
+    { 0x0456u, 0x0Fu, "defender_small",        15,  0,  440, 160, 11000, 22, -1, OW_UCLASS_MELEE },
+    { 0x0474u, 0x21u, "rail_car",             240, 10,  500, 400, 12000, -1, -1, OW_UCLASS_VEHICLE },
+    { 0x047Eu, 0x0Du, "walking_berzerker",     80,  5,  480, 280, 14000, 26, 30, 0u },
+    { 0x0488u, 0x04u, "walking_sml_berzerker", 60,  4,  500, 240, 13000, 24, 20, 0u },
+    { 0x0492u, 0x06u, "queen",                120,  4,  300, 450, 18000, 36, 22, OW_UCLASS_BOSS },
+    { 0x04A6u, 0x08u, "spawn",                  2,  0,  520,  80,  8000, -1, -1, OW_UCLASS_MELEE },
+    { 0x04B0u, 0x12u, "hydran_dropship",       70,  8, 1050, 380, 18000, 24, -1, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
+    { 0x04BAu, 0x07u, "walking_micro_assassin",25,  2,  580, 150, 11000, 22, 20, OW_UCLASS_MELEE },
+    { 0x04CEu, 0x09u, "hopper_fire_support",   18,  1,  540, 180, 13000, 30, -1, 0u },
+    { 0x04D8u, 0x13u, "hopper_infighting",     18,  1,  580, 160, 10000, 22, -1, OW_UCLASS_MELEE },
+    { 0x04E2u, 0x20u, "shredder",              18,  1,  620, 160, 10000, 22, -1, OW_UCLASS_MELEE },
+    { 0x04ECu, 0x1Cu, "royal_guard",          160,  5,  460, 350, 16000, 26, 24, OW_UCLASS_BOSS },
+    { 0x04F6u, 0x22u, "queen_jug",            180,  6,  260, 500, 18000, 36, 34, OW_UCLASS_BOSS },
+    { 0x0514u, 0x23u, "hydran_strikecraft",    40,  6, 1300, 320, 18000, 39, 39, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
+
+    /* CDF Vehicles & Heavy Support (0x1394..0x13C4) */
+    { 0x1394u, 0x10u, "dropship",              60,  9, 1100, 380, 18000, 27, -1, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
+    { 0x13A4u, 0x11u, "strikecraft",           50,  8, 1350, 340, 18000, 28,  0, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
+    { 0x13B0u, 0x1Eu, "truck",                 25,  2,  420, 260, 10000, -1, -1, OW_UCLASS_VEHICLE },
+    { 0x13BAu, 0x1Fu, "launcher",              35,  3,    0, 280, 18000, 33, -1, OW_UCLASS_TURRET | OW_UCLASS_VEHICLE },
+    { 0x13C4u, 0x1Du, "big_tank",             105,  8,  380, 360, 16000, 32,  1, OW_UCLASS_VEHICLE }
+};
+
+ow_unit_class_spec ow_unit_stats_get(uint16_t unit_type)
+{
+    uint32_t i;
+    ow_unit_class_spec fallback;
+
+    for (i = 0u; i < OW_AI_UNIT_CLASS_COUNT; i++) {
+        if (k_unit_specs[i].type_id == unit_type) {
+            return k_unit_specs[i];
+        }
+    }
+
+    memset(&fallback, 0, sizeof(fallback));
+    fallback.type_id          = unit_type;
+    fallback.class_code       = 0u;
+    fallback.name             = "unknown_unit";
+    fallback.max_hp           = 30;
+    fallback.armor            = 1;
+    fallback.move_speed       = 420;
+    fallback.radar_sig        = 150;
+    fallback.sight_range      = 12000;
+    fallback.primary_weapon   = 24;
+    fallback.secondary_weapon = -1;
+    fallback.flags            = 0u;
+    return fallback;
+}
+
+/* Exact retail enemy weapon fallback stats (0x529364) used when ow_weapon_get() is stubbed. */
+typedef struct ai_weap_fallback {
+    int32_t raw_dmg;
+    int32_t min_dmg;
+    int32_t cd_ticks;
+    int32_t range;
+    int32_t speed;
+} ai_weap_fallback;
+
+static ai_weap_fallback ai_get_weapon_params(int32_t weapon_id)
+{
+    static const ai_weap_fallback k_enemy_tbl[20] = {
+        /* 20 */ {  2,  1,  90, 12800, 4800 },
+        /* 21 */ {  2,  1,  30, 12800, 4800 },
+        /* 22 */ {  1,  1, 120,  9600, 1600 },
+        /* 23 */ {  7,  3, 180, 22400, 3200 },
+        /* 24 */ {  6,  3,  60, 19200, 3200 },
+        /* 25 */ { 12,  5, 240, 32000, 2880 },
+        /* 26 */ {  8,  3, 180, 32000, 3520 },
+        /* 27 */ { 10,  5,  90, 32000, 6400 },
+        /* 28 */ { 60, 45,  60, 48000, 6400 },
+        /* 29 */ {  2,  2,  90, 32000, 6080 },
+        /* 30 */ {  2,  2,  60,  7040, 9600 },
+        /* 31 */ { 10,  5, 120, 25600, 3200 },
+        /* 32 */ { 24, 16, 180, 16000,12800 },
+        /* 33 */ { 20,  9, 120, 25600, 8000 },
+        /* 34 */ {  2,  2, 120, 28800, 3200 },
+        /* 35 */ { 30, 20, 120, 51200, 9600 },
+        /* 36 */ {  6,  3,  45, 25600, 6400 },
+        /* 37 */ { 15,  6,  60, 25600, 4800 },
+        /* 38 */ { 12,  6, 120, 25600, 3200 },
+        /* 39 */ {  4,  2,  30, 19200, 6400 }
+    };
+    const ow_weapon_spec *ws = ow_weapon_get(weapon_id);
+    ai_weap_fallback out;
+
+    if (ws != NULL) {
+        out.raw_dmg  = (ws->raw_damage > 0) ? ws->raw_damage : 2;
+        out.min_dmg  = (ws->min_damage > 0) ? ws->min_damage : 1;
+        out.cd_ticks = (ws->cooldown_ticks > 0) ? ws->cooldown_ticks : 30;
+        out.range    = (ws->range > 0) ? ws->range : 12000;
+        out.speed    = (ws->speed > 0) ? ws->speed : 4800;
+        return out;
+    }
+
+    if (weapon_id >= 20 && weapon_id < 40) {
+        return k_enemy_tbl[weapon_id - 20];
+    }
+
+    /* Player weapons 0..19 fallback for allied AI marines */
+    switch (weapon_id) {
+    case 0:  out.raw_dmg =  3; out.min_dmg =  1; out.cd_ticks =  15; out.range = 11200; out.speed =  8000; break;
+    case 1:  out.raw_dmg =  2; out.min_dmg =  1; out.cd_ticks =   7; out.range =  8000; out.speed =  6400; break;
+    case 3:  out.raw_dmg = 16; out.min_dmg =  8; out.cd_ticks = 120; out.range = 22400; out.speed =  8000; break;
+    case 4:  out.raw_dmg =  2; out.min_dmg =  1; out.cd_ticks =  30; out.range =  5760; out.speed =  9600; break;
+    case 17: out.raw_dmg = 12; out.min_dmg = 12; out.cd_ticks =  60; out.range = 19200; out.speed = 12800; break;
+    default: out.raw_dmg =  4; out.min_dmg =  1; out.cd_ticks =  45; out.range = 12000; out.speed =  5600; break;
+    }
+    return out;
+}
+
+static int32_t ai_unit_primary_weapon(const ow_sim *sim, uint32_t ui, const ow_unit_class_spec *spec)
+{
+    uint16_t tid = spec->type_id;
+    if (tid == 0x0442u || tid == 0x0410u || tid == 0x047Eu || tid == 0x04ECu) {
+        int32_t ammo = (ui < sim->mission.unit_count) ? sim->mission.units[ui].ammunition_type : 0;
+        if (ammo == 1) return 23; /* 0x17 */
+        if (ammo == 2) return 25; /* 0x19 */
+        return 26;                /* 0x1A */
+    }
+    return spec->primary_weapon;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Exact 8-Formation Offset Evaluator (mission.c:18270-18330 + outwars.exe)
+ * --------------------------------------------------------------------------- */
+
+void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
+                            float leader_yaw_deg, float out_offset[3])
+{
+    /* Exact retail tables extracted from outwars.exe at 0x527B80 & 0x527BC8 */
+    static const int32_t k_tab6_star[9][2] = {
+        {  0,  0 }, { -2, -1 }, {  2, -1 },
+        {  0, -2 }, { -2, -3 }, {  2, -3 },
+        {  0, -4 }, { -2, -5 }, {  2, -5 }
+    };
+    static const int32_t k_tab7_cross[9][2] = {
+        {  0,  0 }, {  0, -1 }, { -1, -1 },
+        {  1, -1 }, {  0, -2 }, { -2, -1 },
+        {  2, -1 }, {  0, -3 }, { -3, -1 }
+    };
+    float spacing = (float)OW_AI_FORMATION_SPACING;
+    float lx = 0.0f, ly = 0.0f;
+    float yaw_r, fwd_x, fwd_y, right_x, right_y;
+    float rank_f = (float)member_idx;
+
+    if (out_offset == NULL) return;
+    if (member_idx == 0u) {
+        out_offset[0] = 0.0f;
+        out_offset[1] = 0.0f;
+        out_offset[2] = 0.0f;
+        return;
+    }
+
+    switch (formation) {
+    case OW_FORM_LINE_LEFT:
+        lx = -spacing * rank_f;
+        ly = 0.0f;
+        break;
+    case OW_FORM_LINE_RIGHT:
+        lx = spacing * rank_f;
+        ly = 0.0f;
+        break;
+    case OW_FORM_LINE_ASTERN:
+        lx = 0.0f;
+        ly = -spacing * rank_f;
+        break;
+    case OW_FORM_WEDGE_LEFT:
+        lx = -spacing * rank_f;
+        ly = -spacing * rank_f;
+        break;
+    case OW_FORM_WEDGE_RIGHT:
+        lx = spacing * rank_f;
+        ly = -spacing * rank_f;
+        break;
+    case OW_FORM_VEE: {
+        uint32_t k = (member_idx / 2u) + (member_idx & 1u);
+        float mag = spacing * (float)k;
+        lx = ((member_idx & 1u) != 0u) ? mag : -mag;
+        ly = -mag;
+        break;
+    }
+    case OW_FORM_STAR:
+        if (member_idx < 9u) {
+            lx = (float)k_tab6_star[member_idx][0] * spacing;
+            ly = (float)k_tab6_star[member_idx][1] * spacing;
+        } else {
+            uint32_t row = (member_idx / 3u) * 2u + ((member_idx % 3u) != 0u ? 1u : 0u);
+            uint32_t mod = member_idx % 3u;
+            lx = (mod == 1u ? -2.0f : (mod == 2u ? 2.0f : 0.0f)) * spacing;
+            ly = -(float)row * spacing;
+        }
+        break;
+    case OW_FORM_CROSS:
+        if (member_idx < 9u) {
+            lx = (float)k_tab7_cross[member_idx][0] * spacing;
+            ly = (float)k_tab7_cross[member_idx][1] * spacing;
+        } else {
+            uint32_t ring = (member_idx - 1u) / 3u + 1u;
+            uint32_t arm  = (member_idx - 1u) % 3u;
+            lx = (arm == 1u ? -(float)ring : (arm == 2u ? (float)ring : 0.0f)) * spacing;
+            ly = (arm == 0u ? -(float)ring : -1.0f) * spacing;
+        }
+        break;
+    default:
+        lx = 0.0f;
+        ly = -spacing * rank_f;
+        break;
+    }
+
+    /* Compass heading: yaw 0 = +Y North (fwd=(0,1), right=(1,0)), +90 = +X East */
+    yaw_r   = leader_yaw_deg * (OW_PI_F / 180.0f);
+    fwd_x   = sinf(yaw_r);
+    fwd_y   = cosf(yaw_r);
+    right_x = cosf(yaw_r);
+    right_y = -sinf(yaw_r);
+
+    out_offset[0] = lx * right_x + ly * fwd_x;
+    out_offset[1] = lx * right_y + ly * fwd_y;
+    out_offset[2] = 0.0f;
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. Lifecycle & Destructible Registry (OIDs 0xFA0..0x1193)
+ * --------------------------------------------------------------------------- */
+
+uint32_t ow_ai_internal_get_destructibles(const ow_sim *sim,
+                                          const ow_destructible_state **out_arr)
+{
+    const ow_ai_ctx *ctx;
+    if (out_arr != NULL) *out_arr = NULL;
+    if (sim == NULL || sim->ai_ctx == NULL) return 0u;
+    ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    if (out_arr != NULL) *out_arr = ctx->destructibles;
+    return ctx->destructible_count;
+}
+
+static int32_t ai_destructible_default_hp(uint16_t special_id)
+{
+    if (special_id == 0x0FA5u) return 200; /* reactor / engine core */
+    if (special_id == 0x0FA3u || special_id == 0x0FABu) return 100; /* tunnels */
+    return 80;
+}
+
+static void ai_register_destructibles(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    uint32_t i, j;
+
+    ctx->destructible_count = 0u;
+
+    /* 1. Register DPC switches with destructible OIDs 0xFA0..0x1193 */
+    if (sim->has_dpc) {
+        for (i = 0u; i < sim->dpc.switch_count && ctx->destructible_count < OW_AI_MAX_DESTRUCTIBLES; i++) {
+            const ow_dpc_switch *sw = &sim->dpc.switches[i];
+            ow_destructible_state *ds;
+            int found_pos = 0;
+
+            if (sw->special_id < OW_DESTRUCT_OID_MIN || sw->special_id > OW_DESTRUCT_OID_MAX) {
+                continue;
+            }
+            ds = &ctx->destructibles[ctx->destructible_count++];
+            memset(ds, 0, sizeof(*ds));
+            ds->special_id = sw->special_id;
+            ds->instance   = sw->instance;
+            ds->max_hp     = ai_destructible_default_hp(sw->special_id);
+            ds->hp         = sw->destroyed ? 0 : ds->max_hp;
+            ds->radius     = 512;
+            ds->destroyed  = sw->destroyed ? 1 : 0;
+
+            /* Locate matching object or volume origin if present */
+            for (j = 0u; j < sim->mission.object_count; j++) {
+                if ((uint16_t)sim->mission.objects[j].type_id == sw->special_id) {
+                    ds->pos[0] = sim->mission.objects[j].world_pos[0];
+                    ds->pos[1] = sim->mission.objects[j].world_pos[1];
+                    ds->pos[2] = sim->mission.objects[j].world_pos[2];
+                    found_pos = 1;
+                    break;
+                }
+            }
+            if (!found_pos) {
+                for (j = 0u; j < sim->dpc.volume_count; j++) {
+                    if (sim->dpc.volumes[j].special_id == sw->special_id &&
+                        sim->dpc.volumes[j].instance == sw->instance) {
+                        ds->pos[0] = sim->dpc.volumes[j].origin[0];
+                        ds->pos[1] = sim->dpc.volumes[j].origin[1];
+                        ds->pos[2] = sim->dpc.volumes[j].origin[2];
+                        found_pos = 1;
+                        break;
+                    }
+                }
+            }
+            if (!found_pos && sim->dpc.has_bounds) {
+                ds->pos[0] = (int32_t)((sim->dpc.bounds_min[0] + sim->dpc.bounds_max[0]) * 0.5f);
+                ds->pos[1] = (int32_t)((sim->dpc.bounds_min[1] + sim->dpc.bounds_max[1]) * 0.5f);
+                ds->pos[2] = (int32_t)((sim->dpc.bounds_min[2] + sim->dpc.bounds_max[2]) * 0.5f);
+            }
+        }
+    }
+
+    /* 2. Also register mission objects with destructible OIDs not already covered */
+    for (i = 0u; i < sim->mission.object_count && ctx->destructible_count < OW_AI_MAX_DESTRUCTIBLES; i++) {
+        uint16_t oid = (uint16_t)sim->mission.objects[i].type_id;
+        int already = 0;
+        ow_destructible_state *ds;
+
+        if (oid < OW_DESTRUCT_OID_MIN || oid > OW_DESTRUCT_OID_MAX) {
+            continue;
+        }
+        for (j = 0u; j < ctx->destructible_count; j++) {
+            if (ctx->destructibles[j].special_id == oid) {
+                already = 1;
+                break;
+            }
+        }
+        if (already) continue;
+
+        ds = &ctx->destructibles[ctx->destructible_count++];
+        memset(ds, 0, sizeof(*ds));
+        ds->special_id = oid;
+        ds->instance   = 0u;
+        ds->max_hp     = ai_destructible_default_hp(oid);
+        ds->hp         = ds->max_hp;
+        ds->pos[0]     = sim->mission.objects[i].world_pos[0];
+        ds->pos[1]     = sim->mission.objects[i].world_pos[1];
+        ds->pos[2]     = sim->mission.objects[i].world_pos[2];
+        ds->radius     = 512;
+        ds->destroyed  = 0;
+    }
+}
+
+int ow_ai_init(ow_sim *sim)
+{
+    ow_ai_ctx *ctx;
+    if (sim == NULL) return -1;
+    if (sim->ai_ctx != NULL) {
+        free(sim->ai_ctx);
+        sim->ai_ctx = NULL;
+    }
+    ctx = (ow_ai_ctx *)calloc(1u, sizeof(ow_ai_ctx));
+    if (ctx == NULL) return -1;
+    sim->ai_ctx = ctx;
+    return 0;
+}
+
+void ow_ai_shutdown(ow_sim *sim)
+{
+    if (sim == NULL) return;
+    free(sim->ai_ctx);
+    sim->ai_ctx = NULL;
+}
+
+void ow_ai_reset(ow_sim *sim)
+{
+    ow_ai_ctx *ctx;
+    uint32_t i;
+
+    if (sim == NULL) return;
+    if (sim->ai_ctx == NULL) {
+        if (ow_ai_init(sim) != 0) return;
+    }
+    ctx = (ow_ai_ctx *)sim->ai_ctx;
+    memset(ctx, 0, sizeof(*ctx));
+
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        ow_sim_unit *u = &sim->units[i];
+        ow_unit_class_spec spec = ow_unit_stats_get((uint16_t)u->type_id);
+        uint32_t sq = (u->squad_size > 0u) ? (uint32_t)u->squad_size : 1u;
+
+        u->class_code       = spec.class_code;
+        u->armor            = spec.armor;
+        u->radar_sig        = spec.radar_sig;
+        u->lod_materialized = 0;
+        u->target_unit      = -1;
+        u->target_player    = -1;
+        u->ai_state         = 0;
+        u->fire_cd_ticks    = 15 + (int32_t)(ow_sim_next_rand(sim) & 0x1Fu);
+
+        if (!u->is_player && (int32_t)i != sim->player.unit_index) {
+            u->max_hp = spec.max_hp * (int32_t)sq;
+            if (u->max_hp < 1) u->max_hp = 1;
+            if ((u->flags & 0x08u) != 0u) {
+                u->hp = u->max_hp / 3;
+                if (u->hp < 1) u->hp = 1;
+            } else {
+                u->hp = u->max_hp;
+            }
+        }
+
+        ctx->units[i].lod_cd_ticks      = 0;
+        ctx->units[i].scan_cd_ticks     = (int32_t)(ow_sim_next_rand(sim) & 0x1Fu);
+        ctx->units[i].abstract_cd_ticks = 0;
+        ctx->units[i].home_pos[0]       = u->pos[0];
+        ctx->units[i].home_pos[1]       = u->pos[1];
+        ctx->units[i].home_pos[2]       = u->pos[2];
+        ctx->units[i].evade_sign        = ((i & 1u) != 0u) ? 1 : -1;
+        ctx->units[i].shots_fired       = 0u;
+    }
+
+    ai_register_destructibles(sim, ctx);
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. Player Damage Bridge & DPC Special Volumes Evaluator
+ * --------------------------------------------------------------------------- */
+
+static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
+                                      int32_t raw_dmg, int32_t min_dmg,
+                                      float dir_x, float dir_y, float dir_z)
+{
+    int dealt;
+
+    if (sim == NULL || raw_dmg <= 0) return;
+
+#if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
+    if (player_slot == sim->local_player_slot) {
+        ow_sim_sync_local_player_to_slot(sim);
+    }
+#endif
+    dealt = ow_combat_apply_player_hit(sim, player_slot, raw_dmg, min_dmg,
+                                       -1, dir_x, dir_y, dir_z);
+#if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
+    (void)dealt;
+    if (player_slot == sim->local_player_slot) {
+        ow_sim_sync_slot_to_local_player(sim);
+    }
+#else
+    /* Fallback when Stage 2 Combat is stubbed: exact retail armor absorption
+     * (mission.c:7991-8247: armor_loss = (raw+3)/5; eff = max(min, raw - armor)). */
+    if (dealt == 0) {
+        int32_t *hp_ptr = NULL;
+        int32_t *ar_ptr = NULL;
+        int32_t armor_loss, eff;
+        ow_sim_audio_event aev;
+
+        if (player_slot == sim->local_player_slot) {
+            hp_ptr = &sim->player.hp;
+            ar_ptr = &sim->player.armor;
+        } else if (player_slot >= 0 && (uint32_t)player_slot < OW_SIM_MAX_PLAYERS &&
+                   sim->players[player_slot].active) {
+            hp_ptr = &sim->players[player_slot].hp;
+            ar_ptr = &sim->players[player_slot].armor;
+        }
+        if (hp_ptr == NULL || *hp_ptr <= 0) return;
+
+        armor_loss = (raw_dmg + 3) / 5;
+        eff = raw_dmg - *ar_ptr;
+        if (eff < min_dmg) eff = min_dmg;
+        if (eff < 0) eff = 0;
+
+        *ar_ptr -= armor_loss;
+        if (*ar_ptr < 0) *ar_ptr = 0;
+        *hp_ptr -= eff;
+        if (*hp_ptr < 0) *hp_ptr = 0;
+
+        if (player_slot == sim->local_player_slot) {
+            if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
+                sim->units[sim->player.unit_index].hp = sim->player.hp;
+                if (sim->player.hp <= 0) {
+                    sim->units[sim->player.unit_index].alive = 0;
+                }
+            }
+            if (sim->player.hp <= 0 && !sim->mission.multiplayer &&
+                sim->mission_result == OW_MISSION_RUNNING) {
+                sim->mission_result = OW_MISSION_FAILED;
+            }
+            ow_sim_sync_local_player_to_slot(sim);
+        } else {
+            if (*hp_ptr <= 0) sim->players[player_slot].alive = 0;
+        }
+
+        if (eff > 0) {
+            memset(&aev, 0, sizeof(aev));
+            aev.kind        = OW_SFX_EVT_HURT;
+            aev.sfx_id      = -1;
+            aev.param       = eff;
+            aev.vol_pct     = 100;
+            aev.source_slot = player_slot;
+            ow_sim_push_audio_event(sim, &aev);
+        }
+    }
+#endif
+}
+
+static void ai_toggle_door_switch(ow_sim *sim, uint16_t special_id, uint16_t instance,
+                                  const int32_t pos[3])
+{
+    uint32_t si;
+    int toggled = 0;
+
+    if (!sim->has_dpc) return;
+    for (si = 0u; si < sim->dpc.switch_count; si++) {
+        ow_dpc_switch *sw = &sim->dpc.switches[si];
+        if (sw->destroyed || sw->child_count <= 1u) continue;
+        if (sw->special_id == special_id && (instance == 0u || sw->instance == instance)) {
+            sw->state = (uint8_t)((sw->state + 1u) % sw->child_count);
+            toggled = 1;
+        }
+    }
+    if (toggled) {
+        ow_sim_audio_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind        = OW_SFX_EVT_UI;
+        ev.sfx_id      = 0x5A;
+        ev.param       = (int32_t)special_id;
+        ev.positional  = 1;
+        ev.pos[0]      = pos[0];
+        ev.pos[1]      = pos[1];
+        ev.pos[2]      = pos[2];
+        ev.vol_pct     = 100;
+        ev.source_slot = -1;
+        ow_sim_push_audio_event(sim, &ev);
+    }
+}
+
+int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
+{
+    ow_ai_ctx *ctx;
+    int32_t *pos;
+    float *vel;
+    ow_player_combat_ext *combat;
+    uint32_t actions = 0u;
+    int32_t hp = 0;
+    int32_t dt_ticks;
+    float dt_s;
+    uint32_t vi;
+    int active_vol = 0;
+    int in_water_or_acid = 0;
+    uint64_t cur_door_mask = 0u;
+
+    if (sim == NULL || !sim->loaded || !sim->has_dpc) {
+        return 0;
+    }
+    if (player_slot < 0 || (uint32_t)player_slot >= OW_SIM_MAX_PLAYERS) {
+        return 0;
+    }
+    if (sim->ai_ctx == NULL) {
+        if (ow_ai_init(sim) != 0) return 0;
+    }
+    ctx = (ow_ai_ctx *)sim->ai_ctx;
+
+    if (player_slot == sim->local_player_slot) {
+        pos     = sim->player.pos;
+        vel     = sim->player.vel;
+        combat  = &sim->player.combat;
+        hp      = sim->player.hp;
+        actions = sim->prev_actions | sim->input.actions;
+    } else {
+        ow_sim_remote_player *rp = &sim->players[player_slot];
+        if (!rp->active || !rp->alive) return 0;
+        pos     = rp->pos;
+        vel     = rp->vel;
+        combat  = &rp->combat;
+        hp      = rp->hp;
+        actions = rp->last_input.actions;
+    }
+    if (hp <= 0) {
+        combat->in_hazard_volume = 0;
+        return 0;
+    }
+
+    if (dt_ms == 0u) dt_ms = OW_SIM_DEFAULT_DT_MS;
+    dt_ticks = (int32_t)((dt_ms * 60u + 500u) / 1000u);
+    if (dt_ticks < 1) dt_ticks = 1;
+    dt_s = (float)dt_ms * 0.001f;
+
+    for (vi = 0u; vi < sim->dpc.volume_count && vi < OW_DPC_MAX_VOLUMES; vi++) {
+        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+        uint16_t sid = vol->special_id;
+
+        if (!ow_dpc_volume_contains(vol, pos)) {
+            continue;
+        }
+
+        if (active_vol == 0) {
+            active_vol = (int)sid;
+        }
+
+        switch (sid) {
+        case OW_VOL_WATER: /* 0x1644 */
+            in_water_or_acid = 1;
+            ctx->in_water_ticks[player_slot]++;
+            vel[0] *= 0.88f;
+            vel[1] *= 0.88f;
+            vel[2] *= 0.85f;
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_ACID: /* 0x1648 */
+            in_water_or_acid = 1;
+            ctx->in_water_ticks[player_slot]++;
+            vel[0] *= 0.88f;
+            vel[1] *= 0.88f;
+            vel[2] *= 0.85f;
+            /* Retail mission.c:22249: rand15() < 0x800 (1/16 per tick) deals 1 dmg */
+            if ((ow_sim_next_rand(sim) & 0x7FFFu) < 0x800u) {
+                ai_apply_damage_to_player(sim, player_slot, 1, 1, 0.0f, 0.0f, 1.0f);
+            }
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_FOG: /* 0x1645 */
+            ctx->saved_fog_state[player_slot] = 1;
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_LAVA: /* 0x1647 */ {
+            int32_t raw_d = (dt_ticks / 2) + 1;
+            int32_t min_d = (dt_ticks / 4) + 1;
+            ai_apply_damage_to_player(sim, player_slot, raw_d, min_d, 0.0f, 0.0f, 1.0f);
+            active_vol = (int)sid;
+            break;
+        }
+
+        case OW_VOL_CURRENT_0: /* 0x1649 */
+            vel[2] -= (float)(0x10 * dt_ticks);
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_CURRENT_1: /* 0x164A */
+            vel[2] -= (float)(0x20 * dt_ticks);
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_CURRENT_2: /* 0x164B */
+            vel[2] -= (float)(0x30 * dt_ticks);
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_UPDRAFT: /* 0x164C */
+            if (combat->glider_active || vel[2] < 400.0f) {
+                vel[2] += 240.0f * dt_s;
+                if (vel[2] > 640.0f) vel[2] = 640.0f;
+            }
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_AREA_TRIG_0: /* 0x164E one-shot */
+            if (!ctx->area_trig0_fired[player_slot]) {
+                int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
+                             ? sim->player.unit_index : 0;
+                ctx->area_trig0_fired[player_slot] = 1u;
+                ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)vol->instance);
+            }
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_AREA_TRIG_1: /* 0x164F one-shot */
+            if (!ctx->area_trig1_fired[player_slot]) {
+                int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
+                             ? sim->player.unit_index : 0;
+                ctx->area_trig1_fired[player_slot] = 1u;
+                ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)vol->instance);
+            }
+            active_vol = (int)sid;
+            break;
+
+        case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg */
+            ai_apply_damage_to_player(sim, player_slot, 500, 500, 0.0f, 0.0f, 1.0f);
+            active_vol = (int)sid;
+            break;
+
+        case OW_SW_DOOR_A: /* 0x1B63 */
+        case OW_SW_DOOR_B: /* 0x1B68 */
+        case OW_SW_DOOR_D: /* 0x1B6B */ {
+            uint64_t bit = UINT64_C(1) << vi;
+            cur_door_mask |= bit;
+            if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
+                ai_toggle_door_switch(sim, sid, vol->instance, pos);
+            }
+            active_vol = (int)sid;
+            break;
+        }
+
+        case OW_SW_DOOR_C: /* 0x1B69: interactive switch/door */ {
+            uint64_t bit = UINT64_C(1) << vi;
+            if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u) {
+                cur_door_mask |= bit;
+                if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
+                    ai_toggle_door_switch(sim, sid, vol->instance, pos);
+                }
+            }
+            active_vol = (int)sid;
+            break;
+        }
+
+        case OW_VOL_CTF_BASE_0:
+        case OW_VOL_CTF_BASE_1:
+        case OW_VOL_RUGBY_GOAL_0:
+        case OW_VOL_RUGBY_GOAL_1:
+            active_vol = (int)sid;
+            break;
+
+        default:
+            break;
+        }
+    }
+
+    if (!in_water_or_acid) {
+        ctx->in_water_ticks[player_slot] = 0u;
+    }
+    ctx->door_touch_mask[player_slot] = cur_door_mask;
+    combat->in_hazard_volume = active_vol;
+
+    if (player_slot == sim->local_player_slot) {
+        ow_sim_sync_local_player_to_slot(sim);
+    }
+    return active_vol;
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. Destructible Splash Damage Loop (mission.c:20585-20609)
+ * --------------------------------------------------------------------------- */
+
+void ow_ai_destructible_splash(ow_sim *sim, float x, float y, float z,
+                               float radius, int32_t raw_dmg)
+{
+    ow_ai_ctx *ctx;
+    uint32_t i;
+
+    if (sim == NULL || !sim->loaded || raw_dmg <= 0 || !(radius >= 0.0f)) {
+        return;
+    }
+    if (sim->ai_ctx == NULL) {
+        if (ow_ai_init(sim) != 0) return;
+        ai_register_destructibles(sim, (ow_ai_ctx *)sim->ai_ctx);
+    }
+    ctx = (ow_ai_ctx *)sim->ai_ctx;
+
+    for (i = 0u; i < ctx->destructible_count && i < OW_AI_MAX_DESTRUCTIBLES; i++) {
+        ow_destructible_state *ds = &ctx->destructibles[i];
+        float dx, dy, dz, m;
+
+        if (ds->destroyed || ds->hp <= 0) {
+            continue;
+        }
+        dx = fabsf((float)ds->pos[0] - x);
+        dy = fabsf((float)ds->pos[1] - y);
+        dz = fabsf((float)ds->pos[2] - z);
+        m = (dy >= dz) ? dy : dz;
+        if (dx >= m) m = dx;
+
+        if (m - (float)ds->radius <= radius) {
+            ds->hp -= raw_dmg;
+            if (ds->hp <= 0) {
+                ow_sim_fx_event fx;
+                ow_sim_audio_event aev;
+
+                ds->hp        = 0;
+                ds->destroyed = 1;
+                ow_sim_damage_destructible(sim, ds->special_id, raw_dmg, 1);
+
+                memset(&fx, 0, sizeof(fx));
+                fx.kind    = OW_FX_EVT_DESTRUCT_COLLAPSE;
+                fx.pos[0]  = ds->pos[0];
+                fx.pos[1]  = ds->pos[1];
+                fx.pos[2]  = ds->pos[2];
+                fx.radius  = (float)ds->radius;
+                fx.ttl_ms  = 900u;
+                fx.rgba[0] = 255u; fx.rgba[1] = 160u; fx.rgba[2] = 64u; fx.rgba[3] = 255u;
+                ow_sim_push_fx_event(sim, &fx);
+
+                memset(&aev, 0, sizeof(aev));
+                aev.kind        = OW_SFX_EVT_EXPLOSION;
+                aev.sfx_id      = 0x4F;
+                aev.param       = ds->radius;
+                aev.positional  = 1;
+                aev.pos[0]      = ds->pos[0];
+                aev.pos[1]      = ds->pos[1];
+                aev.pos[2]      = ds->pos[2];
+                aev.vol_pct     = 100;
+                aev.source_slot = -1;
+                ow_sim_push_audio_event(sim, &aev);
+            } else {
+                ow_sim_damage_destructible(sim, ds->special_id, raw_dmg, 0);
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 6. LOD-9 Materialization, Target Scoring, Orders 0..12 & Combat
+ * --------------------------------------------------------------------------- */
+
+static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
+{
+    static const int32_t k_suit_sig[5] = { 100, 200, 400, 300, 400 };
+    const ow_player_combat_ext *c;
+    int32_t sig;
+
+    if (player_slot == sim->local_player_slot) {
+        c = &sim->player.combat;
+        if (sim->player.cloak_ms > 0 && c->fire_sig_ticks <= 0) {
+            return 0;
+        }
+    } else if (player_slot >= 0 && (uint32_t)player_slot < OW_SIM_MAX_PLAYERS) {
+        c = &sim->players[player_slot].combat;
+    } else {
+        return 0;
+    }
+
+    if (c->cloak_ticks > 0 && c->fire_sig_ticks <= 0) {
+        return 0;
+    }
+    if (c->radar_sig > 0) {
+        sig = c->radar_sig;
+    } else {
+        int sc = c->suit_class;
+        if (sc < 0 || sc > 4) sc = 1;
+        sig = k_suit_sig[sc];
+        if (c->fire_sig_ticks > 0) {
+            sig += OW_COMBAT_FIRE_SIG_BONUS;
+        }
+    }
+    if (c->sensor_shield_ticks > 0) {
+        sig /= 2;
+    }
+    return sig;
+}
+
+static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
+{
+    int32_t focus_pts[OW_SIM_MAX_PLAYERS][3];
+    uint32_t focus_cnt = 0u;
+    int32_t scores[OW_MIS_MAX_UNITS];
+    uint8_t selected[OW_MIS_MAX_UNITS];
+    uint32_t top9[OW_AI_MAX_LOD_SQUADS];
+    uint32_t top_cnt = 0u;
+    uint32_t i, j, k;
+
+    /* Gather active player focus points */
+    focus_pts[focus_cnt][0] = sim->player.pos[0];
+    focus_pts[focus_cnt][1] = sim->player.pos[1];
+    focus_pts[focus_cnt][2] = sim->player.pos[2];
+    focus_cnt++;
+    for (i = 0u; i < OW_SIM_MAX_PLAYERS && focus_cnt < OW_SIM_MAX_PLAYERS; i++) {
+        if ((int32_t)i == sim->local_player_slot) continue;
+        if (sim->players[i].active && sim->players[i].alive) {
+            focus_pts[focus_cnt][0] = sim->players[i].pos[0];
+            focus_pts[focus_cnt][1] = sim->players[i].pos[1];
+            focus_pts[focus_cnt][2] = sim->players[i].pos[2];
+            focus_cnt++;
+        }
+    }
+
+    memset(selected, 0, sizeof(selected));
+
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        const ow_sim_unit *u = &sim->units[i];
+        int32_t cd = ctx->units[i].lod_cd_ticks - dt_ticks;
+        int32_t best;
+
+        if (cd < 0) cd = 0;
+        ctx->units[i].lod_cd_ticks = cd;
+
+        if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
+            scores[i] = 0x2000000;
+            continue;
+        }
+
+        best = ai_lod_dist(u->pos, focus_pts[0]);
+        for (j = 1u; j < focus_cnt; j++) {
+            int32_t d = ai_lod_dist(u->pos, focus_pts[j]);
+            if (d < best) best = d;
+        }
+
+        if (cd > 0) {
+            if (u->lod_materialized) {
+                best >>= 2;
+            } else {
+                best <<= 2;
+                if (best > 0x1FFFFFF) best = 0x1FFFFFF;
+            }
+        }
+        scores[i] = best;
+    }
+
+    /* Select up to OW_AI_MAX_LOD_SQUADS (9) closest active non-player squads */
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        const ow_sim_unit *u = &sim->units[i];
+        if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
+            continue;
+        }
+        if (top_cnt < OW_AI_MAX_LOD_SQUADS) {
+            top9[top_cnt++] = i;
+        } else {
+            uint32_t worst = 0u;
+            for (k = 1u; k < OW_AI_MAX_LOD_SQUADS; k++) {
+                if (scores[top9[k]] > scores[top9[worst]]) {
+                    worst = k;
+                }
+            }
+            if (scores[i] < scores[top9[worst]]) {
+                top9[worst] = i;
+            }
+        }
+    }
+
+    for (k = 0u; k < top_cnt; k++) {
+        selected[top9[k]] = 1u;
+    }
+
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        ow_sim_unit *u = &sim->units[i];
+        int want = (selected[i] != 0u) ? 1 : 0;
+        if (u->lod_materialized != want) {
+            u->lod_materialized        = want;
+            ctx->units[i].lod_cd_ticks = 0x5A; /* 90 ticks (1.5s) exact retail hysteresis */
+        }
+    }
+}
+
+static void ai_acquire_target(ow_sim *sim, uint32_t ui)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    const ow_mis_unit *mu = &sim->mission.units[ui];
+    const ow_mis_unit_order *ord = NULL;
+    uint8_t cmd = 255u;
+    int32_t best_score = 0;
+    int32_t best_unit = -1;
+    int32_t best_player = -1;
+    uint32_t j;
+
+    if (u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count) {
+        ord = &mu->orders[u->active_order];
+        cmd = ord->command;
+    }
+
+    /* Neutral units do not acquire targets */
+    if (u->side == 2) {
+        u->target_unit   = -1;
+        u->target_player = -1;
+        return;
+    }
+
+    /* 1. Evaluate opposing AI units */
+    for (j = 0u; j < sim->unit_count && j < OW_MIS_MAX_UNITS; j++) {
+        const ow_sim_unit *cand = &sim->units[j];
+        int32_t dist32, score;
+
+        if (j == ui || !cand->active || !cand->alive) continue;
+        if (cand->is_player || (int32_t)j == sim->player.unit_index) continue;
+        if (cand->side == u->side || cand->side == 2) continue;
+
+        dist32 = ai_oct_dist32(u->pos, cand->pos);
+        score = cand->radar_sig - dist32;
+        if (u->target_unit == (int32_t)j) {
+            score += OW_AI_TARGET_HYSTERESIS;
+        }
+        if (ord != NULL && cmd == OW_ORD_ATTACK && ord->target == 0u &&
+            ord->params[0] == (int32_t)j) {
+            score += OW_AI_ORDER3_BONUS;
+        }
+
+        if (score > best_score) {
+            best_score  = score;
+            best_unit   = (int32_t)j;
+            best_player = -1;
+        }
+    }
+
+    /* 2. Evaluate active players (side 0 -> hostile to side 1 enemies) */
+    if (u->side == 1) {
+        for (j = 0u; j < OW_SIM_MAX_PLAYERS; j++) {
+            int32_t ppos[3];
+            int32_t psig, dist32, score;
+            int alive = 0;
+
+            if ((int32_t)j == sim->local_player_slot) {
+                if (sim->player.hp > 0) {
+                    alive = 1;
+                    ppos[0] = sim->player.pos[0];
+                    ppos[1] = sim->player.pos[1];
+                    ppos[2] = sim->player.pos[2];
+                }
+            } else if (sim->players[j].active && sim->players[j].alive && sim->players[j].hp > 0) {
+                alive = 1;
+                ppos[0] = sim->players[j].pos[0];
+                ppos[1] = sim->players[j].pos[1];
+                ppos[2] = sim->players[j].pos[2];
+            }
+            if (!alive) continue;
+
+            psig = ai_player_effective_sig(sim, (int)j);
+            if (psig <= 0) continue;
+
+            dist32 = ai_oct_dist32(u->pos, ppos);
+            score = psig - dist32;
+            if (u->target_player == (int32_t)j) {
+                score += OW_AI_TARGET_HYSTERESIS;
+            }
+            if (ord != NULL && cmd == OW_ORD_ATTACK && ord->target == 0u &&
+                sim->player.unit_index >= 0 &&
+                ord->params[0] == sim->player.unit_index &&
+                (int32_t)j == sim->local_player_slot) {
+                score += OW_AI_ORDER3_BONUS;
+            }
+
+            if (score > best_score) {
+                best_score  = score;
+                best_unit   = -1;
+                best_player = (int32_t)j;
+            }
+        }
+    }
+
+    u->target_unit   = best_unit;
+    u->target_player = best_player;
+}
+
+static int ai_get_target_pos(const ow_sim *sim, const ow_sim_unit *u, int32_t out_pos[3])
+{
+    if (u->target_unit >= 0 && (uint32_t)u->target_unit < sim->unit_count) {
+        const ow_sim_unit *tu = &sim->units[u->target_unit];
+        if (tu->active && tu->alive) {
+            out_pos[0] = tu->pos[0];
+            out_pos[1] = tu->pos[1];
+            out_pos[2] = tu->pos[2];
+            return 1;
+        }
+    }
+    if (u->target_player >= 0 && (uint32_t)u->target_player < OW_SIM_MAX_PLAYERS) {
+        if (u->target_player == sim->local_player_slot) {
+            if (sim->player.hp > 0) {
+                out_pos[0] = sim->player.pos[0];
+                out_pos[1] = sim->player.pos[1];
+                out_pos[2] = sim->player.pos[2];
+                return 1;
+            }
+        } else if (sim->players[u->target_player].active &&
+                   sim->players[u->target_player].alive &&
+                   sim->players[u->target_player].hp > 0) {
+            out_pos[0] = sim->players[u->target_player].pos[0];
+            out_pos[1] = sim->players[u->target_player].pos[1];
+            out_pos[2] = sim->players[u->target_player].pos[2];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ai_snap_unit_terrain(const ow_sim *sim, ow_sim_unit *u, int is_flying)
+{
+    int32_t surf_z = 0;
+    int16_t surf_n[3] = { 0, 0, 4096 };
+    int have_ground = 0;
+
+    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
+        have_ground = ow_dpc_query_heightfield_surface_z(&sim->dpc, u->pos[0], u->pos[1],
+                                                         u->pos[2], &surf_z, surf_n);
+    }
+    if (!have_ground && sim->ramps.loaded) {
+        have_ground = ow_ramps_ground_at(&sim->ramps, u->pos[0], u->pos[1], u->pos[2], &surf_z);
+    }
+    if (have_ground) {
+        if (is_flying) {
+            if (u->pos[2] < surf_z + 192) {
+                u->pos[2] = surf_z + 192;
+            }
+        } else {
+            u->pos[2] = surf_z + 96;
+        }
+    }
+}
+
+static void ai_move_unit_toward(const ow_sim *sim, ow_sim_unit *u,
+                                const int32_t dst[3], float speed_u_s,
+                                float dt_s, int is_flying)
+{
+    float dx = (float)((int64_t)dst[0] - (int64_t)u->pos[0]);
+    float dy = (float)((int64_t)dst[1] - (int64_t)u->pos[1]);
+    float dz = is_flying ? (float)((int64_t)dst[2] - (int64_t)u->pos[2]) : 0.0f;
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    float max_step = speed_u_s * dt_s;
+    float vx, vy, vz;
+    int axis;
+    float vel[3];
+
+    if (speed_u_s <= 0.0f || !(dist > 1.0f)) {
+        return;
+    }
+    if (max_step > dist) {
+        max_step = dist;
+    }
+
+    vx = (dx / dist) * max_step;
+    vy = (dy / dist) * max_step;
+    vz = (dz / dist) * max_step;
+    vel[0] = vx;
+    vel[1] = vy;
+    vel[2] = vz;
+
+    for (axis = 0; axis < 3; axis++) {
+        float delta = vel[axis] + u->pos_frac[axis];
+        int32_t step = (int32_t)truncf(delta);
+        u->pos[axis]     += step;
+        u->pos_frac[axis] = delta - (float)step;
+    }
+
+    if (fabsf(dx) > 0.5f || fabsf(dy) > 0.5f) {
+        u->yaw_deg = ai_norm_deg(atan2f(dx, dy) * (180.0f / OW_PI_F));
+    }
+
+    ai_snap_unit_terrain(sim, u, is_flying);
+}
+
+static void ai_abstract_move(const ow_sim *sim, ow_sim_unit *u,
+                             const int32_t dst[3], int32_t dt_ticks)
+{
+    int64_t dx = (int64_t)dst[0] - (int64_t)u->pos[0];
+    int64_t dy = (int64_t)dst[1] - (int64_t)u->pos[1];
+    int64_t dz = (int64_t)dst[2] - (int64_t)u->pos[2];
+    int64_t ax = (dx < 0) ? -dx : dx;
+    int64_t ay = (dy < 0) ? -dy : dy;
+    int64_t az = (dz < 0) ? -dz : dz;
+    int64_t mn = (ax < ay) ? ax : ay;
+    int64_t mx = (ax < ay) ? ay : ax;
+    int64_t dist = (mn / 2) + mx + (az / 4);
+    int64_t step;
+    int is_flying = ai_is_fast_flyer_type((uint16_t)u->type_id);
+
+    if (dist < 1) return;
+
+    /* Exact mission.c:18522-18527 step formula */
+    if (is_flying) {
+        step = (int64_t)dt_ticks << 7;
+    } else {
+        step = ((int64_t)dt_ticks << 5) / 2;
+    }
+    if (step > dist) step = dist;
+
+    u->pos[0] += (int32_t)((dx * step) / dist);
+    u->pos[1] += (int32_t)((dy * step) / dist);
+    u->pos[2] += (int32_t)((dz * step) / dist);
+    if (ax > 0 || ay > 0) {
+        u->yaw_deg = ai_norm_deg(atan2f((float)dx, (float)dy) * (180.0f / OW_PI_F));
+    }
+    if (!is_flying) {
+        ai_snap_unit_terrain(sim, u, 0);
+    }
+}
+
+static void ai_abstract_combat(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    ow_sim_unit *tu;
+    int32_t mdist;
+    uint32_t m, sq;
+
+    if (u->unarmed || ctx->units[ui].abstract_cd_ticks > 0) return;
+    if (u->target_unit < 0 || (uint32_t)u->target_unit >= sim->unit_count) return;
+
+    tu = &sim->units[u->target_unit];
+    if (!tu->active || !tu->alive) {
+        u->target_unit = -1;
+        return;
+    }
+    /* Retail mission.c:18487: abstract combat only when at least one squad is unmaterialized */
+    if (tu->lod_materialized && u->lod_materialized) {
+        return;
+    }
+
+    mdist = ai_manhattan3(u->pos, tu->pos);
+    if (mdist > OW_AI_ABSTRACT_COMBAT_DIST) {
+        return;
+    }
+
+    sq = (u->squad_size > 0u) ? (uint32_t)u->squad_size : 1u;
+    for (m = 0u; m < sq; m++) {
+        if ((ow_sim_next_rand(sim) & 7u) == 0u) {
+            int32_t dmg = (int32_t)(ow_sim_next_rand(sim) % 5u) + 1;
+            ow_sim_damage_unit(sim, (uint32_t)u->target_unit, dmg);
+            ctx->units[ui].shots_fired++;
+            if (!tu->alive) {
+                u->target_unit = -1;
+                break;
+            }
+        }
+    }
+
+    /* Exact retail cooldown: (rand & 0xFF) + 0xB4 (180..435 ticks) */
+    ctx->units[ui].abstract_cd_ticks = (int32_t)(ow_sim_next_rand(sim) & 0xFFu) + 0xB4;
+}
+
+static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
+                             const ow_unit_class_spec *spec,
+                             const int32_t aim_pos[3],
+                             int target_unit, int target_player,
+                             int require_los)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    int32_t weap_id;
+    ai_weap_fallback wp;
+    int32_t from_eye[3], to_eye[3];
+    float dx, dy, dz, dist;
+    float vel[3];
+    int proj_idx;
+    ow_sim_audio_event aev;
+    ow_sim_fx_event fx;
+
+    if (u->unarmed || u->fire_cd_ticks > 0) return;
+
+    weap_id = ai_unit_primary_weapon(sim, ui, spec);
+    if (weap_id < 0) return;
+
+    wp = ai_get_weapon_params(weap_id);
+
+    from_eye[0] = u->pos[0];
+    from_eye[1] = u->pos[1];
+    from_eye[2] = u->pos[2] + 96;
+    to_eye[0]   = aim_pos[0];
+    to_eye[1]   = aim_pos[1];
+    to_eye[2]   = aim_pos[2] + 64;
+
+    dx = (float)((int64_t)to_eye[0] - (int64_t)from_eye[0]);
+    dy = (float)((int64_t)to_eye[1] - (int64_t)from_eye[1]);
+    dz = (float)((int64_t)to_eye[2] - (int64_t)from_eye[2]);
+    dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!(dist > 1.0f)) return;
+
+    if (dist > (float)spec->sight_range && dist > (float)wp.range) {
+        return;
+    }
+
+    if (require_los && !ow_ai_has_los(sim, from_eye, to_eye)) {
+        return;
+    }
+
+    /* Face target */
+    u->yaw_deg = ai_norm_deg(atan2f(dx, dy) * (180.0f / OW_PI_F));
+
+    vel[0] = (dx / dist) * (float)wp.speed;
+    vel[1] = (dy / dist) * (float)wp.speed;
+    vel[2] = (dz / dist) * (float)wp.speed;
+
+    /* Spawn projectile through Stage 2 Combat when available */
+    proj_idx = ow_combat_spawn_projectile(sim, weap_id, (int)ui, -1,
+                                          from_eye, vel, target_unit, target_player);
+    u->fire_cd_ticks = wp.cd_ticks;
+    ctx->units[ui].shots_fired++;
+
+    memset(&aev, 0, sizeof(aev));
+    aev.kind        = OW_SFX_EVT_WEAPON;
+    aev.sfx_id      = -1;
+    aev.param       = weap_id;
+    aev.positional  = 1;
+    aev.pos[0]      = from_eye[0];
+    aev.pos[1]      = from_eye[1];
+    aev.pos[2]      = from_eye[2];
+    aev.vol_pct     = 85;
+    aev.source_slot = -1;
+    ow_sim_push_audio_event(sim, &aev);
+
+    memset(&fx, 0, sizeof(fx));
+    fx.kind       = OW_FX_EVT_MUZZLE_FLASH;
+    fx.pos[0]     = from_eye[0];
+    fx.pos[1]     = from_eye[1];
+    fx.pos[2]     = from_eye[2];
+    fx.end_pos[0] = to_eye[0];
+    fx.end_pos[1] = to_eye[1];
+    fx.end_pos[2] = to_eye[2];
+    fx.radius     = 32.0f;
+    fx.ttl_ms     = 100u;
+    fx.weapon_id  = weap_id;
+    fx.rgba[0]    = 255u; fx.rgba[1] = 210u; fx.rgba[2] = 96u; fx.rgba[3] = 255u;
+    ow_sim_push_fx_event(sim, &fx);
+
+#if !defined(OW_STAGE2_HAVE_COMBAT) || !OW_STAGE2_HAVE_COMBAT
+    /* Fallback hit resolution ONLY when Stage 2 Combat is stubbed */
+    if (proj_idx < 0) {
+        /* Distance-scaled hit accuracy so close-range LOS fire hits reliably */
+        uint32_t roll = ow_sim_next_rand(sim) % 100u;
+        uint32_t hit_chance = (dist < 2400.0f) ? 75u : ((dist < 6400.0f) ? 45u : 25u);
+        if (roll < hit_chance) {
+            if (target_unit >= 0 && (uint32_t)target_unit < sim->unit_count) {
+                ow_sim_unit *tu = &sim->units[target_unit];
+                if (tu->active && tu->alive) {
+                    int32_t eff = wp.raw_dmg - tu->armor;
+                    if (eff < wp.min_dmg) eff = wp.min_dmg;
+                    if (eff < 1) eff = 1;
+                    ow_sim_damage_unit(sim, (uint32_t)target_unit, eff);
+                }
+            } else if (target_player >= 0 && (uint32_t)target_player < OW_SIM_MAX_PLAYERS) {
+                ai_apply_damage_to_player(sim, target_player, wp.raw_dmg, wp.min_dmg,
+                                          dx / dist, dy / dist, dz / dist);
+            }
+        }
+    }
+#else
+    (void)proj_idx;
+#endif
+}
+
+/* Resolve waypoint destination for target == 2 (single nav) or target == 3 (route) */
+static int ai_resolve_order_nav(const ow_sim *sim, ow_sim_unit *u,
+                                const ow_mis_unit_order *ord,
+                                int32_t out_dst[3], int32_t *out_acc)
+{
+    int32_t nav_idx = -1;
+
+    if (ord == NULL) return 0;
+    if (ord->target == 2u) {
+        nav_idx = ord->params[1];
+    } else if (ord->target == 3u) {
+        int32_t rlen = ord->params[0];
+        if (rlen > 8) rlen = 8;
+        if (rlen > 0) {
+            if (u->route_step < 0 || u->route_step >= rlen) {
+                u->route_step = 0;
+            }
+            nav_idx = ord->params[1 + u->route_step];
+        }
+    } else if (ord->target == 4u) {
+        nav_idx = ord->params[0];
+    }
+
+    if (nav_idx >= 0 && (uint32_t)nav_idx < sim->mission.nav_count) {
+        const ow_mis_nav_point *np = &sim->mission.nav_points[nav_idx];
+        int32_t acc = (np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
+        if (acc < 320) acc = 320;
+        out_dst[0] = np->world_pos[0];
+        out_dst[1] = np->world_pos[1];
+        out_dst[2] = np->world_pos[2];
+        if (out_acc != NULL) *out_acc = acc;
+        return 1;
+    }
+    return 0;
+}
+
+static int ai_resolve_order_unit_pos(const ow_sim *sim, const ow_mis_unit_order *ord,
+                                     int32_t out_pos[3], float *out_yaw)
+{
+    int32_t tidx;
+    if (ord == NULL || ord->target != 0u) return 0;
+    tidx = ord->params[0];
+    if (sim->player.unit_index >= 0 && tidx == sim->player.unit_index) {
+        if (sim->player.hp <= 0) return 0;
+        out_pos[0] = sim->player.pos[0];
+        out_pos[1] = sim->player.pos[1];
+        out_pos[2] = sim->player.pos[2];
+        if (out_yaw != NULL) *out_yaw = sim->player.yaw_deg;
+        return 1;
+    }
+    if (tidx >= 0 && (uint32_t)tidx < sim->unit_count) {
+        const ow_sim_unit *tu = &sim->units[tidx];
+        if (tu->active && tu->alive) {
+            out_pos[0] = tu->pos[0];
+            out_pos[1] = tu->pos[1];
+            out_pos[2] = tu->pos[2];
+            if (out_yaw != NULL) *out_yaw = tu->yaw_deg;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ai_advance_waypoint_if_arrived(ow_sim_unit *u, const ow_mis_unit_order *ord,
+                                           const int32_t dst[3], int32_t acc, int is_flying)
+{
+    float dist = is_flying ? ai_dist_3d_f(u->pos, dst) : ai_dist_2d_f(u->pos, dst);
+    if (dist <= (float)acc && ord != NULL && ord->target == 3u) {
+        int32_t rlen = ord->params[0];
+        if (rlen > 8) rlen = 8;
+        if (rlen > 0) {
+            u->route_step = (u->route_step + 1) % rlen;
+        }
+    }
+}
+
+/* Step a single active alive non-player unit through all 13 orders */
+static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
+                         int32_t dt_ticks, float dt_s)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    const ow_mis_unit *mu = &sim->mission.units[ui];
+    const ow_mis_unit_order *ord = NULL;
+    ow_unit_class_spec spec = ow_unit_stats_get((uint16_t)u->type_id);
+    int is_flying = ((spec.flags & OW_UCLASS_FLYING) != 0u);
+    int is_turret = ((spec.flags & OW_UCLASS_TURRET) != 0u);
+    uint8_t cmd = OW_ORD_HOLD;
+    int32_t tgt_pos[3] = { 0, 0, 0 };
+    int have_target = 0;
+
+    /* Tick cooldowns */
+    if (u->fire_cd_ticks > 0) {
+        u->fire_cd_ticks -= dt_ticks;
+        if (u->fire_cd_ticks < 0) u->fire_cd_ticks = 0;
+    }
+    if (ctx->units[ui].abstract_cd_ticks > 0) {
+        ctx->units[ui].abstract_cd_ticks -= dt_ticks;
+        if (ctx->units[ui].abstract_cd_ticks < 0) ctx->units[ui].abstract_cd_ticks = 0;
+    }
+    u->anim_time_s += dt_s;
+
+    if (u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count) {
+        ord = &mu->orders[u->active_order];
+        cmd = ord->command;
+    } else if (u->side == 0 && (spec.flags & OW_UCLASS_MARINE) != 0u) {
+        /* Friendly wingman with no explicit order escorts player in formation */
+        cmd = OW_ORD_ESCORT;
+    } else {
+        cmd = OW_ORD_HOLD;
+    }
+
+    /* Order 7: Exit Db (immediate deactivation) */
+    if (cmd == OW_ORD_EXIT_DB) {
+        u->active           = 0;
+        u->lod_materialized = 0;
+        u->ai_state         = OW_ORD_EXIT_DB;
+        return;
+    }
+
+    /* Order 6: Freeze (completely immobile & silent) */
+    if (cmd == OW_ORD_FREEZE) {
+        u->ai_state = OW_ORD_FREEZE;
+        return;
+    }
+
+    /* Periodic target acquisition (exact retail cadence (rand & 0x1F) + 0x69) */
+    if (ctx->units[ui].scan_cd_ticks <= 0) {
+        ai_acquire_target(sim, ui);
+        ctx->units[ui].scan_cd_ticks = (int32_t)(ow_sim_next_rand(sim) & 0x1Fu) + 0x69;
+    } else {
+        ctx->units[ui].scan_cd_ticks -= dt_ticks;
+    }
+
+    have_target = ai_get_target_pos(sim, u, tgt_pos);
+    u->ai_state = (int32_t)cmd;
+
+    /* Unmaterialized distant squad path (abstract movement & abstract combat) */
+    if (!u->lod_materialized) {
+        int32_t dst[3], acc = 320;
+        float dummy_yaw = 0.0f;
+
+        switch (cmd) {
+        case OW_ORD_PATROL_EVADE:
+            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                ai_abstract_move(sim, u, dst, dt_ticks);
+                ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+            }
+            break;
+
+        case OW_ORD_PATROL_DEFEND:
+            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                ai_abstract_move(sim, u, dst, dt_ticks);
+                ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+            }
+            if (have_target) ai_abstract_combat(sim, ctx, ui);
+            break;
+
+        case OW_ORD_SEARCH_DESTROY:
+            if (!have_target) {
+                if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                    ai_abstract_move(sim, u, dst, dt_ticks);
+                    ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                }
+            } else {
+                ai_abstract_combat(sim, ctx, ui);
+            }
+            break;
+
+        case OW_ORD_ATTACK:
+            if (!is_turret) {
+                if (ai_resolve_order_unit_pos(sim, ord, dst, &dummy_yaw)) {
+                    ai_abstract_move(sim, u, dst, dt_ticks);
+                } else if (ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                    ai_abstract_move(sim, u, dst, dt_ticks);
+                    ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                } else if (have_target) {
+                    ai_abstract_move(sim, u, tgt_pos, dt_ticks);
+                }
+            }
+            if (have_target) ai_abstract_combat(sim, ctx, ui);
+            break;
+
+        case OW_ORD_DEFEND:
+        case OW_ORD_HOLD:
+        case OW_ORD_FIRE_ON:
+            if (have_target) ai_abstract_combat(sim, ctx, ui);
+            break;
+
+        case OW_ORD_ESCORT: {
+            int32_t epos[3];
+            float eyaw = 0.0f;
+            int has_esc = ai_resolve_order_unit_pos(sim, ord, epos, &eyaw);
+            if (!has_esc && u->side == 0 && sim->player.hp > 0) {
+                epos[0] = sim->player.pos[0];
+                epos[1] = sim->player.pos[1];
+                epos[2] = sim->player.pos[2];
+                eyaw    = sim->player.yaw_deg;
+                has_esc = 1;
+            }
+            if (has_esc && !is_turret) {
+                float off[3];
+                ow_ai_formation_offset(u->formation, (ui % 4u) + 1u, eyaw, off);
+                dst[0] = epos[0] + (int32_t)off[0];
+                dst[1] = epos[1] + (int32_t)off[1];
+                dst[2] = epos[2];
+                ai_abstract_move(sim, u, dst, dt_ticks);
+            }
+            if (have_target) ai_abstract_combat(sim, ctx, ui);
+            break;
+        }
+
+        case OW_ORD_HUNT:
+            if (!is_turret && have_target) {
+                ai_abstract_move(sim, u, tgt_pos, dt_ticks);
+            }
+            if (have_target) ai_abstract_combat(sim, ctx, ui);
+            break;
+
+        case OW_ORD_HIDE_BEHIND:
+            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                ai_abstract_move(sim, u, dst, dt_ticks);
+            }
+            break;
+
+        case OW_ORD_FLEE:
+            if (!is_turret && have_target) {
+                float dx = (float)((int64_t)u->pos[0] - (int64_t)tgt_pos[0]);
+                float dy = (float)((int64_t)u->pos[1] - (int64_t)tgt_pos[1]);
+                float len = sqrtf(dx * dx + dy * dy);
+                if (len < 1.0f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
+                dst[0] = u->pos[0] + (int32_t)((dx / len) * 2048.0f);
+                dst[1] = u->pos[1] + (int32_t)((dy / len) * 2048.0f);
+                dst[2] = u->pos[2];
+                ai_abstract_move(sim, u, dst, dt_ticks);
+            }
+            break;
+
+        default:
+            break;
+        }
+        return;
+    }
+
+    /* Materialized (LOD-9) full tactical AI: movement, formations, LOS, firing */
+    {
+        float spd = (float)spec.move_speed;
+        int32_t dst[3], acc = 320;
+        float eyaw = 0.0f;
+
+        switch (cmd) {
+        case OW_ORD_PATROL_EVADE:
+            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                if (have_target && ai_dist_2d_f(u->pos, tgt_pos) < 1600.0f) {
+                    /* Evade slightly perpendicular to threat while advancing */
+                    float dx = (float)((int64_t)dst[0] - (int64_t)u->pos[0]);
+                    float dy = (float)((int64_t)dst[1] - (int64_t)u->pos[1]);
+                    float dlen = sqrtf(dx * dx + dy * dy);
+                    if (dlen > 1.0f) {
+                        float s = (float)ctx->units[ui].evade_sign * 320.0f;
+                        dst[0] += (int32_t)((-dy / dlen) * s);
+                        dst[1] += (int32_t)((dx / dlen) * s);
+                    }
+                }
+                ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+            }
+            break;
+
+        case OW_ORD_PATROL_DEFEND:
+            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+            }
+            if (have_target) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+
+        case OW_ORD_SEARCH_DESTROY:
+            if (have_target) {
+                if (!is_turret && ai_dist_2d_f(u->pos, tgt_pos) > 960.0f) {
+                    ai_move_unit_toward(sim, u, tgt_pos, spd, dt_s, is_flying);
+                }
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            } else if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+            }
+            break;
+
+        case OW_ORD_ATTACK:
+            if (!is_turret) {
+                int have_dst = 0;
+                int is_nav_dst = 0;
+                if (ai_resolve_order_unit_pos(sim, ord, dst, &eyaw)) {
+                    have_dst = 1;
+                } else if (have_target) {
+                    dst[0] = tgt_pos[0]; dst[1] = tgt_pos[1]; dst[2] = tgt_pos[2];
+                    have_dst = 1;
+                } else if (ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                    have_dst   = 1;
+                    is_nav_dst = 1;
+                }
+                if (have_dst) {
+                    if (is_nav_dst) {
+                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                        ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                    } else if (ai_dist_2d_f(u->pos, dst) > 640.0f) {
+                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                    }
+                }
+            }
+            if (have_target) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+
+        case OW_ORD_DEFEND: {
+            int32_t anchor[3];
+            if (ai_resolve_order_unit_pos(sim, ord, anchor, &eyaw)) {
+                /* Defend target unit */
+            } else if (ai_resolve_order_nav(sim, u, ord, anchor, &acc)) {
+                /* Defend nav point */
+            } else {
+                anchor[0] = ctx->units[ui].home_pos[0];
+                anchor[1] = ctx->units[ui].home_pos[1];
+                anchor[2] = ctx->units[ui].home_pos[2];
+            }
+            if (!is_turret) {
+                if (ai_dist_2d_f(u->pos, anchor) > 1280.0f) {
+                    ai_move_unit_toward(sim, u, anchor, spd, dt_s, is_flying);
+                } else if (have_target && ai_dist_2d_f(anchor, tgt_pos) <= 2400.0f &&
+                           ai_dist_2d_f(u->pos, tgt_pos) > 768.0f) {
+                    ai_move_unit_toward(sim, u, tgt_pos, spd * 0.75f, dt_s, is_flying);
+                }
+            }
+            if (have_target) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+        }
+
+        case OW_ORD_HOLD:
+            if (have_target) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+
+        case OW_ORD_HIDE_BEHIND: {
+            int32_t cover[3];
+            int has_cover = ai_resolve_order_nav(sim, u, ord, cover, &acc);
+            if (!has_cover) {
+                has_cover = ai_resolve_order_unit_pos(sim, ord, cover, &eyaw);
+            }
+            if (has_cover && !is_turret) {
+                if (have_target) {
+                    float dx = (float)((int64_t)cover[0] - (int64_t)tgt_pos[0]);
+                    float dy = (float)((int64_t)cover[1] - (int64_t)tgt_pos[1]);
+                    float len = sqrtf(dx * dx + dy * dy);
+                    if (len > 1.0f) {
+                        cover[0] += (int32_t)((dx / len) * 512.0f);
+                        cover[1] += (int32_t)((dy / len) * 512.0f);
+                    }
+                }
+                if (ai_dist_2d_f(u->pos, cover) > 128.0f) {
+                    ai_move_unit_toward(sim, u, cover, spd, dt_s, is_flying);
+                }
+            }
+            if (have_target && ai_dist_2d_f(u->pos, tgt_pos) < 2048.0f) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+        }
+
+        case OW_ORD_ESCORT: {
+            int32_t epos[3];
+            int has_esc = ai_resolve_order_unit_pos(sim, ord, epos, &eyaw);
+            if (!has_esc && u->side == 0 && sim->player.hp > 0) {
+                epos[0] = sim->player.pos[0];
+                epos[1] = sim->player.pos[1];
+                epos[2] = sim->player.pos[2];
+                eyaw    = sim->player.yaw_deg;
+                has_esc = 1;
+            }
+            if (has_esc && !is_turret) {
+                float off[3];
+                uint32_t wing_rank = (ui % 4u) + 1u;
+                ow_ai_formation_offset(u->formation, wing_rank, eyaw, off);
+                dst[0] = epos[0] + (int32_t)off[0];
+                dst[1] = epos[1] + (int32_t)off[1];
+                dst[2] = epos[2];
+                if (ai_dist_2d_f(u->pos, dst) > 160.0f) {
+                    ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                } else {
+                    u->yaw_deg = eyaw;
+                }
+            }
+            if (have_target) {
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+        }
+
+        case OW_ORD_FIRE_ON: {
+            int32_t fire_dst[3];
+            int have_fire = 0;
+            int fu = -1, fp = -1;
+
+            if (ai_resolve_order_unit_pos(sim, ord, fire_dst, &eyaw)) {
+                have_fire = 1;
+                if (ord != NULL && ord->params[0] == sim->player.unit_index) {
+                    fp = sim->local_player_slot;
+                } else if (ord != NULL) {
+                    fu = ord->params[0];
+                }
+            } else if (ai_resolve_order_nav(sim, u, ord, fire_dst, &acc)) {
+                have_fire = 1;
+            } else if (have_target) {
+                fire_dst[0] = tgt_pos[0]; fire_dst[1] = tgt_pos[1]; fire_dst[2] = tgt_pos[2];
+                have_fire = 1;
+                fu = u->target_unit;
+                fp = u->target_player;
+            }
+            if (have_fire) {
+                /* Suppressive fire on nav does not require entity hit, still checks LOS */
+                ai_fire_at_point(sim, ctx, ui, &spec, fire_dst, fu, fp, 1);
+            }
+            break;
+        }
+
+        case OW_ORD_HUNT:
+            if (!have_target && u->side == 1 && sim->player.hp > 0 &&
+                ai_player_effective_sig(sim, sim->local_player_slot) > 0) {
+                /* Active hunt pursues player even beyond passive radar threshold */
+                tgt_pos[0] = sim->player.pos[0];
+                tgt_pos[1] = sim->player.pos[1];
+                tgt_pos[2] = sim->player.pos[2];
+                u->target_player = sim->local_player_slot;
+                have_target = 1;
+            }
+            if (have_target) {
+                if (!is_turret && ai_dist_2d_f(u->pos, tgt_pos) > 768.0f) {
+                    ai_move_unit_toward(sim, u, tgt_pos, spd, dt_s, is_flying);
+                }
+                ai_fire_at_point(sim, ctx, ui, &spec, tgt_pos,
+                                 u->target_unit, u->target_player, 1);
+            }
+            break;
+
+        case OW_ORD_FLEE:
+            if (!is_turret) {
+                if (ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+                    ai_move_unit_toward(sim, u, dst, spd * 1.15f, dt_s, is_flying);
+                    ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
+                } else if (have_target) {
+                    float dx = (float)((int64_t)u->pos[0] - (int64_t)tgt_pos[0]);
+                    float dy = (float)((int64_t)u->pos[1] - (int64_t)tgt_pos[1]);
+                    float len = sqrtf(dx * dx + dy * dy);
+                    if (len < 1.0f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
+                    dst[0] = u->pos[0] + (int32_t)((dx / len) * 2048.0f);
+                    dst[1] = u->pos[1] + (int32_t)((dy / len) * 2048.0f);
+                    dst[2] = u->pos[2];
+                    ai_move_unit_toward(sim, u, dst, spd * 1.15f, dt_s, is_flying);
+                }
+            }
+            break;
+
+        default:
+            break;
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 7. Main Per-Tick Entrypoint: ow_ai_step
+ * --------------------------------------------------------------------------- */
+
+int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
+{
+    ow_ai_ctx *ctx;
+    int32_t dt_ticks;
+    float dt_s;
+    uint32_t i;
+
+    if (sim == NULL || !sim->loaded) {
+        return 0;
+    }
+    if (sim->ai_ctx == NULL) {
+        if (ow_ai_init(sim) != 0) return 0;
+        ow_ai_reset(sim);
+    }
+    ctx = (ow_ai_ctx *)sim->ai_ctx;
+
+    if (dt_ms == 0u) dt_ms = OW_SIM_DEFAULT_DT_MS;
+    if (dt_ms > 200u) dt_ms = 200u;
+    dt_ticks = (int32_t)((dt_ms * 60u + 500u) / 1000u);
+    if (dt_ticks < 1) dt_ticks = 1;
+    dt_s = (float)dt_ms * 0.001f;
+
+    /* 1. Keep destructibles mirrored with any external switch destruction */
+    if (sim->has_dpc) {
+        uint32_t si;
+        for (i = 0u; i < ctx->destructible_count && i < OW_AI_MAX_DESTRUCTIBLES; i++) {
+            ow_destructible_state *ds = &ctx->destructibles[i];
+            if (ds->destroyed) continue;
+            for (si = 0u; si < sim->dpc.switch_count; si++) {
+                if (sim->dpc.switches[si].special_id == ds->special_id &&
+                    sim->dpc.switches[si].instance == ds->instance &&
+                    sim->dpc.switches[si].destroyed) {
+                    ds->destroyed = 1;
+                    ds->hp        = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* 2. Evaluate DPC special volumes (hazards, currents, updrafts, switches, triggers) */
+    if (sim->has_dpc && sim->dpc.volume_count > 0u) {
+        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+            if ((int32_t)i == sim->local_player_slot) {
+                if (sim->player.hp > 0) {
+                    (void)ow_ai_check_player_volumes(sim, (int)i, dt_ms);
+                }
+            } else if (sim->players[i].active && sim->players[i].alive) {
+                (void)ow_ai_check_player_volumes(sim, (int)i, dt_ms);
+            }
+        }
+    }
+
+    /* 3. LOD-9 squad materialization */
+    ai_step_lod9(sim, ctx, dt_ticks);
+
+    /* 4. Step every active alive non-player squad */
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        ow_sim_unit *u = &sim->units[i];
+        if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) {
+            continue;
+        }
+        ai_step_unit(sim, ctx, i, dt_ticks, dt_s);
+    }
+
+    return 1;
+}
