@@ -41,7 +41,16 @@ int ow_lobby_http_request(const char *url, const char *method,
                           const uint8_t *req_body, size_t req_len,
                           uint32_t timeout_ms, size_t max_resp_bytes,
                           uint32_t *out_status, uint8_t **out_body, size_t *out_len);
+int ow_lobby_http_request_socket(const char *url, const char *method,
+                                 const char *extra_header_name, const char *extra_header_val,
+                                 const uint8_t *req_body, size_t req_len,
+                                 uint32_t timeout_ms, size_t max_resp_bytes,
+                                 uint32_t *out_status, uint8_t **out_body, size_t *out_len);
 int ow_lobby_list_rooms_json(const char *lobby_url, char *out_buf, size_t out_cap);
+int ow_lobby_download_mission_verified(const char *lobby_url, const char *mission_name,
+                                       const char *expected_sha256_opt,
+                                       const char *dest_dir,
+                                       char *out_saved_path, size_t out_cap);
 
 #if defined(__EMSCRIPTEN__)
 
@@ -59,10 +68,31 @@ int ow_lobby_http_request(const char *url, const char *method,
     return OW_NET_ERR_UNSUPPORTED;
 }
 
+int ow_lobby_http_request_socket(const char *url, const char *method,
+                                 const char *extra_header_name, const char *extra_header_val,
+                                 const uint8_t *req_body, size_t req_len,
+                                 uint32_t timeout_ms, size_t max_resp_bytes,
+                                 uint32_t *out_status, uint8_t **out_body, size_t *out_len)
+{
+    return ow_lobby_http_request(url, method, extra_header_name, extra_header_val,
+                                 req_body, req_len, timeout_ms, max_resp_bytes,
+                                 out_status, out_body, out_len);
+}
+
 int ow_lobby_list_rooms_json(const char *lobby_url, char *out_buf, size_t out_cap)
 {
     (void)lobby_url;
     if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_lobby_download_mission_verified(const char *lobby_url, const char *mission_name,
+                                       const char *expected_sha256_opt,
+                                       const char *dest_dir,
+                                       char *out_saved_path, size_t out_cap)
+{
+    (void)lobby_url; (void)mission_name; (void)expected_sha256_opt; (void)dest_dir;
+    if (out_saved_path != NULL && out_cap > 0u) out_saved_path[0] = '\0';
     return OW_NET_ERR_UNSUPPORTED;
 }
 
@@ -115,6 +145,10 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
 }
 
 #else /* Native Linux / macOS / Windows */
+
+#include "net/ow_net_http.h"
+#include "renderer/ow_sha256.h"
+#include "standalone/ow_formats.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -206,41 +240,128 @@ static int ends_with_ci(const char *s, const char *suffix)
     return 1;
 }
 
-static int contains_ci(const char *hay, const char *needle)
+static int ci_eq_str(const char *a, const char *b)
 {
-    size_t hlen, nlen, i, j;
-    if (hay == NULL || needle == NULL) return 0;
-    hlen = strlen(hay);
-    nlen = strlen(needle);
-    if (nlen == 0u || hlen < nlen) return 0;
-    for (i = 0u; i + nlen <= hlen; i++) {
-        for (j = 0u; j < nlen; j++) {
-            if (lower_u8((uint8_t)hay[i + j]) != lower_u8((uint8_t)needle[j])) {
-                break;
-            }
-        }
-        if (j == nlen) return 1;
+    if (a == NULL || b == NULL) return 0;
+    while (*a != '\0' && *b != '\0') {
+        if (lower_u8((uint8_t)*a) != lower_u8((uint8_t)*b)) return 0;
+        a++;
+        b++;
     }
-    return 0;
+    return (*a == '\0' && *b == '\0') ? 1 : 0;
 }
 
 static int validate_http_url(const char *url)
 {
-    size_t i;
-    if (url == NULL || url[0] == '\0') return OW_NET_ERR_SECURITY;
-    if (!starts_with_ci(url, "http://") && !starts_with_ci(url, "https://")) {
+    return ow_net_http_validate_url(url);
+}
+
+#if defined(OW_HAVE_CURL) && OW_HAVE_CURL
+static int url_is_exact_http_loopback(const char *url)
+{
+    char origin[320];
+    const char *p;
+    const char *host_end;
+    char host[256];
+    size_t hlen;
+
+    if (url == NULL || !starts_with_ci(url, "http://")) return 0;
+    if (ow_net_http_extract_origin(url, origin, sizeof(origin)) != OW_NET_OK) return 0;
+    if (!starts_with_ci(origin, "http://")) return 0;
+    p = origin + 7;
+    if (*p == '[') {
+        const char *rb = strchr(p, ']');
+        if (rb == NULL) return 0;
+        hlen = (size_t)(rb - (p + 1));
+        if (hlen == 0u || hlen >= sizeof(host)) return 0;
+        memcpy(host, p + 1, hlen);
+        host[hlen] = '\0';
+    } else {
+        host_end = strchr(p, ':');
+        hlen = (host_end != NULL) ? (size_t)(host_end - p) : strlen(p);
+        if (hlen == 0u || hlen >= sizeof(host)) return 0;
+        memcpy(host, p, hlen);
+        host[hlen] = '\0';
+    }
+    return (ci_eq_str(host, "127.0.0.1") ||
+            ci_eq_str(host, "localhost") ||
+            ci_eq_str(host, "::1")) ? 1 : 0;
+}
+#endif
+
+static int url_host_is_private_or_loopback(const char *url)
+{
+    char origin[320];
+    const char *p;
+    const char *host_end;
+    char host[256];
+    size_t hlen;
+
+    if (ow_net_http_extract_origin(url, origin, sizeof(origin)) != OW_NET_OK) return 1;
+    p = strstr(origin, "://");
+    if (p == NULL) return 1;
+    p += 3;
+    if (*p == '[') {
+        const char *rb = strchr(p, ']');
+        if (rb == NULL) return 1;
+        hlen = (size_t)(rb - (p + 1));
+        if (hlen == 0u || hlen >= sizeof(host)) return 1;
+        memcpy(host, p + 1, hlen);
+        host[hlen] = '\0';
+    } else {
+        host_end = strchr(p, ':');
+        hlen = (host_end != NULL) ? (size_t)(host_end - p) : strlen(p);
+        if (hlen == 0u || hlen >= sizeof(host)) return 1;
+        memcpy(host, p, hlen);
+        host[hlen] = '\0';
+    }
+    return ow_net_http_host_is_private_or_loopback(host);
+}
+
+static int pin_url_to_lobby_origin(const char *lobby_url, const char *candidate,
+                                   char *out_url, size_t out_cap)
+{
+    char built[512];
+    int lobby_is_public;
+
+    if (out_url != NULL && out_cap > 0u) out_url[0] = '\0';
+    if (lobby_url == NULL || lobby_url[0] == '\0' ||
+        candidate == NULL || candidate[0] == '\0' ||
+        out_url == NULL || out_cap < 16u) {
         return OW_NET_ERR_SECURITY;
     }
-    for (i = 0u; url[i] != '\0'; i++) {
-        unsigned char c = (unsigned char)url[i];
-        if (c <= 0x20u || c == 0x7Fu) return OW_NET_ERR_SECURITY;
-    }
-    if (strstr(url, "/../") != NULL || strstr(url, "\\..\\") != NULL ||
-        contains_ci(url, "%2e%2e") || contains_ci(url, "%2e.") ||
-        contains_ci(url, ".%2e") || contains_ci(url, "%2f") ||
-        contains_ci(url, "%5c") || ends_with_ci(url, "/..")) {
+    if (validate_http_url(lobby_url) != OW_NET_OK) {
         return OW_NET_ERR_SECURITY;
     }
+    lobby_is_public = !url_host_is_private_or_loopback(lobby_url);
+
+    if (candidate[0] == '/') {
+        char origin[320];
+        int n;
+        if (candidate[1] == '/') return OW_NET_ERR_SECURITY; /* Reject protocol-relative //host */
+        if (ow_net_http_extract_origin(lobby_url, origin, sizeof(origin)) != OW_NET_OK) {
+            return OW_NET_ERR_SECURITY;
+        }
+        n = snprintf(built, sizeof(built), "%s%s", origin, candidate);
+        if (n < 0 || (size_t)n >= sizeof(built)) return OW_NET_ERR_INVALID;
+    } else {
+        if (strlen(candidate) >= sizeof(built)) return OW_NET_ERR_INVALID;
+        copy_cstr(built, sizeof(built), candidate);
+    }
+
+    if (validate_http_url(built) != OW_NET_OK) {
+        return OW_NET_ERR_SECURITY;
+    }
+    if (!ow_net_http_same_origin(built, lobby_url)) {
+        return OW_NET_ERR_SECURITY;
+    }
+    if (lobby_is_public && url_host_is_private_or_loopback(built)) {
+        return OW_NET_ERR_SECURITY;
+    }
+    if (strlen(built) >= out_cap) {
+        return OW_NET_ERR_INVALID;
+    }
+    copy_cstr(out_url, out_cap, built);
     return OW_NET_OK;
 }
 
@@ -280,24 +401,7 @@ static int validate_http_header_val(const char *val)
 
 static int validate_flat_mis_name(const char *name)
 {
-    size_t len, i;
-    if (name == NULL || name[0] == '\0') return OW_NET_ERR_SECURITY;
-    len = strlen(name);
-    if (len < 5u || len > 120u) return OW_NET_ERR_SECURITY;
-    if (name[0] == '.' || name[0] == '/' || name[0] == '\\') return OW_NET_ERR_SECURITY;
-    if (!ends_with_ci(name, ".mis")) return OW_NET_ERR_SECURITY;
-    for (i = 0u; i < len; i++) {
-        unsigned char c = (unsigned char)name[i];
-        if (c < 0x20u || c == 0x7Fu) return OW_NET_ERR_SECURITY;
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
-            c == '"' || c == '<' || c == '>' || c == '|') {
-            return OW_NET_ERR_SECURITY;
-        }
-        if (c == '.' && i + 1u < len && name[i + 1u] == '.') {
-            return OW_NET_ERR_SECURITY;
-        }
-    }
-    return OW_NET_OK;
+    return ow_net_http_validate_mis_name(name);
 }
 
 static int validate_token_segment(const char *seg)
@@ -654,9 +758,7 @@ int ow_lobby_http_request(const char *url, const char *method,
 #if defined(CURLOPT_PROTOCOLS_STR)
     (void)curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
 #endif
-    if (starts_with_ci(url, "http://127.0.0.1") ||
-        starts_with_ci(url, "http://localhost") ||
-        starts_with_ci(url, "http://[::1]")) {
+    if (url_is_exact_http_loopback(url)) {
         (void)curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     }
 
@@ -719,7 +821,10 @@ int ow_lobby_http_request(const char *url, const char *method,
     return OW_NET_OK;
 }
 
-#else /* Pure POSIX / WinSock HTTP/1.1 fallback (works without libcurl on Windows/macOS/Linux) */
+#endif /* OW_HAVE_CURL */
+
+/* Pure POSIX / WinSock HTTP/1.1 fallback (always compiled on native so tests can
+ * exercise Content-Length / chunked framing even when libcurl is linked). */
 
 static void lobby_wsa_init_once(void)
 {
@@ -827,6 +932,7 @@ static int parse_http_url_parts(const char *url, char *host, size_t host_cap,
 
     auth_end = p;
     while (*auth_end != '\0' && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') {
+        if (*auth_end == '@') return OW_NET_ERR_SECURITY; /* Reject userinfo */
         auth_end++;
     }
 
@@ -1022,11 +1128,149 @@ static int headers_have_chunked(const char *hdrs, size_t hdr_len)
     return 0;
 }
 
-int ow_lobby_http_request(const char *url, const char *method,
-                          const char *extra_header_name, const char *extra_header_val,
-                          const uint8_t *req_body, size_t req_len,
-                          uint32_t timeout_ms, size_t max_resp_bytes,
-                          uint32_t *out_status, uint8_t **out_body, size_t *out_len)
+static int headers_parse_content_length(const char *hdrs, size_t hdr_len,
+                                        int *out_has_cl, size_t *out_cl)
+{
+    size_t pos = 0u;
+    int seen = 0;
+    size_t cl_val = 0u;
+
+    *out_has_cl = 0;
+    *out_cl = 0u;
+
+    /* Skip HTTP status line */
+    while (pos + 1u < hdr_len && !(hdrs[pos] == '\r' && hdrs[pos + 1u] == '\n')) {
+        pos++;
+    }
+    if (pos + 2u <= hdr_len) {
+        pos += 2u;
+    } else {
+        return OW_NET_OK;
+    }
+
+    while (pos < hdr_len) {
+        size_t line_start = pos;
+        size_t line_end = pos;
+        size_t colon = 0u;
+        int found_colon = 0;
+
+        while (line_end + 1u < hdr_len && !(hdrs[line_end] == '\r' && hdrs[line_end + 1u] == '\n')) {
+            line_end++;
+        }
+        if (line_end + 1u < hdr_len && hdrs[line_end] == '\r' && hdrs[line_end + 1u] == '\n') {
+            pos = line_end + 2u;
+        } else {
+            line_end = hdr_len;
+            pos = hdr_len;
+        }
+
+        for (colon = line_start; colon < line_end; colon++) {
+            if (hdrs[colon] == ':') {
+                found_colon = 1;
+                break;
+            }
+        }
+        if (!found_colon) continue;
+
+        {
+            size_t nend = colon;
+            while (nend > line_start && (hdrs[nend - 1u] == ' ' || hdrs[nend - 1u] == '\t')) {
+                nend--;
+            }
+            if (!eq_ci_n(hdrs + line_start, nend - line_start, "content-length")) {
+                continue;
+            }
+        }
+
+        {
+            size_t vstart = colon + 1u;
+            size_t vend = line_end;
+            size_t parsed = 0u;
+            size_t k;
+            while (vstart < vend && (hdrs[vstart] == ' ' || hdrs[vstart] == '\t')) vstart++;
+            while (vend > vstart && (hdrs[vend - 1u] == ' ' || hdrs[vend - 1u] == '\t')) vend--;
+            if (vstart >= vend) {
+                return OW_NET_ERR_IO; /* Empty Content-Length */
+            }
+            for (k = vstart; k < vend; k++) {
+                unsigned char c = (unsigned char)hdrs[k];
+                size_t d;
+                if (!isdigit(c)) {
+                    return OW_NET_ERR_IO; /* Reject negative, sign, or non-digit */
+                }
+                d = (size_t)(c - '0');
+                if (parsed > (SIZE_MAX - d) / 10u) {
+                    return OW_NET_ERR_IO; /* Overflow */
+                }
+                parsed = parsed * 10u + d;
+            }
+            if (seen && parsed != cl_val) {
+                return OW_NET_ERR_IO; /* Conflicting duplicate Content-Length */
+            }
+            seen = 1;
+            cl_val = parsed;
+        }
+    }
+
+    *out_has_cl = seen;
+    *out_cl = cl_val;
+    return OW_NET_OK;
+}
+
+static int chunked_body_is_complete(const uint8_t *src, size_t src_len)
+{
+    size_t pos = 0u;
+    while (pos < src_len) {
+        size_t line_end = pos;
+        unsigned long chunk_sz = 0ul;
+        char sz_buf[64];
+        size_t sz_len;
+        char *endp = NULL;
+
+        while (line_end + 1u < src_len && !(src[line_end] == '\r' && src[line_end + 1u] == '\n')) {
+            line_end++;
+        }
+        if (line_end + 1u >= src_len) return 0;
+        sz_len = line_end - pos;
+        if (sz_len == 0u || sz_len >= sizeof(sz_buf)) return 0;
+        memcpy(sz_buf, src + pos, sz_len);
+        sz_buf[sz_len] = '\0';
+        if (!isxdigit((unsigned char)sz_buf[0])) return 0;
+        errno = 0;
+        chunk_sz = strtoul(sz_buf, &endp, 16);
+        if (errno != 0 || endp == sz_buf ||
+            (*endp != '\0' && *endp != ';' && *endp != ' ' && *endp != '\t')) {
+            return 0;
+        }
+        pos = line_end + 2u;
+        if (chunk_sz == 0ul) {
+            while (pos + 2u <= src_len) {
+                if (src[pos] == '\r' && src[pos + 1u] == '\n') {
+                    return 1;
+                }
+                while (pos + 1u < src_len && !(src[pos] == '\r' && src[pos + 1u] == '\n')) {
+                    pos++;
+                }
+                if (pos + 1u >= src_len) return 0;
+                pos += 2u;
+            }
+            return 0;
+        }
+        if (chunk_sz > src_len - pos) return 0;
+        pos += (size_t)chunk_sz;
+        if (pos + 2u > src_len || src[pos] != '\r' || src[pos + 1u] != '\n') {
+            return 0;
+        }
+        pos += 2u;
+    }
+    return 0;
+}
+
+int ow_lobby_http_request_socket(const char *url, const char *method,
+                                 const char *extra_header_name, const char *extra_header_val,
+                                 const uint8_t *req_body, size_t req_len,
+                                 uint32_t timeout_ms, size_t max_resp_bytes,
+                                 uint32_t *out_status, uint8_t **out_body, size_t *out_len)
 {
     char host[256];
     char path[512];
@@ -1041,6 +1285,13 @@ int ow_lobby_http_request(const char *url, const char *method,
     uint64_t deadline;
     size_t sent = 0u;
     size_t lim;
+    int headers_parsed = 0;
+    size_t parsed_hdr_len = 0u;
+    size_t parsed_body_off = 0u;
+    uint32_t parsed_status = 0u;
+    int is_chunked = 0;
+    int has_cl = 0;
+    size_t expected_cl = 0u;
     int rc;
 
     if (out_status != NULL) *out_status = 0u;
@@ -1199,6 +1450,71 @@ int ow_lobby_http_request(const char *url, const char *method,
                 ow_lsock_close(fd);
                 return err;
             }
+            if (!headers_parsed && raw.len >= 4u) {
+                size_t i;
+                for (i = 0u; i + 3u < raw.len; i++) {
+                    if (raw.data[i] == '\r' && raw.data[i + 1u] == '\n' &&
+                        raw.data[i + 2u] == '\r' && raw.data[i + 3u] == '\n') {
+                        headers_parsed = 1;
+                        parsed_hdr_len = i;
+                        parsed_body_off = i + 4u;
+                        break;
+                    }
+                }
+                if (headers_parsed) {
+                    if (parsed_hdr_len < 12u ||
+                        memcmp(raw.data, "HTTP/1.", 7u) != 0 ||
+                        (raw.data[7] != '0' && raw.data[7] != '1') ||
+                        raw.data[8] != ' ' ||
+                        !isdigit((unsigned char)raw.data[9]) ||
+                        !isdigit((unsigned char)raw.data[10]) ||
+                        !isdigit((unsigned char)raw.data[11]) ||
+                        (parsed_hdr_len > 12u && raw.data[12] != ' ' && raw.data[12] != '\r')) {
+                        db_free(&raw);
+                        ow_lsock_close(fd);
+                        return OW_NET_ERR_IO;
+                    }
+                    parsed_status = (uint32_t)(raw.data[9] - '0') * 100u +
+                                    (uint32_t)(raw.data[10] - '0') * 10u +
+                                    (uint32_t)(raw.data[11] - '0');
+                    if (parsed_status < 100u || parsed_status > 599u) {
+                        db_free(&raw);
+                        ow_lsock_close(fd);
+                        return OW_NET_ERR_IO;
+                    }
+                    is_chunked = headers_have_chunked((const char *)raw.data, parsed_hdr_len);
+                    if (headers_parse_content_length((const char *)raw.data, parsed_hdr_len,
+                                                     &has_cl, &expected_cl) != OW_NET_OK) {
+                        db_free(&raw);
+                        ow_lsock_close(fd);
+                        return OW_NET_ERR_IO;
+                    }
+                    if (is_chunked && has_cl) {
+                        db_free(&raw);
+                        ow_lsock_close(fd);
+                        return OW_NET_ERR_IO;
+                    }
+                    if (has_cl && expected_cl > lim) {
+                        db_free(&raw);
+                        ow_lsock_close(fd);
+                        return OW_NET_ERR_SECURITY;
+                    }
+                }
+            }
+            if (headers_parsed) {
+                size_t got_body = raw.len - parsed_body_off;
+                if (parsed_status == 204u || parsed_status == 304u ||
+                    (parsed_status >= 100u && parsed_status < 200u) ||
+                    strcmp(method, "HEAD") == 0) {
+                    break;
+                }
+                if (!is_chunked && has_cl && got_body >= expected_cl) {
+                    break; /* Full Content-Length received: avoid keep-alive hang */
+                }
+                if (is_chunked && chunked_body_is_complete(raw.data + parsed_body_off, got_body)) {
+                    break;
+                }
+            }
         } else if (n == 0) {
             break;
         } else if (lobby_would_block()) {
@@ -1216,65 +1532,41 @@ int ow_lobby_http_request(const char *url, const char *method,
     }
     ow_lsock_close(fd);
 
-    if (raw.data == NULL || raw.len < 12u) {
+    if (!headers_parsed || raw.data == NULL || raw.len < parsed_body_off) {
         db_free(&raw);
         return OW_NET_ERR_IO;
     }
+    if (out_status != NULL) *out_status = parsed_status;
 
     {
-        const uint8_t *hend = NULL;
-        size_t i, hdr_len, body_off, body_len;
-        uint32_t status = 0u;
-
-        for (i = 0u; i + 3u < raw.len; i++) {
-            if (raw.data[i] == '\r' && raw.data[i + 1u] == '\n' &&
-                raw.data[i + 2u] == '\r' && raw.data[i + 3u] == '\n') {
-                hend = raw.data + i;
-                break;
-            }
-        }
-        if (hend == NULL) {
-            db_free(&raw);
-            return OW_NET_ERR_IO;
-        }
-        hdr_len = (size_t)(hend - raw.data);
-        if (hdr_len < 12u ||
-            memcmp(raw.data, "HTTP/1.", 7u) != 0 ||
-            (raw.data[7] != '0' && raw.data[7] != '1') ||
-            raw.data[8] != ' ' ||
-            !isdigit((unsigned char)raw.data[9]) ||
-            !isdigit((unsigned char)raw.data[10]) ||
-            !isdigit((unsigned char)raw.data[11]) ||
-            (hdr_len > 12u && raw.data[12] != ' ' && raw.data[12] != '\r')) {
-            db_free(&raw);
-            return OW_NET_ERR_IO;
-        }
-        status = (uint32_t)(raw.data[9] - '0') * 100u +
-                 (uint32_t)(raw.data[10] - '0') * 10u +
-                 (uint32_t)(raw.data[11] - '0');
-        if (status < 100u || status > 599u) {
-            db_free(&raw);
-            return OW_NET_ERR_IO;
-        }
-        if (out_status != NULL) *out_status = status;
-
-        body_off = hdr_len + 4u;
-        body_len = raw.len - body_off;
+        size_t body_len = raw.len - parsed_body_off;
         memset(&decoded, 0, sizeof(decoded));
         decoded.limit = lim;
-        if (headers_have_chunked((const char *)raw.data, hdr_len)) {
-            rc = decode_chunked_body(raw.data + body_off, body_len, &decoded);
+        if (parsed_status == 204u || parsed_status == 304u ||
+            (parsed_status >= 100u && parsed_status < 200u) ||
+            strcmp(method, "HEAD") == 0) {
+            /* No response body expected */
+        } else if (is_chunked) {
+            rc = decode_chunked_body(raw.data + parsed_body_off, body_len, &decoded);
             if (rc != OW_NET_OK) {
                 db_free(&raw);
                 db_free(&decoded);
                 return rc;
             }
         } else {
+            if (has_cl) {
+                if (body_len < expected_cl) {
+                    /* Premature EOF: reject truncated body cleanly */
+                    db_free(&raw);
+                    return OW_NET_ERR_IO;
+                }
+                body_len = expected_cl;
+            }
             if (body_len > lim) {
                 db_free(&raw);
                 return OW_NET_ERR_SECURITY;
             }
-            if (!db_append(&decoded, raw.data + body_off, body_len)) {
+            if (!db_append(&decoded, raw.data + parsed_body_off, body_len)) {
                 int err = decoded.overflow ? OW_NET_ERR_SECURITY : OW_NET_ERR_NOMEM;
                 db_free(&raw);
                 db_free(&decoded);
@@ -1297,7 +1589,18 @@ int ow_lobby_http_request(const char *url, const char *method,
     }
 }
 
-#endif /* OW_HAVE_CURL */
+#if !defined(OW_HAVE_CURL) || !OW_HAVE_CURL
+int ow_lobby_http_request(const char *url, const char *method,
+                          const char *extra_header_name, const char *extra_header_val,
+                          const uint8_t *req_body, size_t req_len,
+                          uint32_t timeout_ms, size_t max_resp_bytes,
+                          uint32_t *out_status, uint8_t **out_body, size_t *out_len)
+{
+    return ow_lobby_http_request_socket(url, method, extra_header_name, extra_header_val,
+                                        req_body, req_len, timeout_ms, max_resp_bytes,
+                                        out_status, out_body, out_len);
+}
+#endif
 
 /* ---------------------------------------------------------------------------
  * Atomic File & Directory Helpers for Mission Download
@@ -1338,6 +1641,48 @@ static int lobby_ensure_dir(const char *dir)
     return OW_NET_OK;
 }
 
+static int lobby_check_dir_nosymlink(const char *dir)
+{
+#if defined(_WIN32)
+    DWORD attr = GetFileAttributesA(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        return OW_NET_ERR_IO;
+    }
+    if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        return OW_NET_ERR_SECURITY;
+    }
+    return OW_NET_OK;
+#else
+    struct stat lsb;
+    if (lstat(dir, &lsb) != 0) return OW_NET_ERR_IO;
+    if (S_ISLNK(lsb.st_mode)) return OW_NET_ERR_SECURITY;
+    if (!S_ISDIR(lsb.st_mode)) return OW_NET_ERR_IO;
+    return OW_NET_OK;
+#endif
+}
+
+static int lobby_check_target_nosymlink(const char *final_path)
+{
+#if defined(_WIN32)
+    DWORD attr = GetFileAttributesA(final_path);
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u ||
+            (attr & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+            return OW_NET_ERR_SECURITY;
+        }
+    }
+    return OW_NET_OK;
+#else
+    struct stat lsb;
+    if (lstat(final_path, &lsb) == 0) {
+        if (S_ISLNK(lsb.st_mode) || !S_ISREG(lsb.st_mode)) {
+            return OW_NET_ERR_SECURITY;
+        }
+    }
+    return OW_NET_OK;
+#endif
+}
+
 static int lobby_write_atomic(const char *dir, const char *filename,
                               const uint8_t *data, size_t len,
                               char *out_path, size_t out_cap)
@@ -1349,21 +1694,20 @@ static int lobby_write_atomic(const char *dir, const char *filename,
     int has_sep;
     int n;
     int attempt;
+    int rc;
 
     if (lobby_ensure_dir(dir) != OW_NET_OK) return OW_NET_ERR_IO;
+    rc = lobby_check_dir_nosymlink(dir);
+    if (rc != OW_NET_OK) return rc;
     dlen = strlen(dir);
     has_sep = (dlen > 0u && (dir[dlen - 1u] == '/' || dir[dlen - 1u] == '\\'));
     n = snprintf(final_path, sizeof(final_path), "%s%s%s", dir, has_sep ? "" : "/", filename);
     if (n < 0 || (size_t)n >= sizeof(final_path)) return OW_NET_ERR_INVALID;
+    rc = lobby_check_target_nosymlink(final_path);
+    if (rc != OW_NET_OK) return rc;
 
 #if defined(_WIN32)
-    {
-        DWORD attr = GetFileAttributesA(final_path);
-        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
-            return OW_NET_ERR_SECURITY;
-        }
-    }
-    for (attempt = 0; attempt < 16; attempt++) {
+    for (attempt = 0; attempt < 32; attempt++) {
         HANDLE h;
         size_t off = 0u;
         uint32_t seq = ++g_tmp_seq;
@@ -1390,23 +1734,25 @@ static int lobby_write_atomic(const char *dir, const char *filename,
             (void)DeleteFileA(tmp_path);
             return OW_NET_ERR_IO;
         }
+        if (lobby_check_dir_nosymlink(dir) != OW_NET_OK ||
+            lobby_check_target_nosymlink(final_path) != OW_NET_OK) {
+            (void)DeleteFileA(tmp_path);
+            return OW_NET_ERR_SECURITY;
+        }
         if (!MoveFileExA(tmp_path, final_path,
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             (void)DeleteFileA(tmp_path);
             return OW_NET_ERR_IO;
+        }
+        if (lobby_check_target_nosymlink(final_path) != OW_NET_OK) {
+            return OW_NET_ERR_SECURITY;
         }
         copy_cstr(out_path, out_cap, final_path);
         return OW_NET_OK;
     }
     return OW_NET_ERR_IO;
 #else
-    {
-        struct stat lsb;
-        if (lstat(final_path, &lsb) == 0 && S_ISLNK(lsb.st_mode)) {
-            return OW_NET_ERR_SECURITY;
-        }
-    }
-    for (attempt = 0; attempt < 16; attempt++) {
+    for (attempt = 0; attempt < 32; attempt++) {
         int fd;
         size_t off = 0u;
         uint32_t seq = ++g_tmp_seq;
@@ -1437,9 +1783,17 @@ static int lobby_write_atomic(const char *dir, const char *filename,
             (void)unlink(tmp_path);
             return OW_NET_ERR_IO;
         }
+        if (lobby_check_dir_nosymlink(dir) != OW_NET_OK ||
+            lobby_check_target_nosymlink(final_path) != OW_NET_OK) {
+            (void)unlink(tmp_path);
+            return OW_NET_ERR_SECURITY;
+        }
         if (rename(tmp_path, final_path) != 0) {
             (void)unlink(tmp_path);
             return OW_NET_ERR_IO;
+        }
+        if (lobby_check_target_nosymlink(final_path) != OW_NET_OK) {
+            return OW_NET_ERR_SECURITY;
         }
         copy_cstr(out_path, out_cap, final_path);
         return OW_NET_OK;
@@ -1540,20 +1894,32 @@ int ow_lobby_list_games(const char *lobby_url, const char *room_opt,
                 (void)j_obj_get_str(p, "mission", g->mission, sizeof(g->mission));
                 (void)j_obj_get_str(p, "mode", g->mode, sizeof(g->mode));
                 (void)j_obj_get_str(p, "signaling_mode", g->signaling_mode, sizeof(g->signaling_mode));
-                (void)j_obj_get_str(p, "signal_url", g->signal_url, sizeof(g->signal_url));
+                {
+                    char raw_sig[256];
+                    raw_sig[0] = '\0';
+                    if (j_obj_get_str(p, "signal_url", raw_sig, sizeof(raw_sig)) && raw_sig[0] != '\0') {
+                        if (ci_eq_str(g->signaling_mode, "relay")) {
+                            (void)pin_url_to_lobby_origin(lobby_url, raw_sig,
+                                                          g->signal_url, sizeof(g->signal_url));
+                        } else if (validate_http_url(raw_sig) == OW_NET_OK &&
+                                   (url_host_is_private_or_loopback(lobby_url) ||
+                                    !url_host_is_private_or_loopback(raw_sig))) {
+                            copy_cstr(g->signal_url, sizeof(g->signal_url), raw_sig);
+                        }
+                    }
+                }
                 if (j_obj_get_u64(p, "cur_players", &uval)) g->cur_players = (uint32_t)uval;
                 if (j_obj_get_u64(p, "max_players", &uval)) g->max_players = (uint32_t)uval;
                 if (j_obj_get_bool(p, "has_password", &bval)) g->has_password = bval;
                 cm_obj = j_obj_find(p, "custom_mission");
                 if (cm_obj != NULL && *cm_obj == '{') {
                     char cm_url[256];
+                    char pinned[256];
+                    cm_url[0] = '\0';
                     if (j_obj_get_str(cm_obj, "url", cm_url, sizeof(cm_url)) && cm_url[0] != '\0') {
-                        if (cm_url[0] == '/') {
-                            (void)build_lobby_url(lobby_url, cm_url,
-                                                  g->custom_mission_url,
-                                                  sizeof(g->custom_mission_url));
-                        } else {
-                            copy_cstr(g->custom_mission_url, sizeof(g->custom_mission_url), cm_url);
+                        if (pin_url_to_lobby_origin(lobby_url, cm_url, pinned, sizeof(pinned)) == OW_NET_OK &&
+                            ow_net_http_validate_pinned_mission_url(pinned, lobby_url, NULL, 0u) == OW_NET_OK) {
+                            copy_cstr(g->custom_mission_url, sizeof(g->custom_mission_url), pinned);
                         }
                     }
                 }
@@ -1606,7 +1972,7 @@ int ow_lobby_create_game(const char *lobby_url, const ow_lobby_create_req *req,
     db_puts(&payload, ",\"name\":");
     db_put_json_str(&payload, req->name);
     db_puts(&payload, ",\"host_callsign\":");
-    db_put_json_str(&payload, (req->host_callsign != NULL && req->host_callsign[0] != '\0') ? req->host_callsign : "Vespera");
+    db_put_json_str(&payload, (req->host_callsign != NULL && req->host_callsign[0] != '\0') ? req->host_callsign : "Pilot");
     db_puts(&payload, ",\"mission\":");
     db_put_json_str(&payload, req->mission);
     if (req->mode != NULL && req->mode[0] != '\0') {
@@ -1647,22 +2013,65 @@ int ow_lobby_create_game(const char *lobby_url, const ow_lobby_create_req *req,
     }
 
     if (out_created != NULL) {
+        char raw_poll[256] = "";
+        char raw_ans[256] = "";
+        char raw_sig[256] = "";
+        int is_relay = (req->signaling_mode == NULL || req->signaling_mode[0] == '\0' ||
+                        ci_eq_str(req->signaling_mode, "relay"));
+
         (void)j_obj_get_str((const char *)body, "host_token",
                             out_created->host_token, sizeof(out_created->host_token));
-        (void)j_obj_get_str((const char *)body, "poll_offers_url",
-                            out_created->poll_offers_url, sizeof(out_created->poll_offers_url));
-        (void)j_obj_get_str((const char *)body, "answer_url",
-                            out_created->answer_url, sizeof(out_created->answer_url));
+        (void)j_obj_get_str((const char *)body, "poll_offers_url", raw_poll, sizeof(raw_poll));
+        (void)j_obj_get_str((const char *)body, "answer_url", raw_ans, sizeof(raw_ans));
         game_obj = j_obj_find((const char *)body, "game");
         if (game_obj != NULL && *game_obj == '{') {
             (void)j_obj_get_str(game_obj, "id",
                                 out_created->game_id, sizeof(out_created->game_id));
-            (void)j_obj_get_str(game_obj, "signal_url",
-                                out_created->signal_url, sizeof(out_created->signal_url));
+            (void)j_obj_get_str(game_obj, "signal_url", raw_sig, sizeof(raw_sig));
         }
-        if (out_created->game_id[0] == '\0' || out_created->host_token[0] == '\0') {
+        if (out_created->game_id[0] == '\0' || out_created->host_token[0] == '\0' ||
+            !validate_token_segment(out_created->game_id)) {
+            memset(out_created, 0, sizeof(*out_created));
             free(body);
             return OW_NET_ERR_IO;
+        }
+        /* Pin relay poll/answer URLs strictly to configured lobby_url origin so an
+         * untrusted lobby cannot steer host polling or leak X-Host-Token off-origin. */
+        if (raw_poll[0] != '\0') {
+            if (pin_url_to_lobby_origin(lobby_url, raw_poll,
+                                        out_created->poll_offers_url,
+                                        sizeof(out_created->poll_offers_url)) != OW_NET_OK) {
+                memset(out_created, 0, sizeof(*out_created));
+                free(body);
+                return OW_NET_ERR_SECURITY;
+            }
+        }
+        if (raw_ans[0] != '\0') {
+            if (pin_url_to_lobby_origin(lobby_url, raw_ans,
+                                        out_created->answer_url,
+                                        sizeof(out_created->answer_url)) != OW_NET_OK) {
+                memset(out_created, 0, sizeof(*out_created));
+                free(body);
+                return OW_NET_ERR_SECURITY;
+            }
+        }
+        if (is_relay && (out_created->poll_offers_url[0] == '\0' || out_created->answer_url[0] == '\0')) {
+            memset(out_created, 0, sizeof(*out_created));
+            free(body);
+            return OW_NET_ERR_SECURITY;
+        }
+        if (raw_sig[0] != '\0') {
+            if (is_relay) {
+                if (pin_url_to_lobby_origin(lobby_url, raw_sig,
+                                            out_created->signal_url,
+                                            sizeof(out_created->signal_url)) != OW_NET_OK) {
+                    memset(out_created, 0, sizeof(*out_created));
+                    free(body);
+                    return OW_NET_ERR_SECURITY;
+                }
+            } else if (validate_http_url(raw_sig) == OW_NET_OK) {
+                copy_cstr(out_created->signal_url, sizeof(out_created->signal_url), raw_sig);
+            }
         }
     }
 
@@ -1777,11 +2186,10 @@ int ow_lobby_list_missions(const char *lobby_url,
                 if (j_obj_get_u64(p, "size_bytes", &sz)) m->size_bytes = sz;
                 rel_url[0] = '\0';
                 if (j_obj_get_str(p, "url", rel_url, sizeof(rel_url)) && rel_url[0] != '\0') {
-                    if (rel_url[0] == '/') {
-                        (void)build_lobby_url(lobby_url, rel_url,
-                                              m->download_url, sizeof(m->download_url));
-                    } else {
-                        copy_cstr(m->download_url, sizeof(m->download_url), rel_url);
+                    char pinned[256];
+                    if (pin_url_to_lobby_origin(lobby_url, rel_url, pinned, sizeof(pinned)) == OW_NET_OK &&
+                        ow_net_http_validate_pinned_mission_url(pinned, lobby_url, NULL, 0u) == OW_NET_OK) {
+                        copy_cstr(m->download_url, sizeof(m->download_url), pinned);
                     }
                 }
             }
@@ -1799,14 +2207,18 @@ int ow_lobby_list_missions(const char *lobby_url,
     return OW_NET_OK;
 }
 
-int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
-                              const char *dest_dir, char *out_saved_path, size_t out_cap)
+int ow_lobby_download_mission_verified(const char *lobby_url, const char *mission_name,
+                                       const char *expected_sha256_opt,
+                                       const char *dest_dir,
+                                       char *out_saved_path, size_t out_cap)
 {
+    char lobby_origin[320];
     char clean_name[128];
     char url[512];
     uint32_t status = 0u;
     uint8_t *body = NULL;
     size_t blen = 0u;
+    ow_mis_mission *parsed_mis = NULL;
     int rc;
 
     if (out_saved_path != NULL && out_cap > 0u) out_saved_path[0] = '\0';
@@ -1814,20 +2226,21 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
         dest_dir == NULL || dest_dir[0] == '\0') {
         return OW_NET_ERR_INVALID;
     }
+    if (lobby_url == NULL || lobby_url[0] == '\0' ||
+        ow_net_http_extract_origin(lobby_url, lobby_origin, sizeof(lobby_origin)) != OW_NET_OK) {
+        return OW_NET_ERR_SECURITY;
+    }
 
     if (starts_with_ci(mission_name, "http://") || starts_with_ci(mission_name, "https://")) {
-        const char *slash;
-        if (validate_http_url(mission_name) != OW_NET_OK) return OW_NET_ERR_SECURITY;
+        /* Strictly pin full URL to configured lobby origin + /mission/<flat_name>.mis */
+        rc = ow_net_http_validate_pinned_mission_url(mission_name, lobby_origin,
+                                                     clean_name, sizeof(clean_name));
+        if (rc != OW_NET_OK) return OW_NET_ERR_SECURITY;
         if (strlen(mission_name) >= sizeof(url)) return OW_NET_ERR_INVALID;
-        slash = strrchr(mission_name, '/');
-        if (slash == NULL || slash[1] == '\0') return OW_NET_ERR_SECURITY;
-        if (strlen(slash + 1) >= sizeof(clean_name)) return OW_NET_ERR_SECURITY;
-        copy_cstr(clean_name, sizeof(clean_name), slash + 1);
-        if (validate_flat_mis_name(clean_name) != OW_NET_OK) return OW_NET_ERR_SECURITY;
         copy_cstr(url, sizeof(url), mission_name);
     } else {
-        char suffix[160];
         int sn;
+        if (strstr(mission_name, "://") != NULL) return OW_NET_ERR_SECURITY;
         if (!ends_with_ci(mission_name, ".mis")) {
             int n = snprintf(clean_name, sizeof(clean_name), "%s.mis", mission_name);
             if (n < 0 || (size_t)n >= sizeof(clean_name)) return OW_NET_ERR_SECURITY;
@@ -1836,10 +2249,13 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
             copy_cstr(clean_name, sizeof(clean_name), mission_name);
         }
         if (validate_flat_mis_name(clean_name) != OW_NET_OK) return OW_NET_ERR_SECURITY;
-        sn = snprintf(suffix, sizeof(suffix), "/mission/%s", clean_name);
-        if (sn < 0 || (size_t)sn >= sizeof(suffix)) return OW_NET_ERR_INVALID;
-        rc = build_lobby_url(lobby_url, suffix, url, sizeof(url));
-        if (rc != OW_NET_OK) return rc;
+        sn = snprintf(url, sizeof(url), "%s/mission/%s", lobby_origin, clean_name);
+        if (sn < 0 || (size_t)sn >= sizeof(url)) return OW_NET_ERR_INVALID;
+    }
+
+    /* Block shadowing / overwriting retail stock Outwars missions. */
+    if (ow_net_http_is_stock_mission_name(clean_name)) {
+        return OW_NET_ERR_SECURITY;
     }
 
     rc = ow_lobby_http_request(url, "GET", NULL, NULL, NULL, 0u,
@@ -1867,9 +2283,39 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
         return OW_NET_ERR_SECURITY;
     }
 
+    /* Verify Dropzone SHA-256 digest when supplied */
+    if (expected_sha256_opt != NULL && expected_sha256_opt[0] != '\0') {
+        char got_sha[OW_SHA256_HEX_SIZE];
+        ow_sha256_hex(body, blen, got_sha);
+        if (strlen(expected_sha256_opt) != 64u || !ci_eq_str(got_sha, expected_sha256_opt)) {
+            free(body);
+            return OW_NET_ERR_SECURITY;
+        }
+    }
+
+    /* Run full structural ow_mis_parse validation before writing to disk */
+    parsed_mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
+    if (parsed_mis == NULL) {
+        free(body);
+        return OW_NET_ERR_NOMEM;
+    }
+    if (ow_mis_parse(body, blen, parsed_mis) != 0) {
+        free(parsed_mis);
+        free(body);
+        return OW_NET_ERR_SECURITY;
+    }
+    free(parsed_mis);
+
     rc = lobby_write_atomic(dest_dir, clean_name, body, blen, out_saved_path, out_cap);
     free(body);
     return rc;
+}
+
+int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
+                              const char *dest_dir, char *out_saved_path, size_t out_cap)
+{
+    return ow_lobby_download_mission_verified(lobby_url, mission_name, NULL,
+                                              dest_dir, out_saved_path, out_cap);
 }
 
 #endif /* __EMSCRIPTEN__ */

@@ -57,6 +57,7 @@ if(OW_ENABLE_NET)
     if(WIN32)
         target_link_libraries(ow_net PRIVATE ws2_32 winhttp)
     else()
+        target_compile_definitions(ow_net PRIVATE OW_HAVE_CURL=1)
         target_link_libraries(ow_net PRIVATE CURL::libcurl)
     endif()
 

@@ -622,24 +622,21 @@ fn offer_result_to_response(res: OfferSubmitResult) -> Response {
     match res {
         OfferSubmitResult::Answered(ans) => (StatusCode::OK, Json(ans)).into_response(),
         OfferSubmitResult::AsyncQueued(st) => (StatusCode::ACCEPTED, Json(st)).into_response(),
-        OfferSubmitResult::DirectProxy(proxy) => {
-            let status = StatusCode::from_u16(proxy.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            (
-                status,
-                [(header::CONTENT_TYPE, "application/json")],
-                proxy.body,
-            )
-                .into_response()
-        }
     }
 }
 
 async fn root_phase3_offer(
     State(state): State<Arc<LobbyState>>,
     ClientIp(key): ClientIp,
+    headers: HeaderMap,
     Query(q): Query<OfferQuery>,
     Json(req): Json<Phase3OfferRequest>,
 ) -> Result<Response, LobbyError> {
+    if headers.contains_key("x-ow-lobby-proxy") {
+        return Err(LobbyError::BadRequest(
+            "recursive lobby proxy request rejected".to_string(),
+        ));
+    }
     state.check_rate_limit("offer", &key, state.config().rate_limit_submit_offer)?;
     let async_mode = q.mode.as_deref() == Some("async");
     let res = state
@@ -652,9 +649,15 @@ async fn api_game_offer(
     State(state): State<Arc<LobbyState>>,
     Path(game_id): Path<String>,
     ClientIp(key): ClientIp,
+    headers: HeaderMap,
     Query(q): Query<OfferQuery>,
     Json(req): Json<Phase3OfferRequest>,
 ) -> Result<Response, LobbyError> {
+    if headers.contains_key("x-ow-lobby-proxy") {
+        return Err(LobbyError::BadRequest(
+            "recursive lobby proxy request rejected".to_string(),
+        ));
+    }
     state.check_rate_limit("offer", &key, state.config().rate_limit_submit_offer)?;
     let async_mode = q.mode.as_deref() == Some("async");
     let res = state.submit_offer(Some(&game_id), req, async_mode).await?;

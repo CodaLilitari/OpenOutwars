@@ -1,4 +1,6 @@
-use crate::http_proxy::{parse_http_endpoint, ProxyError};
+use crate::http_proxy::{
+    parse_http_endpoint, resolve_and_validate_direct_endpoint, OPAQUE_DIRECT_ERROR,
+};
 use crate::mission::{MissionError, MissionStore};
 use crate::model::{
     is_valid_outwars_guid, sanitize_callsign, sanitize_chat_text, sanitize_short_field,
@@ -30,6 +32,14 @@ pub struct LobbyConfig {
     pub player_ttl: Duration,
     pub offer_timeout: Duration,
     pub reject_stock_missions: bool,
+    /// Enable `signaling_mode: "direct"` proxy tables. Defaults to `false` (off) so
+    /// public/reverse-proxied lobbies use NAT-friendly `relay` mode exclusively unless
+    /// an operator explicitly opts in.
+    pub allow_direct_signaling: bool,
+    /// Test-only escape hatch allowing loopback/private/link-local/unique-local direct
+    /// proxy targets. Defaults strictly to `false` and is never exposed on the CLI or
+    /// environment variables.
+    pub allow_private_direct_targets: bool,
     pub max_games: usize,
     pub max_missions: usize,
     pub max_players_per_room: usize,
@@ -57,6 +67,8 @@ impl Default for LobbyConfig {
             player_ttl: Duration::from_secs(120),
             offer_timeout: Duration::from_millis(4500),
             reject_stock_missions: true,
+            allow_direct_signaling: false,
+            allow_private_direct_targets: false,
             max_games: 256,
             max_missions: 256,
             max_players_per_room: 256,
@@ -481,6 +493,7 @@ impl LobbyState {
             max_mis_bytes: crate::model::OW_NET_MAX_MIS_BYTES,
             max_players: OW_NET_MAX_PEERS,
             game_ttl_secs: self.config.game_ttl.as_secs(),
+            allow_direct_signaling: self.config.allow_direct_signaling,
         }
     }
 
@@ -777,17 +790,56 @@ impl LobbyState {
         }
 
         let signaling_mode = req.signaling_mode.unwrap_or(SignalingMode::Relay);
-        let parsed_direct = match req.direct_signal_url.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                Some(parse_http_endpoint(raw).map_err(LobbyError::BadRequest)?)
+        let validated_direct_url = match signaling_mode {
+            SignalingMode::Direct => {
+                if !self.config.allow_direct_signaling {
+                    return Err(LobbyError::Forbidden(
+                        "direct signaling mode is disabled on this lobby; use signaling_mode 'relay'"
+                            .to_string(),
+                    ));
+                }
+                let raw = req
+                    .direct_signal_url
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        LobbyError::BadRequest(
+                            "signaling_mode 'direct' requires direct_signal_url".to_string(),
+                        )
+                    })?;
+                let ep = parse_http_endpoint(raw).map_err(LobbyError::BadRequest)?;
+                let bound_port = self.bound_port().await;
+                let resolve_timeout = self.config.offer_timeout.min(Duration::from_secs(3));
+                let validated = tokio::time::timeout(
+                    resolve_timeout,
+                    resolve_and_validate_direct_endpoint(
+                        &ep,
+                        self.config.allow_private_direct_targets,
+                        bound_port,
+                        &self.config.bind_addr,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    LobbyError::BadRequest("timed out resolving direct_signal_url host".to_string())
+                })?
+                .map_err(LobbyError::BadRequest)?;
+                Some(validated.endpoint)
             }
-            _ => None,
+            SignalingMode::Relay => {
+                if req
+                    .direct_signal_url
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    return Err(LobbyError::BadRequest(
+                        "direct_signal_url is only permitted when signaling_mode is 'direct'"
+                            .to_string(),
+                    ));
+                }
+                None
+            }
         };
-        if signaling_mode == SignalingMode::Direct && parsed_direct.is_none() {
-            return Err(LobbyError::BadRequest(
-                "signaling_mode 'direct' requires direct_signal_url".to_string(),
-            ));
-        }
 
         let ice_servers = match req.ice_servers {
             Some(list) => list
@@ -814,7 +866,7 @@ impl LobbyState {
                 self.config.max_games
             )));
         }
-        let direct_signal_url = if let Some(ep) = parsed_direct {
+        let direct_signal_url = if let Some(ep) = validated_direct_url {
             if ep.port == guard.bound_port
                 && (ep.is_loopback_or_unspecified()
                     || ep.host.eq_ignore_ascii_case(&self.config.bind_addr))
@@ -1150,8 +1202,20 @@ impl LobbyState {
             return Err(LobbyError::BadRequest("too many ICE candidates".to_string()));
         }
 
-        let (resolved_game_id, direct_url_opt, offer_id, rx_opt) = {
+        struct DirectDispatch {
+            url: String,
+            bound_port: u16,
+            guid: String,
+            name: String,
+            mission: String,
+            cur_players: u32,
+            max_players: u32,
+            flags: u32,
+        }
+
+        let (resolved_game_id, direct_dispatch_opt, offer_id, rx_opt) = {
             let mut guard = self.inner.write().await;
+            let bound_port = guard.bound_port;
             let target_id = match game_id.or(req.game_id.as_deref()) {
                 Some(id) if !id.is_empty() => id.to_string(),
                 _ => Self::pick_default_game_id(&guard.games)
@@ -1170,10 +1234,25 @@ impl LobbyState {
             }
 
             if g.signaling_mode == SignalingMode::Direct {
+                if !self.config.allow_direct_signaling {
+                    return Err(LobbyError::Forbidden(
+                        "direct signaling mode is disabled on this lobby".to_string(),
+                    ));
+                }
                 let url = g.direct_signal_url.clone().ok_or_else(|| {
-                    LobbyError::ServiceUnavailable("direct host has no signal URL".to_string())
+                    LobbyError::BadGateway(OPAQUE_DIRECT_ERROR.to_string())
                 })?;
-                (target_id, Some(url), String::new(), None)
+                let dispatch = DirectDispatch {
+                    url,
+                    bound_port,
+                    guid: g.guid.clone(),
+                    name: g.name.clone(),
+                    mission: g.mission.clone(),
+                    cur_players: g.cur_players,
+                    max_players: g.max_players,
+                    flags: g.flags,
+                };
+                (target_id, Some(dispatch), String::new(), None)
             } else {
                 if g.pending_offers.len() >= self.config.max_pending_offers_per_game
                     || g.awaiting_answers.len() >= self.config.max_pending_offers_per_game * 2
@@ -1224,8 +1303,10 @@ impl LobbyState {
             }
         };
 
-        if let Some(direct_url) = direct_url_opt {
-            // Proxy exact Phase 3 JSON payload straight to the host's embedded ow_lan_signal_server.
+        if let Some(dispatch) = direct_dispatch_opt {
+            // Proxy exact Phase 3 JSON payload straight to the host's embedded ow_lan_signal_server,
+            // re-resolving and validating the target SocketAddr, parsing strictly into
+            // DirectOfferAnswer, and returning ONLY sanitized Phase3OfferResponse fields.
             let body = serde_json::to_vec(&serde_json::json!({
                 "guid": OW_OUTWARS_APP_GUID,
                 "callsign": req.callsign,
@@ -1234,18 +1315,36 @@ impl LobbyState {
                 "candidates": req.candidates,
             }))
             .map_err(|e| LobbyError::Internal(e.to_string()))?;
-            let resp = crate::http_proxy::forward_offer_post(
-                &direct_url,
+            let direct_ans = crate::http_proxy::forward_offer_post(
+                &dispatch.url,
                 &body,
                 self.config.offer_timeout,
+                self.config.allow_private_direct_targets,
+                dispatch.bound_port,
+                &self.config.bind_addr,
             )
             .await
-            .map_err(|e| match e {
-                ProxyError::Timeout(m) => LobbyError::GatewayTimeout(m),
-                ProxyError::Unreachable(m) => LobbyError::BadGateway(m),
-                ProxyError::InvalidEndpoint(m) => LobbyError::BadRequest(m),
-            })?;
-            return Ok(OfferSubmitResult::DirectProxy(resp));
+            .map_err(|_| LobbyError::BadGateway(OPAQUE_DIRECT_ERROR.to_string()))?;
+
+            let answer = Phase3OfferResponse {
+                peer_id: direct_ans.peer_id,
+                host_peer_id: match direct_ans.host_peer_id {
+                    Some(id) if id != 0 => id,
+                    _ => OW_NET_PEER_HOST,
+                },
+                guid: dispatch.guid,
+                name: dispatch.name,
+                mission: dispatch.mission,
+                cur_players: direct_ans
+                    .cur_players
+                    .map(|cp| cp.clamp(1, dispatch.max_players))
+                    .unwrap_or(dispatch.cur_players),
+                max_players: dispatch.max_players,
+                flags: dispatch.flags,
+                sdp: direct_ans.sdp,
+                candidates: direct_ans.candidates,
+            };
+            return Ok(OfferSubmitResult::Answered(answer));
         }
 
         if async_mode {
@@ -1605,6 +1704,5 @@ impl LobbyState {
 
 pub enum OfferSubmitResult {
     Answered(Phase3OfferResponse),
-    DirectProxy(crate::http_proxy::ProxyResponse),
     AsyncQueued(AsyncOfferStatus),
 }

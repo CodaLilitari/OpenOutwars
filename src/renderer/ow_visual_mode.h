@@ -4,6 +4,7 @@
 #include "phase3/ow_phase3_abi.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -85,7 +86,18 @@ static inline double ow_detail_range_scale(uint32_t detail_level)
 static inline int32_t ow_detail_iround_even(float f)
 {
     double d = (double)f;
-    int64_t whole = (int64_t)d;
+    int64_t whole;
+    /* The ranges come from a .MIS file: keep the casts below defined. */
+    if (!isfinite(d)) {
+        return 0;
+    }
+    if (d >= 2147483647.0) {
+        return INT32_MAX;
+    }
+    if (d <= -2147483648.0) {
+        return INT32_MIN;
+    }
+    whole = (int64_t)d;
     double fl = (d < 0.0 && (double)whole != d) ? (double)(whole - 1) : (double)whole;
     double frac = d - fl;
     if (frac > 0.5) {
@@ -128,6 +140,9 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
     out->detail_level = detail_level;
     for (i = 0; i < 3; i++) {
         float p = (raw_fog_power != NULL) ? raw_fog_power[i] : 1.0f;
+        if (!isfinite(p)) {
+            p = 1.0f;
+        }
         if (p > 1.0f) {
             p = 1.0f;
         }
@@ -140,6 +155,12 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
         out->sw_fog_factor[i] = 2.0f / p;
     }
 
+    if (!isfinite(raw_fog_range) || raw_fog_range < 0.0f) {
+        raw_fog_range = 0.0f;
+    }
+    if (!isfinite(raw_clip_range) || raw_clip_range < 0.0f) {
+        raw_clip_range = 0.0f;
+    }
     out->fog_range  = (detail_level < (uint32_t)OW_DETAIL_HIGH)
                     ? (float)((double)raw_fog_range * scale)
                     : raw_fog_range;

@@ -331,7 +331,7 @@ static int w_init(ow_net_transport *self, const ow_net_config *cfg)
     if (w == NULL) return OW_NET_ERR_INVALID;
     ow_net_session_desc_defaults(&w->session);
     copy_str(w->callsign, sizeof(w->callsign),
-             (cfg != NULL && cfg->local_callsign != NULL) ? cfg->local_callsign : "Vespera");
+             (cfg != NULL && cfg->local_callsign != NULL) ? cfg->local_callsign : "Pilot");
     if (cfg != NULL && cfg->ice_servers != NULL) {
         copy_str(w->ice_servers, sizeof(w->ice_servers), cfg->ice_servers);
     }

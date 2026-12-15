@@ -1,0 +1,231 @@
+/* Synthetic offline unit tests for OWTR v1 parser, replayer & diff engine.
+ * Runs cleanly with zero game files required (CI-safe). */
+#include "standalone/ow_trace_replay.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (cond) {                                                          \
+            g_pass++;                                                        \
+        } else {                                                             \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, msg); \
+            g_fail++;                                                        \
+        }                                                                    \
+    } while (0)
+
+static void build_synthetic_mission(ow_mis_mission *mis)
+{
+    memset(mis, 0, sizeof(*mis));
+    snprintf(mis->title, sizeof(mis->title), "SYNTH01");
+    mis->suit          = 2; /* Combat suit (50 HP, 40 armor, 300 fuel) */
+    mis->unit_count    = 2u;
+    mis->trigger_count = 1u;
+    mis->action_count  = 1u;
+    mis->nav_count     = 1u;
+
+    /* Unit 0: Player */
+    snprintf(mis->units[0].name, sizeof(mis->units[0].name), "Player");
+    mis->units[0].type_id      = 100;
+    mis->units[0].side         = 0;
+    mis->units[0].squad_size   = 1u;
+    mis->units[0].flags        = 0x21u; /* active + player */
+    mis->units[0].world_pos[0] = 1000;
+    mis->units[0].world_pos[1] = 1000;
+    mis->units[0].world_pos[2] = 0;
+
+    /* Unit 1: Stationary ally */
+    snprintf(mis->units[1].name, sizeof(mis->units[1].name), "Unit1");
+    mis->units[1].type_id      = 100;
+    mis->units[1].side         = 0;
+    mis->units[1].squad_size   = 1u;
+    mis->units[1].flags        = 0x01u; /* active */
+    mis->units[1].world_pos[0] = 5000;
+    mis->units[1].world_pos[1] = 5000;
+    mis->units[1].world_pos[2] = 0;
+
+    /* Nav 0 at (1000, 1500, 0), radius 400 -> triggers victory when player walks north */
+    mis->nav_points[0].world_pos[0]      = 1000;
+    mis->nav_points[0].world_pos[1]      = 1500;
+    mis->nav_points[0].world_pos[2]      = 0;
+    mis->nav_points[0].acceptance_radius = 400;
+
+    mis->triggers[0].kind      = 1u; /* Unit */
+    mis->triggers[0].params[0] = 0;  /* unit 0 */
+    mis->triggers[0].params[1] = 4;  /* arrived at nav */
+    mis->triggers[0].params[2] = 0;  /* nav 0 */
+
+    mis->actions[0].trigger_index = 0;
+    mis->actions[0].kind          = 6u; /* End mission */
+    mis->actions[0].params[0]     = 0;  /* Victory */
+}
+
+static void test_parser_valid_and_invalid(void)
+{
+    static const char good[] =
+        "# synthetic OWTR v1\n"
+        "OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=42 driver=1\n"
+        "T 0 2 33333 0x0 0 0 23090 22241 3179 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | 0,23090,22241,3179,50,0xf;1,25000,25000,3179,30,0x7\n"
+        "T 1 2 33333 0x1 3 -2 23090 22300 3179 64 -4 2 0 144 0 48 19 0 0 1 0x0 0 | 0,3 | 0,23090,22300,3179,48,0xf\n"
+        "E ticks=2 final_result=4 final_pos=23090,22300,3179 final_hp=48 final_armour=19\n";
+    ow_trace_file tf;
+
+    CHECK(ow_trace_parse(good, &tf) == 0, "parse valid OWTR v1");
+    CHECK(tf.schema_version == 1u, "schema_version == 1");
+    CHECK(strcmp(tf.mission, "Mik01") == 0, "mission == Mik01");
+    CHECK(tf.original_sim == 1, "original_sim == 1");
+    CHECK(tf.tick_rate == 60u, "tick_rate == 60");
+    CHECK(tf.seed == 42u, "seed == 42");
+    CHECK(tf.driver_id == 1, "driver_id == 1");
+    CHECK(tf.frame_count == 2u, "frame_count == 2");
+    CHECK(tf.frames[0].pos[0] == 23090 && tf.frames[0].pos[2] == 3179, "tick 0 pos");
+    CHECK(tf.frames[0].trig_count == 0u, "tick 0 zero trigs");
+    CHECK(tf.frames[0].unit_count == 2u && tf.frames[0].units[1].unit_id == 1, "tick 0 two units");
+    CHECK(tf.frames[1].actions == 0x1u && tf.frames[1].mouse_dx == 3 && tf.frames[1].mouse_dy == -2, "tick 1 inputs");
+    CHECK(tf.frames[1].trig_count == 2u && tf.frames[1].trigs[0] == 0 && tf.frames[1].trigs[1] == 3, "tick 1 trigs");
+    CHECK(tf.has_footer == 1 && tf.footer_ticks == 2u && tf.footer_result == 4, "footer parsed");
+    ow_trace_file_free(&tf);
+
+    /* Invalid schema version */
+    CHECK(ow_trace_parse("OWTR 99 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\nT 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) != 0,
+          "reject unsupported version");
+    /* Non-monotonic ticks */
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                         "T 5 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n"
+                         "T 5 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) != 0,
+          "reject duplicate tick index");
+    /* Missing ticks */
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n", &tf) != 0,
+          "reject trace with zero frames");
+}
+
+static void test_compare_frames_exact_and_tolerance(void)
+{
+    ow_trace_frame a, b;
+    ow_trace_diff_opts opts;
+    char fields[OW_TRACE_FIELDS_CAP];
+    char detail[OW_TRACE_DETAIL_CAP];
+    double delta = 0.0;
+    uint32_t mask = 0u;
+
+    memset(&a, 0, sizeof(a));
+    a.pos[0] = 100; a.pos[1] = 200; a.pos[2] = 300;
+    a.yaw = 2047; a.hp = 50; a.armour = 20; a.fuel = 300;
+    a.weapon = 0; a.grounded = 1;
+    a.unit_count = 1u;
+    a.units[0].unit_id = 3;
+    a.units[0].pos[0] = 500; a.units[0].pos[1] = 600; a.units[0].pos[2] = 10;
+    a.units[0].hp = 40;
+    b = a;
+
+    ow_trace_diff_opts_defaults(&opts);
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 0,
+          "identical frames match");
+
+    /* Angle wraparound: 2047 vs -2047 is 2 steps apart on 4096-step circle! */
+    b.yaw = -2047;
+    opts.angle_tol = 2;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 0,
+          "angle wraparound within tolerance 2 matches");
+    opts.angle_tol = 1;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(fields, "player.heading") != NULL && fabs(delta - 2.0) < 0.01,
+          "angle wraparound outside tolerance 1 reports delta=2");
+
+    /* Unit HP divergence */
+    b = a;
+    ow_trace_diff_opts_defaults(&opts);
+    b.units[0].hp = 35;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(fields, "unit[3].hp") != NULL && fabs(delta - 5.0) < 0.01,
+          "unit HP divergence detected with delta=5");
+}
+
+static void test_self_replay_and_injected_divergence(void)
+{
+    ow_mis_mission mis;
+    ow_sim sim_rec, sim_rep;
+    ow_trace_file tf;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    uint32_t t;
+    uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
+    char jbuf[4096];
+
+    build_synthetic_mission(&mis);
+    ow_sim_init(&sim_rec);
+    ow_sim_init(&sim_rep);
+    CHECK(ow_sim_load(&sim_rec, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load sim_rec");
+    CHECK(ow_sim_load(&sim_rep, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load sim_rep");
+
+    /* Record 20 ticks from sim_rec into an in-memory ow_trace_file. */
+    memset(&tf, 0, sizeof(tf));
+    tf.schema_version = 1u;
+    snprintf(tf.mission, sizeof(tf.mission), "SYNTH01");
+    tf.original_sim = 1;
+    tf.tick_rate    = 60u;
+    tf.seed         = 77u;
+    tf.frame_count  = 20u;
+    tf.frames       = (ow_trace_frame *)calloc(tf.frame_count, sizeof(ow_trace_frame));
+    CHECK(tf.frames != NULL, "alloc frames");
+
+    for (t = 0u; t < tf.frame_count; t++) {
+        ow_sim_input in;
+        memset(&in, 0, sizeof(in));
+        in.actions = (t >= 3u && t < 15u) ? OW_SIM_ACT_FORWARD : 0u;
+        memcpy(prev_trigs, sim_rec.trigger_fire_count, sizeof(prev_trigs));
+        ow_sim_set_input(&sim_rec, &in);
+        ow_sim_step(&sim_rec, 33u);
+        ow_trace_capture_sim_frame(&sim_rec, t, 2, 33000u, in.actions, 0, 0,
+                                   prev_trigs, &tf.frames[t]);
+    }
+
+    /* 1. Exact self-replay must match 100% across all 20 ticks! */
+    ow_trace_diff_opts_defaults(&opts);
+    CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0, "self-replay succeeded");
+    CHECK(rep.matched == 1 && rep.first_div_tick == -1 && rep.ticks_compared == 20u,
+          "exact self-replay matched all 20 ticks");
+
+    /* 2. Inject a synthetic divergence at tick 7 (pos[0] + 15, hp - 5) and verify exact detection! */
+    tf.frames[7].pos[0] += 15;
+    tf.frames[7].hp     -= 5;
+    ow_sim_reset(&sim_rep, 77u);
+    CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0, "perturbed replay succeeded");
+    CHECK(rep.matched == 0 && rep.first_div_tick == 7,
+          "detected exact first divergence at tick 7");
+    CHECK(rep.first_pos_tick == 7 && rep.first_hp_tick == 7,
+          "category first divergence ticks equal 7");
+    CHECK(strstr(rep.first_div_fields, "player.pos") != NULL &&
+          strstr(rep.first_div_fields, "player.hp") != NULL,
+          "both player.pos and player.hp reported in first_div_fields");
+    CHECK(fabs(rep.first_div_delta - 15.0) < 0.01, "delta magnitude == 15.0");
+
+    /* 3. Verify JSON formatting succeeds and contains expected keys. */
+    CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0, "format JSON report");
+    CHECK(strstr(jbuf, "\"first_div_tick\":7") != NULL &&
+          strstr(jbuf, "\"mission\":\"SYNTH01\"") != NULL,
+          "JSON report contains mission and first_div_tick");
+
+    ow_trace_file_free(&tf);
+    ow_sim_destroy(&sim_rec);
+    ow_sim_destroy(&sim_rep);
+}
+
+int main(void)
+{
+    test_parser_valid_and_invalid();
+    test_compare_frames_exact_and_tolerance();
+    test_self_replay_and_injected_divergence();
+    printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);
+    return (g_fail == 0) ? 0 : 1;
+}

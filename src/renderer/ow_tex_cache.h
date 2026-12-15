@@ -57,6 +57,13 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
 /* PNG helpers backed by libpng (used for HD texture dump/replace & diagnostics). */
 int  ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
                        const uint8_t *rgba);
+/* Atomic symlink-safe PNG write that encodes to memory, computes SHA-256 directly
+ * from the encoded PNG buffer (when out_sha256_hex != NULL, avoiding any post-write
+ * path re-open TOCTOU), writes to a unique O_EXCL|O_NOFOLLOW sibling temp file,
+ * fsyncs, verifies destination is not a symlink/non-regular file, and renames. */
+int  ow_png_write_rgba_atomic(const char *path, uint32_t width, uint32_t height,
+                              const uint8_t *rgba,
+                              char out_sha256_hex[OW_SHA256_HEX_SIZE]);
 int  ow_png_read_rgba(const char *path, uint8_t **out_rgba,
                       uint32_t *out_width, uint32_t *out_height);
 void ow_tex_free(void *ptr);

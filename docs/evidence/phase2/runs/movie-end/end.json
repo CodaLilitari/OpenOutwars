@@ -1,0 +1,20 @@
+{
+  "version": "qa-movie-181",
+  "place": "GOG",
+  "pid": 35560,
+  "private_desktop": "OWQAfea2a0f4a1c94bbdb2f946c5a748075f",
+  "mode": "mik01",
+  "renderer": "0",
+  "options": [
+    "clipcheck"
+  ],
+  "exe": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+  "proxy": "70ef14a44613f1c6044e4a03a2ada5a6115ef9e223412475406d1421b5d49013",
+  "wrapper": "gog-ddraw:2feffa91651799f7",
+  "config": "dxcfg.ini:d27b443b1fe8e512",
+  "shadow": "0",
+  "cd_finder": "gog",
+  "exit": 0,
+  "stop": null,
+  "elapsed": 6.783
+}

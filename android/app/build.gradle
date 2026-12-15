@@ -3,6 +3,8 @@ plugins {
 }
 
 def owBuildRoot = rootProject.layout.buildDirectory.get().asFile
+def owRepoRoot = rootProject.projectDir.parentFile
+def owLicenseAssetsDir = new File(owBuildRoot, 'generated/license-assets')
 def sdl3Dir = project.hasProperty('sdl3SourceDir')
         ? file(project.property('sdl3SourceDir'))
         : new File(owBuildRoot, 'sdl3-src')
@@ -40,6 +42,14 @@ tasks.register('fetchNativeDeps') {
     }
 }
 
+tasks.register('stageLicenseAssets', Copy) {
+    description = 'Copies LICENSE, NOTICE, and LICENSE-ADDENDUM.md from repository root into APK assets/.'
+    from(owRepoRoot) {
+        include 'LICENSE', 'NOTICE', 'LICENSE-ADDENDUM.md'
+    }
+    into owLicenseAssetsDir
+}
+
 android {
     namespace = 'org.openoutwars.app'
     compileSdk = 35
@@ -73,6 +83,10 @@ android {
             java.srcDirs = [
                     'src/main/java',
                     "${sdl3Dir.absolutePath}/android-project/app/src/main/java"
+            ]
+            assets.srcDirs = [
+                    'src/main/assets',
+                    owLicenseAssetsDir
             ]
         }
     }
@@ -130,6 +144,12 @@ tasks.configureEach { task ->
         task.name.startsWith('configureCMake') ||
         task.name.startsWith('compile')) {
         task.dependsOn(tasks.named('fetchNativeDeps'))
+    }
+    if (task.name == 'preBuild' ||
+        (task.name.startsWith('merge') && task.name.endsWith('Assets')) ||
+        (task.name.startsWith('generate') && task.name.endsWith('Assets')) ||
+        task.name.startsWith('lint')) {
+        task.dependsOn(tasks.named('stageLicenseAssets'))
     }
 }
 

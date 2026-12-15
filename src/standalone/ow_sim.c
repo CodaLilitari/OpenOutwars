@@ -2,9 +2,13 @@
 
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
+#include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_mission_core.h"
+#include "standalone/ow_units_core.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,11 +64,37 @@ static void sha_u64(ow_sha256_ctx *ctx, uint64_t v)
     sha_u32(ctx, (uint32_t)((v >> 32u) & 0xFFFFFFFFu));
 }
 
+static int32_t sim_sat_add_i32(int32_t a, int32_t b)
+{
+    int64_t sum = (int64_t)a + (int64_t)b;
+    if (sum > (int64_t)INT32_MAX) return INT32_MAX;
+    if (sum < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)sum;
+}
+
+static int32_t sim_scale_i32_x32_clamp(int32_t v)
+{
+    int64_t scaled = (int64_t)v * 32;
+    if (scaled > (int64_t)INT32_MAX) return INT32_MAX;
+    if (scaled < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)scaled;
+}
+
+static int32_t sim_clamp_f32_to_i32(float v)
+{
+    if (!isfinite(v)) return 0;
+    if (v >= 2147483520.0f) return INT32_MAX;
+    if (v <= -2147483648.0f) return INT32_MIN;
+    return (int32_t)v;
+}
+
 static int32_t sim_dist_2d(const int32_t a[3], const int32_t b[3])
 {
     double dx = (double)a[0] - (double)b[0];
     double dy = (double)a[1] - (double)b[1];
-    return (int32_t)sqrt(dx * dx + dy * dy);
+    double d  = sqrt(dx * dx + dy * dy);
+    if (!isfinite(d) || d >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
 }
 
 static int32_t sim_dist_3d(const int32_t a[3], const int32_t b[3])
@@ -72,7 +102,9 @@ static int32_t sim_dist_3d(const int32_t a[3], const int32_t b[3])
     double dx = (double)a[0] - (double)b[0];
     double dy = (double)a[1] - (double)b[1];
     double dz = (double)a[2] - (double)b[2];
-    return (int32_t)sqrt(dx * dx + dy * dy + dz * dz);
+    double d  = sqrt(dx * dx + dy * dy + dz * dz);
+    if (!isfinite(d) || d >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
 }
 
 uint32_t ow_sim_next_rand(ow_sim *sim)
@@ -153,53 +185,30 @@ static void sim_push_audio(ow_sim *sim, int32_t clip_id)
 
 static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth);
 
-static int sim_ev_ranged(int32_t want, int32_t got)
-{
-    if (want == got) return 1;
-    if (want >= 1 && want <= 3 && got >= want && got <= 3) return 2;
-    return 0;
-}
-
 static void sim_broadcast_event(ow_sim *sim, uint8_t kind,
                                 int32_t ea, int32_t eb, int32_t ec, int32_t ed,
                                 int depth)
 {
     uint32_t t;
+    ow_mission_trig_pkt ev;
     if (depth > 8) return;
+
+    ev.kind = kind;
+    ev.a    = ea;
+    ev.b    = eb;
+    ev.c    = ec;
+    ev.d    = ed;
 
     for (t = 0u; t < sim->mission.trigger_count; t++) {
         const ow_mis_trigger *tr = &sim->mission.triggers[t];
-        int match = 0;
+        ow_mission_trig_pkt tp;
         if (tr->kind != kind) continue;
-        switch (kind) {
-        case 0u: /* Model */
-            if (ea == tr->params[0] && sim_ev_ranged(tr->params[1], eb)) match = 1;
-            break;
-        case 1u: /* Unit */
-            if (ea == tr->params[0] && ec == tr->params[2] && ed == tr->params[3] &&
-                sim_ev_ranged(tr->params[1], eb)) {
-                match = 1;
-            }
-            break;
-        case 2u: /* Destructible */
-            if (ea == tr->params[0] && sim_ev_ranged(tr->params[2], ec)) {
-                match = 1;
-            }
-            break;
-        case 3u: /* Flag */
-            if (ea == tr->params[0] && eb == tr->params[1]) match = 1;
-            break;
-        case 4u: /* Counter */
-            if (ea == tr->params[0]) {
-                if (tr->params[1] == 8 && ec == tr->params[2]) match = 1;
-                else if (tr->params[1] == 9 && ec < tr->params[2]) match = 1;
-                else if (tr->params[1] == 10 && ec > tr->params[2]) match = 1;
-            }
-            break;
-        default:
-            break;
-        }
-        if (match) {
+        tp.kind = tr->kind;
+        tp.a    = tr->params[0];
+        tp.b    = tr->params[1];
+        tp.c    = tr->params[2];
+        tp.d    = (tr->kind == 5u && sim->trigger_fired[t]) ? 1 : tr->params[3];
+        if (ow_mission_trigger_match(&tp, &ev) != 0) {
             sim_fire_trigger(sim, t, depth + 1);
         }
     }
@@ -223,17 +232,20 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                     uint32_t si;
                     for (si = 0u; si < sim->dpc.switch_count; si++) {
                         sim->dpc.switches[si].destroyed = 1;
+                        if (sim->dpc.switches[si].child_count > 1u) {
+                            ow_dpc_set_switch_state(&sim->dpc, si, 1u);
+                        }
                     }
                 }
                 break;
             case 6: sim->active_effects |= OW_EFF_BOMBS; break;
             case 7:
                 sim->active_effects |= OW_EFF_LIGHTNING;
-                sim->active_effects &= ~OW_EFF_FORCE_FIELDS;
+                sim->active_effects &= ~(uint32_t)OW_EFF_FORCE_FIELDS;
                 break;
             case 8:
                 sim->active_effects |= OW_EFF_FORCE_FIELDS;
-                sim->active_effects &= ~OW_EFF_LIGHTNING;
+                sim->active_effects &= ~(uint32_t)OW_EFF_LIGHTNING;
                 break;
             case 10:
                 sim->player.ammo[2] = 0; /* take mines */
@@ -250,10 +262,16 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             sim_push_audio(sim, p0);
         } else if (p0 >= 0 && p0 < (int32_t)OW_MIS_TEXT_LINE_COUNT) {
             sim_push_text(sim, sim->mission.text_lines[p0]);
-        } else {
-            char res_msg[64];
-            snprintf(res_msg, sizeof(res_msg), "[RES#%d]", (int)(29990 + p0));
-            sim_push_text(sim, res_msg);
+        } else if (p0 >= (int32_t)OW_MIS_TEXT_LINE_COUNT) {
+            uint32_t res_id = (uint32_t)(29990 + p0);
+            const char *resolved = ow_pe_string_table_get(sim->res_strings, res_id);
+            if (resolved != NULL && resolved[0] != '\0') {
+                sim_push_text(sim, resolved);
+            } else {
+                char res_msg[64];
+                snprintf(res_msg, sizeof(res_msg), "[RES#%u]", (unsigned)res_id);
+                sim_push_text(sim, res_msg);
+            }
         }
         break;
 
@@ -329,7 +347,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             if (p1 == 3) {
                 sim->counters[p0] = p2;
             } else if (p1 == 4) {
-                sim->counters[p0] += p2;
+                sim->counters[p0] = sim_sat_add_i32(sim->counters[p0], p2);
             }
             sim_broadcast_event(sim, 4u, p0, 8, sim->counters[p0], 0, depth + 1);
         }
@@ -342,7 +360,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 ow_dpc_switch *sw = &sim->dpc.switches[si];
                 if ((int32_t)sw->special_id == p0 && (int32_t)sw->instance == p1) {
                     if (p2 >= 0 && p2 < (int32_t)sw->child_count) {
-                        sw->state = (uint8_t)p2;
+                        ow_dpc_set_switch_state(&sim->dpc, si, (uint8_t)p2);
                     }
                 }
             }
@@ -407,79 +425,12 @@ static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth)
 }
 
 /* ---------------------------------------------------------------------------
- * Terrain Contact & Physics
+ * Core Player Body Fallback Helper (when ow_combat is stubbed)
  * --------------------------------------------------------------------------- */
 
-static void sim_apply_terrain_contact(ow_sim *sim, int32_t pos[3], float pos_frac[3],
-                                      float vel[3], int32_t *grounded,
-                                      int32_t *out_hf_hit, int32_t *out_hf_depth,
-                                      int32_t out_hf_push[3], int32_t *out_ground_z)
+static int32_t sim_body_rand15(void *user)
 {
-    static const int32_t feet_mover[3] = { 0, 0, -96 };
-    ow_hf_contact contact;
-    int32_t surf_z = 0;
-    int16_t surf_n[3] = { 0, 0, 4096 };
-    int have_ground = 0;
-
-    if (out_hf_hit) *out_hf_hit = 0;
-    if (out_hf_depth) *out_hf_depth = 0;
-    if (out_hf_push) {
-        out_hf_push[0] = out_hf_push[1] = out_hf_push[2] = 0;
-    }
-
-    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
-        /* 1. Exact Phase 2 mover-4 heightfield contact (0x50EE30 / 0x42F8E0) */
-        if (ow_dpc_query_heightfield_contact(&sim->dpc, pos, feet_mover, &contact)) {
-            pos[0] += contact.push[0];
-            pos[1] += contact.push[1];
-            pos[2] += contact.push[2];
-            if (vel[2] < 0.0f) vel[2] = 0.0f;
-            pos_frac[2] = 0.0f;
-            *grounded = 1;
-            if (out_hf_hit) *out_hf_hit = 1;
-            if (out_hf_depth) *out_hf_depth = contact.depth_hf;
-            if (out_hf_push) {
-                out_hf_push[0] = contact.push[0];
-                out_hf_push[1] = contact.push[1];
-                out_hf_push[2] = contact.push[2];
-            }
-            if (out_ground_z) *out_ground_z = contact.surface_z_world;
-            have_ground = 1;
-        }
-        /* 2. Surface floor guard so fast slope traversal never tunnels below heightfield */
-        if (!have_ground &&
-            ow_dpc_query_heightfield_surface_z(&sim->dpc, pos[0], pos[1], pos[2], &surf_z, surf_n)) {
-            int32_t min_z = surf_z + 96; /* feet clearance matching mover 4 (0, 0, -96) */
-            if (out_ground_z) *out_ground_z = surf_z;
-            if (pos[2] <= min_z + 8 && vel[2] <= 0.0f) {
-                pos[2] = min_z;
-                pos_frac[2] = 0.0f;
-                vel[2] = 0.0f;
-                *grounded = 1;
-                have_ground = 1;
-            }
-        }
-    }
-
-    /* 3. Fallback to .GPC/.RPC ramps ground query */
-    if (!have_ground && sim->ramps.loaded) {
-        int32_t rz = 0;
-        if (ow_ramps_ground_at(&sim->ramps, pos[0], pos[1], pos[2], &rz)) {
-            int32_t min_z = rz + 96;
-            if (out_ground_z) *out_ground_z = rz;
-            if (pos[2] <= min_z + 8 && vel[2] <= 0.0f) {
-                pos[2] = min_z;
-                pos_frac[2] = 0.0f;
-                vel[2] = 0.0f;
-                *grounded = 1;
-                have_ground = 1;
-            }
-        }
-    }
-
-    if (!have_ground) {
-        *grounded = 0;
-    }
+    return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
 }
 
 static uint32_t sim_resolve_actions(const ow_sim_input *in)
@@ -525,7 +476,7 @@ static void sim_spawn_player_projectile(ow_sim *sim, int secondary)
             pr->owner_unit = sim->player.unit_index;
             pr->pos[0]     = sim->player.pos[0];
             pr->pos[1]     = sim->player.pos[1];
-            pr->pos[2]     = sim->player.pos[2] + 64;
+            pr->pos[2]     = sim_sat_add_i32(sim->player.pos[2], 64);
             pr->vel[0]     = sinf(yaw_r) * cp * speed;
             pr->vel[1]     = cosf(yaw_r) * cp * speed;
             pr->vel[2]     = sinf(pitch_r) * speed;
@@ -551,11 +502,8 @@ void ow_sim_init(ow_sim *sim)
     sim->local_player_slot = 0;
     sim->mp_winner_slot    = -1;
     sim->cyball_carrier_slot = -1;
-#if defined(OW_STAGE2_HAVE_COMBAT) && OW_STAGE2_HAVE_COMBAT
     sim->physics_mode = OW_SIM_PHYSICS_PARITY;
-#else
-    sim->physics_mode = OW_SIM_PHYSICS_LEGACY;
-#endif
+    ow_body_frame_clock_reset(&sim->clock);
 }
 
 void ow_sim_destroy(ow_sim *sim)
@@ -582,6 +530,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->tick                   = 0u;
     sim->sim_time_us            = 0u;
     sim->last_dt_ms             = OW_SIM_DEFAULT_DT_MS;
+    ow_body_frame_clock_reset(&sim->clock);
+    sim->clock_exact            = 0;
     sim->mission_result         = OW_MISSION_RUNNING;
     sim->bonus_count            = 0;
     sim->countdown_active       = (sim->mission.time_limit > 0) ? 1 : 0;
@@ -593,6 +543,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->audio_queue_count      = 0u;
     sim->audio_event_count      = 0u;
     sim->fx_event_count         = 0u;
+    ow_mission_timer_reset(&sim->mission_timer);
     sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
                                              sim->mission.game_type >= 0 &&
                                              sim->mission.game_type <= 5)
@@ -627,24 +578,25 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     /* Reset DPC switch states */
     if (sim->has_dpc) {
         for (i = 0u; i < sim->dpc.switch_count; i++) {
-            sim->dpc.switches[i].state     = sim->dpc.switches[i].initial_state;
+            ow_dpc_set_switch_state(&sim->dpc, i, sim->dpc.switches[i].initial_state);
             sim->dpc.switches[i].destroyed = 0;
         }
     }
 
-    /* Initialize player defaults */
+    /* Initialize player defaults (hook suit defaults; ow_combat_reset refines by suit) */
     memset(&sim->player, 0, sizeof(sim->player));
     sim->player.unit_index   = -1;
-    sim->player.hp           = 100;
-    sim->player.max_hp       = 100;
-    sim->player.armor        = 100;
-    sim->player.max_armor    = 100;
-    sim->player.ammo[0]      = 300;
+    sim->player.hp           = 50;
+    sim->player.max_hp       = 50;
+    sim->player.armor        = 28;
+    sim->player.max_armor    = 28;
+    sim->player.grounded     = 1;
+    sim->player.ammo[0]      = 12;
     sim->player.ammo[1]      = 12;
     sim->player.ammo[2]      = 8;
     sim->player.ammo[3]      = 10;
     sim->player.jets_enabled = 1;
-    sim->player.jet_fuel     = 1000;
+    sim->player.jet_fuel     = 340;
     sim->player.camera_mode  = OW_CAM_THIRD_PERSON;
     sim->player.combat.suit_class = (sim->mission.suit >= 0 && sim->mission.suit <= 4)
                                   ? sim->mission.suit : 1;
@@ -687,27 +639,72 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
             }
         }
         if (u->is_player && !player_found) {
+            int16_t spawn_ang[3];
             player_found = 1;
             sim->player.unit_index = (int32_t)i;
             sim->player.pos[0]     = u->pos[0];
             sim->player.pos[1]     = u->pos[1];
-            sim->player.pos[2]     = u->pos[2];
-            sim->player.yaw_deg    = u->yaw_deg;
-            sim->player.pitch_deg  = norm_deg((float)mu->angles[1]);
+            /* 0x472C72-0x472C7B: outwars.exe adds +0x60 (+96) feet clearance to .MIS spawn Z
+             * for real DPC environments (synthetic tests with raw_data==NULL place Z directly). */
+            sim->player.pos[2]     = u->pos[2] +
+                ((sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0);
+            /* Exact 0x483C1F..0x483CB6 .MIS spawn angle conversion ([pitch, roll, yaw]) */
+            spawn_ang[0] = ow_body_mis_deg_to_ow(mu->angles[1]);
+            spawn_ang[1] = ow_body_mis_deg_to_ow(mu->angles[2]);
+            spawn_ang[2] = ow_body_mis_deg_to_ow(mu->angles[0]);
+            ow_body_init_for_suit(&sim->player.combat.body,
+                                  sim->player.combat.suit_class,
+                                  sim->player.pos, spawn_ang,
+                                  (sim->mission.mission_start == 2) ? 1 : 0);
+            sim->player.yaw_deg   = (float)spawn_ang[2] * (360.0f / 4096.0f);
+            sim->player.pitch_deg = -(float)spawn_ang[0] * (360.0f / 4096.0f);
+            sim->player.roll_deg  = (float)spawn_ang[1] * (360.0f / 4096.0f);
+            /* Exact mission.c:1304-1363 SP player wingman squad (s[0xA5]=1) */
+            if (sim->has_dpc && sim->dpc.raw_data != NULL && !sim->mission.multiplayer) {
+                int32_t wc = 0, sk;
+                for (sk = 0; sk < 3; sk++) {
+                    if (sim->mission.squadmates[sk] >= 0) wc++;
+                }
+                u->wingman_count = wc;
+                if (wc > 0) {
+                    u->squad_size = (uint8_t)wc;
+                    u->type_id    = 0x00C8;
+                    u->side       = 0;
+                    u->active     = 1;
+                    u->alive      = 1;
+                    u->max_hp     = 50 * wc;
+                    u->hp         = u->max_hp;
+                }
+            }
         }
     }
 
-    /* If mission had no player-flagged unit (e.g. synthetic test), place at first object/origin */
+    /* If mission had no player-flagged unit (e.g. MP maps with 0xAF1 spawns), place at first 0xAF1 */
     if (!player_found && sim->mission.object_count > 0u) {
         for (i = 0u; i < sim->mission.object_count; i++) {
             if (sim->mission.objects[i].type_id == 0xAF1) {
                 sim->player.pos[0] = sim->mission.objects[i].world_pos[0];
                 sim->player.pos[1] = sim->mission.objects[i].world_pos[1];
-                sim->player.pos[2] = sim->mission.objects[i].world_pos[2];
+                sim->player.pos[2] = sim->mission.objects[i].world_pos[2] +
+                    ((sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0);
                 break;
             }
         }
     }
+    if (!sim->player.combat.body.initialized) {
+        int16_t zero_ang[3] = { 0, 0, 0 };
+        ow_body_init_for_suit(&sim->player.combat.body,
+                              sim->player.combat.suit_class,
+                              sim->player.pos, zero_ang,
+                              (sim->mission.mission_start == 2) ? 1 : 0);
+    }
+
+    /* Initialize previous-tick pose to exact spawn pose */
+    sim->player.prev_pos[0]    = sim->player.pos[0];
+    sim->player.prev_pos[1]    = sim->player.pos[1];
+    sim->player.prev_pos[2]    = sim->player.pos[2];
+    sim->player.prev_yaw_deg   = sim->player.yaw_deg;
+    sim->player.prev_pitch_deg = sim->player.pitch_deg;
 
     /* Populate pickups */
     sim->pickup_count = sim->mission.pickup_count;
@@ -729,6 +726,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_ai_reset(sim);
 }
 
+void ow_sim_set_res_strings(ow_sim *sim, const ow_pe_string_table *tbl)
+{
+    if (sim != NULL) {
+        sim->res_strings = tbl;
+    }
+}
+
 int ow_sim_load(ow_sim *sim, const char *mission_name,
                 const ow_mis_mission *mis,
                 ow_dpc_scene *dpc_move_in,
@@ -736,13 +740,16 @@ int ow_sim_load(ow_sim *sim, const char *mission_name,
                 uint32_t seed)
 {
     int32_t saved_physics_mode;
+    const ow_pe_string_table *saved_res_strings;
     if (sim == NULL || mis == NULL) {
         return -1;
     }
     saved_physics_mode = sim->physics_mode;
+    saved_res_strings  = sim->res_strings;
     ow_sim_destroy(sim);
     ow_sim_init(sim);
     sim->physics_mode = saved_physics_mode;
+    sim->res_strings  = saved_res_strings;
 
     sim->mission = *mis;
     copy_cstr(sim->mission_name, sizeof(sim->mission_name),
@@ -814,7 +821,7 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
             if (sim->dpc.switches[si].special_id == special_id) {
                 sim->dpc.switches[si].destroyed = 1;
                 if (sim->dpc.switches[si].child_count > 1u) {
-                    sim->dpc.switches[si].state = 1u;
+                    ow_dpc_set_switch_state(&sim->dpc, si, 1u);
                 }
             }
         }
@@ -822,33 +829,130 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
     sim_broadcast_event(sim, 2u, (int32_t)special_id, 0, ev, 0, 0);
 }
 
+/* Helper: evaluate Unit-reaches-nav (kind=1, b=4) & Unit-touches-volume (kind=1, b=5)
+ * for either player (only_player==1, 0x4843FC) or non-player units (only_player==0, 0x411808). */
+static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
+{
+    uint32_t i;
+    for (i = 0u; i < sim->mission.trigger_count; i++) {
+        const ow_mis_trigger *tr = &sim->mission.triggers[i];
+        int32_t uidx;
+        int is_pl;
+
+        if (sim->trigger_fired[i] || tr->kind != 1u) continue;
+        if (tr->params[1] != 4 && tr->params[1] != 5) continue;
+
+        uidx = tr->params[0];
+        if (uidx < 0 || (uint32_t)uidx >= sim->unit_count) continue;
+        is_pl = (uidx == sim->player.unit_index) ? 1 : 0;
+        if (only_player ? !is_pl : is_pl) continue;
+
+        if (tr->params[1] == 4) {
+            int32_t nidx = tr->params[2];
+            if (nidx >= 0 && (uint32_t)nidx < sim->mission.nav_count) {
+                const ow_sim_unit *u = &sim->units[uidx];
+                const ow_mis_nav_point *np = &sim->mission.nav_points[nidx];
+                const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
+                int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
+                if (chk_alive) {
+                    int32_t acc = sim_scale_i32_x32_clamp(np->acceptance_radius > 0 ? np->acceptance_radius : 10);
+                    if (acc < 320) acc = 320;
+                    /* Exact 0x411808 / 0x4C68B8 3D octahedral nav acceptance when terrain exists;
+                     * 2D fallback when synthetic test loads a mission without any DPC ground. */
+                    if (sim->has_dpc
+                        ? ow_units_core_waypoint_arrived(chk_pos, np->world_pos, acc)
+                        : (sim_dist_2d(chk_pos, np->world_pos) <= acc)) {
+                        sim->units[uidx].last_nav_hit = nidx;
+                        sim_fire_trigger(sim, i, 0);
+                    }
+                }
+            }
+        } else if (tr->params[1] == 5 && sim->has_dpc) {
+            const ow_sim_unit *u = &sim->units[uidx];
+            const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
+            int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
+            uint32_t vi;
+            if (chk_alive) {
+                if (sim->dpc.raw_data != NULL) {
+                    ow_col_point_query_result pq;
+                    ow_col_world_point_query(&sim->dpc, chk_pos, &pq);
+                    for (vi = 0u; vi < pq.count; vi++) {
+                        if ((int32_t)(uint16_t)pq.tags[vi] == tr->params[2] &&
+                            (int32_t)(uint16_t)pq.subs[vi] == tr->params[3]) {
+                            sim_fire_trigger(sim, i, 0);
+                            break;
+                        }
+                    }
+                } else {
+                    for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
+                        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+                        if ((int32_t)vol->special_id == tr->params[2] &&
+                            (int32_t)vol->instance == tr->params[3] &&
+                            ow_dpc_volume_contains(vol, chk_pos)) {
+                            sim_fire_trigger(sim, i, 0);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 0x4843FC: World clock, countdown, player spatial, and random triggers */
+static void sim_eval_world_triggers(ow_sim *sim, uint64_t advance_us)
+{
+    int32_t t_mins = 0, t_secs = 0;
+    int sec_tick;
+    uint32_t i;
+
+    /* 1-second mission timer (exact retail 0x4843FC: first pulse at 1.0s, never tick 0) */
+    sec_tick = ow_mission_timer_advance(&sim->mission_timer, advance_us,
+                                        sim->clock_exact, &t_mins, &t_secs);
+    if (sec_tick) {
+        sim_broadcast_event(sim, 5u, t_mins, t_secs, 0, 0, 0);
+    }
+
+    /* Countdown expiry triggers (kind=5, params[2]==1) and random triggers (kind=6) */
+    for (i = 0u; i < sim->mission.trigger_count; i++) {
+        const ow_mis_trigger *tr = &sim->mission.triggers[i];
+        if (tr->kind == 5u && tr->params[2] == 1) {
+            int64_t target_us = ((int64_t)tr->params[0] * 60 + (int64_t)tr->params[1]) * 1000000;
+            if (!sim->trigger_fired[i] && sim->countdown_active &&
+                sim->countdown_remaining_us <= target_us) {
+                sim_fire_trigger(sim, i, 0);
+            }
+        } else if (tr->kind == 6u) {
+            if (!sim->trigger_fired[i] && tr->params[0] > 0) {
+                if ((int32_t)(ow_sim_next_rand(sim) % 100u) < tr->params[0]) {
+                    sim_fire_trigger(sim, i, 0);
+                }
+            }
+        }
+    }
+
+    /* Player spatial triggers (0x485EB8 inside 0x47117C / 0x4843FC) */
+    sim_eval_spatial_triggers(sim, 1);
+}
+
 /* ---------------------------------------------------------------------------
- * Single Fixed-Timestep Frame Tick (zero blocking loops!)
+ * Single Fixed-Timestep Frame Tick matching 0x433F70 (ow_mission_sim_tick)
  * --------------------------------------------------------------------------- */
 
-void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
+static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 {
     float dt_s;
     uint32_t acts;
     uint32_t i;
 
-    if (sim == NULL || !sim->loaded) {
-        return;
-    }
-    if (dt_ms == 0u) {
-        dt_ms = OW_SIM_DEFAULT_DT_MS;
-    }
-    if (dt_ms > 200u) {
-        dt_ms = 200u;
-    }
     sim->last_dt_ms = dt_ms;
     dt_s = (float)dt_ms * 0.001f;
 
     /* Advance deterministic mission clock */
     sim->tick++;
-    sim->sim_time_us += (uint64_t)dt_ms * 1000u;
+    sim->sim_time_us += advance_us;
     if (sim->countdown_active) {
-        sim->countdown_remaining_us -= (int64_t)dt_ms * 1000;
+        sim->countdown_remaining_us -= (int64_t)advance_us;
         if (sim->countdown_remaining_us < 0) {
             sim->countdown_remaining_us = 0;
         }
@@ -862,178 +966,118 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
     }
     sim->prev_actions = acts;
 
-    /* Stage 2 thin dispatch hooks:
-     * - When physics_mode == OW_SIM_PHYSICS_PARITY and Stage 2 combat is linked,
-     *   ow_combat_step() returns 1 and owns player movement, weapons, projectiles,
-     *   mines, napalm, pickups, and MP rules.
-     * - When Stage 2 AI is linked, ow_ai_step() returns 1 and owns squad/turret AI,
-     *   volume hazards, and destructibles.
-     * - Any stubbed subsystem returns 0 and seamlessly falls back to legacy Phase 4 loops. */
+    /* Exact 0x433F70 per-tick execution order:
+     *   Phase A: Pickups (0x46E01C), Projectiles (0x4A9888), Mines (0x438B88), Napalm (0x427D84)
+     *   Phase B+C: Glider toggle (0x30) + Player sim (0x47117C -> 0x428980 + 0x46E974)
+     *   Phase D: World & Trigger tick (0x4843FC -> 0x485B98 / 0x485E2C)
+     *   Phase E: Units & AI tick (0x411E78 -> 0x411808 waypoint tail) */
     {
         int combat_handled = 0;
         int ai_handled = 0;
 
-        if (sim->physics_mode == OW_SIM_PHYSICS_PARITY) {
-            ow_sim_sync_local_player_to_slot(sim);
-            combat_handled = ow_combat_step(sim, dt_ms);
-            if (combat_handled) {
-                ow_sim_sync_slot_to_local_player(sim);
-            }
-        }
+        ow_sim_sync_local_player_to_slot(sim);
 
-        if (!combat_handled) {
-    /* 1. Legacy Phase 4 player orientation & movement integration */
-    if (sim->mission_result == OW_MISSION_RUNNING && sim->player.hp > 0) {
-        float turn_speed = 110.0f; /* deg/sec for digital keys */
-        float move_speed = 780.0f; /* world units/sec (~25.7/frame @ 33ms -> ~60s Mik01 walk) */
-        float yaw_rad;
-        float fwd_x, fwd_y, right_x, right_y;
-        float wish_x = 0.0f, wish_y = 0.0f;
-        int axis;
+        /* Phase A: Pre-player world objects & projectiles (0x4A9888) */
+        combat_handled = ow_combat_step_world_pre(sim, dt_ms);
 
-        if ((acts & OW_SIM_ACT_TURN_LEFT) != 0u)  sim->player.yaw_deg -= turn_speed * dt_s;
-        if ((acts & OW_SIM_ACT_TURN_RIGHT) != 0u) sim->player.yaw_deg += turn_speed * dt_s;
-        sim->player.yaw_deg   = norm_deg(sim->player.yaw_deg + sim->input.mouse_dx * 0.25f);
-        sim->player.pitch_deg = sim->player.pitch_deg - sim->input.mouse_dy * 0.20f;
-        if (sim->player.pitch_deg > 75.0f)  sim->player.pitch_deg = 75.0f;
-        if (sim->player.pitch_deg < -75.0f) sim->player.pitch_deg = -75.0f;
+        /* Phase B+C: Player sim (0x47117C -> 0x428980 + 0x46E974) */
+        if (combat_handled) {
+            (void)ow_combat_step_players(sim, dt_ms);
+            ow_sim_sync_slot_to_local_player(sim);
+        } else {
+            /* Minimal fallback when ow_combat is stubbed: still uses verified 0x428980 body core */
+            if (sim->mission_result == OW_MISSION_RUNNING) {
+                ow_body_tick_events bev;
+                int mp_resp = 0, mp_oob = 0;
+                int32_t end_res;
+                int has_glider = (sim->player.combat.suit_class > 0) ? 1 : 0;
 
-        yaw_rad = sim->player.yaw_deg * (OW_PI_F / 180.0f);
-        fwd_x   = sinf(yaw_rad);
-        fwd_y   = cosf(yaw_rad);
-        right_x = cosf(yaw_rad);
-        right_y = -sinf(yaw_rad);
+                sim->player.prev_pos[0]    = sim->player.pos[0];
+                sim->player.prev_pos[1]    = sim->player.pos[1];
+                sim->player.prev_pos[2]    = sim->player.pos[2];
+                sim->player.prev_yaw_deg   = sim->player.yaw_deg;
+                sim->player.prev_pitch_deg = sim->player.pitch_deg;
 
-        if ((acts & OW_SIM_ACT_FORWARD) != 0u)      { wish_x += fwd_x;   wish_y += fwd_y; }
-        if ((acts & OW_SIM_ACT_BACK) != 0u)         { wish_x -= fwd_x;   wish_y -= fwd_y; }
-        if ((acts & OW_SIM_ACT_STRAFE_RIGHT) != 0u) { wish_x += right_x; wish_y += right_y; }
-        if ((acts & OW_SIM_ACT_STRAFE_LEFT) != 0u)  { wish_x -= right_x; wish_y -= right_y; }
+                (void)ow_body_toggle_glider(&sim->player.combat.body,
+                                            (acts & OW_SIM_ACT_GLIDER) != 0u,
+                                            has_glider, has_glider,
+                                            sim->player.jets_enabled);
+                ow_body_control_tick(&sim->player.combat.body,
+                                     sim->player.pos,
+                                     &sim->player.jet_fuel,
+                                     340,
+                                     sim->player.jets_enabled,
+                                     0,
+                                     acts,
+                                     sim->input.mouse_dx,
+                                     sim->input.mouse_dy,
+                                     1,
+                                     &sim->clock,
+                                     sim->has_dpc ? &sim->dpc : NULL,
+                                     sim->ramps.loaded ? &sim->ramps : NULL,
+                                     sim_body_rand15, sim,
+                                     &bev);
+                sim->input.mouse_dx = 0.0f;
+                sim->input.mouse_dy = 0.0f;
 
-        {
-            float wlen = sqrtf(wish_x * wish_x + wish_y * wish_y);
-            if (wlen > 0.0001f) {
-                wish_x /= wlen;
-                wish_y /= wlen;
-            }
-        }
-        sim->player.vel[0] = wish_x * move_speed;
-        sim->player.vel[1] = wish_y * move_speed;
-
-        /* Jump / Jetpack */
-        if ((acts & OW_SIM_ACT_JUMP) != 0u) {
-            if (sim->player.grounded) {
-                sim->player.vel[2]   = 620.0f;
-                sim->player.grounded = 0;
-            } else if (sim->player.jets_enabled && sim->player.jet_fuel > 0) {
-                sim->player.vel[2] += 1300.0f * dt_s;
-                if (sim->player.vel[2] > 650.0f) sim->player.vel[2] = 650.0f;
-                sim->player.jet_fuel -= (int32_t)(dt_ms / 2u);
-                if (sim->player.jet_fuel < 0) sim->player.jet_fuel = 0;
-            }
-        } else if (sim->player.grounded && sim->player.jet_fuel < 1000) {
-            sim->player.jet_fuel += (int32_t)(dt_ms / 4u);
-            if (sim->player.jet_fuel > 1000) sim->player.jet_fuel = 1000;
-        }
-
-        /* Gravity */
-        sim->player.vel[2] -= 1100.0f * dt_s;
-        if (sim->player.vel[2] < -1600.0f) {
-            sim->player.vel[2] = -1600.0f;
-        }
-
-        /* Deterministic fractional-accumulator integer world stepping */
-        for (axis = 0; axis < 3; axis++) {
-            float delta = sim->player.vel[axis] * dt_s + sim->player.pos_frac[axis];
-            int32_t step = (int32_t)truncf(delta);
-            sim->player.pos[axis]     += step;
-            sim->player.pos_frac[axis] = delta - (float)step;
-        }
-
-        /* Terrain contact (exact Phase 2 heightfield shift-delta + ramp fallback) */
-        sim_apply_terrain_contact(sim,
-                                  sim->player.pos,
-                                  sim->player.pos_frac,
-                                  sim->player.vel,
-                                  &sim->player.grounded,
-                                  &sim->player.last_hf_hit,
-                                  &sim->player.last_hf_depth,
-                                  sim->player.last_hf_push,
-                                  &sim->player.last_ground_z);
-
-        /* Enforce mission bounds (N/+Y, S/-Y, E/+X, W/-X, Top/+Z, Bottom/-Z in file units * 32) */
-        {
-            int32_t b_north  = sim->mission.bounds[0].value * 32;
-            int32_t b_south  = sim->mission.bounds[1].value * 32;
-            int32_t b_east   = sim->mission.bounds[2].value * 32;
-            int32_t b_west   = sim->mission.bounds[3].value * 32;
-            int32_t b_top    = sim->mission.bounds[4].value * 32;
-            int32_t b_bottom = sim->mission.bounds[5].value * 32;
-            int killed = 0;
-            if (b_north > b_south) {
-                if (sim->player.pos[1] > b_north) {
-                    if (sim->mission.bounds[0].type == 2u) killed = 1;
-                    else sim->player.pos[1] = b_north;
+                sim->player.yaw_deg   = (float)sim->player.combat.body.angles[2] * (360.0f / 4096.0f);
+                sim->player.pitch_deg = -(float)sim->player.combat.body.angles[0] * (360.0f / 4096.0f);
+                sim->player.roll_deg  = (float)sim->player.combat.body.angles[1] * (360.0f / 4096.0f);
+                sim->player.vel[0]    = (float)sim->player.combat.body.vel[0];
+                sim->player.vel[1]    = (float)sim->player.combat.body.vel[1];
+                sim->player.vel[2]    = (float)sim->player.combat.body.vel[2];
+                sim->player.grounded  = (sim->player.combat.body.airborne == 0u) ? 1 : 0;
+                sim->player.combat.glider_active  = (int32_t)sim->player.combat.body.glider_active;
+                sim->player.combat.glider_stalled = (int32_t)sim->player.combat.body.glider_stalled;
+                sim->player.last_hf_hit     = bev.hf_hit;
+                sim->player.last_hf_depth   = bev.hf_depth;
+                sim->player.last_hf_push[0] = bev.hf_push[0];
+                sim->player.last_hf_push[1] = bev.hf_push[1];
+                sim->player.last_hf_push[2] = bev.hf_push[2];
+                if (sim->player.combat.body.ground_z != OW_COL_NO_GROUND_Z) {
+                    sim->player.last_ground_z = sim->player.combat.body.ground_z;
                 }
-                if (sim->player.pos[1] < b_south) {
-                    if (sim->mission.bounds[1].type == 2u) killed = 1;
-                    else sim->player.pos[1] = b_south;
+
+                (void)ow_body_world_bounds_check(&sim->player.combat.body,
+                                                 sim->player.pos,
+                                                 sim->mission.bounds);
+                end_res = ow_body_death_timers_tick(&sim->player.combat.body,
+                                                    sim->clock.dt_ticks,
+                                                    sim->mission.multiplayer,
+                                                    &mp_resp, &mp_oob);
+                if (end_res != 0 && sim->mission_result == OW_MISSION_RUNNING) {
+                    sim->mission_result = end_res;
+                }
+
+                if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
+                    ow_sim_unit *pu = &sim->units[sim->player.unit_index];
+                    if (pu->wingman_count <= 0) {
+                        pu->pos[0]  = sim->player.pos[0];
+                        pu->pos[1]  = sim->player.pos[1];
+                        pu->pos[2]  = sim->player.pos[2];
+                        pu->yaw_deg = sim->player.yaw_deg;
+                        pu->hp      = sim->player.hp;
+                    }
+                }
+
+                if (sim->player.fire_cooldown_ms > 0) {
+                    sim->player.fire_cooldown_ms -= (int32_t)dt_ms;
+                    if (sim->player.fire_cooldown_ms < 0) sim->player.fire_cooldown_ms = 0;
+                }
+                if (sim->player.fire_cooldown_ms == 0 && sim->player.combat.body.dead == 0u) {
+                    if ((acts & OW_SIM_ACT_FIRE_PRIMARY) != 0u) {
+                        sim_spawn_player_projectile(sim, 0);
+                    } else if ((acts & OW_SIM_ACT_FIRE_SECONDARY) != 0u) {
+                        sim_spawn_player_projectile(sim, 1);
+                    }
                 }
             }
-            if (b_east > b_west) {
-                if (sim->player.pos[0] > b_east) {
-                    if (sim->mission.bounds[2].type == 2u) killed = 1;
-                    else sim->player.pos[0] = b_east;
-                }
-                if (sim->player.pos[0] < b_west) {
-                    if (sim->mission.bounds[3].type == 2u) killed = 1;
-                    else sim->player.pos[0] = b_west;
-                }
-            }
-            if (b_top > b_bottom) {
-                if (sim->player.pos[2] > b_top) sim->player.pos[2] = b_top;
-                if (sim->player.pos[2] < b_bottom) {
-                    if (sim->mission.bounds[5].type == 2u) killed = 1;
-                    else sim->player.pos[2] = b_bottom;
-                }
-            }
-            if (killed) {
-                sim->player.hp = 0;
-                if (sim->mission_result == OW_MISSION_RUNNING) {
-                    sim->mission_result = OW_MISSION_FAILED;
-                }
-            }
-        }
-
-        /* Mirror player position back into the player's unit slot */
-        if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
-            ow_sim_unit *pu = &sim->units[sim->player.unit_index];
-            pu->pos[0]  = sim->player.pos[0];
-            pu->pos[1]  = sim->player.pos[1];
-            pu->pos[2]  = sim->player.pos[2];
-            pu->yaw_deg = sim->player.yaw_deg;
-            pu->hp      = sim->player.hp;
-        }
-
-        /* Weapons firing */
-        if (sim->player.fire_cooldown_ms > 0) {
-            sim->player.fire_cooldown_ms -= (int32_t)dt_ms;
-            if (sim->player.fire_cooldown_ms < 0) sim->player.fire_cooldown_ms = 0;
-        }
-        if (sim->player.fire_cooldown_ms == 0) {
-            if ((acts & OW_SIM_ACT_FIRE_PRIMARY) != 0u) {
-                sim_spawn_player_projectile(sim, 0);
-            } else if ((acts & OW_SIM_ACT_FIRE_SECONDARY) != 0u) {
-                sim_spawn_player_projectile(sim, 1);
-            }
-        }
-
-        /* Clear one-shot mouse deltas after consuming them */
-        sim->input.mouse_dx = 0.0f;
-        sim->input.mouse_dy = 0.0f;
-    }
         } /* !combat_handled (player step) */
 
-    /* 2. Step AI units (Stage 2 AI hook with legacy Phase 4 fallback) */
+    /* Phase D: World & Trigger tick (0x4843FC) BEFORE Units/AI (0x411E78) */
+    sim_eval_world_triggers(sim, advance_us);
+
+    /* Phase E: Step AI units (0x411E78 via ow_ai_step, with legacy fallback) */
     ai_handled = ow_ai_step(sim, dt_ms);
     if (!ai_handled) {
     for (i = 0u; i < sim->unit_count; i++) {
@@ -1082,9 +1126,9 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
                     u->route_step++;
                 }
             } else if (dist > 1.0) {
-                u->pos[0] += (int32_t)(dx / dist * ai_speed);
-                u->pos[1] += (int32_t)(dy / dist * ai_speed);
-                u->pos[2] += (int32_t)(dz / dist * ai_speed);
+                u->pos[0] = sim_sat_add_i32(u->pos[0], sim_clamp_f32_to_i32((float)(dx / dist * ai_speed)));
+                u->pos[1] = sim_sat_add_i32(u->pos[1], sim_clamp_f32_to_i32((float)(dy / dist * ai_speed)));
+                u->pos[2] = sim_sat_add_i32(u->pos[2], sim_clamp_f32_to_i32((float)(dz / dist * ai_speed)));
                 u->yaw_deg = (float)(atan2(dx, dy) * (180.0 / 3.14159265358979323846));
             }
         }
@@ -1105,9 +1149,9 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
         }
         for (axis = 0; axis < 3; axis++) {
             float delta = pr->vel[axis] * dt_s + pr->pos_frac[axis];
-            int32_t step = (int32_t)truncf(delta);
-            pr->pos[axis]     += step;
-            pr->pos_frac[axis] = delta - (float)step;
+            int32_t step = sim_clamp_f32_to_i32(truncf(delta));
+            pr->pos[axis]      = sim_sat_add_i32(pr->pos[axis], step);
+            pr->pos_frac[axis] = isfinite(delta) ? (delta - (float)step) : 0.0f;
         }
         for (ui = 0u; ui < sim->unit_count; ui++) {
             ow_sim_unit *u = &sim->units[ui];
@@ -1134,7 +1178,7 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
             }
             continue;
         }
-        radius = (pk->collision_range > 0) ? (pk->collision_range * 32) : 256;
+        radius = (pk->collision_range > 0) ? sim_scale_i32_x32_clamp(pk->collision_range) : 256;
         if (radius < 256) radius = 256;
         if (sim_dist_2d(sim->player.pos, pk->pos) <= radius) {
             pk->active = 0;
@@ -1161,72 +1205,49 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
     } /* !combat_handled (projectiles + pickups) */
     } /* Stage 2 dispatch block */
 
-    /* 5. Evaluate Time, Nav-Point, Volume, and Random triggers */
-    for (i = 0u; i < sim->mission.trigger_count; i++) {
-        const ow_mis_trigger *tr = &sim->mission.triggers[i];
+    /* Phase E-tail: Non-player squad nav-point & volume triggers (0x411808) */
+    sim_eval_spatial_triggers(sim, 0);
+}
 
-        if (tr->kind == 5u) { /* Time trigger (fires once) */
-            if (sim->trigger_fired[i]) continue;
-            if (tr->params[2] == 1) {
-                /* Countdown clock */
-                int64_t target_us = ((int64_t)tr->params[0] * 60 + (int64_t)tr->params[1]) * 1000000;
-                if (sim->countdown_active && sim->countdown_remaining_us <= target_us) {
-                    sim_fire_trigger(sim, i, 0);
-                }
-            } else {
-                /* Mission elapsed clock */
-                uint64_t target_us = ((uint64_t)(tr->params[0] >= 0 ? tr->params[0] : 0) * 60u +
-                                      (uint64_t)(tr->params[1] >= 0 ? tr->params[1] : 0)) * 1000000u;
-                if (sim->sim_time_us >= target_us) {
-                    sim_fire_trigger(sim, i, 0);
-                }
-            }
-        } else if (tr->kind == 1u && tr->params[1] == 4) {
-            /* Unit reaches nav point */
-            int32_t uidx = tr->params[0];
-            int32_t nidx = tr->params[2];
-            if (!sim->trigger_fired[i] &&
-                uidx >= 0 && (uint32_t)uidx < sim->unit_count &&
-                nidx >= 0 && (uint32_t)nidx < sim->mission.nav_count) {
-                const ow_sim_unit *u = &sim->units[uidx];
-                const ow_mis_nav_point *np = &sim->mission.nav_points[nidx];
-                if (u->active && u->alive) {
-                    int32_t acc = (np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
-                    if (acc < 320) acc = 320;
-                    if (sim_dist_2d(u->pos, np->world_pos) <= acc) {
-                        sim->units[uidx].last_nav_hit = nidx;
-                        sim_fire_trigger(sim, i, 0);
-                    }
-                }
-            }
-        } else if (tr->kind == 1u && tr->params[1] == 5) {
-            /* Unit touches volume */
-            int32_t uidx = tr->params[0];
-            if (!sim->trigger_fired[i] && sim->has_dpc &&
-                uidx >= 0 && (uint32_t)uidx < sim->unit_count) {
-                const ow_sim_unit *u = &sim->units[uidx];
-                uint32_t vi;
-                if (u->active && u->alive) {
-                    for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
-                        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-                        if ((int32_t)vol->special_id == tr->params[2] &&
-                            (int32_t)vol->instance == tr->params[3] &&
-                            ow_dpc_volume_contains(vol, u->pos)) {
-                            sim_fire_trigger(sim, i, 0);
-                            break;
-                        }
-                    }
-                }
-            }
-        } else if (tr->kind == 6u) {
-            /* Random percentage chance */
-            if (!sim->trigger_fired[i] && tr->params[0] > 0) {
-                if ((int32_t)(ow_sim_next_rand(sim) % 100u) < tr->params[0]) {
-                    sim_fire_trigger(sim, i, 0);
-                }
-            }
-        }
+void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
+{
+    if (sim == NULL || !sim->loaded) {
+        return;
     }
+    if (dt_ms == 0u) {
+        dt_ms = OW_SIM_DEFAULT_DT_MS;
+    }
+    if (dt_ms > 200u) {
+        dt_ms = 200u;
+    }
+    sim->clock_exact = 0;
+    ow_body_frame_clock_update(&sim->clock, 0, dt_ms * 1000u);
+    sim_step_internal(sim, dt_ms, (uint64_t)dt_ms * 1000u);
+}
+
+void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us)
+{
+    uint32_t dt_ms;
+    uint64_t adv_us;
+
+    if (sim == NULL || !sim->loaded) {
+        return;
+    }
+    sim->clock_exact = 1;
+    ow_body_frame_clock_update(&sim->clock, dt_ticks, dt_us);
+    if (dt_us > 0u) {
+        dt_ms  = (dt_us + 500u) / 1000u;
+        adv_us = (uint64_t)dt_us;
+    } else if (dt_ticks > 0) {
+        dt_ms  = ((uint32_t)dt_ticks * 1000u + 30u) / 60u;
+        adv_us = 0u; /* tick 0: dt_us == 0 before first clock update */
+    } else {
+        dt_ms  = OW_SIM_DEFAULT_DT_MS;
+        adv_us = 0u;
+    }
+    if (dt_ms < 1u)   dt_ms = 1u;
+    if (dt_ms > 500u) dt_ms = 500u;
+    sim_step_internal(sim, dt_ms, adv_us);
 }
 
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids)
@@ -1247,14 +1268,16 @@ uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids
 
 void ow_sim_set_physics_mode(ow_sim *sim, int32_t mode)
 {
+    /* Legacy 780 u/s / 110 deg/s physics has been removed; all simulation uses
+     * the unified hook-verified 0x428980 body core (OW_SIM_PHYSICS_PARITY). */
+    (void)mode;
     if (sim == NULL) return;
-    sim->physics_mode = (mode == OW_SIM_PHYSICS_PARITY)
-                      ? OW_SIM_PHYSICS_PARITY : OW_SIM_PHYSICS_LEGACY;
+    sim->physics_mode = OW_SIM_PHYSICS_PARITY;
 }
 
 int32_t ow_sim_get_physics_mode(const ow_sim *sim)
 {
-    return (sim != NULL) ? sim->physics_mode : OW_SIM_PHYSICS_LEGACY;
+    return (sim != NULL) ? sim->physics_mode : OW_SIM_PHYSICS_PARITY;
 }
 
 void ow_sim_set_player_input(ow_sim *sim, int32_t player_slot, const ow_sim_input *in)
@@ -1281,7 +1304,7 @@ void ow_sim_sync_local_player_to_slot(ow_sim *sim)
     if (slot < 0 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) slot = 0;
     rp = &sim->players[slot];
     rp->active           = 1;
-    rp->alive            = (sim->player.hp > 0) ? 1 : 0;
+    rp->alive            = (sim->player.hp > 0 && sim->player.combat.body.dead == 0u) ? 1 : 0;
     rp->pos[0]           = sim->player.pos[0];
     rp->pos[1]           = sim->player.pos[1];
     rp->pos[2]           = sim->player.pos[2];

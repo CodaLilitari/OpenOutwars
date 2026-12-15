@@ -615,8 +615,10 @@ static void test_real_gog_lod_and_zones(void)
         ow_dpc_free(&dpc);
     }
 
-    /* 4b. anub01.dpc: 33 zones, 89 LODs — verify exact 58 meshes when all zones outside
-     *     (docs/data-files.md:347) and dynamic transition into interior zones! */
+    /* 4b. anub01.dpc: 33 zones, 89 LODs — verify exact 55 world meshes when all zones outside
+     *     and dynamic transition into interior zones. docs/data-files.md counts 58 for the
+     *     OBJ export; 3 of those are the HUD sprite tables in special groups 6000, 6010 and
+     *     6020, which the scene graph reads into hud_art (#18) and does not draw. */
     {
         ow_dpc_scene dpc;
         ow_dpc_eval_options opts;
@@ -639,7 +641,7 @@ static void test_real_gog_lod_and_zones(void)
             OW_ASSERT(total_sprites >= 30u);
         }
 
-        /* Far outside all zone volumes -> exact 58 meshes (docs/data-files.md) */
+        /* Far outside all zone volumes -> exact 55 world meshes (58 less the 3 HUD tables) */
         memset(&opts, 0, sizeof(opts));
         opts.cam_pos[0] = 200000; opts.cam_pos[1] = 200000; opts.cam_pos[2] = 50000;
         opts.detail_level = OW_DETAIL_HIGH;
@@ -647,7 +649,8 @@ static void test_real_gog_lod_and_zones(void)
         n_far = ow_dpc_eval_frame(&dpc, &opts, NULL, 0u, &st_far);
         OW_ASSERT_EQ_U32(st_far.zones_inside, 0u);
         OW_ASSERT(st_far.zones_outside > 0u);
-        OW_ASSERT_EQ_INT(n_far, 58);
+        OW_ASSERT_EQ_INT(n_far, 55);
+        OW_ASSERT_EQ_INT(dpc.hud_art.has_panels, 1);
 
         /* Inside origin interior -> enters zones and draws inside child subtrees */
         opts.cam_pos[0] = 0; opts.cam_pos[1] = 0; opts.cam_pos[2] = 0;

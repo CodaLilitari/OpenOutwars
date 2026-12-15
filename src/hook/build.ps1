@@ -35,7 +35,7 @@ $env:PATH = "$bin;$env:PATH"
 $modules = @(
     "cd_find", "angles", "mat3", "vec", "motion", "ff", "spt", "crt", "tpc", "world",
     "heightfield", "walk", "dpc", "model", "envcb", "parts", "mission", "phase3_bridge",
-    "render", "dinput_proxy"
+    "trace", "render", "dinput_proxy"
 )
 $testModules = [ordered]@{
     regs        = @("regs")
@@ -58,6 +58,7 @@ $testModules = [ordered]@{
     mission       = @("mission", "crt", "ff", "mat3", "vec", "angles", "world", "render", "cd_find")
     render        = @("render", "cd_find", "angles", "mat3", "vec")
     phase3_bridge = @("phase3_bridge")
+    trace         = @("trace")
 }
 
 function Compile-Source([string]$module) {

@@ -1,0 +1,623 @@
+/* OpenOutwars 64-bit Standalone Projectile & Weapon Core (Item 5 Stage 2)
+ *
+ * Line-for-line 64-bit UB-free C11 port of the verified Phase 2 projectile
+ * physics and collision routines in src/hook/mission.c (Batch 179 & 180a-16).
+ */
+
+#include "standalone/ow_proj_core.h"
+#include "standalone/ow_ai.h"
+
+#include <math.h>
+#include <string.h>
+
+/* ---------------------------------------------------------------------------
+ * 64-bit UB-Free Integer & Float Helpers
+ * --------------------------------------------------------------------------- */
+
+static int32_t p_abs32(int32_t v)
+{
+    uint32_t u = (v < 0) ? (0u - (uint32_t)v) : (uint32_t)v;
+    return (u > 0x7FFFFFFFu) ? INT32_MAX : (int32_t)u;
+}
+
+static int32_t p_wadd(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+static int32_t p_d_to_i32(double d)
+{
+    if (!isfinite(d)) return 0;
+    if (d >= 2147483647.0) return INT32_MAX;
+    if (d <= -2147483648.0) return INT32_MIN;
+    return (int32_t)d;
+}
+
+static float p_clampf(float v, float lo, float hi)
+{
+    if (!isfinite(v)) return 0.0f;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int32_t p_rand15(ow_proj_rand15_fn fn, void *user)
+{
+    if (fn == NULL) return 0;
+    return fn(user) & 0x7FFF;
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x4C68B8: Outwars Fast 3D Distance Approximation
+ * --------------------------------------------------------------------------- */
+
+int32_t ow_proj_dist_approx(const int32_t a[3], const int32_t b[3])
+{
+    int64_t dx, dy, dz;
+    int64_t ax, ay, az, hi, mid, lo, d;
+    if (a == NULL || b == NULL) return 0;
+    dx = (int64_t)a[0] - (int64_t)b[0];
+    dy = (int64_t)a[1] - (int64_t)b[1];
+    dz = (int64_t)a[2] - (int64_t)b[2];
+    ax = (dx < 0) ? -dx : dx;
+    ay = (dy < 0) ? -dy : dy;
+    az = (dz < 0) ? -dz : dz;
+    /* Sort descending: hi >= mid >= lo */
+    if (ax >= ay && ax >= az) {
+        hi = ax;
+        if (ay >= az) { mid = ay; lo = az; } else { mid = az; lo = ay; }
+    } else if (ay >= ax && ay >= az) {
+        hi = ay;
+        if (ax >= az) { mid = ax; lo = az; } else { mid = az; lo = ax; }
+    } else {
+        hi = az;
+        if (ax >= ay) { mid = ax; lo = ay; } else { mid = ay; lo = ax; }
+    }
+    d = hi + (mid >> 2) + (mid >> 3) + (lo >> 2);
+    if (d > (int64_t)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x475808: weapon_cooldown_tick (mission.c:21704-21734)
+ * --------------------------------------------------------------------------- */
+
+void ow_proj_weapon_cooldown_tick(int32_t *cd_ticks,
+                                  int32_t *ammo,
+                                  int32_t max_ammo,
+                                  int32_t regen_interval,
+                                  int32_t *regen_accum,
+                                  int32_t dt_ticks)
+{
+    if (cd_ticks == NULL || dt_ticks <= 0) return;
+
+    if (*cd_ticks > 0) {
+        int32_t cd = *cd_ticks - dt_ticks;
+        *cd_ticks = (cd > 0) ? cd : 0;
+        return;
+    }
+
+    if (regen_interval >= 1 && ammo != NULL && regen_accum != NULL) {
+        int32_t acc = *regen_accum + dt_ticks;
+        *regen_accum = acc;
+        if (acc >= regen_interval) {
+            int32_t rem = acc - regen_interval;
+            int32_t cap = regen_interval - 1;
+            int32_t next_ammo;
+            if (rem >= cap) rem = cap;
+            *regen_accum = rem;
+            next_ammo = *ammo + 1;
+            if (next_ammo > max_ammo) next_ammo = max_ammo;
+            *ammo = next_ammo;
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x41E59C: ow_proj_linear_step (mission.c:19084-19102)
+ * --------------------------------------------------------------------------- */
+
+void ow_proj_linear_step(int32_t pos[3],
+                         float vel[3],
+                         int use_gravity,
+                         float dt_sec)
+{
+    int k;
+    if (pos == NULL || vel == NULL || !isfinite(dt_sec) || dt_sec <= 0.0f) return;
+
+    if (use_gravity) {
+        float vz = (float)((double)p_clampf(vel[2], -100000.0f, 100000.0f) -
+                           (double)OW_PROJ_GRAVITY_0x480 * (double)dt_sec);
+        vel[2] = p_clampf(vz, -100000.0f, 100000.0f);
+    }
+    for (k = 0; k < 3; k++) {
+        double v = (double)p_clampf(vel[k], -100000.0f, 100000.0f) * (double)dt_sec;
+        pos[k] = p_d_to_i32(v + (double)pos[k]);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x451624: ow_ballistic_mover_tick (mission.c:19381-19417)
+ * --------------------------------------------------------------------------- */
+
+void ow_proj_ballistic_step(int32_t pos[3],
+                            float vel[3],
+                            int stopped,
+                            float dt_sec)
+{
+    float vx, vy, vz;
+    double drag;
+
+    if (pos == NULL || vel == NULL || stopped || !isfinite(dt_sec) || dt_sec <= 0.0f) {
+        return;
+    }
+
+    vx = p_clampf(vel[0], -100000.0f, 100000.0f);
+    vy = p_clampf(vel[1], -100000.0f, 100000.0f);
+    vz = (float)((double)p_clampf(vel[2], -100000.0f, 100000.0f) -
+                 (double)OW_PROJ_GRAVITY_0x480 * (double)dt_sec);
+    if (vz < OW_PROJ_BALLISTIC_TERM_VZ) {
+        vz = OW_PROJ_BALLISTIC_TERM_VZ;
+    }
+    vel[2] = vz;
+
+    pos[0] = p_d_to_i32((double)pos[0] + (double)vx * (double)dt_sec);
+    pos[1] = p_d_to_i32((double)pos[1] + (double)vy * (double)dt_sec);
+    pos[2] = p_d_to_i32((double)pos[2] + (double)vz * (double)dt_sec);
+
+    /* Exact 0x451624 horizontal air drag: 1.0 - dt * 0.1 */
+    drag = 1.0 - (double)dt_sec * 0.1;
+    if (drag < 0.0) drag = 0.0;
+    vel[0] = (float)((double)vx * drag);
+    vel[1] = (float)((double)vy * drag);
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x451770 + 0x451A80: Homing Angle Steering & Mover Step (mission.c:19211-19379)
+ * --------------------------------------------------------------------------- */
+
+static int16_t steer_angle_axis_4096(int32_t cur, int32_t tgt,
+                                     int32_t turn_rate, float dt_sec)
+{
+    int32_t adiff;
+    double step;
+    int32_t out;
+
+    if (cur - tgt > 0x800) tgt += 0x1000;
+    if (tgt - cur > 0x800) tgt -= 0x1000;
+    adiff = p_abs32(cur - tgt);
+    step  = (double)turn_rate * (double)dt_sec;
+    if (!((double)adiff > step)) {
+        out = tgt;
+    } else if (cur < tgt) {
+        out = p_d_to_i32((double)cur + step);
+    } else {
+        out = p_d_to_i32((double)cur - step);
+    }
+    while (out >= 0x1000) out -= 0x1000;
+    while (out < 0)       out += 0x1000;
+    return (int16_t)out;
+}
+
+void ow_proj_homing_step(int32_t pos[3],
+                         float vel[3],
+                         int16_t angles[3],
+                         int32_t *cur_spd,
+                         int32_t tgt_spd,
+                         int32_t accel,
+                         int32_t turn_rate,
+                         int have_target,
+                         const int32_t target_pos[3],
+                         float dt_sec)
+{
+    int32_t mat[9];
+    int32_t v_in[3], v_out[3];
+    int32_t spd;
+
+    if (pos == NULL || vel == NULL || angles == NULL || cur_spd == NULL ||
+        !isfinite(dt_sec) || dt_sec <= 0.0f) {
+        return;
+    }
+
+    if (have_target && target_pos != NULL) {
+        int32_t dx = p_d_to_i32((double)target_pos[0] - (double)pos[0]);
+        int32_t dy = p_d_to_i32((double)target_pos[1] - (double)pos[1]);
+        int32_t dz = p_d_to_i32((double)target_pos[2] - (double)pos[2]);
+        int32_t ax = p_abs32(dx);
+        int32_t ay = p_abs32(dy);
+        int32_t hdist = (ax < ay) ? ((ax >> 1) + ay) : ((ay >> 1) + ax);
+        int32_t yaw   = (ow_col_atan2_fixed(dx, dy != 0 ? dy : 1) + 0x1000) % 0x1000;
+        int32_t pitch = (0x1000 - ow_col_atan2_fixed(dz, hdist != 0 ? hdist : 1)) % 0x1000;
+
+        if (pitch > 0x400 && pitch < 0xC00) {
+            pitch = (0x400 - pitch + 0x1000) % 0x1000;
+        }
+        angles[2] = steer_angle_axis_4096((int32_t)(uint16_t)angles[2] & 0xFFF, yaw, turn_rate, dt_sec);
+        angles[0] = steer_angle_axis_4096((int32_t)(uint16_t)angles[0] & 0xFFF, pitch, turn_rate, dt_sec);
+    }
+
+    ow_col_angles_to_matrix(angles, mat);
+
+    spd = *cur_spd;
+    if (spd < tgt_spd && accel > 0) {
+        int32_t nc = p_d_to_i32((double)spd + (double)accel * (double)dt_sec);
+        if (nc > tgt_spd) nc = tgt_spd;
+        spd = nc;
+        *cur_spd = spd;
+    } else if (spd > tgt_spd && accel > 0) {
+        int32_t nc = p_d_to_i32((double)spd - (double)accel * (double)dt_sec);
+        if (nc < tgt_spd) nc = tgt_spd;
+        spd = nc;
+        *cur_spd = spd;
+    }
+
+    v_in[0] = 0;
+    v_in[1] = p_d_to_i32((double)spd * (double)dt_sec);
+    v_in[2] = 0;
+    ow_col_mat3_mul_vec_t(mat, v_in, v_out);
+
+    pos[0] = p_wadd(pos[0], v_out[0]);
+    pos[1] = p_wadd(pos[1], v_out[1]);
+    pos[2] = p_wadd(pos[2], v_out[2]);
+
+    /* Keep float vel synced with steered direction for telemetry/renderers */
+    {
+        int32_t unit_f[3] = { 0, spd, 0 };
+        int32_t wvel[3];
+        ow_col_mat3_mul_vec_t(mat, unit_f, wvel);
+        vel[0] = (float)wvel[0];
+        vel[1] = (float)wvel[1];
+        vel[2] = (float)wvel[2];
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x48FF48: ow_swarm_mover_tick (mission.c:19419-19479)
+ * --------------------------------------------------------------------------- */
+
+void ow_proj_swarm_step(int32_t pos[3],
+                        float vel[3],
+                        int16_t angles[3],
+                        int16_t ang_vel[3],
+                        int32_t speed,
+                        int have_target,
+                        const int32_t target_pos[3],
+                        float dt_sec,
+                        ow_proj_rand15_fn rng_fn,
+                        void *rng_user)
+{
+    int32_t step;
+    int32_t mat[9], v_in[3], v_out[3];
+    int32_t tot[3] = { 0, 0, 0 };
+    int k;
+
+    if (pos == NULL || vel == NULL || angles == NULL || ang_vel == NULL ||
+        !isfinite(dt_sec) || dt_sec <= 0.0f) {
+        return;
+    }
+
+    step = p_d_to_i32((double)speed * (double)dt_sec);
+
+    if (have_target && target_pos != NULL) {
+        int32_t dist = ow_proj_dist_approx(target_pos, pos);
+        if (dist < 2) dist = 2;
+        for (k = 0; k < 3; k++) {
+            int64_t d = (int64_t)target_pos[k] - (int64_t)pos[k];
+            int32_t mv = (int32_t)((d * (int64_t)step) / (int64_t)dist);
+            pos[k] = p_wadd(pos[k], mv);
+            tot[k] = p_wadd(tot[k], mv);
+        }
+    } else {
+        /* No target: continue straight along current velocity */
+        for (k = 0; k < 3; k++) {
+            int32_t mv = p_d_to_i32((double)p_clampf(vel[k], -100000.0f, 100000.0f) * (double)dt_sec);
+            pos[k] = p_wadd(pos[k], mv);
+            tot[k] = p_wadd(tot[k], mv);
+        }
+    }
+
+    for (k = 0; k < 3; k++) {
+        double ang = (double)angles[k] + ((double)ang_vel[k] * (double)dt_sec) * 60.0;
+        angles[k] = (int16_t)(p_d_to_i32(ang) & 0xFFF);
+    }
+
+    ow_col_angles_to_matrix(angles, mat);
+    v_in[0] = 0;
+    v_in[1] = (step * 3) >> 3;
+    v_in[2] = 0;
+    ow_col_mat3_mul_vec_t(mat, v_in, v_out);
+    for (k = 0; k < 3; k++) {
+        pos[k] = p_wadd(pos[k], v_out[k]);
+        tot[k] = p_wadd(tot[k], v_out[k]);
+    }
+
+    if ((p_rand15(rng_fn, rng_user) & 0x1F) == 0) {
+        ang_vel[0] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
+        ang_vel[1] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
+        ang_vel[2] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
+    }
+
+    if (have_target && dt_sec > 1e-4f) {
+        for (k = 0; k < 3; k++) {
+            vel[k] = p_clampf((float)((double)tot[k] / (double)dt_sec), -100000.0f, 100000.0f);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x477AA0: ow_actor_segment_hit (mission.c:20106-20231)
+ * --------------------------------------------------------------------------- */
+
+int ow_proj_actor_segment_hit(const int32_t p0[3],
+                              const int32_t p1[3],
+                              int32_t proj_rad,
+                              const int32_t actor_pos[3],
+                              int32_t actor_rad)
+{
+    int64_t r = (actor_rad > 0) ? (int64_t)actor_rad : (int64_t)OW_PROJ_PLAYER_HIT_RADIUS;
+    int64_t rad = (proj_rad > 0) ? (int64_t)proj_rad : 0;
+    int64_t outer_r  = r + rad;
+    int64_t outer_sq = outer_r * outer_r;
+    int64_t dx0, dy0, dz0, dx1, dy1, dz1;
+    int64_t adx, ady, adz, seg_len;
+    int64_t d0_sq, d1_sq;
+
+    if (p0 == NULL || p1 == NULL || actor_pos == NULL) return 0;
+
+    /* Endpoint proximity check (0x477AA0 line 20132) */
+    if (rad > 0 && ow_proj_dist_approx(p1, actor_pos) <= proj_rad) {
+        return 1;
+    }
+
+    dx0 = (int64_t)actor_pos[0] - (int64_t)p0[0];
+    dy0 = (int64_t)actor_pos[1] - (int64_t)p0[1];
+    dz0 = (int64_t)actor_pos[2] - (int64_t)p0[2];
+    dx1 = (int64_t)actor_pos[0] - (int64_t)p1[0];
+    dy1 = (int64_t)actor_pos[1] - (int64_t)p1[1];
+    dz1 = (int64_t)actor_pos[2] - (int64_t)p1[2];
+
+    adx = (p1[0] > p0[0]) ? ((int64_t)p1[0] - (int64_t)p0[0]) : ((int64_t)p0[0] - (int64_t)p1[0]);
+    ady = (p1[1] > p0[1]) ? ((int64_t)p1[1] - (int64_t)p0[1]) : ((int64_t)p0[1] - (int64_t)p1[1]);
+    adz = (p1[2] > p0[2]) ? ((int64_t)p1[2] - (int64_t)p0[2]) : ((int64_t)p0[2] - (int64_t)p1[2]);
+    seg_len = adx;
+    if (ady > seg_len) seg_len = ady;
+    if (adz > seg_len) seg_len = adz;
+    seg_len = (seg_len * 3) >> 1; /* 0x4A8D28 line 20269 */
+    if (seg_len < 1) seg_len = 1;
+
+    /* Chebyshev broadphase reject (0x477AA0 line 20153-20159) */
+    {
+        int64_t m0 = (dx0 < 0 ? -dx0 : dx0);
+        int64_t ay0 = (dy0 < 0 ? -dy0 : dy0);
+        int64_t az0 = (dz0 < 0 ? -dz0 : dz0);
+        if (ay0 > m0) m0 = ay0;
+        if (az0 > m0) m0 = az0;
+        if (m0 - seg_len > outer_r) {
+            return 0;
+        }
+    }
+
+    d1_sq = dx1 * dx1 + dy1 * dy1 + dz1 * dz1;
+    if (d1_sq < outer_sq) {
+        return 1;
+    }
+
+    d0_sq = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+    if (d0_sq < outer_sq) {
+        return 1;
+    }
+
+    /* Closest point on segment p0 -> p1 (exact swept capsule test) */
+    {
+        int64_t vx = (int64_t)p1[0] - (int64_t)p0[0];
+        int64_t vy = (int64_t)p1[1] - (int64_t)p0[1];
+        int64_t vz = (int64_t)p1[2] - (int64_t)p0[2];
+        int64_t len_sq = vx * vx + vy * vy + vz * vz;
+        int64_t dot;
+        if (len_sq <= 0) return 0;
+        dot = dx0 * vx + dy0 * vy + dz0 * vz;
+        if (dot <= 0 || dot >= len_sq) return 0;
+        /* perp_sq = d0_sq - (dot^2 / len_sq) <= outer_sq */
+        {
+            double d0d = (double)d0_sq;
+            double dd  = (double)dot;
+            double lsd = (double)len_sq;
+            double perp_sq = d0d - (dd * dd) / lsd;
+            if (perp_sq <= (double)outer_sq) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x4A8C4C: Swept World Ray Pass (mission.c:19946-19975)
+ * --------------------------------------------------------------------------- */
+
+int ow_proj_world_ray_test(const ow_dpc_scene *scene,
+                           const ow_ramps_world *ramps,
+                           const int32_t p0[3],
+                           const int32_t p1[3],
+                           ow_proj_world_hit *out)
+{
+    if (out != NULL) memset(out, 0, sizeof(*out));
+    if (p0 == NULL || p1 == NULL) return 0;
+    if (p0[0] == p1[0] && p0[1] == p1[1] && p0[2] == p1[2]) return 0;
+
+    /* Prefer exact verified DPC opcode-8/15 hierarchy raycast (0x4C8F38 / 0x4EBA08) */
+    if (scene != NULL && scene->raw_data != NULL) {
+        ow_col_ray_result r;
+        if (ow_col_hierarchy_raycast(scene, p0, p1, 0, &r) != 0) {
+            int32_t oid = (int32_t)(uint16_t)r.special_id;
+            /* 0x4A8C4C lines 19969-19972: ignore pickup/suit OIDs */
+            if ((oid > 2000 && oid < 3000) ||
+                oid == 100 || oid == 200 || oid == 300 || oid == 400) {
+                return 0;
+            }
+            if (out != NULL) {
+                out->hit       = 1;
+                out->pos[0]    = r.hit_pos[0];
+                out->pos[1]    = r.hit_pos[1];
+                out->pos[2]    = r.hit_pos[2];
+                out->normal[0] = r.normal[0];
+                out->normal[1] = r.normal[1];
+                out->normal[2] = r.normal[2];
+                out->oid       = oid;
+                out->sid       = (int32_t)(uint16_t)r.sub_id;
+            }
+            return 1;
+        }
+        /* Also check ramps if present and DPC missed */
+        if (ramps != NULL && ramps->loaded) {
+            ow_col_ramp_ground rg;
+            if (ow_col_ramps_ground_at(ramps, p1, p0, &rg) && rg.found &&
+                p1[2] <= rg.ground_z && p0[2] >= rg.ground_z - 64) {
+                if (out != NULL) {
+                    out->hit       = 1;
+                    out->pos[0]    = p1[0];
+                    out->pos[1]    = p1[1];
+                    out->pos[2]    = rg.ground_z;
+                    out->normal[0] = (int32_t)rg.normal[0];
+                    out->normal[1] = (int32_t)rg.normal[1];
+                    out->normal[2] = (int32_t)rg.normal[2];
+                }
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    /* Fallback for synthetic unit tests with scene->raw_data == NULL */
+    {
+        double dx = (double)((int64_t)p1[0] - (int64_t)p0[0]);
+        double dy = (double)((int64_t)p1[1] - (int64_t)p0[1]);
+        double dz = (double)((int64_t)p1[2] - (int64_t)p0[2]);
+        double seg_len = sqrt(dx * dx + dy * dy + dz * dz);
+        if (seg_len > 0.5 && isfinite(seg_len)) {
+            float ray_max = (seg_len > 1e7) ? 1e7f : (float)seg_len;
+            ow_ray_hit rh = ow_raycast_world(
+                scene, ramps,
+                (float)p0[0], (float)p0[1], (float)p0[2],
+                (float)(dx / seg_len), (float)(dy / seg_len), (float)(dz / seg_len),
+                ray_max);
+            if (rh.hit) {
+                if (out != NULL) {
+                    out->hit       = 1;
+                    out->pos[0]    = p_d_to_i32((double)rh.pos[0] + (rh.pos[0] >= 0.0f ? 0.5 : -0.5));
+                    out->pos[1]    = p_d_to_i32((double)rh.pos[1] + (rh.pos[1] >= 0.0f ? 0.5 : -0.5));
+                    out->pos[2]    = p_d_to_i32((double)rh.pos[2] + (rh.pos[2] >= 0.0f ? 0.5 : -0.5));
+                    out->normal[0] = p_d_to_i32((double)rh.normal[0] * 4096.0);
+                    out->normal[1] = p_d_to_i32((double)rh.normal[1] * 4096.0);
+                    out->normal[2] = p_d_to_i32((double)rh.normal[2] * 4096.0);
+                    out->oid       = (rh.kind == OW_RAY_HIT_DESTRUCTIBLE) ? (int32_t)rh.special_id : 0;
+                    out->sid       = 0;
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x4A8D28: Exact Ground Bounce Math (mission.c:20426-20466)
+ * --------------------------------------------------------------------------- */
+
+int ow_proj_ground_bounce(int32_t pos[3],
+                          float vel[3],
+                          int32_t ground_z,
+                          int is_outball,
+                          int is_ecm,
+                          int *out_stopped)
+{
+    static const float k02 = 0.2f; /* exact 0x3E4CCCCD from 0x4A8D28 */
+    float vx, vy, vz, nvx, nvy, nvz;
+    int32_t nz;
+
+    if (out_stopped != NULL) *out_stopped = 0;
+    if (pos == NULL || vel == NULL) return 1;
+
+    vx = p_clampf(vel[0], -100000.0f, 100000.0f);
+    vy = p_clampf(vel[1], -100000.0f, 100000.0f);
+    vz = p_clampf(vel[2], -100000.0f, 100000.0f);
+
+    nvx = (float)((vx * 4.0f) * k02);
+    nvy = (float)((vy * 4.0f) * k02);
+    nvz = (float)((-(vz * 3.0f)) * 0.25f);
+
+    vel[0] = nvx;
+    vel[1] = nvy;
+    vel[2] = nvz;
+
+    /* Exact 0x4A8D28 line 20441: nz = gz + ((gz - pos[2]) * 5) / 6 */
+    {
+        int64_t pen = (int64_t)ground_z - (int64_t)pos[2];
+        if (pen < 0) pen = 0;
+        nz = (int32_t)((int64_t)ground_z + (pen * 5) / 6);
+        if (nz <= ground_z) nz = ground_z + 1;
+        pos[2] = nz;
+    }
+
+    if (is_outball && nvz < 2.0f) {
+        vel[0] = 0.0f;
+        vel[1] = 0.0f;
+        vel[2] = 0.0f;
+        if (out_stopped != NULL) *out_stopped = 1;
+        return 0;
+    }
+    if (is_ecm) {
+        if (nvz < 1.0f) {
+            vel[0] = 0.0f;
+            vel[1] = 0.0f;
+            vel[2] = 0.0f;
+            if (out_stopped != NULL) *out_stopped = 1;
+        }
+        return 0;
+    }
+    /* Grenades/cluster detonate once bounce nvz < 1.0f (0x3F800000, mission.c:20465) */
+    return (nvz >= 1.0f) ? 0 : 1;
+}
+
+/* ---------------------------------------------------------------------------
+ * 0x4AB374: Chebyshev Splash Radius + World LOS Check (mission.c:20793-20815)
+ * --------------------------------------------------------------------------- */
+
+int ow_proj_splash_can_hit(const ow_dpc_scene *scene,
+                           const int32_t exp_pos[3],
+                           const int32_t actor_pos[3],
+                           int32_t splash_rad,
+                           int32_t actor_rad,
+                           int is_mine_explosion)
+{
+    int64_t dx, dy, dz, md;
+    int32_t los_src[3];
+
+    if (exp_pos == NULL || actor_pos == NULL || splash_rad <= 0) return 0;
+
+    dx = (int64_t)actor_pos[0] - (int64_t)exp_pos[0];
+    dy = (int64_t)actor_pos[1] - (int64_t)exp_pos[1];
+    dz = (int64_t)actor_pos[2] - (int64_t)exp_pos[2];
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    if (dz < 0) dz = -dz;
+    md = (dx >= dy) ? dx : dy;
+    if (dz > md) md = dz;
+    if (md > (int64_t)actor_rad + (int64_t)splash_rad) {
+        return 0;
+    }
+
+    los_src[0] = exp_pos[0];
+    los_src[1] = exp_pos[1];
+    los_src[2] = is_mine_explosion ? p_wadd(exp_pos[2], 0x20) : exp_pos[2];
+
+    /* Retail 0x4AB374 line 20813: world ray from actor to explosion center;
+     * if occluded by solid geometry, splash does NOT pass through walls! */
+    if (scene != NULL && scene->raw_data != NULL) {
+        ow_col_ray_result ray;
+        if (ow_col_hierarchy_raycast(scene, actor_pos, los_src, 0, &ray) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}

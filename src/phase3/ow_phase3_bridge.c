@@ -675,7 +675,7 @@ static int32_t OW_P3_CALL p3_net_init(int32_t backend)
     }
 
     ow_net_config_defaults(&ncfg);
-    ncfg.local_callsign = "Vespera";
+    ncfg.local_callsign = "Pilot";
     if (g_cfg.net_signal[0] != '\0') {
         if (strcmp(g_cfg.net_signal, "lan-ephemeral") == 0) {
             ncfg.signal_url         = "lan";

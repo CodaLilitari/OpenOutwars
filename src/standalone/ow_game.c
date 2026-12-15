@@ -52,6 +52,7 @@ struct ow_game {
     char               input_config_path[OW_PHASE3_PATH_CAP];
 
     ow_vfs            *vfs;
+    ow_pe_string_table *res_strings;
     ow_asset_archives  archives;
     ow_mml_list        mml;
     int                has_mml;
@@ -69,6 +70,7 @@ struct ow_game {
 
     ow_visual_switches visual;
     int32_t            visual_mode;
+    int32_t            hud_style;
     uint32_t           detail_level;
     uint32_t           fog_enabled;
     int                hide_hud;
@@ -161,6 +163,31 @@ const char *ow_visual_mode_name(int32_t mode)
     if (mode == OW_VMODE_CLASSIC_SW) return "classic_sw";
     if (mode == OW_VMODE_ENHANCED)   return "enhanced";
     return "classic_d3d";
+}
+
+int ow_parse_hud_style_str(const char *s, int32_t *out_style)
+{
+    if (s == NULL || out_style == NULL) return -1;
+    if (ci_eq(s, "auto") || ci_eq(s, "default")) {
+        *out_style = OW_HUD_STYLE_AUTO;
+        return 0;
+    }
+    if (ci_eq(s, "classic") || ci_eq(s, "original")) {
+        *out_style = OW_HUD_STYLE_CLASSIC;
+        return 0;
+    }
+    if (ci_eq(s, "enhanced") || ci_eq(s, "modern")) {
+        *out_style = OW_HUD_STYLE_ENHANCED;
+        return 0;
+    }
+    return -1;
+}
+
+const char *ow_hud_style_name(int32_t style)
+{
+    if (style == OW_HUD_STYLE_CLASSIC)  return "classic";
+    if (style == OW_HUD_STYLE_ENHANCED) return "enhanced";
+    return "auto";
 }
 
 int ow_parse_detail_level_str(const char *s, int32_t *out_detail)
@@ -266,12 +293,13 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->enable_audio  = 1;
     cfg->enable_input  = 1;
     cfg->net_backend   = "none";
-    cfg->net_callsign  = "Vespera";
+    cfg->net_callsign  = "Pilot";
     cfg->mp_mode       = -1;
     cfg->suit_class    = -1;
     cfg->detail_level  = (int32_t)OW_DETAIL_HIGH;
     cfg->fog_enabled   = 1;
     cfg->hide_hud      = 0;
+    cfg->hud_style     = OW_HUD_STYLE_AUTO;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -768,6 +796,11 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
     if (in_shell_menu) {
         (void)ow_shell_render(g->shell, g, g->renderer, fb_w, fb_h);
     } else if (g->sim.loaded) {
+        if (g->hud != NULL) {
+            ow_hud_set_visual_mode(g->hud, g->visual_mode);
+            ow_hud_set_style(g->hud, g->hud_style);
+            ow_hud_set_res_strings(g->hud, g->res_strings);
+        }
         if (g->hide_hud) {
             ow_renderer_clear_2d_overlay(g->renderer);
         } else if (!ow_hud_render(g->hud, &g->sim, g->shell, g->renderer, fb_w, fb_h)) {
@@ -811,6 +844,12 @@ static int game_create_renderer(ow_game *g, const char *backend_name, int offscr
 
 static void game_unmount_assets(ow_game *game)
 {
+    ow_sim_set_res_strings(&game->sim, NULL);
+    if (game->hud != NULL) {
+        ow_hud_set_res_strings(game->hud, NULL);
+    }
+    ow_pe_string_table_free(game->res_strings);
+    game->res_strings = NULL;
     ow_asset_archives_close(&game->archives);
     ow_mc_free(&game->walk_motion);
     game->has_walk_motion = 0;
@@ -827,6 +866,15 @@ static void game_load_common_catalogs(ow_game *game)
 {
     uint8_t *fbuf = NULL;
     size_t fsz = 0u;
+
+    /* Runtime owres.dll PE32 RT_STRING table (zero strings compiled into source). */
+    ow_pe_string_table_free(game->res_strings);
+    game->res_strings = NULL;
+    (void)ow_pe_string_table_load_vfs(game->vfs, "owres.dll", &game->res_strings);
+    ow_sim_set_res_strings(&game->sim, game->res_strings);
+    if (game->hud != NULL) {
+        ow_hud_set_res_strings(game->hud, game->res_strings);
+    }
 
     /* Optional game-wide catalogs: .MML, units.ff + motion.ff, shelldb/MAIN.SPT, vga8x8.fnt */
     game->has_mml      = (ow_mml_load_vfs(game->vfs, "outwars.mml", &game->mml) == 0) ? 1 : 0;
@@ -934,12 +982,13 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
                     ? (uint32_t)local_cfg.detail_level : (uint32_t)OW_DETAIL_HIGH;
     g->fog_enabled  = local_cfg.fog_enabled ? 1u : 0u;
     g->hide_hud     = local_cfg.hide_hud ? 1 : 0;
+    g->hud_style    = local_cfg.hud_style;
     resolve_visual_switches(local_cfg.visual_mode, local_cfg.width, local_cfg.height, &g->visual);
     copy_str(g->renderer_pref, sizeof(g->renderer_pref), local_cfg.renderer_name ? local_cfg.renderer_name : "gl3");
     copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
     copy_str(g->net_signal_url, sizeof(g->net_signal_url), local_cfg.net_signal_url);
     copy_str(g->net_lobby_url, sizeof(g->net_lobby_url), local_cfg.mp_lobby_url);
-    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Vespera");
+    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Pilot");
     copy_str(g->tex_dump_dir, sizeof(g->tex_dump_dir), local_cfg.tex_dump_dir);
     copy_str(g->tex_pack_dir, sizeof(g->tex_pack_dir), local_cfg.tex_pack_dir);
     copy_str(g->sfx_dump_dir, sizeof(g->sfx_dump_dir), local_cfg.sfx_dump_dir);
@@ -1020,6 +1069,11 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     (void)ow_render_scene_init(&g->render_scene, g->vfs, &g->archives);
     (void)ow_audio_bridge_init(&g->audio_bridge, g->vfs);
     (void)ow_hud_init(&g->hud, g->vfs);
+    if (g->hud != NULL) {
+        ow_hud_set_visual_mode(g->hud, g->visual_mode);
+        ow_hud_set_style(g->hud, g->hud_style);
+        ow_hud_set_res_strings(g->hud, g->res_strings);
+    }
     if (!local_cfg.headless) {
         (void)ow_shell_init(&g->shell, g);
         if (g->shell != NULL && ow_shell_is_active(g->shell)) {
@@ -1091,6 +1145,8 @@ void ow_game_destroy(ow_game *g)
 #endif
 
     ow_sim_destroy(&g->sim);
+    ow_pe_string_table_free(g->res_strings);
+    g->res_strings = NULL;
     ow_tpc_free(&g->tpc);
     ow_mc_free(&g->walk_motion);
     ow_asset_archives_close(&g->archives);
@@ -1400,6 +1456,9 @@ int ow_game_set_visual_mode(ow_game *game, int32_t visual_mode, int32_t width, i
     if (game == NULL) return -1;
     game->visual_mode = visual_mode;
     resolve_visual_switches(visual_mode, width, height, &game->visual);
+    if (game->hud != NULL) {
+        ow_hud_set_visual_mode(game->hud, visual_mode);
+    }
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     if (game->renderer != NULL) {
         return ow_renderer_set_visual_mode(game->renderer, &game->visual);
@@ -1535,6 +1594,32 @@ int ow_game_get_last_render_stats(const ow_game *game,
     return 0;
 }
 
+void ow_game_set_hud_style(ow_game *game, int32_t hud_style)
+{
+    if (game == NULL) return;
+    if (hud_style < OW_HUD_STYLE_AUTO || hud_style > OW_HUD_STYLE_ENHANCED) {
+        hud_style = OW_HUD_STYLE_AUTO;
+    }
+    game->hud_style = hud_style;
+    if (game->hud != NULL) {
+        ow_hud_set_style(game->hud, hud_style);
+    }
+}
+
+int32_t ow_game_get_hud_style(const ow_game *game)
+{
+    return (game != NULL) ? game->hud_style : OW_HUD_STYLE_AUTO;
+}
+
+int32_t ow_game_effective_hud_style(const ow_game *game)
+{
+    if (game == NULL) return OW_HUD_STYLE_CLASSIC;
+    if (game->hud_style == OW_HUD_STYLE_CLASSIC)  return OW_HUD_STYLE_CLASSIC;
+    if (game->hud_style == OW_HUD_STYLE_ENHANCED) return OW_HUD_STYLE_ENHANCED;
+    return (game->visual_mode == OW_VMODE_ENHANCED)
+         ? OW_HUD_STYLE_ENHANCED : OW_HUD_STYLE_CLASSIC;
+}
+
 void ow_game_set_input(ow_game *game, const ow_sim_input *in)
 {
     if (game != NULL) {
@@ -1583,6 +1668,16 @@ const ow_sim *ow_game_sim_const(const ow_game *game)
 const ow_vfs *ow_game_vfs(const ow_game *game)
 {
     return (game != NULL) ? game->vfs : NULL;
+}
+
+const ow_pe_string_table *ow_game_res_strings(const ow_game *game)
+{
+    return (game != NULL) ? game->res_strings : NULL;
+}
+
+const char *ow_game_get_res_string(const ow_game *game, uint32_t id)
+{
+    return (game != NULL) ? ow_pe_string_table_get(game->res_strings, id) : NULL;
 }
 
 const ow_asset_archives *ow_game_archives(const ow_game *game)
@@ -1651,24 +1746,8 @@ struct ow_render_scene *ow_game_render_scene(ow_game *game)
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-static int compute_file_sha256(const char *path, char out_hex[OW_SHA256_HEX_SIZE])
-{
-    FILE *fp = fopen(path, "rb");
-    ow_sha256_ctx ctx;
-    uint8_t buf[4096];
-    uint8_t digest[OW_SHA256_DIGEST_SIZE];
-    size_t n;
-
-    if (fp == NULL) return -1;
-    ow_sha256_init(&ctx);
-    while ((n = fread(buf, 1u, sizeof(buf), fp)) > 0u) {
-        ow_sha256_update(&ctx, buf, n);
-    }
-    fclose(fp);
-    ow_sha256_final(&ctx, digest);
-    ow_sha256_to_hex(digest, out_hex);
-    return 0;
-}
+/* SHA-256 is computed directly from the in-memory encoded PNG buffer inside
+ * ow_png_write_rgba_atomic() to eliminate post-write path re-open TOCTOU races. */
 #endif
 
 int ow_game_capture_frame(ow_game *game, const char *out_png,
@@ -1740,13 +1819,13 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
         }
     }
 
-    if (ow_png_write_rgba(out_png, (uint32_t)w, (uint32_t)h, rgba) != 0) {
+    if (ow_png_write_rgba_atomic(out_png, (uint32_t)w, (uint32_t)h, rgba,
+                                 (out_receipt != NULL) ? out_receipt->sha256_hex : NULL) != 0) {
         goto restore;
     }
 
     if (out_receipt != NULL) {
         copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
-        (void)compute_file_sha256(out_png, out_receipt->sha256_hex);
         out_receipt->width         = w;
         out_receipt->height        = h;
         out_receipt->visual_mode   = target_mode;
