@@ -5,6 +5,7 @@
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -94,6 +95,7 @@ struct ow_game {
     ow_shell          *shell;
     ow_hud            *hud;
     ow_net_session    *net_session;
+    ow_updater        *updater;
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     ow_renderer       *renderer;
@@ -1087,6 +1089,20 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     (void)ow_net_session_create(&g->net_session);
     g->sim.net_ctx = g->net_session;
 
+    /* Non-blocking background GitHub Release check ONLY in interactive desktop non-headless/non-offline mode.
+     * Android (OutwarsActivity.java) and WebAssembly (web/app.js) drive checks via their platform HTTPS bridges. */
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    if (!local_cfg.headless && !local_cfg.offscreen && !local_cfg.offline) {
+        ow_update_channel uch = (local_cfg.update_channel == 1)
+                              ? OW_UPDATE_CHANNEL_PRERELEASE
+                              : OW_UPDATE_CHANNEL_STABLE;
+        int auto_en = (local_cfg.enable_update_check && !ow_updater_env_disabled()) ? 1 : 0;
+        if (ow_updater_create(uch, auto_en, &g->updater) == OW_UPDATE_OK && auto_en) {
+            (void)ow_updater_start_check(g->updater);
+        }
+    }
+#endif
+
     *out_game = g;
     return 0;
 }
@@ -1095,6 +1111,10 @@ void ow_game_destroy(ow_game *g)
 {
     if (g == NULL) return;
 
+    if (g->updater != NULL) {
+        ow_updater_destroy(g->updater);
+        g->updater = NULL;
+    }
     if (g->net_session != NULL) {
         ow_net_session_destroy(g->net_session);
         g->net_session = NULL;
@@ -1743,6 +1763,11 @@ struct ow_audio_bridge *ow_game_audio_bridge(ow_game *game)
 struct ow_render_scene *ow_game_render_scene(ow_game *game)
 {
     return (game != NULL) ? game->render_scene : NULL;
+}
+
+struct ow_updater *ow_game_updater(ow_game *game)
+{
+    return (game != NULL) ? game->updater : NULL;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER

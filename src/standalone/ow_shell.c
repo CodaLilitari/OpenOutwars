@@ -26,6 +26,7 @@
 #include "standalone/ow_game.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_spt_runtime.h"
+#include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
@@ -258,6 +259,10 @@ struct ow_shell {
     char              pending_picked_path[OW_PHASE3_PATH_CAP];
     int               has_pending_picked_path;
     char              status_msg[256];
+
+    /* Cached non-blocking GitHub Release updater snapshot */
+    ow_update_snapshot upd_snap;
+    int                upd_enabled;
 
     /* In-game overlays (Chat & Scoreboard) */
     int               scoreboard_open;
@@ -593,11 +598,42 @@ static void sh_push_ui_click_sfx(ow_game *game)
  * Screen Action Execution
  * --------------------------------------------------------------------------- */
 
+static int sh_upd_banner_visible(const ow_shell *sh)
+{
+    if (sh == NULL) return 0;
+    switch (sh->upd_snap.state) {
+    case OW_UPD_STATE_AVAILABLE:
+    case OW_UPD_STATE_DOWNLOADING:
+    case OW_UPD_STATE_VERIFYING:
+    case OW_UPD_STATE_INSTALLING:
+    case OW_UPD_STATE_INSTALLED_RESTART:
+    case OW_UPD_STATE_MANUAL_REQUIRED:
+    case OW_UPD_STATE_ERROR:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void sh_persist_update_enabled(int enabled)
+{
+    ow_asset_config acfg;
+    ow_asset_config_defaults(&acfg);
+    (void)ow_asset_config_load(&acfg);
+    acfg.update_check_enabled = enabled ? 1 : 0;
+    (void)ow_asset_config_save(&acfg);
+}
+
 static int32_t sh_screen_item_count(const ow_shell *sh)
 {
     switch (sh->screen) {
     case OW_SHELL_FIRST_RUN_ASSETS: return 6;
-    case OW_SHELL_MAIN_MENU:        return 6;
+    case OW_SHELL_MAIN_MENU:
+        if (sh->upd_snap.state == OW_UPD_STATE_AVAILABLE) return 9;
+        if (sh->upd_snap.state == OW_UPD_STATE_ERROR)     return 8;
+        if (sh->upd_snap.state == OW_UPD_STATE_INSTALLED_RESTART ||
+            sh->upd_snap.state == OW_UPD_STATE_MANUAL_REQUIRED) return 7;
+        return 6;
     case OW_SHELL_CAMPAIGN:         return 5;
     case OW_SHELL_LOADOUT:          return 9;
     case OW_SHELL_BRIEFING:         return 3;
@@ -605,7 +641,7 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
     case OW_SHELL_DEBRIEF:          return 3;
     case OW_SHELL_SKIRMISH:         return 4;
     case OW_SHELL_MP_BROWSER:       return 5;
-    case OW_SHELL_OPTIONS:          return 7;
+    case OW_SHELL_OPTIONS:          return 9;
     case OW_SHELL_IN_GAME:
     default:                        return 0;
     }
@@ -670,6 +706,40 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
             ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
         } else if (idx == 5 && game != NULL) {
             ow_game_request_quit(game);
+        } else if (idx == 6 && game != NULL) {
+            ow_updater *u = ow_game_updater(game);
+            if (u != NULL) {
+                if (sh->upd_snap.state == OW_UPD_STATE_AVAILABLE ||
+                    sh->upd_snap.state == OW_UPD_STATE_ERROR) {
+                    if (ow_updater_start_install(u) == OW_UPDATE_OK) {
+                        snprintf(sh->status_msg, sizeof(sh->status_msg),
+                                 "Downloading & verifying OpenOutwars %s (SHA-256)...",
+                                 sh->upd_snap.release.tag_name);
+                    } else {
+                        snprintf(sh->status_msg, sizeof(sh->status_msg),
+                                 "Unable to start update download right now.");
+                    }
+                } else if (sh->upd_snap.state == OW_UPD_STATE_INSTALLED_RESTART ||
+                           sh->upd_snap.state == OW_UPD_STATE_MANUAL_REQUIRED) {
+                    ow_updater_dismiss(u);
+                }
+            }
+        } else if (idx == 7 && game != NULL) {
+            ow_updater *u = ow_game_updater(game);
+            if (u != NULL) {
+                ow_updater_dismiss(u);
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Update reminder dismissed for this session.");
+            }
+        } else if (idx == 8 && game != NULL) {
+            ow_updater *u = ow_game_updater(game);
+            sh->upd_enabled = 0;
+            sh_persist_update_enabled(0);
+            if (u != NULL) {
+                ow_updater_set_enabled(u, 0);
+            }
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Automatic update checks disabled (saved to config.ini).");
         }
         break;
 
@@ -855,6 +925,33 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         } else if (idx == 5) {
             ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
         } else if (idx == 6) {
+            ow_updater *u = (game != NULL) ? ow_game_updater(game) : NULL;
+            sh->upd_enabled = sh->upd_enabled ? 0 : 1;
+            sh_persist_update_enabled(sh->upd_enabled);
+            if (u != NULL) {
+                ow_updater_set_enabled(u, sh->upd_enabled);
+            }
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     sh->upd_enabled ? "Automatic update checks enabled (saved)."
+                                     : "Automatic update checks disabled (saved).");
+        } else if (idx == 7 && game != NULL) {
+#if defined(__ANDROID__)
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Use the Android Update toolbar button to check GitHub Releases.");
+#elif defined(__EMSCRIPTEN__)
+            snprintf(sh->status_msg, sizeof(sh->status_msg),
+                     "Web builds check GitHub Releases via the top page banner.");
+#else
+            ow_updater *u = ow_game_updater(game);
+            if (u != NULL && ow_updater_start_check(u) == OW_UPDATE_OK) {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Checking GitHub Releases for OpenOutwars updates...");
+            } else {
+                snprintf(sh->status_msg, sizeof(sh->status_msg),
+                         "Update check unavailable in offline/headless mode.");
+            }
+#endif
+        } else if (idx == 8) {
             ow_shell_set_screen(sh, sh->options_return_screen);
         }
         break;
@@ -1011,7 +1108,7 @@ static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
     case OW_SHELL_SKIRMISH:
         return (idx == 0 || idx == 1);
     case OW_SHELL_OPTIONS:
-        return (idx >= 0 && idx <= 4);
+        return ((idx >= 0 && idx <= 4) || idx == 6);
     default:
         return 0;
     }
@@ -1532,6 +1629,14 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
     sh->audio_vol_pct         = 80;
     sh->skirmish_mode         = OW_MP_MODE_FFA;
     sh->brief_loaded_kind     = -1;
+    sh->upd_enabled           = 1;
+    {
+        ow_asset_config acfg;
+        ow_asset_config_defaults(&acfg);
+        if (ow_asset_config_load(&acfg) == OW_ASSET_OK) {
+            sh->upd_enabled = acfg.update_check_enabled ? 1 : 0;
+        }
+    }
     sh_copy_str(sh->lobby_url, sizeof(sh->lobby_url), "https://dropzone.openoutwars.org");
     sh_copy_str(sh->lobby_room, sizeof(sh->lobby_room), "free-for-all");
     sh_copy_str(sh->custom_mis_status, sizeof(sh->custom_mis_status),
@@ -1983,6 +2088,28 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
         (void)sh_apply_asset_source(shell, game, path_copy);
     }
 
+    /* Non-blocking poll of background GitHub Release updater snapshot */
+    if (game != NULL && ow_game_updater(game) != NULL) {
+        ow_updater *u = ow_game_updater(game);
+        ow_update_ui_state prev_st = shell->upd_snap.state;
+        ow_updater_get_snapshot(u, &shell->upd_snap);
+        shell->upd_enabled = ow_updater_is_enabled(u);
+        if (shell->upd_snap.state != prev_st) {
+            if (shell->upd_snap.state == OW_UPD_STATE_INSTALLED_RESTART ||
+                shell->upd_snap.state == OW_UPD_STATE_MANUAL_REQUIRED ||
+                shell->upd_snap.state == OW_UPD_STATE_ERROR) {
+                sh_copy_str(shell->status_msg, sizeof(shell->status_msg), shell->upd_snap.status_text);
+            }
+            if (shell->screen == OW_SHELL_MAIN_MENU) {
+                int32_t new_cnt = sh_screen_item_count(shell);
+                shell->item_count = new_cnt;
+                if (shell->selected_idx >= new_cnt && new_cnt > 0) {
+                    shell->selected_idx = 0;
+                }
+            }
+        }
+    }
+
     /* Refresh debrief delay when mission ends during interactive gameplay */
     if (shell->screen == OW_SHELL_IN_GAME && game != NULL) {
         const ow_sim *sim = ow_game_sim_const(game);
@@ -2089,21 +2216,75 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         sh_add_button(shell, font, px + 24, row_y + 190, pw - 48, 30, 5, "[6] QUIT");
         break;
 
-    case OW_SHELL_MAIN_MENU:
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "OPENOUTWARS // 64-BIT TACTICAL COMMAND", c_title, (pw - 24) / 8);
+    case OW_SHELL_MAIN_MENU: {
+        int show_upd = sh_upd_banner_visible(shell);
+        int32_t btn_h = show_upd ? 26 : 34;
+        int32_t btn_step = show_upd ? 30 : 42;
+        snprintf(line, sizeof(line), "OPENOUTWARS v%s // 64-BIT TACTICAL COMMAND",
+                 ow_updater_current_version());
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
         snprintf(line, sizeof(line), "CALLSIGN: %s  |  ASSETS: %s",
                  shell->save.profile_name,
                  (game != NULL && ow_game_game_dir(game)[0] != '\0') ? ow_game_game_dir(game) : "UNCONFIGURED");
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
-        row_y += 28;
-        sh_add_button(shell, font, px + 40, row_y + 0,   pw - 80, 34, 0, "SOLO CAMPAIGN (26 MISSIONS + IA01)");
-        sh_add_button(shell, font, px + 40, row_y + 42,  pw - 80, 34, 1, "INSTANT ACTION / SKIRMISH");
-        sh_add_button(shell, font, px + 40, row_y + 84,  pw - 80, 34, 2, "MULTIPLAYER (OUTWARS DROPZONE)");
-        sh_add_button(shell, font, px + 40, row_y + 126, pw - 80, 34, 3, "ARMORY & BATTLESUIT LOADOUT");
-        sh_add_button(shell, font, px + 40, row_y + 168, pw - 80, 34, 4, "OPTIONS & ASSET SETUP");
-        sh_add_button(shell, font, px + 40, row_y + 210, pw - 80, 34, 5, "EXIT TO DESKTOP");
+        row_y += show_upd ? 18 : 28;
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 0, pw - 80, btn_h, 0, "SOLO CAMPAIGN (26 MISSIONS + IA01)");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 1, pw - 80, btn_h, 1, "INSTANT ACTION / SKIRMISH");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 2, pw - 80, btn_h, 2, "MULTIPLAYER (OUTWARS DROPZONE)");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 3, pw - 80, btn_h, 3, "ARMORY & BATTLESUIT LOADOUT");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 4, pw - 80, btn_h, 4, "OPTIONS & ASSET SETUP");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 5, pw - 80, btn_h, 5, "EXIT TO DESKTOP");
+
+        if (show_upd) {
+            int32_t by = row_y + btn_step * 6 + 6;
+            int32_t bh = (py + ph - 26) - by;
+            if (bh >= 44) {
+                uint16_t b_fill = sh_rgb565(18, 34, 44);
+                uint16_t b_hi   = (shell->upd_snap.state == OW_UPD_STATE_ERROR)
+                                ? sh_rgb565(255, 112, 96) : sh_rgb565(104, 232, 176);
+                sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, by, pw - 32, bh, b_fill, b_hi, c_lo);
+
+                if (shell->upd_snap.state == OW_UPD_STATE_AVAILABLE) {
+                    int32_t bw = (pw - 64) / 3;
+                    snprintf(line, sizeof(line), "NEW RELEASE %s AVAILABLE (CURRENT v%s) - SHA-256 CHECKED ON INSTALL",
+                             shell->upd_snap.release.tag_name, ow_updater_current_version());
+                    sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6, line, c_warn, (pw - 48) / 8);
+                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6, "DOWNLOAD & INSTALL");
+                    sh_add_button(shell, font, px + 32 + bw, by + 20, bw, 24, 7, "LATER");
+                    sh_add_button(shell, font, px + 40 + bw * 2, by + 20, bw, 24, 8, "DISABLE CHECKS");
+                } else if (shell->upd_snap.state == OW_UPD_STATE_DOWNLOADING ||
+                           shell->upd_snap.state == OW_UPD_STATE_VERIFYING ||
+                           shell->upd_snap.state == OW_UPD_STATE_INSTALLING) {
+                    sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 8,
+                               shell->upd_snap.status_text[0] ? shell->upd_snap.status_text : "UPDATING...",
+                               c_title, (pw - 48) / 8);
+                    if (shell->upd_snap.progress_total > 0u) {
+                        int32_t bar_w = pw - 56;
+                        int32_t fill_w = (int32_t)((shell->upd_snap.progress_done * (uint64_t)bar_w) /
+                                                   shell->upd_snap.progress_total);
+                        if (fill_w > bar_w) fill_w = bar_w;
+                        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 24, by + 24, bar_w, 12,
+                                    sh_rgb565(8, 16, 20), c_lo, c_hi);
+                        if (fill_w > 2) {
+                            sh_fb_rect(shell->fb, fb_w, fb_h, px + 25, by + 25, fill_w - 2, 10, c_title);
+                        }
+                    }
+                } else if (shell->upd_snap.state == OW_UPD_STATE_INSTALLED_RESTART ||
+                           shell->upd_snap.state == OW_UPD_STATE_MANUAL_REQUIRED) {
+                    sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6,
+                               shell->upd_snap.status_text, c_title, (pw - 48) / 8);
+                    sh_add_button(shell, font, px + 24, by + 20, 180, 24, 6, "DISMISS");
+                } else if (shell->upd_snap.state == OW_UPD_STATE_ERROR) {
+                    int32_t bw = (pw - 56) / 2;
+                    sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6,
+                               shell->upd_snap.status_text, sh_rgb565(255, 112, 96), (pw - 48) / 8);
+                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6, "RETRY UPDATE");
+                    sh_add_button(shell, font, px + 32 + bw, by + 20, bw, 24, 7, "LATER");
+                }
+            }
+        }
         break;
+    }
 
     case OW_SHELL_CAMPAIGN: {
         uint32_t cnt = sh_campaign_count(shell);
@@ -2284,19 +2465,23 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         const char *he = (game != NULL) ? ow_hud_style_name(ow_game_effective_hud_style(game)) : "classic";
         int muted = (game != NULL) ? ow_game_is_audio_muted(game) : 0;
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "OPTIONS // VISUALS, HUD, AUDIO & ASSETS", c_title, (pw - 24) / 8);
+                   "OPTIONS // VISUALS, HUD, AUDIO, ASSETS & UPDATES", c_title, (pw - 24) / 8);
         snprintf(line, sizeof(line), "< VISUAL MODE: %s (SW / D3D / ENHANCED) >", vm);
-        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 30, 0, line);
+        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 28, 0, line);
         snprintf(line, sizeof(line), "< HUD STYLE: %s (EFFECTIVE: %s) >", hs, he);
-        sh_add_button(shell, font, px + 32, row_y + 36,  pw - 64, 30, 1, line);
+        sh_add_button(shell, font, px + 32, row_y + 31,  pw - 64, 28, 1, line);
         snprintf(line, sizeof(line), "< RESOLUTION / FOV: %s >", k_res_labels[shell->res_preset % 3]);
-        sh_add_button(shell, font, px + 32, row_y + 72,  pw - 64, 30, 2, line);
+        sh_add_button(shell, font, px + 32, row_y + 62,  pw - 64, 28, 2, line);
         snprintf(line, sizeof(line), "< AUDIO: %s >", muted ? "MUTED" : "ENABLED");
-        sh_add_button(shell, font, px + 32, row_y + 108, pw - 64, 30, 3, line);
+        sh_add_button(shell, font, px + 32, row_y + 93,  pw - 64, 28, 3, line);
         snprintf(line, sizeof(line), "< MASTER VOLUME: %d%% >", (int)shell->audio_vol_pct);
-        sh_add_button(shell, font, px + 32, row_y + 144, pw - 64, 30, 4, line);
-        sh_add_button(shell, font, px + 32, row_y + 180, pw - 64, 30, 5, "RECONFIGURE RETAIL ASSET PATH...");
-        sh_add_button(shell, font, px + 32, row_y + 216, pw - 64, 30, 6, "BACK");
+        sh_add_button(shell, font, px + 32, row_y + 124, pw - 64, 28, 4, line);
+        sh_add_button(shell, font, px + 32, row_y + 155, pw - 64, 28, 5, "RECONFIGURE RETAIL ASSET PATH...");
+        snprintf(line, sizeof(line), "< STARTUP UPDATE CHECKS: %s >", shell->upd_enabled ? "ENABLED" : "DISABLED");
+        sh_add_button(shell, font, px + 32, row_y + 186, pw - 64, 28, 6, line);
+        snprintf(line, sizeof(line), "CHECK FOR UPDATES NOW (v%s)", ow_updater_current_version());
+        sh_add_button(shell, font, px + 32, row_y + 217, pw - 64, 28, 7, line);
+        sh_add_button(shell, font, px + 32, row_y + 248, pw - 64, 28, 8, "BACK");
         break;
     }
 
@@ -2372,6 +2557,8 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     char esc_draft[200];
     char esc_mission[132];
     char esc_spt[160];
+    char esc_upd_ver[80];
+    char esc_upd_msg[256];
     int n;
 
     if (out_buf == NULL || out_cap < 64u) return -1;
@@ -2384,6 +2571,8 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     sh_json_escape(shell->chat_draft, esc_draft, sizeof(esc_draft));
     sh_json_escape(sh_campaign_stem(shell, shell->campaign_idx), esc_mission, sizeof(esc_mission));
     sh_json_escape(shell->spt.loaded ? shell->spt.script_path : "", esc_spt, sizeof(esc_spt));
+    sh_json_escape(shell->upd_snap.release.tag_name, esc_upd_ver, sizeof(esc_upd_ver));
+    sh_json_escape(shell->upd_snap.status_text, esc_upd_msg, sizeof(esc_upd_msg));
 
     n = snprintf(out_buf, out_cap,
                  "{\"active\":%s,\"screen\":\"%s\",\"screen_id\":%d,"
@@ -2392,7 +2581,9 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  "\"gender\":%d,\"mp_mode\":%u,\"audio_vol_pct\":%d,"
                  "\"scoreboard_open\":%s,\"chat_open\":%s,"
                  "\"chat_draft\":\"%s\",\"status\":\"%s\","
-                 "\"spt_active\":%s,\"spt_script\":\"%s\",\"spt_focus_id\":%d}",
+                 "\"spt_active\":%s,\"spt_script\":\"%s\",\"spt_focus_id\":%d,"
+                 "\"update_state\":\"%s\",\"update_version\":\"%s\","
+                 "\"update_message\":\"%s\"}",
                  shell->active ? "true" : "false",
                  sh_screen_name(shell->screen),
                  (int)shell->screen,
@@ -2409,6 +2600,9 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  esc_status,
                  shell->spt.loaded ? "true" : "false",
                  esc_spt,
-                 shell->spt.loaded ? (int)shell->spt.focus_id : -1);
+                 shell->spt.loaded ? (int)shell->spt.focus_id : -1,
+                 ow_updater_ui_state_name(shell->upd_snap.state),
+                 esc_upd_ver,
+                 esc_upd_msg);
     return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
 }

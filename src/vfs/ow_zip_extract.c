@@ -173,8 +173,40 @@ static int z_mkdirs(const char *dir_path)
     return z_mkdir_one(tmp);
 }
 
+static int z_is_dos_reserved_name(const char *seg, size_t seg_len)
+{
+    size_t base_len = 0u;
+    char up[5];
+    size_t i;
+
+    while (base_len < seg_len && seg[base_len] != '.') {
+        base_len++;
+    }
+    if (base_len != 3u && base_len != 4u) {
+        return 0;
+    }
+    for (i = 0u; i < base_len; i++) {
+        unsigned char c = (unsigned char)seg[i];
+        if (c >= (unsigned char)'a' && c <= (unsigned char)'z') {
+            c = (unsigned char)(c - 0x20u);
+        }
+        up[i] = (char)c;
+    }
+    up[base_len] = '\0';
+    if (base_len == 3u) {
+        return (strcmp(up, "CON") == 0 || strcmp(up, "PRN") == 0 ||
+                strcmp(up, "AUX") == 0 || strcmp(up, "NUL") == 0) ? 1 : 0;
+    }
+    if ((memcmp(up, "COM", 3u) == 0 || memcmp(up, "LPT", 3u) == 0) &&
+        up[3] >= '1' && up[3] <= '9') {
+        return 1;
+    }
+    return 0;
+}
+
 /* Strictly validate a ZIP entry path against directory traversal, absolute paths,
- * Windows drive letters, ADS colons, control bytes, and escaping backslashes. */
+ * backslashes, Windows drive letters, ADS colons, control bytes, trailing dots/spaces,
+ * and Windows DOS reserved names (CON, PRN, AUX, NUL, COM1..9, LPT1..9). */
 static int z_sanitize_entry_path(const char *raw, size_t raw_len,
                                  char *out_rel, size_t out_cap, int *out_is_dir)
 {
@@ -196,7 +228,7 @@ static int z_sanitize_entry_path(const char *raw, size_t raw_len,
     if (raw_len >= 2u && raw[1] == ':') {
         return OW_ASSET_ERR_SECURITY;
     }
-    if (raw[raw_len - 1u] == '/' || raw[raw_len - 1u] == '\\') {
+    if (raw[raw_len - 1u] == '/') {
         is_dir = 1;
     }
 
@@ -206,16 +238,18 @@ static int z_sanitize_entry_path(const char *raw, size_t raw_len,
         size_t seg_len;
         size_t j;
 
-        while (i < raw_len && (raw[i] == '/' || raw[i] == '\\')) {
+        while (i < raw_len && raw[i] == '/') {
             i++;
         }
         if (i >= raw_len) {
             break;
         }
         seg_start = i;
-        while (i < raw_len && raw[i] != '/' && raw[i] != '\\') {
+        while (i < raw_len && raw[i] != '/') {
             uint8_t c = (uint8_t)raw[i];
-            if (c < 0x20u || c == (uint8_t)':') {
+            if (c < 0x20u || c == 0x7Fu || c == (uint8_t)'\\' || c == (uint8_t)':' ||
+                c == (uint8_t)'*' || c == (uint8_t)'?' || c == (uint8_t)'"' ||
+                c == (uint8_t)'<' || c == (uint8_t)'>' || c == (uint8_t)'|') {
                 return OW_ASSET_ERR_SECURITY;
             }
             i++;
@@ -226,6 +260,12 @@ static int z_sanitize_entry_path(const char *raw, size_t raw_len,
         }
         if (seg_len == 1u && raw[seg_start] == '.') {
             continue;
+        }
+        if (raw[seg_start + seg_len - 1u] == ' ' || raw[seg_start + seg_len - 1u] == '.') {
+            return OW_ASSET_ERR_SECURITY;
+        }
+        if (z_is_dos_reserved_name(raw + seg_start, seg_len)) {
+            return OW_ASSET_ERR_SECURITY;
         }
 
         if (out_len > 0u) {
@@ -822,17 +862,20 @@ static int z_extract_from_reader(const z_reader *r, const char *dest_dir,
                 return OW_ASSET_ERR_BAD_ARCHIVE;
             }
 
-            /* Reject UNIX (3) & macOS/OSX (19) symlinks (S_IFLNK = 0xA000) and
-             * any special non-regular/non-directory POSIX file modes. */
+            /* Reject POSIX symlinks (S_IFLNK = 0xA000), special device/FIFO modes,
+             * and Windows NTFS reparse points (0x0400). */
             {
                 uint8_t host_os = (uint8_t)(ver_made >> 8u);
-                if (host_os == 3u || host_os == 19u) {
-                    uint32_t posix_mode = (ext_attr >> 16u) & 0xF000u;
-                    if (posix_mode == 0xA000u ||
-                        (posix_mode != 0u && posix_mode != 0x8000u && posix_mode != 0x4000u)) {
-                        free(cd_buf);
-                        return OW_ASSET_ERR_SECURITY;
-                    }
+                uint32_t posix_mode = (ext_attr >> 16u) & 0xF000u;
+                if (posix_mode == 0xA000u ||
+                    (posix_mode != 0u && posix_mode != 0x8000u && posix_mode != 0x4000u)) {
+                    free(cd_buf);
+                    return OW_ASSET_ERR_SECURITY;
+                }
+                if ((host_os == 0u || host_os == 10u || host_os == 11u || host_os == 14u) &&
+                    (ext_attr & 0x0400u) != 0u) {
+                    free(cd_buf);
+                    return OW_ASSET_ERR_SECURITY;
                 }
             }
 

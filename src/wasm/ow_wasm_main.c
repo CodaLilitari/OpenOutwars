@@ -10,6 +10,7 @@
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_replay.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #include <emscripten/emscripten.h>
@@ -387,6 +388,26 @@ int ow_wasm_select_weapon(int slot_idx)
     sim->player.combat.active_weapon_slot = slot_idx;
     ow_sim_sync_local_player_to_slot(sim);
     return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *ow_wasm_get_version(void)
+{
+    return ow_updater_current_version();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *ow_wasm_updater_evaluate_release_json(const char *json_text, int prerelease)
+{
+    ow_update_channel ch = prerelease ? OW_UPDATE_CHANNEL_PRERELEASE : OW_UPDATE_CHANNEL_STABLE;
+    if (json_text == NULL) {
+        return "{\"ok\":false,\"available\":false,\"error\":\"invalid_argument\"}";
+    }
+    if (ow_updater_evaluate_json_summary(json_text, strlen(json_text), ch,
+                                         "wasm-webgl2", g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
+        return "{\"ok\":false,\"available\":false,\"error\":\"parse_error\"}";
+    }
+    return g_aux_json_buf;
 }
 
 EMSCRIPTEN_KEEPALIVE

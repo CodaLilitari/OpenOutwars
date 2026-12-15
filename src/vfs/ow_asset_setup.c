@@ -638,9 +638,11 @@ void ow_asset_config_defaults(ow_asset_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     snprintf(cfg->callsign, sizeof(cfg->callsign), "Pilot");
     cfg->visual_mode = OW_VMODE_CLASSIC_D3D;
-    cfg->width       = 0;
-    cfg->height      = 0;
-    cfg->audio_muted = 0;
+    cfg->width                = 0;
+    cfg->height               = 0;
+    cfg->audio_muted          = 0;
+    cfg->update_check_enabled = 1;
+    snprintf(cfg->update_channel, sizeof(cfg->update_channel), "stable");
 }
 
 int ow_asset_default_config_dir(char *out_dir, size_t out_cap)
@@ -850,6 +852,14 @@ int ow_asset_config_load(ow_asset_config *out_cfg)
             out_cfg->height = (int32_t)strtol(v, NULL, 10);
         } else if (ow_vfs_stricmp(k, "audio_muted") == 0) {
             out_cfg->audio_muted = (int32_t)strtol(v, NULL, 10) ? 1 : 0;
+        } else if (ow_vfs_stricmp(k, "check_on_startup") == 0 ||
+                   ow_vfs_stricmp(k, "update_check_enabled") == 0) {
+            out_cfg->update_check_enabled = (int32_t)strtol(v, NULL, 10) ? 1 : 0;
+        } else if (ow_vfs_stricmp(k, "channel") == 0 ||
+                   ow_vfs_stricmp(k, "update_channel") == 0) {
+            if (ow_vfs_stricmp(v, "prerelease") == 0 || ow_vfs_stricmp(v, "stable") == 0) {
+                as_copy_str(out_cfg->update_channel, sizeof(out_cfg->update_channel), v);
+            }
         }
     }
 
@@ -946,7 +956,11 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             "visual_mode=%d\n"
             "width=%d\n"
             "height=%d\n"
-            "audio_muted=%d\n",
+            "audio_muted=%d\n"
+            "\n"
+            "[updates]\n"
+            "check_on_startup=%d\n"
+            "channel=%s\n",
             cfg->game_dir,
             cfg->game_iso,
             cfg->overlay_dir,
@@ -957,7 +971,9 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             (int)cfg->visual_mode,
             (int)cfg->width,
             (int)cfg->height,
-            cfg->audio_muted ? 1 : 0);
+            cfg->audio_muted ? 1 : 0,
+            cfg->update_check_enabled ? 1 : 0,
+            cfg->update_channel[0] ? cfg->update_channel : "stable");
 
     if (fflush(fp) != 0 || ferror(fp)) {
         fclose(fp);

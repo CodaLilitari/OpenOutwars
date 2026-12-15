@@ -24,8 +24,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         list(REMOVE_DUPLICATES OW_STAGE2_EXTRA_LIBS)
     endif()
 
-    set(_ow_p4_defs ${OW_STAGE2_DEFS})
+    set(_ow_p4_defs
+        ${OW_STAGE2_DEFS}
+        "OW_CLIENT_VERSION=\"${OW_CLIENT_VERSION}\""
+    )
     set(_ow_p4_libs ow_phase3_core)
+
+    find_package(Threads REQUIRED)
+    list(APPEND _ow_p4_libs Threads::Threads)
 
     if(TARGET ow_renderer)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_RENDERER=1)
@@ -57,6 +63,15 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
     if(TARGET ow_net)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=1)
         list(APPEND _ow_p4_libs ow_net)
+        if(WIN32)
+            list(APPEND _ow_p4_libs winhttp)
+        elseif(NOT ANDROID)
+            find_package(CURL QUIET)
+            if(CURL_FOUND AND TARGET CURL::libcurl)
+                list(APPEND _ow_p4_defs OW_HAVE_CURL=1)
+                list(APPEND _ow_p4_libs CURL::libcurl)
+            endif()
+        endif()
     else()
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=0)
         # ow_lobby_client.c uses the URL, origin and mission-name checks in
@@ -66,6 +81,8 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             list(APPEND _ow_p4_libs winhttp ws2_32)
         endif()
     endif()
+
+    list(REMOVE_DUPLICATES _ow_p4_defs)
 
     add_library(ow_standalone_core STATIC
         src/standalone/ow_formats.c
@@ -77,6 +94,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
+        src/standalone/ow_updater.c
         src/standalone/ow_game.c
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
@@ -195,6 +213,39 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
             target_link_libraries(test_trace_replay PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_trace_replay COMMAND test_trace_replay)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")
+            add_executable(test_updater
+                tests/phase4/test_updater.c
+                src/standalone/ow_updater.c
+            )
+            target_include_directories(test_updater PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src
+            )
+            target_compile_definitions(test_updater PRIVATE
+                ${_ow_p4_defs}
+                OW_UPDATER_ENABLE_TEST_HOOKS=1
+            )
+            target_link_libraries(test_updater PRIVATE
+                ow_phase3_core
+                Threads::Threads
+                ow_warnings
+            )
+            if(TARGET ow_net)
+                if(WIN32)
+                    target_link_libraries(test_updater PRIVATE winhttp)
+                elseif(NOT ANDROID AND CURL_FOUND AND TARGET CURL::libcurl)
+                    target_link_libraries(test_updater PRIVATE CURL::libcurl)
+                endif()
+            endif()
+            if(MINGW AND OW_MINGW_STATIC_LINK_FLAGS)
+                target_link_options(test_updater PRIVATE ${OW_MINGW_STATIC_LINK_FLAGS})
+            endif()
+            add_test(NAME phase4_updater COMMAND test_updater)
+            set_tests_properties(phase4_updater PROPERTIES
+                ENVIRONMENT "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_updater"
+            )
         endif()
 
         if(OW_STAGE2_TEST_SETUP)

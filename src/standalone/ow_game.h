@@ -28,6 +28,7 @@ struct ow_shell;
 struct ow_net_session;
 struct ow_audio_bridge;
 struct ow_render_scene;
+struct ow_updater;
 
 typedef struct ow_game_config {
     const char *game_dir;          /* Read-only base Outwars data directory */
@@ -65,6 +66,11 @@ typedef struct ow_game_config {
     int32_t     detail_level;      /* 0=Low, 1=Medium, 2=High (default 2) */
     int         fog_enabled;       /* 1=obey .MIS fog_on (default), 0=force fog off */
     int         hide_hud;          /* 1=suppress 2D HUD overlay for clean 3D captures */
+
+    /* Auto-updater configuration (opt-in for interactive desktop; disabled headless/offline) */
+    int         enable_update_check; /* 1 = non-blocking background GitHub Release check */
+    int         update_channel;      /* 0 = stable, 1 = prerelease */
+    int         offline;             /* 1 = offline mode (disables update check) */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -154,6 +160,7 @@ struct ow_shell         *ow_game_shell(ow_game *game);
 struct ow_net_session   *ow_game_net_session(ow_game *game);
 struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
 struct ow_render_scene  *ow_game_render_scene(ow_game *game);
+struct ow_updater       *ow_game_updater(ow_game *game);
 
 /* Offscreen/active frame capture to PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.

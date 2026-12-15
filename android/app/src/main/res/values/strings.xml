@@ -5,4 +5,5 @@
     <string name="btn_pick_archive">ISO / ZIP</string>
     <string name="btn_toggle_touch">Touch</string>
     <string name="btn_visual_mode">Mode</string>
+    <string name="btn_check_update">Update</string>
 </resources>
