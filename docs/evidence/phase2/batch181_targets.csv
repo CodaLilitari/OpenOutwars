@@ -258,7 +258,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 00452100,dispatch_object,installed,1,0,40662,0,0,39189,0,src/hook/mission.c:5244,
 004521B4,,unresolved,1,2,0,0,2,0,0,src/hook/mission.c:1612 | src/hook/mission.c:10337,src/hook/mission.c:6666
 00452244,unit_stats_init_by_type,installed,0,0,0,0,0,0,0,src/hook/mission.c:2763,
-00452CAC,,unresolved,1,77,0,0,77,0,0,src/hook/mission.c:3498,
+00452CAC,unit_actor_create,mapped original,1,77,0,0,77,0,0,src/hook/mission.c:3498,
 00453408,live_object_release,installed,1,0,1,0,0,1,0,src/hook/mission.c:9536,
 00453450,live_unit_at,installed,1,0,548178,0,0,554251,0,src/hook/mission.c:18409 | src/hook/mission.c:18444 | src/hook/mission.c:18448 | src/hook/mission.c:18457 | src/hook/mission.c:18461 | src/hook/mission.c:18647 | src/hook/mission.c:18654 | src/hook/mission.c:18872 | src/hook/mission.c:18881 | src/hook/mission.c:18927 | src/hook/mission.c:18931 | src/hook/mission.c:18934,
 00453464,live_unit_attach_visual,installed,1,0,69,0,0,85,0,src/hook/mission.c:18641,
