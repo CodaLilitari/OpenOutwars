@@ -37,7 +37,7 @@ To compare tick by tick rather than only at the first divergence, `--trace-dump 
 
 Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutwars` (Linux GCC 15) and retail GOG 1.0 data (`outwars-gog`). Every trace below was recorded with **`original_sim=1`** (only 8 observer trampolines installed; original `outwars.exe` simulation executing unmodified).
 
-### Current Measurements (Stage 5: player collision, nav areas, end of mission)
+### Current Measurements (Stage 6: destructible structures)
 
 | Trace                  | Mission | OrigSim | Ticks | First Div Tick | Diverged Field(s) | Delta | Orig Final (res/hp/z) | SA Final (res/hp/z) |
 | ---------------------- | ------- | ------- | ----- | -------------- | ----------------- | ----- | --------------------- | ------------------- |
@@ -50,11 +50,11 @@ Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutw
 | oasis6_idle.owtr       | oasis6  | 1       | 901   | 0              | unit[0].pos       | 19.3  | r=0 hp=50 z=331       | r=0 hp=50 z=324     |
 | rag02_idle.owtr        | rag02   | 1       | 901   | 0              | unit[0].pos       | 17.3  | r=0 hp=40 z=37412     | r=0 hp=50 z=37412   |
 
-### Per-Category First-Divergence Breakdown (Current Stage 5, `-1` = matched every tick)
+### Per-Category First-Divergence Breakdown (Current Stage 6, `-1` = matched every tick)
 
 | Trace | `pos` | `hdg` | `vel` | `hp` | `armour` | `fuel` | `weap` | `gnd` | `trig` | `unit` | `res` | Max Pos Error |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `Anub01_combat_jet.owtr` | 302 | 392 | 406 | -1 | -1 | 495 | -1 | 391 | -1 | 0 | -1 | `140.0 @ 309` |
+| `Anub01_combat_jet.owtr` | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | 0 | -1 | `0.0 @ -1` |
 | `ANUB03_death.owtr` | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | 0 | -1 | `0.0 @ -1` |
 | `ANUB03_glider.owtr` | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | 0 | -1 | `0.0 @ -1` |
 | `ANUB05_idle.owtr` | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | -1 | 0 | -1 | `0.0 @ -1` |
@@ -73,17 +73,18 @@ Each stage moved one verified system from `src/hook/` into standalone (`ow_body_
 - **Stage 3 (`0x411E78` `ow_units_core`):** Ported 36-class stats (`0x452244`), formations (`0x4334B0`), LOD-9 selection (`0x412760`) with SP player wingman squads, target scoring (`0x413FE0`), abstract move/combat (`0x4124DC`/`0x4119C4`), and 3D waypoint acceptance (`0x411808`), eliminating the false `Jug01` alarm failure, `oasis6` false death, and `rag02` false `hp=0`.
 - **Stage 4 (`0x433F70` `ow_mission_core`):** Ported `0x485B98` trigger matching, `0x4843FC` 1-second mission timer (first pulse at `1.0s` = tick `31`, clamping load spikes `>50ms`), exact `0x433F70` per-tick phase order, and 3D octahedral nav-point arrival.
 - **Stage 5 (`0x42F8E0` probes, `0x485EB8` nav areas, end of mission):** The collision probes use the previous tick's integrated rotation (`obj+0xB4`, copied from `body+0x28C` by `player_sim_tick` `0x47117C` after the body tick) instead of the post-collision angles, which put Mik01's front probe 2 units short at tick `214`. The player's nav arrivals follow `trigger_player_area_tick` (`0x485EB8`): the navs of the player unit's point and point-list orders (`0x482940`), a Chebyshev box against the acceptance radius × 32, one-shot only for positive radii; the octahedral test never registered Charlie. Players keep simulating after a result is set, as the original does while the end is queued. `atan2_fixed` uses the exe's table at `0x52D7A4` (472 of 513 entries differ from rounded `atan()`; no trace change).
+- **Stage 6 (destructible structures, `0x42671C`/`0x42649C`/`0x4260E4`):** The level walk (`hierarchy_walk_named` `0x4DFCE4` over every root, as `environment_dpc_setup` `0x4209A0` runs it; `ow_dpc_walk.c`) registers the structures in the original's order: up to 55 records at `0x647920` with the radius, hit points and armour of the callback arm that met them (`0x420B00`), the record index written into each node's `+4`, and the `0xFA5` nodes in their own list (`0x6483A0`). A projectile hit finds its record by special id and that index (`0x426674`); damage takes armour off and posts the attacked, damaged and destroyed trigger events (`0x42649C`); destruction switches the node to its last child and blasts actors and other structures (`0x4260E4`, `0x425F2C`, `0x426AFC`; `ow_structures.c`). In the `Anub01` replay the player's shots destroy record 13 at tick `130` (seven hits of 3 on 20 hit points), and its blast takes record 12 with it; at tick `302` the player walks through where record 13 stood. Not ported yet: the tower fall (`blow_tower_tick` `0x426C94`, `0x427324`), the world byte `+0x23F8` that lets `0xFAF` take damage (set by `0x423768`), and the unit classes' damage methods, so a blast takes armour off units as `ow_combat_explode` does.
 
-| Trace | Stage 0 (`pos`/`hp`/`trig`/`res`, max err) | Stage 1 (`0x428980`) | Stage 2 (`0x4A9888`) | Stage 3 (`0x411E78`) | Stage 4 (`0x433F70`) | Stage 5 (`0x42F8E0`/`0x485EB8`) |
-| --- | --- | --- | --- | --- | --- | --- |
-| `Anub01_combat_jet` | `20`/`277`/`0`/`-1` (`5,766.3`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`-1`/`-1` (`140.0`) | `302`/`-1`/`0`/`-1` (`140.0`) |
-| `ANUB03_death` | `0`/`287`/`-1`/`287` (`13,543.8`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) |
-| `ANUB03_glider` | `0`/`-1`/`-1`/`-1` (`12,417.5`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) |
-| `ANUB05_idle` | `0`/`64`/`0`/`-1` (`1,433.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) |
-| `Jug01_idle` | `0`/`38`/`10`/`673` (`11.0`) | `-1`/`36`/`10`/`690` (`0.0`) | `-1`/`36`/`10`/`690` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) | `-1`/`472`/`0`/`-1` (`0.0`) |
-| `Mik01_route` | `0`/`15`/`0`/`1517` (`53,457.1`) | `214`/`260`/`0`/`1517` (`13,148.8`) | `214`/`260`/`0`/`1517` (`13,148.8`) | `214`/`260`/`0`/`1517` (`13,129.8`) | `214`/`260`/`23`/`1517` (`13,148.8`) | `-1`/`1352`/`0`/`-1` (`0.0`) |
-| `oasis6_idle` | `0`/`207`/`0`/`-1` (`32.0`) | `1`/`169`/`0`/`862` (`30.6`) | `1`/`169`/`0`/`817` (`63.3`) | `1`/`-1`/`0`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `1`/`-1`/`0`/`-1` (`27.1`) |
-| `rag02_idle` | `0`/`42`/`0`/`-1` (`54.8`) | `44`/`43`/`0`/`830` (`57.3`) | `44`/`43`/`0`/`697` (`55.0`) | `-1`/`70`/`0`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `-1`/`70`/`0`/`-1` (`0.0`) |
+| Trace | Stage 0 (`pos`/`hp`/`trig`/`res`, max err) | Stage 1 (`0x428980`) | Stage 2 (`0x4A9888`) | Stage 3 (`0x411E78`) | Stage 4 (`0x433F70`) | Stage 5 (`0x42F8E0`/`0x485EB8`) | Stage 6 (structures) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Anub01_combat_jet` | `20`/`277`/`0`/`-1` (`5,766.3`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`0`/`-1` (`140.0`) | `302`/`-1`/`-1`/`-1` (`140.0`) | `302`/`-1`/`-1`/`-1` (`140.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) |
+| `ANUB03_death` | `0`/`287`/`-1`/`287` (`13,543.8`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) |
+| `ANUB03_glider` | `0`/`-1`/`-1`/`-1` (`12,417.5`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) |
+| `ANUB05_idle` | `0`/`64`/`0`/`-1` (`1,433.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`0`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) |
+| `Jug01_idle` | `0`/`38`/`10`/`673` (`11.0`) | `-1`/`36`/`10`/`690` (`0.0`) | `-1`/`36`/`10`/`690` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) | `-1`/`472`/`10`/`-1` (`0.0`) |
+| `Mik01_route` | `0`/`15`/`0`/`1517` (`53,457.1`) | `214`/`260`/`0`/`1517` (`13,148.8`) | `214`/`260`/`0`/`1517` (`13,148.8`) | `214`/`260`/`0`/`1517` (`13,129.8`) | `214`/`260`/`23`/`1517` (`13,148.8`) | `-1`/`1352`/`23`/`-1` (`0.0`) | `-1`/`1352`/`23`/`-1` (`0.0`) |
+| `oasis6_idle` | `0`/`207`/`0`/`-1` (`32.0`) | `1`/`169`/`0`/`862` (`30.6`) | `1`/`169`/`0`/`817` (`63.3`) | `1`/`-1`/`0`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) |
+| `rag02_idle` | `0`/`42`/`0`/`-1` (`54.8`) | `44`/`43`/`0`/`830` (`57.3`) | `44`/`43`/`0`/`697` (`55.0`) | `-1`/`70`/`0`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) |
 
 ### Key Findings & Remaining Divergences
 
@@ -93,12 +94,12 @@ Each stage moved one verified system from `src/hook/` into standalone (`ow_body_
    - **`rag02` (30s idle):** Both stay alive and running (`result=0`, `pos/vel/trig/res=-1`, `max_pos_err=0.0`). Standalone eliminates the false `hp=0`; remaining HP gap (`orig hp=40` vs `sa hp=50`, first div tick `70`) reflects AI fire timing against the player.
    - **`ANUB05` (30s idle):** All 10 non-unit categories (`pos`, `hdg`, `vel`, `hp`, `armour`, `fuel`, `weap`, `gnd`, `trig`, `res`) match across all `900` ticks (`z: -864 -> -7278`, `hp: 50 -> 42`, `max_pos_err=0.0`).
 2. **`Mik01_route` now matches the original's player on all `1,877` ticks** (position, heading, velocity, ground contact and result; `max_pos_err=0.0`) and ends in a win (`r=4`) on the same tick, `1517`. It still differs in health from tick `1352`, where the original takes a shot the standalone does not (enemy fire), and in trigger `24` (see below).
-3. **Remaining open divergences (not yet parity), all traced to original code nobody has mapped yet:**
+3. **`Anub01_combat_jet` now matches the original's player on all `560` ticks** (every category but `unit`; `max_pos_err=0.0`). Up to Stage 5 the standalone's front probe hit a structure (special id `4001`, `0xFA1`) at tick `302` where the original's player walked on. With Stage 6 the replay destroys that structure at tick `130` and the player walks through as in the original; the trace does not record structure state, so the tick of destruction is the port's, not a measurement of the original.
+4. **Remaining open divergences (not yet parity), all traced to original code nobody has mapped yet:**
    - **Units (`unit` at tick `0` in all eight).** Squads that are not materialized move by `0x411E78`'s abstract movement and match: Mik01's unit `4` matches exactly until it materializes at tick `95`. A materialized squad's position is its lead member's actor position (`mission.c:18887`), and members move by their class's tick through vtable `+0x28` (vtable at live object `+0x3C`, set by the factory at `0x452CAC`). The factory installs 20 vtables with 14 distinct tick functions, none mapped; together they reach 56 unmapped functions (about 25 KB of code). The standalone has no member actors and moves a materialized squad at a constant speed instead (Mik01's unit `4`: `26` units a tick at once, where the original accelerates from rest). At tick `0` the original's materialized squads sit exactly on their placement coordinates.
-   - **Unit triggers (`trig`).** Timer triggers match. The mismatches are unit events: "unit is threatened" (`Jug01` triggers `0` and `4` from tick `10`, `Mik01` trigger `24` from tick `23`) and "unit receives damage" (`Mik01` triggers `11` and `13`). The original posts them from unmapped unit and damage code (the callers of `trigger_event_fire` `0x485E2C` at `0x423768`, `0x4260E4`, `0x42649C`, `0x433160`, `0x4478FC`, `0x448740`, `0x453EA0` and `0x4767F4`); the standalone never posts "is threatened".
+   - **Unit triggers (`trig`).** Timer triggers match. The mismatches are unit events: "unit is threatened" (`Jug01` triggers `0` and `4` from tick `10`, `Mik01` trigger `24` from tick `23`) and "unit receives damage" (`Mik01` triggers `11` and `13`). The original posts them from unmapped unit and damage code (the callers of `trigger_event_fire` `0x485E2C` at `0x423768`, `0x433160`, `0x4478FC`, `0x448740`, `0x453EA0` and `0x4767F4`; the structure callers `0x4260E4` and `0x42649C` are ported); the standalone never posts "is threatened".
    - **Health (`Jug01` `472`, `rag02` `70`, `Mik01` `1352`).** Enemy fire, from the same unit code.
    - **`oasis6_idle` (`pos` at tick `1`).** With no input the original pushes the player `(-17, +16)` and then `(-2, +2)`; the standalone's probes touch only the floor. The mission has no objects, and the nearest thing is the player's own squad (unit `0`, two units away). `hierarchy_collide` (`0x4E82E4`) also walks movers, so the likely cause is the wingmen's actors; this is not confirmed.
-   - **`Anub01_combat_jet` (`pos` at tick `302`).** The standalone's front probe hits a structure piece with special id `4001` (`0xFA1`, a destructible: ids `0xFA0`–`0x1193`), pushing the player back, while the original walks on; the player is firing at it. Projectile damage to structures (`0x426674`) and splash damage (`0x42649C`) are unmapped. The standalone only posts the "damaged" trigger event for projectile hits and gives splash targets invented hit points (`200`/`100`/`80`).
 
 ## 3. OWTR v1 Format Specification
 

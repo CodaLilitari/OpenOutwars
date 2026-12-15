@@ -64,8 +64,11 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   `ow_body_core.c`, `ow_proj_core.c`), and it is measured against the original:
   `python3 tools/replay_traces.py` replays eight traces recorded from the
   unmodified game and prints the first tick at which each differs
-  ([traces.md](traces.md)). On `ANUB03_death`, `ANUB03_glider` and
-  `ANUB05_idle` the player's state matches the original on every tick. No
+  ([traces.md](traces.md)). On `Anub01_combat_jet`, `ANUB03_death`,
+  `ANUB03_glider` and `ANUB05_idle` the player's state matches the original
+  on every tick; `Anub01_combat_jet` needed the destructible structures
+  (`ow_dpc_walk.c`, `ow_structures.c`: the level walk's registrations,
+  projectile and splash damage, destruction and blasts). No
   mission drops the player out of the level in the 900-frame idle sweep
   (`tools/idle_sweep.py --check`). In the classic modes it draws the game's own
   HUD art and `.SPT` menus and reads mission text from the player's `owres.dll`
@@ -100,11 +103,12 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     receives damage" trigger events come from that code too.
   - `Mik01_route`: the player now matches on all 1,877 ticks and wins on the
     original's tick; health differs from tick 1352 (enemy fire).
-  - `Anub01_combat_jet`: position differs from tick 302, where a destructible
-    structure the player is shooting is still standing (structure damage
-    `0x426674`/`0x42649C` is unmapped). `oasis6_idle`: a sideways push at
-    tick 1, probably the wingmen's actors. `Jug01_idle` and `rag02_idle`:
-    health differs from ticks 472 and 70.
+  - `oasis6_idle`: a sideways push at tick 1, probably the wingmen's actors.
+    `Jug01_idle` and `rag02_idle`: health differs from ticks 472 and 70.
+  - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
+    `0xFAF` (`0x423768`) are not ported, and a blast damages units by the
+    standalone's own armour rule until the unit classes are ported
+    ([traces.md](traces.md), Stage 6).
   - `ow_units_core.c` takes unit speeds measured from the traces, not ported
     from the original's unit movement, and `ow_mission_core.c` covers only the
     tick order, the mission clock and trigger matching. Treat both as partial.
