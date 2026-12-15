@@ -92,6 +92,31 @@ static void test_parser_valid_and_invalid(void)
     CHECK(tf.has_footer == 1 && tf.footer_ticks == 2u && tf.footer_result == 4, "footer parsed");
     ow_trace_file_free(&tf);
 
+    /* Optional fourth section: the game's rand() state as the tick began */
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | r=0x1234abcd\n"
+                         "T 1 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) == 0,
+          "parse a frame with the rand state section");
+    CHECK(tf.frames[0].has_rng == 1 && tf.frames[0].rng_state == 0x1234ABCDu,
+          "tick 0 rand state parsed");
+    CHECK(tf.frames[1].has_rng == 0, "a frame without the section has no rand state");
+    {
+        char line[512];
+        CHECK(ow_trace_format_frame(line, sizeof(line), &tf.frames[0]) > 0u &&
+              strstr(line, " | - | - | r=0x1234abcd\n") != NULL,
+              "format_frame writes the rand state section");
+    }
+    ow_trace_file_free(&tf);
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | x=0x1\n", &tf) != 0,
+          "reject an unknown fourth section");
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | r=\n", &tf) != 0,
+          "reject a rand state section without a value");
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | r=0x1 | r=0x2\n", &tf) != 0,
+          "reject a fifth section");
+
     /* Invalid schema version */
     CHECK(ow_trace_parse("OWTR 99 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\nT 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) != 0,
           "reject unsupported version");
@@ -103,6 +128,33 @@ static void test_parser_valid_and_invalid(void)
     /* Missing ticks */
     CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n", &tf) != 0,
           "reject trace with zero frames");
+}
+
+/* The sim draws from the game's rand() (0x4C65D9), the C standard's sample
+ * LCG: seed 1 gives 16838, 5758, 10113, 17515, 31051. */
+static void test_game_rand_sequence(void)
+{
+    static const uint32_t from1[5] = { 16838u, 5758u, 10113u, 17515u, 31051u };
+    static ow_sim sim; /* 270 KB: kept off the stack */
+    uint32_t i;
+    int same = 1;
+
+    memset(&sim, 0, sizeof(sim));
+    sim.rng_state = 1u;
+    for (i = 0u; i < 5u; i++) {
+        if (ow_sim_next_rand(&sim) != from1[i]) same = 0;
+    }
+    CHECK(same, "seed 1 gives the C standard's sample sequence");
+
+    sim.rng_state = 0u;
+    CHECK(ow_sim_next_rand(&sim) == 0u && sim.rng_state == 0x3039u, "seed 0: first draw 0, state 0x3039");
+    CHECK(ow_sim_next_rand(&sim) == 21468u && sim.rng_state == 0xD3DC167Eu, "seed 0: second draw 21468");
+
+    sim.rng_state = 0xFFFFFFFFu;
+    for (i = 0u; i < 1000u; i++) {
+        if (ow_sim_next_rand(&sim) > 0x7FFFu) same = 0;
+    }
+    CHECK(same, "draws stay within 15 bits");
 }
 
 static void test_compare_frames_exact_and_tolerance(void)
@@ -160,6 +212,7 @@ static void test_self_replay_and_injected_divergence(void)
     ow_trace_diff_report rep;
     uint32_t t;
     uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
+    uint32_t rec_rng[20];
     char jbuf[4096];
 
     build_synthetic_mission(&mis);
@@ -185,6 +238,7 @@ static void test_self_replay_and_injected_divergence(void)
         in.actions = (t >= 3u && t < 15u) ? OW_SIM_ACT_FORWARD : 0u;
         memcpy(prev_trigs, sim_rec.trigger_fire_count, sizeof(prev_trigs));
         ow_sim_set_input(&sim_rec, &in);
+        rec_rng[t] = sim_rec.rng_state;
         ow_sim_step(&sim_rec, 33u);
         ow_trace_capture_sim_frame(&sim_rec, t, 2, 33000u, in.actions, 0, 0,
                                    prev_trigs, &tf.frames[t]);
@@ -226,6 +280,37 @@ static void test_self_replay_and_injected_divergence(void)
         ow_sim_reset(&sim_rep, 77u);
         CHECK(ow_trace_replay_diff(&sim_rep, &tf, &dopts, &rep) != 0, "unwritable dump path fails the replay");
     }
+    /* 1c. A trace that records the rand state resets the standalone's to it
+     *     at the start of every tick: a replay that starts from the wrong
+     *     state still dumps the recorded states, and the frames still match. */
+    {
+        static const char dump_path[] = "test_trace_replay_rng.owtr";
+        ow_trace_file dumped;
+        ow_trace_diff_opts dopts;
+        uint32_t k;
+        int same = 1;
+        for (k = 0u; k < tf.frame_count; k++) {
+            tf.frames[k].has_rng   = 1;
+            tf.frames[k].rng_state = rec_rng[k];
+        }
+        ow_trace_diff_opts_defaults(&dopts);
+        dopts.dump_path = dump_path;
+        ow_sim_reset(&sim_rep, 77u);
+        sim_rep.rng_state = 0xDEADBEEFu;
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &dopts, &rep) == 0 && rep.matched == 1,
+              "replay with recorded rand states matched");
+        CHECK(ow_trace_load_file(dump_path, &dumped) == 0 && dumped.frame_count == tf.frame_count,
+              "rand-state dump parses");
+        for (k = 0u; k < dumped.frame_count && k < tf.frame_count; k++) {
+            if (!dumped.frames[k].has_rng || dumped.frames[k].rng_state != rec_rng[k]) same = 0;
+        }
+        CHECK(same, "each tick starts from the recorded rand state");
+        ow_trace_file_free(&dumped);
+        (void)remove(dump_path);
+        for (k = 0u; k < tf.frame_count; k++) {
+            tf.frames[k].has_rng = 0;
+        }
+    }
     {
         char line[64];
         ow_trace_frame big;
@@ -264,6 +349,7 @@ static void test_self_replay_and_injected_divergence(void)
 int main(void)
 {
     test_parser_valid_and_invalid();
+    test_game_rand_sequence();
     test_compare_frames_exact_and_tolerance();
     test_self_replay_and_injected_divergence();
     printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);

@@ -159,7 +159,7 @@ In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch 
 
 A squad in the mission (`0xE8`-byte records at `0x530014`) is simulated by `0x411E78` as one point until it materializes; then each member is a live actor in the table at `0x71B878` (count `0x71BC60`, at most 250), and the squad's position is its first live member's (`ow_units_update_tick` in `src/hook/mission.c`, which also recounts the live members into byte `+0x3B`). `unit_actor_create` (`0x452CAC`) makes the actors: EAX unit type, EDX the side (passed to `0x482550`), EBX the squad index (`+0x14C`), ECX a position (`+0x24`), and a stack pointer to three angles (`+0x30`). A compare tree on the type picks the class block, which allocates the object, runs a constructor and stores the vtable at `+0x3C`; the common tail sets the type (`+0x14A`), calls vtable `+0x10`, and fills hit points and armour with `unit_stats_init_by_type` (`0x452244`).
 
-`python3 tools/unit_class_map.py <outwars.exe> --markdown` prints the classes. Labels are the standalone's (`src/standalone/ow_units_core.c`):
+`python3 tools/unit_class_map.py <outwars.exe> --markdown` prints the classes; the Label column is added here from the standalone's type table (`src/standalone/ow_units_core.c`):
 
 | Type | Label | Size | Constructor | Vtable | Tick `+0x28` | Move `+0x20` | Act `+0x24` | Damage `+0x08` |
 | --- | --- | ---: | --- | --- | --- | --- | --- | --- |

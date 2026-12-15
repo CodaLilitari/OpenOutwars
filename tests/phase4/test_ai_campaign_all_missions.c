@@ -605,7 +605,17 @@ static void test_lod9_target_scoring_and_13_orders(void)
         {
             int32_t hp_enemy_before  = sim->units[14].hp;
             int32_t hp_friend_before = sim->units[f_uid].hp;
-            for (f = 0; f < 300; f++) ow_sim_step(sim, 33u);
+            /* Each roll lands a hit with 1/8 per member and the next roll waits
+             * 180..435 ticks, so the first damage depends on the seed; with
+             * the game's generator and seed 77 it comes at frame 463. Step
+             * until it lands, within 1200 frames (about six rolls a side). */
+            for (f = 0; f < 1200; f++) {
+                ow_sim_step(sim, 33u);
+                if (sim->units[14].hp < hp_enemy_before ||
+                    sim->units[f_uid].hp < hp_friend_before) {
+                    break;
+                }
+            }
             OW_ASSERT_EQ_INT(sim->units[14].lod_materialized, 0);
             OW_ASSERT_EQ_INT(sim->units[f_uid].lod_materialized, 0);
             OW_ASSERT(sim->units[14].hp < hp_enemy_before || sim->units[f_uid].hp < hp_friend_before);

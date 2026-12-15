@@ -97,10 +97,16 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 - **The standalone engine still differs from the original**
   ([traces.md](traces.md), `python3 tools/replay_traces.py`):
   - In all eight traces the other units' positions differ from the first tick:
-    materialized squads move by their members' class ticks (20 vtables, 14
-    tick functions, about 25 KB of unmapped code; [traces.md](traces.md)),
-    which the standalone does not have. The "unit is threatened" and "unit
-    receives damage" trigger events come from that code too.
+    materialized squads move by their members' class ticks (26 vtables, 21
+    tick functions; 394 functions, about 107 KB, not reimplemented;
+    [Unit actors](reverse-engineering.md#unit-actors)), which the standalone
+    does not have. The "unit is threatened" and "unit receives damage" trigger
+    events come from that code too.
+  - The actors draw from the game's `rand()`, which the original seeds from its
+    clock. The recorder now writes the generator's state on every tick line and
+    the standalone uses the same generator, resynced per tick in replays
+    ([traces.md](traces.md), section 3). The eight traces predate this and need
+    recording again with a DLL built from this change.
   - `Mik01_route`: the player now matches on all 1,877 ticks and wins on the
     original's tick; health differs from tick 1352 (enemy fire).
   - `oasis6_idle`: a sideways push at tick 1, probably the wingmen's actors.
