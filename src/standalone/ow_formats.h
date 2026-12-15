@@ -54,6 +54,11 @@ extern "C" {
 
 #define OW_SPT_MAX_CONTROLS       120u
 #define OW_SPT_MAX_IMAGES         64u
+#define OW_SPT_MAX_HOTSPOT_PTS    8u
+#define OW_DPC_HUD_PANEL_COUNT    8u
+#define OW_DPC_HUD_WEAPON_COUNT   42u
+#define OW_DPC_HUD_DAMAGE_COUNT   5u
+#define OW_SPT_MAX_IMAGES         64u
 
 /* ---------------------------------------------------------------------------
  * .MML Mission List
@@ -297,6 +302,26 @@ typedef struct ow_dpc_batch {
     uint32_t       wrap_uv;
 } ow_dpc_batch;
 
+#define OW_DPC_MAX_VOLUME_ROOTS 8u
+typedef struct ow_dpc_hud_sprite {
+    uint8_t  u0;
+    uint8_t  v0;
+    uint8_t  du;
+    uint8_t  dv;
+    uint16_t tex_word;
+    int16_t  tex_slot; /* low 9 bits of tex_word (& 0x1FFu), or -1 if invalid */
+    uint8_t  valid;
+} ow_dpc_hud_sprite;
+
+typedef struct ow_dpc_hud_art {
+    int               has_panels;
+    ow_dpc_hud_sprite panels[OW_DPC_HUD_PANEL_COUNT];   /* special 6000 (0x1770) */
+    int               has_weapons;
+    ow_dpc_hud_sprite weapons[OW_DPC_HUD_WEAPON_COUNT]; /* special 6010 (0x177A) */
+    int               has_damage;
+    ow_dpc_hud_sprite damage[OW_DPC_HUD_DAMAGE_COUNT];  /* special 6020 (0x1784) */
+} ow_dpc_hud_art;
+
 typedef struct ow_dpc_scene {
     uint32_t           timestamp;
     uint32_t           root_shift;
@@ -308,6 +333,15 @@ typedef struct ow_dpc_scene {
     float              bounds_max[3];
     int                has_bounds;
 
+    /* Raw DPC image preserved for 64-bit offset-based hierarchy_collide (0x4E82E4),
+     * hierarchy_raycast (0x4C8FD0), and world_point_query (0x4E32A0). */
+    uint8_t           *raw_data;
+    size_t             raw_size;
+    uint32_t           raw_base;
+    uint32_t           root_offset;
+    uint32_t           volume_root_count;
+    uint32_t           volume_roots[OW_DPC_MAX_VOLUME_ROOTS];
+
     uint32_t           heightfield_count;
     ow_dpc_heightfield heightfields[OW_DPC_MAX_HEIGHTFIELDS];
 
@@ -316,6 +350,8 @@ typedef struct ow_dpc_scene {
 
     uint32_t           volume_count;
     ow_dpc_volume      volumes[OW_DPC_MAX_VOLUMES];
+
+    ow_dpc_hud_art     hud_art;
 
     ow_dpc_batch       untextured;
     ow_dpc_batch       textured[OW_RENDERER_MAX_TEXTURES];
@@ -341,6 +377,7 @@ int  ow_dpc_parse(const uint8_t *data, size_t size,
 int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
                      const ow_tpc_bank *tpc, ow_dpc_scene *out);
 void ow_dpc_free(ow_dpc_scene *scene);
+void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t state);
 
 /* Exact Phase 2 heightfield_point_test (0x50EE30) on a single extracted heightfield. */
 int  ow_dpc_heightfield_point_test(const ow_dpc_heightfield *hf,
@@ -401,29 +438,74 @@ void ow_mc_sample(const ow_mc_motion *m, float frame_f, int loop, ow_mc_frame *o
 void ow_mc_free(ow_mc_motion *m);
 
 /* ---------------------------------------------------------------------------
- * .SPT Front-End Shell Script & Mission Briefing Loader
+ * .SPT Front-End Shell Script, .PCX Image & Mission Briefing Loader
  * --------------------------------------------------------------------------- */
 typedef struct ow_spt_control {
-    int32_t id;
-    char    kind[24];
-    int32_t x, y, w, h;
-    char    text[128];
-    int32_t disabled;
-    int32_t invisible;
+    int32_t  id;
+    char     kind[24];
+    int32_t  x, y, w, h;
+    char     text[128];
+    int32_t  disabled;
+    int32_t  invisible;
+    int32_t  transparent;
+
+    /* Retail .SPT layout, sprite state, hotspot, and focus-graph metadata */
+    int32_t  has_hotspot_rect;
+    int32_t  hx, hy, hw, hh;
+    uint32_t hotspot_poly_count;
+    int32_t  hpoly_x[OW_SPT_MAX_HOTSPOT_PTS];
+    int32_t  hpoly_y[OW_SPT_MAX_HOTSPOT_PTS];
+
+    int32_t  pic_idx[4];      /* normal, disabled, pressed, highlighted (#n or -1) */
+    char     pic_file[128];   /* optional literal PCX path on PICTURE "..." */
+    int32_t  sel_pic_idx[4];  /* TOGGLE SELECTED #n, ... */
+    int32_t  focus_pic_idx;   /* FOCUS_PICTURE #n x y (-1 if absent) */
+    int32_t  focus_x;
+    int32_t  focus_y;
+
+    int32_t  nav_above;
+    int32_t  nav_below;
+    int32_t  nav_left;
+    int32_t  nav_right;
+    int32_t  nav_next;
+    int32_t  nav_prev;
+
+    int32_t  group_id;
+    uint8_t  text_rgb[3];
+    int      has_text_rgb;
+    char     text_file[128];
+
+    char     anim_prefix[128];
+    int32_t  anim_frames;
+    int32_t  anim_fps;
 } ow_spt_control;
 
 typedef struct ow_spt_screen {
     char           db_path[128];
     char           background[128];
     uint32_t       controls_mask;
+    uint32_t       image_count;
+    char           image_files[OW_SPT_MAX_IMAGES][128];
     uint32_t       control_count;
     ow_spt_control controls[OW_SPT_MAX_CONTROLS];
 } ow_spt_screen;
 
-int ow_spt_parse(const char *text, size_t len, ow_spt_screen *out);
-int ow_spt_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_spt_screen *out);
-int ow_briefing_load_vfs(const ow_vfs *vfs, const char *mission_name,
-                         char *out_buf, size_t out_cap);
+typedef struct ow_pcx_image {
+    int32_t  width;
+    int32_t  height;
+    uint8_t *rgb24; /* width * height * 3 bytes (R, G, B) */
+} ow_pcx_image;
+
+int  ow_spt_parse(const char *text, size_t len, ow_spt_screen *out);
+int  ow_spt_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_spt_screen *out);
+int  ow_spt_control_hit_test(const ow_spt_control *ctrl, int32_t x, int32_t y);
+int  ow_briefing_load_vfs(const ow_vfs *vfs, const char *mission_name,
+                          char *out_buf, size_t out_cap);
+
+int  ow_pcx_decode(const uint8_t *data, size_t size, ow_pcx_image *out);
+void ow_pcx_free(ow_pcx_image *img);
+int  ow_pcx_load_shell(const ow_vfs *vfs, const ow_ff_vfs_archive *screen_ff,
+                       const char *spt_path, ow_pcx_image *out);
 
 /* ---------------------------------------------------------------------------
  * Unit & Motion Archive Catalog (units.ff + motion.ff)

@@ -248,7 +248,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
     if (save == NULL) return;
     memset(save, 0, sizeof(*save));
     cmp_copy_cstr(save->profile_name, sizeof(save->profile_name),
-                  (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Vespera");
+                  (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Pilot");
     save->current_mission = 0u;
     save->unlocked_tech   = 0u;
     save->suit_class      = 1; /* PA-9 Scout */
@@ -262,7 +262,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
 static void cmp_clamp_save(ow_campaign_save *s)
 {
     if (s->profile_name[0] == '\0') {
-        cmp_copy_cstr(s->profile_name, sizeof(s->profile_name), "Vespera");
+        cmp_copy_cstr(s->profile_name, sizeof(s->profile_name), "Pilot");
     }
     if (s->current_mission >= OW_CMP_MAX_MISSIONS) {
         s->current_mission = OW_CMP_MAX_MISSIONS - 1u;
@@ -319,7 +319,7 @@ int ow_campaign_default_save_path(const char *profile_name, char *out_path, size
 {
     char slug[64];
     size_t si = 0u;
-    const char *src = (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "vespera";
+    const char *src = (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "pilot";
     int n;
 
     if (out_path == NULL || out_cap < 16u) {
@@ -337,7 +337,7 @@ int ow_campaign_default_save_path(const char *profile_name, char *out_path, size
     }
     slug[si] = '\0';
     if (slug[0] == '\0') {
-        cmp_copy_cstr(slug, sizeof(slug), "vespera");
+        cmp_copy_cstr(slug, sizeof(slug), "pilot");
     }
 
 #if defined(__EMSCRIPTEN__)
@@ -1004,7 +1004,7 @@ int ow_campaign_save_load(const char *path, ow_campaign_save *out_save)
     int rc;
 
     if (out_save != NULL) {
-        ow_campaign_save_defaults(out_save, "Vespera");
+        ow_campaign_save_defaults(out_save, "Pilot");
     }
     if (path == NULL || path[0] == '\0' || out_save == NULL) {
         return -1;
@@ -1059,7 +1059,7 @@ int ow_campaign_save_load(const char *path, ow_campaign_save *out_save)
 
     free(buf);
     if (rc != 0) {
-        ow_campaign_save_defaults(out_save, "Vespera");
+        ow_campaign_save_defaults(out_save, "Pilot");
         return -1;
     }
     cmp_clamp_save(out_save);

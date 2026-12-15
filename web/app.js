@@ -377,7 +377,7 @@
   elNetConnect.addEventListener('click', () => {
     if (!engineReady) return;
     const url = elSignalUrl.value.trim();
-    const callsign = elCallsign.value.trim() || 'Vespera';
+    const callsign = elCallsign.value.trim() || 'Pilot';
     const password = elPassword.value;
     if (!url) {
       elNetStatus.textContent = 'Enter a signaling URL (e.g. http://127.0.0.1:27916).';

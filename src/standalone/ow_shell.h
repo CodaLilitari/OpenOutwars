@@ -19,6 +19,7 @@
 #include "renderer/ow_renderer.h"
 #include "standalone/ow_campaign.h"
 #include "standalone/ow_sim.h"
+#include "vfs/ow_pe_rsrc.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -77,6 +78,16 @@ typedef struct ow_shell_chat_line {
 typedef struct ow_shell ow_shell;
 typedef struct ow_hud   ow_hud;
 
+/* HUD layout style:
+ *   AUTO     - Classic visual modes draw the original Outwars HUD; Enhanced draws modern HUD.
+ *   CLASSIC  - Always draw the original Outwars HUD (DPC 6000/6010/6020 sprites & layout).
+ *   ENHANCED - Always draw the modern tactical HUD overlay. */
+typedef enum ow_hud_style {
+    OW_HUD_STYLE_AUTO     = 0,
+    OW_HUD_STYLE_CLASSIC  = 1,
+    OW_HUD_STYLE_ENHANCED = 2
+} ow_hud_style;
+
 /* ---------------------------------------------------------------------------
  * Front-End Shell Lifecycle & Event Dispatch (src/standalone/ow_shell.c)
  * --------------------------------------------------------------------------- */
@@ -120,8 +131,15 @@ int             ow_shell_serialize_state_json(const ow_shell *shell,
 int  ow_hud_init(ow_hud **out_hud, const ow_vfs *vfs);
 void ow_hud_shutdown(ow_hud *hud);
 
-/* Render full Stage 2 tactical HUD (radar/minimap, 6 weapon slots, fuel/glider,
- * HP/armor, target lock brackets, objectives, chat overlay).
+/* Configure HUD style (auto / classic / enhanced), active visual mode, and
+ * optional non-owning owres.dll string table for runtime weapon/status labels. */
+void ow_hud_set_style(ow_hud *hud, int32_t hud_style);
+int32_t ow_hud_get_style(const ow_hud *hud);
+void ow_hud_set_visual_mode(ow_hud *hud, int32_t visual_mode);
+int32_t ow_hud_effective_style(const ow_hud *hud);
+void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl);
+
+/* Render active HUD (Classic original Outwars HUD or Enhanced tactical HUD).
  * Returns 1 if Stage 2 rendered the HUD, 0 if stub (triggers Phase 4 fallback HUD). */
 int  ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                    ow_renderer *ren, int fb_w, int fb_h);

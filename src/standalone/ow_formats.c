@@ -885,6 +885,7 @@ void ow_dpc_free(ow_dpc_scene *scene)
     if (scene == NULL) {
         return;
     }
+    free(scene->raw_data);
     for (i = 0u; i < scene->heightfield_count; i++) {
         free(scene->heightfields[i].cells);
     }
@@ -893,6 +894,23 @@ void ow_dpc_free(ow_dpc_scene *scene)
         dpc_batch_free(&scene->textured[i]);
     }
     memset(scene, 0, sizeof(*scene));
+}
+
+void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t state)
+{
+    ow_dpc_switch *sw;
+    if (scene == NULL || switch_idx >= scene->switch_count) {
+        return;
+    }
+    sw = &scene->switches[switch_idx];
+    if (sw->child_count > 0u && state >= sw->child_count) {
+        return;
+    }
+    sw->state = state;
+    if (scene->raw_data != NULL && (size_t)sw->node_offset + 8u <= scene->raw_size &&
+        scene->raw_data[sw->node_offset] == 9u) {
+        scene->raw_data[sw->node_offset + 7u] = state;
+    }
 }
 
 static int dpc_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
@@ -1103,6 +1121,80 @@ static void dpc_emit_mesh(const uint8_t *data, size_t size, uint32_t base,
     }
 }
 
+static void dpc_extract_hud_sprites(const uint8_t *data, size_t size,
+                                    uint32_t base, uint32_t group_off,
+                                    const ow_tpc_bank *tpc,
+                                    ow_dpc_hud_sprite *dst, uint32_t max_cnt,
+                                    int *out_has)
+{
+    uint32_t mesh_off = 0u;
+    uint32_t p_off = 0u;
+    uint32_t p_cnt, i;
+    uint32_t p;
+    uint32_t extracted = 0u;
+
+    if ((size_t)group_off + 0x1Cu > size || data[group_off + 0x14u] == 0u) {
+        return;
+    }
+    if (dpc_at(rd_le32(data + group_off + 0x18u), base, size, &mesh_off) != 0) {
+        return;
+    }
+    if ((size_t)mesh_off + 0x14u > size || data[mesh_off] != 0u) {
+        return;
+    }
+    if (dpc_at(rd_le32(data + mesh_off + 0x0Cu), base, size, &p_off) != 0) {
+        return;
+    }
+    p_cnt = rd_le32(data + mesh_off + 0x10u);
+    if (p_cnt > max_cnt) {
+        p_cnt = max_cnt;
+    }
+
+    p = p_off;
+    for (i = 0u; i < p_cnt; i++) {
+        uint8_t poly_type;
+        uint8_t len_words;
+        uint32_t nv;
+        uint64_t uv_off;
+        size_t need;
+        uint16_t tword;
+        int16_t slot;
+
+        if ((size_t)p + 0x18u > size) {
+            break;
+        }
+        poly_type = data[p] & 0x7Fu;
+        len_words = data[p + 2u];
+        if (len_words < 6u || (size_t)p + (size_t)len_words * 4u > size) {
+            break;
+        }
+        /* Match outwars.exe 0x4D3914: ((rd32(p+0x10) << 1) >> 29) == (data[p+0x13] >> 4) & 7 */
+        nv     = (uint32_t)((data[p + 0x13u] >> 4u) & 7u);
+        uv_off = (uint64_t)p + 0x18u + (uint64_t)nv * 4u;
+        need   = (poly_type == 3u) ? 14u : 18u;
+        if (uv_off + need <= (uint64_t)size) {
+            const uint8_t *uv = data + (size_t)uv_off;
+            tword = (poly_type == 3u) ? rd_le16(uv + 12u) : rd_le16(uv + 16u);
+            slot  = (int16_t)(tword & 0x1FFu);
+            dst[i].u0       = uv[0];
+            dst[i].v0       = uv[2];
+            dst[i].du       = (uint8_t)(uv[8] - uv[12]);
+            dst[i].dv       = (uint8_t)(uv[10] - uv[6]);
+            dst[i].tex_word = tword;
+            dst[i].tex_slot = (tpc == NULL || (uint32_t)slot < tpc->count) ? slot : (int16_t)-1;
+            dst[i].valid    = (dst[i].tex_slot >= 0) ? 1u : 0u;
+            if (dst[i].valid) {
+                extracted++;
+            }
+        }
+        p += (uint32_t)len_words * 4u;
+    }
+
+    if (extracted > 0u && out_has != NULL) {
+        *out_has = 1;
+    }
+}
+
 typedef struct dpc_walk_frame {
     uint32_t offset;
     float    rot[3][3];
@@ -1111,6 +1203,96 @@ typedef struct dpc_walk_frame {
     int32_t  shift;
     int32_t  parent_tx[3]; /* integer translation accumulator in current shift units */
 } dpc_walk_frame;
+
+/* Locate the primary terrain collision root (first special_id == 1, 0x420BE0)
+ * and all trigger/hazard volume roots (special_id == 6, 0x420C04) across all
+ * DPC header roots without render-culling (matching ow_environment_dpc_setup). */
+static void dpc_find_collision_roots(const uint8_t *data, size_t size,
+                                     uint32_t base, uint32_t roots_off,
+                                     uint32_t root_cnt, ow_dpc_scene *out)
+{
+    uint32_t stack[512];
+    size_t sp = 0u;
+    uint32_t iters = 0u;
+    uint32_t i;
+    int found_terrain = 0;
+
+    for (i = 0u; i < root_cnt; i++) {
+        uint32_t ridx = root_cnt - 1u - i;
+        uint32_t roff = 0u;
+        if (dpc_at(rd_le32(data + roots_off + 4u + ridx * 4u), base, size, &roff) == 0) {
+            if (ridx == 0u) {
+                out->root_offset = roff;
+            }
+            if (sp < 512u) {
+                stack[sp++] = roff;
+            }
+        }
+    }
+
+    while (sp > 0u && iters < 65536u) {
+        uint32_t o = stack[--sp];
+        uint8_t op;
+        uint16_t sid;
+        uint32_t kids[64];
+        uint32_t nkids = 0u;
+
+        iters++;
+        if ((size_t)o + 4u > size) {
+            continue;
+        }
+        op  = data[o];
+        sid = rd_le16(data + o + 2u);
+
+        if (sid == 1u && !found_terrain) {
+            out->root_offset = o;
+            found_terrain = 1;
+        }
+        if (sid == 6u) {
+            uint32_t vi;
+            int dup = 0;
+            for (vi = 0u; vi < out->volume_root_count; vi++) {
+                if (out->volume_roots[vi] == o) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup && out->volume_root_count < OW_DPC_MAX_VOLUME_ROOTS) {
+                out->volume_roots[out->volume_root_count++] = o;
+            }
+        }
+
+        /* Only descend non-leaf top-level grouping containers to find nested sid==1/6
+         * (e.g. dead04.dpc wraps sid==1 and sid==6 inside root[0] with sid==0). */
+        if (sid != 0u && sid != 1u) {
+            continue;
+        }
+        if (op == 1u && (size_t)o + 0x18u <= size) {
+            uint32_t cnt = data[o + 0x14u];
+            for (i = 0u; i < cnt && nkids < 64u; i++) {
+                uint32_t c = 0u;
+                if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &c) == 0) {
+                    kids[nkids++] = c;
+                }
+            }
+        } else if (op == 4u && (size_t)o + 0x14u <= size) {
+            uint32_t cnt = data[o + 0x12u];
+            for (i = 0u; i < cnt && nkids < 64u; i++) {
+                uint32_t c = 0u;
+                if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
+                    dpc_at(rd_le32(data + o + 0x14u + i * 4u), base, size, &c) == 0) {
+                    kids[nkids++] = c;
+                }
+            }
+        }
+        for (i = 0u; i < nkids; i++) {
+            if (sp < 512u) {
+                stack[sp++] = kids[nkids - 1u - i];
+            }
+        }
+    }
+}
 
 int ow_dpc_parse(const uint8_t *data, size_t size,
                  const ow_tpc_bank *tpc, ow_dpc_scene *out)
@@ -1145,8 +1327,19 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
         return -1;
     }
 
+    /* Preserve raw DPC image for 64-bit offset-based hierarchy_collide (0x4E82E4) */
+    out->raw_data = (uint8_t *)malloc(size);
+    if (out->raw_data == NULL) {
+        return -1;
+    }
+    memcpy(out->raw_data, data, size);
+    out->raw_size = size;
+    out->raw_base = base;
+    dpc_find_collision_roots(data, size, base, roots_off, root_cnt, out);
+
     stack = (dpc_walk_frame *)calloc(scap, sizeof(dpc_walk_frame));
     if (stack == NULL) {
+        ow_dpc_free(out);
         return -1;
     }
 
@@ -1210,12 +1403,31 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
             continue;
         } else if (op == 1u) {
             if ((size_t)o + 0x18u <= size) {
-                uint32_t cnt = data[o + 0x14u];
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t c = 0u;
-                    if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
-                        dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &c) == 0) {
-                        kids[nkids++] = c;
+                uint16_t sid = rd_le16(data + o + 2u);
+                if (sid == 6000u) {
+                    dpc_extract_hud_sprites(data, size, base, o, tpc,
+                                            out->hud_art.panels, OW_DPC_HUD_PANEL_COUNT,
+                                            &out->hud_art.has_panels);
+                    continue;
+                } else if (sid == 6010u) {
+                    dpc_extract_hud_sprites(data, size, base, o, tpc,
+                                            out->hud_art.weapons, OW_DPC_HUD_WEAPON_COUNT,
+                                            &out->hud_art.has_weapons);
+                    continue;
+                } else if (sid == 6020u) {
+                    dpc_extract_hud_sprites(data, size, base, o, tpc,
+                                            out->hud_art.damage, OW_DPC_HUD_DAMAGE_COUNT,
+                                            &out->hud_art.has_damage);
+                    continue;
+                }
+                {
+                    uint32_t cnt = data[o + 0x14u];
+                    for (i = 0u; i < cnt && nkids < 256u; i++) {
+                        uint32_t c = 0u;
+                        if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
+                            dpc_at(rd_le32(data + o + 0x18u + i * 4u), base, size, &c) == 0) {
+                            kids[nkids++] = c;
+                        }
                     }
                 }
             }
@@ -1926,6 +2138,8 @@ int ow_ramps_ground_at(const ow_ramps_world *rw, int32_t wx, int32_t wy, int32_t
         r_last = (rw->ramp_count > 0u) ? (uint16_t)(rw->ramp_count - 1u) : 0u;
     }
 
+    int matched = 0;
+
     for (ri = (uint32_t)r_first; ri <= (uint32_t)r_last && ri < rw->ramp_count; ri++) {
         const uint8_t *rmp = rw->ramps + (size_t)ri * 40u;
         int32_t span0 = rd_le16s(rmp + 2u);
@@ -1962,9 +2176,13 @@ int ow_ramps_ground_at(const ow_ramps_world *rw, int32_t wx, int32_t wy, int32_t
         }
         if (h > ground && wz + 0xA0 > h) {
             ground = h;
+            matched = 1;
         }
     }
 
+    if (!matched) {
+        return 0;
+    }
     *out_ground_z = ground;
     return 1;
 }
@@ -2087,14 +2305,15 @@ void ow_mc_free(ow_mc_motion *m)
  * 7. .SPT Front-End Script & Briefing Loader (shelldb/, misn/)
  * --------------------------------------------------------------------------- */
 
-static int spt_next_token(const char *text, size_t len, size_t *pos,
-                          char *out_tok, size_t cap)
+static int spt_next_token_ex(const char *text, size_t len, size_t *pos,
+                             char *out_tok, size_t cap, int *out_quoted)
 {
     size_t i = *pos;
     size_t o = 0u;
+    if (out_quoted != NULL) *out_quoted = 0;
 
     while (i < len) {
-        /* Skip whitespace and ';' line comments */
+        /* Skip whitespace, commas, and ';' line comments */
         while (i < len && (text[i] == ' ' || text[i] == '\t' ||
                            text[i] == '\r' || text[i] == '\n' || text[i] == ',')) {
             i++;
@@ -2113,6 +2332,7 @@ static int spt_next_token(const char *text, size_t len, size_t *pos,
     }
 
     if (text[i] == '"') {
+        if (out_quoted != NULL) *out_quoted = 1;
         i++;
         while (i < len && text[i] != '"') {
             if (o + 1u < cap) {
@@ -2137,52 +2357,173 @@ static int spt_next_token(const char *text, size_t len, size_t *pos,
     return 1;
 }
 
+static int spt_next_token(const char *text, size_t len, size_t *pos,
+                          char *out_tok, size_t cap)
+{
+    return spt_next_token_ex(text, len, pos, out_tok, cap, NULL);
+}
+
+static int spt_tok_is_int(const char *tok)
+{
+    size_t i = 0u;
+    if (tok == NULL || tok[0] == '\0') return 0;
+    if (tok[0] == '-' || tok[0] == '+') i = 1u;
+    if (tok[i] == '\0') return 0;
+    while (tok[i] != '\0') {
+        if (tok[i] < '0' || tok[i] > '9') return 0;
+        i++;
+    }
+    return 1;
+}
+
+static int spt_parse_img_ref(const char *tok, int32_t *out_idx)
+{
+    if (tok == NULL || out_idx == NULL) return 0;
+    if (tok[0] == '#' && spt_tok_is_int(tok + 1)) {
+        *out_idx = (int32_t)strtol(tok + 1, NULL, 10);
+        return 1;
+    }
+    return 0;
+}
+
+static void spt_control_init_defaults(ow_spt_control *c, const char *kind, int32_t id)
+{
+    int i;
+    memset(c, 0, sizeof(*c));
+    copy_str(c->kind, sizeof(c->kind), kind);
+    c->id = id;
+    for (i = 0; i < 4; i++) {
+        c->pic_idx[i]     = -1;
+        c->sel_pic_idx[i] = -1;
+    }
+    c->focus_pic_idx = -1;
+    c->nav_above     = -1;
+    c->nav_below     = -1;
+    c->nav_left      = -1;
+    c->nav_right     = -1;
+    c->nav_next      = -1;
+    c->nav_prev      = -1;
+    c->group_id      = -1;
+}
+
 int ow_spt_parse(const char *text, size_t len, ow_spt_screen *out)
 {
     size_t pos = 0u;
     char tok[160];
+    int quoted = 0;
     ow_spt_control *cur = NULL;
+    int nested_depth = 0;
+    int skip_block = 0;
 
     if (text == NULL || out == NULL) {
         return -1;
     }
     memset(out, 0, sizeof(*out));
 
-    while (spt_next_token(text, len, &pos, tok, sizeof(tok))) {
-        if (strcmp(tok, "ENDSCRIPT") == 0) {
+    while (spt_next_token_ex(text, len, &pos, tok, sizeof(tok), &quoted)) {
+        if (!quoted && strcmp(tok, "ENDSCRIPT") == 0) {
             break;
+        }
+        if (skip_block > 0) {
+            if (!quoted && strcmp(tok, "END") == 0) {
+                skip_block--;
+            }
+            continue;
         }
         if (cur == NULL) {
             if (strcmp(tok, "DB") == 0) {
                 (void)spt_next_token(text, len, &pos, out->db_path, sizeof(out->db_path));
+            } else if (strcmp(tok, "IMAGE_FILE") == 0) {
+                char img[128];
+                if (spt_next_token(text, len, &pos, img, sizeof(img))) {
+                    if (out->image_count < OW_SPT_MAX_IMAGES) {
+                        copy_str(out->image_files[out->image_count++],
+                                 sizeof(out->image_files[0]), img);
+                    }
+                }
             } else if (strcmp(tok, "BACKGROUND") == 0) {
                 (void)spt_next_token(text, len, &pos, out->background, sizeof(out->background));
             } else if (strcmp(tok, "CONTROLS") == 0) {
-                char ctok[64];
-                if (spt_next_token(text, len, &pos, ctok, sizeof(ctok))) {
-                    if (strstr(ctok, "keyboard") != NULL) out->controls_mask |= 1u;
-                    if (strstr(ctok, "mouse") != NULL)    out->controls_mask |= 8u;
-                    if (strstr(ctok, "joystick") != NULL) out->controls_mask |= 16u;
+                for (;;) {
+                    size_t save = pos;
+                    char ctok[64];
+                    int cq = 0;
+                    if (!spt_next_token_ex(text, len, &pos, ctok, sizeof(ctok), &cq)) {
+                        break;
+                    }
+                    if (!cq && strstr(ctok, "keyboard") != NULL) {
+                        out->controls_mask |= 1u;
+                    } else if (!cq && strstr(ctok, "mouse") != NULL) {
+                        out->controls_mask |= 8u;
+                    } else if (!cq && strstr(ctok, "joystick") != NULL) {
+                        out->controls_mask |= 16u;
+                    } else {
+                        pos = save;
+                        break;
+                    }
                 }
+            } else if (strcmp(tok, "RUNANIMATION") == 0) {
+                char t_run[32], t_anim[32], t_fps[32];
+                if (spt_next_token(text, len, &pos, t_run, sizeof(t_run)) &&
+                    spt_next_token(text, len, &pos, t_anim, sizeof(t_anim)) &&
+                    spt_next_token(text, len, &pos, t_fps, sizeof(t_fps))) {
+                    int32_t anim_id = (int32_t)strtol(t_anim, NULL, 10);
+                    int32_t fps     = (int32_t)strtol(t_fps, NULL, 10);
+                    uint32_t ci;
+                    for (ci = 0u; ci < out->control_count; ci++) {
+                        if (out->controls[ci].id == anim_id &&
+                            strcmp(out->controls[ci].kind, "ANIMATION") == 0) {
+                            out->controls[ci].anim_fps = fps;
+                        }
+                    }
+                }
+                skip_block = 1;
+            } else if (strcmp(tok, "PLAYMOVIE") == 0) {
+                skip_block = 1;
             } else if (strcmp(tok, "BUTTON") == 0 || strcmp(tok, "LABEL") == 0 ||
                        strcmp(tok, "TOGGLE") == 0 || strcmp(tok, "LISTBOX") == 0 ||
                        strcmp(tok, "LISTVIEW") == 0 || strcmp(tok, "TEXTBOX") == 0 ||
                        strcmp(tok, "SCROLLBAR") == 0 || strcmp(tok, "SLIDER") == 0 ||
                        strcmp(tok, "ANIMATION") == 0 || strcmp(tok, "MOVIE") == 0) {
                 char idtok[32];
+                int32_t cid = -1;
+                if (spt_next_token(text, len, &pos, idtok, sizeof(idtok))) {
+                    cid = (int32_t)strtol(idtok, NULL, 10);
+                }
                 if (out->control_count < OW_SPT_MAX_CONTROLS) {
                     cur = &out->controls[out->control_count++];
-                    memset(cur, 0, sizeof(*cur));
-                    copy_str(cur->kind, sizeof(cur->kind), tok);
-                    cur->id = -1;
-                    if (spt_next_token(text, len, &pos, idtok, sizeof(idtok))) {
-                        cur->id = (int32_t)strtol(idtok, NULL, 10);
+                    spt_control_init_defaults(cur, tok, cid);
+                    if (strcmp(tok, "ANIMATION") == 0) {
+                        char pref[128], fcnt[32];
+                        if (spt_next_token(text, len, &pos, pref, sizeof(pref))) {
+                            copy_str(cur->anim_prefix, sizeof(cur->anim_prefix), pref);
+                        }
+                        if (spt_next_token(text, len, &pos, fcnt, sizeof(fcnt))) {
+                            cur->anim_frames = (int32_t)strtol(fcnt, NULL, 10);
+                        }
+                    } else if (strcmp(tok, "MOVIE") == 0) {
+                        char mpath[128];
+                        if (spt_next_token(text, len, &pos, mpath, sizeof(mpath))) {
+                            copy_str(cur->pic_file, sizeof(cur->pic_file), mpath);
+                        }
                     }
+                } else {
+                    skip_block = 1;
                 }
             }
         } else {
-            if (strcmp(tok, "END") == 0) {
-                cur = NULL;
+            if (!quoted && strcmp(tok, "END") == 0) {
+                if (nested_depth > 0) {
+                    nested_depth--;
+                } else {
+                    cur = NULL;
+                }
+            } else if (!quoted && strcmp(tok, "SCROLLBAR") == 0) {
+                /* Nested SCROLLBAR ... END inside LISTBOX / LISTVIEW */
+                nested_depth++;
+            } else if (nested_depth > 0) {
+                /* Skip nested scrollbar sub-attributes until its matching END */
+                continue;
             } else if (strcmp(tok, "LOCATION") == 0) {
                 char tx[32], ty[32];
                 if (spt_next_token(text, len, &pos, tx, sizeof(tx)) &&
@@ -2197,14 +2538,148 @@ int ow_spt_parse(const char *text, size_t len, ow_spt_screen *out)
                     cur->w = (int32_t)strtol(tw, NULL, 10);
                     cur->h = (int32_t)strtol(th, NULL, 10);
                 }
+            } else if (strcmp(tok, "HOTSPOTRECT") == 0) {
+                char a[32], b[32], c[32], d[32];
+                if (spt_next_token(text, len, &pos, a, sizeof(a)) &&
+                    spt_next_token(text, len, &pos, b, sizeof(b)) &&
+                    spt_next_token(text, len, &pos, c, sizeof(c)) &&
+                    spt_next_token(text, len, &pos, d, sizeof(d))) {
+                    cur->has_hotspot_rect = 1;
+                    cur->hx = (int32_t)strtol(a, NULL, 10);
+                    cur->hy = (int32_t)strtol(b, NULL, 10);
+                    cur->hw = (int32_t)strtol(c, NULL, 10);
+                    cur->hh = (int32_t)strtol(d, NULL, 10);
+                }
+            } else if (strcmp(tok, "HOTSPOT") == 0) {
+                cur->hotspot_poly_count = 0u;
+                while (cur->hotspot_poly_count < OW_SPT_MAX_HOTSPOT_PTS) {
+                    size_t save = pos;
+                    char sx[32], sy[32];
+                    int qx = 0, qy = 0;
+                    if (!spt_next_token_ex(text, len, &pos, sx, sizeof(sx), &qx) ||
+                        qx || !spt_tok_is_int(sx)) {
+                        pos = save;
+                        break;
+                    }
+                    if (!spt_next_token_ex(text, len, &pos, sy, sizeof(sy), &qy) ||
+                        qy || !spt_tok_is_int(sy)) {
+                        pos = save;
+                        break;
+                    }
+                    cur->hpoly_x[cur->hotspot_poly_count] = (int32_t)strtol(sx, NULL, 10);
+                    cur->hpoly_y[cur->hotspot_poly_count] = (int32_t)strtol(sy, NULL, 10);
+                    cur->hotspot_poly_count++;
+                }
+            } else if (strcmp(tok, "PICTURE") == 0 || strcmp(tok, "SELECTED") == 0) {
+                int is_sel = (strcmp(tok, "SELECTED") == 0);
+                int32_t *dst_arr = is_sel ? cur->sel_pic_idx : cur->pic_idx;
+                int slot = 0;
+                while (slot < 4) {
+                    size_t save = pos;
+                    char ptok[128];
+                    int pq = 0;
+                    int32_t idx = -1;
+                    if (!spt_next_token_ex(text, len, &pos, ptok, sizeof(ptok), &pq)) {
+                        break;
+                    }
+                    if (pq) {
+                        if (!is_sel && slot == 0) {
+                            copy_str(cur->pic_file, sizeof(cur->pic_file), ptok);
+                        }
+                        break;
+                    } else if (spt_parse_img_ref(ptok, &idx)) {
+                        dst_arr[slot++] = idx;
+                    } else {
+                        pos = save;
+                        break;
+                    }
+                }
+            } else if (strcmp(tok, "FOCUS_PICTURE") == 0) {
+                char ptok[64], fx[32], fy[32];
+                int32_t idx = -1;
+                if (spt_next_token(text, len, &pos, ptok, sizeof(ptok))) {
+                    if (spt_parse_img_ref(ptok, &idx)) {
+                        cur->focus_pic_idx = idx;
+                    }
+                }
+                if (spt_next_token(text, len, &pos, fx, sizeof(fx)) &&
+                    spt_next_token(text, len, &pos, fy, sizeof(fy))) {
+                    cur->focus_x = (int32_t)strtol(fx, NULL, 10);
+                    cur->focus_y = (int32_t)strtol(fy, NULL, 10);
+                }
+            } else if (strcmp(tok, "ABOVE") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_above = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "BELOW") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_below = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "LEFT") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_left = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "RIGHT") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_right = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "NEXT") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_next = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "PREV") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->nav_prev = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "GROUP") == 0) {
+                char v[32];
+                if (spt_next_token(text, len, &pos, v, sizeof(v))) cur->group_id = (int32_t)strtol(v, NULL, 10);
+            } else if (strcmp(tok, "TEXT_COLOR") == 0) {
+                char cr[32], cg[32], cb[32];
+                if (spt_next_token(text, len, &pos, cr, sizeof(cr)) &&
+                    spt_next_token(text, len, &pos, cg, sizeof(cg)) &&
+                    spt_next_token(text, len, &pos, cb, sizeof(cb))) {
+                    cur->text_rgb[0]  = (uint8_t)(strtol(cr, NULL, 10) & 0xFF);
+                    cur->text_rgb[1]  = (uint8_t)(strtol(cg, NULL, 10) & 0xFF);
+                    cur->text_rgb[2]  = (uint8_t)(strtol(cb, NULL, 10) & 0xFF);
+                    cur->has_text_rgb = 1;
+                }
+            } else if (strcmp(tok, "TEXT_FILE") == 0) {
+                (void)spt_next_token(text, len, &pos, cur->text_file, sizeof(cur->text_file));
             } else if (strcmp(tok, "STRING") == 0) {
                 (void)spt_next_token(text, len, &pos, cur->text, sizeof(cur->text));
             } else if (strcmp(tok, "DISABLED") == 0) {
                 cur->disabled = 1;
             } else if (strcmp(tok, "INVISIBLE") == 0) {
                 cur->invisible = 1;
+            } else if (strcmp(tok, "TRANSPARENT") == 0) {
+                cur->transparent = 1;
             }
         }
+    }
+    return 0;
+}
+
+int ow_spt_control_hit_test(const ow_spt_control *ctrl, int32_t x, int32_t y)
+{
+    if (ctrl == NULL || ctrl->disabled || ctrl->invisible) {
+        return 0;
+    }
+    if (ctrl->has_hotspot_rect && ctrl->hw > 0 && ctrl->hh > 0) {
+        return (x >= ctrl->hx && x < ctrl->hx + ctrl->hw &&
+                y >= ctrl->hy && y < ctrl->hy + ctrl->hh) ? 1 : 0;
+    }
+    if (ctrl->hotspot_poly_count >= 3u) {
+        /* Standard even-odd ray-casting point-in-polygon test */
+        int inside = 0;
+        uint32_t i, j = ctrl->hotspot_poly_count - 1u;
+        for (i = 0u; i < ctrl->hotspot_poly_count; j = i++) {
+            int32_t xi = ctrl->hpoly_x[i], yi = ctrl->hpoly_y[i];
+            int32_t xj = ctrl->hpoly_x[j], yj = ctrl->hpoly_y[j];
+            if (((yi > y) != (yj > y)) &&
+                ((double)x < (double)(xj - xi) * (double)(y - yi) / (double)(yj - yi) + (double)xi)) {
+                inside = !inside;
+            }
+        }
+        return inside;
+    }
+    if (ctrl->w > 0 && ctrl->h > 0) {
+        return (x >= ctrl->x && x < ctrl->x + ctrl->w &&
+                y >= ctrl->y && y < ctrl->y + ctrl->h) ? 1 : 0;
     }
     return 0;
 }
@@ -2224,6 +2699,191 @@ int ow_spt_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_spt_screen *out)
     rc = ow_spt_parse((const char *)buf, size, out);
     ow_vfs_free(buf);
     return rc;
+}
+
+/* ---------------------------------------------------------------------------
+ * 7b. Portable .PCX Decoder (24-bit 3-plane RGB & 8-bit 256-color Paletted)
+ * --------------------------------------------------------------------------- */
+
+void ow_pcx_free(ow_pcx_image *img)
+{
+    if (img == NULL) return;
+    free(img->rgb24);
+    memset(img, 0, sizeof(*img));
+}
+
+int ow_pcx_decode(const uint8_t *data, size_t size, ow_pcx_image *out)
+{
+    uint8_t encoding, bpp, planes;
+    uint16_t x0, y0, x1, y1, bpl;
+    int32_t w, h, y, x;
+    size_t scan_bytes, row_bytes, pos, rle_end;
+    uint8_t *scan = NULL;
+    uint8_t *rgb = NULL;
+    const uint8_t *pal = NULL;
+
+    if (data == NULL || out == NULL || size < 128u) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (data[0] != 0x0Au) {
+        return -1;
+    }
+    encoding = data[2];
+    bpp      = data[3];
+    x0       = rd_le16(data + 4u);
+    y0       = rd_le16(data + 6u);
+    x1       = rd_le16(data + 8u);
+    y1       = rd_le16(data + 10u);
+    planes   = data[65];
+    bpl      = rd_le16(data + 66u);
+
+    if ((encoding != 0u && encoding != 1u) || bpp != 8u ||
+        (planes != 1u && planes != 3u) || x1 < x0 || y1 < y0) {
+        return -1;
+    }
+    w = (int32_t)(x1 - x0) + 1;
+    h = (int32_t)(y1 - y0) + 1;
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+        (int32_t)bpl < w || bpl > 16384u) {
+        return -1;
+    }
+
+    rle_end = size;
+    if (planes == 1u) {
+        if (size < 128u + 769u || data[size - 769u] != 0x0Cu) {
+            return -1;
+        }
+        pal     = data + (size - 768u);
+        rle_end = size - 769u;
+    }
+
+    scan_bytes = (size_t)planes * (size_t)bpl;
+    row_bytes  = (size_t)w * 3u;
+    scan = (uint8_t *)malloc(scan_bytes);
+    rgb  = (uint8_t *)malloc(row_bytes * (size_t)h);
+    if (scan == NULL || rgb == NULL) {
+        free(scan);
+        free(rgb);
+        return -1;
+    }
+
+    pos = 128u;
+    for (y = 0; y < h; y++) {
+        size_t o = 0u;
+        uint8_t *dst_row = rgb + (size_t)y * row_bytes;
+        if (encoding == 0u) {
+            if (rle_end - pos < scan_bytes) {
+                free(scan);
+                free(rgb);
+                return -1;
+            }
+            memcpy(scan, data + pos, scan_bytes);
+            pos += scan_bytes;
+        } else {
+            while (o < scan_bytes) {
+                uint8_t b;
+                if (pos >= rle_end) {
+                    free(scan);
+                    free(rgb);
+                    return -1;
+                }
+                b = data[pos++];
+                if ((b & 0xC0u) == 0xC0u) {
+                    size_t run = (size_t)(b & 0x3Fu);
+                    uint8_t val;
+                    if (pos >= rle_end) {
+                        free(scan);
+                        free(rgb);
+                        return -1;
+                    }
+                    val = data[pos++];
+                    if (run > scan_bytes - o) {
+                        run = scan_bytes - o;
+                    }
+                    if (run > 0u) {
+                        memset(scan + o, val, run);
+                        o += run;
+                    }
+                } else {
+                    scan[o++] = b;
+                }
+            }
+        }
+
+        if (planes == 3u) {
+            const uint8_t *pr = scan;
+            const uint8_t *pg = scan + (size_t)bpl;
+            const uint8_t *pb = scan + (size_t)bpl * 2u;
+            for (x = 0; x < w; x++) {
+                dst_row[(size_t)x * 3u + 0u] = pr[x];
+                dst_row[(size_t)x * 3u + 1u] = pg[x];
+                dst_row[(size_t)x * 3u + 2u] = pb[x];
+            }
+        } else {
+            for (x = 0; x < w; x++) {
+                size_t ci = (size_t)scan[x] * 3u;
+                dst_row[(size_t)x * 3u + 0u] = pal[ci + 0u];
+                dst_row[(size_t)x * 3u + 1u] = pal[ci + 1u];
+                dst_row[(size_t)x * 3u + 2u] = pal[ci + 2u];
+            }
+        }
+    }
+
+    free(scan);
+    out->width  = w;
+    out->height = h;
+    out->rgb24  = rgb;
+    return 0;
+}
+
+int ow_pcx_load_shell(const ow_vfs *vfs, const ow_ff_vfs_archive *screen_ff,
+                      const char *spt_path, ow_pcx_image *out)
+{
+    char norm[256];
+    const char *base;
+    size_t i, n;
+
+    if (out == NULL || spt_path == NULL || spt_path[0] == '\0') {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+
+    n = strlen(spt_path);
+    if (n >= sizeof(norm)) n = sizeof(norm) - 1u;
+    for (i = 0u; i < n; i++) {
+        norm[i] = (spt_path[i] == '\\') ? '/' : spt_path[i];
+    }
+    norm[n] = '\0';
+
+    base = strrchr(norm, '/');
+    base = (base != NULL) ? (base + 1) : norm;
+
+    /* Retail Outwars packs screen .PCX files by basename inside shelldb/<screen>.ff */
+    if (screen_ff != NULL && base[0] != '\0') {
+        const uint8_t *entry_data = NULL;
+        uint32_t entry_size = 0u;
+        if (ow_ff_vfs_get_slice(screen_ff, base, &entry_data, &entry_size) == 1 &&
+            entry_data != NULL && entry_size >= 128u) {
+            if (ow_pcx_decode(entry_data, (size_t)entry_size, out) == 0) {
+                return 0;
+            }
+        }
+    }
+
+    /* Fall back to direct VFS path (e.g. misn/anub04.pcx or loose files) */
+    if (vfs != NULL) {
+        uint8_t *buf = NULL;
+        size_t sz = 0u;
+        if (ow_vfs_read_all(vfs, norm, &buf, &sz) == OW_VFS_OK) {
+            int rc = ow_pcx_decode(buf, sz, out);
+            ow_vfs_free(buf);
+            if (rc == 0) {
+                return 0;
+            }
+        }
+    }
+    return -1;
 }
 
 int ow_briefing_load_vfs(const ow_vfs *vfs, const char *mission_name,

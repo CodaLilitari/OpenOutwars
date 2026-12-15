@@ -613,7 +613,12 @@ static int rs_load_split_world_dpc(ow_render_scene *scene, const ow_vfs *vfs,
             continue;
         } else if (op == 1u) {
             if ((size_t)o + 0x18u <= size) {
+                uint16_t sid = rs_rd16(data + o + 2u);
                 uint32_t cnt = data[o + 0x14u];
+                /* Special groups 6000/6010/6020 carry 2D HUD sprite tables, not 3D world geometry. */
+                if (sid == 6000u || sid == 6010u || sid == 6020u) {
+                    continue;
+                }
                 for (i = 0u; i < cnt && nkids < 256u; i++) {
                     uint32_t ch = 0u;
                     if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&

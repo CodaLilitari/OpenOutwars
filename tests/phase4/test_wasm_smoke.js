@@ -136,11 +136,14 @@ async function main() {
       ['structs/mik01.gpc', '/gog/structs/mik01.gpc'],
       ['structs/mik01.rpc', '/gog/structs/mik01.rpc'],
       ['outwars.mml', '/gog/outwars.mml'],
+      ['owres.dll', '/gog/owres.dll'],
     ];
+    let hasOwres = false;
     for (const [rel, dst] of filesToMount) {
       const src = path.join(gameDir, rel);
       if (fs.existsSync(src)) {
         FS.writeFile(dst, fs.readFileSync(src));
+        if (rel === 'owres.dll') hasOwres = true;
       }
     }
 
@@ -150,10 +153,16 @@ async function main() {
     rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['Mik01', 42]);
     assert(rc === 0, `ow_wasm_load_mission(Mik01) failed: ${rc}`);
 
-    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,590.35,0.0,33\n2200,0x00,0.0,0.0,33\n';
+    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,580.0,0.0,33\n160,0x01,-210.0,0.0,33\n161,0x01,0.0,0.0,33\n1320,0x01,360.0,0.0,33\n1321,0x01,0.0,0.0,33\n1800,0x00,0.0,0.0,33\n';
     const res1 = mod.ccall('ow_wasm_run_replay_csv', 'number', ['string', 'number', 'number'], [csv, 42, 33]);
     assert(res1 === 4, `WASM Mik01 replay expected result=4, got ${res1}`);
     const st1 = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));
+    if (hasOwres) {
+      assert(Array.isArray(st1.text_log) && st1.text_log.length > 0, 'WASM Mik01 expected non-empty text_log');
+      for (const line of st1.text_log) {
+        assert(!line.includes('[RES#'), `WASM Mik01 unresolved resource string: ${line}`);
+      }
+    }
 
     const res2 = mod.ccall('ow_wasm_run_replay_csv', 'number', ['string', 'number', 'number'], [csv, 42, 33]);
     assert(res2 === 4, `WASM Mik01 replay #2 expected result=4, got ${res2}`);

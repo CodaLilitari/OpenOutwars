@@ -242,7 +242,7 @@ int main(int argc, char *argv[])
     gcfg.enable_input  = 0;
     gcfg.enable_shell  = 1;
     gcfg.net_backend   = "none";
-    gcfg.net_callsign  = acfg.callsign[0] ? acfg.callsign : "Vespera";
+    gcfg.net_callsign  = acfg.callsign[0] ? acfg.callsign : "Pilot";
 
     auto_dir[0] = '\0';
     if (acfg.game_iso[0] != '\0' && ow_asset_detect_source(acfg.game_iso) == OW_ASSET_SRC_ISO) {

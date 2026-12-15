@@ -17,6 +17,7 @@ EXPOSE 27920
 ENV OW_LOBBY_BIND=0.0.0.0 \
     OW_LOBBY_PORT=27920 \
     OW_LOBBY_DATA_DIR=/var/lib/ow-lobby \
+    OW_LOBBY_ALLOW_DIRECT_SIGNALING=false \
     OW_LOBBY_ICE_SERVERS=stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \

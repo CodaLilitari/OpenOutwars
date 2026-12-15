@@ -176,7 +176,7 @@
   function getCallsignValue() {
     const el = document.getElementById('input-callsign');
     const v = el ? el.value.trim() : '';
-    return v || 'Vespera';
+    return v || 'Pilot';
   }
 
   function getPasswordValue() {

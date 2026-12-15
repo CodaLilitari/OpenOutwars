@@ -36,6 +36,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
+
 #if !defined(__EMSCRIPTEN__)
 #  if defined(_WIN32)
 #    ifndef WIN32_LEAN_AND_MEAN
@@ -1395,91 +1397,55 @@ int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
  * Host Authoritative Remote Player & CTF Simulation (when ow_combat stubbed)
  * --------------------------------------------------------------------------- */
 
+static int32_t net_body_rand15(void *user)
+{
+    return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
+}
+
 static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
 {
-    float dt_s = (float)dt_ms * 0.001f;
     uint32_t s;
 
     for (s = 1u; s < OW_SIM_MAX_PLAYERS; s++) {
         ow_sim_remote_player *rp = &sim->players[s];
+        ow_body_tick_events bev;
         uint32_t acts;
-        float yaw_rad, fx, fy, rx, ry, wx = 0.0f, wy = 0.0f, wlen;
-        int axis;
+        float yaw_rad, fx, fy;
 
         if (!rp->active || !rp->alive) continue;
         acts = rp->last_input.actions;
 
-        if ((acts & OW_SIM_ACT_TURN_LEFT) != 0u)  rp->yaw_deg = norm_deg(rp->yaw_deg - 110.0f * dt_s);
-        if ((acts & OW_SIM_ACT_TURN_RIGHT) != 0u) rp->yaw_deg = norm_deg(rp->yaw_deg + 110.0f * dt_s);
+        if (!rp->combat.body.initialized) {
+            int16_t ang[3] = { 0, 0, ow_body_mis_deg_to_ow((int32_t)rp->yaw_deg) };
+            ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, ang, 0);
+        }
+
+        ow_body_control_tick(&rp->combat.body,
+                             rp->pos,
+                             &rp->jet_fuel,
+                             340,
+                             rp->jets_enabled,
+                             0,
+                             acts,
+                             rp->last_input.mouse_dx,
+                             rp->last_input.mouse_dy,
+                             0,
+                             &sim->clock,
+                             sim->has_dpc ? &sim->dpc : NULL,
+                             sim->ramps.loaded ? &sim->ramps : NULL,
+                             net_body_rand15, sim,
+                             &bev);
+        rp->yaw_deg   = (float)rp->combat.body.angles[2] * (360.0f / 4096.0f);
+        rp->pitch_deg = -(float)rp->combat.body.angles[0] * (360.0f / 4096.0f);
+        rp->roll_deg  = (float)rp->combat.body.angles[1] * (360.0f / 4096.0f);
+        rp->vel[0]    = (float)rp->combat.body.vel[0];
+        rp->vel[1]    = (float)rp->combat.body.vel[1];
+        rp->vel[2]    = (float)rp->combat.body.vel[2];
+        rp->grounded  = (rp->combat.body.airborne == 0u) ? 1 : 0;
 
         yaw_rad = rp->yaw_deg * (OW_PI_F / 180.0f);
         fx = sinf(yaw_rad);
         fy = cosf(yaw_rad);
-        rx = cosf(yaw_rad);
-        ry = -sinf(yaw_rad);
-
-        if ((acts & OW_SIM_ACT_FORWARD) != 0u)      { wx += fx; wy += fy; }
-        if ((acts & OW_SIM_ACT_BACK) != 0u)         { wx -= fx; wy -= fy; }
-        if ((acts & OW_SIM_ACT_STRAFE_RIGHT) != 0u) { wx += rx; wy += ry; }
-        if ((acts & OW_SIM_ACT_STRAFE_LEFT) != 0u)  { wx -= rx; wy -= ry; }
-
-        wlen = sqrtf(wx * wx + wy * wy);
-        if (wlen > 0.0001f) {
-            wx /= wlen;
-            wy /= wlen;
-        }
-        rp->vel[0] = wx * 780.0f;
-        rp->vel[1] = wy * 780.0f;
-
-        if ((acts & OW_SIM_ACT_JUMP) != 0u) {
-            if (rp->grounded) {
-                rp->vel[2]   = 620.0f;
-                rp->grounded = 0;
-            } else if (rp->jets_enabled && rp->jet_fuel > 0) {
-                rp->vel[2] += 1300.0f * dt_s;
-                if (rp->vel[2] > 650.0f) rp->vel[2] = 650.0f;
-                rp->jet_fuel -= (int32_t)(dt_ms / 2u);
-                if (rp->jet_fuel < 0) rp->jet_fuel = 0;
-            }
-        } else if (rp->grounded && rp->jet_fuel < 340) {
-            rp->jet_fuel += (int32_t)(dt_ms / 4u);
-            if (rp->jet_fuel > 340) rp->jet_fuel = 340;
-        }
-
-        rp->vel[2] -= 1100.0f * dt_s;
-        if (rp->vel[2] < -1600.0f) rp->vel[2] = -1600.0f;
-
-        for (axis = 0; axis < 3; axis++) {
-            float delta = rp->vel[axis] * dt_s + rp->pos_frac[axis];
-            int32_t step = clamp_f64_to_i32((double)truncf(delta));
-            rp->pos[axis]      = sat_add_i32(rp->pos[axis], step);
-            rp->pos_frac[axis] = isfinite(delta) ? (delta - (float)step) : 0.0f;
-        }
-
-        /* Floor / heightfield contact */
-        if (sim->has_dpc) {
-            static const int32_t k_mover_off[3] = { 0, 0, -96 };
-            ow_hf_contact hfc;
-            if (ow_dpc_query_heightfield_contact(&sim->dpc, rp->pos, k_mover_off, &hfc)) {
-                rp->pos[0] = sat_add_i32(rp->pos[0], hfc.push[0]);
-                rp->pos[1] = sat_add_i32(rp->pos[1], hfc.push[1]);
-                rp->pos[2] = sat_add_i32(rp->pos[2], hfc.push[2]);
-                if (rp->vel[2] < 0.0f) rp->vel[2] = 0.0f;
-                rp->grounded = 1;
-            } else if (rp->pos[2] < 0) {
-                rp->pos[2]   = 0;
-                rp->vel[2]   = 0.0f;
-                rp->grounded = 1;
-            } else {
-                rp->grounded = 0;
-            }
-        } else if (rp->pos[2] <= 0) {
-            rp->pos[2]   = 0;
-            rp->vel[2]   = 0.0f;
-            rp->grounded = 1;
-        } else {
-            rp->grounded = 0;
-        }
 
         /* Weapon firing cooldown */
         if (rp->fire_cooldown_ms > 0) {
@@ -1959,7 +1925,7 @@ static void client_send_hello(ow_net_session *sess, const ow_sim *sim)
     if (sess == NULL || sess->transport == NULL) return;
     memset(&hello, 0, sizeof(hello));
     copy_str(hello.callsign, sizeof(hello.callsign),
-             sess->callsign[0] ? sess->callsign : "Vespera");
+             sess->callsign[0] ? sess->callsign : "Pilot");
     hello.suit_class = (sim != NULL && sim->player.combat.suit_class >= 0 &&
                         sim->player.combat.suit_class <= 4)
                      ? sim->player.combat.suit_class : 1;
@@ -2422,7 +2388,7 @@ void ow_net_session_config_defaults(ow_net_session_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->backend     = "webrtc";
     cfg->room        = "drop-bay-alpha";
-    cfg->callsign    = "Vespera";
+    cfg->callsign    = "Pilot";
     cfg->max_players = OW_NET_MAX_PEERS;
     cfg->seed        = 1u;
 }
@@ -2539,7 +2505,7 @@ int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
     copy_str(sess->backend, sizeof(sess->backend),
              local_cfg.backend ? local_cfg.backend : "webrtc");
     copy_str(sess->callsign, sizeof(sess->callsign),
-             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Vespera");
+             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Pilot");
     copy_str(sess->session_name, sizeof(sess->session_name),
              (local_cfg.session_name && local_cfg.session_name[0])
                  ? local_cfg.session_name : "OpenOutwars Match");
@@ -2720,7 +2686,7 @@ int ow_net_session_join(ow_net_session *sess, ow_sim *sim,
     copy_str(sess->backend, sizeof(sess->backend),
              local_cfg.backend ? local_cfg.backend : "webrtc");
     copy_str(sess->callsign, sizeof(sess->callsign),
-             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Vespera");
+             (local_cfg.callsign && local_cfg.callsign[0]) ? local_cfg.callsign : "Pilot");
     copy_str(sess->signal_url, sizeof(sess->signal_url), local_cfg.signal_url);
     copy_str(sess->lobby_url, sizeof(sess->lobby_url), local_cfg.lobby_url);
     copy_str(sess->password, sizeof(sess->password), local_cfg.password);
@@ -3019,7 +2985,7 @@ int ow_net_session_send_chat(ow_net_session *sess, const char *text)
 
     memset(&chat, 0, sizeof(chat));
     chat.sender_slot = sess->local_slot;
-    copy_str(chat.sender, sizeof(chat.sender), sess->callsign[0] ? sess->callsign : "Vespera");
+    copy_str(chat.sender, sizeof(chat.sender), sess->callsign[0] ? sess->callsign : "Pilot");
     copy_str(chat.text, sizeof(chat.text), text);
 
     if (ow_net_proto_pack_chat(&chat, ++sess->rel_seq, pkt, sizeof(pkt), &plen) != 0) {
@@ -3268,3 +3234,188 @@ int ow_net_session_serialize_status_json(const ow_net_session *sess,
     jw_raw(&w, "]}");
     return w.overflow ? -1 : (int)w.pos;
 }
+
+#else /* OW_STANDALONE_HAVE_NET == 0: offline compile/link-safe stubs */
+
+int ow_net_session_host_apply_damage(ow_net_session *sess, ow_sim *sim,
+                                     int32_t attacker_slot, int32_t victim_slot,
+                                     int32_t raw_dmg, int32_t min_dmg, int32_t weapon_id,
+                                     const float dir[3]);
+int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
+                                       const char *mission, const char *custom_mis_url,
+                                       uint8_t mp_mode, uint32_t seed);
+int ow_net_session_serialize_chat_json(const ow_net_session *sess,
+                                       char *out_buf, size_t out_cap);
+int ow_net_session_serialize_roster_json(const ow_net_session *sess, const ow_sim *sim,
+                                         char *out_buf, size_t out_cap);
+uint32_t ow_net_session_get_chat_count(const ow_net_session *sess);
+int ow_net_session_get_last_downloaded_mission(const ow_net_session *sess,
+                                               char *out_buf, size_t out_cap);
+
+struct ow_net_session {
+    uint8_t offline_only;
+};
+
+void ow_net_session_config_defaults(ow_net_session_config *cfg)
+{
+    if (cfg == NULL) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->backend     = "none";
+    cfg->room        = "drop-bay-alpha";
+    cfg->callsign    = "Pilot";
+    cfg->max_players = OW_NET_MAX_PEERS;
+    cfg->seed        = 1u;
+}
+
+int ow_net_session_create(ow_net_session **out_sess)
+{
+    ow_net_session *s;
+    if (out_sess == NULL) return OW_NET_ERR_INVALID;
+    *out_sess = NULL;
+    s = (ow_net_session *)calloc(1u, sizeof(ow_net_session));
+    if (s == NULL) return OW_NET_ERR_NOMEM;
+    s->offline_only = 1u;
+    *out_sess = s;
+    return OW_NET_OK;
+}
+
+void ow_net_session_destroy(ow_net_session *sess)
+{
+    free(sess);
+}
+
+void ow_net_session_disconnect(ow_net_session *sess)
+{
+    (void)sess;
+}
+
+int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
+                        const ow_net_session_config *cfg)
+{
+    (void)sim;
+    (void)cfg;
+    if (sess == NULL) return OW_NET_ERR_INVALID;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_join(ow_net_session *sess, ow_sim *sim,
+                        const ow_net_session_config *cfg)
+{
+    (void)sim;
+    (void)cfg;
+    if (sess == NULL) return OW_NET_ERR_INVALID;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sess;
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
+int ow_net_session_send_chat(ow_net_session *sess, const char *text)
+{
+    (void)sess;
+    (void)text;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+ow_net_session_role ow_net_session_get_role(const ow_net_session *sess)
+{
+    (void)sess;
+    return OW_NET_ROLE_OFFLINE;
+}
+
+int ow_net_session_is_connected(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0;
+}
+
+int ow_net_session_local_slot(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0;
+}
+
+int ow_net_session_get_signal_url(const ow_net_session *sess,
+                                  char *out_buf, size_t out_cap)
+{
+    (void)sess;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    return -1;
+}
+
+uint32_t ow_net_session_get_chat_count(const ow_net_session *sess)
+{
+    (void)sess;
+    return 0u;
+}
+
+int ow_net_session_get_last_downloaded_mission(const ow_net_session *sess,
+                                               char *out_buf, size_t out_cap)
+{
+    (void)sess;
+    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
+    return -1;
+}
+
+int ow_net_session_host_apply_damage(ow_net_session *sess, ow_sim *sim,
+                                     int32_t attacker_slot, int32_t victim_slot,
+                                     int32_t raw_dmg, int32_t min_dmg, int32_t weapon_id,
+                                     const float dir[3])
+{
+    (void)sess; (void)sim; (void)attacker_slot; (void)victim_slot;
+    (void)raw_dmg; (void)min_dmg; (void)weapon_id; (void)dir;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_host_change_mission(ow_net_session *sess, ow_sim *sim,
+                                       const char *mission, const char *custom_mis_url,
+                                       uint8_t mp_mode, uint32_t seed)
+{
+    (void)sess; (void)sim; (void)mission; (void)custom_mis_url;
+    (void)mp_mode; (void)seed;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_net_session_serialize_chat_json(const ow_net_session *sess,
+                                       char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 4u) return -1;
+    n = snprintf(out_buf, out_cap, "[]");
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+int ow_net_session_serialize_roster_json(const ow_net_session *sess, const ow_sim *sim,
+                                         char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 32u) return -1;
+    n = snprintf(out_buf, out_cap,
+                 "{\"local_slot\":%d,\"mp_mode\":%u,\"team_scores\":[%d,%d],"
+                 "\"players\":[],\"ctf_flags\":[]}",
+                 sim ? (int)sim->local_player_slot : 0,
+                 (unsigned)(sim ? sim->mp_mode : 0u),
+                 (int)(sim ? sim->mp_team_scores[0] : 0),
+                 (int)(sim ? sim->mp_team_scores[1] : 0));
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+int ow_net_session_serialize_status_json(const ow_net_session *sess,
+                                         char *out_buf, size_t out_cap)
+{
+    int n;
+    (void)sess;
+    if (out_buf == NULL || out_cap < 48u) return -1;
+    n = snprintf(out_buf, out_cap,
+                 "{\"role\":\"offline\",\"connected\":false,\"welcomed\":false,\"slot\":0}");
+    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
+}
+
+#endif /* OW_STANDALONE_HAVE_NET */

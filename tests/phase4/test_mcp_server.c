@@ -451,7 +451,7 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     snprintf(req, sizeof(req),
              "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\","
              "\"params\":{\"name\":\"run_replay\",\"arguments\":{"
-             "\"replay_csv\":\"frame,actions_hex,mouse_dx,mouse_dy,dt_ms\\n0,0x01,590.35,0,33\\n2200,0x00,0,0,33\\n\","
+             "\"replay_csv\":\"frame,actions_hex,mouse_dx,mouse_dy,dt_ms\\n0,0x01,580.0,0,33\\n160,0x01,-210.0,0,33\\n161,0x01,0,0,33\\n1320,0x01,360.0,0,33\\n1321,0x01,0,0,33\\n1800,0x00,0,0,33\\n\","
              "\"seed\":42}}}");
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
     OW_ASSERT(strstr(resp1, "\"victory\":true") != NULL);
