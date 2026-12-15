@@ -5,9 +5,14 @@
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef OW_MAIN_PI_F
+#define OW_MAIN_PI_F 3.14159265358979323846f
+#endif
 
 static int cli_ci_eq(const char *a, const char *b)
 {
@@ -64,6 +69,11 @@ static void print_usage(FILE *fp)
         "  --password <pw>          Optional multiplayer session password\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"
+        "  --detail <0..2|name>     Detail level: low(0) | medium(1) | high(2) (default: high)\n"
+        "  --no-fog                 Disable distance fog regardless of .MIS fog_on\n"
+        "  --camera <ex,ey,ez,tx,ty,tz>  Override world-space camera eye and look target\n"
+        "  --camera-yaw-pitch <ex,ey,ez,yaw,pitch>  Override world-space camera pose (deg)\n"
+        "  --no-hud                 Hide 2D HUD overlay for clean 3D captures\n"
         "  --hud <style>            auto | classic | enhanced (default: auto; classic modes use original HUD)\n"
         "  --width <W> --height <H> Override internal render resolution\n"
         "  --headless               Run headless deterministic mode (no window/audio)\n"
@@ -88,6 +98,7 @@ static void print_usage(FILE *fp)
         "  --input-config <ini>     Runtime key/gamepad rebinding .ini\n"
         "  --json-control           Enter JSON-RPC / JSON control loop on stdin/stdout\n"
         "  --print-state            Print final JSON simulation snapshot to stdout\n"
+        "  --print-render-stats     Print per-frame LOD/zone/fog/clip telemetry JSON\n"
         "  --help                   Show this help text\n");
 }
 
@@ -107,6 +118,11 @@ int main(int argc, char **argv)
     uint32_t dt_ms           = OW_SIM_DEFAULT_DT_MS;
     int json_control         = 0;
     int print_state          = 0;
+    int print_render_stats   = 0;
+    int renderer_explicit    = 0;
+    int has_cam_override     = 0;
+    float cam_eye[3]         = { 0.0f, 0.0f, 0.0f };
+    float cam_target[3]      = { 0.0f, 100.0f, 0.0f };
     int trace_json           = 0;
     int trace_strict         = 0;
     ow_trace_diff_opts trace_opts;
@@ -163,11 +179,48 @@ int main(int argc, char **argv)
             cfg.mp_password = argv[++i];
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
             cfg.renderer_name = argv[++i];
+            renderer_explicit = 1;
         } else if (strcmp(a, "--visual-mode") == 0 && i + 1 < argc) {
             if (ow_parse_visual_mode_str(argv[++i], &cfg.visual_mode) != 0) {
                 fprintf(stderr, "openoutwars: unknown visual mode '%s'\n", argv[i]);
                 return 2;
             }
+        } else if (strcmp(a, "--detail") == 0 && i + 1 < argc) {
+            if (ow_parse_detail_level_str(argv[++i], &cfg.detail_level) != 0) {
+                fprintf(stderr, "openoutwars: unknown detail level '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--no-fog") == 0) {
+            cfg.fog_enabled = 0;
+        } else if (strcmp(a, "--no-hud") == 0) {
+            cfg.hide_hud = 1;
+        } else if (strcmp(a, "--camera") == 0 && i + 1 < argc) {
+            const char *cs = argv[++i];
+            if (sscanf(cs, "%f,%f,%f,%f,%f,%f",
+                       &cam_eye[0], &cam_eye[1], &cam_eye[2],
+                       &cam_target[0], &cam_target[1], &cam_target[2]) != 6) {
+                fprintf(stderr, "openoutwars: invalid --camera '%s' (expected ex,ey,ez,tx,ty,tz)\n", cs);
+                return 2;
+            }
+            has_cam_override = 1;
+        } else if (strcmp(a, "--camera-yaw-pitch") == 0 && i + 1 < argc) {
+            const char *cs = argv[++i];
+            float yaw_d = 0.0f, pitch_d = 0.0f;
+            if (sscanf(cs, "%f,%f,%f,%f,%f",
+                       &cam_eye[0], &cam_eye[1], &cam_eye[2],
+                       &yaw_d, &pitch_d) != 5) {
+                fprintf(stderr, "openoutwars: invalid --camera-yaw-pitch '%s' (expected ex,ey,ez,yaw,pitch)\n", cs);
+                return 2;
+            }
+            {
+                float yr = yaw_d * (OW_MAIN_PI_F / 180.0f);
+                float pr = pitch_d * (OW_MAIN_PI_F / 180.0f);
+                float cp = cosf(pr);
+                cam_target[0] = cam_eye[0] + sinf(yr) * cp * 1000.0f;
+                cam_target[1] = cam_eye[1] + cosf(yr) * cp * 1000.0f;
+                cam_target[2] = cam_eye[2] + sinf(pr) * 1000.0f;
+            }
+            has_cam_override = 1;
         } else if (strcmp(a, "--hud") == 0 && i + 1 < argc) {
             if (ow_parse_hud_style_str(argv[++i], &cfg.hud_style) != 0) {
                 fprintf(stderr, "openoutwars: unknown hud style '%s'\n", argv[i]);
@@ -182,7 +235,9 @@ int main(int argc, char **argv)
             cfg.offscreen     = 1;
             cfg.enable_audio  = 0;
             cfg.enable_input  = 0;
-            cfg.renderer_name = "none";
+            if (!renderer_explicit) {
+                cfg.renderer_name = "none";
+            }
         } else if (strcmp(a, "--seed") == 0 && i + 1 < argc) {
             seed = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
@@ -230,6 +285,8 @@ int main(int argc, char **argv)
             cfg.renderer_name = "none";
         } else if (strcmp(a, "--print-state") == 0) {
             print_state = 1;
+        } else if (strcmp(a, "--print-render-stats") == 0) {
+            print_render_stats = 1;
         } else {
             fprintf(stderr, "openoutwars: unrecognized argument '%s'\n", a);
             print_usage(stderr);
@@ -311,6 +368,10 @@ int main(int argc, char **argv)
                 cfg.renderer_name ? cfg.renderer_name : "(none)");
         if (trace_loaded) ow_trace_file_free(&trace_file);
         return 1;
+    }
+
+    if (has_cam_override) {
+        ow_game_set_camera_override(game, cam_eye, cam_target, NULL);
     }
 
     if (!cfg.enable_shell || mission_explicit || replay_path != NULL || trace_loaded ||
@@ -454,6 +515,41 @@ int main(int argc, char **argv)
                (int)rec.width, (int)rec.height,
                (double)rec.non_black_pct,
                rec.sha256_hex);
+    }
+
+    if (print_render_stats) {
+        ow_dpc_eval_stats rst;
+        ow_p3_atmosphere atmo;
+        float zfar = 0.0f;
+        (void)ow_game_get_last_render_stats(game, &rst, &atmo, &zfar);
+        printf("RENDER_STATS {\"visual_mode\":\"%s\",\"detail_level\":%d,\"detail_name\":\"%s\","
+               "\"lod_divisor\":%d,\"fog_enabled\":%u,\"fog_range\":%.2f,\"d3d_fog_end\":%.2f,"
+               "\"clip_range\":%.2f,\"zfar\":%.2f,\"bg_rgb\":[%u,%u,%u],\"fog_rgb\":[%u,%u,%u],"
+               "\"nodes_visited\":%u,\"meshes_emitted\":%u,\"meshes_sphere_culled\":%u,"
+               "\"tris_emitted\":%u,\"lod_nodes\":%u,\"lod_culled\":%u,"
+               "\"lod_bands\":[%u,%u,%u,%u],\"zones_eval\":%u,\"zones_in\":%u,\"zones_out\":%u}\n",
+               ow_visual_mode_name(ow_game_get_visual_mode(game)),
+               (int)ow_game_get_detail_level(game),
+               ow_detail_level_name(ow_game_get_detail_level(game)),
+               (int)rst.lod_divisor,
+               (unsigned)atmo.fog_enabled,
+               (double)atmo.fog_range,
+               (double)atmo.d3d_fog_end,
+               (double)atmo.clip_range,
+               (double)zfar,
+               (unsigned)atmo.bg_rgb[0], (unsigned)atmo.bg_rgb[1], (unsigned)atmo.bg_rgb[2],
+               (unsigned)atmo.fog_rgb[0], (unsigned)atmo.fog_rgb[1], (unsigned)atmo.fog_rgb[2],
+               (unsigned)rst.nodes_visited,
+               (unsigned)rst.meshes_emitted,
+               (unsigned)rst.meshes_sphere_culled,
+               (unsigned)rst.tris_emitted,
+               (unsigned)rst.lod_nodes_evaluated,
+               (unsigned)rst.lod_culled,
+               (unsigned)rst.lod_band_hits[0], (unsigned)rst.lod_band_hits[1],
+               (unsigned)rst.lod_band_hits[2], (unsigned)rst.lod_band_hits[3],
+               (unsigned)rst.zones_evaluated,
+               (unsigned)rst.zones_inside,
+               (unsigned)rst.zones_outside);
     }
 
     if (print_state) {

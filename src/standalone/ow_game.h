@@ -60,6 +60,11 @@ typedef struct ow_game_config {
     int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
     int32_t     hud_style;         /* ow_hud_style: 0=auto, 1=classic, 2=enhanced */
+
+    /* Detail level & rendering controls (Item 6: matching 0x46D7A8/0x46D844/0x46D8D8) */
+    int32_t     detail_level;      /* 0=Low, 1=Medium, 2=High (default 2) */
+    int         fog_enabled;       /* 1=obey .MIS fog_on (default), 0=force fog off */
+    int         hide_hud;          /* 1=suppress 2D HUD overlay for clean 3D captures */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -102,6 +107,24 @@ int32_t ow_game_get_visual_mode(const ow_game *game);
 void    ow_game_set_hud_style(ow_game *game, int32_t hud_style);
 int32_t ow_game_get_hud_style(const ow_game *game);
 int32_t ow_game_effective_hud_style(const ow_game *game);
+
+/* Live detail level switching (0=Low, 1=Medium, 2=High: scales LOD divisor & fog/clip ranges). */
+int     ow_game_set_detail_level(ow_game *game, int32_t detail_level);
+int32_t ow_game_get_detail_level(const ow_game *game);
+void    ow_game_set_fog_enabled(ow_game *game, int enabled);
+int     ow_game_get_fog_enabled(const ow_game *game);
+
+/* Explicit camera override & HUD visibility toggle (for reproducible camera comparisons). */
+void ow_game_set_camera_override(ow_game *game, const float eye[3],
+                                 const float target[3], const float up[3]);
+void ow_game_clear_camera_override(ow_game *game);
+void ow_game_set_hud_hidden(ow_game *game, int hidden);
+
+/* Read active scaled atmosphere, far clip, and per-frame DPC LOD/zone telemetry. */
+int  ow_game_get_last_render_stats(const ow_game *game,
+                                   ow_dpc_eval_stats *out_stats,
+                                   ow_p3_atmosphere *out_atmo,
+                                   float *out_zfar);
 
 /* Inject input for the next simulation step (used by headless, MCP, and WASM). */
 void ow_game_set_input(ow_game *game, const ow_sim_input *in);
@@ -148,10 +171,12 @@ int  ow_game_net_connect(ow_game *game, const char *signal_url, const char *call
 void ow_game_net_disconnect(ow_game *game);
 int  ow_game_net_is_connected(const ow_game *game);
 
-/* Utility: parse visual mode string ("classic_sw", "classic", "classic_d3d",
- * "classic_filtered", "enhanced") and HUD style ("auto", "classic", "enhanced"). */
+/* Utility: parse visual mode ("classic_sw"|"classic", "classic_d3d"|"classic_filtered", "enhanced"),
+ * detail level ("0"|"low", "1"|"medium", "2"|"high") and HUD style ("auto", "classic", "enhanced"). */
 int  ow_parse_visual_mode_str(const char *s, int32_t *out_mode);
 const char *ow_visual_mode_name(int32_t mode);
+int  ow_parse_detail_level_str(const char *s, int32_t *out_detail);
+const char *ow_detail_level_name(int32_t detail_level);
 int  ow_parse_hud_style_str(const char *s, int32_t *out_style);
 const char *ow_hud_style_name(int32_t style);
 

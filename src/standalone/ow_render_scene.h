@@ -107,12 +107,19 @@ int  ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
                                   const ow_vfs *vfs, const ow_asset_archives *archives,
                                   ow_renderer *ren);
 
-/* Render full Stage 2 3D frame (world, dynamic switches, animated skeletons,
- * projectiles, explosions, napalm, pickups, flags, skybox, lighting).
+/* Render full Stage 2 3D frame (world with per-frame LOD/zone/switch evaluation,
+ * animated skeletons, projectiles, explosions, napalm, pickups, flags, skybox, lighting).
  * Returns 1 if Stage 2 rendered the 3D scene, 0 if stub (triggers Phase 4 fallback). */
 int  ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                 ow_renderer *ren, const ow_camera *cam,
                                 uint32_t dt_ms);
+
+/* Runtime detail level (0=Low, 1=Medium, 2=High), visual mode, active atmosphere,
+ * and last-frame DPC LOD/zone evaluation telemetry. */
+void ow_render_scene_set_detail_level(ow_render_scene *scene, uint32_t detail_level);
+void ow_render_scene_set_visual_mode(ow_render_scene *scene, int32_t visual_mode);
+void ow_render_scene_set_atmosphere(ow_render_scene *scene, const ow_p3_atmosphere *atmo);
+int  ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_stats *out_stats);
 
 /* ---------------------------------------------------------------------------
  * 3D Audio & CD/OGG Music Bridge (src/standalone/ow_audio_bridge.c)

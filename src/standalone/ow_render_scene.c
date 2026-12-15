@@ -58,22 +58,10 @@ typedef struct ow_rs_skel_entry {
 } ow_rs_skel_entry;
 
 typedef struct ow_rs_mesh_bucket {
-    int32_t      tex_slot; /* -1 untextured, else 0..255 */
+    int32_t      tex_slot;    /* -1 untextured, else 0..255 */
+    uint32_t     fog_enabled; /* 1 = obey atmosphere fog, 0 = bypass fog */
     ow_dpc_batch batch;
 } ow_rs_mesh_bucket;
-
-typedef struct ow_rs_mesh_group {
-    ow_rs_mesh_bucket *buckets;
-    uint32_t           count;
-    uint32_t           cap;
-} ow_rs_mesh_group;
-
-typedef struct ow_rs_switch_geom {
-    uint32_t         node_offset;
-    uint16_t         special_id;
-    uint8_t          child_count;
-    ow_rs_mesh_group states[OW_RS_MAX_SWITCH_STATES];
-} ow_rs_switch_geom;
 
 typedef struct ow_rs_fx_item {
     int      active;
@@ -98,11 +86,20 @@ struct ow_render_scene {
     const ow_vfs            *vfs;
     const ow_asset_archives *archives;
 
-    /* Dynamic world geometry split into static + per-switch states */
-    int               has_split_world;
-    ow_rs_mesh_group  static_world;
-    uint32_t          switch_count;
-    ow_rs_switch_geom switches[OW_DPC_MAX_SWITCHES];
+    /* Per-frame DPC evaluation state (detail level, visual mode, atmosphere, telemetry) */
+    uint32_t              detail_level;
+    int32_t               visual_mode;
+    ow_p3_atmosphere      active_atmo;
+    int                   has_active_atmo;
+    ow_dpc_eval_stats     last_stats;
+    int                   has_last_stats;
+
+    /* Reusable dynamic per-frame world evaluation & batching pools */
+    ow_dpc_draw_instance *eval_instances;
+    uint32_t              eval_inst_cap;
+    ow_rs_mesh_bucket    *frame_buckets;
+    uint32_t              frame_bucket_count;
+    uint32_t              frame_bucket_cap;
 
     /* Cached unit skeletons from units.ff */
     uint32_t          skel_count;
@@ -122,7 +119,7 @@ struct ow_render_scene {
     ow_rs_entity_anim unit_anim[OW_MIS_MAX_UNITS];
     ow_rs_fx_item     fx_pool[OW_RS_MAX_FX_POOL];
 
-    /* Reusable scratch vertex/index staging buffer for skinned meshes */
+    /* Reusable scratch vertex/index staging buffer for skinned & world meshes */
     ow_gpu_vertex    *scratch_verts;
     uint32_t          scratch_vcap;
     uint32_t         *scratch_idx;
@@ -171,39 +168,6 @@ static const char *rs_basename(const char *p)
     return base;
 }
 
-static uint16_t rs_rd16(const uint8_t *p)
-{
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8u));
-}
-
-static int16_t rs_rd16s(const uint8_t *p)
-{
-    return (int16_t)rs_rd16(p);
-}
-
-static uint32_t rs_rd32(const uint8_t *p)
-{
-    return ((uint32_t)p[0]) |
-           ((uint32_t)p[1] << 8u) |
-           ((uint32_t)p[2] << 16u) |
-           ((uint32_t)p[3] << 24u);
-}
-
-static int32_t rs_rd32s(const uint8_t *p)
-{
-    return (int32_t)rs_rd32(p);
-}
-
-static int rs_dpc_at(uint32_t ptr, uint32_t base, size_t size, uint32_t *out_off)
-{
-    uint32_t off;
-    if (ptr < base) return -1;
-    off = (ptr - base) & ~3u;
-    if ((size_t)off >= size) return -1;
-    *out_off = off;
-    return 0;
-}
-
 static uint8_t rs_clamp_u8(float v)
 {
     if (v <= 0.0f) return 0u;
@@ -217,20 +181,6 @@ static float rs_dist3(const float a[3], const float b[3])
     float dy = a[1] - b[1];
     float dz = a[2] - b[2];
     return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-
-static void rs_mat3_mul(float a[3][3], float b[3][3], float out[3][3])
-{
-    int r, c, k;
-    float tmp[3][3];
-    for (r = 0; r < 3; r++) {
-        for (c = 0; c < 3; c++) {
-            float s = 0.0f;
-            for (k = 0; k < 3; k++) s += a[r][k] * b[k][c];
-            tmp[r][c] = s;
-        }
-    }
-    memcpy(out, tmp, sizeof(tmp));
 }
 
 static int rs_ensure_scratch(ow_render_scene *s, uint32_t vc, uint32_t ic)
@@ -266,581 +216,253 @@ static int rs_ensure_scratch(ow_render_scene *s, uint32_t vc, uint32_t ic)
 }
 
 /* ---------------------------------------------------------------------------
- * Dynamic Switch-Split World DPC Loader
+ * Dynamic Per-Frame World DPC Batching (Preserved Scene Graph: LOD/Zones/Switches)
  * --------------------------------------------------------------------------- */
 
-static void rs_group_free(ow_rs_mesh_group *g)
+static void rs_frame_buckets_free(ow_render_scene *s)
 {
     uint32_t i;
-    if (g == NULL) return;
-    for (i = 0u; i < g->count; i++) {
-        free(g->buckets[i].batch.verts);
-        free(g->buckets[i].batch.indices);
+    if (s == NULL) return;
+    for (i = 0u; i < s->frame_bucket_count; i++) {
+        free(s->frame_buckets[i].batch.verts);
+        free(s->frame_buckets[i].batch.indices);
     }
-    free(g->buckets);
-    memset(g, 0, sizeof(*g));
+    free(s->frame_buckets);
+    s->frame_buckets      = NULL;
+    s->frame_bucket_count = 0u;
+    s->frame_bucket_cap   = 0u;
+    free(s->eval_instances);
+    s->eval_instances     = NULL;
+    s->eval_inst_cap      = 0u;
 }
 
-static void rs_world_free(ow_render_scene *s)
+static void rs_frame_buckets_reset(ow_render_scene *s)
 {
-    uint32_t i, st;
-    if (s == NULL) return;
-    rs_group_free(&s->static_world);
-    for (i = 0u; i < s->switch_count && i < OW_DPC_MAX_SWITCHES; i++) {
-        for (st = 0u; st < OW_RS_MAX_SWITCH_STATES; st++) {
-            rs_group_free(&s->switches[i].states[st]);
+    uint32_t i;
+    for (i = 0u; i < s->frame_bucket_count; i++) {
+        s->frame_buckets[i].batch.vcount = 0u;
+        s->frame_buckets[i].batch.icount = 0u;
+    }
+}
+
+static ow_dpc_batch *rs_frame_get_bucket(ow_render_scene *s, int32_t tex_slot,
+                                         uint32_t blend_mode, uint32_t wrap_uv,
+                                         uint32_t fog_enabled)
+{
+    uint32_t i;
+    for (i = 0u; i < s->frame_bucket_count; i++) {
+        ow_rs_mesh_bucket *bk = &s->frame_buckets[i];
+        if (bk->tex_slot == tex_slot &&
+            bk->fog_enabled == fog_enabled &&
+            bk->batch.blend_mode == blend_mode &&
+            bk->batch.wrap_uv == wrap_uv) {
+            return &bk->batch;
         }
     }
-    s->switch_count    = 0u;
-    s->has_split_world = 0;
+    if (s->frame_bucket_count >= s->frame_bucket_cap) {
+        uint32_t ncap = (s->frame_bucket_cap == 0u) ? 32u : (s->frame_bucket_cap * 2u);
+        ow_rs_mesh_bucket *nb = (ow_rs_mesh_bucket *)realloc(
+            s->frame_buckets, (size_t)ncap * sizeof(ow_rs_mesh_bucket));
+        if (nb == NULL) return NULL;
+        s->frame_buckets    = nb;
+        s->frame_bucket_cap = ncap;
+    }
+    memset(&s->frame_buckets[s->frame_bucket_count], 0, sizeof(ow_rs_mesh_bucket));
+    s->frame_buckets[s->frame_bucket_count].tex_slot         = tex_slot;
+    s->frame_buckets[s->frame_bucket_count].fog_enabled      = fog_enabled;
+    s->frame_buckets[s->frame_bucket_count].batch.blend_mode = blend_mode;
+    s->frame_buckets[s->frame_bucket_count].batch.wrap_uv    = wrap_uv;
+    return &s->frame_buckets[s->frame_bucket_count++].batch;
 }
 
-static int rs_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
+static int rs_batch_append_mesh(ow_dpc_batch *b,
+                                const ow_gpu_vertex *verts, uint32_t vc,
+                                const uint32_t *indices, uint32_t ic)
 {
     uint32_t base = b->vcount;
-    if (b->vcount > 0x3FFFFFFCu || b->icount > 0x3FFFFFFCu) {
+    uint32_t i;
+    if (vc == 0u || ic == 0u) return 0;
+    if (vc > 0x20000000u || ic > 0x20000000u ||
+        b->vcount > 0x3FFFFFFFu - vc || b->icount > 0x3FFFFFFFu - ic) {
         return -1;
     }
-    if (b->vcount + 3u > b->vcap) {
-        uint32_t ncap = (b->vcap == 0u) ? 128u : (b->vcap * 2u);
-        ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
+    if (b->vcount + vc > b->vcap) {
+        uint32_t ncap = (b->vcap == 0u) ? 256u : b->vcap;
+        ow_gpu_vertex *nv;
+        while (ncap < b->vcount + vc) ncap *= 2u;
+        nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
         if (nv == NULL) return -1;
         b->verts = nv;
         b->vcap  = ncap;
     }
-    if (b->icount + 3u > b->icap) {
-        uint32_t ncap = (b->icap == 0u) ? 128u : (b->icap * 2u);
-        uint32_t *ni = (uint32_t *)realloc(b->indices, (size_t)ncap * sizeof(uint32_t));
+    if (b->icount + ic > b->icap) {
+        uint32_t ncap = (b->icap == 0u) ? 256u : b->icap;
+        uint32_t *ni;
+        while (ncap < b->icount + ic) ncap *= 2u;
+        ni = (uint32_t *)realloc(b->indices, (size_t)ncap * sizeof(uint32_t));
         if (ni == NULL) return -1;
         b->indices = ni;
         b->icap    = ncap;
     }
-    memcpy(b->verts + base, tri, 3u * sizeof(ow_gpu_vertex));
-    b->indices[b->icount++] = base + 0u;
-    b->indices[b->icount++] = base + 1u;
-    b->indices[b->icount++] = base + 2u;
-    b->vcount += 3u;
+    memcpy(b->verts + base, verts, (size_t)vc * sizeof(ow_gpu_vertex));
+    for (i = 0u; i < ic; i++) {
+        b->indices[b->icount + i] = base + indices[i];
+    }
+    b->vcount += vc;
+    b->icount += ic;
     return 0;
 }
 
-static ow_dpc_batch *rs_group_get_batch(ow_rs_mesh_group *g, int32_t tex_slot,
-                                        uint32_t blend_mode, uint32_t wrap_uv)
+static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
+                                      ow_renderer *ren, const ow_camera *cam)
 {
-    uint32_t i;
-    for (i = 0u; i < g->count; i++) {
-        if (g->buckets[i].tex_slot == tex_slot &&
-            g->buckets[i].batch.blend_mode == blend_mode) {
-            if (wrap_uv) g->buckets[i].batch.wrap_uv = 1u;
-            return &g->buckets[i].batch;
+    ow_dpc_eval_options opts;
+    float fwd[3];
+    float flen;
+    int is_classic = (scene->visual_mode != OW_VMODE_ENHANCED);
+    int32_t count, i;
+    uint32_t bi;
+    ow_draw_state st;
+
+    fwd[0] = cam->target[0] - cam->eye[0];
+    fwd[1] = cam->target[1] - cam->eye[1];
+    fwd[2] = cam->target[2] - cam->eye[2];
+    flen = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+    if (flen > 0.001f) {
+        fwd[0] /= flen; fwd[1] /= flen; fwd[2] /= flen;
+    } else {
+        fwd[0] = 0.0f; fwd[1] = 1.0f; fwd[2] = 0.0f;
+    }
+
+    memset(&opts, 0, sizeof(opts));
+    opts.cam_pos[0]   = (int32_t)lroundf(cam->eye[0]);
+    opts.cam_pos[1]   = (int32_t)lroundf(cam->eye[1]);
+    opts.cam_pos[2]   = (int32_t)lroundf(cam->eye[2]);
+    opts.cam_fwd[0]   = fwd[0];
+    opts.cam_fwd[1]   = fwd[1];
+    opts.cam_fwd[2]   = fwd[2];
+    opts.use_cam_fwd  = 1;
+    opts.detail_level = scene->detail_level;
+    opts.use_switches = 1;
+    opts.clip_range   = is_classic ? cam->zfar : 0.0f;
+
+    if (scene->eval_inst_cap < 512u) {
+        ow_dpc_draw_instance *ni = (ow_dpc_draw_instance *)realloc(
+            scene->eval_instances, 512u * sizeof(ow_dpc_draw_instance));
+        if (ni == NULL) return;
+        scene->eval_instances = ni;
+        scene->eval_inst_cap  = 512u;
+    }
+
+    count = ow_dpc_eval_frame(&sim->dpc, &opts, scene->eval_instances,
+                              scene->eval_inst_cap, &scene->last_stats);
+    scene->has_last_stats = (count >= 0) ? 1 : 0;
+    if (count > (int32_t)scene->eval_inst_cap) {
+        ow_dpc_draw_instance *ni = (ow_dpc_draw_instance *)realloc(
+            scene->eval_instances, (size_t)count * sizeof(ow_dpc_draw_instance));
+        if (ni != NULL) {
+            scene->eval_instances = ni;
+            scene->eval_inst_cap  = (uint32_t)count;
+            count = ow_dpc_eval_frame(&sim->dpc, &opts, scene->eval_instances,
+                                      scene->eval_inst_cap, &scene->last_stats);
+        } else {
+            count = (int32_t)scene->eval_inst_cap;
         }
     }
-    if (g->count >= g->cap) {
-        uint32_t ncap = (g->cap == 0u) ? 8u : (g->cap * 2u);
-        ow_rs_mesh_bucket *nb = (ow_rs_mesh_bucket *)realloc(
-            g->buckets, (size_t)ncap * sizeof(ow_rs_mesh_bucket));
-        if (nb == NULL) return NULL;
-        g->buckets = nb;
-        g->cap     = ncap;
-    }
-    memset(&g->buckets[g->count], 0, sizeof(ow_rs_mesh_bucket));
-    g->buckets[g->count].tex_slot         = tex_slot;
-    g->buckets[g->count].batch.blend_mode = blend_mode;
-    g->buckets[g->count].batch.wrap_uv    = wrap_uv;
-    return &g->buckets[g->count++].batch;
-}
+    if (count <= 0) return;
 
-static void rs_emit_world_mesh(const uint8_t *data, size_t size, uint32_t base,
-                               uint32_t mesh_off, float rot[3][3],
-                               const float move[3], float scale,
-                               const ow_tpc_bank *tpc, ow_rs_mesh_group *target)
-{
-    uint32_t vbase = 0u, p = 0u, n_polys, pi;
-    /* Directional sun vector (warm sunlight from upper-northeast + hemisphere fill) */
-    const float sun_x = 0.44f, sun_y = 0.34f, sun_z = 0.83f;
+    rs_frame_buckets_reset(scene);
 
-    if (target == NULL || (size_t)mesh_off + 0x14u > size) return;
-    if (rs_dpc_at(rs_rd32(data + mesh_off + 4u), base, size, &vbase) != 0) return;
-    if (rs_dpc_at(rs_rd32(data + mesh_off + 0x0Cu), base, size, &p) != 0) return;
-    n_polys = rs_rd32(data + mesh_off + 0x10u);
+    for (i = 0; i < count; i++) {
+        const ow_dpc_draw_instance *di = &scene->eval_instances[i];
+        const ow_dpc_mesh_geom *mg;
+        uint32_t pi;
 
-    for (pi = 0u; pi < n_polys; pi++) {
-        uint8_t lw, kind, uv_count, repeat_uv;
-        uint32_t colour;
-        uint16_t slots[4];
-        int32_t tex_slot = -1;
-        uint16_t uvs[4][2];
-        ow_gpu_vertex corners[4];
-        int n_corners = 0, ci;
-        float nx, ny, nz, wnx, wny, wnz, ndotl, hemi, shade_r, shade_g, shade_b;
-        uint8_t br, bg, bb;
-
-        if ((size_t)p + 0x1Cu > size) break;
-        lw = data[p + 2u];
-        if (lw == 0u) break;
-
-        slots[0]  = rs_rd16(data + p + 4u);
-        slots[1]  = rs_rd16(data + p + 6u);
-        slots[2]  = rs_rd16(data + p + 8u);
-        slots[3]  = rs_rd16(data + p + 10u);
-        kind      = data[p + 0x12u] & 7u;
-        colour    = rs_rd32(data + p + 0x18u) & 0xFFFFFFu;
-        uv_count  = data[p] & 0x7Fu;
-        repeat_uv = (data[p] & 0x80u) ? 1u : 0u;
-
-        nx = (float)rs_rd16s(data + p + 12u) / 4096.0f;
-        ny = (float)rs_rd16s(data + p + 14u) / 4096.0f;
-        nz = (float)rs_rd16s(data + p + 16u) / 4096.0f;
-        wnx = rot[0][0] * nx + rot[0][1] * ny + rot[0][2] * nz;
-        wny = rot[1][0] * nx + rot[1][1] * ny + rot[1][2] * nz;
-        wnz = rot[2][0] * nx + rot[2][1] * ny + rot[2][2] * nz;
-        ndotl = fmaxf(0.0f, wnx * sun_x + wny * sun_y + wnz * sun_z);
-        hemi  = 0.5f + 0.5f * wnz;
-        shade_r = 0.42f + 0.16f * hemi + 0.46f * ndotl;
-        shade_g = 0.44f + 0.16f * hemi + 0.43f * ndotl;
-        shade_b = 0.48f + 0.18f * hemi + 0.36f * ndotl;
-        if (shade_r > 1.0f) shade_r = 1.0f;
-        if (shade_g > 1.0f) shade_g = 1.0f;
-        if (shade_b > 1.0f) shade_b = 1.0f;
-
-        br = rs_clamp_u8((float)((colour >> 16) & 0xFFu) * shade_r);
-        bg = rs_clamp_u8((float)((colour >> 8) & 0xFFu) * shade_g);
-        bb = rs_clamp_u8((float)(colour & 0xFFu) * shade_b);
-        if (br == 0u && bg == 0u && bb == 0u) {
-            br = rs_clamp_u8(196.0f * shade_r);
-            bg = rs_clamp_u8(196.0f * shade_g);
-            bb = rs_clamp_u8(196.0f * shade_b);
-        }
-
-        memset(uvs, 0, sizeof(uvs));
-        if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
-            uint64_t uv_at64 = (uint64_t)p + 0x18u + 4u * (uint64_t)((data[p + 0x13u] >> 4) & 7u);
-            if (uv_at64 + (uint64_t)uv_count * 4u + 2u <= (uint64_t)size) {
-                uint32_t uv_at = (uint32_t)uv_at64;
-                uint32_t ui;
-                uint16_t tword;
-                for (ui = 0u; ui < uv_count; ui++) {
-                    uvs[ui][0] = rs_rd16(data + uv_at + ui * 4u);
-                    uvs[ui][1] = rs_rd16(data + uv_at + ui * 4u + 2u);
-                }
-                tword = rs_rd16(data + uv_at + uv_count * 4u);
-                tex_slot = (int32_t)(tword & 0x1FFu);
-                if (tex_slot < 0 || (uint32_t)tex_slot >= tpc->count ||
-                    (uint32_t)tex_slot >= OW_RS_MAX_WORLD_TEX) {
-                    tex_slot = -1;
-                }
-            }
-        }
-
-        if (kind == 3u || kind == 4u) {
-            static const int ord_tri[3]  = { 0, 2, 1 };
-            static const int ord_quad[4] = { 0, 3, 2, 1 };
-            const int *ord = (kind == 4u) ? ord_quad : ord_tri;
-            float tw = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].width > 0u)
-                     ? (float)tpc->tex[tex_slot].width : 1.0f;
-            float th = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].height > 0u)
-                     ? (float)tpc->tex[tex_slot].height : 1.0f;
-            n_corners = (kind == 4u) ? 4 : 3;
-
-            for (ci = 0; ci < n_corners; ci++) {
-                int sidx = ord[ci];
-                uint64_t voff64 = (uint64_t)vbase + (uint64_t)slots[sidx] * 8u;
-                uint32_t voff;
-                float vx, vy, vz;
-                if (voff64 + 6u > (uint64_t)size) {
-                    n_corners = 0;
-                    break;
-                }
-                voff = (uint32_t)voff64;
-                vx = (float)rs_rd16s(data + voff + 0u);
-                vy = (float)rs_rd16s(data + voff + 2u);
-                vz = (float)rs_rd16s(data + voff + 4u);
-
-                corners[ci].x = (rot[0][0] * vx + rot[0][1] * vy + rot[0][2] * vz) * scale + move[0];
-                corners[ci].y = (rot[1][0] * vx + rot[1][1] * vy + rot[1][2] * vz) * scale + move[1];
-                corners[ci].z = (rot[2][0] * vx + rot[2][1] * vy + rot[2][2] * vz) * scale + move[2];
-                corners[ci].w = 1.0f;
-                corners[ci].u = (tex_slot >= 0 && (uint32_t)sidx < uv_count)
-                              ? ((float)uvs[sidx][0] / tw) : 0.0f;
-                corners[ci].v = (tex_slot >= 0 && (uint32_t)sidx < uv_count)
-                              ? ((float)uvs[sidx][1] / th) : 0.0f;
-                corners[ci].rgba[0] = (tex_slot >= 0) ? rs_clamp_u8(255.0f * shade_r) : br;
-                corners[ci].rgba[1] = (tex_slot >= 0) ? rs_clamp_u8(255.0f * shade_g) : bg;
-                corners[ci].rgba[2] = (tex_slot >= 0) ? rs_clamp_u8(255.0f * shade_b) : bb;
-                corners[ci].rgba[3] = 255u;
-                corners[ci].view_dist = 0.0f;
-            }
-
-            if (n_corners >= 3) {
-                uint32_t bmode = (tex_slot >= 0 && tpc != NULL && tpc->tex[tex_slot].see_through)
-                               ? (uint32_t)OW_BLEND_ALPHA_KEY
-                               : (uint32_t)OW_BLEND_OPAQUE;
-                ow_dpc_batch *b = rs_group_get_batch(target, tex_slot, bmode, repeat_uv);
-                if (b != NULL) {
-                    ow_gpu_vertex t0[3];
-                    t0[0] = corners[0]; t0[1] = corners[1]; t0[2] = corners[2];
-                    (void)rs_batch_push_tri(b, t0);
-                    if (n_corners == 4) {
-                        ow_gpu_vertex t1[3];
-                        t1[0] = corners[0]; t1[1] = corners[2]; t1[2] = corners[3];
-                        (void)rs_batch_push_tri(b, t1);
-                    }
-                }
-            }
-        }
-        if ((size_t)p + (size_t)lw * 4u > size) {
-            break;
-        }
-        p += (uint32_t)lw * 4u;
-    }
-}
-
-typedef struct rs_dpc_frame {
-    uint32_t offset;
-    float    rot[3][3];
-    float    move[3];
-    float    scale;
-    int32_t  shift;
-    int32_t  sw_idx;   /* -1 = static world, else index into scene->switches[] */
-    uint32_t sw_state; /* switch child state 0..OW_RS_MAX_SWITCH_STATES-1 */
-} rs_dpc_frame;
-
-static int rs_load_split_world_dpc(ow_render_scene *scene, const ow_vfs *vfs,
-                                   const char *env_stem)
-{
-    char dpc_rel[256], tpc_rel[256];
-    uint8_t *data = NULL;
-    size_t size = 0u;
-    ow_tpc_bank tpc;
-    int has_tpc = 0;
-    uint32_t base, ver, root_shift, roots_off = 0u, root_cnt, i;
-    rs_dpc_frame *stack = NULL;
-    size_t sp = 0u, scap = 512u;
-    uint32_t visited = 0u;
-
-    rs_world_free(scene);
-    if (vfs == NULL || env_stem == NULL || env_stem[0] == '\0') {
-        return -1;
-    }
-
-    snprintf(dpc_rel, sizeof(dpc_rel), "structs/%s.dpc", env_stem);
-    if (ow_vfs_read_all(vfs, dpc_rel, &data, &size) != OW_VFS_OK) {
-        return -1;
-    }
-    if (size < 0x18u || memcmp(data, "DCPM", 4u) != 0) {
-        ow_vfs_free(data);
-        return -1;
-    }
-    ver = rs_rd32(data + 4u);
-    if (ver != 0x43u) {
-        ow_vfs_free(data);
-        return -1;
-    }
-
-    memset(&tpc, 0, sizeof(tpc));
-    snprintf(tpc_rel, sizeof(tpc_rel), "structs/%s.tpc", env_stem);
-    if (ow_tpc_load_vfs(vfs, tpc_rel, &tpc) == 0) {
-        has_tpc = 1;
-    }
-
-    base       = rs_rd32(data + 0x0Cu);
-    root_shift = rs_rd32(data + 0x10u);
-    if (rs_dpc_at(rs_rd32(data + 0x14u), base, size, &roots_off) != 0 ||
-        (size_t)roots_off + 4u > size) {
-        if (has_tpc) ow_tpc_free(&tpc);
-        ow_vfs_free(data);
-        return -1;
-    }
-    root_cnt = rs_rd32(data + roots_off);
-    if ((uint64_t)root_cnt > ((uint64_t)size - (uint64_t)roots_off - 4u) / 4u) {
-        if (has_tpc) ow_tpc_free(&tpc);
-        ow_vfs_free(data);
-        return -1;
-    }
-
-    stack = (rs_dpc_frame *)calloc(scap, sizeof(rs_dpc_frame));
-    if (stack == NULL) {
-        if (has_tpc) ow_tpc_free(&tpc);
-        ow_vfs_free(data);
-        return -1;
-    }
-
-    for (i = 0u; i < root_cnt; i++) {
-        uint32_t ridx = root_cnt - 1u - i;
-        uint32_t roff = 0u;
-        if (rs_dpc_at(rs_rd32(data + roots_off + 4u + ridx * 4u), base, size, &roff) == 0) {
-            rs_dpc_frame fr;
-            memset(&fr, 0, sizeof(fr));
-            fr.offset = roff;
-            fr.rot[0][0] = fr.rot[1][1] = fr.rot[2][2] = 1.0f;
-            fr.scale  = 1.0f;
-            fr.shift  = (int32_t)root_shift;
-            fr.sw_idx = -1;
-            if (sp < scap) {
-                stack[sp++] = fr;
-            }
-        }
-    }
-
-    while (sp > 0u) {
-        rs_dpc_frame cur = stack[--sp];
-        uint32_t o = cur.offset;
-        uint8_t op;
-        uint32_t kids[256];
-        int32_t kid_sw[256];
-        uint32_t kid_st[256];
-        uint32_t nkids = 0u;
-
-        if ((size_t)o >= size || visited++ >= 262144u) {
+        if (di->mesh_index < 0 || (uint32_t)di->mesh_index >= sim->dpc.sg_mesh_count) {
             continue;
         }
-        op = data[o];
+        mg = &sim->dpc.sg_meshes[di->mesh_index];
+        for (pi = 0u; pi < mg->part_count; pi++) {
+            const ow_dpc_mesh_part *part = &mg->parts[pi];
+            int32_t slot = part->tex_slot;
+            ow_dpc_batch *bk;
 
-        if ((op == 1u  && (size_t)o + 0x16u <= size && (data[o + 0x15u] & 2u)) ||
-            (op == 4u  && (size_t)o + 0x14u <= size && (data[o + 0x13u] & 2u)) ||
-            (op == 5u  && (size_t)o + 0x38u <= size && (data[o + 0x37u] & 2u)) ||
-            (op == 11u && (size_t)o + 0x05u <= size && (data[o + 0x04u] & 2u))) {
-            continue;
-        }
+            if (part->vcount == 0u || part->icount == 0u) continue;
+            if (slot >= (int32_t)OW_RS_MAX_WORLD_TEX) {
+                slot = -1;
+            }
+            if (rs_ensure_scratch(scene, part->vcount, 0u) != 0) continue;
 
-        if (op == 0u) {
-            ow_rs_mesh_group *dst = &scene->static_world;
-            if (cur.sw_idx >= 0 && (uint32_t)cur.sw_idx < scene->switch_count &&
-                cur.sw_state < OW_RS_MAX_SWITCH_STATES) {
-                dst = &scene->switches[cur.sw_idx].states[cur.sw_state];
-            }
-            rs_emit_world_mesh(data, size, base, o, cur.rot, cur.move, cur.scale,
-                               has_tpc ? &tpc : NULL, dst);
-            continue;
-        } else if (op == 1u) {
-            if ((size_t)o + 0x18u <= size) {
-                uint16_t sid = rs_rd16(data + o + 2u);
-                uint32_t cnt = data[o + 0x14u];
-                /* Special groups 6000/6010/6020 carry 2D HUD sprite tables, not 3D world geometry. */
-                if (sid == 6000u || sid == 6010u || sid == 6020u) {
-                    continue;
-                }
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x18u + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x18u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 2u) {
-            if ((size_t)o + 0x14u <= size) {
-                uint32_t cnt = rs_rd32(data + o + 0x10u);
-                uint32_t max_cnt = (uint32_t)(((uint64_t)size - (uint64_t)o - 0x14u) / 4u);
-                uint32_t best_near = 0xFFFFFFFFu, best_ch = 0u;
-                int found_zero = 0, found_any = 0;
-                if (cnt > max_cnt) {
-                    cnt = max_cnt;
-                }
-                for (i = 0u; i < cnt; i++) {
-                    uint32_t rec = 0u, ch = 0u;
-                    if ((uint64_t)o + 0x14u + (uint64_t)i * 4u + 4u > (uint64_t)size) {
-                        break;
-                    }
-                    if (rs_dpc_at(rs_rd32(data + o + 0x14u + i * 4u), base, size, &rec) == 0 &&
-                        (uint64_t)rec + 12u <= (uint64_t)size) {
-                        uint32_t far_d  = rs_rd32(data + rec + 0u);
-                        uint32_t near_d = rs_rd32(data + rec + 4u);
-                        if (rs_dpc_at(rs_rd32(data + rec + 8u), base, size, &ch) == 0) {
-                            if (near_d == 0u && far_d > 0u && !found_zero) {
-                                best_ch    = ch;
-                                found_zero = 1;
-                                break;
-                            }
-                            if (!found_any || near_d < best_near) {
-                                best_near = near_d;
-                                best_ch   = ch;
-                                found_any = 1;
-                            }
-                        }
-                    }
-                }
-                if (found_zero || (cnt > 1u && found_any)) {
-                    kids[nkids]   = best_ch;
-                    kid_sw[nkids] = cur.sw_idx;
-                    kid_st[nkids] = cur.sw_state;
-                    nkids++;
-                }
-            }
-        } else if (op == 3u) {
-            if ((size_t)o + 0x20u <= size) {
-                uint32_t cnt = data[o + 0x0Bu];
-                uint32_t sel = data[o + 0x0Cu];
-                if (sel < cnt && (size_t)o + 0x20u + (size_t)sel * 4u + 4u <= size) {
-                    uint32_t ch = 0u;
-                    if (rs_dpc_at(rs_rd32(data + o + 0x20u + sel * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 4u) {
-            if ((size_t)o + 0x14u <= size) {
-                float tf[3];
-                uint32_t cnt = data[o + 0x12u];
-                tf[0] = (float)rs_rd32s(data + o + 4u);
-                tf[1] = (float)rs_rd32s(data + o + 8u);
-                tf[2] = (float)rs_rd32s(data + o + 12u);
-                for (i = 0u; i < 3u; i++) {
-                    cur.move[i] += cur.scale * (cur.rot[i][0] * tf[0] +
-                                                cur.rot[i][1] * tf[1] +
-                                                cur.rot[i][2] * tf[2]);
-                }
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x14u + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x14u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 5u) {
-            if ((size_t)o + 0x38u <= size) {
-                float local[3][3], tf[3];
-                uint32_t cnt = data[o + 0x36u];
-                int r, c;
-                for (c = 0; c < 3; c++) {
-                    for (r = 0; r < 3; r++) {
-                        local[r][c] = (float)rs_rd32s(data + o + 4u + (uint32_t)(c * 3 + r) * 4u) / 4096.0f;
-                    }
-                }
-                tf[0] = (float)rs_rd32s(data + o + 0x28u);
-                tf[1] = (float)rs_rd32s(data + o + 0x2Cu);
-                tf[2] = (float)rs_rd32s(data + o + 0x30u);
-                for (r = 0; r < 3; r++) {
-                    cur.move[r] += cur.scale * (cur.rot[r][0] * tf[0] +
-                                                cur.rot[r][1] * tf[1] +
-                                                cur.rot[r][2] * tf[2]);
-                }
-                rs_mat3_mul(cur.rot, local, cur.rot);
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x38u + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x38u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 9u) {
-            /* Switch node: extract ALL states (0..min(cnt, 4)-1) for live toggle/destroy visibility! */
-            if ((size_t)o + 0x10u <= size) {
-                uint16_t sid = rs_rd16(data + o + 2u);
-                uint8_t  cnt = data[o + 6u];
-                uint8_t  sel = data[o + 7u];
-                if (cur.sw_idx < 0 && scene->switch_count < OW_DPC_MAX_SWITCHES) {
-                    int32_t sw_i = (int32_t)scene->switch_count++;
-                    ow_rs_switch_geom *sg = &scene->switches[sw_i];
-                    uint32_t s;
-                    memset(sg, 0, sizeof(*sg));
-                    sg->node_offset = o;
-                    sg->special_id  = sid;
-                    sg->child_count = cnt;
-                    for (s = 0u; s < (uint32_t)cnt && s < OW_RS_MAX_SWITCH_STATES && nkids < 256u; s++) {
-                        uint32_t ch = 0u;
-                        if ((size_t)o + 0x10u + (size_t)s * 4u + 4u <= size &&
-                            rs_dpc_at(rs_rd32(data + o + 0x10u + s * 4u), base, size, &ch) == 0) {
-                            kids[nkids]   = ch;
-                            kid_sw[nkids] = sw_i;
-                            kid_st[nkids] = s;
-                            nkids++;
-                        }
-                    }
-                } else if (sel < cnt && (size_t)o + 0x10u + (size_t)sel * 4u + 4u <= size) {
-                    uint32_t ch = 0u;
-                    if (rs_dpc_at(rs_rd32(data + o + 0x10u + (uint32_t)sel * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 11u) {
-            if ((size_t)o + 0x10u <= size) {
-                uint32_t ch = 0u;
-                if (rs_dpc_at(rs_rd32(data + o + 0x0Cu), base, size, &ch) == 0 ||
-                    rs_dpc_at(rs_rd32(data + o + 0x08u), base, size, &ch) == 0) {
-                    kids[nkids]   = ch;
-                    kid_sw[nkids] = cur.sw_idx;
-                    kid_st[nkids] = cur.sw_state;
-                    nkids++;
-                }
-            }
-        } else if (op == 12u) {
-            if ((size_t)o + 0x08u <= size) {
-                int32_t child_shift = (int32_t)rs_rd16(data + o + 4u);
-                uint32_t cnt        = rs_rd16(data + o + 6u);
-                int32_t diff        = cur.shift - child_shift;
-                if (diff > 24) diff = 24;
-                if (diff < -24) diff = -24;
-                cur.scale *= powf(2.0f, (float)diff);
-                cur.shift  = child_shift;
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x08u + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x08u + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
-            }
-        } else if (op == 15u) {
-            if ((size_t)o + 0x0Cu <= size) {
-                uint32_t cnt = data[o + 0x0Au];
-                for (i = 0u; i < cnt && nkids < 256u; i++) {
-                    uint32_t ch = 0u;
-                    if ((size_t)o + 0x0Cu + (size_t)i * 4u + 4u <= size &&
-                        rs_dpc_at(rs_rd32(data + o + 0x0Cu + i * 4u), base, size, &ch) == 0) {
-                        kids[nkids]   = ch;
-                        kid_sw[nkids] = cur.sw_idx;
-                        kid_st[nkids] = cur.sw_state;
-                        nkids++;
-                    }
-                }
+            ow_dpc_transform_mesh_part(part, &di->rot[0][0], di->move, di->scale,
+                                       cam->eye, fwd, is_classic,
+                                       scene->scratch_verts);
+            bk = rs_frame_get_bucket(scene, slot, part->blend_mode,
+                                     part->wrap_uv, part->fog_disable ? 0u : 1u);
+            if (bk != NULL) {
+                (void)rs_batch_append_mesh(bk, scene->scratch_verts, part->vcount,
+                                           part->indices, part->icount);
             }
         }
+        for (pi = 0u; pi < mg->sprite_count; pi++) {
+            static const uint32_t k_qidx[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
+            const ow_dpc_sprite *sp = &mg->sprites[pi];
+            ow_gpu_vertex qv[4];
+            int32_t slot = sp->tex_slot;
+            ow_dpc_batch *bk;
 
-        for (i = 0u; i < nkids; i++) {
-            uint32_t k = nkids - 1u - i;
-            rs_dpc_frame nxt = cur;
-            nxt.offset   = kids[k];
-            nxt.sw_idx   = kid_sw[k];
-            nxt.sw_state = kid_st[k];
-            if (sp >= scap) {
-                size_t ncap = scap * 2u;
-                rs_dpc_frame *ns;
-                if (ncap > 65536u) break;
-                ns = (rs_dpc_frame *)realloc(stack, ncap * sizeof(rs_dpc_frame));
-                if (ns == NULL) break;
-                stack = ns;
-                scap  = ncap;
+            if (slot >= (int32_t)OW_RS_MAX_WORLD_TEX) {
+                slot = -1;
             }
-            stack[sp++] = nxt;
+            if (!ow_dpc_transform_sprite(sp, &di->rot[0][0], di->move, di->scale,
+                                         cam->eye, fwd, is_classic, qv)) {
+                continue;
+            }
+            bk = rs_frame_get_bucket(scene, slot, sp->blend_mode,
+                                     sp->wrap_uv, sp->fog_disable ? 0u : 1u);
+            if (bk != NULL) {
+                (void)rs_batch_append_mesh(bk, qv, 4u, k_qidx, 6u);
+            }
         }
     }
 
-    free(stack);
-    if (has_tpc) ow_tpc_free(&tpc);
-    ow_vfs_free(data);
-    scene->has_split_world = 1;
-    return 0;
+    memset(&st, 0, sizeof(st));
+    st.is_screen_space = 0u;
+    st.primitive       = OW_PRIM_TRIANGLES;
+    st.depth_test      = 1u;
+    st.depth_write     = 1u;
+
+    /* Pass 1: opaque & alpha-key geometry */
+    for (bi = 0u; bi < scene->frame_bucket_count; bi++) {
+        const ow_rs_mesh_bucket *bk = &scene->frame_buckets[bi];
+        if (bk->batch.icount == 0u) continue;
+        if (bk->batch.blend_mode == OW_BLEND_SEMI_TRANS ||
+            bk->batch.blend_mode == OW_BLEND_ADDITIVE) {
+            continue;
+        }
+        st.texture_slot = bk->tex_slot;
+        st.blend_mode   = bk->batch.blend_mode;
+        st.wrap_uv      = bk->batch.wrap_uv;
+        st.fog_enabled  = bk->fog_enabled;
+        (void)ow_renderer_draw_primitives(ren, bk->batch.verts, bk->batch.vcount,
+                                          bk->batch.indices, bk->batch.icount, &st);
+    }
+
+    /* Pass 2: translucent / additive geometry */
+    st.depth_write = 0u;
+    for (bi = 0u; bi < scene->frame_bucket_count; bi++) {
+        const ow_rs_mesh_bucket *bk = &scene->frame_buckets[bi];
+        if (bk->batch.icount == 0u) continue;
+        if (bk->batch.blend_mode != OW_BLEND_SEMI_TRANS &&
+            bk->batch.blend_mode != OW_BLEND_ADDITIVE) {
+            continue;
+        }
+        st.texture_slot = bk->tex_slot;
+        st.blend_mode   = bk->batch.blend_mode;
+        st.wrap_uv      = bk->batch.wrap_uv;
+        st.fog_enabled  = bk->fog_enabled;
+        (void)ow_renderer_draw_primitives(ren, bk->batch.verts, bk->batch.vcount,
+                                          bk->batch.indices, bk->batch.icount, &st);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -990,9 +612,12 @@ static const char *rs_suit_dpc_name(int32_t suit_class, int32_t gender)
  * 3D Primitive Drawing Helpers (Skybox, Spheres, Boxes, Cones, Ribbons, Flags)
  * --------------------------------------------------------------------------- */
 
-static void rs_draw_skybox(ow_renderer *ren, const ow_sim *sim, const ow_camera *cam)
+static void rs_draw_skybox(const ow_render_scene *scene, ow_renderer *ren,
+                           const ow_sim *sim, const ow_camera *cam)
 {
-    const ow_p3_atmosphere *atmo = &sim->mission.atmosphere;
+    const ow_p3_atmosphere *atmo = (scene != NULL && scene->has_active_atmo)
+                                 ? &scene->active_atmo
+                                 : &sim->mission.atmosphere;
     float radius = fminf(cam->zfar * 0.70f, 26000.0f);
     uint8_t hz[3], zn[3], gnd[3];
     ow_gpu_vertex verts[32];
@@ -1003,6 +628,9 @@ static void rs_draw_skybox(ow_renderer *ren, const ow_sim *sim, const ow_camera 
     ow_draw_state st;
 
     if (radius < 4000.0f) radius = 4000.0f;
+    if (cam->zfar > 64.0f && radius > cam->zfar * 0.85f) {
+        radius = cam->zfar * 0.85f;
+    }
 
     /* Derive atmospheric zenith, horizon, and nadir colors from mission atmosphere */
     if (atmo->bg_rgb[0] == 0u && atmo->bg_rgb[1] == 0u && atmo->bg_rgb[2] == 0u &&
@@ -1393,34 +1021,6 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
     }
 }
 
-static void rs_draw_mesh_group(ow_renderer *ren, ow_rs_mesh_group *g, const float eye[3])
-{
-    uint32_t i, vi;
-    ow_draw_state st;
-
-    memset(&st, 0, sizeof(st));
-    st.fog_enabled     = 1u;
-    st.is_screen_space = 0u;
-    st.primitive       = OW_PRIM_TRIANGLES;
-    st.depth_test      = 1u;
-    st.depth_write     = 1u;
-
-    for (i = 0u; i < g->count; i++) {
-        ow_dpc_batch *b = &g->buckets[i].batch;
-        if (b->icount == 0u) continue;
-        for (vi = 0u; vi < b->vcount; vi++) {
-            float dx = b->verts[vi].x - eye[0];
-            float dy = b->verts[vi].y - eye[1];
-            float dz = b->verts[vi].z - eye[2];
-            b->verts[vi].view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        }
-        st.texture_slot = g->buckets[i].tex_slot;
-        st.blend_mode   = b->blend_mode;
-        st.wrap_uv      = b->wrap_uv;
-        (void)ow_renderer_draw_primitives(ren, b->verts, b->vcount, b->indices, b->icount, &st);
-    }
-}
-
 /* ---------------------------------------------------------------------------
  * FX Pool Ingestion & Dynamic Visual Effects
  * --------------------------------------------------------------------------- */
@@ -1524,6 +1124,8 @@ int ow_render_scene_init(ow_render_scene **out_scene, const ow_vfs *vfs,
 
     s->vfs                = vfs;
     s->archives           = archives;
+    s->detail_level       = (uint32_t)OW_DETAIL_HIGH;
+    s->visual_mode        = OW_VMODE_CLASSIC_D3D;
     s->next_unit_tex_slot = OW_RS_UNIT_TEX_BASE;
     rs_load_motion_clips(s, archives);
 
@@ -1537,7 +1139,7 @@ void ow_render_scene_shutdown(ow_render_scene *scene)
     int g, c;
     if (scene == NULL) return;
 
-    rs_world_free(scene);
+    rs_frame_buckets_free(scene);
     for (i = 0u; i < scene->skel_count; i++) {
         if (scene->skels[i].loaded) {
             ow_skeleton_free(&scene->skels[i].skel);
@@ -1555,6 +1157,44 @@ void ow_render_scene_shutdown(ow_render_scene *scene)
     free(scene);
 }
 
+void ow_render_scene_set_detail_level(ow_render_scene *scene, uint32_t detail_level)
+{
+    if (scene == NULL) return;
+    if (detail_level > (uint32_t)OW_DETAIL_HIGH) {
+        detail_level = (uint32_t)OW_DETAIL_HIGH;
+    }
+    scene->detail_level = detail_level;
+}
+
+void ow_render_scene_set_visual_mode(ow_render_scene *scene, int32_t visual_mode)
+{
+    if (scene == NULL) return;
+    scene->visual_mode = visual_mode;
+}
+
+void ow_render_scene_set_atmosphere(ow_render_scene *scene, const ow_p3_atmosphere *atmo)
+{
+    if (scene == NULL) return;
+    if (atmo != NULL) {
+        scene->active_atmo     = *atmo;
+        scene->has_active_atmo = 1;
+    } else {
+        scene->has_active_atmo = 0;
+    }
+}
+
+int ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_stats *out_stats)
+{
+    if (scene == NULL || !scene->has_last_stats) {
+        if (out_stats != NULL) memset(out_stats, 0, sizeof(*out_stats));
+        return 0;
+    }
+    if (out_stats != NULL) {
+        *out_stats = scene->last_stats;
+    }
+    return 1;
+}
+
 int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
                                  const ow_vfs *vfs, const ow_asset_archives *archives,
                                  ow_renderer *ren)
@@ -1569,18 +1209,13 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
     scene->time_s                 = 0.0f;
     scene->last_fx_tick           = 0u;
     scene->unit_textures_uploaded = 0;
+    scene->has_last_stats         = 0;
+    memset(&scene->last_stats, 0, sizeof(scene->last_stats));
     memset(scene->player_anim, 0, sizeof(scene->player_anim));
     memset(scene->unit_anim, 0, sizeof(scene->unit_anim));
     memset(scene->fx_pool, 0, sizeof(scene->fx_pool));
 
     rs_load_motion_clips(scene, archives);
-
-    /* Split world DPC into static geometry + dynamic switch state buckets */
-    if (vfs != NULL && sim->mission.environment_stem[0] != '\0') {
-        (void)rs_load_split_world_dpc(scene, vfs, sim->mission.environment_stem);
-    } else {
-        rs_world_free(scene);
-    }
 
     /* Pre-warm suit & mission unit skeletons from units.ff */
     if (archives != NULL && archives->units_ff != NULL) {
@@ -1617,36 +1252,16 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
     scene->time_s += dt_s;
     rs_ingest_fx(scene, sim, (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS);
 
-    /* 1. Skybox dome / atmospheric horizon gradient */
-    rs_draw_skybox(ren, sim, cam);
+    /* 1. Skybox dome: Enhanced mode draws atmospheric gradient + sun; Classic modes
+     *    keep the exact .MIS background_rgb clear color (matching 0x4E1C1C). */
+    if (scene->visual_mode == OW_VMODE_ENHANCED) {
+        rs_draw_skybox(scene, ren, sim, cam);
+    }
 
-    /* 2. World DPC geometry + live dynamic switch visibility */
-    if (scene->has_split_world) {
-        rs_draw_mesh_group(ren, &scene->static_world, cam->eye);
-        for (i = 0u; i < scene->switch_count; i++) {
-            ow_rs_switch_geom *sg = &scene->switches[i];
-            uint8_t state = 0u;
-            int destroyed = 0;
-            uint32_t si;
-
-            /* Find matching live switch in sim->dpc.switches[] */
-            for (si = 0u; si < sim->dpc.switch_count; si++) {
-                if (sim->dpc.switches[si].node_offset == sg->node_offset) {
-                    state     = sim->dpc.switches[si].state;
-                    destroyed = sim->dpc.switches[si].destroyed;
-                    break;
-                }
-            }
-            if (destroyed && sg->child_count <= 1u) {
-                continue; /* Destroyed single-state structure hidden */
-            }
-            if (destroyed && state == 0u && sg->child_count > 1u) {
-                state = 1u;
-            }
-            if (state < OW_RS_MAX_SWITCH_STATES) {
-                rs_draw_mesh_group(ren, &sg->states[state], cam->eye);
-            }
-        }
+    /* 2. World DPC geometry: evaluate preserved scene graph (LOD, Zones, Switches)
+     *    every frame; fall back to synthetic flat batches only when sg_node_count == 0. */
+    if (sim->has_dpc && sim->dpc.sg_node_count > 0u) {
+        rs_draw_world_scene_graph(scene, sim, ren, cam);
     } else if (sim->has_dpc) {
         /* Fallback when raw DPC wasn't on VFS (synthetic in-memory DPC tests) */
         ow_draw_state st;
