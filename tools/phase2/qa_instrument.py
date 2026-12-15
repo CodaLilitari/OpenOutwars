@@ -1264,20 +1264,24 @@ def _apply_mission_qa(temp_hook: Path, route_code: str, strip_tiles: bool) -> li
         proxy = _replace_exact(proxy, sig, sig + "    " + stmt + "\n", sig.splitlines()[0])
 
     # 10. mission_sim_tick: count entry + emit SIM on key frames & countdown trigger.
+    # The anchor is the replacement path at the end of the wrapper; the trace
+    # recorder's original-simulation path above it returns early and is left alone.
     proxy = _replace_exact(
         proxy,
-        "void __watcall ow_mission_sim_tick_win32(void)\n"
-        "{\n"
-        "    ow_close181_globals g;\n"
+        "    if (ow_trace_enabled())\n"
+        "        ow_trace_pre_sim_tick((uint8_t *)ow_exe_base);\n"
         "    game_close181_globals(&g);\n"
         "    ow_mission_sim_tick(&g, &ow_game_close181_ops);\n"
+        "    if (ow_trace_enabled())\n"
+        "        ow_trace_post_sim_tick((uint8_t *)ow_exe_base);\n"
         "}\n",
-        "void __watcall ow_mission_sim_tick_win32(void)\n"
-        "{\n"
-        "    ow_close181_globals g;\n"
+        "    if (ow_trace_enabled())\n"
+        "        ow_trace_pre_sim_tick((uint8_t *)ow_exe_base);\n"
         "    qa_entry_mission_sim_tick++;\n"
         "    game_close181_globals(&g);\n"
         "    ow_mission_sim_tick(&g, &ow_game_close181_ops);\n"
+        "    if (ow_trace_enabled())\n"
+        "        ow_trace_post_sim_tick((uint8_t *)ow_exe_base);\n"
         "    if (qa_enabled && qa_in_mission) {\n"
         "        int hit_q = (I(0x00954A20u) != 0 && !qa_countdown_logged);\n"
         "        if (hit_q) qa_countdown_logged = 1;\n"
@@ -1624,10 +1628,12 @@ def _apply_mission_qa(temp_hook: Path, route_code: str, strip_tiles: bool) -> li
     proxy = _replace_exact(
         proxy,
         "            ow_log(\"owhook: GOG 1.0 exe recognised, installing hooks\");\n"
+        "            ow_trace_probe_env(ow_log);\n"
         "            install_hooks(exe);\n",
         "            qa_init_env();\n"
         "            qa_close181_run(exe, 0);\n"
         "            ow_log(\"owhook: GOG 1.0 exe recognised, installing hooks\");\n"
+        "            ow_trace_probe_env(ow_log);\n"
         "            install_hooks(exe);\n"
         "            qa_close181_run(exe, 1);\n",
         "DllMain install_hooks",
