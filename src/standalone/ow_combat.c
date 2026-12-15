@@ -447,11 +447,13 @@ static void combat_sync_player_to_body(ow_sim_remote_player *rp)
         int16_t y = ow_body_angle_wrap_16(combat_lround_i32((double)rp->yaw_deg * (4096.0 / 360.0)));
         b->angles[2] = b->move_angles[2] = b->prev_angles[2] = y;
         b->ang_vel[2] = 0;
+        ow_col_angles_to_matrix(b->prev_angles, b->obj_rot);
     }
     if (isfinite(rp->pitch_deg) && fabsf(rp->pitch_deg - rp->combat.sync_pitch_deg) > 1e-4f) {
         int16_t p = ow_body_angle_wrap_16(-combat_lround_i32((double)rp->pitch_deg * (4096.0 / 360.0)));
         b->angles[0] = b->move_angles[0] = b->prev_angles[0] = p;
         b->ang_vel[0] = 0;
+        ow_col_angles_to_matrix(b->prev_angles, b->obj_rot);
     }
     if (rp->grounded != rp->combat.sync_grounded) {
         b->airborne      = (uint8_t)(rp->grounded ? 0u : 1u);
