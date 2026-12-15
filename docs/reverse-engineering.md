@@ -211,9 +211,64 @@ Three base classes carry the rest. `0x4534D8` is the actor itself (vtable `0x526
 | `+0x28` | `0x453C1C` | the tick. The base tick sets the visual's water flag (`+0x168` = `0x14` when `world_point_query` reports `0x1644`); below the world's floor (world `+0x3BA0` × 32) the actor dies through `+0x30` when the world byte `+0x3BA9` is 2 and its class code (`+0x148`) is neither `0xC` nor 5, and is otherwise put back on the floor; a live actor then counts the timer at `+0x1C` down and runs `+0x18`, `+0x20`, `+0x24` |
 | `+0x30` | `0x453EA0` | die: hit points to 0, one member off the squad's count (byte `+0x3B`, not for type 5012), vtable `+0x1C`, and for the squad's last member trigger event kind 1 (the squad's id byte `+0x20`, b 3) |
 
-The Hydran ground classes tick through `0x448740`: it updates the sub-objects at `+0x178`–`+0x18C`, runs the base tick, and every fifth frame casts a world ray at the target (`+0x158`, within `0x7D00`) to set `+0x120` (in sight). It posts trigger event kind 1 with b 1 ("unit is threatened") when byte `+0x1A4` is set, when the target is within `0x280`, or when it is within `+0x164` and no more than `0x200` from the actor's heading. Their move slot is `0x4481A8` (the laborer's `0x444FBC` jumps there): 1,415 bytes that follow the ground with `ballistic_ground_test` (`0x437F04`) and call nothing but mapped helpers. That makes it the first piece to port.
+The Hydran ground classes tick through `0x448740`: it updates the sub-objects at `+0x178`–`+0x18C`, runs the base tick, and every fifth frame casts a world ray at the target (`+0x158`, within `0x7D00`) to set `+0x120` (in sight). It posts trigger event kind 1 with b 1 ("unit is threatened") when byte `+0x1A4` is set, when the target is within `0x280`, or when it is within `+0x164` and no more than `0x200` from the actor's heading. Their move slot is `hydran_move` (`0x4481A8`; the laborer's `0x444FBC` jumps there). Its 1,415 bytes keep the actor on the ground and tilted to it, but do not move it across the ground: that is the body's job, driven by the brain ([below](#hydran-brain-and-body)).
 
 The tool also counts what the slots reach: from the 172 slot functions of the 28 vtables (the 26 the classes use and the Hydran and flyer bases), 590 functions are reachable through direct calls, and 394 of them (107,095 instruction bytes) are not marked reimplemented in the symbol map. Some of that is shared code (sound, particles, drawing helpers), and calls through sub-object vtables are not counted.
+
+### Hydran brain and body
+
+The Hydran ground classes walk through two parts that the slot table does not show: a brain that runs behaviors, and a body that moves the actor.
+
+**Body** (`actor + 0xCC`, built by `body_ctor` `0x451E60` from `actor_ctor`, vtable `0x525B64`). `hydran_bind_body` (`0x447E9C`, slot `+0x34`) points it at the actor's position (`+0x24`) and angles (`+0x30`). Each tick `body_tick` (`0x451F30`) adds its angular velocity (three i16 at `+0x3C`) to the angles, rotates its local velocity (three i32 at `+0`) by the new angles and adds the result to the position. Behaviors move the actor by setting those two velocities.
+
+**Brain** (`actor + 0x188`, 0x334 bytes, `hydran_brain_ctor` `0x417F04`). A stack of at most five behaviors kept in priority order: state ids at `+8`, priorities at `+0x1C`, tags at `+0x30`, 0x28-byte entries at `+0x44` and the count at `+4`. `behavior_push` (`0x4179EC`) inserts a behavior after every entry of equal or higher priority. A class registers a handler and an animation for each state with `table10c_2d0_set_417f98` (`0x417F98`, tables at `+0x10C` and `+0x2D0`).
+
+**A Hydran's tick** (`hydran_actor_tick`, `0x448740`):
+
+1. It updates the sub-objects at `+0x178`, `+0x17C`, `+0x184` and `+0x180` (method `+4` of the vtable at their `+0xC`), then `+0x18C` (method `+0xC` of the vtable at its `+0x94`).
+2. Unless byte `+0x14` is set, it runs `hydran_brain_tick` (`0x417FA8`). That passes the top state's animation to the sequencer at `+0x174` and runs `behavior_stack_tick` (`0x417DB0`), which calls the top handler with the body and the top entry, pops the entry when the handler returns 1, and then runs `body_tick`, with or without behaviors.
+3. It runs `actor_tick` (`0x453C1C`), which calls think (`+0x18`, empty for Hydrans), move (`+0x20`, `hydran_move`) and act (`+0x24`), then does the fifth-frame target ray and the "threatened" event described above.
+
+**`hydran_move` in detail.** With byte `+0x14` set it only copies the actor's position and angles to the model. Otherwise it queries `ballistic_ground_test` (`0x437F04`) 5 tiles up and 20 down (150 when `+0x11C` is set). The query is at the actor's position, or `(+0x1D8) × 32` ahead of it when the value it stored at `+0x130` on the last tick (the negated z of the ground normal, `+0x1000` on a level floor) is `-0x800` or less.
+
+- **Falling:** the actor is at least `(+0x154) × 32 + 0x2580` above the ground (`+0x154` a signed byte). It sets bytes `+0x134` and `+0x1B8` and counts frames at `+0x1EC`; `+0x1F0` turns on from 45.
+- **Too steep:** the normal's z is above the limit, a level floor being `-0x1000`. The limit is `-0x400` when the ray hit a heightfield (the query's `+0x10`, set when `hit & 5` is 5) and `-0x60E` otherwise. It sets the same two bytes, the frame count goes to 0, and the normal is replaced by a level one.
+- **On the ground:** both bytes and the frame count go back to 0.
+
+The height then moves only when `+0x11C` is 0. The target is the ground plus `(+0x154) × 32`. Below the target, the actor rises halfway to it each tick. While falling, it drops by the square of the frame count over 8, at most `0x100` a tick. Otherwise, above the target, it snaps down to it. Unless `+0x11C` is 1, pitch and roll (`+0x30`, `+0x32`) approach the slope of the ground (`angle_approach_i16`, rate 6), taken from the ground normal's cross products with the model's forward and right axes.
+
+**Setup.** `hydran_setup` (`0x447C24`, slot `+0x10`) sets the defaults, makes two `rand()` draws and creates the sub-objects. The draws are `+0x1D0 = r % 5`, the phase of the fifth-frame ray, and `+0x1CC = ((r % 10 + 20) << 12) / 360`, 20 to 29 degrees. A class's own setup calls it first. `laborer_setup` (`0x444A50`) then makes five more draws, so each laborer takes seven numbers from the generator when it is created, and the order in which actors are created decides every later draw.
+
+**Laborer behaviors**, as `laborer_setup` registers them:
+
+| State | Handler | Animation | Bytes |
+| ---: | --- | ---: | ---: |
+| 0 | `0x4102FC` | 1 | 162 |
+| 1 | `0x410574` | 0 | 182 |
+| 2 | `0x4106C0` | 1 | 130 |
+| 3 | `0x410648` | 1 | 120 |
+| 4 | `0x410744` | 1 | 69 |
+| 5 | `0x4108F8` | 3 | 200 |
+| 6 | `0x410838` | 3 | 190 |
+| 7 | `0x4109C0` | 3 | 76 |
+| 8 | `0x410798` | 1 | 160 |
+| 9 | `0x410574` | 0 | (state 1's) |
+| 21 | `0x4115EC` | 1 | 508 |
+
+- **Bytes** run to the next function start in a linear sweep.
+- **`rand()`:** only `0x4115EC` draws from it.
+- **Mapping:** none of the handlers is mapped yet.
+- **Other classes:** ten classes register behaviors with animations, 10 to 15 each (123 calls of `table10c_2d0_set_417f98`). Six more register 9 each without animations (54 calls of `table10c_set_417efc`, `0x417EFC`).
+- **Pushes:** 50 unmapped functions push behaviors (133 calls of `behavior_push`). One is in the laborer's code (`0x44523C`), and twelve sit together at `0x47F1BC`–`0x481D80`.
+
+**What a laborer port needs:**
+
+- The body, which moves it across the ground.
+- `hydran_move` with `ballistic_ground_test`, for its height and tilt.
+- The brain with the eleven handlers, which decide what it does.
+- `hydran_actor_tick`.
+- The setups, with their draws in the original's order.
+- The functions that push its behaviors, the next thing to map.
 
 ## Names from the developers' logs
 
