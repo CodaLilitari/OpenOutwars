@@ -71,6 +71,8 @@ typedef struct ow_trace_frame {
     int32_t       trigs[OW_TRACE_MAX_TRIGS];
     uint32_t      unit_count;
     ow_trace_unit units[OW_TRACE_MAX_UNITS];
+    int32_t       has_rng;   /* optional fourth section " | r=0x..." */
+    uint32_t      rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
 } ow_trace_frame;
 
 typedef struct ow_trace_file {

@@ -281,7 +281,16 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
         }
     }
 
+    /* Optional fourth section: the game's rand() state as the tick began */
     p = skip_ws(p);
+    if (*p == '|') {
+        p = skip_ws(p + 1);
+        if (p[0] != 'r' || p[1] != '=') return -1;
+        p += 2;
+        if (parse_u32_tok(&p, &fr->rng_state) != 0) return -1;
+        fr->has_rng = 1;
+        p = skip_ws(p);
+    }
     return (*p == '\0') ? 0 : -1;
 }
 
@@ -579,6 +588,9 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
                (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
                (unsigned)u->state_flags);
     }
+    if (fr->has_rng) {
+        TR_PUT(" | r=0x%x", (unsigned)fr->rng_state);
+    }
     TR_PUT("\n");
 #undef TR_PUT
     return pos;
@@ -860,6 +872,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     FILE *dump = NULL;
     char *dump_line = NULL;
     ow_trace_frame last_sa;
+    uint32_t tick_rng = 0u;
 
     memset(&last_sa, 0, sizeof(last_sa));
     if (sim == NULL || !sim->loaded || trace == NULL ||
@@ -919,11 +932,21 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         in.mouse_dy = (float)orig->mouse_dy;
         ow_sim_set_input(sim, &in);
 
+        /* A trace that records the game's rand() state puts the tick on the
+         * same stream, so draws the standalone does not make (particles,
+         * sounds) cannot shift the ones it does. */
+        if (orig->has_rng) {
+            sim->rng_state = orig->rng_state;
+        }
+        tick_rng = sim->rng_state;
+
         ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,
                                    prev_trigs, &sa);
+        sa.has_rng   = 1;
+        sa.rng_state = tick_rng;
         if (dump != NULL) {
             size_t n = ow_trace_format_frame(dump_line, OW_TRACE_DUMP_LINE_CAP, &sa);
             if (n > 0u) fwrite(dump_line, 1u, n, dump);

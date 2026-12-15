@@ -107,6 +107,8 @@ typedef struct ow_trace_tick_snap {
     int32_t  trigs[OW_TRACE_MAX_TRIG_TICK];
     uint32_t unit_count;
     ow_trace_unit_snap units[OW_TRACE_MAX_UNITS];
+    int32_t  has_rng;   /* rng_state is set: write it as a fourth section */
+    uint32_t rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
 } ow_trace_tick_snap;
 
 typedef struct ow_trace_route_state {
@@ -157,6 +159,10 @@ void ow_trace_keep_window_active(uint8_t *exe_base);
 void ow_trace_prepare_display_mode(uint8_t *exe_base, uint8_t *display_obj);
 void ow_trace_on_mission_begin(uint8_t *exe_base);
 void ow_trace_on_mission_end(uint8_t *exe_base, int32_t mission_ret);
+/* Reads the game's rand() seed; set by the proxy so that each tick line
+ * records the state the tick starts from (" | r=0x...", optional). */
+typedef uint32_t (*ow_trace_rng_fn)(void);
+void ow_trace_set_rng_reader(ow_trace_rng_fn fn);
 void ow_trace_pre_sim_tick(uint8_t *exe_base);
 void ow_trace_post_sim_tick(uint8_t *exe_base);
 void ow_trace_note_trigger(int32_t trigger_index);

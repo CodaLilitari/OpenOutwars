@@ -33,6 +33,7 @@ HEADER_RE = re.compile(
 )
 INT_RE = re.compile(r"^-?\d+$")
 HEX_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+RNG_RE = re.compile(r"^r=0x[0-9a-fA-F]{1,8}$")
 FOOTER_RE = re.compile(
     r"^E ticks=(\d+) final_result=(-?\d+) final_pos=(-?\d+),(-?\d+),(-?\d+) "
     r"final_hp=(-?\d+) final_armour=(-?\d+)$"
@@ -45,6 +46,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
     footer: dict[str, Any] | None = None
     prev_tick = -1
     tick_count = 0
+    rng_ticks = 0
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -82,8 +84,13 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
             raise ValueError(f"{label}:{lineno}: unexpected record prefix: {line[:32]!r}")
 
         parts = line.split("|")
-        if len(parts) != 3:
-            raise ValueError(f"{label}:{lineno}: expected 3 pipe-separated sections")
+        if len(parts) not in (3, 4):
+            raise ValueError(f"{label}:{lineno}: expected 3 or 4 pipe-separated sections")
+        if len(parts) == 4:
+            # the game's rand() state as the tick began (optional)
+            if not RNG_RE.match(parts[3].strip()):
+                raise ValueError(f"{label}:{lineno}: fourth section must be r=0x...: {parts[3].strip()!r}")
+            rng_ticks += 1
 
         cols = parts[0].strip().split()
         if len(cols) != 23 or cols[0] != "T":
@@ -136,6 +143,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
     return {
         "header": header,
         "tick_count": tick_count,
+        "rng_ticks": rng_ticks,
         "footer": footer,
     }
 

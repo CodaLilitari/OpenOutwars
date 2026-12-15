@@ -1410,6 +1410,13 @@ int32_t __watcall ow_rand_win32(void)
     return ow_rand(ow_rand_seed());
 }
 
+/* The trace writer records the seed each tick starts from. */
+static uint32_t ow_trace_read_rng(void)
+{
+    uint32_t *seed = ow_rand_seed();
+    return seed != NULL ? *seed : 0u;
+}
+
 void __watcall ow_srand_win32(uint32_t value);
 #pragma aux ow_srand_win32 "*"
 void __watcall ow_srand_win32(uint32_t value)
@@ -15600,6 +15607,7 @@ static void install_hooks(ow_handle base)
                  || env[0] != '0';
 
     ow_exe_base = base;
+    ow_trace_set_rng_reader(ow_trace_read_rng);
     if (ow_trace_original_sim()) {
         ow_trace_observer_targets t;
         t.loading_screen   = (const void *)ow_hook_mission_loading_screen;

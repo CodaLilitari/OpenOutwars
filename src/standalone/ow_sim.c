@@ -107,17 +107,14 @@ static int32_t sim_dist_3d(const int32_t a[3], const int32_t b[3])
     return (int32_t)d;
 }
 
+/* The game's rand() (Watcom CRT, 0x4C65D9): seed = seed * 0x41C64E6D +
+ * 0x3039, result (seed >> 16) & 0x7FFF. The seed is rng_state, which a
+ * trace replay sets to the recorded state at the start of each tick. */
 uint32_t ow_sim_next_rand(ow_sim *sim)
 {
-    uint32_t x;
     if (sim == NULL) return 0u;
-    x = sim->rng_state;
-    if (x == 0u) x = 0x6D2B79F5u;
-    x ^= x << 13u;
-    x ^= x >> 17u;
-    x ^= x << 5u;
-    sim->rng_state = x;
-    return x;
+    sim->rng_state = sim->rng_state * 0x41C64E6Du + 0x3039u;
+    return (sim->rng_state >> 16) & 0x7FFFu;
 }
 
 static void sim_push_text(ow_sim *sim, const char *raw)
@@ -524,7 +521,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     if (sim == NULL || !sim->loaded) return;
 
     sim->seed                   = seed;
-    sim->rng_state              = (seed != 0u) ? seed : 0xA341316Cu;
+    sim->rng_state              = seed; /* srand(seed) */
     sim->tick                   = 0u;
     sim->sim_time_us            = 0u;
     sim->last_dt_ms             = OW_SIM_DEFAULT_DT_MS;

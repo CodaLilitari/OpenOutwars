@@ -164,6 +164,20 @@ static int test_sorting_and_formatting(void)
         return fail("tick format mismatch");
     }
 
+    /* the game's rand() seed at the start of the tick, as a fourth section */
+    snap.has_rng = 1;
+    snap.rng_state = 0x1234ABCDu;
+    n = ow_trace_format_tick(buf, sizeof buf, &snap);
+    if (n == 0u ||
+        strcmp(buf,
+               "T 42 2 33333 0x101 -3 7 23090 22241 3179 512 -16 4 0 144 -64 "
+               "47 21 300 0 1 0x2 0 | 0,2,5 | 2,-10,20,30,120,0x3;7,100,200,300,50,0x7"
+               " | r=0x1234abcd\n") != 0) {
+        printf("GOT: %s\n", buf);
+        return fail("tick rng format mismatch");
+    }
+    snap.has_rng = 0;
+
     n = ow_trace_format_footer(buf, sizeof buf, 1858u, 4, 42898, 63458, 4288, 37, 17);
     if (n == 0u ||
         strcmp(buf, "E ticks=1858 final_result=4 final_pos=42898,63458,4288 final_hp=37 final_armour=17\n") != 0)

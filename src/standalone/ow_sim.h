@@ -489,7 +489,7 @@ uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uin
 void     ow_sim_push_fx_event(ow_sim *sim, const ow_sim_fx_event *ev);
 uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t max_evs);
 
-/* Deterministic seeded PRNG step (exposed for tests). */
+/* The game's rand() (0x4C65D9) on rng_state: a 15-bit value, 0..0x7FFF. */
 uint32_t ow_sim_next_rand(ow_sim *sim);
 
 /* Compute camera eye, look-at target, and up vector in world coordinates. */

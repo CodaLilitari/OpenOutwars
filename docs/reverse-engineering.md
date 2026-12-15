@@ -59,6 +59,7 @@ The same CSV can feed IDA, Binary Ninja or rizin importers later. Keep the CSV a
 | Missions | `mission_reset_state`, `mission_alloc_buffer`, `mission_read_file`, `mission_free_buffer`, `mission_load`, `mission_load_entities` (the whole `.MIS` walk, see data-files.md), `unit_orders_parse`, `mission_load_world`, `mission_run`, `player_take_hit`, `units_load`, `net_game_active`, plus the tables they fill (`g_triggers`, `g_actions`, `g_navPoints`, spawn lists) |
 | World files | `world_load_ramps` (`.RPC` ramps and `.GPC` groups), `g_world` |
 | Mission scripting | `triggers_update`, `trigger_match`, `action_run`, `voice_play`, `hud_broadcast_text` |
+| Unit actors | `unit_actor_create`, `actor_ctor`, `hydran_actor_ctor`, `flyer_actor_ctor`, `actor_alive`, `actor_tick`, `actor_die`, `hydran_actor_tick`, `laborer_tick`, `hydran_move`; see [Unit actors](#unit-actors) and `tools/unit_class_map.py` |
 | Structures | `structure_register`, `structure_hit_by_id`, `structure_damage`, `structure_destroy`, `structure_blast`, `destructible_splash_loop`, `destroy_all_structures`, `fell_list_add`, `fell_hit`, `pickups_reveal_near`, `env_walk_gate`; see [Destructible structures](#destructible-structures) |
 | Units and objects (guesses) | `unit_create`, `unit_get`, `unit_activate`, `unit_kill`, `unit_set_invulnerable`, `unit_set_unarmed`, `unit_set_wounded`, `unit_join_player`, `unit_give_item`, `object_create`, `ctf_flag_create`, `cyball_create`, `pickup_create` |
 | Runtime | `start`, `fopen`, `strcmp`, `strncpy`, `strrchr`, `sprintf`, `path_join`, and 268 import thunks |
@@ -153,6 +154,66 @@ A record is `0x2C` bytes, 55 of them at `0x647920` (count `0x64791C`): `+0x00` n
 `structure_damage` (`0x42649C`) takes armour off (a `0xFAF` record takes no damage until `0x423768` sets the world byte `+0x23F8`) and posts trigger event kind 2 with the special id and `c` = 1 (nothing got through), 2 (damaged) or 3 (destroyed, from `structure_destroy`). `structure_destroy` (`0x4260E4`) sets the switch byte `+7` to the last child, and then, except for the tower pieces `0xFA2`/`0xFA6` and for `0x1008`, `0x100E` and `0xFA3`, runs `structure_blast` (`0x425F2C`) with radius 5 × radius / 3 and damage maximum hit points + armour: every live actor within `vec3_distance` radius + `0xA0` (for kind-2 actors, their model's radius) and in sight takes it, and `destructible_splash_loop` passes it on to the other records, so one structure can bring down its neighbours. Destruction also reveals the hidden pickups within its radius (`pickups_reveal_near`, `0x46E30C`).
 
 In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch node except one `0x100B` in `oasis02.dpc`, which is on a rotate node; no level registers more than 50 records, and the 59 model `.dpc` files in `units.ff` and the other `structs/*.dpc` models carry none of these ids.
+
+## Unit actors
+
+A squad in the mission (`0xE8`-byte records at `0x530014`) is simulated by `0x411E78` as one point until it materializes; then each member is a live actor in the table at `0x71B878` (count `0x71BC60`, at most 250), and the squad's position is its first live member's (`ow_units_update_tick` in `src/hook/mission.c`, which also recounts the live members into byte `+0x3B`). `unit_actor_create` (`0x452CAC`) makes the actors: EAX unit type, EDX the side (passed to `0x482550`), EBX the squad index (`+0x14C`), ECX a position (`+0x24`), and a stack pointer to three angles (`+0x30`). A compare tree on the type picks the class block, which allocates the object, runs a constructor and stores the vtable at `+0x3C`; the common tail sets the type (`+0x14A`), calls vtable `+0x10`, and fills hit points and armour with `unit_stats_init_by_type` (`0x452244`).
+
+`python3 tools/unit_class_map.py <outwars.exe> --markdown` prints the classes; the Label column is added here from the standalone's type table (`src/standalone/ow_units_core.c`):
+
+| Type | Label | Size | Constructor | Vtable | Tick `+0x28` | Move `+0x20` | Act `+0x24` | Damage `+0x08` |
+| --- | --- | ---: | --- | --- | --- | --- | --- | --- |
+| `0x0064` (100) | infantry_m | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x0096` (150) | infantry_f | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x00c8` (200) | combat_m | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x00fa` (250) | combat_f | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x012c` (300) | assault_m | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x015e` (350) | assault_f | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x0190` (400) | dreadnaut_m | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x01c2` (450) | dreadnaut_f | `0x4cc` | `0x4534d8` | `0x526268` | `0x49eec8` | `0x49ee1c` | `0x49eb14` | `0x4a1a0c` |
+| `0x03e8` (1000) | master | `0x1f8` | `0x447ac0` | `0x525e78` | `0x41df94` | `0x41df8c` | `0x447eb4` | `0x41e08c` |
+| `0x03fc` (1020) | laborer | `0x20c` | `0x447ac0` | `0x525dd0` | `0x444fc4` | `0x444fbc` | `0x447eb4` | `0x4451a0` |
+| `0x0406` (1030) | defender_mortar | `0x20c` | `0x447ac0` | `0x525eb0` | `0x423ea8` | `0x423ea0` | `0x447eb4` | `0x4241a0` |
+| `0x0410` (1040) | flying_berzerker | `0x210` | `0x432ae0` | `0x525d98` | `0x41cfa4` | `0x41cd70` | `0x432ea8` | `0x454900` |
+| `0x0424` (1060) | flying_assassin | `0x208` | `0x432ae0` | `0x525d60` | `0x432870` | `0x432868` | `0x432ea8` | `0x454900` |
+| `0x042e` (1070) | walking_assassin | `0x22c` | `0x447ac0` | `0x525f20` | `0x41a2a4` | `0x41a0a0` | `0x41a0a8` | `0x41a588` |
+| `0x0438` (1080) | walking_baby_assassin | `0x22c` | `0x447ac0` | `0x526070` | `0x41a2a4` | `0x41c934` | `0x41a0a8` | `0x41a588` |
+| `0x0442` (1090) | defender_missile | `0x20c` | `0x447ac0` | `0x525ee8` | `0x423ea8` | `0x451d24` | `0x447eb4` | `0x4241a0` |
+| `0x044c` (1100) | turret | `0x170` | `0x4534d8` | `0x5261f8` | `0x453c1c` | `0x453798` | `0x453b08` | `0x454900` |
+| `0x0456` (1110) | defender_small | `0x20c` | `0x447ac0` | `0x525f90` | `0x423ea8` | `0x451df0` | `0x447eb4` | `0x4241a0` |
+| `0x0474` (1140) | rail_car | `0x390` | `0x447ac0` | `0x5261c0` | `0x47babc` | `0x47b554` | `0x47b5f0` | `0x47bca0` |
+| `0x047e` (1150) | walking_berzerker | `0x204` | `0x447ac0` | `0x526118` | `0x44f948` | `0x44f940` | `0x44fc1c` | `0x44fe18` |
+| `0x0488` (1160) | walking_sml_berzerker | `0x204` | `0x447ac0` | `0x526150` | `0x44f948` | `0x451e54` | `0x44fc1c` | `0x44fe18` |
+| `0x0492` (1170) | queen | `0x1d8` | `0x475890` | `0x526d10` | `0x475d8c` | `0x475b94` | `0x475c08` | `0x475b28` |
+| `0x04a6` (1190) | spawn | `0x1f8` | `0x447ac0` | `0x5260e0` | `0x48f7cc` | `0x48f7c4` | `0x447eb4` | `0x448128` |
+| `0x04b0` (1200) | hydran_dropship | `0x218` | `0x432ae0` | `0x526000` | `0x49d53c` | `0x49d534` | `0x432ea8` | `0x454900` |
+| `0x04ba` (1210) | walking_micro_assassin | `0x22c` | `0x447ac0` | `0x525f58` | `0x41a2a4` | `0x4a4984` | `0x41a0a8` | `0x41a588` |
+| `0x04ce` (1230) | hopper_fire_support | `0x1fc` | `0x447ac0` | `0x525e08` | `0x439aac` | `0x439aa4` | `0x447eb4` | `0x439cec` |
+| `0x04d8` (1240) | hopper_infighting | `0x170` | `0x4534d8` | `0x5261f8` | `0x453c1c` | `0x453798` | `0x453b08` | `0x454900` |
+| `0x04e2` (1250) | shredder | `0x1f8` | `0x447ac0` | `0x525e40` | `0x48e8b8` | `0x48e8b0` | `0x447eb4` | `0x48eb08` |
+| `0x04ec` (1260) | royal_guard | `0x208` | `0x447ac0` | `0x526188` | `0x478340` | `0x478338` | `0x447eb4` | `0x4785fc` |
+| `0x04f6` (1270) | queen_jug | `0x1d8` | `0x446850` | `0x525a3c` | `0x446e90` | `0x446adc` | `0x446b50` | `0x446e38` |
+| `0x0514` (1300) | hydran_strikecraft | `0x218` | `0x432ae0` | `0x526038` | `0x43a8c0` | `0x43a8b8` | `0x432ea8` | `0x454900` |
+| `0x1394` (5012) | dropship | `0x20c` | `0x432ae0` | `0x525fc8` | `0x4283fc` | `0x4283f4` | `0x4284dc` | `0x454900` |
+| `0x13a4` (5028) | strikecraft | `0x208` | `0x432ae0` | `0x5260a8` | `0x49dc24` | `0x49dc1c` | `0x432ea8` | `0x454900` |
+| `0x13b0` (5040) | truck | `0x1fc` | `0x4534d8` | `0x526230` | `0x4a4f1c` | `0x4a4e90` | `0x4a4be8` | `0x454900` |
+| `0x13ba` (5050) | launcher | `0x1fc` | `0x4534d8` | `0x526230` | `0x4a4f1c` | `0x4a4e90` | `0x4a4be8` | `0x454900` |
+| `0x13c4` (5060) | big_tank | `0x1fc` | `0x4534d8` | `0x526230` | `0x4a4f1c` | `0x4a4e90` | `0x4a4be8` | `0x454900` |
+
+Three base classes carry the rest. `0x4534D8` is the actor itself (vtable `0x5261F8`; types 1100 and 1240 use it unchanged), `0x447AC0` the Hydran ground class (`0x525A88`) and `0x432AE0` the flyer (`0x525828`, with three `0x410088` sub-objects at `+0x1BC`, `+0x1C4`, `+0x1CC`).
+
+| Slot | Base | What it does |
+| --- | --- | --- |
+| `+0x00` | `0x4534F4` | destructor (frees when bit 2 of EDX is set) |
+| `+0x04` | `0x433470` | alive: hit points (i16 `+0x20`) above 0; `structure_blast` and the splash damage test it |
+| `+0x08` | `0x454900` | damage: EBX damage, ECX minimum, a stack pointer to an i16 direction (`structure_blast`, `proj_detonate`) |
+| `+0x18`, `+0x20`, `+0x24` | `0x453714`, `0x453798`, `0x453B08` | called in that order with the frame's ticks by the base tick; the Hydran `+0x18` is an empty `ret` (`0x447EB0`) |
+| `+0x28` | `0x453C1C` | the tick. The base tick sets the visual's water flag (`+0x168` = `0x14` when `world_point_query` reports `0x1644`); below the world's floor (world `+0x3BA0` × 32) the actor dies through `+0x30` when the world byte `+0x3BA9` is 2 and its class code (`+0x148`) is neither `0xC` nor 5, and is otherwise put back on the floor; a live actor then counts the timer at `+0x1C` down and runs `+0x18`, `+0x20`, `+0x24` |
+| `+0x30` | `0x453EA0` | die: hit points to 0, one member off the squad's count (byte `+0x3B`, not for type 5012), vtable `+0x1C`, and for the squad's last member trigger event kind 1 (the squad's id byte `+0x20`, b 3) |
+
+The Hydran ground classes tick through `0x448740`: it updates the sub-objects at `+0x178`–`+0x18C`, runs the base tick, and every fifth frame casts a world ray at the target (`+0x158`, within `0x7D00`) to set `+0x120` (in sight). It posts trigger event kind 1 with b 1 ("unit is threatened") when byte `+0x1A4` is set, when the target is within `0x280`, or when it is within `+0x164` and no more than `0x200` from the actor's heading. Their move slot is `0x4481A8` (the laborer's `0x444FBC` jumps there): 1,415 bytes that follow the ground with `ballistic_ground_test` (`0x437F04`) and call nothing but mapped helpers. That makes it the first piece to port.
+
+The tool also counts what the slots reach: from the 172 slot functions of the 28 vtables (the 26 the classes use and the Hydran and flyer bases), 590 functions are reachable through direct calls, and 394 of them (107,095 instruction bytes) are not marked reimplemented in the symbol map. Some of that is shared code (sound, particles, drawing helpers), and calls through sub-object vtables are not counted.
 
 ## Names from the developers' logs
 

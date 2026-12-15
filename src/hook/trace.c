@@ -71,6 +71,9 @@ static int      g_driver_id = OW_TR_DRIVER_MANUAL;
 static uint32_t g_max_ticks = 0u;
 static uint32_t g_max_sim60 = 0u;
 static uint32_t g_seed_meta = 0u;
+static ow_trace_rng_fn g_rng_reader = NULL;
+static uint32_t g_tick_rng = 0u;
+static int32_t g_have_tick_rng = 0;
 static char     g_out_path[OW_TRACE_PATH_CAP];
 static char     g_mission_override[OW_TRACE_MISSION_CAP];
 static char     g_script_path[OW_TRACE_PATH_CAP];
@@ -622,6 +625,11 @@ size_t ow_trace_format_tick(char *buf, size_t cap,
         }
     }
 
+    if (snap->has_rng) {
+        tb_puts(&b, " | r=");
+        tb_hex(&b, snap->rng_state);
+    }
+
     tb_putc(&b, '\n');
     tb_finish(&b);
     return b.pos;
@@ -1159,10 +1167,22 @@ void ow_trace_note_trigger_ptr(uint8_t *exe_base, const uint8_t *trig_ptr)
         ow_trace_note_trigger(idx);
 }
 
+void ow_trace_set_rng_reader(ow_trace_rng_fn fn)
+{
+    g_rng_reader = fn;
+}
+
 void ow_trace_pre_sim_tick(uint8_t *exe_base)
 {
     if (!g_enabled || !g_in_mission || exe_base == NULL)
         return;
+
+    /* the state this tick's draws start from, before anything here runs */
+    g_have_tick_rng = 0;
+    if (g_rng_reader != NULL) {
+        g_tick_rng = g_rng_reader();
+        g_have_tick_rng = 1;
+    }
 
     ow_trace_keep_window_active(exe_base);
     g_trig_count = 0u;
@@ -1325,6 +1345,8 @@ void ow_trace_post_sim_tick(uint8_t *exe_base)
             snap.units[snap.unit_count++] = u;
     }
     ow_trace_sort_units(snap.units, snap.unit_count);
+    snap.has_rng = g_have_tick_rng;
+    snap.rng_state = g_tick_rng;
 
     len = ow_trace_format_tick(g_line_buf, sizeof g_line_buf, &snap);
     tr_write_bytes(g_line_buf, len);

@@ -48,6 +48,19 @@ class ReplayTracesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.validate_owtr_text(dup_tick)
 
+    def test_validate_rand_state_section(self):
+        self.assertEqual(rt.validate_owtr_text(SAMPLE_OWTR)["rng_ticks"], 0)
+        lines = SAMPLE_OWTR.splitlines()
+        lines[2] += " | r=0x1234abcd"
+        meta = rt.validate_owtr_text("\n".join(lines) + "\n")
+        self.assertEqual(meta["tick_count"], 2)
+        self.assertEqual(meta["rng_ticks"], 1)
+        for bad in (" | r=", " | x=0x1", " | r=0x123456789", " | r=12", " | r=0x1 | r=0x2"):
+            broken = list(SAMPLE_OWTR.splitlines())
+            broken[2] += bad
+            with self.assertRaises(ValueError, msg=bad):
+                rt.validate_owtr_text("\n".join(broken) + "\n")
+
     def test_format_summary_table(self):
         table = rt.format_summary_table([
             {
