@@ -105,13 +105,18 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
-    ([traces.md](traces.md), section 3). The eight traces predate this and need
-    recording again with a DLL built from this change
+    ([traces.md](traces.md), section 3). Vespera recorded the eight traces
+    again with it on 15 December
     ([handoff to Vespera](handoff-vespera-2026-12-15.md)).
-  - `Mik01_route`: the player now matches on all 1,877 ticks and wins on the
-    original's tick; health differs from tick 1352 (enemy fire).
-  - `oasis6_idle`: a sideways push at tick 1, probably the wingmen's actors.
-    `Jug01_idle` and `rag02_idle`: health differs from ticks 472 and 70.
+  - In the 15 December recordings, `Mik01_route`'s player matches on all
+    1,879 ticks and wins on the original's tick; health differs from tick
+    1621 (enemy fire).
+  - `rag02_idle`: a sideways push at tick 1, probably the squadmates' actors;
+    it moved there from `oasis6_idle` between the two recordings.
+    `Jug01_idle` and `rag02_idle`: health differs from ticks 168 and 41.
+  - `ANUB05_idle`: one timer trigger a tick late. The replay cannot rebuild
+    the original's mission clock from the frame times
+    ([traces.md](traces.md), section 2).
   - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
     `0xFAF` (`0x423768`) are not ported, and a blast damages units by the
     standalone's own armour rule until the unit classes are ported
