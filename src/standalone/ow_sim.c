@@ -8,6 +8,7 @@
 #include "standalone/ow_units_core.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,11 +64,37 @@ static void sha_u64(ow_sha256_ctx *ctx, uint64_t v)
     sha_u32(ctx, (uint32_t)((v >> 32u) & 0xFFFFFFFFu));
 }
 
+static int32_t sim_sat_add_i32(int32_t a, int32_t b)
+{
+    int64_t sum = (int64_t)a + (int64_t)b;
+    if (sum > (int64_t)INT32_MAX) return INT32_MAX;
+    if (sum < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)sum;
+}
+
+static int32_t sim_scale_i32_x32_clamp(int32_t v)
+{
+    int64_t scaled = (int64_t)v * 32;
+    if (scaled > (int64_t)INT32_MAX) return INT32_MAX;
+    if (scaled < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)scaled;
+}
+
+static int32_t sim_clamp_f32_to_i32(float v)
+{
+    if (!isfinite(v)) return 0;
+    if (v >= 2147483520.0f) return INT32_MAX;
+    if (v <= -2147483648.0f) return INT32_MIN;
+    return (int32_t)v;
+}
+
 static int32_t sim_dist_2d(const int32_t a[3], const int32_t b[3])
 {
     double dx = (double)a[0] - (double)b[0];
     double dy = (double)a[1] - (double)b[1];
-    return (int32_t)sqrt(dx * dx + dy * dy);
+    double d  = sqrt(dx * dx + dy * dy);
+    if (!isfinite(d) || d >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
 }
 
 static int32_t sim_dist_3d(const int32_t a[3], const int32_t b[3])
@@ -75,7 +102,9 @@ static int32_t sim_dist_3d(const int32_t a[3], const int32_t b[3])
     double dx = (double)a[0] - (double)b[0];
     double dy = (double)a[1] - (double)b[1];
     double dz = (double)a[2] - (double)b[2];
-    return (int32_t)sqrt(dx * dx + dy * dy + dz * dz);
+    double d  = sqrt(dx * dx + dy * dy + dz * dz);
+    if (!isfinite(d) || d >= (double)INT32_MAX) return INT32_MAX;
+    return (int32_t)d;
 }
 
 uint32_t ow_sim_next_rand(ow_sim *sim)
@@ -318,7 +347,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             if (p1 == 3) {
                 sim->counters[p0] = p2;
             } else if (p1 == 4) {
-                sim->counters[p0] += p2;
+                sim->counters[p0] = sim_sat_add_i32(sim->counters[p0], p2);
             }
             sim_broadcast_event(sim, 4u, p0, 8, sim->counters[p0], 0, depth + 1);
         }
@@ -447,7 +476,7 @@ static void sim_spawn_player_projectile(ow_sim *sim, int secondary)
             pr->owner_unit = sim->player.unit_index;
             pr->pos[0]     = sim->player.pos[0];
             pr->pos[1]     = sim->player.pos[1];
-            pr->pos[2]     = sim->player.pos[2] + 64;
+            pr->pos[2]     = sim_sat_add_i32(sim->player.pos[2], 64);
             pr->vel[0]     = sinf(yaw_r) * cp * speed;
             pr->vel[1]     = cosf(yaw_r) * cp * speed;
             pr->vel[2]     = sinf(pitch_r) * speed;
@@ -826,7 +855,7 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
                 const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
                 int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
                 if (chk_alive) {
-                    int32_t acc = (np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
+                    int32_t acc = sim_scale_i32_x32_clamp(np->acceptance_radius > 0 ? np->acceptance_radius : 10);
                     if (acc < 320) acc = 320;
                     /* Exact 0x411808 / 0x4C68B8 3D octahedral nav acceptance when terrain exists;
                      * 2D fallback when synthetic test loads a mission without any DPC ground. */
@@ -1097,9 +1126,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                     u->route_step++;
                 }
             } else if (dist > 1.0) {
-                u->pos[0] += (int32_t)(dx / dist * ai_speed);
-                u->pos[1] += (int32_t)(dy / dist * ai_speed);
-                u->pos[2] += (int32_t)(dz / dist * ai_speed);
+                u->pos[0] = sim_sat_add_i32(u->pos[0], sim_clamp_f32_to_i32((float)(dx / dist * ai_speed)));
+                u->pos[1] = sim_sat_add_i32(u->pos[1], sim_clamp_f32_to_i32((float)(dy / dist * ai_speed)));
+                u->pos[2] = sim_sat_add_i32(u->pos[2], sim_clamp_f32_to_i32((float)(dz / dist * ai_speed)));
                 u->yaw_deg = (float)(atan2(dx, dy) * (180.0 / 3.14159265358979323846));
             }
         }
@@ -1120,9 +1149,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
         for (axis = 0; axis < 3; axis++) {
             float delta = pr->vel[axis] * dt_s + pr->pos_frac[axis];
-            int32_t step = (int32_t)truncf(delta);
-            pr->pos[axis]     += step;
-            pr->pos_frac[axis] = delta - (float)step;
+            int32_t step = sim_clamp_f32_to_i32(truncf(delta));
+            pr->pos[axis]      = sim_sat_add_i32(pr->pos[axis], step);
+            pr->pos_frac[axis] = isfinite(delta) ? (delta - (float)step) : 0.0f;
         }
         for (ui = 0u; ui < sim->unit_count; ui++) {
             ow_sim_unit *u = &sim->units[ui];
@@ -1149,7 +1178,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
             }
             continue;
         }
-        radius = (pk->collision_range > 0) ? (pk->collision_range * 32) : 256;
+        radius = (pk->collision_range > 0) ? sim_scale_i32_x32_clamp(pk->collision_range) : 256;
         if (radius < 256) radius = 256;
         if (sim_dist_2d(sim->player.pos, pk->pos) <= radius) {
             pk->active = 0;

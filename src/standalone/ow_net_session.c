@@ -25,8 +25,12 @@
 
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_combat.h"
+#if !defined(__EMSCRIPTEN__)
+#include "net/ow_net_http.h"
+#endif
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -196,10 +200,21 @@ struct ow_net_session {
     uint32_t            inputs_rx;
 
     /* Per-slot host tracking & combat-delta detectors */
+    uint64_t            host_elapsed_ms;
     uint32_t            slot_peer_ids[OW_SIM_MAX_PLAYERS];
     uint32_t            slot_last_input_seq[OW_SIM_MAX_PLAYERS];
     int                 slot_has_input[OW_SIM_MAX_PLAYERS];
     uint8_t             slot_welcomed[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_spawned[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_was_alive[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_has_pending_loadout[OW_SIM_MAX_PLAYERS];
+    ow_msg_loadout      slot_pending_loadout[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_has_hello_ts[OW_SIM_MAX_PLAYERS];
+    uint64_t            slot_last_hello_ms[OW_SIM_MAX_PLAYERS];
+    uint8_t             slot_has_loadout_ts[OW_SIM_MAX_PLAYERS];
+    uint64_t            slot_last_loadout_ms[OW_SIM_MAX_PLAYERS];
+    uint64_t            slot_chat_last_ms[OW_SIM_MAX_PLAYERS];
+    uint32_t            slot_chat_tokens[OW_SIM_MAX_PLAYERS];
     int32_t             prev_hp[OW_SIM_MAX_PLAYERS];
     int32_t             prev_kills[OW_SIM_MAX_PLAYERS];
     int32_t             prev_deaths[OW_SIM_MAX_PLAYERS];
@@ -264,6 +279,171 @@ static float lerp_angle_deg(float a, float b, float t)
 {
     float diff = norm_deg(b - a);
     return norm_deg(a + diff * t);
+}
+
+static int32_t sat_add_i32(int32_t a, int32_t b)
+{
+    int64_t sum = (int64_t)a + (int64_t)b;
+    if (sum > (int64_t)INT32_MAX) return INT32_MAX;
+    if (sum < (int64_t)INT32_MIN) return INT32_MIN;
+    return (int32_t)sum;
+}
+
+static void sanitize_printable_text(char *s)
+{
+    char *r;
+    char *w;
+    if (s == NULL) return;
+    r = s;
+    w = s;
+    while (*r != '\0') {
+        unsigned char c = (unsigned char)*r++;
+        if (c >= 0x20u && c != 0x7Fu) {
+            *w++ = (char)c;
+        }
+    }
+    *w = '\0';
+}
+
+static int32_t weapon_id_to_rifle_idx(int32_t weapon_id)
+{
+    switch (weapon_id) {
+    case OW_WEAP_AUTO_RIFLE:    return 0;
+    case OW_WEAP_FLAMETHROWER:  return 1;
+    case OW_WEAP_FLECHETTE:     return 2;
+    case OW_WEAP_PLASMA_CANNON: return 3;
+    default:                    return -1;
+    }
+}
+
+static int32_t weapon_id_to_heavy_idx(int32_t weapon_id)
+{
+    switch (weapon_id) {
+    case OW_WEAP_ROCKET_POD:      return 0;
+    case OW_WEAP_FRAG_GRENADE:    return 1;
+    case OW_WEAP_GUIDED_MISSILE:  return 2;
+    case OW_WEAP_NAPALM_GRENADE:  return 3;
+    case OW_WEAP_ECM_GRENADE:     return 4;
+    case OW_WEAP_SWARM_MISSILE:   return 5;
+    case OW_WEAP_CLUSTER_GRENADE: return 6;
+    case OW_WEAP_ANTI_JUMP:       return 7;
+    case OW_WEAP_DESIGNATOR:      return 8;
+    default:                      return -1;
+    }
+}
+
+static int32_t weapon_id_to_mine_idx(int32_t weapon_id)
+{
+    switch (weapon_id) {
+    case OW_WEAP_TIMED_MINE:  return 0;
+    case OW_WEAP_PROX_MINE:   return 1;
+    case OW_WEAP_REMOTE_MINE: return 2;
+    default:                  return -1;
+    }
+}
+
+static void pack_combat_loadout_indices(const ow_player_combat_ext *cs, int32_t out_w[5])
+{
+    if (out_w == NULL) return;
+    if (cs == NULL ||
+        (cs->weapon_ids[0] == 0 && cs->weapon_ids[1] == 0 && cs->weapon_ids[2] == 0 &&
+         cs->weapon_ids[3] == 0 && cs->weapon_ids[4] == 0 && cs->weapon_ids[5] == 0)) {
+        out_w[0] = 0;
+        out_w[1] = 1;
+        out_w[2] = 0;
+        out_w[3] = 1;
+        out_w[4] = 0;
+        return;
+    }
+    out_w[0] = weapon_id_to_heavy_idx(cs->weapon_ids[2]);
+    out_w[1] = weapon_id_to_heavy_idx(cs->weapon_ids[3]);
+    out_w[2] = weapon_id_to_mine_idx(cs->weapon_ids[4]);
+    out_w[3] = weapon_id_to_mine_idx(cs->weapon_ids[5]);
+    out_w[4] = weapon_id_to_rifle_idx(cs->weapon_ids[1]);
+}
+
+static void tech_level_limits(const ow_sim *sim,
+                              int32_t *max_suit, int32_t *max_heavy,
+                              int32_t *max_mine, int32_t *max_rifle)
+{
+    int32_t tech = (sim != NULL) ? sim->mission.tech_level : 4;
+    if (tech == 1) {
+        *max_suit  = 2;
+        *max_heavy = 4;
+        *max_mine  = 1;
+        *max_rifle = 2;
+    } else if (tech == 2) {
+        *max_suit  = 3;
+        *max_heavy = 6;
+        *max_mine  = 2;
+        *max_rifle = 2;
+    } else if (tech == 3) {
+        *max_suit  = 4;
+        *max_heavy = 7;
+        *max_mine  = 2;
+        *max_rifle = 3;
+    } else {
+        *max_suit  = 4;
+        *max_heavy = 8;
+        *max_mine  = 2;
+        *max_rifle = 3;
+    }
+}
+
+static int validate_loadout_rules(const ow_sim *sim, int32_t suit_class,
+                                  int32_t gender, const int32_t weapons[5])
+{
+    int32_t max_suit, max_heavy, max_mine, max_rifle;
+    if (weapons == NULL) return 0;
+    tech_level_limits(sim, &max_suit, &max_heavy, &max_mine, &max_rifle);
+    if (suit_class < 0 || suit_class > max_suit) return 0;
+    if (gender != 0 && gender != 1) return 0;
+    if (weapons[0] < -1 || weapons[0] > max_heavy) return 0;
+    if (weapons[1] < -1 || weapons[1] > max_heavy) return 0;
+    if (weapons[2] < -1 || weapons[2] > max_mine)  return 0;
+    if (weapons[3] < -1 || weapons[3] > max_mine)  return 0;
+    if (weapons[4] < -1 || weapons[4] > max_rifle) return 0;
+    return 1;
+}
+
+static void sanitize_hello_loadout(const ow_sim *sim, ow_msg_hello *hello)
+{
+    int32_t max_suit, max_heavy, max_mine, max_rifle;
+    if (hello == NULL) return;
+    tech_level_limits(sim, &max_suit, &max_heavy, &max_mine, &max_rifle);
+    if (hello->suit_class < 0) hello->suit_class = 1;
+    if (hello->suit_class > max_suit) hello->suit_class = max_suit;
+    hello->gender = hello->gender ? 1 : 0;
+    if (hello->weapons[0] < -1 || hello->weapons[0] > max_heavy) hello->weapons[0] = -1;
+    if (hello->weapons[1] < -1 || hello->weapons[1] > max_heavy) hello->weapons[1] = -1;
+    if (hello->weapons[2] < -1 || hello->weapons[2] > max_mine)  hello->weapons[2] = -1;
+    if (hello->weapons[3] < -1 || hello->weapons[3] > max_mine)  hello->weapons[3] = -1;
+    if (hello->weapons[4] < -1 || hello->weapons[4] > max_rifle) hello->weapons[4] = -1;
+}
+
+static int slot_is_carrying_objective(const ow_sim *sim, int slot)
+{
+    uint32_t fi;
+    const ow_combat_state *cstate;
+    if (sim == NULL || slot < 0 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) return 0;
+    for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
+        if (sim->ctf_flags[fi].active &&
+            sim->ctf_flags[fi].state == OW_FLAG_CARRIED &&
+            sim->ctf_flags[fi].carrier_slot == slot) {
+            return 1;
+        }
+    }
+    if (sim->cyball_active && sim->cyball_carrier_slot == slot) {
+        return 1;
+    }
+    if (sim->players[slot].combat.carrying_flag_team >= 0) {
+        return 1;
+    }
+    cstate = ow_combat_get_state(sim);
+    if (cstate != NULL && cstate->outball_active && cstate->outball_carrier_slot == slot) {
+        return 1;
+    }
+    return 0;
 }
 
 static int32_t clamp_f64_to_i32(double v)
@@ -882,6 +1062,16 @@ static int alloc_slot_for_peer(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             sess->slot_has_input[i] = 0;
             sess->slot_last_input_seq[i] = 0u;
             sess->slot_welcomed[i] = 0u;
+            sess->slot_spawned[i] = 0u;
+            sess->slot_was_alive[i] = 0u;
+            sess->slot_has_pending_loadout[i] = 0u;
+            memset(&sess->slot_pending_loadout[i], 0, sizeof(sess->slot_pending_loadout[i]));
+            sess->slot_has_hello_ts[i] = 0u;
+            sess->slot_last_hello_ms[i] = 0u;
+            sess->slot_has_loadout_ts[i] = 0u;
+            sess->slot_last_loadout_ms[i] = 0u;
+            sess->slot_chat_last_ms[i] = sess->host_elapsed_ms;
+            sess->slot_chat_tokens[i] = 3u;
             return (int)i;
         }
     }
@@ -1169,6 +1359,9 @@ int ow_net_session_host_apply_damage(ow_net_session *sess, ow_sim *sim,
 
     sess->prev_hp[victim_slot]     = vp->hp;
     sess->prev_deaths[victim_slot] = vp->combat.deaths;
+    if (!vp->alive) {
+        sess->slot_was_alive[victim_slot] = 0u;
+    }
     if (attacker_slot >= 0 && (uint32_t)attacker_slot < OW_SIM_MAX_PLAYERS) {
         sess->prev_kills[attacker_slot] = sim->players[attacker_slot].combat.kills;
     }
@@ -1274,7 +1467,7 @@ static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim,
                     pr->ttl_ms            = 1800;
                     pr->pos[0]            = rp->pos[0];
                     pr->pos[1]            = rp->pos[1];
-                    pr->pos[2]            = rp->pos[2] + 96;
+                    pr->pos[2]            = sat_add_i32(rp->pos[2], 96);
                     pr->vel[0]            = fx * 3200.0f;
                     pr->vel[1]            = fy * 3200.0f;
                     pr->vel[2]            = 0.0f;
@@ -1469,7 +1662,6 @@ static void host_send_spawn_and_loadout(ow_net_session *sess, const ow_sim *sim,
     ow_msg_loadout lo;
     uint8_t pkt[256];
     size_t plen = 0u;
-    int i;
 
     if (sess == NULL || sim == NULL || sess->transport == NULL) return;
     if (slot < 0 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) return;
@@ -1487,9 +1679,7 @@ static void host_send_spawn_and_loadout(ow_net_session *sess, const ow_sim *sim,
     lo.suit_class  = rp->combat.suit_class;
     lo.gender      = rp->combat.gender;
     lo.team        = rp->combat.team & 1;
-    for (i = 0; i < 5; i++) {
-        lo.weapons[i] = rp->combat.weapon_ids[i];
-    }
+    pack_combat_loadout_indices(&rp->combat, lo.weapons);
     if (ow_net_proto_pack_loadout(&lo, ++sess->rel_seq, pkt, sizeof(pkt), &plen) == 0) {
         (void)ow_net_send(sess->transport, dst_peer, pkt, (uint32_t)plen, 1);
     }
@@ -1516,11 +1706,23 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
 
         if (peer_id == OW_NET_PEER_NONE || peer_id == OW_NET_PEER_HOST) return;
         if (ow_net_proto_unpack_hello(data, (size_t)len, &hello, NULL) != 0) return;
+        if (hello.proto_ver != OW_NET_PROTO_VERSION) {
+            return; /* Reject mismatched OWP2 protocol version */
+        }
+        sanitize_printable_text(hello.callsign);
+
         slot = alloc_slot_for_peer(sess, sim, peer_id);
         if (slot < 1 || (uint32_t)slot >= OW_SIM_MAX_PLAYERS) return;
 
         is_new = !sess->slot_welcomed[slot];
-        sess->slot_welcomed[slot] = 1u;
+        if (!is_new && sess->slot_has_hello_ts[slot] &&
+            sess->host_elapsed_ms - sess->slot_last_hello_ms[slot] < 1000u) {
+            return; /* Rate-limit duplicate HELLO reflection spam */
+        }
+        sess->slot_welcomed[slot]     = 1u;
+        sess->slot_has_hello_ts[slot] = 1u;
+        sess->slot_last_hello_ms[slot] = sess->host_elapsed_ms;
+        sanitize_hello_loadout(sim, &hello);
 
         if (is_new && sim != NULL) {
             ow_sim_remote_player *rp = &sim->players[slot];
@@ -1548,13 +1750,13 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
             rp->combat.gender     = hello.gender;
             rp->combat.team       = slot & 1;
             rp->combat.carrying_flag_team = -1;
-            for (k = 0u; k < 5u; k++) {
-                rp->combat.weapon_ids[k] = hello.weapons[k];
-            }
             ow_combat_apply_suit_loadout(sim, slot, hello.suit_class, hello.gender, hello.weapons);
-            sess->prev_hp[slot]     = rp->hp;
-            sess->prev_kills[slot]  = rp->combat.kills;
-            sess->prev_deaths[slot] = rp->combat.deaths;
+            sess->slot_spawned[slot]             = 1u;
+            sess->slot_was_alive[slot]           = 1u;
+            sess->slot_has_pending_loadout[slot] = 0u;
+            sess->prev_hp[slot]                  = rp->hp;
+            sess->prev_kills[slot]               = rp->combat.kills;
+            sess->prev_deaths[slot]              = rp->combat.deaths;
         }
 
         /* Send WELCOME reliably to the joining peer (safe on duplicate HELLO retry) */
@@ -1598,27 +1800,34 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         size_t plen = 0u;
         int slot = find_slot_by_peer(sess, peer_id);
         int32_t new_team;
-        if (sim == NULL || slot < 1 ||
+        if (sim == NULL || slot < 1 || !sess->slot_welcomed[slot] ||
             ow_net_proto_unpack_loadout(data, (size_t)len, &lo, NULL) != 0) return;
+        if (sess->slot_has_loadout_ts[slot] &&
+            sess->host_elapsed_ms - sess->slot_last_loadout_ms[slot] < 500u) {
+            return; /* Rate-limit loadout requests */
+        }
+        if (!validate_loadout_rules(sim, lo.suit_class, lo.gender, lo.weapons)) {
+            return; /* Reject invalid suit/weapon indices or tech-level violations */
+        }
         lo.player_slot = slot; /* Enforce sender slot */
         new_team = lo.team & 1;
-        /* Disallow mid-match loadout / team change while carrying a CTF flag
-         * (prevents self-capture, instant-return, and mid-carry suit/heal exploits). */
-        if (sim->mp_mode == OW_MP_MODE_CTF) {
-            uint32_t fi;
-            int carrying = 0;
-            for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
-                if (sim->ctf_flags[fi].active &&
-                    sim->ctf_flags[fi].state == OW_FLAG_CARRIED &&
-                    sim->ctf_flags[fi].carrier_slot == slot) {
-                    carrying = 1;
-                    break;
-                }
-            }
-            if (carrying) {
-                return;
-            }
+        lo.team = new_team;
+        /* Disallow loadout / team change while carrying CTF flag, Cyball, or Outball */
+        if (slot_is_carrying_objective(sim, slot)) {
+            return;
         }
+        sess->slot_has_loadout_ts[slot]  = 1u;
+        sess->slot_last_loadout_ms[slot] = sess->host_elapsed_ms;
+
+        if (sess->slot_spawned[slot]) {
+            /* Mid-match security: NEVER heal, refill ammo, revive, or swap teams
+             * immediately on OW_MSG_LOADOUT. Queue pending_loadout to apply ONLY on
+             * the player's next authoritative respawn. */
+            sess->slot_pending_loadout[slot]     = lo;
+            sess->slot_has_pending_loadout[slot] = 1u;
+            return;
+        }
+
         sim->players[slot].combat.team = new_team;
         ow_combat_apply_suit_loadout(sim, slot, lo.suit_class, lo.gender, lo.weapons);
         if (ow_net_proto_pack_loadout(&lo, ++sess->rel_seq, pkt, sizeof(pkt), &plen) == 0) {
@@ -1631,7 +1840,7 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         ow_msg_client_input inp;
         int slot = find_slot_by_peer(sess, peer_id);
         ow_sim_remote_player *rp;
-        if (sim == NULL || slot < 1 ||
+        if (sim == NULL || slot < 1 || !sess->slot_welcomed[slot] ||
             ow_net_proto_unpack_input(data, (size_t)len, &inp) != 0) return;
         if (sess->slot_has_input[slot] &&
             (int32_t)(inp.seq - sess->slot_last_input_seq[slot]) <= 0) {
@@ -1659,10 +1868,36 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         uint8_t pkt[512];
         size_t plen = 0u;
         int slot = find_slot_by_peer(sess, peer_id);
-        if (slot < 1 || ow_net_proto_unpack_chat(data, (size_t)len, &chat, NULL) != 0) return;
+        uint64_t elapsed;
+        if (slot < 1 || !sess->slot_welcomed[slot] ||
+            ow_net_proto_unpack_chat(data, (size_t)len, &chat, NULL) != 0) return;
+        sanitize_printable_text(chat.text);
+        if (chat.text[0] == '\0') {
+            return; /* Drop control-char-only or empty chat */
+        }
+        /* Per-slot token bucket: burst 3 messages, refill 1 per 500ms */
+        elapsed = (sess->host_elapsed_ms >= sess->slot_chat_last_ms[slot])
+                ? (sess->host_elapsed_ms - sess->slot_chat_last_ms[slot]) : 0u;
+        if (elapsed >= 500u) {
+            uint64_t refill = elapsed / 500u;
+            if (refill >= 3u) {
+                sess->slot_chat_tokens[slot] = 3u;
+            } else {
+                sess->slot_chat_tokens[slot] += (uint32_t)refill;
+                if (sess->slot_chat_tokens[slot] > 3u) sess->slot_chat_tokens[slot] = 3u;
+            }
+            sess->slot_chat_last_ms[slot] = sess->host_elapsed_ms;
+        }
+        if (sess->slot_chat_tokens[slot] == 0u) {
+            return; /* Rate-limited */
+        }
+        sess->slot_chat_tokens[slot]--;
+
         chat.sender_slot = slot;
         if (sim != NULL && sim->players[slot].callsign[0] != '\0') {
             copy_str(chat.sender, sizeof(chat.sender), sim->players[slot].callsign);
+        } else {
+            sanitize_printable_text(chat.sender);
         }
         sess_record_chat(sess, sim, &chat);
         /* Broadcast authoritative chat to all peers */
@@ -1686,7 +1921,6 @@ static void client_send_hello(ow_net_session *sess, const ow_sim *sim)
     ow_msg_hello hello;
     uint8_t pkt[256];
     size_t plen = 0u;
-    int i;
 
     if (sess == NULL || sess->transport == NULL) return;
     memset(&hello, 0, sizeof(hello));
@@ -1696,9 +1930,7 @@ static void client_send_hello(ow_net_session *sess, const ow_sim *sim)
                         sim->player.combat.suit_class <= 4)
                      ? sim->player.combat.suit_class : 1;
     hello.gender     = (sim != NULL && sim->player.combat.gender) ? 1 : 0;
-    for (i = 0; i < 5; i++) {
-        hello.weapons[i] = (sim != NULL) ? sim->player.combat.weapon_ids[i] : 0;
-    }
+    pack_combat_loadout_indices((sim != NULL) ? &sim->player.combat : NULL, hello.weapons);
     hello.proto_ver  = OW_NET_PROTO_VERSION;
 
     if (ow_net_proto_pack_hello(&hello, ++sess->rel_seq, pkt, sizeof(pkt), &plen) == 0) {
@@ -1730,6 +1962,42 @@ static void client_maybe_download_custom_mission(ow_net_session *sess,
         copy_str(dest_name, sizeof(dest_name), "custom.mis");
     }
 
+#if !defined(__EMSCRIPTEN__)
+    {
+        const char *origin_src = sess->lobby_url[0] ? sess->lobby_url : sess->signal_url;
+        char pinned_origin[256];
+        int is_abs_url = 0;
+
+        if (ow_net_http_validate_mis_name(dest_name) != OW_NET_OK ||
+            ow_net_http_is_stock_mission_name(dest_name)) {
+            return;
+        }
+        if (origin_src == NULL || origin_src[0] == '\0' ||
+            ow_net_http_extract_origin(origin_src, pinned_origin, sizeof(pinned_origin)) != OW_NET_OK) {
+            return; /* Fail closed when no valid lobby/signaling origin is pinned */
+        }
+        if (strlen(custom_url) >= 7u &&
+            tolower((unsigned char)custom_url[0]) == 'h' &&
+            tolower((unsigned char)custom_url[1]) == 't' &&
+            tolower((unsigned char)custom_url[2]) == 't' &&
+            tolower((unsigned char)custom_url[3]) == 'p' &&
+            ((custom_url[4] == ':' && custom_url[5] == '/' && custom_url[6] == '/') ||
+             (tolower((unsigned char)custom_url[4]) == 's' &&
+              custom_url[5] == ':' && custom_url[6] == '/' && custom_url[7] == '/'))) {
+            is_abs_url = 1;
+        }
+        if (is_abs_url) {
+            if (ow_net_http_validate_pinned_mission_url(custom_url, pinned_origin, NULL, 0u) != OW_NET_OK) {
+                return; /* Block off-origin / SSRF / non-/mission/<name>.mis URLs */
+            }
+        } else {
+            if (ow_net_http_validate_mis_name(custom_url) != OW_NET_OK) {
+                return;
+            }
+        }
+    }
+#endif
+
     saved[0] = '\0';
     if (sess->transport != NULL &&
         ow_net_download_mission(sess->transport, custom_url, dest_name,
@@ -1738,7 +2006,8 @@ static void client_maybe_download_custom_mission(ow_net_session *sess,
         copy_str(sess->last_downloaded_mis, sizeof(sess->last_downloaded_mis), saved);
         return;
     }
-    if (ow_lobby_download_mission(sess->lobby_url[0] ? sess->lobby_url : NULL,
+    if (sess->lobby_url[0] != '\0' &&
+        ow_lobby_download_mission(sess->lobby_url,
                                   custom_url, sess->custom_missions_dir,
                                   saved, sizeof(saved)) == OW_NET_OK &&
         saved[0] != '\0') {
@@ -2197,9 +2466,20 @@ void ow_net_session_disconnect(ow_net_session *sess)
     sess->last_downloaded_mis[0] = '\0';
     sess->chat_hist_count  = 0u;
     sess->chat_total_count = 0u;
+    sess->host_elapsed_ms  = 0u;
     memset(sess->slot_peer_ids, 0, sizeof(sess->slot_peer_ids));
     memset(sess->slot_has_input, 0, sizeof(sess->slot_has_input));
     memset(sess->slot_welcomed, 0, sizeof(sess->slot_welcomed));
+    memset(sess->slot_spawned, 0, sizeof(sess->slot_spawned));
+    memset(sess->slot_was_alive, 0, sizeof(sess->slot_was_alive));
+    memset(sess->slot_has_pending_loadout, 0, sizeof(sess->slot_has_pending_loadout));
+    memset(sess->slot_pending_loadout, 0, sizeof(sess->slot_pending_loadout));
+    memset(sess->slot_has_hello_ts, 0, sizeof(sess->slot_has_hello_ts));
+    memset(sess->slot_last_hello_ms, 0, sizeof(sess->slot_last_hello_ms));
+    memset(sess->slot_has_loadout_ts, 0, sizeof(sess->slot_has_loadout_ts));
+    memset(sess->slot_last_loadout_ms, 0, sizeof(sess->slot_last_loadout_ms));
+    memset(sess->slot_chat_last_ms, 0, sizeof(sess->slot_chat_last_ms));
+    memset(sess->slot_chat_tokens, 0, sizeof(sess->slot_chat_tokens));
     memset(sess->cached_players, 0, sizeof(sess->cached_players));
     memset(sess->cached_callsigns, 0, sizeof(sess->cached_callsigns));
     memset(sess->chat_hist, 0, sizeof(sess->chat_hist));
@@ -2253,7 +2533,15 @@ int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
 
     ow_net_config_defaults(&ncfg);
     ncfg.local_callsign      = sess->callsign;
-    ncfg.signal_url          = local_cfg.signal_url;
+    /* In Dropzone relay mode (lobby_url set, no direct signal_url), bind the
+     * local signaling HTTP server strictly to 127.0.0.1 and disable LAN beacon. */
+    if (sess->lobby_url[0] != '\0' &&
+        (local_cfg.signal_url == NULL || local_cfg.signal_url[0] == '\0')) {
+        ncfg.signal_url         = "relay";
+        ncfg.disable_lan_beacon = 1;
+    } else {
+        ncfg.signal_url         = local_cfg.signal_url;
+    }
     ncfg.custom_missions_dir = sess->custom_missions_dir[0] ? sess->custom_missions_dir : NULL;
     ncfg.serve_missions_dir  = sess->serve_missions_dir[0] ? sess->serve_missions_dir : NULL;
     ncfg.signal_port         = local_cfg.signal_port;
@@ -2354,6 +2642,14 @@ int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
         if (rc != OW_NET_OK) {
             ow_net_session_disconnect(sess);
             return rc;
+        }
+        /* Defense-in-depth origin pinning: never send X-Host-Token to an off-origin URL. */
+        if ((created.poll_offers_url[0] != '\0' &&
+             !ow_net_http_same_origin(sess->lobby_url, created.poll_offers_url)) ||
+            (created.answer_url[0] != '\0' &&
+             !ow_net_http_same_origin(sess->lobby_url, created.answer_url))) {
+            ow_net_session_disconnect(sess);
+            return OW_NET_ERR_SECURITY;
         }
         sess->lobby_registered = 1;
         copy_str(sess->lobby_game_id, sizeof(sess->lobby_game_id), created.game_id);
@@ -2459,6 +2755,7 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
 
     if (sess->role == OW_NET_ROLE_HOST) {
         uint32_t guest_count = 0u;
+        sess->host_elapsed_ms += (uint64_t)dt_ms;
 
         for (i = 0u; i < n; i++) {
             const ow_net_event *ev = &evs[i];
@@ -2486,14 +2783,21 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
                     compute_spawn_pos(sim, slot, spos, &syaw);
                     memcpy(sim->players[slot].pos, spos, sizeof(spos));
                     sim->players[slot].yaw_deg = syaw;
+                    sess->slot_was_alive[slot] = 1u;
                 }
             } else if (ev->type == OW_NET_EVT_PEER_LEAVE) {
                 int slot = find_slot_by_peer(sess, ev->peer_id);
                 if (slot >= 1) {
                     uint32_t fi;
-                    sess->slot_peer_ids[slot]  = OW_NET_PEER_NONE;
-                    sess->slot_has_input[slot] = 0;
-                    sess->slot_welcomed[slot]  = 0u;
+                    sess->slot_peer_ids[slot]            = OW_NET_PEER_NONE;
+                    sess->slot_has_input[slot]           = 0;
+                    sess->slot_welcomed[slot]            = 0u;
+                    sess->slot_spawned[slot]             = 0u;
+                    sess->slot_was_alive[slot]           = 0u;
+                    sess->slot_has_pending_loadout[slot] = 0u;
+                    sess->slot_has_hello_ts[slot]        = 0u;
+                    sess->slot_has_loadout_ts[slot]      = 0u;
+                    sess->slot_chat_tokens[slot]         = 0u;
                     if (sim != NULL) {
                         for (fi = 0u; fi < OW_SIM_MAX_CTF_FLAGS; fi++) {
                             if (sim->ctf_flags[fi].active &&
@@ -2525,6 +2829,25 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
                 host_step_remote_players_fallback(sess, sim, dt_ms);
             } else {
                 host_sync_combat_deltas(sess, sim);
+            }
+            /* Apply deferred pending_loadout ONLY upon authoritative respawn transition */
+            for (i = 1u; i < OW_SIM_MAX_PLAYERS; i++) {
+                if (!sim->players[i].active) {
+                    sess->slot_was_alive[i] = 0u;
+                    continue;
+                }
+                if (sess->slot_has_pending_loadout[i] &&
+                    !sess->slot_was_alive[i] && sim->players[i].alive &&
+                    !slot_is_carrying_objective(sim, (int)i)) {
+                    ow_msg_loadout pend = sess->slot_pending_loadout[i];
+                    sim->players[i].combat.team = pend.team & 1;
+                    ow_combat_apply_suit_loadout(sim, (int)i, pend.suit_class,
+                                                 pend.gender, pend.weapons);
+                    sess->slot_has_pending_loadout[i] = 0u;
+                    sess->prev_hp[i] = sim->players[i].hp;
+                    host_send_spawn_and_loadout(sess, sim, OW_NET_PEER_BROADCAST, (int32_t)i);
+                }
+                sess->slot_was_alive[i] = sim->players[i].alive ? 1u : 0u;
             }
             cache_players_from_sim(sess, sim);
         }
@@ -2568,14 +2891,19 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
                 }
             }
         } else if (ev->type == OW_NET_EVT_DISCONNECTED) {
-            sess->connected     = 0;
-            sess->welcomed      = 0;
-            sess->local_peer_id = OW_NET_PEER_NONE;
-            if (sim != NULL) {
-                ow_sim_push_text_message(sim, "Disconnected from host");
+            if (ev->peer_id == OW_NET_PEER_HOST || ev->peer_id == OW_NET_PEER_NONE) {
+                sess->connected     = 0;
+                sess->welcomed      = 0;
+                sess->local_peer_id = OW_NET_PEER_NONE;
+                if (sim != NULL) {
+                    ow_sim_push_text_message(sim, "Disconnected from host");
+                }
             }
         } else if (ev->type == OW_NET_EVT_DATA && ev->data != NULL && ev->data_len > 0u) {
-            client_handle_packet(sess, sim, ev->data, ev->data_len);
+            /* CRITICAL: Only accept authoritative OWP2 packets originating from the host. */
+            if (ev->peer_id == OW_NET_PEER_HOST) {
+                client_handle_packet(sess, sim, ev->data, ev->data_len);
+            }
         }
     }
 

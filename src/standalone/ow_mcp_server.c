@@ -1,5 +1,10 @@
-#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#if !defined(_WIN32)
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
+#endif
 #endif
 
 #include "standalone/ow_mcp_server.h"
@@ -19,10 +24,13 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <direct.h>
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 struct ow_mcp_server {
@@ -614,7 +622,168 @@ static int path_is_symlink_or_reparse(const char *path)
 #endif
 }
 
+static int is_dos_reserved_stem(const char *filename)
+{
+    static const char *const k_reserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    const char *dot;
+    size_t stem_len;
+    size_t i;
+
+    if (filename == NULL || filename[0] == '\0') return 1;
+    dot = strchr(filename, '.');
+    stem_len = (dot != NULL) ? (size_t)(dot - filename) : strlen(filename);
+    while (stem_len > 0u && filename[stem_len - 1u] == ' ') {
+        stem_len--;
+    }
+    if (stem_len == 0u) return 1;
+    for (i = 0u; i < sizeof(k_reserved) / sizeof(k_reserved[0]); i++) {
+        size_t rlen = strlen(k_reserved[i]);
+        if (stem_len == rlen && ci_eq_n(filename, k_reserved[i], rlen)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int path_is_regular_file_nonblock(const char *path)
+{
+    if (path == NULL || path[0] == '\0') return 0;
+#if defined(_WIN32)
+    {
+        HANDLE h = CreateFileA(path, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD ft;
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        ft = GetFileType(h);
+        CloseHandle(h);
+        return (ft == FILE_TYPE_DISK) ? 1 : 0;
+    }
+#else
+    {
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        struct stat st;
+        int ok = 0;
+        if (fd < 0) return 0;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            ok = 1;
+        }
+        close(fd);
+        return ok;
+    }
+#endif
+}
+
+static int path_is_inside_git_worktree(const char *resolved_dir)
+{
+    char cur[2048];
+    char probe[2064];
+
+    if (resolved_dir == NULL || resolved_dir[0] == '\0') return 1;
+    normalize_slashes(resolved_dir, cur, sizeof(cur));
+    if (cur[0] == '\0') return 1;
+
+    for (;;) {
+        size_t clen = strlen(cur);
+        char *slash;
+        if (clen > 0u && cur[clen - 1u] == '/') {
+            snprintf(probe, sizeof(probe), "%s.git", cur);
+        } else {
+            snprintf(probe, sizeof(probe), "%s/.git", cur);
+        }
+#if defined(_WIN32)
+        if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) {
+            return 1;
+        }
+#else
+        {
+            struct stat st;
+            if (lstat(probe, &st) == 0) {
+                return 1;
+            }
+        }
+#endif
+        if (clen <= 1u) break;
+        if (clen == 3u && cur[1] == ':' && cur[2] == '/') break;
+        slash = strrchr(cur, '/');
+        if (slash == NULL) break;
+        if (slash == cur) {
+            cur[1] = '\0';
+        } else if (slash == cur + 2 && cur[1] == ':') {
+            cur[3] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+    return 0;
+}
+
+static int resolve_default_capture_dir(char *out, size_t cap)
+{
+    char raw_dir[1024];
+#if defined(_WIN32)
+    char tmp_base[512];
+    DWORD n = GetTempPathA((DWORD)sizeof(tmp_base), tmp_base);
+    DWORD attrs;
+    if (n == 0u || n >= sizeof(tmp_base)) return 0;
+    snprintf(raw_dir, sizeof(raw_dir), "%sopenoutwars-mcp-captures", tmp_base);
+    (void)_mkdir(raw_dir);
+    attrs = GetFileAttributesA(raw_dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        return 0;
+    }
+#else
+    const char *tmp_base = getenv("TMPDIR");
+    struct stat st;
+    uid_t my_uid = geteuid();
+    size_t tlen;
+    int n;
+    if (tmp_base == NULL || tmp_base[0] == '\0') {
+        tmp_base = "/tmp";
+    }
+    tlen = strlen(tmp_base);
+    while (tlen > 1u && tmp_base[tlen - 1u] == '/') {
+        tlen--;
+    }
+    if (tlen >= sizeof(raw_dir)) {
+        return 0;
+    }
+    n = snprintf(raw_dir, sizeof(raw_dir), "%.*s%sopenoutwars-mcp-captures-%lu",
+                 (int)tlen, tmp_base,
+                 (tlen == 1u && tmp_base[0] == '/') ? "" : "/",
+                 (unsigned long)my_uid);
+    if (n < 0 || (size_t)n >= sizeof(raw_dir)) {
+        return 0;
+    }
+    if (mkdir(raw_dir, 0700) != 0 && errno != EEXIST) {
+        return 0;
+    }
+    if (lstat(raw_dir, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ||
+        st.st_uid != my_uid || (st.st_mode & 0077) != 0) {
+        return 0;
+    }
+    if (!resolve_existing_dir(raw_dir, out, cap)) {
+        return 0;
+    }
+    if (lstat(out, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ||
+        st.st_uid != my_uid || (st.st_mode & 0077) != 0) {
+        return 0;
+    }
+    return 1;
+#endif
+#if defined(_WIN32)
+    return resolve_existing_dir(raw_dir, out, cap);
+#endif
+}
+
 static int validate_capture_png_path(const char *out_png, const char *game_dir,
+                                     char *out_resolved, size_t out_resolved_cap,
                                      char *err_msg, size_t err_cap)
 {
     const char *cap_dir = getenv("OW_CAPTURE_DIR");
@@ -624,8 +793,12 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
     char parent[OW_PHASE3_PATH_CAP];
     char resolved_parent[1024];
     char resolved_target[2048];
+    char resolved_sandbox[1024];
     const char *base_name;
 
+    if (out_resolved != NULL && out_resolved_cap > 0u) {
+        out_resolved[0] = '\0';
+    }
     if (out_png == NULL || out_png[0] == '\0') {
         snprintf(err_msg, err_cap, "out_png is required");
         return -1;
@@ -670,7 +843,8 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
         base_name = out_png;
     }
 
-    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0) {
+    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0 ||
+        is_dos_reserved_stem(base_name)) {
         snprintf(err_msg, err_cap, "invalid out_png filename");
         return -1;
     }
@@ -696,6 +870,12 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
 
     if (path_has_forbidden_segment(resolved_target)) {
         snprintf(err_msg, err_cap, "resolved out_png targets forbidden .git path");
+        return -1;
+    }
+
+    /* Block writes anywhere inside ANY git repository or worktree */
+    if (path_is_inside_git_worktree(resolved_parent)) {
+        snprintf(err_msg, err_cap, "out_png cannot write inside a git worktree");
         return -1;
     }
 
@@ -728,16 +908,35 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
         }
     }
 
+    /* Enforce sandbox directory: OW_CAPTURE_DIR when set, or dedicated temp sandbox by default */
     if (cap_dir != NULL && cap_dir[0] != '\0') {
-        char resolved_cap[1024];
-        const char *ccheck = resolve_existing_dir(cap_dir, resolved_cap, sizeof(resolved_cap))
-                           ? resolved_cap : cap_dir;
-        if (!path_is_within(resolved_target, ccheck)) {
+        if (!resolve_existing_dir(cap_dir, resolved_sandbox, sizeof(resolved_sandbox))) {
+            snprintf(err_msg, err_cap, "OW_CAPTURE_DIR does not exist");
+            return -1;
+        }
+        if (!path_is_within(resolved_target, resolved_sandbox)) {
             snprintf(err_msg, err_cap, "out_png must stay inside OW_CAPTURE_DIR");
+            return -1;
+        }
+    } else {
+        if (!resolve_default_capture_dir(resolved_sandbox, sizeof(resolved_sandbox))) {
+            snprintf(err_msg, err_cap, "failed to initialize default capture sandbox directory");
+            return -1;
+        }
+        if (!path_is_within(resolved_target, resolved_sandbox)) {
+            snprintf(err_msg, err_cap, "out_png must stay inside default capture sandbox (or set OW_CAPTURE_DIR)");
             return -1;
         }
     }
 
+    if (out_resolved != NULL && out_resolved_cap > 0u) {
+        size_t rlen = strlen(resolved_target);
+        if (rlen >= out_resolved_cap) {
+            snprintf(err_msg, err_cap, "resolved out_png path too long");
+            return -1;
+        }
+        memcpy(out_resolved, resolved_target, rlen + 1u);
+    }
     return 0;
 }
 
@@ -766,11 +965,18 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         (void)json_obj_get_string(args_json, "mission_name", mission_name, sizeof(mission_name));
         (void)json_obj_get_string(args_json, "mission_file", mission_file, sizeof(mission_file));
         (void)json_obj_get_int(args_json, "seed", &seed_i);
-        (void)json_obj_get_bool(args_json, "headless", &headless);
+        /* Stdio MCP mode always forces headless=1 so tool calls never spawn
+         * an unresponsive interactive GUI window without a UI event pump. */
+        headless = 1;
 
         if (mission_name[0] == '\0' && mission_file[0] == '\0') {
             *out_is_err = 1;
             jb_puts(out_payload, "{\"error\":\"mission_name or mission_file is required\"}");
+            return 0;
+        }
+        if (mission_file[0] != '\0' && !path_is_regular_file_nonblock(mission_file)) {
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":\"mission_file must be a readable regular file\"}");
             return 0;
         }
 
@@ -778,11 +984,11 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             ow_game_config cfg;
             ow_game_config_defaults(&cfg);
             cfg.game_dir      = game_dir[0] ? game_dir : NULL;
-            cfg.headless      = headless ? 1 : 0;
-            cfg.offscreen     = headless ? 1 : 0;
+            cfg.headless      = 1;
+            cfg.offscreen     = 1;
             cfg.enable_audio  = 0;
             cfg.enable_input  = 0;
-            cfg.renderer_name = headless ? "none" : "gl3";
+            cfg.renderer_name = "none";
             if (ow_game_create(&cfg, &srv->game) != 0) {
                 *out_is_err = 1;
                 jb_puts(out_payload, "{\"error\":\"failed to create game instance / mount game_dir\"}");
@@ -1009,6 +1215,19 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             }
         }
 
+        if (mission_file[0] != '\0' && !path_is_regular_file_nonblock(mission_file)) {
+            free(csv_arg);
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":\"mission_file must be a readable regular file\"}");
+            return 0;
+        }
+        if (is_path && !path_is_regular_file_nonblock(csv_arg)) {
+            free(csv_arg);
+            *out_is_err = 1;
+            jb_puts(out_payload, "{\"error\":\"replay_csv path must be a readable regular file\"}");
+            return 0;
+        }
+
         if (mission_name[0] != '\0' || mission_file[0] != '\0') {
             if (srv->game == NULL) {
                 ow_game_config cfg;
@@ -1099,6 +1318,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
 
     if (strcmp(tool_name, "capture_frame") == 0) {
         char out_png[OW_PHASE3_PATH_CAP] = "";
+        char resolved_png[2048] = "";
         char vmode_str[32] = "";
         char path_err[256] = "";
         int32_t vmode = -1;
@@ -1116,6 +1336,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             return 0;
         }
         if (validate_capture_png_path(out_png, ow_game_game_dir(srv->game),
+                                      resolved_png, sizeof(resolved_png),
                                       path_err, sizeof(path_err)) != 0) {
             *out_is_err = 1;
             jb_puts(out_payload, "{\"error\":");
@@ -1140,7 +1361,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             return 0;
         }
 
-        if (ow_game_capture_frame(srv->game, out_png, vmode, (int32_t)w_i, (int32_t)h_i, &rec) != 0) {
+        if (ow_game_capture_frame(srv->game, resolved_png, vmode, (int32_t)w_i, (int32_t)h_i, &rec) != 0) {
             *out_is_err = 1;
             jb_puts(out_payload, "{\"error\":\"capture_frame failed (renderer unavailable or write error)\"}");
             return 0;

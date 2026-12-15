@@ -563,10 +563,17 @@ static void http_conn_set_response(http_conn *c, int status_code, const char *st
     c->state = HTTP_CONN_WRITING;
 }
 
+/* Returns:
+ *   1  = valid Content-Length header parsed into *out_len
+ *   0  = no Content-Length header present (*out_len = 0)
+ *  -1  = malformed / negative / non-digit / conflicting duplicate Content-Length
+ *  -2  = Content-Length overflows OW_HTTP_REQ_MAX_BYTES */
 static int parse_content_length(const char *headers, size_t hdr_len, size_t *out_len)
 {
     const char *p = headers;
     const char *end = headers + hdr_len;
+    int seen = 0;
+    size_t seen_val = 0u;
     *out_len = 0u;
 
     while (p < end) {
@@ -590,14 +597,46 @@ static int parse_content_length(const char *headers, size_t hdr_len, size_t *out
             }
             if (match) {
                 const char *vp = p + 15u;
+                size_t val = 0u;
+                int has_digit = 0;
+                int too_large = 0;
+
                 while (vp < line_end && (*vp == ' ' || *vp == '\t')) {
                     vp++;
                 }
-                *out_len = (size_t)strtoul(vp, NULL, 10);
-                return 1;
+                while (vp < line_end && *vp >= '0' && *vp <= '9') {
+                    size_t digit = (size_t)(*vp - '0');
+                    has_digit = 1;
+                    if (!too_large) {
+                        if (val > ((size_t)OW_HTTP_REQ_MAX_BYTES - digit) / 10u) {
+                            too_large = 1;
+                        } else {
+                            val = val * 10u + digit;
+                        }
+                    }
+                    vp++;
+                }
+                while (vp < line_end && (*vp == ' ' || *vp == '\t')) {
+                    vp++;
+                }
+                if (!has_digit || vp != line_end) {
+                    return -1;
+                }
+                if (too_large) {
+                    return -2;
+                }
+                if (seen && val != seen_val) {
+                    return -1;
+                }
+                seen = 1;
+                seen_val = val;
             }
         }
         p = line_end + 2;
+    }
+    if (seen) {
+        *out_len = seen_val;
+        return 1;
     }
     return 0;
 }
@@ -899,7 +938,8 @@ static void server_step_conn(ow_lan_signal_server *srv, http_conn *c, uint64_t n
             int n = (int)recv(c->fd, tmp, (int)sizeof(tmp), 0);
             if (n > 0) {
                 c->last_active_ms = now_ms;
-                if (c->req_len + (size_t)n > OW_HTTP_REQ_MAX_BYTES) {
+                if ((size_t)n > OW_HTTP_REQ_MAX_BYTES ||
+                    c->req_len > OW_HTTP_REQ_MAX_BYTES - (size_t)n) {
                     http_conn_set_response(c, 413, "Payload Too Large", "application/json", "{\"error\":\"too large\"}", 21u);
                     return;
                 }
@@ -924,10 +964,18 @@ static void server_step_conn(ow_lan_signal_server *srv, http_conn *c, uint64_t n
                 if (!c->headers_parsed) {
                     const char *hend = strstr(c->req_buf, "\r\n\r\n");
                     if (hend != NULL) {
+                        int cl_rc;
                         c->headers_parsed = 1;
                         c->header_end = (size_t)((hend + 4) - c->req_buf);
-                        (void)parse_content_length(c->req_buf, c->header_end, &c->content_len);
-                        if (c->header_end + c->content_len > OW_HTTP_REQ_MAX_BYTES) {
+                        cl_rc = parse_content_length(c->req_buf, c->header_end, &c->content_len);
+                        if (cl_rc == -1) {
+                            http_conn_set_response(c, 400, "Bad Request", "application/json",
+                                                   "{\"error\":\"invalid content-length\"}", 34u);
+                            return;
+                        }
+                        if (cl_rc == -2 ||
+                            c->content_len > OW_HTTP_REQ_MAX_BYTES ||
+                            c->header_end > OW_HTTP_REQ_MAX_BYTES - c->content_len) {
                             http_conn_set_response(c, 413, "Payload Too Large", "application/json", "{\"error\":\"too large\"}", 21u);
                             return;
                         }
@@ -938,7 +986,7 @@ static void server_step_conn(ow_lan_signal_server *srv, http_conn *c, uint64_t n
                     break;
                 }
             } else if (n == 0) {
-                if (c->headers_parsed) {
+                if (c->headers_parsed && c->req_len >= c->header_end + c->content_len) {
                     handle_http_request(srv, c);
                 } else {
                     http_conn_reset(c);
@@ -1474,18 +1522,38 @@ int ow_lan_signal_parse_endpoint(const char *endpoint,
     const char *p = endpoint;
     const char *slash;
     const char *colon;
+    const char *auth_end;
+    const char *q;
     size_t host_len;
 
     if (endpoint == NULL || endpoint[0] == '\0' || out_host == NULL || out_port == NULL) {
         return OW_NET_ERR_INVALID;
     }
-    if (strncmp(p, "http://", 7u) == 0) {
-        p += 7;
-    } else if (strncmp(p, "https://", 8u) == 0) {
-        return OW_NET_ERR_UNSUPPORTED; /* plain micro-HTTP client is HTTP; HTTPS uses libcurl/WinHTTP */
+    for (q = p; *q != '\0'; q++) {
+        unsigned char ch = (unsigned char)*q;
+        if (ch <= 0x20u || ch == 0x7Fu) {
+            return OW_NET_ERR_INVALID;
+        }
+    }
+    if ((p[0] == 'h' || p[0] == 'H') &&
+        (p[1] == 't' || p[1] == 'T') &&
+        (p[2] == 't' || p[2] == 'T') &&
+        (p[3] == 'p' || p[3] == 'P')) {
+        if (p[4] == ':' && p[5] == '/' && p[6] == '/') {
+            p += 7;
+        } else if ((p[4] == 's' || p[4] == 'S') &&
+                   p[5] == ':' && p[6] == '/' && p[7] == '/') {
+            return OW_NET_ERR_UNSUPPORTED; /* plain micro-HTTP client is HTTP; HTTPS uses libcurl/WinHTTP */
+        }
     }
 
     slash = strchr(p, '/');
+    auth_end = (slash != NULL) ? slash : (p + strlen(p));
+    for (q = p; q < auth_end; q++) {
+        if (*q == '@' || *q == '\\' || *q == '?' || *q == '#') {
+            return OW_NET_ERR_INVALID;
+        }
+    }
     if (out_base_path != NULL && path_cap > 0u) {
         if (slash != NULL) {
             size_t plen = strlen(slash);
@@ -1503,16 +1571,30 @@ int ow_lan_signal_parse_endpoint(const char *endpoint,
     }
 
     colon = strchr(p, ':');
-    if (colon != NULL && (slash == NULL || colon < slash)) {
-        unsigned long port_ul = strtoul(colon + 1, NULL, 10);
-        if (port_ul == 0ul || port_ul > 65535ul) {
+    if (colon != NULL && colon < auth_end) {
+        const char *dp = colon + 1;
+        unsigned long port_ul = 0ul;
+        if (dp >= auth_end) {
+            return OW_NET_ERR_INVALID;
+        }
+        while (dp < auth_end) {
+            if (*dp < '0' || *dp > '9') {
+                return OW_NET_ERR_INVALID;
+            }
+            port_ul = port_ul * 10ul + (unsigned long)(*dp - '0');
+            if (port_ul > 65535ul) {
+                return OW_NET_ERR_INVALID;
+            }
+            dp++;
+        }
+        if (port_ul == 0ul) {
             return OW_NET_ERR_INVALID;
         }
         *out_port = (uint16_t)port_ul;
         host_len = (size_t)(colon - p);
     } else {
         *out_port = default_port ? default_port : OW_NET_DEFAULT_SIGNAL_PORT;
-        host_len = (slash != NULL) ? (size_t)(slash - p) : strlen(p);
+        host_len = (size_t)(auth_end - p);
     }
 
     if (host_len == 0u || host_len >= host_cap) {

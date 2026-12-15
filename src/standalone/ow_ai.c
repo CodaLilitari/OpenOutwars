@@ -20,6 +20,7 @@
 #include "standalone/ow_combat.h"
 #include "standalone/ow_units_core.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1340,7 +1341,9 @@ static int ai_resolve_order_nav(const ow_sim *sim, ow_sim_unit *u,
 
     if (nav_idx >= 0 && (uint32_t)nav_idx < sim->mission.nav_count) {
         const ow_mis_nav_point *np = &sim->mission.nav_points[nav_idx];
-        int32_t acc = (np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
+        /* 64-bit product, clamped: the radius comes straight from the .MIS file */
+        int64_t acc64 = (int64_t)(np->acceptance_radius > 0 ? np->acceptance_radius : 10) * 32;
+        int32_t acc = (acc64 > (int64_t)INT32_MAX) ? INT32_MAX : (int32_t)acc64;
         if (acc < 320) acc = 320;
         out_dst[0] = np->world_pos[0];
         out_dst[1] = np->world_pos[1];

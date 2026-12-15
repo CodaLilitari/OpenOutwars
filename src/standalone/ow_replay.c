@@ -1,3 +1,12 @@
+#if !defined(_WIN32)
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
 #include "standalone/ow_replay.h"
 
 #include <ctype.h>
@@ -5,6 +14,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 void ow_replay_free(ow_replay_script *script)
 {
@@ -117,36 +137,81 @@ int ow_replay_parse_csv(const char *csv_text, ow_replay_script *out)
 
 int ow_replay_load_csv_file(const char *path, ow_replay_script *out)
 {
-    FILE *fp;
-    long flen;
-    char *buf;
+    char *buf = NULL;
+    size_t flen = 0u;
     int rc;
 
-    if (path == NULL || out == NULL) return -1;
-    fp = fopen(path, "rb");
-    if (fp == NULL) return -1;
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
-        return -1;
+    if (path == NULL || path[0] == '\0' || out == NULL) return -1;
+
+#if defined(_WIN32)
+    {
+        HANDLE h = CreateFileA(path, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER fsz;
+        DWORD total = 0u;
+        if (h == INVALID_HANDLE_VALUE) return -1;
+        if (GetFileType(h) != FILE_TYPE_DISK || !GetFileSizeEx(h, &fsz) ||
+            fsz.QuadPart <= 0 || fsz.QuadPart > (4LL * 1024LL * 1024LL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        flen = (size_t)fsz.QuadPart;
+        buf = (char *)malloc(flen + 1u);
+        if (buf == NULL) {
+            CloseHandle(h);
+            return -1;
+        }
+        while ((size_t)total < flen) {
+            DWORD chunk = (DWORD)(flen - (size_t)total);
+            DWORD got = 0u;
+            if (!ReadFile(h, buf + total, chunk, &got, NULL) || got == 0u) {
+                free(buf);
+                CloseHandle(h);
+                return -1;
+            }
+            total += got;
+        }
+        CloseHandle(h);
+        buf[flen] = '\0';
     }
-    flen = ftell(fp);
-    if (flen <= 0 || flen > (4 * 1024 * 1024)) {
-        fclose(fp);
-        return -1;
+#else
+    {
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        struct stat st;
+        size_t off = 0u;
+        if (fd < 0) return -1;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size <= 0 || st.st_size > (off_t)(4 * 1024 * 1024)) {
+            close(fd);
+            return -1;
+        }
+        flen = (size_t)st.st_size;
+        buf = (char *)malloc(flen + 1u);
+        if (buf == NULL) {
+            close(fd);
+            return -1;
+        }
+        while (off < flen) {
+            ssize_t nr = read(fd, buf + off, flen - off);
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                free(buf);
+                close(fd);
+                return -1;
+            }
+            if (nr == 0) {
+                free(buf);
+                close(fd);
+                return -1;
+            }
+            off += (size_t)nr;
+        }
+        close(fd);
+        buf[flen] = '\0';
     }
-    rewind(fp);
-    buf = (char *)malloc((size_t)flen + 1u);
-    if (buf == NULL) {
-        fclose(fp);
-        return -1;
-    }
-    if (fread(buf, 1u, (size_t)flen, fp) != (size_t)flen) {
-        free(buf);
-        fclose(fp);
-        return -1;
-    }
-    buf[flen] = '\0';
-    fclose(fp);
+#endif
+
     rc = ow_replay_parse_csv(buf, out);
     free(buf);
     return rc;

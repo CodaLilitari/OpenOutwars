@@ -157,6 +157,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/net/ow_net_none.c"
     "${OW_REPO_ROOT}/src/net/ow_net_loopback.c"
     "${OW_REPO_ROOT}/src/net/ow_net_dplay_bridge.c"
+    "${OW_REPO_ROOT}/src/net/ow_net_http.c"
     "${OW_REPO_ROOT}/src/net/ow_net_webrtc.cpp"
 
     # Standalone 64-bit / ARM Simulation & Engine Core

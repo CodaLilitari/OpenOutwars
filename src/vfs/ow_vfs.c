@@ -1,5 +1,10 @@
 #if !defined(_WIN32)
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #endif
 
 #include "vfs/ow_vfs.h"
@@ -15,8 +20,10 @@
 #include <sys/stat.h>
 #endif
 
-#define OW_VFS_MAX_DEPTH 32
-#define OW_VFS_PATH_MAX  4096
+#define OW_VFS_MAX_DEPTH   32
+#define OW_VFS_PATH_MAX    4096
+#define OW_VFS_MAX_ENTRIES 65536u
+#define OW_VFS_MAX_DIRS    4096u
 
 typedef struct ow_vfs_node {
     char    *key_lower;
@@ -373,8 +380,16 @@ static int scan_directory(ow_vfs_table *t, const char *os_dir,
                     continue;
                 }
             }
+            if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+                /* Skip symlinks / directory junctions so symlink cycles or escapes cannot be traversed. */
+                continue;
+            }
             if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
                 int rc;
+                if (t->dir_count >= OW_VFS_MAX_DIRS) {
+                    FindClose(hfind);
+                    return OW_VFS_ERR_IO;
+                }
                 t->dir_count++;
                 rc = scan_directory(t, child_os, child_rel, depth + 1);
                 if (rc != OW_VFS_OK) {
@@ -384,7 +399,12 @@ static int scan_directory(ow_vfs_table *t, const char *os_dir,
             } else {
                 uint64_t fsz = ((uint64_t)ffd.nFileSizeHigh << 32) |
                                (uint64_t)ffd.nFileSizeLow;
-                int rc = ow_vfs_normalize_path(child_rel, child_key, sizeof(child_key));
+                int rc;
+                if (t->count >= OW_VFS_MAX_ENTRIES) {
+                    FindClose(hfind);
+                    return OW_VFS_ERR_IO;
+                }
+                rc = ow_vfs_normalize_path(child_rel, child_key, sizeof(child_key));
                 if (rc == OW_VFS_OK) {
                     rc = table_insert(t, child_key, child_rel, child_os, fsz);
                     if (rc != OW_VFS_OK) {
@@ -424,11 +444,19 @@ static int scan_directory(ow_vfs_table *t, const char *os_dir,
                     continue;
                 }
             }
-            if (stat(child_os, &st) != 0) {
+            if (lstat(child_os, &st) != 0) {
+                continue;
+            }
+            if (S_ISLNK(st.st_mode)) {
+                /* Skip symlinks outright to prevent directory cycles and escapes outside game_dir. */
                 continue;
             }
             if (S_ISDIR(st.st_mode)) {
                 int rc;
+                if (t->dir_count >= OW_VFS_MAX_DIRS) {
+                    closedir(dir);
+                    return OW_VFS_ERR_IO;
+                }
                 t->dir_count++;
                 rc = scan_directory(t, child_os, child_rel, depth + 1);
                 if (rc != OW_VFS_OK) {
@@ -436,7 +464,12 @@ static int scan_directory(ow_vfs_table *t, const char *os_dir,
                     return rc;
                 }
             } else if (S_ISREG(st.st_mode)) {
-                int rc = ow_vfs_normalize_path(child_rel, child_key, sizeof(child_key));
+                int rc;
+                if (t->count >= OW_VFS_MAX_ENTRIES) {
+                    closedir(dir);
+                    return OW_VFS_ERR_IO;
+                }
+                rc = ow_vfs_normalize_path(child_rel, child_key, sizeof(child_key));
                 if (rc == OW_VFS_OK) {
                     rc = table_insert(t, child_key, child_rel, child_os,
                                       (uint64_t)st.st_size);

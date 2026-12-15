@@ -53,11 +53,18 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_INPUT=0)
     endif()
 
+    set(_ow_p4_net_http_src "")
     if(TARGET ow_net)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=1)
         list(APPEND _ow_p4_libs ow_net)
     else()
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=0)
+        # ow_lobby_client.c uses the URL, origin and mission-name checks in
+        # ow_net_http.c even when the transport library (ow_net) is not built.
+        set(_ow_p4_net_http_src src/net/ow_net_http.c)
+        if(WIN32)
+            list(APPEND _ow_p4_libs winhttp ws2_32)
+        endif()
     endif()
 
     add_library(ow_standalone_core STATIC
@@ -74,6 +81,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
         ${OW_STAGE2_STANDALONE_SOURCES}
+        ${_ow_p4_net_http_src}
     )
     target_include_directories(ow_standalone_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
