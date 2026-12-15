@@ -289,7 +289,7 @@ The `+0x178` rules carry the squad orders' names. For "hold", the first function
 **What a laborer port needs:**
 
 - The body, which moves it across the ground (ported in `src/standalone/ow_hydran.c`).
-- `hydran_move` with `ballistic_ground_test`, for its height and tilt.
+- `hydran_move` with `ballistic_ground_test`, for its height and tilt. Both are ported in `src/standalone/ow_hydran.c` (`ow_hy_move`, `ow_hy_ground_test` on the standalone's ramps and raycast). Predicted from each recorded height on the real levels, the port reproduces every step of the standing Hydran squads in the traces of all seven recorded missions: 1,618 steps of 48 squads, 346 of which change height (`tests/phase4/test_hydran.c`, with game data). It does so with each class's height (`+0x154`), which its setup sets after `hydran_setup`: 4 for the laborer, 3 for the master, 5 for the mortar, 2 for the spawn, 10 for the walking assassin and the baby assassin.
 - The brain with the eleven handlers, which decide what it does. The behavior stack and the handlers of states 0 to 8 are ported in `src/standalone/ow_hydran.c` (`tests/phase4/test_hydran.c`); state 21 is not.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.

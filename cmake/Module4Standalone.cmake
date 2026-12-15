@@ -248,7 +248,17 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 tests/phase4/test_hydran.c
             )
             target_link_libraries(test_hydran PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_hydran PRIVATE
+                OW_TEST_TRACES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/original")
             add_test(NAME phase4_hydran COMMAND test_hydran)
+            set(_ow_p4_hydran_env "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4")
+            if(NOT WIN32)
+                list(APPEND _ow_p4_hydran_env "SDL_VIDEODRIVER=offscreen" "SDL_AUDIODRIVER=dummy")
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_hydran_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_hydran PROPERTIES ENVIRONMENT "${_ow_p4_hydran_env}")
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")

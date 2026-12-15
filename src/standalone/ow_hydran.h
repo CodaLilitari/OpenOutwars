@@ -16,6 +16,9 @@
  *   - ow_hy_beh_*               <- the handlers of behavior states 0 to 8
  *                                  (beh_drive 0x4102FC .. beh_stop_turn 0x4109C0)
  *   - ow_hy_laborer_behaviors   <- the table laborer_setup (0x444A50) registers
+ *   - ow_hy_bind_body           <- hydran_bind_body (0x447E9C)
+ *   - ow_hy_move                <- hydran_move (0x4481A8): ground following
+ *   - ow_hy_ground_test         <- ballistic_ground_test (0x437F04)
  *
  * The body moves its actor: each tick it adds an angular velocity to the
  * actor's angles, rotates a local velocity by them and adds that to the
@@ -23,11 +26,19 @@
  * behaviors in descending order of priority and runs the top one's handler;
  * a handler that returns 1 is done and its behavior is popped.
  *
+ * hydran_move keeps the actor on the ground and tilted to it; it does not
+ * move it across the ground. It asks the ground below through a function
+ * (ow_hy_ground_fn), which is ow_hy_ground_test in the game and a synthetic
+ * floor in the tests.
+ *
  * "scale" is the frame scale approach_i32 (0x4C650C) divides by ([0x52CEC4]
  * in the original), as in ow_body_approach_i32. Not ported yet: state 21's
  * handler (0x4115EC) and the AI rules that push behaviors. */
 
 #include <stdint.h>
+
+#include "ow_collide.h"
+#include "ow_formats.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -107,6 +118,73 @@ int ow_hy_beh_drive_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale);      /* 
 /* laborer_setup's registrations, after ow_hy_brain_reset (state 21 is left
  * unset until its handler is ported). */
 void ow_hy_laborer_behaviors(ow_hy_brain *br);
+
+/* What ballistic_ground_test (0x437F04) leaves at 0x657264. */
+typedef struct ow_hy_ground {
+    uint8_t b0;           /* +0x00 */
+    uint8_t terrain;      /* +0x01: the ramps answered and the ray did not */
+    int32_t z;            /* +0x04 */
+    int16_t n[3];         /* +0x08: inward normal, about (0, 0, -0x1000) on a level floor */
+    int32_t heightfield;  /* +0x10 (0x657274): the ray hit a heightfield */
+} ow_hy_ground;
+
+typedef void (*ow_hy_ground_fn)(void *user, const int32_t pos[3],
+                                int32_t up_tiles, int32_t down_tiles,
+                                ow_hy_ground *out);
+
+/* The ground test's world. The original's terrain query block (0x657278)
+ * is shared by every caller and keeps the previous point; so is this. */
+typedef struct ow_hy_ground_ctx {
+    const ow_dpc_scene    *scene;
+    const ow_ramps_world  *ramps;
+    int32_t                query_point[3];
+    int                    has_query;
+} ow_hy_ground_ctx;
+
+/* Matches ow_hy_ground_fn; user is an ow_hy_ground_ctx. */
+void ow_hy_ground_test(void *user, const int32_t pos[3], int32_t up_tiles,
+                       int32_t down_tiles, ow_hy_ground *out);
+
+/* The visual at actor +4 (only the fields hydran_move writes). */
+typedef struct ow_hy_model {
+    int32_t dirty;      /* +0x0C */
+    int32_t mat[9];     /* +0xB4 */
+    int16_t ang[3];     /* +0xE4 */
+    int32_t pos[3];     /* +0xEC */
+} ow_hy_model;
+
+/* A Hydran ground actor: the fields the ported routines use, named after
+ * their offsets in the original's object. */
+typedef struct ow_hy_actor {
+    int          has_model;     /* +0x04 != NULL */
+    ow_hy_model  model;
+    uint8_t      placed;        /* +0x14: hydran_move only copies to the model */
+    int32_t      pos[3];        /* +0x24 */
+    int16_t      ang[3];        /* +0x30: pitch, roll, yaw */
+    ow_hy_body   body;          /* +0xCC */
+    int32_t      mode;          /* +0x11C: 0 follows the ground, 1 neither
+                                   tilts nor moves in z, others tilt only */
+    int32_t      ground_z;      /* +0x124 */
+    int32_t      neg_normal[3]; /* +0x128 .. +0x130: the ground normal, negated */
+    uint8_t      f134;          /* +0x134 */
+    int32_t      saved_pos[3];  /* +0x138 */
+    int8_t       height;        /* +0x154: stands height * 32 above the ground */
+    uint8_t      falling;       /* +0x1B8 */
+    int32_t      speed;         /* +0x1D8 */
+    int32_t      fall_frames;   /* +0x1EC */
+    int32_t      fell_long;     /* +0x1F0: fall_frames reached 45 */
+    ow_hy_brain  brain;         /* +0x188 points at it in the original */
+} ow_hy_actor;
+
+/* hydran_bind_body (0x447E9C): the body moves pos and ang. */
+void ow_hy_bind_body(ow_hy_actor *a);
+
+/* hydran_move (0x4481A8). */
+void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user, int32_t scale);
+
+/* The integer square root hydran_move inlines twice, with its signed
+ * compares (exposed for tests). */
+uint32_t ow_hy_isqrt(uint32_t v);
 
 #ifdef __cplusplus
 }

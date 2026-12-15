@@ -375,3 +375,238 @@ void ow_hy_laborer_behaviors(ow_hy_brain *br)
     /* state 21: 0x4115EC with animation 1, not ported yet */
     ow_hy_brain_set_behavior(br, 21, NULL, 1);
 }
+
+/* ---------------------------------------------------------------------------
+ * Ground following (0x447E9C, 0x437F04, 0x4481A8)
+ * ------------------------------------------------------------------------- */
+
+void ow_hy_bind_body(ow_hy_actor *a)
+{
+    if (a == NULL)
+        return;
+    a->body.pos = a->pos;
+    a->body.ang = a->ang;
+}
+
+void ow_hy_ground_test(void *user, const int32_t pos[3], int32_t up_tiles,
+                       int32_t down_tiles, ow_hy_ground *out)
+{
+    ow_hy_ground_ctx *ctx = (ow_hy_ground_ctx *)user;
+    ow_col_ramp_ground rg;
+    ow_col_ray_result ray;
+    int32_t hi[3], lo[3];
+    int found = 0, i;
+
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof *out);
+    if (pos == NULL)
+        return;
+    hi[0] = lo[0] = pos[0];
+    hi[1] = lo[1] = pos[1];
+    hi[2] = hy_add(pos[2], (int32_t)((uint32_t)up_tiles << 5));
+    lo[2] = hy_add(pos[2], -(int32_t)((uint32_t)down_tiles << 5));
+
+    /* terrain_height_at (0x4EBFB4) on the shared query, which keeps the
+     * previous point. The original keeps only its x and y when the last
+     * query was swept (+0x25); that rule is not ported. */
+    memset(&rg, 0, sizeof rg);
+    if (ctx != NULL && ctx->ramps != NULL) {
+        found = ow_col_ramps_ground_at(ctx->ramps, pos,
+                                       ctx->has_query ? ctx->query_point : NULL,
+                                       &rg);
+    }
+    if (ctx != NULL) {
+        for (i = 0; i < 3; i++)
+            ctx->query_point[i] = pos[i];
+        ctx->has_query = 1;
+    }
+
+    /* world_raycast (0x4C8F38) straight down, filter 0x4D2 and both flags 0:
+     * no search of other instances, no stop at the first hit. */
+    memset(&ray, 0, sizeof ray);
+    if (ctx != NULL && ctx->scene != NULL)
+        (void)ow_col_hierarchy_raycast(ctx->scene, hi, lo, 0, &ray);
+
+    out->heightfield = ((ray.hit & 5) == 5) ? 1 : 0;
+    if (ray.hit != 0) {
+        out->z = ray.hit_pos[2];
+        for (i = 0; i < 3; i++)
+            out->n[i] = (int16_t)ray.normal[i];
+    } else if (found) {
+        out->z = rg.ground_z;
+        for (i = 0; i < 3; i++)
+            out->n[i] = rg.normal[i];
+        out->terrain = 1;
+    } else {
+        out->n[2] = -4095;
+        out->z = -320000; /* 0xFFFB1E00 */
+    }
+}
+
+uint32_t ow_hy_isqrt(uint32_t v)
+{
+    uint32_t num = v, root = 0u, bit = 0x40000000u;
+    while (bit != 0u) {
+        /* sub/jl twice: signed compares of num with bit, then of what is
+         * left with the root */
+        if ((int32_t)num >= (int32_t)bit &&
+            (int32_t)(num - bit) >= (int32_t)root) {
+            num = num - bit - root;
+            root = (root >> 1) | bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return root;
+}
+
+static int32_t hy_mul(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a * (uint32_t)b);
+}
+
+/* sar: an arithmetic shift, whatever the compiler does with >> on
+ * negative values */
+static int32_t hy_sar(int32_t v, unsigned n)
+{
+    return (v < 0) ? (int32_t)~(~(uint32_t)v >> n) : (int32_t)((uint32_t)v >> n);
+}
+
+static int32_t hy_sub(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a - (uint32_t)b);
+}
+
+/* -atan2_fixed(y, isqrt(a*a + b*b) or 1), kept to 16 bits (neg, cwde) */
+static int32_t hy_tilt_angle(int32_t a, int32_t b, int32_t y)
+{
+    uint32_t sq = (uint32_t)hy_mul(b, b) + (uint32_t)hy_mul(a, a);
+    int32_t r = (int32_t)ow_hy_isqrt(sq);
+    if (r == 0)
+        r = 1;
+    return (int32_t)(int16_t)(uint16_t)(0u - (uint32_t)ow_col_atan2_fixed(y, r));
+}
+
+void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t scale)
+{
+    ow_hy_ground gr;
+    int32_t m0[9], probe[3];
+    int32_t speed, down, nz_limit, drop, thresh, ground_z;
+    int i;
+
+    if (a == NULL || !a->has_model || ground_fn == NULL)
+        return;
+    if (a->placed) {
+        for (i = 0; i < 3; i++)
+            a->model.ang[i] = a->ang[i];
+        ow_col_angles_to_matrix(a->model.ang, a->model.mat);
+        a->model.dirty = 1;
+        for (i = 0; i < 3; i++)
+            a->model.pos[i] = a->pos[i];
+        return;
+    }
+
+    /* The model's angles are the last update's. */
+    ow_col_angles_to_matrix(a->model.ang, m0);
+    if (a->neg_normal[2] > -0x800) {
+        for (i = 0; i < 3; i++)
+            probe[i] = a->pos[i];
+        speed = 0;
+    } else {
+        /* the last ground faced down: probe speed * 32 ahead */
+        int32_t v[3], r[3];
+        speed = a->speed;
+        v[0] = 0;
+        v[1] = (int32_t)((uint32_t)speed << 5);
+        v[2] = 0;
+        ow_col_mat3_mul_vec_t(m0, v, r);
+        for (i = 0; i < 3; i++)
+            probe[i] = hy_add(a->pos[i], r[i]);
+    }
+    down = (a->mode == 0) ? 0x14 : 0x96;
+    ground_fn(user, probe, 5, down, &gr);
+
+    nz_limit = gr.heightfield ? -0x400 : -0x60E;
+    drop = hy_sub(a->pos[2], gr.z);
+    thresh = hy_add((int32_t)((uint32_t)(int32_t)a->height << 5), 0x2580);
+    if (drop >= thresh) {
+        /* falling */
+        a->f134 = 1;
+        a->falling = 1;
+        for (i = 0; i < 3; i++)
+            a->saved_pos[i] = a->pos[i];
+        a->fall_frames = hy_add(a->fall_frames, 1);
+        if (speed != 0)
+            ground_fn(user, a->pos, 5, down, &gr);
+        ground_z = gr.z;
+    } else if ((int32_t)gr.n[2] > nz_limit) {
+        /* too steep: treated as level */
+        a->f134 = 1;
+        a->falling = 1;
+        for (i = 0; i < 3; i++)
+            a->saved_pos[i] = a->pos[i];
+        ground_z = gr.z;
+        a->fall_frames = 0;
+        gr.n[0] = 0;
+        gr.n[1] = 0;
+        gr.n[2] = (int16_t)(uint16_t)0xF000u;
+    } else {
+        int32_t s = ow_col_sin_4c51c4((int32_t)a->ang[0]);
+        ground_z = hy_add(gr.z, hy_sar(hy_mul(s, (int32_t)((uint32_t)speed << 5)), 12));
+        a->falling = 0;
+        a->f134 = 0;
+        a->fall_frames = 0;
+    }
+    a->fell_long = (a->fall_frames >= 0x2D) ? 1 : 0;
+    a->neg_normal[0] = -(int32_t)gr.n[0];
+    a->neg_normal[1] = -(int32_t)gr.n[1];
+    a->ground_z = ground_z;
+    a->neg_normal[2] = -(int32_t)gr.n[2];
+
+    for (i = 0; i < 3; i++)
+        a->model.ang[i] = a->ang[i];
+    ow_col_angles_to_matrix(a->model.ang, a->model.mat);
+
+    if (a->mode != 1) {
+        /* pitch and roll toward the ground's slope */
+        static const int32_t ahead[3] = {0, 10, 0};
+        static const int32_t side[3] = {10, 0, 0};
+        int32_t f[3], r[3], nx, ny, nz, tilt_fwd, tilt_side;
+        ow_col_mat3_mul_vec_t(a->model.mat, ahead, f);
+        ow_col_mat3_mul_vec_t(a->model.mat, side, r);
+        nx = gr.n[0];
+        ny = gr.n[1];
+        nz = gr.n[2];
+        tilt_fwd = hy_tilt_angle(hy_sub(hy_mul(f[1], nz), hy_mul(f[2], ny)),
+                                 hy_sub(hy_mul(f[0], nz), hy_mul(f[2], nx)),
+                                 hy_sub(hy_mul(f[0], ny), hy_mul(f[1], nx)));
+        tilt_side = hy_tilt_angle(hy_sub(hy_mul(r[1], nz), hy_mul(r[2], ny)),
+                                  hy_sub(hy_mul(r[0], nz), hy_mul(r[2], nx)),
+                                  hy_sub(hy_mul(r[0], ny), hy_mul(r[1], nx)));
+        tilt_fwd = hy_wrap(tilt_fwd);
+        tilt_side = hy_wrap(tilt_side);
+        a->ang[0] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[0], tilt_side, 6, scale);
+        a->ang[1] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[1], tilt_fwd, 6, scale);
+    }
+
+    if (a->mode == 0) {
+        int32_t target = hy_add((int32_t)((uint32_t)(int32_t)a->height << 5), ground_z);
+        int32_t z = a->pos[2];
+        if (target > z) {
+            a->pos[2] = hy_sar(hy_add(target, z), 1);  /* halfway up */
+        } else if (a->falling) {
+            int32_t d = hy_sar(hy_mul(a->fall_frames, a->fall_frames), 3);
+            if (d >= 0x100)
+                d = 0x100;
+            a->pos[2] = hy_sub(a->pos[2], d);
+        } else if (target < z) {
+            a->pos[2] = target;                         /* down at once */
+        }
+    }
+
+    a->model.dirty = 1;
+    for (i = 0; i < 3; i++)
+        a->model.pos[i] = a->pos[i];
+}

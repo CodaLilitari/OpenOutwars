@@ -121,6 +121,9 @@ void    ow_col_mat3_mul_vec_t(const int32_t m[9], const int32_t v[3], int32_t ou
 void    ow_col_mat3_mul_vec_i16(const int32_t m[9], const int16_t v[3], int32_t out[3]);
 void    ow_col_vec3_normalize_q12(const int32_t v[3], int32_t out[3]);
 int32_t ow_col_atan2_fixed(int32_t y, int32_t x);
+/* sin_4c51c4 (0x4C51C4): 4.12 sine from the quarter-wave table. A negative
+ * whole turn reads table[-1] in the original; here it gives 0. */
+int32_t ow_col_sin_4c51c4(int32_t angle);
 void    ow_col_angles_to_matrix(const int16_t angles[3], int32_t out[9]);
 void    ow_col_collide_push_vec(const ow_col_hit *hit, int32_t out_push[3]);
 void    ow_col_slide_response(int32_t local_vy, int16_t cur_yaw,
