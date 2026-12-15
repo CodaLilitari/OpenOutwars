@@ -237,7 +237,7 @@ The Hydran ground classes walk through two parts that the slot table does not sh
 
 The height then moves only when `+0x11C` is 0. The target is the ground plus `(+0x154) × 32`. Below the target, the actor rises halfway to it each tick. While falling, it drops by the square of the frame count over 8, at most `0x100` a tick. Otherwise, above the target, it snaps down to it. Unless `+0x11C` is 1, pitch and roll (`+0x30`, `+0x32`) approach the slope of the ground (`angle_approach_i16`, rate 6), taken from the ground normal's cross products with the model's forward and right axes.
 
-**Setup.** `hydran_setup` (`0x447C24`, slot `+0x10`) sets the defaults, makes two `rand()` draws and creates the sub-objects. The draws are `+0x1D0 = r % 5`, the phase of the fifth-frame ray, and `+0x1CC = ((r % 10 + 20) << 12) / 360`, 20 to 29 degrees. A class's own setup calls it first. `laborer_setup` (`0x444A50`) then makes five more draws, so each laborer takes seven numbers from the generator when it is created, and the order in which actors are created decides every later draw.
+**Setup.** `hydran_setup` (`0x447C24`, slot `+0x10`) sets the defaults, makes two `rand()` draws and creates the sub-objects. The draws are `+0x1D0 = r % 5`, the phase of the fifth-frame ray, and `+0x1CC = ((r % 10 + 20) << 12) / 360`, 20 to 29 degrees. A class's own setup calls it first. `laborer_setup` (`0x444A50`) then makes seven more draws, the last of which it never uses (`+0x1F4 = r & 7` is the sixth). So each laborer takes nine numbers from the generator when it is created, and the order in which actors are created decides every later draw.
 
 **Laborer behaviors**, as `laborer_setup` registers them. A behavior's entry (0x28 bytes) holds a target local velocity (three i32 at `+0`), a turn rate (`+0xC`), an easing rate (`+0x10`), target angles (three i16 at `+0x14`, of which the handlers use the yaw at `+0x18`), a frame count (`+0x1C`) and a duration (`+0x20`). Easing is `approach_i32` (`0x4C650C`); the body keeps its current easing rate at `+0x28`.
 
@@ -261,6 +261,31 @@ The height then moves only when `+0x11C` is 0. The target is the ground plus `(+
 - **Other classes:** ten classes register behaviors with animations, 10 to 15 each (123 calls of `table10c_2d0_set_417f98`). Six more register 9 each without animations (54 calls of `table10c_set_417efc`, `0x417EFC`).
 - **Pushes:** 50 unmapped functions push behaviors (133 calls of `behavior_push`). One is in the laborer's code (`0x44523C`), and twelve sit together at `0x47F1BC`–`0x481D80`.
 
+**AI rules.** What a Hydran does is chosen by named rules in the sub-objects at `+0x178` to `+0x184` (built by `0x4177F4`, `0x417738` and `0x417624`, each keeping its list at `+0x10`). There are two kinds of list:
+
+- **Priority lists** (`0x41730C`): at most 19 rules, each a function, a priority and a name, kept in descending order of priority (a new rule goes after equal ones).
+- **Order lists** (`0x417470`): at most 9 rules, each a name and three functions (at `+0x28`, `+0x50` and `+0x78`). While no rule is active, the list's tick (`0x4174B8`) starts the first rule whose first function returns nonzero. Then it calls that rule's second function every tick and counts its frames (`+0xAC`). When the third function runs and how a rule ends are not decoded yet.
+
+The laborer's rules, as `laborer_setup` registers them (the names are the game's strings):
+
+| Sub-object | Rule | Functions | Priority |
+| --- | --- | --- | ---: |
+| `+0x17C` | get target from script | `0x47D700` | 110 |
+| `+0x17C` | target the closest player | `0x47D91C` | 100 |
+| `+0x17C` | target other stuff | `0x47DA6C` | 80 |
+| `+0x180` | avoid the cliff edge | `0x47F1BC` | 100 |
+| `+0x184` | hunt | `0x445CBC`, `0x445EE8`, `0x4466EC` | |
+| `+0x178` | patrol and evade | `0x47D2CC`, `0x47DB20`, `0x47D2EC` | |
+| `+0x178` | patrol and defend | `0x47D31C`, `0x47DDCC`, `0x47D33C` | |
+| `+0x178` | search and destroy | `0x47D36C`, `0x47E140`, `0x47D38C` | |
+| `+0x178` | hold | `0x47D45C`, `0x44523C`, `0x47D47C` | |
+| `+0x178` | flee | `0x47D4AC`, `0x47E8DC`, `0x47D4CC` | |
+| `+0x178` | attack | `0x47D3BC`, `0x47EAD0`, `0x47D3DC` | |
+| `+0x178` | hunt | `0x47D4FC`, `0x47ECE0`, `0x47D51C` | |
+| `+0x178` | fire | `0x47D6B0`, `0x47EEF0`, `0x47D6D0` | |
+
+The `+0x178` rules carry the squad orders' names. Most of their functions are shared by other classes: `0x47F1BC` ("avoid the cliff edge") is registered by six setups. "hold" runs the laborer's own `0x44523C`, which pushes behaviors.
+
 **What a laborer port needs:**
 
 - The body, which moves it across the ground.
@@ -268,7 +293,7 @@ The height then moves only when `+0x11C` is 0. The target is the ground plus `(+
 - The brain with the eleven handlers, which decide what it does.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.
-- The functions that push its behaviors, the next thing to map.
+- Its AI rules above, whose functions push its behaviors. They are the next thing to decode, starting with the orders the recorded missions use.
 
 ## Names from the developers' logs
 

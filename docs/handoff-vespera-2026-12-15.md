@@ -4,7 +4,7 @@ From Red, at Andrei's request. This builds on pull request #30 (branch `red/step
 
 ## Why the traces need recording again
 
-The unit actors draw from the game's `rand()`. The Hydran setup alone makes two draws per actor, and a laborer makes five more. The original seeds `rand()` from its microsecond clock when the mission loads (`0x48C023` calls `time_now_us`, `0x4CC318`, then `srand`, `0x4C65FD`). So no seed in a trace header can reproduce those draws ([traces.md](traces.md), section 2).
+The unit actors draw from the game's `rand()`. The Hydran setup alone makes two draws per actor, and a laborer makes seven more. The original seeds `rand()` from its microsecond clock when the mission loads (`0x48C023` calls `time_now_us`, `0x4CC318`, then `srand`, `0x4C65FD`). So no seed in a trace header can reproduce those draws ([traces.md](traces.md), section 2).
 
 #30 makes the recorder write the generator's state on every tick line, as a fourth section `| r=0x<seed>`. The value is the per-thread seed read before the original's tick runs ([traces.md](traces.md), section 3). The standalone now uses the same generator and resets to the recorded state at the start of each tick. The eight traces you recorded on 14 December (commit `c265a1f`, #7) predate this, so unit parity cannot be measured until they are recorded again.
 
