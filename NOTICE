@@ -22,5 +22,10 @@ Version 2.0, and are covered by the OpenOutwars AI Attribution Addendum
 
 Outwars was developed by SingleTrac and published by Microsoft in 1998. This
 project is not affiliated with or endorsed by SingleTrac, Microsoft, Ziggurat
-Interactive or GOG, and it contains no game data. All trademarks belong to
-their respective owners.
+Interactive or GOG. It contains none of the game's files: no executables, data
+files, art, sound, music, movies or levels, and no text such as briefings and
+dialogue. Some numeric tables, such as weapon, suit and unit values, are
+reimplemented in its code from the game's executable, and its code and
+documentation use the game's names for missions, game modes, suits and weapons
+where they need to identify them. All trademarks belong to their respective
+owners.

@@ -99,6 +99,8 @@ Name the call targets that have no row in the symbol map (my scan found 776 reac
 
 ## For Andrei to decide
 
+Andrei decided these on 15 December; [handoff.md](handoff.md) records the outcomes.
+
 1. The new wording for the front page, and whether v0.1.0 becomes a pre-release.
 2. Tables copied from the exe (`0x529364`, `0x527B80`, `0x527BC8`, the unit statistics) are in the source, while the README and `NOTICE` say "no game data". Either read them from the player's exe or change the wording.
 3. The video and screenshots of the game on the README, against the rule in [AGENTS.md](../AGENTS.md) on screenshots of game art.

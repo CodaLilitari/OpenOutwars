@@ -77,7 +77,7 @@ jobs:
           @"
           OpenOutwars $tag (Windows x64)
           ==============================
-          Zero bundled retail game data: supply your own legal copy of Outwars.
+          Contains no Outwars game files: supply your own legal copy of Outwars.
 
           Quick Start:
             1. Existing install / GOG folder:
@@ -138,7 +138,7 @@ jobs:
           @"
           OpenOutwars $tag (Windows arm64)
           ================================
-          Zero bundled retail game data: supply your own legal copy of Outwars.
+          Contains no Outwars game files: supply your own legal copy of Outwars.
           Run: openoutwars.exe --game-dir "C:\GOG Games\Outwars" (or --game-iso / --import-assets)
           "@ | Set-Content -Path "$stage/README.txt" -Encoding UTF8
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
@@ -233,7 +233,7 @@ jobs:
           cp LICENSE NOTICE LICENSE-ADDENDUM.md "${APP}/Contents/Resources/"
           cat > "${STAGE}/README.txt" <<EOF
           OpenOutwars ${TAG} (macOS ${{ matrix.arch }})
-          Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
+          Contains no Outwars game files: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
           Launch CLI: ./OpenOutwars.app/Contents/MacOS/openoutwars --game-dir ~/Games/Outwars
           EOF
           tar -C stage -czf "dist/OpenOutwars-${TAG}-macos-${{ matrix.arch }}.tar.gz" "OpenOutwars-${TAG}-macos-${{ matrix.arch }}"
@@ -319,7 +319,7 @@ jobs:
           cp LICENSE NOTICE LICENSE-ADDENDUM.md "${STAGE}/"
           cat > "${STAGE}/README.txt" <<EOF
           OpenOutwars ${TAG} (Linux ${{ matrix.arch }})
-          Zero bundled retail game data: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
+          Contains no Outwars game files: supply your own Outwars install folder, .iso/.bin, .zip, or GOG installer.
           Run: ./openoutwars --game-dir ~/Games/Outwars (or --game-iso Outwars.iso / --import-assets ...)
           EOF
           tar -C stage -czf "dist/OpenOutwars-${TAG}-linux-${{ matrix.arch }}.tar.gz" "OpenOutwars-${TAG}-linux-${{ matrix.arch }}"
@@ -514,10 +514,46 @@ jobs:
           name: dist-wasm
           path: dist/OpenOutwars-*-wasm-webgl2.zip
 
+  release-hook:
+    # dinput.dll for the GOG 1.00 outwars.exe, built and tested with Open Watcom
+    # 2.0 as in CI, shipped as its own small zip with a plain-text note.
+    name: Package Hook DLL (GOG 1.00)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Open Watcom 2.0 (2026-12-05 build)
+        uses: open-watcom/setup-watcom@d96259486e4f079c6e67674c26db53f72c50b5ed  # v1
+        with:
+          version: "2.0-64"
+          tag: "2026-12-05-Build"
+
+      - name: Build dinput.dll and run the hook's unit tests
+        shell: pwsh
+        run: ./src/hook/build.ps1 -Test -Out "${{ runner.temp }}/hook"
+
+      - name: Stage and Zip the Hook DLL
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          $name = "OpenOutwars-$tag-hook-gog-1.00"
+          $stage = Join-Path "stage" $name
+          New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "hook/dinput.dll") $stage
+          Copy-Item src/hook/README-release.txt (Join-Path $stage "README.txt")
+          Copy-Item LICENSE, NOTICE, LICENSE-ADDENDUM.md $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-hook
+          path: dist/OpenOutwars-*-hook-gog-1.00.zip
+
   publish-release:
     name: Checksum & Publish GitHub Release
     runs-on: ubuntu-24.04
     needs:
+      - release-hook
       - release-windows-x64
       - release-windows-arm64
       - release-macos
@@ -581,7 +617,9 @@ jobs:
           cat > release-notes.md <<EOF
           ## OpenOutwars ${TAG}
 
-          **Zero bundled retail game data** — bring your own legal Outwars installation (installed folder, retail CD \`.iso\` / raw 2352-byte \`.bin\`, \`.zip\` archive, or GOG Inno Setup installer).
+          > **Early preview.** OpenOutwars is in early development: expect missing features, bugs and changes between releases. See the [roadmap](https://github.com/CodaLilitari/OpenOutwars#roadmap) for where it stands.
+
+          **No Outwars game files are included.** Bring your own legal Outwars installation (installed folder, retail CD \`.iso\` / raw 2352-byte \`.bin\`, \`.zip\` archive, or GOG Inno Setup installer).
 
           ### Included Platform Bundles
           - **Windows x64** (\`OpenOutwars-${TAG}-windows-x64.zip\`): \`openoutwars.exe\`, \`openoutwars-mcp.exe\`, \`owedit.exe\`, \`owedit-agent.exe\`, \`owedit-mcp.exe\`, \`ow-lobby.exe\`
@@ -590,6 +628,7 @@ jobs:
           - **Linux x64 & arm64** (\`OpenOutwars-${TAG}-linux-{x64,arm64}.tar.gz\`): \`openoutwars\`, \`openoutwars-mcp\`, modding tools, Dropzone lobby, and \`owformats\` wheel (x64)
           - **Android Universal** (\`OpenOutwars-${TAG}-android-universal.apk\`): \`arm64-v8a\` + \`armeabi-v7a\`, SDL3 + OpenGL ES 3.0, SAF folder/ISO/ZIP picker, touch HUD + gamepad support
           - **WebAssembly + WebGL 2** (\`OpenOutwars-${TAG}-wasm-webgl2.zip\`): static web bundle with in-browser folder, in-memory ISO/BIN, and pure-C ZIP pickers
+          - **Hook DLL for GOG 1.00** (\`OpenOutwars-${TAG}-hook-gog-1.00.zip\`): \`dinput.dll\`, which runs inside the GOG \`outwars.exe\` and replaces parts of its code with OpenOutwars' C; copy it next to \`outwars.exe\`. Some antivirus tools and chat services flag an unsigned \`dinput.dll\`; check it against \`SHA256SUMS.txt\` here.
           - **Verification**: \`SHA256SUMS.txt\`
 
           See \`docs/assets-and-platforms.md\` for retail asset targeting instructions.

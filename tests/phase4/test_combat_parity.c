@@ -231,14 +231,21 @@ static void test_weapons_and_suits_tables(void)
     OW_ASSERT(ow_suit_get(-1) == NULL);
     OW_ASSERT(ow_suit_get(5) == NULL);
 
-    /* All 40 weapons valid with non-empty names, positive speed/ttl, exact IDs,
-     * and exact 14-retail / 26-project-label provenance split. */
+    /* All 40 weapons valid with non-empty labels, positive speed/ttl and exact
+     * IDs. Labels are OpenOutwars' own; the game's names are read from
+     * owres.dll at run time by string ID (name_res_id), so this test holds IDs
+     * only. test_owres_spt_hud checks the IDs against a real owres.dll. */
     {
-        int retail_count = 0;
-        int label_count = 0;
+        static const uint16_t k_name_res_ids[20] = {
+            1301u, 120u, 101u, 102u, 122u, 100u, 110u, 111u, 111u, 112u,
+            104u,  106u, 107u, 105u, 0u,   0u,   121u, 123u, 103u, 25u
+        };
+        /* Weapons that show the game's name and have no project label of their own */
+        static const int k_neutral_label_ids[14] = { 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13, 16, 18 };
+        int with_res_id = 0;
+        int k;
         for (i = 0; i < (int)OW_COMBAT_WEAPON_COUNT; i++) {
             const ow_weapon_spec *w = ow_weapon_get(i);
-            int is_label;
             OW_ASSERT(w != NULL);
             OW_ASSERT_EQ_INT(w->id, i);
             OW_ASSERT(w->name != NULL && w->name[0] != '\0');
@@ -246,36 +253,23 @@ static void test_weapons_and_suits_tables(void)
             OW_ASSERT(w->max_ammo > 0);
             OW_ASSERT(w->speed > 0);
             OW_ASSERT(w->ttl_ticks > 0);
-            is_label = ((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u) ? 1 : 0;
-            OW_ASSERT_EQ_INT(w->name_is_retail ? 0 : 1, is_label);
-            if (w->name_is_retail) {
-                retail_count++;
-            } else {
-                label_count++;
-            }
             if (i >= 20) {
                 OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
-                OW_ASSERT((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
-                OW_ASSERT_EQ_INT((int)w->name_is_retail, 0);
+                OW_ASSERT_EQ_INT((int)w->name_res_id, 0);
             } else {
                 OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
+                OW_ASSERT_EQ_INT((int)w->name_res_id, (int)k_name_res_ids[i]);
+            }
+            if (w->name_res_id != 0u) {
+                with_res_id++;
             }
         }
-        OW_ASSERT_EQ_INT(retail_count, 14);
-        OW_ASSERT_EQ_INT(label_count, 26);
-
-        /* Spot-check retail owres.dll names vs project-coined player labels */
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PULSE_RIFLE)->name_is_retail, 1);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLAMETHROWER)->name_is_retail, 1);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_NAPALM_GRENADE)->name_is_retail, 1);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_MINE_B)->name_is_retail, 0);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_ANTI_JUMP)->name_is_retail, 0);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_DESIGNATOR)->name_is_retail, 0);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLARE)->name_is_retail, 0);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PLASMA_CANNON)->name_is_retail, 0);
-        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_OUTBALL)->name_is_retail, 0);
-        OW_ASSERT((ow_weapon_get(OW_WEAP_MINE_B)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
-        OW_ASSERT((ow_weapon_get(23)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
+        OW_ASSERT_EQ_INT(with_res_id, 18);
+        for (k = 0; k < 14; k++) {
+            char expect[16];
+            snprintf(expect, sizeof(expect), "Weapon %d", k_neutral_label_ids[k]);
+            OW_ASSERT_STREQ(ow_weapon_get(k_neutral_label_ids[k])->name, expect);
+        }
     }
 
     /* Spot-check exact retail 0x529364 values across player & enemy weapons */

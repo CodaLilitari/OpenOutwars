@@ -20,6 +20,7 @@
 
 #include "platform/ow_dik_map.h"
 #include "renderer/ow_sha256.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_shell.h"
@@ -580,6 +581,18 @@ static void test_pe_rsrc_synthetic_and_adversarial(void)
  * Test 2: Real GOG owres.dll + Rag01/Mik01 Resolution (Zero Retail Strings!)
  * --------------------------------------------------------------------------- */
 
+/* ASCII case-insensitive equality (the labels are ASCII) */
+static int t_str_ieq(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        if (ca == 0) return 1;
+    }
+}
+
 static void test_real_gog_owres_and_missions(void)
 {
     const char *game_dir = getenv("OW_TEST_GAME_DIR");
@@ -616,6 +629,33 @@ static void test_real_gog_owres_and_missions(void)
     for (i = 0u; i < sizeof(k_hud_weap_ids) / sizeof(k_hud_weap_ids[0]); i++) {
         const char *ws = ow_pe_string_table_get(tbl, k_hud_weap_ids[i]);
         OW_ASSERT(ws != NULL && ws[0] != '\0');
+    }
+
+    /* The weapon table stores owres.dll string IDs, not the game's names: every
+     * name_res_id resolves, and no label in the table is a string in owres.dll
+     * (case-insensitive), so a copied name cannot creep back in. */
+    if (ow_weapon_get(0) != NULL) {
+        uint32_t id;
+        int wid;
+        for (wid = 0; wid < (int)OW_COMBAT_WEAPON_COUNT; wid++) {
+            const ow_weapon_spec *w = ow_weapon_get(wid);
+            OW_ASSERT(w != NULL);
+            if (w->name_res_id != 0u) {
+                const char *ws = ow_pe_string_table_get(tbl, w->name_res_id);
+                OW_ASSERT(ws != NULL && ws[0] != '\0');
+            }
+        }
+        for (id = ow_pe_string_table_min_id(tbl); id <= ow_pe_string_table_max_id(tbl); id++) {
+            const char *rs = ow_pe_string_table_get(tbl, id);
+            if (rs == NULL) {
+                continue;
+            }
+            for (wid = 0; wid < (int)OW_COMBAT_WEAPON_COUNT; wid++) {
+                OW_ASSERT(!t_str_ieq(ow_weapon_get(wid)->name, rs));
+            }
+        }
+    } else {
+        printf("  SKIP weapon-label check (combat module not built)\n");
     }
 
     /* Load Rag01 and Mik01 via ow_game and verify live resolution (zero [RES#...]) */

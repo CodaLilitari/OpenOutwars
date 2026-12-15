@@ -93,4 +93,5 @@ Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or trigg
 - `OpenOutwars-<tag>-linux-arm64.tar.gz`
 - `OpenOutwars-<tag>-android-universal.apk` (`arm64-v8a` + `armeabi-v7a`)
 - `OpenOutwars-<tag>-wasm-webgl2.zip`
+- `OpenOutwars-<tag>-hook-gog-1.00.zip` (`dinput.dll` for the GOG 1.00 `outwars.exe`, with a player note, built with Open Watcom 2.0)
 - `SHA256SUMS.txt` (check with `sha256sum -c SHA256SUMS.txt`)

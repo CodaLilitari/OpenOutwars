@@ -104,15 +104,15 @@ static const char *const k_suit_names[5] = {
     "PAX-21 Dread   (AR 20 | FUEL 250 | RUN 784)"
 };
 
-/* Standalone shell display labels for weapon IDs 0..19.
- * Note: IDs 8, 12, 14, 15, 17, 19 (and shortened UI labels here) are OpenOutwars
- * project labels, not strings from outwars.exe/owres.dll (see ow_weapons_table.c). */
+/* Fallback labels for weapon IDs 0..19, shown only when owres.dll is not
+ * loaded; with it, sh_resolve_weapon_name shows the game's own names. These are
+ * OpenOutwars' labels (see ow_weapons_table.c), never the game's text. */
 static const char *const k_weapon_names[20] = {
-    "Pulse Rifle", "Auto-Rifle", "Frag Grenade", "Guided Missile",
-    "Flechette", "Rocket Pod", "Timed Mine", "Prox Mine",
-    "Mine B", "Remote Mine", "ECM Grenade", "Cluster Grenade",
-    "Anti-Jump", "Swarm Missile", "Designator", "Flare",
-    "Flame Thrower", "Plasma Cannon", "Napalm Grenade", "Outball"
+    "Weapon 0", "Weapon 1", "Weapon 2", "Weapon 3",
+    "Weapon 4", "Weapon 5", "Weapon 6", "Weapon 7",
+    "Mine B", "Weapon 9", "Weapon 10", "Weapon 11",
+    "Anti-Jump", "Weapon 13", "Designator", "Flare",
+    "Weapon 16", "Plasma Cannon", "Weapon 18", "Outball"
 };
 
 static const char *const k_res_labels[3] = {
@@ -1148,7 +1148,7 @@ static const char *sh_resolve_weapon_name(const ow_game *game, int wid)
         }
         return k_weapon_names[wid];
     }
-    return "Pulse Rifle";
+    return sh_resolve_weapon_name(game, 0); /* out of range: slot 0's name, as before */
 }
 
 static int sh_is_classic_visual_mode(const ow_game *game)

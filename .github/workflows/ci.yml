@@ -11,6 +11,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  hook-dll:
+    # The 32-bit dinput.dll that runs inside the GOG 1.00 outwars.exe, and its
+    # unit tests, with Open Watcom 2.0 (src/hook/build.ps1). The setup action is
+    # pinned to a commit and the compiler to a dated build.
+    name: Hook DLL (win32 / Open Watcom 2.0)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Open Watcom 2.0 (2026-12-05 build)
+        uses: open-watcom/setup-watcom@d96259486e4f079c6e67674c26db53f72c50b5ed  # v1
+        with:
+          version: "2.0-64"
+          tag: "2026-12-05-Build"
+
+      - name: Build dinput.dll and run the hook's unit tests
+        shell: pwsh
+        run: ./src/hook/build.ps1 -Test -Out "${{ runner.temp }}/hook"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hook-dll
+          path: ${{ runner.temp }}/hook/dinput.dll
+
   linux:
     name: Linux (${{ matrix.arch }} / ${{ matrix.compiler }})
     runs-on: ${{ matrix.runner }}
