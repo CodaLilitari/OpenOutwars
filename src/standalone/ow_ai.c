@@ -1,5 +1,5 @@
 /* OpenOutwars Stage 2: Full Enemy/Squad AI, 36-Unit Stats, 13 Orders,
- * 8 Formations, LOD-9 Materialization, DPC Special Volumes & Destructibles.
+ * 8 Formations, LOD-9 Materialization, DPC Special Volumes.
  *
  * Pure C11, deterministic (uses ow_sim_next_rand), zero OS dependencies,
  * 32-bit WASM safe.
@@ -11,7 +11,6 @@
  *   - ow_units_lod_materialize (LOD-9, 0x5A cooldown, mission.c:18681-18763)
  *   - ow_squad_acquire_target (sig - max(1,oct/32) + 20 + 200, mission.c:18765-18831)
  *   - ow_squad_abstract_move / ow_squad_abstract_combat (0x3E80, (rand&0xFF)+0xB4)
- *   - ow_destructible_splash_loop (OIDs 0xFA0..0x1193, mission.c:20585-20609)
  *   - DPC special volumes (0x1644..0x164F, 0x15E1, 0x1B63..0x1B6B, mission.c:22234-22460)
  */
 
@@ -31,10 +30,6 @@
 #define OW_PI_F 3.14159265358979323846f
 #endif
 
-/* Internal accessor declared extern in ow_raycast.c */
-extern uint32_t ow_ai_internal_get_destructibles(const ow_sim *sim,
-                                                 const ow_destructible_state **out_arr);
-
 /* ---------------------------------------------------------------------------
  * Internal Runtime State (attached to sim->ai_ctx)
  * --------------------------------------------------------------------------- */
@@ -52,8 +47,6 @@ typedef struct ow_ai_unit_rt {
 
 typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
-    uint32_t              destructible_count;
-    ow_destructible_state destructibles[OW_AI_MAX_DESTRUCTIBLES];
     uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
     uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
     uint32_t              door_touch_ids[OW_SIM_MAX_PLAYERS][OW_AI_MAX_DOOR_TOUCHES];
@@ -218,112 +211,8 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
 }
 
 /* ---------------------------------------------------------------------------
- * 3. Lifecycle & Destructible Registry (OIDs 0xFA0..0x1193)
+ * 3. Lifecycle
  * --------------------------------------------------------------------------- */
-
-uint32_t ow_ai_internal_get_destructibles(const ow_sim *sim,
-                                          const ow_destructible_state **out_arr)
-{
-    const ow_ai_ctx *ctx;
-    if (out_arr != NULL) *out_arr = NULL;
-    if (sim == NULL || sim->ai_ctx == NULL) return 0u;
-    ctx = (const ow_ai_ctx *)sim->ai_ctx;
-    if (out_arr != NULL) *out_arr = ctx->destructibles;
-    return ctx->destructible_count;
-}
-
-static int32_t ai_destructible_default_hp(uint16_t special_id)
-{
-    if (special_id == 0x0FA5u) return 200; /* reactor / engine core */
-    if (special_id == 0x0FA3u || special_id == 0x0FABu) return 100; /* tunnels */
-    return 80;
-}
-
-static void ai_register_destructibles(ow_sim *sim, ow_ai_ctx *ctx)
-{
-    uint32_t i, j;
-
-    ctx->destructible_count = 0u;
-
-    /* 1. Register DPC switches with destructible OIDs 0xFA0..0x1193 */
-    if (sim->has_dpc) {
-        for (i = 0u; i < sim->dpc.switch_count && ctx->destructible_count < OW_AI_MAX_DESTRUCTIBLES; i++) {
-            const ow_dpc_switch *sw = &sim->dpc.switches[i];
-            ow_destructible_state *ds;
-            int found_pos = 0;
-
-            if (sw->special_id < OW_DESTRUCT_OID_MIN || sw->special_id > OW_DESTRUCT_OID_MAX) {
-                continue;
-            }
-            ds = &ctx->destructibles[ctx->destructible_count++];
-            memset(ds, 0, sizeof(*ds));
-            ds->special_id = sw->special_id;
-            ds->instance   = sw->instance;
-            ds->max_hp     = ai_destructible_default_hp(sw->special_id);
-            ds->hp         = sw->destroyed ? 0 : ds->max_hp;
-            ds->radius     = 512;
-            ds->destroyed  = sw->destroyed ? 1 : 0;
-
-            /* Locate matching object or volume origin if present */
-            for (j = 0u; j < sim->mission.object_count; j++) {
-                if ((uint16_t)sim->mission.objects[j].type_id == sw->special_id) {
-                    ds->pos[0] = sim->mission.objects[j].world_pos[0];
-                    ds->pos[1] = sim->mission.objects[j].world_pos[1];
-                    ds->pos[2] = sim->mission.objects[j].world_pos[2];
-                    found_pos = 1;
-                    break;
-                }
-            }
-            if (!found_pos) {
-                for (j = 0u; j < sim->dpc.volume_count; j++) {
-                    if (sim->dpc.volumes[j].special_id == sw->special_id &&
-                        sim->dpc.volumes[j].instance == sw->instance) {
-                        ds->pos[0] = sim->dpc.volumes[j].origin[0];
-                        ds->pos[1] = sim->dpc.volumes[j].origin[1];
-                        ds->pos[2] = sim->dpc.volumes[j].origin[2];
-                        found_pos = 1;
-                        break;
-                    }
-                }
-            }
-            if (!found_pos && sim->dpc.has_bounds) {
-                ds->pos[0] = (int32_t)((sim->dpc.bounds_min[0] + sim->dpc.bounds_max[0]) * 0.5f);
-                ds->pos[1] = (int32_t)((sim->dpc.bounds_min[1] + sim->dpc.bounds_max[1]) * 0.5f);
-                ds->pos[2] = (int32_t)((sim->dpc.bounds_min[2] + sim->dpc.bounds_max[2]) * 0.5f);
-            }
-        }
-    }
-
-    /* 2. Also register mission objects with destructible OIDs not already covered */
-    for (i = 0u; i < sim->mission.object_count && ctx->destructible_count < OW_AI_MAX_DESTRUCTIBLES; i++) {
-        uint16_t oid = (uint16_t)sim->mission.objects[i].type_id;
-        int already = 0;
-        ow_destructible_state *ds;
-
-        if (oid < OW_DESTRUCT_OID_MIN || oid > OW_DESTRUCT_OID_MAX) {
-            continue;
-        }
-        for (j = 0u; j < ctx->destructible_count; j++) {
-            if (ctx->destructibles[j].special_id == oid) {
-                already = 1;
-                break;
-            }
-        }
-        if (already) continue;
-
-        ds = &ctx->destructibles[ctx->destructible_count++];
-        memset(ds, 0, sizeof(*ds));
-        ds->special_id = oid;
-        ds->instance   = 0u;
-        ds->max_hp     = ai_destructible_default_hp(oid);
-        ds->hp         = ds->max_hp;
-        ds->pos[0]     = sim->mission.objects[i].world_pos[0];
-        ds->pos[1]     = sim->mission.objects[i].world_pos[1];
-        ds->pos[2]     = sim->mission.objects[i].world_pos[2];
-        ds->radius     = 512;
-        ds->destroyed  = 0;
-    }
-}
 
 int ow_ai_init(ow_sim *sim)
 {
@@ -406,8 +295,6 @@ void ow_ai_reset(ow_sim *sim)
         ctx->units[i].evade_sign        = ((i & 1u) != 0u) ? 1 : -1;
         ctx->units[i].shots_fired       = 0u;
     }
-
-    ai_register_destructibles(sim, ctx);
 }
 
 /* ---------------------------------------------------------------------------
@@ -790,77 +677,7 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
 }
 
 /* ---------------------------------------------------------------------------
- * 5. Destructible Splash Damage Loop (mission.c:20585-20609)
- * --------------------------------------------------------------------------- */
-
-void ow_ai_destructible_splash(ow_sim *sim, float x, float y, float z,
-                               float radius, int32_t raw_dmg)
-{
-    ow_ai_ctx *ctx;
-    uint32_t i;
-
-    if (sim == NULL || !sim->loaded || raw_dmg <= 0 || !(radius >= 0.0f)) {
-        return;
-    }
-    if (sim->ai_ctx == NULL) {
-        if (ow_ai_init(sim) != 0) return;
-        ai_register_destructibles(sim, (ow_ai_ctx *)sim->ai_ctx);
-    }
-    ctx = (ow_ai_ctx *)sim->ai_ctx;
-
-    for (i = 0u; i < ctx->destructible_count && i < OW_AI_MAX_DESTRUCTIBLES; i++) {
-        ow_destructible_state *ds = &ctx->destructibles[i];
-        float dx, dy, dz, m;
-
-        if (ds->destroyed || ds->hp <= 0) {
-            continue;
-        }
-        dx = fabsf((float)ds->pos[0] - x);
-        dy = fabsf((float)ds->pos[1] - y);
-        dz = fabsf((float)ds->pos[2] - z);
-        m = (dy >= dz) ? dy : dz;
-        if (dx >= m) m = dx;
-
-        if (m - (float)ds->radius <= radius) {
-            ds->hp -= raw_dmg;
-            if (ds->hp <= 0) {
-                ow_sim_fx_event fx;
-                ow_sim_audio_event aev;
-
-                ds->hp        = 0;
-                ds->destroyed = 1;
-                ow_sim_damage_destructible(sim, ds->special_id, raw_dmg, 1);
-
-                memset(&fx, 0, sizeof(fx));
-                fx.kind    = OW_FX_EVT_DESTRUCT_COLLAPSE;
-                fx.pos[0]  = ds->pos[0];
-                fx.pos[1]  = ds->pos[1];
-                fx.pos[2]  = ds->pos[2];
-                fx.radius  = (float)ds->radius;
-                fx.ttl_ms  = 900u;
-                fx.rgba[0] = 255u; fx.rgba[1] = 160u; fx.rgba[2] = 64u; fx.rgba[3] = 255u;
-                ow_sim_push_fx_event(sim, &fx);
-
-                memset(&aev, 0, sizeof(aev));
-                aev.kind        = OW_SFX_EVT_EXPLOSION;
-                aev.sfx_id      = 0x4F;
-                aev.param       = ds->radius;
-                aev.positional  = 1;
-                aev.pos[0]      = ds->pos[0];
-                aev.pos[1]      = ds->pos[1];
-                aev.pos[2]      = ds->pos[2];
-                aev.vol_pct     = 100;
-                aev.source_slot = -1;
-                ow_sim_push_audio_event(sim, &aev);
-            } else {
-                ow_sim_damage_destructible(sim, ds->special_id, raw_dmg, 0);
-            }
-        }
-    }
-}
-
-/* ---------------------------------------------------------------------------
- * 6. LOD-9 Materialization, Target Scoring, Orders 0..12 & Combat
+ * 5. LOD-9 Materialization, Target Scoring, Orders 0..12 & Combat
  * --------------------------------------------------------------------------- */
 
 static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
@@ -1834,7 +1651,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
 }
 
 /* ---------------------------------------------------------------------------
- * 7. Main Per-Tick Entrypoint: ow_ai_step
+ * 6. Main Per-Tick Entrypoint: ow_ai_step
  * --------------------------------------------------------------------------- */
 
 int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
@@ -1859,25 +1676,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     if (dt_ticks < 1) dt_ticks = 1;
     dt_s = (float)dt_ms * 0.001f;
 
-    /* 1. Keep destructibles mirrored with any external switch destruction */
-    if (sim->has_dpc) {
-        uint32_t si;
-        for (i = 0u; i < ctx->destructible_count && i < OW_AI_MAX_DESTRUCTIBLES; i++) {
-            ow_destructible_state *ds = &ctx->destructibles[i];
-            if (ds->destroyed) continue;
-            for (si = 0u; si < sim->dpc.switch_count; si++) {
-                if (sim->dpc.switches[si].special_id == ds->special_id &&
-                    sim->dpc.switches[si].instance == ds->instance &&
-                    sim->dpc.switches[si].destroyed) {
-                    ds->destroyed = 1;
-                    ds->hp        = 0;
-                    break;
-                }
-            }
-        }
-    }
-
-    /* 2. Evaluate DPC special volumes (hazards, currents, updrafts, switches, triggers) */
+    /* 1. Evaluate DPC special volumes (hazards, currents, updrafts, switches, triggers) */
     if (sim->has_dpc && (sim->dpc.volume_count > 0u || sim->dpc.volume_root_count > 0u)) {
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
             if ((int32_t)i == sim->local_player_slot) {
@@ -1890,10 +1689,10 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
         }
     }
 
-    /* 3. LOD-9 squad materialization */
+    /* 2. LOD-9 squad materialization */
     ai_step_lod9(sim, ctx, dt_ticks);
 
-    /* 4. Step every active alive AI squad (including SP player wingman squad) */
+    /* 3. Step every active alive AI squad (including SP player wingman squad) */
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
         if (!u->active || !u->alive) {

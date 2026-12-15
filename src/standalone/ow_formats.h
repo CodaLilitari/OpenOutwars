@@ -43,7 +43,7 @@ extern "C" {
 #define OW_MIS_STR_CAP            160u
 #define OW_MIS_LABEL_CAP          64u
 
-#define OW_DPC_MAX_SWITCHES       64u
+#define OW_DPC_MAX_SWITCHES       512u /* the largest shipped level (anub02) has 297 switch nodes */
 #define OW_DPC_MAX_VOLUMES        64u
 #define OW_DPC_MAX_HEIGHTFIELDS   64u
 
@@ -466,6 +466,7 @@ typedef struct ow_dpc_scene {
     /* Raw DPC image preserved for 64-bit offset-based hierarchy_collide (0x4E82E4),
      * hierarchy_raycast (0x4C8FD0), and world_point_query (0x4E32A0). */
     uint8_t           *raw_data;
+    uint8_t           *raw_pristine; /* the image as loaded, for ow_dpc_restore_raw */
     size_t             raw_size;
     uint32_t           raw_base;
     uint32_t           root_offset;
@@ -528,6 +529,12 @@ int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
                      const ow_tpc_bank *tpc, ow_dpc_scene *out);
 void ow_dpc_free(ow_dpc_scene *scene);
 void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t state);
+/* Write a switch node's state byte (+7) in the raw image, as the original
+ * writes it (no range check), and mirror it into the tracked switch. */
+void ow_dpc_set_node_switch_state(ow_dpc_scene *scene, uint32_t node_off, uint8_t state);
+/* Put the raw image back as loaded (the original reloads the file for each
+ * mission) and reset every tracked switch to its initial state. */
+void ow_dpc_restore_raw(ow_dpc_scene *scene);
 
 /* Exact original LOD arithmetic (0x4DDE3F..0x4DDF80, src/hook/render.c case 2):
  * divide by detail-level divisor FIRST (0x4DDF42), then multiply by 4096 (0x4DDF48). */

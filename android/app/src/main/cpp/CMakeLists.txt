@@ -170,6 +170,8 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_proj_core.c"
     "${OW_REPO_ROOT}/src/standalone/ow_units_core.c"
     "${OW_REPO_ROOT}/src/standalone/ow_mission_core.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_dpc_walk.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_structures.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_replay.c"
     "${OW_REPO_ROOT}/src/standalone/ow_updater.c"

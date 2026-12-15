@@ -15,6 +15,7 @@
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_mission_core.h"
+#include "standalone/ow_structures.h"
 #include "vfs/ow_pe_rsrc.h"
 
 #include <stddef.h>
@@ -323,6 +324,8 @@ typedef struct ow_sim_pickup {
     int32_t pos[3];
     int32_t active;
     int32_t respawn_ms;
+    int32_t hidden;   /* +0x91: set by a negative visible range (pickup_create
+                       * 0x46DDA8), cleared when a structure nearby is destroyed */
 } ow_sim_pickup;
 
 typedef struct ow_sim_projectile {
@@ -385,6 +388,7 @@ typedef struct ow_sim {
     uint8_t        trigger_fired[OW_MIS_MAX_TRIGGERS];
     uint32_t       trigger_fire_count[OW_MIS_MAX_TRIGGERS];
     uint32_t       total_triggers_fired;
+    int32_t        trigger_depth;  /* nesting of trigger actions now running */
 
     /* Player nav areas (0xA026A1 count, 0xA026A2 nav indices, 0xA026BA done
      * latches): the nav points of the player unit's point and point-list
@@ -413,6 +417,7 @@ typedef struct ow_sim {
     ow_dpc_scene   dpc;
     ow_ramps_world ramps;
     int            has_dpc;
+    ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */
@@ -465,7 +470,6 @@ void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 
 /* Direct combat/scripting event injectors (also used by projectiles and unit tests). */
 void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage);
-void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage, int destroy);
 
 /* Drain pending audio clip IDs triggered by Action kind 0 (returns count copied). */
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids);

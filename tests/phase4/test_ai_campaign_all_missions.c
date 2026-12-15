@@ -383,7 +383,7 @@ static void test_raycast_world_and_sim(void)
     add_unit(mis, "EnemyWall", 0x03FC, 1, 1u, 0u, 1000, 0, 200); /* behind wall at x=500 */
     add_unit(mis, "EnemyOpen", 0x03FC, 1, 1u, 0u, 0, 1000, 200); /* clear LOS north */
     mis->object_count = 1u;
-    mis->objects[0].type_id      = 0x0FA3; /* destructible 4003 at (0, -800, 200) */
+    mis->objects[0].type_id      = 0x0FA3; /* a mission object of a structure id at (0, -800, 200) */
     mis->objects[0].world_pos[0] = 0;
     mis->objects[0].world_pos[1] = -800;
     mis->objects[0].world_pos[2] = 200;
@@ -414,11 +414,10 @@ static void test_raycast_world_and_sim(void)
     h = ow_raycast_sim(sim, 0.0f, 0.0f, 250.0f, 0.0f, 1.0f, 0.0f, 2000.0f, 2, 0);
     OW_ASSERT_EQ_INT(h.hit, 0);
 
-    /* Ray south hits destructible 0xFA3 */
+    /* Ray south passes the mission object: structures are level geometry,
+     * registered from the .dpc walk, not ray targets of their own */
     h = ow_raycast_sim(sim, 0.0f, 0.0f, 200.0f, 0.0f, -1.0f, 0.0f, 2000.0f, -1, 0);
-    OW_ASSERT_EQ_INT(h.hit, 1);
-    OW_ASSERT_EQ_U32(h.kind, OW_RAY_HIT_DESTRUCTIBLE);
-    OW_ASSERT_EQ_U32(h.special_id, 0x0FA3u);
+    OW_ASSERT_EQ_INT(h.hit, 0);
 
     /* Ray from north toward player hits player slot 0 */
     h = ow_raycast_sim(sim, 0.0f, 500.0f, 160.0f, 0.0f, -1.0f, 0.0f, 1000.0f, -1, -1);
@@ -913,28 +912,19 @@ static void test_special_volumes_and_destructibles(void)
     OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 1);
     sim->input.actions = 0u;
 
-    /* Destructible splash: miss out of range, partial hit, then lethal collapse */
-    ow_ai_destructible_splash(sim, 0.0f, 0.0f, 0.0f, 300.0f, 500);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[1].destroyed, 0);
-    OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
-
-    ow_ai_destructible_splash(sim, 15200.0f, 0.0f, 0.0f, 200.0f, 40);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[1].destroyed, 0);
-
-    ow_ai_destructible_splash(sim, 15200.0f, 0.0f, 0.0f, 200.0f, 100);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[1].destroyed, 1);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[1].state, 1);
-    OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
+    /* Structure events (kind 2, a = special id, c = 1 attacked / 2 damaged /
+     * 3 destroyed): only "destroyed" matches trigger 1. No .dpc image here,
+     * so no record is registered and a splash changes nothing. */
     {
-        ow_sim_fx_event fx[OW_SIM_MAX_FX_EVENTS];
-        uint32_t nfx = ow_sim_drain_fx_events(sim, fx, OW_SIM_MAX_FX_EVENTS);
-        int saw_collapse = 0;
-        uint32_t k;
-        for (k = 0u; k < nfx; k++) {
-            if (fx[k].kind == OW_FX_EVT_DESTRUCT_COLLAPSE) saw_collapse = 1;
-        }
-        OW_ASSERT_EQ_INT(saw_collapse, 1);
+        int32_t at[3] = { 15000, 0, 0 };
+        ow_struct_splash(sim, at, 200, 100);
+        OW_ASSERT_EQ_INT(sim->structures.count, 0);
+        OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
     }
+    ow_sim_broadcast_trigger_event(sim, 2u, 0x0FA3, 0, 2, 0);
+    OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
+    ow_sim_broadcast_trigger_event(sim, 2u, 0x0FA3, 0, 3, 0);
+    OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
 
     /* Killzone (0x15E1): 500 dmg kills player immediately */
     sim->player.pos[0] = 10100;
@@ -1718,7 +1708,9 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
         OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 1u);
 
-        /* Effect 1 ("destroy all switches"): resets both switches to state 1 in raw DPC */
+        /* Effect 1 is destroy_all_structures (0x427FF8): it destroys the
+         * structure records and fells the 0xFA5 list; door switches are
+         * neither, so it leaves them as they are */
         ow_dpc_set_switch_state(&sim->dpc, sw1_idx, 0u);
         ow_dpc_set_switch_state(&sim->dpc, sw2_idx, 0u);
         sim->mission.trigger_count = 1u;
@@ -1736,12 +1728,14 @@ static void test_hierarchy_collide_unit(void)
                 ow_sim_step(sim, 33u);
             }
         }
-        OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 1);
-        OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 1);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw1_idx].node_offset + 7u], 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw2_idx].node_offset + 7u], 1u);
+        OW_ASSERT(sim->trigger_fire_count[0] >= 1u);
+        OW_ASSERT_EQ_INT(sim->structures.count, 0);
+        OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 0);
+        OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 0);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 0u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
+        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw1_idx].node_offset + 7u], 0u);
+        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw2_idx].node_offset + 7u], 0u);
 
         ow_sim_destroy(sim);
         free(mis);
