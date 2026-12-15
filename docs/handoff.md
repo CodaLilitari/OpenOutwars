@@ -65,7 +65,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   ([traces.md](traces.md)). On `ANUB03_death`, `ANUB03_glider` and
   `ANUB05_idle` the player's state matches the original on every tick. No
   mission drops the player out of the level in the 900-frame idle sweep
-  (`tools/idle_sweep.py --check`).
+  (`tools/idle_sweep.py --check`). In the classic modes it draws the game's own
+  HUD art and `.SPT` menus and reads mission text from the player's `owres.dll`
+  (#18); the project's own HUD remains for the enhanced mode.
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
   `.spt` (`tools/tests`, 133 tests); `tools/ff_tool.py` also packs `.ff`
@@ -94,16 +96,12 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     tick order, the mission clock and trigger matching. Treat both as partial.
   - Eight traces are few. Missions where the driver fights for longer, dies in
     combat, or uses each suit are not recorded yet.
-- **Standalone rendering, UI and text:**
+- **Standalone rendering:**
   - `ow_formats.c` flattens each level once at load (nearest LOD band, inside
     zone child) instead of selecting bands and zones per frame
     ([data-files.md](data-files.md),
     [renderer.md](renderer.md#fog-clip-range-and-detail-level)). PR #21 is open
     for this and needs rebasing.
-  - `ow_shell.c` and `ow_hud.c` draw custom screens instead of running the
-    game's `.SPT` scripts and original HUD, and mission text stored in
-    `owres.dll` renders as `[RES#...]`. PR #18 is open for this and needs
-    rebasing.
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
   build affected by #8 and lack `LICENSE-ADDENDUM.md`. The release workflow now
   stages and audits the addendum (#13); a new release needs Andrei's approval.
@@ -134,7 +132,7 @@ The worklist, its rules and its "done when" checks are in
 | 4. Record the original and replay it | merged (#22): eight traces; more are needed |
 | 5. Reuse the hook's cores | merged (#23): collision, player body and projectiles ported; units and mission tick partial |
 | 6. Draw what the original draws | PR #21, needs rebasing |
-| 7. Use the game's own text and screens | PR #18, needs rebasing |
+| 7. Use the game's own text and screens | merged (#18) |
 | 8. Build and test hygiene | merged (#14) |
 | 9. Bring Phase 2 evidence into the repo | merged (#20) |
 | 10. Count what is left | merged (#15) |
