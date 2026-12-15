@@ -19,7 +19,8 @@ Use this skill when building, configuring, deploying, troubleshooting, or verify
 1. **Out-of-tree builds only:** Always set `CARGO_TARGET_DIR` outside the git repository (e.g. `/root/openoutwars-build/lobby-target`). Never commit build targets or binaries.
 2. **Never host or commit original game files:** `ow-lobby` rejects uploads matching any of the 38 retail Outwars `.MIS` filenames (`misn/` + `netmisn/`). Only fan-made `v1.8`/`v1.9` `.MIS` files (`<= 256 KB`) are permitted. Keep `outwars-gog/` strictly read-only.
 3. **Original branding only:** Use **Outwars Dropzone** and original SVG/CSS assets — zero Microsoft, MSN, or Internet Gaming Zone trademarks or logos.
-4. **Protocol parity:** Keep `GET /info`, `POST /offer`, `GET /mission/<name>`, and `/api/v1/games/{id}/{info,offer,mission/<name>}` 100% compatible with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp` (top-level depth-1 JSON keys, Outwars GUID `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, `Content-Length` responses without chunked transfer encoding, `403` -> `OW_NET_ERR_AUTH`, `503` -> `OW_NET_ERR_FULL`, `404` -> `OW_NET_ERR_NOT_FOUND`).
+4. **Protocol compatibility:** Keep `GET /info`, `POST /offer`, `GET /mission/<name>`, and `/api/v1/games/{id}/{info,offer,mission/<name>}` wire-compatible with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp` (top-level depth-1 JSON keys, Outwars GUID `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`, `Content-Length` responses without chunked transfer encoding, `403` -> `OW_NET_ERR_AUTH`, `503` -> `OW_NET_ERR_FULL`, `404` -> `OW_NET_ERR_NOT_FOUND`).
+5. **SSRF & direct-mode safety (Issue #8):** Keep `signaling_mode: "direct"` **off by default** (`OW_LOBBY_ALLOW_DIRECT_SIGNALING=false`; opt in only with `--allow-direct-signaling` when publicly routable direct hosts are needed). Never relax resolve-then-validate-then-connect IP checks (loopback, private, link-local, unique-local, unspecified, CGNAT, multicast/reserved, and IPv4-mapped IPv6), strict typed offer-answer parsing, or opaque `502` failure responses.
 
 ## Common Workflows
 
@@ -75,6 +76,7 @@ OW_TEST_GAME_DIR=/mnt/c/Users/Andrei/OpenOutwars-work/outwars-gog \
 ```
 This spins up a real `ow-lobby` instance and two independent OS processes `dlopen()`-ing `libow_phase3.so` to verify:
 - Lobby discovery + **Relay** signalling (`POST /api/v1/games/{id}/offer` <-> `GET /poll-offers` <-> `POST /answer`)
-- Bare root **`OW_NET_SIGNAL=<lobby>` Direct-Proxy** signalling (`GET /info`, `POST /offer`)
+- Bare root **`OW_NET_SIGNAL=<lobby>` Relay** drop-in signalling (`GET /info`, `POST /offer`)
 - Real DTLS+SCTP `"ow-rel"` & `"ow-unrel"` dual DataChannel bidirectional packet delivery
+- Issue #8 SSRF rejection (`403` direct-mode disabled by default; `400` loopback/private/IPv4-mapped targets refused even with `--allow-direct-signaling`)
 - Stock retail filename upload rejection (`HTTP 403`) + sandboxed `.MIS` downloads with byte-for-byte SHA-256 receipts.

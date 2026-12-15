@@ -501,14 +501,17 @@ static void test_real_gog_mik01_heightfield_and_victory(void)
         OW_ASSERT_EQ_INT(ct.push[2], 9);
     }
 
-    /* Deterministic Mik01 walk from spawn (23072, 22240, -120 deg) to
-     * Nav Charlie (44224, 62720, radius 1600):
-     * Heading delta = +27.5877 - (-120.0) = +147.5877 deg -> mouse_dx = 590.35 on frame 0. */
+    /* Deterministic Mik01 canyon corridor walk from spawn (23072, 22240, -120 deg)
+     * to Nav Charlie (44224, 62720, radius 1600) under verified 0x428980 + 0x42F8E0 physics. */
     {
         static const char mik01_csv[] =
             "frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n"
-            "0,0x01,590.35,0.0,33\n"
-            "2200,0x00,0.0,0.0,33\n";
+            "0,0x01,580.0,0.0,33\n"
+            "160,0x01,-210.0,0.0,33\n"
+            "161,0x01,0.0,0.0,33\n"
+            "1320,0x01,360.0,0.0,33\n"
+            "1321,0x01,0.0,0.0,33\n"
+            "1800,0x00,0.0,0.0,33\n";
         OW_ASSERT_EQ_INT(ow_replay_parse_csv(mik01_csv, &script), 0);
 
         OW_ASSERT_EQ_INT(ow_replay_run(ow_game_sim(game), &script, 33u, 1, &res1), 0);

@@ -636,7 +636,7 @@ void ow_asset_config_defaults(ow_asset_config *cfg)
 {
     if (cfg == NULL) return;
     memset(cfg, 0, sizeof(*cfg));
-    snprintf(cfg->callsign, sizeof(cfg->callsign), "Vespera");
+    snprintf(cfg->callsign, sizeof(cfg->callsign), "Pilot");
     cfg->visual_mode = OW_VMODE_CLASSIC_D3D;
     cfg->width                = 0;
     cfg->height               = 0;
@@ -967,7 +967,7 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             cfg->tex_pack_dir,
             cfg->sfx_pack_dir,
             cfg->music_dir,
-            cfg->callsign[0] ? cfg->callsign : "Vespera",
+            cfg->callsign[0] ? cfg->callsign : "Pilot",
             (int)cfg->visual_mode,
             (int)cfg->width,
             (int)cfg->height,

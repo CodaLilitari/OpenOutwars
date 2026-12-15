@@ -1,0 +1,20 @@
+{
+  "version": "qa-mission-181",
+  "place": "GOG",
+  "pid": 44464,
+  "private_desktop": "OWQAe40b02f970a34fd78c56b9b204d8e07e",
+  "mode": "mik01",
+  "renderer": "0",
+  "options": [
+    "walk"
+  ],
+  "exe": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+  "proxy": "827c3c68fbbb3691bdacdd08eb6b972865462e22f46dc0486a802629b6425c27",
+  "wrapper": "gog-ddraw:2feffa91651799f7",
+  "config": "dxcfg.ini:d27b443b1fe8e512",
+  "shadow": "0",
+  "cd_finder": "gog",
+  "exit": 0,
+  "stop": null,
+  "elapsed": 64.271
+}

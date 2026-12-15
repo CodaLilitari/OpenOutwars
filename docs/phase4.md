@@ -26,14 +26,24 @@ All Phase 4 / Stage 2 C code stays strictly within C11 (`-std=c11 -Wall -Wextra 
 | `cmake/Module4Standalone.cmake` | Phase 4 native CMake targets (`ow_standalone_core`, `openoutwars`, `openoutwars-mcp`, `phase4_standalone_sim`, `phase4_mcp_server`). |
 | `cmake/Module4Wasm.cmake` | Emscripten WebAssembly + WebGL 2 CMake target (`openoutwars.js` + `openoutwars.wasm`). |
 | `cmake/Module4Mingw64Toolchain.cmake` | 64-bit Windows (`x86_64-w64-mingw32-gcc-posix`) cross-compilation toolchain. |
-| `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Stage 2 combat parity (`OW_STAGE2_HAVE_COMBAT=1`): all 40 weapons verified `0/40` mismatches vs retail `0x00529364`, all 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack + glider + fall-damage + armor absorption, pickups, mines/napalm, and all 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
+| `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Stage 2 combat (`OW_STAGE2_HAVE_COMBAT=1`): all 40 numeric weapon rows match retail `outwars.exe` VA `0x00529364` (14 verbatim `owres.dll` weapon names + 26 explicitly flagged `OW_WFLAG_PROJECT_LABEL` project labels; see Section 1.1), all 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack + glider + fall-damage + armor absorption, pickups, mines/napalm, and all 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
 | `src/standalone/ow_raycast.c`, `ow_ai.{h,c}`, `ow_campaign.{h,c}` | Stage 2 AI & campaign (`OW_STAGE2_HAVE_AI_CAMPAIGN=1`): DPC+ramp world raycaster, 36-class unit table, 8 formations, LOD-9 targeting & all 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves. |
 | `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Stage 2 animated rendering, audio, Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across all 3 visual modes, 3D QMixer + WebAudio JSON drain, interactive 11-screen Shell (including First-Run Asset Setup), and full tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
 | `src/standalone/ow_net_proto.{h,c}`, `ow_net_session.c`, `ow_lobby_client.c`, `src/wasm/ow_wasm_mp.c`, `web/mp_client.js`, `tests/phase4/dogfood_e2e.mjs` | Stage 2 multiplayer & E2E (`OW_STAGE2_HAVE_MP_PROTO=1`): 13-message authoritative OWP2 protocol (`ow-rel` + 30 Hz `ow-unrel`), native Dropzone HTTP client (`libcurl` + POSIX/WinSock fallback), browser Dropzone/WebRTC UI, and live native ↔ Chrome WASM E2E harness. |
 | `src/vfs/ow_iso9660.{h,c}`, `ow_zip_extract.c`, `ow_asset_setup.{h,c}`, `ow_vfs_iso_bridge.c`, `src/wasm/ow_wasm_assets.c`, `web/asset_picker.js`, `android/` | Stage 2 retail asset targeting & Android (`OW_STAGE2_HAVE_ASSETS=1`): zero-extraction pure-C11 ISO 9660 + Joliet / raw 2352-byte `.bin` VFS, pure-C11 RFC 1951 DEFLATE/STORE `.zip` extractor, GOG Inno Setup importer (`innoextract`), atomic `config.ini` + auto-detect, universal Android APK (`arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0 + SAF pickers + touch/gamepad HUD). See [docs/assets-and-platforms.md](assets-and-platforms.md). |
 | `cmake/Stage2_*.cmake` | Modular plugin hooks auto-loaded by desktop, Emscripten WASM, and Android CMake (`Stage2_Combat`, `Stage2_AiCampaign`, `Stage2_RenderShell`, `Stage2_MpDogfood`, `Stage2_Assets`). |
-| `.github/workflows/{ci,release}.yml` | 7-job multi-platform CI (`linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`, `android`) and `v0.1.0`-ready 7-job release workflow with zero-retail-asset audit and `SHA256SUMS.txt`. |
+| `.github/workflows/{ci,release}.yml` | 7-job multi-platform CI (`linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`, `android`) and `v0.1.0`-ready 7-job release workflow with zero-retail-asset audit, `LICENSE`/`NOTICE`/`LICENSE-ADDENDUM.md` bundling across all targets (including Android APK `assets/`), and `SHA256SUMS.txt`. |
 | `skills/openoutwars-engine/SKILL.md` | Agent skill guide for driving `openoutwars` and `openoutwars-mcp`. |
+
+### 1.1 Weapon Name Provenance (`src/standalone/ow_weapons_table.c`)
+
+The retail weapon table in `outwars.exe` (VA `0x00529364`, file offset `0x117164`, 40 × `0x28` bytes) stores **only numeric fields** (10 × `int32_t` per row) and no name strings. Cross-checking all 40 display names in `src/standalone/ow_weapons_table.c` against `outwars.exe` and the 1,698 Win32 string-table entries in `owres.dll` gives the exact split encoded in `ow_weapon_spec.name_is_retail` and `OW_WFLAG_PROJECT_LABEL`:
+
+| Category | Count | Weapon IDs | Provenance |
+| --- | --- | --- | --- |
+| **Retail `owres.dll` weapon names** (`name_is_retail = 1`) | **14** | `0` Pulse Rifle (`1301`), `1` Auto-Rifle (`120`; `1302` *Autorifle*), `2` Frag Grenade (`101`, `1306`), `3` Guided Missile (`102`, `1311`), `4` Flechette Cannon (`122`, `1304`), `5` Rocket Pod (`100`, `1310`), `6` Timed Mine (`110`; `1316` *Timed Charge Mine*), `7` Proximity Mine (`111`, `1314`), `9` Remote Mine (`112`, `1315`), `10` ECM Grenade (`104`, `1309`), `11` Cluster Grenade (`106`, `1307`), `13` Swarm Missile (`105`, `1312`), `16` Flame Thrower (`121`, `1303`), `18` Napalm Grenade (`103`, `1308`) | Verbatim strings from `owres.dll` loadout (`100`–`123`) and/or library (`1301`–`1316`) string tables. |
+| **Project-coined player / special labels** (`name_is_retail = 0`, `OW_WFLAG_PROJECT_LABEL`) | **6** | `8` Mine B, `12` Anti-Jump Missile, `14` Target Designator, `15` Flare, `17` Plasma Cannon, `19` Outball | Not weapon strings in `outwars.exe` or `owres.dll` (`owres.dll` names slots `12` and `17` *Fuel-Bonding Missile* (`107`/`1313`) and *Gauss Cannon* (`123`/`1305`), names the Rugby mode/item *Combat Basketball*/*Basketball* (`25`/`1870`), and only uses the word *flare* in Oasis 2 training dialogue `30013` *"three flare targets"*). |
+| **Project-coined enemy / turret labels** (`name_is_retail = 0`, `OW_WFLAG_PROJECT_LABEL`) | **20** | `20`–`39` (Enemy Light Laser, Assassin Pulse Bolt, Defender Energy Beam, Berzerker Missile A, Berzerker Plasma Glob, Berzerker Heavy Shell, Berzerker Homing Missile, Defender Mortar, Strikecraft Heavy Bomb, Enemy Cluster Warhead, Hopper Rapid Bolt, Assassin Frag Grenade, Tank Main Cannon, Mobile Launcher Missile, Heavy Alien Bolt, Heavy Striker Cannon, Turret Plasma Burst, Heavy Turret Plasma, Heavy Mortar Shell, HStrike Pulse Barrage) | Not strings in `outwars.exe` or `owres.dll`; descriptive OpenOutwars labels coined from `0x529364` numeric rows and unit-weapon callers (`uc_weapons`). |
 
 ---
 
@@ -110,6 +120,20 @@ OW_TEST_GAME_DIR=/path/to/outwars-gog \
 ```
 
 To run in a browser, serve `web/` alongside the built `openoutwars.js` and `openoutwars.wasm` from any local static HTTP server (e.g. `python3 -m http.server`) and select your own local Outwars directory in the UI. **No game files are ever bundled or uploaded.**
+
+### Local Real-Mission Verification (`tools/run_local_tests.py`)
+
+CI has no retail/GOG game data, so the real-mission CTest suites only run locally. Run the single local verification script against your own read-only Outwars install and paste its Markdown summary block into pull requests that touch the engine:
+
+```bash
+python3 tools/run_local_tests.py --game-dir /path/to/outwars-gog
+```
+
+Useful flags:
+- `--build-dir /path/to/build` — custom out-of-tree CMake build directory (defaults to `<tempdir>/openoutwars-local-tests`)
+- `--compiler gcc|clang` — select GCC or Clang explicitly
+- `--sdl3gpu auto|on|off`, `--net on|off`, `--webrtc on|off` — match custom subsystem toggles (`--sdl3gpu auto` enables SDL3 GPU only when `glslc` or `dxc` is available)
+- `--skip-cmake`, `--skip-python`, `--skip-rust`, `--skip-lobby`, `--keep-going`, `--markdown-out summary.md`
 
 ---
 
@@ -198,7 +222,7 @@ Matches the measured Phase 2 `outwars.exe` contact resolution (`docs/handoff.md`
 | **WebAssembly + WebGL 2 (Emscripten + Node v22)** | **PASS** (`42/42`, `0` warnings; `openoutwars.js` `115 KB` `6881a86e...`, `openoutwars.wasm` `405 KB` `c99232fe...`; synthetic `d8157d34...`) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | verified via MEMFS & ISO VFS |
 
 Additional unified Stage 2 receipts verified identically across toolchains:
-- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9`, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
+- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9` at `7bac922`; the collision and body-core ports of 15 December changed the state hash, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
   - `--renderer gl3 --visual-mode classic_d3d` (`640×480`, `non_black=80.11%`): `3fe6020814274003f5779dba12b0ba8104881173a4e6fd39c810f11ca2b553e2`
   - `--renderer gl3 --visual-mode enhanced` (`1280×720`, `non_black=73.33%`): `6538763d9d8eecc3c14007abb8e5b1966c0c3b4577a7ea7f697e12caeb3892a5`
   - `--renderer sdl3gpu --visual-mode classic_d3d` (D3D12 DXIL SM 6.0, `640×480`, `non_black=80.11%`): `f874da4d7e2a076f5e7bfc8ccefaa3204a7d3ab6fecbcbeea4a75b0722147152`

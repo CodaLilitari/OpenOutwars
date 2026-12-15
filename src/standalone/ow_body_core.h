@@ -1,0 +1,213 @@
+#ifndef OW_BODY_CORE_H
+#define OW_BODY_CORE_H
+
+/* OpenOutwars Stage 1 (Item 5): Verified Hook Player Body Physics Core.
+ *
+ * 64-bit UB-free pure-C11 port of the verified Phase 2 hook routines from
+ * src/hook/angles.c, src/hook/vec.c, and src/hook/mission.c:
+ *
+ *   - ow_body_approach_i32         <- approach_i32              (0x4C650C)
+ *   - ow_body_angle_approach_i16   <- angle_approach_i16        (0x4C6404)
+ *   - ow_body_angle_wrap_16        <- angles_wrap_i16           (0x4C6324 / 0x4C63DC)
+ *   - ow_body_mis_deg_to_ow        <- mis_spawn_angle_conv      (0x483C1F..0x483CB6)
+ *   - ow_body_frame_clock_update   <- frame_clock_update        (0x4CC53C/44/5C)
+ *   - ow_body_init_for_suit        <- player_body_init          (0x42EC80..0x42EFA4)
+ *   - ow_body_toggle_glider        <- mission_sim_tick glider   (0x433F70 + 0x431A60)
+ *   - ow_body_control_tick         <- player_body_control_tick  (0x428980)
+ *                                     + kbd_*_read              (0x42C314/CAE4/D094/DD84)
+ *                                     + player_dead_body_tick   (0x42F568)
+ *                                     + player_angles_integrate (0x42B9D4)
+ *                                     + player_pos_integrate    (0x42BBCC)
+ *                                     + player_physics_collide  (0x42F8E0)
+ *   - ow_body_world_bounds_check   <- player_world_bounds_check (0x470EA4)
+ *   - ow_body_death_timers_tick    <- player_local_actions_tick (0x46E974 #10)
+ *
+ * Pure C11, zero OS/SDL/GL dependencies, 64-bit & WASM32 safe.
+ */
+
+#include "standalone/ow_collide.h"
+#include "standalone/ow_formats.h"
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Exact outwars.exe frame clock (0x52CEC0..CC, 0xF8FFE8..F8FFF0, mission.c:7704-7746). */
+typedef struct ow_body_clock {
+    int32_t  dt_ticks;     /* 0x52CEC0: initial 2 before first clock update */
+    int32_t  scale;        /* 0x52CEC4: initial 20, clamped [12..70] */
+    int32_t  fps;          /* 0x52CECC: initial 20 */
+    float    frames_60hz;  /* 0xF8FFE8: initial 0.0f on tick 0 when dt_us == 0 */
+    uint32_t frame_count;  /* 0xF8FFF0: initial 0 on tick 0, ++ when dt_us > 0 */
+} ow_body_clock;
+
+/* Per-player exact body state matching outwars.exe body (player+0x44, ~0x3D0 bytes)
+ * and player death/OOB timers (0x4610, 0x4612, 0x4614). */
+typedef struct ow_body_state {
+    int      initialized;
+
+    /* Pose & fixed-point matrices */
+    int16_t  angles[3];       /* +0x260..0x264: [pitch, roll, yaw] (4096ths, +pitch = nose down) */
+    int16_t  move_angles[3];  /* +0x270..0x274: movement basis angles copied when grounded/glider */
+    int16_t  prev_angles[3];  /* +0x284..0x288: previous-tick angles for 0x42F8E0 */
+    int32_t  rot[9];          /* +0x28C: angles_to_matrix(angles) */
+    int32_t  move_rot[9];     /* +0x2BC: angles_to_matrix(move_angles) */
+
+    /* Local-frame linear velocity & angular velocity */
+    int32_t  vel[3];          /* +0x70..0x78: [vx_right, vy_fwd, vz_up] (local frame!) */
+    int32_t  ang_vel[3];      /* +0x7C..0x84: [vpitch, vroll, vyaw] */
+    int32_t  imp[3];          /* +0x94..0x9C: collision impulse decayed at rate 10 */
+    int32_t  prev_pos[3];     /* +0x278..0x280: previous post-collision world pos */
+    int32_t  last_safe_pos[3];/* +0x2F4..0x2FC */
+    int32_t  ground_z;        /* +0x2F0 (OW_COL_NO_GROUND_Z when none) */
+    int32_t  clearance;       /* +0x2EC = pos.z - ground_z - 0x60 */
+    int32_t  pitch_tilt;      /* +0x23C */
+
+    /* Suit-derived physics parameters (0x42EE8A..0x42EFA4) */
+    int32_t  dead_glider_accel;/* +0xB8 = 0x20 */
+    int32_t  walk_speed;      /* +0xBC = 0x90 */
+    int32_t  run_speed;       /* +0xC0 = 0x410 / 0x360 / 0x2A0 / 0x310 */
+    int32_t  strafe_speed;    /* +0xC4 = 0x120 */
+    int32_t  air_speed;       /* +0xC8 = run_speed + 0x120 */
+    int32_t  glider_max;      /* +0xCC = 0x8D0 */
+    int32_t  terminal_fall;   /* +0xD0 = 0xEB0 */
+    int32_t  roll_accel;      /* +0xD8 = 0xBB8 */
+    int32_t  ground_yaw_rate; /* +0xE8 = 0x1C40 */
+    int32_t  glider_pitch_rate;/* +0xEC = 0x1C40 */
+    int32_t  glider_roll_rate;/* +0xF0 = 0x1100 */
+    int32_t  air_yaw_rate;    /* +0xF4 = 0x1C40 */
+
+    /* Counters (i16) */
+    int16_t  strafe_l_cnt;    /* +0x5A */
+    int16_t  strafe_r_cnt;    /* +0x5C */
+    int16_t  glider_anim_cnt; /* +0x5E (reaches 8 after deploy) */
+    int16_t  air_frames;      /* +0x60 */
+    int16_t  water_frames;    /* +0x62 */
+    int16_t  quickturn_cnt;   /* +0x68 */
+
+    /* Status & control flags matching body bytes */
+    uint8_t  glider_active;   /* +0x05 */
+    uint8_t  in_water;        /* +0x07 */
+    uint8_t  any_collision;   /* +0x0C */
+    uint8_t  glider_crash;    /* +0x0E */
+    uint8_t  bounce_flags[8]; /* +0x0F..0x16 */
+    uint8_t  infinite_fuel;   /* +0x17 */
+    uint8_t  jet_active;      /* +0x18 */
+    uint8_t  airborne;        /* +0x19 (grounded == !airborne) */
+    uint8_t  prev_airborne;   /* +0x1A */
+    uint8_t  landed_flag;     /* +0x1D */
+    uint8_t  stop_anim_flag;  /* +0x1E */
+    uint8_t  glider_flip;     /* +0x1F */
+    uint8_t  glider_inverted; /* +0x20 */
+    uint8_t  glider_roll_lock;/* +0x21 */
+    uint8_t  glider_stalled;  /* +0x22 */
+    uint8_t  walk_flag;       /* +0x23 */
+    uint8_t  run_flag;        /* +0x24 */
+    uint8_t  back_flag;       /* +0x25 */
+    uint8_t  strafe_l;        /* +0x26 */
+    uint8_t  strafe_r;        /* +0x27 */
+    uint8_t  turn_l;          /* +0x28 */
+    uint8_t  turn_r;          /* +0x29 */
+    uint8_t  quickturn;       /* +0x2A */
+    uint8_t  roll_l;          /* +0x2B */
+    uint8_t  roll_r;          /* +0x2C */
+    uint8_t  pitch_u;         /* +0x2D */
+    uint8_t  pitch_d;         /* +0x2E */
+    uint8_t  in_updraft;      /* +0x2F */
+    uint8_t  crouch_flag;     /* +0x30 */
+    uint8_t  dead_init;       /* +0x31 */
+    uint8_t  dead;            /* +0x32 */
+    uint8_t  killzone_hit;    /* +0x33 */
+    uint8_t  fall_dmg_raw;    /* +0x39 */
+    uint8_t  glider_latch;    /* 0x527C34: 1 when toggle key released */
+
+    /* Death & OOB timers on player record (p+0x4610, p+0x4612, p+0x4614) */
+    int16_t  death_timer_4610;
+    int16_t  fall_death_timer_4612;
+    int16_t  oob_timer_4614;
+} ow_body_state;
+
+/* Per-tick event outputs reported back to ow_combat / ow_sim (for SFX, damage, telemetry). */
+typedef struct ow_body_tick_events {
+    int     fall_dmg_hi;       /* >0 if fall damage occurred this tick */
+    int     fall_dmg_lo;
+    int     landing_thud_vol;  /* >0 if landing thud SFX 0x49 triggered */
+    int32_t landing_pre_vz;
+    int     glider_crashed;    /* 1 if body[0x0E] && glider_active triggered 20/1 dmg */
+    int     stall_warn_sfx;    /* 1 if glider speed <= 0x170 && glider_anim_cnt == 8 */
+    int     jet_thrust_sfx;    /* 1 if jetpack/glider thruster burned this tick */
+    int     in_water;
+    int     in_acid;
+    int     acid_dmg;          /* 1 if acid 0x1648 rolled damage */
+    int     in_lava;
+    int     in_updraft;
+    int     in_killzone;
+    int32_t hf_hit;
+    int32_t hf_depth;
+    int32_t hf_push[3];
+} ow_body_tick_events;
+
+/* Verified fixed-point helpers (0x4C650C, 0x4C6404, 0x4C6324, 0x483C1F) */
+int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t scale);
+int32_t ow_body_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate, int32_t scale);
+int16_t ow_body_angle_wrap_16(int32_t a);
+void    ow_body_angles_wrap_i16(int16_t a[3]);
+int16_t ow_body_mis_deg_to_ow(int32_t deg);
+
+/* Frame clock (0x4CC53C/44/5C, ow_frame_clock_update) */
+void    ow_body_frame_clock_reset(ow_body_clock *clk);
+void    ow_body_frame_clock_update(ow_body_clock *clk, int32_t explicit_dt_ticks, uint32_t dt_us);
+
+/* Body initialization & glider toggle (0x42EC80..0x42EFA4, 0x433F70) */
+void    ow_body_init_for_suit(ow_body_state *b, int suit_cls,
+                              const int32_t pos[3], const int16_t angles_ow[3],
+                              int start_glider);
+int     ow_body_toggle_glider(ow_body_state *b, int key_down,
+                              int mission_allows_glider, int suit_has_glider,
+                              int jets_enabled);
+
+/* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
+ * actions uses OW_SIM_ACT_* bitmask; mouse_dx/dy are standalone float pixel deltas.
+ * rng_fn (optional) returns a 15-bit rand() value matching 0x4C65D9 (0..32767). */
+typedef int32_t (*ow_body_rand15_fn)(void *user);
+
+void    ow_body_control_tick(ow_body_state *b,
+                             int32_t pos[3],
+                             int32_t *fuel_inout,
+                             int32_t max_fuel,
+                             int jets_enabled,
+                             int anti_jump_active,
+                             uint32_t actions,
+                             float mouse_dx,
+                             float mouse_dy,
+                             int is_local_slot,
+                             const ow_body_clock *clk,
+                             const ow_dpc_scene *scene,
+                             const ow_ramps_world *ramps,
+                             ow_body_rand15_fn rng_fn,
+                             void *rng_user,
+                             ow_body_tick_events *out_ev);
+
+/* Exact player_world_bounds_check (0x470EA4, mission.c:21115-21237).
+ * Returns bitmask: bit 0 = OOB kill started (4612==1), bit 1 = OOB warn started (4614==1),
+ * bit 2 = OOB warn cleared. */
+uint32_t ow_body_world_bounds_check(ow_body_state *b,
+                                    int32_t pos[3],
+                                    const ow_mis_bound bounds[6]);
+
+/* Exact death timers tick from player_local_actions_tick (0x46E974 #10, mission.c:26028-26180).
+ * Returns >0 mission end result code to queue (1 = player dead, 5 = OOB fail) or 0 if none.
+ * For MP, sets *out_trigger_mp_respawn = 1 instead of queuing mission end. */
+int32_t  ow_body_death_timers_tick(ow_body_state *b,
+                                   int32_t dt_ticks,
+                                   int is_mp,
+                                   int *out_trigger_mp_respawn,
+                                   int *out_oob_killed_mp);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OW_BODY_CORE_H */

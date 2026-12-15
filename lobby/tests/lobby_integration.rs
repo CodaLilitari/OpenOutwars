@@ -1,4 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
+use ow_lobby::http_proxy::OPAQUE_DIRECT_ERROR;
 use ow_lobby::mission::{compute_sha256_hex, MIS_MAGIC_V18, MIS_MAGIC_V19};
 use ow_lobby::model::{
     AsyncOfferStatus, CreateGameResponse, CustomMissionMeta, GameListing, HealthResponse,
@@ -7,6 +8,8 @@ use ow_lobby::model::{
 };
 use ow_lobby::spawn_lobby;
 use ow_lobby::state::LobbyConfig;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -136,6 +139,7 @@ async fn test_embedded_ui_health_and_branding() {
     assert_eq!(cfg.max_mis_bytes, OW_NET_MAX_MIS_BYTES);
     assert_eq!(cfg.classic_missions.len(), 11);
     assert_eq!(cfg.game_modes.len(), 5);
+    assert!(!cfg.allow_direct_signaling);
 
     lobby.shutdown().await.unwrap();
 }
@@ -699,6 +703,12 @@ async fn test_webrtc_signalling_relay_root_and_direct_proxy() {
     assert_eq!(done.answer.unwrap().peer_id, 3);
 
     // 6. Direct-mode HTTP proxy forwards POST /offer directly to host's embedded server
+    //    ONLY when explicitly enabled (and loopback targets require test-only opt-in).
+    let mut direct_cfg = test_config();
+    direct_cfg.allow_direct_signaling = true;
+    direct_cfg.allow_private_direct_targets = true;
+    let direct_lobby = spawn_lobby(direct_cfg).await.unwrap();
+
     let mock_host = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_addr = mock_host.local_addr().unwrap();
     let mock_task = tokio::spawn(async move {
@@ -715,7 +725,8 @@ async fn test_webrtc_signalling_relay_root_and_direct_proxy() {
             "max_players": 4,
             "flags": 0,
             "sdp": "v=0\r\na=direct-host-answer\r\n",
-            "candidates": []
+            "candidates": ["a=candidate:1 1 UDP 2130706431 127.0.0.1 50000 typ host"],
+            "extra_internal_field": "must_be_stripped"
         })
         .to_string();
         let http = format!(
@@ -727,7 +738,7 @@ async fn test_webrtc_signalling_relay_root_and_direct_proxy() {
     });
 
     let (st, _, body) = http_req(
-        lobby.addr,
+        direct_lobby.addr,
         "POST",
         "/api/v1/games",
         &[("Content-Type", "application/json")],
@@ -747,7 +758,7 @@ async fn test_webrtc_signalling_relay_root_and_direct_proxy() {
     let direct_created: CreateGameResponse = serde_json::from_slice(&body).unwrap();
     let direct_offer_path = format!("/api/v1/games/{}/offer", direct_created.game.id);
     let (st, _, body) = http_req(
-        lobby.addr,
+        direct_lobby.addr,
         "POST",
         &direct_offer_path,
         &[("Content-Type", "application/json")],
@@ -762,10 +773,15 @@ async fn test_webrtc_signalling_relay_root_and_direct_proxy() {
     )
     .await;
     assert_eq!(st, 200);
+    let raw_text = String::from_utf8(body.clone()).unwrap();
+    assert!(!raw_text.contains("extra_internal_field"));
+    assert!(!raw_text.contains("must_be_stripped"));
     let direct_ans: Phase3OfferResponse = serde_json::from_slice(&body).unwrap();
     assert_eq!(direct_ans.peer_id, 7);
     assert!(direct_ans.sdp.contains("a=direct-host-answer"));
+    assert_eq!(direct_ans.candidates.len(), 1);
     mock_task.await.unwrap();
+    direct_lobby.shutdown().await.unwrap();
 
     lobby.shutdown().await.unwrap();
 }
@@ -945,9 +961,9 @@ async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
     .await;
     assert_eq!(st, 404);
 
-    // 4. Reject malformed direct_signal_url and self-proxy loop with 400
+    // 4. Reject direct mode by default with 403 Forbidden
     for bad_url in [
-        "http://127.0.0.1:notaport".to_string(),
+        "http://93.184.216.34:27916".to_string(),
         format!("http://127.0.0.1:{}", lobby.addr.port()),
         format!("http://localhost:{}", lobby.addr.port()),
         "http://::1:27916".to_string(),
@@ -966,7 +982,7 @@ async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
             .unwrap(),
         )
         .await;
-        assert_eq!(st, 400, "direct_signal_url '{bad_url}' must fail with 400");
+        assert_eq!(st, 403, "direct mode disabled by default for '{bad_url}' must fail with 403");
     }
 
     // 5. Create custom-mission relay game, then PATCH mission to stock map -> custom_mission cleared
@@ -1039,28 +1055,22 @@ async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
         assert_eq!(st, expected);
     }
 
-    // 7. Direct proxy connection refused -> 502 Bad Gateway (not 504)
-    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
-
-    let (st, _, body) = http_req(
+    // 7. Create a second relay game, then verify global max_games cap (=2) -> 3rd game returns 503
+    let (st, _, _) = http_req(
         lobby.addr,
         "POST",
         "/api/v1/games",
         &[("Content-Type", "application/json")],
         &serde_json::to_vec(&serde_json::json!({
             "room_id": "drop-bay-alpha",
-            "name": "Dead Direct Host",
+            "name": "Second Relay Table",
             "mission": "anub1m.mis",
-            "signaling_mode": "direct",
-            "direct_signal_url": format!("http://127.0.0.1:{dead_port}")
+            "signaling_mode": "relay"
         }))
         .unwrap(),
     )
     .await;
     assert_eq!(st, 201);
-    let g2: CreateGameResponse = serde_json::from_slice(&body).unwrap();
 
     // 8. Global max_games cap (=2) -> 3rd game returns 503
     let (st, _, _) = http_req(
@@ -1072,17 +1082,6 @@ async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
     )
     .await;
     assert_eq!(st, 503);
-
-    // Direct offer to closed host port -> 502 Bad Gateway
-    let (st, _, _) = http_req(
-        lobby.addr,
-        "POST",
-        &format!("/api/v1/games/{}/offer", g2.game.id),
-        &[("Content-Type", "application/json")],
-        &offer_body,
-    )
-    .await;
-    assert_eq!(st, 502);
 
     // 9. WebSocket Ping -> Pong & oversized WS message (>4096 bytes) rejected cleanly with no ghost leak
     let ws_url = format!("ws://{}/ws/rooms/team-war?callsign=PingPilot", lobby.addr);
@@ -1131,6 +1130,415 @@ async fn test_security_hardening_caps_rate_limits_ws_and_validation() {
     )
     .await;
     assert_eq!(st, 503);
+
+    lobby.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_direct_signaling_enabled_enforces_ssrf_allowlist_and_accepts_public_ips() {
+    let mut cfg = test_config();
+    cfg.allow_direct_signaling = true;
+    cfg.allow_private_direct_targets = false;
+    cfg.rate_limit_create_game = 0;
+    let lobby = spawn_lobby(cfg).await.unwrap();
+
+    // /api/v1/config reflects allow_direct_signaling = true
+    let (st, _, body) = http_req(lobby.addr, "GET", "/api/v1/config", &[], &[]).await;
+    assert_eq!(st, 200);
+    let pub_cfg: LobbyPublicConfig = serde_json::from_slice(&body).unwrap();
+    assert!(pub_cfg.allow_direct_signaling);
+
+    let other_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_port = other_listener.local_addr().unwrap().port();
+
+    // Every non-public range and malformed URL must fail with 400 Bad Request even when direct mode is enabled.
+    let refused = [
+        "http://127.0.0.1:notaport".to_string(),
+        "http://::1:27916".to_string(),
+        format!("http://127.0.0.1:{}", lobby.addr.port()),
+        format!("http://127.0.0.1:{other_port}"),
+        format!("http://localhost:{other_port}"),
+        format!("http://localhost.:{other_port}"),
+        format!("http://sub.localhost:{other_port}"),
+        "http://0177.0.0.1:27916".to_string(),
+        "http://0x7f000001:27916".to_string(),
+        "http://2130706433:27916".to_string(),
+        "http://127.1:27916".to_string(),
+        "http://2852039166:80".to_string(),
+        "http://0xa9fea9fe:80".to_string(),
+        "http://0251.0376.0251.0376:80".to_string(),
+        "http://[::1]:27916".to_string(),
+        "http://10.0.0.1:27916".to_string(),
+        "http://172.16.0.1:27916".to_string(),
+        "http://172.31.255.254:27916".to_string(),
+        "http://192.168.1.1:27916".to_string(),
+        "http://169.254.169.254:80".to_string(),
+        "http://100.64.0.1:27916".to_string(),
+        "http://0.0.0.0:27916".to_string(),
+        "http://0.1.2.3:27916".to_string(),
+        "http://192.0.2.1:27916".to_string(),
+        "http://198.18.0.1:27916".to_string(),
+        "http://198.51.100.1:27916".to_string(),
+        "http://203.0.113.1:27916".to_string(),
+        "http://224.0.0.1:27916".to_string(),
+        "http://240.0.0.1:27916".to_string(),
+        "http://255.255.255.255:27916".to_string(),
+        "http://[fc00::1]:27916".to_string(),
+        "http://[fd12:3456::1]:27916".to_string(),
+        "http://[fe80::1]:27916".to_string(),
+        "http://[::]:27916".to_string(),
+        "http://[ff02::1]:27916".to_string(),
+        "http://[2001:db8::1]:27916".to_string(),
+        "http://[64:ff9b::127.0.0.1]:27916".to_string(),
+        "http://[::ffff:127.0.0.1]:27916".to_string(),
+        "http://[::ffff:7f00:1]:27916".to_string(),
+        "http://[::ffff:10.0.0.1]:27916".to_string(),
+        "http://[::ffff:169.254.169.254]:80".to_string(),
+        "http://[::ffff:192.168.1.1]:27916".to_string(),
+        "http://[::ffff:172.16.0.1]:27916".to_string(),
+        "http://[::ffff:0.0.0.0]:27916".to_string(),
+        "http://[::ffff:100.64.0.1]:27916".to_string(),
+    ];
+
+    for bad_url in refused {
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            "/api/v1/games",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&serde_json::json!({
+                "name": "SSRF Block Check",
+                "mission": "anub1m.mis",
+                "signaling_mode": "direct",
+                "direct_signal_url": bad_url
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 400, "direct_signal_url '{bad_url}' must fail with 400");
+    }
+
+    // Relay table with a direct_signal_url must also be rejected (400)
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "name": "Relay With Direct URL",
+            "mission": "anub1m.mis",
+            "signaling_mode": "relay",
+            "direct_signal_url": "http://93.184.216.34:27916"
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, 400);
+
+    // Globally routable IPv4 and IPv6 targets are accepted at table creation when direct mode is enabled.
+    for public_url in [
+        "http://93.184.216.34:27916",
+        "http://[2606:4700:4700::1111]:27916",
+    ] {
+        let (st, _, _) = http_req(
+            lobby.addr,
+            "POST",
+            "/api/v1/games",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&serde_json::json!({
+                "name": "Public Direct Host",
+                "mission": "anub1m.mis",
+                "signaling_mode": "direct",
+                "direct_signal_url": public_url
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 201, "public direct_signal_url '{public_url}' should succeed");
+    }
+
+    drop(other_listener);
+    lobby.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_direct_proxy_sanitizes_replies_rejects_raw_bodies_and_hides_oracles() {
+    let mut cfg = test_config();
+    cfg.allow_direct_signaling = true;
+    cfg.allow_private_direct_targets = true;
+    cfg.offer_timeout = Duration::from_millis(350);
+    cfg.rate_limit_create_game = 0;
+    cfg.rate_limit_submit_offer = 0;
+    let lobby = spawn_lobby(cfg).await.unwrap();
+
+    // Self-proxy loop is STILL blocked with 400 even when private targets are allowed for testing.
+    let (st, _, _) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "name": "Self Loop",
+            "mission": "anub1m.mis",
+            "signaling_mode": "direct",
+            "direct_signal_url": format!("http://127.0.0.1:{}", lobby.addr.port())
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, 400);
+
+    let offer_body = serde_json::to_vec(&serde_json::json!({
+        "guid": OW_OUTWARS_APP_GUID,
+        "callsign": "Guest",
+        "password": "",
+        "sdp": "v=0\r\na=setup:actpass\r\n",
+        "candidates": []
+    }))
+    .unwrap();
+
+    let expected_opaque = serde_json::json!({ "error": OPAQUE_DIRECT_ERROR });
+
+    // Helper: spawn single-response mock HTTP server, register direct table, POST /offer.
+    async fn run_mock_case(
+        lobby_addr: std::net::SocketAddr,
+        offer_body: &[u8],
+        raw_http_reply: String,
+    ) -> (u16, Vec<u8>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let maddr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(raw_http_reply.as_bytes()).await;
+            let _ = sock.flush().await;
+        });
+
+        let (cst, _, cbody) = http_req(
+            lobby_addr,
+            "POST",
+            "/api/v1/games",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&serde_json::json!({
+                "name": "Sanitized Direct Arena",
+                "mission": "anub2m.mis",
+                "signaling_mode": "direct",
+                "direct_signal_url": format!("http://{maddr}")
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(cst, 201);
+        let created: CreateGameResponse = serde_json::from_slice(&cbody).unwrap();
+
+        let (ost, _, obody) = http_req(
+            lobby_addr,
+            "POST",
+            &format!("/api/v1/games/{}/offer", created.game.id),
+            &[("Content-Type", "application/json")],
+            offer_body,
+        )
+        .await;
+        srv.await.unwrap();
+        (ost, obody)
+    }
+
+    // 1. Valid answer JSON strips extra fields and keeps lobby's own session metadata (name/mission/guid).
+    let valid_json = serde_json::json!({
+        "peer_id": 4,
+        "host_peer_id": 1,
+        "guid": OW_OUTWARS_APP_GUID,
+        "name": "SPOOFED_EXFIL_NAME",
+        "mission": "SPOOFED_EXFIL_MISSION",
+        "secret_metadata": "DO_NOT_EXFIL_999",
+        "sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\na=setup:active\r\n",
+        "candidates": ["a=candidate:1 1 UDP 2130706431 127.0.0.1 50000 typ host"]
+    })
+    .to_string();
+    let (st, body) = run_mock_case(
+        lobby.addr,
+        &offer_body,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            valid_json.len(),
+            valid_json
+        ),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let body_str = String::from_utf8(body.clone()).unwrap();
+    assert!(!body_str.contains("DO_NOT_EXFIL_999"));
+    assert!(!body_str.contains("SPOOFED_EXFIL_NAME"));
+    assert!(!body_str.contains("SPOOFED_EXFIL_MISSION"));
+    let parsed: Phase3OfferResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed.peer_id, 4);
+    assert_eq!(parsed.name, "Sanitized Direct Arena");
+    assert_eq!(parsed.mission, "anub2m.mis");
+
+    // 2. Raw HTML body -> 502 opaque error, zero body leaked.
+    let html_body = "<html><body>INTERNAL_ADMIN_SECRET_HTML</body></html>";
+    let (st, body) = run_mock_case(
+        lobby.addr,
+        &offer_body,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html_body.len(),
+            html_body
+        ),
+    )
+    .await;
+    assert_eq!(st, 502);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected_opaque);
+
+    // 3. Arbitrary non-answer JSON (e.g. cloud metadata) -> 502 opaque error, zero body leaked.
+    let meta_json = r#"{"AccessKeyId":"ASIA123456","SecretAccessKey":"SUPER_SECRET_KEY"}"#;
+    let (st, body) = run_mock_case(
+        lobby.addr,
+        &offer_body,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            meta_json.len(),
+            meta_json
+        ),
+    )
+    .await;
+    assert_eq!(st, 502);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected_opaque);
+
+    // 4. Non-SDP string disguised inside "sdp" -> 502 opaque error.
+    let fake_sdp = r#"{"peer_id":2,"sdp":"SECRET_NOT_SDP_DATA","candidates":[]}"#;
+    let (st, body) = run_mock_case(
+        lobby.addr,
+        &offer_body,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            fake_sdp.len(),
+            fake_sdp
+        ),
+    )
+    .await;
+    assert_eq!(st, 502);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected_opaque);
+
+    // 5. HTTP 302 redirect is NEVER followed -> 502 opaque error.
+    let redir_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_port = redir_target.local_addr().unwrap().port();
+    let redir_hit = Arc::new(AtomicBool::new(false));
+    let redir_hit_bg = Arc::clone(&redir_hit);
+    let redir_task = tokio::spawn(async move {
+        if let Ok(Ok(_)) =
+            tokio::time::timeout(Duration::from_millis(250), redir_target.accept()).await
+        {
+            redir_hit_bg.store(true, Ordering::SeqCst);
+        }
+    });
+    let (st, body) = run_mock_case(
+        lobby.addr,
+        &offer_body,
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{redir_port}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(st, 502);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), expected_opaque);
+    let _ = redir_task.await;
+    assert!(!redir_hit.load(Ordering::SeqCst), "302 redirect must never be followed");
+
+    // 6. Upstream 500 error body, Content-Length overflow, conflicting Content-Length,
+    //    and Transfer-Encoding: chunked are all rejected with the exact same opaque 502 error.
+    let err_body = "Internal stack trace: /etc/shadow";
+    for bad_http in [
+        format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        ),
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\nConnection: close\r\n\r\n{}".to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 99\r\nConnection: close\r\n\r\n{}".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_string(),
+    ] {
+        let (st, body) = run_mock_case(lobby.addr, &offer_body, bad_http).await;
+        assert_eq!(st, 502);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            expected_opaque
+        );
+    }
+
+    // 7. Closed port (Connection refused) -> 502 opaque error, ZERO OS error / port detail.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let (cst, _, cbody) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "name": "Closed Port Target",
+            "mission": "anub1m.mis",
+            "signaling_mode": "direct",
+            "direct_signal_url": format!("http://127.0.0.1:{closed_port}")
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(cst, 201);
+    let closed_game: CreateGameResponse = serde_json::from_slice(&cbody).unwrap();
+    let (st_closed, _, body_closed) = http_req(
+        lobby.addr,
+        "POST",
+        &format!("/api/v1/games/{}/offer", closed_game.game.id),
+        &[("Content-Type", "application/json")],
+        &offer_body,
+    )
+    .await;
+    assert_eq!(st_closed, 502);
+    let closed_text = String::from_utf8(body_closed.clone()).unwrap();
+    assert!(!closed_text.to_ascii_lowercase().contains("connection refused"));
+    assert!(!closed_text.contains(&closed_port.to_string()));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body_closed).unwrap(),
+        expected_opaque
+    );
+
+    // 8. Hanging/unresponsive port (timeout) returns the EXACT SAME 502 opaque error (no port-scan oracle).
+    let hang_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hang_addr = hang_listener.local_addr().unwrap();
+    let hang_task = tokio::spawn(async move {
+        if let Ok((_sock, _)) = hang_listener.accept().await {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    });
+    let (cst, _, cbody) = http_req(
+        lobby.addr,
+        "POST",
+        "/api/v1/games",
+        &[("Content-Type", "application/json")],
+        &serde_json::to_vec(&serde_json::json!({
+            "name": "Timeout Port Target",
+            "mission": "anub1m.mis",
+            "signaling_mode": "direct",
+            "direct_signal_url": format!("http://{hang_addr}")
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(cst, 201);
+    let hang_game: CreateGameResponse = serde_json::from_slice(&cbody).unwrap();
+    let (st_hang, _, body_hang) = http_req(
+        lobby.addr,
+        "POST",
+        &format!("/api/v1/games/{}/offer", hang_game.game.id),
+        &[("Content-Type", "application/json")],
+        &offer_body,
+    )
+    .await;
+    assert_eq!(st_hang, st_closed);
+    assert_eq!(body_hang, body_closed);
+    let _ = hang_task.await;
 
     lobby.shutdown().await.unwrap();
 }

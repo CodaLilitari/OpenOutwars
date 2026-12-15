@@ -7,11 +7,13 @@
 #include "standalone/ow_game.h"
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_replay.h"
+#include "standalone/ow_trace_replay.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,10 @@
 #else
 #  include <unistd.h>
 #  define ow_stdin_isatty() isatty(fileno(stdin))
+#endif
+
+#ifndef OW_MAIN_PI_F
+#define OW_MAIN_PI_F 3.14159265358979323846f
 #endif
 
 static int cli_ci_eq(const char *a, const char *b)
@@ -75,16 +81,30 @@ static void print_usage(FILE *fp)
         "  --host                   Host authoritative OWP2 multiplayer match\n"
         "  --join <url>             Join OWP2 multiplayer match (direct signal or Dropzone URL)\n"
         "  --lobby <url>            Dropzone lobby server base URL\n"
-        "  --callsign <name>        Multiplayer pilot callsign (default: Vespera)\n"
+        "  --callsign <name>        Multiplayer pilot callsign (default: Pilot)\n"
         "  --password <pw>          Optional multiplayer session password\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"
+        "  --detail <0..2|name>     Detail level: low(0) | medium(1) | high(2) (default: high)\n"
+        "  --no-fog                 Disable distance fog regardless of .MIS fog_on\n"
+        "  --camera <ex,ey,ez,tx,ty,tz>  Override world-space camera eye and look target\n"
+        "  --camera-yaw-pitch <ex,ey,ez,yaw,pitch>  Override world-space camera pose (deg)\n"
+        "  --no-hud                 Hide 2D HUD overlay for clean 3D captures\n"
+        "  --hud <style>            auto | classic | enhanced (default: auto; classic modes use original HUD)\n"
         "  --width <W> --height <H> Override internal render resolution\n"
         "  --headless               Run headless deterministic mode (no window/audio)\n"
         "  --seed <N>               Deterministic PRNG seed (default: 1)\n"
         "  --frames <F>             Number of fixed-timestep frames to step (headless)\n"
         "  --dt-ms <M>              Fixed timestep in ms (default: 33)\n"
         "  --replay <inputs.csv>    Execute deterministic CSV replay script\n"
+        "  --replay-trace <f.owtr>  Replay OWTR trace and report first divergence tick\n"
+        "  --trace-pos-tol <N>      Position tolerance for --replay-trace (default: 0)\n"
+        "  --trace-angle-tol <N>    4096-step angle tolerance for --replay-trace (default: 0)\n"
+        "  --trace-stat-tol <N>     HP/armour/fuel tolerance for --replay-trace (default: 0)\n"
+        "  --trace-unit-tol <N>     Unit position tolerance for --replay-trace (default: 0)\n"
+        "  --trace-no-vel           Ignore velocity field during --replay-trace diff\n"
+        "  --trace-json             Emit structured JSON diff report for --replay-trace\n"
+        "  --trace-strict           Exit code 3 if --replay-trace finds any divergence\n"
         "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256\n"
         "  --net <backend>          none | loopback | webrtc (default: none)\n"
         "  --signal <url>           WebRTC signaling endpoint (host:port or http://...)\n"
@@ -94,6 +114,9 @@ static void print_usage(FILE *fp)
         "  --input-config <ini>     Runtime key/gamepad rebinding .ini\n"
         "  --json-control           Enter JSON-RPC / JSON control loop on stdin/stdout\n"
         "  --print-state            Print final JSON simulation snapshot to stdout\n"
+        "  --print-render-stats     Print per-frame LOD/zone/fog/clip telemetry JSON\n");
+    /* A second call: one string literal may not pass 4095 characters (C99 5.2.4.1). */
+    fprintf(fp,
         "  --check-update           Check GitHub Releases for a newer OpenOutwars release\n"
         "  --install-update         Download, verify SHA256SUMS.txt, and install update (prompts [y/N])\n"
         "  --yes, -y                Confirm --install-update without interactive prompt\n"
@@ -242,6 +265,7 @@ int main(int argc, char **argv)
     const char *mission_name  = "Mik01";
     const char *mission_file  = NULL;
     const char *replay_path   = NULL;
+    const char *trace_path    = NULL;
     const char *capture_png   = NULL;
     const char *import_src    = NULL;
     char        auto_dir[OW_PHASE3_PATH_CAP];
@@ -251,6 +275,16 @@ int main(int argc, char **argv)
     uint32_t dt_ms           = OW_SIM_DEFAULT_DT_MS;
     int json_control         = 0;
     int print_state          = 0;
+    int print_render_stats   = 0;
+    int renderer_explicit    = 0;
+    int has_cam_override     = 0;
+    float cam_eye[3]         = { 0.0f, 0.0f, 0.0f };
+    float cam_target[3]      = { 0.0f, 100.0f, 0.0f };
+    int trace_json           = 0;
+    int trace_strict         = 0;
+    ow_trace_diff_opts trace_opts;
+    ow_trace_file      trace_file;
+    int                trace_loaded = 0;
     int check_update         = 0;
     int install_update       = 0;
     int update_yes           = 0;
@@ -262,6 +296,8 @@ int main(int argc, char **argv)
 
     auto_dir[0] = '\0';
     ow_game_config_defaults(&cfg);
+    ow_trace_diff_opts_defaults(&trace_opts);
+    memset(&trace_file, 0, sizeof(trace_file));
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -327,9 +363,51 @@ int main(int argc, char **argv)
             cfg.mp_password = argv[++i];
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
             cfg.renderer_name = argv[++i];
+            renderer_explicit = 1;
         } else if (strcmp(a, "--visual-mode") == 0 && i + 1 < argc) {
             if (ow_parse_visual_mode_str(argv[++i], &cfg.visual_mode) != 0) {
                 fprintf(stderr, "openoutwars: unknown visual mode '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--detail") == 0 && i + 1 < argc) {
+            if (ow_parse_detail_level_str(argv[++i], &cfg.detail_level) != 0) {
+                fprintf(stderr, "openoutwars: unknown detail level '%s'\n", argv[i]);
+                return 2;
+            }
+        } else if (strcmp(a, "--no-fog") == 0) {
+            cfg.fog_enabled = 0;
+        } else if (strcmp(a, "--no-hud") == 0) {
+            cfg.hide_hud = 1;
+        } else if (strcmp(a, "--camera") == 0 && i + 1 < argc) {
+            const char *cs = argv[++i];
+            if (sscanf(cs, "%f,%f,%f,%f,%f,%f",
+                       &cam_eye[0], &cam_eye[1], &cam_eye[2],
+                       &cam_target[0], &cam_target[1], &cam_target[2]) != 6) {
+                fprintf(stderr, "openoutwars: invalid --camera '%s' (expected ex,ey,ez,tx,ty,tz)\n", cs);
+                return 2;
+            }
+            has_cam_override = 1;
+        } else if (strcmp(a, "--camera-yaw-pitch") == 0 && i + 1 < argc) {
+            const char *cs = argv[++i];
+            float yaw_d = 0.0f, pitch_d = 0.0f;
+            if (sscanf(cs, "%f,%f,%f,%f,%f",
+                       &cam_eye[0], &cam_eye[1], &cam_eye[2],
+                       &yaw_d, &pitch_d) != 5) {
+                fprintf(stderr, "openoutwars: invalid --camera-yaw-pitch '%s' (expected ex,ey,ez,yaw,pitch)\n", cs);
+                return 2;
+            }
+            {
+                float yr = yaw_d * (OW_MAIN_PI_F / 180.0f);
+                float pr = pitch_d * (OW_MAIN_PI_F / 180.0f);
+                float cp = cosf(pr);
+                cam_target[0] = cam_eye[0] + sinf(yr) * cp * 1000.0f;
+                cam_target[1] = cam_eye[1] + cosf(yr) * cp * 1000.0f;
+                cam_target[2] = cam_eye[2] + sinf(pr) * 1000.0f;
+            }
+            has_cam_override = 1;
+        } else if (strcmp(a, "--hud") == 0 && i + 1 < argc) {
+            if (ow_parse_hud_style_str(argv[++i], &cfg.hud_style) != 0) {
+                fprintf(stderr, "openoutwars: unknown hud style '%s'\n", argv[i]);
                 return 2;
             }
         } else if (strcmp(a, "--width") == 0 && i + 1 < argc) {
@@ -341,7 +419,9 @@ int main(int argc, char **argv)
             cfg.offscreen     = 1;
             cfg.enable_audio  = 0;
             cfg.enable_input  = 0;
-            cfg.renderer_name = "none";
+            if (!renderer_explicit) {
+                cfg.renderer_name = "none";
+            }
         } else if (strcmp(a, "--seed") == 0 && i + 1 < argc) {
             seed = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
@@ -350,6 +430,22 @@ int main(int argc, char **argv)
             dt_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(a, "--replay") == 0 && i + 1 < argc) {
             replay_path = argv[++i];
+        } else if (strcmp(a, "--replay-trace") == 0 && i + 1 < argc) {
+            trace_path = argv[++i];
+        } else if (strcmp(a, "--trace-pos-tol") == 0 && i + 1 < argc) {
+            trace_opts.pos_tol = (int32_t)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(a, "--trace-angle-tol") == 0 && i + 1 < argc) {
+            trace_opts.angle_tol = (int32_t)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(a, "--trace-stat-tol") == 0 && i + 1 < argc) {
+            trace_opts.stat_tol = (int32_t)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(a, "--trace-unit-tol") == 0 && i + 1 < argc) {
+            trace_opts.unit_pos_tol = (int32_t)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(a, "--trace-no-vel") == 0) {
+            trace_opts.check_vel = 0;
+        } else if (strcmp(a, "--trace-json") == 0) {
+            trace_json = 1;
+        } else if (strcmp(a, "--trace-strict") == 0) {
+            trace_strict = 1;
         } else if (strcmp(a, "--capture-png") == 0 && i + 1 < argc) {
             capture_png = argv[++i];
         } else if (strcmp(a, "--net") == 0 && i + 1 < argc) {
@@ -373,6 +469,8 @@ int main(int argc, char **argv)
             cfg.renderer_name = "none";
         } else if (strcmp(a, "--print-state") == 0) {
             print_state = 1;
+        } else if (strcmp(a, "--print-render-stats") == 0) {
+            print_render_stats = 1;
         } else {
             fprintf(stderr, "openoutwars: unrecognized argument '%s'\n", a);
             print_usage(stderr);
@@ -452,6 +550,18 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (trace_path != NULL) {
+        if (ow_trace_load_file(trace_path, &trace_file) != 0) {
+            fprintf(stderr, "openoutwars: failed to parse trace '%s'\n", trace_path);
+            return 1;
+        }
+        trace_loaded = 1;
+        if (!mission_explicit && trace_file.mission[0] != '\0') {
+            mission_name = trace_file.mission;
+            mission_explicit = 1;
+        }
+    }
+
     if (cfg.game_dir == NULL && cfg.game_iso == NULL && mission_file == NULL) {
         ow_asset_validation val;
         if (ow_asset_autodetect(auto_dir, sizeof(auto_dir), &val) == OW_ASSET_OK && auto_dir[0] != '\0') {
@@ -459,6 +569,7 @@ int main(int argc, char **argv)
         } else if (!cfg.enable_shell) {
             fprintf(stderr, "openoutwars: --game-dir, --game-iso, or --mission-file is required\n");
             print_usage(stderr);
+            if (trace_loaded) ow_trace_file_free(&trace_file);
             return 2;
         }
     }
@@ -468,15 +579,21 @@ int main(int argc, char **argv)
                 cfg.game_dir ? cfg.game_dir : "(none)",
                 cfg.game_iso ? cfg.game_iso : "(none)",
                 cfg.renderer_name ? cfg.renderer_name : "(none)");
+        if (trace_loaded) ow_trace_file_free(&trace_file);
         return 1;
     }
 
-    if (!cfg.enable_shell || mission_explicit || replay_path != NULL || cfg.headless ||
-        cfg.mp_host || cfg.mp_join_url != NULL) {
+    if (has_cam_override) {
+        ow_game_set_camera_override(game, cam_eye, cam_target, NULL);
+    }
+
+    if (!cfg.enable_shell || mission_explicit || replay_path != NULL || trace_loaded ||
+        cfg.headless || cfg.mp_host || cfg.mp_join_url != NULL) {
         if (ow_game_load_mission(game, mission_name, mission_file, seed) != 0) {
             fprintf(stderr, "openoutwars: failed to load mission '%s'\n",
                     mission_file ? mission_file : mission_name);
             ow_game_destroy(game);
+            if (trace_loaded) ow_trace_file_free(&trace_file);
             return 1;
         }
     }
@@ -499,7 +616,54 @@ int main(int argc, char **argv)
         }
     }
 
-    if (replay_path != NULL) {
+    if (trace_loaded) {
+        ow_trace_diff_report rep;
+        int rc_code = 0;
+        if (ow_trace_replay_diff(ow_game_sim(game), &trace_file, &trace_opts, &rep) != 0) {
+            fprintf(stderr, "openoutwars: trace replay failed\n");
+            ow_trace_file_free(&trace_file);
+            ow_game_destroy(game);
+            return 1;
+        }
+        if (trace_json) {
+            char jbuf[4096];
+            if (ow_trace_format_report_json(&trace_file, &rep, jbuf, sizeof(jbuf)) >= 0) {
+                printf("%s\n", jbuf);
+            } else {
+                fprintf(stderr, "openoutwars: JSON report buffer overflow\n");
+                ow_trace_file_free(&trace_file);
+                ow_game_destroy(game);
+                return 1;
+            }
+        } else {
+            printf("TRACE_DIFF mission=%s original_sim=%d ticks=%u matched=%d "
+                   "first_div_tick=%d fields=%s delta=%.2f max_pos_err=%.2f@%d "
+                   "orig_final=(%d,%d,%d,hp=%d,res=%d) sa_final=(%d,%d,%d,hp=%d,res=%d)\n",
+                   trace_file.mission,
+                   (int)trace_file.original_sim,
+                   (unsigned)rep.ticks_compared,
+                   (int)rep.matched,
+                   (int)rep.first_div_tick,
+                   rep.first_div_fields[0] ? rep.first_div_fields : "none",
+                   rep.first_div_delta,
+                   rep.max_pos_err,
+                   (int)rep.max_pos_err_tick,
+                   (int)rep.orig_final_pos[0], (int)rep.orig_final_pos[1], (int)rep.orig_final_pos[2],
+                   (int)rep.orig_final_hp, (int)rep.orig_final_result,
+                   (int)rep.sa_final_pos[0], (int)rep.sa_final_pos[1], (int)rep.sa_final_pos[2],
+                   (int)rep.sa_final_hp, (int)rep.sa_final_result);
+            if (!rep.matched && rep.first_div_detail[0] != '\0') {
+                printf("FIRST_DIVERGENCE tick=%d %s\n",
+                       (int)rep.first_div_tick, rep.first_div_detail);
+            }
+        }
+        if (trace_strict && !rep.matched) {
+            rc_code = 3;
+        }
+        ow_trace_file_free(&trace_file);
+        ow_game_destroy(game);
+        return rc_code;
+    } else if (replay_path != NULL) {
         ow_replay_script script;
         ow_replay_result res;
         if (ow_replay_load_csv_file(replay_path, &script) != 0) {
@@ -564,6 +728,41 @@ int main(int argc, char **argv)
                (int)rec.width, (int)rec.height,
                (double)rec.non_black_pct,
                rec.sha256_hex);
+    }
+
+    if (print_render_stats) {
+        ow_dpc_eval_stats rst;
+        ow_p3_atmosphere atmo;
+        float zfar = 0.0f;
+        (void)ow_game_get_last_render_stats(game, &rst, &atmo, &zfar);
+        printf("RENDER_STATS {\"visual_mode\":\"%s\",\"detail_level\":%d,\"detail_name\":\"%s\","
+               "\"lod_divisor\":%d,\"fog_enabled\":%u,\"fog_range\":%.2f,\"d3d_fog_end\":%.2f,"
+               "\"clip_range\":%.2f,\"zfar\":%.2f,\"bg_rgb\":[%u,%u,%u],\"fog_rgb\":[%u,%u,%u],"
+               "\"nodes_visited\":%u,\"meshes_emitted\":%u,\"meshes_sphere_culled\":%u,"
+               "\"tris_emitted\":%u,\"lod_nodes\":%u,\"lod_culled\":%u,"
+               "\"lod_bands\":[%u,%u,%u,%u],\"zones_eval\":%u,\"zones_in\":%u,\"zones_out\":%u}\n",
+               ow_visual_mode_name(ow_game_get_visual_mode(game)),
+               (int)ow_game_get_detail_level(game),
+               ow_detail_level_name(ow_game_get_detail_level(game)),
+               (int)rst.lod_divisor,
+               (unsigned)atmo.fog_enabled,
+               (double)atmo.fog_range,
+               (double)atmo.d3d_fog_end,
+               (double)atmo.clip_range,
+               (double)zfar,
+               (unsigned)atmo.bg_rgb[0], (unsigned)atmo.bg_rgb[1], (unsigned)atmo.bg_rgb[2],
+               (unsigned)atmo.fog_rgb[0], (unsigned)atmo.fog_rgb[1], (unsigned)atmo.fog_rgb[2],
+               (unsigned)rst.nodes_visited,
+               (unsigned)rst.meshes_emitted,
+               (unsigned)rst.meshes_sphere_culled,
+               (unsigned)rst.tris_emitted,
+               (unsigned)rst.lod_nodes_evaluated,
+               (unsigned)rst.lod_culled,
+               (unsigned)rst.lod_band_hits[0], (unsigned)rst.lod_band_hits[1],
+               (unsigned)rst.lod_band_hits[2], (unsigned)rst.lod_band_hits[3],
+               (unsigned)rst.zones_evaluated,
+               (unsigned)rst.zones_inside,
+               (unsigned)rst.zones_outside);
     }
 
     if (print_state) {

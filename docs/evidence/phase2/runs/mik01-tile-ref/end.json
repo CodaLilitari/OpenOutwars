@@ -1,0 +1,20 @@
+{
+  "version": "qa-tile-ref-181",
+  "place": "GOG",
+  "pid": 41916,
+  "private_desktop": "OWQA5852d16ec947491187e7e7bbc443fc12",
+  "mode": "mik01",
+  "renderer": "0",
+  "options": [
+    "walk"
+  ],
+  "exe": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+  "proxy": "cc66135d6cd4794f27b05e4f7972013539f534046e14b30bc594cee9c90de986",
+  "wrapper": "gog-ddraw:2feffa91651799f7",
+  "config": "dxcfg.ini:d27b443b1fe8e512",
+  "shadow": "0",
+  "cd_finder": "gog",
+  "exit": 0,
+  "stop": null,
+  "elapsed": 64.271
+}

@@ -134,7 +134,28 @@ int ow_combat_step(ow_sim *sim, uint32_t dt_ms)
 {
     (void)sim;
     (void)dt_ms;
-    return 0; /* Stub: fall back to legacy Phase 4 sim step */
+    return 0; /* Stub: fall back to core body tick in ow_sim.c */
+}
+
+int ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
+int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
+}
+
+int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
+{
+    (void)sim;
+    (void)dt_ms;
+    return 0;
 }
 
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
@@ -337,7 +358,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
     if (save == NULL) return;
     memset(save, 0, sizeof(*save));
     snprintf(save->profile_name, sizeof(save->profile_name), "%s",
-             (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Vespera");
+             (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Pilot");
     save->suit_class    = 1;
     save->squadmates[0] = -1;
     save->squadmates[1] = -1;
@@ -348,7 +369,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
 int ow_campaign_save_load(const char *path, ow_campaign_save *out_save)
 {
     (void)path;
-    if (out_save != NULL) ow_campaign_save_defaults(out_save, "Vespera");
+    if (out_save != NULL) ow_campaign_save_defaults(out_save, "Pilot");
     return -1;
 }
 
@@ -453,6 +474,30 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
 {
     (void)scene; (void)sim; (void)ren; (void)cam; (void)dt_ms;
     return 0; /* Stub: fall back to Phase 4 marker renderer */
+}
+
+void ow_render_scene_set_detail_level(ow_render_scene *scene, uint32_t detail_level)
+{
+    (void)scene; (void)detail_level;
+}
+
+void ow_render_scene_set_visual_mode(ow_render_scene *scene, int32_t visual_mode)
+{
+    (void)scene; (void)visual_mode;
+}
+
+void ow_render_scene_set_atmosphere(ow_render_scene *scene, const ow_p3_atmosphere *atmo)
+{
+    (void)scene; (void)atmo;
+}
+
+int ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_stats *out_stats)
+{
+    (void)scene;
+    if (out_stats != NULL) {
+        memset(out_stats, 0, sizeof(*out_stats));
+    }
+    return 0;
 }
 
 int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
@@ -573,6 +618,33 @@ int ow_hud_init(ow_hud **out_hud, const ow_vfs *vfs)
 void ow_hud_shutdown(ow_hud *hud)
 {
     (void)hud;
+}
+
+void ow_hud_set_style(ow_hud *hud, int32_t hud_style)
+{
+    (void)hud; (void)hud_style;
+}
+
+int32_t ow_hud_get_style(const ow_hud *hud)
+{
+    (void)hud;
+    return OW_HUD_STYLE_AUTO;
+}
+
+void ow_hud_set_visual_mode(ow_hud *hud, int32_t visual_mode)
+{
+    (void)hud; (void)visual_mode;
+}
+
+int32_t ow_hud_effective_style(const ow_hud *hud)
+{
+    (void)hud;
+    return OW_HUD_STYLE_CLASSIC;
+}
+
+void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl)
+{
+    (void)hud; (void)tbl;
 }
 
 int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
@@ -753,7 +825,7 @@ void ow_net_session_config_defaults(ow_net_session_config *cfg)
     if (cfg == NULL) return;
     memset(cfg, 0, sizeof(*cfg));
     cfg->backend     = "webrtc";
-    cfg->callsign    = "Vespera";
+    cfg->callsign    = "Pilot";
     cfg->max_players = OW_NET_MAX_PEERS;
     cfg->seed        = 1u;
 }

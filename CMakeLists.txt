@@ -106,6 +106,7 @@ target_link_libraries(ow_sha256 PRIVATE ow_warnings)
 add_library(ow_vfs STATIC
     src/vfs/ow_vfs.c
     src/vfs/ow_ff_vfs.c
+    src/vfs/ow_pe_rsrc.c
     src/vfs/ow_vfs_iso_stub.c
     ${OW_STAGE2_VFS_SOURCES}
 )

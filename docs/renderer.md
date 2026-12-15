@@ -45,7 +45,7 @@ the same triangle in both modes, including the low byte of
 dispatchers inside the GOG game. The display byte at +0x74 selects
 the route at `0x4EFAC4` or `0x4EFAD8`. The dword at +0x6C chooses
 the table. It cannot identify a flip by itself. In the
-[controlled mission runs](handoff.md#frame-and-device-checks),
+[controlled mission runs](phase2-batch-log.md#frame-and-device-checks),
 both software and windowed Direct3D used mode 0 with +0x6C set
 during play. They copied to the primary surface. Fullscreen
 Direct3D used mode 4 with +0x6C set and called Flip.
@@ -66,7 +66,7 @@ edges. At 640 by 480 this covers 81 by 61 tiles starting at index
 The two mask dwords at `+8` and `+12` describe eight rows of eight
 pixels. A partial right edge keeps low bits in every byte. A partial
 bottom edge keeps the first rows, with both rules applied at the
-corner. See [the five in-game comparisons](handoff.md#window-and-viewport-checks)
+corner. See [the five in-game comparisons](phase2-batch-log.md#window-and-viewport-checks)
 and [the partial-tile cases](../src/hook/test_render.c).
 
 ### Plane clipping
@@ -87,7 +87,7 @@ interpolated. Offsets +0x28 and +0x2C receive the near value
 0.1 and the range at `0x52D1D8`. On two-point lines the game
 processes only one edge and emits the retained endpoints.
 
-The [control runs](handoff.md#measured-calls-and-rendering-checks)
+The [control runs](phase2-batch-log.md#measured-calls-and-rendering-checks)
 check the list order, generated components and pool cursor. The
 [offline fixtures](../src/hook/test_render.c) also check both line
 directions and distinguish a rounded product from a wider one.
@@ -133,7 +133,7 @@ writes RGB and shifts the rounded endpoints right by five before
 subtracting 16. Direct3D writes BGR and uses the rounded endpoints
 directly. Software buckets usually append via the table at owner
 +0x4004 with the next head as a sentinel. Direct3D prepends. The
-[comparison](handoff.md#mesh-packet-and-sprite-checks) includes
+[comparison](phase2-batch-log.md#mesh-packet-and-sprite-checks) includes
 link order and cursor changes.
 
 **Sprites and UVs.** A point doubles its two half extents and expands
@@ -149,7 +149,7 @@ and the two distinct U stores at `0x4D78CC` and `0x4D78E8`.
 
 ### Screen bounds before sprite and mesh submission
 
-[Batch 163](handoff.md#scene-collection-and-sprite-checks) replaces
+[Batch 163](phase2-batch-log.md#scene-collection-and-sprite-checks) replaces
 the two screen limit entries and the compact draw in [render.c](../src/hook/render.c).
 At `0x4D4E18` the game calls `display_width` (`0x4E72C8`) and
 `display_height` (`0x4E72D4`), adds the single-precision value
@@ -167,12 +167,12 @@ the geometry. Zero expands a point and one expands a segment.
 Two keeps the first two clipped vertices for a line. Higher counts
 describe explicit vertices. The five clip calls at `0x4D8497`
 through `0x4D8535` alternate lists at `0x1291E3C` and `0x1291DE4`.
-The point and segment paths ran in both [native checks](handoff.md#original-scene-comparisons).
+The point and segment paths ran in both [native checks](phase2-batch-log.md#original-scene-comparisons).
 The other paths have offline coverage only.
 
 ### Packet order
 
-[Batch 162](handoff.md#packet-order-and-animation-checks) moves the
+[Batch 162](phase2-batch-log.md#packet-order-and-animation-checks) moves the
 list setup and traversal into [render.c](../src/hook/render.c).
 The owner at `0x1355BC0` points to the head array through its first
 dword. Tail pointers start at owner +0x4004. Mode selection uses
@@ -229,13 +229,13 @@ The unlock passes EBX as the second argument to vtable offset
 EDX and the global target, including on failure. At `0x437971`
 the caller relies on zero EDX for the next unlock at `0x43797D`.
 
-[Batch 168](handoff.md#general-surface-lock-and-unlock) shares
+[Batch 168](phase2-batch-log.md#general-surface-lock-and-unlock) shares
 [the C implementation](../src/hook/render.c) between the default
 wrappers and general entries. The [lock thunk](../src/hook/thunks.asm)
 returns the status in EAX and EDX and the stacked rectangle in EBX.
 On success ECX holds the pitch output pointer or the Y coordinate
 when applying the primary offset. A failing COM call may leave a
-different volatile ECX. The [comparisons](handoff.md#original-comparisons-for-batch-168)
+different volatile ECX. The [comparisons](phase2-batch-log.md#original-comparisons-for-batch-168)
 exclude ECX on that path. Unlock preserves EBX and ECX.
 
 ### Remaining packet consumers
@@ -261,7 +261,7 @@ render adapters. Calls into the Direct3D device still use its vtable.
 
 #### Software packet dispatch
 
-[Batch 167](handoff.md#software-packet-dispatch) replaces
+[Batch 167](phase2-batch-log.md#software-packet-dispatch) replaces
 `0x4F9FC4` in [render.c](../src/hook/render.c). It increments the
 stamp at `0x52D3EC` and clears both queue counts (`0x13FAF18` and
 `0x13FAF50`) and coverage (`0x13FAE60`) even for a line or an
@@ -285,7 +285,7 @@ viewport at `0x13A21C0`. The driver flags lists outside 1 through 8.
 
 The edge scan can leave coverage zero. In that case the list paths
 return the count, 20 and 28 the packed colour, and the fixed texture
-paths the last scan result. The live [comparison](handoff.md#original-comparisons-for-batch-167)
+paths the last scan result. The live [comparison](phase2-batch-log.md#original-comparisons-for-batch-167)
 also checks the scratch words on each entry to a downstream routine.
 
 `sp_texture` looks up a 48-byte record at `0x12888F8` using the low
@@ -309,7 +309,7 @@ See `software167_cases` in [test_render.c](../src/hook/test_render.c).
 
 #### Direct3D packet rules
 
-[Batch 164](handoff.md#direct3d-submission-and-software-edge-checks)
+[Batch 164](phase2-batch-log.md#direct3d-submission-and-software-edge-checks)
 replaces all nine branches in [render.c](../src/hook/render.c).
 The draw at device offset +0x74 takes vertex type 3 and flags 0.
 The draw result survives state failures. Unknown kinds return
@@ -359,7 +359,7 @@ combined distances from the tile index and tests the exact threshold.
 
 #### Software work after the scan
 
-The [separate software walk](handoff.md#software-packet-destinations)
+The [separate software walk](phase2-batch-log.md#software-packet-destinations)
 reached `0x4FBDE4` 356,377 times. The two row stamps are checked
 at `0x4FBE23`. A missing stamp resets masks inside the view and
 advances both row pointers at `0x4FBE59` and again at `0x4FBEF9`.
@@ -379,7 +379,7 @@ at the seven entries listed in the handoff.
 
 The [C queues](../src/hook/render.c) retain these rules. Batch 165
 still used the original four textured draws. Of these, only
-`0x511980` ran in its [software walk](handoff.md#software-tiles-and-lines).
+`0x511980` ran in its [software walk](phase2-batch-log.md#software-tiles-and-lines).
 The two solid draws share `ow_solid_fill`. The 32-bit mask at +0x18
 covers the first four rows and +0x1C the last four. With all bits set,
 `0x510A10` repeats eight bytes from `0x13FADC8` while `0x510B90`
@@ -428,7 +428,7 @@ ECX instead of recreating unused arithmetic residues.
 
 Batch 166 replaces the seven draws in [render.c](../src/hook/render.c).
 The queues still call their original entry addresses. A successful
-installation redirects each address to C. The [Mik01 counters](handoff.md#software-tile-draws)
+installation redirects each address to C. The [Mik01 counters](phase2-batch-log.md#software-tile-draws)
 compare those entries against calls from the queue adapters.
 
 | Textured draw | Coordinate calculation | Duplicate even rows |
@@ -479,7 +479,7 @@ Rounding after each eighth can yield a different result.
   bits before the OR, visible at `0x4FDEB6`.
 - [raster166_cases](../src/hook/test_render.c) checks empty returns,
   shade selection, rounding and coverage changes. The
-  [live comparisons](handoff.md#original-comparisons-for-batch-166)
+  [live comparisons](phase2-batch-log.md#original-comparisons-for-batch-166)
   separate calls from the actual walk and synthetic cases.
 
 Batch 166 retained the dispatcher at `0x4F9FC4` for the draw checks.
@@ -487,12 +487,12 @@ Batch 166 retained the dispatcher at `0x4F9FC4` for the draw checks.
 68 direct call sites reaching ten replaced entries. There are
 27 calls to edge preparation, 24 to scanning, four to colour
 packing at `0x4E8000` and 13 to the seven [queue and line
-destinations](handoff.md#software-packet-destinations). These are
+destinations](phase2-batch-log.md#software-packet-destinations). These are
 static counts. A zero-coverage exit can skip drawing entirely.
 
 #### Baseline packet counts in batch 163
 
-The [separate packet runs](handoff.md#packet-kinds-in-mik01)
+The [separate packet runs](phase2-batch-log.md#packet-kinds-in-mik01)
 sampled byte +7 at the C call immediately before each original
 consumer. Single packets entered via `0x4F32C4`, grouped packets
 via `0x4F32EC`. Counts below combine variants of each masked kind.
@@ -514,7 +514,7 @@ For kind 80 the test at `0x4F16D6` selects the blend value from
 packet +0x0C for raw 82. Raw 80 selects 3 or 4 using texture flags
 and tables. The call at `0x4F172D` precedes the draw at `0x4F1748`,
 which takes the vertex count at +6 and vertex data at +0x14. The
-[batch 164 controls](handoff.md#original-comparisons-for-batch-164)
+[batch 164 controls](phase2-batch-log.md#original-comparisons-for-batch-164)
 check both blend paths and exercise the rarer Direct3D branches
 with synthetic packets. The table counts
 submissions from measured C callers only. It cannot establish pixel
@@ -530,7 +530,7 @@ that surface into system memory. The two checksums agreed at all
 20 points. In each run the full frame had six distinct checksums
 while the central 320 × 240 region had only one. The readbacks
 therefore do not establish what reached the game window. See the
-[earlier tile test](handoff.md#render-buffer-comparison) and the
+[earlier tile test](phase2-batch-log.md#render-buffer-comparison) and the
 [software recording](handoff.md#recorded-run).
 
 ### Direct3D on dgVoodoo2
@@ -620,7 +620,7 @@ before assessing visual differences. We have no period-hardware
 reference for pixel fidelity.
 
 Local evidence lives under `wrappers-1212` in the native build area
-described in [the handoff](handoff.md#native-windows-mission-check).
+described in [the handoff](phase2-batch-log.md#native-windows-mission-check).
 Each run has `trace.txt`, `owhook.log` and `end.json`. The
 `dg-record` run also has `encoded.json`. Its 1,843 RGB565 frames
 span 59.91 seconds at the measured average rate, with no audio.
