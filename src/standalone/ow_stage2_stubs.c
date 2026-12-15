@@ -596,6 +596,33 @@ void ow_hud_shutdown(ow_hud *hud)
     (void)hud;
 }
 
+void ow_hud_set_style(ow_hud *hud, int32_t hud_style)
+{
+    (void)hud; (void)hud_style;
+}
+
+int32_t ow_hud_get_style(const ow_hud *hud)
+{
+    (void)hud;
+    return OW_HUD_STYLE_AUTO;
+}
+
+void ow_hud_set_visual_mode(ow_hud *hud, int32_t visual_mode)
+{
+    (void)hud; (void)visual_mode;
+}
+
+int32_t ow_hud_effective_style(const ow_hud *hud)
+{
+    (void)hud;
+    return OW_HUD_STYLE_CLASSIC;
+}
+
+void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl)
+{
+    (void)hud; (void)tbl;
+}
+
 int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                   ow_renderer *ren, int fb_w, int fb_h)
 {
