@@ -15,6 +15,7 @@
 
 #include "standalone/ow_ai.h"
 #include "standalone/ow_campaign.h"
+#include "standalone/ow_collide.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_sim.h"
@@ -1182,19 +1183,577 @@ static void test_campaign_cmp_saves_and_briefings(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * Test 6b: 64-bit Hierarchy Collision (0x4E82E4 / 0x4EAFF0 / 0x4C8FD0 / 0x4E32A0)
+ * --------------------------------------------------------------------------- */
+
+static void wr_le32s(uint8_t *p, int32_t v)
+{
+    wr_le32(p, (uint32_t)v);
+}
+
+/* Write a 6-plane axis-aligned opcode-8 convex brush [x0,x1] x [y0,y1] x [z0,z1] */
+static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
+                           int32_t x0, int32_t x1, int32_t y0, int32_t y1, int32_t z0, int32_t z1)
+{
+    uint8_t *n = buf + off;
+    memset(n, 0, 0x70u);
+    n[0] = 8u;
+    n[4] = 6u; /* 6 planes */
+    n[5] = (uint8_t)col_type;
+    /* m0 rows: +X (x - x0 > 0), -X (-x + x1 > 0), +Y (y - y0 > 0) */
+    wr_le32s(n + 0x10u,  4096); wr_le32s(n + 0x34u, -x0);
+    wr_le32s(n + 0x1Cu, -4096); wr_le32s(n + 0x38u,  x1);
+    wr_le32s(n + 0x2Cu,  4096); wr_le32s(n + 0x3Cu, -y0);
+    /* m1 rows: -Y (-y + y1 > 0), +Z (z - z0 > 0), -Z (-z + z1 > 0 => floor top face!) */
+    wr_le32s(n + 0x44u, -4096); wr_le32s(n + 0x64u,  y1);
+    wr_le32s(n + 0x54u,  4096); wr_le32s(n + 0x68u, -z0);
+    wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
+}
+
+static void test_hierarchy_collide_unit(void)
+{
+    /* 1. Build a raw binary DCPM (ver 0x43) containing:
+     *    - root[0] (op=1, sid=1, flags=2 render-hidden ONLY -> MUST STILL COLLIDE!):
+     *      - child 0: op=8 solid floor slab [-1000..1000] x [-1000..1000] x [0..1000] (type=-1)
+     *      - child 1: op=8 CSG cutout (type=-2) [-200..200] x [-200..200] x [500..1200]
+     *      - child 2: op=9 switch (sid=4901, cnt=2, state=1 -> active bridge at x=[2000..3000], z=[0..1000])
+     *    - root[1] (op=1, sid=6 volume root):
+     *      - child 0: op=13 updraft volume (0x164C) at [4000..5000] x [-500..500] x [0..2000] */
+    static const uint32_t k_base = 0x80010000u;
+    uint8_t raw[2048];
+    ow_dpc_scene scene;
+    ow_col_part part;
+    ow_col_hit hits[OW_COL_MAX_PROBES];
+    ow_col_ray_result ray;
+    ow_col_point_query_result pq;
+    int16_t zero_ang[3] = { 0, 0, 0 };
+    int32_t prev_rot[9];
+
+    const size_t off_roots   = 0x020u; /* count=2, root0, root1 */
+    const size_t off_root0   = 0x040u; /* op=1, sid=1, 3 kids */
+    const size_t off_hid_br  = 0x068u; /* op=1, flags=2 (render-hidden ONLY -> MUST collide!) */
+    const size_t off_floor   = 0x090u; /* op=8 solid slab */
+    const size_t off_cutout  = 0x110u; /* op=8 type=-2 cutout */
+    const size_t off_sw      = 0x190u; /* op=9 switch (2 states) */
+    const size_t off_sw_off  = 0x1C0u; /* op=1 empty disabled branch */
+    const size_t off_bridge  = 0x1F0u; /* op=8 solid bridge */
+    const size_t off_root1   = 0x270u; /* op=1, sid=6 volume root */
+    const size_t off_vol     = 0x2A0u; /* op=13 updraft 0x164C */
+
+    memset(raw, 0, sizeof(raw));
+    memcpy(raw, "DCPM", 4u);
+    wr_le32(raw + 0x04u, 0x43u);
+    wr_le32(raw + 0x0Cu, k_base);
+    wr_le32(raw + 0x10u, 5u); /* root_shift = 5 */
+    wr_le32(raw + 0x14u, k_base + (uint32_t)off_roots);
+
+    wr_le32(raw + off_roots + 0u, 2u);
+    wr_le32(raw + off_roots + 4u, k_base + (uint32_t)off_root0);
+    wr_le32(raw + off_roots + 8u, k_base + (uint32_t)off_root1);
+
+    /* root0: op=1, sid=1, radius=0x10000 (> 0xB504 -> bypass) */
+    raw[off_root0 + 0u]    = 1u;
+    wr_le16(raw + off_root0 + 2u, 1u);
+    wr_le32s(raw + off_root0 + 0x10u, 0x10000);
+    raw[off_root0 + 0x14u] = 3u;
+    raw[off_root0 + 0x15u] = 0u;
+    /* LIFO stack pops last-pushed first: push hid_br(floor), bridge-switch, cutout so cutout runs BEFORE floor! */
+    wr_le32(raw + off_root0 + 0x18u, k_base + (uint32_t)off_hid_br);
+    wr_le32(raw + off_root0 + 0x1Cu, k_base + (uint32_t)off_sw);
+    wr_le32(raw + off_root0 + 0x20u, k_base + (uint32_t)off_cutout);
+
+    /* Render-hidden (bit 1) branch wrapping floor slab -> bit 0 is clear, so MUST still collide! */
+    raw[off_hid_br + 0u]    = 1u;
+    wr_le32s(raw + off_hid_br + 0x10u, 0x10000);
+    raw[off_hid_br + 0x14u] = 1u;
+    raw[off_hid_br + 0x15u] = 2u;
+    wr_le32(raw + off_hid_br + 0x18u, k_base + (uint32_t)off_floor);
+
+    write_op8_aabb(raw, off_floor,  -1, -1000, 1000, -1000, 1000, 0, 1000);
+    write_op8_aabb(raw, off_cutout, -2,  -200,  200,  -200,  200, 500, 1200);
+
+    /* Switch node (op=9, sid=4901, cnt=2, initial state=1 -> bridge active) */
+    raw[off_sw + 0u] = 9u;
+    wr_le16(raw + off_sw + 2u, 4901u);
+    wr_le16(raw + off_sw + 4u, 0u);
+    raw[off_sw + 6u] = 2u;
+    raw[off_sw + 7u] = 1u;
+    wr_le32(raw + off_sw + 0x10u, k_base + (uint32_t)off_sw_off);
+    wr_le32(raw + off_sw + 0x14u, k_base + (uint32_t)off_bridge);
+
+    raw[off_sw_off + 0u] = 1u;
+    raw[off_sw_off + 0x15u] = 1u; /* bit 0 = collision disabled */
+    write_op8_aabb(raw, off_bridge, -1, 2000, 3000, -500, 500, 0, 1000);
+
+    /* Volume root (sid=6) -> op=13 updraft 0x164C */
+    raw[off_root1 + 0u] = 1u;
+    wr_le16(raw + off_root1 + 2u, 6u);
+    wr_le32s(raw + off_root1 + 0x10u, 0x10000);
+    raw[off_root1 + 0x14u] = 1u;
+    wr_le32(raw + off_root1 + 0x18u, k_base + (uint32_t)off_vol);
+
+    write_op8_aabb(raw, off_vol, 0, 4000, 5000, -500, 500, 0, 2000);
+    raw[off_vol + 0u] = 13u;
+    wr_le16(raw + off_vol + 2u, 0x164Cu);
+    raw[off_vol + 4u] = 6u;
+
+    OW_ASSERT_EQ_INT(ow_dpc_parse(raw, sizeof(raw), NULL, &scene), 0);
+    OW_ASSERT(scene.raw_data != NULL);
+    OW_ASSERT_EQ_U32(scene.root_offset, (uint32_t)off_root0);
+    OW_ASSERT_EQ_U32(scene.volume_root_count, 1u);
+    OW_ASSERT_EQ_U32(scene.volume_roots[0], (uint32_t)off_root1);
+
+    ow_col_angles_to_matrix(zero_ang, prev_rot);
+
+    /* 1a. Feet probe (0,0,-96) at (500, 0, 1080) -> probe Z=984 penetrates floor top Z=1000 by 16 */
+    {
+        int32_t cur_pos[3]  = { 500, 0, 1080 };
+        int32_t prev_pos[3] = { 500, 0, 1120 };
+        int32_t push[3];
+        ow_col_setup_player_part(&part, cur_pos, zero_ang, 0);
+        ow_col_part_collide_world(&scene, &part, prev_rot, prev_pos, 1, hits);
+        OW_ASSERT_EQ_INT(hits[4].hit, 1);
+        OW_ASSERT_EQ_INT(hits[4].normal[2], -4096);
+        OW_ASSERT_EQ_INT(hits[4].depth, 16);
+        ow_col_collide_push_vec(&hits[4], push);
+        OW_ASSERT_EQ_INT(push[2], 16);
+    }
+
+    /* 1b. Same height inside cutout [-200..200] -> cutout suppresses floor hit and resets to 0! */
+    {
+        int32_t cur_pos[3]  = { 0, 0, 1080 };
+        int32_t prev_pos[3] = { 0, 0, 1120 };
+        ow_col_setup_player_part(&part, cur_pos, zero_ang, 0);
+        ow_col_part_collide_world(&scene, &part, prev_rot, prev_pos, 1, hits);
+        OW_ASSERT_EQ_INT(hits[4].hit, 0);
+    }
+
+    /* 1c. Downward hierarchy_raycast hits opcode-8 floor top face at Z=1000 with normal -4096 */
+    {
+        int32_t p_hi[3] = { 500, 0, 1200 };
+        int32_t p_lo[3] = { 500, 0, 600 };
+        OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&scene, p_hi, p_lo, 0, &ray), 1);
+        OW_ASSERT_EQ_INT(ray.hit, 1);
+        OW_ASSERT_EQ_INT(ray.normal[2], -4096);
+        OW_ASSERT(abs(ray.hit_pos[2] - 1000) <= 2);
+    }
+
+    /* 1d. Live switch toggle via ow_dpc_set_switch_state turns bridge collision OFF then ON */
+    {
+        int32_t p_hi[3] = { 2500, 0, 1200 };
+        int32_t p_lo[3] = { 2500, 0, 600 };
+        OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&scene, p_hi, p_lo, 0, &ray), 1);
+        ow_dpc_set_switch_state(&scene, 0u, 0u);
+        OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&scene, p_hi, p_lo, 0, &ray), 0);
+        ow_dpc_set_switch_state(&scene, 0u, 1u);
+        OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&scene, p_hi, p_lo, 0, &ray), 1);
+    }
+
+    /* 1e. world_point_query (0x4E32A0) detects opcode-13 updraft (0x164C) under sid=6 root */
+    {
+        int32_t inside[3]  = { 4500, 0, 1000 };
+        int32_t outside[3] = { 500, 0, 1000 };
+        ow_col_world_point_query(&scene, inside, &pq);
+        OW_ASSERT_EQ_U32(pq.count, 1u);
+        OW_ASSERT_EQ_INT(pq.tags[0], 0x164C);
+        ow_col_world_point_query(&scene, outside, &pq);
+        OW_ASSERT_EQ_U32(pq.count, 0u);
+    }
+
+    /* 1f. Opcode-5 90-deg Z-rotation + Opcode-12 scale shift (5->3) + Opcode-11 zone */
+    {
+        uint8_t raw2[1024];
+        ow_dpc_scene sc2;
+        const size_t o_roots = 0x020u;
+        const size_t o_r0    = 0x040u; /* op=1 sid=1 -> op=11 zone */
+        const size_t o_zone  = 0x068u; /* op=11 zone -> inside op=12 scale */
+        const size_t o_zvol  = 0x080u; /* zone volume box [-5000..5000]^3 */
+        const size_t o_scl   = 0x0F0u; /* op=12 scale shift=3 -> op=5 rot */
+        const size_t o_rot   = 0x100u; /* op=5 90-deg Z rot + translate (100,0,0) in shift-3 */
+        const size_t o_wall  = 0x150u; /* op=8 wall local [-50..50] x [-50..50] x [0..100] */
+
+        memset(raw2, 0, sizeof(raw2));
+        memcpy(raw2, "DCPM", 4u);
+        wr_le32(raw2 + 0x04u, 0x43u);
+        wr_le32(raw2 + 0x0Cu, k_base);
+        wr_le32(raw2 + 0x10u, 5u);
+        wr_le32(raw2 + 0x14u, k_base + (uint32_t)o_roots);
+
+        wr_le32(raw2 + o_roots + 0u, 1u);
+        wr_le32(raw2 + o_roots + 4u, k_base + (uint32_t)o_r0);
+
+        raw2[o_r0 + 0u] = 1u;
+        wr_le16(raw2 + o_r0 + 2u, 1u);
+        wr_le32s(raw2 + o_r0 + 0x10u, 0x10000);
+        raw2[o_r0 + 0x14u] = 1u;
+        wr_le32(raw2 + o_r0 + 0x18u, k_base + (uint32_t)o_zone);
+
+        /* op=11 zone: 1 volume at +0x10; inside child (+0x0C) = o_scl */
+        raw2[o_zone + 0u] = 11u;
+        raw2[o_zone + 6u] = 1u;
+        wr_le32(raw2 + o_zone + 0x0Cu, k_base + (uint32_t)o_scl);
+        wr_le32(raw2 + o_zone + 0x10u, k_base + (uint32_t)o_zvol);
+
+        /* Zone half-space volume (nplanes at +0, mat0 at +4, d0 at +0x28, mat1 at +0x34, d1 at +0x58) */
+        raw2[o_zvol + 0u] = 6u;
+        wr_le32s(raw2 + o_zvol + 0x04u,  4096); wr_le32s(raw2 + o_zvol + 0x28u, 5000);
+        wr_le32s(raw2 + o_zvol + 0x10u, -4096); wr_le32s(raw2 + o_zvol + 0x2Cu, 5000);
+        wr_le32s(raw2 + o_zvol + 0x20u,  4096); wr_le32s(raw2 + o_zvol + 0x30u, 5000);
+        wr_le32s(raw2 + o_zvol + 0x38u, -4096); wr_le32s(raw2 + o_zvol + 0x58u, 5000);
+        wr_le32s(raw2 + o_zvol + 0x48u,  4096); wr_le32s(raw2 + o_zvol + 0x5Cu, 5000);
+        wr_le32s(raw2 + o_zvol + 0x54u, -4096); wr_le32s(raw2 + o_zvol + 0x60u, 5000);
+
+        /* op=12 scale shift=3 (divides world coords by 4; multiplies depths by 4) */
+        raw2[o_scl + 0u] = 12u;
+        wr_le16(raw2 + o_scl + 4u, 3u);
+        wr_le16(raw2 + o_scl + 6u, 1u);
+        wr_le32(raw2 + o_scl + 8u, k_base + (uint32_t)o_rot);
+
+        /* op=5 rotation: 90 deg about Z (row0=(0,4096,0), row1=(-4096,0,0), row2=(0,0,4096)), tx=(100,0,0) */
+        raw2[o_rot + 0u] = 5u;
+        wr_le32s(raw2 + o_rot + 0x08u,  4096);
+        wr_le32s(raw2 + o_rot + 0x10u, -4096);
+        wr_le32s(raw2 + o_rot + 0x24u,  4096);
+        wr_le32s(raw2 + o_rot + 0x28u,  100); /* world X = 400 */
+        raw2[o_rot + 0x36u] = 1u;
+        wr_le32(raw2 + o_rot + 0x38u, k_base + (uint32_t)o_wall);
+
+        /* Local box [-50..50] x [-50..50] x [0..100] in shift-3 => world Z=[0..400] centered at X=400 */
+        write_op8_aabb(raw2, o_wall, -1, -50, 50, -50, 50, 0, 100);
+
+        OW_ASSERT_EQ_INT(ow_dpc_parse(raw2, sizeof(raw2), NULL, &sc2), 0);
+        {
+            /* World probe at (400, 0, 480) -> feet probe (0,0,-96) at Z=384 -> penetrates Z=400 by 16! */
+            int32_t cur_pos[3]  = { 400, 0, 480 };
+            int32_t prev_pos[3] = { 400, 0, 520 };
+            ow_col_setup_player_part(&part, cur_pos, zero_ang, 0);
+            ow_col_part_collide_world(&sc2, &part, prev_rot, prev_pos, 1, hits);
+            OW_ASSERT_EQ_INT(hits[4].hit, 1);
+            OW_ASSERT_EQ_INT(hits[4].normal[2], -4096);
+            OW_ASSERT_EQ_INT(hits[4].depth, 16);
+
+            /* Raycast downward at (400, 0) hits Z=400 */
+            {
+                int32_t p_hi[3] = { 400, 0, 600 };
+                int32_t p_lo[3] = { 400, 0, 200 };
+                OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&sc2, p_hi, p_lo, 0, &ray), 1);
+                OW_ASSERT_EQ_INT(ray.normal[2], -4096);
+                OW_ASSERT(abs(ray.hit_pos[2] - 400) <= 4);
+            }
+        }
+        ow_dpc_free(&sc2);
+    }
+
+    /* 2. Ramps regression (ANUB05 -44288 bug): group[0x1D]==0 with no matching ramp MUST NOT hit */
+    {
+        ow_ramps_world rw;
+        ow_col_ramp_ground rg;
+        int32_t qpos[3] = { 500, 500, 1000 };
+        int32_t dummy_z = 0;
+        memset(&rw, 0, sizeof(rw));
+        rw.loaded      = 1;
+        rw.group_count = 1u;
+        rw.ramp_count  = 1u;
+        wr_le32s(rw.groups + 0x08u, -12384); /* group.z */
+        wr_le32s(rw.groups + 0x0Cu, 2000);
+        wr_le32s(rw.groups + 0x10u, 2000);
+        rw.groups[0x1Du] = 0u; /* hollow group, no solid base floor */
+        /* Ramp 0 far away at (9000, 9000) so it does not match (500, 500) */
+        wr_le16(rw.ramps + 2u, 100u);
+        wr_le16(rw.ramps + 4u, 100u);
+        wr_le16(rw.ramps + 8u, 4096u);
+        wr_le32s(rw.ramps + 0x20u, 9000);
+        wr_le32s(rw.ramps + 0x24u, 9000);
+
+        OW_ASSERT_EQ_INT(ow_col_ramps_ground_at(&rw, qpos, qpos, &rg), 0);
+        OW_ASSERT_EQ_INT(rg.found, 0);
+        OW_ASSERT_EQ_INT(ow_ramps_ground_at(&rw, 500, 500, 1000, &dummy_z), 0);
+    }
+
+    /* 3. mission_start == 2 ("Glider Wing", 0x482FA4/0x42EB52/0x42EDAC) deploys glider at spawn
+     *    and recovers from idle stall via nose-down pitch instead of falling straight down */
+    {
+        ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
+        ow_sim *sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+        int f;
+        OW_ASSERT(mis != NULL && sim != NULL);
+        init_empty_mission(mis);
+        mis->mission_start        = 2;
+        mis->suit                 = 1; /* Scout (has glider) */
+        mis->units[0].world_pos[2] = 50000;
+        ow_sim_init(sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "glider_start_test", mis, NULL, NULL, 42u), 0);
+        OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+        OW_ASSERT(fabsf(sim->player.combat.glider_speed - 752.0f) < 1.0f);
+        for (f = 0; f < 300; f++) {
+            ow_sim_step(sim, 33u);
+        }
+        OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+        OW_ASSERT_EQ_INT(sim->player.combat.glider_stalled, 0);
+        OW_ASSERT(sim->player.pitch_deg < -10.0f);
+        OW_ASSERT(sim->player.vel[2] > -1500.0f);
+        OW_ASSERT(sim->player.pos[1] > 10000);
+        ow_sim_destroy(sim);
+        free(mis);
+        free(sim);
+    }
+
+    /* 4. Render-hidden (flags & 2) sid==6 op=13 volume: ow_dpc_parse skips flags & 2
+     *    for rendering (scene.volume_count == 0, scene.volume_root_count == 1), yet BOTH
+     *    ow_ai_step (hazard check) AND ow_sim trigger kind=1 param=5 MUST still detect it. */
+    {
+        uint8_t raw_hid[1024];
+        ow_dpc_scene sc_hid;
+        ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
+        ow_sim *sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+        size_t o_roots = 0x20u;
+        size_t o_r_ter = 0x40u;
+        size_t o_floor = 0x80u;
+        size_t o_r_vol = 0x180u;
+        size_t o_lava  = 0x1C0u;
+        int32_t hp_before;
+
+        OW_ASSERT(mis != NULL && sim != NULL);
+        memset(raw_hid, 0, sizeof(raw_hid));
+        memcpy(raw_hid, "DCPM", 4u);
+        wr_le32(raw_hid + 0x04u, 0x43u);
+        wr_le32(raw_hid + 0x0Cu, k_base);
+        wr_le32(raw_hid + 0x10u, 5u);
+        wr_le32(raw_hid + 0x14u, k_base + (uint32_t)o_roots);
+
+        wr_le32(raw_hid + o_roots + 0u, 2u);
+        wr_le32(raw_hid + o_roots + 4u, k_base + (uint32_t)o_r_ter);
+        wr_le32(raw_hid + o_roots + 8u, k_base + (uint32_t)o_r_vol);
+
+        /* Terrain root (sid=1) with solid floor slab [-1000..1000]^2, Z=[0..1000] */
+        raw_hid[o_r_ter + 0u] = 1u;
+        wr_le16(raw_hid + o_r_ter + 2u, 1u);
+        wr_le32s(raw_hid + o_r_ter + 0x10u, 0x10000);
+        raw_hid[o_r_ter + 0x14u] = 1u;
+        wr_le32(raw_hid + o_r_ter + 0x18u, k_base + (uint32_t)o_floor);
+        write_op8_aabb(raw_hid, o_floor, -1, -1000, 1000, -1000, 1000, 0, 1000);
+
+        /* Render-hidden (flags & 2) volume root (sid=6) -> op=13 LAVA (0x1647, inst=3) */
+        raw_hid[o_r_vol + 0u] = 1u;
+        wr_le16(raw_hid + o_r_vol + 2u, 6u);
+        wr_le32s(raw_hid + o_r_vol + 0x10u, 0x10000);
+        raw_hid[o_r_vol + 0x14u] = 1u;
+        raw_hid[o_r_vol + 0x15u] = 2u; /* bit 1: render-hidden */
+        wr_le32(raw_hid + o_r_vol + 0x18u, k_base + (uint32_t)o_lava);
+
+        write_op8_aabb(raw_hid, o_lava, 0, -500, 500, -500, 500, 800, 1600);
+        raw_hid[o_lava + 0u] = 13u;
+        wr_le16(raw_hid + o_lava + 2u, OW_VOL_LAVA);
+        raw_hid[o_lava + 4u] = 6u;
+        raw_hid[o_lava + 5u] = 3u;
+
+        OW_ASSERT_EQ_INT(ow_dpc_parse(raw_hid, sizeof(raw_hid), NULL, &sc_hid), 0);
+        OW_ASSERT_EQ_U32(sc_hid.volume_count, 0u);
+        OW_ASSERT_EQ_U32(sc_hid.volume_root_count, 1u);
+
+        init_empty_mission(mis);
+        mis->units[0].world_pos[0] = 0;
+        mis->units[0].world_pos[1] = 0;
+        mis->units[0].world_pos[2] = 1000; /* +96 clearance -> 1096, inside lava [800..1600] */
+        /* Trigger 0: Unit 0 touches volume (kind=1, param1=5, sid=OW_VOL_LAVA, inst=3) -> set flag 0 */
+        mis->flag_count    = 1u;
+        mis->trigger_count = 1u;
+        mis->triggers[0].kind      = 1u;
+        mis->triggers[0].params[0] = 0;
+        mis->triggers[0].params[1] = 5;
+        mis->triggers[0].params[2] = (int32_t)OW_VOL_LAVA;
+        mis->triggers[0].params[3] = 3;
+        mis->action_count = 1u;
+        mis->actions[0].trigger_index = 0;
+        mis->actions[0].kind          = 3u; /* Flag */
+        mis->actions[0].params[0]     = 0;
+        mis->actions[0].params[1]     = 3;  /* Set flag */
+
+        ow_sim_init(sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "hidden_vol_test", mis, &sc_hid, NULL, 42u), 0);
+        hp_before = sim->player.hp;
+        ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(sim->player.combat.in_hazard_volume, (int)OW_VOL_LAVA);
+        OW_ASSERT(sim->player.hp < hp_before);
+        OW_ASSERT_EQ_INT(sim->trigger_fired[0], 1);
+        OW_ASSERT_EQ_INT(sim->flags[0], 1);
+
+        ow_sim_destroy(sim);
+        free(mis);
+        free(sim);
+    }
+
+    /* 5. Stable door_touch identity via node_offsets across overlapping & adjacent door volumes,
+     *    plus Effect 1 destroying switches and live-syncing raw DPC op=9 state bytes. */
+    {
+        uint8_t raw_door[1536];
+        ow_dpc_scene sc_door;
+        ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
+        ow_sim *sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+        size_t o_roots  = 0x20u;
+        size_t o_r_ter  = 0x40u;
+        size_t o_sw1    = 0x80u;
+        size_t o_sw2    = 0xB0u;
+        size_t o_sw_off = 0xE0u;
+        size_t o_sw_on  = 0x100u;
+        size_t o_r_vol  = 0x140u;
+        size_t o_fog    = 0x180u;
+        size_t o_door1  = 0x240u;
+        size_t o_door2  = 0x300u;
+        uint32_t sw1_idx = 0u, sw2_idx = 1u;
+
+        OW_ASSERT(mis != NULL && sim != NULL);
+        memset(raw_door, 0, sizeof(raw_door));
+        memcpy(raw_door, "DCPM", 4u);
+        wr_le32(raw_door + 0x04u, 0x43u);
+        wr_le32(raw_door + 0x0Cu, k_base);
+        wr_le32(raw_door + 0x10u, 5u);
+        wr_le32(raw_door + 0x14u, k_base + (uint32_t)o_roots);
+
+        wr_le32(raw_door + o_roots + 0u, 2u);
+        wr_le32(raw_door + o_roots + 4u, k_base + (uint32_t)o_r_ter);
+        wr_le32(raw_door + o_roots + 8u, k_base + (uint32_t)o_r_vol);
+
+        /* Terrain root (sid=1) holding two op=9 switches: DOOR_A inst=1 and inst=2 */
+        raw_door[o_r_ter + 0u] = 1u;
+        wr_le16(raw_door + o_r_ter + 2u, 1u);
+        wr_le32s(raw_door + o_r_ter + 0x10u, 0x10000);
+        raw_door[o_r_ter + 0x14u] = 2u;
+        wr_le32(raw_door + o_r_ter + 0x18u, k_base + (uint32_t)o_sw1);
+        wr_le32(raw_door + o_r_ter + 0x1Cu, k_base + (uint32_t)o_sw2);
+
+        raw_door[o_sw1 + 0u] = 9u;
+        wr_le16(raw_door + o_sw1 + 2u, OW_SW_DOOR_A);
+        wr_le16(raw_door + o_sw1 + 4u, 1u);
+        raw_door[o_sw1 + 6u] = 2u;
+        raw_door[o_sw1 + 7u] = 0u;
+        wr_le32(raw_door + o_sw1 + 0x10u, k_base + (uint32_t)o_sw_off);
+        wr_le32(raw_door + o_sw1 + 0x14u, k_base + (uint32_t)o_sw_on);
+
+        raw_door[o_sw2 + 0u] = 9u;
+        wr_le16(raw_door + o_sw2 + 2u, OW_SW_DOOR_A);
+        wr_le16(raw_door + o_sw2 + 4u, 2u);
+        raw_door[o_sw2 + 6u] = 2u;
+        raw_door[o_sw2 + 7u] = 0u;
+        wr_le32(raw_door + o_sw2 + 0x10u, k_base + (uint32_t)o_sw_off);
+        wr_le32(raw_door + o_sw2 + 0x14u, k_base + (uint32_t)o_sw_on);
+
+        raw_door[o_sw_off + 0u] = 1u;
+        raw_door[o_sw_off + 0x15u] = 1u;
+        raw_door[o_sw_on + 0u] = 1u;
+        raw_door[o_sw_on + 0x15u] = 1u;
+
+        /* Volume root (sid=6): LIFO pops last-pushed first -> Fog checked BEFORE Door1 */
+        raw_door[o_r_vol + 0u] = 1u;
+        wr_le16(raw_door + o_r_vol + 2u, 6u);
+        wr_le32s(raw_door + o_r_vol + 0x10u, 0x10000);
+        raw_door[o_r_vol + 0x14u] = 3u;
+        wr_le32(raw_door + o_r_vol + 0x18u, k_base + (uint32_t)o_door2);
+        wr_le32(raw_door + o_r_vol + 0x1Cu, k_base + (uint32_t)o_door1);
+        wr_le32(raw_door + o_r_vol + 0x20u, k_base + (uint32_t)o_fog);
+
+        write_op8_aabb(raw_door, o_fog,   0,    0,  100, -100, 100, -100, 200);
+        raw_door[o_fog + 0u] = 13u;
+        wr_le16(raw_door + o_fog + 2u, OW_VOL_FOG);
+        raw_door[o_fog + 4u] = 6u;
+
+        write_op8_aabb(raw_door, o_door1, 0, -200,  100, -100, 100, -100, 200);
+        raw_door[o_door1 + 0u] = 13u;
+        wr_le16(raw_door + o_door1 + 2u, OW_SW_DOOR_A);
+        raw_door[o_door1 + 4u] = 6u;
+        raw_door[o_door1 + 5u] = 1u;
+
+        write_op8_aabb(raw_door, o_door2, 0,  101,  300, -100, 100, -100, 200);
+        raw_door[o_door2 + 0u] = 13u;
+        wr_le16(raw_door + o_door2 + 2u, OW_SW_DOOR_A);
+        raw_door[o_door2 + 4u] = 6u;
+        raw_door[o_door2 + 5u] = 2u;
+
+        OW_ASSERT_EQ_INT(ow_dpc_parse(raw_door, sizeof(raw_door), NULL, &sc_door), 0);
+        OW_ASSERT_EQ_U32(sc_door.switch_count, 2u);
+
+        init_empty_mission(mis);
+        ow_sim_init(sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "door_touch_test", mis, &sc_door, NULL, 42u), 0);
+        if (sim->dpc.switches[0].instance == 2u) {
+            sw1_idx = 1u;
+            sw2_idx = 0u;
+        }
+
+        /* Tick 1: inside Door 1 only (vi=0 -> Door 1): toggles sw1 0 -> 1 */
+        sim->player.pos[0] = -150; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
+        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
+
+        /* Tick 2: still inside Door 1 AND now also inside Fog (vi=0 Fog, vi=1 Door 1):
+         * sw1 MUST stay 1 (must not re-toggle because dynamic ordinal vi shifted!) */
+        sim->player.pos[0] = 50; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
+        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
+
+        /* Tick 3: step directly into adjacent Door 2 with zero gap ticks (vi=0 Door 2):
+         * sw2 MUST toggle 0 -> 1 while sw1 stays 1! */
+        sim->player.pos[0] = 150; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
+        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 1u);
+
+        /* Effect 1 ("destroy all switches"): resets both switches to state 1 in raw DPC */
+        ow_dpc_set_switch_state(&sim->dpc, sw1_idx, 0u);
+        ow_dpc_set_switch_state(&sim->dpc, sw2_idx, 0u);
+        sim->mission.trigger_count = 1u;
+        sim->mission.triggers[0].kind      = 5u; /* Time == 0 */
+        sim->mission.triggers[0].params[0] = 0;
+        sim->mission.action_count = 1u;
+        sim->mission.actions[0].trigger_index = 0;
+        sim->mission.actions[0].kind          = 0u; /* Multi-Media Effect 1 */
+        sim->mission.actions[0].params[0]     = 1;
+        sim->mission.actions[0].params[1]     = 2;
+        ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 1);
+        OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 1);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw1_idx].node_offset + 7u], 1u);
+        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw2_idx].node_offset + 7u], 1u);
+
+        ow_sim_destroy(sim);
+        free(mis);
+        free(sim);
+    }
+
+    ow_dpc_free(&scene);
+}
+
+/* ---------------------------------------------------------------------------
  * Test 7: Real GOG Campaign, Briefings & ALL 40 MISSIONS Verification Suite
  * --------------------------------------------------------------------------- */
 
 typedef struct mission_audit_stats {
     uint32_t missions_ok;
+    uint32_t idle_900_ok;
     uint32_t total_units_moved;
     uint32_t total_lod9_active;
     uint32_t total_targets_acquired;
     uint32_t total_raycast_hits;
 } mission_audit_stats;
 
+static int str_eq_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
 static void verify_one_real_mission(ow_game *game, const char *name,
                                     const char *extra_path, uint32_t seed,
+                                    int check_idle_900,
                                     mission_audit_stats *stats)
 {
     const ow_sim *sim;
@@ -1262,6 +1821,72 @@ static void verify_one_real_mission(ow_game *game, const char *name,
     }
     ow_sim_compute_state_hash(sim, hash2);
     OW_ASSERT_STREQ(hash1, hash2);
+
+    /* Issue #9 regression guard: step ALL 38 retail GOG missions for 900 idle frames
+     * (seed=42, dt_ms=33) and verify the player never falls out of the level. */
+    if (check_idle_900) {
+        int32_t z_bot = sim->mission.bounds[5].value * 32;
+        int32_t z_top = sim->mission.bounds[4].value * 32;
+
+        ow_sim_reset(ow_game_sim(game), 42u);
+        for (f = 0; f < 900; f++) {
+            OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+        }
+
+        OW_ASSERT(isfinite(sim->player.vel[2]));
+        /* Must stay inside .MIS Z bounds (when bounded) */
+        if (z_top > z_bot) {
+            OW_ASSERT(sim->player.pos[2] >= z_bot - 256);
+            OW_ASSERT(sim->player.pos[2] <= z_top + 512);
+        }
+        /* Must stay inside DPC geometry Z bounds (with margin for glider/feet clearance) */
+        if (sim->has_dpc && sim->dpc.has_bounds) {
+            OW_ASSERT((float)sim->player.pos[2] >= sim->dpc.bounds_min[2] - 1024.0f);
+            OW_ASSERT((float)sim->player.pos[2] <= sim->dpc.bounds_max[2] + 4096.0f);
+        }
+        /* Never in terminal free fall */
+        OW_ASSERT(sim->player.vel[2] > -1500.0f);
+
+        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03")) {
+            /* Verified mission_start == 2 ("Glider Wing": 0x482FA4 / 0x42EB52 / 0x42EDAC):
+             * high-altitude glider drop still gliding smoothly inside canyon at frame 900. */
+            OW_ASSERT_EQ_INT(sim->mission.mission_start, 2);
+            OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+            OW_ASSERT(sim->player.hp > 0);
+            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
+        } else if (str_eq_ci(name, "Jug01")) {
+            /* Grounded on op8 floor (-10937); LabGroup1 trips Lab1TouchesAlarm -> END act[30] */
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT(sim->player.hp > 0);
+            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
+        } else if (str_eq_ci(name, "Dead04")) {
+            /* Grounded on Level-1 op8 floor (~188441); killed by nearby L1BaddieA enemy fire */
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT(sim->player.pos[2] >= 188000 && sim->player.pos[2] <= 189000);
+        } else if (str_eq_ci(name, "rag02")) {
+            /* Grounded on op8 floor (~37411); killed by nearby Assassin1/Defender4 enemy fire */
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT(sim->player.pos[2] >= 37300 && sim->player.pos[2] <= 37500);
+        } else {
+            /* All other 33 retail missions (including ANUB05, Dead01, Dead02, JUG02, jug03,
+             * OASIS2, oasis6, oasis7, RAG04, rag05, Rag06, and all 11 MP maps) must be
+             * grounded, alive, and running at frame 900! */
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT(sim->player.hp > 0);
+            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
+        }
+
+        /* Explicit regression checks for Issue #9 key missions */
+        if (str_eq_ci(name, "ANUB05")) {
+            OW_ASSERT(sim->player.pos[2] > -8000 && sim->player.pos[2] < -7000);
+        } else if (str_eq_ci(name, "RAG04") || str_eq_ci(name, "Rag06")) {
+            OW_ASSERT(sim->player.pos[2] > 62000 && sim->player.pos[2] < 63500);
+        } else if (str_eq_ci(name, "Dead02")) {
+            OW_ASSERT(sim->player.pos[2] > 2000 && sim->player.pos[2] < 2300);
+        }
+
+        stats->idle_900_ok++;
+    }
 
     stats->missions_ok++;
     stats->total_units_moved      += moved;
@@ -1336,21 +1961,22 @@ static void test_real_gog_campaign_and_all_40_missions(void)
 
     /* 26 Campaign SP missions */
     for (i = 0u; i < cmp.count; i++) {
-        verify_one_real_mission(game, cmp.records[i].mission_name, NULL, 100u + i, &stats);
+        verify_one_real_mission(game, cmp.records[i].mission_name, NULL, 100u + i, 1, &stats);
         if (ow_test_failures > 0) { ow_game_destroy(game); return; }
     }
 
     /* 1 Instant Action SP mission (ia01) -> 27 SP total */
-    verify_one_real_mission(game, "ia01", NULL, 200u, &stats);
+    verify_one_real_mission(game, "ia01", NULL, 200u, 1, &stats);
     if (ow_test_failures > 0) { ow_game_destroy(game); return; }
 
     /* 11 Retail MP missions from outwars.mml -> 38 GOG total */
     OW_ASSERT(ow_game_mml(game) != NULL);
     OW_ASSERT_EQ_U32(ow_game_mml(game)->count, 11u);
     for (i = 0u; i < ow_game_mml(game)->count; i++) {
-        verify_one_real_mission(game, ow_game_mml(game)->names[i], NULL, 300u + i, &stats);
+        verify_one_real_mission(game, ow_game_mml(game)->names[i], NULL, 300u + i, 1, &stats);
         if (ow_test_failures > 0) { ow_game_destroy(game); return; }
     }
+    OW_ASSERT_EQ_U32(stats.idle_900_ok, 38u);
 
     /* 2 Community Fan missions (abyss.mis, anub1-sml.mis) -> 40/40 total! */
     {
@@ -1380,9 +2006,9 @@ static void test_real_gog_campaign_and_all_40_missions(void)
                 snprintf(p_anub1, sizeof(p_anub1), "%s/anub1-sml.mis", resolved_fan);
             }
 
-            verify_one_real_mission(game, "abyss", p_abyss, 99u, &stats);
+            verify_one_real_mission(game, "abyss", p_abyss, 99u, 0, &stats);
             if (ow_test_failures > 0) { ow_game_destroy(game); return; }
-            verify_one_real_mission(game, "anub1-sml", p_anub1, 99u, &stats);
+            verify_one_real_mission(game, "anub1-sml", p_anub1, 99u, 0, &stats);
             if (ow_test_failures > 0) { ow_game_destroy(game); return; }
             OW_ASSERT_EQ_U32(stats.missions_ok, 40u);
         } else {
@@ -1396,9 +2022,10 @@ static void test_real_gog_campaign_and_all_40_missions(void)
     OW_ASSERT(stats.total_targets_acquired > 10u);
     OW_ASSERT(stats.total_raycast_hits > 20u);
 
-    printf("  ALL %u/40 REAL MISSIONS VERIFIED (60f deterministic hash replay): "
+    printf("  ALL %u/40 REAL MISSIONS VERIFIED (60f replay + %u/38 900f idle sweep): "
            "units_moved=%u lod9_squads=%u targets_acquired=%u raycast_hits=%u\n",
            (unsigned)stats.missions_ok,
+           (unsigned)stats.idle_900_ok,
            (unsigned)stats.total_units_moved,
            (unsigned)stats.total_lod9_active,
            (unsigned)stats.total_targets_acquired,
@@ -1415,6 +2042,7 @@ int main(void)
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
+    OW_RUN_TEST(test_hierarchy_collide_unit);
     OW_RUN_TEST(test_real_gog_campaign_and_all_40_missions);
     OW_TEST_FINISH("phase4_ai_campaign");
 }

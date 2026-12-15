@@ -16,6 +16,7 @@
  */
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
 
 #include <math.h>
@@ -45,13 +46,16 @@ typedef struct ow_ai_unit_rt {
     uint32_t shots_fired;
 } ow_ai_unit_rt;
 
+#define OW_AI_MAX_DOOR_TOUCHES 16u
+
 typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
     uint32_t              destructible_count;
     ow_destructible_state destructibles[OW_AI_MAX_DESTRUCTIBLES];
     uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
     uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
-    uint64_t              door_touch_mask[OW_SIM_MAX_PLAYERS];
+    uint32_t              door_touch_ids[OW_SIM_MAX_PLAYERS][OW_AI_MAX_DOOR_TOUCHES];
+    uint32_t              door_touch_count[OW_SIM_MAX_PLAYERS];
     int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
     uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
 } ow_ai_ctx;
@@ -645,7 +649,8 @@ static void ai_toggle_door_switch(ow_sim *sim, uint16_t special_id, uint16_t ins
         ow_dpc_switch *sw = &sim->dpc.switches[si];
         if (sw->destroyed || sw->child_count <= 1u) continue;
         if (sw->special_id == special_id && (instance == 0u || sw->instance == instance)) {
-            sw->state = (uint8_t)((sw->state + 1u) % sw->child_count);
+            ow_dpc_set_switch_state(&sim->dpc, si,
+                                    (uint8_t)((sw->state + 1u) % sw->child_count));
             toggled = 1;
         }
     }
@@ -678,7 +683,8 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
     uint32_t vi;
     int active_vol = 0;
     int in_water_or_acid = 0;
-    uint64_t cur_door_mask = 0u;
+    uint32_t cur_door_ids[OW_AI_MAX_DOOR_TOUCHES];
+    uint32_t cur_door_count = 0u;
 
     if (sim == NULL || !sim->loaded || !sim->has_dpc) {
         return 0;
@@ -716,146 +722,207 @@ int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
     if (dt_ticks < 1) dt_ticks = 1;
     dt_s = (float)dt_ms * 0.001f;
 
-    for (vi = 0u; vi < sim->dpc.volume_count && vi < OW_DPC_MAX_VOLUMES; vi++) {
-        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-        uint16_t sid = vol->special_id;
+    {
+        ow_col_point_query_result pq;
+        uint32_t hit_count = 0u;
+        uint16_t hit_sids[OW_DPC_MAX_VOLUMES];
+        uint16_t hit_insts[OW_DPC_MAX_VOLUMES];
+        uint32_t hit_ids[OW_DPC_MAX_VOLUMES];
 
-        if (!ow_dpc_volume_contains(vol, pos)) {
-            continue;
-        }
-
-        if (active_vol == 0) {
-            active_vol = (int)sid;
-        }
-
-        switch (sid) {
-        case OW_VOL_WATER: /* 0x1644 */
-            in_water_or_acid = 1;
-            ctx->in_water_ticks[player_slot]++;
-            vel[0] *= 0.88f;
-            vel[1] *= 0.88f;
-            vel[2] *= 0.85f;
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_ACID: /* 0x1648 */
-            in_water_or_acid = 1;
-            ctx->in_water_ticks[player_slot]++;
-            vel[0] *= 0.88f;
-            vel[1] *= 0.88f;
-            vel[2] *= 0.85f;
-            /* Retail mission.c:22249: rand15() < 0x800 (1/16 per tick) deals 1 dmg */
-            if ((ow_sim_next_rand(sim) & 0x7FFFu) < 0x800u) {
-                ai_apply_damage_to_player(sim, player_slot, 1, 1, 0.0f, 0.0f, 1.0f);
+        if (sim->dpc.raw_data != NULL) {
+            ow_col_world_point_query(&sim->dpc, pos, &pq);
+            for (vi = 0u; vi < pq.count && hit_count < OW_DPC_MAX_VOLUMES; vi++) {
+                hit_sids[hit_count]  = (uint16_t)pq.tags[vi];
+                hit_insts[hit_count] = (uint16_t)pq.subs[vi];
+                hit_ids[hit_count]   = pq.node_offsets[vi];
+                hit_count++;
             }
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_FOG: /* 0x1645 */
-            ctx->saved_fog_state[player_slot] = 1;
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_LAVA: /* 0x1647 */ {
-            int32_t raw_d = (dt_ticks / 2) + 1;
-            int32_t min_d = (dt_ticks / 4) + 1;
-            ai_apply_damage_to_player(sim, player_slot, raw_d, min_d, 0.0f, 0.0f, 1.0f);
-            active_vol = (int)sid;
-            break;
-        }
-
-        case OW_VOL_CURRENT_0: /* 0x1649 */
-            vel[2] -= (float)(0x10 * dt_ticks);
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_CURRENT_1: /* 0x164A */
-            vel[2] -= (float)(0x20 * dt_ticks);
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_CURRENT_2: /* 0x164B */
-            vel[2] -= (float)(0x30 * dt_ticks);
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_UPDRAFT: /* 0x164C */
-            if (combat->glider_active || vel[2] < 400.0f) {
-                vel[2] += 240.0f * dt_s;
-                if (vel[2] > 640.0f) vel[2] = 640.0f;
-            }
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_AREA_TRIG_0: /* 0x164E one-shot */
-            if (!ctx->area_trig0_fired[player_slot]) {
-                int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
-                             ? sim->player.unit_index : 0;
-                ctx->area_trig0_fired[player_slot] = 1u;
-                ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)vol->instance);
-            }
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_AREA_TRIG_1: /* 0x164F one-shot */
-            if (!ctx->area_trig1_fired[player_slot]) {
-                int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
-                             ? sim->player.unit_index : 0;
-                ctx->area_trig1_fired[player_slot] = 1u;
-                ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)vol->instance);
-            }
-            active_vol = (int)sid;
-            break;
-
-        case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg (instant mission failure in SP, matches ow_combat bounds kill) */
-            ai_apply_damage_to_player(sim, player_slot, 500, 500, 0.0f, 0.0f, 1.0f);
-            if (player_slot == sim->local_player_slot && sim->player.hp <= 0 &&
-                !sim->mission.multiplayer && sim->mission_result == OW_MISSION_RUNNING) {
-                sim->mission_result = OW_MISSION_FAILED;
-            }
-            active_vol = (int)sid;
-            break;
-
-        case OW_SW_DOOR_A: /* 0x1B63 */
-        case OW_SW_DOOR_B: /* 0x1B68 */
-        case OW_SW_DOOR_D: /* 0x1B6B */ {
-            uint64_t bit = UINT64_C(1) << vi;
-            cur_door_mask |= bit;
-            if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
-                ai_toggle_door_switch(sim, sid, vol->instance, pos);
-            }
-            active_vol = (int)sid;
-            break;
-        }
-
-        case OW_SW_DOOR_C: /* 0x1B69: interactive switch/door */ {
-            uint64_t bit = UINT64_C(1) << vi;
-            if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u) {
-                cur_door_mask |= bit;
-                if ((ctx->door_touch_mask[player_slot] & bit) == 0u) {
-                    ai_toggle_door_switch(sim, sid, vol->instance, pos);
+        } else {
+            for (vi = 0u; vi < sim->dpc.volume_count && vi < OW_DPC_MAX_VOLUMES; vi++) {
+                const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+                if (ow_dpc_volume_contains(vol, pos)) {
+                    hit_sids[hit_count]  = vol->special_id;
+                    hit_insts[hit_count] = vol->instance;
+                    hit_ids[hit_count]   = vi + 1u;
+                    hit_count++;
                 }
             }
-            active_vol = (int)sid;
-            break;
         }
 
-        case OW_VOL_CTF_BASE_0:
-        case OW_VOL_CTF_BASE_1:
-        case OW_VOL_RUGBY_GOAL_0:
-        case OW_VOL_RUGBY_GOAL_1:
-            active_vol = (int)sid;
-            break;
+        for (vi = 0u; vi < hit_count; vi++) {
+            uint16_t sid  = hit_sids[vi];
+            uint16_t inst = hit_insts[vi];
+            uint32_t vol_id = hit_ids[vi];
 
-        default:
-            break;
+            if (active_vol == 0) {
+                active_vol = (int)sid;
+            }
+
+            switch (sid) {
+            case OW_VOL_WATER: /* 0x1644 */
+                in_water_or_acid = 1;
+                ctx->in_water_ticks[player_slot]++;
+                vel[0] *= 0.88f;
+                vel[1] *= 0.88f;
+                vel[2] *= 0.85f;
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_ACID: /* 0x1648 */
+                in_water_or_acid = 1;
+                ctx->in_water_ticks[player_slot]++;
+                vel[0] *= 0.88f;
+                vel[1] *= 0.88f;
+                vel[2] *= 0.85f;
+                /* Retail mission.c:22249: rand15() < 0x800 (1/16 per tick) deals 1 dmg */
+                if ((ow_sim_next_rand(sim) & 0x7FFFu) < 0x800u) {
+                    ai_apply_damage_to_player(sim, player_slot, 1, 1, 0.0f, 0.0f, 1.0f);
+                }
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_FOG: /* 0x1645 */
+                ctx->saved_fog_state[player_slot] = 1;
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_LAVA: /* 0x1647 */ {
+                int32_t raw_d = (dt_ticks / 2) + 1;
+                int32_t min_d = (dt_ticks / 4) + 1;
+                ai_apply_damage_to_player(sim, player_slot, raw_d, min_d, 0.0f, 0.0f, 1.0f);
+                active_vol = (int)sid;
+                break;
+            }
+
+            case OW_VOL_CURRENT_0: /* 0x1649 */
+                vel[2] -= (float)(0x10 * dt_ticks);
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_CURRENT_1: /* 0x164A */
+                vel[2] -= (float)(0x20 * dt_ticks);
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_CURRENT_2: /* 0x164B */
+                vel[2] -= (float)(0x30 * dt_ticks);
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_UPDRAFT: /* 0x164C */
+                if (combat->glider_active || vel[2] < 400.0f) {
+                    vel[2] += 240.0f * dt_s;
+                    if (vel[2] > 640.0f) vel[2] = 640.0f;
+                }
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_AREA_TRIG_0: /* 0x164E one-shot */
+                if (!ctx->area_trig0_fired[player_slot]) {
+                    int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
+                                 ? sim->player.unit_index : 0;
+                    ctx->area_trig0_fired[player_slot] = 1u;
+                    ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)inst);
+                }
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_AREA_TRIG_1: /* 0x164F one-shot */
+                if (!ctx->area_trig1_fired[player_slot]) {
+                    int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
+                                 ? sim->player.unit_index : 0;
+                    ctx->area_trig1_fired[player_slot] = 1u;
+                    ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)inst);
+                }
+                active_vol = (int)sid;
+                break;
+
+            case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg (instant mission failure in SP, matches ow_combat bounds kill) */
+                ai_apply_damage_to_player(sim, player_slot, 500, 500, 0.0f, 0.0f, 1.0f);
+                if (player_slot == sim->local_player_slot && sim->player.hp <= 0 &&
+                    !sim->mission.multiplayer && sim->mission_result == OW_MISSION_RUNNING) {
+                    sim->mission_result = OW_MISSION_FAILED;
+                }
+                active_vol = (int)sid;
+                break;
+
+            case OW_SW_DOOR_A: /* 0x1B63 */
+            case OW_SW_DOOR_B: /* 0x1B68 */
+            case OW_SW_DOOR_D: /* 0x1B6B */ {
+                uint32_t di;
+                int was_touching = 0;
+                int already_cur = 0;
+                for (di = 0u; di < ctx->door_touch_count[player_slot] && di < OW_AI_MAX_DOOR_TOUCHES; di++) {
+                    if (ctx->door_touch_ids[player_slot][di] == vol_id) {
+                        was_touching = 1;
+                        break;
+                    }
+                }
+                for (di = 0u; di < cur_door_count; di++) {
+                    if (cur_door_ids[di] == vol_id) {
+                        already_cur = 1;
+                        break;
+                    }
+                }
+                if (!already_cur && cur_door_count < OW_AI_MAX_DOOR_TOUCHES) {
+                    cur_door_ids[cur_door_count++] = vol_id;
+                }
+                if (!was_touching && !already_cur) {
+                    ai_toggle_door_switch(sim, sid, inst, pos);
+                }
+                active_vol = (int)sid;
+                break;
+            }
+
+            case OW_SW_DOOR_C: /* 0x1B69: interactive switch/door */ {
+                if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u) {
+                    uint32_t di;
+                    int was_touching = 0;
+                    int already_cur = 0;
+                    for (di = 0u; di < ctx->door_touch_count[player_slot] && di < OW_AI_MAX_DOOR_TOUCHES; di++) {
+                        if (ctx->door_touch_ids[player_slot][di] == vol_id) {
+                            was_touching = 1;
+                            break;
+                        }
+                    }
+                    for (di = 0u; di < cur_door_count; di++) {
+                        if (cur_door_ids[di] == vol_id) {
+                            already_cur = 1;
+                            break;
+                        }
+                    }
+                    if (!already_cur && cur_door_count < OW_AI_MAX_DOOR_TOUCHES) {
+                        cur_door_ids[cur_door_count++] = vol_id;
+                    }
+                    if (!was_touching && !already_cur) {
+                        ai_toggle_door_switch(sim, sid, inst, pos);
+                    }
+                }
+                active_vol = (int)sid;
+                break;
+            }
+
+            case OW_VOL_CTF_BASE_0:
+            case OW_VOL_CTF_BASE_1:
+            case OW_VOL_RUGBY_GOAL_0:
+            case OW_VOL_RUGBY_GOAL_1:
+                active_vol = (int)sid;
+                break;
+
+            default:
+                break;
+            }
         }
     }
 
     if (!in_water_or_acid) {
         ctx->in_water_ticks[player_slot] = 0u;
     }
-    ctx->door_touch_mask[player_slot] = cur_door_mask;
+    ctx->door_touch_count[player_slot] = cur_door_count;
+    if (cur_door_count > 0u) {
+        memcpy(ctx->door_touch_ids[player_slot], cur_door_ids,
+               (size_t)cur_door_count * sizeof(uint32_t));
+    }
     combat->in_hazard_volume = active_vol;
 
     if (player_slot == sim->local_player_slot) {
@@ -1201,7 +1268,16 @@ static void ai_snap_unit_terrain(const ow_sim *sim, ow_sim_unit *u, int is_flyin
     int16_t surf_n[3] = { 0, 0, 4096 };
     int have_ground = 0;
 
-    if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
+    if (sim->has_dpc && sim->dpc.raw_data != NULL) {
+        int32_t p_hi[3] = { u->pos[0], u->pos[1], u->pos[2] + 0xA0 };
+        int32_t p_lo[3] = { u->pos[0], u->pos[1], u->pos[2] - 0x280 };
+        ow_col_ray_result ray;
+        if (ow_col_hierarchy_raycast(&sim->dpc, p_hi, p_lo, 0, &ray) &&
+            ray.normal[2] < OW_COL_WALKABLE_NZ) {
+            surf_z = ray.hit_pos[2];
+            have_ground = 1;
+        }
+    } else if (sim->has_dpc && sim->dpc.heightfield_count > 0u) {
         have_ground = ow_dpc_query_heightfield_surface_z(&sim->dpc, u->pos[0], u->pos[1],
                                                          u->pos[2], &surf_z, surf_n);
     }
@@ -1972,7 +2048,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     }
 
     /* 2. Evaluate DPC special volumes (hazards, currents, updrafts, switches, triggers) */
-    if (sim->has_dpc && sim->dpc.volume_count > 0u) {
+    if (sim->has_dpc && (sim->dpc.volume_count > 0u || sim->dpc.volume_root_count > 0u)) {
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
             if ((int32_t)i == sim->local_player_slot) {
                 if (sim->player.hp > 0) {
