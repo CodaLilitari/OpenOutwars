@@ -21,6 +21,25 @@
 #include "ow_test.h"
 #include "phase3/ow_phase3_abi.h"
 
+#ifndef OW_E2E_HAVE_RENDERER
+#  define OW_E2E_HAVE_RENDERER 1
+#endif
+#ifndef OW_E2E_HAVE_SDL3GPU
+#  define OW_E2E_HAVE_SDL3GPU 1
+#endif
+#ifndef OW_E2E_HAVE_INPUT
+#  define OW_E2E_HAVE_INPUT 1
+#endif
+#ifndef OW_E2E_HAVE_AUDIO
+#  define OW_E2E_HAVE_AUDIO 1
+#endif
+#ifndef OW_E2E_HAVE_NET
+#  define OW_E2E_HAVE_NET 1
+#endif
+#ifndef OW_E2E_HAVE_WEBRTC
+#  define OW_E2E_HAVE_WEBRTC 1
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,7 +83,9 @@ static void ow_dynlib_close(ow_dynlib_t lib) { if (lib) dlclose(lib); }
 static unsigned long ow_e2e_pid(void) { return (unsigned long)getpid(); }
 #endif
 
+#if OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC
 static const char *g_argv0 = NULL;
+#endif
 
 static void copy_str(char *dst, size_t cap, const char *src)
 {
@@ -105,6 +126,7 @@ static int file_exists_nonempty(const char *path)
     return sz > 0;
 }
 
+#if OW_E2E_HAVE_RENDERER
 static uint8_t *read_whole_file(const char *path, size_t *out_sz)
 {
     FILE *fp = fopen(path, "rb");
@@ -126,6 +148,7 @@ static uint8_t *read_whole_file(const char *path, size_t *out_sz)
     *out_sz = (size_t)sz;
     return buf;
 }
+#endif
 
 static const char *get_phase3_lib_path(void)
 {
@@ -154,6 +177,7 @@ static void init_cfg_defaults(ow_phase3_config *cfg)
     cfg->hd_textures  = -1;
 }
 
+#if OW_E2E_HAVE_RENDERER
 static void fill_visual_sw(ow_visual_switches *sw, int32_t preset, int32_t w, int32_t h)
 {
     memset(sw, 0, sizeof(*sw));
@@ -221,6 +245,7 @@ static void wr_f32(uint8_t *p, float f)
     wr_le32(p, bits);
 }
 
+#if OW_E2E_HAVE_RENDERER && OW_E2E_HAVE_SDL3GPU
 typedef struct e2e_parity {
     double mae;
     double psnr_db;
@@ -243,6 +268,7 @@ static e2e_parity calc_parity(const uint8_t *a, const uint8_t *b, size_t pixels)
     out.psnr_db = (mse <= 1e-12) ? 99.99 : (10.0 * log10((255.0 * 255.0) / mse));
     return out;
 }
+#endif
 
 /* ---------------------------------------------------------------------------
  * Minimal inline Mik01 TPC + DPC -> Outwars kind 0x80 D3DTLVERTEX projector
@@ -651,6 +677,7 @@ static size_t e2e_non_black(const uint8_t *rgba, size_t pixels)
     }
     return n;
 }
+#endif /* OW_E2E_HAVE_RENDERER */
 
 /* ---------------------------------------------------------------------------
  * Child-process WebRTC guest helper (--webrtc-guest <addr> <dl_dir> <mis_url>)
@@ -729,6 +756,7 @@ static int run_webrtc_guest_mode(const char *host_addr, const char *dl_dir, cons
     return got_ack ? 0 : 13;
 }
 
+#if OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC
 #if defined(_WIN32)
 typedef PROCESS_INFORMATION ow_child_proc;
 static int spawn_guest_child(const char *addr, const char *dl_dir, const char *mis_url,
@@ -780,6 +808,7 @@ static int wait_guest_child(ow_child_proc *child)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 #endif
+#endif /* OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC */
 
 /* ---------------------------------------------------------------------------
  * Full End-to-End Test Suite (strictly via dlopen / LoadLibraryA + ABI)
@@ -895,15 +924,14 @@ static void test_phase3_dynamic_e2e(void)
     OW_ASSERT(api->vfs.resolve_write("../escape.txt", out_w, (uint32_t)sizeof(out_w)) < 0);
 
     /* 3. Renderer via ABI: Synthetic 2D 0x28 + RGB565 HUD parity across GL3 & SDL3GPU */
+#if OW_E2E_HAVE_RENDERER
     {
         uint8_t pkt28[24];
         uint16_t hud565[64 * 64];
         uint8_t *buf_gl3 = (uint8_t *)malloc(64u * 64u * 4u);
-        uint8_t *buf_gpu = (uint8_t *)malloc(64u * 64u * 4u);
         int x, y;
-        e2e_parity pm;
 
-        OW_ASSERT(buf_gl3 && buf_gpu);
+        OW_ASSERT(buf_gl3 != NULL);
         memset(pkt28, 0, sizeof(pkt28));
         pkt28[4] = 0u; pkt28[5] = 220u; pkt28[6] = 220u; pkt28[7] = 0x28u;
         wr_le16s(pkt28 + 8,  20); wr_le16s(pkt28 + 10, 20);
@@ -932,31 +960,52 @@ static void test_phase3_dynamic_e2e(void)
         OW_ASSERT_EQ_INT(api->renderer.readback_rgba(buf_gl3, 64, 64), 0);
         api->renderer.shutdown();
 
-        /* SDL3 GPU */
+        /* Cyan quad at (40,40), yellow HUD at (8,8) */
+        OW_ASSERT(buf_gl3[(40 * 64 + 40) * 4 + 1] > 200u && buf_gl3[(40 * 64 + 40) * 4 + 2] > 200u);
+        OW_ASSERT(buf_gl3[(8  * 64 +  8) * 4 + 0] > 240u && buf_gl3[(8  * 64 +  8) * 4 + 1] > 240u);
+
+#if OW_E2E_HAVE_SDL3GPU
+        {
+            uint8_t *buf_gpu = (uint8_t *)malloc(64u * 64u * 4u);
+            e2e_parity pm;
+            OW_ASSERT(buf_gpu != NULL);
+
+            /* SDL3 GPU */
+            cfg.renderer = OW_REN_SDL3GPU;
+            OW_ASSERT_EQ_INT(api->init(&cfg), 0);
+            OW_ASSERT_EQ_INT(api->vfs.mount(has_gog ? game_dir : syn_base, ov_dir), 0);
+            OW_ASSERT_EQ_INT(api->renderer.init(NULL, &sw), 0);
+            api->renderer.upload_2d_rgb565(hud565, 64, 64, 64 * 2, 1);
+            api->renderer.begin_frame();
+            OW_ASSERT_EQ_INT(api->renderer.submit_d3d_packet(pkt28, (uint32_t)sizeof(pkt28)), 0);
+            api->renderer.end_frame();
+            OW_ASSERT_EQ_INT(api->renderer.readback_rgba(buf_gpu, 64, 64), 0);
+            api->renderer.shutdown();
+
+            /* Cyan quad at (40,40), yellow HUD at (8,8), byte-level GL3 vs SDL3GPU parity */
+            OW_ASSERT(buf_gpu[(40 * 64 + 40) * 4 + 1] > 200u && buf_gpu[(40 * 64 + 40) * 4 + 2] > 200u);
+            OW_ASSERT(buf_gpu[(8  * 64 +  8) * 4 + 0] > 240u && buf_gpu[(8  * 64 +  8) * 4 + 1] > 240u);
+            pm = calc_parity(buf_gl3, buf_gpu, 64u * 64u);
+            printf("E2E 2D+HUD GL3 vs SDL3GPU parity: MAE=%.4f PSNR=%.2f dB\n", pm.mae, pm.psnr_db);
+            OW_ASSERT(pm.mae < 0.5);
+            OW_ASSERT(pm.psnr_db > 45.0);
+            free(buf_gpu);
+        }
+#else
         cfg.renderer = OW_REN_SDL3GPU;
         OW_ASSERT_EQ_INT(api->init(&cfg), 0);
         OW_ASSERT_EQ_INT(api->vfs.mount(has_gog ? game_dir : syn_base, ov_dir), 0);
-        OW_ASSERT_EQ_INT(api->renderer.init(NULL, &sw), 0);
-        api->renderer.upload_2d_rgb565(hud565, 64, 64, 64 * 2, 1);
-        api->renderer.begin_frame();
-        OW_ASSERT_EQ_INT(api->renderer.submit_d3d_packet(pkt28, (uint32_t)sizeof(pkt28)), 0);
-        api->renderer.end_frame();
-        OW_ASSERT_EQ_INT(api->renderer.readback_rgba(buf_gpu, 64, 64), 0);
-        api->renderer.shutdown();
-
-        /* Cyan quad at (40,40), yellow HUD at (8,8), byte-level GL3 vs SDL3GPU parity */
-        OW_ASSERT(buf_gpu[(40 * 64 + 40) * 4 + 1] > 200u && buf_gpu[(40 * 64 + 40) * 4 + 2] > 200u);
-        OW_ASSERT(buf_gpu[(8  * 64 +  8) * 4 + 0] > 240u && buf_gpu[(8  * 64 +  8) * 4 + 1] > 240u);
-        pm = calc_parity(buf_gl3, buf_gpu, 64u * 64u);
-        printf("E2E 2D+HUD GL3 vs SDL3GPU parity: MAE=%.4f PSNR=%.2f dB\n", pm.mae, pm.psnr_db);
-        OW_ASSERT(pm.mae < 0.5);
-        OW_ASSERT(pm.psnr_db > 45.0);
+        OW_ASSERT(api->renderer.init(NULL, &sw) != 0);
+        cfg.renderer = OW_REN_GL3;
+        OW_ASSERT_EQ_INT(api->init(&cfg), 0);
+        OW_ASSERT_EQ_INT(api->vfs.mount(has_gog ? game_dir : syn_base, ov_dir), 0);
+        printf("SKIP E2E 2D+HUD SDL3GPU parity (OW_ENABLE_SDL3GPU=OFF)\n");
+#endif
 
         free(buf_gl3);
-        free(buf_gpu);
     }
 
-    /* 3b. Real Mik01 3D render via kind 0x80 D3DTLVERTEX packets on BOTH GL3 & SDL3GPU! */
+    /* 3b. Real Mik01 3D render via kind 0x80 D3DTLVERTEX packets on GL3 (and SDL3GPU if enabled) */
     if (has_gog) {
         char tpc_path[512], dpc_path[512];
         size_t tpc_sz = 0u, dpc_sz = 0u;
@@ -967,9 +1016,8 @@ static void test_phase3_dynamic_e2e(void)
         const float target[3] = { 20673.0f, 22241.0f, 2900.0f };
         float mvp640[16], mvp1280[16];
         ow_visual_switches sw_sw, sw_d3d, sw_enh;
-        uint8_t *gl3_sw, *gpu_sw, *gl3_d3d, *gpu_d3d, *gl3_enh, *gpu_enh;
+        uint8_t *gl3_sw, *gl3_d3d, *gl3_enh;
         uint32_t i;
-        e2e_parity pm_sw, pm_d3d, pm_enh;
 
         OW_ASSERT_EQ_INT(api->vfs.resolve("STRUCTS\\MIK01.TPC", tpc_path, (uint32_t)sizeof(tpc_path), NULL), 1);
         OW_ASSERT_EQ_INT(api->vfs.resolve("STRUCTS\\MIK01.DPC", dpc_path, (uint32_t)sizeof(dpc_path), NULL), 1);
@@ -988,12 +1036,9 @@ static void test_phase3_dynamic_e2e(void)
         fill_visual_sw(&sw_enh, OW_VMODE_ENHANCED,    1280, 720);
 
         gl3_sw  = (uint8_t *)malloc(640u * 480u * 4u);
-        gpu_sw  = (uint8_t *)malloc(640u * 480u * 4u);
         gl3_d3d = (uint8_t *)malloc(640u * 480u * 4u);
-        gpu_d3d = (uint8_t *)malloc(640u * 480u * 4u);
         gl3_enh = (uint8_t *)malloc(1280u * 720u * 4u);
-        gpu_enh = (uint8_t *)malloc(1280u * 720u * 4u);
-        OW_ASSERT(gl3_sw && gpu_sw && gl3_d3d && gpu_d3d && gl3_enh && gpu_enh);
+        OW_ASSERT(gl3_sw && gl3_d3d && gl3_enh);
 
         /* Render all 3 visual modes through GL3 via ABI */
         cfg.renderer = OW_REN_GL3;
@@ -1015,46 +1060,68 @@ static void test_phase3_dynamic_e2e(void)
         OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gl3_enh, 1280, 720), 0);
         api->renderer.shutdown();
 
-        /* Render all 3 visual modes through SDL3 GPU via ABI */
-        cfg.renderer = OW_REN_SDL3GPU;
-        OW_ASSERT_EQ_INT(api->init(&cfg), 0);
-        OW_ASSERT_EQ_INT(api->vfs.mount(game_dir, ov_dir), 0);
-        OW_ASSERT_EQ_INT(api->renderer.init(NULL, &sw_sw), 0);
-        for (i = 0; i < tpc.count; i++) {
-            OW_ASSERT_EQ_INT(api->renderer.upload_texture(i, &tpc.tex[i]), 0);
+        OW_ASSERT(e2e_non_black(gl3_sw,  640u * 480u)  > 20000u);
+        OW_ASSERT(e2e_non_black(gl3_d3d, 640u * 480u)  > 20000u);
+        OW_ASSERT(e2e_non_black(gl3_enh, 1280u * 720u) > 60000u);
+
+#if OW_E2E_HAVE_SDL3GPU
+        {
+            uint8_t *gpu_sw  = (uint8_t *)malloc(640u * 480u * 4u);
+            uint8_t *gpu_d3d = (uint8_t *)malloc(640u * 480u * 4u);
+            uint8_t *gpu_enh = (uint8_t *)malloc(1280u * 720u * 4u);
+            e2e_parity pm_sw, pm_d3d, pm_enh;
+            OW_ASSERT(gpu_sw && gpu_d3d && gpu_enh);
+
+            /* Render all 3 visual modes through SDL3 GPU via ABI */
+            cfg.renderer = OW_REN_SDL3GPU;
+            OW_ASSERT_EQ_INT(api->init(&cfg), 0);
+            OW_ASSERT_EQ_INT(api->vfs.mount(game_dir, ov_dir), 0);
+            OW_ASSERT_EQ_INT(api->renderer.init(NULL, &sw_sw), 0);
+            for (i = 0; i < tpc.count; i++) {
+                OW_ASSERT_EQ_INT(api->renderer.upload_texture(i, &tpc.tex[i]), 0);
+            }
+            OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp640, 640, 480) > 100u);
+            OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_sw, 640, 480), 0);
+
+            OW_ASSERT_EQ_INT(api->renderer.set_visual_mode(&sw_d3d), 0);
+            OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp640, 640, 480) > 100u);
+            OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_d3d, 640, 480), 0);
+
+            OW_ASSERT_EQ_INT(api->renderer.set_visual_mode(&sw_enh), 0);
+            OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp1280, 1280, 720) > 100u);
+            OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_enh, 1280, 720), 0);
+            api->renderer.shutdown();
+
+            OW_ASSERT(e2e_non_black(gpu_sw,  640u * 480u)  > 20000u);
+            OW_ASSERT(e2e_non_black(gpu_d3d, 640u * 480u)  > 20000u);
+            OW_ASSERT(e2e_non_black(gpu_enh, 1280u * 720u) > 60000u);
+
+            pm_sw  = calc_parity(gl3_sw,  gpu_sw,  640u * 480u);
+            pm_d3d = calc_parity(gl3_d3d, gpu_d3d, 640u * 480u);
+            pm_enh = calc_parity(gl3_enh, gpu_enh, 1280u * 720u);
+            printf("E2E Mik01 0x80 ABI Parity — SW: MAE=%.4f PSNR=%.2fdB | D3D: MAE=%.4f PSNR=%.2fdB | ENH: MAE=%.4f PSNR=%.2fdB\n",
+                   pm_sw.mae, pm_sw.psnr_db, pm_d3d.mae, pm_d3d.psnr_db, pm_enh.mae, pm_enh.psnr_db);
+            OW_ASSERT(pm_sw.mae  < 2.0 && pm_sw.psnr_db  > 35.0);
+            OW_ASSERT(pm_d3d.mae < 2.0 && pm_d3d.psnr_db > 35.0);
+            OW_ASSERT(pm_enh.mae < 3.0 && pm_enh.psnr_db > 32.0);
+            free(gpu_sw); free(gpu_d3d); free(gpu_enh);
         }
-        OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp640, 640, 480) > 100u);
-        OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_sw, 640, 480), 0);
+#else
+        printf("SKIP E2E Mik01 0x80 SDL3GPU parity (OW_ENABLE_SDL3GPU=OFF; GL3 3-mode verified)\n");
+#endif
 
-        OW_ASSERT_EQ_INT(api->renderer.set_visual_mode(&sw_d3d), 0);
-        OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp640, 640, 480) > 100u);
-        OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_d3d, 640, 480), 0);
-
-        OW_ASSERT_EQ_INT(api->renderer.set_visual_mode(&sw_enh), 0);
-        OW_ASSERT(e2e_submit_mik01_0x80(api, &ml, mvp1280, 1280, 720) > 100u);
-        OW_ASSERT_EQ_INT(api->renderer.readback_rgba(gpu_enh, 1280, 720), 0);
-        api->renderer.shutdown();
-
-        OW_ASSERT(e2e_non_black(gpu_sw,  640u * 480u)  > 20000u);
-        OW_ASSERT(e2e_non_black(gpu_d3d, 640u * 480u)  > 20000u);
-        OW_ASSERT(e2e_non_black(gpu_enh, 1280u * 720u) > 60000u);
-
-        pm_sw  = calc_parity(gl3_sw,  gpu_sw,  640u * 480u);
-        pm_d3d = calc_parity(gl3_d3d, gpu_d3d, 640u * 480u);
-        pm_enh = calc_parity(gl3_enh, gpu_enh, 1280u * 720u);
-        printf("E2E Mik01 0x80 ABI Parity — SW: MAE=%.4f PSNR=%.2fdB | D3D: MAE=%.4f PSNR=%.2fdB | ENH: MAE=%.4f PSNR=%.2fdB\n",
-               pm_sw.mae, pm_sw.psnr_db, pm_d3d.mae, pm_d3d.psnr_db, pm_enh.mae, pm_enh.psnr_db);
-        OW_ASSERT(pm_sw.mae  < 2.0 && pm_sw.psnr_db  > 35.0);
-        OW_ASSERT(pm_d3d.mae < 2.0 && pm_d3d.psnr_db > 35.0);
-        OW_ASSERT(pm_enh.mae < 3.0 && pm_enh.psnr_db > 32.0);
-
-        free(gl3_sw); free(gpu_sw); free(gl3_d3d); free(gpu_d3d); free(gl3_enh); free(gpu_enh);
+        free(gl3_sw); free(gl3_d3d); free(gl3_enh);
         free(ml.tris);
         free(tpc_buf);
         free(dpc_buf);
     }
+#else
+    (void)sw;
+    printf("SKIP E2E renderer (OW_ENABLE_RENDERER=OFF)\n");
+#endif
 
     /* 4. Input via ABI (including OW_INPUT_CONFIG / cfg.input_config auto-load on init) */
+#if OW_E2E_HAVE_INPUT
     {
         uint8_t dik[256];
         ow_p3_dik_event evs[8];
@@ -1106,8 +1173,13 @@ static void test_phase3_dynamic_e2e(void)
         OW_ASSERT_EQ_INT(api->init(&cfg), 0);
         OW_ASSERT_EQ_INT(api->vfs.mount(has_gog ? game_dir : syn_base, ov_dir), 0);
     }
+#else
+    (void)ini_path;
+    printf("SKIP E2E input (OW_ENABLE_INPUT=OFF)\n");
+#endif
 
     /* 5. Audio via ABI (3D QMixer math + .gry + MS-ADPCM + OGG CD music + HD dump) */
+#if OW_E2E_HAVE_AUDIO
     {
         ow_p3_listener lis;
         memset(&lis, 0, sizeof(lis));
@@ -1163,16 +1235,15 @@ static void test_phase3_dynamic_e2e(void)
         }
         api->audio.shutdown();
     }
+#else
+    printf("SKIP E2E audio (OW_ENABLE_AUDIO=OFF)\n");
+#endif
 
     /* 6. Networking via ABI: none, loopback, AND cross-process WebRTC + HTTP .MIS */
+#if OW_E2E_HAVE_NET
     {
         ow_p3_net_session_desc desc, found[4];
         uint32_t found_cnt = 0u;
-        uint32_t port = 28500u + (uint32_t)(ow_e2e_pid() % 1000u);
-        char host_addr[64], mis_url[256];
-        ow_child_proc child;
-        int got_join = 0, got_rel = 0, got_unrel = 0, step, child_rc;
-        ow_p3_net_event evs[16];
 
         /* 6a. none */
         OW_ASSERT_EQ_INT(api->net.init(OW_NET_NONE), 0);
@@ -1193,50 +1264,67 @@ static void test_phase3_dynamic_e2e(void)
         api->net.shutdown();
 
         /* 6c. Real cross-process libdatachannel WebRTC + HTTP .MIS download */
-        OW_ASSERT_EQ_INT(api->net.init(OW_NET_WEBRTC), 0);
-        memset(&desc, 0, sizeof(desc));
-        copy_str(desc.name, sizeof(desc.name), "Vespera WebRTC E2E");
-        copy_str(desc.mission, sizeof(desc.mission), has_gog ? "Mik01.mis" : "SynTest.mis");
-        desc.max_players = 4u;
-        desc.port        = port;
-        OW_ASSERT_EQ_INT(api->net.host(&desc), 0);
-        OW_ASSERT_EQ_U32(api->net.local_peer_id(), 1u);
+#if OW_E2E_HAVE_WEBRTC
+        {
+            uint32_t port = 28500u + (uint32_t)(ow_e2e_pid() % 1000u);
+            char host_addr[64], mis_url[256];
+            ow_child_proc child;
+            int got_join = 0, got_rel = 0, got_unrel = 0, step, child_rc;
+            ow_p3_net_event evs[16];
 
-        snprintf(host_addr, sizeof(host_addr), "127.0.0.1:%u", port);
-        snprintf(mis_url, sizeof(mis_url), "http://127.0.0.1:%u/mission/%s",
-                 port, has_gog ? "Mik01.mis" : "SynTest.mis");
+            OW_ASSERT_EQ_INT(api->net.init(OW_NET_WEBRTC), 0);
+            memset(&desc, 0, sizeof(desc));
+            copy_str(desc.name, sizeof(desc.name), "Vespera WebRTC E2E");
+            copy_str(desc.mission, sizeof(desc.mission), has_gog ? "Mik01.mis" : "SynTest.mis");
+            desc.max_players = 4u;
+            desc.port        = port;
+            OW_ASSERT_EQ_INT(api->net.host(&desc), 0);
+            OW_ASSERT_EQ_U32(api->net.local_peer_id(), 1u);
 
-        OW_ASSERT_EQ_INT(spawn_guest_child(host_addr, dl_dir, mis_url, &child), 0);
+            snprintf(host_addr, sizeof(host_addr), "127.0.0.1:%u", port);
+            snprintf(mis_url, sizeof(mis_url), "http://127.0.0.1:%u/mission/%s",
+                     port, has_gog ? "Mik01.mis" : "SynTest.mis");
 
-        for (step = 0; step < 500 && !(got_join && got_rel && got_unrel); step++) {
-            uint32_t n = api->net.poll(evs, 16u), j;
-            for (j = 0; j < n; j++) {
-                if (evs[j].type == 1u && evs[j].peer_id >= 2u) {
-                    got_join = 1;
-                } else if (evs[j].type == 3u) {
-                    if (evs[j].reliable && evs[j].data_len == 17u &&
-                        memcmp(evs[j].data, "HELLO_REL_VESPERA", 17u) == 0) {
-                        got_rel = 1;
-                    } else if (!evs[j].reliable && evs[j].data_len == 19u &&
-                               memcmp(evs[j].data, "HELLO_UNREL_VESPERA", 19u) == 0) {
-                        got_unrel = 1;
+            OW_ASSERT_EQ_INT(spawn_guest_child(host_addr, dl_dir, mis_url, &child), 0);
+
+            for (step = 0; step < 500 && !(got_join && got_rel && got_unrel); step++) {
+                uint32_t n = api->net.poll(evs, 16u), j;
+                for (j = 0; j < n; j++) {
+                    if (evs[j].type == 1u && evs[j].peer_id >= 2u) {
+                        got_join = 1;
+                    } else if (evs[j].type == 3u) {
+                        if (evs[j].reliable && evs[j].data_len == 17u &&
+                            memcmp(evs[j].data, "HELLO_REL_VESPERA", 17u) == 0) {
+                            got_rel = 1;
+                        } else if (!evs[j].reliable && evs[j].data_len == 19u &&
+                                   memcmp(evs[j].data, "HELLO_UNREL_VESPERA", 19u) == 0) {
+                            got_unrel = 1;
+                        }
                     }
                 }
+                if (!(got_join && got_rel && got_unrel)) ow_e2e_sleep_ms(10u);
             }
-            if (!(got_join && got_rel && got_unrel)) ow_e2e_sleep_ms(10u);
+            OW_ASSERT_EQ_INT(got_join, 1);
+            OW_ASSERT_EQ_INT(got_rel, 1);
+            OW_ASSERT_EQ_INT(got_unrel, 1);
+
+            OW_ASSERT_EQ_INT(api->net.send(0xFFFFFFFFu, "HOST_ACK_P3", 11u, 1u), 0);
+            child_rc = wait_guest_child(&child);
+            OW_ASSERT_EQ_INT(child_rc, 0);
+
+            api->net.leave();
+            api->net.shutdown();
+            printf("E2E WebRTC cross-process DTLS+SCTP + HTTP .MIS PASS (port=%u)\n", port);
         }
-        OW_ASSERT_EQ_INT(got_join, 1);
-        OW_ASSERT_EQ_INT(got_rel, 1);
-        OW_ASSERT_EQ_INT(got_unrel, 1);
-
-        OW_ASSERT_EQ_INT(api->net.send(0xFFFFFFFFu, "HOST_ACK_P3", 11u, 1u), 0);
-        child_rc = wait_guest_child(&child);
-        OW_ASSERT_EQ_INT(child_rc, 0);
-
-        api->net.leave();
-        api->net.shutdown();
-        printf("E2E WebRTC cross-process DTLS+SCTP + HTTP .MIS PASS (port=%u)\n", port);
+#else
+        OW_ASSERT(api->net.init(OW_NET_WEBRTC) != 0);
+        printf("SKIP E2E WebRTC cross-process DTLS+SCTP (OW_ENABLE_WEBRTC=OFF)\n");
+#endif
     }
+#else
+    OW_ASSERT(api->net.init(OW_NET_NONE) != 0);
+    printf("SKIP E2E networking (OW_ENABLE_NET=OFF)\n");
+#endif
 
     api->shutdown();
     ow_dynlib_close(lib);
@@ -1244,7 +1332,9 @@ static void test_phase3_dynamic_e2e(void)
 
 int main(int argc, char **argv)
 {
+#if OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC
     g_argv0 = (argc > 0) ? argv[0] : "test_phase3_e2e";
+#endif
     if (argc >= 5 && strcmp(argv[1], "--webrtc-guest") == 0) {
         return run_webrtc_guest_mode(argv[2], argv[3], argv[4]);
     }

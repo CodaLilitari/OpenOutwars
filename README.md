@@ -114,6 +114,7 @@ tools/tpc_tool.py            read .tpc texture files and write them as PNG (stan
 tools/obj_preview.py         render an exported OBJ with its textures to a PNG, to check a decode (numpy, Pillow)
 tools/mc_tool.py             read .mc motion files from motion.ff, list motion sets, export BVH (standard library only; --bvh also reads the model through tools/dpc_tool.py)
 tools/spt_tool.py            read .SPT shell scripts with the game's own tokenizer and dispatch; --check reports bodies the game would end early (standard library only)
+tools/run_local_tests.py     run local real-mission CTests, Python tools/tests, and Rust workspace + lobby tests against your own install and print a PR summary block (standard library only)
 tools/ghidra/                Ghidra script that imports the symbol map
 tools/tests/                 Python reference tool unit & GOG roundtrip tests (130 tests)
 src/hook/                    Phase 2 hook DLL: proxy dinput.dll (Open Watcom, build.ps1) replacing original functions and optionally lazy-loading 32-bit ow_phase3.dll when OW_* toggles are set; see docs/replacements.md and docs/phase3.md

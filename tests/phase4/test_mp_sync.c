@@ -56,7 +56,8 @@ typedef int ow_tsock_t;
 #  define OW_TINV_SOCK (-1)
 #  define ow_tsock_close(s) close(s)
 #  define ow_test_mkdir(p) mkdir((p), 0755)
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
 static void ow_test_sleep_ms(uint32_t ms)
 {
     struct timespec ts;
@@ -579,6 +580,8 @@ static void test_owp2_codec_all_13_and_fuzz(void)
  * Test 2: Full 2-Player Host <-> Client Loopback Multiplayer Session
  * --------------------------------------------------------------------------- */
 
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
+
 typedef struct chat_capture {
     uint32_t count;
     char     last_sender[OW_NET_NAME_CAP];
@@ -1008,6 +1011,41 @@ static void test_host_authority_and_dos_regressions(void)
     ow_net_loopback_hub_destroy(hub);
 }
 
+#else /* OW_STANDALONE_HAVE_NET == 0 */
+
+static void test_net_disabled_session_stubs(void)
+{
+    ow_net_session *sess = NULL;
+    ow_net_session_config cfg;
+    char buf[256];
+
+    ow_net_session_config_defaults(&cfg);
+    OW_ASSERT(cfg.callsign != NULL && cfg.callsign[0] != '\0');
+    OW_ASSERT_STREQ(cfg.callsign, "Pilot");
+
+    OW_ASSERT_EQ_INT(ow_net_session_create(&sess), OW_NET_OK);
+    OW_ASSERT(sess != NULL);
+    OW_ASSERT_EQ_INT((int)ow_net_session_get_role(sess), (int)OW_NET_ROLE_OFFLINE);
+    OW_ASSERT_EQ_INT(ow_net_session_is_connected(sess), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_local_slot(sess), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_host(sess, NULL, &cfg), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT_EQ_INT(ow_net_session_join(sess, NULL, &cfg), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT_EQ_INT(ow_net_session_step(sess, NULL, 33u), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_send_chat(sess, "offline"), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT(ow_net_session_get_signal_url(sess, buf, sizeof(buf)) != 0);
+    OW_ASSERT_EQ_U32(ow_net_session_get_chat_count(sess), 0u);
+    OW_ASSERT(ow_net_session_serialize_chat_json(sess, buf, sizeof(buf)) > 0);
+    OW_ASSERT_STREQ(buf, "[]");
+    OW_ASSERT(ow_net_session_serialize_roster_json(sess, NULL, buf, sizeof(buf)) > 0);
+    OW_ASSERT(strstr(buf, "\"players\":[]") != NULL);
+    OW_ASSERT(ow_net_session_serialize_status_json(sess, buf, sizeof(buf)) > 0);
+    OW_ASSERT(strstr(buf, "\"role\":\"offline\"") != NULL);
+    ow_net_session_disconnect(sess);
+    ow_net_session_destroy(sess);
+}
+
+#endif /* OW_STANDALONE_HAVE_NET */
+
 /* ---------------------------------------------------------------------------
  * Test 3: Outwars Dropzone HTTP Client Roundtrip (In-Process Mock Dropzone)
  * --------------------------------------------------------------------------- */
@@ -1404,7 +1442,8 @@ static void test_dropzone_http_client_roundtrip(void)
  * Test 4: Live Native WebRTC (libdatachannel) OWP2 Handshake + Sync + Chat
  * --------------------------------------------------------------------------- */
 
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
 static void test_native_webrtc_owp2_session(void)
 {
     t_bbuf mbuf;
@@ -1494,11 +1533,19 @@ static void test_native_webrtc_owp2_session(void)
 int main(void)
 {
     OW_RUN_TEST(test_owp2_codec_all_13_and_fuzz);
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
     OW_RUN_TEST(test_host_client_loopback_session);
     OW_RUN_TEST(test_host_authority_and_dos_regressions);
+#else
+    OW_RUN_TEST(test_net_disabled_session_stubs);
+    printf("SKIP test_host_client_loopback_session / test_host_authority_and_dos_regressions (OW_STANDALONE_HAVE_NET=0)\n");
+#endif
     OW_RUN_TEST(test_dropzone_http_client_roundtrip);
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
     OW_RUN_TEST(test_native_webrtc_owp2_session);
+#else
+    printf("SKIP test_native_webrtc_owp2_session (WebRTC or networking disabled)\n");
 #endif
     OW_TEST_FINISH("phase4_mp_sync");
 }

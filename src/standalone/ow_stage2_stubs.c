@@ -337,7 +337,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
     if (save == NULL) return;
     memset(save, 0, sizeof(*save));
     snprintf(save->profile_name, sizeof(save->profile_name), "%s",
-             (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Vespera");
+             (profile_name != NULL && profile_name[0] != '\0') ? profile_name : "Pilot");
     save->suit_class    = 1;
     save->squadmates[0] = -1;
     save->squadmates[1] = -1;
@@ -348,7 +348,7 @@ void ow_campaign_save_defaults(ow_campaign_save *save, const char *profile_name)
 int ow_campaign_save_load(const char *path, ow_campaign_save *out_save)
 {
     (void)path;
-    if (out_save != NULL) ow_campaign_save_defaults(out_save, "Vespera");
+    if (out_save != NULL) ow_campaign_save_defaults(out_save, "Pilot");
     return -1;
 }
 
@@ -753,7 +753,7 @@ void ow_net_session_config_defaults(ow_net_session_config *cfg)
     if (cfg == NULL) return;
     memset(cfg, 0, sizeof(*cfg));
     cfg->backend     = "webrtc";
-    cfg->callsign    = "Vespera";
+    cfg->callsign    = "Pilot";
     cfg->max_players = OW_NET_MAX_PEERS;
     cfg->seed        = 1u;
 }

@@ -1019,7 +1019,7 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
     sh_copy_str(sh->custom_mis_status, sizeof(sh->custom_mis_status),
                 "Custom .MIS sync ready (Dropzone /mission/{name})");
 
-    ow_campaign_save_defaults(&sh->save, "Vespera");
+    ow_campaign_save_defaults(&sh->save, "Pilot");
     sh->save.weapons[0] = OW_WEAP_PULSE_RIFLE;
     sh->save.weapons[1] = OW_WEAP_AUTO_RIFLE;
     sh->save.weapons[2] = OW_WEAP_FRAG_GRENADE;
@@ -1648,7 +1648,7 @@ void ow_shell_push_chat(ow_shell *shell, const char *sender,
     if (shell == NULL || text == NULL || text[0] == '\0') return;
     memset(&line, 0, sizeof(line));
     sh_copy_str(line.sender, sizeof(line.sender),
-                (sender != NULL && sender[0] != '\0') ? sender : (is_system ? "SYSTEM" : "Vespera"));
+                (sender != NULL && sender[0] != '\0') ? sender : (is_system ? "SYSTEM" : "Pilot"));
     sh_copy_str(line.text, sizeof(line.text), text);
     line.timestamp_ms = shell->clock_ms;
     line.is_system    = is_system ? 1 : 0;

@@ -274,5 +274,8 @@ if(OW_ENABLE_RENDERER)
             phase3_renderer_sdl3gpu
             PROPERTIES ENVIRONMENT "${_ow_3b_env}"
         )
+        set_tests_properties(phase3_renderer_sdl3gpu PROPERTIES
+            SKIP_RETURN_CODE 77
+        )
     endif()
 endif()

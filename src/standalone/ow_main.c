@@ -59,7 +59,7 @@ static void print_usage(FILE *fp)
         "  --host                   Host authoritative OWP2 multiplayer match\n"
         "  --join <url>             Join OWP2 multiplayer match (direct signal or Dropzone URL)\n"
         "  --lobby <url>            Dropzone lobby server base URL\n"
-        "  --callsign <name>        Multiplayer pilot callsign (default: Vespera)\n"
+        "  --callsign <name>        Multiplayer pilot callsign (default: Pilot)\n"
         "  --password <pw>          Optional multiplayer session password\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"

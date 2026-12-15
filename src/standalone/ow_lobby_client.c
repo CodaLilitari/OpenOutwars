@@ -1606,7 +1606,7 @@ int ow_lobby_create_game(const char *lobby_url, const ow_lobby_create_req *req,
     db_puts(&payload, ",\"name\":");
     db_put_json_str(&payload, req->name);
     db_puts(&payload, ",\"host_callsign\":");
-    db_put_json_str(&payload, (req->host_callsign != NULL && req->host_callsign[0] != '\0') ? req->host_callsign : "Vespera");
+    db_put_json_str(&payload, (req->host_callsign != NULL && req->host_callsign[0] != '\0') ? req->host_callsign : "Pilot");
     db_puts(&payload, ",\"mission\":");
     db_put_json_str(&payload, req->mission);
     if (req->mode != NULL && req->mode[0] != '\0') {
