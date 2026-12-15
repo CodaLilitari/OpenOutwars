@@ -93,11 +93,18 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 - **The standalone engine still differs from the original**
   ([traces.md](traces.md), `python3 tools/replay_traces.py`):
-  - In all eight traces the other units' positions differ from the first tick.
-  - `Mik01_route`: the player's position drifts from tick 214 and the
-    standalone run does not finish the mission the original wins.
-  - `Anub01_combat_jet`: position differs from tick 302. `Jug01_idle` and
-    `rag02_idle`: health differs from ticks 472 and 70.
+  - In all eight traces the other units' positions differ from the first tick:
+    materialized squads move by their members' class ticks (20 vtables, 14
+    tick functions, about 25 KB of unmapped code; [traces.md](traces.md)),
+    which the standalone does not have. The "unit is threatened" and "unit
+    receives damage" trigger events come from that code too.
+  - `Mik01_route`: the player now matches on all 1,877 ticks and wins on the
+    original's tick; health differs from tick 1352 (enemy fire).
+  - `Anub01_combat_jet`: position differs from tick 302, where a destructible
+    structure the player is shooting is still standing (structure damage
+    `0x426674`/`0x42649C` is unmapped). `oasis6_idle`: a sideways push at
+    tick 1, probably the wingmen's actors. `Jug01_idle` and `rag02_idle`:
+    health differs from ticks 472 and 70.
   - `ow_units_core.c` takes unit speeds measured from the traces, not ported
     from the original's unit movement, and `ow_mission_core.c` covers only the
     tick order, the mission clock and trigger matching. Treat both as partial.
