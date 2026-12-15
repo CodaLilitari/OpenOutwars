@@ -106,7 +106,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
     ([traces.md](traces.md), section 3). The eight traces predate this and need
-    recording again with a DLL built from this change.
+    recording again with a DLL built from this change
+    ([handoff to Vespera](handoff-vespera-2026-12-15.md)).
   - `Mik01_route`: the player now matches on all 1,877 ticks and wins on the
     original's tick; health differs from tick 1352 (enemy fire).
   - `oasis6_idle`: a sideways push at tick 1, probably the wingmen's actors.

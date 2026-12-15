@@ -125,7 +125,7 @@ The recorder in `src/hook/trace.{h,c}` is gated strictly on `OW_TRACE_OUT`:
 - **When `OW_TRACE_OUT=<path>` is set (default `OW_TRACE_ORIGINAL_SIM=1`):** `dinput.dll` installs **only 8 minimal observer trampolines** (`0x48BAF0` mission loading screen, `0x47916C` mission run, `0x433F70` mission sim tick, `0x485B20` trigger fire, `0x485B98` trigger match, `0x4D98D4` message pump, `0x4EED54` display set mode, `0x46D6B8` settings save). Every simulation function executes as unmodified original `outwars.exe` machine code.
 - **When `OW_TRACE_ORIGINAL_SIM=0`:** Installs the full Phase 2 hook set (`964` hooks) and wraps the same observation points so Phase 2 C replacements can be traced directly against original traces.
 
-Every tick line carries the generator state (`| r=0x…`) when the DLL was built from this change or later; the proxy registers a reader for the game's seed (`ow_trace_set_rng_reader`), and the recorder reads it in `ow_trace_pre_sim_tick`, before the original's tick runs. The eight traces in `traces/original/` were recorded before this and have no state.
+Every tick line carries the generator state (`| r=0x…`) when the DLL was built from this change or later; the proxy registers a reader for the game's seed (`ow_trace_set_rng_reader`), and the recorder reads it in `ow_trace_pre_sim_tick`, before the original's tick runs. The eight traces in `traces/original/` were recorded before this and have no state; [handoff-vespera-2026-12-15.md](handoff-vespera-2026-12-15.md) lists the settings to record them again.
 
 ### Environment Variables
 
