@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "batch": 181,
+  "generated_utc": "2026-12-14T19:57:38Z",
+  "exe_sha256": "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3",
+  "clip": "movies/MIK01B.AVI",
+  "clip_sha256": "05324303b621ed0458b26c0960ecc89f0c49f55be48ab7a184e7e768e95e96dc",
+  "qa_build": {
+    "version": "qa-movie-181",
+    "dll_sha256": "70ef14a44613f1c6044e4a03a2ada5a6115ef9e223412475406d1421b5d49013",
+    "warnings": []
+  },
+  "check_movie_verdict": "Both exits passed with 964 installs, 11 commands on completion and 10 on early quit",
+  "runs": {
+    "movie-end": {
+      "option": "clipcheck",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 6.783,
+      "clip_elapsed_ms": 3110,
+      "hook_installs": 964,
+      "shadow_comparisons": 0,
+      "mci_commands": 11,
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512"
+    },
+    "movie-quit": {
+      "option": "clipcheck-quit",
+      "exit": 0,
+      "stop": null,
+      "elapsed_s": 3.524,
+      "hook_installs": 964,
+      "shadow_comparisons": 0,
+      "mci_commands": 10,
+      "wrapper": "gog-ddraw:2feffa91651799f7",
+      "config": "dxcfg.ini:d27b443b1fe8e512"
+    }
+  }
+}
