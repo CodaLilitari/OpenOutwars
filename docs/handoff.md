@@ -109,7 +109,11 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     again with it on 15 December
     ([handoff to Vespera](handoff-vespera-2026-12-15.md)). The recorder now
     also writes the state on either side of the mission load and the mission
-    clock after each tick; no recording has those yet.
+    clock after each tick; no recording has those yet (round 2 of that
+    handoff asks for them). The load's draws are ported
+    (`src/standalone/ow_unit_setup.c`) and match the original's code run
+    under emulation for every class and the seven recorded missions
+    ([The load's draws](reverse-engineering.md#the-loads-draws)).
   - In the 15 December recordings, `Mik01_route`'s player matches on all
     1,879 ticks and wins on the original's tick; health differs from tick
     1621 (enemy fire).

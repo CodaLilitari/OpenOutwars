@@ -156,6 +156,13 @@ typedef struct ow_trace_diff_report {
     int32_t  sa_final_result;
     uint32_t orig_total_triggers;
     uint32_t sa_total_triggers;
+
+    /* The mission load's rand() draws (ow_unit_load_draws on the sim's
+     * mission), started from the trace's rng_at_load when it has one.
+     * load_rng: 1 when the load ends on the trace's rng_after_load, 0 when
+     * it does not, -1 when the trace does not carry both states. */
+    uint32_t load_draws;
+    int32_t  load_rng;
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);

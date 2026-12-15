@@ -1,4 +1,5 @@
 #include "standalone/ow_trace_replay.h"
+#include "standalone/ow_unit_setup.h"
 
 #include "standalone/ow_ai.h"
 
@@ -924,6 +925,15 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_unit_tick     = -1;
     out_report->max_pos_err_tick    = -1;
 
+    /* The load's draws, as the original makes them before tick 0 */
+    {
+        uint32_t lseed = trace->has_rng_at_load ? trace->rng_at_load : sim->seed;
+        out_report->load_draws = ow_unit_load_draws(
+            &sim->mission, ow_unit_load_player_squad_size(&sim->mission), &lseed, NULL);
+        out_report->load_rng = (trace->has_rng_at_load && trace->has_rng_after_load)
+                                   ? (lseed == trace->rng_after_load) : -1;
+    }
+
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
         dump = fopen(opts->dump_path, "wb");
         dump_line = (char *)malloc(OW_TRACE_DUMP_LINE_CAP);
@@ -1113,7 +1123,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"orig_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
         "\"sa_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
-        "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u}}",
+        "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
+        "\"load\":{\"draws\":%u,\"rng\":\"%s\"}}",
         (unsigned)trace->schema_version,
         esc_mission,
         (int)trace->original_sim,
@@ -1146,7 +1157,9 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (int)rep->sa_final_pos[0], (int)rep->sa_final_pos[1], (int)rep->sa_final_pos[2],
         (int)rep->sa_final_hp, (int)rep->sa_final_armour,
         (int)rep->sa_final_fuel, (int)rep->sa_final_grounded,
-        (int)rep->sa_final_result, (unsigned)rep->sa_total_triggers);
+        (int)rep->sa_final_result, (unsigned)rep->sa_total_triggers,
+        (unsigned)rep->load_draws,
+        rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"));
 
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;

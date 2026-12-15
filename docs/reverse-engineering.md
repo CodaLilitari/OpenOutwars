@@ -215,6 +215,40 @@ The Hydran ground classes tick through `0x448740`: it updates the sub-objects at
 
 The tool also counts what the slots reach: from the 172 slot functions of the 28 vtables (the 26 the classes use and the Hydran and flyer bases), 590 functions are reachable through direct calls, and 394 of them (107,095 instruction bytes) are not marked reimplemented in the symbol map. Some of that is shared code (sound, particles, drawing helpers), and calls through sub-object vtables are not counted.
 
+### The load's draws
+
+These are the only `rand()` draws `mission_load_entities` makes. Through direct calls it reaches `rand()` only in `unit_create`. The only indirect calls it reaches are these: the factory's calls to the setup slot `+0x10` (at `0x452D66`) and, for types above `0x1C2`, to `+0x34` (at `0x452D93`); `unit_create`'s call to `+0x14` (at `0x4135CD`); `body_ctor`'s call through the body's vtable; and the allocator's handlers. The bind slots (`+0x14`, `+0x34`) make no draws. So the load's draws are, in `.MIS` order:
+
+1. For each squad `unit_create` makes, the squad word `+0xE0` (the draw at `0x413401`), before anything else. A type of 0 or less gets the word and no members. The 65th squad is refused before its draw.
+2. For each member, the class's setup (`+0x10`). Each setup is straight-line code, so its number of draws is fixed per class. The values land in the actor's `+0x1BC`–`+0x204` (rows in `symbols/outwars_gog_1.00.csv`).
+3. For each member of a non-player squad of type 200 to 450, the weapon choices: 2 draws for types 200 and 250, and 3 or 4 for 300 to 450 (the first pick is a cascade of two).
+
+| Setup draws | Types |
+| ---: | --- |
+| 0 | the marines (100 to 450, `0x49E3D4`), 1100 and 1240 (`0x453584`), 1270 (`0x446920`), 5040 to 5060 (`0x4A4A24`) |
+| 1 | 1170 queen (`0x475960`; the value goes to the global `0x74852C`) |
+| 6 | 1000 master, 1250 shredder |
+| 7 | 1030 defender mortar, 1090 defender missile, 1140 rail car, 1190 spawn, 1200 Hydran dropship, 1300 Hydran strikecraft, 5012 dropship, 5028 strikecraft |
+| 8 | 1040 flying berzerker, 1070 walking assassin, 1080 baby assassin, 1210 micro assassin, 1230 hopper, 1260 royal guard |
+| 9 | 1020 laborer, 1060 flying assassin, 1150 and 1160 berzerkers |
+| 11 | 1110 defender small |
+
+The Hydran ground setups start with `hydran_setup`'s 2 draws, and the flyers with `flyer_setup`'s (`0x432C3C`) 4. The player's squad (the `.MIS` unit flagged `0x20`) is created only when the dword at `0xA0462C` is above 0, and its low byte is the squad's size. Its members are marines, so it costs only its squad word. In the recordings, the player's squad (unit 0) exists at tick 0 in exactly the traces of the four missions that list a squadmate (`Anub01`, both `ANUB03` traces, `oasis6` and `rag02`).
+
+`tools/emulate_unit_load.py` runs this code of the original under emulation (Unicorn), with `rand()` replaced by the same generator on a seed it holds. Each class's setup, run as the factory calls it, makes the draws above. `mission_load_entities`, run on the `.MIS` with `0xA0462C` set to the number of squadmates, makes these draws:
+
+| Mission | Draws | Squads | Actors |
+| --- | ---: | ---: | ---: |
+| `Mik01` | 641 | 27 | 77 |
+| `Jug01` | 267 | 14 | 29 |
+| `oasis6` | 326 | 20 | 39 |
+| `rag02` | 470 | 40 | 57 |
+| `ANUB05` | 142 | 9 | 17 |
+| `Anub01` | 255 | 20 | 29 |
+| `ANUB03` | 146 | 15 | 23 |
+
+The port, `src/standalone/ow_unit_setup.c` (`ow_unit_load_draws`), makes the same draws in the same order. Under emulation, every class's drawn values match the port's on 40 seeds, and so do the weapon picks on 40 seeds per type. `tests/phase4/test_unit_setup.c` checks the port against tables printed by the tool (`c-golden`) and, with game data, the seven missions' counts. A trace that carries `rng_at_load` and `rng_after_load` checks the same thing against the live game: started from the first state, the load must end on the second. `tools/replay_traces.py` reports this for each trace (`load: N draws, rng match`).
+
 ### Hydran brain and body
 
 The Hydran ground classes walk through two parts that the slot table does not show: a brain that runs behaviors, and a body that moves the actor.

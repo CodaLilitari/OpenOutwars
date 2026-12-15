@@ -95,6 +95,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c
+        src/standalone/ow_unit_setup.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -259,6 +260,20 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 list(APPEND _ow_p4_hydran_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
             set_tests_properties(phase4_hydran PROPERTIES ENVIRONMENT "${_ow_p4_hydran_env}")
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_unit_setup.c")
+            add_executable(test_unit_setup
+                tests/phase4/test_unit_setup.c
+            )
+            target_link_libraries(test_unit_setup PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_unit_setup PRIVATE
+                OW_TEST_TRACES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/original")
+            add_test(NAME phase4_unit_setup COMMAND test_unit_setup)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_unit_setup PROPERTIES ENVIRONMENT
+                    "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")

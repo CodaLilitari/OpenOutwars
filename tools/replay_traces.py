@@ -354,6 +354,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"trig={cat.get('triggers', -1)} unit={cat.get('units', -1)} "
                 f"res={cat.get('result', -1)}] max_pos_err={r['max_pos_err']:.1f}@{r['max_pos_err_tick']}"
             )
+            load = r.get("load")
+            if load:
+                print(f"    load: {load.get('draws', 0)} draws, rng {load.get('rng', 'absent')}")
             if detail:
                 print(f"    detail: {detail}")
     return 0

@@ -1,6 +1,7 @@
 /* Synthetic offline unit tests for OWTR v1 parser, replayer & diff engine.
  * Runs cleanly with zero game files required (CI-safe). */
 #include "standalone/ow_trace_replay.h"
+#include "standalone/ow_unit_setup.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -355,6 +356,33 @@ static void test_self_replay_and_injected_divergence(void)
         for (k = 0u; k < tf.frame_count; k++) {
             tf.frames[k].has_rng = 0;
         }
+    }
+    /* 1d. The load check: the synthetic mission's two type-100 units make
+     *     two draws (their squad words); a trace whose rng_after_load is two
+     *     draws past its rng_at_load matches, any other does not */
+    {
+        uint32_t at = 0xC0FFEEu, after = 0xC0FFEEu;
+        ow_unit_rand_skip(&after, 2u);
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 &&
+              rep.load_draws == 2u && rep.load_rng == -1,
+              "without the load states the check is absent");
+        tf.has_rng_at_load = 1;
+        tf.rng_at_load = at;
+        tf.has_rng_after_load = 1;
+        tf.rng_after_load = after;
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 1,
+              "the load ends on rng_after_load");
+        CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0 &&
+              strstr(jbuf, "\"load\":{\"draws\":2,\"rng\":\"match\"}") != NULL,
+              "JSON reports the load check");
+        tf.rng_after_load = after + 1u;
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 0,
+              "another rng_after_load is a mismatch");
+        tf.has_rng_at_load = 0;
+        tf.has_rng_after_load = 0;
     }
     {
         char line[64];
