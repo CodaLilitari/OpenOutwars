@@ -2357,9 +2357,11 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
             (int64_t)OW_COMBAT_TICKS_PER_SEC);
     }
 
-    if (sim->mission_result != OW_MISSION_RUNNING) {
-        return;
-    }
+    /* No early return once the mission has a result: the end is only queued
+     * (0x9549F0) and mission_sim_tick (0x433F70) keeps running players until
+     * the queue finishes, so a player coasts to a stop after a win (the
+     * original Mik01_route trace, ticks 1518-1547). Results are only set while
+     * the mission is still running. */
 
     /* Retail 0x46E974 (mission.c:26366): while awaiting MP respawn (p[0x4630] != 0),
      * skip body_control_tick and bounds checks so the dead body does not fall through void. */

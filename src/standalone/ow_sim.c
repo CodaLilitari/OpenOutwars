@@ -1090,8 +1090,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
             (void)ow_combat_step_players(sim, dt_ms);
             ow_sim_sync_slot_to_local_player(sim);
         } else {
-            /* Minimal fallback when ow_combat is stubbed: still uses verified 0x428980 body core */
-            if (sim->mission_result == OW_MISSION_RUNNING) {
+            /* Minimal fallback when ow_combat is stubbed: still uses verified 0x428980 body core.
+             * Like the combat path it keeps running after the mission has a result. */
+            {
                 ow_body_tick_events bev;
                 int mp_resp = 0, mp_oob = 0;
                 int32_t end_res;
