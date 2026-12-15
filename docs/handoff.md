@@ -67,10 +67,13 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   mission drops the player out of the level in the 900-frame idle sweep
   (`tools/idle_sweep.py --check`). In the classic modes it draws the game's own
   HUD art and `.SPT` menus and reads mission text from the player's `owres.dll`
-  (#18); the project's own HUD remains for the enhanced mode.
+  (#18); the project's own HUD remains for the enhanced mode. It chooses
+  level-of-detail bands and zones per frame, with the original's distance
+  arithmetic and the fog and clip ranges of its three detail levels (#21,
+  `tests/phase4/test_lod_zones_detail.c`).
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
-  `.spt` (`tools/tests`, 133 tests); `tools/ff_tool.py` also packs `.ff`
+  `.spt` (`tools/tests`, 169 tests); `tools/ff_tool.py` also packs `.ff`
   archives. The Apache-2.0 Rust workspace provides `owformats`, `owformats-py`,
   `owedit-core`, desktop GUI `owedit`, CLI `owedit-agent`, and MCP server
   `owedit-mcp` ([modding-tools.md](modding-tools.md)). Blender 4.2+
@@ -96,12 +99,6 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     tick order, the mission clock and trigger matching. Treat both as partial.
   - Eight traces are few. Missions where the driver fights for longer, dies in
     combat, or uses each suit are not recorded yet.
-- **Standalone rendering:**
-  - `ow_formats.c` flattens each level once at load (nearest LOD band, inside
-    zone child) instead of selecting bands and zones per frame
-    ([data-files.md](data-files.md),
-    [renderer.md](renderer.md#fog-clip-range-and-detail-level)). PR #21 is open
-    for this and needs rebasing.
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
   build affected by #8 and lack `LICENSE-ADDENDUM.md`. The release workflow now
   stages and audits the addendum (#13); a new release needs Andrei's approval.
@@ -113,9 +110,10 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   live two-install DirectPlay TCP/IP and WebRTC sessions, retail CD executable
   hashes, and the exact Watcom 11.0 patch level and build flags.
 - **Reserved for Andrei to decide:** Front-page wording and `v0.1.0`
-  pre-release status (PR #10, draft), exe-copied tables vs "no game data"
+  pre-release status (PR #10, a draft brought up to date on 15 December), exe-copied tables vs "no game data"
   wording, README media vs `AGENTS.md`, shipping `dinput.dll` in releases,
-  public lobby hosting, and the client auto-updater (PR #16)
+  public lobby hosting, and the client auto-updater (PR #16, mergeable; its
+  startup check is on by default and the releases it installs are not signed)
   ([handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md#for-andrei-to-decide)).
 
 ## Next steps
@@ -127,18 +125,19 @@ The worklist, its rules and its "done when" checks are in
 | Item | Status |
 | --- | --- |
 | 1. Close the lobby hole (#8) | merged (#12) |
-| 2. Make the documents say what was measured | PR #10, a draft for Andrei; needs rebasing |
+| 2. Make the documents say what was measured | PR #10, a draft for Andrei; rebased and brought up to date on 15 December |
 | 3. Stop the player falling out of levels (#9) | merged (#17) |
 | 4. Record the original and replay it | merged (#22): eight traces; more are needed |
 | 5. Reuse the hook's cores | merged (#23): collision, player body and projectiles ported; units and mission tick partial |
-| 6. Draw what the original draws | PR #21, needs rebasing |
+| 6. Draw what the original draws | merged (#21) |
 | 7. Use the game's own text and screens | merged (#18) |
 | 8. Build and test hygiene | merged (#14) |
 | 9. Bring Phase 2 evidence into the repo | merged (#20) |
 | 10. Count what is left | merged (#15) |
 | 11. Slim the documents | merged (#11) |
 | 12. Small release fixes | merged (#13) |
-| Security hardening of downloads, MCP file access and OWP2 | PR #19, needs rebasing |
+| Security hardening of downloads, MCP file access and OWP2 | merged (#19) |
+| Client auto-updater (not on the worklist) | PR #16, mergeable; for Andrei to decide |
 
 Next in order: record more traces (item 4), then finish the units and mission
 cores against them (item 5), keeping `tools/replay_traces.py` output in each
