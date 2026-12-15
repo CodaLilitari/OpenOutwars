@@ -199,7 +199,13 @@ static void build_synthetic_mis(bbuf *b, int is_v19)
     bb_i32(b, 0); bb_i32(b, 0); bb_i32(b, 10);
     bb_i32(b, 0); bb_i32(b, 0); bb_i32(b, 0);
     bb_i32(b, 0); bb_u8(b, 0x21u); bb_zeros(b, 8u);
-    bb_i32(b, 0); /* orders */
+    /* 1 order, as the game's player units carry: Patrol & Evade (0) over a
+     * point list (3) holding GoalNav. The player's point-list navs form its area
+     * list (player_spawn_finalize 0x482940), so reaching GoalNav fires
+     * "unit 0 reaches nav 0"; with no such order the original never would. */
+    bb_i32(b, 1);
+    bb_i32(b, -1); bb_i32(b, 0); bb_i32(b, 3);
+    bb_i32(b, 1); bb_i32(b, 0); bb_zeros(b, 28u);
 
     bb_pstr(b, "Target1");
     bb_i32(b, 1); bb_i32(b, 5);
