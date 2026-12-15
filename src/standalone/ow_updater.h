@@ -170,6 +170,11 @@ const char *ow_updater_user_agent(void);
 const char *ow_updater_status_name(int status);
 const char *ow_updater_ui_state_name(ow_update_ui_state state);
 const char *ow_updater_channel_name(ow_update_channel ch);
+
+/* 1 when this build installs updates: it trusts a release signing key
+ * (ow_release_keys.h) and is not the browser build. With no key built in the
+ * updater only reports new releases and links their page (docs/releasing.md). */
+int ow_updater_can_install(void);
 int         ow_updater_parse_channel(const char *s, ow_update_channel *out_ch);
 
 /* Returns 1 if OW_NO_UPDATE_CHECK env var disables automatic update checks. */

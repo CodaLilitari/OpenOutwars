@@ -71,8 +71,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   level-of-detail bands and zones per frame, with the original's distance
   arithmetic and the fog and clip ranges of its three detail levels (#21,
   `tests/phase4/test_lod_zones_detail.c`). It can check GitHub Releases for a
-  newer client and install one after the player confirms (#16), once the
-  release's checksums carry a valid signature ([releasing.md](releasing.md)).
+  newer client and link its page (#16); it installs updates only once
+  releases are signed ([releasing.md](releasing.md)).
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
   `.spt` (`tools/tests`, 169 tests); `tools/ff_tool.py` also packs `.ff`
@@ -111,14 +111,13 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   on native Windows, audible audio playback, full-frame Direct3D comparison,
   live two-install DirectPlay TCP/IP and WebRTC sessions, retail CD executable
   hashes, and the exact Watcom 11.0 patch level and build flags.
-- **No release key yet.** The updater (#16) now installs a release only if its
-  `SHA256SUMS.txt` is signed with a release key built into the client
-  (`SHA256SUMS.txt.minisig`, [releasing.md](releasing.md)). No key is built in
-  yet, so it installs nothing until Andrei makes one on his own computer with
-  `tools/release_sign.py keygen` and its public key is added. Release APKs
-  also need the Android signing key, kept as two GitHub secrets made with
-  `tools/release_sign.py android-key`; without them the release workflow stops. The startup
-  check is on by default (`--no-update-check`, `--offline`,
+- **Release signing is off until Andrei wants it.** No release key is built
+  into the client, so the updater (#16) reports new releases and links their
+  page but installs nothing, and the release workflow publishes releases
+  unsigned. Release APKs get a throwaway key until the two Android secrets
+  exist, so Android players uninstall to update. Each switches on by itself
+  once its key is added ([releasing.md](releasing.md#where-things-stand)). The
+  startup check is on by default (`--no-update-check`, `--offline`,
   `OW_NO_UPDATE_CHECK=1` or the Options screen turn it off).
 - **Reserved for Andrei to decide:** Whether `v0.1.0` becomes a pre-release,
   exe-copied tables vs "no game data" wording, README media vs `AGENTS.md`,
@@ -148,7 +147,7 @@ The worklist, its rules and its "done when" checks are in
 | 11. Slim the documents | merged (#11) |
 | 12. Small release fixes | merged (#13) |
 | Security hardening of downloads, MCP file access and OWP2 | merged (#19) |
-| Client auto-updater (not on the worklist) | merged (#16); signed releases added; waiting for the release key |
+| Client auto-updater (not on the worklist) | merged (#16); reports new releases; installs once releases are signed |
 
 Next in order: record more traces (item 4), then finish the units and mission
 cores against them (item 5), keeping `tools/replay_traces.py` output in each

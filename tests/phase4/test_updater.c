@@ -36,6 +36,8 @@
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
+static void t_restore_trusted_keys(void);   /* trust the test key again (defined below) */
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -706,6 +708,39 @@ static void test_json_and_asset_matching(void)
         OW_ASSERT(strstr(summary, "\"ok\":true") != NULL);
         OW_ASSERT(strstr(summary, "\"available\":true") != NULL);
         OW_ASSERT(strstr(summary, "\"tag\":\"v0.2.0\"") != NULL);
+        OW_ASSERT(strstr(summary, "\"installable\":false") != NULL);   /* no assets */
+        ow_updater_test_reset();
+    }
+
+    /* "installable" needs the asset, SHA256SUMS.txt, its signature and a release key. */
+    {
+        static const char *k_apk_rel =
+            "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,"
+            "\"html_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/tag/v0.2.0\","
+            "\"assets\":["
+            "{\"name\":\"OpenOutwars-v0.2.0-android-universal.apk\",\"size\":100,"
+            "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/OpenOutwars-v0.2.0-android-universal.apk\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"size\":100,"
+            "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"},"
+            "{\"name\":\"SHA256SUMS.txt.minisig\",\"size\":300,"
+            "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt.minisig\"}]}";
+        static const char *const no_keys[1] = { NULL };
+        char summary[4096];
+        ow_updater_test_set_current_version("0.1.0");
+        OW_ASSERT_EQ_INT(ow_updater_can_install(), 1);
+        OW_ASSERT(ow_updater_evaluate_json_summary(k_apk_rel, strlen(k_apk_rel),
+                                                   OW_UPDATE_CHANNEL_STABLE, "android-universal",
+                                                   summary, sizeof(summary)) > 20);
+        OW_ASSERT(strstr(summary, "\"has_signature\":true") != NULL);
+        OW_ASSERT(strstr(summary, "\"installable\":true") != NULL);
+        ow_release_sig_test_set_keys(no_keys, 0u);
+        OW_ASSERT_EQ_INT(ow_updater_can_install(), 0);
+        OW_ASSERT(ow_updater_evaluate_json_summary(k_apk_rel, strlen(k_apk_rel),
+                                                   OW_UPDATE_CHANNEL_STABLE, "android-universal",
+                                                   summary, sizeof(summary)) > 20);
+        OW_ASSERT(strstr(summary, "\"available\":true") != NULL);
+        OW_ASSERT(strstr(summary, "\"installable\":false") != NULL);
+        t_restore_trusted_keys();
         ow_updater_test_reset();
     }
 
@@ -1147,6 +1182,11 @@ static void t_sign(const t_signer *s, const void *msg, size_t len, int legacy,
              b1, (int)tl, tcomment, b2);
 }
 
+static void t_restore_trusted_keys(void)
+{
+    ow_release_sig_test_set_keys(g_trusted_keys, 1u);
+}
+
 static void t_signers_init(void)
 {
     t_signer_init(&g_trusted, 0xA0u, "TESTKEY1");
@@ -1506,6 +1546,16 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
         }
         OW_ASSERT_EQ_INT((int)snap.state, (int)OW_UPD_STATE_AVAILABLE);
         OW_ASSERT_STREQ(snap.release.tag_name, "v0.2.0");
+
+        /* With no release key built in the updater only reports: no install starts. */
+        {
+            static const char *const no_keys[1] = { NULL };
+            ow_release_sig_test_set_keys(no_keys, 0u);
+            OW_ASSERT_EQ_INT(ow_updater_start_install(u), OW_UPDATE_ERR_SIGNATURE);
+            ow_updater_get_snapshot(u, &snap);
+            OW_ASSERT_EQ_INT((int)snap.state, (int)OW_UPD_STATE_AVAILABLE);
+            ow_release_sig_test_set_keys(g_trusted_keys, 1u);
+        }
 
         OW_ASSERT_EQ_INT(ow_updater_start_install(u), OW_UPDATE_OK);
         for (tries = 0; tries < 400; tries++) {

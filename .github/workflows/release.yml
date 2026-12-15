@@ -7,10 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build as a draft release (e.g. v0.2.0)"
+        description: "Release tag to build and publish (e.g. v0.2.0)"
         required: true
         default: "v0.2.0"
         type: string
+      draft:
+        description: "Create the release as a draft (always a draft once releases are signed)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -364,18 +369,28 @@ jobs:
           git clone https://github.com/nothings/stb.git "$RUNNER_TEMP/stb-src"
           git -C "$RUNNER_TEMP/stb-src" checkout 21866938dc8288aec83f31bb02e655a0d3847cd7
 
-      # Release APKs are signed with one fixed key, so Android installs each
-      # release over the last. It comes from two repository secrets made with
-      # `tools/release_sign.py android-key` (docs/releasing.md).
+      # With the two repository secrets made by `tools/release_sign.py
+      # android-key`, release APKs are signed with one fixed key, so Android
+      # installs each release over the last (docs/releasing.md). Without them the
+      # APK gets a throwaway key, until a release certificate is recorded in
+      # docs/releasing.md; from then on the secrets are required.
       - name: Load the Android release signing key
         env:
           OW_ANDROID_KEYSTORE_BASE64: ${{ secrets.OW_ANDROID_KEYSTORE_BASE64 }}
           OW_ANDROID_KEYSTORE_PASS: ${{ secrets.OW_ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          EXPECTED="$(sed -n '/^## Android signing certificate/,/^## /p' docs/releasing.md \
+                      | grep -oE '[0-9a-f]{64}' | head -n 1 || true)"
+          echo "OW_ANDROID_EXPECTED_CERT=${EXPECTED}" >> "$GITHUB_ENV"
           if [ -z "${OW_ANDROID_KEYSTORE_BASE64}" ] || [ -z "${OW_ANDROID_KEYSTORE_PASS}" ]; then
-            echo "ERROR: the OW_ANDROID_KEYSTORE_BASE64 and OW_ANDROID_KEYSTORE_PASSWORD secrets are not set."
-            echo "       Release APKs must be signed with the fixed release key; see docs/releasing.md."
-            exit 1
+            if [ -n "${EXPECTED}" ]; then
+              echo "ERROR: docs/releasing.md records the release certificate, but the"
+              echo "       OW_ANDROID_KEYSTORE_BASE64 / OW_ANDROID_KEYSTORE_PASSWORD secrets are missing."
+              exit 1
+            fi
+            echo "::warning::No Android release key in the repository secrets: this APK gets a throwaway key, so players must uninstall the previous APK to install it (docs/releasing.md)."
+            echo "OW_ANDROID_RELEASE_KEY=0" >> "$GITHUB_ENV"
+            exit 0
           fi
           KS="$RUNNER_TEMP/openoutwars-android.p12"
           printf '%s' "${OW_ANDROID_KEYSTORE_BASE64}" | tr -d ' \r\n' | base64 -d > "$KS"
@@ -386,6 +401,7 @@ jobs:
             exit 1
           fi
           echo "OW_ANDROID_KEYSTORE=$KS" >> "$GITHUB_ENV"
+          echo "OW_ANDROID_RELEASE_KEY=1" >> "$GITHUB_ENV"
 
       - name: Build Android Universal APK (arm64-v8a + armeabi-v7a)
         env:
@@ -420,23 +436,26 @@ jobs:
           unzip -l "$APK" | grep -qE "[[:space:]]assets/NOTICE$"
           unzip -l "$APK" | grep -qE "[[:space:]]assets/LICENSE-ADDENDUM.md$"
 
-          # The APK must carry the release certificate, never a debug key.
+          # The APK must be signed. With the release key loaded it must carry that
+          # key's certificate, never a debug key, and match docs/releasing.md.
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           APKSIGNER="$(ls "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
           test -x "$APKSIGNER"
           "$APKSIGNER" verify --print-certs "$APK" | tee apk-certs.txt
-          if grep -q "CN=Android Debug" apk-certs.txt; then
-            echo "ERROR: the APK is signed with a debug key."
-            exit 1
-          fi
           DIGEST="$(grep -m1 'certificate SHA-256 digest' apk-certs.txt | awk '{print $NF}')"
-          EXPECTED="$(sed -n '/^## Android signing certificate/,/^## /p' docs/releasing.md \
-                      | grep -oE '[0-9a-f]{64}' | head -n 1 || true)"
-          if [ -n "${EXPECTED}" ] && [ "${DIGEST}" != "${EXPECTED}" ]; then
-            echo "ERROR: the APK certificate ${DIGEST} is not the release certificate ${EXPECTED}."
-            exit 1
+          if [ "${OW_ANDROID_RELEASE_KEY:-0}" = "1" ]; then
+            if grep -q "CN=Android Debug" apk-certs.txt; then
+              echo "ERROR: the APK is signed with a debug key."
+              exit 1
+            fi
+            if [ -n "${OW_ANDROID_EXPECTED_CERT}" ] && [ "${DIGEST}" != "${OW_ANDROID_EXPECTED_CERT}" ]; then
+              echo "ERROR: the APK certificate ${DIGEST} is not the release certificate ${OW_ANDROID_EXPECTED_CERT}."
+              exit 1
+            fi
+            echo "Android APK signing certificate SHA-256: \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Android APK signed with a throwaway key (SHA-256 \`${DIGEST}\`): players must uninstall the previous APK to install this one." >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "Android APK signing certificate SHA-256: \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
           cp "$APK" "dist/OpenOutwars-${TAG}-android-universal.apk"
 
       - uses: actions/upload-artifact@v4
@@ -547,22 +566,18 @@ jobs:
           sha256sum OpenOutwars-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # Every release is created as a draft. The client updater installs only
-      # releases whose SHA256SUMS.txt is signed with a key kept off GitHub, so
-      # the signer signs it on their own computer, uploads
-      # SHA256SUMS.txt.minisig to the draft and then publishes it
-      # (docs/releasing.md).
-      - name: Create or Update Draft GitHub Release
+      # Release signing switches on when src/standalone/ow_release_keys.h lists a
+      # key (docs/releasing.md). Until then a release publishes straight away and
+      # the built-in updater only reports it. With a key, every release stays a
+      # draft until SHA256SUMS.txt.minisig, made on the signer's own computer, is
+      # uploaded, and a published signed release is never rebuilt.
+      - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISPATCH_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
         run: |
           TAG="${RELEASE_TAG}"
           RELEASE_KEYS=$(grep -oE '"RW[A-Za-z0-9+/=]+"' src/standalone/ow_release_keys.h | tr -d '"' || true)
-          if [ -n "${RELEASE_KEYS}" ]; then
-            KEY_NOTE=$(printf '%s\n' ${RELEASE_KEYS} | sed 's/^/    /')
-          else
-            KEY_NOTE="    (no release key yet; see docs/releasing.md)"
-          fi
           cat > release-notes.md <<EOF
           ## OpenOutwars ${TAG}
 
@@ -575,7 +590,14 @@ jobs:
           - **Linux x64 & arm64** (\`OpenOutwars-${TAG}-linux-{x64,arm64}.tar.gz\`): \`openoutwars\`, \`openoutwars-mcp\`, modding tools, Dropzone lobby, and \`owformats\` wheel (x64)
           - **Android Universal** (\`OpenOutwars-${TAG}-android-universal.apk\`): \`arm64-v8a\` + \`armeabi-v7a\`, SDL3 + OpenGL ES 3.0, SAF folder/ISO/ZIP picker, touch HUD + gamepad support
           - **WebAssembly + WebGL 2** (\`OpenOutwars-${TAG}-wasm-webgl2.zip\`): static web bundle with in-browser folder, in-memory ISO/BIN, and pure-C ZIP pickers
-          - **Verification**: \`SHA256SUMS.txt\`, signed in \`SHA256SUMS.txt.minisig\`
+          - **Verification**: \`SHA256SUMS.txt\`
+
+          See \`docs/assets-and-platforms.md\` for retail asset targeting instructions.
+          EOF
+
+          if [ -n "${RELEASE_KEYS}" ]; then
+            KEY_NOTE=$(printf '%s\n' ${RELEASE_KEYS} | sed 's/^/    /')
+            cat >> release-notes.md <<EOF
 
           ### Verifying a download
 
@@ -588,31 +610,50 @@ jobs:
 
           ${KEY_NOTE}
 
-          See \`docs/assets-and-platforms.md\` for retail asset targeting instructions and \`docs/releasing.md\` for how releases are signed.
+          \`docs/releasing.md\` describes how releases are signed.
           EOF
-
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            if [ "$(gh release view "${TAG}" --json isDraft -q .isDraft)" != "true" ]; then
-              echo "ERROR: ${TAG} is already published. Its signed SHA256SUMS.txt must not change;"
-              echo "       tag a new version instead."
-              exit 1
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              if [ "$(gh release view "${TAG}" --json isDraft -q .isDraft)" != "true" ]; then
+                echo "ERROR: ${TAG} is already published. Its signed SHA256SUMS.txt must not change;"
+                echo "       tag a new version instead."
+                exit 1
+              fi
+              # Rebuilding a draft: drop any signature made for the previous files.
+              gh release delete-asset "${TAG}" SHA256SUMS.txt.minisig --yes 2>/dev/null || true
+              gh release upload "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt --clobber
+            else
+              gh release create "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt \
+                --title "OpenOutwars ${TAG}" \
+                --notes-file release-notes.md \
+                --generate-notes \
+                --draft
             fi
-            # Rebuilding a draft: drop any signature made for the previous files.
-            gh release delete-asset "${TAG}" SHA256SUMS.txt.minisig --yes 2>/dev/null || true
-            gh release upload "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt --clobber
+            {
+              echo "## ${TAG} is a draft"
+              echo ""
+              echo "Nothing is public yet. To publish (docs/releasing.md):"
+              echo ""
+              echo "1. Download \`SHA256SUMS.txt\` from the draft release."
+              echo "2. On your own computer: \`python tools/release_sign.py sign <key file> SHA256SUMS.txt\`"
+              echo "3. Upload \`SHA256SUMS.txt.minisig\` to the draft, then publish it."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            gh release create "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt \
-              --title "OpenOutwars ${TAG}" \
-              --notes-file release-notes.md \
-              --generate-notes \
-              --draft
+            cat >> release-notes.md <<EOF
+
+          This release is not signed: the built-in updater reports it and links this page, but installs nothing until releases are signed (\`docs/releasing.md\`).
+          EOF
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt --clobber
+            else
+              DRAFT_FLAG=""
+              if [ "${DISPATCH_DRAFT}" = "true" ]; then
+                DRAFT_FLAG="--draft"
+              fi
+              gh release create "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt \
+                --title "OpenOutwars ${TAG}" \
+                --notes-file release-notes.md \
+                --generate-notes \
+                ${DRAFT_FLAG}
+            fi
+            echo "${TAG} was released unsigned: src/standalone/ow_release_keys.h lists no release key (docs/releasing.md)." >> "$GITHUB_STEP_SUMMARY"
           fi
-          {
-            echo "## ${TAG} is a draft"
-            echo ""
-            echo "Nothing is public yet. To publish (docs/releasing.md):"
-            echo ""
-            echo "1. Download \`SHA256SUMS.txt\` from the draft release."
-            echo "2. On your own computer: \`python tools/release_sign.py sign <key file> SHA256SUMS.txt\`"
-            echo "3. Upload \`SHA256SUMS.txt.minisig\` to the draft, then publish it."
-          } >> "$GITHUB_STEP_SUMMARY"

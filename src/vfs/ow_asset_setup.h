@@ -150,6 +150,10 @@ int  ow_zip_extract_memory(const uint8_t *zip_data, size_t zip_size,
  * (SDL-free header signature: pass SDL_Window* as void*, or NULL.)
  * --------------------------------------------------------------------------- */
 
+/* Open a web page (a release page) in the system browser. OW_ASSET_OK on
+ * success; OW_ASSET_ERR_UNSUPPORTED without SDL3 or in the browser build. */
+int  ow_asset_open_url(const char *url);
+
 int  ow_asset_show_open_folder_dialog(void *sdl_window, const char *default_location,
                                       ow_asset_picker_cb cb, void *ctx);
 
