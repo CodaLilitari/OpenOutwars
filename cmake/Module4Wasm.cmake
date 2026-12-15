@@ -7,6 +7,7 @@
 option(OW_ENABLE_WASM "Build Phase 4 Emscripten WebAssembly + WebGL 2 target" ON)
 
 if(EMSCRIPTEN AND OW_ENABLE_WASM)
+    include(${CMAKE_SOURCE_DIR}/cmake/FetchMonocypher.cmake)
     if(NOT _OW_STAGE2_CONFIGS_LOADED)
         set(_OW_STAGE2_CONFIGS_LOADED TRUE)
         include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Combat.cmake OPTIONAL)
@@ -38,6 +39,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_updater.c
+        src/standalone/ow_release_sig.c
         src/standalone/ow_game.c
         src/standalone/ow_stage2_stubs.c
         src/wasm/ow_wasm_window.c
@@ -69,6 +71,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
     target_link_libraries(openoutwars_wasm PRIVATE
         ow_phase3_core
         ow_warnings
+        ow_monocypher
         m
         ${OW_STAGE2_WASM_LIBS}
     )

@@ -53,7 +53,7 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
 | Multiplayer | DirectPlay 5 code and transports are present in the GOG release. A two-install TCP/IP gameplay test is still open. [Multiplayer notes](docs/multiplayer.md) |
 
-Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [roadmap](docs/roadmap.md)
+Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [releasing](docs/releasing.md) · [roadmap](docs/roadmap.md)
 
 ## Roadmap
 

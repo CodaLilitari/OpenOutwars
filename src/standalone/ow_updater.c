@@ -11,6 +11,7 @@
 #endif
 
 #include "standalone/ow_updater.h"
+#include "standalone/ow_release_sig.h"
 
 #include "vfs/ow_asset_setup.h"
 
@@ -277,6 +278,7 @@ const char *ow_updater_status_name(int status)
     case OW_UPDATE_ERR_READONLY_DIR:      return "readonly_install_dir";
     case OW_UPDATE_ERR_CANCELLED:         return "cancelled";
     case OW_UPDATE_ERR_UNSUPPORTED:       return "unsupported";
+    case OW_UPDATE_ERR_SIGNATURE:         return "signature_rejected";
     default:                              return "unknown_error";
     }
 }
@@ -1238,6 +1240,14 @@ static int j_parse_release_object(upd_jcur *c, const char *platform_id,
                 out_r->info.has_checksums  = 1;
                 out_r->info.checksums_size = a->size;
                 upd_copy_str(out_r->info.checksums_url, sizeof(out_r->info.checksums_url), a->url);
+            }
+        } else if (strcmp(a->name, "SHA256SUMS.txt.minisig") == 0) {
+            if (a->url_truncated || ow_updater_validate_url(a->url) != OW_UPDATE_OK) {
+                out_r->security_violation = 1;
+            } else if (a->size <= (uint64_t)OW_UPDATER_MAX_SIG_BYTES) {
+                out_r->info.has_signature  = 1;
+                out_r->info.signature_size = a->size;
+                upd_copy_str(out_r->info.signature_url, sizeof(out_r->info.signature_url), a->url);
             }
         } else if (out_r->info.tag_name[0] != '\0') {
             int prio = ow_updater_match_asset_name(a->name, out_r->info.tag_name, platform_id);
@@ -4550,6 +4560,13 @@ int ow_updater_check_sync(ow_update_channel channel,
                          (uint64_t)OW_UPDATER_MAX_JSON_BYTES, 0u, NULL,
                          OW_UPD_STATE_CHECKING, NULL, NULL,
                          &body, &body_len, NULL, &http_status);
+    if (rc == OW_UPDATE_ERR_HTTP && http_status == 404u && channel == OW_UPDATE_CHANNEL_STABLE) {
+        /* /releases/latest answers 404 when every published release is a
+         * pre-release: the stable channel has nothing to offer. */
+        free(body);
+        if (out_err != NULL) upd_copy_str(out_err, out_err_cap, "No stable release is published yet.");
+        return OW_UPDATE_UP_TO_DATE;
+    }
     if (rc != OW_UPDATE_OK) {
         if (out_err != NULL) {
             if (rc == OW_UPDATE_ERR_NET_DISABLED) {
@@ -4593,6 +4610,48 @@ int ow_updater_check_sync(ow_update_channel channel,
     return OW_UPDATE_UP_TO_DATE;
 }
 
+/* Download SHA256SUMS.txt.minisig and check it against the release keys built
+ * into this client (ow_release_sig.c). On failure, writes the reason to
+ * out_res->message. */
+static int upd_check_sums_signature(const ow_update_release_info *info,
+                                    const uint8_t *sums, size_t sums_len,
+                                    ow_update_progress_fn progress_cb, void *progress_ctx,
+                                    ow_update_install_result *out_res)
+{
+    uint8_t *sig_buf = NULL;
+    size_t sig_len = 0u;
+    uint32_t http_status = 0u;
+    char err[256];
+    int rc;
+
+    if (progress_cb != NULL) {
+        if (progress_cb(OW_UPD_STATE_VERIFYING, 0u, info->signature_size,
+                        "Checking the release signature...", progress_ctx) != 0) {
+            return OW_UPDATE_ERR_CANCELLED;
+        }
+    }
+    rc = upd_https_fetch(info->signature_url, 0,
+                         OW_UPDATER_CHECK_CONNECT_MS, OW_UPDATER_CHECK_TIMEOUT_MS,
+                         (uint64_t)OW_UPDATER_MAX_SIG_BYTES, info->signature_size, NULL,
+                         OW_UPD_STATE_VERIFYING, progress_cb, progress_ctx,
+                         &sig_buf, &sig_len, NULL, &http_status);
+    if (rc != OW_UPDATE_OK) {
+        snprintf(out_res->message, sizeof(out_res->message),
+                 "Failed to download SHA256SUMS.txt.minisig (%s, HTTP %u).",
+                 ow_updater_status_name(rc), (unsigned)http_status);
+        return rc;
+    }
+    rc = ow_release_verify_signed_file(sums, sums_len, (const char *)sig_buf, sig_len,
+                                       err, sizeof(err));
+    free(sig_buf);
+    if (rc != OW_SIG_OK) {
+        snprintf(out_res->message, sizeof(out_res->message),
+                 "Release signature check failed: %s Aborting update.", err);
+        return OW_UPDATE_ERR_SIGNATURE;
+    }
+    return OW_UPDATE_OK;
+}
+
 int ow_updater_download_and_install_sync(const ow_update_release_info *info,
                                          ow_update_progress_fn progress_cb,
                                          void *progress_ctx,
@@ -4631,8 +4690,22 @@ int ow_updater_download_and_install_sync(const ow_update_release_info *info,
                      "Release is missing mandatory SHA256SUMS.txt; aborting update.");
         return OW_UPDATE_ERR_CHECKSUM_MISSING;
     }
+    if (ow_release_key_count() == 0u) {
+        out_res->status = OW_UPDATE_ERR_SIGNATURE;
+        snprintf(out_res->message, sizeof(out_res->message),
+                 "This build trusts no release signing key, so it cannot install %s; "
+                 "download it from the release page instead.", info->tag_name);
+        return OW_UPDATE_ERR_SIGNATURE;
+    }
+    if (!info->has_signature || info->signature_url[0] == '\0') {
+        out_res->status = OW_UPDATE_ERR_SIGNATURE;
+        upd_copy_str(out_res->message, sizeof(out_res->message),
+                     "Release is not signed (no SHA256SUMS.txt.minisig); aborting update.");
+        return OW_UPDATE_ERR_SIGNATURE;
+    }
     if (ow_updater_validate_url(info->asset_url) != OW_UPDATE_OK ||
-        ow_updater_validate_url(info->checksums_url) != OW_UPDATE_OK) {
+        ow_updater_validate_url(info->checksums_url) != OW_UPDATE_OK ||
+        ow_updater_validate_url(info->signature_url) != OW_UPDATE_OK) {
         out_res->status = OW_UPDATE_ERR_SECURITY;
         upd_copy_str(out_res->message, sizeof(out_res->message),
                      "Release download URL failed strict HTTPS GitHub allowlist.");
@@ -4712,6 +4785,12 @@ int ow_updater_download_and_install_sync(const ow_update_release_info *info,
         snprintf(out_res->message, sizeof(out_res->message),
                  "Failed to download SHA256SUMS.txt (%s, HTTP %u).",
                  ow_updater_status_name(rc), (unsigned)http_status);
+        goto fail;
+    }
+
+    /* 2b. SHA256SUMS.txt must carry a signature from a release key built into this client. */
+    rc = upd_check_sums_signature(info, sums_buf, sums_len, progress_cb, progress_ctx, out_res);
+    if (rc != OW_UPDATE_OK) {
         goto fail;
     }
 
@@ -4900,7 +4979,7 @@ int ow_updater_evaluate_json_summary(const char *release_json, size_t release_js
     int rc;
     int avail = 0;
     char esc_cur[96], esc_tag[96], esc_ver[96], esc_html[640];
-    char esc_aname[160], esc_aurl[1200], esc_curl[1200];
+    char esc_aname[160], esc_aurl[1200], esc_curl[1200], esc_surl[1200];
     int n;
 
     if (out_buf == NULL || out_cap < 64u) return -1;
@@ -4926,12 +5005,14 @@ int ow_updater_evaluate_json_summary(const char *release_json, size_t release_js
     upd_json_escape(info.asset_name, esc_aname, sizeof(esc_aname));
     upd_json_escape(info.asset_url, esc_aurl, sizeof(esc_aurl));
     upd_json_escape(info.checksums_url, esc_curl, sizeof(esc_curl));
+    upd_json_escape(info.signature_url, esc_surl, sizeof(esc_surl));
 
     n = snprintf(out_buf, out_cap,
                  "{\"ok\":true,\"available\":%s,\"current\":\"%s\",\"latest\":\"%s\","
                  "\"tag\":\"%s\",\"prerelease\":%s,\"html_url\":\"%s\","
                  "\"has_asset\":%s,\"asset_name\":\"%s\",\"asset_url\":\"%s\","
-                 "\"asset_size\":%" PRIu64 ",\"has_checksums\":%s,\"checksums_url\":\"%s\"}",
+                 "\"asset_size\":%" PRIu64 ",\"has_checksums\":%s,\"checksums_url\":\"%s\","
+                 "\"has_signature\":%s,\"signature_url\":\"%s\"}",
                  avail ? "true" : "false",
                  esc_cur, esc_ver, esc_tag,
                  info.prerelease ? "true" : "false",
@@ -4940,7 +5021,9 @@ int ow_updater_evaluate_json_summary(const char *release_json, size_t release_js
                  esc_aname, esc_aurl,
                  info.asset_size,
                  info.has_checksums ? "true" : "false",
-                 esc_curl);
+                 esc_curl,
+                 info.has_signature ? "true" : "false",
+                 esc_surl);
     return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
 }
 

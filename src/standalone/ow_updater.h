@@ -45,6 +45,7 @@ extern "C" {
 
 #define OW_UPDATER_MAX_JSON_BYTES     (512u * 1024u)                 /* 512 KiB */
 #define OW_UPDATER_MAX_SUMS_BYTES     (256u * 1024u)                 /* 256 KiB */
+#define OW_UPDATER_MAX_SIG_BYTES      4096u                          /* SHA256SUMS.txt.minisig */
 #define OW_UPDATER_MAX_ARCHIVE_BYTES  (256ULL * 1024ULL * 1024ULL)   /* 256 MiB */
 #define OW_UPDATER_MAX_EXTRACT_BYTES  (512ULL * 1024ULL * 1024ULL)   /* 512 MiB */
 #define OW_UPDATER_MAX_EXTRACT_FILES  4096u
@@ -72,7 +73,8 @@ typedef enum ow_update_status {
     OW_UPDATE_ERR_IO                = -12,
     OW_UPDATE_ERR_READONLY_DIR      = -13,
     OW_UPDATE_ERR_CANCELLED         = -14,
-    OW_UPDATE_ERR_UNSUPPORTED       = -15
+    OW_UPDATE_ERR_UNSUPPORTED       = -15,
+    OW_UPDATE_ERR_SIGNATURE         = -16  /* SHA256SUMS.txt unsigned, or not by a trusted key */
 } ow_update_status;
 
 typedef enum ow_update_channel {
@@ -118,6 +120,9 @@ typedef struct ow_update_release_info {
     int       has_checksums;
     char      checksums_url[1024];
     uint64_t  checksums_size;
+    int       has_signature;      /* SHA256SUMS.txt.minisig published (docs/releasing.md) */
+    char      signature_url[1024];
+    uint64_t  signature_size;
     ow_semver semver;
 } ow_update_release_info;
 

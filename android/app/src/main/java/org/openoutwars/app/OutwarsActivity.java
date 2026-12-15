@@ -66,6 +66,7 @@ public class OutwarsActivity extends SDLActivity {
     private static final int MAX_UPDATE_REDIRECTS = 5;
     private static final int MAX_JSON_BYTES = 512 * 1024;
     private static final int MAX_SUMS_BYTES = 256 * 1024;
+    private static final int MAX_SIG_BYTES = 4096;
     private static final long MAX_APK_BYTES = 256L * 1024L * 1024L;
     private static final Set<String> ALLOWED_UPDATE_HOSTS = new HashSet<String>(Arrays.asList(
             "api.github.com",
@@ -90,7 +91,9 @@ public class OutwarsActivity extends SDLActivity {
     public static native void nativeSelectVisualMode(int mode);
     public static native String nativeUpdaterGetVersion();
     public static native String nativeUpdaterEvaluateReleaseJson(String releaseJson, boolean prerelease);
-    public static native boolean nativeUpdaterVerifyApkSha256Sums(String apkPath, String sumsText, String assetName);
+    /** Returns "" if SHA256SUMS.txt is signed by a trusted release key and the APK matches it, else the reason. */
+    public static native String nativeUpdaterVerifyApkSignedSums(String apkPath, byte[] sums, byte[] signature,
+                                                                 String assetName);
 
     @Override
     protected String[] getLibraries() {
@@ -658,10 +661,12 @@ public class OutwarsActivity extends SDLActivity {
                     String assetName = info.optString("asset_name", "");
                     String assetUrl = info.optString("asset_url", "");
                     String checksumsUrl = info.optString("checksums_url", "");
+                    String signatureUrl = info.optString("signature_url", "");
 
                     if (ok && available && isAllowlistedHttpsUrl(htmlUrl)
                             && htmlUrl.startsWith("https://github.com/")) {
-                        showUpdateOfferDialog(current, tag, htmlUrl, assetName, assetUrl, checksumsUrl);
+                        showUpdateOfferDialog(current, tag, htmlUrl, assetName, assetUrl, checksumsUrl,
+                                signatureUrl);
                     } else if (userInitiated) {
                         if (ok) {
                             showToast("OpenOutwars v" + current + " is up to date.");
@@ -701,12 +706,14 @@ public class OutwarsActivity extends SDLActivity {
 
     private void showUpdateOfferDialog(final String current, final String tag,
                                        final String htmlUrl, final String assetName,
-                                       final String assetUrl, final String checksumsUrl) {
+                                       final String assetUrl, final String checksumsUrl,
+                                       final String signatureUrl) {
         final boolean canDownloadApk = isSafeSegment(tag)
                 && isSafeSegment(assetName)
                 && assetName.toLowerCase(Locale.US).endsWith(".apk")
                 && isAllowlistedHttpsUrl(assetUrl)
-                && isAllowlistedHttpsUrl(checksumsUrl);
+                && isAllowlistedHttpsUrl(checksumsUrl)
+                && isAllowlistedHttpsUrl(signatureUrl);
 
         runOnUiThread(new Runnable() {
             @Override
@@ -718,7 +725,7 @@ public class OutwarsActivity extends SDLActivity {
                 builder.setTitle("OpenOutwars " + tag + " Available");
                 builder.setMessage("Current version: v" + current + "\n\n"
                         + (canDownloadApk
-                        ? ("Download " + assetName + " and verify SHA256SUMS.txt before staging?")
+                        ? ("Download " + assetName + " and check its signature and SHA-256 before staging?")
                         : "Open the verified GitHub Releases page to download the update?"));
                 builder.setPositiveButton(
                         canDownloadApk ? "Download & Verify APK" : "View Release",
@@ -726,7 +733,8 @@ public class OutwarsActivity extends SDLActivity {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (canDownloadApk) {
-                                    downloadAndVerifyApkAsync(tag, htmlUrl, assetName, assetUrl, checksumsUrl);
+                                    downloadAndVerifyApkAsync(tag, htmlUrl, assetName, assetUrl, checksumsUrl,
+                                            signatureUrl);
                                 } else {
                                     openValidatedReleaseUrl(htmlUrl);
                                 }
@@ -747,7 +755,7 @@ public class OutwarsActivity extends SDLActivity {
 
     private void downloadAndVerifyApkAsync(final String tag, final String htmlUrl,
                                            final String assetName, final String assetUrl,
-                                           final String checksumsUrl) {
+                                           final String checksumsUrl, final String signatureUrl) {
         if (!updateInFlight.compareAndSet(false, true)) {
             showToast("Update operation already running…");
             return;
@@ -760,7 +768,8 @@ public class OutwarsActivity extends SDLActivity {
                 try {
                     byte[] sumsBytes = fetchAllowlistedHttps(
                             checksumsUrl, false, 5000, 15000, MAX_SUMS_BYTES, null);
-                    String sumsText = new String(sumsBytes, StandardCharsets.UTF_8);
+                    byte[] sigBytes = fetchAllowlistedHttps(
+                            signatureUrl, false, 5000, 15000, MAX_SIG_BYTES, null);
 
                     File updatesDir = new File(new File(getCacheDir(), "updates"), tag);
                     apkFile = new File(updatesDir, assetName);
@@ -771,12 +780,13 @@ public class OutwarsActivity extends SDLActivity {
 
                     fetchAllowlistedHttps(assetUrl, false, 15000, 120000, MAX_APK_BYTES, apkFile);
 
-                    boolean verified = nativeUpdaterVerifyApkSha256Sums(
-                            apkFile.getAbsolutePath(), sumsText, assetName);
-                    if (!verified) {
+                    String problem = nativeUpdaterVerifyApkSignedSums(
+                            apkFile.getAbsolutePath(), sumsBytes, sigBytes, assetName);
+                    if (problem == null || !problem.isEmpty()) {
                         //noinspection ResultOfMethodCallIgnored
                         apkFile.delete();
-                        showToast("SHA-256 verification failed for " + assetName + "; deleted download.");
+                        showToast((problem == null ? "Update check failed." : problem)
+                                + " Deleted the download.");
                         return;
                     }
 
@@ -789,7 +799,7 @@ public class OutwarsActivity extends SDLActivity {
                             }
                             new AlertDialog.Builder(OutwarsActivity.this)
                                     .setTitle("Verified Update Ready")
-                                    .setMessage("Verified " + assetName + " (SHA-256 OK).\n\n"
+                                    .setMessage("Verified " + assetName + " (signature and SHA-256 OK).\n\n"
                                             + "Staged in app cache:\n" + stagedApk.getAbsolutePath())
                                     .setPositiveButton("Open GitHub Release",
                                             new DialogInterface.OnClickListener() {
