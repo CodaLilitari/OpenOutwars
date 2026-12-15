@@ -1,0 +1,3 @@
+# 900-tick zero-input idle driver (used for Jug01, oasis6, rag02, ANUB05)
+tick,actions_hex,mouse_dx,mouse_dy
+0,0x0,0,0

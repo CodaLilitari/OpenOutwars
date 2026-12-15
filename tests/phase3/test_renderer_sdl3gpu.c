@@ -736,6 +736,24 @@ static void test_sdl3gpu_0x80_fog_and_per_draw_atmo(void)
 
 int main(void)
 {
+    if (!ow_renderer_sdl3gpu_is_available()) {
+        ow_renderer_config rcfg;
+        ow_renderer *ren = NULL;
+        memset(&rcfg, 0, sizeof(rcfg));
+        ow_visual_preset_classic_sw(&rcfg.visual);
+        rcfg.visual.width = 64;
+        rcfg.visual.height = 64;
+        rcfg.offscreen = 1;
+        if (ow_renderer_create_sdl3gpu(&rcfg, &ren) == 0 || ren != NULL) {
+            fprintf(stderr, "FAIL: ow_renderer_create_sdl3gpu succeeded while unavailable\n");
+            if (ren != NULL) {
+                ow_renderer_destroy(ren);
+            }
+            return 1;
+        }
+        printf("SKIP test_renderer_sdl3gpu (SDL3 GPU backend disabled or no compiled shaders)\n");
+        return 77;
+    }
     OW_RUN_TEST(test_sdl3gpu_availability_and_driver);
     OW_RUN_TEST(test_sdl3gpu_fog_sw_vs_d3d);
     OW_RUN_TEST(test_sdl3gpu_filter_flag80_nearest_vs_linear);

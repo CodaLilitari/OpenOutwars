@@ -53,21 +53,35 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_INPUT=0)
     endif()
 
+    set(_ow_p4_net_http_src "")
     if(TARGET ow_net)
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=1)
         list(APPEND _ow_p4_libs ow_net)
     else()
         list(APPEND _ow_p4_defs OW_STANDALONE_HAVE_NET=0)
+        # ow_lobby_client.c uses the URL, origin and mission-name checks in
+        # ow_net_http.c even when the transport library (ow_net) is not built.
+        set(_ow_p4_net_http_src src/net/ow_net_http.c)
+        if(WIN32)
+            list(APPEND _ow_p4_libs winhttp ws2_32)
+        endif()
     endif()
 
     add_library(ow_standalone_core STATIC
         src/standalone/ow_formats.c
+        src/standalone/ow_collide.c
+        src/standalone/ow_body_core.c
+        src/standalone/ow_proj_core.c
+        src/standalone/ow_units_core.c
+        src/standalone/ow_mission_core.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
+        src/standalone/ow_trace_replay.c
         src/standalone/ow_game.c
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
         ${OW_STAGE2_STANDALONE_SOURCES}
+        ${_ow_p4_net_http_src}
     )
     target_include_directories(ow_standalone_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -149,6 +163,38 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             set_tests_properties(phase4_mcp_server PROPERTIES
                 ENVIRONMENT "${_ow_p4_mcp_env}"
             )
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_lod_zones_detail.c")
+            add_executable(test_lod_zones_detail
+                tests/phase4/test_lod_zones_detail.c
+            )
+            target_link_libraries(test_lod_zones_detail PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_lod_zones_detail COMMAND test_lod_zones_detail)
+            set(_ow_p4_lzd_env
+                "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"
+                "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4"
+            )
+            if(NOT WIN32)
+                list(APPEND _ow_p4_lzd_env
+                    "SDL_VIDEODRIVER=offscreen"
+                    "SDL_AUDIODRIVER=dummy"
+                )
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_lzd_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_lod_zones_detail PROPERTIES
+                ENVIRONMENT "${_ow_p4_lzd_env}"
+            )
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_trace_replay.c")
+            add_executable(test_trace_replay
+                tests/phase4/test_trace_replay.c
+            )
+            target_link_libraries(test_trace_replay PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_trace_replay COMMAND test_trace_replay)
         endif()
 
         if(OW_STAGE2_TEST_SETUP)

@@ -2,11 +2,11 @@
 
 OpenOutwars Phase 4 is an **early preview** of a pure 64-bit C11 standalone executable (`openoutwars`) running directly from the player's own Outwars game data with **no `outwars.exe` required**, alongside a JSON-RPC 2.0 / MCP stdio control server (`openoutwars-mcp`), an Emscripten **WebAssembly + WebGL 2 + WebRTC** browser build (`openoutwars.js` + `openoutwars.wasm`), an **Android** project (`android/`, `arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0), a 7-job CI matrix (`.github/workflows/ci.yml`), and a 7-job multi-platform GitHub Release workflow (`.github/workflows/release.yml`).
 
-**Current status and known gaps ([14 December 2026 review](review-2026-12-14.md)):**
-- **Not yet compared tick-for-tick with the original game.** The test suites in `tests/phase4/` check cross-platform repeatability and self-consistency against expectations written beside them; recording traces from `outwars.exe` via the hook DLL and replaying them here is open ([handoff Item 4](handoff-vespera-2026-12-14.md#4-record-the-original-and-replay-it-the-main-job)).
-- **Simplified ground collision ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)).** `sim_apply_terrain_contact` (`ow_sim.c`) and `combat_apply_terrain_contact` (`ow_combat.c`) currently check heightfields and `.GPC`/`.RPC` ramps only, not mesh geometry (`hierarchy_collide`). In 900-frame idle runs, the player falls out of the level or dies falling in **14 of 38 GOG missions**.
-- **Load-time LOD/zone flattening.** `ow_formats.c` selects the nearest LOD band and inside zone child once at load instead of per frame ([handoff Item 6](handoff-vespera-2026-12-14.md#6-draw-what-the-original-draws)).
-- **Custom HUD, custom menus, and resource IDs.** `ow_shell.c` and `ow_hud.c` draw new designs rather than running `.SPT` scripts and the original HUD, and `owres.dll` mission text currently renders as `[RES#...]` IDs ([handoff Item 7](handoff-vespera-2026-12-14.md#7-use-the-games-own-text-and-screens)).
+**Current status and known gaps (15 December 2026; see the [14 December review](review-2026-12-14.md) for how it got here):**
+- **Compared with the original through eight recorded traces.** The hook DLL records the original game's state each tick, and `tools/replay_traces.py` replays those traces in `openoutwars` ([traces.md](traces.md)). The player's state, triggers and result match on every tick in `ANUB03_death`, `ANUB03_glider` and `ANUB05_idle`. Unit positions differ from tick 0 in all eight; in `Mik01_route` the player drifts at tick 214 and the mission ends unresolved where the original wins. The other suites in `tests/phase4/` check repeatability and self-consistency.
+- **Collision is ported from the hook.** `ow_collide.c` carries `hierarchy_collide` (`0x4E82E4`), `part_collide_world` (`0x4EAFF0`) and `player_physics_collide` (`0x42F8E0`); `ow_body_core.c` and `ow_proj_core.c` carry the player body (`0x428980`) and projectile (`0x4A9888`) steps; `ow_units_core.c` (`0x411E78`) and `ow_mission_core.c` (`0x433F70`) are partial, and unit speeds are calibrated to the traces rather than ported. At `7bac922` the heightfield-and-ramp shortcut let the idle player fall out of 14 of 38 GOG missions ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)); with the port none fall in 900 idle frames, and the three glider starts (`ANUB03`, `anub3m`, `DEAD03`) are still airborne at 900 frames (the sweep script is in the appendix of [the handoff](handoff-vespera-2026-12-14.md)).
+- **LOD bands and zones are chosen per frame** (`ow_dpc_eval_frame`), with the original's divide-first distance arithmetic and the three detail levels' fog and clip ranges (`tests/phase4/test_lod_zones_detail.c`).
+- **The game's own screens in the classic modes.** The two classic visual modes run the `.SPT` menus, draw the HUD from the sprite tables in each level's `.DPC` (special groups 6000, 6010, 6020) and take text from `owres.dll` (`tests/phase4/test_owres_spt_hud.c`). Enhanced mode uses the project's own Shell and HUD by default; `--hud classic|enhanced` chooses the HUD in any mode.
 - **Weapon labels.** All 40 rows in `ow_weapons_table.c` equal the 40 × `0x28` bytes at `0x529364` in `outwars.exe`; 14 weapon names come from `outwars.exe`/`owres.dll` and 26 are project labels ([review Finding 1](review-2026-12-14.md#1-the-standalone-engine-is-not-the-verified-code-and-its-parity-is-untested)).
 
 All Phase 4 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror` on GCC/Clang/Emscripten/Android and `/W4 /WX` on MSVC), uses zero 32-bit pointer casts, and executes through a single non-blocking frame step (`ow_game_step(game, dt_ms)`) shared identically by desktop interactive play, deterministic headless CLI runs, MCP agent automation, Android, and browser `emscripten_set_main_loop`.
@@ -17,8 +17,8 @@ All Phase 4 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic
 
 | Path | Responsibility |
 | --- | --- |
-| `src/standalone/ow_formats.{h,c}` | Pure 64-bit read-only data loaders over `ow_vfs`: `.MML`, `.MIS` (v1.8 & v1.9, zero trailing bytes), `.DPC` (hierarchy, meshes, opcodes 0–15, scale nodes, switches, convex volumes, and heightfields — currently flattens nearest LOD band and inside zone child at load), `.TPC` (8-bit paletted RGB555 + flags + shared palettes), `.GPC`/`.RPC` (`world_ground_at` ramp math), `.MC` (`motion.ff` skeletons + shortest-arc 4096-step interpolation), `units.ff`, `shelldb/*.spt`, and mission briefing text (`misn/<name>a.txt`). |
-| `src/standalone/ow_sim.{h,c}` | Deterministic fixed-timestep simulation core (`ow_sim_step`): seeded PRNG, shift-delta heightfield contact math + `.GPC`/`.RPC` ramp fallback (simplified terrain shortcut — does not yet use `hierarchy_collide`; see [issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)), trigger & action evaluator (kinds 0–6 triggers, kinds 0–7 actions, cascading flag/counter/switch/unit events, countdowns, Effect 12 `TurnOffJets`, mission victory `result=4` / failure `result=5`), AI nav-point route stepping, pickups, projectiles, camera modes (3rd/1st/free), canonical SHA-256 state hash, and JSON snapshot serializer. |
+| `src/standalone/ow_formats.{h,c}` | Pure 64-bit read-only data loaders over `ow_vfs`: `.MML`, `.MIS` (v1.8 & v1.9, zero trailing bytes), `.DPC` (hierarchy, meshes, opcodes 0–15, scale nodes, switches, convex volumes, and heightfields — LOD bands and zones chosen per frame by `ow_dpc_eval_frame`), `.TPC` (8-bit paletted RGB555 + flags + shared palettes), `.GPC`/`.RPC` (`world_ground_at` ramp math), `.MC` (`motion.ff` skeletons + shortest-arc 4096-step interpolation), `units.ff`, `shelldb/*.spt`, and mission briefing text (`misn/<name>a.txt`). |
+| `src/standalone/ow_sim.{h,c}` | Deterministic fixed-timestep simulation core (`ow_sim_step`): seeded PRNG, shift-delta heightfield contact math + `.GPC`/`.RPC` ramp fallback (mesh collision goes through the `hierarchy_collide` port in `ow_collide.c`), trigger & action evaluator (kinds 0–6 triggers, kinds 0–7 actions, cascading flag/counter/switch/unit events, countdowns, Effect 12 `TurnOffJets`, mission victory `result=4` / failure `result=5`), AI nav-point route stepping, pickups, projectiles, camera modes (3rd/1st/free), canonical SHA-256 state hash, and JSON snapshot serializer. |
 | `src/standalone/ow_replay.{h,c}` | Deterministic keyframe CSV replay parser & runner (`ow_replay_run`) reporting state hash, sampled trajectory, fired triggers, and mission victory/failure. |
 | `src/standalone/ow_game.{h,c}` | Unified runtime integrating `ow_vfs`, `ow_sim`, `ow_renderer` (`gl3` & `sdl3gpu`, all 3 visual modes + HD texture packs), `ow_audio` (3D QMixer math + `.gry` + MS-ADPCM + OGG CD music + HD sound packs), `ow_input` (raw mouse + DIK + gamepad + INI rebinding), `ow_net` (`none`/`loopback`/`webrtc`), 2D RGB565 HUD overlay (`vga8x8.fnt` LSB-first glyphs), and offscreen GL3 PNG frame capture with SHA-256 receipts. |
 | `src/standalone/ow_mcp_server.{h,c}` | Self-contained JSON-RPC 2.0 / MCP stdio server (auto-detecting newline JSON and `Content-Length:` framing) and plain JSON control dispatcher (`openoutwars --json-control`). |
@@ -32,14 +32,24 @@ All Phase 4 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic
 | `cmake/Module4Standalone.cmake` | Phase 4 native CMake targets (`ow_standalone_core`, `openoutwars`, `openoutwars-mcp`, `phase4_standalone_sim`, `phase4_mcp_server`). |
 | `cmake/Module4Wasm.cmake` | Emscripten WebAssembly + WebGL 2 CMake target (`openoutwars.js` + `openoutwars.wasm`). |
 | `cmake/Module4Mingw64Toolchain.cmake` | 64-bit Windows (`x86_64-w64-mingw32-gcc-posix`) cross-compilation toolchain. |
-| `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Combat module (`OW_STAGE2_HAVE_COMBAT=1`): 40-weapon table matching the 40 × `0x28` retail rows at `0x00529364` ([review](review-2026-12-14.md#what-held-up); 26 names are project labels), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), simplified jetpack/glider/fall-damage/armor physics (terrain contact uses heightfield/ramp shortcut; see [issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)), pickups, mines/napalm, and 6 MP ruleset prototypes (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
-| `src/standalone/ow_raycast.c`, `ow_ai.{h,c}`, `ow_campaign.{h,c}` | AI & campaign module (`OW_STAGE2_HAVE_AI_CAMPAIGN=1`): DPC+ramp world raycaster, 36-class unit table, 8 formations, LOD-9 targeting & 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves (not yet compared against `outwars.exe` traces). |
-| `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Animated rendering, audio, custom Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across 3 visual modes, 3D QMixer + WebAudio JSON drain, custom 11-screen Shell (not `.SPT`, includes First-Run Asset Setup), and custom tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
+| `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Stage 2 combat (`OW_STAGE2_HAVE_COMBAT=1`): all 40 numeric weapon rows match retail `outwars.exe` VA `0x00529364` (14 verbatim `owres.dll` weapon names + 26 explicitly flagged `OW_WFLAG_PROJECT_LABEL` project labels; see Section 1.1), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack + glider + fall-damage + armor absorption, pickups, mines/napalm, and 6 multiplayer rulesets, not yet compared with the original (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
+| `src/standalone/ow_raycast.c`, `ow_ai.{h,c}`, `ow_campaign.{h,c}` | Stage 2 AI & campaign (`OW_STAGE2_HAVE_AI_CAMPAIGN=1`): DPC+ramp world raycaster, 36-class unit table, 8 formations, LOD-9 targeting & 13 orders, hazard/trigger/switch/killzone volumes & destructible splash, `.CMP` campaign progression, briefings, and atomic profile saves. Unit positions differ from the original at tick 0 in all eight recorded traces ([traces.md](traces.md)). |
+| `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Stage 2 animated rendering, audio, Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across 3 visual modes, 3D QMixer + WebAudio JSON drain, 11-screen Shell (including First-Run Asset Setup), and tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
 | `src/standalone/ow_net_proto.{h,c}`, `ow_net_session.c`, `ow_lobby_client.c`, `src/wasm/ow_wasm_mp.c`, `web/mp_client.js`, `tests/phase4/dogfood_e2e.mjs` | Stage 2 multiplayer & E2E (`OW_STAGE2_HAVE_MP_PROTO=1`): 13-message authoritative OWP2 protocol (`ow-rel` + 30 Hz `ow-unrel`), native Dropzone HTTP client (`libcurl` + POSIX/WinSock fallback), browser Dropzone/WebRTC UI, and live native ↔ Chrome WASM E2E harness. |
 | `src/vfs/ow_iso9660.{h,c}`, `ow_zip_extract.c`, `ow_asset_setup.{h,c}`, `ow_vfs_iso_bridge.c`, `src/wasm/ow_wasm_assets.c`, `web/asset_picker.js`, `android/` | Stage 2 retail asset targeting & Android (`OW_STAGE2_HAVE_ASSETS=1`): zero-extraction pure-C11 ISO 9660 + Joliet / raw 2352-byte `.bin` VFS, pure-C11 RFC 1951 DEFLATE/STORE `.zip` extractor, GOG Inno Setup importer (`innoextract`), atomic `config.ini` + auto-detect, universal Android APK (`arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0 + SAF pickers + touch/gamepad HUD). See [docs/assets-and-platforms.md](assets-and-platforms.md). |
 | `cmake/Stage2_*.cmake` | Modular plugin hooks auto-loaded by desktop, Emscripten WASM, and Android CMake (`Stage2_Combat`, `Stage2_AiCampaign`, `Stage2_RenderShell`, `Stage2_MpDogfood`, `Stage2_Assets`). |
-| `.github/workflows/{ci,release}.yml` | 7-job multi-platform CI (`linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`, `android`) and `v0.1.0`-ready 7-job release workflow with zero-retail-asset audit and `SHA256SUMS.txt`. |
+| `.github/workflows/{ci,release}.yml` | 7-job multi-platform CI (`linux`, `windows`, `macos`, `wasm-webgl2`, `rust-workspace`, `python-tools`, `android`) and `v0.1.0`-ready 7-job release workflow with zero-retail-asset audit, `LICENSE`/`NOTICE`/`LICENSE-ADDENDUM.md` bundling across all targets (including Android APK `assets/`), and `SHA256SUMS.txt`. |
 | `skills/openoutwars-engine/SKILL.md` | Agent skill guide for driving `openoutwars` and `openoutwars-mcp`. |
+
+### 1.1 Weapon Name Provenance (`src/standalone/ow_weapons_table.c`)
+
+The retail weapon table in `outwars.exe` (VA `0x00529364`, file offset `0x117164`, 40 × `0x28` bytes) stores **only numeric fields** (10 × `int32_t` per row) and no name strings. Cross-checking all 40 display names in `src/standalone/ow_weapons_table.c` against `outwars.exe` and the 1,698 Win32 string-table entries in `owres.dll` gives the exact split encoded in `ow_weapon_spec.name_is_retail` and `OW_WFLAG_PROJECT_LABEL`:
+
+| Category | Count | Weapon IDs | Provenance |
+| --- | --- | --- | --- |
+| **Retail `owres.dll` weapon names** (`name_is_retail = 1`) | **14** | `0` Pulse Rifle (`1301`), `1` Auto-Rifle (`120`; `1302` *Autorifle*), `2` Frag Grenade (`101`, `1306`), `3` Guided Missile (`102`, `1311`), `4` Flechette Cannon (`122`, `1304`), `5` Rocket Pod (`100`, `1310`), `6` Timed Mine (`110`; `1316` *Timed Charge Mine*), `7` Proximity Mine (`111`, `1314`), `9` Remote Mine (`112`, `1315`), `10` ECM Grenade (`104`, `1309`), `11` Cluster Grenade (`106`, `1307`), `13` Swarm Missile (`105`, `1312`), `16` Flame Thrower (`121`, `1303`), `18` Napalm Grenade (`103`, `1308`) | Verbatim strings from `owres.dll` loadout (`100`–`123`) and/or library (`1301`–`1316`) string tables. |
+| **Project-coined player / special labels** (`name_is_retail = 0`, `OW_WFLAG_PROJECT_LABEL`) | **6** | `8` Mine B, `12` Anti-Jump Missile, `14` Target Designator, `15` Flare, `17` Plasma Cannon, `19` Outball | Not weapon strings in `outwars.exe` or `owres.dll` (`owres.dll` names slots `12` and `17` *Fuel-Bonding Missile* (`107`/`1313`) and *Gauss Cannon* (`123`/`1305`), names the Rugby mode/item *Combat Basketball*/*Basketball* (`25`/`1870`), and only uses the word *flare* in Oasis 2 training dialogue `30013` *"three flare targets"*). |
+| **Project-coined enemy / turret labels** (`name_is_retail = 0`, `OW_WFLAG_PROJECT_LABEL`) | **20** | `20`–`39` (Enemy Light Laser, Assassin Pulse Bolt, Defender Energy Beam, Berzerker Missile A, Berzerker Plasma Glob, Berzerker Heavy Shell, Berzerker Homing Missile, Defender Mortar, Strikecraft Heavy Bomb, Enemy Cluster Warhead, Hopper Rapid Bolt, Assassin Frag Grenade, Tank Main Cannon, Mobile Launcher Missile, Heavy Alien Bolt, Heavy Striker Cannon, Turret Plasma Burst, Heavy Turret Plasma, Heavy Mortar Shell, HStrike Pulse Barrage) | Not strings in `outwars.exe` or `owres.dll`; descriptive OpenOutwars labels coined from `0x529364` numeric rows and unit-weapon callers (`uc_weapons`). |
 
 ---
 
@@ -67,8 +77,6 @@ Swap `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++` for Clang 21.
 ### 64-bit Windows (`openoutwars.exe` / `openoutwars-mcp.exe`)
 
 **Cross-compile from Linux via MinGW-w64 POSIX (`x86_64-w64-mingw32`):**
-
-> **Known build issue:** `-DOW_ENABLE_NET=OFF` currently fails to link because `ow_net_session.c` calls `ow_net_*` unconditionally ([review Finding 5](review-2026-12-14.md#5-build-options-and-tests-tied-to-one-machine), tracked in [handoff Item 8](handoff-vespera-2026-12-14.md#8-build-and-test-hygiene)).
 
 ```bash
 cmake -S . -B /root/openoutwars-build/p4/win64 -G Ninja \
@@ -119,6 +127,20 @@ OW_TEST_GAME_DIR=/path/to/outwars-gog \
 
 To run in a browser, serve `web/` alongside the built `openoutwars.js` and `openoutwars.wasm` from any local static HTTP server (e.g. `python3 -m http.server`) and select your own local Outwars directory in the UI. **No game files are ever bundled or uploaded.**
 
+### Local Real-Mission Verification (`tools/run_local_tests.py`)
+
+CI has no retail/GOG game data, so the real-mission CTest suites only run locally. Run the single local verification script against your own read-only Outwars install and paste its Markdown summary block into pull requests that touch the engine:
+
+```bash
+python3 tools/run_local_tests.py --game-dir /path/to/outwars-gog
+```
+
+Useful flags:
+- `--build-dir /path/to/build` — custom out-of-tree CMake build directory (defaults to `<tempdir>/openoutwars-local-tests`)
+- `--compiler gcc|clang` — select GCC or Clang explicitly
+- `--sdl3gpu auto|on|off`, `--net on|off`, `--webrtc on|off` — match custom subsystem toggles (`--sdl3gpu auto` enables SDL3 GPU only when `glslc` or `dxc` is available)
+- `--skip-cmake`, `--skip-python`, `--skip-rust`, `--skip-lobby`, `--keep-going`, `--markdown-out summary.md`
+
 ---
 
 ## 3. Standalone CLI & MCP Agent Protocol
@@ -154,7 +176,7 @@ openoutwars --headless --game-dir /path/to/outwars-gog \
 
 ## 4. Measured Build & Repeatability Receipts
 
-All tests below ran strictly read-only against `outwars-gog/` and community fan missions `owup/netmisn/{abyss.mis, anub1-sml.mis}` (zero game assets or binaries committed). Except for the single-point heightfield contact check below, these runs test cross-platform build hygiene and **self-repeatability** (`tests/phase4/`) — they do **not** compare standalone behavior tick-for-tick with `outwars.exe`.
+All tests below ran strictly read-only against `outwars-gog/` and community fan missions `owup/netmisn/{abyss.mis, anub1-sml.mis}` (zero game assets or binaries committed). Apart from the single-point heightfield contact check below, these runs test cross-platform build hygiene and **self-repeatability** (`tests/phase4/`). The tick-by-tick comparison with `outwars.exe` is in [traces.md](traces.md).
 
 ### Single-Point Shift-3 Heightfield Contact Check (`structs/mik01.dpc`)
 
@@ -164,7 +186,7 @@ Re-runnable via `tests/phase4/test_standalone_sim.c` (`OW_TEST_GAME_DIR=<GOG ins
 - `plane = (2220, 634, 3383), D = -4625`
 - `depth_hf = -3`, `world_depth = 12`, `push = (+6, +1, +9)`
 
-Matches the single-point contact calculation recorded from `outwars.exe` in [docs/handoff.md](handoff.md#landing-contact-resolution) across all four toolchains. This checks one heightfield node only and does not cover mesh collision (`hierarchy_collide`, [issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)).
+Matches the single-point contact calculation recorded from `outwars.exe` in [the batch log](phase2-batch-log.md#landing-contact-resolution) across all four toolchains. This checks one heightfield node only; mesh collision is checked by the trace replays ([traces.md](traces.md)).
 
 ### Cross-Architecture Build & Repeatability Receipts (all 5 `OW_STAGE2_HAVE_*=1` active)
 
@@ -176,7 +198,7 @@ Matches the single-point contact calculation recorded from `outwars.exe` in [doc
 | **WebAssembly + WebGL 2 (Emscripten + Node v22)** | **PASS** (`42/42`, `0` warnings; `openoutwars.js` `115 KB` `6881a86e...`, `openoutwars.wasm` `405 KB` `c99232fe...`; synthetic `d8157d34...`) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | tested via MEMFS & ISO VFS (`tests/phase4/test_wasm_smoke.js`) |
 
 Additional repeatable build and test receipts across toolchains:
-- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9`, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, custom radar/target/weapon HUD, and radio ticker):**
+- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9` at `7bac922`; the collision and body-core ports of 15 December changed the state hash, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
   - `--renderer gl3 --visual-mode classic_d3d` (`640×480`, `non_black=80.11%`): `3fe6020814274003f5779dba12b0ba8104881173a4e6fd39c810f11ca2b553e2`
   - `--renderer gl3 --visual-mode enhanced` (`1280×720`, `non_black=73.33%`): `6538763d9d8eecc3c14007abb8e5b1966c0c3b4577a7ea7f697e12caeb3892a5`
   - `--renderer sdl3gpu --visual-mode classic_d3d` (D3D12 DXIL SM 6.0, `640×480`, `non_black=80.11%`): `f874da4d7e2a076f5e7bfc8ccefaa3204a7d3ab6fecbcbeea4a75b0722147152`
@@ -189,7 +211,7 @@ Additional repeatable build and test receipts across toolchains:
   - `classic_sw` (`64.8%`): `e4b59e985838cc44b89344b8146dd3c91a7b4d7fee058ef855a8ac36d191aa25`
   - `classic_d3d` (`64.9%`): `fe79ced66dbb35e082dcdf1194b94b27ee2938c9b57a429c8951bfeaf017bf24`
   - `enhanced` (`58.2%`): `cbf2d659c82b58bbecc0173cea13a67be56b72b622cdfa97aace5bf23f549a04`
-- **Self-Test Receipts (60-Frame Repeatability & Combat/AI/ISO):** `phase4_combat_parity` (`673/673` self-test assertions, determinism `612edd99...`; the 40 weapon rows in `ow_weapons_table.c` equal `0x529364` per [review](review-2026-12-14.md#what-held-up)); `phase4_ai_campaign` (`7,776/7,776` assertions checking 60-frame repeatability across 40 missions — note 900-frame idle sweeps fail collision in 14 of 38 GOG missions per [issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)); `Rag01` scripted replay (`f4a3ee39...`), `Anub03` counter0 `13->12` & tunnel `4011` trigger test; `phase4_iso_and_assets` real `Mik01` ISO (`70a33509...`) & live GOG Inno installer detection.
+- **Self-Test Receipts (60-Frame Repeatability & Combat/AI/ISO):** `phase4_combat_parity` (`673/673` self-test assertions, determinism `612edd99...`; the 40 weapon rows in `ow_weapons_table.c` equal `0x529364` per [review](review-2026-12-14.md#what-held-up)); `phase4_ai_campaign` (`7,776/7,776` assertions checking 60-frame repeatability across 40 missions — a 900-frame idle sweep found the player falling in 14 of 38 GOG missions at `7bac922` ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)) and in none after the collision port); `Rag01` scripted replay (`f4a3ee39...`), `Anub03` counter0 `13->12` & tunnel `4011` trigger test; `phase4_iso_and_assets` real `Mik01` ISO (`70a33509...`) & live GOG Inno installer detection.
 - **Android, CI/Release, Rust & Python Regression:** Android C11+C++20 (`-D__ANDROID__`, all 5 `OW_STAGE2_HAVE_*=1`) `31/31` Clang strict syntax check PASS (`0` warnings) + `4/4` Android XML; `.github/workflows/{ci,release}.yml` (`7` jobs each) valid YAML; Rust root workspace (`18/18`) + Dropzone lobby (`14/14`) PASS (`-D warnings`); Python `tools/tests` (`130` OK, `1` optional `capstone` skip); `git diff 5145b2d1 -- src/hook/` == `0` lines.
 
 ---

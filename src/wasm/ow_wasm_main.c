@@ -159,6 +159,13 @@ int ow_wasm_set_visual_mode(int32_t visual_mode, int32_t width, int32_t height)
 }
 
 EMSCRIPTEN_KEEPALIVE
+int ow_wasm_set_detail_level(int32_t detail_level)
+{
+    if (g_wasm_game == NULL) return -1;
+    return ow_game_set_detail_level(g_wasm_game, detail_level);
+}
+
+EMSCRIPTEN_KEEPALIVE
 void ow_wasm_set_audio_muted(int muted)
 {
     if (g_wasm_game != NULL) {

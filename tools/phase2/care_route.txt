@@ -1,0 +1,31 @@
+/* Mik01 3-waypoint steering controller (docs/handoff.md#reproducing-the-route).
+ *
+ * Waits 50 simulation ticks on the opening platform, steers west of the
+ * dropship to (36500, 48000), turns north to (36400, 67200) once Y > 47300,
+ * then turns east to Charlie at (44224, 62720) once Y > 65700. Releases all
+ * keys as soon as the game queues the mission-end countdown at 0x954A20.
+ *
+ * Supplies only simulated Up (1), Left (4) and Right (8) keyboard bits.
+ * Never writes position, health, triggers or mission outcome.
+ */
+ {
+  static int prev,valid;
+  int x=I(PLAYER+36),y=I(PLAYER+40),a=(short)U(PLAYER+52);
+  static int stage;
+  int dx,dy,rate,target,err,steering;
+  if(stage==0 && y>47300)stage=1;
+  if(y>65700)stage=2;
+  if(stage==0){dx=36500-x;dy=48000-y;}
+  else if(stage==1){dx=36400-x;dy=67200-y;}
+  else{dx=44224-x;dy=62720-y;}
+  rate=valid?((a-prev+6142)%4095)-2047:0;
+  target=(int)(atan2((double)dx,(double)dy)*651.8986469);
+  err=((target-a+6142)%4095)-2047;
+  steering=err-4*rate;
+  prev=a; valid=1;
+  if(qa_t>=50 && I(0x954a20)==0){
+   if(steering>25)qa_mask|=8;
+   if(steering< -25)qa_mask|=4;
+   if(abs(err)<530 && (abs(dx)>330 || abs(dy)>330))qa_mask|=1;
+  }
+ }

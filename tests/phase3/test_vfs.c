@@ -261,7 +261,29 @@ typedef struct gog_invert_ctx {
     const ow_vfs *vfs;
     size_t        checked;
     size_t        failed;
+    size_t        misn_mis_count;
+    size_t        netmisn_mis_count;
 } gog_invert_ctx;
+
+static int has_suffix_ci(const char *s, const char *suffix)
+{
+    size_t slen = strlen(s);
+    size_t xlen = strlen(suffix);
+    size_t i;
+    if (slen < xlen) {
+        return 0;
+    }
+    for (i = 0; i < xlen; i++) {
+        char a = s[slen - xlen + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 0x20);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 0x20);
+        if (a != b) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 static int invert_and_resolve_cb(const ow_vfs_entry_view *entry, void *vctx)
 {
@@ -298,6 +320,11 @@ static int invert_and_resolve_cb(const ow_vfs_entry_view *entry, void *vctx)
         ctx->failed++;
         return 1;
     }
+    if (strncmp(entry->key_lower, "misn/", 5u) == 0 && has_suffix_ci(entry->key_lower, ".mis")) {
+        ctx->misn_mis_count++;
+    } else if (strncmp(entry->key_lower, "netmisn/", 8u) == 0 && has_suffix_ci(entry->key_lower, ".mis")) {
+        ctx->netmisn_mis_count++;
+    }
     ctx->checked++;
     return 0;
 }
@@ -306,21 +333,35 @@ static void test_real_gog_install_readonly(void)
 {
     const char *game_dir = getenv("OW_TEST_GAME_DIR");
     ow_vfs *vfs = NULL;
+    size_t base_count = 0u;
     gog_invert_ctx ictx;
     char resolved[2048];
     int is_overlay = -1;
     ow_ff_vfs_archive *units = NULL;
+    ow_ff_vfs_archive *motion = NULL;
     ow_ff_vfs_archive *main_ff = NULL;
     ow_ff_vfs_entry_info info;
     const uint8_t *slice = NULL;
     uint32_t slice_sz = 0;
-    const char *spot_checks[] = {
+    /* Core assets the engine needs across retail CD, GOG, and innoextract installs. */
+    const char *required_files[] = {
+        "OUTWARS.MML",
+        "OUTWARS.CMP",
+        "SINTAB.DAT",
+        "UNITS.FF",
+        "MOTION.FF",
         "GRY\\OC.GRY",
         "GRY\\q.gry",
         "MISN\\RAG01.MIS",
         "MISN\\MIK01.MIS",
-        "VOICES\\JET\\jetmik.wav",
-        "music\\track02.ogg"
+        "NETMISN\\MIKHAL1M.MIS",
+        "structs/mik01.dpc",
+        "STRUCTS\\MIK01.TPC",
+        "STRUCTS\\mik01.gpc",
+        "STRUCTS\\mik01.rpc",
+        "SHELLDB\\MAIN.SPT",
+        "SHELLDB\\MAIN.FF",
+        "VOICES\\JET\\jetmik.wav"
     };
     size_t i;
 
@@ -330,20 +371,23 @@ static void test_real_gog_install_readonly(void)
     }
 
     OW_ASSERT_EQ_INT(ow_vfs_mount(&vfs, game_dir, NULL), OW_VFS_OK);
-    OW_ASSERT_EQ_SIZE(ow_vfs_base_file_count(vfs), 2116u);
+    base_count = ow_vfs_base_file_count(vfs);
+    OW_ASSERT(base_count > 0u);
     OW_ASSERT_EQ_SIZE(ow_vfs_overlay_file_count(vfs), 0u);
 
-    /* Verify ALL 2,116 files resolve under inverted case + '\\' separators. */
+    /* Verify EVERY file in the install resolves under inverted case + '\\' separators
+     * without assuming a fixed total file count across GOG/innoextract/CD layouts. */
+    memset(&ictx, 0, sizeof(ictx));
     ictx.vfs = vfs;
-    ictx.checked = 0;
-    ictx.failed = 0;
     OW_ASSERT_EQ_INT(ow_vfs_foreach_base(vfs, invert_and_resolve_cb, &ictx), OW_VFS_OK);
     OW_ASSERT_EQ_SIZE(ictx.failed, 0u);
-    OW_ASSERT_EQ_SIZE(ictx.checked, 2116u);
+    OW_ASSERT_EQ_SIZE(ictx.checked, base_count);
+    OW_ASSERT(ictx.misn_mis_count >= 26u);
+    OW_ASSERT(ictx.netmisn_mis_count >= 11u);
 
-    /* Explicit high-value mixed-case backslash checks from outwars.exe. */
-    for (i = 0; i < sizeof(spot_checks) / sizeof(spot_checks[0]); i++) {
-        OW_ASSERT_EQ_INT(ow_vfs_resolve(vfs, spot_checks[i], resolved, sizeof(resolved), &is_overlay), 1);
+    /* Explicit mixed-case and separator checks for required engine files. */
+    for (i = 0; i < sizeof(required_files) / sizeof(required_files[0]); i++) {
+        OW_ASSERT_EQ_INT(ow_vfs_resolve(vfs, required_files[i], resolved, sizeof(resolved), &is_overlay), 1);
         OW_ASSERT_EQ_INT(is_overlay, 0);
     }
 
@@ -380,6 +424,11 @@ static void test_real_gog_install_readonly(void)
 
     OW_ASSERT_EQ_INT(ow_ff_vfs_find(units, "no_such_unit.dpc", &info), 0);
     ow_ff_vfs_close(units);
+
+    /* Verify motion.ff via VFS. */
+    OW_ASSERT_EQ_INT(ow_ff_vfs_open(vfs, "MOTION.FF", &motion), OW_VFS_OK);
+    OW_ASSERT(ow_ff_vfs_count(motion) > 0u);
+    ow_ff_vfs_close(motion);
 
     /* Verify shelldb/main.ff via VFS (19 entries, exact offsets/sizes). */
     OW_ASSERT_EQ_INT(ow_ff_vfs_open(vfs, "SHELLDB\\MAIN.FF", &main_ff), OW_VFS_OK);

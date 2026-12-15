@@ -53,7 +53,7 @@ The slot check at `0x455730` uses a different object at
 `[0x71EAFC]`. It returns zero for ids outside 0 through 7 or
 missing from the list. It uses the first matching id at slot +0x0C.
 A zero dword at +0x10 returns 2 and a nonzero dword returns 1.
-See the [local comparisons](handoff.md#original-comparisons-for-batch-169)
+See the [local comparisons](phase2-batch-log.md#original-comparisons-for-batch-169)
 for the limits of this coverage.
 
 ## Offline session test

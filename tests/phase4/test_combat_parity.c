@@ -231,21 +231,51 @@ static void test_weapons_and_suits_tables(void)
     OW_ASSERT(ow_suit_get(-1) == NULL);
     OW_ASSERT(ow_suit_get(5) == NULL);
 
-    /* All 40 weapons valid with non-empty names, positive speed/ttl, exact IDs */
-    for (i = 0; i < (int)OW_COMBAT_WEAPON_COUNT; i++) {
-        const ow_weapon_spec *w = ow_weapon_get(i);
-        OW_ASSERT(w != NULL);
-        OW_ASSERT_EQ_INT(w->id, i);
-        OW_ASSERT(w->name != NULL && w->name[0] != '\0');
-        OW_ASSERT(w->cooldown_ticks > 0);
-        OW_ASSERT(w->max_ammo > 0);
-        OW_ASSERT(w->speed > 0);
-        OW_ASSERT(w->ttl_ticks > 0);
-        if (i >= 20) {
-            OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
-        } else {
-            OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
+    /* All 40 weapons valid with non-empty names, positive speed/ttl, exact IDs,
+     * and exact 14-retail / 26-project-label provenance split. */
+    {
+        int retail_count = 0;
+        int label_count = 0;
+        for (i = 0; i < (int)OW_COMBAT_WEAPON_COUNT; i++) {
+            const ow_weapon_spec *w = ow_weapon_get(i);
+            int is_label;
+            OW_ASSERT(w != NULL);
+            OW_ASSERT_EQ_INT(w->id, i);
+            OW_ASSERT(w->name != NULL && w->name[0] != '\0');
+            OW_ASSERT(w->cooldown_ticks > 0);
+            OW_ASSERT(w->max_ammo > 0);
+            OW_ASSERT(w->speed > 0);
+            OW_ASSERT(w->ttl_ticks > 0);
+            is_label = ((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u) ? 1 : 0;
+            OW_ASSERT_EQ_INT(w->name_is_retail ? 0 : 1, is_label);
+            if (w->name_is_retail) {
+                retail_count++;
+            } else {
+                label_count++;
+            }
+            if (i >= 20) {
+                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
+                OW_ASSERT((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
+                OW_ASSERT_EQ_INT((int)w->name_is_retail, 0);
+            } else {
+                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
+            }
         }
+        OW_ASSERT_EQ_INT(retail_count, 14);
+        OW_ASSERT_EQ_INT(label_count, 26);
+
+        /* Spot-check retail owres.dll names vs project-coined player labels */
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PULSE_RIFLE)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLAMETHROWER)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_NAPALM_GRENADE)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_MINE_B)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_ANTI_JUMP)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_DESIGNATOR)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLARE)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PLASMA_CANNON)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_OUTBALL)->name_is_retail, 0);
+        OW_ASSERT((ow_weapon_get(OW_WEAP_MINE_B)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
+        OW_ASSERT((ow_weapon_get(23)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
     }
 
     /* Spot-check exact retail 0x529364 values across player & enemy weapons */
@@ -319,7 +349,7 @@ static void test_weapons_and_suits_tables(void)
 
     /* All 5 Marine suits & exact model ID formula (0x473325) */
     {
-        static const int32_t exp_armor[5]  = { 20, 25, 40, 35, 20 };
+        static const int32_t exp_armor[5]  = { 22, 28, 40, 35, 22 };
         static const int32_t exp_fuel[5]   = { 0, 340, 300, 280, 250 };
         static const int32_t exp_run[5]    = { 0x410, 0x410, 0x360, 0x2A0, 0x310 };
         static const int32_t exp_sig[5]    = { 100, 200, 400, 300, 400 };
@@ -456,7 +486,7 @@ static void test_armor_absorption_and_respawns(void)
         for (f = 0; f < 80; f++) ow_sim_step(&sim, 33u); /* ~2640ms > 10t + 2000ms */
     }
     OW_ASSERT_EQ_INT(sim.player.hp, 50);
-    OW_ASSERT_EQ_INT(sim.player.armor, 25);
+    OW_ASSERT_EQ_INT(sim.player.armor, 28);
     OW_ASSERT_EQ_INT(sim.players[0].alive, 1);
     ow_sim_destroy(&sim);
 }
@@ -483,7 +513,7 @@ static void test_jetpack_glider_and_fall_damage(void)
     memset(&in, 0, sizeof(in));
     in.actions = OW_SIM_ACT_JUMP;
     ow_sim_set_input(&sim, &in);
-    for (f = 0; f < 10; f++) ow_sim_step(&sim, 33u); /* 20 ticks thrust */
+    for (f = 0; f < 15; f++) ow_sim_step(&sim, 33u); /* 30 ticks thrust */
     OW_ASSERT(sim.player.jet_fuel < 340);
     OW_ASSERT(sim.player.pos[2] > 300);
     OW_ASSERT_EQ_INT(sim.player.grounded, 0);
@@ -552,7 +582,7 @@ static void test_jetpack_glider_and_fall_damage(void)
     {
         int saw_stall_warn = 0;
         ow_sim_audio_event aevs[64];
-        for (f = 0; f < 60; f++) {
+        for (f = 0; f < 180; f++) {
             uint32_t n, k;
             ow_sim_step(&sim, 33u);
             n = ow_sim_drain_audio_events(&sim, aevs, 64u);
@@ -574,13 +604,13 @@ static void test_jetpack_glider_and_fall_damage(void)
     OW_ASSERT_EQ_INT(sim.player.combat.glider_stalled, 0);
     OW_ASSERT(sim.player.combat.glider_speed > (float)OW_COMBAT_GLIDER_RECOVER_SPD);
 
-    /* Updraft volume (0x164C) at (0,0,1000) lifts glider */
+    /* Updraft volume (0x164C) at (0,0,1000) lifts glider (0x42F8E0 approach toward air_speed) */
     sim.player.pos[0] = 0;
     sim.player.pos[1] = 0;
     sim.player.pos[2] = 1000;
     sim.player.pitch_deg = 0.0f;
     ow_sim_sync_local_player_to_slot(&sim);
-    ow_sim_step(&sim, 33u);
+    for (f = 0; f < 3; f++) ow_sim_step(&sim, 33u);
     OW_ASSERT(sim.player.vel[2] > 200.0f);
 
     /* 3. Fall damage: drop from high altitude so air_frames > 7 && vz < -0x5E0 -> HP drops & SFX 0x49 */
@@ -666,7 +696,9 @@ static void test_weapons_ballistics_mines_and_napalm(void)
             ow_sim_step(&sim, 33u);
             if (sim.projectiles[idx].active && sim.projectiles[idx].bounces > 0) {
                 bounced = 1;
-                OW_ASSERT(fabsf(sim.projectiles[idx].vel[0] - 800.0f) < 1.0f);
+                /* 0x451624 applies 1.0 - dt*0.1 horizontal drag each tick, then 0x4A8D28 * 0.8f on bounce */
+                OW_ASSERT(sim.projectiles[idx].vel[0] > 760.0f &&
+                          sim.projectiles[idx].vel[0] < 800.0f);
                 OW_ASSERT(sim.projectiles[idx].vel[2] > 0.0f);
                 break;
             }
@@ -1048,17 +1080,17 @@ static void test_determinism_and_legacy_compat(void)
     OW_ASSERT_STREQ(h1, h2);
     printf("  Combat parity determinism hash=%s\n", h1);
 
-    /* Verify OW_SIM_PHYSICS_LEGACY preserves legacy 100 HP / 100 Armor / 1000 fuel */
+    /* Verify unified 0x428980 parity physics core (legacy 780/110 path deleted) */
     build_test_mission(&mis, 0, 0, OW_SUIT_INFANTRY);
     build_flat_ramps(&rw, 0);
     ow_sim_init(&sim);
     ow_sim_set_physics_mode(&sim, OW_SIM_PHYSICS_LEGACY);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "legacy_chk", &mis, NULL, &rw, 42u), 0);
-    OW_ASSERT_EQ_INT(ow_sim_get_physics_mode(&sim), OW_SIM_PHYSICS_LEGACY);
-    OW_ASSERT_EQ_INT(sim.player.hp, 100);
-    OW_ASSERT_EQ_INT(sim.player.armor, 100);
-    OW_ASSERT_EQ_INT(sim.player.jet_fuel, 1000);
-    OW_ASSERT_EQ_INT(ow_combat_step(&sim, 33u), 0);
+    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "unified_chk", &mis, NULL, &rw, 42u), 0);
+    OW_ASSERT_EQ_INT(ow_sim_get_physics_mode(&sim), OW_SIM_PHYSICS_PARITY);
+    OW_ASSERT_EQ_INT(sim.player.hp, 50);
+    OW_ASSERT_EQ_INT(sim.player.armor, 22);
+    OW_ASSERT_EQ_INT(sim.player.jet_fuel, 0);
+    OW_ASSERT_EQ_INT(ow_combat_step(&sim, 33u), 1);
     ow_sim_destroy(&sim);
 }
 
@@ -1161,7 +1193,8 @@ static void test_adversarial_and_audit_regressions(void)
         ow_sim_step(&sim, 33u);
         OW_ASSERT_EQ_INT(sim.players[0].alive, 1);
 
-        /* Top bound kill type == 2u */
+        /* Top bound kill type == 2u: triggers retail 0x470EA4 + 0x46E974 #10
+         * 180-tick (0xB4) fall/killplane death timer -> OW_MISSION_PLAYER_DEAD (1). */
         sim.mission.bounds[4].value = 10; /* 320 world units */
         sim.mission.bounds[4].type  = 2u;
         sim.mission.bounds[5].value = -10;
@@ -1169,8 +1202,12 @@ static void test_adversarial_and_audit_regressions(void)
         sim.players[0].grounded = 0;
         ow_sim_sync_slot_to_local_player(&sim);
         ow_sim_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.players[0].alive, 0);
-        OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_FAILED);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.body.dead, 1);
+        OW_ASSERT(sim.players[0].combat.body.fall_death_timer_4612 > 0);
+        for (f = 0; f < 95 && sim.mission_result == OW_MISSION_RUNNING; f++) {
+            ow_sim_step(&sim, 33u);
+        }
+        OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_PLAYER_DEAD);
         ow_sim_destroy(&sim);
     }
 

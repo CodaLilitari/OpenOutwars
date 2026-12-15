@@ -139,8 +139,9 @@ enum {
     OW_WFLAG_CLUSTER    = 1u << 10,
     OW_WFLAG_ECM        = 1u << 11,
     OW_WFLAG_ANTI_JUMP  = 1u << 12,
-    OW_WFLAG_OUTBALL    = 1u << 13,
-    OW_WFLAG_ENEMY_ONLY = 1u << 14
+    OW_WFLAG_OUTBALL       = 1u << 13,
+    OW_WFLAG_ENEMY_ONLY    = 1u << 14,
+    OW_WFLAG_PROJECT_LABEL = 1u << 15 /* name is an OpenOutwars project label, not a retail outwars.exe/owres.dll string */
 };
 
 /* Special hit-mode raw damage sentinel codes (mission.c:7991-8247) */
@@ -174,7 +175,8 @@ enum {
 
 typedef struct ow_weapon_spec {
     int32_t     id;
-    const char *name;
+    const char *name;           /* retail owres.dll weapon string when name_is_retail==1;
+                                   OpenOutwars project label when name_is_retail==0 (OW_WFLAG_PROJECT_LABEL) */
     uint32_t    kind;           /* ow_weapon_kind */
     uint32_t    flags;          /* OW_WFLAG_* */
     int32_t     raw_damage;     /* direct/base damage or OW_DMG_MODE_* */
@@ -192,13 +194,15 @@ typedef struct ow_weapon_spec {
     int32_t     sfx_fire;       /* .GRY SFX id hint (-1 = default) */
     int32_t     sfx_impact;     /* .GRY SFX id hint (-1 = default) */
     int32_t     model_id;       /* DPC model/sprite hint */
+    uint8_t     name_is_retail; /* 1 = verbatim retail owres.dll weapon string (14 entries);
+                                   0 = OpenOutwars project label (26 entries, OW_WFLAG_PROJECT_LABEL) */
 } ow_weapon_spec;
 
 typedef struct ow_suit_spec {
     int32_t     suit_class;      /* ow_suit_class 0..4 */
     const char *name;
     int32_t     max_hp;          /* 50 (0x32) for all 5 suits */
-    int32_t     max_armor;       /* 20, 25, 40, 35, 20 */
+    int32_t     max_armor;       /* 22, 28, 40, 35, 22 (0x47317A..0x4731D3) */
     int32_t     max_fuel;        /* 0, 340, 300, 280, 250 */
     int32_t     run_speed;       /* 0x410, 0x410, 0x360, 0x2A0, 0x310 */
     int32_t     walk_speed;      /* 0x90 */
@@ -269,6 +273,12 @@ void ow_combat_reset(ow_sim *sim);
  * pickups, and MP rules.
  * Returns 1 if Stage 2 combat stepped the simulation, 0 if running in stub/legacy mode. */
 int  ow_combat_step(ow_sim *sim, uint32_t dt_ms);
+int  ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms);
+/* Exact 0x433F70 split phases:
+ *   Phase A (pre-player): pickups, projectiles (0x4A9888), mines, napalm
+ *   Phase B+C (player):   glider toggle (0x30), player body (0x428980), weapons, MP rules */
+int  ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms);
+int  ow_combat_step_players(ow_sim *sim, uint32_t dt_ms);
 
 /* Configure a player slot's suit class (0..4), gender (0/1), and .MIS 5-int weapon loadout. */
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,

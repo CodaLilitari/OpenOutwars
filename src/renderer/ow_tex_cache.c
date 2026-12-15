@@ -1,5 +1,10 @@
 #if !defined(_WIN32)
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #endif
 
 #include "renderer/ow_tex_cache.h"
@@ -18,9 +23,16 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #define ow_ensure_dir_one(p) _mkdir(p)
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #define ow_ensure_dir_one(p) mkdir((p), 0755)
 #endif
 
@@ -166,14 +178,278 @@ static void compute_rgba_hash(const uint8_t *rgba, uint32_t width, uint32_t heig
     ow_sha256_to_hex(digest, out_hex);
 }
 
-#if defined(OW_HAVE_STB_IMAGE) && OW_HAVE_STB_IMAGE && (!defined(OW_HAVE_LIBPNG) || !OW_HAVE_LIBPNG)
-int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
-                      const uint8_t *rgba)
+typedef struct png_mem_buf {
+    uint8_t *data;
+    size_t   len;
+    size_t   cap;
+    int      oom;
+} png_mem_buf;
+
+static int png_mem_append(png_mem_buf *b, const void *src, size_t n)
 {
-    if (path == NULL || rgba == NULL || width == 0u || height == 0u) {
+    if (b == NULL || b->oom) return -1;
+    if (n == 0u) return 0;
+    if (n > (size_t)64u * 1024u * 1024u || b->len > (size_t)64u * 1024u * 1024u - n) {
+        b->oom = 1;
         return -1;
     }
-    return stbi_write_png(path, (int)width, (int)height, 4, rgba, (int)(width * 4u)) ? 0 : -1;
+    if (b->len + n > b->cap) {
+        size_t ncap = (b->cap == 0u) ? 4096u : b->cap;
+        uint8_t *nbuf;
+        while (ncap < b->len + n) {
+            if (ncap > ((size_t)1u << 26)) {
+                ncap = b->len + n;
+                break;
+            }
+            ncap *= 2u;
+        }
+        nbuf = (uint8_t *)realloc(b->data, ncap);
+        if (nbuf == NULL) {
+            b->oom = 1;
+            return -1;
+        }
+        b->data = nbuf;
+        b->cap  = ncap;
+    }
+    memcpy(b->data + b->len, src, n);
+    b->len += n;
+    return 0;
+}
+
+static unsigned long next_png_tmp_seq(void)
+{
+#if defined(_WIN32)
+    static volatile LONG g_seq = 0;
+    return (unsigned long)InterlockedIncrement(&g_seq);
+#elif defined(__GNUC__) || defined(__clang__)
+    static unsigned long g_seq = 0;
+    return __atomic_add_fetch(&g_seq, 1ul, __ATOMIC_RELAXED);
+#else
+    static unsigned long g_seq = 0;
+    return ++g_seq;
+#endif
+}
+
+static int write_png_bytes_atomic(const char *path, const uint8_t *bytes, size_t len)
+{
+    const char *sep = NULL;
+    const char *p;
+    char parent[OW_PHASE3_PATH_CAP + 256u];
+    const char *base_name;
+    size_t plen;
+
+    if (path == NULL || path[0] == '\0' || bytes == NULL || len == 0u) {
+        return -1;
+    }
+    for (p = path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            sep = p;
+        }
+    }
+    if (sep == NULL) {
+        parent[0] = '.';
+        parent[1] = '\0';
+        base_name = path;
+    } else {
+        plen = (size_t)(sep - path);
+        if (plen == 0u) {
+            parent[0] = *sep;
+            parent[1] = '\0';
+        } else {
+            if (plen >= sizeof(parent)) {
+                return -1;
+            }
+            memcpy(parent, path, plen);
+            parent[plen] = '\0';
+        }
+        base_name = sep + 1;
+    }
+    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0) {
+        return -1;
+    }
+
+#if defined(_WIN32)
+    {
+        DWORD pattr = GetFileAttributesA(parent);
+        DWORD dattr;
+        char tmp_path[OW_PHASE3_PATH_CAP + 320u];
+        HANDLE h = INVALID_HANDLE_VALUE;
+        int attempt;
+        size_t off = 0u;
+
+        if (pattr == INVALID_FILE_ATTRIBUTES ||
+            (pattr & FILE_ATTRIBUTE_DIRECTORY) == 0u ||
+            (pattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+            return -1;
+        }
+        dattr = GetFileAttributesA(path);
+        if (dattr != INVALID_FILE_ATTRIBUTES &&
+            ((dattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u ||
+             (dattr & FILE_ATTRIBUTE_DIRECTORY) != 0u)) {
+            return -1;
+        }
+        for (attempt = 0; attempt < 32; attempt++) {
+            unsigned long seq = next_png_tmp_seq();
+            int n = snprintf(tmp_path, sizeof(tmp_path), "%s\\.owpng.tmp.%lu.%lu",
+                             parent, (unsigned long)GetCurrentProcessId(), seq);
+            if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
+                return -1;
+            }
+            h = CreateFileA(tmp_path, GENERIC_WRITE, 0u, NULL, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                break;
+            }
+            if (GetLastError() != ERROR_FILE_EXISTS) {
+                return -1;
+            }
+        }
+        if (h == INVALID_HANDLE_VALUE) {
+            return -1;
+        }
+        while (off < len) {
+            DWORD chunk = (len - off > 0x40000000u) ? 0x40000000u : (DWORD)(len - off);
+            DWORD written = 0u;
+            if (!WriteFile(h, bytes + off, chunk, &written, NULL) || written == 0u) {
+                CloseHandle(h);
+                DeleteFileA(tmp_path);
+                return -1;
+            }
+            off += (size_t)written;
+        }
+        if (!FlushFileBuffers(h)) {
+            CloseHandle(h);
+            DeleteFileA(tmp_path);
+            return -1;
+        }
+        CloseHandle(h);
+
+        dattr = GetFileAttributesA(path);
+        if (dattr != INVALID_FILE_ATTRIBUTES &&
+            ((dattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u ||
+             (dattr & FILE_ATTRIBUTE_DIRECTORY) != 0u)) {
+            DeleteFileA(tmp_path);
+            return -1;
+        }
+        if (!MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileA(tmp_path);
+            return -1;
+        }
+        return 0;
+    }
+#else
+    {
+        int dirfd;
+        struct stat dst_st;
+        char tmp_name[128];
+        int fd = -1;
+        int attempt;
+        size_t off = 0u;
+
+        dirfd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (dirfd < 0) {
+            return -1;
+        }
+        if (fstatat(dirfd, base_name, &dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (!S_ISREG(dst_st.st_mode)) {
+                close(dirfd);
+                return -1;
+            }
+        } else if (errno != ENOENT) {
+            close(dirfd);
+            return -1;
+        }
+
+        for (attempt = 0; attempt < 32; attempt++) {
+            unsigned long seq = next_png_tmp_seq();
+            int n = snprintf(tmp_name, sizeof(tmp_name), ".owpng.tmp.%lu.%lu",
+                             (unsigned long)getpid(), seq);
+            if (n <= 0 || (size_t)n >= sizeof(tmp_name)) {
+                close(dirfd);
+                return -1;
+            }
+            fd = openat(dirfd, tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+            if (fd >= 0) {
+                break;
+            }
+            if (errno != EEXIST) {
+                close(dirfd);
+                return -1;
+            }
+        }
+        if (fd < 0) {
+            close(dirfd);
+            return -1;
+        }
+
+        while (off < len) {
+            ssize_t nw = write(fd, bytes + off, len - off);
+            if (nw < 0) {
+                if (errno == EINTR) continue;
+                close(fd);
+                (void)unlinkat(dirfd, tmp_name, 0);
+                close(dirfd);
+                return -1;
+            }
+            if (nw == 0) {
+                close(fd);
+                (void)unlinkat(dirfd, tmp_name, 0);
+                close(dirfd);
+                return -1;
+            }
+            off += (size_t)nw;
+        }
+        if (fsync(fd) != 0) {
+            close(fd);
+            (void)unlinkat(dirfd, tmp_name, 0);
+            close(dirfd);
+            return -1;
+        }
+        if (close(fd) != 0) {
+            (void)unlinkat(dirfd, tmp_name, 0);
+            close(dirfd);
+            return -1;
+        }
+
+        if (fstatat(dirfd, base_name, &dst_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+            !S_ISREG(dst_st.st_mode)) {
+            (void)unlinkat(dirfd, tmp_name, 0);
+            close(dirfd);
+            return -1;
+        }
+        if (renameat(dirfd, tmp_name, dirfd, base_name) != 0) {
+            (void)unlinkat(dirfd, tmp_name, 0);
+            close(dirfd);
+            return -1;
+        }
+        close(dirfd);
+        return 0;
+    }
+#endif
+}
+
+#if defined(OW_HAVE_STB_IMAGE) && OW_HAVE_STB_IMAGE && (!defined(OW_HAVE_LIBPNG) || !OW_HAVE_LIBPNG)
+static void stb_mem_write_cb(void *context, void *data, int size)
+{
+    png_mem_buf *b = (png_mem_buf *)context;
+    if (size <= 0) return;
+    (void)png_mem_append(b, data, (size_t)size);
+}
+
+static int encode_png_rgba_mem(uint32_t width, uint32_t height,
+                               const uint8_t *rgba, png_mem_buf *out_buf)
+{
+    if (rgba == NULL || out_buf == NULL || width == 0u || height == 0u ||
+        width > 16384u || height > 16384u) {
+        return -1;
+    }
+    if (!stbi_write_png_to_func(stb_mem_write_cb, out_buf,
+                                (int)width, (int)height, 4, rgba,
+                                (int)(width * 4u)) ||
+        out_buf->oom || out_buf->len == 0u) {
+        return -1;
+    }
+    return 0;
 }
 
 int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
@@ -212,40 +488,45 @@ int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
     return 0;
 }
 #else
-int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
-                      const uint8_t *rgba)
+static void libpng_mem_write_cb(png_structp png_ptr, png_bytep data, png_size_t length)
 {
-    FILE *volatile fp = NULL;
+    png_mem_buf *b = (png_mem_buf *)png_get_io_ptr(png_ptr);
+    if (png_mem_append(b, data, (size_t)length) != 0) {
+        png_error(png_ptr, "PNG memory buffer write failed");
+    }
+}
+
+static void libpng_mem_flush_cb(png_structp png_ptr)
+{
+    (void)png_ptr;
+}
+
+static int encode_png_rgba_mem(uint32_t width, uint32_t height,
+                               const uint8_t *rgba, png_mem_buf *out_buf)
+{
     png_structp png = NULL;
     png_infop info = NULL;
     png_bytep *volatile rows = NULL;
     uint32_t y;
 
-    if (path == NULL || rgba == NULL || width == 0u || height == 0u) {
-        return -1;
-    }
-
-    fp = fopen(path, "wb");
-    if (fp == NULL) {
+    if (rgba == NULL || out_buf == NULL || width == 0u || height == 0u ||
+        width > 16384u || height > 16384u) {
         return -1;
     }
 
     png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     if (png == NULL) {
-        fclose(fp);
         return -1;
     }
     info = png_create_info_struct(png);
     if (info == NULL) {
         png_destroy_write_struct(&png, NULL);
-        fclose(fp);
         return -1;
     }
 
     rows = (png_bytep *)malloc((size_t)height * sizeof(png_bytep));
     if (rows == NULL) {
         png_destroy_write_struct(&png, &info);
-        fclose(fp);
         return -1;
     }
     for (y = 0; y < height; y++) {
@@ -255,11 +536,10 @@ int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
     if (setjmp(png_jmpbuf(png))) {
         free(rows);
         png_destroy_write_struct(&png, &info);
-        fclose(fp);
         return -1;
     }
 
-    png_init_io(png, fp);
+    png_set_write_fn(png, out_buf, libpng_mem_write_cb, libpng_mem_flush_cb);
     png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGBA,
                  PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
                  PNG_FILTER_TYPE_DEFAULT);
@@ -269,8 +549,7 @@ int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
 
     free(rows);
     png_destroy_write_struct(&png, &info);
-    fclose(fp);
-    return 0;
+    return (out_buf->oom || out_buf->len == 0u) ? -1 : 0;
 }
 
 int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
@@ -389,6 +668,40 @@ int ow_png_read_rgba(const char *path, uint8_t **out_rgba,
     return 0;
 }
 #endif
+
+int ow_png_write_rgba_atomic(const char *path, uint32_t width, uint32_t height,
+                             const uint8_t *rgba,
+                             char out_sha256_hex[OW_SHA256_HEX_SIZE])
+{
+    png_mem_buf buf;
+    int rc;
+
+    if (path == NULL || rgba == NULL || width == 0u || height == 0u) {
+        return -1;
+    }
+    memset(&buf, 0, sizeof(buf));
+    if (encode_png_rgba_mem(width, height, rgba, &buf) != 0) {
+        free(buf.data);
+        return -1;
+    }
+    if (out_sha256_hex != NULL) {
+        ow_sha256_ctx ctx;
+        uint8_t digest[OW_SHA256_DIGEST_SIZE];
+        ow_sha256_init(&ctx);
+        ow_sha256_update(&ctx, buf.data, buf.len);
+        ow_sha256_final(&ctx, digest);
+        ow_sha256_to_hex(digest, out_sha256_hex);
+    }
+    rc = write_png_bytes_atomic(path, buf.data, buf.len);
+    free(buf.data);
+    return rc;
+}
+
+int ow_png_write_rgba(const char *path, uint32_t width, uint32_t height,
+                      const uint8_t *rgba)
+{
+    return ow_png_write_rgba_atomic(path, width, height, rgba, NULL);
+}
 
 void ow_tex_free(void *ptr)
 {

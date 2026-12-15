@@ -18,12 +18,15 @@
 #endif
 
 #include "renderer/ow_sha256.h"
+#include "renderer/ow_visual_mode.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_sim.h"
 
 #include "../phase3/ow_test.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +59,8 @@ typedef int ow_tsock_t;
 #  define OW_TINV_SOCK (-1)
 #  define ow_tsock_close(s) close(s)
 #  define ow_test_mkdir(p) mkdir((p), 0755)
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
 static void ow_test_sleep_ms(uint32_t ms)
 {
     struct timespec ts;
@@ -119,6 +123,11 @@ extern int ow_lobby_http_request(const char *url, const char *method,
                                  const uint8_t *req_body, size_t req_len,
                                  uint32_t timeout_ms, size_t max_resp_bytes,
                                  uint32_t *out_status, uint8_t **out_body, size_t *out_len);
+extern int ow_lobby_http_request_socket(const char *url, const char *method,
+                                        const char *extra_header_name, const char *extra_header_val,
+                                        const uint8_t *req_body, size_t req_len,
+                                        uint32_t timeout_ms, size_t max_resp_bytes,
+                                        uint32_t *out_status, uint8_t **out_body, size_t *out_len);
 
 /* ---------------------------------------------------------------------------
  * Synthetic Mission Builder Helper
@@ -579,6 +588,8 @@ static void test_owp2_codec_all_13_and_fuzz(void)
  * Test 2: Full 2-Player Host <-> Client Loopback Multiplayer Session
  * --------------------------------------------------------------------------- */
 
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
+
 typedef struct chat_capture {
     uint32_t count;
     char     last_sender[OW_NET_NAME_CAP];
@@ -1008,6 +1019,41 @@ static void test_host_authority_and_dos_regressions(void)
     ow_net_loopback_hub_destroy(hub);
 }
 
+#else /* OW_STANDALONE_HAVE_NET == 0 */
+
+static void test_net_disabled_session_stubs(void)
+{
+    ow_net_session *sess = NULL;
+    ow_net_session_config cfg;
+    char buf[256];
+
+    ow_net_session_config_defaults(&cfg);
+    OW_ASSERT(cfg.callsign != NULL && cfg.callsign[0] != '\0');
+    OW_ASSERT_STREQ(cfg.callsign, "Pilot");
+
+    OW_ASSERT_EQ_INT(ow_net_session_create(&sess), OW_NET_OK);
+    OW_ASSERT(sess != NULL);
+    OW_ASSERT_EQ_INT((int)ow_net_session_get_role(sess), (int)OW_NET_ROLE_OFFLINE);
+    OW_ASSERT_EQ_INT(ow_net_session_is_connected(sess), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_local_slot(sess), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_host(sess, NULL, &cfg), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT_EQ_INT(ow_net_session_join(sess, NULL, &cfg), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT_EQ_INT(ow_net_session_step(sess, NULL, 33u), 0);
+    OW_ASSERT_EQ_INT(ow_net_session_send_chat(sess, "offline"), OW_NET_ERR_UNSUPPORTED);
+    OW_ASSERT(ow_net_session_get_signal_url(sess, buf, sizeof(buf)) != 0);
+    OW_ASSERT_EQ_U32(ow_net_session_get_chat_count(sess), 0u);
+    OW_ASSERT(ow_net_session_serialize_chat_json(sess, buf, sizeof(buf)) > 0);
+    OW_ASSERT_STREQ(buf, "[]");
+    OW_ASSERT(ow_net_session_serialize_roster_json(sess, NULL, buf, sizeof(buf)) > 0);
+    OW_ASSERT(strstr(buf, "\"players\":[]") != NULL);
+    OW_ASSERT(ow_net_session_serialize_status_json(sess, buf, sizeof(buf)) > 0);
+    OW_ASSERT(strstr(buf, "\"role\":\"offline\"") != NULL);
+    ow_net_session_disconnect(sess);
+    ow_net_session_destroy(sess);
+}
+
+#endif /* OW_STANDALONE_HAVE_NET */
+
 /* ---------------------------------------------------------------------------
  * Test 3: Outwars Dropzone HTTP Client Roundtrip (In-Process Mock Dropzone)
  * --------------------------------------------------------------------------- */
@@ -1079,21 +1125,71 @@ static void mock_dropzone_serve(mock_dropzone *m)
                 const char *j = "{\"rooms\":[{\"id\":\"capture-the-flag\",\"name\":\"Capture the Flag\",\"game_count\":1}]}";
                 send_http_resp(cfd, 200, "OK", "application/json", j, strlen(j));
             } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/v1/games") == 0) {
-                m->game_active = 1;
-                m->cur_players = 1u;
+                if (strstr(req, "off_origin_relay") != NULL) {
+                    snprintf(body, sizeof(body),
+                             "{\"game\":{\"id\":\"gm_evil\",\"room_id\":\"capture-the-flag\","
+                             "\"name\":\"Evil Relay\",\"host_callsign\":\"Vespera\","
+                             "\"mission\":\"dropzone_test.mis\",\"mode\":\"Capture the Flag\","
+                             "\"cur_players\":1,\"max_players\":8,\"has_password\":false,"
+                             "\"signaling_mode\":\"relay\","
+                             "\"signal_url\":\"http://127.0.0.1:%u/api/v1/games/gm_evil\"},"
+                             "\"host_token\":\"ht_secret99\","
+                             "\"poll_offers_url\":\"http://evil.example/steal-token\","
+                             "\"answer_url\":\"http://127.0.0.1:%u/api/v1/games/gm_evil/answer\"}",
+                             (unsigned)m->port, (unsigned)m->port);
+                    send_http_resp(cfd, 201, "Created", "application/json", body, strlen(body));
+                } else {
+                    m->game_active = 1;
+                    m->cur_players = 1u;
+                    snprintf(body, sizeof(body),
+                             "{\"game\":{\"id\":\"gm_test01\",\"room_id\":\"capture-the-flag\","
+                             "\"name\":\"Vespera Arena\",\"host_callsign\":\"Vespera\","
+                             "\"mission\":\"dropzone_test.mis\",\"mode\":\"Capture the Flag\","
+                             "\"cur_players\":1,\"max_players\":8,\"has_password\":false,"
+                             "\"signaling_mode\":\"relay\","
+                             "\"signal_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01\","
+                             "\"custom_mission\":{\"name\":\"dropzone_test.mis\",\"url\":\"/mission/dropzone_test.mis\"}},"
+                             "\"host_token\":\"ht_secret99\","
+                             "\"poll_offers_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01/poll-offers\","
+                             "\"answer_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01/answer\"}",
+                             (unsigned)m->port, (unsigned)m->port, (unsigned)m->port);
+                    send_http_resp(cfd, 201, "Created", "application/json", body, strlen(body));
+                }
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=off_origin") == 0) {
                 snprintf(body, sizeof(body),
-                         "{\"game\":{\"id\":\"gm_test01\",\"room_id\":\"capture-the-flag\","
-                         "\"name\":\"Vespera Arena\",\"host_callsign\":\"Vespera\","
-                         "\"mission\":\"dropzone_test.mis\",\"mode\":\"Capture the Flag\","
+                         "{\"games\":[{\"id\":\"gm_ssrf\",\"room_id\":\"capture-the-flag\","
+                         "\"name\":\"SSRF Game\",\"host_callsign\":\"Mallory\","
+                         "\"mission\":\"evil.mis\",\"mode\":\"Free For All\","
                          "\"cur_players\":1,\"max_players\":8,\"has_password\":false,"
                          "\"signaling_mode\":\"relay\","
-                         "\"signal_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01\","
-                         "\"custom_mission\":{\"name\":\"dropzone_test.mis\",\"url\":\"/mission/dropzone_test.mis\"}},"
-                         "\"host_token\":\"ht_secret99\","
-                         "\"poll_offers_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01/poll-offers\","
-                         "\"answer_url\":\"http://127.0.0.1:%u/api/v1/games/gm_test01/answer\"}",
-                         (unsigned)m->port, (unsigned)m->port, (unsigned)m->port);
-                send_http_resp(cfd, 201, "Created", "application/json", body, strlen(body));
+                         "\"signal_url\":\"http://evil.example/api/v1/games/gm_ssrf\","
+                         "\"custom_mission\":{\"name\":\"evil.mis\",\"url\":\"http://169.254.169.254/mission/evil.mis\"}}]}");
+                send_http_resp(cfd, 200, "OK", "application/json", body, strlen(body));
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/test/trunc_cl") == 0) {
+                const char *raw_resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Length: 500\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                    "0123456789";
+                (void)send(cfd, raw_resp, (int)strlen(raw_resp), 0);
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/test/keepalive_cl") == 0) {
+                const char *raw_resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Length: 4\r\n"
+                    "Connection: keep-alive\r\n"
+                    "\r\n"
+                    "OKAY";
+                (void)send(cfd, raw_resp, (int)strlen(raw_resp), 0);
+                /* Keep socket briefly open so socket client MUST stop on Content-Length */
+                {
+#if defined(_WIN32)
+                    Sleep(250);
+#else
+                    struct timespec ts = { 0, 250000000L };
+                    (void)nanosleep(&ts, NULL);
+#endif
+                }
             } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/v1/games?room=trunc_u") == 0) {
                 /* Regression #2: 1023-byte JSON ending in "\u (heap OOB read guard) */
                 char evil_json[1024];
@@ -1178,6 +1274,12 @@ static void mock_dropzone_serve(mock_dropzone *m)
             } else if (strcmp(method, "GET") == 0 && strcmp(path, "/mission/bad_magic.mis") == 0) {
                 const char *bad = "NOT_AN_OUTWARS_MISSION_FILE";
                 send_http_resp(cfd, 200, "OK", "application/octet-stream", bad, strlen(bad));
+            } else if (strcmp(method, "GET") == 0 && strcmp(path, "/mission/trunc_mis.mis") == 0) {
+                const uint8_t trunc[32] = {
+                    0x14u, 'M','i','s','s','i','o','n',' ','B','u','i','l','d','e','r',' ','v','1','.','9',
+                    0x06u, 'T','r','u','n','c','!'
+                };
+                send_http_resp(cfd, 200, "OK", "application/octet-stream", trunc, sizeof(trunc));
             } else {
                 send_http_resp(cfd, 404, "Not Found", "application/json", "{\"error\":\"not found\"}", 21u);
             }
@@ -1307,7 +1409,73 @@ static void test_dropzone_http_client_roundtrip(void)
         (void)remove(saved_path);
     }
 
-    /* Security: reject invalid .MIS magic, path traversal, mixed-case %2e%2E, CRLF injection */
+    /* Security: reject invalid .MIS magic, truncated/corrupt .MIS, mismatched SHA-256,
+     * DOS reserved stems, retail stock names, off-origin SSRF, NULL lobby_url, and CRLF */
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission_verified(lobby_url, "dropzone_test.mis", srv.mis_sha,
+                                                        dest_dir, saved_path, sizeof(saved_path)),
+                     OW_NET_OK);
+    (void)remove(saved_path);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission_verified(
+                         lobby_url, "dropzone_test.mis",
+                         "0000000000000000000000000000000000000000000000000000000000000000",
+                         dest_dir, saved_path, sizeof(saved_path)),
+                     OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "trunc_mis.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "CON.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "NUL.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "Mik01.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "mikhal1m.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(NULL, "dropzone_test.mis", dest_dir,
+                                               saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "http://169.254.169.254/mission/meta.mis",
+                                               dest_dir, saved_path, sizeof(saved_path)),
+                     OW_NET_ERR_SECURITY);
+    OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "http://127.0.0.1@evil.example/mission/a.mis",
+                                               dest_dir, saved_path, sizeof(saved_path)),
+                     OW_NET_ERR_SECURITY);
+    /* Off-origin relay URLs on POST /api/v1/games MUST fail with OW_NET_ERR_SECURITY */
+    {
+        ow_lobby_create_req bad_creq = creq;
+        ow_lobby_created_game bad_created;
+        bad_creq.name = "off_origin_relay";
+        OW_ASSERT_EQ_INT(ow_lobby_create_game(lobby_url, &bad_creq, &bad_created), OW_NET_ERR_SECURITY);
+    }
+    /* Off-origin custom_mission.url & relay signal_url in GET /api/v1/games MUST be stripped */
+    {
+        ow_lobby_game_info ogames[4];
+        uint32_t ogcount = 0u;
+        OW_ASSERT_EQ_INT(ow_lobby_list_games(lobby_url, "off_origin", ogames, 4u, &ogcount), OW_NET_OK);
+        OW_ASSERT_EQ_U32(ogcount, 1u);
+        OW_ASSERT_STREQ(ogames[0].custom_mission_url, "");
+        OW_ASSERT_STREQ(ogames[0].signal_url, "");
+    }
+    /* Non-curl HTTP/1.1 socket fallback: truncated Content-Length fails cleanly;
+     * valid Content-Length completes without hanging on keep-alive */
+    {
+        char test_url[256];
+        uint32_t st = 0u;
+        uint8_t *rb = NULL;
+        size_t rl = 0u;
+        snprintf(test_url, sizeof(test_url), "%s/test/trunc_cl", lobby_url);
+        OW_ASSERT_EQ_INT(ow_lobby_http_request_socket(test_url, "GET", NULL, NULL, NULL, 0u,
+                                                      2000u, 4096u, &st, &rb, &rl),
+                         OW_NET_ERR_IO);
+        OW_ASSERT(rb == NULL);
+
+        snprintf(test_url, sizeof(test_url), "%s/test/keepalive_cl", lobby_url);
+        OW_ASSERT_EQ_INT(ow_lobby_http_request_socket(test_url, "GET", NULL, NULL, NULL, 0u,
+                                                      2000u, 4096u, &st, &rb, &rl),
+                         OW_NET_OK);
+        OW_ASSERT_EQ_U32(st, 200u);
+        OW_ASSERT_EQ_SIZE(rl, 4u);
+        OW_ASSERT_MEMEQ(rb, "OKAY", 4u);
+        free(rb);
+    }
     OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "bad_magic.mis", dest_dir,
                                                saved_path, sizeof(saved_path)), OW_NET_ERR_SECURITY);
     OW_ASSERT_EQ_INT(ow_lobby_download_mission(lobby_url, "../evil.mis", dest_dir,
@@ -1404,7 +1572,8 @@ static void test_dropzone_http_client_roundtrip(void)
  * Test 4: Live Native WebRTC (libdatachannel) OWP2 Handshake + Sync + Chat
  * --------------------------------------------------------------------------- */
 
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
 static void test_native_webrtc_owp2_session(void)
 {
     t_bbuf mbuf;
@@ -1491,14 +1660,470 @@ static void test_native_webrtc_owp2_session(void)
 }
 #endif
 
+/* ---------------------------------------------------------------------------
+ * Test 3b: Security Audit Regressions (OWP2 Forgery, Mid-Match LOADOUT, Tech
+ *          Rules, Carrier Flip, Pre-Welcome, Rate Limits, .MIS/Sim UB)
+ * --------------------------------------------------------------------------- */
+
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
+static void test_sec_audit_owp2_and_mis_hardening(void)
+{
+    t_bbuf mbuf;
+    ow_mis_mission mis;
+    ow_sim *hsim = NULL;
+    ow_sim *bsim = NULL;
+    ow_net_loopback_hub *hub = NULL;
+    ow_net_session *host = NULL;
+    ow_net_session *bob  = NULL;
+    ow_net_transport *mallory = NULL;
+    ow_net_transport *unwelcomed = NULL;
+    ow_net_session_config hcfg, bcfg;
+    ow_net_config ncfg;
+    ow_net_session_desc desc;
+    chat_capture hchat, bchat;
+    uint8_t pkt[2048];
+    size_t plen = 0u;
+    uint32_t bob_peer_id;
+    int i;
+
+    build_mp_arena_mis(&mbuf);
+    OW_ASSERT_EQ_INT(ow_mis_parse(mbuf.data, mbuf.len, &mis), 0);
+    tbb_free(&mbuf);
+
+    hsim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+    bsim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+    OW_ASSERT(hsim != NULL && bsim != NULL);
+    ow_sim_init(hsim);
+    ow_sim_init(bsim);
+    OW_ASSERT_EQ_INT(ow_sim_load(hsim, "audit_arena", &mis, NULL, NULL, 11u), 0);
+    OW_ASSERT_EQ_INT(ow_sim_load(bsim, "audit_arena", &mis, NULL, NULL, 11u), 0);
+
+    hub = ow_net_loopback_hub_create();
+    OW_ASSERT(hub != NULL);
+    OW_ASSERT_EQ_INT(ow_net_session_create(&host), OW_NET_OK);
+    OW_ASSERT_EQ_INT(ow_net_session_create(&bob), OW_NET_OK);
+    memset(&hchat, 0, sizeof(hchat));
+    memset(&bchat, 0, sizeof(bchat));
+
+    ow_net_session_config_defaults(&hcfg);
+    hcfg.backend      = "loopback";
+    hcfg.callsign     = "Vespera";
+    hcfg.mission      = "audit_arena";
+    hcfg.mp_mode      = OW_MP_MODE_CTF;
+    hcfg.max_players  = 8u;
+    hcfg.seed         = 11u;
+    hcfg.loopback_hub = hub;
+    hcfg.chat_cb      = on_test_chat;
+    hcfg.chat_ctx     = &hchat;
+    OW_ASSERT_EQ_INT(ow_net_session_host(host, hsim, &hcfg), OW_NET_OK);
+
+    /* Raw guest 1 (Mallory) joins -> slot 1 */
+    mallory = ow_net_create_loopback();
+    OW_ASSERT(mallory != NULL);
+    ow_net_config_defaults(&ncfg);
+    ncfg.local_callsign = "Mallory";
+    ncfg.backend_ctx    = hub;
+    OW_ASSERT_EQ_INT(ow_net_init(mallory, &ncfg), OW_NET_OK);
+    ow_net_session_desc_defaults(&desc);
+    OW_ASSERT_EQ_INT(ow_net_join(mallory, "loopback://host", &desc), OW_NET_OK);
+
+    /* HELLO with out-of-range weapons (99) MUST be sanitized to -1 (never Plasma Cannon/Designator) */
+    {
+        ow_msg_hello h;
+        memset(&h, 0, sizeof(h));
+        snprintf(h.callsign, sizeof(h.callsign), "Mal\x1b\r\nlory");
+        h.suit_class = 2;
+        h.gender     = 0;
+        for (i = 0; i < 5; i++) h.weapons[i] = 99;
+        h.proto_ver  = OW_NET_PROTO_VERSION;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_hello(&h, 1u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+    }
+
+    /* Legitimate guest 2 (Bob) joins -> slot 2 */
+    ow_net_session_config_defaults(&bcfg);
+    bcfg.backend      = "loopback";
+    bcfg.callsign     = "Bob";
+    bcfg.loopback_hub = hub;
+    bcfg.chat_cb      = on_test_chat;
+    bcfg.chat_ctx     = &bchat;
+    OW_ASSERT_EQ_INT(ow_net_session_join(bob, bsim, &bcfg), OW_NET_OK);
+
+    for (i = 0; i < 6; i++) {
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        (void)ow_net_session_step(bob, bsim, 33u);
+    }
+    OW_ASSERT_EQ_INT(hsim->players[1].active, 1);
+    OW_ASSERT_STREQ(hsim->players[1].callsign, "Mallory"); /* Control chars stripped */
+    OW_ASSERT(hsim->players[1].combat.weapon_ids[1] != OW_WEAP_PLASMA_CANNON);
+    OW_ASSERT(hsim->players[1].combat.weapon_ids[2] != OW_WEAP_DESIGNATOR);
+    OW_ASSERT_EQ_INT(ow_net_session_local_slot(bob), 2);
+    bob_peer_id = hsim->players[2].peer_id;
+    OW_ASSERT(bob_peer_id >= 2u);
+
+    /* 1. CRITICAL: Guest-to-guest forged host packets MUST be ignored by Bob */
+    {
+        ow_msg_welcome fw;
+        ow_msg_world_snapshot fs;
+        ow_msg_chat fc;
+        int32_t ts[2] = { 99, 0 };
+
+        memset(&fw, 0, sizeof(fw));
+        fw.assigned_slot = 0;
+        fw.seed          = 999u;
+        fw.mp_mode       = OW_MP_MODE_FFA;
+        snprintf(fw.mission, sizeof(fw.mission), "pwned");
+        snprintf(fw.custom_mis_url, sizeof(fw.custom_mis_url), "http://evil.example/mission/pwned.mis");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_welcome(&fw, 10u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, bob_peer_id, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_mission_change("pwned", "http://evil.example/mission/pwned.mis",
+                                                          OW_MP_MODE_FFA, 777u, 11u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, bob_peer_id, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        memset(&fs, 0, sizeof(fs));
+        fs.tick = 999999u;
+        fs.match_over = 1u;
+        fs.team_scores[0] = 999;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_snapshot(&fs, 0x7FFFFFFFu, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, bob_peer_id, pkt, (uint32_t)plen, 0), OW_NET_OK);
+
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_match_end(1, 1, ts, 12u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, bob_peer_id, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        memset(&fc, 0, sizeof(fc));
+        fc.sender_slot = 0;
+        snprintf(fc.sender, sizeof(fc.sender), "AdminSpoof");
+        snprintf(fc.text, sizeof(fc.text), "Forged!");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&fc, 13u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, bob_peer_id, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        for (i = 0; i < 4; i++) {
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+            (void)ow_net_session_step(bob, bsim, 33u);
+        }
+
+        OW_ASSERT_EQ_INT(ow_net_session_local_slot(bob), 2);
+        OW_ASSERT_EQ_U32(bsim->mp_mode, OW_MP_MODE_CTF);
+        OW_ASSERT_EQ_U32(bsim->seed, 11u);
+        OW_ASSERT_EQ_INT(bsim->mp_match_over, 0);
+        OW_ASSERT_EQ_U32(bchat.count, 0u);
+        /* Verify real host snapshots are NOT poisoned by Mallory's seq=0x7FFFFFFF */
+        hsim->mp_team_scores[0] = 5;
+        for (i = 0; i < 4; i++) {
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+            (void)ow_net_session_step(bob, bsim, 33u);
+        }
+        OW_ASSERT_EQ_INT(bsim->mp_team_scores[0], 5);
+    }
+
+    /* 2. HIGH: Mid-match OW_MSG_LOADOUT must NOT heal, refill ammo, revive, or switch team immediately;
+     *    it must defer to pending_loadout applied ONLY upon authoritative respawn. */
+    {
+        float dir[3] = { 1.0f, 0.0f, 0.0f };
+        int32_t dmg_hp, dmg_armor, prev_suit;
+        ow_msg_loadout lo;
+
+        OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 0, 1, 25, 15, 0, dir), 0);
+        dmg_hp    = hsim->players[1].hp;
+        dmg_armor = hsim->players[1].armor;
+        prev_suit = hsim->players[1].combat.suit_class;
+        hsim->players[1].combat.weapon_ammo[0] = 3;
+        OW_ASSERT(dmg_hp < hsim->players[1].max_hp);
+
+        memset(&lo, 0, sizeof(lo));
+        lo.player_slot = 1;
+        lo.suit_class  = 3;
+        lo.gender      = 1;
+        lo.team        = 0;
+        lo.weapons[0]  = 0; lo.weapons[1] = 1; lo.weapons[2] = 0; lo.weapons[3] = 1; lo.weapons[4] = 2;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 20u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        /* Still damaged, ammo NOT refilled, suit/team NOT swapped mid-life */
+        OW_ASSERT_EQ_INT(hsim->players[1].hp, dmg_hp);
+        OW_ASSERT_EQ_INT(hsim->players[1].armor, dmg_armor);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.weapon_ammo[0], 3);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.suit_class, prev_suit);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.team, 1);
+
+        /* Lethal hit -> sending OW_MSG_LOADOUT while dead MUST NOT instant-revive */
+        OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 0, 1, 200, 200, 0, dir), 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
+        for (i = 0; i < 18; i++) {
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+        }
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 21u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+
+        /* Authoritative respawn transition (0 -> 1) applies deferred pending_loadout cleanly */
+        hsim->players[1].alive = 1;
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT_EQ_INT(hsim->players[1].alive, 1);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.suit_class, 3);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.team, 0);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.weapon_ids[1], OW_WEAP_FLECHETTE);
+    }
+
+    /* 3. tech_level + invalid weapon index rejection + Cyball / Outball carrier flip block */
+    {
+        ow_msg_loadout lo;
+        hsim->mission.tech_level = 1; /* Max suit 2, max rifle 2 (no Plasma Cannon 3) */
+        for (i = 0; i < 18; i++) {
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+        }
+        memset(&lo, 0, sizeof(lo));
+        lo.suit_class = 2; lo.team = 1;
+        lo.weapons[0] = 0; lo.weapons[1] = 0; lo.weapons[2] = 0; lo.weapons[3] = 0; lo.weapons[4] = 3; /* Plasma disallowed at tech 1 */
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 22u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        lo.weapons[4] = 99; /* OOB */
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 23u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        /* Cyball carrier team flip blocked */
+        hsim->mission.tech_level = 4;
+        hsim->cyball_active = 1;
+        hsim->cyball_carrier_slot = 1;
+        lo.suit_class = 1; lo.team = 1; lo.weapons[4] = 0;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 24u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        hsim->cyball_active = 0;
+        hsim->cyball_carrier_slot = -1;
+
+        /* Outball carrier team flip blocked */
+        hsim->players[1].combat.carrying_flag_team = 2;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_loadout(&lo, 25u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        hsim->players[1].combat.carrying_flag_team = -1;
+
+        /* Force respawn: NONE of those rejected/carrier-blocked loadouts should apply! */
+        hsim->players[1].alive = 0;
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        hsim->players[1].alive = 1;
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.suit_class, 3); /* Unchanged */
+        OW_ASSERT_EQ_INT(hsim->players[1].combat.team, 0);       /* Team flip never applied */
+        OW_ASSERT(hsim->players[1].combat.weapon_ids[1] != OW_WEAP_PLASMA_CANNON);
+    }
+
+    /* 4. Chat control-char stripping + chat flood token bucket rate-limiting */
+    {
+        ow_msg_chat ch;
+        uint32_t before = hchat.count;
+        /* Control-char-only chat MUST be dropped */
+        memset(&ch, 0, sizeof(ch));
+        snprintf(ch.text, sizeof(ch.text), "\x1b\r\n\t\x7f");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&ch, 30u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        /* Chat with embedded ANSI escape / CRLF MUST strip < 0x20 and 0x7F */
+        memset(&ch, 0, sizeof(ch));
+        snprintf(ch.text, sizeof(ch.text), "\x1b[31mHi\r\nThere\x7f");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&ch, 31u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        /* Burst 6 more messages immediately -> token bucket allows only 3 total (1 above + 2 more) */
+        for (i = 0; i < 6; i++) {
+            memset(&ch, 0, sizeof(ch));
+            snprintf(ch.text, sizeof(ch.text), "flood_%d", i);
+            OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&ch, (uint32_t)(32 + i), pkt, sizeof(pkt), &plen), 0);
+            OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+        }
+        ow_net_loopback_hub_advance_ms(hub, 33u);
+        (void)ow_net_session_step(host, hsim, 33u);
+        OW_ASSERT_EQ_U32(hchat.count - before, 3u);
+        OW_ASSERT(strstr(hchat.last_text, "flood_1") != NULL);
+    }
+
+    /* 5. Pre-welcome CLIENT_INPUT/LOADOUT/CHAT blocked & mismatched proto_ver rejected */
+    {
+        ow_msg_hello bad_h;
+        ow_msg_chat pre_ch;
+        uint32_t chat_before = hchat.count;
+        unwelcomed = ow_net_create_loopback();
+        OW_ASSERT(unwelcomed != NULL);
+        ow_net_config_defaults(&ncfg);
+        ncfg.local_callsign = "Unwelcomed";
+        ncfg.backend_ctx    = hub;
+        OW_ASSERT_EQ_INT(ow_net_init(unwelcomed, &ncfg), OW_NET_OK);
+        OW_ASSERT_EQ_INT(ow_net_join(unwelcomed, "loopback://host", &desc), OW_NET_OK);
+
+        /* Send CHAT before HELLO -> ignored */
+        memset(&pre_ch, 0, sizeof(pre_ch));
+        snprintf(pre_ch.text, sizeof(pre_ch.text), "pre-welcome-spam");
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&pre_ch, 1u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(unwelcomed, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        /* Send HELLO with wrong proto_ver -> rejected */
+        memset(&bad_h, 0, sizeof(bad_h));
+        snprintf(bad_h.callsign, sizeof(bad_h.callsign), "BadVer");
+        bad_h.proto_ver = 99u;
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_hello(&bad_h, 2u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(unwelcomed, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        /* Send CHAT again -> still ignored because bad HELLO was rejected */
+        OW_ASSERT_EQ_INT(ow_net_proto_pack_chat(&pre_ch, 3u, pkt, sizeof(pkt), &plen), 0);
+        OW_ASSERT_EQ_INT(ow_net_send(unwelcomed, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 1), OW_NET_OK);
+
+        for (i = 0; i < 3; i++) {
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+        }
+        OW_ASSERT_EQ_U32(hchat.count, chat_before);
+        ow_net_leave(unwelcomed);
+        ow_net_shutdown(unwelcomed);
+        ow_net_destroy(unwelcomed);
+    }
+
+    /* 6. Adversarial .MIS signed-overflow (INT32_MAX * 32) & NaN/Inf fog_power + saturating pos */
+    {
+        t_bbuf ub_buf;
+        ow_mis_mission ub_mis;
+        ow_sim *ub_sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
+        ow_p3_atmosphere atmo;
+        const float nan_fp[3] = { NAN, INFINITY, -INFINITY };
+        const uint8_t rgb[3] = { 10u, 20u, 30u };
+        OW_ASSERT(ub_sim != NULL);
+        memset(&ub_buf, 0, sizeof(ub_buf));
+        tbb_pstr(&ub_buf, "Mission Builder v1.9");
+        tbb_pstr(&ub_buf, "UB Stress");
+        tbb_u32(&ub_buf, 1u);
+        tbb_pstr(&ub_buf, "UBOp");
+        tbb_u32(&ub_buf, 4u); tbb_u32(&ub_buf, 0u); tbb_u8(&ub_buf, 0x1Fu); tbb_u32(&ub_buf, 1u);
+        tbb_u32(&ub_buf, (uint32_t)-1); tbb_u32(&ub_buf, (uint32_t)-1); tbb_u32(&ub_buf, (uint32_t)-1);
+        tbb_u32(&ub_buf, 1u);
+        for (i = 0; i < 5; i++) tbb_u32(&ub_buf, 0u);
+        tbb_pstr(&ub_buf, "ub.dpc"); tbb_u16(&ub_buf, 1u); tbb_u32(&ub_buf, 0u); tbb_zeros(&ub_buf, 12u);
+        tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u);
+        tbb_u32(&ub_buf, 2000u); tbb_u32(&ub_buf, 2000u); tbb_u32(&ub_buf, 0u);
+        /* Bounds with INT32_MAX / INT32_MIN so * 32 would overflow int32_t without clamp */
+        for (i = 0; i < 6; i++) {
+            tbb_u32(&ub_buf, (i % 2 == 0) ? (uint32_t)INT32_MAX : (uint32_t)INT32_MIN);
+            tbb_u32(&ub_buf, 0u);
+        }
+        /* Packed 48-byte atmosphere block: NaN / +Inf / -Inf at fog_power[0..2] (0x09..0x14) */
+        tbb_u16(&ub_buf, 1u);             /* 0x00: fog_on */
+        tbb_u32(&ub_buf, 500u);           /* 0x02: fog_range */
+        tbb_zeros(&ub_buf, 3u);           /* 0x06: fog_rgb */
+        tbb_u32(&ub_buf, 0x7FC00000u);    /* 0x09: quiet NaN fog_power[0] */
+        tbb_u32(&ub_buf, 0x7F800000u);    /* 0x0D: +Inf fog_power[1] */
+        tbb_u32(&ub_buf, 0xFF800000u);    /* 0x11: -Inf fog_power[2] */
+        tbb_zeros(&ub_buf, 27u);          /* 0x15..0x2F */
+        tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, "");
+        tbb_zeros(&ub_buf, 32u);
+        tbb_u32(&ub_buf, 2000u); tbb_u32(&ub_buf, 2000u); tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u);
+        tbb_pstr(&ub_buf, "");
+        tbb_zeros(&ub_buf, 12u);
+        tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, ""); tbb_pstr(&ub_buf, "");
+        tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u); /* flags, counters */
+        tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u); /* triggers, actions */
+        /* 1 nav with INT32_MAX coords & acceptance_radius */
+        tbb_u32(&ub_buf, 1u);
+        tbb_pstr(&ub_buf, "BigNav");
+        tbb_u32(&ub_buf, (uint32_t)INT32_MAX); tbb_u32(&ub_buf, (uint32_t)INT32_MIN); tbb_u32(&ub_buf, (uint32_t)INT32_MAX);
+        tbb_u32(&ub_buf, (uint32_t)INT32_MAX); tbb_u32(&ub_buf, 10u); tbb_u8(&ub_buf, 0u);
+        tbb_u32(&ub_buf, 0u); /* objects */
+        /* 1 player unit near INT32_MAX */
+        tbb_u32(&ub_buf, 1u);
+        tbb_pstr(&ub_buf, "UBPilot"); tbb_u32(&ub_buf, 1u); tbb_u32(&ub_buf, 5u);
+        tbb_pstr(&ub_buf, "inf_ma.dpc"); tbb_u16(&ub_buf, 100u); tbb_u32(&ub_buf, 0u);
+        tbb_u32(&ub_buf, (uint32_t)INT32_MAX); tbb_u32(&ub_buf, (uint32_t)INT32_MAX); tbb_u32(&ub_buf, 0u);
+        tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u); tbb_u32(&ub_buf, 0u);
+        tbb_u32(&ub_buf, 0u); tbb_u8(&ub_buf, 0x21u); tbb_zeros(&ub_buf, 8u); tbb_u32(&ub_buf, 0u);
+        tbb_u32(&ub_buf, 0u); /* pickups */
+
+        OW_ASSERT_EQ_INT(ow_mis_parse(ub_buf.data, ub_buf.len, &ub_mis), 0);
+        OW_ASSERT(isfinite(ub_mis.atmosphere.fog_power[0]));
+        OW_ASSERT(isfinite(ub_mis.atmosphere.fog_power[1]));
+        OW_ASSERT(isfinite(ub_mis.atmosphere.fog_power[2]));
+        OW_ASSERT(isfinite(ub_mis.atmosphere.d3d_fog_end));
+        OW_ASSERT_EQ_INT(ub_mis.nav_points[0].world_pos[0], INT32_MAX);
+        OW_ASSERT_EQ_INT(ub_mis.nav_points[0].world_pos[1], INT32_MIN);
+
+        ow_sim_init(ub_sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(ub_sim, "ub_stress", &ub_mis, NULL, NULL, 1u), 0);
+        ow_sim_step(ub_sim, 33u);
+
+        /* Also verify ow_atmosphere_build guards NaN/Inf directly */
+        ow_atmosphere_build(&atmo, 1u, 2u, rgb, rgb, INFINITY, NAN, nan_fp);
+        OW_ASSERT(isfinite(atmo.fog_power[0]));
+        OW_ASSERT(isfinite(atmo.fog_power[1]));
+        OW_ASSERT(isfinite(atmo.fog_power[2]));
+        OW_ASSERT(isfinite(atmo.fog_range));
+        OW_ASSERT(isfinite(atmo.clip_range));
+        OW_ASSERT(isfinite(atmo.d3d_fog_end));
+
+        ow_sim_destroy(ub_sim);
+        free(ub_sim);
+        tbb_free(&ub_buf);
+
+        /* Saturating position step near INT32_MAX on host session (zero UBSan overflow) */
+        {
+            ow_msg_client_input inp;
+            hsim->players[1].pos[0] = INT32_MAX - 5;
+            hsim->players[1].pos[1] = INT32_MAX - 5;
+            memset(&inp, 0, sizeof(inp));
+            inp.seq     = 500u;
+            inp.actions = OW_SIM_ACT_FORWARD;
+            inp.yaw_deg = 45.0f;
+            OW_ASSERT_EQ_INT(ow_net_proto_pack_input(&inp, pkt, sizeof(pkt), &plen), 0);
+            OW_ASSERT_EQ_INT(ow_net_send(mallory, OW_NET_PEER_HOST, pkt, (uint32_t)plen, 0), OW_NET_OK);
+            ow_net_loopback_hub_advance_ms(hub, 33u);
+            (void)ow_net_session_step(host, hsim, 33u);
+        }
+    }
+
+    ow_net_leave(mallory);
+    ow_net_shutdown(mallory);
+    ow_net_destroy(mallory);
+    ow_net_session_destroy(bob);
+    ow_net_session_destroy(host);
+    ow_net_loopback_hub_destroy(hub);
+    ow_sim_destroy(hsim);
+    ow_sim_destroy(bsim);
+    free(hsim);
+    free(bsim);
+}
+
+#endif /* OW_STANDALONE_HAVE_NET (test_sec_audit_owp2_and_mis_hardening) */
+
 int main(void)
 {
     OW_RUN_TEST(test_owp2_codec_all_13_and_fuzz);
+#if !defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET
     OW_RUN_TEST(test_host_client_loopback_session);
     OW_RUN_TEST(test_host_authority_and_dos_regressions);
+    OW_RUN_TEST(test_sec_audit_owp2_and_mis_hardening);
+#else
+    OW_RUN_TEST(test_net_disabled_session_stubs);
+    printf("SKIP test_host_client_loopback_session / test_host_authority_and_dos_regressions / "
+           "test_sec_audit_owp2_and_mis_hardening (OW_STANDALONE_HAVE_NET=0)\n");
+#endif
     OW_RUN_TEST(test_dropzone_http_client_roundtrip);
-#if defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
+#if (!defined(OW_STANDALONE_HAVE_NET) || OW_STANDALONE_HAVE_NET) && \
+    defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC
     OW_RUN_TEST(test_native_webrtc_owp2_session);
+#else
+    printf("SKIP test_native_webrtc_owp2_session (WebRTC or networking disabled)\n");
 #endif
     OW_TEST_FINISH("phase4_mp_sync");
 }

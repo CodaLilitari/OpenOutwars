@@ -348,6 +348,11 @@ int ow_lobby_list_missions(const char *lobby_url,
 int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
                               const char *dest_dir, char *out_saved_path, size_t out_cap);
 
+int ow_lobby_download_mission_verified(const char *lobby_url, const char *mission_name,
+                                       const char *expected_sha256_opt,
+                                       const char *dest_dir,
+                                       char *out_saved_path, size_t out_cap);
+
 #ifdef __cplusplus
 }
 #endif

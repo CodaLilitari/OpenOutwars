@@ -112,7 +112,7 @@ void ow_asset_config_defaults(ow_asset_config *cfg)
 {
     if (cfg == NULL) return;
     memset(cfg, 0, sizeof(*cfg));
-    snprintf(cfg->callsign, sizeof(cfg->callsign), "Vespera");
+    snprintf(cfg->callsign, sizeof(cfg->callsign), "Pilot");
     cfg->visual_mode = OW_VMODE_CLASSIC_D3D;
 }
 

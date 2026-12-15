@@ -146,7 +146,18 @@ run_scenario() {
 }
 
 run_scenario "relay"
-run_scenario "direct"
+run_scenario "relay-root"
+
+# Verify Issue #8 SSRF closure: direct mode disabled by default (403)
+DIRECT_DEF_CODE="$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"SSRF Probe","mission":"anub1m.mis","signaling_mode":"direct","direct_signal_url":"http://127.0.0.1:9999"}' \
+  "$LOBBY_BASE/api/v1/games")"
+if [ "$DIRECT_DEF_CODE" != "403" ]; then
+  echo "error: expected 403 rejecting direct mode by default, got $DIRECT_DEF_CODE" >&2
+  exit 1
+fi
+echo "  [ok] direct signaling mode rejected by default with HTTP 403"
 
 # Verify downloaded .MIS files inside Guest's sandboxed custom_missions dir
 DL_SYNTH_SHA="$(sha256sum "$CUSTOM_DIR/dl_synth_v19.mis" | awk '{print $1}')"
