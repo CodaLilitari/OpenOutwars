@@ -4,7 +4,9 @@ Phase 2 of the [roadmap](roadmap.md) replaces original functions one at a
 time, inside the running 32-bit game, through the hook DLL in `src/hook/`.
 This file is the ledger the roadmap asks for: every replacement, with its
 address and how it was tested. Entries record the offline cases and live
-checks performed for each batch. The [dependency inventory](handoff.md#phase-2-dependencies)
+checks performed for each batch. Full per-batch verification logs live beside
+this ledger in [phase2-batch-log.md](phase2-batch-log.md), and the
+[dependency inventory](phase2-batch-log.md#phase-2-dependencies)
 distinguishes entries, folded helpers and remaining original calls.
 
 ## The hook build
@@ -34,7 +36,7 @@ distinguishes entries, folded helpers and remaining original calls.
   Only the single character `0` disables them. The adapter still checks
   each site before installation. This option leaves always-original
   calls, such as display presentation, in place. See the
-  [mission tests](handoff.md#running-without-original-comparisons).
+  [mission tests](phase2-batch-log.md#running-without-original-comparisons).
   Run `python -B tools/phase2_inventory.py --hook-log PATH` with one
   launch in the log to verify the installed names and comparison flags.
   A missing, duplicate or unexpected entry fails that check.
@@ -280,7 +282,7 @@ are shadow-checked like entry 2, on one shared counter.
 - `test_mat3.c` checks in-place normalization and signed overflow of
   the squared length. The comparison at `0x4C681C` must precede the
   subtraction. The shadow check saves the original input when the
-  output aliases it. The [native Mik01 runs](handoff.md#native-windows-mission-check)
+  output aliases it. The [native Mik01 runs](phase2-batch-log.md#native-windows-mission-check)
   reached 10,000 comparisons with zero mismatches across the shared
   counter. That counter does not give a separate total for each entry.
 
@@ -318,7 +320,7 @@ adapter. For the comparison call, the GOG routine still needs
 that word on the stack (`0x415090`, `ret 4` at `0x41511C`).
 A direct four-register call unbalanced the stack. The adapter
 now passes the bits in `stack[0]` through `ow_regs9_neutral`.
-See `test_regs.c` and the [interactive check](handoff.md#interactive-single-player-check)
+See `test_regs.c` and the [interactive check](phase2-batch-log.md#interactive-single-player-check)
 for the separate comparison using the original motion driver.
 
 ## 4. The vec batch — `0x4C52BC`…`0x4C63DC`
@@ -349,7 +351,7 @@ within the table quantum, global premultiply on a diagonal global,
 identity transforms, projection including the z==0 guard, and the wrap
 boundaries including the signed i16 extremes. The shared vector
 counter reached 100,000 calls with zero mismatches in the
-[native mission check](handoff.md#native-windows-mission-check).
+[native mission check](phase2-batch-log.md#native-windows-mission-check).
 
 ## 6. The .ff archive batch — `0x4CD2D0`…`0x4CD7C0`
 
@@ -1110,7 +1112,7 @@ pickups, kind-6 tally and first records of every table match
 `tools/mis_tool.py`'s independent decode on all shipped `.mis`
 files (876 units, 1252 orders). The failure fixtures cover both
 creation paths and check that pickups remain aligned. See the
-[interactive check](handoff.md#interactive-single-player-check)
+[interactive check](phase2-batch-log.md#interactive-single-player-check)
 for a normal launch of `ia01`.
 
 ## 28. `mission_start` — `0x48B728`
@@ -1514,7 +1516,7 @@ sides, the second layer and the recorded t and pointer. With
 the original traversal, the old C code disagreed on 5,454 of the
 first 10,000 comparisons. The corrected code matched on the
 first 100,000 in each [native run with the full set of
-replacements](handoff.md#native-windows-mission-check).
+replacements](phase2-batch-log.md#native-windows-mission-check).
 `dinput_proxy.c` compares the return value and all three outputs.
 
 ## 39. `hierarchy_raycast` at `0x4C8FD0`
@@ -1564,7 +1566,7 @@ at `0x4C8F90` and supports these paths.
 [Tests](../src/hook/test_heightfield.c) exercise root and child
 order, translation, scaling, matrix slots, plane splitters, siblings,
 box hits and a rectangular two-layer grid. Twenty new assertions failed
-against the old walk (`careRayRed`). See the [native comparison](handoff.md#hierarchy-walk-verification)
+against the old walk (`careRayRed`). See the [native comparison](phase2-batch-log.md#hierarchy-walk-verification)
 for original-result checks and the independent replacement runs.
 
 ## 40. Object spawning — `0x42244C`, `0x422754`, `0x422CFC`
@@ -1667,7 +1669,7 @@ not undo earlier members if a later member fails.
 **Tests** in `test_mission.c` check two-member formations,
 register and stack arguments, class, callback indices, the
 player-only path and fallback, wake bytes, capacity and
-failed creation. The [interactive check](handoff.md#interactive-single-player-check)
+failed creation. The [interactive check](phase2-batch-log.md#interactive-single-player-check)
 starts with Single Mission in the original game.
 
 ## 43. `motion_load_system` at `0x415E59` (superseded)
@@ -1941,7 +1943,7 @@ Live: installs; motion loads are gameplay-gated.
     (-2048,1024,511) give (1673,314,-504). The first component of
     the transposed result was 5925. In a controlled `oasis1` run,
     the combined vector check went from ten mismatches in 100,000
-    calls to zero at the same checkpoint. See the [handoff](handoff.md).
+    calls to zero at the same checkpoint. See the [batch log](phase2-batch-log.md).
 
 50. **Stack-argument thunk audit (errata for #18/#35/#39/
     #42-era hooks), `depth_quantize` (0x4D5DD0) and
@@ -2384,11 +2386,11 @@ Live: installs; motion loads are gameplay-gated.
     0x4FEE39, but the game pushes EDX last at
     0x4FEE44. Reversing those first two arguments
     changed the software image. See the [native
-    comparison](handoff.md#render-buffer-comparison).
+    comparison](phase2-batch-log.md#render-buffer-comparison).
     pixel16_to_rgb expands a 555 texel (565 when the
     0x1353045 byte is set) with zero-filled low bits;
     the register packing was verified against the
-    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [mission test](handoff.md).
+    dump. The query and pixel16 are shadow-checked. The pixel trampoline must copy seven bytes. Byte eight begins the shift at `0x4E8143`. See the [mission test](phase2-batch-log.md).
 
     **Tested:** `test_render.c` covers the query,
     tracked frees (both non-null entries freed at
@@ -2470,7 +2472,7 @@ Live: installs; motion loads are gameplay-gated.
     **Tests** in `test_spt.c` verify file mode and
     paths for both extensions, the class stamps, a
     table reference beside a TIM, unknown extensions
-    and an empty name. The [interactive check](handoff.md#interactive-single-player-check)
+    and an empty name. The [interactive check](phase2-batch-log.md#interactive-single-player-check)
     compares the rendered menus with the GOG game.
 
 64. **`spt_parse_button_attrs` (0x49455C) and
@@ -4145,7 +4147,7 @@ Live: installs; motion loads are gameplay-gated.
     the record pointer returned for mode -4 (`0x471CE7`), remaining
     health on a surviving hit (`0x471FED`) and the signed byte at
     +0x47 copied to `0x748510` on network death (`0x47206E`).
-    The [mission comparison](handoff.md) covers two controlled
+    The [mission comparison](phase2-batch-log.md) covers two controlled
     calls against the original.
 
     Coda's 10 December pickup corrected the direction components passed to
@@ -4896,7 +4898,7 @@ Live: installs; motion loads are gameplay-gated.
     installed 437 hooks in a 30-second shell test.
     `nested_contact` now checks that both leaf
     types apply the child matrix before the
-    parent. See the [native Mik01 comparison](handoff.md#native-windows-mission-check)
+    parent. See the [native Mik01 comparison](phase2-batch-log.md#native-windows-mission-check)
     for gameplay after the correction. The batch
     confirmed hierarchy_collide and added collide_push
     (893 data rows, 446 of 490 mapped functions
@@ -4944,7 +4946,7 @@ Live: installs; motion loads are gameplay-gated.
     0x479E1F, player from 0x435AF0, view buffers
     and elapsed ticks at 0x47AB27/3B. The initial
     18-suite build and 438-install shell test did
-    not exercise the mission. See the later [mission checks](handoff.md).
+    not exercise the mission. See the later [mission checks](phase2-batch-log.md).
     The batch 139 map had 893 data rows with 447 of 490 functions
     reimplemented.
 
@@ -5073,7 +5075,7 @@ Live: installs; motion loads are gameplay-gated.
     **Tested at batch 142.** The 18 suites then present passed.
     Muse Code reported 441 distinct installs, including the
     damage hook, and no startup dialog. That test stopped in the
-    shell. The later [mission comparison](handoff.md) records
+    shell. The later [mission comparison](phase2-batch-log.md) records
     both the damage and the HUD queue paths, 440 hooks with the
     GOG CD option, and the limits of those checks. At PR #2 the map had
     893 data rows and 450 of 490 functions marked as reimplemented.
@@ -5108,7 +5110,7 @@ Live: installs; motion loads are gameplay-gated.
       check the neighboring words and the loading screen error path.
       Four checks failed before the stores were added (`careRayStoreRed`).
 
-    The [native tests](handoff.md#segment-and-mission-verification)
+    The [native tests](phase2-batch-log.md#segment-and-mission-verification)
     compare both geometry routines with GOG and then run with the
     replacements in control. The local inventory also records the
     earlier folded queue operations in section 39 and `col_push`
@@ -5145,7 +5147,7 @@ Live: installs; motion loads are gameplay-gated.
 
     [Mission tests](../src/hook/test_mission.c) check both poll paths,
     byte spans, wraparound, callback arguments and EAX results.
-    [Native runs](handoff.md#input-poll-verification) distinguish
+    [Native runs](phase2-batch-log.md#input-poll-verification) distinguish
     entry calls from installs in both renderers.
 
 145. **Presentation and scene boundaries**
@@ -5178,7 +5180,7 @@ Live: installs; motion loads are gameplay-gated.
     [Render tests](../src/hook/test_render.c) exercise all dispatch
     cases, repeated loss, release counts, aliasing, the two software
     masks, device reload and HRESULT propagation. See the
-    [three live paths](handoff.md#frame-and-device-checks).
+    [three live paths](phase2-batch-log.md#frame-and-device-checks).
 
 146. **Device polling**
 
@@ -5236,7 +5238,7 @@ Live: installs; motion loads are gameplay-gated.
     [Mission tests](../src/hook/test_mission.c) cover both banks,
     multiple batches, overflow, ring wrap, lost devices, a callback
     changing the tail, sequence restarts and the 500 ms boundary.
-    [Live keyboard checks](handoff.md#frame-and-device-checks) use
+    [Live keyboard checks](phase2-batch-log.md#frame-and-device-checks) use
     synthetic device data in a private desktop session.
 
 148. **Binding readers**
@@ -5262,7 +5264,7 @@ Live: installs; motion loads are gameplay-gated.
     [Offline cases](../src/hook/test_mission.c) include a changed
     mapping during the mode query, simultaneous button groups,
     inactive devices, empty keys and scan 255. The external driver
-    [repeated the original comparison](handoff.md#binding-checks)
+    [repeated the original comparison](phase2-batch-log.md#binding-checks)
     after installing the readers.
 
 149. **Input sequence setup and the Windows message pump**
@@ -5324,7 +5326,7 @@ Live: installs; motion loads are gameplay-gated.
     pump. DirectDraw initialization, the help command and the
     mission loop now read them directly as well. No entry patch
     touches a neighboring function. Original callers can still
-    use the executable's getters. The [mission comparison](handoff.md#window-and-viewport-checks)
+    use the executable's getters. The [mission comparison](phase2-batch-log.md#window-and-viewport-checks)
     measures the two renderer paths with these changes.
 
 152. **Action flags, input and display helpers**
@@ -5349,7 +5351,7 @@ Live: installs; motion loads are gameplay-gated.
       `display_flip_gdi` (`0x4E7B10`) folds in `0x4EEFA4`. It returns
       zero without a device and otherwise calls the DirectDraw2
       `FlipToGDISurface` method. See the [render tests](../src/hook/test_render.c)
-      and [mission checks](handoff.md#movie-and-shutdown-checks).
+      and [mission checks](phase2-batch-log.md#movie-and-shutdown-checks).
 
 153. **AVI playback and shutdown**
 
@@ -5382,7 +5384,7 @@ Live: installs; motion loads are gameplay-gated.
       `0x4F9263` calls `movie_finished` (`0x5009DC`) to clear that
       field while preserving EAX.
     - [Offline cases](../src/hook/test_mission.c) cover controls,
-      key edges, failures and state transitions. The [two live runs](handoff.md#movie-and-shutdown-checks)
+      key edges, failures and state transitions. The [two live runs](phase2-batch-log.md#movie-and-shutdown-checks)
       cover natural completion and quitting during playback through
       batch 149's pump. Some controls are called directly from C.
       The live runs do not establish coverage of every entry point.
@@ -5432,7 +5434,7 @@ Live: installs; motion loads are gameplay-gated.
       and returns zero on the line path. The original leaves x87
       status in AX there. All 27 direct sites test the output
       count. See [renderer notes](renderer.md#plane-clipping)
-      and the [live comparison](handoff.md#measured-calls-and-rendering-checks).
+      and the [live comparison](phase2-batch-log.md#measured-calls-and-rendering-checks).
 
 155. **Hierarchy visibility and sound request state**
 
@@ -5454,7 +5456,7 @@ Live: installs; motion loads are gameplay-gated.
       or without a session at `0xFA38C8`. Otherwise AL comes from
       the byte array at `0xFA3728`. [Tests](../src/hook/test_mission.c)
       cover all request bytes and the upper bits of EAX. The
-      [live comparison](handoff.md#measured-calls-and-rendering-checks)
+      [live comparison](phase2-batch-log.md#measured-calls-and-rendering-checks)
       checks the device reads and resets. Mixing remains separate.
 
 156. **Mesh projection and drawing commands**
@@ -5477,7 +5479,7 @@ Live: installs; motion loads are gameplay-gated.
       `0x4D648E` and `0x4D686A`) and both calls to `bucket_link_d3d`
       (`0x4F319C` at `0x4D7A2E` and `0x4D7E4E`) are folded into
       the emitters. [Packet details](renderer.md#mesh-drawing-commands)
-      and [measurements](handoff.md#mesh-packet-and-sprite-checks)
+      and [measurements](phase2-batch-log.md#mesh-packet-and-sprite-checks)
       distinguish the exercised polygon paths from offline line tests.
 
 157. **Sprite expansion and texture animation**
@@ -5493,7 +5495,7 @@ Live: installs; motion loads are gameplay-gated.
       `uv_waves` (`0x4D77AC`) adds two sine offsets per component
       with a float store between them. Both use `ow_sin_4c51c4`.
       The [offline tests](../src/hook/test_render.c) exercise pair
-      selection and rounding. The [driver](handoff.md#mesh-packet-and-sprite-checks)
+      selection and rounding. The [driver](phase2-batch-log.md#mesh-packet-and-sprite-checks)
       checks both against the originals using generated inputs.
 
 158. **Sound requests and channel refresh**
@@ -5525,7 +5527,7 @@ Live: installs; motion loads are gameplay-gated.
       forwards the wrapping subtraction in EDX from `0x44425D`.
     - [Mission tests](../src/hook/test_mission.c) cover the gates,
       occupied and full tables, stale fields, register values, mixer
-      session changes and slot selection. The [native checks](handoff.md#sound-queue-checks)
+      session changes and slot selection. The [native checks](phase2-batch-log.md#sound-queue-checks)
       separate live queue comparisons, muted fixtures and the four
       mapped mixer routines still provided by the game.
 
@@ -5562,7 +5564,7 @@ Live: installs; motion loads are gameplay-gated.
     - `view_transform` (`0x4CCAA8`) gets the offset and basis through
       `view_offset` (`0x4E1D00`) and `view_basis` (`0x4E1D20`), then
       applies the basis before the offset. Three calls to the bare
-      return at `0x4C57D8` are folded. [Native checks](handoff.md#node-dispatch-checks)
+      return at `0x4C57D8` are folded. [Native checks](phase2-batch-log.md#node-dispatch-checks)
       separate the selector comparisons from the two virtual targets
       subsequently replaced in batch 160.
 
@@ -5594,7 +5596,7 @@ Live: installs; motion loads are gameplay-gated.
     - [Mission tests](../src/hook/test_mission.c) cover both register
       results, cursor aliasing, signed wrap, special rows, queued
       state changes, a rejected selection and post-call reloads.
-      [Native checks](handoff.md#animation-track-checks) compare the
+      [Native checks](phase2-batch-log.md#animation-track-checks) compare the
       original methods with the [C implementations](../src/hook/mission.c).
 
 161. **Mission pause, frame state and viewport fills**
@@ -5639,7 +5641,7 @@ Live: installs; motion loads are gameplay-gated.
     - [Mission tests](../src/hook/test_mission.c) vary the two Pause
       samples independently. [Renderer tests](../src/hook/test_render.c)
       cover the complete fill structure, coordinate truncation, view
-      aliasing, no-surface path and error returns. [Native checks](handoff.md#mission-loop-and-viewport-checks)
+      aliasing, no-surface path and error returns. [Native checks](phase2-batch-log.md#mission-loop-and-viewport-checks)
       compare frame updates and separate viewport fills from presentation.
 
 162. **Packet order, backbuffer access, timed switches and impact particles.**
@@ -5677,7 +5679,7 @@ Live: installs; motion loads are gameplay-gated.
       bytes and still goes to `0x4D4E18`.
     - [Renderer tests](../src/hook/test_render.c) and [particle tests](../src/hook/test_mission.c)
       cover both list orders, lock failures, timed switches and the
-      particle pool. [Native comparisons](handoff.md#packet-order-and-animation-checks)
+      particle pool. [Native comparisons](phase2-batch-log.md#packet-order-and-animation-checks)
       replay the switch inputs and compare pool state and packet order.
 
 163. **Scene collection, compact rendering, HUD and sound passes.**
@@ -5693,7 +5695,7 @@ Live: installs; motion loads are gameplay-gated.
       the transform leaves EBX at part +0x18 and EDX:EAX pointing at
       the output. On rejection the adapter keeps EBX at part +0x18
       in place of the expired stack address. The caller skips the
-      callback on rejection. See the [matrix return correction](handoff.md#matrix-return-regression).
+      callback on rejection. See the [matrix return correction](phase2-batch-log.md#matrix-return-regression).
     - `render_scale_entry` and `render_scale` (`0x4D48A8`, `0x4D4DC4`)
       save the full shift and the reciprocal of the signed shifted
       one at `0x52D1E8` and `0x52D1E4`. `render_clip_integer`
@@ -5729,7 +5731,7 @@ Live: installs; motion loads are gameplay-gated.
       retain the previous key on a stop for sound 0x38, skip the slot
       at `0xF8C250` and sample ticks separately at `0x4AEAB0`,
       `0x4AEACB` and `0x4AEAE3`. Several original calls remain.
-      [Native checks](handoff.md#scene-collection-and-sprite-checks)
+      [Native checks](phase2-batch-log.md#scene-collection-and-sprite-checks)
       distinguish measured entries from state comparisons. See
       [test_render.c](../src/hook/test_render.c) and
       [test_mission.c](../src/hook/test_mission.c) for offline cases.
@@ -5750,7 +5752,7 @@ Live: installs; motion loads are gameplay-gated.
       masks and updates row limits. The [original dispatcher](renderer.md#remaining-packet-consumers)
       still calls setup and scan. [Offline cases](../src/hook/test_render.c)
       check state order, vertex bits, failed draws, all octants, scan
-      thresholds and repeated row stamps. [Live controls](handoff.md#original-comparisons-for-batch-164)
+      thresholds and repeated row stamps. [Live controls](phase2-batch-log.md#original-comparisons-for-batch-164)
       compared 783,583 Direct3D draws, 2,514,439 edge preparations
       and 19,645 sampled scans. Both replacement walks won Mik01.
 
@@ -5771,7 +5773,7 @@ Live: installs; motion loads are gameplay-gated.
       `sw_line_alt` (`0x4FE084`) writes directly.
     - The [native cases](../src/hook/test_render.c) cover both fill
       patterns, row advance on a missing stamp, UV precision, overlap,
-      clipping and line ties. The [Mik01 checks](handoff.md#software-tiles-and-lines)
+      clipping and line ties. The [Mik01 checks](phase2-batch-log.md#software-tiles-and-lines)
       include 5,961 samples against the originals. The scalar fill,
       simple perspective path and alternate line have offline coverage
       only in this batch.
@@ -5789,7 +5791,7 @@ Live: installs; motion loads are gameplay-gated.
       (`0x512FB0`) share a pixel loop with explicit [addressing,
       colour key and duplicate-row rules](renderer.md#software-tile-draws).
     - [Native cases](../src/hook/test_render.c) exercise all seven.
-      The [control](handoff.md#original-comparisons-for-batch-166)
+      The [control](phase2-batch-log.md#original-comparisons-for-batch-166)
       matched 896 synthetic cases and 3,383 sampled calls across three
       paths used by Mik01. The first software walk missed the opening
       check. After a pixel loop change both replacement walks and
@@ -5807,9 +5809,9 @@ Live: installs; motion loads are gameplay-gated.
       across the fixed and variable formats.
     - [Native tests](../src/hook/test_render.c) include the 2C triangle,
       reversed UVs, zero determinants, palette adjustment, line endpoints
-      and the A0 branch priority. The [control](handoff.md#original-comparisons-for-batch-167)
+      and the A0 branch priority. The [control](phase2-batch-log.md#original-comparisons-for-batch-167)
       matched 12,406 live packets and 1,280 fixtures with the original.
-      The [earlier discrepancy](handoff.md#preliminary-runs-for-batch-167)
+      The [earlier discrepancy](phase2-batch-log.md#preliminary-runs-for-batch-167)
       of 56 missing queue calls remains unexplained.
 
 168. **General surface lock and unlock.**
@@ -5822,10 +5824,10 @@ Live: installs; motion loads are gameplay-gated.
     - The [thunks](../src/hook/thunks.asm) remove the stacked lock
       rectangle and clear EDX on unlock for the caller at `0x437971`.
     - [Native tests](../src/hook/test_render.c) cover pitch rebuilds,
-      output aliasing and errors. [Original comparisons](handoff.md#original-comparisons-for-batch-168)
-      matched 240 lock and 30 unlock cases. [Direct3D](handoff.md#general-surface-lock-and-unlock)
+      output aliasing and errors. [Original comparisons](phase2-batch-log.md#original-comparisons-for-batch-168)
+      matched 240 lock and 30 unlock cases. [Direct3D](phase2-batch-log.md#general-surface-lock-and-unlock)
       used the general entries for 307 successful pairs. Software used
-      the shared default paths. Two [preliminary runs](handoff.md#preliminary-runs-for-batch-168)
+      the shared default paths. Two [preliminary runs](phase2-batch-log.md#preliminary-runs-for-batch-168)
       missed the opening position reference.
 
 169. **Match settings and player slots.**
@@ -5841,7 +5843,7 @@ Live: installs; motion loads are gameplay-gated.
       at `0x434BCB`.
     - [Native tests](../src/hook/test_mission.c) exercise duplicate
       and missing slots, full-width states, packed data and signed
-      score limits. [Controlled comparisons](handoff.md#original-comparisons-for-batch-169)
+      score limits. [Controlled comparisons](phase2-batch-log.md#original-comparisons-for-batch-169)
       matched 64 inputs at each of 18 entries. Only the mode reader
       was also observed outside those fixtures.
 
@@ -5865,7 +5867,7 @@ Live: installs; motion loads are gameplay-gated.
       and division by zero on an uninitialized thumb.
       [Mission tests](../src/hook/test_mission.c) check selector bytes,
       geometry, copying and both chat setup calls.
-      [Comparisons](handoff.md#ui-comparisons) cover 16 inputs per
+      [Comparisons](phase2-batch-log.md#ui-comparisons) cover 16 inputs per
       entry. The guarded fault cases run in C tests only.
 
 171. **Mission cleanup, pause menu init, CD audio and display helpers.**
@@ -5914,7 +5916,7 @@ Live: installs; motion loads are gameplay-gated.
       other 12 entries. [Mission](../src/hook/test_mission.c),
       [UI](../src/hook/test_spt.c) and [render](../src/hook/test_render.c)
       offline tests cover all 15 entries including fault-guarded cases.
-      [Native comparisons](handoff.md#batch-171-comparisons) matched
+      [Native comparisons](phase2-batch-log.md#batch-171-comparisons) matched
       all 120 cases (8 per entry) on both Mik01 walks, with 12 entries
       executed live during mission play and 732 total hooks installed.
 
@@ -5984,7 +5986,7 @@ Live: installs; motion loads are gameplay-gated.
       (`0x4D363C`). [File](../src/hook/test_ff.c),
       [render](../src/hook/test_render.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 21
-      entries. [Native comparisons](handoff.md#batch-172-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-172-comparisons)
       matched all 168 cases (8 per entry) on both Mik01 walks, with 20
       entries executed live during mission play and 753 total hooks
       installed.
@@ -6045,7 +6047,7 @@ Live: installs; motion loads are gameplay-gated.
       `view_frustum_init_4e0d04` (`0x4E0D04`) and `view_setup_4e1498`
       (`0x4E1498`). [Render](../src/hook/test_render.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 11
-      entries. [Native comparisons](handoff.md#batch-173-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-173-comparisons)
       matched all 88 cases (8 per entry) on both Mik01 walks, with all
       11 entries executed live during mission play and 764 total hooks
       installed.
@@ -6113,7 +6115,7 @@ Live: installs; motion loads are gameplay-gated.
       and a tail-jump thunk (`ret 12`) for `clip_point_to_rect`
       (`0x4391C4`). [Render](../src/hook/test_render.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 15
-      entries. [Native comparisons](handoff.md#batch-174-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-174-comparisons)
       matched all 120 cases (8 per entry) on both Mik01 walks, with all
       15 entries executed live during mission play and 779 total hooks
       installed.
@@ -6185,7 +6187,7 @@ Live: installs; motion loads are gameplay-gated.
       (`0x43E6D0`) and `clip_line_2d` (`0x43B270`).
       [Angles](../src/hook/test_angles.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 28
-      entries. [Native comparisons](handoff.md#batch-175-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-175-comparisons)
       matched all 224 cases (8 per entry) on both Mik01 walks, with 26
       entries reached live during mission play, 807 total hooks
       installed and unresolved mission-active targets reduced from 8 to
@@ -6264,7 +6266,7 @@ Live: installs; motion loads are gameplay-gated.
       and a custom `ret 48` thunk for `music_cue_set` (`0x4B29F8`).
       [CRT](../src/hook/test_crt.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 29
-      entries. [Native comparisons](handoff.md#batch-176-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-176-comparisons)
       matched all 232 cases (8 per entry) on both Mik01 walks, with 17
       entries reached live on Software and 18 on Direct3D, 836 total
       hooks installed and unresolved mission-active targets reduced from
@@ -6384,7 +6386,7 @@ Live: installs; motion loads are gameplay-gated.
       tail-jump thunk (`ret 8`) for `world_raycast` (`0x4C8F38`).
       [Angles](../src/hook/test_angles.c) and
       [mission](../src/hook/test_mission.c) offline tests cover all 37
-      entries. [Native comparisons](handoff.md#batch-177-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-177-comparisons)
       matched all 296 cases (8 per entry) on both Mik01 walks, with 29
       entries reached live during mission play, 873 total hooks
       installed and unresolved mission-active targets unchanged at 1
@@ -6479,7 +6481,7 @@ Live: installs; motion loads are gameplay-gated.
       and a tail-jump thunk (`ret 4`) for `formation_offset_world`
       (`0x4335E4`). [Mission](../src/hook/test_mission.c) offline tests
       cover all 21 entries.
-      [Native comparisons](handoff.md#batch-178-comparisons) matched
+      [Native comparisons](phase2-batch-log.md#batch-178-comparisons) matched
       all 168 cases (8 per entry) on both Mik01 walks, with all 21
       entries reached live during mission play, 894 total hooks
       installed, observed unresolved targets dropping from 144 to 143
@@ -6566,7 +6568,7 @@ Live: installs; motion loads are gameplay-gated.
       `0x4A9888`, `0x451770`, `0x433874`, `0x433698`, `0x4EAFF0`;
       `ret 8`: `0x41E59C`, `0x477AA0`).
       [Mission](../src/hook/test_mission.c) offline tests cover all 29
-      entries. [Native comparisons](handoff.md#batch-179-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-179-comparisons)
       matched all 232 cases (8 per entry) on both Mik01 walks, with 24
       entries reached live during mission play (5 fixture-only), 923
       total hooks installed and unresolved mission-active targets
@@ -6657,7 +6659,7 @@ Live: installs; motion loads are gameplay-gated.
       `EBX/ECX/EDX/ESI/EDI/EBP` around `_win32`) for the two
       stack-popping entries (`0x436554` and `0x44F21C`).
       [Mission](../src/hook/test_mission.c) offline tests cover all 35
-      entries. [Native comparisons](handoff.md#batch-180-comparisons)
+      entries. [Native comparisons](phase2-batch-log.md#batch-180-comparisons)
       matched all 280 cases (8 per entry) on both Mik01 walks, with 28
       entries reached live during mission play (7 fixture-only), 958
       total hooks installed and zero new mission-active unresolved
@@ -6732,7 +6734,7 @@ Live: installs; motion loads are gameplay-gated.
       entries (all `ret 0`), with stack-arg outbound calls routed
       through `ow_regs9_neutral`. [Mission](../src/hook/test_mission.c)
       offline tests cover all six routines (all 19 Watcom suites pass
-      with zero warnings). [Native comparisons](handoff.md#batch-181-comparisons)
+      with zero warnings). [Native comparisons](phase2-batch-log.md#batch-181-comparisons)
       matched all 120 live original-vs-replacement cases (`48` for
       `0x41EFD4`, `40` for `0x452244`, `8` each for the four ticks) on
       both Mik01 walks (`bad=0 diff=0`), with five entries active live

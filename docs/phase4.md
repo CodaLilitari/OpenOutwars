@@ -191,7 +191,7 @@ Matches the measured Phase 2 `outwars.exe` contact resolution (`docs/handoff.md`
 | **WebAssembly + WebGL 2 (Emscripten + Node v22)** | **PASS** (`42/42`, `0` warnings; `openoutwars.js` `115 KB` `6881a86e...`, `openoutwars.wasm` `405 KB` `c99232fe...`; synthetic `d8157d34...`) | `70a335093f71d7ce73e62e72cab6538326482dc20ac12e813cf3f3146348ac3f` | verified via MEMFS & ISO VFS |
 
 Additional unified Stage 2 receipts verified identically across toolchains:
-- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9`, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
+- **Live RTX 5070 Ti Hardware GPU Renders (`openoutwars.exe --headless --mission Mik01 --seed 42 --frames 30`, `hash=1dce79883ff74f7d634806d9e73b9767928c500f7732cf37c890a287fdeb49e9` at `7bac922`; the collision and body-core ports of 15 December changed the state hash, visually inspected for textured 3D terrain, forward-facing animated Infantry marine, radar/target/weapon HUD, and radio ticker):**
   - `--renderer gl3 --visual-mode classic_d3d` (`640×480`, `non_black=80.11%`): `3fe6020814274003f5779dba12b0ba8104881173a4e6fd39c810f11ca2b553e2`
   - `--renderer gl3 --visual-mode enhanced` (`1280×720`, `non_black=73.33%`): `6538763d9d8eecc3c14007abb8e5b1966c0c3b4577a7ea7f697e12caeb3892a5`
   - `--renderer sdl3gpu --visual-mode classic_d3d` (D3D12 DXIL SM 6.0, `640×480`, `non_black=80.11%`): `f874da4d7e2a076f5e7bfc8ccefaa3204a7d3ab6fecbcbeea4a75b0722147152`
