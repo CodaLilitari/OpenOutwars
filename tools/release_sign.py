@@ -13,10 +13,15 @@ chat or stored as a CI secret.
                                                      write SHA256SUMS.txt.minisig
     python tools/release_sign.py verify PUBKEY SHA256SUMS.txt
                                                      check SHA256SUMS.txt.minisig
+    python tools/release_sign.py android-key KEYSTORE.p12
+                                                     make the Android APK signing key
 
 PUBKEY is the public key line (RW...) or a minisign .pub file. Signatures use
 minisign's default format (Ed25519 over the BLAKE2b-512 hash of the file), so
 `minisign -Vm SHA256SUMS.txt -P <public key>` checks them as well.
+
+The Android APK signing key is separate: the release workflow signs APKs with
+it from two GitHub secrets, so Android can install each release over the last.
 
 Needs the cryptography package:  python -m pip install cryptography
 """
@@ -40,6 +45,7 @@ TRUSTED_PREFIX = "trusted comment: "
 PUBKEY_ALG = b"Ed"
 SIG_PREHASHED = b"ED"
 SIG_LEGACY = b"Ed"
+ANDROID_KEY_ALIAS = "openoutwars"
 
 
 class SignError(Exception):
@@ -210,12 +216,61 @@ def verify_bytes(pubkey_text: str, sig_text: str, data: bytes,
     return sig
 
 
+def make_android_keystore(passphrase: bytes, years: int = 50,
+                          key_size: int = 4096) -> tuple[bytes, str]:
+    """Return (PKCS#12 keystore, certificate SHA-256 in lowercase hex) for APK signing.
+
+    One RSA key and a self-signed certificate under the alias "openoutwars",
+    protected by the passphrase with PBES2 (AES-256, SHA-256), which JDK 17 and
+    later read; the release workflow signs with it through Gradle.
+    """
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import PrivateFormat, pkcs12
+    from cryptography.x509.oid import NameOID
+
+    _crypto()
+    if not passphrase:
+        raise SignError("the Android keystore needs a passphrase")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+    name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "OpenOutwars"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "OpenOutwars"),
+    ])
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=365 * years))
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                       critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    encryption = (
+        PrivateFormat.PKCS12.encryption_builder()
+        .kdf_rounds(100_000)
+        .key_cert_algorithm(pkcs12.PBES.PBESv2SHA256AndAES256CBC)
+        .hmac_hash(hashes.SHA256())
+        .build(passphrase)
+    )
+    data = pkcs12.serialize_key_and_certificates(
+        ANDROID_KEY_ALIAS.encode("ascii"), key, cert, None, encryption)
+    return data, cert.fingerprint(hashes.SHA256()).hex()
+
+
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
 
-def _read_passphrase(confirm: bool) -> bytes:
-    first = getpass.getpass("Passphrase for the release key: ")
+def _read_passphrase(confirm: bool, what: str = "the release key") -> bytes:
+    first = getpass.getpass(f"Passphrase for {what}: ")
     if confirm:
         if len(first) < 12:
             raise SignError("use a passphrase of at least 12 characters")
@@ -226,15 +281,16 @@ def _read_passphrase(confirm: bool) -> bytes:
     return first.encode("utf-8")
 
 
-def _write_new(path: Path, text: str, force: bool, private: bool) -> None:
+def _write_new(path: Path, content: str | bytes, force: bool, private: bool) -> None:
     flags = (os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
              | (os.O_TRUNC if force else os.O_EXCL))
     try:
         fd = os.open(path, flags, 0o600 if private else 0o644)
     except FileExistsError as exc:
         raise SignError(f"{path} already exists; use --force to replace it") from exc
-    with os.fdopen(fd, "w", encoding="ascii", newline="\n") as fh:
-        fh.write(text)
+    data = content.encode("ascii") if isinstance(content, str) else content
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
 
 
 def cmd_keygen(args) -> int:
@@ -289,6 +345,31 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def cmd_android_key(args) -> int:
+    path = Path(args.keystore)
+    b64_path = path.with_name(path.name + ".base64.txt")
+    for existing in (path, b64_path):
+        if existing.exists():
+            raise SignError(f"{existing} already exists; this tool never replaces a key")
+    passphrase = _read_passphrase(confirm=True, what="the Android signing key")
+    data, fingerprint = make_android_keystore(passphrase)
+    _write_new(path, data, force=False, private=True)
+    _write_new(b64_path, base64.b64encode(data).decode("ascii") + "\n", force=False, private=True)
+    print(f"Wrote the Android signing key to {path} and its base64 to {b64_path}.")
+    print(f"Certificate SHA-256: {fingerprint}")
+    print()
+    print("On GitHub, add two repository secrets (Settings > Secrets and variables >")
+    print("Actions > New repository secret):")
+    print(f"  OW_ANDROID_KEYSTORE_BASE64    everything in {b64_path.name}")
+    print("  OW_ANDROID_KEYSTORE_PASSWORD  the passphrase you just chose")
+    print(f"Then delete {b64_path.name}. Back up {path.name} and its passphrase offline:")
+    print("GitHub never shows a secret again, and without this key Android cannot")
+    print("install a later release over an earlier one.")
+    print()
+    print("The certificate SHA-256 above is public; it goes into docs/releasing.md.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -309,6 +390,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file")
     p.add_argument("--sig", help="signature file (default: FILE.minisig)")
     p.set_defaults(func=cmd_verify)
+    p = sub.add_parser("android-key", help="make the Android APK signing keystore")
+    p.add_argument("keystore", help="path for the new .p12 keystore")
+    p.set_defaults(func=cmd_android_key)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
