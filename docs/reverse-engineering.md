@@ -284,7 +284,7 @@ The laborer's rules, as `laborer_setup` registers them (the names are the game's
 | `+0x178` | hunt | `0x47D4FC`, `0x47ECE0`, `0x47D51C` | |
 | `+0x178` | fire | `0x47D6B0`, `0x47EEF0`, `0x47D6D0` | |
 
-The `+0x178` rules carry the squad orders' names. Most of their functions are shared by other classes: `0x47F1BC` ("avoid the cliff edge") is registered by six setups. "hold" runs the laborer's own `0x44523C`, which pushes behaviors.
+The `+0x178` rules carry the squad orders' names. For "hold", the first function (`0x47D45C`) is true while the squad's current order is command 5, Hold: the order index is the signed byte at squad `+0xA7`, and the orders are 16-byte entries from `+0xAC`, command first. The third (`0x47D47C`) ends the rule once the order changes, after calling the actor's slot `+0x2C`. The second, `0x44523C`, branches on the order's target type (byte `+0xAD`, 5 for the current location). With a target (`+0x158`) within `+0x164` it draws `rand()` and, on an odd value, calls `0x47F0F8`, then works out the angles to the target. Most of their functions are shared by other classes: `0x47F1BC` ("avoid the cliff edge") is registered by six setups. "hold" runs the laborer's own `0x44523C`, which pushes behaviors.
 
 **What a laborer port needs:**
 
@@ -293,7 +293,7 @@ The `+0x178` rules carry the squad orders' names. Most of their functions are sh
 - The brain with the eleven handlers, which decide what it does.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.
-- Its AI rules above, whose functions push its behaviors. They are the next thing to decode, starting with the orders the recorded missions use.
+- Its AI rules above, whose functions push its behaviors. They are the next thing to decode, starting with the orders the recorded missions use. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). Jug01's unit 1, which differs from the first tick, is a laborer squad on Patrol & Defend. Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
 
 ## Names from the developers' logs
 
