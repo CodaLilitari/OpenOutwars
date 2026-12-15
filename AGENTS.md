@@ -6,7 +6,7 @@ Where the work stands and what to pick up next: [docs/handoff.md](docs/handoff.m
 
 ## Never commit game files
 
-No executables or DLLs from the game, no data files, music, movies, voices, help files, extracted assets or screenshots of game art. Code, documentation, hashes, addresses and short identifying strings are fine. `.gitignore` blocks the common extensions, but check what you stage anyway.
+No executables or DLLs from the game, no data files, music, movies, voices, help files or extracted assets, and no screenshots or recordings of game art committed to the repository. Short recordings attached to the README or a pull request (uploaded to GitHub, not committed) are fine. Code, documentation, hashes, addresses, short identifying strings and numeric tables reimplemented from `outwars.exe` are fine. Where the engine can, read the text the game shows from the player's own files at run time instead of copying it: weapon names come from `owres.dll` by string ID. `.gitignore` blocks the common extensions, but check what you stage anyway.
 
 ## Addresses
 

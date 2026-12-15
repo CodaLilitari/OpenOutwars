@@ -37,8 +37,10 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   rows as reimplemented through batch 181 — a count of named rows, not a share
   of the whole binary. [coverage-audit.md](coverage-audit.md) measures it in
   bytes: 381,737 of the 1,046,722 bytes of game code (36%) are replaced, out of
-  3,171 functions recovered from the exe (`tools/code_coverage_audit.py`). With defaults
-  (`OW_SHADOW=0`, `OW_CD_FINDER=gog`, Phase 3 off), `dinput.dll` installs 964
+  3,171 functions recovered from the exe (`tools/code_coverage_audit.py`). With the settings
+  the Windows checks use (`OW_SHADOW=0`, `OW_CD_FINDER=gog`, Phase 3 off; by
+  default shadow checks are on and the original CD search is restored),
+  `dinput.dll` installs 964
   hooks, passes all 21 Open Watcom 2.0 unit suites (#22 added `test_trace`) and 56 shadow-trampoline
   checks (`tools/check_trampolines.py`), and wins `Mik01` in software and
   dgVoodoo2 Direct3D (`result=4`, exit `0`) on walks where a test driver moves
@@ -119,12 +121,25 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   once its key is added ([releasing.md](releasing.md#where-things-stand)). The
   startup check is on by default (`--no-update-check`, `--offline`,
   `OW_NO_UPDATE_CHECK=1` or the Options screen turn it off).
-- **Reserved for Andrei to decide:** Whether `v0.1.0` becomes a pre-release,
-  exe-copied tables vs "no game data" wording, README media vs `AGENTS.md`,
-  shipping `dinput.dll` in releases, and public lobby hosting
-  ([handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md#for-andrei-to-decide)).
-  He approved the front-page wording (#10) and the client updater (#16) on
-  15 December.
+- **Decided by Andrei on 15 December** (the questions are in
+  [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md#for-andrei-to-decide)):
+  1. `v0.1.0` becomes a pre-release with a warning at the top of its notes.
+     He edits the release page himself.
+  2. The numeric tables reimplemented from the exe stay. `NOTICE` and the
+     README say what the repository holds: none of the game's files and no
+     text such as briefings or dialogue, some numeric tables reimplemented
+     from the exe, and the game's names for missions, game modes, suits and
+     weapons where code and documentation need them. Weapon names are read
+     from `owres.dll` by string ID (`name_res_id`). No `owres.dll` string of
+     20 or more characters appears anywhere in the repository.
+  3. The README video and screenshots stay as GitHub attachments; `AGENTS.md`
+     allows short recordings attached to the README or a pull request.
+  4. Releases carry the hook DLL (`OpenOutwars-<tag>-hook-gog-1.00.zip`),
+     built with Open Watcom 2.0 and unit-tested in CI.
+  5. No public lobby until a live two-player session works, and a switch to
+     turn uploads off comes before one.
+
+  He also approved the front-page wording (#10) and the client updater (#16).
 
 ## Next steps
 
