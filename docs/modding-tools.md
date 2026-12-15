@@ -22,7 +22,7 @@ Every mission edit in `owedit`, `owedit-agent`, and `owedit-mcp` compiles agains
 
 ### `crates/owformats` (Apache-2.0)
 
-Exact binary readers and writers verified byte-for-byte against `docs/data-files.md` and `tools/*_tool.py`:
+Binary readers and writers tested byte-for-byte against `docs/data-files.md`, `tools/*_tool.py`, and read-only GOG assets (`OW_TEST_GAME_DIR=<dir> cargo test --workspace`):
 
 | Format | Capabilities |
 |---|---|
@@ -141,4 +141,4 @@ python3 -m unittest discover -s tools/tests -v
 OW_TEST_GAME_DIR=/path/to/outwars-gog python3 -m unittest discover -s tools/tests -v
 ```
 
-Headless `egui_kittest` tests drive the UI through AccessKit and verify offscreen `wgpu` rendering without any X11/Wayland display (using Mesa Lavapipe software Vulkan when no GPU display is attached).
+Headless `egui_kittest` tests (`cargo test -p owedit`) drive the UI through AccessKit and check offscreen `wgpu` rendering without any X11/Wayland display (using Mesa Lavapipe software Vulkan when no GPU display is attached).

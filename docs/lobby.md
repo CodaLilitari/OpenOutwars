@@ -2,7 +2,9 @@
 
 **Outwars Dropzone** (`ow-lobby`, source in `lobby/`) is OpenOutwars' unified, self-hostable multiplayer lobby, live room chat server, custom `.MIS` mission host, and WebRTC SDP/ICE signalling relay ([roadmap.md](roadmap.md#down-the-road-a-zone-style-lobby), [multiplayer.md](multiplayer.md#no-port-forwarding)).
 
-It evokes the classic 1998 Internet Gaming Zone room/chat/game-table experience using **100% original branding and vector artwork** (zero Microsoft, MSN, or Gaming Zone trademarks or logos) compiled into a **single self-contained Rust binary** (`axum` + `tokio`, zero external CDN dependencies).
+It evokes the classic 1998 Internet Gaming Zone room/chat/game-table experience using **original branding and vector artwork** (zero Microsoft, MSN, or Gaming Zone trademarks or logos) compiled into a **single self-contained Rust binary** (`axum` + `tokio`, zero external CDN dependencies).
+
+> **[Issue #8](https://github.com/CodaLilitari/OpenOutwars/issues/8) (fixed after `v0.1.0`):** `signaling_mode: "direct"` is off unless the lobby is started with `--allow-direct-signaling`. When it is on, the lobby resolves the target, refuses loopback, private, link-local and IPv4-mapped addresses, and connects only to the address it checked. The `v0.1.0` release bundles contain the earlier build, which forwards to any address: do not expose that build to untrusted clients.
 
 ---
 
@@ -17,7 +19,7 @@ One binary serves both:
    - Automatic TTL expiry reaper removes stale tables (default `60 s`) and idle HTTP-only presence entries.
 
 2. **Phase 3 Desktop (`libdatachannel`) & Phase 4 Browser WebRTC Signalling:**
-   - **100% wire-compatible** with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp`:
+   - **Wire-compatible** with `src/net/ow_net_lan_signal.c` and `src/net/ow_net_webrtc.cpp`:
      - Validates the Outwars retail/trial DirectPlay application GUID `{AC660000-8AF9-11D0-A8BC-00A0C9008A48}`.
      - Emits flat top-level (`depth == 1`) JSON keys with `Content-Length` responses (no chunked transfer encoding) so Phase 3's micro-HTTP client parses responses verbatim.
      - Preserves Phase 3's exact HTTP status mapping: `200` (`OW_NET_OK`), `403` (`OW_NET_ERR_AUTH`), `503` (`OW_NET_ERR_FULL`), `404` (`OW_NET_ERR_NOT_FOUND`).
@@ -155,7 +157,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ow-lobby
 
 ---
 
-## 5. Build, Test & Live Phase 3 Interop Receipts
+## 5. Build, Test & Phase 3 Interop Receipts
 
 All checks below ran out-of-tree (`CARGO_TARGET_DIR=/root/openoutwars-build/item1-lobby-target`) with `rustc 1.93.1` / `cargo 1.93.1` and strictly read-only GOG assets (`outwars-gog/` unmodified):
 

@@ -53,7 +53,7 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
 | Multiplayer | DirectPlay 5 code and transports are present in the GOG release. A two-install TCP/IP gameplay test is still open. [Multiplayer notes](docs/multiplayer.md) |
 
-Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 & Stage 2](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [roadmap](docs/roadmap.md)
+Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [roadmap](docs/roadmap.md)
 
 ## Roadmap
 
@@ -63,18 +63,20 @@ The plan follows the path that worked for OpenJKDF2: keep the original game runn
 | --- | --- | --- |
 | 0. Survey | fingerprint the builds, identify the compiler, document the GOG patches, compare the trial with retail | done |
 | 1. Map the binary | identify subsystems, map shell scripts and game file formats, classify trial differences and identify the compiler | mapping checkpoint reached · [remaining evidence](docs/handoff.md) |
-| 2. Hook and replace | run C replacements inside the original game and compare their behavior with the originals | mission-play complete (batch 181) · [replacement ledger](docs/replacements.md) |
-| 3. Modernise | SDL3 platform layer; OpenGL 3.3 Core / ES 3.0 + SDL3 GPU (Vulkan/D3D12) renderer with 3 visual modes & HD textures; raw mouse, controllers and rebinding; SDL3 3D audio with OGG music & HD sound packs; WebRTC (`libdatachannel`) beside DirectPlay; case-insensitive VFS | complete (Milestone 3E-3, opt-in via `OW_*`) · [docs/phase3.md](docs/phase3.md) |
-| 4. Standalone | 64-bit standalone `openoutwars` (hook-derived collision/body/projectile/AI/mission cores, 40 weapons, 5 suits, 6 MP modes, 36-class AI, 40/40 missions, animated DPC+`.MC`, 11-screen Shell & HUD, OWP2 MP, ISO/ZIP/GOG asset targeting), `openoutwars-mcp`, WebAssembly + WebGL 2 (`web/`), Android APK (`android/`), 7-job CI & `v0.1.0` multi-platform release workflow | early preview (hook cores ported; player/trigger/result match on 3/8 traces, unit pos & route diffs remain) · [docs/traces.md](docs/traces.md) · [docs/phase4.md](docs/phase4.md) · [docs/assets-and-platforms.md](docs/assets-and-platforms.md) |
+| 2. Hook and replace | run C replacements inside the original game and compare their behavior with the originals | in progress (batch 181: 964 hooks, 993 named functions, 36% of the game's code bytes by [docs/coverage-audit.md](docs/coverage-audit.md); wins `Mik01` on scripted movement walks; 142 targets seen outside play and 209 never reached are still original code) · [replacement ledger](docs/replacements.md) |
+| 3. Modernise | SDL3 platform layer; OpenGL 3.3 Core / ES 3.0 + SDL3 GPU (Vulkan/D3D12) renderer with 3 visual modes & HD textures; raw mouse, controllers and rebinding; SDL3 3D audio with OGG music & HD sound packs; WebRTC (`libdatachannel`) beside DirectPlay; case-insensitive VFS | built and self-tested (Milestone 3E-3, opt-in via `OW_*`; offscreen mirror in hooked exe; interactive input/audio & 2P play open) · [docs/phase3.md](docs/phase3.md) |
+| 4. Standalone | 64-bit standalone `openoutwars` (collision, player body and projectile cores ported from the hook; unit and mission cores partly ported; 40-weapon table from `0x529364`; 5 suits; AI, campaign and multiplayer prototypes; animated DPC + `.MC`; the game's own `.SPT` menus and HUD art in the classic modes; ISO/ZIP/GOG asset loaders), `openoutwars-mcp`, WebAssembly + WebGL 2 (`web/`), Android APK (`android/`), CI and release workflows | early preview (against 8 traces recorded from the original: the player's state, triggers and result match on every tick in 3; unit positions differ from tick 0 in all 8) · [docs/traces.md](docs/traces.md) · [docs/phase4.md](docs/phase4.md) · [docs/assets-and-platforms.md](docs/assets-and-platforms.md) |
 
 Alongside the phases:
 
-- **Modding tools (complete):** Apache-2.0 Rust suite (`owformats`, `owformats-py`, `owedit-core`, `owedit`, `owedit-agent`, `owedit-mcp`), `.ff` packing in `tools/ff_tool.py` (`pack` / `--pack`), engine agent hooks (`openoutwars` / `openoutwars-mcp`), and agent skills (`skills/owedit/SKILL.md`, `skills/openoutwars-engine/SKILL.md`). See [docs/modding-tools.md](docs/modding-tools.md).
+- **Modding tools (implemented):** Apache-2.0 Rust suite (`owformats`, `owformats-py`, `owedit-core`, `owedit`, `owedit-agent`, `owedit-mcp`), `.ff` packing in `tools/ff_tool.py` (`pack` / `--pack`), engine agent hooks (`openoutwars` / `openoutwars-mcp`), and agent skills (`skills/owedit/SKILL.md`, `skills/openoutwars-engine/SKILL.md`). See [docs/modding-tools.md](docs/modding-tools.md).
 - **Models (separate GPL-3.0 repository):** `blender-outwars` provides the Blender 4.2+ extension, standalone Python + NumPy audit suite, glTF 2.0 exporter, and companion MCP server in its own **GPL-3.0-or-later** repository (strictly separate from Apache-2.0 OpenOutwars due to Blender's `bpy` API, with optional `owformats-py` wheel interop).
-- **Zone-style lobby (complete):** **Outwars Dropzone** (`lobby/` `ow-lobby`), combining Zone-style staging rooms, WebSocket/HTTP chat, sandboxed custom `.MIS` hosting, and Phase 3 / browser WebRTC signalling under our own name and original vector artwork. See [docs/lobby.md](docs/lobby.md) and [skills/ow-lobby/SKILL.md](skills/ow-lobby/SKILL.md).
+- **Zone-style lobby (implemented):** **Outwars Dropzone** (`lobby/` `ow-lobby`), combining Zone-style staging rooms, WebSocket/HTTP chat, sandboxed custom `.MIS` hosting, and Phase 3 / browser WebRTC signalling under our own name and original vector artwork. Direct signalling is off by default and refuses loopback and private addresses ([issue #8](https://github.com/CodaLilitari/OpenOutwars/issues/8), fixed after `v0.1.0`). See [docs/lobby.md](docs/lobby.md) and [skills/ow-lobby/SKILL.md](skills/ow-lobby/SKILL.md).
 - **A matching decompilation,** optional, once the Watcom patch level and historical build flags can be established.
 
 ### Next steps
+
+The ordered worklist is in [docs/handoff-vespera-2026-12-14.md](docs/handoff-vespera-2026-12-14.md); [docs/handoff.md](docs/handoff.md#next-steps) tracks what has been done.
 
 1. Repeat Mik01 from the menus with the normal DLL on Windows. Compare physical controls, messages, hit indicators, audio and shutdown with GOG. [Phase 2 batch log](docs/phase2-batch-log.md#native-windows-mission-check)
 2. Compare both original rendering modes during interactive play and run live two-player sessions over both DirectPlay TCP/IP (including the CD/Spawn rule) and Outwars Dropzone WebRTC. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md) · [Lobby](docs/lobby.md)
@@ -125,10 +127,10 @@ src/renderer/                Phase 3 OpenGL 3.3 Core / ES 3.0 + SDL3 GPU (Vulkan
 src/audio/                   Phase 3 SDL3 3D QMixer mixer, .gry/WAV decoder, OGG music & <sha256>.wav HD sound dump/pack cache
 src/net/                     Phase 3 layered networking (none, loopback, DirectPlay bridge, WebRTC libdatachannel + LAN/direct-IP signaling + HTTP .MIS download)
 src/phase3/                  Phase 3 pure-C flat ABI (ow_phase3_abi.h), OW_* config parser, and single-export bridge (ow_phase3.dll / libow_phase3.so)
-src/standalone/              Phase 4 + Stage 2 64-bit standalone engine (40 weapons, 5 suits, 6 MP rulesets, raycaster, 36-class AI, .CMP campaign, animated DPC+.MC scene, 3D audio bridge, 11-screen Shell, HUD, OWP2 MP + Dropzone client, MCP server)
-src/wasm/                    Phase 4 + Stage 2 Emscripten WebAssembly + WebGL 2 + browser WebRTC DataChannel, OWP2 MP & zero-copy ISO/ZIP asset adapters
+src/standalone/              Phase 4 64-bit standalone engine (early preview: 40-weapon table, 5 suits, 6 MP modes, raycaster, 36-class AI, .CMP campaign, animated DPC+.MC scene, 3D audio bridge, 11-screen Shell & HUD (the game's `.SPT` menus and HUD art in the classic modes), OWP2 MP + Dropzone client, MCP server)
+src/wasm/                    Phase 4 Emscripten WebAssembly + WebGL 2 + browser WebRTC DataChannel, OWP2 MP & zero-copy ISO/ZIP asset adapters
 tests/phase3/                11 Phase 3 CTest suites (Linux GCC/Clang + Win32/Win64 MSVC)
-tests/phase4/                7 Phase 4/Stage 2 CTest suites (sim, MCP, combat, 40-mission AI/campaign, render/shell, MP sync, ISO/assets), WASM smoke & live Chrome Dropzone E2E
+tests/phase4/                10 Phase 4 CTest suites (sim, MCP, LOD/zones/detail, trace replay, combat, 60f 40-mission repeatability, render/shell, .SPT/HUD/owres, MP sync, ISO/assets), WASM smoke & Chrome Dropzone E2E
 ```
 
 ## Contributing
