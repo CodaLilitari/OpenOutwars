@@ -48,7 +48,7 @@ Each subsystem now lives behind a portable **SDL3** platform layer in collision-
 
 ## Phase 4: standalone engine (early preview — compared with eight traces from the original)
 
-The 64-bit C11 standalone executable (`openoutwars`), JSON-RPC 2.0 / MCP stdio server (`openoutwars-mcp`), Emscripten WebAssembly + WebGL 2 browser build (`web/`), Android project (`android/`), CI (`.github/workflows/ci.yml`), and multi-platform GitHub Release pipeline (`.github/workflows/release.yml`) form an **early preview** running directly from your own Outwars game data with **no `outwars.exe` required** ([phase4.md](phase4.md), [assets-and-platforms.md](assets-and-platforms.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md)). Its collision, player body and projectile code is ported from the hook, and in the classic modes it runs the game's own `.SPT` menus, HUD art and `owres.dll` text. Against eight traces recorded from the original, the player's state, triggers and result match on every tick in three; unit positions differ from tick 0 in all eight ([traces.md](traces.md)):
+The 64-bit C11 standalone executable (`openoutwars`), JSON-RPC 2.0 / MCP stdio server (`openoutwars-mcp`), Emscripten WebAssembly + WebGL 2 browser build (`web/`), Android project (`android/`), CI (`.github/workflows/ci.yml`), and multi-platform GitHub Release pipeline (`.github/workflows/release.yml`) form an **early preview** running directly from your own Outwars game data with **no `outwars.exe` required** ([phase4.md](phase4.md), [assets-and-platforms.md](assets-and-platforms.md), [skills/openoutwars-engine/SKILL.md](../skills/openoutwars-engine/SKILL.md)). Its collision, player body and projectile code is ported from the hook, and in the classic modes it runs the game's own `.SPT` menus, HUD art and `owres.dll` text. Against eight traces recorded from the original, the player's state, triggers and result match on every tick in four; unit positions differ from tick 0 in all eight ([traces.md](traces.md)). The goal for the units is [below](#goal-unit-parity-in-the-eight-traces):
 
 - **Implemented standalone engine modules (`OW_STAGE2_HAVE_*=1` across all 5 tracks; self-tested, and compared with `outwars.exe` through the traces in [traces.md](traces.md)):**
   - **Combat (`ow_weapons_table.c`, `ow_combat.c`):** 40-weapon table matching the 40 × `0x28` retail rows at `outwars.exe` VA `0x00529364` ([review](review-2026-12-14.md#what-held-up); 14 names come from the exe/`owres.dll` and 26 are project labels), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack/glider/fall-damage/armor physics, pickups, mines/napalm, and 6 multiplayer ruleset prototypes (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). Ground contact goes through the hook's `hierarchy_collide` mesh collision, ported in `ow_collide.c`; the earlier heightfield-and-ramp shortcut let the idle player fall out of 14 of 38 GOG missions ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9), now closed).
@@ -110,11 +110,31 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
 
+## Goal: unit parity in the eight traces
+
+Set on 15 December 2026. The standalone runs the units as the original does: every squad's members are actors with the original's classes, created at load and ticked as in `outwars.exe` ([Unit actors](reverse-engineering.md#unit-actors)).
+
+**Done when** `tools/replay_traces.py` reports, in exact mode for all eight recordings in `traces/original/`:
+
+- `unit` = `-1`: every unit's position and health match on every tick;
+- `trig` = `-1`: the triggers the units cause match;
+- `hp` = `-1`: the player's health matches under enemy fire.
+
+The milestones, in order, each with its own check:
+
+1. **Actors at load.** Every squad gets its members when the mission loads, as `unit_create` (`0x412CC0`) makes them. That includes the squad's `rand()` draw, spawn positions, the class factory, each class's setup draws, and the weapons. *Check:* the recorder also writes the generator state as the load begins (one more recording round). From that state, the standalone's state after its own load must equal each trace's state at tick 0.
+2. **Squads that stand still.** A materialized Hydran squad's position is its lead member's, and the members tick as in the original: sub-objects, brain, body, then `actor_tick` with the ground following already ported (`src/standalone/ow_hydran.c`). *Check:* every Hydran squad that stands still in the traces matches in position until it first moves.
+3. **The laborer's rules.** These are the orders the recorded laborer squads carry: Hold, Patrol & Defend, Fire On, Attack, Search & Destroy, Patrol & Evade and Freeze, plus the targeting rules and "avoid the cliff edge". *Check:* the laborer squads in `Jug01`, `oasis6`, `Anub01`, `Mik01` and `rag02` match in position until their first shot.
+4. **Combat and unit events.** The act slot (aiming and firing through the ported projectile code), damage (slot `+0x08`) and death (slot `+0x30`), and the "unit is threatened" and "unit receives damage" trigger events. *Check:* `hp` and `trig` are `-1` in `Jug01`, `Mik01` and `rag02`.
+5. **The other classes.** The remaining Hydran ground classes, the flyers (Mik01's squads that leave by nav point 8) and the marine squadmates (the early push in `rag02`). *Check:* `unit` is `-1` in all eight recordings.
+
+Alongside milestone 1, the recorder should also write the mission clock on each tick. A replay cannot rebuild that clock from frame times, which is why `ANUB05`'s first timer trigger comes a tick late ([traces.md](traces.md), section 2).
+
 ## Next steps
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Bring the standalone engine's units, mission script and route behaviour up to the eight traces recorded from the original ([traces.md](traces.md)).
+1. Reach the [unit parity goal](#goal-unit-parity-in-the-eight-traces): the standalone engine's units, mission script and route behaviour against the eight traces recorded from the original ([traces.md](traces.md)).
 2. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 3. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
 4. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

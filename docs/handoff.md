@@ -187,9 +187,10 @@ The worklist, its rules and its "done when" checks are in
 | Security hardening of downloads, MCP file access and OWP2 | merged (#19) |
 | Client auto-updater (not on the worklist) | merged (#16); reports new releases; installs once releases are signed |
 
-Next in order: record more traces (item 4), then finish the units and mission
-cores against them (item 5), keeping `tools/replay_traces.py` output in each
-pull request.
+Next in order: the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)
+(set 15 December), milestone by milestone, keeping `tools/replay_traces.py`
+output in each pull request. More traces (item 4) follow, once the units
+match these eight.
 
 ## Key Phase 2 baseline receipts
 
