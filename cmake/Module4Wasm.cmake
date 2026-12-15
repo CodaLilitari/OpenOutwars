@@ -38,6 +38,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_mission_core.c
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_structures.c
+        src/standalone/ow_hydran.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_updater.c

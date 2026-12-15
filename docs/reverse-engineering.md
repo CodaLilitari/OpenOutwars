@@ -221,7 +221,7 @@ The Hydran ground classes walk through two parts that the slot table does not sh
 
 **Body** (`actor + 0xCC`, built by `body_ctor` `0x451E60` from `actor_ctor`, vtable `0x525B64`). `hydran_bind_body` (`0x447E9C`, slot `+0x34`) points it at the actor's position (`+0x24`) and angles (`+0x30`). Each tick `body_tick` (`0x451F30`) adds its angular velocity (three i16 at `+0x3C`) to the angles, rotates its local velocity (three i32 at `+0`) by the new angles and adds the result to the position. Behaviors move the actor by setting those two velocities.
 
-**Brain** (`actor + 0x188`, 0x334 bytes, `hydran_brain_ctor` `0x417F04`). A stack of at most five behaviors kept in priority order: state ids at `+8`, priorities at `+0x1C`, tags at `+0x30`, 0x28-byte entries at `+0x44` and the count at `+4`. `behavior_push` (`0x4179EC`) inserts a behavior after every entry of equal or higher priority. A class registers a handler and an animation for each state with `table10c_2d0_set_417f98` (`0x417F98`, tables at `+0x10C` and `+0x2D0`).
+**Brain** (`actor + 0x188`, 0x334 bytes, `hydran_brain_ctor` `0x417F04`). A stack of at most five behaviors kept in priority order: state ids at `+8`, priorities at `+0x1C`, tags at `+0x30`, 0x28-byte entries at `+0x44` and the count at `+4`. `behavior_push` (`0x4179EC`) inserts a behavior after every entry of equal or higher priority. It does nothing if the same state, priority and tag are already there. With five entries it overwrites the one at the insertion place, or drops the new behavior when it ranks below all five. `behavior_stack_reset` (`0x417978`) empties the stack and the handler table, and `behavior_clear_below_120` (`0x41792C`) drops the behaviors below priority 120. A class registers a handler and an animation for each state with `table10c_2d0_set_417f98` (`0x417F98`, tables at `+0x10C` and `+0x2D0`).
 
 **A Hydran's tick** (`hydran_actor_tick`, `0x448740`):
 
@@ -288,9 +288,9 @@ The `+0x178` rules carry the squad orders' names. For "hold", the first function
 
 **What a laborer port needs:**
 
-- The body, which moves it across the ground.
+- The body, which moves it across the ground (ported in `src/standalone/ow_hydran.c`).
 - `hydran_move` with `ballistic_ground_test`, for its height and tilt.
-- The brain with the eleven handlers, which decide what it does.
+- The brain with the eleven handlers, which decide what it does. The behavior stack and the handlers of states 0 to 8 are ported in `src/standalone/ow_hydran.c` (`tests/phase4/test_hydran.c`); state 21 is not.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.
 - Its AI rules above, whose functions push its behaviors. They are the next thing to decode, starting with the orders the recorded missions use. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). Jug01's unit 1, which differs from the first tick, is a laborer squad on Patrol & Defend. Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).

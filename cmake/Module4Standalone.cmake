@@ -94,6 +94,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_mission_core.c
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_structures.c
+        src/standalone/ow_hydran.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -240,6 +241,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             set_tests_properties(phase4_structures PROPERTIES
                 ENVIRONMENT "${_ow_p4_struct_env}"
             )
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_hydran.c")
+            add_executable(test_hydran
+                tests/phase4/test_hydran.c
+            )
+            target_link_libraries(test_hydran PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_hydran COMMAND test_hydran)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")
