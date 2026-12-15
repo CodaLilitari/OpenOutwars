@@ -17,6 +17,7 @@
  * auditable and the Watcom build needs no SDK headers beyond its own. */
 #include "owhook.h"
 #include "phase3_bridge.h"
+#include "trace.h"
 #include <string.h>
 
 typedef void *ow_handle;
@@ -4320,6 +4321,8 @@ int32_t __watcall ow_settings_save_win32(void);
 int32_t __watcall ow_settings_save_win32(void)
 {
     ow_settings_globals g;
+    if (ow_trace_enabled())
+        return 0;
     game_settings_globals(&g);
     return ow_settings_save(&g, &ow_game_settings_ops);
 }
@@ -5797,7 +5800,23 @@ int32_t __watcall ow_trigger_match_win32(const uint8_t *trig,
 int32_t __watcall ow_trigger_match_win32(const uint8_t *trig,
                                          const uint8_t *event)
 {
-    return ow_trigger_match(trig, event);
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        int32_t ret;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)trig;
+        a.edx = (int32_t)(uintptr_t)event;
+        ret = ow_regs9_neutral(ow_trace_orig_trigger_match(), &a);
+        if (ret != 0)
+            ow_trace_note_trigger_ptr((uint8_t *)ow_exe_base, trig);
+        return ret;
+    }
+    {
+        int32_t ret = ow_trigger_match(trig, event);
+        if (ow_trace_enabled() && ret != 0)
+            ow_trace_note_trigger_ptr((uint8_t *)ow_exe_base, trig);
+        return ret;
+    }
 }
 
 void __watcall ow_trigger_fire_win32(int32_t trigger_index);
@@ -5805,6 +5824,15 @@ void __watcall ow_trigger_fire_win32(int32_t trigger_index);
 void __watcall ow_trigger_fire_win32(int32_t trigger_index)
 {
     ow_action_globals g;
+    if (ow_trace_enabled())
+        ow_trace_note_trigger(trigger_index);
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = trigger_index;
+        (void)ow_regs9_neutral(ow_trace_orig_trigger_fire(), &a);
+        return;
+    }
     game_action_globals(&g);
     ow_trigger_fire(trigger_index, &g, &ow_game_action_ops);
 }
@@ -8844,6 +8872,17 @@ int32_t __watcall ow_display_set_mode_win32(uint8_t *obj, int32_t edx_in, int32_
 {
     ow_set_mode_globals g;
     ow_d3d_create_globals cg;
+    if (ow_trace_enabled())
+        ow_trace_prepare_display_mode((uint8_t *)ow_exe_base, obj);
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = (int32_t)(uintptr_t)obj;
+        a.edx = edx_in;
+        a.ebx = ebx_in;
+        a.ecx = ecx_in;
+        return ow_regs9_neutral(ow_trace_orig_display_set_mode(), &a);
+    }
     cg.helper_arg = (const void *)va(ow_exe_base, 0x01355958u);
     g.mode_count = (const int32_t *)va(ow_exe_base, 0x01353BD8u);
     g.mode_table = (const int32_t *)va(ow_exe_base, 0x01353BDCu);
@@ -9172,6 +9211,15 @@ int32_t __watcall ow_mission_run_win32(void)
     };
     ow_mission_run_globals g;
     int i;
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        int32_t ret;
+        ow_trace_on_mission_begin((uint8_t *)ow_exe_base);
+        memset(&a, 0, sizeof a);
+        ret = ow_regs9_neutral(ow_trace_orig_mission_run(), &a);
+        ow_trace_on_mission_end((uint8_t *)ow_exe_base, ret);
+        return ret;
+    }
     g.lb = (uint8_t *)va(ow_exe_base, 0x00954B74u);
     g.queue = (uint8_t *)va(ow_exe_base, 0x009549F0u);
     g.st29 = (uint8_t *)va(ow_exe_base, 0x005299C4u);
@@ -9208,6 +9256,14 @@ int32_t __watcall ow_mission_run_win32(void)
                                     0x00522471u);
     for (i = 0; i < 18; i++)
         g.snd[i] = (const char *)va(ow_exe_base, snd_va[i]);
+    if (ow_trace_enabled()) {
+        int32_t ret;
+        ow_trace_on_mission_begin((uint8_t *)ow_exe_base);
+        ret = ow_mission_run(&g, &ow_game_run_ops,
+                             &ow_game_string_load_ops);
+        ow_trace_on_mission_end((uint8_t *)ow_exe_base, ret);
+        return ret;
+    }
     return ow_mission_run(&g, &ow_game_run_ops,
                                 &ow_game_string_load_ops);
 }
@@ -13697,8 +13753,20 @@ void __watcall ow_mission_sim_tick_win32(void);
 void __watcall ow_mission_sim_tick_win32(void)
 {
     ow_close181_globals g;
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        ow_trace_pre_sim_tick((uint8_t *)ow_exe_base);
+        memset(&a, 0, sizeof a);
+        (void)ow_regs9_neutral(ow_trace_orig_mission_sim_tick(), &a);
+        ow_trace_post_sim_tick((uint8_t *)ow_exe_base);
+        return;
+    }
+    if (ow_trace_enabled())
+        ow_trace_pre_sim_tick((uint8_t *)ow_exe_base);
     game_close181_globals(&g);
     ow_mission_sim_tick(&g, &ow_game_close181_ops);
+    if (ow_trace_enabled())
+        ow_trace_post_sim_tick((uint8_t *)ow_exe_base);
 }
 
 void __watcall ow_unit_stats_init_by_type_win32(int32_t slot, int32_t type_id);
@@ -13961,6 +14029,13 @@ int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
                                                   char **argv)
 {
     ow_loading_globals g;
+    if (ow_trace_original_sim() && ow_trace_mission()[0] == '\0') {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        a.eax = argc;
+        a.edx = (int32_t)(uintptr_t)argv;
+        return ow_regs9_neutral(ow_trace_orig_loading_screen(), &a);
+    }
     g.state_slot = (int32_t *)va(ow_exe_base, 0x00A045A4u);
     g.state_obj = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045A8u);
     g.state_aux = (int32_t)(uintptr_t)va(ow_exe_base, 0x00A045ACu);
@@ -13980,6 +14055,8 @@ int32_t __watcall ow_mission_loading_screen_win32(int32_t argc,
     g.string_handle_slot = (void *const *)va(ow_exe_base, 0x012B20F8u);
     g.qmfx_slot = (const int32_t *)va(ow_exe_base, 0x00FA38C8u);
     g.name_src = (const char *)va(ow_exe_base, 0x0052334Du);
+    if (ow_trace_enabled() && ow_trace_mission()[0] != '\0')
+        g.name_src = ow_trace_mission();
     g.name_cmp = (const char *)va(ow_exe_base, 0x0052334Eu);
     g.flag_n = (uint8_t *)va(ow_exe_base, 0x00F84730u);
     g.flag_g = (uint8_t *)va(ow_exe_base, 0x00F84731u);
@@ -15061,6 +15138,13 @@ int32_t __watcall ow_message_pump_win32(void)
     static const ow_pump_ops win = {
         win_pump_peek, win_pump_accelerate, win_pump_translate, win_pump_dispatch
     };
+    if (ow_trace_enabled())
+        ow_trace_keep_window_active((uint8_t *)ow_exe_base);
+    if (ow_trace_original_sim()) {
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        return ow_regs9_neutral(ow_trace_orig_message_pump(), &a);
+    }
     return ow_message_pump((const uint8_t *)va(ow_exe_base, 0x01356430u),
                            (const int32_t *)va(ow_exe_base, 0x0052D200u),
                            (int32_t)(uintptr_t)va(ow_exe_base, 0x012B20B8u),
@@ -15516,6 +15600,20 @@ static void install_hooks(ow_handle base)
                  || env[0] != '0';
 
     ow_exe_base = base;
+    if (ow_trace_original_sim()) {
+        ow_trace_observer_targets t;
+        t.loading_screen   = (const void *)ow_hook_mission_loading_screen;
+        t.mission_run      = (const void *)ow_hook_mission_run;
+        t.mission_sim_tick = (const void *)ow_hook_mission_sim_tick;
+        t.trigger_fire     = (const void *)ow_hook_trigger_fire;
+        t.trigger_match    = (const void *)ow_hook_trigger_match;
+        t.message_pump     = (const void *)ow_hook_message_pump;
+        t.display_set_mode = (const void *)ow_hook_display_set_mode;
+        t.settings_save    = (const void *)ow_hook_settings_save;
+        (void)ow_trace_install_observers((uint8_t *)base, &t,
+                                         make_trampoline_n, apply_jmp_n, ow_log);
+        return;
+    }
     if (!shadow)
         ow_log("owhook: OW_SHADOW=0, original comparisons disabled");
     if (GetEnvironmentVariableA("OW_CD_FINDER", env, (uint32_t)sizeof env) &&
@@ -17660,6 +17758,7 @@ ow_bool OW_STD DllMain(ow_handle instance, ow_dword reason, void *reserved)
 
     (void)instance;
     if (reason == 0) { /* DLL_PROCESS_DETACH */
+        ow_trace_shutdown();
         ow_p3_shutdown(reserved != NULL ? 1 : 0);
         return 1;
     }
@@ -17690,6 +17789,7 @@ ow_bool OW_STD DllMain(ow_handle instance, ow_dword reason, void *reserved)
                 exe_dir[0] = '\0';
             }
             ow_log("owhook: GOG 1.0 exe recognised, installing hooks");
+            ow_trace_probe_env(ow_log);
             install_hooks(exe);
             ow_p3_probe_env(ow_log, exe_dir);
         } else {

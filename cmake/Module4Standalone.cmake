@@ -65,6 +65,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_collide.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
+        src/standalone/ow_trace_replay.c
         src/standalone/ow_game.c
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
@@ -150,6 +151,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             set_tests_properties(phase4_mcp_server PROPERTIES
                 ENVIRONMENT "${_ow_p4_mcp_env}"
             )
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_trace_replay.c")
+            add_executable(test_trace_replay
+                tests/phase4/test_trace_replay.c
+            )
+            target_link_libraries(test_trace_replay PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_trace_replay COMMAND test_trace_replay)
         endif()
 
         if(OW_STAGE2_TEST_SETUP)

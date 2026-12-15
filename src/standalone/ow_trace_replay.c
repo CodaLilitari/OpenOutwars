@@ -1,0 +1,1011 @@
+#include "standalone/ow_trace_replay.h"
+
+#include "standalone/ow_ai.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Divergence category bitmask bits (internal to compare + replay_diff). */
+enum {
+    TR_CAT_POS      = 1u << 0,
+    TR_CAT_HEADING  = 1u << 1,
+    TR_CAT_VEL      = 1u << 2,
+    TR_CAT_HP       = 1u << 3,
+    TR_CAT_ARMOUR   = 1u << 4,
+    TR_CAT_FUEL     = 1u << 5,
+    TR_CAT_WEAPON   = 1u << 6,
+    TR_CAT_GROUNDED = 1u << 7,
+    TR_CAT_MODE     = 1u << 8,
+    TR_CAT_RESULT   = 1u << 9,
+    TR_CAT_TRIGGERS = 1u << 10,
+    TR_CAT_UNITS    = 1u << 11
+};
+
+void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts)
+{
+    if (opts == NULL) return;
+    memset(opts, 0, sizeof(*opts));
+    opts->pos_tol        = 0;
+    opts->angle_tol      = 0;
+    opts->vel_tol        = 0;
+    opts->stat_tol       = 0;
+    opts->unit_pos_tol   = 0;
+    opts->check_vel      = 1;
+    opts->check_triggers = 1;
+    opts->check_units    = 1;
+}
+
+void ow_trace_file_free(ow_trace_file *tf)
+{
+    if (tf == NULL) return;
+    free(tf->frames);
+    memset(tf, 0, sizeof(*tf));
+}
+
+static int trace_push_frame(ow_trace_file *tf, const ow_trace_frame *fr)
+{
+    if (tf->frame_count >= tf->frame_cap) {
+        uint32_t ncap = (tf->frame_cap == 0u) ? 256u : (tf->frame_cap * 2u);
+        ow_trace_frame *nf = (ow_trace_frame *)realloc(
+            tf->frames, (size_t)ncap * sizeof(ow_trace_frame));
+        if (nf == NULL) return -1;
+        tf->frames    = nf;
+        tf->frame_cap = ncap;
+    }
+    tf->frames[tf->frame_count++] = *fr;
+    return 0;
+}
+
+static const char *skip_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t') p++;
+    return p;
+}
+
+static int parse_i32_tok(const char **pp, int32_t *out)
+{
+    const char *p = skip_ws(*pp);
+    char *end = NULL;
+    long v;
+    if (*p == '\0') return -1;
+    errno = 0;
+    v = strtol(p, &end, 0);
+    if (errno == ERANGE || end == p) return -1;
+    *out = (int32_t)v;
+    *pp  = end;
+    return 0;
+}
+
+static int parse_u32_tok(const char **pp, uint32_t *out)
+{
+    const char *p = skip_ws(*pp);
+    char *end = NULL;
+    unsigned long v;
+    if (*p == '\0' || *p == '-') return -1;
+    errno = 0;
+    v = strtoul(p, &end, 0);
+    if (errno == ERANGE || end == p) return -1;
+    *out = (uint32_t)v;
+    *pp  = end;
+    return 0;
+}
+
+static int parse_header_line(const char *line, ow_trace_file *out)
+{
+    const char *p = skip_ws(line);
+    uint32_t ver = 0u;
+    if (strncmp(p, "OWTR", 4u) != 0 || (p[4] != ' ' && p[4] != '\t')) {
+        return -1;
+    }
+    p += 4;
+    if (parse_u32_tok(&p, &ver) != 0 || ver != OW_TRACE_SCHEMA_V1) {
+        return -1;
+    }
+    out->schema_version = ver;
+    out->tick_rate      = 60u;
+
+    while (*(p = skip_ws(p)) != '\0') {
+        char key[32];
+        char val[96];
+        size_t kl = 0u, vl = 0u;
+        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '\t') {
+            if (kl + 1u < sizeof(key)) key[kl++] = *p;
+            p++;
+        }
+        key[kl] = '\0';
+        if (*p != '=') return -1;
+        p++;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            if (vl + 1u < sizeof(val)) val[vl++] = *p;
+            p++;
+        }
+        val[vl] = '\0';
+
+        if (strcmp(key, "mission") == 0) {
+            size_t mlen = strlen(val);
+            if (mlen == 0u || mlen >= sizeof(out->mission)) return -1;
+            memcpy(out->mission, val, mlen + 1u);
+        } else if (strcmp(key, "original_sim") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->original_sim) != 0) return -1;
+        } else if (strcmp(key, "tick_rate") == 0) {
+            const char *vp = val;
+            if (parse_u32_tok(&vp, &out->tick_rate) != 0 || out->tick_rate == 0u) return -1;
+        } else if (strcmp(key, "seed") == 0) {
+            const char *vp = val;
+            if (parse_u32_tok(&vp, &out->seed) != 0) return -1;
+        } else if (strcmp(key, "driver") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->driver_id) != 0) return -1;
+        }
+    }
+    return (out->mission[0] != '\0') ? 0 : -1;
+}
+
+static int parse_footer_line(const char *line, ow_trace_file *out)
+{
+    const char *p = skip_ws(line);
+    if (*p != 'E' || (p[1] != ' ' && p[1] != '\t')) return -1;
+    p++;
+    out->has_footer = 1;
+    while (*(p = skip_ws(p)) != '\0') {
+        char key[32];
+        char val[96];
+        size_t kl = 0u, vl = 0u;
+        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '\t') {
+            if (kl + 1u < sizeof(key)) key[kl++] = *p;
+            p++;
+        }
+        key[kl] = '\0';
+        if (*p != '=') return -1;
+        p++;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            if (vl + 1u < sizeof(val)) val[vl++] = *p;
+            p++;
+        }
+        val[vl] = '\0';
+
+        if (strcmp(key, "ticks") == 0) {
+            const char *vp = val;
+            if (parse_u32_tok(&vp, &out->footer_ticks) != 0) return -1;
+        } else if (strcmp(key, "final_result") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->footer_result) != 0) return -1;
+        } else if (strcmp(key, "final_hp") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->footer_hp) != 0) return -1;
+        } else if (strcmp(key, "final_armour") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->footer_armour) != 0) return -1;
+        } else if (strcmp(key, "final_pos") == 0) {
+            const char *vp = val;
+            if (parse_i32_tok(&vp, &out->footer_pos[0]) != 0 || *vp != ',') return -1;
+            vp++;
+            if (parse_i32_tok(&vp, &out->footer_pos[1]) != 0 || *vp != ',') return -1;
+            vp++;
+            if (parse_i32_tok(&vp, &out->footer_pos[2]) != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+static int parse_tick_line(const char *line, ow_trace_frame *fr)
+{
+    const char *p = skip_ws(line);
+    memset(fr, 0, sizeof(*fr));
+    if (*p != 'T' || (p[1] != ' ' && p[1] != '\t')) return -1;
+    p++;
+
+    if (parse_u32_tok(&p, &fr->tick) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->dt_ticks) != 0) return -1;
+    if (parse_u32_tok(&p, &fr->dt_us) != 0) return -1;
+    if (parse_u32_tok(&p, &fr->actions) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->mouse_dx) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->mouse_dy) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->pos[0]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->pos[1]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->pos[2]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->yaw) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->pitch) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->roll) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->vel[0]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->vel[1]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->vel[2]) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->hp) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->armour) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->fuel) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->weapon) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->grounded) != 0) return -1;
+    if (parse_u32_tok(&p, &fr->mode) != 0) return -1;
+    if (parse_i32_tok(&p, &fr->result) != 0) return -1;
+
+    p = skip_ws(p);
+    if (*p != '|') return -1;
+    p = skip_ws(p + 1);
+
+    /* Triggers section: '-' or comma-separated numeric IDs */
+    if (*p == '-') {
+        p++;
+    } else {
+        for (;;) {
+            int32_t tid = 0;
+            if (parse_i32_tok(&p, &tid) != 0) return -1;
+            if (fr->trig_count < OW_TRACE_MAX_TRIGS) {
+                fr->trigs[fr->trig_count++] = tid;
+            }
+            if (*p == ',') {
+                p++;
+                continue;
+            }
+            break;
+        }
+    }
+
+    p = skip_ws(p);
+    if (*p != '|') return -1;
+    p = skip_ws(p + 1);
+
+    /* Units section: '-' or semicolon-separated 6-tuples (id,x,y,z,hp,flags) */
+    if (*p == '-') {
+        p++;
+    } else {
+        for (;;) {
+            ow_trace_unit u;
+            memset(&u, 0, sizeof(u));
+            if (parse_i32_tok(&p, &u.unit_id) != 0 || *p != ',') return -1;
+            p++;
+            if (parse_i32_tok(&p, &u.pos[0]) != 0 || *p != ',') return -1;
+            p++;
+            if (parse_i32_tok(&p, &u.pos[1]) != 0 || *p != ',') return -1;
+            p++;
+            if (parse_i32_tok(&p, &u.pos[2]) != 0 || *p != ',') return -1;
+            p++;
+            if (parse_i32_tok(&p, &u.hp) != 0 || *p != ',') return -1;
+            p++;
+            if (parse_u32_tok(&p, &u.state_flags) != 0) return -1;
+            if (fr->unit_count < OW_TRACE_MAX_UNITS) {
+                fr->units[fr->unit_count++] = u;
+            }
+            if (*p == ';') {
+                p++;
+                continue;
+            }
+            break;
+        }
+    }
+
+    p = skip_ws(p);
+    return (*p == '\0') ? 0 : -1;
+}
+
+int ow_trace_parse(const char *text, ow_trace_file *out)
+{
+    const char *p;
+    int got_header = 0;
+
+    if (text == NULL || out == NULL) return -1;
+    memset(out, 0, sizeof(*out));
+    p = text;
+
+    while (*p != '\0') {
+        const char *sol = p;
+        size_t len;
+        char *line_buf;
+        char stack_buf[4096];
+        const char *q;
+
+        while (*p != '\0' && *p != '\n' && *p != '\r') p++;
+        len = (size_t)(p - sol);
+        while (*p == '\r' || *p == '\n') p++;
+
+        if (len == 0u) continue;
+        if (len < sizeof(stack_buf)) {
+            line_buf = stack_buf;
+        } else {
+            line_buf = (char *)malloc(len + 1u);
+            if (line_buf == NULL) {
+                ow_trace_file_free(out);
+                return -1;
+            }
+        }
+        memcpy(line_buf, sol, len);
+        line_buf[len] = '\0';
+
+        q = skip_ws(line_buf);
+        if (*q == '\0' || *q == '#') {
+            if (line_buf != stack_buf) free(line_buf);
+            continue;
+        }
+
+        if (!got_header) {
+            if (parse_header_line(q, out) != 0) {
+                if (line_buf != stack_buf) free(line_buf);
+                ow_trace_file_free(out);
+                return -1;
+            }
+            got_header = 1;
+        } else if (*q == 'T') {
+            ow_trace_frame fr;
+            if (parse_tick_line(q, &fr) != 0) {
+                if (line_buf != stack_buf) free(line_buf);
+                ow_trace_file_free(out);
+                return -1;
+            }
+            if (out->frame_count > 0u &&
+                fr.tick <= out->frames[out->frame_count - 1u].tick) {
+                if (line_buf != stack_buf) free(line_buf);
+                ow_trace_file_free(out);
+                return -1;
+            }
+            if (trace_push_frame(out, &fr) != 0) {
+                if (line_buf != stack_buf) free(line_buf);
+                ow_trace_file_free(out);
+                return -1;
+            }
+        } else if (*q == 'E') {
+            if (parse_footer_line(q, out) != 0) {
+                if (line_buf != stack_buf) free(line_buf);
+                ow_trace_file_free(out);
+                return -1;
+            }
+        } else {
+            if (line_buf != stack_buf) free(line_buf);
+            ow_trace_file_free(out);
+            return -1;
+        }
+
+        if (line_buf != stack_buf) free(line_buf);
+    }
+
+    if (!got_header || out->frame_count == 0u) {
+        ow_trace_file_free(out);
+        return -1;
+    }
+    return 0;
+}
+
+int ow_trace_load_file(const char *path, ow_trace_file *out)
+{
+    FILE *fp;
+    long flen;
+    char *buf;
+    int rc;
+
+    if (path == NULL || out == NULL) return -1;
+    fp = fopen(path, "rb");
+    if (fp == NULL) return -1;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    flen = ftell(fp);
+    if (flen <= 0 || flen > (64 * 1024 * 1024)) {
+        fclose(fp);
+        return -1;
+    }
+    rewind(fp);
+    buf = (char *)malloc((size_t)flen + 1u);
+    if (buf == NULL) {
+        fclose(fp);
+        return -1;
+    }
+    if (fread(buf, 1u, (size_t)flen, fp) != (size_t)flen) {
+        free(buf);
+        fclose(fp);
+        return -1;
+    }
+    buf[flen] = '\0';
+    fclose(fp);
+    rc = ow_trace_parse(buf, out);
+    free(buf);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Standalone State Snapshot Extraction
+ * ------------------------------------------------------------------------- */
+
+static int32_t deg_to_4096(float deg)
+{
+    double steps = floor((double)deg * (4096.0 / 360.0) + 0.5);
+    int32_t v = (int32_t)fmod(steps, 4096.0);
+    if (v >= 2048) v -= 4096;
+    if (v < -2048) v += 4096;
+    return v;
+}
+
+static int32_t angle_diff_4096(int32_t a, int32_t b)
+{
+    int32_t d = (a - b) % 4096;
+    if (d > 2048)  d -= 4096;
+    if (d < -2048) d += 4096;
+    return (d < 0) ? -d : d;
+}
+
+static int32_t i32_abs_diff(int32_t a, int32_t b)
+{
+    int64_t d = (int64_t)a - (int64_t)b;
+    if (d < 0) d = -d;
+    return (d > 2147483647) ? 2147483647 : (int32_t)d;
+}
+
+void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
+                                int32_t dt_ticks, uint32_t dt_us,
+                                uint32_t actions, int32_t mdx, int32_t mdy,
+                                const uint32_t *prev_trig_counts,
+                                ow_trace_frame *out)
+{
+    uint32_t i;
+    int32_t wslot, wid = -1;
+    uint32_t mode = 0u;
+
+    memset(out, 0, sizeof(*out));
+    out->tick     = tick;
+    out->dt_ticks = dt_ticks;
+    out->dt_us    = dt_us;
+    out->actions  = actions;
+    out->mouse_dx = mdx;
+    out->mouse_dy = mdy;
+
+    out->pos[0]   = sim->player.pos[0];
+    out->pos[1]   = sim->player.pos[1];
+    out->pos[2]   = sim->player.pos[2];
+    out->yaw      = deg_to_4096(sim->player.yaw_deg);
+    out->pitch    = deg_to_4096(sim->player.pitch_deg);
+    out->roll     = deg_to_4096(sim->player.roll_deg);
+    out->vel[0]   = (int32_t)lroundf(sim->player.vel[0]);
+    out->vel[1]   = (int32_t)lroundf(sim->player.vel[1]);
+    out->vel[2]   = (int32_t)lroundf(sim->player.vel[2]);
+    out->hp       = sim->player.hp;
+    out->armour   = sim->player.armor;
+    out->fuel     = sim->player.jet_fuel;
+
+    wslot = sim->player.combat.active_weapon_slot;
+    if (wslot >= 0 && (uint32_t)wslot < OW_SIM_MAX_WEAPON_SLOTS) {
+        wid = sim->player.combat.weapon_ids[wslot];
+    }
+    out->weapon   = wid;
+    out->grounded = sim->player.grounded ? 1 : 0;
+
+    if (sim->player.combat.glider_active) {
+        mode |= OW_TRACE_MODE_GLIDER;
+    }
+    if ((actions & OW_SIM_ACT_JUMP) != 0u && !sim->player.grounded &&
+        sim->player.jets_enabled && sim->player.jet_fuel > 0) {
+        mode |= OW_TRACE_MODE_JET;
+    }
+    if (sim->player.combat.in_hazard_volume == (int32_t)OW_VOL_WATER) {
+        mode |= OW_TRACE_MODE_UNDERWATER;
+    }
+    if (sim->player.hp <= 0 || sim->player.combat.respawn_ticks > 0) {
+        mode |= OW_TRACE_MODE_DEAD;
+    }
+    out->mode   = mode;
+    out->result = sim->mission_result;
+
+    if (prev_trig_counts != NULL) {
+        uint32_t tcnt = sim->mission.trigger_count;
+        if (tcnt > OW_MIS_MAX_TRIGGERS) tcnt = OW_MIS_MAX_TRIGGERS;
+        for (i = 0u; i < tcnt; i++) {
+            if (sim->trigger_fire_count[i] > prev_trig_counts[i] &&
+                out->trig_count < OW_TRACE_MAX_TRIGS) {
+                out->trigs[out->trig_count++] = (int32_t)i;
+            }
+        }
+    }
+
+    for (i = 0u; i < sim->unit_count && out->unit_count < OW_TRACE_MAX_UNITS; i++) {
+        const ow_sim_unit *su = &sim->units[i];
+        ow_trace_unit u;
+        uint32_t uf = 0u;
+        if (su->active)           uf |= OW_TRACE_UFLAG_ACTIVE;
+        if (su->alive)            uf |= OW_TRACE_UFLAG_ALIVE;
+        if (su->lod_materialized) uf |= OW_TRACE_UFLAG_MATERIALIZED;
+        if (su->is_player)        uf |= OW_TRACE_UFLAG_PLAYER;
+        u.unit_id     = (int32_t)i;
+        u.pos[0]      = su->pos[0];
+        u.pos[1]      = su->pos[1];
+        u.pos[2]      = su->pos[2];
+        u.hp          = su->hp;
+        u.state_flags = uf;
+        out->units[out->unit_count++] = u;
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * Tick-by-Tick Diff Engine
+ * ------------------------------------------------------------------------- */
+
+static void append_field(char *buf, size_t cap, const char *name)
+{
+    size_t cur;
+    if (buf == NULL || cap == 0u) return;
+    cur = strlen(buf);
+    if (cur > 0u) {
+        if (cur + 2u < cap) {
+            buf[cur++] = ',';
+            buf[cur]   = '\0';
+        }
+    }
+    snprintf(buf + cur, cap - cur, "%s", name);
+}
+
+static void append_detail(char *buf, size_t cap, const char *frag)
+{
+    size_t cur;
+    if (buf == NULL || cap == 0u) return;
+    cur = strlen(buf);
+    if (cur > 0u) {
+        if (cur + 3u < cap) {
+            buf[cur++] = ';';
+            buf[cur++] = ' ';
+            buf[cur]   = '\0';
+        }
+    }
+    snprintf(buf + cur, cap - cur, "%s", frag);
+}
+
+static const ow_trace_unit *find_unit_by_id(const ow_trace_frame *fr, int32_t uid)
+{
+    uint32_t i;
+    for (i = 0u; i < fr->unit_count; i++) {
+        if (fr->units[i].unit_id == uid) return &fr->units[i];
+    }
+    return NULL;
+}
+
+int ow_trace_compare_frames(const ow_trace_frame *orig,
+                            const ow_trace_frame *sa,
+                            const ow_trace_diff_opts *opts,
+                            char *out_fields, size_t fields_cap,
+                            char *out_detail, size_t detail_cap,
+                            double *out_delta,
+                            uint32_t *out_cat_mask)
+{
+    ow_trace_diff_opts def;
+    uint32_t mask = 0u;
+    double primary_delta = 0.0;
+    int has_primary = 0;
+    char frag[192];
+
+    if (opts == NULL) {
+        ow_trace_diff_opts_defaults(&def);
+        opts = &def;
+    }
+    if (out_fields != NULL && fields_cap > 0u) out_fields[0] = '\0';
+    if (out_detail != NULL && detail_cap > 0u) out_detail[0] = '\0';
+
+    /* 1. Player position */
+    {
+        int32_t dx = i32_abs_diff(orig->pos[0], sa->pos[0]);
+        int32_t dy = i32_abs_diff(orig->pos[1], sa->pos[1]);
+        int32_t dz = i32_abs_diff(orig->pos[2], sa->pos[2]);
+        if (dx > opts->pos_tol || dy > opts->pos_tol || dz > opts->pos_tol) {
+            double dist = sqrt((double)dx * (double)dx +
+                               (double)dy * (double)dy +
+                               (double)dz * (double)dz);
+            mask |= TR_CAT_POS;
+            append_field(out_fields, fields_cap, "player.pos");
+            snprintf(frag, sizeof(frag),
+                     "player.pos orig=(%d,%d,%d) sa=(%d,%d,%d) delta=%.1f",
+                     (int)orig->pos[0], (int)orig->pos[1], (int)orig->pos[2],
+                     (int)sa->pos[0], (int)sa->pos[1], (int)sa->pos[2], dist);
+            append_detail(out_detail, detail_cap, frag);
+            if (!has_primary) { primary_delta = dist; has_primary = 1; }
+        }
+    }
+
+    /* 2. Player heading (yaw, pitch, roll in 4096-step circle) */
+    {
+        int32_t dyaw   = angle_diff_4096(orig->yaw, sa->yaw);
+        int32_t dpitch = angle_diff_4096(orig->pitch, sa->pitch);
+        int32_t droll  = angle_diff_4096(orig->roll, sa->roll);
+        int32_t dmax   = dyaw;
+        if (dpitch > dmax) dmax = dpitch;
+        if (droll > dmax)  dmax = droll;
+        if (dmax > opts->angle_tol) {
+            mask |= TR_CAT_HEADING;
+            append_field(out_fields, fields_cap, "player.heading");
+            snprintf(frag, sizeof(frag),
+                     "player.heading orig=(%d,%d,%d) sa=(%d,%d,%d) delta=%d",
+                     (int)orig->yaw, (int)orig->pitch, (int)orig->roll,
+                     (int)sa->yaw, (int)sa->pitch, (int)sa->roll, (int)dmax);
+            append_detail(out_detail, detail_cap, frag);
+            if (!has_primary) { primary_delta = (double)dmax; has_primary = 1; }
+        }
+    }
+
+    /* 3. Player velocity */
+    if (opts->check_vel) {
+        int32_t dvx = i32_abs_diff(orig->vel[0], sa->vel[0]);
+        int32_t dvy = i32_abs_diff(orig->vel[1], sa->vel[1]);
+        int32_t dvz = i32_abs_diff(orig->vel[2], sa->vel[2]);
+        if (dvx > opts->vel_tol || dvy > opts->vel_tol || dvz > opts->vel_tol) {
+            double vdist = sqrt((double)dvx * (double)dvx +
+                                (double)dvy * (double)dvy +
+                                (double)dvz * (double)dvz);
+            mask |= TR_CAT_VEL;
+            append_field(out_fields, fields_cap, "player.vel");
+            snprintf(frag, sizeof(frag),
+                     "player.vel orig=(%d,%d,%d) sa=(%d,%d,%d) delta=%.1f",
+                     (int)orig->vel[0], (int)orig->vel[1], (int)orig->vel[2],
+                     (int)sa->vel[0], (int)sa->vel[1], (int)sa->vel[2], vdist);
+            append_detail(out_detail, detail_cap, frag);
+            if (!has_primary) { primary_delta = vdist; has_primary = 1; }
+        }
+    }
+
+    /* 4. HP / Armour / Fuel / Weapon / Grounded / Mode / Result */
+    if (i32_abs_diff(orig->hp, sa->hp) > opts->stat_tol) {
+        int32_t d = i32_abs_diff(orig->hp, sa->hp);
+        mask |= TR_CAT_HP;
+        append_field(out_fields, fields_cap, "player.hp");
+        snprintf(frag, sizeof(frag), "player.hp orig=%d sa=%d delta=%d",
+                 (int)orig->hp, (int)sa->hp, (int)d);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = (double)d; has_primary = 1; }
+    }
+    if (i32_abs_diff(orig->armour, sa->armour) > opts->stat_tol) {
+        int32_t d = i32_abs_diff(orig->armour, sa->armour);
+        mask |= TR_CAT_ARMOUR;
+        append_field(out_fields, fields_cap, "player.armour");
+        snprintf(frag, sizeof(frag), "player.armour orig=%d sa=%d delta=%d",
+                 (int)orig->armour, (int)sa->armour, (int)d);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = (double)d; has_primary = 1; }
+    }
+    if (i32_abs_diff(orig->fuel, sa->fuel) > opts->stat_tol) {
+        int32_t d = i32_abs_diff(orig->fuel, sa->fuel);
+        mask |= TR_CAT_FUEL;
+        append_field(out_fields, fields_cap, "player.fuel");
+        snprintf(frag, sizeof(frag), "player.fuel orig=%d sa=%d delta=%d",
+                 (int)orig->fuel, (int)sa->fuel, (int)d);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = (double)d; has_primary = 1; }
+    }
+    if (orig->weapon != sa->weapon) {
+        int32_t d = i32_abs_diff(orig->weapon, sa->weapon);
+        mask |= TR_CAT_WEAPON;
+        append_field(out_fields, fields_cap, "player.weapon");
+        snprintf(frag, sizeof(frag), "player.weapon orig=%d sa=%d",
+                 (int)orig->weapon, (int)sa->weapon);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = (double)d; has_primary = 1; }
+    }
+    if (orig->grounded != sa->grounded) {
+        mask |= TR_CAT_GROUNDED;
+        append_field(out_fields, fields_cap, "player.grounded");
+        snprintf(frag, sizeof(frag), "player.grounded orig=%d sa=%d",
+                 (int)orig->grounded, (int)sa->grounded);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = 1.0; has_primary = 1; }
+    }
+    if ((orig->mode & 0x0Fu) != (sa->mode & 0x0Fu)) {
+        mask |= TR_CAT_MODE;
+        append_field(out_fields, fields_cap, "player.mode");
+        snprintf(frag, sizeof(frag), "player.mode orig=0x%x sa=0x%x",
+                 (unsigned)(orig->mode & 0x0Fu), (unsigned)(sa->mode & 0x0Fu));
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = 1.0; has_primary = 1; }
+    }
+    if (orig->result != sa->result) {
+        int32_t d = i32_abs_diff(orig->result, sa->result);
+        mask |= TR_CAT_RESULT;
+        append_field(out_fields, fields_cap, "mission_result");
+        snprintf(frag, sizeof(frag), "mission_result orig=%d sa=%d",
+                 (int)orig->result, (int)sa->result);
+        append_detail(out_detail, detail_cap, frag);
+        if (!has_primary) { primary_delta = (double)d; has_primary = 1; }
+    }
+
+    /* 5. Triggers fired on this tick */
+    if (opts->check_triggers) {
+        int trig_diff = (orig->trig_count != sa->trig_count);
+        if (!trig_diff) {
+            uint32_t i;
+            for (i = 0u; i < orig->trig_count; i++) {
+                if (orig->trigs[i] != sa->trigs[i]) {
+                    trig_diff = 1;
+                    break;
+                }
+            }
+        }
+        if (trig_diff) {
+            mask |= TR_CAT_TRIGGERS;
+            append_field(out_fields, fields_cap, "triggers");
+            snprintf(frag, sizeof(frag), "triggers orig_n=%u sa_n=%u",
+                     (unsigned)orig->trig_count, (unsigned)sa->trig_count);
+            append_detail(out_detail, detail_cap, frag);
+            if (!has_primary) {
+                primary_delta = (double)i32_abs_diff((int32_t)orig->trig_count,
+                                                     (int32_t)sa->trig_count);
+                if (primary_delta == 0.0) primary_delta = 1.0;
+                has_primary = 1;
+            }
+        }
+    }
+
+    /* 6. Active units snapshot (matched by numeric unit_id) */
+    if (opts->check_units) {
+        uint32_t i;
+        for (i = 0u; i < orig->unit_count; i++) {
+            const ow_trace_unit *ou = &orig->units[i];
+            const ow_trace_unit *su = find_unit_by_id(sa, ou->unit_id);
+            if (su == NULL) {
+                mask |= TR_CAT_UNITS;
+                snprintf(frag, sizeof(frag), "unit[%d]", (int)ou->unit_id);
+                append_field(out_fields, fields_cap, frag);
+                snprintf(frag, sizeof(frag), "unit[%d] missing in standalone", (int)ou->unit_id);
+                append_detail(out_detail, detail_cap, frag);
+                if (!has_primary) { primary_delta = 1.0; has_primary = 1; }
+                break;
+            }
+            {
+                int32_t udx = i32_abs_diff(ou->pos[0], su->pos[0]);
+                int32_t udy = i32_abs_diff(ou->pos[1], su->pos[1]);
+                int32_t udz = i32_abs_diff(ou->pos[2], su->pos[2]);
+                int32_t uhp = i32_abs_diff(ou->hp, su->hp);
+                if (udx > opts->unit_pos_tol || udy > opts->unit_pos_tol ||
+                    udz > opts->unit_pos_tol || uhp > opts->stat_tol) {
+                    double udist = sqrt((double)udx * (double)udx +
+                                        (double)udy * (double)udy +
+                                        (double)udz * (double)udz);
+                    mask |= TR_CAT_UNITS;
+                    snprintf(frag, sizeof(frag), "unit[%d].%s",
+                             (int)ou->unit_id,
+                             (uhp > opts->stat_tol && udist <= (double)opts->unit_pos_tol)
+                                 ? "hp" : "pos");
+                    append_field(out_fields, fields_cap, frag);
+                    snprintf(frag, sizeof(frag),
+                             "unit[%d] orig=(%d,%d,%d,hp=%d) sa=(%d,%d,%d,hp=%d) delta=%.1f",
+                             (int)ou->unit_id,
+                             (int)ou->pos[0], (int)ou->pos[1], (int)ou->pos[2], (int)ou->hp,
+                             (int)su->pos[0], (int)su->pos[1], (int)su->pos[2], (int)su->hp,
+                             (udist > 0.0) ? udist : (double)uhp);
+                    append_detail(out_detail, detail_cap, frag);
+                    if (!has_primary) {
+                        primary_delta = (udist > 0.0) ? udist : (double)uhp;
+                        has_primary = 1;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if (out_delta != NULL)    *out_delta    = primary_delta;
+    if (out_cat_mask != NULL) *out_cat_mask = mask;
+    return (mask != 0u) ? 1 : 0;
+}
+
+int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
+                         const ow_trace_diff_opts *opts,
+                         ow_trace_diff_report *out_report)
+{
+    ow_trace_diff_opts def;
+    uint32_t i;
+    uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
+
+    if (sim == NULL || !sim->loaded || trace == NULL ||
+        trace->frame_count == 0u || out_report == NULL) {
+        return -1;
+    }
+    if (opts == NULL) {
+        ow_trace_diff_opts_defaults(&def);
+        opts = &def;
+    }
+
+    memset(out_report, 0, sizeof(*out_report));
+    out_report->matched             = 1;
+    out_report->first_div_tick      = -1;
+    out_report->first_pos_tick      = -1;
+    out_report->first_heading_tick  = -1;
+    out_report->first_vel_tick      = -1;
+    out_report->first_hp_tick       = -1;
+    out_report->first_armour_tick   = -1;
+    out_report->first_fuel_tick     = -1;
+    out_report->first_weapon_tick   = -1;
+    out_report->first_grounded_tick = -1;
+    out_report->first_mode_tick     = -1;
+    out_report->first_result_tick   = -1;
+    out_report->first_trigger_tick  = -1;
+    out_report->first_unit_tick     = -1;
+    out_report->max_pos_err_tick    = -1;
+
+    for (i = 0u; i < trace->frame_count; i++) {
+        const ow_trace_frame *orig = &trace->frames[i];
+        ow_trace_frame sa;
+        ow_sim_input in;
+        uint32_t dt_ms;
+        uint32_t cat_mask = 0u;
+        double delta = 0.0;
+        char fields[OW_TRACE_FIELDS_CAP];
+        char detail[OW_TRACE_DETAIL_CAP];
+
+        memcpy(prev_trigs, sim->trigger_fire_count, sizeof(prev_trigs));
+
+        memset(&in, 0, sizeof(in));
+        in.actions  = orig->actions;
+        in.mouse_dx = (float)orig->mouse_dx;
+        in.mouse_dy = (float)orig->mouse_dy;
+        ow_sim_set_input(sim, &in);
+
+        if (orig->dt_ticks > 0) {
+            dt_ms = ((uint32_t)orig->dt_ticks * 1000u + 30u) / 60u;
+        } else if (orig->dt_us > 0u) {
+            dt_ms = (orig->dt_us + 500u) / 1000u;
+        } else {
+            dt_ms = OW_SIM_DEFAULT_DT_MS;
+        }
+        if (dt_ms < 1u)   dt_ms = 1u;
+        if (dt_ms > 200u) dt_ms = 200u;
+
+        ow_sim_step(sim, dt_ms);
+
+        ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
+                                   orig->actions, orig->mouse_dx, orig->mouse_dy,
+                                   prev_trigs, &sa);
+
+        out_report->orig_total_triggers += orig->trig_count;
+        out_report->sa_total_triggers   += sa.trig_count;
+
+        {
+            double dx = (double)orig->pos[0] - (double)sa.pos[0];
+            double dy = (double)orig->pos[1] - (double)sa.pos[1];
+            double dz = (double)orig->pos[2] - (double)sa.pos[2];
+            double pe = sqrt(dx * dx + dy * dy + dz * dz);
+            if (pe > out_report->max_pos_err) {
+                out_report->max_pos_err      = pe;
+                out_report->max_pos_err_tick = (int32_t)orig->tick;
+            }
+        }
+
+        if (ow_trace_compare_frames(orig, &sa, opts, fields, sizeof(fields),
+                                    detail, sizeof(detail), &delta, &cat_mask) != 0) {
+            if (out_report->matched) {
+                out_report->matched        = 0;
+                out_report->first_div_tick = (int32_t)orig->tick;
+                out_report->first_div_delta = delta;
+                snprintf(out_report->first_div_fields,
+                         sizeof(out_report->first_div_fields), "%s", fields);
+                snprintf(out_report->first_div_detail,
+                         sizeof(out_report->first_div_detail), "%s", detail);
+            }
+            if ((cat_mask & TR_CAT_POS) && out_report->first_pos_tick < 0)
+                out_report->first_pos_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_HEADING) && out_report->first_heading_tick < 0)
+                out_report->first_heading_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_VEL) && out_report->first_vel_tick < 0)
+                out_report->first_vel_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_HP) && out_report->first_hp_tick < 0)
+                out_report->first_hp_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_ARMOUR) && out_report->first_armour_tick < 0)
+                out_report->first_armour_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_FUEL) && out_report->first_fuel_tick < 0)
+                out_report->first_fuel_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_WEAPON) && out_report->first_weapon_tick < 0)
+                out_report->first_weapon_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_GROUNDED) && out_report->first_grounded_tick < 0)
+                out_report->first_grounded_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_MODE) && out_report->first_mode_tick < 0)
+                out_report->first_mode_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_RESULT) && out_report->first_result_tick < 0)
+                out_report->first_result_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_TRIGGERS) && out_report->first_trigger_tick < 0)
+                out_report->first_trigger_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_UNITS) && out_report->first_unit_tick < 0)
+                out_report->first_unit_tick = (int32_t)orig->tick;
+        }
+
+        out_report->ticks_compared++;
+
+        if (i + 1u == trace->frame_count) {
+            out_report->orig_final_pos[0]   = orig->pos[0];
+            out_report->orig_final_pos[1]   = orig->pos[1];
+            out_report->orig_final_pos[2]   = orig->pos[2];
+            out_report->sa_final_pos[0]     = sa.pos[0];
+            out_report->sa_final_pos[1]     = sa.pos[1];
+            out_report->sa_final_pos[2]     = sa.pos[2];
+            out_report->orig_final_hp       = orig->hp;
+            out_report->sa_final_hp         = sa.hp;
+            out_report->orig_final_armour   = orig->armour;
+            out_report->sa_final_armour     = sa.armour;
+            out_report->orig_final_fuel     = orig->fuel;
+            out_report->sa_final_fuel       = sa.fuel;
+            out_report->orig_final_grounded = orig->grounded;
+            out_report->sa_final_grounded   = sa.grounded;
+            out_report->orig_final_result   = trace->has_footer ? trace->footer_result : orig->result;
+            out_report->sa_final_result     = sa.result;
+        }
+    }
+
+    return 0;
+}
+
+static void json_escape(char *dst, size_t cap, const char *src)
+{
+    size_t pos = 0u;
+    if (cap == 0u) return;
+    while (*src != '\0' && pos + 2u < cap) {
+        char c = *src++;
+        if (c == '"' || c == '\\') {
+            dst[pos++] = '\\';
+            dst[pos++] = c;
+        } else if ((unsigned char)c >= 0x20u) {
+            dst[pos++] = c;
+        }
+    }
+    dst[pos] = '\0';
+}
+
+int ow_trace_format_report_json(const ow_trace_file *trace,
+                                const ow_trace_diff_report *rep,
+                                char *out_buf, size_t out_cap)
+{
+    char esc_mission[128];
+    char esc_fields[512];
+    char esc_detail[1024];
+    int n;
+
+    if (trace == NULL || rep == NULL || out_buf == NULL || out_cap < 64u) {
+        return -1;
+    }
+    json_escape(esc_mission, sizeof(esc_mission), trace->mission);
+    json_escape(esc_fields, sizeof(esc_fields), rep->first_div_fields);
+    json_escape(esc_detail, sizeof(esc_detail), rep->first_div_detail);
+
+    n = snprintf(
+        out_buf, out_cap,
+        "{\"schema_version\":%u,\"mission\":\"%s\",\"original_sim\":%d,"
+        "\"tick_rate\":%u,\"driver\":%d,\"ticks_compared\":%u,"
+        "\"matched\":%s,\"first_div_tick\":%d,\"first_div_fields\":\"%s\","
+        "\"first_div_detail\":\"%s\",\"first_div_delta\":%.2f,"
+        "\"category_first_div\":{\"pos\":%d,\"heading\":%d,\"vel\":%d,"
+        "\"hp\":%d,\"armour\":%d,\"fuel\":%d,\"weapon\":%d,\"grounded\":%d,"
+        "\"mode\":%d,\"result\":%d,\"triggers\":%d,\"units\":%d},"
+        "\"max_pos_err\":%.2f,\"max_pos_err_tick\":%d,"
+        "\"orig_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
+        "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
+        "\"sa_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
+        "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u}}",
+        (unsigned)trace->schema_version,
+        esc_mission,
+        (int)trace->original_sim,
+        (unsigned)trace->tick_rate,
+        (int)trace->driver_id,
+        (unsigned)rep->ticks_compared,
+        rep->matched ? "true" : "false",
+        (int)rep->first_div_tick,
+        esc_fields,
+        esc_detail,
+        rep->first_div_delta,
+        (int)rep->first_pos_tick,
+        (int)rep->first_heading_tick,
+        (int)rep->first_vel_tick,
+        (int)rep->first_hp_tick,
+        (int)rep->first_armour_tick,
+        (int)rep->first_fuel_tick,
+        (int)rep->first_weapon_tick,
+        (int)rep->first_grounded_tick,
+        (int)rep->first_mode_tick,
+        (int)rep->first_result_tick,
+        (int)rep->first_trigger_tick,
+        (int)rep->first_unit_tick,
+        rep->max_pos_err,
+        (int)rep->max_pos_err_tick,
+        (int)rep->orig_final_pos[0], (int)rep->orig_final_pos[1], (int)rep->orig_final_pos[2],
+        (int)rep->orig_final_hp, (int)rep->orig_final_armour,
+        (int)rep->orig_final_fuel, (int)rep->orig_final_grounded,
+        (int)rep->orig_final_result, (unsigned)rep->orig_total_triggers,
+        (int)rep->sa_final_pos[0], (int)rep->sa_final_pos[1], (int)rep->sa_final_pos[2],
+        (int)rep->sa_final_hp, (int)rep->sa_final_armour,
+        (int)rep->sa_final_fuel, (int)rep->sa_final_grounded,
+        (int)rep->sa_final_result, (unsigned)rep->sa_total_triggers);
+
+    if (n < 0 || (size_t)n >= out_cap) return -1;
+    return n;
+}
