@@ -13,6 +13,7 @@
 #include "platform/ow_platform.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_release_sig.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 #include "vfs/ow_vfs.h"
@@ -130,41 +131,68 @@ Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterEvaluateReleaseJson(JNIEnv
     return (*env)->NewStringUTF(env, out_buf);
 }
 
-JNIEXPORT jboolean JNICALL
-Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterVerifyApkSha256Sums(JNIEnv *env, jclass cls,
+/* Check that SHA256SUMS.txt is signed by a release key built into this client,
+ * then that the staged APK matches its line in it. Returns "" when both hold,
+ * otherwise a one-sentence reason. */
+JNIEXPORT jstring JNICALL
+Java_org_openoutwars_app_OutwarsActivity_nativeUpdaterVerifyApkSignedSums(JNIEnv *env, jclass cls,
                                                                           jstring apk_path,
-                                                                          jstring sums_text,
+                                                                          jbyteArray sums,
+                                                                          jbyteArray sig,
                                                                           jstring asset_name)
 {
-    const char *p_utf;
-    const char *s_utf;
-    const char *a_utf;
+    const char *p_utf = NULL;
+    const char *a_utf = NULL;
+    jbyte *sums_b = NULL;
+    jbyte *sig_b = NULL;
+    jsize sums_len = 0;
+    jsize sig_len = 0;
     char exp_hex[OW_SHA256_HEX_SIZE];
     char act_hex[OW_SHA256_HEX_SIZE];
+    char result[320];
     int rc;
     (void)cls;
-    if (apk_path == NULL || sums_text == NULL || asset_name == NULL) {
-        return JNI_FALSE;
+
+    result[0] = '\0';
+    if (apk_path == NULL || sums == NULL || sig == NULL || asset_name == NULL) {
+        return (*env)->NewStringUTF(env, "Missing update files.");
     }
-    p_utf = (*env)->GetStringUTFChars(env, apk_path, NULL);
-    s_utf = (*env)->GetStringUTFChars(env, sums_text, NULL);
-    a_utf = (*env)->GetStringUTFChars(env, asset_name, NULL);
-    if (p_utf == NULL || s_utf == NULL || a_utf == NULL) {
-        if (p_utf != NULL) (*env)->ReleaseStringUTFChars(env, apk_path, p_utf);
-        if (s_utf != NULL) (*env)->ReleaseStringUTFChars(env, sums_text, s_utf);
-        if (a_utf != NULL) (*env)->ReleaseStringUTFChars(env, asset_name, a_utf);
-        return JNI_FALSE;
-    }
-    rc = ow_updater_verify_file_sha256sums(p_utf, s_utf, strlen(s_utf), a_utf, exp_hex, act_hex);
-    if (rc == OW_UPDATE_OK) {
-        OW_LOGI("Verified Android APK %s (SHA-256 %.16s...)", a_utf, act_hex);
+    p_utf    = (*env)->GetStringUTFChars(env, apk_path, NULL);
+    a_utf    = (*env)->GetStringUTFChars(env, asset_name, NULL);
+    sums_len = (*env)->GetArrayLength(env, sums);
+    sig_len  = (*env)->GetArrayLength(env, sig);
+    sums_b   = (*env)->GetByteArrayElements(env, sums, NULL);
+    sig_b    = (*env)->GetByteArrayElements(env, sig, NULL);
+
+    if (p_utf == NULL || a_utf == NULL || sums_b == NULL || sig_b == NULL ||
+        sums_len <= 0 || sig_len <= 0) {
+        snprintf(result, sizeof(result), "Could not read the downloaded update files.");
     } else {
-        OW_LOGE("Android APK SHA-256 verification FAILED for %s (%s)", a_utf, ow_updater_status_name(rc));
+        char err[256];
+        rc = ow_release_verify_signed_file((const uint8_t *)sums_b, (size_t)sums_len,
+                                           (const char *)sig_b, (size_t)sig_len,
+                                           err, sizeof(err));
+        if (rc != OW_SIG_OK) {
+            OW_LOGE("Release signature check FAILED (%s): %s", ow_sig_status_name(rc), err);
+            snprintf(result, sizeof(result), "Signature check failed: %s", err);
+        } else {
+            rc = ow_updater_verify_file_sha256sums(p_utf, (const char *)sums_b, (size_t)sums_len,
+                                                   a_utf, exp_hex, act_hex);
+            if (rc == OW_UPDATE_OK) {
+                OW_LOGI("Verified Android APK %s (signature OK, SHA-256 %.16s...)", a_utf, act_hex);
+            } else {
+                OW_LOGE("Android APK SHA-256 check FAILED for %s (%s)", a_utf,
+                        ow_updater_status_name(rc));
+                snprintf(result, sizeof(result), "SHA-256 check failed for %s.", a_utf);
+            }
+        }
     }
-    (*env)->ReleaseStringUTFChars(env, apk_path, p_utf);
-    (*env)->ReleaseStringUTFChars(env, sums_text, s_utf);
-    (*env)->ReleaseStringUTFChars(env, asset_name, a_utf);
-    return (rc == OW_UPDATE_OK) ? JNI_TRUE : JNI_FALSE;
+
+    if (sums_b != NULL) (*env)->ReleaseByteArrayElements(env, sums, sums_b, JNI_ABORT);
+    if (sig_b != NULL)  (*env)->ReleaseByteArrayElements(env, sig, sig_b, JNI_ABORT);
+    if (p_utf != NULL)  (*env)->ReleaseStringUTFChars(env, apk_path, p_utf);
+    if (a_utf != NULL)  (*env)->ReleaseStringUTFChars(env, asset_name, a_utf);
+    return (*env)->NewStringUTF(env, result);
 }
 
 static int ci_ends_with_mis(const char *s)

@@ -173,6 +173,12 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
            ow_updater_current_version(),
            ow_updater_platform_id(),
            ow_updater_channel_name(channel));
+    if (info.tag_name[0] == '\0') {
+        printf("Latest release: (none published on the %s channel)\n",
+               ow_updater_channel_name(channel));
+        printf("Status:         up to date.\n");
+        return 0;
+    }
     printf("Latest release: %s%s\n",
            info.tag_name, info.prerelease ? " [prerelease]" : "");
     if (info.html_url[0] != '\0') {
@@ -184,6 +190,9 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
         printf("Platform asset: (none published for %s)\n", ow_updater_platform_id());
     }
     printf("SHA256SUMS.txt: %s\n", info.has_checksums ? "present (required)" : "MISSING");
+    printf("Signature:      %s\n", info.has_signature
+           ? "SHA256SUMS.txt.minisig present (required)"
+           : "MISSING (this release cannot be installed by the updater)");
 
     if (rc == OW_UPDATE_UP_TO_DATE) {
         printf("Status:         up to date.\n");
@@ -194,7 +203,7 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
            ow_updater_current_version(), info.tag_name);
 
     if (!do_install) {
-        printf("Run `openoutwars --install-update` to download, verify SHA-256, and install.\n");
+        printf("Run `openoutwars --install-update` to download, check the signature and SHA-256, and install.\n");
         return 0;
     }
 
@@ -208,6 +217,11 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
                 info.tag_name);
         return 1;
     }
+    if (!info.has_signature) {
+        fprintf(stderr, "openoutwars: refusing to install %s because it is not signed "
+                        "(no SHA256SUMS.txt.minisig).\n", info.tag_name);
+        return 1;
+    }
 
     if (!auto_yes) {
         char ans[32];
@@ -217,7 +231,8 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
                     "openoutwars: refusing non-interactive --install-update without --yes.\n");
             return 2;
         }
-        printf("Download, verify SHA-256, and install OpenOutwars %s? [y/N]: ", info.tag_name);
+        printf("Download, check the signature and SHA-256, and install OpenOutwars %s? [y/N]: ",
+               info.tag_name);
         fflush(stdout);
         if (fgets(ans, (int)sizeof(ans), stdin) == NULL) {
             printf("Update cancelled.\n");

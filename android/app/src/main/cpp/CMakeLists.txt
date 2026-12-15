@@ -119,6 +119,9 @@ if(OW_STAGE2_EXTRA_LIBS)
     list(REMOVE_DUPLICATES OW_STAGE2_EXTRA_LIBS)
 endif()
 
+# Monocypher, for the release signature check in the updater (pinned; see the file).
+include("${OW_REPO_ROOT}/cmake/FetchMonocypher.cmake")
+
 # ---------------------------------------------------------------------------
 # 3. Core Subsystems (VFS + ISO 9660 + ZIP + ES 3.0 Renderer + Audio + Input)
 # ---------------------------------------------------------------------------
@@ -170,6 +173,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_replay.c"
     "${OW_REPO_ROOT}/src/standalone/ow_updater.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_release_sig.c"
     "${OW_REPO_ROOT}/src/standalone/ow_game.c"
     "${OW_REPO_ROOT}/src/standalone/ow_stage2_stubs.c"
     ${_ow_android_standalone_extra}
@@ -197,7 +201,7 @@ target_compile_definitions(ow_android_core PUBLIC
 
 target_link_libraries(ow_android_core
     PUBLIC  ${OW_SDL3_TARGET} ow_stb_impl ${OW_STAGE2_EXTRA_LIBS} GLESv3 EGL android log m
-    PRIVATE ow_android_warnings
+    PRIVATE ow_android_warnings ow_monocypher
 )
 
 # ---------------------------------------------------------------------------

@@ -27,10 +27,14 @@
  */
 
 #include "renderer/ow_sha256.h"
+#include "standalone/ow_release_sig.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
 #include "../phase3/ow_test.h"
+
+#include "monocypher.h"
+#include "monocypher-ed25519.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -1059,6 +1063,114 @@ static void test_archive_extraction_security(const char *tmp_dir)
 }
 
 /* ---------------------------------------------------------------------------
+ * Release signing for the mock releases (test-only keys, never release keys)
+ * --------------------------------------------------------------------------- */
+
+#define T_SIG_URL  "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt.minisig"
+#define T_TCOMMENT "timestamp:1765800000\tfile:SHA256SUMS.txt\thashed"
+
+typedef struct t_signer {
+    uint8_t sk[64];
+    uint8_t pk[32];
+    uint8_t key_id[8];
+    char    pub_b64[64];
+} t_signer;
+
+static t_signer    g_trusted;      /* trusted in place of the release keys */
+static t_signer    g_stranger;     /* a key the client does not trust */
+static const char *g_trusted_keys[1];
+
+static void t_b64_encode(const uint8_t *in, size_t len, char *out, size_t cap)
+{
+    static const char k[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t i;
+    size_t o = 0u;
+    for (i = 0u; i < len; i += 3u) {
+        size_t rem = len - i;
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (rem > 1u) v |= (uint32_t)in[i + 1u] << 8;
+        if (rem > 2u) v |= (uint32_t)in[i + 2u];
+        if (o + 5u > cap) break;
+        out[o++] = k[(v >> 18) & 63u];
+        out[o++] = k[(v >> 12) & 63u];
+        out[o++] = (rem > 1u) ? k[(v >> 6) & 63u] : '=';
+        out[o++] = (rem > 2u) ? k[v & 63u] : '=';
+    }
+    out[o] = '\0';
+}
+
+static void t_signer_init(t_signer *s, uint8_t seed_base, const char *id8)
+{
+    uint8_t seed[32];
+    uint8_t raw[42];
+    size_t i;
+    for (i = 0u; i < sizeof(seed); i++) seed[i] = (uint8_t)(seed_base + i);
+    crypto_ed25519_key_pair(s->sk, s->pk, seed);
+    memcpy(s->key_id, id8, 8u);
+    raw[0] = 'E';
+    raw[1] = 'd';
+    memcpy(raw + 2, s->key_id, 8u);
+    memcpy(raw + 10, s->pk, 32u);
+    t_b64_encode(raw, sizeof(raw), s->pub_b64, sizeof(s->pub_b64));
+}
+
+/* Sign msg as minisign does (prehashed, or legacy) and write the .minisig text. */
+static void t_sign(const t_signer *s, const void *msg, size_t len, int legacy,
+                   const char *tcomment, char *out, size_t cap)
+{
+    uint8_t hash[64];
+    uint8_t sig[64];
+    uint8_t gsig[64];
+    uint8_t raw[74];
+    uint8_t gmsg[64 + 256];
+    char b1[128];
+    char b2[96];
+    size_t tl = strlen(tcomment);
+
+    if (tl > 256u) tl = 256u;
+    if (legacy) {
+        crypto_ed25519_sign(sig, s->sk, (const uint8_t *)msg, len);
+    } else {
+        crypto_blake2b(hash, sizeof(hash), (const uint8_t *)msg, len);
+        crypto_ed25519_sign(sig, s->sk, hash, sizeof(hash));
+    }
+    memcpy(gmsg, sig, 64u);
+    memcpy(gmsg + 64, tcomment, tl);
+    crypto_ed25519_sign(gsig, s->sk, gmsg, 64u + tl);
+    raw[0] = 'E';
+    raw[1] = legacy ? 'd' : 'D';
+    memcpy(raw + 2, s->key_id, 8u);
+    memcpy(raw + 10, sig, 64u);
+    t_b64_encode(raw, sizeof(raw), b1, sizeof(b1));
+    t_b64_encode(gsig, sizeof(gsig), b2, sizeof(b2));
+    snprintf(out, cap, "untrusted comment: test signature\n%s\ntrusted comment: %.*s\n%s\n",
+             b1, (int)tl, tcomment, b2);
+}
+
+static void t_signers_init(void)
+{
+    t_signer_init(&g_trusted, 0xA0u, "TESTKEY1");
+    t_signer_init(&g_stranger, 0x10u, "STRANGER");
+    g_trusted_keys[0] = g_trusted.pub_b64;
+    ow_release_sig_test_set_keys(g_trusted_keys, 1u);
+}
+
+/* Add the SHA256SUMS.txt.minisig asset to a mock release JSON ending in "]}". */
+static void t_add_sig_asset(char *json, size_t cap, size_t sig_len)
+{
+    char tail[256];
+    size_t n = strlen(json);
+    int w;
+    OW_ASSERT(n >= 2u && strcmp(json + n - 2u, "]}") == 0);
+    w = snprintf(tail, sizeof(tail),
+                 ",{\"name\":\"SHA256SUMS.txt.minisig\",\"size\":%lu,\"browser_download_url\":\"%s\"}]}",
+                 (unsigned long)sig_len, T_SIG_URL);
+    OW_ASSERT(w > 0 && (size_t)w < sizeof(tail));
+    OW_ASSERT(n - 2u + (size_t)w < cap);
+    memcpy(json + n - 2u, tail, (size_t)w + 1u);
+}
+
+/* ---------------------------------------------------------------------------
  * Test 6: End-to-End Mock Update Flow, Rollback, Read-Only Cache & Async Thread
  * --------------------------------------------------------------------------- */
 
@@ -1070,6 +1182,9 @@ typedef struct e2e_mock_ctx {
     const char    *asset_url;
     const char    *redir_url;
     const char    *sums_url;
+    const char    *sig_txt;
+    const char    *sig_url;
+    int            latest_404;
     int            corrupt_archive_byte;
 } e2e_mock_ctx;
 
@@ -1077,6 +1192,10 @@ static int e2e_mock_transport(const char *url, ow_updater_mock_response *out_res
 {
     e2e_mock_ctx *m = (e2e_mock_ctx *)ctx;
     if (strcmp(url, OW_UPDATER_API_LATEST_URL) == 0) {
+        if (m->latest_404) {
+            out_resp->http_status = 404u;
+            return 0;
+        }
         out_resp->http_status = 200u;
         out_resp->body        = (const uint8_t *)m->release_json;
         out_resp->body_len    = strlen(m->release_json);
@@ -1086,6 +1205,12 @@ static int e2e_mock_transport(const char *url, ow_updater_mock_response *out_res
         out_resp->http_status = 200u;
         out_resp->body        = (const uint8_t *)m->sums_txt;
         out_resp->body_len    = strlen(m->sums_txt);
+        return 0;
+    }
+    if (m->sig_url != NULL && m->sig_txt != NULL && strcmp(url, m->sig_url) == 0) {
+        out_resp->http_status = 200u;
+        out_resp->body        = (const uint8_t *)m->sig_txt;
+        out_resp->body_len    = strlen(m->sig_txt);
         return 0;
     }
     if (m->asset_url != NULL && strcmp(url, m->asset_url) == 0 && m->redir_url != NULL) {
@@ -1140,6 +1265,7 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
     char cache_root[512];
     char rel_json[2048];
     char sums_txt[256];
+    char sig_txt[512];
     char arc_sha[OW_SHA256_HEX_SIZE];
     char rd[128];
     t_buf arc = {0};
@@ -1209,6 +1335,8 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
              "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,\"browser_download_url\":\"%s\"}]}",
              asset_name, (unsigned long)arc.len, asset_url,
              (unsigned long)strlen(sums_txt), sums_url);
+    t_sign(&g_trusted, sums_txt, strlen(sums_txt), 0, T_TCOMMENT, sig_txt, sizeof(sig_txt));
+    t_add_sig_asset(rel_json, sizeof(rel_json), strlen(sig_txt));
 
     /* Seed initial v0.1.0 install */
     OW_ASSERT_EQ_INT(write_file_bytes(exe_path, "OPENOUTWARS_V010_OLD", 20u), 0);
@@ -1223,6 +1351,8 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
     mock.asset_url    = asset_url;
     mock.redir_url    = redir_url;
     mock.sums_url     = sums_url;
+    mock.sig_txt      = sig_txt;
+    mock.sig_url      = T_SIG_URL;
 
     ow_updater_test_reset();
     ow_updater_test_set_platform(plat);
@@ -1249,6 +1379,60 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
         no_sums.checksums_url[0] = '\0';
         OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&no_sums, NULL, NULL, &ires),
                          OW_UPDATE_ERR_CHECKSUM_MISSING);
+    }
+
+    /* B2. Release signature: unsigned, untrusted key, tampered SHA256SUMS.txt, or no
+     *     trusted key in this build -> MUST abort before touching the install! */
+    {
+        static const char *const no_keys[1] = { NULL };
+        ow_update_release_info unsigned_rel = info;
+        char other_sig[512];
+        char tampered_sums[256];
+
+        OW_ASSERT_EQ_INT(info.has_signature, 1);
+        unsigned_rel.has_signature = 0;
+        unsigned_rel.signature_url[0] = '\0';
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&unsigned_rel, NULL, NULL, &ires),
+                         OW_UPDATE_ERR_SIGNATURE);
+        OW_ASSERT(strstr(ires.message, "not signed") != NULL);
+
+        t_sign(&g_stranger, sums_txt, strlen(sums_txt), 0, T_TCOMMENT, other_sig, sizeof(other_sig));
+        OW_ASSERT_EQ_INT(strlen(other_sig), strlen(sig_txt));
+        mock.sig_txt = other_sig;
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_ERR_SIGNATURE);
+        OW_ASSERT(strstr(ires.message, "does not trust") != NULL);
+        mock.sig_txt = sig_txt;
+
+        memcpy(tampered_sums, sums_txt, strlen(sums_txt) + 1u);
+        tampered_sums[0] = (tampered_sums[0] == '0') ? '1' : '0';
+        mock.sums_txt = tampered_sums;
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_ERR_SIGNATURE);
+        OW_ASSERT(strstr(ires.message, "does not verify") != NULL);
+        mock.sums_txt = sums_txt;
+
+        ow_release_sig_test_set_keys(no_keys, 0u);
+        OW_ASSERT_EQ_INT(ow_updater_download_and_install_sync(&info, NULL, NULL, &ires),
+                         OW_UPDATE_ERR_SIGNATURE);
+        OW_ASSERT(strstr(ires.message, "trusts no release signing key") != NULL);
+        ow_release_sig_test_set_keys(g_trusted_keys, 1u);
+
+        OW_ASSERT_EQ_INT(count_staging_leftovers(inst_dir), 0);
+        OW_ASSERT(read_file_str(exe_path, rd, sizeof(rd)) == 20);
+        OW_ASSERT_STREQ(rd, "OPENOUTWARS_V010_OLD");
+    }
+
+    /* B3. Every published release is a pre-release (/releases/latest answers 404):
+     *     the stable channel reports "up to date" instead of an error. */
+    {
+        ow_update_release_info none_info;
+        mock.latest_404 = 1;
+        OW_ASSERT_EQ_INT(ow_updater_check_sync(OW_UPDATE_CHANNEL_STABLE, &none_info, err, sizeof(err)),
+                         OW_UPDATE_UP_TO_DATE);
+        OW_ASSERT_EQ_INT(none_info.tag_name[0], '\0');
+        OW_ASSERT(strstr(err, "No stable release") != NULL);
+        mock.latest_404 = 0;
     }
 
     /* C. Mid-swap failure -> atomic rollback restores BOTH v0.1.0 files! */
@@ -1347,6 +1531,7 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
         static const uint8_t fake_apk[] = "PK\x03\x04ANDROID_APK_PAYLOAD";
         char apk_sha[OW_SHA256_HEX_SIZE];
         char apk_sums[256];
+        char apk_sig[512];
         char apk_json[1024];
         e2e_mock_ctx amock;
 
@@ -1359,6 +1544,8 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
                  "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,"
                  "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"}]}",
                  (unsigned long)(sizeof(fake_apk) - 1u), (unsigned long)strlen(apk_sums));
+        t_sign(&g_trusted, apk_sums, strlen(apk_sums), 0, T_TCOMMENT, apk_sig, sizeof(apk_sig));
+        t_add_sig_asset(apk_json, sizeof(apk_json), strlen(apk_sig));
 
         memset(&amock, 0, sizeof(amock));
         amock.release_json = apk_json;
@@ -1367,6 +1554,8 @@ static void test_e2e_mock_update_flows(const char *tmp_dir)
         amock.archive_len  = sizeof(fake_apk) - 1u;
         amock.asset_url    = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/apk";
         amock.sums_url     = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt";
+        amock.sig_txt      = apk_sig;
+        amock.sig_url      = T_SIG_URL;
 
         ow_updater_test_set_platform("android-arm64");
         ow_updater_test_set_transport(e2e_mock_transport, &amock);
@@ -1393,6 +1582,7 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
     t_buf tar = {0}, gz = {0};
     char sha[OW_SHA256_HEX_SIZE];
     char sums_txt[256];
+    char mac_sig[512];
     char rel_json[1024];
     e2e_mock_ctx mock;
     ow_update_release_info info;
@@ -1433,6 +1623,8 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
              "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,"
              "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"}]}",
              (unsigned long)gz.len, (unsigned long)strlen(sums_txt));
+    t_sign(&g_trusted, sums_txt, strlen(sums_txt), 0, T_TCOMMENT, mac_sig, sizeof(mac_sig));
+    t_add_sig_asset(rel_json, sizeof(rel_json), strlen(mac_sig));
 
     memset(&mock, 0, sizeof(mock));
     mock.release_json = rel_json;
@@ -1441,6 +1633,8 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
     mock.archive_len  = gz.len;
     mock.asset_url    = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/mac.tar.gz";
     mock.sums_url     = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt";
+    mock.sig_txt      = mac_sig;
+    mock.sig_url      = T_SIG_URL;
 
     /* Case 1: Unpacked release directory containing OpenOutwars.app + pre-existing sibling tools/docs */
     {
@@ -1582,6 +1776,7 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
         t_buf dtar = {0}, dgz = {0};
         char dsha[OW_SHA256_HEX_SIZE];
         char dsums[256];
+        char dsig[512];
         char djson[1024];
         char flat_dir[512], flat_bin[512], flat_old[512];
         e2e_mock_ctx dmock;
@@ -1601,6 +1796,8 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
                  "{\"name\":\"SHA256SUMS.txt\",\"size\":%lu,"
                  "\"browser_download_url\":\"https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt\"}]}",
                  (unsigned long)dgz.len, (unsigned long)strlen(dsums));
+        t_sign(&g_trusted, dsums, strlen(dsums), 0, T_TCOMMENT, dsig, sizeof(dsig));
+        t_add_sig_asset(djson, sizeof(djson), strlen(dsig));
 
         t_join(flat_dir, sizeof(flat_dir), tmp_dir, "flat_dedup");
         mk_dir_one(flat_dir);
@@ -1615,6 +1812,8 @@ static void test_macos_app_bundle_and_dedup(const char *tmp_dir)
         dmock.archive_len  = dgz.len;
         dmock.asset_url    = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/dup.tar.gz";
         dmock.sums_url     = "https://github.com/CodaLilitari/OpenOutwars/releases/download/v0.2.0/SHA256SUMS.txt";
+        dmock.sig_txt      = dsig;
+        dmock.sig_url      = T_SIG_URL;
 
         ow_updater_test_reset();
         ow_updater_test_set_platform("linux-x64");
@@ -1684,6 +1883,171 @@ static void test_config_and_net_disabled(const char *tmp_dir)
     printf("  PASS config persistence, OW_NO_UPDATE_CHECK & OW_ENABLE_NET=OFF guard\n");
 }
 
+/* ---------------------------------------------------------------------------
+ * Test 7: Release Signatures (minisign format, ow_release_sig.c)
+ * --------------------------------------------------------------------------- */
+
+static void test_release_signatures(void)
+{
+    /* Real minisign signatures over "test", from the test suite of the
+     * minisign-verify crate 0.2.5 (Frank Denis): legacy and prehashed. */
+    static const char k_mv_pub[] = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    static const char k_mv_pubfile[] =
+        "untrusted comment: minisign public key E7620F1842B4E81F\n"
+        "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n";
+    static const char k_mv_legacy[] =
+        "untrusted comment: signature from minisign secret key\n"
+        "RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\n"
+        "trusted comment: timestamp:1555779966\tfile:test\n"
+        "QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==\n";
+    static const char k_mv_prehashed[] =
+        "untrusted comment: signature from minisign secret key\n"
+        "RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n"
+        "trusted comment: timestamp:1556193335\tfile:test\n"
+        "y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==\n";
+    /* Made by tools/release_sign.py from a fixed, test-only seed;
+     * tools/tests/test_release_sign.py checks it makes this same text. */
+    static const char k_py_pub[] = "RWRPV1RFU1QwMSVDuS/xCVURR2rcg2nbbdyTNmWhGXjdoUBO4QZsqVWd";
+    static const char k_py_msg[] = "OpenOutwars release signing test vector\n";
+    static const char k_py_sig[] =
+        "untrusted comment: signature from OpenOutwars release key 313054534554574F\n"
+        "RURPV1RFU1QwMdrknrIXc32UuJQ6NnUJwF8O7ccwlSdrDbrTd5bfMQrAHplNdtGSR5SFgEchtHzKiURmfPFOWQuU56pHYtommQQ=\n"
+        "trusted comment: timestamp:1765800000\tfile:SHA256SUMS.txt\thashed\n"
+        "bvhVFHmTkWs1icMMNSVE4uguj+fIYCUSPLN5oVf71BWsvZl9VvxCKZ1TN7tKA1UU41lUK+vi5SnpYgqJ1g7sDw==\n";
+    static const char k_sums[] =
+        "0b1a6e47c1f0a7d2b6c0e7f9a1d3c5b7e9f0a2c4d6e8f0a1b3c5d7e9f1a3b5c7  "
+        "OpenOutwars-v0.2.0-linux-x64.tar.gz\n";
+    static const char *const no_keys[1] = { NULL };
+    ow_minisign_pubkey pk;
+    ow_minisign_sig sig;
+    char hex[17];
+    char err[256];
+    char good[512];
+    char buf[1100];
+    size_t i;
+    size_t o;
+
+    /* 1. Real minisign signatures. */
+    OW_ASSERT_EQ_INT(ow_minisign_parse_pubkey(k_mv_pub, strlen(k_mv_pub), &pk), OW_SIG_OK);
+    ow_minisign_key_id_hex(pk.key_id, hex);
+    OW_ASSERT_STREQ(hex, "E7620F1842B4E81F");
+    OW_ASSERT_EQ_INT(ow_minisign_parse_pubkey(k_mv_pubfile, strlen(k_mv_pubfile), &pk), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(ow_minisign_parse_sig(k_mv_prehashed, strlen(k_mv_prehashed), &sig), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(sig.prehashed, 1);
+    OW_ASSERT_STREQ(sig.trusted_comment, "timestamp:1556193335\tfile:test");
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)"test", 4u, 0), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)"Test", 4u, 0), OW_SIG_ERR_INVALID);
+    OW_ASSERT_EQ_INT(ow_minisign_parse_sig(k_mv_legacy, strlen(k_mv_legacy), &sig), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(sig.prehashed, 0);
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)"test", 4u, 1), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)"test", 4u, 0), OW_SIG_ERR_ALGORITHM);
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)"Test", 4u, 1), OW_SIG_ERR_INVALID);
+
+    /* 2. What tools/release_sign.py writes verifies here. */
+    OW_ASSERT_EQ_INT(ow_minisign_parse_pubkey(k_py_pub, strlen(k_py_pub), &pk), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(ow_minisign_parse_sig(k_py_sig, strlen(k_py_sig), &sig), OW_SIG_OK);
+    OW_ASSERT_EQ_INT(ow_minisign_verify(&pk, &sig, (const uint8_t *)k_py_msg, strlen(k_py_msg), 0),
+                     OW_SIG_OK);
+
+    /* 3. Release checks against the trusted test key. */
+    t_sign(&g_trusted, k_sums, strlen(k_sums), 0, T_TCOMMENT, good, sizeof(good));
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   good, strlen(good), err, sizeof(err)), OW_SIG_OK);
+
+    /* CRLF line ends and trailing blank lines are fine. */
+    for (i = 0u, o = 0u; good[i] != '\0' && o + 3u < sizeof(buf); i++) {
+        if (good[i] == '\n') buf[o++] = '\r';
+        buf[o++] = good[i];
+    }
+    memcpy(buf + o, "\r\n\n", 4u);
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   buf, strlen(buf), err, sizeof(err)), OW_SIG_OK);
+
+    /* One changed byte in SHA256SUMS.txt. */
+    {
+        char tampered[sizeof(k_sums)];
+        memcpy(tampered, k_sums, sizeof(k_sums));
+        tampered[5] = (tampered[5] == '7') ? '8' : '7';
+        OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)tampered, strlen(tampered),
+                                                       good, strlen(good), err, sizeof(err)),
+                         OW_SIG_ERR_INVALID);
+        OW_ASSERT(strstr(err, "does not verify") != NULL);
+    }
+
+    /* An edited trusted comment fails the global signature. */
+    {
+        char *ts;
+        memcpy(buf, good, strlen(good) + 1u);
+        ts = strstr(buf, "timestamp:1765800000");
+        OW_ASSERT(ts != NULL);
+        ts[10] = '2';
+        OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                       buf, strlen(buf), err, sizeof(err)),
+                         OW_SIG_ERR_INVALID);
+    }
+
+    /* A key the client does not trust, and the same key relabelled with the trusted key id. */
+    t_sign(&g_stranger, k_sums, strlen(k_sums), 0, T_TCOMMENT, buf, sizeof(buf));
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   buf, strlen(buf), err, sizeof(err)),
+                     OW_SIG_ERR_KEY_ID);
+    OW_ASSERT(strstr(err, "does not trust") != NULL);
+    {
+        t_signer forged = g_stranger;
+        memcpy(forged.key_id, g_trusted.key_id, sizeof(forged.key_id));
+        t_sign(&forged, k_sums, strlen(k_sums), 0, T_TCOMMENT, buf, sizeof(buf));
+        OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                       buf, strlen(buf), err, sizeof(err)),
+                         OW_SIG_ERR_INVALID);
+    }
+
+    /* Legacy signatures are refused for releases. */
+    t_sign(&g_trusted, k_sums, strlen(k_sums), 1, T_TCOMMENT, buf, sizeof(buf));
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   buf, strlen(buf), err, sizeof(err)),
+                     OW_SIG_ERR_ALGORITHM);
+
+    /* Malformed signature text. */
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   "not a signature", 15u, err, sizeof(err)),
+                     OW_SIG_ERR_FORMAT);
+    memcpy(buf, good, strlen(good));
+    memcpy(buf + strlen(good), "extra line\n", sizeof("extra line\n"));
+    OW_ASSERT_EQ_INT(ow_minisign_parse_sig(buf, strlen(buf), &sig), OW_SIG_ERR_FORMAT);
+    memcpy(buf, good, strlen(good) + 1u);
+    buf[40] = '\0';                                   /* a NUL inside the text */
+    OW_ASSERT_EQ_INT(ow_minisign_parse_sig(buf, strlen(good), &sig), OW_SIG_ERR_FORMAT);
+    {
+        /* Non-canonical base64: set the unused low bits before the '=' padding. */
+        static const char k_alpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char *line2;
+        char *pad;
+        const char *pos;
+        memcpy(buf, good, strlen(good) + 1u);
+        line2 = strchr(buf, '\n') + 1;
+        pad = strchr(line2, '=');
+        OW_ASSERT(pad != NULL && pad > line2);
+        pos = strchr(k_alpha, pad[-1]);
+        OW_ASSERT(pos != NULL && ((pos - k_alpha) & 3) == 0);
+        pad[-1] = pos[1];
+        OW_ASSERT_EQ_INT(ow_minisign_parse_sig(buf, strlen(buf), &sig), OW_SIG_ERR_FORMAT);
+    }
+    OW_ASSERT_EQ_INT(ow_minisign_parse_pubkey("RWQf6LRCGA9i53ml", 16u, &pk), OW_SIG_ERR_FORMAT);
+
+    /* No trusted key at all. */
+    ow_release_sig_test_set_keys(no_keys, 0u);
+    OW_ASSERT_EQ_INT(ow_release_verify_signed_file((const uint8_t *)k_sums, strlen(k_sums),
+                                                   good, strlen(good), err, sizeof(err)),
+                     OW_SIG_ERR_NO_KEYS);
+
+    /* Every key built into this client parses. */
+    ow_release_sig_test_set_keys(NULL, 0u);
+    OW_ASSERT_EQ_U32((uint32_t)ow_release_key_bad_count(), 0u);
+    ow_release_sig_test_set_keys(g_trusted_keys, 1u);
+
+    printf("  PASS release signatures (real minisign vectors, release_sign.py vector, tampering, keys)\n");
+}
+
 int main(void)
 {
     const char *env_tmp = getenv("OW_TEST_TEMP_DIR");
@@ -1698,6 +2062,8 @@ int main(void)
     mk_dir_one(tmp_dir);
 
     printf("[test_updater] Running OpenOutwars Client Auto-Updater security & E2E suite...\n");
+    t_signers_init();
+    test_release_signatures();
     test_semver_parse_and_compare();
     test_url_allowlist_and_redirects();
     test_json_and_asset_matching();
@@ -1709,6 +2075,7 @@ int main(void)
 #endif
     test_config_and_net_disabled(tmp_dir);
 
+    ow_release_sig_test_set_keys(NULL, 0u);
     rm_tree_test(tmp_dir, 0);
     OW_TEST_FINISH("phase4_updater");
 }

@@ -235,6 +235,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install the release-signing test dependency
+        run: python3 -m pip install cryptography
+
       - name: Run tools/tests unittest suite
         run: python3 -m unittest discover -s tools/tests -v
 

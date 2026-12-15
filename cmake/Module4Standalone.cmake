@@ -5,6 +5,7 @@ option(OW_ENABLE_STANDALONE "Build Phase 4 64-bit standalone engine and MCP serv
 set(OW_TEST_FAN_DIR "" CACHE PATH "Optional read-only path to community fan missions (e.g. owup or owup/netmisn)")
 
 if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
+    include(${CMAKE_SOURCE_DIR}/cmake/FetchMonocypher.cmake)
     if(NOT _OW_STAGE2_CONFIGS_LOADED)
         set(_OW_STAGE2_CONFIGS_LOADED TRUE)
         include(${CMAKE_SOURCE_DIR}/cmake/Stage2_Combat.cmake OPTIONAL)
@@ -95,6 +96,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
         src/standalone/ow_updater.c
+        src/standalone/ow_release_sig.c
         src/standalone/ow_game.c
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
@@ -107,7 +109,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
     target_compile_definitions(ow_standalone_core PUBLIC ${_ow_p4_defs})
     target_link_libraries(ow_standalone_core
         PUBLIC  ${_ow_p4_libs} ${OW_STAGE2_EXTRA_LIBS}
-        PRIVATE ow_warnings
+        PRIVATE ow_warnings ow_monocypher
     )
     if(UNIX AND NOT APPLE)
         target_link_libraries(ow_standalone_core PUBLIC m)
@@ -219,6 +221,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_executable(test_updater
                 tests/phase4/test_updater.c
                 src/standalone/ow_updater.c
+                src/standalone/ow_release_sig.c
             )
             target_include_directories(test_updater PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -231,6 +234,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 ow_phase3_core
                 Threads::Threads
                 ow_warnings
+                ow_monocypher
             )
             if(TARGET ow_net)
                 if(WIN32)

@@ -7,15 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.1.0)"
+        description: "Release tag to build as a draft release (e.g. v0.2.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
         type: string
-      draft:
-        description: "Create/update release as a draft"
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: write
@@ -501,12 +496,22 @@ jobs:
           sha256sum OpenOutwars-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or Update GitHub Release
+      # Every release is created as a draft. The client updater installs only
+      # releases whose SHA256SUMS.txt is signed with a key kept off GitHub, so
+      # the signer signs it on their own computer, uploads
+      # SHA256SUMS.txt.minisig to the draft and then publishes it
+      # (docs/releasing.md).
+      - name: Create or Update Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
         run: |
           TAG="${RELEASE_TAG}"
+          RELEASE_KEYS=$(grep -oE '"RW[A-Za-z0-9+/=]+"' src/standalone/ow_release_keys.h | tr -d '"' || true)
+          if [ -n "${RELEASE_KEYS}" ]; then
+            KEY_NOTE=$(printf '%s\n' ${RELEASE_KEYS} | sed 's/^/    /')
+          else
+            KEY_NOTE="    (no release key yet; see docs/releasing.md)"
+          fi
           cat > release-notes.md <<EOF
           ## OpenOutwars ${TAG}
 
@@ -519,21 +524,44 @@ jobs:
           - **Linux x64 & arm64** (\`OpenOutwars-${TAG}-linux-{x64,arm64}.tar.gz\`): \`openoutwars\`, \`openoutwars-mcp\`, modding tools, Dropzone lobby, and \`owformats\` wheel (x64)
           - **Android Universal** (\`OpenOutwars-${TAG}-android-universal.apk\`): \`arm64-v8a\` + \`armeabi-v7a\`, SDL3 + OpenGL ES 3.0, SAF folder/ISO/ZIP picker, touch HUD + gamepad support
           - **WebAssembly + WebGL 2** (\`OpenOutwars-${TAG}-wasm-webgl2.zip\`): static web bundle with in-browser folder, in-memory ISO/BIN, and pure-C ZIP pickers
-          - **Verification**: \`SHA256SUMS.txt\`
+          - **Verification**: \`SHA256SUMS.txt\`, signed in \`SHA256SUMS.txt.minisig\`
 
-          See \`docs/assets-and-platforms.md\` for retail asset targeting instructions.
+          ### Verifying a download
+
+          \`SHA256SUMS.txt.minisig\` is a [minisign](https://jedisct1.github.io/minisign/) signature made with the OpenOutwars release key, which never leaves the signer's computer. The built-in updater checks it before it trusts any checksum. To check by hand:
+
+              minisign -Vm SHA256SUMS.txt -P <release key>
+              sha256sum -c SHA256SUMS.txt --ignore-missing
+
+          Release key:
+
+          ${KEY_NOTE}
+
+          See \`docs/assets-and-platforms.md\` for retail asset targeting instructions and \`docs/releasing.md\` for how releases are signed.
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
+            if [ "$(gh release view "${TAG}" --json isDraft -q .isDraft)" != "true" ]; then
+              echo "ERROR: ${TAG} is already published. Its signed SHA256SUMS.txt must not change;"
+              echo "       tag a new version instead."
+              exit 1
+            fi
+            # Rebuilding a draft: drop any signature made for the previous files.
+            gh release delete-asset "${TAG}" SHA256SUMS.txt.minisig --yes 2>/dev/null || true
             gh release upload "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt --clobber
           else
-            DRAFT_FLAG=""
-            if [ "${IS_DRAFT}" = "true" ]; then
-              DRAFT_FLAG="--draft"
-            fi
             gh release create "${TAG}" dist/OpenOutwars-* dist/SHA256SUMS.txt \
               --title "OpenOutwars ${TAG}" \
               --notes-file release-notes.md \
               --generate-notes \
-              ${DRAFT_FLAG}
+              --draft
           fi
+          {
+            echo "## ${TAG} is a draft"
+            echo ""
+            echo "Nothing is public yet. To publish (docs/releasing.md):"
+            echo ""
+            echo "1. Download \`SHA256SUMS.txt\` from the draft release."
+            echo "2. On your own computer: \`python tools/release_sign.py sign <key file> SHA256SUMS.txt\`"
+            echo "3. Upload \`SHA256SUMS.txt.minisig\` to the draft, then publish it."
+          } >> "$GITHUB_STEP_SUMMARY"
