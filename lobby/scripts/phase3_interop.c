@@ -11,8 +11,8 @@
  *       completes real DTLS+SCTP "ow-rel" & "ow-unrel" handshake, exchanges reliable &
  *       unreliable packets both ways, and downloads both synthetic v1.9 and real read-only
  *       Mik01.mis (when OW_TEST_GAME_DIR is set) with SHA-256 verification.
- *   - Scenario B (Root OW_NET_SIGNAL Direct-Proxy Drop-In):
- *       Host registers a "direct" game pointing at its embedded signal port.
+ *   - Scenario B (Root OW_NET_SIGNAL Relay Drop-In):
+ *       Host registers a "relay" game in drop-bay-alpha and runs the relay bridge.
  *       Guest sets bare OW_NET_SIGNAL=http://127.0.0.1:<lobby> (zero path suffix),
  *       joins via root POST /offer, completes real DTLS+SCTP handshake, and exchanges packets.
  */
@@ -394,6 +394,12 @@ static int run_host_peer(const char *so_path, const char *lobby_base,
                  "\"host_callsign\":\"VesperaHost\",\"mission\":\"dropzone_synth_v19.mis\","
                  "\"mode\":\"Free For All\",\"max_players\":4,\"signaling_mode\":\"relay\","
                  "\"custom_mission\":\"dropzone_synth_v19.mis\",\"ice_servers\":[]}");
+    } else if (strcmp(mode, "relay-root") == 0) {
+        snprintf(create_body, sizeof(create_body),
+                 "{\"room_id\":\"drop-bay-alpha\",\"name\":\"Dropzone Root Relay Arena\","
+                 "\"host_callsign\":\"VesperaHost\",\"mission\":\"dropzone_synth_v19.mis\","
+                 "\"mode\":\"Free For All\",\"max_players\":4,\"signaling_mode\":\"relay\","
+                 "\"ice_servers\":[]}");
     } else {
         snprintf(create_body, sizeof(create_body),
                  "{\"room_id\":\"drop-bay-alpha\",\"name\":\"Dropzone Direct Arena\","
@@ -416,7 +422,7 @@ static int run_host_peer(const char *so_path, const char *lobby_base,
     }
     free(create_resp.data);
 
-    if (strcmp(mode, "relay") == 0) {
+    if (strcmp(mode, "relay") == 0 || strcmp(mode, "relay-root") == 0) {
         memset(&rctx, 0, sizeof(rctx));
         snprintf(rctx.lobby_base, sizeof(rctx.lobby_base), "%s", lobby_base);
         snprintf(rctx.game_id, sizeof(rctx.game_id), "%s", game_id);
@@ -559,7 +565,7 @@ static int run_guest_peer(const char *so_path, const char *lobby_base,
     } else {
         /* Pure root OW_NET_SIGNAL=<lobby_base> drop-in compatibility! */
         snprintf(signal_endpoint, sizeof(signal_endpoint), "%s", lobby_base);
-        printf("[interop/direct] Guest connecting via bare root OW_NET_SIGNAL=%s\n", signal_endpoint);
+        printf("[interop/%s] Guest connecting via bare root OW_NET_SIGNAL=%s\n", mode, signal_endpoint);
     }
 
     memset(&cfg, 0, sizeof(cfg));
@@ -677,8 +683,8 @@ int main(int argc, char **argv)
     if (argc < 5) {
         fprintf(stderr,
                 "usage:\n"
-                "  %s host  <libow_phase3.so> <lobby_base> <relay|direct> <ready_file>\n"
-                "  %s guest <libow_phase3.so> <lobby_base> <relay|direct> <custom_dir> <0|1>\n",
+                "  %s host  <libow_phase3.so> <lobby_base> <relay|relay-root> <ready_file>\n"
+                "  %s guest <libow_phase3.so> <lobby_base> <relay|relay-root> <custom_dir> <0|1>\n",
                 argv[0], argv[0]);
         return 2;
     }
