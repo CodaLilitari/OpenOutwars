@@ -1704,11 +1704,10 @@ void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
         }
     }
 
-    /* Destructible splash hook (ow_destructible_splash_loop in Wave 2 ow_ai) */
-    if (raw_dmg > 0) {
-        ow_ai_destructible_splash(sim, (float)epos[0], (float)epos[1], (float)epos[2],
-                                  safe_rad, raw_dmg);
-    }
+    /* proj_detonate (0x4ABBB4) runs destructible_splash_loop (0x426AFC) for
+     * any radius above 0, whatever the damage: armour can turn it into an
+     * "attacked" event */
+    ow_struct_splash(sim, epos, combat_d_to_i32((double)safe_rad), raw_dmg);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2961,11 +2960,9 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     pr->pos[0] = wh.pos[0];
                     pr->pos[1] = wh.pos[1];
                     pr->pos[2] = wh.pos[2];
-                    if (wh.oid >= (int32_t)OW_DESTRUCT_OID_MIN &&
-                        wh.oid <= (int32_t)OW_DESTRUCT_OID_MAX &&
-                        pr->damage > 0) {
-                        ow_sim_damage_destructible(sim, (uint16_t)wh.oid, pr->damage, 0);
-                    }
+                    /* proj_collide_step (0x4A97FB, 0x4A9832): the 0xFA5 list,
+                     * then the structure records, by the ray's id and sub id */
+                    ow_struct_projectile_hit(sim, wh.oid, wh.sid, pr->damage, pr->pos);
                     combat_detonate_projectile(sim, pr);
                     hit_something = 1;
                 }

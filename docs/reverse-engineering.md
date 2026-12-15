@@ -59,6 +59,7 @@ The same CSV can feed IDA, Binary Ninja or rizin importers later. Keep the CSV a
 | Missions | `mission_reset_state`, `mission_alloc_buffer`, `mission_read_file`, `mission_free_buffer`, `mission_load`, `mission_load_entities` (the whole `.MIS` walk, see data-files.md), `unit_orders_parse`, `mission_load_world`, `mission_run`, `player_take_hit`, `units_load`, `net_game_active`, plus the tables they fill (`g_triggers`, `g_actions`, `g_navPoints`, spawn lists) |
 | World files | `world_load_ramps` (`.RPC` ramps and `.GPC` groups), `g_world` |
 | Mission scripting | `triggers_update`, `trigger_match`, `action_run`, `voice_play`, `hud_broadcast_text` |
+| Structures | `structure_register`, `structure_hit_by_id`, `structure_damage`, `structure_destroy`, `structure_blast`, `destructible_splash_loop`, `destroy_all_structures`, `fell_list_add`, `fell_hit`, `pickups_reveal_near`, `env_walk_gate`; see [Destructible structures](#destructible-structures) |
 | Units and objects (guesses) | `unit_create`, `unit_get`, `unit_activate`, `unit_kill`, `unit_set_invulnerable`, `unit_set_unarmed`, `unit_set_wounded`, `unit_join_player`, `unit_give_item`, `object_create`, `ctf_flag_create`, `cyball_create`, `pickup_create` |
 | Runtime | `start`, `fopen`, `strcmp`, `strncpy`, `strrchr`, `sprintf`, `path_join`, and 268 import thunks |
 
@@ -115,6 +116,43 @@ How a mission's atmosphere block and the player's detail level reach the rendere
 | `0x4D4DEC` `render_set_clip_range` | the clip range, an integer kept as a float at `0x52D1D8` |
 | `0x4DF874` `render_set_lod_divisor` | the levels of detail's divisor, `0x52D21C` |
 | `0x4D9084` | blends two `0x00RRGGBB` colours by (a − b) / (c − b) |
+
+## Destructible structures
+
+The level walk registers the structures. `environment_dpc_setup` (`0x4209A0`) runs `hierarchy_walk_named` (`0x4DFCE4`) over each root of the level `.DPC` with the callback `env_walk_callback` (`0x420B00`), which calls `structure_register` (`0x42671C`, or `0x42693C` with no looping sound) for these special ids. The values are read from the call sites (`src/standalone/ow_structures.c` lists each site):
+
+| Id | Radius | Hit points | Armour | Looping sound |
+| --- | ---: | ---: | ---: | --- |
+| `0xFA0` | first child's (320 if that is neither a mesh nor a group) | 10 | 0 | none |
+| `0xFA1` | first child's (else 640) | 20 | 0 | `0x54` when the node's u16 `+4` is nonzero, else none |
+| `0xFA2` | 320 | 30 | 10 | `0x8B` |
+| `0xFA3` | 6400 | 50 | 20 | none |
+| `0xFA6` | 720 | 60 | 10 | `0x8B` |
+| `0xFAB` | 3200 | 160 | 40 | none |
+| `0xFAC` | 1600 | 30 | 6 | `0x8E` |
+| `0xFAF` | 1600 | 60 | 8 | `0x90` |
+| `0xFB0` | 640 | 30 | 6 | `0x54` |
+| `0x1004` | 640 | 25 | 8 | none |
+| `0x1008` | 240 | 10 | 0 | none |
+| `0x100B`, `0x100F` | 320 | 10 | 1 | none |
+| `0x100C` | 320 | 2 | 0 | `0x84` |
+| `0x100D` | 320 | 2 | 0 | `0x85` |
+| `0x100E` | 320 | 1 | 0 | `0x83` |
+| `0x1010` | 320 | 20 | 1 | none |
+| `0x1011` | 320 | 30 | 1 | none |
+| `0x1013` | 160 | 10 | 1 | `0x91` |
+| `0x1014`–`0x1018` | 640 | 10 | 2 | none |
+| `0x1019`–`0x101E` | 160 | 6 | 1 | none |
+| `0x1022` | 3200 | 500 | 0 | none |
+| `0x1023` | 320 | 16 | 0 | `0x98` |
+
+`0xFA5` nodes go to their own list (`fell_list_add`, `0x4269D0`), and `0xFA9` sets up the tower (`0x426C40`).
+
+A record is `0x2C` bytes, 55 of them at `0x647920` (count `0x64791C`): `+0x00` node, `+0x0C` maximum hit points (i16), `+0x0E` hit points (i16), `+0x10` armour (i16), `+0x14` radius, `+0x19` looping sound slot (i8, `-1` for none), `+0x1C` position, `+0x28` active byte. Registration writes the record index into the node's u16 `+4`, so a projectile's world ray, which reports the switch's special id (`+2`) and that u16 as its sub id, leads `structure_hit_by_id` (`0x426674`) back to the record. The `0xFA5` list writes its own index there the same way.
+
+`structure_damage` (`0x42649C`) takes armour off (a `0xFAF` record takes no damage until `0x423768` sets the world byte `+0x23F8`) and posts trigger event kind 2 with the special id and `c` = 1 (nothing got through), 2 (damaged) or 3 (destroyed, from `structure_destroy`). `structure_destroy` (`0x4260E4`) sets the switch byte `+7` to the last child, and then, except for the tower pieces `0xFA2`/`0xFA6` and for `0x1008`, `0x100E` and `0xFA3`, runs `structure_blast` (`0x425F2C`) with radius 5 × radius / 3 and damage maximum hit points + armour: every live actor within `vec3_distance` radius + `0xA0` (for kind-2 actors, their model's radius) and in sight takes it, and `destructible_splash_loop` passes it on to the other records, so one structure can bring down its neighbours. Destruction also reveals the hidden pickups within its radius (`pickups_reveal_near`, `0x46E30C`).
+
+In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch node except one `0x100B` in `oasis02.dpc`, which is on a rotate node; no level registers more than 50 records, and the 59 model `.dpc` files in `units.ff` and the other `structs/*.dpc` models carry none of these ids.
 
 ## Names from the developers' logs
 

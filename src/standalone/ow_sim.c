@@ -228,17 +228,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             /* Effect 0..18 */
             switch (p0) {
             case 0: sim->active_effects |= OW_EFF_NUKE; break;
-            case 1:
-                if (sim->has_dpc) {
-                    uint32_t si;
-                    for (si = 0u; si < sim->dpc.switch_count; si++) {
-                        sim->dpc.switches[si].destroyed = 1;
-                        if (sim->dpc.switches[si].child_count > 1u) {
-                            ow_dpc_set_switch_state(&sim->dpc, si, 1u);
-                        }
-                    }
-                }
-                break;
+            case 1: ow_struct_destroy_all(sim); break; /* destroy_all_structures 0x427FF8 */
             case 6: sim->active_effects |= OW_EFF_BOMBS; break;
             case 7:
                 sim->active_effects |= OW_EFF_LIGHTNING;
@@ -406,10 +396,17 @@ static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth)
     sim->trigger_fire_count[trig_idx]++;
     sim->total_triggers_fired++;
 
-    for (i = 0u; i < sim->mission.action_count; i++) {
-        if (sim->mission.actions[i].trigger_index == (int32_t)trig_idx) {
-            sim_run_action(sim, i, depth);
+    {
+        /* events posted from inside an action (a structure destroyed by
+         * effect 1, say) keep counting against the depth limit */
+        int32_t saved_depth = sim->trigger_depth;
+        sim->trigger_depth = depth;
+        for (i = 0u; i < sim->mission.action_count; i++) {
+            if (sim->mission.actions[i].trigger_index == (int32_t)trig_idx) {
+                sim_run_action(sim, i, depth);
+            }
         }
+        sim->trigger_depth = saved_depth;
     }
 
     /* Activate unit orders waiting on this trigger (matching 0x41427C) */
@@ -540,6 +537,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->active_effects         = 0u;
     sim->prev_actions           = 0u;
     sim->total_triggers_fired   = 0u;
+    sim->trigger_depth          = 0;
     sim->text_log_count         = 0u;
     sim->audio_queue_count      = 0u;
     sim->audio_event_count      = 0u;
@@ -576,13 +574,14 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         sim->counters[i] = sim->mission.counters[i].initial_value;
     }
 
-    /* Reset DPC switch states */
+    /* The level as loaded (the original reloads the .dpc for each mission),
+     * then the structure records: the table reset (0x4265E8, mission_start)
+     * and the level walk's registrations (environment_dpc_setup 0x4209A0). */
     if (sim->has_dpc) {
-        for (i = 0u; i < sim->dpc.switch_count; i++) {
-            ow_dpc_set_switch_state(&sim->dpc, i, sim->dpc.switches[i].initial_state);
-            sim->dpc.switches[i].destroyed = 0;
-        }
+        ow_dpc_restore_raw(&sim->dpc);
     }
+    ow_struct_reset(&sim->structures);
+    (void)ow_struct_level_setup(sim);
 
     /* Initialize player defaults (hook suit defaults; ow_combat_reset refines by suit) */
     memset(&sim->player, 0, sizeof(sim->player));
@@ -723,6 +722,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         pk->pos[2]          = mp->world_pos[2];
         pk->active          = 1;
         pk->respawn_ms      = 0;
+        pk->hidden          = (mp->visible_range < 0) ? 1 : 0;
     }
 
     ow_sim_sync_local_player_to_slot(sim);
@@ -811,26 +811,6 @@ void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage)
     } else {
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 2, 0, 0, 0);
     }
-}
-
-void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage, int destroy)
-{
-    int32_t ev = destroy ? 3 : ((damage > 0) ? 2 : 1);
-    if (sim == NULL || !sim->loaded) {
-        return;
-    }
-    if (sim->has_dpc && destroy) {
-        uint32_t si;
-        for (si = 0u; si < sim->dpc.switch_count; si++) {
-            if (sim->dpc.switches[si].special_id == special_id) {
-                sim->dpc.switches[si].destroyed = 1;
-                if (sim->dpc.switches[si].child_count > 1u) {
-                    ow_dpc_set_switch_state(&sim->dpc, si, 1u);
-                }
-            }
-        }
-    }
-    sim_broadcast_event(sim, 2u, (int32_t)special_id, 0, ev, 0, 0);
 }
 
 /* player_spawn_finalize (0x482940): the player's orders are packed into the
@@ -1483,7 +1463,7 @@ void ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
                                     int32_t ea, int32_t eb, int32_t ec, int32_t ed)
 {
     if (sim == NULL || !sim->loaded) return;
-    sim_broadcast_event(sim, kind, ea, eb, ec, ed, 0);
+    sim_broadcast_event(sim, kind, ea, eb, ec, ed, sim->trigger_depth);
 }
 
 void ow_sim_push_text_message(ow_sim *sim, const char *msg)
@@ -1653,6 +1633,18 @@ void ow_sim_compute_state_hash(const ow_sim *sim, char out_hex[OW_SHA256_HEX_SIZ
             for (i = 0u; i < sim->dpc.switch_count; i++) {
                 sha_u32(&ctx, (uint32_t)sim->dpc.switches[i].state);
                 sha_i32(&ctx, sim->dpc.switches[i].destroyed);
+            }
+        }
+        sha_i32(&ctx, sim->structures.count);
+        for (i = 0u; i < (uint32_t)sim->structures.count && i < (uint32_t)OW_STRUCT_SLOTS; i++) {
+            sha_u32(&ctx, (uint32_t)sim->structures.slots[i].active);
+            sha_i32(&ctx, sim->structures.slots[i].hp);
+        }
+        sha_i32(&ctx, sim->structures.fell_count);
+        for (i = 0u; i < (uint32_t)sim->structures.fell_count && i < (uint32_t)OW_STRUCT_FELL_CAP; i++) {
+            uint32_t off = sim->structures.fell_nodes[i];
+            if (sim->has_dpc && sim->dpc.raw_data != NULL && (size_t)off + 8u <= sim->dpc.raw_size) {
+                sha_u32(&ctx, (uint32_t)sim->dpc.raw_data[off + 7u]);
             }
         }
         if (sim->physics_mode == OW_SIM_PHYSICS_PARITY) {

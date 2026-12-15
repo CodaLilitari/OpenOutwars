@@ -39,7 +39,6 @@ extern "C" {
 #define OW_AI_ABSTRACT_COMBAT_DIST 16000  /* 0x3E80 */
 #define OW_AI_TARGET_HYSTERESIS    20
 #define OW_AI_ORDER3_BONUS         200
-#define OW_AI_MAX_DESTRUCTIBLES    64u
 
 /* DPC special volume IDs (mission.c:18250-19049) */
 enum {
@@ -63,9 +62,6 @@ enum {
     OW_SW_DOOR_C         = 0x1B69u,
     OW_SW_DOOR_D         = 0x1B6Bu
 };
-
-#define OW_DESTRUCT_OID_MIN 0x0FA0u
-#define OW_DESTRUCT_OID_MAX 0x1193u
 
 /* ---------------------------------------------------------------------------
  * Orders, Formations & Unit Class Flags
@@ -145,16 +141,6 @@ typedef struct ow_unit_class_spec {
     uint32_t    flags;            /* OW_UCLASS_* */
 } ow_unit_class_spec;
 
-typedef struct ow_destructible_state {
-    uint16_t special_id;
-    uint16_t instance;
-    int32_t  hp;
-    int32_t  max_hp;
-    int32_t  pos[3];
-    int32_t  radius;
-    int32_t  destroyed;
-} ow_destructible_state;
-
 /* ---------------------------------------------------------------------------
  * Public API
  * --------------------------------------------------------------------------- */
@@ -164,7 +150,7 @@ ow_ray_hit ow_raycast_world(const ow_dpc_scene *dpc, const ow_ramps_world *ramps
                             float ox, float oy, float oz,
                             float dx, float dy, float dz, float max_dist);
 
-/* Raycast against world + live units + players + destructibles. */
+/* Raycast against world + live units + players. */
 ow_ray_hit ow_raycast_sim(const ow_sim *sim,
                           float ox, float oy, float oz,
                           float dx, float dy, float dz, float max_dist,
@@ -185,15 +171,10 @@ int  ow_ai_init(ow_sim *sim);
 void ow_ai_shutdown(ow_sim *sim);
 void ow_ai_reset(ow_sim *sim);
 
-/* Advance LOD-9 squad AI, 13 orders, 8 formations, turrets, LOS, volume hazards,
- * and destructibles.
+/* Advance LOD-9 squad AI, 13 orders, 8 formations, turrets, LOS and volume
+ * hazards.
  * Returns 1 if Stage 2 AI stepped the simulation, 0 if running in stub mode. */
 int  ow_ai_step(ow_sim *sim, uint32_t dt_ms);
-
-/* Apply splash damage to destructible DPC switches/structures within radius
- * (`ow_destructible_splash_loop`, OIDs 0xFA0..0x1193). */
-void ow_ai_destructible_splash(ow_sim *sim, float x, float y, float z,
-                               float radius, int32_t raw_dmg);
 
 /* Apply DPC special volume hazards & updrafts/currents to a player slot.
  * Returns active volume special_id (or 0 if none). */

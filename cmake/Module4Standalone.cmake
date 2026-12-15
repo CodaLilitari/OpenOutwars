@@ -93,6 +93,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_units_core.c
         src/standalone/ow_mission_core.c
         src/standalone/ow_dpc_walk.c
+        src/standalone/ow_structures.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -216,6 +217,29 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
             target_link_libraries(test_trace_replay PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_trace_replay COMMAND test_trace_replay)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_structures.c")
+            add_executable(test_structures
+                tests/phase4/test_structures.c
+            )
+            target_link_libraries(test_structures PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_structures COMMAND test_structures)
+            set(_ow_p4_struct_env
+                "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4"
+            )
+            if(NOT WIN32)
+                list(APPEND _ow_p4_struct_env
+                    "SDL_VIDEODRIVER=offscreen"
+                    "SDL_AUDIODRIVER=dummy"
+                )
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_struct_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_structures PROPERTIES
+                ENVIRONMENT "${_ow_p4_struct_env}"
+            )
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")

@@ -5,7 +5,8 @@
  *   1. DPC shift-aware heightfields (2D Amanatides-Woo DDA + exact plane math)
  *   2. .GPC/.RPC terrain ramp quads and triangles
  *   3. DPC static triangle meshes (untextured + textured batches)
- *   4. Live simulation units, players, and active destructibles (ow_raycast_sim)
+ *   4. Live simulation units and players (ow_raycast_sim); structures are
+ *      level geometry, hit through the hierarchy like the rest
  */
 
 #include "standalone/ow_ai.h"
@@ -16,10 +17,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Internal hook provided by ow_ai.c (compiled in the same Stage 2 module). */
-extern uint32_t ow_ai_internal_get_destructibles(const ow_sim *sim,
-                                                 const ow_destructible_state **out_arr);
 
 /* ---------------------------------------------------------------------------
  * Little-Endian & Vector Math Helpers
@@ -1030,34 +1027,7 @@ ow_ray_hit ow_raycast_sim(const ow_sim *sim,
         best.dist = max_dist;
     }
 
-    /* 2. Active destructibles (OIDs 0xFA0..0x1193) */
-    {
-        const ow_destructible_state *destrs = NULL;
-        uint32_t dcnt = ow_ai_internal_get_destructibles(sim, &destrs);
-        for (i = 0u; i < dcnt; i++) {
-            float center[3], rad, hit_t, hit_n[3];
-            if (destrs[i].destroyed || destrs[i].hp <= 0) continue;
-            center[0] = (float)destrs[i].pos[0];
-            center[1] = (float)destrs[i].pos[1];
-            center[2] = (float)destrs[i].pos[2];
-            rad = (destrs[i].radius > 0) ? (float)destrs[i].radius : 256.0f;
-            if (rc_ray_sphere(o, d, best.dist, center, rad, &hit_t, hit_n)) {
-                best.hit          = 1;
-                best.kind         = OW_RAY_HIT_DESTRUCTIBLE;
-                best.dist         = hit_t;
-                best.pos[0]       = o[0] + d[0] * hit_t;
-                best.pos[1]       = o[1] + d[1] * hit_t;
-                best.pos[2]       = o[2] + d[2] * hit_t;
-                best.normal[0]    = hit_n[0];
-                best.normal[1]    = hit_n[1];
-                best.normal[2]    = hit_n[2];
-                best.entity_index = (int32_t)i;
-                best.special_id   = destrs[i].special_id;
-            }
-        }
-    }
-
-    /* 3. Live non-player units */
+    /* 2. Live non-player units */
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         const ow_sim_unit *u = &sim->units[i];
         ow_unit_class_spec spec;
@@ -1088,7 +1058,7 @@ ow_ray_hit ow_raycast_sim(const ow_sim *sim,
         }
     }
 
-    /* 4. Live players (slots 0..OW_SIM_MAX_PLAYERS-1) */
+    /* 3. Live players (slots 0..OW_SIM_MAX_PLAYERS-1) */
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         float center[3], hit_t, hit_n[3];
         int alive = 0;

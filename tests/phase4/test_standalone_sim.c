@@ -619,13 +619,18 @@ static void test_real_gog_rag01_anub03_and_fan_missions(void)
         OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Rag01", NULL, 7u), 0);
         OW_ASSERT_EQ_SIZE(ow_game_sim_const(game)->mission.trailing_bytes, 0u);
         for (f = 0; f < 30; f++) (void)ow_game_step(game, 33u);
-        ow_sim_damage_destructible(ow_game_sim(game), 4003u, 1000, 1);
+        /* the level walk registered the tunnel's record; 1000 - armour 20
+         * is past its 50 hit points */
+        OW_ASSERT(ow_struct_find(ow_game_sim_const(game), 0x0FA3u, 0) >= 0);
+        ow_struct_damage(ow_game_sim(game), ow_struct_find(ow_game_sim_const(game), 0x0FA3u, 0), 1000);
         OW_ASSERT_EQ_INT(ow_game_sim_const(game)->mission_result, OW_MISSION_VICTORY);
         ow_sim_compute_state_hash(ow_game_sim_const(game), h1);
 
         ow_sim_reset(ow_game_sim(game), 7u);
+        OW_ASSERT_EQ_INT(ow_game_sim_const(game)->mission_result, OW_MISSION_RUNNING);
+        OW_ASSERT_EQ_INT(ow_game_sim_const(game)->structures.count, 1);
         for (f = 0; f < 30; f++) (void)ow_game_step(game, 33u);
-        ow_sim_damage_destructible(ow_game_sim(game), 4003u, 1000, 1);
+        ow_struct_damage(ow_game_sim(game), ow_struct_find(ow_game_sim_const(game), 0x0FA3u, 0), 1000);
         ow_sim_compute_state_hash(ow_game_sim_const(game), h2);
         OW_ASSERT_STREQ(h1, h2);
         printf("  Rag01 victory hash=%s\n", h1);
@@ -641,7 +646,8 @@ static void test_real_gog_rag01_anub03_and_fan_missions(void)
         for (f = 0; f < 10; f++) (void)ow_game_step(game, 33u);
         ow_sim_damage_unit(ow_game_sim(game), 4u, 9999);
         OW_ASSERT_EQ_INT(ow_game_sim_const(game)->counters[0], c0_before - 1);
-        ow_sim_damage_destructible(ow_game_sim(game), 4011u, 1000, 1);
+        OW_ASSERT(ow_struct_find(ow_game_sim_const(game), 0x0FABu, 0) >= 0);
+        ow_struct_damage(ow_game_sim(game), ow_struct_find(ow_game_sim_const(game), 0x0FABu, 0), 1000);
         OW_ASSERT_EQ_INT(ow_game_sim_const(game)->mission_result, OW_MISSION_VICTORY);
         printf("  Anub03 counter0 %d->%d & victory OK\n", (int)c0_before, (int)ow_game_sim_const(game)->counters[0]);
     }

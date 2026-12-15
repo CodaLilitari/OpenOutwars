@@ -930,6 +930,7 @@ void ow_dpc_free(ow_dpc_scene *scene)
         return;
     }
     free(scene->raw_data);
+    free(scene->raw_pristine);
     for (i = 0u; i < scene->heightfield_count; i++) {
         free(scene->heightfields[i].cells);
     }
@@ -964,6 +965,36 @@ void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t s
     if (scene->raw_data != NULL && (size_t)sw->node_offset + 8u <= scene->raw_size &&
         scene->raw_data[sw->node_offset] == 9u) {
         scene->raw_data[sw->node_offset + 7u] = state;
+    }
+}
+
+void ow_dpc_set_node_switch_state(ow_dpc_scene *scene, uint32_t node_off, uint8_t state)
+{
+    uint32_t i;
+    if (scene == NULL || scene->raw_data == NULL || (size_t)node_off + 8u > scene->raw_size) {
+        return;
+    }
+    scene->raw_data[node_off + 7u] = state;
+    for (i = 0u; i < scene->switch_count; i++) {
+        if (scene->switches[i].node_offset == node_off) {
+            scene->switches[i].state = state;
+            break;
+        }
+    }
+}
+
+void ow_dpc_restore_raw(ow_dpc_scene *scene)
+{
+    uint32_t i;
+    if (scene == NULL) {
+        return;
+    }
+    if (scene->raw_data != NULL && scene->raw_pristine != NULL) {
+        memcpy(scene->raw_data, scene->raw_pristine, scene->raw_size);
+    }
+    for (i = 0u; i < scene->switch_count; i++) {
+        ow_dpc_set_switch_state(scene, i, scene->switches[i].initial_state);
+        scene->switches[i].destroyed = 0;
     }
 }
 
@@ -2296,6 +2327,13 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
         return -1;
     }
     memcpy(out->raw_data, data, size);
+    out->raw_pristine = (uint8_t *)malloc(size);
+    if (out->raw_pristine == NULL) {
+        free(out->raw_data);
+        out->raw_data = NULL;
+        return -1;
+    }
+    memcpy(out->raw_pristine, data, size);
     out->raw_size = size;
     out->raw_base = base;
     dpc_find_collision_roots(data, size, base, roots_off, root_cnt, out);

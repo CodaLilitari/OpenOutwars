@@ -319,12 +319,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     return 0; /* Stub: fall back to legacy Phase 4 AI step */
 }
 
-void ow_ai_destructible_splash(ow_sim *sim, float x, float y, float z,
-                               float radius, int32_t raw_dmg)
-{
-    (void)sim; (void)x; (void)y; (void)z; (void)radius; (void)raw_dmg;
-}
-
 int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
 {
     (void)sim; (void)player_slot; (void)dt_ms;

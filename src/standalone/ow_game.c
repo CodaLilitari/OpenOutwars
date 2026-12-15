@@ -773,7 +773,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
                 const ow_sim_pickup *pk = &g->sim.pickups[i];
                 float c[3];
                 static const uint8_t pk_col[4] = { 48u, 255u, 112u, 255u };
-                if (!pk->active) continue;
+                if (!pk->active || pk->hidden) continue;
                 c[0] = (float)pk->pos[0];
                 c[1] = (float)pk->pos[1];
                 c[2] = (float)pk->pos[2] + 32.0f;

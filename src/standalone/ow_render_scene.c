@@ -1492,7 +1492,9 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         float bob = sinf(scene->time_s * 3.5f + (float)i) * 10.0f;
         float spin = scene->time_s * 2.0f + (float)i * 0.7f;
 
-        if (!pk->active) continue;
+        /* the original's pickup pass skips records without the live byte or
+         * with the hidden byte (+0x90, +0x91) */
+        if (!pk->active || pk->hidden) continue;
         c[0] = (float)pk->pos[0];
         c[1] = (float)pk->pos[1];
         c[2] = (float)pk->pos[2] + 28.0f + bob;
