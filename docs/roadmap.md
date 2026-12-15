@@ -122,13 +122,13 @@ Set on 15 December 2026. The standalone runs the units as the original does: eve
 
 The milestones, in order, each with its own check:
 
-1. **Actors at load.** Every squad gets its members when the mission loads, as `unit_create` (`0x412CC0`) makes them. That includes the squad's `rand()` draw, spawn positions, the class factory, each class's setup draws, and the weapons. *Check:* the recorder also writes the generator state as the load begins (one more recording round). From that state, the standalone's state after its own load must equal each trace's state at tick 0.
+1. **Actors at load.** Every squad gets its members when the mission loads, as `unit_create` (`0x412CC0`) makes them. That includes the squad's `rand()` draw, spawn positions, the class factory, each class's setup draws, and the weapons. *Check:* the recorder now writes the generator state on either side of the load (`rng_at_load` and `rng_after_load` in the header, [traces.md](traces.md), section 3); one more recording round will provide them. Started from `rng_at_load`, the standalone's own load must end on `rng_after_load`.
 2. **Squads that stand still.** A materialized Hydran squad's position is its lead member's, and the members tick as in the original: sub-objects, brain, body, then `actor_tick` with the ground following already ported (`src/standalone/ow_hydran.c`). *Check:* every Hydran squad that stands still in the traces matches in position until it first moves.
 3. **The laborer's rules.** These are the orders the recorded laborer squads carry: Hold, Patrol & Defend, Fire On, Attack, Search & Destroy, Patrol & Evade and Freeze, plus the targeting rules and "avoid the cliff edge". *Check:* the laborer squads in `Jug01`, `oasis6`, `Anub01`, `Mik01` and `rag02` match in position until their first shot.
 4. **Combat and unit events.** The act slot (aiming and firing through the ported projectile code), damage (slot `+0x08`) and death (slot `+0x30`), and the "unit is threatened" and "unit receives damage" trigger events. *Check:* `hp` and `trig` are `-1` in `Jug01`, `Mik01` and `rag02`.
 5. **The other classes.** The remaining Hydran ground classes, the flyers (Mik01's squads that leave by nav point 8) and the marine squadmates (the early push in `rag02`). *Check:* `unit` is `-1` in all eight recordings.
 
-Alongside milestone 1, the recorder should also write the mission clock on each tick. A replay cannot rebuild that clock from frame times, which is why `ANUB05`'s first timer trigger comes a tick late ([traces.md](traces.md), section 2).
+Alongside milestone 1, the recorder now also writes the mission clock on each tick (`c=`), and a replay ends each tick on it. A replay cannot rebuild that clock from frame times, which is why `ANUB05`'s first timer trigger comes a tick late in the current recordings ([traces.md](traces.md), section 2).
 
 ## Next steps
 

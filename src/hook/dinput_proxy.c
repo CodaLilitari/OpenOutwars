@@ -5631,11 +5631,27 @@ int32_t __watcall ow_entities_win32(void)
 {
     ow_mission_load_globals hg;
     ow_entities_globals g;
-    game_mission_globals(&hg);
-    game_entities_globals(&g);
-    return ow_mission_load_entities(
-        *(const uint8_t **)va(ow_exe_base, OW_MISSION_FILE_VA),
-        &hg, &g, &ow_game_entities_ops);
+    int32_t ret;
+    /* The trace notes the rand() state on both sides of the load, so
+     * that a port of the load can be checked draw for draw. */
+    if (ow_trace_enabled())
+        ow_trace_note_load_rng(0);
+    if (ow_trace_original_sim()) {
+        /* observer mode: the original load runs untouched (it takes no
+         * register arguments; EAX is its return value) */
+        ow_cb_args a;
+        memset(&a, 0, sizeof a);
+        ret = ow_regs9_neutral(ow_trace_orig_load_entities(), &a);
+    } else {
+        game_mission_globals(&hg);
+        game_entities_globals(&g);
+        ret = ow_mission_load_entities(
+            *(const uint8_t **)va(ow_exe_base, OW_MISSION_FILE_VA),
+            &hg, &g, &ow_game_entities_ops);
+    }
+    if (ow_trace_enabled())
+        ow_trace_note_load_rng(1);
+    return ret;
 }
 
 int32_t __watcall ow_orders_win32(int32_t unit_index, const uint8_t *data);
@@ -15610,6 +15626,7 @@ static void install_hooks(ow_handle base)
     ow_trace_set_rng_reader(ow_trace_read_rng);
     if (ow_trace_original_sim()) {
         ow_trace_observer_targets t;
+        memset(&t, 0, sizeof t);
         t.loading_screen   = (const void *)ow_hook_mission_loading_screen;
         t.mission_run      = (const void *)ow_hook_mission_run;
         t.mission_sim_tick = (const void *)ow_hook_mission_sim_tick;
@@ -15618,6 +15635,7 @@ static void install_hooks(ow_handle base)
         t.message_pump     = (const void *)ow_hook_message_pump;
         t.display_set_mode = (const void *)ow_hook_display_set_mode;
         t.settings_save    = (const void *)ow_hook_settings_save;
+        t.load_entities    = (const void *)ow_hook_entities;
         (void)ow_trace_install_observers((uint8_t *)base, &t,
                                          make_trampoline_n, apply_jmp_n, ow_log);
         return;

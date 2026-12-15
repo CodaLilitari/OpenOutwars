@@ -540,6 +540,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->audio_event_count      = 0u;
     sim->fx_event_count         = 0u;
     ow_mission_timer_reset(&sim->mission_timer);
+    sim->has_clock_target       = 0;
+    sim->clock_target_us        = 0;
     sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
                                              sim->mission.game_type >= 0 &&
                                              sim->mission.game_type <= 5)
@@ -982,15 +984,16 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
 }
 
 /* 0x4843FC: World clock, countdown, player spatial, and random triggers */
-static void sim_eval_world_triggers(ow_sim *sim, uint64_t advance_us)
+static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
+                                    int clamp_load_spike)
 {
     int32_t t_mins = 0, t_secs = 0;
     int sec_tick;
     uint32_t i;
 
     /* 1-second mission timer (exact retail 0x4843FC: first pulse at 1.0s, never tick 0) */
-    sec_tick = ow_mission_timer_advance(&sim->mission_timer, advance_us,
-                                        sim->clock_exact, &t_mins, &t_secs);
+    sec_tick = ow_mission_timer_advance(&sim->mission_timer, clock_us,
+                                        clamp_load_spike, &t_mins, &t_secs);
     if (sec_tick) {
         sim_broadcast_event(sim, 5u, t_mins, t_secs, 0, 0, 0);
     }
@@ -1026,6 +1029,18 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     float dt_s;
     uint32_t acts;
     uint32_t i;
+    /* The mission clock (0x4843FC) samples its own timer, not the frame
+     * clock, so a recorded total takes precedence over the frame step. */
+    uint64_t clock_us = advance_us;
+    int clamp_load_spike = sim->clock_exact;
+
+    if (sim->has_clock_target) {
+        int64_t have = (int64_t)sim->mission_timer.accum_us;
+        clock_us = (sim->clock_target_us > have)
+                       ? (uint64_t)(sim->clock_target_us - have) : 0u;
+        clamp_load_spike = 0;
+        sim->has_clock_target = 0;
+    }
 
     sim->last_dt_ms = dt_ms;
     dt_s = (float)dt_ms * 0.001f;
@@ -1034,7 +1049,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim->tick++;
     sim->sim_time_us += advance_us;
     if (sim->countdown_active) {
-        sim->countdown_remaining_us -= (int64_t)advance_us;
+        sim->countdown_remaining_us -= (int64_t)clock_us;
         if (sim->countdown_remaining_us < 0) {
             sim->countdown_remaining_us = 0;
         }
@@ -1170,7 +1185,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
 
     /* Phase D: World & Trigger tick (0x4843FC) BEFORE Units/AI (0x411E78) */
-    sim_eval_world_triggers(sim, advance_us);
+    sim_eval_world_triggers(sim, clock_us, clamp_load_spike);
 
     /* Phase E: Step AI units (0x411E78 via ow_ai_step, with legacy fallback) */
     ai_handled = ow_ai_step(sim, dt_ms);

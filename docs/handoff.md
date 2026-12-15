@@ -107,7 +107,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     the standalone uses the same generator, resynced per tick in replays
     ([traces.md](traces.md), section 3). Vespera recorded the eight traces
     again with it on 15 December
-    ([handoff to Vespera](handoff-vespera-2026-12-15.md)).
+    ([handoff to Vespera](handoff-vespera-2026-12-15.md)). The recorder now
+    also writes the state on either side of the mission load and the mission
+    clock after each tick; no recording has those yet.
   - In the 15 December recordings, `Mik01_route`'s player matches on all
     1,879 ticks and wins on the original's tick; health differs from tick
     1621 (enemy fire).
@@ -115,7 +117,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     it moved there from `oasis6_idle` between the two recordings.
     `Jug01_idle` and `rag02_idle`: health differs from ticks 168 and 41.
   - `ANUB05_idle`: one timer trigger a tick late. The replay cannot rebuild
-    the original's mission clock from the frame times
+    the original's mission clock from the frame times; it will use the
+    recorded clock once a recording carries it
     ([traces.md](traces.md), section 2).
   - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
     `0xFAF` (`0x423768`) are not ported, and a blast damages units by the

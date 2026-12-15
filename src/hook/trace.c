@@ -57,6 +57,8 @@ extern tr_bool TR_STD CloseHandle(tr_handle file);
 #define TR_VA_MESSAGE_PUMP     0x004D98D4u
 #define TR_VA_DISPLAY_SET_MODE 0x004EED54u
 #define TR_VA_SETTINGS_SAVE    0x0046D6B8u
+#define TR_VA_LOAD_ENTITIES    0x00483258u
+#define TR_VA_OBJECTIVE        0x00A0319Cu /* +4: mission clock, microseconds */
 
 #define TR_SCRIPT_FILE_MAX     (256u * 1024u)
 #define TR_LINE_BUF_CAP        8192u
@@ -74,6 +76,7 @@ static uint32_t g_seed_meta = 0u;
 static ow_trace_rng_fn g_rng_reader = NULL;
 static uint32_t g_tick_rng = 0u;
 static int32_t g_have_tick_rng = 0;
+static ow_trace_load_rng g_load_rng;
 static char     g_out_path[OW_TRACE_PATH_CAP];
 static char     g_mission_override[OW_TRACE_MISSION_CAP];
 static char     g_script_path[OW_TRACE_PATH_CAP];
@@ -87,6 +90,7 @@ static void *g_orig_trigger_fire = NULL;
 static void *g_orig_trigger_match = NULL;
 static void *g_orig_message_pump = NULL;
 static void *g_orig_display_set_mode = NULL;
+static void *g_orig_load_entities = NULL;
 
 /* Per-mission trace state. */
 static int      g_in_mission = 0;
@@ -540,7 +544,8 @@ void ow_trace_sort_unique_i32(int32_t *vals, uint32_t *count)
 
 size_t ow_trace_format_header(char *buf, size_t cap, const char *mission,
                               int original_sim, uint32_t tick_rate,
-                              uint32_t seed, int driver_id)
+                              uint32_t seed, int driver_id,
+                              const ow_trace_load_rng *load_rng)
 {
     tr_buf b;
     char stem[OW_TRACE_MISSION_CAP];
@@ -560,6 +565,14 @@ size_t ow_trace_format_header(char *buf, size_t cap, const char *mission,
     tb_u32(&b, seed);
     tb_puts(&b, " driver=");
     tb_i32(&b, driver_id);
+    if (load_rng != NULL && load_rng->have_at_load) {
+        tb_puts(&b, " rng_at_load=");
+        tb_hex(&b, load_rng->at_load);
+    }
+    if (load_rng != NULL && load_rng->have_after_load) {
+        tb_puts(&b, " rng_after_load=");
+        tb_hex(&b, load_rng->after_load);
+    }
     tb_putc(&b, '\n');
     tb_finish(&b);
     return b.pos;
@@ -625,9 +638,16 @@ size_t ow_trace_format_tick(char *buf, size_t cap,
         }
     }
 
-    if (snap->has_rng) {
-        tb_puts(&b, " | r=");
-        tb_hex(&b, snap->rng_state);
+    if (snap->has_rng || snap->has_clock) {
+        tb_puts(&b, " |");
+        if (snap->has_rng) {
+            tb_puts(&b, " r=");
+            tb_hex(&b, snap->rng_state);
+        }
+        if (snap->has_clock) {
+            tb_puts(&b, " c=");
+            tb_i32(&b, snap->clock_us);
+        }
     }
 
     tb_putc(&b, '\n');
@@ -686,6 +706,8 @@ void ow_trace_reset_for_test(void)
     g_kf_held_actions = 0u;
     g_end_forced = 0;
     memset(&g_route, 0, sizeof g_route);
+    memset(&g_load_rng, 0, sizeof g_load_rng);
+    g_rng_reader = NULL;
 }
 
 /* -------------------------------------------------------------------------
@@ -816,6 +838,7 @@ void *ow_trace_orig_trigger_fire(void)     { return g_orig_trigger_fire; }
 void *ow_trace_orig_trigger_match(void)    { return g_orig_trigger_match; }
 void *ow_trace_orig_message_pump(void)     { return g_orig_message_pump; }
 void *ow_trace_orig_display_set_mode(void) { return g_orig_display_set_mode; }
+void *ow_trace_orig_load_entities(void)    { return g_orig_load_entities; }
 
 int ow_trace_install_observers(uint8_t *exe_base,
                                const ow_trace_observer_targets *targets,
@@ -828,7 +851,7 @@ int ow_trace_install_observers(uint8_t *exe_base,
         uint8_t  bytes[8];
         int      stolen;
         int      need_tramp;
-    } sites[8] = {
+    } sites[9] = {
         { TR_VA_LOADING_SCREEN,   {0x53, 0x51, 0x56, 0x57, 0x55},                   5, 1 },
         { TR_VA_MISSION_RUN,      {0x53, 0x51, 0x52, 0x56, 0x57, 0x55},             6, 1 },
         { TR_VA_MISSION_SIM_TICK, {0x53, 0x51, 0x52, 0x56, 0x57},                   5, 1 },
@@ -836,10 +859,11 @@ int ow_trace_install_observers(uint8_t *exe_base,
         { TR_VA_TRIGGER_MATCH,    {0x53, 0x51, 0x56, 0x57, 0x55},                   5, 1 },
         { TR_VA_MESSAGE_PUMP,     {0x53, 0x51, 0x52, 0x56, 0x57},                   5, 1 },
         { TR_VA_DISPLAY_SET_MODE, {0x56, 0x57, 0x55, 0x83, 0xEC, 0x24, 0x89, 0xC6}, 8, 1 },
-        { TR_VA_SETTINGS_SAVE,    {0x53, 0x51, 0x52, 0x56, 0x83, 0xEC, 0x04},       7, 0 }
+        { TR_VA_SETTINGS_SAVE,    {0x53, 0x51, 0x52, 0x56, 0x83, 0xEC, 0x04},       7, 0 },
+        { TR_VA_LOAD_ENTITIES,    {0x53, 0x51, 0x52, 0x56, 0x57},                   5, 1 }
     };
-    const void *hooks[8];
-    void **tramps[8];
+    const void *hooks[9];
+    void **tramps[9];
     int i, installed = 0;
 
     if (exe_base == NULL || targets == NULL || make_tramp == NULL ||
@@ -855,6 +879,7 @@ int ow_trace_install_observers(uint8_t *exe_base,
     hooks[5] = targets->message_pump;
     hooks[6] = targets->display_set_mode;
     hooks[7] = targets->settings_save;
+    hooks[8] = targets->load_entities;
 
     tramps[0] = &g_orig_loading_screen;
     tramps[1] = &g_orig_mission_run;
@@ -864,8 +889,9 @@ int ow_trace_install_observers(uint8_t *exe_base,
     tramps[5] = &g_orig_message_pump;
     tramps[6] = &g_orig_display_set_mode;
     tramps[7] = NULL;
+    tramps[8] = &g_orig_load_entities;
 
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 9; i++) {
         uint8_t *s = tr_ptr(exe_base, sites[i].addr);
         if (hooks[i] == NULL)
             continue;
@@ -1092,8 +1118,11 @@ void ow_trace_on_mission_begin(uint8_t *exe_base)
 #endif
 
     len = ow_trace_format_header(g_line_buf, sizeof g_line_buf, mname,
-                                 g_original_sim, 60u, g_seed_meta, g_driver_id);
+                                 g_original_sim, 60u, g_seed_meta, g_driver_id,
+                                 &g_load_rng);
     tr_write_bytes(g_line_buf, len);
+    /* the states belong to this mission's load; a later mission notes its own */
+    memset(&g_load_rng, 0, sizeof g_load_rng);
 }
 
 void ow_trace_on_mission_end(uint8_t *exe_base, int32_t mission_ret)
@@ -1170,6 +1199,28 @@ void ow_trace_note_trigger_ptr(uint8_t *exe_base, const uint8_t *trig_ptr)
 void ow_trace_set_rng_reader(ow_trace_rng_fn fn)
 {
     g_rng_reader = fn;
+}
+
+void ow_trace_load_rng_note(ow_trace_load_rng *st, int at_end, uint32_t state)
+{
+    if (st == NULL)
+        return;
+    if (!at_end) {
+        /* a new load: forget the states of any earlier one */
+        memset(st, 0, sizeof *st);
+        st->at_load = state;
+        st->have_at_load = 1;
+    } else {
+        st->after_load = state;
+        st->have_after_load = 1;
+    }
+}
+
+void ow_trace_note_load_rng(int at_end)
+{
+    if (!g_enabled || g_rng_reader == NULL)
+        return;
+    ow_trace_load_rng_note(&g_load_rng, at_end, g_rng_reader());
 }
 
 void ow_trace_pre_sim_tick(uint8_t *exe_base)
@@ -1347,6 +1398,8 @@ void ow_trace_post_sim_tick(uint8_t *exe_base)
     ow_trace_sort_units(snap.units, snap.unit_count);
     snap.has_rng = g_have_tick_rng;
     snap.rng_state = g_tick_rng;
+    snap.has_clock = 1;
+    snap.clock_us = tr_rd32(tr_ptr(exe_base, TR_VA_OBJECTIVE), 4u);
 
     len = ow_trace_format_tick(g_line_buf, sizeof g_line_buf, &snap);
     tr_write_bytes(g_line_buf, len);

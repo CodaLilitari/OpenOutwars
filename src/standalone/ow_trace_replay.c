@@ -144,6 +144,14 @@ static int parse_header_line(const char *line, ow_trace_file *out)
         } else if (strcmp(key, "driver") == 0) {
             const char *vp = val;
             if (parse_i32_tok(&vp, &out->driver_id) != 0) return -1;
+        } else if (strcmp(key, "rng_at_load") == 0) {
+            const char *vp = val;
+            if (parse_u32_tok(&vp, &out->rng_at_load) != 0) return -1;
+            out->has_rng_at_load = 1;
+        } else if (strcmp(key, "rng_after_load") == 0) {
+            const char *vp = val;
+            if (parse_u32_tok(&vp, &out->rng_after_load) != 0) return -1;
+            out->has_rng_after_load = 1;
         }
     }
     return (out->mission[0] != '\0') ? 0 : -1;
@@ -281,15 +289,24 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
         }
     }
 
-    /* Optional fourth section: the game's rand() state as the tick began */
+    /* Optional fourth section: the game's rand() state as the tick began
+     * (r=) and the mission clock after it (c=), in that order, either or both */
     p = skip_ws(p);
     if (*p == '|') {
         p = skip_ws(p + 1);
-        if (p[0] != 'r' || p[1] != '=') return -1;
-        p += 2;
-        if (parse_u32_tok(&p, &fr->rng_state) != 0) return -1;
-        fr->has_rng = 1;
-        p = skip_ws(p);
+        if (p[0] == 'r' && p[1] == '=') {
+            p += 2;
+            if (parse_u32_tok(&p, &fr->rng_state) != 0) return -1;
+            fr->has_rng = 1;
+            p = skip_ws(p);
+        }
+        if (p[0] == 'c' && p[1] == '=') {
+            p += 2;
+            if (parse_i32_tok(&p, &fr->clock_us) != 0) return -1;
+            fr->has_clock = 1;
+            p = skip_ws(p);
+        }
+        if (!fr->has_rng && !fr->has_clock) return -1;
     }
     return (*p == '\0') ? 0 : -1;
 }
@@ -588,8 +605,14 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
                (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
                (unsigned)u->state_flags);
     }
-    if (fr->has_rng) {
-        TR_PUT(" | r=0x%x", (unsigned)fr->rng_state);
+    if (fr->has_rng || fr->has_clock) {
+        TR_PUT(" |");
+        if (fr->has_rng) {
+            TR_PUT(" r=0x%x", (unsigned)fr->rng_state);
+        }
+        if (fr->has_clock) {
+            TR_PUT(" c=%d", (int)fr->clock_us);
+        }
     }
     TR_PUT("\n");
 #undef TR_PUT
@@ -933,12 +956,18 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         ow_sim_set_input(sim, &in);
 
         /* A trace that records the game's rand() state puts the tick on the
-         * same stream, so draws the standalone does not make (particles,
-         * sounds) cannot shift the ones it does. */
+         * same stream, so draws the standalone does not yet make cannot
+         * shift the ones it does. */
         if (orig->has_rng) {
             sim->rng_state = orig->rng_state;
         }
         tick_rng = sim->rng_state;
+        /* A recorded mission clock ends the tick on the original's total,
+         * so time triggers and the countdown see the same seconds. */
+        if (orig->has_clock) {
+            sim->has_clock_target = 1;
+            sim->clock_target_us  = (int64_t)orig->clock_us;
+        }
 
         ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
@@ -947,6 +976,9 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                                    prev_trigs, &sa);
         sa.has_rng   = 1;
         sa.rng_state = tick_rng;
+        sa.has_clock = 1;
+        sa.clock_us  = (sim->mission_timer.accum_us > 0x7FFFFFFFu)
+                           ? 0x7FFFFFFF : (int32_t)sim->mission_timer.accum_us;
         if (dump != NULL) {
             size_t n = ow_trace_format_frame(dump_line, OW_TRACE_DUMP_LINE_CAP, &sa);
             if (n > 0u) fwrite(dump_line, 1u, n, dump);

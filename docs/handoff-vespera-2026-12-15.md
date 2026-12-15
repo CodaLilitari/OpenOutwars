@@ -2,6 +2,8 @@
 
 From Red, at Andrei's request. This builds on pull request #30 (branch `red/step2-units`), which is stacked on #29.
 
+Round 1 below is done: your recordings were merged in #31. [Round 2](#round-2-the-load-states-and-the-mission-clock), at the end, records the eight traces once more with two additions to the recorder.
+
 ## Why the traces need recording again
 
 The unit actors draw from the game's `rand()`. The Hydran setup alone makes two draws per actor, and a laborer makes seven more. The original seeds `rand()` from its microsecond clock when the mission loads (`0x48C023` calls `time_now_us`, `0x4CC318`, then `srand`, `0x4C65FD`). So no seed in a trace header can reproduce those draws ([traces.md](traces.md), section 2).
@@ -58,3 +60,23 @@ The unit actors draw from the game's `rand()`. The Hydran setup alone makes two 
 - Branch `vespera/rng-traces` from `red/step2-units` and commit only the eight `.owtr` files. No DLL, no `owhook.log`, no game files.
 - Push it (CI runs on `vespera/**` pushes) and open a pull request into `main`. Say in it that it is stacked on #30, and paste the output of the check above.
 - Leave the measurements in [traces.md](traces.md) alone. Red will replay the new traces and update them.
+
+## Round 2: the load states and the mission clock
+
+Pull request #32 (branch `red/step2-hydran`) adds two things to the recorder, for the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces):
+
+- **The load states.** The header gains `rng_at_load=0x…` and `rng_after_load=0x…`: the generator state as `mission_load_entities` (`0x483258`) begins and as it returns. Every squad's creation draws come in between, so they are the check for porting the load. In observer mode the DLL now installs a ninth observer, on `0x483258`, and its log line says `installed 9 observer hooks`.
+- **The mission clock.** Each tick line's fourth section gains `c=<microseconds>` after `r=`: the original's mission clock total (`0xA031A0`) as the tick ends. The replay uses it, which should settle ANUB05's late timer trigger ([traces.md](traces.md), section 3).
+
+The job is round 1's, with three changes:
+
+1. **The DLL** comes from the latest CI run on `red/step2-hydran` (replace `red/step2-units` in the `gh run list` command).
+2. **The check** also counts the clock and shows the load states:
+
+   ```powershell
+   python tools/replay_traces.py --validate-only
+   python -c "import sys; sys.path.insert(0, 'tools'); import replay_traces as rt; from pathlib import Path; [print(p.name, m['tick_count'], m['rng_ticks'], m['clock_ticks'], hex(m['header']['rng_at_load'] or 0), hex(m['header']['rng_after_load'] or 0), m['header']['rng_at_load'] is not None and m['header']['rng_after_load'] is not None) for p in sorted(Path('traces/original').glob('*.owtr')) for m in [rt.validate_owtr_file(p)]]"
+   ```
+
+   Each trace prints three equal numbers, then two states, then `True`. The outcomes of round 1 still hold (Mik01 wins, ANUB03_death fails).
+3. **Handing back:** branch `vespera/load-clock-traces` from `red/step2-hydran`, commit only the eight `.owtr` files, push, and open a pull request into `main` that says it is stacked on #32, with the output of the check. As before, Red replays them and updates the measurements.

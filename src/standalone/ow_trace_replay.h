@@ -71,8 +71,11 @@ typedef struct ow_trace_frame {
     int32_t       trigs[OW_TRACE_MAX_TRIGS];
     uint32_t      unit_count;
     ow_trace_unit units[OW_TRACE_MAX_UNITS];
-    int32_t       has_rng;   /* optional fourth section " | r=0x..." */
+    /* Optional fourth section, " | r=0x... c=...", either token alone too */
+    int32_t       has_rng;   /* r= */
     uint32_t      rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
+    int32_t       has_clock; /* c= */
+    int32_t       clock_us;  /* mission clock total (0xA031A0) after the tick */
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -82,6 +85,12 @@ typedef struct ow_trace_file {
     uint32_t        tick_rate;
     uint32_t        seed;
     int32_t         driver_id;
+    /* Optional header keys: the rand() state on either side of
+     * mission_load_entities (0x483258) */
+    int32_t         has_rng_at_load;
+    uint32_t        rng_at_load;
+    int32_t         has_rng_after_load;
+    uint32_t        rng_after_load;
     ow_trace_frame *frames;
     uint32_t        frame_count;
     uint32_t        frame_cap;

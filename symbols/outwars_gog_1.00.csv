@@ -1590,6 +1590,7 @@ address,name,kind,confidence,comment
 00A026F0,g_triggers,data,likely,"triggers: kind byte, then 4 ints; 0x14 bytes each, max 50"
 00A02AD8,g_actionCount,data,likely,count of g_actions
 00A02ADC,g_actions,data,likely,"actions: trigger index, kind byte, then 4 ints; 0x18 bytes each"
+00A0319C,g_missionClock,data,confirmed,"mission clock: +0 the last time_now_us (0x4CC318) sample, +4 the microsecond total, +8 the pause byte, +0xC whole seconds (+4 / 1000000); triggers_update (0x4843FC) adds the time since the last sample (negative counts as 0) to +4 unless +8 is set, when it only resamples +0 and returns; triggers_resume (0x484E94) clears +8 and resamples +0; mission_load_entities (0x483258) zeroes +0, +4 and +0xC and sets +8; the OWTR recorder writes +4 after each tick (c=)"
 00A031AC,g_missionBounds,data,likely,"6 ints: the .mis Boundaries north, south, east, west, top, bottom (Mission Builder default +/-32000); type bytes at 0xA031C4: 0 soft, 1 hard, 2 death"
 00A031CA,g_missionFogOn,data,likely,byte; the .mis Atmosphere page's Fog On
 00A031CB,g_missionFogRgb,data,likely,3 bytes; the .mis fog colour

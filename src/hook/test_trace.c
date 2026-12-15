@@ -151,9 +151,38 @@ static int test_sorting_and_formatting(void)
     if (snap.units[0].unit_id != 2 || snap.units[1].unit_id != 7)
         return fail("unit sort failed");
 
-    n = ow_trace_format_header(buf, sizeof buf, "Mik01", 1, 60u, 0u, 1);
+    n = ow_trace_format_header(buf, sizeof buf, "Mik01", 1, 60u, 0u, 1, NULL);
     if (n == 0u || strcmp(buf, "OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=1\n") != 0)
         return fail("header format mismatch");
+
+    /* the rand() state on either side of mission_load_entities */
+    {
+        ow_trace_load_rng lr;
+        memset(&lr, 0xFF, sizeof lr);
+        ow_trace_load_rng_note(&lr, 0, 0x9E3779B9u);
+        if (!lr.have_at_load || lr.at_load != 0x9E3779B9u || lr.have_after_load)
+            return fail("load rng note (begin) mismatch");
+        n = ow_trace_format_header(buf, sizeof buf, "Mik01", 1, 60u, 0u, 1, &lr);
+        if (n == 0u || strcmp(buf, "OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=1"
+                                   " rng_at_load=0x9e3779b9\n") != 0) {
+            printf("GOT: %s\n", buf);
+            return fail("header load rng (begin only) mismatch");
+        }
+        ow_trace_load_rng_note(&lr, 1, 0x0u);
+        if (!lr.have_after_load || lr.after_load != 0u || lr.at_load != 0x9E3779B9u)
+            return fail("load rng note (end) mismatch");
+        n = ow_trace_format_header(buf, sizeof buf, "Mik01", 1, 60u, 0u, 1, &lr);
+        if (n == 0u || strcmp(buf, "OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=1"
+                                   " rng_at_load=0x9e3779b9 rng_after_load=0x0\n") != 0) {
+            printf("GOT: %s\n", buf);
+            return fail("header load rng mismatch");
+        }
+        /* a second load forgets the first one's end state */
+        ow_trace_load_rng_note(&lr, 0, 5u);
+        if (lr.have_after_load || lr.at_load != 5u)
+            return fail("load rng note did not reset on a new load");
+        ow_trace_load_rng_note(NULL, 0, 1u); /* no-op, must not crash */
+    }
 
     n = ow_trace_format_tick(buf, sizeof buf, &snap);
     if (n == 0u ||
@@ -176,7 +205,30 @@ static int test_sorting_and_formatting(void)
         printf("GOT: %s\n", buf);
         return fail("tick rng format mismatch");
     }
+
+    /* the mission clock after the tick joins the fourth section */
+    snap.has_clock = 1;
+    snap.clock_us = 1016708;
+    n = ow_trace_format_tick(buf, sizeof buf, &snap);
+    if (n == 0u ||
+        strcmp(buf,
+               "T 42 2 33333 0x101 -3 7 23090 22241 3179 512 -16 4 0 144 -64 "
+               "47 21 300 0 1 0x2 0 | 0,2,5 | 2,-10,20,30,120,0x3;7,100,200,300,50,0x7"
+               " | r=0x1234abcd c=1016708\n") != 0) {
+        printf("GOT: %s\n", buf);
+        return fail("tick rng+clock format mismatch");
+    }
     snap.has_rng = 0;
+    n = ow_trace_format_tick(buf, sizeof buf, &snap);
+    if (n == 0u ||
+        strcmp(buf,
+               "T 42 2 33333 0x101 -3 7 23090 22241 3179 512 -16 4 0 144 -64 "
+               "47 21 300 0 1 0x2 0 | 0,2,5 | 2,-10,20,30,120,0x3;7,100,200,300,50,0x7"
+               " | c=1016708\n") != 0) {
+        printf("GOT: %s\n", buf);
+        return fail("tick clock format mismatch");
+    }
+    snap.has_clock = 0;
 
     n = ow_trace_format_footer(buf, sizeof buf, 1858u, 4, 42898, 63458, 4288, 37, 17);
     if (n == 0u ||
