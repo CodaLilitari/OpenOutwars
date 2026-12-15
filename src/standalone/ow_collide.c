@@ -236,6 +236,57 @@ static int32_t col_atan2_fixed(int32_t y, int32_t x)
     }
 }
 
+int32_t ow_col_atan2_fixed(int32_t y, int32_t x)
+{
+    return col_atan2_fixed(y, x);
+}
+
+/* 0x4315CC: player_slide_response (src/hook/mission.c:23135-23194) */
+void ow_col_slide_response(int32_t local_vy, int16_t cur_yaw,
+                           int walk_flag, int run_flag,
+                           int airborne, int glider_active,
+                           int32_t walk_speed, int32_t run_speed, int32_t glider_max,
+                           const int32_t nrm[3], int16_t out[3])
+{
+    int32_t nx = nrm[0];
+    int32_t ny = nrm[1];
+    int32_t nz = nrm[2];
+    int32_t sp;
+    int32_t h, ny_c, h_c;
+    int16_t d16;
+    int32_t ad, att;
+
+    if (walk_flag != 0) {
+        sp = safe_div32(lsh32(local_vy, 12u), walk_speed > 0 ? walk_speed : 0x90);
+    } else if (run_flag != 0 || (airborne != 0 && glider_active == 0)) {
+        sp = safe_div32(lsh32(local_vy, 12u), run_speed > 0 ? run_speed : 0x410);
+    } else if (airborne != 0) {
+        sp = safe_div32(lsh32(local_vy, 12u), glider_max > 0 ? glider_max : 0x8D0);
+    } else {
+        sp = 0;
+    }
+    sp = (int32_t)(int16_t)sp;
+    if (sp > 0x1000) sp = 0x1000;
+    out[0] = (int16_t)sp;
+
+    h = col_isqrt32(wadd(wmul(ny, ny), wmul(nx, nx)));
+    ny_c = (ny != 0) ? ny : 1;
+    h_c  = (h != 0) ? h : 1;
+
+    out[1] = (int16_t)col_atan2_fixed(nx, ny_c);
+    out[2] = (int16_t)(-col_atan2_fixed(nz, h_c));
+
+    d16 = (int16_t)((int32_t)cur_yaw - (int32_t)out[1]);
+    while (d16 > 0x7FE) d16 = (int16_t)(d16 - 0xFFF);
+    while (d16 < -0x7FF) d16 = (int16_t)(d16 + 0xFFF);
+    if (d16 > 0) out[1] = (int16_t)(out[1] + 0x400);
+    else         out[1] = (int16_t)(out[1] - 0x400);
+
+    ad = (int32_t)(int16_t)abs32_u((int32_t)d16);
+    att = ashr32(wmul((int32_t)out[0], wsub(0x1000, lsh32(ad, 2u))), 12u);
+    out[0] = (int16_t)abs32_u(att);
+}
+
 /* ---------------------------------------------------------------------------
  * Public Fixed-Point Matrix & Vector Helpers
  * --------------------------------------------------------------------------- */

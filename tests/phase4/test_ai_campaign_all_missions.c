@@ -1485,13 +1485,15 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "glider_start_test", mis, NULL, NULL, 42u), 0);
         OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
         OW_ASSERT(fabsf(sim->player.combat.glider_speed - 752.0f) < 1.0f);
-        for (f = 0; f < 300; f++) {
+        for (f = 0; f < 450; f++) {
             ow_sim_step(sim, 33u);
         }
         OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
         OW_ASSERT_EQ_INT(sim->player.combat.glider_stalled, 0);
         OW_ASSERT(sim->player.pitch_deg < -10.0f);
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
+        /* Authentic 0x428980 + 0x42BBCC: glider decelerates from 752->176, stalls nose-down
+         * (~-18 deg), recovers to > 560, and cruises > 10000 units forward by frame 450. */
         OW_ASSERT(sim->player.pos[1] > 10000);
         ow_sim_destroy(sim);
         free(mis);
@@ -1711,7 +1713,13 @@ static void test_hierarchy_collide_unit(void)
         sim->mission.actions[0].kind          = 0u; /* Multi-Media Effect 1 */
         sim->mission.actions[0].params[0]     = 1;
         sim->mission.actions[0].params[1]     = 2;
-        ow_sim_step(sim, 33u);
+        {
+            int sf;
+            /* 0x4843FC 1-second timer fires kind=5 Time==0 on first 1.0s pulse (31 frames @ 33ms) */
+            for (sf = 0; sf < 31; sf++) {
+                ow_sim_step(sim, 33u);
+            }
+        }
         OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 1);
         OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 1);
         OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
@@ -1847,30 +1855,23 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         /* Never in terminal free fall */
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
 
-        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03")) {
+        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "anub3m")) {
             /* Verified mission_start == 2 ("Glider Wing": 0x482FA4 / 0x42EB52 / 0x42EDAC):
-             * high-altitude glider drop still gliding smoothly inside canyon at frame 900. */
+             * high-altitude glider drop gliding smoothly inside canyon at frame 900
+             * (anub3m MP respawns into glider drop after hitting the canyon killplane). */
             OW_ASSERT_EQ_INT(sim->mission.mission_start, 2);
             OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
-        } else if (str_eq_ci(name, "Jug01")) {
-            /* Grounded on op8 floor (-10937); LabGroup1 trips Lab1TouchesAlarm -> END act[30] */
-            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
-            OW_ASSERT(sim->player.hp > 0);
-            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
         } else if (str_eq_ci(name, "Dead04")) {
-            /* Grounded on Level-1 op8 floor (~188441); killed by nearby L1BaddieA enemy fire */
+            /* Grounded on Level-1 op8 floor (~188441); exposed to nearby L1BaddieA fire */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.pos[2] >= 188000 && sim->player.pos[2] <= 189000);
-        } else if (str_eq_ci(name, "rag02")) {
-            /* Grounded on op8 floor (~37411); killed by nearby Assassin1/Defender4 enemy fire */
-            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
-            OW_ASSERT(sim->player.pos[2] >= 37300 && sim->player.pos[2] <= 37500);
         } else {
-            /* All other 33 retail missions (including ANUB05, Dead01, Dead02, JUG02, jug03,
-             * OASIS2, oasis6, oasis7, RAG04, rag05, Rag06, and all 11 MP maps) must be
-             * grounded, alive, and running at frame 900! */
+            /* All other 34 retail missions (including Jug01, oasis6, rag02, ANUB05 —
+             * verified alive & running at 900f against real outwars.exe Item 4 traces —
+             * plus Dead01, Dead02, JUG02, jug03, OASIS2, oasis7, RAG04, rag05, Rag06,
+             * and all 11 MP maps) must be grounded, alive, and running at frame 900! */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);

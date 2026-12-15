@@ -15605,6 +15605,25 @@ static int32_t m181_action_down[128];
 static int32_t m181_action_edge[128];
 static int32_t m181_team_score[8];
 static int32_t m181_last_4e1af8[3];
+static int32_t m181_tick_ctr;
+static int32_t m181_any_key_down;
+static int32_t m181_weap_empty[7];
+static int32_t m181_swarm_cont_ret;
+static int32_t m181_mp_glider_allow;
+static int32_t m181_mp_respawns_left;
+static int32_t m181_end_queued;
+static int32_t m181_mp_lms_flag;
+static int32_t m181_mp_wipe_flag;
+static int32_t m181_mp_timer_rem;
+static int32_t m181_cheat_enabled;
+static int32_t m181_ffa_score[8];
+static int32_t m181_dist_ret;
+static int32_t m181_fps_ret;
+static int32_t m181_smear_carrier;
+static uint8_t m181_pobj160[0x40];
+static uint8_t m181_shadow_obj[0x120];
+static int32_t m181_tpos_buf[3];
+static uint8_t m181_target_name_buf[32];
 
 static void m181_reset(void)
 {
@@ -15686,7 +15705,38 @@ static int32_t m181_call_regs(uint32_t addr, ow_cb_args *a)
     case 0x4555DCu: return (int32_t)(uintptr_t)m181_player_name;
     case 0x4843D4u: return (int32_t)(uintptr_t)m181_world;
     case 0x4CC53Cu: return m181_dt_ticks;
-    case 0x4CC544u: return 30;
+    case 0x4CC544u: return (m181_fps_ret > 0) ? m181_fps_ret : 30;
+    case 0x4CC55Cu: return m181_tick_ctr;
+    case 0x4CDC6Cu: return m181_any_key_down;
+    case 0x4753F0u: {
+        int32_t sidx = (int32_t)(((uintptr_t)(uint32_t)a->eax - (uintptr_t)(m181_players + 0x40Cu)) / 0x38u);
+        if (sidx >= 0 && sidx < 7) return m181_weap_empty[sidx];
+        return 0;
+    }
+    case 0x4753BCu: return m181_swarm_cont_ret;
+    case 0x457000u: return m181_mp_glider_allow;
+    case 0x4557B0u: return m181_mp_respawns_left;
+    case 0x4843C4u: return m181_end_queued;
+    case 0x455454u: return m181_mp_lms_flag;
+    case 0x4554BCu: return m181_mp_wipe_flag;
+    case 0x486F34u: return m181_mp_timer_rem;
+    case 0x420254u: return m181_cheat_enabled;
+    case 0x436BECu: return (a->eax >= 0 && a->eax < 8) ? m181_ffa_score[a->eax] : 0;
+    case 0x4555C4u: return 4;
+    case 0x4117E8u: return 4;
+    case 0x4C68B8u: return m181_dist_ret;
+    case 0x456FD8u: return m181_smear_carrier;
+    case 0x4C6404u: return a->edx;
+    case 0x4C6610u: {
+        int32_t *dst = (int32_t *)(uintptr_t)(uint32_t)a->ebx;
+        const int32_t *src = (const int32_t *)(uintptr_t)(uint32_t)a->edx;
+        if (dst != NULL && src != NULL) {
+            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+        }
+        return 0;
+    }
+    case 0x4E0610u: return 320;
+    case 0x4E0630u: return 240;
     case 0x4C65D9u:
     case 0x506B0Cu: m181_rand_calls++; return m181_rand_val;
     case 0x4CDC84u:
@@ -15940,153 +15990,686 @@ static void mission181_cases(void)
                  cheat_flags[32] == 1 && m181_s1[m181_find_va(0x4D9BB4u)] == 0x7BA, 1);
     }
 
-    /* 181-3: player_body_control_tick (0x428980) */
+    /* 181-3: player_body_control_tick (0x428980) -- 28 targeted cases */
     {
         uint8_t *p = m181_players;
         uint8_t *body = p + 0x44u;
         memset(m181_players, 0, sizeof m181_players);
+        memset(m181_pobj, 0, sizeof m181_pobj);
+        memset(m181_shadow_obj, 0, sizeof m181_shadow_obj);
         memset(m181_action_down, 0, sizeof m181_action_down);
         memset(m181_action_edge, 0, sizeof m181_action_edge);
         memset(kbd_scr, 0, sizeof kbd_scr);
         m181_dt_ticks = 1; m181_dt_sec = 0.04f; m181_net_active = 0;
-        p[0x10] = 1u; /* local: p+0x00 == 0 */
-        body[0x23] = 1u; /* on ground */
-        m172_t_wr32(body, 0xD0u, 0x4B0u); /* max fall speed -> max_d=31 */
-        body[0x39] = 12u; /* fall damage */
-        body[0x07] = 1u; /* underwater bit 0 set */
-        m181_action_down[0x26] = 1; /* -> body[0x46] */
-        m181_action_down[0x27] = 1; /* -> body[0x45] */
-        m181_rand_val = 0; /* (rand() & 7) == 0 -> underwater bubble */
+        m181_tick_ctr = 0; m181_any_key_down = 0;
+        p[0x10] = 1u;
+        body[0x23] = 1u;
+        m172_t_wr32(body, 0xD0u, 0x4B0u);
+        body[0x39] = 12u;
+        body[0x07] = 1u;
+        m181_action_down[0x26] = 1;
+        m181_action_down[0x27] = 1;
+        m181_rand_val = 0;
         m181_reset();
         ow_player_body_control_tick(body, 0, &g, &m181_ops);
-        expect_i("c181 body walk+fall+bubble+phys",
+        expect_i("c181 428980 #1 walk+fall+bubble+phys",
                  body[0x46] == 1u && body[0x45] == 1u &&
                  m181_vc_n == 1 && m181_vc_a1 == 0x64 &&
                  m181_count_va(0x42B9D4u) == 1 && m181_count_va(0x42BBCCu) == 1 &&
                  m181_count_va(0x42F8E0u) == 1 && m181_count_va(0x416434u) == 1 &&
                  m181_count_va(0x431E0Cu) == 1, 1);
 
-        /* Bitwise bubble quirk: body[7]=2 does NOT trigger bubble */
+        /* #2 Bitwise underwater bubble quirk: body[7]=2 does NOT trigger bubble */
         body[0x07] = 2u; body[0x39] = 0u;
         m181_reset();
         ow_player_body_control_tick(body, 0, &g, &m181_ops);
-        expect_i("c181 body underwater bit0 quirk", m181_count_va(0x431E0Cu), 0);
+        expect_i("c181 428980 #2 underwater bit0 quirk", m181_count_va(0x431E0Cu), 0);
+
+        /* #3 Local forward run (body[0x41]=1, body[0x3A]=0 -> approaches 0xC0) */
+        memset(body, 0, 0x3A0u);
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        m172_t_wr32(body, 0xBCu, 300u); m172_t_wr32(body, 0xC0u, 800u);
+        m172_t_wr32(body, 0xC4u, 400u); m172_t_wr32(body, 0xC8u, 500u);
+        m172_t_wr32(body, 0xCCu, 1200u); m172_t_wr32(body, 0xD0u, 0x4B0u);
+        m181_action_down[0x22] = 1; /* forward -> body[0x41] */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #3 forward run accel",
+                 body[0x24] == 1u && body[0x23] == 0u && m172_t_rd32(body, 0x74u) > 0u, 1);
+
+        /* #4 Local forward walk mode (body[0x3A]=1 -> approaches 0xBC, sets body[0x23]=1) */
+        m172_t_wr32(body, 0x74u, 0u);
+        m181_action_edge[0x2F] = 1; /* walk modifier -> body[0x3A] */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #4 forward walk mode",
+                 body[0x23] == 1u && body[0x24] == 0u && m172_t_rd32(body, 0x74u) > 0u, 1);
+
+        /* #5 Local backward run (body[0x42]=1 -> negative vy, sets body[0x25]=1) */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        m172_t_wr32(body, 0x74u, 0u);
+        m181_action_down[0x23] = 1; /* backward -> body[0x42] */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #5 backward run",
+                 body[0x25] == 1u && (int32_t)m172_t_rd32(body, 0x74u) < 0, 1);
+
+        /* #6 Forward release triggers brake flag body[0x1E]=1 and decels vy toward 0 */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        body[0x24] = 1u; m172_t_wr32(body, 0x74u, 200u);
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #6 release brake decel",
+                 body[0x1E] == 1u && body[0x24] == 0u && m172_t_rd32(body, 0x74u) < 200u, 1);
+
+        /* #7 Airborne forward pitch tilt (body[0x19]=1, alt>0x140 -> 0x23C moves negative) */
+        body[0x19] = 1u; m172_t_wr32(body, 0x2ECu, 0x200u); m172_t_wr32(body, 0x23Cu, 0u);
+        m181_action_down[0x22] = 1;
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #7 airborne forward tilt", (int32_t)m172_t_rd32(body, 0x23Cu) < 0, 1);
+
+        /* #8 Airborne strafe left rolls body[0x262] and increments 0x5C counter */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        body[0x19] = 1u; body[0x26] = 0u; body[0x27] = 0u;
+        m172_t_wr16(body, 0x5Au, 0u); m172_t_wr16(body, 0x5Cu, 0u);
+        m172_t_wr32(body, 0x70u, 0u); m172_t_wr16(body, 0x262u, 0u);
+        m181_action_down[0x27] = 1; /* -> body[0x45] */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #8 airborne strafe left",
+                 body[0x27] == 1u && (int32_t)m172_t_rd32(body, 0x70u) > 0 &&
+                 (int16_t)m172_t_rd16(body, 0x262u) < 0, 1);
+
+        /* #9 Airborne strafe right rolls positive and sets body[0x26]=1 */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        body[0x19] = 1u; body[0x26] = 0u; body[0x27] = 0u;
+        m172_t_wr16(body, 0x5Au, 0u); m172_t_wr16(body, 0x5Cu, 0u);
+        m172_t_wr32(body, 0x70u, 0u); m172_t_wr16(body, 0x262u, 0u);
+        m181_action_down[0x26] = 1; /* -> body[0x46] */
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #9 airborne strafe right",
+                 body[0x26] == 1u && (int32_t)m172_t_rd32(body, 0x70u) < 0 &&
+                 (int16_t)m172_t_rd16(body, 0x262u) > 0, 1);
+
+        /* #10 Key 0x61 180-degree quick-turn activates & expires > 0x64 */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        body[0x2A] = 0u; body[0x265] = 0u;
+        m181_action_edge[0x61] = 1; m181_dt_ticks = 2;
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #10 quick turn start",
+                 body[0x2A] == 1u && body[0x265] == 8u && m172_t_rd16(body, 0x68u) == 2u, 1);
+        m181_action_edge[0x61] = 0; m172_t_wr16(body, 0x68u, 0x64u);
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #11 quick turn expiry", body[0x2A] == 0u, 1);
+
+        /* #12 Jetpack thrust burns dt fuel, plays 0x52, sets body[0x18]=1, accelerates vz */
+        m172_t_wr16(body, 0x56u, 340u); m172_t_wr16(body, 0x58u, 100u);
+        m172_t_wr32(body, 0x78u, 0u); body[0x18] = 0u; body[0x32] = 0u;
+        m181_action_edge[0x2E] = 1; /* jumpjet -> body[0x3B] */
+        m181_dt_ticks = 2; m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #12 jetpack thrust+fuel",
+                 body[0x18] == 1u && m172_t_rd16(body, 0x58u) == 98u &&
+                 (int32_t)m172_t_rd32(body, 0x78u) > 0 && m181_count_va(0x4AE6B4u) >= 1, 1);
+
+        /* #13 Jetpack off stops sound 0x52, recharges on ground (tick&1), applies gravity airborne */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        body[0x18] = 1u; body[0x19] = 1u; m172_t_wr32(body, 0x2ECu, 0u);
+        m172_t_wr32(body, 0x25Cu, 500u); m172_t_wr32(body, 0x2F0u, 0u);
+        m172_t_wr32(body, 0x78u, 0u); m172_t_wr16(body, 0x58u, 98u);
+        m181_tick_ctr = 1; m181_dt_ticks = 2; m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #13 jet off+ground recharge+grav",
+                 body[0x18] == 0u && m172_t_rd16(body, 0x58u) == 100u &&
+                 (int32_t)m172_t_rd32(body, 0x78u) == -0x40 && m181_count_va(0x4AE940u) >= 1, 1);
+
+        /* #14 Jetpack infinite-fuel cheat body[0x17]=1 thrusts even when fuel==0 */
+        m172_t_wr16(body, 0x58u, 0u); body[0x17] = 1u; m172_t_wr32(body, 0x78u, 0u);
+        m181_action_edge[0x2E] = 1; m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #14 jet infinite fuel cheat",
+                 body[0x18] == 1u && m172_t_rd16(body, 0x58u) == 0u &&
+                 (int32_t)m172_t_rd32(body, 0x78u) > 0, 1);
+        body[0x17] = 0u;
+
+        /* #15 Glider thrust consumes dt>>1 fuel and accelerates toward 0xCC */
+        memset(body, 0, 0x3A0u);
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        body[0x05] = 1u; body[0x19] = 1u; m172_t_wr32(body, 0xCCu, 1200u);
+        m172_t_wr32(body, 0xD0u, 0x4B0u); m172_t_wr32(body, 0xF4u, 200u);
+        m172_t_wr16(body, 0x56u, 340u); m172_t_wr16(body, 0x58u, 100u);
+        m172_t_wr32(body, 0x74u, 500u); m172_t_wr32(body, 0x25Cu, 5000u);
+        m181_action_edge[0x2E] = 1; m181_dt_ticks = 2; m181_tick_ctr = 1; m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #15 glider thrust half-fuel",
+                 body[0x18] == 1u && m172_t_rd16(body, 0x58u) == 99u &&
+                 m172_t_rd32(body, 0x74u) > 500u, 1);
+
+        /* #16 Glider dive (pitch > 0x71) accelerates without thrust */
+        memset(m181_action_down, 0, sizeof m181_action_down);
+        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        body[0x18] = 0u; m172_t_wr16(body, 0x260u, 0x100u); m172_t_wr32(body, 0x74u, 400u);
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #16 glider dive accel", m172_t_rd32(body, 0x74u) > 400u, 1);
+
+        /* #17 Glider climb stall (pitch <= 0, spd <= 0xB0, yv > 0x64) triggers stall & spin */
+        m172_t_wr16(body, 0x260u, (uint16_t)(int16_t)-0x100);
+        m172_t_wr32(body, 0x74u, 0xB0u); m172_t_wr32(body, 0x84u, 0x80u);
+        body[0x22] = 0u; body[0x1F] = 0u; m172_t_wr16(body, 0x5Eu, 8u);
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #17 glider stall+warn80",
+                 body[0x22] == 1u && body[0x1F] == 1u &&
+                 m172_t_rd32(body, 0x7Cu) == 0x580u &&
+                 m172_t_rd32(body, 0x80u) == (uint32_t)-0x1100 &&
+                 m181_count_va(0x4AE6B4u) >= 1, 1);
+
+        /* #18 Glider stall recovery when speed > 0x230 */
+        body[0x22] = 1u; m172_t_wr16(body, 0x260u, 0x100u); m172_t_wr32(body, 0x74u, 0x300u);
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #18 glider stall recovery", body[0x22] == 0u, 1);
+
+        /* #19 Glider pitch inversion (pitch < -0x400 sets body[0x20]=1) and clamp > 0x400 */
+        m172_t_wr16(body, 0x260u, (uint16_t)(int16_t)-0x450); body[0x20] = 0u;
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #19 glider pitch invert", body[0x20] == 1u, 1);
+        m172_t_wr16(body, 0x260u, 0x500u); body[0x20] = 0u;
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #20 glider pitch clamp 0x400", m172_t_rd16(body, 0x260u) == 0x400u, 1);
+
+        /* #21 Ground landing fall damage formula (-(((vz*100)/0xEB)/16)) + MP local 0x472728 */
+        memset(body, 0, 0x3A0u);
+        m172_t_wr32(body, 0xD0u, 0x4B0u); /* max_d = 31 */
+        body[0x00] = 1u; /* matches m181_call_regs 0x4555F0 == 1 */
+        body[0x19] = 1u; body[0x1A] = 1u;
+        m172_t_wr16(body, 0x60u, 10u);
+        m172_t_wr32(body, 0x78u, (uint32_t)-0x680); /* < -0x5E0 -> triggers fall damage */
+        m172_t_wr32(body, 0x25Cu, 0x60u); m172_t_wr32(body, 0x2F0u, 0u);
+        m181_net_active = 1; m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #21 hard landing MP local 472728 + thud",
+                 body[0x19] == 0u && body[0x1D] == 1u && body[0x39] == 0u &&
+                 m172_t_rd16(body, 0x60u) == 0u &&
+                 m181_count_va(0x472728u) == 1 && m181_count_va(0x4AE6B4u) >= 1, 1);
+
+        /* #22 Dead body calls 0x42F568 and skips walking control */
+        m181_net_active = 0; body[0x32] = 1u; body[0x05] = 0u;
+        m172_t_wr16(body, 0x260u, 11u); m172_t_wr16(body, 0x262u, 22u); m172_t_wr16(body, 0x264u, 33u);
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #22 dead body 42F568 + copy angles",
+                 m181_count_va(0x42F568u) == 1 && m172_t_rd16(body, 0x274u) == 33u, 1);
+        body[0x32] = 0u;
+
+        /* #23 Remote walking (slot != 0) & remote glider (slot != 0, body[5]=1) */
+        body[0x28] = 1u; body[0x19] = 1u; body[0x18] = 1u;
+        m172_t_wr32(body, 0xF4u, 100u); m172_t_wr32(body, 0xC8u, 400u);
+        m172_t_wr32(body, 0xCCu, 1000u); m172_t_wr32(body, 0x84u, 0u);
+        m181_reset();
+        ow_player_body_control_tick(body, 1, &g, &m181_ops);
+        expect_i("c181 428980 #23 remote walking", (int32_t)m172_t_rd32(body, 0x84u) < 0, 1);
+        body[0x05] = 1u; body[0x28] = 1u; m172_t_wr32(body, 0x84u, 0u);
+        m181_reset();
+        ow_player_body_control_tick(body, 1, &g, &m181_ops);
+        expect_i("c181 428980 #24 remote glider", (int32_t)m172_t_rd32(body, 0x84u) < 0, 1);
+
+        /* #25 Crouch (0x31) + idle timer increment vs key-down reset */
+        body[0x05] = 0u; m181_action_edge[0x31] = 1; m181_any_key_down = 0;
+        m172_t_wr16(body, 0x64u, 10u); m181_dt_ticks = 2;
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #25 crouch+idle inc",
+                 body[0x30] == 1u && m172_t_rd16(body, 0x64u) == 12u, 1);
+        m181_action_edge[0x31] = 0; m181_any_key_down = 1;
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #26 crouch off+idle reset",
+                 body[0x30] == 0u && m172_t_rd16(body, 0x64u) == 0u &&
+                 m172_t_rd16(body, 0x66u) == 0x258u, 1);
+
+        /* #27 Flashlight toggle (0x56) + shadow sync + sex-change (0x65) + CTF attachments */
+        m181_any_key_down = 0;
+        m172_t_wr32(body, 0x6Cu, 0x777u); body[0x06] = 0u; light_latch = 1;
+        m172_t_wr32(m181_world, 0x3BD0u, 0x1234u);
+        m172_t_wr32(body, 0xF8u, (uint32_t)(uintptr_t)m181_pobj);
+        m172_t_wr32(body, 0xFCu, (uint32_t)(uintptr_t)m181_shadow_obj);
+        m172_t_wr32(m181_pobj, 0x0Cu, 1u);
+        m172_t_wr32(body, 0x254u, 100u); m172_t_wr32(body, 0x2F0u, 50u);
+        m181_action_edge[0x56] = 1; m181_action_edge[0x65] = 1; sex_latch = 1; body[0x02] = 0u;
+        body[0x34] = 1u; body[0x35] = 1u; body[0x36] = 1u; m181_net_active = 1;
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #27 light+shadow+sex+ctf",
+                 body[0x06] == 1u && body[0x02] == 1u &&
+                 m172_t_rd32(m181_shadow_obj, 0x0Cu) == 1u &&
+                 m172_t_rd32(m181_shadow_obj, 0xF4u) == 50u &&
+                 m181_count_va(0x4E723Cu) == 1 && m181_count_va(0x4E71DCu) == 1 &&
+                 m181_count_va(0x422FE4u) == 1 && m181_count_va(0x422B50u) == 2, 1);
+
+        /* #28 MP mode 2 non-carrier clears flag indicator 0x423148(0) */
+        m181_action_edge[0x56] = 0; m181_action_edge[0x65] = 0;
+        body[0x34] = 0u; body[0x35] = 0u; body[0x36] = 0u; m181_net_mode = 2;
+        m181_reset();
+        ow_player_body_control_tick(body, 0, &g, &m181_ops);
+        expect_i("c181 428980 #28 smear non-carrier 423148(0)",
+                 m181_count_va(0x423148u) == 1 && m181_eax[m181_find_va(0x423148u)] == 0, 1);
+        m181_net_active = 0; m181_net_mode = 0;
     }
 
-    /* 181-4: player_local_actions_tick (0x46E974) */
+    /* 181-4: player_local_actions_tick (0x46E974) -- 26 targeted cases */
     {
         uint8_t *p = m181_players;
         memset(m181_players, 0, sizeof m181_players);
         memset(m181_pobj, 0, sizeof m181_pobj);
+        memset(m181_pobj160, 0, sizeof m181_pobj160);
         memset(m181_action_down, 0, sizeof m181_action_down);
         memset(m181_action_edge, 0, sizeof m181_action_edge);
+        memset(m181_weap_empty, 0, sizeof m181_weap_empty);
         p[0x10] = 1u;
+        m172_t_wr32(m181_pobj, 0x160u, (uint32_t)(uintptr_t)m181_pobj160);
+        m172_t_wr16(m181_pobj160, 0x02u, 9u);
         m172_t_wr32(p, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
-        m172_t_wr32(p, 0x4624u, 0x12Du); /* shield powerup crosses <= 0x12C */
-        m172_t_wr16(p, 0x45F8u, 0x20u); /* alive HP */
-        p[0x55D] = 2u; /* 2 weapons */
-        p[0x55C] = 0u; /* selected slot 0 -> cycled to 1 by 0x32 */
-        m172_t_wr32(p, 0x40Cu + 0x38u, 3u); /* weapon slot 1 id 3 -> 0x475418 */
-        p[0x74] = 1u; /* trigger firing */
-        m181_action_edge[0x32] = 1; /* weapon cycle 0 -> 1 */
+        m172_t_wr32(p, 0x1Cu, 10u);
+        m172_t_wr32(p, 0x4624u, 0x12Du); /* shield crosses <= 0x12C */
+        m172_t_wr32(p, 0x4620u, 0x12Du); /* cloak crosses <= 0x12C */
+        m172_t_wr16(p, 0x45F8u, 0x20u);
+        p[0x55D] = 5u;
+        p[0x55C] = 0u;
+        m172_t_wr32(p, 0x40Cu + 0x38u, 3u); /* slot 1: Guided Missile -> 0x475418 */
+        p[0x74] = 1u;
+        m181_action_edge[0x32] = 1; /* cycle 0 -> 1 */
         m181_fire_ret = 1; m181_net_active = 1; m181_net_mode = 0;
         m181_target_scan_ret = 1; m181_target_val_ret = 1;
-        m181_burn_ret = 0; m181_dt_ticks = 2;
+        m181_burn_ret = 0; m181_dt_ticks = 2; m181_end_queued = 0;
         m181_reset();
         ow_player_local_actions_tick(0, 2, &g, &m181_ops);
-        expect_i("c181 local_actions lock+fire+net",
-                 p[0x55C] == 1u &&
+        expect_i("c181 46E974 #1 shield+cloak warn+cycle+fire+net",
+                 p[0x55C] == 1u && m172_t_rd32(p, 0x1Cu) == 8u &&
+                 m172_t_rd32(p, 0x4624u) == 0x12Bu && m172_t_rd32(p, 0x4620u) == 0x12Bu &&
+                 m181_count_va(0x4740E4u) == 2 &&
                  m181_count_va(0x474CC0u) == 1 &&
                  m181_count_va(0x475418u) >= 1 &&
                  m181_count_va(0x46720Cu) >= 1, 1);
 
-        /* Death timer 0x4610: post==0x11 calls rand() twice */
-        memset(m181_action_down, 0, sizeof m181_action_down);
-        memset(m181_action_edge, 0, sizeof m181_action_edge);
+        /* #2 Weapon cycle next skips empty slot 2 and lands on slot 3 */
+        p[0x55E] = 0u; p[0x55C] = 1u; p[0x74] = 0u;
+        m181_weap_empty[2] = 1; m181_weap_empty[3] = 0;
+        m181_action_edge[0x32] = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #2 cycle next skip empty", p[0x55C] == 3u, 1);
+
+        /* #3 Weapon cycle prev (0x33) wraps 0 -> 4 */
+        m181_action_edge[0x32] = 0; m181_action_edge[0x33] = 1;
+        p[0x55E] = 0u; p[0x55C] = 0u; m181_weap_empty[5] = 1; m181_weap_empty[4] = 0;
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #3 cycle prev wrap", p[0x55C] == 4u, 1);
+
+        /* #4 Direct hotkey 0x35 selects slot 1, empty hotkey 0x36 (wid=-1) clicks 0x7A */
+        m181_action_edge[0x33] = 0; p[0x55C] = 0u;
+        m181_action_edge[0x35] = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #4 direct hotkey valid", p[0x55C] == 1u, 1);
+        m181_action_edge[0x35] = 0; m181_action_edge[0x36] = 1;
+        m172_t_wr32(p, 0x40Cu + 2u * 0x38u, (uint32_t)-1);
+        m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #5 direct hotkey empty keeps slot",
+                 p[0x55C] == 1u && m172_t_rd32(snd_req, 0u) != 0u, 1);
+        m181_action_edge[0x36] = 0; m172_t_wr32(p, 0x40Cu + 2u * 0x38u, 5u);
+
+        /* #6 Squad order menu open (SP key 0x5B), select sel=1 locked, select sel=3 (Hold=5) */
+        m181_net_active = 0; p[0x462F] = 0u; order_latch = 1; m181_world[0x30C8] = 2u;
+        m181_action_edge[0x5B] = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #6 order menu open",
+                 p[0x462F] == 1u && m181_count_va(0x4375ACu) == 1 &&
+                 m181_eax[m181_find_va(0x437230u)] == 3, 1);
+        m181_action_edge[0x5B] = 0; order_sel = 1; p[0x45F4] = 1u;
+        m172_t_wr16(m181_target_actor, 0x38u, 7u);
+        m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #7 order sel=1 locked attack",
+                 p[0x462F] == 0u && order_ack == 1 &&
+                 m181_eax[m181_find_va(0x486394u)] == 3 &&
+                 m181_edx[m181_find_va(0x486394u)] == 7, 1);
+        p[0x462F] = 1u; order_sel = 3; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #8 order sel=3 hold=5",
+                 p[0x462F] == 0u && m181_eax[m181_find_va(0x486394u)] == 5, 1);
+        order_sel = 0;
+
+        /* #9 Aim crosshair keys accumulate & clamp to [-1000, +1000], key 0x46 resets */
+        m172_t_wr32(p, 0x560u, 995u); m172_t_wr32(p, 0x568u, (uint32_t)-995);
+        m181_action_down[0x43] = 10; m181_action_down[0x44] = 10;
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #9 aim crosshair clamp +-1000",
+                 (int32_t)m172_t_rd32(p, 0x560u) == 1000 &&
+                 (int32_t)m172_t_rd32(p, 0x568u) == -1000, 1);
+        m181_action_down[0x43] = 0; m181_action_down[0x44] = 0;
+        m181_action_edge[0x46] = 1;
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #10 aim crosshair reset 0x46",
+                 m172_t_rd32(p, 0x560u) == 0u && m172_t_rd32(p, 0x568u) == 0u, 1);
+        m181_action_edge[0x46] = 0;
+
+        /* #11 Target lock (0x40) & unlock (0x41) + range check 0x4ADD90 + projection 0x4373B0 */
+        p[0x45F4] = 1u; p[0x460B] = 0u;
+        m181_tpos_buf[0] = 10; m181_tpos_buf[1] = 20; m181_tpos_buf[2] = 500;
+        m172_t_wr32(p, 0x45FCu, (uint32_t)(uintptr_t)m181_tpos_buf);
+        m172_t_wr32(p, 0x40Cu + (size_t)p[0x55C] * 0x38u + 0x14u, 1000u);
+        m181_dist_ret = 500;
+        m172_t_wr32(m181_target_actor, 0u, 1u);
+        memcpy(m181_target_name_buf, "Vespera", 8u);
+        m172_t_wr32(m181_target_actor, 0x40u, (uint32_t)(uintptr_t)m181_target_name_buf);
+        m181_action_edge[0x40] = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #11 target lock+marker+in-range+name",
+                 p[0x460B] == 1u && m181_count_va(0x436390u) == 2 &&
+                 m181_count_va(0x441340u) == 2 && m181_count_va(0x4373B0u) == 1 &&
+                 m181_edx[m181_find_va(0x4ADD90u)] == 1, 1);
+        m181_action_edge[0x40] = 0; m181_action_edge[0x41] = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #12 target unlock 0x41",
+                 p[0x45F4] == 0u && p[0x460B] == 0u && m181_count_va(0x4373F4u) == 1, 1);
+        m181_action_edge[0x41] = 0;
+
+        /* #13 Swarm weapon (0x0D) divides HUD ammo by 5 + infinite ammo cheat 0x462C */
+        m172_t_wr32(p, 0x40Cu, 0x0Du); m172_t_wr16(p, 0x40Cu + 0x0Cu, 25u);
+        m172_t_wr16(p, 0x40Cu + 0x0Eu, 5u); p[0x462C] = 1u;
+        m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #13 inf ammo + swarm div5",
+                 m172_t_rd16(p, 0x40Cu + 0x0Eu) == 25u &&
+                 m181_ebx[m181_find_va(0x441664u)] == 5, 1);
+        p[0x462C] = 0u;
+
+        /* #14 Designator (0x0E) calls 0x4143E0, Outball (0x13) calls 0x456F9C */
+        p[0x55C] = 0u; p[0x74] = 1u; m172_t_wr32(p, 0x40Cu, 0x0Eu);
+        m181_world[0x41E4] = 4u; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #14 designator 4143E0",
+                 m181_count_va(0x4143E0u) == 1 && m181_eax[m181_find_va(0x4143E0u)] == 4, 1);
+        m172_t_wr32(p, 0x40Cu, 0x13u); m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #15 outball throw 456F9C + 467040",
+                 m181_count_va(0x456F9Cu) == 1 && m181_count_va(0x467040u) == 1, 1);
+
+        /* #16 Remote Mine (slot 4, wid=9): plant sets 0x4616=1, second fire detonates 0x4AD4C0 */
+        p[0x55C] = 4u; p[0x4616] = 0u; m172_t_wr32(p, 0x40Cu + 4u * 0x38u, 9u);
+        m172_t_wr16(p, 0x40Cu + 4u * 0x38u + 0x10u, 0u);
+        m181_fire_ret = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #16 remote mine plant", p[0x4616] == 1u, 1);
+        m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #17 remote mine detonate",
+                 p[0x4616] == 0u && m181_count_va(0x4AD4C0u) == 1, 1);
         p[0x74] = 0u;
-        m172_t_wr16(p, 0x45F8u, 0u);
-        p[0x44u + 0x32u] = 1u; /* dead */
-        p[0x292u] = 0x11u; /* posture 0x11 */
-        death_flag = 1u;
-        m172_t_wr16(p, 0x4610u, 0x1EAu);
-        m181_net_active = 0; m181_dt_ticks = 1; m181_reset();
+
+        /* #18 First-person camera hides body mesh; burn hazard SP vcall08 & MP 0x472728 */
+        p[0x47] = 0x0Au; p[0x76] = 0u; m181_burn_ret = 3; m181_rand_val = 1;
+        m181_net_active = 0; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #18 1p hide + SP burn hazard",
+                 m172_t_rd32(m181_pobj, 0x0Cu) == 0u && m181_vc_n == 1 &&
+                 m181_count_va(0x431E0Cu) == 1, 1);
+        m181_net_active = 1; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #19 MP burn hazard 472728(haz-1)",
+                 m181_count_va(0x472728u) == 1 && m181_s2[m181_find_va(0x472728u)] == 2, 1);
+        m181_burn_ret = 0; m181_net_active = 0; p[0x47] = 0x0Bu;
+
+        /* #20 Fall death timer 0x4612 (ANUB03_death): tick 1 saves suit, tick 0xB4 -> 0x47AC6C(1) */
+        m172_t_wr16(p, 0x4612u, 1u); m181_dt_ticks = 2; m181_rand_val = 0; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #20 fall death 4612 start",
+                 saved_suit == 0x0B && p[0x76] == 1u && p[0x292] == 0x0Eu &&
+                 m172_t_rd16(p, 0x4612u) == 3u, 1);
+        m172_t_wr16(p, 0x4612u, 0xB2u); m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #21 fall death 4612 SP end(1)",
+                 m172_t_rd16(p, 0x4612u) == 0u && m181_count_va(0x47AC6Cu) == 1 &&
+                 m181_eax[m181_find_va(0x47AC6Cu)] == 1, 1);
+
+        /* #22 Fall death timer 0x4612 MP with respawns left sets p[0x4630]=1 */
+        m181_net_active = 1; m181_mp_respawns_left = 1; m181_time_ms = 5555u;
+        m172_t_wr16(p, 0x4612u, 8u); p[0x4630] = 0u; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #22 fall death 4612 MP respawn",
+                 p[0x4630] == 1u && respawn_t0 == 5555u && m181_count_va(0x455BC4u) == 1, 1);
+        p[0x4630] = 0u;
+
+        /* #23 OOB timer 0x4614 > 0x258: SP calls 0x47AC6C(5), MP kills & sets 4610=0x0A */
+        m181_net_active = 0; m172_t_wr16(p, 0x4614u, 0x258u); m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #23 oob 4614 SP end(5)",
+                 m172_t_rd16(p, 0x4614u) == 0u && m181_eax[m181_find_va(0x47AC6Cu)] == 5, 1);
+        m181_net_active = 1; m172_t_wr16(p, 0x4614u, 0x258u); m172_t_wr16(p, 0x4610u, 0u);
+        p[0x49] = 1u; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #24 oob 4614 MP glider crash",
+                 m172_t_rd16(p, 0x4610u) == 0x0Au - 2u && m181_count_va(0x42F494u) == 1, 1);
+        p[0x49] = 0u;
+
+        /* #25 Combat death timer 0x4610: post==0x11 2x rand + expiry <= 1 -> SP end(1) */
+        m181_net_active = 0; m172_t_wr16(p, 0x45F8u, 0u); p[0x44u + 0x32u] = 1u;
+        p[0x292u] = 0x11u; death_flag = 1u; m172_t_wr16(p, 0x4610u, 0x1EAu);
+        m181_dt_ticks = 1; m181_reset();
         ow_player_local_actions_tick(0, 1, &g, &m181_ops);
-        expect_i("c181 local_actions post 0x11 2x rand",
+        expect_i("c181 46E974 #25 death 4610 post 0x11 2x rand",
                  m181_rand_calls >= 2 && death_flag == 0u, 1);
+        m172_t_wr16(p, 0x4610u, 2u); m181_dt_ticks = 2; m181_reset();
+        ow_player_local_actions_tick(0, 2, &g, &m181_ops);
+        expect_i("c181 46E974 #26 death 4610 expiry SP end(1)",
+                 m172_t_rd16(p, 0x4610u) == 1u && m181_count_va(0x47AC6Cu) == 1 &&
+                 m181_eax[m181_find_va(0x47AC6Cu)] == 1, 1);
     }
 
-    /* 181-5: player_sim_tick (0x47117C) */
+    /* 181-5: player_sim_tick (0x47117C) -- 24 targeted cases */
     {
         uint8_t *p0 = m181_players;
         uint8_t *p1 = m181_players + 0x48E4;
         memset(m181_players, 0, sizeof m181_players);
         memset(m181_pobj, 0, sizeof m181_pobj);
         memset(m181_pickup, 0, sizeof m181_pickup);
-        p0[0x10] = 1u; /* local slot 0 */
+        m181_fps_ret = 30; m181_dt_ticks = 2;
+        p0[0x10] = 1u;
         m172_t_wr32(p0, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
-        p0[0x290] = 0x18u; /* gender frame sound */
-        p0[0x291] = 0x05u; /* prev != 0x18 */
-        p0[0x49] = 1u; /* glider active (+0x15E sig) */
+        p0[0x290] = 0x18u; p0[0x291] = 0x05u; p0[0x49] = 1u;
         m172_t_wr16(p0, 0x45F8u, 50u);
-        m172_t_wr16(p0, 0x45F2u, 1000u); /* high sig -> double 0x4CC53C decay */
-        m172_t_wr32(m181_pickup, 0x14u, 0x00020007u); /* i16=7, i32=0x20007 */
+        m172_t_wr16(p0, 0x45F2u, 1000u);
+        m172_t_wr32(m181_pickup, 0x14u, 0x00020007u);
         p1[0x10] = 1u;
         m172_t_wr32(p1, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
-        m172_t_wr32(p1, 0x00u, 1u); /* remote slot 1 */
+        m172_t_wr32(p1, 0x00u, 1u);
         m172_t_wr16(p1, 0x45F8u, 50u);
-        m181_dt_ticks = 2; m181_net_active = 1; m181_pickup_near = 1;
-        m181_pickup_take_ret = 1;
+        m181_net_active = 1; m181_pickup_near = 1; m181_pickup_take_ret = 1;
         m181_reset();
         ow_player_sim_tick(&g, &m181_ops);
         {
             int idx_3b9c = m181_find_va(0x473B9Cu);
             int idx_e13c = m181_find_va(0x46E13Cu);
             int idx_247c = m181_find_va(0x47247Cu);
-            expect_i("c181 player_sim pickup i16/i32 + remote 0x47247C",
+            expect_i("c181 47117C #1 pickup i16/i32 + remote 47247C",
                      idx_3b9c >= 0 && m181_edx[idx_3b9c] == 7 &&
                      idx_e13c >= 0 && m181_eax[idx_e13c] == 0x00020007 &&
                      idx_247c >= 0 && m181_s0[idx_247c] == 1 &&
-                     m181_count_va(0x4CC53Cu) >= 2 &&
-                     m181_count_va(0x428980u) == 2 &&
-                     m181_count_va(0x46E974u) == 1, 1);
+                     m181_count_va(0x428980u) == 2 && m181_count_va(0x46E974u) == 1, 1);
         }
+
+        /* #2..#6 Suit base radar signatures (0=0x64, 1=0xC8, 3=0x12C, 2/4=0x190) + glider +0x15E */
+        {
+            static const int8_t suits[5] = { 0, 1, 2, 3, 4 };
+            static const uint16_t want_sig[5] = { 0x64u, 0xC8u, 0x190u, 0x12Cu, 0x190u };
+            int sk;
+            p1[0x10] = 0u; m181_pickup_near = 0; m181_net_active = 0;
+            for (sk = 0; sk < 5; sk++) {
+                memset(p0, 0, 0x48E4u);
+                p0[0x10] = 1u; m172_t_wr32(p0, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
+                p0[0x4600] = (uint8_t)suits[sk];
+                m172_t_wr32(p0, 0x104u, 500u);
+                ow_player_sim_tick(&g, &m181_ops);
+                expect_i("c181 47117C suit base sig", m172_t_rd16(p0, 0x12u), (int)want_sig[sk]);
+            }
+            /* #7 Glider adds +0x15E to base signature and increments wing fold p+0xA2 */
+            p0[0x4600] = 1u; p0[0x49] = 1u; m172_t_wr16(p0, 0xA2u, 0u); m172_t_wr16(p0, 0x12u, 0u);
+            ow_player_sim_tick(&g, &m181_ops);
+            expect_i("c181 47117C #7 glider sig + fold inc",
+                     m172_t_rd16(p0, 0x12u) == (0xC8u + 0x15Eu) && m172_t_rd16(p0, 0xA2u) == 1u, 1);
+
+            /* #8 Glider fold caps at 8 and retracts down toward 0 when p[0x49]=0 */
+            m172_t_wr16(p0, 0xA2u, 8u);
+            ow_player_sim_tick(&g, &m181_ops);
+            expect_i("c181 47117C #8 glider fold cap 8", m172_t_rd16(p0, 0xA2u), 8);
+            p0[0x49] = 0u;
+            ow_player_sim_tick(&g, &m181_ops);
+            expect_i("c181 47117C #9 glider fold dec", m172_t_rd16(p0, 0xA2u), 7);
+        }
+
+        /* #10 Speed-tier signature boosts (+0x64 +0x32 +0x32 +0x32 +0x64) + firing +0x12C */
+        m172_t_wr16(p0, 0x12u, 0u); p0[0x4600] = 0u; p0[0x49] = 0u;
+        m172_t_wr32(p0, 0x104u, 100u); m172_t_wr32(p0, 0xB4u, 500u); /* spd_rate=250 >= 2*100 */
+        p0[0x4608] = 1u;
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #10 max speed+fire sig",
+                 m172_t_rd16(p0, 0x12u) == (0x64u + 0x64u + 0x32u + 0x32u + 0x32u + 0x64u + 0x12Cu) &&
+                 p0[0x4608] == 0u, 1);
+
+        /* #11 Signature gradual decay by dt_ticks & cloak zeros p+0x12 */
+        m172_t_wr32(p0, 0xB4u, 0u); m172_t_wr16(p0, 0x12u, 0x200u); m181_dt_ticks = 2;
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #11 sig decay by dt", m172_t_rd16(p0, 0x12u), 0x1FE);
+        m172_t_wr32(p0, 0x4620u, 50u);
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #12 cloak zeros sig", m172_t_rd16(p0, 0x12u), 0);
+        m172_t_wr32(p0, 0x4620u, 0u);
+
+        /* #13 Pickup refused -> shows msg_full via 0x4740E4 */
+        m181_pickup_near = 1; m181_pickup_take_ret = 0; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #13 pickup full msg",
+                 m181_count_va(0x4740E4u) == 1 &&
+                 m181_edx[m181_find_va(0x4740E4u)] == (int32_t)(uintptr_t)g.msg_full_747f7c, 1);
+        m181_pickup_near = 0;
+
+        /* #14 Dead local (p[0x4630]=1) skips 0x46E974 and ticks weapon cooldowns directly */
+        p0[0x4630] = 1u; p0[0x55D] = 3u; m181_net_active = 0; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #14 dead local skips 46E974 + ticks 3 weaps",
+                 m181_count_va(0x46E974u) == 0 && m181_count_va(0x475808u) == 3, 1);
+
+        /* #15 MP local respawn wait (< 0x7D0 blocked) vs elapsed > 0x7D0 + key -> 0x4732C0 */
+        m181_net_active = 1; respawn_t0 = 1000u; m181_time_ms = 2000u; m181_any_key_down = 1;
+        saved_suit = 0x0Cu; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #15 MP respawn wait blocked", m181_count_va(0x4732C0u), 0);
+        m181_time_ms = 3500u; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #16 MP local respawn fires",
+                 m181_count_va(0x4732C0u) == 1 && p0[0x47] == 0x0Cu &&
+                 m181_count_va(0x47AC64u) == 1, 1);
+        p0[0x4630] = 0u; m181_any_key_down = 0;
+
+        /* #17 MP remote respawn triggers immediately when p1[0x4630]=1 */
+        p1[0x10] = 1u; p1[0x4630] = 1u; m172_t_wr32(p1, 0x00u, 1u);
+        m172_t_wr32(p1, 0x04u, (uint32_t)(uintptr_t)m181_pobj);
+        m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #17 MP remote respawn immediate",
+                 m181_count_va(0x4732C0u) == 1 && m172_t_rd32(m181_pobj, 0x0Cu) == 1u, 1);
+        p1[0x10] = 0u;
+
+        /* #18 Skeleton init on p+0x150 == 0 vs skip when initialized */
+        m172_t_wr32(p0, 0x150u, 0u); m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #18 skeleton init", m181_count_va(0x414D68u), 1);
+        m172_t_wr32(p0, 0x150u, 1u); m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #19 skeleton already init", m181_count_va(0x414D68u), 0);
+
+        /* #20 Footstep male/female frame window (0x93..0x9D male, 0x3C..0x46 female) */
+        p0[0x290] = 0x18u; p0[0x46] = 0u; m172_t_wr32(p0, 0x288u, 0x95u); m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #20 footstep male in-window",
+                 m181_eax[m181_find_va(0x4AE6B4u)] == 0, 1);
+        p0[0x46] = 1u; m172_t_wr32(p0, 0x288u, 0x40u); m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #21 footstep female in-window",
+                 m181_eax[m181_find_va(0x4AE6B4u)] == 0, 1);
+        p0[0x290] = 0u;
+
+        /* #22 MP Assassin mode calls 0x4744C8 */
+        m181_net_active = 1; m181_net_mode = 1; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #22 MP assassin 4744C8", m181_count_va(0x4744C8u), 1);
+        m181_net_active = 0; m181_net_mode = 0;
+
+        /* #23 Local HUD radar trail scale (0x4412D0) */
+        sig_scale = 50; m172_t_wr16(p0, 0x12u, 200u); p0[0x4600] = 1u; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #23 local radar trail",
+                 m181_count_va(0x4412D0u) == 1 && m181_edx[m181_find_va(0x4412D0u)] == 100, 1);
+
+        /* #24 Burn timer decrements by dt_ticks, spawns fire 0x431EC8, drains p+0x9C by dt<<2 */
+        p0[0x461A] = 5u; m172_t_wr16(p0, 0x9Cu, 10u); m181_fps_ret = 30; m181_reset();
+        ow_player_sim_tick(&g, &m181_ops);
+        expect_i("c181 47117C #24 burn timer + drain clamp",
+                 p0[0x461A] == 3u && m172_t_rd16(p0, 0x9Cu) == 2u &&
+                 m181_count_va(0x431EC8u) == 1, 1);
     }
 
-    /* 181-6: mission_sim_tick (0x433F70) */
+    /* 181-6: mission_sim_tick (0x433F70) -- 26 targeted cases */
     {
         uint8_t *p0 = m181_players;
+        uint8_t *p1 = m181_players + 0x48E4;
         uint8_t *body = p0 + 0x44u;
         memset(m181_players, 0, sizeof m181_players);
+        memset(m181_pobj, 0, sizeof m181_pobj);
+        memset(m181_proj_node, 0, sizeof m181_proj_node);
         memset(m181_action_down, 0, sizeof m181_action_down);
         memset(m181_action_edge, 0, sizeof m181_action_edge);
+        memset(mp_done, 0, sizeof mp_done);
+        memset(mp_score, 0, sizeof mp_score);
+        memset(m181_ffa_score, 0, sizeof m181_ffa_score);
         p0[0x10] = 1u;
+        m172_t_wr32(body, 0xF8u, (uint32_t)(uintptr_t)m181_pobj);
         m172_t_wr32(body, 0x364u, 111u);
         m172_t_wr32(body, 0x368u, 222u);
         cam_idx = 0; cam_mode = 0;
         m181_dt_ticks = 2; m181_dt_sec = 0.05f;
         m181_net_active = 1; m181_net_mode = 4; m181_net_score_lim = 10;
         mp_timer_on = 0; m181_team_score[0] = 15;
+        m181_mp_lms_flag = 0; m181_mp_wipe_flag = 0; m181_mp_respawns_left = 1;
         m181_reset();
         ow_mission_sim_tick(&g, &m181_ops);
-        expect_i("c181 mission_sim cascade + 4843FC + 4E1AF8 look + mode4 discard",
-                 m181_count_va(0x46E01Cu) == 1 &&
-                 m181_count_va(0x4A9888u) == 1 &&
-                 m181_count_va(0x438B88u) == 1 &&
-                 m181_count_va(0x4235A0u) == 1 &&
-                 m181_count_va(0x427D84u) == 1 &&
-                 m181_count_va(0x47117Cu) == 1 &&
-                 m181_count_va(0x4843FCu) == 1 &&
-                 m181_count_va(0x411E78u) == 1 &&
-                 m181_count_va(0x436E08u) >= 1 &&
+        expect_i("c181 433F70 #1 cascade + 4E1AF8 + mode4 discard",
+                 m181_count_va(0x46E01Cu) == 1 && m181_count_va(0x4A9888u) == 1 &&
+                 m181_count_va(0x438B88u) == 1 && m181_count_va(0x4235A0u) == 1 &&
+                 m181_count_va(0x427D84u) == 1 && m181_count_va(0x47117Cu) == 1 &&
+                 m181_count_va(0x4843FCu) == 1 && m181_count_va(0x411E78u) == 1 &&
+                 m181_count_va(0x426C94u) == 1 && m181_count_va(0x427324u) == 1 &&
                  m181_count_va(0x47AC6Cu) == 0 &&
                  m181_last_4e1af8[0] == 111 && m181_last_4e1af8[1] == 222 &&
-                 m181_last_4e1af8[2] == 0 &&
-                 m181_count_va(0x4B5F08u) == 1 &&
+                 m181_last_4e1af8[2] == 0 && m181_count_va(0x4B5F08u) == 1 &&
                  m181_count_va(0x4A2AECu) == 1, 1);
 
-        /* Mode 3 adds 0x436E08 -> >= 10 -> triggers 5-arg 0x4D9BB4(0x71F, lim=10) */
-        m181_net_mode = 3;
-        m181_reset();
+        /* #2 Exact call ordering: 0x4A9888 < 0x47117C < 0x4843FC < 0x411E78 */
+        expect_i("c181 433F70 #2 exact tick ordering",
+                 m181_find_va(0x46E01Cu) < m181_find_va(0x4A9888u) &&
+                 m181_find_va(0x4A9888u) < m181_find_va(0x47117Cu) &&
+                 m181_find_va(0x47117Cu) < m181_find_va(0x4843FCu) &&
+                 m181_find_va(0x4843FCu) < m181_find_va(0x411E78u), 1);
+
+        /* #3 Mode 3 score limit hits 5-arg 0x4D9BB4(0x71F, lim=10) & increments mp_done */
+        m181_net_mode = 3; m181_reset();
         ow_mission_sim_tick(&g, &m181_ops);
         {
             int idx_lim = -1;
@@ -16096,9 +16679,136 @@ static void mission181_cases(void)
                     break;
                 }
             }
-            expect_i("c181 mission_sim mode3 score limit 5-arg 0x4D9BB4",
+            expect_i("c181 433F70 #3 mode3 score limit 5-arg",
                      m181_count_va(0x47AC6Cu) == 1 && idx_lim >= 0 &&
-                     m181_s4[idx_lim] == 10, 1);
+                     m181_s4[idx_lim] == 10 && mp_done[1] == 1, 1);
         }
+
+        /* #4 Mode 3 does not re-trigger once mp_done[1] > 0 */
+        m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #4 mp_done latch blocks repeat", m181_count_va(0x47AC6Cu), 0);
+
+        /* #5 FFA score limit (mode 0) triggers 0x47AC6C(4, 0x1B0) */
+        mp_done[1] = 0; m181_net_mode = 0; m181_ffa_score[2] = 10; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #5 FFA score limit",
+                 m181_count_va(0x47AC6Cu) == 1 && mp_done[1] == 1, 1);
+        m181_ffa_score[2] = 0; m181_net_score_lim = 0;
+
+        /* #6 MP timer expiry (rem <= 0) ends match */
+        mp_done[1] = 0; mp_timer_on = 1; m181_mp_timer_rem = 0; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #6 MP timer expiry",
+                 m181_count_va(0x47AC6Cu) == 1 && mp_timer_val == 0 && mp_done[1] == 1, 1);
+        mp_timer_on = 0;
+
+        /* #7..#9 MP Last-Man-Standing (0x455454!=0, respawns=0): mode 3 (+50), mode 0 (+50), mode 1 (+20) */
+        m181_mp_lms_flag = 1; m181_mp_respawns_left = 0;
+        mp_done[1] = 0; mp_score[1] = 0; m181_net_mode = 3; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #7 MP LMS mode3 +50",
+                 mp_score[1] == 0x32 && m181_count_va(0x47AC6Cu) == 1, 1);
+        mp_done[1] = 0; mp_score[1] = 0; m181_net_mode = 0; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #8 MP LMS mode0 +50",
+                 mp_score[1] == 0x32 && m181_count_va(0x47AC6Cu) == 1, 1);
+        mp_done[1] = 0; mp_score[1] = 0; m181_net_mode = 1; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #9 MP LMS mode1 +20",
+                 mp_score[1] == 0x14 && m181_count_va(0x47AC6Cu) == 1, 1);
+        m181_mp_lms_flag = 0;
+
+        /* #10 MP team-wipe victory (0x4554BC!=0, mode 4) */
+        mp_done[1] = 0; mp_score[1] = 0; m181_mp_wipe_flag = 1; m181_net_mode = 4; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #10 MP team wipe mode4",
+                 mp_score[1] == 0x32 && m181_count_va(0x47AC6Cu) == 1, 1);
+        m181_mp_wipe_flag = 0; m181_net_active = 0; m181_net_mode = 0;
+
+        /* #11 Dead body forces cam_mode=0, upgrades 0x0A->0x0B, shows obj+0x0C=1 */
+        body[0x32] = 1u; body[0x03] = 0x0Au; cam_mode = 1; m172_t_wr32(m181_pobj, 0x0Cu, 0u);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #11 dead body cam clamp",
+                 cam_mode == 0 && body[0x03] == 0x0Bu && m172_t_rd32(m181_pobj, 0x0Cu) == 1u, 1);
+        body[0x32] = 0u;
+
+        /* #12..#16 Camera keys 0x49 (dec clamp >=0x0A), 0x4A (inc clamp <=0x0E), 0x4B..0x4F direct */
+        body[0x03] = 0x0Au; cam_latch[0] = 1u; m181_action_edge[0x49] = 1;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #12 cam 0x49 floor 0x0A", body[0x03] == 0x0Au && cam_latch[0] == 0u, 1);
+        m181_action_edge[0x49] = 0;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #13 cam latch reset", cam_latch[0] == 1u, 1);
+        body[0x03] = 0x0Eu; m181_action_edge[0x4A] = 1;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #14 cam 0x4A ceil 0x0E", body[0x03] == 0x0Eu, 1);
+        m181_action_edge[0x4A] = 0; cam_latch[0] = 1u; m181_action_edge[0x4D] = 1;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #15 cam 0x4D sets 0x0C", body[0x03] == 0x0Cu, 1);
+        m181_action_edge[0x4D] = 0; cam_latch[0] = 1u; m181_action_edge[0x4F] = 1;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #16 cam 0x4F sets 0x0E", body[0x03] == 0x0Eu, 1);
+        m181_action_edge[0x4F] = 0;
+
+        /* #17..#18 Spectator cam 0x63 / 0x64 (wrap) in SP & MP */
+        m181_cheat_enabled = 1; cam_idx = 3; cam_mode = 0; cam_latch[0] = 1u;
+        m181_action_edge[0x63] = 1; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #17 spec cam 0x63 wrap SP",
+                 cam_mode == 1 && cam_idx == 0 && body[0x03] == 0x10u &&
+                 m181_count_va(0x414208u) == 1, 1);
+        m181_action_edge[0x63] = 0; cam_latch[0] = 1u; m181_action_edge[0x64] = 1;
+        m181_net_active = 1; m172_t_wr32(p1, 0x24u, 500u); m172_t_wr32(p1, 0x04u, 0u);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #18 spec cam 0x64 wrap MP",
+                 cam_mode == 1 && cam_idx == 3 && body[0x03] == 0x10u, 1);
+        m181_action_edge[0x64] = 0; m181_cheat_enabled = 0; m181_net_active = 0; cam_mode = 0;
+
+        /* #19 HUD visibility toggle 0x58 with latch */
+        hud_vis = 1u; hud_latch = 1; m181_action_edge[0x58] = 1;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #19 HUD toggle off", hud_vis == 0u && hud_latch == 0, 1);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #20 HUD latch holds", hud_vis == 0u, 1);
+        m181_action_edge[0x58] = 0;
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #21 HUD latch release", hud_latch == 1, 1);
+
+        /* #22..#24 Glider deploy (0x30 SP allow) & retract blocked by pitch vs allowed */
+        body[0x05] = 0u; glider_latch = 1u; m181_world[0x30B4] = 1u;
+        m172_t_wr32(body, 0x314u, 100u); m172_t_wr32(body, 0x320u, 200u);
+        m172_t_wr16(body, 0x5Eu, 8u); m181_action_edge[0x30] = 1; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #22 glider deploy SP",
+                 body[0x05] == 1u && m172_t_rd32(body, 0x314u) == 132u &&
+                 m172_t_rd32(body, 0x320u) == 264u && m172_t_rd16(body, 0x5Eu) == 0u &&
+                 m181_count_va(0x431A60u) == 1, 1);
+        /* Retract blocked by steep pitch >= 0x320 */
+        glider_latch = 1u; m172_t_wr16(body, 0x260u, 0x350u);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #23 glider retract blocked pitch", body[0x05] == 1u, 1);
+        /* Retract allowed when level */
+        glider_latch = 1u; m172_t_wr16(body, 0x260u, 0x100u); m172_t_wr16(body, 0x264u, 0x222u);
+        body[0x20] = 0u; body[0x21] = 0u; body[0x1F] = 0u; m181_reset();
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #24 glider retract SP",
+                 body[0x05] == 0u && body[0x19] == 1u &&
+                 m172_t_rd32(body, 0x314u) == 100u && m172_t_rd32(body, 0x320u) == 200u &&
+                 m172_t_rd16(body, 0x274u) == 0x222u, 1);
+        m181_action_edge[0x30] = 0;
+
+        /* #25..#26 Weaponcam active projectile (0x462D=1, 0x460C>=0) vs expired reset */
+        p0[0x462D] = 1u; m172_t_wr32(p0, 0x460Cu, 2u);
+        m181_proj_node[0x40] = 1u; m172_t_wr16(m181_proj_node, 0x30u, 10u);
+        m172_t_wr32(m181_proj_node, 0x0Cu, 777u); m172_t_wr32(m181_proj_node, 0x14u, 100u);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #25 weaponcam active",
+                 body[0x03] == 0x10u && m172_t_rd32(body, 0x37Cu) == 777u &&
+                 m172_t_rd32(body, 0x384u) == 196u, 1);
+        m172_t_wr16(m181_proj_node, 0x30u, 0u);
+        ow_mission_sim_tick(&g, &m181_ops);
+        expect_i("c181 433F70 #26 weaponcam expired reset",
+                 m172_t_rd32(p0, 0x460Cu) == 0xFFFFFFFFu, 1);
     }
 }

@@ -12,7 +12,9 @@
  */
 
 #include "renderer/ow_sha256.h"
+#include "standalone/ow_body_core.h"
 #include "standalone/ow_formats.h"
+#include "standalone/ow_mission_core.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -33,11 +35,12 @@ extern "C" {
 #define OW_SIM_MAX_AUDIO_EVENTS   64u
 #define OW_SIM_MAX_FX_EVENTS      64u
 
-/* Mission result codes matching outwars.exe (RESULT ret=4 on victory). */
+/* Mission result codes matching outwars.exe (1 = dead, 4 = victory, 5 = failed). */
 enum {
-    OW_MISSION_RUNNING  = 0,
-    OW_MISSION_VICTORY  = 4,
-    OW_MISSION_FAILED   = 5
+    OW_MISSION_RUNNING     = 0,
+    OW_MISSION_PLAYER_DEAD = 1,
+    OW_MISSION_VICTORY     = 4,
+    OW_MISSION_FAILED      = 5
 };
 
 /* Digital action bitmask for ow_sim_input.actions */
@@ -132,6 +135,15 @@ typedef struct ow_player_combat_ext {
     int32_t in_hazard_volume;    /* 0 or active DPC volume special_id */
     float   anim_time_s;
     int32_t anim_clip_id;
+
+    /* Verified hook player body state (0x428980 / 0x42F8E0 / 0x470EA4) */
+    ow_body_state body;
+    float         sync_yaw_deg;
+    float         sync_pitch_deg;
+    float         sync_vel[3];
+    int32_t       sync_grounded;
+    int32_t       sync_glider;
+    int           sync_valid;
 } ow_player_combat_ext;
 
 /* Typed audio & visual FX event ring buffers (consumed by ow_audio_bridge & ow_render_scene) */
@@ -298,6 +310,8 @@ typedef struct ow_sim_unit {
     int32_t  ai_state;
     float    anim_time_s;
     int32_t  anim_clip_id;
+    int32_t  wingman_count;   /* s[0xA5] SP player wingman count (mission.squadmates >= 0) */
+    int32_t  fire_sig_ticks;  /* Firing radar signature bonus timer (+300, 0x46E974) */
 } ow_sim_unit;
 
 typedef struct ow_sim_pickup {
@@ -331,6 +345,18 @@ typedef struct ow_sim_projectile {
     int32_t is_mine;
     int32_t is_remote_mine;
     int32_t is_napalm;
+
+    /* Verified 0x4A9888 projectile mover & swept-collision fields */
+    int32_t prev_pos[3];
+    int32_t mover_kind;
+    int32_t ballistic_stopped;
+    int32_t speed_cur;
+    int32_t speed_tgt;
+    int32_t speed_accel;
+    int32_t turn_rate;
+    int32_t ttl_ticks;
+    int16_t steer_angles[3];
+    int16_t swarm_ang_vel[3];
 } ow_sim_projectile;
 
 typedef struct ow_sim {
@@ -397,6 +423,11 @@ typedef struct ow_sim {
     uint32_t             fx_event_count;
     ow_sim_fx_event      fx_events[OW_SIM_MAX_FX_EVENTS];
 
+    /* Exact outwars.exe frame clock (0x52CEC0..CC, 0xF8FFE8..F8FFF0) & 0x4843FC 1s timer */
+    ow_body_clock          clock;
+    int                    clock_exact;
+    ow_mission_timer_state mission_timer;
+
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */
     void                *net_ctx;      /* optional back-pointer to ow_net_session */
@@ -419,6 +450,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed);
 /* Input & deterministic single-frame simulation tick (zero blocking!). */
 void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in);
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
+void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 
 /* Direct combat/scripting event injectors (also used by projectiles and unit tests). */
 void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage);

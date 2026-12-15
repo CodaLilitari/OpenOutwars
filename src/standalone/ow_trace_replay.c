@@ -454,12 +454,21 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
     out->pos[0]   = sim->player.pos[0];
     out->pos[1]   = sim->player.pos[1];
     out->pos[2]   = sim->player.pos[2];
-    out->yaw      = deg_to_4096(sim->player.yaw_deg);
-    out->pitch    = deg_to_4096(sim->player.pitch_deg);
-    out->roll     = deg_to_4096(sim->player.roll_deg);
-    out->vel[0]   = (int32_t)lroundf(sim->player.vel[0]);
-    out->vel[1]   = (int32_t)lroundf(sim->player.vel[1]);
-    out->vel[2]   = (int32_t)lroundf(sim->player.vel[2]);
+    if (sim->player.combat.body.initialized) {
+        out->yaw    = (int32_t)sim->player.combat.body.angles[2];
+        out->pitch  = (int32_t)sim->player.combat.body.angles[0];
+        out->roll   = (int32_t)sim->player.combat.body.angles[1];
+        out->vel[0] = sim->player.combat.body.vel[0];
+        out->vel[1] = sim->player.combat.body.vel[1];
+        out->vel[2] = sim->player.combat.body.vel[2];
+    } else {
+        out->yaw    = deg_to_4096(sim->player.yaw_deg);
+        out->pitch  = deg_to_4096(sim->player.pitch_deg);
+        out->roll   = deg_to_4096(sim->player.roll_deg);
+        out->vel[0] = (int32_t)lroundf(sim->player.vel[0]);
+        out->vel[1] = (int32_t)lroundf(sim->player.vel[1]);
+        out->vel[2] = (int32_t)lroundf(sim->player.vel[2]);
+    }
     out->hp       = sim->player.hp;
     out->armour   = sim->player.armor;
     out->fuel     = sim->player.jet_fuel;
@@ -474,15 +483,22 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
     if (sim->player.combat.glider_active) {
         mode |= OW_TRACE_MODE_GLIDER;
     }
-    if ((actions & OW_SIM_ACT_JUMP) != 0u && !sim->player.grounded &&
-        sim->player.jets_enabled && sim->player.jet_fuel > 0) {
+    if (sim->player.combat.body.initialized ? (sim->player.combat.body.jet_active != 0u)
+        : ((actions & OW_SIM_ACT_JUMP) != 0u && !sim->player.grounded &&
+           sim->player.jets_enabled && sim->player.jet_fuel > 0)) {
         mode |= OW_TRACE_MODE_JET;
     }
-    if (sim->player.combat.in_hazard_volume == (int32_t)OW_VOL_WATER) {
+    if (sim->player.combat.in_hazard_volume == (int32_t)OW_VOL_WATER ||
+        sim->player.combat.body.in_water != 0u) {
         mode |= OW_TRACE_MODE_UNDERWATER;
     }
-    if (sim->player.hp <= 0 || sim->player.combat.respawn_ticks > 0) {
+    if (sim->player.hp <= 0 ||
+        sim->player.combat.body.death_timer_4610 > 0 ||
+        sim->player.combat.body.fall_death_timer_4612 > 0) {
         mode |= OW_TRACE_MODE_DEAD;
+    }
+    if (sim->mission_result != OW_MISSION_RUNNING) {
+        mode |= OW_TRACE_MODE_END_QUEUED;
     }
     out->mode   = mode;
     out->result = sim->mission_result;
@@ -820,7 +836,6 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         const ow_trace_frame *orig = &trace->frames[i];
         ow_trace_frame sa;
         ow_sim_input in;
-        uint32_t dt_ms;
         uint32_t cat_mask = 0u;
         double delta = 0.0;
         char fields[OW_TRACE_FIELDS_CAP];
@@ -834,17 +849,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         in.mouse_dy = (float)orig->mouse_dy;
         ow_sim_set_input(sim, &in);
 
-        if (orig->dt_ticks > 0) {
-            dt_ms = ((uint32_t)orig->dt_ticks * 1000u + 30u) / 60u;
-        } else if (orig->dt_us > 0u) {
-            dt_ms = (orig->dt_us + 500u) / 1000u;
-        } else {
-            dt_ms = OW_SIM_DEFAULT_DT_MS;
-        }
-        if (dt_ms < 1u)   dt_ms = 1u;
-        if (dt_ms > 200u) dt_ms = 200u;
-
-        ow_sim_step(sim, dt_ms);
+        ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,

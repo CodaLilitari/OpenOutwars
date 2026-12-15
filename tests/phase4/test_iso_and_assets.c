@@ -669,8 +669,12 @@ static void test_real_mik01_iso_end_to_end(const char *tmp_dir)
         ow_replay_result res;
         static const char *mik01_csv =
             "frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n"
-            "0,0x01,590.35,0.0,33\n"
-            "2200,0x00,0.0,0.0,33\n";
+            "0,0x01,580.0,0.0,33\n"
+            "160,0x01,-210.0,0.0,33\n"
+            "161,0x01,0.0,0.0,33\n"
+            "1320,0x01,360.0,0.0,33\n"
+            "1321,0x01,0.0,0.0,33\n"
+            "1800,0x00,0.0,0.0,33\n";
 
         ow_game_config_defaults(&gcfg);
         gcfg.game_iso      = iso_path;
