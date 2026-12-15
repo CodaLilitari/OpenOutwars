@@ -1210,6 +1210,22 @@ static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
     wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
 }
 
+/* atan2_fixed (0x4C52BC) reads the i16 table at 0x52D7A4 in outwars.exe; the
+ * standalone keeps that table verbatim. Rounding atan() would give 302 for
+ * entry 256 and 512 for entry 512; the game's table has 301 and 511. */
+static void test_atan2_fixed_matches_exe_table(void)
+{
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(0, 0), 0x400);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(5, 0), 0x400);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(-5, 0), -0x400);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(0, 5), 0);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(0, -5), 0x800);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(1, 2), 301);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(-1, -2), 301 - 0x800);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(1, 1), 0x400 - 511);
+    OW_ASSERT_EQ_INT(ow_col_atan2_fixed(2, 1), 0x400 - 301);
+}
+
 static void test_hierarchy_collide_unit(void)
 {
     /* 1. Build a raw binary DCPM (ver 0x43) containing:
@@ -2043,6 +2059,7 @@ int main(void)
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
+    OW_RUN_TEST(test_atan2_fixed_matches_exe_table);
     OW_RUN_TEST(test_hierarchy_collide_unit);
     OW_RUN_TEST(test_real_gog_campaign_and_all_40_missions);
     OW_TEST_FINISH("phase4_ai_campaign");

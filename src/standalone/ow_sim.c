@@ -184,6 +184,7 @@ static void sim_push_audio(ow_sim *sim, int32_t clip_id)
  * --------------------------------------------------------------------------- */
 
 static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth);
+static void sim_build_player_areas(ow_sim *sim);
 
 static void sim_broadcast_event(ow_sim *sim, uint8_t kind,
                                 int32_t ea, int32_t eb, int32_t ec, int32_t ed,
@@ -699,6 +700,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
                               (sim->mission.mission_start == 2) ? 1 : 0);
     }
 
+    /* player_spawn_finalize (0x482940): the player's nav areas */
+    sim_build_player_areas(sim);
+
     /* Initialize previous-tick pose to exact spawn pose */
     sim->player.prev_pos[0]    = sim->player.pos[0];
     sim->player.prev_pos[1]    = sim->player.pos[1];
@@ -829,6 +833,104 @@ void ow_sim_damage_destructible(ow_sim *sim, uint16_t special_id, int32_t damage
     sim_broadcast_event(sim, 2u, (int32_t)special_id, 0, ev, 0, 0);
 }
 
+/* player_spawn_finalize (0x482940): the player's orders are packed into the
+ * scratch block at 0xA03918 by unit_orders_parse (0x4829C8, mission.c:547): a
+ * point order (target 2) keeps params[1], a point list (target 3) keeps
+ * params[0] entries from params[1]. Their nav bytes are appended to the area
+ * list, at most 24. The scratch block holds the last player-flagged unit's
+ * orders (mission.c:1340-1370), so that unit is used here. */
+static void sim_build_player_areas(ow_sim *sim)
+{
+    uint32_t ui;
+    int32_t pu = -1;
+    sim->player_area_count = 0u;
+    memset(sim->player_area_nav, 0, sizeof(sim->player_area_nav));
+    memset(sim->player_area_done, 0, sizeof(sim->player_area_done));
+    for (ui = 0u; ui < sim->mission.unit_count && ui < OW_MIS_MAX_UNITS; ui++) {
+        if ((sim->mission.units[ui].flags & 0x20u) != 0u) {
+            pu = (int32_t)ui;
+        }
+    }
+    if (pu < 0) {
+        return;
+    }
+    {
+        const ow_mis_unit *mu = &sim->mission.units[pu];
+        uint32_t oi;
+        for (oi = 0u; oi < mu->order_count && oi < OW_MIS_MAX_UNIT_ORDERS; oi++) {
+            const ow_mis_unit_order *o = &mu->orders[oi];
+            uint8_t data[8];
+            int32_t n, k;
+            if (o->target == 2u) {
+                n = 1;
+                data[0] = (uint8_t)o->params[1];
+            } else if (o->target == 3u) {
+                n = (int32_t)(uint8_t)o->params[0];
+                if (n > 8) n = 8; /* 9 data bytes per 16-byte record; params[1..8] */
+                for (k = 0; k < n; k++) {
+                    data[k] = (uint8_t)o->params[1 + k];
+                }
+            } else {
+                continue;
+            }
+            for (k = 0; k < n; k++) {
+                if (sim->player_area_count >= OW_SIM_PLAYER_AREAS) {
+                    continue;
+                }
+                sim->player_area_nav[sim->player_area_count] = data[k];
+                sim->player_area_count++;
+            }
+        }
+    }
+}
+
+static int32_t sim_abs_wrap(int32_t v)
+{
+    return (v < 0) ? (int32_t)(0u - (uint32_t)v) : v;
+}
+
+/* trigger_player_area_tick (0x485EB8, mission.c:21262), called by
+ * player_sim_tick (0x47117C) for each active player right after its body tick,
+ * with the visual object's position (mission.c:26361): Chebyshev distance
+ * against each listed nav point's acceptance radius (stored << 5 at load,
+ * mission.c:1087), one-shot only when the radius is positive. Every match posts
+ * "the player's unit reaches nav point n" to all triggers. */
+static void sim_player_area_tick(ow_sim *sim, const int32_t pos[3])
+{
+    uint32_t i;
+    for (i = 0u; i < sim->player_area_count; i++) {
+        uint32_t nav;
+        const ow_mis_nav_point *np;
+        int32_t dx, dy, dz, m, rad;
+        if (sim->player_area_done[i] != 0u) {
+            continue;
+        }
+        nav = sim->player_area_nav[i];
+        if (nav >= sim->mission.nav_count) {
+            continue;
+        }
+        np = &sim->mission.nav_points[nav];
+        dx = sim_abs_wrap((int32_t)((uint32_t)pos[0] - (uint32_t)np->world_pos[0]));
+        dy = sim_abs_wrap((int32_t)((uint32_t)pos[1] - (uint32_t)np->world_pos[1]));
+        dz = sim_abs_wrap((int32_t)((uint32_t)pos[2] - (uint32_t)np->world_pos[2]));
+        if (!sim->has_dpc) {
+            dz = 0; /* synthetic missions without terrain: the player free-falls, so test x/y only */
+        }
+        m = (dy >= dz) ? dy : dz;
+        if (dx >= m) {
+            m = dx;
+        }
+        rad = (int32_t)((uint32_t)np->acceptance_radius << 5);
+        if (m >= sim_abs_wrap(rad)) {
+            continue;
+        }
+        if (rad > 0) {
+            sim->player_area_done[i] = 1u;
+        }
+        sim_broadcast_event(sim, 1u, sim->player.unit_index, 4, (int32_t)nav, 0, 0);
+    }
+}
+
 /* Helper: evaluate Unit-reaches-nav (kind=1, b=4) & Unit-touches-volume (kind=1, b=5)
  * for either player (only_player==1, 0x4843FC) or non-player units (only_player==0, 0x411808). */
 static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
@@ -847,6 +949,9 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
         is_pl = (uidx == sim->player.unit_index) ? 1 : 0;
         if (only_player ? !is_pl : is_pl) continue;
 
+        if (tr->params[1] == 4 && is_pl) {
+            continue; /* the player's nav arrivals: sim_player_area_tick (0x485EB8) */
+        }
         if (tr->params[1] == 4) {
             int32_t nidx = tr->params[2];
             if (nidx >= 0 && (uint32_t)nidx < sim->mission.nav_count) {
@@ -985,8 +1090,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
             (void)ow_combat_step_players(sim, dt_ms);
             ow_sim_sync_slot_to_local_player(sim);
         } else {
-            /* Minimal fallback when ow_combat is stubbed: still uses verified 0x428980 body core */
-            if (sim->mission_result == OW_MISSION_RUNNING) {
+            /* Minimal fallback when ow_combat is stubbed: still uses verified 0x428980 body core.
+             * Like the combat path it keeps running after the mission has a result. */
+            {
                 ow_body_tick_events bev;
                 int mp_resp = 0, mp_oob = 0;
                 int32_t end_res;
@@ -1073,6 +1179,18 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 }
             }
         } /* !combat_handled (player step) */
+
+        /* 0x47117C runs trigger_player_area_tick (0x485EB8) for every active
+         * player after its body tick, alive or dead (mission.c:26361). */
+        sim_player_area_tick(sim, sim->player.pos);
+        {
+            uint32_t ps;
+            for (ps = 0u; ps < OW_SIM_MAX_PLAYERS; ps++) {
+                if ((int32_t)ps != sim->local_player_slot && sim->players[ps].active) {
+                    sim_player_area_tick(sim, sim->players[ps].pos);
+                }
+            }
+        }
 
     /* Phase D: World & Trigger tick (0x4843FC) BEFORE Units/AI (0x411E78) */
     sim_eval_world_triggers(sim, advance_us);

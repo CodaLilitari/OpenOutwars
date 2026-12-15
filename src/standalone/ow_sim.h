@@ -31,6 +31,7 @@ extern "C" {
 
 /* Stage 2 additive capacity constants */
 #define OW_SIM_MAX_PLAYERS        8u
+#define OW_SIM_PLAYER_AREAS       24u /* 0xA026A2 list cap in player_spawn_finalize (0x482940) */
 #define OW_SIM_MAX_WEAPON_SLOTS   6u
 #define OW_SIM_MAX_CTF_FLAGS      2u
 #define OW_SIM_MAX_AUDIO_EVENTS   64u
@@ -384,6 +385,14 @@ typedef struct ow_sim {
     uint8_t        trigger_fired[OW_MIS_MAX_TRIGGERS];
     uint32_t       trigger_fire_count[OW_MIS_MAX_TRIGGERS];
     uint32_t       total_triggers_fired;
+
+    /* Player nav areas (0xA026A1 count, 0xA026A2 nav indices, 0xA026BA done
+     * latches): the nav points of the player unit's point and point-list
+     * orders (player_spawn_finalize 0x482940), tested every tick against each
+     * player's position by trigger_player_area_tick (0x485EB8). */
+    uint8_t        player_area_count;
+    uint8_t        player_area_nav[OW_SIM_PLAYER_AREAS];
+    uint8_t        player_area_done[OW_SIM_PLAYER_AREAS];
 
     uint32_t       unit_count;
     ow_sim_unit    units[OW_MIS_MAX_UNITS];

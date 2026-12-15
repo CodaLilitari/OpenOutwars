@@ -282,6 +282,7 @@ void ow_body_init_for_suit(ow_body_state *b, int suit_cls,
     }
     ow_col_angles_to_matrix(b->angles, b->rot);
     ow_col_angles_to_matrix(b->move_angles, b->move_rot);
+    memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
 
     if (start_glider) {
         /* 0x42EDAC / 0x472D09: ANUB03 glider start: wings deployed, vy = 0x2F0 (752), airborne = 1 */
@@ -586,9 +587,13 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
 
     /* Stage 2: part_collide_world (0x4EAFF0)
      * Retail 0x42F8E0 copies pos into obj+0xEC (mission.c:22475), while obj+0xB4
-     * still holds the previous tick's rotation matrix (copied later in 0x46E974
-     * at mission.c:26336 from body+0x28C). */
+     * still holds the previous tick's rotation matrix: player_sim_tick (0x47117C)
+     * copies body+0x28C there after the body tick (mission.c:26336), and 0x42B9D4 built +0x28C from
+     * the integrated angles before that tick's collision turned the player
+     * (mission.c:22054). So the probes face last tick's integrated angles
+     * (obj_rot), while the swept previous pose uses the post-collision angles. */
     ow_col_setup_player_part(&part, pos, b->prev_angles, (int)b->glider_active);
+    memcpy(part.rot, b->obj_rot, sizeof(part.rot));
     ow_col_angles_to_matrix(b->prev_angles, prev_rot);
     prev_pos_lifted[0] = b->prev_pos[0];
     prev_pos_lifted[1] = b->prev_pos[1];
@@ -1389,6 +1394,10 @@ void ow_body_control_tick(ow_body_state *b,
             b->vel[1] = 0;
         }
     }
+
+    /* player_sim_tick (0x47117C) copies the body matrix to the visual object
+     * after the body tick (mission.c:26336); the next tick's probes use it. */
+    memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
 
     if (fuel_inout != NULL) {
         *fuel_inout = fuel;

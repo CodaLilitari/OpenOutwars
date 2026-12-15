@@ -56,7 +56,11 @@ function buildSyntheticMis() {
   i32(0);
   i32(1); pstr('Pilot'); i32(1); i32(5); pstr('inf_ma.dpc'); u16(100); i32(0);
   i32(0); i32(0); i32(0); i32(0); i32(0); i32(0);
-  i32(0); u8(0x21); zeros(8); i32(0);
+  i32(0); u8(0x21); zeros(8);
+  // 1 order: Patrol & Evade over a point list holding N0, so N0 is in the
+  // player's area list (player_spawn_finalize 0x482940), as in real missions
+  i32(1);
+  i32(-1); i32(0); i32(3); i32(1); i32(0); zeros(28);
   i32(0);
   return Buffer.concat(chunks);
 }

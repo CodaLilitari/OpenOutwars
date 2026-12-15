@@ -100,6 +100,8 @@ typedef struct ow_trace_diff_opts {
     int32_t check_vel;      /* 1 to compare vel[3], 0 to skip vel (default 1) */
     int32_t check_triggers; /* 1 to compare per-tick fired triggers (default 1) */
     int32_t check_units;    /* 1 to compare unit snapshots (default 1) */
+    const char *dump_path;  /* If set, write the standalone's frames here as OWTR v1
+                               (same line format as src/hook/trace.c; default NULL) */
 } ow_trace_diff_opts;
 
 typedef struct ow_trace_diff_report {
@@ -158,6 +160,11 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
                                 uint32_t actions, int32_t mdx, int32_t mdy,
                                 const uint32_t *prev_trig_counts,
                                 ow_trace_frame *out);
+
+/* Format one frame as an OWTR v1 "T ..." line (with trailing newline), in the
+ * same layout as the hook recorder's ow_trace_format_tick. Returns the length
+ * written, or 0 if buf is too small. */
+size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr);
 
 /* Compare two frame snapshots directly (pure function, used in unit tests).
  * Returns 0 if equal within opts, 1 if diverged (filling detail/delta). */

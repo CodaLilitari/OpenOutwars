@@ -25,6 +25,8 @@ enum {
     TR_CAT_UNITS    = 1u << 11
 };
 
+#define OW_TRACE_DUMP_LINE_CAP 16384u
+
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts)
 {
     if (opts == NULL) return;
@@ -37,6 +39,7 @@ void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts)
     opts->check_vel      = 1;
     opts->check_triggers = 1;
     opts->check_units    = 1;
+    opts->dump_path      = NULL;
 }
 
 void ow_trace_file_free(ow_trace_file *tf)
@@ -533,6 +536,55 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
 }
 
 /* -------------------------------------------------------------------------
+ * OWTR v1 Writer (standalone side of a replay, for line-by-line comparison)
+ * ------------------------------------------------------------------------- */
+
+size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
+{
+    size_t pos = 0u;
+    uint32_t i;
+    int n;
+
+    if (buf == NULL || cap == 0u || fr == NULL) {
+        return 0u;
+    }
+#define TR_PUT(...)                                                        \
+    do {                                                                   \
+        n = snprintf(buf + pos, cap - pos, __VA_ARGS__);                   \
+        if (n < 0 || (size_t)n >= cap - pos) { buf[0] = '\0'; return 0u; } \
+        pos += (size_t)n;                                                  \
+    } while (0)
+
+    TR_PUT("T %u %d %u 0x%x %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d 0x%x %d | ",
+           (unsigned)fr->tick, (int)fr->dt_ticks, (unsigned)fr->dt_us,
+           (unsigned)fr->actions, (int)fr->mouse_dx, (int)fr->mouse_dy,
+           (int)fr->pos[0], (int)fr->pos[1], (int)fr->pos[2],
+           (int)fr->yaw, (int)fr->pitch, (int)fr->roll,
+           (int)fr->vel[0], (int)fr->vel[1], (int)fr->vel[2],
+           (int)fr->hp, (int)fr->armour, (int)fr->fuel, (int)fr->weapon,
+           (int)fr->grounded, (unsigned)fr->mode, (int)fr->result);
+    if (fr->trig_count == 0u) {
+        TR_PUT("-");
+    }
+    for (i = 0u; i < fr->trig_count && i < OW_TRACE_MAX_TRIGS; i++) {
+        TR_PUT(i > 0u ? ",%d" : "%d", (int)fr->trigs[i]);
+    }
+    TR_PUT(" | ");
+    if (fr->unit_count == 0u) {
+        TR_PUT("-");
+    }
+    for (i = 0u; i < fr->unit_count && i < OW_TRACE_MAX_UNITS; i++) {
+        const ow_trace_unit *u = &fr->units[i];
+        TR_PUT("%s%d,%d,%d,%d,%d,0x%x", i > 0u ? ";" : "", (int)u->unit_id,
+               (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
+               (unsigned)u->state_flags);
+    }
+    TR_PUT("\n");
+#undef TR_PUT
+    return pos;
+}
+
+/* -------------------------------------------------------------------------
  * Tick-by-Tick Diff Engine
  * ------------------------------------------------------------------------- */
 
@@ -805,7 +857,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     ow_trace_diff_opts def;
     uint32_t i;
     uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
+    FILE *dump = NULL;
+    char *dump_line = NULL;
+    ow_trace_frame last_sa;
 
+    memset(&last_sa, 0, sizeof(last_sa));
     if (sim == NULL || !sim->loaded || trace == NULL ||
         trace->frame_count == 0u || out_report == NULL) {
         return -1;
@@ -832,6 +888,20 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_unit_tick     = -1;
     out_report->max_pos_err_tick    = -1;
 
+    if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
+        dump = fopen(opts->dump_path, "wb");
+        dump_line = (char *)malloc(OW_TRACE_DUMP_LINE_CAP);
+        if (dump == NULL || dump_line == NULL) {
+            if (dump != NULL) fclose(dump);
+            free(dump_line);
+            return -1;
+        }
+        fprintf(dump, "# openoutwars standalone replay of %s\n"
+                      "OWTR 1 mission=%s original_sim=0 tick_rate=%u seed=%u driver=%d\n",
+                trace->mission, trace->mission, (unsigned)trace->tick_rate,
+                (unsigned)trace->seed, (int)trace->driver_id);
+    }
+
     for (i = 0u; i < trace->frame_count; i++) {
         const ow_trace_frame *orig = &trace->frames[i];
         ow_trace_frame sa;
@@ -854,6 +924,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,
                                    prev_trigs, &sa);
+        if (dump != NULL) {
+            size_t n = ow_trace_format_frame(dump_line, OW_TRACE_DUMP_LINE_CAP, &sa);
+            if (n > 0u) fwrite(dump_line, 1u, n, dump);
+            last_sa = sa;
+        }
 
         out_report->orig_total_triggers += orig->trig_count;
         out_report->sa_total_triggers   += sa.trig_count;
@@ -928,6 +1003,13 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         }
     }
 
+    if (dump != NULL) {
+        fprintf(dump, "E ticks=%u final_result=%d final_pos=%d,%d,%d final_hp=%d final_armour=%d\n",
+                (unsigned)trace->frame_count, (int)last_sa.result, (int)last_sa.pos[0],
+                (int)last_sa.pos[1], (int)last_sa.pos[2], (int)last_sa.hp, (int)last_sa.armour);
+        fclose(dump);
+        free(dump_line);
+    }
     return 0;
 }
 

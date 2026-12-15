@@ -142,7 +142,11 @@ static void write_synthetic_mis_file(const char *path)
     W32(1);
     WP("Pilot"); W32(1); W32(5); WP("inf_ma.dpc"); W16(100); W32(0);
     W32(0); W32(0); W32(0); W32(0); W32(0); W32(0);
-    W32(0); W8(0x21u); WZ(8); W32(0);
+    W32(0); W8(0x21u); WZ(8);
+    /* 1 order: Patrol & Evade over a point list holding N0, so N0 is in the
+     * player's area list (player_spawn_finalize 0x482940) */
+    W32(1);
+    W32((uint32_t)-1); W32(0); W32(3); W32(1); W32(0); WZ(28);
     W32(0); /* pickups */
 
 #undef W8

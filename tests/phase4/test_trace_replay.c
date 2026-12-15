@@ -196,6 +196,46 @@ static void test_self_replay_and_injected_divergence(void)
     CHECK(rep.matched == 1 && rep.first_div_tick == -1 && rep.ticks_compared == 20u,
           "exact self-replay matched all 20 ticks");
 
+    /* 1b. The same replay with --trace-dump writes the standalone's frames as OWTR v1:
+     *     they parse back and equal the recorded frames tick for tick. */
+    {
+        static const char dump_path[] = "test_trace_replay_dump.owtr";
+        ow_trace_file dumped;
+        ow_trace_diff_opts dopts;
+        uint32_t k;
+        int same = 1;
+        ow_trace_diff_opts_defaults(&dopts);
+        dopts.dump_path = dump_path;
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &dopts, &rep) == 0 && rep.matched == 1,
+              "self-replay with dump matched");
+        CHECK(ow_trace_load_file(dump_path, &dumped) == 0, "dump parses as OWTR v1");
+        CHECK(dumped.frame_count == tf.frame_count && dumped.has_footer == 1 &&
+              strcmp(dumped.mission, "SYNTH01") == 0, "dump has every frame, a footer and the mission");
+        for (k = 0u; k < dumped.frame_count && k < tf.frame_count; k++) {
+            char f[OW_TRACE_FIELDS_CAP], d[OW_TRACE_DETAIL_CAP];
+            if (ow_trace_compare_frames(&tf.frames[k], &dumped.frames[k], &opts, f, sizeof(f),
+                                        d, sizeof(d), NULL, NULL) != 0) {
+                same = 0;
+            }
+        }
+        CHECK(same, "dumped frames equal the recorded frames");
+        ow_trace_file_free(&dumped);
+        (void)remove(dump_path);
+        dopts.dump_path = "no-such-dir/x/dump.owtr";
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &dopts, &rep) != 0, "unwritable dump path fails the replay");
+    }
+    {
+        char line[64];
+        ow_trace_frame big;
+        memset(&big, 0, sizeof(big));
+        big.unit_count = 4u;
+        CHECK(ow_trace_format_frame(line, sizeof(line), &big) == 0u && line[0] == '\0',
+              "format_frame reports a too-small buffer");
+    }
+    ow_sim_reset(&sim_rep, 77u);
+
     /* 2. Inject a synthetic divergence at tick 7 (pos[0] + 15, hp - 5) and verify exact detection! */
     tf.frames[7].pos[0] += 15;
     tf.frames[7].hp     -= 5;

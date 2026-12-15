@@ -105,6 +105,7 @@ static void print_usage(FILE *fp)
         "  --trace-no-vel           Ignore velocity field during --replay-trace diff\n"
         "  --trace-json             Emit structured JSON diff report for --replay-trace\n"
         "  --trace-strict           Exit code 3 if --replay-trace finds any divergence\n"
+        "  --trace-dump <f.owtr>    With --replay-trace, write the standalone's own frames as OWTR v1\n"
         "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256\n"
         "  --net <backend>          none | loopback | webrtc (default: none)\n"
         "  --signal <url>           WebRTC signaling endpoint (host:port or http://...)\n"
@@ -465,6 +466,8 @@ int main(int argc, char **argv)
             trace_opts.unit_pos_tol = (int32_t)strtol(argv[++i], NULL, 10);
         } else if (strcmp(a, "--trace-no-vel") == 0) {
             trace_opts.check_vel = 0;
+        } else if (strcmp(a, "--trace-dump") == 0 && i + 1 < argc) {
+            trace_opts.dump_path = argv[++i];
         } else if (strcmp(a, "--trace-json") == 0) {
             trace_json = 1;
         } else if (strcmp(a, "--trace-strict") == 0) {
