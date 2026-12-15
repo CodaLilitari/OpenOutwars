@@ -5,8 +5,12 @@ Needs the cryptography package; skipped without it.
 
 from __future__ import annotations
 
+import base64
 import io
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -128,6 +132,57 @@ class ReleaseSignTests(unittest.TestCase):
                 self.assertEqual(rs.main(["sign", "--force", str(key), str(sums)]), 1)
 
 
+@unittest.skipUnless(HAVE_CRYPTO, "needs the cryptography package")
+class AndroidKeystoreTests(unittest.TestCase):
+    PASS = b"a long test passphrase"
+
+    def test_keystore_holds_the_release_alias(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.serialization import pkcs12
+
+        data, fingerprint = rs.make_android_keystore(self.PASS, key_size=2048)
+        bundle = pkcs12.load_pkcs12(data, self.PASS)
+        self.assertEqual(bundle.cert.friendly_name, rs.ANDROID_KEY_ALIAS.encode("ascii"))
+        cert = bundle.cert.certificate
+        self.assertEqual(cert.fingerprint(hashes.SHA256()).hex(), fingerprint)
+        lifetime = cert.not_valid_after_utc - cert.not_valid_before_utc
+        self.assertGreaterEqual(lifetime.days, 365 * 49)
+        with self.assertRaises(ValueError):
+            pkcs12.load_pkcs12(data, b"the wrong passphrase")
+
+    @unittest.skipUnless(shutil.which("keytool"), "needs Java's keytool")
+    def test_java_reads_the_keystore(self):
+        data, fingerprint = rs.make_android_keystore(self.PASS, key_size=2048)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "k.p12"
+            path.write_bytes(data)
+            env = dict(os.environ, OW_TEST_STOREPASS=self.PASS.decode("ascii"))
+            out = subprocess.run(
+                ["keytool", "-list", "-v", "-storetype", "pkcs12", "-keystore", str(path),
+                 "-storepass:env", "OW_TEST_STOREPASS", "-alias", rs.ANDROID_KEY_ALIAS],
+                capture_output=True, text=True, env=env, timeout=120, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("PrivateKeyEntry", out.stdout)
+        self.assertIn(":".join(fingerprint[i:i + 2] for i in range(0, 64, 2)).upper(), out.stdout)
+
+    def test_command_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "openoutwars-android.p12"
+            out = io.StringIO()
+            real_make = rs.make_android_keystore
+            with mock.patch("getpass.getpass", side_effect=[self.PASS.decode()] * 2), \
+                    mock.patch.object(rs, "make_android_keystore",
+                                      lambda p: real_make(p, key_size=2048)), \
+                    redirect_stdout(out):
+                self.assertEqual(rs.main(["android-key", str(path)]), 0)
+            self.assertTrue(path.is_file())
+            b64 = (Path(tmp) / "openoutwars-android.p12.base64.txt").read_text(encoding="ascii")
+            self.assertEqual(base64.b64decode(b64), path.read_bytes())
+            self.assertIn("OW_ANDROID_KEYSTORE_BASE64", out.getvalue())
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(rs.main(["android-key", str(path)]), 1)
+
+
 class ReleaseKeyListTests(unittest.TestCase):
     """The keys built into the client and the list in docs/releasing.md agree."""
 
@@ -141,6 +196,17 @@ class ReleaseKeyListTests(unittest.TestCase):
         if HAVE_CRYPTO:
             for key in built_in:
                 rs.parse_pubkey(key)
+
+    def test_android_signing_setup_agrees(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for name in ("OW_ANDROID_KEYSTORE_BASE64", "OW_ANDROID_KEYSTORE_PASSWORD"):
+            self.assertIn("secrets." + name, workflow)
+        self.assertIn("OW_ANDROID_KEY_ALIAS: " + rs.ANDROID_KEY_ALIAS, workflow)
+        self.assertIn("-alias " + rs.ANDROID_KEY_ALIAS, workflow)
+        docs = (ROOT / "docs" / "releasing.md").read_text(encoding="utf-8")
+        section = docs.split("## Android signing certificate", 1)[1].split("\n## ", 1)[0]
+        fingerprints = re.findall(r"\b[0-9a-f]{64}\b", section)
+        self.assertTrue(len(fingerprints) == 1 or ("None yet" in section and not fingerprints))
 
 
 if __name__ == "__main__":

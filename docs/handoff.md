@@ -115,7 +115,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   `SHA256SUMS.txt` is signed with a release key built into the client
   (`SHA256SUMS.txt.minisig`, [releasing.md](releasing.md)). No key is built in
   yet, so it installs nothing until Andrei makes one on his own computer with
-  `tools/release_sign.py keygen` and its public key is added. The startup
+  `tools/release_sign.py keygen` and its public key is added. Release APKs
+  also need the Android signing key, kept as two GitHub secrets made with
+  `tools/release_sign.py android-key`; without them the release workflow stops. The startup
   check is on by default (`--no-update-check`, `--offline`,
   `OW_NO_UPDATE_CHECK=1` or the Options screen turn it off).
 - **Reserved for Andrei to decide:** Whether `v0.1.0` becomes a pre-release,

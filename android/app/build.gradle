@@ -101,6 +101,7 @@ android {
             if (System.getenv('OW_ANDROID_KEYSTORE') != null &&
                 file(System.getenv('OW_ANDROID_KEYSTORE')).exists()) {
                 storeFile file(System.getenv('OW_ANDROID_KEYSTORE'))
+                storeType 'pkcs12'
                 storePassword System.getenv('OW_ANDROID_KEYSTORE_PASS') ?: ''
                 keyAlias System.getenv('OW_ANDROID_KEY_ALIAS') ?: 'openoutwars'
                 keyPassword System.getenv('OW_ANDROID_KEY_PASS') ?: ''

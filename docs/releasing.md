@@ -34,9 +34,26 @@ A second key, made the same way and kept offline as a spare, lets a lost or leak
 
 minisign works too: `minisign -G` makes a key, and its public key goes in the same two places.
 
+## Once: make the Android signing key
+
+Android installs a new APK over an old one only when both are signed with the same key, so release APKs are signed with one fixed key. GitHub keeps it as two repository secrets, and only the release workflow uses them; continuous integration builds debug APKs without them.
+
+1. On your own computer: `python tools/release_sign.py android-key <folder outside the repository>/openoutwars-android.p12`
+
+   It asks twice for a passphrase of at least 12 characters, writes the keystore and `openoutwars-android.p12.base64.txt`, and prints the certificate's SHA-256. No Java is needed.
+2. On GitHub, open Settings → Secrets and variables → Actions → New repository secret, and add:
+   - `OW_ANDROID_KEYSTORE_BASE64`: everything in `openoutwars-android.p12.base64.txt`
+   - `OW_ANDROID_KEYSTORE_PASSWORD`: the passphrase
+
+   With the GitHub CLI instead: `gh secret set OW_ANDROID_KEYSTORE_BASE64 < openoutwars-android.p12.base64.txt`, then `gh secret set OW_ANDROID_KEYSTORE_PASSWORD`, which asks for the value.
+3. Delete the `.base64.txt` file. Back up the `.p12` file and its passphrase offline: GitHub never shows a secret again, and if the key is lost, players must uninstall the app, losing its data, before they can install an APK signed with a new key.
+4. Put the certificate SHA-256 under [Android signing certificate](#android-signing-certificate) below. From then on the release workflow refuses an APK signed with any other certificate.
+
+Without the two secrets the release workflow stops before it builds the APK, and it always refuses an APK signed with a debug key. Each release's APK gets a version code that rises with the version: MAJOR × 1,000,000 + MINOR × 1,000 + PATCH.
+
 ## Each release
 
-1. Tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` builds every platform and creates a **draft** release with the bundles and `SHA256SUMS.txt`. Nothing is public yet; the job summary repeats these steps.
+1. Tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` builds every platform, signs the APK with the Android key, and creates a **draft** release with the bundles and `SHA256SUMS.txt`. Nothing is public yet; the job summary repeats these steps.
 2. Download `SHA256SUMS.txt` from the draft release.
 3. Sign it: `python tools/release_sign.py sign <key file> SHA256SUMS.txt`. It asks for the passphrase, writes `SHA256SUMS.txt.minisig` and checks it. (With minisign: `minisign -Sm SHA256SUMS.txt -s <secret key>`.)
 4. Upload `SHA256SUMS.txt.minisig` to the draft, then publish the release.
@@ -52,3 +69,7 @@ Running the workflow again for a draft rebuilds its bundles and removes the old 
 ## Release keys
 
 None yet. Until a key is listed here and in `src/standalone/ow_release_keys.h`, the updater installs nothing.
+
+## Android signing certificate
+
+None yet. Once recorded here, anyone can check an APK with `apksigner verify --print-certs <apk>`: its "Signer #1 certificate SHA-256 digest" must match.
