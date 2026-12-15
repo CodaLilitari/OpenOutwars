@@ -239,25 +239,25 @@ The height then moves only when `+0x11C` is 0. The target is the ground plus `(+
 
 **Setup.** `hydran_setup` (`0x447C24`, slot `+0x10`) sets the defaults, makes two `rand()` draws and creates the sub-objects. The draws are `+0x1D0 = r % 5`, the phase of the fifth-frame ray, and `+0x1CC = ((r % 10 + 20) << 12) / 360`, 20 to 29 degrees. A class's own setup calls it first. `laborer_setup` (`0x444A50`) then makes five more draws, so each laborer takes seven numbers from the generator when it is created, and the order in which actors are created decides every later draw.
 
-**Laborer behaviors**, as `laborer_setup` registers them:
+**Laborer behaviors**, as `laborer_setup` registers them. A behavior's entry (0x28 bytes) holds a target local velocity (three i32 at `+0`), a turn rate (`+0xC`), an easing rate (`+0x10`), target angles (three i16 at `+0x14`, of which the handlers use the yaw at `+0x18`), a frame count (`+0x1C`) and a duration (`+0x20`). Easing is `approach_i32` (`0x4C650C`); the body keeps its current easing rate at `+0x28`.
 
-| State | Handler | Animation | Bytes |
-| ---: | --- | ---: | ---: |
-| 0 | `0x4102FC` | 1 | 162 |
-| 1 | `0x410574` | 0 | 182 |
-| 2 | `0x4106C0` | 1 | 130 |
-| 3 | `0x410648` | 1 | 120 |
-| 4 | `0x410744` | 1 | 69 |
-| 5 | `0x4108F8` | 3 | 200 |
-| 6 | `0x410838` | 3 | 190 |
-| 7 | `0x4109C0` | 3 | 76 |
-| 8 | `0x410798` | 1 | 160 |
-| 9 | `0x410574` | 0 | (state 1's) |
-| 21 | `0x4115EC` | 1 | 508 |
+| State | Handler | Animation | Bytes | Does |
+| ---: | --- | ---: | ---: | --- |
+| 0 | `0x4102FC` | 1 | 162 | Eases the body's rate toward the entry's (rate 10), then the velocity toward the entry's at that rate, counting frames; done when the velocity is reached and the count reaches the duration minus 1. Stops any turning. |
+| 1 | `0x410574` | 0 | 182 | Eases to a stop the same way; done when stopped and the duration has passed. Stops any turning. |
+| 2 | `0x4106C0` | 1 | 130 | Turns right toward the entry's yaw. It eases the yaw rate (`+0x40`) toward the turn rate (rate 6), never past the angle left, and is done when aligned. It wraps the actor's angles and the entry's in place first. |
+| 3 | `0x410648` | 1 | 120 | The same, turning left. |
+| 4 | `0x410744` | 1 | 69 | Turns the short way, by 3 or 2. |
+| 5 | `0x4108F8` | 3 | 200 | Eases the velocity to zero (rate 60) while turning right as 2. |
+| 6 | `0x410838` | 3 | 190 | The same, turning left as 3. |
+| 7 | `0x4109C0` | 3 | 76 | Stops while turning the short way, by 6 or 5; clears body `+0x50`. |
+| 8 | `0x410798` | 1 | 160 | Turns the short way while easing the velocity as 0 does; done when aligned. |
+| 9 | `0x410574` | 0 | (state 1's) | As 1. |
+| 21 | `0x4115EC` | 1 | 508 | Sets body `+0x50` and makes several `rand()` draws (a turn of a few degrees, a side, a speed of 160 to 224). Not decoded yet. |
 
 - **Bytes** run to the next function start in a linear sweep.
 - **`rand()`:** only `0x4115EC` draws from it.
-- **Mapping:** none of the handlers is mapped yet.
+- **Mapping:** the symbol map names the handlers of states 0 to 8 (`beh_drive` to `beh_stop_turn`); 21 is not mapped yet.
 - **Other classes:** ten classes register behaviors with animations, 10 to 15 each (123 calls of `table10c_2d0_set_417f98`). Six more register 9 each without animations (54 calls of `table10c_set_417efc`, `0x417EFC`).
 - **Pushes:** 50 unmapped functions push behaviors (133 calls of `behavior_push`). One is in the laborer's code (`0x44523C`), and twelve sit together at `0x47F1BC`–`0x481D80`.
 

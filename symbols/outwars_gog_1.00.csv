@@ -2,6 +2,15 @@
 address,name,kind,confidence,comment
 00410010,vec3_to_angles,func,confirmed,"EAX vec3, EDX out_angles: computes yaw/pitch via atan2_fixed and wraps via angles_wrap_i16 (54 callers)"
 00410060,rand_bit_half,func,confirmed,"calls rand() (0x4C65D9), returns rand()%0x1000 < 0x800 coin-flip (33 callers)"
+004102FC,beh_drive,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the body rate +0x28 toward entry +0x10 (approach_i32, rate 10) and the local velocity toward entry +0..+8 at that rate, counting frames in entry +0x1C; done when the velocity is reached and the count reaches entry +0x20 minus 1; zeroes the angular velocity (Hydran behavior state 0)"
+00410574,beh_stop,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the body rate toward entry +0x10 and the velocity to zero; done when stopped and the frame count reaches entry +0x20; zeroes the angular velocity (Hydran behavior states 1 and 9)"
+00410648,beh_turn_left,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: wraps the actor's angles and entry +0x14 in place, then eases the yaw rate (body i16 +0x40) toward entry +0xC (rate 6), never past the angle left to entry yaw +0x18; done when aligned (Hydran behavior state 3)"
+004106C0,beh_turn_right,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: as beh_turn_left, turning right (Hydran behavior state 2)"
+00410744,beh_turn,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: turns the short way to entry yaw +0x18 (angle_wrap_i32 of the difference) by beh_turn_left or beh_turn_right; done when aligned (Hydran behavior state 4)"
+00410798,beh_drive_turn,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: turns the short way as beh_turn while easing the rate and velocity as beh_drive; done when aligned (Hydran behavior state 8)"
+00410838,beh_stop_turn_left,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the velocity to zero (rate 60) while turning left as beh_turn_left (Hydran behavior state 6)"
+004108F8,beh_stop_turn_right,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the velocity to zero (rate 60) while turning right as beh_turn_right (Hydran behavior state 5)"
+004109C0,beh_stop_turn,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: clears body +0x50 and turns the short way by beh_stop_turn_left or beh_stop_turn_right; done when aligned (Hydran behavior state 7)"
 004117E8,unit_count_get,func,confirmed,returns int32 count of mission squad records at [0x530010]; reimplemented src/hook/mission.c
 004117F0,unit_get,func,confirmed,returns 0x530014 + index*0xE8 (live unit array); reimplemented src/hook/mission.c
 00411808,squad_waypoint_tick,func,confirmed,"EAX squad (0xE8B): skips when +0xA5!=0; checks materialized members via live_unit_arrived (0x454A34) or unmaterialized vec3_distance (0x4C68B8) against nav_point_get (0x4843A8) radius +0x0C, fires trigger_event_fire (0x485E2C) kind 1 (unit s8[+0x20], code 4, nav_id), increments/wraps step +0x98, and resets live +0x46/+0x169 flags; reimplemented src/hook/mission.c"
