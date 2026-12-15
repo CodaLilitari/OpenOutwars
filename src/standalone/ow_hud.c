@@ -40,6 +40,7 @@ static const char *const k_hud_suit_short[5] = {
     "INFANTRY", "SCOUT", "COMBAT", "ASSAULT", "DREADNAUT"
 };
 
+/* Short OpenOutwars HUD fallback abbreviations (project labels, not retail strings). */
 static const char *const k_hud_weap_short[20] = {
     "PULSE", "AUTO", "FRAG", "GUIDE",
     "FLCH", "RCKT", "T-MIN", "P-MIN",

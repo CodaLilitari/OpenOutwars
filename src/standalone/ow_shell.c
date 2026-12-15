@@ -102,12 +102,15 @@ static const char *const k_suit_names[5] = {
     "PAX-21 Dread   (AR 20 | FUEL 250 | RUN 784)"
 };
 
+/* Standalone shell display labels for weapon IDs 0..19.
+ * Note: IDs 8, 12, 14, 15, 17, 19 (and shortened UI labels here) are OpenOutwars
+ * project labels, not strings from outwars.exe/owres.dll (see ow_weapons_table.c). */
 static const char *const k_weapon_names[20] = {
     "Pulse Rifle", "Auto-Rifle", "Frag Grenade", "Guided Missile",
     "Flechette", "Rocket Pod", "Timed Mine", "Prox Mine",
     "Mine B", "Remote Mine", "ECM Grenade", "Cluster Grenade",
     "Anti-Jump", "Swarm Missile", "Designator", "Flare",
-    "Flamethrower", "Plasma Cannon", "Napalm Grenade", "Outball"
+    "Flame Thrower", "Plasma Cannon", "Napalm Grenade", "Outball"
 };
 
 static const char *const k_res_labels[3] = {

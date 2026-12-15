@@ -139,8 +139,9 @@ enum {
     OW_WFLAG_CLUSTER    = 1u << 10,
     OW_WFLAG_ECM        = 1u << 11,
     OW_WFLAG_ANTI_JUMP  = 1u << 12,
-    OW_WFLAG_OUTBALL    = 1u << 13,
-    OW_WFLAG_ENEMY_ONLY = 1u << 14
+    OW_WFLAG_OUTBALL       = 1u << 13,
+    OW_WFLAG_ENEMY_ONLY    = 1u << 14,
+    OW_WFLAG_PROJECT_LABEL = 1u << 15 /* name is an OpenOutwars project label, not a retail outwars.exe/owres.dll string */
 };
 
 /* Special hit-mode raw damage sentinel codes (mission.c:7991-8247) */
@@ -174,7 +175,8 @@ enum {
 
 typedef struct ow_weapon_spec {
     int32_t     id;
-    const char *name;
+    const char *name;           /* retail owres.dll weapon string when name_is_retail==1;
+                                   OpenOutwars project label when name_is_retail==0 (OW_WFLAG_PROJECT_LABEL) */
     uint32_t    kind;           /* ow_weapon_kind */
     uint32_t    flags;          /* OW_WFLAG_* */
     int32_t     raw_damage;     /* direct/base damage or OW_DMG_MODE_* */
@@ -192,6 +194,8 @@ typedef struct ow_weapon_spec {
     int32_t     sfx_fire;       /* .GRY SFX id hint (-1 = default) */
     int32_t     sfx_impact;     /* .GRY SFX id hint (-1 = default) */
     int32_t     model_id;       /* DPC model/sprite hint */
+    uint8_t     name_is_retail; /* 1 = verbatim retail owres.dll weapon string (14 entries);
+                                   0 = OpenOutwars project label (26 entries, OW_WFLAG_PROJECT_LABEL) */
 } ow_weapon_spec;
 
 typedef struct ow_suit_spec {

@@ -231,21 +231,51 @@ static void test_weapons_and_suits_tables(void)
     OW_ASSERT(ow_suit_get(-1) == NULL);
     OW_ASSERT(ow_suit_get(5) == NULL);
 
-    /* All 40 weapons valid with non-empty names, positive speed/ttl, exact IDs */
-    for (i = 0; i < (int)OW_COMBAT_WEAPON_COUNT; i++) {
-        const ow_weapon_spec *w = ow_weapon_get(i);
-        OW_ASSERT(w != NULL);
-        OW_ASSERT_EQ_INT(w->id, i);
-        OW_ASSERT(w->name != NULL && w->name[0] != '\0');
-        OW_ASSERT(w->cooldown_ticks > 0);
-        OW_ASSERT(w->max_ammo > 0);
-        OW_ASSERT(w->speed > 0);
-        OW_ASSERT(w->ttl_ticks > 0);
-        if (i >= 20) {
-            OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
-        } else {
-            OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
+    /* All 40 weapons valid with non-empty names, positive speed/ttl, exact IDs,
+     * and exact 14-retail / 26-project-label provenance split. */
+    {
+        int retail_count = 0;
+        int label_count = 0;
+        for (i = 0; i < (int)OW_COMBAT_WEAPON_COUNT; i++) {
+            const ow_weapon_spec *w = ow_weapon_get(i);
+            int is_label;
+            OW_ASSERT(w != NULL);
+            OW_ASSERT_EQ_INT(w->id, i);
+            OW_ASSERT(w->name != NULL && w->name[0] != '\0');
+            OW_ASSERT(w->cooldown_ticks > 0);
+            OW_ASSERT(w->max_ammo > 0);
+            OW_ASSERT(w->speed > 0);
+            OW_ASSERT(w->ttl_ticks > 0);
+            is_label = ((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u) ? 1 : 0;
+            OW_ASSERT_EQ_INT(w->name_is_retail ? 0 : 1, is_label);
+            if (w->name_is_retail) {
+                retail_count++;
+            } else {
+                label_count++;
+            }
+            if (i >= 20) {
+                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
+                OW_ASSERT((w->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
+                OW_ASSERT_EQ_INT((int)w->name_is_retail, 0);
+            } else {
+                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
+            }
         }
+        OW_ASSERT_EQ_INT(retail_count, 14);
+        OW_ASSERT_EQ_INT(label_count, 26);
+
+        /* Spot-check retail owres.dll names vs project-coined player labels */
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PULSE_RIFLE)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLAMETHROWER)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_NAPALM_GRENADE)->name_is_retail, 1);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_MINE_B)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_ANTI_JUMP)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_DESIGNATOR)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_FLARE)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_PLASMA_CANNON)->name_is_retail, 0);
+        OW_ASSERT_EQ_INT((int)ow_weapon_get(OW_WEAP_OUTBALL)->name_is_retail, 0);
+        OW_ASSERT((ow_weapon_get(OW_WEAP_MINE_B)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
+        OW_ASSERT((ow_weapon_get(23)->flags & OW_WFLAG_PROJECT_LABEL) != 0u);
     }
 
     /* Spot-check exact retail 0x529364 values across player & enemy weapons */
