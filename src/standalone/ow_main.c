@@ -202,6 +202,14 @@ static int cli_run_update_command(int do_install, int auto_yes, ow_update_channe
     printf("Status:         update available (%s -> %s).\n",
            ow_updater_current_version(), info.tag_name);
 
+    if (!ow_updater_can_install()) {
+        /* No release signing key in this build: report only (docs/releasing.md). */
+        printf("This build does not install updates; download %s from\n  %s\n",
+               info.tag_name, info.html_url[0] != '\0' ? info.html_url
+                                                       : "https://github.com/CodaLilitari/OpenOutwars/releases");
+        return do_install ? 1 : 0;
+    }
+
     if (!do_install) {
         printf("Run `openoutwars --install-update` to download, check the signature and SHA-256, and install.\n");
         return 0;

@@ -709,11 +709,25 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         } else if (idx == 6 && game != NULL) {
             ow_updater *u = ow_game_updater(game);
             if (u != NULL) {
-                if (sh->upd_snap.state == OW_UPD_STATE_AVAILABLE ||
-                    sh->upd_snap.state == OW_UPD_STATE_ERROR) {
+                if ((sh->upd_snap.state == OW_UPD_STATE_AVAILABLE ||
+                     sh->upd_snap.state == OW_UPD_STATE_ERROR) && !ow_updater_can_install()) {
+                    /* No release key in this build: send the player to the release page. */
+                    const char *url = sh->upd_snap.release.html_url;
+                    if (url[0] != '\0' && ow_updater_validate_url(url) == OW_UPDATE_OK &&
+                        ow_asset_open_url(url) == OW_ASSET_OK) {
+                        snprintf(sh->status_msg, sizeof(sh->status_msg),
+                                 "Opened the %s release page in your browser.",
+                                 sh->upd_snap.release.tag_name);
+                    } else {
+                        snprintf(sh->status_msg, sizeof(sh->status_msg), "Download it from %.200s",
+                                 url[0] != '\0' ? url
+                                                : "github.com/CodaLilitari/OpenOutwars/releases");
+                    }
+                } else if (sh->upd_snap.state == OW_UPD_STATE_AVAILABLE ||
+                           sh->upd_snap.state == OW_UPD_STATE_ERROR) {
                     if (ow_updater_start_install(u) == OW_UPDATE_OK) {
                         snprintf(sh->status_msg, sizeof(sh->status_msg),
-                                 "Downloading & verifying OpenOutwars %s (SHA-256)...",
+                                 "Downloading & verifying OpenOutwars %s (signature, SHA-256)...",
                                  sh->upd_snap.release.tag_name);
                     } else {
                         snprintf(sh->status_msg, sizeof(sh->status_msg),
@@ -2246,10 +2260,14 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 
                 if (shell->upd_snap.state == OW_UPD_STATE_AVAILABLE) {
                     int32_t bw = (pw - 64) / 3;
-                    snprintf(line, sizeof(line), "NEW RELEASE %s AVAILABLE (CURRENT v%s) - SHA-256 CHECKED ON INSTALL",
+                    int installable = ow_updater_can_install();
+                    snprintf(line, sizeof(line),
+                             installable ? "NEW RELEASE %s AVAILABLE (CURRENT v%s) - VERIFIED ON INSTALL"
+                                         : "NEW RELEASE %s AVAILABLE (CURRENT v%s)",
                              shell->upd_snap.release.tag_name, ow_updater_current_version());
                     sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6, line, c_warn, (pw - 48) / 8);
-                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6, "DOWNLOAD & INSTALL");
+                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6,
+                                  installable ? "DOWNLOAD & INSTALL" : "OPEN RELEASE PAGE");
                     sh_add_button(shell, font, px + 32 + bw, by + 20, bw, 24, 7, "LATER");
                     sh_add_button(shell, font, px + 40 + bw * 2, by + 20, bw, 24, 8, "DISABLE CHECKS");
                 } else if (shell->upd_snap.state == OW_UPD_STATE_DOWNLOADING ||
@@ -2278,7 +2296,8 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                     int32_t bw = (pw - 56) / 2;
                     sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, by + 6,
                                shell->upd_snap.status_text, sh_rgb565(255, 112, 96), (pw - 48) / 8);
-                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6, "RETRY UPDATE");
+                    sh_add_button(shell, font, px + 24, by + 20, bw, 24, 6,
+                                  ow_updater_can_install() ? "RETRY UPDATE" : "OPEN RELEASE PAGE");
                     sh_add_button(shell, font, px + 32 + bw, by + 20, bw, 24, 7, "LATER");
                 }
             }

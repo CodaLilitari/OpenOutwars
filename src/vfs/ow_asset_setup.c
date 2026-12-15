@@ -2014,7 +2014,19 @@ int ow_asset_show_open_file_dialog(void *sdl_window, const char *default_locatio
     return OW_ASSET_OK;
 }
 
+int ow_asset_open_url(const char *url)
+{
+    if (url == NULL || url[0] == '\0') return OW_ASSET_ERR_INVALID;
+    return SDL_OpenURL(url) ? OW_ASSET_OK : OW_ASSET_ERR_UNSUPPORTED;
+}
+
 #else /* !OW_HAVE_SDL3 || __EMSCRIPTEN__ */
+
+int ow_asset_open_url(const char *url)
+{
+    (void)url;
+    return OW_ASSET_ERR_UNSUPPORTED;
+}
 
 int ow_asset_show_open_folder_dialog(void *sdl_window, const char *default_location,
                                      ow_asset_picker_cb cb, void *ctx)

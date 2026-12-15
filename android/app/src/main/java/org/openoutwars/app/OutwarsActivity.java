@@ -662,11 +662,12 @@ public class OutwarsActivity extends SDLActivity {
                     String assetUrl = info.optString("asset_url", "");
                     String checksumsUrl = info.optString("checksums_url", "");
                     String signatureUrl = info.optString("signature_url", "");
+                    boolean installable = info.optBoolean("installable", false);
 
                     if (ok && available && isAllowlistedHttpsUrl(htmlUrl)
                             && htmlUrl.startsWith("https://github.com/")) {
                         showUpdateOfferDialog(current, tag, htmlUrl, assetName, assetUrl, checksumsUrl,
-                                signatureUrl);
+                                signatureUrl, installable);
                     } else if (userInitiated) {
                         if (ok) {
                             showToast("OpenOutwars v" + current + " is up to date.");
@@ -707,8 +708,10 @@ public class OutwarsActivity extends SDLActivity {
     private void showUpdateOfferDialog(final String current, final String tag,
                                        final String htmlUrl, final String assetName,
                                        final String assetUrl, final String checksumsUrl,
-                                       final String signatureUrl) {
-        final boolean canDownloadApk = isSafeSegment(tag)
+                                       final String signatureUrl, final boolean installable) {
+        // Without a release key built in, the app only links the release page.
+        final boolean canDownloadApk = installable
+                && isSafeSegment(tag)
                 && isSafeSegment(assetName)
                 && assetName.toLowerCase(Locale.US).endsWith(".apk")
                 && isAllowlistedHttpsUrl(assetUrl)

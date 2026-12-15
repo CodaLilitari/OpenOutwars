@@ -197,6 +197,15 @@ class ReleaseKeyListTests(unittest.TestCase):
             for key in built_in:
                 rs.parse_pubkey(key)
 
+    def test_release_workflow_follows_the_key_list(self):
+        """Releases publish unsigned while ow_release_keys.h is empty, and draft once it is not."""
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("src/standalone/ow_release_keys.h", workflow)
+        self.assertIn('if [ -n "${RELEASE_KEYS}" ]; then', workflow)
+        self.assertIn("--draft", workflow)
+        self.assertIn("DISPATCH_DRAFT", workflow)
+        self.assertIn("OW_ANDROID_RELEASE_KEY", workflow)
+
     def test_android_signing_setup_agrees(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         for name in ("OW_ANDROID_KEYSTORE_BASE64", "OW_ANDROID_KEYSTORE_PASSWORD"):

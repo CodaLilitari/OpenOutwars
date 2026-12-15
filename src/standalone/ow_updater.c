@@ -5012,7 +5012,7 @@ int ow_updater_evaluate_json_summary(const char *release_json, size_t release_js
                  "\"tag\":\"%s\",\"prerelease\":%s,\"html_url\":\"%s\","
                  "\"has_asset\":%s,\"asset_name\":\"%s\",\"asset_url\":\"%s\","
                  "\"asset_size\":%" PRIu64 ",\"has_checksums\":%s,\"checksums_url\":\"%s\","
-                 "\"has_signature\":%s,\"signature_url\":\"%s\"}",
+                 "\"has_signature\":%s,\"signature_url\":\"%s\",\"installable\":%s}",
                  avail ? "true" : "false",
                  esc_cur, esc_ver, esc_tag,
                  info.prerelease ? "true" : "false",
@@ -5023,7 +5023,9 @@ int ow_updater_evaluate_json_summary(const char *release_json, size_t release_js
                  info.has_checksums ? "true" : "false",
                  esc_curl,
                  info.has_signature ? "true" : "false",
-                 esc_surl);
+                 esc_surl,
+                 (ow_updater_can_install() && info.has_asset && info.has_checksums &&
+                  info.has_signature) ? "true" : "false");
     return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
 }
 
@@ -5333,12 +5335,25 @@ int ow_updater_start_check(ow_updater *u)
 #endif
 }
 
+int ow_updater_can_install(void)
+{
+#if defined(__EMSCRIPTEN__)
+    return 0;
+#else
+    return (ow_release_key_count() > 0u) ? 1 : 0;
+#endif
+}
+
 int ow_updater_start_install(ow_updater *u)
 {
     if (u == NULL) return OW_UPDATE_ERR_INVALID;
 #if defined(__EMSCRIPTEN__)
     return OW_UPDATE_ERR_UNSUPPORTED;
 #else
+    if (!ow_updater_can_install()) {
+        /* No release key: report-only, nothing to download. */
+        return OW_UPDATE_ERR_SIGNATURE;
+    }
     {
         int can_install = 0;
         upd_lock(u);
