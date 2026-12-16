@@ -555,6 +555,10 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
         const ow_sim_unit *su = &sim->units[i];
         ow_trace_unit u;
         uint32_t uf = 0u;
+        /* the recorder lists the original's squads, and mission_load_entities
+         * makes none for the player's unit when it has no squadmates */
+        if (su->is_player && su->wingman_count <= 0)
+            continue;
         if (su->active)           uf |= OW_TRACE_UFLAG_ACTIVE;
         if (su->alive)            uf |= OW_TRACE_UFLAG_ALIVE;
         if (su->lod_materialized) uf |= OW_TRACE_UFLAG_MATERIALIZED;

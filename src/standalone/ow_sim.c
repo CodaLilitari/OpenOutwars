@@ -618,7 +618,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         copy_cstr(u->name, sizeof(u->name), mu->name);
         u->type_id      = mu->type_id;
         u->side         = mu->side;
-        u->squad_size   = (mu->squad_size > 0u) ? mu->squad_size : 1u;
+        /* unit_create clamps the size byte, as a signed byte, to 1..5 */
+        {
+            int32_t size = (int32_t)(int8_t)mu->squad_size;
+            if (size >= 5) size = 5;
+            if (size < 1) size = 1;
+            u->squad_size = (uint8_t)size;
+        }
         u->flags        = mu->flags;
         u->active       = ((mu->flags & 0x01u) != 0u) ? 1 : 0;
         u->alive        = 1;
