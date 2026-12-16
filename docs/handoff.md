@@ -208,8 +208,10 @@ Milestone 3, the laborer's rules, is under way: Patrol & Defend, Hold, Patrol
 & Evade and the look that posts "unit is threatened" are ported, with the
 squads' own tick (unmaterialized orders, waypoints, order records). Four
 laborer squads match the original on every tick, and so do all of `Jug01`'s
-triggers. Hunt, Search & Destroy, Attack, Fire On and the target scan over
-the actor list come next. More traces (item 4) follow, once the units match
+triggers. The steering object (`+0x18C`) that the other orders walk with is
+ported and matches the original on a scripted run under emulation
+(`tools/emulate_steering.py`). Hunt, Search & Destroy, Attack, Fire On and
+the target scan over the actor list come next. More traces (item 4) follow, once the units match
 these eight.
 
 ## Key Phase 2 baseline receipts

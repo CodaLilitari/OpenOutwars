@@ -1334,6 +1334,29 @@ static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3])
     return ray.hit != 0;
 }
 
+/* The steering's probe (0x4C8F64): the world's ray, stopping at the first
+ * hit as the original asks (its two flags are 0 and 1). The probe's width
+ * only widens which nodes the original visits, so a thin ray answers the
+ * same. */
+static void ai_probe(void *user, const int32_t a[3], const int32_t b[3], int32_t margin,
+                     ow_hy_ray *out)
+{
+    const ow_sim *sim = (const ow_sim *)user;
+    ow_col_ray_result ray;
+    int k;
+    (void)margin;
+    memset(out, 0, sizeof *out);
+    if (sim == NULL || !sim->has_dpc)
+        return;
+    memset(&ray, 0, sizeof ray);
+    (void)ow_col_hierarchy_raycast(&sim->dpc, a, b, 1, &ray);
+    out->flags = (uint8_t)ray.hit;
+    for (k = 0; k < 3; k++) {
+        out->normal[k] = ray.normal[k];
+        out->pos[k] = ray.hit_pos[k];
+    }
+}
+
 typedef struct ai_event_user {
     ow_sim  *sim;
     uint32_t ui;
@@ -1424,6 +1447,8 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.frame_count = (uint32_t)(sim->tick - 1u);
         w.ray_hit = ai_ray_hit;
         w.ray_user = sim;
+        w.probe = ai_probe;
+        w.probe_user = sim;
         eu.sim = sim;
         eu.ui = ui;
         w.post_event = ai_post_event;

@@ -25,6 +25,7 @@
 
 #include "ow_hydran.h"
 #include "ow_unit_setup.h"
+#include "ow_hy_steer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -101,6 +102,9 @@ struct ow_hy_world {
      * 1 when something is hit. NULL: nothing is in the way. */
     int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
     void     *ray_user;
+    /* the steering's probe (0x4C8F64); NULL: nothing is in the way */
+    ow_hy_ray_fn probe;
+    void     *probe_user;
     /* trigger_event_fire (0x485E2C), at once: the event may change the
      * squad's order, and the callback then reads it again into order */
     void    (*post_event)(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
@@ -137,6 +141,11 @@ typedef struct ow_hy_laborer {
     uint8_t  sees_target;         /* +0x120 */
     int32_t  sight;               /* +0x1D4 */
     int32_t  threat_frames;       /* +0x1DC */
+    ow_hy_steer steer;            /* +0x18C */
+    int32_t  steer_target;        /* where +0x18C's +0x34 points: 0 nowhere, 1 steer_point,
+                                     2 the target as it was set (steer_kind, steer_actor) */
+    int32_t  steer_point[3];
+    int32_t  steer_kind, steer_actor;
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 

@@ -157,6 +157,42 @@ static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
     }
 }
 
+/* Where the steering's +0x34 points: a point it was given, or the target
+ * it was given, followed as that target moves. */
+static int r_steer_target(const ow_hy_rule_ctx *c, int32_t out[3])
+{
+    const ow_hy_laborer *l = c->l;
+    const ow_hy_world *w = c->w;
+    int k;
+    switch (l->steer_target) {
+    case 1:
+        for (k = 0; k < 3; k++)
+            out[k] = l->steer_point[k];
+        return 1;
+    case 2:
+        switch (l->steer_kind) {
+        case 1:
+            if (w->player_pos == NULL)
+                return 0;
+            for (k = 0; k < 3; k++)
+                out[k] = w->player_pos[k];
+            return 1;
+        case 2:
+            if (!w->has_mate)
+                return 0;
+            for (k = 0; k < 3; k++)
+                out[k] = w->mate_pos[k];
+            return 1;
+        case 3:
+            return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, l->steer_actor, out) : 0;
+        default:
+            return 0;
+        }
+    default:
+        return 0;
+    }
+}
+
 static void r_target_player(ow_hy_rule_ctx *c)
 {
     c->l->target = 1;
@@ -304,6 +340,7 @@ static int r_pd_run(ow_hy_rule_ctx *c)
     uint8_t nav;
 
     l->f168 = 0;
+    ow_hy_steer_reset(&l->steer);
     l->en184 = 0;
     l->en180 = 0;
     l->en17c = 1;
@@ -401,6 +438,7 @@ static int r_hold_run(ow_hy_rule_ctx *c)
         return 1;
     }
     l->f168 = 0;
+    ow_hy_steer_reset(&l->steer);
     l->en184 = 0;
     l->en180 = 0;
     if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range)
@@ -441,6 +479,7 @@ static int r_pe_run(ow_hy_rule_ctx *c)
     int k;
 
     l->f168 = 0;
+    ow_hy_steer_reset(&l->steer);
     l->en184 = 0;
     l->en180 = 0;
     l->facing_target = 0;
@@ -509,6 +548,7 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->side = side;
     l->hp = hp;
     l->last_hp = 0x19; /* laborer_setup over hydran_setup's 0xC */
+    ow_hy_steer_init(&l->steer, 0x80); /* hydran_setup's 0x60, then laborer_setup's */
     (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 0x6E);
     (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
@@ -604,6 +644,20 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     if (l->en180) {
         (void)ow_hy_prio_tick(&l->p180, &c);
         (void)ow_hy_order_tick(&l->o180, &c);
+    }
+    /* the steering object (+0x18C, vtable +0xC) */
+    {
+        ow_hy_steer_env env;
+        int32_t st[3];
+        memset(&env, 0, sizeof env);
+        env.ray = w->probe;
+        env.ray_user = w->probe_user;
+        env.ground = ground;
+        env.ground_user = ground_user;
+        env.seed = seed;
+        env.draws = &l->draws;
+        env.dt_ticks = w->dt_ticks;
+        ow_hy_steer_tick(&l->steer, a, r_steer_target(&c, st) ? st : NULL, &env);
     }
     /* the brain and the body, then actor_tick's move */
     if (!a->placed)
