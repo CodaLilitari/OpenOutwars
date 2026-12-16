@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the laborer's Hunt, Hold and cliff rules of outwars.exe under emulation and print goldens.
+"""Run the laborer's Hunt, Hold, Fire On and cliff rules of outwars.exe under emulation and print goldens.
 
 Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 (2.x), through tools/emulate_unit_load.py. Otherwise Python 3 standard
@@ -24,9 +24,10 @@ over from the step before), calls one rule with EAX A and EDX B, and
 records the result, the draws, the brain's stack, the actor's fields the
 rules write and the steering's. The rules:
 
-    0  the hunt's condition (0x445CBC)     3  Hunt's run (0x47ECE0)
-    1  the hunt's run (0x445EE8)           4  Hold's run (0x44523C)
-    2  the hunt's end (0x4466EC)           5  avoid the cliff edge (0x47F1BC)
+    0  the hunt's condition (0x445CBC)     4  Hold's run (0x44523C)
+    1  the hunt's run (0x445EE8)           5  avoid the cliff edge (0x47F1BC)
+    2  the hunt's end (0x4466EC)           6  Fire On's run (0x47EEF0)
+    3  Hunt's run (0x47ECE0)
 
 tests/phase4/test_hy_rules.c runs the same steps on the port's rules (as
 laborer_setup registers them) and compares. The tool prints the steps and
@@ -48,7 +49,7 @@ if str(TOOLS_DIR) not in sys.path:
 import emulate_unit_load as eul  # noqa: E402
 
 SEED = 0x13572468
-RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC)
+RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC, 0x47EEF0)
 NAV_BASE = 0xA01AC0
 # the nav points' positions and deviation radii, world units
 NAVS = (((8000, 30000, 600), 640), ((20000, 20000, 300), 1280), ((-4000, 9000, 0), 320))
@@ -61,14 +62,19 @@ FIELDS = ("fn", "brain_reset", "px", "py", "pz", "a0", "a1", "a2", "tgt", "tx", 
           "ord_t", "ord_nav", "seed", "sst")
 
 
-def state9_seed() -> int:
-    """A rand() state whose next draw is below 0x20 modulo 0x400 (the hunt's state 9)."""
+def seed_where(test) -> int:
+    """A rand() state whose next draw passes test."""
     seed = SEED
     while True:
         seed = (seed * 0x41C64E6D + 0x3039) & 0xFFFFFFFF
         nxt = (seed * 0x41C64E6D + 0x3039) & 0xFFFFFFFF
-        if ((nxt >> 16) & 0x7FFF) % 0x400 < 0x20:
+        if test((nxt >> 16) & 0x7FFF):
             return seed - (1 << 32) if seed >= 0x80000000 else seed
+
+
+def state9_seed() -> int:
+    """The hunt's state 9 comes when rand() % 0x400 is below 0x20."""
+    return seed_where(lambda r: r % 0x400 < 0x20)
 
 
 def steps() -> list[dict]:
@@ -152,6 +158,15 @@ def steps() -> list[dict]:
     st(fn=5, falling=1, fell_long=1)
     st(fn=5, falling=1, fell_long=0, a2=1800)
     st(fn=5, a2=-300)
+
+    # Fire On: turning to the order's nav point, then facing it exactly
+    st(fn=6, brain_reset=1, ord_t=2, ord_nav=0, px=8000, py=10000, pz=500, a0=0, a1=0, a2=300)
+    st(fn=6, brain_reset=1, a2=0, seed=seed_where(lambda r: r % 0x400 > 0x200))
+    st(fn=6, brain_reset=1, a2=0, seed=seed_where(lambda r: r % 0x400 == 0x200))
+    st(fn=6, brain_reset=1, a2=0, seed=seed_where(lambda r: r % 0x400 < 0x200))
+    st(fn=6, brain_reset=1, ord_t=2, ord_nav=1, a2=0)
+    st(fn=6, ord_t=3, ord_nav=2, a2=-1000)
+    st(fn=3, brain_reset=1, tgt=1, tx=8000, ty=12000, tz=500, kind_da=2)
 
     # random runs of the hunt: condition, then run and end until it ends
     for _ in range(12):
@@ -275,6 +290,15 @@ class Rules:
                         i32(e + 0x20)]
             else:
                 rec += [0] * 12
+        tt = i32(a + 0x158) & 0xFFFFFFFF
+        if tt == 0:
+            target_ = (0, 0)
+        elif tt == self.tpos:
+            target_ = (1, 0)
+        elif NAV_BASE <= tt < NAV_BASE + 24 * len(NAVS):
+            target_ = (4, (tt - NAV_BASE) // 24)
+        else:
+            target_ = (5, 0)
         tp = i32(st + 0x34) & 0xFFFFFFFF
         if tp == 0:
             target = (0, 0)
@@ -289,7 +313,7 @@ class Rules:
                 i32(a + 0x11C), *(u8(sub + 8) for sub in self.subs),
                 u8(st + 0x2C), self.r(st + 0x3C, "<b")[0], *target, i32(st + 0x40), i32(st + 0x44),
                 i32(st + 0x28), i32(st + 8), i32(st + 0xC), self.r(st + 0x10, "<b")[0], i32(st),
-                *self.r(st + 0x12, "<3h"), *self.r(st + 0x1C, "<3i")]
+                *self.r(st + 0x12, "<3h"), *self.r(st + 0x1C, "<3i"), *target_]
         return rec
 
     def step(self, s: dict) -> list[int]:

@@ -249,8 +249,10 @@ int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
 {
     if (ua == NULL || s >= ua->squad_count)
         return 0;
-    /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Hold, Hunt */
-    return ua->squads[s].type == 1020 && (cmd == 0u || cmd == 1u || cmd == 5u || cmd == 11u);
+    /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Hold,
+     * Fire On, Hunt */
+    return ua->squads[s].type == 1020 &&
+           (cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u);
 }
 
 int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])

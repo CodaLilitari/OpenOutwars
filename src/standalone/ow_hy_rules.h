@@ -122,8 +122,9 @@ typedef struct ow_hy_laborer {
     ow_hy_prio_list  p184;
     ow_hy_order_list o184;        /* +0x184: "hunt" */
     uint8_t  en178, en17c, en180, en184;
-    int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor */
-    int32_t  target_actor;        /* that actor's index */
+    int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor,
+                                     4 a nav point (Fire On's) */
+    int32_t  target_actor;        /* that actor's index, or the nav point's */
     int32_t  side;                /* +0x18 */
     int32_t  range;               /* +0x164 */
     int32_t  speed;               /* +0x1C0 (drawn) */

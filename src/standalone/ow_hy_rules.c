@@ -152,6 +152,12 @@ static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
         return 1;
     case 3:
         return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, l->target_actor, out) : 0;
+    case 4:
+        if (w->nav_pos == NULL || l->target_actor < 0 || (uint32_t)l->target_actor >= w->nav_count)
+            return 0;
+        for (k = 0; k < 3; k++)
+            out[k] = w->nav_pos[l->target_actor][k];
+        return 1;
     default:
         return 0;
     }
@@ -836,6 +842,50 @@ static int r_hunt184_run(ow_hy_rule_ctx *c)
     return 1;
 }
 
+/* 0x47EEF0: Fire On's run. The targeting, the cliff rule and the hunt go
+ * off, and the order's nav point becomes the target (+0x158). The laborer
+ * turns on the spot until it faces the point exactly; facing it, it stands
+ * (state 1), or one time in two takes state 9, for 28 or 56 frames. Then
+ * it checks its aim. */
+static int r_fire_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    int32_t t[3], diff, r;
+    int16_t yaw;
+    uint8_t nav;
+
+    l->en17c = 0;
+    l->en180 = 0;
+    l->en184 = 0;
+    l->f168 = 1;
+    nav = w->order.nav[0];
+    if (w->nav_pos == NULL || nav >= w->nav_count) {
+        /* nav_point_get (0x4843A8) reads past the mission's points for a
+         * bad index; the port has no point there */
+        l->target = 0;
+        return 1;
+    }
+    l->target = 4;
+    l->target_actor = nav;
+    (void)r_target_pos(c, t);
+    diff = r_yaw_to(a, t, &yaw);
+    if (diff != 0) {
+        r_turn_entry(c, yaw, &e);
+        ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
+    } else {
+        r = (int32_t)(r_rand(c) % 0x400u);
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        e.duration = (int32_t)(r_rand(c) % 2u) * 28 + 0x1C;
+        ow_hy_behavior_push(&a->brain, (r > 0x200) ? 9 : 1, 0x64, 0xA, &e);
+    }
+    (void)r_aim_check(c);
+    return 1;
+}
+
 /* 0x4466EC: the hunt rule's end */
 static int r_hunt184_end(ow_hy_rule_ctx *c)
 {
@@ -939,7 +989,7 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
     (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
-    (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_not_ported, r_fire_end);
+    (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
 
 /* hydran_actor_tick from 0x44893D, every fifth frame (the frame counter
