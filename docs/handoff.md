@@ -84,7 +84,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   releases are signed ([releasing.md](releasing.md)).
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
-  `.spt` (`tools/tests`, 169 tests); `tools/ff_tool.py` also packs `.ff`
+  `.spt` (`tools/tests`, 189 tests); `tools/ff_tool.py` also packs `.ff`
   archives. The Apache-2.0 Rust workspace provides `owformats`, `owformats-py`,
   `owedit-core`, desktop GUI `owedit`, CLI `owedit-agent`, and MCP server
   `owedit-mcp` ([modding-tools.md](modding-tools.md)). Blender 4.2+
