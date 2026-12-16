@@ -142,10 +142,18 @@ typedef struct ow_hy_laborer {
     int32_t  sight;               /* +0x1D4 */
     int32_t  threat_frames;       /* +0x1DC */
     ow_hy_steer steer;            /* +0x18C */
-    int32_t  steer_target;        /* where +0x18C's +0x34 points: 0 nowhere, 1 steer_point,
-                                     2 the target as it was set (steer_kind, steer_actor) */
-    int32_t  steer_point[3];
-    int32_t  steer_kind, steer_actor;
+    uint8_t  steer_target;        /* where the steering's +0x34 points: 0 nowhere,
+                                     1 hunt_point (+0x1AC), read as it changes,
+                                     2 the nav point steer_nav */
+    uint8_t  steer_nav;
+    int32_t  close_range;         /* +0x1A8: 0x1900 */
+    int32_t  drive_speed;         /* +0x1C8 (drawn): the speed toward the steering's point */
+    uint8_t  hunt_kind;           /* +0x1E8: 0 out of range, 1 the player far or unseen,
+                                     2 the player close and seen, 3 a unit */
+    int32_t  hunt_point[3];       /* +0x1AC */
+    int32_t  hunt_frames;         /* +0x1E0 */
+    int32_t  hunt_wait;           /* +0x1E4 */
+    int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 

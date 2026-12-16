@@ -391,7 +391,16 @@ The first two prefer the player's squadmate (`0x414A94`: the first live member o
 
 The run makes two `rand()` draws a tick, and the positions do not depend on them. A member that comes close to a nav point below it slows down by itself: the drive points into the ground, and the ground following takes the height back.
 
-**Hold** (`0x44523C`) turns the targeting on and clears `+0x19C`. For the current location (target type 5, every Hold in the recordings) it turns `+0x180` and `+0x184` off. Then, with a target within `+0x164`, it draws `rand()` and on an odd value runs the aim check. When the target is within `0xE3` of the heading it stands (state 1, priority `0x64`, tag `0x14`); otherwise it turns to face it (state 7, priority `0x64`, tag `0xA`, turn rate `+0x1CC`). For any other target type it walks to the order's point with the steering object ([The steering](#the-steering)), which the port's Hold does not use yet. That branch also runs for one tick whenever the order changes from Hold, because the run reads the squad's current order and the end only comes after it. Its behaviors go with the end (`behavior_clear_below_120`), but `+0x168` and the cliff rule's sub-object stay set until the next order's run clears them; the port keeps those two.
+**Hold** (`0x44523C`) turns the targeting on and clears `+0x19C`. For the current location (target type 5, every Hold in the recordings) it turns `+0x180` and `+0x184` off. Then, with a target within `+0x164`, it draws `rand()` and on an odd value runs the aim check. When the target is within `0xE3` of the heading it stands (state 1, priority `0x64`, tag `0x14`); otherwise it turns to face it (state 7, priority `0x64`, tag `0xA`, turn rate `+0x1CC`). For any other target type (`0x44541D`) it reads the order's first nav point (`+0xAF`). Beyond that point's deviation radius it walks there with the steering object ([The steering](#the-steering)):
+
+1. It points the steering at the nav point in mode 0, sets `+0x168` and turns the cliff rule (`+0x180`) on.
+2. Unless the steering is blocked or the top behavior is standing, it clears the behaviors below 120.
+3. Unless it is already turning, it turns to the steering's heading: state 7 past `0x38`, else state 8 (priority `0x69`, tag `0x32`).
+4. It drives at `19 * (+0x1C8) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`).
+
+Within the radius (`0x445627`) it uses `+0x1AC` and `+0x1FC`, and that part is not decoded.
+
+This branch also runs for one tick whenever the order changes from Hold, because the run reads the squad's current order and its end comes only after it. An order with no target type the parser knows, such as `Mik01`'s Hunt (target 255), keeps nav 0 in `+0xAF`. The branch's behaviors go with the end (`behavior_clear_below_120`), but the steering, `+0x168` and the cliff rule stay on until the next order's run changes them.
 
 **Patrol & Evade** (`0x47DB20`) leaves the targeting off, so the laborer ignores the player. It keeps its route as Patrol & Defend does. Unless a turn (state 7 or 8) is already on top of the stack, it turns toward the nav: state 7 past `0x38`, else state 8, which turns while driving at `19 * (+0x1BC) * ticks / 100` (priority `0x69`, tag `0x32`). Then it always drives forward at `19 * (+0x1C0) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`). It makes no draws.
 
@@ -399,11 +408,40 @@ The run makes two `rand()` draws a tick, and the positions do not depend on them
 
 **The damage roll** (`0x4487CA`) runs after the move. When the hit points are below `+0x1A0`, it sets `+0x1A0` to them and `+0x1A4` to `rand() % 0x400 < 0x200` (a drop under 5) or `< 0x380`; otherwise `+0x1A4` is 0. `laborer_setup` leaves `+0x1A0` at `0x19` and a laborer has 8 hit points, so every laborer draws once on its first tick.
 
-**Hunt** (`0x47ECE0`) turns the targeting on. With a target it hands the laborer to the `+0x184` "hunt" rule: the condition (`0x445CBC`) sorts the case by distance, kind and sight into `+0x1E8`, and for the player close and in sight it draws a point around the target and a wait. Without a target it wanders with the steering object at `+0x18C` ([The steering](#the-steering)). Hunt's own run (`0x445EE8`, 540 lines) is not decoded yet.
+**Hunt** (`0x47ECE0`) turns the targeting on and sets `+0x168`. With a target it turns the cliff rule and the `+0x184` "hunt" rule on. Without one it turns the hunt off and wanders with the steering in mode 1. Unless it is already turning, it turns to the steering's heading (state 7 past `0xE3`, else state 8; priority `0x69`, tag `0x32`), and it always drives at `19 * (+0x1BC) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`).
+
+**The hunt rule's condition** (`0x445CBC`) needs a target. It clears the behaviors below 120 and sorts the case into `+0x1E8`:
+
+- **0**, a target beyond the range plus `0xC80`. It resets the steering and turns the cliff rule and `+0x168` off.
+- **3**, a target that is not the player (the squad's `+0xDA`).
+- **1**, the player beyond `+0x1A8` plus `0x640` (`0x1F40` for the laborer) or out of sight (`+0x1D4`).
+- **2**, otherwise. It keeps the target's position in `+0x200` and draws a point in `+0x1AC`. On each axis the point lies `(rand() % 20 * 32 + 100) * cos(rand() % 0x1000) / 1024` from the target: the original takes the cosine for both axes. It also draws a wait, `(rand() % 100 + 100) / ticks` frames, into `+0x1E4`.
+
+For kinds other than 0 it turns the steering and the cliff rule on and sets `+0x168`.
+
+**The hunt rule's run** (`0x445EE8`) clears `+0x19C`, then by kind:
+
+- **0** (and any kind above 3) stands (state 1, priority `0x64`, tag `0x14`).
+- **1** copies the target's position to `+0x1AC` and steers for it: the steering's target goes to `+0x1AC`, in mode 0.
+- **2** steers for the point while more than `0x280` from it. At the point it faces the target: it stands (priority `0x69`) when the target is within `0xE3` of the heading, else it turns on the spot. Either way it counts a frame in `+0x1E0`.
+- **3** faces a unit within `0x640` that it sees: within `0xE3` it takes state 9 one time in 32 and stands otherwise, and beyond that it turns. A unit farther off or out of sight it steers for, as kind 1 does.
+
+Steering drives toward the steering's point (the last clear probe's end, copied to `+0x190`) at `19 * (+0x1C8) * ticks / 100`. It faces the target when it sees it within `+0x1A8`, else the point. At least `0xE3` off it pushes a stop-turn, else a drive-turn, and when the heading is exact a drive through `behavior_push_replace` with a tag of `rand() % 0x1000`. Several branches draw `rand()` for an aim check.
+
+**The hunt rule's end** (`0x4466EC`) ends the rule without a target, while falling, or after damage unless the kind is 3. Then:
+
+- kind 0 ends back within the range minus `0xC80`;
+- kind 1 ends once the target is no longer the player, or is within `+0x1A8` minus `0x640` and seen;
+- kind 2 ends once the target is no longer the player, after the wait, when the target has moved `0x672` from where it was, or at the point with the target out of sight;
+- kind 3 ends once the target is the player.
+
+When the rule ends, the condition sorts the case again on the next tick.
+
+**Avoid the cliff edge** (`0x47F1BC`, the cliff rule at `+0x180`) acts while the actor is falling (`+0x1B8`, set by `hydran_move`). It clears the behaviors below 120 and the actor's mode, and unless the actor has fallen for 45 frames it pushes three behaviors at priority `0x78`: back up, turn round (`+0x800`) and drive on.
 
 **Arrivals.** `squad_waypoint_tick` (`0x411808`, every tick for every active squad with anyone alive) posts "reaches nav point" for a materialized squad only when every live member is within the nav's radius (`live_unit_arrived`, `0x454A34`).
 
-**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Evade, Patrol & Defend and Hold in the replay, with the damage roll and the look; the events go to the standalone's triggers at once. The other runs are registered under their names and do nothing yet, and a laborer squad on one of their orders moves the standalone's own way. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
+**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Evade, Patrol & Defend, Hold and Hunt in the replay, with the damage roll, the look, the hunt rule and the cliff rule; the events go to the standalone's triggers at once. Search & Destroy, Attack, Flee and Fire On are registered under their names and do nothing yet, and a laborer squad on one of those orders moves the standalone's own way. Hunt, the hunt rule, Hold and the cliff rule match the original on 176 steps run under emulation (`tools/emulate_laborer_rules.py`, `tests/phase4/test_hy_rules.c`), which reach every line of the port's versions and the edges of their thresholds. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
 
 The round 2 recordings have seven laborer squads materialized from tick 0 that walk on these orders (`tests/phase4/test_unit_actors.c`, with game data):
 
@@ -411,7 +449,7 @@ The round 2 recordings have seven laborer squads materialized from tick 0 that w
 - `Mik01`'s unit 3 matches for 409 ticks and `oasis6`'s unit 6 for 239, each until the two games materialize it differently.
 - `oasis6`'s unit 2 matches for 315 ticks, then is 2 units off for one tick.
 
-`Mik01`'s unit 27 sees the player at tick 22 as in the original, and its trigger gives it Hunt, which is not ported.
+`Mik01`'s unit 27 sees the player at tick 22 as in the original, and its trigger gives it Hunt. Its position matches the original's on every tick until tick 484, and its "unit is threatened" events match the original's until tick 903. On the tick the order changes, Hold's run reads Hunt's record and points the steering at nav 0, so the hunt's first steps head toward nav 0 before turning to the player. The second laborer stands past the edge of the heightfield, falls from the first tick and, in the original, dies at tick 55. `actor_tick` (`0x453C1C`) kills an actor below the world's floor (the bottom bound times 32, -3,200 in `Mik01`) when the bound is of the deadly kind; the port does not yet, so the squad keeps 16 hit points where the original has 8.
 
 ### The steering
 

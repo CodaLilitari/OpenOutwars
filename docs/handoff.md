@@ -210,8 +210,10 @@ squads' own tick (unmaterialized orders, waypoints, order records). Four
 laborer squads match the original on every tick, and so do all of `Jug01`'s
 triggers. The steering object (`+0x18C`) that the other orders walk with is
 ported and matches the original on a scripted run under emulation
-(`tools/emulate_steering.py`). Hunt, Search & Destroy, Attack, Fire On and
-the target scan over the actor list come next. More traces (item 4) follow, once the units match
+(`tools/emulate_steering.py`), and so do Hunt, its hunt rule, Hold and the
+cliff rule (`tools/emulate_laborer_rules.py`); `Mik01`'s Hunt squad matches
+in position until tick 484. Search & Destroy, Attack, Fire On and the target
+scan over the actor list come next. More traces (item 4) follow, once the units match
 these eight.
 
 ## Key Phase 2 baseline receipts

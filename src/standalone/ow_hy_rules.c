@@ -157,40 +157,26 @@ static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
     }
 }
 
-/* Where the steering's +0x34 points: a point it was given, or the target
- * it was given, followed as that target moves. */
-static int r_steer_target(const ow_hy_rule_ctx *c, int32_t out[3])
+/* Where the steering's +0x34 points (0x418238): the hunt's point, read
+ * as it changes, a nav point, or nowhere. */
+static const int32_t *r_steer_target(const ow_hy_rule_ctx *c)
 {
-    const ow_hy_laborer *l = c->l;
     const ow_hy_world *w = c->w;
-    int k;
-    switch (l->steer_target) {
-    case 1:
-        for (k = 0; k < 3; k++)
-            out[k] = l->steer_point[k];
-        return 1;
-    case 2:
-        switch (l->steer_kind) {
-        case 1:
-            if (w->player_pos == NULL)
-                return 0;
-            for (k = 0; k < 3; k++)
-                out[k] = w->player_pos[k];
-            return 1;
-        case 2:
-            if (!w->has_mate)
-                return 0;
-            for (k = 0; k < 3; k++)
-                out[k] = w->mate_pos[k];
-            return 1;
-        case 3:
-            return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, l->steer_actor, out) : 0;
-        default:
-            return 0;
-        }
+    switch (c->l->steer_target) {
+    case 1u:
+        return c->l->hunt_point;
+    case 2u:
+        return (c->l->steer_nav < w->nav_count && w->nav_pos != NULL) ? w->nav_pos[c->l->steer_nav]
+                                                                      : NULL;
     default:
-        return 0;
+        return NULL;
     }
+}
+
+/* The brain's top state, 0 when empty (0x417E74) */
+static int32_t r_top(const ow_hy_actor *a)
+{
+    return (a->brain.count > 0) ? a->brain.state[0] : 0;
 }
 
 static void r_target_player(ow_hy_rule_ctx *c)
@@ -407,13 +393,70 @@ static int r_pd_run(ow_hy_rule_ctx *c)
     return 1;
 }
 
+/* The frame's ticks as the original divides by them (0x4CC53C, a short) */
+static int32_t r_dt(const ow_hy_world *w)
+{
+    int32_t dt = (int32_t)(int16_t)w->dt_ticks;
+    return (dt != 0) ? dt : 1;
+}
+
+/* 19 * speed * ticks / 100, the speed of the Hydran ground classes' drives */
+static int32_t r_drive(const ow_hy_world *w, int32_t speed)
+{
+    return ((int32_t)(int16_t)w->dt_ticks * (19 * speed)) / 100;
+}
+
+/* Hold at a point beyond the point's deviation radius (0x445446): the
+ * steering is pointed at the nav point and the laborer turns to its
+ * heading (stop-turn past 0x38, else drive-turn) unless already turning,
+ * and drives on at 19 * (+0x1C8) * ticks / 100. */
+static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    const int16_t *h;
+    int32_t diff, top;
+
+    l->steer.active = 1;               /* 0x4180BC */
+    l->steer_target = 2;               /* 0x418238, the nav record */
+    l->steer_nav = nav;
+    ow_hy_steer_set_mode(&l->steer, 0);
+    l->f168 = 1;
+    l->en180 = 1;
+    h = ow_hy_steer_heading(&l->steer, a->pos);
+    ow_hy_entry_clear(&e);
+    e.ang[0] = h[0];
+    e.ang[1] = 0;
+    e.ang[2] = h[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = r_drive(w, l->turn_speed);
+    e.rate = 0xA;
+    diff = ow_hy_angle_wrap((int32_t)e.ang[2] - (int32_t)a->ang[2]);
+    if (l->steer.state != 2 && r_top(a) != 1)
+        ow_hy_behavior_clear_below_120(&a->brain);
+    top = r_top(a);
+    if (top != 7 && top != 8) {
+        if (diff < -0x38 || diff > 0x38)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = r_drive(w, l->drive_speed);
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+}
+
 /* 0x44523C: Hold's run. For the current location (target type 5), the
  * laborer turns to face a target within its range (stop-turn, state 7)
  * and stands once it faces it (state 1); half the time it also checks its
- * aim. Holding at a point (the 0x44541D branch) walks there with the +0x18C
- * object, which is not ported: only its lasting fields are kept, the
- * +0x168 flag and the cliff rule's sub-object, as when Hold runs once more
- * on the record of the order that follows it. */
+ * aim. Holding at a point (any other target type; the 0x44541D branch)
+ * walks there with the steering while beyond the point's deviation
+ * radius; what it does within the radius (0x445627) is not ported. The
+ * record of the order that follows Hold is read once more this way, as
+ * Hold's end only comes after its run. */
 static int r_hold_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
@@ -431,10 +474,8 @@ static int r_hold_run(ow_hy_rule_ctx *c)
         nav = w->order.nav[0];
         if (nav < w->nav_count && w->nav_pos != NULL && w->nav_deviation != NULL &&
             (uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) >
-                (uint32_t)w->nav_deviation[nav]) {
-            l->f168 = 1;
-            l->en180 = 1;
-        }
+                (uint32_t)w->nav_deviation[nav])
+            r_hold_walk(c, nav);
         return 1;
     }
     l->f168 = 0;
@@ -530,6 +571,339 @@ static int r_pe_run(ow_hy_rule_ctx *c)
     return 1;
 }
 
+/* ---- Hunt --------------------------------------------------------------- */
+
+/* The yaw from the actor to p, and how far it is off the actor's:
+ * angle_wrap_i32 (0x4C63A4) of the difference, signed. */
+static int32_t r_yaw_to(const ow_hy_actor *a, const int32_t p[3], int16_t *yaw)
+{
+    int32_t d[3];
+    int16_t ang[3];
+    int k;
+    for (k = 0; k < 3; k++)
+        d[k] = r_wsub(p[k], a->pos[k]);
+    ow_hy_vec3_to_angles(d, ow_proj_dist_approx(p, a->pos), ang);
+    *yaw = ang[2];
+    return ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+}
+
+/* A turn toward yaw on the spot (state 7) */
+static void r_turn_entry(const ow_hy_rule_ctx *c, int16_t yaw, ow_hy_entry *e)
+{
+    ow_hy_entry_clear(e);
+    e->ang[0] = c->a->ang[0];
+    e->ang[1] = c->a->ang[1];
+    e->ang[2] = yaw;
+    e->turn_rate = c->l->turn_rate;
+}
+
+/* 0x47ECE0: Hunt's run. With a target the "hunt" rule (+0x184) takes over;
+ * without one the laborer wanders with the steering (mode 1), turning to
+ * its heading and driving on. */
+static int r_hunt_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    const int16_t *h;
+    int32_t t[3], diff, top;
+
+    l->en17c = 1;
+    if (r_target_pos(c, t)) {
+        l->f168 = 1;
+        l->en184 = 1;
+        l->en180 = 1;
+        return 1;
+    }
+    l->f168 = 1;
+    l->en180 = 1;
+    l->en184 = 0;
+    l->steer.active = 1;                        /* 0x4180BC */
+    ow_hy_steer_set_mode(&l->steer, 1);
+    h = ow_hy_steer_heading(&l->steer, a->pos); /* vtable +8 */
+    ow_hy_entry_clear(&e);
+    e.ang[0] = h[0];
+    e.ang[1] = 0;
+    e.ang[2] = h[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = r_drive(w, l->turn_speed);
+    e.rate = 0xA;
+    diff = ow_hy_angle_wrap((int32_t)e.ang[2] - (int32_t)a->ang[2]);
+    top = r_top(a);
+    if (top != 7 && top != 8) {
+        if (diff < -0xE3 || diff > 0xE3)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = r_drive(w, l->turn_speed);
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+    return 1;
+}
+
+/* 0x445CBC: the hunt rule's condition. Sorts the case into hunt_kind; for
+ * the player close and in sight it draws a point around the target and
+ * how long to wait there. */
+static int r_hunt184_cond(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    int32_t t[3], d, radius, ang, k;
+
+    if (!r_target_pos(c, t))
+        return 0;
+    ow_hy_behavior_clear_below_120(&a->brain);
+    d = ow_proj_dist_approx(a->pos, t);
+    if (d > r_wadd(l->range, 0xC80)) {
+        l->hunt_kind = 0;
+        ow_hy_steer_reset(&l->steer);
+        l->en180 = 0;
+        l->f168 = 0;
+        return 1;
+    }
+    l->steer.active = 1;
+    l->en180 = 1;
+    l->f168 = 1;
+    if (w->target_kind == NULL || *w->target_kind != 2u) {
+        l->hunt_kind = 3;
+        return 1;
+    }
+    if (d > r_wadd(l->close_range, 0x640) || l->sight == 0) {
+        l->hunt_kind = 1;
+        return 1;
+    }
+    /* a point within (rand() % 20 * 32 + 100) * 4 of the target on each
+     * axis, a cosine apart (the original takes the cosine twice) */
+    radius = ((int32_t)(r_rand(c) % 0x14u) << 5) + 0x64;
+    l->hunt_kind = 2;
+    for (k = 0; k < 3; k++)
+        l->hunt_seen_at[k] = t[k];
+    ang = (int32_t)(r_rand(c) % 0x1000u);
+    l->hunt_point[0] = r_wadd(t[0], r_wmul(radius, ow_col_cos_4c5230(ang)) / 1024);
+    ang = (int32_t)(r_rand(c) % 0x1000u);
+    l->hunt_point[1] = r_wadd(t[1], r_wmul(radius, ow_col_cos_4c5230(ang)) / 1024);
+    l->hunt_frames = 0;
+    l->hunt_point[2] = t[2];
+    l->hunt_wait = ((int32_t)(r_rand(c) % 100u) + 100) / r_dt(w);
+    return 1;
+}
+
+/* The steering's +0x34 to the hunt's point, mode 0 (0x418238, 0x4182AC) */
+static void r_steer_at_hunt_point(ow_hy_rule_ctx *c)
+{
+    c->l->steer_target = 1;
+    ow_hy_steer_set_mode(&c->l->steer, 0);
+}
+
+/* 0x445EE8: the hunt rule's run */
+static int r_hunt184_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    int32_t t[3], d, diff, k;
+    int16_t yaw;
+    int drive = 0;
+
+    if (!r_target_pos(c, t))
+        return 0;
+    l->facing_target = 0;
+    switch (l->hunt_kind) {
+    case 0:
+        /* out of range: stand */
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
+        break;
+    case 1:
+        /* the player far or unseen: steer for it */
+        for (k = 0; k < 3; k++)
+            l->hunt_point[k] = t[k];
+        r_steer_at_hunt_point(c);
+        if ((r_rand(c) & 3u) != 0u)
+            (void)r_aim_check(c);
+        drive = 1;
+        break;
+    case 2:
+        /* the player close and seen: steer to the point, then face it */
+        if (ow_proj_dist_approx(l->hunt_point, a->pos) > 0x280) {
+            r_steer_at_hunt_point(c);
+            if ((r_rand(c) & 3u) != 0u)
+                (void)r_aim_check(c);
+            drive = 1;
+        } else {
+            diff = r_yaw_to(a, t, &yaw);
+            if (diff >= -0xE3 && diff <= 0xE3) {
+                ow_hy_entry_clear(&e);
+                e.rate = 0xA;
+                ow_hy_behavior_push(&a->brain, 1, 0x69, 0x14, &e);
+            } else {
+                r_turn_entry(c, yaw, &e);
+                ow_hy_behavior_push(&a->brain, 7, 0x69, 0xA, &e);
+            }
+            if ((r_rand(c) & 1u) != 0u)
+                (void)r_aim_check(c);
+        }
+        l->hunt_frames++;
+        break;
+    case 3:
+        /* a unit: face it when close and seen, else steer for it */
+        d = ow_proj_dist_approx(a->pos, t);
+        if (d < 0x640 && l->sight != 0) {
+            diff = r_yaw_to(a, t, &yaw);
+            if (diff >= -0xE3 && diff <= 0xE3) {
+                if ((int32_t)(r_rand(c) % 0x400u) < 0x20) {
+                    ow_hy_entry_clear(&e);
+                    e.rate = 0xA;
+                    e.duration = (int32_t)(r_rand(c) & 1u) * 28 + 0x1C;
+                    ow_hy_behavior_push(&a->brain, 9, 0x69, 0xA, &e);
+                } else {
+                    ow_hy_entry_clear(&e);
+                    e.rate = 0x12;
+                    e.duration = (int32_t)(r_rand(c) % 2u) * 28 + 0x1C;
+                    ow_hy_behavior_push(&a->brain, 1, 0x69, 0x1E, &e);
+                }
+            } else {
+                r_turn_entry(c, yaw, &e);
+                ow_hy_behavior_push(&a->brain, 7, 0x69, 0xA, &e);
+            }
+        } else {
+            for (k = 0; k < 3; k++)
+                l->hunt_point[k] = t[k];
+            r_steer_at_hunt_point(c);
+            drive = 1;
+        }
+        if ((r_rand(c) & 1u) != 0u)
+            (void)r_aim_check(c);
+        break;
+    default:
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
+        break;
+    }
+
+    if (drive) {
+        /* drive toward the steering's point (its last clear probe's end),
+         * facing the target when it is seen within close range, else the
+         * point */
+        int32_t v[3], n[3], m[9], local[3] = {0, 0, 0}, dv[3], dist, spd;
+        int16_t ang[3];
+        const int32_t *aim;
+        for (k = 0; k < 3; k++)
+            l->nav_pos[k] = l->steer.point[k];
+        if (l->nav_pos[0] != -1 && l->nav_pos[1] != -1) {
+            for (k = 0; k < 3; k++)
+                v[k] = r_wsub(l->nav_pos[k], a->pos[k]);
+            ow_hy_vec3_normalize(v, n);
+            spd = (r_wmul(19, l->drive_speed) * (int32_t)(int16_t)w->dt_ticks) / 100;
+            for (k = 0; k < 3; k++)
+                v[k] = r_wmul(n[k], spd) >> 12;
+            ow_col_angles_to_matrix(a->ang, m);
+            ow_col_mat3_mul_vec(m, v, local);
+        }
+        aim = (l->sight != 0 && ow_proj_dist_approx(t, a->pos) <= l->close_range) ? t : l->nav_pos;
+        for (k = 0; k < 3; k++)
+            dv[k] = r_wsub(aim[k], a->pos[k]);
+        dist = ow_proj_dist_approx(aim, a->pos);
+        ow_hy_vec3_to_angles(dv, dist, ang);
+        ow_body_angles_wrap_i16(ang);
+        ow_body_angles_wrap_i16(a->ang);
+        ow_hy_entry_clear(&e);
+        e.ang[0] = a->ang[0];
+        e.ang[1] = a->ang[1];
+        e.ang[2] = ang[2];
+        diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+        e.turn_rate = l->turn_rate;
+        e.vel[0] = local[0];
+        e.vel[1] = local[1];
+        e.vel[2] = 0;
+        e.rate = 0x3C;
+        if (diff <= -0xE3 || diff >= 0xE3)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x1E, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x1E, &e);
+        else
+            ow_hy_behavior_push_replace(&a->brain, 0, 0x64, (int32_t)(r_rand(c) % 0x1000u), &e);
+    }
+    if ((r_rand(c) & 1u) != 0u)
+        (void)r_aim_check(c);
+    return 1;
+}
+
+/* 0x4466EC: the hunt rule's end */
+static int r_hunt184_end(ow_hy_rule_ctx *c)
+{
+    const ow_hy_laborer *l = c->l;
+    const ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    int32_t t[3];
+    int player = (w->target_kind != NULL && *w->target_kind == 2u);
+
+    if (!r_target_pos(c, t) || a->falling)
+        return 1;
+    if (l->damaged && l->hunt_kind != 3u)
+        return 1;
+    switch (l->hunt_kind) {
+    case 0:
+        return ow_proj_dist_approx(a->pos, t) <= r_wsub(l->range, 0xC80);
+    case 1:
+        if (!player)
+            return 1;
+        return ow_proj_dist_approx(a->pos, t) <= r_wsub(l->close_range, 0x640) && l->sight != 0;
+    case 2:
+        if (!player || l->hunt_wait < l->hunt_frames)
+            return 1;
+        if (ow_proj_dist_approx(t, l->hunt_seen_at) >= 0x672)
+            return 1;
+        if (ow_proj_dist_approx(a->pos, l->hunt_point) > 0x280)
+            return 0;
+        return l->sight == 0;
+    case 3:
+        return player;
+    default:
+        return 1;
+    }
+}
+
+/* 0x47F1BC "avoid the cliff edge" (+0x180, priority 100): while falling,
+ * back up, turn round and drive on, unless it has fallen for long */
+static int r_avoid_cliff(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    ow_hy_entry e;
+    int32_t spd;
+
+    if (!a->falling)
+        return 0;
+    ow_hy_behavior_clear_below_120(&a->brain);
+    a->mode = 0;
+    if (a->fell_long)
+        return 1;
+    spd = r_drive(c->w, l->turn_speed);
+    ow_hy_entry_clear(&e);
+    e.vel[1] = -spd;
+    e.rate = 0x3C;
+    ow_hy_behavior_push(&a->brain, 0, 0x78, 0x14, &e);
+    ow_hy_entry_clear(&e);
+    e.ang[0] = a->ang[0];
+    e.ang[1] = a->ang[1];
+    e.ang[2] = (int16_t)(uint16_t)((uint16_t)a->ang[2] + 0x800u);
+    e.turn_rate = l->turn_rate;
+    ow_hy_behavior_push(&a->brain, 7, 0x78, 0x14, &e);
+    ow_hy_entry_clear(&e);
+    e.vel[1] = spd;
+    e.rate = 6;
+    ow_hy_behavior_push(&a->brain, 0, 0x78, 0x46, &e);
+    return 1;
+}
+
 /* ---- setup and tick ----------------------------------------------------- */
 
 void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
@@ -543,17 +917,20 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
         l->speed = vals->f1c0;
         l->turn_rate = vals->f1cc;
         l->turn_speed = vals->f1bc;
+        l->drive_speed = vals->f1c8;
         l->phase = vals->f1d0;
     }
     l->side = side;
     l->hp = hp;
     l->last_hp = 0x19; /* laborer_setup over hydran_setup's 0xC */
+    l->close_range = 0x1900;
+    l->hunt_kind = 1;  /* hydran_setup */
     ow_hy_steer_init(&l->steer, 0x80); /* hydran_setup's 0x60, then laborer_setup's */
     (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 0x6E);
     (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
-    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", NULL, 0x64);    /* 0x47F1BC */
-    (void)ow_hy_order_add(&l->o184, "hunt", NULL, NULL, NULL);             /* 0x445CBC.. */
+    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 0x64); /* 0x47F1BC */
+    (void)ow_hy_order_add(&l->o184, "hunt", r_hunt184_cond, r_hunt184_run, r_hunt184_end);
     l->en178 = 1;
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
@@ -561,7 +938,7 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
-    (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_not_ported, r_hunt_end);
+    (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_not_ported, r_fire_end);
 }
 
@@ -648,7 +1025,6 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     /* the steering object (+0x18C, vtable +0xC) */
     {
         ow_hy_steer_env env;
-        int32_t st[3];
         memset(&env, 0, sizeof env);
         env.ray = w->probe;
         env.ray_user = w->probe_user;
@@ -657,7 +1033,7 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         env.seed = seed;
         env.draws = &l->draws;
         env.dt_ticks = w->dt_ticks;
-        ow_hy_steer_tick(&l->steer, a, r_steer_target(&c, st) ? st : NULL, &env);
+        ow_hy_steer_tick(&l->steer, a, r_steer_target(&c), &env);
     }
     /* the brain and the body, then actor_tick's move */
     if (!a->placed)
