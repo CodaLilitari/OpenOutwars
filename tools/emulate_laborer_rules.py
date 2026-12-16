@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the laborer's Hunt, Hold, Fire On and cliff rules of outwars.exe under emulation and print goldens.
+"""Run the laborer's Hunt, Hold, Fire On, Search & Destroy and cliff rules of outwars.exe under emulation and print goldens.
 
 Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 (2.x), through tools/emulate_unit_load.py. Otherwise Python 3 standard
@@ -27,7 +27,7 @@ rules write and the steering's. The rules:
     0  the hunt's condition (0x445CBC)     4  Hold's run (0x44523C)
     1  the hunt's run (0x445EE8)           5  avoid the cliff edge (0x47F1BC)
     2  the hunt's end (0x4466EC)           6  Fire On's run (0x47EEF0)
-    3  Hunt's run (0x47ECE0)
+    3  Hunt's run (0x47ECE0)               7  Search & Destroy's run (0x47E140)
 
 tests/phase4/test_hy_rules.c runs the same steps on the port's rules (as
 laborer_setup registers them) and compares. The tool prints the steps and
@@ -49,17 +49,17 @@ if str(TOOLS_DIR) not in sys.path:
 import emulate_unit_load as eul  # noqa: E402
 
 SEED = 0x13572468
-RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC, 0x47EEF0)
+RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC, 0x47EEF0, 0x47E140)
 NAV_BASE = 0xA01AC0
-# the nav points' positions and deviation radii, world units
-NAVS = (((8000, 30000, 600), 640), ((20000, 20000, 300), 1280), ((-4000, 9000, 0), 320))
+# the nav points' positions, deviation and acceptance radii, world units
+NAVS = (((8000, 30000, 600), 640, 1600), ((20000, 20000, 300), 1280, 800), ((-4000, 9000, 0), 320, 3200))
 F1BC, F1C8, F1CC = 21, 26, 250
 KEEP = -0x80000000
 # the inputs of a step, in the order of the C table
 FIELDS = ("fn", "brain_reset", "px", "py", "pz", "a0", "a1", "a2", "tgt", "tx", "ty", "tz",
           "kind_da", "sight", "damaged", "falling", "fell_long", "dt",
           "spx", "spy", "spz", "hk", "hpx", "hpy", "hpz", "hf", "hw", "hsx", "hsy", "hsz",
-          "ord_t", "ord_nav", "seed", "sst")
+          "ord_t", "ord_nav", "seed", "sst", "thr", "rs", "ord_len", "ord_nav1", "ord_nav2")
 
 
 def seed_where(test) -> int:
@@ -168,6 +168,20 @@ def steps() -> list[dict]:
     st(fn=6, ord_t=3, ord_nav=2, a2=-1000)
     st(fn=3, brain_reset=1, tgt=1, tx=8000, ty=12000, tz=500, kind_da=2)
 
+    # Search & Destroy: walking a route of three navs, then threatened
+    st(fn=7, brain_reset=1, tgt=0, thr=0, rs=0, ord_t=3, ord_nav=0, ord_len=3, ord_nav1=1,
+       ord_nav2=2, px=8000, py=10000, pz=500, a0=0, a1=0, a2=0, sst=2)
+    st(fn=7, brain_reset=1, spx=8000, spy=10960, spz=500, a2=0, sst=0)   # facing the heading
+    st(fn=7, brain_reset=1, a2=-0x38)
+    st(fn=7, brain_reset=1, a2=-0x39)
+    st(fn=7, brain_reset=1, px=8000, py=30000 - 1600, pz=0)             # at the radius's edge
+    st(fn=7, brain_reset=1, py=30000 - 1599)                             # within: on to nav 1
+    st(fn=7, brain_reset=1, rs=2, px=-4000, py=9000 - 3100)              # the last: back to 0
+    st(fn=7, brain_reset=1, tgt=1, tx=8000, ty=12000, tz=500, thr=0)
+    st(fn=7, brain_reset=1, thr=1)                                       # threatened: the hunt
+    st(fn=7, brain_reset=1, thr=2)                                       # only 1 is threatened
+    st(fn=7, brain_reset=1, tgt=0, thr=1)
+
     # random runs of the hunt: condition, then run and end until it ends
     for _ in range(12):
         d = rng.choice((0x600, 0x1800, 0x2400, 0x8000, 0x9000))
@@ -220,8 +234,9 @@ class Rules:
         self.w(a + 0x1C8, "<i", F1C8)
         self.w(a + 0x1CC, "<i", F1CC)
         self.w(a + 0x1E8, "<B", 1)
-        for i, (p, dev) in enumerate(NAVS):
+        for i, (p, dev, acc) in enumerate(NAVS):
             self.w(NAV_BASE + i * 24, "<3i", *p)
+            self.w(NAV_BASE + i * 24 + 0xC, "<i", acc)
             self.w(NAV_BASE + i * 24 + 0x10, "<i", dev)
         emu.seed = SEED
 
@@ -234,12 +249,11 @@ class Rules:
     def apply(self, s: dict) -> None:
         a = self.actor
 
-        def has(*k):
-            return all(x in s for x in k)
         if s.get("brain_reset"):
             self.emu.call(0x417978, self.brain)
-        if has("px", "py", "pz"):
-            self.w(a + 0x24, "<3i", s["px"], s["py"], s["pz"])
+        for i, k in enumerate(("px", "py", "pz")):
+            if k in s:
+                self.w(a + 0x24 + 4 * i, "<i", s[k])
         for i, k in enumerate(("a0", "a1", "a2")):
             if k in s:
                 self.w(a + 0x30 + 2 * i, "<h", s[k])
@@ -273,6 +287,13 @@ class Rules:
             self.w(self.squad + 0xAC, "<B", 5)
             self.w(self.squad + 0xAD, "<B", s["ord_t"])
             self.w(self.squad + 0xAF, "<B", s["ord_nav"])
+        for k, off in (("ord_len", 0xAE), ("ord_nav1", 0xB0), ("ord_nav2", 0xB1)):
+            if k in s:
+                self.w(self.squad + off, "<B", s[k])
+        if "thr" in s:
+            self.w(a + 0x16A, "<B", s["thr"])
+        if "rs" in s:
+            self.w(a + 0x16B, "<b", s["rs"])
         # the actor's mode, to see the rules clear it
         self.w(a + 0x11C, "<i", 7)
 
@@ -313,7 +334,8 @@ class Rules:
                 i32(a + 0x11C), *(u8(sub + 8) for sub in self.subs),
                 u8(st + 0x2C), self.r(st + 0x3C, "<b")[0], *target, i32(st + 0x40), i32(st + 0x44),
                 i32(st + 0x28), i32(st + 8), i32(st + 0xC), self.r(st + 0x10, "<b")[0], i32(st),
-                *self.r(st + 0x12, "<3h"), *self.r(st + 0x1C, "<3i"), *target_]
+                *self.r(st + 0x12, "<3h"), *self.r(st + 0x1C, "<3i"), *target_,
+                self.r(a + 0x16B, "<b")[0]]
         return rec
 
     def step(self, s: dict) -> list[int]:

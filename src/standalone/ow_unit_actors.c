@@ -255,11 +255,11 @@ int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
 {
     if (ua == NULL || s >= ua->squad_count)
         return 0;
-    /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Hold,
-     * Fire On, Hunt; the berzerkers': those whose runs are the laborer's
-     * and turn off the berzerkers' own rules (not ported) */
+    /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Search
+     * & Destroy, Hold, Fire On, Hunt; the berzerkers': those whose runs are
+     * the laborer's and turn off the berzerkers' own rules (not ported) */
     if (ua->squads[s].type == 1020)
-        return cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u;
+        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
     if (ua->squads[s].type == 1150 || ua->squads[s].type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;
     return 0;

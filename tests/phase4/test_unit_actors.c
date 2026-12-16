@@ -342,7 +342,7 @@ static void test_lod_select(void)
 static int rules_ported(uint16_t type, uint8_t cmd)
 {
     if (type == 1020)
-        return cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u;
+        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
     if (type == 1150 || type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;
     return 0;
@@ -619,10 +619,10 @@ static void test_traces_standing(void)
         }
         /* Squads materialized from tick 0 on the orders whose rules are
          * ported (as ow_ua_runs_rules has them: the laborers' Patrol &
-         * Evade, Patrol & Defend, Hold, Fire On and Hunt, the berzerkers'
-         * first two and Fire On): the ticks they match the original from
-         * the start, while both games materialize them alike and the
-         * recorded triggers keep them on those orders */
+         * Evade, Patrol & Defend, Search & Destroy, Hold, Fire On and Hunt,
+         * the berzerkers' first two and Fire On): the ticks they match the
+         * original from the start, while both games materialize them alike
+         * and the recorded triggers keep them on those orders */
         for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
             const ow_mis_unit *mu = &mis->units[u];
             const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;

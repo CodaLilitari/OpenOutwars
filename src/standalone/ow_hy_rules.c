@@ -842,6 +842,74 @@ static int r_hunt184_run(ow_hy_rule_ctx *c)
     return 1;
 }
 
+/* 0x47E140: Search & Destroy's run. It sets +0x168, turns the targeting,
+ * the cliff rule and the steering on, and clears +0x19C. A target that has
+ * the laborer threatened turns the +0x184 rule on (the hunt, for the
+ * laborer) and that is all. Otherwise it walks its route with the
+ * steering: the nav at its step, which it passes once within the nav's
+ * radius on the ground plane, turning to the steering's heading (state 7
+ * past 0x38, else state 8) unless already turning, and driving on. */
+static int r_sd_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    const int16_t *h;
+    int32_t p[3], diff, top;
+    uint8_t nav, step;
+
+    l->f168 = 1;
+    l->facing_target = 0;
+    l->en180 = 1;
+    l->en17c = 1;
+    l->steer.active = 1;
+    if (l->target != 0 && l->threatened == 1) {
+        l->en184 = 1;
+        return 1;
+    }
+    step = (uint8_t)l->route_step;
+    nav = w->order.nav[step < 13u ? step : 12u];
+    if (w->nav_pos == NULL || nav >= w->nav_count) {
+        /* nav_point_get (0x4843A8) reads past the mission's points for a
+         * bad index; the port has no point there */
+        return 1;
+    }
+    p[0] = a->pos[0];
+    p[1] = a->pos[1];
+    p[2] = w->nav_pos[nav][2];
+    if (ow_proj_dist_approx(p, w->nav_pos[nav]) <
+        ((w->nav_radius != NULL) ? w->nav_radius[nav] : 0)) {
+        l->route_step = (int8_t)(l->route_step + 1);
+        if ((int32_t)l->route_step >= (int32_t)w->order.len)
+            l->route_step = 0;
+    }
+    l->steer_target = 2; /* the nav at the step it came in with */
+    l->steer_nav = nav;
+    ow_hy_steer_set_mode(&l->steer, 0);
+    h = ow_hy_steer_heading(&l->steer, a->pos);
+    ow_hy_entry_clear(&e);
+    e.ang[0] = h[0];
+    e.ang[1] = 0;
+    e.ang[2] = h[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = r_drive(w, l->turn_speed);
+    e.rate = 0xA;
+    diff = ow_hy_angle_wrap((int32_t)e.ang[2] - (int32_t)a->ang[2]);
+    top = r_top(a);
+    if (top != 7 && top != 8) {
+        if (diff < -0x38 || diff > 0x38)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = r_drive(w, l->drive_speed);
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+    return 1;
+}
+
 /* 0x47EEF0: Fire On's run. The targeting, the cliff rule and the hunt go
  * off, and the order's nav point becomes the target (+0x158). The laborer
  * turns on the spot until it faces the point exactly; facing it, it stands
@@ -984,7 +1052,7 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->en178 = 1;
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
-    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_not_ported, r_sd_end);
+    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
     (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
@@ -1025,7 +1093,7 @@ void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->en178 = 1;
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
-    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_not_ported, r_sd_end);
+    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
     (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_not_ported, r_hold_end); /* 0x47E3D8 */
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
