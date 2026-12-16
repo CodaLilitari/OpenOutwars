@@ -211,12 +211,26 @@ laborer squads match the original on every tick, and so do all of `Jug01`'s
 triggers. The steering object (`+0x18C`) that the other orders walk with is
 ported and matches the original on a scripted run under emulation
 (`tools/emulate_steering.py`), and so do Hunt, its hunt rule, Hold, Fire On,
-Search & Destroy and the cliff rule (`tools/emulate_laborer_rules.py`);
+Search & Destroy, Attack, Flee and the cliff rule
+(`tools/emulate_laborer_rules.py`);
 `Mik01`'s Hunt squad
 matches in position until tick 483. The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On, and
-`Jug01`'s units now match the original until tick 15. Attack, Flee and the
-target scan over the actor list come next. More traces (item 4) follow, once the units match
+`Jug01`'s units now match the original until tick 15. Hold within a point's
+radius and the target scan over the actor list come next.
+
+Work in progress, on the branch `red/wip-walking-assassin` (pushed, no pull
+request): the walking assassin (type 1070), `Jug01`'s unit 4 and the only
+unit of that recording that still diverges. The branch gives it its own
+behaviors, values, targeting rule, Hold at the current location (`0x41A680`)
+and the growl timer of its tick (`0x41A2A4`), and runs it on the laborer's
+orders; none of that is checked under emulation yet. With it, unit 4 matches
+until tick 24 instead of 15, and once it walks it moves as the original does,
+17 ticks late. The open question: on Hold it turns toward the player, and the
+first tick of Search & Destroy turns it toward heading 0 (the steering is
+reset during Hold), so it turns back before turning to its nav. The
+original turns straight to the nav. Its own `+0x184` rule (`0x41B2A4`,
+`0x41B59C`, `0x41C58C`) and states 10 and 11 are not ported. More traces (item 4) follow, once the units match
 these eight.
 
 ## Key Phase 2 baseline receipts

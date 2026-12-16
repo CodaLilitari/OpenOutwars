@@ -145,8 +145,12 @@ typedef struct ow_hy_laborer {
     ow_hy_steer steer;            /* +0x18C */
     uint8_t  steer_target;        /* where the steering's +0x34 points: 0 nowhere,
                                      1 hunt_point (+0x1AC), read as it changes,
-                                     2 the nav point steer_nav */
+                                     2 the nav point steer_nav, 3 the target that
+                                     +0x158 held then (steer_tkind, steer_tidx) */
     uint8_t  steer_nav;
+    int32_t  steer_tkind;         /* as target */
+    int32_t  steer_tidx;          /* as target_actor */
+    int32_t  steer_tpos[3];       /* that target's position, read as it moves */
     int32_t  close_range;         /* +0x1A8: 0x1900 */
     int32_t  drive_speed;         /* +0x1C8 (drawn): the speed toward the steering's point */
     uint8_t  hunt_kind;           /* +0x1E8: 0 out of range, 1 the player far or unseen,
@@ -179,6 +183,7 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
  * hunt and fire, which but for hold are the laborer's runs. */
 void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                           int32_t side, int32_t hp);
+
 
 /* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,

@@ -132,12 +132,11 @@ static uint32_t r_rand(ow_hy_rule_ctx *c)
 /* ---- the target --------------------------------------------------------- */
 
 /* The position +0x158 points at, or 0 without a target. */
-static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
+static int r_target_pos_of(const ow_hy_rule_ctx *c, int32_t kind, int32_t idx, int32_t out[3])
 {
-    const ow_hy_laborer *l = c->l;
     const ow_hy_world *w = c->w;
     int k;
-    switch (l->target) {
+    switch (kind) {
     case 1:
         if (w->player_pos == NULL)
             return 0;
@@ -151,20 +150,25 @@ static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
             out[k] = w->mate_pos[k];
         return 1;
     case 3:
-        return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, l->target_actor, out) : 0;
+        return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, idx, out) : 0;
     case 4:
-        if (w->nav_pos == NULL || l->target_actor < 0 || (uint32_t)l->target_actor >= w->nav_count)
+        if (w->nav_pos == NULL || idx < 0 || (uint32_t)idx >= w->nav_count)
             return 0;
         for (k = 0; k < 3; k++)
-            out[k] = w->nav_pos[l->target_actor][k];
+            out[k] = w->nav_pos[idx][k];
         return 1;
     default:
         return 0;
     }
 }
 
+static int r_target_pos(const ow_hy_rule_ctx *c, int32_t out[3])
+{
+    return r_target_pos_of(c, c->l->target, c->l->target_actor, out);
+}
+
 /* Where the steering's +0x34 points (0x418238): the hunt's point, read
- * as it changes, a nav point, or nowhere. */
+ * as it changes, a nav point, a target as it moves, or nowhere. */
 static const int32_t *r_steer_target(const ow_hy_rule_ctx *c)
 {
     const ow_hy_world *w = c->w;
@@ -174,6 +178,9 @@ static const int32_t *r_steer_target(const ow_hy_rule_ctx *c)
     case 2u:
         return (c->l->steer_nav < w->nav_count && w->nav_pos != NULL) ? w->nav_pos[c->l->steer_nav]
                                                                       : NULL;
+    case 3u:
+        return r_target_pos_of(c, c->l->steer_tkind, c->l->steer_tidx, c->l->steer_tpos)
+                   ? c->l->steer_tpos : NULL;
     default:
         return NULL;
     }
@@ -603,10 +610,62 @@ static void r_turn_entry(const ow_hy_rule_ctx *c, int16_t yaw, ow_hy_entry *e)
     e->turn_rate = c->l->turn_rate;
 }
 
-/* 0x47ECE0: Hunt's run. With a target the "hunt" rule (+0x184) takes over;
- * without one the laborer wanders with the steering (mode 1), turning to
- * its heading and driving on. */
-static int r_hunt_run(ow_hy_rule_ctx *c)
+/* 0x47E8DC: Flee's run. It clears +0x19C and turns the targeting, the
+ * steering and the cliff rule on. With a target it points the steering at
+ * it in mode 3 (0x418238 takes +0x158's pointer, so the steering follows
+ * the target that was +0x158 then); without one it wanders (mode 1) and the
+ * steering keeps what it pointed at. Unless already turning it turns to
+ * the steering's heading (state 7 past 0x38, else state 8), then drives,
+ * both at +0x1C8. */
+static int r_flee_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    const int16_t *h;
+    int32_t diff, top;
+
+    l->facing_target = 0;
+    l->en17c = 1;
+    l->steer.active = 1;
+    l->en180 = 1;
+    if (l->target == 0) {
+        ow_hy_steer_set_mode(&l->steer, 1);
+    } else {
+        l->steer_target = 3;
+        l->steer_tkind = l->target;
+        l->steer_tidx = l->target_actor;
+        ow_hy_steer_set_mode(&l->steer, 3);
+    }
+    h = ow_hy_steer_heading(&l->steer, a->pos); /* vtable +8 */
+    ow_hy_entry_clear(&e);
+    e.ang[0] = h[0];
+    e.ang[1] = 0;
+    e.ang[2] = h[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = r_drive(w, l->drive_speed);
+    e.rate = 0xA;
+    diff = ow_hy_angle_wrap((int32_t)e.ang[2] - (int32_t)a->ang[2]);
+    top = r_top(a);
+    if (top != 7 && top != 8) {
+        if (diff < -0x38 || diff > 0x38)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = r_drive(w, l->drive_speed);
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+    return 1;
+}
+
+/* 0x47ECE0: Hunt's run, and 0x47EAD0: Attack's, the same code but for the
+ * speed it drives at (+0x1BC for Hunt, +0x1C0 for Attack). With a target the
+ * "hunt" rule (+0x184) takes over; without one the laborer wanders with the
+ * steering (mode 1), turning to its heading and driving on. */
+static int r_wander_run(ow_hy_rule_ctx *c, int32_t speed)
 {
     ow_hy_laborer *l = c->l;
     ow_hy_actor *a = c->a;
@@ -644,11 +703,14 @@ static int r_hunt_run(ow_hy_rule_ctx *c)
             ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
     }
     ow_hy_entry_clear(&e);
-    e.vel[1] = r_drive(w, l->turn_speed);
+    e.vel[1] = r_drive(w, speed);
     e.rate = 0xA;
     ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
     return 1;
 }
+
+static int r_hunt_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->turn_speed); }
+static int r_attack_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->speed); }
 
 /* 0x445CBC: the hunt rule's condition. Sorts the case into hunt_kind; for
  * the player close and in sight it draws a point around the target and
@@ -1054,8 +1116,8 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
     (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
     (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
-    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
-    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
+    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_flee_run, r_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_attack_run, r_att_end);
     (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
@@ -1095,8 +1157,8 @@ void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
     (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
     (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_not_ported, r_hold_end); /* 0x47E3D8 */
-    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
-    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
+    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_flee_run, r_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_attack_run, r_att_end);
     (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }

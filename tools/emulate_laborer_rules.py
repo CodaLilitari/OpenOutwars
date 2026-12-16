@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the laborer's Hunt, Hold, Fire On, Search & Destroy and cliff rules of outwars.exe under emulation and print goldens.
+"""Run the laborer's Hunt, Hold, Fire On, Search & Destroy, Attack, Flee and cliff rules of outwars.exe under emulation and print goldens.
 
 Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 (2.x), through tools/emulate_unit_load.py. Otherwise Python 3 standard
@@ -12,7 +12,7 @@ The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
 pointers to them (+0xD8, +0xDC), the target pointer (+0x158), range
 (+0x164 = 0x7D00), close range (+0x1A8 = 0x1900), the drawn speeds
-(+0x1BC, +0x1C8) and turn rate (+0x1CC), the brain (+0x188,
+(+0x1BC, +0x1C0, +0x1C8) and turn rate (+0x1CC), the brain (+0x188,
 hydran_brain_ctor 0x417F04 and behavior_stack_reset 0x417978), the steering
 (+0x18C, 0x417FE8, 0x418138, width 0x80) and the three rule sub-objects
 whose byte +8 the rules switch (+0x17C, +0x180, +0x184). A is an 8-byte
@@ -28,6 +28,7 @@ rules write and the steering's. The rules:
     1  the hunt's run (0x445EE8)           5  avoid the cliff edge (0x47F1BC)
     2  the hunt's end (0x4466EC)           6  Fire On's run (0x47EEF0)
     3  Hunt's run (0x47ECE0)               7  Search & Destroy's run (0x47E140)
+    8  Attack's run (0x47EAD0)             9  Flee's run (0x47E8DC)
 
 tests/phase4/test_hy_rules.c runs the same steps on the port's rules (as
 laborer_setup registers them) and compares. The tool prints the steps and
@@ -49,11 +50,12 @@ if str(TOOLS_DIR) not in sys.path:
 import emulate_unit_load as eul  # noqa: E402
 
 SEED = 0x13572468
-RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC, 0x47EEF0, 0x47E140)
+RULES = (0x445CBC, 0x445EE8, 0x4466EC, 0x47ECE0, 0x44523C, 0x47F1BC, 0x47EEF0, 0x47E140,
+         0x47EAD0, 0x47E8DC)
 NAV_BASE = 0xA01AC0
 # the nav points' positions, deviation and acceptance radii, world units
 NAVS = (((8000, 30000, 600), 640, 1600), ((20000, 20000, 300), 1280, 800), ((-4000, 9000, 0), 320, 3200))
-F1BC, F1C8, F1CC = 21, 26, 250
+F1BC, F1C0, F1C8, F1CC = 21, 23, 26, 250
 KEEP = -0x80000000
 # the inputs of a step, in the order of the C table
 FIELDS = ("fn", "brain_reset", "px", "py", "pz", "a0", "a1", "a2", "tgt", "tx", "ty", "tz",
@@ -182,6 +184,30 @@ def steps() -> list[dict]:
     st(fn=7, brain_reset=1, thr=2)                                       # only 1 is threatened
     st(fn=7, brain_reset=1, tgt=0, thr=1)
 
+    # Attack: Hunt's run, driving at +0x1C0
+    st(fn=8, brain_reset=1, tgt=1, tx=8000, ty=12000, tz=500, kind_da=2, px=10000, py=10000,
+       pz=500, a0=0, a1=0, a2=0)
+    st(fn=8, brain_reset=1, tgt=0, spx=10000, spy=11000, spz=500, sst=0)  # straight on: drive
+    st(fn=8, brain_reset=1, a2=-0xE3)                                    # the turn's edge
+    st(fn=8, brain_reset=1, a2=-0xE4)                                    # past it: stop-turn
+    st(fn=8, a2=-1500)                                                   # already turning
+    st(fn=8, brain_reset=1, spx=10000, spy=10000 + 0x80, a2=40)          # at the point
+
+    # Flee: wandering without a target, steering about one with it. The
+    # steering's heading is -1s from the step before, so the turn's edge is
+    # at a yaw of -0x39.
+    st(fn=9, brain_reset=1, tgt=0, spx=10000, spy=11000, spz=500, a2=0)
+    st(fn=9, brain_reset=1, a2=-0x39)
+    st(fn=9, brain_reset=1, a2=-0x3A)
+    st(fn=9, a2=-1500)                                                   # already turning
+    st(fn=9, brain_reset=1, a2=-1)                                       # on the heading
+    st(fn=9, brain_reset=1, a2=0)                                        # a drive-turn on top
+    st(fn=9, a2=-0x3A)                                                   # so no stop-turn
+    st(fn=9, brain_reset=1, tgt=1, tx=8000, ty=12000, tz=500, kind_da=2, a2=0)
+    st(fn=9, brain_reset=1, tgt=0)                     # no target: still pointed at the player
+    st(fn=6, brain_reset=1, ord_t=2, ord_nav=0, px=8000, py=10000, pz=500, a0=0, a1=0, a2=0)
+    st(fn=9, brain_reset=1)                            # Fire On's nav point, faced: Flee from it
+
     # random runs of the hunt: condition, then run and end until it ends
     for _ in range(12):
         d = rng.choice((0x600, 0x1800, 0x2400, 0x8000, 0x9000))
@@ -231,6 +257,7 @@ class Rules:
         self.w(a + 0x164, "<i", 0x7D00)
         self.w(a + 0x1A8, "<i", 0x1900)
         self.w(a + 0x1BC, "<i", F1BC)
+        self.w(a + 0x1C0, "<i", F1C0)
         self.w(a + 0x1C8, "<i", F1C8)
         self.w(a + 0x1CC, "<i", F1CC)
         self.w(a + 0x1E8, "<B", 1)
@@ -327,6 +354,8 @@ class Rules:
             target = (1, 0)
         elif NAV_BASE <= tp < NAV_BASE + 24 * len(NAVS):
             target = (2, (tp - NAV_BASE) // 24)
+        elif tp == self.tpos:
+            target = (3, 1)
         else:
             target = (3, 0)
         rec += [u8(a + 0x168), i32(a + 0x19C), *self.r(a + 0x190, "<3i"), *self.r(a + 0x1AC, "<3i"),
