@@ -149,6 +149,12 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
                                    ow_units_core_stats_get(1020u).max_hp);
+            } else if (ls->type == 1150 || ls->type == 1160) {
+                /* walking_berzerker_setup: its behaviors and rules */
+                ow_hy_berzerker_behaviors(&mb->hy.brain);
+                mb->laborer = 1;
+                ow_hy_berzerker_init(&mb->lab, &mb->vals, sq->side,
+                                     ow_units_core_stats_get((uint16_t)ls->type).max_hp);
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
@@ -250,9 +256,13 @@ int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
     if (ua == NULL || s >= ua->squad_count)
         return 0;
     /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Hold,
-     * Fire On, Hunt */
-    return ua->squads[s].type == 1020 &&
-           (cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u);
+     * Fire On, Hunt; the berzerkers': those whose runs are the laborer's
+     * and turn off the berzerkers' own rules (not ported) */
+    if (ua->squads[s].type == 1020)
+        return cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u;
+    if (ua->squads[s].type == 1150 || ua->squads[s].type == 1160)
+        return cmd == 0u || cmd == 1u || cmd == 10u;
+    return 0;
 }
 
 int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])

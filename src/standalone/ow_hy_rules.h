@@ -171,6 +171,14 @@ struct ow_hy_rule_ctx {
  * squad's, hp the class's (unit_stats_init_by_type 0x452244). */
 void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                         int32_t side, int32_t hp);
+/* walking_berzerker_setup's (0x44F3B0, types 1150 and 1160): range 0x6400,
+ * the steering 0xA0 wide with a probe 0x780 long, the laborer's targeting
+ * and cliff rule, its own +0x184 ("select weapon", "choose attack plan",
+ * "chase"; not ported), and the orders patrol and evade, patrol and
+ * defend, search and destroy, hold (0x47E3D8, not ported), flee, attack,
+ * hunt and fire, which but for hold are the laborer's runs. */
+void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                          int32_t side, int32_t hp);
 
 /* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,

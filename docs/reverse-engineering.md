@@ -453,6 +453,15 @@ The round 2 recordings have seven laborer squads materialized from tick 0 that w
 
 `Mik01`'s unit 27 sees the player at tick 22 as in the original, and its trigger gives it Hunt. Its position matches the original's on every tick until tick 483, and its "unit is threatened" events match the original's until tick 918. At tick 482 the hunt draws a point near the player. The steering aims at it on that tick, and the draws made before it in the tick are not the original's yet (the classes not ported), so the point is not the original's either. On the tick the order changes, Hold's run reads Hunt's record and points the steering at nav 0, so the hunt's first steps head toward nav 0 before turning to the player. The second laborer stands past the edge of the heightfield, falls from the first tick and, in the original, dies at tick 55. `actor_tick` (`0x453C1C`) kills an actor below the world's floor (the bottom bound times 32, -3,200 in `Mik01`) when the bound is of the deadly kind; the port does not yet, so the squad keeps 16 hit points where the original has 8.
 
+**The berzerkers** (types 1150 and 1160; `walking_berzerker_setup`, `0x44F3B0`) are Hydran ground actors with the same tick (`hydran_actor_tick` under `0x44F948`) and, for most orders, the laborer's rules:
+
+- **Their own values.** Range `0x6400`, close range `0x1900`, the damage roll's threshold `0x19`, and a steering object `0xA0` wide with a probe `0x780` long. They draw their speeds and turn at `0x155`.
+- **Their behaviors.** The laborer's, but states 1 and 9 take `0x4104CC`, which stops at once when the body is at rest and eases it there otherwise, without counting frames.
+- **Their rules.** The same targeting and cliff rule. Their own `+0x184` holds "select weapon" (`0x4503A4`), "choose attack plan" (`0x4502C0`) and "chase" (`0x4503E4`).
+- **Their orders.** Patrol & Evade, Patrol & Defend, Search & Destroy, Flee, Attack, Hunt and Fire On are the laborer's runs. Hold has its own run (`0x47E3D8`).
+
+The port (`ow_hy_berzerker_init`) runs them on Patrol & Evade, Patrol & Defend and Fire On, whose runs turn the berzerkers' own rules off; the rest is not ported. `Jug01`'s unit 6, a pair of small berzerkers on Patrol & Defend, now matches the original on all 900 ticks. With it, `Jug01` is the first recording whose units match the original past tick 0: they all match until tick 15, where a walking assassin (type 1070) turns to Search & Destroy.
+
 ### The steering
 
 The Hydran ground actors carry a steering object at `+0x18C`, built on the body (`hy_steer_ctor`, `0x417FE8`; vtable `0x525778`). The rules that walk somewhere other than straight at a nav point give it a target (`0x418238`, a pointer to a point) and a mode (`0x4182AC`), switch it on (`0x4180BC`) and steer by its heading (vtable `+8`, `0x418240`); a reset (`0x4180C4`) switches it off. `hydran_actor_tick` ticks it (vtable `+0xC`, `0x4182D8`) after the four rule sub-objects. While it is on, each tick:

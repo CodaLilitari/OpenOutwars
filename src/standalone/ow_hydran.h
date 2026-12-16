@@ -123,10 +123,14 @@ int ow_hy_beh_stop_turn_right(ow_hy_body *b, ow_hy_entry *e, int32_t scale); /* 
 int ow_hy_beh_stop_turn_left(ow_hy_body *b, ow_hy_entry *e, int32_t scale);  /* state 6 */
 int ow_hy_beh_stop_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale);       /* state 7 */
 int ow_hy_beh_drive_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale);      /* state 8 */
+int ow_hy_beh_halt(ow_hy_body *b, ow_hy_entry *e, int32_t scale);  /* berzerkers' 1, 9 */
 
 /* laborer_setup's registrations, after ow_hy_brain_reset (state 21 is left
  * unset until its handler is ported). */
 void ow_hy_laborer_behaviors(ow_hy_brain *br);
+/* walking_berzerker_setup's (types 1150 and 1160): the laborer's, with
+ * 0x4104CC (ow_hy_beh_halt) for states 1 and 9. */
+void ow_hy_berzerker_behaviors(ow_hy_brain *br);
 
 /* What ballistic_ground_test (0x437F04) leaves at 0x657264. */
 typedef struct ow_hy_ground {

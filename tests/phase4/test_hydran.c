@@ -249,6 +249,28 @@ static void test_laborer_table(void)
     CHECK(a.brain.handler[10] == NULL && a.brain.count == 0, "unregistered states stay empty");
 }
 
+static void test_berzerker_table_and_halt(void)
+{
+    actor a;
+    ow_hy_entry halt = entry(0, 0, 100, 0, 30);
+    actor_init(&a);
+    ow_hy_brain_reset(&a.brain);
+    ow_hy_berzerker_behaviors(&a.brain);
+    CHECK(a.brain.handler[0] == ow_hy_beh_drive && a.brain.anim[0] == 1 &&
+              a.brain.handler[1] == ow_hy_beh_halt && a.brain.anim[1] == 0 &&
+              a.brain.handler[7] == ow_hy_beh_stop_turn && a.brain.anim[7] == 1 &&
+              a.brain.handler[9] == ow_hy_beh_halt && a.brain.anim[9] == 6 &&
+              a.brain.handler[21] == NULL,
+          "the berzerkers' behaviors as walking_berzerker_setup registers them");
+    a.body.vel[1] = 64;
+    a.body.ang_vel[2] = 40;
+    CHECK(ow_hy_beh_halt(&a.body, &halt, SCALE) == 0 && a.body.rate == 10 && a.body.vel[1] == 58 &&
+              a.body.ang_vel[2] == 0 && halt.count == 0,
+          "halt eases toward rest at the eased rate and stops turning");
+    a.body.vel[1] = 0;
+    CHECK(ow_hy_beh_halt(&a.body, &halt, SCALE) == 1, "halt is done once at rest, whatever its duration");
+}
+
 static void test_isqrt(void)
 {
     CHECK(ow_hy_isqrt(0u) == 0u && ow_hy_isqrt(1u) == 1u && ow_hy_isqrt(99u) == 9u,
@@ -524,6 +546,7 @@ int main(void)
     test_drive_and_pop();
     test_turns();
     test_laborer_table();
+    test_berzerker_table_and_halt();
     test_isqrt();
     test_move_ground();
     test_move_steep_and_modes();

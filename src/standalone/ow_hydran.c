@@ -294,6 +294,21 @@ int ow_hy_beh_stop(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
             b->vel[2] == 0) ? 1 : 0;
 }
 
+/* 0x4104CC, the berzerkers' states 1 and 9: done at once when the body is
+ * at rest; otherwise eases toward rest at the eased rate. It stops turning
+ * either way and counts no frames. */
+int ow_hy_beh_halt(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    static const int32_t zero[3] = {0, 0, 0};
+    int done;
+    b->rate = hy_approach(b->rate, e->rate, 10, scale);
+    done = (b->vel[0] == 0 && b->vel[1] == 0 && b->vel[2] == 0);
+    if (!done)
+        hy_ease_velocity(b, zero, b->rate, scale);
+    hy_stop_turning(b);
+    return done;
+}
+
 /* The turn-left body of 0x410648 and 0x410838: wraps the actor's angles and
  * the entry's in place, then eases the yaw rate toward the turn rate. */
 static int hy_turn_left(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
@@ -409,6 +424,24 @@ void ow_hy_laborer_behaviors(ow_hy_brain *br)
     ow_hy_brain_set_behavior(br, 9, ow_hy_beh_stop, 0);
     ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
     /* state 21: 0x4115EC with animation 1, not ported yet */
+    ow_hy_brain_set_behavior(br, 21, NULL, 1);
+}
+
+void ow_hy_berzerker_behaviors(ow_hy_brain *br)
+{
+    /* walking_berzerker_setup (0x44F3B0): state, handler, animation. The
+     * laborer's handlers but for states 1 and 9 (0x4104CC); 21 (0x4115EC)
+     * is not ported. */
+    ow_hy_brain_set_behavior(br, 0, ow_hy_beh_drive, 1);
+    ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+    ow_hy_brain_set_behavior(br, 2, ow_hy_beh_turn_right, 1);
+    ow_hy_brain_set_behavior(br, 3, ow_hy_beh_turn_left, 1);
+    ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 1);
+    ow_hy_brain_set_behavior(br, 5, ow_hy_beh_stop_turn_right, 1);
+    ow_hy_brain_set_behavior(br, 6, ow_hy_beh_stop_turn_left, 1);
+    ow_hy_brain_set_behavior(br, 7, ow_hy_beh_stop_turn, 1);
+    ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
+    ow_hy_brain_set_behavior(br, 9, ow_hy_beh_halt, 6);
     ow_hy_brain_set_behavior(br, 21, NULL, 1);
 }
 

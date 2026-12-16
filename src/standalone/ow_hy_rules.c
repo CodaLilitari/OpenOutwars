@@ -992,6 +992,47 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
 
+void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                          int32_t side, int32_t hp)
+{
+    if (l == NULL)
+        return;
+    memset(l, 0, sizeof *l);
+    l->range = 0x6400;
+    if (vals != NULL) {
+        l->speed = vals->f1c0;
+        l->turn_rate = vals->f1cc; /* 0x155, over hydran_setup's draw */
+        l->turn_speed = vals->f1bc;
+        l->drive_speed = vals->f1c8;
+        l->phase = vals->f1d0;
+    }
+    l->side = side;
+    l->hp = hp;
+    l->last_hp = 0x19;
+    l->close_range = 0x1900;
+    l->hunt_kind = 1; /* hydran_setup */
+    ow_hy_steer_init(&l->steer, 0xA0);
+    l->steer.probe = l->steer.probe_base = 0x780; /* 0x418228 */
+    (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 0x6E);
+    (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
+    (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
+    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 0x64);
+    /* the berzerker's own +0x184, not ported: 0x4503A4, 0x4502C0 and
+     * the order rule 0x4503E4 / 0x4505E8 / 0x45099C */
+    (void)ow_hy_prio_add(&l->p184, "select weapon", NULL, 0x6E);
+    (void)ow_hy_prio_add(&l->p184, "choose attack plan", NULL, 0x64);
+    (void)ow_hy_order_add(&l->o184, "chase", NULL, NULL, NULL);
+    l->en178 = 1;
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
+    (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
+    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_not_ported, r_sd_end);
+    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_not_ported, r_hold_end); /* 0x47E3D8 */
+    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
+    (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
+    (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
+}
+
 /* hydran_actor_tick from 0x44893D, every fifth frame (the frame counter
  * plus +0x1D0): a target within 0x7D00 that the world does not hide (a ray
  * from the actor to 0xA0 above the target) is seen; seen within 0x280, or

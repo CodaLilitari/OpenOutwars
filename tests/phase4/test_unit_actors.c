@@ -338,6 +338,16 @@ static void test_lod_select(void)
     CHECK(e[0].materialized == 0 && e[9].materialized == 1, "an ineligible entry takes no place");
 }
 
+/* The orders whose rules the port runs for a class (ow_ua_runs_rules) */
+static int rules_ported(uint16_t type, uint8_t cmd)
+{
+    if (type == 1020)
+        return cmd == 0u || cmd == 1u || cmd == 5u || cmd == 10u || cmd == 11u;
+    if (type == 1150 || type == 1160)
+        return cmd == 0u || cmd == 1u || cmd == 10u;
+    return 0;
+}
+
 static const ow_trace_unit *frame_unit(const ow_trace_frame *fr, int32_t id)
 {
     uint32_t k;
@@ -607,17 +617,19 @@ static void test_traces_standing(void)
                 printf("  %s unit %u (type %d): %u of %u ticks, first miss at %d\n", k_traces[n],
                        (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
         }
-        /* Laborer squads materialized from tick 0 on the orders whose rules
-         * are ported (Patrol & Evade, Patrol & Defend, Hold): the ticks they
-         * match the original from the start, while both games materialize
-         * them alike and the recorded triggers keep them on those orders */
+        /* Squads materialized from tick 0 on the orders whose rules are
+         * ported (as ow_ua_runs_rules has them: the laborers' Patrol &
+         * Evade, Patrol & Defend, Hold, Fire On and Hunt, the berzerkers'
+         * first two and Fire On): the ticks they match the original from
+         * the start, while both games materialize them alike and the
+         * recorded triggers keep them on those orders */
         for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
             const ow_mis_unit *mu = &mis->units[u];
             const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;
             uint32_t n_ok = 0u, cur_order = 0u;
             int stopped = 0, left = 0, walked = 0;
-            if (mu->type_id != 1020 || (mu->flags & 0x20u) != 0u || o0 == NULL ||
-                (o0->state_flags & 4u) == 0u)
+            if ((mu->type_id != 1020 && mu->type_id != 1150 && mu->type_id != 1160) ||
+                (mu->flags & 0x20u) != 0u || o0 == NULL || (o0->state_flags & 4u) == 0u)
                 continue; /* not the player's unit, whose squad is its squadmates */
             for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
@@ -627,7 +639,7 @@ static void test_traces_standing(void)
                 for (k = 0u; k < tf.frames[t].trig_count; k++)
                     cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
                 c = (mu->order_count > 0u) ? mu->orders[cur_order].command : 5u;
-                if (c != 0u && c != 1u && c != 5u) {
+                if (!rules_ported((uint16_t)mu->type_id, c)) {
                     left = 1;
                     break;
                 }
@@ -649,8 +661,8 @@ static void test_traces_standing(void)
             patrol_ticks += n_ok;
             if (!stopped && !left && t == tf.frame_count)
                 patrols_whole++;
-            printf("  %s unit %u, walking laborers: %u ticks alike%s\n", k_traces[n],
-                   (unsigned)u, (unsigned)n_ok,
+            printf("  %s unit %u (type %d), walking on ported orders: %u ticks alike%s\n",
+                   k_traces[n], (unsigned)u, (int)mu->type_id, (unsigned)n_ok,
                    (!stopped && !left && t == tf.frame_count) ? " (the whole recording)"
                    : left ? " (until an order not ported yet)"
                    : stopped ? "" : " (until materialized differently)");
@@ -660,11 +672,11 @@ static void test_traces_standing(void)
     }
     ow_game_destroy(game);
     (void)remove(dump);
-    printf("  walking laborers: %d squads from tick 0, %d alike for the whole recording, %u ticks alike\n",
-           patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 7, "the recordings have seven laborer squads from tick 0 that walk on ported orders");
-    CHECK(patrols_whole >= 4, "four of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 4500u, "they match the original for at least 4,500 ticks");
+    printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
+           "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
+    CHECK(patrols >= 9, "the recordings have nine squads from tick 0 that walk on ported orders");
+    CHECK(patrols_whole >= 5, "five of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 5900u, "they match the original for at least 5,900 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
