@@ -445,6 +445,26 @@ void ow_hy_berzerker_behaviors(ow_hy_brain *br)
     ow_hy_brain_set_behavior(br, 21, NULL, 1);
 }
 
+void ow_hy_assassin_behaviors(ow_hy_brain *br)
+{
+    /* walking_assassin_setup (0x419A70): state, handler, animation, in its
+     * order; 11 (0x4103A0), 10 (0x410EF4) and 21 (0x4115EC) are not
+     * ported. */
+    ow_hy_brain_set_behavior(br, 0, ow_hy_beh_drive, 1);
+    ow_hy_brain_set_behavior(br, 1, ow_hy_beh_stop, 0);
+    ow_hy_brain_set_behavior(br, 2, ow_hy_beh_turn_right, 1);
+    ow_hy_brain_set_behavior(br, 3, ow_hy_beh_turn_left, 1);
+    ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 1);
+    ow_hy_brain_set_behavior(br, 5, ow_hy_beh_stop_turn_right, 1);
+    ow_hy_brain_set_behavior(br, 6, ow_hy_beh_stop_turn_left, 1);
+    ow_hy_brain_set_behavior(br, 7, ow_hy_beh_stop_turn, 1);
+    ow_hy_brain_set_behavior(br, 9, ow_hy_beh_stop, 5);
+    ow_hy_brain_set_behavior(br, 11, NULL, 4);
+    ow_hy_brain_set_behavior(br, 10, NULL, 6);
+    ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
+    ow_hy_brain_set_behavior(br, 21, NULL, 1);
+}
+
 /* ---------------------------------------------------------------------------
  * Ground following (0x447E9C, 0x437F04, 0x4481A8)
  * ------------------------------------------------------------------------- */

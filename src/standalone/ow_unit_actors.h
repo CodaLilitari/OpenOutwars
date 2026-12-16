@@ -47,7 +47,7 @@ typedef struct ow_ua_member {
     ow_hy_actor        hy;      /* pos, angles, ground state (all classes keep pos and ang
                                    here); hy.model.ang is the visual's, kept in the pool */
     ow_unit_setup_vals vals;    /* the setup's drawn values */
-    int32_t            laborer; /* type 1020, 1150 or 1160: lab holds its rules */
+    int32_t            laborer; /* type 1020, 1070, 1150 or 1160: lab holds its rules */
     ow_hy_laborer      lab;
 } ow_ua_member;
 

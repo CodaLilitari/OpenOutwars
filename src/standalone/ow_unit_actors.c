@@ -155,6 +155,12 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_berzerker_init(&mb->lab, &mb->vals, sq->side,
                                      ow_units_core_stats_get((uint16_t)ls->type).max_hp);
+            } else if (ls->type == 1070) {
+                /* walking_assassin_setup: its behaviors and rules */
+                ow_hy_assassin_behaviors(&mb->hy.brain);
+                mb->laborer = 1;
+                ow_hy_assassin_init(&mb->lab, &mb->vals, sq->side,
+                                    ow_units_core_stats_get(1070u).max_hp);
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
@@ -265,6 +271,11 @@ int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
         return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
     if (ua->squads[s].type == 1150 || ua->squads[s].type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;
+    /* the walking assassin's: Hold at the current location (holding at a
+     * point is not ported) and the laborer's runs that leave its own
+     * +0x184 rule off (work in progress) */
+    if (ua->squads[s].type == 1070)
+        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 12u;
     return 0;
 }
 

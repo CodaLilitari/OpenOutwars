@@ -131,6 +131,11 @@ void ow_hy_laborer_behaviors(ow_hy_brain *br);
 /* walking_berzerker_setup's (types 1150 and 1160): the laborer's, with
  * 0x4104CC (ow_hy_beh_halt) for states 1 and 9. */
 void ow_hy_berzerker_behaviors(ow_hy_brain *br);
+/* walking_assassin_setup's (0x419A70, type 1070): the laborer's handlers
+ * with the animations 1 but 0 for state 1 and 5 for state 9 (its idle),
+ * and states 10 (0x410EF4, animation 6) and 11 (0x4103A0, animation 4),
+ * not ported. */
+void ow_hy_assassin_behaviors(ow_hy_brain *br);
 
 /* What ballistic_ground_test (0x437F04) leaves at 0x657264. */
 typedef struct ow_hy_ground {

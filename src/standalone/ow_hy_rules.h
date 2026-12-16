@@ -159,6 +159,14 @@ typedef struct ow_hy_laborer {
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
+    /* the walking assassin's (type 1070) */
+    uint8_t  assassin;
+    uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
+    int32_t  cue_target;          /* +0x214: -1 */
+    int32_t  growl_timer;         /* +0x1F4 (drawn at load) */
+    int32_t  growl_sound;         /* +0x1F8 (drawn at load): 0 to 2, the next growl */
+    int32_t  clip;                /* the brain's animation clip (+0x174 +0x14C), -1
+                                     while the replay does not track it */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
@@ -183,7 +191,15 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
  * hunt and fire, which but for hold are the laborer's runs. */
 void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                           int32_t side, int32_t hp);
-
+/* walking_assassin_setup's (0x419A70, type 1070): range 0x7D00, close
+ * range 0x5780, turn rate 0x238, the steering 0xA0 wide with a probe 0x780
+ * long; its own targeting rule (0x41C86C) before the laborer's, the cliff
+ * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C; not ported),
+ * and the orders patrol and evade, patrol and defend, search and destroy,
+ * hold (0x41A680), flee, attack, hunt and fire, which but for hold are the
+ * laborer's runs. Its tick adds the growl's timer (0x41A2A4). */
+void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                         int32_t side, int32_t hp);
 
 /* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,
