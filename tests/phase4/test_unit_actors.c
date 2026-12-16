@@ -1,0 +1,611 @@
+/* Tests for the squads' member actors (ow_unit_actors.c) and the level of
+ * detail selector that materializes them (ow_units_core_lod9_select_ops),
+ * as decoded from outwars.exe (docs/reverse-engineering.md#unit-actors).
+ * The synthetic tests need no game files. With OW_TEST_GAME_DIR set, the
+ * selector is fed the original's recorded positions, and the recordings
+ * are replayed to compare the squads that stand still. */
+#include "standalone/ow_unit_actors.h"
+#include "standalone/ow_collide.h"
+#include "standalone/ow_units_core.h"
+#include "standalone/ow_game.h"
+#include "standalone/ow_trace_replay.h"
+#include "vfs/ow_vfs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (cond) {                                                          \
+            g_pass++;                                                        \
+        } else {                                                             \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, msg); \
+            g_fail++;                                                        \
+        }                                                                    \
+    } while (0)
+
+#define SCALE 20
+
+static ow_unit_actors g_ua;
+
+/* An empty pool with squads of the given sizes and first actor indices. */
+static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
+                      const int32_t *first)
+{
+    uint32_t s, k;
+    memset(ua, 0, sizeof *ua);
+    for (k = 0u; k < OW_UA_VISUALS; k++)
+        ua->vis_owner[k] = 0xFFu;
+    for (k = 0u; k < OW_MIS_MAX_UNITS; k++)
+        ua->by_mis[k] = -1;
+    ua->squad_count = n;
+    for (s = 0; s < n; s++) {
+        ow_ua_squad *sq = &ua->squads[s];
+        int32_t m;
+        sq->mis_index = (int32_t)s;
+        ua->by_mis[s] = (int32_t)s;
+        sq->members = sizes[s];
+        sq->first_actor = first[s];
+        sq->formation = 5;
+        for (m = 0; m < sizes[s]; m++) {
+            sq->m[m].exists = 1;
+            sq->m[m].alive = 1;
+            sq->m[m].visual = -1;
+        }
+    }
+}
+
+/* The owner bytes keep the low byte of a member's actor index, and a slot is
+ * free while that byte is negative: from index 128 on a member's visual
+ * stays free to the next member and is never given back. */
+static void test_owner_bytes(void)
+{
+    static const int32_t sizes[2] = { 4, 1 };
+    static const int32_t first[2] = { 126, 0 };
+    static const int32_t pos[3] = { 0, 0, 0 };
+    static const int16_t ang[3] = { 0, 0, 0 };
+    ow_unit_actors *ua = &g_ua;
+    int k, free_count = 0;
+
+    pool_init(ua, 2u, sizes, first);
+    CHECK(ow_ua_materialize(ua, 0u, pos, ang) == 1, "four members find visuals");
+    CHECK(ua->squads[0].m[0].visual == 0 && ua->squads[0].m[1].visual == 1,
+          "members 126 and 127 take the first two slots");
+    CHECK(ua->vis_owner[0] == 126u && ua->vis_owner[1] == 127u, "their owner bytes are their indices");
+    CHECK(ua->squads[0].m[2].visual == 2 && ua->squads[0].m[3].visual == 2,
+          "128's slot reads free, so 129 takes it too");
+    CHECK(ua->vis_owner[2] == 0x81u, "the shared slot keeps 129's low byte");
+    CHECK(ua->squads[0].materialized == 1, "the squad is materialized");
+
+    CHECK(ow_ua_materialize(ua, 1u, pos, ang) == 1 && ua->squads[1].m[0].visual == 2,
+          "the next squad's member 0 takes the slot that reads free");
+    CHECK(ua->vis_owner[2] == 0u, "and owns it");
+
+    ow_ua_dematerialize(ua, 0u);
+    CHECK(ua->vis_owner[0] == 0xFFu && ua->vis_owner[1] == 0xFFu,
+          "giving back frees the slots that match 126 and 127");
+    CHECK(ua->vis_owner[2] == 0u, "no byte matches 128 or 129: the shared slot stays the other's");
+    CHECK(ua->squads[0].m[2].visual == -1 && ua->squads[0].materialized == 0,
+          "the members let go of their visuals");
+    ow_ua_dematerialize(ua, 1u);
+    for (k = 0; k < OW_UA_VISUALS; k++)
+        free_count += ((int8_t)ua->vis_owner[k] < 0) ? 1 : 0;
+    CHECK(free_count == OW_UA_VISUALS, "every slot is free again");
+}
+
+/* squad_materialize returns early when a member finds no visual: the members
+ * before it keep theirs and the squad stays unmaterialized. */
+static void test_out_of_visuals(void)
+{
+    static const int32_t sizes[1] = { 2 };
+    static const int32_t first[1] = { 60 };
+    static const int32_t pos[3] = { 0, 0, 0 };
+    static const int16_t ang[3] = { 0, 0, 0 };
+    ow_unit_actors *ua = &g_ua;
+    int k;
+
+    pool_init(ua, 1u, sizes, first);
+    for (k = 0; k < OW_UA_VISUALS - 1; k++)
+        ua->vis_owner[k] = (uint8_t)k;
+    CHECK(ow_ua_materialize(ua, 0u, pos, ang) == 0, "the second member finds no visual");
+    CHECK(ua->squads[0].materialized == 0, "the squad stays unmaterialized");
+    CHECK(ua->squads[0].m[0].visual == OW_UA_VISUALS - 1 && ua->vis_owner[OW_UA_VISUALS - 1] == 60u,
+          "the first member keeps the last slot");
+}
+
+/* Live members stand at the squad's position plus their formation offset at
+ * spacing 0x100, by rank among the live, with the squad's angles. */
+static void test_placement(void)
+{
+    static const int32_t sizes[1] = { 3 };
+    static const int32_t first[1] = { 0 };
+    static const int32_t pos[3] = { 1000, 2000, 300 };
+    static const int16_t ang[3] = { 0, 0, 1024 };
+    ow_unit_actors *ua = &g_ua;
+    int32_t mat[9], off[3], local[3], want[3];
+    int k, ok = 1;
+
+    pool_init(ua, 1u, sizes, first);
+    ua->squads[0].m[0].alive = 0;
+    CHECK(ow_ua_materialize(ua, 0u, pos, ang) == 1, "materializes");
+    CHECK(ua->squads[0].m[0].visual == 0 && ua->squads[0].m[1].visual == 1,
+          "a dead member takes a visual too");
+    ow_col_angles_to_matrix(ang, mat);
+    ow_units_core_formation_local(5u, 1u, OW_UA_SPACING, local);
+    ow_col_mat3_mul_vec_t(mat, local, want);
+    ow_ua_formation_world(5u, 1, OW_UA_SPACING, mat, off);
+    for (k = 0; k < 3; k++) {
+        ok &= (off[k] == want[k]);
+        ok &= (ua->squads[0].m[1].hy.pos[k] == pos[k]); /* rank 0 */
+        ok &= (ua->squads[0].m[2].hy.pos[k] == pos[k] + want[k]);
+        ok &= (ua->squads[0].m[2].hy.ang[k] == ang[k]);
+    }
+    CHECK(ok, "the live members take ranks 0 and 1 of the turned formation");
+    ow_ua_formation_world(8u, 1, OW_UA_SPACING, mat, off);
+    CHECK(off[0] == 0 && off[1] == 0 && off[2] == 0, "past formation 7 the offset is zero");
+}
+
+static void test_mis_angles(void)
+{
+    static const int32_t a[3] = { -91, 0, 0 };
+    static const int32_t b[3] = { 90, 45, -1 };
+    int16_t w[3];
+    ow_ua_mis_angles(a, w);
+    CHECK(w[0] == 0 && w[1] == 0 && w[2] == 3060, "-91 degrees is heading 3060");
+    ow_ua_mis_angles(b, w);
+    CHECK(w[2] == 1024 && w[0] == 512 && w[1] == 4084, "pitch and roll come first, -1 is 359");
+}
+
+/* A synthetic ground that answers one height and keeps the probe point. */
+typedef struct probe_ctx {
+    int32_t asked[3];
+    int calls;
+} probe_ctx;
+
+static void probe_fn(void *user, const int32_t pos[3], int32_t up, int32_t down,
+                     ow_hy_ground *out)
+{
+    probe_ctx *p = (probe_ctx *)user;
+    (void)up;
+    (void)down;
+    if (p->calls == 0) {
+        p->asked[0] = pos[0];
+        p->asked[1] = pos[1];
+        p->asked[2] = pos[2];
+    }
+    p->calls++;
+    memset(out, 0, sizeof *out);
+    out->z = 0;
+    out->n[2] = (int16_t)-0x1000;
+}
+
+/* A visual's angles outlive its owner: a member that takes it makes its
+ * first probe along the heading the last owner left there. */
+static void test_inherited_angles(void)
+{
+    static const int32_t sizes[2] = { 1, 1 };
+    static const int32_t first[2] = { 0, 1 };
+    static const int32_t pos[3] = { 0, 0, 4000 };
+    static const int16_t zero[3] = { 0, 0, 0 };
+    static const int16_t turned[3] = { 0, 0, 1024 };
+    ow_unit_actors *ua = &g_ua;
+    probe_ctx pc;
+    int32_t out[3];
+    int16_t oang[3];
+    uint32_t s;
+
+    pool_init(ua, 2u, sizes, first);
+    for (s = 0; s < 2u; s++) {
+        ow_ua_member *mb = &ua->squads[s].m[0];
+        ua->squads[s].hydran = 1;
+        ow_hy_body_reset(&mb->hy.body);
+        ow_hy_bind_body(&mb->hy);
+        ow_hy_brain_reset(&mb->hy.brain);
+        mb->hy.height = 4;
+        mb->hy.speed = 6;
+        mb->hy.neg_normal[2] = -0x1000;
+    }
+    /* squad 0 stands facing 1024; its tick leaves that heading on the visual */
+    CHECK(ow_ua_materialize(ua, 0u, pos, turned) == 1, "squad 0 materializes");
+    memset(&pc, 0, sizeof pc);
+    CHECK(ow_ua_tick(ua, 0u, probe_fn, &pc, SCALE, out, oang) == 1, "squad 0 ticks");
+    CHECK(pc.asked[0] == 0 && pc.asked[1] == 6 * 32, "a fresh visual's first probe is straight ahead of heading 0");
+    CHECK(ua->vis_ang[0][2] == 1024, "the tick leaves the actor's heading on the visual");
+    ow_ua_dematerialize(ua, 0u);
+
+    /* squad 1 faces 0 but takes the same visual */
+    CHECK(ow_ua_materialize(ua, 1u, pos, zero) == 1 && ua->squads[1].m[0].visual == 0,
+          "squad 1 takes the same visual");
+    memset(&pc, 0, sizeof pc);
+    CHECK(ow_ua_tick(ua, 1u, probe_fn, &pc, SCALE, out, oang) == 1, "squad 1 ticks");
+    CHECK(pc.asked[1] == 0 && (pc.asked[0] == 6 * 32 || pc.asked[0] == -6 * 32),
+          "its first probe follows the heading the visual kept");
+    CHECK(ua->vis_ang[0][2] == 0, "then the visual takes its own heading");
+}
+
+/* The selector, with the original's transitions. */
+typedef struct lod_log {
+    char ev[64];
+    int n;
+    int refuse;      /* entry whose materialize fails, -1 for none */
+} lod_log;
+
+static int log_mat(void *user, uint32_t i)
+{
+    lod_log *l = (lod_log *)user;
+    if (l->n < 62) {
+        l->ev[l->n++] = 'M';
+        l->ev[l->n++] = (char)('a' + (int)i);
+    }
+    return ((int)i == l->refuse) ? 0 : 1;
+}
+
+static void log_demat(void *user, uint32_t i)
+{
+    lod_log *l = (lod_log *)user;
+    if (l->n < 62) {
+        l->ev[l->n++] = 'D';
+        l->ev[l->n++] = (char)('a' + (int)i);
+    }
+}
+
+static void lod_entry(ow_units_lod_entry *e, int32_t x, int active, int alive, int mat)
+{
+    memset(e, 0, sizeof *e);
+    e->pos[0] = x;
+    e->active = active;
+    e->alive = alive;
+    e->eligible = 1;
+    e->materialized = mat;
+}
+
+static void test_lod_select(void)
+{
+    static const int32_t focus[3] = { 0, 0, 0 };
+    ow_units_lod_entry e[12];
+    ow_units_lod_ops ops;
+    lod_log log;
+    int i, sel = 0;
+
+    memset(&log, 0, sizeof log);
+    log.refuse = -1;
+    ops.materialize = log_mat;
+    ops.dematerialize = log_demat;
+    ops.user = &log;
+
+    /* Ten squads: 0..8 near, 9 far; 9 materialized, 2 not */
+    for (i = 0; i < 10; i++)
+        lod_entry(&e[i], (i < 9) ? 100 * (i + 1) : 50000, 1, 1, i == 9);
+    e[2].materialized = 0;
+    ow_units_core_lod9_select_ops(e, 10u, focus, 1u, 2, &ops);
+    log.ev[log.n] = '\0';
+    CHECK(strcmp(log.ev, "DjMaMbMcMdMeMfMgMhMi") == 0, "dematerialize first, then materialize, in squad order");
+    CHECK(e[9].materialized == 0 && e[9].lod_cd_ticks == 0x5A, "the far squad goes, with the cooldown");
+
+    /* A dead squad among few stays a candidate and stays materialized */
+    memset(&log, 0, sizeof log);
+    log.refuse = -1;
+    for (i = 0; i < 4; i++)
+        lod_entry(&e[i], 100 * (i + 1), 1, i != 1, 1);
+    ow_units_core_lod9_select_ops(e, 4u, focus, 1u, 2, &ops);
+    CHECK(e[1].materialized == 1 && log.n == 0, "with fewer than nine others a dead squad is kept");
+
+    /* ...but loses its place to a live one */
+    for (i = 0; i < 10; i++)
+        lod_entry(&e[i], 100 * (i + 1), 1, i != 1, i == 1);
+    memset(&log, 0, sizeof log);
+    log.refuse = -1;
+    ow_units_core_lod9_select_ops(e, 10u, focus, 1u, 2, &ops);
+    CHECK(e[1].materialized == 0 && e[9].materialized == 1, "a tenth live squad takes the dead one's place");
+
+    /* An inactive squad that is selected is not materialized, and one that is
+     * materialized stays */
+    for (i = 0; i < 3; i++)
+        lod_entry(&e[i], 100 * (i + 1), i == 0, 1, i == 1);
+    e[1].active = 0;
+    memset(&log, 0, sizeof log);
+    log.refuse = -1;
+    ow_units_core_lod9_select_ops(e, 3u, focus, 1u, 2, &ops);
+    CHECK(e[0].materialized == 1 && e[1].materialized == 1 && e[2].materialized == 0,
+          "selected: the active one comes, the inactive materialized one stays, the inactive one does not come");
+
+    /* A refused materialization leaves the flag and the cooldown */
+    lod_entry(&e[0], 100, 1, 1, 0);
+    e[0].lod_cd_ticks = 10;
+    memset(&log, 0, sizeof log);
+    log.refuse = 0;
+    ow_units_core_lod9_select_ops(e, 1u, focus, 1u, 2, &ops);
+    CHECK(e[0].materialized == 0 && e[0].lod_cd_ticks == 8, "out of visuals: unmaterialized, cooldown only counted down");
+
+    /* Ties: the first highest is the one replaced, so of ten equal squads
+     * the first nine stay */
+    for (i = 0; i < 10; i++)
+        lod_entry(&e[i], 500, 1, 1, 0);
+    ow_units_core_lod9_select(e, 10u, focus, 1u, 2);
+    for (i = 0; i < 9; i++)
+        sel += e[i].materialized;
+    CHECK(sel == 9 && e[9].materialized == 0, "of ten equal squads the first nine are chosen");
+
+    /* An ineligible entry (a lone player's unit) is no squad at all */
+    for (i = 0; i < 10; i++)
+        lod_entry(&e[i], 100 * (i + 1), 1, 1, 0);
+    e[0].eligible = 0;
+    ow_units_core_lod9_select(e, 10u, focus, 1u, 2);
+    CHECK(e[0].materialized == 0 && e[9].materialized == 1, "an ineligible entry takes no place");
+}
+
+static const ow_trace_unit *frame_unit(const ow_trace_frame *fr, int32_t id)
+{
+    uint32_t k;
+    for (k = 0u; k < fr->unit_count; k++) {
+        if (fr->units[k].unit_id == id)
+            return &fr->units[k];
+    }
+    return NULL;
+}
+
+#ifdef OW_TEST_TRACES_DIR
+static const char *const k_traces[] = {
+    "Anub01_combat_jet", "ANUB03_death", "ANUB03_glider", "ANUB05_idle",
+    "Jug01_idle", "Mik01_route", "oasis6_idle", "rag02_idle"
+};
+#define TRACE_COUNT (sizeof k_traces / sizeof k_traces[0])
+#endif
+
+/* With game data: fed the original's own recorded positions, the selector
+ * chooses what the original chose on every tick of every recording. The
+ * selection runs in units_update_tick, after the player's tick and before
+ * the squads': it sees the player where the tick leaves it, the squads where
+ * the last tick left them, and a squad killed before it (it shows dead and
+ * no longer materialized) as dead. */
+static void test_traces_lod(void)
+{
+#ifdef OW_TEST_TRACES_DIR
+    const char *game_dir = getenv("OW_TEST_GAME_DIR");
+    ow_vfs *vfs = NULL;
+    size_t n;
+    uint32_t checked = 0u, differ = 0u;
+
+    if (game_dir == NULL || game_dir[0] == '\0') {
+        printf("SKIP test_traces_lod (OW_TEST_GAME_DIR unset)\n");
+        return;
+    }
+    if (ow_vfs_mount(&vfs, game_dir, NULL) != 0) {
+        CHECK(0, "game data mounts");
+        return;
+    }
+    for (n = 0u; n < TRACE_COUNT; n++) {
+        static ow_mis_mission mis;
+        static ow_unit_load L;
+        static ow_units_lod_entry e[OW_MIS_MAX_UNITS];
+        char path[1024], rel[160];
+        ow_trace_file tf;
+        uint32_t seed = 1u, t, u, k, nu, trace_differ = 0u;
+
+        snprintf(path, sizeof path, "%s/%s.owtr", OW_TEST_TRACES_DIR, k_traces[n]);
+        if (ow_trace_load_file(path, &tf) != 0) {
+            CHECK(0, "trace loads");
+            continue;
+        }
+        snprintf(rel, sizeof rel, "misn/%s.mis", tf.mission);
+        if (ow_mis_load_vfs(vfs, rel, &mis) != 0) {
+            CHECK(0, "the trace's mission loads");
+            ow_trace_file_free(&tf);
+            continue;
+        }
+        (void)ow_unit_load_draws(&mis, ow_unit_load_player_squad_size(&mis), &seed, &L);
+        nu = (mis.unit_count < OW_MIS_MAX_UNITS) ? mis.unit_count : OW_MIS_MAX_UNITS;
+        memset(e, 0, sizeof e);
+        for (k = 0u; k < L.squad_count; k++) {
+            if (L.squads[k].created && L.squads[k].mis_index >= 0 &&
+                (uint32_t)L.squads[k].mis_index < nu)
+                e[L.squads[k].mis_index].eligible = 1;
+        }
+        for (t = 0u; t < tf.frame_count; t++) {
+            const ow_trace_frame *fr = &tf.frames[t];
+            const ow_trace_frame *prev = (t > 0u) ? &tf.frames[t - 1u] : NULL;
+            for (u = 0u; u < nu; u++) {
+                const ow_trace_unit *now = frame_unit(fr, (int32_t)u);
+                const ow_trace_unit *was = (prev != NULL) ? frame_unit(prev, (int32_t)u) : NULL;
+                uint32_t fl;
+                if (was != NULL) {
+                    fl = was->state_flags;
+                    for (k = 0u; k < 3u; k++)
+                        e[u].pos[k] = was->pos[k];
+                } else {
+                    fl = (now != NULL) ? (now->state_flags & 0xBu) : 3u;
+                    for (k = 0u; k < 3u; k++)
+                        e[u].pos[k] = mis.units[u].world_pos[k];
+                }
+                if (now != NULL && was != NULL && (now->state_flags & 6u) == 0u &&
+                    (was->state_flags & 4u) != 0u)
+                    fl &= ~2u; /* killed before the selection */
+                e[u].active = (fl & 1u) ? 1 : 0;
+                e[u].alive = (fl & 2u) ? 1 : 0;
+                e[u].is_player_squad = (fl & 8u) ? 1 : 0;
+            }
+            ow_units_core_lod9_select_ops(e, nu, fr->pos, 1u, fr->dt_ticks, NULL);
+            for (k = 0u; k < fr->unit_count; k++) {
+                const ow_trace_unit *tu = &fr->units[k];
+                int want = (tu->state_flags & 4u) ? 1 : 0;
+                if (tu->unit_id < 0 || (uint32_t)tu->unit_id >= nu)
+                    continue;
+                checked++;
+                if (e[tu->unit_id].materialized != want) {
+                    if (trace_differ == 0u)
+                        printf("  %s tick %u unit %d: selector %d, original %d\n", k_traces[n],
+                               (unsigned)t, (int)tu->unit_id, e[tu->unit_id].materialized, want);
+                    trace_differ++;
+                }
+            }
+        }
+        differ += trace_differ;
+        ow_trace_file_free(&tf);
+    }
+    ow_vfs_unmount(vfs);
+    printf("  selector on the recorded positions: %u of %u unit-ticks differ from the original\n",
+           (unsigned)differ, (unsigned)checked);
+    CHECK(checked > 100000u, "the recordings have unit-ticks to check");
+    CHECK(differ == 0u, "the selector chooses as the original on every unit-tick");
+#endif
+}
+
+/* With game data: replay each recording through the standalone and compare
+ * the Hydran squads whose first order keeps them standing (none, Hold,
+ * Freeze or Fire On), from the original's first materialized tick while
+ * both materialize them alike and the original keeps them in place. */
+static void test_traces_standing(void)
+{
+#ifdef OW_TEST_TRACES_DIR
+    const char *game_dir = getenv("OW_TEST_GAME_DIR");
+    const char *tmp = getenv("OW_TEST_TEMP_DIR");
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    size_t n;
+    int squads = 0, perfect = 0, exact_lod_traces = 0;
+    uint32_t ticks = 0u, matched = 0u;
+    char dump[1024];
+
+    if (game_dir == NULL || game_dir[0] == '\0') {
+        printf("SKIP test_traces_standing (OW_TEST_GAME_DIR unset)\n");
+        return;
+    }
+    if (tmp == NULL || tmp[0] == '\0')
+        tmp = ".";
+    snprintf(dump, sizeof dump, "%s/unit_actors_dump.owtr", tmp);
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir      = game_dir;
+    cfg.headless      = 1;
+    cfg.offscreen     = 1;
+    cfg.enable_audio  = 0;
+    cfg.enable_input  = 0;
+    cfg.renderer_name = "none";
+    if (ow_game_create(&cfg, &game) != 0) {
+        CHECK(0, "game created");
+        return;
+    }
+    for (n = 0u; n < TRACE_COUNT; n++) {
+        char path[1024];
+        ow_trace_file tf, sf;
+        ow_trace_diff_opts opts;
+        ow_trace_diff_report rep;
+        const ow_mis_mission *mis;
+        uint32_t u, t, lod_differ = 0u;
+
+        snprintf(path, sizeof path, "%s/%s.owtr", OW_TEST_TRACES_DIR, k_traces[n]);
+        if (ow_trace_load_file(path, &tf) != 0) {
+            CHECK(0, "trace loads");
+            continue;
+        }
+        if (ow_game_load_mission(game, tf.mission, NULL, 1u) != 0) {
+            CHECK(0, "mission loads");
+            ow_trace_file_free(&tf);
+            continue;
+        }
+        ow_trace_diff_opts_defaults(&opts);
+        opts.dump_path = dump;
+        if (ow_trace_replay_diff(ow_game_sim(game), &tf, &opts, &rep) != 0 ||
+            ow_trace_load_file(dump, &sf) != 0) {
+            CHECK(0, "the recording replays");
+            ow_trace_file_free(&tf);
+            continue;
+        }
+        mis = &ow_game_sim_const(game)->mission;
+
+        for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
+            uint32_t k;
+            for (k = 0u; k < tf.frames[t].unit_count; k++) {
+                const ow_trace_unit *o = &tf.frames[t].units[k];
+                const ow_trace_unit *s = frame_unit(&sf.frames[t], o->unit_id);
+                if (s != NULL && ((o->state_flags ^ s->state_flags) & 4u) != 0u)
+                    lod_differ++;
+            }
+        }
+        if (lod_differ == 0u)
+            exact_lod_traces++;
+        printf("  %s: materialized alike on all but %u unit-ticks\n", k_traces[n], (unsigned)lod_differ);
+
+        for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
+            const ow_mis_unit *mu = &mis->units[u];
+            uint8_t cmd = (mu->order_count > 0u) ? mu->orders[0].command : 5u;
+            const ow_trace_unit *first = NULL;
+            uint32_t t0 = 0u, cnt = 0u, ok = 0u;
+            int32_t miss = -1;
+            if (!ow_ua_hydran_class((int32_t)mu->type_id, NULL, NULL))
+                continue;
+            if (cmd != 5u && cmd != 6u && cmd != 10u)
+                continue;
+            for (t = 0u; t < tf.frame_count; t++) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
+                if (o != NULL && (o->state_flags & 4u)) {
+                    first = o;
+                    t0 = t;
+                    break;
+                }
+            }
+            if (first == NULL)
+                continue;
+            for (t = t0; t < tf.frame_count; t++) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
+                const ow_trace_unit *s = (t < sf.frame_count) ? frame_unit(&sf.frames[t], (int32_t)u) : NULL;
+                int om, sm;
+                if (o == NULL)
+                    break;
+                om = (o->state_flags & 4u) ? 1 : 0;
+                sm = (s != NULL && (s->state_flags & 4u)) ? 1 : 0;
+                if (om != sm)
+                    break; /* materialized differently from here on */
+                if (!om)
+                    continue;
+                if (o->pos[0] != first->pos[0] || o->pos[1] != first->pos[1])
+                    break; /* the original moves it */
+                cnt++;
+                if (s->pos[0] == o->pos[0] && s->pos[1] == o->pos[1] && s->pos[2] == o->pos[2])
+                    ok++;
+                else if (miss < 0)
+                    miss = (int32_t)t;
+            }
+            if (cnt == 0u)
+                continue;
+            squads++;
+            ticks += cnt;
+            matched += ok;
+            if (ok == cnt)
+                perfect++;
+            else
+                printf("  %s unit %u (type %d): %u of %u ticks, first miss at %d\n", k_traces[n],
+                       (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
+        }
+        ow_trace_file_free(&sf);
+        ow_trace_file_free(&tf);
+    }
+    ow_game_destroy(game);
+    (void)remove(dump);
+    printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
+           "%d of %u recordings materialized alike throughout\n",
+           perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
+           (unsigned)TRACE_COUNT);
+    CHECK(squads >= 40 && ticks > 20000u, "the recordings have standing Hydran squads");
+    CHECK(perfect >= 40, "at least 40 standing squads match the original on every tick");
+    CHECK(matched * 100u >= ticks * 99u, "at least 99% of their squad-ticks match");
+    CHECK(exact_lod_traces >= 5, "five recordings are materialized alike throughout");
+#endif
+}
+
+int main(void)
+{
+    test_owner_bytes();
+    test_out_of_visuals();
+    test_placement();
+    test_mis_angles();
+    test_inherited_angles();
+    test_lod_select();
+    test_traces_lod();
+    test_traces_standing();
+    printf("test_unit_actors: %d passed, %d failed\n", g_pass, g_fail);
+    return (g_fail == 0) ? 0 : 1;
+}

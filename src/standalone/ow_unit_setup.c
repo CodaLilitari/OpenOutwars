@@ -313,6 +313,7 @@ uint32_t ow_unit_load_draws(const ow_mis_mission *mis,
         sq->type = type;
         sq->player = player;
         sq->word_e0 = (uint16_t)(ow_unit_rand(seed) & 0x1F); /* 0x413401 */
+        sq->first_actor = -1;
         L->draws++;
         if (type <= 0) {
             continue;
@@ -322,6 +323,11 @@ uint32_t ow_unit_load_draws(const ow_mis_mission *mis,
             if (L->actors >= OW_UNIT_LOAD_MAX_ACTORS) {
                 sq->created = 0; /* the factory refuses before the setup */
                 break;
+            }
+            if (m == 0) {
+                /* the factory (0x452CAC) returns the count 0x71BC60 before
+                 * adding; unit_create keeps member 0's at +0x3C */
+                sq->first_actor = (int32_t)L->actors;
             }
             L->actors++;
             sq->members++;

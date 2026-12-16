@@ -237,102 +237,136 @@ int32_t ow_units_core_manhattan3(const int32_t a[3], const int32_t b[3])
  * 0x412760: LOD-9 Materialization Selector (mission.c:18681-18763)
  * --------------------------------------------------------------------------- */
 
+/* |a - b| as the original computes it: cdq; xor; sub (32-bit, wrapping) */
+static uint32_t u_abs32_wrap(int32_t a, int32_t b)
+{
+    uint32_t d = (uint32_t)a - (uint32_t)b;
+    return ((int32_t)d < 0) ? (0u - d) : d;
+}
+
+/* 0x412760's score: |dx| + |dy| + (|dz| sar 2), 32-bit */
+static int32_t u_lod_score(const int32_t p[3], const int32_t f[3])
+{
+    uint32_t dz = u_abs32_wrap(p[2], f[2]);
+    uint32_t sum = u_abs32_wrap(p[0], f[0]) + u_abs32_wrap(p[1], f[1]) +
+                   (uint32_t)((int32_t)dz >> 2);
+    return (int32_t)sum;
+}
+
+void ow_units_core_lod9_select_ops(ow_units_lod_entry *entries,
+                                   uint32_t count,
+                                   const int32_t *focus_pts,
+                                   uint32_t focus_count,
+                                   int32_t dt_ticks,
+                                   const ow_units_lod_ops *ops)
+{
+    /* The squads are the eligible entries, in order: the original has no
+     * squad for the others (a lone player's unit). */
+    uint32_t sq[OW_MIS_MAX_UNITS];
+    int32_t scores[OW_MIS_MAX_UNITS];
+    uint8_t selected[OW_MIS_MAX_UNITS];
+    uint32_t top9[OW_UNITS_CORE_MAX_LOD];
+    uint32_t n = (count > OW_MIS_MAX_UNITS) ? OW_MIS_MAX_UNITS : count;
+    uint32_t ns = 0u, i, j, k, worst;
+
+    if (entries == NULL || n == 0u || focus_pts == NULL || focus_count == 0u) {
+        return;
+    }
+    for (i = 0u; i < n; i++) {
+        if (entries[i].eligible) {
+            sq[ns++] = i;
+        }
+    }
+
+    for (k = 0u; k < ns; k++) {
+        ow_units_lod_entry *e = &entries[sq[k]];
+        int32_t cd = (int32_t)(int16_t)e->lod_cd_ticks - (int32_t)(int16_t)dt_ticks;
+        int32_t best;
+
+        if (cd < 0) cd = 0;
+        e->lod_cd_ticks = (int32_t)(int16_t)cd;
+
+        best = u_lod_score(e->pos, &focus_pts[0]);
+        for (j = 1u; j < focus_count; j++) {
+            int32_t d = u_lod_score(e->pos, &focus_pts[j * 3u]);
+            if (d < best) best = d;
+        }
+        if (e->lod_cd_ticks > 0) {
+            if (e->materialized) {
+                best >>= 2;
+            } else {
+                best = (int32_t)((uint32_t)best << 2);
+            }
+        }
+        /* a squad that is not the player's and is inactive or has no one
+         * alive scores at least 0x2000000: it stays a candidate */
+        if (!e->is_player_squad && (!e->active || !e->alive)) {
+            if (best < OW_UNITS_CORE_LOD_PENALTY) {
+                best = OW_UNITS_CORE_LOD_PENALTY;
+            }
+        }
+        scores[k] = best;
+    }
+
+    /* The first nine squads, then each later one that scores below the
+     * worst replaces it; the worst is the first highest. */
+    memset(selected, 0, sizeof(selected));
+    if (ns >= 1u) {
+        uint32_t nt = (ns < OW_UNITS_CORE_MAX_LOD) ? ns : OW_UNITS_CORE_MAX_LOD;
+        worst = 0u;
+        for (k = 0u; k < nt; k++) {
+            top9[k] = k;
+            if (scores[top9[worst]] < scores[k]) worst = k;
+        }
+        for (k = OW_UNITS_CORE_MAX_LOD; k < ns; k++) {
+            if (scores[k] < scores[top9[worst]]) {
+                top9[worst] = k;
+                worst = 0u;
+                for (j = 1u; j < OW_UNITS_CORE_MAX_LOD; j++) {
+                    if (scores[top9[worst]] < scores[top9[j]]) worst = j;
+                }
+            }
+        }
+        for (k = 0u; k < nt; k++) {
+            selected[top9[k]] = 1u;
+        }
+    }
+
+    /* Every unselected materialized squad gives its members' visuals back,
+     * then every selected active one without them takes them, in squad order */
+    for (k = 0u; k < ns; k++) {
+        ow_units_lod_entry *e = &entries[sq[k]];
+        if (e->materialized && !selected[k]) {
+            if (ops != NULL && ops->dematerialize != NULL) {
+                ops->dematerialize(ops->user, sq[k]);
+            }
+            e->materialized = 0;
+            e->lod_cd_ticks = OW_UNITS_CORE_LOD_HYST;
+        }
+    }
+    for (k = 0u; k < ns; k++) {
+        ow_units_lod_entry *e = &entries[sq[k]];
+        if (!e->materialized && selected[k] && e->active) {
+            /* squad_materialize (0x41230C) sets +0x3F and the cooldown only
+             * when every member found a visual */
+            if (ops != NULL && ops->materialize != NULL &&
+                !ops->materialize(ops->user, sq[k])) {
+                continue;
+            }
+            e->materialized = 1;
+            e->lod_cd_ticks = OW_UNITS_CORE_LOD_HYST;
+        }
+    }
+}
+
 void ow_units_core_lod9_select(ow_units_lod_entry *entries,
                                uint32_t count,
                                const int32_t *focus_pts,
                                uint32_t focus_count,
                                int32_t dt_ticks)
 {
-    int32_t scores[OW_MIS_MAX_UNITS];
-    uint8_t selected[OW_MIS_MAX_UNITS];
-    uint32_t top9[OW_UNITS_CORE_MAX_LOD];
-    uint32_t top_cnt = 0u;
-    uint32_t i, j, k;
-    uint32_t n = (count > OW_MIS_MAX_UNITS) ? OW_MIS_MAX_UNITS : count;
-
-    if (entries == NULL || n == 0u || focus_pts == NULL || focus_count == 0u) {
-        return;
-    }
-
-    memset(selected, 0, sizeof(selected));
-
-    for (i = 0u; i < n; i++) {
-        ow_units_lod_entry *e = &entries[i];
-        int32_t cd = e->lod_cd_ticks - dt_ticks;
-        int32_t best;
-
-        if (cd < 0) cd = 0;
-        e->lod_cd_ticks = cd;
-
-        if (!e->eligible) {
-            scores[i] = OW_UNITS_CORE_LOD_PENALTY;
-            continue;
-        }
-
-        best = ow_units_core_lod_dist(e->pos, &focus_pts[0]);
-        for (j = 1u; j < focus_count; j++) {
-            int32_t d = ow_units_core_lod_dist(e->pos, &focus_pts[j * 3u]);
-            if (d < best) best = d;
-        }
-
-        if (cd > 0) {
-            if (e->materialized) {
-                best >>= 2;
-            } else {
-                int64_t b4 = (int64_t)best << 2;
-                best = (b4 > 0x1FFFFFF) ? 0x1FFFFFF : (int32_t)b4;
-            }
-        }
-        /* Exact 0x412760 lines 18715-18718: non-player inactive/dead penalty */
-        if (!e->is_player_squad && (!e->active || !e->alive)) {
-            if (best < OW_UNITS_CORE_LOD_PENALTY) {
-                best = OW_UNITS_CORE_LOD_PENALTY;
-            }
-        }
-        scores[i] = best;
-    }
-
-    for (i = 0u; i < n; i++) {
-        if (!entries[i].eligible) continue;
-        if (!entries[i].is_player_squad && (!entries[i].active || !entries[i].alive)) {
-            continue;
-        }
-        if (top_cnt < OW_UNITS_CORE_MAX_LOD) {
-            top9[top_cnt++] = i;
-        } else {
-            uint32_t worst = 0u;
-            for (k = 1u; k < OW_UNITS_CORE_MAX_LOD; k++) {
-                if (scores[top9[k]] > scores[top9[worst]]) {
-                    worst = k;
-                }
-            }
-            if (scores[i] < scores[top9[worst]]) {
-                top9[worst] = i;
-            }
-        }
-    }
-
-    for (k = 0u; k < top_cnt; k++) {
-        selected[top9[k]] = 1u;
-    }
-
-    /* Dematerialize pass then materialize pass (exact 0x412760 lines 18752-18762) */
-    for (i = 0u; i < n; i++) {
-        ow_units_lod_entry *e = &entries[i];
-        int want = (selected[i] != 0u && e->active) ? 1 : 0;
-        if (e->materialized && !want) {
-            e->materialized = 0;
-            e->lod_cd_ticks = OW_UNITS_CORE_LOD_HYST;
-        }
-    }
-    for (i = 0u; i < n; i++) {
-        ow_units_lod_entry *e = &entries[i];
-        int want = (selected[i] != 0u && e->active) ? 1 : 0;
-        if (!e->materialized && want) {
-            e->materialized = 1;
-            e->lod_cd_ticks = OW_UNITS_CORE_LOD_HYST;
-        }
-    }
+    ow_units_core_lod9_select_ops(entries, count, focus_pts, focus_count,
+                                  dt_ticks, NULL);
 }
 
 /* ---------------------------------------------------------------------------

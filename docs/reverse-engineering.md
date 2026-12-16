@@ -249,6 +249,33 @@ The Hydran ground setups start with `hydran_setup`'s 2 draws, and the flyers wit
 
 The port, `src/standalone/ow_unit_setup.c` (`ow_unit_load_draws`), makes the same draws in the same order. Under emulation, every class's drawn values match the port's on 40 seeds, and so do the weapon picks on 40 seeds per type. `tests/phase4/test_unit_setup.c` checks the port against tables printed by the tool (`c-golden`) and, with game data, the seven missions' counts. A trace that carries `rng_at_load` and `rng_after_load` checks the same thing against the live game: started from the first state, the load must end on the second. `tools/replay_traces.py` reports this for each trace (`load: N draws, rng match`).
 
+### Materializing the members
+
+The units update (`0x411E78`) starts with `units_lod_materialize` (`0x412760`). Its one focus point is the player actor's position (`0x472714`, `+0x24`) after the player's tick. It works in five steps:
+
+1. Each squad's cooldown (i16 `+0x42`) counts down by the tick's dt, to no less than 0.
+2. The squad's score is `|dx| + |dy| + (|dz| >> 2)` from its position (`+0x48`) to the nearest focus point, in 32-bit arithmetic. While the cooldown runs, a materialized squad's score is shifted right by 2 and an unmaterialized squad's left by 2.
+3. A squad that is not the player's (byte `+0xA5`) and is inactive (`+0x40`) or has no one alive (signed byte `+0x3B` below 1) scores at least `0x2000000`. It stays a candidate.
+4. The first nine squads are chosen. Each later squad that scores below the worst of the nine replaces it; the worst is the first of the highest.
+5. Each materialized squad that is not chosen is dematerialized. Then each chosen, active, unmaterialized squad is materialized. Each pass goes in squad order, and both set the cooldown to `0x5A`.
+
+So a dead squad keeps its place while fewer than nine others are candidates, and a chosen squad that has gone inactive stays materialized.
+
+`squad_materialize` (`0x41230C`) gives every member, live or dead, the first free visual of the 48 at `0x533A14`:
+
+- **Owner bytes.** A slot's owner byte (`0x533AD4`) holds the low byte of the member's actor index. The slot counts as free while that byte is negative as a signed byte (`0x412366`); the pool's setup (`0x411764`) writes `0xFF`.
+- **Actor index.** It is the member's place in the table at `0x71B878`. The factory returns the count from before it adds the actor (`0x452D76`), and `unit_create` keeps member 0's index at `+0x3C` (`0x4135AF`). Only `unit_create` calls the factory, and the load empties the table before `mission_load_entities` runs (`0x4521B4`, called at `0x48C32D`).
+- **From index 128 on**, a member's slot still reads free, so the next member takes the same visual. Dematerializing compares each byte sign-extended with the member's index (`0x412B0E`), so it never frees that slot. The recorded missions have at most 77 actors.
+- **No free slot:** `squad_materialize` returns before it sets `+0x3F` and the cooldown, and the members before keep their visuals.
+- **Placement.** Each live member is placed at the squad's position plus its formation offset (`formation_offset_world`, spacing `0x100`, by rank among the live members), with the squad's angles.
+- **Angles.** Neither the attach (`0x453464`, `0x4824B0`) nor `squad_materialize` writes a visual's angles, so a visual keeps the angles its last owner left on it. `hydran_move` reads them for its first probe.
+
+Dematerializing calls `unit_release_link` (`0x453490`) for each member, then sets to `0xFF` every owner byte that matches the member's index.
+
+`src/standalone/ow_unit_actors.c` builds the members at load, at their spawn positions (`unit_spawn_pos`, `0x413E50`) and with the values their setups drew. It keeps the pool, and the selector's passes (`ow_units_core_lod9_select_ops`, `src/standalone/ow_units_core.c`) materialize and dematerialize the members. `tests/phase4/test_unit_actors.c` checks the selector against the recordings (with game data). It feeds the selector the original's own recorded positions: the squads where the last tick left them, and the player where this tick leaves it. A squad that shows dead and no longer materialized counts as killed before the selection. Fed that, the selector chooses as the original did on all 149,383 unit-ticks of the eight recordings.
+
+In the replay, the members of a standing Hydran squad (first order Hold, Freeze or Fire On, or none) run `hydran_move`, and the squad takes its first live member's position. The original materializes 44 such squads in the recordings. While both games materialize a squad alike, 41 of them match on every tick (26,327 of 26,400 squad-ticks). Five recordings are materialized alike throughout. The other three diverge where squads of classes not ported yet move differently, and in rag02 where the player is pushed at tick 1: the selector's inputs change. That is why Mik01's unit 23 and rag02's unit 4 materialize on other ticks. Mik01's unit 7 takes the visual of the marine squad 2, which dies at tick 124. The port's marine visual still has heading 0, so the member's first probe finds no ground in reach and it falls for seven ticks, where the original lands it at once.
+
 ### Hydran brain and body
 
 The Hydran ground classes walk through two parts that the slot table does not show: a brain that runs behaviors, and a body that moves the actor.

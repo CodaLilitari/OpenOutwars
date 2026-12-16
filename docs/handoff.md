@@ -99,9 +99,13 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   - In all eight traces the other units' positions differ from the first tick:
     materialized squads move by their members' class ticks (26 vtables, 21
     tick functions; 394 functions, about 107 KB, not reimplemented;
-    [Unit actors](reverse-engineering.md#unit-actors)), which the standalone
-    does not have. The "unit is threatened" and "unit receives damage" trigger
-    events come from that code too.
+    [Unit actors](reverse-engineering.md#unit-actors)). The standalone now
+    builds the members and materializes them as the original does, but only
+    the members of standing Hydran squads tick (the ground following): 41 of
+    44 such squads match on every tick while both games materialize them
+    alike ([Materializing the members](reverse-engineering.md#materializing-the-members)).
+    The "unit is threatened" and "unit receives damage" trigger events come
+    from the class code too.
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
@@ -119,7 +123,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     1621 (enemy fire).
   - `rag02_idle`: a sideways push at tick 1, probably the squadmates' actors;
     it moved there from `oasis6_idle` between the two recordings.
-    `Jug01_idle` and `rag02_idle`: health differs from ticks 168 and 41.
+    `rag02_idle`: health differs from tick 41. `Jug01_idle`'s health now
+    matches, by chance: the standalone's own AI no longer lands its hit.
   - `ANUB05_idle`: one timer trigger a tick late. The replay cannot rebuild
     the original's mission clock from the frame times; it will use the
     recorded clock once a recording carries it
@@ -196,8 +201,13 @@ The worklist, its rules and its "done when" checks are in
 
 Next in order: the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)
 (set 15 December), milestone by milestone, keeping `tools/replay_traces.py`
-output in each pull request. More traces (item 4) follow, once the units
-match these eight.
+output in each pull request. Milestone 1 (the load's draws) waits on round 2
+of the recordings. Milestone 2 (squads that stand still) is ported as far as
+these recordings need it: fed the original's positions, the selector chooses
+as the original on every recorded tick, and the three standing squads that
+still differ wait on milestones 3 to 5.
+Milestone 3, the laborer's rules, comes next. More traces (item 4) follow,
+once the units match these eight.
 
 ## Key Phase 2 baseline receipts
 

@@ -18,6 +18,7 @@
 #include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_units_core.h"
+#include "standalone/ow_unit_actors.h"
 
 #include <limits.h>
 #include <math.h>
@@ -47,6 +48,11 @@ typedef struct ow_ai_unit_rt {
 
 typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
+    /* The squads' member actors (ow_unit_actors.c): made at load with the
+     * original's draws; they own a materialized Hydran ground squad's
+     * position while its order keeps it standing */
+    ow_unit_actors        actors;
+    int32_t               actors_own[OW_MIS_MAX_UNITS];
     uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
     uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
     uint32_t              door_touch_ids[OW_SIM_MAX_PLAYERS][OW_AI_MAX_DOOR_TOUCHES];
@@ -246,6 +252,23 @@ void ow_ai_reset(ow_sim *sim)
     }
     ctx = (ow_ai_ctx *)sim->ai_ctx;
     memset(ctx, 0, sizeof(*ctx));
+
+    /* The load's rand() draws and the members they made, on the sim's
+     * generator, as mission_load_entities makes them before tick 0. The
+     * player's unit is a squad when the sim gave it wingmen (0xA0462C:
+     * the squadmates in a single-player mission with a level) */
+    {
+        uint32_t seed = sim->rng_state;
+        int32_t player_squad = 0;
+        for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+            if (sim->units[i].is_player) {
+                player_squad = sim->units[i].wingman_count;
+                break;
+            }
+        }
+        (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
+        sim->rng_state = seed;
+    }
 
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
@@ -716,8 +739,40 @@ static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
     return sig;
 }
 
+/* The selector's transitions move the member actors: they give back and
+ * take visuals in the original's order (0x412760) */
+typedef struct ai_lod_user {
+    ow_sim    *sim;
+    ow_ai_ctx *ctx;
+} ai_lod_user;
+
+static int ai_lod_materialize(void *user, uint32_t ui)
+{
+    ai_lod_user *lu = (ai_lod_user *)user;
+    int32_t s = lu->ctx->actors.by_mis[ui];
+    if (s < 0)
+        return 1;
+    if (!ow_ua_materialize(&lu->ctx->actors, (uint32_t)s, lu->sim->units[ui].pos,
+                           lu->ctx->actors.squads[s].ang))
+        return 0;
+    lu->ctx->actors_own[ui] = 1;
+    return 1;
+}
+
+static void ai_lod_dematerialize(void *user, uint32_t ui)
+{
+    ai_lod_user *lu = (ai_lod_user *)user;
+    int32_t s = lu->ctx->actors.by_mis[ui];
+    if (s < 0)
+        return;
+    ow_ua_dematerialize(&lu->ctx->actors, (uint32_t)s);
+    lu->ctx->actors_own[ui] = 0;
+}
+
 static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
 {
+    ai_lod_user lu;
+    ow_units_lod_ops ops;
     int32_t focus_pts[OW_SIM_MAX_PLAYERS][3];
     uint32_t focus_cnt = 0u;
     ow_units_lod_entry entries[OW_MIS_MAX_UNITS];
@@ -743,21 +798,26 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
         const ow_sim_unit *u = &sim->units[i];
         int is_wing = ((u->is_player || (int32_t)i == sim->player.unit_index) &&
                        u->wingman_count > 0);
-        int is_solo_player = ((u->is_player || (int32_t)i == sim->player.unit_index) &&
-                              u->wingman_count <= 0);
         entries[i].pos[0]          = is_wing ? sim->player.pos[0] : u->pos[0];
         entries[i].pos[1]          = is_wing ? sim->player.pos[1] : u->pos[1];
         entries[i].pos[2]          = is_wing ? sim->player.pos[2] : u->pos[2];
         entries[i].active          = u->active;
         entries[i].alive           = u->alive;
         entries[i].is_player_squad = is_wing ? 1 : 0;
-        entries[i].eligible        = is_solo_player ? 0 : 1;
+        /* the squads the original's load made (not a lone player's unit) */
+        entries[i].eligible        = (ctx->actors.by_mis[i] >= 0) ? 1 : 0;
         entries[i].materialized    = u->lod_materialized;
         entries[i].lod_cd_ticks    = ctx->units[i].lod_cd_ticks;
     }
 
     /* Exact 0x412760 LOD-9 selection via ow_units_core */
-    ow_units_core_lod9_select(entries, n, &focus_pts[0][0], focus_cnt, dt_ticks);
+    lu.sim = sim;
+    lu.ctx = ctx;
+    ops.materialize = ai_lod_materialize;
+    ops.dematerialize = ai_lod_dematerialize;
+    ops.user = &lu;
+    ow_units_core_lod9_select_ops(entries, n, &focus_pts[0][0], focus_cnt,
+                                  dt_ticks, &ops);
 
     for (i = 0u; i < n; i++) {
         sim->units[i].lod_materialized = entries[i].materialized;
@@ -1213,6 +1273,53 @@ static void ai_advance_waypoint_if_arrived(ow_sim_unit *u, const ow_mis_unit_ord
     }
 }
 
+/* The orders under which a squad's members stand: Hold, Freeze and Fire On
+ * (no order is Hold) */
+static int ai_order_stands(uint8_t cmd)
+{
+    return cmd == OW_ORD_HOLD || cmd == OW_ORD_FREEZE || cmd == OW_ORD_FIRE_ON;
+}
+
+/* units_update_tick (0x411E78) for a materialized squad whose members the
+ * port can run: their tick, then the first live member's position and
+ * angles become the squad's. Returns 1 when it moved the squad. */
+static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    int32_t s = ctx->actors.by_mis[ui];
+    ow_ua_squad *sq;
+    ow_hy_ground_ctx gctx;
+    int32_t pos[3];
+    int16_t ang[3];
+
+    if (s < 0 || !u->lod_materialized) return 0;
+    sq = &ctx->actors.squads[s];
+    if (!sq->hydran || !sq->materialized || !ai_order_stands(cmd)) {
+        if (ctx->actors_own[ui]) {
+            ctx->actors_own[ui] = 0;
+        }
+        return 0;
+    }
+    if (!ctx->actors_own[ui]) {
+        /* the squad stands again: its members start from where it is */
+        ow_ua_place(&ctx->actors, (uint32_t)s, u->pos, sq->ang);
+        ctx->actors_own[ui] = 1;
+    }
+    memset(&gctx, 0, sizeof gctx);
+    gctx.scene = &sim->dpc;
+    gctx.ramps = &sim->ramps;
+    if (!ow_ua_tick(&ctx->actors, (uint32_t)s, ow_hy_ground_test, &gctx,
+                    sim->clock.scale, pos, ang)) {
+        return 0;
+    }
+    u->pos[0] = pos[0];
+    u->pos[1] = pos[1];
+    u->pos[2] = pos[2];
+    u->pos_frac[0] = u->pos_frac[1] = u->pos_frac[2] = 0.0f;
+    u->yaw_deg = (float)((int32_t)(uint16_t)ang[2] & 0xFFF) * (360.0f / 4096.0f);
+    return 1;
+}
+
 /* Step a single active alive non-player unit through all 13 orders */
 static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                          int32_t dt_ticks, float dt_s)
@@ -1266,6 +1373,9 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         u->ai_state         = OW_ORD_EXIT_DB;
         return;
     }
+
+    /* The members' tick, for the squads whose members the port runs */
+    (void)ai_step_members(sim, ctx, ui, cmd);
 
     /* Order 6: Freeze (completely immobile & silent) */
     if (cmd == OW_ORD_FREEZE) {

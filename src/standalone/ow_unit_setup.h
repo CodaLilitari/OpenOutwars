@@ -68,6 +68,7 @@ typedef struct ow_unit_load_squad {
     int32_t  created;    /* unit_create succeeded */
     uint16_t word_e0;    /* rand() & 0x1F (unit +0xE0) */
     uint8_t  members;    /* actors made for it (0 when type <= 0) */
+    int32_t  first_actor; /* the factory's index of its first member (+0x3C), -1 if none */
     ow_unit_setup_vals member[OW_UNIT_LOAD_MAX_MEMBERS];
     int32_t  weapon_picks[OW_UNIT_LOAD_MAX_MEMBERS][OW_UNIT_WEAPON_PICKS];
 } ow_unit_load_squad;

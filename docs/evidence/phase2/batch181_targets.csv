@@ -1,7 +1,7 @@
 address,symbol,classification,observed,software_before,software_mission,software_after,d3d_before,d3d_mission,d3d_after,literal_sites,supplemental_sites
 00410010,vec3_to_angles,mapped original,0,0,0,0,0,0,0,src/hook/mission.c:21405,
-00411740,,unresolved,1,1,0,0,1,0,0,,src/hook/mission.c:6667
-00411764,,unresolved,1,1,0,0,1,0,0,src/hook/mission.c:8881,
+00411740,squads_reset,mapped original,1,1,0,0,1,0,0,,src/hook/mission.c:6667
+00411764,unit_visual_pool_create,mapped original,1,1,0,0,1,0,0,src/hook/mission.c:8881,
 004117D4,,unresolved,0,0,0,0,0,0,0,src/hook/mission.c:1611,
 004117E8,unit_count_get,installed,1,0,4121,0,0,5265,0,src/hook/mission.c:18371 | src/hook/mission.c:26736 | src/hook/mission.c:26752,
 004117F0,unit_get,installed,1,27,41535,0,27,59852,0,src/hook/dinput_proxy.c:5550 | src/hook/mission.c:4641 | src/hook/mission.c:18374 | src/hook/mission.c:27056,
@@ -256,7 +256,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 00451770,homing_steer_angles,installed,0,0,0,0,0,0,0,src/hook/mission.c:19325,
 00451A80,homing_mover_tick,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:20876,
 00452100,dispatch_object,installed,1,0,40662,0,0,39189,0,src/hook/mission.c:5244,
-004521B4,,unresolved,1,2,0,0,2,0,0,src/hook/mission.c:1612 | src/hook/mission.c:10337,src/hook/mission.c:6666
+004521B4,actor_table_reset,mapped original,1,2,0,0,2,0,0,src/hook/mission.c:1612 | src/hook/mission.c:10337,src/hook/mission.c:6666
 00452244,unit_stats_init_by_type,installed,0,0,0,0,0,0,0,src/hook/mission.c:2763,
 00452CAC,unit_actor_create,mapped original,1,77,0,0,77,0,0,src/hook/mission.c:3498,
 00453408,live_object_release,installed,1,0,1,0,0,1,0,src/hook/mission.c:9536,

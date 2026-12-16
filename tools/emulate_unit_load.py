@@ -11,8 +11,9 @@ Usage:
     python3 tools/emulate_unit_load.py EXE missions MIS [MIS ...]
     python3 tools/emulate_unit_load.py EXE c-golden MIS [MIS ...]
 
-The harness maps the exe's image, gives it a stack and a bump heap, points
-every import at a stub, and replaces rand() (0x4C65D9) with the same
+The harness maps the exe's image, puts the game's sintab.dat (from the
+exe's directory) where the game loads it (0x1329B18), gives it a stack and
+a bump heap, points every import at a stub, and replaces rand() (0x4C65D9) with the same
 generator on a seed it holds (seed = seed * 0x41C64E6D + 0x3039, result
 (seed >> 16) & 0x7FFF), recording the address of each call. operator new
 (0x4D91AC) and malloc (0x4F4AC0) take from the heap; free (0x4F4BAF) does
@@ -67,6 +68,7 @@ SQUAD_WORD_DRAW = 0x413401  # unit_create's rand() & 0x1F into +0xE0
 HYDRAN_SETUP_DRAWS = (0x447CB3, 0x447D07)
 FLYER_SETUP_DRAWS = (0x432CD1, 0x432CEB, 0x432D05, 0x432D1C)
 GLOBAL_1170 = 0x74852C      # type 1170's setup stores its draw here
+SINTAB = 0x1329B18          # the game loads sintab.dat (1024 dwords) here
 
 STACK_TOP = 0x0F100000
 STACK_SIZE = 0x00100000
@@ -103,6 +105,10 @@ class Emu:
         mu.mem_map(SENTINEL, 0x1000, UC_PROT_ALL)
         mu.mem_write(SENTINEL, b"\xf4" * 16)
         mu.mem_map(STUB_BASE, 0x10000, UC_PROT_ALL)
+        # the sine table the angle routines read (angles_to_matrix 0x4C5DB0)
+        sintab = exe.parent / "sintab.dat"
+        if sintab.is_file():
+            mu.mem_write(SINTAB, sintab.read_bytes()[:4096])
         self.heap = HEAP_BASE + 0x1000
         self.seed = 1
         self.draws: list[tuple[int, int]] = []

@@ -96,6 +96,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c
         src/standalone/ow_unit_setup.c
+        src/standalone/ow_unit_actors.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -274,6 +275,24 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 set_tests_properties(phase4_unit_setup PROPERTIES ENVIRONMENT
                     "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_unit_actors.c")
+            add_executable(test_unit_actors
+                tests/phase4/test_unit_actors.c
+            )
+            target_link_libraries(test_unit_actors PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_unit_actors PRIVATE
+                OW_TEST_TRACES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/original")
+            add_test(NAME phase4_unit_actors COMMAND test_unit_actors)
+            set(_ow_p4_actors_env "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_p4")
+            if(NOT WIN32)
+                list(APPEND _ow_p4_actors_env "SDL_VIDEODRIVER=offscreen" "SDL_AUDIODRIVER=dummy")
+            endif()
+            if(OW_TEST_GAME_DIR)
+                list(APPEND _ow_p4_actors_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+            set_tests_properties(phase4_unit_actors PROPERTIES ENVIRONMENT "${_ow_p4_actors_env}")
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_updater.c")
