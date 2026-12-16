@@ -370,38 +370,222 @@ static int r_pd_run(ow_hy_rule_ctx *c)
     return 1;
 }
 
+/* 0x44523C: Hold's run. For the current location (target type 5), the
+ * laborer turns to face a target within its range (stop-turn, state 7)
+ * and stands once it faces it (state 1); half the time it also checks its
+ * aim. Holding at a point (the 0x44541D branch) walks there with the +0x18C
+ * object, which is not ported: only its lasting fields are kept, the
+ * +0x168 flag and the cliff rule's sub-object, as when Hold runs once more
+ * on the record of the order that follows it. */
+static int r_hold_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    int32_t t[3], d[3], dist, diff;
+    int16_t ang[3];
+    uint8_t nav;
+    int k;
+
+    l->facing_target = 0;
+    l->en17c = 1;
+    if (w->order.target != 5u) {
+        nav = w->order.nav[0];
+        if (nav < w->nav_count && w->nav_pos != NULL && w->nav_deviation != NULL &&
+            (uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) >
+                (uint32_t)w->nav_deviation[nav]) {
+            l->f168 = 1;
+            l->en180 = 1;
+        }
+        return 1;
+    }
+    l->f168 = 0;
+    l->en184 = 0;
+    l->en180 = 0;
+    if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range)
+        return 1;
+    if (r_rand(c) & 1u)
+        (void)r_aim_check(c);
+    for (k = 0; k < 3; k++)
+        d[k] = r_wsub(t[k], a->pos[k]);
+    dist = ow_proj_dist_approx(t, a->pos);
+    ow_hy_vec3_to_angles(d, dist, ang);
+    diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+    ow_hy_entry_clear(&e);
+    if (diff <= 0xE3 && diff >= -0xE3) {
+        e.rate = 0xA;
+        ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
+    } else {
+        e.ang[0] = a->ang[0];
+        e.ang[1] = a->ang[1];
+        e.ang[2] = ang[2];
+        e.turn_rate = l->turn_rate;
+        ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
+    }
+    return 1;
+}
+
+/* 0x47DB20: Patrol & Evade's run. No targeting: the laborer walks its
+ * route, turning toward the nav (stop-turn past 0x38, else drive-turn)
+ * unless it is already turning, and always driving forward. */
+static int r_pe_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    int32_t p[3], d[3], dist, diff, top;
+    int16_t ang[3];
+    uint8_t nav;
+    int k;
+
+    l->f168 = 0;
+    l->en184 = 0;
+    l->en180 = 0;
+    l->facing_target = 0;
+
+    nav = w->order.nav[(uint8_t)l->route_step < 13u ? (uint8_t)l->route_step : 12u];
+    if (nav < w->nav_count && w->nav_pos != NULL) {
+        for (k = 0; k < 3; k++)
+            l->nav_pos[k] = w->nav_pos[nav][k];
+    }
+    p[0] = a->pos[0];
+    p[1] = a->pos[1];
+    p[2] = l->nav_pos[2];
+    if (ow_proj_dist_approx(p, l->nav_pos) <
+        ((nav < w->nav_count && w->nav_radius != NULL) ? w->nav_radius[nav] : 0)) {
+        l->route_step = (int8_t)(l->route_step + 1);
+        if ((int32_t)l->route_step >= (int32_t)w->order.len)
+            l->route_step = 0;
+    }
+
+    for (k = 0; k < 3; k++)
+        d[k] = r_wsub(l->nav_pos[k], a->pos[k]);
+    dist = ow_proj_dist_approx(l->nav_pos, a->pos);
+    ow_hy_vec3_to_angles(d, dist, ang);
+    ow_body_angles_wrap_i16(ang);
+    ow_body_angles_wrap_i16(a->ang);
+    ow_hy_entry_clear(&e);
+    e.ang[0] = a->ang[0];
+    e.ang[1] = a->ang[1];
+    e.ang[2] = ang[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = ((int32_t)(int16_t)w->dt_ticks * (19 * l->turn_speed)) / 100;
+    e.rate = 0xA;
+    diff = (int32_t)ang[2] - (int32_t)a->ang[2];
+    if (diff < 0)
+        diff = -diff;
+    diff = ow_hy_angle_wrap(diff);
+    top = (a->brain.count > 0) ? a->brain.state[0] : -1;
+    if (top != 7 && top != 8) {
+        if (diff < -0x38 || diff > 0x38)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = ((int32_t)(int16_t)w->dt_ticks * (19 * l->speed)) / 100;
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+    return 1;
+}
+
 /* ---- setup and tick ----------------------------------------------------- */
 
-void ow_hy_laborer_init(ow_hy_laborer *l, int32_t speed, int32_t turn_rate, int32_t side)
+void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                        int32_t side, int32_t hp)
 {
     if (l == NULL)
         return;
     memset(l, 0, sizeof *l);
     l->range = 0x7D00;
-    l->speed = speed;
-    l->turn_rate = turn_rate;
+    if (vals != NULL) {
+        l->speed = vals->f1c0;
+        l->turn_rate = vals->f1cc;
+        l->turn_speed = vals->f1bc;
+        l->phase = vals->f1d0;
+    }
     l->side = side;
+    l->hp = hp;
+    l->last_hp = 0x19; /* laborer_setup over hydran_setup's 0xC */
     (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 0x6E);
     (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
     (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", NULL, 0x64);    /* 0x47F1BC */
     (void)ow_hy_order_add(&l->o184, "hunt", NULL, NULL, NULL);             /* 0x445CBC.. */
     l->en178 = 1;
-    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_not_ported, r_pe_end);
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
     (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_not_ported, r_sd_end);
-    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_not_ported, r_hold_end);
+    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_not_ported, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_not_ported, r_att_end);
     (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_not_ported, r_hunt_end);
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_not_ported, r_fire_end);
 }
 
-void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, const ow_hy_world *w,
+/* hydran_actor_tick from 0x44893D, every fifth frame (the frame counter
+ * plus +0x1D0): a target within 0x7D00 that the world does not hide (a ray
+ * from the actor to 0xA0 above the target) is seen; seen within 0x280, or
+ * within range and within 0x200 of the heading, or seen just after damage,
+ * it posts "unit is threatened" (event 1, unit, 1). Otherwise a threatened
+ * laborer counts the looks since, and stops being threatened after 300. */
+static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    int32_t t[3], to[3], d[3], dist, diff;
+    int16_t ang[3];
+    int k;
+
+    if ((w->frame_count + (uint32_t)l->phase) % 5u != 0u)
+        return;
+    if (!r_target_pos(c, t) || ow_proj_dist_approx(a->pos, t) > 0x7D00) {
+        l->sees_target = 0;
+        l->threatened = 0;
+        l->threat_frames = 0;
+        l->sight = 0;
+        return;
+    }
+    to[0] = t[0];
+    to[1] = t[1];
+    to[2] = r_wsub(t[2], -0xA0);
+    if (w->ray_hit != NULL && w->ray_hit(w->ray_user, a->pos, to)) {
+        if (l->threatened == 1)
+            l->threat_frames++;
+        l->sees_target = 0;
+        l->sight = 0;
+    } else {
+        l->sight = 1;
+        l->sees_target = 1;
+        for (k = 0; k < 3; k++)
+            d[k] = r_wsub(t[k], a->pos[k]);
+        dist = ow_proj_dist_approx(t, a->pos);
+        ow_hy_vec3_to_angles(d, dist, ang);
+        diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+        if (l->damaged || dist <= 0x280 ||
+            (dist <= l->range && diff >= -0x200 && diff <= 0x200)) {
+            l->threat_frames = 0;
+            l->threatened = 1;
+            if (w->post_event != NULL)
+                w->post_event(w, 1, w->unit_id, 1, 0, 0);
+        } else if (l->threatened == 1) {
+            l->threat_frames++;
+        }
+    }
+    if (l->threat_frames > 300) {
+        l->threatened = 0;
+        l->threat_frames = 300;
+    }
+}
+
+void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale)
 {
     ow_hy_rule_ctx c;
+    uint32_t r;
     if (l == NULL || a == NULL || w == NULL || seed == NULL)
         return;
     c.l = l;
@@ -425,4 +609,15 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, const ow_hy_world *w,
     if (!a->placed)
         ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
     ow_hy_move(a, ground, ground_user, scale);
+
+    /* the damage roll (0x4487CA): hit points below the last seen draw */
+    if (l->hp < l->last_hp) {
+        int32_t limit = (l->last_hp - l->hp < 5) ? 0x200 : 0x380;
+        l->last_hp = l->hp;
+        r = r_rand(&c);
+        l->damaged = ((int32_t)(r % 0x400u) < limit) ? 1 : 0;
+    } else {
+        l->damaged = 0;
+    }
+    r_look(&c, w);
 }

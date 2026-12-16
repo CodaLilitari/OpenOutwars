@@ -105,14 +105,14 @@ void ow_ua_place(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
 void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s);
 
 /* The members' tick for a materialized squad, as far as it is ported. With
- * a world (w) and a laborer squad whose order is Patrol & Defend, each
- * attached live member runs the laborer's tick (ow_hy_rules.c, drawing from
- * *seed); otherwise each attached live member of a hydran_move class only
- * follows the ground. Then the first live member's position and angles
- * come back in pos and ang (units_update_tick); returns 0 when the squad
- * has none. */
+ * a world (w) and a laborer squad whose order is Patrol & Evade, Patrol &
+ * Defend or Hold, each attached live member runs the laborer's tick
+ * (ow_hy_rules.c, drawing from *seed); otherwise each attached live member
+ * of a hydran_move class only follows the ground. Then the first live
+ * member's position and angles come back in pos and ang (units_update_tick);
+ * returns 0 when the squad has none. */
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
-               void *ground_user, int32_t scale, const ow_hy_world *w,
+               void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3]);
 
 /* Whether ow_ua_tick runs the laborer's rules for squad s under order cmd. */

@@ -11,6 +11,12 @@
 #include <stddef.h>
 #include <string.h>
 
+/* abs as cdq/xor/sub computes it: INT32_MIN stays INT32_MIN */
+static int32_t u_abs32w(int32_t v)
+{
+    return (v < 0) ? (int32_t)(0u - (uint32_t)v) : v;
+}
+
 static int64_t u_abs64(int64_t v)
 {
     return (v < 0) ? -v : v;
@@ -405,31 +411,33 @@ void ow_units_core_abstract_move(int32_t pos[3],
                                  uint16_t type_id,
                                  int32_t dt_ticks)
 {
-    int64_t dx, dy, dz, ax, ay, az, mn, mx, dist, step;
+    int32_t d[3], ax, ay, az, mn, mx, dist, step;
+    int k;
 
-    if (pos == NULL || dst == NULL || dt_ticks <= 0) return;
+    if (pos == NULL || dst == NULL) return;
 
-    dx = (int64_t)dst[0] - (int64_t)pos[0];
-    dy = (int64_t)dst[1] - (int64_t)pos[1];
-    dz = (int64_t)dst[2] - (int64_t)pos[2];
-    ax = u_abs64(dx);
-    ay = u_abs64(dy);
-    az = u_abs64(dz);
+    /* 32-bit throughout, as the original computes it */
+    for (k = 0; k < 3; k++)
+        d[k] = (int32_t)((uint32_t)dst[k] - (uint32_t)pos[k]);
+    ax = u_abs32w(d[0]);
+    ay = u_abs32w(d[1]);
+    az = u_abs32w(d[2]);
     mn = (ax < ay) ? ax : ay;
     mx = (ax < ay) ? ay : ax;
-    dist = (mn / 2) + mx + (az / 4);
-    if (dist < 1) return;
+    /* min/2 + max + |dz|/4, each division toward zero, at least 1 */
+    dist = (int32_t)((uint32_t)(mn / 2) + (uint32_t)mx + (uint32_t)(az / 4));
+    if (dist < 1) dist = 1;
 
     if (ow_units_core_is_fast_flyer(type_id)) {
-        step = (int64_t)dt_ticks << 7;
+        step = (int32_t)((uint32_t)dt_ticks << 7);
     } else {
-        step = ((int64_t)dt_ticks << 5) / 2;
+        step = (int32_t)((uint32_t)dt_ticks << 5) / 2;
     }
-    if (step > dist) step = dist;
-
-    pos[0] += (int32_t)((dx * step) / dist);
-    pos[1] += (int32_t)((dy * step) / dist);
-    pos[2] += (int32_t)((dz * step) / dist);
+    /* No clamp: a squad closer than a step overshoots, as in the original */
+    for (k = 0; k < 3; k++) {
+        int32_t prod = (int32_t)((uint32_t)d[k] * (uint32_t)step);
+        pos[k] = (int32_t)((uint32_t)pos[k] + (uint32_t)(prod / dist));
+    }
 }
 
 /* ---------------------------------------------------------------------------

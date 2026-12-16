@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "ow_hydran.h"
+#include "ow_unit_setup.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,7 +75,8 @@ typedef struct ow_hy_order_view {
 } ow_hy_order_view;
 
 /* What the rules read of the squad and the world. */
-typedef struct ow_hy_world {
+typedef struct ow_hy_world ow_hy_world;
+struct ow_hy_world {
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
@@ -87,13 +89,25 @@ typedef struct ow_hy_world {
     int32_t   mate_side;
     const int32_t (*nav_pos)[3];  /* nav points, world units */
     const int32_t *nav_radius;    /* their radii, world units (radius << 5) */
+    const int32_t *nav_deviation; /* their deviation radii (+0x10), world units */
     uint32_t  nav_count;
     int32_t   dt_ticks;           /* 0x4CC53C: the frame's 70 Hz ticks */
     /* an actor's position by its index in the actor table, for targets of
      * kind 1; returns 0 when there is none */
     int     (*actor_pos)(void *user, int32_t index, int32_t out[3]);
     void     *actor_user;
-} ow_hy_world;
+    uint32_t  frame_count;        /* 0xF8FFF0, counted once a frame */
+    /* world_raycast (0x4C8F38) from a to b, stopping at the first hit:
+     * 1 when something is hit. NULL: nothing is in the way. */
+    int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
+    void     *ray_user;
+    /* trigger_event_fire (0x485E2C), at once: the event may change the
+     * squad's order, and the callback then reads it again into order */
+    void    (*post_event)(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
+                          int32_t c, int32_t d);
+    void     *event_user;
+    int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
+};
 
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
@@ -114,6 +128,15 @@ typedef struct ow_hy_laborer {
     int8_t   route_step;          /* +0x16B */
     uint8_t  f168;                /* +0x168 */
     int32_t  facing_target;       /* +0x19C */
+    int32_t  turn_speed;          /* +0x1BC (drawn): the forward speed while turning */
+    int32_t  phase;               /* +0x1D0 (drawn, rand() % 5): its frame for the look */
+    int32_t  hp;                  /* +0x20 */
+    int32_t  last_hp;             /* +0x1A0 */
+    uint8_t  damaged;             /* +0x1A4 */
+    uint8_t  threatened;          /* +0x16A */
+    uint8_t  sees_target;         /* +0x120 */
+    int32_t  sight;               /* +0x1D4 */
+    int32_t  threat_frames;       /* +0x1DC */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
@@ -124,15 +147,19 @@ struct ow_hy_rule_ctx {
     uint32_t          *seed;      /* the game's rand() state */
 };
 
-/* laborer_setup's rules and the fields it sets (0x444A50), with the drawn
- * +0x1C0 and +0x1CC from the load (ow_unit_setup.c); side is the squad's. */
-void ow_hy_laborer_init(ow_hy_laborer *l, int32_t speed, int32_t turn_rate, int32_t side);
+/* laborer_setup's rules and the fields it sets (0x444A50, after
+ * hydran_setup 0x447C24), with the drawn values from the load
+ * (ow_unit_setup.c: +0x1BC, +0x1C0, +0x1CC and +0x1D0); side is the
+ * squad's, hp the class's (unit_stats_init_by_type 0x452244). */
+void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                        int32_t side, int32_t hp);
 
 /* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,
- * then hydran_move. Not yet: the +0x18C object, the act slot (firing), the
- * damage roll and the sounds. */
-void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, const ow_hy_world *w,
+ * hydran_move, the damage roll, and every fifth frame the look at the
+ * target that posts "unit is threatened" (event 1, unit, 1). Not yet: the
+ * +0x18C object, the act slot (firing) and the sounds. */
+void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale);
 

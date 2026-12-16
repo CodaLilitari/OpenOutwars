@@ -357,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
             load = r.get("load")
             if load:
                 print(f"    load: {load.get('draws', 0)} draws, rng {load.get('rng', 'absent')}")
+            draws = r.get("draws")
+            if draws and draws.get("first_div", -2) != -2:
+                print(f"    draws: {draws.get('alike', 0)} ticks end on the next recorded state, "
+                      f"first that does not: {draws.get('first_div', -1)}")
             if detail:
                 print(f"    detail: {detail}")
     return 0

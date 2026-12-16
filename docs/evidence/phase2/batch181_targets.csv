@@ -562,7 +562,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 004C8F38,world_raycast,installed,1,0,48132,0,0,46663,0,src/hook/mission.c:17107 | src/hook/mission.c:20083 | src/hook/mission.c:20813 | src/hook/mission.c:21424 | src/hook/mission.c:21586 | src/hook/mission.c:21657 | src/hook/mission.c:22731,
 004C8FD0,hierarchy_raycast,installed,1,0,58570,0,0,56987,0,src/hook/mission.c:17076 | src/hook/mission.c:20175 | src/hook/mission.c:20195 | src/hook/mission.c:20225,
 004CBAFC,clip_grid_segment,installed,1,0,765861,0,0,770921,0,src/hook/heightfield.c:803,
-004CC210,,unresolved,1,1,0,0,1,0,0,src/hook/mission.c:10147,
+004CC210,frame_clock_reset,mapped original,1,1,0,0,1,0,0,src/hook/mission.c:10147,
 004CC318,time_now_us,installed,1,1,257929089,0,1,597645333,0,src/hook/dinput_proxy.c:5888 | src/hook/mission.c:4709 | src/hook/mission.c:9545 | src/hook/mission.c:10059 | src/hook/mission.c:10253 | src/hook/mission.c:15346 | src/hook/mission.c:15477 | src/hook/mission.c:15609 | src/hook/render.c:431,src/hook/dinput_proxy.c:3264
 004CC38C,frame_clock_update,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:10068,
 004CC524,fps_get_4cc524,installed,0,0,0,0,0,0,0,src/hook/mission.c:14474,

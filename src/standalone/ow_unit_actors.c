@@ -147,7 +147,8 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 /* laborer_setup: its behaviors and rules */
                 ow_hy_laborer_behaviors(&mb->hy.brain);
                 mb->laborer = 1;
-                ow_hy_laborer_init(&mb->lab, mb->vals.f1c0, mb->vals.f1cc, sq->side);
+                ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
+                                   ow_units_core_stats_get(1020u).max_hp);
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
@@ -248,7 +249,8 @@ int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
 {
     if (ua == NULL || s >= ua->squad_count)
         return 0;
-    return ua->squads[s].type == 1020 && cmd == 1u;
+    /* the laborer's ported orders: Patrol & Evade, Patrol & Defend, Hold */
+    return ua->squads[s].type == 1020 && (cmd == 0u || cmd == 1u || cmd == 5u);
 }
 
 int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
@@ -273,7 +275,7 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
 }
 
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
-               void *ground_user, int32_t scale, const ow_hy_world *w,
+               void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3])
 {
     ow_ua_squad *sq;
@@ -290,6 +292,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
     }
+    /* an event a member posts may change the squad's order: the members
+     * after it read the new one (sw.order, which the callback rewrites) */
     if (sq->hydran) {
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];

@@ -291,7 +291,8 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
     }
 
     /* Optional fourth section: the game's rand() state as the tick began
-     * (r=) and the mission clock after it (c=), in that order, either or both */
+     * (r=), the mission clock after it (c=) and, in a replay's dump, the
+     * rand() state as it ended (e=), in that order, any of them */
     p = skip_ws(p);
     if (*p == '|') {
         p = skip_ws(p + 1);
@@ -307,7 +308,13 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
             fr->has_clock = 1;
             p = skip_ws(p);
         }
-        if (!fr->has_rng && !fr->has_clock) return -1;
+        if (p[0] == 'e' && p[1] == '=') {
+            p += 2;
+            if (parse_u32_tok(&p, &fr->rng_end) != 0) return -1;
+            fr->has_rng_end = 1;
+            p = skip_ws(p);
+        }
+        if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end) return -1;
     }
     return (*p == '\0') ? 0 : -1;
 }
@@ -606,13 +613,16 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
                (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
                (unsigned)u->state_flags);
     }
-    if (fr->has_rng || fr->has_clock) {
+    if (fr->has_rng || fr->has_clock || fr->has_rng_end) {
         TR_PUT(" |");
         if (fr->has_rng) {
             TR_PUT(" r=0x%x", (unsigned)fr->rng_state);
         }
         if (fr->has_clock) {
             TR_PUT(" c=%d", (int)fr->clock_us);
+        }
+        if (fr->has_rng_end) {
+            TR_PUT(" e=0x%x", (unsigned)fr->rng_end);
         }
     }
     TR_PUT("\n");
@@ -924,6 +934,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_trigger_tick  = -1;
     out_report->first_unit_tick     = -1;
     out_report->max_pos_err_tick    = -1;
+    out_report->draws_first_div     = -2; /* -1 once a tick has both states */
 
     /* The load's draws, as the original makes them before tick 0 */
     {
@@ -987,8 +998,21 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,
                                    prev_trigs, &sa);
-        sa.has_rng   = 1;
-        sa.rng_state = tick_rng;
+        sa.has_rng     = 1;
+        sa.rng_state   = tick_rng;
+        sa.has_rng_end = 1;
+        sa.rng_end     = sim->rng_state;
+        /* the draws: does the tick end where the next recorded one begins? */
+        if (orig->has_rng && i + 1u < trace->frame_count &&
+            trace->frames[i + 1u].has_rng) {
+            if (out_report->draws_first_div == -2)
+                out_report->draws_first_div = -1;
+            if (sim->rng_state == trace->frames[i + 1u].rng_state) {
+                out_report->draws_alike++;
+            } else if (out_report->draws_first_div < 0) {
+                out_report->draws_first_div = (int32_t)orig->tick;
+            }
+        }
         sa.has_clock = 1;
         sa.clock_us  = (sim->mission_timer.accum_us > 0x7FFFFFFFu)
                            ? 0x7FFFFFFF : (int32_t)sim->mission_timer.accum_us;
@@ -1127,7 +1151,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
         "\"sa_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
-        "\"load\":{\"draws\":%u,\"rng\":\"%s\"}}",
+        "\"load\":{\"draws\":%u,\"rng\":\"%s\"},"
+        "\"draws\":{\"first_div\":%d,\"alike\":%u}}",
         (unsigned)trace->schema_version,
         esc_mission,
         (int)trace->original_sim,
@@ -1162,7 +1187,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (int)rep->sa_final_fuel, (int)rep->sa_final_grounded,
         (int)rep->sa_final_result, (unsigned)rep->sa_total_triggers,
         (unsigned)rep->load_draws,
-        rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"));
+        rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"),
+        (int)rep->draws_first_div, (unsigned)rep->draws_alike);
 
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;

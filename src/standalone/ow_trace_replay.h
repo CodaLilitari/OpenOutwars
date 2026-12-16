@@ -76,6 +76,10 @@ typedef struct ow_trace_frame {
     uint32_t      rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
     int32_t       has_clock; /* c= */
     int32_t       clock_us;  /* mission clock total (0xA031A0) after the tick */
+    /* e=: the rand() state as the tick ended. Only --trace-dump writes it,
+     * for the standalone's frames; the recorder does not. */
+    int32_t       has_rng_end;
+    uint32_t      rng_end;
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -163,6 +167,13 @@ typedef struct ow_trace_diff_report {
      * it does not, -1 when the trace does not carry both states. */
     uint32_t load_draws;
     int32_t  load_rng;
+    /* draws_first_div: the first tick after which the standalone's rand()
+     * state is not the state the next recorded tick began on (the tick made
+     * other draws, or as many but from a stream already off), -1 when every
+     * such tick ends alike, -2 when the trace records no states.
+     * draws_alike counts the ticks that end alike. */
+    int32_t  draws_first_div;
+    uint32_t draws_alike;
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);

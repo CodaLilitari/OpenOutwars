@@ -454,10 +454,24 @@ static void test_traces_lod(void)
 #endif
 }
 
+/* The order a recorded trigger gives unit mu (orders_on_trigger 0x41427C:
+ * with two orders or more, the last one waiting on the trigger), or cur. */
+static uint32_t order_after_trigger(const ow_mis_unit *mu, int32_t trig, uint32_t cur)
+{
+    uint32_t oi;
+    if (mu->order_count < 2u)
+        return cur;
+    for (oi = mu->order_count; oi-- > 0u;)
+        if (mu->orders[oi].trigger_index == trig)
+            return oi;
+    return cur;
+}
+
 /* With game data: replay each recording through the standalone and compare
  * the Hydran squads whose first order keeps them standing (none, Hold,
  * Freeze or Fire On), from the original's first materialized tick while
- * both materialize them alike and the original keeps them in place. */
+ * both materialize them alike, the original keeps them in place, and the
+ * recorded triggers leave them an order that stands. */
 static void test_traces_standing(void)
 {
 #ifdef OW_TEST_TRACES_DIR
@@ -534,7 +548,7 @@ static void test_traces_standing(void)
             const ow_mis_unit *mu = &mis->units[u];
             uint8_t cmd = (mu->order_count > 0u) ? mu->orders[0].command : 5u;
             const ow_trace_unit *first = NULL;
-            uint32_t t0 = 0u, cnt = 0u, ok = 0u;
+            uint32_t t0 = 0u, cnt = 0u, ok = 0u, cur_order = 0u;
             int32_t miss = -1;
             if (!ow_ua_hydran_class((int32_t)mu->type_id, NULL, NULL))
                 continue;
@@ -550,12 +564,24 @@ static void test_traces_standing(void)
             }
             if (first == NULL)
                 continue;
+            for (t = 0u; t < t0; t++) {
+                uint32_t k;
+                for (k = 0u; k < tf.frames[t].trig_count; k++)
+                    cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
+            }
             for (t = t0; t < tf.frame_count; t++) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
                 const ow_trace_unit *s = (t < sf.frame_count) ? frame_unit(&sf.frames[t], (int32_t)u) : NULL;
+                uint32_t k;
+                uint8_t c;
                 int om, sm;
                 if (o == NULL)
                     break;
+                for (k = 0u; k < tf.frames[t].trig_count; k++)
+                    cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
+                c = (mu->order_count > 0u) ? mu->orders[cur_order].command : 5u;
+                if (c != 5u && c != 6u && c != 10u)
+                    break; /* a trigger gave it an order that moves */
                 om = (o->state_flags & 4u) ? 1 : 0;
                 sm = (s != NULL && (s->state_flags & 4u)) ? 1 : 0;
                 if (om != sm)
@@ -581,38 +607,52 @@ static void test_traces_standing(void)
                 printf("  %s unit %u (type %d): %u of %u ticks, first miss at %d\n", k_traces[n],
                        (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
         }
-        /* Laborer squads on Patrol & Defend materialized from tick 0: the
-         * ticks they match the original from the start, while both games
-         * materialize them alike */
+        /* Laborer squads materialized from tick 0 on the orders whose rules
+         * are ported (Patrol & Evade, Patrol & Defend, Hold): the ticks they
+         * match the original from the start, while both games materialize
+         * them alike and the recorded triggers keep them on those orders */
         for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
             const ow_mis_unit *mu = &mis->units[u];
             const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;
-            uint32_t n_ok = 0u, n_cmp = 0u;
-            int stopped = 0;
-            if (mu->type_id != 1020 || mu->order_count == 0u || mu->orders[0].command != 1u ||
-                o0 == NULL || (o0->state_flags & 4u) == 0u)
-                continue;
+            uint32_t n_ok = 0u, cur_order = 0u;
+            int stopped = 0, left = 0, walked = 0;
+            if (mu->type_id != 1020 || (mu->flags & 0x20u) != 0u || o0 == NULL ||
+                (o0->state_flags & 4u) == 0u)
+                continue; /* not the player's unit, whose squad is its squadmates */
             for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
                 const ow_trace_unit *s = frame_unit(&sf.frames[t], (int32_t)u);
+                uint32_t k;
+                uint8_t c;
+                for (k = 0u; k < tf.frames[t].trig_count; k++)
+                    cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
+                c = (mu->order_count > 0u) ? mu->orders[cur_order].command : 5u;
+                if (c != 0u && c != 1u && c != 5u) {
+                    left = 1;
+                    break;
+                }
                 if (o == NULL || s == NULL || ((o->state_flags ^ s->state_flags) & 4u) != 0u)
                     break;
                 if ((o->state_flags & 4u) == 0u)
                     continue;
-                n_cmp++;
                 if (o->pos[0] != s->pos[0] || o->pos[1] != s->pos[1] || o->pos[2] != s->pos[2]) {
                     stopped = 1;
                     break;
                 }
+                if (o->pos[0] != o0->pos[0] || o->pos[1] != o0->pos[1])
+                    walked = 1;
                 n_ok++;
             }
+            if (!walked && !stopped)
+                continue; /* the standing squads are counted above */
             patrols++;
             patrol_ticks += n_ok;
-            if (!stopped && t == tf.frame_count)
+            if (!stopped && !left && t == tf.frame_count)
                 patrols_whole++;
-            printf("  %s unit %u, laborers on Patrol & Defend: %u ticks alike%s\n", k_traces[n],
+            printf("  %s unit %u, walking laborers: %u ticks alike%s\n", k_traces[n],
                    (unsigned)u, (unsigned)n_ok,
-                   (!stopped && t == tf.frame_count) ? " (the whole recording)"
+                   (!stopped && !left && t == tf.frame_count) ? " (the whole recording)"
+                   : left ? " (until an order not ported yet)"
                    : stopped ? "" : " (until materialized differently)");
         }
         ow_trace_file_free(&sf);
@@ -620,11 +660,11 @@ static void test_traces_standing(void)
     }
     ow_game_destroy(game);
     (void)remove(dump);
-    printf("  Patrol & Defend: %d laborer squads from tick 0, %d alike for the whole recording, %u ticks alike\n",
+    printf("  walking laborers: %d squads from tick 0, %d alike for the whole recording, %u ticks alike\n",
            patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 5, "the recordings have laborer squads on Patrol & Defend from tick 0");
-    CHECK(patrols_whole >= 2, "two of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 2700u, "they match the original for at least 2,700 ticks");
+    CHECK(patrols >= 7, "the recordings have seven laborer squads from tick 0 that walk on ported orders");
+    CHECK(patrols_whole >= 4, "four of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 4500u, "they match the original for at least 4,500 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,

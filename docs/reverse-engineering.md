@@ -354,7 +354,7 @@ The `+0x178` rules carry the squad orders' names. For "hold", the first function
 - The brain with the eleven handlers, which decide what it does. The behavior stack and the handlers of states 0 to 8 are ported in `src/standalone/ow_hydran.c` (`tests/phase4/test_hydran.c`); state 21 is not.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.
-- Its AI rules above, whose functions push its behaviors. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). The machinery, the targeting and Patrol & Defend are decoded and ported ([below](#the-laborers-rules)). Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
+- Its AI rules above, whose functions push its behaviors. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). The machinery, the targeting, Patrol & Defend, Hold, Patrol & Evade and the look that posts "unit is threatened" are decoded and ported ([below](#the-laborers-rules)). Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
 
 ### The laborer's rules
 
@@ -391,16 +391,55 @@ The first two prefer the player's squadmate (`0x414A94`: the first live member o
 
 The run makes two `rand()` draws a tick, and the positions do not depend on them. A member that comes close to a nav point below it slows down by itself: the drive points into the ground, and the ground following takes the height back.
 
+**Hold** (`0x44523C`) turns the targeting on and clears `+0x19C`. For the current location (target type 5, every Hold in the recordings) it turns `+0x180` and `+0x184` off. Then, with a target within `+0x164`, it draws `rand()` and on an odd value runs the aim check. When the target is within `0xE3` of the heading it stands (state 1, priority `0x64`, tag `0x14`); otherwise it turns to face it (state 7, priority `0x64`, tag `0xA`, turn rate `+0x1CC`). For any other target type it walks to the order's point with the `+0x18C` object, which is not ported. That branch also runs for one tick whenever the order changes from Hold, because the run reads the squad's current order and the end only comes after it. Its behaviors go with the end (`behavior_clear_below_120`), but `+0x168` and the cliff rule's sub-object stay set until the next order's run clears them; the port keeps those two.
+
+**Patrol & Evade** (`0x47DB20`) leaves the targeting off, so the laborer ignores the player. It keeps its route as Patrol & Defend does. Unless a turn (state 7 or 8) is already on top of the stack, it turns toward the nav: state 7 past `0x38`, else state 8, which turns while driving at `19 * (+0x1BC) * ticks / 100` (priority `0x69`, tag `0x32`). Then it always drives forward at `19 * (+0x1C0) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`). It makes no draws.
+
+**The look** (`hydran_actor_tick` from `0x44893D`) comes every fifth frame: when the frame counter (`0xF8FFF0`, zeroed at the loading screen by `0x4CC210`) plus `+0x1D0`, which `hydran_setup` drew as `rand() % 5`, is a multiple of 5. In the recordings the counter agrees with the tick index modulo 5. A target within `0x7D00` is seen when nothing of the world lies between the actor and `0xA0` above the target (`world_raycast`). Seen within `0x280`, or within range and `0x200` of the heading, or seen on a tick the damage roll came up, it posts "unit is threatened" (event 1, the unit, 1) and marks the actor threatened (`+0x16A`). A threatened actor that does not post counts its looks in `+0x1DC` and stops being threatened after 300 of them. Without a target in range the look forgets all of it. The triggers act on the event at once, so a member's event can change the order of the members ticking after it.
+
+**The damage roll** (`0x4487CA`) runs after the move. When the hit points are below `+0x1A0`, it sets `+0x1A0` to them and `+0x1A4` to `rand() % 0x400 < 0x200` (a drop under 5) or `< 0x380`; otherwise `+0x1A4` is 0. `laborer_setup` leaves `+0x1A0` at `0x19` and a laborer has 8 hit points, so every laborer draws once on its first tick.
+
+**Hunt** (`0x47ECE0`) turns the targeting on. With a target it hands the laborer to the `+0x184` "hunt" rule: the condition (`0x445CBC`) sorts the case by distance, kind and sight into `+0x1E8`, and for the player close and in sight it draws a point around the target and a wait. Without a target it wanders with the `+0x18C` object. Hunt's own run (`0x445EE8`, 540 lines) and the `+0x18C` object are not decoded yet.
+
 **Arrivals.** `squad_waypoint_tick` (`0x411808`, every tick for every active squad with anyone alive) posts "reaches nav point" for a materialized squad only when every live member is within the nav's radius (`live_unit_arrived`, `0x454A34`).
 
-**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Defend in the replay. The other runs are registered under their names and do nothing yet. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them. For squads whose members the port runs, the nav-arrival triggers now ask every live member, with the nav's own radius; the standalone used to check the squad's position against at least `0x140`.
+**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Evade, Patrol & Defend and Hold in the replay, with the damage roll and the look; the events go to the standalone's triggers at once. The other runs are registered under their names and do nothing yet, and a laborer squad on one of their orders moves the standalone's own way. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
 
-The round 2 recordings have five laborer squads on Patrol & Defend materialized from tick 0 (`tests/phase4/test_unit_actors.c`, with game data):
+The round 2 recordings have seven laborer squads materialized from tick 0 that walk on these orders (`tests/phase4/test_unit_actors.c`, with game data):
 
-- `Jug01`'s unit 1 matches on all 900 ticks, and so does `oasis6`'s unit 4 on all 901. Jug01's unit 1 is the laborer that walks to the alarm: it comes to rest beside it without setting it off, as in the original.
+- `Jug01`'s units 1, 2 and 3 match on all 900 ticks, and `oasis6`'s unit 4 on all 901. Jug01's unit 1 is the laborer that walks to the alarm: it comes to rest beside it without setting it off, as in the original. Units 2 and 3 stand on Hold until their laborers see the player and post "unit is threatened" (triggers 0 and 4, from ticks 6 and 15, each on the original's ticks), which gives them Patrol & Evade.
 - `Mik01`'s unit 3 matches for 409 ticks and `oasis6`'s unit 6 for 239, each until the two games materialize it differently.
-- `oasis6`'s unit 2 matches for 315 ticks.
-- Two more squads (`Mik01`'s unit 18 and `oasis6`'s unit 8) materialize later, from where the standalone's own movement of unmaterialized squads left them, which is not the original's yet.
+- `oasis6`'s unit 2 matches for 315 ticks, then is 2 units off for one tick.
+
+`Mik01`'s unit 27 sees the player at tick 22 as in the original, and its trigger gives it Hunt, which is not ported.
+
+### The squads' tick
+
+`units_update_tick` (`0x411E78`) runs every squad in order. For an active squad with anyone alive (byte `+0x3B`) it counts the abstract-combat cooldown `+0xE4` down, then:
+
+1. **The scan.** The 16-bit timer `+0xE0` counts down in the frame's 70 Hz ticks; at 0 or below the squad looks for a target (`squad_acquire_target`, `0x413FE0`) and draws the next wait, `(rand() & 0x1F) + 0x69`. The timer starts on the load's draw, `rand() & 0x1F`. This comes before the members' tick.
+2. A materialized squad ticks its members, takes the first live member's position and angles, and fights in the abstract on commands 1 to 5 (`squad_abstract_combat`, `0x4119C4`, when `+0xE4` has run out and the target is a unit); on Exit (7) it gives its visuals back and goes inactive. An unmaterialized squad runs its order (`squad_unmaterialized_order_tick`, `0x411B7C`):
+
+| Command | Moves to | Fights in the abstract |
+| --- | --- | --- |
+| 0 Patrol & Evade | the nav of its step | no |
+| 1 Patrol & Defend | the nav of its step | yes |
+| 2 Search & Destroy | the nav of its step, while it has no target | yes |
+| 3 Attack | its unit (target type 0: the player, or a squad with anyone alive) or point (type 2) | yes |
+| 4 Defend, 5 Hold | — | yes |
+| 7 Exit | goes inactive | — |
+| 6, 8, 9, 10, 11 Hunt, 12 Flee | nothing | no |
+
+3. The squad's position is then averaged over the live members into `+0x54`; a squad linked to the player takes the player's position, angles and order.
+4. **The waypoint tick** (`0x411808`) for an active squad with anyone alive, whatever its order: when the squad has reached the nav of its step (`+0x98`), it posts "unit reaches nav point" (event 1, the unit, 4, the nav), then moves to the next step and wraps at the count of the order it has after the event. A Hold at the current location writes no count or nav into its record, so on a record nothing used before (the squad array at `0x530014` is never cleared) it reads nav 0, and a squad on Hold within nav 0's radius posts the event every tick. The port reads the record that way.
+
+**The abstract move** (`squad_abstract_move`, `0x4124DC`) steps the squad's position toward the target by `(ticks << 5) / 2` (`ticks << 7` for six flying types) along the distance `min / 2 + max + |dz| / 4`, in 32-bit arithmetic. The step is not clamped, so a squad closer than a step overshoots, and nothing keeps it on the ground: an unmaterialized squad moves in a straight line, height included.
+
+**The order record** (`unit_orders_parse`, `0x4829C8`). A squad's order is 16 bytes: the trigger, the command (`+4`) and target type (`+5`), then by target type a count (`+6`) and bytes from `+7`. A unit or model target writes a count of 1 and the low byte of the first parameter, a point a count of 1 and the second parameter (a nav point), a list of points its count and nav points; an area or the current location write nothing. A unit without orders gets Hold at its current location with a count of 1. `unit_create` starts every squad on its first order (`+0xA7 = 0`), whatever that order's trigger, and a trigger moves a squad with two orders or more to the last order waiting on it, restarting the step only when the order changes (`orders_on_trigger`, `0x41427C`).
+
+**Targets.** `squad_acquire_target` scans the actor list (`0x64B1DC`): every actor the factory made, appended as it was made (`0x435994`), with the players after the squads' members. For each live actor of another side the score is its signature (`+0x12`) less its distance divided by 32 (at least 1), plus 20 for the current target and 200 for a member of the squad an Attack order names, in 16-bit arithmetic. The highest positive score wins, the first one on a tie. Any actor found, the player's included, makes `+0xDA` 1, which is what stops an unmaterialized squad on Search & Destroy. This scan is not ported yet: the standalone scores squads, not actors.
+
+**The port** (`src/standalone/ow_ai.c`, `ow_units_core.c`, `ow_sim.c`) does all of this but the scan and the members of classes not ported: the abstract move is the original's on cases run under emulation (`tests/phase4/test_hy_rules.c`), and the standalone's own checks of nav arrivals for squads are gone. In the round 2 recordings the eight unmaterialized squads that moved apart from the original on the first tick now match it: three for the whole recording, and the others until they materialize or take damage.
 
 ## Names from the developers' logs
 
