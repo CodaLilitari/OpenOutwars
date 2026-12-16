@@ -416,7 +416,8 @@ static const ow_trace_unit *frame_unit(const ow_trace_frame *fr, int32_t id)
 /* With game data: in the original's traces, a materialized Hydran squad that
  * stands still shows only the ground following in its height. Predict each
  * next tick's height from the recorded one with ow_hy_move on the real level
- * (ow_hy_ground_test) and compare. */
+ * (ow_hy_ground_test) and compare, for the squads whose orders keep them
+ * standing, on the ticks they keep their place. */
 static void test_traces_ground_following(void)
 {
 #ifdef OW_TEST_TRACES_DIR
@@ -466,10 +467,15 @@ static void test_traces_ground_following(void)
         ctx.scene = &sim->dpc;
         ctx.ramps = &sim->ramps;
         for (u = 0u; u < sim->mission.unit_count; u++) {
-            int height = class_height(sim->mission.units[u].type_id);
+            const ow_mis_unit *mu = &sim->mission.units[u];
+            int height = class_height(mu->type_id);
+            /* the squads whose first order keeps them standing (none, Hold,
+             * Freeze, Fire On): a squad with a moving order can start
+             * walking on a tick that leaves its x and y as they were */
+            uint8_t cmd = (mu->order_count > 0u) ? mu->orders[0].command : 5u;
             uint32_t t;
             int used = 0;
-            if (height < 0)
+            if (height < 0 || (cmd != 5u && cmd != 6u && cmd != 10u))
                 continue;
             for (t = 0u; t + 1u < tf.frame_count && t < 40u; t++) {
                 const ow_trace_unit *now = frame_unit(&tf.frames[t], (int32_t)u);

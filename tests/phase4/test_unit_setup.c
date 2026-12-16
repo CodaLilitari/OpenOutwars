@@ -315,8 +315,8 @@ static void test_missions(void)
     ow_vfs_unmount(vfs);
 }
 
-/* With game data and traces that carry the load states: started from
- * rng_at_load, the load ends on rng_after_load */
+/* With game data: every committed trace carries the load states, and
+ * started from rng_at_load the load ends on rng_after_load */
 static void test_traces(void)
 {
 #ifdef OW_TEST_TRACES_DIR
@@ -366,6 +366,8 @@ static void test_traces(void)
     }
     printf("test_traces: %d of %u traces carry the load states\n", with_states,
            (unsigned)(sizeof names / sizeof names[0]));
+    CHECK(with_states == (int)(sizeof names / sizeof names[0]),
+          "every committed recording carries the load states");
     ow_vfs_unmount(vfs);
 #endif
 }

@@ -111,24 +111,22 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     the standalone uses the same generator, resynced per tick in replays
     ([traces.md](traces.md), section 3). Vespera recorded the eight traces
     again with it on 15 December
-    ([handoff to Vespera](handoff-vespera-2026-12-15.md)). The recorder now
-    also writes the state on either side of the mission load and the mission
-    clock after each tick; no recording has those yet (round 2 of that
-    handoff asks for them). The load's draws are ported
-    (`src/standalone/ow_unit_setup.c`) and match the original's code run
-    under emulation for every class and the seven recorded missions
+    ([handoff to Vespera](handoff-vespera-2026-12-15.md)), and once more in
+    round 2 (#33) with the state on either side of the mission load and the
+    mission clock after each tick. The load's draws are ported
+    (`src/standalone/ow_unit_setup.c`): they match the original's code run
+    under emulation for every class and the seven recorded missions, and the
+    load ends on the recorded state in all eight round 2 recordings
     ([The load's draws](reverse-engineering.md#the-loads-draws)).
-  - In the 15 December recordings, `Mik01_route`'s player matches on all
-    1,879 ticks and wins on the original's tick; health differs from tick
-    1621 (enemy fire).
-  - `rag02_idle`: a sideways push at tick 1, probably the squadmates' actors;
-    it moved there from `oasis6_idle` between the two recordings.
-    `rag02_idle`: health differs from tick 41. `Jug01_idle`'s health now
-    matches, by chance: the standalone's own AI no longer lands its hit.
-  - `ANUB05_idle`: one timer trigger a tick late. The replay cannot rebuild
-    the original's mission clock from the frame times; it will use the
-    recorded clock once a recording carries it
-    ([traces.md](traces.md), section 2).
+  - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
+    ticks and wins on the original's tick.
+  - `rag02_idle`: sideways pushes at ticks 1 and 5, probably the
+    squadmates' actors; the push was in `oasis6_idle` in the 14 December
+    recordings. Health differs from tick 165 (enemy fire).
+  - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
+    recordings, since a replay cannot rebuild the original's mission clock
+    from the frame times; with round 2's recorded clock it fires on the
+    original's tick ([traces.md](traces.md), section 2).
   - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
     `0xFAF` (`0x423768`) are not ported, and a blast damages units by the
     standalone's own armour rule until the unit classes are ported
@@ -201,8 +199,8 @@ The worklist, its rules and its "done when" checks are in
 
 Next in order: the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)
 (set 15 December), milestone by milestone, keeping `tools/replay_traces.py`
-output in each pull request. Milestone 1 (the load's draws) waits on round 2
-of the recordings. Milestone 2 (squads that stand still) is ported as far as
+output in each pull request. Milestone 1 (the load's draws) is done: round 2's
+recordings confirm it. Milestone 2 (squads that stand still) is ported as far as
 these recordings need it: fed the original's positions, the selector chooses
 as the original on every recorded tick, and the three standing squads that
 still differ wait on milestones 3 to 5.

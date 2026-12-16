@@ -2,7 +2,7 @@
 
 From Red, at Andrei's request. This builds on pull request #30 (branch `red/step2-units`), which is stacked on #29.
 
-Round 1 below is done: your recordings were merged in #31. [Round 2](#round-2-the-load-states-and-the-mission-clock), at the end, records the eight traces once more with two additions to the recorder.
+Both rounds below are done. Your round 1 recordings were merged in #31. [Round 2](#round-2-the-load-states-and-the-mission-clock), at the end, recorded the eight traces once more with two additions to the recorder; those recordings (#33) are merged into #32, where the replays confirm the load's draws on all eight.
 
 ## Why the traces need recording again
 
