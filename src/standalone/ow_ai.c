@@ -19,6 +19,7 @@
 #include "standalone/ow_combat.h"
 #include "standalone/ow_units_core.h"
 #include "standalone/ow_unit_actors.h"
+#include "standalone/ow_proj_core.h"
 
 #include <limits.h>
 #include <math.h>
@@ -241,6 +242,66 @@ void ow_ai_shutdown(ow_sim *sim)
     sim->ai_ctx = NULL;
 }
 
+/* The members, built with the load's draws from seed; the generator is left
+ * where the load leaves it. The player's unit is a squad when the sim gave
+ * it wingmen (0xA0462C: the squadmates in a single-player mission with a
+ * level). */
+static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
+{
+    int32_t player_squad = 0;
+    uint32_t i;
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        if (sim->units[i].is_player) {
+            player_squad = sim->units[i].wingman_count;
+            break;
+        }
+    }
+    (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
+    sim->rng_state = seed;
+}
+
+int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
+                        int32_t radius, int *handled)
+{
+    const ow_ai_ctx *ctx;
+    const ow_ua_squad *sq;
+    int32_t s, m, alive = 0, arrived = 0;
+    if (handled != NULL)
+        *handled = 0;
+    if (sim == NULL || sim->ai_ctx == NULL || ui >= OW_MIS_MAX_UNITS)
+        return 0;
+    ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    s = ctx->actors.by_mis[ui];
+    if (s < 0 || !ctx->actors_own[ui])
+        return 0;
+    sq = &ctx->actors.squads[s];
+    if (!sq->materialized)
+        return 0;
+    if (handled != NULL)
+        *handled = 1;
+    /* squad_waypoint_tick (0x411808): live_unit_arrived (0x454A34) for each
+     * member, and every live one must be within the nav's radius */
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+        const ow_ua_member *mb = &sq->m[m];
+        if (!mb->alive)
+            continue;
+        alive++;
+        if (ow_proj_dist_approx(nav, mb->hy.pos) <= radius)
+            arrived++;
+    }
+    return (alive > 0 && arrived >= alive) ? 1 : 0;
+}
+
+void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
+{
+    ow_ai_ctx *ctx;
+    if (sim == NULL || sim->ai_ctx == NULL)
+        return;
+    ctx = (ow_ai_ctx *)sim->ai_ctx;
+    memset(ctx->actors_own, 0, sizeof ctx->actors_own);
+    ai_build_actors(sim, ctx, rng_at_load);
+}
+
 void ow_ai_reset(ow_sim *sim)
 {
     ow_ai_ctx *ctx;
@@ -254,21 +315,8 @@ void ow_ai_reset(ow_sim *sim)
     memset(ctx, 0, sizeof(*ctx));
 
     /* The load's rand() draws and the members they made, on the sim's
-     * generator, as mission_load_entities makes them before tick 0. The
-     * player's unit is a squad when the sim gave it wingmen (0xA0462C:
-     * the squadmates in a single-player mission with a level) */
-    {
-        uint32_t seed = sim->rng_state;
-        int32_t player_squad = 0;
-        for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
-            if (sim->units[i].is_player) {
-                player_squad = sim->units[i].wingman_count;
-                break;
-            }
-        }
-        (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
-        sim->rng_state = seed;
-    }
+     * generator, as mission_load_entities makes them before tick 0 */
+    ai_build_actors(sim, ctx, sim->rng_state);
 
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
@@ -1282,34 +1330,79 @@ static int ai_order_stands(uint8_t cmd)
 
 /* units_update_tick (0x411E78) for a materialized squad whose members the
  * port can run: their tick, then the first live member's position and
- * angles become the squad's. Returns 1 when it moved the squad. */
-static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd)
+ * angles become the squad's. The members of standing Hydran squads follow
+ * the ground; those of laborer squads on Patrol & Defend run the laborer's
+ * rules (ow_hy_rules.c). Returns 1 when it moved the squad. */
+static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd,
+                           int32_t dt_ticks)
 {
+    static int32_t nav_pos[OW_MIS_MAX_NAV_POINTS][3];
+    static int32_t nav_radius[OW_MIS_MAX_NAV_POINTS];
     ow_sim_unit *u = &sim->units[ui];
     int32_t s = ctx->actors.by_mis[ui];
     ow_ua_squad *sq;
     ow_hy_ground_ctx gctx;
+    ow_hy_world w;
+    const ow_hy_world *wp = NULL;
     int32_t pos[3];
     int16_t ang[3];
+    int rules;
 
     if (s < 0 || !u->lod_materialized) return 0;
     sq = &ctx->actors.squads[s];
-    if (!sq->hydran || !sq->materialized || !ai_order_stands(cmd)) {
+    rules = ow_ua_runs_rules(&ctx->actors, (uint32_t)s, cmd);
+    if (!sq->hydran || !sq->materialized || !(ai_order_stands(cmd) || rules)) {
         if (ctx->actors_own[ui]) {
             ctx->actors_own[ui] = 0;
         }
         return 0;
     }
     if (!ctx->actors_own[ui]) {
-        /* the squad stands again: its members start from where it is */
+        /* the squad's members take over again: they start from where it is */
         ow_ua_place(&ctx->actors, (uint32_t)s, u->pos, sq->ang);
         ctx->actors_own[ui] = 1;
     }
     memset(&gctx, 0, sizeof gctx);
     gctx.scene = &sim->dpc;
     gctx.ramps = &sim->ramps;
+    if (rules) {
+        const ow_mis_unit *mu = &sim->mission.units[ui];
+        uint32_t i, n = sim->mission.nav_count;
+        int k;
+        memset(&w, 0, sizeof w);
+        if (u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count) {
+            const ow_mis_unit_order *o = &mu->orders[u->active_order];
+            /* the record's 16 bytes: command, target, then the parameters */
+            w.order.command = o->command;
+            w.order.target = o->target;
+            w.order.len = (uint8_t)o->params[0];
+            for (k = 0; k < 8; k++)
+                w.order.nav[k] = (uint8_t)o->params[1 + k];
+        } else {
+            w.order.command = cmd;
+        }
+        if (n > OW_MIS_MAX_NAV_POINTS) n = OW_MIS_MAX_NAV_POINTS;
+        for (i = 0; i < n; i++) {
+            for (k = 0; k < 3; k++)
+                nav_pos[i][k] = sim->mission.nav_points[i].world_pos[k];
+            nav_radius[i] = (int32_t)((uint32_t)sim->mission.nav_points[i].acceptance_radius << 5);
+        }
+        w.nav_pos = (const int32_t (*)[3])nav_pos;
+        w.nav_radius = nav_radius;
+        w.nav_count = n;
+        w.player_pos = sim->player.pos;
+        w.player_side = (sim->player.unit_index >= 0 &&
+                         (uint32_t)sim->player.unit_index < sim->unit_count)
+                      ? (int32_t)sim->units[sim->player.unit_index].side : 0;
+        w.player_index = 0;
+        w.has_mate = 0; /* the squadmates' actors are not ported yet */
+        w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
+        w.actor_pos = ow_ua_actor_pos;
+        w.actor_user = &ctx->actors;
+        wp = &w;
+    }
     if (!ow_ua_tick(&ctx->actors, (uint32_t)s, ow_hy_ground_test, &gctx,
-                    sim->clock.scale, pos, ang)) {
+                    sim->clock.scale, wp, &sim->rng_state, pos, ang)) {
         return 0;
     }
     u->pos[0] = pos[0];
@@ -1333,6 +1426,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     uint8_t cmd = OW_ORD_HOLD;
     int32_t tgt_pos[3] = { 0, 0, 0 };
     int have_target = 0;
+    int members_own = 0;
 
     /* Tick cooldowns */
     if (u->fire_cd_ticks > 0) {
@@ -1375,7 +1469,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     }
 
     /* The members' tick, for the squads whose members the port runs */
-    (void)ai_step_members(sim, ctx, ui, cmd);
+    members_own = ai_step_members(sim, ctx, ui, cmd, dt_ticks);
 
     /* Order 6: Freeze (completely immobile & silent) */
     if (cmd == OW_ORD_FREEZE) {
@@ -1527,7 +1621,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
             break;
 
         case OW_ORD_PATROL_DEFEND:
-            if (!is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
+            if (!members_own && !is_turret && ai_resolve_order_nav(sim, u, ord, dst, &acc)) {
                 ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
                 ai_advance_waypoint_if_arrived(u, ord, dst, acc, is_flying);
             }
@@ -1800,7 +1894,8 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     }
 
     /* 2. LOD-9 squad materialization */
-    ai_step_lod9(sim, ctx, dt_ticks);
+    /* units_update_tick takes the frame's 70 Hz ticks (0x4CC53C) */
+    ai_step_lod9(sim, ctx, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
 
     /* 3. Step every active alive AI squad (including SP player wingman squad) */
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {

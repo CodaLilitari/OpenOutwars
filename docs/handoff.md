@@ -204,7 +204,9 @@ recordings confirm it. Milestone 2 (squads that stand still) is ported as far as
 these recordings need it: fed the original's positions, the selector chooses
 as the original on every recorded tick, and the three standing squads that
 still differ wait on milestones 3 to 5.
-Milestone 3, the laborer's rules, comes next. More traces (item 4) follow,
+Milestone 3, the laborer's rules, is under way: Patrol & Defend is ported and
+two laborer squads match the original on every tick. Hold's run and the
+movement of unmaterialized squads come next. More traces (item 4) follow,
 once the units match these eight.
 
 ## Key Phase 2 baseline receipts

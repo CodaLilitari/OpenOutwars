@@ -325,7 +325,7 @@ The height then moves only when `+0x11C` is 0. The target is the ground plus `(+
 **AI rules.** What a Hydran does is chosen by named rules in the sub-objects at `+0x178` to `+0x184` (built by `0x4177F4`, `0x417738` and `0x417624`, each keeping its list at `+0x10`). There are two kinds of list:
 
 - **Priority lists** (`0x41730C`): at most 19 rules, each a function, a priority and a name, kept in descending order of priority (a new rule goes after equal ones).
-- **Order lists** (`0x417470`): at most 9 rules, each a name and three functions (at `+0x28`, `+0x50` and `+0x78`). While no rule is active, the list's tick (`0x4174B8`) starts the first rule whose first function returns nonzero. Then it calls that rule's second function every tick and counts its frames (`+0xAC`). When the third function runs and how a rule ends are not decoded yet.
+- **Order lists** (`0x417470`): at most 9 rules, each a name and three functions (at `+0x28`, `+0x50` and `+0x78`). While no rule is active, the list's tick (`0x4174B8`) starts the first rule whose first function returns nonzero. Then it calls that rule's second function every tick and counts its frames (`+0xAC`). [The laborer's rules](#the-laborers-rules) decodes when the third function runs and how a rule ends.
 
 The laborer's rules, as `laborer_setup` registers them (the names are the game's strings):
 
@@ -354,7 +354,53 @@ The `+0x178` rules carry the squad orders' names. For "hold", the first function
 - The brain with the eleven handlers, which decide what it does. The behavior stack and the handlers of states 0 to 8 are ported in `src/standalone/ow_hydran.c` (`tests/phase4/test_hydran.c`); state 21 is not.
 - `hydran_actor_tick`.
 - The setups, with their draws in the original's order.
-- Its AI rules above, whose functions push its behaviors. They are the next thing to decode, starting with the orders the recorded missions use. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). Jug01's unit 1, which differs from the first tick, is a laborer squad on Patrol & Defend. Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
+- Its AI rules above, whose functions push its behaviors. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). The machinery, the targeting and Patrol & Defend are decoded and ported ([below](#the-laborers-rules)). Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
+
+### The laborer's rules
+
+**The sub-objects.** `hydran_setup` allocates two 8-byte objects for the rules' arguments: A at `+0x170`, whose `+4` is the squad record, and B at `+0x174`, whose `+4` is the actor. It then builds the four sub-objects with them (`symbols/outwars_gog_1.00.csv` names each function below):
+
+| Field | Constructor | Vtable | Holds |
+| --- | --- | --- | --- |
+| `+0x178` | `0x4177F4` | `0x5257AC` | an order list (the squad's orders) |
+| `+0x17C` | `0x417738` | `0x5257B4` | a priority list (targeting) |
+| `+0x180`, `+0x184` | `0x417624` | `0x5257BC` | a priority list at `+0x10` and an order list at `+0x14` |
+
+`hydran_actor_tick` ticks them (vtable `+4`) in the order `+0x178`, `+0x17C`, `+0x184`, `+0x180`, then the object at `+0x18C`, then the brain unless byte `+0x14` is set, then `actor_tick`. A sub-object ticks only while its byte `+8` is set. The constructors clear it, and `laborer_setup` sets it on `+0x178` alone (`0x417614`); the rules switch the others on and off. Each rule function takes A in EAX and B in EDX.
+
+- **A priority list's tick** (`0x417398`) calls its rules in order of priority until one returns nonzero.
+- **An order list's tick** (`0x4174B8`) starts the first rule whose condition holds and returns. From the next tick on it calls the rule's run, counts a frame, then calls its end, and the rule stops when the end returns nonzero or after `0x7FFF` frames.
+
+**The squad's orders.** The order rules' conditions and ends (`0x47D2CC` to `0x47D6D0`) read the squad's current order: the signed byte `+0xA7` indexes 16-byte entries from `+0xAC`. An entry is the command, the target type, then the `.MIS` order's parameters as bytes, so for a list of points `+0xAE` is its length and `+0xAF` onward its nav points. A condition holds while the command is its rule's. Once the command changes, the end calls the actor's vtable `+0x2C` (`0x448B94`: `behavior_clear_below_120`) and returns 1. The laborer has rules for commands 0, 1, 2, 3, 5, 10, 11 and 12, so a laborer squad on Freeze (6) starts none.
+
+**Targeting** (`+0x17C`, off until an order rule turns it on). The target is a pointer to a position at `+0x158` (and one to angles at `+0x15C`); the squad keeps its kind at `+0xDA` (1 a unit, 2 the player) and an index at `+0xDC`. The three rules, in order of priority:
+
+1. "get target from script" (`0x47D700`) acts only on an Attack order whose target type is 0. It targets the order's unit: the player, or a squad with anyone alive.
+2. "target the closest player" (`0x47D91C`) targets the player within `+0x164` (`0x7D00` for the laborer) when the player's side (record `+0x18`) is not the actor's.
+3. "target other stuff" (`0x47DA6C`) keeps a remembered unit while it stays within `+0x164`. Otherwise there is no target.
+
+The first two prefer the player's squadmate (`0x414A94`: the first live member of the squad linked to the player) when it is in range, of another side and much nearer: within a quarter of the player's distance for the first rule, two thirds for the second.
+
+**Patrol & Defend** (`0x47DDCC`) runs each tick:
+
+1. It turns the targeting on and `+0x180` and `+0x184` off.
+2. Each member keeps its own route step (`+0x16B`). It copies its nav point's position to `+0x190`, and once it is within the nav's radius (the distance taken at the nav's height), it moves on to the next nav and wraps at the list's length.
+3. One tick in four, it runs the aim check (`0x47F0F8`), which only sets `+0x19C` when the target is within 227 of the heading.
+4. It aims a drive (state 0, priority `0x69`, a tag of `rand() % 0x1000`, easing rate `0x3C`) at the nav point. The speed is `ticks * 19 * (+0x1C0) / 100`, the drawn `+0x1C0` being 28 to 37, along `vec3_normalize` of the way to the nav, turned into the body's frame. It goes on the stack through `behavior_push_replace` (`0x417B64`), which overwrites an entry rather than inserting one.
+5. When the heading is 227 or more off the target (within `0xC80`) or else the nav point, it pushes a stop-and-turn (state 7, tag `0x1E`, turn rate `+0x1CC`).
+
+The run makes two `rand()` draws a tick, and the positions do not depend on them. A member that comes close to a nav point below it slows down by itself: the drive points into the ground, and the ground following takes the height back.
+
+**Arrivals.** `squad_waypoint_tick` (`0x411808`, every tick for every active squad with anyone alive) posts "reaches nav point" for a materialized squad only when every live member is within the nav's radius (`live_unit_arrived`, `0x454A34`).
+
+**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Defend in the replay. The other runs are registered under their names and do nothing yet. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them. For squads whose members the port runs, the nav-arrival triggers now ask every live member, with the nav's own radius; the standalone used to check the squad's position against at least `0x140`.
+
+The round 2 recordings have five laborer squads on Patrol & Defend materialized from tick 0 (`tests/phase4/test_unit_actors.c`, with game data):
+
+- `Jug01`'s unit 1 matches on all 900 ticks, and so does `oasis6`'s unit 4 on all 901. Jug01's unit 1 is the laborer that walks to the alarm: it comes to rest beside it without setting it off, as in the original.
+- `Mik01`'s unit 3 matches for 409 ticks and `oasis6`'s unit 6 for 239, each until the two games materialize it differently.
+- `oasis6`'s unit 2 matches for 315 ticks.
+- Two more squads (`Mik01`'s unit 18 and `oasis6`'s unit 8) materialize later, from where the standalone's own movement of unmaterialized squads left them, which is not the original's yet.
 
 ## Names from the developers' logs
 

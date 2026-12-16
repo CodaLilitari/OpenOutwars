@@ -117,6 +117,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
         sq->formation = mu->formation;
         sq->members = ls->members;
         sq->first_actor = ls->first_actor;
+        sq->side = (int32_t)(int8_t)mu->side;
         sq->hydran = ow_ua_hydran_class(ls->type, &height, &speed);
         for (k = 0; k < 3; k++)
             pos[k] = mu->world_pos[k];
@@ -142,6 +143,12 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             ow_hy_body_reset(&mb->hy.body);
             ow_hy_bind_body(&mb->hy);
             ow_hy_brain_reset(&mb->hy.brain);
+            if (ls->type == 1020) {
+                /* laborer_setup: its behaviors and rules */
+                ow_hy_laborer_behaviors(&mb->hy.brain);
+                mb->laborer = 1;
+                ow_hy_laborer_init(&mb->lab, mb->vals.f1c0, mb->vals.f1cc, sq->side);
+            }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
             mb->hy.mode = 0;
@@ -237,15 +244,52 @@ void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s)
     sq->materialized = 0;
 }
 
+int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
+{
+    if (ua == NULL || s >= ua->squad_count)
+        return 0;
+    return ua->squads[s].type == 1020 && cmd == 1u;
+}
+
+int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
+{
+    const ow_unit_actors *ua = (const ow_unit_actors *)user;
+    uint32_t s;
+    if (ua == NULL)
+        return 0;
+    for (s = 0; s < ua->squad_count; s++) {
+        const ow_ua_squad *sq = &ua->squads[s];
+        int32_t m = index - sq->first_actor;
+        if (sq->first_actor < 0 || m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
+            continue;
+        if (sq->m[m].visual < 0)
+            return 0;
+        out[0] = sq->m[m].hy.pos[0];
+        out[1] = sq->m[m].hy.pos[1];
+        out[2] = sq->m[m].hy.pos[2];
+        return 1;
+    }
+    return 0;
+}
+
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
-               void *ground_user, int32_t scale, int32_t pos[3], int16_t ang[3])
+               void *ground_user, int32_t scale, const ow_hy_world *w,
+               uint32_t *seed, int32_t pos[3], int16_t ang[3])
 {
     ow_ua_squad *sq;
+    ow_hy_world sw;
     int32_t m;
-    int k;
+    int k, rules;
+    memset(&sw, 0, sizeof sw);
     if (ua == NULL || s >= ua->squad_count)
         return 0;
     sq = &ua->squads[s];
+    rules = (w != NULL && seed != NULL && ow_ua_runs_rules(ua, s, w->order.command));
+    if (rules) {
+        sw = *w;
+        sw.target_kind = &sq->target_kind;
+        sw.target_index = &sq->target_index;
+    }
     if (sq->hydran) {
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
@@ -255,7 +299,10 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
              * members can share (see vis_owner) */
             for (k = 0; k < 3; k++)
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
-            ow_hy_move(&mb->hy, ground, ground_user, scale);
+            if (rules && mb->laborer)
+                ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
+            else
+                ow_hy_move(&mb->hy, ground, ground_user, scale);
             for (k = 0; k < 3; k++)
                 ua->vis_ang[mb->visual][k] = mb->hy.model.ang[k];
         }

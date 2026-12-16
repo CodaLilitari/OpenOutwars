@@ -932,6 +932,9 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             &sim->mission, ow_unit_load_player_squad_size(&sim->mission), &lseed, NULL);
         out_report->load_rng = (trace->has_rng_at_load && trace->has_rng_after_load)
                                    ? (lseed == trace->rng_after_load) : -1;
+        /* and the members get the values those draws give */
+        if (trace->has_rng_at_load)
+            ow_ai_load_actors(sim, trace->rng_at_load);
     }
 
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {

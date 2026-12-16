@@ -938,7 +938,19 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
                 const ow_mis_nav_point *np = &sim->mission.nav_points[nidx];
                 const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
                 int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
-                if (chk_alive) {
+                int handled = 0;
+                if (chk_alive && !is_pl) {
+                    /* the squads whose members the port runs: every live
+                     * member within the nav's radius (0x411808) */
+                    int arrived = ow_ai_squad_arrived(
+                        sim, (uint32_t)uidx, np->world_pos,
+                        (int32_t)((uint32_t)np->acceptance_radius << 5), &handled);
+                    if (handled && arrived) {
+                        sim->units[uidx].last_nav_hit = nidx;
+                        sim_fire_trigger(sim, i, 0);
+                    }
+                }
+                if (chk_alive && !handled) {
                     int32_t acc = sim_scale_i32_x32_clamp(np->acceptance_radius > 0 ? np->acceptance_radius : 10);
                     if (acc < 320) acc = 320;
                     /* Exact 0x411808 / 0x4C68B8 3D octahedral nav acceptance when terrain exists;

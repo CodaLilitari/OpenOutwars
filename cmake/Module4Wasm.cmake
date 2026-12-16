@@ -41,6 +41,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_hydran.c
         src/standalone/ow_unit_setup.c
         src/standalone/ow_unit_actors.c
+        src/standalone/ow_hy_rules.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_updater.c

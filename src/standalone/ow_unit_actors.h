@@ -24,6 +24,7 @@
 
 #include "ow_formats.h"
 #include "ow_hydran.h"
+#include "ow_hy_rules.h"
 #include "ow_unit_setup.h"
 
 #ifdef __cplusplus
@@ -46,6 +47,8 @@ typedef struct ow_ua_member {
     ow_hy_actor        hy;      /* pos, angles, ground state (all classes keep pos and ang
                                    here); hy.model.ang is the visual's, kept in the pool */
     ow_unit_setup_vals vals;    /* the setup's drawn values */
+    int32_t            laborer; /* type 1020: lab holds its rules */
+    ow_hy_laborer      lab;
 } ow_ua_member;
 
 typedef struct ow_ua_squad {
@@ -58,6 +61,9 @@ typedef struct ow_ua_squad {
     int16_t       ang[3];       /* the squad's angles (+0x60): the .MIS's, then its first member's */
     int32_t       members;
     int32_t       first_actor;  /* member 0's index in the actor list (+0x3C) */
+    int32_t       side;         /* the members' +0x18 (the squad's +0x44) */
+    uint8_t       target_kind;  /* +0xDA: 0 none, 1 a unit, 2 the player */
+    int16_t       target_index; /* +0xDC */
     ow_ua_member  m[OW_UA_MAX_MEMBERS];
 } ow_ua_squad;
 
@@ -98,12 +104,23 @@ void ow_ua_place(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
  * every owner byte that matches the member's index as a signed byte). */
 void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s);
 
-/* The members' tick for a materialized squad, as far as it is ported: each
- * attached live member of a hydran_move class follows the ground. Then the
- * first live member's position and angles come back in pos and ang
- * (units_update_tick); returns 0 when the squad has none. */
+/* The members' tick for a materialized squad, as far as it is ported. With
+ * a world (w) and a laborer squad whose order is Patrol & Defend, each
+ * attached live member runs the laborer's tick (ow_hy_rules.c, drawing from
+ * *seed); otherwise each attached live member of a hydran_move class only
+ * follows the ground. Then the first live member's position and angles
+ * come back in pos and ang (units_update_tick); returns 0 when the squad
+ * has none. */
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
-               void *ground_user, int32_t scale, int32_t pos[3], int16_t ang[3]);
+               void *ground_user, int32_t scale, const ow_hy_world *w,
+               uint32_t *seed, int32_t pos[3], int16_t ang[3]);
+
+/* Whether ow_ua_tick runs the laborer's rules for squad s under order cmd. */
+int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd);
+
+/* A member's position by its index in the actor table (attached members
+ * only); returns 0 when there is none. Fits ow_hy_world.actor_pos. */
+int ow_ua_actor_pos(void *ua, int32_t index, int32_t out[3]);
 
 /* formation_offset_world (0x4335E4): formation_offset_local (0x4334B0)
  * for rank at spacing, turned by the squad's matrix. */

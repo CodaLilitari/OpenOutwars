@@ -53,29 +53,31 @@ static int32_t p_rand15(ow_proj_rand15_fn fn, void *user)
 
 int32_t ow_proj_dist_approx(const int32_t a[3], const int32_t b[3])
 {
-    int64_t dx, dy, dz;
-    int64_t ax, ay, az, hi, mid, lo, d;
+    /* vec3_distance (0x4C68B8): the largest of |dx|, |dy|, |dz| plus half
+     * the middle one plus a quarter of the smallest (arithmetic shifts), in
+     * 32-bit arithmetic. Checked against the original under emulation. */
+    int32_t x, y, z, hi, mid, lo;
     if (a == NULL || b == NULL) return 0;
-    dx = (int64_t)a[0] - (int64_t)b[0];
-    dy = (int64_t)a[1] - (int64_t)b[1];
-    dz = (int64_t)a[2] - (int64_t)b[2];
-    ax = (dx < 0) ? -dx : dx;
-    ay = (dy < 0) ? -dy : dy;
-    az = (dz < 0) ? -dz : dz;
-    /* Sort descending: hi >= mid >= lo */
-    if (ax >= ay && ax >= az) {
-        hi = ax;
-        if (ay >= az) { mid = ay; lo = az; } else { mid = az; lo = ay; }
-    } else if (ay >= ax && ay >= az) {
-        hi = ay;
-        if (ax >= az) { mid = ax; lo = az; } else { mid = az; lo = ax; }
+    x = (int32_t)((uint32_t)a[0] - (uint32_t)b[0]);
+    y = (int32_t)((uint32_t)a[1] - (uint32_t)b[1]);
+    z = (int32_t)((uint32_t)a[2] - (uint32_t)b[2]);
+    if (x < 0) x = (int32_t)(0u - (uint32_t)x);
+    if (y < 0) y = (int32_t)(0u - (uint32_t)y);
+    if (z < 0) z = (int32_t)(0u - (uint32_t)z);
+    if (x > y) {
+        if (x > z) {
+            hi = x;
+            if (y > z) { mid = y; lo = z; } else { mid = z; lo = y; }
+        } else {
+            hi = z; mid = x; lo = y;
+        }
+    } else if (y > z) {
+        hi = y;
+        if (x > z) { mid = x; lo = z; } else { mid = z; lo = x; }
     } else {
-        hi = az;
-        if (ax >= ay) { mid = ax; lo = ay; } else { mid = ay; lo = ax; }
+        hi = z; mid = y; lo = x;
     }
-    d = hi + (mid >> 2) + (mid >> 3) + (lo >> 2);
-    if (d > (int64_t)INT32_MAX) return INT32_MAX;
-    return (int32_t)d;
+    return (int32_t)((uint32_t)hi + (uint32_t)(mid >> 1) + (uint32_t)(lo >> 2));
 }
 
 /* ---------------------------------------------------------------------------

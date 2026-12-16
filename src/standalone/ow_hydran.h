@@ -103,6 +103,15 @@ void ow_hy_brain_set_behavior(ow_hy_brain *br, int32_t state, ow_hy_handler h,
 void ow_hy_behavior_push(ow_hy_brain *br, int32_t state, int32_t priority,
                          int32_t tag, const ow_hy_entry *e);
 void ow_hy_behavior_clear_below_120(ow_hy_brain *br);
+/* behavior_push_replace (0x417B64): nothing when the same state, tag and
+ * priority are on the stack; otherwise overwrites the first entry of lower
+ * priority, or of the same priority and state, or appends (at most 5). */
+void ow_hy_behavior_push_replace(ow_hy_brain *br, int32_t state, int32_t priority,
+                                 int32_t tag, const ow_hy_entry *e);
+
+/* angle_wrap_i32 (0x4C63A4) */
+int32_t ow_hy_angle_wrap(int32_t a);
+
 void ow_hy_behavior_stack_tick(ow_hy_brain *br, ow_hy_body *b, int32_t scale);
 
 int ow_hy_beh_drive(ow_hy_body *b, ow_hy_entry *e, int32_t scale);           /* state 0 */

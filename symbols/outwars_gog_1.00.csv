@@ -1,6 +1,6 @@
 # outwars.exe GOG 1.0 sha256=484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3 image_base=0x400000
 address,name,kind,confidence,comment
-00410010,vec3_to_angles,func,confirmed,"EAX vec3, EDX out_angles: computes yaw/pitch via atan2_fixed and wraps via angles_wrap_i16 (54 callers)"
+00410010,vec3_to_angles,func,confirmed,"EAX vec3, EDX its length, EBX out angles: heading = atan2_fixed(x, y), pitch = -atan2_fixed(z, length), roll 0 (a y or length of 0 counts as 1), then angles_wrap_i16 (54 callers); ported src/standalone/ow_hy_rules.c, checked against the original under emulation"
 00410060,rand_bit_half,func,confirmed,"calls rand() (0x4C65D9), returns rand()%0x1000 < 0x800 coin-flip (33 callers)"
 004102FC,beh_drive,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the body rate +0x28 toward entry +0x10 (approach_i32, rate 10) and the local velocity toward entry +0..+8 at that rate, counting frames in entry +0x1C; done when the velocity is reached and the count reaches entry +0x20 minus 1; zeroes the angular velocity (Hydran behavior state 0); ported in src/standalone/ow_hydran.c"
 00410574,beh_stop,func,confirmed,"EAX body, EDX behavior entry; returns 1 when done: eases the body rate toward entry +0x10 and the velocity to zero; done when stopped and the frame count reaches entry +0x20; zeroes the angular velocity (Hydran behavior states 1 and 9); ported in src/standalone/ow_hydran.c"
@@ -33,6 +33,9 @@ address,name,kind,confidence,comment
 004146A0,unit_join_player,func,confirmed,"EAX .mis unit index: [0xA04650] = 4, then byte +0xA5 = 1 on every live unit whose byte +0x20 matches; reimplemented src/hook/mission.c"
 004146F4,unit_set_unarmed,func,confirmed,"EAX .mis unit index, DL value: like unit_set_invulnerable but byte +0x45; reimplemented src/hook/mission.c"
 00414774,unit_set_wounded,func,confirmed,EAX .mis unit index: each squad member's words +0x20/+0x22 become word +0x20 / 3; reimplemented src/hook/mission.c
+00414A94,player_squadmate_pos,func,confirmed,"returns &+0x24 (the position) of the first live member (vtable +4) of the first squad linked to the player (+0xA5), or 0; the laborers target it instead of the player when it is much nearer (0x47D700, 0x47D91C)"
+00414B0C,player_squadmate_angles,func,confirmed,"as 0x414A94 but returns &+0x30, the member's angles, or 0"
+00414B84,player_squadmate_side,func,confirmed,"as 0x414A94 but returns the member's side (+0x18), or -1"
 00414C20,skeleton_bind,func,confirmed,"EAX record: by word +2 (marine types 0x64..0x1C2) picks the skeleton table 0x5395FC+idx*0x4C and calls 0x415540(table, record); reimplemented src/hook/motion.c"
 00414D1E,skeleton_table_for,func,confirmed,"EAX type -> skeleton table at 0x5395FC+idx*0x4C for the eight marine types, else the first table; reimplemented src/hook/motion.c"
 00414D68,skeleton_bind_b,func,confirmed,"EAX record, EDX type: table like skeleton_table_for (default first), 0x4157A4(record, table), then [record+0x130] = 0; reimplemented src/hook/motion.c"
@@ -60,13 +63,35 @@ address,name,kind,confidence,comment
 00416BBC,track_update,func,confirmed,"Commit pending track unless disabled, publish state and step frames for states 0 through 7; reimplemented src/hook/mission.c"
 00416F0C,trail_ribbon_tick,func,confirmed,"EAX pool (0xF8846C stride 0x7C), EDX count, BL dt_i8: steps active ribbon trails with i16[+0x72] wrap vs +0x74, state-1 ring advance vs decay, Z drift i8[+0x70] across 9 points, and head copy from *(+0x78); reimplemented src/hook/mission.c"
 00417028,fx_ribbons_draw,func,confirmed,"Draw active 9-point ribbon ring buffers as textured mode-2 sprite packets via 0x4D4E18 with RGB 0xAA and flag2; reimplemented src/hook/mission.c"
+00417300,hy_prio_list_ctor,func,likely,"the priority list's constructor (0xF4 bytes: count +0, functions +4, priorities +0x54, names +0xA4); built by 0x417738 and 0x417624"
+0041730C,hy_prio_list_add,func,confirmed,"EAX list, EDX name, EBX function, ECX priority: at most 19, kept in descending priority with a new rule after equal ones; returns 1, or 0 when full; ported src/standalone/ow_hy_rules.c"
+00417398,hy_prio_list_tick,func,confirmed,"EAX list, EDX A, EBX B: calls each function (EAX A, EDX B) in order until one returns nonzero; returns 1 minus the last result; ported src/standalone/ow_hy_rules.c"
+004173D8,hy_prio_list_run_all,func,confirmed,"EAX list, EDX A, EBX B: calls every function in order"
+00417410,hy_prio_list_clear,func,confirmed,"EAX list: zeroes every function, priority and name, and the count"
+0041744C,hy_order_list_ctor,func,confirmed,"the order list's constructor (0xB0 bytes): active +0xA4, frames +0xAC and count +0xA0 to 0"
+00417470,hy_order_list_add,func,confirmed,"EAX list, EDX name, EBX condition, ECX run, stack end (ret 4): at most 9 (names +0, conditions +0x28, runs +0x50, ends +0x78, count +0xA0); returns 1, or 0 when full; ported src/standalone/ow_hy_rules.c"
+004174B8,hy_order_list_tick,func,confirmed,"EAX list, EDX A, EBX B: inactive, starts the first rule whose condition is nonzero (active +0xA4 = 1, frames +0xAC = 0, current +0xA8) without running it; active, calls its run, counts a frame and calls its end, and stops when the end is nonzero or after 0x7FFF frames; returns 1 while a rule runs; ported src/standalone/ow_hy_rules.c"
+00417588,hy_order_list_reset,func,confirmed,"EAX list: clears the rules (each pass writes entry [count], not entry i: an original bug without effect), then active, frames and count"
+00417604,hy_rule_obj_dtor,func,likely,sets +0xC to the base vtable 0x5257C4 (the rule sub-objects' base)
+0041760C,hy_rule_obj_set_a,func,confirmed,"+0 = EDX: the sub-object's first argument for its rules (actor +0x170, whose +4 is the squad record)"
+00417610,hy_rule_obj_set_b,func,confirmed,"+4 = EDX: the second argument (actor +0x174, whose +4 is the actor)"
 00417614,flag8_set_1_417614,func,confirmed,"mov byte [eax+8], 1; ret (79 callers)"
 0041761C,flag8_clear_41761c,func,confirmed,"mov byte [eax+8], 0; ret (44 callers)"
+00417624,hy_rule_combined_ctor,func,confirmed,"EAX object (0x18 bytes), EDX A, EBX B: vtable 0x5257BC, enabled byte +8 = 0, a priority list at +0x10 and an order list at +0x14; the Hydrans' +0x180 and +0x184"
 004176EC,field10_get_4176ec,func,confirmed,"mov eax, [eax+0x10]; ret (174 callers)"
 004176F0,field14_get_4176f0,func,confirmed,"mov eax, [eax+0x14]; ret (26 callers)"
+004176F4,hy_rule_combined_tick,func,confirmed,"vtable 0x5257BC +4: while +8 is set, hy_prio_list_tick (0x417398) on +0x10 then hy_order_list_tick (0x4174B8) on +0x14, with A and B"
+00417720,hy_rule_combined_clear,func,confirmed,"clears both lists (0x417410, 0x417588)"
+00417738,hy_rule_target_ctor,func,confirmed,"EAX object (0x14 bytes), EDX A, EBX B: vtable 0x5257B4, enabled byte +8 = 0, a priority list at +0x10; the Hydrans' +0x17C"
+004177D4,hy_rule_target_tick,func,confirmed,"vtable 0x5257B4 +4: while +8 is set, hy_prio_list_tick (0x417398) on +0x10 with A and B"
+004177EC,hy_rule_target_clear,func,confirmed,clears the priority list (0x417410)
+004177F4,hy_rule_order_ctor,func,confirmed,"EAX object (0x14 bytes), EDX A, EBX B: vtable 0x5257AC, enabled byte +8 = 0, an order list at +0x10; the Hydrans' +0x178"
+00417890,hy_rule_order_tick,func,confirmed,"vtable 0x5257AC +4: while +8 is set, hy_order_list_tick (0x4174B8) on +0x10 with A and B"
+004178A8,hy_rule_order_reset,func,confirmed,resets the order list (0x417588)
 0041792C,behavior_clear_below_120,func,confirmed,"EAX brain: for each of the count entries whose priority is below 0x78, sets its state, priority and tag to -1, clears it (0x451FCC) and decrements the count (the stack is in descending order, so these are its tail); ported in src/standalone/ow_hydran.c"
 00417978,behavior_stack_reset,func,confirmed,"EAX brain: all five states, priorities and tags to -1, the entries cleared (0x451FCC), the 25 handlers at +0x10C zeroed and the count to 0; the 16 class setups call it before registering their behaviors; ported in src/standalone/ow_hydran.c"
 004179EC,behavior_push,func,confirmed,"EAX brain, EDX state, EBX priority, ECX tag, stack0 a 0x28-byte entry (ret 4): inserts after every entry of equal or higher priority (count +4; states +8, priorities +0x1C, tags +0x30, entries +0x44; at most 5); nothing when the same state, priority and tag are already there; with 5 entries it overwrites the entry at the insertion place, or drops the new one when it ranks below all five; ported in src/standalone/ow_hydran.c"
+00417B64,behavior_push_replace,func,confirmed,"EAX brain, EDX state, EBX priority, ECX tag, stack entry (ret 4): nothing when the same state, tag and priority are on the stack; otherwise overwrites the first entry of lower priority, or of equal priority and the same state, or appends when there are fewer than 5; ported src/standalone/ow_hydran.c"
 00417DB0,behavior_stack_tick,func,confirmed,"EAX brain (vtable 0x5257A0 +8): with entries, calls handler [+0x10C + top state * 4] with EAX the body (+0) and EDX the top entry (+0x44); a return of 1 pops it (entries shift down through 0x452018, the freed slot is set to -1 and cleared by 0x451FCC); then always calls the body's vtable +4 (body_tick); ported in src/standalone/ow_hydran.c"
 00417E74,list_head_if_nonempty_417e74,func,confirmed,returns [eax+8] if [eax+4] > 0 else 0 (44 callers)
 00417EFC,table10c_set_417efc,func,confirmed,"mov [eax+edx*4+0x10C], ebx; ret (54 callers): sets the handler for behavior state EDX in a brain without animations (behavior_stack_tick)"
@@ -228,6 +253,7 @@ address,name,kind,confidence,comment
 00444FC4,laborer_tick,func,confirmed,"EAX actor, DX frame ticks: vtable +0x28 of type 1020 (vtable 0x525DD0): hydran_actor_tick, then the class's sounds by the listener's distance against +0x1A8"
 00446920,queen_jug_setup,func,confirmed,EAX actor: vtable +0x10 of type 1270: actor_setup; no draws (tools/emulate_unit_load.py)
 00447AC0,hydran_actor_ctor,func,confirmed,"EAX object: actor_ctor, then vtable 0x525A88; the constructor of the Hydran ground classes (tools/unit_class_map.py)"
+00447BFC,actor_get_field17c,func,confirmed,"mov eax, [eax+0x17C]; ret: the Hydrans' target sub-object"
 00447C04,actor_get_field180,func,confirmed,"mov eax, [eax+0x180]; ret (50 callers)"
 00447C0C,actor_get_field184,func,confirmed,"mov eax, [eax+0x184]; ret (28 callers)"
 00447C14,actor_get_field188,func,confirmed,"mov eax, [eax+0x188]; ret (157 callers)"
@@ -238,6 +264,7 @@ address,name,kind,confidence,comment
 004481A8,hydran_move,func,confirmed,"EAX actor (DX unused): vtable +0x20 (move) of the Hydran ground classes (the laborer's 0x444FBC jumps here): copies the angles to the model (+4) and rebuilds its matrix; follows the ground in z with ballistic_ground_test (0x437F04), tilts pitch and roll (+0x30, +0x32) toward the ground normal (angle_approach_i16, rate 6) and counts frames of falling (+0x1EC; +0x1F0 from 45); it does not move the actor across the ground, body_tick does (docs/reverse-engineering.md#hydran-brain-and-body); 1,415 bytes; ported in src/standalone/ow_hydran.c (tests/phase4/test_hydran.c reproduces every height step of the standing Hydran squads in the traces of all seven recorded missions)"
 00448730,dispatch_object_track,func,confirmed,"Slot 7 virtual method including 525AA4, advance [object+188]+174 through 416BBC; reimplemented src/hook/mission.c"
 00448740,hydran_actor_tick,func,confirmed,"EAX actor, DX frame ticks: dead actors clear +0x160/+0x12; updates the sub-objects at +0x178/+0x17C/+0x184/+0x180/+0x18C/+0x188, runs actor_tick, and every fifth frame casts world_raycast at the target (+0x158, within 0x7D00) into +0x120; posts trigger event kind 1 b 1 (unit is threatened) when byte +0x1A4 is set or the target is within 0x280, or within +0x164 and 0x200 of the heading"
+00448B94,hydran_clear_behaviors,func,confirmed,vtable +0x2C of the Hydran ground classes: behavior_clear_below_120 (0x41792C) on the brain (+0x188); the order rules' ends call it when the order changes
 00448C10,fx_beams_draw,func,confirmed,"Draw active beam pool entries as textured rotated-UV or untextured RGB mode-2 sprite packets via 0x4D4E18 and advance animation frame; reimplemented src/hook/mission.c"
 004493E0,listbox_layout,func,confirmed,"Refresh visible item bounds and scroll range, return end of pointer walk or count minus one; reimplemented src/hook/spt.c"
 00449528,listbox_ctor,func,confirmed,"EAX record -> EAX: control_ctor, zero sub-record +0x14278, class ptr 0x525AD4, allocates nested scrollbar (operator_new 0x280, NULL skipped) at +0x142A8, attach helpers 0x48ADC8/0x48B1E4, colour group +0x14234.., then 150 items stride 0x220 via fn ptr [0x14106DC](record+0x108+i*0x220, 0x5211F0) with item fields +0xE8/EC/F0/104 and zeroed array +0x13FC8; reimplemented src/hook/spt.c"
@@ -404,6 +431,27 @@ address,name,kind,confidence,comment
 0047AE18,obj_47ae18,func,confirmed,"mov eax,0x950A00; ret - constant object getter; reimplemented src/hook/mission.c"
 0047AEA0,rail_car_setup,func,confirmed,"EAX actor: vtable +0x10 of type 1140: hydran_setup, +0x1CC = 0x71 over its draw, then +0x1BC = r%5+40, +0x1C0 = r%5+60, +0x1C4 = r%20+60, +0x1C8 = r%30+120, its behaviors and rules, +0x1F8 = (r&1)==1; 7 draws; draws ported in src/standalone/ow_unit_setup.c, checked under emulation (tools/emulate_unit_load.py)"
 0047D2A4,field4_get_47d2a4,func,confirmed,"mov eax, [eax+4]; ret (126 callers)"
+0047D2CC,rule_patrol_evade_cond,func,confirmed,"A, B: the squad's current order (byte +0xA7, 16-byte entries from +0xAC) is command 0; ported src/standalone/ow_hy_rules.c"
+0047D2EC,rule_patrol_evade_end,func,confirmed,"once the command is no longer 0: the actor's vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D31C,rule_patrol_defend_cond,func,confirmed,command 1; ported src/standalone/ow_hy_rules.c
+0047D33C,rule_patrol_defend_end,func,confirmed,"once the command is no longer 1: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D36C,rule_search_destroy_cond,func,confirmed,command 2; ported src/standalone/ow_hy_rules.c
+0047D38C,rule_search_destroy_end,func,confirmed,"once the command is no longer 2: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D3BC,rule_attack_cond,func,confirmed,command 3; ported src/standalone/ow_hy_rules.c
+0047D3DC,rule_attack_end,func,confirmed,"once the command is no longer 3: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D45C,rule_hold_cond,func,confirmed,command 5; ported src/standalone/ow_hy_rules.c
+0047D47C,rule_hold_end,func,confirmed,"once the command is no longer 5: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D4AC,rule_flee_cond,func,confirmed,command 12; ported src/standalone/ow_hy_rules.c
+0047D4CC,rule_flee_end,func,confirmed,"once the command is no longer 12: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D4FC,rule_hunt_cond,func,confirmed,command 11; ported src/standalone/ow_hy_rules.c
+0047D51C,rule_hunt_end,func,confirmed,"once the command is no longer 11: vtable +0x2C, returns 1; ported src/standalone/ow_hy_rules.c"
+0047D6B0,rule_fire_cond,func,confirmed,command 10 (Fire On); ported src/standalone/ow_hy_rules.c
+0047D6D0,rule_fire_end,func,likely,"once the command is no longer 10: vtable +0x2C, returns 1 (by the pattern of the other ends); ported src/standalone/ow_hy_rules.c"
+0047D700,rule_target_from_script,func,confirmed,"""get target from script"" (priority 110): for an Attack order (command 3) whose target type is 0, the unit mission_unit_find gives: the player (or its squadmate, 0x414A94, when within range, of another side and at a quarter of the player's distance), or a squad with anyone alive (+0x48, +0x60); sets the actor's target +0x158/+0x15C and the squad's +0xDA (1 a unit, 2 the player) and +0xDC; ported src/standalone/ow_hy_rules.c (the player case)"
+0047D91C,rule_target_closest_player,func,confirmed,"""target the closest player"" (priority 100): the player's squadmate when within range, of another side and nearer than two thirds of the player's distance; else the player when within +0x164 and of another side (+0xDA = 2, +0xDC = the player record's +0x38); else no target; ported src/standalone/ow_hy_rules.c"
+0047DA6C,rule_target_other_stuff,func,confirmed,"""target other stuff"" (priority 80): with +0xDA 1, the actor at index +0xDC (0x436740) when within +0x164; else no target; ported src/standalone/ow_hy_rules.c"
+0047DDCC,rule_patrol_defend_run,func,confirmed,"Patrol & Defend's run: enables +0x17C, disables +0x180 and +0x184; the member's own route step (+0x16B) over the order's nav list, stepping within the nav's radius (distance with the nav's z); 1 in 4 ticks the aim check (0x47F0F8); behavior_push_replace of a drive (state 0, priority 0x69, tag rand() % 0x1000) toward the nav at (ticks * 19 * +0x1C0) / 100 in the body's frame; behavior_push of a stop-turn (state 7, tag 0x1E, turn rate +0x1CC) when the heading is 227 or more off the target within 0xC80, or the nav; two draws a tick; ported src/standalone/ow_hy_rules.c"
+0047F0F8,rule_aim_check,func,confirmed,"with a target, +0x19C = whether the heading to it is within 227 of the actor's; returns 1; ported src/standalone/ow_hy_rules.c"
 004824B0,actor_bind_node,func,confirmed,"EAX actor, EDX node: sets byte [actor+0x08]=1 and dword [actor+0x04]=node; reimplemented src/hook/mission.c"
 004824F8,actor_set_pos,func,confirmed,"EAX actor, EDX pos[3]: copies 3 int32 coordinates into actor+0x24..0x2C; reimplemented src/hook/mission.c"
 0048250C,actor_set_angles,func,confirmed,"EAX actor, EDX ang[3]: copies 3 int16 angles into actor+0x30..0x34; reimplemented src/hook/mission.c"
@@ -659,8 +707,8 @@ address,name,kind,confidence,comment
 004C6684,mat3_mul_vec_t,func,confirmed,"EAX 3x3 i32 matrix, EDX vector, EBX result: (transpose(M) x v) >> 12; EAX preserves matrix, EDX returns result Z; reimplemented src/hook/mat3.c"
 004C66F8,mat3_mul_vec_clone,func,confirmed,"byte-identical second copy of mat3_mul_vec (0x4C6610), 1 caller; EAX preserves matrix, EDX returns result Z; reimplemented src/hook/mat3.c via the mat3_mul_vec replacement (hooked to the same thunk, shadowed separately)"
 004C676C,mat3_mul_vec_i16,func,confirmed,"EAX 3x3 i32 matrix, EDX 3 x i16 vector, EBX result: (transpose(M) x v) >> 12; reimplemented src/hook/mat3.c"
-004C67F4,vec3_normalize,func,confirmed,"EAX in 3 x i32, EDX out: v * 0xFFF / isqrt(|v|^2) with the original bit-method integer sqrt; zero for a nonpositive signed wrapped squared length (0x4C681C); reimplemented src/hook/mat3.c"
-004C68B8,vec3_distance,func,confirmed,"EAX/EDX two 3 x i32 points, returns the octahedral approximation max + mid/2 + min/4 of the absolute axis deltas; 293 callers; reimplemented src/hook/mat3.c"
+004C67F4,vec3_normalize,func,confirmed,"EAX in 3 x i32, EDX out: v * 0xFFF / isqrt(|v|^2) with the original bit-method integer sqrt; zero for a nonpositive signed wrapped squared length (0x4C681C); reimplemented src/hook/mat3.c; ported src/standalone/ow_hy_rules.c"
+004C68B8,vec3_distance,func,confirmed,"EAX/EDX two 3 x i32 points, returns the octahedral approximation max + mid/2 + min/4 of the absolute axis deltas; 293 callers; reimplemented src/hook/mat3.c; src/standalone/ow_proj_core.c (ow_proj_dist_approx) matches the original on 4,002 emulated cases since 16 December"
 004C6990,ray_queue_push,func,confirmed,"Stores a 0x30-byte entry at 0xF8D394 indexed by depth at 0xF8F944. EAX record, EDX position, EBX direction, ECX matrix depth, stack ID, part and scale. Increments only below 200. reimplemented src/hook/heightfield.c inside hierarchy_raycast, no entry hook."
 004C6A1C,ray_queue_pop,func,confirmed,"Predecrements depth at 0xF8F944. Nonnegative depth selects a 0x30-byte entry at 0xF8D394 through EAX output pointer. reimplemented src/hook/heightfield.c in the hierarchy_raycast loop, no entry hook."
 004C85DC,segment_sphere_test,func,confirmed,"EAX center, EDX radius, EBX start, ECX end. Squared distance to the finite segment must be strictly below the padded radius squared (0xF8D390). Radius above 0xB504 always passes. reimplemented src/hook/heightfield.c"

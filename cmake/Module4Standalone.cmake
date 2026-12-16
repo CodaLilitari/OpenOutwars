@@ -97,6 +97,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_hydran.c
         src/standalone/ow_unit_setup.c
         src/standalone/ow_unit_actors.c
+        src/standalone/ow_hy_rules.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -275,6 +276,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 set_tests_properties(phase4_unit_setup PROPERTIES ENVIRONMENT
                     "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_hy_rules.c")
+            add_executable(test_hy_rules
+                tests/phase4/test_hy_rules.c
+            )
+            target_link_libraries(test_hy_rules PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_hy_rules COMMAND test_hy_rules)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_unit_actors.c")

@@ -175,6 +175,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_hydran.c"
     "${OW_REPO_ROOT}/src/standalone/ow_unit_setup.c"
     "${OW_REPO_ROOT}/src/standalone/ow_unit_actors.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_hy_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_replay.c"
     "${OW_REPO_ROOT}/src/standalone/ow_updater.c"

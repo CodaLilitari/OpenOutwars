@@ -165,6 +165,42 @@ void ow_hy_behavior_push(ow_hy_brain *br, int32_t state, int32_t priority,
     hy_entry_copy(&br->entry[at], e);
 }
 
+void ow_hy_behavior_push_replace(ow_hy_brain *br, int32_t state, int32_t priority,
+                                 int32_t tag, const ow_hy_entry *e)
+{
+    int32_t i, at;
+    if (br == NULL || e == NULL)
+        return;
+    /* The same state, tag and priority already on the stack: nothing. */
+    for (i = 0; i < br->count; i++) {
+        if (br->state[i] == state && br->tag[i] == tag &&
+            br->priority[i] == priority)
+            return;
+    }
+    /* The first entry of lower priority, or of the same priority and
+     * state, is overwritten; past the last, the behavior is appended. */
+    for (at = 0; at < br->count; at++) {
+        if (priority > br->priority[at])
+            break;
+        if (priority == br->priority[at] && state == br->state[at])
+            break;
+    }
+    if (at >= br->count) {
+        if (br->count >= OW_HY_MAX_BEHAVIORS)
+            return;
+        br->count++;
+    }
+    br->state[at] = state;
+    br->priority[at] = priority;
+    br->tag[at] = tag;
+    hy_entry_copy(&br->entry[at], e);
+}
+
+int32_t ow_hy_angle_wrap(int32_t a)
+{
+    return hy_wrap(a);
+}
+
 void ow_hy_behavior_clear_below_120(ow_hy_brain *br)
 {
     int32_t i, n;

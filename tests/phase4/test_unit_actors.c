@@ -212,7 +212,7 @@ static void test_inherited_angles(void)
     /* squad 0 stands facing 1024; its tick leaves that heading on the visual */
     CHECK(ow_ua_materialize(ua, 0u, pos, turned) == 1, "squad 0 materializes");
     memset(&pc, 0, sizeof pc);
-    CHECK(ow_ua_tick(ua, 0u, probe_fn, &pc, SCALE, out, oang) == 1, "squad 0 ticks");
+    CHECK(ow_ua_tick(ua, 0u, probe_fn, &pc, SCALE, NULL, NULL, out, oang) == 1, "squad 0 ticks");
     CHECK(pc.asked[0] == 0 && pc.asked[1] == 6 * 32, "a fresh visual's first probe is straight ahead of heading 0");
     CHECK(ua->vis_ang[0][2] == 1024, "the tick leaves the actor's heading on the visual");
     ow_ua_dematerialize(ua, 0u);
@@ -221,7 +221,7 @@ static void test_inherited_angles(void)
     CHECK(ow_ua_materialize(ua, 1u, pos, zero) == 1 && ua->squads[1].m[0].visual == 0,
           "squad 1 takes the same visual");
     memset(&pc, 0, sizeof pc);
-    CHECK(ow_ua_tick(ua, 1u, probe_fn, &pc, SCALE, out, oang) == 1, "squad 1 ticks");
+    CHECK(ow_ua_tick(ua, 1u, probe_fn, &pc, SCALE, NULL, NULL, out, oang) == 1, "squad 1 ticks");
     CHECK(pc.asked[1] == 0 && (pc.asked[0] == 6 * 32 || pc.asked[0] == -6 * 32),
           "its first probe follows the heading the visual kept");
     CHECK(ua->vis_ang[0][2] == 0, "then the visual takes its own heading");
@@ -467,7 +467,8 @@ static void test_traces_standing(void)
     ow_game *game = NULL;
     size_t n;
     int squads = 0, perfect = 0, exact_lod_traces = 0;
-    uint32_t ticks = 0u, matched = 0u;
+    int patrols = 0, patrols_whole = 0;
+    uint32_t ticks = 0u, matched = 0u, patrol_ticks = 0u;
     char dump[1024];
 
     if (game_dir == NULL || game_dir[0] == '\0') {
@@ -580,11 +581,50 @@ static void test_traces_standing(void)
                 printf("  %s unit %u (type %d): %u of %u ticks, first miss at %d\n", k_traces[n],
                        (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
         }
+        /* Laborer squads on Patrol & Defend materialized from tick 0: the
+         * ticks they match the original from the start, while both games
+         * materialize them alike */
+        for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
+            const ow_mis_unit *mu = &mis->units[u];
+            const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;
+            uint32_t n_ok = 0u, n_cmp = 0u;
+            int stopped = 0;
+            if (mu->type_id != 1020 || mu->order_count == 0u || mu->orders[0].command != 1u ||
+                o0 == NULL || (o0->state_flags & 4u) == 0u)
+                continue;
+            for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
+                const ow_trace_unit *s = frame_unit(&sf.frames[t], (int32_t)u);
+                if (o == NULL || s == NULL || ((o->state_flags ^ s->state_flags) & 4u) != 0u)
+                    break;
+                if ((o->state_flags & 4u) == 0u)
+                    continue;
+                n_cmp++;
+                if (o->pos[0] != s->pos[0] || o->pos[1] != s->pos[1] || o->pos[2] != s->pos[2]) {
+                    stopped = 1;
+                    break;
+                }
+                n_ok++;
+            }
+            patrols++;
+            patrol_ticks += n_ok;
+            if (!stopped && t == tf.frame_count)
+                patrols_whole++;
+            printf("  %s unit %u, laborers on Patrol & Defend: %u ticks alike%s\n", k_traces[n],
+                   (unsigned)u, (unsigned)n_ok,
+                   (!stopped && t == tf.frame_count) ? " (the whole recording)"
+                   : stopped ? "" : " (until materialized differently)");
+        }
         ow_trace_file_free(&sf);
         ow_trace_file_free(&tf);
     }
     ow_game_destroy(game);
     (void)remove(dump);
+    printf("  Patrol & Defend: %d laborer squads from tick 0, %d alike for the whole recording, %u ticks alike\n",
+           patrols, patrols_whole, (unsigned)patrol_ticks);
+    CHECK(patrols >= 5, "the recordings have laborer squads on Patrol & Defend from tick 0");
+    CHECK(patrols_whole >= 2, "two of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 2700u, "they match the original for at least 2,700 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
