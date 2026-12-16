@@ -276,6 +276,16 @@ static int r_other_stuff(ow_hy_rule_ctx *c)
     return 0;
 }
 
+/* 0x41C86C, the walking assassin's first targeting rule (priority 0x78):
+ * once +0x210 is set with +0x214 at -1, the player is the target. */
+static int r_assassin_target(ow_hy_rule_ctx *c)
+{
+    if (!c->l->cue_armed || c->l->cue_target != -1)
+        return 0;
+    r_target_player(c);
+    return 1;
+}
+
 /* 0x47F0F8: is the target within 227 (20 degrees) of the heading */
 static int r_aim_check(ow_hy_rule_ctx *c)
 {
@@ -513,6 +523,55 @@ static int r_hold_run(ow_hy_rule_ctx *c)
         e.ang[1] = a->ang[1];
         e.ang[2] = ang[2];
         e.turn_rate = l->turn_rate;
+        ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
+    }
+    return 1;
+}
+
+/* 0x41A680: the walking assassin's Hold. At the current location (target
+ * type 5) it is the laborer's but for what it pushes: facing a target in
+ * range it stands (state 1, rate 0x12, 0x18 frames) or, one time in 16,
+ * idles (state 9, rate 0x12, 0x17 frames); turning, its rate is drawn,
+ * (rand() % 5 + 15) * 4096 / 360. Holding at a point (0x41A8DD) is not
+ * ported. */
+static int r_assassin_hold_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const ow_hy_world *w = c->w;
+    ow_hy_entry e;
+    int32_t t[3], d[3], dist, diff;
+    int16_t ang[3];
+    int k;
+
+    l->facing_target = 0;
+    l->en17c = 1;
+    if (w->order.target != 5u)
+        return 1;
+    l->f168 = 0;
+    ow_hy_steer_reset(&l->steer);
+    l->en184 = 0;
+    l->en180 = 0;
+    if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range)
+        return 1;
+    if (r_rand(c) & 1u)
+        (void)r_aim_check(c);
+    for (k = 0; k < 3; k++)
+        d[k] = r_wsub(t[k], a->pos[k]);
+    dist = ow_proj_dist_approx(t, a->pos);
+    ow_hy_vec3_to_angles(d, dist, ang);
+    diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+    ow_hy_entry_clear(&e);
+    if (diff <= 0xE3 && diff >= -0xE3) {
+        int idle = (int32_t)(r_rand(c) % 0x400u) < 0x40;
+        e.rate = 0x12;
+        e.duration = idle ? 0x17 : 0x18;
+        ow_hy_behavior_push(&a->brain, idle ? 9 : 1, 0x64, 0x14, &e);
+    } else {
+        e.ang[0] = a->ang[0];
+        e.ang[1] = a->ang[1];
+        e.ang[2] = ang[2];
+        e.turn_rate = (((int32_t)(r_rand(c) % 5u) + 15) << 12) / 0x168;
         ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
     }
     return 1;
@@ -1163,6 +1222,50 @@ void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
 
+void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                         int32_t side, int32_t hp)
+{
+    if (l == NULL)
+        return;
+    memset(l, 0, sizeof *l);
+    l->range = 0x7D00;
+    if (vals != NULL) {
+        l->speed = vals->f1c0;
+        l->turn_rate = vals->f1cc; /* 0x238, over the drawn one */
+        l->turn_speed = vals->f1bc;
+        l->drive_speed = vals->f1c8;
+        l->phase = vals->f1d0;
+        l->growl_timer = vals->f1f4;
+        l->growl_sound = vals->f1f8;
+    }
+    l->side = side;
+    l->hp = hp;
+    l->last_hp = 0x19;
+    l->close_range = 0x5780;
+    l->hunt_kind = 1;
+    l->assassin = 1;
+    l->cue_target = -1;
+    l->clip = -1;
+    ow_hy_steer_init(&l->steer, 0xA0);
+    l->steer.probe = l->steer.probe_base = 0x780; /* 0x418228 */
+    (void)ow_hy_prio_add(&l->targeting, "the assassin's target", r_assassin_target, 0x78);
+    (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 0x6E);
+    (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
+    (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
+    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 0x64);
+    /* its own +0x184, not ported: 0x41B2A4, 0x41B59C, 0x41C58C */
+    (void)ow_hy_order_add(&l->o184, "the assassin's hunt", NULL, NULL, NULL);
+    l->en178 = 1;
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
+    (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
+    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
+    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_assassin_hold_run, r_hold_end);
+    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_flee_run, r_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_attack_run, r_att_end);
+    (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
+    (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
+}
+
 /* hydran_actor_tick from 0x44893D, every fifth frame (the frame counter
  * plus +0x1D0): a target within 0x7D00 that the world does not hide (a ray
  * from the actor to 0xA0 above the target) is seen; seen within 0x280, or
@@ -1215,6 +1318,32 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     if (l->threat_frames > 300) {
         l->threatened = 0;
         l->threat_frames = 300;
+    }
+}
+
+/* The walking assassin's tick after hydran_actor_tick (0x41A2B6): the
+ * music cues and sound_play keep nothing the simulation reads, so what is
+ * left is the growl's timer. On the idle clip (5) with the target in
+ * sight it growls and draws the next wait, (rand() & 0x3F) + 0x50 frames.
+ * Otherwise, alive and closer to the player than half its close range,
+ * or without a target (the distance is then 0), it counts the wait down
+ * and growls when it runs out. */
+static void r_assassin_growl(ow_hy_rule_ctx *c, const ow_hy_world *w)
+{
+    ow_hy_laborer *l = c->l;
+    int32_t d = 0;
+    if (l->hp >= 1 && l->target != 0 && w->player_pos != NULL)
+        d = ow_proj_dist_approx(w->player_pos, c->a->pos);
+    if (l->clip == 5 && l->sight != 0) {
+        l->growl_sound = (l->growl_sound < 2) ? l->growl_sound + 1 : 0;
+        l->growl_timer = (int32_t)(r_rand(c) & 0x3Fu) + 0x50;
+    } else if (d < l->close_range / 2 && l->hp >= 1) {
+        if (l->growl_timer == 0) {
+            l->growl_sound = (l->growl_sound < 2) ? l->growl_sound + 1 : 0;
+            l->growl_timer = (int32_t)(r_rand(c) & 0x3Fu) + 0x50;
+        } else {
+            l->growl_timer--;
+        }
     }
 }
 
@@ -1271,4 +1400,6 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         l->damaged = 0;
     }
     r_look(&c, w);
+    if (l->assassin)
+        r_assassin_growl(&c, w);
 }
