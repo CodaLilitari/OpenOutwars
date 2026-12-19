@@ -5,6 +5,10 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**Latest handoff, 15 December 2026 (evening):** where milestone 3 stands, what
+is on which branch, what still makes the units differ, and what to do next
+are in [Latest handoff](#latest-handoff-15-december-2026-evening) below.
+
 **14 December 2026 review and active worklist:**
 Red reviewed `main` at `7bac922` in [review-2026-12-14.md](review-2026-12-14.md),
 opened issues [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8) and
@@ -80,7 +84,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   releases are signed ([releasing.md](releasing.md)).
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
-  `.spt` (`tools/tests`, 169 tests); `tools/ff_tool.py` also packs `.ff`
+  `.spt` (`tools/tests`, 189 tests); `tools/ff_tool.py` also packs `.ff`
   archives. The Apache-2.0 Rust workspace provides `owformats`, `owformats-py`,
   `owedit-core`, desktop GUI `owedit`, CLI `owedit-agent`, and MCP server
   `owedit-mcp` ([modding-tools.md](modding-tools.md)). Blender 4.2+
@@ -99,24 +103,35 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   - In all eight traces the other units' positions differ from the first tick:
     materialized squads move by their members' class ticks (26 vtables, 21
     tick functions; 394 functions, about 107 KB, not reimplemented;
-    [Unit actors](reverse-engineering.md#unit-actors)), which the standalone
-    does not have. The "unit is threatened" and "unit receives damage" trigger
-    events come from that code too.
+    [Unit actors](reverse-engineering.md#unit-actors)). The standalone now
+    builds the members and materializes them as the original does. The
+    members of standing Hydran squads tick (the ground following), and the
+    laborers and berzerkers run their own rules on the orders ported so far;
+    42 of 44 standing squads match on every tick while both games
+    materialize them alike ([Materializing the members](reverse-engineering.md#materializing-the-members)).
+    The other classes are not ported. The "unit is threatened" and "unit
+    receives damage" trigger events come from the class code too.
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
     ([traces.md](traces.md), section 3). Vespera recorded the eight traces
     again with it on 15 December
-    ([handoff to Vespera](handoff-vespera-2026-12-15.md)).
-  - In the 15 December recordings, `Mik01_route`'s player matches on all
-    1,879 ticks and wins on the original's tick; health differs from tick
-    1621 (enemy fire).
-  - `rag02_idle`: a sideways push at tick 1, probably the squadmates' actors;
-    it moved there from `oasis6_idle` between the two recordings.
-    `Jug01_idle` and `rag02_idle`: health differs from ticks 168 and 41.
-  - `ANUB05_idle`: one timer trigger a tick late. The replay cannot rebuild
-    the original's mission clock from the frame times
-    ([traces.md](traces.md), section 2).
+    ([handoff to Vespera](handoff-vespera-2026-12-15.md)), and once more in
+    round 2 (#33) with the state on either side of the mission load and the
+    mission clock after each tick. The load's draws are ported
+    (`src/standalone/ow_unit_setup.c`): they match the original's code run
+    under emulation for every class and the seven recorded missions, and the
+    load ends on the recorded state in all eight round 2 recordings
+    ([The load's draws](reverse-engineering.md#the-loads-draws)).
+  - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
+    ticks and wins on the original's tick.
+  - `rag02_idle`: sideways pushes at ticks 1 and 5, probably the
+    squadmates' actors; the push was in `oasis6_idle` in the 14 December
+    recordings. Health differs from tick 165 (enemy fire).
+  - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
+    recordings, since a replay cannot rebuild the original's mission clock
+    from the frame times; with round 2's recorded clock it fires on the
+    original's tick ([traces.md](traces.md), section 2).
   - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
     `0xFAF` (`0x423768`) are not ported, and a blast damages units by the
     standalone's own armour rule until the unit classes are ported
@@ -187,9 +202,161 @@ The worklist, its rules and its "done when" checks are in
 | Security hardening of downloads, MCP file access and OWP2 | merged (#19) |
 | Client auto-updater (not on the worklist) | merged (#16); reports new releases; installs once releases are signed |
 
-Next in order: record more traces (item 4), then finish the units and mission
-cores against them (item 5), keeping `tools/replay_traces.py` output in each
-pull request.
+Next in order: the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)
+(set 15 December), milestone by milestone, keeping `tools/replay_traces.py`
+output in each pull request. Milestone 1 (the load's draws) is done: round 2's
+recordings confirm it. Milestone 2 (squads that stand still) is ported as far as
+these recordings need it: fed the original's positions, the selector chooses
+as the original on every recorded tick, and the three standing squads that
+still differ wait on milestones 3 to 5.
+Milestone 3, the laborer's rules, is under way. Every order the laborer
+registers is ported (Patrol & Evade, Patrol & Defend, Search & Destroy,
+Attack, Hold, Fire On, Hunt and Flee), with the look that posts "unit is
+threatened", the hunt rule, the cliff rule, the steering object (`+0x18C`)
+and the squads' own tick (unmaterialized orders, waypoints, order records).
+The steering matches the original on a scripted run under emulation
+(`tools/emulate_steering.py`), and the rules on 211 steps
+(`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
+run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
+`Jug01`'s units match the original until tick 15, and all of its triggers on
+every tick. The [latest handoff](#latest-handoff-15-december-2026-evening)
+has the rest and the order of what comes next. More traces (item 4) follow,
+once the units match these eight.
+
+## Latest handoff, 15 December 2026 (evening)
+
+Written by Red at the end of a session, for whoever picks the work up next.
+
+### Where things are
+
+- Pull request #32 (`red/step2-hydran`) is open and not merged; its last
+  code commit is `360eae7`, and Andrei merges each pull request himself.
+  `main` is at `10b4090`.
+- The branch `red/wip-walking-assassin` (no pull request) holds work in
+  progress on the walking assassin, described below: one code commit,
+  `38aad72`, ahead of #32.
+- The replays are unchanged by today's commits: `Jug01_idle` first differs
+  at tick 15 (unit 4), the other seven recordings at tick 0
+  (`tools/replay_traces.py`).
+
+### Done on #32 today
+
+- Search & Destroy (`0x47E140`, commit `7201914`), Attack (`0x47EAD0`) and
+  Flee (`0x47E8DC`, commit `360eae7`) are ported. With Hunt, the hunt rule,
+  Hold, Fire On and the cliff rule they match the original on 211 steps run
+  under emulation; the goldens are in `tests/phase4/test_hy_rules.c`.
+  Changing the new code's turn edges, speeds, steering mode or steering
+  target makes that test fail.
+- The replay runs the laborers' rules on Patrol & Evade, Patrol & Defend,
+  Search & Destroy, Hold, Fire On and Hunt, but not yet on Attack and Flee.
+  Regression #7 in `tests/phase4/test_ai_campaign_all_missions.c` expects the
+  standalone's own Attack, which walks a nav route, while the original's
+  laborer wanders when it has no target.
+- **Decision needed:** rewrite regression #7 to the original's Attack, then
+  add commands 3 and 12 for type 1020 to `ow_ua_runs_rules`
+  (`src/standalone/ow_unit_actors.c`) and to `rules_ported`
+  (`tests/phase4/test_unit_actors.c`). No recorded laborer squad is
+  materialized on either order, so the replays will not change.
+
+### What still makes the laborers differ
+
+None of the laborer divergences traced so far comes from the laborer's own
+rules. The replay's dump (`--trace-dump`), compared with each recording unit
+by unit, shows three causes:
+
+- **Materialization.** Squads of the classes not ported move or die
+  differently, which changes the nine nearest squads that get materialized.
+  - In `oasis6_idle` the mortar squad (unit 1) dies at tick 201 in the port
+    and lives in the original, so units 6, 8 and 9 are materialized on other
+    ticks.
+  - In `Mik01_route`, units 3, 6, 8, 13, 18, 20 and 23 are materialized or
+    dematerialized on other ticks than in the original.
+- **Draws.** Each replayed tick starts on the recorded generator state, but
+  the draws made before a laborer's in the same tick are not the original's
+  yet. In `oasis6_idle` the original makes about 60 a tick and the port about
+  19, counting the generator's steps between the recorded states (`r=` on
+  each tick line) against the dump's `e=`.
+  - `oasis6`'s unit 2 is 2 units off at tick 315: Patrol & Defend's drawn tag
+    repeats the previous tick's, so the drive is not renewed.
+  - `Mik01`'s Hunt squad (unit 27) differs from tick 483, where its hunt point
+    is drawn.
+- **Combat.** `Mik01`'s unit 27 dies on the world's floor in the original
+  (`actor_tick`, `0x453C1C`, not ported), and `Mik01`'s unit 3 is damaged
+  from tick 72; both belong to milestone 4.
+
+### Work in progress: the walking assassin
+
+`Jug01`'s unit 4 (type 1070, two assassins on Hold at their location, then on
+Search & Destroy from tick 15) is the only unit of `Jug01_idle` that differs:
+the player, the triggers and every other unit match on all 900 ticks. The
+branch `red/wip-walking-assassin`:
+
+- **Adds the class.** Its behaviors (state 9 is its idle, animation 5), its
+  values (range `0x7D00`, close range `0x5780`, turn rate `0x238`, steering
+  `0xA0` wide with a `0x780` probe), its own targeting rule (`0x41C86C`), its
+  Hold at the current location (`0x41A680`) and the growl timer of its tick
+  (`0x41A2A4`).
+- **Runs it in the replay** on Hold, Patrol & Evade, Patrol & Defend,
+  Search & Destroy, Fire On and Flee. Unit 4 then matches until tick 24
+  instead of 15, and once it walks it moves as the original does, 17 ticks
+  late. None of this is checked under emulation yet.
+- **Open question.** On Hold the port turns it toward the player (state 7).
+  On its first tick of Search & Destroy the steering's heading is still 0,
+  because Hold resets the steering every tick, so it turns back toward 0
+  before turning to its nav. The original goes straight to the nav. Run the
+  assassin's Hold and the first tick of Search & Destroy after it under
+  emulation, with the brain's stack as the order switch leaves it.
+- **Not ported:**
+  - its `+0x184` rule (`0x41B2A4`, `0x41B59C`, `0x41C58C`; about 4 KB),
+    which Attack turns on whenever it has a target, and Search & Destroy
+    when the target has it threatened;
+  - states 10 (`0x410EF4`) and 11 (`0x4103A0`);
+  - Hold at a point (`0x41A8DD` on);
+  - the animation clip that its growl reads (`+0x174`, then `+0x14C`).
+    `hydran_brain_tick` (`0x417FA8`) requests the top state's clip through
+    `0x416B54`. The track's update (`0x416BBC`), which applies a requested
+    clip, is reached only through the vtable at `0x5256B0`, and its caller
+    has not been found. Until it is, the replay leaves the clip at -1 and
+    never takes that branch.
+
+### Next, in order
+
+1. Settle the assassin's open question and check its Hold and tick under
+   emulation, then bring the branch into #32 or a new pull request.
+   `Jug01_idle` would then be the first recording with every unit matching,
+   as long as the assassin's `+0x184` rule stays off there.
+2. Decide regression #7, then run Attack and Flee in the replay.
+3. Port the laborer's remaining pieces: Hold within a point's radius
+   (`0x445627`) and the target scan over the actor list (`0x413FE0`).
+4. Port the classes, in order of how much they hold back the first
+   divergence. Each mission's unit 0 is left out of the class counts: it is
+   the player's squad, listed on its own as the squadmates.
+   - The flyers (type 1060): 6 of 13 recorded squads differ from tick 0.
+   - The player's squadmates: unit 0 differs from tick 0 in `oasis6_idle`,
+     `Anub01_combat_jet`, `rag02_idle` and both `ANUB03` recordings.
+   - The mortars (type 1030): 4 of 39 differ from tick 0.
+   - Types 1190 (`ANUB05_idle`'s units 1 and 5) and 1230 (`oasis6`'s unit
+     5).
+5. Port the rest of each tick's draws, in the original's order.
+
+### How to check
+
+- **Engine tests with game data:** in a build directory, run
+  `OW_TEST_GAME_DIR=<GOG install> ctest`. `test_unit_actors` prints the
+  standing and walking counts: on #32, 42 of 44 standing Hydran squads match
+  on every tick, and 9 squads walk on ported orders from tick 0, 5 of them
+  alike throughout.
+- **First divergence of each recording:**
+  `python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG install>`.
+- **Emulation tools** (`tools/emulate_laborer_rules.py`,
+  `tools/emulate_steering.py`, `tools/emulate_unit_load.py`): they need the
+  `unicorn` Python package and the GOG 1.00 `outwars.exe`, and print the
+  goldens that the tests paste in.
+
+### For Andrei
+
+- **Release:** the steps are unchanged. Tag `v0.2.0` on `main`, then mark
+  `v0.1.0` as a pre-release with the warning at the top of its notes.
 
 ## Key Phase 2 baseline receipts
 

@@ -55,7 +55,7 @@ typedef struct ow_units_lod_entry {
     int     active;
     int     alive;
     int     is_player_squad;      /* s[0xA5] != 0 (wingman squad included in top-9) */
-    int     eligible;             /* 0 to exclude non-wingman solo player slot */
+    int     eligible;             /* the original has a squad for it (not a lone player's unit) */
     int     materialized;         /* in/out: s[0x3F] */
     int32_t lod_cd_ticks;         /* in/out: s[0x42] */
 } ow_units_lod_entry;
@@ -81,7 +81,30 @@ int32_t ow_units_core_lod_dist(const int32_t a[3], const int32_t b[3]);
 /* 0x4119C4: 3D Manhattan distance */
 int32_t ow_units_core_manhattan3(const int32_t a[3], const int32_t b[3]);
 
-/* 0x412760: select up to 9 materialized squads with exact 0x5A hysteresis (focus_pts = stride-3 XYZ) */
+/* What 0x412760 calls for a squad's transitions: dematerialize (the
+ * members give their visuals back) and materialize (squad_materialize,
+ * 0x41230C), which returns 0 when a member found no visual: the squad then
+ * stays unmaterialized and keeps its cooldown. The index is the entry's. */
+typedef struct ow_units_lod_ops {
+    int  (*materialize)(void *user, uint32_t entry);
+    void (*dematerialize)(void *user, uint32_t entry);
+    void *user;
+} ow_units_lod_ops;
+
+/* 0x412760: the nine squads nearest the focus points (stride-3 XYZ) are
+ * materialized, with the 0x5A cooldown's hysteresis. The squads are the
+ * eligible entries in order. A squad that is not the player's and is
+ * inactive or dead stays a candidate at a score of at least 0x2000000;
+ * an unselected materialized squad is dematerialized, then a selected
+ * active unmaterialized one materialized, each pass in squad order. */
+void ow_units_core_lod9_select_ops(ow_units_lod_entry *entries,
+                                   uint32_t count,
+                                   const int32_t *focus_pts,
+                                   uint32_t focus_count,
+                                   int32_t dt_ticks,
+                                   const ow_units_lod_ops *ops);
+
+/* ow_units_core_lod9_select_ops without transition calls */
 void ow_units_core_lod9_select(ow_units_lod_entry *entries,
                                uint32_t count,
                                const int32_t *focus_pts,

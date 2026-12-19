@@ -406,14 +406,20 @@ static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth)
         sim->trigger_depth = saved_depth;
     }
 
-    /* Activate unit orders waiting on this trigger (matching 0x41427C) */
+    /* orders_on_trigger (0x41427C): a unit with two orders or more takes
+     * the last order waiting on this trigger; its step starts again only
+     * when the order changes */
     for (ui = 0u; ui < sim->unit_count; ui++) {
         const ow_mis_unit *mu = &sim->mission.units[ui];
         uint32_t oi;
-        for (oi = 0u; oi < mu->order_count; oi++) {
+        if (mu->order_count < 2u) continue;
+        for (oi = mu->order_count; oi-- > 0u;) {
             if (mu->orders[oi].trigger_index == (int32_t)trig_idx) {
-                sim->units[ui].active_order = (int32_t)oi;
-                sim->units[ui].route_step   = 0;
+                if (sim->units[ui].active_order != (int32_t)oi) {
+                    sim->units[ui].active_order = (int32_t)oi;
+                    sim->units[ui].route_step   = 0;
+                }
+                break;
             }
         }
     }
@@ -540,6 +546,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->audio_event_count      = 0u;
     sim->fx_event_count         = 0u;
     ow_mission_timer_reset(&sim->mission_timer);
+    sim->has_clock_target       = 0;
+    sim->clock_target_us        = 0;
     sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
                                              sim->mission.game_type >= 0 &&
                                              sim->mission.game_type <= 5)
@@ -606,12 +614,17 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     for (i = 0u; i < sim->unit_count; i++) {
         const ow_mis_unit *mu = &sim->mission.units[i];
         ow_sim_unit *u = &sim->units[i];
-        uint32_t oi;
         memset(u, 0, sizeof(*u));
         copy_cstr(u->name, sizeof(u->name), mu->name);
         u->type_id      = mu->type_id;
         u->side         = mu->side;
-        u->squad_size   = (mu->squad_size > 0u) ? mu->squad_size : 1u;
+        /* unit_create clamps the size byte, as a signed byte, to 1..5 */
+        {
+            int32_t size = (int32_t)(int8_t)mu->squad_size;
+            if (size >= 5) size = 5;
+            if (size < 1) size = 1;
+            u->squad_size = (uint8_t)size;
+        }
         u->flags        = mu->flags;
         u->active       = ((mu->flags & 0x01u) != 0u) ? 1 : 0;
         u->alive        = 1;
@@ -624,17 +637,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         u->pos[1]       = mu->world_pos[1];
         u->pos[2]       = mu->world_pos[2];
         u->yaw_deg      = norm_deg((float)mu->angles[0]);
-        u->active_order = -1;
+        /* unit_create (0x4133E2) starts every squad on its first order,
+         * whatever that order's trigger */
+        u->active_order = (mu->order_count > 0u) ? 0 : -1;
         u->last_nav_hit = -1;
         u->formation    = mu->formation;
         u->target_unit  = -1;
         u->target_player = -1;
-        for (oi = 0u; oi < mu->order_count; oi++) {
-            if (mu->orders[oi].trigger_index < 0) {
-                u->active_order = (int32_t)oi;
-                break;
-            }
-        }
         if (u->is_player && !player_found) {
             int16_t spawn_ang[3];
             player_found = 1;
@@ -926,30 +935,13 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
         is_pl = (uidx == sim->player.unit_index) ? 1 : 0;
         if (only_player ? !is_pl : is_pl) continue;
 
-        if (tr->params[1] == 4 && is_pl) {
-            continue; /* the player's nav arrivals: sim_player_area_tick (0x485EB8) */
-        }
         if (tr->params[1] == 4) {
-            int32_t nidx = tr->params[2];
-            if (nidx >= 0 && (uint32_t)nidx < sim->mission.nav_count) {
-                const ow_sim_unit *u = &sim->units[uidx];
-                const ow_mis_nav_point *np = &sim->mission.nav_points[nidx];
-                const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
-                int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
-                if (chk_alive) {
-                    int32_t acc = sim_scale_i32_x32_clamp(np->acceptance_radius > 0 ? np->acceptance_radius : 10);
-                    if (acc < 320) acc = 320;
-                    /* Exact 0x411808 / 0x4C68B8 3D octahedral nav acceptance when terrain exists;
-                     * 2D fallback when synthetic test loads a mission without any DPC ground. */
-                    if (sim->has_dpc
-                        ? ow_units_core_waypoint_arrived(chk_pos, np->world_pos, acc)
-                        : (sim_dist_2d(chk_pos, np->world_pos) <= acc)) {
-                        sim->units[uidx].last_nav_hit = nidx;
-                        sim_fire_trigger(sim, i, 0);
-                    }
-                }
-            }
-        } else if (tr->params[1] == 5 && sim->has_dpc) {
+            /* the player's nav arrivals: sim_player_area_tick (0x485EB8);
+             * the squads' post "reaches nav point" from their waypoint tick
+             * (squad_waypoint_tick 0x411808, in ow_ai.c) */
+            continue;
+        }
+        if (tr->params[1] == 5 && sim->has_dpc) {
             const ow_sim_unit *u = &sim->units[uidx];
             const int32_t *chk_pos = is_pl ? sim->player.pos : u->pos;
             int chk_alive = is_pl ? (sim->player.hp > 0) : (u->active && u->alive);
@@ -982,15 +974,16 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
 }
 
 /* 0x4843FC: World clock, countdown, player spatial, and random triggers */
-static void sim_eval_world_triggers(ow_sim *sim, uint64_t advance_us)
+static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
+                                    int clamp_load_spike)
 {
     int32_t t_mins = 0, t_secs = 0;
     int sec_tick;
     uint32_t i;
 
     /* 1-second mission timer (exact retail 0x4843FC: first pulse at 1.0s, never tick 0) */
-    sec_tick = ow_mission_timer_advance(&sim->mission_timer, advance_us,
-                                        sim->clock_exact, &t_mins, &t_secs);
+    sec_tick = ow_mission_timer_advance(&sim->mission_timer, clock_us,
+                                        clamp_load_spike, &t_mins, &t_secs);
     if (sec_tick) {
         sim_broadcast_event(sim, 5u, t_mins, t_secs, 0, 0, 0);
     }
@@ -1026,6 +1019,18 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     float dt_s;
     uint32_t acts;
     uint32_t i;
+    /* The mission clock (0x4843FC) samples its own timer, not the frame
+     * clock, so a recorded total takes precedence over the frame step. */
+    uint64_t clock_us = advance_us;
+    int clamp_load_spike = sim->clock_exact;
+
+    if (sim->has_clock_target) {
+        int64_t have = (int64_t)sim->mission_timer.accum_us;
+        clock_us = (sim->clock_target_us > have)
+                       ? (uint64_t)(sim->clock_target_us - have) : 0u;
+        clamp_load_spike = 0;
+        sim->has_clock_target = 0;
+    }
 
     sim->last_dt_ms = dt_ms;
     dt_s = (float)dt_ms * 0.001f;
@@ -1034,7 +1039,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim->tick++;
     sim->sim_time_us += advance_us;
     if (sim->countdown_active) {
-        sim->countdown_remaining_us -= (int64_t)advance_us;
+        sim->countdown_remaining_us -= (int64_t)clock_us;
         if (sim->countdown_remaining_us < 0) {
             sim->countdown_remaining_us = 0;
         }
@@ -1170,7 +1175,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
 
     /* Phase D: World & Trigger tick (0x4843FC) BEFORE Units/AI (0x411E78) */
-    sim_eval_world_triggers(sim, advance_us);
+    sim_eval_world_triggers(sim, clock_us, clamp_load_spike);
 
     /* Phase E: Step AI units (0x411E78 via ow_ai_step, with legacy fallback) */
     ai_handled = ow_ai_step(sim, dt_ms);

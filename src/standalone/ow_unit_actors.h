@@ -1,0 +1,139 @@
+/* ow_unit_actors.h - the squads' member actors
+ *
+ * In the original every squad's members are live actors from the mission's
+ * load (unit_create, 0x412CC0). They tick only while the squad is
+ * materialized: squad_materialize (0x41230C) gives each member a visual
+ * from a pool of 48 and places it at the squad's position plus its
+ * formation offset, and units_update_tick (0x411E78) then runs each
+ * member's tick (vtable +0x28) and copies the first live member's position
+ * and angles to the squad (docs/reverse-engineering.md#unit-actors).
+ *
+ * This module keeps those actors for the standalone: the members made at
+ * load with the values their setups drew (ow_unit_setup.c), the visual
+ * pool with the original's owner bytes, materializing and dematerializing
+ * in the passes of the level-of-detail selector (ow_units_core.c;
+ * docs/reverse-engineering.md#materializing-the-members), and the members'
+ * tick. Of the tick, only the Hydran ground classes' ground following
+ * (hydran_move, ow_hydran.c) runs so far: their brains, behaviors and AI
+ * rules come next.
+ */
+#ifndef OW_UNIT_ACTORS_H
+#define OW_UNIT_ACTORS_H
+
+#include <stdint.h>
+
+#include "ow_formats.h"
+#include "ow_hydran.h"
+#include "ow_hy_rules.h"
+#include "ow_unit_setup.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OW_UA_MAX_MEMBERS 5
+#define OW_UA_VISUALS     48   /* 0x533A14 / owners 0x533AD4 */
+#define OW_UA_SPACING     0x100 /* squad_materialize's formation spacing */
+
+/* The 14 classes that move with hydran_move (0x4481A8): their height
+ * (+0x154) and speed (+0x1D8) as their setups leave them. Returns 0 for
+ * the other classes. */
+int ow_ua_hydran_class(int32_t type, int32_t *height, int32_t *speed);
+
+typedef struct ow_ua_member {
+    int32_t            exists;  /* the factory made it */
+    int32_t            visual;  /* pool slot while attached (+0x04), -1 when not */
+    int32_t            alive;
+    ow_hy_actor        hy;      /* pos, angles, ground state (all classes keep pos and ang
+                                   here); hy.model.ang is the visual's, kept in the pool */
+    ow_unit_setup_vals vals;    /* the setup's drawn values */
+    int32_t            laborer; /* type 1020, 1150 or 1160: lab holds its rules */
+    ow_hy_laborer      lab;
+} ow_ua_member;
+
+typedef struct ow_ua_squad {
+    int32_t       mis_index;    /* -1 for a slot with no squad */
+    int32_t       type;
+    int32_t       hydran;       /* moves with hydran_move */
+    int32_t       materialized;
+    uint16_t      word_e0;      /* the load's draw: the target scan timer's start */
+    uint8_t       formation;
+    int16_t       ang[3];       /* the squad's angles (+0x60): the .MIS's, then its first member's */
+    int32_t       members;
+    int32_t       first_actor;  /* member 0's index in the actor list (+0x3C) */
+    int32_t       side;         /* the members' +0x18 (the squad's +0x44) */
+    uint8_t       target_kind;  /* +0xDA: 0 none, 1 a unit, 2 the player */
+    int16_t       target_index; /* +0xDC */
+    ow_ua_member  m[OW_UA_MAX_MEMBERS];
+} ow_ua_squad;
+
+typedef struct ow_unit_actors {
+    uint32_t     squad_count;                   /* in creation order */
+    ow_ua_squad  squads[OW_UNIT_LOAD_MAX_SQUADS];
+    int32_t      by_mis[OW_MIS_MAX_UNITS];      /* .MIS index -> squad, -1 if none */
+    /* The owner bytes (0x533AD4): the low byte of the member's actor
+     * index; a slot is free while its byte is negative as a signed byte
+     * (0xFF when given back). So the visual of a member whose index is 128
+     * or more stays free to the next member, and is never given back. */
+    uint8_t      vis_owner[OW_UA_VISUALS];
+    int16_t      vis_ang[OW_UA_VISUALS][3];     /* a visual's angles outlive its owner */
+    uint32_t     load_draws;
+    int32_t      global_74852c;
+} ow_unit_actors;
+
+/* Makes every squad's members from the mission, with the load's draws
+ * from *seed (ow_unit_load_draws), at their spawn positions
+ * (unit_spawn_pos, 0x413E50). Returns the number of draws. */
+uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
+                     int32_t player_squad_size, uint32_t *seed);
+
+/* squad_materialize (0x41230C) for squad s: each member, live or not,
+ * takes the first free visual (keeping that visual's angles), and each
+ * live one is placed at pos plus its formation offset (rank among the
+ * live, spacing 0x100, by the squad's angles) with the squad's angles.
+ * Returns 0 when a member found no visual: the members before it keep
+ * theirs and the squad stays unmaterialized, as in the original. */
+int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
+                      const int16_t ang[3]);
+
+/* Places the live members as ow_ua_materialize does, without visuals. */
+void ow_ua_place(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
+                 const int16_t ang[3]);
+
+/* The members give their visuals back (unit_release_link, 0x453490, and
+ * every owner byte that matches the member's index as a signed byte). */
+void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s);
+
+/* The members' tick for a materialized squad, as far as it is ported. With
+ * a world (w) and a laborer squad whose order is Patrol & Evade, Patrol &
+ * Defend or Hold, each attached live member runs the laborer's tick
+ * (ow_hy_rules.c, drawing from *seed); otherwise each attached live member
+ * of a hydran_move class only follows the ground. Then the first live
+ * member's position and angles come back in pos and ang (units_update_tick);
+ * returns 0 when the squad has none. */
+int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
+               void *ground_user, int32_t scale, ow_hy_world *w,
+               uint32_t *seed, int32_t pos[3], int16_t ang[3]);
+
+/* Whether ow_ua_tick runs the laborer's rules for squad s under order cmd. */
+int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd);
+
+/* A member's position by its index in the actor table (attached members
+ * only); returns 0 when there is none. Fits ow_hy_world.actor_pos. */
+int ow_ua_actor_pos(void *ua, int32_t index, int32_t out[3]);
+
+/* formation_offset_world (0x4335E4): formation_offset_local (0x4334B0)
+ * for rank at spacing, turned by the squad's matrix. */
+void ow_ua_formation_world(uint8_t formation, int32_t rank, int32_t spacing,
+                           const int32_t mat[9], int32_t out[3]);
+
+/* .MIS angles in degrees (heading, pitch, roll) to the actor's words
+ * (+0x30 pitch, +0x32 roll, +0x34 heading), as mission_load_entities and
+ * unit_create store them. */
+void ow_ua_mis_angles(const int32_t deg[3], int16_t out[3]);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OW_UNIT_ACTORS_H */

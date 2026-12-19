@@ -442,6 +442,11 @@ typedef struct ow_sim {
     ow_body_clock          clock;
     int                    clock_exact;
     ow_mission_timer_state mission_timer;
+    /* A recorded mission clock (a trace's " c=" token): when set, the next
+     * step advances the 0x4843FC total, and the countdown with it, by
+     * whatever brings the total to clock_target_us. One step uses it. */
+    int                    has_clock_target;
+    int64_t                clock_target_us;
 
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */

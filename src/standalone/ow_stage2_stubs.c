@@ -312,6 +312,24 @@ void ow_ai_reset(ow_sim *sim)
     (void)sim;
 }
 
+void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
+{
+    (void)sim;
+    (void)rng_at_load;
+}
+
+int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
+                        int32_t radius, int *handled)
+{
+    (void)sim;
+    (void)ui;
+    (void)nav;
+    (void)radius;
+    if (handled != NULL)
+        *handled = 0;
+    return 0;
+}
+
 int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
 {
     (void)sim;

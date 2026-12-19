@@ -233,6 +233,20 @@ static void col_sin_cos(int32_t angle, int32_t *sin_out, int32_t *cos_out)
     }
 }
 
+int32_t ow_col_sin_4c51c4(int32_t angle)
+{
+    int32_t s = 0, c = 0;
+    col_sin_cos(angle, &s, &c);
+    return s;
+}
+
+int32_t ow_col_cos_4c5230(int32_t angle)
+{
+    int32_t s = 0, c = 0;
+    col_sin_cos(angle, &s, &c);
+    return c;
+}
+
 static int32_t col_atan2_fixed(int32_t y, int32_t x)
 {
     uint32_t ay = abs32_u(y);

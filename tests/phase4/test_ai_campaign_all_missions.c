@@ -751,8 +751,14 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT(sim->units[u_exit].active, 0);    /* O7 exited db */
         OW_ASSERT(sim->units[u_hide].pos[0] > 600);        /* O8 moved toward cover */
         OW_ASSERT(sim->units[u_escort].pos[0] > -800);     /* O9 wingman closed to player formation */
-        OW_ASSERT(sim->units[u_hunt].pos[0] < 5000);       /* O11 hunter closed toward player */
-        OW_ASSERT(sim->units[u_flee].pos[0] > 900);        /* O12 fled away from player at x=0 */
+        /* O11 and O12 are among the squads the selector leaves
+         * unmaterialized, and an unmaterialized squad on Hunt or Flee stands:
+         * squad_unmaterialized_order_tick (0x411B7C) acts on commands 0 to 7
+         * only */
+        OW_ASSERT_EQ_INT(sim->units[u_hunt].lod_materialized, 0);
+        OW_ASSERT_EQ_INT(sim->units[u_hunt].pos[0], 5000);
+        OW_ASSERT_EQ_INT(sim->units[u_flee].lod_materialized, 0);
+        OW_ASSERT_EQ_INT(sim->units[u_flee].pos[0], 900);
         (void)u_sd; (void)u_atk; (void)u_def; (void)u_fireon;
     }
 

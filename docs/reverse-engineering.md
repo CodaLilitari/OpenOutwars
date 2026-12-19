@@ -157,7 +157,7 @@ In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch 
 
 ## Unit actors
 
-A squad in the mission (`0xE8`-byte records at `0x530014`) is simulated by `0x411E78` as one point until it materializes; then each member is a live actor in the table at `0x71B878` (count `0x71BC60`, at most 250), and the squad's position is its first live member's (`ow_units_update_tick` in `src/hook/mission.c`, which also recounts the live members into byte `+0x3B`). `unit_actor_create` (`0x452CAC`) makes the actors: EAX unit type, EDX the side (passed to `0x482550`), EBX the squad index (`+0x14C`), ECX a position (`+0x24`), and a stack pointer to three angles (`+0x30`). A compare tree on the type picks the class block, which allocates the object, runs a constructor and stores the vtable at `+0x3C`; the common tail sets the type (`+0x14A`), calls vtable `+0x10`, and fills hit points and armour with `unit_stats_init_by_type` (`0x452244`).
+A squad in the mission (`0xE8`-byte records at `0x530014`) gets its members when it is created. `mission_load_entities` (`0x483258`) calls `unit_create` (`0x412CC0`, ported to C as `ow_unit_create` in `src/hook/mission.c`) for each squad. That draws `rand() & 0x1F` into the squad's `+0xE0`. Then for each member it calls the factory below, the actor's slot `+0x14` with the squad and member index, and the weapon setup. So every member is a live actor in the table at `0x71B878` (count `0x71BC60`, at most 250) from the mission's load, and the members' setup draws come before the first tick, as do the weapon setup's (`uc_weapons` draws by type): a trace's state at tick 0 is the state after them. The generator can be stepped back (`seed = (seed - 0x3039) * 0xEEB9EB65`, the multiplier's inverse mod 2^32). So a port that makes the load's draws in the original's order can recover them from the tick-0 state. While a squad is not materialized, `0x411E78` moves it as one point. Once it is, the squad's position is its first live member's (`ow_units_update_tick` in `src/hook/mission.c`, which also recounts the live members into byte `+0x3B`), and `squad_materialize` (`0x41230C`) attaches the visuals. `unit_actor_create` (`0x452CAC`) makes the actors: EAX unit type, EDX the side (passed to `0x482550`), EBX the squad index (`+0x14C`), ECX a position (`+0x24`), and a stack pointer to three angles (`+0x30`). A compare tree on the type picks the class block, which allocates the object, runs a constructor and stores the vtable at `+0x3C`; the common tail sets the type (`+0x14A`), calls vtable `+0x10`, and fills hit points and armour with `unit_stats_init_by_type` (`0x452244`).
 
 `python3 tools/unit_class_map.py <outwars.exe> --markdown` prints the classes; the Label column is added here from the standalone's type table (`src/standalone/ow_units_core.c`):
 
@@ -211,9 +211,305 @@ Three base classes carry the rest. `0x4534D8` is the actor itself (vtable `0x526
 | `+0x28` | `0x453C1C` | the tick. The base tick sets the visual's water flag (`+0x168` = `0x14` when `world_point_query` reports `0x1644`); below the world's floor (world `+0x3BA0` × 32) the actor dies through `+0x30` when the world byte `+0x3BA9` is 2 and its class code (`+0x148`) is neither `0xC` nor 5, and is otherwise put back on the floor; a live actor then counts the timer at `+0x1C` down and runs `+0x18`, `+0x20`, `+0x24` |
 | `+0x30` | `0x453EA0` | die: hit points to 0, one member off the squad's count (byte `+0x3B`, not for type 5012), vtable `+0x1C`, and for the squad's last member trigger event kind 1 (the squad's id byte `+0x20`, b 3) |
 
-The Hydran ground classes tick through `0x448740`: it updates the sub-objects at `+0x178`–`+0x18C`, runs the base tick, and every fifth frame casts a world ray at the target (`+0x158`, within `0x7D00`) to set `+0x120` (in sight). It posts trigger event kind 1 with b 1 ("unit is threatened") when byte `+0x1A4` is set, when the target is within `0x280`, or when it is within `+0x164` and no more than `0x200` from the actor's heading. Their move slot is `0x4481A8` (the laborer's `0x444FBC` jumps there): 1,415 bytes that follow the ground with `ballistic_ground_test` (`0x437F04`) and call nothing but mapped helpers. That makes it the first piece to port.
+The Hydran ground classes tick through `0x448740`: it updates the sub-objects at `+0x178`–`+0x18C`, runs the base tick, and every fifth frame casts a world ray at the target (`+0x158`, within `0x7D00`) to set `+0x120` (in sight). It posts trigger event kind 1 with b 1 ("unit is threatened") when byte `+0x1A4` is set, when the target is within `0x280`, or when it is within `+0x164` and no more than `0x200` from the actor's heading. Their move slot is `hydran_move` (`0x4481A8`; the laborer's `0x444FBC` jumps there). Its 1,415 bytes keep the actor on the ground and tilted to it, but do not move it across the ground: that is the body's job, driven by the brain ([below](#hydran-brain-and-body)).
 
 The tool also counts what the slots reach: from the 172 slot functions of the 28 vtables (the 26 the classes use and the Hydran and flyer bases), 590 functions are reachable through direct calls, and 394 of them (107,095 instruction bytes) are not marked reimplemented in the symbol map. Some of that is shared code (sound, particles, drawing helpers), and calls through sub-object vtables are not counted.
+
+### The load's draws
+
+These are the only `rand()` draws `mission_load_entities` makes. Through direct calls it reaches `rand()` only in `unit_create`. The only indirect calls it reaches are these: the factory's calls to the setup slot `+0x10` (at `0x452D66`) and, for types above `0x1C2`, to `+0x34` (at `0x452D93`); `unit_create`'s call to `+0x14` (at `0x4135CD`); `body_ctor`'s call through the body's vtable; and the allocator's handlers. The bind slots (`+0x14`, `+0x34`) make no draws. So the load's draws are, in `.MIS` order:
+
+1. For each squad `unit_create` makes, the squad word `+0xE0` (the draw at `0x413401`), before anything else. A type of 0 or less gets the word and no members. The 65th squad is refused before its draw.
+2. For each member, the class's setup (`+0x10`). Each setup is straight-line code, so its number of draws is fixed per class. The values land in the actor's `+0x1BC`–`+0x204` (rows in `symbols/outwars_gog_1.00.csv`).
+3. For each member of a non-player squad of type 200 to 450, the weapon choices: 2 draws for types 200 and 250, and 3 or 4 for 300 to 450 (the first pick is a cascade of two).
+
+| Setup draws | Types |
+| ---: | --- |
+| 0 | the marines (100 to 450, `0x49E3D4`), 1100 and 1240 (`0x453584`), 1270 (`0x446920`), 5040 to 5060 (`0x4A4A24`) |
+| 1 | 1170 queen (`0x475960`; the value goes to the global `0x74852C`) |
+| 6 | 1000 master, 1250 shredder |
+| 7 | 1030 defender mortar, 1090 defender missile, 1140 rail car, 1190 spawn, 1200 Hydran dropship, 1300 Hydran strikecraft, 5012 dropship, 5028 strikecraft |
+| 8 | 1040 flying berzerker, 1070 walking assassin, 1080 baby assassin, 1210 micro assassin, 1230 hopper, 1260 royal guard |
+| 9 | 1020 laborer, 1060 flying assassin, 1150 and 1160 berzerkers |
+| 11 | 1110 defender small |
+
+The Hydran ground setups start with `hydran_setup`'s 2 draws, and the flyers with `flyer_setup`'s (`0x432C3C`) 4. The player's squad (the `.MIS` unit flagged `0x20`) is created only when the dword at `0xA0462C` is above 0, and its low byte is the squad's size. Its members are marines, so it costs only its squad word. In the recordings, the player's squad (unit 0) exists at tick 0 in exactly the traces of the four missions that list a squadmate (`Anub01`, both `ANUB03` traces, `oasis6` and `rag02`).
+
+`tools/emulate_unit_load.py` runs this code of the original under emulation (Unicorn), with `rand()` replaced by the same generator on a seed it holds. Each class's setup, run as the factory calls it, makes the draws above. `mission_load_entities`, run on the `.MIS` with `0xA0462C` set to the number of squadmates, makes these draws:
+
+| Mission | Draws | Squads | Actors |
+| --- | ---: | ---: | ---: |
+| `Mik01` | 641 | 27 | 77 |
+| `Jug01` | 267 | 14 | 29 |
+| `oasis6` | 326 | 20 | 39 |
+| `rag02` | 470 | 40 | 57 |
+| `ANUB05` | 142 | 9 | 17 |
+| `Anub01` | 255 | 20 | 29 |
+| `ANUB03` | 146 | 15 | 23 |
+
+The port, `src/standalone/ow_unit_setup.c` (`ow_unit_load_draws`), makes the same draws in the same order. Under emulation, every class's drawn values match the port's on 40 seeds, and so do the weapon picks on 40 seeds per type. `tests/phase4/test_unit_setup.c` checks the port against tables printed by the tool (`c-golden`) and, with game data, the seven missions' counts. A trace that carries `rng_at_load` and `rng_after_load` checks the same thing against the live game: started from the first state, the load must end on the second. `tools/replay_traces.py` reports this for each trace (`load: N draws, rng match`), and `tests/phase4/test_unit_setup.c` checks it with game data. In all eight round 2 recordings the load ends on the recorded state.
+
+### Materializing the members
+
+The units update (`0x411E78`) starts with `units_lod_materialize` (`0x412760`). Its one focus point is the player actor's position (`0x472714`, `+0x24`) after the player's tick. It works in five steps:
+
+1. Each squad's cooldown (i16 `+0x42`) counts down by the tick's dt, to no less than 0.
+2. The squad's score is `|dx| + |dy| + (|dz| >> 2)` from its position (`+0x48`) to the nearest focus point, in 32-bit arithmetic. While the cooldown runs, a materialized squad's score is shifted right by 2 and an unmaterialized squad's left by 2.
+3. A squad that is not the player's (byte `+0xA5`) and is inactive (`+0x40`) or has no one alive (signed byte `+0x3B` below 1) scores at least `0x2000000`. It stays a candidate.
+4. The first nine squads are chosen. Each later squad that scores below the worst of the nine replaces it; the worst is the first of the highest.
+5. Each materialized squad that is not chosen is dematerialized. Then each chosen, active, unmaterialized squad is materialized. Each pass goes in squad order, and both set the cooldown to `0x5A`.
+
+So a dead squad keeps its place while fewer than nine others are candidates, and a chosen squad that has gone inactive stays materialized.
+
+`squad_materialize` (`0x41230C`) gives every member, live or dead, the first free visual of the 48 at `0x533A14`:
+
+- **Owner bytes.** A slot's owner byte (`0x533AD4`) holds the low byte of the member's actor index. The slot counts as free while that byte is negative as a signed byte (`0x412366`); the pool's setup (`0x411764`) writes `0xFF`.
+- **Actor index.** It is the member's place in the table at `0x71B878`. The factory returns the count from before it adds the actor (`0x452D76`), and `unit_create` keeps member 0's index at `+0x3C` (`0x4135AF`). Only `unit_create` calls the factory, and the load empties the table before `mission_load_entities` runs (`0x4521B4`, called at `0x48C32D`).
+- **From index 128 on**, a member's slot still reads free, so the next member takes the same visual. Dematerializing compares each byte sign-extended with the member's index (`0x412B0E`), so it never frees that slot. The recorded missions have at most 77 actors.
+- **No free slot:** `squad_materialize` returns before it sets `+0x3F` and the cooldown, and the members before keep their visuals.
+- **Placement.** Each live member is placed at the squad's position plus its formation offset (`formation_offset_world`, spacing `0x100`, by rank among the live members), with the squad's angles.
+- **Angles.** Neither the attach (`0x453464`, `0x4824B0`) nor `squad_materialize` writes a visual's angles, so a visual keeps the angles its last owner left on it. `hydran_move` reads them for its first probe.
+
+Dematerializing calls `unit_release_link` (`0x453490`) for each member, then sets to `0xFF` every owner byte that matches the member's index.
+
+`src/standalone/ow_unit_actors.c` builds the members at load, at their spawn positions (`unit_spawn_pos`, `0x413E50`) and with the values their setups drew. It keeps the pool, and the selector's passes (`ow_units_core_lod9_select_ops`, `src/standalone/ow_units_core.c`) materialize and dematerialize the members. `tests/phase4/test_unit_actors.c` checks the selector against the recordings (with game data). It feeds the selector the original's own recorded positions: the squads where the last tick left them, and the player where this tick leaves it. A squad that shows dead and no longer materialized counts as killed before the selection. Fed that, the selector chooses as the original did on every unit-tick of the eight round 2 recordings (149,248) and of the first 15 December ones (149,383).
+
+In the replay, the members of a standing Hydran squad (first order Hold, Freeze or Fire On, or none) run `hydran_move`, and the squad takes its first live member's position. The original materializes 44 such squads in the recordings. While both games materialize a squad alike, 42 of them match on every tick (28,045 of 28,059 squad-ticks in the round 2 recordings). Five recordings are materialized alike throughout. The other three diverge where squads of classes not ported yet move differently, and in rag02 where the player is pushed at tick 1: the selector's inputs change. That is why Mik01's unit 23 and rag02's unit 4 materialize on other ticks. Mik01's unit 7 takes the visual of the marine squad 2, which dies at tick 124. The port's marine visual still has heading 0, so the member's first probe finds no ground in reach and it falls for seven ticks, where the original lands it at once.
+
+### Hydran brain and body
+
+The Hydran ground classes walk through two parts that the slot table does not show: a brain that runs behaviors, and a body that moves the actor.
+
+**Body** (`actor + 0xCC`, built by `body_ctor` `0x451E60` from `actor_ctor`, vtable `0x525B64`). `hydran_bind_body` (`0x447E9C`, slot `+0x34`) points it at the actor's position (`+0x24`) and angles (`+0x30`). Each tick `body_tick` (`0x451F30`) adds its angular velocity (three i16 at `+0x3C`) to the angles, rotates its local velocity (three i32 at `+0`) by the new angles and adds the result to the position. Behaviors move the actor by setting those two velocities.
+
+**Brain** (`actor + 0x188`, 0x334 bytes, `hydran_brain_ctor` `0x417F04`). A stack of at most five behaviors kept in priority order: state ids at `+8`, priorities at `+0x1C`, tags at `+0x30`, 0x28-byte entries at `+0x44` and the count at `+4`. `behavior_push` (`0x4179EC`) inserts a behavior after every entry of equal or higher priority. It does nothing if the same state, priority and tag are already there. With five entries it overwrites the one at the insertion place, or drops the new behavior when it ranks below all five. `behavior_stack_reset` (`0x417978`) empties the stack and the handler table, and `behavior_clear_below_120` (`0x41792C`) drops the behaviors below priority 120. A class registers a handler and an animation for each state with `table10c_2d0_set_417f98` (`0x417F98`, tables at `+0x10C` and `+0x2D0`).
+
+**A Hydran's tick** (`hydran_actor_tick`, `0x448740`):
+
+1. It updates the sub-objects at `+0x178`, `+0x17C`, `+0x184` and `+0x180` (method `+4` of the vtable at their `+0xC`), then `+0x18C` (method `+0xC` of the vtable at its `+0x94`).
+2. Unless byte `+0x14` is set, it runs `hydran_brain_tick` (`0x417FA8`). That passes the top state's animation to the sequencer at `+0x174` and runs `behavior_stack_tick` (`0x417DB0`), which calls the top handler with the body and the top entry, pops the entry when the handler returns 1, and then runs `body_tick`, with or without behaviors.
+3. It runs `actor_tick` (`0x453C1C`), which calls think (`+0x18`, empty for Hydrans), move (`+0x20`, `hydran_move`) and act (`+0x24`), then does the fifth-frame target ray and the "threatened" event described above.
+
+**`hydran_move` in detail.** With byte `+0x14` set it only copies the actor's position and angles to the model. Otherwise it queries `ballistic_ground_test` (`0x437F04`) 5 tiles up and 20 down (150 when `+0x11C` is set). The query is at the actor's position, or `(+0x1D8) × 32` ahead of it when the value it stored at `+0x130` on the last tick (the negated z of the ground normal, `+0x1000` on a level floor) is `-0x800` or less.
+
+- **Falling:** the actor is at least `(+0x154) × 32 + 0x2580` above the ground (`+0x154` a signed byte). It sets bytes `+0x134` and `+0x1B8` and counts frames at `+0x1EC`; `+0x1F0` turns on from 45.
+- **Too steep:** the normal's z is above the limit, a level floor being `-0x1000`. The limit is `-0x400` when the ray hit a heightfield (the query's `+0x10`, set when `hit & 5` is 5) and `-0x60E` otherwise. It sets the same two bytes, the frame count goes to 0, and the normal is replaced by a level one.
+- **On the ground:** both bytes and the frame count go back to 0.
+
+The height then moves only when `+0x11C` is 0. The target is the ground plus `(+0x154) × 32`. Below the target, the actor rises halfway to it each tick. While falling, it drops by the square of the frame count over 8, at most `0x100` a tick. Otherwise, above the target, it snaps down to it. Unless `+0x11C` is 1, pitch and roll (`+0x30`, `+0x32`) approach the slope of the ground (`angle_approach_i16`, rate 6), taken from the ground normal's cross products with the model's forward and right axes.
+
+**Setup.** `hydran_setup` (`0x447C24`, slot `+0x10`) sets the defaults, makes two `rand()` draws and creates the sub-objects. The draws are `+0x1D0 = r % 5`, the phase of the fifth-frame ray, and `+0x1CC = ((r % 10 + 20) << 12) / 360`, 20 to 29 degrees. A class's own setup calls it first. `laborer_setup` (`0x444A50`) then makes seven more draws, the last of which it never uses (`+0x1F4 = r & 7` is the sixth). So each laborer takes nine numbers from the generator when it is created, and the order in which actors are created decides every later draw.
+
+**Laborer behaviors**, as `laborer_setup` registers them. A behavior's entry (0x28 bytes) holds a target local velocity (three i32 at `+0`), a turn rate (`+0xC`), an easing rate (`+0x10`), target angles (three i16 at `+0x14`, of which the handlers use the yaw at `+0x18`), a frame count (`+0x1C`) and a duration (`+0x20`). Easing is `approach_i32` (`0x4C650C`); the body keeps its current easing rate at `+0x28`.
+
+| State | Handler | Animation | Bytes | Does |
+| ---: | --- | ---: | ---: | --- |
+| 0 | `0x4102FC` | 1 | 162 | Eases the body's rate toward the entry's (rate 10), then the velocity toward the entry's at that rate, counting frames; done when the velocity is reached and the count reaches the duration minus 1. Stops any turning. |
+| 1 | `0x410574` | 0 | 182 | Eases to a stop the same way; done when stopped and the duration has passed. Stops any turning. |
+| 2 | `0x4106C0` | 1 | 130 | Turns right toward the entry's yaw. It eases the yaw rate (`+0x40`) toward the turn rate (rate 6), never past the angle left, and is done when aligned. It wraps the actor's angles and the entry's in place first. |
+| 3 | `0x410648` | 1 | 120 | The same, turning left. |
+| 4 | `0x410744` | 1 | 69 | Turns the short way, by 3 or 2. |
+| 5 | `0x4108F8` | 3 | 200 | Eases the velocity to zero (rate 60) while turning right as 2. |
+| 6 | `0x410838` | 3 | 190 | The same, turning left as 3. |
+| 7 | `0x4109C0` | 3 | 76 | Stops while turning the short way, by 6 or 5; clears body `+0x50`. |
+| 8 | `0x410798` | 1 | 160 | Turns the short way while easing the velocity as 0 does; done when aligned. |
+| 9 | `0x410574` | 0 | (state 1's) | As 1. |
+| 21 | `0x4115EC` | 1 | 508 | Sets body `+0x50` and makes several `rand()` draws (a turn of a few degrees, a side, a speed of 160 to 224). Not decoded yet. |
+
+- **Bytes** run to the next function start in a linear sweep.
+- **`rand()`:** only `0x4115EC` draws from it.
+- **Mapping:** the symbol map names the handlers of states 0 to 8 (`beh_drive` to `beh_stop_turn`); 21 is not mapped yet.
+- **Other classes:** ten classes register behaviors with animations, 10 to 15 each (123 calls of `table10c_2d0_set_417f98`). Six more register 9 each without animations (54 calls of `table10c_set_417efc`, `0x417EFC`).
+- **Pushes:** 50 unmapped functions push behaviors (133 calls of `behavior_push`). One is in the laborer's code (`0x44523C`), and twelve sit together at `0x47F1BC`–`0x481D80`.
+
+**AI rules.** What a Hydran does is chosen by named rules in the sub-objects at `+0x178` to `+0x184` (built by `0x4177F4`, `0x417738` and `0x417624`, each keeping its list at `+0x10`). There are two kinds of list:
+
+- **Priority lists** (`0x41730C`): at most 19 rules, each a function, a priority and a name, kept in descending order of priority (a new rule goes after equal ones).
+- **Order lists** (`0x417470`): at most 9 rules, each a name and three functions (at `+0x28`, `+0x50` and `+0x78`). While no rule is active, the list's tick (`0x4174B8`) starts the first rule whose first function returns nonzero. Then it calls that rule's second function every tick and counts its frames (`+0xAC`). [The laborer's rules](#the-laborers-rules) decodes when the third function runs and how a rule ends.
+
+The laborer's rules, as `laborer_setup` registers them (the names are the game's strings):
+
+| Sub-object | Rule | Functions | Priority |
+| --- | --- | --- | ---: |
+| `+0x17C` | get target from script | `0x47D700` | 110 |
+| `+0x17C` | target the closest player | `0x47D91C` | 100 |
+| `+0x17C` | target other stuff | `0x47DA6C` | 80 |
+| `+0x180` | avoid the cliff edge | `0x47F1BC` | 100 |
+| `+0x184` | hunt | `0x445CBC`, `0x445EE8`, `0x4466EC` | |
+| `+0x178` | patrol and evade | `0x47D2CC`, `0x47DB20`, `0x47D2EC` | |
+| `+0x178` | patrol and defend | `0x47D31C`, `0x47DDCC`, `0x47D33C` | |
+| `+0x178` | search and destroy | `0x47D36C`, `0x47E140`, `0x47D38C` | |
+| `+0x178` | hold | `0x47D45C`, `0x44523C`, `0x47D47C` | |
+| `+0x178` | flee | `0x47D4AC`, `0x47E8DC`, `0x47D4CC` | |
+| `+0x178` | attack | `0x47D3BC`, `0x47EAD0`, `0x47D3DC` | |
+| `+0x178` | hunt | `0x47D4FC`, `0x47ECE0`, `0x47D51C` | |
+| `+0x178` | fire | `0x47D6B0`, `0x47EEF0`, `0x47D6D0` | |
+
+The `+0x178` rules carry the squad orders' names. For "hold", the first function (`0x47D45C`) is true while the squad's current order is command 5, Hold: the order index is the signed byte at squad `+0xA7`, and the orders are 16-byte entries from `+0xAC`, command first. The third (`0x47D47C`) ends the rule once the order changes, after calling the actor's slot `+0x2C`. The second, `0x44523C`, branches on the order's target type (byte `+0xAD`, 5 for the current location). With a target (`+0x158`) within `+0x164` it draws `rand()` and, on an odd value, calls `0x47F0F8`, then works out the angles to the target. Most of their functions are shared by other classes: `0x47F1BC` ("avoid the cliff edge") is registered by six setups. "hold" runs the laborer's own `0x44523C`, which pushes behaviors.
+
+**What a laborer port needs:**
+
+- The body, which moves it across the ground (ported in `src/standalone/ow_hydran.c`).
+- `hydran_move` with `ballistic_ground_test`, for its height and tilt. Both are ported in `src/standalone/ow_hydran.c` (`ow_hy_move`, `ow_hy_ground_test` on the standalone's ramps and raycast). Predicted from each recorded height on the real levels, the port reproduces every step of the Hydran squads whose orders keep them standing, in the round 2 traces of all seven recorded missions: 1,433 steps of 37 squads, 311 of which change height (`tests/phase4/test_hydran.c`, with game data). It does so with each class's height (`+0x154`), which its setup sets after `hydran_setup`: 4 for the laborer, 3 for the master, 5 for the mortar, 2 for the spawn, 10 for the walking assassin and the baby assassin.
+- The brain with the eleven handlers, which decide what it does. The behavior stack and the handlers of states 0 to 8 are ported in `src/standalone/ow_hydran.c` (`tests/phase4/test_hydran.c`); state 21 is not.
+- `hydran_actor_tick`.
+- The setups, with their draws in the original's order.
+- Its AI rules above, whose functions push its behaviors. In the seven missions of the eight traces, the laborer squads start on Hold (16 squads), Patrol & Defend (7), Fire On (5), Attack (4), Search & Destroy (4), Patrol & Evade (2) and Freeze (1) (`tools/mis_tool.py --json`). The machinery, the targeting, Patrol & Defend, Hold, Patrol & Evade, Search & Destroy, Attack, Flee, Fire On, Hunt and the look that posts "unit is threatened" are decoded and ported ([below](#the-laborers-rules)). Mik01's unit 4, which accelerates from rest, is a flyer (type 1060).
+
+### The laborer's rules
+
+**The sub-objects.** `hydran_setup` allocates two 8-byte objects for the rules' arguments: A at `+0x170`, whose `+4` is the squad record, and B at `+0x174`, whose `+4` is the actor. It then builds the four sub-objects with them (`symbols/outwars_gog_1.00.csv` names each function below):
+
+| Field | Constructor | Vtable | Holds |
+| --- | --- | --- | --- |
+| `+0x178` | `0x4177F4` | `0x5257AC` | an order list (the squad's orders) |
+| `+0x17C` | `0x417738` | `0x5257B4` | a priority list (targeting) |
+| `+0x180`, `+0x184` | `0x417624` | `0x5257BC` | a priority list at `+0x10` and an order list at `+0x14` |
+
+`hydran_actor_tick` ticks them (vtable `+4`) in the order `+0x178`, `+0x17C`, `+0x184`, `+0x180`, then the object at `+0x18C`, then the brain unless byte `+0x14` is set, then `actor_tick`. A sub-object ticks only while its byte `+8` is set. The constructors clear it, and `laborer_setup` sets it on `+0x178` alone (`0x417614`); the rules switch the others on and off. Each rule function takes A in EAX and B in EDX.
+
+- **A priority list's tick** (`0x417398`) calls its rules in order of priority until one returns nonzero.
+- **An order list's tick** (`0x4174B8`) starts the first rule whose condition holds and returns. From the next tick on it calls the rule's run, counts a frame, then calls its end, and the rule stops when the end returns nonzero or after `0x7FFF` frames.
+
+**The squad's orders.** The order rules' conditions and ends (`0x47D2CC` to `0x47D6D0`) read the squad's current order: the signed byte `+0xA7` indexes 16-byte entries from `+0xAC`. An entry is the command, the target type, then the `.MIS` order's parameters as bytes, so for a list of points `+0xAE` is its length and `+0xAF` onward its nav points. A condition holds while the command is its rule's. Once the command changes, the end calls the actor's vtable `+0x2C` (`0x448B94`: `behavior_clear_below_120`) and returns 1. The laborer has rules for commands 0, 1, 2, 3, 5, 10, 11 and 12, so a laborer squad on Freeze (6) starts none.
+
+**Targeting** (`+0x17C`, off until an order rule turns it on). The target is a pointer to a position at `+0x158` (and one to angles at `+0x15C`); the squad keeps its kind at `+0xDA` (1 a unit, 2 the player) and an index at `+0xDC`. The three rules, in order of priority:
+
+1. "get target from script" (`0x47D700`) acts only on an Attack order whose target type is 0. It targets the order's unit: the player, or a squad with anyone alive.
+2. "target the closest player" (`0x47D91C`) targets the player within `+0x164` (`0x7D00` for the laborer) when the player's side (record `+0x18`) is not the actor's.
+3. "target other stuff" (`0x47DA6C`) keeps a remembered unit while it stays within `+0x164`. Otherwise there is no target.
+
+The first two prefer the player's squadmate (`0x414A94`: the first live member of the squad linked to the player) when it is in range, of another side and much nearer: within a quarter of the player's distance for the first rule, two thirds for the second.
+
+**Patrol & Defend** (`0x47DDCC`) runs each tick:
+
+1. It turns the targeting on and `+0x180` and `+0x184` off.
+2. Each member keeps its own route step (`+0x16B`). It copies its nav point's position to `+0x190`, and once it is within the nav's radius (the distance taken at the nav's height), it moves on to the next nav and wraps at the list's length.
+3. One tick in four, it runs the aim check (`0x47F0F8`), which only sets `+0x19C` when the target is within 227 of the heading.
+4. It aims a drive (state 0, priority `0x69`, a tag of `rand() % 0x1000`, easing rate `0x3C`) at the nav point. The speed is `ticks * 19 * (+0x1C0) / 100`, the drawn `+0x1C0` being 28 to 37, along `vec3_normalize` of the way to the nav, turned into the body's frame. It goes on the stack through `behavior_push_replace` (`0x417B64`), which overwrites an entry rather than inserting one.
+5. When the heading is 227 or more off the target (within `0xC80`) or else the nav point, it pushes a stop-and-turn (state 7, tag `0x1E`, turn rate `+0x1CC`).
+
+The run makes two `rand()` draws a tick, and the positions do not depend on them. A member that comes close to a nav point below it slows down by itself: the drive points into the ground, and the ground following takes the height back.
+
+**Hold** (`0x44523C`) turns the targeting on and clears `+0x19C`. For the current location (target type 5, every Hold in the recordings) it turns `+0x180` and `+0x184` off. Then, with a target within `+0x164`, it draws `rand()` and on an odd value runs the aim check. When the target is within `0xE3` of the heading it stands (state 1, priority `0x64`, tag `0x14`); otherwise it turns to face it (state 7, priority `0x64`, tag `0xA`, turn rate `+0x1CC`). For any other target type (`0x44541D`) it reads the order's first nav point (`+0xAF`). Beyond that point's deviation radius it walks there with the steering object ([The steering](#the-steering)):
+
+1. It points the steering at the nav point in mode 0, sets `+0x168` and turns the cliff rule (`+0x180`) on.
+2. Unless the steering is blocked or the top behavior is standing, it clears the behaviors below 120.
+3. Unless it is already turning, it turns to the steering's heading: state 7 past `0x38`, else state 8 (priority `0x69`, tag `0x32`).
+4. It drives at `19 * (+0x1C8) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`).
+
+Within the radius (`0x445627`) it uses `+0x1AC` and `+0x1FC`, and that part is not decoded.
+
+This branch also runs for one tick whenever the order changes from Hold, because the run reads the squad's current order and its end comes only after it. An order with no target type the parser knows, such as `Mik01`'s Hunt (target 255), keeps nav 0 in `+0xAF`. The branch's behaviors go with the end (`behavior_clear_below_120`), but the steering, `+0x168` and the cliff rule stay on until the next order's run changes them.
+
+**Patrol & Evade** (`0x47DB20`) leaves the targeting off, so the laborer ignores the player. It keeps its route as Patrol & Defend does. Unless a turn (state 7 or 8) is already on top of the stack, it turns toward the nav: state 7 past `0x38`, else state 8, which turns while driving at `19 * (+0x1BC) * ticks / 100` (priority `0x69`, tag `0x32`). Then it always drives forward at `19 * (+0x1C0) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`). It makes no draws.
+
+**Search & Destroy** (`0x47E140`) sets `+0x168`, clears `+0x19C`, and turns the targeting, the cliff rule and the steering on. A laborer that has a target and is threatened (`+0x16A` equal to 1) turns the hunt rule on, and the run does nothing else. Otherwise it keeps its route as Patrol & Defend does, measuring with the nav's own height, and points the steering at the nav of the step it came in with, in mode 0. Unless a turn is already on top of the stack, it turns to the steering's heading: state 7 past `0x38`, else state 8, at `19 * (+0x1BC) * ticks / 100` (priority `0x69`, tag `0x32`). Then it always drives at `19 * (+0x1C8) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`). It makes no draws. The berzerkers, the mortar (`defender_mortar_setup`, `0x423910`) and the walking assassin register the same run.
+
+**Attack** (`0x47EAD0`) is Hunt's run but for the speed it drives at, `19 * (+0x1C0) * ticks / 100`: with a target it turns the hunt rule on, and without one it wanders with the steering in mode 1.
+
+**Flee** (`0x47E8DC`) clears `+0x19C` and turns the targeting, the steering and the cliff rule on; it leaves `+0x168` and the hunt rule as they are. With a target it points the steering at it in mode 3. `0x418238` stores the target's pointer, so the steering follows that target as it moves, even after the targeting picks another. Without a target it wanders in mode 1, and the steering keeps what it pointed at before. Unless a turn is already on top of the stack, it turns to the steering's heading (state 7 past `0x38`, else state 8), then drives (state 0, priority `0x64`, tag `0x3C`); the turn and the drive both move at `19 * (+0x1C8) * ticks / 100`. It makes no draws. The berzerkers, the mortar and the walking assassin register the same Attack and Flee.
+
+**Fire On** (`0x47EEF0`) turns the targeting, the cliff rule and the hunt off, sets `+0x168`, and makes the order's nav point the target (`+0x158`), so the look and the aim check measure against the point. The laborer turns on the spot toward the point (state 7, priority `0x64`, tag `0xA`) until its heading is exact. Facing it, it stands (state 1), or takes state 9 when `rand() % 0x400` is above `0x200`, for 28 or 56 frames (`rand() % 2`); either way it then checks its aim. Once facing, it draws twice a tick.
+
+**The look** (`hydran_actor_tick` from `0x44893D`) comes every fifth frame: when the frame counter (`0xF8FFF0`, zeroed at the loading screen by `0x4CC210`) plus `+0x1D0`, which `hydran_setup` drew as `rand() % 5`, is a multiple of 5. In the recordings the counter agrees with the tick index modulo 5. A target within `0x7D00` is seen when nothing of the world lies between the actor and `0xA0` above the target (`world_raycast`). Seen within `0x280`, or within range and `0x200` of the heading, or seen on a tick the damage roll came up, it posts "unit is threatened" (event 1, the unit, 1) and marks the actor threatened (`+0x16A`). A threatened actor that does not post counts its looks in `+0x1DC` and stops being threatened after 300 of them. Without a target in range the look forgets all of it. The triggers act on the event at once, so a member's event can change the order of the members ticking after it.
+
+**The damage roll** (`0x4487CA`) runs after the move. When the hit points are below `+0x1A0`, it sets `+0x1A0` to them and `+0x1A4` to `rand() % 0x400 < 0x200` (a drop under 5) or `< 0x380`; otherwise `+0x1A4` is 0. `laborer_setup` leaves `+0x1A0` at `0x19` and a laborer has 8 hit points, so every laborer draws once on its first tick.
+
+**Hunt** (`0x47ECE0`) turns the targeting on and sets `+0x168`. With a target it turns the cliff rule and the `+0x184` "hunt" rule on. Without one it turns the hunt off and wanders with the steering in mode 1. Unless it is already turning, it turns to the steering's heading (state 7 past `0xE3`, else state 8; priority `0x69`, tag `0x32`), and it always drives at `19 * (+0x1BC) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`).
+
+**The hunt rule's condition** (`0x445CBC`) needs a target. It clears the behaviors below 120 and sorts the case into `+0x1E8`:
+
+- **0**, a target beyond the range plus `0xC80`. It resets the steering and turns the cliff rule and `+0x168` off.
+- **3**, a target that is not the player (the squad's `+0xDA`).
+- **1**, the player beyond `+0x1A8` plus `0x640` (`0x1F40` for the laborer) or out of sight (`+0x1D4`).
+- **2**, otherwise. It keeps the target's position in `+0x200` and draws a point in `+0x1AC`. On each axis the point lies `(rand() % 20 * 32 + 100) * cos(rand() % 0x1000) / 1024` from the target: the original takes the cosine for both axes. It also draws a wait, `(rand() % 100 + 100) / ticks` frames, into `+0x1E4`.
+
+For kinds other than 0 it turns the steering and the cliff rule on and sets `+0x168`.
+
+**The hunt rule's run** (`0x445EE8`) clears `+0x19C`, then by kind:
+
+- **0** (and any kind above 3) stands (state 1, priority `0x64`, tag `0x14`).
+- **1** copies the target's position to `+0x1AC` and steers for it: the steering's target goes to `+0x1AC`, in mode 0.
+- **2** steers for the point while more than `0x280` from it. At the point it faces the target: it stands (priority `0x69`) when the target is within `0xE3` of the heading, else it turns on the spot. Either way it counts a frame in `+0x1E0`.
+- **3** faces a unit within `0x640` that it sees: within `0xE3` it takes state 9 one time in 32 and stands otherwise, and beyond that it turns. A unit farther off or out of sight it steers for, as kind 1 does.
+
+Steering drives toward the steering's point (the last clear probe's end, copied to `+0x190`) at `19 * (+0x1C8) * ticks / 100`. It faces the target when it sees it within `+0x1A8`, else the point. At least `0xE3` off it pushes a stop-turn, else a drive-turn, and when the heading is exact a drive through `behavior_push_replace` with a tag of `rand() % 0x1000`. Several branches draw `rand()` for an aim check.
+
+**The hunt rule's end** (`0x4466EC`) ends the rule without a target, while falling, or after damage unless the kind is 3. Then:
+
+- kind 0 ends back within the range minus `0xC80`;
+- kind 1 ends once the target is no longer the player, or is within `+0x1A8` minus `0x640` and seen;
+- kind 2 ends once the target is no longer the player, after the wait, when the target has moved `0x672` from where it was, or at the point with the target out of sight;
+- kind 3 ends once the target is the player.
+
+When the rule ends, the condition sorts the case again on the next tick.
+
+**Avoid the cliff edge** (`0x47F1BC`, the cliff rule at `+0x180`) acts while the actor is falling (`+0x1B8`, set by `hydran_move`). It clears the behaviors below 120 and the actor's mode, and unless the actor has fallen for 45 frames it pushes three behaviors at priority `0x78`: back up, turn round (`+0x800`) and drive on.
+
+**Arrivals.** `squad_waypoint_tick` (`0x411808`, every tick for every active squad with anyone alive) posts "reaches nav point" for a materialized squad only when every live member is within the nav's radius (`live_unit_arrived`, `0x454A34`).
+
+**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Evade, Patrol & Defend, Search & Destroy, Hold, Fire On and Hunt in the replay, with the damage roll, the look, the hunt rule and the cliff rule; the events go to the standalone's triggers at once. Attack and Flee are ported and registered, but the replay does not run them yet: regression #7 of `tests/phase4/test_ai_campaign_all_missions.c` expects the standalone's own Attack, which follows a nav route, where the original's laborer wanders without a target. A laborer squad on one of those orders still moves the standalone's own way. Hunt, the hunt rule, Hold, Fire On, Search & Destroy, Attack, Flee and the cliff rule match the original on 211 steps run under emulation (`tools/emulate_laborer_rules.py`, `tests/phase4/test_hy_rules.c`), which reach every line of the port's versions and the edges of their thresholds. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
+
+The round 2 recordings have seven laborer squads materialized from tick 0 that walk on these orders (`tests/phase4/test_unit_actors.c`, with game data):
+
+- `Jug01`'s units 1, 2 and 3 match on all 900 ticks, and `oasis6`'s unit 4 on all 901. Jug01's unit 1 is the laborer that walks to the alarm: it comes to rest beside it without setting it off, as in the original. Units 2 and 3 stand on Hold until their laborers see the player and post "unit is threatened" (triggers 0 and 4, from ticks 6 and 15, each on the original's ticks), which gives them Patrol & Evade.
+- `Mik01`'s unit 3 matches for 409 ticks and `oasis6`'s unit 6 for 239, each until the two games materialize it differently.
+- `oasis6`'s unit 2 matches for 315 ticks. On tick 315 the tag that Patrol & Defend draws for its drive (`rand() % 0x1000`) comes out as on tick 314, 2,616 both times, so `behavior_push_replace` leaves tick 314's drive in place. The body already has that drive's speed, so the drive ends, and the laborer is 2 units off for that tick. The original draws another number there, because the draws made before it in the tick are not the original's yet: `tools/replay_traces.py` finds no tick of `oasis6` whose draws end on the next recorded state.
+
+No laborer squad on Search & Destroy is materialized in the original recordings: `Anub01`'s unit 7, `oasis6`'s unit 9 and `rag02`'s unit 38 move only by the abstract move, as in the port. Nor is one on Attack or Flee: no laborer squad carries Flee, the four that start on Attack in `Anub01` never materialize, and the triggers that would give Attack to the others do not fire in these recordings (`tools/mis_tool.py` for the orders). The port materializes `oasis6`'s unit 9 at tick 246, where the original does not. In the port the mortar squad (unit 1, type 1030, not ported) has died by then, which leaves a place among the nine nearest squads.
+
+`Mik01`'s unit 27 sees the player at tick 22 as in the original, and its trigger gives it Hunt. Its position matches the original's on every tick until tick 483, and its "unit is threatened" events match the original's until tick 918. At tick 482 the hunt draws a point near the player. The steering aims at it on that tick, and the draws made before it in the tick are not the original's yet (the classes not ported), so the point is not the original's either. On the tick the order changes, Hold's run reads Hunt's record and points the steering at nav 0, so the hunt's first steps head toward nav 0 before turning to the player. The second laborer stands past the edge of the heightfield, falls from the first tick and, in the original, dies at tick 55. `actor_tick` (`0x453C1C`) kills an actor below the world's floor (the bottom bound times 32, -3,200 in `Mik01`) when the bound is of the deadly kind; the port does not yet, so the squad keeps 16 hit points where the original has 8.
+
+**The berzerkers** (types 1150 and 1160; `walking_berzerker_setup`, `0x44F3B0`) are Hydran ground actors with the same tick (`hydran_actor_tick` under `0x44F948`) and, for most orders, the laborer's rules:
+
+- **Their own values.** Range `0x6400`, close range `0x1900`, the damage roll's threshold `0x19`, and a steering object `0xA0` wide with a probe `0x780` long. They draw their speeds and turn at `0x155`.
+- **Their behaviors.** The laborer's, but states 1 and 9 take `0x4104CC`, which stops at once when the body is at rest and eases it there otherwise, without counting frames.
+- **Their rules.** The same targeting and cliff rule. Their own `+0x184` holds "select weapon" (`0x4503A4`), "choose attack plan" (`0x4502C0`) and "chase" (`0x4503E4`).
+- **Their orders.** Patrol & Evade, Patrol & Defend, Search & Destroy, Flee, Attack, Hunt and Fire On are the laborer's runs. Hold has its own run (`0x47E3D8`).
+
+The port (`ow_hy_berzerker_init`) runs them on Patrol & Evade, Patrol & Defend and Fire On, whose runs turn the berzerkers' own rules off; the rest is not ported. `Jug01`'s unit 6, a pair of small berzerkers on Patrol & Defend, now matches the original on all 900 ticks. With it, `Jug01` is the first recording whose units match the original past tick 0: they all match until tick 15, where a walking assassin (type 1070) turns to Search & Destroy.
+
+### The steering
+
+The Hydran ground actors carry a steering object at `+0x18C`, built on the body (`hy_steer_ctor`, `0x417FE8`; vtable `0x525778`). The rules that walk somewhere other than straight at a nav point give it a target (`0x418238`, a pointer to a point) and a mode (`0x4182AC`), switch it on (`0x4180BC`) and steer by its heading (vtable `+8`, `0x418240`); a reset (`0x4180C4`) switches it off. `hydran_actor_tick` ticks it (vtable `+0xC`, `0x4182D8`) after the four rule sub-objects. While it is on, each tick:
+
+1. **Progress.** In modes other than 1, with a target, it counts frames (`+0x58`), and once the count passes 100 (every 102 ticks) it compares the distance to the target with the last one (`+0x64`). Blocked and no more than `0x280` nearer or farther, it evades: it aims `0xC80` to one side in the body's frame (the side `+0x10` gives) for `50 * n` frames. n (`+0x80`) counts the evasions in a row that start within `0x640` of the last one's place, up to 10.
+2. **The aim.** Mode 0 aims at the target. Modes 1, 2 and 3 aim at a wander point (`+0x48`), drawn again when its frames run out or the actor comes within `0x280` of it (`0x140` in mode 2). Mode 1 draws it within `399 * 32` of the actor, mode 2 within `29 * 32` of the target, and mode 3 from `0x640` to `0x640 + 49 * 32` away from the actor on the side away from the target, turned by up to 79 degrees. While blocked, each mode instead picks a point straight back from the last obstacle (along its normal): `0xC80` to `0xC80 + 99 * 32` from the actor in mode 1, `0x640` to `0x640 + 49 * 32` in modes 2 and 3. A wander lasts `(rand() % 200 + 300) / ticks` frames in mode 1, `(rand() % 100 + 200) / ticks` in modes 2 and 3. The original never runs modes 2 and 3 without a target: their draws read through it.
+3. **The probe.** It casts a ray (`world_probe_ray`, `0x4C8F64`, which stops at the first hit) from the actor toward the aim. The ray is as long as the probe (`+0`, `0x3C0`, shortened to the aim's distance), level in the body's frame, and turned aside by the side times the turn (`+8`, 4096 a full turn). A hit whose normal's z is above `-0xC00` (`-0x400` on a heightfield) is an obstacle. When nothing is hit and the actor is within `0xC80` of its saved position (`+0x138`), it tests the ground at the probe's end (`ballistic_ground_test`, `0x437F04`). A drop of `0x2580` or more, or ground whose normal's z is above `-0x60E` (`-0x400` on a heightfield), is an edge.
+4. **The result.** An obstacle or an edge turns the probe further aside by the turn step (`+0xC`, `0xAA`). Past a full turn, the turn starts over at 0 with half the step, never below `0xB`; at an edge the probe then grows to at least `0x1E0`. It sets the body's mode (the actor's `+0x11C`) to 0 and the state (`+0x28`) to 2, and takes the side away from where the aim lies (from the obstacle's normal when the turn has just started over). A clear probe resets the turn, the step and the probe's length and sets the state to 0. It also keeps the probe's angles (`+0x12`) and end (`+0x1C`). These are the heading, which reads as -1s once the actor is within `0x80` of that end.
+
+`rand_bit_half` (`0x410060`), which picks the wander's signs, returns 1 or -1 from one draw.
+
+**The port** (`src/standalone/ow_hy_steer.c`) does all of this. `tools/emulate_steering.py` runs the original's object under emulation on a script of 1,195 ticks: walking at a target, held by walls until it evades three times, edges of each kind and their limits, floors and heightfields, a far target, the three wander modes, and switched off and reset. `tests/phase4/test_hy_steer.c` runs the same script on the port, and every tick matches the original's, draws included. The laborer ticks the object where the original does, but none of its ported rules switches it on yet, so the replays do not change.
+
+### The squads' tick
+
+`units_update_tick` (`0x411E78`) runs every squad in order. For an active squad with anyone alive (byte `+0x3B`) it counts the abstract-combat cooldown `+0xE4` down, then:
+
+1. **The scan.** The 16-bit timer `+0xE0` counts down in the frame's 70 Hz ticks; at 0 or below the squad looks for a target (`squad_acquire_target`, `0x413FE0`) and draws the next wait, `(rand() & 0x1F) + 0x69`. The timer starts on the load's draw, `rand() & 0x1F`. This comes before the members' tick.
+2. A materialized squad ticks its members, takes the first live member's position and angles, and fights in the abstract on commands 1 to 5 (`squad_abstract_combat`, `0x4119C4`, when `+0xE4` has run out and the target is a unit); on Exit (7) it gives its visuals back and goes inactive. An unmaterialized squad runs its order (`squad_unmaterialized_order_tick`, `0x411B7C`):
+
+| Command | Moves to | Fights in the abstract |
+| --- | --- | --- |
+| 0 Patrol & Evade | the nav of its step | no |
+| 1 Patrol & Defend | the nav of its step | yes |
+| 2 Search & Destroy | the nav of its step, while it has no target | yes |
+| 3 Attack | its unit (target type 0: the player, or a squad with anyone alive) or point (type 2) | yes |
+| 4 Defend, 5 Hold | — | yes |
+| 7 Exit | goes inactive | — |
+| 6, 8, 9, 10, 11 Hunt, 12 Flee | nothing | no |
+
+3. The squad's position is then averaged over the live members into `+0x54`; a squad linked to the player takes the player's position, angles and order.
+4. **The waypoint tick** (`0x411808`) for an active squad with anyone alive, whatever its order: when the squad has reached the nav of its step (`+0x98`), it posts "unit reaches nav point" (event 1, the unit, 4, the nav), then moves to the next step and wraps at the count of the order it has after the event. A Hold at the current location writes no count or nav into its record, so on a record nothing used before (the squad array at `0x530014` is never cleared) it reads nav 0, and a squad on Hold within nav 0's radius posts the event every tick. The port reads the record that way.
+
+**The abstract move** (`squad_abstract_move`, `0x4124DC`) steps the squad's position toward the target by `(ticks << 5) / 2` (`ticks << 7` for six flying types) along the distance `min / 2 + max + |dz| / 4`, in 32-bit arithmetic. The step is not clamped, so a squad closer than a step overshoots, and nothing keeps it on the ground: an unmaterialized squad moves in a straight line, height included.
+
+**The order record** (`unit_orders_parse`, `0x4829C8`). A squad's order is 16 bytes: the trigger, the command (`+4`) and target type (`+5`), then by target type a count (`+6`) and bytes from `+7`. A unit or model target writes a count of 1 and the low byte of the first parameter, a point a count of 1 and the second parameter (a nav point), a list of points its count and nav points; an area or the current location write nothing. A unit without orders gets Hold at its current location with a count of 1. `unit_create` starts every squad on its first order (`+0xA7 = 0`), whatever that order's trigger, and a trigger moves a squad with two orders or more to the last order waiting on it, restarting the step only when the order changes (`orders_on_trigger`, `0x41427C`).
+
+**Targets.** `squad_acquire_target` scans the actor list (`0x64B1DC`): every actor the factory made, appended as it was made (`0x435994`), with the players after the squads' members. For each live actor of another side the score is its signature (`+0x12`) less its distance divided by 32 (at least 1), plus 20 for the current target and 200 for a member of the squad an Attack order names, in 16-bit arithmetic. The highest positive score wins, the first one on a tie. Any actor found, the player's included, makes `+0xDA` 1, which is what stops an unmaterialized squad on Search & Destroy. This scan is not ported yet: the standalone scores squads, not actors.
+
+**The port** (`src/standalone/ow_ai.c`, `ow_units_core.c`, `ow_sim.c`) does all of this but the scan and the members of classes not ported: the abstract move is the original's on cases run under emulation (`tests/phase4/test_hy_rules.c`), and the standalone's own checks of nav arrivals for squads are gone. In the round 2 recordings the eight unmaterialized squads that moved apart from the original on the first tick now match it: three for the whole recording, and the others until they materialize or take damage.
 
 ## Names from the developers' logs
 

@@ -71,8 +71,15 @@ typedef struct ow_trace_frame {
     int32_t       trigs[OW_TRACE_MAX_TRIGS];
     uint32_t      unit_count;
     ow_trace_unit units[OW_TRACE_MAX_UNITS];
-    int32_t       has_rng;   /* optional fourth section " | r=0x..." */
+    /* Optional fourth section, " | r=0x... c=...", either token alone too */
+    int32_t       has_rng;   /* r= */
     uint32_t      rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
+    int32_t       has_clock; /* c= */
+    int32_t       clock_us;  /* mission clock total (0xA031A0) after the tick */
+    /* e=: the rand() state as the tick ended. Only --trace-dump writes it,
+     * for the standalone's frames; the recorder does not. */
+    int32_t       has_rng_end;
+    uint32_t      rng_end;
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -82,6 +89,12 @@ typedef struct ow_trace_file {
     uint32_t        tick_rate;
     uint32_t        seed;
     int32_t         driver_id;
+    /* Optional header keys: the rand() state on either side of
+     * mission_load_entities (0x483258) */
+    int32_t         has_rng_at_load;
+    uint32_t        rng_at_load;
+    int32_t         has_rng_after_load;
+    uint32_t        rng_after_load;
     ow_trace_frame *frames;
     uint32_t        frame_count;
     uint32_t        frame_cap;
@@ -147,6 +160,20 @@ typedef struct ow_trace_diff_report {
     int32_t  sa_final_result;
     uint32_t orig_total_triggers;
     uint32_t sa_total_triggers;
+
+    /* The mission load's rand() draws (ow_unit_load_draws on the sim's
+     * mission), started from the trace's rng_at_load when it has one.
+     * load_rng: 1 when the load ends on the trace's rng_after_load, 0 when
+     * it does not, -1 when the trace does not carry both states. */
+    uint32_t load_draws;
+    int32_t  load_rng;
+    /* draws_first_div: the first tick after which the standalone's rand()
+     * state is not the state the next recorded tick began on (the tick made
+     * other draws, or as many but from a stream already off), -1 when every
+     * such tick ends alike, -2 when the trace records no states.
+     * draws_alike counts the ticks that end alike. */
+    int32_t  draws_first_div;
+    uint32_t draws_alike;
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);

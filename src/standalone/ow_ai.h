@@ -170,6 +170,15 @@ void ow_ai_formation_offset(uint8_t formation, uint32_t member_idx,
 int  ow_ai_init(ow_sim *sim);
 void ow_ai_shutdown(ow_sim *sim);
 void ow_ai_reset(ow_sim *sim);
+/* Rebuilds the squads' members with the load's draws started from
+ * rng_at_load (a trace's header), as the original makes them, and leaves
+ * the generator where the load leaves it. Call before the first tick. */
+void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load);
+/* For a squad whose members the port runs (handled = 1): whether every live
+ * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
+ * before it posts "reaches nav point". handled = 0 otherwise. */
+int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
+                        int32_t radius, int *handled);
 
 /* Advance LOD-9 squad AI, 13 orders, 8 formations, turrets, LOS and volume
  * hazards.

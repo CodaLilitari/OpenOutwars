@@ -1,6 +1,7 @@
 /* Synthetic offline unit tests for OWTR v1 parser, replayer & diff engine.
  * Runs cleanly with zero game files required (CI-safe). */
 #include "standalone/ow_trace_replay.h"
+#include "standalone/ow_unit_setup.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -116,6 +117,51 @@ static void test_parser_valid_and_invalid(void)
     CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
                          "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | r=0x1 | r=0x2\n", &tf) != 0,
           "reject a fifth section");
+
+    /* The mission clock after the tick (c=) joins the fourth section, and
+     * the header can carry the rand() state on either side of the load */
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0"
+                         " rng_at_load=0x9e3779b9 rng_after_load=0x0\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | r=0x1234abcd c=1016708\n"
+                         "T 1 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | - | c=1033375\n"
+                         "T 2 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) == 0,
+          "parse clock tokens and the load states");
+    CHECK(tf.has_rng_at_load == 1 && tf.rng_at_load == 0x9E3779B9u &&
+          tf.has_rng_after_load == 1 && tf.rng_after_load == 0u, "load states parsed");
+    CHECK(tf.frames[0].has_rng == 1 && tf.frames[0].rng_state == 0x1234ABCDu &&
+          tf.frames[0].has_clock == 1 && tf.frames[0].clock_us == 1016708, "tick 0 r= and c= parsed");
+    CHECK(tf.frames[1].has_rng == 0 && tf.frames[1].has_clock == 1 &&
+          tf.frames[1].clock_us == 1033375, "tick 1 c= alone parsed");
+    CHECK(tf.frames[2].has_clock == 0, "a frame without the section has no clock");
+    {
+        char line[512];
+        CHECK(ow_trace_format_frame(line, sizeof(line), &tf.frames[0]) > 0u &&
+              strstr(line, " | - | - | r=0x1234abcd c=1016708\n") != NULL,
+              "format_frame writes r= and c=");
+        CHECK(ow_trace_format_frame(line, sizeof(line), &tf.frames[1]) > 0u &&
+              strstr(line, " | - | - | c=1033375\n") != NULL,
+              "format_frame writes c= alone");
+    }
+    ow_trace_file_free(&tf);
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n", &tf) != 0 &&
+          tf.has_rng_at_load == 0, "a header without the load states has none");
+    {
+        static const char *const bad[] = {
+            " | - | - | c=1 r=0x1", " | - | - | c=", " | - | - | r=0x1 c=1 c=2",
+            " | - | - | r=0x1 x=1", " | - | - | "
+        };
+        size_t k;
+        for (k = 0u; k < sizeof(bad) / sizeof(bad[0]); k++) {
+            char text[512];
+            snprintf(text, sizeof(text),
+                     "OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\n"
+                     "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0%s\n", bad[k]);
+            CHECK(ow_trace_parse(text, &tf) != 0, "reject a malformed fourth section");
+        }
+    }
+    CHECK(ow_trace_parse("OWTR 1 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0 rng_at_load=x\n"
+                         "T 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) != 0,
+          "reject a load state that is not a number");
 
     /* Invalid schema version */
     CHECK(ow_trace_parse("OWTR 99 mission=Mik01 original_sim=1 tick_rate=60 seed=0 driver=0\nT 0 1 16667 0x0 0 0 0 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0 | - | -\n", &tf) != 0,
@@ -311,6 +357,33 @@ static void test_self_replay_and_injected_divergence(void)
             tf.frames[k].has_rng = 0;
         }
     }
+    /* 1d. The load check: the synthetic mission's two type-100 units make
+     *     two draws (their squad words); a trace whose rng_after_load is two
+     *     draws past its rng_at_load matches, any other does not */
+    {
+        uint32_t at = 0xC0FFEEu, after = 0xC0FFEEu;
+        ow_unit_rand_skip(&after, 2u);
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 &&
+              rep.load_draws == 2u && rep.load_rng == -1,
+              "without the load states the check is absent");
+        tf.has_rng_at_load = 1;
+        tf.rng_at_load = at;
+        tf.has_rng_after_load = 1;
+        tf.rng_after_load = after;
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 1,
+              "the load ends on rng_after_load");
+        CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0 &&
+              strstr(jbuf, "\"load\":{\"draws\":2,\"rng\":\"match\"}") != NULL,
+              "JSON reports the load check");
+        tf.rng_after_load = after + 1u;
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 0,
+              "another rng_after_load is a mismatch");
+        tf.has_rng_at_load = 0;
+        tf.has_rng_after_load = 0;
+    }
     {
         char line[64];
         ow_trace_frame big;
@@ -346,12 +419,105 @@ static void test_self_replay_and_injected_divergence(void)
     ow_sim_destroy(&sim_rep);
 }
 
+/* A recorded mission clock (c=) puts time triggers on the original's tick:
+ * the 0:01 trigger fires when the recorded total reaches one second, not
+ * when the frame clock does. */
+static void test_recorded_mission_clock(void)
+{
+    static const char dump_path[] = "test_trace_replay_clock.owtr";
+    ow_mis_mission mis;
+    ow_sim sim;
+    ow_trace_file tf, dumped;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    uint32_t k;
+    int32_t fired_free = -1, fired_clock = -1;
+    int same = 1;
+
+    build_synthetic_mission(&mis);
+    mis.trigger_count = 2u;
+    mis.triggers[1].kind      = 5u; /* Time */
+    mis.triggers[1].params[0] = 0;  /* 0 minutes */
+    mis.triggers[1].params[1] = 1;  /* 1 second */
+    mis.triggers[1].params[2] = 0;  /* elapsed time, not the countdown */
+    ow_sim_init(&sim);
+    CHECK(ow_sim_load(&sim, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load the timed mission");
+
+    memset(&tf, 0, sizeof(tf));
+    tf.schema_version = 1u;
+    snprintf(tf.mission, sizeof(tf.mission), "SYNTH01");
+    tf.original_sim = 1;
+    tf.tick_rate    = 60u;
+    tf.seed         = 77u;
+    tf.frame_count  = 40u;
+    tf.frames       = (ow_trace_frame *)calloc(tf.frame_count, sizeof(ow_trace_frame));
+    CHECK(tf.frames != NULL, "alloc clock frames");
+    if (tf.frames == NULL) {
+        ow_sim_destroy(&sim);
+        return;
+    }
+    for (k = 0u; k < tf.frame_count; k++) {
+        tf.frames[k].tick     = k;
+        tf.frames[k].dt_ticks = 2;
+        tf.frames[k].dt_us    = 33000u;
+    }
+    ow_trace_diff_opts_defaults(&opts);
+    opts.dump_path = dump_path;
+
+    /* Without c=, the frame clock (33 ms a tick) crosses one second at tick 30 */
+    CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0, "replay without a recorded clock ran");
+    CHECK(ow_trace_load_file(dump_path, &dumped) == 0 && dumped.frame_count == tf.frame_count,
+          "clock-free dump parses");
+    for (k = 0u; k < dumped.frame_count; k++) {
+        uint32_t j;
+        for (j = 0u; j < dumped.frames[k].trig_count; j++) {
+            if (dumped.frames[k].trigs[j] == 1 && fired_free < 0) fired_free = (int32_t)k;
+        }
+    }
+    CHECK(fired_free == 30, "the frame clock fires the 0:01 trigger at tick 30");
+    ow_trace_file_free(&dumped);
+
+    /* With c=, the recorded total (50 ms a tick) reaches one second at tick 19 */
+    for (k = 0u; k < tf.frame_count; k++) {
+        tf.frames[k].has_clock = 1;
+        tf.frames[k].clock_us  = (int32_t)((k + 1u) * 50000u);
+    }
+    ow_sim_reset(&sim, 77u);
+    CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0, "replay with a recorded clock ran");
+    CHECK(ow_trace_load_file(dump_path, &dumped) == 0 && dumped.frame_count == tf.frame_count,
+          "clock dump parses");
+    for (k = 0u; k < dumped.frame_count; k++) {
+        uint32_t j;
+        if (!dumped.frames[k].has_clock || dumped.frames[k].clock_us != tf.frames[k].clock_us) same = 0;
+        for (j = 0u; j < dumped.frames[k].trig_count; j++) {
+            if (dumped.frames[k].trigs[j] == 1 && fired_clock < 0) fired_clock = (int32_t)k;
+        }
+    }
+    CHECK(same, "every tick ends on the recorded clock total");
+    CHECK(fired_clock == 19, "the recorded clock fires the 0:01 trigger at tick 19");
+    CHECK(sim.has_clock_target == 0, "each target is used by one step");
+    ow_trace_file_free(&dumped);
+    (void)remove(dump_path);
+
+    /* A target behind the total does not run the clock backwards */
+    sim.has_clock_target = 1;
+    sim.clock_target_us  = 0;
+    {
+        uint64_t before = sim.mission_timer.accum_us;
+        ow_sim_step_exact(&sim, 2, 33000u);
+        CHECK(sim.mission_timer.accum_us == before, "a stale target holds the clock");
+    }
+    free(tf.frames);
+    ow_sim_destroy(&sim);
+}
+
 int main(void)
 {
     test_parser_valid_and_invalid();
     test_game_rand_sequence();
     test_compare_frames_exact_and_tolerance();
     test_self_replay_and_injected_divergence();
+    test_recorded_mission_clock();
     printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

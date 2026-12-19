@@ -107,9 +107,22 @@ typedef struct ow_trace_tick_snap {
     int32_t  trigs[OW_TRACE_MAX_TRIG_TICK];
     uint32_t unit_count;
     ow_trace_unit_snap units[OW_TRACE_MAX_UNITS];
-    int32_t  has_rng;   /* rng_state is set: write it as a fourth section */
+    int32_t  has_rng;   /* rng_state is set: write it in the fourth section */
     uint32_t rng_state; /* the game's rand() seed (0x4C65CF) as the tick began */
+    int32_t  has_clock; /* clock_us is set: write it in the fourth section */
+    int32_t  clock_us;  /* mission clock after the tick: the objective block's
+                         * microsecond total (0xA031A0), which triggers_update
+                         * (0x4843FC) advances inside mission_sim_tick */
 } ow_trace_tick_snap;
+
+/* The rand() state on either side of mission_load_entities (0x483258),
+ * written into the header as rng_at_load= and rng_after_load=. */
+typedef struct ow_trace_load_rng {
+    int32_t  have_at_load;
+    uint32_t at_load;
+    int32_t  have_after_load;
+    uint32_t after_load;
+} ow_trace_load_rng;
 
 typedef struct ow_trace_route_state {
     int32_t stage;
@@ -126,6 +139,7 @@ typedef struct ow_trace_observer_targets {
     const void *message_pump;
     const void *display_set_mode;
     const void *settings_save;
+    const void *load_entities; /* mission_load_entities (0x483258) */
 } ow_trace_observer_targets;
 
 /* Environment probe & state queries (safe inside DllMain: env vars only). */
@@ -153,6 +167,7 @@ void *ow_trace_orig_trigger_fire(void);
 void *ow_trace_orig_trigger_match(void);
 void *ow_trace_orig_message_pump(void);
 void *ow_trace_orig_display_set_mode(void);
+void *ow_trace_orig_load_entities(void);
 
 /* Runtime trace lifecycle hooks (called by dinput_proxy adapters when active). */
 void ow_trace_keep_window_active(uint8_t *exe_base);
@@ -163,6 +178,9 @@ void ow_trace_on_mission_end(uint8_t *exe_base, int32_t mission_ret);
  * records the state the tick starts from (" | r=0x...", optional). */
 typedef uint32_t (*ow_trace_rng_fn)(void);
 void ow_trace_set_rng_reader(ow_trace_rng_fn fn);
+/* Called by the mission_load_entities adapter: at_end 0 as the load
+ * begins, 1 as it returns. The next header carries both states. */
+void ow_trace_note_load_rng(int at_end);
 void ow_trace_pre_sim_tick(uint8_t *exe_base);
 void ow_trace_post_sim_tick(uint8_t *exe_base);
 void ow_trace_note_trigger(int32_t trigger_index);
@@ -182,12 +200,15 @@ void     ow_trace_sort_units(ow_trace_unit_snap *units, uint32_t count);
 void     ow_trace_sort_unique_i32(int32_t *vals, uint32_t *count);
 size_t   ow_trace_format_header(char *buf, size_t cap, const char *mission,
                                 int original_sim, uint32_t tick_rate,
-                                uint32_t seed, int driver_id);
+                                uint32_t seed, int driver_id,
+                                const ow_trace_load_rng *load_rng);
 size_t   ow_trace_format_tick(char *buf, size_t cap,
                               const ow_trace_tick_snap *snap);
 size_t   ow_trace_format_footer(char *buf, size_t cap, uint32_t ticks,
                                 int32_t final_result, int32_t px, int32_t py,
                                 int32_t pz, int32_t hp, int32_t armour);
+void     ow_trace_load_rng_note(ow_trace_load_rng *st, int at_end,
+                                uint32_t state);
 void     ow_trace_reset_for_test(void);
 
 #endif /* OW_HOOK_TRACE_H */
