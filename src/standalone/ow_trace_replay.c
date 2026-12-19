@@ -1,5 +1,4 @@
 #include "standalone/ow_trace_replay.h"
-#include "standalone/ow_unit_setup.h"
 
 #include "standalone/ow_ai.h"
 
@@ -23,7 +22,8 @@ enum {
     TR_CAT_MODE     = 1u << 8,
     TR_CAT_RESULT   = 1u << 9,
     TR_CAT_TRIGGERS = 1u << 10,
-    TR_CAT_UNITS    = 1u << 11
+    TR_CAT_UNITS    = 1u << 11,
+    TR_CAT_UNIT_FLAGS = 1u << 12
 };
 
 #define OW_TRACE_DUMP_LINE_CAP 16384u
@@ -70,139 +70,116 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
+/* Require a whole token. In particular, a minus sign cannot separate two
+ * columns and a suffix on a header value cannot be silently discarded. */
+static int tok_end(char c)
+{
+    return c == '\0' || c == ' ' || c == '\t' || c == ',' || c == ';' || c == '|';
+}
+
 static int parse_i32_tok(const char **pp, int32_t *out)
 {
     const char *p = skip_ws(*pp);
-    char *end = NULL;
-    long v;
-    if (*p == '\0') return -1;
+    char *end;
+    long long v;
+    if (*p != '-' && !isdigit((unsigned char)*p)) return -1;
     errno = 0;
-    v = strtol(p, &end, 0);
-    if (errno == ERANGE || end == p) return -1;
+    v = strtoll(p, &end, 10);
+    if (errno == ERANGE || end == p || !tok_end(*end) ||
+        v < INT32_MIN || v > INT32_MAX) return -1;
     *out = (int32_t)v;
-    *pp  = end;
+    *pp = end;
     return 0;
 }
 
 static int parse_u32_tok(const char **pp, uint32_t *out)
 {
     const char *p = skip_ws(*pp);
-    char *end = NULL;
-    unsigned long v;
-    if (*p == '\0' || *p == '-') return -1;
+    char *end;
+    unsigned long long v;
+    if (!isdigit((unsigned char)*p)) return -1;
     errno = 0;
-    v = strtoul(p, &end, 0);
-    if (errno == ERANGE || end == p) return -1;
+    v = strtoull(p, &end, 10);
+    if (errno == ERANGE || !tok_end(*end) || v > UINT32_MAX) return -1;
     *out = (uint32_t)v;
-    *pp  = end;
+    *pp = end;
     return 0;
+}
+
+static int parse_hex_tok(const char **pp, uint32_t *out)
+{
+    const char *p = skip_ws(*pp);
+    char *end;
+    unsigned long v;
+    if (p[0] != '0' || p[1] != 'x' || !isxdigit((unsigned char)p[2])) return -1;
+    v = strtoul(p, &end, 16);
+    if (end - p > 10 || !tok_end(*end)) return -1; /* at most 8 hex digits */
+    *out = (uint32_t)v;
+    *pp = end;
+    return 0;
+}
+
+/* OWTR v1 has fixed, ordered keys. Match a complete key including '='. */
+static int take_key(const char **pp, const char *key)
+{
+    const char *p = skip_ws(*pp);
+    size_t n = strlen(key);
+    if (p == *pp || strncmp(p, key, n) != 0 || p[n] == '\0' ||
+        p[n] == ' ' || p[n] == '\t') return 0;
+    *pp = p + n;
+    return 1;
 }
 
 static int parse_header_line(const char *line, ow_trace_file *out)
 {
     const char *p = skip_ws(line);
-    uint32_t ver = 0u;
-    if (strncmp(p, "OWTR", 4u) != 0 || (p[4] != ' ' && p[4] != '\t')) {
-        return -1;
+    size_t n;
+    if (strncmp(p, "OWTR", 4u) != 0 || (p[4] != ' ' && p[4] != '\t')) return -1;
+    p = skip_ws(p + 4);
+    if (*p != '1') return -1;
+    p++;
+    out->schema_version = OW_TRACE_SCHEMA_V1;
+    if (!take_key(&p, "mission=")) return -1;
+    n = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+    if (n == 0u || n >= sizeof(out->mission)) return -1;
+    memcpy(out->mission, p, n);
+    out->mission[n] = '\0';
+    p += n;
+    if (!take_key(&p, "original_sim=") || (*p != '0' && *p != '1')) return -1;
+    out->original_sim = *p++ - '0';
+    if (!take_key(&p, "tick_rate=") || parse_u32_tok(&p, &out->tick_rate) != 0 ||
+        out->tick_rate == 0u) return -1;
+    if (!take_key(&p, "seed=") || parse_u32_tok(&p, &out->seed) != 0) return -1;
+    if (!take_key(&p, "driver=") || parse_i32_tok(&p, &out->driver_id) != 0) return -1;
+    if (take_key(&p, "rng_at_load=")) {
+        if (parse_hex_tok(&p, &out->rng_at_load) != 0) return -1;
+        out->has_rng_at_load = 1;
     }
-    p += 4;
-    if (parse_u32_tok(&p, &ver) != 0 || ver != OW_TRACE_SCHEMA_V1) {
-        return -1;
+    if (take_key(&p, "rng_after_load=")) {
+        if (parse_hex_tok(&p, &out->rng_after_load) != 0) return -1;
+        out->has_rng_after_load = 1;
     }
-    out->schema_version = ver;
-    out->tick_rate      = 60u;
-
-    while (*(p = skip_ws(p)) != '\0') {
-        char key[32];
-        char val[96];
-        size_t kl = 0u, vl = 0u;
-        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '\t') {
-            if (kl + 1u < sizeof(key)) key[kl++] = *p;
-            p++;
-        }
-        key[kl] = '\0';
-        if (*p != '=') return -1;
-        p++;
-        while (*p != '\0' && *p != ' ' && *p != '\t') {
-            if (vl + 1u < sizeof(val)) val[vl++] = *p;
-            p++;
-        }
-        val[vl] = '\0';
-
-        if (strcmp(key, "mission") == 0) {
-            size_t mlen = strlen(val);
-            if (mlen == 0u || mlen >= sizeof(out->mission)) return -1;
-            memcpy(out->mission, val, mlen + 1u);
-        } else if (strcmp(key, "original_sim") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->original_sim) != 0) return -1;
-        } else if (strcmp(key, "tick_rate") == 0) {
-            const char *vp = val;
-            if (parse_u32_tok(&vp, &out->tick_rate) != 0 || out->tick_rate == 0u) return -1;
-        } else if (strcmp(key, "seed") == 0) {
-            const char *vp = val;
-            if (parse_u32_tok(&vp, &out->seed) != 0) return -1;
-        } else if (strcmp(key, "driver") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->driver_id) != 0) return -1;
-        } else if (strcmp(key, "rng_at_load") == 0) {
-            const char *vp = val;
-            if (parse_u32_tok(&vp, &out->rng_at_load) != 0) return -1;
-            out->has_rng_at_load = 1;
-        } else if (strcmp(key, "rng_after_load") == 0) {
-            const char *vp = val;
-            if (parse_u32_tok(&vp, &out->rng_after_load) != 0) return -1;
-            out->has_rng_after_load = 1;
-        }
-    }
-    return (out->mission[0] != '\0') ? 0 : -1;
+    return *skip_ws(p) == '\0' ? 0 : -1;
 }
 
 static int parse_footer_line(const char *line, ow_trace_file *out)
 {
     const char *p = skip_ws(line);
-    if (*p != 'E' || (p[1] != ' ' && p[1] != '\t')) return -1;
+    if (*p != 'E') return -1;
     p++;
+    if (!take_key(&p, "ticks=") || parse_u32_tok(&p, &out->footer_ticks) != 0 ||
+        out->footer_ticks != out->frame_count) return -1;
+    if (!take_key(&p, "final_result=") || parse_i32_tok(&p, &out->footer_result) != 0) return -1;
+    if (!take_key(&p, "final_pos=")) return -1;
+    if (parse_i32_tok(&p, &out->footer_pos[0]) != 0 || *p != ',') return -1;
+    p++;
+    if (parse_i32_tok(&p, &out->footer_pos[1]) != 0 || *p != ',') return -1;
+    p++;
+    if (parse_i32_tok(&p, &out->footer_pos[2]) != 0) return -1;
+    if (!take_key(&p, "final_hp=") || parse_i32_tok(&p, &out->footer_hp) != 0) return -1;
+    if (!take_key(&p, "final_armour=") || parse_i32_tok(&p, &out->footer_armour) != 0) return -1;
     out->has_footer = 1;
-    while (*(p = skip_ws(p)) != '\0') {
-        char key[32];
-        char val[96];
-        size_t kl = 0u, vl = 0u;
-        while (*p != '\0' && *p != '=' && *p != ' ' && *p != '\t') {
-            if (kl + 1u < sizeof(key)) key[kl++] = *p;
-            p++;
-        }
-        key[kl] = '\0';
-        if (*p != '=') return -1;
-        p++;
-        while (*p != '\0' && *p != ' ' && *p != '\t') {
-            if (vl + 1u < sizeof(val)) val[vl++] = *p;
-            p++;
-        }
-        val[vl] = '\0';
-
-        if (strcmp(key, "ticks") == 0) {
-            const char *vp = val;
-            if (parse_u32_tok(&vp, &out->footer_ticks) != 0) return -1;
-        } else if (strcmp(key, "final_result") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->footer_result) != 0) return -1;
-        } else if (strcmp(key, "final_hp") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->footer_hp) != 0) return -1;
-        } else if (strcmp(key, "final_armour") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->footer_armour) != 0) return -1;
-        } else if (strcmp(key, "final_pos") == 0) {
-            const char *vp = val;
-            if (parse_i32_tok(&vp, &out->footer_pos[0]) != 0 || *vp != ',') return -1;
-            vp++;
-            if (parse_i32_tok(&vp, &out->footer_pos[1]) != 0 || *vp != ',') return -1;
-            vp++;
-            if (parse_i32_tok(&vp, &out->footer_pos[2]) != 0) return -1;
-        }
-    }
-    return 0;
+    return *skip_ws(p) == '\0' ? 0 : -1;
 }
 
 static int parse_tick_line(const char *line, ow_trace_frame *fr)
@@ -212,10 +189,11 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
     if (*p != 'T' || (p[1] != ' ' && p[1] != '\t')) return -1;
     p++;
 
-    if (parse_u32_tok(&p, &fr->tick) != 0) return -1;
+    /* Reports use signed tick indices and reserve negative values. */
+    if (parse_u32_tok(&p, &fr->tick) != 0 || fr->tick > INT32_MAX) return -1;
     if (parse_i32_tok(&p, &fr->dt_ticks) != 0) return -1;
     if (parse_u32_tok(&p, &fr->dt_us) != 0) return -1;
-    if (parse_u32_tok(&p, &fr->actions) != 0) return -1;
+    if (parse_hex_tok(&p, &fr->actions) != 0) return -1;
     if (parse_i32_tok(&p, &fr->mouse_dx) != 0) return -1;
     if (parse_i32_tok(&p, &fr->mouse_dy) != 0) return -1;
     if (parse_i32_tok(&p, &fr->pos[0]) != 0) return -1;
@@ -232,7 +210,7 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
     if (parse_i32_tok(&p, &fr->fuel) != 0) return -1;
     if (parse_i32_tok(&p, &fr->weapon) != 0) return -1;
     if (parse_i32_tok(&p, &fr->grounded) != 0) return -1;
-    if (parse_u32_tok(&p, &fr->mode) != 0) return -1;
+    if (parse_hex_tok(&p, &fr->mode) != 0) return -1;
     if (parse_i32_tok(&p, &fr->result) != 0) return -1;
 
     p = skip_ws(p);
@@ -245,10 +223,10 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
     } else {
         for (;;) {
             int32_t tid = 0;
-            if (parse_i32_tok(&p, &tid) != 0) return -1;
-            if (fr->trig_count < OW_TRACE_MAX_TRIGS) {
-                fr->trigs[fr->trig_count++] = tid;
-            }
+            if (fr->trig_count >= OW_TRACE_MAX_TRIGS ||
+                parse_i32_tok(&p, &tid) != 0 || tid < 0 ||
+                (fr->trig_count > 0u && tid <= fr->trigs[fr->trig_count - 1u])) return -1;
+            fr->trigs[fr->trig_count++] = tid;
             if (*p == ',') {
                 p++;
                 continue;
@@ -268,7 +246,10 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
         for (;;) {
             ow_trace_unit u;
             memset(&u, 0, sizeof(u));
-            if (parse_i32_tok(&p, &u.unit_id) != 0 || *p != ',') return -1;
+            if (fr->unit_count >= OW_TRACE_MAX_UNITS ||
+                parse_i32_tok(&p, &u.unit_id) != 0 || *p != ',' || u.unit_id < 0 ||
+                (fr->unit_count > 0u && u.unit_id <= fr->units[fr->unit_count - 1u].unit_id))
+                return -1;
             p++;
             if (parse_i32_tok(&p, &u.pos[0]) != 0 || *p != ',') return -1;
             p++;
@@ -278,10 +259,8 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
             p++;
             if (parse_i32_tok(&p, &u.hp) != 0 || *p != ',') return -1;
             p++;
-            if (parse_u32_tok(&p, &u.state_flags) != 0) return -1;
-            if (fr->unit_count < OW_TRACE_MAX_UNITS) {
-                fr->units[fr->unit_count++] = u;
-            }
+            if (parse_hex_tok(&p, &u.state_flags) != 0) return -1;
+            fr->units[fr->unit_count++] = u;
             if (*p == ';') {
                 p++;
                 continue;
@@ -298,19 +277,19 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
         p = skip_ws(p + 1);
         if (p[0] == 'r' && p[1] == '=') {
             p += 2;
-            if (parse_u32_tok(&p, &fr->rng_state) != 0) return -1;
+            if (skip_ws(p) != p || parse_hex_tok(&p, &fr->rng_state) != 0) return -1;
             fr->has_rng = 1;
             p = skip_ws(p);
         }
         if (p[0] == 'c' && p[1] == '=') {
             p += 2;
-            if (parse_i32_tok(&p, &fr->clock_us) != 0) return -1;
+            if (skip_ws(p) != p || parse_i32_tok(&p, &fr->clock_us) != 0) return -1;
             fr->has_clock = 1;
             p = skip_ws(p);
         }
         if (p[0] == 'e' && p[1] == '=') {
             p += 2;
-            if (parse_u32_tok(&p, &fr->rng_end) != 0) return -1;
+            if (skip_ws(p) != p || parse_hex_tok(&p, &fr->rng_end) != 0) return -1;
             fr->has_rng_end = 1;
             p = skip_ws(p);
         }
@@ -365,7 +344,7 @@ int ow_trace_parse(const char *text, ow_trace_file *out)
                 return -1;
             }
             got_header = 1;
-        } else if (*q == 'T') {
+        } else if (*q == 'T' && !out->has_footer) {
             ow_trace_frame fr;
             if (parse_tick_line(q, &fr) != 0) {
                 if (line_buf != stack_buf) free(line_buf);
@@ -383,7 +362,7 @@ int ow_trace_parse(const char *text, ow_trace_file *out)
                 ow_trace_file_free(out);
                 return -1;
             }
-        } else if (*q == 'E') {
+        } else if (*q == 'E' && !out->has_footer) {
             if (parse_footer_line(q, out) != 0) {
                 if (line_buf != stack_buf) free(line_buf);
                 ow_trace_file_free(out);
@@ -430,7 +409,8 @@ int ow_trace_load_file(const char *path, ow_trace_file *out)
         fclose(fp);
         return -1;
     }
-    if (fread(buf, 1u, (size_t)flen, fp) != (size_t)flen) {
+    if (fread(buf, 1u, (size_t)flen, fp) != (size_t)flen ||
+        memchr(buf, '\0', (size_t)flen) != NULL) {
         free(buf);
         fclose(fp);
         return -1;
@@ -457,7 +437,7 @@ static int32_t deg_to_4096(float deg)
 
 static int32_t angle_diff_4096(int32_t a, int32_t b)
 {
-    int32_t d = (a - b) % 4096;
+    int32_t d = (int32_t)(((int64_t)a - (int64_t)b) % 4096);
     if (d > 2048)  d -= 4096;
     if (d < -2048) d += 4096;
     return (d < 0) ? -d : d;
@@ -854,43 +834,67 @@ int ow_trace_compare_frames(const ow_trace_frame *orig,
             const ow_trace_unit *ou = &orig->units[i];
             const ow_trace_unit *su = find_unit_by_id(sa, ou->unit_id);
             if (su == NULL) {
+                if (mask & TR_CAT_UNITS) continue;
                 mask |= TR_CAT_UNITS;
                 snprintf(frag, sizeof(frag), "unit[%d]", (int)ou->unit_id);
                 append_field(out_fields, fields_cap, frag);
                 snprintf(frag, sizeof(frag), "unit[%d] missing in standalone", (int)ou->unit_id);
                 append_detail(out_detail, detail_cap, frag);
                 if (!has_primary) { primary_delta = 1.0; has_primary = 1; }
-                break;
+                continue;
             }
-            {
+            if (ou->state_flags != su->state_flags && !(mask & TR_CAT_UNIT_FLAGS)) {
+                mask |= TR_CAT_UNIT_FLAGS;
+                snprintf(frag, sizeof(frag), "unit[%d].flags", (int)ou->unit_id);
+                append_field(out_fields, fields_cap, frag);
+                snprintf(frag, sizeof(frag), "unit[%d].flags orig=0x%x sa=0x%x",
+                         (int)ou->unit_id, (unsigned)ou->state_flags, (unsigned)su->state_flags);
+                append_detail(out_detail, detail_cap, frag);
+                if (!has_primary) { primary_delta = 1.0; has_primary = 1; }
+            }
+            if (!(mask & TR_CAT_UNITS)) {
                 int32_t udx = i32_abs_diff(ou->pos[0], su->pos[0]);
                 int32_t udy = i32_abs_diff(ou->pos[1], su->pos[1]);
                 int32_t udz = i32_abs_diff(ou->pos[2], su->pos[2]);
                 int32_t uhp = i32_abs_diff(ou->hp, su->hp);
-                if (udx > opts->unit_pos_tol || udy > opts->unit_pos_tol ||
-                    udz > opts->unit_pos_tol || uhp > opts->stat_tol) {
+                int pos_diff = udx > opts->unit_pos_tol || udy > opts->unit_pos_tol ||
+                               udz > opts->unit_pos_tol;
+                if (pos_diff || uhp > opts->stat_tol) {
                     double udist = sqrt((double)udx * (double)udx +
                                         (double)udy * (double)udy +
                                         (double)udz * (double)udz);
                     mask |= TR_CAT_UNITS;
                     snprintf(frag, sizeof(frag), "unit[%d].%s",
                              (int)ou->unit_id,
-                             (uhp > opts->stat_tol && udist <= (double)opts->unit_pos_tol)
-                                 ? "hp" : "pos");
+                             pos_diff ? "pos" : "hp");
                     append_field(out_fields, fields_cap, frag);
                     snprintf(frag, sizeof(frag),
                              "unit[%d] orig=(%d,%d,%d,hp=%d) sa=(%d,%d,%d,hp=%d) delta=%.1f",
                              (int)ou->unit_id,
                              (int)ou->pos[0], (int)ou->pos[1], (int)ou->pos[2], (int)ou->hp,
                              (int)su->pos[0], (int)su->pos[1], (int)su->pos[2], (int)su->hp,
-                             (udist > 0.0) ? udist : (double)uhp);
+                             pos_diff ? udist : (double)uhp);
                     append_detail(out_detail, detail_cap, frag);
                     if (!has_primary) {
-                        primary_delta = (udist > 0.0) ? udist : (double)uhp;
+                        primary_delta = pos_diff ? udist : (double)uhp;
                         has_primary = 1;
                     }
-                    break;
                 }
+            }
+        }
+        /* A subset of the standalone roster is not a match. When all
+         * recorded IDs were found, only a larger roster can add an ID. */
+        if (!(mask & TR_CAT_UNITS) && sa->unit_count > orig->unit_count) {
+            for (i = 0u; i < sa->unit_count; i++) {
+                int32_t id = sa->units[i].unit_id;
+                if (find_unit_by_id(orig, id) != NULL) continue;
+                mask |= TR_CAT_UNITS;
+                snprintf(frag, sizeof(frag), "unit[%d]", (int)id);
+                append_field(out_fields, fields_cap, frag);
+                snprintf(frag, sizeof(frag), "unit[%d] extra in standalone", (int)id);
+                append_detail(out_detail, detail_cap, frag);
+                if (!has_primary) primary_delta = 1.0;
+                break;
             }
         }
     }
@@ -910,7 +914,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     FILE *dump = NULL;
     char *dump_line = NULL;
     ow_trace_frame last_sa;
-    uint32_t tick_rng = 0u;
+    uint32_t tick_rng = 0u, load_begin, load_end;
 
     memset(&last_sa, 0, sizeof(last_sa));
     if (sim == NULL || !sim->loaded || trace == NULL ||
@@ -937,20 +941,19 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_result_tick   = -1;
     out_report->first_trigger_tick  = -1;
     out_report->first_unit_tick     = -1;
+    out_report->first_unit_flags_tick = -1;
     out_report->max_pos_err_tick    = -1;
     out_report->draws_first_div     = -2; /* -1 once a tick has both states */
 
-    /* The load's draws, as the original makes them before tick 0 */
-    {
-        uint32_t lseed = trace->has_rng_at_load ? trace->rng_at_load : sim->seed;
-        out_report->load_draws = ow_unit_load_draws(
-            &sim->mission, ow_unit_load_player_squad_size(&sim->mission), &lseed, NULL);
-        out_report->load_rng = (trace->has_rng_at_load && trace->has_rng_after_load)
-                                   ? (lseed == trace->rng_after_load) : -1;
-        /* and the members get the values those draws give */
-        if (trace->has_rng_at_load)
-            ow_ai_load_actors(sim, trace->rng_at_load);
-    }
+    /* Measure the actual member build. Recomputing from the mission alone
+     * would count wingmen even without a loaded single-player level. */
+    if (trace->has_rng_at_load)
+        ow_ai_load_actors(sim, trace->rng_at_load);
+    if (ow_ai_actor_load_stats(sim, &load_begin, &load_end, &out_report->load_draws) != 0)
+        return -1;
+    out_report->load_rng = (trace->has_rng_at_load && trace->has_rng_after_load)
+                               ? (load_begin == trace->rng_at_load && load_end == trace->rng_after_load)
+                               : -1;
 
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
         dump = fopen(opts->dump_path, "wb");
@@ -960,10 +963,16 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             free(dump_line);
             return -1;
         }
-        fprintf(dump, "# openoutwars standalone replay of %s\n"
-                      "OWTR 1 mission=%s original_sim=0 tick_rate=%u seed=%u driver=%d\n",
+        if (fprintf(dump, "# openoutwars standalone replay of %s\n"
+                      "OWTR 1 mission=%s original_sim=0 tick_rate=%u seed=%u driver=%d"
+                      " rng_at_load=0x%x rng_after_load=0x%x\n",
                 trace->mission, trace->mission, (unsigned)trace->tick_rate,
-                (unsigned)trace->seed, (int)trace->driver_id);
+                (unsigned)trace->seed, (int)trace->driver_id,
+                (unsigned)load_begin, (unsigned)load_end) < 0) {
+            fclose(dump);
+            free(dump_line);
+            return -1;
+        }
     }
 
     for (i = 0u; i < trace->frame_count; i++) {
@@ -1006,12 +1015,14 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         sa.rng_state   = tick_rng;
         sa.has_rng_end = 1;
         sa.rng_end     = sim->rng_state;
-        /* the draws: does the tick end where the next recorded one begins? */
-        if (orig->has_rng && i + 1u < trace->frame_count &&
-            trace->frames[i + 1u].has_rng) {
+        /* A standalone dump records the end directly, even for its last
+         * tick. Its next tick can start on a different, recorded stream. */
+        if (orig->has_rng_end || (orig->has_rng && i + 1u < trace->frame_count &&
+                                  trace->frames[i + 1u].has_rng)) {
+            uint32_t expected = orig->has_rng_end ? orig->rng_end : trace->frames[i + 1u].rng_state;
             if (out_report->draws_first_div == -2)
                 out_report->draws_first_div = -1;
-            if (sim->rng_state == trace->frames[i + 1u].rng_state) {
+            if (sim->rng_state == expected) {
                 out_report->draws_alike++;
             } else if (out_report->draws_first_div < 0) {
                 out_report->draws_first_div = (int32_t)orig->tick;
@@ -1022,7 +1033,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                            ? 0x7FFFFFFF : (int32_t)sim->mission_timer.accum_us;
         if (dump != NULL) {
             size_t n = ow_trace_format_frame(dump_line, OW_TRACE_DUMP_LINE_CAP, &sa);
-            if (n > 0u) fwrite(dump_line, 1u, n, dump);
+            if (n == 0u || fwrite(dump_line, 1u, n, dump) != n) {
+                fclose(dump);
+                free(dump_line);
+                return -1;
+            }
             last_sa = sa;
         }
 
@@ -1075,6 +1090,8 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                 out_report->first_trigger_tick = (int32_t)orig->tick;
             if ((cat_mask & TR_CAT_UNITS) && out_report->first_unit_tick < 0)
                 out_report->first_unit_tick = (int32_t)orig->tick;
+            if ((cat_mask & TR_CAT_UNIT_FLAGS) && out_report->first_unit_flags_tick < 0)
+                out_report->first_unit_flags_tick = (int32_t)orig->tick;
         }
 
         out_report->ticks_compared++;
@@ -1100,11 +1117,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     }
 
     if (dump != NULL) {
-        fprintf(dump, "E ticks=%u final_result=%d final_pos=%d,%d,%d final_hp=%d final_armour=%d\n",
+        int written = fprintf(dump, "E ticks=%u final_result=%d final_pos=%d,%d,%d final_hp=%d final_armour=%d\n",
                 (unsigned)trace->frame_count, (int)last_sa.result, (int)last_sa.pos[0],
                 (int)last_sa.pos[1], (int)last_sa.pos[2], (int)last_sa.hp, (int)last_sa.armour);
-        fclose(dump);
         free(dump_line);
+        if (fclose(dump) != 0 || written < 0) return -1;
     }
     return 0;
 }
@@ -1149,7 +1166,7 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"first_div_detail\":\"%s\",\"first_div_delta\":%.2f,"
         "\"category_first_div\":{\"pos\":%d,\"heading\":%d,\"vel\":%d,"
         "\"hp\":%d,\"armour\":%d,\"fuel\":%d,\"weapon\":%d,\"grounded\":%d,"
-        "\"mode\":%d,\"result\":%d,\"triggers\":%d,\"units\":%d},"
+        "\"mode\":%d,\"result\":%d,\"triggers\":%d,\"units\":%d,\"unit_flags\":%d},"
         "\"max_pos_err\":%.2f,\"max_pos_err_tick\":%d,"
         "\"orig_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
@@ -1180,6 +1197,7 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (int)rep->first_result_tick,
         (int)rep->first_trigger_tick,
         (int)rep->first_unit_tick,
+        (int)rep->first_unit_flags_tick,
         rep->max_pos_err,
         (int)rep->max_pos_err_tick,
         (int)rep->orig_final_pos[0], (int)rep->orig_final_pos[1], (int)rep->orig_final_pos[2],
