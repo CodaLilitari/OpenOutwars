@@ -16,6 +16,11 @@ rag02 tick 1 (player push and wingman), Mik01 tick 22 (dropship hover)
 and oasis6 tick 28 (wingman). The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
+The [engine agent protocol](phase4.md#drive-the-simulation) has seven tools.
+`compare_trace` accepts a game directory and OWTR path without a prior load.
+The MCP reports match the CLI on all eight recordings. Read `rng_coverage`
+alongside `report` to distinguish synchronized gameplay from draw agreement.
+
 **14 December 2026 review and active worklist:**
 Red reviewed `main` at `7bac922` in [review-2026-12-14.md](review-2026-12-14.md),
 opened issues [#8](https://github.com/CodaLilitari/OpenOutwars/issues/8) and

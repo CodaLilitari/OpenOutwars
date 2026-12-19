@@ -470,6 +470,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed);
 
 /* Input & deterministic single-frame simulation tick (zero blocking!). */
 void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in);
+/* Merge the action mask and held scan codes, also used for agent receipts. */
+uint32_t ow_sim_resolve_actions(const ow_sim_input *in);
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 

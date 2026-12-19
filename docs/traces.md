@@ -37,7 +37,11 @@ To compare tick by tick rather than only at the first divergence, `--trace-dump 
 
 Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutwars` (Linux GCC 15) and retail GOG 1.0 data (`outwars-gog`). Every trace below was recorded with **`original_sim=1`** (only the 8 observer trampolines of that build installed; original `outwars.exe` simulation executing unmodified).
 
-### Current Measurements (Stage 11: Hunt, on the round 2 recordings)
+### Current measurements
+
+See the [19 December comparison table](review-2026-12-19.md#original-recordings) for the five complete matches, first differences in the three remaining recordings and independent RNG checks. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
+
+### Earlier measurements (Stage 11, Hunt, on the round 2 recordings)
 
 Vespera recorded the eight traces again on 15 December ([#31](https://github.com/CodaLilitari/OpenOutwars/pull/31)) with a DLL that writes the game's generator state on every tick (section 3). She then recorded them once more ([#33](https://github.com/CodaLilitari/OpenOutwars/pull/33), "round 2") with a DLL that also writes the generator state on either side of the mission load and the mission clock on each tick. The tables below replay the round 2 recordings; the stage table further down keeps the results on the earlier recordings.
 

@@ -88,7 +88,7 @@ Implemented in its own standalone **`GPL-3.0-or-later`** repository (`blender-ou
 ### Agent hooks in the engine (implemented — [docs/phase4.md](phase4.md))
 
 - **Headless mode (`openoutwars --headless`):** fixed-timestep, seeded deterministic simulation (`ow_sim.c`) with canonical SHA-256 state hashes and no window, renderer, or sound required.
-- **Control (`openoutwars-mcp` & `openoutwars --json-control`):** MCP stdio server and plain JSON control exposing `load_mission`, `step_frames`, `send_input`, `read_state`, `run_replay`, and `capture_frame` (offscreen GL3 PNG capture with SHA-256 receipts).
+- **Control (`openoutwars-mcp` & `openoutwars --json-control`):** MCP stdio server and plain JSON control exposing `load_mission`, `step_frames`, `send_input`, `read_state`, `run_replay`, [`compare_trace`](phase4.md#compare-a-recording) for isolated OWTR comparisons, and `capture_frame` (offscreen GL3 PNG capture with SHA-256 receipts).
 - **Replays & fan-made missions:** deterministic CSV keyframe replay (`ow_replay.c`) repeats bit-for-bit across GCC 15, Clang 21, Win64, and WebAssembly (`tests/phase4/test_standalone_sim.c`) on GOG (`Mik01`, `Rag01`, `Anub03`) and community fan missions (`abyss.mis`, `anub1-sml.mis`). Eight traces recorded from `outwars.exe` through the hook DLL are replayed with `tools/replay_traces.py` ([traces.md](traces.md), [handoff Item 4](handoff-vespera-2026-12-14.md#4-record-the-original-and-replay-it-the-main-job)).
 
 ### Archives (implemented)
@@ -111,6 +111,8 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
 
 ## Goal: unit parity in the eight traces
+
+**19 December check.** [Five of eight recordings match](review-2026-12-19.md#original-recordings) with per-tick RNG synchronization. Agents can run the same exact comparison through `compare_trace`. All load states agree. Continuous RNG remains open.
 
 Set on 15 December 2026. The standalone runs the units as the original does: every squad's members are actors with the original's classes, created at load and ticked as in `outwars.exe` ([Unit actors](reverse-engineering.md#unit-actors)).
 

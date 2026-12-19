@@ -437,9 +437,11 @@ static int32_t sim_body_rand15(void *user)
     return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
 }
 
-static uint32_t sim_resolve_actions(const ow_sim_input *in)
+uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
 {
-    uint32_t acts = in->actions;
+    uint32_t acts;
+    if (!in) return 0;
+    acts = in->actions;
     if (in->has_dik) {
         if ((in->dik_keys[OW_DIK_W] & 0x80u) || (in->dik_keys[OW_DIK_UP] & 0x80u)) {
             acts |= OW_SIM_ACT_FORWARD;
@@ -1048,7 +1050,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
     }
 
-    acts = sim_resolve_actions(&sim->input);
+    acts = ow_sim_resolve_actions(&sim->input);
 
     /* Camera toggle on rising edge */
     if ((acts & OW_SIM_ACT_CAMERA_TOGGLE) != 0u && (sim->prev_actions & OW_SIM_ACT_CAMERA_TOGGLE) == 0u) {
@@ -1735,11 +1737,12 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
     jw_raw(&w, ",\"mission\":");
     jw_str(&w, sim->mission_name);
     snprintf(tmp, sizeof(tmp),
-             ",\"tick\":%" PRIu64 ",\"sim_time_ms\":%" PRIu64 ",\"seed\":%u,\"mission_result\":%d,"
+             ",\"tick\":%" PRIu64 ",\"sim_time_ms\":%" PRIu64 ",\"seed\":%u,\"rng_state\":%u,\"mission_result\":%d,"
              "\"victory\":%s,\"countdown_active\":%s,\"countdown_ms\":%" PRId64 ",\"state_hash\":\"%s\",",
              sim->tick,
              sim->sim_time_us / 1000u,
              (unsigned)sim->seed,
+             (unsigned)sim->rng_state,
              (int)sim->mission_result,
              (sim->mission_result == OW_MISSION_VICTORY) ? "true" : "false",
              sim->countdown_active ? "true" : "false",
@@ -1810,8 +1813,12 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
         jw_raw(&w, tmp);
         jw_str(&w, u->name);
         snprintf(tmp, sizeof(tmp),
-                 ",\"side\":%d,\"active\":%s,\"alive\":%s,\"hp\":%d,\"pos\":[%d,%d,%d]}",
-                 (int)u->side,
+                 ",\"type_id\":%d,\"side\":%d,\"active_order\":%d,"
+                 "\"is_player\":%s,\"lod_materialized\":%s,"
+                 "\"active\":%s,\"alive\":%s,\"hp\":%d,\"pos\":[%d,%d,%d]}",
+                 (int)u->type_id, (int)u->side, (int)u->active_order,
+                 u->is_player ? "true" : "false",
+                 u->lod_materialized ? "true" : "false",
                  u->active ? "true" : "false",
                  u->alive ? "true" : "false",
                  (int)u->hp,

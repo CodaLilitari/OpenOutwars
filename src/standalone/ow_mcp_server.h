@@ -14,6 +14,7 @@
  *   - send_input(keys, mouse_dx, mouse_dy, actions)
  *   - read_state()
  *   - run_replay(replay_csv, ...)
+ *   - compare_trace(game_dir, trace_path)
  *   - capture_frame(out_png, visual_mode, width?, height?)
  */
 

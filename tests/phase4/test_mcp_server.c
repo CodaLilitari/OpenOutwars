@@ -13,8 +13,8 @@
 /* OpenOutwars Phase 4: JSON-RPC 2.0 / MCP Server End-to-End Test Suite.
  *
  * Tests:
- *   - initialize, notifications/initialized, ping, tools/list (all 6 tools + schemas)
- *   - tools/call: load_mission, send_input, step_frames, read_state, run_replay, capture_frame
+ *   - initialize, notifications/initialized, ping, tools/list (all 7 tools + schemas)
+ *   - tools/call: load_mission, send_input, step_frames, read_state, run_replay, capture_frame, compare_trace
  *   - Plain JSON control CLI mode ({"cmd":"..."})
  *   - Content-Length framed stdio MCP transport
  *   - Real GOG Mik01 standalone victory & offscreen PNG capture via MCP (when OW_TEST_GAME_DIR set)
@@ -203,7 +203,7 @@ static void test_mcp_protocol_and_synthetic_tools(void)
         srv, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
         resp, sizeof(resp)), 0);
 
-    /* 3. tools/list -> all 6 required tools present */
+    /* 3. tools/list -> all 7 required tools present */
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
         srv, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
         resp, sizeof(resp)), 1);
@@ -213,6 +213,24 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"read_state\"") != NULL);
     OW_ASSERT(strstr(resp, "\"run_replay\"") != NULL);
     OW_ASSERT(strstr(resp, "\"capture_frame\"") != NULL);
+
+    OW_ASSERT(strstr(resp, "\"compare_trace\"") != NULL);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
+        srv, "{\"cmd\":\"compare_trace\"}", resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "\"error\"") != NULL);
+    OW_ASSERT(ow_mcp_server_game(srv) == NULL);
+    {
+        char esc[1024];
+        json_escape_str(mis_path, esc, sizeof(esc));
+        snprintf(req, sizeof req,
+                 "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"compare_trace\",\"arguments\":{"
+                 "\"game_dir\":\".\",\"trace_path\":\"%s\"}}}", esc);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"isError\":true") != NULL);
+        OW_ASSERT(strstr(resp, "valid OWTR") != NULL);
+        OW_ASSERT(ow_mcp_server_game(srv) == NULL);
+    }
 
     /* 4. tools/call load_mission */
     {
@@ -227,6 +245,26 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp, "\"ok\":true") != NULL);
+
+    /* Physical key names and numeric DIKs must give identical controls.
+     * A semantic action remains available independently of physical E. */
+    {
+        char other[512];
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"keys\":[\"G\",\"r\",\"E\",\"Q\",\"F\",\"X\"]}",
+            resp, sizeof resp), 1);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"keys\":[34,19,18,16,33,45]}", other, sizeof other), 1);
+        OW_ASSERT_STREQ(resp, other);
+        OW_ASSERT(strstr(resp, "\"actions\":258048") != NULL);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"actions\":[\"glider\",\"reload\",\"weapon_next\","
+            "\"weapon_prev\",\"use_switch\",\"remote_det\"]}", other, sizeof other), 1);
+        OW_ASSERT_STREQ(resp, other);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"actions\":[\"use\"]}", resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":2048") != NULL);
+    }
 
     /* 5. send_input + step_frames + read_state */
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
@@ -450,6 +488,39 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
     OW_ASSERT(strstr(resp1, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp1, "\"environment\":\"mik01.dpc\"") != NULL);
+
+#ifdef OW_TEST_TRACES_DIR
+    /* Comparing another mission must preserve the loaded game and input. */
+    {
+        char esc[2048], path[1536];
+        ow_game *active = ow_mcp_server_game(srv);
+        json_escape_str(saved_game_dir, esc, sizeof esc);
+        json_escape_str(OW_TEST_TRACES_DIR "/Jug01_idle.owtr", path, sizeof path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"keys\":[\"W\"]}", resp1, sizeof resp1), 1);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"read_state\"}", resp1, sizeof resp1), 1);
+        OW_ASSERT(strstr(resp1, "\"rng_state\":") != NULL);
+        OW_ASSERT(strstr(resp1, "\"type_id\":5012") != NULL);
+        OW_ASSERT(strstr(resp1, "\"active_order\":") != NULL);
+        OW_ASSERT(strstr(resp1, "\"lod_materialized\":") != NULL);
+        snprintf(req, sizeof req,
+                 "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"compare_trace\",\"arguments\":{"
+                 "\"game_dir\":\"%s\",\"trace_path\":\"%s\"}}}", esc, path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp2, sizeof resp2), 1);
+        OW_ASSERT(strstr(resp2, "\"isError\":false") != NULL);
+        OW_ASSERT(strstr(resp2, "\"ticks_compared\":900") != NULL);
+        OW_ASSERT(strstr(resp2, "\"matched\":true") != NULL);
+        OW_ASSERT(strstr(resp2, "\"synchronized_ticks\":900") != NULL);
+        OW_ASSERT(strstr(resp2, "\"next_starts\":899") != NULL);
+        OW_ASSERT(strstr(resp2, "\"draws\":267,\"rng\":\"match\"") != NULL);
+        OW_ASSERT(ow_mcp_server_game(srv) == active);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"read_state\"}", resp2, sizeof resp2), 1);
+        OW_ASSERT_STREQ(resp1, resp2);
+    }
+#endif
 
     /* Run Mik01 victory replay twice via MCP and assert identical responses */
     snprintf(req, sizeof(req),

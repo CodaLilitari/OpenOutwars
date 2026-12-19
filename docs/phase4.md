@@ -3,7 +3,7 @@
 OpenOutwars Phase 4 is an **early preview** of a pure 64-bit C11 standalone executable (`openoutwars`) running directly from the player's own Outwars game data with **no `outwars.exe` required**, alongside a JSON-RPC 2.0 / MCP stdio control server (`openoutwars-mcp`), an Emscripten **WebAssembly + WebGL 2 + WebRTC** browser build (`openoutwars.js` + `openoutwars.wasm`), an **Android** project (`android/`, `arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0), an 8-job CI matrix (`.github/workflows/ci.yml`), and an 8-job multi-platform GitHub Release workflow (`.github/workflows/release.yml`).
 
 **Current status and known gaps** · [19 December unit parity review](review-2026-12-19.md) · [14 December project review](review-2026-12-14.md)
-- **Compared with the original through eight recorded traces.** The hook DLL records the original game's state each tick, and `tools/replay_traces.py` replays those traces in `openoutwars` ([traces.md](traces.md)). In the round 2 recordings (#33) the player's state, triggers and result match on every tick in `Anub01_combat_jet`, `ANUB03_death`, `ANUB03_glider`, `ANUB05_idle`, `Jug01_idle` and `oasis6_idle`. `Anub01_combat_jet` needed the destructible structures (`ow_structures.c`): the player shoots one down and later walks through where it stood. In `Mik01_route` the player's state matches on all 1,874 ticks and the mission is won on the same tick as in the original; its triggers differ from tick 196, where the standalone's own flyers damage unit 16; the original's flyers, not ported yet, do so at tick 854. The squads' members are built and materialized as in the original, and the Hydran laborers and berzerkers run the original's rules on most of their orders. All squads in `Jug01_idle` match across 900 ticks with the recorded random state at each tick. In the other seven, some units differ from tick 0 ([traces.md](traces.md), [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)). The other suites in `tests/phase4/` check repeatability and self-consistency.
+- **Compared with the original through eight recorded traces.** The [current replay table](review-2026-12-19.md#original-recordings) shows five exact recordings with per-tick RNG synchronization, including all 900 ticks of Jug01. All eight match the original RNG after loading. The three remaining differences start at rag02 tick 1, Mik01 tick 22 and oasis6 tick 28. See the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces).
 - **Collision is ported from the hook.** `ow_collide.c` carries `hierarchy_collide` (`0x4E82E4`), `part_collide_world` (`0x4EAFF0`) and `player_physics_collide` (`0x42F8E0`); `ow_body_core.c` and `ow_proj_core.c` carry the player body (`0x428980`) and projectile (`0x4A9888`) steps; `ow_units_core.c` (`0x411E78`) and `ow_mission_core.c` (`0x433F70`) are partial, and unit speeds are calibrated to the traces rather than ported. At `7bac922` the heightfield-and-ramp shortcut let the idle player fall out of 14 of 38 GOG missions ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)); with the port none fall in 900 idle frames, and the three glider starts (`ANUB03`, `anub3m`, `DEAD03`) are still airborne at 900 frames (`python3 tools/idle_sweep.py <openoutwars> <game dir> 900 --check`).
 - **LOD bands and zones are chosen per frame** (`ow_dpc_eval_frame`), with the original's divide-first distance arithmetic and the three detail levels' fog and clip ranges (`tests/phase4/test_lod_zones_detail.c`).
 - **The game's own screens in the classic modes.** The two classic visual modes run the `.SPT` menus, draw the HUD from the sprite tables in each level's `.DPC` (special groups 6000, 6010, 6020) and take text from `owres.dll` (`tests/phase4/test_owres_spt_hud.c`). Enhanced mode uses the project's own Shell and HUD by default; `--hud classic|enhanced` chooses the HUD in any mode.
@@ -205,7 +205,7 @@ OW_NO_UPDATE_CHECK=1 openoutwars --shell
 
 ### MCP Server (`openoutwars-mcp`) & `--json-control`
 
-`openoutwars-mcp` implements MCP `2024-11-05` over stdio (auto-detecting newline-delimited JSON and `Content-Length:` framing) with Draft 2020-12 JSON Schemas for all six engine hooks:
+`openoutwars-mcp` implements MCP `2024-11-05` over stdio (auto-detecting newline-delimited JSON and `Content-Length:` framing) with Draft 2020-12 JSON Schemas for all seven engine hooks:
 
 1. `load_mission(game_dir, mission_name, mission_file?, seed?, headless?)`
 2. `step_frames(count, dt_ms?)`
@@ -213,6 +213,35 @@ OW_NO_UPDATE_CHECK=1 openoutwars --shell
 4. `read_state()`
 5. `run_replay(replay_csv, is_path?, game_dir?, mission_name?, mission_file?, seed?, dt_ms?, stop_on_end?)`
 6. `capture_frame(out_png, visual_mode?, width?, height?)`
+7. `compare_trace(game_dir, trace_path)`
+
+#### Drive the simulation
+
+Use `openoutwars-mcp` as a local stdio server, with no required arguments. The same dispatcher accepts one flat JSON command per line through `openoutwars --json-control`. Use paths visible to the engine process. A typical session looks like this.
+
+```jsonl
+{"cmd":"load_mission","game_dir":"/games/outwars","mission_name":"Mik01","seed":42}
+{"cmd":"send_input","keys":["W","G"]}
+{"cmd":"step_frames","count":3,"dt_ms":33}
+{"cmd":"send_input","keys":[]}
+{"cmd":"read_state"}
+{"cmd":"compare_trace","game_dir":"/games/outwars","trace_path":"traces/original/Jug01_idle.owtr"}
+{"cmd":"read_state"}
+```
+
+Physical key names in `keys` use the same controls as numeric DirectInput scan codes. This corrects the former string mapping of E. Use E for next weapon and F for the switch. Use `actions:["use"]` for the independent use bit. `send_input` returns the combined action mask. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
+
+#### Compare a recording
+
+`compare_trace` reads a local OWTR recording and loads the header mission in a separate headless game. No prior load is needed. It uses the CLI's default seed 1 and exact comparison settings, honors recorded load and per-tick RNG when present, and leaves the active game and its input alone. It writes no dump. For MCP send a request like this.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"compare_trace","arguments":{"game_dir":"/games/outwars","trace_path":"traces/original/Mik01_route.owtr"}}}
+```
+
+Read `result.structuredContent` in MCP or the top-level object in plain JSON. A successful comparison can report `report.matched=false`. Inspect `report.first_div_tick`, `first_div_detail` and `category_first_div` in the [CLI report](traces.md). Parse, mount and execution errors return an error message.
+
+Check `report.load.rng` and `report.draws` separately. `rng_coverage.synchronized_ticks` counts ticks started from recorded `r=` values. The denominator for `report.draws.alike` is the sum of `rng_coverage.recorded_ends` (explicit `e=`) and `rng_coverage.next_starts` (the next `r=` when there is no `e=`). The latter can include activity between updates. A gameplay match with synchronized ticks does not establish continuous RNG agreement.
 
 ---
 

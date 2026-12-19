@@ -174,6 +174,8 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 tests/phase4/test_mcp_server.c
             )
             target_link_libraries(test_mcp_server PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_mcp_server PRIVATE
+                OW_TEST_TRACES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/original")
             add_test(NAME phase4_mcp_server COMMAND test_mcp_server)
             set(_ow_p4_mcp_env
                 "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"
