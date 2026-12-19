@@ -419,6 +419,7 @@ typedef struct ow_sim {
     ow_dpc_scene   dpc;
     const ow_dpc_scene *actor_model[OW_MIS_MAX_UNITS]; /* borrowed from the game */
     const ow_dpc_scene *escort_suit[2]; /* indexed by the roster's model variant */
+    int32_t suit_radius[2]; /* projectile bounds for the mission suit */
     const ow_mc_motion *escort_motion[2]; /* borrowed arrays of 30 motion slots */
     ow_col_escorts escorts; /* previous frame's materialized suit transforms */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */

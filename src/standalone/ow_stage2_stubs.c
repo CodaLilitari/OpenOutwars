@@ -327,14 +327,23 @@ int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, ui
     return -1;
 }
 
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
-                        const int32_t start[3], const int32_t end[3])
+int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
+                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
 {
     (void)sim;
     (void)ui;
+    (void)extra;
     (void)start;
+    (void)hit_pos;
     (void)end;
     return -1;
+}
+
+int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],
+                        int32_t radius, int32_t damage, int32_t raw)
+{
+    (void)sim; (void)ui; (void)pos; (void)radius; (void)damage; (void)raw;
+    return 0;
 }
 
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)

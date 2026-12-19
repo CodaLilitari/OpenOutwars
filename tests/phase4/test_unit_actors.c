@@ -3,10 +3,11 @@
  * as decoded from outwars.exe (docs/reverse-engineering.md#unit-actors).
  * The synthetic tests need no game files. With OW_TEST_GAME_DIR set, the
  * selector is fed the original's recorded positions, and the recordings
- * are replayed to compare the squads that stand still. */
+ * are replayed to check all recorded gameplay fields and load seeds. */
 #include "standalone/ow_unit_actors.h"
 #include "standalone/ow_fly_steer.h"
 #include "standalone/ow_ai.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_units_core.h"
 #include "standalone/ow_game.h"
@@ -58,6 +59,7 @@ static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
             sq->m[m].alive = 1;
             sq->m[m].visual = -1;
             sq->m[m].marine.aim_actor = -1;
+            ow_combat_escort_loadout(0, NULL, sq->m[m].marine.weapon);
         }
     }
 }
@@ -225,6 +227,20 @@ static void test_escort_rifles(void)
     CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
           ow_ua_materialize(&g_ua, 1, target, zero), "attach stationary targets");
     m = &g_ua.squads[0].m[0].marine;
+    {
+        const int32_t weapons[5] = {0, 2, 1, 0, 2};
+        int32_t slots[3];
+        CHECK(m->weapon[0] == 0 && m->weapon[1] == 1 && m->weapon[2] == -1,
+              "standard marine has two rifles and no heavy slot");
+        ow_combat_escort_loadout(3, weapons, slots);
+        CHECK(slots[0] == 0 && slots[1] == 4 && slots[2] == 5,
+              "heavy escort inherits the mission flechette gun and rocket pod");
+        ow_combat_escort_loadout(1, weapons, slots);
+        CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
+        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5, 0) &&
+              !ow_ua_runs_rules(1080, OW_ORD_HOLD, 2, 0),
+              "baby assassin runs Hold here but point pursuit stays on tactical AI");
+    }
     m->aim_actor = 1;
     m->idle_clip = 0xffu;
     g_ua.squads[0].target_kind = 1;
@@ -239,14 +255,14 @@ static void test_escort_rifles(void)
           m->idle_clip == 0 && m->idle_time == 1,
           "pulse preference, spread and delay precede the stationary animation roll");
     CHECK(m->muzzle[0] == 16 && m->muzzle[1] == 128 && m->muzzle[2] == 112 &&
-          m->shot_vel[0] == -356 && m->shot_vel[1] == 7988 && m->shot_vel[2] == 220,
+          m->shot_vel[0][0] == -356 && m->shot_vel[0][1] == 7988 && m->shot_vel[0][2] == 220,
           "pulse shot uses the movement basis and spread separately");
     seed = 0xf569c83du;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
           m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
           "switch to automatic while pulse cools");
     CHECK(m->muzzle[0] == 10 && m->muzzle[1] == 128 && m->muzzle[2] == 108 &&
-          m->shot_vel[0] == -491 && m->shot_vel[1] == 6378 && m->shot_vel[2] == -147,
+          m->shot_vel[0][0] == -491 && m->shot_vel[0][1] == 6378 && m->shot_vel[0][2] == -147,
           "automatic shot uses its own offset and speed");
     seed = 0x63b1cd32u;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
@@ -276,17 +292,28 @@ static void test_defender_hits(void)
     mb = &sq->m[1];
     mb->visual = 1;
     mb->hy.model.pos[2] = 2912;
-    CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == -1, "inner hit is strictly inside half the bound");
+    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1, "inner hit is strictly inside half the bound");
     {
         const int32_t from[3] = {100, 100, 3012};
         const int32_t across[3] = {-100, -100, 2812};
         const int32_t away[3] = {300, 300, 3212};
         /* Both endpoints outside, so 0x477D6D checks the projected sign. */
-        CHECK(ow_ua_rifle_contact(sq, 96, NULL, from, across) == -1, "negative projection skipped");
-        CHECK(ow_ua_rifle_contact(sq, 96, NULL, from, away) == 1, "positive projection reaches inner bound");
+        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, across, NULL) == -1, "negative projection skipped");
+        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, away, NULL) == 1, "positive projection reaches inner bound");
+    }
+    {
+        int32_t edge[3] = {412, 0, 2912}, hit[3] = {-1, -1, -1};
+        mb->hy.pos[2] = 3024;
+        CHECK(ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == -1 && hit[2] == -1,
+              "rocket at the exact inner limit misses without a shell hit");
+        --edge[0];
+        CHECK(ow_ua_rifle_contact(sq, 633, 0, NULL, edge, edge, NULL) == -1 &&
+              ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == 1 &&
+              !memcmp(hit, mb->hy.pos, sizeof hit),
+              "rocket width reaches the second visual and returns that member's lifted body");
     }
     point[0]--;
-    CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == 1, "rifle tests the individual attached actor");
+    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == 1, "rifle tests the individual attached actor");
     for (i = 0; i < 3; ++i) {
         uint32_t seed = 1u + 2u * (uint32_t)i;
         memset(g_ua.impacts, 0, sizeof g_ua.impacts);
@@ -308,7 +335,7 @@ static void test_defender_hits(void)
         for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
         for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
         CHECK(ow_ua_defender_damage(&g_ua, mb, 25, 26, 0, &seed) == 16 &&
-              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, NULL, point, point) == -1,
+              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1,
               "full pool skips velocity rolls, overkill stops at this member");
     }
 }
@@ -452,6 +479,7 @@ static void test_flyer_death(void)
         m->lab.hp = 1;
         CHECK(ow_ua_flyer_damage(&g_ua, m, 3, &seed) == 1 && !m->alive,
               "flyer loses only remaining HP");
+        CHECK(m->hy.pos[2] == (attached ? 160 : 0), "only an attached flyer raises the explosion origin");
         if (attached) {
             CHECK(g_ua.shatters[0].life == 42 && g_ua.shatters[0].origin[0] == 213 &&
                   g_ua.shatters[0].velocity[0][0] == 14 && g_ua.shatters[0].velocity[0][2] == 38,
@@ -884,7 +912,9 @@ static void test_marine_hold(void)
         CHECK(g_ua.squads[1].m[0].visual < 0 && ow_ua_actor_pos(&g_ua, 2, at) &&
               !memcmp(at, before, sizeof at), "detached live target retains its last position");
         g_ua.squads[1].m[0].alive = 0;
-        CHECK(!ow_ua_actor_pos(&g_ua, 2, at), "dead targets cannot be tracked");
+        CHECK(!ow_ua_actor_pos(&g_ua, 2, at), "a live actor query rejects a dead target");
+        CHECK(ow_ua_marine_target(&g_ua, 2, at) && !memcmp(at, before, sizeof at),
+              "a marine keeps the selected actor's position until it rescans");
         w.nav_pos = nav;
         w.nav_count = 2;
         w.order.target = 2;
@@ -1381,6 +1411,8 @@ static void test_traces_standing(void)
             ow_trace_file_free(&tf);
             continue;
         }
+        CHECK(rep.matched && rep.first_div_tick == -1 && rep.load_rng == 1,
+              "every recorded field and mission-load RNG match on all eight originals");
         for (t = 0u; t < tf.frame_count; t++) {
             uint32_t k;
             const ow_trace_frame *orig = &tf.frames[t], *sa = &sf.frames[t];
@@ -1424,14 +1456,32 @@ static void test_traces_standing(void)
                       "rag02 escort matches throughout, including the short jet turn at tick 22");
                 CHECK(rep.first_pos_tick == -1 && rep.first_vel_tick == -1,
                       "rag02 player matches both suit contacts at ticks 1 and 5 and all later motion");
-                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 52,
-                      "rag02 matches every field before the first squad hit");
+                if (sf.frame_count == 901u) {
+                    const ow_trace_unit *first = frame_unit(&sf.frames[52], 2);
+                    const ow_trace_unit *rocket = frame_unit(&sf.frames[734], 3);
+                    const ow_trace_unit *burst = frame_unit(&sf.frames[822], 3);
+                    const ow_trace_unit *last = frame_unit(&sf.frames[839], 3);
+                    CHECK(first && first->hp == 59 && rocket && rocket->hp == 13 &&
+                          burst && burst->hp == 6, "rifle, accelerating rocket and three pellet hits");
+                    CHECK(last && last->hp == 0 && last->state_flags == 1u,
+                          "a lethal salvo removes the final member but keeps the active bit");
+                    /* Synchronized GOG ends, before the presentation draws. */
+                    CHECK(sf.frames[13].has_rng_end && sf.frames[13].rng_end == 0x18dff1f7u &&
+                          sf.frames[267].has_rng_end && sf.frames[267].rng_end == 0xf4b22188u,
+                          "Hold rolls and the female escort idle clip preserve the scan sequence");
+                    CHECK(sf.frames[734].has_rng_end && sf.frames[734].rng_end == 0x97b0d32bu &&
+                          sf.frames[822].has_rng_end && sf.frames[822].rng_end == 0x5ebfefbau &&
+                          sf.frames[838].has_rng_end && sf.frames[838].rng_end == 0x14be444du,
+                          "rocket splash, flechette spread and actor impacts preserve the draw order");
+                    CHECK(sf.frames[839].has_rng_end && sf.frames[839].rng_end == 0x21ef1c46u &&
+                          sf.frames[840].has_rng_end && sf.frames[840].rng_end == 0xcb658865u &&
+                          sf.frames[900].has_rng_end && sf.frames[900].rng_end == 0x6e7096a0u,
+                          "the escort tracks the struck actor through death and later reacquires");
+                }
                 CHECK(rep.load_rng == 1 && rep.load_draws == 470u, "rag02 load draws");
             } else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
                 CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
                       "oasis6 escort matches the approach, target turn and stop");
-                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 112,
-                      "all fields match through the first eight hits on the mortar");
             } else
                 CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
         }
@@ -1482,6 +1532,11 @@ static void test_traces_standing(void)
             if (sf.frame_count > 1229u)
                 CHECK(sf.frames[1229].has_rng_end && sf.frames[1229].rng_end == 0x93fbf150u,
                       "lethal flyer hit preserves draws through the end of simulation");
+            if (sf.frame_count == 1874u)
+                CHECK(sf.frames[1500].has_rng_end && sf.frames[1500].rng_end == 0xeab1c6d9u &&
+                      sf.frames[1502].has_rng_end && sf.frames[1502].rng_end == 0xb7ff8e88u &&
+                      sf.frames[1873].has_rng_end && sf.frames[1873].rng_end == 0xab7e9d71u,
+                      "the marine still selects a living flyer after its squad exits");
             if (sf.frame_count > 1133u) {
                 CHECK(sf.frames[260].has_rng_end && sf.frames[260].rng_end == 0xd4873ec4u,
                       "landing impacts roll before the bubble test");
@@ -1683,9 +1738,8 @@ static void test_traces_standing(void)
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
            (unsigned)TRACE_COUNT);
     CHECK(squads >= 40 && ticks > 20000u, "the recordings have standing Hydran squads");
-    CHECK(perfect >= 42, "at least 42 standing squads match the original on every tick");
-    CHECK(matched * 100u >= ticks * 99u, "at least 99% of their squad-ticks match");
-    CHECK(exact_lod_traces >= 6, "six recordings are materialized alike throughout");
+    CHECK(perfect == squads && matched == ticks, "all standing squads match on every eligible tick");
+    CHECK(exact_lod_traces == (int)TRACE_COUNT, "all recordings materialize alike throughout");
 #endif
 }
 

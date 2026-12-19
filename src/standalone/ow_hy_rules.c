@@ -2324,13 +2324,18 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         env.dt_ticks = w->dt_ticks;
         ow_hy_steer_tick(&l->steer, a, r_steer_target(&c), &env);
     }
-    /* the brain and the body, then actor_tick's move */
+    /* Save the active animation before the handler can pop the entry.
+     * The growl at 0x41A468 still uses the previous update's clip. */
+    int32_t state = r_top(a);
+    int32_t clip = (uint32_t)state < OW_HY_MAX_STATES ? a->brain.anim[state] : -1;
     if (!a->placed)
         ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
     /* 0x453D47 -> 0x4481A8, then 0x453D51 -> 0x447EB4. */
     if (!r_floor_death(&c)) {
         ow_hy_move(a, ground, ground_user, scale);
-        if (l->is_laborer || l->mortar)
+        /* 0x41A110 gates the assassin's roll on incoming sight and
+         * current facing. The strict range check is at 0x41A26C. */
+        if (l->is_laborer || l->mortar || (l->assassin && l->capacity))
             r_primary_tick(&c);
     }
 
@@ -2355,8 +2360,10 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
             l->growl_timer = 7 + (int32_t)(r_rand(&c) & 15u);
         }
     }
-    if (l->assassin)
+    if (l->assassin) {
         r_assassin_growl(&c, w);
+        l->clip = clip;
+    }
     if (l->mortar) {
         /* 0x423F6E: roll even without a target. On a visible target in
          * range the zero roll switches sound (0x423FE5). */

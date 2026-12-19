@@ -150,6 +150,8 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->marine.sweep = mb->marine.offset = 113;
                 mb->marine.divisor = 1;
                 mb->marine.mode = sq->drop ? OW_UA_GLIDE : OW_UA_WALK;
+                ow_combat_escort_loadout(mis->suit, ls->player ? mis->weapons : NULL,
+                                         mb->marine.weapon);
             }
             /* the actor as the factory leaves it */
             ow_hy_body_reset(&mb->hy.body);
@@ -208,12 +210,16 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                     ow_hy_flyer_init(&mb->lab, &mb->vals, sq->side,
                                      ow_units_core_stats_get(1060u).max_hp);
                 }
-            } else if (ls->type == 1070) {
-                /* walking_assassin_setup: its behaviors and rules */
+            } else if (ls->type == 1070 || ls->type == 1080) {
+                /* 0x41C8E0 starts with walking_assassin_setup (0x419A70). */
                 ow_hy_assassin_behaviors(&mb->hy.brain);
                 mb->laborer = 1;
                 ow_hy_assassin_init(&mb->lab, &mb->vals, sq->side,
-                                    ow_units_core_stats_get(1070u).max_hp);
+                                    ow_units_core_stats_get((uint16_t)ls->type).max_hp);
+                if (ls->type == 1080) {
+                    mb->lab.primary = 21;
+                    mb->lab.capacity = mb->lab.magazine = 12;
+                }
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
@@ -363,25 +369,27 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
         return cmd == 0u || cmd == 1u || cmd == 10u;
     /* Walking assassins can enter their own hunt from Search & Destroy.
      * Point Hold and the full Attack sequence still need pursuit/contact. */
+    if (type == 1080)
+        return cmd == 5u && target == 5u;
     if (type == 1070)
         return cmd <= 2u || (cmd == 5u && target == 5u) || cmd == 10u || cmd == 12u;
     return 0;
 }
 
-int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
+static int actor_pos(void *user, int32_t index, int32_t out[3], int selected)
 {
     const ow_unit_actors *ua = (const ow_unit_actors *)user;
     uint32_t s;
-    if (ua == NULL)
-        return 0;
+    if (!ua || index < 0 || !out) return 0;
     for (s = 0; s < ua->squad_count; s++) {
         const ow_ua_squad *sq = &ua->squads[s];
+        if (sq->first_actor < 0) continue;
         int32_t m = index - sq->first_actor;
-        if (sq->first_actor < 0 || m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
+        if (m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
             continue;
         /* 0x47DA6C reads the live actor via 0x436740 and 0x48257C.
          * A detached member keeps its last position while the squad moves. */
-        if (!sq->m[m].alive)
+        if (!selected && !sq->m[m].alive)
             return 0;
         out[0] = sq->m[m].hy.pos[0];
         out[1] = sq->m[m].hy.pos[1];
@@ -391,63 +399,33 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
     return 0;
 }
 
-/* 0x477AA0. A rifle has zero projectile radius. Test the end first,
- * then the start, then the projected distance using the collision
- * routine's 1.5 times longest axis. Only the shell needs a model ray. */
-static int rifle_hits_model(const ow_hy_model *visual, int64_t radius, const ow_dpc_scene *model,
-                            const int32_t start[3], const int32_t end[3])
+int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
 {
-    int32_t a[3], b[3], local_a[3], local_b[3];
-    int64_t a2 = 0, b2 = 0, dot = 0, width = 0, reach = 0, distance;
-    int64_t inner = (radius / 2) * (radius / 2), outer = radius * radius;
-    ow_col_ray_result hit;
-    int k;
-    for (k = 0; k < 3; ++k) {
-        int64_t x = (int64_t)start[k] - visual->pos[k];
-        int64_t y = (int64_t)end[k] - visual->pos[k];
-        int64_t span = x > y ? x - y : y - x;
-        /* Keep the three squared components and dot product in int64. */
-        if (x < -0x3fffffff || x > 0x3fffffff || y < -0x3fffffff || y > 0x3fffffff)
-            return 0;
-        if (span > width) width = span;
-        if (x > reach) reach = x;
-        if (-x > reach) reach = -x;
-        a[k] = (int32_t)x;
-        b[k] = (int32_t)y;
-        a2 += x * x;
-        b2 += y * y;
-        /* 0x477D12..67 projects d0 onto d1 - d0, where each d is
-         * visual minus endpoint. Both signs reverse in our coordinates. */
-        dot += x * (y - x);
-    }
-    if (!b2) return 1;
-    width = width ? width * 3 / 2 : 1;
-    if (reach - width > radius) return 0;
-    if (b2 < outer || a2 < outer) {
-        distance = b2 < outer ? b2 : a2;
-        if (distance < inner) return 1;
-    } else {
-        int64_t along = dot / width;
-        if (along < 0) return 0;
-        distance = a2 - along * along;
-        if (distance > outer) return 0;
-        if (distance <= inner) return 1;
-    }
-    if (!model) return 0;
-    ow_col_mat3_mul_vec(visual->mat, a, local_a);
-    ow_col_mat3_mul_vec(visual->mat, b, local_b);
-    return ow_col_hierarchy_raycast(model, local_a, local_b, 1, &hit);
+    return actor_pos(user, index, out, 0);
 }
 
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scene *model,
-                        const int32_t start[3], const int32_t end[3])
+/* A marine retains its selected actor pointer until the next scan. Death
+ * excludes it from fresh scans, but its +0x24 still drives aim and fire. */
+int ow_ua_marine_target(void *user, int32_t index, int32_t out[3])
+{
+    return actor_pos(user, index, out, 1);
+}
+
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
+                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
 {
     int32_t m;
     if (!sq || !sq->materialized || !start || !end || radius <= 0) return -1;
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m) {
         const ow_ua_member *mb = &sq->m[m];
         if (!mb->alive || mb->visual < 0) continue;
-        if (rifle_hits_model(&mb->hy.model, radius, model, start, end)) return m;
+        if (ow_proj_model_contact(mb->hy.model.pos, mb->hy.model.mat, radius, extra,
+                                  model, start, end)) {
+            /* 0x48257C centers the blast with the hit actor's live +0x24
+             * position, even if the visual still represents its prior pose. */
+            if (hit_pos) memcpy(hit_pos, mb->hy.pos, sizeof mb->hy.pos);
+            return m;
+        }
     }
     return -1;
 }
@@ -521,6 +499,10 @@ int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
         /* The flying assassin breaks up before the ordinary hit effect. */
         mb->alive = 0;
         ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed);
+        /* 0x454020: move the explosion origin after shattering the
+         * attached model. The last living squad centroid stays put. */
+        if (mb->hy.has_model && mb->hy.model.dirty)
+            mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + 160u);
         mb->hy.model.dirty = 0;
     }
     actor_impacts(ua, mb->hy.pos, seed);
@@ -796,25 +778,22 @@ static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     if (mb->signature < current) mb->signature = current;
 }
 
-/* 0x49EB14, 0x49F194. The basic marine's first two weapon records are
- * the pulse and automatic rifles. The other selectable slots are empty.
- * Both cool even on frames with no target. Firing keeps the previous
- * selection when neither weapon wins the preference roll. */
+/* 0x49EB14, 0x49F194. All slots cool without a target. A heavy weapon
+ * may win the preference roll during a burst but must wait to fire. */
 static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
                           const int32_t target[3], const ow_hy_world *w, uint32_t *seed)
 {
     ow_ua_marine *m = &mb->marine;
-    const ow_weapon_spec *slots[2] = {ow_weapon_get(OW_WEAP_PULSE_RIFLE),
-                                      ow_weapon_get(OW_WEAP_AUTO_RIFLE)};
+    const ow_weapon_spec *slots[3];
     const ow_weapon_spec *gun;
     int i, slot;
     int32_t dt = w->dt_ticks;
     int32_t distance, yaw, wait, matrix[9], offset[3], speed[3];
     int16_t spread[3];
     m->fire_request = 0;
-    if (!slots[0] || !slots[1]) return;
-    for (i = 0; i < 2; ++i) {
-        const ow_weapon_spec *wp = slots[i];
+    for (i = 0; i < 3; ++i) {
+        const ow_weapon_spec *wp = slots[i] = ow_weapon_get(m->weapon[i]);
+        if (!wp) continue;
         if (!m->rifles_loaded) m->ammo[i] = wp->max_ammo;
         ow_proj_weapon_cooldown_tick(&m->cooldown[i], &m->ammo[i], wp->max_ammo,
                                      wp->regen_ticks, &m->recharge[i], dt);
@@ -825,39 +804,58 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
     if (!(ow_unit_rand(seed) & 3u) && m->rifle != 1) return;
     if (w->unarmed) return;
     distance = ow_proj_dist_approx(mb->hy.pos, target);
-    for (i = 0; i < 2; ++i) {
-        if (m->ammo[i] > 0 && m->cooldown[i] <= 0 &&
+    for (i = 0; i < 3; ++i) {
+        if (slots[i] && m->ammo[i] > 0 && m->cooldown[i] <= 0 &&
             distance < slots[i]->range * 7 / 8 && (ow_unit_rand(seed) & 1u)) {
             m->rifle = i;
             break;
         }
     }
-    if (m->burst_wait > 0 && (ow_unit_rand(seed) & 1u)) return;
     slot = m->rifle;
-    if (slot < 0 || slot >= 2) return;
+    if (slot < 0 || slot >= 3 || !slots[slot]) return;
+    if (m->burst_wait > 0 && (slot > 1 || (ow_unit_rand(seed) & 1u))) return;
     gun = slots[slot];
+    int long_range = gun->id == OW_WEAP_PULSE_RIFLE || gun->id == OW_WEAP_ANTI_JUMP ||
+                     gun->id == OW_WEAP_SWARM_MISSILE || gun->id == OW_WEAP_GUIDED_MISSILE;
     if (m->ammo[slot] <= 0 || m->cooldown[slot] > 0 ||
-        distance > gun->range * (slot ? 3 : 4) / 5) return;
+        distance > gun->range * (long_range ? 4 : 3) / 5) return;
     yaw = m->facing[2] - mb->hy.ang[2];
     if (yaw < 0) yaw = -yaw;
     if ((yaw > 256 && yaw < 3840) || yaw > 4352) return;
 
     /* 0x475628 rotates the muzzle offset with the movement matrix.
      * 0x4AC080 projects forward speed using the spread angles instead. */
-    offset[0] = slot ? 10 : 16;
-    offset[1] = 128;
-    offset[2] = slot ? 12 : 16;
+    offset[0] = slot == 2 ? -32 : slot ? 10 : 16;
+    offset[1] = slot == 2 ? 16 : 128;
+    offset[2] = slot == 2 ? 80 : slot ? 12 : 16;
     ow_col_angles_to_matrix(visual, matrix);
     ow_col_mat3_mul_vec_t(matrix, offset, m->muzzle);
     for (i = 0; i < 3; ++i)
         m->muzzle[i] = (int32_t)((uint32_t)m->muzzle[i] + (uint32_t)mb->hy.pos[i]);
-    spread[0] = (int16_t)(m->facing[0] + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
+    int pitch = m->facing[0];
+    if (pitch >= 500 && (gun->id == OW_WEAP_FRAG_GRENADE || gun->id == OW_WEAP_FLARE ||
+        gun->id == OW_WEAP_NAPALM_GRENADE || gun->id == OW_WEAP_ECM_GRENADE ||
+        gun->id == OW_WEAP_CLUSTER_GRENADE)) {
+        pitch -= gun->id == OW_WEAP_CLUSTER_GRENADE ? 172 : 128;
+        if (pitch < 500) pitch = 500;
+    }
+    spread[0] = (int16_t)(pitch + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
     spread[1] = 0;
     spread[2] = (int16_t)(m->facing[2] + (int32_t)(ow_unit_rand(seed) & 127u) - 64);
     speed[0] = speed[2] = 0;
     speed[1] = gun->speed;
-    ow_col_angles_to_matrix(spread, matrix);
-    ow_col_mat3_mul_vec_t(matrix, speed, m->shot_vel);
+    memcpy(m->shot_angles, spread, sizeof spread);
+    /* 0x4AC043 and 0x4AC063 scatter each flechette independently
+     * around the common firing angles, before rolling the next wait. */
+    m->shot_count = gun->id == OW_WEAP_FLECHETTE ? 4 : 1;
+    for (i = 0; i < m->shot_count; ++i) {
+        if (gun->id == OW_WEAP_FLECHETTE) {
+            spread[0] = (int16_t)(m->shot_angles[0] + (int32_t)(ow_unit_rand(seed) & 31u) - 21);
+            spread[2] = (int16_t)(m->shot_angles[2] + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
+        }
+        ow_col_angles_to_matrix(spread, matrix);
+        ow_col_mat3_mul_vec_t(matrix, speed, m->shot_vel[i]);
+    }
     m->fire_request = 1;
     m->recharge[slot] = 0;
     m->cooldown[slot] = gun->cooldown_ticks;
@@ -879,6 +877,7 @@ static void marine_motion(ow_ua_marine *m, const int32_t local[3], int turn,
     uint8_t clip = m->idle_clip;
     int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
     int delay = (clip == 0 || clip == 24) ? 15 : 30;
+    int length = m->clip_frames ? (int)m->clip_frames : frames[slot];
     int limit;
     if (turn || local[0] || local[1]) {
         /* 0x49E7F4. Longitudinal motion precedes turn and strafe. */
@@ -886,7 +885,9 @@ static void marine_motion(ow_ua_marine *m, const int32_t local[3], int turn,
         m->idle_time = 0;
         if (local[1] > 0) clip = local[1] > 8 * ticks ? 8 : 4;
         else if (local[1] < 0) clip = local[1] < -4 * ticks ? 9 : 5;
-        else if (turn) clip = turn > 0 ? 2 : 1;
+        /* 0x49E760 jumps directly to the positive turn for every
+         * nonzero delta below 2048, including negative deltas. */
+        else if (turn) clip = turn < 2048 ? 2 : 1;
         else clip = local[0] > 0 ? 7 : 6;
         m->idle_clip = m->mode == OW_UA_GLIDE ? 13 : clip;
         return;
@@ -894,7 +895,7 @@ static void marine_motion(ow_ua_marine *m, const int32_t local[3], int turn,
     if (!seed) return;
     limit = 600 + (int)(ow_unit_rand(seed) & 511u);
     if (m->idle_time <= 0 || m->idle_time > limit ||
-        m->idle_time >= frames[slot] * 2 + delay) {
+        m->idle_time >= length * 2 + delay) {
         clip = 0;
         if (m->idle_clip == 0) {
             clip = choices[ow_unit_rand(seed) & 15u];

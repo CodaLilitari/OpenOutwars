@@ -39,7 +39,7 @@ Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutw
 
 ### Current measurements
 
-See the [19 December comparison table](review-2026-12-19.md#original-recordings) for the six complete matches, first differences in the two remaining recordings and independent RNG checks. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
+See the [19 December comparison table](review-2026-12-19.md#original-recordings) for all eight complete matches, 6,882 ticks with per-tick synchronization, and independent RNG checks. The stage tables below preserve earlier measurements. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
 
 ### Earlier measurements (Stage 11, Hunt, on the round 2 recordings)
 
@@ -56,7 +56,7 @@ Vespera recorded the eight traces again on 15 December ([#31](https://github.com
 | oasis6_idle.owtr       | oasis6  | 1       | 901   | 0              | unit[0].pos       | 19.3  | r=0 hp=50 z=324       | r=0 hp=50 z=324     |
 | rag02_idle.owtr        | rag02   | 1       | 901   | 0              | unit[0].pos       | 17.3  | r=0 hp=44 z=37412     | r=0 hp=50 z=37412   |
 
-### Per-Category First-Divergence Breakdown (Current Stage 12, `-1` = matched every tick)
+### Per-Category First-Divergence Breakdown (Earlier Stage 12, `-1` = matched every tick)
 
 | Trace | `pos` | `hdg` | `vel` | `hp` | `armour` | `fuel` | `weap` | `gnd` | `trig` | `unit` | `res` | Max Pos Error |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -101,7 +101,7 @@ Each stage moved one verified system from `src/hook/` into standalone (`ow_body_
 | `oasis6_idle` | `0`/`207`/`0`/`-1` (`32.0`) | `1`/`169`/`0`/`862` (`30.6`) | `1`/`169`/`0`/`817` (`63.3`) | `1`/`-1`/`0`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `1`/`-1`/`-1`/`-1` (`27.1`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) | `-1`/`-1`/`-1`/`-1` (`0.0`) |
 | `rag02_idle` | `0`/`42`/`0`/`-1` (`54.8`) | `44`/`43`/`0`/`830` (`57.3`) | `44`/`43`/`0`/`697` (`55.0`) | `-1`/`70`/`0`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `-1`/`70`/`-1`/`-1` (`0.0`) | `1`/`41`/`-1`/`-1` (`24.8`) | `1`/`41`/`-1`/`-1` (`24.8`) | `1`/`165`/`-1`/`-1` (`40.5`) | `1`/`165`/`-1`/`-1` (`40.5`) | `1`/`165`/`-1`/`-1` (`40.5`) |
 
-### Key Findings & Remaining Divergences
+### Findings and divergences at that stage
 
 1. **The player, in the round 2 recordings:**
    - `Anub01_combat_jet`, `ANUB03_death`, `ANUB03_glider`, `ANUB05_idle` and `oasis6_idle` match on player state, triggers and result (`max_pos_err=0.0`). Anub01 needs the destructible structures: the player shoots one down at tick `130` in the replay and later walks through where it stood (the trace does not record structure state, so that tick is the port's).

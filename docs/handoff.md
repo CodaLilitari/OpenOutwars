@@ -6,33 +6,28 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-Seven recordings match throughout with per-tick RNG synchronization.
-`Jug01_idle`, `Mik01_route`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle`
-and both ANUB03 runs account for 5,981 ticks. The first 52 rows of rag02
-bring that to **6,033 of 6,882**. All eight loads match. Across 6,874
-adjacent ticks, no simulated end seed equals the next original start.
-A separate synchronized GOG diagnostic matched 1,527 of 1,874 Mik01
-simulation end seeds, including every tick through 1499. The lethal
-flyer hit at tick 1229 now creates fragments before the impact effect.
-At tick 1500 the standalone uses one fewer draw.
+**All eight original recordings match across 6,882 ticks**, including
+Jug01's full 900 ticks and Mik01 through victory. The exact comparison
+covers 149,248 squad observations. All eight mission loads end on the
+original random state. See the [table and commands](review-2026-12-19.md#original-recordings)
+and [roadmap milestone](roadmap.md#goal-unit-parity-in-the-eight-traces).
 
-[Remaining gameplay differences](review-2026-12-19.md#original-recordings)
-begin at rag02 tick 52. Squad 2 has 59 HP in the recording and 60 in
-the port. Compare both walking baby assassins when testing the marine's
-rifle. Check their rule draws before squad 22 rolls its scan interval
-at tick 13. Its movement first differs at tick 70. Player and wingman
-positions now agree on all 901 ticks after the
-[shared suit and jet fixes](reverse-engineering.md#marine-suit-contact).
-[Player posture and the world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
-account for the initial hover and the loss of one laborer at tick 55.
-The Hold marine now hits unit 3 on ticks 72, 97, 115 and 136.
-The [listener and mortar fixes](reverse-engineering.md#sound-range-and-defender-mortars)
-restore unit 27's hunt and the dropship loss at tick 854. The terrain
-contact at tick 1111 now keeps the rifle sequence aligned through victory.
-The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
-check firing, stationary motion, ricochet sound rolls and individual hits.
-See [flight and marine aiming](reverse-engineering.md#flying-assassin)
-for steering, defender sounds, target scoring and visual reuse.
+Replay restores the recorded clock and random state on every tick.
+Separate synchronized GOG runs reproduced the original rows and agreed
+with the port on all 1,874 Mik01 and 901 rag02 simulation end seeds.
+**Continuous RNG remains open.** No simulated end seed equals the next
+recorded start across 6,874 pairs. Trace the draws between simulation
+and the next update, including presentation, before testing free runs.
+The [RNG checks](review-2026-12-19.md#three-ways-to-check-random-state)
+distinguish these measurements.
+
+In rag02 the [marine contact tests](reverse-engineering.md#marine-suit-contact)
+cover the initial pushes. [Escort weapons and target lifetime](reverse-engineering.md#escort-weapons-and-target-lifetime)
+explain the first rifle hit, the six player hits, the lethal salvo at
+tick 839 and the late Mik01 target scan. In Mik01 the
+[world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
+and [mortar arcs](reverse-engineering.md#sound-range-and-defender-mortars)
+account for the early laborer loss and the dropship at tick 854.
 The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
@@ -158,7 +153,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
     ticks and wins on the original's tick.
   - `rag02_idle` reproduces the sideways pushes on ticks 1 and 5.
-    Player health and armour first differ at tick 165.
+    Player health and armour now match through all six hits, starting at tick 165.
   - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
     recordings, since a replay cannot rebuild the original's mission clock
     from the frame times; with round 2's recorded clock it fires on the

@@ -51,10 +51,14 @@ typedef struct ow_ua_marine {
     int16_t facing[3];    /* +0x194: pre-move look angles */
     int32_t rifle;        /* +0x358: equipped slot */
     int32_t burst_wait;   /* +0x170: extra fire roll while positive */
-    int32_t ammo[2], cooldown[2], recharge[2];
+    int32_t weapon[3];    /* slot index and weapon ID can differ */
+    int32_t ammo[3], cooldown[3], recharge[3];
     int rifles_loaded;
-    int32_t muzzle[3], shot_vel[3];
+    int32_t muzzle[3], shot_vel[4][3];
+    int16_t shot_angles[3];
+    int shot_count;
     int32_t idle_time;
+    uint32_t clip_frames; /* current motion length from the mounted suit */
     uint8_t idle_clip;  /* motion slot at +0x4A4, including moving clips */
     int32_t goal[3];      /* +0x1B0: current movement target */
     int32_t velocity[3];  /* +0x1E4: local displacement per update */
@@ -118,10 +122,10 @@ typedef struct ow_unit_actors {
     int32_t      global_74852c;
 } ow_unit_actors;
 
-/* Check the rifle segment against each attached visual in order.
- * The damage callback changes the body before the next ground step. */
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scene *model,
-                        const int32_t start[3], const int32_t end[3]);
+/* Test each attached visual in order. On a hit, optionally return the
+ * member body position for the impact midpoint. A miss leaves it alone. */
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
+                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
 /* 0x454900 on the two flying classes. No ground reaction lift. */
 int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
                            uint32_t *seed);
@@ -183,6 +187,8 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
 /* Last position of a live member by actor table index, even without a
  * visual. Returns 0 for missing or dead actors. Fits ow_hy_world.actor_pos. */
 int ow_ua_actor_pos(void *ua, int32_t index, int32_t out[3]);
+/* Already selected marine targets remain addressable until the next scan. */
+int ow_ua_marine_target(void *ua, int32_t index, int32_t out[3]);
 
 /* formation_offset_world (0x4335E4): formation_offset_local (0x4334B0)
  * for rank at spacing, turned by the squad's matrix. */

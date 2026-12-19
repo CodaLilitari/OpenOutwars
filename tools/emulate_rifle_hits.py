@@ -29,6 +29,17 @@ def attached(exe: Path, mission: str, unit: int, member: int = 0) -> tuple[eul.E
     return em, em.r32(0x71B878 + (first + member) * 4)
 
 
+def escort_slots(exe: Path) -> None:
+    """Check the first escort's weapon assignments from the real entity loader."""
+    for mission, slots in (("rag02", (0, 4, 5, -1)), ("oasis6", (0, 1, -1, -1)),
+                           ("Anub01", (0, 16, 5, -1)), ("ANUB03", (0, 1, 3, -1))):
+        em, mates = eul.load_mission(exe, exe.parent / "misn" / (mission + ".mis"),
+                                     1, limit=5_000_000, direct_loadout=True)
+        expected = [(weapon, slot) for slot, weapon in enumerate(slots)]
+        assert mates and em.weapon_calls[:4] == expected, (mission, em.weapon_calls[:4])
+        print(mission, "escort weapons", slots)
+
+
 def rifles(exe: Path, hold: bool = False) -> None:
     em, actor = attached(exe, "Mik01.mis", 2) if hold else attached(exe, "oasis6.mis", 0)
     visual = em.r32(actor + 4)
@@ -286,6 +297,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("game_dir", type=Path)
     exe = eul.checked_exe(ap.parse_args().game_dir)
+    escort_slots(exe)
     rifles(exe)
     rifles(exe, hold=True)
     primary_slots(exe)

@@ -101,6 +101,10 @@ void ow_proj_swarm_step(int32_t pos[3],
                         void *rng_user);
 
 /* 0x477AA0: swept segment (p0 -> p1) vs actor sphere hit test (mission.c:20106-20231) */
+int ow_proj_model_contact(const int32_t pos[3], const int32_t mat[9],
+                          int32_t bound, int32_t extra, const ow_dpc_scene *model,
+                          const int32_t start[3], const int32_t end[3]);
+
 int ow_proj_actor_segment_hit(const int32_t p0[3],
                               const int32_t p1[3],
                               int32_t proj_rad,

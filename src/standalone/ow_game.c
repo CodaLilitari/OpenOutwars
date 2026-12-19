@@ -1224,7 +1224,7 @@ static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, 
 
 /* 0x48B677 gives each roster entry the mission suit. The collision
  * hierarchy is needed in headless games too, independent of rendering. */
-static void game_load_escort_suits(ow_game *game, const ow_mis_mission *mis)
+static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
 {
     static const char *const suits[] = {"inf", "scout", "combat", "assault", "dread"};
     /* Slot order at 0x5278E0 / 0x527958, excluding the variant prefix. */
@@ -1234,18 +1234,22 @@ static void game_load_escort_suits(ow_game *game, const ow_mis_mission *mis)
         "death3", "death4", "death5", "death6", "death7", "wait1", "wait3", "wait4",
         "wait7", "wait2", "wait5", "wait6", "wait8", "wait1"
     };
-    if (!game->archives.motion_ff || mis->multiplayer || mis->suit < 0 || mis->suit > 4)
-        return;
-    for (int i = 0; i < 3; ++i) {
-        int id = mis->squadmates[i];
-        int female = id == 2 || id == 4;
+    if (mis->multiplayer || mis->suit < 0 || mis->suit > 4) return;
+    for (int female = 0; female < 2; ++female) {
+        int has_mate = 0;
+        int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
         char key[32];
         const uint8_t *data;
         uint32_t length;
-        if (id < 0 || game->sim.escort_suit[female]) continue;
+        for (int i = 0; i < 3; ++i) {
+            int id = mis->squadmates[i];
+            if (id >= 0 && (id == 2 || id == 4) == female) has_mate = 1;
+        }
         snprintf(key, sizeof key, "%s_%ca.dpc", suits[mis->suit], female ? 'f' : 'm');
         if (ow_ff_vfs_get_slice(game->archives.units_ff, key, &data, &length) != 1) continue;
+        game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
         game->sim.escort_suit[female] = game_actor_model(game, data, length);
+        if (!has_mate || !game->archives.motion_ff) continue;
         game->sim.escort_motion[female] = game->escort_motion[female];
         for (int slot = 0; slot < 30; ++slot) {
             ow_mc_motion *motion = &game->escort_motion[female][slot];
@@ -1351,7 +1355,7 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
     game->sim.net_ctx = game->net_session;
     if (game->archives.units_ff) {
         uint32_t ui;
-        game_load_escort_suits(game, mis);
+        game_load_suits(game, mis);
         for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
             const ow_mis_unit *unit = &mis->units[ui];
             const char *name = unit->unit_file, *p;
@@ -1362,7 +1366,7 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
             if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
                 game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
                 if (game->sim.actor_radius[ui] && (unit->type_id == 1020 ||
-                    unit->type_id == 1030 || unit->type_id == 1060))
+                    unit->type_id == 1030 || unit->type_id == 1060 || unit->type_id == 1080))
                     game->sim.actor_model[ui] = game_actor_model(game, data, length);
             }
         }

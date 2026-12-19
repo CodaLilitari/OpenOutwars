@@ -350,6 +350,60 @@ void ow_proj_swarm_step(int32_t pos[3],
  * 0x477AA0: ow_actor_segment_hit (mission.c:20106-20231)
  * --------------------------------------------------------------------------- */
 
+/* 0x477AA0. A rifle has zero projectile radius. Test the end first,
+ * then the start, then the projected distance using the collision
+ * routine's 1.5 times longest axis. Only the shell needs a model ray. */
+int ow_proj_model_contact(const int32_t pos[3], const int32_t mat[9],
+                          int32_t bound, int32_t extra, const ow_dpc_scene *model,
+                          const int32_t start[3], const int32_t end[3])
+{
+    int32_t a[3], b[3], local_a[3], local_b[3];
+    int64_t a2 = 0, b2 = 0, dot = 0, width = 0, reach = 0, distance;
+    int64_t radius = bound;
+    int64_t inner = radius / 2 + extra, outer = radius + extra;
+    ow_col_ray_result hit;
+    int k;
+    if (!pos || !mat || !start || !end || bound <= 0 || extra < 0 || extra > INT16_MAX) return 0;
+    if (extra > 0 && ow_proj_dist_approx(end, pos) <= extra) return 1;
+    inner *= inner;
+    outer *= outer;
+    for (k = 0; k < 3; ++k) {
+        int64_t x = (int64_t)start[k] - pos[k];
+        int64_t y = (int64_t)end[k] - pos[k];
+        int64_t span = x > y ? x - y : y - x;
+        /* Keep the three squared components and dot product in int64. */
+        if (x < -0x3fffffff || x > 0x3fffffff || y < -0x3fffffff || y > 0x3fffffff)
+            return 0;
+        if (span > width) width = span;
+        if (x > reach) reach = x;
+        if (-x > reach) reach = -x;
+        a[k] = (int32_t)x;
+        b[k] = (int32_t)y;
+        a2 += x * x;
+        b2 += y * y;
+        /* 0x477D12..67 projects d0 onto d1 - d0, where each d is
+         * visual minus endpoint. Both signs reverse in our coordinates. */
+        dot += x * (y - x);
+    }
+    if (!b2) return 1;
+    width = width ? width * 3 / 2 : 1;
+    if (reach - width > radius + extra) return 0;
+    if (b2 < outer || a2 < outer) {
+        distance = b2 < outer ? b2 : a2;
+        if (distance < inner) return 1;
+    } else {
+        int64_t along = dot / width;
+        if (along < 0) return 0;
+        distance = a2 - along * along;
+        if (distance > outer) return 0;
+        if (distance <= inner) return 1;
+    }
+    if (!model) return 0;
+    ow_col_mat3_mul_vec(mat, a, local_a);
+    ow_col_mat3_mul_vec(mat, b, local_b);
+    return ow_col_hierarchy_raycast(model, local_a, local_b, 1, &hit);
+}
+
 int ow_proj_actor_segment_hit(const int32_t p0[3],
                               const int32_t p1[3],
                               int32_t proj_rad,

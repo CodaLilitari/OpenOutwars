@@ -300,7 +300,8 @@ def weapon_picks(exe: Path, typ: int, seed: int) -> tuple[int, list[int]]:
     return len(emu.draws) - 1, picks
 
 
-def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000) -> tuple[Emu, int]:
+def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000,
+                 direct_loadout: bool = False) -> tuple[Emu, int]:
     """Run the retail entity loader and keep the resulting actors for isolated updates."""
     data = mis.read_bytes()
     meta = mis_tool.parse(data)
@@ -311,6 +312,12 @@ def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000) -
     emu.w32(0x9FF618, buf)
     emu.w32(0x9FF61C, len(data))
     emu.w32(0xA0462C, mates)
+    if direct_loadout:
+        # 0x48B677 has already populated the player and escort records
+        # when a single-player mission is launched directly.
+        for n, mid in enumerate([-1, *meta["squadmates"]]):
+            values = [mid, int(mid in (2, 4)), max(1, meta["suit"]), *meta["weapons"]]
+            emu.mu.mem_write(0xA04634 + n * 28, bytes(v & 255 for v in values))
     emu.seed = seed
     emu.draws = []
     emu.call(LOAD_ENTITIES, limit=limit)

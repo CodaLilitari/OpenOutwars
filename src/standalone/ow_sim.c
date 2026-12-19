@@ -818,7 +818,8 @@ void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage)
     if (u->hp <= 0) {
         u->hp     = 0;
         u->alive  = 0;
-        u->active = 0;
+        /* actor_die (0x453EA0) drops the last member but leaves the squad
+         * active, just as for scripted kills. Exit and clear are separate actions. */
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 3, 0, 0, 0);
     } else {
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 2, 0, 0, 0);
