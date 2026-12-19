@@ -288,6 +288,12 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
     return ow_ua_rifle_contact(sq, sim->actor_radius[ui], sim->actor_model[ui], start, end);
 }
 
+void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    if (ctx) ow_ua_spawn_impacts(&ctx->actors, pos, count, type, &sim->rng_state);
+}
+
 /* 0x4548AD, after the damage event. The next actual squad update
  * calls 0x413FE0 and draws its interval at 0x411F10 or 0x4120D5. */
 void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)

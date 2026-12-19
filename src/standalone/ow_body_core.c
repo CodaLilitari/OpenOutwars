@@ -1009,6 +1009,7 @@ void ow_body_control_tick(ow_body_state *b,
                           const ow_ramps_world *ramps,
                           ow_body_rand15_fn rng_fn,
                           void *rng_user,
+                          const ow_body_control_context *ctx,
                           ow_body_tick_events *out_ev)
 {
     ow_body_tick_events ev_local;
@@ -1503,6 +1504,8 @@ void ow_body_control_tick(ow_body_state *b,
         if (max_d > 0 && raw_d > 0) {
             ev->fall_dmg_hi = (raw_d * 10) / max_d;
             ev->fall_dmg_lo = (raw_d * 8) / max_d;
+            if (ctx && ctx->apply && ev->fall_dmg_hi > 0)
+                ctx->apply(ctx->user, ctx->slot, ev->fall_dmg_hi, ev->fall_dmg_lo);
         }
         b->fall_dmg_raw = 0u;
     }
@@ -1525,7 +1528,10 @@ void ow_body_control_tick(ow_body_state *b,
         }
     }
     if (is_local_slot) {
-        body_posture_step(b, actions != 0u || mouse_dx != 0.0f || mouse_dy != 0.0f,
+        /* 0x4CDC6C checks device activity before testing the merged keys.
+         * Scripted actions move the player without a physical key press. */
+        int key_input = actions != 0u && (!ctx || !ctx->scripted);
+        body_posture_step(b, key_input || mouse_dx != 0.0f || mouse_dy != 0.0f,
                           dt_ticks, landing, rng_fn, rng_user, ev);
     }
 

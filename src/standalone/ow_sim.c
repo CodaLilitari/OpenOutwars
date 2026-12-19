@@ -1111,7 +1111,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                      &sim->clock,
                                      sim->has_dpc ? &sim->dpc : NULL,
                                      sim->ramps.loaded ? &sim->ramps : NULL,
-                                     sim_body_rand15, sim,
+                                     sim_body_rand15, sim, NULL,
                                      &bev);
                 sim->input.mouse_dx = 0.0f;
                 sim->input.mouse_dy = 0.0f;

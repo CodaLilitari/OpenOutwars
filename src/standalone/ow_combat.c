@@ -1126,14 +1126,13 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
  * Exact Phase 2 Armor Absorption & Hit Handling (mission.c:7991-8247)
  * --------------------------------------------------------------------------- */
 
-int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
-                               int attacker_slot, float dir_x, float dir_y, float dir_z)
+static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
+                             int attacker_slot, float dir_x, float dir_y, int fall)
 {
     ow_combat_ctx *ctx;
     ow_sim_remote_player *rp;
     int armor_loss, effective, new_armor;
 
-    (void)dir_z;
     if (sim == NULL || !combat_valid_slot(player_slot)) return 0;
     ctx = combat_ctx_get(sim);
     if (ctx == NULL) return 0;
@@ -1180,6 +1179,9 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
         return 0;
     }
 
+    /* 0x471DA6 restarts the posture timer on a hit. */
+    rp->combat.body.idle_time = 0;
+    rp->combat.body.idle_limit = 600;
     /* Exact Phase 2 armor absorption formula (mission.c:8065-8078) */
     {
         int64_t al64  = ((int64_t)raw_dmg + 3) / 5;
@@ -1202,7 +1204,25 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
         return 0;
     }
 
-    rp->hp -= effective;
+    /* 0x471E89..0x471F3D. A small hit has one chance in four to throw
+     * an impact. Larger hits can spawn two. Only free slots draw velocity. */
+    {
+        int roll = (int)ow_sim_next_rand(sim);
+        int k;
+        int32_t spark[3];
+        if (effective > 5 ? (roll & 15) <= effective : (roll & 3) == 0) {
+            int type = (int)(ow_sim_next_rand(sim) & 1u) * 5;
+            int count = effective > 5 ? 1 + (int)(ow_sim_next_rand(sim) & 1u) : 1;
+            ow_ai_spawn_impacts(sim, rp->pos, count, type);
+        }
+        rp->hp -= effective;
+        /* Source 100 (fall) suppresses the spark after computing its position. */
+        for (k = 0; k < 3; ++k)
+            spark[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+        if (!fall)
+            combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, spark, spark,
+                           64.0f, 250u, -1, 255u, 160u, 60u, 255u);
+    }
 
     /* Heavy-hit knockback (mission.c:8124-8136: effective >= 25 -> vz = 0x230) */
     if (effective >= OW_COMBAT_HEAVY_HIT_THRESH) {
@@ -1234,8 +1254,6 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
         }
     }
 
-    combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, rp->pos, rp->pos,
-                   48.0f, 250u, -1, 255u, 160u, 60u, 255u);
     combat_push_sfx(sim, OW_SFX_EVT_HURT,
                     (rp->combat.gender == 0) ? 0x31 : 0x30,
                     effective, 1, rp->pos, 100, player_slot);
@@ -1277,6 +1295,19 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
         combat_sync_local_legacy_fields(sim);
     }
     return effective;
+}
+
+int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
+                               int attacker_slot, float dir_x, float dir_y, float dir_z)
+{
+    (void)dir_z;
+    return combat_player_hit(sim, player_slot, raw_dmg, min_dmg,
+                             attacker_slot, dir_x, dir_y, 0);
+}
+
+static void combat_landing_hit(void *user, int slot, int raw, int minimum)
+{
+    (void)combat_player_hit((ow_sim *)user, slot, raw, minimum, -1, 0.0f, 0.0f, 1);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2563,6 +2594,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
     /* Exact verified 0x428980 player_body_control_tick + 0x42B9D4 + 0x42BBCC + 0x42F8E0 */
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
+    ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted};
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
                          &rp->jet_fuel,
@@ -2576,7 +2608,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                          &sim->clock,
                          sim->has_dpc ? &sim->dpc : NULL,
                          sim->ramps.loaded ? &sim->ramps : NULL,
-                         combat_body_rand15, sim,
+                         combat_body_rand15, sim, &body_ctx,
                          &bev);
 
     /* Apply optional knockback impulse decay from explosions/heavy hits */
@@ -2616,10 +2648,6 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     if (bev.landing_thud_vol > 0) {
         combat_push_sfx(sim, OW_SFX_EVT_FALL, 0x49, -bev.landing_pre_vz, 1, rp->pos,
                         bev.landing_thud_vol, slot);
-    }
-    if (bev.fall_dmg_hi > 0 && rp->alive) {
-        (void)ow_combat_apply_player_hit(sim, slot, bev.fall_dmg_hi, bev.fall_dmg_lo, -1,
-                                         0.0f, 0.0f, -1.0f);
     }
     if (bev.glider_crashed && rp->alive) {
         (void)ow_combat_apply_player_hit(sim, slot, 20, 1, -1, 0.0f, 0.0f, 0.0f);

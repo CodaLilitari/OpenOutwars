@@ -127,6 +127,8 @@ int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
                            uint32_t *seed);
 int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
                               int32_t raw, int invulnerable, uint32_t *seed);
+void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
+                         int type, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);
 
 /* Makes every squad's members from the mission, with the load's draws

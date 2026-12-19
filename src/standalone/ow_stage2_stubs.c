@@ -337,6 +337,14 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
     return -1;
 }
 
+void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)
+{
+    (void)sim;
+    (void)pos;
+    (void)count;
+    (void)type;
+}
+
 void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
 {
     (void)sim;

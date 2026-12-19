@@ -1542,6 +1542,13 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 1);
         OW_ASSERT_EQ_INT(hit.oid, 1);
         OW_ASSERT_EQ_INT(hit.pos[2], 984);
+        /* Positive X and negative Z offsets from the midpoint. The
+         * 4095 diagonal takes one unit off X but leaves Z unchanged. */
+        after[0] = 628;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 1);
+        OW_ASSERT_EQ_INT(hit.pos[0], 627);
+        OW_ASSERT_EQ_INT(hit.pos[2], 984);
+        after[0] = before[0];
         after[2] = 1050;
         OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 0);
     }

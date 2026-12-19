@@ -277,6 +277,14 @@ static void test_defender_hits(void)
     mb->visual = 1;
     mb->hy.model.pos[2] = 2912;
     CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == -1, "inner hit is strictly inside half the bound");
+    {
+        const int32_t from[3] = {100, 100, 3012};
+        const int32_t across[3] = {-100, -100, 2812};
+        const int32_t away[3] = {300, 300, 3212};
+        /* Both endpoints outside, so 0x477D6D checks the projected sign. */
+        CHECK(ow_ua_rifle_contact(sq, 96, NULL, from, across) == -1, "negative projection skipped");
+        CHECK(ow_ua_rifle_contact(sq, 96, NULL, from, away) == 1, "positive projection reaches inner bound");
+    }
     point[0]--;
     CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == 1, "rifle tests the individual attached actor");
     for (i = 0; i < 3; ++i) {
@@ -1360,12 +1368,9 @@ static void test_traces_standing(void)
                 if (strcmp(k_traces[n], "Mik01_route") == 0) {
                     CHECK(orig->units[k].state_flags == sa->units[k].state_flags,
                           "Mik01 squad flags match throughout, including dropship death");
-                    if (t < 1191u || (orig->units[k].unit_id != 11 && orig->units[k].unit_id != 15))
-                        CHECK(orig->units[k].hp == sa->units[k].hp,
-                              "Mik01 HP matches through the barrage and for unaffected squads");
-                    if (t < 1228u || orig->units[k].unit_id != 1)
-                        CHECK(!memcmp(orig->units[k].pos, sa->units[k].pos, sizeof orig->units[k].pos),
-                              "Mik01 movement matches through the hunt and for unaffected squads");
+                    CHECK(orig->units[k].hp == sa->units[k].hp, "Mik01 squad HP matches throughout");
+                    CHECK(!memcmp(orig->units[k].pos, sa->units[k].pos, sizeof orig->units[k].pos),
+                          "Mik01 squad movement matches throughout");
                 }
                 if (((orig->units[k].state_flags ^ sa->units[k].state_flags) & 4u) != 0u)
                     lod_differ++;
@@ -1417,8 +1422,8 @@ static void test_traces_standing(void)
         }
         if (strcmp(k_traces[n], "Mik01_route") == 0) {
             uint32_t same = 0;
-            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 1191),
-                  "Mik01 matches through the dropship loss and the next engagement");
+            CHECK(tf.frame_count == 1874u && rep.matched && rep.first_div_tick == -1,
+                  "Mik01 matches the entire route through victory");
             CHECK(rep.first_pos_tick == -1 && rep.first_heading_tick == -1 &&
                   rep.first_vel_tick == -1 && rep.first_hp_tick == -1 &&
                   rep.first_armour_tick == -1 && rep.first_fuel_tick == -1 &&
@@ -1436,6 +1441,16 @@ static void test_traces_standing(void)
                       "both ground impact rolls precede squad updates");
                 CHECK(sf.frames[318].has_rng_end && sf.frames[318].rng_end == 0xea5dbbbdu,
                       "defender shell impact selects its particle before the next update");
+            }
+            if (sf.frame_count > 1133u) {
+                CHECK(sf.frames[260].has_rng_end && sf.frames[260].rng_end == 0xd4873ec4u,
+                      "landing impacts roll before the bubble test");
+                CHECK(sf.frames[559].has_rng_end && sf.frames[559].rng_end == 0x0fcef0b5u &&
+                      sf.frames[730].has_rng_end && sf.frames[730].rng_end == 0x271dce62u,
+                      "scripted movement preserves both posture rolls after landing");
+                CHECK(sf.frames[1111].has_rng_end && sf.frames[1111].rng_end == 0x9aa83ec5u &&
+                      sf.frames[1133].has_rng_end && sf.frames[1133].rng_end == 0x1e0ea783u,
+                      "mortar hits the slope before the escort selects its next shot");
             }
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);

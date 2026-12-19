@@ -220,6 +220,7 @@ typedef struct ow_sim_input {
     float    mouse_dy;      /* Pitch delta (pixels / units) */
     uint8_t  dik_keys[256]; /* Optional raw DIK state (0x80 = down) */
     int      has_dik;       /* Non-zero if dik_keys[] should also map to actions */
+    int      scripted;      /* Merged actions supplied without a live keyboard */
 } ow_sim_input;
 
 typedef struct ow_sim_player {

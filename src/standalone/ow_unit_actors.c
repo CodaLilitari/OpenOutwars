@@ -416,7 +416,9 @@ static int rifle_hits_model(const ow_hy_model *visual, int64_t radius, const ow_
         b[k] = (int32_t)y;
         a2 += x * x;
         b2 += y * y;
-        dot += x * (x - y);
+        /* 0x477D12..67 projects d0 onto d1 - d0, where each d is
+         * visual minus endpoint. Both signs reverse in our coordinates. */
+        dot += x * (y - x);
     }
     if (!b2) return 1;
     width = width ? width * 3 / 2 : 1;
@@ -450,14 +452,13 @@ int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scen
     return -1;
 }
 
-/* 0x45498A, 0x433B54. An occupied slot suppresses the three velocity
- * rolls once the pool is full. Slot lifetimes are simulation state. */
-static void actor_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *seed)
+/* 0x433B54. The shared pool suppresses the three velocity rolls for
+ * each impact it cannot allocate. */
+void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
+                         int type, uint32_t *seed)
 {
-    int i, k, count, type;
-    if (!(ow_unit_rand(seed) & 1)) return;
-    type = (ow_unit_rand(seed) & 1) ? 1 : 4;
-    count = (ow_unit_rand(seed) & 1) + 1;
+    int i, k;
+    if (!ua || !pos || !seed || count <= 0) return;
     for (i = 0; i < OW_UA_IMPACTS && count; ++i) {
         ow_ua_impact *p = &ua->impacts[i];
         if (p->life > 0) continue;
@@ -469,6 +470,16 @@ static void actor_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *se
         }
         --count;
     }
+}
+
+/* 0x45498A. Actor and player hits choose different types and counts. */
+static void actor_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *seed)
+{
+    int count, type;
+    if (!(ow_unit_rand(seed) & 1)) return;
+    type = (ow_unit_rand(seed) & 1) ? 1 : 4;
+    count = (ow_unit_rand(seed) & 1) + 1;
+    ow_ua_spawn_impacts(ua, pos, count, type, seed);
 }
 
 /* 0x433BE8. Motion is per update, gravity and life use clamped time. */

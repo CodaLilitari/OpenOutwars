@@ -426,10 +426,13 @@ static void test_armor_absorption_and_respawns(void)
     OW_ASSERT_EQ_INT(sim.player.armor, 40);
 
     /* Case A: Auto-Rifle (raw=2, min=1) vs Armor 40 -> loss=(2+3)/5=1, eff=max(1,2-40)=1 */
+    /* Small hit with one impact, followed by the three spark offsets. */
+    sim.rng_state = 0x343cae96u;
     eff = ow_combat_apply_player_hit(&sim, 0, 2, 1, -1, 0.0f, 1.0f, 0.0f);
     OW_ASSERT_EQ_INT(eff, 1);
     OW_ASSERT_EQ_INT(sim.player.hp, 49);
     OW_ASSERT_EQ_INT(sim.player.armor, 39);
+    OW_ASSERT(sim.rng_state == 0x6682fa6eu);
 
     /* Case B: Plasma Cannon (raw=12, min=12 full AP) -> loss=(12+3)/5=3, eff=max(12,12-39)=12 */
     eff = ow_combat_apply_player_hit(&sim, 0, 12, 12, -1, 0.0f, 1.0f, 0.0f);
@@ -676,12 +679,12 @@ static void test_player_posture_clock(void)
         b.motion_female = (uint8_t)sex;
         OW_ASSERT_EQ_INT(b.posture, 24);
         ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
-                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
         OW_ASSERT_EQ_INT(b.posture, 11);
         OW_ASSERT_EQ_INT(b.idle_limit, 0);
         seed = 0xead68e80u;
         ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
-                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
         OW_ASSERT_EQ_INT(b.posture, 22);
         OW_ASSERT_EQ_INT(b.posture_time, -28);
         OW_ASSERT_EQ_INT(b.idle_time, 4);
@@ -696,14 +699,20 @@ static void test_player_posture_clock(void)
         b.fidget_index = 5;
         seed = 0xead68e80u;
         ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
-                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
         OW_ASSERT_EQ_INT(b.posture, 28);
         OW_ASSERT_EQ_INT(b.idle_limit, sex ? 7843 : 7717);
         OW_ASSERT_EQ_INT(ev.idle_voice, 41);
         ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
-                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
         OW_ASSERT_EQ_INT(b.idle_time, 0);
         OW_ASSERT_EQ_INT(b.idle_limit, 600);
+        {
+            const ow_body_control_context script = {NULL, NULL, 0, 1};
+            ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
+                                 &clk, NULL, NULL, posture_rand15, &seed, &script, &ev);
+            OW_ASSERT_EQ_INT(b.idle_time, 2);
+        }
     }
 }
 
@@ -732,7 +741,7 @@ static void test_player_posture_draws(void)
         for (tick = 0; tick < 3; ++tick) {
             rng.draws = 0;
             ow_body_control_tick(&body, pos, NULL, 340, 0, 0, tick == 1 ? cases[i].actions : 0u,
-                                 0.0f, 0.0f, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL);
+                                 0.0f, 0.0f, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL, NULL);
             OW_ASSERT_EQ_INT(body.clearance, cases[i].clearance);
             OW_ASSERT_EQ_SIZE(rng.draws, tick == 1 ? cases[i].second_draws : 1u);
         }
@@ -793,7 +802,7 @@ static void test_body_bubble_draws(void)
             body.in_water = cases[i].water;
             ow_body_control_tick(&body, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD,
                                  0.0f, 0.0f, 1, &clk, NULL, NULL,
-                                 bubble_rand15, &rng, discard ? NULL : &events);
+                                 bubble_rand15, &rng, NULL, discard ? NULL : &events);
             OW_ASSERT_EQ_SIZE(rng.draws, cases[i].bubble ? 4 : 1);
             if (discard) continue;
             OW_ASSERT_EQ_INT(events.bubble, cases[i].bubble);

@@ -194,6 +194,15 @@ int     ow_body_toggle_glider(ow_body_state *b, int key_down,
  * rng_fn (optional) returns a 15-bit rand() value matching 0x4C65D9 (0..32767). */
 typedef int32_t (*ow_body_rand15_fn)(void *user);
 
+/* The full game resolves fall damage before posture and water effects.
+ * A body-only caller may omit the handler and read the event as usual. */
+typedef struct ow_body_control_context {
+    void (*apply)(void *user, int slot, int raw, int minimum);
+    void *user;
+    int slot;
+    int scripted;
+} ow_body_control_context;
+
 void    ow_body_control_tick(ow_body_state *b,
                              int32_t pos[3],
                              int32_t *fuel_inout,
@@ -209,6 +218,7 @@ void    ow_body_control_tick(ow_body_state *b,
                              const ow_ramps_world *ramps,
                              ow_body_rand15_fn rng_fn,
                              void *rng_user,
+                             const ow_body_control_context *ctx,
                              ow_body_tick_events *out_ev);
 
 /* Exact player_world_bounds_check (0x470EA4, mission.c:21115-21237).

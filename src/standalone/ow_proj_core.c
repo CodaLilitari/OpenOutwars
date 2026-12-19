@@ -446,7 +446,9 @@ static int projectile_segment(const ow_dpc_scene *scene, const int32_t prev[3],
     int64_t span = 0;
     int32_t radius;
     int i, k, steps;
-    part.rot[0] = part.rot[4] = part.rot[8] = 4096;
+    /* The ray part's zero-angle matrix (0x1353850) uses 4095.
+     * Positive offsets shrink before conversion to heightfield cells. */
+    part.rot[0] = part.rot[4] = part.rot[8] = 4095;
     for (k = 0; k < 3; ++k) {
         int64_t d = (int64_t)prev[k] - pos[k];
         span += d < 0 ? -d : d;
@@ -471,9 +473,12 @@ static int projectile_segment(const ow_dpc_scene *scene, const int32_t prev[3],
         if ((oid > 2000 && oid < 3000) ||
             oid == 100 || oid == 200 || oid == 300 || oid == 400) return 0;
         if (out) {
+            int32_t offset[3];
+            /* 0x4EB9DE returns the transformed probe used for the hit. */
+            ow_col_mat3_mul_vec_i16(part.rot, part.probes[i], offset);
             out->hit = 1;
             for (k = 0; k < 3; ++k) {
-                out->pos[k] = (int32_t)((uint32_t)part.pos[k] + (uint32_t)(int32_t)part.probes[i][k]);
+                out->pos[k] = (int32_t)((uint32_t)part.pos[k] + (uint32_t)offset[k]);
                 out->normal[k] = hits[i].normal[k];
             }
             out->oid = oid;

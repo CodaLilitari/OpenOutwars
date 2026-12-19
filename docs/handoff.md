@@ -6,21 +6,24 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-Six recordings match throughout with per-tick RNG synchronization.
-`Jug01_idle`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle` and both
-ANUB03 runs account for 4,107 ticks. Mik01 adds 1,193 matching rows and
-rag02 adds one, giving **5,301 of 6,882**. All eight loads match. Across
-6,874 adjacent ticks, no simulated end seed equals the next original start.
+Seven recordings match throughout with per-tick RNG synchronization.
+`Jug01_idle`, `Mik01_route`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle`
+and both ANUB03 runs account for 5,981 ticks. The first row of rag02
+brings that to **5,982 of 6,882**. All eight loads match. Across 6,874
+adjacent ticks, no simulated end seed equals the next original start.
+A separate synchronized GOG diagnostic matched 1,522 of 1,874 Mik01
+simulation end seeds. Investigate the lethal hit at tick 1229 for the
+first missing draws.
 
-[Remaining differences](review-2026-12-19.md#original-recordings) begin at
-rag02 tick 1 (player push and wingman) and Mik01 tick 1191 (unit 11 has 51 HP in the recording and 52 in the port).
+[Remaining gameplay differences](review-2026-12-19.md#original-recordings)
+begin at rag02 tick 1. Trace the live contact pushing the player and
+then check the wingman's response.
 [Player posture and the world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
 account for the initial hover and the loss of one laborer at tick 55.
 The Hold marine now hits unit 3 on ticks 72, 97, 115 and 136.
 The [listener and mortar fixes](reverse-engineering.md#sound-range-and-defender-mortars)
-restore unit 27's hunt and the dropship loss at tick 854. The Mik01
-player, triggers, result, roster and flags match throughout. Track the
-missing hit on 11, unit 1's movement at 1228 and damage to 15 at 1399.
+restore unit 27's hunt and the dropship loss at tick 854. The terrain
+contact at tick 1111 now keeps the rifle sequence aligned through victory.
 The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
 check firing, stationary motion, ricochet sound rolls and individual hits.
 See [flight and marine aiming](reverse-engineering.md#flying-assassin)

@@ -987,6 +987,9 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         memcpy(prev_trigs, sim->trigger_fire_count, sizeof(prev_trigs));
 
         memset(&in, 0, sizeof(in));
+        /* OW_TR_DRIVER_IDLE through OW_TR_DRIVER_SCRIPT inject the merged
+         * keys after the device poll. Manual recordings keep live input. */
+        in.scripted = trace->driver_id >= 0 && trace->driver_id <= 2;
         in.actions  = orig->actions;
         in.mouse_dx = (float)orig->mouse_dx;
         in.mouse_dy = (float)orig->mouse_dy;

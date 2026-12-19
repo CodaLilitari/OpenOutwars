@@ -177,6 +177,8 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load);
 /* The actual member build, before the tactical fallback sets its fire delays.
  * A player without a loaded single-player level contributes no squad. */
 int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws);
+/* Shared pool for damage particles from players and other actors. */
+void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type);
 /* A hit makes the victim scan on its next update, including in abstract combat. */
 void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
 /* Returns a member index, or -1 when no attached actor was hit. */
