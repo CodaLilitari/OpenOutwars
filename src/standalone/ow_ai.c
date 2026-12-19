@@ -895,7 +895,7 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
     }
 }
 
-/* The marine's Hold action uses an actor pointer, not the squad's
+/* A marine on Hold or Escort uses an actor pointer, not the squad's
  * reported position. 0x413FE0 scores individual enemies in actor order
  * and keeps the first on equal scores. Only attached targets currently
  * have movement signatures and a position the marine can aim at. */
@@ -1787,7 +1787,8 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
      * (rand() & 0x1F) + 0x69 */
     if (ctx->units[ui].scan_cd_ticks <= 0) {
         ai_acquire_target(sim, ui);
-        if (cmd == OW_ORD_HOLD && u->type_id == 100)
+        if ((cmd == OW_ORD_HOLD && u->type_id == 100) ||
+            (cmd == OW_ORD_ESCORT && u->is_player && u->wingman_count > 0))
             ai_marine_scan(sim, ctx, ui);
         ctx->units[ui].scan_cd_ticks = ow_units_core_next_scan_cd(ai_rand15_cb, sim);
     } else {
@@ -2032,8 +2033,10 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                 w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks;
                 w.ray_hit = ai_ray_hit;
                 w.ray_user = sim;
+                w.actor_pos = ow_ua_actor_pos;
+                w.actor_user = &ctx->actors;
                 if (ow_ua_escort(&ctx->actors, (uint32_t)s, &w, sim->player.combat.body.angles,
-                                 ow_hy_ground_test, &gctx, u->pos, ang))
+                                 ow_hy_ground_test, &gctx, &sim->rng_state, u->pos, ang))
                     u->yaw_deg = (float)((int32_t)ang[2] & 4095) * (360.0f / 4096.0f);
             } else {
                 if (!has_esc && u->side == 0 && sim->player.hp > 0) {

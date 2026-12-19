@@ -134,6 +134,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             mb->exists = 1;
             mb->alive = 1;
             mb->visual = -1;
+            mb->marine.aim_actor = -1;
             mb->vals = ls->member[m];
             ow_ua_formation_world(sq->formation, m + (ls->player ? 1 : 0),
                                   ua_spawn_dist(ls->type), mat, off);
@@ -462,7 +463,8 @@ static void marine_route(ow_ua_member *mb, const int32_t dst[3],
 /* 0x4A0CE4. On foot the movement basis precedes the turn. In a
  * glider, yaw follows the previous bank, then the new attitude is
  * used for both projections. Keep the two sequential comparisons. */
-static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *aim)
+static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *aim,
+                        int16_t visual_ang[3])
 {
     ow_ua_marine *m = &mb->marine;
     int16_t *ang = mb->hy.ang;
@@ -473,7 +475,9 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *a
     int32_t turn, limit, dist, rate;
     int forward, k;
 
-    marine_look(p, aim ? aim : m->goal, look);
+    /* Glide recomputes +0x194 from the route at 0x4A1230..46,
+     * overwriting any target facing prepared by 0x4A09A4. */
+    marine_look(p, aim && m->mode != OW_UA_GLIDE ? aim : m->goal, look);
     turn = marine_wrap((int32_t)look[2] - ang[2]);
     if (m->mode == OW_UA_GLIDE) {
         int32_t bank = ang[1], pitch = ang[0];
@@ -485,8 +489,10 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *a
         if (pitch > pitch_error) pitch -= 20 * dt;
         if (pitch < pitch_error) pitch += 20 * dt;
         ang[0] = (int16_t)pitch;
+        memcpy(visual_ang, ang, 3 * sizeof *ang);
         ow_col_angles_to_matrix(ang, mat);
     } else {
+        memcpy(visual_ang, ang, 3 * sizeof *ang);
         ow_col_angles_to_matrix(ang, mat);
         if (!aim && ow_proj_dist_approx(p, m->goal) <= 320) turn = 0;
         ang[2] = (int16_t)marine_wrap(ang[2] + marine_limit(turn, 24 * dt));
@@ -587,9 +593,36 @@ static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     if (mb->signature < current) mb->signature = current;
 }
 
+/* 0x4A09A4 precedes actor_tick. Facing uses the live position of the
+ * previously visible actor. The vtable calls in 0x453D3D..51 run sight
+ * (+18), movement (+20), then weapon (+24). Thus a fresh sight line
+ * can roll a weapon immediately but cannot turn this frame's movement. */
+static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
+                              ow_ua_member *mb, const ow_hy_world *w,
+                              ow_hy_ground_fn ground, void *user, uint32_t *seed)
+{
+    int32_t aim[3], target[3], eye[3];
+    int aiming = mb->marine.aim_actor >= 0 && w->actor_pos &&
+                 w->actor_pos(w->actor_user, mb->marine.aim_actor, aim);
+    mb->marine.aim_actor = -1;
+    memcpy(eye, mb->hy.pos, sizeof eye);
+    eye[2] += 96;
+    if (sq->target_kind == 1u && w->actor_pos &&
+        w->actor_pos(w->actor_user, sq->target_index, target) &&
+        (!w->ray_hit || !w->ray_hit(w->ray_user, eye, target)))
+        mb->marine.aim_actor = sq->target_index;
+    marine_move(mb, w->dt_ticks, sq->drop, aiming ? aim : NULL,
+                ua->vis_ang[mb->visual]);
+    marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
+    /* 0x49EB9A fire decision only. Projectile emission remains separate. */
+    mb->marine.fire_request = mb->marine.aim_actor >= 0 && seed &&
+                              (ow_unit_rand(seed) & 3u) != 0;
+    member_signature(ua, mb, w->dt_ticks);
+}
+
 int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
                  const int16_t player_ang[3], ow_hy_ground_fn ground,
-                 void *user, int32_t pos[3], int16_t ang[3])
+                 void *user, uint32_t *seed, int32_t pos[3], int16_t ang[3])
 {
     ow_ua_squad *sq;
     int32_t mat[9], i, count = 0;
@@ -612,12 +645,9 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
         dst[1] += w->player_pos[1];
         dst[2] = w->player_pos[2];
         marine_route(mb, dst, w, ground, user);
-        marine_move(mb, w->dt_ticks, sq->drop, NULL);
-        marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
-        member_signature(ua, mb, w->dt_ticks);
+        marine_actor_step(ua, sq, mb, w, ground, user, seed);
         for (k = 0; k < 3; k++) {
             if (count == 0) ang[k] = mb->hy.ang[k];
-            ua->vis_ang[mb->visual][k] = mb->hy.ang[k];
             sum[k] += mb->hy.pos[k];
         }
         count++;
@@ -691,34 +721,14 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 continue;
             int32_t x = mb->hy.pos[0], y = mb->hy.pos[1];
             int16_t yaw = mb->hy.ang[2];
-            int32_t target[3], eye[3];
-            int aiming;
             if (!mb->marine.holding) {
-                mb->marine.aim_actor = -1;
                 memcpy(mb->marine.hold_pos, mb->hy.pos, sizeof mb->marine.hold_pos);
                 mb->marine.holding = 1;
                 mb->marine.idle_clip = 0xFFu;
                 mb->marine.idle_time = 0;
             }
             marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
-            memcpy(ua->vis_ang[mb->visual], mb->hy.ang, sizeof mb->hy.ang);
-            /* 0x4A09A4 aims at the live position selected on the previous
-             * update without replacing Hold's movement destination. */
-            aiming = mb->marine.aim_actor >= 0 && sw.actor_pos &&
-                     sw.actor_pos(sw.actor_user, mb->marine.aim_actor, target);
-            marine_move(mb, sw.dt_ticks, sq->drop, aiming ? target : NULL);
-            marine_ground(mb, sw.dt_ticks, sq->drop, ground, ground_user);
-            /* 0x49EB9A rolls on the previous target before 0x49EA18
-             * tests the new one. Projectile emission remains separate. */
-            mb->marine.fire_request = aiming && seed && (ow_unit_rand(seed) & 3u) != 0;
-            mb->marine.aim_actor = -1;
-            memcpy(eye, mb->hy.pos, sizeof eye);
-            eye[2] += 96;
-            if (sq->target_kind == 1u && sw.actor_pos &&
-                sw.actor_pos(sw.actor_user, sq->target_index, target) &&
-                (!sw.ray_hit || !sw.ray_hit(sw.ray_user, eye, target)))
-                mb->marine.aim_actor = sq->target_index;
-            member_signature(ua, mb, sw.dt_ticks);
+            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed);
             marine_hold_motion(&mb->marine, yaw != mb->hy.ang[2] ||
                                x != mb->hy.pos[0] || y != mb->hy.pos[1],
                                sw.dt_ticks, seed);

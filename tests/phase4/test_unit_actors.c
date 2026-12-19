@@ -57,6 +57,7 @@ static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
             sq->m[m].exists = 1;
             sq->m[m].alive = 1;
             sq->m[m].visual = -1;
+            sq->m[m].marine.aim_actor = -1;
         }
     }
 }
@@ -194,6 +195,61 @@ static int blocked_route(void *user, const int32_t from[3], const int32_t to[3])
     return 1;
 }
 
+typedef struct marine_sight {
+    int32_t eye[3];
+    int blocked;
+} marine_sight;
+
+static int sight_ray(void *user, const int32_t from[3], const int32_t to[3])
+{
+    marine_sight *sight = (marine_sight *)user;
+    if (to[0] > -3000) return 0; /* formation route */
+    memcpy(sight->eye, from, sizeof sight->eye);
+    return sight->blocked;
+}
+
+static void test_escort_sight(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {0, 1};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {-4000, 0, 96};
+    static const int16_t zero[3] = {0, 0, 0};
+    ow_hy_world w;
+    probe_ctx pc;
+    marine_sight sight = {{0, 0, 0}, 0};
+    ow_ua_member *mb;
+    int32_t out[3], player[3] = {0, 0, 96};
+    int16_t ang[3];
+    uint32_t seed = 777u, expected = seed;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    pool_init(&g_ua, 2, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
+          ow_ua_materialize(&g_ua, 1, target, zero), "attach escort and enemy");
+    mb = &g_ua.squads[0].m[0];
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 1;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.ray_hit = sight_ray;
+    w.ray_user = &sight;
+    w.player_pos = player;
+    w.dt_ticks = 2;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+          "move while acquiring a target");
+    (void)ow_unit_rand(&expected);
+    CHECK(sight.eye[0] == 0 && sight.eye[1] == 0 && sight.eye[2] == 192 &&
+          mb->marine.aim_actor == 1 && ang[2] == 48 && seed == expected,
+          "sight uses pre-movement position, weapon uses new target");
+    sight.blocked = 1;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+          "lose sight of the target");
+    CHECK(ang[2] == 0 && g_ua.vis_ang[mb->visual][2] == 48 &&
+          mb->marine.aim_actor == -1 && seed == expected && !mb->marine.fire_request,
+          "previous aim turns the escort, blocked sight prevents a new roll");
+    CHECK(mb->marine.goal[0] == 640 && mb->marine.goal[1] == -640,
+          "aiming preserves the formation destination");
+}
+
 /* Numeric checks of 0x49F378 / 0x4A0CE4 with an unobstructed route.
  * At a glider start, the next update uses the previous bank and the
  * current frame delta. The two ANUB03 recordings take different deltas. */
@@ -218,10 +274,10 @@ static void test_marine_escort(void)
         mb->marine.mode = OW_UA_GLIDE;
         player[1] = -96000;
         w.dt_ticks = 2;
-        CHECK(!ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+        CHECK(!ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
               "a detached marine cannot move through the visual pool");
         CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach the marine at rank zero");
-        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
               "first marine update");
         CHECK(out[0] == 0 && out[1] == -96002 && out[2] == 38399 &&
               ang[0] == -40 && ang[1] == -40 && ang[2] == 0,
@@ -230,7 +286,7 @@ static void test_marine_escort(void)
               mb->marine.goal[2] == 38496, "formation target reserves rank zero for the player");
         player[1] += 35;
         w.dt_ticks = dt;
-        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
               "second marine update");
         CHECK(out[0] == -1 && out[1] == -96004 - dt && out[2] == 38399 &&
               ang[2] == dt, "bank, velocity and the new frame delta drive the second update");
@@ -240,7 +296,7 @@ static void test_marine_escort(void)
     w.dt_ticks = 1;
     w.ray_hit = blocked_route;
     w.ray_user = &rays;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
           "a blocked first route starts an avoidance search");
     CHECK(rays == 2 && g_ua.squads[0].m[0].marine.divisor == 1 &&
           g_ua.squads[0].m[0].marine.offset == 0,
@@ -504,9 +560,10 @@ static void test_marine_hold(void)
     g_ua.squads[0].target_kind = 1;
     g_ua.squads[0].target_index = 2;
     (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
-    (void)ow_unit_rand(&expected);
+    (void)ow_unit_rand(&expected); /* weapon on the new sight line */
+    (void)ow_unit_rand(&expected); /* idle */
     CHECK(mb->marine.idle_time == 1 && mb->marine.idle_clip == 0 && mb->signature == 598 &&
-          mb->marine.aim_actor == 2 && seed == expected, "one idle roll and a new sight line");
+          mb->marine.aim_actor == 2 && seed == expected, "new sight line rolls weapon before idle");
     (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
     (void)ow_unit_rand(&expected);
     CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
@@ -960,9 +1017,12 @@ static void test_traces_standing(void)
                    k_traces[n], (unsigned)prefix);
             if (strcmp(k_traces[n], "rag02_idle") == 0)
                 CHECK(prefix >= 1, "rag02 matches before the missing player push");
-            else if (strcmp(k_traces[n], "oasis6_idle") == 0)
-                CHECK(prefix >= 28, "oasis6 matches through the initial approach");
-            else
+            else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
+                CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
+                      "oasis6 escort matches the approach, target turn and stop");
+                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 45,
+                      "all fields match up to the first mortar damage");
+            } else
                 CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
         }
         if (strcmp(k_traces[n], "ANUB03_death") == 0 || strcmp(k_traces[n], "ANUB03_glider") == 0) {
@@ -1173,6 +1233,7 @@ int main(void)
     test_mis_angles();
     test_inherited_angles();
     test_marine_escort();
+    test_escort_sight();
     test_marine_hold();
     test_member_orders();
     test_route_members();

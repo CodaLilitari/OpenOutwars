@@ -13,7 +13,7 @@ equal the next original start. See [flight and marine aiming](reverse-engineerin
 for steering, defender sounds, target scoring and visual reuse.
 [Remaining differences](review-2026-12-19.md#original-recordings) begin at
 rag02 tick 1 (player push and wingman), Mik01 tick 22 (dropship hover)
-and oasis6 tick 28 (wingman). The [15 December handoff](#latest-handoff-15-december-2026-evening)
+and oasis6 tick 45 (mortar HP). All 901 oasis6 wingman positions now match. The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
 The [engine agent protocol](phase4.md#drive-the-simulation) has seven tools.
