@@ -96,8 +96,7 @@ def run(exe: Path, name: str, index: int, members: int, depth: int) -> bool:
         x, y, z, yaw, pitch, roll = map(int, fields[7:13])
         em.mu.mem_write(PLAYER + 0x24, struct.pack("<3i3h", x, y, z, pitch, roll, yaw))
         em.call(0x4C5DB0, PLAYER + 0x30, em.r32(PLAYER + 4) + 0xB4, limit=10_000)
-        em.mu.mem_write(0x52CEC0, struct.pack("<h", dt))
-        em.w32(0xF8FFF0, t)
+        eul.set_frame(em, t, dt, int(fields[3]))
         for actor in actors:
             em.draws.clear()
             em.call(FLYING_ASSASSIN_TICK, actor, dt, limit=60_000)

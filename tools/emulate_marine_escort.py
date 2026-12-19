@@ -60,7 +60,7 @@ def run(exe: Path, name: str, expected_ticks: int) -> None:
         x, y, z, yaw, pitch, roll = map(int, fields[7:13])
         em.mu.mem_write(PLAYER + 0x24, struct.pack("<3i3h", x, y, z, pitch, roll, yaw))
         em.call(0x4C5DB0, PLAYER + 0x30, visual + 0xB4, limit=10_000)
-        em.mu.mem_write(0x52CEC0, struct.pack("<h", dt))
+        eul.set_frame(em, ticks, dt, int(fields[3]))
         em.call(MARINE_TICK, actor, dt, limit=60_000)
         got = struct.unpack("<3i", em.mu.mem_read(actor + 0x24, 12))
         unit = units.strip().split(";", 1)[0].split(",")

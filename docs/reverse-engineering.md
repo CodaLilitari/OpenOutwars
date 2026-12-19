@@ -288,6 +288,18 @@ The mortar (`0x423910`), spawn (`0x48F310`) and hopper (`0x439540`) register Pat
 
 All three start with remembered HP 25. A mortar draws again at `0x423F6E`, even without a target. It stores the low six bits at `+0x1F4` for the sound decision. The spawn draw at `0x48F924` requires an Attack order and does not run during Patrol & Evade. See `test_route_members` and the exact original comparisons in `tests/phase4/test_unit_actors.c`. The class-specific hunts and individual weapons are separate from these route handlers.
 
+### Mortar hunt
+
+Type 1030 selects a hunt at `0x4243E0`. For a close visible player, after the low-HP retreat check, `0x4244E6` compares the primary magazine (`+0x66`) with its capacity (`+0x64`). The loaded mortar starts with three rounds out of three. A partial clip selects kind 6. A full clip selects kind 3 with four random calls.
+
+1. At `0x424518` the radius is `100 + 32 * (rand() % 20)`.
+2. At `0x424581` and `0x4245BB` the two horizontal offsets each use a separate angle. Multiply the radius by the fixed-point cosine and divide by 1024, truncating toward zero. Keep the target's Z.
+3. At `0x42460A` the stored wait is `(500 + rand() % 500) / dt`.
+
+The action at `0x424690` faces the visible player in place for kind 3 and drives toward the saved point on loss of sight. The end test at `0x424EC8` ignores the stored wait for this kind. It checks for a change of target type, displacement of at least 1,650 from the saved target, arrival within 640 of the point without sight or an empty magazine. Kind 6 ends on a full magazine. The shared checks for a missing target, falling and low HP also apply.
+
+Run `python3 -B tools/emulate_laborer_rules.py "$GOG/outwars.exe" --mortar-hunt` to reproduce the 42 reference calls in `tests/phase4/test_hy_rules.c`. The cases include partial magazines, retreat and the turn boundary in both directions. The rule inputs support different magazine values. Connecting individual shots, reloads and damage to those inputs remains open. See [oasis6](review-2026-12-19.md#ground-routes) for the first combat difference.
+
 ### Flying assassin
 
 Type 1060 setup (`0x4323F0`) writes 49 to the remembered health field at `+0x19C`. In four recordings its initial current and maximum HP are both 22. Its update (`0x432870`, vtable slot `+0x28`) calls `flyer_tick` (`0x433160`). For a live actor the calls are three rule lists (`+0x178/17C/180`), steering (`+0x188`), the behavior controller (`+0x184`, when `+0x14` is zero) and `actor_tick`. Then the signed HP check at `0x4331DB` proceeds as follows.

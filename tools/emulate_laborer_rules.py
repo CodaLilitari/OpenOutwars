@@ -6,7 +6,7 @@ Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 library. Reads the exe read-only.
 
 Usage:
-    python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin | --assassin-hunt]
+    python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin | --assassin-hunt | --mortar-hunt]
 
 The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
@@ -498,6 +498,51 @@ def assassin_hunt(exe: Path) -> list[list[int]]:
     return records
 
 
+def mortar_hunt(exe: Path) -> list[list[int]]:
+    """Mortar condition, one run and end for each branch and turn boundary."""
+    vtable = next(row["vtable"] for row in eul.class_rows(exe) if row["type"] == 1030)
+    records = []
+    # Change before run: 1 sight lost. Before end: 2 empty, 3 target moved.
+    for dy, kind, hp, sight, seed, yaw, heading, rounds, change in (
+        (36000, 2, 18, 1, 1, 0, 0, 3, 0),
+        (25000, 2, 18, 1, 1, 0, 227, 3, 0),
+        (12000, 2, 18, 0, 1, 0, -228, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 227, 0, 3, 0),
+        (12000, 2, 18, 1, 1, -228, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 228, 3, 1),
+        (12000, 2, 18, 1, 1, 0, 0, 2, 0),
+        (12000, 2, 6, 1, 1, 0, 0, 3, 0),
+        (12000, 1, 18, 1, 1, 0, -227, 3, 0),
+        (1000, 1, 18, 1, 1, 0, 0, 3, 0),
+        (1000, 1, 18, 1, 1, 260, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 2),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 3),
+    ):
+        r = Rules(exe)
+        r.w(r.actor + 0x3C, "<I", vtable)
+        r.w(r.actor + 0x20, "<2h", hp, 18)
+        r.w(r.actor + 0x64, "<2h", 3, rounds)
+        r.w(r.actor + 0x1CC, "<i", 284)
+        r.w(r.actor + 0x1A8, "<i", 0x5780)
+        r.emu.call(0x418230, r.steer, 224)
+        r.emu.call(0x418228, r.steer, 640)
+        r.w(r.steer + 0x12, "<3h", 0, 0, heading)
+        r.apply(dict(tgt=1, kind_da=kind, sight=sight, thr=1, dt=2, sst=0, seed=seed,
+                     px=5000, py=5000, pz=0, a2=yaw, tx=5000, ty=5000 + dy, tz=0))
+        for step, va in enumerate((0x4243E0, 0x424690, 0x424EC8)):
+            if step == 1 and change == 1:
+                r.apply(dict(sight=0))
+            if step == 2 and change == 2:
+                r.w(r.actor + 0x66, "<h", 0)
+            if step == 2 and change == 3:
+                r.apply(dict(ty=5000 + dy + 1650))
+            before = len(r.emu.draws)
+            ret = r.emu.call(va, r.A, r.B)
+            records.append(r.record(ret, len(r.emu.draws) - before))
+    return records
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
@@ -505,12 +550,16 @@ def main(argv: list[str] | None = None) -> int:
     fixture = ap.add_mutually_exclusive_group()
     fixture.add_argument("--assassin", action="store_true", help="print the walking assassin route fixture")
     fixture.add_argument("--assassin-hunt", action="store_true", help="print the walking assassin hunt fixture")
+    fixture.add_argument("--mortar-hunt", action="store_true", help="print the mortar hunt fixture")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_laborer_rules: needs the unicorn Python package", file=sys.stderr)
         return 2
-    if args.assassin or args.assassin_hunt:
-        records = assassin_hunt(args.exe) if args.assassin_hunt else assassin_route(args.exe)
+    if args.assassin or args.assassin_hunt or args.mortar_hunt:
+        if args.mortar_hunt:
+            records = mortar_hunt(args.exe)
+        else:
+            records = assassin_hunt(args.exe) if args.assassin_hunt else assassin_route(args.exe)
         for i, rec in enumerate(records):
             if args.rows:
                 print(i, *rec)

@@ -1391,6 +1391,92 @@ static void test_assassin_hunt_cases(void)
     }
 }
 
+/* tools/emulate_laborer_rules.py --mortar-hunt. At each step compare
+ * the stack, steering, target, hunt state, return value and draw count. */
+static void test_mortar_hunt_cases(void)
+{
+    static const struct {
+        int32_t dy;
+        uint8_t target_kind;
+        int hp, sight;
+        uint32_t seed;
+        int16_t yaw, heading, rounds, change;
+        uint32_t hash[3];
+    } cases[] = {
+        {36000, 2, 18, 1, 1, 0, 0, 3, 0, {0xA51C6FF5u, 0xAD7317D7u, 0xB65C71FAu}},
+        {25000, 2, 18, 1, 1, 0, 227, 3, 0, {0xA29179ACu, 0x8ED708C6u, 0x8B35C3D6u}},
+        {12000, 2, 18, 0, 1, 0, -228, 3, 0, {0x16F3B6C8u, 0xEF7A0740u, 0x2CD4B9D0u}},
+        {12000, 2, 18, 1, 1, 0, 0, 3, 0, {0x9E264B04u, 0x610DFB0Eu, 0xF3712315u}},
+        {12000, 2, 18, 1, 1, 227, 0, 3, 0, {0x9E264B04u, 0x610DFB0Eu, 0xF3712315u}},
+        {12000, 2, 18, 1, 1, -228, 0, 3, 0, {0x9E264B04u, 0x3B9FE8DAu, 0xDFAC1F0Au}},
+        {12000, 2, 18, 1, 1, 0, 228, 3, 1, {0x94C77420u, 0x1F9FFA3Du, 0x9BF9A950u}},
+        {12000, 2, 18, 1, 1, 0, 0, 2, 0, {0x6586FBA4u, 0xF521EE1Bu, 0xBDBA52FEu}},
+        {12000, 2, 6, 1, 1, 0, 0, 3, 0, {0x8E587D36u, 0x20512021u, 0xAC0CDE51u}},
+        {12000, 1, 18, 1, 1, 0, -227, 3, 0, {0x06053C3Du, 0x079CB346u, 0x8EEAE116u}},
+        {1000, 1, 18, 1, 1, 0, 0, 3, 0, {0x419A8B23u, 0xBBB337FCu, 0x0EC2F0BEu}},
+        {1000, 1, 18, 1, 1, 260, 0, 3, 0, {0x419A8B23u, 0x7C2D531Cu, 0x5FB3B2ABu}},
+        {12000, 2, 18, 1, 1, 0, 0, 3, 2, {0x9E264B04u, 0x610DFB0Eu, 0x8ABC2ECCu}},
+        {12000, 2, 18, 1, 1, 0, 0, 3, 3, {0x9E264B04u, 0x610DFB0Eu, 0x8ABC2ECCu}}
+    };
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        ow_unit_setup_vals vals;
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        ow_hy_rule_ctx c;
+        uint32_t seed = cases[i].seed;
+        uint8_t kind = cases[i].target_kind;
+        int32_t target[3] = {5000, 5000 + cases[i].dy, 0}, rec[LR_RECORD];
+        int k;
+        memset(&vals, 0, sizeof vals);
+        vals.f1bc = 21;
+        vals.f1c8 = 26;
+        vals.f1cc = 284;
+        ow_hy_route_init(&l, &vals, 1, 18, 1030);
+        l.magazine = cases[i].rounds;
+        l.hp = cases[i].hp;
+        l.target = 1;
+        l.sight = cases[i].sight;
+        l.threatened = 1;
+        l.steer.state = 0;
+        l.steer.heading[2] = cases[i].heading;
+        memset(&a, 0, sizeof a);
+        ow_hy_brain_reset(&a.brain);
+        a.pos[0] = a.pos[1] = 5000;
+        a.ang[2] = cases[i].yaw;
+        a.mode = 7;
+        memset(&w, 0, sizeof w);
+        w.player_pos = target;
+        w.target_kind = &kind;
+        w.dt_ticks = 2;
+        c.l = &l;
+        c.a = &a;
+        c.w = &w;
+        c.seed = &seed;
+        for (k = 0; k < 3; k++) {
+            int32_t ret, before = l.draws;
+            uint32_t hash;
+            if (k == 0)
+                ret = l.o184.cond[0](&c);
+            else if (k == 1) {
+                if (cases[i].change == 1) l.sight = 0;
+                ret = l.o184.run[0](&c);
+            } else {
+                if (cases[i].change == 2) l.magazine = 0;
+                if (cases[i].change == 3) target[1] += 1650;
+                ret = l.o184.end[0](&c);
+            }
+            lr_record(&l, &a, ret, l.draws - before, rec);
+            hash = lr_fnv(rec, LR_RECORD);
+            if (hash != cases[i].hash[k])
+                fprintf(stderr, "mortar hunt case %u step %d: got 0x%08X expected 0x%08X\n",
+                        (unsigned)i, k, (unsigned)hash, (unsigned)cases[i].hash[k]);
+            CHECK(hash == cases[i].hash[k], "mortar hunt branch matches the original");
+        }
+    }
+}
+
 int main(void)
 {
     test_vectors();
@@ -1404,6 +1490,7 @@ int main(void)
     test_assassin_route();
     test_assassin_hunt();
     test_assassin_hunt_cases();
+    test_mortar_hunt_cases();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

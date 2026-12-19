@@ -236,6 +236,19 @@ def checked_exe(folder: Path) -> Path:
     return exe
 
 
+def set_frame(emu: Emu, tick: int, dt_ticks: int, dt_us: int) -> None:
+    """Set the OWTR frame inputs read by the isolated actor routines.
+
+    The first update can precede the clock sample. A zero interval keeps
+    the PE default scale of 20. See ow_body_frame_clock_update.
+    """
+    scale = min(70, max(12, 1_000_000 // dt_us)) if dt_us else 20
+    emu.w32(0x52CEC8, emu.r32(0x52CEC4))
+    emu.w32(0x52CEC4, scale)
+    emu.mu.mem_write(0x52CEC0, struct.pack("<h", dt_ticks))
+    emu.w32(0xF8FFF0, tick)
+
+
 def class_rows(exe: Path) -> list[dict]:
     data = exe.read_bytes()
     pe = cca.parse_pe_bytes(data, exe)

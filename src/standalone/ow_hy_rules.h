@@ -154,14 +154,16 @@ typedef struct ow_hy_laborer {
     int32_t  drive_speed;         /* +0x1C8 (drawn): the speed toward the steering's point */
     uint8_t  hunt_kind;           /* +0x1E8: 0 out of range, 1 the player far or unseen,
                                      2 the player close and seen, 3 a unit for the laborer.
-                                     Assassin: 2 chase, 3 flank, 4 retreat, 5 a unit */
+                                     Assassin: 2 chase, 3 flank, 4 retreat, 5 a unit.
+                                     Mortar: 3 aim, 4 retreat, 5 a unit, 6 reload */
     int32_t  hunt_point[3];       /* +0x1AC */
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
-    /* the walking assassin's (type 1070) */
-    uint8_t  assassin;
+    /* Class-specific hunt choices */
+    uint8_t  assassin;            /* 1070: walking assassin */
     uint8_t  mortar;              /* 1030: separate hunt and post-tick sound roll */
+    int16_t  magazine, capacity;  /* +0x66, +0x64 on the mortar's primary */
     int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
     int32_t  cue_target;          /* +0x214: -1 */

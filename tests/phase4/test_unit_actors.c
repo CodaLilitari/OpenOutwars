@@ -783,9 +783,16 @@ static void test_traces_standing(void)
                     o->hp == a->hp && o->state_flags == a->state_flags)
                     ++alike;
             }
+            for (t = 0; t < 45u && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 1);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 1);
+                CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
+                      !memcmp(o->pos, a->pos, sizeof o->pos),
+                      "oasis6 mortar acquires the player and aims before the first hit");
+            }
             CHECK(tf.frame_count == 901u && alike == tf.frame_count,
                   "oasis6 hopper squad matches position, health and flags throughout");
-            CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 21,
+            CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 28,
                   "oasis6 matches through the initial ground approach");
         }
         if (lod_differ == 0u)
