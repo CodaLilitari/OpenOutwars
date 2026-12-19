@@ -517,7 +517,12 @@ int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
     if (!ua || !mb || !mb->alive || !seed || damage < 0 || mb->lab.hp <= 0) return 0;
     if (damage > mb->lab.hp) damage = mb->lab.hp;
     mb->lab.hp -= damage;
-    if (!mb->lab.hp) mb->alive = 0;
+    if (!mb->lab.hp) {
+        /* The flying assassin breaks up before the ordinary hit effect. */
+        mb->alive = 0;
+        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed);
+        mb->hy.model.dirty = 0;
+    }
     actor_impacts(ua, mb->hy.pos, seed);
     return damage;
 }

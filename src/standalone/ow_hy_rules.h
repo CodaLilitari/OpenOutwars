@@ -225,6 +225,10 @@ struct ow_hy_rule_ctx {
     int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
 
+/* 0x453F88. A detached model or a full pool produces no fragments. */
+void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
+                         ow_hy_shatter *pool, uint32_t *seed);
+
 /* Flying assassin, 0x4323F0 / 0x432870. */
 void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                       int32_t side, int32_t hp);

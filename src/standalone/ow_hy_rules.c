@@ -2234,26 +2234,28 @@ static void r_assassin_growl(ow_hy_rule_ctx *c, const ow_hy_world *w)
 
 /* 0x453F88 -> 0x4E4B08. Each set of four fragments shares the
  * magnitudes of X and Y, but the upward velocities are independent. */
-static void r_shatter(ow_hy_rule_ctx *c)
+void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
+                         ow_hy_shatter *pool, uint32_t *seed)
 {
     int slot, i;
-    ow_hy_shatter *fx = c->w->shatters;
-    if (!fx || !c->a->model.dirty) return;
+    ow_hy_rule_ctx c = {l, a, NULL, seed, 0};
+    ow_hy_shatter *fx = pool;
+    if (!fx || !l || !seed || !a || !a->has_model || !a->model.dirty) return;
     for (slot = 0; slot < OW_HY_SHATTERS; ++slot, ++fx) {
         if (fx->life > 0) continue;
         memset(fx, 0, sizeof *fx);
-        memcpy(fx->origin, c->a->model.pos, sizeof fx->origin);
+        memcpy(fx->origin, a->model.pos, sizeof fx->origin);
         /* +8 starts at zero and is checked against 40 before increment. */
         fx->life = 42;
         for (i = 0; i < 8; i += 4) {
-            int32_t x = (int32_t)(r_rand(c) & 31u);
-            int32_t y = (int32_t)(r_rand(c) & 31u);
+            int32_t x = (int32_t)(r_rand(&c) & 31u);
+            int32_t y = (int32_t)(r_rand(&c) & 31u);
             int j;
             for (j = 0; j < 4; ++j) {
                 int32_t *v = fx->velocity[i + j];
                 v[0] = (j & 2) ? -x : x;
                 v[1] = (j & 1) ? -y : y;
-                v[2] = 12 + (int32_t)(r_rand(c) & 31u);
+                v[2] = 12 + (int32_t)(r_rand(&c) & 31u);
             }
         }
         return;
@@ -2277,7 +2279,7 @@ static int r_floor_death(ow_hy_rule_ctx *c)
     }
     c->l->hp = 0;
     c->l->fire_request = 0;
-    r_shatter(c);
+    ow_hy_shatter_actor(c->l, a, c->w->shatters, c->seed);
     a->model.dirty = 0;
     return 1;
 }

@@ -11,13 +11,16 @@ Seven recordings match throughout with per-tick RNG synchronization.
 and both ANUB03 runs account for 5,981 ticks. The first row of rag02
 brings that to **5,982 of 6,882**. All eight loads match. Across 6,874
 adjacent ticks, no simulated end seed equals the next original start.
-A separate synchronized GOG diagnostic matched 1,522 of 1,874 Mik01
-simulation end seeds. Investigate the lethal hit at tick 1229 for the
-first missing draws.
+A separate synchronized GOG diagnostic matched 1,527 of 1,874 Mik01
+simulation end seeds, including every tick through 1499. The lethal
+flyer hit at tick 1229 now creates fragments before the impact effect.
+At tick 1500 the standalone uses one fewer draw.
 
 [Remaining gameplay differences](review-2026-12-19.md#original-recordings)
-begin at rag02 tick 1. Trace the live contact pushing the player and
-then check the wingman's response.
+begin at rag02 tick 1. The [marine contact fixture](../tools/emulate_marine_contact.py)
+reproduces the player push and a standing control with no push.
+Find the first writer to the marine's shared pose and check the full
+collision inputs at tick 5, where the isolated XY push is short by (1, 1).
 [Player posture and the world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
 account for the initial hover and the loss of one laborer at tick 55.
 The Hold marine now hits unit 3 on ticks 72, 97, 115 and 136.

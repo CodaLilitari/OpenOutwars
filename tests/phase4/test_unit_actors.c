@@ -436,6 +436,37 @@ static void test_abstract_impact(void)
           seed == 0x0C892D18u && cooldown == 317, "impact before cooldown with no ground lift");
 }
 
+static void test_flyer_death(void)
+{
+    /* Mik01, tick 1229. Twelve fragment rolls precede the impact check. */
+    static const int32_t size = 1, first = 0;
+    int attached;
+    for (attached = 0; attached <= 1; ++attached) {
+        uint32_t seed = 0x4a10cef9u;
+        ow_ua_member *m;
+        pool_init(&g_ua, 1, &size, &first);
+        m = &g_ua.squads[0].m[0];
+        m->hy.has_model = attached;
+        m->hy.model.dirty = 1;
+        m->hy.model.pos[0] = 213;
+        m->lab.hp = 1;
+        CHECK(ow_ua_flyer_damage(&g_ua, m, 3, &seed) == 1 && !m->alive,
+              "flyer loses only remaining HP");
+        if (attached) {
+            CHECK(g_ua.shatters[0].life == 42 && g_ua.shatters[0].origin[0] == 213 &&
+                  g_ua.shatters[0].velocity[0][0] == 14 && g_ua.shatters[0].velocity[0][2] == 38,
+                  "attached flyer shatters at its model");
+            CHECK(seed == 0xbbfe138fu && g_ua.impacts[0].life == 60 && !g_ua.impacts[1].life,
+                  "one impact follows the shatter");
+        } else {
+            uint32_t expected = 0x4a10cef9u;
+            (void)ow_unit_rand(&expected);
+            CHECK(seed == expected && !g_ua.shatters[0].life && !g_ua.impacts[0].life,
+                  "detached flyer skips fragment allocation");
+        }
+    }
+}
+
 static void test_actor_bound(void)
 {
     uint8_t dpc[64] = { 'D', 'C', 'P', 'M', 0x43 };
@@ -1442,6 +1473,9 @@ static void test_traces_standing(void)
                 CHECK(sf.frames[318].has_rng_end && sf.frames[318].rng_end == 0xea5dbbbdu,
                       "defender shell impact selects its particle before the next update");
             }
+            if (sf.frame_count > 1229u)
+                CHECK(sf.frames[1229].has_rng_end && sf.frames[1229].rng_end == 0x93fbf150u,
+                      "lethal flyer hit preserves draws through the end of simulation");
             if (sf.frame_count > 1133u) {
                 CHECK(sf.frames[260].has_rng_end && sf.frames[260].rng_end == 0xd4873ec4u,
                       "landing impacts roll before the bubble test");
@@ -1662,6 +1696,7 @@ int main(void)
     test_defender_hits();
     test_turret_and_flyer();
     test_abstract_impact();
+    test_flyer_death();
     test_actor_bound();
     test_waypoint_history();
     test_marine_hold();
