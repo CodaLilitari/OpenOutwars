@@ -281,11 +281,12 @@ static ow_ua_squad *ai_defenders(ow_ai_ctx *ctx, uint32_t ui)
     return sq->type == 1030 || sq->type == 1020 ? sq : NULL;
 }
 
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, const int32_t end[3])
+int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
+                        const int32_t start[3], const int32_t end[3])
 {
     const ow_ua_squad *sq = sim ? ai_defenders(sim->ai_ctx, ui) : NULL;
     if (!sq) return -1;
-    return ow_ua_rifle_contact(sq, sim->actor_radius[ui], end);
+    return ow_ua_rifle_contact(sq, sim->actor_radius[ui], sim->actor_model[ui], start, end);
 }
 
 void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)

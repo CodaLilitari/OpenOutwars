@@ -6,17 +6,18 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-Five recordings now match throughout with per-tick RNG synchronization,
-totaling 3,206 ticks. Both ANUB03 runs join `Jug01_idle`, `Anub01_combat_jet`
-and `ANUB05_idle`. All eight loads match. Across 6,874 adjacent ticks, no simulated
-end seed equals the next original start. See [flight and marine aiming](reverse-engineering.md#flying-assassin)
-for steering, defender sounds, target scoring and visual reuse.
+Six recordings match throughout with per-tick RNG synchronization.
+`Jug01_idle`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle` and both
+ANUB03 runs account for 4,107 ticks. The two remaining recordings add 23
+matching rows, giving **4,130 of 6,882**. All eight loads match. Across
+6,874 adjacent ticks, no simulated end seed equals the next original start.
+
 [Remaining differences](review-2026-12-19.md#original-recordings) begin at
-rag02 tick 1 (player push and wingman), Mik01 tick 22 (dropship hover)
-and oasis6 tick 112 (mortar HP and Z). The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
-cover weapon selection, spread, reload timing and three isolated hits.
-Only unit 1 differs on oasis6, during ticks 112–152. Across all eight,
-4,089 of 6,882 complete tick rows match, including rows after a difference.
+rag02 tick 1 (player push and wingman) and Mik01 tick 22 (dropship hover).
+The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
+check firing, stationary motion, ricochet sound rolls and individual hits.
+See [flight and marine aiming](reverse-engineering.md#flying-assassin)
+for steering, defender sounds, target scoring and visual reuse.
 The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 

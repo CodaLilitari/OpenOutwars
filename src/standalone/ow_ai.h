@@ -177,8 +177,9 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load);
 /* The actual member build, before the tactical fallback sets its fire delays.
  * A player without a loaded single-player level contributes no squad. */
 int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws);
-/* Returns a member index, or -1 when no inner rifle hit was found. */
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, const int32_t end[3]);
+/* Returns a member index, or -1 when no attached actor was hit. */
+int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
+                        const int32_t start[3], const int32_t end[3]);
 void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks

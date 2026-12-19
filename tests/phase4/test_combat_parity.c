@@ -705,6 +705,39 @@ static void test_body_bubble_draws(void)
  * Test 4: Projectiles, Grenade Bounce, Homing/ECM/Swarm/Cluster, Mines & Napalm
  * --------------------------------------------------------------------------- */
 
+/* 0x4A939B rolls once per ground hit even when the ricochet is silent. */
+static void test_rifle_impact_sound(void)
+{
+    ow_mis_mission mis;
+    ow_dpc_scene dpc;
+    ow_sim sim;
+    int32_t pos[3] = { 12000, 12000, 5 };
+    float vel[3] = { 0, 0, -600 };
+    int i;
+
+    build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_ASSAULT);
+    build_flat_dpc(&dpc, 0, 0);
+    ow_sim_init(&sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "impact", &mis, &dpc, NULL, 99u), 0);
+    for (i = 0; i < 2; ++i) {
+        int gun = i ? OW_WEAP_AUTO_RIFLE : OW_WEAP_PULSE_RIFLE;
+        int p = ow_combat_spawn_projectile(&sim, gun, -1, 0, pos, vel, -1, -1);
+        ow_sim_audio_event events[16];
+        uint32_t n, j;
+        int sounds = 0;
+        OW_ASSERT(p >= 0);
+        sim.rng_state = i ? 8u : 18u; /* low nibble 2 and 1, respectively */
+        OW_ASSERT_EQ_INT(ow_combat_step_world_pre(&sim, 33u), 1);
+        OW_ASSERT(!sim.projectiles[p].active);
+        OW_ASSERT(sim.rng_state == (i ? 0x0e32a3a1u : 0x9ff1b3e3u));
+        n = ow_sim_drain_audio_events(&sim, events, 16u);
+        for (j = 0; j < n; ++j)
+            if (events[j].sfx_id == 0x50 && events[j].positional) ++sounds;
+        OW_ASSERT_EQ_INT(sounds, i ? 0 : 1);
+    }
+    ow_sim_destroy(&sim);
+}
+
 static void test_weapons_ballistics_mines_and_napalm(void)
 {
     ow_mis_mission mis;
@@ -1426,6 +1459,7 @@ int main(void)
     OW_RUN_TEST(test_armor_absorption_and_respawns);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
     OW_RUN_TEST(test_body_bubble_draws);
+    OW_RUN_TEST(test_rifle_impact_sound);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);
     OW_RUN_TEST(test_pickups);
     OW_RUN_TEST(test_all_6_mp_rulesets);

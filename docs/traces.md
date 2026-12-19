@@ -39,7 +39,7 @@ Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutw
 
 ### Current measurements
 
-See the [19 December comparison table](review-2026-12-19.md#original-recordings) for the five complete matches, first differences in the three remaining recordings and independent RNG checks. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
+See the [19 December comparison table](review-2026-12-19.md#original-recordings) for the six complete matches, first differences in the two remaining recordings and independent RNG checks. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
 
 ### Earlier measurements (Stage 11, Hunt, on the round 2 recordings)
 

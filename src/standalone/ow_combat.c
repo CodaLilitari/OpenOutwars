@@ -682,6 +682,16 @@ static void combat_spawn_cluster_submunitions(ow_sim *sim, const ow_sim_projecti
     }
 }
 
+/* 0x4A939B (ground), 0x4A9846 (world). The roll precedes the next
+ * squad update, even with no audio device or no audible ricochet. */
+static void combat_rifle_impact(ow_sim *sim, const ow_sim_projectile *pr)
+{
+    if (pr->weapon_id != OW_WEAP_PULSE_RIFLE && pr->weapon_id != OW_WEAP_AUTO_RIFLE) return;
+    if ((ow_sim_next_rand(sim) & 15u) <= 1u)
+        combat_push_sfx(sim, OW_SFX_EVT_WEAPON, 0x50, pr->weapon_id, 1, pr->pos, 100,
+                        pr->owner_player_slot);
+}
+
 static void combat_detonate_projectile(ow_sim *sim, ow_sim_projectile *pr)
 {
     const ow_weapon_spec *ws;
@@ -2845,11 +2855,11 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     if (!sim->mission.multiplayer && owner_side >= 0 && u->side == owner_side) {
                         continue;
                     }
-                    /* The rifle's guaranteed inner contact precedes world
+                    /* The rifle's attached actor test precedes world
                      * obstruction. Retain the swept approximation otherwise. */
                     int member = -1;
                     if (pr->weapon_id == OW_WEAP_PULSE_RIFLE || pr->weapon_id == OW_WEAP_AUTO_RIFLE)
-                        member = ow_ai_rifle_contact(sim, ui, pr->pos);
+                        member = ow_ai_rifle_contact(sim, ui, pr->prev_pos, pr->pos);
                     if (member >= 0 || ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96)) {
                         ow_proj_world_hit wh;
                         if (member < 0 && ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
@@ -2931,6 +2941,7 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                         hit_something = 1;
                     }
                 } else {
+                    combat_rifle_impact(sim, pr);
                     pr->pos[2] = gz;
                     combat_detonate_projectile(sim, pr);
                     hit_something = 1;
@@ -2970,6 +2981,8 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     /* proj_collide_step (0x4A97FB, 0x4A9832): the 0xFA5 list,
                      * then the structure records, by the ray's id and sub id */
                     ow_struct_projectile_hit(sim, wh.oid, wh.sid, pr->damage, pr->pos);
+                    if (wh.oid == 1 || (wh.oid >= 0xFA0 && wh.oid < 0x1194))
+                        combat_rifle_impact(sim, pr);
                     combat_detonate_projectile(sim, pr);
                     hit_something = 1;
                 }

@@ -226,6 +226,7 @@ static void test_escort_rifles(void)
           ow_ua_materialize(&g_ua, 1, target, zero), "attach stationary targets");
     m = &g_ua.squads[0].m[0].marine;
     m->aim_actor = 1;
+    m->idle_clip = 0xffu;
     g_ua.squads[0].target_kind = 1;
     g_ua.squads[0].target_index = 1;
     w.actor_pos = ow_ua_actor_pos;
@@ -234,28 +235,29 @@ static void test_escort_rifles(void)
     w.dt_ticks = 2;
     seed = 0x26952a3bu;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xeb313f04u,
-          "pulse shot consumes the preference, spread and delay rolls");
+          m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xe6433cedu &&
+          m->idle_clip == 0 && m->idle_time == 1,
+          "pulse preference, spread and delay precede the stationary animation roll");
     CHECK(m->muzzle[0] == 16 && m->muzzle[1] == 128 && m->muzzle[2] == 112 &&
           m->shot_vel[0] == -356 && m->shot_vel[1] == 7988 && m->shot_vel[2] == 220,
           "pulse shot uses the movement basis and spread separately");
     seed = 0xf569c83du;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xc47b9adfu,
+          m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
           "switch to automatic while pulse cools");
     CHECK(m->muzzle[0] == 10 && m->muzzle[1] == 128 && m->muzzle[2] == 108 &&
           m->shot_vel[0] == -491 && m->shot_vel[1] == 6378 && m->shot_vel[2] == -147,
           "automatic shot uses its own offset and speed");
     seed = 0x63b1cd32u;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          !m->fire_request && m->burst_wait == 94 && seed == 0x6add5400u,
+          !m->fire_request && m->burst_wait == 94 && seed == 0xe7d4f439u,
           "neither rifle is ready and the previous shot is not repeated");
     w.unarmed = 1;
     m->cooldown[0] = m->cooldown[1] = m->burst_wait = 0;
     seed = 1;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->aim_actor == 1 && !m->fire_request && seed == 0x41c67ea6u,
-          "unarmed marine stops after the first roll even with clear sight");
+          m->aim_actor == 1 && !m->fire_request && seed == 0x967eb0e7u,
+          "unarmed marine only makes the first weapon roll and the idle roll");
 }
 
 /* 0x4241A0 with a fresh impact pool, raw damage 3, armour 1. */
@@ -274,9 +276,9 @@ static void test_defender_hits(void)
     mb = &sq->m[1];
     mb->visual = 1;
     mb->hy.model.pos[2] = 2912;
-    CHECK(ow_ua_rifle_contact(sq, 494, point) == -1, "inner hit is strictly inside half the bound");
+    CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == -1, "inner hit is strictly inside half the bound");
     point[0]--;
-    CHECK(ow_ua_rifle_contact(sq, 494, point) == 1, "rifle tests the individual attached actor");
+    CHECK(ow_ua_rifle_contact(sq, 494, NULL, point, point) == 1, "rifle tests the individual attached actor");
     for (i = 0; i < 3; ++i) {
         uint32_t seed = 1u + 2u * (uint32_t)i;
         memset(g_ua.impacts, 0, sizeof g_ua.impacts);
@@ -298,7 +300,7 @@ static void test_defender_hits(void)
         for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
         for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
         CHECK(ow_ua_defender_damage(&g_ua, mb, 25, 26, 0, &seed) == 16 &&
-              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, point) == -1,
+              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, NULL, point, point) == -1,
               "full pool skips velocity rolls, overkill stops at this member");
     }
 }
@@ -1227,13 +1229,9 @@ static void test_traces_standing(void)
                           "laborers retain their route across both LOD transitions");
                 }
             }
-            for (t = 0; t < 112u && t < tf.frame_count; ++t) {
-                const ow_trace_unit *o = frame_unit(&tf.frames[t], 1);
-                const ow_trace_unit *a = frame_unit(&sf.frames[t], 1);
-                CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
-                      !memcmp(o->pos, a->pos, sizeof o->pos),
-                      "oasis6 mortar matches through initial damage and pursuit");
-            }
+            CHECK(tf.frame_count == 901u && rep.matched && rep.first_div_tick == -1,
+                  "oasis6 matches player, triggers and squads through mortar retreat and death");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 326u, "oasis6 load draws");
             CHECK(tf.frame_count == 901u && alike == tf.frame_count,
                   "oasis6 hopper squad matches position, health and flags throughout");
             CHECK(lod_differ == 0u, "all oasis6 visual attachments agree throughout");

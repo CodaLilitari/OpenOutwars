@@ -117,9 +117,10 @@ typedef struct ow_unit_actors {
     int32_t      global_74852c;
 } ow_unit_actors;
 
-/* The rifle's direct hit uses the attached model's inner bound.
+/* Check the rifle segment against each attached visual in order.
  * The damage callback changes the body before the next ground step. */
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const int32_t end[3]);
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scene *model,
+                        const int32_t start[3], const int32_t end[3]);
 int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
                               int32_t raw, int invulnerable, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);

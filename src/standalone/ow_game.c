@@ -55,6 +55,13 @@ struct ow_game {
     ow_vfs            *vfs;
     ow_pe_string_table *res_strings;
     ow_asset_archives  archives;
+    /* One collision scene per distinct units.ff slice, shared by squads. */
+    struct {
+        const uint8_t *data;
+        uint32_t length;
+        ow_dpc_scene *model;
+    } actor_cache[OW_MIS_MAX_UNITS];
+    uint32_t actor_cache_count;
     ow_mml_list        mml;
     int                has_mml;
     ow_spt_screen      main_menu_spt;
@@ -1169,12 +1176,39 @@ void ow_game_destroy(ow_game *g)
     g->res_strings = NULL;
     ow_tpc_free(&g->tpc);
     ow_mc_free(&g->walk_motion);
+    while (g->actor_cache_count > 0) {
+        ow_dpc_scene *model = g->actor_cache[--g->actor_cache_count].model;
+        ow_dpc_free(model);
+        free(model);
+    }
     ow_asset_archives_close(&g->archives);
     if (g->vfs != NULL) {
         ow_vfs_unmount(g->vfs);
         g->vfs = NULL;
     }
     free(g);
+}
+
+static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, uint32_t length)
+{
+    uint32_t i;
+    ow_dpc_scene *model;
+    for (i = 0; i < game->actor_cache_count; ++i)
+        if (game->actor_cache[i].data == data && game->actor_cache[i].length == length)
+            return game->actor_cache[i].model;
+    if (i == OW_MIS_MAX_UNITS) return NULL;
+    model = calloc(1, sizeof *model);
+    if (!model) return NULL;
+    if (ow_dpc_parse(data, length, NULL, model) != 0) {
+        ow_dpc_free(model);
+        free(model);
+        return NULL;
+    }
+    game->actor_cache[i].data = data;
+    game->actor_cache[i].length = length;
+    game->actor_cache[i].model = model;
+    ++game->actor_cache_count;
+    return model;
 }
 
 int ow_game_load_mission(ow_game *game, const char *mission_name,
@@ -1278,8 +1312,11 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
             uint32_t length;
             for (p = name; *p; ++p)
                 if (*p == '/' || *p == '\\') name = p + 1;
-            if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1)
+            if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
                 game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
+                if (game->sim.actor_radius[ui] && (unit->type_id == 1020 || unit->type_id == 1030))
+                    game->sim.actor_model[ui] = game_actor_model(game, data, length);
+            }
         }
     }
 

@@ -416,6 +416,7 @@ typedef struct ow_sim {
     /* Mission & world collision assets (owned by ow_sim) */
     ow_mis_mission mission;
     ow_dpc_scene   dpc;
+    const ow_dpc_scene *actor_model[OW_MIS_MAX_UNITS]; /* borrowed from the game */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;

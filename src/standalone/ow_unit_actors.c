@@ -136,6 +136,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             mb->alive = 1;
             mb->visual = -1;
             mb->marine.aim_actor = -1;
+            mb->marine.idle_clip = 0xFFu;
             mb->vals = ls->member[m];
             ow_ua_formation_world(sq->formation, m + (ls->player ? 1 : 0),
                                   ua_spawn_dist(ls->type), mat, off);
@@ -379,25 +380,61 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
     return 0;
 }
 
-/* 0x477AA0. Both rifle projectiles have zero radius. Only the
- * unconditional inner hit is known here. Outer-shell mesh tests still
- * need the animated hierarchy. The visual stays put during a hit. */
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const int32_t end[3])
+/* 0x477AA0. A rifle has zero projectile radius. Test the end first,
+ * then the start, then the projected distance using the collision
+ * routine's 1.5 times longest axis. Only the shell needs a model ray. */
+static int rifle_hits_model(const ow_hy_model *visual, int64_t radius, const ow_dpc_scene *model,
+                            const int32_t start[3], const int32_t end[3])
+{
+    int32_t a[3], b[3], local_a[3], local_b[3];
+    int64_t a2 = 0, b2 = 0, dot = 0, width = 0, reach = 0, distance;
+    int64_t inner = (radius / 2) * (radius / 2), outer = radius * radius;
+    ow_col_ray_result hit;
+    int k;
+    for (k = 0; k < 3; ++k) {
+        int64_t x = (int64_t)start[k] - visual->pos[k];
+        int64_t y = (int64_t)end[k] - visual->pos[k];
+        int64_t span = x > y ? x - y : y - x;
+        /* Keep the three squared components and dot product in int64. */
+        if (x < -0x3fffffff || x > 0x3fffffff || y < -0x3fffffff || y > 0x3fffffff)
+            return 0;
+        if (span > width) width = span;
+        if (x > reach) reach = x;
+        if (-x > reach) reach = -x;
+        a[k] = (int32_t)x;
+        b[k] = (int32_t)y;
+        a2 += x * x;
+        b2 += y * y;
+        dot += x * (x - y);
+    }
+    if (!b2) return 1;
+    width = width ? width * 3 / 2 : 1;
+    if (reach - width > radius) return 0;
+    if (b2 < outer || a2 < outer) {
+        distance = b2 < outer ? b2 : a2;
+        if (distance < inner) return 1;
+    } else {
+        int64_t along = dot / width;
+        if (along < 0) return 0;
+        distance = a2 - along * along;
+        if (distance > outer) return 0;
+        if (distance <= inner) return 1;
+    }
+    if (!model) return 0;
+    ow_col_mat3_mul_vec(visual->mat, a, local_a);
+    ow_col_mat3_mul_vec(visual->mat, b, local_b);
+    return ow_col_hierarchy_raycast(model, local_a, local_b, 1, &hit);
+}
+
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scene *model,
+                        const int32_t start[3], const int32_t end[3])
 {
     int32_t m;
-    int64_t inner = radius / 2;
-    if (!sq || !sq->materialized || !end || radius <= 0) return -1;
+    if (!sq || !sq->materialized || !start || !end || radius <= 0) return -1;
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m) {
         const ow_ua_member *mb = &sq->m[m];
-        int k;
-        int64_t d2 = 0;
         if (!mb->alive || mb->visual < 0) continue;
-        for (k = 0; k < 3; ++k) {
-            int64_t d = (int64_t)mb->hy.model.pos[k] - end[k];
-            if (d > inner || d < -inner) break;
-            d2 += d * d;
-        }
-        if (k == 3 && (d2 == 0 || d2 < inner * inner)) return m;
+        if (rifle_hits_model(&mb->hy.model, radius, model, start, end)) return m;
     }
     return -1;
 }
@@ -772,6 +809,41 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
     m->burst_wait = wait + (int32_t)(ow_unit_rand(seed) % (uint32_t)(wait / 2 + 1));
 }
 
+/* Marine stationary motion selection (0x49E8A4). The motion clock
+ * starts at minus the delay, the idle counter at one. At normal speed
+ * the period is twice the frame count minus one. The type 100 slots
+ * below use the male stand/wait lengths from motion.ff and 0x5277D0.
+ * We only need the end test here, not the skeletal poses. */
+static void marine_idle_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t *seed)
+{
+    static const int frames[] = {221, 233, 114, 89, 136, 136, 133, 131, 93, 233};
+    static const uint8_t choices[] = {0, 0, 0, 0, 0, 27, 28, 25, 21, 22, 22, 23, 26, 24, 21, 21};
+    uint8_t clip = m->idle_clip;
+    int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
+    int delay = (clip == 0 || clip == 24) ? 15 : 30;
+    int limit;
+    if (moving) {
+        m->idle_time = 0;
+        m->idle_clip = 2; /* turn, returns to stand */
+        return;
+    }
+    if (!seed) return;
+    limit = 600 + (int)(ow_unit_rand(seed) & 511u);
+    if (m->idle_time <= 0 || m->idle_time > limit ||
+        m->idle_time >= frames[slot] * 2 + delay) {
+        clip = 0;
+        if (m->idle_clip == 0) {
+            clip = choices[ow_unit_rand(seed) & 15u];
+            if (clip == 28 && !(ow_unit_rand(seed) & 1u)) clip = 29;
+        }
+    }
+    if (clip != m->idle_clip)
+        m->idle_time = 1;
+    else
+        m->idle_time = (int32_t)((uint32_t)m->idle_time + (uint32_t)dt);
+    m->idle_clip = clip;
+}
+
 /* 0x4A09A4 precedes actor_tick. Facing uses the live position of the
  * previously visible actor. The vtable calls in 0x453D3D..51 run sight
  * (+18), movement (+20), then weapon (+24). Thus a fresh sight line
@@ -781,12 +853,14 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
                               ow_hy_ground_fn ground, void *user, uint32_t *seed,
                               int escort)
 {
-    int32_t aim[3], target[3], eye[3];
+    int32_t aim[3], target[3], eye[3], prev[3], delta[3], local[3], mat[9];
+    int16_t yaw = mb->hy.ang[2];
     int aiming = mb->marine.aim_actor >= 0 && w->actor_pos &&
                  w->actor_pos(w->actor_user, mb->marine.aim_actor, aim);
     mb->marine.aim_actor = -1;
-    memcpy(eye, mb->hy.pos, sizeof eye);
-    eye[2] += 96;
+    memcpy(prev, mb->hy.pos, sizeof prev);
+    memcpy(eye, prev, sizeof eye);
+    eye[2] = (int32_t)((uint32_t)eye[2] + 96u);
     if (sq->target_kind == 1u && w->actor_pos &&
         w->actor_pos(w->actor_user, sq->target_index, target) &&
         (!w->ray_hit || !w->ray_hit(w->ray_user, eye, target)))
@@ -800,6 +874,15 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
     else
         mb->marine.fire_request = mb->marine.aim_actor >= 0 && seed &&
                                   (ow_unit_rand(seed) & 3u) != 0;
+    /* 0x49E708 runs after the weapon slot, on Escort as well as Hold.
+     * Only horizontal motion in the visual's basis or turning suppresses
+     * the idle roll at 0x49E8D0. */
+    for (int i = 0; i < 3; ++i)
+        delta[i] = (int32_t)((uint32_t)mb->hy.pos[i] - (uint32_t)prev[i]);
+    ow_col_angles_to_matrix(ua->vis_ang[mb->visual], mat);
+    ow_col_mat3_mul_vec(mat, delta, local);
+    marine_idle_motion(&mb->marine, yaw != mb->hy.ang[2] || local[0] || local[1],
+                       w->dt_ticks, seed);
     member_signature(ua, mb, w->dt_ticks);
 }
 
@@ -840,41 +923,6 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
     return 1;
 }
 
-/* Marine stationary motion selection (0x49E8A4). The motion clock
- * starts at minus the delay, the idle counter at one. At normal speed
- * the period is twice the frame count minus one. The type 100 slots
- * below use the male stand/wait lengths from motion.ff and 0x5277D0.
- * We only need the end test here, not the skeletal poses. */
-static void marine_hold_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t *seed)
-{
-    static const int frames[] = {221, 233, 114, 89, 136, 136, 133, 131, 93, 233};
-    static const uint8_t choices[] = {0, 0, 0, 0, 0, 27, 28, 25, 21, 22, 22, 23, 26, 24, 21, 21};
-    uint8_t clip = m->idle_clip;
-    int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
-    int delay = (clip == 0 || clip == 24) ? 15 : 30;
-    int limit;
-    if (moving) {
-        m->idle_time = 0;
-        m->idle_clip = 2; /* turn, returns to stand */
-        return;
-    }
-    if (!seed) return;
-    limit = 600 + (int)(ow_unit_rand(seed) & 511u);
-    if (m->idle_time <= 0 || m->idle_time > limit ||
-        m->idle_time >= frames[slot] * 2 + delay) {
-        clip = 0;
-        if (m->idle_clip == 0) {
-            clip = choices[ow_unit_rand(seed) & 15u];
-            if (clip == 28 && !(ow_unit_rand(seed) & 1u)) clip = 29;
-        }
-    }
-    if (clip != m->idle_clip)
-        m->idle_time = 1;
-    else
-        m->idle_time = (int32_t)((uint32_t)m->idle_time + (uint32_t)dt);
-    m->idle_clip = clip;
-}
-
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3])
@@ -902,8 +950,6 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
             ow_ua_member *mb = &sq->m[m];
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
                 continue;
-            int32_t x = mb->hy.pos[0], y = mb->hy.pos[1];
-            int16_t yaw = mb->hy.ang[2];
             if (!mb->marine.holding) {
                 memcpy(mb->marine.hold_pos, mb->hy.pos, sizeof mb->marine.hold_pos);
                 mb->marine.holding = 1;
@@ -912,9 +958,6 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
             }
             marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
             marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed, 0);
-            marine_hold_motion(&mb->marine, yaw != mb->hy.ang[2] ||
-                               x != mb->hy.pos[0] || y != mb->hy.pos[1],
-                               sw.dt_ticks, seed);
         }
     } else if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
