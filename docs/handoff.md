@@ -11,7 +11,8 @@ squad observations. Replays synchronize the random state each tick.
 Continuous random state still differs. The player squad now matches every
 tick of the three Anubis recordings with a wingman. [The remaining first
 differences](review-2026-12-19.md#player-squad-results) include type 1060
-flyers in four recordings. Laborer Attack and Flee
+flyers in four recordings. The [flyer probe](review-2026-12-19.md#first-flyer-draw)
+checks the first HP roll per member and the steering draws. Laborer Attack and Flee
 now run on the supported orders. The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 

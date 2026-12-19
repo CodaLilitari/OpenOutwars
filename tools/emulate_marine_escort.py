@@ -8,38 +8,20 @@ His positions in the recordings are comparison outputs. No game files change.
 from __future__ import annotations
 
 import argparse
-import hashlib
 from pathlib import Path
 import struct
 
 import emulate_unit_load as eul
 
 TRACES = Path(__file__).resolve().parents[1] / "traces" / "original"
-EXE_HASH = "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3"
-SIN_HASH = "e62ff1754774e689d4719cdff313deb6c5ec5552da7fd9e569824bd9563f4535"
 PLAYER = 0x72365C
 MARINE_TICK = 0x49EEC8
 
 
-def checked_file(folder: Path, name: str, expected: str) -> Path:
-    path = folder / name
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-        raise ValueError(f"Expected GOG 1.0 {name}")
-    return path
-
-
 def make_marine(exe: Path) -> tuple[eul.Emu, int, int]:
-    data = (exe.parent / "misn" / "ANUB03.mis").read_bytes()
-    mates = sum(i >= 0 for i in eul.mis_tool.parse(data)["squadmates"])
+    em, mates = eul.load_mission(exe, exe.parent / "misn" / "ANUB03.mis", 1, limit=3_000_000)
     if mates != 1:
         raise ValueError("Expected one ANUB03 squadmate")
-    em = eul.Emu(exe)
-    buf = em.alloc(len(data) + 16)
-    em.mu.mem_write(buf, data)
-    em.w32(0x9FF618, buf)
-    em.w32(0x9FF61C, len(data))
-    em.w32(0xA0462C, mates)
-    em.call(eul.LOAD_ENTITIES, limit=3_000_000)
 
     # Materialize squad zero with one empty visual. The constructor's
     # original goal and the subsequently attached actor position differ.
@@ -97,8 +79,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("game_dir", type=Path)
     root = ap.parse_args().game_dir
-    exe = checked_file(root, "outwars.exe", EXE_HASH)
-    checked_file(root, "sintab.dat", SIN_HASH)
+    exe = eul.checked_exe(root)
     run(exe, "ANUB03_death", 346)
     run(exe, "ANUB03_glider", 500)
 

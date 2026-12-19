@@ -276,6 +276,16 @@ Dematerializing calls `unit_release_link` (`0x453490`) for each member, then set
 
 In the replay, the members of a standing Hydran squad (first order Hold, Freeze or Fire On, or none) run `hydran_move`, and the squad takes its first live member's position. The original materializes 44 such squads in the recordings. While both games materialize a squad alike, 42 of them match on every tick (28,045 of 28,059 squad-ticks in the round 2 recordings). Five recordings are materialized alike throughout. The other three diverge where squads of classes not ported yet move differently, and in rag02 where the player is pushed at tick 1: the selector's inputs change. That is why Mik01's unit 23 and rag02's unit 4 materialize on other ticks. Mik01's unit 7 takes the visual of the marine squad 2, which dies at tick 124. The port's marine visual still has heading 0, so the member's first probe finds no ground in reach and it falls for seven ticks, where the original lands it at once.
 
+### Flying assassin
+
+Type 1060 setup (`0x4323F0`) writes 49 to the remembered health field at `+0x19C`. In four recordings its initial current and maximum HP are both 22. Its update (`0x432870`, vtable slot `+0x28`) calls `flyer_tick` (`0x433160`). For a live actor the calls are three rule lists (`+0x178/17C/180`), steering (`+0x188`), the behavior controller (`+0x184`, when `+0x14` is zero) and `actor_tick`. Then the signed HP check at `0x4331DB` proceeds as follows.
+
+* A drop below the remembered value stores the new HP and draws once at `0x43320A`. It sets the byte at `+0x1A0` if the low ten bits are **below** 256 for a drop of 1 to 4, or **below** 896 for a drop of 5 or more.
+* Equal or higher HP clears the byte without changing the remembered value. Dead actors skip this block.
+* The next byte (`+0x1A1`) records current HP strictly below maximum HP shifted right by one. An unattached actor can draw separately at `0x433257`. Test the attached path with a visual for every member.
+
+Run `python3 -B tools/emulate_flying_assassin.py "$GOG"` to check the boundaries, initial draws and lead positions. [The isolated results](review-2026-12-19.md#first-flyer-draw) include the first differences beyond the tested five ticks.
+
 ### Player squadmates
 
 The player flag on a single-player mission unit has two uses. It identifies the player's rally point, and it lets the load create an escort squad when the mission lists squadmates. The record at `0x530014 + 0xE8 * squad` has a player-squad flag at `+0xA5`. The loader gives it order 9. Marine types 100 through 450 share the movement slots of vtable `0x526268`. The squad's creation type is 100. The individual type selection also reads the roster (see `src/hook/mission.c`, `player_types`).

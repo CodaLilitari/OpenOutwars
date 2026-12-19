@@ -36,6 +36,7 @@ c-golden  Print the expectations of tests/phase4/test_unit_setup.c as C
 from __future__ import annotations
 
 import argparse
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -57,6 +58,8 @@ try:
 except ImportError:  # pragma: no cover - reported in main()
     Uc = None
 
+EXE_HASH = "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3"
+SIN_HASH = "e62ff1754774e689d4719cdff313deb6c5ec5552da7fd9e569824bd9563f4535"
 RAND = 0x4C65D9
 OP_NEW = 0x4D91AC
 MALLOC = 0x4F4AC0
@@ -220,6 +223,19 @@ class Emu:
         return mu.reg_read(UC_X86_REG_EAX)
 
 
+def checked_file(folder: Path, name: str, expected: str) -> Path:
+    path = folder / name
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Expected GOG 1.0 {name}")
+    return path
+
+
+def checked_exe(folder: Path) -> Path:
+    exe = checked_file(folder, "outwars.exe", EXE_HASH)
+    checked_file(folder, "sintab.dat", SIN_HASH)
+    return exe
+
+
 def class_rows(exe: Path) -> list[dict]:
     data = exe.read_bytes()
     pe = cca.parse_pe_bytes(data, exe)
@@ -271,7 +287,8 @@ def weapon_picks(exe: Path, typ: int, seed: int) -> tuple[int, list[int]]:
     return len(emu.draws) - 1, picks
 
 
-def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
+def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000) -> tuple[Emu, int]:
+    """Run the retail entity loader and keep the resulting actors for isolated updates."""
     data = mis.read_bytes()
     meta = mis_tool.parse(data)
     mates = sum(1 for m in meta["squadmates"] if m >= 0)
@@ -283,7 +300,12 @@ def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
     emu.w32(0xA0462C, mates)
     emu.seed = seed
     emu.draws = []
-    emu.call(LOAD_ENTITIES)
+    emu.call(LOAD_ENTITIES, limit=limit)
+    return emu, mates
+
+
+def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
+    emu, mates = load_mission(exe, mis, seed)
     return {"draws": len(emu.draws),
             "squads": sum(1 for c, _ in emu.draws if c == SQUAD_WORD_DRAW),
             "actors": emu.r32(0x71BC60), "squadmates": mates,
