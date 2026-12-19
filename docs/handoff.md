@@ -5,9 +5,11 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
-**Latest handoff, 15 December 2026 (evening):** where milestone 3 stands, what
-is on which branch, what still makes the units differ, and what to do next
-are in [Latest handoff](#latest-handoff-15-december-2026-evening) below.
+**19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
+The walking assassins start on tick 24 in both runs of `Jug01_idle`. The
+first difference is one world unit on tick 28. Laborer Attack and Flee
+now run on the supported orders. The [15 December handoff](#latest-handoff-15-december-2026-evening)
+below records the state before these changes.
 
 **14 December 2026 review and active worklist:**
 Red reviewed `main` at `7bac922` in [review-2026-12-14.md](review-2026-12-14.md),
@@ -215,17 +217,17 @@ Attack, Hold, Fire On, Hunt and Flee), with the look that posts "unit is
 threatened", the hunt rule, the cliff rule, the steering object (`+0x18C`)
 and the squads' own tick (unmaterialized orders, waypoints, order records).
 The steering matches the original on a scripted run under emulation
-(`tools/emulate_steering.py`), and the rules on 211 steps
+(`tools/emulate_steering.py`), and the laborer's rules on 221 steps
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
-`Jug01`'s units match the original until tick 15, and all of its triggers on
-every tick. The [latest handoff](#latest-handoff-15-december-2026-evening)
-has the rest and the order of what comes next. More traces (item 4) follow,
-once the units match these eight.
+`Jug01`'s squads match through tick 27 and its triggers match on every
+tick. The [19 December review](review-2026-12-19.md) lists the next checks.
+More traces (item 4) follow once the units match these eight.
 
 ## Latest handoff, 15 December 2026 (evening)
 
-Written by Red at the end of a session, for whoever picks the work up next.
+Red's historical snapshot of PR #32 and the separate walking assassin branch.
+See the [19 December review](review-2026-12-19.md) for the follow-up.
 
 ### Where things are
 
