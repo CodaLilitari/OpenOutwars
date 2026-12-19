@@ -13,10 +13,9 @@
  *     runs it each tick until its end function returns nonzero.
  *
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50).
- * Ported so far: the machinery, the order conditions and ends, the
- * targeting rules, the aim check (0x47F0F8) and Patrol & Defend's run
- * (0x47DDCC). The other runs are registered under their names and do
- * nothing yet.
+ * The berzerkers and walking assassin share some of the order runs.
+ * ow_ua_runs_rules selects the supported class and order combinations.
+ * Point Hold still lacks the pursuit of a target outside the radius.
  */
 #ifndef OW_HY_RULES_H
 #define OW_HY_RULES_H
@@ -205,7 +204,7 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,
  * hydran_move, the damage roll, and every fifth frame the look at the
  * target that posts "unit is threatened" (event 1, unit, 1). Not yet: the
- * +0x18C object, the act slot (firing) and the sounds. */
+ * act slot (firing) and the sounds. */
 void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale);

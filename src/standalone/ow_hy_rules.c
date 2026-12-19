@@ -472,14 +472,16 @@ static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
     ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
 }
 
-/* 0x44523C: Hold's run. For the current location (target type 5), the
+/* Hold (laborer 0x44523C, walking assassin 0x41A680). For the current location (target type 5), the
  * laborer turns to face a target within its range (stop-turn, state 7)
  * and stands once it faces it (state 1); half the time it also checks its
  * aim. Holding at a point (any other target type; the 0x44541D branch)
  * walks there with the steering while beyond the point's deviation
- * radius; what it does within the radius (0x445627) is not ported. The
- * record of the order that follows Hold is read once more this way, as
- * Hold's end only comes after its run. */
+ * radius. Inside, a target also inside can be faced on the spot.
+ * The record of the order that follows Hold is read once more this way, as
+ * Hold's end only comes after its run. The assassin takes the same walk
+ * outside the radius (0x41A8DD), so the steering can already track the
+ * new route when Hold's end clears the old behavior stack. */
 static int r_hold_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
@@ -494,18 +496,31 @@ static int r_hold_run(ow_hy_rule_ctx *c)
     l->facing_target = 0;
     l->en17c = 1;
     if (w->order.target != 5u) {
+        uint32_t radius;
         nav = w->order.nav[0];
-        if (nav < w->nav_count && w->nav_pos != NULL && w->nav_deviation != NULL &&
-            (uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) >
-                (uint32_t)w->nav_deviation[nav])
+        if (nav >= w->nav_count || w->nav_pos == NULL || w->nav_deviation == NULL)
+            return 1;
+        radius = (uint32_t)w->nav_deviation[nav];
+        if ((uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) > radius) {
             r_hold_walk(c, nav);
-        return 1;
+            return 1;
+        }
+        /* 0x445627. Without a target in range the stand goes above a
+         * drive, leaving the steering and the other rules alone. */
+        if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range) {
+            ow_hy_entry_clear(&e);
+            e.rate = 0xA;
+            ow_hy_behavior_push(&a->brain, 1, 0x69, 0x14, &e);
+            return 1;
+        }
+        if ((uint32_t)ow_proj_dist_approx(t, w->nav_pos[nav]) > radius)
+            return 1; /* pending: choose and pursue a point at +0x1AC */
     }
     l->f168 = 0;
     ow_hy_steer_reset(&l->steer);
     l->en184 = 0;
     l->en180 = 0;
-    if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range)
+    if (w->order.target == 5u && (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range))
         return 1;
     if (r_rand(c) & 1u)
         (void)r_aim_check(c);
@@ -516,62 +531,22 @@ static int r_hold_run(ow_hy_rule_ctx *c)
     diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
     ow_hy_entry_clear(&e);
     if (diff <= 0xE3 && diff >= -0xE3) {
-        e.rate = 0xA;
-        ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
-    } else {
-        e.ang[0] = a->ang[0];
-        e.ang[1] = a->ang[1];
-        e.ang[2] = ang[2];
-        e.turn_rate = l->turn_rate;
-        ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
-    }
-    return 1;
-}
-
-/* 0x41A680: the walking assassin's Hold. At the current location (target
- * type 5) it is the laborer's but for what it pushes: facing a target in
- * range it stands (state 1, rate 0x12, 0x18 frames) or, one time in 16,
- * idles (state 9, rate 0x12, 0x17 frames); turning, its rate is drawn,
- * (rand() % 5 + 15) * 4096 / 360. Holding at a point (0x41A8DD) is not
- * ported. */
-static int r_assassin_hold_run(ow_hy_rule_ctx *c)
-{
-    ow_hy_laborer *l = c->l;
-    ow_hy_actor *a = c->a;
-    const ow_hy_world *w = c->w;
-    ow_hy_entry e;
-    int32_t t[3], d[3], dist, diff;
-    int16_t ang[3];
-    int k;
-
-    l->facing_target = 0;
-    l->en17c = 1;
-    if (w->order.target != 5u)
-        return 1;
-    l->f168 = 0;
-    ow_hy_steer_reset(&l->steer);
-    l->en184 = 0;
-    l->en180 = 0;
-    if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range)
-        return 1;
-    if (r_rand(c) & 1u)
-        (void)r_aim_check(c);
-    for (k = 0; k < 3; k++)
-        d[k] = r_wsub(t[k], a->pos[k]);
-    dist = ow_proj_dist_approx(t, a->pos);
-    ow_hy_vec3_to_angles(d, dist, ang);
-    diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
-    ow_hy_entry_clear(&e);
-    if (diff <= 0xE3 && diff >= -0xE3) {
-        int idle = (int32_t)(r_rand(c) % 0x400u) < 0x40;
-        e.rate = 0x12;
-        e.duration = idle ? 0x17 : 0x18;
+        int current_idle = l->assassin && w->order.target == 5u;
+        int idle = current_idle && (r_rand(c) % 0x400u) < 0x40u;
+        e.rate = current_idle ? 0x12 : 0xA;
+        if (current_idle)
+            e.duration = idle ? 0x17 : 0x18;
         ow_hy_behavior_push(&a->brain, idle ? 9 : 1, 0x64, 0x14, &e);
     } else {
         e.ang[0] = a->ang[0];
         e.ang[1] = a->ang[1];
         e.ang[2] = ang[2];
-        e.turn_rate = (((int32_t)(r_rand(c) % 5u) + 15) << 12) / 0x168;
+        e.turn_rate = l->turn_rate;
+        if (l->assassin) {
+            int32_t degrees = w->order.target == 5u ? 15 + (int32_t)(r_rand(c) % 5u)
+                                                   : 5 + (int32_t)(r_rand(c) % 3u);
+            e.turn_rate = (degrees << 12) / 0x168;
+        }
         ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
     }
     return 1;
@@ -1259,7 +1234,7 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
     (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
-    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_assassin_hold_run, r_hold_end);
+    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
     (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_flee_run, r_flee_end);
     (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_attack_run, r_att_end);
     (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);

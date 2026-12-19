@@ -174,6 +174,9 @@ void ow_ai_reset(ow_sim *sim);
  * rng_at_load (a trace's header), as the original makes them, and leaves
  * the generator where the load leaves it. Call before the first tick. */
 void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load);
+/* The actual member build, before the tactical fallback sets its fire delays.
+ * A player without a loaded single-player level contributes no squad. */
+int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
  * before it posts "reaches nav point". handled = 0 otherwise. */

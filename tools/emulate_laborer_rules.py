@@ -6,7 +6,7 @@ Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 library. Reads the exe read-only.
 
 Usage:
-    python3 tools/emulate_laborer_rules.py EXE [--rows]
+    python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin]
 
 The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
@@ -33,7 +33,8 @@ rules write and the steering's. The rules:
 tests/phase4/test_hy_rules.c runs the same steps on the port's rules (as
 laborer_setup registers them) and compares. The tool prints the steps and
 a hash of each step's record with its main fields, or with --rows each
-record in full.
+record in full. With --assassin it checks the transition from Hold to
+Search & Destroy on a walking assassin (1070) instead.
 """
 from __future__ import annotations
 
@@ -223,6 +224,18 @@ def steps() -> list[dict]:
                spz=500, a2=rng.randrange(4096) - 2048, sight=rng.choice((0, 1)),
                dt=rng.choice((1, 2, 3)))
             st(fn=2, damaged=rng.choice((0, 0, 0, 1)))
+    # Hold at nav 2. The deviation is 320 and target range is 32000.
+    st(fn=4, brain_reset=1, ord_t=2, ord_nav=2, px=-3679, py=9000, pz=0,
+       a0=-5, a1=8, a2=800, dt=2, tgt=0, sight=0, seed=SEED, sst=2)
+    st(fn=4, px=-3680)                             # actor on the boundary, no target
+    st(fn=4, brain_reset=1, tgt=1, tx=28321, ty=9000, tz=0)  # out of range by one
+    st(fn=4, brain_reset=1, tx=-3680, px=-4000)    # target on the boundary
+    st(fn=4, tx=-4100, a2=0)
+    st(fn=4, tx=-4000, ty=9250, a2=0)
+    st(fn=4, px=-4320, tx=-4000, ty=9300, a2=1024, sight=1)
+    st(fn=4, brain_reset=1, tx=-4000, ty=9000, tz=320, a2=400)
+    st(fn=4, tgt=0)
+    st(fn=4, brain_reset=1, px=-4321, a2=50)
     return out
 
 
@@ -381,14 +394,60 @@ def fnv(vals: list[int]) -> int:
     return h
 
 
+def assassin_route(exe: Path) -> list[list[int]]:
+    """One current Hold, the incoming route, Hold end, steering and Search & Destroy."""
+    r = Rules(exe)
+    vtable = next(row["vtable"] for row in eul.class_rows(exe) if row["type"] == 1070)
+    r.w(r.actor + 0x3C, "<I", vtable)
+    r.w(r.actor + 0x1CC, "<i", 568)
+    r.w(r.actor + 0x1A8, "<i", 0x5780)
+    r.emu.call(0x418230, r.steer, 0xA0)
+    r.emu.call(0x418228, r.steer, 0x780)
+    # Clear ray. The saved position stays at zero, beyond the ground-test radius.
+    ray = r.emu.alloc(0x40)
+    r.emu.stubs[0x4C8F64] = lambda: r.emu._ret(ray, 12)
+    r.mu.hook_add(eul.UC_HOOK_CODE, r.emu._stub, begin=0x4C8F64, end=0x4C8F64)
+    r.apply(dict(px=10000, py=10000, pz=500, a2=500, dt=2, tx=13000, ty=10000,
+                 tz=500, tgt=1, ord_t=5, ord_nav=0))
+    records = []
+    for i, va in enumerate((0x41A680, 0x41A680, 0x47D47C, 0x4182D8, 0x47D36C, 0x47E140)):
+        if i == 1:
+            r.apply(dict(ord_t=3, ord_nav=2, ord_len=3))
+            r.w(r.squad + 0xAC, "<B", 2)
+        before = len(r.emu.draws)
+        if va == 0x4182D8:
+            r.emu.call(va, r.steer)
+            ret = 0  # the steering tick returns void
+        else:
+            ret = r.emu.call(va, r.A, r.B)
+        records.append(r.record(ret, len(r.emu.draws) - before))
+    # The same class on point Hold, on the inside boundary and without a target.
+    for state in (dict(brain_reset=1, ord_t=2, ord_nav=2, px=-4000, py=9000, pz=0, a2=800,
+                       tx=-3680, ty=9000, tz=0, seed=SEED),
+                  dict(a2=0), dict(tgt=0), dict(tgt=1, tx=28001)):
+        r.apply(state)
+        before = len(r.emu.draws)
+        ret = r.emu.call(0x41A680, r.A, r.B)
+        records.append(r.record(ret, len(r.emu.draws) - before))
+    return records
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
     ap.add_argument("--rows", action="store_true", help="print every step's record")
+    ap.add_argument("--assassin", action="store_true", help="print the walking assassin route fixture")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_laborer_rules: needs the unicorn Python package", file=sys.stderr)
         return 2
+    if args.assassin:
+        for i, rec in enumerate(assassin_route(args.exe)):
+            if args.rows:
+                print(i, *rec)
+            else:
+                print(f"0x{fnv(rec):08X}u,")
+        return 0
     rules = Rules(args.exe)
     script = steps()
     recs = [rules.step(s) for s in script]

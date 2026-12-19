@@ -51,8 +51,10 @@ typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
     /* The squads' member actors (ow_unit_actors.c): made at load with the
      * original's draws; they own a materialized Hydran ground squad's
-     * position while its order keeps it standing */
+     * position on supported orders */
     ow_unit_actors        actors;
+    uint32_t              rng_at_load;
+    uint32_t              rng_after_load;
     int32_t               actors_own[OW_MIS_MAX_UNITS];
     uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
     uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
@@ -256,7 +258,9 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
             break;
         }
     }
+    ctx->rng_at_load = seed;
     (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
+    ctx->rng_after_load = seed;
     sim->rng_state = seed;
     /* the scan timer (+0xE0) starts on the load's draw */
     for (i = 0u; i < ctx->actors.squad_count; i++) {
@@ -306,6 +310,18 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
     ctx = (ow_ai_ctx *)sim->ai_ctx;
     memset(ctx->actors_own, 0, sizeof ctx->actors_own);
     ai_build_actors(sim, ctx, rng_at_load);
+}
+
+int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws)
+{
+    const ow_ai_ctx *ctx;
+    if (sim == NULL || sim->ai_ctx == NULL || begin == NULL || end == NULL || draws == NULL)
+        return -1;
+    ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    *begin = ctx->rng_at_load;
+    *end = ctx->rng_after_load;
+    *draws = ctx->actors.load_draws;
+    return 0;
 }
 
 void ow_ai_reset(ow_sim *sim)
@@ -364,7 +380,6 @@ void ow_ai_reset(ow_sim *sim)
         }
 
         ctx->units[i].lod_cd_ticks      = 0;
-        ctx->units[i].scan_cd_ticks     = (int32_t)(ow_sim_next_rand(sim) & 0x1Fu);
         ctx->units[i].abstract_cd_ticks = 0;
         ctx->units[i].home_pos[0]       = u->pos[0];
         ctx->units[i].home_pos[1]       = u->pos[1];
@@ -1362,6 +1377,15 @@ typedef struct ai_event_user {
     uint32_t ui;
 } ai_event_user;
 
+/* r_script_target reads the mission unit byte, which need not be zero
+ * for the player. Refresh it with the order, including after a trigger. */
+static void ai_member_order(const ow_sim *sim, uint32_t ui, ow_hy_world *w)
+{
+    ai_order_record(&sim->mission.units[ui], sim->units[ui].active_order, &w->order);
+    w->order_unit_is_player = (w->order.target == 0u &&
+                               (int32_t)w->order.nav[0] == sim->player.unit_index);
+}
+
 /* trigger_event_fire (0x485E2C) from a member's tick; the squad's order may
  * change, so the world takes it again */
 static void ai_post_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
@@ -1373,14 +1397,13 @@ static void ai_post_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
         return;
     sim = eu->sim;
     ow_sim_broadcast_trigger_event(sim, (uint8_t)kind, a, b, c, d);
-    ai_order_record(&sim->mission.units[eu->ui], sim->units[eu->ui].active_order, &w->order);
+    ai_member_order(sim, eu->ui, w);
 }
 
 /* units_update_tick (0x411E78) for a materialized squad whose members the
  * port can run: their tick, then the first live member's position and
- * angles become the squad's. The members of standing Hydran squads follow
- * the ground; those of laborer squads on Patrol & Defend run the laborer's
- * rules (ow_hy_rules.c). Returns 1 when it moved the squad. */
+ * angles become the squad's. Standing Hydrans follow the ground even on
+ * orders without member rules. Returns 1 when the members own movement. */
 static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd,
                            int32_t dt_ticks)
 {
@@ -1400,7 +1423,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
 
     if (s < 0 || !u->lod_materialized) return 0;
     sq = &ctx->actors.squads[s];
-    rules = ow_ua_runs_rules(&ctx->actors, (uint32_t)s, cmd);
+    memset(&w, 0, sizeof w);
+    ai_member_order(sim, ui, &w);
+    rules = ow_ua_runs_rules(sq->type, cmd, w.order.target, w.order_unit_is_player);
     if (!sq->hydran || !sq->materialized || !(ai_order_stands(cmd) || rules)) {
         if (ctx->actors_own[ui]) {
             ctx->actors_own[ui] = 0;
@@ -1416,11 +1441,8 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
     gctx.scene = &sim->dpc;
     gctx.ramps = &sim->ramps;
     if (rules) {
-        const ow_mis_unit *mu = &sim->mission.units[ui];
         uint32_t i, n = sim->mission.nav_count;
         int k;
-        memset(&w, 0, sizeof w);
-        ai_order_record(mu, u->active_order, &w.order);
         if (n > OW_MIS_MAX_NAV_POINTS) n = OW_MIS_MAX_NAV_POINTS;
         for (i = 0; i < n; i++) {
             for (k = 0; k < 3; k++)
@@ -1709,6 +1731,13 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         return;
     }
 
+    /* A member may post an event that switches the order. Read the
+     * command again after the members, as units_update_tick does at
+     * 0x412094, before deciding Exit, Freeze or abstract combat. */
+    members_own = ai_step_members(sim, ctx, ui, cmd, dt_ticks);
+    if (members_own && u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count)
+        cmd = mu->orders[u->active_order].command;
+
     /* Order 7: Exit Db (immediate deactivation) */
     if (cmd == OW_ORD_EXIT_DB) {
         int32_t s = ctx->actors.by_mis[ui];
@@ -1721,9 +1750,6 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         u->ai_state         = OW_ORD_EXIT_DB;
         return;
     }
-
-    /* The members' tick, for the squads whose members the port runs */
-    members_own = ai_step_members(sim, ctx, ui, cmd, dt_ticks);
 
     /* Order 6: Freeze (completely immobile & silent) */
     if (cmd == OW_ORD_FREEZE) {

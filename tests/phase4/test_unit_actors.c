@@ -5,6 +5,7 @@
  * selector is fed the original's recorded positions, and the recordings
  * are replayed to compare the squads that stand still. */
 #include "standalone/ow_unit_actors.h"
+#include "standalone/ow_ai.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_units_core.h"
 #include "standalone/ow_game.h"
@@ -227,6 +228,76 @@ static void test_inherited_angles(void)
     CHECK(ua->vis_ang[0][2] == 0, "then the visual takes its own heading");
 }
 
+/* Exercise the actual member dispatch on a flat floor. The recordings
+ * contain no materialized laborers on Attack or Flee. */
+static void test_member_orders(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = { 0, 0, 128 };
+    static const int16_t ang[3] = { 0, 0, 0 };
+    static const int32_t nav[2][3] = { { 2000, 0, 128 }, { 4000, 0, 128 } };
+    static const int32_t radius[2] = { 320, 320 };
+    static const int32_t player[3] = { 0, 1000, 128 };
+    static const uint8_t commands[] = { OW_ORD_ATTACK, OW_ORD_FLEE, OW_ORD_HOLD };
+    size_t i;
+
+    mis.unit_count = 1u;
+    mis.units[0].squad_size = 1u;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1u;
+    for (i = 0; i < sizeof commands / sizeof commands[0]; i++) {
+        uint8_t cmd = commands[i];
+        uint32_t seed = 77u;
+        ow_hy_laborer *l = &g_ua.squads[0].m[0].lab;
+        ow_hy_world w;
+        probe_ctx pc;
+        mis.units[0].type_id = (cmd == OW_ORD_HOLD) ? 1070 : 1020;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0u, pos, ang), "the member materializes");
+        memset(&pc, 0, sizeof pc);
+        memset(&w, 0, sizeof w);
+        w.dt_ticks = 2;
+        w.order.command = cmd;
+        w.order.target = (cmd == OW_ORD_ATTACK) ? 3u : 5u;
+        w.order.len = (cmd == OW_ORD_ATTACK) ? 2u : 1u;
+        w.order.nav[1] = 1u;
+        w.nav_count = 2u;
+        w.nav_pos = nav;
+        w.nav_radius = radius;
+        w.nav_deviation = radius;
+        for (w.frame_count = 0; w.frame_count < 2; w.frame_count++)
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(l->orders.active && l->orders.frames == 1, "the member starts and runs the order");
+        if (cmd == OW_ORD_HOLD) {
+            CHECK(!ow_ua_runs_rules(1070, OW_ORD_HOLD, 2u, 0),
+                  "an assassin on Hold at a point still uses ground following");
+            w.order.command = OW_ORD_SEARCH_DESTROY;
+            w.order.target = 2u;
+            w.order.nav[0] = 1u;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(!l->orders.active && l->orders.frames == 2 && l->steer.active &&
+                  l->steer_target == 2u && l->steer_nav == 1u,
+                  "the assassin's final Hold tick takes the new nav before the rule ends");
+            w.frame_count++;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(l->orders.active && l->orders.frames == 0,
+                  "Search & Destroy starts on the next tick");
+            continue;
+        }
+        CHECK(l->target == 0 && l->steer.active && l->steer.mode == 1,
+              "without a target Attack and Flee wander, even with an Attack route");
+        w.player_pos = player;
+        for (; w.frame_count < 4; w.frame_count++)
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(l->target == 1 && g_ua.squads[0].target_kind == 2u, "the member finds the player");
+        if (cmd == OW_ORD_ATTACK)
+            CHECK(l->en184 && l->o184.active, "Attack starts hunting the target");
+        else
+            CHECK(l->steer.mode == 3 && l->steer_target == 3u && l->steer_tkind == 1,
+                  "Flee steers relative to the player");
+    }
+}
+
 /* The selector, with the original's transitions. */
 typedef struct lod_log {
     char ev[64];
@@ -336,16 +407,6 @@ static void test_lod_select(void)
     e[0].eligible = 0;
     ow_units_core_lod9_select(e, 10u, focus, 1u, 2);
     CHECK(e[0].materialized == 0 && e[9].materialized == 1, "an ineligible entry takes no place");
-}
-
-/* The orders whose rules the port runs for a class (ow_ua_runs_rules) */
-static int rules_ported(uint16_t type, uint8_t cmd)
-{
-    if (type == 1020)
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
-    if (type == 1150 || type == 1160)
-        return cmd == 0u || cmd == 1u || cmd == 10u;
-    return 0;
 }
 
 static const ow_trace_unit *frame_unit(const ow_trace_frame *fr, int32_t id)
@@ -519,6 +580,7 @@ static void test_traces_standing(void)
         ow_trace_diff_opts opts;
         ow_trace_diff_report rep;
         const ow_mis_mission *mis;
+        int32_t player_unit;
         uint32_t u, t, lod_differ = 0u;
 
         snprintf(path, sizeof path, "%s/%s.owtr", OW_TEST_TRACES_DIR, k_traces[n]);
@@ -540,15 +602,36 @@ static void test_traces_standing(void)
             continue;
         }
         mis = &ow_game_sim_const(game)->mission;
+        player_unit = ow_game_sim_const(game)->player.unit_index;
 
-        for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
+        if (tf.frame_count != sf.frame_count || rep.ticks_compared != tf.frame_count) {
+            CHECK(0, "the dump and the report cover every recorded tick");
+            ow_trace_file_free(&sf);
+            ow_trace_file_free(&tf);
+            continue;
+        }
+        for (t = 0u; t < tf.frame_count; t++) {
             uint32_t k;
-            for (k = 0u; k < tf.frames[t].unit_count; k++) {
-                const ow_trace_unit *o = &tf.frames[t].units[k];
-                const ow_trace_unit *s = frame_unit(&sf.frames[t], o->unit_id);
-                if (s != NULL && ((o->state_flags ^ s->state_flags) & 4u) != 0u)
+            const ow_trace_frame *orig = &tf.frames[t], *sa = &sf.frames[t];
+            if (orig->tick != sa->tick || orig->unit_count != sa->unit_count) {
+                CHECK(0, "tick and squad count match");
+                lod_differ++;
+                continue;
+            }
+            /* Both rosters are sorted and unique by construction. */
+            for (k = 0u; k < orig->unit_count; k++) {
+                if (orig->units[k].unit_id != sa->units[k].unit_id) {
+                    CHECK(0, "squad IDs match");
+                    lod_differ++;
+                    break;
+                }
+                if (((orig->units[k].state_flags ^ sa->units[k].state_flags) & 4u) != 0u)
                     lod_differ++;
             }
+        }
+        if (strcmp(k_traces[n], "Jug01_idle") == 0) {
+            CHECK(rep.first_unit_flags_tick == -1 && (rep.first_unit_tick == -1 || rep.first_unit_tick >= 28),
+                  "Jug01 covers the order switch and first four moving ticks");
         }
         if (lod_differ == 0u)
             exact_lod_traces++;
@@ -618,9 +701,7 @@ static void test_traces_standing(void)
                        (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
         }
         /* Squads materialized from tick 0 on the orders whose rules are
-         * ported (as ow_ua_runs_rules has them: the laborers' Patrol &
-         * Evade, Patrol & Defend, Search & Destroy, Hold, Fire On and Hunt,
-         * the berzerkers' first two and Fire On): the ticks they match the
+         * ported (ow_ua_runs_rules): the ticks they match the
          * original from the start, while both games materialize them alike
          * and the recorded triggers keep them on those orders */
         for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
@@ -628,18 +709,20 @@ static void test_traces_standing(void)
             const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;
             uint32_t n_ok = 0u, cur_order = 0u;
             int stopped = 0, left = 0, walked = 0;
-            if ((mu->type_id != 1020 && mu->type_id != 1150 && mu->type_id != 1160) ||
-                (mu->flags & 0x20u) != 0u || o0 == NULL || (o0->state_flags & 4u) == 0u)
+            if ((mu->flags & 0x20u) != 0u || o0 == NULL || (o0->state_flags & 4u) == 0u)
                 continue; /* not the player's unit, whose squad is its squadmates */
             for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
                 const ow_trace_unit *s = frame_unit(&sf.frames[t], (int32_t)u);
                 uint32_t k;
-                uint8_t c;
+                const ow_mis_unit_order *ord;
                 for (k = 0u; k < tf.frames[t].trig_count; k++)
                     cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
-                c = (mu->order_count > 0u) ? mu->orders[cur_order].command : 5u;
-                if (!rules_ported((uint16_t)mu->type_id, c)) {
+                ord = (mu->order_count > 0u) ? &mu->orders[cur_order] : NULL;
+                if (!ow_ua_runs_rules(mu->type_id, ord ? ord->command : 5u,
+                                      ord ? ord->target : 5u,
+                                      ord && ord->target == 0u &&
+                                      (uint8_t)ord->params[0] == player_unit)) {
                     left = 1;
                     break;
                 }
@@ -674,7 +757,7 @@ static void test_traces_standing(void)
     (void)remove(dump);
     printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 9, "the recordings have nine squads from tick 0 that walk on ported orders");
+    CHECK(patrols >= 10, "the recordings have ten squads from tick 0 that walk on ported orders");
     CHECK(patrols_whole >= 5, "five of them match the original for the whole recording");
     CHECK(patrol_ticks >= 5900u, "they match the original for at least 5,900 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
@@ -682,7 +765,7 @@ static void test_traces_standing(void)
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
            (unsigned)TRACE_COUNT);
     CHECK(squads >= 40 && ticks > 20000u, "the recordings have standing Hydran squads");
-    CHECK(perfect >= 40, "at least 40 standing squads match the original on every tick");
+    CHECK(perfect >= 42, "at least 42 standing squads match the original on every tick");
     CHECK(matched * 100u >= ticks * 99u, "at least 99% of their squad-ticks match");
     CHECK(exact_lod_traces >= 5, "five recordings are materialized alike throughout");
 #endif
@@ -695,6 +778,7 @@ int main(void)
     test_placement();
     test_mis_angles();
     test_inherited_angles();
+    test_member_orders();
     test_lod_select();
     test_traces_lod();
     test_traces_standing();

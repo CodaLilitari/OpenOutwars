@@ -13,9 +13,8 @@
  * pool with the original's owner bytes, materializing and dematerializing
  * in the passes of the level-of-detail selector (ow_units_core.c;
  * docs/reverse-engineering.md#materializing-the-members), and the members'
- * tick. Of the tick, only the Hydran ground classes' ground following
- * (hydran_move, ow_hydran.c) runs so far: their brains, behaviors and AI
- * rules come next.
+ * tick. The Hydran ground classes follow the ground (ow_hydran.c).
+ * Supported orders also run the members' rules and brains (ow_hy_rules.c).
  */
 #ifndef OW_UNIT_ACTORS_H
 #define OW_UNIT_ACTORS_H
@@ -105,9 +104,8 @@ void ow_ua_place(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
 void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s);
 
 /* The members' tick for a materialized squad, as far as it is ported. With
- * a world (w) and a laborer squad whose order is Patrol & Evade, Patrol &
- * Defend or Hold, each attached live member runs the laborer's tick
- * (ow_hy_rules.c, drawing from *seed); otherwise each attached live member
+ * a world (w), seed and supported order, each attached live member runs
+ * its rules (ow_hy_rules.c, drawing from *seed). Otherwise each live member
  * of a hydran_move class only follows the ground. Then the first live
  * member's position and angles come back in pos and ang (units_update_tick);
  * returns 0 when the squad has none. */
@@ -115,8 +113,9 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3]);
 
-/* Whether ow_ua_tick runs the laborer's rules for squad s under order cmd. */
-int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd);
+/* Whether the member rules cover this class and order. For a unit target
+ * (target == 0), order_unit_is_player distinguishes the player from a squad. */
+int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_is_player);
 
 /* A member's position by its index in the actor table (attached members
  * only); returns 0 when there is none. Fits ow_hy_world.actor_pos. */

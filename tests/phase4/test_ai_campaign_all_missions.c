@@ -660,20 +660,64 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
     }
 
-    /* Regression #7: OW_ORD_ATTACK nav route advances route_step without stalling at 640u */
+    /* Regression #7: the tactical Attack fallback must reach its nav
+     * radius without stalling at 640u. Use a class still on that path. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
         uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
-        uint32_t ra = add_unit(mis, "RouteAtk", 0x03FC, 1, 1u, 0u, 0, 0, 100);
+        uint32_t ra = add_unit(mis, "RouteAtk", 0x0406, 1, 1u, 0u, 0, 0, 100);
         add_order(&mis->units[ra], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "atk_route_test", mis, NULL, NULL, 77u), 0);
         sim->player.cloak_ms = 60000; /* ensure RouteAtk follows nav route */
         for (f = 0; f < 300 && sim->units[ra].route_step == 0; f++) {
             ow_sim_step(sim, 33u);
         }
+        OW_ASSERT_EQ_INT(sim->units[ra].lod_materialized, 1);
         OW_ASSERT_EQ_INT(sim->units[ra].route_step, 1);
         OW_ASSERT(sim->units[ra].pos[0] > 1600);
+    }
+
+    /* The laborer's own Attack and Flee use member steering. Check that
+     * ownership through the single member's arrival query. Flat-ground
+     * tests in test_unit_actors check the steering itself. */
+    init_empty_mission(mis);
+    {
+        uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
+        uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
+        uint32_t atk = add_unit(mis, "LaborerAtk", 0x03FC, 0, 1u, 0u, 0, 0, 100);
+        uint32_t flee = add_unit(mis, "LaborerFlee", 0x03FC, 0, 1u, 0u, 500, 0, 100);
+        int handled = 0;
+        add_order(&mis->units[atk], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
+        add_order(&mis->units[flee], OW_ORD_FLEE, 5u, 0, 0, 0);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_orders", mis, NULL, NULL, 77u), 0);
+        ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, atk, sim->units[atk].pos, 0, &handled), 1);
+        OW_ASSERT_EQ_INT(handled, 1);
+        OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, flee, sim->units[flee].pos, 0, &handled), 1);
+        OW_ASSERT_EQ_INT(handled, 1);
+    }
+
+    /* A member can post "unit is threatened" during Hold. The squad
+     * must act on the new Exit order before this same tick finishes. */
+    init_empty_mission(mis);
+    {
+        uint32_t guard = add_unit(mis, "Guard", 1020, 1, 1u, 0u, 0, -350, 100);
+        add_order(&mis->units[guard], OW_ORD_HOLD, 5u, 0, 0, 0);
+        add_order(&mis->units[guard], OW_ORD_EXIT_DB, 5u, 0, 0, 0);
+        mis->units[guard].orders[1].trigger_index = 0;
+        mis->trigger_count = 1;
+        mis->triggers[0].kind = 1;
+        mis->triggers[0].params[0] = (int32_t)guard;
+        mis->triggers[0].params[1] = 1;
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "guard_exit", mis, NULL, NULL, 77u), 0);
+        for (f = 0; f < 12 && sim->trigger_fire_count[0] == 0; f++)
+            ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(sim->trigger_fire_count[0], 1);
+        OW_ASSERT_EQ_INT(sim->units[guard].active_order, 1);
+        OW_ASSERT_EQ_INT(sim->units[guard].ai_state, OW_ORD_EXIT_DB);
+        OW_ASSERT_EQ_INT(sim->units[guard].active, 0);
+        OW_ASSERT_EQ_INT(sim->units[guard].lod_materialized, 0);
     }
 
     /* Regression #8: Order 3 target 0 gives +200 to VIP unit 0, NOT player at unit_index=1 */
@@ -700,6 +744,25 @@ static void test_lod9_target_scoring_and_13_orders(void)
         /* VIP0: 150 - 100 + 200 = 250 > Player: 200 - 25 = 175 -> must pick unit 0! */
         OW_ASSERT_EQ_INT(sim->units[2].target_unit, 0);
         OW_ASSERT_EQ_INT(sim->units[2].target_player, -1);
+
+        /* A laborer attacking the same VIP must still follow that squad
+         * via the fallback. Switching its target to player 1 hands the
+         * position back to its member. */
+        {
+            int handled = 0;
+            mis->units[2].type_id = 0x03FC;
+            add_order(&mis->units[2], OW_ORD_ATTACK, 0u, 1, 0, 0);
+            OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_vip", mis, NULL, NULL, 77u), 0);
+            ow_sim_step(sim, 33u);
+            OW_ASSERT_EQ_INT(sim->units[2].lod_materialized, 1);
+            OW_ASSERT(sim->units[2].pos[0] > 0);
+            OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 0);
+            OW_ASSERT_EQ_INT(handled, 0);
+            sim->units[2].active_order = 1;
+            ow_sim_step(sim, 33u);
+            OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 1);
+            OW_ASSERT_EQ_INT(handled, 1);
+        }
     }
 
     /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort */

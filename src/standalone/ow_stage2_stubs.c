@@ -318,6 +318,15 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
     (void)rng_at_load;
 }
 
+int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws)
+{
+    (void)sim;
+    (void)begin;
+    (void)end;
+    (void)draws;
+    return -1;
+}
+
 int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
                         int32_t radius, int *handled)
 {

@@ -257,25 +257,23 @@ void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s)
     sq->materialized = 0;
 }
 
-int ow_ua_runs_rules(const ow_unit_actors *ua, uint32_t s, uint8_t cmd)
+int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_is_player)
 {
-    if (ua == NULL || s >= ua->squad_count)
-        return 0;
-    /* the laborer's orders: Patrol & Evade, Patrol & Defend, Search &
-     * Destroy, Hold, Fire On and Hunt (Attack and Flee are ported but not
-     * run here yet: the campaign test's regression #7 still expects the
-     * standalone's own Attack, which follows a nav route); the berzerkers':
-     * those whose runs are the laborer's and turn off the berzerkers' own
-     * rules (not ported) */
-    if (ua->squads[s].type == 1020)
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
-    if (ua->squads[s].type == 1150 || ua->squads[s].type == 1160)
+    if (type == 1020) {
+        /* r_script_target handles a scripted player, but cannot yet
+         * follow another squad. Leave those Attacks to the tactical AI. */
+        if (cmd == 3u)
+            return target != 0u || order_unit_is_player;
+        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u || cmd == 12u;
+    }
+    /* The berzerkers use the laborer's runs that turn off their own rules. */
+    if (type == 1150 || type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;
     /* the walking assassin's: Hold at the current location (holding at a
-     * point is not ported) and the laborer's runs that leave its own
+     * point still lacks pursuit) and the laborer's runs that leave its own
      * +0x184 rule off (work in progress) */
-    if (ua->squads[s].type == 1070)
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 12u;
+    if (type == 1070)
+        return cmd <= 2u || (cmd == 5u && target == 5u) || cmd == 10u || cmd == 12u;
     return 0;
 }
 
@@ -307,13 +305,12 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     ow_ua_squad *sq;
     ow_hy_world sw;
     int32_t m;
-    int k, rules;
+    int k;
     memset(&sw, 0, sizeof sw);
     if (ua == NULL || s >= ua->squad_count)
         return 0;
     sq = &ua->squads[s];
-    rules = (w != NULL && seed != NULL && ow_ua_runs_rules(ua, s, w->order.command));
-    if (rules) {
+    if (w != NULL) {
         sw = *w;
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
@@ -329,7 +326,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
              * members can share (see vis_owner) */
             for (k = 0; k < 3; k++)
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
-            if (rules && mb->laborer)
+            if (mb->laborer && w != NULL && seed != NULL &&
+                ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target, sw.order_unit_is_player))
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
             else
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
