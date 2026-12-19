@@ -85,6 +85,29 @@ class ReplayTracesTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 rt.validate_owtr_text(SAMPLE_OWTR.replace("driver=1", "driver=1" + bad))
 
+    def test_validate_standalone_dump_end_state(self):
+        # ow_trace_format_frame writes the ending RNG state after r= and c=.
+        lines = SAMPLE_OWTR.replace("original_sim=1", "original_sim=0").splitlines()
+        for section in ("e=0x0", "r=0xfff00123 e=0x9506bc3", "c=32222 e=0x1",
+                        "r=0xfff00123 c=32222 e=0x9506bc3"):
+            sample = lines.copy()
+            sample[2] += " | " + section
+            meta = rt.validate_owtr_text("\n".join(sample))
+            self.assertEqual(meta["rng_end_ticks"], 1)
+            self.assertEqual(meta["rng_ticks"], int("r=" in section))
+            self.assertEqual(meta["clock_ticks"], int("c=" in section))
+        for bad in ("e=", "e=1", "e=0x123456789", "e=0x1 e=0x2", "e=0x1 c=2",
+                    "e=0x1 r=0x2", "r=0x1 c=2 e=0x3 e=0x4"):
+            sample = lines.copy()
+            sample[2] += " | " + bad
+            with self.assertRaises(ValueError, msg=bad):
+                rt.validate_owtr_text("\n".join(sample))
+        # Original recordings only supply r= and c=.
+        sample = SAMPLE_OWTR.splitlines()
+        sample[2] += " | r=0x1 c=2 e=0x3"
+        with self.assertRaises(ValueError):
+            rt.validate_owtr_text("\n".join(sample))
+
     def test_format_summary_table(self):
         table = rt.format_summary_table([
             {

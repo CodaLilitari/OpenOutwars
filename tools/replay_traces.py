@@ -37,6 +37,7 @@ HEADER_RE = re.compile(
 INT_RE = re.compile(r"^-?\d+$")
 HEX_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 RNG_RE = re.compile(r"^r=0x[0-9a-fA-F]{1,8}$")
+RNG_END_RE = re.compile(r"^e=0x[0-9a-fA-F]{1,8}$")
 CLOCK_RE = re.compile(r"^c=-?\d{1,10}$")
 FOOTER_RE = re.compile(
     r"^E ticks=(\d+) final_result=(-?\d+) final_pos=(-?\d+),(-?\d+),(-?\d+) "
@@ -52,6 +53,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
     tick_count = 0
     rng_ticks = 0
     clock_ticks = 0
+    rng_end_ticks = 0
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -94,19 +96,22 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         if len(parts) not in (3, 4):
             raise ValueError(f"{label}:{lineno}: expected 3 or 4 pipe-separated sections")
         if len(parts) == 4:
-            # optional: the game's rand() state as the tick began (r=) and
-            # the mission clock after it (c=), in that order, either or both
+            # Optional tokens, in order: starting RNG, mission clock, ending RNG.
+            # Only standalone replay dumps write the ending state.
             toks = parts[3].split()
-            ok = 1 <= len(toks) <= 2
+            ok = 1 <= len(toks) <= 3
             if ok and RNG_RE.match(toks[0]):
                 rng_ticks += 1
                 toks = toks[1:]
             if ok and toks and CLOCK_RE.match(toks[0]):
                 clock_ticks += 1
                 toks = toks[1:]
+            if ok and toks and not header["original_sim"] and RNG_END_RE.match(toks[0]):
+                rng_end_ticks += 1
+                toks = toks[1:]
             if not ok or toks:
                 raise ValueError(
-                    f"{label}:{lineno}: fourth section must be r=0x... and/or c=...: "
+                    f"{label}:{lineno}: expected r=, c=, e= (dumps only) in order: "
                     f"{parts[3].strip()!r}"
                 )
 
@@ -163,6 +168,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         "tick_count": tick_count,
         "rng_ticks": rng_ticks,
         "clock_ticks": clock_ticks,
+        "rng_end_ticks": rng_end_ticks,
         "footer": footer,
     }
 
