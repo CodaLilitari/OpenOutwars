@@ -48,6 +48,12 @@ typedef struct ow_ua_marine {
     int holding;
     int32_t aim_actor;    /* previous clear sight test, -1 for no target */
     int fire_request;
+    int16_t facing[3];    /* +0x194: pre-move look angles */
+    int32_t rifle;        /* +0x358: equipped slot */
+    int32_t burst_wait;   /* +0x170: extra fire roll while positive */
+    int32_t ammo[2], cooldown[2], recharge[2];
+    int rifles_loaded;
+    int32_t muzzle[3], shot_vel[3];
     int32_t idle_time;
     uint8_t idle_clip;
     int32_t goal[3];      /* +0x1B0: current movement target */
@@ -88,7 +94,15 @@ typedef struct ow_ua_squad {
     ow_ua_member  m[OW_UA_MAX_MEMBERS];
 } ow_ua_squad;
 
+/* 0x433B54: each live impact occupies a slot for 60 ticks. */
+#define OW_UA_IMPACTS 20
+typedef struct ow_ua_impact {
+    int32_t pos[3], vel[3];
+    int32_t life, type;
+} ow_ua_impact;
+
 typedef struct ow_unit_actors {
+    ow_ua_impact impacts[OW_UA_IMPACTS];
     uint32_t     squad_count;                   /* in creation order */
     ow_ua_squad  squads[OW_UNIT_LOAD_MAX_SQUADS];
     int32_t      by_mis[OW_MIS_MAX_UNITS];      /* .MIS index -> squad, -1 if none */
@@ -102,6 +116,13 @@ typedef struct ow_unit_actors {
     uint32_t     load_draws;
     int32_t      global_74852c;
 } ow_unit_actors;
+
+/* The rifle's direct hit uses the attached model's inner bound.
+ * The damage callback changes the body before the next ground step. */
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const int32_t end[3]);
+int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
+                              int32_t raw, int invulnerable, uint32_t *seed);
+void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);
 
 /* Makes every squad's members from the mission, with the load's draws
  * from *seed (ow_unit_load_draws), at their spawn positions
@@ -117,6 +138,12 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
  * theirs and the squad stays unmaterialized, as in the original. */
 int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
                       const int16_t ang[3]);
+
+/* Each live member inherits the squad step on attachment. Arrivals
+ * accumulate across updates until the squad changes waypoint or order. */
+void ow_ua_resume_route(ow_ua_squad *sq, int32_t step);
+int ow_ua_waypoint_arrivals(const ow_ua_squad *sq, const int32_t nav[3],
+                            int32_t radius, uint32_t *mask);
 
 /* Places the live members as ow_ua_materialize does, without visuals. */
 void ow_ua_place(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],

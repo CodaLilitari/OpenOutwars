@@ -8,12 +8,16 @@ and the no-game-files policy.
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 Five recordings now match throughout with per-tick RNG synchronization,
 totaling 3,206 ticks. Both ANUB03 runs join `Jug01_idle`, `Anub01_combat_jet`
-and `ANUB05_idle`. Every load matches. Only 2 of 6,874 comparable RNG ends
-equal the next original start. See [flight and marine aiming](reverse-engineering.md#flying-assassin)
+and `ANUB05_idle`. All eight loads match. Across 6,874 adjacent ticks, no simulated
+end seed equals the next original start. See [flight and marine aiming](reverse-engineering.md#flying-assassin)
 for steering, defender sounds, target scoring and visual reuse.
 [Remaining differences](review-2026-12-19.md#original-recordings) begin at
 rag02 tick 1 (player push and wingman), Mik01 tick 22 (dropship hover)
-and oasis6 tick 45 (mortar HP). All 901 oasis6 wingman positions now match. The [15 December handoff](#latest-handoff-15-december-2026-evening)
+and oasis6 tick 112 (mortar HP and Z). The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
+cover weapon selection, spread, reload timing and three isolated hits.
+Only unit 1 differs on oasis6, during ticks 112–152. Across all eight,
+4,089 of 6,882 complete tick rows match, including rows after a difference.
+The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
 The [engine agent protocol](phase4.md#drive-the-simulation) has seven tools.

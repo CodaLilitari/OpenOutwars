@@ -421,6 +421,7 @@ static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth)
                 if (sim->units[ui].active_order != (int32_t)oi) {
                     sim->units[ui].active_order = (int32_t)oi;
                     sim->units[ui].route_step   = 0;
+                    sim->units[ui].arrived_members = 0;
                 }
                 break;
             }

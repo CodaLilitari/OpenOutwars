@@ -1269,6 +1269,19 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         goto done;
     }
     game->sim.net_ctx = game->net_session;
+    if (game->archives.units_ff) {
+        uint32_t ui;
+        for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
+            const ow_mis_unit *unit = &mis->units[ui];
+            const char *name = unit->unit_file, *p;
+            const uint8_t *data;
+            uint32_t length;
+            for (p = name; *p; ++p)
+                if (*p == '/' || *p == '\\') name = p + 1;
+            if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1)
+                game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
+        }
+    }
 
     if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
         game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;

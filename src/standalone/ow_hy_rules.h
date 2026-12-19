@@ -83,6 +83,7 @@ struct ow_hy_world {
     const int16_t *order_unit_ang; /* +0x60 */
     int16_t   order_actor;         /* last live member, squad target +0xDC */
     const int16_t *player_ang;
+    int       unarmed;           /* escort may track but not fire */
     int       player_gliding;     /* player record +0x49 */
     const int16_t *mate_ang;
     int       broadcast_threat;    /* flyer sight can alert its whole squad */

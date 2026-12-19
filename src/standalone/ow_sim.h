@@ -314,6 +314,7 @@ typedef struct ow_sim_unit {
     float    anim_time_s;
     int32_t  anim_clip_id;
     int32_t  wingman_count;   /* s[0xA5] SP player wingman count (mission.squadmates >= 0) */
+    uint32_t arrived_members; /* actor +0x46 latches for this waypoint */
     int32_t  fire_sig_ticks;  /* Firing radar signature bonus timer (+300, 0x46E974) */
 } ow_sim_unit;
 
@@ -415,6 +416,7 @@ typedef struct ow_sim {
     /* Mission & world collision assets (owned by ow_sim) */
     ow_mis_mission mission;
     ow_dpc_scene   dpc;
+    int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;
     ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */

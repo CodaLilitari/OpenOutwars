@@ -208,6 +208,146 @@ static int sight_ray(void *user, const int32_t from[3], const int32_t to[3])
     return sight->blocked;
 }
 
+/* GOG 0x49EB14, 0x49F194, 0x4AC123. Repeat the stationary input
+ * sequence from tools/emulate_rifle_hits.py, retaining both cooldowns. */
+static void test_escort_rifles(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {0, 1};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {0, 4000, 96};
+    static const int16_t zero[3] = {0, 0, 0};
+    int32_t player[3] = {-640, 640, 96}, pos[3];
+    int16_t ang[3];
+    ow_hy_world w = {0};
+    probe_ctx pc = {{0}, 0};
+    ow_ua_marine *m;
+    uint32_t seed;
+    pool_init(&g_ua, 2, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
+          ow_ua_materialize(&g_ua, 1, target, zero), "attach stationary targets");
+    m = &g_ua.squads[0].m[0].marine;
+    m->aim_actor = 1;
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 1;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.player_pos = player;
+    w.dt_ticks = 2;
+    seed = 0x26952a3bu;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xeb313f04u,
+          "pulse shot consumes the preference, spread and delay rolls");
+    CHECK(m->muzzle[0] == 16 && m->muzzle[1] == 128 && m->muzzle[2] == 112 &&
+          m->shot_vel[0] == -356 && m->shot_vel[1] == 7988 && m->shot_vel[2] == 220,
+          "pulse shot uses the movement basis and spread separately");
+    seed = 0xf569c83du;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xc47b9adfu,
+          "switch to automatic while pulse cools");
+    CHECK(m->muzzle[0] == 10 && m->muzzle[1] == 128 && m->muzzle[2] == 108 &&
+          m->shot_vel[0] == -491 && m->shot_vel[1] == 6378 && m->shot_vel[2] == -147,
+          "automatic shot uses its own offset and speed");
+    seed = 0x63b1cd32u;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          !m->fire_request && m->burst_wait == 94 && seed == 0x6add5400u,
+          "neither rifle is ready and the previous shot is not repeated");
+    w.unarmed = 1;
+    m->cooldown[0] = m->cooldown[1] = m->burst_wait = 0;
+    seed = 1;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->aim_actor == 1 && !m->fire_request && seed == 0x41c67ea6u,
+          "unarmed marine stops after the first roll even with clear sight");
+}
+
+/* 0x4241A0 with a fresh impact pool, raw damage 3, armour 1. */
+static void test_defender_hits(void)
+{
+    static const int32_t size = 2, first = 0;
+    static const uint32_t ends[3] = {0x967eb0e7u, 0xee2f92f1u, 0x46b80214u};
+    static const int32_t z[3] = {3040, 3072, 2976};
+    int32_t point[3] = {247, 0, 2912};
+    ow_ua_squad *sq;
+    ow_ua_member *mb;
+    int i;
+    pool_init(&g_ua, 1, &size, &first);
+    sq = g_ua.squads;
+    sq->materialized = 1;
+    mb = &sq->m[1];
+    mb->visual = 1;
+    mb->hy.model.pos[2] = 2912;
+    CHECK(ow_ua_rifle_contact(sq, 494, point) == -1, "inner hit is strictly inside half the bound");
+    point[0]--;
+    CHECK(ow_ua_rifle_contact(sq, 494, point) == 1, "rifle tests the individual attached actor");
+    for (i = 0; i < 3; ++i) {
+        uint32_t seed = 1u + 2u * (uint32_t)i;
+        memset(g_ua.impacts, 0, sizeof g_ua.impacts);
+        mb->hy.pos[2] = 2912;
+        mb->lab.hp = 18;
+        CHECK(ow_ua_defender_damage(&g_ua, mb, 2, 3, 0, &seed) == 2 &&
+              mb->lab.hp == 16 && mb->hy.pos[2] == z[i] && seed == ends[i] &&
+              mb->hy.model.pos[2] == 2912, "original damage, impact draws and body lift");
+        CHECK(g_ua.impacts[0].life == (i ? 60 : 0) && g_ua.impacts[1].life == (i == 1 ? 60 : 0),
+              "zero, two and one impacts respectively");
+    }
+    ow_ua_impact_step(&g_ua, 1);
+    CHECK(g_ua.impacts[0].type == 1 && g_ua.impacts[0].life == 58 &&
+          g_ua.impacts[0].pos[0] == -27 && g_ua.impacts[0].pos[1] == -15 &&
+          g_ua.impacts[0].pos[2] == 2988 && g_ua.impacts[0].vel[2] == 72,
+          "particle moves once and gravity uses at least two ticks");
+    {
+        uint32_t seed = 3u, expected = seed;
+        for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
+        for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
+        CHECK(ow_ua_defender_damage(&g_ua, mb, 25, 26, 0, &seed) == 16 &&
+              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, point) == -1,
+              "full pool skips velocity rolls, overkill stops at this member");
+    }
+}
+
+static void test_actor_bound(void)
+{
+    uint8_t dpc[64] = { 'D', 'C', 'P', 'M', 0x43 };
+    dpc[20] = 24;
+    dpc[24] = 1;
+    dpc[28] = 32;
+    dpc[32] = 1;
+    dpc[34] = 6;
+    dpc[35] = 4;
+    dpc[48] = 0xee;
+    dpc[49] = 1;
+    CHECK(ow_dpc_actor_radius(dpc, sizeof dpc, 1030) == 494, "matching unit model bound");
+    CHECK(!ow_dpc_actor_radius(dpc, 51, 1030) &&
+          !ow_dpc_actor_radius(dpc, sizeof dpc, 1020), "truncated or mismatched root");
+    dpc[32] = 0;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "long root needs the alternate offset");
+    dpc[28] = 64;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "root outside DPC");
+    dpc[20] = 60;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "short root table");
+}
+
+static void test_waypoint_history(void)
+{
+    static const int32_t size = 2, first = 0, nav[3] = {0, 0, 0};
+    ow_ua_squad *sq;
+    uint32_t mask = 0;
+    pool_init(&g_ua, 1, &size, &first);
+    sq = g_ua.squads;
+    sq->m[0].hy.pos[0] = 320;
+    sq->m[1].hy.pos[0] = 321;
+    CHECK(!ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 1,
+          "remember the first arrival on the radius boundary");
+    sq->m[0].hy.pos[0] = 400;
+    sq->m[1].hy.pos[0] = 300;
+    CHECK(ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 3,
+          "the first member has left before the second arrives");
+    mask = 0;
+    CHECK(!ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 2,
+          "the next waypoint starts with no arrival history");
+    ow_ua_resume_route(sq, 3);
+    CHECK(sq->m[0].lab.route_step == 3 && sq->m[1].lab.route_step == 3,
+          "members resume the abstract route step on materialization");
+}
+
 static void test_escort_sight(void)
 {
     static const int32_t sizes[2] = {1, 1}, first[2] = {0, 1};
@@ -1020,8 +1160,8 @@ static void test_traces_standing(void)
             else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
                 CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
                       "oasis6 escort matches the approach, target turn and stop");
-                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 45,
-                      "all fields match up to the first mortar damage");
+                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 112,
+                      "all fields match through the first eight hits on the mortar");
             } else
                 CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
         }
@@ -1075,17 +1215,28 @@ static void test_traces_standing(void)
                     o->hp == a->hp && o->state_flags == a->state_flags)
                     ++alike;
             }
-            for (t = 0; t < 45u && t < tf.frame_count; ++t) {
+            CHECK(ow_game_sim_const(game)->actor_radius[1] == 494,
+                  "the mortar bound comes from the attached model");
+            for (t = 0; t < tf.frame_count; ++t) {
+                int32_t key;
+                for (key = 6; key <= 8; key += 2) {
+                    const ow_trace_unit *o = frame_unit(&tf.frames[t], key);
+                    const ow_trace_unit *a = frame_unit(&sf.frames[t], key);
+                    CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
+                          !memcmp(o->pos, a->pos, sizeof o->pos),
+                          "laborers retain their route across both LOD transitions");
+                }
+            }
+            for (t = 0; t < 112u && t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 1);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 1);
                 CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
                       !memcmp(o->pos, a->pos, sizeof o->pos),
-                      "oasis6 mortar acquires the player and aims before the first hit");
+                      "oasis6 mortar matches through initial damage and pursuit");
             }
             CHECK(tf.frame_count == 901u && alike == tf.frame_count,
                   "oasis6 hopper squad matches position, health and flags throughout");
-            CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 28,
-                  "oasis6 matches through the initial ground approach");
+            CHECK(lod_differ == 0u, "all oasis6 visual attachments agree throughout");
         }
         if (lod_differ == 0u)
             exact_lod_traces++;
@@ -1212,8 +1363,8 @@ static void test_traces_standing(void)
     printf("  moving on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
     CHECK(patrols >= 24, "at least 24 squads move on ported orders from tick 0");
-    CHECK(patrols_whole >= 17, "seventeen of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 14200u, "they match the original for at least 14,200 ticks");
+    CHECK(patrols_whole >= 18, "eighteen of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 14694u, "they match the original for at least 14,694 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
@@ -1221,7 +1372,7 @@ static void test_traces_standing(void)
     CHECK(squads >= 40 && ticks > 20000u, "the recordings have standing Hydran squads");
     CHECK(perfect >= 42, "at least 42 standing squads match the original on every tick");
     CHECK(matched * 100u >= ticks * 99u, "at least 99% of their squad-ticks match");
-    CHECK(exact_lod_traces >= 5, "five recordings are materialized alike throughout");
+    CHECK(exact_lod_traces >= 6, "six recordings are materialized alike throughout");
 #endif
 }
 
@@ -1234,6 +1385,10 @@ int main(void)
     test_inherited_angles();
     test_marine_escort();
     test_escort_sight();
+    test_escort_rifles();
+    test_defender_hits();
+    test_actor_bound();
+    test_waypoint_history();
     test_marine_hold();
     test_member_orders();
     test_route_members();

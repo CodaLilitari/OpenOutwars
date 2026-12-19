@@ -327,6 +327,21 @@ int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, ui
     return -1;
 }
 
+int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, const int32_t end[3])
+{
+    (void)sim;
+    (void)ui;
+    (void)end;
+    return -1;
+}
+
+void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)
+{
+    (void)member;
+    (void)raw;
+    ow_sim_damage_unit(sim, ui, damage);
+}
+
 int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
                         int32_t radius, int *handled)
 {

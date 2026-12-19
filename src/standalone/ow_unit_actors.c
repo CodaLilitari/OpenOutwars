@@ -2,6 +2,7 @@
 #include "ow_unit_actors.h"
 
 #include "ow_collide.h"
+#include "ow_combat.h"
 #include "ow_proj_core.h"
 #include "ow_units_core.h"
 
@@ -281,6 +282,31 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
     return 1;
 }
 
+void ow_ua_resume_route(ow_ua_squad *sq, int32_t step)
+{
+    int m;
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m)
+        if (sq->m[m].alive)
+            sq->m[m].lab.route_step = (int8_t)step;
+}
+
+/* live_unit_arrived (0x454A34) latches +0x46 on the first contact.
+ * The leader can already have left when the last member gets there. */
+int ow_ua_waypoint_arrivals(const ow_ua_squad *sq, const int32_t nav[3],
+                            int32_t radius, uint32_t *mask)
+{
+    uint32_t live = 0;
+    int m;
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m) {
+        uint32_t bit = 1u << m;
+        if (!sq->m[m].alive) continue;
+        live |= bit;
+        if (!(*mask & bit) && ow_proj_dist_approx(nav, sq->m[m].hy.pos) <= radius)
+            *mask |= bit;
+    }
+    return live && (*mask & live) == live;
+}
+
 void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s)
 {
     ow_ua_squad *sq;
@@ -343,7 +369,7 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
         int32_t m = index - sq->first_actor;
         if (sq->first_actor < 0 || m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
             continue;
-        if (sq->m[m].visual < 0)
+        if (sq->m[m].visual < 0 || !sq->m[m].alive)
             return 0;
         out[0] = sq->m[m].hy.pos[0];
         out[1] = sq->m[m].hy.pos[1];
@@ -351,6 +377,86 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
         return 1;
     }
     return 0;
+}
+
+/* 0x477AA0. Both rifle projectiles have zero radius. Only the
+ * unconditional inner hit is known here. Outer-shell mesh tests still
+ * need the animated hierarchy. The visual stays put during a hit. */
+int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const int32_t end[3])
+{
+    int32_t m;
+    int64_t inner = radius / 2;
+    if (!sq || !sq->materialized || !end || radius <= 0) return -1;
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m) {
+        const ow_ua_member *mb = &sq->m[m];
+        int k;
+        int64_t d2 = 0;
+        if (!mb->alive || mb->visual < 0) continue;
+        for (k = 0; k < 3; ++k) {
+            int64_t d = (int64_t)mb->hy.model.pos[k] - end[k];
+            if (d > inner || d < -inner) break;
+            d2 += d * d;
+        }
+        if (k == 3 && (d2 == 0 || d2 < inner * inner)) return m;
+    }
+    return -1;
+}
+
+/* 0x45498A, 0x433B54. An occupied slot suppresses the three velocity
+ * rolls once the pool is full. Slot lifetimes are simulation state. */
+static void defender_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *seed)
+{
+    int i, k, count, type;
+    if (!(ow_unit_rand(seed) & 1)) return;
+    type = (ow_unit_rand(seed) & 1) ? 1 : 4;
+    count = (ow_unit_rand(seed) & 1) + 1;
+    for (i = 0; i < OW_UA_IMPACTS && count; ++i) {
+        ow_ua_impact *p = &ua->impacts[i];
+        if (p->life > 0) continue;
+        p->type = type;
+        p->life = 60;
+        for (k = 0; k < 3; ++k) {
+            p->pos[k] = pos[k];
+            p->vel[k] = (ow_unit_rand(seed) & 63) + (k == 2 ? 32 : -32);
+        }
+        --count;
+    }
+}
+
+/* 0x433BE8. Motion is per update, gravity and life use clamped time. */
+void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt)
+{
+    int i, k;
+    if (dt < 2) dt = 2;
+    for (i = 0; i < OW_UA_IMPACTS; ++i) {
+        ow_ua_impact *p = &ua->impacts[i];
+        if (p->life <= 0) continue;
+        for (k = 0; k < 3; ++k)
+            p->pos[k] = (int32_t)((uint32_t)p->pos[k] + (uint32_t)p->vel[k]);
+        p->vel[2] = (int32_t)((uint32_t)p->vel[2] - 2u * (uint32_t)dt);
+        if (p->pos[2] <= 0 && p->vel[2] < 0)
+            p->vel[2] = -(p->vel[2] / 2);
+        p->life -= dt;
+    }
+}
+
+/* 0x4241A0 and 0x4451A0 share 0x448128. The lift uses raw damage,
+ * even when the actor ignores the HP change. */
+int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
+                              int32_t raw, int invulnerable, uint32_t *seed)
+{
+    int32_t dealt = 0;
+    uint32_t lift;
+    if (!ua || !mb || !mb->alive || !seed || damage <= 0) return 0;
+    if (!invulnerable && mb->lab.hp > 0) {
+        dealt = damage < mb->lab.hp ? damage : mb->lab.hp;
+        mb->lab.hp -= dealt;
+        if (!mb->lab.hp) mb->alive = 0;
+        defender_impacts(ua, mb->hy.pos, seed);
+    }
+    lift = (raw > 5 ? 160u : 64u) + 32u * (ow_unit_rand(seed) & 3u);
+    mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
+    return dealt;
 }
 
 /* Marine escort (order 9). The squad's rally point follows the player,
@@ -471,7 +577,7 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *a
     int32_t *p = mb->hy.pos;
     int32_t mat[9], delta[3], local[3], step[3];
     static const int32_t zero[3] = {0, 0, 0};
-    int16_t look[3];
+    int16_t *look = m->facing;
     int32_t turn, limit, dist, rate;
     int forward, k;
 
@@ -494,7 +600,10 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *a
     } else {
         memcpy(visual_ang, ang, 3 * sizeof *ang);
         ow_col_angles_to_matrix(ang, mat);
-        if (!aim && ow_proj_dist_approx(p, m->goal) <= 320) turn = 0;
+        if (!aim && ow_proj_dist_approx(p, m->goal) <= 320) {
+            memcpy(look, ang, sizeof m->facing);
+            turn = 0;
+        }
         ang[2] = (int16_t)marine_wrap(ang[2] + marine_limit(turn, 24 * dt));
     }
     for (k = 0; k < 3; k++) delta[k] = m->goal[k] - p[k];
@@ -593,13 +702,84 @@ static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     if (mb->signature < current) mb->signature = current;
 }
 
+/* 0x49EB14, 0x49F194. The basic marine's first two weapon records are
+ * the pulse and automatic rifles. The other selectable slots are empty.
+ * Both cool even on frames with no target. Firing keeps the previous
+ * selection when neither weapon wins the preference roll. */
+static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
+                          const int32_t target[3], const ow_hy_world *w, uint32_t *seed)
+{
+    ow_ua_marine *m = &mb->marine;
+    const ow_weapon_spec *slots[2] = {ow_weapon_get(OW_WEAP_PULSE_RIFLE),
+                                      ow_weapon_get(OW_WEAP_AUTO_RIFLE)};
+    const ow_weapon_spec *gun;
+    int i, slot;
+    int32_t dt = w->dt_ticks;
+    int32_t distance, yaw, wait, matrix[9], offset[3], speed[3];
+    int16_t spread[3];
+    m->fire_request = 0;
+    if (!slots[0] || !slots[1]) return;
+    for (i = 0; i < 2; ++i) {
+        const ow_weapon_spec *wp = slots[i];
+        if (!m->rifles_loaded) m->ammo[i] = wp->max_ammo;
+        ow_proj_weapon_cooldown_tick(&m->cooldown[i], &m->ammo[i], wp->max_ammo,
+                                     wp->regen_ticks, &m->recharge[i], dt);
+    }
+    m->rifles_loaded = 1;
+    if (m->burst_wait > 0) m->burst_wait -= dt;
+    if (!target || !seed) return;
+    if (!(ow_unit_rand(seed) & 3u) && m->rifle != 1) return;
+    if (w->unarmed) return;
+    distance = ow_proj_dist_approx(mb->hy.pos, target);
+    for (i = 0; i < 2; ++i) {
+        if (m->ammo[i] > 0 && m->cooldown[i] <= 0 &&
+            distance < slots[i]->range * 7 / 8 && (ow_unit_rand(seed) & 1u)) {
+            m->rifle = i;
+            break;
+        }
+    }
+    if (m->burst_wait > 0 && (ow_unit_rand(seed) & 1u)) return;
+    slot = m->rifle;
+    if (slot < 0 || slot >= 2) return;
+    gun = slots[slot];
+    if (m->ammo[slot] <= 0 || m->cooldown[slot] > 0 ||
+        distance > gun->range * (slot ? 3 : 4) / 5) return;
+    yaw = m->facing[2] - mb->hy.ang[2];
+    if (yaw < 0) yaw = -yaw;
+    if ((yaw > 256 && yaw < 3840) || yaw > 4352) return;
+
+    /* 0x475628 rotates the muzzle offset with the movement matrix.
+     * 0x4AC080 projects forward speed using the spread angles instead. */
+    offset[0] = slot ? 10 : 16;
+    offset[1] = 128;
+    offset[2] = slot ? 12 : 16;
+    ow_col_angles_to_matrix(visual, matrix);
+    ow_col_mat3_mul_vec_t(matrix, offset, m->muzzle);
+    for (i = 0; i < 3; ++i)
+        m->muzzle[i] = (int32_t)((uint32_t)m->muzzle[i] + (uint32_t)mb->hy.pos[i]);
+    spread[0] = (int16_t)(m->facing[0] + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
+    spread[1] = 0;
+    spread[2] = (int16_t)(m->facing[2] + (int32_t)(ow_unit_rand(seed) & 127u) - 64);
+    speed[0] = speed[2] = 0;
+    speed[1] = gun->speed;
+    ow_col_angles_to_matrix(spread, matrix);
+    ow_col_mat3_mul_vec_t(matrix, speed, m->shot_vel);
+    m->fire_request = 1;
+    m->recharge[slot] = 0;
+    m->cooldown[slot] = gun->cooldown_ticks;
+    m->ammo[slot]--;
+    wait = gun->ttl_ticks;
+    m->burst_wait = wait + (int32_t)(ow_unit_rand(seed) % (uint32_t)(wait / 2 + 1));
+}
+
 /* 0x4A09A4 precedes actor_tick. Facing uses the live position of the
  * previously visible actor. The vtable calls in 0x453D3D..51 run sight
  * (+18), movement (+20), then weapon (+24). Thus a fresh sight line
  * can roll a weapon immediately but cannot turn this frame's movement. */
 static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
                               ow_ua_member *mb, const ow_hy_world *w,
-                              ow_hy_ground_fn ground, void *user, uint32_t *seed)
+                              ow_hy_ground_fn ground, void *user, uint32_t *seed,
+                              int escort)
 {
     int32_t aim[3], target[3], eye[3];
     int aiming = mb->marine.aim_actor >= 0 && w->actor_pos &&
@@ -614,9 +794,12 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
     marine_move(mb, w->dt_ticks, sq->drop, aiming ? aim : NULL,
                 ua->vis_ang[mb->visual]);
     marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
-    /* 0x49EB9A fire decision only. Projectile emission remains separate. */
-    mb->marine.fire_request = mb->marine.aim_actor >= 0 && seed &&
-                              (ow_unit_rand(seed) & 3u) != 0;
+    if (escort)
+        marine_rifles(mb, ua->vis_ang[mb->visual], mb->marine.aim_actor >= 0 ? target : NULL,
+                      w, seed);
+    else
+        mb->marine.fire_request = mb->marine.aim_actor >= 0 && seed &&
+                                  (ow_unit_rand(seed) & 3u) != 0;
     member_signature(ua, mb, w->dt_ticks);
 }
 
@@ -645,7 +828,7 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
         dst[1] += w->player_pos[1];
         dst[2] = w->player_pos[2];
         marine_route(mb, dst, w, ground, user);
-        marine_actor_step(ua, sq, mb, w, ground, user, seed);
+        marine_actor_step(ua, sq, mb, w, ground, user, seed, 1);
         for (k = 0; k < 3; k++) {
             if (count == 0) ang[k] = mb->hy.ang[k];
             sum[k] += mb->hy.pos[k];
@@ -728,7 +911,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->marine.idle_time = 0;
             }
             marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
-            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed);
+            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed, 0);
             marine_hold_motion(&mb->marine, yaw != mb->hy.ang[2] ||
                                x != mb->hy.pos[0] || y != mb->hy.pos[1],
                                sw.dt_ticks, seed);

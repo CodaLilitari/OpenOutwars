@@ -2845,10 +2845,14 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     if (!sim->mission.multiplayer && owner_side >= 0 && u->side == owner_side) {
                         continue;
                     }
-                    /* 0x477AA0 inner_r for units (~96 + 12 = 108) */
-                    if (ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96)) {
+                    /* The rifle's guaranteed inner contact precedes world
+                     * obstruction. Retain the swept approximation otherwise. */
+                    int member = -1;
+                    if (pr->weapon_id == OW_WEAP_PULSE_RIFLE || pr->weapon_id == OW_WEAP_AUTO_RIFLE)
+                        member = ow_ai_rifle_contact(sim, ui, pr->pos);
+                    if (member >= 0 || ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96)) {
                         ow_proj_world_hit wh;
-                        if (ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
+                        if (member < 0 && ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
                                                    sim->ramps.loaded ? &sim->ramps : NULL,
                                                    pr->prev_pos, pr->pos, &wh) &&
                             ow_proj_dist_approx(pr->prev_pos, wh.pos) <
@@ -2873,7 +2877,10 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                                 int64_t eff64 = (int64_t)pr->damage - (int64_t)u->armor;
                                 if (eff64 < (int64_t)pr->min_damage) eff64 = (int64_t)pr->min_damage;
                                 if (eff64 > 2147483647) eff64 = 2147483647;
-                                if (eff64 > 0) ow_sim_damage_unit(sim, ui, (int)eff64);
+                                if (member >= 0)
+                                    ow_ai_rifle_damage(sim, ui, member, (int32_t)eff64, pr->damage);
+                                else if (eff64 > 0)
+                                    ow_sim_damage_unit(sim, ui, (int)eff64);
                             }
                             combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos,
                                            40.0f, 180u, pr->weapon_id, 255u, 220u, 100u, 255u);
