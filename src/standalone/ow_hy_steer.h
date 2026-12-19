@@ -48,7 +48,7 @@ typedef struct ow_hy_steer {
     int32_t f70;          /* +0x70 */
     int32_t last_pos[3];  /* +0x74 */
     int32_t stuck;        /* +0x80 */
-    int32_t margin;       /* +0x84: the probe's width (node culling only) */
+    int32_t margin;       /* +0x84: the probe's width for bounding spheres and box planes */
     int32_t normal[3];    /* +0x88 */
 } ow_hy_steer;
 

@@ -19,6 +19,7 @@
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_sim.h"
+#include "standalone/ow_units_core.h"
 #include "vfs/ow_vfs.h"
 
 #include "../phase3/ow_test.h"
@@ -555,6 +556,50 @@ static void test_formations_all_8(void)
  * Test 4: LOD-9 Materialization, Target Scoring, All 13 Orders & Death Callbacks
  * --------------------------------------------------------------------------- */
 
+static int32_t abstract_combat_rand15(void *ud)
+{
+    /* 0x4119C4 consumes a hit check per member and type then damage
+     * only on hits, followed by one cooldown roll for the burst. */
+    static const int32_t draws[] = {
+        8, 1, 4,    /* hit, type 1, damage 5 */
+        7,          /* miss */
+        0, 2, 5,    /* hit, type 2, damage 1 */
+        0x1AF,      /* cooldown 180 + 175 */
+        0x1234      /* next draw after combat */
+    };
+    size_t i = (*(size_t *)ud)++;
+    return i < sizeof(draws) / sizeof(draws[0]) ? draws[i] : 0;
+}
+
+static void test_abstract_combat_draw_order(void)
+{
+    const int32_t shooter[3] = {0, 0, 0};
+    const int32_t near_pos[3] = {16000, 0, 0};
+    const int32_t far_pos[3] = {16000, 0, 1};
+    size_t count = 0;
+    int32_t damage = -1, hits = -1, cooldown = -1;
+    int pass;
+
+    OW_ASSERT_EQ_INT(ow_units_core_abstract_combat(3, shooter, far_pos,
+                     abstract_combat_rand15, &count, &damage, &hits, &cooldown), 0);
+    OW_ASSERT_EQ_SIZE(count, 0);
+    OW_ASSERT_EQ_INT(damage, 0);
+    OW_ASSERT_EQ_INT(hits, 0);
+    OW_ASSERT_EQ_INT(cooldown, 0);
+
+    for (pass = 0; pass < 2; pass++) {
+        count = 0;
+        OW_ASSERT_EQ_INT(ow_units_core_abstract_combat(3, shooter, near_pos,
+                         abstract_combat_rand15, &count, &damage, &hits,
+                         pass == 0 ? &cooldown : NULL), 1);
+        OW_ASSERT_EQ_INT(hits, 2);
+        OW_ASSERT_EQ_INT(damage, 6);
+        if (pass == 0) OW_ASSERT_EQ_INT(cooldown, 355);
+        OW_ASSERT_EQ_SIZE(count, 8);
+        OW_ASSERT_EQ_INT(abstract_combat_rand15(&count), 0x1234);
+    }
+}
+
 static void test_lod9_target_scoring_and_13_orders(void)
 {
     ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
@@ -605,10 +650,8 @@ static void test_lod9_target_scoring_and_13_orders(void)
         {
             int32_t hp_enemy_before  = sim->units[14].hp;
             int32_t hp_friend_before = sim->units[f_uid].hp;
-            /* Each roll lands a hit with 1/8 per member and the next roll waits
-             * 180..435 ticks, so the first damage depends on the seed; with
-             * the game's generator and seed 77 it comes at frame 463. Step
-             * until it lands, within 1200 frames (about six rolls a side). */
+            /* Each member has a 1/8 chance to hit per burst. The cooldown
+             * lasts 180..435 ticks, so allow several bursts on each side. */
             for (f = 0; f < 1200; f++) {
                 ow_sim_step(sim, 33u);
                 if (sim->units[14].hp < hp_enemy_before ||
@@ -1293,6 +1336,49 @@ static void test_atan2_fixed_matches_exe_table(void)
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(-1, -2), 301 - 0x800);
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(1, 1), 0x400 - 511);
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(2, 1), 0x400 - 301);
+}
+
+static void test_hierarchy_probe_margin(void)
+{
+    const int32_t above[3] = {-32, 15, 5}, across[3] = {32, 15, 5};
+    const int32_t left[3] = {-4, 5, 5}, right[3] = {32, 5, 5};
+    uint8_t raw[0x20 + 0x70] = {0};
+    ow_dpc_scene scene = {0};
+    ow_col_ray_result ray;
+
+    /* A type-1 sphere around the six-plane box from test_heightfield.c.
+     * The root starts at offset zero and its only child starts at 0x20. */
+    scene.raw_data = raw;
+    scene.raw_size = sizeof(raw);
+    raw[0] = 1u;
+    wr_le32s(raw + 0x04u, 5);
+    wr_le32s(raw + 0x08u, 5);
+    wr_le32s(raw + 0x0Cu, 5);
+    wr_le32s(raw + 0x10u, 9);
+    raw[0x14u] = 1u;
+    wr_le32(raw + 0x18u, 0x20u);
+    write_op8_aabb(raw, 0x20u, -1, 0, 10, 0, 10, 0, 10);
+
+    /* The segment clears the sphere by 1 and the box by 5. At margin 4
+     * it passes the sphere test but still misses the box. */
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 0, &ray), 0);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 4, &ray), 0);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 5, &ray), 1);
+    OW_ASSERT_EQ_INT(ray.hit, 1);
+    OW_ASSERT_EQ_INT(ray.hit_dist, 27);
+    OW_ASSERT_EQ_INT(ray.hit_pos[0], -5);
+    OW_ASSERT_EQ_INT(ray.hit_pos[1], 15);
+    OW_ASSERT_EQ_INT(ray.hit_pos[2], 5);
+    OW_ASSERT_EQ_INT(ray.normal[0], 4096);
+    OW_ASSERT_EQ_INT(ray.normal[1], 0);
+    OW_ASSERT_EQ_INT(ray.normal[2], 0);
+
+    /* Starting inside the expanded box leaves no entry face. */
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, left, right, 1, 0, &ray), 1);
+    OW_ASSERT_EQ_INT(ray.hit_pos[0], 0);
+    OW_ASSERT_EQ_INT(ray.hit_dist, 4);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, left, right, 1, 5, &ray), 0);
+    OW_ASSERT_EQ_INT(ray.hit, 0);
 }
 
 static void test_hierarchy_collide_unit(void)
@@ -2129,10 +2215,12 @@ int main(void)
     OW_RUN_TEST(test_raycast_world_and_sim);
     OW_RUN_TEST(test_unit_stats_36_classes);
     OW_RUN_TEST(test_formations_all_8);
+    OW_RUN_TEST(test_abstract_combat_draw_order);
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
     OW_RUN_TEST(test_atan2_fixed_matches_exe_table);
+    OW_RUN_TEST(test_hierarchy_probe_margin);
     OW_RUN_TEST(test_hierarchy_collide_unit);
     OW_RUN_TEST(test_real_gog_campaign_and_all_40_missions);
     OW_TEST_FINISH("phase4_ai_campaign");

@@ -269,9 +269,8 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
     /* The berzerkers use the laborer's runs that turn off their own rules. */
     if (type == 1150 || type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;
-    /* the walking assassin's: Hold at the current location (holding at a
-     * point still lacks pursuit) and the laborer's runs that leave its own
-     * +0x184 rule off (work in progress) */
+    /* Walking assassins can enter their own hunt from Search & Destroy.
+     * Point Hold and the full Attack sequence still need pursuit/contact. */
     if (type == 1070)
         return cmd <= 2u || (cmd == 5u && target == 5u) || cmd == 10u || cmd == 12u;
     return 0;

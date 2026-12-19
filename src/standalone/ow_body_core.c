@@ -1395,6 +1395,17 @@ void ow_body_control_tick(ow_body_state *b,
         }
     }
 
+    /* 0x42B7AF rolls before checking the low bit of the water flag.
+     * Even on dry ground this advances the stream shared with squad AI. */
+    if ((b_rand15(rng_fn, rng_user) & 7) == 0 && (b->in_water & 1u) != 0u) {
+        int k;
+        ev->bubble = 1;
+        for (k = 0; k < 3; ++k) {
+            int32_t offset = (b_rand15(rng_fn, rng_user) & 0x1F) - 0x10;
+            ev->bubble_pos[k] = b_wadd(pos[k], offset);
+        }
+    }
+
     /* player_sim_tick (0x47117C) copies the body matrix to the visual object
      * after the body tick (mission.c:26336); the next tick's probes use it. */
     memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));

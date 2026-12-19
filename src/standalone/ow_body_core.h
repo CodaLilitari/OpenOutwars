@@ -142,6 +142,8 @@ typedef struct ow_body_tick_events {
     int     stall_warn_sfx;    /* 1 if glider speed <= 0x170 && glider_anim_cnt == 8 */
     int     jet_thrust_sfx;    /* 1 if jetpack/glider thruster burned this tick */
     int     in_water;
+    int     bubble;           /* underwater particle emitted this tick */
+    int32_t bubble_pos[3];
     int     in_acid;
     int     acid_dmg;          /* 1 if acid 0x1648 rolled damage */
     int     in_lava;

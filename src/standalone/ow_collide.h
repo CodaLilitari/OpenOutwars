@@ -163,6 +163,14 @@ int     ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                                  int stop_on_first,
                                  ow_col_ray_result *out);
 
+/* 0x4C8F64. Expand bounding spheres and box planes by the probe's margin.
+ * Heightfield cells use the same segment as an ordinary ray. */
+int     ow_col_hierarchy_probe(const ow_dpc_scene *scene,
+                               const int32_t start[3],
+                               const int32_t end[3],
+                               int stop_on_first, int32_t margin,
+                               ow_col_ray_result *out);
+
 /* World point query (0x4E32A0) over opcode 13 hazard/trigger volumes */
 void    ow_col_world_point_query(const ow_dpc_scene *scene,
                                  const int32_t pos[3],

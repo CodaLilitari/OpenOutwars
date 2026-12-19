@@ -1237,6 +1237,160 @@ static void test_assassin_route(void)
     }
 }
 
+/* tools/emulate_laborer_rules.py EXE --assassin-hunt. The condition
+ * chooses a flank. Test both turns and the last two timeout checks. */
+static void test_assassin_hunt(void)
+{
+    static const uint32_t expected[] = {
+        0x0E9CCF09u, 0x19F5CC31u, 0x3E8F8321u, 0x14E9E715u,
+        0xFEE5C985u, 0x64C3877Au, 0xA12CB870u
+    };
+    ow_unit_setup_vals vals;
+    ow_hy_laborer l;
+    ow_hy_actor a;
+    ow_hy_world w;
+    ow_hy_rule_ctx c;
+    uint32_t seed = 1576125677u;
+    uint8_t kind_da = 2;
+    int32_t target[3] = {-15360, 3072, -10937}, rec[LR_RECORD];
+    int registered, i;
+
+    memset(&vals, 0, sizeof vals);
+    vals.f1bc = 78;
+    vals.f1c0 = 23;
+    vals.f1c8 = 26;
+    vals.f1cc = 568;
+    ow_hy_assassin_init(&l, &vals, 1, 70);
+    registered = l.o184.count == 1 && l.o184.cond[0] != NULL &&
+                 l.o184.run[0] != NULL && l.o184.end[0] != NULL;
+    CHECK(registered, "walking assassin registers all three hunt callbacks");
+    if (!registered)
+        return;
+    l.target = 1;
+    l.sight = 1;
+    l.threatened = 1;
+    l.steer.state = 0;
+    l.steer.heading[2] = -838;
+    memset(&a, 0, sizeof a);
+    ow_hy_brain_reset(&a.brain);
+    a.pos[0] = -20790;
+    a.pos[1] = 16592;
+    a.pos[2] = -10713;
+    a.ang[2] = -1902;
+    a.mode = 7;
+    memset(&w, 0, sizeof w);
+    w.player_pos = target;
+    w.target_kind = &kind_da;
+    w.dt_ticks = 2;
+    c.l = &l;
+    c.a = &a;
+    c.w = &w;
+    c.seed = &seed;
+    for (i = 0; i < (int)(sizeof expected / sizeof expected[0]); i++) {
+        int32_t ret, before = l.draws;
+        uint32_t hash;
+        if (i == 3) {
+            ow_hy_brain_reset(&a.brain);
+            l.steer.heading[2] = -2021;
+        } else if (i == 5 || i == 6) {
+            l.hunt_frames = (i == 5) ? 77 : 78;
+        }
+        if (i == 0)
+            ret = l.o184.cond[0](&c);
+        else if (i == 1 || i == 3)
+            ret = l.o184.run[0](&c);
+        else
+            ret = l.o184.end[0](&c);
+        lr_record(&l, &a, ret, l.draws - before, rec);
+        hash = lr_fnv(rec, LR_RECORD);
+        if (hash != expected[i])
+            fprintf(stderr, "assassin hunt step %d: got 0x%08X expected 0x%08X\n",
+                    i, (unsigned)hash, (unsigned)expected[i]);
+        CHECK(hash == expected[i], "assassin hunt matches the original");
+    }
+}
+
+/* The remaining --assassin-hunt records isolate each hunt kind, including
+ * the two sides of the 0xAA turn threshold and arrival at a flank point. */
+static void test_assassin_hunt_cases(void)
+{
+    static const struct {
+        int32_t dy;
+        uint8_t target_kind;
+        int hp, sight;
+        uint32_t seed;
+        int16_t yaw, heading;
+        int arrived;
+        uint32_t hash[3];
+    } cases[] = {
+        {36000, 2, 70, 1, 1, 0, 0, 0, {0xBE712C22u, 0xC5A387DCu, 0x9D07B5CDu}},
+        {25000, 2, 70, 1, 1, 0, 0, 0, {0x66A22F24u, 0xD0483BA5u, 0xC377BE15u}},
+        {12000, 2, 70, 0, 1, 0, 171, 0, {0xB7CDCBDFu, 0x50131E7Au, 0x803D70CAu}},
+        {12000, 2, 70, 1, 0, 0, -170, 0, {0x54F21EF4u, 0x70B6920Au, 0xE0111D3Au}},
+        {12000, 2, 70, 1, 1576125677u, 0, 170, 0, {0x66E1F7C9u, 0x057014C0u, 0xECC4C450u}},
+        {12000, 2, 70, 1, 1576125677u, 0, 200, 1, {0x059E1F0Bu, 0x93B78F0Cu, 0x1BF6476Bu}},
+        {12000, 2, 70, 1, 1576125677u, 500, 0, 1, {0x6052C7C3u, 0x7904DEE7u, 0x27B68C77u}},
+        {12000, 2, 23, 1, 1, 0, 0, 0, {0x76280D31u, 0xEDDB0AF7u, 0xB5379967u}},
+        {12000, 1, 70, 1, 1, 0, -171, 0, {0x175CC576u, 0x172DCEC7u, 0x4D24AC97u}},
+        {1000, 1, 70, 1, 1, 0, 0, 0, {0x5AEF4750u, 0xA382C7F7u, 0xF69280B9u}},
+        {1000, 1, 70, 1, 1, 260, 0, 0, {0x5AEF4750u, 0x63FCE317u, 0x79086ED8u}}
+    };
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        ow_unit_setup_vals vals;
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        ow_hy_rule_ctx c;
+        uint32_t seed = cases[i].seed;
+        uint8_t kind = cases[i].target_kind;
+        int32_t target[3] = {5000, 5000 + cases[i].dy, 0}, rec[LR_RECORD];
+        int k;
+        memset(&vals, 0, sizeof vals);
+        vals.f1bc = 78;
+        vals.f1c8 = 26;
+        vals.f1cc = 568;
+        ow_hy_assassin_init(&l, &vals, 1, 70);
+        l.hp = cases[i].hp;
+        l.target = 1;
+        l.sight = cases[i].sight;
+        l.threatened = 1;
+        l.steer.state = 0;
+        l.steer.heading[2] = cases[i].heading;
+        memset(&a, 0, sizeof a);
+        ow_hy_brain_reset(&a.brain);
+        a.pos[0] = a.pos[1] = 5000;
+        a.ang[2] = cases[i].yaw;
+        a.mode = 7;
+        memset(&w, 0, sizeof w);
+        w.player_pos = target;
+        w.target_kind = &kind;
+        w.dt_ticks = 2;
+        c.l = &l;
+        c.a = &a;
+        c.w = &w;
+        c.seed = &seed;
+        for (k = 0; k < 3; k++) {
+            int32_t ret, before = l.draws;
+            uint32_t hash;
+            if (k == 0)
+                ret = l.o184.cond[0](&c);
+            else if (k == 1) {
+                if (cases[i].arrived)
+                    memcpy(l.hunt_point, a.pos, sizeof l.hunt_point);
+                ret = l.o184.run[0](&c);
+            } else
+                ret = l.o184.end[0](&c);
+            lr_record(&l, &a, ret, l.draws - before, rec);
+            hash = lr_fnv(rec, LR_RECORD);
+            if (hash != cases[i].hash[k])
+                fprintf(stderr, "hunt case %u step %d: got 0x%08X expected 0x%08X\n",
+                        (unsigned)i, k, (unsigned)hash, (unsigned)cases[i].hash[k]);
+            CHECK(hash == cases[i].hash[k], "assassin hunt branch matches the original");
+        }
+    }
+}
+
 int main(void)
 {
     test_vectors();
@@ -1248,6 +1402,8 @@ int main(void)
     test_patrol_defend();
     test_rules_vs_original();
     test_assassin_route();
+    test_assassin_hunt();
+    test_assassin_hunt_cases();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

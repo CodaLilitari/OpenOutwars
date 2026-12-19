@@ -1476,11 +1476,12 @@ static double ray_dot_f(const float a[3], const float b[3])
 }
 
 /* 0x4C85DC: squared distance from sphere center to closed segment */
-static int col_segment_sphere_test(const int32_t center[3], int32_t radius,
+static int col_segment_sphere_test(const int32_t center[3], int32_t radius, int32_t margin,
                                    const int32_t start[3], const int32_t end[3])
 {
     float dir[3], from_start[3], from_end[3];
-    double proj, dist2, r2;
+    float proj, dist2;
+    uint32_t padded;
     int i;
     if (radius > 0xB504) return 1;
     if (radius < 0) return 0;
@@ -1488,24 +1489,22 @@ static int col_segment_sphere_test(const int32_t center[3], int32_t radius,
         dir[i] = (float)wsub(end[i], start[i]);
         from_start[i] = (float)wsub(center[i], start[i]);
     }
-    proj = ray_dot_f(dir, from_start);
+    proj = (float)ray_dot_f(dir, from_start);
     if (proj <= 0.0) {
-        dist2 = ray_dot_f(from_start, from_start);
+        dist2 = (float)ray_dot_f(from_start, from_start);
     } else {
         for (i = 0; i < 3; i++) {
             from_end[i] = (float)wsub(center[i], end[i]);
         }
         if (ray_dot_f(dir, from_end) >= 0.0) {
-            dist2 = ray_dot_f(from_end, from_end);
+            dist2 = (float)ray_dot_f(from_end, from_end);
         } else {
-            double dd = ray_dot_f(dir, dir);
-            dist2 = (dd > 1e-12)
-                ? (ray_dot_f(from_start, from_start) - (proj * proj) / dd)
-                : ray_dot_f(from_start, from_start);
+            dist2 = (float)(ray_dot_f(from_start, from_start)
+                          - (double)proj * proj / ray_dot_f(dir, dir));
         }
     }
-    r2 = (double)radius * (double)radius;
-    return r2 > dist2;
+    padded = (uint32_t)radius + (uint32_t)margin;
+    return (double)(int32_t)(padded * padded) > dist2;
 }
 
 /* 0x4CBAFC: clip 3D segment to [xmin, xmax] x [ymin, ymax] */
@@ -1755,7 +1754,7 @@ static int col_ray_box(const ow_dpc_scene *scene,
                        const col_ray_frame *qe,
                        const col_mat3 mat_stack[OW_COL_MAT_CAP],
                        int32_t base_shift,
-                       int32_t *best_len,
+                       int32_t *best_len, int32_t margin,
                        ow_col_ray_result *out)
 {
     const uint8_t *rec;
@@ -1796,7 +1795,7 @@ static int col_ray_box(const ow_dpc_scene *scene,
             ow_col_mat3_mul_vec(m, qe->pos, a);
             ow_col_mat3_mul_vec(m, end, b);
         }
-        offset[i] = rd32_s(rec + ((i < 3) ? 0x34u : 0x64u) + (size_t)j * 4u);
+        offset[i] = wadd(margin, rd32_s(rec + ((i < 3) ? 0x34u : 0x64u) + (size_t)j * 4u));
         from = wadd(offset[i], a[j]);
         to   = wadd(offset[i], b[j]);
         if (from < 0 && to < 0) return 0;
@@ -1891,6 +1890,15 @@ int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                              int stop_on_first,
                              ow_col_ray_result *out)
 {
+    return ow_col_hierarchy_probe(scene, start, end, stop_on_first, 0, out);
+}
+
+int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
+                           const int32_t start[3],
+                           const int32_t end[3],
+                           int stop_on_first, int32_t margin,
+                           ow_col_ray_result *out)
+{
     col_ray_frame stack[OW_COL_STACK_CAP];
     col_mat3 mat_stack[OW_COL_MAT_CAP];
     uint32_t sp = 0u;
@@ -1949,7 +1957,7 @@ int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
         rec = scene->raw_data + qe.node_off;
 
         if (rec[0] == 8u) {
-            hit = col_ray_box(scene, &qe, mat_stack, base_shift, &best_len, out);
+            hit = col_ray_box(scene, &qe, mat_stack, base_shift, &best_len, margin, out);
         } else if (rec[0] == 15u) {
             size_t grid_off = 0u;
             uint16_t id, sub;
@@ -2034,7 +2042,7 @@ int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                     int32_t center[3] = {
                         rd32_s(rec + 4u), rd32_s(rec + 8u), rd32_s(rec + 0xCu)
                     };
-                    if (!col_segment_sphere_test(center, rd32_s(rec + 0x10u), qe.pos, tmp)) {
+                    if (!col_segment_sphere_test(center, rd32_s(rec + 0x10u), margin, qe.pos, tmp)) {
                         break;
                     }
                 }

@@ -6,8 +6,9 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-The walking assassins start on tick 24 in both runs of `Jug01_idle`. The
-first difference is one world unit on tick 28. Laborer Attack and Flee
+`Jug01_idle` now matches the original on all 900 ticks, including 12,600
+squad observations. Replays synchronize the random state each tick.
+Continuous random state still differs. Laborer Attack and Flee
 now run on the supported orders. The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
@@ -102,8 +103,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 - **The standalone engine still differs from the original**
   ([traces.md](traces.md), `python3 tools/replay_traces.py`):
-  - In all eight traces the other units' positions differ from the first tick:
-    materialized squads move by their members' class ticks (26 vtables, 21
+  - In seven recordings some squads already differ at tick 0.
+    Materialized squads move by their members' class ticks (26 vtables, 21
     tick functions; 394 functions, about 107 KB, not reimplemented;
     [Unit actors](reverse-engineering.md#unit-actors)). The standalone now
     builds the members and materializes them as the original does. The
@@ -111,7 +112,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     laborers and berzerkers run their own rules on the orders ported so far;
     42 of 44 standing squads match on every tick while both games
     materialize them alike ([Materializing the members](reverse-engineering.md#materializing-the-members)).
-    The other classes are not ported. The "unit is threatened" and "unit
+    The walking assassin can also hunt after a threat. The "unit is threatened" and "unit
     receives damage" trigger events come from the class code too.
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
@@ -220,8 +221,7 @@ The steering matches the original on a scripted run under emulation
 (`tools/emulate_steering.py`), and the laborer's rules on 221 steps
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
-`Jug01`'s squads match through tick 27 and its triggers match on every
-tick. The [19 December review](review-2026-12-19.md) lists the next checks.
+`Jug01`'s player, squads, triggers and result agree on all 900 ticks. The [19 December review](review-2026-12-19.md) lists the next checks.
 More traces (item 4) follow once the units match these eight.
 
 ## Latest handoff, 15 December 2026 (evening)

@@ -153,13 +153,15 @@ typedef struct ow_hy_laborer {
     int32_t  close_range;         /* +0x1A8: 0x1900 */
     int32_t  drive_speed;         /* +0x1C8 (drawn): the speed toward the steering's point */
     uint8_t  hunt_kind;           /* +0x1E8: 0 out of range, 1 the player far or unseen,
-                                     2 the player close and seen, 3 a unit */
+                                     2 the player close and seen, 3 a unit for the laborer.
+                                     Assassin: 2 chase, 3 flank, 4 retreat, 5 a unit */
     int32_t  hunt_point[3];       /* +0x1AC */
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
     /* the walking assassin's (type 1070) */
     uint8_t  assassin;
+    int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
     int32_t  cue_target;          /* +0x214: -1 */
     int32_t  growl_timer;         /* +0x1F4 (drawn at load) */
@@ -193,7 +195,7 @@ void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
 /* walking_assassin_setup's (0x419A70, type 1070): range 0x7D00, close
  * range 0x5780, turn rate 0x238, the steering 0xA0 wide with a probe 0x780
  * long; its own targeting rule (0x41C86C) before the laborer's, the cliff
- * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C; not ported),
+ * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C; movement only),
  * and the orders patrol and evade, patrol and defend, search and destroy,
  * hold (0x41A680), flee, attack, hunt and fire, which but for hold are the
  * laborer's runs. Its tick adds the growl's timer (0x41A2A4). */

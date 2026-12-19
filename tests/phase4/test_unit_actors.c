@@ -630,8 +630,10 @@ static void test_traces_standing(void)
             }
         }
         if (strcmp(k_traces[n], "Jug01_idle") == 0) {
-            CHECK(rep.first_unit_flags_tick == -1 && (rep.first_unit_tick == -1 || rep.first_unit_tick >= 28),
-                  "Jug01 covers the order switch and first four moving ticks");
+            CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
+                  "Jug01 matches player, triggers and squads on all 900 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 267u,
+                  "Jug01 reproduces the recorded load sequence");
         }
         if (lod_differ == 0u)
             exact_lod_traces++;
@@ -758,8 +760,8 @@ static void test_traces_standing(void)
     printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
     CHECK(patrols >= 10, "the recordings have ten squads from tick 0 that walk on ported orders");
-    CHECK(patrols_whole >= 5, "five of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 5900u, "they match the original for at least 5,900 ticks");
+    CHECK(patrols_whole >= 7, "seven of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 7400u, "they match the original for at least 7,400 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,

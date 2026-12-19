@@ -1349,22 +1349,18 @@ static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3])
     return ray.hit != 0;
 }
 
-/* The steering's probe (0x4C8F64): the world's ray, stopping at the first
- * hit as the original asks (its two flags are 0 and 1). The probe's width
- * only widens which nodes the original visits, so a thin ray answers the
- * same. */
+/* 0x4C8F64 stops at the first hit of a widened probe. */
 static void ai_probe(void *user, const int32_t a[3], const int32_t b[3], int32_t margin,
                      ow_hy_ray *out)
 {
     const ow_sim *sim = (const ow_sim *)user;
     ow_col_ray_result ray;
     int k;
-    (void)margin;
     memset(out, 0, sizeof *out);
     if (sim == NULL || !sim->has_dpc)
         return;
     memset(&ray, 0, sizeof ray);
-    (void)ow_col_hierarchy_raycast(&sim->dpc, a, b, 1, &ray);
+    (void)ow_col_hierarchy_probe(&sim->dpc, a, b, 1, margin, &ray);
     out->flags = (uint8_t)ray.hit;
     for (k = 0; k < 3; k++) {
         out->normal[k] = ray.normal[k];

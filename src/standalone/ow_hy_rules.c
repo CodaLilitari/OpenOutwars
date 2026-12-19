@@ -746,9 +746,8 @@ static int r_wander_run(ow_hy_rule_ctx *c, int32_t speed)
 static int r_hunt_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->turn_speed); }
 static int r_attack_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->speed); }
 
-/* 0x445CBC: the hunt rule's condition. Sorts the case into hunt_kind; for
- * the player close and in sight it draws a point around the target and
- * how long to wait there. */
+/* 0x445CBC and 0x41B2A4: choose a hunt by target, range and sight.
+ * The classes share the range checks and the point and duration math. */
 static int r_hunt184_cond(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
@@ -771,17 +770,32 @@ static int r_hunt184_cond(ow_hy_rule_ctx *c)
     l->en180 = 1;
     l->f168 = 1;
     if (w->target_kind == NULL || *w->target_kind != 2u) {
-        l->hunt_kind = 3;
+        l->hunt_kind = l->assassin ? 5 : 3;
+        return 1;
+    }
+    if (l->assassin && l->hp <= l->max_hp / 3) {
+        l->hunt_kind = 4;
         return 1;
     }
     if (d > r_wadd(l->close_range, 0x640) || l->sight == 0) {
         l->hunt_kind = 1;
         return 1;
     }
-    /* a point within (rand() % 20 * 32 + 100) * 4 of the target on each
-     * axis, a cosine apart (the original takes the cosine twice) */
-    radius = ((int32_t)(r_rand(c) % 0x14u) << 5) + 0x64;
-    l->hunt_kind = 2;
+    /* 0x41B40A: the assassin can chase directly. Only a flank rolls a
+     * radius and two angles. Both decisions roll a duration. */
+    if (l->assassin) {
+        if (r_rand(c) % 0x400u <= 0x100u) {
+            l->hunt_kind = 2;
+            l->hunt_frames = 0;
+            l->hunt_wait = ((int32_t)(r_rand(c) % 100u) + 100) / r_dt(w);
+            return 1;
+        }
+        radius = ((int32_t)(r_rand(c) % 100u) << 5) + 300;
+        l->hunt_kind = 3;
+    } else {
+        radius = ((int32_t)(r_rand(c) % 0x14u) << 5) + 0x64;
+        l->hunt_kind = 2;
+    }
     for (k = 0; k < 3; k++)
         l->hunt_seen_at[k] = t[k];
     ang = (int32_t)(r_rand(c) % 0x1000u);
@@ -799,6 +813,175 @@ static void r_steer_at_hunt_point(ow_hy_rule_ctx *c)
 {
     c->l->steer_target = 1;
     ow_hy_steer_set_mode(&c->l->steer, 0);
+}
+
+/* 0x41C32D: use the previous probe's heading. A blocked probe keeps
+ * the old turn on the stack. A clear one allows a new turn each tick. */
+static void r_assassin_hunt_drive(ow_hy_rule_ctx *c, int32_t speed)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const int16_t *h = ow_hy_steer_heading(&l->steer, a->pos);
+    ow_hy_entry e;
+    int32_t diff, top, forward;
+
+    ow_hy_entry_clear(&e);
+    if (h[0] == -1 && h[2] == -1) {
+        e.rate = 0x3C;
+        ow_hy_behavior_push(&a->brain, 1, 0x78, 0x14, &e);
+        return;
+    }
+    forward = r_drive(c->w, l->steer.state ? l->turn_speed : speed);
+    e.ang[0] = h[0];
+    e.ang[2] = h[2];
+    e.turn_rate = l->turn_rate;
+    e.vel[1] = forward;
+    e.rate = 0xA;
+    diff = ow_hy_angle_wrap((int32_t)h[2] - (int32_t)a->ang[2]);
+    top = r_top(a);
+    if (l->steer.state != 2 && top != 11 && top != 10 && top != 1)
+        ow_hy_behavior_clear_below_120(&a->brain);
+    top = r_top(a);
+    if (top != 7 && top != 8 && top != 11 && top != 10) {
+        if (diff < -0xAA || diff > 0xAA)
+            ow_hy_behavior_push(&a->brain, 7, 0x69, 0x32, &e);
+        else if (diff != 0)
+            ow_hy_behavior_push(&a->brain, 8, 0x69, 0x32, &e);
+    }
+    ow_hy_entry_clear(&e);
+    e.vel[1] = forward;
+    e.rate = 0xA;
+    ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
+}
+
+/* 0x41C0F3 and 0x41BDF8: at the flank point or near another unit. */
+static void r_assassin_face(ow_hy_rule_ctx *c, const int32_t t[3], int flank)
+{
+    ow_hy_entry e;
+    int16_t yaw;
+    int32_t diff = r_yaw_to(c->a, t, &yaw);
+    if (diff < -0xE3 || diff > 0xE3) {
+        r_turn_entry(c, yaw, &e);
+        if (!flank)
+            e.turn_rate = ((15 + (int32_t)(r_rand(c) % 5u)) << 12) / 360;
+        ow_hy_behavior_push(&c->a->brain, 7, 0x69, 0xA, &e);
+    } else {
+        int idle = r_rand(c) % 0x400u < (flank ? 0x40u : 0x20u);
+        ow_hy_entry_clear(&e);
+        e.rate = !flank && idle ? 0xA : 0x12;
+        e.duration = flank ? (idle ? 23 : 24) : 28 + 28 * (int32_t)(r_rand(c) & 1u);
+        ow_hy_behavior_push(&c->a->brain, idle ? 9 : 1, 0x69,
+                            flank ? 0x14 : (idle ? 0xA : 0x1E), &e);
+    }
+}
+
+/* 0x41B59C: locomotion and aim. The contact attack's player attachment
+ * and sound sequence are outside the walking rules. */
+static int r_assassin_hunt_run(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    int32_t t[3], d, speed = l->turn_speed;
+    uint32_t mask = 3u;
+    ow_hy_entry e;
+    int drive = 1;
+    if (!r_target_pos(c, t))
+        return 0;
+    l->facing_target = 0;
+    d = ow_proj_dist_approx(a->pos, t);
+    switch (l->hunt_kind) {
+    case 0:
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
+        return 1;
+    case 1:
+    case 2:
+        memcpy(l->hunt_point, t, sizeof t);
+        r_steer_at_hunt_point(c);
+        if (l->hunt_kind == 2) {
+            speed = l->drive_speed;
+            l->hunt_frames++;
+        }
+        break;
+    case 3:
+        mask = 1u;
+        if (ow_proj_dist_approx(a->pos, l->hunt_point) > 0x3C0)
+            r_steer_at_hunt_point(c);
+        else {
+            r_assassin_face(c, t, 1);
+            drive = 0;
+        }
+        l->hunt_frames++;
+        break;
+    case 4:
+        if (!l->sight && d > l->range / 2) {
+            ow_hy_entry_clear(&e);
+            e.rate = 0xA;
+            ow_hy_behavior_push(&a->brain, 1, 0x64, 0x14, &e);
+            drive = 0;
+        } else {
+            l->steer_target = 3;
+            l->steer_tkind = l->target;
+            l->steer_tidx = l->target_actor;
+            ow_hy_steer_set_mode(&l->steer, 3);
+            speed = l->drive_speed;
+        }
+        if ((!l->sight || d >= l->range / 2) && l->hp < l->max_hp) {
+            int32_t dt = r_dt(c->w);
+            if (dt > 0 && c->w->frame_count % (uint32_t)(200 / dt + 1) == 0u)
+                l->hp++;
+        }
+        break;
+    case 5:
+        mask = 1u;
+        if (d < 0x640 && l->sight) {
+            r_assassin_face(c, t, 0);
+            drive = 0;
+        } else {
+            memcpy(l->hunt_point, t, sizeof t);
+            r_steer_at_hunt_point(c);
+        }
+        break;
+    default:
+        return 0;
+    }
+    if ((r_rand(c) & mask) != 0u)
+        (void)r_aim_check(c);
+    if (drive)
+        r_assassin_hunt_drive(c, speed);
+    return 1;
+}
+
+/* 0x41C58C. The timeout is strict: the last frame still runs. */
+static int r_assassin_hunt_end(ow_hy_rule_ctx *c)
+{
+    const ow_hy_laborer *l = c->l;
+    const ow_hy_actor *a = c->a;
+    int32_t t[3];
+    int player = c->w->target_kind != NULL && *c->w->target_kind == 2u;
+    if (!r_target_pos(c, t) || a->falling)
+        return 1;
+    if (l->hunt_kind >= 1 && l->hunt_kind <= 3 && l->hp <= l->max_hp / 3)
+        return 1;
+    switch (l->hunt_kind) {
+    case 0:
+        return ow_proj_dist_approx(a->pos, t) <= r_wsub(l->range, 0xC80);
+    case 1:
+        return !player || (ow_proj_dist_approx(a->pos, t) <= r_wsub(l->close_range, 0x640) && l->sight);
+    case 2:
+        return !l->cue_armed && (!player || l->hunt_wait < l->hunt_frames);
+    case 3:
+        return !player || l->hunt_wait < l->hunt_frames || l->damaged ||
+               ow_proj_dist_approx(t, l->hunt_seen_at) >= 0x672 ||
+               (!l->sight && ow_proj_dist_approx(a->pos, l->hunt_point) <= 0x280);
+    case 4:
+        return l->hp >= 3 * (int64_t)l->max_hp / 4;
+    case 5:
+        return player;
+    default:
+        return 1;
+    }
 }
 
 /* 0x445EE8: the hunt rule's run */
@@ -1219,6 +1402,7 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->close_range = 0x5780;
     l->hunt_kind = 1;
     l->assassin = 1;
+    l->max_hp = hp;
     l->cue_target = -1;
     l->clip = -1;
     ow_hy_steer_init(&l->steer, 0xA0);
@@ -1228,8 +1412,8 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 0x64);
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
     (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 0x64);
-    /* its own +0x184, not ported: 0x41B2A4, 0x41B59C, 0x41C58C */
-    (void)ow_hy_order_add(&l->o184, "the assassin's hunt", NULL, NULL, NULL);
+    (void)ow_hy_order_add(&l->o184, "the assassin's hunt", r_hunt184_cond,
+                          r_assassin_hunt_run, r_assassin_hunt_end);
     l->en178 = 1;
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);

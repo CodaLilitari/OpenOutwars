@@ -453,7 +453,7 @@ int ow_units_core_abstract_combat(int32_t alive_members,
                                   int32_t *out_hits,
                                   int32_t *out_next_cd)
 {
-    int32_t mdist, m, total = 0, hits = 0;
+    int32_t mdist, m, next_cd, total = 0, hits = 0;
 
     if (out_total_dmg != NULL) *out_total_dmg = 0;
     if (out_hits != NULL)      *out_hits      = 0;
@@ -470,17 +470,18 @@ int ow_units_core_abstract_combat(int32_t alive_members,
 
     for (m = 0; m < alive_members; m++) {
         if ((u_rand15(rand15_fn, ud) & 7) == 0) {
-            int32_t dmg = (u_rand15(rand15_fn, ud) % 5) + 1;
-            total += dmg;
+            /* 0x4119C4 rolls hit type before damage, even though this
+             * helper only reports aggregate damage and hit count. */
+            (void)u_rand15(rand15_fn, ud);
+            total += (u_rand15(rand15_fn, ud) % 5) + 1;
             hits++;
         }
     }
 
+    next_cd = (u_rand15(rand15_fn, ud) & 0xFF) + OW_UNITS_CORE_ABSTRACT_CD;
     if (out_total_dmg != NULL) *out_total_dmg = total;
     if (out_hits != NULL)      *out_hits      = hits;
-    if (out_next_cd != NULL) {
-        *out_next_cd = (u_rand15(rand15_fn, ud) & 0xFF) + OW_UNITS_CORE_ABSTRACT_CD;
-    }
+    if (out_next_cd != NULL)   *out_next_cd   = next_cd;
     return 1;
 }
 

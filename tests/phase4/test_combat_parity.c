@@ -14,6 +14,7 @@
  */
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_body_core.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_sim.h"
 
@@ -638,6 +639,66 @@ static void test_jetpack_glider_and_fall_damage(void)
     }
 
     ow_sim_destroy(&sim);
+}
+
+typedef struct bubble_rng {
+    int32_t roll;
+    size_t draws;
+} bubble_rng;
+
+static int32_t bubble_rand15(void *user)
+{
+    bubble_rng *rng = (bubble_rng *)user;
+    /* The high bits must be masked. X and Z exercise both offset limits. */
+    static const int32_t xyz[] = {0x20, 0x32, 0x7FFF};
+    size_t i = rng->draws++;
+    if (i == 0) return rng->roll;
+    return i <= 3 ? xyz[i - 1] : 0;
+}
+
+static void test_body_bubble_draws(void)
+{
+    /* 0x42B7AF always rolls, then tests the low bit of body[7]. */
+    static const struct {
+        uint8_t water;
+        int32_t roll;
+        int bubble;
+    } cases[] = {
+        {0u, 0, 0},  /* dry, even on a successful roll */
+        {2u, 0, 0},  /* nonzero with low bit clear */
+        {1u, 4, 0},  /* wet, missed roll */
+        {1u, 8, 1},  /* only the low three roll bits matter */
+        {3u, 0, 1}   /* low bit set with other flags */
+    };
+    ow_body_clock clk;
+    size_t i;
+
+    ow_body_frame_clock_reset(&clk);
+    ow_body_frame_clock_update(&clk, 2, 33333u);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int discard;
+        for (discard = 0; discard <= 1; ++discard) {
+            int32_t pos[3] = {-200, 300, 400};
+            ow_body_state body;
+            ow_body_tick_events events;
+            bubble_rng rng = {cases[i].roll, 0};
+
+            /* No scene, so collision preserves the supplied water byte. */
+            ow_body_init_for_suit(&body, OW_SUIT_SCOUT, pos, NULL, 0);
+            body.in_water = cases[i].water;
+            ow_body_control_tick(&body, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD,
+                                 0.0f, 0.0f, 1, &clk, NULL, NULL,
+                                 bubble_rand15, &rng, discard ? NULL : &events);
+            OW_ASSERT_EQ_SIZE(rng.draws, cases[i].bubble ? 4 : 1);
+            if (discard) continue;
+            OW_ASSERT_EQ_INT(events.bubble, cases[i].bubble);
+            if (events.bubble) {
+                OW_ASSERT_EQ_INT(events.bubble_pos[0], pos[0] - 16);
+                OW_ASSERT_EQ_INT(events.bubble_pos[1], pos[1] + 2);
+                OW_ASSERT_EQ_INT(events.bubble_pos[2], pos[2] + 15);
+            }
+        }
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1364,6 +1425,7 @@ int main(void)
     OW_RUN_TEST(test_weapons_and_suits_tables);
     OW_RUN_TEST(test_armor_absorption_and_respawns);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
+    OW_RUN_TEST(test_body_bubble_draws);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);
     OW_RUN_TEST(test_pickups);
     OW_RUN_TEST(test_all_6_mp_rulesets);
