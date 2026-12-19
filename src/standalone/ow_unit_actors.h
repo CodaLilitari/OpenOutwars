@@ -122,6 +122,9 @@ typedef struct ow_unit_actors {
  * The damage callback changes the body before the next ground step. */
 int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scene *model,
                         const int32_t start[3], const int32_t end[3]);
+/* 0x454900 on the two flying classes. No ground reaction lift. */
+int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
+                           uint32_t *seed);
 int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
                               int32_t raw, int invulnerable, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);

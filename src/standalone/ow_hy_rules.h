@@ -84,6 +84,7 @@ typedef struct ow_hy_shatter {
     int32_t velocity[8][3], offset[8][3];
 } ow_hy_shatter;
 
+struct ow_hy_laborer;
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
     ow_hy_shatter *shatters;     /* attached model and fragment pool, or NULL */
@@ -127,6 +128,9 @@ struct ow_hy_world {
      * squad's order, and the callback then reads it again into order */
     void    (*post_event)(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
                           int32_t c, int32_t d);
+    /* Return zero if the pool rejected the shot. A NULL sink accepts
+     * the shot for isolated actor updates. */
+    int     (*launch)(const ow_hy_world *w, const struct ow_hy_laborer *l);
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
@@ -197,7 +201,11 @@ typedef struct ow_hy_laborer {
     uint8_t  fire_request;        /* primary weapon request, before cooldown/ammo */
     uint8_t  is_laborer;          /* type 1020 */
     uint8_t  mortar;              /* 1030 and 1090 share 0x423EA8 */
-    int16_t  magazine, capacity;  /* +0x66, +0x64 on the mortar's primary */
+    int32_t  magazine, capacity;  /* +0x66, +0x64 on the primary */
+    int32_t  cooldown, recharge;  /* 0x475808 */
+    uint8_t  primary, shot_signal; /* +300 even when the projectile pool is full */
+    int32_t  muzzle[3], shot_target[3];
+    int16_t  shot_ang[3];         /* 0x4539A0, after spread */
     int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
     int32_t  cue_target;          /* +0x214: -1 */

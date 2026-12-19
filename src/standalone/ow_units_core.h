@@ -63,6 +63,9 @@ typedef struct ow_units_lod_entry {
 /* 0x452244: lookup exact retail stats by .MIS type_id (36 verified classes) */
 ow_units_class_info ow_units_core_stats_get(uint16_t type_id);
 
+/* Mission ammunition selector for the missile-equipped Hydrans. */
+uint8_t ow_units_core_missile_weapon(int32_t ammo);
+
 /* 0x4124DC flyer classification */
 int ow_units_core_is_fast_flyer(uint16_t type_id);
 
@@ -127,7 +130,19 @@ void ow_units_core_abstract_move(int32_t pos[3],
                                  uint16_t type_id,
                                  int32_t dt_ticks);
 
-/* 0x4119C4: exact abstract combat burst roll; returns 1 if combat engaged */
+/* 0x4119C4 calls the target's damage slot between the hit rolls and
+ * the next shot or cooldown. The slot may advance the same generator. */
+typedef int32_t (*ow_units_hit_fn)(void *target, int32_t raw, int32_t minimum);
+int ow_units_core_abstract_exchange(int32_t alive_members,
+                                    const int32_t shooter_pos[3],
+                                    const int32_t target_pos[3],
+                                    ow_units_rand15_fn rand15_fn, void *ud,
+                                    ow_units_hit_fn hit, void *target,
+                                    int32_t *out_total_dmg,
+                                    int32_t *out_hits,
+                                    int32_t *out_next_cd);
+
+/* Roll only, without a target callback. Reports total raw damage. */
 int ow_units_core_abstract_combat(int32_t alive_members,
                                   const int32_t shooter_pos[3],
                                   const int32_t target_pos[3],

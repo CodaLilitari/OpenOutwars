@@ -129,6 +129,84 @@ def ricochets(exe: Path) -> None:
     print("Matched 28 rifle impacts including sound rolls and world ID boundaries")
 
 
+def primary_slots(exe: Path) -> None:
+    """Isolate the +0x24 weapon slot. Intercept the projectile pool insertion."""
+    cases = (
+        ("Mik01.mis", 16, 0, 11200, 12, 15),
+        ("Mik01.mis", 15, 21, 12800, 12, 30),
+        ("Mik01.mis", 7, 27, 32000, 3, 90),
+        ("Mik01.mis", 13, 20, 12800, 12, 90),
+        ("ANUB03.mis", 10, 25, 32000, 1, 224),
+        ("ANUB03.mis", 11, 23, 22400, 2, 240),
+        ("ANUB03.mis", 13, 26, 32000, 4, 180),
+    )
+    for mission, unit, weapon, reach, capacity, cd in cases:
+        em, actor = attached(exe, mission, unit)
+        visual, target = em.r32(actor + 4), em.alloc(12)
+        if (em.r32(actor + 0x58), em.r32(actor + 0x64) & 0xffff) != (weapon, capacity):
+            raise ValueError(f"Unexpected primary slot on {mission} squad {unit}")
+        slot = em.r32(em.r32(actor + 0x3C) + 0x24)
+        em.mu.mem_write(actor + 36, struct.pack("<3i3h", 0, 0, 0, 0, 0, 2048))
+        em.call(0x4C5DB0, actor + 0x30, visual + 0xB4, limit=5000)
+        em.w32(actor + 0x158, target)
+        em.w32(actor + (0x1AC if weapon in (0, 21) else 0x1D4), 1)
+        if weapon:
+            em.w32(actor + (0x198 if weapon == 21 else 0x19C), 1)
+        shots = []
+
+        def record() -> None:
+            p = em.mu.reg_read(UC_X86_REG_EAX)
+            shots.append((em.r32(p + 44) & 0xffff, struct.unpack("<6i", em.mu.mem_read(p + 4, 24))))
+            em._ret(0xffffffff if reject else 0, 0)
+
+        em.stubs[0x4AA084] = record
+        em.mu.hook_add(eul.UC_HOOK_CODE, em._stub, begin=0x4AA084, end=0x4AA084)
+        for distance, reject in ((reach + 1, False), (reach, False),
+                                 (reach - 1, False), (reach - 1, True)):
+            em.mu.mem_write(target, struct.pack("<3i", 0, distance, 0))
+            em.mu.mem_write(actor + 0x66, struct.pack("<hh", capacity, 0))
+            em.w32(actor + 0x160, 0)
+            em.seed = 1
+            em.draws.clear()
+            shots.clear()
+            em.call(slot, actor, 2, limit=10_000)
+            fires = distance < reach or (weapon == 21 and distance == reach)
+            spread = (30, 0, -63) if weapon else (-26, 0, 62)
+            accepted = fires and not reject
+            expected = ([(weapon, (0, 0, 96, *spread))] if fires else [],
+                        (capacity - int(accepted), cd if accepted else 0),
+                        int(bool(weapon)) + 2 * int(fires), 300 if fires else 0)
+            got = (shots, struct.unpack("<hh", em.mu.mem_read(actor + 0x66, 4)),
+                   len(em.draws), em.r32(actor + 0x160) & 0xffff)
+            if got != expected:
+                raise ValueError(f"Primary {weapon=} {distance=} {reject=} produced {got}")
+    print("Matched 21 primary range checks and seven pool rejections including radar and cooldown")
+
+
+def abstract_hit(exe: Path) -> None:
+    """Supply target and RNG at entry to 0x4119C4, leaving damage and particles live."""
+    em, _ = eul.load_mission(exe, exe.parent / "misn" / "Mik01.mis", 0xE8117FF6, limit=3_000_000)
+    squads = {em.r32(p + 32) & 255: p for p in
+              (0x530014 + i * 232 for i in range(em.r32(0x530010) & 255))}
+    shooter, victim = squads[16], squads[15]
+    index = em.r32(victim + 60) & 0xffff
+    actor = em.r32(0x71B878 + 4 * index)
+    em.mu.mem_write(victim + 0x48, struct.pack("<3i", 4288, 30363, 9021))
+    em.mu.mem_write(victim + 0x3F, b"\x01")
+    em.mu.mem_write(shooter + 0x48, struct.pack("<3i", 7768, 36520, 5472))
+    em.mu.mem_write(shooter + 0xDA, struct.pack("<BxH", 1, index))
+    for va in (0x438B00, 0x485E2C, 0x4AE6B4):
+        em.stubs[va] = lambda: em._ret(0, 0)
+        em.mu.hook_add(eul.UC_HOOK_CODE, em._stub, begin=va, end=va)
+    em.seed = 0x4D7A8732
+    em.draws.clear()
+    em.call(0x4119C4, shooter, limit=10_000)
+    got = em.r32(actor + 32) & 0xffff, len(em.draws), em.seed, em.r32(shooter + 0xE4)
+    if got != (20, 10, 0x0C892D18, 317):
+        raise ValueError(f"Abstract hit produced {got}")
+    print("Matched flyer armor, impact draws and post-hit cooldown")
+
+
 def damage(exe: Path) -> None:
     for seed, z, draws, end in ((1, 3040, 2, 0x967EB0E7), (3, 3072, 10, 0xEE2F92F1),
                                  (5, 2976, 7, 0x46B80214)):
@@ -191,6 +269,8 @@ def main() -> None:
     exe = eul.checked_exe(ap.parse_args().game_dir)
     rifles(exe)
     rifles(exe, hold=True)
+    primary_slots(exe)
+    abstract_hit(exe)
     floor_checks(exe)
     ricochets(exe)
     damage(exe)

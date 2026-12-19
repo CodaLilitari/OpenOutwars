@@ -2847,6 +2847,11 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
             if (!hit_something && pr->active) {
                 for (ui = 0u; ui < sim->unit_count; ui++) {
                     const ow_sim_unit *u = &sim->units[ui];
+                    /* 0x477AA0 needs an attached target. A distant squad's
+                     * abstract coordinates are not a projectile collider. */
+                    if (pr->owner_unit >= 0 && sim->has_dpc && !sim->mission.multiplayer &&
+                        !u->lod_materialized)
+                        continue;
                     if (!u->active || !u->alive || (int32_t)ui == pr->owner_unit) {
                         continue;
                     }

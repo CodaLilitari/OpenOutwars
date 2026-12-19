@@ -2,6 +2,7 @@
 #include "ow_hy_rules.h"
 
 #include "ow_body_core.h"
+#include "ow_combat.h"
 #include "ow_collide.h"
 #include "ow_fly_steer.h"
 #include "ow_proj_core.h"
@@ -1429,6 +1430,8 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
         return;
     memset(l, 0, sizeof *l);
     l->is_laborer = 1;
+    l->primary = 20;
+    l->magazine = l->capacity = 12;
     if (vals) {
         l->growl_timer = vals->f1f4;
         l->growl_sound = vals->f1f8;
@@ -1475,9 +1478,11 @@ void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->mortar = mortar != 0;
     l->max_hp = hp;
     if (mortar) {
-        /* Initial primary from the retail actor. Individual weapon fire
-         * and reloads still need to feed the live ammunition count. */
-        l->capacity = l->magazine = 3;
+        /* The 1090 missile slot is selected from the mission at build time. */
+        if (type == 1030) {
+            l->primary = 27;
+            l->capacity = l->magazine = 3;
+        }
         (void)ow_hy_order_add(&l->o184, "mortar hunt", r_hunt184_cond,
                               r_mortar_hunt_run, r_mortar_hunt_end);
     }
@@ -1966,6 +1971,8 @@ void ow_hy_dropship_init(ow_hy_laborer *l, int32_t side, int32_t hp)
 {
     int i;
     r_fly_init(l, side, hp);
+    l->primary = OW_WEAP_PULSE_RIFLE;
+    l->magazine = l->capacity = 12;
     l->steer.margin = 0x1E0;
     for (i = 0; i < 3; i++)
         l->hover[i].fresh = 1;
@@ -1976,6 +1983,8 @@ void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                       int32_t side, int32_t hp)
 {
     r_fly_init(l, side, hp);
+    l->primary = 21;
+    l->magazine = l->capacity = 12;
     l->speed = vals->f1e4;
     l->turn_speed = vals->f1e8;
     l->turn_rate = vals->f1ec;
@@ -2066,13 +2075,79 @@ static void r_fly_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user)
     }
 }
 
+/* 0x447EB4 and 0x432EA8. These single-slot actors roll before the
+ * cooldown and distance checks. The dropship (0x4284DC) omits the roll.
+ * Only a ready, in-range shot gets the two spread draws (0x4539A0). */
+static void r_primary_tick(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    const ow_weapon_spec *gun = ow_weapon_get(l->primary);
+    int32_t to[3], flat[3], dist, pitch, yaw;
+    int turret = l->flyer && l->primary == OW_WEAP_PULSE_RIFLE;
+
+    if (gun)
+        ow_proj_weapon_cooldown_tick(&l->cooldown, &l->magazine, l->capacity,
+                                     gun->regen_ticks, &l->recharge, c->w->dt_ticks);
+    if (turret)
+        l->fire_request = l->hp > 1 && l->target && l->sight && !c->w->unarmed;
+    else
+        l->fire_request = l->hp > 0 && l->target && l->facing_target && l->sight &&
+                          !c->w->unarmed && !(r_rand(c) & 1u);
+    if (!l->fire_request || !gun || l->cooldown > 0 || l->magazine <= 0 ||
+        !r_target_pos(c, to))
+        return;
+    if (turret) {
+        /* 0x42860A uses the signed, wrapping sum of squares. */
+        int k;
+        uint32_t sum = 0;
+        for (k = 0; k < 3; ++k) {
+            uint32_t d = (uint32_t)to[k] - (uint32_t)c->a->pos[k];
+            sum += d * d;
+        }
+        if ((int32_t)sum >= gun->range * gun->range) return;
+    } else {
+        dist = ow_proj_dist_approx(c->a->pos, to);
+        if (l->flyer ? dist > gun->range : dist >= gun->range) return;
+    }
+    flat[0] = to[0];
+    flat[1] = to[1];
+    flat[2] = c->a->pos[2];
+    pitch = (4096 - ow_col_atan2_fixed(r_wsub(to[2], flat[2]),
+                                       ow_proj_dist_approx(flat, c->a->pos))) & 4095;
+    if (pitch > 1024 && pitch < 3072)
+        pitch = (1024 - pitch + 4096) & 4095;
+    yaw = ow_col_atan2_fixed(r_wsub(to[0], c->a->pos[0]),
+                             r_wsub(to[1], c->a->pos[1])) & 4095;
+    l->shot_ang[0] = (int16_t)(pitch + (int32_t)(r_rand(c) & 63u) - 32);
+    l->shot_ang[1] = 0;
+    l->shot_ang[2] = (int16_t)(yaw + (int32_t)(r_rand(c) & 127u) - 64);
+    {
+        const int32_t offset[3] = {0, 0, 96};
+        int k;
+        ow_col_mat3_mul_vec_t(c->a->model.mat, offset, l->muzzle);
+        for (k = 0; k < 3; ++k)
+            l->muzzle[k] = r_wadd(l->muzzle[k], c->a->pos[k]);
+        memcpy(l->shot_target, to, sizeof l->shot_target);
+    }
+    /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
+    l->shot_signal = 1;
+    if (c->w->launch && !c->w->launch(c->w, l))
+        return;
+    l->recharge = 0;
+    l->cooldown = gun->cooldown_ticks & 255;
+    l->magazine--;
+}
+
 /* 0x433160, shared by the flying assassin and dropship. */
 static void r_fly_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                        uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                        int32_t scale, int dropship)
 {
     ow_hy_rule_ctx c = {l, a, w, seed, scale};
-    if (!l || !a || !w || !seed || l->hp <= 0)
+    if (!l || !a || !w || !seed)
+        return;
+    l->shot_signal = l->fire_request = 0;
+    if (l->hp <= 0)
         return;
     if (l->en178)
         (void)ow_hy_order_tick(&l->orders, &c);
@@ -2086,10 +2161,9 @@ static void r_fly_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     ow_fly_steer_tick(&l->steer, a->pos, a->ang[2], r_steer_target(&c), w, seed, &l->draws);
     if (!a->placed)
         ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
-    /* Only 1060 flips a coin at 0x432F0E. The dropship's turret at
-     * 0x4284DC and projectile creation are separate from Hold. */
-    l->fire_request = !dropship && l->target && l->facing_target && l->sight && !(r_rand(&c) & 1u);
+    /* 0x453D47 updates the visual matrix before the +0x24 weapon slot. */
     r_fly_move(a, ground, ground_user);
+    r_primary_tick(&c);
     l->damaged = 0;
     if (l->hp < l->last_hp) {
         uint32_t threshold = l->last_hp - l->hp < 5 ? 256u : 896u;
@@ -2216,6 +2290,7 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     c.w = w;
     c.seed = seed;
     c.scale = scale;
+    l->shot_signal = l->fire_request = 0;
     /* hydran_actor_tick: +0x178, +0x17C, +0x184, +0x180 */
     if (l->en178)
         (void)ow_hy_order_tick(&l->orders, &c);
@@ -2245,14 +2320,11 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     /* the brain and the body, then actor_tick's move */
     if (!a->placed)
         ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
-    /* 0x453D51 -> 0x447EB4. The weapon gate uses the previous look.
-     * This models the request only. Weapon cooldowns, the breakable
-     * cover flag and projectile creation have separate conditions. */
+    /* 0x453D47 -> 0x4481A8, then 0x453D51 -> 0x447EB4. */
     if (!r_floor_death(&c)) {
-        if (l->is_laborer)
-            l->fire_request = l->target && l->facing_target && l->sight && l->hp > 0 &&
-                              !(r_rand(&c) & 1u);
         ow_hy_move(a, ground, ground_user, scale);
+        if (l->is_laborer || l->mortar)
+            r_primary_tick(&c);
     }
 
     /* 0x4487CA tests for lost HP before drawing at 0x4487F9 */

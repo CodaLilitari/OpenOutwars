@@ -305,6 +305,129 @@ static void test_defender_hits(void)
     }
 }
 
+/* The isolated GOG probes live in tools/emulate_rifle_hits.py. */
+static int reject_projectile(const ow_hy_world *w, const ow_hy_laborer *l)
+{
+    (void)w;
+    CHECK(l->muzzle[2] == 96 && l->shot_ang[0] == -26 && l->shot_ang[2] == 62,
+          "first shot uses this tick's visual even when the pool rejects it");
+    return 0;
+}
+
+static void test_turret_and_flyer(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0};
+    static const int16_t ang[3] = {0, 0, 2048};
+    int32_t target[3] = {0, 11200, 0};
+    ow_hy_world w;
+    ow_ua_member *mb;
+    ow_hy_laborer *l;
+    uint32_t seed = 1;
+    int i;
+
+    memset(&w, 0, sizeof w);
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 5012;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach the turret");
+    mb = g_ua.squads[0].m;
+    l = &mb->lab;
+    w.dt_ticks = 2;
+    w.frame_count = 1;
+    w.player_pos = target;
+    l->en178 = 0;
+    l->target = 1;
+    l->sight = 1;
+    l->facing_target = 0;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && l->magazine == 12 && seed == 1, "turret excludes exact range");
+    target[1]--;
+    memset(mb->hy.model.mat, 0, sizeof mb->hy.model.mat);
+    w.launch = reject_projectile;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 12 && !l->cooldown && seed == 0x967EB0E7u &&
+          mb->signature == 500, "full pool keeps ammo and consumes spread");
+    w.launch = NULL;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 15 && seed == 0x967EB0E7u &&
+          l->shot_ang[0] == -26 && l->shot_ang[2] == 62 && l->muzzle[2] == 96 &&
+          mb->signature == 500, "turret shot has spread and signal without a facing roll");
+    for (i = 0; i < 7; ++i)
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && seed == 0x967EB0E7u && l->cooldown == 1 && mb->signature == 486,
+          "cooldown blocks spread while the firing signal decays");
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 10 && l->cooldown == 15, "turret is ready on update eight");
+
+    mis.units[0].type_id = 1060;
+    mis.units[0].side = 1;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach flying assassin");
+    mb = g_ua.squads[0].m;
+    l = &mb->lab;
+    l->en178 = 0;
+    l->last_hp = l->hp;
+    l->phase = 0;
+    l->target = l->sight = l->facing_target = 1;
+    l->growl_timer = 20;
+    target[1] = 12800;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 30 && seed == 0x2781E494u &&
+          l->shot_ang[0] == 30 && l->shot_ang[2] == -63 && l->muzzle[2] == 96,
+          "flyer includes exact range and rolls before spread");
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && l->fire_request && seed == 0x41C67EA6u && l->cooldown == 28,
+          "flyer still rolls during cooldown");
+
+    mis.units[0].type_id = 1090;
+    for (i = 0; i < 3; ++i) {
+        static const int weapon[] = {26, 23, 25}, rounds[] = {4, 2, 1};
+        mis.units[0].ammunition_type = (uint8_t)i;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        l = &g_ua.squads[0].m[0].lab;
+        CHECK(l->primary == weapon[i] && l->magazine == rounds[i] && l->capacity == rounds[i],
+              "missile defender uses the mission ammunition selector");
+    }
+}
+
+static int32_t abstract_roll(void *user)
+{
+    return ow_unit_rand((uint32_t *)user);
+}
+
+static int32_t abstract_flyer_hit(void *user, int32_t raw, int32_t minimum)
+{
+    int32_t damage = raw - 1;
+    CHECK(raw == 3 && minimum == 1, "hit floor precedes raw damage");
+    return ow_ua_flyer_damage(&g_ua, g_ua.squads[0].m,
+                              damage < minimum ? minimum : damage, (uint32_t *)user);
+}
+
+static void test_abstract_impact(void)
+{
+    static const int32_t shooter[3] = {7768, 36520, 5472}, victim[3] = {4288, 30363, 9021};
+    static const int32_t size = 2, first = 35;
+    ow_ua_member *m;
+    uint32_t seed = 0x4D7A8732u;
+    int32_t damage, hits, cooldown;
+    pool_init(&g_ua, 1, &size, &first);
+    m = g_ua.squads[0].m;
+    m[0].lab.hp = m[1].lab.hp = 22;
+    CHECK(ow_units_core_abstract_exchange(1, shooter, victim, abstract_roll, &seed,
+                                         abstract_flyer_hit, &seed, &damage, &hits, &cooldown),
+          "an abstract shooter can hit an attached flyer");
+    CHECK(damage == 2 && hits == 1 && m[0].lab.hp == 20 && m[1].lab.hp == 22 &&
+          m[0].hy.pos[2] == 0 && g_ua.impacts[0].life == 60 && !g_ua.impacts[1].life &&
+          seed == 0x0C892D18u && cooldown == 317, "impact before cooldown with no ground lift");
+}
+
 static void test_actor_bound(void)
 {
     uint8_t dpc[64] = { 'D', 'C', 'P', 'M', 0x43 };
@@ -1258,13 +1381,13 @@ static void test_traces_standing(void)
         }
         if (strcmp(k_traces[n], "Mik01_route") == 0) {
             uint32_t same = 0;
-            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 128),
-                  "Mik01 matches through the first idle variation, floor death and marine elimination");
-            for (t = 0; t < 128 && t < tf.frame_count; ++t) {
+            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 460),
+                  "Mik01 matches through two abstract hits and the return of the dropship");
+            for (t = 0; t < 460 && t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);
                 CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos),
-                      "dropship hover uses the post-fidget stream");
+                      "dropship hover uses individual enemy scans and mortar weapon rolls");
             }
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 2);
@@ -1278,6 +1401,11 @@ static void test_traces_standing(void)
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 3);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 3);
                 CHECK(o && a && o->hp == a->hp, "all four hits including the shot still in flight");
+            }
+            for (t = 0; t <= 465 && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 15);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 15);
+                CHECK(o && a && o->hp == a->hp, "flyer armor, abstract cooldown and first turret hit");
             }
             for (t = 124; t <= 131 && t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 7);
@@ -1463,6 +1591,8 @@ int main(void)
     test_escort_sight();
     test_escort_rifles();
     test_defender_hits();
+    test_turret_and_flyer();
+    test_abstract_impact();
     test_actor_bound();
     test_waypoint_history();
     test_marine_hold();

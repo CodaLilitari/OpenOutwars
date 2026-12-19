@@ -180,6 +180,13 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_route_init(&mb->lab, &mb->vals, sq->side,
                                  ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
+                if (ls->type == 1090) {
+                    const ow_weapon_spec *gun;
+                    mb->lab.primary = ow_units_core_missile_weapon(mu->ammunition_type);
+                    gun = ow_weapon_get(mb->lab.primary);
+                    if (gun)
+                        mb->lab.magazine = mb->lab.capacity = gun->max_ammo;
+                }
             } else if (ls->type == 1150 || ls->type == 1160) {
                 /* walking_berzerker_setup: its behaviors and rules */
                 ow_hy_berzerker_behaviors(&mb->hy.brain);
@@ -441,7 +448,7 @@ int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, const ow_dpc_scen
 
 /* 0x45498A, 0x433B54. An occupied slot suppresses the three velocity
  * rolls once the pool is full. Slot lifetimes are simulation state. */
-static void defender_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *seed)
+static void actor_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t *seed)
 {
     int i, k, count, type;
     if (!(ow_unit_rand(seed) & 1)) return;
@@ -489,6 +496,17 @@ void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt)
     }
 }
 
+int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
+                           uint32_t *seed)
+{
+    if (!ua || !mb || !mb->alive || !seed || damage < 0 || mb->lab.hp <= 0) return 0;
+    if (damage > mb->lab.hp) damage = mb->lab.hp;
+    mb->lab.hp -= damage;
+    if (!mb->lab.hp) mb->alive = 0;
+    actor_impacts(ua, mb->hy.pos, seed);
+    return damage;
+}
+
 /* 0x4241A0 and 0x4451A0 share 0x448128. The lift uses raw damage,
  * even when the actor ignores the HP change. */
 int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
@@ -501,7 +519,7 @@ int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t dama
         dealt = damage < mb->lab.hp ? damage : mb->lab.hp;
         mb->lab.hp -= dealt;
         if (!mb->lab.hp) mb->alive = 0;
-        defender_impacts(ua, mb->hy.pos, seed);
+        actor_impacts(ua, mb->hy.pos, seed);
     }
     lift = (raw > 5 ? 160u : 64u) + 32u * (ow_unit_rand(seed) & 3u);
     mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
@@ -734,7 +752,7 @@ static void marine_ground(ow_ua_member *mb, int32_t dt, int drop,
 
 /* 0x453D5B measures displacement of the visual, including the first
  * update after reusing a slot. Divide before applying the factor of 25.
- * Weapon and damage bonuses to the base signature are separate. */
+ * 0x453AF5 adds the shot bonus before the movement term. */
 static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
 {
     int32_t *prev = ua->vis_pos[mb->visual];
@@ -747,6 +765,7 @@ static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     }
     if (dt > 0) distance /= dt;
     current = 200 + (distance >= 16 ? 400 : 25 * (int32_t)distance);
+    if (mb->lab.shot_signal || mb->marine.fire_request) current += 300;
     if (dt > 0) mb->signature -= dt;
     if (mb->signature < current) mb->signature = current;
 }
@@ -972,6 +991,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
             ow_ua_member *mb = &sq->m[m];
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
                 continue;
+            /* An earlier member can switch the order to movement only. */
+            mb->lab.shot_signal = mb->lab.fire_request = 0;
             /* the move reads and writes the visual's angles, which two
              * members can share (see vis_owner) */
             for (k = 0; k < 3; k++)
