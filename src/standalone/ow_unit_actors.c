@@ -2,6 +2,7 @@
 #include "ow_unit_actors.h"
 
 #include "ow_collide.h"
+#include "ow_proj_core.h"
 #include "ow_units_core.h"
 
 #include <string.h>
@@ -113,6 +114,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
 
         sq->mis_index = ls->mis_index;
         sq->type = ls->type;
+        sq->drop = ls->player && mis->mission_start == 2;
         sq->word_e0 = ls->word_e0;
         sq->formation = mu->formation;
         sq->members = ls->members;
@@ -138,6 +140,13 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             for (k = 0; k < 3; k++) {
                 mb->hy.pos[k] = pos[k] + off[k];
                 mb->hy.ang[k] = ang[k];
+            }
+            if (ls->player) {
+                /* 0x49E42C saves the formation point before materialization. */
+                memcpy(mb->marine.goal, mb->hy.pos, sizeof mb->marine.goal);
+                mb->marine.sweep = mb->marine.offset = 113;
+                mb->marine.divisor = 1;
+                mb->marine.mode = sq->drop ? OW_UA_GLIDE : OW_UA_WALK;
             }
             /* the actor as the factory leaves it */
             ow_hy_body_reset(&mb->hy.body);
@@ -295,6 +304,261 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
         return 1;
     }
     return 0;
+}
+
+/* Marine escort (order 9). The squad's rally point follows the player,
+ * but the actor has its own position, angles and local velocity. */
+static int32_t marine_wrap(int32_t d)
+{
+    d %= 4096;
+    if (d < -2048) d += 4096;
+    if (d > 2048) d -= 4096;
+    return d;
+}
+
+static int32_t marine_limit(int32_t x, int32_t max)
+{
+    return x < -max ? -max : (x > max ? max : x);
+}
+
+/* 0x49DF20 uses the horizontal distance for pitch. */
+static void marine_look(const int32_t pos[3], const int32_t goal[3], int16_t ang[3])
+{
+    int32_t flat[3] = { goal[0], goal[1], pos[2] };
+    ang[0] = (int16_t)-ow_col_atan2_fixed(goal[2] - pos[2], ow_proj_dist_approx(flat, pos));
+    ang[1] = 0;
+    ang[2] = (int16_t)(ow_col_atan2_fixed(goal[0] - pos[0], goal[1] - pos[1]) & 4095);
+}
+
+/* 0x4A08B0 checks the floor 320 units along the path and, on a
+ * miss, under the destination. 0x49E040 uses an integer square root.
+ * 0x4CDF84 truncates the final coordinates toward zero. */
+static int marine_supported(const ow_ua_member *mb, const int32_t dst[3],
+                            ow_hy_ground_fn ground, void *user)
+{
+    const int32_t *p = mb->hy.pos;
+    int32_t probe[3];
+    ow_hy_ground g;
+    float dir[3];
+    double length2 = 0;
+    uint32_t length;
+    int k;
+    if (mb->marine.mode != OW_UA_WALK) return 1;
+    for (k = 0; k < 3; k++) {
+        dir[k] = (float)((double)dst[k] - p[k]);
+        length2 += (double)dir[k] * dir[k];
+    }
+    length = length2 < 2147483648.0 ? ow_hy_isqrt((uint32_t)length2) : 0;
+    for (k = 0; k < 3; k++) {
+        float unit = length ? (float)((double)dir[k] / length) : 0.0f;
+        probe[k] = (int32_t)((double)p[k] + (float)(320.0f * unit));
+    }
+    ground(user, probe, 5, 30, &g);
+    if (g.z == -320000) ground(user, dst, 0, 100, &g);
+    return g.z != -320000;
+}
+
+/* 0x4A05E8, 0x4A04B8. Try the direct route, retain a reachable
+ * detour until within 160 units, then sweep one candidate per tick. */
+static void marine_route(ow_ua_member *mb, const int32_t dst[3],
+                         const ow_hy_world *w, ow_hy_ground_fn ground, void *user)
+{
+    ow_ua_marine *m = &mb->marine;
+    int32_t *p = mb->hy.pos;
+    int32_t from[3] = {p[0], p[1], p[2] + 96};
+    int32_t mat[9], forward[3] = {0, 0, 0}, alt[3];
+    int16_t ang[3];
+    int k;
+    if (m->divisor <= 0) {
+        /* A fresh pool member can be attached before a route has run. */
+        m->sweep = m->offset = 113;
+        m->divisor = 1;
+    }
+    if ((!w->ray_hit || !w->ray_hit(w->ray_user, from, dst)) &&
+        marine_supported(mb, dst, ground, user)) {
+        m->sweep = m->offset = 113;
+        m->divisor = 1;
+        m->detour = 0;
+        memcpy(m->goal, dst, sizeof m->goal);
+        return;
+    }
+    if (m->detour && marine_supported(mb, m->goal, ground, user) &&
+        ow_proj_dist_approx(m->goal, p) >= 160) return;
+    marine_look(p, dst, ang);
+    ang[0] = (int16_t)(ang[0] - m->sweep + (m->offset < 0 ? -m->offset : m->offset));
+    ang[2] = (int16_t)(ang[2] + m->offset);
+    ow_col_angles_to_matrix(ang, mat);
+    forward[1] = ow_proj_dist_approx(p, dst) / m->divisor;
+    if (forward[1] == 0)
+        for (k = 0; k < 3; k++) p[k] = (int32_t)(((int64_t)p[k] + dst[k]) / 2);
+    ow_col_mat3_mul_vec_t(mat, forward, alt);
+    for (k = 0; k < 3; k++) alt[k] += p[k];
+    if ((!w->ray_hit || !w->ray_hit(w->ray_user, from, alt)) &&
+        marine_supported(mb, alt, ground, user)) {
+        memcpy(m->goal, alt, sizeof alt);
+        m->sweep = m->offset = 113;
+        m->divisor = m->detour = 1;
+        return;
+    }
+    m->velocity[0] = m->velocity[1] = 0;
+    m->offset -= 113;
+    if (m->offset < -m->sweep) {
+        m->sweep += 113;
+        if (m->sweep >= 1024) {
+            m->sweep = 113;
+            if (m->divisor <= INT32_MAX / 2) m->divisor *= 2;
+        }
+        m->offset = m->sweep;
+    }
+    m->detour = 0;
+}
+
+/* 0x4A0CE4. On foot the movement basis precedes the turn. In a
+ * glider, yaw follows the previous bank, then the new attitude is
+ * used for both projections. Keep the two sequential comparisons. */
+static void marine_move(ow_ua_member *mb, int32_t dt, int drop)
+{
+    ow_ua_marine *m = &mb->marine;
+    int16_t *ang = mb->hy.ang;
+    int32_t *p = mb->hy.pos;
+    int32_t mat[9], delta[3], local[3], step[3];
+    static const int32_t zero[3] = {0, 0, 0};
+    int16_t look[3];
+    int32_t turn, limit, dist, rate;
+    int forward, k;
+
+    marine_look(p, m->goal, look);
+    turn = marine_wrap((int32_t)look[2] - ang[2]);
+    if (m->mode == OW_UA_GLIDE) {
+        int32_t bank = ang[1], pitch = ang[0];
+        int32_t pitch_error = marine_wrap((int32_t)look[0] - pitch);
+        ang[2] = (int16_t)marine_wrap(ang[2] + (-bank / 40) * dt);
+        if (-bank > turn) bank += 20 * dt;
+        if (-bank < turn) bank -= 20 * dt;
+        ang[1] = (int16_t)marine_limit(bank, 683);
+        if (pitch > pitch_error) pitch -= 20 * dt;
+        if (pitch < pitch_error) pitch += 20 * dt;
+        ang[0] = (int16_t)pitch;
+        ow_col_angles_to_matrix(ang, mat);
+    } else {
+        ow_col_angles_to_matrix(ang, mat);
+        if (ow_proj_dist_approx(p, m->goal) <= 320) turn = 0;
+        ang[2] = (int16_t)marine_wrap(ang[2] + marine_limit(turn, 24 * dt));
+    }
+    for (k = 0; k < 3; k++) delta[k] = m->goal[k] - p[k];
+    ow_col_mat3_mul_vec(mat, delta, local);
+    forward = local[1] > 0 && local[1] > local[0] && local[1] > -local[0];
+    rate = forward ? 19 : 9;
+    if (m->mode == OW_UA_JET) rate *= 3;
+    if (m->mode == OW_UA_GLIDE)
+        rate = drop ? (forward ? 48 : 9) : (forward ? 32 : 16);
+    limit = dt * rate;
+    dist = ow_proj_dist_approx(local, zero);
+    if (limit <= 0)
+        memset(local, 0, sizeof local);
+    else if (dist > limit) {
+        int32_t divisor = dist / limit;
+        for (k = 0; k < 3; k++) local[k] /= divisor;
+    } else if (m->mode == OW_UA_JET && forward) {
+        /* 0x4A1087: EDI still contains actor_tick's dt (0x453C26). */
+        for (k = 0; k < 3; k++) local[k] /= dt;
+    } else if ((m->mode == OW_UA_GLIDE && forward) ||
+               (m->mode == OW_UA_WALK && !forward)) {
+        /* The short-step paths at 0x4A148A and 0x4A0FB8 reuse stack
+         * words from preceding calls. The observed large divisors
+         * zero the short vector. Model that without reading stale data. */
+        memset(local, 0, sizeof local);
+    }
+    for (k = 0; k < 3; k++) {
+        if ((k == 0 && m->mode == OW_UA_GLIDE) || (k == 2 && m->mode == OW_UA_WALK))
+            continue;
+        m->velocity[k] = (3 * m->velocity[k] + local[k]) / 4;
+    }
+    ow_col_mat3_mul_vec_t(mat, m->velocity, step);
+    for (k = 0; k < 3; k++) p[k] += step[k];
+}
+
+/* 0x4A170C queries the actor then the destination. Both results
+ * point to the same ground record at 0x657264, so the destination
+ * supplies the height for the mode decision. 0x4A1620 then samples
+ * the actor again to apply gravity and the 96-unit floor clearance. */
+static void marine_ground(ow_ua_member *mb, int32_t dt, int drop,
+                          ow_hy_ground_fn ground, void *user)
+{
+    ow_ua_marine *m = &mb->marine;
+    int32_t *p = mb->hy.pos;
+    int32_t down = m->mode == OW_UA_WALK ? 20 : 30;
+    int32_t dz, accel;
+    ow_hy_ground g;
+    ground(user, p, 5, down, &g);
+    ground(user, m->goal, 5, down, &g);
+    dz = p[2] - 96 - g.z;
+    if (m->mode == OW_UA_WALK) {
+        if (g.z == -320000 || m->goal[2] - g.z > 640 || dz > 480 || dz < -96) {
+            m->mode = drop && g.z == -320000 ? OW_UA_GLIDE : OW_UA_JET;
+            m->thrust = 1;
+        }
+    } else if (g.z != -320000 && dz >= 0 && dz <= 480) {
+        if (m->mode == OW_UA_GLIDE) mb->hy.ang[0] = mb->hy.ang[1] = 0;
+        m->mode = OW_UA_WALK;
+        m->thrust = 0;
+    } else if (m->mode == OW_UA_JET && drop && g.z == -320000) {
+        m->mode = OW_UA_GLIDE;
+        m->thrust = 0;
+    }
+    ground(user, p, 5, 20, &g);
+    if (m->thrust) {
+        m->velocity[2] += (dt + 1) / (m->mode == OW_UA_GLIDE ? 2 : 4);
+        if (m->mode == OW_UA_GLIDE && m->velocity[2] < 0)
+            m->velocity[2] = (m->velocity[2] * 7) >> 3;
+    } else {
+        accel = dt / (m->mode == OW_UA_GLIDE ? 3 : 2);
+        m->velocity[2] -= accel > 1 ? accel : 1;
+    }
+    if (p[2] < g.z + 96) {
+        m->velocity[2] = 0;
+        p[2] = g.z + 96;
+    }
+    m->thrust = m->mode == OW_UA_JET || m->velocity[2] < -16;
+}
+
+int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
+                 const int16_t player_ang[3], ow_hy_ground_fn ground,
+                 void *user, int32_t pos[3], int16_t ang[3])
+{
+    ow_ua_squad *sq;
+    int32_t mat[9], i, count = 0;
+    int64_t sum[3] = {0, 0, 0};
+    int k;
+    if (ua == NULL || s >= ua->squad_count || !w || !w->player_pos || !player_ang ||
+        !ground || !pos || !ang || w->dt_ticks < 0 || w->dt_ticks > INT16_MAX)
+        return 0;
+    sq = &ua->squads[s];
+    if (!sq->materialized) return 0;
+    ow_col_angles_to_matrix(player_ang, mat);
+    for (i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; i++) {
+        ow_ua_member *mb = &sq->m[i];
+        int32_t dst[3];
+        if (!mb->alive || mb->visual < 0 || mb->visual >= OW_UA_VISUALS) continue;
+        /* 0x49F378 -> 0x413EDC. Reserve formation rank 0 for the player.
+         * The rotated offset applies to X/Y only. */
+        ow_ua_formation_world(sq->formation, i + 1, 640, mat, dst);
+        dst[0] += w->player_pos[0];
+        dst[1] += w->player_pos[1];
+        dst[2] = w->player_pos[2];
+        marine_route(mb, dst, w, ground, user);
+        marine_move(mb, w->dt_ticks, sq->drop);
+        marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
+        for (k = 0; k < 3; k++) {
+            if (count == 0) ang[k] = mb->hy.ang[k];
+            ua->vis_ang[mb->visual][k] = mb->hy.ang[k];
+            sum[k] += mb->hy.pos[k];
+        }
+        count++;
+    }
+    if (!count) return 0;
+    for (k = 0; k < 3; k++) pos[k] = (int32_t)(sum[k] / count);
+    return 1;
 }
 
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,

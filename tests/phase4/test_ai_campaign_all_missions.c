@@ -1322,6 +1322,63 @@ static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
     wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
 }
 
+/* A player-flagged unit mirrors a lone player, but holds the squadmates'
+ * own health when present. The volume entry point also exercises the AI
+ * damage fallback when the combat module is stubbed. */
+static void test_player_damage_with_and_without_wingman(void)
+{
+    static const uint32_t base = 0x80010000u;
+    uint8_t raw[256] = {0};
+    ow_dpc_scene scene;
+    ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(*mis));
+    ow_sim *sim = (ow_sim *)calloc(1u, sizeof(*sim));
+    int mates;
+
+    OW_ASSERT(mis != NULL && sim != NULL);
+    /* A parsed DPC enables squadmate creation. One volume root holds a
+     * killzone around the player's spawn, including the +96 clearance. */
+    memcpy(raw, "DCPM", 4u);
+    wr_le32(raw + 0x04u, 0x43u);
+    wr_le32(raw + 0x0Cu, base);
+    wr_le32(raw + 0x10u, 5u);
+    wr_le32(raw + 0x14u, base + 0x20u);
+    wr_le32(raw + 0x20u, 1u);
+    wr_le32(raw + 0x24u, base + 0x40u);
+    raw[0x40u] = 1u;
+    wr_le16(raw + 0x42u, 6u);
+    wr_le32(raw + 0x50u, 0x10000u);
+    raw[0x54u] = 1u;
+    wr_le32(raw + 0x58u, base + 0x80u);
+    write_op8_aabb(raw, 0x80u, 0, -500, 500, -500, 500, 0, 500);
+    raw[0x80u] = 13u;
+    wr_le16(raw + 0x82u, OW_VOL_KILLZONE);
+
+    init_empty_mission(mis);
+    mis->squadmates[1] = mis->squadmates[2] = -1;
+    ow_sim_init(sim);
+    for (mates = 0; mates <= 1; mates++) {
+        mis->squadmates[0] = mates ? 4 : -1;
+        OW_ASSERT_EQ_INT(ow_dpc_parse(raw, sizeof(raw), NULL, &scene), 0);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "player_damage", mis, &scene, NULL, 42u), 0);
+        OW_ASSERT_EQ_INT(sim->player.unit_index, 0);
+        OW_ASSERT_EQ_INT(sim->units[0].wingman_count, mates);
+        if (mates) {
+            ow_sim_damage_unit(sim, 0u, 7);
+            OW_ASSERT_EQ_INT(sim->units[0].hp, 43);
+        }
+        OW_ASSERT(sim->player.hp > 0 && sim->units[0].alive);
+        OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u),
+                         OW_VOL_KILLZONE);
+        OW_ASSERT_EQ_INT(sim->player.hp, 0);
+        OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
+        OW_ASSERT_EQ_INT(sim->units[0].hp, mates ? 43 : 0);
+        OW_ASSERT_EQ_INT(sim->units[0].alive, mates);
+    }
+    ow_sim_destroy(sim);
+    free(mis);
+    free(sim);
+}
+
 /* atan2_fixed (0x4C52BC) reads the i16 table at 0x52D7A4 in outwars.exe; the
  * standalone keeps that table verbatim. Rounding atan() would give 302 for
  * entry 256 and 512 for entry 512; the game's table has 301 and 511. */
@@ -2218,6 +2275,7 @@ int main(void)
     OW_RUN_TEST(test_abstract_combat_draw_order);
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
+    OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
     OW_RUN_TEST(test_atan2_fixed_matches_exe_table);
     OW_RUN_TEST(test_hierarchy_probe_margin);

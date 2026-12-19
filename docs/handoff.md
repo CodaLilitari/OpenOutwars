@@ -8,7 +8,10 @@ and the no-game-files policy.
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 `Jug01_idle` now matches the original on all 900 ticks, including 12,600
 squad observations. Replays synchronize the random state each tick.
-Continuous random state still differs. Laborer Attack and Flee
+Continuous random state still differs. The player squad now matches every
+tick of the three Anubis recordings with a wingman. [The remaining first
+differences](review-2026-12-19.md#player-squad-results) include type 1060
+flyers in four recordings. Laborer Attack and Flee
 now run on the supported orders. The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 

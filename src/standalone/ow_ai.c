@@ -348,6 +348,7 @@ void ow_ai_reset(ow_sim *sim)
         u->class_code       = spec.class_code;
         u->armor            = spec.armor;
         u->radar_sig        = spec.radar_sig;
+        /* The LOD pass must attach wingmen too, assigning actual visual slots. */
         u->lod_materialized = 0;
         u->target_unit      = -1;
         u->target_player    = -1;
@@ -375,7 +376,6 @@ void ow_ai_reset(ow_sim *sim)
             u->hp               = u->max_hp;
             u->alive            = 1;
             u->active           = 1;
-            u->lod_materialized = 1;
             u->fire_cd_ticks    = 20;
         }
 
@@ -443,7 +443,8 @@ static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
         if (*hp_ptr < 0) *hp_ptr = 0;
 
         if (player_slot == sim->local_player_slot) {
-            if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
+            if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count &&
+                sim->units[sim->player.unit_index].wingman_count <= 0) {
                 sim->units[sim->player.unit_index].hp = sim->player.hp;
                 if (sim->player.hp <= 0) {
                     sim->units[sim->player.unit_index].alive = 0;
@@ -1455,7 +1456,21 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
                          (uint32_t)sim->player.unit_index < sim->unit_count)
                       ? (int32_t)sim->units[sim->player.unit_index].side : 0;
         w.player_index = 0;
-        w.has_mate = 0; /* the squadmates' actors are not ported yet */
+        if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
+            const ow_sim_unit *pu = &sim->units[sim->player.unit_index];
+            int32_t ps = ctx->actors.by_mis[sim->player.unit_index];
+            if (pu->alive && pu->wingman_count > 0 && ps >= 0) {
+                const ow_ua_squad *mates = &ctx->actors.squads[ps];
+                int32_t m;
+                for (m = 0; m < mates->members && m < OW_UA_MAX_MEMBERS; m++) {
+                    if (!mates->m[m].alive) continue;
+                    memcpy(w.mate_pos, mates->m[m].hy.pos, sizeof w.mate_pos);
+                    w.mate_side = pu->side;
+                    w.has_mate = 1;
+                    break;
+                }
+            }
+        }
         w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ow_ua_actor_pos;
         w.actor_user = &ctx->actors;
@@ -1692,9 +1707,6 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     if (u->is_player && u->wingman_count > 0) {
         ord = NULL;
         cmd = OW_ORD_ESCORT;
-        if (sim->mission.mission_start == 2) {
-            is_flying = 1; /* Glider drop: wingman glides alongside player */
-        }
     } else if (u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count) {
         ord = &mu->orders[u->active_order];
         cmd = ord->command;
@@ -1940,33 +1952,43 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         case OW_ORD_ESCORT: {
             int32_t epos[3];
             int has_esc = ai_resolve_order_unit_pos(sim, ord, epos, &eyaw);
-            if (!has_esc && u->side == 0 && sim->player.hp > 0) {
-                epos[0] = sim->player.pos[0];
-                epos[1] = sim->player.pos[1];
-                epos[2] = sim->player.pos[2];
-                eyaw    = sim->player.yaw_deg;
-                has_esc = 1;
-            }
-            if (has_esc && !is_turret) {
-                float off[3];
-                uint32_t wing_rank = (u->is_player && u->wingman_count > 0) ? 1u : ((ui % 4u) + 1u);
-                float esc_scale = (u->is_player && u->wingman_count > 0) ? 2.5f : 1.0f;
-                ow_ai_formation_offset(u->formation, wing_rank, eyaw, off);
-                dst[0] = epos[0] + (int32_t)(off[0] * esc_scale);
-                dst[1] = epos[1] + (int32_t)(off[1] * esc_scale);
-                dst[2] = epos[2];
-                if (ai_dist_2d_f(u->pos, dst) > 160.0f || is_flying) {
-                    ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
-                } else {
-                    u->yaw_deg = eyaw;
+            int32_t s = ctx->actors.by_mis[ui];
+            if (u->is_player && u->wingman_count > 0 && s >= 0) {
+                ow_hy_ground_ctx gctx;
+                ow_hy_world w;
+                int16_t ang[3];
+                memset(&gctx, 0, sizeof gctx);
+                gctx.scene = &sim->dpc;
+                gctx.ramps = &sim->ramps;
+                memset(&w, 0, sizeof w);
+                w.player_pos = sim->player.pos;
+                /* The marine consumes 70 Hz ticks even in normal play. */
+                w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks;
+                w.ray_hit = ai_ray_hit;
+                w.ray_user = sim;
+                if (ow_ua_escort(&ctx->actors, (uint32_t)s, &w, sim->player.combat.body.angles,
+                                 ow_hy_ground_test, &gctx, u->pos, ang))
+                    u->yaw_deg = (float)((int32_t)ang[2] & 4095) * (360.0f / 4096.0f);
+            } else {
+                if (!has_esc && u->side == 0 && sim->player.hp > 0) {
+                    epos[0] = sim->player.pos[0];
+                    epos[1] = sim->player.pos[1];
+                    epos[2] = sim->player.pos[2];
+                    eyaw    = sim->player.yaw_deg;
+                    has_esc = 1;
                 }
-                /* Follow player down vertical shafts when grounded wingman is far above */
-                if (!is_flying && u->is_player && u->wingman_count > 0 &&
-                    u->pos[2] > epos[2] + 1024) {
-                    int32_t drop = (int32_t)(spd * dt_s);
-                    if (drop < 16) drop = 16;
-                    u->pos[2] -= drop;
-                    if (u->pos[2] < epos[2]) u->pos[2] = epos[2];
+                if (has_esc && !is_turret) {
+                    float off[3];
+                    uint32_t wing_rank = (ui % 4u) + 1u;
+                    ow_ai_formation_offset(u->formation, wing_rank, eyaw, off);
+                    dst[0] = epos[0] + (int32_t)off[0];
+                    dst[1] = epos[1] + (int32_t)off[1];
+                    dst[2] = epos[2];
+                    if (ai_dist_2d_f(u->pos, dst) > 160.0f || is_flying) {
+                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                    } else {
+                        u->yaw_deg = eyaw;
+                    }
                 }
             }
             if (have_target) {

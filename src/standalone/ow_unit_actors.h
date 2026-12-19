@@ -39,6 +39,19 @@ extern "C" {
  * the other classes. */
 int ow_ua_hydran_class(int32_t type, int32_t *height, int32_t *speed);
 
+typedef enum ow_ua_mode {
+    OW_UA_WALK, OW_UA_JET, OW_UA_GLIDE
+} ow_ua_mode;
+
+typedef struct ow_ua_marine {
+    int32_t goal[3];      /* +0x1B0: current movement target */
+    int32_t velocity[3];  /* +0x1E4: local displacement per update */
+    ow_ua_mode mode;      /* +0x248, +0x240, +0x244 */
+    int32_t sweep, offset, divisor; /* +0x1D8..+0x1E0: avoidance search */
+    int detour;           /* +0x1AC */
+    int thrust;           /* +0x24C */
+} ow_ua_marine;
+
 typedef struct ow_ua_member {
     int32_t            exists;  /* the factory made it */
     int32_t            visual;  /* pool slot while attached (+0x04), -1 when not */
@@ -48,11 +61,13 @@ typedef struct ow_ua_member {
     ow_unit_setup_vals vals;    /* the setup's drawn values */
     int32_t            laborer; /* type 1020, 1070, 1150 or 1160: lab holds its rules */
     ow_hy_laborer      lab;
+    ow_ua_marine       marine;
 } ow_ua_member;
 
 typedef struct ow_ua_squad {
     int32_t       mis_index;    /* -1 for a slot with no squad */
     int32_t       type;
+    int           drop;         /* player squad in a glider start */
     int32_t       hydran;       /* moves with hydran_move */
     int32_t       materialized;
     uint16_t      word_e0;      /* the load's draw: the target scan timer's start */
@@ -112,6 +127,12 @@ void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s);
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3]);
+
+/* Order 9 on the player's squad. Output the active members' centroid
+ * and the first live actor's angles. */
+int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
+                 const int16_t player_ang[3], ow_hy_ground_fn ground,
+                 void *user, int32_t pos[3], int16_t ang[3]);
 
 /* Whether the member rules cover this class and order. For a unit target
  * (target == 0), order_unit_is_player distinguishes the player from a squad. */

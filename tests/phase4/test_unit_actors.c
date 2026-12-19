@@ -184,6 +184,68 @@ static void probe_fn(void *user, const int32_t pos[3], int32_t up, int32_t down,
     out->n[2] = (int16_t)-0x1000;
 }
 
+static int blocked_route(void *user, const int32_t from[3], const int32_t to[3])
+{
+    int *calls = (int *)user;
+    (void)from;
+    (void)to;
+    (*calls)++;
+    return 1;
+}
+
+/* Numeric checks of 0x49F378 / 0x4A0CE4 with an unobstructed route.
+ * At a glider start, the next update uses the previous bank and the
+ * current frame delta. The two ANUB03 recordings take different deltas. */
+static void test_marine_escort(void)
+{
+    static const int32_t sizes[1] = {1}, first[1] = {0};
+    static const int32_t start[3] = {0, -96000, 38400};
+    static const int16_t zero[3] = {0, 0, 0};
+    int32_t player[3] = {0, -96000, 38496}, out[3];
+    int16_t ang[3];
+    ow_hy_world w;
+    probe_ctx pc;
+    int dt, rays = 0;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    w.player_pos = player;
+    for (dt = 2; dt <= 3; dt++) {
+        ow_ua_member *mb;
+        pool_init(&g_ua, 1, sizes, first);
+        g_ua.squads[0].drop = 1;
+        mb = &g_ua.squads[0].m[0];
+        mb->marine.mode = OW_UA_GLIDE;
+        player[1] = -96000;
+        w.dt_ticks = 2;
+        CHECK(!ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+              "a detached marine cannot move through the visual pool");
+        CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach the marine at rank zero");
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+              "first marine update");
+        CHECK(out[0] == 0 && out[1] == -96002 && out[2] == 38399 &&
+              ang[0] == -40 && ang[1] == -40 && ang[2] == 0,
+              "glider banks and pitches before projecting local movement");
+        CHECK(mb->marine.goal[0] == 640 && mb->marine.goal[1] == -96640 &&
+              mb->marine.goal[2] == 38496, "formation target reserves rank zero for the player");
+        player[1] += 35;
+        w.dt_ticks = dt;
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+              "second marine update");
+        CHECK(out[0] == -1 && out[1] == -96004 - dt && out[2] == 38399 &&
+              ang[2] == dt, "bank, velocity and the new frame delta drive the second update");
+    }
+    pool_init(&g_ua, 1, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach a fresh walking marine");
+    w.dt_ticks = 1;
+    w.ray_hit = blocked_route;
+    w.ray_user = &rays;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, out, ang),
+          "a blocked first route starts an avoidance search");
+    CHECK(rays == 2 && g_ua.squads[0].m[0].marine.divisor == 1 &&
+          g_ua.squads[0].m[0].marine.offset == 0,
+          "probe one alternate and advance the search after both rays hit");
+}
+
 /* A visual's angles outlive its owner: a member that takes it makes its
  * first probe along the heading the last owner left there. */
 static void test_inherited_angles(void)
@@ -629,6 +691,25 @@ static void test_traces_standing(void)
                     lod_differ++;
             }
         }
+        if (ow_unit_load_player_squad_size(mis) > 0) {
+            uint32_t prefix = 0;
+            for (t = 0; t < tf.frame_count; t++) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], player_unit);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], player_unit);
+                CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags,
+                      "wingman health and flags are independent of the player's");
+                if (prefix == t && o && a && !memcmp(o->pos, a->pos, sizeof o->pos))
+                    prefix++;
+            }
+            printf("  %s wingman position matches from start for %u ticks\n",
+                   k_traces[n], (unsigned)prefix);
+            if (strcmp(k_traces[n], "rag02_idle") == 0)
+                CHECK(prefix >= 1, "rag02 matches before the missing player push");
+            else if (strcmp(k_traces[n], "oasis6_idle") == 0)
+                CHECK(prefix >= 28, "oasis6 matches through the initial approach");
+            else
+                CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
+        }
         if (strcmp(k_traces[n], "Jug01_idle") == 0) {
             CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
                   "Jug01 matches player, triggers and squads on all 900 ticks");
@@ -780,6 +861,7 @@ int main(void)
     test_placement();
     test_mis_angles();
     test_inherited_angles();
+    test_marine_escort();
     test_member_orders();
     test_lod_select();
     test_traces_lod();
