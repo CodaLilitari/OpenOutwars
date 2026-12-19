@@ -464,6 +464,18 @@ static void defender_impacts(ow_unit_actors *ua, const int32_t pos[3], uint32_t 
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt)
 {
     int i, k;
+    /* 0x4E5033 advances each fragment once per update. */
+    for (i = 0; i < OW_HY_SHATTERS; ++i) {
+        ow_hy_shatter *fx = &ua->shatters[i];
+        int j;
+        if (fx->life <= 0) continue;
+        for (j = 0; j < 8; ++j) {
+            for (k = 0; k < 3; ++k)
+                fx->offset[j][k] += fx->velocity[j][k];
+            fx->velocity[j][2] -= 2;
+        }
+        --fx->life;
+    }
     if (dt < 2) dt = 2;
     for (i = 0; i < OW_UA_IMPACTS; ++i) {
         ow_ua_impact *p = &ua->impacts[i];
@@ -850,8 +862,7 @@ static void marine_idle_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t
  * can roll a weapon immediately but cannot turn this frame's movement. */
 static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
                               ow_ua_member *mb, const ow_hy_world *w,
-                              ow_hy_ground_fn ground, void *user, uint32_t *seed,
-                              int escort)
+                              ow_hy_ground_fn ground, void *user, uint32_t *seed)
 {
     int32_t aim[3], target[3], eye[3], prev[3], delta[3], local[3], mat[9];
     int16_t yaw = mb->hy.ang[2];
@@ -868,12 +879,8 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
     marine_move(mb, w->dt_ticks, sq->drop, aiming ? aim : NULL,
                 ua->vis_ang[mb->visual]);
     marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
-    if (escort)
-        marine_rifles(mb, ua->vis_ang[mb->visual], mb->marine.aim_actor >= 0 ? target : NULL,
-                      w, seed);
-    else
-        mb->marine.fire_request = mb->marine.aim_actor >= 0 && seed &&
-                                  (ow_unit_rand(seed) & 3u) != 0;
+    marine_rifles(mb, ua->vis_ang[mb->visual], mb->marine.aim_actor >= 0 ? target : NULL,
+                  w, seed);
     /* 0x49E708 runs after the weapon slot, on Escort as well as Hold.
      * Only horizontal motion in the visual's basis or turning suppresses
      * the idle roll at 0x49E8D0. */
@@ -911,7 +918,7 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
         dst[1] += w->player_pos[1];
         dst[2] = w->player_pos[2];
         marine_route(mb, dst, w, ground, user);
-        marine_actor_step(ua, sq, mb, w, ground, user, seed, 1);
+        marine_actor_step(ua, sq, mb, w, ground, user, seed);
         for (k = 0; k < 3; k++) {
             if (count == 0) ang[k] = mb->hy.ang[k];
             sum[k] += mb->hy.pos[k];
@@ -936,6 +943,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         return 0;
     sq = &ua->squads[s];
     if (w != NULL) {
+        w->floor_loss = 0;
         sw = *w;
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
@@ -957,7 +965,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->marine.idle_time = 0;
             }
             marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
-            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed, 0);
+            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed);
         }
     } else if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
@@ -984,9 +992,16 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                             sq->m[j].lab.threatened = 1;
                 }
             } else if (mb->laborer && w != NULL && seed != NULL &&
-                ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target, sw.order_unit_is_player))
+                ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target, sw.order_unit_is_player)) {
+                int32_t hp = mb->lab.hp;
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
-            else
+                if (hp > 0 && mb->lab.hp <= 0) {
+                    mb->alive = 0;
+                    mb->signature = 0;
+                    w->floor_loss += hp;
+                    continue;
+                }
+            } else
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
             for (k = 0; k < 3; k++)
                 ua->vis_ang[mb->visual][k] = mb->hy.model.ang[k];

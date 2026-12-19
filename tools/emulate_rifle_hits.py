@@ -14,7 +14,7 @@ import emulate_unit_load as eul
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EDX
 
 
-def attached(exe: Path, mission: str, unit: int) -> tuple[eul.Emu, int]:
+def attached(exe: Path, mission: str, unit: int, member: int = 0) -> tuple[eul.Emu, int]:
     em, _ = eul.load_mission(exe, exe.parent / "misn" / mission, 1, limit=3_000_000)
     squad = 0x530014
     slot, = (i for i in range(em.r32(0x530010) & 255)
@@ -26,18 +26,21 @@ def attached(exe: Path, mission: str, unit: int) -> tuple[eul.Emu, int]:
         em.w32(0x533A14 + 4 * i, em.alloc(0x500))
     em.call(0x41230C, slot, limit=20_000)
     em.draws.clear()
-    return em, em.r32(0x71B878 + first * 4)
+    return em, em.r32(0x71B878 + (first + member) * 4)
 
 
-def rifles(exe: Path) -> None:
-    em, actor = attached(exe, "oasis6.mis", 0)
+def rifles(exe: Path, hold: bool = False) -> None:
+    em, actor = attached(exe, "Mik01.mis", 2) if hold else attached(exe, "oasis6.mis", 0)
     visual = em.r32(actor + 4)
     target = em.alloc(12)
     em.w32(actor + 0x158, target)
-    em.mu.mem_write(target, struct.pack("<3i", 0, 4000, 96))
-    em.mu.mem_write(actor + 0x24, struct.pack("<3i3h", 0, 0, 96, 0, 0, 0))
-    em.call(0x49DF20, actor + 0x194, actor + 36, target, limit=5000)
+    aim = (-4000, -1000, 96) if hold else (0, 4000, 96)
+    em.mu.mem_write(target, struct.pack("<3i", *aim))
+    em.mu.mem_write(actor + 0x24, struct.pack("<3i3h", 0, 0, 96, 0, 0, -1036 if hold else 0))
     em.call(0x4C5DB0, actor + 0x30, visual + 0xB4, limit=5000)
+    if hold:
+        em.mu.mem_write(actor + 0x34, struct.pack("<h", -1084))
+    em.call(0x49DF20, actor + 0x194, actor + 36, target, limit=5000)
     shots = []
 
     def record() -> None:
@@ -61,6 +64,8 @@ def rifles(exe: Path) -> None:
         (0xF569C83D, (1, (10, 128, 108), (-491, 6378, -147)), 96, 6, 0xC47B9ADF, 0xB94B132C),
         (0x63B1CD32, None, 94, 2, 0x6ADD5400, 0xE7D4F439),
     )
+    if hold:
+        checks = ((0x9362BF2F, (0, (-129, 13, 112), (-7561, -2602, -75)), 115, 6, 0xB5880A41, None),)
     for seed, expected, delay, draws, end, after_motion in checks:
         em.seed = seed
         em.draws.clear()
@@ -78,6 +83,9 @@ def rifles(exe: Path) -> None:
         got = shot, em.r32(actor + 0x170), len(em.draws), em.seed
         if got != (expected, delay, draws, end):
             raise ValueError(f"Rifle seed {seed:#x} produced {got}")
+        if after_motion is None:
+            print("Matched Hold marine pulse shot with pre-turn muzzle orientation")
+            return
         em.call(0x49E708, actor, limit=5000)
         if (len(em.draws) != draws + 1 or em.draws[-1][0] != 0x49E8D0
                 or em.seed != after_motion):
@@ -136,11 +144,54 @@ def damage(exe: Path) -> None:
     print("Matched three defender hits with zero, two and one particles")
 
 
+def floor_checks(exe: Path) -> None:
+    """Isolate the incoming floor gate, then the actual damage and shatter draws."""
+    vectors = (6, 30, 13, 6, -30, 23, -6, 30, 23, -6, -30, 39,
+               2, 27, 32, 2, -27, 34, -2, 27, 41, -2, -27, 43)
+    for z, mode, model, hp, draws, end in (
+        (-3200, 2, False, 8, 0, 1),
+        (-3436, 1, False, 8, 0, 1),
+        (-3436, 2, False, 0, 1, 0x41C67EA6),
+        (-3436, 2, True, 0, 13, 0x237C228A),
+    ):
+        em, actor = attached(exe, "Mik01.mis", 27, 1)
+        visual = em.r32(actor + 4)
+        eul.set_frame(em, 55, 2, 33333)
+        em.w32(0x9FF620 + 0x3BA0, (-100) & 0xFFFFFFFF)
+        em.mu.mem_write(0x9FF620 + 0x3BA9, bytes([mode]))
+        em.w32(actor + 0x2C, z & 0xFFFFFFFF)
+        em.w32(actor + 0x1A0, 8)
+        em.w32(visual + 12, 1)
+        if model:
+            em.w32(visual + 0x160, em.alloc(0x300))
+            em.w32(0x12D7780, em.alloc(0x300))
+            em.w32(0x12D777C, em.alloc(0x300))
+        # Suppress geometry collection, world lookup, audio output and
+        # the three living-actor callbacks following the floor test.
+        vtable = em.r32(actor + 0x3C)
+        callbacks = {em.r32(vtable + off) for off in (0x18, 0x20, 0x24)}
+        for va in callbacks | {0x4DF6CC, 0x4E32A0, 0x4AE6B4}:
+            em.stubs[va] = lambda: em._ret(0, 0)
+            em.mu.hook_add(eul.UC_HOOK_CODE, em._stub, begin=va, end=va)
+        em.seed = 1
+        em.call(0x448740, actor, 2, limit=150_000)
+        got = em.r32(actor + 32) & 0xFFFF, len(em.draws), em.seed
+        if got != (hp, draws, end) or (hp and em.i32(actor + 44) != -3200):
+            raise ValueError(f"Floor {z} mode {mode}, model {model} produced {got}")
+        if not hp and em.draws[-1][0] != 0x4487F9:
+            raise ValueError("Expected the final HP loss roll after death")
+        if model and struct.unpack("<24i", em.mu.mem_read(0x12D7794, 96)) != vectors:
+            raise ValueError("Unexpected shatter velocities")
+    print("Matched four floor cases, eight fragment velocities and the HP loss roll")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("game_dir", type=Path)
     exe = eul.checked_exe(ap.parse_args().game_dir)
     rifles(exe)
+    rifles(exe, hold=True)
+    floor_checks(exe)
     ricochets(exe)
     damage(exe)
 

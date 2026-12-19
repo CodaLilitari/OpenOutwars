@@ -76,7 +76,18 @@ typedef struct ow_hy_order_view {
 
 /* What the rules read of the squad and the world. */
 typedef struct ow_hy_world ow_hy_world;
+/* 0x4E4B08 reserves one of four slots for eight groups of fragments. */
+#define OW_HY_SHATTERS 4
+typedef struct ow_hy_shatter {
+    int32_t life;
+    int32_t origin[3];
+    int32_t velocity[8][3], offset[8][3];
+} ow_hy_shatter;
+
 struct ow_hy_world {
+    const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
+    ow_hy_shatter *shatters;     /* attached model and fragment pool, or NULL */
+    int32_t floor_loss;          /* member HP lost during this squad update */
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
     const int32_t *order_unit_pos; /* live scripted squad's +0x48 */

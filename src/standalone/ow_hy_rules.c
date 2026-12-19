@@ -2153,6 +2153,56 @@ static void r_assassin_growl(ow_hy_rule_ctx *c, const ow_hy_world *w)
     }
 }
 
+/* 0x453F88 -> 0x4E4B08. Each set of four fragments shares the
+ * magnitudes of X and Y, but the upward velocities are independent. */
+static void r_shatter(ow_hy_rule_ctx *c)
+{
+    int slot, i;
+    ow_hy_shatter *fx = c->w->shatters;
+    if (!fx || !c->a->model.dirty) return;
+    for (slot = 0; slot < OW_HY_SHATTERS; ++slot, ++fx) {
+        if (fx->life > 0) continue;
+        memset(fx, 0, sizeof *fx);
+        memcpy(fx->origin, c->a->model.pos, sizeof fx->origin);
+        /* +8 starts at zero and is checked against 40 before increment. */
+        fx->life = 42;
+        for (i = 0; i < 8; i += 4) {
+            int32_t x = (int32_t)(r_rand(c) & 31u);
+            int32_t y = (int32_t)(r_rand(c) & 31u);
+            int j;
+            for (j = 0; j < 4; ++j) {
+                int32_t *v = fx->velocity[i + j];
+                v[0] = (j & 2) ? -x : x;
+                v[1] = (j & 1) ? -y : y;
+                v[2] = 12 + (int32_t)(r_rand(c) & 31u);
+            }
+        }
+        return;
+    }
+}
+
+/* 0x453CAB uses the incoming Z, before the weapon and move slots.
+ * These ground Hydrans are outside the two exempt classes (5 and 12).
+ * Flying actors use a separate tick. */
+static int r_floor_death(ow_hy_rule_ctx *c)
+{
+    const ow_mis_bound *bottom = c->w->bottom;
+    ow_hy_actor *a = c->a;
+    int32_t floor_z;
+    if (!bottom || !a->has_model) return 0;
+    floor_z = r_wmul(bottom->value, 32);
+    if (a->pos[2] >= floor_z) return 0;
+    if (bottom->type != 2u) {
+        a->pos[2] = a->model.pos[2] = floor_z;
+        return 0;
+    }
+    c->l->hp = 0;
+    c->l->fire_request = 0;
+    r_shatter(c);
+    a->model.dirty = 0;
+    return 1;
+}
+
 void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale)
@@ -2198,10 +2248,12 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     /* 0x453D51 -> 0x447EB4. The weapon gate uses the previous look.
      * This models the request only. Weapon cooldowns, the breakable
      * cover flag and projectile creation have separate conditions. */
-    if (l->is_laborer)
-        l->fire_request = l->target && l->facing_target && l->sight && l->hp > 0 &&
-                          !(r_rand(&c) & 1u);
-    ow_hy_move(a, ground, ground_user, scale);
+    if (!r_floor_death(&c)) {
+        if (l->is_laborer)
+            l->fire_request = l->target && l->facing_target && l->sight && l->hp > 0 &&
+                              !(r_rand(&c) & 1u);
+        ow_hy_move(a, ground, ground_user, scale);
+    }
 
     /* 0x4487CA tests for lost HP before drawing at 0x4487F9 */
     if (l->hp < l->last_hp) {

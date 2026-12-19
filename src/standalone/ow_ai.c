@@ -1250,7 +1250,7 @@ static void ai_shot_effects(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t we
     ow_sim_push_fx_event(sim, &fx);
 }
 
-static void ai_escort_shots(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_ua_squad *sq)
+static void ai_marine_shots(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_ua_squad *sq)
 {
     int32_t i;
     if (sim->units[ui].unarmed) return;
@@ -1595,6 +1595,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ow_ua_actor_pos;
         w.actor_user = &ctx->actors;
+        w.unarmed = u->unarmed;
+        w.bottom = &sim->mission.bounds[5];
+        if (sim->actor_model[ui]) w.shatters = ctx->actors.shatters;
         /* the frame counter (0xF8FFF0) agrees with the recordings' tick
          * index modulo 5, the only use the rules make of it; sim->tick has
          * already counted this tick */
@@ -1610,10 +1613,24 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.unit_id = (int32_t)ui;
         wp = &w;
     }
-    if (!ow_ua_tick(&ctx->actors, (uint32_t)s, ow_hy_ground_test, &gctx,
-                    sim->clock.scale, wp, &sim->rng_state, pos, ang)) {
-        return 0;
+    {
+        int survivor = ow_ua_tick(&ctx->actors, (uint32_t)s, ow_hy_ground_test, &gctx,
+                                  sim->clock.scale, wp, &sim->rng_state, pos, ang);
+        /* 0x453EA0 removes the member directly. Only the last death
+         * fires the destruction event. This is independent of armour. */
+        if (w.floor_loss > 0) {
+            if (!survivor || w.floor_loss >= u->hp) {
+                u->hp = 0;
+                u->alive = u->active = 0;
+                ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)ui, 3, 0, 0);
+                return 1;
+            }
+            u->hp -= w.floor_loss;
+        }
+        if (!survivor) return 0;
     }
+    if (rules && sq->type == 100 && cmd == OW_ORD_HOLD)
+        ai_marine_shots(sim, ctx, ui, sq);
     u->pos[0] = pos[0];
     u->pos[1] = pos[1];
     u->pos[2] = pos[2];
@@ -1868,6 +1885,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
      * command again after the members, as units_update_tick does at
      * 0x412094, before deciding Exit, Freeze or abstract combat. */
     members_own = ai_step_members(sim, ctx, ui, cmd, dt_ticks);
+    if (!u->alive) return;
     if (members_own && u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count)
         cmd = mu->orders[u->active_order].command;
 
@@ -1896,7 +1914,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     /* A squad whose members the port runs does only what the original does
      * after the members' tick (0x412094): Patrol & Defend to Hold fight in
      * the abstract when the cooldown has run out and the target is a unit.
-     * Its members' own fire is not ported yet. */
+     * Hold marines already submitted individual shots in ai_step_members. */
     if (members_own) {
         if (cmd >= OW_ORD_PATROL_DEFEND && cmd <= OW_ORD_HOLD &&
             ctx->units[ui].abstract_cd_ticks < 1 && u->target_unit >= 0)
@@ -2098,7 +2116,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                                  ow_hy_ground_test, &gctx, &sim->rng_state, u->pos, ang)) {
                     u->yaw_deg = (float)((int32_t)ang[2] & 4095) * (360.0f / 4096.0f);
                     if (ow_weapon_get(OW_WEAP_PULSE_RIFLE)) {
-                        ai_escort_shots(sim, ctx, ui, &ctx->actors.squads[s]);
+                        ai_marine_shots(sim, ctx, ui, &ctx->actors.squads[s]);
                         break;
                     }
                 }

@@ -17,6 +17,7 @@
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_sim.h"
+#include "standalone/ow_unit_setup.h"
 
 #include "../phase3/ow_test.h"
 
@@ -654,6 +655,88 @@ static int32_t bubble_rand15(void *user)
     size_t i = rng->draws++;
     if (i == 0) return rng->roll;
     return i <= 3 ? xyz[i - 1] : 0;
+}
+
+static int32_t posture_rand15(void *seed)
+{
+    return ow_unit_rand((uint32_t *)seed);
+}
+
+static void test_player_posture_clock(void)
+{
+    ow_body_clock clk;
+    int sex;
+    ow_body_frame_clock_reset(&clk);
+    for (sex = 0; sex <= 1; ++sex) {
+        ow_body_state b;
+        ow_body_tick_events ev;
+        int32_t pos[3] = {0, 0, 3712};
+        uint32_t seed = 0xc89cfba1u;
+        ow_body_init_for_suit(&b, OW_SUIT_SCOUT, pos, NULL, 0);
+        b.motion_female = (uint8_t)sex;
+        OW_ASSERT_EQ_INT(b.posture, 24);
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 11);
+        OW_ASSERT_EQ_INT(b.idle_limit, 0);
+        seed = 0xead68e80u;
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 22);
+        OW_ASSERT_EQ_INT(b.posture_time, -28);
+        OW_ASSERT_EQ_INT(b.idle_time, 4);
+        OW_ASSERT_EQ_INT(b.idle_limit, 647);
+        OW_ASSERT_EQ_INT(ev.idle_voice, 0);
+        OW_ASSERT(seed == 0x365612acu); /* includes the dry bubble roll */
+
+        /* At 7200 ticks the index advances from the previous variation.
+         * Slot 28 chooses a voice before the final delay only for men. */
+        b.posture = 11;
+        b.idle_time = 7198;
+        b.fidget_index = 5;
+        seed = 0xead68e80u;
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 28);
+        OW_ASSERT_EQ_INT(b.idle_limit, sex ? 7843 : 7717);
+        OW_ASSERT_EQ_INT(ev.idle_voice, 41);
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, &ev);
+        OW_ASSERT_EQ_INT(b.idle_time, 0);
+        OW_ASSERT_EQ_INT(b.idle_limit, 600);
+    }
+}
+
+static void test_player_posture_draws(void)
+{
+    /* GOG 0x416434, dt 2. The incoming clip gates the three idle rolls.
+     * No scene puts the floor at the no-ground sentinel. Freeze translation
+     * to check the exact clearance threshold without a model fixture. */
+    static const struct {
+        int32_t clearance;
+        uint32_t actions;
+        size_t second_draws;
+    } cases[] = {
+        {524, 0u, 4}, {161, 0u, 4}, {160, 0u, 1}, {0, 0u, 1},
+        {524, OW_SIM_ACT_FORWARD, 1}
+    };
+    ow_body_clock clk;
+    size_t i;
+    ow_body_frame_clock_reset(&clk);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        ow_body_state body;
+        bubble_rng rng = {5061, 0};
+        int32_t pos[3] = {0, 0, OW_COL_NO_GROUND_Z + OW_COL_FEET_CLEARANCE + cases[i].clearance};
+        int tick;
+        ow_body_init_for_suit(&body, OW_SUIT_SCOUT, pos, NULL, 0);
+        for (tick = 0; tick < 3; ++tick) {
+            rng.draws = 0;
+            ow_body_control_tick(&body, pos, NULL, 340, 0, 0, tick == 1 ? cases[i].actions : 0u,
+                                 0.0f, 0.0f, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL);
+            OW_ASSERT_EQ_INT(body.clearance, cases[i].clearance);
+            OW_ASSERT_EQ_SIZE(rng.draws, tick == 1 ? cases[i].second_draws : 1u);
+        }
+    }
 }
 
 static void test_body_bubble_draws(void)
@@ -1458,6 +1541,8 @@ int main(void)
     OW_RUN_TEST(test_weapons_and_suits_tables);
     OW_RUN_TEST(test_armor_absorption_and_respawns);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
+    OW_RUN_TEST(test_player_posture_clock);
+    OW_RUN_TEST(test_player_posture_draws);
     OW_RUN_TEST(test_body_bubble_draws);
     OW_RUN_TEST(test_rifle_impact_sound);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);

@@ -103,6 +103,7 @@ typedef struct ow_ua_impact {
 
 typedef struct ow_unit_actors {
     ow_ua_impact impacts[OW_UA_IMPACTS];
+    ow_hy_shatter shatters[OW_HY_SHATTERS];
     uint32_t     squad_count;                   /* in creation order */
     ow_ua_squad  squads[OW_UNIT_LOAD_MAX_SQUADS];
     int32_t      by_mis[OW_MIS_MAX_UNITS];      /* .MIS index -> squad, -1 if none */

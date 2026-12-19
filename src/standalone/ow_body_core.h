@@ -88,6 +88,12 @@ typedef struct ow_body_state {
     int16_t  glider_anim_cnt; /* +0x5E (reaches 8 after deploy) */
     int16_t  air_frames;      /* +0x60 */
     int16_t  water_frames;    /* +0x62 */
+    uint16_t idle_time;       /* +0x64, elapsed idle ticks */
+    uint16_t idle_limit;      /* +0x66, next fidget */
+    int32_t  posture_time;    /* +0x10C + 0x138, includes negative start delay */
+    uint8_t  posture;         /* +0x24C, motion.ff slot */
+    uint8_t  motion_female;   /* +0x02, second motion set */
+    uint8_t  fidget_index;    /* local player's 0x643260 */
     int16_t  quickturn_cnt;   /* +0x68 */
 
     /* Status & control flags matching body bytes */
@@ -142,6 +148,7 @@ typedef struct ow_body_tick_events {
     int     stall_warn_sfx;    /* 1 if glider speed <= 0x170 && glider_anim_cnt == 8 */
     int     jet_thrust_sfx;    /* 1 if jetpack/glider thruster burned this tick */
     int     in_water;
+    int     idle_voice;       /* 0x416434 voice selection, zero if silent */
     int     bubble;           /* underwater particle emitted this tick */
     int32_t bubble_pos[3];
     int     in_acid;

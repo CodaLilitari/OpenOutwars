@@ -707,9 +707,76 @@ static void test_marine_hold(void)
     CHECK(mb->marine.idle_time == 1 && mb->marine.idle_clip == 0 && mb->signature == 598 &&
           mb->marine.aim_actor == 2 && seed == expected, "new sight line rolls weapon before idle");
     (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
-    (void)ow_unit_rand(&expected);
+    /* GOG 0x49EB14 with seed 0x9362BF2F rolls the gate, both
+     * preferences, both spread angles and the burst wait. No idle roll. */
     CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
-          seed == expected && mb->marine.idle_time == 0, "target turn rolls weapon only");
+          seed == 0xb5880a41u && mb->marine.idle_time == 0, "target turn fires before idle");
+    CHECK(mb->marine.fire_request && mb->marine.rifle == 0 && mb->marine.burst_wait == 115 &&
+          mb->marine.muzzle[0] == -129 && mb->marine.muzzle[1] == 13 && mb->marine.muzzle[2] == 112,
+          "Hold fires the pulse rifle from the pre-turn matrix");
+}
+
+static void test_ground_member_floor(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {400, 500, 96};
+    static const int16_t angles[3] = {0};
+    static const int32_t fragments[8][3] = {
+        {6,30,13}, {6,-30,23}, {-6,30,23}, {-6,-30,39},
+        {2,27,32}, {2,-27,34}, {-2,27,41}, {-2,-27,43}
+    };
+    ow_mis_bound bottom = {-100, 2};
+    int trial;
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 2;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 1020;
+    for (trial = 0; trial < 5; ++trial) {
+        ow_hy_world w = {0};
+        ow_ua_member *lead, *other;
+        int32_t result[3];
+        int k;
+        uint32_t seed = 12;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0, pos, angles), "attach both laborers");
+        w.order.command = OW_ORD_HOLD;
+        w.order.target = 5;
+        w.dt_ticks = 2;
+        bottom.type = trial == 1 ? 1u : 2u;
+        w.bottom = &bottom;
+        if (trial != 2) w.shatters = g_ua.shatters;
+        if (trial == 3)
+            for (k = 0; k < OW_HY_SHATTERS; ++k) g_ua.shatters[k].life = 2;
+        lead = &g_ua.squads[0].m[0];
+        other = &g_ua.squads[0].m[1];
+        lead->lab.last_hp = other->lab.last_hp = 8;
+        other->hy.pos[2] = trial == 0 ? -3200 : -3436;
+        other->hy.model.dirty = 1;
+        seed = 1u;
+        CHECK(ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL) &&
+              !memcmp(result, pos, sizeof result), "floor check preserves the surviving leader");
+        if (trial < 2) {
+            CHECK(other->alive && other->hy.pos[2] == -3200 && !w.floor_loss && seed == 1u,
+                  "equal height survives and hard floor clamps");
+            continue;
+        }
+        CHECK(!other->alive && !other->lab.hp && !other->lab.last_hp && w.floor_loss == 8 &&
+              !other->signature && other->visual >= 0, "fallen member loses HP but retains pool slot");
+        if (trial < 4) {
+            CHECK(seed == 0x41c67ea6u, "no model or full fragment pool leaves only HP-loss roll");
+        } else {
+            CHECK(seed == 0x237c228au && !memcmp(g_ua.shatters[0].velocity, fragments, sizeof fragments),
+                  "shatter precedes HP roll and shares signed horizontal speeds");
+            for (k = 0; k < 41; ++k) ow_ua_impact_step(&g_ua, 2);
+            CHECK(g_ua.shatters[0].life == 1 && g_ua.shatters[0].offset[0][0] == 246,
+                  "shatter frame 40 still occupies the slot");
+            ow_ua_impact_step(&g_ua, 2);
+            CHECK(g_ua.shatters[0].life == 0, "free after the frame counter exceeds 40");
+        }
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL);
+        CHECK(!w.floor_loss, "the death is counted only once");
+    }
 }
 
 static void test_missile_hold(void)
@@ -1191,8 +1258,14 @@ static void test_traces_standing(void)
         }
         if (strcmp(k_traces[n], "Mik01_route") == 0) {
             uint32_t same = 0;
-            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 22),
-                  "Mik01 matches through the dropship's first half-cycle");
+            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 128),
+                  "Mik01 matches through the first idle variation, floor death and marine elimination");
+            for (t = 0; t < 128 && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);
+                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos),
+                      "dropship hover uses the post-fidget stream");
+            }
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 2);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 2);
@@ -1201,6 +1274,11 @@ static void test_traces_standing(void)
                     ++same;
             }
             CHECK(same == tf.frame_count, "Hold marine and scripted elimination match throughout");
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 3);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 3);
+                CHECK(o && a && o->hp == a->hp, "all four hits including the shot still in flight");
+            }
             for (t = 124; t <= 131 && t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 7);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 7);
@@ -1388,6 +1466,7 @@ int main(void)
     test_actor_bound();
     test_waypoint_history();
     test_marine_hold();
+    test_ground_member_floor();
     test_member_orders();
     test_route_members();
     test_flight_steering();

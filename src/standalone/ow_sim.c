@@ -1096,6 +1096,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                             (acts & OW_SIM_ACT_GLIDER) != 0u,
                                             has_glider, has_glider,
                                             sim->player.jets_enabled);
+                sim->player.combat.body.motion_female = (uint8_t)(sim->player.combat.gender != 0);
                 ow_body_control_tick(&sim->player.combat.body,
                                      sim->player.pos,
                                      &sim->player.jet_fuel,

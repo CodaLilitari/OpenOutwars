@@ -8,12 +8,17 @@ and the no-game-files policy.
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 Six recordings match throughout with per-tick RNG synchronization.
 `Jug01_idle`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle` and both
-ANUB03 runs account for 4,107 ticks. The two remaining recordings add 23
-matching rows, giving **4,130 of 6,882**. All eight loads match. Across
+ANUB03 runs account for 4,107 ticks. The two remaining recordings add 129
+matching rows, giving **4,236 of 6,882**. All eight loads match. Across
 6,874 adjacent ticks, no simulated end seed equals the next original start.
 
 [Remaining differences](review-2026-12-19.md#original-recordings) begin at
-rag02 tick 1 (player push and wingman) and Mik01 tick 22 (dropship hover).
+rag02 tick 1 (player push and wingman) and Mik01 tick 128 (dropship X, 7804 vs 7808).
+[Player posture and the world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
+account for the initial hover and the loss of one laborer at tick 55.
+The Hold marine now hits unit 3 on ticks 72, 97, 115 and 136.
+The first flag difference is at tick 407 and the first trigger difference
+at 533. The Mik01 player still matches through tick 1873.
 The [escort rifle and damage tests](reverse-engineering.md#escort-rifle-and-defender-hits)
 check firing, stationary motion, ricochet sound rolls and individual hits.
 See [flight and marine aiming](reverse-engineering.md#flying-assassin)
