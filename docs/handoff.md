@@ -8,8 +8,8 @@ and the no-game-files policy.
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 Seven recordings match throughout with per-tick RNG synchronization.
 `Jug01_idle`, `Mik01_route`, `oasis6_idle`, `Anub01_combat_jet`, `ANUB05_idle`
-and both ANUB03 runs account for 5,981 ticks. The first row of rag02
-brings that to **5,982 of 6,882**. All eight loads match. Across 6,874
+and both ANUB03 runs account for 5,981 ticks. The first 52 rows of rag02
+bring that to **6,033 of 6,882**. All eight loads match. Across 6,874
 adjacent ticks, no simulated end seed equals the next original start.
 A separate synchronized GOG diagnostic matched 1,527 of 1,874 Mik01
 simulation end seeds, including every tick through 1499. The lethal
@@ -17,10 +17,12 @@ flyer hit at tick 1229 now creates fragments before the impact effect.
 At tick 1500 the standalone uses one fewer draw.
 
 [Remaining gameplay differences](review-2026-12-19.md#original-recordings)
-begin at rag02 tick 1. The [marine contact fixture](../tools/emulate_marine_contact.py)
-reproduces the player push and a standing control with no push.
-Find the first writer to the marine's shared pose and check the full
-collision inputs at tick 5, where the isolated XY push is short by (1, 1).
+begin at rag02 tick 52. Squad 2 has 59 HP in the recording and 60 in
+the port. Compare both walking baby assassins when testing the marine's
+rifle. Check their rule draws before squad 22 rolls its scan interval
+at tick 13. Its movement first differs at tick 70. Player and wingman
+positions now agree on all 901 ticks after the
+[shared suit and jet fixes](reverse-engineering.md#marine-suit-contact).
 [Player posture and the world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
 account for the initial hover and the loss of one laborer at tick 55.
 The Hold marine now hits unit 3 on ticks 72, 97, 115 and 136.
@@ -155,9 +157,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     ([The load's draws](reverse-engineering.md#the-loads-draws)).
   - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
     ticks and wins on the original's tick.
-  - `rag02_idle`: sideways pushes at ticks 1 and 5, probably the
-    squadmates' actors; the push was in `oasis6_idle` in the 14 December
-    recordings. Health differs from tick 165 (enemy fire).
+  - `rag02_idle` reproduces the sideways pushes on ticks 1 and 5.
+    Player health and armour first differ at tick 165.
   - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
     recordings, since a replay cannot rebuild the original's mission clock
     from the frame times; with round 2's recorded clock it fires on the

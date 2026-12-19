@@ -55,7 +55,7 @@ typedef struct ow_ua_marine {
     int rifles_loaded;
     int32_t muzzle[3], shot_vel[3];
     int32_t idle_time;
-    uint8_t idle_clip;
+    uint8_t idle_clip;  /* motion slot at +0x4A4, including moving clips */
     int32_t goal[3];      /* +0x1B0: current movement target */
     int32_t velocity[3];  /* +0x1E4: local displacement per update */
     ow_ua_mode mode;      /* +0x248, +0x240, +0x244 */

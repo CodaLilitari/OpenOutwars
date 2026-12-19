@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Replay the original ANUB03 squadmate tick in isolation. Requires Unicorn 2.x.
+"""Check ANUB03 squadmate motion and a rag02 short jet turn. Requires Unicorn 2.x.
 
 The retail executable, mission and sine table are read from the supplied GOG
-directory. Only the original player's pose and frame delta drive the marine.
-His positions in the recordings are comparison outputs. No game files change.
+directory. ANUB03 uses the original player's pose and frame delta. The separate jet
+probe begins with the previous rag02 position and observed steering inputs,
+then varies only the target kind. No game files change.
 """
 from __future__ import annotations
 
@@ -75,6 +76,49 @@ def run(exe: Path, name: str, expected_ticks: int) -> None:
     print(f"{name} matched {ticks}/{ticks} consecutive marine positions")
 
 
+def short_jet(exe: Path) -> None:
+    """Isolate the sight and move calls dispatched at 0x453D3D and 0x453D47."""
+    rows = [r for r in (TRACES / "rag02_idle.owtr").read_text().splitlines() if r.startswith("T ")]
+
+    def position(tick, squad):
+        entry = rows[tick].split("|")[2].strip().split(";")[squad].split(",")
+        if int(entry[0]) != squad:
+            raise ValueError(f"Unexpected squad at {tick}")
+        return tuple(map(int, entry[1:4]))
+
+    dt, us = map(int, rows[22].split()[2:4])
+    for kind in (0, 1):
+        em, actor, _ = make_marine(exe)
+        for off, value in ((0x240, 1), (0x244, 0), (0x248, 0), (0x1F4, 9), (0x1F8, 24)):
+            em.w32(actor + off, value)
+        # Same steering goal, previous local velocity and facing in both cases.
+        em.mu.mem_write(actor + 0x24, struct.pack("<3i3h", *position(21, 0), 0, 0, -939))
+        em.mu.mem_write(actor + 0x194, struct.pack("<3h", 109, 0, 2383))
+        em.mu.mem_write(actor + 0x1B0, struct.pack("<3i", 16232, 8005, 37412))
+        em.mu.mem_write(actor + 0x1E4, struct.pack("<3i", 34, 31, 0))
+        eul.set_frame(em, 22, dt, us)
+        em.w32(0xF852B2, dt << 16)  # 0x49EE2A reads the high word
+        squad = em.call(0x4117F0, 0, limit=500)
+        em.w32(squad + 0xDA, kind)
+        target = em.alloc(0x500)
+        em.w32(0x64B5E8, 1)
+        em.w32(0x64B1DC, target)
+        em.mu.mem_write(target + 0x24, struct.pack("<3i", *position(21, 2)))
+
+        # Both em.call invocations start at the same stack depth. The ray
+        # return address aliases the short-step divisor at 0x4A1124.
+        slot = eul.STACK_TOP - 0x100 - 52
+        em.w32(slot, 0)
+        em.call(0x49EA18, actor, limit=50_000)
+        divisor = em.r32(slot)
+        em.call(0x49EE1C, actor, dt, limit=50_000)
+        got = struct.unpack("<3i", em.mu.mem_read(actor + 0x24, 12))
+        expected = position(22, 0) if kind else (16203, 8066, 37412)
+        if divisor != (0x49EAB4 if kind else 0) or got != expected:
+            raise ValueError(f"Jet target kind {kind} divisor {divisor:#x} produced {got}")
+        print(f"Jet target kind {kind} divisor {divisor:#x} produced {got}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("game_dir", type=Path)
@@ -82,6 +126,7 @@ def main() -> None:
     exe = eul.checked_exe(root)
     run(exe, "ANUB03_death", 346)
     run(exe, "ANUB03_glider", 500)
+    short_jet(exe)
 
 
 if __name__ == "__main__":

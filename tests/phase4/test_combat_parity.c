@@ -708,7 +708,7 @@ static void test_player_posture_clock(void)
         OW_ASSERT_EQ_INT(b.idle_time, 0);
         OW_ASSERT_EQ_INT(b.idle_limit, 600);
         {
-            const ow_body_control_context script = {NULL, NULL, 0, 1};
+            const ow_body_control_context script = {NULL, NULL, 0, 1, NULL};
             ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
                                  &clk, NULL, NULL, posture_rand15, &seed, &script, &ev);
             OW_ASSERT_EQ_INT(b.idle_time, 2);

@@ -114,8 +114,11 @@ def main() -> None:
     # Previous visual yaw from the GOG observer. The model root uses a
     # different orientation from the actor after turning during movement.
     print("Each raw contact lists probe, normal Z, depth, push and whether it survives filtering.")
+    positions = [tuple(map(int, row.split()[7:9])) for row in TRACE.read_text().splitlines()
+                 if row.startswith("T ")]
     for tick, yaw, name, expected in (
         (1, -1707, None, [(4, 0, 23, (-12, -20, 0), True)]),
+        (1, -1707, "fwait7.mc", [(4, 1452, 2, (0, 1, -1), False)]),
         (1, -1707, "fstand1.mc", [(4, 1452, 2, (0, 1, -1), False)]),
         (5, -1515, "frun2.mc", [(2, 1359, 17, (-2, -16, -6), True)]),
     ):
@@ -124,7 +127,16 @@ def main() -> None:
         if got != expected:
             raise ValueError(f"Isolated tick {tick} {name} got {got}, expected {expected}")
         print(f"Isolated tick {tick} {name or 'identity'} contacts {got}")
-    print("Full recording XY changes by (-12, -20) and (-3, -17). Tick 5 remains unresolved.")
+        # mission.c walking probes 0..3 apply both the separation and
+        # an arithmetic shift of the push in the same update. Feet only
+        # separate. The alternate shared player root is a negative control.
+        probe, _, _, push, kept = got[0]
+        if kept:
+            xy = tuple(x + (x >> 8 if probe < 4 else 0) for x in push[:2])
+            delta = tuple(x - y for x, y in zip(positions[tick], positions[tick - 1]))
+            if xy != delta:
+                raise ValueError(f"Tick {tick} player XY delta {xy} differs from {delta}")
+            print(f"Tick {tick} separation plus impulse matches player XY change {xy}")
 
 
 if __name__ == "__main__":

@@ -656,7 +656,7 @@ static void marine_route(ow_ua_member *mb, const int32_t dst[3],
 /* 0x4A0CE4. On foot the movement basis precedes the turn. In a
  * glider, yaw follows the previous bank, then the new attitude is
  * used for both projections. Keep the two sequential comparisons. */
-static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *aim,
+static void marine_move(ow_ua_member *mb, int32_t dt, int drop, int sight_ray, const int32_t *aim,
                         int16_t visual_ang[3])
 {
     ow_ua_marine *m = &mb->marine;
@@ -710,6 +710,12 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *a
     } else if (m->mode == OW_UA_JET && forward) {
         /* 0x4A1087: EDI still contains actor_tick's dt (0x453C26). */
         for (k = 0; k < 3; k++) local[k] /= dt;
+    } else if (m->mode == OW_UA_JET && !forward && sight_ray) {
+        /* The short lateral jet step reuses [esp+0x100] at 0x4A1124.
+         * With a unit target this is the sight ray's return address
+         * (0x49EAB4), 52 bytes below actor_tick's call frame. Dividing
+         * a short offset by it gives zero even if the ray was blocked. */
+        memset(local, 0, sizeof local);
     } else if ((m->mode == OW_UA_GLIDE && forward) ||
                (m->mode == OW_UA_WALK && !forward)) {
         /* The short-step paths at 0x4A148A and 0x4A0FB8 reuse stack
@@ -864,8 +870,9 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
  * starts at minus the delay, the idle counter at one. At normal speed
  * the period is twice the frame count minus one. The type 100 slots
  * below use the male stand/wait lengths from motion.ff and 0x5277D0.
- * We only need the end test here, not the skeletal poses. */
-static void marine_idle_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t *seed)
+ * +0x4A4 also selects the pose seen by the next collision pass. */
+static void marine_motion(ow_ua_marine *m, const int32_t local[3], int turn,
+                          int32_t dt, uint32_t *seed)
 {
     static const int frames[] = {221, 233, 114, 89, 136, 136, 133, 131, 93, 233};
     static const uint8_t choices[] = {0, 0, 0, 0, 0, 27, 28, 25, 21, 22, 22, 23, 26, 24, 21, 21};
@@ -873,9 +880,15 @@ static void marine_idle_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t
     int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
     int delay = (clip == 0 || clip == 24) ? 15 : 30;
     int limit;
-    if (moving) {
+    if (turn || local[0] || local[1]) {
+        /* 0x49E7F4. Longitudinal motion precedes turn and strafe. */
+        int32_t ticks = dt > 0 ? dt : 1;
         m->idle_time = 0;
-        m->idle_clip = 2; /* turn, returns to stand */
+        if (local[1] > 0) clip = local[1] > 8 * ticks ? 8 : 4;
+        else if (local[1] < 0) clip = local[1] < -4 * ticks ? 9 : 5;
+        else if (turn) clip = turn > 0 ? 2 : 1;
+        else clip = local[0] > 0 ? 7 : 6;
+        m->idle_clip = m->mode == OW_UA_GLIDE ? 13 : clip;
         return;
     }
     if (!seed) return;
@@ -888,11 +901,14 @@ static void marine_idle_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t
             if (clip == 28 && !(ow_unit_rand(seed) & 1u)) clip = 29;
         }
     }
+    /* Running to rest first plays the stop clip (0x49E906).
+     * The glide override follows the idle draw and timer at 0x49E99E. */
+    if (m->idle_clip == 8) clip = 10;
     if (clip != m->idle_clip)
         m->idle_time = 1;
     else
         m->idle_time = (int32_t)((uint32_t)m->idle_time + (uint32_t)dt);
-    m->idle_clip = clip;
+    m->idle_clip = m->mode == OW_UA_GLIDE ? 13 : clip;
 }
 
 /* 0x4A09A4 precedes actor_tick. Facing uses the live position of the
@@ -915,7 +931,7 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
         w->actor_pos(w->actor_user, sq->target_index, target) &&
         (!w->ray_hit || !w->ray_hit(w->ray_user, eye, target)))
         mb->marine.aim_actor = sq->target_index;
-    marine_move(mb, w->dt_ticks, sq->drop, aiming ? aim : NULL,
+    marine_move(mb, w->dt_ticks, sq->drop, sq->target_kind == 1u, aiming ? aim : NULL,
                 ua->vis_ang[mb->visual]);
     marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
     marine_rifles(mb, ua->vis_ang[mb->visual], mb->marine.aim_actor >= 0 ? target : NULL,
@@ -927,8 +943,7 @@ static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
         delta[i] = (int32_t)((uint32_t)mb->hy.pos[i] - (uint32_t)prev[i]);
     ow_col_angles_to_matrix(ua->vis_ang[mb->visual], mat);
     ow_col_mat3_mul_vec(mat, delta, local);
-    marine_idle_motion(&mb->marine, yaw != mb->hy.ang[2] || local[0] || local[1],
-                       w->dt_ticks, seed);
+    marine_motion(&mb->marine, local, (int)mb->hy.ang[2] - yaw, w->dt_ticks, seed);
     member_signature(ua, mb, w->dt_ticks);
 }
 

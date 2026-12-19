@@ -2594,7 +2594,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
     /* Exact verified 0x428980 player_body_control_tick + 0x42B9D4 + 0x42BBCC + 0x42F8E0 */
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
-    ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted};
+    ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted,
+                                        is_local ? &sim->escorts : NULL};
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
                          &rp->jet_fuel,

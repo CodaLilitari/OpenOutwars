@@ -47,6 +47,13 @@ typedef struct ow_ai_unit_rt {
 
 #define OW_AI_MAX_DOOR_TOUCHES 16u
 
+typedef struct ai_root_pose {
+    int16_t pos[3], angles[3];
+    int32_t time;
+    int clip;
+    int valid;
+} ai_root_pose;
+
 typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
     /* The squads' member actors (ow_unit_actors.c): made at load with the
@@ -54,6 +61,8 @@ typedef struct ow_ai_ctx {
      * position on supported orders */
     ow_unit_actors        actors;
     ow_body_listener      listener;
+    ai_root_pose          marine_pose[OW_COL_MAX_ESCORTS];
+    ai_root_pose          player_pose;
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
     int32_t               actors_own[OW_MIS_MAX_UNITS];
@@ -257,6 +266,9 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
             break;
         }
     }
+    sim->escorts.count = 0;
+    memset(ctx->marine_pose, 0, sizeof ctx->marine_pose);
+    memset(&ctx->player_pose, 0, sizeof ctx->player_pose);
     ctx->rng_at_load = seed;
     (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
     ctx->rng_after_load = seed;
@@ -358,6 +370,12 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
     ctx = (ow_ai_ctx *)sim->ai_ctx;
     memset(&ctx->listener, 0, sizeof ctx->listener);
     memset(ctx->actors_own, 0, sizeof ctx->actors_own);
+    /* The direct mission loader has already rolled the player's model
+     * (mission.c:10335). The snapshot is taken before the first unit draw. */
+    if (!sim->mission.multiplayer) {
+        sim->player.combat.gender = (int)((rng_at_load >> 16) & 1u);
+        ow_sim_sync_local_player_to_slot(sim);
+    }
     ai_build_actors(sim, ctx, rng_at_load);
 }
 
@@ -2324,6 +2342,104 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
  * 6. Main Per-Tick Entrypoint: ow_ai_step
  * --------------------------------------------------------------------------- */
 
+/* 0x41580C samples before incrementing. Only the root translation and
+ * first angle channel are on the collision path of the suit models. */
+static int ai_wrap_angle(int angle)
+{
+    if (angle > 2047) angle -= 4096;
+    if (angle < -2048) angle += 4096;
+    return angle;
+}
+
+static void ai_sample_root(ai_root_pose *pose, const ow_mc_motion *motion,
+                           int clip, int32_t time)
+{
+    const ow_mc_frame *a, *b;
+    int loop = clip != 3 && clip != 10 && clip != 12 && clip < 15;
+    int period = (int)motion->frame_count * 2 - 1;
+    if (time >= period) time = loop ? time % period : period;
+    pose->time = time;
+    int index = time > 0 ? time / 2 : 0;
+    a = &motion->frames[index];
+    b = index + 1 < (int)motion->frame_count ? a + 1 : loop ? motion->frames : a;
+    for (int k = 0; k < 3; ++k) {
+        int angle = a->bone_angles[0][k];
+        if (time < 0) {
+            /* A negative playback time blends the *previous* pose. */
+            int d = ai_wrap_angle(angle - pose->angles[k]);
+            pose->angles[k] += (int16_t)((float)d * 0.35f);
+            pose->pos[k] = (int16_t)((pose->pos[k] + a->root_pos[k]) / 2);
+        } else {
+            int d = ai_wrap_angle(b->bone_angles[0][k] - angle);
+            pose->angles[k] = (int16_t)ai_wrap_angle(angle + ((time & 1) ? d / 2 : 0));
+            pose->pos[k] = (time & 1) ? (int16_t)((a->root_pos[k] + b->root_pos[k]) / 2)
+                                     : a->root_pos[k];
+        }
+    }
+}
+
+/* Preserve the previous draw's shared joint (0x4159AC) for 0x4EAFF0.
+ * The player dispatch follows the marines and can write the same suit.
+ * Maintain the pose even when the renderer is disabled. */
+static void ai_escort_poses(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    int32_t ui = sim->player.unit_index;
+    int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
+    const ow_body_state *body = &sim->player.combat.body;
+    const ow_mc_motion *motions;
+    const ai_root_pose *shared[2] = {NULL, NULL};
+    int variant[OW_COL_MAX_ESCORTS];
+    int female = sim->player.combat.gender != 0;
+    int32_t s;
+    sim->escorts.count = 0;
+    if (ui < 0 || (uint32_t)ui >= sim->unit_count || !sim->units[ui].wingman_count) return;
+    s = ctx->actors.by_mis[ui];
+    if (s < 0 || (uint32_t)s >= ctx->actors.squad_count) return;
+    const ow_ua_squad *sq = &ctx->actors.squads[s];
+    if (!sq->materialized || !sim->units[ui].alive || !sim->units[ui].active) return;
+    for (int i = 0; i < sq->members && i < OW_COL_MAX_ESCORTS; ++i) {
+        const ow_ua_member *mb = &sq->m[i];
+        int id = sim->mission.squadmates[i];
+        int model = id == 2 || id == 4; /* 0x48B67E */
+        int clip = mb->marine.idle_clip;
+        ai_root_pose *pose = &ctx->marine_pose[i];
+        motions = sim->escort_motion[model];
+        if (!motions || !sim->escort_suit[model] || id < 0 || clip >= 30 ||
+            !motions[clip].frame_count || !mb->alive ||
+            mb->visual < 0 || mb->visual >= OW_UA_VISUALS) continue;
+        if (!pose->valid || pose->clip != clip) {
+            /* 0x49E9DD starts the new clip instead of advancing it. */
+            pose->valid = 1;
+            pose->clip = clip;
+            pose->time = -ow_body_motion_delay(clip);
+        } else {
+            ai_sample_root(pose, &motions[clip], clip, pose->time);
+            pose->time += dt;
+        }
+        if (mb->marine.mode == OW_UA_GLIDE) continue;
+        shared[model] = pose;
+        variant[sim->escorts.count] = model;
+        ow_col_suit *part = &sim->escorts.parts[sim->escorts.count++];
+        part->scene = sim->escort_suit[model];
+        memcpy(part->angles, ctx->actors.vis_ang[mb->visual], sizeof part->angles);
+        memcpy(part->pos, mb->hy.pos, sizeof part->pos);
+    }
+    motions = sim->escort_motion[female];
+    if (motions && !body->dead && !body->glider_active &&
+        sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
+        motions[body->posture].frame_count) {
+        ai_sample_root(&ctx->player_pose, &motions[body->posture], body->posture,
+                       body->posture_time - dt);
+        shared[female] = &ctx->player_pose;
+    }
+    for (int i = 0; i < sim->escorts.count; ++i) {
+        ow_col_suit *part = &sim->escorts.parts[i];
+        const ai_root_pose *pose = shared[variant[i]];
+        memcpy(part->root_angles, pose->angles, sizeof part->root_angles);
+        memcpy(part->root_pos, pose->pos, sizeof part->root_pos);
+    }
+}
+
 int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
 {
     ow_ai_ctx *ctx;
@@ -2383,6 +2499,8 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
             ai_waypoint_tick(sim, ctx, i);
         }
     }
+
+    ai_escort_poses(sim, ctx);
 
     /* Every actor this frame heard the previous camera position. */
     ow_body_listener_step(&ctx->listener, sim->player.pos, sim->player.combat.body.angles,

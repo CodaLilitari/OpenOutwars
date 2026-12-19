@@ -1419,9 +1419,15 @@ static void test_traces_standing(void)
             }
             printf("  %s wingman position matches from start for %u ticks\n",
                    k_traces[n], (unsigned)prefix);
-            if (strcmp(k_traces[n], "rag02_idle") == 0)
-                CHECK(prefix >= 1, "rag02 matches before the missing player push");
-            else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
+            if (strcmp(k_traces[n], "rag02_idle") == 0) {
+                CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
+                      "rag02 escort matches throughout, including the short jet turn at tick 22");
+                CHECK(rep.first_pos_tick == -1 && rep.first_vel_tick == -1,
+                      "rag02 player matches both suit contacts at ticks 1 and 5 and all later motion");
+                CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 52,
+                      "rag02 matches every field before the first squad hit");
+                CHECK(rep.load_rng == 1 && rep.load_draws == 470u, "rag02 load draws");
+            } else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
                 CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
                       "oasis6 escort matches the approach, target turn and stop");
                 CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 112,

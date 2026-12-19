@@ -53,6 +53,21 @@ typedef struct ow_col_part {
     uint32_t z_proj_mask;                     /* +0x170: per-probe vertical Z depth bitmask */
 } ow_col_part;
 
+/* The walking suits' solid volume follows joint 1. The surrounding
+ * visual uses the orientation from before the actor turned. */
+typedef struct ow_col_suit {
+    const ow_dpc_scene *scene;
+    int32_t pos[3];
+    int16_t angles[3];
+    int16_t root_pos[3], root_angles[3];
+} ow_col_suit;
+
+#define OW_COL_MAX_ESCORTS 3
+typedef struct ow_col_escorts {
+    ow_col_suit parts[OW_COL_MAX_ESCORTS];
+    int count;
+} ow_col_escorts;
+
 /* Result of hierarchy_raycast (0x4C8FD0 / 0x4C8F38) */
 typedef struct ow_col_ray_result {
     int32_t  hit;         /* 0 = miss, 1 = box (op8), 5 = heightfield (op15) */
@@ -148,6 +163,11 @@ int32_t ow_col_hierarchy_collide(const ow_dpc_scene *scene,
                                  const int32_t prev_pos[3],
                                  int32_t extra_r_sq,
                                  ow_col_hit hits[OW_COL_MAX_PROBES]);
+
+/* Continue with unclaimed probes after the terrain pass (0x4EAFF0). */
+void    ow_col_collide_suit(const ow_col_suit *suit, const ow_col_part *part,
+                            const int32_t prev_rot[9], const int32_t prev_pos[3],
+                            ow_col_hit hits[OW_COL_MAX_PROBES]);
 
 void    ow_col_part_collide_world(const ow_dpc_scene *scene,
                                   const ow_col_part *part,

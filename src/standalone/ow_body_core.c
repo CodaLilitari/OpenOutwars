@@ -547,7 +547,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
                                  const ow_dpc_scene *scene,
                                  const ow_ramps_world *ramps,
                                  ow_body_rand15_fn rng_fn, void *rng_user,
-                                 ow_body_tick_events *ev)
+                                 const ow_col_escorts *escorts, ow_body_tick_events *ev)
 {
     ow_col_part part;
     ow_col_hit hits[OW_COL_MAX_PROBES];
@@ -639,6 +639,11 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     prev_pos_lifted[1] = b->prev_pos[1];
     prev_pos_lifted[2] = b_wadd(b->prev_pos[2], b->airborne != 0u ? 0x40 : 0x20);
     ow_col_part_collide_world(scene, &part, prev_rot, prev_pos_lifted, 1, hits);
+
+    if (escorts) {
+        for (k = 0; k < escorts->count && k < OW_COL_MAX_ESCORTS; ++k)
+            ow_col_collide_suit(&escorts->parts[k], &part, prev_rot, prev_pos_lifted, hits);
+    }
 
     /* Stage 3: dead glider impact check (mission.c:22538-22559) */
     if (b->dead != 0u && b->glider_active != 0u) {
@@ -919,16 +924,21 @@ static int body_posture_ready(const ow_body_state *b)
     return n == 0 || b->posture_time >= n * 2 - 1;
 }
 
+int32_t ow_body_motion_delay(int clip)
+{
+    static const uint8_t delay[30] = { /* 0x5277D0 */
+        15, 0, 0, 15, 4, 4, 0, 0, 4, 4, 1, 4, 0, 30, 30,
+        0, 0, 0, 0, 0, 0, 30, 30, 30, 15, 30, 30, 30, 30, 30
+    };
+    return clip >= 0 && clip < 30 ? delay[clip] : 0;
+}
+
 /* 0x416434. Posture selection participates in the gameplay random stream
  * even in a headless simulation. The player motion advances at 0x47117C
  * after selection, unlike the independent marine idle clock. */
 static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landing,
                               ow_body_rand15_fn rng_fn, void *rng_user, ow_body_tick_events *ev)
 {
-    static const uint8_t delay[30] = { /* 0x5277D0 */
-        15, 0, 0, 15, 4, 4, 0, 0, 4, 4, 1, 4, 0, 30, 30,
-        0, 0, 0, 0, 0, 0, 30, 30, 30, 15, 30, 30, 30, 30, 30
-    };
     uint8_t next = b->posture;
     int ready;
     if (b->dead) return;
@@ -985,7 +995,7 @@ static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landi
     }
     if (next != b->posture) {
         b->posture = next;
-        b->posture_time = -(int32_t)delay[next];
+        b->posture_time = -ow_body_motion_delay(next);
     }
     b->posture_time = b_wadd(b->posture_time, dt);
 }
@@ -1423,7 +1433,8 @@ void ow_body_control_tick(ow_body_state *b,
 
     body_angles_integrate(b, f60);
     body_pos_integrate(b, pos, f60, scale);
-    body_physics_collide(b, pos, k_turn_l, k_turn_r, scale, scene, ramps, rng_fn, rng_user, ev);
+    body_physics_collide(b, pos, k_turn_l, k_turn_r, scale, scene, ramps, rng_fn, rng_user,
+                         ctx ? ctx->escorts : NULL, ev);
 
     /* Save post-collision pose for next tick's swept collision (mission.c:25098-25100) */
     b->prev_pos[0]    = pos[0];

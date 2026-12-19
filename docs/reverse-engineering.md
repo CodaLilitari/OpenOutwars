@@ -384,6 +384,17 @@ The player flag on a single-player mission unit has two uses. It identifies the 
 
 Run `python3 -B tools/emulate_marine_escort.py "$GOG"` with Unicorn 2.x. It verifies the executable and sine table, loads ANUB03's mission in emulated memory, attaches one visual and calls the retail marine tick with the recorded player pose and delta. No-hit queries model open air. Weapon action and skeletal animation are stubbed. The member carries state continuously within each recording. Its XYZ matched all 346 death and 500 glider samples. No recorded marine coordinates are fed back. The independent standalone regression in `tests/phase4/test_unit_actors.c` uses the ordinary replay inputs and the real level geometry. See the [review](review-2026-12-19.md#player-squad-results) for coverage.
 
+### Marine suit contact
+
+The direct launcher (`src/hook/mission.c` near line 10335) sets the player model at `0xA04635` from `rand() & 1`. At `0x483258` the load snapshot already contains that roll. Reading bit 16 selects the same model without an extra draw. At `0x48B677` escorts use the mission suit and IDs 2 and 4 take the female variant. In rag02 the player and mate have separate assault skeletons (`0x539694` and `0x5397C4`). In Anub01 and oasis6 both use the same variant.
+
+`motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. Draw culling, multiple writers and glider collision need separate checks.
+
+* At rag02 tick 1 the escort's identity root gives a foot push of `(-12, -20, 0)` at depth 23. The alternative shared player root from `fwait7.mc` also matches the first root of `fstand1.mc`. Its depth-2 contact has normal Z 1452 and is rejected at `0x43072A`.
+* The switch to clip 9 (`0x49E7F4`) starts playback without advancing it (`0x49E9DD`). During negative time the translation moves halfway to the first frame per update and angles move 35 percent. The joint before ticks 3, 4 and 5 progresses through `(2,100,216)`, `(3,150,324)` and `(5,200,432)`. The last is `frun2.mc` frame zero.
+* At tick 5 probe 2 produces `(-2, -16, -6)`. The player adds the arithmetic right shift by eight of each component on the same tick (`src/hook/mission.c` around 22682 and 22812). The resulting XY change is `(-3, -17)`. Run `python3 -B tools/emulate_marine_contact.py "$GOG"` for the isolated collision, filter and displacement checks.
+* At tick 22 the short lateral jet path reads `[esp+0x100]` at `0x4A1124` without storing the usual distance quotient. The preceding sight ray left `0x49EAB4` in this word, 52 bytes below the caller's stack pointer. The displacement divided by this value vanishes before velocity smoothing. The second test in `tools/emulate_marine_escort.py` varies just the target kind, yielding XY `(16203, 8066)` without the ray and the recorded `(16201, 8077)` with it.
+
 ### Hydran brain and body
 
 The Hydran ground classes walk through two parts that the slot table does not show: a brain that runs behaviors, and a body that moves the actor.

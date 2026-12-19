@@ -189,6 +189,9 @@ int     ow_body_toggle_glider(ow_body_state *b, int key_down,
                               int mission_allows_glider, int suit_has_glider,
                               int jets_enabled);
 
+/* 0x5277D0, shared by player and marine motion slots. */
+int32_t ow_body_motion_delay(int clip);
+
 /* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
  * actions uses OW_SIM_ACT_* bitmask; mouse_dx/dy are standalone float pixel deltas.
  * rng_fn (optional) returns a 15-bit rand() value matching 0x4C65D9 (0..32767). */
@@ -201,6 +204,7 @@ typedef struct ow_body_control_context {
     void *user;
     int slot;
     int scripted;
+    const ow_col_escorts *escorts;
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,
