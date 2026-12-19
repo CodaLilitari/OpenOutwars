@@ -2,7 +2,7 @@
 """Check flying assassin updates on a local GOG 1.0 installation (Unicorn 2.x).
 
 Only the selected squad runs, in member order, with open air and no target
-scan. The loading seed, player pose and frame delta come from OWTR. Neither
+scan. The load seed, player pose, glider state and delta come from OWTR. Neither
 the squad's positions nor the per-tick random states are inputs to the actors.
 """
 from __future__ import annotations
@@ -85,6 +85,12 @@ def run(exe: Path, name: str, index: int, members: int, depth: int) -> bool:
     if len(actors) != members or em.seed != int(header["rng_after_load"], 16):
         raise ValueError(f"Load mismatch in {name}")
     calls = [[HP_ROLL], [], STEER, [], []]
+    if mission == "ANUB03":
+        # The second flyer is close enough to pick a flank. Both look at
+        # the pilot's wing state, then draw a speed on each hunt update.
+        if index == 14:
+            calls[2] = [0x481B18, 0x410062, 0x481B64, 0x410062, 0x481BB7, 0x481D34] + STEER
+        calls[3:] = [[0x481DBA], [0x481DBA]]
     if mission == "rag02":
         calls = [[HP_ROLL], [], [], [], [0x432F0E]]
     for t in range(depth):
@@ -95,6 +101,7 @@ def run(exe: Path, name: str, index: int, members: int, depth: int) -> bool:
         dt = int(fields[2])
         x, y, z, yaw, pitch, roll = map(int, fields[7:13])
         em.mu.mem_write(PLAYER + 0x24, struct.pack("<3i3h", x, y, z, pitch, roll, yaw))
+        em.mu.mem_write(PLAYER + 0x49, bytes([int(fields[21], 0) & 1]))
         em.call(0x4C5DB0, PLAYER + 0x30, em.r32(PLAYER + 4) + 0xB4, limit=10_000)
         eul.set_frame(em, t, dt, int(fields[3]))
         for actor in actors:
@@ -106,9 +113,9 @@ def run(exe: Path, name: str, index: int, members: int, depth: int) -> bool:
         expected = tuple(map(int, unit[1:4]))
         got = struct.unpack("<3i", em.mu.mem_read(actors[0] + 0x24, 12))
         if got != expected:
-            print(f"{name} matched {t} ticks, first isolated difference at {t}: {got} != {expected}")
+            print(f"{name} squad {index} matched {t} ticks, first isolated difference at {t}: {got} != {expected}")
             return False
-    print(f"{name} matched {depth} ticks")
+    print(f"{name} squad {index} matched {depth} ticks")
     return True
 
 
@@ -123,6 +130,7 @@ def main() -> None:
     check_health(exe)
     matched = True
     for name, index, members in (("ANUB03_death", 1, 1), ("ANUB03_glider", 1, 1),
+                                 ("ANUB03_death", 14, 1), ("ANUB03_glider", 14, 1),
                                  ("rag02_idle", 3, 1), ("Mik01_route", 15, 2)):
         if not run(exe, name, index, members, args.depth):
             matched = False

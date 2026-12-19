@@ -539,6 +539,44 @@ static void test_traces_ground_following(void)
 #endif
 }
 
+/* One controller tick at 0x417DB0 per state using the GOG 1.0 flyer
+ * handler table. Test angular wrap and the integrated displacement. */
+static void test_flyer_table(void)
+{
+    static const int32_t expected[8][3] = {
+        {28, -59, 10}, {-2, -104, 15}, {2, -103, 19}, {2, -94, 17},
+        {28, -59, 8}, {1, -103, 19}, {1, -94, 18}, {28, -59, 8}
+    };
+    static const int16_t angles[4][3] = {
+        {425, -261, 712}, {425, -307, 712}, {425, -275, 705}, {431, -277, 712}
+    };
+    int state;
+    for (state = 13; state <= 20; state++) {
+        ow_hy_actor a;
+        ow_hy_entry e;
+        int idx = state <= 14 ? state - 13 : (state <= 17 ? 2 : 3);
+        memset(&a, 0, sizeof a);
+        ow_hy_body_reset(&a.body);
+        ow_hy_bind_body(&a);
+        ow_hy_brain_reset(&a.brain);
+        ow_hy_flyer_behaviors(&a.brain);
+        a.ang[0] = 420; a.ang[1] = -300; a.ang[2] = 700;
+        a.body.vel[0] = 89; a.body.vel[1] = -48; a.body.vel[2] = 26;
+        a.body.ang_vel[0] = 5; a.body.ang_vel[1] = -7; a.body.ang_vel[2] = 12;
+        a.body.rate = 18;
+        ow_hy_entry_clear(&e);
+        e.vel[0] = -75; e.vel[1] = 160; e.vel[2] = 60;
+        e.ang[0] = 1400; e.ang[1] = 400; e.ang[2] = -900;
+        e.turn_rate = 120; e.rate = 45;
+        e.count = 2; e.duration = 3;
+        ow_hy_behavior_push(&a.brain, state, 105, 50, &e);
+        ow_hy_behavior_stack_tick(&a.brain, &a.body, 20);
+        CHECK(!memcmp(a.pos, expected[state - 13], sizeof a.pos), "flyer world displacement");
+        CHECK(!memcmp(a.ang, angles[idx], sizeof a.ang), "flyer pitch, bank and yaw");
+        CHECK(a.brain.count == (state != 14), "only the timed wait completed");
+    }
+}
+
 int main(void)
 {
     test_body();
@@ -546,6 +584,7 @@ int main(void)
     test_drive_and_pop();
     test_turns();
     test_laborer_table();
+    test_flyer_table();
     test_berzerker_table_and_halt();
     test_isqrt();
     test_move_ground();

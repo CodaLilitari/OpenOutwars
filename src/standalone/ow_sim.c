@@ -277,10 +277,13 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 sim_broadcast_event(sim, 1u, p0, 0, 0, 0, depth + 1);
                 break;
             case 1: /* Eliminate / kill */
-                u->alive  = 0;
-                u->active = 0;
-                u->hp     = 0;
-                sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
+                /* actor_die (0x453EA0) leaves the active bit alone. A
+                 * dropship keeps its squad member even at zero HP. */
+                u->hp = 0;
+                if (u->type_id != 5012 && u->alive) {
+                    u->alive = 0;
+                    sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
+                }
                 break;
             case 2: /* Clear flag */
                 if (p2 == 0) {

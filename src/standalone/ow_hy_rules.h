@@ -79,6 +79,13 @@ typedef struct ow_hy_world ow_hy_world;
 struct ow_hy_world {
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
+    const int32_t *order_unit_pos; /* live scripted squad's +0x48 */
+    const int16_t *order_unit_ang; /* +0x60 */
+    int16_t   order_actor;         /* last live member, squad target +0xDC */
+    const int16_t *player_ang;
+    int       player_gliding;     /* player record +0x49 */
+    const int16_t *mate_ang;
+    int       broadcast_threat;    /* flyer sight can alert its whole squad */
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
@@ -112,6 +119,13 @@ struct ow_hy_world {
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
 
+/* One axis of the dropship's Hold motion (0x410098). */
+typedef struct ow_hy_hover_counter {
+    uint8_t fresh, returning;
+    int8_t direction;
+    int16_t count, limit;
+} ow_hy_hover_counter;
+
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
     ow_hy_order_list orders;      /* +0x178 */
@@ -122,7 +136,7 @@ typedef struct ow_hy_laborer {
     ow_hy_order_list o184;        /* +0x184: "hunt" */
     uint8_t  en178, en17c, en180, en184;
     int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor,
-                                     4 a nav point (Fire On's) */
+                                     4 a nav point (Fire On's), 5 the scripted squad */
     int32_t  target_actor;        /* that actor's index, or the nav point's */
     int32_t  side;                /* +0x18 */
     int32_t  range;               /* +0x164 */
@@ -162,7 +176,15 @@ typedef struct ow_hy_laborer {
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
     /* Class-specific hunt choices */
     uint8_t  assassin;            /* 1070: walking assassin */
-    uint8_t  mortar;              /* 1030: separate hunt and post-tick sound roll */
+    uint8_t  flyer;               /* 1060 and 5012: +0x180 owns the hunt, +0x184 the brain */
+    ow_hy_hover_counter hover[3]; /* 5012: +0x1BC, +0x1C4, +0x1CC in Z, X, Y order */
+    uint8_t  air_hunt;            /* +0x1F4: glider-specific pursuit */
+    uint8_t  circling;            /* +0x1F5: near the offset target */
+    struct { int32_t pos[3], life, size; } exhaust;
+    uint8_t  low_hp;              /* flyer +0x1A1 */
+    uint8_t  fire_request;        /* primary weapon request, before cooldown/ammo */
+    uint8_t  is_laborer;          /* type 1020 */
+    uint8_t  mortar;              /* 1030 and 1090 share 0x423EA8 */
     int16_t  magazine, capacity;  /* +0x66, +0x64 on the mortar's primary */
     int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
@@ -179,7 +201,21 @@ struct ow_hy_rule_ctx {
     ow_hy_actor       *a;
     const ow_hy_world *w;
     uint32_t          *seed;      /* the game's rand() state */
+    int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
+
+/* Flying assassin, 0x4323F0 / 0x432870. */
+void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                      int32_t side, int32_t hp);
+void ow_hy_flyer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
+                      uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
+                      int32_t scale);
+
+/* Dropship Hold, 0x428110 / 0x4283FC. Set phase from the load's f1f0. */
+void ow_hy_dropship_init(ow_hy_laborer *l, int32_t side, int32_t hp);
+void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
+                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
+                         int32_t scale);
 
 /* Shared route orders of the mortar (0x423910), spawn (0x48F310) and hopper (0x439540). */
 void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,

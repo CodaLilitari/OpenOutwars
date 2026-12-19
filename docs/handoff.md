@@ -6,18 +6,14 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-Three recordings match throughout, totaling 2,360 ticks. These are
-`Jug01_idle`, `Anub01_combat_jet` and `ANUB05_idle`. The oasis6 hopper
-also matches on all 901 ticks. The [mortar hunt](reverse-engineering.md#mortar-hunt)
-brings oasis6 to 28 exact ticks. Then the wingman differs by three units in Y.
-The mortar takes damage nine ticks early and the first flag mismatch has
-moved earlier from tick 599 to 249. Replays synchronize the random state each tick.
-Continuous random state still differs. The player squad now matches every
-tick of the three Anubis recordings with a wingman. [The remaining first
-differences](review-2026-12-19.md#player-squad-results) include type 1060
-flyers in four recordings. The [flyer probe](review-2026-12-19.md#first-flyer-draw)
-checks the first HP roll per member and the steering draws. Laborer Attack and Flee
-now run on the supported orders. The [15 December handoff](#latest-handoff-15-december-2026-evening)
+Five recordings now match throughout with per-tick RNG synchronization,
+totaling 3,206 ticks. Both ANUB03 runs join `Jug01_idle`, `Anub01_combat_jet`
+and `ANUB05_idle`. Every load matches. Only 2 of 6,874 comparable RNG ends
+equal the next original start. See [flight and marine aiming](reverse-engineering.md#flying-assassin)
+for steering, defender sounds, target scoring and visual reuse.
+[Remaining differences](review-2026-12-19.md#original-recordings) begin at
+rag02 tick 1 (player push and wingman), Mik01 tick 22 (dropship hover)
+and oasis6 tick 28 (wingman). The [15 December handoff](#latest-handoff-15-december-2026-evening)
 below records the state before these changes.
 
 **14 December 2026 review and active worklist:**

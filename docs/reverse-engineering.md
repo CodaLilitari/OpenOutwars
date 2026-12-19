@@ -310,6 +310,19 @@ Type 1060 setup (`0x4323F0`) writes 49 to the remembered health field at `+0x19C
 
 Run `python3 -B tools/emulate_flying_assassin.py "$GOG"` to check the boundaries, initial draws and lead positions. [The isolated results](review-2026-12-19.md#first-flyer-draw) include the first differences beyond the tested five ticks.
 
+The flying assassin registers states 13–20 at `0x4324B0` through `0x43256D`. The steering step at `0x419248` chooses three-dimensional goals. In ANUB03 the ten missile defenders (1090) share mortar setup and draw for sound at `0x423F6E` even with no target. At tick 2 unit 14 takes six route draws before unit 1's seven steering draws. When the player glides, `0x432A14` selects the alternate hunt, including the speed draw at `0x481DBA`. The initial long-range approach uses a distance threshold of 35,200. The flyer copies its pose to the model before adjusting altitude.
+
+The 5012 dropship's Hold at `0x480A24` advances three independent counters in Z, X, Y order with steps of 8, 2, 2. Each calls `0x410098` to select direction and length only at the start of a trip. The turret is separate. The script's Eliminate calls `0x453EA0`, which clears actor HP and leaves the squad's active bit set. Type 5012 skips the live-count decrement. Per-member damage, full weapon cooldowns, spread and projectile creation remain incomplete.
+
+### Marine Hold and inherited facing
+
+On Hold, `0x413FE0` scores individual actors using their positions. The motion contribution at `0x453D5B` uses the Manhattan displacement of the **visual** divided by the frame delta before scaling by 25 and capping at 400. The base is 200. The previous signature decays by the delta down to the new value. The standalone's marine scan covers attached enemies with motion signatures. Weapon boosts are pending.
+
+Mik01 unit 2 scans on tick 13. Under the observed member positions, the fourth laborer wins with score 396. A clear sight test at `0x49EA18` lets `0x4A09A4` aim on the following update. The visual keeps the pre-turn yaw. At tick 124 the first mortar in unit 7 inherits the slot after the marine's scripted death. The ground probe with yaw −1178 samples the slope near (42468, 35162), giving the recorded Z 5421 then 5396. The trace contains only squad positions, so the actor selection is a reconstruction checked against GOG routines and the resulting trajectory.
+
+Stationary marine animation selection at `0x49E8D0` tests a fresh 600–1111 tick threshold even if the motion has ended. The ordinary stand and nine wait clips use the male motion lengths and delays for type 100. For the laborer's Fire On, `0x447F21` checks the previous sight result before the new staggered look. Mortar setup also registers the Fire On callbacks at `0x423E2F`.
+
+
 ### Player squadmates
 
 The player flag on a single-player mission unit has two uses. It identifies the player's rally point, and it lets the load create an escort squad when the mission lists squadmates. The record at `0x530014 + 0xE8 * squad` has a player-squad flag at `+0xA5`. The loader gives it order 9. Marine types 100 through 450 share the movement slots of vtable `0x526268`. The squad's creation type is 100. The individual type selection also reads the roster (see `src/hook/mission.c`, `player_types`).

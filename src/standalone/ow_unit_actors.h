@@ -44,6 +44,12 @@ typedef enum ow_ua_mode {
 } ow_ua_mode;
 
 typedef struct ow_ua_marine {
+    int32_t hold_pos[3];  /* +0x188: location at the start of Hold */
+    int holding;
+    int32_t aim_actor;    /* previous clear sight test, -1 for no target */
+    int fire_request;
+    int32_t idle_time;
+    uint8_t idle_clip;
     int32_t goal[3];      /* +0x1B0: current movement target */
     int32_t velocity[3];  /* +0x1E4: local displacement per update */
     ow_ua_mode mode;      /* +0x248, +0x240, +0x244 */
@@ -56,6 +62,7 @@ typedef struct ow_ua_member {
     int32_t            exists;  /* the factory made it */
     int32_t            visual;  /* pool slot while attached (+0x04), -1 when not */
     int32_t            alive;
+    int32_t            signature; /* actor +0x12, decays towards +0x160 */
     ow_hy_actor        hy;      /* pos, angles, ground state (all classes keep pos and ang
                                    here); hy.model.ang is the visual's, kept in the pool */
     ow_unit_setup_vals vals;    /* the setup's drawn values */
@@ -91,6 +98,7 @@ typedef struct ow_unit_actors {
      * or more stays free to the next member, and is never given back. */
     uint8_t      vis_owner[OW_UA_VISUALS];
     int16_t      vis_ang[OW_UA_VISUALS][3];     /* a visual's angles outlive its owner */
+    int32_t      vis_pos[OW_UA_VISUALS][3];
     uint32_t     load_draws;
     int32_t      global_74852c;
 } ow_unit_actors;

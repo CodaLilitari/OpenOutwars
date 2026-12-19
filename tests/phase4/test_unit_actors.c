@@ -5,6 +5,7 @@
  * selector is fed the original's recorded positions, and the recordings
  * are replayed to compare the squads that stand still. */
 #include "standalone/ow_unit_actors.h"
+#include "standalone/ow_fly_steer.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_units_core.h"
@@ -337,6 +338,212 @@ static void test_route_members(void)
         }
         CHECK(l->orders.active && l->orders.frames == 1 && l->last_hp == l->hp,
               "the route starts before the first movement action");
+    }
+}
+
+/* 0x419248 with an empty world or one reported obstacle. */
+static void flight_probe(void *user, const int32_t a[3], const int32_t b[3],
+                         int32_t width, ow_hy_ray *hit)
+{
+    (void)a;
+    (void)b;
+    CHECK(width == 224, "flight clearance width");
+    *hit = *(const ow_hy_ray *)user;
+}
+
+static void test_flight_steering(void)
+{
+    static const int32_t xyz[3][3] = {{1024, 2048, 3096}, {0, 0, 0}, {0, 0, 0}};
+    static const int32_t target[3][3] = {{0, 0, 0}, {1800, 2400, 100}, {0, 0, 10240}};
+    static const int32_t wander[3][3] = {{5952, 9536, 3192}, {1928, 9888, 196}, {-4725, 8925, 3654}};
+    static const int32_t endpoint[3][3] = {{4522, 7401, 3125}, {1207, 6281, 98}, {-2852, 5428, 1810}};
+    static const int16_t heading[3][3] = {{-4, 0, 377}, {-11, 0, 124}, {-188, 0, -316}};
+    static const int32_t duration[3] = {71, 106, 61};
+    static const int32_t origin[3] = {0, 0, 0};
+    int32_t goal[3] = {0, 2000, 0};
+    ow_hy_steer st;
+    ow_hy_world w;
+    ow_hy_ray ray;
+    uint32_t seed;
+    int32_t draws;
+    int i;
+    memset(&w, 0, sizeof w);
+    for (i = 0; i < 3; ++i) {
+        seed = 0x2468ACE1u;
+        draws = 0;
+        ow_fly_steer_init(&st);
+        st.active = 1;
+        ow_hy_steer_set_mode(&st, (int8_t)(i + 1));
+        w.dt_ticks = i == 0 ? 2 : 3;
+        if (!i) {
+            ow_fly_steer_tick(&st, xyz[i], 0, NULL, &w, &seed, &draws);
+            CHECK(!draws && st.frames == 1 && st.duration == 1 &&
+                  st.heading[0] == 400 && st.heading[2] == -1747,
+                  "first flight probe uses the previous point without a draw");
+        }
+        ow_fly_steer_tick(&st, xyz[i], 0, i ? target[i] : NULL, &w, &seed, &draws);
+        CHECK(draws == (i == 2 ? 4 : 7) && seed == (i == 2 ? 0x6A62361Du : 0xEA5AB660u),
+              "flight wander random state");
+        CHECK(!memcmp(st.wander, wander[i], sizeof st.wander) && st.duration == duration[i],
+              "flight wander point and duration");
+        CHECK(!memcmp(st.heading, heading[i], sizeof st.heading) &&
+              !memcmp(st.point, endpoint[i], sizeof st.point), "flight wander angles and ray");
+    }
+    ow_fly_steer_init(&st);
+    st.active = 1;
+    memset(&ray, 0, sizeof ray);
+    w.probe = flight_probe;
+    w.probe_user = &ray;
+    ray.flags = 1;
+    ray.pos[1] = 1000;
+    draws = 0;
+    ow_fly_steer_tick(&st, origin, 0, goal, &w, &seed, &draws);
+    CHECK(st.state == 2 && st.probe == 2000 && st.avoid == 170 &&
+          st.side == -1 && st.pitch_offset == 113, "blocked probe turns and climbs");
+    goal[1] = 5000;
+    ray.flags = 5;
+    ray.normal[2] = -1024;
+    ow_fly_steer_tick(&st, origin, 0, goal, &w, &seed, &draws);
+    CHECK(st.state == 0 && st.probe == 6400 && st.side == 1 &&
+          !st.avoid && !st.pitch_offset && !draws, "clear heightfield resets the probe");
+    CHECK(st.heading[0] == -113 && st.heading[2] == -170 &&
+          st.point[0] == -506 && st.point[1] == 1903 && st.point[2] == 341,
+          "the shortened probe is used before it resets");
+}
+
+/* Isolated 0x432870 updates of the second ANUB03 glider attacker.
+ * The fixture starts with the post-load seed and no other actors. */
+static void test_glider_pursuit(void)
+{
+    static const int16_t ang[3] = {113, 0, 1934}, player_ang[3] = {0};
+    static const int32_t pos[3] = {-16896, -73728, 40000};
+    static const int32_t offset[3] = {-11557, 3331, -203};
+    static const int32_t goal[3] = {-11557, -92569, 38293};
+    static const int32_t player_y[4] = {-96000, -95958, -95929, -95900};
+    static const int32_t scale[4] = {20, 21, 31, 31};
+    int32_t player[3] = {0, 0, 38496};
+    ow_hy_actor a;
+    ow_unit_setup_vals vals;
+    ow_hy_laborer l;
+    ow_hy_world w;
+    uint8_t kind = 0;
+    uint32_t seed = 0xF33A4E10u;
+    memset(&a, 0, sizeof a);
+    memset(&vals, 0, sizeof vals);
+    memset(&w, 0, sizeof w);
+    vals.f1e4 = 194; vals.f1e8 = 221; vals.f1ec = 318; vals.f1f0 = 1;
+    vals.f1f8 = 49; vals.f1fc = 19;
+    memcpy(a.pos, pos, sizeof pos);
+    memcpy(a.ang, ang, sizeof ang);
+    a.height = 10;
+    a.has_model = 1;
+    ow_hy_body_reset(&a.body);
+    ow_hy_bind_body(&a);
+    ow_hy_brain_reset(&a.brain);
+    ow_hy_flyer_behaviors(&a.brain);
+    ow_hy_flyer_init(&l, &vals, 1, 22);
+    w.order.command = OW_ORD_ATTACK;
+    w.order_unit_is_player = 1;
+    w.player_gliding = 1;
+    w.player_pos = player;
+    w.player_ang = player_ang;
+    w.target_kind = &kind;
+    for (w.frame_count = 0; w.frame_count < 4; ++w.frame_count) {
+        player[1] = player_y[w.frame_count];
+        w.dt_ticks = w.frame_count == 1 ? 3 : 2;
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, scale[w.frame_count]);
+        CHECK(!memcmp(a.pos, pos, sizeof pos), "the second flyer turns in place");
+        if (w.frame_count == 0)
+            CHECK(seed == 0xC3FC4D09u && !kind && l.last_hp == 22 && !l.damaged,
+                  "order selection then health roll");
+        else if (w.frame_count == 1)
+            CHECK(l.draws == 1 && kind == 2 && !l.air_hunt && l.steer.heading[2] == 146,
+                  "acquire the player after choosing the initial wander");
+        else if (w.frame_count == 2)
+            CHECK(seed == 0xF9983272u && l.draws == 14 && l.air_hunt && l.hunt_kind == 2 &&
+                  l.hunt_wait == 116 && !memcmp(l.nav_pos, offset, sizeof offset) &&
+                  l.steer.heading[0] == -35 && l.steer.heading[2] == 1399 && !a.brain.count,
+                  "six flank draws precede the seven steering draws");
+        else
+            CHECK(seed == 0x9B5866C3u && !memcmp(l.hunt_point, goal, sizeof goal) &&
+                  a.ang[0] == 113 && a.ang[1] == 43 && a.ang[2] == 1877,
+                  "follow the moving glider with the stored offset");
+    }
+    w.player_gliding = 0;
+    ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 31);
+    CHECK(!l.air_hunt && l.o180.active && !l.o180.frames && l.hunt_point[2] == player[2] + 320,
+          "folding the wings restarts regular pursuit");
+}
+
+/* Hold updates the visual before turning. 0x49E8D0 only runs on
+ * stationary updates. A new target reaches the turn on the next one. */
+static void test_marine_hold(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {1, 2};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {-4000, -1000, 96};
+    static const int16_t ang[3] = {0, 0, 3060};
+    ow_hy_world w;
+    ow_ua_member *mb;
+    uint32_t seed = 777u, expected = seed;
+    probe_ctx pc;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    pool_init(&g_ua, 2, sizes, first);
+    g_ua.squads[0].type = 100;
+    mb = &g_ua.squads[0].m[0];
+    CHECK(ow_ua_materialize(&g_ua, 0, start, ang) &&
+          ow_ua_materialize(&g_ua, 1, target, ang), "attach marine and target");
+    w.order.command = OW_ORD_HOLD;
+    w.order.target = 5;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.dt_ticks = 2;
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    CHECK(mb->hy.ang[2] == -1036 && mb->signature == 600 && seed == expected,
+          "first update wraps yaw and includes displacement of the visual");
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 2;
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    (void)ow_unit_rand(&expected);
+    CHECK(mb->marine.idle_time == 1 && mb->marine.idle_clip == 0 && mb->signature == 598 &&
+          mb->marine.aim_actor == 2 && seed == expected, "one idle roll and a new sight line");
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    (void)ow_unit_rand(&expected);
+    CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
+          seed == expected && mb->marine.idle_time == 0, "target turn rolls weapon only");
+}
+
+static void test_missile_hold(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0, 0, 160};
+    static const int16_t ang[3] = {0};
+    ow_hy_world w;
+    uint32_t seed = 2468u, expected;
+    ow_ua_member *mb;
+    memset(&w, 0, sizeof w);
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 2;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 1090;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach two missile defenders");
+    mb = g_ua.squads[0].m;
+    w.order.command = OW_ORD_HOLD;
+    w.order.target = 5;
+    w.dt_ticks = 2;
+    expected = seed;
+    for (w.frame_count = 0; w.frame_count < 3; ++w.frame_count) {
+        int m;
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, NULL, NULL);
+        for (m = 0; m < 2; ++m) {
+            if (!w.frame_count)
+                (void)ow_unit_rand(&expected);
+            CHECK(mb[m].lab.growl_timer == (ow_unit_rand(&expected) & 63),
+                  "each defender rolls its own sound after its damage check");
+        }
+        CHECK(seed == expected, "missile Hold rolls with no target");
     }
 }
 
@@ -758,6 +965,12 @@ static void test_traces_standing(void)
             else
                 CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
         }
+        if (strcmp(k_traces[n], "ANUB03_death") == 0 || strcmp(k_traces[n], "ANUB03_glider") == 0) {
+            uint32_t length = strcmp(k_traces[n], "ANUB03_death") == 0 ? 346u : 500u;
+            CHECK(tf.frame_count == length && rep.matched && rep.first_div_tick == -1,
+                  "ANUB03 matches player, triggers and squads throughout");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 146u, "ANUB03 load draws");
+        }
         if (strcmp(k_traces[n], "Jug01_idle") == 0) {
             CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
                   "Jug01 matches player, triggers and squads on all 900 ticks");
@@ -773,6 +986,25 @@ static void test_traces_standing(void)
             CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
                   "ANUB05 matches player, triggers and squads on all 900 ticks");
             CHECK(rep.load_rng == 1 && rep.load_draws == 142u, "ANUB05 load draws");
+        }
+        if (strcmp(k_traces[n], "Mik01_route") == 0) {
+            uint32_t same = 0;
+            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 22),
+                  "Mik01 matches through the dropship's first half-cycle");
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 2);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 2);
+                if (o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
+                    !memcmp(o->pos, a->pos, sizeof o->pos))
+                    ++same;
+            }
+            CHECK(same == tf.frame_count, "Hold marine and scripted elimination match throughout");
+            for (t = 124; t <= 131 && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 7);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 7);
+                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos),
+                      "mortar probes the slope with the marine's last visual yaw");
+            }
         }
         if (strcmp(k_traces[n], "oasis6_idle") == 0) {
             uint32_t alike = 0;
@@ -906,7 +1138,7 @@ static void test_traces_standing(void)
             patrol_ticks += n_ok;
             if (!stopped && !left && t == tf.frame_count)
                 patrols_whole++;
-            printf("  %s unit %u (type %d), walking on ported orders: %u ticks alike%s\n",
+            printf("  %s unit %u (type %d), moving on ported orders: %u ticks alike%s\n",
                    k_traces[n], (unsigned)u, (int)mu->type_id, (unsigned)n_ok,
                    (!stopped && !left && t == tf.frame_count) ? " (the whole recording)"
                    : left ? " (until an order not ported yet)"
@@ -917,11 +1149,11 @@ static void test_traces_standing(void)
     }
     ow_game_destroy(game);
     (void)remove(dump);
-    printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
+    printf("  moving on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 17, "the recordings have seventeen squads from tick 0 that walk on ported orders");
-    CHECK(patrols_whole >= 13, "thirteen of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 11800u, "they match the original for at least 11,800 ticks");
+    CHECK(patrols >= 24, "at least 24 squads move on ported orders from tick 0");
+    CHECK(patrols_whole >= 17, "seventeen of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 14200u, "they match the original for at least 14,200 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
@@ -941,8 +1173,12 @@ int main(void)
     test_mis_angles();
     test_inherited_angles();
     test_marine_escort();
+    test_marine_hold();
     test_member_orders();
     test_route_members();
+    test_flight_steering();
+    test_glider_pursuit();
+    test_missile_hold();
     test_lod_select();
     test_traces_lod();
     test_traces_standing();

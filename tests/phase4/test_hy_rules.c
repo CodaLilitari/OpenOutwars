@@ -345,12 +345,17 @@ static void test_hold_and_look(void)
     g_events = 0;
     draws_before = l.draws;
     for (t = 60; t < 70; t++) {
+        int prev = l.draws;
         w.frame_count = (uint32_t)t;
         ow_hy_laborer_tick(&l, &a, &w, &seed, flat_ground, NULL, 20);
+        CHECK(l.draws - prev == (t <= 62 ? 2 : 1), "weapon check precedes staggered look");
+        CHECK(l.fire_request == (t == 62), "only the last clear weapon check requests fire");
     }
     CHECK(g_events == 0 && l.sight == 0 && l.threat_frames == 2,
           "hidden, it posts nothing and counts two looks in ten frames");
-    CHECK(l.draws - draws_before == 10, "Hold draws once a tick while the target is in range");
+    /* The previous line of sight remains valid for the weapon check
+     * through t62, when the next staggered look observes the wall. */
+    CHECK(l.draws - draws_before == 13, "ten Hold rolls plus three weapon checks");
 
     /* out of range: the look forgets the target */
     player[1] = -0x8000;
@@ -1477,6 +1482,98 @@ static void test_mortar_hunt_cases(void)
     }
 }
 
+/* 0x4283FC under emulation, Mik01's first dropship with a fixed pose,
+ * clear ground, no target and a reset seed. The counters restart on
+ * different ticks, including the extra step past zero on the return. */
+static void test_dropship_hold(void)
+{
+    static const struct {
+        uint32_t frame;
+        int32_t pos[3];
+        int16_t pitch, roll;
+        int32_t draws;
+        uint32_t seed;
+    } cases[] = {
+        {  1, {1000, 2000, 3000}, 100, -80,  0, 0x12345678u},
+        {  2, {1002, 1998, 3008},  94, -76,  6, 0x7789FF42u},
+        { 30, {1054, 1974, 3200},  24, -21,  6, 0x7789FF42u},
+        { 44, {1026, 2002, 3088},  10,  -7,  6, 0x7789FF42u},
+        { 45, {1024, 2000, 3080},   9,  -6,  8, 0x6AC77C90u},
+        { 57, {1000, 1976, 2984},   0,   0, 10, 0x93BCCD8Eu},
+        { 59, { 996, 1972, 2968},   0,   0, 12, 0xAFCFD1BCu},
+        {116, { 954, 2002, 2944},   0,   0, 12, 0xAFCFD1BCu},
+        {117, { 956, 2000, 2952},   0,   0, 14, 0x253C349Au},
+    };
+    ow_hy_laborer l;
+    ow_hy_actor a;
+    ow_hy_world w;
+    uint32_t seed = 0x12345678u;
+    size_t i;
+
+    memset(&a, 0, sizeof a);
+    memset(&w, 0, sizeof w);
+    a.has_model = 1;
+    a.height = 15;
+    a.pos[0] = 1000;
+    a.pos[1] = 2000;
+    a.pos[2] = 3000;
+    a.ang[0] = 100;
+    a.ang[1] = -80;
+    a.ang[2] = 700;
+    ow_hy_body_reset(&a.body);
+    ow_hy_bind_body(&a);
+    ow_hy_flyer_behaviors(&a.brain);
+    a.body.f44 = 1000;
+    a.body.f48 = 341;
+    a.body.f4c = 60;
+    w.order.command = 5;
+    w.order.target = 5;
+    w.dt_ticks = 2;
+    ow_hy_dropship_init(&l, 0, 60);
+    l.phase = 4;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        while (w.frame_count < cases[i].frame) {
+            w.frame_count++;
+            ow_hy_dropship_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+        }
+        CHECK(l.orders.active && l.en17c == (w.frame_count > 1),
+              "dropship selects Hold one update before running it");
+        CHECK(l.draws == cases[i].draws && seed == cases[i].seed,
+              "dropship hover draws only when an axis starts a trip");
+        CHECK(!memcmp(a.pos, cases[i].pos, sizeof a.pos) &&
+              !memcmp(a.model.pos, a.pos, sizeof a.pos) &&
+              a.ang[0] == cases[i].pitch && a.ang[1] == cases[i].roll && a.ang[2] == 700,
+              "dropship hover, leveling and model pose match the original");
+        if (w.frame_count == 1) {
+            /* Branch from the selection tick to test a moving dropship. */
+            ow_hy_actor moving = a;
+            ow_hy_laborer braking = l;
+            ow_hy_world next = w;
+            uint32_t brake_seed = seed;
+            next.frame_count++;
+            ow_hy_bind_body(&moving);
+            moving.body.vel[0] = 30;
+            moving.body.vel[1] = 80;
+            moving.body.vel[2] = -40;
+            ow_hy_dropship_tick(&braking, &moving, &next, &brake_seed, NULL, NULL, 20);
+            CHECK(moving.body.vel[0] == 29 && moving.body.vel[1] == 79 &&
+                  moving.body.vel[2] == -39 && brake_seed == 0x7789FF42u &&
+                  moving.pos[0] == 1076 && moving.pos[1] == 2010 && moving.pos[2] == 2955,
+                  "dropship Hold brakes residual velocity through the flyer stack");
+        } else if (w.frame_count == 2) {
+            CHECK(l.hover[0].limit == 27 && l.hover[1].limit == 28 && l.hover[2].limit == 21,
+                  "dropship draws direction and length in Z, X, Y order");
+        }
+    }
+    ow_hy_dropship_init(&l, 0, 60);
+    a.has_model = 0;
+    seed = 0x12345678u;
+    w.frame_count = 1;
+    ow_hy_dropship_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(l.draws == 1 && seed == 0x0B719151u && l.hover[0].fresh,
+          "a model-less dropship draws its probe skip id before Hold runs");
+}
+
 int main(void)
 {
     test_vectors();
@@ -1491,6 +1588,7 @@ int main(void)
     test_assassin_hunt();
     test_assassin_hunt_cases();
     test_mortar_hunt_cases();
+    test_dropship_hold();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

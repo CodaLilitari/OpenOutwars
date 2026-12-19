@@ -99,6 +99,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_unit_actors.c
         src/standalone/ow_hy_rules.c
         src/standalone/ow_hy_steer.c
+        src/standalone/ow_fly_steer.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c

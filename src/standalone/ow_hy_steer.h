@@ -50,6 +50,7 @@ typedef struct ow_hy_steer {
     int32_t stuck;        /* +0x80 */
     int32_t margin;       /* +0x84: the probe's width for bounding spheres and box planes */
     int32_t normal[3];    /* +0x88 */
+    int32_t pitch_offset; /* +0x98: flight steering only, retained across 0x4180C4 */
 } ow_hy_steer;
 
 /* A ray's result as the steering reads it (world_raycast's block, 0xF8D360). */

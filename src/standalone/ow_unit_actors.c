@@ -141,7 +141,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->hy.pos[k] = pos[k] + off[k];
                 mb->hy.ang[k] = ang[k];
             }
-            if (ls->player) {
+            if (ls->player || ls->type == 100) {
                 /* 0x49E42C saves the formation point before materialization. */
                 memcpy(mb->marine.goal, mb->hy.pos, sizeof mb->marine.goal);
                 mb->marine.sweep = mb->marine.offset = 113;
@@ -158,7 +158,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
                                    ow_units_core_stats_get(1020u).max_hp);
-            } else if (ls->type == 1030 || ls->type == 1190 || ls->type == 1230) {
+            } else if (ls->type == 1030 || ls->type == 1090 || ls->type == 1190 || ls->type == 1230) {
                 /* Shared ground turns and drive, with class-specific stops. */
                 if (ls->type == 1230) {
                     ow_hy_berzerker_behaviors(&mb->hy.brain);
@@ -166,7 +166,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 } else {
                     ow_hy_laborer_behaviors(&mb->hy.brain);
                 }
-                if (ls->type == 1030) {
+                if (ls->type == 1030 || ls->type == 1090) {
                     ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 5);
                     ow_hy_brain_set_behavior(&mb->hy.brain, 11, ow_hy_beh_stop, 4);
                 } else if (ls->type == 1190) {
@@ -183,6 +183,21 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_berzerker_init(&mb->lab, &mb->vals, sq->side,
                                      ow_units_core_stats_get((uint16_t)ls->type).max_hp);
+            } else if (ls->type == 1060 || ls->type == 5012) {
+                /* 0x432470: the flight brain uses the same body binding. */
+                ow_hy_flyer_behaviors(&mb->hy.brain);
+                mb->hy.body.f44 = 1000;
+                mb->hy.body.f48 = 341;
+                mb->hy.body.f4c = 60;
+                if (ls->type == 5012) {
+                    height = 15;
+                    ow_hy_dropship_init(&mb->lab, sq->side, ow_units_core_stats_get(5012u).max_hp);
+                    mb->lab.phase = mb->vals.f1f0;
+                } else {
+                    height = 10;
+                    ow_hy_flyer_init(&mb->lab, &mb->vals, sq->side,
+                                     ow_units_core_stats_get(1060u).max_hp);
+                }
             } else if (ls->type == 1070) {
                 /* walking_assassin_setup: its behaviors and rules */
                 ow_hy_assassin_behaviors(&mb->hy.brain);
@@ -293,6 +308,14 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
         if (cmd == 3u)
             return target != 0u || order_unit_is_player;
         return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u || cmd == 12u;
+    }
+    if (type == 100 || type == 5012)
+        return cmd == 5u && target == 5u;
+    if (type == 1060)
+        return (cmd == 3u && target == 0u) || ((cmd == 0u || cmd == 2u) && target == 3u);
+    if (type == 1090 || type == 1030) {
+        if (cmd == 10u) return target == 2u;
+        if (cmd == 5u) return target == 2u || target == 5u;
     }
     if (type == 1030 || type == 1230)
         return cmd == 0u || (cmd == 2u && target == 3u);
@@ -439,7 +462,7 @@ static void marine_route(ow_ua_member *mb, const int32_t dst[3],
 /* 0x4A0CE4. On foot the movement basis precedes the turn. In a
  * glider, yaw follows the previous bank, then the new attitude is
  * used for both projections. Keep the two sequential comparisons. */
-static void marine_move(ow_ua_member *mb, int32_t dt, int drop)
+static void marine_move(ow_ua_member *mb, int32_t dt, int drop, const int32_t *aim)
 {
     ow_ua_marine *m = &mb->marine;
     int16_t *ang = mb->hy.ang;
@@ -450,7 +473,7 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop)
     int32_t turn, limit, dist, rate;
     int forward, k;
 
-    marine_look(p, m->goal, look);
+    marine_look(p, aim ? aim : m->goal, look);
     turn = marine_wrap((int32_t)look[2] - ang[2]);
     if (m->mode == OW_UA_GLIDE) {
         int32_t bank = ang[1], pitch = ang[0];
@@ -465,7 +488,7 @@ static void marine_move(ow_ua_member *mb, int32_t dt, int drop)
         ow_col_angles_to_matrix(ang, mat);
     } else {
         ow_col_angles_to_matrix(ang, mat);
-        if (ow_proj_dist_approx(p, m->goal) <= 320) turn = 0;
+        if (!aim && ow_proj_dist_approx(p, m->goal) <= 320) turn = 0;
         ang[2] = (int16_t)marine_wrap(ang[2] + marine_limit(turn, 24 * dt));
     }
     for (k = 0; k < 3; k++) delta[k] = m->goal[k] - p[k];
@@ -545,6 +568,25 @@ static void marine_ground(ow_ua_member *mb, int32_t dt, int drop,
     m->thrust = m->mode == OW_UA_JET || m->velocity[2] < -16;
 }
 
+/* 0x453D5B measures displacement of the visual, including the first
+ * update after reusing a slot. Divide before applying the factor of 25.
+ * Weapon and damage bonuses to the base signature are separate. */
+static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
+{
+    int32_t *prev = ua->vis_pos[mb->visual];
+    int64_t distance = 0;
+    int32_t current, k;
+    for (k = 0; k < 3; k++) {
+        int64_t d = (int64_t)mb->hy.pos[k] - prev[k];
+        distance += d < 0 ? -d : d;
+        prev[k] = mb->hy.pos[k];
+    }
+    if (dt > 0) distance /= dt;
+    current = 200 + (distance >= 16 ? 400 : 25 * (int32_t)distance);
+    if (dt > 0) mb->signature -= dt;
+    if (mb->signature < current) mb->signature = current;
+}
+
 int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
                  const int16_t player_ang[3], ow_hy_ground_fn ground,
                  void *user, int32_t pos[3], int16_t ang[3])
@@ -570,8 +612,9 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
         dst[1] += w->player_pos[1];
         dst[2] = w->player_pos[2];
         marine_route(mb, dst, w, ground, user);
-        marine_move(mb, w->dt_ticks, sq->drop);
+        marine_move(mb, w->dt_ticks, sq->drop, NULL);
         marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
+        member_signature(ua, mb, w->dt_ticks);
         for (k = 0; k < 3; k++) {
             if (count == 0) ang[k] = mb->hy.ang[k];
             ua->vis_ang[mb->visual][k] = mb->hy.ang[k];
@@ -582,6 +625,41 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
     if (!count) return 0;
     for (k = 0; k < 3; k++) pos[k] = (int32_t)(sum[k] / count);
     return 1;
+}
+
+/* Marine stationary motion selection (0x49E8A4). The motion clock
+ * starts at minus the delay, the idle counter at one. At normal speed
+ * the period is twice the frame count minus one. The type 100 slots
+ * below use the male stand/wait lengths from motion.ff and 0x5277D0.
+ * We only need the end test here, not the skeletal poses. */
+static void marine_hold_motion(ow_ua_marine *m, int moving, int32_t dt, uint32_t *seed)
+{
+    static const int frames[] = {221, 233, 114, 89, 136, 136, 133, 131, 93, 233};
+    static const uint8_t choices[] = {0, 0, 0, 0, 0, 27, 28, 25, 21, 22, 22, 23, 26, 24, 21, 21};
+    uint8_t clip = m->idle_clip;
+    int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
+    int delay = (clip == 0 || clip == 24) ? 15 : 30;
+    int limit;
+    if (moving) {
+        m->idle_time = 0;
+        m->idle_clip = 2; /* turn, returns to stand */
+        return;
+    }
+    if (!seed) return;
+    limit = 600 + (int)(ow_unit_rand(seed) & 511u);
+    if (m->idle_time <= 0 || m->idle_time > limit ||
+        m->idle_time >= frames[slot] * 2 + delay) {
+        clip = 0;
+        if (m->idle_clip == 0) {
+            clip = choices[ow_unit_rand(seed) & 15u];
+            if (clip == 28 && !(ow_unit_rand(seed) & 1u)) clip = 29;
+        }
+    }
+    if (clip != m->idle_clip)
+        m->idle_time = 1;
+    else
+        m->idle_time = (int32_t)((uint32_t)m->idle_time + (uint32_t)dt);
+    m->idle_clip = clip;
 }
 
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
@@ -603,7 +681,49 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if (sq->hydran) {
+    if (sq->type == 100 && w && ground && sw.order.command == 5u && sw.order.target == 5u) {
+        /* 0x49F644 holds the initial destination. The movement slot at
+         * 0x49EE1C still updates gravity and leaves a visual orientation
+         * for the next user of the slot. */
+        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+            ow_ua_member *mb = &sq->m[m];
+            if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
+                continue;
+            int32_t x = mb->hy.pos[0], y = mb->hy.pos[1];
+            int16_t yaw = mb->hy.ang[2];
+            int32_t target[3], eye[3];
+            int aiming;
+            if (!mb->marine.holding) {
+                mb->marine.aim_actor = -1;
+                memcpy(mb->marine.hold_pos, mb->hy.pos, sizeof mb->marine.hold_pos);
+                mb->marine.holding = 1;
+                mb->marine.idle_clip = 0xFFu;
+                mb->marine.idle_time = 0;
+            }
+            marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
+            memcpy(ua->vis_ang[mb->visual], mb->hy.ang, sizeof mb->hy.ang);
+            /* 0x4A09A4 aims at the live position selected on the previous
+             * update without replacing Hold's movement destination. */
+            aiming = mb->marine.aim_actor >= 0 && sw.actor_pos &&
+                     sw.actor_pos(sw.actor_user, mb->marine.aim_actor, target);
+            marine_move(mb, sw.dt_ticks, sq->drop, aiming ? target : NULL);
+            marine_ground(mb, sw.dt_ticks, sq->drop, ground, ground_user);
+            /* 0x49EB9A rolls on the previous target before 0x49EA18
+             * tests the new one. Projectile emission remains separate. */
+            mb->marine.fire_request = aiming && seed && (ow_unit_rand(seed) & 3u) != 0;
+            mb->marine.aim_actor = -1;
+            memcpy(eye, mb->hy.pos, sizeof eye);
+            eye[2] += 96;
+            if (sq->target_kind == 1u && sw.actor_pos &&
+                sw.actor_pos(sw.actor_user, sq->target_index, target) &&
+                (!sw.ray_hit || !sw.ray_hit(sw.ray_user, eye, target)))
+                mb->marine.aim_actor = sq->target_index;
+            member_signature(ua, mb, sw.dt_ticks);
+            marine_hold_motion(&mb->marine, yaw != mb->hy.ang[2] ||
+                               x != mb->hy.pos[0] || y != mb->hy.pos[1],
+                               sw.dt_ticks, seed);
+        }
+    } else if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
@@ -612,13 +732,29 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
              * members can share (see vis_owner) */
             for (k = 0; k < 3; k++)
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
-            if (mb->laborer && w != NULL && seed != NULL &&
+            if (sq->type == 5012) {
+                if (w == NULL || seed == NULL)
+                    continue;
+                ow_hy_dropship_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
+            } else if (mb->lab.flyer) {
+                if (w == NULL || seed == NULL)
+                    continue;
+                sw.broadcast_threat = 0;
+                ow_hy_flyer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
+                if (sw.broadcast_threat) {
+                    int32_t j;
+                    for (j = 0; j < sq->members && j < OW_UA_MAX_MEMBERS; j++)
+                        if (sq->m[j].alive)
+                            sq->m[j].lab.threatened = 1;
+                }
+            } else if (mb->laborer && w != NULL && seed != NULL &&
                 ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target, sw.order_unit_is_player))
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
             else
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
             for (k = 0; k < 3; k++)
                 ua->vis_ang[mb->visual][k] = mb->hy.model.ang[k];
+            member_signature(ua, mb, sw.dt_ticks);
         }
     }
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {

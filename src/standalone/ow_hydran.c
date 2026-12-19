@@ -1,4 +1,4 @@
-/* OpenOutwars: the body and the behavior stack of the Hydran ground actors,
+/* OpenOutwars: the body and the behavior stack of the Hydran actors,
  * ported from outwars.exe (GOG 1.00). See ow_hydran.h for the map. */
 
 #include "ow_hydran.h"
@@ -13,6 +13,11 @@
 static int32_t hy_add(int32_t a, int32_t b)
 {
     return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+static int32_t hy_sub(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a - (uint32_t)b);
 }
 
 static int16_t hy_add16(int16_t a, int16_t b)
@@ -466,6 +471,131 @@ void ow_hy_assassin_behaviors(ow_hy_brain *br)
 }
 
 /* ---------------------------------------------------------------------------
+ * Flyer (type 1060). The handlers change roll directly, leaving its angular
+ * velocity for body_tick. Turns change only the selected axis's velocity.
+ * ------------------------------------------------------------------------- */
+
+static void hy_fly_level(ow_hy_body *b, int32_t rate, int32_t scale)
+{
+    b->ang[1] = (int16_t)hy_approach(b->ang[1], 0, rate, scale);
+}
+
+/* 0x4110B4. Test arrival before easing velocity. Both roll updates run even
+ * when the target velocity has already been reached. */
+static int hy_fly_drive(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    int done;
+    hy_fly_level(b, 10, scale);
+    b->rate = hy_approach(b->rate, e->rate, 10, scale);
+    done = b->vel[0] == e->vel[0] && b->vel[1] == e->vel[1] && b->vel[2] == e->vel[2];
+    if (!done)
+        hy_ease_velocity(b, e->vel, b->rate, scale);
+    hy_fly_level(b, 6, scale);
+    return done;
+}
+
+/* 0x411168 */
+static int hy_fly_wait(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    (void)b;
+    (void)scale;
+    e->count = hy_add(e->count, 1);
+    return e->count >= e->duration;
+}
+
+/* Yaw (0x4113A4/0x41143C, braking 0x411184/0x411268) and pitch
+ * (0x410C14/0x410C8C, braking 0x410A1C/0x410AD8). The sign test wraps by
+ * 4095, but the distance remaining in that direction uses a 4096 circle.
+ * A short final turn skips banking and finishes on the next call. */
+static int hy_fly_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale, int axis, int brake)
+{
+    static const int32_t zero[3] = {0, 0, 0};
+    int32_t d = hy_wrap((int32_t)e->ang[axis] - (int32_t)b->ang[axis]);
+    int32_t remaining, speed;
+    if (axis == 0)
+        hy_fly_level(b, 10, scale);
+    if (d == 0) {
+        b->ang_vel[axis] = 0;
+        return 1;
+    }
+    if (brake)
+        hy_ease_velocity(b, zero, 10, scale);
+    hy_wrap3(b->ang);
+    hy_wrap3(e->ang);
+    remaining = (int32_t)e->ang[axis] - (int32_t)b->ang[axis];
+    remaining = ((d > 0 ? remaining : -remaining) + 0x1000) % 0x1000;
+    if (remaining == 0) {
+        b->ang_vel[axis] = 0;
+        return 1;
+    }
+    if (remaining < e->turn_rate) {
+        b->ang_vel[axis] = (int16_t)(d > 0 ? remaining : -remaining);
+        return 0;
+    }
+    speed = d > 0 ? e->turn_rate : hy_sub(0, e->turn_rate);
+    b->ang_vel[axis] = (int16_t)hy_approach(b->ang_vel[axis], speed, 6, scale);
+    if (axis == 2) {
+        int32_t bank = hy_sub(0, hy_add(speed, speed));
+        b->ang[1] = (int16_t)hy_approach(b->ang[1], bank, 6, scale);
+    }
+    return 0;
+}
+
+static int hy_fly_yaw(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    return hy_fly_turn(b, e, scale, 2, 0);
+}
+
+static int hy_fly_brake_yaw(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    return hy_fly_turn(b, e, scale, 2, 1);
+}
+
+static int hy_fly_drive_yaw(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    int done = hy_fly_yaw(b, e, scale);
+    if (done)
+        hy_fly_level(b, 10, scale);
+    b->rate = hy_approach(b->rate, e->rate, 10, scale);
+    hy_ease_velocity(b, e->vel, b->rate, scale);
+    return done;
+}
+
+static int hy_fly_pitch(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    return hy_fly_turn(b, e, scale, 0, 0);
+}
+
+static int hy_fly_brake_pitch(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    return hy_fly_turn(b, e, scale, 0, 1);
+}
+
+static int hy_fly_drive_pitch(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    int done = hy_fly_pitch(b, e, scale);
+    b->rate = hy_approach(b->rate, e->rate, 10, scale);
+    hy_ease_velocity(b, e->vel, b->rate, scale);
+    return done;
+}
+
+void ow_hy_flyer_behaviors(ow_hy_brain *br)
+{
+    /* 0x4324B0..0x43256D calls 0x417EFC, which writes only the handlers. */
+    if (br == NULL)
+        return;
+    br->handler[1]  = ow_hy_beh_halt;      /* 0x4104CC */
+    br->handler[13] = hy_fly_drive;        /* 0x4110B4 */
+    br->handler[14] = hy_fly_wait;         /* 0x411168 */
+    br->handler[15] = hy_fly_yaw;          /* 0x4114DC */
+    br->handler[16] = hy_fly_brake_yaw;    /* 0x411350 */
+    br->handler[17] = hy_fly_drive_yaw;    /* 0x411530 */
+    br->handler[18] = hy_fly_pitch;        /* 0x410D0C */
+    br->handler[19] = hy_fly_brake_pitch;  /* 0x410BA0 */
+    br->handler[20] = hy_fly_drive_pitch;  /* 0x410D80 */
+}
+
+/* ---------------------------------------------------------------------------
  * Ground following (0x447E9C, 0x437F04, 0x4481A8)
  * ------------------------------------------------------------------------- */
 
@@ -561,11 +691,6 @@ static int32_t hy_mul(int32_t a, int32_t b)
 static int32_t hy_sar(int32_t v, unsigned n)
 {
     return (v < 0) ? (int32_t)~(~(uint32_t)v >> n) : (int32_t)((uint32_t)v >> n);
-}
-
-static int32_t hy_sub(int32_t a, int32_t b)
-{
-    return (int32_t)((uint32_t)a - (uint32_t)b);
 }
 
 /* -atan2_fixed(y, isqrt(a*a + b*b) or 1), kept to 16 bits (neg, cwde) */
