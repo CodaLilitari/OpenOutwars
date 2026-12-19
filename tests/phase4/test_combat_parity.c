@@ -739,6 +739,28 @@ static void test_player_posture_draws(void)
     }
 }
 
+static void test_default_listener(void)
+{
+    /* GOG Mik01, initial fall. These positions become audible next frame. */
+    static const int32_t expected[][3] = {
+        {23238, 22334, 3753}, {23319, 22381, 3777}, {23366, 22408, 3792}
+    };
+    static const int32_t height[] = {3712, 3709, 3704};
+    static const uint32_t usec[] = {0, 39361, 32259};
+    const int16_t angles[3] = {0, 0, -1365};
+    ow_body_listener listener = {0};
+    ow_body_clock clk = {0};
+    int i, k;
+    for (i = 0; i < 3; ++i) {
+        int32_t pos[3] = {23072, 22240, height[i]};
+        ow_body_frame_clock_update(&clk, 2, usec[i]);
+        ow_body_listener_step(&listener, pos, angles, &clk);
+        for (k = 0; k < 3; ++k)
+            OW_ASSERT_EQ_INT(listener.pos[k], expected[i][k]);
+        OW_ASSERT_EQ_INT(listener.rate, 40 + i);
+    }
+}
+
 static void test_body_bubble_draws(void)
 {
     /* 0x42B7AF always rolls, then tests the low bit of body[7]. */
@@ -1543,6 +1565,7 @@ int main(void)
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
     OW_RUN_TEST(test_player_posture_clock);
     OW_RUN_TEST(test_player_posture_draws);
+    OW_RUN_TEST(test_default_listener);
     OW_RUN_TEST(test_body_bubble_draws);
     OW_RUN_TEST(test_rifle_impact_sound);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);

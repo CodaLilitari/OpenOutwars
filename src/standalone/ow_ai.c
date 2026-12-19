@@ -53,6 +53,7 @@ typedef struct ow_ai_ctx {
      * original's draws; they own a materialized Hydran ground squad's
      * position on supported orders */
     ow_unit_actors        actors;
+    ow_body_listener      listener;
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
     int32_t               actors_own[OW_MIS_MAX_UNITS];
@@ -349,6 +350,7 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
     if (sim == NULL || sim->ai_ctx == NULL)
         return;
     ctx = (ow_ai_ctx *)sim->ai_ctx;
+    memset(&ctx->listener, 0, sizeof ctx->listener);
     memset(ctx->actors_own, 0, sizeof ctx->actors_own);
     ai_build_actors(sim, ctx, rng_at_load);
 }
@@ -1652,6 +1654,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.nav_deviation = nav_deviation;
         w.nav_count = n;
         w.player_pos = sim->player.pos;
+        w.listener_pos = ctx->listener.pos;
         w.player_ang = sim->player.combat.body.angles;
         w.player_gliding = sim->player.combat.body.glider_active;
         w.player_side = (sim->player.unit_index >= 0 &&
@@ -2375,5 +2378,8 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
         }
     }
 
+    /* Every actor this frame heard the previous camera position. */
+    ow_body_listener_step(&ctx->listener, sim->player.pos, sim->player.combat.body.angles,
+                          &sim->clock);
     return 1;
 }

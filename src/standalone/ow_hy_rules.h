@@ -102,6 +102,7 @@ struct ow_hy_world {
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
+    const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
     int16_t   player_index;       /* the player record's +0x38 */
     int       has_mate;           /* the player's squad has a live member */

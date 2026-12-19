@@ -106,6 +106,43 @@ int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t 
     return (result >= target) ? result : target;
 }
 
+/* ow_camera_tick, mode 0x0B in open space. Both Q12 transforms are
+ * significant even if neither clamp changes the local coordinates. */
+void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
+                           const int16_t angles[3], const ow_body_clock *clk)
+{
+    int16_t view[3] = {angles[0], 0, angles[2]};
+    int32_t m[9], local[3] = {0, -480, 0}, offset[3], delta[3];
+    int k;
+
+    /* 0x4A883A..0x4A884E, 0x4A8910. */
+    if (!listener->rate) {
+        memcpy(listener->pos, pos, sizeof listener->pos);
+        listener->rate = 40;
+        listener->height = 160;
+    }
+    if ((clk->frame_count & 7u) && listener->rate < 90)
+        ++listener->rate;
+    listener->height = ow_body_approach_i32(listener->height,
+                         view[0] > 0x355 || view[0] < -0x355 ? 32 : 160, 6, clk->scale);
+    local[2] = listener->height;
+    ow_col_angles_to_matrix(view, m);
+    ow_col_mat3_mul_vec_t(m, local, offset);
+    for (k = 0; k < 3; ++k) {
+        int32_t target = b_wadd(pos[k], offset[k]);
+        int32_t coord = ow_body_approach_i32(listener->pos[k], target,
+                                              k == 2 ? 26 : listener->rate, clk->scale);
+        delta[k] = b_wsub(coord, pos[k]);
+    }
+    ow_col_mat3_mul_vec(m, delta, local);
+    if (local[1] < -480) local[1] = -480;
+    if (local[2] < listener->height - 160) local[2] = listener->height - 160;
+    if (local[2] > listener->height + 128) local[2] = listener->height + 128;
+    ow_col_mat3_mul_vec_t(m, local, offset);
+    for (k = 0; k < 3; ++k)
+        listener->pos[k] = b_wadd(pos[k], offset[k]);
+}
+
 int32_t ow_body_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate, int32_t scale)
 {
     int32_t diff = tgt - cur;

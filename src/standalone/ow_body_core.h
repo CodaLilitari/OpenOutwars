@@ -43,6 +43,15 @@ typedef struct ow_body_clock {
     uint32_t frame_count;  /* 0xF8FFF0: initial 0 on tick 0, ++ when dt_us > 0 */
 } ow_body_clock;
 
+/* Previous frame's default chase camera, also used for sound range checks.
+ * Start each level with a zeroed listener (0xF8C2B8). */
+typedef struct ow_body_listener {
+    int32_t pos[3], rate, height;
+} ow_body_listener;
+
+void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
+                           const int16_t angles[3], const ow_body_clock *clk);
+
 /* Per-player exact body state matching outwars.exe body (player+0x44, ~0x3D0 bytes)
  * and player death/OOB timers (0x4610, 0x4612, 0x4614). */
 typedef struct ow_body_state {

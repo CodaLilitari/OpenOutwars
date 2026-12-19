@@ -2138,6 +2138,11 @@ static void r_primary_tick(ow_hy_rule_ctx *c)
     l->magazine--;
 }
 
+static const int32_t *r_listener(const ow_hy_world *w)
+{
+    return w->listener_pos ? w->listener_pos : w->player_pos;
+}
+
 /* 0x433160, shared by the flying assassin and dropship. */
 static void r_fly_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                        uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
@@ -2175,8 +2180,8 @@ static void r_fly_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         (void)r_rand(&c); /* 0x433257 supplies a probe skip id without a model */
     r_look(&c, w);
     /* 0x432924, the flying assassin's growl. */
-    if (!dropship && l->target && a->has_model && w->player_pos &&
-        ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range) {
+    if (!dropship && l->target && a->has_model && r_listener(w) &&
+        ow_proj_dist_approx(a->pos, r_listener(w)) < l->close_range) {
         if (l->growl_timer) {
             --l->growl_timer;
         } else {
@@ -2205,15 +2210,15 @@ void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
  * music cues and sound_play keep nothing the simulation reads, so what is
  * left is the growl's timer. On the idle clip (5) with the target in
  * sight it growls and draws the next wait, (rand() & 0x3F) + 0x50 frames.
- * Otherwise, alive and closer to the player than half its close range,
+ * Otherwise, alive and closer to the listener than half its close range,
  * or without a target (the distance is then 0), it counts the wait down
  * and growls when it runs out. */
 static void r_assassin_growl(ow_hy_rule_ctx *c, const ow_hy_world *w)
 {
     ow_hy_laborer *l = c->l;
     int32_t d = 0;
-    if (l->hp >= 1 && l->target != 0 && w->player_pos != NULL)
-        d = ow_proj_dist_approx(w->player_pos, c->a->pos);
+    if (l->hp >= 1 && l->target != 0 && r_listener(w))
+        d = ow_proj_dist_approx(r_listener(w), c->a->pos);
     if (l->clip == 5 && l->sight != 0) {
         l->growl_sound = (l->growl_sound < 2) ? l->growl_sound + 1 : 0;
         l->growl_timer = (int32_t)(r_rand(c) & 0x3Fu) + 0x50;
@@ -2337,10 +2342,10 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         l->damaged = 0;
     }
     r_look(&c, w);
-    /* 0x445093. The standalone uses the local player for the listener. */
+    /* 0x445093. Sound range is independent of the target position. */
     if (l->is_laborer && a->has_model && l->hp > 0 && l->sight &&
-        (!l->target || (w->player_pos &&
-          ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range))) {
+        (!l->target || (r_listener(w) &&
+          ow_proj_dist_approx(a->pos, r_listener(w)) < l->close_range))) {
         if (l->growl_timer) {
             --l->growl_timer;
         } else {
@@ -2355,8 +2360,8 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
          * range the zero roll switches sound (0x423FE5). */
         l->growl_timer = (int32_t)(r_rand(&c) & 63u);
         if (l->sight && a->has_model && l->hp > 0 &&
-            (l->target == 0 || (w->player_pos &&
-             ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range))) {
+            (l->target == 0 || (r_listener(w) &&
+             ow_proj_dist_approx(a->pos, r_listener(w)) < l->close_range))) {
             if (l->growl_timer) {
                 --l->growl_timer;
             } else {

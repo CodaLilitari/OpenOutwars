@@ -1360,9 +1360,12 @@ static void test_traces_standing(void)
                 if (strcmp(k_traces[n], "Mik01_route") == 0) {
                     CHECK(orig->units[k].state_flags == sa->units[k].state_flags,
                           "Mik01 squad flags match throughout, including dropship death");
-                    if (t < 1191u)
+                    if (t < 1191u || (orig->units[k].unit_id != 11 && orig->units[k].unit_id != 15))
                         CHECK(orig->units[k].hp == sa->units[k].hp,
-                              "Mik01 HP matches through the mortar barrage");
+                              "Mik01 HP matches through the barrage and for unaffected squads");
+                    if (t < 1228u || orig->units[k].unit_id != 1)
+                        CHECK(!memcmp(orig->units[k].pos, sa->units[k].pos, sizeof orig->units[k].pos),
+                              "Mik01 movement matches through the hunt and for unaffected squads");
                 }
                 if (((orig->units[k].state_flags ^ sa->units[k].state_flags) & 4u) != 0u)
                     lod_differ++;
@@ -1414,8 +1417,15 @@ static void test_traces_standing(void)
         }
         if (strcmp(k_traces[n], "Mik01_route") == 0) {
             uint32_t same = 0;
-            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 521),
-                  "Mik01 matches through the damage rescans and dropship reversal");
+            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 1191),
+                  "Mik01 matches through the dropship loss and the next engagement");
+            CHECK(rep.first_pos_tick == -1 && rep.first_heading_tick == -1 &&
+                  rep.first_vel_tick == -1 && rep.first_hp_tick == -1 &&
+                  rep.first_armour_tick == -1 && rep.first_fuel_tick == -1 &&
+                  rep.first_weapon_tick == -1 && rep.first_grounded_tick == -1 &&
+                  rep.first_mode_tick == -1 && rep.first_result_tick == -1 &&
+                  rep.first_trigger_tick == -1 && rep.first_unit_flags_tick == -1,
+                  "Mik01 player, result, triggers and squad flags match through the end");
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);
