@@ -158,6 +158,25 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
                                    ow_units_core_stats_get(1020u).max_hp);
+            } else if (ls->type == 1030 || ls->type == 1190 || ls->type == 1230) {
+                /* Shared ground turns and drive, with class-specific stops. */
+                if (ls->type == 1230) {
+                    ow_hy_berzerker_behaviors(&mb->hy.brain);
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 1);
+                } else {
+                    ow_hy_laborer_behaviors(&mb->hy.brain);
+                }
+                if (ls->type == 1030) {
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 5);
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 11, ow_hy_beh_stop, 4);
+                } else if (ls->type == 1190) {
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 1, ow_hy_beh_halt, 0);
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 6);
+                    ow_hy_brain_set_behavior(&mb->hy.brain, 21, NULL, 0);
+                }
+                mb->laborer = 1;
+                ow_hy_route_init(&mb->lab, &mb->vals, sq->side,
+                                 ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
             } else if (ls->type == 1150 || ls->type == 1160) {
                 /* walking_berzerker_setup: its behaviors and rules */
                 ow_hy_berzerker_behaviors(&mb->hy.brain);
@@ -275,6 +294,10 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
             return target != 0u || order_unit_is_player;
         return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u || cmd == 12u;
     }
+    if (type == 1030 || type == 1230)
+        return cmd == 0u || (cmd == 2u && target == 3u);
+    if (type == 1190)
+        return cmd == 0u;
     /* The berzerkers use the laborer's runs that turn off their own rules. */
     if (type == 1150 || type == 1160)
         return cmd == 0u || cmd == 1u || cmd == 10u;

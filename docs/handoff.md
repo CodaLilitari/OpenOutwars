@@ -6,8 +6,9 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
-`Jug01_idle` now matches the original on all 900 ticks, including 12,600
-squad observations. Replays synchronize the random state each tick.
+Three recordings match throughout, totaling 2,360 ticks. These are
+`Jug01_idle`, `Anub01_combat_jet` and `ANUB05_idle`. The oasis6 hopper
+also matches on all 901 ticks. Replays synchronize the random state each tick.
 Continuous random state still differs. The player squad now matches every
 tick of the three Anubis recordings with a wingman. [The remaining first
 differences](review-2026-12-19.md#player-squad-results) include type 1060

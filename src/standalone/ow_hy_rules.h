@@ -161,6 +161,7 @@ typedef struct ow_hy_laborer {
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
     /* the walking assassin's (type 1070) */
     uint8_t  assassin;
+    uint8_t  mortar;              /* 1030: separate hunt and post-tick sound roll */
     int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
     int32_t  cue_target;          /* +0x214: -1 */
@@ -177,6 +178,10 @@ struct ow_hy_rule_ctx {
     const ow_hy_world *w;
     uint32_t          *seed;      /* the game's rand() state */
 };
+
+/* Shared route orders of the mortar (0x423910), spawn (0x48F310) and hopper (0x439540). */
+void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                      int32_t side, int32_t hp, int32_t type);
 
 /* laborer_setup's rules and the fields it sets (0x444A50, after
  * hydran_setup 0x447C24), with the drawn values from the load

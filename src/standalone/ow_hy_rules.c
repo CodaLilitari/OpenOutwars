@@ -1339,6 +1339,40 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
 
+/* The route handlers in mortar_setup (0x423910), spawn_setup
+ * (0x48F310) and hopper_setup (0x439540). Only register the paths dispatched by ow_ua_runs_rules.
+ * These classes do not run the laborer's hunt. */
+void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                      int32_t side, int32_t hp, int32_t type)
+{
+    int mortar = type == 1030;
+    int spawn = type == 1190;
+    memset(l, 0, sizeof *l);
+    l->mortar = mortar != 0;
+    l->range = mortar ? 0x7D00 : (spawn ? 0xC80 : 0x6400);
+    l->close_range = mortar ? 0x5780 : (spawn ? 0x640 : 0x1900);
+    l->speed = vals->f1c0;
+    l->turn_rate = vals->f1cc;
+    l->turn_speed = vals->f1bc;
+    l->drive_speed = vals->f1c8;
+    l->phase = vals->f1d0;
+    l->side = side;
+    l->hp = hp;
+    l->last_hp = 25;
+    l->growl_sound = vals->f1f8;
+    l->growl_timer = vals->f1f4;
+    ow_hy_steer_init(&l->steer, mortar ? 224 : (spawn ? 96 : 128));
+    l->steer.probe = l->steer.probe_base = mortar ? 640 : 960;
+    (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 110);
+    (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 100);
+    (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 80);
+    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 100);
+    l->en178 = 1;
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
+    if (!spawn)
+        (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
+}
+
 void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                           int32_t side, int32_t hp)
 {
@@ -1561,4 +1595,13 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     r_look(&c, w);
     if (l->assassin)
         r_assassin_growl(&c, w);
+    if (l->mortar) {
+        /* 0x423F6E: roll even without a target. On a visible target in
+         * range the zero roll switches sound (0x423FE5). */
+        l->growl_timer = (int32_t)(r_rand(&c) & 63u);
+        if (l->growl_timer == 0 && l->sight && a->has_model && l->hp > 0 &&
+            (l->target == 0 || (w->player_pos &&
+             ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range)))
+            l->growl_sound = l->growl_sound == 26 ? 24 : 26;
+    }
 }

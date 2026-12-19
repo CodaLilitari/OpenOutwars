@@ -292,6 +292,54 @@ static void test_inherited_angles(void)
 
 /* Exercise the actual member dispatch on a flat floor. The recordings
  * contain no materialized laborers on Attack or Flee. */
+/* 0x423EA8 and 0x48F7CC both start with hydran_actor_tick. The mortar
+ * then rolls for sound even without a player or other target. */
+static void test_route_members(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0, 0, 160};
+    static const int16_t ang[3] = {0, 0, 0};
+    static const int32_t nav[1][3] = {{5000, 0, 160}};
+    int mortar;
+
+    mis.unit_count = 1u;
+    mis.units[0].squad_size = 1u;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1u;
+    for (mortar = 0; mortar <= 1; ++mortar) {
+        uint32_t seed = 77u, expect;
+        int32_t roll = 0;
+        ow_hy_laborer *l = &g_ua.squads[0].m[0].lab;
+        probe_ctx pc;
+        ow_hy_world w;
+
+        mis.units[0].type_id = mortar ? 1030 : 1190;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0u, pos, ang), "route member attaches");
+        memset(&pc, 0, sizeof pc);
+        memset(&w, 0, sizeof w);
+        w.dt_ticks = 2;
+        w.order.command = mortar ? OW_ORD_SEARCH_DESTROY : OW_ORD_PATROL_EVADE;
+        w.order.target = 3u;
+        w.order.len = 1u;
+        w.nav_count = 1u;
+        w.nav_pos = nav;
+        CHECK(l->hp == (mortar ? 18 : 2) && l->last_hp == 25, "route member HP setup");
+        CHECK(l->steer.probe == (mortar ? 640 : 960), "class-specific route probe");
+        expect = seed;
+        (void)ow_unit_rand(&expect); /* initial HP drop */
+        for (w.frame_count = 0; w.frame_count < 2; ++w.frame_count) {
+            if (mortar)
+                roll = ow_unit_rand(&expect) & 63;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(seed == expect && (!mortar || l->growl_timer == roll),
+                  "the mortar sound follows the conditional HP roll");
+        }
+        CHECK(l->orders.active && l->orders.frames == 1 && l->last_hp == l->hp,
+              "the route starts before the first movement action");
+    }
+}
+
 static void test_member_orders(void)
 {
     static ow_mis_mission mis;
@@ -716,6 +764,30 @@ static void test_traces_standing(void)
             CHECK(rep.load_rng == 1 && rep.load_draws == 267u,
                   "Jug01 reproduces the recorded load sequence");
         }
+        if (strcmp(k_traces[n], "Anub01_combat_jet") == 0) {
+            CHECK(tf.frame_count == 560u && rep.matched && rep.first_div_tick == -1,
+                  "Anub01 matches player, triggers and squads on all 560 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 255u, "Anub01 load draws");
+        }
+        if (strcmp(k_traces[n], "ANUB05_idle") == 0) {
+            CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
+                  "ANUB05 matches player, triggers and squads on all 900 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 142u, "ANUB05 load draws");
+        }
+        if (strcmp(k_traces[n], "oasis6_idle") == 0) {
+            uint32_t alike = 0;
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 5);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 5);
+                if (o && a && !memcmp(o->pos, a->pos, sizeof o->pos) &&
+                    o->hp == a->hp && o->state_flags == a->state_flags)
+                    ++alike;
+            }
+            CHECK(tf.frame_count == 901u && alike == tf.frame_count,
+                  "oasis6 hopper squad matches position, health and flags throughout");
+            CHECK(rep.first_div_tick == -1 || rep.first_div_tick >= 21,
+                  "oasis6 matches through the initial ground approach");
+        }
         if (lod_differ == 0u)
             exact_lod_traces++;
         printf("  %s: materialized alike on all but %u unit-ticks\n", k_traces[n], (unsigned)lod_differ);
@@ -840,9 +912,9 @@ static void test_traces_standing(void)
     (void)remove(dump);
     printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 10, "the recordings have ten squads from tick 0 that walk on ported orders");
-    CHECK(patrols_whole >= 7, "seven of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 7400u, "they match the original for at least 7,400 ticks");
+    CHECK(patrols >= 17, "the recordings have seventeen squads from tick 0 that walk on ported orders");
+    CHECK(patrols_whole >= 13, "thirteen of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 11800u, "they match the original for at least 11,800 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
@@ -863,6 +935,7 @@ int main(void)
     test_inherited_angles();
     test_marine_escort();
     test_member_orders();
+    test_route_members();
     test_lod_select();
     test_traces_lod();
     test_traces_standing();

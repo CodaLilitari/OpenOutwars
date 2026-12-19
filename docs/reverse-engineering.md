@@ -276,6 +276,18 @@ Dematerializing calls `unit_release_link` (`0x453490`) for each member, then set
 
 In the replay, the members of a standing Hydran squad (first order Hold, Freeze or Fire On, or none) run `hydran_move`, and the squad takes its first live member's position. The original materializes 44 such squads in the recordings. While both games materialize a squad alike, 42 of them match on every tick (28,045 of 28,059 squad-ticks in the round 2 recordings). Five recordings are materialized alike throughout. The other three diverge where squads of classes not ported yet move differently, and in rag02 where the player is pushed at tick 1: the selector's inputs change. That is why Mik01's unit 23 and rag02's unit 4 materialize on other ticks. Mik01's unit 7 takes the visual of the marine squad 2, which dies at tick 124. The port's marine visual still has heading 0, so the member's first probe finds no ground in reach and it falls for seven ticks, where the original lands it at once.
 
+### Ground route orders
+
+The mortar (`0x423910`), spawn (`0x48F310`) and hopper (`0x439540`) register Patrol & Evade (`0x47DB20`). Mortar and hopper also use the shared Search & Destroy route handler (`0x47E140`). The dispatch in `ow_ua_runs_rules` covers these routes. The active handler reads a member's own route step, heading, speeds and turn rate. Its first tick selects the order before the action starts. Turning states 7 and 8 can take precedence over state 0. These actors then use `hydran_actor_tick` (`0x448740`), including the existing ground follower and HP roll.
+
+| Type | Tick | Steering width | Probe length | Range | Close range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1030 | `0x423EA8` | 224 | 640 | 32000 | 22400 |
+| 1190 | `0x48F7CC` | 96 | 960 | 3200 | 1600 |
+| 1230 | `0x439AAC` | 128 | 960 | 25600 | 6400 |
+
+All three start with remembered HP 25. A mortar draws again at `0x423F6E`, even without a target. It stores the low six bits at `+0x1F4` for the sound decision. The spawn draw at `0x48F924` requires an Attack order and does not run during Patrol & Evade. See `test_route_members` and the exact original comparisons in `tests/phase4/test_unit_actors.c`. The class-specific hunts and individual weapons are separate from these route handlers.
+
 ### Flying assassin
 
 Type 1060 setup (`0x4323F0`) writes 49 to the remembered health field at `+0x19C`. In four recordings its initial current and maximum HP are both 22. Its update (`0x432870`, vtable slot `+0x28`) calls `flyer_tick` (`0x433160`). For a live actor the calls are three rule lists (`+0x178/17C/180`), steering (`+0x188`), the behavior controller (`+0x184`, when `+0x14` is zero) and `actor_tick`. Then the signed HP check at `0x4331DB` proceeds as follows.
