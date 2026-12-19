@@ -692,6 +692,10 @@ static void combat_rifle_impact(ow_sim *sim, const ow_sim_projectile *pr)
                         pr->owner_player_slot);
 }
 
+static void combat_explode(ow_sim *sim, float x, float y, float z, float radius,
+                           int raw_dmg, int min_dmg, float impulse, int owner_slot,
+                           int32_t weapon_id);
+
 static void combat_detonate_projectile(ow_sim *sim, ow_sim_projectile *pr)
 {
     const ow_weapon_spec *ws;
@@ -739,11 +743,9 @@ static void combat_detonate_projectile(ow_sim *sim, ow_sim_projectile *pr)
     }
 
     if (pr->splash_radius > 0) {
-        ow_combat_explode(sim,
-                          (float)pr->pos[0], (float)pr->pos[1], (float)pr->pos[2],
-                          (float)pr->splash_radius,
-                          pr->damage, pr->min_damage, (float)pr->impulse,
-                          pr->owner_player_slot);
+        combat_explode(sim, (float)pr->pos[0], (float)pr->pos[1], (float)pr->pos[2],
+                       (float)pr->splash_radius, pr->damage, pr->min_damage,
+                       (float)pr->impulse, pr->owner_player_slot, pr->weapon_id);
     } else {
         combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos,
                        32.0f, 200u, pr->weapon_id, 255u, 220u, 120u, 255u);
@@ -1614,6 +1616,13 @@ int ow_combat_detonate_remote_mines(ow_sim *sim, int player_slot)
 void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
                        int raw_dmg, int min_dmg, float impulse, int owner_slot)
 {
+    combat_explode(sim, x, y, z, radius, raw_dmg, min_dmg, impulse, owner_slot, -1);
+}
+
+static void combat_explode(ow_sim *sim, float x, float y, float z, float radius,
+                           int raw_dmg, int min_dmg, float impulse, int owner_slot,
+                           int32_t weapon_id)
+{
     ow_combat_ctx *ctx;
     int32_t epos[3];
     float safe_rad, safe_imp;
@@ -1628,9 +1637,19 @@ void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
     safe_rad = combat_clampf(radius, 0.0f, 1000000.0f);
     safe_imp = combat_clampf(impulse, 0.0f, 100000.0f);
 
-    combat_push_fx(sim, OW_FX_EVT_EXPLOSION, epos, epos,
-                   (safe_rad > 0.0f) ? safe_rad : 64.0f, 500u, -1,
-                   255u, 140u, 30u, 255u);
+    if (weapon_id == OW_WEAP_DEFENDER_MORTAR) {
+        /* 0x4AB8EB picks particle 2 or 3 before resolving splash, even
+         * headless. Approximate their sprites with two flash colors. */
+        int particle = (ow_sim_next_rand(sim) & 1u) ? 2 : 3;
+        int32_t size = ((int32_t)safe_rad * 3 >> 1) + 32;
+        combat_push_fx(sim, OW_FX_EVT_EXPLOSION, epos, epos, (float)size,
+                       20u * 1000u / 70u, weapon_id, 255u,
+                       particle == 2 ? 200u : 140u, 30u, 255u);
+    } else {
+        combat_push_fx(sim, OW_FX_EVT_EXPLOSION, epos, epos,
+                       (safe_rad > 0.0f) ? safe_rad : 64.0f, 500u, -1,
+                       255u, 140u, 30u, 255u);
+    }
     combat_push_sfx(sim, OW_SFX_EVT_EXPLOSION, 0x4F, combat_d_to_i32((double)safe_rad),
                     1, epos, 100, owner_slot);
 
@@ -2746,7 +2765,9 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
         } else if (mover == OW_PROJ_MOVER_BALLISTIC) {
             ow_proj_ballistic_step(pr->pos, pr->vel, pr->ballistic_stopped, dt_sec);
         } else {
-            ow_proj_linear_step(pr->pos, pr->vel, 0, dt_sec);
+            /* Defender mortar shells drop but do not bounce. */
+            ow_proj_linear_step(pr->pos, pr->vel,
+                                pr->weapon_id == OW_WEAP_DEFENDER_MORTAR, dt_sec);
         }
 
         /* Rugby Outball tracking & goal volume scoring (0xC1E / 0xC20) */

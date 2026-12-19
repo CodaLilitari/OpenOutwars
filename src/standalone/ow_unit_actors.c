@@ -344,7 +344,9 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_i
             return target != 0u || order_unit_is_player;
         return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u || cmd == 12u;
     }
-    if (type == 100 || type == 5012)
+    if (type == 100)
+        return cmd == 5u && (target == 2u || target == 5u);
+    if (type == 5012)
         return cmd == 5u && target == 5u;
     if (type == 1060)
         return (cmd == 3u && target == 0u) || ((cmd == 0u || cmd == 2u) && target == 3u);
@@ -377,7 +379,9 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
         int32_t m = index - sq->first_actor;
         if (sq->first_actor < 0 || m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
             continue;
-        if (sq->m[m].visual < 0 || !sq->m[m].alive)
+        /* 0x47DA6C reads the live actor via 0x436740 and 0x48257C.
+         * A detached member keeps its last position while the squad moves. */
+        if (!sq->m[m].alive)
             return 0;
         out[0] = sq->m[m].hy.pos[0];
         out[1] = sq->m[m].hy.pos[1];
@@ -969,15 +973,19 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if (sq->type == 100 && w && ground && sw.order.command == 5u && sw.order.target == 5u) {
-        /* 0x49F644 holds the initial destination. The movement slot at
-         * 0x49EE1C still updates gravity and leaves a visual orientation
-         * for the next user of the slot. */
+    if (sq->type == 100 && w && ground && sw.order.command == 5u &&
+        (sw.order.target == 5u ||
+         (sw.order.target == 2u && sw.nav_pos && sw.order.nav[0] < sw.nav_count))) {
+        /* 0x49FD34 reads the assigned nav point on each update and clears
+         * +0x1BC. Hold Here captures a fresh destination on entry. */
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
                 continue;
-            if (!mb->marine.holding) {
+            if (sw.order.target == 2u) {
+                mb->marine.holding = 0;
+                memcpy(mb->marine.hold_pos, sw.nav_pos[sw.order.nav[0]], sizeof mb->marine.hold_pos);
+            } else if (!mb->marine.holding) {
                 memcpy(mb->marine.hold_pos, mb->hy.pos, sizeof mb->marine.hold_pos);
                 mb->marine.holding = 1;
                 mb->marine.idle_clip = 0xFFu;

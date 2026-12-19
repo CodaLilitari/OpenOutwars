@@ -198,13 +198,32 @@ def abstract_hit(exe: Path) -> None:
     for va in (0x438B00, 0x485E2C, 0x4AE6B4):
         em.stubs[va] = lambda: em._ret(0, 0)
         em.mu.hook_add(eul.UC_HOOK_CODE, em._stub, begin=va, end=va)
+    em.mu.mem_write(victim + 0xE0, struct.pack("<h", 30))
     em.seed = 0x4D7A8732
     em.draws.clear()
     em.call(0x4119C4, shooter, limit=10_000)
     got = em.r32(actor + 32) & 0xffff, len(em.draws), em.seed, em.r32(shooter + 0xE4)
+    if struct.unpack("<h", em.mu.mem_read(victim + 0xE0, 2))[0] != 0:
+        raise ValueError("Abstract hit did not reset the target scan")
     if got != (20, 10, 0x0C892D18, 317):
         raise ValueError(f"Abstract hit produced {got}")
     print("Matched flyer armor, impact draws and post-hit cooldown")
+
+
+def damage_scan(exe: Path) -> None:
+    """Mik01 tick 136 entry seed and the struck member, without projectile travel."""
+    em, actor = attached(exe, "Mik01.mis", 3, 3)
+    squad = 0x530014 + 232 * em.r32(actor + 0x14C)
+    for va in (0x438B00, 0x485E2C, 0x4AE6B4):
+        em.stubs[va] = lambda: em._ret(0, 0)
+        em.mu.hook_add(eul.UC_HOOK_CODE, em._stub, begin=va, end=va)
+    em.mu.mem_write(squad + 0xE0, struct.pack("<h", 30))
+    em.seed = 0xE5DEA51E
+    em.call(em.r32(em.r32(actor + 0x3C) + 8), actor, 0, 3, 1, stack=[em.alloc(8)], limit=50_000)
+    got = (em.r32(actor + 32) & 0xffff, len(em.draws), em.seed, em.r32(squad + 0xE0) & 0xffff)
+    if got != (5, 7, 0x44C55691, 0):
+        raise ValueError(f"Laborer hit produced {got}")
+    print("Matched laborer hit, seven draws and squad scan reset")
 
 
 def damage(exe: Path) -> None:
@@ -274,6 +293,7 @@ def main() -> None:
     floor_checks(exe)
     ricochets(exe)
     damage(exe)
+    damage_scan(exe)
 
 
 if __name__ == "__main__":

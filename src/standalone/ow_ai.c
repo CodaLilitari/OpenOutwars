@@ -287,6 +287,15 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
     return ow_ua_rifle_contact(sq, sim->actor_radius[ui], sim->actor_model[ui], start, end);
 }
 
+/* 0x4548AD, after the damage event. The next actual squad update
+ * calls 0x413FE0 and draws its interval at 0x411F10 or 0x4120D5. */
+void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    if (ctx && ui < sim->unit_count && ui < OW_MIS_MAX_UNITS)
+        ctx->units[ui].scan_cd_ticks = 0;
+}
+
 void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)
 {
     ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
@@ -1210,8 +1219,10 @@ static int32_t ai_abstract_hit(void *user, int32_t raw, int32_t minimum)
     }
     if (damage > 0)
         ow_sim_damage_unit(sim, target->ui, damage);
-    else if (!tu->invulnerable)
+    else if (!tu->invulnerable) {
         ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)target->ui, 1, 0, 0);
+        ow_ai_reset_target_scan(sim, target->ui);
+    }
     return damage;
 }
 

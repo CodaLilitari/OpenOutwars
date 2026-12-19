@@ -112,7 +112,7 @@ A byte-matching decomp is possible later but needs the exact Watcom release and 
 
 ## Goal: unit parity in the eight traces
 
-**19 December check.** [Five of eight recordings match](review-2026-12-19.md#original-recordings) with per-tick RNG synchronization. Agents can run the same exact comparison through `compare_trace`. All load states agree. Continuous RNG remains open.
+**19 December check.** [Six of eight recordings match](review-2026-12-19.md#original-recordings) with per-tick RNG synchronization. Agents can run the same exact comparison through `compare_trace`. All load states agree. Continuous RNG remains open.
 
 Set on 15 December 2026. The standalone runs the units as the original does: every squad's members are actors with the original's classes, created at load and ticked as in `outwars.exe` ([Unit actors](reverse-engineering.md#unit-actors)).
 

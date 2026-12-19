@@ -178,8 +178,8 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
  * (target == 0), order_unit_is_player distinguishes the player from a squad. */
 int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_is_player);
 
-/* A member's position by its index in the actor table (attached members
- * only); returns 0 when there is none. Fits ow_hy_world.actor_pos. */
+/* Last position of a live member by actor table index, even without a
+ * visual. Returns 0 for missing or dead actors. Fits ow_hy_world.actor_pos. */
 int ow_ua_actor_pos(void *ua, int32_t index, int32_t out[3]);
 
 /* formation_offset_world (0x4335E4): formation_offset_local (0x4334B0)

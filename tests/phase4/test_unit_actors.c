@@ -837,6 +837,32 @@ static void test_marine_hold(void)
     CHECK(mb->marine.fire_request && mb->marine.rifle == 0 && mb->marine.burst_wait == 115 &&
           mb->marine.muzzle[0] == -129 && mb->marine.muzzle[1] == 13 && mb->marine.muzzle[2] == 112,
           "Hold fires the pulse rifle from the pre-turn matrix");
+    {
+        int32_t at[3], before[3];
+        static const int32_t nav[][3] = {{1000, 0, 96}, {2000, -500, 96}};
+        memcpy(before, g_ua.squads[1].m[0].hy.pos, sizeof before);
+        ow_ua_dematerialize(&g_ua, 1);
+        CHECK(g_ua.squads[1].m[0].visual < 0 && ow_ua_actor_pos(&g_ua, 2, at) &&
+              !memcmp(at, before, sizeof at), "detached live target retains its last position");
+        g_ua.squads[1].m[0].alive = 0;
+        CHECK(!ow_ua_actor_pos(&g_ua, 2, at), "dead targets cannot be tracked");
+        w.nav_pos = nav;
+        w.nav_count = 2;
+        w.order.target = 2;
+        w.order.nav[0] = 1;
+        CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2, 0), "the marine can guard a nav point");
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(!mb->marine.holding && !memcmp(mb->marine.hold_pos, nav[1], sizeof at),
+              "point Hold discards the previous destination");
+        w.order.nav[0] = 0;
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(!memcmp(mb->marine.hold_pos, nav[0], sizeof at), "point Hold follows a changed nav");
+        w.order.target = 5;
+        memcpy(before, mb->hy.pos, sizeof before);
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(mb->marine.holding && !memcmp(mb->marine.hold_pos, before, sizeof before),
+              "Hold Here captures the fresh position on reentry");
+    }
 }
 
 static void test_ground_member_floor(void)
@@ -1331,6 +1357,13 @@ static void test_traces_standing(void)
                     lod_differ++;
                     break;
                 }
+                if (strcmp(k_traces[n], "Mik01_route") == 0) {
+                    CHECK(orig->units[k].state_flags == sa->units[k].state_flags,
+                          "Mik01 squad flags match throughout, including dropship death");
+                    if (t < 1191u)
+                        CHECK(orig->units[k].hp == sa->units[k].hp,
+                              "Mik01 HP matches through the mortar barrage");
+                }
                 if (((orig->units[k].state_flags ^ sa->units[k].state_flags) & 4u) != 0u)
                     lod_differ++;
             }
@@ -1381,13 +1414,13 @@ static void test_traces_standing(void)
         }
         if (strcmp(k_traces[n], "Mik01_route") == 0) {
             uint32_t same = 0;
-            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 460),
-                  "Mik01 matches through two abstract hits and the return of the dropship");
-            for (t = 0; t < 460 && t < tf.frame_count; ++t) {
+            CHECK(tf.frame_count == 1874u && (rep.first_div_tick == -1 || rep.first_div_tick >= 521),
+                  "Mik01 matches through the damage rescans and dropship reversal");
+            for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);
-                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos),
-                      "dropship hover uses individual enemy scans and mortar weapon rolls");
+                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos) && o->hp == a->hp,
+                      "dropship hover and health match through destruction and aftermath");
             }
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 2);
@@ -1402,7 +1435,7 @@ static void test_traces_standing(void)
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 3);
                 CHECK(o && a && o->hp == a->hp, "all four hits including the shot still in flight");
             }
-            for (t = 0; t <= 465 && t < tf.frame_count; ++t) {
+            for (t = 0; t < 550 && t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 15);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 15);
                 CHECK(o && a && o->hp == a->hp, "flyer armor, abstract cooldown and first turret hit");

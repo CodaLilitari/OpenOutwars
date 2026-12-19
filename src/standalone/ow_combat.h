@@ -101,8 +101,9 @@ typedef enum ow_weapon_id {
     OW_WEAP_FLAMETHROWER    = 16,
     OW_WEAP_PLASMA_CANNON   = 17,
     OW_WEAP_NAPALM_GRENADE  = 18,
-    OW_WEAP_OUTBALL         = 19
+    OW_WEAP_OUTBALL         = 19,
     /* 20..39: Enemy & turret weapons from outwars.exe 0x529364 */
+    OW_WEAP_DEFENDER_MORTAR = 27
 } ow_weapon_id;
 
 typedef enum ow_weapon_kind {

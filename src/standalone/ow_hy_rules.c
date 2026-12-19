@@ -2354,9 +2354,18 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         /* 0x423F6E: roll even without a target. On a visible target in
          * range the zero roll switches sound (0x423FE5). */
         l->growl_timer = (int32_t)(r_rand(&c) & 63u);
-        if (l->growl_timer == 0 && l->sight && a->has_model && l->hp > 0 &&
+        if (l->sight && a->has_model && l->hp > 0 &&
             (l->target == 0 || (w->player_pos &&
-             ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range)))
-            l->growl_sound = l->growl_sound == 26 ? 24 : 26;
+             ow_proj_dist_approx(a->pos, w->player_pos) < l->close_range))) {
+            if (l->growl_timer) {
+                --l->growl_timer;
+            } else {
+                l->growl_sound = l->growl_sound == 26 ? 24 : 26;
+                /* 0x42403A and 0x424041 rearm the delay even though the
+                 * next update will replace it with a fresh roll. */
+                l->growl_timer = 70 + (int32_t)(r_rand(&c) & 63u);
+                l->growl_timer += (int32_t)(r_rand(&c) & 63u);
+            }
+        }
     }
 }

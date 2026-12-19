@@ -823,6 +823,7 @@ void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage)
     } else {
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 2, 0, 0, 0);
     }
+    ow_ai_reset_target_scan(sim, unit_idx);
 }
 
 /* player_spawn_finalize (0x482940): the player's orders are packed into the

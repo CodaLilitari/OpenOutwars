@@ -337,6 +337,12 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui,
     return -1;
 }
 
+void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
+{
+    (void)sim;
+    (void)ui;
+}
+
 void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)
 {
     (void)member;

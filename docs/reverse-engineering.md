@@ -347,6 +347,14 @@ The mortar callback (`0x4241A0`) reaches the shared hit routine (`0x448128`). Da
 
 Run `python3 -B tools/emulate_rifle_hits.py "$GOG"` to reproduce the isolated GOG cases in `tests/phase4/test_unit_actors.c`. The fixture places a stationary shooter and target at synthetic coordinates, intercepts projectile insertion and stubs notifications. It checks the two firing modes, cooldown and stationary motion, 28 impact and sound cases, and three seeded defender hits independently of the full replay.
 
+### Actor scans and primary weapons
+
+`0x413FE0` scores live opponents in actor order. An actor retains its last position and radar signal when its visual is released. The squad moves independently while detached. Equal scores preserve the earlier candidate. The current actor gets a 20-point bonus and the scripted Attack target gets 200. The standalone uses the member scan in single-player levels. Multiplayer and simulations built without a level still use the tactical radar for squad selection.
+
+The update calls the move slot at `0x453D47` before the weapon slot at `0x453D51`. A laborer, defender or flying assassin checks its firing coin before readiness. The dropship turret skips that coin. A flying assassin includes the range boundary. The turret compares a signed wrapping sum of squares against the squared range. A ready shot uses two spread draws. Projectile insertion failure preserves ammo and cooldown at `0x4757BF`, but the shot still adds 300 to the signal at `0x453AF5`. Type 1090 uses the mission ammunition selector. The ANUB03 fixture covers weapons 26, 23 and 25 with four, two and one rounds respectively. Missile guidance and the full projectile trajectory are separate checks.
+
+`0x4119C4` attacks one selected actor when at least one squad is detached. The minimum and raw damage rolls precede the member's damage callback. Its particle draws precede the shooter's cooldown. The flyer uses armour and particles without a ground defender's lift. The Python fixture supplies the target and entry seed, checks flyer HP and the shooter's final cooldown, and leaves notifications stubbed. The original recording contains squad totals, so it cannot identify the shooter or the selected member on its own.
+
 ### Player squadmates
 
 The player flag on a single-player mission unit has two uses. It identifies the player's rally point, and it lets the load create an escort squad when the mission lists squadmates. The record at `0x530014 + 0xE8 * squad` has a player-squad flag at `+0xA5`. The loader gives it order 9. Marine types 100 through 450 share the movement slots of vtable `0x526268`. The squad's creation type is 100. The individual type selection also reads the roster (see `src/hook/mission.c`, `player_types`).
