@@ -397,6 +397,37 @@ static int combat_query_ground_z(const ow_sim *sim, int32_t wx, int32_t wy, int3
     return 0;
 }
 
+/* 0x438070. The probe initialized at 0x438244 sits 320 units below
+ * the projectile. Its contact is independent of the player slope limit. */
+static int combat_projectile_ground(const ow_sim *sim, const int32_t pos[3],
+                                    int32_t *out_z)
+{
+    ow_col_part part = {0};
+    ow_col_hit hits[OW_COL_MAX_PROBES];
+    ow_col_ramp_ground ramp;
+    int found = 0;
+    if (!sim->has_dpc || !sim->dpc.raw_data)
+        return combat_query_ground_z(sim, pos[0], pos[1], pos[2], out_z);
+    if (sim->ramps.loaded && ow_col_ramps_ground_at(&sim->ramps, pos, pos, &ramp) &&
+        ramp.found) {
+        *out_z = ramp.ground_z;
+        found = 1;
+    }
+    memcpy(part.pos, pos, sizeof part.pos);
+    part.rot[0] = part.rot[4] = part.rot[8] = 4096;
+    part.probe_count = 1;
+    part.probes[0][2] = -320;
+    ow_col_part_collide_world(&sim->dpc, &part, part.rot, pos, 1, hits);
+    if (hits[0].hit && !hits[0].source_type && hits[0].normal[2] < -0x400) {
+        int32_t push[3], mesh;
+        ow_col_collide_push_vec(hits, push);
+        mesh = combat_clamp_i64_i32((int64_t)pos[2] - 320 + push[2]);
+        if (!found || mesh > *out_z) *out_z = mesh;
+        found = 1;
+    }
+    return found;
+}
+
 /* Exact 0x428980 body RNG callback and bidirectional sync helpers */
 static int32_t combat_body_rand15(void *user)
 {
@@ -2936,7 +2967,7 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
         {
             int32_t gz = 0;
             int ground_hit = 0;
-            if (combat_query_ground_z(sim, pr->pos[0], pr->pos[1], pr->prev_pos[2], &gz)) {
+            if (combat_projectile_ground(sim, pr->pos, &gz)) {
                 int32_t eff_gz = (pr->weapon_id == OW_WEAP_OUTBALL) ? (gz + 0x18) : gz;
                 if (eff_gz >= pr->pos[2]) {
                     ground_hit = 1;

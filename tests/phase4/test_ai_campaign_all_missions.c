@@ -18,6 +18,7 @@
 #include "standalone/ow_collide.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 #include "standalone/ow_units_core.h"
 #include "vfs/ow_vfs.h"
@@ -1532,6 +1533,18 @@ static void test_hierarchy_collide_unit(void)
     OW_ASSERT_EQ_U32(scene.volume_roots[0], (uint32_t)off_root1);
 
     ow_col_angles_to_matrix(zero_ang, prev_rot);
+
+    /* Projectile contacts use the new endpoint first and inherit the
+     * enclosing ID. A geometric ray would report the plane at 1000. */
+    {
+        int32_t before[3] = {500, 0, 1090}, after[3] = {500, 0, 984};
+        ow_proj_world_hit hit;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 1);
+        OW_ASSERT_EQ_INT(hit.oid, 1);
+        OW_ASSERT_EQ_INT(hit.pos[2], 984);
+        after[2] = 1050;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 0);
+    }
 
     /* 1a. Feet probe (0,0,-96) at (500, 0, 1080) -> probe Z=984 penetrates floor top Z=1000 by 16 */
     {

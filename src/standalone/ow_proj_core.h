@@ -107,7 +107,7 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
                               const int32_t actor_pos[3],
                               int32_t actor_rad);
 
-/* 0x4A8C4C: swept segment world collision via ow_col_hierarchy_raycast (with fallback) */
+/* 0x4A8C4C: 1..8 steps from the new position p1 back toward p0 */
 int ow_proj_world_ray_test(const ow_dpc_scene *scene,
                            const ow_ramps_world *ramps,
                            const int32_t p0[3],

@@ -1426,6 +1426,17 @@ static void test_traces_standing(void)
                   rep.first_mode_tick == -1 && rep.first_result_tick == -1 &&
                   rep.first_trigger_tick == -1 && rep.first_unit_flags_tick == -1,
                   "Mik01 player, result, triggers and squad flags match through the end");
+            /* Synchronized GOG simulation ends, before presentation. Ground
+             * probes on 55/65, terrain object 1 on 36 and a mortar on 318. */
+            if (sf.frame_count > 318u) {
+                CHECK(sf.frames[36].has_rng_end && sf.frames[36].rng_end == 0x47677c45u,
+                      "rifle world impact retains the terrain object ID");
+                CHECK(sf.frames[55].has_rng_end && sf.frames[55].rng_end == 0xb4be401cu &&
+                      sf.frames[65].has_rng_end && sf.frames[65].rng_end == 0x0a75a718u,
+                      "both ground impact rolls precede squad updates");
+                CHECK(sf.frames[318].has_rng_end && sf.frames[318].rng_end == 0xea5dbbbdu,
+                      "defender shell impact selects its particle before the next update");
+            }
             for (t = 0; t < tf.frame_count; ++t) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
                 const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);

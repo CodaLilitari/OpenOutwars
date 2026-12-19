@@ -437,6 +437,53 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
  * 0x4A8C4C: Swept World Ray Pass (mission.c:19946-19975)
  * --------------------------------------------------------------------------- */
 
+/* 0x4A8C4C calls 0x4EBA08 from the new position back to the old one. */
+static int projectile_segment(const ow_dpc_scene *scene, const int32_t prev[3],
+                              const int32_t pos[3], ow_proj_world_hit *out)
+{
+    ow_col_part part = {0};
+    ow_col_hit hits[OW_COL_MAX_PROBES] = {0};
+    int64_t span = 0;
+    int32_t radius;
+    int i, k, steps;
+    part.rot[0] = part.rot[4] = part.rot[8] = 4096;
+    for (k = 0; k < 3; ++k) {
+        int64_t d = (int64_t)prev[k] - pos[k];
+        span += d < 0 ? -d : d;
+        part.pos[k] = (int32_t)(((int64_t)pos[k] + prev[k]) >> 1);
+    }
+    steps = (int)(span >> 8);
+    if (steps >= (int)OW_COL_MAX_PROBES) steps = (int)OW_COL_MAX_PROBES - 1;
+    if (steps < 1) steps = 1;
+    part.probe_count = steps + 1;
+    for (i = 0; i <= steps; ++i)
+        for (k = 0; k < 3; ++k)
+            part.probes[i][k] = (int16_t)((int64_t)pos[k] - part.pos[k] +
+                                          (((int64_t)prev[k] - pos[k]) / steps) * i);
+    radius = ow_proj_dist_approx(pos, part.pos);
+    if (radius < 0 || radius > 46340) radius = 46340;
+    /* 0x4EB8EC reads the first probe contact, including its inherited
+     * object ID. A geometric ray alone can lose this ID on terrain. */
+    ow_col_hierarchy_collide(scene, &part, part.rot, part.pos, radius * radius, hits);
+    for (i = 0; i <= steps; ++i) {
+        int oid = hits[i].special_id;
+        if (!hits[i].hit) continue;
+        if ((oid > 2000 && oid < 3000) ||
+            oid == 100 || oid == 200 || oid == 300 || oid == 400) return 0;
+        if (out) {
+            out->hit = 1;
+            for (k = 0; k < 3; ++k) {
+                out->pos[k] = (int32_t)((uint32_t)part.pos[k] + (uint32_t)(int32_t)part.probes[i][k]);
+                out->normal[k] = hits[i].normal[k];
+            }
+            out->oid = oid;
+            out->sid = hits[i].sub_id;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 int ow_proj_world_ray_test(const ow_dpc_scene *scene,
                            const ow_ramps_world *ramps,
                            const int32_t p0[3],
@@ -447,48 +494,8 @@ int ow_proj_world_ray_test(const ow_dpc_scene *scene,
     if (p0 == NULL || p1 == NULL) return 0;
     if (p0[0] == p1[0] && p0[1] == p1[1] && p0[2] == p1[2]) return 0;
 
-    /* Prefer exact verified DPC opcode-8/15 hierarchy raycast (0x4C8F38 / 0x4EBA08) */
-    if (scene != NULL && scene->raw_data != NULL) {
-        ow_col_ray_result r;
-        if (ow_col_hierarchy_raycast(scene, p0, p1, 0, &r) != 0) {
-            int32_t oid = (int32_t)(uint16_t)r.special_id;
-            /* 0x4A8C4C lines 19969-19972: ignore pickup/suit OIDs */
-            if ((oid > 2000 && oid < 3000) ||
-                oid == 100 || oid == 200 || oid == 300 || oid == 400) {
-                return 0;
-            }
-            if (out != NULL) {
-                out->hit       = 1;
-                out->pos[0]    = r.hit_pos[0];
-                out->pos[1]    = r.hit_pos[1];
-                out->pos[2]    = r.hit_pos[2];
-                out->normal[0] = r.normal[0];
-                out->normal[1] = r.normal[1];
-                out->normal[2] = r.normal[2];
-                out->oid       = oid;
-                out->sid       = (int32_t)(uint16_t)r.sub_id;
-            }
-            return 1;
-        }
-        /* Also check ramps if present and DPC missed */
-        if (ramps != NULL && ramps->loaded) {
-            ow_col_ramp_ground rg;
-            if (ow_col_ramps_ground_at(ramps, p1, p0, &rg) && rg.found &&
-                p1[2] <= rg.ground_z && p0[2] >= rg.ground_z - 64) {
-                if (out != NULL) {
-                    out->hit       = 1;
-                    out->pos[0]    = p1[0];
-                    out->pos[1]    = p1[1];
-                    out->pos[2]    = rg.ground_z;
-                    out->normal[0] = (int32_t)rg.normal[0];
-                    out->normal[1] = (int32_t)rg.normal[1];
-                    out->normal[2] = (int32_t)rg.normal[2];
-                }
-                return 1;
-            }
-        }
-        return 0;
-    }
+    if (scene && scene->raw_data)
+        return projectile_segment(scene, p0, p1, out);
 
     /* Fallback for synthetic unit tests with scene->raw_data == NULL */
     {
