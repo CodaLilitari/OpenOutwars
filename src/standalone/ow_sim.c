@@ -277,10 +277,13 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 sim_broadcast_event(sim, 1u, p0, 0, 0, 0, depth + 1);
                 break;
             case 1: /* Eliminate / kill */
-                u->alive  = 0;
-                u->active = 0;
-                u->hp     = 0;
-                sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
+                /* actor_die (0x453EA0) leaves the active bit alone. A
+                 * dropship keeps its squad member even at zero HP. */
+                u->hp = 0;
+                if (u->type_id != 5012 && u->alive) {
+                    u->alive = 0;
+                    sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
+                }
                 break;
             case 2: /* Clear flag */
                 if (p2 == 0) {
@@ -418,6 +421,7 @@ static void sim_fire_trigger(ow_sim *sim, uint32_t trig_idx, int depth)
                 if (sim->units[ui].active_order != (int32_t)oi) {
                     sim->units[ui].active_order = (int32_t)oi;
                     sim->units[ui].route_step   = 0;
+                    sim->units[ui].arrived_members = 0;
                 }
                 break;
             }
@@ -434,9 +438,11 @@ static int32_t sim_body_rand15(void *user)
     return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
 }
 
-static uint32_t sim_resolve_actions(const ow_sim_input *in)
+uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
 {
-    uint32_t acts = in->actions;
+    uint32_t acts;
+    if (!in) return 0;
+    acts = in->actions;
     if (in->has_dik) {
         if ((in->dik_keys[OW_DIK_W] & 0x80u) || (in->dik_keys[OW_DIK_UP] & 0x80u)) {
             acts |= OW_SIM_ACT_FORWARD;
@@ -812,11 +818,13 @@ void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage)
     if (u->hp <= 0) {
         u->hp     = 0;
         u->alive  = 0;
-        u->active = 0;
+        /* actor_die (0x453EA0) drops the last member but leaves the squad
+         * active, just as for scripted kills. Exit and clear are separate actions. */
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 3, 0, 0, 0);
     } else {
         sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 2, 0, 0, 0);
     }
+    ow_ai_reset_target_scan(sim, unit_idx);
 }
 
 /* player_spawn_finalize (0x482940): the player's orders are packed into the
@@ -1045,7 +1053,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
     }
 
-    acts = sim_resolve_actions(&sim->input);
+    acts = ow_sim_resolve_actions(&sim->input);
 
     /* Camera toggle on rising edge */
     if ((acts & OW_SIM_ACT_CAMERA_TOGGLE) != 0u && (sim->prev_actions & OW_SIM_ACT_CAMERA_TOGGLE) == 0u) {
@@ -1090,6 +1098,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                             (acts & OW_SIM_ACT_GLIDER) != 0u,
                                             has_glider, has_glider,
                                             sim->player.jets_enabled);
+                sim->player.combat.body.motion_female = (uint8_t)(sim->player.combat.gender != 0);
                 ow_body_control_tick(&sim->player.combat.body,
                                      sim->player.pos,
                                      &sim->player.jet_fuel,
@@ -1103,7 +1112,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                      &sim->clock,
                                      sim->has_dpc ? &sim->dpc : NULL,
                                      sim->ramps.loaded ? &sim->ramps : NULL,
-                                     sim_body_rand15, sim,
+                                     sim_body_rand15, sim, NULL,
                                      &bev);
                 sim->input.mouse_dx = 0.0f;
                 sim->input.mouse_dy = 0.0f;
@@ -1732,11 +1741,12 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
     jw_raw(&w, ",\"mission\":");
     jw_str(&w, sim->mission_name);
     snprintf(tmp, sizeof(tmp),
-             ",\"tick\":%" PRIu64 ",\"sim_time_ms\":%" PRIu64 ",\"seed\":%u,\"mission_result\":%d,"
+             ",\"tick\":%" PRIu64 ",\"sim_time_ms\":%" PRIu64 ",\"seed\":%u,\"rng_state\":%u,\"mission_result\":%d,"
              "\"victory\":%s,\"countdown_active\":%s,\"countdown_ms\":%" PRId64 ",\"state_hash\":\"%s\",",
              sim->tick,
              sim->sim_time_us / 1000u,
              (unsigned)sim->seed,
+             (unsigned)sim->rng_state,
              (int)sim->mission_result,
              (sim->mission_result == OW_MISSION_VICTORY) ? "true" : "false",
              sim->countdown_active ? "true" : "false",
@@ -1807,8 +1817,12 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
         jw_raw(&w, tmp);
         jw_str(&w, u->name);
         snprintf(tmp, sizeof(tmp),
-                 ",\"side\":%d,\"active\":%s,\"alive\":%s,\"hp\":%d,\"pos\":[%d,%d,%d]}",
-                 (int)u->side,
+                 ",\"type_id\":%d,\"side\":%d,\"active_order\":%d,"
+                 "\"is_player\":%s,\"lod_materialized\":%s,"
+                 "\"active\":%s,\"alive\":%s,\"hp\":%d,\"pos\":[%d,%d,%d]}",
+                 (int)u->type_id, (int)u->side, (int)u->active_order,
+                 u->is_player ? "true" : "false",
+                 u->lod_materialized ? "true" : "false",
                  u->active ? "true" : "false",
                  u->alive ? "true" : "false",
                  (int)u->hp,

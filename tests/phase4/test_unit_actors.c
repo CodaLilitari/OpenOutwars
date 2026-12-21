@@ -3,8 +3,11 @@
  * as decoded from outwars.exe (docs/reverse-engineering.md#unit-actors).
  * The synthetic tests need no game files. With OW_TEST_GAME_DIR set, the
  * selector is fed the original's recorded positions, and the recordings
- * are replayed to compare the squads that stand still. */
+ * are replayed to check all recorded gameplay fields and load seeds. */
 #include "standalone/ow_unit_actors.h"
+#include "standalone/ow_fly_steer.h"
+#include "standalone/ow_ai.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_units_core.h"
 #include "standalone/ow_game.h"
@@ -55,6 +58,8 @@ static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
             sq->m[m].exists = 1;
             sq->m[m].alive = 1;
             sq->m[m].visual = -1;
+            sq->m[m].marine.aim_actor = -1;
+            ow_combat_escort_loadout(0, NULL, sq->m[m].marine.weapon);
         }
     }
 }
@@ -183,6 +188,453 @@ static void probe_fn(void *user, const int32_t pos[3], int32_t up, int32_t down,
     out->n[2] = (int16_t)-0x1000;
 }
 
+static int blocked_route(void *user, const int32_t from[3], const int32_t to[3])
+{
+    int *calls = (int *)user;
+    (void)from;
+    (void)to;
+    (*calls)++;
+    return 1;
+}
+
+typedef struct marine_sight {
+    int32_t eye[3];
+    int blocked;
+} marine_sight;
+
+static int sight_ray(void *user, const int32_t from[3], const int32_t to[3])
+{
+    marine_sight *sight = (marine_sight *)user;
+    if (to[0] > -3000) return 0; /* formation route */
+    memcpy(sight->eye, from, sizeof sight->eye);
+    return sight->blocked;
+}
+
+/* GOG 0x49EB14, 0x49F194, 0x4AC123. Repeat the stationary input
+ * sequence from tools/emulate_rifle_hits.py, retaining both cooldowns. */
+static void test_escort_rifles(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {0, 1};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {0, 4000, 96};
+    static const int16_t zero[3] = {0, 0, 0};
+    int32_t player[3] = {-640, 640, 96}, pos[3];
+    int16_t ang[3];
+    ow_hy_world w = {0};
+    probe_ctx pc = {{0}, 0};
+    ow_ua_marine *m;
+    uint32_t seed;
+    pool_init(&g_ua, 2, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
+          ow_ua_materialize(&g_ua, 1, target, zero), "attach stationary targets");
+    m = &g_ua.squads[0].m[0].marine;
+    {
+        const int32_t weapons[5] = {0, 2, 1, 0, 2};
+        int32_t slots[3];
+        CHECK(m->weapon[0] == 0 && m->weapon[1] == 1 && m->weapon[2] == -1,
+              "standard marine has two rifles and no heavy slot");
+        ow_combat_escort_loadout(3, weapons, slots);
+        CHECK(slots[0] == 0 && slots[1] == 4 && slots[2] == 5,
+              "heavy escort inherits the mission flechette gun and rocket pod");
+        ow_combat_escort_loadout(1, weapons, slots);
+        CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
+        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5, 0) &&
+              !ow_ua_runs_rules(1080, OW_ORD_HOLD, 2, 0),
+              "baby assassin runs Hold here but point pursuit stays on tactical AI");
+    }
+    m->aim_actor = 1;
+    m->idle_clip = 0xffu;
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 1;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.player_pos = player;
+    w.dt_ticks = 2;
+    seed = 0x26952a3bu;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xe6433cedu &&
+          m->idle_clip == 0 && m->idle_time == 1,
+          "pulse preference, spread and delay precede the stationary animation roll");
+    CHECK(m->muzzle[0] == 16 && m->muzzle[1] == 128 && m->muzzle[2] == 112 &&
+          m->shot_vel[0][0] == -356 && m->shot_vel[0][1] == 7988 && m->shot_vel[0][2] == 220,
+          "pulse shot uses the movement basis and spread separately");
+    seed = 0xf569c83du;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
+          "switch to automatic while pulse cools");
+    CHECK(m->muzzle[0] == 10 && m->muzzle[1] == 128 && m->muzzle[2] == 108 &&
+          m->shot_vel[0][0] == -491 && m->shot_vel[0][1] == 6378 && m->shot_vel[0][2] == -147,
+          "automatic shot uses its own offset and speed");
+    seed = 0x63b1cd32u;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          !m->fire_request && m->burst_wait == 94 && seed == 0xe7d4f439u,
+          "neither rifle is ready and the previous shot is not repeated");
+    w.unarmed = 1;
+    m->cooldown[0] = m->cooldown[1] = m->burst_wait = 0;
+    seed = 1;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
+          m->aim_actor == 1 && !m->fire_request && seed == 0x967eb0e7u,
+          "unarmed marine only makes the first weapon roll and the idle roll");
+}
+
+/* 0x4241A0 with a fresh impact pool, raw damage 3, armour 1. */
+static void test_defender_hits(void)
+{
+    static const int32_t size = 2, first = 0;
+    static const uint32_t ends[3] = {0x967eb0e7u, 0xee2f92f1u, 0x46b80214u};
+    static const int32_t z[3] = {3040, 3072, 2976};
+    int32_t point[3] = {247, 0, 2912};
+    ow_ua_squad *sq;
+    ow_ua_member *mb;
+    int i;
+    pool_init(&g_ua, 1, &size, &first);
+    sq = g_ua.squads;
+    sq->materialized = 1;
+    mb = &sq->m[1];
+    mb->visual = 1;
+    mb->hy.model.pos[2] = 2912;
+    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1, "inner hit is strictly inside half the bound");
+    {
+        const int32_t from[3] = {100, 100, 3012};
+        const int32_t across[3] = {-100, -100, 2812};
+        const int32_t away[3] = {300, 300, 3212};
+        /* Both endpoints outside, so 0x477D6D checks the projected sign. */
+        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, across, NULL) == -1, "negative projection skipped");
+        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, away, NULL) == 1, "positive projection reaches inner bound");
+    }
+    {
+        int32_t edge[3] = {412, 0, 2912}, hit[3] = {-1, -1, -1};
+        mb->hy.pos[2] = 3024;
+        CHECK(ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == -1 && hit[2] == -1,
+              "rocket at the exact inner limit misses without a shell hit");
+        --edge[0];
+        CHECK(ow_ua_rifle_contact(sq, 633, 0, NULL, edge, edge, NULL) == -1 &&
+              ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == 1 &&
+              !memcmp(hit, mb->hy.pos, sizeof hit),
+              "rocket width reaches the second visual and returns that member's lifted body");
+    }
+    point[0]--;
+    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == 1, "rifle tests the individual attached actor");
+    for (i = 0; i < 3; ++i) {
+        uint32_t seed = 1u + 2u * (uint32_t)i;
+        memset(g_ua.impacts, 0, sizeof g_ua.impacts);
+        mb->hy.pos[2] = 2912;
+        mb->lab.hp = 18;
+        CHECK(ow_ua_defender_damage(&g_ua, mb, 2, 3, 0, &seed) == 2 &&
+              mb->lab.hp == 16 && mb->hy.pos[2] == z[i] && seed == ends[i] &&
+              mb->hy.model.pos[2] == 2912, "original damage, impact draws and body lift");
+        CHECK(g_ua.impacts[0].life == (i ? 60 : 0) && g_ua.impacts[1].life == (i == 1 ? 60 : 0),
+              "zero, two and one impacts respectively");
+    }
+    ow_ua_impact_step(&g_ua, 1);
+    CHECK(g_ua.impacts[0].type == 1 && g_ua.impacts[0].life == 58 &&
+          g_ua.impacts[0].pos[0] == -27 && g_ua.impacts[0].pos[1] == -15 &&
+          g_ua.impacts[0].pos[2] == 2988 && g_ua.impacts[0].vel[2] == 72,
+          "particle moves once and gravity uses at least two ticks");
+    {
+        uint32_t seed = 3u, expected = seed;
+        for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
+        for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
+        CHECK(ow_ua_defender_damage(&g_ua, mb, 25, 26, 0, &seed) == 16 &&
+              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1,
+              "full pool skips velocity rolls, overkill stops at this member");
+    }
+}
+
+/* The isolated GOG probes live in tools/emulate_rifle_hits.py. */
+static int reject_projectile(const ow_hy_world *w, const ow_hy_laborer *l)
+{
+    (void)w;
+    CHECK(l->muzzle[2] == 96 && l->shot_ang[0] == -26 && l->shot_ang[2] == 62,
+          "first shot uses this tick's visual even when the pool rejects it");
+    return 0;
+}
+
+static void test_turret_and_flyer(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0};
+    static const int16_t ang[3] = {0, 0, 2048};
+    int32_t target[3] = {0, 11200, 0};
+    ow_hy_world w;
+    ow_ua_member *mb;
+    ow_hy_laborer *l;
+    uint32_t seed = 1;
+    int i;
+
+    memset(&w, 0, sizeof w);
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 5012;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach the turret");
+    mb = g_ua.squads[0].m;
+    l = &mb->lab;
+    w.dt_ticks = 2;
+    w.frame_count = 1;
+    w.player_pos = target;
+    l->en178 = 0;
+    l->target = 1;
+    l->sight = 1;
+    l->facing_target = 0;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && l->magazine == 12 && seed == 1, "turret excludes exact range");
+    target[1]--;
+    memset(mb->hy.model.mat, 0, sizeof mb->hy.model.mat);
+    w.launch = reject_projectile;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 12 && !l->cooldown && seed == 0x967EB0E7u &&
+          mb->signature == 500, "full pool keeps ammo and consumes spread");
+    w.launch = NULL;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 15 && seed == 0x967EB0E7u &&
+          l->shot_ang[0] == -26 && l->shot_ang[2] == 62 && l->muzzle[2] == 96 &&
+          mb->signature == 500, "turret shot has spread and signal without a facing roll");
+    for (i = 0; i < 7; ++i)
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && seed == 0x967EB0E7u && l->cooldown == 1 && mb->signature == 486,
+          "cooldown blocks spread while the firing signal decays");
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 10 && l->cooldown == 15, "turret is ready on update eight");
+
+    mis.units[0].type_id = 1060;
+    mis.units[0].side = 1;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach flying assassin");
+    mb = g_ua.squads[0].m;
+    l = &mb->lab;
+    l->en178 = 0;
+    l->last_hp = l->hp;
+    l->phase = 0;
+    l->target = l->sight = l->facing_target = 1;
+    l->growl_timer = 20;
+    target[1] = 12800;
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 30 && seed == 0x2781E494u &&
+          l->shot_ang[0] == 30 && l->shot_ang[2] == -63 && l->muzzle[2] == 96,
+          "flyer includes exact range and rolls before spread");
+    seed = 1;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
+    CHECK(!l->shot_signal && l->fire_request && seed == 0x41C67EA6u && l->cooldown == 28,
+          "flyer still rolls during cooldown");
+
+    mis.units[0].type_id = 1090;
+    for (i = 0; i < 3; ++i) {
+        static const int weapon[] = {26, 23, 25}, rounds[] = {4, 2, 1};
+        mis.units[0].ammunition_type = (uint8_t)i;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        l = &g_ua.squads[0].m[0].lab;
+        CHECK(l->primary == weapon[i] && l->magazine == rounds[i] && l->capacity == rounds[i],
+              "missile defender uses the mission ammunition selector");
+    }
+}
+
+static int32_t abstract_roll(void *user)
+{
+    return ow_unit_rand((uint32_t *)user);
+}
+
+static int32_t abstract_flyer_hit(void *user, int32_t raw, int32_t minimum)
+{
+    int32_t damage = raw - 1;
+    CHECK(raw == 3 && minimum == 1, "hit floor precedes raw damage");
+    return ow_ua_flyer_damage(&g_ua, g_ua.squads[0].m,
+                              damage < minimum ? minimum : damage, (uint32_t *)user);
+}
+
+static void test_abstract_impact(void)
+{
+    static const int32_t shooter[3] = {7768, 36520, 5472}, victim[3] = {4288, 30363, 9021};
+    static const int32_t size = 2, first = 35;
+    ow_ua_member *m;
+    uint32_t seed = 0x4D7A8732u;
+    int32_t damage, hits, cooldown;
+    pool_init(&g_ua, 1, &size, &first);
+    m = g_ua.squads[0].m;
+    m[0].lab.hp = m[1].lab.hp = 22;
+    CHECK(ow_units_core_abstract_exchange(1, shooter, victim, abstract_roll, &seed,
+                                         abstract_flyer_hit, &seed, &damage, &hits, &cooldown),
+          "an abstract shooter can hit an attached flyer");
+    CHECK(damage == 2 && hits == 1 && m[0].lab.hp == 20 && m[1].lab.hp == 22 &&
+          m[0].hy.pos[2] == 0 && g_ua.impacts[0].life == 60 && !g_ua.impacts[1].life &&
+          seed == 0x0C892D18u && cooldown == 317, "impact before cooldown with no ground lift");
+}
+
+static void test_flyer_death(void)
+{
+    /* Mik01, tick 1229. Twelve fragment rolls precede the impact check. */
+    static const int32_t size = 1, first = 0;
+    int attached;
+    for (attached = 0; attached <= 1; ++attached) {
+        uint32_t seed = 0x4a10cef9u;
+        ow_ua_member *m;
+        pool_init(&g_ua, 1, &size, &first);
+        m = &g_ua.squads[0].m[0];
+        m->hy.has_model = attached;
+        m->hy.model.dirty = 1;
+        m->hy.model.pos[0] = 213;
+        m->lab.hp = 1;
+        CHECK(ow_ua_flyer_damage(&g_ua, m, 3, &seed) == 1 && !m->alive,
+              "flyer loses only remaining HP");
+        CHECK(m->hy.pos[2] == (attached ? 160 : 0), "only an attached flyer raises the explosion origin");
+        if (attached) {
+            CHECK(g_ua.shatters[0].life == 42 && g_ua.shatters[0].origin[0] == 213 &&
+                  g_ua.shatters[0].velocity[0][0] == 14 && g_ua.shatters[0].velocity[0][2] == 38,
+                  "attached flyer shatters at its model");
+            CHECK(seed == 0xbbfe138fu && g_ua.impacts[0].life == 60 && !g_ua.impacts[1].life,
+                  "one impact follows the shatter");
+        } else {
+            uint32_t expected = 0x4a10cef9u;
+            (void)ow_unit_rand(&expected);
+            CHECK(seed == expected && !g_ua.shatters[0].life && !g_ua.impacts[0].life,
+                  "detached flyer skips fragment allocation");
+        }
+    }
+}
+
+static void test_actor_bound(void)
+{
+    uint8_t dpc[64] = { 'D', 'C', 'P', 'M', 0x43 };
+    dpc[20] = 24;
+    dpc[24] = 1;
+    dpc[28] = 32;
+    dpc[32] = 1;
+    dpc[34] = 6;
+    dpc[35] = 4;
+    dpc[48] = 0xee;
+    dpc[49] = 1;
+    CHECK(ow_dpc_actor_radius(dpc, sizeof dpc, 1030) == 494, "matching unit model bound");
+    CHECK(!ow_dpc_actor_radius(dpc, 51, 1030) &&
+          !ow_dpc_actor_radius(dpc, sizeof dpc, 1020), "truncated or mismatched root");
+    dpc[32] = 0;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "long root needs the alternate offset");
+    dpc[28] = 64;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "root outside DPC");
+    dpc[20] = 60;
+    CHECK(!ow_dpc_actor_radius(dpc, sizeof dpc, 1030), "short root table");
+}
+
+static void test_waypoint_history(void)
+{
+    static const int32_t size = 2, first = 0, nav[3] = {0, 0, 0};
+    ow_ua_squad *sq;
+    uint32_t mask = 0;
+    pool_init(&g_ua, 1, &size, &first);
+    sq = g_ua.squads;
+    sq->m[0].hy.pos[0] = 320;
+    sq->m[1].hy.pos[0] = 321;
+    CHECK(!ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 1,
+          "remember the first arrival on the radius boundary");
+    sq->m[0].hy.pos[0] = 400;
+    sq->m[1].hy.pos[0] = 300;
+    CHECK(ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 3,
+          "the first member has left before the second arrives");
+    mask = 0;
+    CHECK(!ow_ua_waypoint_arrivals(sq, nav, 320, &mask) && mask == 2,
+          "the next waypoint starts with no arrival history");
+    ow_ua_resume_route(sq, 3);
+    CHECK(sq->m[0].lab.route_step == 3 && sq->m[1].lab.route_step == 3,
+          "members resume the abstract route step on materialization");
+}
+
+static void test_escort_sight(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {0, 1};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {-4000, 0, 96};
+    static const int16_t zero[3] = {0, 0, 0};
+    ow_hy_world w;
+    probe_ctx pc;
+    marine_sight sight = {{0, 0, 0}, 0};
+    ow_ua_member *mb;
+    int32_t out[3], player[3] = {0, 0, 96};
+    int16_t ang[3];
+    uint32_t seed = 777u, expected = seed;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    pool_init(&g_ua, 2, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
+          ow_ua_materialize(&g_ua, 1, target, zero), "attach escort and enemy");
+    mb = &g_ua.squads[0].m[0];
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 1;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.ray_hit = sight_ray;
+    w.ray_user = &sight;
+    w.player_pos = player;
+    w.dt_ticks = 2;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+          "move while acquiring a target");
+    (void)ow_unit_rand(&expected);
+    CHECK(sight.eye[0] == 0 && sight.eye[1] == 0 && sight.eye[2] == 192 &&
+          mb->marine.aim_actor == 1 && ang[2] == 48 && seed == expected,
+          "sight uses pre-movement position, weapon uses new target");
+    sight.blocked = 1;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+          "lose sight of the target");
+    CHECK(ang[2] == 0 && g_ua.vis_ang[mb->visual][2] == 48 &&
+          mb->marine.aim_actor == -1 && seed == expected && !mb->marine.fire_request,
+          "previous aim turns the escort, blocked sight prevents a new roll");
+    CHECK(mb->marine.goal[0] == 640 && mb->marine.goal[1] == -640,
+          "aiming preserves the formation destination");
+}
+
+/* Numeric checks of 0x49F378 / 0x4A0CE4 with an unobstructed route.
+ * At a glider start, the next update uses the previous bank and the
+ * current frame delta. The two ANUB03 recordings take different deltas. */
+static void test_marine_escort(void)
+{
+    static const int32_t sizes[1] = {1}, first[1] = {0};
+    static const int32_t start[3] = {0, -96000, 38400};
+    static const int16_t zero[3] = {0, 0, 0};
+    int32_t player[3] = {0, -96000, 38496}, out[3];
+    int16_t ang[3];
+    ow_hy_world w;
+    probe_ctx pc;
+    int dt, rays = 0;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    w.player_pos = player;
+    for (dt = 2; dt <= 3; dt++) {
+        ow_ua_member *mb;
+        pool_init(&g_ua, 1, sizes, first);
+        g_ua.squads[0].drop = 1;
+        mb = &g_ua.squads[0].m[0];
+        mb->marine.mode = OW_UA_GLIDE;
+        player[1] = -96000;
+        w.dt_ticks = 2;
+        CHECK(!ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+              "a detached marine cannot move through the visual pool");
+        CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach the marine at rank zero");
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+              "first marine update");
+        CHECK(out[0] == 0 && out[1] == -96002 && out[2] == 38399 &&
+              ang[0] == -40 && ang[1] == -40 && ang[2] == 0,
+              "glider banks and pitches before projecting local movement");
+        CHECK(mb->marine.goal[0] == 640 && mb->marine.goal[1] == -96640 &&
+              mb->marine.goal[2] == 38496, "formation target reserves rank zero for the player");
+        player[1] += 35;
+        w.dt_ticks = dt;
+        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+              "second marine update");
+        CHECK(out[0] == -1 && out[1] == -96004 - dt && out[2] == 38399 &&
+              ang[2] == dt, "bank, velocity and the new frame delta drive the second update");
+    }
+    pool_init(&g_ua, 1, sizes, first);
+    CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach a fresh walking marine");
+    w.dt_ticks = 1;
+    w.ray_hit = blocked_route;
+    w.ray_user = &rays;
+    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+          "a blocked first route starts an avoidance search");
+    CHECK(rays == 2 && g_ua.squads[0].m[0].marine.divisor == 1 &&
+          g_ua.squads[0].m[0].marine.offset == 0,
+          "probe one alternate and advance the search after both rays hit");
+}
+
 /* A visual's angles outlive its owner: a member that takes it makes its
  * first probe along the heading the last owner left there. */
 static void test_inherited_angles(void)
@@ -225,6 +677,426 @@ static void test_inherited_angles(void)
     CHECK(pc.asked[1] == 0 && (pc.asked[0] == 6 * 32 || pc.asked[0] == -6 * 32),
           "its first probe follows the heading the visual kept");
     CHECK(ua->vis_ang[0][2] == 0, "then the visual takes its own heading");
+}
+
+/* Exercise the actual member dispatch on a flat floor. The recordings
+ * contain no materialized laborers on Attack or Flee. */
+/* 0x423EA8 and 0x48F7CC both start with hydran_actor_tick. The mortar
+ * then rolls for sound even without a player or other target. */
+static void test_route_members(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0, 0, 160};
+    static const int16_t ang[3] = {0, 0, 0};
+    static const int32_t nav[1][3] = {{5000, 0, 160}};
+    int mortar;
+
+    mis.unit_count = 1u;
+    mis.units[0].squad_size = 1u;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1u;
+    for (mortar = 0; mortar <= 1; ++mortar) {
+        uint32_t seed = 77u, expect;
+        int32_t roll = 0;
+        ow_hy_laborer *l = &g_ua.squads[0].m[0].lab;
+        probe_ctx pc;
+        ow_hy_world w;
+
+        mis.units[0].type_id = mortar ? 1030 : 1190;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0u, pos, ang), "route member attaches");
+        memset(&pc, 0, sizeof pc);
+        memset(&w, 0, sizeof w);
+        w.dt_ticks = 2;
+        w.order.command = mortar ? OW_ORD_SEARCH_DESTROY : OW_ORD_PATROL_EVADE;
+        w.order.target = 3u;
+        w.order.len = 1u;
+        w.nav_count = 1u;
+        w.nav_pos = nav;
+        CHECK(l->hp == (mortar ? 18 : 2) && l->last_hp == 25, "route member HP setup");
+        CHECK(l->steer.probe == (mortar ? 640 : 960), "class-specific route probe");
+        expect = seed;
+        (void)ow_unit_rand(&expect); /* initial HP drop */
+        for (w.frame_count = 0; w.frame_count < 2; ++w.frame_count) {
+            if (mortar)
+                roll = ow_unit_rand(&expect) & 63;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(seed == expect && (!mortar || l->growl_timer == roll),
+                  "the mortar sound follows the conditional HP roll");
+        }
+        CHECK(l->orders.active && l->orders.frames == 1 && l->last_hp == l->hp,
+              "the route starts before the first movement action");
+    }
+}
+
+/* 0x419248 with an empty world or one reported obstacle. */
+static void flight_probe(void *user, const int32_t a[3], const int32_t b[3],
+                         int32_t width, ow_hy_ray *hit)
+{
+    (void)a;
+    (void)b;
+    CHECK(width == 224, "flight clearance width");
+    *hit = *(const ow_hy_ray *)user;
+}
+
+static void test_flight_steering(void)
+{
+    static const int32_t xyz[3][3] = {{1024, 2048, 3096}, {0, 0, 0}, {0, 0, 0}};
+    static const int32_t target[3][3] = {{0, 0, 0}, {1800, 2400, 100}, {0, 0, 10240}};
+    static const int32_t wander[3][3] = {{5952, 9536, 3192}, {1928, 9888, 196}, {-4725, 8925, 3654}};
+    static const int32_t endpoint[3][3] = {{4522, 7401, 3125}, {1207, 6281, 98}, {-2852, 5428, 1810}};
+    static const int16_t heading[3][3] = {{-4, 0, 377}, {-11, 0, 124}, {-188, 0, -316}};
+    static const int32_t duration[3] = {71, 106, 61};
+    static const int32_t origin[3] = {0, 0, 0};
+    int32_t goal[3] = {0, 2000, 0};
+    ow_hy_steer st;
+    ow_hy_world w;
+    ow_hy_ray ray;
+    uint32_t seed;
+    int32_t draws;
+    int i;
+    memset(&w, 0, sizeof w);
+    for (i = 0; i < 3; ++i) {
+        seed = 0x2468ACE1u;
+        draws = 0;
+        ow_fly_steer_init(&st);
+        st.active = 1;
+        ow_hy_steer_set_mode(&st, (int8_t)(i + 1));
+        w.dt_ticks = i == 0 ? 2 : 3;
+        if (!i) {
+            ow_fly_steer_tick(&st, xyz[i], 0, NULL, &w, &seed, &draws);
+            CHECK(!draws && st.frames == 1 && st.duration == 1 &&
+                  st.heading[0] == 400 && st.heading[2] == -1747,
+                  "first flight probe uses the previous point without a draw");
+        }
+        ow_fly_steer_tick(&st, xyz[i], 0, i ? target[i] : NULL, &w, &seed, &draws);
+        CHECK(draws == (i == 2 ? 4 : 7) && seed == (i == 2 ? 0x6A62361Du : 0xEA5AB660u),
+              "flight wander random state");
+        CHECK(!memcmp(st.wander, wander[i], sizeof st.wander) && st.duration == duration[i],
+              "flight wander point and duration");
+        CHECK(!memcmp(st.heading, heading[i], sizeof st.heading) &&
+              !memcmp(st.point, endpoint[i], sizeof st.point), "flight wander angles and ray");
+    }
+    ow_fly_steer_init(&st);
+    st.active = 1;
+    memset(&ray, 0, sizeof ray);
+    w.probe = flight_probe;
+    w.probe_user = &ray;
+    ray.flags = 1;
+    ray.pos[1] = 1000;
+    draws = 0;
+    ow_fly_steer_tick(&st, origin, 0, goal, &w, &seed, &draws);
+    CHECK(st.state == 2 && st.probe == 2000 && st.avoid == 170 &&
+          st.side == -1 && st.pitch_offset == 113, "blocked probe turns and climbs");
+    goal[1] = 5000;
+    ray.flags = 5;
+    ray.normal[2] = -1024;
+    ow_fly_steer_tick(&st, origin, 0, goal, &w, &seed, &draws);
+    CHECK(st.state == 0 && st.probe == 6400 && st.side == 1 &&
+          !st.avoid && !st.pitch_offset && !draws, "clear heightfield resets the probe");
+    CHECK(st.heading[0] == -113 && st.heading[2] == -170 &&
+          st.point[0] == -506 && st.point[1] == 1903 && st.point[2] == 341,
+          "the shortened probe is used before it resets");
+}
+
+/* Isolated 0x432870 updates of the second ANUB03 glider attacker.
+ * The fixture starts with the post-load seed and no other actors. */
+static void test_glider_pursuit(void)
+{
+    static const int16_t ang[3] = {113, 0, 1934}, player_ang[3] = {0};
+    static const int32_t pos[3] = {-16896, -73728, 40000};
+    static const int32_t offset[3] = {-11557, 3331, -203};
+    static const int32_t goal[3] = {-11557, -92569, 38293};
+    static const int32_t player_y[4] = {-96000, -95958, -95929, -95900};
+    static const int32_t scale[4] = {20, 21, 31, 31};
+    int32_t player[3] = {0, 0, 38496};
+    ow_hy_actor a;
+    ow_unit_setup_vals vals;
+    ow_hy_laborer l;
+    ow_hy_world w;
+    uint8_t kind = 0;
+    uint32_t seed = 0xF33A4E10u;
+    memset(&a, 0, sizeof a);
+    memset(&vals, 0, sizeof vals);
+    memset(&w, 0, sizeof w);
+    vals.f1e4 = 194; vals.f1e8 = 221; vals.f1ec = 318; vals.f1f0 = 1;
+    vals.f1f8 = 49; vals.f1fc = 19;
+    memcpy(a.pos, pos, sizeof pos);
+    memcpy(a.ang, ang, sizeof ang);
+    a.height = 10;
+    a.has_model = 1;
+    ow_hy_body_reset(&a.body);
+    ow_hy_bind_body(&a);
+    ow_hy_brain_reset(&a.brain);
+    ow_hy_flyer_behaviors(&a.brain);
+    ow_hy_flyer_init(&l, &vals, 1, 22);
+    w.order.command = OW_ORD_ATTACK;
+    w.order_unit_is_player = 1;
+    w.player_gliding = 1;
+    w.player_pos = player;
+    w.player_ang = player_ang;
+    w.target_kind = &kind;
+    for (w.frame_count = 0; w.frame_count < 4; ++w.frame_count) {
+        player[1] = player_y[w.frame_count];
+        w.dt_ticks = w.frame_count == 1 ? 3 : 2;
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, scale[w.frame_count]);
+        CHECK(!memcmp(a.pos, pos, sizeof pos), "the second flyer turns in place");
+        if (w.frame_count == 0)
+            CHECK(seed == 0xC3FC4D09u && !kind && l.last_hp == 22 && !l.damaged,
+                  "order selection then health roll");
+        else if (w.frame_count == 1)
+            CHECK(l.draws == 1 && kind == 2 && !l.air_hunt && l.steer.heading[2] == 146,
+                  "acquire the player after choosing the initial wander");
+        else if (w.frame_count == 2)
+            CHECK(seed == 0xF9983272u && l.draws == 14 && l.air_hunt && l.hunt_kind == 2 &&
+                  l.hunt_wait == 116 && !memcmp(l.nav_pos, offset, sizeof offset) &&
+                  l.steer.heading[0] == -35 && l.steer.heading[2] == 1399 && !a.brain.count,
+                  "six flank draws precede the seven steering draws");
+        else
+            CHECK(seed == 0x9B5866C3u && !memcmp(l.hunt_point, goal, sizeof goal) &&
+                  a.ang[0] == 113 && a.ang[1] == 43 && a.ang[2] == 1877,
+                  "follow the moving glider with the stored offset");
+    }
+    w.player_gliding = 0;
+    ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 31);
+    CHECK(!l.air_hunt && l.o180.active && !l.o180.frames && l.hunt_point[2] == player[2] + 320,
+          "folding the wings restarts regular pursuit");
+}
+
+/* Hold updates the visual before turning. 0x49E8D0 only runs on
+ * stationary updates. A new target reaches the turn on the next one. */
+static void test_marine_hold(void)
+{
+    static const int32_t sizes[2] = {1, 1}, first[2] = {1, 2};
+    static const int32_t start[3] = {0, 0, 96}, target[3] = {-4000, -1000, 96};
+    static const int16_t ang[3] = {0, 0, 3060};
+    ow_hy_world w;
+    ow_ua_member *mb;
+    uint32_t seed = 777u, expected = seed;
+    probe_ctx pc;
+    memset(&w, 0, sizeof w);
+    memset(&pc, 0, sizeof pc);
+    pool_init(&g_ua, 2, sizes, first);
+    g_ua.squads[0].type = 100;
+    mb = &g_ua.squads[0].m[0];
+    CHECK(ow_ua_materialize(&g_ua, 0, start, ang) &&
+          ow_ua_materialize(&g_ua, 1, target, ang), "attach marine and target");
+    w.order.command = OW_ORD_HOLD;
+    w.order.target = 5;
+    w.actor_pos = ow_ua_actor_pos;
+    w.actor_user = &g_ua;
+    w.dt_ticks = 2;
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    CHECK(mb->hy.ang[2] == -1036 && mb->signature == 600 && seed == expected,
+          "first update wraps yaw and includes displacement of the visual");
+    g_ua.squads[0].target_kind = 1;
+    g_ua.squads[0].target_index = 2;
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    (void)ow_unit_rand(&expected); /* weapon on the new sight line */
+    (void)ow_unit_rand(&expected); /* idle */
+    CHECK(mb->marine.idle_time == 1 && mb->marine.idle_clip == 0 && mb->signature == 598 &&
+          mb->marine.aim_actor == 2 && seed == expected, "new sight line rolls weapon before idle");
+    (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+    /* GOG 0x49EB14 with seed 0x9362BF2F rolls the gate, both
+     * preferences, both spread angles and the burst wait. No idle roll. */
+    CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
+          seed == 0xb5880a41u && mb->marine.idle_time == 0, "target turn fires before idle");
+    CHECK(mb->marine.fire_request && mb->marine.rifle == 0 && mb->marine.burst_wait == 115 &&
+          mb->marine.muzzle[0] == -129 && mb->marine.muzzle[1] == 13 && mb->marine.muzzle[2] == 112,
+          "Hold fires the pulse rifle from the pre-turn matrix");
+    {
+        int32_t at[3], before[3];
+        static const int32_t nav[][3] = {{1000, 0, 96}, {2000, -500, 96}};
+        memcpy(before, g_ua.squads[1].m[0].hy.pos, sizeof before);
+        ow_ua_dematerialize(&g_ua, 1);
+        CHECK(g_ua.squads[1].m[0].visual < 0 && ow_ua_actor_pos(&g_ua, 2, at) &&
+              !memcmp(at, before, sizeof at), "detached live target retains its last position");
+        g_ua.squads[1].m[0].alive = 0;
+        CHECK(!ow_ua_actor_pos(&g_ua, 2, at), "a live actor query rejects a dead target");
+        CHECK(ow_ua_marine_target(&g_ua, 2, at) && !memcmp(at, before, sizeof at),
+              "a marine keeps the selected actor's position until it rescans");
+        w.nav_pos = nav;
+        w.nav_count = 2;
+        w.order.target = 2;
+        w.order.nav[0] = 1;
+        CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2, 0), "the marine can guard a nav point");
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(!mb->marine.holding && !memcmp(mb->marine.hold_pos, nav[1], sizeof at),
+              "point Hold discards the previous destination");
+        w.order.nav[0] = 0;
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(!memcmp(mb->marine.hold_pos, nav[0], sizeof at), "point Hold follows a changed nav");
+        w.order.target = 5;
+        memcpy(before, mb->hy.pos, sizeof before);
+        (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(mb->marine.holding && !memcmp(mb->marine.hold_pos, before, sizeof before),
+              "Hold Here captures the fresh position on reentry");
+    }
+}
+
+static void test_ground_member_floor(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {400, 500, 96};
+    static const int16_t angles[3] = {0};
+    static const int32_t fragments[8][3] = {
+        {6,30,13}, {6,-30,23}, {-6,30,23}, {-6,-30,39},
+        {2,27,32}, {2,-27,34}, {-2,27,41}, {-2,-27,43}
+    };
+    ow_mis_bound bottom = {-100, 2};
+    int trial;
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 2;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 1020;
+    for (trial = 0; trial < 5; ++trial) {
+        ow_hy_world w = {0};
+        ow_ua_member *lead, *other;
+        int32_t result[3];
+        int k;
+        uint32_t seed = 12;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0, pos, angles), "attach both laborers");
+        w.order.command = OW_ORD_HOLD;
+        w.order.target = 5;
+        w.dt_ticks = 2;
+        bottom.type = trial == 1 ? 1u : 2u;
+        w.bottom = &bottom;
+        if (trial != 2) w.shatters = g_ua.shatters;
+        if (trial == 3)
+            for (k = 0; k < OW_HY_SHATTERS; ++k) g_ua.shatters[k].life = 2;
+        lead = &g_ua.squads[0].m[0];
+        other = &g_ua.squads[0].m[1];
+        lead->lab.last_hp = other->lab.last_hp = 8;
+        other->hy.pos[2] = trial == 0 ? -3200 : -3436;
+        other->hy.model.dirty = 1;
+        seed = 1u;
+        CHECK(ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL) &&
+              !memcmp(result, pos, sizeof result), "floor check preserves the surviving leader");
+        if (trial < 2) {
+            CHECK(other->alive && other->hy.pos[2] == -3200 && !w.floor_loss && seed == 1u,
+                  "equal height survives and hard floor clamps");
+            continue;
+        }
+        CHECK(!other->alive && !other->lab.hp && !other->lab.last_hp && w.floor_loss == 8 &&
+              !other->signature && other->visual >= 0, "fallen member loses HP but retains pool slot");
+        if (trial < 4) {
+            CHECK(seed == 0x41c67ea6u, "no model or full fragment pool leaves only HP-loss roll");
+        } else {
+            CHECK(seed == 0x237c228au && !memcmp(g_ua.shatters[0].velocity, fragments, sizeof fragments),
+                  "shatter precedes HP roll and shares signed horizontal speeds");
+            for (k = 0; k < 41; ++k) ow_ua_impact_step(&g_ua, 2);
+            CHECK(g_ua.shatters[0].life == 1 && g_ua.shatters[0].offset[0][0] == 246,
+                  "shatter frame 40 still occupies the slot");
+            ow_ua_impact_step(&g_ua, 2);
+            CHECK(g_ua.shatters[0].life == 0, "free after the frame counter exceeds 40");
+        }
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL);
+        CHECK(!w.floor_loss, "the death is counted only once");
+    }
+}
+
+static void test_missile_hold(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {0, 0, 160};
+    static const int16_t ang[3] = {0};
+    ow_hy_world w;
+    uint32_t seed = 2468u, expected;
+    ow_ua_member *mb;
+    memset(&w, 0, sizeof w);
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 2;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 1090;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, ang), "attach two missile defenders");
+    mb = g_ua.squads[0].m;
+    w.order.command = OW_ORD_HOLD;
+    w.order.target = 5;
+    w.dt_ticks = 2;
+    expected = seed;
+    for (w.frame_count = 0; w.frame_count < 3; ++w.frame_count) {
+        int m;
+        (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, NULL, NULL);
+        for (m = 0; m < 2; ++m) {
+            if (!w.frame_count)
+                (void)ow_unit_rand(&expected);
+            CHECK(mb[m].lab.growl_timer == (ow_unit_rand(&expected) & 63),
+                  "each defender rolls its own sound after its damage check");
+        }
+        CHECK(seed == expected, "missile Hold rolls with no target");
+    }
+}
+
+static void test_member_orders(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = { 0, 0, 128 };
+    static const int16_t ang[3] = { 0, 0, 0 };
+    static const int32_t nav[2][3] = { { 2000, 0, 128 }, { 4000, 0, 128 } };
+    static const int32_t radius[2] = { 320, 320 };
+    static const int32_t player[3] = { 0, 1000, 128 };
+    static const uint8_t commands[] = { OW_ORD_ATTACK, OW_ORD_FLEE, OW_ORD_HOLD };
+    size_t i;
+
+    mis.unit_count = 1u;
+    mis.units[0].squad_size = 1u;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1u;
+    for (i = 0; i < sizeof commands / sizeof commands[0]; i++) {
+        uint8_t cmd = commands[i];
+        uint32_t seed = 77u;
+        ow_hy_laborer *l = &g_ua.squads[0].m[0].lab;
+        ow_hy_world w;
+        probe_ctx pc;
+        mis.units[0].type_id = (cmd == OW_ORD_HOLD) ? 1070 : 1020;
+        (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+        CHECK(ow_ua_materialize(&g_ua, 0u, pos, ang), "the member materializes");
+        memset(&pc, 0, sizeof pc);
+        memset(&w, 0, sizeof w);
+        w.dt_ticks = 2;
+        w.order.command = cmd;
+        w.order.target = (cmd == OW_ORD_ATTACK) ? 3u : 5u;
+        w.order.len = (cmd == OW_ORD_ATTACK) ? 2u : 1u;
+        w.order.nav[1] = 1u;
+        w.nav_count = 2u;
+        w.nav_pos = nav;
+        w.nav_radius = radius;
+        w.nav_deviation = radius;
+        for (w.frame_count = 0; w.frame_count < 2; w.frame_count++)
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(l->orders.active && l->orders.frames == 1, "the member starts and runs the order");
+        if (cmd == OW_ORD_HOLD) {
+            CHECK(!ow_ua_runs_rules(1070, OW_ORD_HOLD, 2u, 0),
+                  "an assassin on Hold at a point still uses ground following");
+            w.order.command = OW_ORD_SEARCH_DESTROY;
+            w.order.target = 2u;
+            w.order.nav[0] = 1u;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(!l->orders.active && l->orders.frames == 2 && l->steer.active &&
+                  l->steer_target == 2u && l->steer_nav == 1u,
+                  "the assassin's final Hold tick takes the new nav before the rule ends");
+            w.frame_count++;
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+            CHECK(l->orders.active && l->orders.frames == 0,
+                  "Search & Destroy starts on the next tick");
+            continue;
+        }
+        CHECK(l->target == 0 && l->steer.active && l->steer.mode == 1,
+              "without a target Attack and Flee wander, even with an Attack route");
+        w.player_pos = player;
+        for (; w.frame_count < 4; w.frame_count++)
+            (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
+        CHECK(l->target == 1 && g_ua.squads[0].target_kind == 2u, "the member finds the player");
+        if (cmd == OW_ORD_ATTACK)
+            CHECK(l->en184 && l->o184.active, "Attack starts hunting the target");
+        else
+            CHECK(l->steer.mode == 3 && l->steer_target == 3u && l->steer_tkind == 1,
+                  "Flee steers relative to the player");
+    }
 }
 
 /* The selector, with the original's transitions. */
@@ -336,16 +1208,6 @@ static void test_lod_select(void)
     e[0].eligible = 0;
     ow_units_core_lod9_select(e, 10u, focus, 1u, 2);
     CHECK(e[0].materialized == 0 && e[9].materialized == 1, "an ineligible entry takes no place");
-}
-
-/* The orders whose rules the port runs for a class (ow_ua_runs_rules) */
-static int rules_ported(uint16_t type, uint8_t cmd)
-{
-    if (type == 1020)
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u;
-    if (type == 1150 || type == 1160)
-        return cmd == 0u || cmd == 1u || cmd == 10u;
-    return 0;
 }
 
 static const ow_trace_unit *frame_unit(const ow_trace_frame *fr, int32_t id)
@@ -519,6 +1381,7 @@ static void test_traces_standing(void)
         ow_trace_diff_opts opts;
         ow_trace_diff_report rep;
         const ow_mis_mission *mis;
+        int32_t player_unit;
         uint32_t u, t, lod_differ = 0u;
 
         snprintf(path, sizeof path, "%s/%s.owtr", OW_TEST_TRACES_DIR, k_traces[n]);
@@ -540,15 +1403,208 @@ static void test_traces_standing(void)
             continue;
         }
         mis = &ow_game_sim_const(game)->mission;
+        player_unit = ow_game_sim_const(game)->player.unit_index;
 
-        for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
+        if (tf.frame_count != sf.frame_count || rep.ticks_compared != tf.frame_count) {
+            CHECK(0, "the dump and the report cover every recorded tick");
+            ow_trace_file_free(&sf);
+            ow_trace_file_free(&tf);
+            continue;
+        }
+        CHECK(rep.matched && rep.first_div_tick == -1 && rep.load_rng == 1,
+              "every recorded field and mission-load RNG match on all eight originals");
+        for (t = 0u; t < tf.frame_count; t++) {
             uint32_t k;
-            for (k = 0u; k < tf.frames[t].unit_count; k++) {
-                const ow_trace_unit *o = &tf.frames[t].units[k];
-                const ow_trace_unit *s = frame_unit(&sf.frames[t], o->unit_id);
-                if (s != NULL && ((o->state_flags ^ s->state_flags) & 4u) != 0u)
+            const ow_trace_frame *orig = &tf.frames[t], *sa = &sf.frames[t];
+            if (orig->tick != sa->tick || orig->unit_count != sa->unit_count) {
+                CHECK(0, "tick and squad count match");
+                lod_differ++;
+                continue;
+            }
+            /* Both rosters are sorted and unique by construction. */
+            for (k = 0u; k < orig->unit_count; k++) {
+                if (orig->units[k].unit_id != sa->units[k].unit_id) {
+                    CHECK(0, "squad IDs match");
+                    lod_differ++;
+                    break;
+                }
+                if (strcmp(k_traces[n], "Mik01_route") == 0) {
+                    CHECK(orig->units[k].state_flags == sa->units[k].state_flags,
+                          "Mik01 squad flags match throughout, including dropship death");
+                    CHECK(orig->units[k].hp == sa->units[k].hp, "Mik01 squad HP matches throughout");
+                    CHECK(!memcmp(orig->units[k].pos, sa->units[k].pos, sizeof orig->units[k].pos),
+                          "Mik01 squad movement matches throughout");
+                }
+                if (((orig->units[k].state_flags ^ sa->units[k].state_flags) & 4u) != 0u)
                     lod_differ++;
             }
+        }
+        if (ow_unit_load_player_squad_size(mis) > 0) {
+            uint32_t prefix = 0;
+            for (t = 0; t < tf.frame_count; t++) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], player_unit);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], player_unit);
+                CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags,
+                      "wingman health and flags are independent of the player's");
+                if (prefix == t && o && a && !memcmp(o->pos, a->pos, sizeof o->pos))
+                    prefix++;
+            }
+            printf("  %s wingman position matches from start for %u ticks\n",
+                   k_traces[n], (unsigned)prefix);
+            if (strcmp(k_traces[n], "rag02_idle") == 0) {
+                CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
+                      "rag02 escort matches throughout, including the short jet turn at tick 22");
+                CHECK(rep.first_pos_tick == -1 && rep.first_vel_tick == -1,
+                      "rag02 player matches both suit contacts at ticks 1 and 5 and all later motion");
+                if (sf.frame_count == 901u) {
+                    const ow_trace_unit *first = frame_unit(&sf.frames[52], 2);
+                    const ow_trace_unit *rocket = frame_unit(&sf.frames[734], 3);
+                    const ow_trace_unit *burst = frame_unit(&sf.frames[822], 3);
+                    const ow_trace_unit *last = frame_unit(&sf.frames[839], 3);
+                    CHECK(first && first->hp == 59 && rocket && rocket->hp == 13 &&
+                          burst && burst->hp == 6, "rifle, accelerating rocket and three pellet hits");
+                    CHECK(last && last->hp == 0 && last->state_flags == 1u,
+                          "a lethal salvo removes the final member but keeps the active bit");
+                    /* Synchronized GOG ends, before the presentation draws. */
+                    CHECK(sf.frames[13].has_rng_end && sf.frames[13].rng_end == 0x18dff1f7u &&
+                          sf.frames[267].has_rng_end && sf.frames[267].rng_end == 0xf4b22188u,
+                          "Hold rolls and the female escort idle clip preserve the scan sequence");
+                    CHECK(sf.frames[734].has_rng_end && sf.frames[734].rng_end == 0x97b0d32bu &&
+                          sf.frames[822].has_rng_end && sf.frames[822].rng_end == 0x5ebfefbau &&
+                          sf.frames[838].has_rng_end && sf.frames[838].rng_end == 0x14be444du,
+                          "rocket splash, flechette spread and actor impacts preserve the draw order");
+                    CHECK(sf.frames[839].has_rng_end && sf.frames[839].rng_end == 0x21ef1c46u &&
+                          sf.frames[840].has_rng_end && sf.frames[840].rng_end == 0xcb658865u &&
+                          sf.frames[900].has_rng_end && sf.frames[900].rng_end == 0x6e7096a0u,
+                          "the escort tracks the struck actor through death and later reacquires");
+                }
+                CHECK(rep.load_rng == 1 && rep.load_draws == 470u, "rag02 load draws");
+            } else if (strcmp(k_traces[n], "oasis6_idle") == 0) {
+                CHECK(tf.frame_count == 901u && prefix == tf.frame_count,
+                      "oasis6 escort matches the approach, target turn and stop");
+            } else
+                CHECK(prefix == tf.frame_count, "the Anubis wingman matches every tick");
+        }
+        if (strcmp(k_traces[n], "ANUB03_death") == 0 || strcmp(k_traces[n], "ANUB03_glider") == 0) {
+            uint32_t length = strcmp(k_traces[n], "ANUB03_death") == 0 ? 346u : 500u;
+            CHECK(tf.frame_count == length && rep.matched && rep.first_div_tick == -1,
+                  "ANUB03 matches player, triggers and squads throughout");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 146u, "ANUB03 load draws");
+        }
+        if (strcmp(k_traces[n], "Jug01_idle") == 0) {
+            CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
+                  "Jug01 matches player, triggers and squads on all 900 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 267u,
+                  "Jug01 reproduces the recorded load sequence");
+        }
+        if (strcmp(k_traces[n], "Anub01_combat_jet") == 0) {
+            CHECK(tf.frame_count == 560u && rep.matched && rep.first_div_tick == -1,
+                  "Anub01 matches player, triggers and squads on all 560 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 255u, "Anub01 load draws");
+        }
+        if (strcmp(k_traces[n], "ANUB05_idle") == 0) {
+            CHECK(tf.frame_count == 900u && rep.matched && rep.first_div_tick == -1,
+                  "ANUB05 matches player, triggers and squads on all 900 ticks");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 142u, "ANUB05 load draws");
+        }
+        if (strcmp(k_traces[n], "Mik01_route") == 0) {
+            uint32_t same = 0;
+            CHECK(tf.frame_count == 1874u && rep.matched && rep.first_div_tick == -1,
+                  "Mik01 matches the entire route through victory");
+            CHECK(rep.first_pos_tick == -1 && rep.first_heading_tick == -1 &&
+                  rep.first_vel_tick == -1 && rep.first_hp_tick == -1 &&
+                  rep.first_armour_tick == -1 && rep.first_fuel_tick == -1 &&
+                  rep.first_weapon_tick == -1 && rep.first_grounded_tick == -1 &&
+                  rep.first_mode_tick == -1 && rep.first_result_tick == -1 &&
+                  rep.first_trigger_tick == -1 && rep.first_unit_flags_tick == -1,
+                  "Mik01 player, result, triggers and squad flags match through the end");
+            /* Synchronized GOG simulation ends, before presentation. Ground
+             * probes on 55/65, terrain object 1 on 36 and a mortar on 318. */
+            if (sf.frame_count > 318u) {
+                CHECK(sf.frames[36].has_rng_end && sf.frames[36].rng_end == 0x47677c45u,
+                      "rifle world impact retains the terrain object ID");
+                CHECK(sf.frames[55].has_rng_end && sf.frames[55].rng_end == 0xb4be401cu &&
+                      sf.frames[65].has_rng_end && sf.frames[65].rng_end == 0x0a75a718u,
+                      "both ground impact rolls precede squad updates");
+                CHECK(sf.frames[318].has_rng_end && sf.frames[318].rng_end == 0xea5dbbbdu,
+                      "defender shell impact selects its particle before the next update");
+            }
+            if (sf.frame_count > 1229u)
+                CHECK(sf.frames[1229].has_rng_end && sf.frames[1229].rng_end == 0x93fbf150u,
+                      "lethal flyer hit preserves draws through the end of simulation");
+            if (sf.frame_count == 1874u)
+                CHECK(sf.frames[1500].has_rng_end && sf.frames[1500].rng_end == 0xeab1c6d9u &&
+                      sf.frames[1502].has_rng_end && sf.frames[1502].rng_end == 0xb7ff8e88u &&
+                      sf.frames[1873].has_rng_end && sf.frames[1873].rng_end == 0xab7e9d71u,
+                      "the marine still selects a living flyer after its squad exits");
+            if (sf.frame_count > 1133u) {
+                CHECK(sf.frames[260].has_rng_end && sf.frames[260].rng_end == 0xd4873ec4u,
+                      "landing impacts roll before the bubble test");
+                CHECK(sf.frames[559].has_rng_end && sf.frames[559].rng_end == 0x0fcef0b5u &&
+                      sf.frames[730].has_rng_end && sf.frames[730].rng_end == 0x271dce62u,
+                      "scripted movement preserves both posture rolls after landing");
+                CHECK(sf.frames[1111].has_rng_end && sf.frames[1111].rng_end == 0x9aa83ec5u &&
+                      sf.frames[1133].has_rng_end && sf.frames[1133].rng_end == 0x1e0ea783u,
+                      "mortar hits the slope before the escort selects its next shot");
+            }
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 16);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 16);
+                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos) && o->hp == a->hp,
+                      "dropship hover and health match through destruction and aftermath");
+            }
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 2);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 2);
+                if (o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
+                    !memcmp(o->pos, a->pos, sizeof o->pos))
+                    ++same;
+            }
+            CHECK(same == tf.frame_count, "Hold marine and scripted elimination match throughout");
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 3);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 3);
+                CHECK(o && a && o->hp == a->hp, "all four hits including the shot still in flight");
+            }
+            for (t = 0; t < 550 && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 15);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 15);
+                CHECK(o && a && o->hp == a->hp, "flyer armor, abstract cooldown and first turret hit");
+            }
+            for (t = 124; t <= 131 && t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 7);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 7);
+                CHECK(o && a && !memcmp(o->pos, a->pos, sizeof o->pos),
+                      "mortar probes the slope with the marine's last visual yaw");
+            }
+        }
+        if (strcmp(k_traces[n], "oasis6_idle") == 0) {
+            uint32_t alike = 0;
+            for (t = 0; t < tf.frame_count; ++t) {
+                const ow_trace_unit *o = frame_unit(&tf.frames[t], 5);
+                const ow_trace_unit *a = frame_unit(&sf.frames[t], 5);
+                if (o && a && !memcmp(o->pos, a->pos, sizeof o->pos) &&
+                    o->hp == a->hp && o->state_flags == a->state_flags)
+                    ++alike;
+            }
+            CHECK(ow_game_sim_const(game)->actor_radius[1] == 494,
+                  "the mortar bound comes from the attached model");
+            for (t = 0; t < tf.frame_count; ++t) {
+                int32_t key;
+                for (key = 6; key <= 8; key += 2) {
+                    const ow_trace_unit *o = frame_unit(&tf.frames[t], key);
+                    const ow_trace_unit *a = frame_unit(&sf.frames[t], key);
+                    CHECK(o && a && o->hp == a->hp && o->state_flags == a->state_flags &&
+                          !memcmp(o->pos, a->pos, sizeof o->pos),
+                          "laborers retain their route across both LOD transitions");
+                }
+            }
+            CHECK(tf.frame_count == 901u && rep.matched && rep.first_div_tick == -1,
+                  "oasis6 matches player, triggers and squads through mortar retreat and death");
+            CHECK(rep.load_rng == 1 && rep.load_draws == 326u, "oasis6 load draws");
+            CHECK(tf.frame_count == 901u && alike == tf.frame_count,
+                  "oasis6 hopper squad matches position, health and flags throughout");
+            CHECK(lod_differ == 0u, "all oasis6 visual attachments agree throughout");
         }
         if (lod_differ == 0u)
             exact_lod_traces++;
@@ -618,9 +1674,7 @@ static void test_traces_standing(void)
                        (unsigned)u, (int)mu->type_id, (unsigned)ok, (unsigned)cnt, (int)miss);
         }
         /* Squads materialized from tick 0 on the orders whose rules are
-         * ported (as ow_ua_runs_rules has them: the laborers' Patrol &
-         * Evade, Patrol & Defend, Search & Destroy, Hold, Fire On and Hunt,
-         * the berzerkers' first two and Fire On): the ticks they match the
+         * ported (ow_ua_runs_rules): the ticks they match the
          * original from the start, while both games materialize them alike
          * and the recorded triggers keep them on those orders */
         for (u = 0u; u < mis->unit_count && u < OW_MIS_MAX_UNITS; u++) {
@@ -628,18 +1682,20 @@ static void test_traces_standing(void)
             const ow_trace_unit *o0 = (tf.frame_count > 0u) ? frame_unit(&tf.frames[0], (int32_t)u) : NULL;
             uint32_t n_ok = 0u, cur_order = 0u;
             int stopped = 0, left = 0, walked = 0;
-            if ((mu->type_id != 1020 && mu->type_id != 1150 && mu->type_id != 1160) ||
-                (mu->flags & 0x20u) != 0u || o0 == NULL || (o0->state_flags & 4u) == 0u)
+            if ((mu->flags & 0x20u) != 0u || o0 == NULL || (o0->state_flags & 4u) == 0u)
                 continue; /* not the player's unit, whose squad is its squadmates */
             for (t = 0u; t < tf.frame_count && t < sf.frame_count; t++) {
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
                 const ow_trace_unit *s = frame_unit(&sf.frames[t], (int32_t)u);
                 uint32_t k;
-                uint8_t c;
+                const ow_mis_unit_order *ord;
                 for (k = 0u; k < tf.frames[t].trig_count; k++)
                     cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
-                c = (mu->order_count > 0u) ? mu->orders[cur_order].command : 5u;
-                if (!rules_ported((uint16_t)mu->type_id, c)) {
+                ord = (mu->order_count > 0u) ? &mu->orders[cur_order] : NULL;
+                if (!ow_ua_runs_rules(mu->type_id, ord ? ord->command : 5u,
+                                      ord ? ord->target : 5u,
+                                      ord && ord->target == 0u &&
+                                      (uint8_t)ord->params[0] == player_unit)) {
                     left = 1;
                     break;
                 }
@@ -661,7 +1717,7 @@ static void test_traces_standing(void)
             patrol_ticks += n_ok;
             if (!stopped && !left && t == tf.frame_count)
                 patrols_whole++;
-            printf("  %s unit %u (type %d), walking on ported orders: %u ticks alike%s\n",
+            printf("  %s unit %u (type %d), moving on ported orders: %u ticks alike%s\n",
                    k_traces[n], (unsigned)u, (int)mu->type_id, (unsigned)n_ok,
                    (!stopped && !left && t == tf.frame_count) ? " (the whole recording)"
                    : left ? " (until an order not ported yet)"
@@ -672,19 +1728,18 @@ static void test_traces_standing(void)
     }
     ow_game_destroy(game);
     (void)remove(dump);
-    printf("  walking on ported orders: %d squads from tick 0, %d alike for the whole recording, "
+    printf("  moving on ported orders: %d squads from tick 0, %d alike for the whole recording, "
            "%u ticks alike\n", patrols, patrols_whole, (unsigned)patrol_ticks);
-    CHECK(patrols >= 9, "the recordings have nine squads from tick 0 that walk on ported orders");
-    CHECK(patrols_whole >= 5, "five of them match the original for the whole recording");
-    CHECK(patrol_ticks >= 5900u, "they match the original for at least 5,900 ticks");
+    CHECK(patrols >= 24, "at least 24 squads move on ported orders from tick 0");
+    CHECK(patrols_whole >= 18, "eighteen of them match the original for the whole recording");
+    CHECK(patrol_ticks >= 14694u, "they match the original for at least 14,694 ticks");
     printf("  standing Hydran squads: %d of %d match on every tick (%u of %u squad-ticks); "
            "%d of %u recordings materialized alike throughout\n",
            perfect, squads, (unsigned)matched, (unsigned)ticks, exact_lod_traces,
            (unsigned)TRACE_COUNT);
     CHECK(squads >= 40 && ticks > 20000u, "the recordings have standing Hydran squads");
-    CHECK(perfect >= 40, "at least 40 standing squads match the original on every tick");
-    CHECK(matched * 100u >= ticks * 99u, "at least 99% of their squad-ticks match");
-    CHECK(exact_lod_traces >= 5, "five recordings are materialized alike throughout");
+    CHECK(perfect == squads && matched == ticks, "all standing squads match on every eligible tick");
+    CHECK(exact_lod_traces == (int)TRACE_COUNT, "all recordings materialize alike throughout");
 #endif
 }
 
@@ -695,6 +1750,22 @@ int main(void)
     test_placement();
     test_mis_angles();
     test_inherited_angles();
+    test_marine_escort();
+    test_escort_sight();
+    test_escort_rifles();
+    test_defender_hits();
+    test_turret_and_flyer();
+    test_abstract_impact();
+    test_flyer_death();
+    test_actor_bound();
+    test_waypoint_history();
+    test_marine_hold();
+    test_ground_member_floor();
+    test_member_orders();
+    test_route_members();
+    test_flight_steering();
+    test_glider_pursuit();
+    test_missile_hold();
     test_lod_select();
     test_traces_lod();
     test_traces_standing();

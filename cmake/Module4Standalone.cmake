@@ -83,6 +83,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         endif()
     endif()
 
+    # ow_mcp_server.c takes key names (ow_dik_from_name) in every build; the
+    # input library that holds them (ow_input) is only built with SDL3 input.
+    set(_ow_p4_dik_names_src "")
+    if(NOT TARGET ow_input)
+        set(_ow_p4_dik_names_src src/platform/ow_dik_names.c)
+    endif()
+
     list(REMOVE_DUPLICATES _ow_p4_defs)
 
     add_library(ow_standalone_core STATIC
@@ -99,6 +106,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_unit_actors.c
         src/standalone/ow_hy_rules.c
         src/standalone/ow_hy_steer.c
+        src/standalone/ow_fly_steer.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -109,6 +117,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_stage2_stubs.c
         ${OW_STAGE2_STANDALONE_SOURCES}
         ${_ow_p4_net_http_src}
+        ${_ow_p4_dik_names_src}
     )
     target_include_directories(ow_standalone_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -173,6 +182,8 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 tests/phase4/test_mcp_server.c
             )
             target_link_libraries(test_mcp_server PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_mcp_server PRIVATE
+                OW_TEST_TRACES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/original")
             add_test(NAME phase4_mcp_server COMMAND test_mcp_server)
             set(_ow_p4_mcp_env
                 "OW_CAPTURE_DIR=${CMAKE_BINARY_DIR}/captures_p4"

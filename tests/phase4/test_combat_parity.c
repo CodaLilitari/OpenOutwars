@@ -14,8 +14,10 @@
  */
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_body_core.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_sim.h"
+#include "standalone/ow_unit_setup.h"
 
 #include "../phase3/ow_test.h"
 
@@ -424,10 +426,13 @@ static void test_armor_absorption_and_respawns(void)
     OW_ASSERT_EQ_INT(sim.player.armor, 40);
 
     /* Case A: Auto-Rifle (raw=2, min=1) vs Armor 40 -> loss=(2+3)/5=1, eff=max(1,2-40)=1 */
+    /* Small hit with one impact, followed by the three spark offsets. */
+    sim.rng_state = 0x343cae96u;
     eff = ow_combat_apply_player_hit(&sim, 0, 2, 1, -1, 0.0f, 1.0f, 0.0f);
     OW_ASSERT_EQ_INT(eff, 1);
     OW_ASSERT_EQ_INT(sim.player.hp, 49);
     OW_ASSERT_EQ_INT(sim.player.armor, 39);
+    OW_ASSERT(sim.rng_state == 0x6682fa6eu);
 
     /* Case B: Plasma Cannon (raw=12, min=12 full AP) -> loss=(12+3)/5=3, eff=max(12,12-39)=12 */
     eff = ow_combat_apply_player_hit(&sim, 0, 12, 12, -1, 0.0f, 1.0f, 0.0f);
@@ -640,9 +645,212 @@ static void test_jetpack_glider_and_fall_damage(void)
     ow_sim_destroy(&sim);
 }
 
+typedef struct bubble_rng {
+    int32_t roll;
+    size_t draws;
+} bubble_rng;
+
+static int32_t bubble_rand15(void *user)
+{
+    bubble_rng *rng = (bubble_rng *)user;
+    /* The high bits must be masked. X and Z exercise both offset limits. */
+    static const int32_t xyz[] = {0x20, 0x32, 0x7FFF};
+    size_t i = rng->draws++;
+    if (i == 0) return rng->roll;
+    return i <= 3 ? xyz[i - 1] : 0;
+}
+
+static int32_t posture_rand15(void *seed)
+{
+    return ow_unit_rand((uint32_t *)seed);
+}
+
+static void test_player_posture_clock(void)
+{
+    ow_body_clock clk;
+    int sex;
+    ow_body_frame_clock_reset(&clk);
+    for (sex = 0; sex <= 1; ++sex) {
+        ow_body_state b;
+        ow_body_tick_events ev;
+        int32_t pos[3] = {0, 0, 3712};
+        uint32_t seed = 0xc89cfba1u;
+        ow_body_init_for_suit(&b, OW_SUIT_SCOUT, pos, NULL, 0);
+        b.motion_female = (uint8_t)sex;
+        OW_ASSERT_EQ_INT(b.posture, 24);
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 11);
+        OW_ASSERT_EQ_INT(b.idle_limit, 0);
+        seed = 0xead68e80u;
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 22);
+        OW_ASSERT_EQ_INT(b.posture_time, -28);
+        OW_ASSERT_EQ_INT(b.idle_time, 4);
+        OW_ASSERT_EQ_INT(b.idle_limit, 647);
+        OW_ASSERT_EQ_INT(ev.idle_voice, 0);
+        OW_ASSERT(seed == 0x365612acu); /* includes the dry bubble roll */
+
+        /* At 7200 ticks the index advances from the previous variation.
+         * Slot 28 chooses a voice before the final delay only for men. */
+        b.posture = 11;
+        b.idle_time = 7198;
+        b.fidget_index = 5;
+        seed = 0xead68e80u;
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
+        OW_ASSERT_EQ_INT(b.posture, 28);
+        OW_ASSERT_EQ_INT(b.idle_limit, sex ? 7843 : 7717);
+        OW_ASSERT_EQ_INT(ev.idle_voice, 41);
+        ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
+                             &clk, NULL, NULL, posture_rand15, &seed, NULL, &ev);
+        OW_ASSERT_EQ_INT(b.idle_time, 0);
+        OW_ASSERT_EQ_INT(b.idle_limit, 600);
+        {
+            const ow_body_control_context script = {NULL, NULL, 0, 1, NULL};
+            ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
+                                 &clk, NULL, NULL, posture_rand15, &seed, &script, &ev);
+            OW_ASSERT_EQ_INT(b.idle_time, 2);
+        }
+    }
+}
+
+static void test_player_posture_draws(void)
+{
+    /* GOG 0x416434, dt 2. The incoming clip gates the three idle rolls.
+     * No scene puts the floor at the no-ground sentinel. Freeze translation
+     * to check the exact clearance threshold without a model fixture. */
+    static const struct {
+        int32_t clearance;
+        uint32_t actions;
+        size_t second_draws;
+    } cases[] = {
+        {524, 0u, 4}, {161, 0u, 4}, {160, 0u, 1}, {0, 0u, 1},
+        {524, OW_SIM_ACT_FORWARD, 1}
+    };
+    ow_body_clock clk;
+    size_t i;
+    ow_body_frame_clock_reset(&clk);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        ow_body_state body;
+        bubble_rng rng = {5061, 0};
+        int32_t pos[3] = {0, 0, OW_COL_NO_GROUND_Z + OW_COL_FEET_CLEARANCE + cases[i].clearance};
+        int tick;
+        ow_body_init_for_suit(&body, OW_SUIT_SCOUT, pos, NULL, 0);
+        for (tick = 0; tick < 3; ++tick) {
+            rng.draws = 0;
+            ow_body_control_tick(&body, pos, NULL, 340, 0, 0, tick == 1 ? cases[i].actions : 0u,
+                                 0.0f, 0.0f, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL, NULL);
+            OW_ASSERT_EQ_INT(body.clearance, cases[i].clearance);
+            OW_ASSERT_EQ_SIZE(rng.draws, tick == 1 ? cases[i].second_draws : 1u);
+        }
+    }
+}
+
+static void test_default_listener(void)
+{
+    /* GOG Mik01, initial fall. These positions become audible next frame. */
+    static const int32_t expected[][3] = {
+        {23238, 22334, 3753}, {23319, 22381, 3777}, {23366, 22408, 3792}
+    };
+    static const int32_t height[] = {3712, 3709, 3704};
+    static const uint32_t usec[] = {0, 39361, 32259};
+    const int16_t angles[3] = {0, 0, -1365};
+    ow_body_listener listener = {0};
+    ow_body_clock clk = {0};
+    int i, k;
+    for (i = 0; i < 3; ++i) {
+        int32_t pos[3] = {23072, 22240, height[i]};
+        ow_body_frame_clock_update(&clk, 2, usec[i]);
+        ow_body_listener_step(&listener, pos, angles, &clk);
+        for (k = 0; k < 3; ++k)
+            OW_ASSERT_EQ_INT(listener.pos[k], expected[i][k]);
+        OW_ASSERT_EQ_INT(listener.rate, 40 + i);
+    }
+}
+
+static void test_body_bubble_draws(void)
+{
+    /* 0x42B7AF always rolls, then tests the low bit of body[7]. */
+    static const struct {
+        uint8_t water;
+        int32_t roll;
+        int bubble;
+    } cases[] = {
+        {0u, 0, 0},  /* dry, even on a successful roll */
+        {2u, 0, 0},  /* nonzero with low bit clear */
+        {1u, 4, 0},  /* wet, missed roll */
+        {1u, 8, 1},  /* only the low three roll bits matter */
+        {3u, 0, 1}   /* low bit set with other flags */
+    };
+    ow_body_clock clk;
+    size_t i;
+
+    ow_body_frame_clock_reset(&clk);
+    ow_body_frame_clock_update(&clk, 2, 33333u);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int discard;
+        for (discard = 0; discard <= 1; ++discard) {
+            int32_t pos[3] = {-200, 300, 400};
+            ow_body_state body;
+            ow_body_tick_events events;
+            bubble_rng rng = {cases[i].roll, 0};
+
+            /* No scene, so collision preserves the supplied water byte. */
+            ow_body_init_for_suit(&body, OW_SUIT_SCOUT, pos, NULL, 0);
+            body.in_water = cases[i].water;
+            ow_body_control_tick(&body, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD,
+                                 0.0f, 0.0f, 1, &clk, NULL, NULL,
+                                 bubble_rand15, &rng, NULL, discard ? NULL : &events);
+            OW_ASSERT_EQ_SIZE(rng.draws, cases[i].bubble ? 4 : 1);
+            if (discard) continue;
+            OW_ASSERT_EQ_INT(events.bubble, cases[i].bubble);
+            if (events.bubble) {
+                OW_ASSERT_EQ_INT(events.bubble_pos[0], pos[0] - 16);
+                OW_ASSERT_EQ_INT(events.bubble_pos[1], pos[1] + 2);
+                OW_ASSERT_EQ_INT(events.bubble_pos[2], pos[2] + 15);
+            }
+        }
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Test 4: Projectiles, Grenade Bounce, Homing/ECM/Swarm/Cluster, Mines & Napalm
  * --------------------------------------------------------------------------- */
+
+/* 0x4A939B rolls once per ground hit even when the ricochet is silent. */
+static void test_rifle_impact_sound(void)
+{
+    ow_mis_mission mis;
+    ow_dpc_scene dpc;
+    ow_sim sim;
+    int32_t pos[3] = { 12000, 12000, 5 };
+    float vel[3] = { 0, 0, -600 };
+    int i;
+
+    build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_ASSAULT);
+    build_flat_dpc(&dpc, 0, 0);
+    ow_sim_init(&sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "impact", &mis, &dpc, NULL, 99u), 0);
+    for (i = 0; i < 2; ++i) {
+        int gun = i ? OW_WEAP_AUTO_RIFLE : OW_WEAP_PULSE_RIFLE;
+        int p = ow_combat_spawn_projectile(&sim, gun, -1, 0, pos, vel, -1, -1);
+        ow_sim_audio_event events[16];
+        uint32_t n, j;
+        int sounds = 0;
+        OW_ASSERT(p >= 0);
+        sim.rng_state = i ? 8u : 18u; /* low nibble 2 and 1, respectively */
+        OW_ASSERT_EQ_INT(ow_combat_step_world_pre(&sim, 33u), 1);
+        OW_ASSERT(!sim.projectiles[p].active);
+        OW_ASSERT(sim.rng_state == (i ? 0x0e32a3a1u : 0x9ff1b3e3u));
+        n = ow_sim_drain_audio_events(&sim, events, 16u);
+        for (j = 0; j < n; ++j)
+            if (events[j].sfx_id == 0x50 && events[j].positional) ++sounds;
+        OW_ASSERT_EQ_INT(sounds, i ? 0 : 1);
+    }
+    ow_sim_destroy(&sim);
+}
 
 static void test_weapons_ballistics_mines_and_napalm(void)
 {
@@ -1364,6 +1572,11 @@ int main(void)
     OW_RUN_TEST(test_weapons_and_suits_tables);
     OW_RUN_TEST(test_armor_absorption_and_respawns);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
+    OW_RUN_TEST(test_player_posture_clock);
+    OW_RUN_TEST(test_player_posture_draws);
+    OW_RUN_TEST(test_default_listener);
+    OW_RUN_TEST(test_body_bubble_draws);
+    OW_RUN_TEST(test_rifle_impact_sound);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);
     OW_RUN_TEST(test_pickups);
     OW_RUN_TEST(test_all_6_mp_rulesets);

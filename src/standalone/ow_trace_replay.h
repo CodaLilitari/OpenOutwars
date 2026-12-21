@@ -139,7 +139,8 @@ typedef struct ow_trace_diff_report {
     int32_t  first_mode_tick;
     int32_t  first_result_tick;
     int32_t  first_trigger_tick;
-    int32_t  first_unit_tick;
+    int32_t  first_unit_tick;       /* roster, positions and HP */
+    int32_t  first_unit_flags_tick; /* flags of units present in both */
 
     /* Maximum observed player position error (Euclidean) and tick. */
     double   max_pos_err;
@@ -168,9 +169,9 @@ typedef struct ow_trace_diff_report {
     uint32_t load_draws;
     int32_t  load_rng;
     /* draws_first_div: the first tick after which the standalone's rand()
-     * state is not the state the next recorded tick began on (the tick made
-     * other draws, or as many but from a stream already off), -1 when every
-     * such tick ends alike, -2 when the trace records no states.
+     * state differs from the explicit end state (e=) or, without it, the
+     * next recorded tick's start. -1 when every such tick ends alike,
+     * -2 when the trace has no comparable states.
      * draws_alike counts the ticks that end alike. */
     int32_t  draws_first_div;
     uint32_t draws_alike;

@@ -85,6 +85,11 @@ static const ow_units_class_info k_units_table[OW_AI_UNIT_CLASS_COUNT] = {
     { 0x13C4u, 0x1Du, "big_tank",             105,  8,  320, 360, 16000, 32,  1, OW_UCLASS_VEHICLE }
 };
 
+uint8_t ow_units_core_missile_weapon(int32_t ammo)
+{
+    return ammo == 1 ? 23 : ammo == 2 ? 25 : 26;
+}
+
 ow_units_class_info ow_units_core_stats_get(uint16_t type_id)
 {
     uint32_t i;
@@ -453,7 +458,21 @@ int ow_units_core_abstract_combat(int32_t alive_members,
                                   int32_t *out_hits,
                                   int32_t *out_next_cd)
 {
-    int32_t mdist, m, total = 0, hits = 0;
+    return ow_units_core_abstract_exchange(alive_members, shooter_pos, target_pos,
+                                           rand15_fn, ud, NULL, NULL, out_total_dmg,
+                                           out_hits, out_next_cd);
+}
+
+int ow_units_core_abstract_exchange(int32_t alive_members,
+                                    const int32_t shooter_pos[3],
+                                    const int32_t target_pos[3],
+                                    ow_units_rand15_fn rand15_fn, void *ud,
+                                    ow_units_hit_fn hit, void *target,
+                                    int32_t *out_total_dmg,
+                                    int32_t *out_hits,
+                                    int32_t *out_next_cd)
+{
+    int32_t mdist, m, next_cd, total = 0, hits = 0;
 
     if (out_total_dmg != NULL) *out_total_dmg = 0;
     if (out_hits != NULL)      *out_hits      = 0;
@@ -470,17 +489,17 @@ int ow_units_core_abstract_combat(int32_t alive_members,
 
     for (m = 0; m < alive_members; m++) {
         if ((u_rand15(rand15_fn, ud) & 7) == 0) {
-            int32_t dmg = (u_rand15(rand15_fn, ud) % 5) + 1;
-            total += dmg;
+            int32_t minimum = u_rand15(rand15_fn, ud) & 3;
+            int32_t raw = (u_rand15(rand15_fn, ud) % 5) + 1;
+            total += hit ? hit(target, raw, minimum) : raw;
             hits++;
         }
     }
 
+    next_cd = (u_rand15(rand15_fn, ud) & 0xFF) + OW_UNITS_CORE_ABSTRACT_CD;
     if (out_total_dmg != NULL) *out_total_dmg = total;
     if (out_hits != NULL)      *out_hits      = hits;
-    if (out_next_cd != NULL) {
-        *out_next_cd = (u_rand15(rand15_fn, ud) & 0xFF) + OW_UNITS_CORE_ABSTRACT_CD;
-    }
+    if (out_next_cd != NULL)   *out_next_cd   = next_cd;
     return 1;
 }
 

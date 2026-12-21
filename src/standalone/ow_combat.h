@@ -101,8 +101,10 @@ typedef enum ow_weapon_id {
     OW_WEAP_FLAMETHROWER    = 16,
     OW_WEAP_PLASMA_CANNON   = 17,
     OW_WEAP_NAPALM_GRENADE  = 18,
-    OW_WEAP_OUTBALL         = 19
+    OW_WEAP_OUTBALL         = 19,
     /* 20..39: Enemy & turret weapons from outwars.exe 0x529364 */
+    OW_WEAP_ASSASSIN_BOLT   = 21,
+    OW_WEAP_DEFENDER_MORTAR = 27
 } ow_weapon_id;
 
 typedef enum ow_weapon_kind {
@@ -256,6 +258,8 @@ typedef struct ow_combat_state {
 
 /* Lookup static specs (clamped / NULL if out of range). */
 const ow_weapon_spec *ow_weapon_get(int id);
+/* Three selectable escort slots, in order of preference (0x412BAB). */
+void ow_combat_escort_loadout(int suit, const int32_t weapons[5], int32_t slots[3]);
 const ow_suit_spec   *ow_suit_get(int cls);
 
 /* Exact model ID formula (0x473325):

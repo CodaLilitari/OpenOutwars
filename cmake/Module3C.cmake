@@ -14,6 +14,7 @@ endif()
 if(OW_ENABLE_INPUT)
     add_library(ow_input STATIC
         src/platform/ow_dik_map.c
+        src/platform/ow_dik_names.c
         src/platform/ow_rebind.c
         src/platform/ow_sdl3_input.c
     )

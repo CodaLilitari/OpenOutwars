@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
@@ -31,6 +32,8 @@ class ReplayTracesTests(unittest.TestCase):
         self.assertEqual(meta["header"]["original_sim"], 1)
         self.assertEqual(meta["tick_count"], 2)
         self.assertEqual(meta["footer"]["ticks"], 2)
+        spaced = SAMPLE_OWTR.replace(" ", " \t ").replace(",", ",\t").replace(";", "; ")
+        self.assertEqual(rt.validate_owtr_text(spaced), meta)
 
     def test_validate_rejects_bad_header_or_non_numeric(self):
         with self.assertRaises(ValueError):
@@ -85,28 +88,69 @@ class ReplayTracesTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 rt.validate_owtr_text(SAMPLE_OWTR.replace("driver=1", "driver=1" + bad))
 
-    def test_validate_standalone_dump_end_state(self):
-        # ow_trace_format_frame writes the ending RNG state after r= and c=.
+    def test_rejects_hidden_separators(self):
+        for bad in (SAMPLE_OWTR + "# end\0\n", SAMPLE_OWTR.replace("T 0 2", "T 0\v2"),
+                    SAMPLE_OWTR.replace("T 0 2", "T 0\u00a02")):
+            with self.assertRaises(ValueError):
+                rt.validate_owtr_text(bad)
+
+    def test_dump_end_states(self):
         lines = SAMPLE_OWTR.replace("original_sim=1", "original_sim=0").splitlines()
-        for section in ("e=0x0", "r=0xfff00123 e=0x9506bc3", "c=32222 e=0x1",
-                        "r=0xfff00123 c=32222 e=0x9506bc3"):
-            sample = lines.copy()
-            sample[2] += " | " + section
-            meta = rt.validate_owtr_text("\n".join(sample))
+        for prefix in ("", "r=0x12 ", "c=-123 ", "r=0x12 c=456 "):
+            dump = list(lines)
+            dump[2] += f" | {prefix}e=0xFEDCBA98"
+            meta = rt.validate_owtr_text("\n".join(dump))
             self.assertEqual(meta["rng_end_ticks"], 1)
-            self.assertEqual(meta["rng_ticks"], int("r=" in section))
-            self.assertEqual(meta["clock_ticks"], int("c=" in section))
-        for bad in ("e=", "e=1", "e=0x123456789", "e=0x1 e=0x2", "e=0x1 c=2",
-                    "e=0x1 r=0x2", "r=0x1 c=2 e=0x3 e=0x4"):
-            sample = lines.copy()
-            sample[2] += " | " + bad
+            self.assertEqual(meta["rng_ticks"], int("r=" in prefix))
+            self.assertEqual(meta["clock_ticks"], int("c=" in prefix))
+        for bad in ("e=", "e=10", "e=0x100000000", "e=0x1 e=0x2",
+                    "e=0x1 r=0x2", "r=0x1 e=0x2 c=3", "c=2147483648", "c=-2147483649"):
+            dump = list(lines)
+            dump[2] += f" | {bad}"
             with self.assertRaises(ValueError, msg=bad):
-                rt.validate_owtr_text("\n".join(sample))
+                rt.validate_owtr_text("\n".join(dump))
         # Original recordings only supply r= and c=.
-        sample = SAMPLE_OWTR.splitlines()
-        sample[2] += " | r=0x1 c=2 e=0x3"
+        original = SAMPLE_OWTR.splitlines()
+        original[2] += " | r=0x1 c=2 e=0x3"
         with self.assertRaises(ValueError):
+            rt.validate_owtr_text("\n".join(original))
+
+    def test_footer_is_optional_but_must_be_last_and_count_frames(self):
+        lines = SAMPLE_OWTR.splitlines()
+        self.assertIsNone(rt.validate_owtr_text("\n".join(lines[:-1]))["footer"])
+        self.assertEqual(rt.validate_owtr_text(SAMPLE_OWTR + "# end\n")["footer"]["ticks"], 2)
+        for bad in (lines + [lines[-1]], lines[:3] + [lines[-1], lines[-2]],
+                    lines[:-1] + [lines[-1].replace("ticks=2", "ticks=1")]):
+            with self.assertRaises(ValueError):
+                rt.validate_owtr_text("\n".join(bad))
+
+    def test_frame_id_lists_are_sorted_unique_and_fit_in_replay(self):
+        lines = SAMPLE_OWTR.splitlines()
+
+        def validate(triggers="-", units="-"):
+            sample = list(lines)
+            sample[2] = sample[2].split("|")[0] + f"| {triggers} | {units}"
             rt.validate_owtr_text("\n".join(sample))
+
+        triggers = ",".join(map(str, range(64)))
+        units = ";".join(f"{uid},1,2,3,4,0xf" for uid in range(64))
+        validate(triggers, units)
+        for bad in ("1,1", "2,1", "-1", "-0", triggers + ",64"):
+            with self.assertRaises(ValueError, msg=bad):
+                validate(triggers=bad)
+        for bad in ("1,0,0,0,0,0x0;1,1,2,3,4,0x1", "-1,0,0,0,0,0x0",
+                    "-0,0,0,0,0,0x0", units + ";64,1,2,3,4,0xf"):
+            with self.assertRaises(ValueError, msg=bad):
+                validate(units=bad)
+
+    def test_integer_fields_fit_the_c_replayer(self):
+        for old, bad in (("tick_rate=60", "tick_rate=0"), ("seed=0", "seed=4294967296"),
+                         ("T 0 ", "T -0 "), ("T 1 ", "T 2147483648 "), ("Mik01", "a" * 64),
+                         ("33333", "-1"), ("0x0", "0x100000000"),
+                         ("23090", "-2147483649"), (",30,0x7", ",2147483648,0x7"),
+                         ("final_hp=50", "final_hp=2147483648")):
+            with self.assertRaises(ValueError, msg=bad):
+                rt.validate_owtr_text(SAMPLE_OWTR.replace(old, bad))
 
     def test_format_summary_table(self):
         table = rt.format_summary_table([
@@ -157,17 +201,88 @@ class ReplayTracesTests(unittest.TestCase):
             self.assertEqual(res["trace_file"], "Mik01.owtr")
             self.assertIn("--replay-trace", mrun.call_args[0][0])
 
+    def test_cli_rejects_failed_or_partial_replay(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "test.owtr").write_text(SAMPLE_OWTR, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d, "--json"]
+            report = dict(mission="Mik01", original_sim=1, ticks_compared=2,
+                          matched=True, first_div_tick=-1)
+            for rc, output in ((1, report), (0, dict(report, ticks_compared=1)),
+                               (0, dict(report, matched=False, first_div_tick=-2)),
+                               (0, dict(report, original_sim=True)), (0, dict(report, ticks_compared=2.0)),
+                               (0, dict(report, matched="false")), (0, dict(report, mission="Other"))):
+                proc = mock.Mock(returncode=rc, stdout=json.dumps(output), stderr="test")
+                with mock.patch("subprocess.run", return_value=proc), \
+                     mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                     mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(rt.main(args), 1)
+                    self.assertIn("test.owtr", err.getvalue())
+                    self.assertEqual(out.getvalue(), "")
+
+    def test_free_run_leaves_out_only_the_tick_states(self):
+        lines = SAMPLE_OWTR.replace("driver=1", "driver=1 rng_at_load=0x5").splitlines()
+        lines[2] += " | r=0x12 c=456"
+        lines[3] += " | r=0x34"
+        text = "\n".join(lines) + "\n"
+        meta = rt.validate_owtr_text(rt.free_run_text(text))
+        self.assertEqual((meta["rng_ticks"], meta["clock_ticks"], meta["tick_count"]), (0, 1, 2))
+        self.assertEqual(meta["header"]["rng_at_load"], 5)
+        self.assertEqual(rt.free_run_text(text), text.replace(" r=0x12", "").replace(" | r=0x34", ""))
+        seen = []
+
+        def fake_run(cmd, **_):
+            seen.append(Path(cmd[cmd.index("--replay-trace") + 1]).read_text(encoding="ascii"))
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps(dict(
+                mission="Mik01", original_sim=1, ticks_compared=2, matched=True, first_div_tick=-1)))
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "test.owtr").write_text(text, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d, "--json"]
+            with mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(rt.main(args), 0)
+                self.assertEqual(rt.main(args + ["--free-run"]), 0)
+        self.assertEqual(seen, [text, rt.free_run_text(text)])
+
+    def test_cli_shows_unit_flags_only_when_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "test.owtr").write_text(SAMPLE_OWTR, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d]
+            for flags in (None, -1, 0):
+                categories = {"units": 1, "mode": -1}
+                if flags is not None:
+                    categories["unit_flags"] = flags
+                report = dict(mission="Mik01", original_sim=1, ticks_compared=2,
+                              matched=False, first_div_tick=0 if flags == 0 else 1,
+                              category_first_div=categories, max_pos_err=0, max_pos_err_tick=-1)
+                proc = mock.Mock(returncode=0, stdout=json.dumps(report), stderr="")
+                with mock.patch("subprocess.run", return_value=proc), \
+                     mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(rt.main(args), 0)
+                    self.assertIn("unit=1", out.getvalue())
+                    if flags is None:
+                        self.assertNotIn("unit_flags=", out.getvalue())
+                    else:
+                        self.assertIn(f"unit_flags={flags}", out.getvalue())
+
     def test_committed_original_traces_are_numeric_and_valid(self):
         traces_dir = rt.DEFAULT_TRACES_DIR
-        if not traces_dir.is_dir():
-            return
         files = rt.discover_traces(traces_dir)
+        expected = {"Anub01_combat_jet", "ANUB03_death", "ANUB03_glider", "ANUB05_idle",
+                    "Jug01_idle", "Mik01_route", "oasis6_idle", "rag02_idle"}
+        self.assertFalse(expected - {f.stem for f in files}, "missing round 2 recordings")
         for f in files:
             with self.subTest(trace=f.name):
                 meta = rt.validate_owtr_file(f)
                 self.assertEqual(meta["header"]["original_sim"], 1)
                 self.assertGreater(meta["tick_count"], 0)
                 self.assertIsNotNone(meta["footer"])
+                if f.stem in expected:
+                    self.assertIsNotNone(meta["header"]["rng_at_load"])
+                    self.assertIsNotNone(meta["header"]["rng_after_load"])
+                    self.assertEqual(meta["rng_ticks"], meta["tick_count"])
+                    self.assertEqual(meta["clock_ticks"], meta["tick_count"])
+                    self.assertEqual(meta["rng_end_ticks"], 0)
 
     def test_cli_validate_only_tempdir(self):
         with tempfile.TemporaryDirectory() as d:

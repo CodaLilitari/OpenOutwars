@@ -1,7 +1,7 @@
 #ifndef OW_HYDRAN_H
 #define OW_HYDRAN_H
 
-/* OpenOutwars: the body and the behavior stack of the Hydran ground actors,
+/* OpenOutwars: the body and the behavior stack of the Hydran actors,
  * ported from outwars.exe (GOG 1.00). docs/reverse-engineering.md, "Hydran
  * brain and body", describes the original.
  *
@@ -16,6 +16,7 @@
  *   - ow_hy_beh_*               <- the handlers of behavior states 0 to 8
  *                                  (beh_drive 0x4102FC .. beh_stop_turn 0x4109C0)
  *   - ow_hy_laborer_behaviors   <- the table laborer_setup (0x444A50) registers
+ *   - ow_hy_flyer_behaviors     <- type 1060's handler table (0x4324B0)
  *   - ow_hy_bind_body           <- hydran_bind_body (0x447E9C)
  *   - ow_hy_move                <- hydran_move (0x4481A8): ground following
  *   - ow_hy_ground_test         <- ballistic_ground_test (0x437F04)
@@ -53,7 +54,7 @@ typedef struct ow_hy_entry {
     int32_t vel[3];     /* +0x00 target local velocity */
     int32_t turn_rate;  /* +0x0C */
     int32_t rate;       /* +0x10 easing rate */
-    int16_t ang[3];     /* +0x14 target angles; the handlers use the yaw, ang[2] */
+    int16_t ang[3];     /* +0x14 target angles (pitch, roll, yaw) */
     int32_t count;      /* +0x1C frames counted */
     int32_t duration;   /* +0x20 */
     int32_t f24;        /* +0x24 read by state 21 */
@@ -82,7 +83,7 @@ typedef struct ow_hy_body {
 
 typedef int (*ow_hy_handler)(ow_hy_body *b, ow_hy_entry *e, int32_t scale);
 
-/* The behavior stack of the brain (actor +0x188). */
+/* The behavior stack of the brain (ground actor +0x188, flyer +0x184). */
 typedef struct ow_hy_brain {
     int32_t       count;                          /* +0x04 */
     int32_t       state[OW_HY_MAX_BEHAVIORS];     /* +0x08 */
@@ -131,6 +132,15 @@ void ow_hy_laborer_behaviors(ow_hy_brain *br);
 /* walking_berzerker_setup's (types 1150 and 1160): the laborer's, with
  * 0x4104CC (ow_hy_beh_halt) for states 1 and 9. */
 void ow_hy_berzerker_behaviors(ow_hy_brain *br);
+/* walking_assassin_setup's (0x419A70, type 1070): the laborer's handlers
+ * with the animations 1 but 0 for state 1 and 5 for state 9 (its idle),
+ * and states 10 (0x410EF4, animation 6) and 11 (0x4103A0, animation 4),
+ * not ported. */
+void ow_hy_assassin_behaviors(ow_hy_brain *br);
+/* Type 1060 uses the same body binding (0x432E90) and stack tick. After
+ * reset, register halt (1), drive and wait (13, 14), then yaw (15..17)
+ * and pitch (18..20) with unchanged velocity, braking or drive. */
+void ow_hy_flyer_behaviors(ow_hy_brain *br);
 
 /* What ballistic_ground_test (0x437F04) leaves at 0x657264. */
 typedef struct ow_hy_ground {

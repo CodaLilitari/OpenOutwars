@@ -174,6 +174,19 @@ void ow_ai_reset(ow_sim *sim);
  * rng_at_load (a trace's header), as the original makes them, and leaves
  * the generator where the load leaves it. Call before the first tick. */
 void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load);
+/* The actual member build, before the tactical fallback sets its fire delays.
+ * A player without a loaded single-player level contributes no squad. */
+int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, uint32_t *draws);
+/* Shared pool for damage particles from players and other actors. */
+void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type);
+/* A hit makes the victim scan on its next update, including in abstract combat. */
+void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
+/* Returns a member index and optionally its live position, or -1 on a miss. */
+int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
+                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
+int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],
+                        int32_t radius, int32_t damage, int32_t raw);
+void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
  * before it posts "reaches nav point". handled = 0 otherwise. */

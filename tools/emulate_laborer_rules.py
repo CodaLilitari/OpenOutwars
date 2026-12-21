@@ -6,7 +6,7 @@ Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 library. Reads the exe read-only.
 
 Usage:
-    python3 tools/emulate_laborer_rules.py EXE [--rows]
+    python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin | --assassin-hunt | --mortar-hunt]
 
 The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
@@ -33,7 +33,9 @@ rules write and the steering's. The rules:
 tests/phase4/test_hy_rules.c runs the same steps on the port's rules (as
 laborer_setup registers them) and compares. The tool prints the steps and
 a hash of each step's record with its main fields, or with --rows each
-record in full.
+record in full. With --assassin it checks the transition from Hold to
+Search & Destroy on a walking assassin (1070) instead. With --assassin-hunt
+it isolates that class's +0x184 rule with the player in sight.
 """
 from __future__ import annotations
 
@@ -223,6 +225,18 @@ def steps() -> list[dict]:
                spz=500, a2=rng.randrange(4096) - 2048, sight=rng.choice((0, 1)),
                dt=rng.choice((1, 2, 3)))
             st(fn=2, damaged=rng.choice((0, 0, 0, 1)))
+    # Hold at nav 2. The deviation is 320 and target range is 32000.
+    st(fn=4, brain_reset=1, ord_t=2, ord_nav=2, px=-3679, py=9000, pz=0,
+       a0=-5, a1=8, a2=800, dt=2, tgt=0, sight=0, seed=SEED, sst=2)
+    st(fn=4, px=-3680)                             # actor on the boundary, no target
+    st(fn=4, brain_reset=1, tgt=1, tx=28321, ty=9000, tz=0)  # out of range by one
+    st(fn=4, brain_reset=1, tx=-3680, px=-4000)    # target on the boundary
+    st(fn=4, tx=-4100, a2=0)
+    st(fn=4, tx=-4000, ty=9250, a2=0)
+    st(fn=4, px=-4320, tx=-4000, ty=9300, a2=1024, sight=1)
+    st(fn=4, brain_reset=1, tx=-4000, ty=9000, tz=320, a2=400)
+    st(fn=4, tgt=0)
+    st(fn=4, brain_reset=1, px=-4321, a2=50)
     return out
 
 
@@ -381,14 +395,177 @@ def fnv(vals: list[int]) -> int:
     return h
 
 
+def assassin_rules(exe: Path) -> Rules:
+    """Use the walking assassin's vtable, turning rate, close range and probe."""
+    r = Rules(exe)
+    vtable = next(row["vtable"] for row in eul.class_rows(exe) if row["type"] == 1070)
+    r.w(r.actor + 0x3C, "<I", vtable)
+    r.w(r.actor + 0x1CC, "<i", 568)
+    r.w(r.actor + 0x1A8, "<i", 0x5780)
+    r.emu.call(0x418230, r.steer, 0xA0)
+    r.emu.call(0x418228, r.steer, 0x780)
+    return r
+
+
+def assassin_route(exe: Path) -> list[list[int]]:
+    """One current Hold, the incoming route, Hold end, steering and Search & Destroy."""
+    r = assassin_rules(exe)
+    # Clear ray. The saved position stays at zero, beyond the ground-test radius.
+    ray = r.emu.alloc(0x40)
+    r.emu.stubs[0x4C8F64] = lambda: r.emu._ret(ray, 12)
+    r.mu.hook_add(eul.UC_HOOK_CODE, r.emu._stub, begin=0x4C8F64, end=0x4C8F64)
+    r.apply(dict(px=10000, py=10000, pz=500, a2=500, dt=2, tx=13000, ty=10000,
+                 tz=500, tgt=1, ord_t=5, ord_nav=0))
+    records = []
+    for i, va in enumerate((0x41A680, 0x41A680, 0x47D47C, 0x4182D8, 0x47D36C, 0x47E140)):
+        if i == 1:
+            r.apply(dict(ord_t=3, ord_nav=2, ord_len=3))
+            r.w(r.squad + 0xAC, "<B", 2)
+        before = len(r.emu.draws)
+        if va == 0x4182D8:
+            r.emu.call(va, r.steer)
+            ret = 0  # the steering tick returns void
+        else:
+            ret = r.emu.call(va, r.A, r.B)
+        records.append(r.record(ret, len(r.emu.draws) - before))
+    # The same class on point Hold, on the inside boundary and without a target.
+    for state in (dict(brain_reset=1, ord_t=2, ord_nav=2, px=-4000, py=9000, pz=0, a2=800,
+                       tx=-3680, ty=9000, tz=0, seed=SEED),
+                  dict(a2=0), dict(tgt=0), dict(tgt=1, tx=28001)):
+        r.apply(state)
+        before = len(r.emu.draws)
+        ret = r.emu.call(0x41A680, r.A, r.B)
+        records.append(r.record(ret, len(r.emu.draws) - before))
+    return records
+
+
+def assassin_hunt(exe: Path) -> list[list[int]]:
+    """The assassin's hunt condition, both turns and the wait boundary."""
+    r = assassin_rules(exe)
+    r.w(r.actor + 0x20, "<2h", 70, 70)
+    r.w(r.actor + 0x1BC, "<i", 78)
+    r.w(r.steer + 0x12, "<3h", 0, 0, -838)
+    r.apply(dict(tgt=1, kind_da=2, sight=1, thr=1, dt=2, sst=0, seed=1576125677,
+                 px=-20790, py=16592, pz=-10713, a2=-1902,
+                 tx=-15360, ty=3072, tz=-10937))
+    records = []
+
+    def check(va: int) -> None:
+        before = len(r.emu.draws)
+        ret = r.emu.call(va, r.A, r.B)
+        records.append(r.record(ret, len(r.emu.draws) - before))
+
+    condition, run, end = 0x41B2A4, 0x41B59C, 0x41C58C
+    check(condition)
+    check(run)
+    check(end)
+    # Isolate a smaller turn without completing the previous stop-turn.
+    r.apply(dict(brain_reset=1))
+    r.w(r.steer + 0x12, "<3h", 0, 0, -2021)
+    check(run)
+    check(end)
+    for frames in (77, 78):
+        r.apply(dict(hf=frames))
+        check(end)
+
+    # Fresh actor for each branch. Isolate the decision, one run and its
+    # end check from the body and the next steering probe.
+    # dy, target kind, HP, sight, seed, yaw, probe yaw, already at flank
+    for dy, kind, hp, sight, seed, yaw, heading, arrived in (
+        (36000, 2, 70, 1, 1, 0, 0, False),
+        (25000, 2, 70, 1, 1, 0, 0, False),
+        (12000, 2, 70, 0, 1, 0, 171, False),
+        (12000, 2, 70, 1, 0, 0, -170, False),
+        (12000, 2, 70, 1, 1576125677, 0, 170, False),
+        (12000, 2, 70, 1, 1576125677, 0, 200, True),
+        (12000, 2, 70, 1, 1576125677, 500, 0, True),
+        (12000, 2, 23, 1, 1, 0, 0, False),
+        (12000, 1, 70, 1, 1, 0, -171, False),
+        (1000, 1, 70, 1, 1, 0, 0, False),
+        (1000, 1, 70, 1, 1, 260, 0, False),
+    ):
+        r = assassin_rules(exe)
+        r.w(r.actor + 0x20, "<2h", hp, 70)
+        r.w(r.actor + 0x1BC, "<i", 78)
+        r.w(r.steer + 0x12, "<3h", 0, 0, heading)
+        r.apply(dict(tgt=1, kind_da=kind, sight=sight, thr=1, dt=2, sst=0, seed=seed,
+                     px=5000, py=5000, pz=0, a2=yaw, tx=5000, ty=5000 + dy, tz=0))
+        check(condition)
+        if arrived:
+            r.apply(dict(hpx=5000, hpy=5000, hpz=0))
+        check(run)
+        check(end)
+    return records
+
+
+def mortar_hunt(exe: Path) -> list[list[int]]:
+    """Mortar condition, one run and end for each branch and turn boundary."""
+    vtable = next(row["vtable"] for row in eul.class_rows(exe) if row["type"] == 1030)
+    records = []
+    # Change before run: 1 sight lost. Before end: 2 empty, 3 target moved.
+    for dy, kind, hp, sight, seed, yaw, heading, rounds, change in (
+        (36000, 2, 18, 1, 1, 0, 0, 3, 0),
+        (25000, 2, 18, 1, 1, 0, 227, 3, 0),
+        (12000, 2, 18, 0, 1, 0, -228, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 227, 0, 3, 0),
+        (12000, 2, 18, 1, 1, -228, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 228, 3, 1),
+        (12000, 2, 18, 1, 1, 0, 0, 2, 0),
+        (12000, 2, 6, 1, 1, 0, 0, 3, 0),
+        (12000, 1, 18, 1, 1, 0, -227, 3, 0),
+        (1000, 1, 18, 1, 1, 0, 0, 3, 0),
+        (1000, 1, 18, 1, 1, 260, 0, 3, 0),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 2),
+        (12000, 2, 18, 1, 1, 0, 0, 3, 3),
+    ):
+        r = Rules(exe)
+        r.w(r.actor + 0x3C, "<I", vtable)
+        r.w(r.actor + 0x20, "<2h", hp, 18)
+        r.w(r.actor + 0x64, "<2h", 3, rounds)
+        r.w(r.actor + 0x1CC, "<i", 284)
+        r.w(r.actor + 0x1A8, "<i", 0x5780)
+        r.emu.call(0x418230, r.steer, 224)
+        r.emu.call(0x418228, r.steer, 640)
+        r.w(r.steer + 0x12, "<3h", 0, 0, heading)
+        r.apply(dict(tgt=1, kind_da=kind, sight=sight, thr=1, dt=2, sst=0, seed=seed,
+                     px=5000, py=5000, pz=0, a2=yaw, tx=5000, ty=5000 + dy, tz=0))
+        for step, va in enumerate((0x4243E0, 0x424690, 0x424EC8)):
+            if step == 1 and change == 1:
+                r.apply(dict(sight=0))
+            if step == 2 and change == 2:
+                r.w(r.actor + 0x66, "<h", 0)
+            if step == 2 and change == 3:
+                r.apply(dict(ty=5000 + dy + 1650))
+            before = len(r.emu.draws)
+            ret = r.emu.call(va, r.A, r.B)
+            records.append(r.record(ret, len(r.emu.draws) - before))
+    return records
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
     ap.add_argument("--rows", action="store_true", help="print every step's record")
+    fixture = ap.add_mutually_exclusive_group()
+    fixture.add_argument("--assassin", action="store_true", help="print the walking assassin route fixture")
+    fixture.add_argument("--assassin-hunt", action="store_true", help="print the walking assassin hunt fixture")
+    fixture.add_argument("--mortar-hunt", action="store_true", help="print the mortar hunt fixture")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_laborer_rules: needs the unicorn Python package", file=sys.stderr)
         return 2
+    if args.assassin or args.assassin_hunt or args.mortar_hunt:
+        if args.mortar_hunt:
+            records = mortar_hunt(args.exe)
+        else:
+            records = assassin_hunt(args.exe) if args.assassin_hunt else assassin_route(args.exe)
+        for i, rec in enumerate(records):
+            if args.rows:
+                print(i, *rec)
+            else:
+                print(f"0x{fnv(rec):08X}u,")
+        return 0
     rules = Rules(args.exe)
     script = steps()
     recs = [rules.step(s) for s in script]

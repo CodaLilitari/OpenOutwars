@@ -523,6 +523,8 @@ typedef struct ow_hf_contact {
     int32_t surface_z_world; /* ground surface Z at (wx, wy) in world units */
 } ow_hf_contact;
 
+/* Validated single-root unit model. Zero when no matching bounds exist. */
+int32_t ow_dpc_actor_radius(const uint8_t *data, size_t size, int16_t type);
 int  ow_dpc_parse(const uint8_t *data, size_t size,
                   const ow_tpc_bank *tpc, ow_dpc_scene *out);
 int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,

@@ -2288,6 +2288,28 @@ static void dpc_extract_metadata(const uint8_t *data, size_t size, uint32_t base
     free(stack);
 }
 
+/* 0x477AA0 reads the bound of the visual, even in a headless simulation.
+ * Read the one actor root without allocating a complete render scene. */
+int32_t ow_dpc_actor_radius(const uint8_t *data, size_t size, int16_t type)
+{
+    uint32_t base, table, root, offset;
+    int32_t radius;
+    if (!data || size < 0x18u || type <= 0 ||
+        memcmp(data, "DCPM", 4u) || rd_le32(data + 4) != 0x43u)
+        return 0;
+    base = rd_le32(data + 0x0c);
+    if (dpc_at(rd_le32(data + 0x14), base, size, &table) ||
+        size - table < 8u || rd_le32(data + table) != 1u ||
+        dpc_at(rd_le32(data + table + 4), base, size, &root) ||
+        size - root < 4u || rd_le16s(data + root + 2) != type)
+        return 0;
+    offset = data[root] == 0 ? 0x28u : 0x10u;
+    if (size - root < offset + 4u) return 0;
+    radius = rd_le32s(data + root + offset);
+    if (radius == INT32_MIN) return 0;
+    return radius < 0 ? -radius : radius;
+}
+
 int ow_dpc_parse(const uint8_t *data, size_t size,
                  const ow_tpc_bank *tpc, ow_dpc_scene *out)
 {

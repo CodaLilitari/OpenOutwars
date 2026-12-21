@@ -5,9 +5,67 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
-**Latest handoff, 15 December 2026 (evening):** where milestone 3 stands, what
-is on which branch, what still makes the units differ, and what to do next
-are in [Latest handoff](#latest-handoff-15-december-2026-evening) below.
+**21 December 2026** · Red checked the 19 December review below on separate
+builds and prepared its branch for `main` (`red/parity-merge`).
+
+- **The result holds.** A second comparator, which reads the recordings and
+  the standalone's dumps itself, finds every player field, trigger and squad
+  the same on all 6,882 ticks (149,248 squad rows). With every recorded
+  outcome replaced by zeros (player, triggers, squads and footer) the dumps
+  are the same bytes, so only the inputs, the timing, the mission clock and
+  the random states reach the simulation. The nine emulation runs listed in
+  the review reproduce, and the four rule fixtures print the values that the
+  tests hold.
+- **Beyond the recordings.** All 38 missions ran for up to 6,000 ticks under
+  the address and undefined-behaviour sanitizers, once idle and twice with a
+  random player that moves, jumps and fires: 114 runs without a report.
+- **Fixed for the merge.**
+  - The engine did not link with `OW_ENABLE_INPUT=OFF`, which the Windows and
+    macOS CI jobs use: `ow_mcp_server.c` needs the key names, and those were
+    in a file that needs SDL. They are now in `src/platform/ow_dik_names.c`.
+  - `ow_fly_steer.c` was missing from Android's source list.
+  - `tools/replay_traces.py` conflicted with `main`. The stricter validator
+    stays, with `main`'s rule that only dumps carry an end state (`e=`).
+  - Three emulation tools did not find `ANUB03.MIS` and `rag02.MIS` on
+    file systems that distinguish case.
+- **New measurement.** [Free runs](traces.md#current-measurements) replay
+  without the recorded random states. Three recordings still match
+  throughout; the others first differ between ticks 1 and 54.
+- **CI passed** on pull request #34 (`8b40893`), all 12 jobs. The Linux jobs
+  run 28 CTest entries, Windows x64 and both macOS jobs 20, WebAssembly a
+  smoke test; Windows ARM64 and Android only build. CI has no game data, so
+  the recordings are only checked locally.
+
+**19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
+**All eight original recordings match across 6,882 ticks**, including
+Jug01's full 900 ticks and Mik01 through victory. The exact comparison
+covers 149,248 squad observations. All eight mission loads end on the
+original random state. See the [table and commands](review-2026-12-19.md#original-recordings)
+and [roadmap milestone](roadmap.md#goal-unit-parity-in-the-eight-traces).
+
+Replay restores the recorded clock and random state on every tick.
+Separate synchronized GOG runs reproduced the original rows and agreed
+with the port on all 1,874 Mik01 and 901 rag02 simulation end seeds.
+**Continuous RNG remains open.** No simulated end seed equals the next
+recorded start across 6,874 pairs. Trace the draws between simulation
+and the next update, including presentation, before testing free runs.
+The [RNG checks](review-2026-12-19.md#three-ways-to-check-random-state)
+distinguish these measurements.
+
+In rag02 the [marine contact tests](reverse-engineering.md#marine-suit-contact)
+cover the initial pushes. [Escort weapons and target lifetime](reverse-engineering.md#escort-weapons-and-target-lifetime)
+explain the first rifle hit, the six player hits, the lethal salvo at
+tick 839 and the late Mik01 target scan. In Mik01 the
+[world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
+and [mortar arcs](reverse-engineering.md#sound-range-and-defender-mortars)
+account for the early laborer loss and the dropship at tick 854.
+The [15 December handoff](#latest-handoff-15-december-2026-evening)
+below records the state before these changes.
+
+The [engine agent protocol](phase4.md#drive-the-simulation) has seven tools.
+`compare_trace` accepts a game directory and OWTR path without a prior load.
+The MCP reports match the CLI on all eight recordings. Read `rng_coverage`
+alongside `report` to distinguish synchronized gameplay from draw agreement.
 
 **14 December 2026 review and active worklist:**
 Red reviewed `main` at `7bac922` in [review-2026-12-14.md](review-2026-12-14.md),
@@ -100,17 +158,15 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 - **The standalone engine still differs from the original**
   ([traces.md](traces.md), `python3 tools/replay_traces.py`):
-  - In all eight traces the other units' positions differ from the first tick:
-    materialized squads move by their members' class ticks (26 vtables, 21
-    tick functions; 394 functions, about 107 KB, not reimplemented;
-    [Unit actors](reverse-engineering.md#unit-actors)). The standalone now
-    builds the members and materializes them as the original does. The
-    members of standing Hydran squads tick (the ground following), and the
-    laborers and berzerkers run their own rules on the orders ported so far;
-    42 of 44 standing squads match on every tick while both games
-    materialize them alike ([Materializing the members](reverse-engineering.md#materializing-the-members)).
-    The other classes are not ported. The "unit is threatened" and "unit
-    receives damage" trigger events come from the class code too.
+  - Every squad matches on every tick of all eight recordings. Materialized
+    squads move by their members' class ticks (26 vtables, 21 tick
+    functions; [Unit actors](reverse-engineering.md#unit-actors)). The
+    standalone builds the members and materializes them as the original
+    does, and the classes in the recordings run their own rules on the
+    orders they carry there (`ow_ua_runs_rules` in
+    `src/standalone/ow_unit_actors.c`). Other classes and orders still move
+    the standalone's own way. The "unit is threatened" and "unit receives
+    damage" trigger events come from the class code too.
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
@@ -125,9 +181,8 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     ([The load's draws](reverse-engineering.md#the-loads-draws)).
   - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
     ticks and wins on the original's tick.
-  - `rag02_idle`: sideways pushes at ticks 1 and 5, probably the
-    squadmates' actors; the push was in `oasis6_idle` in the 14 December
-    recordings. Health differs from tick 165 (enemy fire).
+  - `rag02_idle` reproduces the sideways pushes on ticks 1 and 5.
+    Player health and armour now match through all six hits, starting at tick 165.
   - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
     recordings, since a replay cannot rebuild the original's mission clock
     from the frame times; with round 2's recorded clock it fires on the
@@ -215,17 +270,16 @@ Attack, Hold, Fire On, Hunt and Flee), with the look that posts "unit is
 threatened", the hunt rule, the cliff rule, the steering object (`+0x18C`)
 and the squads' own tick (unmaterialized orders, waypoints, order records).
 The steering matches the original on a scripted run under emulation
-(`tools/emulate_steering.py`), and the rules on 211 steps
+(`tools/emulate_steering.py`), and the laborer's rules on 221 steps
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
-`Jug01`'s units match the original until tick 15, and all of its triggers on
-every tick. The [latest handoff](#latest-handoff-15-december-2026-evening)
-has the rest and the order of what comes next. More traces (item 4) follow,
-once the units match these eight.
+`Jug01`'s player, squads, triggers and result agree on all 900 ticks. The [19 December review](review-2026-12-19.md) lists the next checks.
+More traces (item 4) come next, now that the units match these eight.
 
 ## Latest handoff, 15 December 2026 (evening)
 
-Written by Red at the end of a session, for whoever picks the work up next.
+Red's historical snapshot of PR #32 and the separate walking assassin branch.
+See the [19 December review](review-2026-12-19.md) for the follow-up.
 
 ### Where things are
 

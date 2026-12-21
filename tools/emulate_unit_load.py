@@ -36,6 +36,7 @@ c-golden  Print the expectations of tests/phase4/test_unit_setup.c as C
 from __future__ import annotations
 
 import argparse
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -57,6 +58,8 @@ try:
 except ImportError:  # pragma: no cover - reported in main()
     Uc = None
 
+EXE_HASH = "484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3"
+SIN_HASH = "e62ff1754774e689d4719cdff313deb6c5ec5552da7fd9e569824bd9563f4535"
 RAND = 0x4C65D9
 OP_NEW = 0x4D91AC
 MALLOC = 0x4F4AC0
@@ -220,6 +223,32 @@ class Emu:
         return mu.reg_read(UC_X86_REG_EAX)
 
 
+def checked_file(folder: Path, name: str, expected: str) -> Path:
+    path = folder / name
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Expected GOG 1.0 {name}")
+    return path
+
+
+def checked_exe(folder: Path) -> Path:
+    exe = checked_file(folder, "outwars.exe", EXE_HASH)
+    checked_file(folder, "sintab.dat", SIN_HASH)
+    return exe
+
+
+def set_frame(emu: Emu, tick: int, dt_ticks: int, dt_us: int) -> None:
+    """Set the OWTR frame inputs read by the isolated actor routines.
+
+    The first update can precede the clock sample. A zero interval keeps
+    the PE default scale of 20. See ow_body_frame_clock_update.
+    """
+    scale = min(70, max(12, 1_000_000 // dt_us)) if dt_us else 20
+    emu.w32(0x52CEC8, emu.r32(0x52CEC4))
+    emu.w32(0x52CEC4, scale)
+    emu.mu.mem_write(0x52CEC0, struct.pack("<h", dt_ticks))
+    emu.w32(0xF8FFF0, tick)
+
+
 def class_rows(exe: Path) -> list[dict]:
     data = exe.read_bytes()
     pe = cca.parse_pe_bytes(data, exe)
@@ -271,8 +300,19 @@ def weapon_picks(exe: Path, typ: int, seed: int) -> tuple[int, list[int]]:
     return len(emu.draws) - 1, picks
 
 
-def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
-    data = mis.read_bytes()
+def _any_case(path: Path) -> Path:
+    """The file whatever the case of its name (the GOG files mix .MIS and .mis)."""
+    if not path.exists() and path.parent.is_dir():
+        for other in path.parent.iterdir():
+            if other.name.lower() == path.name.lower():
+                return other
+    return path
+
+
+def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000,
+                 direct_loadout: bool = False) -> tuple[Emu, int]:
+    """Run the retail entity loader and keep the resulting actors for isolated updates."""
+    data = _any_case(mis).read_bytes()
     meta = mis_tool.parse(data)
     mates = sum(1 for m in meta["squadmates"] if m >= 0)
     emu = Emu(exe)
@@ -281,9 +321,20 @@ def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
     emu.w32(0x9FF618, buf)
     emu.w32(0x9FF61C, len(data))
     emu.w32(0xA0462C, mates)
+    if direct_loadout:
+        # 0x48B677 has already populated the player and escort records
+        # when a single-player mission is launched directly.
+        for n, mid in enumerate([-1, *meta["squadmates"]]):
+            values = [mid, int(mid in (2, 4)), max(1, meta["suit"]), *meta["weapons"]]
+            emu.mu.mem_write(0xA04634 + n * 28, bytes(v & 255 for v in values))
     emu.seed = seed
     emu.draws = []
-    emu.call(LOAD_ENTITIES)
+    emu.call(LOAD_ENTITIES, limit=limit)
+    return emu, mates
+
+
+def mission_load(exe: Path, mis: Path, seed: int = 0x13579BDF) -> dict:
+    emu, mates = load_mission(exe, mis, seed)
     return {"draws": len(emu.draws),
             "squads": sum(1 for c, _ in emu.draws if c == SQUAD_WORD_DRAW),
             "actors": emu.r32(0x71BC60), "squadmates": mates,

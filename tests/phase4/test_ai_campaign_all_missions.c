@@ -18,7 +18,9 @@
 #include "standalone/ow_collide.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
+#include "standalone/ow_units_core.h"
 #include "vfs/ow_vfs.h"
 
 #include "../phase3/ow_test.h"
@@ -555,6 +557,50 @@ static void test_formations_all_8(void)
  * Test 4: LOD-9 Materialization, Target Scoring, All 13 Orders & Death Callbacks
  * --------------------------------------------------------------------------- */
 
+static int32_t abstract_combat_rand15(void *ud)
+{
+    /* 0x4119C4 consumes a hit check per member and type then damage
+     * only on hits, followed by one cooldown roll for the burst. */
+    static const int32_t draws[] = {
+        8, 1, 4,    /* hit, type 1, damage 5 */
+        7,          /* miss */
+        0, 2, 5,    /* hit, type 2, damage 1 */
+        0x1AF,      /* cooldown 180 + 175 */
+        0x1234      /* next draw after combat */
+    };
+    size_t i = (*(size_t *)ud)++;
+    return i < sizeof(draws) / sizeof(draws[0]) ? draws[i] : 0;
+}
+
+static void test_abstract_combat_draw_order(void)
+{
+    const int32_t shooter[3] = {0, 0, 0};
+    const int32_t near_pos[3] = {16000, 0, 0};
+    const int32_t far_pos[3] = {16000, 0, 1};
+    size_t count = 0;
+    int32_t damage = -1, hits = -1, cooldown = -1;
+    int pass;
+
+    OW_ASSERT_EQ_INT(ow_units_core_abstract_combat(3, shooter, far_pos,
+                     abstract_combat_rand15, &count, &damage, &hits, &cooldown), 0);
+    OW_ASSERT_EQ_SIZE(count, 0);
+    OW_ASSERT_EQ_INT(damage, 0);
+    OW_ASSERT_EQ_INT(hits, 0);
+    OW_ASSERT_EQ_INT(cooldown, 0);
+
+    for (pass = 0; pass < 2; pass++) {
+        count = 0;
+        OW_ASSERT_EQ_INT(ow_units_core_abstract_combat(3, shooter, near_pos,
+                         abstract_combat_rand15, &count, &damage, &hits,
+                         pass == 0 ? &cooldown : NULL), 1);
+        OW_ASSERT_EQ_INT(hits, 2);
+        OW_ASSERT_EQ_INT(damage, 6);
+        if (pass == 0) OW_ASSERT_EQ_INT(cooldown, 355);
+        OW_ASSERT_EQ_SIZE(count, 8);
+        OW_ASSERT_EQ_INT(abstract_combat_rand15(&count), 0x1234);
+    }
+}
+
 static void test_lod9_target_scoring_and_13_orders(void)
 {
     ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
@@ -605,10 +651,8 @@ static void test_lod9_target_scoring_and_13_orders(void)
         {
             int32_t hp_enemy_before  = sim->units[14].hp;
             int32_t hp_friend_before = sim->units[f_uid].hp;
-            /* Each roll lands a hit with 1/8 per member and the next roll waits
-             * 180..435 ticks, so the first damage depends on the seed; with
-             * the game's generator and seed 77 it comes at frame 463. Step
-             * until it lands, within 1200 frames (about six rolls a side). */
+            /* Each member has a 1/8 chance to hit per burst. The cooldown
+             * lasts 180..435 ticks, so allow several bursts on each side. */
             for (f = 0; f < 1200; f++) {
                 ow_sim_step(sim, 33u);
                 if (sim->units[14].hp < hp_enemy_before ||
@@ -660,20 +704,64 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
     }
 
-    /* Regression #7: OW_ORD_ATTACK nav route advances route_step without stalling at 640u */
+    /* Regression #7: the tactical Attack fallback must reach its nav
+     * radius without stalling at 640u. Use a class still on that path. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
         uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
-        uint32_t ra = add_unit(mis, "RouteAtk", 0x03FC, 1, 1u, 0u, 0, 0, 100);
+        uint32_t ra = add_unit(mis, "RouteAtk", 0x0406, 1, 1u, 0u, 0, 0, 100);
         add_order(&mis->units[ra], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "atk_route_test", mis, NULL, NULL, 77u), 0);
         sim->player.cloak_ms = 60000; /* ensure RouteAtk follows nav route */
         for (f = 0; f < 300 && sim->units[ra].route_step == 0; f++) {
             ow_sim_step(sim, 33u);
         }
+        OW_ASSERT_EQ_INT(sim->units[ra].lod_materialized, 1);
         OW_ASSERT_EQ_INT(sim->units[ra].route_step, 1);
         OW_ASSERT(sim->units[ra].pos[0] > 1600);
+    }
+
+    /* The laborer's own Attack and Flee use member steering. Check that
+     * ownership through the single member's arrival query. Flat-ground
+     * tests in test_unit_actors check the steering itself. */
+    init_empty_mission(mis);
+    {
+        uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
+        uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
+        uint32_t atk = add_unit(mis, "LaborerAtk", 0x03FC, 0, 1u, 0u, 0, 0, 100);
+        uint32_t flee = add_unit(mis, "LaborerFlee", 0x03FC, 0, 1u, 0u, 500, 0, 100);
+        int handled = 0;
+        add_order(&mis->units[atk], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
+        add_order(&mis->units[flee], OW_ORD_FLEE, 5u, 0, 0, 0);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_orders", mis, NULL, NULL, 77u), 0);
+        ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, atk, sim->units[atk].pos, 0, &handled), 1);
+        OW_ASSERT_EQ_INT(handled, 1);
+        OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, flee, sim->units[flee].pos, 0, &handled), 1);
+        OW_ASSERT_EQ_INT(handled, 1);
+    }
+
+    /* A member can post "unit is threatened" during Hold. The squad
+     * must act on the new Exit order before this same tick finishes. */
+    init_empty_mission(mis);
+    {
+        uint32_t guard = add_unit(mis, "Guard", 1020, 1, 1u, 0u, 0, -350, 100);
+        add_order(&mis->units[guard], OW_ORD_HOLD, 5u, 0, 0, 0);
+        add_order(&mis->units[guard], OW_ORD_EXIT_DB, 5u, 0, 0, 0);
+        mis->units[guard].orders[1].trigger_index = 0;
+        mis->trigger_count = 1;
+        mis->triggers[0].kind = 1;
+        mis->triggers[0].params[0] = (int32_t)guard;
+        mis->triggers[0].params[1] = 1;
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "guard_exit", mis, NULL, NULL, 77u), 0);
+        for (f = 0; f < 12 && sim->trigger_fire_count[0] == 0; f++)
+            ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(sim->trigger_fire_count[0], 1);
+        OW_ASSERT_EQ_INT(sim->units[guard].active_order, 1);
+        OW_ASSERT_EQ_INT(sim->units[guard].ai_state, OW_ORD_EXIT_DB);
+        OW_ASSERT_EQ_INT(sim->units[guard].active, 0);
+        OW_ASSERT_EQ_INT(sim->units[guard].lod_materialized, 0);
     }
 
     /* Regression #8: Order 3 target 0 gives +200 to VIP unit 0, NOT player at unit_index=1 */
@@ -700,6 +788,25 @@ static void test_lod9_target_scoring_and_13_orders(void)
         /* VIP0: 150 - 100 + 200 = 250 > Player: 200 - 25 = 175 -> must pick unit 0! */
         OW_ASSERT_EQ_INT(sim->units[2].target_unit, 0);
         OW_ASSERT_EQ_INT(sim->units[2].target_player, -1);
+
+        /* A laborer attacking the same VIP must still follow that squad
+         * via the fallback. Switching its target to player 1 hands the
+         * position back to its member. */
+        {
+            int handled = 0;
+            mis->units[2].type_id = 0x03FC;
+            add_order(&mis->units[2], OW_ORD_ATTACK, 0u, 1, 0, 0);
+            OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_vip", mis, NULL, NULL, 77u), 0);
+            ow_sim_step(sim, 33u);
+            OW_ASSERT_EQ_INT(sim->units[2].lod_materialized, 1);
+            OW_ASSERT(sim->units[2].pos[0] > 0);
+            OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 0);
+            OW_ASSERT_EQ_INT(handled, 0);
+            sim->units[2].active_order = 1;
+            ow_sim_step(sim, 33u);
+            OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 1);
+            OW_ASSERT_EQ_INT(handled, 1);
+        }
     }
 
     /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort */
@@ -1216,6 +1323,63 @@ static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
     wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
 }
 
+/* A player-flagged unit mirrors a lone player, but holds the squadmates'
+ * own health when present. The volume entry point also exercises the AI
+ * damage fallback when the combat module is stubbed. */
+static void test_player_damage_with_and_without_wingman(void)
+{
+    static const uint32_t base = 0x80010000u;
+    uint8_t raw[256] = {0};
+    ow_dpc_scene scene;
+    ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(*mis));
+    ow_sim *sim = (ow_sim *)calloc(1u, sizeof(*sim));
+    int mates;
+
+    OW_ASSERT(mis != NULL && sim != NULL);
+    /* A parsed DPC enables squadmate creation. One volume root holds a
+     * killzone around the player's spawn, including the +96 clearance. */
+    memcpy(raw, "DCPM", 4u);
+    wr_le32(raw + 0x04u, 0x43u);
+    wr_le32(raw + 0x0Cu, base);
+    wr_le32(raw + 0x10u, 5u);
+    wr_le32(raw + 0x14u, base + 0x20u);
+    wr_le32(raw + 0x20u, 1u);
+    wr_le32(raw + 0x24u, base + 0x40u);
+    raw[0x40u] = 1u;
+    wr_le16(raw + 0x42u, 6u);
+    wr_le32(raw + 0x50u, 0x10000u);
+    raw[0x54u] = 1u;
+    wr_le32(raw + 0x58u, base + 0x80u);
+    write_op8_aabb(raw, 0x80u, 0, -500, 500, -500, 500, 0, 500);
+    raw[0x80u] = 13u;
+    wr_le16(raw + 0x82u, OW_VOL_KILLZONE);
+
+    init_empty_mission(mis);
+    mis->squadmates[1] = mis->squadmates[2] = -1;
+    ow_sim_init(sim);
+    for (mates = 0; mates <= 1; mates++) {
+        mis->squadmates[0] = mates ? 4 : -1;
+        OW_ASSERT_EQ_INT(ow_dpc_parse(raw, sizeof(raw), NULL, &scene), 0);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "player_damage", mis, &scene, NULL, 42u), 0);
+        OW_ASSERT_EQ_INT(sim->player.unit_index, 0);
+        OW_ASSERT_EQ_INT(sim->units[0].wingman_count, mates);
+        if (mates) {
+            ow_sim_damage_unit(sim, 0u, 7);
+            OW_ASSERT_EQ_INT(sim->units[0].hp, 43);
+        }
+        OW_ASSERT(sim->player.hp > 0 && sim->units[0].alive);
+        OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u),
+                         OW_VOL_KILLZONE);
+        OW_ASSERT_EQ_INT(sim->player.hp, 0);
+        OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
+        OW_ASSERT_EQ_INT(sim->units[0].hp, mates ? 43 : 0);
+        OW_ASSERT_EQ_INT(sim->units[0].alive, mates);
+    }
+    ow_sim_destroy(sim);
+    free(mis);
+    free(sim);
+}
+
 /* atan2_fixed (0x4C52BC) reads the i16 table at 0x52D7A4 in outwars.exe; the
  * standalone keeps that table verbatim. Rounding atan() would give 302 for
  * entry 256 and 512 for entry 512; the game's table has 301 and 511. */
@@ -1230,6 +1394,49 @@ static void test_atan2_fixed_matches_exe_table(void)
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(-1, -2), 301 - 0x800);
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(1, 1), 0x400 - 511);
     OW_ASSERT_EQ_INT(ow_col_atan2_fixed(2, 1), 0x400 - 301);
+}
+
+static void test_hierarchy_probe_margin(void)
+{
+    const int32_t above[3] = {-32, 15, 5}, across[3] = {32, 15, 5};
+    const int32_t left[3] = {-4, 5, 5}, right[3] = {32, 5, 5};
+    uint8_t raw[0x20 + 0x70] = {0};
+    ow_dpc_scene scene = {0};
+    ow_col_ray_result ray;
+
+    /* A type-1 sphere around the six-plane box from test_heightfield.c.
+     * The root starts at offset zero and its only child starts at 0x20. */
+    scene.raw_data = raw;
+    scene.raw_size = sizeof(raw);
+    raw[0] = 1u;
+    wr_le32s(raw + 0x04u, 5);
+    wr_le32s(raw + 0x08u, 5);
+    wr_le32s(raw + 0x0Cu, 5);
+    wr_le32s(raw + 0x10u, 9);
+    raw[0x14u] = 1u;
+    wr_le32(raw + 0x18u, 0x20u);
+    write_op8_aabb(raw, 0x20u, -1, 0, 10, 0, 10, 0, 10);
+
+    /* The segment clears the sphere by 1 and the box by 5. At margin 4
+     * it passes the sphere test but still misses the box. */
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 0, &ray), 0);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 4, &ray), 0);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, above, across, 1, 5, &ray), 1);
+    OW_ASSERT_EQ_INT(ray.hit, 1);
+    OW_ASSERT_EQ_INT(ray.hit_dist, 27);
+    OW_ASSERT_EQ_INT(ray.hit_pos[0], -5);
+    OW_ASSERT_EQ_INT(ray.hit_pos[1], 15);
+    OW_ASSERT_EQ_INT(ray.hit_pos[2], 5);
+    OW_ASSERT_EQ_INT(ray.normal[0], 4096);
+    OW_ASSERT_EQ_INT(ray.normal[1], 0);
+    OW_ASSERT_EQ_INT(ray.normal[2], 0);
+
+    /* Starting inside the expanded box leaves no entry face. */
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, left, right, 1, 0, &ray), 1);
+    OW_ASSERT_EQ_INT(ray.hit_pos[0], 0);
+    OW_ASSERT_EQ_INT(ray.hit_dist, 4);
+    OW_ASSERT_EQ_INT(ow_col_hierarchy_probe(&scene, left, right, 1, 5, &ray), 0);
+    OW_ASSERT_EQ_INT(ray.hit, 0);
 }
 
 static void test_hierarchy_collide_unit(void)
@@ -1326,6 +1533,25 @@ static void test_hierarchy_collide_unit(void)
     OW_ASSERT_EQ_U32(scene.volume_roots[0], (uint32_t)off_root1);
 
     ow_col_angles_to_matrix(zero_ang, prev_rot);
+
+    /* Projectile contacts use the new endpoint first and inherit the
+     * enclosing ID. A geometric ray would report the plane at 1000. */
+    {
+        int32_t before[3] = {500, 0, 1090}, after[3] = {500, 0, 984};
+        ow_proj_world_hit hit;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 1);
+        OW_ASSERT_EQ_INT(hit.oid, 1);
+        OW_ASSERT_EQ_INT(hit.pos[2], 984);
+        /* Positive X and negative Z offsets from the midpoint. The
+         * 4095 diagonal takes one unit off X but leaves Z unchanged. */
+        after[0] = 628;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 1);
+        OW_ASSERT_EQ_INT(hit.pos[0], 627);
+        OW_ASSERT_EQ_INT(hit.pos[2], 984);
+        after[0] = before[0];
+        after[2] = 1050;
+        OW_ASSERT_EQ_INT(ow_proj_world_ray_test(&scene, NULL, before, after, &hit), 0);
+    }
 
     /* 1a. Feet probe (0,0,-96) at (500, 0, 1080) -> probe Z=984 penetrates floor top Z=1000 by 16 */
     {
@@ -2066,10 +2292,13 @@ int main(void)
     OW_RUN_TEST(test_raycast_world_and_sim);
     OW_RUN_TEST(test_unit_stats_36_classes);
     OW_RUN_TEST(test_formations_all_8);
+    OW_RUN_TEST(test_abstract_combat_draw_order);
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
+    OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
     OW_RUN_TEST(test_atan2_fixed_matches_exe_table);
+    OW_RUN_TEST(test_hierarchy_probe_margin);
     OW_RUN_TEST(test_hierarchy_collide_unit);
     OW_RUN_TEST(test_real_gog_campaign_and_all_40_missions);
     OW_TEST_FINISH("phase4_ai_campaign");

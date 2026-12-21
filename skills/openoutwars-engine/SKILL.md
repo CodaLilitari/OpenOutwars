@@ -19,15 +19,21 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
    - Plain JSON control CLI: `openoutwars --json-control` (reads JSON-RPC 2.0 or flat `{"cmd":"..."}` lines on stdin).
 2. **`openoutwars-mcp`** — JSON-RPC 2.0 MCP stdio server (supports both newline-delimited JSON and `Content-Length:` LSP framing).
 
-## MCP Tools (6 Hooks)
+## MCP Tools (7 Hooks)
 | Tool | Arguments | Output / Receipt |
 | --- | --- | --- |
 | `load_mission` | `game_dir`, `mission_name`, `mission_file?`, `seed?`, `headless?` | Mission metadata, entity/heightfield/DPC counts, initial `player_pos`, initial `state_hash` |
 | `step_frames` | `count`, `dt_ms?` (default `33`) | `tick`, `sim_time_ms`, `mission_result` (`0`=running, `4`=victory, `5`=failed), `player_pos`, `state_hash` |
 | `send_input` | `keys?` (`["W","SPACE"]` or DIK ints), `mouse_dx?`, `mouse_dy?`, `actions?` | Confirms queued actions & mouse turn deltas |
-| `read_state` | `{}` | Full JSON snapshot: `tick`, `player` (XYZ, vel, angles, HP/armor, grounded, jets, heightfield contact), `flags`, `counters`, `fired_triggers`, `units`, `text_log`, `state_hash` |
+| `read_state` | `{}` | JSON snapshot including `seed`, `rng_state`, unit type, active order index and materialization, `tick`, `player` (XYZ, vel, angles, HP/armor, grounded, jets, heightfield contact), `flags`, `counters`, `fired_triggers`, `units`, `text_log`, `state_hash` |
 | `run_replay` | `replay_csv` (inline CSV text or `.csv` file path), `seed?`, `dt_ms?`, `stop_on_end?` | `frames_executed`, `mission_result`, `victory`, `fired_trigger_count`, `final_pos`, `state_hash`, `trajectory[]` |
 | `capture_frame` | `out_png`, `visual_mode?` (`classic_sw` \| `classic_d3d` \| `enhanced`), `width?`, `height?` | Offscreen GL3 PNG written + `sha256`, `width`, `height`, `non_black_pct`, `mean_rgb` |
+| `compare_trace` | `game_dir`, `trace_path` (local OWTR file) | Exact CLI `report` and `rng_coverage`. Runs in a separate headless game. |
+
+For original recordings use `compare_trace` directly. Check `report.matched`, first differences, load RNG and draw agreement independently. Divide `report.draws.alike` by `rng_coverage.recorded_ends + rng_coverage.next_starts` only when nonzero. Report the count of synchronized ticks. For examples see the [agent protocol](../../docs/phase4.md#drive-the-simulation).
+
+In `keys`, G deploys the glider, R reloads, E/Q select next/previous weapons, F operates a switch and X detonates a remote charge. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
+
 
 ## CSV Replay Format
 Keyframe rows hold `actions_hex` until the next row; `mouse_dx`/`mouse_dy` apply only on that exact frame (`yaw_deg += mouse_dx * 0.25`):

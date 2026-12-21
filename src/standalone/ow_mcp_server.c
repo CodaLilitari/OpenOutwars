@@ -8,6 +8,7 @@
 #endif
 
 #include "standalone/ow_mcp_server.h"
+#include "standalone/ow_trace_replay.h"
 
 #include "platform/ow_dik_map.h"
 
@@ -452,6 +453,14 @@ static uint32_t action_name_to_bit(const char *name)
     if (strcmp(name, "fire_secondary") == 0) return OW_SIM_ACT_FIRE_SECONDARY;
     if (strcmp(name, "camera") == 0 || strcmp(name, "camera_toggle") == 0 || strcmp(name, "C") == 0) return OW_SIM_ACT_CAMERA_TOGGLE;
     if (strcmp(name, "use") == 0 || strcmp(name, "E") == 0) return OW_SIM_ACT_USE;
+    if (strcmp(name, "glider") == 0) return OW_SIM_ACT_GLIDER;
+    if (strcmp(name, "reload") == 0) return OW_SIM_ACT_RELOAD;
+    if (strcmp(name, "weapon_next") == 0) return OW_SIM_ACT_WEAP_NEXT;
+    if (strcmp(name, "weapon_prev") == 0) return OW_SIM_ACT_WEAP_PREV;
+    if (strcmp(name, "use_switch") == 0) return OW_SIM_ACT_USE_SWITCH;
+    if (strcmp(name, "remote_det") == 0) return OW_SIM_ACT_REMOTE_DET;
+    if (strcmp(name, "crouch_toggle") == 0) return OW_SIM_ACT_CROUCH_TOGGLE;
+    if (strcmp(name, "suit_next") == 0) return OW_SIM_ACT_SUIT_NEXT;
     return 0u;
 }
 
@@ -459,7 +468,7 @@ static uint32_t action_name_to_bit(const char *name)
  * Tool Schemas (Draft 2020-12)
  * --------------------------------------------------------------------------- */
 
-static const char *const k_mcp_tools_list_json =
+static const char *const k_mcp_tools_prefix =
     "{\"tools\":["
     "{\"name\":\"load_mission\","
     "\"description\":\"Mount an Outwars game directory (read-only) and load a mission (.MIS + .DPC/.TPC/.GPC/.RPC) deterministically.\","
@@ -487,11 +496,11 @@ static const char *const k_mcp_tools_list_json =
     "\"keys\":{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"integer\"]},\"description\":\"Held keys (e.g. ['W','SPACE'] or DIK scancodes)\"},"
     "\"mouse_dx\":{\"type\":\"number\",\"default\":0},"
     "\"mouse_dy\":{\"type\":\"number\",\"default\":0},"
-    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, jump, fire, camera)\"}"
+    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, jump, crouch, fire, fire_secondary, camera, use, glider, reload, weapon_next, weapon_prev, use_switch, remote_det, crouch_toggle, suit_next)\"}"
     "}}},"
 
     "{\"name\":\"read_state\","
-    "\"description\":\"Return full deterministic JSON snapshot of tick, player XYZ/angles/HP/armor, mission result, units, flags, counters, fired triggers, and SHA-256 state hash.\","
+    "\"description\":\"Read tick, seed, current RNG state, player, result, unit types, order indices, materialization, flags, counters, triggers and state hash.\","
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{}}},"
 
     "{\"name\":\"run_replay\","
@@ -517,7 +526,16 @@ static const char *const k_mcp_tools_list_json =
     "\"width\":{\"type\":\"integer\",\"default\":0},"
     "\"height\":{\"type\":\"integer\",\"default\":0}"
     "},\"required\":[\"out_png\"]}}"
-    "]}";
+    ",";
+
+/* Split the tool list to keep individual C string literals under 4095 bytes. */
+static const char *const k_trace_tool_and_end =
+    "{\"name\":\"compare_trace\","
+    "\"description\":\"Compare an OWTR recording in a separate headless simulation. Returns the CLI report, synchronized tick count and RNG comparison coverage. A mismatch is a successful comparison.\","
+    "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
+    "\"properties\":{\"game_dir\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Read-only game directory\"},"
+    "\"trace_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Local OWTR file. The header selects the mission.\"}},"
+    "\"required\":[\"game_dir\",\"trace_path\"]}}]}";
 
 /* ---------------------------------------------------------------------------
  * Path Sandboxing & String Helpers
@@ -944,6 +962,71 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
  * Tool Execution Core
  * --------------------------------------------------------------------------- */
 
+/* Reuse the zero-tolerance CLI comparator. Never reset or advance the
+ * server's game, consume its queued input, or write a trace dump. */
+static int compare_trace(const char *args, jbuf *out, int *is_err)
+{
+    char dir[OW_PHASE3_PATH_CAP], path[OW_PHASE3_PATH_CAP];
+    char report[4096], counts[192];
+    ow_trace_file tf = {0};
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report result;
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    const char *error = NULL;
+    uint32_t i, synced = 0, ends = 0, next = 0;
+
+    if (!json_obj_get_string(args, "game_dir", dir, sizeof dir) || !dir[0] ||
+        !json_obj_get_string(args, "trace_path", path, sizeof path) || !path[0]) {
+        error = "game_dir and trace_path are required";
+        goto done;
+    }
+    if (!path_is_regular_file_nonblock(path) || ow_trace_load_file(path, &tf) != 0) {
+        error = "cannot read a valid OWTR recording";
+        goto done;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    cfg.enable_audio = 0;
+    cfg.enable_input = 0;
+    cfg.renderer_name = "none";
+    if (ow_game_create(&cfg, &game) != 0 ||
+        ow_game_load_mission(game, tf.mission, NULL, 1u) != 0) {
+        error = "cannot mount game_dir or load the recorded mission";
+        goto done;
+    }
+    ow_trace_diff_opts_defaults(&opts);
+    if (ow_trace_replay_diff(ow_game_sim(game), &tf, &opts, &result) != 0 ||
+        ow_trace_format_report_json(&tf, &result, report, sizeof report) < 0) {
+        error = "trace comparison failed";
+        goto done;
+    }
+    /* The comparator prefers an explicit e= over the following r=. */
+    for (i = 0; i < result.ticks_compared; ++i) {
+        const ow_trace_frame *fr = &tf.frames[i];
+        if (fr->has_rng) ++synced;
+        if (fr->has_rng_end) ++ends;
+        else if (fr->has_rng && i + 1u < tf.frame_count && tf.frames[i + 1u].has_rng) ++next;
+    }
+    snprintf(counts, sizeof counts,
+             "{\"rng_coverage\":{\"synchronized_ticks\":%u,\"recorded_ends\":%u,"
+             "\"next_starts\":%u},\"report\":", (unsigned)synced, (unsigned)ends, (unsigned)next);
+    jb_puts(out, counts);
+    jb_puts(out, report);
+    jb_puts(out, "}");
+done:
+    ow_game_destroy(game);
+    ow_trace_file_free(&tf);
+    if (error) {
+        *is_err = 1;
+        jb_puts(out, "{\"error\":");
+        jb_put_json_str(out, error);
+        jb_puts(out, "}");
+    }
+    return 0;
+}
+
 static int exec_tool(ow_mcp_server *srv, const char *tool_name,
                      const char *args_json, jbuf *out_payload, int *out_is_err)
 {
@@ -953,6 +1036,9 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
     if (args_json == NULL || *skip_ws(args_json) != '{') {
         args_json = "{}";
     }
+
+    if (strcmp(tool_name, "compare_trace") == 0)
+        return compare_trace(args_json, out_payload, out_is_err);
 
     if (strcmp(tool_name, "load_mission") == 0) {
         char game_dir[OW_PHASE3_PATH_CAP] = "";
@@ -1121,7 +1207,13 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
                 if (*p == '"') {
                     char kname[64];
                     if (decode_json_string(p, kname, sizeof(kname))) {
-                        sin.actions |= action_name_to_bit(kname);
+                        uint8_t dik = ow_dik_from_name(kname);
+                        if (dik != OW_DIK_NONE) {
+                            sin.dik_keys[dik] = 0x80u;
+                            sin.has_dik = 1;
+                        } else {
+                            sin.actions |= action_name_to_bit(kname);
+                        }
                     }
                     p = skip_json_string(p);
                 } else if (isdigit((unsigned char)*p)) {
@@ -1141,7 +1233,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         ow_game_set_input(srv->game, &sin);
         snprintf(tmp, sizeof(tmp),
                  "{\"ok\":true,\"actions\":%u,\"mouse_dx\":%.3f,\"mouse_dy\":%.3f}",
-                 (unsigned)sin.actions, (double)sin.mouse_dx, (double)sin.mouse_dy);
+                 (unsigned)ow_sim_resolve_actions(&sin), (double)sin.mouse_dx, (double)sin.mouse_dy);
         jb_puts(out_payload, tmp);
         return 0;
     }
@@ -1475,7 +1567,8 @@ int ow_mcp_server_handle_message(ow_mcp_server *srv, const char *req_json,
         jb_puts(&resp, "{\"jsonrpc\":\"2.0\",\"id\":");
         jb_puts(&resp, id_raw);
         jb_puts(&resp, ",\"result\":");
-        jb_puts(&resp, k_mcp_tools_list_json);
+        jb_puts(&resp, k_mcp_tools_prefix);
+        jb_puts(&resp, k_trace_tool_and_end);
         jb_puts(&resp, "}");
     } else if (strcmp(method, "tools/call") == 0) {
         const char *params = json_obj_find(req_json, "params");

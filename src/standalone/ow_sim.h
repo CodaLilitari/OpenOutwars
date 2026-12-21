@@ -220,6 +220,7 @@ typedef struct ow_sim_input {
     float    mouse_dy;      /* Pitch delta (pixels / units) */
     uint8_t  dik_keys[256]; /* Optional raw DIK state (0x80 = down) */
     int      has_dik;       /* Non-zero if dik_keys[] should also map to actions */
+    int      scripted;      /* Merged actions supplied without a live keyboard */
 } ow_sim_input;
 
 typedef struct ow_sim_player {
@@ -314,6 +315,7 @@ typedef struct ow_sim_unit {
     float    anim_time_s;
     int32_t  anim_clip_id;
     int32_t  wingman_count;   /* s[0xA5] SP player wingman count (mission.squadmates >= 0) */
+    uint32_t arrived_members; /* actor +0x46 latches for this waypoint */
     int32_t  fire_sig_ticks;  /* Firing radar signature bonus timer (+300, 0x46E974) */
 } ow_sim_unit;
 
@@ -415,6 +417,12 @@ typedef struct ow_sim {
     /* Mission & world collision assets (owned by ow_sim) */
     ow_mis_mission mission;
     ow_dpc_scene   dpc;
+    const ow_dpc_scene *actor_model[OW_MIS_MAX_UNITS]; /* borrowed from the game */
+    const ow_dpc_scene *escort_suit[2]; /* indexed by the roster's model variant */
+    int32_t suit_radius[2]; /* projectile bounds for the mission suit */
+    const ow_mc_motion *escort_motion[2]; /* borrowed arrays of 30 motion slots */
+    ow_col_escorts escorts; /* previous frame's materialized suit transforms */
+    int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;
     ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */
@@ -470,6 +478,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed);
 
 /* Input & deterministic single-frame simulation tick (zero blocking!). */
 void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in);
+/* Merge the action mask and held scan codes, also used for agent receipts. */
+uint32_t ow_sim_resolve_actions(const ow_sim_input *in);
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 

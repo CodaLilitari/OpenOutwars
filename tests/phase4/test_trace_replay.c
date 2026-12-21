@@ -176,6 +176,81 @@ static void test_parser_valid_and_invalid(void)
           "reject trace with zero frames");
 }
 
+static void test_parser_boundaries(void)
+{
+    static const char header[] =
+        "OWTR 1 mission=Test_1 original_sim=0 tick_rate=60 seed=4294967295 driver=-1";
+    static const char tick[] =
+        "T 0 1 4294967295 0xFFFFFFFF 0 0 010 0 0 0 0 0 0 0 0 50 20 0 0 1 0x0 0";
+    static const char footer[] =
+        "E ticks=1 final_result=4 final_pos=10,0,0 final_hp=50 final_armour=20";
+    static const char *const bad_sections[] = {
+        "1,1 | -", "2,1 | -", "-1 | -",
+        "- | 1,0,0,0,0,0x0;1,1,2,3,4,0x1", "- | 2,0,0,0,0,0x0;1,1,2,3,4,0x1",
+        "- | -1,0,0,0,0,0x0", "- | 0,2147483648,0,0,0,0x0",
+        "- | 0,0,0,0,0,0x100000000", "- | - | r=12", "- | - | e=0x123456789",
+        "- | - | c=0x10", "- | - | c=-2147483649", "- | - | c=1e=0x1",
+        "- | - | e=0x2 c=3"
+    };
+    static const char *const bad_headers[] = {
+        "driver=2", "rng_at_load=12", "rng_at_load=0x0z", "rng_after_load=0x1 rng_at_load=0x2"
+    };
+    char text[4096], trigs[512] = "", units[2048] = "";
+    ow_trace_file tf;
+    size_t k;
+
+    snprintf(text, sizeof(text),
+             "%s rng_after_load=0x0\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98\n%s\n# end\n",
+             header, tick, footer);
+    CHECK(ow_trace_parse(text, &tf) == 0 && tf.frame_count == 1u &&
+          tf.has_rng_after_load && !tf.has_rng_at_load && tf.seed == UINT32_MAX &&
+          tf.frames[0].pos[0] == 10 && tf.frames[0].dt_us == UINT32_MAX &&
+          tf.frames[0].actions == UINT32_MAX && tf.frames[0].clock_us == INT32_MIN &&
+          tf.frames[0].has_rng_end && tf.frames[0].rng_end == 0xFEDCBA98u,
+          "parse decimal and hex boundaries, dump end state and optional load keys");
+    ow_trace_file_free(&tf);
+
+    for (k = 0; k < sizeof(bad_sections) / sizeof(bad_sections[0]); ++k) {
+        snprintf(text, sizeof(text), "%s\n%s | %s\n", header, tick, bad_sections[k]);
+        CHECK(ow_trace_parse(text, &tf) != 0, bad_sections[k]);
+        ow_trace_file_free(&tf);
+    }
+    for (k = 0; k < sizeof(bad_headers) / sizeof(bad_headers[0]); ++k) {
+        snprintf(text, sizeof(text), "%s %s\n%s | - | -\n", header, bad_headers[k], tick);
+        CHECK(ow_trace_parse(text, &tf) != 0, bad_headers[k]);
+        ow_trace_file_free(&tf);
+    }
+
+    for (k = 0; k < OW_TRACE_MAX_TRIGS; ++k) {
+        size_t n = strlen(trigs);
+        snprintf(trigs + n, sizeof(trigs) - n, "%s%u", k ? "," : "", (unsigned)k);
+    }
+    for (k = 0; k < OW_TRACE_MAX_UNITS; ++k) {
+        size_t n = strlen(units);
+        snprintf(units + n, sizeof(units) - n, "%s%u,0,0,0,1,0xf", k ? ";" : "", (unsigned)k);
+    }
+    snprintf(text, sizeof(text), "%s\n%s | %s | %s\n", header, tick, trigs, units);
+    CHECK(ow_trace_parse(text, &tf) == 0 && tf.frames[0].trig_count == OW_TRACE_MAX_TRIGS &&
+          tf.frames[0].unit_count == OW_TRACE_MAX_UNITS, "accept both lists at capacity");
+    ow_trace_file_free(&tf);
+    snprintf(text, sizeof(text), "%s\n%s | %s,99 | -\n", header, tick, trigs);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject an extra trigger without truncating");
+    snprintf(text, sizeof(text), "%s\n%s | - | %s;99,0,0,0,1,0xf\n", header, tick, units);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject an extra unit without truncating");
+
+    snprintf(text, sizeof(text), "%s\nT 2147483648 %s | - | -\n", header, tick + 4);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject tick outside signed report range");
+    snprintf(text, sizeof(text), "%s\n%s | - | -\n%s\n%s\n", header, tick, footer, footer);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject duplicate footer");
+    snprintf(text, sizeof(text), "%s\n%s | - | -\n%s\nT 1 %s | - | -\n", header, tick, footer, tick + 4);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject tick after footer");
+    snprintf(text, sizeof(text), "%s\n%s | - | -\nE ticks=2 final_result=4 final_pos=10,0,0 "
+             "final_hp=50 final_armour=20\n", header, tick);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject footer count mismatch");
+    snprintf(text, sizeof(text), "%s\n%s | - | -\n%sx\n", header, tick, footer);
+    CHECK(ow_trace_parse(text, &tf) != 0, "reject a numeric suffix in a footer");
+}
+
 /* The sim draws from the game's rand() (0x4C65D9), the C standard's sample
  * LCG: seed 1 gives 16838, 5758, 10113, 17515, 31051. */
 static void test_game_rand_sequence(void)
@@ -247,6 +322,37 @@ static void test_compare_frames_exact_and_tolerance(void)
                                   detail, sizeof(detail), &delta, &mask) == 1 &&
           strstr(fields, "unit[3].hp") != NULL && fabs(delta - 5.0) < 0.01,
           "unit HP divergence detected with delta=5");
+    opts.unit_pos_tol = 3;
+    b.units[0].pos[0] += 3;
+    b.units[0].pos[1] += 3;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(fields, "unit[3].hp") != NULL && delta == 5.0,
+          "within-tolerance position cannot hide the HP delta");
+
+    b = a;
+    b.units[0].state_flags ^= OW_TRACE_UFLAG_MATERIALIZED;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(fields, "unit[3].flags") != NULL, "a flag change alone breaks parity");
+    b = a;
+    b.units[1].unit_id = 4;
+    b.unit_count = 2u;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(detail, "unit[4] extra") != NULL, "extra standalone unit detected");
+    CHECK(ow_trace_compare_frames(&b, &a, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 1 &&
+          strstr(detail, "unit[4] missing") != NULL, "missing standalone unit detected");
+    opts.check_units = 0;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 0,
+          "the unit comparison can still be disabled");
+    a.yaw = INT32_MAX;
+    b.yaw = -1;
+    CHECK(ow_trace_compare_frames(&a, &b, &opts, fields, sizeof(fields),
+                                  detail, sizeof(detail), &delta, &mask) == 0,
+          "angle difference wraps even when subtraction exceeds int32");
 }
 
 static void test_self_replay_and_injected_divergence(void)
@@ -266,6 +372,14 @@ static void test_self_replay_and_injected_divergence(void)
     ow_sim_init(&sim_rep);
     CHECK(ow_sim_load(&sim_rec, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load sim_rec");
     CHECK(ow_sim_load(&sim_rep, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load sim_rep");
+
+    {
+        uint32_t after = 77u;
+        /* One non-player squad word and two fallback fire delays. Reset must keep
+         * each squad's scan timer instead of drawing it a second time. */
+        ow_unit_rand_skip(&after, 3u);
+        CHECK(sim_rec.rng_state == after, "normal play keeps the load's scan timers");
+    }
 
     /* Record 20 ticks from sim_rec into an in-memory ow_trace_file. */
     memset(&tf, 0, sizeof(tf));
@@ -320,6 +434,17 @@ static void test_self_replay_and_injected_divergence(void)
             }
         }
         CHECK(same, "dumped frames equal the recorded frames");
+        ow_sim_reset(&sim_rep, 77u);
+        CHECK(ow_trace_replay_diff(&sim_rep, &dumped, &opts, &rep) == 0 &&
+              rep.matched && rep.draws_alike == tf.frame_count && rep.draws_first_div == -1,
+              "a dump replays with matching end states including the last tick");
+        if (dumped.frame_count > 0u) {
+            dumped.frames[0].rng_end ^= 1u;
+            ow_sim_reset(&sim_rep, 77u);
+            CHECK(ow_trace_replay_diff(&sim_rep, &dumped, &opts, &rep) == 0 &&
+                  rep.draws_first_div == 0 && rep.draws_alike + 1u == tf.frame_count,
+                  "the explicit end state takes priority over the next start");
+        }
         ow_trace_file_free(&dumped);
         (void)remove(dump_path);
         dopts.dump_path = "no-such-dir/x/dump.owtr";
@@ -357,15 +482,14 @@ static void test_self_replay_and_injected_divergence(void)
             tf.frames[k].has_rng = 0;
         }
     }
-    /* 1d. The load check: the synthetic mission's two type-100 units make
-     *     two draws (their squad words); a trace whose rng_after_load is two
-     *     draws past its rng_at_load matches, any other does not */
+    /* 1d. No level data here. The mission's three nonnegative squadmate
+     *     slots make no wingmen, so only the ally draws a squad word. */
     {
         uint32_t at = 0xC0FFEEu, after = 0xC0FFEEu;
-        ow_unit_rand_skip(&after, 2u);
+        ow_unit_rand_skip(&after, 1u);
         ow_sim_reset(&sim_rep, 77u);
         CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 &&
-              rep.load_draws == 2u && rep.load_rng == -1,
+              rep.load_draws == 1u && rep.load_rng == -1,
               "without the load states the check is absent");
         tf.has_rng_at_load = 1;
         tf.rng_at_load = at;
@@ -375,12 +499,23 @@ static void test_self_replay_and_injected_divergence(void)
         CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 1,
               "the load ends on rng_after_load");
         CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0 &&
-              strstr(jbuf, "\"load\":{\"draws\":2,\"rng\":\"match\"}") != NULL,
+              strstr(jbuf, "\"load\":{\"draws\":1,\"rng\":\"match\"}") != NULL,
               "JSON reports the load check");
         tf.rng_after_load = after + 1u;
         ow_sim_reset(&sim_rep, 77u);
+        opts.dump_path = "test_trace_load_rng.owtr";
         CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 0,
               "another rng_after_load is a mismatch");
+        {
+            ow_trace_file dumped = {0};
+            CHECK(ow_trace_load_file(opts.dump_path, &dumped) == 0 &&
+                  dumped.has_rng_at_load && dumped.rng_at_load == at &&
+                  dumped.has_rng_after_load && dumped.rng_after_load == after,
+                  "dump carries the actual load states, even if the original disagrees");
+            ow_trace_file_free(&dumped);
+            (void)remove(opts.dump_path);
+            opts.dump_path = NULL;
+        }
         tf.has_rng_at_load = 0;
         tf.has_rng_after_load = 0;
     }
@@ -393,6 +528,17 @@ static void test_self_replay_and_injected_divergence(void)
               "format_frame reports a too-small buffer");
     }
     ow_sim_reset(&sim_rep, 77u);
+
+    tf.frames[4].units[0].state_flags ^= OW_TRACE_UFLAG_MATERIALIZED;
+    tf.frames[9].units[0].hp--;
+    CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 &&
+          !rep.matched && rep.first_div_tick == 4 && rep.first_unit_flags_tick == 4 &&
+          rep.first_unit_tick == 9, "flag and HP differences have separate first ticks");
+    CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0 &&
+          strstr(jbuf, "\"units\":9,\"unit_flags\":4") != NULL,
+          "JSON preserves both squad categories");
+    tf.frames[4].units[0].state_flags ^= OW_TRACE_UFLAG_MATERIALIZED;
+    tf.frames[9].units[0].hp++;
 
     /* 2. Inject a synthetic divergence at tick 7 (pos[0] + 15, hp - 5) and verify exact detection! */
     tf.frames[7].pos[0] += 15;
@@ -514,6 +660,7 @@ static void test_recorded_mission_clock(void)
 int main(void)
 {
     test_parser_valid_and_invalid();
+    test_parser_boundaries();
     test_game_rand_sequence();
     test_compare_frames_exact_and_tolerance();
     test_self_replay_and_injected_divergence();

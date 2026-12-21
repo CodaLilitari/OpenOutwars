@@ -55,6 +55,13 @@ struct ow_game {
     ow_vfs            *vfs;
     ow_pe_string_table *res_strings;
     ow_asset_archives  archives;
+    /* One collision scene per distinct units.ff slice, shared by squads. */
+    struct {
+        const uint8_t *data;
+        uint32_t length;
+        ow_dpc_scene *model;
+    } actor_cache[OW_MIS_MAX_UNITS];
+    uint32_t actor_cache_count;
     ow_mml_list        mml;
     int                has_mml;
     ow_spt_screen      main_menu_spt;
@@ -67,6 +74,7 @@ struct ow_game {
     ow_tpc_bank        tpc;
     int                has_tpc;
     ow_mc_motion       walk_motion;
+    ow_mc_motion       escort_motion[2][30];
     int                has_walk_motion;
 
     ow_visual_switches visual;
@@ -844,6 +852,14 @@ static int game_create_renderer(ow_game *g, const char *backend_name, int offscr
  * Game Lifecycle & Asset Mounting
  * --------------------------------------------------------------------------- */
 
+static void game_free_escort_motions(ow_game *game)
+{
+    for (int variant = 0; variant < 2; ++variant) {
+        for (int slot = 0; slot < 30; ++slot)
+            ow_mc_free(&game->escort_motion[variant][slot]);
+    }
+}
+
 static void game_unmount_assets(ow_game *game)
 {
     ow_sim_set_res_strings(&game->sim, NULL);
@@ -854,6 +870,7 @@ static void game_unmount_assets(ow_game *game)
     game->res_strings = NULL;
     ow_asset_archives_close(&game->archives);
     ow_mc_free(&game->walk_motion);
+    game_free_escort_motions(game);
     game->has_walk_motion = 0;
     game->has_mml         = 0;
     game->has_main_spt    = 0;
@@ -1169,12 +1186,79 @@ void ow_game_destroy(ow_game *g)
     g->res_strings = NULL;
     ow_tpc_free(&g->tpc);
     ow_mc_free(&g->walk_motion);
+    game_free_escort_motions(g);
+    while (g->actor_cache_count > 0) {
+        ow_dpc_scene *model = g->actor_cache[--g->actor_cache_count].model;
+        ow_dpc_free(model);
+        free(model);
+    }
     ow_asset_archives_close(&g->archives);
     if (g->vfs != NULL) {
         ow_vfs_unmount(g->vfs);
         g->vfs = NULL;
     }
     free(g);
+}
+
+static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, uint32_t length)
+{
+    uint32_t i;
+    ow_dpc_scene *model;
+    for (i = 0; i < game->actor_cache_count; ++i)
+        if (game->actor_cache[i].data == data && game->actor_cache[i].length == length)
+            return game->actor_cache[i].model;
+    if (i == OW_MIS_MAX_UNITS) return NULL;
+    model = calloc(1, sizeof *model);
+    if (!model) return NULL;
+    if (ow_dpc_parse(data, length, NULL, model) != 0) {
+        ow_dpc_free(model);
+        free(model);
+        return NULL;
+    }
+    game->actor_cache[i].data = data;
+    game->actor_cache[i].length = length;
+    game->actor_cache[i].model = model;
+    ++game->actor_cache_count;
+    return model;
+}
+
+/* 0x48B677 gives each roster entry the mission suit. The collision
+ * hierarchy is needed in headless games too, independent of rendering. */
+static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
+{
+    static const char *const suits[] = {"inf", "scout", "combat", "assault", "dread"};
+    /* Slot order at 0x5278E0 / 0x527958, excluding the variant prefix. */
+    static const char *const clips[30] = {
+        "stand1", "stand2", "stand3", "stand2", "walk1", "walk2", "walk3", "walk4",
+        "run1", "run2", "run3", "rock1", "rock3", "glide1", "death1", "death2",
+        "death3", "death4", "death5", "death6", "death7", "wait1", "wait3", "wait4",
+        "wait7", "wait2", "wait5", "wait6", "wait8", "wait1"
+    };
+    if (mis->multiplayer || mis->suit < 0 || mis->suit > 4) return;
+    for (int female = 0; female < 2; ++female) {
+        int has_mate = 0;
+        int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
+        char key[32];
+        const uint8_t *data;
+        uint32_t length;
+        for (int i = 0; i < 3; ++i) {
+            int id = mis->squadmates[i];
+            if (id >= 0 && (id == 2 || id == 4) == female) has_mate = 1;
+        }
+        snprintf(key, sizeof key, "%s_%ca.dpc", suits[mis->suit], female ? 'f' : 'm');
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, key, &data, &length) != 1) continue;
+        game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
+        game->sim.escort_suit[female] = game_actor_model(game, data, length);
+        if (!has_mate || !game->archives.motion_ff) continue;
+        game->sim.escort_motion[female] = game->escort_motion[female];
+        for (int slot = 0; slot < 30; ++slot) {
+            ow_mc_motion *motion = &game->escort_motion[female][slot];
+            if (motion->frames) continue;
+            snprintf(key, sizeof key, "%c%s.mc", female ? 'f' : 'm',
+                     female && slot == 29 ? "wait9" : clips[slot]);
+            (void)ow_mc_load_ff(game->archives.motion_ff, key, motion);
+        }
+    }
 }
 
 int ow_game_load_mission(ow_game *game, const char *mission_name,
@@ -1269,6 +1353,24 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         goto done;
     }
     game->sim.net_ctx = game->net_session;
+    if (game->archives.units_ff) {
+        uint32_t ui;
+        game_load_suits(game, mis);
+        for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
+            const ow_mis_unit *unit = &mis->units[ui];
+            const char *name = unit->unit_file, *p;
+            const uint8_t *data;
+            uint32_t length;
+            for (p = name; *p; ++p)
+                if (*p == '/' || *p == '\\') name = p + 1;
+            if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
+                game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
+                if (game->sim.actor_radius[ui] && (unit->type_id == 1020 ||
+                    unit->type_id == 1030 || unit->type_id == 1060 || unit->type_id == 1080))
+                    game->sim.actor_model[ui] = game_actor_model(game, data, length);
+            }
+        }
+    }
 
     if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
         game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;

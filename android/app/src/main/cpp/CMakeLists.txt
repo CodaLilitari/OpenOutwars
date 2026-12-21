@@ -145,6 +145,7 @@ add_library(ow_android_core STATIC
 
     # SDL3 Input & Gamepad
     "${OW_REPO_ROOT}/src/platform/ow_dik_map.c"
+    "${OW_REPO_ROOT}/src/platform/ow_dik_names.c"
     "${OW_REPO_ROOT}/src/platform/ow_rebind.c"
     "${OW_REPO_ROOT}/src/platform/ow_sdl3_input.c"
 
@@ -177,6 +178,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_unit_actors.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_steer.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_fly_steer.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_replay.c"
     "${OW_REPO_ROOT}/src/standalone/ow_updater.c"

@@ -13,10 +13,9 @@
  *     runs it each tick until its end function returns nonzero.
  *
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50).
- * Ported so far: the machinery, the order conditions and ends, the
- * targeting rules, the aim check (0x47F0F8) and Patrol & Defend's run
- * (0x47DDCC). The other runs are registered under their names and do
- * nothing yet.
+ * The berzerkers and walking assassin share some of the order runs.
+ * ow_ua_runs_rules selects the supported class and order combinations.
+ * Point Hold still lacks the pursuit of a target outside the radius.
  */
 #ifndef OW_HY_RULES_H
 #define OW_HY_RULES_H
@@ -77,12 +76,33 @@ typedef struct ow_hy_order_view {
 
 /* What the rules read of the squad and the world. */
 typedef struct ow_hy_world ow_hy_world;
+/* 0x4E4B08 reserves one of four slots for eight groups of fragments. */
+#define OW_HY_SHATTERS 4
+typedef struct ow_hy_shatter {
+    int32_t life;
+    int32_t origin[3];
+    int32_t velocity[8][3], offset[8][3];
+} ow_hy_shatter;
+
+struct ow_hy_laborer;
 struct ow_hy_world {
+    const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
+    ow_hy_shatter *shatters;     /* attached model and fragment pool, or NULL */
+    int32_t floor_loss;          /* member HP lost during this squad update */
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
+    const int32_t *order_unit_pos; /* live scripted squad's +0x48 */
+    const int16_t *order_unit_ang; /* +0x60 */
+    int16_t   order_actor;         /* last live member, squad target +0xDC */
+    const int16_t *player_ang;
+    int       unarmed;           /* escort may track but not fire */
+    int       player_gliding;     /* player record +0x49 */
+    const int16_t *mate_ang;
+    int       broadcast_threat;    /* flyer sight can alert its whole squad */
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
+    const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
     int16_t   player_index;       /* the player record's +0x38 */
     int       has_mate;           /* the player's squad has a live member */
@@ -109,9 +129,19 @@ struct ow_hy_world {
      * squad's order, and the callback then reads it again into order */
     void    (*post_event)(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
                           int32_t c, int32_t d);
+    /* Return zero if the pool rejected the shot. A NULL sink accepts
+     * the shot for isolated actor updates. */
+    int     (*launch)(const ow_hy_world *w, const struct ow_hy_laborer *l);
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
+
+/* One axis of the dropship's Hold motion (0x410098). */
+typedef struct ow_hy_hover_counter {
+    uint8_t fresh, returning;
+    int8_t direction;
+    int16_t count, limit;
+} ow_hy_hover_counter;
 
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
@@ -123,7 +153,7 @@ typedef struct ow_hy_laborer {
     ow_hy_order_list o184;        /* +0x184: "hunt" */
     uint8_t  en178, en17c, en180, en184;
     int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor,
-                                     4 a nav point (Fire On's) */
+                                     4 a nav point (Fire On's), 5 the scripted squad */
     int32_t  target_actor;        /* that actor's index, or the nav point's */
     int32_t  side;                /* +0x18 */
     int32_t  range;               /* +0x164 */
@@ -154,11 +184,36 @@ typedef struct ow_hy_laborer {
     int32_t  close_range;         /* +0x1A8: 0x1900 */
     int32_t  drive_speed;         /* +0x1C8 (drawn): the speed toward the steering's point */
     uint8_t  hunt_kind;           /* +0x1E8: 0 out of range, 1 the player far or unseen,
-                                     2 the player close and seen, 3 a unit */
+                                     2 the player close and seen, 3 a unit for the laborer.
+                                     Assassin: 2 chase, 3 flank, 4 retreat, 5 a unit.
+                                     Mortar: 3 aim, 4 retreat, 5 a unit, 6 reload */
     int32_t  hunt_point[3];       /* +0x1AC */
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
+    /* Class-specific hunt choices */
+    uint8_t  assassin;            /* 1070: walking assassin */
+    uint8_t  flyer;               /* 1060 and 5012: +0x180 owns the hunt, +0x184 the brain */
+    ow_hy_hover_counter hover[3]; /* 5012: +0x1BC, +0x1C4, +0x1CC in Z, X, Y order */
+    uint8_t  air_hunt;            /* +0x1F4: glider-specific pursuit */
+    uint8_t  circling;            /* +0x1F5: near the offset target */
+    struct { int32_t pos[3], life, size; } exhaust;
+    uint8_t  low_hp;              /* flyer +0x1A1 */
+    uint8_t  fire_request;        /* primary weapon request, before cooldown/ammo */
+    uint8_t  is_laborer;          /* type 1020 */
+    uint8_t  mortar;              /* 1030 and 1090 share 0x423EA8 */
+    int32_t  magazine, capacity;  /* +0x66, +0x64 on the primary */
+    int32_t  cooldown, recharge;  /* 0x475808 */
+    uint8_t  primary, shot_signal; /* +300 even when the projectile pool is full */
+    int32_t  muzzle[3], shot_target[3];
+    int16_t  shot_ang[3];         /* 0x4539A0, after spread */
+    int32_t  max_hp;              /* +0x22: retreat threshold */
+    uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
+    int32_t  cue_target;          /* +0x214: -1 */
+    int32_t  growl_timer;         /* +0x1F4 (drawn at load) */
+    int32_t  growl_sound;         /* +0x1F8 (drawn at load): 0 to 2, the next growl */
+    int32_t  clip;                /* the brain's animation clip (+0x174 +0x14C), -1
+                                     while the replay does not track it */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
@@ -167,7 +222,29 @@ struct ow_hy_rule_ctx {
     ow_hy_actor       *a;
     const ow_hy_world *w;
     uint32_t          *seed;      /* the game's rand() state */
+    int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
+
+/* 0x453F88. A detached model or a full pool produces no fragments. */
+void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
+                         ow_hy_shatter *pool, uint32_t *seed);
+
+/* Flying assassin, 0x4323F0 / 0x432870. */
+void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                      int32_t side, int32_t hp);
+void ow_hy_flyer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
+                      uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
+                      int32_t scale);
+
+/* Dropship Hold, 0x428110 / 0x4283FC. Set phase from the load's f1f0. */
+void ow_hy_dropship_init(ow_hy_laborer *l, int32_t side, int32_t hp);
+void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
+                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
+                         int32_t scale);
+
+/* Shared route orders of the mortar (0x423910), spawn (0x48F310) and hopper (0x439540). */
+void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                      int32_t side, int32_t hp, int32_t type);
 
 /* laborer_setup's rules and the fields it sets (0x444A50, after
  * hydran_setup 0x447C24), with the drawn values from the load
@@ -183,13 +260,21 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
  * hunt and fire, which but for hold are the laborer's runs. */
 void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                           int32_t side, int32_t hp);
-
+/* walking_assassin_setup's (0x419A70, type 1070): range 0x7D00, close
+ * range 0x5780, turn rate 0x238, the steering 0xA0 wide with a probe 0x780
+ * long; its own targeting rule (0x41C86C) before the laborer's, the cliff
+ * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C; movement only),
+ * and the orders patrol and evade, patrol and defend, search and destroy,
+ * hold (0x41A680), flee, attack, hunt and fire, which but for hold are the
+ * laborer's runs. Its tick adds the growl's timer (0x41A2A4). */
+void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                         int32_t side, int32_t hp);
 
 /* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
  * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,
  * hydran_move, the damage roll, and every fifth frame the look at the
  * target that posts "unit is threatened" (event 1, unit, 1). Not yet: the
- * +0x18C object, the act slot (firing) and the sounds. */
+ * act slot (firing) and the sounds. */
 void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale);

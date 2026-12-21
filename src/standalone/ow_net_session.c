@@ -1433,7 +1433,7 @@ static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim,
                              &sim->clock,
                              sim->has_dpc ? &sim->dpc : NULL,
                              sim->ramps.loaded ? &sim->ramps : NULL,
-                             net_body_rand15, sim,
+                             net_body_rand15, sim, NULL,
                              &bev);
         rp->yaw_deg   = (float)rp->combat.body.angles[2] * (360.0f / 4096.0f);
         rp->pitch_deg = -(float)rp->combat.body.angles[0] * (360.0f / 4096.0f);
