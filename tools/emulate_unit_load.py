@@ -300,10 +300,19 @@ def weapon_picks(exe: Path, typ: int, seed: int) -> tuple[int, list[int]]:
     return len(emu.draws) - 1, picks
 
 
+def _any_case(path: Path) -> Path:
+    """The file whatever the case of its name (the GOG files mix .MIS and .mis)."""
+    if not path.exists() and path.parent.is_dir():
+        for other in path.parent.iterdir():
+            if other.name.lower() == path.name.lower():
+                return other
+    return path
+
+
 def load_mission(exe: Path, mis: Path, seed: int, *, limit: int = 200_000_000,
                  direct_loadout: bool = False) -> tuple[Emu, int]:
     """Run the retail entity loader and keep the resulting actors for isolated updates."""
-    data = mis.read_bytes()
+    data = _any_case(mis).read_bytes()
     meta = mis_tool.parse(data)
     mates = sum(1 for m in meta["squadmates"] if m >= 0)
     emu = Emu(exe)

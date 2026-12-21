@@ -5,6 +5,7 @@ Python 3 standard library only.
 
 Usage:
     python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG>
+    python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG> --free-run
     python3 tools/replay_traces.py --validate-only [--traces-dir traces/original]
 
 Replays every numeric OWTR v1 trace in traces/original/ through the standalone
@@ -20,6 +21,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +222,19 @@ def discover_traces(traces_dir: Path) -> list[Path]:
     return sorted(traces_dir.glob("*.owtr"), key=lambda p: p.name.lower())
 
 
+def free_run_text(text: str) -> str:
+    """Drop each tick's recorded rand() state (r=). The replay then draws from
+    the load's state (rng_at_load) on its own stream, never put right."""
+    out = []
+    for line in text.splitlines():
+        if line.lstrip(" \t").startswith("T") and line.count("|") == 3:
+            head, tail = line.rsplit("|", 1)
+            keep = [tok for tok in tail.split() if not tok.startswith("r=")]
+            line = f"{head}| {' '.join(keep)}" if keep else head.rstrip()
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def replay_one(
     exe: Path,
     game_dir: Path,
@@ -334,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stat-tol", type=int, default=0, help="HP/armour/fuel tolerance (default: 0)")
     ap.add_argument("--unit-tol", type=int, default=0, help="Unit pos tolerance (default: 0)")
     ap.add_argument("--no-vel", action="store_true", help="Ignore player velocity field")
+    ap.add_argument("--free-run", action="store_true",
+                    help="Leave out the recorded per-tick rand() states: the engine draws on its own stream")
     ap.add_argument("--validate-only", action="store_true", help="Validate OWTR files only (no game data needed)")
     ap.add_argument("--json", action="store_true", help="Print JSON array instead of table")
     args = ap.parse_args(argv)
@@ -369,6 +386,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.exe or not args.game_dir:
         ap.error("--exe and --game-dir are required unless --validate-only is specified")
 
+    if args.free_run:
+        with tempfile.TemporaryDirectory(prefix="owtr-free-run-") as d:
+            copies = [Path(d) / tp.name for tp in traces]
+            for tp, copy in zip(traces, copies):
+                copy.write_text(free_run_text(tp.read_text(encoding="ascii")), encoding="ascii")
+            return _replay_all(args, copies, validated)
+    return _replay_all(args, traces, validated)
+
+
+def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[dict[str, Any]]) -> int:
     results = []
     for tp, meta in zip(traces, validated):
         try:

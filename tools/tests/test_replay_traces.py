@@ -219,6 +219,31 @@ class ReplayTracesTests(unittest.TestCase):
                     self.assertIn("test.owtr", err.getvalue())
                     self.assertEqual(out.getvalue(), "")
 
+    def test_free_run_leaves_out_only_the_tick_states(self):
+        lines = SAMPLE_OWTR.replace("driver=1", "driver=1 rng_at_load=0x5").splitlines()
+        lines[2] += " | r=0x12 c=456"
+        lines[3] += " | r=0x34"
+        text = "\n".join(lines) + "\n"
+        meta = rt.validate_owtr_text(rt.free_run_text(text))
+        self.assertEqual((meta["rng_ticks"], meta["clock_ticks"], meta["tick_count"]), (0, 1, 2))
+        self.assertEqual(meta["header"]["rng_at_load"], 5)
+        self.assertEqual(rt.free_run_text(text), text.replace(" r=0x12", "").replace(" | r=0x34", ""))
+        seen = []
+
+        def fake_run(cmd, **_):
+            seen.append(Path(cmd[cmd.index("--replay-trace") + 1]).read_text(encoding="ascii"))
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps(dict(
+                mission="Mik01", original_sim=1, ticks_compared=2, matched=True, first_div_tick=-1)))
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "test.owtr").write_text(text, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d, "--json"]
+            with mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(rt.main(args), 0)
+                self.assertEqual(rt.main(args + ["--free-run"]), 0)
+        self.assertEqual(seen, [text, rt.free_run_text(text)])
+
     def test_cli_shows_unit_flags_only_when_reported(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "test.owtr").write_text(SAMPLE_OWTR, encoding="ascii")
