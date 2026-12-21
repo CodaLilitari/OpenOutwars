@@ -110,6 +110,27 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
 
+## Goal: the whole campaign on the original's rules
+
+Set on 21 December 2026. The unit parity goal below covers what the eight recordings show, and much of the campaign never appears in them: no defender or assassin is ever seen on an Attack order there, and the 27 single-player missions give them 65. This goal counts orders instead. Every squad of the single-player missions should carry out every order it has as in `outwars.exe`, by the rules its class registers ([The rules by class](reverse-engineering.md#the-rules-by-class)), so that nothing in them is left to the standalone's own tactical movement (`src/standalone/ow_ai.c`).
+
+**Done when** `tests/phase4/test_rule_coverage.c` counts all 411 squads and 611 orders (the player's own unit is left out), every rule matches the original under emulation, and the eight recordings still match on every tick.
+
+| | Squads, all their orders | Orders |
+| --- | ---: | ---: |
+| `main` on 21 December (#34) | 181 of 411 | 304 of 611 |
+| with milestone 1 | 266 of 411 | 416 of 611 |
+
+The milestones, each with the squads it completes:
+
+1. **Laborers and defenders** (types 1020, 1030, 1090 and 1110; 85 squads). *Status, 21 December:* done. They run every order by the original's rules, with Hold's guard posts and the defenders' Freeze ported and an Attack on another squad following it.
+2. **The assassins** (1070, 1080 and 1210; 40 squads). Their order rules all match. What keeps them off Attack and Hunt is one branch of their hunt, the [grab at the player](reverse-engineering.md#the-walking-assassin).
+3. **The other ground classes** (berzerkers 1150 and 1160, spawn 1190, hopper 1230, shredder 1250, royal guard 1260; 36 squads). One Hold (`0x47E3D8`) serves all six. Each family has its own fight at `+0x184`.
+4. **The flyers and dropships** (1040, 1060, 1200, 1300, 5012 and 5028; 31 squads).
+5. **The rest** (38 squads): turrets (1100), marines, vehicles, and the single bosses and special units. Most of these register no rules, so their ticks decide what they do.
+
+Two things go with it. The recordings check the rules together, where the emulation checks them one at a time, so new recordings with longer fights are wanted for each milestone. And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
+
 ## Goal: unit parity in the eight traces
 
 **Reached on 19 December 2026.** [All eight recordings match](review-2026-12-19.md#original-recordings) on all 6,882 ticks with per-tick RNG synchronization, and all eight loads end on the recorded state. The exact CLI and `compare_trace` reports agree, and [a second check](handoff.md) on separate builds found the same. Continuous RNG and behavior outside these recordings still need separate checks. The milestones below are kept as they were set, each with what became of it.
@@ -126,7 +147,7 @@ The milestones, in order, each with its own check:
 
 1. **The load's draws.** Every squad gets its members when the mission loads, as `unit_create` (`0x412CC0`) makes them, and the load's `rand()` draws come from that: the squad's word, each class's setup and the marine weapons ([The load's draws](reverse-engineering.md#the-loads-draws)). *Check:* the recorder now writes the generator state on either side of the load (`rng_at_load` and `rng_after_load` in the header, [traces.md](traces.md), section 3); one more recording round will provide them. Started from `rng_at_load`, the standalone's own load must end on `rng_after_load`. *Status, 15 December:* done. The port (`src/standalone/ow_unit_setup.c`) makes the same draws as the original's code run under emulation (`tools/emulate_unit_load.py`), for every class and all seven recorded missions. Round 2's recordings confirm it: started from `rng_at_load`, the load ends on `rng_after_load` in all eight.
 2. **Squads that stand still.** The member actors themselves: spawn positions, the class state with the drawn values of milestone 1, and their tick. A materialized Hydran squad's position is its lead member's, and the members tick as in the original: sub-objects, brain, body, then `actor_tick` with the ground following already ported (`src/standalone/ow_hydran.c`). *Check:* every Hydran squad that stands still in the traces matches in position until it first moves. On the [19 December checks](review-2026-12-19.md), all 46 standing squads matched for all 31,341 samples in scope, including unit 4 in `rag02_idle`. See [Materializing the members](reverse-engineering.md#materializing-the-members) for the effect of visual reuse.
-3. **The laborer's rules.** Compare the laborers in `Jug01`, `oasis6`, `Anub01`, `Mik01` and `rag02` through their first shot. The [19 December review](review-2026-12-19.md) records the current results. All eight laborer squads moving on supported orders from tick 0 match throughout, including both in Mik01. The rules now include Attack and Flee, with a fallback for scripted attacks on another squad. The walking assassin steers on its last Hold tick and can hunt during Search & Destroy. All 900 ticks of `Jug01_idle` and 901 of `oasis6_idle` match with per-tick random synchronization. The single-player scan now uses the actor list (`0x413FE0`). Remaining work includes pursuit beyond the Hold radius and draws between updates. See [The laborer's rules](reverse-engineering.md#the-laborers-rules) and [The squads' tick](reverse-engineering.md#the-squads-tick).
+3. **The laborer's rules.** Compare the laborers in `Jug01`, `oasis6`, `Anub01`, `Mik01` and `rag02` through their first shot. The [19 December review](review-2026-12-19.md) records the current results. All eight laborer squads moving on supported orders from tick 0 match throughout, including both in Mik01. The rules now include Attack and Flee. The walking assassin steers on its last Hold tick and can hunt during Search & Destroy. All 900 ticks of `Jug01_idle` and 901 of `oasis6_idle` match with per-tick random synchronization. The single-player scan now uses the actor list (`0x413FE0`). Draws between updates are still open. Guarding a point against a target outside its radius, and attacks on another squad, were open too and are ported since ([the next goal](#goal-the-whole-campaign-on-the-originals-rules)). See [The laborer's rules](reverse-engineering.md#the-laborers-rules) and [The squads' tick](reverse-engineering.md#the-squads-tick).
 4. **Combat and unit events.** The act slot (aiming and firing through the ported projectile code), damage (slot `+0x08`) and death (slot `+0x30`), and the "unit is threatened" and "unit receives damage" trigger events. *Check:* `hp` and `trig` are `-1` in `Jug01`, `Mik01` and `rag02`. *Status:* done on 19 December.
 5. **The other classes.** The remaining Hydran ground classes, the flyers (Mik01's squads that leave by nav point 8) and the marine squadmates (the early push in `rag02`). *Check:* `unit` is `-1` in all eight recordings. *Status:* done on 19 December, for the orders that these squads carry in the recordings.
 
@@ -136,7 +157,8 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Preserve the [eight exact replays](#goal-unit-parity-in-the-eight-traces) while measuring draws between ticks and broadening coverage to longer combat and untested orders. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state) and the [free runs](traces.md#current-measurements), which measure what the missing draws change.
-2. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
-3. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
-4. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)
+1. Carry on with [the whole campaign on the original's rules](#goal-the-whole-campaign-on-the-originals-rules), the assassins next, while the [eight exact replays](#goal-unit-parity-in-the-eight-traces) keep matching.
+2. Measure the draws between ticks and record longer combat. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state) and the [free runs](traces.md#current-measurements), which measure what the missing draws change.
+3. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
+4. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
+5. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

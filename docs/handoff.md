@@ -41,6 +41,19 @@ builds and brought it to `main` (#34).
   release without publishing ([Each release](releasing.md#each-release)).
 - **For Andrei:** make the `v0.2.0` release by those steps, then mark `v0.1.0`
   as a pre-release with the warning at the top of its notes.
+- **The next goal** is
+  [the whole campaign on the original's rules](roadmap.md#goal-the-whole-campaign-on-the-originals-rules):
+  266 of its 411 squads are there, up from 181. The laborers and the three
+  defenders are complete. That took Hold's guard posts, the defenders' Freeze
+  and attacks on another squad. The eight recordings still match on every tick.
+- **To carry on:** the assassins need one more branch, the
+  [grab at the player](reverse-engineering.md#the-walking-assassin)
+  (`0x41B74A`). Port it in `r_assassin_hunt_run`, return 1 for types 1070, 1080
+  and 1210 in `ow_ua_runs_rules`, and raise the totals in
+  `tests/phase4/test_rule_coverage.c`. The other ground classes come after
+  that. `emulate_unit_load.py rules` prints what every class registers, and
+  `emulate_laborer_rules.py --orders` already holds the original's records for
+  the berzerkers' Hold.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including

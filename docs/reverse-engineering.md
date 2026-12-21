@@ -509,7 +509,7 @@ The `+0x178` rules carry the squad orders' names. For "hold", the first function
 - **A priority list's tick** (`0x417398`) calls its rules in order of priority until one returns nonzero.
 - **An order list's tick** (`0x4174B8`) starts the first rule whose condition holds and returns. From the next tick on it calls the rule's run, counts a frame, then calls its end, and the rule stops when the end returns nonzero or after `0x7FFF` frames.
 
-**The squad's orders.** The order rules' conditions and ends (`0x47D2CC` to `0x47D6D0`) read the squad's current order: the signed byte `+0xA7` indexes 16-byte entries from `+0xAC`. An entry is the command, the target type, then the `.MIS` order's parameters as bytes, so for a list of points `+0xAE` is its length and `+0xAF` onward its nav points. A condition holds while the command is its rule's. Once the command changes, the end calls the actor's vtable `+0x2C` (`0x448B94`: `behavior_clear_below_120`) and returns 1. The laborer has rules for commands 0, 1, 2, 3, 5, 10, 11 and 12, so a laborer squad on Freeze (6) starts none.
+**The squad's orders.** The order rules' conditions and ends (`0x47D2CC` to `0x47D6D0`) read the squad's current order: the signed byte `+0xA7` indexes 16-byte entries from `+0xAC`. An entry is the command, the target type, then the `.MIS` order's parameters as bytes, so for a list of points `+0xAE` is its length and `+0xAF` onward its nav points. A condition holds while the command is its rule's. Once the command changes, the end calls the actor's vtable `+0x2C` (`0x448B94`: `behavior_clear_below_120`) and returns 1. The laborer has rules for commands 0, 1, 2, 3, 5, 10, 11 and 12, so a laborer squad on Freeze (6) starts none and goes on with what its last order left it. [The rules by class](#the-rules-by-class) lists what every class registers.
 
 **Targeting** (`+0x17C`, off until an order rule turns it on). The target is a pointer to a position at `+0x158` (and one to angles at `+0x15C`); the squad keeps its kind at `+0xDA` (1 a unit, 2 the player) and an index at `+0xDC`. The three rules, in order of priority:
 
@@ -536,7 +536,15 @@ The run makes two `rand()` draws a tick, and the positions do not depend on them
 3. Unless it is already turning, it turns to the steering's heading: state 7 past `0x38`, else state 8 (priority `0x69`, tag `0x32`).
 4. It drives at `19 * (+0x1C8) * ticks / 100` (state 0, priority `0x64`, tag `0x3C`).
 
-Inside or on the deviation radius (`0x445627`), no target or a target beyond the actor's range produces a stand (state 1, priority `0x69`, tag `0x14`, rate 10) without resetting steering. When the target is in range and inside or on the same nav radius, the laborer resets steering and faces it. The final ten steps of `tools/emulate_laborer_rules.py` test these boundaries at nav 2, including distances 320 and 321 from the point. A reachable target outside the radius can instead cause the actor to steer toward `+0x1AC`. The choice of that point and the role of `+0x1FC` still need work.
+Inside or on the deviation radius (`0x445627`) it depends on the target:
+
+- **None within its range:** it stands (state 1, priority `0x69`, tag `0x14`, rate 10) and leaves the steering and the other rules as they are.
+- **One inside the radius too:** it resets the steering, turns the cliff rule off and faces the target on the spot.
+- **One in range but outside the radius** (`0x445784`): it guards the point from a post on the target's side of it, kept at `+0x1AC`. The post lies three quarters of the radius out, up to 89 degrees to either side of the target's bearing (two draws). The actor walks there as it would to the point, and within `0x140` of it stands and faces the target. The byte `+0x1E8` is 0 on the way and 1 on the post. Once the target is `0x400` or more round the point from an actor on its post, `+0x1FC` is set, and the next tick draws another post. Both bytes start at 1, so the first tick of this kind draws one.
+
+None of the branches for a point touches the `+0x184` rule, so a squad that was hunting goes on hunting while it holds.
+
+The defenders (`0x4250F4`) and the assassins (`0x41A680`) hold in the same three ways, with their own odds, times and turn rates, and they stand where the laborer walks on when the steering has no heading. `tools/emulate_laborer_rules.py --hold` runs one script of 399 steps on all three functions, and `tests/phase4/test_hy_rules.c` matches it on every step.
 
 This branch also runs for one tick whenever the order changes from Hold, because the run reads the squad's current order and its end comes only after it. An order with no target type the parser knows, such as `Mik01`'s Hunt (target 255), keeps nav 0 in `+0xAF`. The branch's behaviors go with the end (`behavior_clear_below_120`), but the steering, `+0x168` and the cliff rule stay on until the next order's run changes them.
 
@@ -587,7 +595,7 @@ When the rule ends, the condition sorts the case again on the next tick.
 
 **Arrivals.** `squad_waypoint_tick` (`0x411808`) checks all surviving members of a materialized squad. `live_unit_arrived` (`0x454A34`) remembers each member's arrival inside the radius at `+0x46`. Members can leave again before the last one arrives. The standalone clears this history when the waypoint or order changes. On materialization `0x412494` copies squad `+0x98` to actor `+0x16B`.
 
-**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborer squads on Patrol & Evade, Patrol & Defend, Search & Destroy, Hold, Fire On and Hunt in the replay, with the damage roll, the look, the hunt rule and the cliff rule; the events go to the standalone's triggers at once. Attack and Flee now run on the laborers. Scripted Attacks on another squad retain tactical targeting until the member rule can follow that squad. Regression 7 in `tests/phase4/test_ai_campaign_all_missions.c` checks the tactical route on a mortar. The laborer cases check member movement and the separate VIP fallback. `tests/phase4/test_hy_rules.c` compares 221 steps against `tools/emulate_laborer_rules.py`, including the point Hold cases above. The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
+**The port** (`src/standalone/ow_hy_rules.c`, with `behavior_push_replace` in `ow_hydran.c`) runs the laborers and the three defenders on every order they have, with the damage roll, the look, the hunt rule and the cliff rule; the events go to the standalone's triggers at once. An Attack on another squad follows that squad: `tests/phase4/test_ai_campaign_all_missions.c` stands a mortar and a laborer on solid ground and checks that they pass a nearer target, stop within `0x640` of the one they were given and, for the mortar, shell it until it dies. Its regression 7 keeps the tactical route's check, on a truck. `tests/phase4/test_hy_rules.c` compares 221 steps against `tools/emulate_laborer_rules.py`, and then each class's rules ([The rules by class](#the-rules-by-class)). The members get the values the original drew, because a replay now makes the load's draws from the trace's `rng_at_load`. `vec3_distance` (`0x4C68B8`), `vec3_normalize` (`0x4C67F4`) and `vec3_to_angles` (`0x410010`) give the original's values on cases run under emulation (`tests/phase4/test_hy_rules.c`). The standalone's `ow_proj_dist_approx`, which claimed to be `vec3_distance`, matched none of 4,002 such cases before; it now matches all of them.
 
 The round 2 recordings have eight laborer squads materialized from tick 0 that move on the supported orders (`tests/phase4/test_unit_actors.c`, with game data):
 
@@ -608,15 +616,66 @@ No laborer squad on Search & Destroy is materialized in the original recordings:
 
 The port (`ow_hy_berzerker_init`) runs them on Patrol & Evade, Patrol & Defend and Fire On, whose runs turn the berzerkers' own rules off; the rest is not ported. `Jug01`'s unit 6, a pair of small berzerkers on Patrol & Defend, now matches the original on all 900 ticks.
 
+### The rules by class
+
+`python3 tools/emulate_unit_load.py <outwars.exe> rules` constructs one actor of each type under emulation, runs its setup, and prints the rules that it has then registered; `--markdown` prints the two tables below. The first gives the run of each order rule (`+0x178`):
+
+| Types | patrol and evade | patrol and defend | search and destroy | attack | defend | hold | freeze | fire | hunt | flee |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | `0x47db20` | - | - | - | - | `0x41e18c` | `0x41e368` | - | - | `0x47e8dc` |
+| 1020 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | - | `0x44523c` | - | `0x47eef0` | `0x47ece0` | `0x47e8dc` |
+| 1030, 1090, 1110 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | - | `0x4250f4` | `0x42423c` | `0x47eef0` | `0x47ece0` | `0x47e8dc` |
+| 1040 | `0x47fe64` | - | - | `0x4807ac` | - | - | - | - | - | - |
+| 1060 | `0x47fe64` | `0x48014c` | `0x48048c` | `0x4807ac` | - | - | - | - | - | - |
+| 1070, 1080, 1210 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | - | `0x41a680` | - | `0x47eef0` | `0x47ece0` | `0x47e8dc` |
+| 1140 | `0x47cf74` | `0x47cbd0` | - | `0x47ead0` | - | `0x47bd3c` | - | - | - | `0x47e8dc` |
+| 1150, 1160, 1230, 1250 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | - | `0x47e3d8` | - | `0x47eef0` | `0x47ece0` | `0x47e8dc` |
+| 1190 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | - | `0x47e3d8` | - | - | `0x47ece0` | `0x47e8dc` |
+| 1200 | `0x49d5b8` | - | - | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
+| 1260 | `0x47db20` | `0x47ddcc` | `0x47e140` | `0x47ead0` | `0x4789f4` | `0x47e3d8` | - | `0x47eef0` | `0x47ece0` | `0x47e8dc` |
+| 1300 | `0x43aba0` | `0x43aed0` | - | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
+| 5012 | `0x428698` | - | - | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
+| 5028 | `0x47fe64` | `0x48014c` | `0x48048c` | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
+
+- Types that are not listed register no order rules: the marines (100 to 450), the turret (1100), the infighting hopper (1240) and the vehicles (5040, 5050, 5060) have none at all, and the two queens (1170, 1270) only target.
+- The conditions and ends are the same for all, except that three classes have their own condition for Patrol & Evade (1200 `0x49D55C`, 1300 `0x43A8E0`, 5012 `0x42863C`), one for Patrol & Defend (1300 `0x43AA40`), and that Defend is the royal guard's alone (`0x478698`, `0x4787A0`).
+- No class registers a rule for commands 7, 8 and 9 (Exit Db, Hide Behind and Escort).
+
+The second gives the rules that decide how a class fights, at `+0x180` for the flyers and `+0x184` for the ground classes. Order rules show their condition, run and end:
+
+| Types | `+0x180` | `+0x184` |
+| --- | --- | --- |
+| 1000 | avoid the cliff edge: `0x47f1bc` | - |
+| 1020 | avoid the cliff edge: `0x47f1bc` | hunt: `0x445cbc`, `0x445ee8`, `0x4466ec` |
+| 1030, 1090, 1110 | avoid the cliff edge: `0x47f1bc` | fixed attack: `0x4243e0`, `0x424690`, `0x424ec8` |
+| 1040 | hunt: `0x41d158`, `0x41d28c`, `0x41d5c4` | - |
+| 1060 | choose attack plan: `0x432a14`; special attack: `0x480e1c`, `0x480ff0`, `0x4812e8` | - |
+| 1070, 1080, 1210 | avoid the cliff edge: `0x47f1bc` | hunt: `0x41b2a4`, `0x41b59c`, `0x41c58c` |
+| 1140 | avoid the cliff edge: `0x47f1bc` | hunt: `0x47bf44`, `0x47c1bc`, `0x47c8ac` |
+| 1150, 1160 | avoid the cliff edge: `0x47f1bc` | select weapon: `0x4503a4`; choose attack plan: `0x4502c0`; chase: `0x4503e4`, `0x4505e8`, `0x45099c` |
+| 1190 | avoid the cliff edge: `0x47f1bc` | chase: `0x48fa10`, `0x48fa9c`, `0x48fe30` |
+| 1200, 1300, 5012, 5028 | hunt: `0x480e1c`, `0x480ff0`, `0x4812e8` | - |
+| 1230 | avoid the cliff edge: `0x47f1bc` | fixed attack: `0x439da8`, `0x439f88`, `0x43a500` |
+| 1250 | avoid the cliff edge: `0x47f1bc` | hunt: `0x48ebdc`, `0x48ee88`, `0x48f26c` |
+| 1260 | avoid the cliff edge: `0x47f1bc` | hunt: `0x47f358`, `0x47f53c`, `0x47f76c` |
+
+Ported so far: every rule of 1020, 1030, 1090 and 1110; the seven runs that the ground classes share (`0x47DB20`, `0x47DDCC`, `0x47E140`, `0x47EAD0`, `0x47EEF0`, `0x47ECE0` and `0x47E8DC`); the assassins' Hold; the flyers' `0x47FE64`, `0x48048C` and `0x4807AC`, Hold at `0x480A24` for the dropship 5012, and the flying assassin's choice between two hunts (`0x432A14`, `0x480E1C`). The assassins' own hunt is ported but for its [grab at the player](#the-walking-assassin). `ow_ua_runs_rules` (`src/standalone/ow_unit_actors.c`) says which classes run which orders by them, and `tests/phase4/test_rule_coverage.c` counts what that covers of the campaign ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)).
+
+**The check.** `tools/emulate_laborer_rules.py --orders` builds each ground class with its own constructor and setup, finds its order rules by the names it registers them under, and runs each on 300 scenes of four steps. A third of the scenes put the actor, its nav point and its target in a line and turn the actor to either side of the rules' thresholds. `test_class_orders` in `tests/phase4/test_hy_rules.c` draws the same scenes and gives the same records for types 1020, 1030, 1070, 1080, 1090, 1110, 1150, 1160 and 1210, except for the berzerkers' Hold, which is not ported.
+
+**Freeze** (`0x42423C`), which only the defenders and the master register, keeps an actor where it is: a stand for one to six rounds of the pose (state 11 and 33 frames for the mortar, state 1 and 28 frames for the other two), or one time in 64 the idle state 9 for one or two. The other rules keep whatever the last order left them. `--hold` prints it for 16 generator states per type.
+
 ### The walking assassin
 
-Type 1070 registers Hold at `0x41A680`. At the current location it draws a turn rate of 15 to 19 degrees when turning. At a nav point with the actor and target both inside the deviation radius, the corresponding turn uses 5 to 7 degrees. The two stands differ as well. Current Hold has a separate idle draw and a rate of 18, while the on-point stand has rate 10. See `r_hold_run` in `src/standalone/ow_hy_rules.c`. General point Hold remains outside the assassin's normal dispatch while pursuit is incomplete.
+Type 1070 registers Hold at `0x41A680`. At the current location it draws a turn rate of 15 to 19 degrees when turning. At a nav point with the actor and target both inside the deviation radius, the corresponding turn uses 5 to 7 degrees. The two stands differ as well. Current Hold has a separate idle draw and a rate of 18, while the on-point stand has rate 10. See `r_hold_run` in `src/standalone/ow_hy_rules.c`. It guards a point from a post as the laborer does.
 
 The order list (`0x4174B8`) calls the running rule before checking its end. On the switch to Search & Destroy, Hold already sees the new route. Outside the deviation radius it points steering at the first nav. Hold end (`0x47D47C`) clears the behavior stack below priority 120 and leaves that steering intact. The fixture in `tools/emulate_laborer_rules.py EXE --assassin` starts a turn, changes the order, runs Hold and its end, advances steering (`0x4182D8`) on a clear ray, then checks the condition and run of Search & Destroy (`0x47D36C`, `0x47E140`). It also checks four point Hold cases. `test_assassin_route` compares all ten 101-field records. This isolates the order switch from the full actor tick, growl and sound. See the [recorded result](review-2026-12-19.md).
 
 The assassin's hunt at `+0x184` starts when Search & Destroy has a target and the last look marked the actor threatened. The condition (`0x41B2A4`) clears behaviors below priority 120. Against a visible player in range and above one-third health, `rand() % 1024 <= 256` picks a direct chase. Otherwise it picks a flank, drawing a radius (`300 + 32 * (rand() % 100)`) and independent cosine offsets for X and Y. Both choices then roll a wait of `(100 + rand() % 100) / ticks` frames. The run (`0x41B59C`) uses the previous clear probe. A heading difference of 170 turns while driving, while 171 requires a stop-turn. The end (`0x41C58C`) lets the wait's last frame run. Losing the target, moving away from its last seen position or taking damage can end the flank earlier.
 
-`tools/emulate_laborer_rules.py EXE --assassin-hunt` and `tests/phase4/test_hy_rules.c` compare 40 calls using 101-field records, including the six hunt kinds, turn thresholds and timeout. These are isolated movement decisions. The type 1070 replay path still needs per-member damage, healing and the contact sequence with the player. A matching squad position does not expose each follower's position.
+`tools/emulate_laborer_rules.py EXE --assassin-hunt` and `tests/phase4/test_hy_rules.c` compare 40 calls using 101-field records, including the six hunt kinds, turn thresholds and timeout. These are isolated movement decisions. A matching squad position does not expose each follower's position.
+
+**The grab** (`0x41B74A` to `0x41BCEB`, in the run's direct chase) is not ported, which is why the assassins do not run Attack or Hunt by the rules yet. This is read from the code and not checked under emulation: a player within `32 * (+0x154) + 0xA0` whom nobody holds is seized (`0x46E46C`, `+0x210` = 1) and takes 3 damage. The assassin draws a point `0x640` to `0x640 + 49 * 32` ahead and 25 to 39 degrees up, and a time of `(50 + rand() % 50) / ticks` frames. Until then it eases the player toward that point with the player's own velocities held at zero, and lets go (`0x46E4AC`) within `0xA0` of it or when the time is up. While it holds the player, "stay with captured target" (`0x41C86C`) comes before the other targeting rules.
 
 After the member updates, `units_update_tick` reads the current command again (`0x412094`, `src/hook/mission.c` around line 18898). A member that posts a threat event can therefore change its own squad to Exit before the squad decides whether to fight. The `guard_exit` fixture in `tests/phase4/test_ai_campaign_all_missions.c` exercises that same-tick exit.
 
