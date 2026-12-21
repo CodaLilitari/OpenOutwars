@@ -31,8 +31,10 @@ builds and prepared its branch for `main` (`red/parity-merge`).
 - **New measurement.** [Free runs](traces.md#current-measurements) replay
   without the recorded random states. Three recordings still match
   throughout; the others first differ between ticks 1 and 54.
-- **Not checked here:** the MSVC, macOS, Android and WebAssembly builds. CI
-  has not run on this work yet.
+- **CI passed** on pull request #34 (`8b40893`), all 12 jobs. The Linux jobs
+  run 28 CTest entries, Windows x64 and both macOS jobs 20, WebAssembly a
+  smoke test; Windows ARM64 and Android only build. CI has no game data, so
+  the recordings are only checked locally.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including
