@@ -6,7 +6,7 @@ what does not work yet, what to pick up next, and how to get set up. Read
 and the no-game-files policy.
 
 **21 December 2026** · Red checked the 19 December review below on separate
-builds and prepared its branch for `main` (`red/parity-merge`).
+builds and brought it to `main` (#34).
 
 - **The result holds.** A second comparator, which reads the recordings and
   the standalone's dumps itself, finds every player field, trigger and squad
@@ -35,6 +35,12 @@ builds and prepared its branch for `main` (`red/parity-merge`).
   run 28 CTest entries, Windows x64 and both macOS jobs 20, WebAssembly a
   smoke test; Windows ARM64 and Android only build. CI has no game data, so
   the recordings are only checked locally.
+- **Releases (#35).** A `v0.2.0` client would have called itself 0.1.0 and
+  offered its players v0.2.0. The version now comes from the tag, an audit
+  reads it back from every bundle, and each push to `main` rehearses the whole
+  release without publishing ([Each release](releasing.md#each-release)).
+- **For Andrei:** make the `v0.2.0` release by those steps, then mark `v0.1.0`
+  as a pre-release with the warning at the top of its notes.
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including
@@ -59,7 +65,7 @@ tick 839 and the late Mik01 target scan. In Mik01 the
 [world floor](reverse-engineering.md#player-idle-motion-and-the-world-floor)
 and [mortar arcs](reverse-engineering.md#sound-range-and-defender-mortars)
 account for the early laborer loss and the dropship at tick 854.
-The [15 December handoff](#latest-handoff-15-december-2026-evening)
+The [15 December handoff](#handoff-of-15-december-2026-evening)
 below records the state before these changes.
 
 The [engine agent protocol](phase4.md#drive-the-simulation) has seven tools.
@@ -126,9 +132,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   `ow_body_core.c`, `ow_proj_core.c`), and it is measured against the original:
   `python3 tools/replay_traces.py` replays eight traces recorded from the
   unmodified game and prints the first tick at which each differs
-  ([traces.md](traces.md)). On `Anub01_combat_jet`, `ANUB03_death`,
-  `ANUB03_glider` and `ANUB05_idle` the player's state matches the original
-  on every tick; `Anub01_combat_jet` needed the destructible structures
+  ([traces.md](traces.md)). All eight match on every tick, with the random
+  state set to the recorded one at each tick: the player, the squads, the
+  triggers and the result. `Anub01_combat_jet` needed the destructible structures
   (`ow_dpc_walk.c`, `ow_structures.c`: the level walk's registrations,
   projectile and splash damage, destruction and blasts). No
   mission drops the player out of the level in the 900-frame idle sweep
@@ -142,7 +148,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   releases are signed ([releasing.md](releasing.md)).
 - **Inspection and modding tools (`tools/`, `crates/*`):** Python reference
   tools read `.ff`, `.mis`, `.dpc`, `.tpc`, `.mc`, `.rpc`/`.gpc`, `.mml`, and
-  `.spt` (`tools/tests`, 189 tests); `tools/ff_tool.py` also packs `.ff`
+  `.spt` (tested in `tools/tests`); `tools/ff_tool.py` also packs `.ff`
   archives. The Apache-2.0 Rust workspace provides `owformats`, `owformats-py`,
   `owedit-core`, desktop GUI `owedit`, CLI `owedit-agent`, and MCP server
   `owedit-mcp` ([modding-tools.md](modding-tools.md)). Blender 4.2+
@@ -257,15 +263,12 @@ The worklist, its rules and its "done when" checks are in
 | Security hardening of downloads, MCP file access and OWP2 | merged (#19) |
 | Client auto-updater (not on the worklist) | merged (#16); reports new releases; installs once releases are signed |
 
-Next in order: the [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces)
-(set 15 December), milestone by milestone, keeping `tools/replay_traces.py`
-output in each pull request. Milestone 1 (the load's draws) is done: round 2's
-recordings confirm it. Milestone 2 (squads that stand still) is ported as far as
-these recordings need it: fed the original's positions, the selector chooses
-as the original on every recorded tick, and the three standing squads that
-still differ wait on milestones 3 to 5.
-Milestone 3, the laborer's rules, is under way. Every order the laborer
-registers is ported (Patrol & Evade, Patrol & Defend, Search & Destroy,
+The [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces), set
+on 15 December, was reached on 19 December: all five milestones are done for
+what the eight recordings show. Keep `tools/replay_traces.py` output in each
+pull request that touches the engine.
+
+Every order the laborer registers is ported (Patrol & Evade, Patrol & Defend, Search & Destroy,
 Attack, Hold, Fire On, Hunt and Flee), with the look that posts "unit is
 threatened", the hunt rule, the cliff rule, the steering object (`+0x18C`)
 and the squads' own tick (unmaterialized orders, waypoints, order records).
@@ -273,10 +276,11 @@ The steering matches the original on a scripted run under emulation
 (`tools/emulate_steering.py`), and the laborer's rules on 221 steps
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
-`Jug01`'s player, squads, triggers and result agree on all 900 ticks. The [19 December review](review-2026-12-19.md) lists the next checks.
-More traces (item 4) come next, now that the units match these eight.
+The [19 December review](review-2026-12-19.md#what-to-check-next) lists the next checks. More traces
+(item 4) come next, now that the units match these eight, and the classes and
+orders that no recording shows.
 
-## Latest handoff, 15 December 2026 (evening)
+## Handoff of 15 December 2026 (evening)
 
 Red's historical snapshot of PR #32 and the separate walking assassin branch.
 See the [19 December review](review-2026-12-19.md) for the follow-up.
@@ -406,11 +410,6 @@ branch `red/wip-walking-assassin`:
   `tools/emulate_steering.py`, `tools/emulate_unit_load.py`): they need the
   `unicorn` Python package and the GOG 1.00 `outwars.exe`, and print the
   goldens that the tests paste in.
-
-### For Andrei
-
-- **Release:** the steps are unchanged. Tag `v0.2.0` on `main`, then mark
-  `v0.1.0` as a pre-release with the warning at the top of its notes.
 
 ## Key Phase 2 baseline receipts
 
