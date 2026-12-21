@@ -7,6 +7,8 @@ library. Reads the exe read-only.
 
 Usage:
     python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin | --assassin-hunt | --mortar-hunt]
+    python3 tools/emulate_laborer_rules.py EXE --hold > tests/phase4/hy_hold_golden.h
+    python3 tools/emulate_laborer_rules.py EXE --orders > tests/phase4/hy_orders_golden.h
 
 The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
@@ -35,7 +37,14 @@ laborer_setup registers them) and compares. The tool prints the steps and
 a hash of each step's record with its main fields, or with --rows each
 record in full. With --assassin it checks the transition from Hold to
 Search & Destroy on a walking assassin (1070) instead. With --assassin-hunt
-it isolates that class's +0x184 rule with the player in sight.
+it isolates that class's +0x184 rule with the player in sight. --hold runs
+one script of cases on every class's Hold, and the defenders' Freeze, and
+prints the header that test_hy_rules.c replays them from. --orders runs the
+class's own constructor and setup, finds the order rules by the names it
+registers them under, and runs each on ORDER_SCENES random scenes of
+ORDER_STEPS steps. The scenes come from the game's rand() on a seed of
+their own, which the test repeats, so the header holds only a hash for
+each class and order.
 """
 from __future__ import annotations
 
@@ -74,6 +83,14 @@ def seed_where(test) -> int:
         nxt = (seed * 0x41C64E6D + 0x3039) & 0xFFFFFFFF
         if test((nxt >> 16) & 0x7FFF):
             return seed - (1 << 32) if seed >= 0x80000000 else seed
+
+
+def seed_where_nth(n: int, value: int) -> int:
+    """A rand() state whose nth draw from here is value modulo 0x400."""
+    seed = seed_where(lambda r: r % 0x400 == value) & 0xFFFFFFFF
+    for _ in range(n - 1):  # the generator, stepped back
+        seed = ((seed - 0x3039) * 0xEEB9EB65) & 0xFFFFFFFF
+    return seed - (1 << 32) if seed >= 0x80000000 else seed
 
 
 def state9_seed() -> int:
@@ -543,6 +560,337 @@ def mortar_hunt(exe: Path) -> list[list[int]]:
     return records
 
 
+# --hold: the inputs of a step, in the order of the C table. top puts a
+# behavior of that state on the stack first; np is +0x1FC; e17c, e180 and
+# e184 are the enabled bytes; h0 and h2 the steering's heading.
+HOLD_FIELDS = ("brain_reset", "top", "px", "py", "pz", "a0", "a1", "a2", "tgt", "tx", "ty", "tz",
+               "dt", "hk", "np", "hpx", "hpy", "hpz", "ord_t", "ord_nav", "seed", "sst", "h0", "h2",
+               "e17c", "e180", "e184")
+# class, type, the run; Hold and then Freeze
+HOLD_RUNS = (("laborer", 1020, 0x44523C), ("defender", 1030, 0x4250F4), ("assassin", 1070, 0x41A680))
+FREEZE_RUNS = (("mortar", 1030), ("missile", 1090), ("small", 1110))
+FREEZE_RUN = 0x42423C
+
+
+def hold_steps() -> list[dict]:
+    rng = random.Random(SEED + 1)
+    out: list[dict] = []
+
+    def st(**k) -> None:
+        out.append(k)
+
+    # nav 1 is at (20000, 20000, 300) with a deviation radius of 1280, so a
+    # post is 960 from it. Start inside, the target north and out of the radius.
+    st(brain_reset=1, px=20100, py=20000, pz=300, a0=3, a1=-4, a2=500, tgt=1, tx=20000, ty=26000,
+       tz=500, dt=2, hk=1, np=1, hpx=0, hpy=0, hpz=0, ord_t=2, ord_nav=1, seed=SEED, sst=0, h0=5,
+       h2=900, e17c=0, e180=0, e184=1)                      # a post is drawn, then the walk to it
+    st(px=20110, py=20010)                                  # on the way: no other draw of a post
+    for seed in range(1, 9):
+        st(brain_reset=1, hk=1, np=1, seed=seed * 977)      # both sides of the bearing
+    st(brain_reset=1, hk=0, np=1)                           # still walking: none is due
+    st(brain_reset=1, hk=2, np=1)                           # only 1 stands on a post
+    st(brain_reset=1, hk=0x81, np=1)                        # a signed byte in the original
+    # the edges of the post's reach
+    st(brain_reset=1, hk=0, np=0, hpx=20000, hpy=20960, hpz=300, px=20000, py=20960 - 0x13F, a2=0)
+    st(brain_reset=1, hk=0, py=20960 - 0x140)
+    st(brain_reset=1, hk=0, py=20960 - 0x141)
+    # on the post: the stand and the turn, both edges, several draws each
+    st(brain_reset=1, py=20960)
+    for a2 in (0xE3, 0xE4, -0xE3, -0xE4, 2047, -2048):
+        for seed in (3, 5, 11, 31):
+            st(brain_reset=1, a2=a2, seed=seed * 7919)
+    # the idle pose's odds, wherever in the tick its draw comes
+    idle = [seed_where_nth(n, v) for n in (2, 3, 4) for v in (63, 64, 65)]
+    for seed in idle:
+        st(brain_reset=1, a2=0, seed=seed)
+    # a quarter turn round the point, seen from it; hk is 1 on the post
+    st(brain_reset=1, a2=0, hk=1, tx=26000, ty=20000, tz=300)      # 0x400
+    st(brain_reset=1, a2=0, hk=1, np=0, tx=26000, ty=20010)        # just under
+    st(brain_reset=1, a2=0, hk=1, np=0, tx=14000, ty=20000)        # -0x400
+    st(brain_reset=1, a2=0, hk=1, np=0, tx=14000, ty=20010)
+    st(brain_reset=1, a2=0, hk=0, np=0, tx=20000, ty=14000)        # behind, but not on a post yet
+    st(brain_reset=1)                                              # now it is, and one is due
+    st()                                                           # drawn, and off to it
+    st()
+    # the steering's heading and state, and what is on the stack
+    walk = dict(hk=0, np=0, hpx=20000, hpy=20960, hpz=300, px=20000, py=20100, tx=20000, ty=26000)
+    st(brain_reset=1, h0=-1, h2=-1, **walk)
+    st(brain_reset=1, h0=-1, h2=0)
+    st(brain_reset=1, h0=0, h2=-1)
+    for h2 in (0x38, 0x39, -0x38, -0x39, 0):
+        st(brain_reset=1, h0=0, h2=h2, a2=0)
+    for sst in (0, 1, 2):
+        for top in (0, 1, 7, 8, 9, 10, 11):
+            st(brain_reset=1, top=top, sst=sst, h2=700)
+    # the same walk to the point from outside its radius, 1280 and past it
+    st(brain_reset=1, sst=0, px=20000, py=20000 - 1280, hk=1, np=0)
+    st(brain_reset=1, py=20000 - 1281, e180=0, e184=1)
+    st(brain_reset=1, h0=-1, h2=-1)
+    for sst in (0, 2):
+        for top in (0, 1, 7, 8, 10, 11):
+            st(brain_reset=1, top=top, sst=sst, h0=1, h2=-700)
+    # inside with nothing to face: no target, then one past the range
+    st(brain_reset=1, py=20000, tgt=0, e180=1, e184=1, hk=1, np=1)
+    st(brain_reset=1, tgt=1, tx=20000, ty=20000 + 0x7D01, tz=300)
+    st(brain_reset=1, ty=20000 + 0x7D00)
+    # both inside the radius: the target's edge, the stand, the turn
+    st(brain_reset=1, ty=20000 + 1280, a2=0, e180=1, e184=1)
+    st(brain_reset=1, ty=20000 + 1281)
+    for a2 in (0xE3, 0xE4, -0xE3, -0xE4):
+        for seed in (3, 5, 11, 31):
+            st(brain_reset=1, ty=20000 + 600, a2=a2, seed=seed * 7919, e180=1, e184=1)
+    for seed in idle:
+        st(brain_reset=1, a2=0, seed=seed)
+    # the current location
+    for a2 in (0xE3, 0xE4, -0xE3, -0xE4):
+        for seed in (3, 5, 11, 31):
+            st(brain_reset=1, ord_t=5, ord_nav=1, ty=26000, a2=a2, seed=seed * 104729, e180=1, e184=1)
+    for seed in idle:
+        st(brain_reset=1, a2=0, seed=seed)
+    st(brain_reset=1, ty=20000 + 0x7D01)
+    st(brain_reset=1, tgt=0)
+    # random states, a few ticks each
+    for _ in range(60):
+        nav = rng.randrange(3)
+        (nx, ny, nz), dev, _r = NAVS[nav]
+        d, far = rng.choice((dev // 2, dev, 2 * dev)), rng.choice((600, 4000, 20000))
+        st(brain_reset=rng.choice((0, 1)), px=nx + rng.randint(-d, d), py=ny + rng.randint(-d, d),
+           pz=nz + rng.randint(-100, 100), a0=rng.randint(-60, 60), a1=rng.randint(-60, 60),
+           a2=rng.randrange(4096) - 2048, tgt=rng.choice((0, 1, 1, 1, 1)),
+           tx=nx + rng.randint(-far, far), ty=ny + rng.randint(-far, far), tz=nz + rng.randint(-300, 300),
+           dt=rng.choice((1, 2, 3, 4)), hk=rng.choice((0, 1, 1, 3)), np=rng.choice((0, 1)),
+           ord_t=rng.choice((0, 2, 2, 2, 3, 5, 255)), ord_nav=nav, seed=rng.getrandbits(31),
+           sst=rng.choice((0, 1, 2)), h0=rng.choice((-1, 0, 40)), h2=rng.choice((-1, rng.randrange(4096) - 2048)),
+           e17c=rng.choice((0, 1)), e180=rng.choice((0, 1)), e184=rng.choice((0, 1)))
+        for _ in range(3):
+            st(px=nx + rng.randint(-d, d), py=ny + rng.randint(-d, d), a2=rng.randrange(4096) - 2048,
+               h2=rng.randrange(4096) - 2048)
+    return out
+
+
+class HoldRules(Rules):
+    """One class's Hold: its vtable and type over the laborer's layout."""
+
+    def __init__(self, exe: Path, typ: int) -> None:
+        super().__init__(exe)
+        vtable = next(row["vtable"] for row in eul.class_rows(exe) if row["type"] == typ)
+        self.w(self.actor + 0x3C, "<I", vtable)
+        self.w(self.actor + 0x14A, "<h", typ)
+
+    def hold_step(self, s: dict, run: int) -> list[int]:
+        self.apply({k: v for k, v in s.items() if k in FIELDS})
+        if "top" in s:
+            self.emu.call(0x4179EC, self.brain, s["top"], 110, 77, (self.emu.alloc(0x28),))
+        for k, off, fmt in (("np", 0x1FC, "<B"), ("f168", 0x168, "<B"), ("facing", 0x19C, "<i")):
+            if k in s:
+                self.w(self.actor + off, fmt, s[k])
+        for k, off in (("h0", 0x12), ("h2", 0x16)):
+            if k in s:
+                self.w(self.steer + off, "<h", s[k])
+        for k, sub in zip(("e17c", "e180", "e184"), self.subs):
+            if k in s:
+                self.w(sub + 8, "<B", s[k])
+        before = len(self.emu.draws)
+        ret = self.emu.call(run, self.A, self.B)
+        return self.record(ret, len(self.emu.draws) - before) + [self.r(self.actor + 0x1FC, "<B")[0]]
+
+
+# --orders: the classes whose ground order rules are the shared ones, and
+# those rules by the names their setups register them under
+ORDER_TYPES = (1020, 1030, 1090, 1110, 1070, 1080, 1210, 1150, 1160)
+ORDER_NAMES = ("patrol and evade", "patrol and defend", "search and destroy", "attack",
+               "hold", "fire", "hunt", "flee")
+ORDER_SCENES, ORDER_STEPS, ORDER_SEED = 300, 4, 0x2468ACE1
+SEEN_AT = 74  # the first of +0x200's three fields in a record
+# how far off its goal's bearing an actor in a lined-up scene looks: both
+# sides of the two widths at which the rules change what they do
+ORDER_EDGES = (0, 1, 0x38, 0x39, -0x38, -0x39, 0xE2, 0xE3, 0xE4, -0xE2, -0xE3, -0xE4)
+
+
+class ScenePicks:
+    """The scenes' generator: the game's rand() on its own seed."""
+
+    def __init__(self) -> None:
+        self.seed = ORDER_SEED
+
+    def pick(self, n: int) -> int:
+        self.seed = (self.seed * 0x41C64E6D + 0x3039) & 0xFFFFFFFF
+        return ((self.seed >> 16) & 0x7FFF) % n
+
+    def span(self, n: int) -> int:
+        """-n..n"""
+        return self.pick(2 * n + 1) - n
+
+    def of(self, *values: int) -> int:
+        return values[self.pick(len(values))]
+
+
+def order_scene(g: ScenePicks) -> list[dict]:
+    """One scene: a full state, then steps that move and turn the actor. In a
+    third of them the nav point is due north of the actor and the target due
+    north or south, some at the edge of Patrol & Defend's reach or of the
+    actor's range. The order of the draws is test_hy_rules.c's (orders_replay)."""
+    s = {"brain_reset": g.pick(2), "top": g.of(-1, -1, 0, 1, 7, 8, 9, 10, 11)}
+    s["ord_t"] = g.of(2, 3, 5)
+    s["ord_len"] = 1 + g.pick(3)
+    s["ord_nav"], s["ord_nav1"], s["ord_nav2"] = g.pick(3), g.pick(3), g.pick(3)
+    s["rs"] = g.pick(s["ord_len"])
+    nav = NAVS[(s["ord_nav"], s["ord_nav1"], s["ord_nav2"])[s["rs"]]][0]
+    d = g.of(200, 1500, 9000)
+    s["px"], s["py"] = nav[0] + g.span(d), nav[1] + g.span(d)
+    s["pz"] = nav[2] + g.span(100)
+    s["a0"], s["a1"], s["a2"] = g.span(60), g.span(60), g.span(2047)
+    s["tgt"] = min(g.pick(4), 1)
+    d, k = g.of(700, 5000, 16000), 1 + g.pick(3)
+    s["tx"], s["ty"] = s["px"] + k * g.span(d), s["py"] + k * g.span(d)
+    s["tz"] = s["pz"] + g.span(300)
+    s["thr"], s["dt"], s["hk"], s["np"] = g.pick(2), 1 + g.pick(4), g.of(0, 1, 1, 3), g.pick(2)
+    for key, i in (("hpx", 0), ("hpy", 1), ("hpz", 2)):
+        s[key] = nav[i] + g.span(1200)
+    for key, i in (("spx", 0), ("spy", 1), ("spz", 2)):
+        s[key] = nav[i] + g.span(3000)
+    s["sst"] = g.pick(3)
+    lost = g.pick(8) == 0
+    s["h0"], s["h2"] = (-1, -1) if lost else (g.span(60), g.span(2047))
+    s["e17c"], s["e180"], s["e184"] = g.pick(2), g.pick(2), g.pick(2)
+    s["f168"], s["facing"] = g.pick(2), g.pick(2)
+    s["seed"] = g.pick(0x8000) << 16 | g.pick(0x8000)
+    lined_up = g.pick(3) == 0
+    if lined_up:
+        s["px"] = s["tx"] = nav[0]
+        s["py"] = nav[1] - 400 - g.pick(9000)
+        reach = g.of(0xC80, 0xC81, 0x7D00, 0x7D01, 200 + g.pick(20000))
+        s["ty"] = s["py"] + (reach if g.pick(2) else -reach)
+        s["tz"] = s["pz"]
+        s["h0"], s["h2"], s["a2"] = 0, 0, g.of(*ORDER_EDGES)
+    out = [s]
+    for _ in range(ORDER_STEPS - 1):
+        s = dict(s)
+        if lined_up:
+            s["a2"] = g.of(*ORDER_EDGES)
+        else:
+            s["a2"] = g.span(2047)
+            s["h2"] = -1 if lost else g.span(2047)
+            s["px"] += g.span(60)
+            s["py"] += g.span(60)
+        out.append({k: s[k] for k in ("px", "py", "a2", "h2")})
+    return out
+
+
+class ClassRules(HoldRules):
+    """An actor as its class's own constructor and setup leave it, with the
+    order rules looked up by name."""
+
+    def __init__(self, exe: Path, typ: int) -> None:
+        row = next(r for r in eul.class_rows(exe) if r["type"] == typ)
+        emu, a = eul.new_actor(exe, row, SEED)
+        self.emu, self.mu, self.actor = emu, emu.mu, a
+        self.size = row["size"]
+        self.brain, self.steer = emu.r32(a + 0x188), emu.r32(a + 0x18C)
+        self.subs = [emu.r32(a + off) for off in (0x17C, 0x180, 0x184)]
+        self.runs = {name: run for name, _c, run, _e in eul.rule_lists(emu, emu.r32(a + 0x178))[1]}
+        self.squad, self.tpos = emu.alloc(0x100), emu.alloc(16)
+        self.A, self.B = emu.alloc(8), emu.alloc(8)
+        self.w(self.A + 4, "<I", self.squad)
+        self.w(self.B + 4, "<I", a)
+        self.w(a + 0xD8, "<2I", a + 0x24, a + 0x30)  # the body's pointers, set when it is placed
+        # the drawn speeds and turn rate, the same for every class
+        for off, v in ((0x1BC, F1BC), (0x1C0, F1C0), (0x1C8, F1C8), (0x1CC, F1CC)):
+            self.w(a + off, "<i", v)
+        for i, (p, dev, acc) in enumerate(NAVS):
+            self.w(NAV_BASE + i * 24, "<3i", *p)
+            self.w(NAV_BASE + i * 24 + 0xC, "<2i", acc, dev)
+
+
+    def record(self, ret: int, draws: int) -> list[int]:
+        rec = super().record(ret, draws)
+        if self.size < 0x20C:  # no room for the hunt's point: the berzerkers' +0x200 is their own
+            rec[SEEN_AT:SEEN_AT + 3] = 0, 0, 0
+        return rec
+
+
+def order_records(exe: Path, typ: int, name: str) -> list[list[int]]:
+    """The records of one class's rule on the scenes, from a new actor."""
+    rules, g = ClassRules(exe, typ), ScenePicks()
+    out = []
+    for _ in range(ORDER_SCENES):
+        for s in order_scene(g):
+            if s.get("top", 0) < 0:
+                del s["top"]
+            out.append(rules.hold_step(s, rules.runs[name]))
+    return out
+
+
+def orders_header(exe: Path, rows: bool) -> None:
+    if not rows:
+        print("/* Generated by tools/emulate_laborer_rules.py --orders from GOG 1.00 outwars.exe:")
+        print(" * for each class, the hash of all its records (lr_record and +0x1FC) on the scenes")
+        print(" * of orders_replay, one order rule at a time from a new actor. */")
+        print(f"#define ORDER_SCENES {ORDER_SCENES}")
+        print(f"#define ORDER_STEPS {ORDER_STEPS}")
+        print(f"#define ORDER_SEED {ORDER_SEED:#x}u")
+        print(f"#define ORDER_RULES {len(ORDER_NAMES)}")
+        print("static const char *const order_names[ORDER_RULES] = {")
+        print("    " + ", ".join(f'"{n}"' for n in ORDER_NAMES) + "};")
+        print("static const struct { int32_t type; uint32_t want[ORDER_RULES]; } order_golden[] = {")
+    for typ in ORDER_TYPES:
+        hashes = []
+        for name in ORDER_NAMES:
+            recs = order_records(exe, typ, name)
+            hashes.append(fnv([v for r in recs for v in r]))
+            if rows:
+                for i, rec in enumerate(recs):
+                    print(typ, name.replace(" ", "_"), i, *rec)
+        if not rows:
+            print(f"    {{{typ}, {{" + ", ".join(f"0x{h:08X}u" for h in hashes) + "}},")
+    if not rows:
+        print("};")
+
+
+def hold_header(exe: Path, rows: bool) -> None:
+    script = hold_steps()
+    if not rows:
+        print("/* Generated by tools/emulate_laborer_rules.py --hold from GOG 1.00 outwars.exe:")
+        print(" * the inputs of each step, then per class the hash of the actor's state after its")
+        print(" * Hold ran on them (lr_record and +0x1FC). */")
+        print(f"#define HOLD_STEPS {len(script)}")
+        print(f"static const int32_t hold_steps[HOLD_STEPS][{len(HOLD_FIELDS)}] = {{")
+        print("    /* " + ", ".join(HOLD_FIELDS) + " (K: keep) */")
+        for s in script:
+            print("    {" + ", ".join("K" if k not in s else str(s[k]) for k in HOLD_FIELDS) + "},")
+        print("};")
+    for name, typ, run in HOLD_RUNS:
+        rules = HoldRules(exe, typ)
+        recs = [rules.hold_step(s, run) for s in script]
+        if rows:
+            for i, rec in enumerate(recs):
+                print(name, i, *rec)
+            continue
+        print(f"static const uint32_t hold_{name}[HOLD_STEPS] = {{ /* 0x{run:X} */")
+        for i in range(0, len(recs), 6):
+            print("    " + " ".join(f"0x{fnv(r):08X}u," for r in recs[i:i + 6]))
+        print("};")
+    if rows:
+        return
+    print("/* The defenders' Freeze: the draws, state, priority, tag, rate and duration it pushes")
+    print(" * from each generator state */")
+    seeds = [seed_where(lambda r, n=n: r % 0x400 == n) & 0xFFFFFFFF for n in (0, 15, 16, 1023)]
+    seeds += [977 * n for n in range(1, 13)]
+    print(f"#define FREEZE_SEEDS {len(seeds)}")
+    print("static const uint32_t freeze_seeds[FREEZE_SEEDS] = {")
+    for i in range(0, len(seeds), 6):
+        print("    " + " ".join(f"0x{v:08X}u," for v in seeds[i:i + 6]))
+    print("};")
+    for name, typ in FREEZE_RUNS:
+        print(f"static const int16_t freeze_{name}[FREEZE_SEEDS][6] = {{ /* type {typ} */")
+        for seed in seeds:
+            rules = HoldRules(exe, typ)
+            rec = rules.hold_step({"seed": seed, "brain_reset": 1}, FREEZE_RUN)
+            assert rec[0] == 1 and rec[2] == 1 and rec[6:9] == [0, 0, 0] and rec[9] == 0
+            print("    {" + ", ".join(str(v) for v in (rec[1], *rec[3:6], rec[10], rec[14])) + "},")
+        print("};")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
@@ -551,10 +899,15 @@ def main(argv: list[str] | None = None) -> int:
     fixture.add_argument("--assassin", action="store_true", help="print the walking assassin route fixture")
     fixture.add_argument("--assassin-hunt", action="store_true", help="print the walking assassin hunt fixture")
     fixture.add_argument("--mortar-hunt", action="store_true", help="print the mortar hunt fixture")
+    fixture.add_argument("--hold", action="store_true", help="print tests/phase4/hy_hold_golden.h")
+    fixture.add_argument("--orders", action="store_true", help="print tests/phase4/hy_orders_golden.h")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_laborer_rules: needs the unicorn Python package", file=sys.stderr)
         return 2
+    if args.hold or args.orders:
+        (hold_header if args.hold else orders_header)(args.exe, args.rows)
+        return 0
     if args.assassin or args.assassin_hunt or args.mortar_hunt:
         if args.mortar_hunt:
             records = mortar_hunt(args.exe)

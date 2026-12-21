@@ -180,9 +180,10 @@ int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
                  const int16_t player_ang[3], ow_hy_ground_fn ground,
                  void *user, uint32_t *seed, int32_t pos[3], int16_t ang[3]);
 
-/* Whether the member rules cover this class and order. For a unit target
- * (target == 0), order_unit_is_player distinguishes the player from a squad. */
-int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_is_player);
+/* Whether a squad of this class runs the original's rules on this order
+ * (its command and target type). tests/phase4/test_rule_coverage.c counts
+ * the orders of the retail missions that it covers. */
+int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target);
 
 /* Last position of a live member by actor table index, even without a
  * visual. Returns 0 for missing or dead actors. Fits ow_hy_world.actor_pos. */

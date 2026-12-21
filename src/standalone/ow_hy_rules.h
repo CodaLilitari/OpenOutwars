@@ -15,7 +15,6 @@
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50).
  * The berzerkers and walking assassin share some of the order runs.
  * ow_ua_runs_rules selects the supported class and order combinations.
- * Point Hold still lacks the pursuit of a target outside the radius.
  */
 #ifndef OW_HY_RULES_H
 #define OW_HY_RULES_H
@@ -145,6 +144,7 @@ typedef struct ow_hy_hover_counter {
 
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
+    int32_t type;                 /* +0x14A */
     ow_hy_order_list orders;      /* +0x178 */
     ow_hy_prio_list  targeting;   /* +0x17C */
     ow_hy_prio_list  p180;        /* +0x180: "avoid the cliff edge" */
@@ -191,6 +191,8 @@ typedef struct ow_hy_laborer {
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
     int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
+    uint8_t  new_post;            /* +0x1FC: Hold at a point draws its next post at hunt_point;
+                                     hunt_kind is 1 while it stands on one, 0 on the way */
     /* Class-specific hunt choices */
     uint8_t  assassin;            /* 1070: walking assassin */
     uint8_t  flyer;               /* 1060 and 5012: +0x180 owns the hunt, +0x184 the brain */
@@ -201,7 +203,7 @@ typedef struct ow_hy_laborer {
     uint8_t  low_hp;              /* flyer +0x1A1 */
     uint8_t  fire_request;        /* primary weapon request, before cooldown/ammo */
     uint8_t  is_laborer;          /* type 1020 */
-    uint8_t  mortar;              /* 1030 and 1090 share 0x423EA8 */
+    uint8_t  mortar;              /* the defenders 1030, 1090 and 1110 share 0x423EA8 */
     int32_t  magazine, capacity;  /* +0x66, +0x64 on the primary */
     int32_t  cooldown, recharge;  /* 0x475808 */
     uint8_t  primary, shot_signal; /* +300 even when the projectile pool is full */
@@ -242,7 +244,12 @@ void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                          uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                          int32_t scale);
 
-/* Shared route orders of the mortar (0x423910), spawn (0x48F310) and hopper (0x439540). */
+/* The defenders: mortar 1030 (0x423910), missile 1090 (0x451CD0) and small
+ * 1110 (0x451D30). Every order they register is ported. */
+void ow_hy_defender_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                         int32_t side, int32_t hp, int32_t type);
+
+/* Shared route orders of the spawn (0x48F310) and hopper (0x439540). */
 void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                       int32_t side, int32_t hp, int32_t type);
 

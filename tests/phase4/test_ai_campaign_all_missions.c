@@ -57,6 +57,53 @@ static void wr_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
+static void wr_le32s(uint8_t *p, int32_t v)
+{
+    wr_le32(p, (uint32_t)v);
+}
+
+/* Write a 6-plane axis-aligned opcode-8 convex brush [x0,x1] x [y0,y1] x [z0,z1] */
+static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
+                           int32_t x0, int32_t x1, int32_t y0, int32_t y1, int32_t z0, int32_t z1)
+{
+    uint8_t *n = buf + off;
+    memset(n, 0, 0x70u);
+    n[0] = 8u;
+    n[4] = 6u; /* 6 planes */
+    n[5] = (uint8_t)col_type;
+    /* m0 rows: +X (x - x0 > 0), -X (-x + x1 > 0), +Y (y - y0 > 0) */
+    wr_le32s(n + 0x10u,  4096); wr_le32s(n + 0x34u, -x0);
+    wr_le32s(n + 0x1Cu, -4096); wr_le32s(n + 0x38u,  x1);
+    wr_le32s(n + 0x2Cu,  4096); wr_le32s(n + 0x3Cu, -y0);
+    /* m1 rows: -Y (-y + y1 > 0), +Z (z - z0 > 0), -Z (-z + z1 > 0 => floor top face!) */
+    wr_le32s(n + 0x44u, -4096); wr_le32s(n + 0x64u,  y1);
+    wr_le32s(n + 0x54u,  4096); wr_le32s(n + 0x68u, -z0);
+    wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
+}
+
+/* A level that is one solid slab with its top at z = 0, for squads whose
+ * members run the original's rules: without a level they fall. */
+#define FLAT_LEVEL_BYTES 0x100u
+static void make_flat_level(uint8_t raw[FLAT_LEVEL_BYTES], ow_dpc_scene *scene)
+{
+    static const uint32_t base = 0x80010000u;
+    memset(raw, 0, FLAT_LEVEL_BYTES);
+    memcpy(raw, "DCPM", 4u);
+    wr_le32(raw + 0x04u, 0x43u);
+    wr_le32(raw + 0x0Cu, base);
+    wr_le32(raw + 0x10u, 5u);
+    wr_le32(raw + 0x14u, base + 0x20u);
+    wr_le32(raw + 0x20u, 1u);
+    wr_le32(raw + 0x24u, base + 0x40u);
+    raw[0x40u] = 1u; /* the terrain's root, special id 1 */
+    wr_le16(raw + 0x42u, 1u);
+    wr_le32(raw + 0x50u, 0x10000u);
+    raw[0x54u] = 1u;
+    wr_le32(raw + 0x58u, base + 0x80u);
+    write_op8_aabb(raw, 0x80u, -1, -30000, 30000, -30000, 30000, -1000, 0);
+    OW_ASSERT_EQ_INT(ow_dpc_parse(raw, FLAT_LEVEL_BYTES, NULL, scene), 0);
+}
+
 static void init_empty_mission(ow_mis_mission *m)
 {
     int i;
@@ -670,6 +717,8 @@ static void test_lod9_target_scoring_and_13_orders(void)
      * and player cloak suppresses detection! */
     init_empty_mission(mis);
     {
+        uint8_t level[FLAT_LEVEL_BYTES];
+        ow_dpc_scene *flat = (ow_dpc_scene *)calloc(1u, sizeof(*flat));
         uint32_t atk  = add_unit(mis, "Attacker",   0x0406, 1, 1u, 0u, 0, 0, 100);
         uint32_t near = add_unit(mis, "NearFriend", 0x0064, 0, 1u, 0u, 1000, 0, 100);
         uint32_t pri  = add_unit(mis, "Priority",   0x0064, 0, 1u, 0u, 3200, 0, 100);
@@ -695,22 +744,35 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT(sim->units[atk].target_unit, (int32_t)pri);
         OW_ASSERT_EQ_INT(sim->units[atk].target_player, -1);
 
-        /* Let Attacker kill Priority (we lower Priority HP so it finishes quickly) -> flag 0 fires */
+        /* On solid ground the mortar carries the order out by the
+         * original's rules: past NearFriend, to within 0x640 of Priority,
+         * where it stands and shells it (one hit is enough here) until
+         * flag 0 fires. Nobody else is there to shoot. */
+        OW_ASSERT(flat != NULL);
+        make_flat_level(level, flat);
+        mis->squadmates[0] = mis->squadmates[1] = mis->squadmates[2] = -1;
+        mis->units[0].world_pos[1] = -9000;
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "scripted_attack", mis, flat, NULL, 99u), 0);
+        sim->player.cloak_ms = 600000;
         sim->units[pri].hp = 4;
-        for (f = 0; f < 240 && sim->units[pri].alive; f++) {
+        for (f = 0; f < 900 && sim->units[pri].alive; f++) {
             ow_sim_step(sim, 33u);
         }
         OW_ASSERT_EQ_INT(sim->units[pri].alive, 0);
+        OW_ASSERT_EQ_INT(sim->units[near].alive, 1);
+        OW_ASSERT(sim->units[atk].pos[0] > 1000 && sim->units[atk].pos[0] < 3200);
         OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
+        free(flat);
     }
 
     /* Regression #7: the tactical Attack fallback must reach its nav
-     * radius without stalling at 640u. Use a class still on that path. */
+     * radius without stalling at 640u. Use a class still on that path:
+     * the truck, whose own driving is not ported. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
         uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
-        uint32_t ra = add_unit(mis, "RouteAtk", 0x0406, 1, 1u, 0u, 0, 0, 100);
+        uint32_t ra = add_unit(mis, "RouteAtk", 0x13B0, 1, 1u, 0u, 0, 0, 100);
         add_order(&mis->units[ra], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "atk_route_test", mis, NULL, NULL, 77u), 0);
         sim->player.cloak_ms = 60000; /* ensure RouteAtk follows nav route */
@@ -789,27 +851,40 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT(sim->units[2].target_unit, 0);
         OW_ASSERT_EQ_INT(sim->units[2].target_player, -1);
 
-        /* A laborer attacking the same VIP must still follow that squad
-         * via the fallback. Switching its target to player 1 hands the
-         * position back to its member. */
+        /* A laborer attacking the same VIP follows that squad by its own
+         * rules, past the player, to within 0x640 of it. Its second order
+         * names the player, by a mission index that is not 0, and brings
+         * it back. */
         {
+            uint8_t level[FLAT_LEVEL_BYTES];
+            ow_dpc_scene *flat = (ow_dpc_scene *)calloc(1u, sizeof(*flat));
             int handled = 0;
+            int32_t there;
+            OW_ASSERT(flat != NULL);
+            make_flat_level(level, flat);
+            mis->squadmates[0] = mis->squadmates[1] = mis->squadmates[2] = -1;
+            mis->units[0].world_pos[0] = 9000;
             mis->units[2].type_id = 0x03FC;
             add_order(&mis->units[2], OW_ORD_ATTACK, 0u, 1, 0, 0);
-            OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_vip", mis, NULL, NULL, 77u), 0);
+            OW_ASSERT_EQ_INT(ow_sim_load(sim, "laborer_vip", mis, flat, NULL, 77u), 0);
+            sim->player.hp = sim->player.max_hp = 9999;
             ow_sim_step(sim, 33u);
             OW_ASSERT_EQ_INT(sim->units[2].lod_materialized, 1);
-            OW_ASSERT(sim->units[2].pos[0] > 0);
-            OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 0);
-            OW_ASSERT_EQ_INT(handled, 0);
-            sim->units[2].active_order = 1;
-            ow_sim_step(sim, 33u);
             OW_ASSERT_EQ_INT(ow_ai_squad_arrived(sim, 2u, sim->units[2].pos, 0, &handled), 1);
             OW_ASSERT_EQ_INT(handled, 1);
+            for (f = 0; f < 900; f++) ow_sim_step(sim, 33u);
+            there = sim->units[2].pos[0];
+            OW_ASSERT(there > 9000 - 0x640 - 200 && there < 9000);
+            sim->units[2].active_order = 1;
+            for (f = 0; f < 300; f++) ow_sim_step(sim, 33u);
+            OW_ASSERT(sim->units[2].pos[0] < there - 1000);
+            free(flat);
         }
     }
 
-    /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort */
+    /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort. No
+     * class of the original has a rule for Hide Behind, so a class that runs
+     * its own rules stays put; the truck shows the tactical AI's version. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "NorthNav", 0, 5000, 100);
@@ -822,7 +897,7 @@ static void test_lod9_target_scoring_and_13_orders(void)
         uint32_t u_hold   = add_unit(mis, "O5_Hold",    0x044C, 1, 1u, 5u,   300, 0, 100);
         uint32_t u_freeze = add_unit(mis, "O6_Freeze",  0x03FC, 1, 1u, 6u,   400, 0, 100);
         uint32_t u_exit   = add_unit(mis, "O7_Exit",    0x03FC, 1, 1u, 7u,   500, 0, 100);
-        uint32_t u_hide   = add_unit(mis, "O8_Hide",    0x03FC, 1, 1u, 0u,   600, 0, 100);
+        uint32_t u_hide   = add_unit(mis, "O8_Hide",    0x13B0, 1, 1u, 0u,   600, 0, 100);
         uint32_t u_escort = add_unit(mis, "O9_Wingman", 0x0064, 0, 1u, 5u,  -800, -800, 100);
         uint32_t u_fireon = add_unit(mis, "O10_FireOn", 0x0406, 1, 1u, 0u,   700, 0, 100);
         uint32_t u_hunt   = add_unit(mis, "O11_Hunt",   0x0424, 1, 1u, 0u,  5000, 0, 400);
@@ -1298,30 +1373,6 @@ static void test_campaign_cmp_saves_and_briefings(void)
 /* ---------------------------------------------------------------------------
  * Test 6b: 64-bit Hierarchy Collision (0x4E82E4 / 0x4EAFF0 / 0x4C8FD0 / 0x4E32A0)
  * --------------------------------------------------------------------------- */
-
-static void wr_le32s(uint8_t *p, int32_t v)
-{
-    wr_le32(p, (uint32_t)v);
-}
-
-/* Write a 6-plane axis-aligned opcode-8 convex brush [x0,x1] x [y0,y1] x [z0,z1] */
-static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
-                           int32_t x0, int32_t x1, int32_t y0, int32_t y1, int32_t z0, int32_t z1)
-{
-    uint8_t *n = buf + off;
-    memset(n, 0, 0x70u);
-    n[0] = 8u;
-    n[4] = 6u; /* 6 planes */
-    n[5] = (uint8_t)col_type;
-    /* m0 rows: +X (x - x0 > 0), -X (-x + x1 > 0), +Y (y - y0 > 0) */
-    wr_le32s(n + 0x10u,  4096); wr_le32s(n + 0x34u, -x0);
-    wr_le32s(n + 0x1Cu, -4096); wr_le32s(n + 0x38u,  x1);
-    wr_le32s(n + 0x2Cu,  4096); wr_le32s(n + 0x3Cu, -y0);
-    /* m1 rows: -Y (-y + y1 > 0), +Z (z - z0 > 0), -Z (-z + z1 > 0 => floor top face!) */
-    wr_le32s(n + 0x44u, -4096); wr_le32s(n + 0x64u,  y1);
-    wr_le32s(n + 0x54u,  4096); wr_le32s(n + 0x68u, -z0);
-    wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
-}
 
 /* A player-flagged unit mirrors a lone player, but holds the squadmates'
  * own health when present. The volume entry point also exercises the AI

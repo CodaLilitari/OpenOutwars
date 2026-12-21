@@ -8,6 +8,7 @@ tools/mis_tool.py. Reads the exe and the .MIS files read-only.
 
 Usage:
     python3 tools/emulate_unit_load.py EXE classes [--seeds N]
+    python3 tools/emulate_unit_load.py EXE rules [--markdown]
     python3 tools/emulate_unit_load.py EXE missions MIS [MIS ...]
     python3 tools/emulate_unit_load.py EXE c-golden MIS [MIS ...]
 
@@ -24,6 +25,11 @@ classes   For each of the 36 unit types: allocate the actor, run its
           factory (0x452CAC) does, run the setup slot (+0x10), and report the
           number of draws and the actor dwords that differ between seeds
           (the fields the drawn values land in).
+rules     Set up one actor of each type the same way and print the rules it
+          has then registered with its sub-objects (+0x178 to +0x184): the
+          order rules (a name, condition, run and end) and the priority
+          rules (a priority, a name and one function). --markdown prints
+          the order rules' runs and the classes' own rules as two tables.
 missions  Put each .MIS in memory as the loader expects (0x9FF618/0x9FF61C),
           set the dword at 0xA0462C (the size of the player's squad; 0 skips
           it) to the number of squadmates the mission lists, run
@@ -88,6 +94,15 @@ FIELDS = (0x1BC, 0x1C0, 0x1C4, 0x1C8, 0x1CC, 0x1D0, 0x1E4, 0x1E8, 0x1EC, 0x1F0,
 HYDRAN_FIELDS = (0x1CC, 0x1D0)
 FLYER_FIELDS = (0x1E4, 0x1E8, 0x1EC, 0x1F0)
 MARINE_WEAPON_TYPES = (200, 250, 300, 350, 400, 450)
+
+# An actor's rule sub-objects and the vtables (+0xC) that tell which lists one has
+RULE_SLOTS = (0x178, 0x17C, 0x180, 0x184)
+RULE_ORDER_LIST, RULE_PRIORITY_LIST, RULE_BOTH_LISTS = 0x5257AC, 0x5257B4, 0x5257BC
+# the names the classes register their order rules under, by order number
+ORDER_NAMES = ((0, "patrol and evade"), (1, "patrol and defend"), (2, "search and destroy"),
+               (3, "attack"), (4, "defend"), (5, "hold"), (6, "freeze"), (10, "fire"),
+               (11, "hunt"), (12, "flee"))
+ORDER_SPELLINGS = {"patrol_defend": "patrol and defend", "search_destroy": "search and destroy"}
 
 
 class Emu:
@@ -255,8 +270,8 @@ def class_rows(exe: Path) -> list[dict]:
     return ucm.class_table(ucm.Image(pe, data))
 
 
-def run_setup(exe: Path, row: dict, seed: int) -> dict:
-    """One member's setup as the factory runs it; returns draws and fields."""
+def new_actor(exe: Path, row: dict, seed: int) -> tuple[Emu, int]:
+    """One member as the factory makes it: constructed, typed and set up."""
     emu = Emu(exe)
     obj = emu.alloc(max(row["size"], 0x210))
     obj = emu.call(row["ctor"], eax=obj)
@@ -266,6 +281,84 @@ def run_setup(exe: Path, row: dict, seed: int) -> dict:
     emu.seed = seed
     emu.draws = []
     emu.call(emu.r32(row["vtable"] + 0x10), eax=obj)
+    return emu, obj
+
+
+def rule_lists(emu: Emu, sub: int) -> tuple[list[tuple], list[tuple]]:
+    """A sub-object's priority rules (priority, name, function) and order
+    rules (name, condition, run, end), as they were registered."""
+    kind = emu.r32(sub + 0xC)
+    prio = emu.r32(sub + 0x10) if kind in (RULE_PRIORITY_LIST, RULE_BOTH_LISTS) else 0
+    order = emu.r32(sub + (0x14 if kind == RULE_BOTH_LISTS else 0x10)) \
+        if kind in (RULE_ORDER_LIST, RULE_BOTH_LISTS) else 0
+
+    def name(va: int) -> str:
+        return bytes(emu.mu.mem_read(va, 64)).split(b"\0")[0].decode("latin1")
+
+    prios = [(emu.i32(prio + 0x54 + 4 * i), name(emu.r32(prio + 0xA4 + 4 * i)),
+              emu.r32(prio + 4 + 4 * i)) for i in range(emu.r32(prio))] if prio else []
+    orders = [(name(emu.r32(order + 4 * i)), *(emu.r32(order + t + 4 * i) for t in (0x28, 0x50, 0x78)))
+              for i in range(emu.r32(order + 0xA0))] if order else []
+    return prios, orders
+
+
+def class_rules(exe: Path, row: dict) -> dict[int, tuple[list[tuple], list[tuple]]]:
+    """Every rule a class registers, by sub-object. Some classes have none."""
+    emu, obj = new_actor(exe, row, 1)
+    out = {}
+    for slot in RULE_SLOTS:
+        sub = emu.r32(obj + slot) if slot + 4 <= row["size"] else 0
+        if HEAP_BASE <= sub < HEAP_BASE + HEAP_SIZE:
+            prios, orders = rule_lists(emu, sub)
+            if prios or orders:
+                out[slot] = (prios, orders)
+    return out
+
+
+def order_number(name: str) -> int:
+    """The mission file's order number for the name a class registers its rule
+    under; the flyers spell two of them with underscores."""
+    name = ORDER_SPELLINGS.get(name, name)
+    for number, known in ORDER_NAMES:
+        if known == name:
+            return number
+    raise ValueError(f"unknown order rule {name!r}")
+
+
+def rules_markdown(classes: list[tuple[int, dict]]) -> list[str]:
+    """The order rules' runs, then the classes' own rules; types alike share a row."""
+    def group(cells) -> list[tuple[str, tuple]]:
+        rows: dict[tuple, list[int]] = {}
+        for typ, rules in classes:
+            c = cells(rules)
+            if any(v != "-" for v in c):
+                rows.setdefault(c, []).append(typ)
+        return [(", ".join(map(str, types)), c) for c, types in rows.items()]
+
+    def runs(rules: dict) -> tuple:
+        have = {order_number(n): run for n, _c, run, _e in rules.get(0x178, ([], []))[1]}
+        return tuple(f"`{have[n]:#x}`" if n in have else "-" for n, _name in ORDER_NAMES)
+
+    def own(rules: dict) -> tuple:
+        cells = []
+        for slot in (0x180, 0x184):
+            prios, orders = rules.get(slot, ([], []))
+            parts = [f"{n}: `{fn:#x}`" for _p, n, fn in prios]
+            parts += [f"{n}: `{c:#x}`, `{r:#x}`, `{e:#x}`" for n, c, r, e in orders]
+            cells.append("; ".join(parts) or "-")
+        return tuple(cells)
+
+    out = ["| Types | " + " | ".join(name for _n, name in ORDER_NAMES) + " |",
+           "| --- |" + " --- |" * len(ORDER_NAMES)]
+    out += [f"| {types} | " + " | ".join(c) + " |" for types, c in group(runs)]
+    out += ["", "| Types | `+0x180` | `+0x184` |", "| --- | --- | --- |"]
+    out += [f"| {types} | " + " | ".join(c) + " |" for types, c in group(own)]
+    return out
+
+
+def run_setup(exe: Path, row: dict, seed: int) -> dict:
+    """One member's setup as the factory runs it; returns draws and fields."""
+    emu, obj = new_actor(exe, row, seed)
     return {"draws": [c for c, _ in emu.draws],
             "fields": {f: emu.i32(obj + f) for f in FIELDS},
             "global": emu.i32(GLOBAL_1170)}
@@ -349,9 +442,10 @@ def seeds_for(n: int) -> list[int]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
-    ap.add_argument("mode", choices=("classes", "missions", "c-golden"))
+    ap.add_argument("mode", choices=("classes", "rules", "missions", "c-golden"))
     ap.add_argument("mis", nargs="*", type=Path, help=".MIS files (missions, c-golden)")
     ap.add_argument("--seeds", type=int, default=12, help="seeds per class (classes)")
+    ap.add_argument("--markdown", action="store_true", help="print Markdown tables (rules)")
     args = ap.parse_args(argv)
     if Uc is None:
         print("this tool needs the unicorn module (the Unicorn emulator's Python binding)",
@@ -367,6 +461,20 @@ def main(argv: list[str] | None = None) -> int:
             rep = class_report(args.exe, row, seeds_for(args.seeds))
             print(f"{rep['type']:5d}  setup {row['slots'][4]:#x}  draws {rep['draws']:2d}  "
                   f"drawn fields {' '.join(f'+{f:#x}' for f in rep['drawn']) or '-'}")
+        return 0
+
+    if args.mode == "rules":
+        classes = [(row["type"], class_rules(args.exe, row)) for row in class_rows(args.exe)]
+        if args.markdown:
+            print("\n".join(rules_markdown(classes)))
+            return 0
+        for typ, rules in classes:
+            print(f"{typ:5d}" + ("" if rules else "  no rules"))
+            for slot, (prios, orders) in rules.items():
+                for prio, name, fn in prios:
+                    print(f"       +{slot:#x}  {prio:3d}  {name:24s}  {fn:#x}")
+                for name, cond, run, end in orders:
+                    print(f"       +{slot:#x}    -  {name:24s}  {cond:#x} {run:#x} {end:#x}")
         return 0
 
     if args.mode == "missions":

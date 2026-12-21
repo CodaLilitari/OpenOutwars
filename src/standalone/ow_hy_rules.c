@@ -343,6 +343,7 @@ R_ORDER(r_pd, 1u)    /* 0x47D31C, 0x47D33C */
 R_ORDER(r_sd, 2u)    /* 0x47D36C, 0x47D38C */
 R_ORDER(r_att, 3u)   /* 0x47D3BC, 0x47D3DC */
 R_ORDER(r_hold, 5u)  /* 0x47D45C, 0x47D47C */
+R_ORDER(r_freeze, 6u) /* 0x47D54C, 0x47D56C */
 R_ORDER(r_fire, 10u) /* 0x47D6B0, 0x47D6D0 */
 R_ORDER(r_hunt, 11u) /* 0x47D4FC, 0x47D51C */
 R_ORDER(r_flee, 12u) /* 0x47D4AC, 0x47D4CC */
@@ -444,11 +445,27 @@ static int32_t r_drive(const ow_hy_world *w, int32_t speed)
     return ((int32_t)(int16_t)w->dt_ticks * (19 * speed)) / 100;
 }
 
-/* Hold at a point beyond the point's deviation radius (0x445446): the
- * steering is pointed at the nav point and the laborer turns to its
- * heading (stop-turn past 0x38, else drive-turn) unless already turning,
- * and drives on at 19 * (+0x1C8) * ticks / 100. */
-static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
+/* The yaw from the actor to p, and how far it is off the actor's:
+ * angle_wrap_i32 (0x4C63A4) of the difference, signed. */
+static int32_t r_yaw_to(const ow_hy_actor *a, const int32_t p[3], int16_t *yaw)
+{
+    int32_t d[3];
+    int16_t ang[3];
+    int k;
+    for (k = 0; k < 3; k++)
+        d[k] = r_wsub(p[k], a->pos[k]);
+    ow_hy_vec3_to_angles(d, ow_proj_dist_approx(p, a->pos), ang);
+    *yaw = ang[2];
+    return ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
+}
+
+/* Hold's walk (0x445446 and 0x445960, the defenders' 0x425377 and 0x4259B4,
+ * the assassins' 0x41A906 and 0x41AED8) to the nav point, or to the post at
+ * +0x1AC: the steering is pointed there and the actor turns to its heading
+ * (stop-turn past 0x38, else drive-turn) unless already turning, and drives
+ * on at 19 * (+0x1C8) * ticks / 100. Without a heading the defenders and
+ * the assassins stand (0x4253F3, 0x425A37, 0x41A982, 0x41AF5B). */
+static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t steer_target, uint8_t nav)
 {
     ow_hy_laborer *l = c->l;
     ow_hy_actor *a = c->a;
@@ -458,13 +475,19 @@ static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
     int32_t diff, top;
 
     l->steer.active = 1;               /* 0x4180BC */
-    l->steer_target = 2;               /* 0x418238, the nav record */
-    l->steer_nav = nav;
+    l->steer_target = steer_target;    /* 0x418238: 1 the post, 2 the nav record */
+    if (steer_target == 2u)
+        l->steer_nav = nav;
     ow_hy_steer_set_mode(&l->steer, 0);
     l->f168 = 1;
     l->en180 = 1;
     h = ow_hy_steer_heading(&l->steer, a->pos);
     ow_hy_entry_clear(&e);
+    if ((l->mortar || l->assassin) && h[0] == -1 && h[2] == -1) {
+        e.rate = 0x3C;
+        ow_hy_behavior_push(&a->brain, 1, l->assassin ? 0x78 : 0x69, 0x14, &e);
+        return;
+    }
     e.ang[0] = h[0];
     e.ang[1] = 0;
     e.ang[2] = h[2];
@@ -472,7 +495,8 @@ static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
     e.vel[1] = r_drive(w, l->turn_speed);
     e.rate = 0xA;
     diff = ow_hy_angle_wrap((int32_t)e.ang[2] - (int32_t)a->ang[2]);
-    if (l->steer.state != 2 && r_top(a) != 1)
+    top = r_top(a);
+    if (l->steer.state != 2 && top != 1 && !(l->assassin && (top == 10 || top == 11)))
         ow_hy_behavior_clear_below_120(&a->brain);
     top = r_top(a);
     if (top != 7 && top != 8) {
@@ -487,90 +511,184 @@ static void r_hold_walk(ow_hy_rule_ctx *c, uint8_t nav)
     ow_hy_behavior_push(&a->brain, 0, 0x64, 0x3C, &e);
 }
 
-/* Hold (laborer 0x44523C, walking assassin 0x41A680). For the current location (target type 5), the
- * laborer turns to face a target within its range (stop-turn, state 7)
- * and stands once it faces it (state 1); half the time it also checks its
- * aim. Holding at a point (any other target type; the 0x44541D branch)
- * walks there with the steering while beyond the point's deviation
- * radius. Inside, a target also inside can be faced on the spot.
+/* Where a Hold ends up facing its target: at the current location, inside
+ * the point's radius with the target inside too, or on a post. */
+enum { R_HOLD_HERE, R_HOLD_INSIDE, R_HOLD_POST };
+
+/* Half the time the aim check, then a stand (state 1, or the idle state 9)
+ * once the target is within 0xE3 of the heading, else a turn on the spot
+ * (state 7). Each class draws its own times and turn rates. */
+static void r_hold_face(ow_hy_rule_ctx *c, const int32_t t[3], int where)
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    ow_hy_entry e;
+    int32_t diff;
+    int16_t yaw;
+
+    if (r_rand(c) & 1u)
+        (void)r_aim_check(c);
+    diff = r_yaw_to(a, t, &yaw);
+    ow_hy_entry_clear(&e);
+    if (diff <= 0xE3 && diff >= -0xE3) {
+        int current_idle = l->assassin && where == R_HOLD_HERE;
+        int idle = current_idle && (r_rand(c) % 0x400u) < 0x40u;
+        int32_t prio = (where == R_HOLD_POST || (l->mortar && where == R_HOLD_INSIDE)) ? 0x69 : 0x64;
+        e.rate = current_idle ? 0x12 : 0xA;
+        if (current_idle)
+            e.duration = idle ? 0x17 : 0x18;
+        if (l->mortar) {
+            /* 0x425278, 0x4256E8 and 0x425CC8. Duration precedes the idle choice. */
+            e.duration = 28 + (int32_t)(r_rand(c) & 1u) * 28;
+            idle = (r_rand(c) & 1023u) <= 64u;
+        }
+        ow_hy_behavior_push(&a->brain, idle ? 9 : 1, prio, 0x14, &e);
+    } else {
+        e.ang[0] = a->ang[0];
+        e.ang[1] = a->ang[1];
+        e.ang[2] = yaw;
+        e.turn_rate = l->turn_rate;
+        if (l->assassin || l->mortar) {
+            int quick = where == R_HOLD_HERE || (l->assassin && where == R_HOLD_POST);
+            uint32_t spread = !quick ? 3u : l->mortar ? 10u : 5u;
+            int32_t degrees = (quick ? 15 : 5) + (int32_t)(r_rand(c) % spread);
+            e.turn_rate = (degrees << 12) / 0x168;
+        }
+        ow_hy_behavior_push(&a->brain, 7, where == R_HOLD_POST ? 0x69 : 0x64, 0xA, &e);
+    }
+}
+
+/* Hold at a point with the target in range but outside the point's radius
+ * (0x445784, the defenders' 0x4257C1, the assassins' 0x41ACFC). The actor
+ * guards the point from a post on the target's side of it: three quarters
+ * of the radius out, up to 89 degrees to either side of the target's
+ * bearing. Standing on its post (+0x1E8 is 1) it draws another one on the
+ * tick after the target has come to be 0x400 or more round the point from
+ * it (+0x1FC). */
+static void r_hold_guard(ow_hy_rule_ctx *c, uint8_t nav, const int32_t t[3])
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    const int32_t *np = c->w->nav_pos[nav];
+    int32_t to[3], diff;
+    int16_t bearing[3], mine[3];
+    int k;
+
+    for (k = 0; k < 3; k++)
+        to[k] = r_wsub(t[k], np[k]);
+    ow_hy_vec3_to_angles(to, ow_proj_dist_approx(np, t), bearing);
+    for (k = 0; k < 3; k++)
+        to[k] = r_wsub(a->pos[k], np[k]);
+    ow_hy_vec3_to_angles(to, ow_proj_dist_approx(np, a->pos), mine);
+    diff = ow_hy_angle_wrap((int32_t)bearing[2] - (int32_t)mine[2]);
+    if (l->new_post && l->hunt_kind == 1) {
+        int32_t deg = (int32_t)((r_rand(c) % 90u) << 12) / 360;
+        int32_t side = (r_rand(c) % 0x1000u) >= 0x800u ? 1 : -1; /* 0x410060 */
+        int32_t mat[9], out[3], local[3] = {0, 0, 0};
+        int16_t ang[3];
+        ang[0] = a->ang[0];
+        ang[1] = a->ang[1];
+        ang[2] = (int16_t)(uint16_t)((uint32_t)(int32_t)bearing[2] + (uint32_t)(side * deg));
+        local[1] = (int32_t)(((uint32_t)c->w->nav_deviation[nav] * 3u) >> 2);
+        ow_col_angles_to_matrix(ang, mat);
+        ow_col_mat3_mul_vec_t(mat, local, out);
+        for (k = 0; k < 3; k++)
+            l->hunt_point[k] = r_wadd(np[k], out[k]);
+        l->hunt_kind = 0;
+        ow_hy_behavior_clear_below_120(&a->brain);
+    }
+    l->new_post = (diff >= 0x400 || diff <= -0x400) && l->hunt_kind == 1;
+    if (l->mortar && (r_rand(c) & 1u)) /* 0x425982, before it knows where it is */
+        (void)r_aim_check(c);
+    if (ow_proj_dist_approx(a->pos, l->hunt_point) >= 0x140) {
+        l->hunt_kind = 0;
+        r_hold_walk(c, 1u, 0u);
+        return;
+    }
+    l->hunt_kind = 1;
+    ow_hy_steer_reset(&l->steer);
+    l->f168 = 0;
+    l->en180 = 0;
+    r_hold_face(c, t, R_HOLD_POST);
+}
+
+/* Hold (laborer 0x44523C, defenders 0x4250F4, walking assassin 0x41A680).
+ * For the current location (target type 5) the actor turns to face a target
+ * within its range and stands once it faces it, with its other rules off.
+ * Holding at a point (any other target type) it walks there while beyond
+ * the point's deviation radius. Inside, without a target in range, it
+ * stands; with one inside the radius too it faces it on the spot; with one
+ * outside it guards the point from a post (r_hold_guard). Only the current
+ * location's branch turns the +0x184 rule off: a squad that was hunting
+ * goes on hunting while it holds a point.
  * The record of the order that follows Hold is read once more this way, as
- * Hold's end only comes after its run. The assassin takes the same walk
- * outside the radius (0x41A8DD), so the steering can already track the
- * new route when Hold's end clears the old behavior stack. */
+ * Hold's end only comes after its run, so the steering can already track
+ * the new route when Hold's end clears the old behavior stack. */
 static int r_hold_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
     ow_hy_actor *a = c->a;
     const ow_hy_world *w = c->w;
-    ow_hy_entry e;
-    int32_t t[3], d[3], dist, diff;
-    int16_t ang[3];
+    int32_t t[3];
+    uint32_t radius;
     uint8_t nav;
-    int k;
+    int near_target;
 
     l->facing_target = 0;
     l->en17c = 1;
-    if (w->order.target != 5u) {
-        uint32_t radius;
-        nav = w->order.nav[0];
-        if (nav >= w->nav_count || w->nav_pos == NULL || w->nav_deviation == NULL)
-            return 1;
-        radius = (uint32_t)w->nav_deviation[nav];
-        if ((uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) > radius) {
-            r_hold_walk(c, nav);
-            return 1;
-        }
-        /* 0x445627. Without a target in range the stand goes above a
-         * drive, leaving the steering and the other rules alone. */
-        if (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range) {
-            ow_hy_entry_clear(&e);
-            e.rate = 0xA;
-            ow_hy_behavior_push(&a->brain, 1, 0x69, 0x14, &e);
-            return 1;
-        }
-        if ((uint32_t)ow_proj_dist_approx(t, w->nav_pos[nav]) > radius)
-            return 1; /* pending: choose and pursue a point at +0x1AC */
-    }
-    l->f168 = 0;
-    ow_hy_steer_reset(&l->steer);
-    l->en184 = 0;
-    l->en180 = 0;
-    if (w->order.target == 5u && (!r_target_pos(c, t) || ow_proj_dist_approx(t, a->pos) > l->range))
+    near_target = r_target_pos(c, t) && ow_proj_dist_approx(t, a->pos) <= l->range;
+    if (w->order.target == 5u) {
+        l->f168 = 0;
+        ow_hy_steer_reset(&l->steer);
+        l->en184 = 0;
+        l->en180 = 0;
+        if (near_target)
+            r_hold_face(c, t, R_HOLD_HERE);
         return 1;
-    if (r_rand(c) & 1u)
-        (void)r_aim_check(c);
-    for (k = 0; k < 3; k++)
-        d[k] = r_wsub(t[k], a->pos[k]);
-    dist = ow_proj_dist_approx(t, a->pos);
-    ow_hy_vec3_to_angles(d, dist, ang);
-    diff = ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
-    ow_hy_entry_clear(&e);
-    if (diff <= 0xE3 && diff >= -0xE3) {
-        int current_idle = l->assassin && w->order.target == 5u;
-        int idle = current_idle && (r_rand(c) % 0x400u) < 0x40u;
-        e.rate = current_idle ? 0x12 : 0xA;
-        if (current_idle)
-            e.duration = idle ? 0x17 : 0x18;
-        if (l->mortar) {
-            /* 0x425278 and 0x4256E8. Duration precedes the idle choice. */
-            e.duration = 28 + (int32_t)(r_rand(c) & 1u) * 28;
-            idle = (r_rand(c) & 1023u) <= 64u;
-        }
-        ow_hy_behavior_push(&a->brain, idle ? 9 : 1,
-                            l->mortar && w->order.target != 5u ? 105 : 100, 20, &e);
-    } else {
-        e.ang[0] = a->ang[0];
-        e.ang[1] = a->ang[1];
-        e.ang[2] = ang[2];
-        e.turn_rate = l->turn_rate;
-        if (l->assassin || l->mortar) {
-            uint32_t spread = l->mortar ? 10u : 5u;
-            int32_t degrees = w->order.target == 5u ? 15 + (int32_t)(r_rand(c) % spread)
-                                                   : 5 + (int32_t)(r_rand(c) % 3u);
-            e.turn_rate = (degrees << 12) / 0x168;
-        }
-        ow_hy_behavior_push(&a->brain, 7, 0x64, 0xA, &e);
     }
+    nav = w->order.nav[0];
+    if (nav >= w->nav_count || w->nav_pos == NULL || w->nav_deviation == NULL)
+        return 1;
+    radius = (uint32_t)w->nav_deviation[nav];
+    if ((uint32_t)ow_proj_dist_approx(a->pos, w->nav_pos[nav]) > radius) {
+        r_hold_walk(c, 2u, nav);
+    } else if (!near_target) {
+        /* 0x445647, 0x4255C4: the stand goes above a drive and leaves the
+         * steering and the other rules alone */
+        ow_hy_entry e;
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        ow_hy_behavior_push(&a->brain, 1, 0x69, 0x14, &e);
+    } else if ((uint32_t)ow_proj_dist_approx(t, w->nav_pos[nav]) <= radius) {
+        ow_hy_steer_reset(&l->steer);
+        l->f168 = 0;
+        l->en180 = 0;
+        r_hold_face(c, t, R_HOLD_INSIDE);
+    } else {
+        r_hold_guard(c, nav, t);
+    }
+    return 1;
+}
+
+/* 0x42423C, the defenders' order 6. They stand where they are for one to
+ * six rounds of the pose, and one time in 64 take the idle state 9 for one
+ * or two. The mortar (1030) stands in state 11, the others in state 1. The
+ * other rules keep whatever the last order left them. */
+static int r_freeze_run(ow_hy_rule_ctx *c)
+{
+    int mortar = c->l->type == 1030;
+    int state = mortar ? 11 : 1;
+    ow_hy_entry e;
+    ow_hy_entry_clear(&e);
+    e.rate = 0xA;
+    if ((r_rand(c) % 0x400u) < 0x10u) {
+        state = 9;
+        e.duration = 28 + 28 * (int32_t)(r_rand(c) % 2u);
+    } else {
+        int32_t pose = mortar ? 33 : 28;
+        e.duration = pose + pose * (int32_t)(r_rand(c) % 6u);
+    }
+    ow_hy_behavior_push(&c->a->brain, state, 0x64, 0xA, &e);
     return 1;
 }
 
@@ -641,20 +759,6 @@ static int r_pe_run(ow_hy_rule_ctx *c)
 }
 
 /* ---- Hunt --------------------------------------------------------------- */
-
-/* The yaw from the actor to p, and how far it is off the actor's:
- * angle_wrap_i32 (0x4C63A4) of the difference, signed. */
-static int32_t r_yaw_to(const ow_hy_actor *a, const int32_t p[3], int16_t *yaw)
-{
-    int32_t d[3];
-    int16_t ang[3];
-    int k;
-    for (k = 0; k < 3; k++)
-        d[k] = r_wsub(p[k], a->pos[k]);
-    ow_hy_vec3_to_angles(d, ow_proj_dist_approx(p, a->pos), ang);
-    *yaw = ang[2];
-    return ow_hy_angle_wrap((int32_t)ang[2] - (int32_t)a->ang[2]);
-}
 
 /* A turn toward yaw on the spot (state 7) */
 static void r_turn_entry(const ow_hy_rule_ctx *c, int16_t yaw, ow_hy_entry *e)
@@ -1429,7 +1533,9 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     if (l == NULL)
         return;
     memset(l, 0, sizeof *l);
+    l->type = 1020;
     l->is_laborer = 1;
+    l->new_post = 1;
     l->primary = 20;
     l->magazine = l->capacity = 12;
     if (vals) {
@@ -1466,28 +1572,68 @@ void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
 }
 
-/* The route handlers in mortar_setup (0x423910), spawn_setup
- * (0x48F310) and hopper_setup (0x439540). Only register the paths dispatched by ow_ua_runs_rules.
- * These classes do not run the laborer's hunt. */
+/* defender_mortar_setup (0x423910), which the setups of the missile and the
+ * small defender (0x451CD0, 0x451D30) call before their own changes. */
+void ow_hy_defender_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                         int32_t side, int32_t hp, int32_t type)
+{
+    memset(l, 0, sizeof *l);
+    l->type = type;
+    l->mortar = 1;
+    l->max_hp = hp;
+    /* The 1090 missile slot is selected from the mission at build time. */
+    if (type != 1090) {
+        const ow_weapon_spec *gun;
+        l->primary = type == 1030 ? 27 : 22;
+        gun = ow_weapon_get(l->primary);
+        if (gun)
+            l->capacity = l->magazine = gun->max_ammo;
+    }
+    l->range = 0x7D00;
+    l->close_range = 0x5780;
+    l->speed = vals->f1c0;
+    l->turn_rate = vals->f1cc;
+    l->turn_speed = vals->f1bc;
+    l->drive_speed = vals->f1c8;
+    l->phase = vals->f1d0;
+    l->side = side;
+    l->hp = hp;
+    l->last_hp = 25;
+    l->hunt_kind = 1;
+    l->new_post = 1;
+    l->growl_sound = vals->f1f8;
+    l->growl_timer = vals->f1f4;
+    ow_hy_steer_init(&l->steer, type == 1110 ? 128 : 224);
+    l->steer.probe = l->steer.probe_base = 640;
+    (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 110);
+    (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 100);
+    (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 80);
+    (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 100);
+    (void)ow_hy_order_add(&l->o184, "fixed attack", r_hunt184_cond, r_mortar_hunt_run, r_mortar_hunt_end);
+    l->en178 = 1;
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
+    (void)ow_hy_order_add(&l->orders, "patrol and defend", r_pd_cond, r_pd_run, r_pd_end);
+    (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
+    (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
+    (void)ow_hy_order_add(&l->orders, "flee", r_flee_cond, r_flee_run, r_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", r_att_cond, r_attack_run, r_att_end);
+    (void)ow_hy_order_add(&l->orders, "hunt", r_hunt_cond, r_hunt_run, r_hunt_end);
+    (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
+    (void)ow_hy_order_add(&l->orders, "freeze", r_freeze_cond, r_freeze_run, r_freeze_end);
+}
+
+/* The route handlers in spawn_setup (0x48F310) and hopper_setup (0x439540).
+ * Only register the paths dispatched by ow_ua_runs_rules. These classes do
+ * not run the laborer's hunt. */
 void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                       int32_t side, int32_t hp, int32_t type)
 {
-    int mortar = type == 1030 || type == 1090;
     int spawn = type == 1190;
     memset(l, 0, sizeof *l);
-    l->mortar = mortar != 0;
+    l->type = type;
     l->max_hp = hp;
-    if (mortar) {
-        /* The 1090 missile slot is selected from the mission at build time. */
-        if (type == 1030) {
-            l->primary = 27;
-            l->capacity = l->magazine = 3;
-        }
-        (void)ow_hy_order_add(&l->o184, "mortar hunt", r_hunt184_cond,
-                              r_mortar_hunt_run, r_mortar_hunt_end);
-    }
-    l->range = mortar ? 0x7D00 : (spawn ? 0xC80 : 0x6400);
-    l->close_range = mortar ? 0x5780 : (spawn ? 0x640 : 0x1900);
+    l->range = spawn ? 0xC80 : 0x6400;
+    l->close_range = spawn ? 0x640 : 0x1900;
     l->speed = vals->f1c0;
     l->turn_rate = vals->f1cc;
     l->turn_speed = vals->f1bc;
@@ -1498,8 +1644,8 @@ void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->last_hp = 25;
     l->growl_sound = vals->f1f8;
     l->growl_timer = vals->f1f4;
-    ow_hy_steer_init(&l->steer, mortar ? 224 : (spawn ? 96 : 128));
-    l->steer.probe = l->steer.probe_base = mortar ? 640 : 960;
+    ow_hy_steer_init(&l->steer, spawn ? 96 : 128);
+    l->steer.probe = l->steer.probe_base = 960;
     (void)ow_hy_prio_add(&l->targeting, "get target from script", r_script_target, 110);
     (void)ow_hy_prio_add(&l->targeting, "target the closest player", r_closest_player, 100);
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 80);
@@ -1508,11 +1654,6 @@ void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     (void)ow_hy_order_add(&l->orders, "patrol and evade", r_pe_cond, r_pe_run, r_pe_end);
     if (!spawn)
         (void)ow_hy_order_add(&l->orders, "search and destroy", r_sd_cond, r_sd_run, r_sd_end);
-    if (mortar) {
-        (void)ow_hy_order_add(&l->orders, "hold", r_hold_cond, r_hold_run, r_hold_end);
-        /* 0x423E2F registers the same Fire On callbacks as the laborer. */
-        (void)ow_hy_order_add(&l->orders, "fire", r_fire_cond, r_fire_run, r_fire_end);
-    }
 }
 
 void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
@@ -1577,6 +1718,7 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->last_hp = 0x19;
     l->close_range = 0x5780;
     l->hunt_kind = 1;
+    l->new_post = 1;
     l->assassin = 1;
     l->max_hp = hp;
     l->cue_target = -1;

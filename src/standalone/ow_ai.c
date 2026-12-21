@@ -1679,7 +1679,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
     sq = &ctx->actors.squads[s];
     memset(&w, 0, sizeof w);
     ai_member_order(sim, ui, &w);
-    rules = ow_ua_runs_rules(sq->type, cmd, w.order.target, w.order_unit_is_player);
+    rules = ow_ua_runs_rules(sq->type, cmd, w.order.target);
     if (!sq->materialized || !(rules || (sq->hydran && ai_order_stands(cmd)))) {
         if (ctx->actors_own[ui]) {
             if (sq->type == 100) {
