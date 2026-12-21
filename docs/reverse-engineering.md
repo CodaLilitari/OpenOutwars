@@ -592,7 +592,7 @@ When the rule ends, the condition sorts the case again on the next tick.
 The round 2 recordings have eight laborer squads materialized from tick 0 that move on the supported orders (`tests/phase4/test_unit_actors.c`, with game data):
 
 - `Jug01`'s units 1, 2 and 3 match on all 900 ticks, and `oasis6`'s unit 4 on all 901. Jug01's unit 1 is the laborer that walks to the alarm: it comes to rest beside it without setting it off, as in the original. Units 2 and 3 stand on Hold until their laborers see the player and post "unit is threatened" (triggers 0 and 4, from ticks 6 and 15, each on the original's ticks), which gives them Patrol & Evade.
-- `Mik01` unit 3 first differs in materialization at tick 406. Unit 27 matches 484 position samples in the movement check.
+- `Mik01`'s unit 3 matches on all 409 ticks that the movement check covers, and unit 27 on all 1,874.
 - `oasis6` units 2 and 6 now match all 901 ticks. Remembering waypoint arrivals restores the change of active squads at tick 239.
 
 No laborer squad on Search & Destroy is materialized in the original recordings: `Anub01`'s unit 7, `oasis6`'s unit 9 and `rag02`'s unit 38 move only by the abstract move, as in the port. Nor is one on Attack or Flee: no laborer squad carries Flee, the four that start on Attack in `Anub01` never materialize, and the triggers that would give Attack to the others do not fire in these recordings (`tools/mis_tool.py` for the orders).

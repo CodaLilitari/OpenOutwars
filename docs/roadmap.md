@@ -136,7 +136,7 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Preserve the [eight exact replays](#goal-unit-parity-in-the-eight-traces) while measuring draws between ticks and broadening coverage to longer combat and untested orders. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state).
+1. Preserve the [eight exact replays](#goal-unit-parity-in-the-eight-traces) while measuring draws between ticks and broadening coverage to longer combat and untested orders. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state) and the [free runs](traces.md#current-measurements), which measure what the missing draws change.
 2. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 3. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
 4. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

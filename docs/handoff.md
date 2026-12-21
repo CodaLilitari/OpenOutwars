@@ -5,6 +5,35 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**21 December 2026** · Red checked the 19 December review below on separate
+builds and prepared its branch for `main` (`red/parity-merge`).
+
+- **The result holds.** A second comparator, which reads the recordings and
+  the standalone's dumps itself, finds every player field, trigger and squad
+  the same on all 6,882 ticks (149,248 squad rows). With every recorded
+  outcome replaced by zeros (player, triggers, squads and footer) the dumps
+  are the same bytes, so only the inputs, the timing, the mission clock and
+  the random states reach the simulation. The nine emulation runs listed in
+  the review reproduce, and the four rule fixtures print the values that the
+  tests hold.
+- **Beyond the recordings.** All 38 missions ran for up to 6,000 ticks under
+  the address and undefined-behaviour sanitizers, once idle and twice with a
+  random player that moves, jumps and fires: 114 runs without a report.
+- **Fixed for the merge.**
+  - The engine did not link with `OW_ENABLE_INPUT=OFF`, which the Windows and
+    macOS CI jobs use: `ow_mcp_server.c` needs the key names, and those were
+    in a file that needs SDL. They are now in `src/platform/ow_dik_names.c`.
+  - `ow_fly_steer.c` was missing from Android's source list.
+  - `tools/replay_traces.py` conflicted with `main`. The stricter validator
+    stays, with `main`'s rule that only dumps carry an end state (`e=`).
+  - Three emulation tools did not find `ANUB03.MIS` and `rag02.MIS` on
+    file systems that distinguish case.
+- **New measurement.** [Free runs](traces.md#current-measurements) replay
+  without the recorded random states. Three recordings still match
+  throughout; the others first differ between ticks 1 and 54.
+- **Not checked here:** the MSVC, macOS, Android and WebAssembly builds. CI
+  has not run on this work yet.
+
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including
 Jug01's full 900 ticks and Mik01 through victory. The exact comparison
@@ -127,17 +156,15 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 - **The standalone engine still differs from the original**
   ([traces.md](traces.md), `python3 tools/replay_traces.py`):
-  - In seven recordings some squads already differ at tick 0.
-    Materialized squads move by their members' class ticks (26 vtables, 21
-    tick functions; 394 functions, about 107 KB, not reimplemented;
-    [Unit actors](reverse-engineering.md#unit-actors)). The standalone now
-    builds the members and materializes them as the original does. The
-    members of standing Hydran squads tick (the ground following), and the
-    laborers and berzerkers run their own rules on the orders ported so far;
-    42 of 44 standing squads match on every tick while both games
-    materialize them alike ([Materializing the members](reverse-engineering.md#materializing-the-members)).
-    The walking assassin can also hunt after a threat. The "unit is threatened" and "unit
-    receives damage" trigger events come from the class code too.
+  - Every squad matches on every tick of all eight recordings. Materialized
+    squads move by their members' class ticks (26 vtables, 21 tick
+    functions; [Unit actors](reverse-engineering.md#unit-actors)). The
+    standalone builds the members and materializes them as the original
+    does, and the classes in the recordings run their own rules on the
+    orders they carry there (`ow_ua_runs_rules` in
+    `src/standalone/ow_unit_actors.c`). Other classes and orders still move
+    the standalone's own way. The "unit is threatened" and "unit receives
+    damage" trigger events come from the class code too.
   - The actors draw from the game's `rand()`, which the original seeds from its
     clock. The recorder now writes the generator's state on every tick line and
     the standalone uses the same generator, resynced per tick in replays
@@ -245,7 +272,7 @@ The steering matches the original on a scripted run under emulation
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
 `Jug01`'s player, squads, triggers and result agree on all 900 ticks. The [19 December review](review-2026-12-19.md) lists the next checks.
-More traces (item 4) follow once the units match these eight.
+More traces (item 4) come next, now that the units match these eight.
 
 ## Latest handoff, 15 December 2026 (evening)
 
