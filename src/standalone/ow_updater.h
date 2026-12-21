@@ -34,8 +34,10 @@
 extern "C" {
 #endif
 
+/* Every build passes the version (CMakeLists.txt, docs/releasing.md); 0.0.0
+ * marks one that did not. */
 #ifndef OW_CLIENT_VERSION
-#define OW_CLIENT_VERSION "0.1.0"
+#define OW_CLIENT_VERSION "0.0.0"
 #endif
 
 #define OW_UPDATER_REPO_OWNER         "CodaLilitari"

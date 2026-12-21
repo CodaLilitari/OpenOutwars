@@ -12,9 +12,14 @@ def stbDir = project.hasProperty('stbSourceDir')
         ? file(project.property('stbSourceDir'))
         : new File(owBuildRoot, 'stb-src')
 
+// The release workflow passes the tag's version; a build from source takes the
+// one in the top-level CMakeLists.txt.
 def owVersionName = project.hasProperty('owVersionName')
         ? project.property('owVersionName').toString()
-        : '0.1.0'
+        : new File(owRepoRoot, 'CMakeLists.txt').text.find(/(?<=set\(OW_CLIENT_VERSION ")[^"]+/)
+if (!owVersionName) {
+    throw new GradleException('No client version: CMakeLists.txt sets no OW_CLIENT_VERSION')
+}
 def owVersionCode = project.hasProperty('owVersionCode')
         ? Integer.parseInt(project.property('owVersionCode').toString())
         : 1
@@ -72,6 +77,7 @@ android {
             cmake {
                 arguments '-DANDROID_PLATFORM=android-26',
                         '-DANDROID_STL=c++_static',
+                        "-DOW_CLIENT_VERSION=${owVersionName}",
                         "-DOW_SDL3_SOURCE_DIR=${sdl3Dir.absolutePath}",
                         "-DOW_STB_SOURCE_DIR=${stbDir.absolutePath}"
             }

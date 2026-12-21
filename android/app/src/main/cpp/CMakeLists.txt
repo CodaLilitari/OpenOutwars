@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(OpenOutwarsAndroid
-    VERSION 0.1.0
     DESCRIPTION "OpenOutwars Android SDL3 + OpenGL ES 3.0 NDK build"
     LANGUAGES C CXX
 )
@@ -15,6 +14,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 get_filename_component(OW_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../.." ABSOLUTE)
+
+# The client's version, from Gradle's owVersionName (android/app/build.gradle).
+set(OW_CLIENT_VERSION "" CACHE STRING "OpenOutwars client release version (SemVer)")
+if(OW_CLIENT_VERSION STREQUAL "")
+    message(FATAL_ERROR "Pass -DOW_CLIENT_VERSION=<version>, as android/app/build.gradle does.")
+endif()
 
 # Warning helper for our own C11 code (never applied to SDL3 or stb).
 add_library(ow_android_warnings INTERFACE)
@@ -204,7 +209,7 @@ target_compile_definitions(ow_android_core PUBLIC
     OW_HAVE_STB_VORBIS=1
     OW_HAVE_FFMPEG=0
     OW_GL3_GLES3=1
-    "OW_CLIENT_VERSION=\"${PROJECT_VERSION}\""
+    "OW_CLIENT_VERSION=\"${OW_CLIENT_VERSION}\""
     ${OW_STAGE2_DEFS}
 )
 

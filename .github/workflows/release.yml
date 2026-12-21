@@ -1,9 +1,25 @@
 name: OpenOutwars Multi-Platform Release
+run-name: ${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && format('Release {0}', inputs.tag || github.ref_name) || 'Release rehearsal (publishes nothing)' }}
 
+# A v* tag builds, audits and publishes a release; a run by hand does the same,
+# as a draft unless told otherwise. A push to main, and a pull request that
+# changes how releases are built, run the same jobs as a rehearsal: it stops
+# before publishing and never sees the release's signing secrets
+# (docs/releasing.md).
 on:
   push:
+    branches: ["main"]
     tags:
       - "v*"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/release.yml"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "android/**"
+      - "src/hook/build.ps1"
+      - "tools/release_audit.py"
   workflow_dispatch:
     inputs:
       tag:
@@ -17,15 +33,54 @@ on:
         default: true
         type: boolean
 
-permissions:
-  contents: write
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+# Only publish-release may write.
+permissions:
+  contents: read
 
 jobs:
+  release-version:
+    # The tag is the version: every build below gets it from here, and
+    # audit-bundles checks that every client reports it.
+    name: Read the Version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.read.outputs.tag }}
+      version: ${{ steps.read.outputs.version }}
+      rehearsal: ${{ steps.read.outputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version from the tag, or name a rehearsal
+        id: read
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          REHEARSAL=false
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${DISPATCH_TAG}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="$(python3 tools/release_audit.py rehearsal-tag "${GITHUB_RUN_NUMBER}")"
+            REHEARSAL=true
+          fi
+          VERSION="$(python3 tools/release_audit.py version "${TAG}")"
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "rehearsal=${REHEARSAL}"
+          } | tee -a "$GITHUB_OUTPUT"
+
   release-windows-x64:
     name: Package Windows x64
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +96,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64 || exit /b 1
           cmake -S . -B build-win-x64 -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
+            -DOW_CLIENT_VERSION=%OW_VERSION% ^
             -DOW_ENABLE_RENDERER=ON ^
             -DOW_ENABLE_SDL3GPU=OFF ^
             -DOW_ENABLE_INPUT=ON ^
@@ -95,9 +151,15 @@ jobs:
         with:
           name: dist-windows-x64
           path: dist/OpenOutwars-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
 
   release-windows-arm64:
     name: Package Windows arm64
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +172,7 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 || exit /b 1
           cmake -S . -B build-win-arm64 -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
+            -DOW_CLIENT_VERSION=%OW_VERSION% ^
             -DCMAKE_SYSTEM_NAME=Windows ^
             -DCMAKE_SYSTEM_PROCESSOR=ARM64 ^
             -DOW_ENABLE_RENDERER=ON ^
@@ -148,9 +211,15 @@ jobs:
         with:
           name: dist-windows-arm64
           path: dist/OpenOutwars-*-windows-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
 
   release-macos:
     name: Package macOS (${{ matrix.arch }})
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -173,6 +242,7 @@ jobs:
         run: |
           cmake -S . -B build-macos -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOW_CLIENT_VERSION="${OW_VERSION}" \
             -DOW_ENABLE_RENDERER=ON \
             -DOW_ENABLE_SDL3GPU=OFF \
             -DOW_ENABLE_INPUT=ON \
@@ -192,7 +262,7 @@ jobs:
       - name: Assemble OpenOutwars.app Bundle and Tarball
         run: |
           TAG="${RELEASE_TAG}"
-          VER="${TAG#v}"
+          VER="${OW_VERSION}"
           STAGE="stage/OpenOutwars-${TAG}-macos-${{ matrix.arch }}"
           APP="${STAGE}/OpenOutwars.app"
           mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources" dist
@@ -242,9 +312,15 @@ jobs:
         with:
           name: dist-macos-${{ matrix.arch }}
           path: dist/OpenOutwars-*-macos-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
 
   release-linux:
     name: Package Linux (${{ matrix.arch }})
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -279,6 +355,7 @@ jobs:
         run: |
           cmake -S . -B build-linux -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOW_CLIENT_VERSION="${OW_VERSION}" \
             -DOW_ENABLE_RENDERER=ON \
             -DOW_ENABLE_SDL3GPU=ON \
             -DOW_ENABLE_INPUT=ON \
@@ -328,9 +405,15 @@ jobs:
         with:
           name: dist-linux-${{ matrix.arch }}
           path: dist/OpenOutwars-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
 
   release-android:
     name: Package Android Universal APK
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -376,9 +459,15 @@ jobs:
       # docs/releasing.md; from then on the secrets are required.
       - name: Load the Android release signing key
         env:
-          OW_ANDROID_KEYSTORE_BASE64: ${{ secrets.OW_ANDROID_KEYSTORE_BASE64 }}
-          OW_ANDROID_KEYSTORE_PASS: ${{ secrets.OW_ANDROID_KEYSTORE_PASSWORD }}
+          REHEARSAL: ${{ needs.release-version.outputs.rehearsal }}
+          OW_ANDROID_KEYSTORE_BASE64: ${{ needs.release-version.outputs.rehearsal == 'false' && secrets.OW_ANDROID_KEYSTORE_BASE64 || '' }}
+          OW_ANDROID_KEYSTORE_PASS: ${{ needs.release-version.outputs.rehearsal == 'false' && secrets.OW_ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
+          if [ "${REHEARSAL}" != "false" ]; then
+            echo "A rehearsal signs its APK with a throwaway key."
+            echo "OW_ANDROID_RELEASE_KEY=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
           EXPECTED="$(sed -n '/^## Android signing certificate/,/^## /p' docs/releasing.md \
                       | grep -oE '[0-9a-f]{64}' | head -n 1 || true)"
           echo "OW_ANDROID_EXPECTED_CERT=${EXPECTED}" >> "$GITHUB_ENV"
@@ -405,19 +494,18 @@ jobs:
 
       - name: Build Android Universal APK (arm64-v8a + armeabi-v7a)
         env:
-          OW_ANDROID_KEYSTORE_PASS: ${{ secrets.OW_ANDROID_KEYSTORE_PASSWORD }}
-          OW_ANDROID_KEY_PASS: ${{ secrets.OW_ANDROID_KEYSTORE_PASSWORD }}
+          OW_ANDROID_KEYSTORE_PASS: ${{ needs.release-version.outputs.rehearsal == 'false' && secrets.OW_ANDROID_KEYSTORE_PASSWORD || '' }}
+          OW_ANDROID_KEY_PASS: ${{ needs.release-version.outputs.rehearsal == 'false' && secrets.OW_ANDROID_KEYSTORE_PASSWORD || '' }}
           OW_ANDROID_KEY_ALIAS: openoutwars
         run: |
           TAG="${RELEASE_TAG}"
-          VER="${TAG#v}"
           # versionCode rises with every release: MAJOR*1000000 + MINOR*1000 + PATCH.
-          CORE="${VER%%[-+]*}"
+          CORE="${OW_VERSION%%[-+]*}"
           IFS=. read -r V_MAJ V_MIN V_PAT <<< "${CORE}"
           VERCODE=$(( 10#${V_MAJ:-0} * 1000000 + 10#${V_MIN:-0} * 1000 + 10#${V_PAT:-0} ))
           if [ "${VERCODE}" -lt 1 ]; then VERCODE=1; fi
           gradle --project-dir android assembleRelease \
-            -PowVersionName="${VER}" \
+            -PowVersionName="${OW_VERSION}" \
             -PowVersionCode="${VERCODE}" \
             -Psdl3SourceDir="$RUNNER_TEMP/sdl3-src" \
             -PstbSourceDir="$RUNNER_TEMP/stb-src" \
@@ -462,9 +550,15 @@ jobs:
         with:
           name: dist-android
           path: dist/OpenOutwars-*-android-universal.apk
+          if-no-files-found: error
+          retention-days: 14
 
   release-wasm:
     name: Package WebAssembly + WebGL 2
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+      OW_VERSION: ${{ needs.release-version.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -486,6 +580,7 @@ jobs:
         run: |
           emcmake cmake -S . -B build-wasm -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOW_CLIENT_VERSION="${OW_VERSION}" \
             -DOW_ENABLE_RENDERER=OFF \
             -DOW_ENABLE_SDL3GPU=OFF \
             -DOW_ENABLE_INPUT=OFF \
@@ -513,11 +608,16 @@ jobs:
         with:
           name: dist-wasm
           path: dist/OpenOutwars-*-wasm-webgl2.zip
+          if-no-files-found: error
+          retention-days: 14
 
   release-hook:
     # dinput.dll for the GOG 1.00 outwars.exe, built and tested with Open Watcom
     # 2.0 as in CI, shipped as its own small zip with a plain-text note.
     name: Package Hook DLL (GOG 1.00)
+    needs: release-version
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -548,11 +648,16 @@ jobs:
         with:
           name: dist-hook
           path: dist/OpenOutwars-*-hook-gog-1.00.zip
+          if-no-files-found: error
+          retention-days: 14
 
-  publish-release:
-    name: Checksum & Publish GitHub Release
+  audit-bundles:
+    # Every platform there, none of the game's files, the license files, and the
+    # tag's version in every client (tools/release_audit.py).
+    name: Audit & Checksum the Bundles
     runs-on: ubuntu-24.04
     needs:
+      - release-version
       - release-hook
       - release-windows-x64
       - release-windows-arm64
@@ -560,47 +665,55 @@ jobs:
       - release-linux
       - release-android
       - release-wasm
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Download All Platform Bundles
         uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: dist
           merge-multiple: true
 
-      - name: Audit Bundles (Zero Retail Assets + Required License Files) & Compute SHA256SUMS.txt
+      - name: Audit the bundles and write SHA256SUMS.txt
+        run: |
+          ls -la dist
+          python3 tools/release_audit.py check dist "${RELEASE_TAG}"
+          cat dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sha256sums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    if: needs.release-version.outputs.rehearsal == 'false'
+    runs-on: ubuntu-24.04
+    needs:
+      - release-version
+      - audit-bundles
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the Audited Bundles and Their Checksums
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check the bundles against the audit's checksums
         run: |
           cd dist
-          ls -la
-          for f in OpenOutwars-*.zip OpenOutwars-*.apk; do
-            [ -f "$f" ] || continue
-            if unzip -l "$f" | grep -iE '\.(mis|dpc|tpc|gpc|rpc|ff|gry)$'; then
-              echo "ERROR: Forbidden retail game asset found inside $f"
-              exit 1
-            fi
-            for req in LICENSE NOTICE LICENSE-ADDENDUM.md; do
-              if ! unzip -l "$f" | grep -qE "([[:space:]]|/)${req}$"; then
-                echo "ERROR: Required license file ${req} missing from $f"
-                exit 1
-              fi
-            done
-          done
-          for f in OpenOutwars-*.tar.gz; do
-            [ -f "$f" ] || continue
-            if tar -tzf "$f" | grep -iE '\.(mis|dpc|tpc|gpc|rpc|ff|gry)$'; then
-              echo "ERROR: Forbidden retail game asset found inside $f"
-              exit 1
-            fi
-            for req in LICENSE NOTICE LICENSE-ADDENDUM.md; do
-              if ! tar -tzf "$f" | grep -qE "(^|/)${req}$"; then
-                echo "ERROR: Required license file ${req} missing from $f"
-                exit 1
-              fi
-            done
-          done
-          sha256sum OpenOutwars-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
 
       # Release signing switches on when src/standalone/ow_release_keys.h lists a
       # key (docs/releasing.md). Until then a release publishes straight away and
@@ -665,6 +778,7 @@ jobs:
                 --title "OpenOutwars ${TAG}" \
                 --notes-file release-notes.md \
                 --generate-notes \
+                --target "${GITHUB_SHA}" \
                 --draft
             fi
             {
@@ -692,6 +806,7 @@ jobs:
                 --title "OpenOutwars ${TAG}" \
                 --notes-file release-notes.md \
                 --generate-notes \
+                --target "${GITHUB_SHA}" \
                 ${DRAFT_FLAG}
             fi
             echo "${TAG} was released unsigned: src/standalone/ow_release_keys.h lists no release key (docs/releasing.md)." >> "$GITHUB_STEP_SUMMARY"

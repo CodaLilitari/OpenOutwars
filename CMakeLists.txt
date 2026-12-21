@@ -6,8 +6,13 @@ project(OpenOutwarsPhase3
     LANGUAGES C CXX
 )
 
-# Single source of truth for standalone client release version (SemVer).
-set(OW_CLIENT_VERSION "0.1.0" CACHE STRING "OpenOutwars client release version (SemVer)")
+# The client's version (SemVer), also read by android/app/build.gradle. The
+# release workflow passes the tag's version instead (-DOW_CLIENT_VERSION); what
+# stands here is for builds from source: the next release, marked -dev
+# (docs/releasing.md). No cache entry, so an existing build tree follows it.
+if(NOT DEFINED OW_CLIENT_VERSION)
+    set(OW_CLIENT_VERSION "0.2.0-dev")
+endif()
 
 # Strictly C11 (no GNU extensions) for portable C cores; C++20 for optional
 # libdatachannel WebRTC wrapper in Milestone 3D.
