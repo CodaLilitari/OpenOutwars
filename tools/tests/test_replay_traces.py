@@ -109,6 +109,11 @@ class ReplayTracesTests(unittest.TestCase):
             dump[2] += f" | {bad}"
             with self.assertRaises(ValueError, msg=bad):
                 rt.validate_owtr_text("\n".join(dump))
+        # Original recordings only supply r= and c=.
+        original = SAMPLE_OWTR.splitlines()
+        original[2] += " | r=0x1 c=2 e=0x3"
+        with self.assertRaises(ValueError):
+            rt.validate_owtr_text("\n".join(original))
 
     def test_footer_is_optional_but_must_be_last_and_count_frames(self):
         lines = SAMPLE_OWTR.splitlines()

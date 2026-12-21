@@ -125,7 +125,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         if len(parts) not in (3, 4):
             raise ValueError(f"{where}: expected 3 or 4 pipe-separated sections")
         if len(parts) == 4:
-            # The standalone dump also records the generator's end state (e=).
+            # Only a standalone dump records the generator's end state (e=).
             toks = parts[3].split()
             if not toks:
                 raise ValueError(f"{where}: empty fourth section")
@@ -136,12 +136,12 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
                 _decimal(toks[0][2:], where)
                 clock_ticks += 1
                 toks = toks[1:]
-            if toks and RNG_END_RE.match(toks[0]):
+            if toks and not header["original_sim"] and RNG_END_RE.match(toks[0]):
                 rng_end_ticks += 1
                 toks = toks[1:]
             if toks:
                 raise ValueError(
-                    f"{where}: expected optional r=0x..., c=..., e=0x... in order, got "
+                    f"{where}: expected optional r=0x..., c=..., e=0x... (dumps only) in order, got "
                     f"{parts[3].strip()!r}"
                 )
 
