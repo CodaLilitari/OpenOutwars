@@ -83,6 +83,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         endif()
     endif()
 
+    # ow_mcp_server.c takes key names (ow_dik_from_name) in every build; the
+    # input library that holds them (ow_input) is only built with SDL3 input.
+    set(_ow_p4_dik_names_src "")
+    if(NOT TARGET ow_input)
+        set(_ow_p4_dik_names_src src/platform/ow_dik_names.c)
+    endif()
+
     list(REMOVE_DUPLICATES _ow_p4_defs)
 
     add_library(ow_standalone_core STATIC
@@ -110,6 +117,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_stage2_stubs.c
         ${OW_STAGE2_STANDALONE_SOURCES}
         ${_ow_p4_net_http_src}
+        ${_ow_p4_dik_names_src}
     )
     target_include_directories(ow_standalone_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src

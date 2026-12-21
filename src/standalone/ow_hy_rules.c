@@ -1918,7 +1918,7 @@ static int32_t r_hover_step(ow_hy_rule_ctx *c, ow_hy_hover_counter *h)
         h->returning = 1;
         h->direction = (int8_t)-h->direction;
     }
-    h->count += h->returning ? -1 : 1;
+    h->count = (int16_t)(h->count + (h->returning ? -1 : 1));
     if (h->count < 0)
         h->fresh = 1;
     return h->direction;
