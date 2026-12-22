@@ -217,7 +217,7 @@ typedef struct ow_body_control_context {
     void *user;
     int slot;
     int scripted;
-    const ow_col_marines *marines;
+    const ow_col_crowd *crowd; /* who can be in the way, or NULL */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,

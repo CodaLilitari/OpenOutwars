@@ -49,7 +49,7 @@ typedef struct ow_col_part {
     int32_t  pos[3];                          /* +0xEC: current world position */
     int32_t  probe_count;                     /* +0xF8: 1..OW_COL_MAX_PROBES */
     int16_t  probes[OW_COL_MAX_PROBES][3];    /* +0xFC: local probe offsets (stride 8 in exe) */
-    int32_t  bound_radius;                    /* +0x160->+0x10: default 1000 */
+    int32_t  bound_radius;                    /* +0x10 of its own model's root (+0x160), 0: 1000 */
     uint32_t z_proj_mask;                     /* +0x170: per-probe vertical Z depth bitmask */
     int32_t  ray;                             /* 0x1353748: a line of probes. The first solid volume
                                                  around one of them ends the search */
@@ -81,22 +81,24 @@ int     ow_col_pose_child(const ow_model_pose *pose, uint16_t id, uint8_t count)
 /* and whether a transform turns with it, and its matrix then: */
 int     ow_col_pose_turn(const ow_model_pose *pose, uint16_t id, int32_t mat[9]);
 
-/* The walking suits' solid volume follows joint 1. The surrounding
- * visual uses the orientation from before the actor turned. */
-typedef struct ow_col_suit {
-    const ow_dpc_scene *scene;
-    int32_t pos[3];
-    int16_t angles[3];
-    ow_col_joint root;
-} ow_col_suit;
+/* Somebody's visual, which can be in the way of a body: his model, where it
+ * stands, which is where he was a step ago, and how. */
+typedef struct ow_col_visual {
+    const ow_dpc_scene *model;
+    int32_t             pos[3];
+    int32_t             mat[9];
+    int                 suit;  /* he wears one: its solid volume hangs from joint */
+    ow_col_joint        joint;
+    ow_model_pose       pose;  /* a queen's. All others are as solid whatever they show. */
+} ow_col_visual;
 
-/* The marines on their feet whose suits a body can bump into: at most one for
- * each of the 48 visuals */
-#define OW_COL_MAX_MARINES 48
-typedef struct ow_col_marines {
-    ow_col_suit parts[OW_COL_MAX_MARINES];
-    int count;
-} ow_col_marines;
+/* Everybody who is to be seen, the last of the 48 visuals first: in this order
+ * the original goes through them (0xF90014) */
+#define OW_COL_MAX_VISUALS 48
+typedef struct ow_col_crowd {
+    ow_col_visual visuals[OW_COL_MAX_VISUALS];
+    int           count;
+} ow_col_crowd;
 
 /* Result of hierarchy_raycast (0x4C8FD0 / 0x4C8F38) */
 typedef struct ow_col_ray_result {
@@ -181,7 +183,9 @@ void    ow_col_slide_response(int32_t local_vy, int16_t cur_yaw,
                               int32_t walk_speed, int32_t run_speed, int32_t glider_max,
                               const int32_t nrm[3], int16_t out[3]);
 
-/* Setup the 6 exact player collision probes from 0x431A60 (walking vs glider) */
+/* Setup the 6 exact player collision probes from 0x431A60 (walking vs glider).
+ * Every suit's model has the same bound. */
+#define OW_COL_SUIT_BOUND 373
 void    ow_col_setup_player_part(ow_col_part *part,
                                  const int32_t pos[3],
                                  const int16_t angles_ow[3],
@@ -195,10 +199,11 @@ int32_t ow_col_hierarchy_collide(const ow_dpc_scene *scene,
                                  int32_t extra_r_sq,
                                  ow_col_hit hits[OW_COL_MAX_PROBES]);
 
-/* Continue with unclaimed probes after the terrain pass (0x4EAFF0). */
-void    ow_col_collide_suit(const ow_col_suit *suit, const ow_col_part *part,
-                            const int32_t prev_rot[9], const int32_t prev_pos[3],
-                            ow_col_hit hits[OW_COL_MAX_PROBES]);
+/* What 0x4EAFF0 does after the level: the probes that nothing has stopped yet
+ * against everybody. The first one that stops a probe keeps it. */
+void    ow_col_collide_crowd(const ow_col_crowd *crowd, const ow_col_part *part,
+                             const int32_t prev_rot[9], const int32_t prev_pos[3],
+                             ow_col_hit hits[OW_COL_MAX_PROBES]);
 
 void    ow_col_part_collide_world(const ow_dpc_scene *scene,
                                   const ow_col_part *part,

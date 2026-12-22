@@ -603,7 +603,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
                                  const ow_dpc_scene *scene,
                                  const ow_ramps_world *ramps,
                                  ow_body_rand15_fn rng_fn, void *rng_user,
-                                 const ow_col_marines *marines, ow_body_tick_events *ev)
+                                 const ow_col_crowd *crowd, ow_body_tick_events *ev)
 {
     ow_col_part part;
     ow_col_hit hits[OW_COL_MAX_PROBES];
@@ -696,10 +696,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     prev_pos_lifted[2] = b_wadd(b->prev_pos[2], b->airborne != 0u ? 0x40 : 0x20);
     ow_col_part_collide_world(scene, &part, prev_rot, prev_pos_lifted, 1, hits);
 
-    if (marines) {
-        for (k = 0; k < marines->count && k < OW_COL_MAX_MARINES; ++k)
-            ow_col_collide_suit(&marines->parts[k], &part, prev_rot, prev_pos_lifted, hits);
-    }
+    ow_col_collide_crowd(crowd, &part, prev_rot, prev_pos_lifted, hits);
 
     /* Stage 3: dead glider impact check (mission.c:22538-22559) */
     if (b->dead != 0u && b->glider_active != 0u) {
@@ -1491,7 +1488,7 @@ void ow_body_control_tick(ow_body_state *b,
     body_angles_integrate(b, f60);
     body_pos_integrate(b, pos, f60, scale);
     body_physics_collide(b, pos, k_turn_l, k_turn_r, scale, scene, ramps, rng_fn, rng_user,
-                         ctx ? ctx->marines : NULL, ev);
+                         ctx ? ctx->crowd : NULL, ev);
 
     /* Save post-collision pose for next tick's swept collision (mission.c:25098-25100) */
     b->prev_pos[0]    = pos[0];
