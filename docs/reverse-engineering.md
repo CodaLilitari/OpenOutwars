@@ -316,7 +316,7 @@ In ANUB03 the ten missile defenders (1090) share mortar setup and draw for sound
 
 ### Sound range and defender mortars
 
-The sound checks for walking assassins, flyers, laborers and mortars use the listener at `0xF8C2B8`. Squad targeting still uses the actor position. The listener starts at zero. Each squad update hears the previous frame's camera. In the default chase view (`0x0B`), `0x4A883A` initializes the offset to `(0, -480, 160)` and `0x4A8910` initializes smoothing to 40. See `ow_camera_tick` in `src/hook/mission.c` and `ow_body_listener_step` in `src/standalone/ow_body_core.c`. Both Q12 transforms around the clamp affect rounding. Its angles, which turn the muzzles of the player's guns, are part of the body (`view`). This models open space, with no camera obstruction correction, alternate views or manual camera offsets. The camera matches the original under emulation, a dead or quickly turning player and the glider included ([Projectiles](#projectiles)).
+The sound checks for walking assassins, flyers, laborers and mortars use the listener at `0xF8C2B8`, which is where [the camera](#the-players-camera) was in the frame before. It starts at zero. Squad targeting still uses the actor position. Of the camera's transforms both Q12 ones around the clamp affect rounding. Its angles, which turn the muzzles of the player's guns, are part of the body (`view`).
 
 An external diagnostic synchronized input, clock and RNG to the first 899 frames of Mik01 on a private copy of the GOG executable. The instrumented game reproduced all 899 original `T` lines. The standalone calculated all 899 listener coordinates independently. At tick 159 the listener is `(24067, 24224, 3315)` while the player is at `(24293, 24692, 3178)`. This distinction changes the flyer sound timer, then the fourth mortar's turn. The laborer's hunt draw at `0x445DB4` on tick 520 belongs in slot 43 (zero based). It now moves `(+7, -13, -2)` on tick 521. None of the diagnostic data is an input to the standalone.
 
@@ -432,6 +432,47 @@ Two things came up there. The game computes in double precision (its runtime loa
 
 **Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player on the wings, or in another suit than the mission's, is hit by his size and not by his model.
 
+### The player's camera
+
+`camera_tick` (`0x4A690C`) moves the camera at the end of every update, for whoever sits at the computer. It is a part of his body, with the view at byte `+3`, its place at `+0x364` and its turn at `+0x35C`.
+
+| View | Key | Where the camera wants to be |
+| --- | --- | --- |
+| `0x0A`, first person | F5 | 96 above his middle, turned as he aims |
+| `0x0B`, near | F6 | 480 behind him and 160 above, or 64 when it looks more than 75° up or down |
+| `0x0C`, far | F7 | 768 behind and 256 above, or 32 from 60° on |
+| `0x0D`, helicopter | F8 | 3,200 behind and 960 above; it looks 15° over him |
+| `0x0E`, drop camera | F9 | where it is; it looks 5° over him |
+| `0x0F`, close | none | 320 behind and 128 above, or 32 from 75° on |
+
+The names and the keys are those of the reference card. F3 goes on to the next view and F4 back to the one before, and both stop at the ends. All seven (actions `0x49` to `0x4F`) have one latch (`0x434022`, `0x527C3C`), so none counts while another is held. The dead have no keys, and leave the first person (`0x434007`). View `0x10` is for watching others in a network game and for the cheat that flies with a missile.
+
+**A life begins** with the near view and with the camera at his own place (`0x472CBE`, `0x4734CC`, `0x42EB18`), so in the first second it draws back out of him. Nothing of his inside shows, because faces that look away are not drawn ([What the original draws](renderer.md#what-the-original-draws)).
+
+**From behind.** The place turns with his aim, and in a twentieth of a second the camera covers a part of the way to it: 40 percent, one more in seven of eight updates and 90 in the end, but 26 near a wall or while he is on the wings, and 2 when he is dead. Up and down it is 26, 18 in the close view and 2 for the dead. In the near view it never falls back further than 480. It looks where he aims, 1° lower, or 2° in the far view. In the air, 320 above the ground and more, it leans half as much as he does, and as much as he does while he rolls or flips. In a quick turn it looks at him. When he dies it goes to the far place, or 1,920 behind and 320 above him when he was on the wings, and looks at him too.
+
+**Walls** (`camera_wall_clip`, `0x4A8458`). A look goes from him to the place that the camera wants, through the level only. When something is in between it wants to be 96 in front of that, but at least 128 behind him, and as long as he stands not lower than 96 above him.
+
+**Places.** In a volume with the id `0x1645`, two in `Anub04` and one in `ANUB05`, he has the close view, unless he looks from his own eyes, and when he comes out the view that he had before (`0x42FB3B`, `0x430243`). In the level that is called `anub05` such a place also changes how far the fog and the picture reach: 300 and 400 meters in there, 150 and 200 once he is in water or acid, 300 and 400 when he leaves that, and 1,400 and 1,500 outside, where the mission itself says 1,000 for both. The level of detail does not shorten these. The player of `ANUB05` begins in such a place.
+
+**The picture** (`hud_prepare_inner`, `0x442030`, with `view_setup_4e1498`) takes in 70° from the left to the right. While the panel is shown only the upper 101/120 of the screen belongs to it, so its middle lies above the screen's.
+
+**The crosshair.** `player_camera_update` (`0x474CC0`) projects a point 32,000 ahead of him along his aim, and `hud_reticle` (`0x4ADB58`) draws four strokes around it, each from a 60th to a 120th of the picture's height away, in every view (`0x47AA95`, `0x47AB00`). One that would not be whole in the picture is left out (`0x4ADDCC`). The camera follows his turns a little late, and so the crosshair runs ahead of the middle.
+
+**The ear.** Sounds are heard from the camera, as it is turned (`0x4D07E0`). After drawing, `sound_frame` (`0x4AE960`) copies its place to the listener (`0xF8C2B8`), and the actors of the next update [go by that](#sound-range-and-defender-mortars).
+
+**From his own eyes** he is not drawn (`0x470664`), and he does not lean when he turns by the keys (`0x42DDEC`).
+
+**In the port** the picture, the display and the ear have this one camera (`ow_body_camera` in `src/standalone/ow_body_core.h`, `ow_sim_camera`, `src/standalone/ow_camera.h`). On a wide screen the enhanced mode shows more to the sides. An action for touch screens and agents goes round the five views that have a key.
+
+**The check.** `tools/emulate_camera.py` runs `camera_tick` for 3,600 updates in the open, on foot and on the wings, with the views changing, quick turns, hits and a death in it, and for 600 more in the level of each of the 38 missions, through walls and all. It also runs what changes the view, for 6,000 updates of a player who presses the keys and goes through places at random. `tests/phase4/test_camera.c` gets the same everywhere.
+
+**Not ported:** the keys that turn the camera about him (`0x50` to `0x55`), watching others (`0x63` and `0x64`), and the missile's view.
+
+### The player's wings
+
+The key for the wings (action `0x30`, G on the reference card; `0x43448B` to `0x434722`) does something only in a mission that begins on them, with "Glider Wing" as its start (`0xA026D4`). Those are ANUB03, DEAD03, JUG02, jug03, rag05 and the multiplayer mission anub3m, and there every suit has wings. In a network game the host decides in his dialog (`0x71BE7C`, from `0x46619E`), where the port goes by the mission. They open at any time. They do not fold while he is upside down, rolls, flips or looks more than 70° (`0x320`) up or down. While they are open the camera's near place is 32 higher and its far one 64. `tools/emulate_camera.py` presses this key as well.
+
 ### The player's target
 
 A part of `player_local_actions_tick` (`0x46F6AD` to `0x46FBB0`), which runs only for whoever sits at the computer, keeps his target or finds him another. It does so twice in an update, before and after the camera moves (`0x474CC0`). The record is at player `+0x45EC`, and `0x44F1F4` sets it up: the side that is spared, the range in units of 32 (`+6`, always 2,000), whether there is a target (`+8`), his place in the list of actors (`+0xA`), the actor (`+0xC`) and his position (`+0x10`).
@@ -539,7 +580,7 @@ The player says the line, and the first of the squad who lives (`0x41494C`) answ
 
 **A mistake of the original's.** A line has three wordings, drawn with `rand() % 9` (`0x4A2B30`). It looks as if the player, speaker 10 or 11, was to have a draw of his own, `rand() % 3`. But the test is on the place in the list of actors that the line comes from, so whoever speaks from above place 9 has that draw. The player's lines come from place 0.
 
-**In the port** (`ow_marine_command`, `src/standalone/ow_sim.c`) C is the camera, so V opens the menu, and the letters A, E, R, W and F move the player or do something else. One that is down when the menu opens goes on with that and chooses nothing. `tools/emulate_marines.py` and `tests/phase4/test_marines.c` compare the commands with the original among the marines' scenes, the order and the lines included, and `tests/phase4/test_squads.c` gives each of them in the game, by its letter and by its action.
+**In the port** (`ow_marine_command`, `src/standalone/ow_sim.c`) the letters A, E, R, W and F move the player or do something else when the menu is not open. One that is down when it opens goes on with that and chooses nothing. `tools/emulate_marines.py` and `tests/phase4/test_marines.c` compare the commands with the original among the marines' scenes, the order and the lines included, and `tests/phase4/test_squads.c` gives each of them in the game, by its letter and by its action.
 
 ### Escort weapons and target lifetime
 
@@ -581,6 +622,8 @@ The [diagnostic comparison](review-2026-12-19.md#three-ways-to-check-random-stat
 The direct launcher (`src/hook/mission.c` near line 10335) sets the player model at `0xA04635` from `rand() & 1`. At `0x483258` the load snapshot already contains that roll. Reading bit 16 selects the same model without an extra draw. At `0x48B677` escorts use the mission suit and IDs 2 and 4 take the female variant. In rag02 the player and mate have separate assault skeletons (`0x539694` and `0x5397C4`). In Anub01 and oasis6 both use the same variant.
 
 `motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. One who glides writes no pose (`0x49E1CB`), and is solid with the one that the model has.
+
+Which of several marines in the same suit wrote last depends on the camera. Drawing goes from the visual that was made last to the first and leaves out who is not in view (`render_collect`, `0x4DF338`, `+0x16A`). The port goes the other way and takes everybody as in view (`ai_marine_poses` in `src/standalone/ow_ai.c`), which is still open.
 
 * At rag02 tick 1 the escort's identity root gives a foot push of `(-12, -20, 0)` at depth 23. The alternative shared player root from `fwait7.mc` also matches the first root of `fstand1.mc`. Its depth-2 contact has normal Z 1452 and is rejected at `0x43072A`.
 * The switch to clip 9 (`0x49E7F4`) starts playback without advancing it (`0x49E9DD`). During negative time the translation moves halfway to the first frame per update and angles move 35 percent. The joint before ticks 3, 4 and 5 progresses through `(2,100,216)`, `(3,150,324)` and `(5,200,432)`. The last is `frun2.mc` frame zero.

@@ -238,16 +238,20 @@ static void game_compute_active_atmo(const ow_game *g,
     float zfar;
 
     if (g->sim.loaded) {
+        /* The fog of a place is as far away at every level of detail (0x42FBA1) */
+        const ow_body_camera *cam = &g->sim.camera;
+        const int own = cam->reach > 0;
         ow_atmosphere_build_mis(out_atmo,
                                 g->sim.mission.atmo_raw.fog_on,
                                 g->fog_enabled,
-                                g->detail_level,
+                                own ? (uint32_t)OW_DETAIL_HIGH : g->detail_level,
                                 g->sim.mission.atmo_raw.fog_rgb,
                                 g->sim.mission.atmo_raw.background_rgb,
-                                g->sim.mission.atmo_raw.fog_range,
-                                g->sim.mission.atmo_raw.clip_range,
+                                own ? (uint32_t)cam->fog : g->sim.mission.atmo_raw.fog_range,
+                                own ? (uint32_t)cam->reach : g->sim.mission.atmo_raw.clip_range,
                                 g->sim.mission.atmo_raw.fog_power,
                                 root_shift);
+        out_atmo->detail_level = g->detail_level;
         if (g->visual_mode == OW_VMODE_ENHANCED) {
             /* Enhanced mode: scale fog with detail level while extending far clip
              * cleanly for widescreen/high-res visibility. */
@@ -270,15 +274,24 @@ static void game_compute_active_atmo(const ow_game *g,
     }
 }
 
-static void game_get_active_camera(const ow_game *g, float eye[3], float target[3], float up[3])
+void ow_game_camera(const ow_game *g, ow_camera *cam)
 {
+    /* The original's display leaves the picture what is above its panel. */
+    const int panel = !g->hide_hud && g->hud != NULL && ow_game_effective_hud_style(g) == OW_HUD_STYLE_CLASSIC;
+    ow_p3_atmosphere atmo;
+    int32_t pos[3], axes[9];
+    float zfar;
+    memset(cam, 0, sizeof *cam);
     if (g->has_camera_override) {
-        memcpy(eye, g->cam_override_eye, 3u * sizeof(float));
-        memcpy(target, g->cam_override_target, 3u * sizeof(float));
-        memcpy(up, g->cam_override_up, 3u * sizeof(float));
+        ow_camera_aim(cam, g->cam_override_eye, g->cam_override_target, g->cam_override_up);
     } else {
-        ow_sim_get_camera(&g->sim, eye, target, up);
+        ow_sim_camera(&g->sim, pos, axes);
+        ow_camera_take(cam, pos, axes);
     }
+    game_compute_active_atmo(g, &atmo, &zfar);
+    ow_camera_lens(cam, g->visual.width > 0 ? g->visual.width : 640, g->visual.height > 0 ? g->visual.height : 480,
+                   g->visual.wide_fov != 0, panel ? OW_CAMERA_ABOVE_PANEL : 1.0f);
+    ow_camera_matrix(cam, 16.0f, zfar);
 }
 
 static void resolve_visual_switches(int32_t mode, int32_t w, int32_t h, ow_visual_switches *out)
@@ -321,65 +334,6 @@ void ow_game_config_defaults(ow_game_config *cfg)
 /* ---------------------------------------------------------------------------
  * 3D Camera Math, Dynamic Markers & 2D RGB565 HUD Overlay
  * --------------------------------------------------------------------------- */
-
-static void mat4_mul(const float a[16], const float b[16], float out[16])
-{
-    int c, r, k;
-    for (c = 0; c < 4; c++) {
-        for (r = 0; r < 4; r++) {
-            float sum = 0.0f;
-            for (k = 0; k < 4; k++) {
-                sum += a[k * 4 + r] * b[c * 4 + k];
-            }
-            out[c * 4 + r] = sum;
-        }
-    }
-}
-
-static void build_view_proj(const float eye[3], const float target[3],
-                            float fov_y_rad, int32_t w, int32_t h, int wide_fov,
-                            float znear, float zfar, float out_mvp[16])
-{
-    float fx = target[0] - eye[0];
-    float fy = target[1] - eye[1];
-    float fz = target[2] - eye[2];
-    float flen = sqrtf(fx * fx + fy * fy + fz * fz);
-    float rx, ry, rz, rlen;
-    float ux, uy, uz;
-    float view[16], proj[16];
-    float aspect = (wide_fov && h > 0) ? ((float)w / (float)h) : (4.0f / 3.0f);
-    float f = 1.0f / tanf(fov_y_rad * 0.5f);
-
-    if (flen < 0.001f) flen = 1.0f;
-    fx /= flen; fy /= flen; fz /= flen;
-    rx = fy;
-    ry = -fx;
-    rz = 0.0f;
-    rlen = sqrtf(rx * rx + ry * ry + rz * rz);
-    if (rlen < 0.001f) {
-        rx = 1.0f; ry = 0.0f; rz = 0.0f;
-    } else {
-        rx /= rlen; ry /= rlen; rz /= rlen;
-    }
-    ux = ry * fz - rz * fy;
-    uy = rz * fx - rx * fz;
-    uz = rx * fy - ry * fx;
-
-    memset(view, 0, sizeof(view));
-    view[0]  = rx;  view[4]  = ry;  view[8]  = rz;  view[12] = -(rx * eye[0] + ry * eye[1] + rz * eye[2]);
-    view[1]  = ux;  view[5]  = uy;  view[9]  = uz;  view[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
-    view[2]  = -fx; view[6]  = -fy; view[10] = -fz; view[14] =  (fx * eye[0] + fy * eye[1] + fz * eye[2]);
-    view[15] = 1.0f;
-
-    memset(proj, 0, sizeof(proj));
-    proj[0]  = f / aspect;
-    proj[5]  = f;
-    proj[10] = (zfar + znear) / (znear - zfar);
-    proj[11] = -1.0f;
-    proj[14] = (2.0f * zfar * znear) / (znear - zfar);
-
-    mat4_mul(proj, view, out_mvp);
-}
 
 static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -577,9 +531,9 @@ static void update_batch_view_dist(ow_dpc_batch *b, const float eye[3])
     }
 }
 
-static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
-                                   const float target[3], float zfar)
+static void game_draw_dpc_fallback(ow_game *g, const ow_camera *cam)
 {
+    const float *eye = cam->eye;
     ow_draw_state st;
     uint32_t i;
 
@@ -598,13 +552,9 @@ static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
         uint32_t cap = 512u;
         int32_t count, ii;
         int is_classic = (g->visual_mode != OW_VMODE_ENHANCED);
-        float fwd[3] = { target[0] - eye[0], target[1] - eye[1], target[2] - eye[2] };
-        float flen = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+        const float *fwd = cam->front;
         ow_gpu_vertex *vbuf = NULL;
         uint32_t vcap = 0u;
-
-        if (flen > 0.001f) { fwd[0] /= flen; fwd[1] /= flen; fwd[2] /= flen; }
-        else { fwd[0] = 0.0f; fwd[1] = 1.0f; fwd[2] = 0.0f; }
 
         memset(&opts, 0, sizeof(opts));
         opts.cam_pos[0]   = (int32_t)lroundf(eye[0]);
@@ -616,7 +566,7 @@ static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
         opts.use_cam_fwd  = 1;
         opts.detail_level = g->detail_level;
         opts.use_switches = 1;
-        opts.clip_range   = is_classic ? zfar : 0.0f;
+        opts.clip_range   = is_classic ? cam->zfar : 0.0f;
 
         count = ow_dpc_eval_frame(&g->sim.dpc, &opts, inst, cap, &g->last_render_stats);
         g->has_last_render_stats = (count >= 0) ? 1 : 0;
@@ -636,6 +586,7 @@ static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
             if (midx < 0 || (uint32_t)midx >= g->sim.dpc.sg_mesh_count) continue;
             for (pi = 0u; pi < g->sim.dpc.sg_meshes[midx].part_count; pi++) {
                 const ow_dpc_mesh_part *part = &g->sim.dpc.sg_meshes[midx].parts[pi];
+                uint32_t vcount;
                 if (part->vcount == 0u || part->icount == 0u) continue;
                 if (part->vcount > vcap) {
                     ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(
@@ -644,21 +595,21 @@ static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
                     vbuf = nv;
                     vcap = part->vcount;
                 }
-                ow_dpc_transform_mesh_part(part, &inst[ii].rot[0][0], inst[ii].move, inst[ii].scale,
-                                           eye, fwd, is_classic, vbuf);
+                vcount = ow_dpc_transform_mesh_part(part, &inst[ii].rot[0][0], inst[ii].move, inst[ii].scale,
+                                                    eye, fwd, is_classic, vbuf);
+                if (vcount == 0u) continue;
                 st.texture_slot = part->tex_slot;
                 st.blend_mode   = part->blend_mode;
                 st.wrap_uv      = part->wrap_uv;
                 st.fog_enabled  = part->fog_disable ? 0u : 1u;
-                (void)ow_renderer_draw_primitives(g->renderer, vbuf, part->vcount,
-                                                  part->indices, part->icount, &st);
+                (void)ow_renderer_draw_primitives(g->renderer, vbuf, vcount, part->indices, vcount, &st);
             }
             for (pi = 0u; pi < g->sim.dpc.sg_meshes[midx].sprite_count; pi++) {
                 static const uint32_t k_qidx[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
                 const ow_dpc_sprite *sp = &g->sim.dpc.sg_meshes[midx].sprites[pi];
                 ow_gpu_vertex qv[4];
                 if (!ow_dpc_transform_sprite(sp, &inst[ii].rot[0][0], inst[ii].move, inst[ii].scale,
-                                             eye, fwd, is_classic, qv)) {
+                                             eye, fwd, cam->top, is_classic, qv)) {
                     continue;
                 }
                 st.texture_slot = sp->tex_slot;
@@ -698,9 +649,9 @@ static void game_draw_dpc_fallback(ow_game *g, const float eye[3],
 
 static void game_render_frame(ow_game *g, uint32_t dt_ms)
 {
-    float eye[3], target[3], up[3], mvp[16];
     float zfar = 32000.0f;
     ow_camera cam;
+    const float *eye = cam.eye;
     uint32_t i;
     int shell_active = (g->shell != NULL && ow_shell_is_active(g->shell));
     int in_shell_menu = (shell_active && ow_shell_get_screen(g->shell) != OW_SHELL_IN_GAME);
@@ -714,27 +665,10 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
         game_upload_textures(g);
     }
 
-    game_get_active_camera(g, eye, target, up);
     game_compute_active_atmo(g, &g->active_atmo, &zfar);
     g->has_active_atmo = 1;
     g->last_zfar       = zfar;
-
-    {
-        build_view_proj(eye, target, 60.0f * OW_PI_F / 180.0f,
-                        fb_w, fb_h,
-                        g->visual.wide_fov, 16.0f, zfar, mvp);
-        memset(&cam, 0, sizeof(cam));
-        memcpy(cam.eye, eye, sizeof(eye));
-        memcpy(cam.target, target, sizeof(target));
-        memcpy(cam.up, up, sizeof(up));
-        cam.fov_y_rad = 60.0f * OW_PI_F / 180.0f;
-        cam.znear     = 16.0f;
-        cam.zfar      = zfar;
-        cam.width     = fb_w;
-        cam.height    = fb_h;
-        cam.wide_fov  = g->visual.wide_fov;
-        memcpy(cam.view_proj, mvp, sizeof(mvp));
-    }
+    ow_game_camera(g, &cam);
 
     if (g->sim.loaded) {
         ow_renderer_set_atmosphere(g->renderer, &g->active_atmo);
@@ -744,7 +678,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
         ow_render_scene_set_visual_mode(g->render_scene, g->visual_mode);
         ow_render_scene_set_atmosphere(g->render_scene, &g->active_atmo);
     }
-    ow_renderer_set_view_proj(g->renderer, mvp);
+    ow_renderer_set_view_proj(g->renderer, cam.view_proj);
     ow_renderer_begin_frame(g->renderer);
 
     /* Stage 2 animated 3D scene renderer hook (falls back to Phase 4 when stubbed) */
@@ -756,7 +690,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
         } else {
             /* 1. World .DPC geometry (preserved per-frame scene graph or synthetic fallback) */
             if (g->sim.has_dpc) {
-                game_draw_dpc_fallback(g, eye, target, zfar);
+                game_draw_dpc_fallback(g, &cam);
             }
 
             /* 2. Active units */
@@ -814,6 +748,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
             ow_hud_set_visual_mode(g->hud, g->visual_mode);
             ow_hud_set_style(g->hud, g->hud_style);
             ow_hud_set_res_strings(g->hud, g->res_strings);
+            ow_hud_set_camera(g->hud, &cam);
         }
         if (g->hide_hud) {
             ow_renderer_clear_2d_overlay(g->renderer);
@@ -1447,20 +1382,6 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         sin.has_dik = 1;
         ow_game_read_keys(game, sin.dik_keys);
 
-        if (sin.dik_keys[OW_DIK_F1] & 0x80u) {
-            (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_SW, 0, 0);
-        } else if (sin.dik_keys[OW_DIK_F2] & 0x80u) {
-            (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, 0, 0);
-        } else if (sin.dik_keys[OW_DIK_F3] & 0x80u) {
-            (void)ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, 0, 0);
-        } else if (sin.dik_keys[OW_DIK_F5] & 0x80u) {
-            (void)ow_game_set_detail_level(game, (int32_t)OW_DETAIL_LOW);
-        } else if (sin.dik_keys[OW_DIK_F6] & 0x80u) {
-            (void)ow_game_set_detail_level(game, (int32_t)OW_DETAIL_MEDIUM);
-        } else if (sin.dik_keys[OW_DIK_F7] & 0x80u) {
-            (void)ow_game_set_detail_level(game, (int32_t)OW_DETAIL_HIGH);
-        }
-
         ow_input_read_pointer(game->input, &ptr);
         sin.mouse_dx = (float)ptr.rel_x;
         sin.mouse_dy = (float)ptr.rel_y;
@@ -1496,21 +1417,7 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
         if (!ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms)) {
-            ow_p3_listener lst;
-            float yaw_r = game->sim.player.yaw_deg * (OW_PI_F / 180.0f);
-            int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
-            int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
             int32_t cues[OW_SIM_AUDIO_QUEUE_CAP];
-            memset(&lst, 0, sizeof(lst));
-            lst.offset[0]  = game->sim.player.pos[0];
-            lst.offset[1]  = game->sim.player.pos[1];
-            lst.offset[2]  = game->sim.player.pos[2];
-            /* 3x3 fixed 4.12 basis: right, forward, up */
-            lst.basis[0]   = cy;  lst.basis[1] = -sx; lst.basis[2] = 0;
-            lst.basis[3]   = sx;  lst.basis[4] =  cy; lst.basis[5] = 0;
-            lst.basis[6]   = 0;   lst.basis[7] =   0; lst.basis[8] = 4096;
-            lst.master_vol = 32767;
-            ow_audio_refresh_listener(game->audio, &lst);
             (void)ow_sim_drain_audio_cues(&game->sim, cues, OW_SIM_AUDIO_QUEUE_CAP);
         }
     }
@@ -1671,15 +1578,15 @@ int ow_game_get_last_render_stats(const ow_game *game,
         return 1;
     }
     if (game->sim.loaded && game->sim.has_dpc && game->sim.dpc.sg_node_count > 0u) {
-        float eye[3], target[3], up[3];
+        ow_camera cam;
         ow_dpc_eval_options opts;
         ow_dpc_eval_stats st;
         int is_classic = (game->visual_mode != OW_VMODE_ENHANCED);
-        game_get_active_camera(game, eye, target, up);
+        ow_game_camera(game, &cam);
         memset(&opts, 0, sizeof(opts));
-        opts.cam_pos[0]   = (int32_t)lroundf(eye[0]);
-        opts.cam_pos[1]   = (int32_t)lroundf(eye[1]);
-        opts.cam_pos[2]   = (int32_t)lroundf(eye[2]);
+        opts.cam_pos[0]   = (int32_t)lroundf(cam.eye[0]);
+        opts.cam_pos[1]   = (int32_t)lroundf(cam.eye[1]);
+        opts.cam_pos[2]   = (int32_t)lroundf(cam.eye[2]);
         opts.detail_level = game->detail_level;
         opts.use_switches = 1;
         opts.clip_range   = is_classic ? zfar : 0.0f;
@@ -1742,7 +1649,15 @@ void ow_game_read_keys(ow_game *game, uint8_t keys[256])
         } else if (fresh && k == OW_DIK_ESCAPE) {
             game->quit_requested = 1;
         }
-        if (game->taken_dik[k]) keys[k] = 0u;
+        if (game->taken_dik[k]) {
+            keys[k] = 0u;
+        } else if (fresh && k == OW_DIK_F10) {
+            (void)ow_game_set_visual_mode(game, game->visual_mode >= OW_VMODE_ENHANCED ? OW_VMODE_CLASSIC_SW
+                                                                                       : game->visual_mode + 1, 0, 0);
+        } else if (fresh && k == OW_DIK_F11) {
+            (void)ow_game_set_detail_level(game, game->detail_level >= (uint32_t)OW_DETAIL_HIGH
+                                                 ? (int32_t)OW_DETAIL_LOW : (int32_t)game->detail_level + 1);
+        }
     }
 }
 

@@ -17,6 +17,7 @@
 #include "standalone/ow_shell.h"
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_camera.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_proj_core.h"
 
@@ -40,6 +41,8 @@ struct ow_hud {
     uint16_t *fb;
     int32_t   fb_w;
     int32_t   fb_h;
+    ow_camera camera;     /* the picture's */
+    int       has_camera; /* somebody has set it for the next one */
 };
 
 /* Exact owres.dll string IDs loaded by outwars.exe HUD ctor (0x4406D4..0x440A0E)
@@ -281,53 +284,60 @@ static void hud_draw_text(const ow_hud *hud, int32_t x, int32_t y,
  * 3D -> 2D Target Projection for Target Lock Brackets
  * --------------------------------------------------------------------------- */
 
-static int hud_project_world(const ow_sim *sim, const float pt[3],
-                             int32_t fb_w, int32_t fb_h,
-                             int32_t *out_sx, int32_t *out_sy, float *out_dist)
+/* Where a point of the level is on the screen, and how far away. 0 when it is
+ * not in the picture, or close to its edge. */
+static int hud_project_world(const ow_hud *hud, const float pt[3], int32_t *out_sx, int32_t *out_sy, float *out_dist)
 {
-    float eye[3], target[3], up[3];
-    float fx, fy, fz, flen;
-    float rx, ry, rz, rlen;
-    float ux, uy, uz;
-    float dx, dy, dz, vz, vx, vy;
-    float fov_y = 60.0f * OW_PI_F / 180.0f;
-    float f = 1.0f / tanf(fov_y * 0.5f);
-    float aspect = (fb_w > 0 && fb_h > 0) ? ((float)fb_w / (float)fb_h) : (4.0f / 3.0f);
-    float ndc_x, ndc_y;
-
-    ow_sim_get_camera(sim, eye, target, up);
-    fx = target[0] - eye[0];
-    fy = target[1] - eye[1];
-    fz = target[2] - eye[2];
-    flen = sqrtf(fx * fx + fy * fy + fz * fz);
-    if (flen < 0.001f) return 0;
-    fx /= flen; fy /= flen; fz /= flen;
-
-    rx = fy; ry = -fx; rz = 0.0f;
-    rlen = sqrtf(rx * rx + ry * ry);
-    if (rlen < 0.001f) { rx = 1.0f; ry = 0.0f; } else { rx /= rlen; ry /= rlen; }
-    ux = ry * fz - rz * fy;
-    uy = rz * fx - rx * fz;
-    uz = rx * fy - ry * fx;
-
-    dx = pt[0] - eye[0];
-    dy = pt[1] - eye[1];
-    dz = pt[2] - eye[2];
-    vz = dx * fx + dy * fy + dz * fz;
-    if (vz < 48.0f) return 0;
-
-    vx = dx * rx + dy * ry + dz * rz;
-    vy = dx * ux + dy * uy + dz * uz;
-    ndc_x = (vx / vz) * (f / aspect);
-    ndc_y = (vy / vz) * f;
-    if (ndc_x < -0.95f || ndc_x > 0.95f || ndc_y < -0.95f || ndc_y > 0.95f) {
+    const ow_camera *cam = &hud->camera;
+    const float edge_x = 0.025f * (float)cam->width, edge_y = 0.025f * (float)cam->height;
+    const float dx = pt[0] - cam->eye[0], dy = pt[1] - cam->eye[1], dz = pt[2] - cam->eye[2];
+    float x = 0.0f, y = 0.0f;
+    if (ow_camera_project(cam, pt, &x, &y) < 48.0f || x < edge_x || x > (float)cam->width - edge_x || y < edge_y ||
+        y > (float)cam->height - edge_y)
         return 0;
-    }
-
-    *out_sx   = (int32_t)((ndc_x * 0.5f + 0.5f) * (float)fb_w);
-    *out_sy   = (int32_t)((0.5f - ndc_y * 0.5f) * (float)fb_h);
+    *out_sx = (int32_t)x;
+    *out_sy = (int32_t)y;
     *out_dist = sqrtf(dx * dx + dy * dy + dz * dz);
     return 1;
+}
+
+/* player_camera_update (0x474CC0): the crosshair is where a point far ahead of
+ * the player is, in the direction in which he aims. So it leaves the middle while
+ * the camera comes after him. Returns 0 when that is far from the screen. */
+static int hud_aim(const ow_hud *hud, const ow_sim *sim, int32_t *out_x, int32_t *out_y)
+{
+    static const int32_t ahead[3] = {0, 0x7D00, 0};
+    int32_t m[9], d[3];
+    float at[3], x, y;
+    int k;
+    ow_col_angles_to_matrix(sim->player.combat.body.angles, m);
+    ow_col_mat3_mul_vec_t(m, ahead, d);
+    for (k = 0; k < 3; k++) at[k] = (float)sim->player.pos[k] + (float)d[k];
+    (void)ow_camera_project(&hud->camera, at, &x, &y);
+    if (!(fabsf(x) < 32000.0f && fabsf(y) < 32000.0f)) return 0;
+    *out_x = (int32_t)x;
+    *out_y = (int32_t)y;
+    return 1;
+}
+
+/* hud_reticle (0x4ADB58): four strokes towards that point, from a 60th of the
+ * picture's height away to half of that. One that is not all in the picture is
+ * left out (0x4ADDCC). It is red when the weapon reaches the target
+ * (0x4ADD90). */
+static void hud_reticle(const ow_hud *hud, const ow_sim *sim)
+{
+    static const int sides[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    const uint16_t col = sim->player.combat.target_in_range ? hud_rgb565(248, 0, 0) : hud_rgb565(0, 248, 0);
+    const int32_t h = (int32_t)lroundf((float)hud->fb_h * (1.0f - hud->camera.middle)), out = h / 60, in = h / 120;
+    int32_t x, y;
+    int k;
+    if (!hud_aim(hud, sim, &x, &y)) return;
+    for (k = 0; k < 4; k++) {
+        const int32_t x0 = x + sides[k][0] * out, y0 = y + sides[k][1] * out;
+        const int32_t x1 = x + sides[k][0] * in, y1 = y + sides[k][1] * in;
+        if (x0 >= 0 && x0 < hud->fb_w && y0 > 0 && y0 < h - 1 && x1 >= 0 && x1 < hud->fb_w && y1 > 0 && y1 < h - 1)
+            hud_line(hud->fb, hud->fb_w, hud->fb_h, x0, y0, x1, y1, col);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -410,7 +420,7 @@ static void hud_mate_names(ow_hud *hud, const ow_sim *sim)
         over[0] = (float)v.pos[0];
         over[1] = (float)v.pos[1];
         over[2] = (float)v.pos[2] + 128.0f;
-        if (!hud_project_world(sim, over, hud->fb_w, hud->fb_h, &x, &y, &dist)) continue;
+        if (!hud_project_world(hud, over, &x, &y, &dist)) continue;
         name = hud_mate_name(hud, v.id);
         len = (int32_t)strlen(name);
         hud_draw_text(hud, x - 4 * len, y - 3, name, hud_rgb565(0, 248, 0), len);
@@ -423,7 +433,7 @@ static int hud_target(const ow_hud *hud, const ow_sim *sim, int32_t *x, int32_t 
 {
     const ow_aim *t = &sim->player.combat.target;
     const float at[3] = {(float)t->pos[0], (float)t->pos[1], (float)t->pos[2]};
-    return t->kind != OW_AIM_NOTHING && hud_project_world(sim, at, hud->fb_w, hud->fb_h, x, y, dist);
+    return t->kind != OW_AIM_NOTHING && hud_project_world(hud, at, x, y, dist);
 }
 
 /* The menu of the player's commands to his squad: the last six lines of
@@ -687,6 +697,28 @@ void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl)
     if (hud != NULL) {
         hud->res_strings = tbl;
     }
+}
+
+void ow_hud_set_camera(ow_hud *hud, const ow_camera *cam)
+{
+    if (hud != NULL && cam != NULL) {
+        hud->camera = *cam;
+        hud->has_camera = 1;
+    }
+}
+
+/* The player's own camera for a picture under this display, unless there is one
+ * for it already */
+static void hud_take_camera(ow_hud *hud, const ow_sim *sim)
+{
+    int32_t pos[3], axes[9];
+    if (!hud->has_camera) {
+        ow_sim_camera(sim, pos, axes);
+        ow_camera_take(&hud->camera, pos, axes);
+        ow_camera_lens(&hud->camera, hud->fb_w, hud->fb_h, 1,
+                       ow_hud_effective_style(hud) == OW_HUD_STYLE_CLASSIC ? OW_CAMERA_ABOVE_PANEL : 1.0f);
+    }
+    hud->has_camera = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -971,7 +1003,6 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     uint16_t c_white = hud_rgb565(240, 240, 240);
     uint16_t c_yel   = hud_rgb565(222, 222, 0);
     uint16_t c_red   = hud_rgb565(248, 64, 56);
-    uint16_t c_grn   = hud_rgb565(64, 240, 96);
     uint16_t c_hi    = hud_rgb565(76, 188, 128);
     uint16_t c_lo    = hud_rgb565(24, 56, 40);
     uint8_t panel_bg[4] = { 8u, 18u, 14u, 192u };
@@ -1125,16 +1156,10 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
 
     /* 7. Center Crosshair & 3D Target / Nav Reticle Diamonds (0x4392F8 / 0x43EE14) */
     {
-        int32_t cx = fb_w / 2, cy = (fb_h * 41) / 96; /* upper 3D viewport center */
-        /* reticle_state_set (0x4ADD90) */
-        const uint16_t c_ret = sim->player.combat.target_in_range ? c_red : c_grn;
         int32_t tx = 0, ty = 0;
         float tdist = 0.0f;
 
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx - 7, cy, 5, 1, c_ret);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx + 3, cy, 5, 1, c_ret);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy - 7, 1, 5, c_ret);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 3, 1, 5, c_ret);
+        hud_reticle(hud, sim);
 
         /* Active nav beacon diamond (0x4392F8) */
         for (i = 0u; i < sim->mission.nav_count; i++) {
@@ -1146,7 +1171,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
             wp[0] = (float)np->world_pos[0];
             wp[1] = (float)np->world_pos[1];
             wp[2] = (float)np->world_pos[2] + 96.0f;
-            if (hud_project_world(sim, wp, fb_w, fb_h, &nx, &ny, &nd) && ny < (352 * fb_h) / 480) {
+            if (hud_project_world(hud, wp, &nx, &ny, &nd) && ny < (352 * fb_h) / 480) {
                 hud_line(hud->fb, fb_w, fb_h, nx, ny - 8, nx + 8, ny, c_yel);
                 hud_line(hud->fb, fb_w, fb_h, nx + 8, ny, nx, ny + 8, c_yel);
                 hud_line(hud->fb, fb_w, fb_h, nx, ny + 8, nx - 8, ny, c_yel);
@@ -1263,6 +1288,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     } else {
         memset(hud->fb, 0, (size_t)fb_w * (size_t)fb_h * sizeof(uint16_t));
     }
+    hud_take_camera(hud, sim);
 
     chat_draft[0] = '\0';
     if (shell != NULL) {
@@ -1504,16 +1530,17 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
      * one that he has chosen with the key */
     {
         const ow_player_combat_ext *pc = &sim->player.combat;
-        int32_t cx = fb_w / 2, cy = fb_h / 2;
         uint16_t c_cross = pc->target_in_range ? c_red : hud_rgb565(96, 255, 136);
-        int32_t tx = 0, ty = 0;
+        int32_t cx = 0, cy = 0, tx = 0, ty = 0;
         float tdist = 0.0f;
 
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx - 10, cy, 7, 1, c_cross);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx + 4,  cy, 7, 1, c_cross);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy - 10, 1, 7, c_cross);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 4,  1, 7, c_cross);
-        hud_put_px(hud->fb, fb_w, fb_h, cx, cy, c_gold);
+        if (hud_aim(hud, sim, &cx, &cy)) {
+            hud_fill_rect(hud->fb, fb_w, fb_h, cx - 10, cy, 7, 1, c_cross);
+            hud_fill_rect(hud->fb, fb_w, fb_h, cx + 4,  cy, 7, 1, c_cross);
+            hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy - 10, 1, 7, c_cross);
+            hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 4,  1, 7, c_cross);
+            hud_put_px(hud->fb, fb_w, fb_h, cx, cy, c_gold);
+        }
 
         if (hud_target(hud, sim, &tx, &ty, &tdist)) {
             const int32_t ui = pc->target.kind == OW_AIM_ACTOR ? ow_ai_actor_unit(sim, pc->target.index)

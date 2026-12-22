@@ -657,6 +657,44 @@ static void test_recorded_mission_clock(void)
     ow_sim_destroy(&sim);
 }
 
+/* The recorder writes the original's key for the view before (0x49) as the
+ * action that goes on to the next one here. */
+static void test_recorded_view_key(void)
+{
+    ow_mis_mission mis;
+    ow_sim sim;
+    ow_trace_file tf;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    ow_trace_frame frames[3];
+    uint32_t k;
+
+    build_synthetic_mission(&mis);
+    ow_sim_init(&sim);
+    CHECK(ow_sim_load(&sim, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load the mission");
+    memset(&tf, 0, sizeof(tf));
+    memset(frames, 0, sizeof(frames));
+    tf.schema_version = 1u;
+    snprintf(tf.mission, sizeof(tf.mission), "SYNTH01");
+    tf.original_sim = 1;
+    tf.tick_rate    = 60u;
+    tf.seed         = 77u;
+    tf.frame_count  = 3u;
+    tf.frames       = frames;
+    for (k = 0u; k < 3u; k++) {
+        frames[k].tick     = k;
+        frames[k].dt_ticks = 2;
+        frames[k].dt_us    = 33000u;
+        frames[k].actions  = OW_SIM_ACT_FORWARD | (k == 1u ? OW_SIM_ACT_CAMERA_TOGGLE : 0u);
+    }
+    ow_trace_diff_opts_defaults(&opts);
+    CHECK(sim.camera.view == OW_VIEW_NEAR, "a mission begins with the near view");
+    CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0, "the replay ran");
+    CHECK(sim.camera.view == OW_VIEW_FIRST, "the recorded key goes back to the first person");
+    CHECK(sim.player.pos[1] > 1000, "and he walks on");
+    ow_sim_destroy(&sim);
+}
+
 int main(void)
 {
     test_parser_valid_and_invalid();
@@ -665,6 +703,7 @@ int main(void)
     test_compare_frames_exact_and_tolerance();
     test_self_replay_and_injected_divergence();
     test_recorded_mission_clock();
+    test_recorded_view_key();
     printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

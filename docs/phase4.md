@@ -26,7 +26,8 @@ All Phase 4 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic
 | Path | Responsibility |
 | --- | --- |
 | `src/standalone/ow_formats.{h,c}` | Pure 64-bit read-only data loaders over `ow_vfs`: `.MML`, `.MIS` (v1.8 & v1.9, zero trailing bytes), `.DPC` (hierarchy, meshes, opcodes 0–15, scale nodes, switches, convex volumes, and heightfields — LOD bands and zones chosen per frame by `ow_dpc_eval_frame`), `.TPC` (8-bit paletted RGB555 + flags + shared palettes), `.GPC`/`.RPC` (`world_ground_at` ramp math), `.MC` (`motion.ff` skeletons + shortest-arc 4096-step interpolation), `units.ff`, `shelldb/*.spt`, and mission briefing text (`misn/<name>a.txt`). |
-| `src/standalone/ow_sim.{h,c}` | Deterministic fixed-timestep simulation core (`ow_sim_step`): the game's `rand()` generator (`0x4C65D9`, resynced per tick in trace replays), shift-delta heightfield contact math + `.GPC`/`.RPC` ramp fallback (mesh collision goes through the `hierarchy_collide` port in `ow_collide.c`), trigger & action evaluator (kinds 0–6 triggers, kinds 0–7 actions, cascading flag/counter/switch/unit events, countdowns, Effect 12 `TurnOffJets`, mission victory `result=4` / failure `result=5`), AI nav-point route stepping, pickups, projectiles, camera modes (3rd/1st/free), canonical SHA-256 state hash, and JSON snapshot serializer. |
+| `src/standalone/ow_sim.{h,c}` | Deterministic fixed-timestep simulation core (`ow_sim_step`): the game's `rand()` generator (`0x4C65D9`, resynced per tick in trace replays), shift-delta heightfield contact math + `.GPC`/`.RPC` ramp fallback (mesh collision goes through the `hierarchy_collide` port in `ow_collide.c`), trigger & action evaluator (kinds 0–6 triggers, kinds 0–7 actions, cascading flag/counter/switch/unit events, countdowns, Effect 12 `TurnOffJets`, mission victory `result=4` / failure `result=5`), AI nav-point route stepping, pickups, projectiles, the keys for the player's [views](reverse-engineering.md#the-players-camera), canonical SHA-256 state hash, and JSON snapshot serializer. |
+| `src/standalone/ow_body_core.{h,c}`, `ow_camera.h` | The player's body on foot and on the wings, and [his camera](reverse-engineering.md#the-players-camera) in each of its views (`ow_body_camera`). `ow_camera` is what a picture is seen with: a place, three axes and the lens, the same for the scene and for the marks of the display. |
 | `src/standalone/ow_dpc_walk.{h,c}`, `ow_structures.{h,c}` | The level-setup walk (`hierarchy_walk_named` `0x4DFCE4` over every root of the level `.DPC`, as `environment_dpc_setup` `0x4209A0` runs it) and the destructible structures it registers: the 55 records of `0x647920`, the `0xFA5` knock-down list, projectile hits, damage, destruction, blasts and splash (`0x42671C`, `0x426674`, `0x42649C`, `0x4260E4`, `0x425F2C`, `0x426AFC`, `0x427FF8`). Structure state is the switch byte in the raw `.DPC` image, which collision reads; `ow_sim_reset` puts the image back as loaded. |
 | `src/standalone/ow_hydran.{h,c}` | The Hydran ground actors' body (`body_tick` `0x451F30`: angular and local velocity into the actor's angles and position) and behavior stack (`behavior_push` `0x4179EC`, `behavior_stack_tick` `0x417DB0`) with the handlers of all behavior states and what each ground class registers for them, the motions that the models show (`track_update` `0x416BBC`), and the ground following (`hydran_move` `0x4481A8` with `ballistic_ground_test` `0x437F04`), ported from the original ([Hydran brain and body](reverse-engineering.md#hydran-brain-and-body)). On the real levels the ground following reproduces every height step of the standing Hydran squads in the traces of all seven recorded missions (`tests/phase4/test_hydran.c`). In the simulation (`ow_unit_actors.c`) the members of the ground classes run all of it under their class's rules. |
 | `src/standalone/ow_unit_setup.{h,c}` | The mission load's `rand()` draws: `unit_create`'s squad word, every class's setup (vtable `+0x10`) with the actor fields its draws set, and the marine weapon choices, in the original's order (`ow_unit_load_draws`; [The load's draws](reverse-engineering.md#the-loads-draws)). For every class and all seven recorded missions it makes the same draws as the original's code run under emulation (`tools/emulate_unit_load.py`, `tests/phase4/test_unit_setup.c`). The trace replay reports whether a recorded load's states agree; in all eight round 2 recordings they do. |
@@ -198,17 +199,18 @@ The keys are the same on the desktop, in the browser and with a keyboard on Andr
 | Space | jump, and the jets while it is held |
 | Left Ctrl | fire |
 | E, Q | next and previous weapon; in the browser also 1 to 6 |
-| G | glider |
+| G | the wings, in the missions that begin on them |
 | Enter, Backspace | lock on to whoever is nearest to the middle of the view, and let him go |
-| V | the menu of commands to the squad. Then A attack my target, E engage at will, R rejoin, H hold, W withdraw, F cease fire or fire at will |
+| C | the menu of commands to the squad. Then A attack my target, E engage at will, R rejoin, H hold, W withdraw, F cease fire or fire at will |
 | F | operate a switch |
 | X | set off the remote mine |
-| C | camera: from behind, first person, free |
 | T, Tab, Escape | chat, scores, pause menu; where there are no menus Escape ends the game |
-| F1, F2, F3 | classic software, classic Direct3D, enhanced |
-| F5, F6, F7 | low, medium, high detail; not in the browser |
+| F3, F4 | the next view and the one before |
+| F5 to F9 | first person, near, far, helicopter, drop camera ([The player's camera](reverse-engineering.md#the-players-camera)) |
+| F10 | the next way to draw: classic software, classic Direct3D, enhanced |
+| F11 | the next level of detail: low, medium, high; not in the browser |
 
-The original has the commands on C, which is the camera here. While the menu is open its letters do nothing else, but one that was down before goes on with what it did. A key that a menu or the chat has taken does nothing in the game until it is let go (`ow_game_read_keys`).
+The keys for the views, the wings and the commands are the original's. The browser has uses of its own for F3 to F9, so there they reach the game only while it has the mouse. While the menu is open its letters do nothing else, but one that was down before goes on with what it did. A key that a menu or the chat has taken does nothing in the game until it is let go (`ow_game_read_keys`).
 
 ### Client Auto-Updater (GitHub Releases)
 
@@ -269,7 +271,9 @@ Use `openoutwars-mcp` as a local stdio server, with no required arguments. The s
 
 Physical key names in `keys` use the same controls as numeric DirectInput scan codes. This corrects the former string mapping of E. Use E for next weapon and F for the switch. Use `actions:["use"]` for the independent use bit. `send_input` returns the combined action mask. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
 
-`target` in the snapshot is the player's target, or null: its `unit` or `player`, where he is, whether he is `locked` with the key and whether the weapon in use reaches him (`in_range`). `squad` has how many squadmates there are and live, the player's `order` to them, `cease_fire`, and whether the `menu` is open. An agent needs no menu: `actions` takes `lock_target`, `unlock_target`, `squad_attack`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` and `squad_fire`.
+`player.view` in the snapshot is the player's view: `first`, `near`, `far`, `helicopter`, `drop` or `close`. The action `camera` goes on to the next of the first five, and from the last to the first.
+
+`target` is the player's target, or null: its `unit` or `player`, where he is, whether he is `locked` with the key and whether the weapon in use reaches him (`in_range`). `squad` has how many squadmates there are and live, the player's `order` to them, `cease_fire`, and whether the `menu` is open. An agent needs no menu: `actions` takes `lock_target`, `unlock_target`, `squad_attack`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` and `squad_fire`.
 
 #### Compare a recording
 

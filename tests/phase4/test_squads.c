@@ -399,7 +399,7 @@ static void test_the_menu_of_commands(void)
         for (i = 0; i < 8; i++) {
             forget(&l);
             if (by_key) {
-                press(&l, OW_DIK_V);
+                press(&l, OW_DIK_C);
                 OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
                 press(&l, cases[i].key);
             } else {
@@ -429,12 +429,12 @@ static void test_the_menus_letters(void)
     steps(&l, 20);
 
     /* The key opens it and closes it, and does nothing while it is held. */
-    hold_key(&l, OW_DIK_V, 1);
+    hold_key(&l, OW_DIK_C, 1);
     steps(&l, 9);
     OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
-    hold_key(&l, OW_DIK_V, 0);
+    hold_key(&l, OW_DIK_C, 0);
     steps(&l, 1);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
     /* Without it the letters are no commands. */
     press(&l, OW_DIK_H);
@@ -443,7 +443,7 @@ static void test_the_menus_letters(void)
     /* A letter that was down before goes on with what it did: he walks. */
     hold_key(&l, OW_DIK_W, 1);
     steps(&l, 10);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     y = l.sim->player.pos[1];
     steps(&l, 10);
     OW_ASSERT(l.sim->player.pos[1] > y + 100);
@@ -474,9 +474,9 @@ static void test_the_menus_letters(void)
     /* E changes the weapon, but not from the menu, and A moves him aside. */
     weapon = l.sim->player.combat.active_weapon_slot;
     x = l.sim->player.pos[0];
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     press(&l, OW_DIK_E);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     press(&l, OW_DIK_A);
     OW_ASSERT_EQ_INT(l.sim->player.combat.active_weapon_slot, weapon);
     OW_ASSERT_EQ_INT(l.sim->player.pos[0], x);
@@ -484,11 +484,11 @@ static void test_the_menus_letters(void)
     OW_ASSERT(l.sim->player.combat.active_weapon_slot != weapon);
 
     /* There are no squads in a network game. */
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     press(&l, OW_DIK_R);
     OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
     l.sim->mission.multiplayer = 1;
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
     l.sim->input.actions = OW_SIM_ACT_SQUAD_HOLD;
     steps(&l, 1);
@@ -503,12 +503,12 @@ static void test_the_menus_letters(void)
         explode(&l, look(&l, PLAYERS, 0).pos);
     steps(&l, 5);
     forget(&l);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     press(&l, OW_DIK_H);
     OW_ASSERT(l.sim->squad_menu == 0 && wish(&l) == OW_ORD_ESCORT);
     OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER, OW_MARINE_LINE_HOLD), 0);
     /* and the menu is gone with the next mission */
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
     ow_sim_reset(l.sim, 7u);
     OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
@@ -692,7 +692,7 @@ static void test_the_target(void)
      * have looked around again. */
     l.sim->units[aside].invulnerable = 1;
     forget(&l);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     press(&l, OW_DIK_A);
     OW_ASSERT(wish(&l) == OW_ORD_ATTACK && !holds_fire(&l));
     OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER, OW_MARINE_LINE_ATTACK), 1);
@@ -2359,11 +2359,11 @@ static int draw_and_see(ow_render_scene *scene, const ow_sim *sim, const int32_t
 {
     static const ow_renderer_vtbl eyes = {.backend_name = "eyes", .draw_primitives = see};
     ow_renderer ren = {&eyes, NULL};
+    static const float origin[3] = {0.0f, 0.0f, 0.0f}, north[3] = {0.0f, 1.0f, 0.0f};
     ow_camera cam;
     const float yaw = ang != NULL ? (float)ang[2] * 3.14159265f / 2048.0f : 0.0f;
     memset(&cam, 0, sizeof cam);
-    cam.target[1] = 1.0f;
-    cam.up[2] = 1.0f;
+    ow_camera_aim(&cam, origin, north, NULL);
     memset(&g_seen, 0, sizeof g_seen);
     memcpy(g_seen.at, at, sizeof g_seen.at);
     g_seen.front[0] = sinf(yaw);
@@ -2450,6 +2450,124 @@ static void test_the_models_stances(void)
     OW_ASSERT(v.shown && draw_and_see(scene, sim, v.visual_pos, v.visual_ang, 600.0f) > 100);
     ow_render_scene_shutdown(scene);
     ow_game_destroy(game);
+}
+
+/* A renderer that counts the faces with a texture around one place, and those
+ * of them that look away from the camera. A face's corners go round its normal. */
+static struct {
+    float at[3], eye[3], reach;
+    int faces, away;
+} g_faces;
+
+static int see_faces(ow_renderer *r, const ow_gpu_vertex *v, uint32_t n, const uint32_t *idx, uint32_t count,
+                     const ow_draw_state *st)
+{
+    uint32_t i;
+    (void)r; (void)n;
+    for (i = 0u; i + 2u < count && st->texture_slot >= 0; i += 3u) {
+        const ow_gpu_vertex *a = &v[idx[i]], *b = &v[idx[i + 1u]], *c = &v[idx[i + 2u]];
+        const float p[3] = {b->x - a->x, b->y - a->y, b->z - a->z}, q[3] = {c->x - a->x, c->y - a->y, c->z - a->z};
+        const float w[3] = {g_faces.eye[0] - a->x, g_faces.eye[1] - a->y, g_faces.eye[2] - a->z};
+        const float across[3] = {p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]};
+        const float size = sqrtf(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
+        const float away = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        if (fabsf(a->x - g_faces.at[0]) > g_faces.reach || fabsf(a->y - g_faces.at[1]) > g_faces.reach ||
+            fabsf(a->z - g_faces.at[2]) > g_faces.reach)
+            continue;
+        g_faces.faces++;
+        if (across[0] * w[0] + across[1] * w[1] + across[2] * w[2] < -0.02f * size * away) g_faces.away++;
+    }
+    return 0;
+}
+
+static int draw_and_count(ow_render_scene *scene, const ow_sim *sim, const int32_t at[3], float reach, const float from[3])
+{
+    static const ow_renderer_vtbl eyes = {.backend_name = "eyes", .draw_primitives = see_faces};
+    ow_renderer ren = {&eyes, NULL};
+    ow_camera cam;
+    int k;
+    memset(&g_faces, 0, sizeof g_faces);
+    memset(&cam, 0, sizeof cam);
+    g_faces.reach = reach;
+    for (k = 0; k < 3; k++) {
+        g_faces.at[k] = (float)at[k];
+        g_faces.eye[k] = (float)at[k] + from[k];
+    }
+    ow_camera_aim(&cam, g_faces.eye, g_faces.at, NULL);
+    (void)ow_render_scene_draw_frame(scene, sim, &ren, &cam, 0u);
+    return g_faces.faces;
+}
+
+/* With the game's files: only the faces of a figure that look at the camera
+ * are drawn. From two opposite sides far away these are all of them. */
+static void test_figures_have_no_inside(void)
+{
+    static const float from[6][3] = {
+        {90000, 7000, 3000}, {-8000, 88000, 5000}, {6000, 4000, 90000},
+        {50000, 47000, 9000}, {-53000, 50000, 11000}, {30000, 9000, -50000}};
+    static const float above[3] = {300.0f, 200.0f, 3000.0f}, below[3] = {300.0f, 200.0f, -3000.0f};
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    level l;
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_render_scene *scene = NULL;
+    ow_sim_input ahead;
+    uint32_t who[3];
+    int here, i, k, w;
+    if (dir == NULL || dir[0] == '\0') {
+        printf("  (without the game's files)\n");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 1u), 0);
+    OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, ow_game_vfs(game), ow_game_archives(game)), 0);
+    level_new(&l, 0, 1);
+    who[0] = PLAYERS; /* a marine: a figure with joints */
+    who[1] = add_unit(l.mis, "Hopper", 1230, 1, 1u, 0u, 9000, 9000, 100);
+    who[2] = biter(&l, 1040, PLAYERS, -9000, 12000); /* on its way down, and so not level */
+    l.mis->units[who[2]].world_pos[2] = 6000;
+    snprintf(l.mis->units[who[1]].unit_file, sizeof l.mis->units[who[1]].unit_file, "hopperfiresupport.dpc");
+    snprintf(l.mis->units[who[2]].unit_file, sizeof l.mis->units[who[2]].unit_file, "flyingberzerker.dpc");
+    add_order(&l.mis->units[who[1]], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    level_start(&l);
+    only_teeth(&l, who[2]);
+    memset(&ahead, 0, sizeof ahead);
+    ahead.actions = OW_SIM_ACT_FORWARD;
+    ow_sim_set_input(l.sim, &ahead);
+    steps(&l, 25); /* The marine runs after the player, */
+    l.sim->camera.view = OW_VIEW_FIRST; /* who is not drawn. */
+    for (w = 0; w < 3; w++) {
+        ow_ai_member_view v = look(&l, who[w], 0);
+        int all = 0;
+        for (i = 0; w == 2 && v.visual_ang[0] < 0x80 && i < 200; i++) {
+            steps(&l, 1);
+            v = look(&l, who[w], 0);
+        }
+        OW_ASSERT(w != 2 || (v.visual_ang[0] >= 0x80 && v.visual_ang[2] != 0));
+        for (i = 0; i < 6; i++) {
+            float other[3];
+            int there;
+            for (k = 0; k < 3; k++) other[k] = -from[i][k];
+            here = draw_and_count(scene, l.sim, v.visual_pos, w == 0 ? 150.0f : 1500.0f, from[i]);
+            OW_ASSERT(g_faces.away <= (w == 2 ? 2 : 0)); /* the flyer's normals are not exact */
+            there = draw_and_count(scene, l.sim, v.visual_pos, w == 0 ? 150.0f : 1500.0f, other);
+            OW_ASSERT(g_faces.away <= (w == 2 ? 2 : 0)); /* the flyer's normals are not exact */
+            if (i == 0) all = here + there;
+            OW_ASSERT(abs(here + there - all) <= 2); /* one may be seen edge on */
+            OW_ASSERT(here > all / 4 && there > all / 4 && all > 100);
+        }
+    }
+    /* The same for a level, whose ground is seen from above only. */
+    here = draw_and_count(scene, ow_game_sim(game), ow_game_sim(game)->player.pos, 4000.0f, above);
+    OW_ASSERT(here > 100 && g_faces.away == 0);
+    OW_ASSERT(draw_and_count(scene, ow_game_sim(game), ow_game_sim(game)->player.pos, 4000.0f, below) < here);
+    OW_ASSERT_EQ_INT(g_faces.away, 0);
+    ow_render_scene_shutdown(scene);
+    ow_game_destroy(game);
+    level_free(&l);
 }
 
 /* With the game's files: a hopper on its way to the player walks, sixteen
@@ -2783,16 +2901,80 @@ enum { RED = 0xF800, GREEN = 0x07C0, SCOPE = 395 }; /* the radar is below that l
 
 static uint16_t rgb(int r, int g, int b) { return (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3); }
 
-/* The menu of the commands, the reticle, which is red when the weapon reaches
+/* The crosshair: how many dots of its colour there are above the radar, 4 in
+ * each of its four strokes, and where its middle is */
+static int crosshair(uint16_t color, int *mid_x, int *mid_y)
+{
+    int x, y, n = 0, lo[2] = {640, 480}, hi[2] = {0, 0};
+    for (y = 0; y < SCOPE; y++)
+        for (x = 0; x < 640; x++)
+            if (g_console.picture[y][x] == color) {
+                n++;
+                if (x < lo[0]) lo[0] = x;
+                if (x > hi[0]) hi[0] = x;
+                if (y < lo[1]) lo[1] = y;
+                if (y > hi[1]) hi[1] = y;
+            }
+    *mid_x = (lo[0] + hi[0]) / 2;
+    *mid_y = (lo[1] + hi[1]) / 2;
+    return n;
+}
+
+/* The keys for the views, as the reference card has them, and the action for
+ * touch screens and agents, which goes round them. He does not see himself from
+ * his own eyes. */
+static void test_the_views(void)
+{
+    static const struct { uint8_t key; const char *view; } cases[] = {
+        {OW_DIK_F7, "far"},   {OW_DIK_F3, "helicopter"}, {OW_DIK_F3, "drop"},  {OW_DIK_F3, "drop"},
+        {OW_DIK_F4, "helicopter"}, {OW_DIK_F5, "first"}, {OW_DIK_F4, "first"}, {OW_DIK_F6, "near"},
+        {OW_DIK_F4, "first"}, {OW_DIK_F8, "helicopter"}, {OW_DIK_F9, "drop"},  {OW_DIK_F6, "near"}
+    };
+    static const char *const round[] = {"far", "helicopter", "drop", "first", "near", "far"};
+    static char text[16384];
+    char want[40];
+    level l;
+    ow_render_scene *scene = NULL;
+    size_t i;
+    level_new(&l, 0, -1);
+    level_start(&l);
+    steps(&l, 5);
+    for (i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        hold_key(&l, cases[i].key, 1);
+        steps(&l, 5); /* once, however long it is held */
+        hold_key(&l, cases[i].key, 0);
+        steps(&l, 1);
+        OW_ASSERT(ow_sim_serialize_state_json(l.sim, text, sizeof text) > 0);
+        snprintf(want, sizeof want, "\"view\":\"%s\"", cases[i].view);
+        OW_ASSERT(strstr(text, want) != NULL);
+    }
+    for (i = 0u; i < sizeof round / sizeof round[0]; i++) {
+        l.sim->input.actions = OW_SIM_ACT_CAMERA_TOGGLE;
+        steps(&l, 5);
+        l.sim->input.actions = 0u;
+        steps(&l, 1);
+        OW_ASSERT(ow_sim_serialize_state_json(l.sim, text, sizeof text) > 0);
+        snprintf(want, sizeof want, "\"view\":\"%s\"", round[i]);
+        OW_ASSERT(strstr(text, want) != NULL);
+    }
+    OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, NULL, NULL), 0);
+    OW_ASSERT(draw_and_see(scene, l.sim, l.sim->player.pos, NULL, 120.0f) > 0);
+    press(&l, OW_DIK_F5);
+    OW_ASSERT_EQ_INT(draw_and_see(scene, l.sim, l.sim->player.pos, NULL, 120.0f), 0);
+    ow_render_scene_shutdown(scene);
+    level_free(&l);
+}
+
+/* The menu of the commands, the crosshair, which is red when the weapon reaches
  * the target, and the mark on one that he has chosen himself */
 static void test_the_menu_and_the_reticle(void)
 {
-    const uint16_t yellow = rgb(222, 222, 0), red = rgb(248, 64, 56), green = rgb(64, 240, 96);
+    const uint16_t yellow = rgb(222, 222, 0), red = rgb(248, 64, 56);
     const uint16_t gold = rgb(255, 220, 92), bright = rgb(255, 72, 64), pale = rgb(96, 255, 136);
     level l;
     ow_hud *hud = NULL;
     uint32_t foe;
-    int i, no_fire, marked;
+    int i, no_fire, x, y;
     level_new(&l, 0, -1);
     foe = add_unit(l.mis, "Foe", 1020, 1, 1u, 0u, 1500, 4000, 100);
     add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
@@ -2805,38 +2987,69 @@ static void test_the_menu_and_the_reticle(void)
 
     see_console(hud, l.sim);
     OW_ASSERT_EQ_INT(dots(0, SCOPE, yellow), 0);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     see_console(hud, l.sim);
     for (i = 0; i < 6; i++)
         OW_ASSERT(dots(60 + 20 * i, 68 + 20 * i, yellow) > 60 && dots(68 + 20 * i, 80 + 20 * i, yellow) == 0);
     no_fire = dots(160, 168, yellow);
     press(&l, OW_DIK_F);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     see_console(hud, l.sim);
     OW_ASSERT(dots(160, 168, yellow) > no_fire); /* "Free fire" is longer than "No fire" */
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
 
-    /* There is nobody in the middle, so the cross is green. */
+    /* There is nobody in the middle, so the crosshair is green. The camera looks
+     * 11 of the circle's 4096 parts further down than he does, from 160 above and
+     * 480 behind him, and its picture's middle is in line 202. */
+    steps(&l, 60);
     see_console(hud, l.sim);
-    OW_ASSERT(dots(195, 215, green) == 20 && dots(0, SCOPE, red) == 0);
+    OW_ASSERT_EQ_INT(crosshair(GREEN, &x, &y), 16);
+    OW_ASSERT(x == 320 && y == 196 && dots(0, SCOPE, RED) == 0);
+    /* The camera comes after him when he turns. Until then he does not aim at
+     * the middle of the picture. */
+    hold_key(&l, OW_DIK_LEFT, 1);
+    steps(&l, 10);
+    see_console(hud, l.sim);
+    OW_ASSERT(crosshair(GREEN, &x, &y) == 16 && x < 312);
+    hold_key(&l, OW_DIK_LEFT, 0);
+    steps(&l, 60);
+    see_console(hud, l.sim);
+    OW_ASSERT(crosshair(GREEN, &x, &y) == 16 && abs(x - 320) <= 1 && abs(y - 196) <= 1);
     turn_to(&l, 20.0f);
     OW_ASSERT_EQ_INT(target(&l), foe);
     see_console(hud, l.sim);
-    OW_ASSERT(dots(195, 215, green) == 0 && dots(0, SCOPE, red) == 20);
+    OW_ASSERT(crosshair(RED, &x, &y) == 16 && dots(0, SCOPE, GREEN) == 0 && dots(0, SCOPE, red) == 0);
     press(&l, OW_DIK_RETURN);
     see_console(hud, l.sim);
-    marked = dots(0, SCOPE, red);
-    OW_ASSERT(marked > 20 + 40);
+    OW_ASSERT(dots(0, SCOPE, red) > 40);
     /* A flamethrower does not reach so far. */
     l.sim->players[0].combat.weapon_ids[0] = l.sim->player.combat.weapon_ids[0] = OW_WEAP_FLAMETHROWER;
     steps(&l, 1);
     see_console(hud, l.sim);
-    OW_ASSERT(dots(195, 215, green) > 0 && dots(0, SCOPE, red) > 40 && dots(0, SCOPE, red) < marked);
+    OW_ASSERT(crosshair(GREEN, &x, &y) == 16 && dots(0, SCOPE, RED) == 0 && dots(0, SCOPE, red) > 40);
+
+    /* The display takes the picture's camera, once. This one looks 10 degrees
+     * further to the right. */
+    {
+        ow_camera cam;
+        int32_t pos[3], axes[9], there = x;
+        l.sim->player.combat.body.view[2] = (int16_t)(l.sim->player.combat.body.view[2] + 114);
+        ow_sim_camera(l.sim, pos, axes);
+        l.sim->player.combat.body.view[2] = (int16_t)(l.sim->player.combat.body.view[2] - 114);
+        memset(&cam, 0, sizeof cam);
+        ow_camera_take(&cam, pos, axes);
+        ow_camera_lens(&cam, 640, 480, 0, OW_CAMERA_ABOVE_PANEL);
+        ow_hud_set_camera(hud, &cam);
+        see_console(hud, l.sim);
+        OW_ASSERT(crosshair(GREEN, &x, &y) == 16 && x < there - 70);
+        see_console(hud, l.sim);
+        OW_ASSERT(crosshair(GREEN, &x, &y) == 16 && x == there);
+    }
 
     /* The other display has brackets for both kinds of target. */
     ow_hud_set_style(hud, OW_HUD_STYLE_ENHANCED);
     see_console(hud, l.sim);
-    OW_ASSERT(dots(100, 300, bright) > 100 && dots(235, 246, pale) > 0);
+    OW_ASSERT(dots(100, 300, bright) > 100 && dots(224, 246, pale) > 0);
     i = dots(100, 300, bright);
     snprintf(l.sim->units[foe].name, sizeof l.sim->units[foe].name, "A longer name");
     see_console(hud, l.sim);
@@ -2852,7 +3065,7 @@ static void test_the_menu_and_the_reticle(void)
     see_console(hud, l.sim);
     i = dots(60, 180, gold);
     OW_ASSERT(dots(180, 300, gold) < 20);
-    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_C);
     see_console(hud, l.sim);
     OW_ASSERT(dots(60, 180, gold) > i + 6 * 60);
     ow_hud_shutdown(hud);
@@ -3048,11 +3261,18 @@ static void test_the_lines_files(void)
             ow_hud_set_style(hud, OW_HUD_STYLE_CLASSIC);
             ow_hud_set_res_strings(hud, ow_game_res_strings(game));
             sim->player.yaw_deg = yaw * 180.0f / 3.14159265f;
+            sim->player.combat.body.angles[2] = (int16_t)(yaw * 2048.0f / 3.14159265f);
+            sim->player.combat.body.view[2] = sim->player.combat.body.angles[2];
+            sim->camera.pos[0] = sim->player.pos[0] - (int32_t)(480.0f * sinf(yaw));
+            sim->camera.pos[1] = sim->player.pos[1] - (int32_t)(480.0f * cosf(yaw));
+            sim->camera.pos[2] = sim->player.pos[2] + 160;
             see_console(hud, sim);
-            OW_ASSERT(dots(60, 352, GREEN) > 20);
+            OW_ASSERT(dots(60, 352, GREEN) > 16 + 20);
             sim->player.yaw_deg += 180.0f;
+            sim->player.combat.body.angles[2] = (int16_t)(sim->player.combat.body.angles[2] + 2048);
+            sim->player.combat.body.view[2] = sim->player.combat.body.angles[2];
             see_console(hud, sim);
-            OW_ASSERT_EQ_INT(dots(60, 352, GREEN), 0);
+            OW_ASSERT_EQ_INT(dots(60, 352, GREEN), 16); /* the crosshair */
             ow_hud_shutdown(hud);
         }
         ow_game_destroy(game);
@@ -3103,10 +3323,12 @@ int main(void)
     OW_RUN_TEST(test_the_queens);
     OW_RUN_TEST(test_everybody_is_drawn);
     OW_RUN_TEST(test_the_models_stances);
+    OW_RUN_TEST(test_figures_have_no_inside);
     OW_RUN_TEST(test_a_hopper_walks);
     OW_RUN_TEST(test_the_wings);
     OW_RUN_TEST(test_a_queens_looks);
     OW_RUN_TEST(test_the_console);
+    OW_RUN_TEST(test_the_views);
     OW_RUN_TEST(test_the_menu_and_the_reticle);
     OW_RUN_TEST(test_lines_on_the_screen);
     OW_RUN_TEST(test_the_lines_files);

@@ -390,6 +390,53 @@ static void test_a_face_has_its_colour(void)
     }
 }
 
+/* A face is drawn when its normal, as the file has it, points to the camera's
+ * side: not from behind, nor from within its own plane. */
+static void test_a_face_looks_one_way(void)
+{
+    enum { NORMAL = 0x40 }; /* of the mesh's only triangle, in the file: its z */
+    static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, upside_down[9] = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+    static const float move[3] = {500.0f, -40.0f, 1000.0f}, north[3] = {0.0f, 1.0f, 0.0f};
+    static const float above[3] = {500.0f, 0.0f, 1000.5f}, below[3] = {500.0f, 0.0f, 999.5f}, level[3] = {0.0f, 0.0f, 1000.0f};
+    static ow_dpc_skeleton skel;
+    static ow_dpc_scene scene;
+    ow_dpc_mesh_part *part;
+    ow_gpu_vertex v[3];
+    rs_bbuf dpc;
+    int k;
+    build_synthetic_tank_dpc(&dpc);
+    OW_ASSERT(dpc.data[NORMAL] == 0x00u && dpc.data[NORMAL + 1] == 0x10u);
+    OW_ASSERT_EQ_INT(ow_dpc_parse(dpc.data, dpc.len, NULL, &scene), 0);
+    part = &scene.sg_meshes[0].parts[0];
+    part->verts[1].u = 0.25f;
+    part->verts[1].v = 0.75f;
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, above, north, 1, v), 3u);
+    OW_ASSERT(v[0].x == 500.0f && v[0].y == -40.0f && v[0].z == 1000.0f && v[0].w == 1.0f && v[0].view_dist == 0.0f);
+    OW_ASSERT(v[1].y == 360.0f && v[1].view_dist == 360.0f && v[1].u == 0.25f && v[1].v == 0.75f && v[2].x == 820.0f);
+    /* The light comes from above; a dark side has two fifths of the colour. */
+    OW_ASSERT(v[2].rgba[0] == 61u && v[2].rgba[1] == 183u && v[2].rgba[2] == 244u && v[2].rgba[3] == 255u);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, above, north, 0, v), 3u);
+    OW_ASSERT(fabsf(v[0].view_dist - 40.003f) < 0.001f && v[1].view_dist > 360.0f);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, below, north, 1, v), 0u);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, level, north, 1, v), 0u);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upside_down, move, 2.0f, above, north, 1, v), 0u);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upside_down, move, 2.0f, below, north, 1, v), 3u);
+    OW_ASSERT(v[2].rgba[0] == 26u && v[2].rgba[1] == 84u && v[2].rgba[2] == 122u);
+    ow_dpc_free(&scene);
+    /* It goes by the normal and not by the order of the corners. */
+    dpc.data[NORMAL + 1] = 0xF0u;
+    OW_ASSERT_EQ_INT(ow_dpc_parse(dpc.data, dpc.len, NULL, &scene), 0);
+    part = &scene.sg_meshes[0].parts[0];
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, above, north, 1, v), 0u);
+    OW_ASSERT_EQ_U32(ow_dpc_transform_mesh_part(part, upright, move, 2.0f, below, north, 1, v), 3u);
+    ow_dpc_free(&scene);
+    /* A unit's parts keep it too. */
+    OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(dpc.data, dpc.len, NULL, &skel), 0);
+    for (k = 0; k < 3; k++) OW_ASSERT(skel.nodes[0].meshes[0].normals[k] == (k == 2 ? -1.0f : 0.0f));
+    ow_skeleton_free(&skel);
+    rbb_free(&dpc);
+}
+
 /* ---------------------------------------------------------------------------
  * Test 2: Real GOG units.ff:scout_ma.dpc + motion.ff:mwalk1.mc
  * --------------------------------------------------------------------------- */
@@ -428,7 +475,7 @@ static void test_real_gog_scout_skeleton(void)
             total_tris += skel.nodes[n].meshes[m].batch.icount / 3u;
         }
     }
-    OW_ASSERT(total_tris > 40u);
+    OW_ASSERT_EQ_U32(total_tris, 160u);
 
     OW_ASSERT_EQ_INT(ow_mc_load_ff(arc.motion_ff, "mwalk1.mc", &clip), 0);
     OW_ASSERT_EQ_U32(clip.frame_count, 33u);
@@ -528,6 +575,21 @@ static void test_the_keys_that_a_menu_takes(void)
     g_keys[OW_DIK_RETURN] = g_keys[OW_DIK_A] = 0x80u;
     read_keys(game);
     OW_ASSERT(g_left[OW_DIK_RETURN] == 0x80 && g_left[OW_DIK_A] == 0x80);
+    /* F10 and F11 go round the ways to draw and the levels of detail, a step
+     * each time they are pressed. */
+    {
+        const int mode = (int)ow_game_get_visual_mode(game), detail = (int)ow_game_get_detail_level(game);
+        int i;
+        for (i = 1; i <= 3; i++) {
+            g_keys[OW_DIK_F10] = g_keys[OW_DIK_F11] = 0x80u;
+            read_keys(game);
+            read_keys(game);
+            OW_ASSERT_EQ_INT(ow_game_get_visual_mode(game), (mode + i) % 3);
+            OW_ASSERT_EQ_INT(ow_game_get_detail_level(game), (detail + i) % 3);
+            g_keys[OW_DIK_F10] = g_keys[OW_DIK_F11] = 0u;
+            read_keys(game);
+        }
+    }
     /* Escape is the pause menu's, and so is all else there. */
     memset(g_keys, 0, sizeof g_keys);
     read_keys(game);
@@ -663,7 +725,11 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT(bridge != NULL);
     OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, &sim, NULL), 0);
 
-    /* Push positional weapon fire (right of player -> pan > 0) & explosion & pickup & flag */
+    /* The ear is the camera, not the player: this shot is on his right, and on
+     * its left. */
+    sim.camera.rate = 40;
+    sim.camera.pos[0] = 1000;
+    /* Push positional weapon fire & explosion & pickup & flag */
     memset(&ev, 0, sizeof(ev));
     ev.kind = OW_SFX_EVT_WEAPON; ev.sfx_id = -1; ev.param = OW_WEAP_PULSE_RIFLE;
     ev.positional = 1; ev.pos[0] = 500; ev.pos[1] = 0; ev.pos[2] = 0; ev.vol_pct = 90;
@@ -688,7 +754,7 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT(strstr(json, "\"kind\":\"explosion\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"pickup\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"flag\"") != NULL);
-    OW_ASSERT(strstr(json, "\"pan\":1.00") != NULL);
+    OW_ASSERT(strstr(json, "\"pan\":-1.00") != NULL && strstr(json, "\"pan\":1.00") == NULL);
 
     /* Second drain returns empty JSON array */
     n = ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
@@ -1176,6 +1242,7 @@ int main(void)
     OW_RUN_TEST(test_synthetic_skeleton_and_mc);
     OW_RUN_TEST(test_a_hull_and_its_turret);
     OW_RUN_TEST(test_a_face_has_its_colour);
+    OW_RUN_TEST(test_a_face_looks_one_way);
     OW_RUN_TEST(test_real_gog_scout_skeleton);
     OW_RUN_TEST(test_the_keys_that_a_menu_takes);
     OW_RUN_TEST(test_shell_all_11_screens);

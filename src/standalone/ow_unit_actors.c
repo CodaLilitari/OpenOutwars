@@ -194,7 +194,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
         sq->mis_index = ls->mis_index;
         sq->type = ls->type;
         sq->escort = ls->player;
-        sq->drop = mis->mission_start == 2;
+        sq->drop = ow_mis_has_wings(mis);
         sq->word_e0 = ls->word_e0;
         sq->formation = mu->formation;
         sq->members = sq->living = ls->members;

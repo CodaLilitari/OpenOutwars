@@ -32,7 +32,7 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
 
 For original recordings use `compare_trace` directly. Check `report.matched`, first differences, load RNG and draw agreement independently. Divide `report.draws.alike` by `rng_coverage.recorded_ends + rng_coverage.next_starts` only when nonzero. Report the count of synchronized ticks. For examples see the [agent protocol](../../docs/phase4.md#drive-the-simulation).
 
-In `keys`, G deploys the glider, R reloads, E/Q select next/previous weapons, F operates a switch, X detonates a remote charge, and ENTER and BACKSPACE lock on to a target and let it go. V opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
+In `keys`, G opens and folds the wings (only in the missions that begin on them), R reloads, E/Q select next/previous weapons, F operates a switch, X detonates a remote charge, and ENTER and BACKSPACE lock on to a target and let it go. C opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. F3 and F4 go to the next view and the one before, and F5 to F9 pick one (`player.view` in `read_state`). Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
 
 
 ## CSV Replay Format
@@ -42,7 +42,7 @@ frame,actions_hex,mouse_dx,mouse_dy,dt_ms
 0,0x01,590.35,0.0,33
 2200,0x00,0.0,0.0,33
 ```
-Action bitmask (`OW_SIM_ACT_*`): `0x01` forward, `0x02` back, `0x04` strafe left, `0x08` strafe right, `0x10` turn left, `0x20` turn right, `0x40` jump/jets, `0x100` primary fire, `0x200` secondary fire, `0x400` cycle camera, `0x200000` squad attack, `0x400000` hunt, `0x800000` rejoin, `0x1000000` hold, `0x2000000` withdraw, `0x4000000` cease fire, `0x8000000` lock on a target, `0x10000000` let it go.
+Action bitmask (`OW_SIM_ACT_*`): `0x01` forward, `0x02` back, `0x04` strafe left, `0x08` strafe right, `0x10` turn left, `0x20` turn right, `0x40` jump/jets, `0x100` primary fire, `0x200` secondary fire, `0x400` the next view (first person, near, far, helicopter, drop camera and round again), `0x200000` squad attack, `0x400000` hunt, `0x800000` rejoin, `0x1000000` hold, `0x2000000` withdraw, `0x4000000` cease fire, `0x8000000` lock on a target, `0x10000000` let it go.
 
 ## Recommended Verification Workflow
 1. Call `load_mission` with `headless: true` and a fixed `seed`.

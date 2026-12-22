@@ -138,6 +138,10 @@ int32_t ow_hud_get_style(const ow_hud *hud);
 void ow_hud_set_visual_mode(ow_hud *hud, int32_t visual_mode);
 int32_t ow_hud_effective_style(const ow_hud *hud);
 void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl);
+/* The camera of the picture under the display, which keeps a copy. Without one
+ * it takes the player's. */
+struct ow_camera;
+void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam);
 
 /* Render active HUD (Classic original Outwars HUD or Enhanced tactical HUD).
  * Returns 1 if Stage 2 rendered the HUD, 0 if stub (triggers Phase 4 fallback HUD). */

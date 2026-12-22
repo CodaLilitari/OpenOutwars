@@ -2815,65 +2815,71 @@ int32_t ow_dpc_eval_frame(const ow_dpc_scene *scene,
     return emitted;
 }
 
-void ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
-                                const float *rot9,
-                                const float move[3],
-                                float scale,
-                                const float cam_eye[3],
-                                const float cam_fwd[3],
-                                int use_view_z_fog,
-                                ow_gpu_vertex *out_verts)
+uint32_t ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
+                                    const float *rot9,
+                                    const float move[3],
+                                    float scale,
+                                    const float cam_eye[3],
+                                    const float cam_fwd[3],
+                                    int use_view_z_fog,
+                                    ow_gpu_vertex *out_verts)
 {
     const float sun_x = 0.44f, sun_y = 0.34f, sun_z = 0.83f;
-    uint32_t vi;
+    uint32_t vi, n = 0u;
 
-    if (part == NULL || rot9 == NULL || out_verts == NULL || part->vcount == 0u) {
-        return;
+    if (part == NULL || rot9 == NULL || out_verts == NULL) {
+        return 0u;
     }
 
-    for (vi = 0u; vi < part->vcount; vi++) {
-        const ow_gpu_vertex *src = &part->verts[vi];
-        ow_gpu_vertex *dst = &out_verts[vi];
-        float vx = src->x, vy = src->y, vz = src->z;
-        float wx = (rot9[0] * vx + rot9[1] * vy + rot9[2] * vz) * scale + move[0];
-        float wy = (rot9[3] * vx + rot9[4] * vy + rot9[5] * vz) * scale + move[1];
-        float wz = (rot9[6] * vx + rot9[7] * vy + rot9[8] * vz) * scale + move[2];
-        float nx = part->normals[vi * 3u + 0u];
-        float ny = part->normals[vi * 3u + 1u];
-        float nz = part->normals[vi * 3u + 2u];
-        float wnx = rot9[0] * nx + rot9[1] * ny + rot9[2] * nz;
-        float wny = rot9[3] * nx + rot9[4] * ny + rot9[5] * nz;
-        float wnz = rot9[6] * nx + rot9[7] * ny + rot9[8] * nz;
-        float ndotl = fmaxf(0.0f, wnx * sun_x + wny * sun_y + wnz * sun_z);
-        float hemi  = 0.5f + 0.5f * wnz;
-        float shade_r = 0.42f + 0.16f * hemi + 0.46f * ndotl;
-        float shade_g = 0.44f + 0.16f * hemi + 0.43f * ndotl;
-        float shade_b = 0.48f + 0.18f * hemi + 0.36f * ndotl;
-        float dx = wx - cam_eye[0];
-        float dy = wy - cam_eye[1];
-        float dz = wz - cam_eye[2];
+    for (vi = 0u; vi + 2u < part->vcount; vi += 3u) {
+        const float *nrm = &part->normals[vi * 3u];
+        const float wn[3] = {
+            rot9[0] * nrm[0] + rot9[1] * nrm[1] + rot9[2] * nrm[2],
+            rot9[3] * nrm[0] + rot9[4] * nrm[1] + rot9[5] * nrm[2],
+            rot9[6] * nrm[0] + rot9[7] * nrm[1] + rot9[8] * nrm[2]
+        };
+        float ndotl, hemi, shade_r, shade_g, shade_b;
+        uint32_t k;
 
+        for (k = 0u; k < 3u; k++) {
+            const ow_gpu_vertex *src = &part->verts[vi + k];
+            ow_gpu_vertex *dst = &out_verts[n + k];
+            dst->x = (rot9[0] * src->x + rot9[1] * src->y + rot9[2] * src->z) * scale + move[0];
+            dst->y = (rot9[3] * src->x + rot9[4] * src->y + rot9[5] * src->z) * scale + move[1];
+            dst->z = (rot9[6] * src->x + rot9[7] * src->y + rot9[8] * src->z) * scale + move[2];
+        }
+        if (!ow_dpc_faces(wn, &out_verts[n], cam_eye)) continue;
+
+        ndotl = fmaxf(0.0f, wn[0] * sun_x + wn[1] * sun_y + wn[2] * sun_z);
+        hemi  = 0.5f + 0.5f * wn[2];
+        shade_r = 0.42f + 0.16f * hemi + 0.46f * ndotl;
+        shade_g = 0.44f + 0.16f * hemi + 0.43f * ndotl;
+        shade_b = 0.48f + 0.18f * hemi + 0.36f * ndotl;
         if (shade_r > 1.0f) shade_r = 1.0f;
         if (shade_g > 1.0f) shade_g = 1.0f;
         if (shade_b > 1.0f) shade_b = 1.0f;
 
-        dst->x = wx;
-        dst->y = wy;
-        dst->z = wz;
-        dst->w = 1.0f;
-        dst->u = src->u;
-        dst->v = src->v;
-        dst->rgba[0] = dpc_clamp_u8((float)src->rgba[0] * shade_r);
-        dst->rgba[1] = dpc_clamp_u8((float)src->rgba[1] * shade_g);
-        dst->rgba[2] = dpc_clamp_u8((float)src->rgba[2] * shade_b);
-        dst->rgba[3] = src->rgba[3];
-        if (use_view_z_fog && cam_fwd != NULL) {
-            float vz_cam = dx * cam_fwd[0] + dy * cam_fwd[1] + dz * cam_fwd[2];
-            dst->view_dist = (vz_cam > 0.0f) ? vz_cam : 0.0f;
-        } else {
-            dst->view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        for (k = 0u; k < 3u; k++) {
+            const ow_gpu_vertex *src = &part->verts[vi + k];
+            ow_gpu_vertex *dst = &out_verts[n + k];
+            const float dx = dst->x - cam_eye[0], dy = dst->y - cam_eye[1], dz = dst->z - cam_eye[2];
+            dst->w = 1.0f;
+            dst->u = src->u;
+            dst->v = src->v;
+            dst->rgba[0] = dpc_clamp_u8((float)src->rgba[0] * shade_r);
+            dst->rgba[1] = dpc_clamp_u8((float)src->rgba[1] * shade_g);
+            dst->rgba[2] = dpc_clamp_u8((float)src->rgba[2] * shade_b);
+            dst->rgba[3] = src->rgba[3];
+            if (use_view_z_fog && cam_fwd != NULL) {
+                const float ahead = dx * cam_fwd[0] + dy * cam_fwd[1] + dz * cam_fwd[2];
+                dst->view_dist = (ahead > 0.0f) ? ahead : 0.0f;
+            } else {
+                dst->view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            }
         }
+        n += 3u;
     }
+    return n;
 }
 
 int ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
@@ -2882,9 +2888,12 @@ int ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
                             float scale,
                             const float cam_eye[3],
                             const float cam_fwd[3],
+                            const float cam_top[3],
                             int use_view_z_fog,
                             ow_gpu_vertex out_quad[4])
 {
+    static const float level[3] = {0.0f, 0.0f, 1.0f};
+    const float *top = cam_top != NULL ? cam_top : level;
     float p[4][3];
     int i;
 
@@ -2948,15 +2957,15 @@ int ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
         }
         fwd[0] /= flen; fwd[1] /= flen; fwd[2] /= flen;
 
-        /* right = fwd x (0, 0, 1) */
-        right[0] = fwd[1];
-        right[1] = -fwd[0];
-        right[2] = 0.0f;
-        rlen = sqrtf(right[0] * right[0] + right[1] * right[1]);
+        /* right = fwd x top */
+        right[0] = fwd[1] * top[2] - fwd[2] * top[1];
+        right[1] = fwd[2] * top[0] - fwd[0] * top[2];
+        right[2] = fwd[0] * top[1] - fwd[1] * top[0];
+        rlen = sqrtf(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
         if (rlen < 1e-5f) {
             right[0] = 1.0f; right[1] = 0.0f; right[2] = 0.0f;
         } else {
-            right[0] /= rlen; right[1] /= rlen;
+            right[0] /= rlen; right[1] /= rlen; right[2] /= rlen;
         }
         /* up = right x fwd */
         up[0] = right[1] * fwd[2] - right[2] * fwd[1];

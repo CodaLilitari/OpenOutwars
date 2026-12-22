@@ -516,7 +516,7 @@ address,name,kind,confidence,comment
 0046E2B0,pickup_find_near,func,confirmed,"EAX pos, EDX radius: scans i16[0x7210D0] slots at 0x721158 stride 0x94 checking slot[+0x90]!=0 and fixed u8[0x7211E9]==0 quirk, returning first slot with vec3_distance<+0x10+radius else NULL; reimplemented src/hook/mission.c"
 0046E30C,pickups_reveal_near,func,confirmed,"EAX pos, EDX radius: each pickup at 0x721158 (stride 0x94, count word 0x7210D0) with the live byte +0x90 and the hidden byte +0x91 set loses the hidden byte when vec3_distance < radius; ported in src/standalone/ow_structures.c"
 0046E41C,player_visual,func,confirmed,"EAX player slot -> his visual, +4 of his record"
-0046E448,player_view_visual_set,func,confirmed,"EAX visual, EDX player slot: not solid (+0x10 = 0), shown, +0x16C = 0x65; it becomes +0xFC of his body. The first of the two visuals that 0x435AF8 and 0x435C38 make for a player"
+0046E448,player_shadow_visual_set,func,confirmed,"EAX visual, EDX player slot: not solid (+0x10 = 0), shown, and of the type 0x65 (+0x16C) that render_mesh flattens onto the ground: his shadow, which becomes +0xFC of his body. The first of the two visuals that 0x435AF8 and 0x435C38 make for a player"
 0046E46C,player_seize,func,confirmed,"EAX player slot: sets +0x48 of its record and zeroes both velocities, +0xB4 to +0xC8; returns the body (+0x44). While +0x48 is set player_sim_tick ticks the body on input slot 1"
 0046E4AC,player_release,func,confirmed,"EAX player slot: clears +0x48 of its record"
 0046E4C0,player_body,func,confirmed,"Return 72365C + 48E4 * index + 44 with 32-bit wrap; reimplemented src/hook/mission.c"
@@ -854,8 +854,8 @@ address,name,kind,confidence,comment
 004A623C,vehicle_keep_apart,func,confirmed,"EAX actor: as many of the squad's first members as live, but for the one of its own rank, push its way (+0x1A0) aside from within 0x280, each by the difference times what is missing to 0x280; ported src/standalone/ow_hy_vehicle_rules.c, checked by tools/emulate_hydrans.py"
 004A635C,vehicle_drive,func,confirmed,"EAX actor, DX ticks: turns to +0x198 by 12 a tick at most; the way in its own axes, no longer than 4 a tick, or nothing unless it lies ahead rather than to a side; +0x1B8 and +0x1BC = (3 * the last + the new) / 4, which moves it by the visual's matrix from before the turn; ported src/standalone/ow_hy_vehicle_rules.c, checked by tools/emulate_hydrans.py"
 004A66FC,vehicle_settle,func,confirmed,"EAX actor: up onto the ground (10 tiles up, 30 down), never down to it, and the pitch and roll toward its slope at rate 10; ported src/standalone/ow_hy_vehicle_rules.c, checked by tools/emulate_hydrans.py"
-004A690C,camera_tick,func,confirmed,"Step player free-look keys, camera modes 0x0A..0x10 (follow/chase/tight/orbit/spectator), wall clip, smoothing, recoil shake and view updates; reimplemented src/hook/mission.c"
-004A8458,camera_wall_clip,func,confirmed,"Raycast player->camera via world_raycast (0x4C8F38), pull hit point forward +0x60 clamped <=-0x80 and enforce z>=player.z+0x60; reimplemented src/hook/mission.c"
+004A690C,camera_tick,func,confirmed,"EAX player body: move the camera (+0x364, angles +0x35C) in the view at +3: 0x0A first person, 0x0B near, 0x0C far, 0x0D helicopter, 0x0E drop camera, 0x0F close (places 0x1645), 0x10 somebody else or a missile; the keys 0x50 to 0x55 turn it about him; reimplemented src/hook/mission.c; ported without those keys and 0x10, src/standalone/ow_body_core.c, checked against the original under emulation (tools/emulate_camera.py)"
+004A8458,camera_wall_clip,func,confirmed,"Raycast player->camera via world_raycast (0x4C8F38), pull hit point forward +0x60 clamped <=-0x80 and enforce z>=player.z+0x60; reimplemented src/hook/mission.c; ported src/standalone/ow_body_core.c"
 004A881C,camera_defaults_set,func,confirmed,"EAX player body: the offsets of every camera mode (chase: 0, -480, 160 at +0x30C), its rates (+0x388 = 40, +0x38C = 2) and mode 0x0B"
 004A8B58,proj_free,func,confirmed,"EAX proj: clears TTL/active flags, stops loop sound for {0x0A,0x16,0x18,0x24,0x25}, dispatches visual/mover/trail cleanup tables (0x4A8B24/34/48), and clears +0x41..+0x43; reimplemented src/hook/mission.c"
 004A8C4C,proj_world_ray_hit,func,confirmed,"EAX proj, EDX out_oid, EBX out_sid: steps world_ray_segment (0x4EBA08) with clamped 1..8 steps into 0xF85424 and suppresses oid in (2000,3000) or {100,200,300,400}; reimplemented src/hook/mission.c"
@@ -1871,6 +1871,8 @@ address,name,kind,confidence,comment
 005277D0,g_motionDelays,data,confirmed,"30 signed bytes: per-slot motion start delay, read sign-extended by motion_set_start"
 005278E0,g_motionNamesMale,data,confirmed,30 pointers to the male motion names (motion\m*.mc)
 00527958,g_motionNamesFemale,data,confirmed,30 pointers to the female motion names (motion\f*.mc)
+00527C34,g_wingsKeyUp,data,confirmed,"i16; 0 while the key for the wings (action 0x30) is held, so that it counts once"
+00527C3C,g_viewKeysUp,data,confirmed,"byte; 0 while one of the seven keys for the views (actions 0x49 to 0x4F) is held, so that it counts once"
 00527E48,g_queenJugCries,data,confirmed,"3 x i32: the sounds of type 1270, 0xA0, 0xA2 and 0xA3"
 005292C0,g_squadMenuKeyUp,data,confirmed,"int; 1 once the key of the menu of commands (action 0x5B) has been let go, so that holding it opens or closes the menu only once"
 00529364,g_playerFieldTable,data,confirmed,40-byte entries read by player_set_field per value/type index
@@ -1883,6 +1885,8 @@ address,name,kind,confidence,comment
 0052BBDC,g_vehicleTurnWait,data,confirmed,"updates of any vehicle until another one's turn to stop and fire on Patrol & Defend, 30 at first, then 45 to 74"
 0052CEC4,g_frameScale,data,likely,divisor scale returned by 0x4CC544 into approach_i32's step computation
 0052D1D8,g_clipRange,data,likely,float; the .mis clip range scaled by the detail level
+0052D1EC,g_shadowType,data,confirmed,"i32; the visual type (+0x16C) that render_mesh draws as a shadow, 0x65; set by 0x4D4D70"
+0052D1F0,g_shadowsOn,data,confirmed,"i32; 0 at the low detail level, 1 at the others; set by 0x4D4D78"
 0052D218,g_renderShift,data,likely,"the root's coordinate shift: 3 in the exe, then each loaded .dpc header's +0x10 (5)"
 0052D21C,g_lodDivisor,data,likely,"divides the squared camera distance for level-of-detail nodes; 4095 at detail 2, 2248 below"
 0052D2AC,g_fogColour,data,likely,"0x00RRGGBB, from the mission's fog colour"
@@ -1897,6 +1901,8 @@ address,name,kind,confidence,comment
 0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
 0064325C,g_motionPoolUsed,data,likely,vectors used in g_motionPool
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
+006488E8,g_viewOutside,data,confirmed,"byte; the view to come back to from the close one (places 0x1645)"
+0064AF40,g_watching,data,likely,"i32; which player he watches in a network game, 0 for himself; a key for a view clears it"
 0064AF44,g_squadMenuShown,data,confirmed,"byte; the menu of the squad's commands on the screen: 0 not shown, 1 shown, 2 shown while the squad holds its fire"
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
 00657424,g_bolt_thresholds,data,confirmed,lightning kind records stride 8: signed threshold byte at +4 of each (77/101/150 for kinds 0-2) read by lightning_bolt_spawn via the unaligned dword at +1 sar 18h
@@ -1906,6 +1912,7 @@ address,name,kind,confidence,comment
 0065760C,g_queenJugCry,data,confirmed,"which of its cries comes next, 0 to 2"
 0071B878,g_actorTable,data,confirmed,"250 actor pointers: unit_actor_create (0x452CAC) stores each new actor at the count; an actor's index is its place here (squad +0x3C holds member 0's, 0x4135AF); live_unit_at (0x453450) reads it"
 0071BC60,g_actorCount,data,confirmed,"actors in g_actorTable: unit_actor_create returns it from before it adds the actor (0x452D76) and refuses at 250 (0x452CC1); actor_table_reset (0x4521B4) sets it to 0"
+0071BE7C,g_netWings,data,confirmed,"i32; the wings that the host allows in a network game, from his dialog (control 0x3EC, 0x46619E); set by 0x456FF8, read by 0x457000"
 0071BED4,g_net,data,likely,"the network object: +0x2BC4 the DirectPlay interface, +0x2BC8 the application GUID pointer, +0x2BD8 a DPSESSIONDESC2"
 007207E8,g_detailLevelSetting,data,likely,registry Detail Level: 0 = most detail; 2 minus the setup screen's value
 007207EC,g_fogEnabledSetting,data,likely,registry Fog Enabled
@@ -1947,7 +1954,7 @@ address,name,kind,confidence,comment
 00A0268A,g_spawnListSide1,data,likely,up to 10 spawn point indices for side 1; count byte at 0xA0269F
 00A02694,g_spawnListOther,data,likely,up to 10 spawn point indices for other sides; count byte at 0xA026A0
 00A026D2,g_missionPlayerUnit,data,confirmed,byte; the .mis unit flagged as the player's (0x20)
-00A026D4,g_missionGliderStart,data,likely,byte; 1 when the .mis Mission Start is Glider Wing (2)
+00A026D4,g_missionGliderStart,data,confirmed,"byte; 1 when the .mis Mission Start is Glider Wing (2). In single player only then does the key for the wings (0x30) open them (0x4346B7)"
 00A026DC,g_playerSquadOrder,data,confirmed,"command, target type, count and unit or nav: the order of the player's squad, copied into it at the end of its tick (0x4121A7)"
 00A026E8,g_playerSquadCeaseFire,data,confirmed,byte; the player has told his squad to hold its fire
 00A026EC,g_triggerCount,data,likely,count of g_triggers
@@ -1987,6 +1994,8 @@ address,name,kind,confidence,comment
 00F852BC,g_voiceElapsed,data,confirmed,"its ticks so far, up to 0x2BC"
 00F852C0,g_voiceVariant,data,confirmed,"its variant, from 0"
 00F853C4,g_vehicleTurn,data,confirmed,"rank of the vehicle who stops and fires on Patrol & Defend; 2 for a squad of one"
+00F853E8,g_cameraBehind,data,confirmed,"9 x i32, 4.12: the rotation by which camera_tick places the camera behind him"
+00F8C2B8,g_listener,data,confirmed,"3 x i32: where the camera was when the last frame was drawn (sound_frame, 0x4AE960), by which the actors decide who hears them"
 00F8FFF0,g_frameCount,data,confirmed,"the frame counter: zeroed by 0x4CC210 at the loading screen, one more each frame_clock_update (0x4CC38C), read by frame_count_get (0x4CC55C); in the recordings it agrees with the tick index modulo 5"
 00FA2B6C,g_searchPathCount,data,confirmed,number of alternate data directories ff_open walks when the direct CreateFileA fails (re-read after each attempt)
 00FA2B70,g_searchPaths,data,confirmed,"char* array of alternate data directories, contiguous with g_searchPathCount"

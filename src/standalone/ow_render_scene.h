@@ -19,6 +19,7 @@
  */
 
 #include "renderer/ow_renderer.h"
+#include "standalone/ow_camera.h"
 #include "standalone/ow_sim.h"
 
 #include <stddef.h>
@@ -33,22 +34,10 @@ struct ow_audio_ctx;
 #define OW_SKEL_MAX_BONES 19u /* 0 = root, 1..18 = .MC motion channels */
 #define OW_SKEL_MAX_NODES 64u
 
-typedef struct ow_camera {
-    float   eye[3];
-    float   target[3];
-    float   up[3];
-    float   fov_y_rad;
-    float   znear;
-    float   zfar;
-    int32_t width;
-    int32_t height;
-    int32_t wide_fov;
-    float   view_proj[16];
-} ow_camera;
-
 typedef struct ow_dpc_bone_mesh {
     int32_t      texture_slot; /* -1 = untextured, else TPC slot index */
-    ow_dpc_batch batch;
+    ow_dpc_batch batch;        /* three vertices of its own for each triangle */
+    float       *normals;      /* three numbers for each triangle: its polygon's normal */
 } ow_dpc_bone_mesh;
 
 typedef struct ow_dpc_bone_node {

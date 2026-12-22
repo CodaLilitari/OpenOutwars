@@ -17,9 +17,13 @@
     KeyW: 0x11, KeyA: 0x1E, KeyS: 0x1F, KeyD: 0x20,
     ArrowUp: 0xC8, ArrowDown: 0xD0, ArrowLeft: 0xCB, ArrowRight: 0xCD,
     Space: 0x39, ControlLeft: 0x1D, KeyC: 0x2E, KeyG: 0x22, KeyR: 0x13,
-    KeyE: 0x12, KeyQ: 0x10, KeyF: 0x21, KeyX: 0x2D, KeyV: 0x2F, KeyH: 0x23,
+    KeyE: 0x12, KeyQ: 0x10, KeyF: 0x21, KeyX: 0x2D, KeyH: 0x23,
     Enter: 0x1C, Backspace: 0x0E
   };
+
+  /* The views. They are the browser's own keys, to reload the page for one, so
+   * the game has them only while the canvas has the mouse. */
+  const VIEW_DIK = { F3: 0x3D, F4: 0x3E, F5: 0x3F, F6: 0x40, F7: 0x41, F8: 0x42, F9: 0x43 };
 
   let mod = null;
   let engineReady = false;
@@ -249,21 +253,30 @@
     return 0;
   }
 
+  function dikOf(code) {
+    return KEY_DIK[code] || (document.pointerLockElement === elCanvas && VIEW_DIK[code]) || 0;
+  }
+
   function setKey(code, down) {
     if (down) heldKeys.add(code); else heldKeys.delete(code);
-    if (engineReady) mod._ow_wasm_set_key(KEY_DIK[code], down ? 1 : 0);
+    if (engineReady) mod._ow_wasm_set_key(KEY_DIK[code] || VIEW_DIK[code], down ? 1 : 0);
   }
 
   window.addEventListener('keydown', (ev) => {
     if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-    if (ev.code === 'F1') { ev.preventDefault(); elVisualSel.value = '0'; applyVisualMode(); return; }
-    if (ev.code === 'F2') { ev.preventDefault(); elVisualSel.value = '1'; applyVisualMode(); return; }
-    if (ev.code === 'F3') { ev.preventDefault(); elVisualSel.value = '2'; applyVisualMode(); return; }
+    if (ev.code === 'F10') {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        elVisualSel.selectedIndex = (elVisualSel.selectedIndex + 1) % elVisualSel.options.length;
+        applyVisualMode();
+      }
+      return;
+    }
     if (engineReady && ev.code >= 'Digit1' && ev.code <= 'Digit6' && typeof mod._ow_wasm_select_weapon === 'function') {
       mod._ow_wasm_select_weapon(parseInt(ev.code.slice(5), 10) - 1);
       return;
     }
-    if (KEY_DIK[ev.code]) {
+    if (dikOf(ev.code)) {
       ev.preventDefault();
       if (!heldKeys.has(ev.code)) setKey(ev.code, true);
       return;

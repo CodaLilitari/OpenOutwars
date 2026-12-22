@@ -451,7 +451,7 @@ static uint32_t action_name_to_bit(const char *name)
     if (strcmp(name, "crouch") == 0) return OW_SIM_ACT_CROUCH;
     if (strcmp(name, "fire") == 0 || strcmp(name, "fire_primary") == 0 || strcmp(name, "CTRL") == 0) return OW_SIM_ACT_FIRE_PRIMARY;
     if (strcmp(name, "fire_secondary") == 0) return OW_SIM_ACT_FIRE_SECONDARY;
-    if (strcmp(name, "camera") == 0 || strcmp(name, "camera_toggle") == 0 || strcmp(name, "C") == 0) return OW_SIM_ACT_CAMERA_TOGGLE;
+    if (strcmp(name, "camera") == 0 || strcmp(name, "camera_toggle") == 0) return OW_SIM_ACT_CAMERA_TOGGLE;
     if (strcmp(name, "use") == 0 || strcmp(name, "E") == 0) return OW_SIM_ACT_USE;
     if (strcmp(name, "glider") == 0) return OW_SIM_ACT_GLIDER;
     if (strcmp(name, "reload") == 0) return OW_SIM_ACT_RELOAD;
@@ -461,7 +461,7 @@ static uint32_t action_name_to_bit(const char *name)
     if (strcmp(name, "remote_det") == 0) return OW_SIM_ACT_REMOTE_DET;
     if (strcmp(name, "crouch_toggle") == 0) return OW_SIM_ACT_CROUCH_TOGGLE;
     if (strcmp(name, "suit_next") == 0) return OW_SIM_ACT_SUIT_NEXT;
-    if (strcmp(name, "squad_menu") == 0) return OW_SIM_ACT_SQUAD_MENU;
+    if (strcmp(name, "squad_menu") == 0 || strcmp(name, "C") == 0) return OW_SIM_ACT_SQUAD_MENU;
     if (strcmp(name, "squad_attack") == 0) return OW_SIM_ACT_SQUAD_ATTACK;
     if (strcmp(name, "squad_hunt") == 0) return OW_SIM_ACT_SQUAD_HUNT;
     if (strcmp(name, "squad_rejoin") == 0) return OW_SIM_ACT_SQUAD_REJOIN;
@@ -505,7 +505,7 @@ static const char *const k_mcp_tools_prefix =
     "\"keys\":{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"integer\"]},\"description\":\"Held keys (e.g. ['W','SPACE'] or DIK scancodes)\"},"
     "\"mouse_dx\":{\"type\":\"number\",\"default\":0},"
     "\"mouse_dy\":{\"type\":\"number\",\"default\":0},"
-    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, jump, crouch, fire, fire_secondary, camera, use, glider, reload, weapon_next, weapon_prev, use_switch, remote_det, crouch_toggle, suit_next, lock_target, unlock_target, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
+    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, jump, crouch, fire, fire_secondary, camera (the next view), use, glider, reload, weapon_next, weapon_prev, use_switch, remote_det, crouch_toggle, suit_next, lock_target, unlock_target, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
     "}}},"
 
     "{\"name\":\"read_state\","

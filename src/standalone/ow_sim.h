@@ -232,13 +232,6 @@ typedef struct ow_sim_fx_event {
     uint8_t  rgba[4];
 } ow_sim_fx_event;
 
-/* Camera modes */
-enum {
-    OW_CAM_THIRD_PERSON = 0,
-    OW_CAM_FIRST_PERSON = 1,
-    OW_CAM_FREE         = 2
-};
-
 /* Effect flags triggered by Action kind 0 (Multi-Media effect 0..18) */
 enum {
     OW_EFF_NUKE          = 1u << 0,
@@ -275,7 +268,6 @@ typedef struct ow_sim_player {
     int32_t grounded;
     int32_t jets_enabled;
     int32_t jet_fuel;       /* 0..1000 */
-    int32_t camera_mode;    /* OW_CAM_* */
     int32_t fire_cooldown_ms;
 
     /* Last terrain contact telemetry (matching Phase 2 0x42F8E0 diagnostics) */
@@ -449,6 +441,9 @@ typedef struct ow_sim {
     int32_t suit_radius[2]; /* and their bounds, for the shots */
     const ow_mc_motion *suit_motion[2]; /* borrowed arrays of 30 motion slots, for any suit */
     ow_col_crowd   crowd; /* where everybody's visual was at the end of the last frame */
+    ow_body_camera camera; /* the local player's, after the last step */
+    int32_t        ear[3]; /* 0xF8C2B8: from where the actors' sounds are heard, the camera
+                              of the frame before; 0 in the first one */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;
@@ -544,8 +539,9 @@ uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t 
 /* The game's rand() (0x4C65D9) on rng_state: a 15-bit value, 0..0x7FFF. */
 uint32_t ow_sim_next_rand(ow_sim *sim);
 
-/* Compute camera eye, look-at target, and up vector in world coordinates. */
-void ow_sim_get_camera(const ow_sim *sim, float eye[3], float target[3], float up[3]);
+/* Where the player's camera is, and its axes to the right, ahead and up, each
+ * 4096 long */
+void ow_sim_camera(const ow_sim *sim, int32_t pos[3], int32_t axes[9]);
 
 /* Compute canonical SHA-256 state digest across all simulation state. */
 void ow_sim_compute_state_hash(const ow_sim *sim, char out_hex[OW_SHA256_HEX_SIZE]);

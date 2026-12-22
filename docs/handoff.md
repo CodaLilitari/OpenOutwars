@@ -5,6 +5,41 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · The player's camera is the original's, with all of its
+views (#46, by Red).
+
+- **What is new.** The camera hangs where the original has it, follows the player
+  a little late, comes nearer when a wall is in between, leans with him in the
+  air and draws back out of him when a life begins. The views of the reference
+  card are there on its keys: F5 first person, F6 near, F7 far, F8 helicopter, F9
+  drop camera, F3 the next and F4 the one before. In the tunnels of Anub04 and
+  ANUB05 it is close behind him, and ANUB05 has its own fog there
+  ([The player's camera](reverse-engineering.md#the-players-camera),
+  `ow_body_camera`).
+- **One camera.** The picture had a camera of the standalone's own until now, and
+  only the squads and the guns went by the original's. Now the picture, the
+  display and the ear have the same. The picture lies above the panel, as wide as
+  in the original, and the crosshair is where he aims, so it runs ahead when he
+  turns.
+- **Keys that moved.** C opens the menu of commands, as in the original, and V
+  does nothing any more. F10 goes to the next way to draw and F11 to the next
+  level of detail ([Keys](phase4.md#keys)).
+- **Against the original.** The camera is the same in 3,600 updates in the open
+  and in 600 in the level of each of the 38 missions, and so are the views after
+  6,000 updates of keys and places (`tools/emulate_camera.py`,
+  `tests/phase4/test_camera.c`).
+- **Found on the way, and corrected.** Every suit but the infantry had wings in
+  every mission. In the original only the missions that begin on them have any,
+  and there every suit does
+  ([The player's wings](reverse-engineering.md#the-players-wings)). And polygons
+  that look away from the camera are no longer drawn, as in the original.
+- **For recordings:** the bit for the camera in a recorded frame is the key for
+  the view before, and a replay takes it as that.
+- **Not in it:** the keys that turn the camera about him, watching another player,
+  and the missile's view.
+- **To carry on:** how the suits look. The list is in the
+  [roadmap](roadmap.md#goal-the-whole-campaign-on-the-originals-rules).
+
 **22 December 2026** · Everybody's body is in the player's way, as in the
 original (#45, by Red).
 
@@ -28,7 +63,7 @@ original (#45, by Red).
 **22 December 2026** · The player commands his squad, and has his target as in
 the original (#44, by Red).
 
-- **What is new.** V opens the menu of commands, with the original's own lines:
+- **What is new.** V (C since #46) opens the menu of commands, with the original's own lines:
   attack my target, engage at will, rejoin, hold, withdraw, cease fire. He says
   it, the first of his squad who lives answers, and they do it
   ([The player's commands](reverse-engineering.md#the-players-commands)). His

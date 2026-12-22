@@ -1,5 +1,6 @@
 #include "standalone/ow_trace_replay.h"
 
+#include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
 
 #include <ctype.h>
@@ -993,6 +994,12 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         in.actions  = orig->actions;
         in.mouse_dx = (float)orig->mouse_dx;
         in.mouse_dy = (float)orig->mouse_dy;
+        if (orig->actions & OW_SIM_ACT_CAMERA_TOGGLE) {
+            /* The recorder's bit is the key for the view before (0x49), and a
+             * key goes before the action. */
+            in.has_dik = 1;
+            in.dik_keys[OW_DIK_F4] = 0x80u;
+        }
         ow_sim_set_input(sim, &in);
 
         /* A trace that records the game's rand() state puts the tick on the

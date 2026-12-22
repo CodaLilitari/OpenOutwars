@@ -107,85 +107,242 @@ int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t 
     return (result >= target) ? result : target;
 }
 
-/* Both Q12 transforms are significant even if neither clamp changes the
- * local coordinates. */
-void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
-                           ow_body_state *b, const ow_body_clock *clk)
+/* How a camera that looks at the body has to turn for that */
+static void camera_aim_at(const ow_body_camera *cam, const int32_t pos[3], int32_t *pitch, int32_t *yaw)
 {
+    int16_t d[3], flat;
+    int k;
+    for (k = 0; k < 3; ++k)
+        d[k] = (int16_t)b_wsub(pos[k], cam->pos[k]);
+    flat = (int16_t)ow_hy_isqrt((uint32_t)((int32_t)d[1] * d[1]) + (uint32_t)((int32_t)d[0] * d[0]));
+    if (d[1] == 0) d[1] = 1;
+    if (flat == 0) flat = 1;
+    *pitch = (int16_t)-ow_col_atan2_fixed(d[2], flat);
+    *yaw = ow_col_atan2_fixed(d[0], d[1]);
+}
+
+static void camera_turn(ow_body_state *b, int k, int32_t to, int32_t rate, int32_t scale)
+{
+    b->view[k] = (int16_t)ow_body_angle_approach_i16(b->view[k], to, rate, scale);
+}
+
+/* camera_wall_clip (0x4A8458): when something is between the body and the
+ * place where the camera wants to be, it wants to be in front of that. */
+static void camera_clip(ow_body_camera *cam, const int32_t pos[3], int airborne,
+                        const ow_dpc_scene *level, int32_t to[3])
+{
+    ow_col_ray_result ray;
+    int32_t d[3], local[3];
+    int k;
+    if (level == NULL || !ow_col_hierarchy_raycast(level, pos, to, 0, &ray)) {
+        cam->walled = 0;
+        return;
+    }
+    cam->walled++;
+    for (k = 0; k < 3; ++k)
+        d[k] = b_wsub(ray.hit_pos[k], pos[k]);
+    ow_col_mat3_mul_vec(cam->behind, d, local);
+    local[1] = local[1] + 0x60 > -0x80 ? -0x80 : local[1] + 0x60;
+    ow_col_mat3_mul_vec_t(cam->behind, local, d);
+    for (k = 0; k < 3; ++k)
+        to[k] = b_wadd(pos[k], d[k]);
+    if (!airborne && to[2] < b_wadd(pos[2], 0x60))
+        to[2] = b_wadd(pos[2], 0x60);
+}
+
+/* From behind: near, far or close. Both Q12 transforms are significant even if
+ * neither clamp changes the local coordinates. */
+static void camera_follow(ow_body_camera *cam, const int32_t pos[3], ow_body_state *b,
+                          const ow_dpc_scene *level, const ow_body_clock *clk)
+{
+    /* how far behind him, how high above him and how high while it looks
+     * steeply up or down, which is from which angle on, and how fast it goes from
+     * one height to the other */
+    static const struct { int32_t back, height, low, steep, rate; } places[3] = {
+        {-0x1E0, 0xA0, 0x40, 0x355, 6}, {-0x300, 0x100, 0x20, 0x2AA, 0x0A}, {-0x140, 0x80, 0x20, 0x355, 6}
+    };
     const int32_t scale = clk->scale;
+    const int v = cam->view == OW_VIEW_CLOSE ? 2 : cam->view == OW_VIEW_FAR;
     const int looks_on = b->dead || b->quickturn;
     const int16_t aim[3] = {b->angles[0], 0, b->angles[2]};
-    int32_t m[9], local[3], offset[3], delta[3];
+    int32_t *height = &cam->height[v];
+    int32_t local[3], d[3], to[3], pitch, yaw;
     int k;
 
-    if (!listener->rate) { /* 0x4A881C, and the spawn at 0x472C28 */
-        memcpy(listener->pos, pos, sizeof listener->pos);
-        listener->rate = 40;
-        listener->height = 160;
-    }
+    ow_col_angles_to_matrix(aim, cam->behind);
+    local[0] = 0;
     if (b->dead) {
-        local[0] = 0;
-        local[1] = b->glider_active ? -0x780 : -0x300;
-        local[2] = b->glider_active ? 0x140 : 0x100;
-        listener->rate = 2;
+        local[1] = b->glider_active ? -0x780 : places[1].back;
+        local[2] = b->glider_active ? 0x140 : cam->height[1];
     } else {
-        listener->height = ow_body_approach_i32(listener->height,
-                             b->view[0] > 0x355 || b->view[0] < -0x355 ? 0x40 : 0xA0, 6, scale);
-        local[0] = 0;
-        local[1] = -0x1E0;
-        local[2] = listener->height;
-        if (b->glider_active) {
-            listener->rate = 0x1A;
-        } else if (clk->frame_count & 7u) {
-            listener->rate = listener->rate + 1 < 0x5A ? listener->rate + 1 : 0x5A;
-        }
+        const int steep = b->view[0] > places[v].steep || b->view[0] < -places[v].steep;
+        *height = ow_body_approach_i32(*height, steep ? places[v].low : places[v].height, places[v].rate, scale);
+        local[1] = places[v].back;
+        local[2] = *height;
     }
-    ow_col_angles_to_matrix(aim, m);
-    ow_col_mat3_mul_vec_t(m, local, offset);
+    ow_col_mat3_mul_vec_t(cam->behind, local, d);
     for (k = 0; k < 3; ++k)
-        listener->pos[k] = ow_body_approach_i32(listener->pos[k], b_wadd(pos[k], offset[k]),
-                                                k < 2 ? listener->rate : b->dead ? 2 : 0x1A, scale);
-    if (!looks_on) {
-        for (k = 0; k < 3; ++k)
-            delta[k] = b_wsub(listener->pos[k], pos[k]);
-        ow_col_mat3_mul_vec(m, delta, local);
-        if (local[1] < -0x1E0) local[1] = -0x1E0;
-        if (local[2] < listener->height - 0xA0) local[2] = listener->height - 0xA0;
-        if (local[2] > listener->height + 0x80) local[2] = listener->height + 0x80;
-        ow_col_mat3_mul_vec_t(m, local, offset);
-        for (k = 0; k < 3; ++k)
-            listener->pos[k] = b_wadd(pos[k], offset[k]);
-    }
+        to[k] = b_wadd(pos[k], d[k]);
+    camera_clip(cam, pos, b->airborne != 0u, level, to);
+
+    if (b->dead)
+        cam->rate = 2;
+    else if (cam->walled != 0 || b->glider_active)
+        cam->rate = 0x1A;
+    else if (clk->frame_count & 7u)
+        cam->rate = cam->rate + 1 < 0x5A ? cam->rate + 1 : 0x5A;
+    for (k = 0; k < 2; ++k)
+        cam->pos[k] = ow_body_approach_i32(cam->pos[k], to[k], cam->rate, scale);
+    cam->pos[2] = ow_body_approach_i32(cam->pos[2], to[2], v == 2 ? 0x12 : b->dead ? 2 : 0x1A, scale);
 
     if (looks_on) {
-        /* it turns to look at the body */
-        int16_t d[3], flat;
-        for (k = 0; k < 3; ++k)
-            d[k] = (int16_t)b_wsub(pos[k], listener->pos[k]);
-        flat = (int16_t)ow_hy_isqrt((uint32_t)((int32_t)d[1] * d[1]) + (uint32_t)((int32_t)d[0] * d[0]));
-        if (d[1] == 0) d[1] = 1;
-        if (flat == 0) flat = 1;
-        b->view[0] = (int16_t)ow_body_angle_approach_i16(
-            b->view[0], ow_body_angle_wrap_16(-ow_col_atan2_fixed(d[2], flat)), 0x1A, scale);
-        b->view[1] = (int16_t)ow_body_angle_approach_i16(b->view[1], 0, 2, scale);
-        b->view[2] = (int16_t)ow_body_angle_approach_i16(
-            b->view[2], ow_body_angle_wrap_16(ow_col_atan2_fixed(d[0], d[1])), b->quickturn ? 0x1A : 6, scale);
+        camera_aim_at(cam, pos, &pitch, &yaw);
+        camera_turn(b, 0, ow_body_angle_wrap_16(pitch), 0x1A, scale);
+        camera_turn(b, 1, 0, 2, scale);
+        camera_turn(b, 2, ow_body_angle_wrap_16(yaw), b->quickturn ? 0x1A : 6, scale);
     } else {
         int32_t roll = 0;
+        for (k = 0; k < 3; ++k)
+            d[k] = b_wsub(cam->pos[k], pos[k]);
+        ow_col_mat3_mul_vec(cam->behind, d, local);
+        if (v != 1 && (cam->walled != 0 || (v == 2 && b->any_collision))) {
+            if (local[1] < places[0].back)
+                local[1] = ow_body_approach_i32(local[1], places[v].back, 0x1A, scale);
+        } else if (v != 1) {
+            const int32_t below = v == 0 ? 0xA0 : 0x60, above = v == 0 ? 0x80 : 0x60;
+            if (v == 2)
+                local[1] = ow_body_approach_i32(local[1], places[2].back, 0x12, scale);
+            else if (local[1] < places[0].back)
+                local[1] = places[0].back;
+            if (local[2] < *height - below) local[2] = *height - below;
+            if (local[2] > *height + above) local[2] = *height + above;
+        }
+        ow_col_mat3_mul_vec_t(cam->behind, local, d);
+        for (k = 0; k < 3; ++k)
+            cam->pos[k] = b_wadd(pos[k], d[k]);
+
         b->view_rate = b->glider_roll_lock ? 2 : ow_body_approach_i32(b->view_rate, 0x28, 2, scale);
         if (b->airborne && b->clearance > 0x140 && !b->glider_roll_lock)
             roll = b->glider_flip || b->roll_keys ? b->angles[1] : b->angles[1] >> 1;
-        b->view[0] = (int16_t)ow_body_angle_approach_i16(b->view[0], (int16_t)(b->angles[0] + 0x0B),
-                                                         b->view_rate, scale);
-        b->view[1] = (int16_t)ow_body_angle_approach_i16(b->view[1], roll, 6, scale);
-        b->view[2] = (int16_t)ow_body_angle_approach_i16(b->view[2], ow_body_angle_wrap_16(b->angles[2]),
-                                                         listener->rate, scale);
+        camera_turn(b, 0, (int16_t)(b->angles[0] + (v == 1 ? 0x16 : 0x0B)), b->view_rate, scale);
+        camera_turn(b, 1, roll, 6, scale);
+        camera_turn(b, 2, ow_body_angle_wrap_16(b->angles[2]), cam->rate, scale);
     }
-    ow_body_angles_wrap_i16(b->view);
+}
+
+/* From high up behind him, or from where it was dropped */
+static void camera_watch(ow_body_camera *cam, const int32_t pos[3], ow_body_state *b,
+                         const ow_dpc_scene *level, const ow_body_clock *clk)
+{
+    static const int32_t high_up[3] = {0, -0xC80, 0x3C0};
+    const int32_t scale = clk->scale;
+    int32_t pitch, yaw;
+    if (cam->view == OW_VIEW_HELICOPTER) {
+        const int16_t aim[3] = {0, 0, b->angles[2]};
+        int32_t m[9], d[3], to[3];
+        int k;
+        ow_col_angles_to_matrix(aim, m);
+        ow_col_mat3_mul_vec_t(m, high_up, d);
+        for (k = 0; k < 3; ++k)
+            to[k] = b_wadd(pos[k], d[k]);
+        camera_clip(cam, pos, b->airborne != 0u, level, to);
+        cam->pos[0] = ow_body_approach_i32(cam->pos[0], to[0], 0x5A, scale);
+        cam->pos[1] = ow_body_approach_i32(cam->pos[1], to[1], 0x5A, scale);
+        if (!b->glider_roll_lock)
+            cam->rate = ow_body_approach_i32(cam->rate, 0x5A, 2, scale);
+        cam->pos[2] = ow_body_approach_i32(cam->pos[2], to[2], cam->rate, scale);
+    }
+    camera_aim_at(cam, pos, &pitch, &yaw);
+    pitch = (int16_t)(pitch - (cam->view == OW_VIEW_HELICOPTER ? 0xAA : 0x38));
+    camera_turn(b, 0, ow_body_angle_wrap_16(pitch), 0x12, scale);
+    camera_turn(b, 1, 0, 2, scale);
+    camera_turn(b, 2, ow_body_angle_wrap_16(yaw), 0x28, scale);
+}
+
+void ow_body_camera_init(ow_body_camera *cam)
+{
+    memset(cam, 0, sizeof *cam);
+    cam->view = OW_VIEW_NEAR;
+    cam->rate = 40;
+    cam->height[0] = 160;
+    cam->height[1] = 256;
+    cam->height[2] = 128;
+}
+
+void ow_body_camera_spawn(ow_body_camera *cam, const int32_t pos[3])
+{
+    memcpy(cam->pos, pos, sizeof cam->pos);
+    cam->view = OW_VIEW_NEAR;
+}
+
+void ow_body_camera_step(ow_body_camera *cam, const int32_t pos[3], ow_body_state *b,
+                         const ow_dpc_scene *level, const ow_body_clock *clk)
+{
+    if (cam->view == OW_VIEW_FIRST) {
+        cam->pos[0] = pos[0];
+        cam->pos[1] = pos[1];
+        cam->pos[2] = b_wadd(pos[2], 0x60);
+        memcpy(b->view, b->angles, sizeof b->view);
+    } else {
+        if (cam->view == OW_VIEW_HELICOPTER || cam->view == OW_VIEW_DROP)
+            camera_watch(cam, pos, b, level, clk);
+        else
+            camera_follow(cam, pos, b, level, clk);
+        ow_body_angles_wrap_i16(b->view);
+    }
     if (b->view_jolt) {
         b->view[0] = (int16_t)(b->view[0] + b->view_jolt);
         b->view_jolt = -(b->view_jolt * 2 / 3);
     }
+}
+
+void ow_body_camera_key(ow_body_camera *cam, const ow_body_state *b, int key)
+{
+    if (b->dead) { /* 0x434007 */
+        if (cam->view == OW_VIEW_FIRST) cam->view = OW_VIEW_NEAR;
+        return;
+    }
+    if (key != OW_VIEW_KEY_NONE && !cam->key_down) {
+        if (key == OW_VIEW_KEY_PREVIOUS)
+            cam->view = cam->view - 1 < OW_VIEW_FIRST ? OW_VIEW_FIRST : cam->view - 1;
+        else if (key == OW_VIEW_KEY_NEXT)
+            cam->view = cam->view + 1 > OW_VIEW_DROP ? OW_VIEW_DROP : cam->view + 1;
+        else
+            cam->view = OW_VIEW_FIRST + key - OW_VIEW_KEY_FIRST;
+    }
+    cam->key_down = key != OW_VIEW_KEY_NONE;
+}
+
+static void camera_haze(ow_body_camera *cam, int32_t fog, int32_t reach)
+{
+    if (cam->hazy) {
+        cam->fog = fog;
+        cam->reach = reach;
+    }
+}
+
+void ow_body_camera_place(ow_body_camera *cam, const ow_body_state *b, int close, int was_wet)
+{
+    if (b->in_water && b->water_frames == 1)
+        camera_haze(cam, 150, 200);
+    else if (was_wet && !b->in_water)
+        camera_haze(cam, 300, 400);
+    if (close && cam->view != OW_VIEW_CLOSE && cam->view != OW_VIEW_FIRST) {
+        cam->outside = cam->view;
+        cam->view = OW_VIEW_CLOSE;
+        cam->rate = 1;
+        camera_haze(cam, 300, 400);
+    } else if (!close && cam->view == OW_VIEW_CLOSE) {
+        cam->view = cam->outside;
+        cam->rate = 2;
+        camera_haze(cam, 1400, 1500);
+    }
+}
+
+void ow_body_camera_wings(ow_body_camera *cam, int open)
+{
+    cam->height[0] += open ? 0x20 : -0x20;
+    cam->height[1] += open ? 0x40 : -0x40;
 }
 
 int32_t ow_body_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate, int32_t scale)
@@ -390,57 +547,26 @@ void ow_body_init_for_suit(ow_body_state *b, int suit_cls,
     }
 }
 
-/* 0x433F70 lines 26771-26860: Key 0x30 glider deploy / retract toggle */
-int ow_body_toggle_glider(ow_body_state *b, int key_down,
-                          int mission_allows_glider, int suit_has_glider,
-                          int jets_enabled)
+/* 0x43448B to 0x434722, the key 0x30 */
+int ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings)
 {
-    if (b == NULL) return 0;
-    if (!key_down) {
-        b->glider_latch = 1u;
-        return 0;
-    }
-    if (b->glider_latch == 0u) {
-        return 0;
-    }
-    b->glider_latch = 0u;
-
-    if (b->glider_active != 0u) {
-        /* Retract glider (mission.c:26777-26828):
-         * gated on !glider_inverted && !glider_roll_lock && !glider_flip && |pitch| < 0x320 */
-        if (b->glider_inverted == 0u &&
-            b->glider_roll_lock == 0u &&
-            b->glider_flip == 0u &&
-            b_abs32((int32_t)b->angles[0]) < 0x320) {
-            b->glider_active  = 0u;
-            b->glider_stalled = 0u;
-            b->roll_l         = 0u;
-            b->roll_r         = 0u;
-            b->airborne       = 1u;
-            b->air_frames     = 0;
-            b->move_angles[0] = b->angles[0];
-            b->move_angles[1] = b->angles[1];
-            b->move_angles[2] = b->angles[2];
-            return -1; /* retracted */
-        }
-        return 0;
-    } else {
-        /* Deploy glider (mission.c:26833-26856) + suit/pitch guard */
-        if (!mission_allows_glider || !suit_has_glider || !jets_enabled) {
+    const int pressed = key_down && b->glider_latch;
+    b->glider_latch = key_down ? 0u : 1u;
+    if (!pressed) return 0;
+    if (b->glider_active) {
+        /* not while he is upside down, turns over or looks steeply up or down */
+        if (b->glider_inverted || b->glider_roll_lock || b->glider_flip || b_abs32((int32_t)b->angles[0]) >= 0x320)
             return 0;
-        }
-        if (b_abs32((int32_t)b->angles[0]) >= 0x320) {
-            return 0;
-        }
-        b->glider_active   = 1u;
-        b->glider_stalled  = 0u;
-        b->glider_anim_cnt = 0;
-        if (b->vel[1] < 0x2F0) {
-            b->vel[1] = 0x2F0;
-        }
+        b->glider_active = 0u;
+        b->roll_l = b->roll_r = 0u;
         b->airborne = 1u;
-        return 1; /* deployed */
+        b->air_frames = 0;
+        memcpy(b->move_angles, b->angles, sizeof b->move_angles);
+        return -1;
     }
+    b->glider_active = has_wings != 0;
+    b->glider_anim_cnt = 0;
+    return has_wings != 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -667,6 +793,8 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
             } else {
                 b->in_updraft = 0u;
             }
+
+            if (t0 == 0x1645 || t1 == 0x1645) ev->close_view = 1;
 
             /* Lava (0x1647) & Killzone (0x15E1) */
             if (t0 == 0x1647 || t1 == 0x1647) ev->in_lava = 1;
@@ -1291,19 +1419,18 @@ void ow_body_control_tick(ow_body_state *b,
             b->ang_vel[0] = (int32_t)(int16_t)ow_body_approach_i32(b->ang_vel[0], 0, 0x1A, scale);
             b->angles[0]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[0], 0, 6, scale);
 
-            /* Turn left / right (0x42DD84, mission.c:21947-22014 & 24596-24652) */
+            /* Turn left / right (0x42DD84, mission.c:21947-22014 & 24596-24652). He
+             * leans to that side, but not in the view from his eyes (0x42DDEC). */
+            const int leans = !b->own_eyes && (b->airborne != 0u || b->vel[1] > b->walk_speed);
             if (k_turn_l) {
                 b->turn_r = 0u;
                 b->turn_l = 1u;
                 if (b->airborne != 0u) {
                     b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], -b->air_yaw_rate, 10, scale);
-                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0x1DD, 10, scale);
                 } else {
                     b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], -b->ground_yaw_rate, 6, scale);
-                    if (b->vel[1] > b->walk_speed) {
-                        b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0x1DD, 10, scale);
-                    }
                 }
+                if (leans) b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0x1DD, 10, scale);
             } else {
                 b->turn_l = 0u;
             }
@@ -1313,13 +1440,10 @@ void ow_body_control_tick(ow_body_state *b,
                 b->turn_r = 1u;
                 if (b->airborne != 0u) {
                     b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], b->air_yaw_rate, 10, scale);
-                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], -0x1DD, 10, scale);
                 } else {
                     b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], b->ground_yaw_rate, 6, scale);
-                    if (b->vel[1] > b->walk_speed) {
-                        b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], -0x1DD, 10, scale);
-                    }
                 }
+                if (leans) b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], -0x1DD, 10, scale);
             } else {
                 b->turn_r = 0u;
             }

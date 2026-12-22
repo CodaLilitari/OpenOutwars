@@ -229,6 +229,10 @@ typedef struct ow_mis_mission {
     size_t                trailing_bytes;
 } ow_mis_mission;
 
+/* 0xA026D4, set for the start "Glider Wing": the player and his squad begin on
+ * their wings. In the other missions nobody has any. */
+static inline int ow_mis_has_wings(const ow_mis_mission *mis) { return mis->mission_start == 2; }
+
 int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out);
 int ow_mis_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_mis_mission *out);
 int ow_mis_load_file(const char *os_path, ow_mis_mission *out);
@@ -564,10 +568,20 @@ int32_t  ow_dpc_eval_frame(const ow_dpc_scene *scene,
                            uint32_t max_instances,
                            ow_dpc_eval_stats *out_stats);
 
+/* render_mesh's test (0x4D510D): a polygon is drawn when its normal, as the file
+ * has it, points to the side of its first corner on which the camera is. */
+static inline int ow_dpc_faces(const float normal[3], const ow_gpu_vertex *corner, const float cam_eye[3])
+{
+    return normal[0] * (corner->x - cam_eye[0]) + normal[1] * (corner->y - cam_eye[1]) +
+               normal[2] * (corner->z - cam_eye[2]) < 0.0f;
+}
+
 /* Transform a local-space ow_dpc_mesh_part into world-space ow_gpu_vertex array
- * with rotated normal lighting and view-space fog distance.
+ * with rotated normal lighting and view-space fog distance. Polygons that look
+ * away from the camera are left out. Returns how many vertices there are, three
+ * in turn for each triangle, as in part->indices.
  * rot9 points to a 3x3 row-major matrix (&di->rot[0][0]). */
-void     ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
+uint32_t ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
                                     const float *rot9,
                                     const float move[3],
                                     float scale,
@@ -578,6 +592,7 @@ void     ow_dpc_transform_mesh_part(const ow_dpc_mesh_part *part,
 
 /* Expand a local-space DPC billboard (kind 0, 0x4D6E10) or Z-vertical sprite
  * (kind 1, 0x4D6F40) into 4 world-space corners (TL, TR, BR, BL).
+ * cam_top: what is up in the picture, or NULL for a level camera.
  * Returns 1 if visible/valid, 0 if degenerate. */
 int      ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
                                  const float *rot9,
@@ -585,6 +600,7 @@ int      ow_dpc_transform_sprite(const ow_dpc_sprite *sp,
                                  float scale,
                                  const float cam_eye[3],
                                  const float cam_fwd[3],
+                                 const float cam_top[3],
                                  int use_view_z_fog,
                                  ow_gpu_vertex out_quad[4]);
 
