@@ -697,6 +697,11 @@ int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
             if ((size_t)o + 0x10u <= dpc_size) {
                 uint8_t cnt = dpc_data[o + 6u];
                 uint8_t sel = dpc_data[o + 7u];
+                /* The two flyers show nothing until their actor picks their
+                 * motion: 1 is the beating of their wings. */
+                if (sel == 0u && (sk_rd16(dpc_data + o + 2u) == 1041u || sk_rd16(dpc_data + o + 2u) == 1061u)) {
+                    sel = 1u;
+                }
                 if (sel < cnt && (size_t)o + 0x10u + (size_t)sel * 4u + 4u <= dpc_size) {
                     uint32_t ch = 0u;
                     if (sk_dpc_at(sk_rd32(dpc_data + o + 0x10u + (uint32_t)sel * 4u),

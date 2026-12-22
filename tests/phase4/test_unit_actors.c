@@ -13,6 +13,7 @@
 #include "standalone/ow_game.h"
 #include "standalone/ow_trace_replay.h"
 #include "vfs/ow_vfs.h"
+#include "squad_ends_golden.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,8 +40,11 @@ static ow_unit_actors g_ua;
 static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
                       const int32_t *first)
 {
+    static const int32_t rifles[OW_MARINE_GUNS] = {OW_WEAP_PULSE_RIFLE, OW_WEAP_AUTO_RIFLE, -1, -1};
+    static const int32_t nowhere[3] = {0, 0, 0};
     uint32_t s, k;
     memset(ua, 0, sizeof *ua);
+    ow_marine_common_init(&ua->marines, NULL);
     for (k = 0u; k < OW_UA_VISUALS; k++)
         ua->vis_owner[k] = 0xFFu;
     for (k = 0u; k < OW_MIS_MAX_UNITS; k++)
@@ -51,15 +55,15 @@ static void pool_init(ow_unit_actors *ua, uint32_t n, const int32_t *sizes,
         int32_t m;
         sq->mis_index = (int32_t)s;
         ua->by_mis[s] = (int32_t)s;
-        sq->members = sizes[s];
+        sq->members = sq->living = sizes[s];
         sq->first_actor = first[s];
         sq->formation = 5;
         for (m = 0; m < sizes[s]; m++) {
             sq->m[m].exists = 1;
             sq->m[m].alive = 1;
             sq->m[m].visual = -1;
-            sq->m[m].marine.aim_actor = -1;
-            ow_combat_escort_loadout(0, NULL, sq->m[m].marine.weapon);
+            sq->m[m].rank = m;
+            ow_marine_init(&sq->m[m].marine, 100, nowhere, 0, rifles);
         }
     }
 }
@@ -220,6 +224,17 @@ static int shot_is(const ow_hy_shot *shot, int weapon, int x, int y, int z, int 
            m.vel[0] == (float)vx && m.vel[1] == (float)vy && m.vel[2] == (float)vz;
 }
 
+/* One update of the player's squad while it escorts him */
+static int escort(ow_hy_world *w, const int16_t player_ang[3], probe_ctx *pc, uint32_t *seed,
+                  int32_t pos[3], int16_t ang[3])
+{
+    w->order.command = OW_ORD_ESCORT;
+    w->player_ang = player_ang;
+    g_ua.squads[0].type = 100;
+    g_ua.squads[0].escort = 1;
+    return ow_ua_tick(&g_ua, 0, probe_fn, pc, SCALE, w, seed, pos, ang);
+}
+
 /* GOG 0x49EB14, 0x49F194, 0x4AC123. Repeat the stationary input
  * sequence from tools/emulate_rifle_hits.py, retaining both cooldowns. */
 static void test_escort_rifles(void)
@@ -231,7 +246,7 @@ static void test_escort_rifles(void)
     int16_t ang[3];
     ow_hy_world w = {0};
     probe_ctx pc = {{0}, 0};
-    ow_ua_marine *m;
+    ow_marine *m;
     uint32_t seed;
     pool_init(&g_ua, 2, sizes, first);
     CHECK(ow_ua_materialize(&g_ua, 0, start, zero) &&
@@ -240,8 +255,6 @@ static void test_escort_rifles(void)
     {
         const int32_t weapons[5] = {0, 2, 1, 0, 2};
         int32_t slots[3];
-        CHECK(m->weapon[0] == 0 && m->weapon[1] == 1 && m->weapon[2] == -1,
-              "standard marine has two rifles and no heavy slot");
         ow_combat_escort_loadout(3, weapons, slots);
         CHECK(slots[0] == 0 && slots[1] == 4 && slots[2] == 5,
               "heavy escort inherits the mission flechette gun and rocket pod");
@@ -251,8 +264,8 @@ static void test_escort_rifles(void)
               ow_ua_runs_rules(1070, OW_ORD_HUNT, 0) && ow_ua_runs_rules(1210, OW_ORD_ATTACK, 0),
               "the assassins run their rules on every order, the hunt with its grab included");
     }
-    m->aim_actor = 1;
-    m->idle_clip = 0xffu;
+    m->mark.set = 1;
+    m->mark.actor = 1;
     g_ua.squads[0].target_kind = 1;
     g_ua.squads[0].target_index = 1;
     w.actor_pos = ow_ua_actor_pos;
@@ -260,28 +273,28 @@ static void test_escort_rifles(void)
     w.player_pos = player;
     w.dt_ticks = 2;
     seed = 0x26952a3bu;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xe6433cedu &&
-          m->idle_clip == 0 && m->idle_time == 1,
+    CHECK(escort(&w, zero, &pc, &seed, pos, ang) &&
+          m->shots == 1 && m->in_use == 0 && m->burst_wait == 92 && seed == 0xe6433cedu &&
+          m->clip == 0 && m->idle == 1,
           "pulse preference, spread and delay precede the stationary animation roll");
     CHECK(shot_is(&m->shot, OW_WEAP_PULSE_RIFLE, 16, 128, 112, -356, 7988, 220),
           "pulse shot uses the movement basis and spread separately");
     seed = 0xf569c83du;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
+    CHECK(escort(&w, zero, &pc, &seed, pos, ang) &&
+          m->shots == 1 && m->in_use == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
           "switch to automatic while pulse cools");
     CHECK(shot_is(&m->shot, OW_WEAP_AUTO_RIFLE, 10, 128, 108, -491, 6378, -147),
           "automatic shot uses its own offset and speed");
     seed = 0x63b1cd32u;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          !m->fire_request && m->burst_wait == 94 && seed == 0xe7d4f439u,
+    CHECK(escort(&w, zero, &pc, &seed, pos, ang) &&
+          !m->shots && m->burst_wait == 94 && seed == 0xe7d4f439u,
           "neither rifle is ready and the previous shot is not repeated");
-    w.unarmed = 1;
-    m->cooldown[0] = m->cooldown[1] = m->burst_wait = 0;
+    w.cease_fire = 1;
+    m->gun[0].cooldown = m->gun[1].cooldown = m->burst_wait = 0;
     seed = 1;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
-          m->aim_actor == 1 && !m->fire_request && seed == 0x967eb0e7u,
-          "unarmed marine only makes the first weapon roll and the idle roll");
+    CHECK(escort(&w, zero, &pc, &seed, pos, ang) &&
+          m->mark.set && m->mark.actor == 1 && !m->shots && seed == 0x967eb0e7u,
+          "told to cease fire he only makes the first weapon roll and the idle roll");
 }
 
 /* 0x4241A0 with a fresh impact pool, raw damage 3, armour 1. */
@@ -300,34 +313,34 @@ static void test_defender_hits(void)
     mb = &sq->m[1];
     mb->visual = 1;
     mb->hy.model.pos[2] = 2912;
-    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1, "inner hit is strictly inside half the bound");
+    CHECK(!ow_ua_member_contact(mb, 494, 0, NULL, NULL, point, point), "inner hit is strictly inside half the bound");
     {
         const int32_t from[3] = {100, 100, 3012};
         const int32_t across[3] = {-100, -100, 2812};
         const int32_t away[3] = {300, 300, 3212};
         /* Both endpoints outside, so 0x477D6D checks the projected sign. */
-        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, across, NULL) == -1, "negative projection skipped");
-        CHECK(ow_ua_rifle_contact(sq, 96, 0, NULL, from, away, NULL) == 1, "positive projection reaches inner bound");
+        CHECK(!ow_ua_member_contact(mb, 96, 0, NULL, NULL, from, across), "negative projection skipped");
+        CHECK(ow_ua_member_contact(mb, 96, 0, NULL, NULL, from, away), "positive projection reaches inner bound");
     }
     {
-        int32_t edge[3] = {412, 0, 2912}, hit[3] = {-1, -1, -1};
+        int32_t edge[3] = {412, 0, 2912};
         mb->hy.pos[2] = 3024;
-        CHECK(ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == -1 && hit[2] == -1,
+        CHECK(!ow_ua_member_contact(mb, 633, 96, NULL, NULL, edge, edge),
               "rocket at the exact inner limit misses without a shell hit");
         --edge[0];
-        CHECK(ow_ua_rifle_contact(sq, 633, 0, NULL, edge, edge, NULL) == -1 &&
-              ow_ua_rifle_contact(sq, 633, 96, NULL, edge, edge, hit) == 1 &&
-              !memcmp(hit, mb->hy.pos, sizeof hit),
-              "rocket width reaches the second visual and returns that member's lifted body");
+        CHECK(!ow_ua_member_contact(mb, 633, 0, NULL, NULL, edge, edge) &&
+              ow_ua_member_contact(mb, 633, 96, NULL, NULL, edge, edge),
+              "rocket width reaches the visual, wherever the body has been lifted to");
     }
     point[0]--;
-    CHECK(ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == 1, "rifle tests the individual attached actor");
+    CHECK(ow_ua_member_contact(mb, 494, 0, NULL, NULL, point, point) &&
+          !ow_ua_member_contact(&sq->m[0], 494, 0, NULL, NULL, point, point), "rifle tests the individual attached actor");
     for (i = 0; i < 3; ++i) {
         uint32_t seed = 1u + 2u * (uint32_t)i;
         memset(g_ua.impacts, 0, sizeof g_ua.impacts);
         mb->hy.pos[2] = 2912;
         mb->lab.hp = 18;
-        CHECK(ow_ua_defender_damage(&g_ua, mb, 2, 3, 0, &seed) == 2 &&
+        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 2, 3, 0, &seed, NULL) == 2 &&
               mb->lab.hp == 16 && mb->hy.pos[2] == z[i] && seed == ends[i] &&
               mb->hy.model.pos[2] == 2912, "original damage, impact draws and body lift");
         CHECK(g_ua.impacts[0].life == (i ? 60 : 0) && g_ua.impacts[1].life == (i == 1 ? 60 : 0),
@@ -342,8 +355,8 @@ static void test_defender_hits(void)
         uint32_t seed = 3u, expected = seed;
         for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
         for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
-        CHECK(ow_ua_defender_damage(&g_ua, mb, 25, 26, 0, &seed) == 16 &&
-              seed == expected && !mb->alive && ow_ua_rifle_contact(sq, 494, 0, NULL, point, point, NULL) == -1,
+        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 25, 26, 0, &seed, NULL) == 16 &&
+              seed == expected && !mb->alive && !ow_ua_member_contact(mb, 494, 0, NULL, NULL, point, point),
               "full pool skips velocity rolls, overkill stops at this member");
     }
 }
@@ -449,8 +462,7 @@ static int32_t abstract_flyer_hit(void *user, int32_t raw, int32_t minimum)
 {
     int32_t damage = raw - 1;
     CHECK(raw == 3 && minimum == 1, "hit floor precedes raw damage");
-    return ow_ua_flyer_damage(&g_ua, g_ua.squads[0].m,
-                              damage < minimum ? minimum : damage, (uint32_t *)user);
+    return ow_ua_member_damage(&g_ua, 0, 0, damage < minimum ? minimum : damage, raw, 0, (uint32_t *)user, NULL);
 }
 
 static void test_abstract_impact(void)
@@ -461,6 +473,7 @@ static void test_abstract_impact(void)
     uint32_t seed = 0x4D7A8732u;
     int32_t damage, hits, cooldown;
     pool_init(&g_ua, 1, &size, &first);
+    g_ua.squads[0].type = 1060;
     m = g_ua.squads[0].m;
     m[0].lab.hp = m[1].lab.hp = 22;
     CHECK(ow_units_core_abstract_exchange(1, shooter, victim, abstract_roll, &seed,
@@ -480,12 +493,13 @@ static void test_flyer_death(void)
         uint32_t seed = 0x4a10cef9u;
         ow_ua_member *m;
         pool_init(&g_ua, 1, &size, &first);
+        g_ua.squads[0].type = 1060;
         m = &g_ua.squads[0].m[0];
         m->hy.has_model = attached;
         m->hy.model.dirty = 1;
         m->hy.model.pos[0] = 213;
         m->lab.hp = 1;
-        CHECK(ow_ua_flyer_damage(&g_ua, m, 3, &seed) == 1 && !m->alive,
+        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 3, 4, 0, &seed, NULL) == 1 && !m->alive,
               "flyer loses only remaining HP");
         CHECK(m->hy.pos[2] == (attached ? 160 : 0), "only an attached flyer raises the explosion origin");
         if (attached) {
@@ -500,6 +514,162 @@ static void test_flyer_death(void)
             CHECK(seed == expected && !g_ua.shatters[0].life && !g_ua.impacts[0].life,
                   "detached flyer skips fragment allocation");
         }
+    }
+}
+
+/* ---- how squads end and begin again (tools/emulate_squad_ends.py) -------- */
+
+static const int32_t k_home[3] = {1000, 2000, 3000};
+
+static uint32_t mixed(uint32_t h, const int32_t *v, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        h = (h ^ (uint32_t)v[i]) * 0x01000193u;
+        h ^= h >> 15;
+    }
+    return h;
+}
+
+/* What has been heard and seen since the last time: the sounds, their number,
+ * then the bursts */
+static uint32_t heard(uint32_t *told)
+{
+    const ow_marine_common *c = &g_ua.marines;
+    uint32_t h = 0x811C9DC5u, i;
+    int32_t sounds = 0;
+    for (i = *told; i != c->noises; i++) {
+        const ow_actor_noise *n = &c->noise[i % OW_ACTOR_NOISES];
+        if (n->id < 0) continue;
+        h = mixed(mixed(h, &n->id, 1), n->pos, 3);
+        sounds++;
+    }
+    h = mixed(h, &sounds, 1);
+    for (i = *told; i != c->noises; i++) {
+        const ow_actor_noise *n = &c->noise[i % OW_ACTOR_NOISES];
+        if (n->burst != 0) h = mixed(mixed(h, &n->burst, 1), n->pos, 3);
+    }
+    *told = c->noises;
+    return h;
+}
+
+/* A squad at home, in sight of the player */
+static void squad_in_sight(int32_t type, int32_t members, int32_t formation)
+{
+    static ow_mis_mission mis;
+    static const int16_t ang[3] = {0, 0, 0};
+    uint32_t seed = 1u;
+    int32_t m;
+    memset(&mis, 0, sizeof mis);
+    mis.unit_count = 1u;
+    mis.units[0].type_id = (int16_t)type;
+    mis.units[0].squad_size = (uint8_t)members;
+    mis.units[0].formation = (uint8_t)formation;
+    mis.units[0].side = 1;
+    memcpy(mis.units[0].world_pos, k_home, sizeof k_home);
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, k_home, ang), "it is in sight");
+    for (m = 0; m < members; m++) g_ua.squads[0].m[m].hy.model.dirty = 1;
+}
+
+static void test_squad_ends(void)
+{
+    size_t r;
+    int m, i;
+    for (r = 0; r < sizeof k_ends / sizeof k_ends[0]; r++) {
+        const ow_ua_squad *sq = &g_ua.squads[0];
+        uint32_t told = 0u, before, seed;
+        int ok = 1;
+        squad_in_sight(k_ends[r].type, 2, 0);
+        for (m = 0; m < 2; m++) {
+            seed = 7u + (uint32_t)m;
+            for (i = 0; i < 4 * m; i++) g_ua.shatters[i].life = 2; /* no fragments for the second one */
+            ow_ua_member_die(&g_ua, 0, m, &seed);
+            ok = ok && !sq->m[m].alive && sq->living == 1 - m && seed == k_ends[r].seed[m] &&
+                 sq->m[m].hy.pos[2] - k_home[2] == k_ends[r].rise[m];
+        }
+        CHECK(ok, "whoever dies draws and rises as in the original");
+        CHECK(heard(&told) == k_ends[r].heard, "his end sounds and looks like it");
+        before = g_ua.marines.noises;
+        seed = 5u;
+        ow_ua_member_die(&g_ua, 0, 0, &seed);
+        CHECK(seed == 5u && g_ua.marines.noises == before && sq->living == 0, "nobody dies twice");
+    }
+}
+
+static int32_t g_events;
+
+static void on_hit(void *user, int32_t lost)
+{
+    (void)user;
+    g_events = 10 * g_events + (lost > 0 ? 2 : 1);
+}
+
+static void on_death(void *user)
+{
+    const ow_ua_squad *sq = (const ow_ua_squad *)user;
+    if (sq->living == 0 && sq->type != 5012) g_events = 10 * g_events + 3;
+}
+
+static void test_squad_hits(void)
+{
+    size_t r;
+    int i;
+    for (r = 0; r < sizeof k_hits / sizeof k_hits[0]; r++) {
+        ow_ua_squad *sq = &g_ua.squads[0];
+        const ow_ua_witness told = {on_hit, on_death, sq};
+        const int32_t armor = ow_units_core_stats_get((uint16_t)k_hits[r].type).armor;
+        uint32_t seed = 99u, from = 0u;
+        CHECK(ow_ua_member_hits(k_hits[r].type), "its members are hit one by one");
+        squad_in_sight(k_hits[r].type, 2, 0);
+        g_events = 0;
+        for (i = 0; i < HITS; i++) {
+            const int32_t raw = k_shots[i].raw, damage = raw - armor < 1 ? 1 : raw - armor;
+            const ow_ua_member *mb = &sq->m[k_shots[i].member];
+            const int32_t *hp = ow_marine_type(sq->type) ? &mb->marine.hp : &mb->lab.hp, before = *hp;
+            const int32_t lost = ow_ua_member_damage(&g_ua, 0, k_shots[i].member, damage, raw, 0, &seed, &told);
+            CHECK(lost == before - *hp && *hp == k_hits[r].left[i][0] &&
+                  mb->hy.pos[2] - k_home[2] == k_hits[r].left[i][1], "what a hit leaves of him, and where");
+        }
+        CHECK(g_events == k_hits[r].events, "every hit is posted, then the death of the last one");
+        CHECK(seed == k_hits[r].seed && heard(&from) == k_hits[r].heard, "the same draws, sounds and bursts");
+    }
+    /* nothing hurts the invulnerable or is posted of them, but the ground Hydrans jump all the same */
+    for (r = 0; r < 3u; r++) {
+        static const int32_t type[3] = {1030, 1060, 100}, lift[3] = {160, 0, 0};
+        const ow_ua_squad *sq = &g_ua.squads[0];
+        const ow_ua_witness told = {on_hit, on_death, &g_ua.squads[0]};
+        uint32_t seed = 1u;
+        squad_in_sight(type[r], 1, 0);
+        g_events = 0;
+        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 20, 21, 1, &seed, &told) == 0 && g_events == 0 && sq->living == 1 &&
+              (sq->m[0].hy.pos[2] - k_home[2]) / 160 * 160 == lift[r], "invulnerable");
+    }
+}
+
+static void test_squad_returns(void)
+{
+    size_t r;
+    int32_t m;
+    for (r = 0; r < sizeof k_returns / sizeof k_returns[0]; r++) {
+        ow_ua_squad *sq = &g_ua.squads[0];
+        uint32_t seed = 1u, told = 0u, h = 0x811C9DC5u;
+        int ok = 1, k, taken = 0;
+        squad_in_sight(k_returns[r].type, k_returns[r].members, k_returns[r].formation);
+        for (m = 0; m < sq->members; m++) ow_ua_member_die(&g_ua, 0, m, &seed);
+        CHECK(sq->living == 0 && seed == k_returns[r].seed && heard(&told) == k_returns[r].killed,
+              "the script kills all of them");
+        sq->faced[2] = (int16_t)k_returns[r].yaw;
+        ow_ua_revive(&g_ua, 0, k_home, ow_units_core_stats_get((uint16_t)sq->type).max_hp);
+        for (m = 0; m < sq->members; m++) {
+            const ow_ua_member *mb = &sq->m[m];
+            ok = ok && mb->alive && mb->visual < 0 &&
+                 (ow_marine_type(sq->type) ? mb->marine.hp : mb->lab.hp) == k_returns[r].hp;
+            h = mixed(h, mb->hy.pos, 3);
+        }
+        for (k = 0; k < OW_UA_VISUALS; k++) taken += g_ua.vis_owner[k] != 0xFFu;
+        CHECK(ok && sq->living == sq->members && !sq->materialized && taken == 0, "and all are back, out of sight");
+        CHECK(h == k_returns[r].places && heard(&told) == k_returns[r].heard, "around the place where it began");
     }
 }
 
@@ -574,17 +744,17 @@ static void test_escort_sight(void)
     w.ray_user = &sight;
     w.player_pos = player;
     w.dt_ticks = 2;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+    CHECK(escort(&w, zero, &pc, &seed, out, ang),
           "move while acquiring a target");
     (void)ow_unit_rand(&expected);
     CHECK(sight.eye[0] == 0 && sight.eye[1] == 0 && sight.eye[2] == 192 &&
-          mb->marine.aim_actor == 1 && ang[2] == 48 && seed == expected,
+          mb->marine.mark.set && mb->marine.mark.actor == 1 && ang[2] == 48 && seed == expected,
           "sight uses pre-movement position, weapon uses new target");
     sight.blocked = 1;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, out, ang),
+    CHECK(escort(&w, zero, &pc, &seed, out, ang),
           "lose sight of the target");
     CHECK(ang[2] == 0 && g_ua.vis_ang[mb->visual][2] == 48 &&
-          mb->marine.aim_actor == -1 && seed == expected && !mb->marine.fire_request,
+          !mb->marine.mark.set && seed == expected && !mb->marine.shots,
           "previous aim turns the escort, blocked sight prevents a new roll");
     CHECK(mb->marine.goal[0] == 640 && mb->marine.goal[1] == -640,
           "aiming preserves the formation destination");
@@ -598,10 +768,12 @@ static void test_marine_escort(void)
     static const int32_t sizes[1] = {1}, first[1] = {0};
     static const int32_t start[3] = {0, -96000, 38400};
     static const int16_t zero[3] = {0, 0, 0};
+    static const int32_t unarmed[OW_MARINE_GUNS] = {-1, -1, -1, -1};
     int32_t player[3] = {0, -96000, 38496}, out[3];
     int16_t ang[3];
     ow_hy_world w;
     probe_ctx pc;
+    uint32_t seed = 1u;
     int dt, rays = 0;
     memset(&w, 0, sizeof w);
     memset(&pc, 0, sizeof pc);
@@ -611,13 +783,13 @@ static void test_marine_escort(void)
         pool_init(&g_ua, 1, sizes, first);
         g_ua.squads[0].drop = 1;
         mb = &g_ua.squads[0].m[0];
-        mb->marine.mode = OW_UA_GLIDE;
+        ow_marine_init(&mb->marine, 100, start, 1, unarmed);
         player[1] = -96000;
         w.dt_ticks = 2;
-        CHECK(!ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
-              "a detached marine cannot move through the visual pool");
+        CHECK(escort(&w, zero, &pc, &seed, out, ang) && !out[0] && !out[1] && !out[2],
+              "a detached marine stays where he is");
         CHECK(ow_ua_materialize(&g_ua, 0, start, zero), "attach the marine at rank zero");
-        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+        CHECK(escort(&w, zero, &pc, &seed, out, ang),
               "first marine update");
         CHECK(out[0] == 0 && out[1] == -96002 && out[2] == 38399 &&
               ang[0] == -40 && ang[1] == -40 && ang[2] == 0,
@@ -626,7 +798,7 @@ static void test_marine_escort(void)
               mb->marine.goal[2] == 38496, "formation target reserves rank zero for the player");
         player[1] += 35;
         w.dt_ticks = dt;
-        CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+        CHECK(escort(&w, zero, &pc, &seed, out, ang),
               "second marine update");
         CHECK(out[0] == -1 && out[1] == -96004 - dt && out[2] == 38399 &&
               ang[2] == dt, "bank, velocity and the new frame delta drive the second update");
@@ -636,7 +808,7 @@ static void test_marine_escort(void)
     w.dt_ticks = 1;
     w.ray_hit = blocked_route;
     w.ray_user = &rays;
-    CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, NULL, out, ang),
+    CHECK(escort(&w, zero, &pc, &seed, out, ang),
           "a blocked first route starts an avoidance search");
     CHECK(rays == 2 && g_ua.squads[0].m[0].marine.divisor == 1 &&
           g_ua.squads[0].m[0].marine.offset == 0,
@@ -902,14 +1074,14 @@ static void test_marine_hold(void)
     (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
     (void)ow_unit_rand(&expected); /* weapon on the new sight line */
     (void)ow_unit_rand(&expected); /* idle */
-    CHECK(mb->marine.idle_time == 1 && mb->marine.idle_clip == 0 && mb->signature == 598 &&
-          mb->marine.aim_actor == 2 && seed == expected, "new sight line rolls weapon before idle");
+    CHECK(mb->marine.idle == 1 && mb->marine.clip == 0 && mb->signature == 598 &&
+          mb->marine.mark.actor == 2 && seed == expected, "new sight line rolls weapon before idle");
     (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
     /* GOG 0x49EB14 with seed 0x9362BF2F rolls the gate, both
      * preferences, both spread angles and the burst wait. No idle roll. */
     CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
-          seed == 0xb5880a41u && mb->marine.idle_time == 0, "target turn fires before idle");
-    CHECK(mb->marine.fire_request && mb->marine.rifle == 0 && mb->marine.burst_wait == 115 &&
+          seed == 0xb5880a41u && mb->marine.idle == 0, "target turn fires before idle");
+    CHECK(mb->marine.shots == 1 && mb->marine.in_use == 0 && mb->marine.burst_wait == 115 &&
           mb->marine.shot.from[0] == -129 && mb->marine.shot.from[1] == 13 && mb->marine.shot.from[2] == 112,
           "Hold fires the pulse rifle from the pre-turn matrix");
     {
@@ -929,15 +1101,15 @@ static void test_marine_hold(void)
         w.order.nav[0] = 1;
         CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2), "the marine can guard a nav point");
         (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
-        CHECK(!mb->marine.holding && !memcmp(mb->marine.hold_pos, nav[1], sizeof at),
+        CHECK(!mb->marine.hold && !memcmp(mb->marine.goal, nav[1], sizeof at),
               "point Hold discards the previous destination");
         w.order.nav[0] = 0;
         (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
-        CHECK(!memcmp(mb->marine.hold_pos, nav[0], sizeof at), "point Hold follows a changed nav");
+        CHECK(!memcmp(mb->marine.goal, nav[0], sizeof at), "point Hold follows a changed nav");
         w.order.target = 5;
         memcpy(before, mb->hy.pos, sizeof before);
         (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
-        CHECK(mb->marine.holding && !memcmp(mb->marine.hold_pos, before, sizeof before),
+        CHECK(mb->marine.hold && !memcmp(mb->marine.hold_pos, before, sizeof before),
               "Hold Here captures the fresh position on reentry");
     }
 }
@@ -1760,6 +1932,9 @@ int main(void)
     test_turret_and_flyer();
     test_abstract_impact();
     test_flyer_death();
+    test_squad_ends();
+    test_squad_hits();
+    test_squad_returns();
     test_actor_bound();
     test_waypoint_history();
     test_marine_hold();

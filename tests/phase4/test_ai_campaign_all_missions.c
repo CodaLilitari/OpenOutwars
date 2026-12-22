@@ -24,6 +24,7 @@
 #include "vfs/ow_vfs.h"
 
 #include "../phase3/ow_test.h"
+#include "flat_level.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -38,142 +39,6 @@
 #include <unistd.h>
 #define ow_ai_mkdir(p) mkdir((p), 0755)
 #endif
-
-/* ---------------------------------------------------------------------------
- * Little-Endian & Fixture Builders
- * --------------------------------------------------------------------------- */
-
-static void wr_le16(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
-}
-
-static void wr_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
-    p[2] = (uint8_t)((v >> 16u) & 0xFFu);
-    p[3] = (uint8_t)((v >> 24u) & 0xFFu);
-}
-
-static void wr_le32s(uint8_t *p, int32_t v)
-{
-    wr_le32(p, (uint32_t)v);
-}
-
-/* Write a 6-plane axis-aligned opcode-8 convex brush [x0,x1] x [y0,y1] x [z0,z1] */
-static void write_op8_aabb(uint8_t *buf, size_t off, int8_t col_type,
-                           int32_t x0, int32_t x1, int32_t y0, int32_t y1, int32_t z0, int32_t z1)
-{
-    uint8_t *n = buf + off;
-    memset(n, 0, 0x70u);
-    n[0] = 8u;
-    n[4] = 6u; /* 6 planes */
-    n[5] = (uint8_t)col_type;
-    /* m0 rows: +X (x - x0 > 0), -X (-x + x1 > 0), +Y (y - y0 > 0) */
-    wr_le32s(n + 0x10u,  4096); wr_le32s(n + 0x34u, -x0);
-    wr_le32s(n + 0x1Cu, -4096); wr_le32s(n + 0x38u,  x1);
-    wr_le32s(n + 0x2Cu,  4096); wr_le32s(n + 0x3Cu, -y0);
-    /* m1 rows: -Y (-y + y1 > 0), +Z (z - z0 > 0), -Z (-z + z1 > 0 => floor top face!) */
-    wr_le32s(n + 0x44u, -4096); wr_le32s(n + 0x64u,  y1);
-    wr_le32s(n + 0x54u,  4096); wr_le32s(n + 0x68u, -z0);
-    wr_le32s(n + 0x60u, -4096); wr_le32s(n + 0x6Cu,  z1);
-}
-
-/* A level that is one solid slab with its top at z = 0, for squads whose
- * members run the original's rules: without a level they fall. */
-#define FLAT_LEVEL_BYTES 0x100u
-static void make_flat_level(uint8_t raw[FLAT_LEVEL_BYTES], ow_dpc_scene *scene)
-{
-    static const uint32_t base = 0x80010000u;
-    memset(raw, 0, FLAT_LEVEL_BYTES);
-    memcpy(raw, "DCPM", 4u);
-    wr_le32(raw + 0x04u, 0x43u);
-    wr_le32(raw + 0x0Cu, base);
-    wr_le32(raw + 0x10u, 5u);
-    wr_le32(raw + 0x14u, base + 0x20u);
-    wr_le32(raw + 0x20u, 1u);
-    wr_le32(raw + 0x24u, base + 0x40u);
-    raw[0x40u] = 1u; /* the terrain's root, special id 1 */
-    wr_le16(raw + 0x42u, 1u);
-    wr_le32(raw + 0x50u, 0x10000u);
-    raw[0x54u] = 1u;
-    wr_le32(raw + 0x58u, base + 0x80u);
-    write_op8_aabb(raw, 0x80u, -1, -30000, 30000, -30000, 30000, -1000, 0);
-    OW_ASSERT_EQ_INT(ow_dpc_parse(raw, FLAT_LEVEL_BYTES, NULL, scene), 0);
-}
-
-static void init_empty_mission(ow_mis_mission *m)
-{
-    int i;
-    memset(m, 0, sizeof(*m));
-    snprintf(m->version, sizeof(m->version), "Mission Builder v1.9");
-    snprintf(m->title, sizeof(m->title), "AI Synth Arena");
-    m->is_v19     = 1;
-    m->suit       = 1;
-    m->map_size[0] = 4000;
-    m->map_size[1] = 4000;
-    for (i = 0; i < 6; i++) {
-        m->bounds[i].value = ((i % 2) == 0) ? 32000 : -32000;
-        m->bounds[i].type  = 0u;
-    }
-    /* Unit 0: player at origin (0, 0, 100) */
-    m->unit_count = 1u;
-    snprintf(m->units[0].name, sizeof(m->units[0].name), "Player0");
-    m->units[0].squad_size   = 1u;
-    m->units[0].formation    = 0u;
-    m->units[0].type_id      = 0x0064;
-    m->units[0].side         = 0;
-    m->units[0].world_pos[0] = 0;
-    m->units[0].world_pos[1] = 0;
-    m->units[0].world_pos[2] = 100;
-    m->units[0].flags        = 0x21u; /* active + player */
-}
-
-static uint32_t add_unit(ow_mis_mission *m, const char *name, int16_t type_id,
-                         int32_t side, uint8_t sq_size, uint8_t formation,
-                         int32_t wx, int32_t wy, int32_t wz)
-{
-    uint32_t idx = m->unit_count++;
-    ow_mis_unit *u = &m->units[idx];
-    memset(u, 0, sizeof(*u));
-    snprintf(u->name, sizeof(u->name), "%s", name);
-    u->squad_size   = sq_size;
-    u->formation    = formation;
-    u->type_id      = type_id;
-    u->side         = side;
-    u->world_pos[0] = wx;
-    u->world_pos[1] = wy;
-    u->world_pos[2] = wz;
-    u->flags        = 0x01u; /* active */
-    return idx;
-}
-
-static uint32_t add_nav(ow_mis_mission *m, const char *lbl, int32_t wx, int32_t wy, int32_t wz)
-{
-    uint32_t idx = m->nav_count++;
-    ow_mis_nav_point *np = &m->nav_points[idx];
-    memset(np, 0, sizeof(*np));
-    snprintf(np->label, sizeof(np->label), "%s", lbl);
-    np->world_pos[0]      = wx;
-    np->world_pos[1]      = wy;
-    np->world_pos[2]      = wz;
-    np->acceptance_radius = 12;
-    return idx;
-}
-
-static void add_order(ow_mis_unit *u, uint8_t cmd, uint8_t target, int32_t p0, int32_t p1, int32_t p2)
-{
-    ow_mis_unit_order *o = &u->orders[u->order_count++];
-    memset(o, 0, sizeof(*o));
-    o->trigger_index = -1;
-    o->command       = cmd;
-    o->target        = target;
-    o->params[0]     = p0;
-    o->params[1]     = p1;
-    o->params[2]     = p2;
-}
 
 /* Build a synthetic 6-plane axis-aligned box volume [x0,x1] x [y0,y1] x [z0,z1] */
 static void make_box_volume(ow_dpc_volume *vol, uint16_t special_id, uint16_t instance,
@@ -898,7 +763,7 @@ static void test_lod9_target_scoring_and_13_orders(void)
         uint32_t u_freeze = add_unit(mis, "O6_Freeze",  0x03FC, 1, 1u, 6u,   400, 0, 100);
         uint32_t u_exit   = add_unit(mis, "O7_Exit",    0x03FC, 1, 1u, 7u,   500, 0, 100);
         uint32_t u_hide   = add_unit(mis, "O8_Hide",    0x13B0, 1, 1u, 0u,   600, 0, 100);
-        uint32_t u_escort = add_unit(mis, "O9_Wingman", 0x0064, 0, 1u, 5u,  -800, -800, 100);
+        uint32_t u_escort = add_unit(mis, "O9_Wingman", 0x0064, 0, 1u, 5u,  -150, -150, 100);
         uint32_t u_fireon = add_unit(mis, "O10_FireOn", 0x0406, 1, 1u, 0u,   700, 0, 100);
         uint32_t u_hunt   = add_unit(mis, "O11_Hunt",   0x0424, 1, 1u, 0u,  5000, 0, 400);
         uint32_t u_flee   = add_unit(mis, "O12_Flee",   0x03FC, 1, 1u, 0u,   900, 0, 100);
@@ -912,7 +777,7 @@ static void test_lod9_target_scoring_and_13_orders(void)
         add_order(&mis->units[u_freeze], OW_ORD_FREEZE,         5u, 0, 0, 0);
         add_order(&mis->units[u_exit],   OW_ORD_EXIT_DB,        5u, 0, 0, 0);
         add_order(&mis->units[u_hide],   OW_ORD_HIDE_BEHIND,    2u, 0, (int32_t)n1, 0);
-        add_order(&mis->units[u_escort], OW_ORD_ESCORT,         0u, 0, 0, 0);
+        add_order(&mis->units[u_escort], OW_ORD_ESCORT,         0u, (int32_t)u_hold, 0, 0);
         add_order(&mis->units[u_fireon], OW_ORD_FIRE_ON,        2u, 0, (int32_t)n0, 0);
         add_order(&mis->units[u_hunt],   OW_ORD_HUNT,           5u, 0, 0, 0);
         add_order(&mis->units[u_flee],   OW_ORD_FLEE,           5u, 0, 0, 0);
@@ -932,7 +797,7 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT_EQ_INT(sim->units[u_freeze].pos[1], 0);
         OW_ASSERT_EQ_INT(sim->units[u_exit].active, 0);    /* O7 exited db */
         OW_ASSERT(sim->units[u_hide].pos[0] > 600);        /* O8 moved toward cover */
-        OW_ASSERT(sim->units[u_escort].pos[0] > -800);     /* O9 wingman closed to player formation */
+        OW_ASSERT(sim->units[u_escort].pos[0] > -100);     /* O9 moved toward the squad it escorts */
         /* O11 and O12 are among the squads the selector leaves
          * unmaterialized, and an unmaterialized squad on Hunt or Flee stands:
          * squad_unmaterialized_order_tick (0x411B7C) acts on commands 0 to 7
@@ -1062,7 +927,10 @@ static void test_assassin_grab_in_a_level(void)
     grab_level_init(&g, 1070);
     ow_sim_sync_local_player_to_slot(g.sim);
     OW_ASSERT_EQ_INT(g.sim->players[g.sim->local_player_slot].combat.body.held, 1);
-    ow_ai_rifle_damage(g.sim, g.unit, 0, 1000, 1000);
+    {
+        const ow_ai_hit hit = {1000, 1000, 1, 0, 1, 0};
+        ow_ai_hurt(g.sim, g.unit, 0, &hit);
+    }
     OW_ASSERT_EQ_INT(g.sim->units[g.unit].alive, 0);
     OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
     OW_ASSERT_EQ_INT(g.sim->players[g.sim->local_player_slot].combat.body.held, 0);
@@ -1623,6 +1491,56 @@ static void test_player_damage_with_and_without_wingman(void)
     free(sim);
 }
 
+/* actor_damage_hp (0x4548DC) posts the hit, then actor_die the death, and
+ * each of the two also counts for whoever waits for less (0x485B98). Five of
+ * the campaign's missions count hits. actor_damage (0x454900) posts nothing
+ * for a squad that cannot be hurt. */
+static void test_what_a_hit_triggers(void)
+{
+    ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(*mis));
+    ow_sim *sim = (ow_sim *)calloc(1u, sizeof(*sim));
+    uint32_t squad, k;
+
+    OW_ASSERT(mis != NULL && sim != NULL);
+    if (mis == NULL || sim == NULL) return;
+    init_empty_mission(mis);
+    squad = add_unit(mis, "Counted", 1020, 1, 2u, 0u, 2000, 0, 100);
+    for (k = 0u; k < 3u; k++) { /* it is threatened, takes damage, is destroyed */
+        mis->triggers[k].kind = 1u;
+        mis->triggers[k].params[0] = (int32_t)squad;
+        mis->triggers[k].params[1] = (int32_t)k + 1;
+        mis->actions[k].trigger_index = (int32_t)k;
+        mis->actions[k].kind = 4u; /* its counter += 1 */
+        mis->actions[k].params[0] = (int32_t)k;
+        mis->actions[k].params[1] = 4;
+        mis->actions[k].params[2] = 1;
+    }
+    mis->trigger_count = mis->action_count = 3u;
+    ow_sim_init(sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(sim, "hits", mis, NULL, NULL, 42u), 0);
+
+    sim->units[squad].invulnerable = 1;
+    ow_sim_damage_unit(sim, squad, 9999);
+    OW_ASSERT_EQ_INT(sim->units[squad].hp, sim->units[squad].max_hp);
+    OW_ASSERT_EQ_INT(sim->counters[0] + sim->counters[1] + sim->counters[2], 0);
+    sim->units[squad].invulnerable = 0;
+    ow_sim_damage_unit(sim, squad, 1);
+    OW_ASSERT_EQ_INT(sim->counters[0], 1);
+    OW_ASSERT_EQ_INT(sim->counters[1], 1);
+    OW_ASSERT_EQ_INT(sim->counters[2], 0);
+    ow_sim_damage_unit(sim, squad, 9999);
+    OW_ASSERT_EQ_INT(sim->units[squad].hp, 0);
+    OW_ASSERT_EQ_INT(sim->units[squad].alive, 0);
+    ow_sim_damage_unit(sim, squad, 9999); /* the dead are left alone */
+    OW_ASSERT_EQ_INT(sim->counters[0], 3);
+    OW_ASSERT_EQ_INT(sim->counters[1], 3);
+    OW_ASSERT_EQ_INT(sim->counters[2], 1);
+
+    ow_sim_destroy(sim);
+    free(mis);
+    free(sim);
+}
+
 /* atan2_fixed (0x4C52BC) reads the i16 table at 0x52D7A4 in outwars.exe; the
  * standalone keeps that table verbatim. Rounding atan() would give 302 for
  * entry 256 and 512 for entry 512; the game's table has 301 and 511. */
@@ -1849,6 +1767,7 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_INT(pq.tags[0], 0x164C);
         ow_col_world_point_query(&scene, outside, &pq);
         OW_ASSERT_EQ_U32(pq.count, 0u);
+        OW_ASSERT_EQ_U32(pq.turned, 0u);
     }
 
     /* 1f. Opcode-5 90-deg Z-rotation + Opcode-12 scale shift (5->3) + Opcode-11 zone */
@@ -1922,6 +1841,16 @@ static void test_hierarchy_collide_unit(void)
             OW_ASSERT_EQ_INT(hits[4].hit, 1);
             OW_ASSERT_EQ_INT(hits[4].normal[2], -4096);
             OW_ASSERT_EQ_INT(hits[4].depth, 16);
+
+            /* The point query says that it has met the turning node, which
+             * it does only inside the zone. It looks under the volumes' roots. */
+            sc2.volume_root_count = 1u;
+            sc2.volume_roots[0] = (uint32_t)o_r0;
+            ow_col_world_point_query(&sc2, cur_pos, &pq);
+            OW_ASSERT_EQ_U32(pq.turned, 1u);
+            cur_pos[0] = 6000;
+            ow_col_world_point_query(&sc2, cur_pos, &pq);
+            OW_ASSERT_EQ_U32(pq.turned, 0u);
 
             /* Raycast downward at (400, 0) hits Z=400 */
             {
@@ -2362,8 +2291,13 @@ static void verify_one_real_mission(ow_game *game, const char *name,
             /* Grounded on Level-1 op8 floor (~188441); exposed to nearby L1BaddieA fire */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.pos[2] >= 188000 && sim->player.pos[2] <= 189000);
+        } else if (str_eq_ci(name, "Oasis3")) {
+            /* "3 npc free-for-all": three marines who shoot at whomever they
+             * see, and a player who stands still does not last. */
+            OW_ASSERT_EQ_INT(sim->player.hp, 0);
+            OW_ASSERT(sim->mission_result != OW_MISSION_RUNNING);
         } else {
-            /* All other 34 retail missions (including Jug01, oasis6, rag02, ANUB05 —
+            /* All other 33 retail missions (including Jug01, oasis6, rag02, ANUB05 —
              * verified alive & running at 900f against real outwars.exe Item 4 traces —
              * plus Dead01, Dead02, JUG02, jug03, OASIS2, oasis7, RAG04, rag05, Rag06,
              * and all 11 MP maps) must be grounded, alive, and running at frame 900! */
@@ -2542,6 +2476,7 @@ int main(void)
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
+    OW_RUN_TEST(test_what_a_hit_triggers);
     OW_RUN_TEST(test_atan2_fixed_matches_exe_table);
     OW_RUN_TEST(test_hierarchy_probe_margin);
     OW_RUN_TEST(test_hierarchy_collide_unit);

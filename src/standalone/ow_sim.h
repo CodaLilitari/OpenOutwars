@@ -123,8 +123,8 @@ typedef struct ow_player_combat_ext {
     float   glider_speed;        /* forward airspeed (max 0x8D0) */
     int32_t air_frames;          /* airborne ticks for fall damage (>7 && vz<-0x5E0) */
     int32_t jet_recharge_tick;   /* modulo 2 grounded / modulo 8 airborne */
-    int32_t radar_sig;           /* base suit sig + 350 firing spike */
-    int32_t fire_sig_ticks;
+    int32_t radar_sig;           /* +0x12: how clearly he shows on the scanners */
+    int32_t fired;               /* +0x4608: he has shot since that was last worked out */
     int32_t sensor_shield_ticks; /* item 2640 (0x2A30 = 10800t) */
     int32_t cloak_ticks;         /* item 2630 (0x1C20 = 7200t) */
     int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
@@ -164,7 +164,8 @@ typedef enum ow_sim_audio_event_kind {
     OW_SFX_EVT_GLIDER    = 7, /* stall warning 0x80 / deploy */
     OW_SFX_EVT_PICKUP    = 8, /* param = item_id */
     OW_SFX_EVT_FLAG      = 9, /* param: 0=take, 1=drop, 2=cap, 3=return */
-    OW_SFX_EVT_UI        = 10
+    OW_SFX_EVT_UI        = 10,
+    OW_SFX_EVT_VOICE     = 11 /* a squadmate's line: sfx_id is its string (ow_marine_line_show) */
 } ow_sim_audio_event_kind;
 
 typedef struct ow_sim_audio_event {
@@ -360,6 +361,7 @@ typedef struct ow_sim_projectile {
     ow_proj_motion move;
     int32_t ttl;               /* +0x30: what is left of its life, in 60ths of a second */
     int32_t owner_unit;        /* the squad that shot it, or -1 */
+    int32_t owner_member;      /* which of its marines did, or -1 */
     int32_t owner_player_slot; /* the player who did, or -1 */
     int32_t owner_type;        /* +0x32: that squad's type; 0 for a player */
     int32_t damage;            /* +0x38: raw damage, or OW_DMG_MODE_* */
@@ -416,6 +418,8 @@ typedef struct ow_sim {
 
     uint32_t       text_log_count;
     char           text_log[OW_SIM_TEXT_LOG_CAP][OW_MIS_STR_CAP];
+    uint32_t       text_gone;  /* how many of these have left the screen */
+    int32_t        text_ticks; /* how long the first of the rest has been on it */
 
     uint32_t       audio_queue_count;
     int32_t        audio_queue[OW_SIM_AUDIO_QUEUE_CAP];
@@ -424,10 +428,10 @@ typedef struct ow_sim {
     ow_mis_mission mission;
     ow_dpc_scene   dpc;
     const ow_dpc_scene *actor_model[OW_MIS_MAX_UNITS]; /* borrowed from the game */
-    const ow_dpc_scene *escort_suit[2]; /* indexed by the roster's model variant */
-    int32_t suit_radius[2]; /* projectile bounds for the mission suit */
-    const ow_mc_motion *escort_motion[2]; /* borrowed arrays of 30 motion slots */
-    ow_col_escorts escorts; /* previous frame's materialized suit transforms */
+    const ow_dpc_scene *suit_model[2]; /* the mission's suit for a man and for a woman */
+    int32_t suit_radius[2]; /* and their bounds, for the shots */
+    const ow_mc_motion *suit_motion[2]; /* borrowed arrays of 30 motion slots, for any suit */
+    ow_col_marines marines; /* where the marines' suits were at the end of the last frame */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;
@@ -490,7 +494,13 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 
 /* Direct combat/scripting event injectors (also used by projectiles and unit tests). */
+/* Damage, after the armour, to a squad that is not tracked member by member. */
 void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage);
+/* What a member's damage slot leaves with his unit: hit points gone, perhaps
+ * none (0x4547A1), and the death of the last one alive (0x453F4B). Both post
+ * their event. */
+void ow_sim_unit_hit(ow_sim *sim, uint32_t unit_idx, int32_t lost);
+void ow_sim_unit_dies(ow_sim *sim, uint32_t unit_idx);
 
 /* Drain pending audio clip IDs triggered by Action kind 0 (returns count copied). */
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids);

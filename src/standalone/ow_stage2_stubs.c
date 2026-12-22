@@ -317,11 +317,12 @@ int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, ui
     return -1;
 }
 
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
-                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
+int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra,
+                       const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
 {
     (void)sim;
     (void)ui;
+    (void)spared;
     (void)extra;
     (void)start;
     (void)hit_pos;
@@ -330,9 +331,67 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
 }
 
 int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
-                int32_t damage, int32_t raw, int mine)
+                ow_ai_blast_kind kind, const ow_ai_hit *hit)
 {
-    (void)sim; (void)ui; (void)blast; (void)radius; (void)damage; (void)raw; (void)mine;
+    (void)sim; (void)ui; (void)blast; (void)radius; (void)kind; (void)hit;
+    return 0;
+}
+
+const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)
+{
+    (void)sim; (void)model;
+    return NULL;
+}
+
+int ow_ai_member_count(const ow_sim *sim, uint32_t ui)
+{
+    (void)sim; (void)ui;
+    return 0;
+}
+
+int ow_ai_out_of_sight(const ow_sim *sim, uint32_t ui)
+{
+    (void)sim; (void)ui;
+    return 0;
+}
+
+int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_view *out)
+{
+    (void)sim; (void)ui; (void)member; (void)out;
+    return 0;
+}
+
+int ow_ai_kill(ow_sim *sim, uint32_t ui)
+{
+    (void)sim;
+    (void)ui;
+    return 0;
+}
+
+void ow_ai_activate(ow_sim *sim, uint32_t ui)
+{
+    (void)sim;
+    (void)ui;
+}
+
+void ow_ai_join_player(ow_sim *sim, uint32_t ui)
+{
+    (void)sim;
+    (void)ui;
+}
+
+int ow_ai_next_mate(const ow_sim *sim, int32_t *ui, int *member, ow_ai_member_view *out)
+{
+    (void)sim;
+    (void)ui;
+    (void)member;
+    (void)out;
+    return 0;
+}
+
+int ow_ai_is_mates(const ow_sim *sim, uint32_t ui)
+{
+    (void)sim; (void)ui;
     return 0;
 }
 
@@ -362,11 +421,10 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
     (void)ui;
 }
 
-void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)
+void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
 {
     (void)member;
-    (void)raw;
-    ow_sim_damage_unit(sim, ui, damage);
+    ow_sim_damage_unit(sim, ui, hit->damage);
 }
 
 int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],

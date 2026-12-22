@@ -25,6 +25,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,6 +55,14 @@ typedef struct ai_root_pose {
     int valid;
 } ai_root_pose;
 
+/* The marines who wear the same suit share one model, whose joint 1 stays
+ * where the last of them to be drawn has put it (0x4159AC). */
+#define OW_AI_SUIT_MODELS 8
+typedef struct ai_suit {
+    const ow_dpc_scene *model;
+    ow_col_joint        joint;
+} ai_suit;
+
 typedef struct ow_ai_ctx {
     ow_ai_unit_rt         units[OW_MIS_MAX_UNITS];
     /* The squads' member actors (ow_unit_actors.c): made at load with the
@@ -61,8 +70,9 @@ typedef struct ow_ai_ctx {
      * position on supported orders */
     ow_unit_actors        actors;
     ow_body_listener      listener;
-    ai_root_pose          marine_pose[OW_COL_MAX_ESCORTS];
+    ai_root_pose          marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
     ai_root_pose          player_pose;
+    ai_suit               suits[OW_AI_SUIT_MODELS];
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
     int32_t               actors_own[OW_MIS_MAX_UNITS];
@@ -73,6 +83,14 @@ typedef struct ow_ai_ctx {
     int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
     uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
     ow_hy_captive         captive;    /* the player, for the assassins of one step */
+    ow_hy_order_view      players_order; /* what the player wants of his squad (world +0x30BC) */
+    int                   cease_fire;    /* +0x30C8 */
+    int32_t               mates_from[3]; /* +0x48 of his squad: where he was after its last tick */
+    /* The order of a squad that has no use for the mission's: a copy of the
+     * player's, made at the end of its tick as long as it is his, or what it
+     * does after it has turned on him */
+    struct { int given; ow_hy_order_view order; } own_order[OW_UNIT_LOAD_MAX_SQUADS];
+    uint32_t              noises_told;   /* the actors' noises that have been passed on */
 } ow_ai_ctx;
 
 /* ---------------------------------------------------------------------------
@@ -253,6 +271,18 @@ void ow_ai_shutdown(ow_sim *sim)
     sim->ai_ctx = NULL;
 }
 
+static void ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_hy_order_view *ord);
+static const int32_t *ai_squad_from(const ow_sim *sim, const ow_ai_ctx *ctx, uint32_t ui);
+
+/* 0x48435E at load and 0x486364: Escort, about the player's own unit */
+static void ai_order_escort(const ow_sim *sim, ow_hy_order_view *order)
+{
+    memset(order, 0, sizeof *order);
+    order->command = OW_ORD_ESCORT;
+    order->len     = 1u;
+    order->nav[0]  = (uint8_t)sim->player.unit_index;
+}
+
 /* The members, built with the load's draws from seed; the generator is left
  * where the load leaves it. The player's unit is a squad when the sim gave
  * it wingmen (0xA0462C: the squadmates in a single-player mission with a
@@ -267,9 +297,15 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
             break;
         }
     }
-    sim->escorts.count = 0;
+    ai_order_escort(sim, &ctx->players_order);
+    ctx->cease_fire = 0;
+    ctx->noises_told = 0u;
+    if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count)
+        memcpy(ctx->mates_from, sim->mission.units[sim->player.unit_index].world_pos, sizeof ctx->mates_from);
+    sim->marines.count = 0;
     memset(ctx->marine_pose, 0, sizeof ctx->marine_pose);
     memset(&ctx->player_pose, 0, sizeof ctx->player_pose);
+    memset(ctx->suits, 0, sizeof ctx->suits);
     ctx->rng_at_load = seed;
     (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
     ctx->rng_after_load = seed;
@@ -279,6 +315,8 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
         const ow_ua_squad *sq = &ctx->actors.squads[i];
         if (sq->mis_index >= 0 && sq->mis_index < (int32_t)OW_MIS_MAX_UNITS)
             ctx->units[sq->mis_index].scan_cd_ticks = (int32_t)sq->word_e0;
+        ctx->own_order[i].given = sq->escort;
+        ctx->own_order[i].order = ctx->players_order;
     }
 }
 
@@ -291,7 +329,8 @@ static void ai_let_player_go(ow_sim *sim)
         sim->players[slot].combat.body.held = 0u;
 }
 
-static ow_ua_squad *ai_rifle_targets(ow_ai_ctx *ctx, uint32_t ui)
+/* The squad whose members shots meet one by one, or NULL */
+static ow_ua_squad *ai_shot_targets(ow_ai_ctx *ctx, uint32_t ui)
 {
     int32_t s;
     ow_ua_squad *sq;
@@ -302,12 +341,116 @@ static ow_ua_squad *ai_rifle_targets(ow_ai_ctx *ctx, uint32_t ui)
     return ow_ua_member_hits(sq->type) ? sq : NULL;
 }
 
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
-                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
+const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)
 {
-    const ow_ua_squad *sq = sim ? ai_rifle_targets(sim->ai_ctx, ui) : NULL;
-    if (!sq || !sq->materialized || sim->actor_radius[ui] <= 0) return OW_AI_SQUAD_ONLY;
-    return ow_ua_rifle_contact(sq, sim->actor_radius[ui], extra, sim->actor_model[ui], start, end, hit_pos);
+    const ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    int i;
+    if (ctx != NULL && model != NULL)
+        for (i = 0; i < OW_AI_SUIT_MODELS; i++)
+            if (ctx->suits[i].model == model) return &ctx->suits[i].joint;
+    return NULL;
+}
+
+/* A member's model, which is that of the unit's file or, in the player's
+ * squad, the mission's suit for a man or a woman. Returns its bound, 0 when
+ * nobody knows it. */
+static int32_t ai_member_model(const ow_sim *sim, const ow_ua_squad *sq, int32_t m, const ow_dpc_scene **model)
+{
+    if (sq->mis_index == sim->player.unit_index) {
+        const int female = sq->m[m].marine.female;
+        *model = sim->suit_model[female];
+        return sim->suit_radius[female];
+    }
+    *model = sim->actor_model[sq->mis_index];
+    return sim->actor_radius[sq->mis_index];
+}
+
+static const ow_ua_squad *ai_squad_of(const ow_sim *sim, uint32_t ui)
+{
+    const ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    if (ctx == NULL || ui >= OW_MIS_MAX_UNITS || ctx->actors.by_mis[ui] < 0) return NULL;
+    return &ctx->actors.squads[ctx->actors.by_mis[ui]];
+}
+
+int ow_ai_member_count(const ow_sim *sim, uint32_t ui)
+{
+    const ow_ua_squad *sq = ai_squad_of(sim, ui);
+    if (sq == NULL || !((const ow_ai_ctx *)sim->ai_ctx)->actors_own[ui]) return 0;
+    return sq->members < OW_UA_MAX_MEMBERS ? sq->members : OW_UA_MAX_MEMBERS;
+}
+
+int ow_ai_out_of_sight(const ow_sim *sim, uint32_t ui)
+{
+    const ow_ua_squad *sq = ai_squad_of(sim, ui);
+    return sq != NULL && !sq->materialized;
+}
+
+int ow_ai_is_mates(const ow_sim *sim, uint32_t ui)
+{
+    const ow_ua_squad *sq = ai_squad_of(sim, ui);
+    return sq != NULL && sq->escort;
+}
+
+int ow_ai_next_mate(const ow_sim *sim, int32_t *ui, int *member, ow_ai_member_view *out)
+{
+    for (; *ui < (int32_t)sim->unit_count; ++*ui, *member = -1) {
+        if (*ui >= 0 && ow_ai_is_mates(sim, (uint32_t)*ui) && ow_ai_member_get(sim, (uint32_t)*ui, ++*member, out))
+            return 1;
+    }
+    return 0;
+}
+
+int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_view *out)
+{
+    const ow_ua_squad *sq = ai_squad_of(sim, ui);
+    const ow_ai_ctx *ctx;
+    const ow_ua_member *mb;
+    if (member < 0 || member >= ow_ai_member_count(sim, ui)) return 0;
+    ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    mb = &sq->m[member];
+    memset(out, 0, sizeof *out);
+    out->id = -1;
+    out->alive = mb->alive;
+    out->shown = mb->visual >= 0 && mb->visual < OW_UA_VISUALS && (mb->alive || mb->marine.fallen);
+    memcpy(out->pos, mb->hy.pos, sizeof out->pos);
+    memcpy(out->visual_pos, mb->hy.model.pos, sizeof out->visual_pos);
+    if (out->shown) memcpy(out->visual_ang, ctx->actors.vis_ang[mb->visual], sizeof out->visual_ang);
+    out->signature = mb->signature;
+    out->marine = ow_marine_type(sq->type);
+    out->hp = out->marine ? mb->marine.hp : mb->lab.hp;
+    if (out->marine) {
+        const ai_root_pose *pose = &ctx->marine_pose[ctx->actors.by_mis[ui]][member];
+        out->female = mb->marine.female;
+        out->number = mb->marine.number;
+        out->id = sq->escort && out->number >= 0 && out->number < 5 ? ctx->actors.marines.mates[out->number] : -1;
+        out->clip = pose->valid ? pose->clip : !mb->alive ? OW_MARINE_CLIP_DEAD
+                  : mb->marine.clip < 30 ? mb->marine.clip : 0;
+        out->clip_time = pose->valid ? pose->time : 0;
+        out->gliding = mb->marine.mode == OW_MARINE_GLIDE;
+        out->thrust = mb->marine.thrust;
+    }
+    return 1;
+}
+
+int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra,
+                       const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
+{
+    const ow_ua_squad *sq = sim ? ai_shot_targets(sim->ai_ctx, ui) : NULL;
+    int32_t m;
+    if (!sq || !sq->materialized) return OW_AI_SQUAD_ONLY;
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+        const ow_dpc_scene *model;
+        const int32_t radius = ai_member_model(sim, sq, m, &model);
+        if (radius <= 0) return OW_AI_SQUAD_ONLY;
+        if (m == spared || !ow_ua_member_contact(&sq->m[m], radius, extra, model, ow_ai_suit_joint(sim, model),
+                                                 start, end))
+            continue;
+        /* 0x48257C centers the blast with the hit actor's live +0x24
+         * position, even if the visual still represents its prior pose. */
+        memcpy(hit_pos, sq->m[m].hy.pos, 3 * sizeof *hit_pos);
+        return m;
+    }
+    return -1;
 }
 
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)
@@ -325,38 +468,141 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
         ctx->units[ui].scan_cd_ticks = 0;
 }
 
-void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw)
+/* player_squad_turns (0x414804): the player's squad is on nobody's side from
+ * now on, attacks him, and looks for a target at once. */
+static void ai_squad_turns(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
+{
+    ow_sim_unit *u = &sim->units[ui];
+    ow_hy_order_view *order = &ctx->own_order[ctx->actors.by_mis[ui]].order;
+    u->side = 2;
+    memcpy(u->pos, ctx->mates_from, sizeof u->pos);
+    memset(order, 0, sizeof *order);
+    order->command = OW_ORD_ATTACK;
+    order->nav[0] = (uint8_t)sim->player.unit_index;
+    ai_actor_scan(sim, ctx, ui, order);
+}
+
+/* Somebody of a squad, and what his unit hears of him */
+typedef struct ai_member_ref {
+    ow_sim *sim;
+    uint32_t ui;
+    int member;
+} ai_member_ref;
+
+static void ai_member_hit(void *user, int32_t lost)
+{
+    const ai_member_ref *who = (const ai_member_ref *)user;
+    ow_sim_unit_hit(who->sim, who->ui, lost);
+}
+
+static void ai_member_died(void *user)
+{
+    const ai_member_ref *who = (const ai_member_ref *)user;
+    ow_ai_ctx *ctx = who->sim->ai_ctx;
+    ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[who->ui]];
+    if (sq->m[who->member].lab.holding) {
+        /* 0x41A624, the assassins' vtable +0x30 */
+        ow_hy_assassin_release(&sq->m[who->member].lab, NULL);
+        ai_let_player_go(who->sim);
+    }
+    if (sq->living <= 0) ow_sim_unit_dies(who->sim, who->ui);
+}
+
+/* The damage slot (vtable +0x08) of a member, attached or not. Returns what
+ * he lost. */
+static int32_t ai_hurt_member(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
+{
+    ow_ai_ctx *ctx = sim->ai_ctx;
+    const uint32_t s = (uint32_t)ctx->actors.by_mis[ui];
+    const int invulnerable = sim->units[ui].invulnerable;
+    ai_member_ref who = {sim, ui, member};
+    const ow_ua_witness told = {ai_member_hit, ai_member_died, &who};
+    int32_t lost;
+    if (hit->touched && ow_marine_type(ctx->actors.squads[s].type)) {
+        uint8_t mates[OW_UNIT_LOAD_MAX_SQUADS];
+        uint32_t k;
+        for (k = 0; k < ctx->actors.squad_count; k++) mates[k] = ctx->actors.squads[k].escort != 0;
+        if (ow_marine_notice(&ctx->actors, s, member, hit->weapon, hit->by_player, hit->side, &sim->rng_state))
+            for (k = 0; k < ctx->actors.squad_count; k++)
+                if (mates[k]) ai_squad_turns(sim, ctx, (uint32_t)ctx->actors.squads[k].mis_index);
+    }
+    lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->raw, invulnerable,
+                               &sim->rng_state, &told);
+    if (!invulnerable) ow_ai_reset_target_scan(sim, ui); /* 0x4548AD */
+    return lost;
+}
+
+int ow_ai_kill(ow_sim *sim, uint32_t ui)
 {
     ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
-    ow_ua_squad *sq = ai_rifle_targets(ctx, ui);
-    int32_t dealt;
-    if (!sq || member < 0 || member >= sq->members || member >= OW_UA_MAX_MEMBERS) return;
-    if (sq->type == 1060) {
-        if (sim->units[ui].invulnerable) return;
-        dealt = ow_ua_flyer_damage(&ctx->actors, &sq->m[member], damage, &sim->rng_state);
-    } else {
-        dealt = ow_ua_defender_damage(&ctx->actors, &sq->m[member], damage, raw,
-                                      sim->units[ui].invulnerable, &sim->rng_state);
+    ai_member_ref who = {sim, ui, 0};
+    ow_ua_squad *sq;
+    int32_t s;
+    if (ctx == NULL || ui >= OW_MIS_MAX_UNITS || (s = ctx->actors.by_mis[ui]) < 0) return 0;
+    sq = &ctx->actors.squads[s];
+    if (!ctx->actors_own[ui]) {
+        /* the port moves it as a whole: they are around the place it has come to */
+        ow_ua_place(&ctx->actors, (uint32_t)s, sim->units[ui].pos, sq->ang);
+        for (who.member = 0; who.member < sq->members && who.member < OW_UA_MAX_MEMBERS; who.member++) {
+            ow_hy_actor *a = &sq->m[who.member].hy;
+            memcpy(a->model.pos, a->pos, sizeof a->model.pos);
+            a->model.dirty = a->has_model;
+        }
     }
-    if (!sq->m[member].alive && sq->m[member].lab.holding) {
-        /* 0x41A624, the assassins' vtable +0x30 */
-        ow_hy_assassin_release(&sq->m[member].lab, NULL);
-        ai_let_player_go(sim);
+    for (who.member = 0; who.member < sq->members && who.member < OW_UA_MAX_MEMBERS; who.member++) {
+        if (!sq->m[who.member].alive) continue;
+        ow_ua_member_die(&ctx->actors, (uint32_t)s, who.member, &sim->rng_state);
+        ai_member_died(&who);
     }
-    if (dealt > 0) ow_sim_damage_unit(sim, ui, dealt);
+    return 1;
+}
+
+void ow_ai_activate(ow_sim *sim, uint32_t ui)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    int32_t s;
+    if (ctx == NULL || ui >= OW_MIS_MAX_UNITS || (s = ctx->actors.by_mis[ui]) < 0) return;
+    ow_ua_revive(&ctx->actors, (uint32_t)s, sim->units[ui].pos,
+                 ow_unit_stats_get((uint16_t)sim->units[ui].type_id).max_hp);
+    if (sim->units[ui].lod_materialized) ctx->units[ui].lod_cd_ticks = 90;
+    sim->units[ui].lod_materialized = 0;
+    ctx->units[ui].scan_cd_ticks = 0;
+    ctx->units[ui].abstract_cd_ticks = 0;
+}
+
+void ow_ai_join_player(ow_sim *sim, uint32_t ui)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    if (ctx == NULL) return;
+    ctx->actors.marines.mates[0] = 4; /* 0xA04650: whoever joins is La Diabla */
+    if (ui < OW_MIS_MAX_UNITS && ctx->actors.by_mis[ui] >= 0)
+        ctx->actors.squads[ctx->actors.by_mis[ui]].escort = 1;
+}
+
+void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
+{
+    const ow_ua_squad *sq = sim ? ai_shot_targets(sim->ai_ctx, ui) : NULL;
+    if (sq != NULL && member >= 0 && member < sq->members && member < OW_UA_MAX_MEMBERS)
+        ai_hurt_member(sim, ui, member, hit);
 }
 
 int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
-                int32_t damage, int32_t raw, int mine)
+                ow_ai_blast_kind kind, const ow_ai_hit *hit)
 {
-    ow_ua_squad *sq = sim ? ai_rifle_targets(sim->ai_ctx, ui) : NULL;
-    if (!sq || !sq->materialized || sim->actor_radius[ui] <= 0) return 0;
-    /* 0x4AB374 tests each attached member separately. */
-    for (int i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; ++i) {
-        const ow_ua_member *mb = &sq->m[i];
-        if (mb->alive && mb->visual >= 0 &&
-            ow_proj_splash_can_hit(&sim->dpc, blast, mb->hy.pos, radius, sim->actor_radius[ui], mine))
-            ow_ai_rifle_damage(sim, ui, i, damage, raw);
+    ow_ua_squad *sq = sim ? ai_shot_targets(sim->ai_ctx, ui) : NULL;
+    int32_t m;
+    if (!sq || !sq->materialized) return 0;
+    /* 0x4AB374 and 0x425F2C test each attached member separately. */
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+        const ow_ua_member *mb = &sq->m[m];
+        const ow_dpc_scene *model;
+        const int32_t size = ai_member_model(sim, sq, m, &model);
+        if (size <= 0) return 0;
+        if (!mb->alive || mb->visual < 0 ||
+            (kind == OW_AI_BLAST_STRUCTURE && ow_proj_dist_approx(mb->hy.pos, blast) > radius + size) ||
+            !ow_proj_splash_can_hit(&sim->dpc, blast, mb->hy.pos, radius, size, kind == OW_AI_BLAST_MINE))
+            continue;
+        ow_ai_hurt(sim, ui, m, hit);
     }
     return 1;
 }
@@ -487,6 +733,8 @@ void ow_ai_reset(ow_sim *sim)
                 u->hp = u->max_hp;
             }
         } else if (u->wingman_count > 0) {
+            /* a man's armour and a woman's are the same in every suit */
+            u->armor            = ow_unit_stats_get((uint16_t)ow_marine_mate_type(sim->mission.suit, 0)).armor;
             u->max_hp           = 50 * u->wingman_count;
             u->hp               = u->max_hp;
             u->alive            = 1;
@@ -896,7 +1144,7 @@ static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
 
     if (player_slot == sim->local_player_slot) {
         c = &sim->player.combat;
-        if (sim->player.cloak_ms > 0 && c->fire_sig_ticks <= 0) {
+        if (sim->player.cloak_ms > 0) {
             return 0;
         }
     } else if (player_slot >= 0 && (uint32_t)player_slot < OW_SIM_MAX_PLAYERS) {
@@ -905,7 +1153,7 @@ static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
         return 0;
     }
 
-    if (c->cloak_ticks > 0 && c->fire_sig_ticks <= 0) {
+    if (c->cloak_ticks > 0) {
         return 0;
     }
     if (c->radar_sig > 0) {
@@ -914,9 +1162,6 @@ static int32_t ai_player_effective_sig(const ow_sim *sim, int player_slot)
         int sc = c->suit_class;
         if (sc < 0 || sc > 4) sc = 1;
         sig = k_suit_sig[sc];
-        if (c->fire_sig_ticks > 0) {
-            sig += OW_COMBAT_FIRE_SIG_BONUS;
-        }
     }
     if (c->sensor_shield_ticks > 0) {
         sig /= 2;
@@ -937,7 +1182,7 @@ static int ai_lod_materialize(void *user, uint32_t ui)
     int32_t s = lu->ctx->actors.by_mis[ui];
     if (s < 0)
         return 1;
-    if (!ow_ua_materialize(&lu->ctx->actors, (uint32_t)s, lu->sim->units[ui].pos,
+    if (!ow_ua_materialize(&lu->ctx->actors, (uint32_t)s, ai_squad_from(lu->sim, lu->ctx, ui),
                            lu->ctx->actors.squads[s].ang))
         return 0;
     /* 0x412494: each live member resumes at the abstract squad's nav. */
@@ -983,8 +1228,7 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
     n = (sim->unit_count < OW_MIS_MAX_UNITS) ? sim->unit_count : OW_MIS_MAX_UNITS;
     for (i = 0u; i < n; i++) {
         const ow_sim_unit *u = &sim->units[i];
-        int is_wing = ((u->is_player || (int32_t)i == sim->player.unit_index) &&
-                       u->wingman_count > 0);
+        int is_wing = ctx->actors.by_mis[i] >= 0 && ctx->actors.squads[ctx->actors.by_mis[i]].escort;
         entries[i].pos[0]          = is_wing ? sim->player.pos[0] : u->pos[0];
         entries[i].pos[1]          = is_wing ? sim->player.pos[1] : u->pos[1];
         entries[i].pos[2]          = is_wing ? sim->player.pos[2] : u->pos[2];
@@ -1012,21 +1256,20 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
     }
 }
 
-/* 0x413FE0 scans individual enemy actors in creation order. A detached
- * actor keeps its last position and signal. Only the squad itself travels
- * during an abstract move. 0x414025 checks the actor's life, not the
- * squad's active bit. A flyer that left the map can still be selected
- * at its last position. Attack adds 200 even for a silent actor. */
-static int32_t ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
-                          const ow_mis_unit_order *ord)
+/* squad_acquire_target (0x413FE0) scans individual actors of other sides, the
+ * squads' in creation order and then the player. A detached actor keeps its
+ * last position and signal. Only the squad itself travels during an abstract
+ * move. 0x414025 checks the actor's life, not the squad's active bit. A flyer
+ * that left the map can still be selected at its last position. Attack adds
+ * 200 even for a silent actor, but only for a squad's member (0x414138). */
+static void ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_hy_order_view *ord)
 {
     ow_sim_unit *u = &sim->units[ui];
     ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[ui]];
-    /* 0x413FE0 measures from squad +0x48. On Escort this tracks the
-     * player, even though +0x54 reports the live marine centroid. */
-    const int32_t *origin = u->is_player && u->wingman_count > 0 ? sim->player.pos : u->pos;
-    int32_t best = 0, index = -1, unit = -1;
+    const int32_t *origin = ai_squad_from(sim, ctx, ui);
+    int32_t best = 0, index = -1, score;
     uint32_t i;
+    u->target_unit = u->target_player = -1;
     for (i = 0; i < ctx->actors.squad_count; i++) {
         const ow_ua_squad *other = &ctx->actors.squads[i];
         int32_t m, ordered;
@@ -1034,25 +1277,31 @@ static int32_t ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
             (uint32_t)other->mis_index >= sim->unit_count ||
             !sim->units[other->mis_index].alive)
             continue;
-        ordered = ord && ord->command == OW_ORD_ATTACK && ord->target == 0u &&
-                  ord->params[0] == other->mis_index;
+        ordered = ord->command == OW_ORD_ATTACK && ord->nav[0] == other->mis_index;
         for (m = 0; m < other->members && m < OW_UA_MAX_MEMBERS; m++) {
             const ow_ua_member *mb = &other->m[m];
             int32_t actor = other->first_actor + m;
-            int32_t score;
             if (!mb->alive) continue;
             score = ow_units_core_target_score(mb->signature, origin, mb->hy.pos,
                         sq->target_kind == 1u && sq->target_index == actor, ordered);
             if (score > best) {
                 best = score;
                 index = actor;
-                unit = other->mis_index;
+                u->target_unit = other->mis_index;
             }
+        }
+    }
+    if (sq->side != 0 && sim->player.hp > 0) {
+        score = ow_units_core_target_score(sim->player.combat.radar_sig, origin, sim->player.pos,
+                    sq->target_kind == 1u && sq->target_index == ctx->actors.actors, 0);
+        if (score > best) {
+            index = ctx->actors.actors;
+            u->target_unit = -1;
+            u->target_player = sim->local_player_slot;
         }
     }
     sq->target_kind = index >= 0 ? 1u : 0u;
     sq->target_index = (int16_t)(index >= 0 ? index : 0);
-    return unit;
 }
 
 static void ai_acquire_target(ow_sim *sim, uint32_t ui)
@@ -1093,7 +1342,7 @@ static void ai_acquire_target(ow_sim *sim, uint32_t ui)
 
         csig = cand->radar_sig;
         if (cand->fire_sig_ticks > 0) {
-            csig += OW_COMBAT_FIRE_SIG_BONUS;
+            csig += OW_COMBAT_SHOT_SIG;
         }
         is_ord3 = (ord != NULL && cmd == OW_ORD_ATTACK && ord->target == 0u &&
                    ord->params[0] == (int32_t)j &&
@@ -1257,63 +1506,37 @@ static void ai_move_unit_toward(const ow_sim *sim, ow_sim_unit *u,
     ai_snap_unit_terrain(sim, u, is_flying);
 }
 
-static void ai_abstract_move(const ow_sim *sim, ow_sim_unit *u,
-                             const int32_t dst[3], int32_t dt_ticks)
-{
-    int64_t dx = (int64_t)dst[0] - (int64_t)u->pos[0];
-    int64_t dy = (int64_t)dst[1] - (int64_t)u->pos[1];
-    int is_flying = ow_units_core_is_fast_flyer((uint16_t)u->type_id);
-
-    ow_units_core_abstract_move(u->pos, dst, (uint16_t)u->type_id, dt_ticks);
-    if (dx != 0 || dy != 0) {
-        u->yaw_deg = ai_norm_deg(atan2f((float)dx, (float)dy) * (180.0f / OW_PI_F));
-    }
-    if (!is_flying) {
-        ai_snap_unit_terrain(sim, u, 0);
-    }
-}
-
-typedef struct ai_abstract_target {
-    ow_sim *sim;
-    ow_unit_actors *actors;
-    ow_ua_member *member;
-    uint32_t ui;
-} ai_abstract_target;
-
-/* 0x411B25 dispatches to the specific actor chosen by the scan. */
+/* 0x411B25: the damage slot of the actor that the scan chose */
 static int32_t ai_abstract_hit(void *user, int32_t raw, int32_t minimum)
 {
-    ai_abstract_target *target = (ai_abstract_target *)user;
-    ow_sim *sim = target->sim;
-    ow_sim_unit *tu = &sim->units[target->ui];
-    int32_t damage = raw - tu->armor;
-    if (damage < minimum) damage = minimum;
-    if (!target->member->alive || !tu->alive) return 0;
-    if (target->member->lab.flyer) {
-        if (tu->invulnerable) return 0;
-        damage = ow_ua_flyer_damage(target->actors, target->member, damage, &sim->rng_state);
-    } else {
-        damage = ow_ua_defender_damage(target->actors, target->member, damage, raw,
-                                       tu->invulnerable, &sim->rng_state);
-    }
-    if (damage > 0)
-        ow_sim_damage_unit(sim, target->ui, damage);
-    else if (!tu->invulnerable) {
-        ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)target->ui, 1, 0, 0);
-        ow_ai_reset_target_scan(sim, target->ui);
-    }
-    return damage;
+    const ai_member_ref *target = (const ai_member_ref *)user;
+    const ow_sim_unit *tu = &target->sim->units[target->ui];
+    ow_ai_hit hit;
+    if (!tu->alive) return 0;
+    memset(&hit, 0, sizeof hit);
+    hit.raw = raw;
+    hit.damage = raw - tu->armor < minimum ? minimum : raw - tu->armor;
+    return ai_hurt_member(target->sim, target->ui, target->member, &hit);
 }
 
+/* Squad +0x48: where the scans and the abstract fights take it to be */
+static const int32_t *ai_squad_from(const ow_sim *sim, const ow_ai_ctx *ctx, uint32_t ui)
+{
+    const int32_t s = ctx->actors.by_mis[ui];
+    return s >= 0 && ctx->actors.squads[s].escort && ctx->own_order[s].given ? ctx->mates_from : sim->units[ui].pos;
+}
+
+/* squad_abstract_combat (0x4119C4). It does not ask whether the squad is
+ * unarmed. */
 static void ai_abstract_combat(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
 {
     ow_sim_unit *u = &sim->units[ui];
     ow_sim_unit *tu;
-    int32_t sq, dmg_total = 0, hits = 0, next_cd = 0;
-    int32_t from, to;
-    ai_abstract_target target = {sim, &ctx->actors, NULL, 0};
+    int32_t shooters, dmg_total = 0, hits = 0, next_cd = 0;
+    int32_t from, to, m;
+    ai_member_ref target = {sim, 0u, -1};
 
-    if (u->unarmed || ctx->units[ui].abstract_cd_ticks > 0) return;
+    if (ctx->units[ui].abstract_cd_ticks > 0) return;
     if (u->target_unit < 0 || (uint32_t)u->target_unit >= sim->unit_count) return;
 
     tu = &sim->units[u->target_unit];
@@ -1326,28 +1549,32 @@ static void ai_abstract_combat(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
         return;
     }
 
-    sq = (u->squad_size > 0u) ? (int32_t)u->squad_size : 1;
+    shooters = (u->squad_size > 0u) ? (int32_t)u->squad_size : 1;
     from = ctx->actors.by_mis[ui];
     to = ctx->actors.by_mis[u->target_unit];
-    if ((uint32_t)from < ctx->actors.squad_count && (uint32_t)to < ctx->actors.squad_count) {
-        const ow_ua_squad *attacker = &ctx->actors.squads[from];
-        ow_ua_squad *victim = &ctx->actors.squads[to];
-        int32_t m = attacker->target_index - victim->first_actor;
+    if (from >= 0 && to >= 0) {
+        ow_ua_squad *attacker = &ctx->actors.squads[from];
+        const ow_ua_squad *victim = &ctx->actors.squads[to];
+        for (shooters = 0, m = 0; m < attacker->members && m < OW_UA_MAX_MEMBERS; m++)
+            shooters += attacker->m[m].alive != 0;
+        m = attacker->target_index - victim->first_actor;
         if (attacker->target_kind == 1u && m >= 0 && m < victim->members && m < OW_UA_MAX_MEMBERS &&
-            (victim->type == 1020 || victim->type == 1030 || victim->m[m].lab.flyer)) {
-            target.ui = (uint32_t)u->target_unit;
-            target.member = &victim->m[m];
-            if (!target.member->alive) {
+            ow_ua_member_hits(victim->type)) {
+            if (!victim->m[m].alive) { /* 0x411A31 */
+                attacker->target_kind = 0u;
                 u->target_unit = -1;
                 return;
             }
+            target.ui = (uint32_t)u->target_unit;
+            target.member = m;
         }
     }
-    if (!ow_units_core_abstract_exchange(sq, u->pos, tu->pos, ai_rand15_cb, sim,
-                                         target.member ? ai_abstract_hit : NULL, &target,
+    if (!ow_units_core_abstract_exchange(shooters, ai_squad_from(sim, ctx, ui),
+                                         ai_squad_from(sim, ctx, (uint32_t)u->target_unit), ai_rand15_cb, sim,
+                                         target.member >= 0 ? ai_abstract_hit : NULL, &target,
                                          &dmg_total, &hits, &next_cd))
         return;
-    if (!target.member && dmg_total > 0)
+    if (target.member < 0 && dmg_total > 0)
         ow_sim_damage_unit(sim, (uint32_t)u->target_unit, dmg_total);
     ctx->units[ui].shots_fired += (uint32_t)hits;
     if (!tu->alive)
@@ -1439,6 +1666,7 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     memset(&shot, 0, sizeof shot);
     shot.weapon = weap_id;
     shot.owner_unit = (int32_t)ui;
+    shot.owner_member = -1;
     shot.owner_player_slot = -1;
     memcpy(shot.from, from_eye, sizeof shot.from);
     /* no spread where there is no level, as in the tests */
@@ -1568,6 +1796,16 @@ static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3])
     return ray.hit == 0 ? 0 : ray.special_id != 0u ? (int)ray.special_id : -1;
 }
 
+static int ai_turned(void *user, const int32_t pos[3])
+{
+    const ow_sim *sim = (const ow_sim *)user;
+    ow_col_point_query_result q;
+    if (sim == NULL || !sim->has_dpc)
+        return 0;
+    ow_col_world_point_query(&sim->dpc, pos, &q);
+    return q.turned != 0u;
+}
+
 /* 0x4C8F64 stops at the first hit of a widened probe. */
 static void ai_probe(void *user, const int32_t a[3], const int32_t b[3], int32_t margin,
                      ow_hy_ray *out)
@@ -1601,6 +1839,7 @@ static int ai_launch(const ow_hy_world *w, const ow_hy_shot *shot)
     memset(&s, 0, sizeof s);
     s.weapon = shot->weapon;
     s.owner_unit = (int32_t)eu->ui;
+    s.owner_member = shot->member;
     s.owner_player_slot = -1;
     memcpy(s.from, shot->from, sizeof s.from);
     memcpy(s.ang, shot->ang, sizeof s.ang);
@@ -1634,31 +1873,39 @@ static int ai_launch(const ow_hy_world *w, const ow_hy_shot *shot)
     return 1;
 }
 
-/* r_script_target reads the mission unit byte, which need not be zero
- * for the player. Refresh it with the order, including after a trigger. */
+/* The order that a squad has: the mission's, or one of its own */
+static void ai_squad_order(const ow_sim *sim, uint32_t ui, ow_hy_order_view *v)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    const int32_t s = ctx != NULL ? ctx->actors.by_mis[ui] : -1;
+    if (s >= 0 && ctx->own_order[s].given)
+        *v = ctx->own_order[s].order;
+    else
+        ai_order_record(&sim->mission.units[ui], sim->units[ui].active_order, v);
+}
+
+/* The rules read the mission unit byte, which need not be zero for the
+ * player. Refresh it with the order, including after a trigger. */
 static void ai_member_order(const ow_sim *sim, uint32_t ui, ow_hy_world *w)
 {
-    ai_order_record(&sim->mission.units[ui], sim->units[ui].active_order, &w->order);
-    w->order_unit_is_player = (w->order.target == 0u &&
-                               (int32_t)w->order.nav[0] == sim->player.unit_index);
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    uint32_t idx;
+    ai_squad_order(sim, ui, &w->order);
+    idx = w->order.nav[0];
+    w->order_unit_is_player = w->order.target == 0u && (int32_t)idx == sim->player.unit_index;
     w->order_unit_pos = NULL;
     w->order_unit_ang = NULL;
     w->order_actor = -1;
-    if (w->order.command == OW_ORD_ATTACK && w->order.target == 0u &&
-        !w->order_unit_is_player && w->order.nav[0] < sim->unit_count && sim->ai_ctx) {
-        uint32_t idx = w->order.nav[0];
-        const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
-        int32_t s = ctx->actors.by_mis[idx];
-        if (s >= 0 && sim->units[idx].alive) {
-            const ow_ua_squad *sq = &ctx->actors.squads[s];
-            int32_t m;
-            for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-                if (!sq->m[m].alive)
-                    continue;
-                w->order_unit_pos = sim->units[idx].pos;
-                w->order_unit_ang = sq->ang;
-                w->order_actor = (int16_t)(sq->first_actor + m);
-            }
+    if (w->order.target == 0u && !w->order_unit_is_player && idx < sim->unit_count && ctx != NULL &&
+        ctx->actors.by_mis[idx] >= 0 && sim->units[idx].alive) {
+        const ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[idx]];
+        int32_t m;
+        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+            if (!sq->m[m].alive)
+                continue;
+            w->order_unit_pos = sim->units[idx].pos;
+            w->order_unit_ang = sq->ang;
+            w->order_actor = (int16_t)(sq->first_actor + m);
         }
     }
 }
@@ -1750,12 +1997,31 @@ static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
     memcpy(b->ang_vel, p->ang_vel, sizeof p->ang_vel);
 }
 
+/* 0x41494C, 0x414A94, 0x414B0C and 0x414B84: the first of the player's
+ * squadmates who lives, in whichever squad */
+static void ai_first_mate(const ow_ai_ctx *ctx, ow_hy_world *w)
+{
+    uint32_t s;
+    int32_t m;
+    for (s = 0; s < ctx->actors.squad_count; s++) {
+        const ow_ua_squad *sq = &ctx->actors.squads[s];
+        for (m = 0; sq->escort && m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+            if (!sq->m[m].alive) continue;
+            memcpy(w->mate_pos, sq->m[m].hy.pos, sizeof w->mate_pos);
+            w->mate_ang = sq->m[m].hy.ang;
+            w->mate_actor = sq->first_actor + m;
+            w->mate_side = sq->side;
+            w->has_mate = 1;
+            return;
+        }
+    }
+}
+
 /* units_update_tick (0x411E78) for a materialized squad whose members the
  * port can run: their tick, then the first live member's position and
  * angles become the squad's. Standing Hydrans follow the ground even on
  * orders without member rules. Returns 1 when the members own movement. */
-static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd,
-                           int32_t dt_ticks)
+static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_ticks)
 {
     static int32_t nav_pos[OW_MIS_MAX_NAV_POINTS][3];
     static int32_t nav_radius[OW_MIS_MAX_NAV_POINTS];
@@ -1775,16 +2041,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
     sq = &ctx->actors.squads[s];
     memset(&w, 0, sizeof w);
     ai_member_order(sim, ui, &w);
-    rules = ow_ua_runs_rules(sq->type, cmd, w.order.target);
-    if (!sq->materialized || !(rules || (sq->hydran && ai_order_stands(cmd)))) {
-        if (ctx->actors_own[ui]) {
-            if (sq->type == 100) {
-                int32_t m;
-                for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
-                    sq->m[m].marine.holding = 0;
-            }
-            ctx->actors_own[ui] = 0;
-        }
+    rules = ow_ua_runs_rules(sq->type, w.order.command, w.order.target);
+    if (!sq->materialized || !(rules || (sq->hydran && ai_order_stands(w.order.command)))) {
+        ctx->actors_own[ui] = 0;
         return 0;
     }
     if (!ctx->actors_own[ui]) {
@@ -1814,30 +2073,24 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.listener_pos = ctx->listener.pos;
         w.player_ang = sim->player.combat.body.angles;
         w.player_gliding = sim->player.combat.body.glider_active;
-        w.player_side = (sim->player.unit_index >= 0 &&
-                         (uint32_t)sim->player.unit_index < sim->unit_count)
-                      ? (int32_t)sim->units[sim->player.unit_index].side : 0;
+        w.player_side = 0; /* 0x472C21; his squad's can change (0x414804) */
         w.player_index = -1;
+        w.player_actor = ctx->actors.actors;
         if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
-            const ow_sim_unit *pu = &sim->units[sim->player.unit_index];
-            int32_t ps = ctx->actors.by_mis[sim->player.unit_index];
-            if (pu->alive && pu->wingman_count > 0 && ps >= 0) {
-                const ow_ua_squad *mates = &ctx->actors.squads[ps];
-                int32_t m;
-                for (m = 0; m < mates->members && m < OW_UA_MAX_MEMBERS; m++) {
-                    if (!mates->m[m].alive) continue;
-                    memcpy(w.mate_pos, mates->m[m].hy.pos, sizeof w.mate_pos);
-                    w.mate_ang = mates->m[m].hy.ang;
-                    w.mate_actor = mates->first_actor + m;
-                    w.mate_side = pu->side;
-                    w.has_mate = 1;
-                    break;
-                }
-            }
+            if (sim->mission.multiplayer)
+                w.player_side = (int32_t)sim->units[sim->player.unit_index].side;
         }
+        ai_first_mate(ctx, &w);
         w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
-        w.actor_pos = sq->type == 100 ? ow_ua_marine_target : ow_ua_actor_pos;
+        w.actor_pos = ow_ua_actor_pos;
         w.actor_user = &ctx->actors;
+        if (ow_marine_type(sq->type)) {
+            /* these take 70 Hz ticks in normal play too */
+            if (sim->clock.dt_ticks > 0) w.dt_ticks = sim->clock.dt_ticks;
+            w.squad_step = u->route_step;
+            w.arrived = u->arrived_members;
+            w.cease_fire = ctx->cease_fire;
+        }
         w.unarmed = u->unarmed;
         w.bottom = &sim->mission.bounds[5];
         if (sim->actor_model[ui]) w.shatters = ctx->actors.shatters;
@@ -1847,6 +2100,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.frame_count = (uint32_t)(sim->tick - 1u);
         w.ray_hit = ai_ray_hit;
         w.ray_user = sim;
+        w.turned = ai_turned;
         w.probe = ai_probe;
         w.probe_user = sim;
         eu.sim = sim;
@@ -1860,22 +2114,35 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
     {
         int survivor = ow_ua_tick(&ctx->actors, (uint32_t)s, ow_hy_ground_test, &gctx,
                                   sim->clock.scale, wp, &sim->rng_state, pos, ang);
+        if (w.regroup)
+            ai_order_escort(sim, &ctx->players_order);
         /* 0x453EA0 removes the member directly. Only the last death
          * fires the destruction event. This is independent of armour. */
         if (w.floor_loss > 0) {
-            if (!survivor || w.floor_loss >= u->hp) {
-                u->hp = 0;
-                u->alive = u->active = 0;
-                ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)ui, 3, 0, 0);
+            if (!survivor) {
+                ow_sim_unit_dies(sim, ui);
                 return 1;
             }
-            u->hp -= w.floor_loss;
+            u->hp = w.floor_loss < u->hp ? u->hp - w.floor_loss : 1;
         }
-        if (!survivor) return 0;
+        if (!survivor) {
+            /* a dropship that has blown up: its squad counts nobody any more */
+            if (u->hp <= 0) u->alive = 0;
+            return u->hp <= 0;
+        }
     }
-    u->pos[0] = pos[0];
-    u->pos[1] = pos[1];
-    u->pos[2] = pos[2];
+    if (sq->escort) {
+        /* +0x54, the mean over as many members as live, from the first on,
+         * whoever of them has died */
+        int32_t m, k;
+        for (k = 0; k < 3; k++) {
+            uint32_t sum = 0u;
+            for (m = 0; m < sq->living && m < OW_UA_MAX_MEMBERS; m++)
+                sum += (uint32_t)sq->m[m].hy.pos[k];
+            pos[k] = (int32_t)sum / sq->living;
+        }
+    }
+    memcpy(u->pos, pos, sizeof u->pos);
     u->pos_frac[0] = u->pos_frac[1] = u->pos_frac[2] = 0.0f;
     u->yaw_deg = (float)((int32_t)(uint16_t)ang[2] & 0xFFF) * (360.0f / 4096.0f);
     return 1;
@@ -2010,8 +2277,8 @@ static void ai_unmat_order_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         ai_abstract_combat(sim, ctx, ui);
 }
 
-/* squad_waypoint_tick (0x411808) for a live squad not linked to the
- * player: the nav of its step (whatever the order; a Hold keeps nav 0).
+/* squad_waypoint_tick (0x411808) for a live squad that is not the
+ * player's: the nav of its step (whatever the order; a Hold keeps nav 0).
  * A materialized squad whose members the port runs has arrived when every
  * live member has entered the radius (0x454A34). Other squads use their
  * current position and the nav's radius (vec3_distance 0x4C68B8). Arriving
@@ -2021,7 +2288,6 @@ static void ai_unmat_order_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
 static void ai_waypoint_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
 {
     ow_sim_unit *u = &sim->units[ui];
-    const ow_mis_unit *mu = &sim->mission.units[ui];
     const ow_mis_nav_point *np;
     ow_hy_order_view ov;
     int32_t radius, step;
@@ -2029,7 +2295,7 @@ static void ai_waypoint_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
     uint8_t nav;
 
     (void)ctx;
-    ai_order_record(mu, u->active_order, &ov);
+    ai_squad_order(sim, ui, &ov);
     np = ai_order_nav(sim, &ov, u->route_step);
     if (np == NULL)
         return;
@@ -2042,12 +2308,23 @@ static void ai_waypoint_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
         return;
     u->last_nav_hit = (int32_t)nav;
     ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)ui, 4, (int32_t)nav, 0);
-    ai_order_record(mu, u->active_order, &ov);
+    ai_squad_order(sim, ui, &ov);
     step = u->route_step + 1;
     if ((int32_t)ov.len <= step)
         step = 0;
     u->route_step = step;
     u->arrived_members = 0;
+}
+
+/* The end of units_update_tick for the player's squad (0x4121A7 to 0x412241):
+ * it stands for him on the map, and learns what he wants of it. */
+static void ai_mates_follow(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
+{
+    ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[ui]];
+    memcpy(ctx->mates_from, sim->player.pos, sizeof ctx->mates_from);
+    memcpy(sq->ang, sim->player.combat.body.angles, sizeof sq->ang);
+    ctx->own_order[ctx->actors.by_mis[ui]].given = 1;
+    ctx->own_order[ctx->actors.by_mis[ui]].order = ctx->players_order;
 }
 
 /* Step a single active alive non-player unit through all 13 orders */
@@ -2084,19 +2361,10 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     }
     u->anim_time_s += dt_s;
 
-    /* SP Player Wingman Squad (s[0xA5]=1, mission.c:1354): always escorts player */
-    if (u->is_player && u->wingman_count > 0) {
-        ord = NULL;
-        cmd = OW_ORD_ESCORT;
-    } else if (u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count) {
+    ai_squad_order(sim, ui, &ov);
+    cmd = ov.command;
+    if (!u->is_player && u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count)
         ord = &mu->orders[u->active_order];
-        cmd = ord->command;
-    } else if (u->side == 0 && (spec.flags & OW_UCLASS_MARINE) != 0u) {
-        /* Friendly wingman with no explicit order escorts player in formation */
-        cmd = OW_ORD_ESCORT;
-    } else {
-        cmd = OW_ORD_HOLD;
-    }
 
     /* The target scan comes first, for every live squad (0x411F09,
      * 0x4120CE): the i16 timer +0xE0 counts down in 70 Hz ticks, and at 0
@@ -2108,15 +2376,10 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
          * or a shot lights them up. Keep the player scan for multiplayer. */
         int have_actors = (uint32_t)ctx->actors.by_mis[ui] < ctx->actors.squad_count;
         int use_actors = have_actors && sim->has_dpc && !sim->mission.multiplayer;
-        if (use_actors) {
-            u->target_unit = ai_actor_scan(sim, ctx, ui, ord);
-            u->target_player = -1;
-        } else {
+        if (use_actors || (have_actors && ow_marine_type(ctx->actors.squads[ctx->actors.by_mis[ui]].type)))
+            ai_actor_scan(sim, ctx, ui, &ov);
+        if (!use_actors)
             ai_acquire_target(sim, ui);
-            if (have_actors && ((cmd == OW_ORD_HOLD && u->type_id == 100) ||
-                                (cmd == OW_ORD_ESCORT && u->is_player && u->wingman_count > 0)))
-                (void)ai_actor_scan(sim, ctx, ui, ord);
-        }
         ctx->units[ui].scan_cd_ticks = ow_units_core_next_scan_cd(ai_rand15_cb, sim);
     } else {
         ctx->units[ui].scan_cd_ticks =
@@ -2124,9 +2387,8 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     }
 
     /* An unmaterialized squad follows its order as the original does
-     * (0x411B7C), from its order record; the player's wingmen escort it */
-    if (!u->lod_materialized && cmd != OW_ORD_ESCORT) {
-        ai_order_record(mu, u->active_order, &ov);
+     * (0x411B7C), from its order record */
+    if (!u->lod_materialized) {
         ai_unmat_order_tick(sim, ctx, ui, &ov, dt70);
         if (u->active)
             u->ai_state = (int32_t)ov.command;
@@ -2136,10 +2398,12 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     /* A member may post an event that switches the order. Read the
      * command again after the members, as units_update_tick does at
      * 0x412094, before deciding Exit, Freeze or abstract combat. */
-    members_own = ai_step_members(sim, ctx, ui, cmd, dt_ticks);
+    members_own = ai_step_members(sim, ctx, ui, dt_ticks);
     if (!u->alive) return;
-    if (members_own && u->active_order >= 0 && (uint32_t)u->active_order < mu->order_count)
-        cmd = mu->orders[u->active_order].command;
+    if (members_own) {
+        ai_squad_order(sim, ui, &ov);
+        cmd = ov.command;
+    }
 
     /* Order 7: Exit Db (immediate deactivation) */
     if (cmd == OW_ORD_EXIT_DB) {
@@ -2171,30 +2435,6 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         if (cmd >= OW_ORD_PATROL_DEFEND && cmd <= OW_ORD_HOLD &&
             ctx->units[ui].abstract_cd_ticks < 1 && u->target_unit >= 0)
             ai_abstract_combat(sim, ctx, ui);
-        return;
-    }
-
-    /* The player's wingmen, unmaterialized: escort the player in the abstract */
-    if (!u->lod_materialized) {
-        int32_t epos[3], dst[3];
-        float eyaw = 0.0f;
-        int has_esc = ai_resolve_order_unit_pos(sim, ord, epos, &eyaw);
-        if (!has_esc && u->side == 0 && sim->player.hp > 0) {
-            epos[0] = sim->player.pos[0];
-            epos[1] = sim->player.pos[1];
-            epos[2] = sim->player.pos[2];
-            eyaw    = sim->player.yaw_deg;
-            has_esc = 1;
-        }
-        if (has_esc && !is_turret) {
-            float off[3];
-            ow_ai_formation_offset(u->formation, (ui % 4u) + 1u, eyaw, off);
-            dst[0] = epos[0] + (int32_t)off[0];
-            dst[1] = epos[1] + (int32_t)off[1];
-            dst[2] = epos[2];
-            ai_abstract_move(sim, u, dst, dt_ticks);
-        }
-        if (have_target) ai_abstract_combat(sim, ctx, ui);
         return;
     }
 
@@ -2347,51 +2587,24 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         case OW_ORD_ESCORT: {
             int32_t epos[3];
             int has_esc = ai_resolve_order_unit_pos(sim, ord, epos, &eyaw);
-            int32_t s = ctx->actors.by_mis[ui];
-            if (u->is_player && u->wingman_count > 0 && s >= 0) {
-                ow_hy_ground_ctx gctx;
-                ow_hy_world w;
-                int16_t ang[3];
-                memset(&gctx, 0, sizeof gctx);
-                gctx.scene = &sim->dpc;
-                gctx.ramps = &sim->ramps;
-                memset(&w, 0, sizeof w);
-                w.player_pos = sim->player.pos;
-                w.unarmed = u->unarmed;
-                /* The marine consumes 70 Hz ticks even in normal play. */
-                w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks;
-                w.ray_hit = ai_ray_hit;
-                w.ray_user = sim;
-                w.actor_pos = ow_ua_marine_target;
-                w.actor_user = &ctx->actors;
-                ai_event_user eu = {sim, ui};
-                w.launch = ai_launch;
-                w.event_user = &eu;
-                if (ow_ua_escort(&ctx->actors, (uint32_t)s, &w, sim->player.combat.body.angles,
-                                 ow_hy_ground_test, &gctx, &sim->rng_state, u->pos, ang)) {
-                    u->yaw_deg = (float)((int32_t)ang[2] & 4095) * (360.0f / 4096.0f);
-                    if (ow_weapon_get(OW_WEAP_PULSE_RIFLE)) break;
-                }
-            } else {
-                if (!has_esc && u->side == 0 && sim->player.hp > 0) {
-                    epos[0] = sim->player.pos[0];
-                    epos[1] = sim->player.pos[1];
-                    epos[2] = sim->player.pos[2];
-                    eyaw    = sim->player.yaw_deg;
-                    has_esc = 1;
-                }
-                if (has_esc && !is_turret) {
-                    float off[3];
-                    uint32_t wing_rank = (ui % 4u) + 1u;
-                    ow_ai_formation_offset(u->formation, wing_rank, eyaw, off);
-                    dst[0] = epos[0] + (int32_t)off[0];
-                    dst[1] = epos[1] + (int32_t)off[1];
-                    dst[2] = epos[2];
-                    if (ai_dist_2d_f(u->pos, dst) > 160.0f || is_flying) {
-                        ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
-                    } else {
-                        u->yaw_deg = eyaw;
-                    }
+            if (!has_esc && u->side == 0 && sim->player.hp > 0) {
+                epos[0] = sim->player.pos[0];
+                epos[1] = sim->player.pos[1];
+                epos[2] = sim->player.pos[2];
+                eyaw    = sim->player.yaw_deg;
+                has_esc = 1;
+            }
+            if (has_esc && !is_turret) {
+                float off[3];
+                uint32_t wing_rank = (ui % 4u) + 1u;
+                ow_ai_formation_offset(u->formation, wing_rank, eyaw, off);
+                dst[0] = epos[0] + (int32_t)off[0];
+                dst[1] = epos[1] + (int32_t)off[1];
+                dst[2] = epos[2];
+                if (ai_dist_2d_f(u->pos, dst) > 160.0f || is_flying) {
+                    ai_move_unit_toward(sim, u, dst, spd, dt_s, is_flying);
+                } else {
+                    u->yaw_deg = eyaw;
                 }
             }
             if (have_target) {
@@ -2510,66 +2723,131 @@ static void ai_sample_root(ai_root_pose *pose, const ow_mc_motion *motion,
     }
 }
 
-/* Preserve the previous draw's shared joint (0x4159AC) for 0x4EAFF0.
- * The player dispatch follows the marines and can write the same suit.
- * Maintain the pose even when the renderer is disabled. */
-static void ai_escort_poses(ow_sim *sim, ow_ai_ctx *ctx)
+/* motion_apply (0x4159AC) for one who is drawn: his pose stays in the model */
+static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ai_root_pose *pose)
 {
-    int32_t ui = sim->player.unit_index;
-    int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
-    const ow_body_state *body = &sim->player.combat.body;
-    const ow_mc_motion *motions;
-    const ai_root_pose *shared[2] = {NULL, NULL};
-    int variant[OW_COL_MAX_ESCORTS];
-    int female = sim->player.combat.gender != 0;
-    int32_t s;
-    sim->escorts.count = 0;
-    if (ui < 0 || (uint32_t)ui >= sim->unit_count || !sim->units[ui].wingman_count) return;
-    s = ctx->actors.by_mis[ui];
-    if (s < 0 || (uint32_t)s >= ctx->actors.squad_count) return;
-    ow_ua_squad *sq = &ctx->actors.squads[s];
-    if (!sq->materialized || !sim->units[ui].alive || !sim->units[ui].active) return;
-    for (int i = 0; i < sq->members && i < OW_COL_MAX_ESCORTS; ++i) {
-        ow_ua_member *mb = &sq->m[i];
-        int id = sim->mission.squadmates[i];
-        int model = id == 2 || id == 4; /* 0x48B67E */
-        int clip = mb->marine.idle_clip;
-        ai_root_pose *pose = &ctx->marine_pose[i];
-        motions = sim->escort_motion[model];
-        if (!motions || !sim->escort_suit[model] || id < 0 || clip >= 30 ||
-            !motions[clip].frame_count || !mb->alive ||
-            mb->visual < 0 || mb->visual >= OW_UA_VISUALS) continue;
-        if (!pose->valid || pose->clip != clip) {
-            /* 0x49E9DD starts the new clip instead of advancing it. */
-            pose->valid = 1;
-            pose->clip = clip;
-            pose->time = -ow_body_motion_delay(clip);
-        } else {
-            ai_sample_root(pose, &motions[clip], clip, pose->time);
-            pose->time += dt;
-        }
-        mb->marine.clip_frames = motions[clip].frame_count;
-        if (mb->marine.mode == OW_UA_GLIDE) continue;
-        shared[model] = pose;
-        variant[sim->escorts.count] = model;
-        ow_col_suit *part = &sim->escorts.parts[sim->escorts.count++];
-        part->scene = sim->escort_suit[model];
-        memcpy(part->angles, ctx->actors.vis_ang[mb->visual], sizeof part->angles);
-        memcpy(part->pos, mb->hy.pos, sizeof part->pos);
+    int i;
+    for (i = 0; i < OW_AI_SUIT_MODELS; i++) {
+        ai_suit *suit = &ctx->suits[i];
+        if (suit->model != NULL && suit->model != model) continue;
+        suit->model = model;
+        memcpy(suit->joint.pos, pose->pos, sizeof suit->joint.pos);
+        memcpy(suit->joint.angles, pose->angles, sizeof suit->joint.angles);
+        return;
     }
-    motions = sim->escort_motion[female];
-    if (motions && !body->dead && !body->glider_active &&
+}
+
+/* Where the marines' suits are for whatever meets them in the next frame:
+ * the player's body (0x4EAFF0) and the shots (0x477AA0). Both find a model's
+ * joint 1 as the last draw left it, for everyone who wears that suit. The
+ * player is drawn after the marines and can write the same one. The poses
+ * are kept even when the renderer is disabled. */
+static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
+    const ow_body_state *body = &sim->player.combat.body;
+    const int female = sim->player.combat.gender != 0;
+    const ow_mc_motion *motions;
+    uint32_t s;
+    int32_t m;
+    int i;
+    sim->marines.count = 0;
+    for (s = 0; s < ctx->actors.squad_count; s++) {
+        const ow_ua_squad *sq = &ctx->actors.squads[s];
+        if (!ow_marine_type(sq->type) || !sq->materialized || sq->mis_index < 0 ||
+            (uint32_t)sq->mis_index >= sim->unit_count || !sim->units[sq->mis_index].active)
+            continue;
+        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+            const ow_ua_member *mb = &sq->m[m];
+            const int clip = mb->alive ? mb->marine.clip : OW_MARINE_CLIP_DEAD; /* 0x49E232 */
+            ai_root_pose *pose = &ctx->marine_pose[s][m];
+            const ow_dpc_scene *model;
+            (void)ai_member_model(sim, sq, m, &model);
+            motions = sim->suit_motion[mb->marine.female];
+            if (!motions || !model || clip >= 30 || !motions[clip].frame_count ||
+                mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !(mb->alive || mb->marine.fallen))
+                continue;
+            if (!pose->valid || pose->clip != clip) {
+                /* 0x49E9DD starts the new clip instead of advancing it. */
+                pose->valid = 1;
+                pose->clip = clip;
+                pose->time = -ow_body_motion_delay(clip);
+            } else {
+                ai_sample_root(pose, &motions[clip], clip, pose->time);
+                pose->time += dt;
+            }
+            if (mb->marine.mode == OW_MARINE_GLIDE) continue;
+            ai_wear_suit(ctx, model, pose);
+            if (sim->marines.count < OW_COL_MAX_MARINES) {
+                ow_col_suit *part = &sim->marines.parts[sim->marines.count++];
+                part->scene = model;
+                memcpy(part->angles, ctx->actors.vis_ang[mb->visual], sizeof part->angles);
+                memcpy(part->pos, mb->hy.model.pos, sizeof part->pos);
+            }
+        }
+    }
+    motions = sim->suit_motion[female];
+    if (motions && sim->suit_model[female] && !body->dead && !body->glider_active &&
         sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
         motions[body->posture].frame_count) {
         ai_sample_root(&ctx->player_pose, &motions[body->posture], body->posture,
                        body->posture_time - dt);
-        shared[female] = &ctx->player_pose;
+        ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose);
     }
-    for (int i = 0; i < sim->escorts.count; ++i) {
-        ow_col_suit *part = &sim->escorts.parts[i];
-        const ai_root_pose *pose = shared[variant[i]];
-        memcpy(part->root_angles, pose->angles, sizeof part->root_angles);
-        memcpy(part->root_pos, pose->pos, sizeof part->root_pos);
+    for (i = 0; i < sim->marines.count; i++) {
+        const ow_col_joint *joint = ow_ai_suit_joint(sim, sim->marines.parts[i].scene);
+        if (joint != NULL) sim->marines.parts[i].root = *joint;
+    }
+}
+
+/* What there is to hear and to see of the actors since the last time: the
+ * wounded, the dying and their bursts, and the squadmates' lines, which can be
+ * read as well (hud_broadcast_text, 0x471C2C). */
+static void ai_actor_noises(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    const ow_marine_common *c = &ctx->actors.marines;
+    if (c->noises - ctx->noises_told > OW_ACTOR_NOISES) ctx->noises_told = c->noises - OW_ACTOR_NOISES;
+    for (; ctx->noises_told != c->noises; ctx->noises_told++) {
+        const ow_actor_noise *n = &c->noise[ctx->noises_told % OW_ACTOR_NOISES];
+        ow_sim_audio_event ev;
+        if (n->burst > 0) {
+            ow_sim_fx_event fx;
+            memset(&fx, 0, sizeof fx);
+            fx.kind = OW_FX_EVT_EXPLOSION;
+            memcpy(fx.pos, n->pos, sizeof fx.pos);
+            memcpy(fx.end_pos, n->pos, sizeof fx.end_pos);
+            fx.radius = (float)n->burst;
+            fx.ttl_ms = 20u * 1000u / 70u;
+            fx.weapon_id = -1;
+            fx.rgba[0] = 255u;
+            fx.rgba[1] = 140u;
+            fx.rgba[2] = 30u;
+            fx.rgba[3] = 255u;
+            ow_sim_push_fx_event(sim, &fx);
+        }
+        if (n->id < 0) continue;
+        memset(&ev, 0, sizeof ev);
+        ev.sfx_id = n->id;
+        ev.vol_pct = 100;
+        ev.source_slot = -1;
+        if (n->id >= OW_MARINE_LINES) {
+            char file[OW_MARINE_LINE_FILE], text[OW_MIS_STR_CAP];
+            int32_t id[3];
+            const char *who, *colon, *line;
+            ev.kind = OW_SFX_EVT_VOICE;
+            if (ow_marine_line_show(n->id, file, id) && sim->res_strings != NULL &&
+                (who = ow_pe_string_table_get(sim->res_strings, (uint32_t)id[0])) != NULL &&
+                (colon = ow_pe_string_table_get(sim->res_strings, (uint32_t)id[1])) != NULL &&
+                (line = ow_pe_string_table_get(sim->res_strings, (uint32_t)id[2])) != NULL) {
+                snprintf(text, sizeof text, "%s%s%s", who, colon, line);
+                ow_sim_push_text_message(sim, text);
+            }
+        } else {
+            ev.kind = OW_SFX_EVT_HURT;
+            ev.positional = 1;
+            memcpy(ev.pos, n->pos, sizeof ev.pos);
+        }
+        ow_sim_push_audio_event(sim, &ev);
     }
 }
 
@@ -2616,6 +2894,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
 
     /* 3. Step every active alive AI squad (including SP player wingman squad) */
     ai_captive_begin(sim, ctx);
+    ctx->actors.marines.left = 0;
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
         if (!u->active || !u->alive) {
@@ -2626,19 +2905,21 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
             continue;
         }
         ai_step_unit(sim, ctx, i, dt_ticks, dt_s);
-        /* squad_waypoint_tick (0x411808) for a squad still active and alive,
-         * not the player's */
-        if (u->active && u->alive && !u->is_player &&
-            (int32_t)i != sim->player.unit_index) {
+        if (!u->alive)
+            continue;
+        if (ctx->actors.by_mis[i] >= 0 && ctx->actors.squads[ctx->actors.by_mis[i]].escort)
+            ai_mates_follow(sim, ctx, i);
+        else if (u->active) /* squad_waypoint_tick (0x411808) */
             ai_waypoint_tick(sim, ctx, i);
-        }
     }
 
     ai_captive_end(sim, ctx);
 
-    ai_escort_poses(sim, ctx);
+    ai_marine_poses(sim, ctx);
 
     /* Every actor this frame heard the previous camera position. */
     ow_body_listener_step(&ctx->listener, sim->player.pos, &sim->player.combat.body, &sim->clock);
+    ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
+    ai_actor_noises(sim, ctx);
     return 1;
 }

@@ -54,7 +54,8 @@ extern "C" {
 #define OW_COMBAT_FALL_VZ_THRESH     (-0x5E0) /* -1504 */
 
 /* Combat, radar, timers & MP constants */
-#define OW_COMBAT_FIRE_SIG_BONUS     0x15E  /* +350 radar sig while firing */
+#define OW_COMBAT_GLIDER_SIG         0x15E  /* what the glider and a shot add to */
+#define OW_COMBAT_SHOT_SIG           0x12C  /* how clearly he shows on the scanners */
 #define OW_COMBAT_HEAVY_HIT_THRESH   25
 #define OW_COMBAT_HEAVY_HIT_VZ       0x230  /* throws the player up */
 #define OW_COMBAT_CLOAK_TICKS        0x1C20 /* 7200 ticks (120s) */
@@ -249,6 +250,7 @@ int  ow_combat_detonate_remote_mines(ow_sim *sim, int player_slot);
 typedef struct ow_combat_shot {
     int32_t weapon;
     int32_t owner_unit;        /* the squad that shoots, or -1 */
+    int32_t owner_member;      /* which of its marines does, or -1 */
     int32_t owner_player_slot; /* the player who does, or -1 */
     int32_t from[3];           /* the muzzle */
     int16_t ang[3];            /* pitch (down is positive), roll, yaw */

@@ -104,6 +104,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_hydran.c
         src/standalone/ow_unit_setup.c
         src/standalone/ow_unit_actors.c
+        src/standalone/ow_marine.c
         src/standalone/ow_hy_rules.c
         src/standalone/ow_hy_steer.c
         src/standalone/ow_fly_steer.c
@@ -326,6 +327,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 set_tests_properties(phase4_projectiles PROPERTIES
                     ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_marines.c")
+            add_executable(test_marines
+                tests/phase4/test_marines.c
+            )
+            target_link_libraries(test_marines PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_marines COMMAND test_marines)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_unit_actors.c")

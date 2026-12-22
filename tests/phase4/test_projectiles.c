@@ -602,9 +602,8 @@ static int shoot_at(int weapon, int shooter, int target)
 
 static void test_whom_it_spares(void)
 {
-    /* by shooter: who is hurt, in the order of the enumeration. The marine
-     * would be too (shot_notices). */
-    static const char *const alone[EVERYBODY] = {".-.xxx", "------", ".-.xxx", "x-x.xx", "x-xx..", "x-xx.."};
+    /* by shooter: who is hurt, in the order of the enumeration */
+    static const char *const alone[EVERYBODY] = {".-xxxx", "------", ".-.xxx", "x-x.xx", "x-xx..", "x-xx.."};
     static const char *const network[2] = {".xxxxx", "x.xxxx"};
     int shooter, target, blast;
     for (blast = 0; blast <= 1; blast++) {

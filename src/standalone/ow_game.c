@@ -75,7 +75,7 @@ struct ow_game {
     ow_tpc_bank        tpc;
     int                has_tpc;
     ow_mc_motion       walk_motion;
-    ow_mc_motion       escort_motion[2][30];
+    ow_mc_motion       suit_motion[2][30];
     int                has_walk_motion;
 
     ow_visual_switches visual;
@@ -548,7 +548,7 @@ static void game_render_hud(ow_game *g)
     }
 
     /* Latest radio message */
-    if (g->sim.text_log_count > 0u) {
+    if (g->sim.text_log_count > g->sim.text_gone) {
         const char *msg = g->sim.text_log[g->sim.text_log_count - 1u];
         hud_fill_rect(g->hud_rgb565, w, h, 8, h - 62, w - 16, 18, c_bg);
         hud_draw_text(g, g->hud_rgb565, w, h, 14, h - 57, msg, c_hi);
@@ -853,11 +853,11 @@ static int game_create_renderer(ow_game *g, const char *backend_name, int offscr
  * Game Lifecycle & Asset Mounting
  * --------------------------------------------------------------------------- */
 
-static void game_free_escort_motions(ow_game *game)
+static void game_free_suit_motions(ow_game *game)
 {
     for (int variant = 0; variant < 2; ++variant) {
         for (int slot = 0; slot < 30; ++slot)
-            ow_mc_free(&game->escort_motion[variant][slot]);
+            ow_mc_free(&game->suit_motion[variant][slot]);
     }
 }
 
@@ -871,7 +871,7 @@ static void game_unmount_assets(ow_game *game)
     game->res_strings = NULL;
     ow_asset_archives_close(&game->archives);
     ow_mc_free(&game->walk_motion);
-    game_free_escort_motions(game);
+    game_free_suit_motions(game);
     game->has_walk_motion = 0;
     game->has_mml         = 0;
     game->has_main_spt    = 0;
@@ -1187,7 +1187,7 @@ void ow_game_destroy(ow_game *g)
     g->res_strings = NULL;
     ow_tpc_free(&g->tpc);
     ow_mc_free(&g->walk_motion);
-    game_free_escort_motions(g);
+    game_free_suit_motions(g);
     while (g->actor_cache_count > 0) {
         ow_dpc_scene *model = g->actor_cache[--g->actor_cache_count].model;
         ow_dpc_free(model);
@@ -1237,23 +1237,20 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
     };
     if (mis->multiplayer || mis->suit < 0 || mis->suit > 4) return;
     for (int female = 0; female < 2; ++female) {
-        int has_mate = 0;
         int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
         char key[32];
         const uint8_t *data;
         uint32_t length;
-        for (int i = 0; i < 3; ++i) {
-            int id = mis->squadmates[i];
-            if (id >= 0 && (id == 2 || id == 4) == female) has_mate = 1;
-        }
         snprintf(key, sizeof key, "%s_%ca.dpc", suits[mis->suit], female ? 'f' : 'm');
-        if (ow_ff_vfs_get_slice(game->archives.units_ff, key, &data, &length) != 1) continue;
-        game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
-        game->sim.escort_suit[female] = game_actor_model(game, data, length);
-        if (!has_mate || !game->archives.motion_ff) continue;
-        game->sim.escort_motion[female] = game->escort_motion[female];
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, key, &data, &length) == 1) {
+            game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
+            game->sim.suit_model[female] = game_actor_model(game, data, length);
+        }
+        /* the campaign's marines and the player himself move by them as well */
+        if (!game->archives.motion_ff) continue;
+        game->sim.suit_motion[female] = game->suit_motion[female];
         for (int slot = 0; slot < 30; ++slot) {
-            ow_mc_motion *motion = &game->escort_motion[female][slot];
+            ow_mc_motion *motion = &game->suit_motion[female][slot];
             if (motion->frames) continue;
             snprintf(key, sizeof key, "%c%s.mc", female ? 'f' : 'm',
                      female && slot == 29 ? "wait9" : clips[slot]);

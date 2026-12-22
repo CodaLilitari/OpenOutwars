@@ -280,12 +280,17 @@ static int r_other_stuff(ow_hy_rule_ctx *c)
 {
     const ow_hy_world *w = c->w;
     int32_t p[3];
-    if (w->target_kind != NULL && *w->target_kind == 1u && w->target_index != NULL &&
-        w->actor_pos != NULL && w->actor_pos(w->actor_user, *w->target_index, p) &&
-        ow_proj_dist_approx(p, c->a->pos) <= c->l->range) {
-        c->l->target = 3;
-        c->l->target_actor = *w->target_index;
-        return 1;
+    if (w->target_kind != NULL && *w->target_kind == 1u && w->target_index != NULL) {
+        const int32_t actor = *w->target_index;
+        const int player = actor > 0 && actor == w->player_actor && w->player_pos != NULL;
+        if (player)
+            memcpy(p, w->player_pos, sizeof p);
+        if ((player || (w->actor_pos != NULL && w->actor_pos(w->actor_user, actor, p))) &&
+            ow_proj_dist_approx(p, c->a->pos) <= c->l->range) {
+            c->l->target = player ? 1 : 3;
+            c->l->target_actor = actor;
+            return 1;
+        }
     }
     c->l->target = 0;
     return 0;
@@ -2373,7 +2378,8 @@ static void r_aim(const ow_hy_rule_ctx *c, ow_hy_shot *shot)
         /* A squadmate for a target (0x47D9D7) leaves the index of the one
          * before it, so these shots go after that one, often the player. */
         shot->target_actor = *w->target_index;
-        shot->target_kind = shot->target_actor == w->player_index ? 1 : 3;
+        shot->target_kind = shot->target_actor == w->player_index ||
+                            (shot->target_actor > 0 && shot->target_actor == w->player_actor) ? 1 : 3;
     }
 }
 
