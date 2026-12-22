@@ -367,7 +367,7 @@ Run `python3 -B tools/emulate_rifle_hits.py "$GOG"` to reproduce the isolated GO
 
 `0x413FE0` scores live opponents in actor order. An actor retains its last position and radar signal when its visual is released. The squad moves independently while detached. Equal scores preserve the earlier candidate. The current actor gets a 20-point bonus and the scripted Attack target gets 200. The standalone uses the member scan in single-player levels. Multiplayer and simulations built without a level still use the tactical radar for squad selection.
 
-The update calls the move slot at `0x453D47` before the weapon slot at `0x453D51`, the class's vtable `+0x24`. Each actor has two weapon slots (`+0x58` and `+0x90`; the weapon's id, `+0x0E` rounds, `+0x10` cooldown, `+0x18` recharge), and five functions fire them for the classes that the port runs and some of those still to come:
+The update calls the move slot at `0x453D47` before the weapon slot at `0x453D51`, the class's vtable `+0x24`. Each actor has two weapon slots (`+0x58` and `+0x90`; the weapon's id, `+0x0E` rounds, `+0x10` cooldown, `+0x18` recharge), and these functions fire them (the marines have [their own](#marines)):
 
 | Slot | Types | Fires at | Takes its second weapon |
 | --- | --- | --- | --- |
@@ -376,12 +376,14 @@ The update calls the move slot at `0x453D47` before the weapon slot at `0x453D51
 | `0x44FC1C` | 1150, 1160 | what it sees | as the assassins |
 | `0x432EA8` | 1040, 1060, 1200, 1300, 5028 | what it sees (`+0x1AC`) | by a draw each time |
 | `0x4284DC` | 5012 | what it sees | has none |
+| `0x453B08` | 1100, 1240 | straight ahead ([The turrets and the vehicles](#the-turrets-and-the-vehicles)) | by a draw each time, but has none |
+| `0x4A4BE8` | 5040, 5050, 5060 | what is in its sight, by the vehicle's own look | the first of the two that is ready, in range and wins a draw |
 
-All but the dropship's update both cooldowns (`0x475808`), then need hit points, a target, its facing flag (`+0x19C`, or `+0x198` on a flyer), sight and `+0x45` clear, and only then roll `rand() & 1`, before they look at the weapon and the range. The dropship's turret rolls nothing, ignores the facing and needs at least two hit points. A weapon is ready (`0x4753BC`) with rounds and no cooldown. Its range must be above the distance; a flyer also fires at exactly its range, and the turret compares a signed wrapping sum of squares with the squared range. The shot (`0x4539A0`) makes two spread draws, 6 bits of pitch and 7 of yaw. Weapons 22, 23, 25, 28, 33 and 34 then launch with the target to steer at (`0x475418`), the others without (`0x475628`). When the projectile pool is full the weapon keeps its round and its cooldown (`0x4757BF`), but the shot still adds 300 to the signal at `0x453AF5`.
+The first five: all but the dropship's update both cooldowns (`0x475808`), then need hit points, a target, its facing flag (`+0x19C`, or `+0x198` on a flyer), sight and `+0x45` clear, and only then roll `rand() & 1`, before they look at the weapon and the range. The dropship's turret rolls nothing, ignores the facing and needs at least two hit points. A weapon is ready (`0x4753BC`) with rounds and no cooldown. Its range must be above the distance; a flyer also fires at exactly its range, and the turret compares a signed wrapping sum of squares with the squared range. The shot (`0x4539A0`) makes two spread draws, 6 bits of pitch and 7 of yaw. Weapons 22, 23, 25, 28, 33 and 34 then launch with the target to steer at (`0x475418`), the others without (`0x475628`). When the projectile pool is full the weapon keeps its round and its cooldown (`0x4757BF`), but the shot still adds 300 to the signal at `0x453AF5`.
 
 `+0x1EA` comes from the look. When something hides the target, `hydran_actor_tick` sets it if that has a special id from 4000 to 4999, the destructibles, and clears it otherwise (`0x448A04`). So a laborer or a defender keeps shooting at the thing the player hides behind, and an assassin does not.
 
-`unit_create` loads the slots with pairs of calls to `0x453608`. Type 1090 uses the mission's ammunition selector: the ANUB03 fixture covers weapons 26, 23 and 25 with four, two and one rounds. The dropship 5012 shares the mortar's branch but joins it at `0x41377A`, after the `mov ebx, 1Bh` that loads the mortar, so it gets the 0 that `0x4135D4` has just tested: a pulse rifle. The hook and the port both gave it the mortar until 21 December.
+`unit_create` loads the slots with pairs of calls to `0x453608`. The first weapon of types 1040, 1090, 1150 and 1260 goes by the mission's ammunition type (`0x4137D9`, `0x413799`, `0x41383D`, `0x41387D`): 26, 23 or 25, with four, two and one rounds, the last two guided. The ANUB03 fixture covers all three for type 1090. DEAD03 gives them to its walking berzerkers, who had 26 in the port until 22 December. The dropship 5012 shares the mortar's branch but joins it at `0x41377A`, after the `mov ebx, 1Bh` that loads the mortar, so it gets the 0 that `0x4135D4` has just tested: a pulse rifle. The hook and the port both gave it the mortar until 21 December.
 
 **The check.** `tools/emulate_laborer_rules.py --shots` creates an actor of each of eleven types with `unit_create`, calls its firing slot on 400 scenes of eight ticks with the weapons in random states, and records the draws, both slots, the signal, and what reaches the function that makes the projectile (`0x4AA084`, replaced by a stub). `test_class_shots` in `tests/phase4/test_hy_rules.c` gives the same records for all eleven, 5028 among them, whose rules are not ported yet, and compares every class's two weapons. How the shots then fly: [Projectiles](#projectiles).
 
@@ -770,7 +772,7 @@ The other ground classes have most of these rules too, and [fights of their own]
 | 5012 | `0x428698` | - | - | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
 | 5028 | `0x47fe64` | `0x48014c` | `0x48048c` | `0x4807ac` | - | `0x480a24` | - | `0x480b8c` | - | - |
 
-- Types that are not listed register no order rules: the marines (100 to 450), the turret (1100), the infighting hopper (1240) and the vehicles (5040, 5050, 5060) have none at all, and the two queens (1170, 1270) only target.
+- Types that are not listed register no order rules: the marines (100 to 450), the turret (1100), the infighting hopper (1240) and the vehicles (5040, 5050, 5060) have none at all ([The turrets and the vehicles](#the-turrets-and-the-vehicles)), and the two queens (1170, 1270) only target.
 - The conditions and ends are the same for all, except that three classes have their own condition for Patrol & Evade (1200 `0x49D55C`, 1300 `0x43A8E0`, 5012 `0x42863C`), one for Patrol & Defend (1300 `0x43AA40`), and that Defend is the royal guard's alone (`0x478698`, `0x4787A0`).
 - No class registers a rule for commands 7, 8 and 9 (Exit Db, Hide Behind and Escort).
 
@@ -792,7 +794,7 @@ The second gives the rules that decide how a class fights, at `+0x180` for the f
 | 1250 | avoid the cliff edge: `0x47f1bc` | hunt: `0x48ebdc`, `0x48ee88`, `0x48f26c` |
 | 1260 | avoid the cliff edge: `0x47f1bc` | hunt: `0x47f358`, `0x47f53c`, `0x47f76c` |
 
-Ported so far: every rule of the thirteen ground classes 1020, 1030, 1070, 1080, 1090, 1110, 1150, 1160, 1190, 1210, 1230, 1250 and 1260, and of the six that fly. That leaves the master (1000), the rail car (1140) and the queens (1170, 1270). `ow_ua_runs_rules` (`src/standalone/ow_unit_actors.c`) says which classes run which orders by them, and `tests/phase4/test_rule_coverage.c` counts what that covers of the campaign ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)).
+Ported so far: every rule of the thirteen ground classes 1020, 1030, 1070, 1080, 1090, 1110, 1150, 1160, 1190, 1210, 1230, 1250 and 1260, and of the six that fly. The turrets, the vehicles and the marines have none. That leaves the master (1000), the rail car (1140) and the queens (1170, 1270). `ow_ua_runs_rules` (`src/standalone/ow_unit_actors.c`) says which classes run which orders by them, and `tests/phase4/test_rule_coverage.c` counts what that covers of the campaign ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)).
 
 **The check.** `tools/emulate_laborer_rules.py --orders` builds each ground class with its own constructor and setup, finds its order rules by the names it registers them under, and runs each on 300 scenes of four steps. A third of the scenes put the actor, its nav point and its target in a line and turn the actor to either side of the rules' thresholds. `test_class_orders` in `tests/phase4/test_hy_rules.c` draws the same scenes and gives the same records for all thirteen. [Whole squads](#whole-squads), of the flyers too, go through all their rules together.
 
@@ -958,6 +960,43 @@ The speeds are 120, 60, 80 (60 while it circles) and 50, times the ticks, and th
 
 `tools/emulate_hydrans.py` runs [whole squads](#whole-squads) of all six. `tests/phase4/test_squads.c` has them in a level: the player and a marine are carried off, a craft fires from where it is, and dropships go down.
 
+### The turrets and the vehicles
+
+Five classes have no rules at all: their own code says what they do. The turret (1100) and the infighting hopper (1240) are the actor itself (vtable `0x5261F8`), with nothing around `actor_tick`. The truck (5040), the launcher (5050) and the tank (5060) have a setup, a move, a weapon slot and a tick of their own (vtable `0x526230`). The port has all five in `src/standalone/ow_hy_vehicle_rules.c`.
+
+**The turret.** Its squad's target is its own (`0x453714`): the actor that the record names (`+0xDC`) when the kind (`+0xDA`) is 1, and nobody when it is 0. It turns to it by 8 a tick at most, in yaw and in pitch, and never looks up or down by more than 900 (79 degrees; `0x453798`). In one update of four in which it has a target it shoots (`0x453B08`), straight ahead, even while it is still turning and whatever is in between. All it asks is that a slot is ready, by a draw when it has two, and that the square of the distance is below that of the range.
+
+**The infighting hopper** runs the same code, but its move and its draw slot ask for type 1100 (`0x4537B1`, `0x453772`). So it never turns, and its visual gets no place and is never shown: nobody sees who is shooting, and no shot can hit it (`0x477B06`), though a blast can. Its shots (weapon 22) find their target by themselves. Dead02 has two of them, which come in when the player has got the inertial dampener. The port shows them where they stand, and there they can be hit.
+
+**Where a vehicle goes.** Its tick (`0x4A4F1C`) first asks the squad's order (`0x4A52DC`) for a goal (`+0x188`) and whether the vehicle holds its fire (`+0x1F8`):
+
+| Order | Goal | Holds its fire |
+| --- | --- | --- |
+| Patrol & Evade | the nav point of the squad's step | yes |
+| Patrol & Defend | the same | yes, but while they have a target one vehicle at a time stops and shoots, and so does each that has got there and waits for the others (`+0x46`) |
+| Search & Destroy | the same | no |
+| Attack | the unit, if it is the player or anybody of it is left, or the nav point. That is the target as well, and within `0xF00` of it the vehicle stays where it is | no |
+| Defend | 3,200 from the unit or the nav point, toward the target | no |
+| Hold | the nav point, or where it is | no |
+| Freeze, Exit | where it is | yes |
+| Hide Behind | 3,200 from the unit or the nav point, away from the target | yes |
+| Escort | the unit's squad | no |
+| Fire On | where it is, with the nav point as the target | no |
+| Hunt | the squad's target, as on Attack | no |
+| Flee | 4,096 away from the squad's target, on its own level | yes |
+
+With nobody to go after, it stays and holds its fire. Whose turn it is on Patrol & Defend is one number for all vehicles of the game (`0xF853C4`), which moves on after 45 to 74 updates of them (`0x52BBDC`). For a squad of one it becomes 2, so a vehicle that is alone, as all in the campaign are, never stops to shoot on this order.
+
+**The way there** (`0x4A5E3C`). The vehicle drives straight at its goal (`+0x1A0`) when nothing is between the goal and a point `0x140` above the vehicle, and there is ground 960 along the way (`0x4A6144`). Otherwise it looks for a way round, a direction with each update: from one side to the other in steps of 113 (10 degrees), each time further round, and as far off as the goal is. When nothing is free up to half a turn to either side, it tries behind (the part of the distance, `+0x1B4`, turns from 1 to -1), and after that no more than a 1,921st part of the distance. A free point becomes its way (`+0x19C`) until it is within `0x140` of it. The marines look for their detours alike (`0x4A05E8`). At last, while the player is within `0xFA00`, others of the squad within `0x280` push it away (`0x4A623C`).
+
+**How it drives** (`0x4A4E90`). It turns by 12 a tick at most (`0x4A635C`) to what it looks at (`+0x194`): its target, or its way while it holds its fire or has none. It goes ahead only while the way lies ahead of it rather than to a side, by 4 a tick at most, and each update takes three parts of the last speed and one of the new one, in whole numbers. At the game's 30 frames a second, with two ticks each, that makes 4 or 5 units a frame. At more than 35 frames there is only one tick to a frame, and a quarter of 3 is nothing: a vehicle hardly moves. The standalone steps 30 times a second, whatever it draws. The ground lifts a vehicle and tilts it by 10 a frame at most (`0x4A66FC`), but nothing brings it down again except its own way down a slope. The visual keeps the angles that it had before it turned.
+
+**Its guns** (`0x4A4BE8`) work as the marines' (`0x49EB14`), with two slots. It has the squad's target only while nothing hides it (`0x4A4B2C`). In three updates of four it looks at its slots and takes the first one that is ready and in range and wins a draw. It fires within four fifths of the range (weapons 0, 3, 12 and 13 all of it) at what lies within 256 (23 degrees) of its heading, and up to 63 or 126 lower when that is close by. Then it waits for as long as the shot can fly and up to half as long again, but each update may draw not to. When neither slot wins its draw, readiness and range are the second one's, and yet the first one fires. The second slot is full again with every update. The launcher fires at nothing lower than 64 (5.6 degrees) above its horizon.
+
+**The muzzles.** `actor_set_weapon` (`0x453608`) tells `player_set_field` who holds the weapon, and that sets where a shot begins, from the actor's place and turned as his visual is (slot `+0x24`): 96 above the Hydrans and the crafts, 1,024 ahead of the turret and 320 above it, 640 ahead and 320 above for the tank's first weapon, 64 to the left, 160 ahead and 480 above for its second, and 64 to the left, 160 ahead and 416 above for the launcher's.
+
+`tools/emulate_hydrans.py` runs [whole squads](#whole-squads) of all five. `tests/phase4/test_squads.c` has them in a level: a turret turns until its shots find the player, a truck goes from nav point to nav point, a launcher waits for something in the air, and a tank fires on its way.
+
 ### The steering
 
 The Hydran ground actors carry a steering object at `+0x18C`, built on the body (`hy_steer_ctor`, `0x417FE8`; vtable `0x525778`). The rules that walk somewhere other than straight at a nav point give it a target (`0x418238`, a pointer to a point) and a mode (`0x4182AC`), switch it on (`0x4180BC`) and steer by its heading (vtable `+8`, `0x418240`); a reset (`0x4180C4`) switches it off. `hydran_actor_tick` ticks it (vtable `+0xC`, `0x4182D8`) after the four rule sub-objects. While it is on, each tick:
@@ -1001,9 +1040,9 @@ The Hydran ground actors carry a steering object at `+0x18C`, built on the body 
 
 ### Whole squads
 
-`tools/emulate_hydrans.py` makes squads of one to five members with `unit_create` and runs them through `units_update_tick`: the thirteen ground classes, and the six that fly. The world around them is arithmetic: what is in the way of a look, what the steering's probes meet, and how high and how steep the ground is all follow from the coordinates. Orders change, the player, his marines and the others move and look their own ways, targets come and go, members are wounded and die, and now and then everybody else is put at one of the distances that the class's rules ask for. In one scene of three a script calls the squad back as soon as the last one has died. A ground class has 96 scenes of 120 updates. A class that flies has 96 of 192, on more levels than one, with nav points and a player who can be far away, a world that can end where they are, and a glider that comes out and in again.
+`tools/emulate_hydrans.py` makes squads of one to five members with `unit_create` and runs them through `units_update_tick`: the thirteen ground classes, the six that fly, and the five without rules. The world around them is arithmetic: what is in the way of a look, what the steering's probes meet, and how high and how steep the ground is all follow from the coordinates. Orders change, the player, his marines and the others move and look their own ways, targets come and go, members are wounded and die, and now and then everybody else is put at one of the distances that the class's rules ask for. In one scene of three a script calls the squad back as soon as the last one has died. A ground class has 96 scenes of 120 updates. A class that flies has 96 of 192, on more levels than one, with nav points and a player who can be far away, a world that can end where they are, and a glider that comes out and in again. The turrets and the vehicles have 96 of 120, on more levels than one as well, and half of them with weapons that they never have in the game, but that their code asks about.
 
-`tests/phase4/test_hydran_squads.c` plays the same scenes on the port. After each of the 260,352 updates the two agree on every member's place, rules, steering, stack, weapons and motion, on the frame that his model shows, on what was asked of the world and in what order, on the sounds, on who hangs where, and on the generator's state.
+`tests/phase4/test_hydran_squads.c` plays the same scenes on the port. After each of the 317,952 updates the two agree on every member's place, rules, steering, stack, weapons and motion, on the frame that his model shows, on what was asked of the world and in what order, on the sounds, on who hangs where, and on the generator's state.
 
 The comparison found these mistakes in what the port already had. All are corrected:
 
@@ -1025,6 +1064,8 @@ It also met mistakes of the game's:
 - A flying berzerker has no answer to its own death (vtable `+0x30` is the plain `actor_die`). When it is shot while it carries the player, he stays held (`+0x48`) and does nothing of his own any more, unless another one or an assassin seizes and drops him or he starts anew. A Hydran would hang in the air for good. A marine goes on, but is not seized again. The port lets the player and the Hydran go.
 - It goes by its squad's target of that moment whom it lets go of. When that has become somebody else, it lets go of number -1, which writes in front of the list of actors (`0x41D3A9`, `0x41D658`), and the player stays held. The tool leaves that write out, and the port lets him go once nobody has him.
 - A craft whose fight is still on when it gets Fire On, but whose target was lost just before, reads that target's angles at address 0 (`0x480E90`) and the game would crash. The tool has zeros there, as the port.
+- Nobody sees an infighting hopper, and no shot can hit one ([above](#the-turrets-and-the-vehicles)). The port shows it, and so the tool gives its visual a place.
+- A vehicle on Hide Behind an area or a list of points takes the frame's ticks for the address of a place (`0x4A5982`), and the game would crash. In the port it stays where it is. No mission has such an order.
 
 ### How squads end and come back
 
