@@ -1,0 +1,843 @@
+/* test_hydran_squads.c - squads of ground Hydrans (ow_hy_rules.c,
+ * ow_hy_ground_rules.c, ow_hydran.c) against outwars.exe
+ *
+ * tools/emulate_hydrans.py runs squads of each class in the original and
+ * prints hydran_squads_golden.h; this makes the same scenes from the same
+ * seed and compares the hash of what every member has kept after every tick.
+ * With OW_HYDRAN_ROWS=TYPE the records of one class go to stdout as the
+ * tool's --rows TYPE prints them. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "standalone/ow_formats.h"
+#include "standalone/ow_unit_actors.h"
+#include "standalone/ow_units_core.h"
+
+#include "hydran_squads_golden.h"
+
+static int g_pass, g_fail;
+
+#define CHECK(cond, ...) do { \
+    if (cond) { \
+        g_pass++; \
+    } else { \
+        g_fail++; \
+        fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
+        fprintf(stderr, __VA_ARGS__); \
+        fputc('\n', stderr); \
+    } \
+} while (0)
+
+/* ---- the scenes' numbers -------------------------------------------------- */
+
+static uint32_t g_scenes;
+
+static int32_t pick(int32_t n)
+{
+    g_scenes = g_scenes * 0x41C64E6Du + 0x3039u;
+    return (int32_t)((g_scenes >> 16) & 0x7FFFu) % n;
+}
+
+static int32_t span(int32_t n) { return pick(2 * n + 1) - n; }
+
+static uint32_t mix(const int32_t *v, int n)
+{
+    uint32_t h = 0x811C9DC5u;
+    int i;
+    for (i = 0; i < n; i++) {
+        h = (h ^ (uint32_t)v[i]) * 0x01000193u;
+        h ^= h >> 15;
+    }
+    return h;
+}
+
+/* ---- the records ---------------------------------------------------------- */
+
+static uint32_t g_hash;
+static int g_rows, g_row, g_first; /* the class to print, or 0 */
+static int32_t g_type;
+
+static void put(int32_t v)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        g_hash = (g_hash ^ (((uint32_t)v >> (8 * i)) & 0xFFu)) * 0x01000193u;
+    if (g_rows != g_type)
+        return;
+    if (g_first)
+        printf("%d %d", (int)g_type, g_row);
+    g_first = 0;
+    printf(" %d", (int)v);
+}
+
+static void put3(const int32_t v[3]) { put(v[0]); put(v[1]); put(v[2]); }
+static void put3s(const int16_t v[3]) { put(v[0]); put(v[1]); put(v[2]); }
+
+static void end_row(void)
+{
+    if (g_rows == g_type) putchar('\n');
+    g_row++;
+    g_first = 1;
+}
+
+/* ---- a scene -------------------------------------------------------------- */
+
+enum { HYDRANS = 8, OWN = 2, FOE = 5, NOBODY = 9 };
+
+typedef struct scene {
+    int which; /* in squad_golden */
+    int32_t members, formation, side, pos[3], heading;
+    int32_t navs[NAVS][3], radius[NAVS], spread[NAVS];
+    int32_t foes[FOES][3], living, mates, mate[3], player[3];
+    int16_t faces[4][3]; /* which way the player, his marines, the others and their squad look */
+    int32_t salt, cover, walls, rise, holes, slopes, level, frame, pace;
+    int unarmed, held, female, dies;
+    int recalled; /* a script calls the squad back when the last one has died */
+    ow_mis_bound bottom;
+    ow_hy_order_view order;
+    uint32_t seed;
+} scene;
+
+typedef struct changes {
+    int32_t dt, run[3], foe_run[3], target_kind, target;
+    int runs, foes_run, targets, orders, foes_target, jet, hits;
+    ow_hy_order_view order;
+    int32_t foe_target, foe_kind, foe_index; /* whom the first of the others is after, and what his
+                                                squad's record says */
+    int32_t who, damage, least;
+    int lines_up;
+    int32_t before, reach, side, off;
+} changes;
+
+static const int32_t NEAR_BY[3] = {300, 2500, 12000};
+
+static void span3_from(int32_t out[3], const int32_t from[3], int32_t xy, int32_t z)
+{
+    out[0] = from[0] + span(xy);
+    out[1] = from[1] + span(xy);
+    out[2] = from[2] + span(z);
+}
+
+/* The order of the draws is emulate_hydrans.py's (order). */
+static void pick_order(ow_hy_order_view *o, int which)
+{
+    static const uint8_t units[4] = {OWN, FOE, FOE, NOBODY};
+    static const uint8_t route[2] = {2, 3}, whom[4] = {0, 0, 0, 2}, where[4] = {2, 5, 5, 0};
+    uint8_t unit;
+    int i;
+    memset(o, 0, sizeof *o);
+    o->command = squad_golden[which].order[pick(squad_golden[which].orders)];
+    o->target = o->command <= 2 ? route[pick(2)] : o->command == 3 ? whom[pick(4)] : where[pick(4)];
+    unit = units[pick(4)];
+    for (i = 0; i < 4; i++)
+        o->nav[i] = (uint8_t)pick(NAVS);
+    o->len = (uint8_t)(1 + pick(4));
+    if (o->command == 3 || o->command == 4)
+        o->nav[0] = unit;
+    for (i = o->len; i < 4; i++)
+        o->nav[i] = 0;
+}
+
+static void pick_scene(scene *s, int which)
+{
+    static const int32_t sides[5] = {1, 1, 1, 0, 2}, covers[4] = {0, 0, 1, 4}, walls[3] = {0, 1, 3};
+    static const int32_t rises[3] = {0, 24, 90}, holes[6] = {0, 0, 0, 1, 1, 16};
+    static const int32_t slopes[3] = {0, 2, 6}, depths[3] = {2000, 4000, 20000};
+    int32_t near_by;
+    int i;
+    memset(s, 0, sizeof *s);
+    s->which = which;
+    s->members = 1 + pick(5);
+    s->formation = pick(8);
+    s->side = sides[pick(5)];
+    s->pos[0] = span(16000);
+    s->pos[1] = span(16000);
+    s->pos[2] = span(2000);
+    s->heading = pick(360);
+    near_by = NEAR_BY[pick(3)];
+    for (i = 0; i < NAVS; i++) {
+        span3_from(s->navs[i], s->pos, near_by, 300);
+        s->radius[i] = 100 + pick(2000);
+        s->spread[i] = 100 + pick(4000);
+    }
+    for (i = 0; i < FOES; i++) span3_from(s->foes[i], s->pos, near_by, 300);
+    s->living = pick(FOES + 1);
+    near_by = NEAR_BY[pick(3)];
+    s->mates = pick(MATES + 1);
+    span3_from(s->mate, s->pos, near_by, 200);
+    near_by = NEAR_BY[pick(3)];
+    span3_from(s->player, s->pos, near_by, 200);
+    for (i = 0; i < 4; i++) {
+        s->faces[i][0] = (int16_t)span(300);
+        s->faces[i][1] = (int16_t)span(300);
+        s->faces[i][2] = (int16_t)span(2047);
+    }
+    s->salt = pick(0x8000);
+    s->cover = covers[pick(4)];
+    s->walls = walls[pick(3)];
+    s->rise = rises[pick(3)];
+    s->holes = holes[pick(6)];
+    s->slopes = slopes[pick(3)];
+    s->level = s->pos[2] - 96 - pick(2) * 600;
+    s->bottom.value = (s->pos[2] - depths[pick(3)]) >> 5;
+    s->bottom.type = (uint8_t)(1 + pick(2));
+    s->unarmed = pick(8) == 0;
+    s->held = pick(8) == 0;
+    s->female = pick(2);
+    s->dies = pick(6) == 0;
+    s->recalled = pick(3) == 0;
+    pick_order(&s->order, which);
+    s->seed = (uint32_t)pick(0x8000) << 16;
+    s->seed |= (uint32_t)pick(0x8000);
+    s->frame = pick(1000);
+    s->pace = pick(3);
+}
+
+static void pick_changes(changes *c, const scene *s)
+{
+    /* one tick in so many by the scene's pace; at pace 0 nobody runs */
+    static const int32_t line_ups[3] = {40, 4, 15};
+    static const int32_t dts[7] = {1, 1, 2, 2, 2, 3, 4}, none[3] = {0, 0, 0};
+    memset(c, 0, sizeof *c);
+    c->dt = dts[pick(7)];
+    c->runs = pick(8) == 0;
+    if (c->runs) span3_from(c->run, none, 50, 4);
+    c->foes_run = pick(8) == 0;
+    if (c->foes_run) span3_from(c->foe_run, none, 40, 4);
+    if (s->pace == 0) c->runs = c->foes_run = 0;
+    c->targets = pick(10) == 0;
+    if (c->targets) {
+        c->target_kind = pick(3) != 0;
+        c->target = pick(MATES + FOES + 1);
+    }
+    c->orders = pick(40) == 0;
+    if (c->orders) pick_order(&c->order, s->which);
+    c->foes_target = pick(20) == 0;
+    if (c->foes_target) {
+        c->foe_target = pick(MATES + FOES + 2) - 1;
+        c->foe_kind = pick(3);
+        c->foe_index = pick(MATES + FOES + 1);
+    }
+    c->lines_up = pick(line_ups[s->pace]) == 0;
+    if (c->lines_up) {
+        /* the distances and angles that the rules ask for */
+        static const int32_t edges[20] = {0, 1, 0x38, 0x39, -0x38, -0x39, 0xE2, 0xE3, 0xE4, -0xE2, -0xE3, -0xE4,
+                                          0x71, 0x72, -0x71, -0x72, 0x155, 0x156, -0x155, -0x156};
+        c->before = pick(s->members);
+        c->reach = squad_golden[s->which].reach[pick(squad_golden[s->which].reaches)];
+        c->reach += pick(2);
+        c->side = 1 - 2 * pick(2);
+        c->off = edges[pick(20)];
+    }
+    c->jet = pick(20) == 0;
+    c->hits = pick(12) == 0;
+    if (c->hits) {
+        c->who = pick(s->members);
+        c->damage = pick(12);
+        c->least = pick(3);
+        if (pick(4) == 0)
+            c->damage += 10 + 10 * pick(6);
+    }
+}
+
+/* ---- the world ------------------------------------------------------------ */
+
+typedef struct world {
+    ow_unit_actors ua;
+    ow_hy_world w;
+    ow_hy_captive captive;
+    ow_hy_ward foe;
+    scene s;
+    uint32_t seed;
+    int32_t player[3], run[3], foe_run[3], foe_at[FOES][3];
+    int32_t calls[4096];
+    int called;
+    uint32_t heard; /* how many of the actors' noises the records have */
+} world;
+
+static world g_w;
+
+/* The list of actors: the squad, the player's marines, the others, the player */
+static int32_t actor_mate(void) { return g_w.s.members; }
+static int32_t actor_player(void) { return g_w.s.members + MATES + FOES; }
+
+static void called(int32_t what, uint32_t h)
+{
+    if (g_w.called + 2 <= (int)(sizeof g_w.calls / sizeof g_w.calls[0])) {
+        g_w.calls[g_w.called++] = what;
+        g_w.calls[g_w.called++] = (int32_t)h;
+    }
+}
+
+static int world_ray(void *user, const int32_t a[3], const int32_t b[3])
+{
+    static const int ids[4] = {-1, -1, 4321, 77};
+    int32_t v[7];
+    uint32_t h;
+    (void)user;
+    memcpy(v, a, 3 * sizeof *v);
+    memcpy(v + 3, b, 3 * sizeof *v);
+    v[6] = g_w.s.salt;
+    h = mix(v, 7);
+    called(1, h);
+    return (int32_t)(h % 8u) < g_w.s.cover ? ids[h >> 4 & 3u] : 0;
+}
+
+static void world_probe(void *user, const int32_t a[3], const int32_t b[3], int32_t margin, ow_hy_ray *out)
+{
+    int32_t v[8];
+    uint32_t h;
+    int k;
+    (void)user;
+    memcpy(v, a, 3 * sizeof *v);
+    memcpy(v + 3, b, 3 * sizeof *v);
+    v[6] = margin;
+    v[7] = g_w.s.salt;
+    h = mix(v, 8);
+    called(2, h);
+    memset(out, 0, sizeof *out);
+    if ((int32_t)(h % 8u) >= g_w.s.walls)
+        return;
+    out->flags = (uint8_t)(1u | 4u * (h >> 4 & 1u));
+    out->normal[0] = (int32_t)((h >> 5) % 8193u) - 4096;
+    out->normal[1] = (int32_t)((h >> 9) % 8193u) - 4096;
+    out->normal[2] = -(int32_t)((h >> 13) % 4097u);
+    for (k = 0; k < 3; k++)
+        out->pos[k] = (a[k] + b[k]) >> 1;
+}
+
+static void world_ground(void *user, const int32_t p[3], int32_t up, int32_t down, ow_hy_ground *out)
+{
+    int32_t v[5], square[3], z;
+    uint32_t h;
+    (void)user;
+    memcpy(v, p, 3 * sizeof *v);
+    v[3] = up;
+    v[4] = down;
+    called(3, mix(v, 5));
+    square[0] = p[0] >> 9;
+    square[1] = p[1] >> 9;
+    square[2] = g_w.s.salt;
+    h = mix(square, 3);
+    z = g_w.s.level + ((int32_t)((h >> 8) % 5u) - 2) * g_w.s.rise;
+    memset(out, 0, sizeof *out);
+    if ((int32_t)(h % 16u) < g_w.s.holes || z < p[2] - 32 * down || z > p[2] + 32 * up) {
+        out->z = -320000;
+        out->n[2] = -4096;
+        return;
+    }
+    out->z = z;
+    out->n[0] = (int16_t)((int32_t)((h >> 16) % 1201u) - 600);
+    out->n[1] = (int16_t)((int32_t)((h >> 20) % 1201u) - 600);
+    out->n[2] = (int32_t)((h >> 12) % 16u) < g_w.s.slopes ? -700 : -3900;
+    out->heightfield = (int32_t)(h >> 28 & 1u);
+}
+
+static void world_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    const int32_t v[5] = {kind, a, b, c, d};
+    (void)w;
+    called(4, mix(v, 5));
+}
+
+/* What his unit's events hear of a member, as ow_sim_unit_hit and
+ * ow_sim_unit_dies tell it: hurt (2) or only hit (1), and the last one's death */
+static void member_hit(void *user, int32_t lost)
+{
+    (void)user;
+    world_event(NULL, 1, HYDRANS, lost > 0 ? 2 : 1, 0, 0);
+}
+
+static void last_died(ow_hy_world *w)
+{
+    world_event(w, 1, HYDRANS, 3, 0, 0);
+    if (g_w.s.recalled)
+        ow_ua_revive(&g_w.ua, 0u, g_w.s.pos, ow_units_core_stats_get((uint16_t)g_type).max_hp);
+}
+
+static void member_died(void *user)
+{
+    ow_hy_assassin_release(&((ow_ua_member *)user)->lab, &g_w.captive); /* ai_member_died */
+    if (g_w.ua.squads[0].living <= 0)
+        last_died(NULL);
+}
+
+/* The player's damage slot, and what is heard of him */
+static int player_hurt(void *user, int32_t damage, int32_t least)
+{
+    const int32_t v[3] = {actor_player(), damage, least};
+    (void)user;
+    called(6, mix(v, 3));
+    return g_w.s.dies;
+}
+
+static void player_sound(void *user, int32_t id)
+{
+    (void)user;
+    ow_actor_noise_add(&g_w.ua.marines, id, g_w.captive.pos, 0);
+}
+
+/* Whose place that is, by the list of actors; a nav point's is below -9 */
+static int32_t whom(int32_t kind, int32_t actor)
+{
+    switch (kind) {
+    case 1: return actor_player();
+    case 2: return actor_mate();
+    case 3: return actor;
+    case 4: return -10 - actor;
+    case 5: return -2;
+    default: return 0x7FFF;
+    }
+}
+
+static int world_launch(const ow_hy_world *w, const ow_hy_shot *shot)
+{
+    int32_t v[8];
+    uint32_t h;
+    (void)w;
+    v[0] = shot->weapon;
+    memcpy(v + 1, shot->from, 3 * sizeof *v);
+    v[4] = shot->ang[0];
+    v[5] = shot->ang[1];
+    v[6] = shot->ang[2];
+    v[7] = shot->target_kind != 0 ? whom(shot->target_kind, shot->target_actor) : 0;
+    h = mix(v, 8);
+    called(5, h);
+    if (h % 8u == 0u)
+        return 0;
+    ow_unit_rand_skip(&g_w.seed, h >> 8 & 3u);
+    return 1;
+}
+
+static int world_actor(void *user, int32_t index, int32_t out[3])
+{
+    const int32_t foe = index - g_w.s.members - MATES;
+    (void)user;
+    if (index < g_w.s.members) /* one of its own, as long as the squad's record names nobody */
+        return ow_ua_actor_pos(&g_w.ua, index, out);
+    if (index >= g_w.s.members && index < g_w.s.members + MATES) {
+        memcpy(out, g_w.s.mate, sizeof g_w.s.mate);
+        out[0] += 300 * (index - g_w.s.members);
+        return 1;
+    }
+    if (foe < 0 || foe >= FOES)
+        return 0;
+    memcpy(out, g_w.foe_at[foe], sizeof g_w.foe_at[foe]);
+    return 1;
+}
+
+static int world_actor_faces(void *user, int32_t index, int16_t out[3])
+{
+    (void)user;
+    if (index < g_w.s.members)
+        return ow_ua_actor_ang(&g_w.ua, index, out);
+    if (index >= actor_player())
+        return 0;
+    memcpy(out, g_w.s.faces[index < g_w.s.members + MATES ? 1 : 2], 3 * sizeof *out);
+    return 1;
+}
+
+static int world_unit(void *user, int32_t unit, int32_t out[3])
+{
+    (void)user;
+    if (unit != FOE)
+        return 0;
+    memcpy(out, g_w.foe_at[0], sizeof g_w.foe_at[0]);
+    return 1;
+}
+
+static int world_unit_faces(void *user, int32_t unit, int16_t out[3])
+{
+    (void)user;
+    if (unit != FOE)
+        return 0;
+    memcpy(out, g_w.s.faces[3], sizeof g_w.s.faces[3]);
+    return 1;
+}
+
+static int world_ward(void *user, int32_t unit, ow_hy_ward *out)
+{
+    (void)user;
+    *out = g_w.foe;
+    return unit == FOE;
+}
+
+/* The damage slot of one of the squad */
+static void hurt(int32_t who, int32_t damage, int32_t least)
+{
+    ow_ua_squad *sq = &g_w.ua.squads[0];
+    const int32_t left = damage - (int32_t)ow_units_core_stats_get((uint16_t)sq->type).armor;
+    const ow_ua_witness told = {member_hit, member_died, &sq->m[who]};
+    (void)ow_ua_member_damage(&g_w.ua, 0, who, left > least ? left : least, damage, 0, &g_w.seed, &told);
+}
+
+/* The first in the list is one of its own here too. */
+static void world_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t least)
+{
+    const int32_t v[3] = {actor, damage, least};
+    (void)w;
+    if (actor < g_w.s.members)
+        hurt(actor, damage, least);
+    else
+        called(6, mix(v, 3));
+}
+
+static void set_order(const ow_hy_order_view *o)
+{
+    ow_hy_world *w = &g_w.w;
+    w->order = *o;
+    w->order_unit_is_player = o->nav[0] == OWN;
+    w->order_unit_pos = o->nav[0] == FOE && g_w.s.living > 0 ? g_w.foe_at[0] : NULL;
+    w->order_actor = (int16_t)(g_w.s.members + MATES); /* the first of them */
+}
+
+static void begin_scene(void)
+{
+    static ow_mis_mission mis;
+    const scene *s = &g_w.s;
+    ow_unit_actors *ua = &g_w.ua;
+    ow_hy_world *w = &g_w.w;
+    ow_mis_unit *u = &mis.units[0], *own = &mis.units[1], *foe = &mis.units[2];
+    memset(&mis, 0, sizeof mis);
+    mis.unit_count = 3;
+    u->type_id = (uint16_t)squad_golden[s->which].type;
+    u->squad_size = (uint8_t)s->members;
+    u->side = (uint8_t)s->side;
+    u->formation = (uint8_t)s->formation;
+    u->angles[0] = s->heading;
+    memcpy(u->world_pos, s->pos, sizeof u->world_pos);
+    own->type_id = foe->type_id = 100;
+    own->squad_size = MATES;
+    foe->squad_size = FOES;
+    foe->side = s->side ? 0 : 1;
+    memcpy(own->world_pos, s->mate, sizeof own->world_pos);
+    memcpy(foe->world_pos, s->foes[0], sizeof foe->world_pos);
+    g_w.seed = s->seed;
+    (void)ow_ua_build(ua, &mis, 0, &g_w.seed);
+    g_w.heard = ua->marines.noises;
+    (void)ow_ua_materialize(ua, 0, s->pos, ua->squads[0].ang);
+    memcpy(g_w.player, s->player, sizeof g_w.player);
+    memcpy(g_w.foe_at, s->foes, sizeof g_w.foe_at);
+    memset(g_w.run, 0, sizeof g_w.run);
+    memset(g_w.foe_run, 0, sizeof g_w.foe_run);
+    memset(w, 0, sizeof *w);
+    w->nav_pos = (const int32_t (*)[3])g_w.s.navs;
+    w->nav_radius = g_w.s.radius;
+    w->nav_deviation = g_w.s.spread;
+    w->nav_count = NAVS;
+    w->ray_hit = world_ray;
+    w->probe = world_probe;
+    w->launch = world_launch;
+    w->post_event = world_event;
+    w->last_died = last_died;
+    w->strike = world_strike;
+    w->actor_pos = world_actor;
+    w->actor_ang = world_actor_faces;
+    w->unit_pos = world_unit;
+    w->unit_ang = world_unit_faces;
+    w->ward = world_ward;
+    memset(&g_w.foe, 0, sizeof g_w.foe);
+    g_w.foe.living = s->living;
+    g_w.foe.actor = s->members + MATES;
+    w->player_ang = g_w.s.faces[0];
+    w->mate_ang = g_w.s.faces[1];
+    w->player_pos = w->listener_pos = g_w.player;
+    w->player_actor = actor_player();
+    w->has_mate = s->mates > 0;
+    memcpy(w->mate_pos, s->mate, sizeof w->mate_pos);
+    w->mate_actor = actor_mate();
+    w->unarmed = s->unarmed;
+    memset(&g_w.captive, 0, sizeof g_w.captive);
+    g_w.captive.held = (uint8_t)s->held;
+    g_w.captive.female = (uint8_t)s->female;
+    g_w.captive.hurt = player_hurt;
+    g_w.captive.sound = player_sound;
+    w->captive = &g_w.captive;
+    w->unit_id = HYDRANS;
+    w->frame_count = (uint32_t)s->frame;
+    w->bottom = &g_w.s.bottom;
+    set_order(&s->order);
+}
+
+/* What only some classes keep, and the motion and its frame */
+static void put_special(const ow_hy_laborer *l, const ow_hy_actor *a)
+{
+    switch (l->type) {
+    case 1250:
+        put(l->dashed);
+        put(l->motion_was);
+        break;
+    case 1260:
+        put(whom(l->ward, l->ward_actor));
+        put(l->first_guard);
+        put(l->promoted);
+        put(l->growl_timer);
+        put(l->growl_sound);
+        break;
+    default:
+        put(l->growl_timer);
+        if (l->type != 1190) put(l->growl_sound);
+        if (l->type != 1150 && l->type != 1160) break;
+        put(l->growl_other);
+        put(l->rage);
+        put(l->rage_was);
+        put(l->rage_changed);
+        break;
+    }
+    put(a->motion.now);
+    put(a->motion.next);
+    put(a->motion.now >= 0 ? a->motion.frame : 0);
+    if (l->assassin) {
+        put(l->holding);
+        put(l->hold_frames);
+        put(l->hold_limit);
+        put3(l->hold_point);
+        put(g_w.captive.held);
+        put3(g_w.captive.pos);
+        put3(g_w.captive.vel);
+        put3(g_w.captive.ang_vel);
+    }
+}
+
+/* One who is dead keeps no more than his place and what his class has. */
+static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
+{
+    static const int32_t nowhere[3];
+    static const int16_t none[3];
+    const ow_hy_laborer *l = &mb->lab;
+    const ow_hy_actor *a = &mb->hy;
+    const ow_hy_steer *s = &l->steer;
+    const ow_hy_brain *br = &a->brain;
+    int i, k;
+    put(mb->alive ? l->hp : 0);
+    put(mb->rank);
+    put(mb->signature);
+    put3(a->pos);
+    put3s(a->ang);
+    put3s(mb->visual < 0 ? none : ua->vis_ang[mb->visual]);
+    put3(mb->visual < 0 ? nowhere : a->model.pos);
+    put(mb->visual >= 0 && a->model.dirty);
+    if (!mb->alive) {
+        put_special(l, a);
+        return;
+    }
+    put(whom(l->target, l->target_actor));
+    put(l->en178);
+    put(l->en17c);
+    put(l->en180);
+    put(l->en184);
+    put(l->f168);
+    put(l->threatened);
+    put(l->route_step);
+    put3(l->nav_pos);
+    put(l->facing_target);
+    put(l->last_hp);
+    put(l->damaged);
+    put3(l->hunt_point);
+    put(a->falling);
+    put(l->sight);
+    put(l->threat_frames);
+    put(l->hunt_frames);
+    put(l->hunt_wait);
+    put(l->hunt_kind);
+    put(l->second_in_use);
+    put(l->sees_target);
+    put(a->body.mode);
+    put(a->fall_frames);
+    put(a->fell_long);
+    put(a->body.ground_z);
+    put3(a->body.neg_normal);
+    /* the steering */
+    put(s->probe);
+    put(s->probe_base);
+    put(s->avoid);
+    put(s->avoid_step);
+    put(s->side);
+    put3s(s->heading);
+    put3(s->point);
+    put(s->state);
+    put(s->active);
+    put(l->steer_target == 1 ? 1 : l->steer_target == 2 ? whom(4, l->steer_nav)
+        : l->steer_target == 3 ? whom(l->steer_tkind, l->steer_tidx) : 0x7FFF);
+    put(s->mode);
+    put(s->frames);
+    put(s->duration);
+    put3(s->wander);
+    put(s->since_check);
+    put(s->evade_frame);
+    put(s->evade_frames);
+    put(s->last_dist);
+    put(s->evading);
+    put3(s->last_pos);
+    put(s->stuck);
+    /* the brain and the body */
+    put(br->count);
+    for (i = 0; i < br->count; i++) {
+        const ow_hy_entry *e = &br->entry[i];
+        put(br->state[i]);
+        put(br->priority[i]);
+        put(br->tag[i]);
+        put3(e->vel);
+        put(e->turn_rate);
+        put(e->rate);
+        put3s(e->ang);
+        put(e->count);
+        put(e->duration);
+        put(e->f24);
+    }
+    put3(a->body.vel);
+    put(a->body.rate);
+    put3(a->body.world_vel);
+    put3s(a->body.ang_vel);
+    put(a->body.mode);
+    for (k = 0; k < 2; k++) {
+        const int armed = k == 0 ? l->capacity > 0 : l->second.capacity > 0;
+        put(!armed ? 0 : k == 0 ? l->magazine : l->second.magazine);
+        put(!armed ? 0 : k == 0 ? l->cooldown : l->second.cooldown);
+        put(!armed ? 0 : k == 0 ? l->recharge : l->second.recharge);
+    }
+    put(mb->visual < 0 ? 0 : a->motion.shown);
+    put(mb->visual < 0 ? 0 : a->motion.shown_frame);
+    put_special(l, a);
+}
+
+static void put_squad(void)
+{
+    const ow_ua_squad *sq = &g_w.ua.squads[0];
+    const ow_marine_common *common = &g_w.ua.marines;
+    int32_t heard[4 * OW_ACTOR_NOISES];
+    int i, noises = 0;
+    for (; g_w.heard != common->noises && noises < OW_ACTOR_NOISES; g_w.heard++) {
+        const ow_actor_noise *n = &common->noise[g_w.heard % OW_ACTOR_NOISES];
+        heard[4 * noises] = n->id;
+        memcpy(&heard[4 * noises + 1], n->pos, sizeof n->pos);
+        noises++;
+    }
+    put((int32_t)g_w.seed);
+    put((int32_t)mix(g_w.calls, g_w.called));
+    put(g_w.called / 2);
+    put((int32_t)mix(heard, 4 * noises));
+    put(noises);
+    put(sq->living);
+    put(sq->target_kind);
+    put(sq->target_index);
+    for (i = 0; i < sq->members; i++)
+        put_member(&g_w.ua, &sq->m[i]);
+}
+
+/* Everybody else in one place, due north or south of a member, and still */
+static void line_up(const changes *c)
+{
+    ow_hy_actor *a = &g_w.ua.squads[0].m[c->before].hy;
+    const int32_t yaw = (c->side > 0 ? 0 : 2047) - c->off;
+    int i;
+    memcpy(g_w.player, a->pos, sizeof g_w.player);
+    g_w.player[1] += c->side * c->reach;
+    memcpy(g_w.captive.pos, g_w.player, sizeof g_w.player);
+    memcpy(g_w.s.mate, g_w.player, sizeof g_w.player);
+    memcpy(g_w.w.mate_pos, g_w.player, sizeof g_w.player);
+    for (i = 0; i < FOES; i++) memcpy(g_w.foe_at[i], g_w.player, sizeof g_w.player);
+    memset(g_w.run, 0, sizeof g_w.run);
+    memset(g_w.foe_run, 0, sizeof g_w.foe_run);
+    a->ang[2] = (int16_t)(yaw > 2047 ? yaw - 4096 : yaw);
+}
+
+static void tick(const changes *c)
+{
+    ow_unit_actors *ua = &g_w.ua;
+    ow_ua_squad *sq = &ua->squads[0];
+    ow_hy_world *w = &g_w.w;
+    int i, k;
+    g_w.called = 0;
+    w->dt_ticks = c->dt;
+    w->frame_count++;
+    if (c->runs) memcpy(g_w.run, c->run, sizeof g_w.run);
+    if (c->foes_run) memcpy(g_w.foe_run, c->foe_run, sizeof g_w.foe_run);
+    g_w.captive.jet = (uint8_t)c->jet;
+    for (k = 0; k < 3; k++) {
+        if (g_w.captive.held && !g_w.s.held) /* an assassin has him */
+            g_w.player[k] = g_w.captive.pos[k];
+        else
+            g_w.player[k] += g_w.run[k];
+        g_w.captive.pos[k] = g_w.player[k];
+        g_w.captive.vel[k] = 1 + k;
+        g_w.captive.ang_vel[k] = 4 + k;
+        for (i = 0; i < FOES; i++)
+            g_w.foe_at[i][k] += g_w.foe_run[k];
+    }
+    if (c->lines_up) line_up(c);
+    if (c->targets) {
+        sq->target_kind = (uint8_t)c->target_kind;
+        sq->target_index = (int16_t)(g_w.s.members + c->target);
+    }
+    if (c->foes_target) {
+        g_w.foe.target_actor = g_w.s.members + c->foe_target;
+        g_w.foe.target = c->foe_target < 0 ? 0 : g_w.foe.target_actor == actor_player() ? 1 : 3;
+        g_w.foe.squad_kind = (uint8_t)c->foe_kind;
+        g_w.foe.squad_index = (int16_t)(g_w.s.members + c->foe_index);
+    }
+    if (c->orders) set_order(&c->order);
+    if (c->hits) hurt(c->who, c->damage, c->least);
+    if (sq->materialized)
+        (void)ow_ua_tick(ua, 0, world_ground, NULL, 20, w, &g_w.seed, NULL, NULL);
+    ow_ua_impact_step(ua, c->dt);
+    put_squad();
+    end_row();
+}
+
+static void test_what_the_setups_register(void)
+{
+    int i, k;
+    for (i = 0; i < (int)(sizeof squad_golden / sizeof squad_golden[0]); i++) {
+        const int32_t type = squad_golden[i].type;
+        ow_hy_brain br;
+        int same = 1;
+        ow_hy_brain_reset(&br);
+        ow_hy_ground_behaviors(&br, type);
+        for (k = 0; k < OW_HY_MAX_STATES; k++) {
+            const int motion = k < STATES ? squad_golden[i].motion[k] : -1;
+            same &= (br.handler[k] != NULL) == (motion >= 0) && (motion < 0 || br.anim[k] == motion);
+        }
+        CHECK(same, "class %d: the motions of the brain's states", (int)type);
+        for (same = 1, k = 0; k < MOTIONS; k++) {
+            int32_t frames = 0, pace = 0;
+            same &= ow_hy_motion_info(type, k, &frames, &pace) && frames == squad_golden[i].frames[k] &&
+                    pace == squad_golden[i].pace[k];
+        }
+        CHECK(same, "class %d: the frames of its motions", (int)type);
+    }
+}
+
+static void test_against_the_original(void)
+{
+    changes c;
+    int i, n, t;
+    for (i = 0; i < (int)(sizeof squad_golden / sizeof squad_golden[0]); i++) {
+        g_type = squad_golden[i].type;
+        g_hash = 0x811C9DC5u;
+        g_scenes = SCENE_SEED + (uint32_t)g_type; /* other scenes for each class */
+        g_row = 0;
+        g_first = 1;
+        for (n = 0; n < SCENES; n++) {
+            pick_scene(&g_w.s, i);
+            begin_scene();
+            for (t = 0; t < TICKS; t++) {
+                pick_changes(&c, &g_w.s);
+                tick(&c);
+            }
+        }
+        CHECK(g_hash == squad_golden[i].want, "class %d: 0x%08X", (int)g_type, (unsigned)g_hash);
+    }
+}
+
+int main(void)
+{
+    const char *rows = getenv("OW_HYDRAN_ROWS");
+    g_rows = rows != NULL ? atoi(rows) : 0;
+    test_what_the_setups_register();
+    test_against_the_original();
+    fprintf(g_rows != 0 ? stderr : stdout, "test_hydran_squads: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -75,6 +75,40 @@ static int32_t ua_spawn_dist(int32_t type)
     return 0x3C0;
 }
 
+/* The setup of a ground Hydran whose rules are ported: what his brain does in
+ * each state, his rules and his weapons */
+static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32_t ammo)
+{
+    const ow_units_class_info cls = ow_units_core_stats_get((uint16_t)type);
+    switch (type) {
+    case 1020:
+        ow_hy_laborer_init(&mb->lab, &mb->vals, side, cls.max_hp);
+        break;
+    case 1030: case 1090: case 1110:
+        ow_hy_defender_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
+        if (type == 1090)
+            ow_hy_arm(&mb->lab, ow_units_core_missile_weapon(ammo), -1);
+        break;
+    case 1070: case 1080: case 1210:
+        /* 0x41C8E0 and 0x4A4920 start with walking_assassin_setup
+         * (0x419A70). The micro assassin steers narrower. */
+        ow_hy_assassin_init(&mb->lab, &mb->vals, side, cls.max_hp);
+        mb->lab.type = type;
+        if (type == 1210)
+            mb->lab.steer.margin = 0x60;
+        ow_hy_arm(&mb->lab, cls.primary_weapon, cls.secondary_weapon);
+        break;
+    case 1150: case 1160: case 1190: case 1230: case 1250: case 1260:
+        ow_hy_ground_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
+        ow_hy_arm(&mb->lab, cls.primary_weapon, cls.secondary_weapon);
+        break;
+    default:
+        return;
+    }
+    ow_hy_ground_behaviors(&mb->hy.brain, type);
+    mb->laborer = 1;
+}
+
 uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                      int32_t player_squad_size, uint32_t *seed)
 {
@@ -164,48 +198,8 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             ow_hy_body_reset(&mb->hy.body);
             ow_hy_bind_body(&mb->hy);
             ow_hy_brain_reset(&mb->hy.brain);
-            if (ls->type == 1020) {
-                /* laborer_setup: its behaviors and rules */
-                ow_hy_laborer_behaviors(&mb->hy.brain);
-                mb->laborer = 1;
-                ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
-                                   ow_units_core_stats_get(1020u).max_hp);
-            } else if (ls->type == 1190 || ls->type == 1230) {
-                /* Shared ground turns and drive, with class-specific stops. */
-                if (ls->type == 1230) {
-                    ow_hy_berzerker_behaviors(&mb->hy.brain);
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 1);
-                } else {
-                    ow_hy_laborer_behaviors(&mb->hy.brain);
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 1, ow_hy_beh_halt, 0);
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 6);
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 21, NULL, 0);
-                }
-                mb->laborer = 1;
-                ow_hy_route_init(&mb->lab, &mb->vals, sq->side,
-                                 ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
-            } else if (ls->type == 1030 || ls->type == 1090 || ls->type == 1110) {
-                /* defender_mortar_setup: its behaviors and rules */
-                ow_hy_laborer_behaviors(&mb->hy.brain);
-                ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 5);
-                ow_hy_brain_set_behavior(&mb->hy.brain, 11, ow_hy_beh_stop, 4);
-                mb->laborer = 1;
-                ow_hy_defender_init(&mb->lab, &mb->vals, sq->side,
-                                    ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
-                if (ls->type == 1090) {
-                    const ow_weapon_spec *gun;
-                    mb->lab.primary = ow_units_core_missile_weapon(mu->ammunition_type);
-                    gun = ow_weapon_get(mb->lab.primary);
-                    if (gun)
-                        mb->lab.magazine = mb->lab.capacity = gun->max_ammo;
-                }
-            } else if (ls->type == 1150 || ls->type == 1160) {
-                /* walking_berzerker_setup: its behaviors and rules */
-                ow_hy_berzerker_behaviors(&mb->hy.brain);
-                mb->laborer = 1;
-                ow_hy_berzerker_init(&mb->lab, &mb->vals, sq->side,
-                                     ow_units_core_stats_get((uint16_t)ls->type).max_hp);
-            } else if (ls->type == 1060 || ls->type == 5012) {
+            ow_hy_motion_reset(&mb->hy.motion);
+            if (ls->type == 1060 || ls->type == 5012) {
                 /* 0x432470: the flight brain uses the same body binding. */
                 ow_hy_flyer_behaviors(&mb->hy.brain);
                 mb->hy.body.f44 = 1000;
@@ -220,24 +214,11 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                     ow_hy_flyer_init(&mb->lab, &mb->vals, sq->side,
                                      ow_units_core_stats_get(1060u).max_hp);
                 }
-            } else if (ls->type == 1070 || ls->type == 1080 || ls->type == 1210) {
-                /* 0x41C8E0 and 0x4A4920 start with walking_assassin_setup
-                 * (0x419A70). The micro assassin steers narrower. */
-                ow_hy_assassin_behaviors(&mb->hy.brain);
-                mb->laborer = 1;
-                ow_hy_assassin_init(&mb->lab, &mb->vals, sq->side,
-                                    ow_units_core_stats_get((uint16_t)ls->type).max_hp);
-                if (ls->type == 1210)
-                    mb->lab.steer.margin = 0x60;
-                ow_hy_arm(&mb->lab, ow_units_core_stats_get((uint16_t)ls->type).primary_weapon,
-                          ow_units_core_stats_get((uint16_t)ls->type).secondary_weapon);
+            } else {
+                ua_ground_member(mb, ls->type, sq->side, mu->ammunition_type);
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
-            mb->hy.mode = 0;
-            mb->hy.neg_normal[0] = 0;
-            mb->hy.neg_normal[1] = 0;
-            mb->hy.neg_normal[2] = -0x1000; /* the first step probes ahead */
         }
     }
     return n;
@@ -390,7 +371,13 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
     case 1080:
     case 1090:
     case 1110:
+    case 1150:
+    case 1160:
+    case 1190:
     case 1210:
+    case 1230:
+    case 1250:
+    case 1260:
         /* Every rule these classes register is ported. On an order they
          * have no rule for, such as a laborer's Freeze, none starts and the
          * members go on with what the last order left them. */
@@ -409,52 +396,46 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
         return cmd == 5u && target == 5u;
     case 1060:
         return (cmd == 3u && target == 0u) || ((cmd == 0u || cmd == 2u) && target == 3u);
-    case 1230:
-        return cmd == 0u || (cmd == 2u && target == 3u);
-    case 1190:
-        return cmd == 0u;
-    case 1150:
-    case 1160:
-        /* The berzerkers use the laborer's runs that turn off their own rules. */
-        return cmd == 0u || cmd == 1u || cmd == 10u;
     default:
         return 0;
     }
 }
 
-static int actor_pos(void *user, int32_t index, int32_t out[3], int selected)
+const ow_ua_member *ow_ua_actor(const ow_unit_actors *ua, int32_t index, uint32_t *squad)
 {
-    const ow_unit_actors *ua = (const ow_unit_actors *)user;
     uint32_t s;
-    if (!ua || index < 0 || !out) return 0;
+    if (ua == NULL || index < 0)
+        return NULL;
     for (s = 0; s < ua->squad_count; s++) {
         const ow_ua_squad *sq = &ua->squads[s];
-        if (sq->first_actor < 0) continue;
-        int32_t m = index - sq->first_actor;
-        if (m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
+        const int32_t m = index - sq->first_actor;
+        if (sq->first_actor < 0 || m < 0 || m >= sq->members || m >= OW_UA_MAX_MEMBERS)
             continue;
-        /* 0x47DA6C reads the live actor via 0x436740 and 0x48257C.
-         * A detached member keeps its last position while the squad moves. */
-        if (!selected && !sq->m[m].alive)
-            return 0;
-        out[0] = sq->m[m].hy.pos[0];
-        out[1] = sq->m[m].hy.pos[1];
-        out[2] = sq->m[m].hy.pos[2];
-        return 1;
+        if (squad != NULL)
+            *squad = s;
+        return &sq->m[m];
     }
-    return 0;
+    return NULL;
 }
 
+/* 0x47DA6C takes the actor from the list (0x436740) and his place (0x48257C)
+ * and angles (0x4824F4), whether he lives or not */
 int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
 {
-    return actor_pos(user, index, out, 0);
+    const ow_ua_member *mb = ow_ua_actor((const ow_unit_actors *)user, index, NULL);
+    if (mb == NULL || out == NULL)
+        return 0;
+    memcpy(out, mb->hy.pos, sizeof mb->hy.pos);
+    return 1;
 }
 
-/* A marine retains its selected actor pointer until the next scan. Death
- * excludes it from fresh scans, but its +0x24 still drives aim and fire. */
-int ow_ua_marine_target(void *user, int32_t index, int32_t out[3])
+int ow_ua_actor_ang(void *user, int32_t index, int16_t out[3])
 {
-    return actor_pos(user, index, out, 1);
+    const ow_ua_member *mb = ow_ua_actor((const ow_unit_actors *)user, index, NULL);
+    if (mb == NULL || out == NULL)
+        return 0;
+    memcpy(out, mb->hy.ang, sizeof mb->hy.ang);
+    return 1;
 }
 
 int ow_ua_member_hits(int32_t type)
@@ -472,6 +453,8 @@ int ow_ua_member_hits(int32_t type)
     case 1190:
     case 1210:
     case 1230:
+    case 1250:
+    case 1260:
     case 5012:
         return 1;
     default:
@@ -588,29 +571,11 @@ static ua_end ua_end_of(int32_t type)
     }
 }
 
-void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
+/* What there is to see and hear of a death, for somebody who was shown */
+static void ua_burst(ow_unit_actors *ua, ow_ua_member *mb, int32_t type, uint32_t *seed)
 {
-    ow_ua_member *mb;
-    ua_end end;
-    int32_t type;
+    const ua_end end = ua_end_of(type);
     int i, k;
-    if (ua == NULL || seed == NULL || s >= ua->squad_count || m < 0 || m >= OW_UA_MAX_MEMBERS ||
-        m >= ua->squads[s].members)
-        return;
-    mb = &ua->squads[s].m[m];
-    type = ua->squads[s].type;
-    if (ow_marine_type(type)) {
-        ow_marine_die(ua, s, m);
-        return;
-    }
-    if (!mb->alive)
-        return;
-    mb->alive = 0;
-    mb->lab.hp = 0;
-    ua->squads[s].living--;
-    if (!mb->hy.has_model || !mb->hy.model.dirty)
-        return;
-    end = ua_end_of(type);
     if (type == 1170 || type == 1270) {
         int32_t low[3];
         memcpy(low, mb->hy.pos, sizeof low);
@@ -635,6 +600,29 @@ void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
                               (spread[k] + 1u) / 2u);
         ow_actor_noise_add(&ua->marines, -1, at, 0x280 + 32 * (ow_unit_rand(seed) & 0x1F));
     }
+}
+
+void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
+{
+    ow_ua_member *mb;
+    int32_t type;
+    if (ua == NULL || seed == NULL || s >= ua->squad_count || m < 0 || m >= OW_UA_MAX_MEMBERS ||
+        m >= ua->squads[s].members)
+        return;
+    mb = &ua->squads[s].m[m];
+    type = ua->squads[s].type;
+    if (ow_marine_type(type)) {
+        ow_marine_die(ua, s, m);
+        return;
+    }
+    if (!mb->alive)
+        return;
+    mb->alive = 0;
+    mb->lab.hp = 0;
+    ua->squads[s].living--;
+    if (mb->hy.has_model && mb->hy.model.dirty)
+        ua_burst(ua, mb, type, seed);
+    ow_hy_motion_step(&mb->hy, type); /* 0x453F1C, one last frame */
 }
 
 int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t raw,
@@ -664,6 +652,12 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
         const uint32_t lift = (raw > 5 ? 160u : 64u) + 32u * ((uint32_t)ow_unit_rand(seed) & 3u);
         mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
     }
+    if (ua->squads[s].type == 1250) { /* 0x48EB94: it staggers for as many ticks */
+        ow_hy_entry e;
+        ow_hy_entry_clear(&e);
+        e.duration = raw;
+        ow_hy_behavior_push(&mb->hy.brain, 21, 0x78, ow_unit_rand(seed) % 0x1000, &e);
+    }
     return dealt;
 }
 
@@ -672,13 +666,13 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
  * 0x453AF5 adds the shot bonus before the movement term. */
 void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
 {
-    int32_t *prev = ua->vis_pos[mb->visual];
     int64_t distance = 0;
     int32_t current, k;
-    for (k = 0; k < 3; k++) {
-        int64_t d = (int64_t)mb->hy.pos[k] - prev[k];
+    for (k = 0; k < 3 && mb->visual >= 0; k++) {
+        int32_t *prev = &ua->vis_pos[mb->visual][k];
+        int64_t d = (int64_t)mb->hy.pos[k] - *prev;
         distance += d < 0 ? -d : d;
-        prev[k] = mb->hy.pos[k];
+        *prev = mb->hy.pos[k];
     }
     if (dt > 0) distance /= dt;
     current = 200 + (distance >= 16 ? 400 : 25 * (int32_t)distance);
@@ -687,23 +681,66 @@ void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     if (mb->signature < current) mb->signature = current;
 }
 
+static void ua_sound(void *user, int32_t id, const int32_t pos[3])
+{
+    ow_actor_noise_add(&((ow_unit_actors *)user)->marines, id, pos, 0);
+}
+
+typedef struct ua_who {
+    ow_unit_actors *ua;
+    uint32_t s;
+    int32_t m;
+    uint32_t *seed;
+    ow_hy_world *w;
+} ua_who;
+
+static void ua_dies(void *user)
+{
+    const ua_who *who = (const ua_who *)user;
+    ow_ua_member_die(who->ua, who->s, who->m, who->seed);
+    if (who->ua->squads[who->s].living <= 0 && who->w->last_died != NULL)
+        who->w->last_died(who->w);
+}
+
+/* The end of a royal guard's tick (0x478595): somebody has to stay with the
+ * ward. It is he when nobody among the first ones, as many as live, already
+ * does. */
+static void ua_first_guard(ow_ua_squad *sq, ow_ua_member *mb)
+{
+    int32_t i;
+    mb->lab.promoted = 0;
+    if (mb->lab.first_guard)
+        return;
+    for (i = 0; i < sq->living && i < OW_UA_MAX_MEMBERS; i++)
+        if (i != mb->rank && sq->m[i].lab.first_guard)
+            return;
+    mb->lab.promoted = mb->lab.first_guard = 1;
+}
+
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3])
 {
     ow_ua_squad *sq;
     ow_hy_world sw;
-    int32_t m;
+    ua_who who = {ua, s, 0, seed, &sw};
+    int32_t m, rank = 0;
     int k;
     memset(&sw, 0, sizeof sw);
     if (ua == NULL || s >= ua->squad_count)
         return 0;
     sq = &ua->squads[s];
+    if (sq->living > 0)
+        memcpy(sq->faced, sq->ang, sizeof sq->faced); /* 0x411EF3 */
     if (w != NULL) {
         w->floor_loss = 0;
         sw = *w;
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
+        sw.sound = ua_sound;
+        sw.sound_user = ua;
+        sw.die = ua_dies;
+        sw.die_user = &who;
     }
     if (ow_marine_type(sq->type)) {
         /* the caller reads what it leaves in w */
@@ -715,12 +752,19 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
+    if ((sq->hydran || sq->type == 1060 || sq->type == 5012) && sq->living > 0) {
         ua->marines.left = OW_MARINE_LEFT_ADDRESS;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
-            if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
+            if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS)
                 continue;
+            if (!mb->alive) { /* 0x448758: not much is left to do */
+                mb->signature = 0;
+                if (mb->laborer && w != NULL && seed != NULL)
+                    ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
+                continue;
+            }
+            who.m = m;
             /* An earlier member can switch the order to movement only. */
             mb->lab.shot_signal = mb->lab.fire_request = 0;
             /* the move reads and writes the visual's angles, which two
@@ -746,31 +790,39 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target)) {
                 int32_t hp = mb->lab.hp;
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
+                if (sq->type == 1260)
+                    ua_first_guard(sq, mb);
                 if (hp > 0 && mb->lab.hp <= 0) {
                     ow_hy_assassin_release(&mb->lab, sw.captive); /* vtable +0x30, 0x41A624 */
-                    mb->alive = 0;
-                    sq->living--;
                     mb->signature = 0;
                     w->floor_loss += hp;
                     continue;
                 }
             } else
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
-            for (k = 0; k < 3; k++)
-                ua->vis_ang[mb->visual][k] = mb->hy.model.ang[k];
+            if (mb->visual >= 0)
+                memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
+            else if (w != NULL)
+                w->floor_loss = 0; /* the script has called the squad back: all are whole again */
             ow_ua_member_signature(ua, mb, sw.dt_ticks);
         }
+        /* mission_run has every model shown (0x4DF88C), so each frame moves
+         * on the motion of everybody who has one */
+        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
+            if (sq->m[m].visual >= 0 && sq->m[m].hy.model.dirty)
+                ow_hy_motion_step(&sq->m[m].hy, sq->type);
     }
+    /* 0x411F60: the living in their order; the first one's place is the squad's */
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-        const ow_ua_member *mb = &sq->m[m];
+        ow_ua_member *mb = &sq->m[m];
         if (!mb->alive)
             continue;
-        for (k = 0; k < 3; k++) {
+        mb->rank = rank++;
+        for (k = 0; k < 3 && mb->rank == 0; k++) {
             sq->ang[k] = mb->hy.ang[k];
             if (pos != NULL) pos[k] = mb->hy.pos[k];
             if (ang != NULL) ang[k] = mb->hy.ang[k];
         }
-        return 1;
     }
-    return 0;
+    return rank > 0;
 }

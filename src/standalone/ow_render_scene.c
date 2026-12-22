@@ -57,6 +57,9 @@ typedef struct ow_rs_skel_entry {
     int             has_mc_bones;
     float           z_bias;
     int             loaded;
+    /* a ground Hydran's model in the poses that have been asked for, by motion
+     * and frame (rs_pose) */
+    ow_dpc_skeleton **poses;
 } ow_rs_skel_entry;
 
 typedef struct ow_rs_mesh_bucket {
@@ -578,6 +581,47 @@ static ow_rs_skel_entry *rs_get_or_load_skel(ow_render_scene *s, const char *dpc
     return ent;
 }
 
+/* The model as somebody of that class moves. A pose that does not load is the
+ * file's own. */
+enum { RS_MOTIONS = 8, RS_FRAMES = 40 };
+
+static const ow_dpc_skeleton *rs_pose(ow_render_scene *s, ow_rs_skel_entry *ent, int32_t type,
+                                      const ow_ai_member_view *v)
+{
+    const ow_model_pose pose = {type, v->motion, v->frame};
+    ow_dpc_skeleton **at;
+    if (v->marine || pose.motion < 0 || pose.motion >= RS_MOTIONS || pose.frame < 0 || pose.frame >= RS_FRAMES)
+        return &ent->skel;
+    if (ent->poses == NULL)
+        ent->poses = (ow_dpc_skeleton **)calloc((size_t)RS_MOTIONS * RS_FRAMES, sizeof *ent->poses);
+    if (ent->poses == NULL)
+        return &ent->skel;
+    at = &ent->poses[pose.motion * RS_FRAMES + pose.frame];
+    if (*at == NULL) {
+        *at = (ow_dpc_skeleton *)calloc(1u, sizeof **at);
+        if (*at != NULL && ow_skeleton_load_pose(s->archives->units_ff, ent->name,
+                                                 ent->skel.has_tpc ? &ent->skel.tpc : NULL, &pose, *at) != 0) {
+            free(*at);
+            *at = NULL;
+        }
+        if (*at == NULL)
+            *at = &ent->skel;
+    }
+    return *at;
+}
+
+static void rs_free_skel(ow_rs_skel_entry *ent)
+{
+    int i;
+    for (i = 0; ent->poses != NULL && i < RS_MOTIONS * RS_FRAMES; i++) {
+        if (ent->poses[i] == NULL || ent->poses[i] == &ent->skel) continue;
+        ow_skeleton_free(ent->poses[i]);
+        free(ent->poses[i]);
+    }
+    free(ent->poses);
+    if (ent->loaded) ow_skeleton_free(&ent->skel);
+}
+
 static void rs_upload_unit_textures(ow_render_scene *s, ow_renderer *ren)
 {
     uint32_t i, t;
@@ -933,9 +977,10 @@ static void rs_stand_at(ow_rs_stance *st, const int32_t pos[3], const int16_t an
     }
 }
 
-/* Render an evaluated ow_dpc_skeleton in world space with directional lighting & cloak support. */
+/* Render an evaluated ow_dpc_skeleton, the entry's own or one of its poses, in
+ * world space with directional lighting & cloak support. */
 static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
-                             const ow_rs_skel_entry *ent,
+                             const ow_rs_skel_entry *ent, const ow_dpc_skeleton *skel,
                              const ow_mc_motion *clip, float anim_time_s, int loop,
                              const ow_rs_stance *at,
                              const uint8_t tint[4], int cloaked,
@@ -955,11 +1000,11 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
         rs_upload_unit_textures(s, ren);
     }
 
-    ow_skeleton_eval_mc(&ent->skel, ent->has_mc_bones ? clip : NULL,
+    ow_skeleton_eval_mc(skel, ent->has_mc_bones ? clip : NULL,
                         anim_time_s, loop, bone_mats);
 
-    for (n = 0u; n < ent->skel.node_count && n < OW_SKEL_MAX_NODES; n++) {
-        const ow_dpc_bone_node *bn = &ent->skel.nodes[n];
+    for (n = 0u; n < skel->node_count && n < OW_SKEL_MAX_NODES; n++) {
+        const ow_dpc_bone_node *bn = &skel->nodes[n];
         const float *bm;
         if (bn->bone_id >= OW_SKEL_MAX_BONES || bn->mesh_count == 0u) {
             continue;
@@ -1084,8 +1129,8 @@ static void rs_draw_squad(ow_render_scene *scene, ow_renderer *ren, const ow_sim
                 mc = &sim->suit_motion[v.female][v.gliding ? CLIP_GLIDE : v.clip];
                 if (mc->frame_count == 0u) mc = NULL;
             }
-            rs_draw_skeleton(scene, ren, sk, mc, (float)v.clip_time / 60.0f, 0, &at, white, 0,
-                             v.gliding, v.thrust, eye);
+            rs_draw_skeleton(scene, ren, sk, rs_pose(scene, sk, sim->mission.units[ui].type_id, &v), mc,
+                             (float)v.clip_time / 60.0f, 0, &at, white, 0, v.gliding, v.thrust, eye);
         }
     }
 }
@@ -1210,9 +1255,7 @@ void ow_render_scene_shutdown(ow_render_scene *scene)
 
     rs_frame_buckets_free(scene);
     for (i = 0u; i < scene->skel_count; i++) {
-        if (scene->skels[i].loaded) {
-            ow_skeleton_free(&scene->skels[i].skel);
-        }
+        rs_free_skel(&scene->skels[i]);
     }
     for (g = 0; g < 2; g++) {
         for (c = 0; c < OW_CLIP_COUNT; c++) {
@@ -1419,7 +1462,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                    ? &scene->clips[gender][clip_id] : NULL;
             ow_rs_stance at;
             rs_stand_upright(&at, ppos, sim->player.yaw_deg);
-            rs_draw_skeleton(scene, ren, sk, mc, pa->anim_time_s, 1,
+            rs_draw_skeleton(scene, ren, sk, &sk->skel, mc, pa->anim_time_s, 1,
                              &at, white, cloaked,
                              sim->player.combat.glider_active, jet_on, cam->eye);
         } else {
@@ -1471,7 +1514,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                    ? &scene->clips[gender][clip_id] : NULL;
             ow_rs_stance at;
             rs_stand_upright(&at, rpos, rp->yaw_deg);
-            rs_draw_skeleton(scene, ren, sk, mc,
+            rs_draw_skeleton(scene, ren, sk, &sk->skel, mc,
                              rp->alive ? pa->anim_time_s : pa->death_time_s,
                              rp->alive ? 1 : 0, &at, tint,
                              rp->combat.cloak_ticks > 0,
@@ -1536,7 +1579,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
             ow_rs_stance at;
             rs_stand_upright(&at, upos, u->yaw_deg);
             if (mc == NULL) at.pos[2] += sk->z_bias;
-            rs_draw_skeleton(scene, ren, sk, mc, t_use, 1,
+            rs_draw_skeleton(scene, ren, sk, &sk->skel, mc, t_use, 1,
                              &at, tint, 0, 0, 0, cam->eye);
         } else {
             rs_draw_fallback_unit(ren, upos, u->yaw_deg, rs_side_color(u->side),

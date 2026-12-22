@@ -5,6 +5,7 @@
 
 #include "ow_body_core.h"
 #include "ow_collide.h"
+#include "ow_unit_setup.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -49,7 +50,7 @@ static void hy_wrap3(int16_t a[3])
 
 void ow_hy_body_reset(ow_hy_body *b)
 {
-    /* Zeroes everything but the saved position and angles (+0x14..+0x24). */
+    /* Zeroes everything but the previous position and angles (+0x14..+0x24). */
     if (b == NULL)
         return;
     b->vel[0] = b->vel[1] = b->vel[2] = 0;
@@ -59,12 +60,12 @@ void ow_hy_body_reset(ow_hy_body *b)
     b->f2c = 0;
     b->world_vel[0] = b->world_vel[1] = b->world_vel[2] = 0;
     b->ang_vel[0] = b->ang_vel[1] = b->ang_vel[2] = 0;
-    b->f44 = b->f48 = b->f4c = b->f50 = 0;
+    b->f44 = b->f48 = b->f4c = b->mode = 0;
     b->f54 = 0;
-    b->f58 = b->f5c = b->f60 = 0;
-    b->f64 = -0x1000;
+    b->ground_z = b->neg_normal[0] = b->neg_normal[1] = 0;
+    b->neg_normal[2] = -0x1000;
     b->f68 = 0;
-    b->f6c = b->f70 = b->f74 = 0;
+    b->saved_pos[0] = b->saved_pos[1] = b->saved_pos[2] = 0;
 }
 
 void ow_hy_body_tick(ow_hy_body *b)
@@ -251,6 +252,106 @@ void ow_hy_behavior_stack_tick(ow_hy_brain *br, ow_hy_body *b, int32_t scale)
 }
 
 /* ---------------------------------------------------------------------------
+ * Motions (0x416A60, 0x416B54, 0x416BBC, 0x4169B8)
+ * ------------------------------------------------------------------------- */
+
+/* What the setups register with 0x416AD4: how many frames each motion has
+ * and, for 1 and 2, the speed at which it skips one. 0x416DCA lets 4, 6 and
+ * 7 start over for the models 2, 4, 8 and 13. */
+static const struct hy_class_motions {
+    int32_t type;
+    uint8_t loops, frames[OW_HY_MOTIONS], pace[OW_HY_MOTIONS];
+} CLASS_MOTIONS[] = {
+    {1020, 0, {4, 10, 8, 6, 8, 8, 8, 9}, {4, 18, 48, 56, 1, 1, 48, 1}},
+    {1030, 1, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
+    {1070, 0, {1, 10, 10, 10, 9, 23, 10, 9}, {1, 77, 77, 56, 77, 1, 77, 1}},
+    {1080, 0, {4, 10, 10, 10, 9, 23, 10, 9}, {1, 77, 77, 56, 77, 1, 77, 1}},
+    {1090, 0, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
+    {1110, 0, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
+    {1150, 1, {8, 16, 1, 1, 1, 1, 17, 1}, {1, 32, 1, 1, 1, 1, 1, 1}},
+    {1160, 1, {8, 16, 1, 1, 1, 1, 17, 1}, {1, 32, 1, 1, 1, 1, 1, 1}},
+    {1190, 1, {2, 6, 6, 6, 8, 8, 16, 9}, {1, 8, 8, 113, 1, 1, 1, 1}},
+    {1210, 0, {4, 10, 10, 10, 9, 23, 10, 9}, {1, 77, 77, 56, 77, 1, 77, 1}},
+    {1230, 0, {8, 16, 1, 1, 1, 10, 11, 12}, {1, 32, 1, 113, 1, 1, 1, 1}},
+    {1250, 0, {6, 9, 18, 1, 1, 1, 1, 1}, {40, 40, 40, 1, 1, 1, 1, 1}},
+    {1260, 0, {8, 16, 1, 1, 1, 1, 20, 1}, {1, 32, 1, 1, 1, 1, 1, 1}},
+};
+
+static const struct hy_class_motions *hy_motions_of(int32_t type)
+{
+    size_t i;
+    for (i = 0; i < sizeof CLASS_MOTIONS / sizeof CLASS_MOTIONS[0]; i++)
+        if (CLASS_MOTIONS[i].type == type)
+            return &CLASS_MOTIONS[i];
+    return NULL;
+}
+
+int ow_hy_motion_info(int32_t type, int32_t motion, int32_t *frames, int32_t *pace)
+{
+    const struct hy_class_motions *cm = hy_motions_of(type);
+    if (cm == NULL || motion < 0 || motion >= OW_HY_MOTIONS)
+        return 0;
+    *frames = cm->frames[motion];
+    *pace = cm->pace[motion];
+    return 1;
+}
+
+void ow_hy_motion_reset(ow_hy_motion *m)
+{
+    m->now = m->next = -1;
+    m->frame = m->shown = m->shown_frame = 0;
+}
+
+void ow_hy_brain_tick(ow_hy_actor *a, int32_t scale)
+{
+    const ow_hy_brain *br = &a->brain;
+    if (br->count > 0 && br->state[0] >= 0 && br->state[0] < OW_HY_MAX_STATES) {
+        const int32_t motion = br->anim[br->state[0]];
+        /* 0x416B54 leaves alone what waits when the current one is meant */
+        if (a->motion.now == -1)
+            a->motion.now = motion;
+        else if (motion != a->motion.now)
+            a->motion.next = motion;
+    }
+    ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
+}
+
+void ow_hy_motion_step(ow_hy_actor *a, int32_t type)
+{
+    const struct hy_class_motions *cm = hy_motions_of(type);
+    ow_hy_motion *m = &a->motion;
+    int32_t last, by = 1;
+    int back = 0;
+    if (cm == NULL || m->now == -1)
+        return;
+    if (m->next != -1) {
+        m->now = m->next;
+        m->next = -1;
+        m->frame = 0;
+    }
+    if (m->now < 0 || m->now >= OW_HY_MOTIONS)
+        return;
+    m->shown = m->now;
+    m->shown_frame = m->frame;
+    if (m->now == 1 || m->now == 2) {
+        const int32_t speed = a->body.vel[1], pace = cm->pace[m->now];
+        back = speed < 0;
+        if (speed >= pace || hy_sub(0, speed) >= pace)
+            by = speed < 0 ? hy_sub(0, speed / pace) : speed / pace;
+    } else if (m->now == 3) {
+        back = a->body.ang_vel[2] < 0;
+    }
+    last = cm->frames[m->now] - 1;
+    if (back) {
+        m->frame = m->frame < by ? last : m->frame - by;
+    } else {
+        m->frame = hy_add(m->frame, by);
+        if (m->frame > last)
+            m->frame = (m->now == 4 || m->now >= 6) && !cm->loops ? last : 0;
+    }
+}
+
+/* ---------------------------------------------------------------------------
  * Handlers of behavior states 0 to 8 (0x4102FC .. 0x4109C0)
  * ------------------------------------------------------------------------- */
 
@@ -406,7 +507,7 @@ int ow_hy_beh_stop_turn_right(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
 int ow_hy_beh_stop_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
 {
     int32_t d = hy_yaw_diff(b, e);
-    b->f50 = 0;
+    b->mode = 0;
     if (d == 0) {
         b->ang_vel[2] = 0;
         return 1;
@@ -415,59 +516,205 @@ int ow_hy_beh_stop_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
                    : ow_hy_beh_stop_turn_right(b, e, scale);
 }
 
-void ow_hy_laborer_behaviors(ow_hy_brain *br)
+/* 0x4103A0: a dash of some frames, whatever speed it comes to (the shredder's
+ * state 11; the assassins have it too and nothing pushes it) */
+static int hy_beh_dash(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
 {
-    /* laborer_setup (0x444A50): state, handler, animation, in its order. */
-    ow_hy_brain_set_behavior(br, 0, ow_hy_beh_drive, 1);
-    ow_hy_brain_set_behavior(br, 1, ow_hy_beh_stop, 0);
-    ow_hy_brain_set_behavior(br, 2, ow_hy_beh_turn_right, 1);
-    ow_hy_brain_set_behavior(br, 3, ow_hy_beh_turn_left, 1);
-    ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 1);
-    ow_hy_brain_set_behavior(br, 5, ow_hy_beh_stop_turn_right, 3);
-    ow_hy_brain_set_behavior(br, 6, ow_hy_beh_stop_turn_left, 3);
-    ow_hy_brain_set_behavior(br, 7, ow_hy_beh_stop_turn, 3);
-    ow_hy_brain_set_behavior(br, 9, ow_hy_beh_stop, 0);
-    ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
-    /* state 21: 0x4115EC with animation 1, not ported yet */
-    ow_hy_brain_set_behavior(br, 21, NULL, 1);
+    const int done = hy_sub(e->duration, 1) <= e->count;
+    b->rate = hy_approach(b->rate, e->rate, 10, scale);
+    if (!done) {
+        hy_ease_velocity(b, e->vel, b->rate, scale);
+        e->count = hy_add(e->count, 1);
+    }
+    hy_stop_turning(b);
+    return done;
 }
 
-void ow_hy_berzerker_behaviors(ow_hy_brain *br)
+/* 0x410E38, the hopper's state 11: it straightens up for the jump */
+static int hy_beh_crouch(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
 {
-    /* walking_berzerker_setup (0x44F3B0): state, handler, animation. The
-     * laborer's handlers but for states 1 and 9 (0x4104CC); 21 (0x4115EC)
-     * is not ported. */
-    ow_hy_brain_set_behavior(br, 0, ow_hy_beh_drive, 1);
-    ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
-    ow_hy_brain_set_behavior(br, 2, ow_hy_beh_turn_right, 1);
-    ow_hy_brain_set_behavior(br, 3, ow_hy_beh_turn_left, 1);
-    ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 1);
-    ow_hy_brain_set_behavior(br, 5, ow_hy_beh_stop_turn_right, 1);
-    ow_hy_brain_set_behavior(br, 6, ow_hy_beh_stop_turn_left, 1);
-    ow_hy_brain_set_behavior(br, 7, ow_hy_beh_stop_turn, 1);
-    ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
-    ow_hy_brain_set_behavior(br, 9, ow_hy_beh_halt, 6);
-    ow_hy_brain_set_behavior(br, 21, NULL, 1);
+    const int done = hy_sub(e->duration, 1) <= e->count;
+    b->ang[0] = (int16_t)hy_approach(b->ang[0], 0, 10, scale);
+    b->ang[1] = (int16_t)hy_approach(b->ang[1], 0, 10, scale);
+    b->mode = 1;
+    if (!done) {
+        hy_ease_velocity(b, e->vel, b->rate, scale);
+        e->count = hy_add(e->count, 1);
+    }
+    hy_stop_turning(b);
+    return done;
 }
 
-void ow_hy_assassin_behaviors(ow_hy_brain *br)
+/* Where local lies from the body */
+static void hy_beside(const ow_hy_body *b, int32_t y, int32_t z, int32_t out[3])
 {
-    /* walking_assassin_setup (0x419A70): state, handler, animation, in its
-     * order; 11 (0x4103A0), 10 (0x410EF4) and 21 (0x4115EC) are not
-     * ported. */
-    ow_hy_brain_set_behavior(br, 0, ow_hy_beh_drive, 1);
-    ow_hy_brain_set_behavior(br, 1, ow_hy_beh_stop, 0);
-    ow_hy_brain_set_behavior(br, 2, ow_hy_beh_turn_right, 1);
-    ow_hy_brain_set_behavior(br, 3, ow_hy_beh_turn_left, 1);
-    ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 1);
-    ow_hy_brain_set_behavior(br, 5, ow_hy_beh_stop_turn_right, 1);
-    ow_hy_brain_set_behavior(br, 6, ow_hy_beh_stop_turn_left, 1);
-    ow_hy_brain_set_behavior(br, 7, ow_hy_beh_stop_turn, 1);
-    ow_hy_brain_set_behavior(br, 9, ow_hy_beh_stop, 5);
-    ow_hy_brain_set_behavior(br, 11, NULL, 4);
-    ow_hy_brain_set_behavior(br, 10, NULL, 6);
-    ow_hy_brain_set_behavior(br, 8, ow_hy_beh_drive_turn, 1);
-    ow_hy_brain_set_behavior(br, 21, NULL, 1);
+    const int32_t local[3] = {0, y, z};
+    int32_t m[9];
+    int i;
+    ow_col_angles_to_matrix(b->ang, m);
+    ow_col_mat3_mul_vec_t(m, local, out);
+    for (i = 0; i < 3; i++)
+        out[i] = hy_add(out[i], b->pos[i]);
+}
+
+/* 0x410EF4, state 10: the leap. It ends at once at anything 0x140 ahead or
+ * 0x280 above. The body jumps 0x280 off the ground with the entry's velocity,
+ * rises more slowly each frame, and then falls faster and faster until it is
+ * 0x440 above the ground. It turns and moves on with the velocity it has. */
+static int hy_beh_leap(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    int32_t ahead[3], above[3];
+    int i;
+    (void)scale;
+    b->mode = 1;
+    hy_beside(b, 0x140, 0, ahead);
+    hy_beside(b, 0, 0x280, above);
+    if (b->ray_hit != NULL && (b->ray_hit(b->ray_user, b->pos, ahead) != 0 ||
+                               b->ray_hit(b->ray_user, b->pos, above) != 0)) {
+        b->vel[2] = 0;
+        return 1;
+    }
+    switch (e->f24) {
+    case 0:
+        b->pos[2] = hy_add(b->ground_z, 0x280);
+        for (i = 0; i < 3; i++)
+            b->vel[i] = e->vel[i];
+        e->f24 = 1;
+        return 0;
+    case 1:
+        b->vel[2] = hy_sub(b->vel[2], 10);
+        if (b->vel[2] <= 0) {
+            b->vel[2] = 0;
+            e->f24 = 2;
+        }
+        return 0;
+    case 2:
+        b->vel[2] = hy_sub(b->vel[2], 15);
+        if (hy_add(b->ground_z, 0x440) >= b->pos[2])
+            e->f24 = 3;
+        return 0;
+    case 3:
+        b->vel[2] = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* 0x410420, the hopper's state 12: it lands 0x180 further on, 0xA0 above the
+ * ground, and stays there for the entry's duration */
+static int hy_beh_land(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    const int done = hy_sub(e->duration, 1) <= e->count;
+    (void)scale;
+    if (e->count == 0) {
+        int32_t at[3];
+        b->vel[0] = b->vel[1] = b->vel[2] = 0;
+        hy_beside(b, 0x180, 0, at);
+        b->pos[0] = at[0];
+        b->pos[1] = at[1];
+        b->pos[2] = hy_add(b->ground_z, 0xA0);
+    }
+    b->mode = !done;
+    if (!done)
+        e->count = hy_add(e->count, 1);
+    hy_stop_turning(b);
+    return done;
+}
+
+static uint32_t hy_rand(ow_hy_body *b)
+{
+    return b->seed != NULL ? (uint32_t)ow_unit_rand(b->seed) : 0u;
+}
+
+/* 0x4115EC, state 21, which only the shredder's damage slot pushes: a jolt up
+ * and to the side, by the damage in the entry's duration, for one frame */
+static int hy_beh_jolt(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    int32_t turn, lift;
+    (void)scale;
+    if (e->f24 != 0) {
+        b->mode = 0;
+        e->f24 = 0;
+        b->ang_vel[2] = 0;
+        return 1;
+    }
+    b->mode = 1;
+    (void)hy_rand(b); /* for nothing (0x41161A) */
+    turn = (int32_t)(hy_rand(b) % 5u) * 4096 / 360;
+    if (hy_rand(b) % 0x1000u < 0x800u)
+        turn = -turn;
+    lift = e->duration > 5 ? 0xA0 + 32 * (int32_t)(hy_rand(b) % 3u) : 0x20 + 32 * (int32_t)(hy_rand(b) % 2u);
+    b->pos[2] = hy_add(b->pos[2], lift);
+    b->ang_vel[2] = (int16_t)turn;
+    e->f24 = 1;
+    return 0;
+}
+
+/* What the setups register with 0x417F98 */
+void ow_hy_ground_behaviors(ow_hy_brain *br, int32_t type)
+{
+    static const ow_hy_handler usual[10] = {
+        ow_hy_beh_drive, ow_hy_beh_stop, ow_hy_beh_turn_right, ow_hy_beh_turn_left, ow_hy_beh_turn,
+        ow_hy_beh_stop_turn_right, ow_hy_beh_stop_turn_left, ow_hy_beh_stop_turn, ow_hy_beh_drive_turn,
+        ow_hy_beh_stop};
+    int32_t walk = 1, spin = 1, idle = 0; /* their motions */
+    int32_t i;
+    if (br == NULL)
+        return;
+    if (type == 1020 || type == 1030 || type == 1090 || type == 1110 || type == 1190)
+        spin = 3;
+    switch (type) {
+    case 1030: case 1090: case 1110: case 1070: case 1080: case 1210:
+        idle = 5;
+        break;
+    case 1150: case 1160: case 1190:
+        idle = 6;
+        break;
+    case 1230:
+        idle = 1;
+        break;
+    case 1250:
+        walk = spin = 0;
+        break;
+    default:
+        break;
+    }
+    for (i = 0; i < 10; i++)
+        ow_hy_brain_set_behavior(br, i, usual[i], i == 1 ? 0 : i == 9 ? idle : i >= 5 && i <= 7 ? spin : walk);
+    if (type != 1190)
+        ow_hy_brain_set_behavior(br, 21, hy_beh_jolt, 1);
+    switch (type) {
+    case 1030: case 1090: case 1110:
+        ow_hy_brain_set_behavior(br, 11, ow_hy_beh_stop, 4);
+        break;
+    case 1070: case 1080: case 1210:
+        ow_hy_brain_set_behavior(br, 10, hy_beh_leap, 6);
+        ow_hy_brain_set_behavior(br, 11, hy_beh_dash, 4);
+        break;
+    case 1150: case 1160:
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        ow_hy_brain_set_behavior(br, 9, ow_hy_beh_halt, idle);
+        break;
+    case 1190:
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        break;
+    case 1230:
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        ow_hy_brain_set_behavior(br, 10, hy_beh_leap, 6);
+        ow_hy_brain_set_behavior(br, 11, hy_beh_crouch, 5);
+        ow_hy_brain_set_behavior(br, 12, hy_beh_land, 7);
+        break;
+    case 1250: /* 13, 16 and 17 are 0, 7 and 8 at a run */
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        ow_hy_brain_set_behavior(br, 11, hy_beh_dash, 1);
+        ow_hy_brain_set_behavior(br, 13, ow_hy_beh_drive, 2);
+        ow_hy_brain_set_behavior(br, 16, ow_hy_beh_stop_turn, 2);
+        ow_hy_brain_set_behavior(br, 17, ow_hy_beh_drive_turn, 2);
+        break;
+    default:
+        break;
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -724,7 +971,7 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
 
     /* The model's angles are the last update's. */
     ow_col_angles_to_matrix(a->model.ang, m0);
-    if (a->neg_normal[2] > -0x800) {
+    if (a->body.neg_normal[2] > -0x800) {
         for (i = 0; i < 3; i++)
             probe[i] = a->pos[i];
         speed = 0;
@@ -739,7 +986,7 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
         for (i = 0; i < 3; i++)
             probe[i] = hy_add(a->pos[i], r[i]);
     }
-    down = (a->mode == 0) ? 0x14 : 0x96;
+    down = (a->body.mode == 0) ? 0x14 : 0x96;
     ground_fn(user, probe, 5, down, &gr);
 
     nz_limit = gr.heightfield ? -0x400 : -0x60E;
@@ -747,20 +994,20 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
     thresh = hy_add((int32_t)((uint32_t)(int32_t)a->height << 5), 0x2580);
     if (drop >= thresh) {
         /* falling */
-        a->f134 = 1;
+        a->body.f68 = 1;
         a->falling = 1;
         for (i = 0; i < 3; i++)
-            a->saved_pos[i] = a->pos[i];
+            a->body.saved_pos[i] = a->pos[i];
         a->fall_frames = hy_add(a->fall_frames, 1);
         if (speed != 0)
             ground_fn(user, a->pos, 5, down, &gr);
         ground_z = gr.z;
     } else if ((int32_t)gr.n[2] > nz_limit) {
         /* too steep: treated as level */
-        a->f134 = 1;
+        a->body.f68 = 1;
         a->falling = 1;
         for (i = 0; i < 3; i++)
-            a->saved_pos[i] = a->pos[i];
+            a->body.saved_pos[i] = a->pos[i];
         ground_z = gr.z;
         a->fall_frames = 0;
         gr.n[0] = 0;
@@ -770,20 +1017,20 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
         int32_t s = ow_col_sin_4c51c4((int32_t)a->ang[0]);
         ground_z = hy_add(gr.z, hy_sar(hy_mul(s, (int32_t)((uint32_t)speed << 5)), 12));
         a->falling = 0;
-        a->f134 = 0;
+        a->body.f68 = 0;
         a->fall_frames = 0;
     }
     a->fell_long = (a->fall_frames >= 0x2D) ? 1 : 0;
-    a->neg_normal[0] = -(int32_t)gr.n[0];
-    a->neg_normal[1] = -(int32_t)gr.n[1];
-    a->ground_z = ground_z;
-    a->neg_normal[2] = -(int32_t)gr.n[2];
+    a->body.neg_normal[0] = -(int32_t)gr.n[0];
+    a->body.neg_normal[1] = -(int32_t)gr.n[1];
+    a->body.ground_z = ground_z;
+    a->body.neg_normal[2] = -(int32_t)gr.n[2];
 
     for (i = 0; i < 3; i++)
         a->model.ang[i] = a->ang[i];
     ow_col_angles_to_matrix(a->model.ang, a->model.mat);
 
-    if (a->mode != 1) {
+    if (a->body.mode != 1) {
         /* pitch and roll toward the ground's slope */
         static const int32_t ahead[3] = {0, 10, 0};
         static const int32_t side[3] = {10, 0, 0};
@@ -805,7 +1052,7 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
         a->ang[1] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[1], tilt_fwd, 6, scale);
     }
 
-    if (a->mode == 0) {
+    if (a->body.mode == 0) {
         int32_t target = hy_add((int32_t)((uint32_t)(int32_t)a->height << 5), ground_z);
         int32_t z = a->pos[2];
         if (target > z) {

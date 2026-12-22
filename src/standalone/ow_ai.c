@@ -418,6 +418,8 @@ int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_vi
     out->signature = mb->signature;
     out->marine = ow_marine_type(sq->type);
     out->hp = out->marine ? mb->marine.hp : mb->lab.hp;
+    out->motion = mb->hy.motion.shown;
+    out->frame = mb->hy.motion.shown_frame;
     if (out->marine) {
         const ai_root_pose *pose = &ctx->marine_pose[ctx->actors.by_mis[ui]][member];
         out->female = mb->marine.female;
@@ -610,7 +612,7 @@ int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
     ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
-    return ctx != NULL && ow_ua_marine_target(&ctx->actors, index, out);
+    return ctx != NULL && ow_ua_actor_pos(&ctx->actors, index, out);
 }
 
 int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui)
@@ -1900,13 +1902,11 @@ static void ai_member_order(const ow_sim *sim, uint32_t ui, ow_hy_world *w)
         ctx->actors.by_mis[idx] >= 0 && sim->units[idx].alive) {
         const ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[idx]];
         int32_t m;
-        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-            if (!sq->m[m].alive)
-                continue;
-            w->order_unit_pos = sim->units[idx].pos;
-            w->order_unit_ang = sq->ang;
-            w->order_actor = (int16_t)(sq->first_actor + m);
-        }
+        w->order_unit_pos = sim->units[idx].pos;
+        w->order_unit_ang = sq->ang;
+        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
+            if (sq->m[m].rank == 0) /* 0x47D897: the first of the living, by the last count */
+                w->order_actor = (int16_t)(sq->first_actor + m);
     }
 }
 
@@ -1922,6 +1922,42 @@ static void ai_post_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
     sim = eu->sim;
     ow_sim_broadcast_trigger_event(sim, (uint8_t)kind, a, b, c, d);
     ai_member_order(sim, eu->ui, w);
+}
+
+/* The squad is no more (0x453F23), for ow_hy_world.last_died */
+static void ai_last_died(ow_hy_world *w)
+{
+    ai_event_user *eu = (ai_event_user *)w->event_user;
+    ow_sim_unit_dies(eu->sim, eu->ui);
+    ai_member_order(eu->sim, eu->ui, w);
+}
+
+/* A bite or a claw's stroke, for ow_hy_world.strike */
+static void ai_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t least)
+{
+    ai_event_user *eu = (ai_event_user *)w->event_user;
+    ow_sim *sim = eu->sim;
+    ow_ai_ctx *ctx = (ow_ai_ctx *)sim->ai_ctx;
+    uint32_t s = 0;
+    const ow_ua_member *mb = ow_ua_actor(&ctx->actors, actor, &s);
+    if (mb != NULL) {
+        const ow_ua_squad *sq = &ctx->actors.squads[s];
+        const uint32_t ui = (uint32_t)sq->mis_index;
+        ow_ai_hit hit;
+        memset(&hit, 0, sizeof hit);
+        hit.damage = damage - sim->units[ui].armor;
+        if (hit.damage < least) hit.damage = least;
+        hit.raw = damage;
+        hit.weapon = -1;
+        hit.side = sim->units[eu->ui].side;
+        if (ai_shot_targets(ctx, ui) != NULL)
+            (void)ai_hurt_member(sim, ui, (int)(mb - sq->m), &hit);
+        else
+            ow_sim_damage_unit(sim, ui, hit.damage);
+        ai_member_order(sim, eu->ui, w);
+    } else if (actor == ctx->actors.actors) {
+        ai_apply_damage_to_player(sim, sim->local_player_slot, damage, least, 0.0f, 0.0f, 0.0f);
+    }
 }
 
 /* The grab's hit on the player: the damage slot of its actor, from no
@@ -2017,6 +2053,39 @@ static void ai_first_mate(const ow_ai_ctx *ctx, ow_hy_world *w)
     }
 }
 
+/* unit_get(unit) + 0x48, for ow_hy_world.unit_pos */
+static int ai_unit_pos(void *user, int32_t unit, int32_t out[3])
+{
+    const ow_sim *sim = (const ow_sim *)user;
+    if (unit < 0 || (uint32_t)unit >= sim->unit_count) return 0;
+    memcpy(out, sim->units[unit].pos, sizeof sim->units[unit].pos);
+    return 1;
+}
+
+/* unit_get(unit) + 0x60, for ow_hy_world.unit_ang */
+static int ai_unit_ang(void *user, int32_t unit, int16_t out[3])
+{
+    const ow_ua_squad *sq = unit < 0 ? NULL : ai_squad_of((const ow_sim *)user, (uint32_t)unit);
+    if (sq == NULL) return 0;
+    memcpy(out, sq->ang, sizeof sq->ang);
+    return 1;
+}
+
+/* A squad for the guard who defends it, for ow_hy_world.ward. No marines are
+ * defended in the game; they would seem to have no target. */
+static int ai_ward(void *user, int32_t unit, ow_hy_ward *out)
+{
+    const ow_ua_squad *sq = unit < 0 ? NULL : ai_squad_of((const ow_sim *)user, (uint32_t)unit);
+    if (sq == NULL) return 0;
+    out->living = sq->living;
+    out->actor = sq->first_actor;
+    out->target = sq->m[0].lab.target;
+    out->target_actor = sq->m[0].lab.target_actor;
+    out->squad_kind = sq->target_kind;
+    out->squad_index = sq->target_index;
+    return 1;
+}
+
 /* units_update_tick (0x411E78) for a materialized squad whose members the
  * port can run: their tick, then the first live member's position and
  * angles become the squad's. Standing Hydrans follow the ground even on
@@ -2074,7 +2143,6 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.player_ang = sim->player.combat.body.angles;
         w.player_gliding = sim->player.combat.body.glider_active;
         w.player_side = 0; /* 0x472C21; his squad's can change (0x414804) */
-        w.player_index = -1;
         w.player_actor = ctx->actors.actors;
         if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
             if (sim->mission.multiplayer)
@@ -2083,7 +2151,13 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         ai_first_mate(ctx, &w);
         w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ow_ua_actor_pos;
+        w.actor_ang = ow_ua_actor_ang;
         w.actor_user = &ctx->actors;
+        w.unit_pos = ai_unit_pos;
+        w.unit_ang = ai_unit_ang;
+        w.unit_user = sim;
+        w.ward = ai_ward;
+        w.ward_user = sim;
         if (ow_marine_type(sq->type)) {
             /* these take 70 Hz ticks in normal play too */
             if (sim->clock.dt_ticks > 0) w.dt_ticks = sim->clock.dt_ticks;
@@ -2093,9 +2167,8 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         }
         w.unarmed = u->unarmed;
         w.bottom = &sim->mission.bounds[5];
-        if (sim->actor_model[ui]) w.shatters = ctx->actors.shatters;
         /* the frame counter (0xF8FFF0) agrees with the recordings' tick
-         * index modulo 5, the only use the rules make of it; sim->tick has
+         * index modulo 5, which the looks at the target go by; sim->tick has
          * already counted this tick */
         w.frame_count = (uint32_t)(sim->tick - 1u);
         w.ray_hit = ai_ray_hit;
@@ -2106,6 +2179,8 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         eu.sim = sim;
         eu.ui = ui;
         w.post_event = ai_post_event;
+        w.last_died = ai_last_died;
+        w.strike = ai_strike;
         w.launch = ai_launch;
         w.event_user = &eu;
         w.unit_id = (int32_t)ui;
@@ -2116,13 +2191,10 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
                                   sim->clock.scale, wp, &sim->rng_state, pos, ang);
         if (w.regroup)
             ai_order_escort(sim, &ctx->players_order);
-        /* 0x453EA0 removes the member directly. Only the last death
-         * fires the destruction event. This is independent of armour. */
+        /* 0x453EA0 removes those who fall out of the world directly, whatever
+         * armour they have (ai_last_died after the last one). */
         if (w.floor_loss > 0) {
-            if (!survivor) {
-                ow_sim_unit_dies(sim, ui);
-                return 1;
-            }
+            if (!survivor) return 1;
             u->hp = w.floor_loss < u->hp ? u->hp - w.floor_loss : 1;
         }
         if (!survivor) {

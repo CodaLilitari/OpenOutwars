@@ -839,7 +839,7 @@ static void test_inherited_angles(void)
         ow_hy_brain_reset(&mb->hy.brain);
         mb->hy.height = 4;
         mb->hy.speed = 6;
-        mb->hy.neg_normal[2] = -0x1000;
+        mb->hy.body.neg_normal[2] = -0x1000;
     }
     /* squad 0 stands facing 1024; its tick leaves that heading on the visual */
     CHECK(ow_ua_materialize(ua, 0u, pos, turned) == 1, "squad 0 materializes");
@@ -857,6 +857,14 @@ static void test_inherited_angles(void)
     CHECK(pc.asked[1] == 0 && (pc.asked[0] == 6 * 32 || pc.asked[0] == -6 * 32),
           "its first probe follows the heading the visual kept");
     CHECK(ua->vis_ang[0][2] == 0, "then the visual takes its own heading");
+
+    /* The squad faces where its first member does. */
+    ua->squads[1].m[0].hy.ang[2] = 77;
+    CHECK(ow_ua_tick(ua, 1u, probe_fn, &pc, SCALE, NULL, NULL, out, oang) == 1 && oang[2] == 77 &&
+          ua->squads[1].ang[2] == 77, "the squad turns with its first member");
+    memset(oang, 0, sizeof oang);
+    CHECK(ow_ua_actor_ang(ua, 1, oang) && oang[2] == 77 && !ow_ua_actor_ang(ua, 2, oang),
+          "the angles of an actor by his index");
 }
 
 /* Exercise the actual member dispatch on a flat floor. The recordings
@@ -1092,9 +1100,9 @@ static void test_marine_hold(void)
         CHECK(g_ua.squads[1].m[0].visual < 0 && ow_ua_actor_pos(&g_ua, 2, at) &&
               !memcmp(at, before, sizeof at), "detached live target retains its last position");
         g_ua.squads[1].m[0].alive = 0;
-        CHECK(!ow_ua_actor_pos(&g_ua, 2, at), "a live actor query rejects a dead target");
-        CHECK(ow_ua_marine_target(&g_ua, 2, at) && !memcmp(at, before, sizeof at),
-              "a marine keeps the selected actor's position until it rescans");
+        memset(at, 0, sizeof at);
+        CHECK(ow_ua_actor_pos(&g_ua, 2, at) && !memcmp(at, before, sizeof at),
+              "a dead target stays where it fell until the next scan");
         w.nav_pos = nav;
         w.nav_count = 2;
         w.order.target = 2;
@@ -1143,14 +1151,13 @@ static void test_ground_member_floor(void)
         w.dt_ticks = 2;
         bottom.type = trial == 1 ? 1u : 2u;
         w.bottom = &bottom;
-        if (trial != 2) w.shatters = g_ua.shatters;
         if (trial == 3)
             for (k = 0; k < OW_HY_SHATTERS; ++k) g_ua.shatters[k].life = 2;
         lead = &g_ua.squads[0].m[0];
         other = &g_ua.squads[0].m[1];
         lead->lab.last_hp = other->lab.last_hp = 8;
         other->hy.pos[2] = trial == 0 ? -3200 : -3436;
-        other->hy.model.dirty = 1;
+        other->hy.model.dirty = trial != 2;
         seed = 1u;
         CHECK(ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL) &&
               !memcmp(result, pos, sizeof result), "floor check preserves the surviving leader");
@@ -1162,7 +1169,7 @@ static void test_ground_member_floor(void)
         CHECK(!other->alive && !other->lab.hp && !other->lab.last_hp && w.floor_loss == 8 &&
               !other->signature && other->visual >= 0, "fallen member loses HP but retains pool slot");
         if (trial < 4) {
-            CHECK(seed == 0x41c67ea6u, "no model or full fragment pool leaves only HP-loss roll");
+            CHECK(seed == 0x41c67ea6u, "a model that is not shown or a full fragment pool leaves only the HP-loss roll");
         } else {
             CHECK(seed == 0x237c228au && !memcmp(g_ua.shatters[0].velocity, fragments, sizeof fragments),
                   "shatter precedes HP roll and shares signed horizontal speeds");

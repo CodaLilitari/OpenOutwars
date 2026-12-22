@@ -13,9 +13,14 @@
  *   - ow_hy_behavior_push       <- behavior_push (0x4179EC)
  *   - ow_hy_behavior_clear_below_120 <- 0x41792C
  *   - ow_hy_behavior_stack_tick <- behavior_stack_tick (0x417DB0)
+ *   - ow_hy_brain_tick          <- hydran_brain_tick (0x417FA8)
+ *   - ow_hy_motion_step         <- track_update (0x416BBC) with 0x4169B8
  *   - ow_hy_beh_*               <- the handlers of behavior states 0 to 8
  *                                  (beh_drive 0x4102FC .. beh_stop_turn 0x4109C0)
- *   - ow_hy_laborer_behaviors   <- the table laborer_setup (0x444A50) registers
+ *   - ow_hy_ground_behaviors    <- the tables that the ground classes' setups
+ *                                  register, with the leap (0x410EF4), the dash
+ *                                  (0x4103A0), the hopper's crouch (0x410E38) and
+ *                                  landing (0x410420) and the jolt (0x4115EC)
  *   - ow_hy_flyer_behaviors     <- type 1060's handler table (0x4324B0)
  *   - ow_hy_bind_body           <- hydran_bind_body (0x447E9C)
  *   - ow_hy_move                <- hydran_move (0x4481A8): ground following
@@ -33,8 +38,8 @@
  * floor in the tests.
  *
  * "scale" is the frame scale approach_i32 (0x4C650C) divides by ([0x52CEC4]
- * in the original), as in ow_body_approach_i32. Not ported yet: state 21's
- * handler (0x4115EC) and the AI rules that push behaviors. */
+ * in the original), as in ow_body_approach_i32. The AI rules that push
+ * behaviors are in ow_hy_rules.c and ow_hy_ground_rules.c. */
 
 #include <stdint.h>
 
@@ -57,11 +62,12 @@ typedef struct ow_hy_entry {
     int16_t ang[3];     /* +0x14 target angles (pitch, roll, yaw) */
     int32_t count;      /* +0x1C frames counted */
     int32_t duration;   /* +0x20 */
-    int32_t f24;        /* +0x24 read by state 21 */
+    int32_t f24;        /* +0x24: how far the leap (10) or the jolt (21) has come */
 } ow_hy_entry;
 
-/* The body (actor +0xCC). pos and ang point at the actor (hydran_bind_body,
- * 0x447E9C: +0x24 and +0x30). */
+/* The body (actor +0xCC, so its +0x50 to +0x74 are the actor's +0x11C to
+ * +0x140). pos and ang point at the actor (hydran_bind_body, 0x447E9C: +0x24
+ * and +0x30). */
 typedef struct ow_hy_body {
     int32_t  vel[3];       /* +0x00 local velocity */
     int32_t *pos;          /* +0x0C */
@@ -73,12 +79,18 @@ typedef struct ow_hy_body {
     int32_t  world_vel[3]; /* +0x30 */
     int16_t  ang_vel[3];   /* +0x3C */
     int32_t  f44, f48, f4c;
-    int32_t  f50;          /* +0x50: state 21 sets it, beh_stop_turn clears it */
+    int32_t  mode;          /* +0x50: 0 follows the ground, 1 neither tilts nor moves
+                               in z (the leaps are in it), others tilt only */
     uint8_t  f54;
-    int32_t  f58, f5c, f60;
-    int32_t  f64;          /* +0x64: -0x1000 after a reset */
+    int32_t  ground_z;      /* +0x58 */
+    int32_t  neg_normal[3]; /* +0x5C: the ground normal, negated; (0, 0, -0x1000) after a reset */
     uint8_t  f68;
-    int32_t  f6c, f70, f74;
+    int32_t  saved_pos[3];  /* +0x6C */
+    /* what the leap asks the world, as ow_hy_world has it, and the knock's
+     * random numbers: the actor's tick sets them */
+    int    (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
+    void    *ray_user;
+    uint32_t *seed;
 } ow_hy_body;
 
 typedef int (*ow_hy_handler)(ow_hy_body *b, ow_hy_entry *e, int32_t scale);
@@ -126,17 +138,9 @@ int ow_hy_beh_stop_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale);       /* 
 int ow_hy_beh_drive_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale);      /* state 8 */
 int ow_hy_beh_halt(ow_hy_body *b, ow_hy_entry *e, int32_t scale);  /* berzerkers' 1, 9 */
 
-/* laborer_setup's registrations, after ow_hy_brain_reset (state 21 is left
- * unset until its handler is ported). */
-void ow_hy_laborer_behaviors(ow_hy_brain *br);
-/* walking_berzerker_setup's (types 1150 and 1160): the laborer's, with
- * 0x4104CC (ow_hy_beh_halt) for states 1 and 9. */
-void ow_hy_berzerker_behaviors(ow_hy_brain *br);
-/* walking_assassin_setup's (0x419A70, type 1070): the laborer's handlers
- * with the animations 1 but 0 for state 1 and 5 for state 9 (its idle),
- * and states 10 (0x410EF4, animation 6) and 11 (0x4103A0, animation 4),
- * not ported. */
-void ow_hy_assassin_behaviors(ow_hy_brain *br);
+/* What a ground class's setup registers, after ow_hy_brain_reset: which
+ * handler each state has and which motion shows it. */
+void ow_hy_ground_behaviors(ow_hy_brain *br, int32_t type);
 /* Type 1060 uses the same body binding (0x432E90) and stack tick. After
  * reset, register halt (1), drive and wait (13, 14), then yaw (15..17)
  * and pitch (18..20) with unchanged velocity, braking or drive. */
@@ -176,6 +180,17 @@ typedef struct ow_hy_model {
     int32_t pos[3];     /* +0xEC */
 } ow_hy_model;
 
+/* The brain's sequencer (+0x174): which of its class's eight motions the
+ * model goes through, and how far it is. A new motion begins with the next
+ * frame that is drawn. */
+#define OW_HY_MOTIONS 8
+typedef struct ow_hy_motion {
+    int32_t now;    /* +0x14C: -1 before the first */
+    int32_t next;   /* +0x150: the one to begin, -1 for none */
+    int32_t frame;  /* the current one's +0x10, the frame to show next */
+    int32_t shown, shown_frame; /* what the model shows since the last step */
+} ow_hy_motion;
+
 /* A Hydran ground actor: the fields the ported routines use, named after
  * their offsets in the original's object. */
 typedef struct ow_hy_actor {
@@ -185,22 +200,32 @@ typedef struct ow_hy_actor {
     int32_t      pos[3];        /* +0x24 */
     int16_t      ang[3];        /* +0x30: pitch, roll, yaw */
     ow_hy_body   body;          /* +0xCC */
-    int32_t      mode;          /* +0x11C: 0 follows the ground, 1 neither
-                                   tilts nor moves in z, others tilt only */
-    int32_t      ground_z;      /* +0x124 */
-    int32_t      neg_normal[3]; /* +0x128 .. +0x130: the ground normal, negated */
-    uint8_t      f134;          /* +0x134 */
-    int32_t      saved_pos[3];  /* +0x138 */
     int8_t       height;        /* +0x154: stands height * 32 above the ground */
     uint8_t      falling;       /* +0x1B8 */
     int32_t      speed;         /* +0x1D8 */
     int32_t      fall_frames;   /* +0x1EC */
     int32_t      fell_long;     /* +0x1F0: fall_frames reached 45 */
     ow_hy_brain  brain;         /* +0x188 points at it in the original */
+    ow_hy_motion motion;        /* +0x174 of the brain */
 } ow_hy_actor;
 
 /* hydran_bind_body (0x447E9C): the body moves pos and ang. */
 void ow_hy_bind_body(ow_hy_actor *a);
+
+/* No motion yet, as the constructor leaves it (0x416A60). */
+void ow_hy_motion_reset(ow_hy_motion *m);
+/* hydran_brain_tick (0x417FA8): the top behavior's motion, then the stack. */
+void ow_hy_brain_tick(ow_hy_actor *a, int32_t scale);
+/* The class's +0x1C (0x448730), once for each frame that shows the actor:
+ * begins the motion that waits and goes on by a frame. Walking and running
+ * (1 and 2) follow the body's speed, forward or back, and the turn on the
+ * spot (3) its direction. Falling (4) and the two that stand for a pose (6
+ * and 7) end on their last frame in some classes. */
+void ow_hy_motion_step(ow_hy_actor *a, int32_t type);
+/* What a class's setup registers with 0x416AD4: how many frames a motion has,
+ * and the speed that 1 and 2 divide by for a step. Returns 0 for a motion it
+ * does not have. */
+int ow_hy_motion_info(int32_t type, int32_t motion, int32_t *frames, int32_t *pace);
 
 /* hydran_move (0x4481A8). */
 void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user, int32_t scale);

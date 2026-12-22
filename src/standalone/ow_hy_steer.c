@@ -290,7 +290,7 @@ void ow_hy_steer_tick(ow_hy_steer *s, ow_hy_actor *a, const int32_t *target,
     memset(&ray, 0, sizeof ray);
     if (env->ray != NULL)
         env->ray(env->ray_user, pos, end, s->margin, &ray);
-    if ((ray.flags & 1u) == 0u && ow_proj_dist_approx(a->saved_pos, pos) <= 0xC80 &&
+    if ((ray.flags & 1u) == 0u && ow_proj_dist_approx(a->body.saved_pos, pos) <= 0xC80 &&
         env->ground != NULL) {
         /* nothing in the way: does the ground fall away at the probe's end,
          * or rise there too steeply to climb? */
@@ -309,7 +309,7 @@ void ow_hy_steer_tick(ow_hy_steer *s, ow_hy_actor *a, const int32_t *target,
         /* an obstacle: turn the probe further aside, to the side away from
          * it, and remember the obstacle's normal */
         int32_t ld[3];
-        a->mode = 0;
+        a->body.mode = 0;
         s->avoid = st_add(s->avoid, s->avoid_step);
         if (s->avoid >= 0x1000) {
             s->avoid = 0;
@@ -333,7 +333,7 @@ void ow_hy_steer_tick(ow_hy_steer *s, ow_hy_actor *a, const int32_t *target,
         /* the edge of a drop: the same, with a longer probe once the turns
          * have grown small */
         int32_t ld[3];
-        a->mode = 0;
+        a->body.mode = 0;
         s->avoid = st_add(s->avoid, s->avoid_step);
         if (s->avoid >= 0x1000) {
             s->avoid = 0;

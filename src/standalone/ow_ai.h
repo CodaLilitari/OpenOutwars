@@ -226,6 +226,7 @@ typedef struct ow_ai_member_view {
     int32_t visual_pos[3];  /* the visual, a step behind him */
     int16_t visual_ang[3];
     int32_t hp;
+    int32_t motion, frame;  /* a ground Hydran's: which of his class's motions, and which frame of it */
     int     marine;         /* the rest is for marines */
     int     female;
     int32_t number;         /* a squadmate's place in the roster, from 0 */
