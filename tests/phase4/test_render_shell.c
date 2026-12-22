@@ -113,14 +113,11 @@ static void rbb_patch_u32(rs_bbuf *b, size_t off, uint32_t v)
     b->data[off + 3u] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
-/* Build a valid binary DCPM model with op=12 (shift 5->8 => 0.125),
- * op=5 bone 0 fixer ([-1,0,0; 0,0,1; 0,1,0]), op=5 bone 1 pelvis,
- * op=5 bone 2 torso with a 1-triangle op=0 mesh attached. */
-static void build_synthetic_rigged_dpc(rs_bbuf *b)
+/* The header of a binary DCPM model whose pointers count from base, and a mesh
+ * (op=0) of one triangle. Returns where the mesh is. */
+static uint32_t rbb_head_and_mesh(rs_bbuf *b, uint32_t base)
 {
-    const uint32_t base = 0x1000u;
-    uint32_t off_roots, off_op12, off_b0, off_b1, off_b2, off_mesh, off_verts, off_polys;
-    int i;
+    uint32_t off_mesh, off_verts, off_polys;
 
     memset(b, 0, sizeof(*b));
     /* Header (0x18 bytes) */
@@ -157,6 +154,18 @@ static void build_synthetic_rigged_dpc(rs_bbuf *b)
     rbb_u32(b, 3u);
     rbb_u32(b, base + off_polys);
     rbb_u32(b, 1u);         /* n_polys = 1 */
+    return off_mesh;
+}
+
+/* Build a valid binary DCPM model with op=12 (shift 5->8 => 0.125),
+ * op=5 bone 0 fixer ([-1,0,0; 0,0,1; 0,1,0]), op=5 bone 1 pelvis,
+ * op=5 bone 2 torso with a 1-triangle op=0 mesh attached. */
+static void build_synthetic_rigged_dpc(rs_bbuf *b)
+{
+    const uint32_t base = 0x1000u;
+    uint32_t off_roots, off_op12, off_b0, off_b1, off_b2;
+    const uint32_t off_mesh = rbb_head_and_mesh(b, base);
+    int i;
 
     /* Bone 2 (op=5, torso, pivot=(0, 102, 0), identity rot, 1 child = mesh) */
     off_b2 = (uint32_t)b->len;
@@ -208,6 +217,39 @@ static void build_synthetic_rigged_dpc(rs_bbuf *b)
     off_roots = (uint32_t)b->len;
     rbb_u32(b, 1u);
     rbb_u32(b, base + off_op12);
+    rbb_patch_u32(b, 0x14u, base + off_roots);
+}
+
+/* A model as the vehicles have them: a hull (the mesh), and a turret (the mesh
+ * again) on a joint without a bone, a quarter turn to the left and above it */
+static void build_synthetic_tank_dpc(rs_bbuf *b)
+{
+    static const int32_t left[9] = { 0,4096,0, -4096,0,0, 0,0,4096 };
+    const uint32_t base = 0x1000u;
+    const uint32_t off_mesh = rbb_head_and_mesh(b, base);
+    uint32_t off_turret, off_group, off_roots;
+    int i;
+
+    off_turret = (uint32_t)b->len;
+    rbb_u8(b, 5u); rbb_u8(b, 0u); rbb_u16(b, 0u);
+    for (i = 0; i < 9; i++) rbb_i32(b, left[i]);
+    rbb_i32(b, 0); rbb_i32(b, -300); rbb_i32(b, 285);
+    rbb_u16(b, 0u);         /* +0x34 no bone */
+    rbb_u8(b, 1u);          /* +0x36 child_count = 1 */
+    rbb_u8(b, 0u);
+    rbb_u32(b, base + off_mesh);
+
+    off_group = (uint32_t)b->len;
+    rbb_u8(b, 1u); rbb_u8(b, 0u); rbb_u16(b, 0u);
+    for (i = 0; i < 4; i++) rbb_i32(b, 0); /* its sphere */
+    rbb_u8(b, 2u);          /* +0x14 child_count = 2 */
+    rbb_u8(b, 0u); rbb_u16(b, 0u);
+    rbb_u32(b, base + off_mesh);
+    rbb_u32(b, base + off_turret);
+
+    off_roots = (uint32_t)b->len;
+    rbb_u32(b, 1u);
+    rbb_u32(b, base + off_group);
     rbb_patch_u32(b, 0x14u, base + off_roots);
 }
 
@@ -287,6 +329,29 @@ static void test_synthetic_skeleton_and_mc(void)
     rbb_free(&dpc_buf);
     rbb_free(&mc_buf);
     printf("  PASS synthetic skeleton + .MC evaluation (bone0 fixer + 0.125 scale + -578.56 Y)\n");
+}
+
+/* The hull does not move with the turret. */
+static void test_a_hull_and_its_turret(void)
+{
+    static ow_dpc_skeleton skel;
+    float bones[OW_SKEL_MAX_BONES][16];
+    const float *hull, *turret;
+    rs_bbuf dpc;
+    int k;
+    build_synthetic_tank_dpc(&dpc);
+    OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(dpc.data, dpc.len, NULL, &skel), 0);
+    OW_ASSERT_EQ_U32(skel.node_count, 2u);
+    OW_ASSERT(skel.nodes[0].mesh_count == 1u && skel.nodes[1].mesh_count == 1u);
+    ow_skeleton_eval_mc(&skel, NULL, 0.0f, 1, bones);
+    hull = ow_skeleton_node_matrix(&skel, 0u, bones);
+    turret = ow_skeleton_node_matrix(&skel, 1u, bones);
+    OW_ASSERT(hull != NULL && turret != NULL && ow_skeleton_node_matrix(&skel, 2u, bones) == NULL);
+    for (k = 0; k < 16; k++) OW_ASSERT(hull[k] == (k % 5 == 0 ? 1.0f : 0.0f));
+    OW_ASSERT(fabsf(turret[1] - 1.0f) < 0.001f && fabsf(turret[4] + 1.0f) < 0.001f); /* x to y, y to -x */
+    OW_ASSERT(turret[12] == 0.0f && turret[13] == -300.0f && turret[14] == 285.0f);
+    ow_skeleton_free(&skel);
+    rbb_free(&dpc);
 }
 
 /* ---------------------------------------------------------------------------
@@ -976,6 +1041,7 @@ static void test_verifier_regressions(void)
 int main(void)
 {
     OW_RUN_TEST(test_synthetic_skeleton_and_mc);
+    OW_RUN_TEST(test_a_hull_and_its_turret);
     OW_RUN_TEST(test_real_gog_scout_skeleton);
     OW_RUN_TEST(test_shell_all_11_screens);
     OW_RUN_TEST(test_audio_bridge_and_web_json);

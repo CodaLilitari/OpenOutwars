@@ -985,3 +985,14 @@ void ow_skeleton_eval_mc(const ow_dpc_skeleton *skel, const ow_mc_motion *clip,
         }
     }
 }
+
+const float *ow_skeleton_node_matrix(const ow_dpc_skeleton *skel, uint32_t node,
+                                     float bone_mats[OW_SKEL_MAX_BONES][16])
+{
+    static const float as_it_is[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                                       0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    if (skel == NULL || bone_mats == NULL || node >= skel->node_count || node >= OW_SKEL_MAX_NODES ||
+        skel->nodes[node].bone_id >= OW_SKEL_MAX_BONES)
+        return NULL;
+    return node == 0u ? as_it_is : bone_mats[skel->nodes[node].bone_id];
+}

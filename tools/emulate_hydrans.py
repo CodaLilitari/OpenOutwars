@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run squads of ground Hydrans in outwars.exe under emulation and print goldens.
+"""Run squads of all but marines and bosses in outwars.exe under emulation and print goldens.
 
 Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 (2.x), through tools/emulate_unit_load.py. Otherwise Python 3 standard
@@ -54,6 +54,10 @@ CLASSES = {
 FLYERS = {1040: (0, 3, 3, 5), 1060: (0, 1, 2, 3, 3, 5), 1200: (0, 3, 3, 5, 10), 1300: (0, 1, 3, 3, 5, 10),
           5012: (0, 3, 3, 5, 10), 5028: (0, 1, 2, 3, 3, 5, 10)}
 CLASSES.update(FLYERS)
+DRIVERS = (5040, 5050, 5060)    # the vehicles, whose tick has a case for each order
+PLAIN = {1100: (5,), 1240: (5,), **{t: (0, 1, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12) for t in DRIVERS}}
+CLASSES.update(PLAIN)           # and the turrets: no rules, no brain
+LOADED = (1040, 1090, 1150, 1260)   # their first weapon goes by the mission's ammunition
 STATES, MOTIONS = 22, 8         # of a brain, and what a model shows of them
 ASSASSINS, BERZERKERS, SPAWN, SHREDDER, GUARD = (1070, 1080, 1210), (1150, 1160), 1190, 1250, 1260
 SNATCHER, ENGINES = 1040, {5012: 0x200, 5028: 0x1FC}  # the flying berzerker; where two keep their last speed
@@ -87,6 +91,10 @@ REACHES = {
     1200: (0x280, 0x8C0, 0xC80, 0x1900, 0x4B00, 0x7D00, 0xFA00),
     5012: (0x280, 0x5A0, 0xC80, 0x1900, 0x2BC0, 0x7D00, 0xFA00),
     5028: (0x280, 0x640, 0xC80, 0x1900, 0x2BC0, 0x7D00, 0xBB80, 0xFA00),
+    1100: (0x280, 0x1900, 0x4B00), 1240: (0x280, 0x1900, 0x2580),
+    5040: (0x10, 0x140, 0x280, 0xF00, 0xFA00),
+    5050: (0x280, 0xA00, 0xF00, 0x1400, 0x5000, 0x6400, 0xFA00),
+    5060: (0x280, 0x320, 0x640, 0xC80, 0xF00, 0x1900, 0x1F40, 0x3200, 0x3E80, 0xFA00),
 }
 REACHES.update({1090: REACHES[1030], 1110: REACHES[1030], 1080: REACHES[1070], 1160: REACHES[1150],
                 1300: REACHES[1200]})
@@ -94,6 +102,10 @@ LINE_UPS = (40, 4, 15)          # one tick in so many, by the scene's pace; at p
 EDGES = (*ORDER_EDGES, 0x71, 0x72, -0x71, -0x72, 0x155, 0x156, -0x155, -0x156)
 FLY_EDGES = (*EDGES, 0x11C, 0x11D, -0x11C, -0x11D, 0x200, 0x201, -0x200, -0x201)
 HEIGHTS = (0, 1000, 5000)       # that much higher the flyers are than the others
+DRIVE_EDGES = (*EDGES, 8, 9, -8, -9, 0x10, 0x11, 0x100, 0x101, 0x10C, 0x10D, 0x118, 0x119, -0x118, -0x119,
+               0x7FF, 0x800, -0x7FF, -0x800)
+LIFTS = (0, 0, 300, -300, 1500, -1500, 4000, 12000)     # everybody else above or below a turret
+GUNS = ((0, 3), (12, 13), (2, 10), (11, 15), (18, 0), (33, 32))     # what they never have, but their code knows
 HYDRANS, OWN, FOE, NOBODY = 8, 2, 5, 9  # .MIS units: these, the player's, the marines, none
 
 ACTORS, LIVE, SQUAD, PLAYER = 0x64B1DC, 0x71B878, 0x530014, 0x72365C
@@ -105,18 +117,27 @@ SOUND, SOUND_FROM = 0xFA265C, 0xFA2684
 SELECTORS, FRAME_TICKS, NODE_CYCLE, NODE_RANDOM = 0xFA1D04, 0x12D6A58, 0x4DEF30, 0x4DF040
 STAY, NO_CAPTIVE = 0x411FFC, 0x41A661
 SMOKE = 0x482125                # where the little burst of a hurt flying assassin returns to
+SET_WEAPON, TO_MATRIX = 0x453608, 0x4C5DB0
+TURN, TURN_WAIT = 0xF853C4, 0x52BBDC    # which vehicle stops to shoot, and for how long
+STEP = 0x71                     # of a vehicle's search for a way round
 NO_GROUND = -320000
 
 
 # ---- the scenes ------------------------------------------------------------
 
-def order(g: ScenePicks, command: int) -> dict:
+def order(g: ScenePicks, typ: int) -> dict:
     """The order of the draws is test_hydran_squads.c's (pick_order)."""
-    target = g.of(2, 3) if command <= 2 else g.of(0, 0, 0, 2) if command == 3 else g.of(2, 5, 5, 0)
+    command = g.of(*CLASSES[typ])
+    if typ in DRIVERS and command in (3, 4, 8):
+        # an order to hide behind a list of points or an area reads its place
+        # through the ticks (0x4A5982), and the game would crash
+        target = g.of(0, 0, 2, 1 if command == 8 else 3)
+    else:
+        target = g.of(2, 3) if command <= 2 else g.of(0, 0, 0, 2) if command == 3 else g.of(2, 5, 5, 0)
     unit = g.of(OWN, FOE, FOE, NOBODY)
     navs = [g.pick(NAVS) for _ in range(4)]
     length = 1 + g.pick(4)
-    if command in (3, 4):
+    if command in (3, 4, 8, 9):
         navs[0] = unit
     return {"command": command, "target": target, "navs": navs[:length]}
 
@@ -146,7 +167,7 @@ def scene(g: ScenePicks, typ: int) -> dict:
     s["unarmed"] = g.pick(8) == 0
     s["held"], s["female"], s["dies"] = int(g.pick(8) == 0), g.pick(2), int(g.pick(6) == 0)
     s["recalled"] = g.pick(3) == 0          # a script calls the squad back when the last one has died
-    s["order"] = order(g, g.of(*CLASSES[typ]))
+    s["order"] = order(g, typ)
     s["seed"] = g.pick(0x8000) << 16 | g.pick(0x8000)
     s["frame"] = g.pick(1000)
     s["pace"] = g.pick(3)
@@ -163,6 +184,18 @@ def scene(g: ScenePicks, typ: int) -> dict:
             s["player"][0] += 4 * g.span(15000)
         if g.pick(4) == 0:                  # the world ends where they are
             s["bottom"] = ((pos[2] + g.span(600)) >> 5, s["bottom"][1])
+    elif typ in PLAIN:
+        for at in (*(nav[0] for nav in s["navs"]), *s["foes"], s["mate"], s["player"]):
+            at[2] += g.span(2500)
+        if g.pick(4) == 0:
+            s["player"][0] += 4 * g.span(15000)
+        if g.pick(4) == 0:
+            s["bottom"] = ((pos[2] + g.span(600)) >> 5, s["bottom"][1])
+        s["guns"] = g.pick(2 * len(GUNS))
+    if typ in DRIVERS:                      # some have been looking for a way round for long
+        s["sweep"] = g.pick(4) and 1 + g.pick(18)
+        s["turn"], s["part"] = g.span(s["sweep"]), g.of(1, -1, 0x781, -0x781)
+    s["ammo"] = g.pick(3) if typ in LOADED else 0
     return s
 
 
@@ -174,7 +207,7 @@ def changes(g: ScenePicks, s: dict) -> dict:
     if s["pace"] == 0:
         c["run"] = c["foe_run"] = None
     c["target"] = (int(g.pick(3) != 0), g.pick(MATES + FOES + 1)) if g.pick(10) == 0 else None
-    c["order"] = order(g, g.of(*CLASSES[s["type"]])) if g.pick(40) == 0 else None
+    c["order"] = order(g, s["type"]) if g.pick(40) == 0 else None
     # whom the first of the others is after, and what his squad's record says
     c["foe_target"] = (g.pick(MATES + FOES + 2) - 1, g.pick(3), g.pick(MATES + FOES + 1)) if g.pick(20) == 0 else None
     c["line"] = None
@@ -192,6 +225,15 @@ def changes(g: ScenePicks, s: dict) -> dict:
         if c["line"]:
             c["line"] = (*c["line"][:3], g.of(*FLY_EDGES))
             c["tilt"] = g.of(*FLY_EDGES)
+    if s["type"] in PLAIN and c["target"] and g.pick(6) == 0:   # as the rules of other classes leave it
+        c["target"] = (2, c["target"][1])
+    c["lift"], c["step"], c["there"] = 0, None, None
+    if s["type"] in PLAIN and c["line"]:
+        c["line"] = (*c["line"][:3], g.of(*DRIVE_EDGES))
+        c["lift"] = g.of(*LIFTS)
+    if s["type"] in DRIVERS:
+        c["step"] = g.pick(4) if g.pick(30) == 0 else None      # the squad goes on to another nav point,
+        c["there"] = (g.pick(s["members"]), g.pick(2)) if g.pick(15) == 0 else None     # and one has got there
     return c
 
 
@@ -220,8 +262,8 @@ class Hydrans:
                               (0x4CCBC4, self.select, 0), (0x4E1D20, self.look, 0), (0x4E1D00, self.look, 0),
                               (0x4E0610, 0, 0), (0x4E0630, 0, 0), (0x4E32A0, 0, 0), (0x433A14, 0, 0),
                               (0x4DF6CC, 0, 0), (EVENT, 0, 0),
-                              # the nearest of each kind of craft, for its sound
-                              (0x4AEE74, 0, 0), (0x4AEEC8, 0, 0), (0x4AEF1C, 0, 0), (0x4AEF70, 0, 0)):
+                              # the nearest of each kind of craft and vehicle, for its sound
+                              (0x4AEDCC, 0, 0), (0x4AEE74, 0, 0), (0x4AEEC8, 0, 0), (0x4AEF1C, 0, 0), (0x4AEF70, 0, 0)):
             stub(emu, va, ret, drop)
         emu.stubs[EVENT] = self.event
         stub(emu, 0x4C6290, self.wrap)
@@ -446,7 +488,7 @@ class Hydrans:
         self.put(self.pos, "<3i", *s["pos"])
         self.put(self.ang, "<4h", 0, 0, s["heading"] * 4096 // 360, 0)
         emu.call(eul.UNIT_CREATE, eax=HYDRANS, edx=s["type"], ebx=n, ecx=0,
-                 stack=(s["side"], s["formation"], self.pos, self.ang, 0))
+                 stack=(s["side"], s["formation"], self.pos, self.ang, s["ammo"]))
         for unit, size, side, at in ((OWN, MATES, 0, s["mate"]), (FOE, FOES, 0 if s["side"] else 1, s["foes"][0])):
             self.put(self.pos, "<3i", *at)
             emu.call(eul.UNIT_CREATE, eax=unit, edx=100, ebx=size, ecx=0, stack=(side, 0, self.pos, self.ang, 0))
@@ -472,6 +514,14 @@ class Hydrans:
             emu.w32(a + 0x3C, self.others)
         for a in self.actors:
             self.put(a + 0x45, "<B", s["unarmed"])
+            for slot, gun in enumerate(GUNS[s["guns"]] if s.get("guns", len(GUNS)) < len(GUNS) else ()):
+                emu.call(SET_WEAPON, eax=a, edx=slot, ebx=gun)
+            if s["type"] in DRIVERS:        # which the setup leaves as the memory was
+                self.put(a + 0x188, "<3i", *self.get(a + 0x24, "<3i"))
+            if s.get("sweep"):
+                self.put(a + 0x1AC, "<3i", s["sweep"] * STEP, s["turn"] * STEP, s["part"])
+        emu.w32(TURN, 0)
+        emu.w32(TURN_WAIT, 30)
         self.put(PLAYER + 0x46, "<BxB", s["female"], s["held"])
         self.put(PLAYER + 0x76, "<B", 0)
         self.glides = s.get("glides", 0)
@@ -486,9 +536,22 @@ class Hydrans:
         emu.call(MATERIALIZE, 0)
         for look in self.looks:
             emu.w32(look + 0x160, self.model)
+        if s["type"] == 1240:
+            self.unveil()
         self.set_order(s["order"])
         self.put(SQUAD + 0x98, "<i", 0)
         self.put(SQUAD + 0xDA, "<Bxh", 0, 0)
+
+    def unveil(self) -> None:
+        """The game never gives the visual of an infighting hopper a place, nor
+        shows it (0x4537B1, 0x453772): nobody sees who is shooting. The port
+        shows it where it stands, and so does this."""
+        for a in self.actors:
+            look = self.emu.r32(a + 4)
+            self.put(look + 0xE4, "<3h", *self.get(a + 0x30, "<3h"))
+            self.put(look + 0xEC, "<3i", *self.get(a + 0x24, "<3i"))
+            self.emu.call(TO_MATRIX, eax=look + 0xE4, edx=look + 0xB4)
+            self.put(look + 0x0C, "<i", 1)
 
     def set_order(self, o: dict) -> None:
         navs = (o["navs"] + [0] * 4)[:4]
@@ -508,7 +571,11 @@ class Hydrans:
         else:
             self.player = [p + v for p, v in zip(self.player, self.run)]
         if c["line"]:
-            self.line_up(*c["line"], c["tilt"])
+            self.line_up(*c["line"], c["tilt"], c["lift"])
+        if c["step"] is not None:
+            self.put(SQUAD + 0x98, "<i", c["step"])
+        if c["there"]:
+            self.put(self.actors[c["there"][0]] + 0x46, "<B", c["there"][1])
         self.put(PLAYER + 0x24, "<3i4h", *self.player, *s["faces"][0], 0)
         self.put(PLAYER + 0x298, "<3i3h", *self.player, 7, 8, 9)
         self.put(PLAYER + 0xB4, "<6i", *range(1, 7))
@@ -551,17 +618,17 @@ class Hydrans:
             self.at = self.flap(c["dt"])
         return self.record()
 
-    def line_up(self, who: int, reach: int, side: int, off: int, tilt: int | None) -> None:
+    def line_up(self, who: int, reach: int, side: int, off: int, tilt: int | None, lift: int) -> None:
         """Everybody else in one place, due north or south of a member, and
         still. A flyer looks up or down as well."""
         a = self.actors[who]
         x, y, z = self.get(a + 0x24, "<3i")
-        self.player = [x, y + side * reach, z]
+        self.player = [x, y + side * reach, z + lift]
         self.mate = list(self.player)
         self.foe_at = [list(self.player) for _ in range(FOES)]
         self.run, self.foe_run = [0, 0, 0], [0, 0, 0]
         yaw = (0 if side > 0 else 2047) - off
-        self.put(a + 0x34, "<h", yaw - 4096 if yaw > 2047 else yaw)
+        self.put(a + 0x34, "<h", yaw - 4096 if yaw > 2047 else yaw + 4096 if yaw < -2048 else yaw)
         if tilt is not None:
             self.put(a + 0x30, "<h", tilt)
 
@@ -574,6 +641,8 @@ class Hydrans:
         out = [i32(self.emu.seed), i32(mix(*self.calls)), len(self.calls) // 2]
         out += [i32(mix(*self.noises)), len(self.noises) // 4]
         out += [*self.get(SQUAD + 0x3B, "<b"), *self.get(SQUAD + 0xDA, "<Bxh"), *self.at]
+        if self.s["type"] in DRIVERS:
+            out += [self.emu.i32(TURN), self.emu.i32(TURN_WAIT)]
         for a, shown in zip(self.actors, self.shown):
             out += self.member(a, shown)
         if self.s["type"] == SNATCHER:          # the player's body, and who hangs where
@@ -584,11 +653,12 @@ class Hydrans:
 
     def member(self, a: int, shown: list[int]) -> list[int]:
         """One who is dead keeps no more than his place and what his class has."""
+        if self.s["type"] in PLAIN:
+            return self.plain(a)
         get, look, flies = self.get, self.emu.r32(a + 4), self.s["type"] in FLYERS
         brain = self.emu.r32(a + (0x184 if flies else 0x188))
         hp, = get(a + 0x20, "<h")
-        out = [hp, *get(a + 0x150, "<i"), *get(a + 0x12, "<h"), *get(a + 0x24, "<3i3h")]
-        out += [*get(look + 0xE4, "<3h"), *get(look + 0xEC, "<3i"), *get(look + 0x0C, "<i")] if look else [0] * 7
+        out = self.whole(a)
         special = self.craft(a) if flies else self.special(a, brain + 0x174)
         if hp < 1:
             return out + special
@@ -604,11 +674,31 @@ class Hydrans:
             # a jolt has the way from the player to him, which nothing uses
             out += (0, 0, 0, *entry[3:]) if state == JOLT else entry
         out += [*get(body, "<3i"), *get(body + 0x28, "<i"), *get(body + 0x30, "<3i3h"), *get(body + 0x50, "<i")]
-        for slot in (0x58, 0x90):
-            armed = get(a + slot, "<i")[0] >= 0
-            out += [*get(a + slot + 0x0E, "<2h"), *get(a + slot + 0x18, "<h")] if armed else [0, 0, 0]
+        out += self.guns(a)
         shown = shown[1:] if flies else shown       # the flyers' only switch is the second
         return out + (shown if look else [0] * len(shown)) + special
+
+    def whole(self, a: int) -> list[int]:
+        """What all of them have, and what is seen of him"""
+        get, look = self.get, self.emu.r32(a + 4)
+        out = [*get(a + 0x20, "<h"), *get(a + 0x150, "<i"), *get(a + 0x12, "<h"), *get(a + 0x24, "<3i3h")]
+        return out + ([*get(look + 0xE4, "<3h"), *get(look + 0xEC, "<3i"), *get(look + 0x0C, "<i")] if look else [0] * 7)
+
+    def guns(self, a: int) -> list[int]:
+        out = []
+        for slot in (a + 0x58, a + 0x90):
+            armed = self.get(slot, "<i")[0] >= 0
+            out += [*self.get(slot + 0x0E, "<2h"), *self.get(slot + 0x18, "<h")] if armed else [0, 0, 0]
+        return out
+
+    def plain(self, a: int) -> list[int]:
+        """A turret or a vehicle: its target, its weapons and its way"""
+        get, at = self.get, self.emu.r32(a + 0x158)
+        out = [*self.whole(a), self.index(at) if at else 0x7FFF, *self.guns(a)]
+        if self.s["type"] in DRIVERS:
+            out += [*get(a + 0x170, "<i"), *get(a + 0x188, "<3i3h"), *get(a + 0x19C, "<4i"), *get(a + 0x1AC, "<5i")]
+            out += get(a + 0x1F8, "<i")
+        return out
 
     def aims(self, a: int, steer: int, goal: int) -> list[int]:
         """What the steering of both kinds has in common"""
@@ -673,6 +763,8 @@ def registered(exe: Path, row: dict) -> list[str]:
     """The motion for each state of the brain, -1 where nothing is registered,
     and the frames and the pace of each motion"""
     emu, a = eul.new_actor(exe, row, 1)
+    if row["type"] in PLAIN:                # no brain either
+        return ["{" + ", ".join(map(str, v)) + "}" for v in ([-1] * STATES, [0] * MOTIONS, [0] * MOTIONS)]
     if row["type"] in FLYERS:               # whose brain has no motions: 0 where something is registered
         brain = emu.r32(a + 0x184)
         states = [0 if emu.r32(brain + 0x10C + 4 * i) else -1 for i in range(STATES)]

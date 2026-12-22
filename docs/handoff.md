@@ -5,8 +5,34 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
-**22 December 2026** · Everything that flies is the original's (branch
-`red/flyers`, by Red).
+**22 December 2026** · The turrets and the vehicles are the original's (#42, by
+Red).
+
+- **What is new.** The turret, the infighting hopper, the truck, the launcher
+  and the tank do what their own code in the original says
+  ([The turrets and the vehicles](reverse-engineering.md#the-turrets-and-the-vehicles),
+  `src/standalone/ow_hy_vehicle_rules.c`). 407 of the campaign's 411 squads now
+  run every order as in the original, 604 of its 611 orders.
+- **To be seen in play.** A turret turns to its target by 16 a frame and shoots
+  straight ahead all the while. rag05's trucks take their time from nav point to
+  nav point, its launchers shoot at nothing on the ground, and Rag03's tank
+  shoots while it drives.
+- **Against the original.** `tools/emulate_hydrans.py` and
+  `tests/phase4/test_hydran_squads.c` have whole squads of these five as well:
+  the same state on 317,952 updates in all.
+- **Found on the way.** The first weapon of a walking berzerker, a flying one and
+  a royal guard goes by the mission's ammunition, as a missile defender's does.
+  DEAD03's walking berzerkers now have the guided ones that it gives them.
+- **A mistake of the original's that the port does not repeat:** nobody ever sees
+  an infighting hopper (Dead02 has two), though it shoots. The port shows it.
+- **To carry on:** four units are left: the master (1000, Jug01), the rail car
+  (1140, Dead04), and the queens (1170, ANUB05, and 1270, jug03). The first two
+  are ground Hydrans with [rules](reverse-engineering.md#the-rules-by-class),
+  most of which are ported. The queens have ticks of their own (`0x475D8C`,
+  `0x446E90`). After them nothing is left to the standalone's own tactical
+  movement in the campaign.
+
+**22 December 2026** · Everything that flies is the original's (#41, by Red).
 
 - **What is new.** The flying berzerker, the flying assassin, and the dropships
   and strikecraft of both sides have their rules
@@ -28,11 +54,6 @@ and the no-game-files policy.
   berzerker that is shot while it has the player leaves him unable to move for
   the rest of the mission
   ([the list](reverse-engineering.md#whole-squads)).
-- **To carry on:** 25 squads are left. The turrets (1100, 14 squads) and the
-  infighting hopper (1240) use only the base actor's slots, so they are a small
-  piece of work with a large count. Then come the vehicles (5040, 5050 and
-  5060; 6 squads), and the master, the rail car and the two queens, one squad
-  each.
 
 **22 December 2026** · The Hydran ground troops are the original's (#40, by
 Red).

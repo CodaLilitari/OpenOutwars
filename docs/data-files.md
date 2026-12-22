@@ -197,7 +197,7 @@ Type 2801 sets the player start (`g_playerStartPos`), but no shipped file uses i
 | `type` | i16 | that file's special id from `unit_files` |
 | `side` | i32 | Team: 0 friend, 1 enemy, 2 neutral (171, 496 and 113 units across the 38 GOG files); forced to 2 in some network modes |
 | `pos`, `angles` | 3 × i32 each | Initial Position X, Y and Z; H, P and R |
-| `ammunition_type` | i32 | Ammunition Type: 0, 1 or 2 in the shipped files; the last argument to `unit_create` |
+| `ammunition_type` | i32 | Ammunition Type: 0, 1 or 2 in the shipped files; the last argument to `unit_create`, which gives types 1040, 1090, 1150 and 1260 weapon 26, 23 or 25 for it |
 | `flags` | u8 | the check boxes below; the whole byte is stored at unit `+0x3A` |
 | `reserved_8` | 8 bytes | two ints the Builder writes as zero |
 | `orders` | i32 count, then 12 × i32 each | Commands; `unit_orders_parse` (`0x4829C8`) |

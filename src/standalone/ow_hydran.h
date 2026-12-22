@@ -234,6 +234,22 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user, int32_t scal
  * compares (exposed for tests). */
 uint32_t ow_hy_isqrt(uint32_t v);
 
+/* What hydran_move, the vehicles and the marines have in common */
+/* The visual goes to the actor, turned as he is, and is shown. */
+void ow_hy_show(ow_hy_actor *a);
+/* The pitch and the roll toward a slope, by its normal, for somebody who is
+ * turned as mat says (hydran_move and 0x4A66FC) */
+void ow_hy_slope(const int32_t mat[9], const int16_t n[3], int32_t *pitch, int32_t *roll);
+/* What is left of an angle within half a turn either way, by turns of 4096
+ * (0x49E014); ow_hy_angle_wrap goes by 4095. */
+int32_t ow_hy_turn_wrap(int32_t d);
+/* vec3_look_angles (0x49DF20): the angles from one place to another, the pitch
+ * by the level distance */
+void ow_hy_look_angles(const int32_t from[3], const int32_t to[3], int16_t out[3]);
+/* The point so far along the way from one place to another, in the original's
+ * floating point (0x49E040, as 0x4A08B0 and 0x4A6144 use it) */
+void ow_hy_point_along(const int32_t from[3], const int32_t to[3], float dist, int32_t out[3]);
+
 #ifdef __cplusplus
 }
 #endif

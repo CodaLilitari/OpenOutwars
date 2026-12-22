@@ -428,7 +428,7 @@ static void test_the_script_kills(void)
     cue = add_unit(l.mis, "Cue", 1020, 1, 1u, 0u, 3000, -4000, 100);
     near_by = add_unit(l.mis, "Near", 1030, 1, 3u, 0u, 3000, 4000, 100);
     add_order(&l.mis->units[near_by], OW_ORD_FREEZE, 5u, 0, 0, 0);
-    whole = add_unit(l.mis, "Whole", 1100, 1, 1u, 0u, -3000, 4000, 100);
+    whole = add_unit(l.mis, "Whole", 1170, 1, 1u, 0u, -3000, 4000, 100);
     ship = add_unit(l.mis, "Ship", 5012, 0, 1u, 0u, 0, 5000, 2000);
     add_order(&l.mis->units[ship], OW_ORD_HOLD, 5u, 0, 0, 0);
     for (i = 0u; i < 5u; i++) (void)add_unit(l.mis, "Crowd", 1020, 0, 1u, 0u, 1000 * (int32_t)i, -3000, 100);
@@ -464,16 +464,16 @@ static void test_the_script_kills(void)
     ow_sim_damage_unit(l.sim, ship, 5);
     for (i = 0u; i < 5u; i++) OW_ASSERT_EQ_INT(l.sim->counters[i], 1);
 
-    /* What the player could see has burst: three defenders, a turret, a ship. */
+    /* What the player could see has burst: three defenders, a queen, a ship. */
     steps(&l, 1);
     OW_ASSERT_EQ_INT(l.sim->units[ship].alive, 0);
     OW_ASSERT_EQ_INT(bursts(l.sim), 5);
-    OW_ASSERT_EQ_INT(heard(l.sim, 0x48), 3);
-    OW_ASSERT_EQ_INT(heard(l.sim, 0x6D), 1);
+    OW_ASSERT_EQ_INT(heard(l.sim, 0x48), 4);
+    OW_ASSERT_EQ_INT(heard(l.sim, 0xA3), 1);
     for (i = 0u; i < l.sim->fx_event_count; i++) {
         const ow_sim_fx_event *fx = &l.sim->fx_events[i];
         if (fx->kind != OW_FX_EVT_EXPLOSION) continue;
-        OW_ASSERT(fx->radius == (fx->pos[2] > 1500 ? 1920.0f : fx->pos[0] == -3500 ? 480.0f : 384.0f));
+        OW_ASSERT(fx->radius == (fx->pos[2] > 1500 ? 1920.0f : fx->pos[0] == -3500 ? 5120.0f : 384.0f));
         OW_ASSERT(abs(fx->pos[1] - 4500) < 1500);
     }
     level_free(&l);
@@ -683,7 +683,7 @@ static void far_fight(int dead, int32_t *loss)
     uint32_t us, them, i;
     level_new(&l, -1, -1);
     us = add_unit(l.mis, "Us", 300, 0, 5u, 0u, 2000, 2000, 100);
-    them = add_unit(l.mis, "Them", 5040, 1, 1u, 0u, 26000, 25000, 100); /* loses its hit points as one */
+    them = add_unit(l.mis, "Them", 1140, 1, 1u, 0u, 26000, 25000, 100); /* loses its hit points as one */
     add_order(&l.mis->units[us], OW_ORD_ATTACK, 0u, (int32_t)them, 0, 0);
     add_order(&l.mis->units[them], OW_ORD_FREEZE, 5u, 0, 0, 0);
     for (i = 0u; i < 9u; i++)
@@ -1063,6 +1063,245 @@ static void test_dropships_go_down(void)
         steps(&l, 2);
         OW_ASSERT_EQ_INT(l.sim->counters[3], at_once ? 0 : 1);
         OW_ASSERT(!l.sim->units[ships].alive && l.sim->units[ships].hp == 0);
+        level_free(&l);
+    }
+}
+
+/* ---- turrets and vehicles -------------------------------------------------- */
+
+/* How many shots of theirs are in the air, and with which weapon */
+static int shots_of(const level *l, uint32_t ui, int32_t weapon)
+{
+    int k, n = 0;
+    for (k = 0; k < (int)OW_SIM_MAX_PROJECTILES; k++)
+        n += l->sim->projectiles[k].active && l->sim->projectiles[k].owner_unit == (int32_t)ui &&
+             l->sim->projectiles[k].weapon_id == weapon;
+    return n;
+}
+
+static int32_t turned(const level *l, uint32_t ui)
+{
+    const ow_ai_member_view v = look(l, ui, 0);
+    return v.visual_ang[2];
+}
+
+/* A turret turns to the player by 8 a tick, two ticks a step, and shoots from
+ * the first step on, straight ahead. A hit does not throw it up. */
+static void test_a_turret(void)
+{
+    const ow_ai_hit light = {5, 5, 0, RIFLE, 0, 0};
+    level l;
+    uint32_t turret;
+    int32_t was, at[3];
+    int i, k, early = 0, late = 0, hp;
+    level_new(&l, -1, -1);
+    turret = add_unit(l.mis, "Turret", 1100, 1, 1u, 0u, 0, 4000, 100);
+    add_order(&l.mis->units[turret], OW_ORD_HOLD, 5u, 0, 0, 0);
+    level_start(&l);
+    l.sim->units[turret].unarmed = 0;
+    steps(&l, 1);
+    for (i = 0; i < 40 && l.sim->units[turret].target_player < 0; i++) steps(&l, 1);
+    OW_ASSERT(l.sim->units[turret].target_player >= 0);
+    was = turned(&l, turret);
+    for (i = 0; i < 60; i++) {
+        steps(&l, 1);
+        OW_ASSERT_EQ_INT(abs(turned(&l, turret) - was), 16);
+        was = turned(&l, turret);
+        early += shots_of(&l, turret, 24) > 0;
+    }
+    OW_ASSERT(early > 0);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 5000); /* they all went another way */
+    for (i = 0; i < 300; i++) {
+        steps(&l, 1);
+        late += shots_of(&l, turret, 24) > 0;
+    }
+    OW_ASSERT(abs(turned(&l, turret)) > 2040); /* due south */
+    OW_ASSERT(late > 0 && l.sim->player.hp < 5000);
+    hp = look(&l, turret, 0).hp;
+    for (k = 0; k < 3; k++) at[k] = place(&l, turret, 0, k);
+    ow_ai_hurt(l.sim, turret, 0, &light);
+    OW_ASSERT_EQ_INT(look(&l, turret, 0).hp, hp - 5);
+    OW_ASSERT_EQ_INT(place(&l, turret, 0, 2), at[2]);
+    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, OW_WEAP_ROCKET_POD, at), 1);
+    OW_ASSERT(look(&l, turret, 0).hp < hp - 5);
+    OW_ASSERT(at[0] == 0 && at[1] == 4000 && at[2] == 100);
+    level_free(&l);
+}
+
+/* An infighting hopper stays as it was put, seen and hit there, and its shots
+ * find the player by themselves. */
+static void test_an_infighting_hopper(void)
+{
+    level l;
+    uint32_t hoppers;
+    ow_ai_member_view v;
+    int i, k, shots = 0;
+    int32_t at[3];
+    level_new(&l, -1, -1);
+    hoppers = add_unit(l.mis, "Hoppers", 1240, 1, 2u, 0u, 0, 4000, 100);
+    add_order(&l.mis->units[hoppers], OW_ORD_ATTACK, 0u, PLAYERS, 0, 0);
+    level_start(&l);
+    steps(&l, 1);
+    v = look(&l, hoppers, 1);
+    memcpy(at, v.pos, sizeof at);
+    OW_ASSERT(v.shown && memcmp(v.visual_pos, v.pos, sizeof v.pos) == 0);
+    OW_ASSERT(v.signature < 600); /* it has not come from anywhere */
+    for (i = 0; i < 400; i++) {
+        steps(&l, 1);
+        shots += shots_of(&l, hoppers, 22) > 0;
+    }
+    v = look(&l, hoppers, 1);
+    OW_ASSERT(v.shown && memcmp(v.pos, at, sizeof at) == 0 && v.visual_ang[2] == 0);
+    OW_ASSERT(shots > 0 && l.sim->player.hp < 5000);
+    for (k = 0; k < 3; k++) at[k] = v.pos[k];
+    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, OW_WEAP_ROCKET_POD, at), 1);
+    OW_ASSERT(look(&l, hoppers, 1).hp < v.hp);
+    level_free(&l);
+}
+
+/* A truck goes from nav point to nav point, slowly, and turns on the way. */
+static void test_a_truck_on_its_way(void)
+{
+    level l;
+    uint32_t truck;
+    int32_t was[2], way = 0;
+    int i, k, arrived[2] = {0, 0};
+    level_new(&l, -1, -1);
+    l.mis->nav_count = 2u;
+    for (k = 0; k < 2; k++) {
+        l.mis->nav_points[k].world_pos[0] = 2000 + 1000 * k;
+        l.mis->nav_points[k].world_pos[1] = 3000 - 1000 * k;
+        l.mis->nav_points[k].world_pos[2] = 100; /* one on the ground would be out of its sight */
+        l.mis->nav_points[k].acceptance_radius = 5;
+    }
+    truck = add_unit(l.mis, "Truck", 5040, 0, 1u, 0u, 2000, 2000, 60);
+    add_order(&l.mis->units[truck], OW_ORD_PATROL_EVADE, 3u, 2, 0, 1);
+    level_start(&l);
+    steps(&l, 1);
+    for (i = 0; i < 1500; i++) {
+        for (k = 0; k < 2; k++) was[k] = place(&l, truck, 0, k);
+        steps(&l, 1);
+        way = abs(place(&l, truck, 0, 0) - was[0]) + abs(place(&l, truck, 0, 1) - was[1]);
+        OW_ASSERT(way < 12);
+        for (k = 0; k < 2; k++)
+            arrived[k] |= apart(&l, truck, 0, 2000 + 1000 * k, 3000 - 1000 * k) < 200;
+    }
+    OW_ASSERT(arrived[0] && arrived[1]);
+    OW_ASSERT(way > 0);
+    OW_ASSERT_EQ_INT(place(&l, truck, 0, 2), 60); /* up onto the ground, but never down to it */
+    OW_ASSERT(look(&l, truck, 0).shown);
+    level_free(&l);
+}
+
+/* The launcher has nothing for whoever is on the ground, but a missile for a
+ * craft above. */
+static void test_a_launcher(void)
+{
+    int above;
+    for (above = 0; above < 2; above++) {
+        level l;
+        uint32_t launcher, foe;
+        int i, shots = 0;
+        int32_t hp;
+        level_new(&l, -1, -1);
+        launcher = add_unit(l.mis, "Launcher", 5050, 1, 1u, 0u, 0, 5000, 60);
+        add_order(&l.mis->units[launcher], OW_ORD_HOLD, 5u, 0, 0, 0);
+        foe = add_unit(l.mis, "Foe", above ? 5012 : 1030, 0, 1u, 0u, 0, 6000, above ? 3000 : 100);
+        add_order(&l.mis->units[foe], above ? OW_ORD_HOLD : OW_ORD_FREEZE, 5u, 0, 0, 0);
+        level_start(&l);
+        l.sim->units[foe].unarmed = 1;
+        steps(&l, 1);
+        hp = look(&l, foe, 0).hp;
+        for (i = 0; i < 400; i++) {
+            steps(&l, 1);
+            shots += shots_of(&l, launcher, 33) > 0;
+        }
+        OW_ASSERT_EQ_INT(shots > 0, above);
+        OW_ASSERT_EQ_INT(look(&l, foe, 0).hp < hp, above);
+        level_free(&l);
+    }
+}
+
+/* A tank on Search & Destroy goes on its way with its guns on the player, and
+ * the second one never runs out. */
+static void test_a_tank(void)
+{
+    level l;
+    uint32_t tank;
+    int32_t from;
+    int i, big = 0, small = 0;
+    level_new(&l, -1, -1);
+    l.mis->nav_count = 1u;
+    l.mis->nav_points[0].world_pos[0] = 8000;
+    l.mis->nav_points[0].world_pos[1] = 5000;
+    tank = add_unit(l.mis, "Tank", 5060, 1, 1u, 0u, 0, 5000, 60);
+    add_order(&l.mis->units[tank], OW_ORD_SEARCH_DESTROY, 2u, 0, 0, 0);
+    level_start(&l);
+    steps(&l, 1);
+    from = place(&l, tank, 0, 0);
+    for (i = 0; i < 900; i++) {
+        steps(&l, 1);
+        big += shots_of(&l, tank, 32) > 0;
+        small += shots_of(&l, tank, 1) > 0;
+    }
+    OW_ASSERT(big > 0 && small > 0);
+    OW_ASSERT(l.sim->player.hp < 5000);
+    OW_ASSERT(abs(turned(&l, tank)) > 1024);  /* it faces him, */
+    OW_ASSERT(place(&l, tank, 0, 0) - from < 8000);
+    level_free(&l);
+}
+
+/* Two tanks on Patrol & Defend. The first one has got there, so it stands and
+ * shoots whether it is its turn or not. The other one does not get there: so
+ * near the first one its way is the one away from him, which is not where it
+ * looks. */
+static void test_tanks_take_turns(void)
+{
+    level l;
+    uint32_t tanks;
+    int i, shots = 0;
+    level_new(&l, -1, -1);
+    l.mis->nav_count = 1u;
+    l.mis->nav_points[0].world_pos[0] = 3000;
+    l.mis->nav_points[0].world_pos[1] = 5000;
+    l.mis->nav_points[0].world_pos[2] = 100;
+    l.mis->nav_points[0].acceptance_radius = 5;
+    tanks = add_unit(l.mis, "Tanks", 5060, 1, 2u, 0u, 2900, 5000, 60);
+    add_order(&l.mis->units[tanks], OW_ORD_PATROL_DEFEND, 2u, 0, 0, 0);
+    level_start(&l);
+    for (i = 0; i < 1500; i++) {
+        steps(&l, 1);
+        OW_ASSERT(apart(&l, tanks, 0, 2900, 5000) < 16);
+        shots += shots_of(&l, tanks, 1) + shots_of(&l, tanks, 32) > 0;
+    }
+    OW_ASSERT_EQ_INT(l.sim->units[tanks].target_player, 0);
+    OW_ASSERT(shots > 100 && shots < 1400);
+    OW_ASSERT(apart(&l, tanks, 1, 2900, 5000) < 300);
+    level_free(&l);
+}
+
+/* A truck on Escort goes after a squad, and after the player while his marines
+ * live; with nobody to go after it stays. It takes the order for one about a
+ * unit whatever its target is. */
+static void test_a_truck_on_escort(void)
+{
+    int trial;
+    for (trial = 0; trial < 4; trial++) {
+        level l;
+        uint32_t truck, others;
+        int32_t off;
+        level_new(&l, trial & 1 ? 0 : -1, -1);
+        others = add_unit(l.mis, "Others", 1030, 0, 1u, 0u, 2000, 3000, 100);
+        add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        truck = add_unit(l.mis, "Truck", 5040, 0, 1u, 0u, 2000, 1500, 60);
+        add_order(&l.mis->units[truck], OW_ORD_ESCORT, trial == 3 ? 5u : 0u,
+                  trial == 0 ? (int32_t)others : PLAYERS, 0, 0);
+        level_start(&l);
+        steps(&l, 900);
+        off = trial == 0 ? apart(&l, truck, 0, 2000, 3000)
+            : trial & 1  ? apart(&l, truck, 0, l.sim->player.pos[0], l.sim->player.pos[1])
+                         : apart(&l, truck, 0, 2000, 1500);
+        OW_ASSERT(off < 100);
         level_free(&l);
     }
 }
@@ -1578,6 +1817,13 @@ int main(void)
     OW_RUN_TEST(test_whom_it_takes);
     OW_RUN_TEST(test_the_crafts);
     OW_RUN_TEST(test_dropships_go_down);
+    OW_RUN_TEST(test_a_turret);
+    OW_RUN_TEST(test_an_infighting_hopper);
+    OW_RUN_TEST(test_a_truck_on_its_way);
+    OW_RUN_TEST(test_a_launcher);
+    OW_RUN_TEST(test_a_tank);
+    OW_RUN_TEST(test_tanks_take_turns);
+    OW_RUN_TEST(test_a_truck_on_escort);
     OW_RUN_TEST(test_everybody_is_drawn);
     OW_RUN_TEST(test_the_models_stances);
     OW_RUN_TEST(test_a_hopper_walks);

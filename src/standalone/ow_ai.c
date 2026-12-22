@@ -1906,12 +1906,14 @@ static void ai_member_order(const ow_sim *sim, uint32_t ui, ow_hy_world *w)
 {
     const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
     uint32_t idx;
+    int about;
     ai_squad_order(sim, ui, &w->order);
     idx = w->order.nav[0];
-    w->order_unit_is_player = w->order.target == 0u && (int32_t)idx == sim->player.unit_index;
+    about = w->order.target == 0u || w->order.command == OW_ORD_ESCORT; /* this one never looks at the target type */
+    w->order_unit_is_player = about && (int32_t)idx == sim->player.unit_index;
     w->order_unit_pos = NULL;
     w->order_actor = -1;
-    if (w->order.target == 0u && !w->order_unit_is_player && idx < sim->unit_count && ctx != NULL &&
+    if (about && !w->order_unit_is_player && idx < sim->unit_count && ctx != NULL &&
         ctx->actors.by_mis[idx] >= 0 && sim->units[idx].alive) {
         const ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[idx]];
         int32_t m;
@@ -2071,8 +2073,9 @@ static void ai_first_mate(const ow_ai_ctx *ctx, ow_hy_world *w)
 static int ai_unit_pos(void *user, int32_t unit, int32_t out[3])
 {
     const ow_sim *sim = (const ow_sim *)user;
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
     if (unit < 0 || (uint32_t)unit >= sim->unit_count) return 0;
-    memcpy(out, sim->units[unit].pos, sizeof sim->units[unit].pos);
+    memcpy(out, unit == sim->player.unit_index ? ctx->mates_from : sim->units[unit].pos, 3 * sizeof *out);
     return 1;
 }
 
@@ -2174,11 +2177,11 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.unit_user = sim;
         w.ward = ai_ward;
         w.ward_user = sim;
-        if (ow_marine_type(sq->type)) {
+        w.squad_step = u->route_step;
+        w.arrived = u->arrived_members;
+        if (ow_marine_type(sq->type) || ow_hy_vehicle_type(sq->type)) {
             /* these take 70 Hz ticks in normal play too */
             if (sim->clock.dt_ticks > 0) w.dt_ticks = sim->clock.dt_ticks;
-            w.squad_step = u->route_step;
-            w.arrived = u->arrived_members;
             w.cease_fire = ctx->cease_fire;
         }
         w.unarmed = u->unarmed;

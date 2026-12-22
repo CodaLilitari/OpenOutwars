@@ -632,12 +632,12 @@ static void test_lod9_target_scoring_and_13_orders(void)
 
     /* Regression #7: the tactical Attack fallback must reach its nav
      * radius without stalling at 640u. Use a class still on that path:
-     * the truck, whose own driving is not ported. */
+     * the rail car, whose own tick is not ported. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "AtkN0", 2000, 0, 100);
         uint32_t n1 = add_nav(mis, "AtkN1", 4000, 0, 100);
-        uint32_t ra = add_unit(mis, "RouteAtk", 0x13B0, 1, 1u, 0u, 0, 0, 100);
+        uint32_t ra = add_unit(mis, "RouteAtk", 0x0474, 1, 1u, 0u, 0, 0, 100);
         add_order(&mis->units[ra], OW_ORD_ATTACK, 3u, 2, (int32_t)n0, (int32_t)n1);
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "atk_route_test", mis, NULL, NULL, 77u), 0);
         sim->player.cloak_ms = 60000; /* ensure RouteAtk follows nav route */
@@ -748,8 +748,8 @@ static void test_lod9_target_scoring_and_13_orders(void)
     }
 
     /* 4c. Exercise ALL 13 AI orders (0..12) + friendly wingman escort. No
-     * class of the original has a rule for Hide Behind, so a class that runs
-     * its own rules stays put; the truck shows the tactical AI's version. */
+     * Hydran has a rule for Hide Behind, so a class that runs its own rules
+     * stays put; the rail car shows the tactical AI's version. */
     init_empty_mission(mis);
     {
         uint32_t n0 = add_nav(mis, "NorthNav", 0, 5000, 100);
@@ -762,7 +762,7 @@ static void test_lod9_target_scoring_and_13_orders(void)
         uint32_t u_hold   = add_unit(mis, "O5_Hold",    0x044C, 1, 1u, 5u,   300, 0, 100);
         uint32_t u_freeze = add_unit(mis, "O6_Freeze",  0x03FC, 1, 1u, 6u,   400, 0, 100);
         uint32_t u_exit   = add_unit(mis, "O7_Exit",    0x03FC, 1, 1u, 7u,   500, 0, 100);
-        uint32_t u_hide   = add_unit(mis, "O8_Hide",    0x13B0, 1, 1u, 0u,   600, 0, 100);
+        uint32_t u_hide   = add_unit(mis, "O8_Hide",    0x0474, 1, 1u, 0u,   600, 0, 100);
         uint32_t u_escort = add_unit(mis, "O9_Wingman", 0x0064, 0, 1u, 5u,  -150, -150, 100);
         uint32_t u_fireon = add_unit(mis, "O10_FireOn", 0x0406, 1, 1u, 0u,   700, 0, 100);
         uint32_t u_hunt   = add_unit(mis, "O11_Hunt",   0x0424, 1, 1u, 0u,  5000, 0, 400);

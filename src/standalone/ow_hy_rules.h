@@ -14,7 +14,8 @@
  *     runs it each tick until its end function returns nonzero.
  *
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50),
- * and the setups of the other ground classes most of the same ones.
+ * and the setups of the other ground classes most of the same ones. The
+ * turrets and the vehicles have none (ow_hy_vehicle_rules.c).
  * ow_ua_runs_rules says which classes are ported.
  */
 #ifndef OW_HY_RULES_H
@@ -125,6 +126,14 @@ typedef struct ow_hy_ward {
     int16_t squad_index;  /* +0xDC */
 } ow_hy_ward;
 
+/* The vehicles on Patrol & Defend take turns to stop and shoot (0xF853C4,
+ * 0x52BBDC). One count for all of them, which goes on from mission to mission
+ * in the original. */
+typedef struct ow_hy_convoy {
+    int32_t who;                 /* by his number, 0 at first */
+    int32_t wait;                /* updates until the next one's turn, 30 at first */
+} ow_hy_convoy;
+
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
     int32_t floor_loss;          /* member HP lost during this squad update */
@@ -149,6 +158,7 @@ struct ow_hy_world {
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
     ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
+    ow_hy_convoy *convoy;         /* the vehicles' turns; ow_ua_tick sets this. NULL: nobody's */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
     int32_t   player_actor;       /* his place in the list of actors (+0x38), after all the squads' members;
@@ -216,6 +226,9 @@ struct ow_hy_world {
      * first members as live are threatened (+0x16A). ow_ua_tick sets this too.
      * NULL, for isolated updates: he is. */
     void    (*alarm)(void *user);
+    /* where the squad's member of that number is; 0 past as many as live.
+     * ow_ua_tick sets this. NULL: he is alone. */
+    int     (*fellow)(void *user, int32_t number, int32_t out[3]);
     void     *die_user;
     /* nobody of the squad is left after such a fall: its end is told at once
      * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */
@@ -230,6 +243,21 @@ typedef struct ow_hy_hover_counter {
     int8_t direction;
     int16_t count, limit;
 } ow_hy_hover_counter;
+
+/* What a vehicle (5040, 5050 and 5060) has instead of rules */
+typedef struct ow_hy_drive {
+    int32_t number, living;       /* +0x150 and the squad's +0x3B; ow_ua_tick sets these two */
+    uint8_t arrived;              /* +0x46, and this */
+    uint8_t hold;                 /* +0x1F8: it holds its fire and looks where it goes */
+    uint8_t round;                /* +0x19C: way is a way round, and not the goal */
+    int16_t look[3];              /* +0x194: toward the target or the way */
+    int32_t goal[3];              /* +0x188 */
+    int32_t way[3];               /* +0x1A0 */
+    int32_t sweep, turn;          /* +0x1AC, +0x1B0: the search for a way round, how wide and where */
+    int32_t part;                 /* +0x1B4: and how far, a part of the way to the goal */
+    int32_t vel[2];               /* +0x1B8, +0x1BC: to the side and ahead */
+    int32_t wait;                 /* +0x170: ticks until it is sure to shoot again */
+} ow_hy_drive;
 
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
@@ -336,6 +364,7 @@ typedef struct ow_hy_laborer {
     int32_t  ward_actor;          /* as target_actor */
     uint8_t  first_guard;         /* +0x16C: the one who stays with the ward */
     uint8_t  promoted;            /* +0x1FC: he has become that one in this update */
+    ow_hy_drive drive;            /* the vehicles' */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
@@ -358,6 +387,14 @@ void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
 void ow_hy_flyer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                       uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                       int32_t scale);
+
+/* The turret 1100, the infighting hopper 1240, the truck 5040, the launcher
+ * 5050 and the tank 5060 (ow_hy_vehicle_rules.c), which have no rules. */
+int  ow_hy_vehicle_type(int32_t type);
+void ow_hy_vehicle_init(ow_hy_laborer *l, const int32_t pos[3], int32_t side, int32_t hp, int32_t type);
+void ow_hy_vehicle_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
+                        uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
+                        int32_t scale);
 
 /* The defenders: mortar 1030 (0x423910), missile 1090 (0x451CD0) and small
  * 1110 (0x451D30). Every order they register is ported. */

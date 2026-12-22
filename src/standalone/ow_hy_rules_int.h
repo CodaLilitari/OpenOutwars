@@ -3,10 +3,12 @@
  * ow_hy_rules.c has the lists, the orders, the ground tick, the guns and the
  * hunts of the laborer, the defenders and the assassins; ow_hy_ground_rules.c
  * has the berzerkers, the spawn, the hopper, the shredder and the royal guard;
- * ow_hy_flyer_rules.c has all who fly. */
+ * ow_hy_flyer_rules.c has all who fly, and ow_hy_vehicle_rules.c the turrets
+ * and the vehicles. */
 #ifndef OW_HY_RULES_INT_H
 #define OW_HY_RULES_INT_H
 
+#include "ow_combat.h"
 #include "ow_hy_rules.h"
 
 /* 32-bit arithmetic that wraps as the original's does */
@@ -55,6 +57,20 @@ int hyr_floor_death(ow_hy_rule_ctx *c);
 /* How far the listener is, which is only asked for somebody alive who has a
  * target: 0 for the others */
 int32_t hyr_listener_dist(const ow_hy_rule_ctx *c);
+
+/* One of an actor's two weapon slots (+0x58 and +0x90) */
+typedef struct hyr_gun {
+    const ow_weapon_spec *spec; /* NULL: none */
+    int32_t *magazine, *cooldown, *recharge;
+    int32_t capacity;
+} hyr_gun;
+/* Both, after weapon_cooldown_tick (0x475808) */
+void hyr_guns_tick(ow_hy_rule_ctx *c, hyr_gun g[2]);
+int  hyr_gun_ready(const hyr_gun *g); /* 0x4753BC */
+/* actor_fire_weapon (0x4539A0): a shot with the spread, from the muzzle turned
+ * as the visual is, if the slot is ready. to: where the target is */
+void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
+               int32_t pitch, int32_t yaw, const int32_t to[3]);
 
 /* The targeting's three rules; first is the one before "target the closest
  * player", script_target for all but a guard. */
