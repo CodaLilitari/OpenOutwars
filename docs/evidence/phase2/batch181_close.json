@@ -30,7 +30,7 @@
     "mik01_soft_with_tile_ref": "mik01-soft passed with 964 installs, 1877 polls, 0 surface samples, 5 matching software tile samples against mik01-tile-ref",
     "mik01_d3d": "mik01-d3d passed (GOG windowed D3D) with 964 installs, 1876 polls, 0 surface samples (GOG ddraw.dll GetRenderTarget returns 0x80070057)",
     "mik01_soft_shadow": "mik01-soft-shadow passed with 964 installs, 56 shadow trampolines, 0 mismatches, 1869 polls",
-    "targets_table": "Checked 1017 targets, 122 unresolved observed, 0 during play"
+    "targets_table": "Checked 1017 targets, 121 unresolved observed, 0 during play"
   },
   "runs": {
     "mik01-soft": {
@@ -344,18 +344,18 @@
     "combined_unobserved": 367,
     "by_classification": {
       "mapped original": {
-        "total": 77,
-        "observed": 22,
+        "total": 78,
+        "observed": 23,
         "unobserved": 55,
         "observed_in_mission": 4,
-        "observed_outside_only": 18
+        "observed_outside_only": 19
       },
       "unresolved": {
-        "total": 286,
-        "observed": 122,
+        "total": 285,
+        "observed": 121,
         "unobserved": 164,
         "observed_in_mission": 0,
-        "observed_outside_only": 122
+        "observed_outside_only": 121
       },
       "installed": {
         "total": 645,
@@ -379,6 +379,6 @@
         "observed_outside_only": 4
       }
     },
-    "check_table_verdict": "Checked 1017 targets, 122 unresolved observed, 0 during play"
+    "check_table_verdict": "Checked 1017 targets, 121 unresolved observed, 0 during play"
   }
 }

@@ -184,6 +184,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_marine.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_ground_rules.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_hy_flyer_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_steer.c"
     "${OW_REPO_ROOT}/src/standalone/ow_fly_steer.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sim.c"

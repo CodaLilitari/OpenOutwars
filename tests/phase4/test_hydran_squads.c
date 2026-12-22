@@ -1,5 +1,5 @@
-/* test_hydran_squads.c - squads of ground Hydrans (ow_hy_rules.c,
- * ow_hy_ground_rules.c, ow_hydran.c) against outwars.exe
+/* test_hydran_squads.c - squads of Hydrans and of the crafts (ow_hy_rules.c,
+ * ow_hy_ground_rules.c, ow_hy_flyer_rules.c, ow_hydran.c) against outwars.exe
  *
  * tools/emulate_hydrans.py runs squads of each class in the original and
  * prints hydran_squads_golden.h; this makes the same scenes from the same
@@ -95,6 +95,7 @@ typedef struct scene {
     int32_t salt, cover, walls, rise, holes, slopes, level, frame, pace;
     int unarmed, held, female, dies;
     int recalled; /* a script calls the squad back when the last one has died */
+    int glides;   /* the player's glider is out */
     ow_mis_bound bottom;
     ow_hy_order_view order;
     uint32_t seed;
@@ -109,6 +110,8 @@ typedef struct changes {
     int32_t who, damage, least;
     int lines_up;
     int32_t before, reach, side, off;
+    int glider, tilts; /* the glider out or in again; and a flyer looks up or down */
+    int32_t tilt;
 } changes;
 
 static const int32_t NEAR_BY[3] = {300, 2500, 12000};
@@ -119,6 +122,13 @@ static void span3_from(int32_t out[3], const int32_t from[3], int32_t xy, int32_
     out[1] = from[1] + span(xy);
     out[2] = from[2] + span(z);
 }
+
+static int flies(int32_t type)
+{
+    return type == 1040 || type == 1060 || type == 1200 || type == 1300 || type == 5012 || type == 5028;
+}
+
+static int winged(int32_t type) { return type == 1040 || type == 1060; }
 
 /* The order of the draws is emulate_hydrans.py's (order). */
 static void pick_order(ow_hy_order_view *o, int which)
@@ -193,6 +203,23 @@ static void pick_scene(scene *s, int which)
     s->seed |= (uint32_t)pick(0x8000);
     s->frame = pick(1000);
     s->pace = pick(3);
+    if (flies(squad_golden[which].type)) { /* on more levels than one */
+        static const int32_t heights[3] = {0, 1000, 5000};
+        s->glides = pick(3) == 0;
+        s->level -= heights[pick(3)];
+        for (i = 0; i < NAVS; i++) s->navs[i][2] += span(2500);
+        for (i = 0; i < FOES; i++) s->foes[i][2] += span(2500);
+        s->mate[2] += span(2500);
+        s->player[2] += span(2500);
+        for (i = pick(4) == 0 ? 0 : NAVS; i < NAVS; i++) { /* a long way to go */
+            s->navs[i][0] += 4 * span(15000);
+            s->navs[i][1] += 4 * span(15000);
+        }
+        if (pick(4) == 0) /* and the player is far off */
+            s->player[0] += 4 * span(15000);
+        if (pick(4) == 0) /* the world ends where they are */
+            s->bottom.value = (s->pos[2] + span(600)) >> 5;
+    }
 }
 
 static void pick_changes(changes *c, const scene *s)
@@ -200,6 +227,10 @@ static void pick_changes(changes *c, const scene *s)
     /* one tick in so many by the scene's pace; at pace 0 nobody runs */
     static const int32_t line_ups[3] = {40, 4, 15};
     static const int32_t dts[7] = {1, 1, 2, 2, 2, 3, 4}, none[3] = {0, 0, 0};
+    /* the distances and angles that the rules ask for, the last eight only the flyers' */
+    static const int32_t edges[28] = {0, 1, 0x38, 0x39, -0x38, -0x39, 0xE2, 0xE3, 0xE4, -0xE2, -0xE3, -0xE4,
+                                      0x71, 0x72, -0x71, -0x72, 0x155, 0x156, -0x155, -0x156,
+                                      0x11C, 0x11D, -0x11C, -0x11D, 0x200, 0x201, -0x200, -0x201};
     memset(c, 0, sizeof *c);
     c->dt = dts[pick(7)];
     c->runs = pick(8) == 0;
@@ -222,9 +253,6 @@ static void pick_changes(changes *c, const scene *s)
     }
     c->lines_up = pick(line_ups[s->pace]) == 0;
     if (c->lines_up) {
-        /* the distances and angles that the rules ask for */
-        static const int32_t edges[20] = {0, 1, 0x38, 0x39, -0x38, -0x39, 0xE2, 0xE3, 0xE4, -0xE2, -0xE3, -0xE4,
-                                          0x71, 0x72, -0x71, -0x72, 0x155, 0x156, -0x155, -0x156};
         c->before = pick(s->members);
         c->reach = squad_golden[s->which].reach[pick(squad_golden[s->which].reaches)];
         c->reach += pick(2);
@@ -240,9 +268,25 @@ static void pick_changes(changes *c, const scene *s)
         if (pick(4) == 0)
             c->damage += 10 + 10 * pick(6);
     }
+    if (flies(squad_golden[s->which].type)) {
+        c->glider = pick(40) == 0;
+        c->tilts = c->lines_up;
+        if (c->lines_up) {
+            c->off = edges[pick(28)];
+            c->tilt = edges[pick(28)];
+        }
+    }
 }
 
 /* ---- the world ------------------------------------------------------------ */
+
+/* Somebody who is not of the squad, as his record says, which stays as it is
+ * while a flying berzerker has him */
+typedef struct other {
+    int32_t pos[3];
+    int16_t ang[3];
+    int held;
+} other;
 
 typedef struct world {
     ow_unit_actors ua;
@@ -252,6 +296,7 @@ typedef struct world {
     scene s;
     uint32_t seed;
     int32_t player[3], run[3], foe_run[3], foe_at[FOES][3];
+    other others[MATES + FOES + 1]; /* in the order of the list of actors: the player is the last */
     int32_t calls[4096];
     int called;
     uint32_t heard; /* how many of the actors' noises the records have */
@@ -262,6 +307,12 @@ static world g_w;
 /* The list of actors: the squad, the player's marines, the others, the player */
 static int32_t actor_mate(void) { return g_w.s.members; }
 static int32_t actor_player(void) { return g_w.s.members + MATES + FOES; }
+
+static other *other_of(int32_t index)
+{
+    index -= g_w.s.members;
+    return index >= 0 && index <= MATES + FOES ? &g_w.others[index] : NULL;
+}
 
 static void called(int32_t what, uint32_t h)
 {
@@ -342,6 +393,13 @@ static void world_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b, int3
     called(4, mix(v, 5));
 }
 
+static void world_puff(void *user, const int32_t pos[3], int32_t size, int32_t light)
+{
+    const int32_t v[6] = {pos[0], pos[1], pos[2], size, 2, light}; /* always of the second kind */
+    (void)user;
+    called(7, mix(v, 6));
+}
+
 /* What his unit's events hear of a member, as ow_sim_unit_hit and
  * ow_sim_unit_dies tell it: hurt (2) or only hit (1), and the last one's death */
 static void member_hit(void *user, int32_t lost)
@@ -359,8 +417,10 @@ static void last_died(ow_hy_world *w)
 
 static void member_died(void *user)
 {
-    ow_hy_assassin_release(&((ow_ua_member *)user)->lab, &g_w.captive); /* ai_member_died */
-    if (g_w.ua.squads[0].living <= 0)
+    ow_hy_laborer *l = &((ow_ua_member *)user)->lab;
+    if (!l->flyer) /* ai_member_died; the original's flying berzerker keeps whom it has */
+        ow_hy_assassin_release(l, &g_w.captive);
+    if (g_w.ua.squads[0].over)
         last_died(NULL);
 }
 
@@ -413,30 +473,51 @@ static int world_launch(const ow_hy_world *w, const ow_hy_shot *shot)
 
 static int world_actor(void *user, int32_t index, int32_t out[3])
 {
-    const int32_t foe = index - g_w.s.members - MATES;
+    const other *o = other_of(index);
     (void)user;
     if (index < g_w.s.members) /* one of its own, as long as the squad's record names nobody */
         return ow_ua_actor_pos(&g_w.ua, index, out);
-    if (index >= g_w.s.members && index < g_w.s.members + MATES) {
-        memcpy(out, g_w.s.mate, sizeof g_w.s.mate);
-        out[0] += 300 * (index - g_w.s.members);
-        return 1;
-    }
-    if (foe < 0 || foe >= FOES)
+    if (o == NULL || index == actor_player())
         return 0;
-    memcpy(out, g_w.foe_at[foe], sizeof g_w.foe_at[foe]);
+    memcpy(out, o->pos, sizeof o->pos);
     return 1;
 }
 
 static int world_actor_faces(void *user, int32_t index, int16_t out[3])
 {
+    const other *o = other_of(index);
     (void)user;
     if (index < g_w.s.members)
         return ow_ua_actor_ang(&g_w.ua, index, out);
-    if (index >= actor_player())
+    if (o == NULL || index == actor_player())
         return 0;
-    memcpy(out, g_w.s.faces[index < g_w.s.members + MATES ? 1 : 2], 3 * sizeof *out);
+    memcpy(out, o->ang, sizeof o->ang);
     return 1;
+}
+
+static int world_grip(void *user, int32_t index, int hold)
+{
+    other *o = other_of(index);
+    (void)user;
+    if (index < g_w.s.members)
+        return ow_ua_grip(&g_w.ua, index, hold);
+    if (o == NULL)
+        return 0;
+    if (hold >= 0)
+        o->held = hold;
+    return o->held;
+}
+
+static void world_carry(void *user, int32_t index, const int32_t pos[3], const int16_t ang[3])
+{
+    other *o = other_of(index);
+    (void)user;
+    if (index < g_w.s.members)
+        ow_ua_carry(&g_w.ua, index, pos, ang);
+    if (o == NULL)
+        return;
+    memcpy(o->pos, pos, sizeof o->pos);
+    memcpy(o->ang, ang, sizeof o->ang);
 }
 
 static int world_unit(void *user, int32_t unit, int32_t out[3])
@@ -531,22 +612,27 @@ static void begin_scene(void)
     w->probe = world_probe;
     w->launch = world_launch;
     w->post_event = world_event;
+    w->puff = world_puff;
     w->last_died = last_died;
     w->strike = world_strike;
     w->actor_pos = world_actor;
     w->actor_ang = world_actor_faces;
+    w->grip = world_grip;
+    w->carry = world_carry;
     w->unit_pos = world_unit;
     w->unit_ang = world_unit_faces;
     w->ward = world_ward;
     memset(&g_w.foe, 0, sizeof g_w.foe);
     g_w.foe.living = s->living;
     g_w.foe.actor = s->members + MATES;
-    w->player_ang = g_w.s.faces[0];
-    w->mate_ang = g_w.s.faces[1];
-    w->player_pos = w->listener_pos = g_w.player;
+    memset(g_w.others, 0, sizeof g_w.others);
+    w->player_pos = g_w.others[MATES + FOES].pos;
+    w->player_ang = g_w.others[MATES + FOES].ang;
+    w->mate_ang = g_w.others[0].ang;
+    w->listener_pos = g_w.player;
     w->player_actor = actor_player();
+    w->player_gliding = s->glides;
     w->has_mate = s->mates > 0;
-    memcpy(w->mate_pos, s->mate, sizeof w->mate_pos);
     w->mate_actor = actor_mate();
     w->unarmed = s->unarmed;
     memset(&g_w.captive, 0, sizeof g_w.captive);
@@ -561,9 +647,40 @@ static void begin_scene(void)
     set_order(&s->order);
 }
 
+/* What only some of the flyers keep */
+static void put_craft(const ow_hy_laborer *l)
+{
+    switch (l->type) {
+    case 1040:
+    case 1060:
+        put(l->growl_timer);
+        put(l->growl_sound);
+        put(l->beat_frame);
+        put(l->wing_motion);
+        if (l->type == 1060) break;
+        put(l->holding);
+        put(l->captive);
+        break;
+    case 1300:
+        put(l->started);
+        break;
+    case 5012:
+    case 5028:
+        put(l->engine_was);
+        put(l->engine_on);
+        break;
+    default:
+        break;
+    }
+}
+
 /* What only some classes keep, and the motion and its frame */
 static void put_special(const ow_hy_laborer *l, const ow_hy_actor *a)
 {
+    if (l->flyer) {
+        put_craft(l);
+        return;
+    }
     switch (l->type) {
     case 1250:
         put(l->dashed);
@@ -601,29 +718,30 @@ static void put_special(const ow_hy_laborer *l, const ow_hy_actor *a)
     }
 }
 
-/* One who is dead keeps no more than his place and what his class has. */
-static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
+/* What the steering of both kinds has in common */
+static void put_aims(const ow_hy_laborer *l)
 {
-    static const int32_t nowhere[3] = {0, 0, 0};
-    static const int16_t none[3] = {0, 0, 0};
-    const ow_hy_laborer *l = &mb->lab;
-    const ow_hy_actor *a = &mb->hy;
     const ow_hy_steer *s = &l->steer;
-    const ow_hy_brain *br = &a->brain;
-    int i, k;
-    put(mb->alive ? l->hp : 0);
-    put(mb->rank);
-    put(mb->signature);
-    put3(a->pos);
-    put3s(a->ang);
-    put3s(mb->visual < 0 ? none : ua->vis_ang[mb->visual]);
-    put3(mb->visual < 0 ? nowhere : a->model.pos);
-    put(mb->visual >= 0 && a->model.dirty);
-    if (!mb->alive) {
-        put_special(l, a);
-        return;
-    }
-    put(whom(l->target, l->target_actor));
+    put(s->probe);
+    put(s->probe_base);
+    put(s->avoid);
+    put(s->avoid_step);
+    put(s->side);
+    put3s(s->heading);
+    put3(s->point);
+    put(s->state);
+    put(s->active);
+    put(l->steer_target == 1 ? 1 : l->steer_target == 2 ? whom(4, l->steer_nav)
+        : l->steer_target == 3 ? whom(l->steer_tkind, l->steer_tidx) : 0x7FFF);
+    put(s->mode);
+    put(s->frames);
+    put(s->duration);
+    put3(s->wander);
+}
+
+static void put_walking(const ow_hy_laborer *l, const ow_hy_actor *a)
+{
+    const ow_hy_steer *s = &l->steer;
     put(l->en178);
     put(l->en17c);
     put(l->en180);
@@ -649,22 +767,7 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
     put(a->fell_long);
     put(a->body.ground_z);
     put3(a->body.neg_normal);
-    /* the steering */
-    put(s->probe);
-    put(s->probe_base);
-    put(s->avoid);
-    put(s->avoid_step);
-    put(s->side);
-    put3s(s->heading);
-    put3(s->point);
-    put(s->state);
-    put(s->active);
-    put(l->steer_target == 1 ? 1 : l->steer_target == 2 ? whom(4, l->steer_nav)
-        : l->steer_target == 3 ? whom(l->steer_tkind, l->steer_tidx) : 0x7FFF);
-    put(s->mode);
-    put(s->frames);
-    put(s->duration);
-    put3(s->wander);
+    put_aims(l);
     put(s->since_check);
     put(s->evade_frame);
     put(s->evade_frames);
@@ -672,6 +775,70 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
     put(s->evading);
     put3(s->last_pos);
     put(s->stuck);
+}
+
+/* The same for those who fly, who have most of it elsewhere */
+static void put_flying(const ow_hy_laborer *l, const ow_hy_actor *a)
+{
+    int k;
+    put(l->en178);
+    put(l->en17c);
+    put(l->en180);
+    put(l->threatened);
+    put(l->route_step);
+    put3(l->nav_pos);
+    put(l->facing_target);
+    put(l->last_hp);
+    put(l->damaged);
+    put(l->low_hp);
+    put(l->sight);
+    put(l->threat_frames);
+    put(l->hunt_frames);
+    put(l->hunt_wait);
+    put3(l->hunt_point);
+    put(l->hunt_kind);
+    put(l->sees_target);
+    put(l->air_hunt);
+    put(l->circling);
+    put(a->placed);
+    for (k = 0; k < 3; k++) {
+        const ow_hy_hover_counter *h = &l->hover[k];
+        put(h->fresh);
+        put(h->returning);
+        put(h->direction);
+        put(h->count);
+        put(h->limit);
+    }
+    put_aims(l);
+    put(l->steer.pitch_offset);
+}
+
+/* One who is dead keeps no more than his place and what his class has. */
+static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
+{
+    static const int32_t nowhere[3] = {0, 0, 0};
+    static const int16_t none[3] = {0, 0, 0};
+    const ow_hy_laborer *l = &mb->lab;
+    const ow_hy_actor *a = &mb->hy;
+    const ow_hy_brain *br = &a->brain;
+    int i, k;
+    put(mb->alive ? l->hp : 0);
+    put(mb->rank);
+    put(mb->signature);
+    put3(a->pos);
+    put3s(a->ang);
+    put3s(mb->visual < 0 ? none : ua->vis_ang[mb->visual]);
+    put3(mb->visual < 0 ? nowhere : a->model.pos);
+    put(mb->visual >= 0 && a->model.dirty);
+    if (!mb->alive) {
+        put_special(l, a);
+        return;
+    }
+    put(whom(l->target, l->target_actor));
+    if (l->flyer)
+        put_flying(l, a);
+    else
+        put_walking(l, a);
     /* the brain and the body */
     put(br->count);
     for (i = 0; i < br->count; i++) {
@@ -699,8 +866,25 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
         put(!armed ? 0 : k == 0 ? l->recharge : l->second.recharge);
     }
     put(mb->visual < 0 ? 0 : a->motion.shown);
-    put(mb->visual < 0 ? 0 : a->motion.shown_frame);
+    if (!l->flyer)
+        put(mb->visual < 0 ? 0 : a->motion.shown_frame);
     put_special(l, a);
+}
+
+/* The player's body, and who hangs where, for the class that carries them off */
+static void put_the_others(void)
+{
+    int i;
+    put(g_w.captive.held);
+    put3(g_w.captive.pos);
+    put3s(g_w.captive.ang);
+    put3(g_w.captive.vel);
+    put3(g_w.captive.ang_vel);
+    for (i = 0; i <= MATES + FOES; i++) {
+        put(g_w.others[i].held);
+        put3(g_w.others[i].pos);
+        put3s(g_w.others[i].ang);
+    }
 }
 
 static void put_squad(void)
@@ -723,11 +907,18 @@ static void put_squad(void)
     put(sq->living);
     put(sq->target_kind);
     put(sq->target_index);
+    if (winged(sq->type)) {
+        put(g_w.ua.wings[sq->type == 1060].beat);
+        put(g_w.ua.wings[sq->type == 1060].glide);
+    }
     for (i = 0; i < sq->members; i++)
         put_member(&g_w.ua, &sq->m[i]);
+    if (sq->type == 1040)
+        put_the_others();
 }
 
-/* Everybody else in one place, due north or south of a member, and still */
+/* Everybody else in one place, due north or south of a member, and still. A
+ * flyer looks up or down as well. */
 static void line_up(const changes *c)
 {
     ow_hy_actor *a = &g_w.ua.squads[0].m[c->before].hy;
@@ -735,13 +926,40 @@ static void line_up(const changes *c)
     int i;
     memcpy(g_w.player, a->pos, sizeof g_w.player);
     g_w.player[1] += c->side * c->reach;
-    memcpy(g_w.captive.pos, g_w.player, sizeof g_w.player);
     memcpy(g_w.s.mate, g_w.player, sizeof g_w.player);
-    memcpy(g_w.w.mate_pos, g_w.player, sizeof g_w.player);
     for (i = 0; i < FOES; i++) memcpy(g_w.foe_at[i], g_w.player, sizeof g_w.player);
     memset(g_w.run, 0, sizeof g_w.run);
     memset(g_w.foe_run, 0, sizeof g_w.foe_run);
     a->ang[2] = (int16_t)(yaw > 2047 ? yaw - 4096 : yaw);
+    if (c->tilts)
+        a->ang[0] = (int16_t)c->tilt;
+}
+
+static void place(int i, const int32_t pos[3], int32_t aside, const int16_t faces[3])
+{
+    other *o = &g_w.others[i];
+    memcpy(o->pos, pos, sizeof o->pos);
+    o->pos[0] += aside;
+    memcpy(o->ang, faces, sizeof o->ang);
+}
+
+/* The records of all the others for this tick: who hangs somewhere stays
+ * there, but the player's is made anew from his body. */
+static void place_the_others(void)
+{
+    int i, k;
+    for (i = 0; i < MATES; i++)
+        if (!g_w.others[i].held) place(i, g_w.s.mate, 300 * i, g_w.s.faces[1]);
+    for (i = 0; i < FOES; i++)
+        if (!g_w.others[MATES + i].held) place(MATES + i, g_w.foe_at[i], 0, g_w.s.faces[2]);
+    place(MATES + FOES, g_w.player, 0, g_w.s.faces[0]);
+    memcpy(g_w.w.mate_pos, g_w.others[0].pos, sizeof g_w.w.mate_pos);
+    for (k = 0; k < 3; k++) {
+        g_w.captive.pos[k] = g_w.player[k];
+        g_w.captive.ang[k] = (int16_t)(7 + k);
+        g_w.captive.vel[k] = 1 + k;
+        g_w.captive.ang_vel[k] = 4 + k;
+    }
 }
 
 static void tick(const changes *c)
@@ -757,17 +975,16 @@ static void tick(const changes *c)
     if (c->foes_run) memcpy(g_w.foe_run, c->foe_run, sizeof g_w.foe_run);
     g_w.captive.jet = (uint8_t)c->jet;
     for (k = 0; k < 3; k++) {
-        if (g_w.captive.held && !g_w.s.held) /* an assassin has him */
+        if (g_w.captive.held && !g_w.s.held) /* somebody has him */
             g_w.player[k] = g_w.captive.pos[k];
         else
             g_w.player[k] += g_w.run[k];
-        g_w.captive.pos[k] = g_w.player[k];
-        g_w.captive.vel[k] = 1 + k;
-        g_w.captive.ang_vel[k] = 4 + k;
         for (i = 0; i < FOES; i++)
             g_w.foe_at[i][k] += g_w.foe_run[k];
     }
     if (c->lines_up) line_up(c);
+    place_the_others();
+    w->player_gliding ^= c->glider;
     if (c->targets) {
         sq->target_kind = (uint8_t)c->target_kind;
         sq->target_index = (int16_t)(g_w.s.members + c->target);
@@ -783,6 +1000,7 @@ static void tick(const changes *c)
     if (sq->materialized)
         (void)ow_ua_tick(ua, 0, world_ground, NULL, 20, w, &g_w.seed, NULL, NULL);
     ow_ua_impact_step(ua, c->dt);
+    ow_ua_wings_step(ua, c->dt);
     put_squad();
     end_row();
 }
@@ -795,12 +1013,18 @@ static void test_what_the_setups_register(void)
         ow_hy_brain br;
         int same = 1;
         ow_hy_brain_reset(&br);
-        ow_hy_ground_behaviors(&br, type);
+        if (flies(type)) /* whose brain has no motions */
+            ow_hy_flyer_behaviors(&br);
+        else
+            ow_hy_ground_behaviors(&br, type);
         for (k = 0; k < OW_HY_MAX_STATES; k++) {
             const int motion = k < STATES ? squad_golden[i].motion[k] : -1;
-            same &= (br.handler[k] != NULL) == (motion >= 0) && (motion < 0 || br.anim[k] == motion);
+            same &= (br.handler[k] != NULL) == (motion >= 0);
+            same &= motion < 0 || flies(type) || br.anim[k] == motion;
         }
         CHECK(same, "class %d: the motions of the brain's states", (int)type);
+        if (flies(type))
+            continue;
         for (same = 1, k = 0; k < MOTIONS; k++) {
             int32_t frames = 0, pace = 0;
             same &= ow_hy_motion_info(type, k, &frames, &pace) && frames == squad_golden[i].frames[k] &&
@@ -820,10 +1044,10 @@ static void test_against_the_original(void)
         g_scenes = SCENE_SEED + (uint32_t)g_type; /* other scenes for each class */
         g_row = 0;
         g_first = 1;
-        for (n = 0; n < SCENES; n++) {
+        for (n = 0; n < squad_golden[i].scenes; n++) {
             pick_scene(&g_w.s, i);
             begin_scene();
-            for (t = 0; t < TICKS; t++) {
+            for (t = 0; t < squad_golden[i].ticks; t++) {
                 pick_changes(&c, &g_w.s);
                 tick(&c);
             }

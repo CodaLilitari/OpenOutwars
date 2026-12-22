@@ -1020,7 +1020,7 @@ static void marine_tick(marine_ctx *c)
     if (marine_falls(c)) {
         c->w->floor_loss += m->hp;
         ow_marine_die(c->ua, (uint32_t)(c->sq - c->ua->squads), (int32_t)(mb - c->sq->m));
-        if (c->sq->living <= 0 && c->w->last_died != NULL)
+        if (c->sq->over && c->w->last_died != NULL)
             c->w->last_died(c->w);
         if (mb->visual < 0)
             return; /* the script has called his squad back, which no mission does with marines */
@@ -1102,7 +1102,7 @@ void ow_marine_die(ow_unit_actors *ua, uint32_t s, int32_t m)
         return;
     mb->alive = 0;
     mb->marine.hp = 0;
-    sq->living--;
+    sq->over = --sq->living == 0;
     if (mb->hy.has_model && mb->hy.model.dirty) {
         /* 0x454185: whoever stood on the ground stays there to be seen */
         mb->hy.pos[2] = mr_add(mb->hy.pos[2], 160);

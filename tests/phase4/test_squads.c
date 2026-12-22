@@ -683,7 +683,7 @@ static void far_fight(int dead, int32_t *loss)
     uint32_t us, them, i;
     level_new(&l, -1, -1);
     us = add_unit(l.mis, "Us", 300, 0, 5u, 0u, 2000, 2000, 100);
-    them = add_unit(l.mis, "Them", 1040, 1, 1u, 0u, 26000, 25000, 100);
+    them = add_unit(l.mis, "Them", 5040, 1, 1u, 0u, 26000, 25000, 100); /* loses its hit points as one */
     add_order(&l.mis->units[us], OW_ORD_ATTACK, 0u, (int32_t)them, 0, 0);
     add_order(&l.mis->units[them], OW_ORD_FREEZE, 5u, 0, 0, 0);
     for (i = 0u; i < 9u; i++)
@@ -837,6 +837,234 @@ static void test_the_royal_guards(void)
     }
     OW_ASSERT(between > 200);
     level_free(&l);
+}
+
+/* ---- those who fly -------------------------------------------------------- */
+
+/* A flying berzerker on Attack, close to its target at once */
+static uint32_t snatcher(level *l, uint32_t unit, int32_t x, int32_t y)
+{
+    const uint32_t ui = biter(l, 1040, unit, x, y + 3000);
+    level_start(l);
+    only_teeth(l, ui);
+    return ui;
+}
+
+static int player_held(const level *l) { return l->sim->player.combat.body.held != 0u; }
+
+/* Whom it has hangs 64 ahead of its middle and 128 below, turned as it is. */
+static int hangs(const level *l, uint32_t ui, const int32_t at[3])
+{
+    const ow_ai_member_view v = look(l, ui, 0);
+    const int32_t x = at[0] - v.pos[0], y = at[1] - v.pos[1], z = at[2] - v.pos[2];
+    const int32_t square = x * x + y * y + z * z;
+    return square > 141 * 141 && square < 145 * 145 && z < -90;
+}
+
+/* It carries the player off and drops him after half a minute's tenth and
+ * more, or when his jets come on, or when somebody shoots it. */
+static void test_a_flying_berzerker(void)
+{
+    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    int trial;
+    for (trial = 0; trial < 3; trial++) {
+        ow_sim_input in;
+        level l;
+        uint32_t foe;
+        int32_t from[3], down[3];
+        int i, n;
+        memset(&in, 0, sizeof in);
+        level_new(&l, -1, -1);
+        foe = snatcher(&l, PLAYERS, 0, 0);
+        for (i = 0; i < 300 && !player_held(&l); i++) steps(&l, 1);
+        OW_ASSERT(i < 300);
+        memcpy(from, l.sim->player.pos, sizeof from);
+        for (n = 1; n < 45; n++) {
+            const ow_ai_member_view v = look(&l, foe, 0);
+            OW_ASSERT(player_held(&l) && hangs(&l, foe, l.sim->player.pos));
+            OW_ASSERT(memcmp(l.sim->player.combat.body.angles, v.visual_ang, sizeof v.visual_ang) == 0);
+            steps(&l, 1);
+        }
+        OW_ASSERT(abs(l.sim->player.pos[0] - from[0]) + abs(l.sim->player.pos[1] - from[1]) > 900);
+        if (trial == 0) {
+            for (; n < 200 && player_held(&l); n++) steps(&l, 1);
+            OW_ASSERT(n >= 60 && n <= 85); /* half of the 120 to 169 ticks that it is off with him */
+        } else if (trial == 1) {
+            in.actions = OW_SIM_ACT_JUMP;
+            ow_sim_set_input(l.sim, &in);
+            steps(&l, 1);
+            in.actions = 0u;
+        } else {
+            l.sim->units[foe].invulnerable = 0;
+            ow_ai_hurt(l.sim, foe, 0, &deadly);
+        }
+        OW_ASSERT(!player_held(&l));
+        OW_ASSERT_EQ_INT(l.sim->player.hp, 5000); /* that does not hurt */
+        ow_sim_set_input(l.sim, &in);
+        steps(&l, 60);
+        memcpy(down, l.sim->player.pos, sizeof down);
+        OW_ASSERT(down[2] > 90 && down[2] < 104);
+        in.actions = OW_SIM_ACT_FORWARD; /* and he is his own man again */
+        ow_sim_set_input(l.sim, &in);
+        steps(&l, 10);
+        OW_ASSERT(abs(l.sim->player.pos[0] - down[0]) + abs(l.sim->player.pos[1] - down[1]) > 200);
+        level_free(&l);
+    }
+}
+
+/* An assassin carries him up without turning him. */
+static void test_an_assassins_grab(void)
+{
+    static const int16_t looks[3] = {100, 0, 1000};
+    level l;
+    uint32_t foe;
+    int32_t z;
+    int i;
+    level_new(&l, -1, -1);
+    foe = biter(&l, 1070, PLAYERS, 0, 2500);
+    level_start(&l);
+    only_teeth(&l, foe);
+    memcpy(l.sim->player.combat.body.angles, looks, sizeof looks);
+    ow_sim_sync_local_player_to_slot(l.sim);
+    for (i = 0; i < 600 && !player_held(&l); i++) steps(&l, 1);
+    OW_ASSERT(i < 600);
+    z = l.sim->player.pos[2];
+    for (i = 0; i < 8; i++) {
+        OW_ASSERT(player_held(&l));
+        OW_ASSERT_EQ_INT(l.sim->player.combat.body.angles[2], looks[2]);
+        steps(&l, 1);
+    }
+    OW_ASSERT(l.sim->player.pos[2] > z);
+    level_free(&l);
+}
+
+/* It takes others too: a marine, who goes back to his place, and a laborer,
+ * who does not hang in the air when it is shot dead. Whoever it has had
+ * before, it is the player who comes free when it dies with him. */
+static void test_whom_it_takes(void)
+{
+    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    static const int16_t types[2] = {200, 1020};
+    level l;
+    uint32_t foe, others;
+    int trial, i, n;
+    for (trial = 0; trial < 2; trial++) {
+        int32_t up;
+        level_new(&l, -1, -1);
+        others = add_unit(l.mis, "Others", types[trial], 0, 1u, 0u, 5000, 5000, 100);
+        add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        foe = snatcher(&l, others, 5000, 5000);
+        for (i = 0; i < 300 && place(&l, others, 0, 2) < 150; i++) steps(&l, 1);
+        OW_ASSERT(i < 300);
+        for (n = 0; n < 40; n++) {
+            const ow_ai_member_view carrier = look(&l, foe, 0);
+            ow_ai_member_view v;
+            steps(&l, 1);
+            v = look(&l, others, 0);
+            OW_ASSERT(abs(place(&l, others, 0, 0) - place(&l, foe, 0, 0)) < 200 &&
+                      abs(place(&l, others, 0, 1) - place(&l, foe, 0, 1)) < 200 && place(&l, others, 0, 2) > 130);
+            /* he is turned as it was, and a marine turns himself */
+            if (trial == 1 && n > 0) OW_ASSERT(memcmp(v.visual_ang, carrier.visual_ang, sizeof v.visual_ang) == 0);
+        }
+        OW_ASSERT(apart(&l, others, 0, 5000, 5000) > 700);
+        OW_ASSERT(!player_held(&l));
+        up = place(&l, others, 0, 2);
+        l.sim->units[foe].invulnerable = 0;
+        ow_ai_hurt(l.sim, foe, 0, &deadly);
+        steps(&l, 200);
+        OW_ASSERT(look(&l, others, 0).alive && place(&l, others, 0, 2) < up - 30);
+        if (trial == 0) OW_ASSERT(apart(&l, others, 0, 5000, 5000) < 200);
+        level_free(&l);
+    }
+
+    level_new(&l, -1, -1);
+    others = add_unit(l.mis, "Others", 200, 0, 1u, 0u, 3000, 3000, 100);
+    add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    foe = biter(&l, 1040, others, 3000, 6000);
+    add_order(&l.mis->units[foe], OW_ORD_ATTACK, 0u, PLAYERS, 0, 0);
+    level_start(&l);
+    only_teeth(&l, foe);
+    for (i = 0; i < 600 && apart(&l, others, 0, 3000, 3000) < 700; i++) steps(&l, 1);
+    OW_ASSERT(i < 600);
+    l.sim->units[foe].active_order = 1; /* the player now */
+    for (i = 0; i < 2000 && !player_held(&l); i++) steps(&l, 1);
+    OW_ASSERT(i < 2000);
+    steps(&l, 5);
+    OW_ASSERT(player_held(&l));
+    l.sim->units[foe].invulnerable = 0;
+    ow_ai_hurt(l.sim, foe, 0, &deadly);
+    OW_ASSERT(!player_held(&l));
+    level_free(&l);
+}
+
+/* The crafts: on Fire On they shoot from where they are, going up and down a
+ * little. A shot meets one of them, not the squad. */
+static void test_the_crafts(void)
+{
+    const ow_ai_hit light = {5, 5, 0, RIFLE, 0, 0};
+    static const int16_t types[3] = {1200, 1300, 5028};
+    int trial, i, k;
+    for (trial = 0; trial < 3; trial++) {
+        level l;
+        uint32_t craft;
+        int32_t at[3], hp;
+        int shots = 0, near_by = 0;
+        level_new(&l, -1, -1);
+        l.mis->nav_count = 1u;
+        l.mis->nav_points[0].world_pos[0] = 6000;
+        l.mis->nav_points[0].world_pos[1] = 2000;
+        l.mis->nav_points[0].world_pos[2] = 100;
+        craft = add_unit(l.mis, "Crafts", types[trial], 1, 2u, 0u, 3000, 9000, 2500);
+        add_order(&l.mis->units[craft], OW_ORD_FIRE_ON, 2u, 1, 0, 0);
+        level_start(&l);
+        steps(&l, 1);
+        for (k = 0; k < 3; k++) at[k] = place(&l, craft, 1, k);
+        for (i = 0; i < 300; i++) {
+            steps(&l, 1);
+            for (k = 0; k < (int)OW_SIM_MAX_PROJECTILES; k++)
+                shots += l.sim->projectiles[k].active && l.sim->projectiles[k].owner_unit == (int32_t)craft;
+            near_by += apart(&l, craft, 1, at[0], at[1]) < 300 && abs(place(&l, craft, 1, 2) - at[2]) < 1000;
+        }
+        OW_ASSERT(shots > 20);
+        OW_ASSERT_EQ_INT(near_by, 300);
+        hp = look(&l, craft, 1).hp;
+        OW_ASSERT_EQ_INT(look(&l, craft, 0).hp, hp);
+        ow_ai_hurt(l.sim, craft, 1, &light);
+        OW_ASSERT_EQ_INT(look(&l, craft, 0).hp, hp);
+        OW_ASSERT_EQ_INT(look(&l, craft, 1).hp, hp - 5);
+        for (k = 0; k < 3; k++) at[k] = place(&l, craft, 0, k);
+        OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, at), 1);
+        OW_ASSERT(look(&l, craft, 0).hp < hp);
+        OW_ASSERT_EQ_INT(look(&l, craft, 1).hp, hp - 5);
+        level_free(&l);
+    }
+}
+
+/* A dropship of the marines that goes down stays in its squad's count until
+ * the squad's next update (0x453EED). So the script hears of the squad's end
+ * when they go down one after the other, and not when they do it at once. */
+static void test_dropships_go_down(void)
+{
+    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 1, 0};
+    int at_once;
+    for (at_once = 0; at_once < 2; at_once++) {
+        level l;
+        uint32_t ships;
+        level_new(&l, -1, -1);
+        ships = add_unit(l.mis, "Ships", 5012, 0, 2u, 0u, 3000, 9000, 2500);
+        add_order(&l.mis->units[ships], OW_ORD_HOLD, 5u, 0, 0, 0);
+        count_when(&l, ships, DESTROYED, 3);
+        level_start(&l);
+        steps(&l, 5);
+        ow_ai_hurt(l.sim, ships, 0, &deadly);
+        if (!at_once) steps(&l, 1);
+        OW_ASSERT(l.sim->units[ships].alive);
+        ow_ai_hurt(l.sim, ships, 1, &deadly);
+        steps(&l, 2);
+        OW_ASSERT_EQ_INT(l.sim->counters[3], at_once ? 0 : 1);
+        OW_ASSERT(!l.sim->units[ships].alive && l.sim->units[ships].hp == 0);
+        level_free(&l);
+    }
 }
 
 /* ---- what is drawn -------------------------------------------------------- */
@@ -1011,6 +1239,93 @@ static void test_a_hopper_walks(void)
     ow_render_scene_shutdown(scene);
     ow_game_destroy(game);
     level_free(&l);
+}
+
+/* With the game's files: the wings of a flying berzerker and of a flying
+ * assassin beat, ten frames that all look different, each seen three or four
+ * times in a row, and every beat is heard. */
+static void test_the_wings(void)
+{
+    static const struct { int16_t type; const char *file; } who[2] = {
+        {1040, "flyingberzerker.dpc"}, {1060, "flyingassassin.dpc"}};
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    enum { BEAT = 1, GLIDE = 2, FRAMES = 10 };
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_render_scene *scene = NULL;
+    int t;
+    if (dir == NULL || dir[0] == '\0') {
+        printf("  (without the game's files)\n");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 1u), 0);
+    OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, ow_game_vfs(game), ow_game_archives(game)), 0);
+    for (t = 0; t < 2; t++) {
+        static ow_dpc_skeleton bare;
+        float looks[FRAMES][3];
+        ow_ai_member_view v;
+        level l;
+        uint32_t foe;
+        int i, k, last = -1, beats = 0, changes = 0, seen = 0, glides = 0;
+        memset(looks, 0, sizeof looks);
+        /* As long as nobody has picked a motion, the model shows the beat. */
+        OW_ASSERT_EQ_INT(ow_skeleton_load_ff(ow_game_archives(game)->units_ff, who[t].file, &bare), 0);
+        OW_ASSERT(bare.node_count == 1u && bare.nodes[0].mesh_count > 0u);
+        ow_skeleton_free(&bare);
+        level_new(&l, -1, -1);
+        foe = add_unit(l.mis, "Wings", who[t].type, 1, 1u, 0u, 0, 9000, 2000);
+        add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0); /* it has no rule for that, and stays */
+        snprintf(l.mis->units[foe].unit_file, sizeof l.mis->units[foe].unit_file, "%s", who[t].file);
+        level_start(&l);
+        for (i = 0; i < 300; i++) {
+            l.sim->audio_event_count = 0u;
+            steps(&l, 1);
+            v = look(&l, foe, 0);
+            beats += heard(l.sim, 0x6B);
+            OW_ASSERT_EQ_INT(bursts(l.sim), 0);
+            OW_ASSERT(v.motion == BEAT && v.frame >= 0 && v.frame < FRAMES);
+            OW_ASSERT(last < 0 || v.frame == last || v.frame == (last + 1) % FRAMES);
+            changes += v.frame != last;
+            last = v.frame;
+            if (i >= 60) continue;
+            OW_ASSERT(draw_and_see(scene, l.sim, v.visual_pos, v.visual_ang, 1000.0f) > 100);
+            looks[v.frame][0] = g_seen.ahead;
+            looks[v.frame][1] = g_seen.behind;
+            looks[v.frame][2] = g_seen.down;
+        }
+        OW_ASSERT(changes > 75 && changes < 145); /* 300 steps of 2 or 3 ticks */
+        OW_ASSERT(abs(beats - changes / FRAMES) <= 1);
+        for (i = 0; i < FRAMES; i++) {
+            for (k = 0; k < i && fabsf(looks[k][0] - looks[i][0]) + fabsf(looks[k][1] - looks[i][1]) +
+                                 fabsf(looks[k][2] - looks[i][2]) > 1.0f; k++) {}
+            seen += k == i;
+        }
+        OW_ASSERT(seen >= FRAMES - 2);
+        level_free(&l);
+
+        /* On its way down to somebody it glides. */
+        level_new(&l, -1, -1);
+        foe = biter(&l, who[t].type, PLAYERS, 0, 12000);
+        l.mis->units[foe].world_pos[2] = 6000;
+        snprintf(l.mis->units[foe].unit_file, sizeof l.mis->units[foe].unit_file, "%s", who[t].file);
+        level_start(&l);
+        only_teeth(&l, foe);
+        for (i = 0; i < 200; i++) {
+            steps(&l, 1);
+            v = look(&l, foe, 0);
+            OW_ASSERT_EQ_INT(v.motion, v.visual_ang[0] >= 0x71 && v.visual_ang[0] <= 0x400 ? GLIDE : BEAT);
+            glides += v.motion == GLIDE;
+        }
+        OW_ASSERT(glides > 30);
+        OW_ASSERT(draw_and_see(scene, l.sim, v.visual_pos, v.visual_ang, 1000.0f) > 100);
+        level_free(&l);
+    }
+    ow_render_scene_shutdown(scene);
+    ow_game_destroy(game);
 }
 
 /* The same for the console, 640 by 480: where the green part of each of the
@@ -1258,9 +1573,15 @@ int main(void)
     OW_RUN_TEST(test_a_shredder);
     OW_RUN_TEST(test_a_spawns_bite);
     OW_RUN_TEST(test_the_royal_guards);
+    OW_RUN_TEST(test_a_flying_berzerker);
+    OW_RUN_TEST(test_an_assassins_grab);
+    OW_RUN_TEST(test_whom_it_takes);
+    OW_RUN_TEST(test_the_crafts);
+    OW_RUN_TEST(test_dropships_go_down);
     OW_RUN_TEST(test_everybody_is_drawn);
     OW_RUN_TEST(test_the_models_stances);
     OW_RUN_TEST(test_a_hopper_walks);
+    OW_RUN_TEST(test_the_wings);
     OW_RUN_TEST(test_the_console);
     OW_RUN_TEST(test_lines_on_the_screen);
     OW_RUN_TEST(test_the_lines_files);

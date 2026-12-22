@@ -749,7 +749,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 004DF86C,world_query_scale_get,installed,1,0,42540,0,0,41066,0,src/hook/mission.c:22914,
 004DF874,render_set_lod_divisor,installed,1,1,0,0,1,0,0,src/hook/world.c:705,
 004DF88C,render_force_visible_enable,installed,1,0,1,0,0,1,0,src/hook/mission.c:9454,
-004DF970,,unresolved,1,2,0,0,2,0,0,src/hook/dinput_proxy.c:4920,
+004DF970,render_switch_register,mapped original,1,2,0,0,2,0,0,src/hook/dinput_proxy.c:4920,
 004DF9B4,render_switch_updates_disable,installed,1,0,1,0,0,1,0,src/hook/mission.c:9535,
 004DF9C0,render_switch_updates_enable,installed,1,0,1,0,0,1,0,src/hook/mission.c:9453,
 004DFA10,,unresolved,1,1,0,0,1,0,0,src/hook/dinput_proxy.c:5218,

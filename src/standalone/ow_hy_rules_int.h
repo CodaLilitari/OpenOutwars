@@ -1,9 +1,9 @@
-/* ow_hy_rules_int.h - what ow_hy_rules.c and ow_hy_ground_rules.c share
+/* ow_hy_rules_int.h - what the files with the Hydrans' rules share
  *
- * The rules of the ground Hydrans are in two files: the lists, the orders,
- * the ticks and the hunts of the laborer, the defenders and the assassins in
- * ow_hy_rules.c, those of the berzerkers, the spawn, the hopper, the shredder
- * and the royal guard in ow_hy_ground_rules.c. */
+ * ow_hy_rules.c has the lists, the orders, the ground tick, the guns and the
+ * hunts of the laborer, the defenders and the assassins; ow_hy_ground_rules.c
+ * has the berzerkers, the spawn, the hopper, the shredder and the royal guard;
+ * ow_hy_flyer_rules.c has all who fly. */
 #ifndef OW_HY_RULES_INT_H
 #define OW_HY_RULES_INT_H
 
@@ -35,6 +35,9 @@ int32_t hyr_drive(const ow_hy_world *w, int32_t speed);
 /* The yaw from the actor to p, and how far it is off the actor's:
  * angle_wrap_i32 (0x4C63A4) of the difference, signed. */
 int32_t hyr_yaw_to(const ow_hy_actor *a, const int32_t p[3], int16_t *yaw);
+/* Where the steering's +0x34 points (0x418238): the hunt's point, read as it
+ * changes, a nav point, a target as it moves, or nowhere (NULL). */
+const int32_t *hyr_steer_target(const ow_hy_rule_ctx *c);
 /* The steering's +0x34 to the hunt's point, mode 0 (0x418238, 0x4182AC) */
 void hyr_steer_at_hunt_point(ow_hy_rule_ctx *c);
 /* The steering's +0x34 to the target of this moment */
@@ -46,6 +49,9 @@ void hyr_go(ow_hy_rule_ctx *c, int32_t most, int32_t turn_speed, int32_t speed);
 
 /* sound_play (0x4AE6B4) where the actor is */
 void hyr_sound(const ow_hy_rule_ctx *c, int32_t id);
+/* Below the world's floor: he dies there or stands on it, as the mission has
+ * it. 1 when he is dead. */
+int hyr_floor_death(ow_hy_rule_ctx *c);
 /* How far the listener is, which is only asked for somebody alive who has a
  * target: 0 for the others */
 int32_t hyr_listener_dist(const ow_hy_rule_ctx *c);
@@ -53,6 +59,7 @@ int32_t hyr_listener_dist(const ow_hy_rule_ctx *c);
 /* The targeting's three rules; first is the one before "target the closest
  * player", script_target for all but a guard. */
 int  hyr_script_target(ow_hy_rule_ctx *c);
+void hyr_take_player(ow_hy_rule_ctx *c);
 void hyr_targeting(ow_hy_laborer *l, const char *name, ow_hy_rule_fn first);
 /* hydran_setup's fields (0x447C24) with what the classes' setups draw, the
  * targeting, the cliff rule and the orders that all of them have: patrol and
@@ -60,6 +67,20 @@ void hyr_targeting(ow_hy_laborer *l, const char *name, ow_hy_rule_fn first);
  * for who has a gun for it, fire. */
 void hyr_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp,
                      int32_t type, ow_hy_rule_fn hold, int fires);
+
+/* An order's rule begins when the squad has that order (_cond), and ends when
+ * it has another (_end). */
+#define HYR_ORDER_RULE(name) \
+    int hyr_##name##_cond(ow_hy_rule_ctx *c); int hyr_##name##_end(ow_hy_rule_ctx *c)
+HYR_ORDER_RULE(evade);
+HYR_ORDER_RULE(defend);
+HYR_ORDER_RULE(search);
+HYR_ORDER_RULE(attack);
+HYR_ORDER_RULE(hold);
+HYR_ORDER_RULE(freeze);
+HYR_ORDER_RULE(fire);
+HYR_ORDER_RULE(hunt);
+HYR_ORDER_RULE(flee);
 
 /* ow_hy_ground_rules.c: what the classes' ticks do after hydran_actor_tick */
 void hyg_tail(ow_hy_rule_ctx *c);
