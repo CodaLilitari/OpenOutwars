@@ -5,6 +5,36 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · The four bosses are the original's, and with them the
+whole campaign (#43, by Red).
+
+- **What is new.** The master, the rail car and the two queens do what their own
+  code in the original says ([The bosses](reverse-engineering.md#the-bosses),
+  `src/standalone/ow_hy_boss_rules.c`). All 411 squads of the campaign now run
+  all of their 611 orders as in the original. That was
+  [the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules).
+- **To be seen in play.** Jug01's master stands about, cries when it is hurt, and
+  walks off when its time has come. Dead04's rail car flies from point to point,
+  roars and shoots with six guns, and flees, burning, to mend. The queens of
+  ANUB05 and jug03 are shut, and most of a hit is lost on them, until somebody
+  hurts them. Then a head comes out, looks for the player and shoots, and that is
+  the time to hit them. In the end they burn, burst and sink, and the mission is
+  won when they are down.
+- **Against the original.** `tools/emulate_hydrans.py` and
+  `tests/phase4/test_hydran_squads.c` have whole squads of these four as well:
+  the same state on 440,832 updates in all. The golden values take about half an
+  hour to make.
+- **Mistakes of the original's** are
+  [in the list](reverse-engineering.md#whole-squads). One the port does not
+  repeat: after one queen has died, the next one of her class in the same run of
+  the game would not burst and would be gone at once.
+- **Also in it:** what has no texture and is black is drawn black. It was grey:
+  the queens' mouths, and the power lines of ANUB04.
+- **To carry on:** [what is still open around the squads](roadmap.md#goal-the-whole-campaign-on-the-originals-rules),
+  the player's commands (`0x486394`) first. The standalone's own tactical
+  movement in `src/standalone/ow_ai.c` has nothing left to move in the campaign
+  and can go, in a change of its own.
+
 **22 December 2026** · The turrets and the vehicles are the original's (#42, by
 Red).
 
