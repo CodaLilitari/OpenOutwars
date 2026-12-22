@@ -6,9 +6,11 @@
 #include "standalone/ow_hy_rules.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_units_core.h"
+#include "standalone/ow_unit_actors.h"
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_pass = 0;
@@ -1001,15 +1003,18 @@ static void lr_record(const ow_hy_laborer *l, const ow_hy_actor *a, int32_t ret,
     r[n++] = l->route_step;
 }
 
-static uint32_t lr_fnv(const int32_t *v, int n)
+#define LR_FNV_START 0x811C9DC5u
+
+static uint32_t lr_fnv_more(uint32_t h, const int32_t *v, int n)
 {
-    uint32_t h = 0x811C9DC5u;
     int i, b;
     for (i = 0; i < n; i++)
         for (b = 0; b < 4; b++)
             h = (h ^ (((uint32_t)v[i] >> (8 * b)) & 0xFFu)) * 0x01000193u;
     return h;
 }
+
+static uint32_t lr_fnv(const int32_t *v, int n) { return lr_fnv_more(LR_FNV_START, v, n); }
 
 static void lr_set(int32_t *dst, int32_t v)
 {
@@ -1438,7 +1443,7 @@ static void test_mortar_hunt_cases(void)
         vals.f1bc = 21;
         vals.f1c8 = 26;
         vals.f1cc = 284;
-        ow_hy_route_init(&l, &vals, 1, 18, 1030);
+        ow_hy_defender_init(&l, &vals, 1, 18, 1030);
         l.magazine = cases[i].rounds;
         l.hp = cases[i].hp;
         l.target = 1;
@@ -1479,6 +1484,370 @@ static void test_mortar_hunt_cases(void)
                         (unsigned)i, k, (unsigned)hash, (unsigned)cases[i].hash[k]);
             CHECK(hash == cases[i].hash[k], "mortar hunt branch matches the original");
         }
+    }
+}
+
+/* Hold of the laborer, the defenders and the walking assassin on the same
+ * script, and the defenders' Freeze, against the original's
+ * (tools/emulate_laborer_rules.py EXE --hold). */
+#define K INT32_MIN
+#include "hy_hold_golden.h"
+#undef K
+
+enum {
+    HO_RESET, HO_TOP, HO_PX, HO_A0 = HO_PX + 3, HO_TGT = HO_A0 + 3, HO_TX, HO_DT = HO_TX + 3, HO_HK,
+    HO_NP, HO_HPX, HO_ORD_T = HO_HPX + 3, HO_ORD_NAV, HO_SEED, HO_SST, HO_H0, HO_H2, HO_E17C, HO_E180,
+    HO_E184, HO_FIELDS
+};
+
+static void hold_byte(uint8_t *dst, int32_t v)
+{
+    if (v != INT32_MIN)
+        *dst = (uint8_t)v;
+}
+
+static void hold_vals(ow_unit_setup_vals *vals)
+{
+    memset(vals, 0, sizeof *vals);
+    vals->f1bc = 21; /* F1BC, F1C0, F1C8, F1CC of the tool */
+    vals->f1c0 = 23;
+    vals->f1c8 = 26;
+    vals->f1cc = 250;
+}
+
+static int hold_replay(const char *name, ow_hy_laborer *l, const uint32_t *want)
+{
+    ow_hy_actor a;
+    ow_hy_world w;
+    ow_hy_rule_ctx c;
+    uint32_t seed = 0x13572468u;
+    int32_t tpos[3] = {0, 0, 0}, rec[LR_RECORD + 1];
+    int hold = lr_order(&l->orders, "hold"), i, k, bad = 0;
+
+    CHECK(sizeof hold_steps[0] / sizeof hold_steps[0][0] == HO_FIELDS, "the fixture's fields");
+    if (hold < 0)
+        return -1;
+    memset(&a, 0, sizeof a);
+    ow_hy_brain_reset(&a.brain);
+    memset(&w, 0, sizeof w);
+    w.player_pos = tpos;
+    w.nav_pos = LR_NAV_POS;
+    w.nav_deviation = LR_NAV_DEV;
+    w.nav_radius = LR_NAV_RAD;
+    w.nav_count = 3;
+    w.order.command = 5;
+    /* the tool's actor before the first step */
+    ow_hy_steer_init(&l->steer, 0x80);
+    c.l = l;
+    c.a = &a;
+    c.w = &w;
+    c.seed = &seed;
+    for (i = 0; i < HOLD_STEPS; i++) {
+        const int32_t *s = hold_steps[i];
+        int32_t before, ret;
+        uint32_t hash;
+        if (s[HO_RESET] == 1)
+            ow_hy_brain_reset(&a.brain);
+        if (s[HO_TOP] != INT32_MIN) {
+            ow_hy_entry e;
+            ow_hy_entry_clear(&e);
+            ow_hy_behavior_push(&a.brain, s[HO_TOP], 110, 77, &e);
+        }
+        for (k = 0; k < 3; k++) {
+            lr_set(&a.pos[k], s[HO_PX + k]);
+            if (s[HO_A0 + k] != INT32_MIN)
+                a.ang[k] = (int16_t)s[HO_A0 + k];
+            lr_set(&tpos[k], s[HO_TX + k]);
+            lr_set(&l->hunt_point[k], s[HO_HPX + k]);
+        }
+        if (s[HO_TGT] != INT32_MIN)
+            l->target = s[HO_TGT] ? 1 : 0;
+        lr_set(&w.dt_ticks, s[HO_DT]);
+        hold_byte(&l->hunt_kind, s[HO_HK]);
+        hold_byte(&l->new_post, s[HO_NP]);
+        hold_byte(&w.order.target, s[HO_ORD_T]);
+        hold_byte(&w.order.nav[0], s[HO_ORD_NAV]);
+        if (s[HO_SEED] != INT32_MIN)
+            seed = (uint32_t)s[HO_SEED];
+        lr_set(&l->steer.state, s[HO_SST]);
+        if (s[HO_H0] != INT32_MIN)
+            l->steer.heading[0] = (int16_t)s[HO_H0];
+        if (s[HO_H2] != INT32_MIN)
+            l->steer.heading[2] = (int16_t)s[HO_H2];
+        hold_byte(&l->en17c, s[HO_E17C]);
+        hold_byte(&l->en180, s[HO_E180]);
+        hold_byte(&l->en184, s[HO_E184]);
+        a.mode = 7;
+        before = l->draws;
+        ret = l->orders.run[hold](&c);
+        lr_record(l, &a, ret, l->draws - before, rec);
+        rec[LR_RECORD] = l->new_post;
+        hash = lr_fnv(rec, LR_RECORD + 1);
+        if (hash != want[i] && bad++ < 4) {
+            fprintf(stderr, "  %s Hold step %d:", name, i);
+            for (k = 0; k <= LR_RECORD; k++)
+                fprintf(stderr, " %d", (int)rec[k]);
+            fprintf(stderr, "\n");
+        }
+    }
+    return bad;
+}
+
+static void test_hold_cases(void)
+{
+    ow_unit_setup_vals vals;
+    ow_hy_laborer l;
+    int32_t types[3] = {1030, 1090, 1110};
+    int i;
+    hold_vals(&vals);
+    ow_hy_laborer_init(&l, &vals, 1, 8);
+    CHECK(l.new_post == 1 && l.hunt_kind == 1, "a laborer starts with a post to draw");
+    CHECK(hold_replay("laborer", &l, hold_laborer) == 0, "the laborer's Hold matches the original on every step");
+    for (i = 0; i < 3; i++) {
+        ow_hy_defender_init(&l, &vals, 1, 18, types[i]);
+        CHECK(l.new_post == 1 && l.hunt_kind == 1, "a defender starts with a post to draw");
+        CHECK(hold_replay("defender", &l, hold_defender) == 0,
+              "the defenders' Hold matches the original on every step");
+    }
+    ow_hy_assassin_init(&l, &vals, 1, 70);
+    CHECK(l.new_post == 1 && l.hunt_kind == 1, "an assassin starts with a post to draw");
+    CHECK(hold_replay("assassin", &l, hold_assassin) == 0,
+          "the walking assassin's Hold matches the original on every step");
+}
+
+/* ---- the order rules of every ground class -------------------------------- */
+
+#include "hy_orders_golden.h"
+
+static uint32_t g_scene_seed;
+
+static int32_t sc_pick(int32_t n)
+{
+    g_scene_seed = g_scene_seed * 0x41C64E6Du + 0x3039u;
+    return (int32_t)((g_scene_seed >> 16) & 0x7FFFu) % n;
+}
+
+static int32_t sc_span(int32_t n) { return sc_pick(2 * n + 1) - n; }
+
+/* One order rule on the scenes of order_scene in tools/emulate_laborer_rules.py,
+ * drawn in the same order. With OW_HY_ROWS set it prints each record as the
+ * tool's --orders --rows does, to be compared with diff. */
+static uint32_t orders_replay(ow_hy_laborer *l, ow_hy_rule_fn run, int32_t type, const char *name)
+{
+    static const int32_t tops[9] = {-1, -1, 0, 1, 7, 8, 9, 10, 11}, targets[3] = {2, 3, 5};
+    static const int32_t near_nav[3] = {200, 1500, 9000}, near_actor[3] = {700, 5000, 16000};
+    static const int32_t kinds[4] = {0, 1, 1, 3};
+    static const int32_t reaches[4] = {0xC80, 0xC81, 0x7D00, 0x7D01};
+    static const int16_t edges[12] = {0, 1, 0x38, 0x39, -0x38, -0x39, 0xE2, 0xE3, 0xE4, -0xE2, -0xE3, -0xE4};
+    const int rows = getenv("OW_HY_ROWS") != NULL;
+    ow_hy_actor a;
+    ow_hy_world w;
+    ow_hy_rule_ctx c;
+    uint32_t seed = 0, h = LR_FNV_START;
+    int32_t tpos[3] = {0, 0, 0}, rec[LR_RECORD + 1];
+    int scene, step, k;
+
+    memset(&a, 0, sizeof a);
+    ow_hy_brain_reset(&a.brain);
+    memset(&w, 0, sizeof w);
+    w.player_pos = tpos;
+    w.nav_pos = LR_NAV_POS;
+    w.nav_deviation = LR_NAV_DEV;
+    w.nav_radius = LR_NAV_RAD;
+    w.nav_count = 3;
+    w.order.command = 5;
+    c.l = l;
+    c.a = &a;
+    c.w = &w;
+    c.seed = &seed;
+    g_scene_seed = ORDER_SEED;
+    for (scene = 0; scene < ORDER_SCENES; scene++) {
+        const int32_t *nav;
+        int32_t top, d, far, lost, lined_up;
+        if (sc_pick(2))
+            ow_hy_brain_reset(&a.brain);
+        top = tops[sc_pick(9)];
+        if (top >= 0) {
+            ow_hy_entry e;
+            ow_hy_entry_clear(&e);
+            ow_hy_behavior_push(&a.brain, top, 110, 77, &e);
+        }
+        w.order.target = (uint8_t)targets[sc_pick(3)];
+        w.order.len = (uint8_t)(1 + sc_pick(3));
+        for (k = 0; k < 3; k++)
+            w.order.nav[k] = (uint8_t)sc_pick(3);
+        l->route_step = (int8_t)sc_pick(w.order.len);
+        nav = LR_NAV_POS[w.order.nav[l->route_step]];
+        d = near_nav[sc_pick(3)];
+        a.pos[0] = nav[0] + sc_span(d);
+        a.pos[1] = nav[1] + sc_span(d);
+        a.pos[2] = nav[2] + sc_span(100);
+        a.ang[0] = (int16_t)sc_span(60);
+        a.ang[1] = (int16_t)sc_span(60);
+        a.ang[2] = (int16_t)sc_span(2047);
+        l->target = sc_pick(4) != 0;
+        d = near_actor[sc_pick(3)];
+        far = 1 + sc_pick(3);
+        tpos[0] = a.pos[0] + far * sc_span(d);
+        tpos[1] = a.pos[1] + far * sc_span(d);
+        tpos[2] = a.pos[2] + sc_span(300);
+        l->threatened = (uint8_t)sc_pick(2);
+        w.dt_ticks = 1 + sc_pick(4);
+        l->hunt_kind = (uint8_t)kinds[sc_pick(4)];
+        l->new_post = (uint8_t)sc_pick(2);
+        for (k = 0; k < 3; k++)
+            l->hunt_point[k] = nav[k] + sc_span(1200);
+        for (k = 0; k < 3; k++)
+            l->steer.point[k] = nav[k] + sc_span(3000);
+        l->steer.state = sc_pick(3);
+        lost = sc_pick(8) == 0;
+        l->steer.heading[0] = lost ? -1 : (int16_t)sc_span(60);
+        l->steer.heading[2] = lost ? -1 : (int16_t)sc_span(2047);
+        l->en17c = (uint8_t)sc_pick(2);
+        l->en180 = (uint8_t)sc_pick(2);
+        l->en184 = (uint8_t)sc_pick(2);
+        l->f168 = (uint8_t)sc_pick(2);
+        l->facing_target = sc_pick(2);
+        seed = (uint32_t)sc_pick(0x8000) << 16;
+        seed |= (uint32_t)sc_pick(0x8000);
+        lined_up = sc_pick(3) == 0;
+        if (lined_up) { /* the nav point due north, the target north or south */
+            int32_t reach;
+            a.pos[0] = tpos[0] = nav[0];
+            a.pos[1] = nav[1] - 400 - sc_pick(9000);
+            reach = 200 + sc_pick(20000);
+            k = sc_pick(5);
+            if (k < 4)
+                reach = reaches[k];
+            tpos[1] = a.pos[1] + (sc_pick(2) ? reach : -reach);
+            tpos[2] = a.pos[2];
+            l->steer.heading[0] = l->steer.heading[2] = 0;
+            a.ang[2] = edges[sc_pick(12)];
+        }
+        for (step = 0; step < ORDER_STEPS; step++) {
+            int32_t before = l->draws, ret;
+            if (step > 0 && lined_up) {
+                a.ang[2] = edges[sc_pick(12)];
+                l->steer.heading[2] = 0;
+            } else if (step > 0) {
+                a.ang[2] = (int16_t)sc_span(2047);
+                l->steer.heading[2] = lost ? -1 : (int16_t)sc_span(2047);
+                a.pos[0] = a.pos[0] + sc_span(60);
+                a.pos[1] = a.pos[1] + sc_span(60);
+            }
+            a.mode = 7;
+            ret = run(&c);
+            lr_record(l, &a, ret, l->draws - before, rec);
+            rec[LR_RECORD] = l->new_post;
+            h = lr_fnv_more(h, rec, LR_RECORD + 1);
+            if (rows) {
+                printf("%d ", (int)type);
+                for (k = 0; name[k] != '\0'; k++)
+                    putchar(name[k] == ' ' ? '_' : name[k]);
+                printf(" %d", scene * ORDER_STEPS + step);
+                for (k = 0; k <= LR_RECORD; k++)
+                    printf(" %d", (int)rec[k]);
+                putchar('\n');
+            }
+        }
+    }
+    return h;
+}
+
+/* A class as its setup leaves it, with the tool's speeds */
+static void orders_class(ow_hy_laborer *l, int32_t type)
+{
+    ow_unit_setup_vals vals;
+    hold_vals(&vals);
+    switch (type) {
+    case 1020:
+        ow_hy_laborer_init(l, &vals, 1, 8);
+        break;
+    case 1030:
+    case 1090:
+    case 1110:
+        ow_hy_defender_init(l, &vals, 1, 18, type);
+        break;
+    case 1150:
+    case 1160:
+        ow_hy_berzerker_init(l, &vals, 1, 70);
+        break;
+    default: /* the three assassins */
+        ow_hy_assassin_init(l, &vals, 1, 70);
+        break;
+    }
+}
+
+/* Every order rule a class registers, found by its name as the original's
+ * setup registers it, gives the original's records on the scenes. */
+static void test_class_orders(void)
+{
+    size_t i;
+    int r;
+    for (i = 0; i < sizeof order_golden / sizeof order_golden[0]; i++) {
+        const int32_t type = order_golden[i].type;
+        for (r = 0; r < ORDER_RULES; r++) {
+            ow_hy_laborer l;
+            char what[96];
+            uint32_t have = 0u;
+            int order;
+            if ((type == 1150 || type == 1160) && strcmp(order_names[r], "hold") == 0)
+                continue; /* 0x47E3D8 is not ported */
+            orders_class(&l, type);
+            order = lr_order(&l.orders, order_names[r]);
+            if (order >= 0)
+                have = orders_replay(&l, l.orders.run[order], type, order_names[r]);
+            snprintf(what, sizeof what, "type %d's rule \"%s\" matches the original on the scenes",
+                     (int)type, order_names[r]);
+            CHECK(order >= 0 && have == order_golden[i].want[r], what);
+        }
+    }
+}
+
+static void test_defender_freeze(void)
+{
+    static const struct {
+        int32_t type;
+        const int16_t (*want)[6];
+    } runs[] = {{1030, freeze_mortar}, {1090, freeze_missile}, {1110, freeze_small}};
+    ow_unit_setup_vals vals;
+    size_t r;
+    int i;
+    hold_vals(&vals);
+    for (r = 0; r < sizeof runs / sizeof runs[0]; r++) {
+        ow_hy_laborer l;
+        int order, bad = 0;
+        ow_hy_defender_init(&l, &vals, 1, 18, runs[r].type);
+        order = lr_order(&l.orders, "freeze");
+        CHECK(order == 8 && l.orders.count == 9, "the defenders register nine orders, Freeze last");
+        if (order < 0)
+            continue;
+        for (i = 0; i < FREEZE_SEEDS; i++) {
+            ow_hy_actor a;
+            ow_hy_world w;
+            ow_hy_rule_ctx c;
+            uint32_t seed = freeze_seeds[i];
+            const ow_hy_entry *e = &a.brain.entry[0];
+            const int16_t *want = runs[r].want[i];
+            memset(&a, 0, sizeof a);
+            memset(&w, 0, sizeof w);
+            ow_hy_brain_reset(&a.brain);
+            w.order.command = 6;
+            c.l = &l;
+            c.a = &a;
+            c.w = &w;
+            c.seed = &seed;
+            l.draws = 0;
+            if (!l.orders.cond[order](&c) || l.orders.run[order](&c) != 1 || a.brain.count != 1 ||
+                l.draws != want[0] || a.brain.state[0] != want[1] || a.brain.priority[0] != want[2] ||
+                a.brain.tag[0] != want[3] || e->rate != want[4] || e->duration != want[5] ||
+                l.orders.end[order](&c) != 0)
+                bad++;
+            w.order.command = 5;
+            if (l.orders.cond[order](&c) || l.orders.end[order](&c) != 1 || a.brain.count != 0)
+                bad++;
+        }
+        CHECK(bad == 0, "the defenders' Freeze matches the original from every generator state");
     }
 }
 
@@ -1588,6 +1957,9 @@ int main(void)
     test_assassin_hunt();
     test_assassin_hunt_cases();
     test_mortar_hunt_cases();
+    test_hold_cases();
+    test_class_orders();
+    test_defender_freeze();
     test_dropship_hold();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

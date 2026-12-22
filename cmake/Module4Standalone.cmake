@@ -297,6 +297,17 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             target_link_libraries(test_hy_rules PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_hy_rules COMMAND test_hy_rules)
         endif()
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_rule_coverage.c")
+            add_executable(test_rule_coverage
+                tests/phase4/test_rule_coverage.c
+            )
+            target_link_libraries(test_rule_coverage PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_rule_coverage COMMAND test_rule_coverage)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_rule_coverage PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_hy_steer.c")
             add_executable(test_hy_steer
                 tests/phase4/test_hy_steer.c

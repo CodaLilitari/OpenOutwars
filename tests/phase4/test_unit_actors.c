@@ -237,9 +237,9 @@ static void test_escort_rifles(void)
               "heavy escort inherits the mission flechette gun and rocket pod");
         ow_combat_escort_loadout(1, weapons, slots);
         CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
-        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5, 0) &&
-              !ow_ua_runs_rules(1080, OW_ORD_HOLD, 2, 0),
-              "baby assassin runs Hold here but point pursuit stays on tactical AI");
+        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5) && ow_ua_runs_rules(1080, OW_ORD_HOLD, 2) &&
+              !ow_ua_runs_rules(1080, OW_ORD_ATTACK, 0),
+              "baby assassins run Hold, and leave Attack to the tactical AI until the grab is ported");
     }
     m->aim_actor = 1;
     m->idle_clip = 0xffu;
@@ -919,7 +919,7 @@ static void test_marine_hold(void)
         w.nav_count = 2;
         w.order.target = 2;
         w.order.nav[0] = 1;
-        CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2, 0), "the marine can guard a nav point");
+        CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2), "the marine can guard a nav point");
         (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
         CHECK(!mb->marine.holding && !memcmp(mb->marine.hold_pos, nav[1], sizeof at),
               "point Hold discards the previous destination");
@@ -1070,8 +1070,6 @@ static void test_member_orders(void)
             (void)ow_ua_tick(&g_ua, 0u, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
         CHECK(l->orders.active && l->orders.frames == 1, "the member starts and runs the order");
         if (cmd == OW_ORD_HOLD) {
-            CHECK(!ow_ua_runs_rules(1070, OW_ORD_HOLD, 2u, 0),
-                  "an assassin on Hold at a point still uses ground following");
             w.order.command = OW_ORD_SEARCH_DESTROY;
             w.order.target = 2u;
             w.order.nav[0] = 1u;
@@ -1692,10 +1690,7 @@ static void test_traces_standing(void)
                 for (k = 0u; k < tf.frames[t].trig_count; k++)
                     cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
                 ord = (mu->order_count > 0u) ? &mu->orders[cur_order] : NULL;
-                if (!ow_ua_runs_rules(mu->type_id, ord ? ord->command : 5u,
-                                      ord ? ord->target : 5u,
-                                      ord && ord->target == 0u &&
-                                      (uint8_t)ord->params[0] == player_unit)) {
+                if (!ow_ua_runs_rules(mu->type_id, ord ? ord->command : 5u, ord ? ord->target : 5u)) {
                     left = 1;
                     break;
                 }

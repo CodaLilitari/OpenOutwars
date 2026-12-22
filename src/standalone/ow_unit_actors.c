@@ -163,18 +163,13 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_laborer_init(&mb->lab, &mb->vals, sq->side,
                                    ow_units_core_stats_get(1020u).max_hp);
-            } else if (ls->type == 1030 || ls->type == 1090 || ls->type == 1190 || ls->type == 1230) {
+            } else if (ls->type == 1190 || ls->type == 1230) {
                 /* Shared ground turns and drive, with class-specific stops. */
                 if (ls->type == 1230) {
                     ow_hy_berzerker_behaviors(&mb->hy.brain);
                     ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 1);
                 } else {
                     ow_hy_laborer_behaviors(&mb->hy.brain);
-                }
-                if (ls->type == 1030 || ls->type == 1090) {
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 5);
-                    ow_hy_brain_set_behavior(&mb->hy.brain, 11, ow_hy_beh_stop, 4);
-                } else if (ls->type == 1190) {
                     ow_hy_brain_set_behavior(&mb->hy.brain, 1, ow_hy_beh_halt, 0);
                     ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 6);
                     ow_hy_brain_set_behavior(&mb->hy.brain, 21, NULL, 0);
@@ -182,6 +177,14 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->laborer = 1;
                 ow_hy_route_init(&mb->lab, &mb->vals, sq->side,
                                  ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
+            } else if (ls->type == 1030 || ls->type == 1090 || ls->type == 1110) {
+                /* defender_mortar_setup: its behaviors and rules */
+                ow_hy_laborer_behaviors(&mb->hy.brain);
+                ow_hy_brain_set_behavior(&mb->hy.brain, 9, ow_hy_beh_stop, 5);
+                ow_hy_brain_set_behavior(&mb->hy.brain, 11, ow_hy_beh_stop, 4);
+                mb->laborer = 1;
+                ow_hy_defender_init(&mb->lab, &mb->vals, sq->side,
+                                    ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
                 if (ls->type == 1090) {
                     const ow_weapon_spec *gun;
                     mb->lab.primary = ow_units_core_missile_weapon(mu->ammunition_type);
@@ -341,39 +344,40 @@ void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s)
     sq->materialized = 0;
 }
 
-int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target, int order_unit_is_player)
+int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
 {
-    if (type == 1020) {
-        /* r_script_target handles a scripted player, but cannot yet
-         * follow another squad. Leave those Attacks to the tactical AI. */
-        if (cmd == 3u)
-            return target != 0u || order_unit_is_player;
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 11u || cmd == 12u;
-    }
-    if (type == 100)
+    switch (type) {
+    case 1020:
+    case 1030:
+    case 1090:
+    case 1110:
+        /* Every rule these classes register is ported. On an order they
+         * have no rule for, such as a laborer's Freeze, none starts and the
+         * members go on with what the last order left them. */
+        return 1;
+    case 100:
         return cmd == 5u && (target == 2u || target == 5u);
-    if (type == 5012)
+    case 5012:
         return cmd == 5u && target == 5u;
-    if (type == 1060)
+    case 1060:
         return (cmd == 3u && target == 0u) || ((cmd == 0u || cmd == 2u) && target == 3u);
-    if (type == 1090 || type == 1030) {
-        if (cmd == 10u) return target == 2u;
-        if (cmd == 5u) return target == 2u || target == 5u;
-    }
-    if (type == 1030 || type == 1230)
+    case 1230:
         return cmd == 0u || (cmd == 2u && target == 3u);
-    if (type == 1190)
+    case 1190:
         return cmd == 0u;
-    /* The berzerkers use the laborer's runs that turn off their own rules. */
-    if (type == 1150 || type == 1160)
+    case 1150:
+    case 1160:
+        /* The berzerkers use the laborer's runs that turn off their own rules. */
         return cmd == 0u || cmd == 1u || cmd == 10u;
-    /* Walking assassins can enter their own hunt from Search & Destroy.
-     * Point Hold and the full Attack sequence still need pursuit/contact. */
-    if (type == 1080)
-        return cmd == 5u && target == 5u;
-    if (type == 1070)
-        return cmd <= 2u || (cmd == 5u && target == 5u) || cmd == 10u || cmd == 12u;
-    return 0;
+    case 1080:
+        return cmd == 5u;
+    case 1070:
+        /* Attack and Hunt lead straight to the hunt, whose grab at the
+         * player (0x41B74A) is not ported. */
+        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 12u;
+    default:
+        return 0;
+    }
 }
 
 static int actor_pos(void *user, int32_t index, int32_t out[3], int selected)
@@ -1053,7 +1057,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                             sq->m[j].lab.threatened = 1;
                 }
             } else if (mb->laborer && w != NULL && seed != NULL &&
-                ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target, sw.order_unit_is_player)) {
+                ow_ua_runs_rules(sq->type, sw.order.command, sw.order.target)) {
                 int32_t hp = mb->lab.hp;
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
                 if (hp > 0 && mb->lab.hp <= 0) {

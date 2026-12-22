@@ -54,6 +54,27 @@ class OfflineTests(unittest.TestCase):
         self.assertTrue(set(eul.HYDRAN_FIELDS) <= set(eul.FIELDS))
         self.assertTrue(set(eul.FLYER_FIELDS) <= set(eul.FIELDS))
 
+    def test_order_names_in_both_spellings(self):
+        self.assertEqual(eul.order_number("patrol and defend"), 1)
+        self.assertEqual(eul.order_number("patrol_defend"), 1)
+        self.assertEqual(eul.order_number("search_destroy"), 2)
+        self.assertEqual(eul.order_number("flee"), 12)
+
+    def test_the_rule_tables_group_like_classes(self):
+        hold = ("hold", 0x10, 0x20, 0x30)
+        guard = {0x178: ([], [hold, ("flee", 1, 2, 3)]), 0x180: ([(100, "avoid the cliff edge", 0x40)], [])}
+        lines = eul.rules_markdown([(10, guard), (11, {}), (12, dict(guard)),
+                                    (13, {0x178: ([], [hold]), 0x184: ([], [("hunt", 4, 5, 6)])})])
+        self.assertEqual([ln for ln in lines if ln.startswith("| 1")],
+                         ["| 10, 12 | - | - | - | - | - | `0x20` | - | - | - | `0x2` |",
+                          "| 13 | - | - | - | - | - | `0x20` | - | - | - | - |",
+                          "| 10, 12 | avoid the cliff edge: `0x40` | - |",
+                          "| 13 | - | hunt: `0x4`, `0x5`, `0x6` |"])
+
+    def test_an_order_the_tables_do_not_know_is_an_error(self):
+        with self.assertRaises(ValueError):
+            eul.rules_markdown([(10, {0x178: ([], [("moonwalk", 1, 2, 3)])})])
+
 
 @unittest.skipUnless(HAVE_EMULATION, "needs unicorn and OW_TEST_GAME_DIR/outwars.exe")
 class EmulationTests(unittest.TestCase):
@@ -63,6 +84,16 @@ class EmulationTests(unittest.TestCase):
         self.assertEqual(rep["draws"], 9)
         self.assertEqual(rep["callers"][:2], list(eul.HYDRAN_SETUP_DRAWS))
         self.assertEqual(rep["drawn"], [0x1BC, 0x1C0, 0x1C4, 0x1C8, 0x1CC, 0x1D0, 0x1F4])
+
+    def test_registered_rules(self):
+        rows = {r["type"]: r for r in eul.class_rows(EXE)}
+        laborer, mortar, small = (eul.class_rules(EXE, rows[t]) for t in (1020, 1030, 1110))
+        self.assertEqual([name for name, *_ in laborer[0x178][1]],
+                         ["patrol and evade", "patrol and defend", "search and destroy", "hold",
+                          "flee", "attack", "hunt", "fire"])
+        self.assertEqual(laborer[0x184][1], [("hunt", 0x445CBC, 0x445EE8, 0x4466EC)])
+        self.assertEqual(mortar, small)
+        self.assertEqual(eul.class_rules(EXE, rows[100]), {})
 
     def test_weapon_picks_of_a_combat_marine(self):
         n, picks = eul.weapon_picks(EXE, 200, 1)
