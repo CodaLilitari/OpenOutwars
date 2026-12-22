@@ -604,8 +604,8 @@ static void put_special(const ow_hy_laborer *l, const ow_hy_actor *a)
 /* One who is dead keeps no more than his place and what his class has. */
 static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
 {
-    static const int32_t nowhere[3];
-    static const int16_t none[3];
+    static const int32_t nowhere[3] = {0, 0, 0};
+    static const int16_t none[3] = {0, 0, 0};
     const ow_hy_laborer *l = &mb->lab;
     const ow_hy_actor *a = &mb->hy;
     const ow_hy_steer *s = &l->steer;
