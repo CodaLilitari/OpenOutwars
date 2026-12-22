@@ -1927,8 +1927,9 @@ static int col_raycast_fallback_hf(const ow_dpc_scene *scene,
     return 0;
 }
 
-static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const int32_t start[3],
-                   const int32_t end[3], int stop_on_first, int32_t margin, ow_col_ray_result *out);
+static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const ow_model_pose *pose,
+                   const int32_t start[3], const int32_t end[3], int stop_on_first, int32_t margin,
+                   ow_col_ray_result *out);
 
 int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                              const int32_t start[3],
@@ -1936,7 +1937,7 @@ int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                              int stop_on_first,
                              ow_col_ray_result *out)
 {
-    return col_ray(scene, NULL, start, end, stop_on_first, 0, out);
+    return col_ray(scene, NULL, NULL, start, end, stop_on_first, 0, out);
 }
 
 int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
@@ -1945,17 +1946,45 @@ int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
                            int stop_on_first, int32_t margin,
                            ow_col_ray_result *out)
 {
-    return col_ray(scene, NULL, start, end, stop_on_first, margin, out);
+    return col_ray(scene, NULL, NULL, start, end, stop_on_first, margin, out);
 }
 
-int ow_col_suit_raycast(const ow_dpc_scene *model, const ow_col_joint *joint,
-                        const int32_t start[3], const int32_t end[3], ow_col_ray_result *out)
+int ow_col_model_raycast(const ow_dpc_scene *model, const ow_col_joint *joint, const ow_model_pose *pose,
+                         const int32_t start[3], const int32_t end[3], ow_col_ray_result *out)
 {
-    return col_ray(model, joint, start, end, 1, 0, out);
+    return col_ray(model, joint, pose, start, end, 1, 0, out);
 }
 
-static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const int32_t start[3],
-                   const int32_t end[3], int stop_on_first, int32_t margin, ow_col_ray_result *out)
+static int col_pose_queen(const ow_model_pose *pose)
+{
+    return pose != NULL && (pose->type == 1170 || pose->type == 1270);
+}
+
+int ow_col_pose_child(const ow_model_pose *pose, uint16_t id, uint8_t count)
+{
+    int32_t child = -1;
+    if (pose == NULL) return -1;
+    if (col_pose_queen(pose)) {
+        if (id == pose->type + 2) child = pose->motion;
+        else if (id == pose->type + 4 || id == pose->type + 5) child = pose->frame;
+    } else if (id == pose->type + 1) {
+        child = pose->motion;
+    } else if (id == pose->type + 2 + pose->motion && count > 0u) {
+        child = pose->frame < count ? pose->frame : count - 1;
+    }
+    return child < count ? child : -1;
+}
+
+int ow_col_pose_turn(const ow_model_pose *pose, uint16_t id, int32_t mat[9])
+{
+    if (!col_pose_queen(pose) || (id != pose->type + 3 && id != pose->type + 8)) return 0;
+    ow_col_angles_to_matrix(pose->gun, mat);
+    return 1;
+}
+
+static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const ow_model_pose *pose,
+                   const int32_t start[3], const int32_t end[3], int stop_on_first, int32_t margin,
+                   ow_col_ray_result *out)
 {
     col_ray_frame stack[OW_COL_STACK_CAP];
     col_mat3 mat_stack[OW_COL_MAT_CAP];
@@ -2208,7 +2237,7 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const i
                     ow_col_angles_to_matrix(joint->angles, mat);
                     for (i = 0; i < 3; i++) tmp[i] = wsub(qe.pos[i], joint->pos[i]);
                 } else {
-                    rd_mat3(rec + 4u, mat);
+                    if (!ow_col_pose_turn(pose, key, mat)) rd_mat3(rec + 4u, mat);
                     for (i = 0; i < 3; i++)
                         tmp[i] = wsub(qe.pos[i], rd32_s(rec + 0x28u + (size_t)i * 4u));
                 }
@@ -2241,7 +2270,10 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const i
                     qe.special_id = key;
                     qe.sub_id     = rd16_u(rec + 4u);
                 }
-                sel = rec[7u];
+                {
+                    const int child = ow_col_pose_child(pose, key, rec[6u]);
+                    sel = child >= 0 ? (uint32_t)child : rec[7u];
+                }
                 if (!dpc_check_range(scene, qe.node_off, 0x10u + ((size_t)sel + 1u) * 4u)) break;
                 if (sp < OW_COL_STACK_CAP &&
                     dpc_ptr_to_off(scene, rd32_u(rec + 0x10u + (size_t)sel * 4u), 1u, &coff)) {

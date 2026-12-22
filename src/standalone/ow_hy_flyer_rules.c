@@ -257,25 +257,6 @@ static int fl_started(ow_hy_rule_ctx *c)
 static int fl_start_evade_cond(ow_hy_rule_ctx *c) { return hyr_evade_cond(c) && fl_started(c); }
 static int fl_start_defend_cond(ow_hy_rule_ctx *c) { return hyr_defend_cond(c) && fl_started(c); }
 
-/* 0x410098. A return trip ends one step past zero. The next trip draws its
- * own sign and length and advances the count from -1 to zero. */
-static int32_t fl_hover_step(ow_hy_rule_ctx *c, ow_hy_hover_counter *h)
-{
-    if (h->fresh) {
-        h->direction = (int8_t)hyr_sign(c);
-        h->limit = (int16_t)(20u + hyr_rand(c) % 20u);
-        h->fresh = h->returning = 0;
-    }
-    if (h->count >= h->limit) {
-        h->returning = 1;
-        h->direction = (int8_t)-h->direction;
-    }
-    h->count = (int16_t)(h->count + (h->returning ? -1 : 1));
-    if (h->count < 0)
-        h->fresh = 1;
-    return h->direction;
-}
-
 /* Up and down and about, each at its own time */
 static void fl_hover(ow_hy_rule_ctx *c)
 {
@@ -283,7 +264,7 @@ static void fl_hover(ow_hy_rule_ctx *c)
     int k;
     for (k = 0; k < 3; k++) {
         int32_t *p = &c->a->pos[ways[k].axis];
-        *p = hyr_wadd(*p, ways[k].step * fl_hover_step(c, &c->l->hover[k]));
+        *p = hyr_wadd(*p, ways[k].step * hyr_hover_step(c, &c->l->hover[k]));
     }
 }
 

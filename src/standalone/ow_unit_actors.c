@@ -20,6 +20,7 @@ int ow_ua_hydran_class(int32_t type, int32_t *height, int32_t *speed)
     case 1080: h = 10; s = 6; break;  /* baby assassin */
     case 1090: h = 4;  s = 5; break;  /* defender missile */
     case 1110: h = 3;  s = 3; break;  /* defender small */
+    case 1140: h = 30; s = 10; break; /* rail car */
     case 1150: h = 4;  s = 8; break;  /* walking berzerker */
     case 1160: h = 4;  s = 5; break;  /* small berzerker */
     case 1190: h = 2;  s = 7; break;  /* spawn */
@@ -99,8 +100,8 @@ static void ua_arm(ow_hy_laborer *l, int32_t type, int32_t ammo)
     ow_hy_arm(l, loads ? ow_units_core_missile_weapon(ammo) : cls.primary_weapon, cls.secondary_weapon);
 }
 
-/* The setup of a ground Hydran whose rules are ported: what his brain does in
- * each state, his rules and his weapons */
+/* The setup of a ground Hydran: what his brain does in each state, his rules
+ * and his weapons */
 static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32_t ammo)
 {
     const ow_units_class_info cls = ow_units_core_stats_get((uint16_t)type);
@@ -125,6 +126,9 @@ static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32
     case 1150: case 1160: case 1190: case 1230: case 1250: case 1260:
         ow_hy_ground_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
         ua_arm(&mb->lab, type, ammo);
+        break;
+    case 1000: case 1140: /* whose weapons, if any, are its own */
+        ow_hy_boss_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
         break;
     default:
         return;
@@ -163,9 +167,11 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
 
     n = ow_unit_load_draws(mis, player_squad_size, seed, &L);
     ua->load_draws = n;
-    ua->global_74852c = L.global_74852c;
     ua->actors = (int32_t)L.actors;
     ua->convoy.wait = 30; /* 0x52BBDC, whose count the original never begins anew */
+    /* Nor does it forget that a queen has cried, burst and sunk, so that the
+     * next one of her class would not cry nor burst again and go under at once. */
+    ua->queens[0].cry = L.global_74852c;
     ow_marine_common_init(&ua->marines, mis->squadmates);
 
     for (i = 0; i < L.squad_count; i++) {
@@ -242,6 +248,8 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 ow_hy_vehicle_init(&mb->lab, mb->hy.pos, sq->side,
                                    ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
                 ua_arm(&mb->lab, ls->type, 0);
+            } else if (ow_hy_queen_type(ls->type)) {
+                ow_hy_queen_init(&mb->lab, sq->side, ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
             } else {
                 ua_ground_member(mb, ls->type, sq->side, mu->ammunition_type);
             }
@@ -408,8 +416,8 @@ void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t 
  * last order left them. */
 int ow_ua_runs_rules(int32_t type)
 {
-    return (type != 1000 && ow_ua_hydran_class(type, NULL, NULL)) || ua_flyer_height(type) != 0 ||
-           ow_hy_vehicle_type(type) || ow_marine_type(type);
+    return ow_ua_hydran_class(type, NULL, NULL) || ua_flyer_height(type) != 0 || ow_hy_vehicle_type(type) ||
+           ow_hy_queen_type(type) || ow_marine_type(type);
 }
 
 const ow_ua_member *ow_ua_actor(const ow_unit_actors *ua, int32_t index, uint32_t *squad)
@@ -477,39 +485,24 @@ void ow_ua_carry(void *user, int32_t index, const int32_t pos[3], const int16_t 
 
 int ow_ua_member_hits(int32_t type)
 {
-    switch (type) {
-    case 1020:
-    case 1030:
-    case 1040:
-    case 1060:
-    case 1070:
-    case 1080:
-    case 1090:
-    case 1110:
-    case 1150:
-    case 1160:
-    case 1190:
-    case 1200:
-    case 1210:
-    case 1230:
-    case 1250:
-    case 1260:
-    case 1300:
-    case 5012:
-    case 5028:
-        return 1;
-    default:
-        return ow_hy_vehicle_type(type) || ow_marine_type(type);
-    }
+    return ow_ua_runs_rules(type);
 }
 
 int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, const ow_dpc_scene *model,
                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3])
 {
+    ow_model_pose pose;
     /* 0x477B06: the visual is shown (+0x0C), and was given to somebody who
      * lived then (+0x10) */
-    return mb != NULL && mb->visual >= 0 && (mb->alive || mb->marine.fallen) &&
-           ow_proj_model_contact(mb->hy.model.pos, mb->hy.model.mat, radius, extra, model, joint, start, end);
+    if (mb == NULL || mb->visual < 0 || !(mb->alive || mb->marine.fallen))
+        return 0;
+    pose.type = mb->lab.type;
+    pose.motion = mb->hy.motion.shown;
+    pose.frame = mb->hy.motion.shown_frame;
+    memcpy(pose.gun, mb->lab.queen.gun, sizeof pose.gun);
+    pose.sunk = 0; /* nothing in what sinks stops a shot */
+    return ow_proj_model_contact(mb->hy.model.pos, mb->hy.model.mat, radius, extra, model, joint,
+                                 ow_hy_queen_type(pose.type) ? &pose : NULL, start, end);
 }
 
 /* 0x433B54. The shared pool suppresses the three velocity rolls for
@@ -661,25 +654,35 @@ static ua_end ua_end_of(int32_t type)
     }
 }
 
+/* The vtable's +0x1C, once for each frame that shows him: the motion that his
+ * model shows, or how far a queen's shell is open */
+static void ua_show(ow_ua_member *mb, int32_t type)
+{
+    if (ow_hy_queen_type(type))
+        ow_hy_queen_show(&mb->lab, &mb->hy);
+    else
+        ow_hy_motion_step(&mb->hy, type);
+}
+
 /* What there is to see and hear of a death, for somebody who was shown */
 static void ua_burst(ow_unit_actors *ua, ow_ua_member *mb, int32_t type, uint32_t *seed)
 {
     const ua_end end = ua_end_of(type);
     int i, k;
-    if (type == 1170 || type == 1270) {
+    if (ow_hy_queen_type(type)) {
         int32_t low[3];
         memcpy(low, mb->hy.pos, sizeof low);
         low[2] = (int32_t)((uint32_t)low[2] - 0x1900u);
-        (void)ow_unit_rand(seed); /* for what she still does */
+        ow_hy_queen_cried(&ua->queens[type == 1270], (uint32_t)ow_unit_rand(seed));
         ow_actor_noise_add(&ua->marines, 0xA3, mb->hy.pos, 0);
         ow_actor_noise_add(&ua->marines, 0x54, low, 0x1400);
         ow_actor_noise_add(&ua->marines, 0x48, mb->hy.pos, 0);
     }
     if (end.breaks)
-        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed);
+        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed, 40);
     /* The last living member's place stays the squad's. */
     mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + (uint32_t)end.rises);
-    mb->hy.model.dirty = 0;
+    mb->hy.model.dirty = ow_hy_queen_type(type); /* what is left of her stays to be seen (0x476985) */
     for (i = 0; end.sounds[i] != 0; i++)
         ow_actor_noise_add(&ua->marines, end.sounds[i], mb->hy.pos, i == 0 ? end.burst : 0);
     for (i = 0; i < 6 && type == 1140; i++) { /* 0x4544AB: all around it */
@@ -712,24 +715,30 @@ void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
     ua->squads[s].over = ua->squads[s].living == 1;
     if (type != 5012)
         ua->squads[s].living--;
-    if (mb->hy.has_model && mb->hy.model.dirty)
+    if (mb->hy.has_model && (mb->hy.model.dirty || ow_hy_queen_type(type)))
         ua_burst(ua, mb, type, seed);
-    ow_hy_motion_step(&mb->hy, type); /* 0x453F1C, one last frame */
+    ua_show(mb, type); /* 0x453F1C, one last frame */
 }
 
-int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t raw,
+int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t least, int32_t armor,
                             int invulnerable, uint32_t *seed, const ow_ua_witness *told)
 {
     ow_ua_member *mb;
-    int32_t dealt = 0;
+    int32_t type, left, dealt = 0;
     if (ua == NULL || seed == NULL || s >= ua->squad_count || m < 0 || m >= OW_UA_MAX_MEMBERS ||
-        m >= ua->squads[s].members || damage < 0)
+        m >= ua->squads[s].members)
         return 0;
-    if (ow_marine_type(ua->squads[s].type))
-        return ow_marine_damage(ua, s, m, damage, invulnerable, seed, told);
     mb = &ua->squads[s].m[m];
+    type = ua->squads[s].type;
+    if (ow_hy_queen_type(type))
+        ow_hy_queen_shell(&mb->lab, &damage, &least);
+    left = damage - armor > least ? damage - armor : least; /* 0x454750 */
+    if (left < 0)
+        return 0;
+    if (ow_marine_type(type))
+        return ow_marine_damage(ua, s, m, left, invulnerable, seed, told);
     if (!invulnerable && mb->alive && mb->lab.hp > 0) { /* 0x454900 */
-        dealt = damage < mb->lab.hp ? damage : mb->lab.hp;
+        dealt = left < mb->lab.hp ? left : mb->lab.hp;
         mb->lab.hp -= dealt;
         if (told != NULL)
             told->hit(told->user, dealt);
@@ -740,15 +749,21 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
         }
         actor_impacts(ua, mb->hy.pos, seed);
     }
-    if (ow_ua_hydran_class(ua->squads[s].type, NULL, NULL)) { /* 0x448145, the dead too */
-        const uint32_t lift = (raw > 5 ? 160u : 64u) + 32u * ((uint32_t)ow_unit_rand(seed) & 3u);
+    if (ow_ua_hydran_class(type, NULL, NULL)) { /* 0x448145, the dead too */
+        const uint32_t lift = (damage > 5 ? 160u : 64u) + 32u * ((uint32_t)ow_unit_rand(seed) & 3u);
         mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
     }
-    if (ua->squads[s].type == 1250) { /* 0x48EB94: it staggers for as many ticks */
+    if (type == 1250) { /* 0x48EB94: it staggers for as many ticks */
         ow_hy_entry e;
         ow_hy_entry_clear(&e);
-        e.duration = raw;
+        e.duration = damage;
         ow_hy_behavior_push(&mb->hy.brain, 21, 0x78, ow_unit_rand(seed) % 0x1000, &e);
+    }
+    if (type == 1000) { /* 0x41E0B0: it cries out, three times in eight and the first time */
+        const int again = mb->lab.hp > 0 && (ow_unit_rand(seed) & 7) < 3;
+        if (again || !mb->lab.cried)
+            ow_actor_noise_add(&ua->marines, 4, mb->hy.pos, 0);
+        mb->lab.cried = 1;
     }
     return dealt;
 }
@@ -768,7 +783,7 @@ void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     }
     if (dt > 0) distance /= dt;
     current = 200 + (distance >= 16 ? 400 : 25 * (int32_t)distance);
-    if (mb->lab.shot_signal || mb->marine.shots) current += 300;
+    current += 300 * (mb->marine.shots ? 1 : mb->lab.shot_signal);
     if (dt > 0) mb->signature -= dt;
     if (mb->signature < current) mb->signature = current;
 }
@@ -798,6 +813,13 @@ static void ua_dies(void *user)
     ow_ua_member_die(who->ua, who->s, who->m, who->seed);
     if (who->ua->squads[who->s].over && who->w->last_died != NULL)
         who->w->last_died(who->w);
+}
+
+static void ua_shatters(void *user, int32_t life)
+{
+    const ua_who *who = (const ua_who *)user;
+    ow_ua_member *mb = &who->ua->squads[who->s].m[who->m];
+    ow_hy_shatter_actor(&mb->lab, &mb->hy, who->ua->shatters, who->seed, life);
 }
 
 /* 0x4333CF */
@@ -843,6 +865,8 @@ static void ua_rules(ow_ua_member *mb, ow_hy_world *w, uint32_t *seed, ow_hy_gro
         ow_hy_flyer_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
     else if (ow_hy_vehicle_type(mb->lab.type))
         ow_hy_vehicle_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
+    else if (ow_hy_queen_type(mb->lab.type))
+        ow_hy_queen_tick(&mb->lab, &mb->hy, w, seed, scale);
     else
         ow_hy_laborer_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
 }
@@ -863,7 +887,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     if (sq->living > 0)
         memcpy(sq->faced, sq->ang, sizeof sq->faced); /* 0x411EF3 */
     if (w != NULL) {
-        w->floor_loss = 0;
+        w->hp_lost = 0;
         sw = *w;
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
@@ -878,6 +902,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.fellow = ua_fellow;
         sw.die_user = &who;
         sw.convoy = &ua->convoy;
+        sw.queens = &ua->queens[sq->type == 1270];
+        sw.shatter = ua_shatters;
     }
     if (ow_marine_type(sq->type)) {
         /* the caller reads what it leaves in w */
@@ -889,13 +915,12 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if ((sq->hydran || ua_flyer_height(sq->type) != 0 || ow_hy_vehicle_type(sq->type)) && sq->living > 0) {
+    if (ow_ua_runs_rules(sq->type) && sq->living > 0) {
         ua->marines.left = OW_MARINE_LEFT_ADDRESS;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             const int32_t hp = mb->lab.hp;
-            const int rules = w != NULL && seed != NULL &&
-                              (mb->laborer || mb->lab.flyer || ow_hy_vehicle_type(sq->type));
+            const int rules = w != NULL && seed != NULL;
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS)
                 continue;
             who.m = m;
@@ -916,31 +941,34 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
             if (rules) {
                 ua_rules(mb, &sw, seed, ground, ground_user, scale);
+                if (mb->visual >= 0)
+                    memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
                 if (sq->type == 1260)
                     ua_first_guard(sq, mb);
-                if (hp > 0 && mb->lab.hp <= 0) {
+                if (!mb->alive || (hp > 0 && mb->lab.hp <= 0)) {
                     ow_hy_assassin_release(&mb->lab, sw.captive); /* vtable +0x30, 0x41A624 */
                     mb->signature = 0;
-                    w->floor_loss += hp;
+                    w->hp_lost += hp;
                     continue;
                 }
+                w->hp_lost += hp - mb->lab.hp; /* a boss's own doing */
             } else if (sq->hydran) {
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
             }
             if (mb->visual >= 0)
                 memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
             else if (w != NULL)
-                w->floor_loss = 0; /* the script has called the squad back: all are whole again */
+                w->hp_lost = 0; /* the script has called the squad back: all are whole again */
             ow_ua_member_signature(ua, mb, sw.dt_ticks);
         }
-        /* mission_run has every model shown (0x4DF88C), so each frame moves
-         * on the motion of everybody who has one */
-        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-            if (sq->m[m].visual < 0 || !sq->m[m].hy.model.dirty)
-                continue;
-            ow_hy_motion_step(&sq->m[m].hy, sq->type);
-            ua_show_wings(ua, &sq->m[m]);
-        }
+    }
+    /* mission_run has every model shown (0x4DF88C), so each frame moves on the
+     * motion of everybody who has one: of the dead that is only a queen */
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+        if (sq->m[m].visual < 0 || !sq->m[m].hy.model.dirty)
+            continue;
+        ua_show(&sq->m[m], sq->type);
+        ua_show_wings(ua, &sq->m[m]);
     }
     /* 0x411F60: the living in their order; the first one's place is the squad's */
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {

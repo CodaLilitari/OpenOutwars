@@ -1,6 +1,6 @@
-/* test_hydran_squads.c - squads of Hydrans, crafts, turrets and vehicles
- * (ow_hy_rules.c, ow_hy_ground_rules.c, ow_hy_flyer_rules.c,
- * ow_hy_vehicle_rules.c, ow_hydran.c) against outwars.exe
+/* test_hydran_squads.c - squads of Hydrans, crafts, turrets, vehicles and the
+ * bosses (ow_hy_rules.c, ow_hy_ground_rules.c, ow_hy_flyer_rules.c,
+ * ow_hy_vehicle_rules.c, ow_hy_boss_rules.c, ow_hydran.c) against outwars.exe
  *
  * tools/emulate_hydrans.py runs squads of each class in the original and
  * prints hydran_squads_golden.h; this makes the same scenes from the same
@@ -100,6 +100,8 @@ typedef struct scene {
     int32_t ammo; /* what the mission loads the first weapon of four classes with */
     int32_t guns; /* which of GUNS a turret or a vehicle has in place of its own */
     int32_t sweep, turn, part; /* how long a vehicle has been looking for a way round: 0, it has not */
+    int32_t left; /* with how many hit points a boss begins: 0, with all */
+    int32_t lean[2]; /* a queen's pitch and roll */
     ow_mis_bound bottom;
     ow_hy_order_view order;
     uint32_t seed;
@@ -116,7 +118,7 @@ typedef struct changes {
     int32_t before, reach, side, off;
     int glider, tilts; /* the glider out or in again; and a flyer looks up or down */
     int32_t tilt;
-    int32_t lift;      /* how far above a turret everybody else is put */
+    int32_t lift;      /* how far above a turret or a boss everybody else is put */
     int steps, arrives, there; /* a vehicle's squad goes on to another nav point, and one of it is there */
     int32_t step, first;
 } changes;
@@ -140,6 +142,8 @@ static int winged(int32_t type) { return type == 1040 || type == 1060; }
 /* The turrets and the vehicles, who have no rules; and those of them who drive */
 static int plain(int32_t type) { return ow_hy_vehicle_type(type); }
 static int drives(int32_t type) { return plain(type) && type != 1100 && type != 1240; }
+
+static int boss(int32_t type) { return type == 1000 || type == 1140 || ow_hy_queen_type(type); }
 
 /* What a turret or a vehicle never has, but its code knows */
 #define GUNS 6
@@ -258,6 +262,26 @@ static void pick_scene(scene *s, int which)
     if (squad_golden[which].type == 1040 || squad_golden[which].type == 1090 ||
         squad_golden[which].type == 1150 || squad_golden[which].type == 1260)
         s->ammo = pick(3);
+    if (boss(squad_golden[which].type)) {
+        static const int32_t left[5] = {0, 240, 120, 40, 12};
+        for (i = 0; i < NAVS; i++) s->navs[i][2] += span(2500);
+        for (i = 0; i < FOES; i++) s->foes[i][2] += span(2500);
+        s->mate[2] += span(2500);
+        s->player[2] += span(2500);
+        if (pick(4) == 0)
+            s->player[0] += 4 * span(15000);
+        s->left = left[pick(5)];
+        if (s->left) s->left = 1 + pick(s->left);
+        if (squad_golden[which].type != 1000) { /* alone, as in the game */
+            s->members = 1;
+            s->recalled = 0;
+        }
+        if (ow_hy_queen_type(squad_golden[which].type)) { /* one hangs from a wall */
+            static const int32_t pitches[4] = {0, -90, 90, 25}, rolls[4] = {0, 0, -90, 40};
+            s->lean[0] = pitches[pick(4)];
+            s->lean[1] = rolls[pick(4)];
+        }
+    }
 }
 
 static void pick_changes(changes *c, const scene *s)
@@ -332,6 +356,11 @@ static void pick_changes(changes *c, const scene *s)
             c->first = pick(s->members);
             c->there = pick(2);
         }
+    }
+    if (boss(squad_golden[s->which].type) && c->lines_up) {
+        static const int32_t lifts[2][8] = {{0, 0, 300, -300, 1500, -1500, 4000, 12000},
+                                            {-1696, -1696, -1696, 0, 300, -3000, 1500, 4000}};
+        c->lift = lifts[ow_hy_queen_type(squad_golden[s->which].type)][pick(8)];
     }
 }
 
@@ -607,9 +636,9 @@ static int world_ward(void *user, int32_t unit, ow_hy_ward *out)
 static void hurt(int32_t who, int32_t damage, int32_t least)
 {
     ow_ua_squad *sq = &g_w.ua.squads[0];
-    const int32_t left = damage - (int32_t)ow_units_core_stats_get((uint16_t)sq->type).armor;
     const ow_ua_witness told = {member_hit, member_died, &sq->m[who]};
-    (void)ow_ua_member_damage(&g_w.ua, 0, who, left > least ? left : least, damage, 0, &g_w.seed, &told);
+    (void)ow_ua_member_damage(&g_w.ua, 0, who, damage, least, ow_units_core_stats_get((uint16_t)sq->type).armor, 0,
+                              &g_w.seed, &told);
 }
 
 /* The first in the list is one of its own here too. */
@@ -647,6 +676,8 @@ static void begin_scene(void)
     u->side = (uint8_t)s->side;
     u->formation = (uint8_t)s->formation;
     u->angles[0] = s->heading;
+    u->angles[1] = s->lean[0];
+    u->angles[2] = s->lean[1];
     u->ammunition_type = s->ammo;
     memcpy(u->world_pos, s->pos, sizeof u->world_pos);
     own->type_id = foe->type_id = 100;
@@ -666,6 +697,8 @@ static void begin_scene(void)
             l->drive.turn = 0x71 * s->turn;
             l->drive.part = s->part;
         }
+        if (s->left && s->left < l->hp)
+            l->hp = s->left;
     }
     g_w.heard = ua->marines.noises;
     (void)ow_ua_materialize(ua, 0, s->pos, ua->squads[0].ang);
@@ -718,6 +751,17 @@ static void begin_scene(void)
     set_order(&s->order);
 }
 
+static void put_guns(const ow_hy_laborer *l, int count)
+{
+    int k;
+    for (k = 0; k < count; k++) {
+        const int armed = k == 0 ? l->capacity > 0 : l->second.capacity > 0;
+        put(!armed ? 0 : k == 0 ? l->magazine : l->second.magazine);
+        put(!armed ? 0 : k == 0 ? l->cooldown : l->second.cooldown);
+        put(!armed ? 0 : k == 0 ? l->recharge : l->second.recharge);
+    }
+}
+
 /* What only some of the flyers keep */
 static void put_craft(const ow_hy_laborer *l)
 {
@@ -745,14 +789,69 @@ static void put_craft(const ow_hy_laborer *l)
     }
 }
 
+static void put_hover(const ow_hy_hover_counter *h)
+{
+    put(h->fresh);
+    put(h->returning);
+    put(h->direction);
+    put(h->count);
+    put(h->limit);
+}
+
+/* A queen's target, her weapons, her shell and her gun, what all of her class
+ * share, and what is left of her model */
+static void put_queen(const ow_hy_laborer *l, const ow_hy_actor *a)
+{
+    const ow_hy_queen *q = &l->queen;
+    const ow_hy_queens *all = &g_w.ua.queens[l->type == 1270];
+    put(whom(l->target, l->target_actor));
+    put_guns(l, l->type == 1270 ? 2 : 1);
+    put(q->mode);
+    put(q->frame);
+    put(q->open);
+    put(q->ready);
+    put(q->hurt);
+    put(q->aimed);
+    put(q->open_frames);
+    put3s(q->gun);
+    put3(q->muzzle);
+    put(l->last_hp);
+    put_hover(&l->hover[0]);
+    put_hover(&l->hover[1]);
+    put(all->cried);
+    put(all->burst);
+    put(all->wait);
+    put(all->cry);
+    put(all->sunk);
+    put(q->stage);
+    put(a->motion.shown_frame);
+}
+
 /* What only some classes keep, and the motion and its frame */
 static void put_special(const ow_hy_laborer *l, const ow_hy_actor *a)
 {
+    int i;
     if (l->flyer) {
         put_craft(l);
         return;
     }
     switch (l->type) {
+    case 1000:
+        put(l->cried);
+        break;
+    case 1140:
+        put(l->growl_timer);
+        put(l->growl_sound);
+        put3(l->hunt_seen_at);
+        for (i = 0; i < OW_HY_RAIL_GUNS; i++) put(l->rail.fires[i]);
+        for (i = 0; i < OW_HY_RAIL_GUNS; i++) {
+            put(l->rail.gun[i].magazine);
+            put(l->rail.gun[i].cooldown);
+            put(l->rail.gun[i].recharge);
+        }
+        for (i = 0; i < 3; i++) put_hover(&l->hover[i]);
+        put(l->rail.roared);
+        break;
     case 1250:
         put(l->dashed);
         put(l->motion_was);
@@ -872,27 +971,9 @@ static void put_flying(const ow_hy_laborer *l, const ow_hy_actor *a)
     put(l->air_hunt);
     put(l->circling);
     put(a->placed);
-    for (k = 0; k < 3; k++) {
-        const ow_hy_hover_counter *h = &l->hover[k];
-        put(h->fresh);
-        put(h->returning);
-        put(h->direction);
-        put(h->count);
-        put(h->limit);
-    }
+    for (k = 0; k < 3; k++) put_hover(&l->hover[k]);
     put_aims(l);
     put(l->steer.pitch_offset);
-}
-
-static void put_guns(const ow_hy_laborer *l)
-{
-    int k;
-    for (k = 0; k < 2; k++) {
-        const int armed = k == 0 ? l->capacity > 0 : l->second.capacity > 0;
-        put(!armed ? 0 : k == 0 ? l->magazine : l->second.magazine);
-        put(!armed ? 0 : k == 0 ? l->cooldown : l->second.cooldown);
-        put(!armed ? 0 : k == 0 ? l->recharge : l->second.recharge);
-    }
 }
 
 /* A turret or a vehicle: its target, its weapons and its way */
@@ -900,7 +981,7 @@ static void put_plain(const ow_hy_laborer *l)
 {
     const ow_hy_drive *v = &l->drive;
     put(whom(l->target, l->target_actor));
-    put_guns(l);
+    put_guns(l, 2);
     if (!drives(l->type))
         return;
     put(v->wait);
@@ -925,9 +1006,9 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
     const ow_hy_actor *a = &mb->hy;
     const ow_hy_brain *br = &a->brain;
     int i;
-    put(mb->alive ? l->hp : 0);
+    put(mb->alive || ow_hy_queen_type(l->type) ? l->hp : 0);
     put(mb->rank);
-    put(mb->signature);
+    put(ow_hy_queen_type(l->type) && l->hp < 1 ? 0 : mb->signature);
     put3(a->pos);
     put3s(a->ang);
     put3s(mb->visual < 0 ? none : ua->vis_ang[mb->visual]);
@@ -935,6 +1016,10 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
     put(mb->visual >= 0 && a->model.dirty);
     if (plain(l->type)) {
         put_plain(l);
+        return;
+    }
+    if (ow_hy_queen_type(l->type)) {
+        put_queen(l, a);
         return;
     }
     if (!mb->alive) {
@@ -966,7 +1051,7 @@ static void put_member(const ow_unit_actors *ua, const ow_ua_member *mb)
     put3(a->body.world_vel);
     put3s(a->body.ang_vel);
     put(a->body.mode);
-    put_guns(l);
+    put_guns(l, 2);
     put(mb->visual < 0 ? 0 : a->motion.shown);
     if (!l->flyer)
         put(mb->visual < 0 ? 0 : a->motion.shown_frame);
@@ -997,6 +1082,7 @@ static void put_squad(void)
     int i, noises = 0;
     for (; g_w.heard != common->noises && noises < OW_ACTOR_NOISES; g_w.heard++) {
         const ow_actor_noise *n = &common->noise[g_w.heard % OW_ACTOR_NOISES];
+        if (n->id < 0) continue; /* a burst without a sound */
         heard[4 * noises] = n->id;
         memcpy(&heard[4 * noises + 1], n->pos, sizeof n->pos);
         noises++;
@@ -1125,7 +1211,7 @@ static void test_what_the_setups_register(void)
         ow_hy_brain_reset(&br);
         if (flies(type)) /* whose brain has no motions */
             ow_hy_flyer_behaviors(&br);
-        else if (!plain(type)) /* who have none at all */
+        else if (!plain(type) && !ow_hy_queen_type(type)) /* who have none at all */
             ow_hy_ground_behaviors(&br, type);
         for (k = 0; k < OW_HY_MAX_STATES; k++) {
             const int motion = k < STATES ? squad_golden[i].motion[k] : -1;
@@ -1133,7 +1219,7 @@ static void test_what_the_setups_register(void)
             same &= motion < 0 || flies(type) || br.anim[k] == motion;
         }
         CHECK(same, "class %d: the motions of the brain's states", (int)type);
-        if (flies(type) || plain(type))
+        if (flies(type) || plain(type) || ow_hy_queen_type(type))
             continue;
         for (same = 1, k = 0; k < MOTIONS; k++) {
             int32_t frames = 0, pace = 0;
@@ -1141,6 +1227,39 @@ static void test_what_the_setups_register(void)
                     pace == squad_golden[i].pace[k];
         }
         CHECK(same, "class %d: the frames of its motions", (int)type);
+    }
+}
+
+/* Where a motion goes from any of its frames, at any speed */
+static void test_the_steps_of_the_motions(void)
+{
+    int i, n;
+    for (i = 0; i < (int)(sizeof squad_golden / sizeof squad_golden[0]); i++) {
+        const int32_t type = squad_golden[i].type;
+        if (squad_golden[i].moves == 0u) /* who has none */
+            continue;
+        g_type = -1; /* these are no records to print */
+        g_hash = 0x811C9DC5u;
+        g_scenes = SCENE_SEED + (uint32_t)type;
+        for (n = 0; n < MOVES; n++) {
+            ow_hy_actor a;
+            ow_hy_motion *m = &a.motion;
+            memset(&a, 0, sizeof a);
+            m->now = pick(MOTIONS);
+            m->next = pick(4) == 0 ? pick(MOTIONS) : -1;
+            m->frame = pick(squad_golden[i].frames[m->now]);
+            a.body.vel[1] = span(3) * squad_golden[i].pace[m->now];
+            a.body.vel[1] += span(1);
+            a.body.ang_vel[2] = (int16_t)span(2);
+            ow_hy_motion_step(&a, type);
+            put(m->shown);
+            put(m->shown_frame);
+            put(m->now);
+            put(m->next);
+            put(m->frame);
+        }
+        CHECK(g_hash == squad_golden[i].moves, "class %d: the steps of its motions: 0x%08X", (int)type,
+              (unsigned)g_hash);
     }
 }
 
@@ -1171,6 +1290,7 @@ int main(void)
     const char *rows = getenv("OW_HYDRAN_ROWS");
     g_rows = rows != NULL ? atoi(rows) : 0;
     test_what_the_setups_register();
+    test_the_steps_of_the_motions();
     test_against_the_original();
     fprintf(g_rows != 0 ? stderr : stdout, "test_hydran_squads: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

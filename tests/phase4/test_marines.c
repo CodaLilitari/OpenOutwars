@@ -506,7 +506,7 @@ static void tick(const changes *c)
             set_order(&revenge);
         (void)ow_marine_damage(ua, 0, c->who, damage, 0, &g_w.seed, NULL);
     }
-    w->regroup = w->floor_loss = 0;
+    w->regroup = w->hp_lost = 0;
     ua->marines.left = 0;
     (void)ow_ua_tick(ua, 0, world_ground, NULL, 20, w, &g_w.seed, NULL, NULL);
     if (w->regroup) {

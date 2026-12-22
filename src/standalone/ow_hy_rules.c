@@ -132,6 +132,23 @@ int32_t hyr_sign(ow_hy_rule_ctx *c)
     return (hyr_rand(c) % 0x1000u) >= 0x800u ? 1 : -1;
 }
 
+int32_t hyr_hover_step(ow_hy_rule_ctx *c, ow_hy_hover_counter *h)
+{
+    if (h->fresh) {
+        h->direction = (int8_t)hyr_sign(c);
+        h->limit = (int16_t)(20u + hyr_rand(c) % 20u);
+        h->fresh = h->returning = 0;
+    }
+    if (h->count >= h->limit) {
+        h->returning = 1;
+        h->direction = (int8_t)-h->direction;
+    }
+    h->count = (int16_t)(h->count + (h->returning ? -1 : 1));
+    if (h->count < 0)
+        h->fresh = 1;
+    return h->direction;
+}
+
 /* ---- the target --------------------------------------------------------- */
 
 int hyr_target_pos_of(const ow_hy_rule_ctx *c, int32_t kind, int32_t idx, int32_t out[3])
@@ -747,7 +764,7 @@ static int r_freeze_run(ow_hy_rule_ctx *c)
 /* 0x47DB20: Patrol & Evade's run. No targeting: the laborer walks its
  * route, turning toward the nav (stop-turn past 0x38, else drive-turn)
  * unless it is already turning, and always driving forward. */
-static int r_pe_run(ow_hy_rule_ctx *c)
+int hyr_evade_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
     ow_hy_actor *a = c->a;
@@ -829,7 +846,7 @@ static void r_turn_entry(const ow_hy_rule_ctx *c, int16_t yaw, ow_hy_entry *e)
  * steering keeps what it pointed at. Unless already turning it turns to
  * the steering's heading (state 7 past 0x38, else state 8), then drives,
  * both at +0x1C8. */
-static int r_flee_run(ow_hy_rule_ctx *c)
+int hyr_flee_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
 
@@ -871,7 +888,7 @@ static int r_wander_run(ow_hy_rule_ctx *c, int32_t speed)
 }
 
 static int r_hunt_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->turn_speed); }
-static int r_attack_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->speed); }
+int hyr_attack_run(ow_hy_rule_ctx *c) { return r_wander_run(c, c->l->speed); }
 
 /* 0x445CBC, 0x41B2A4 and 0x4243E0: choose a hunt by target, range and sight.
  * The classes share the range checks and the point and duration math. */
@@ -1620,8 +1637,7 @@ void hyr_targeting(ow_hy_laborer *l, const char *name, ow_hy_rule_fn first)
     (void)ow_hy_prio_add(&l->targeting, "target other stuff", r_other_stuff, 0x50);
 }
 
-void hyr_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp,
-                     int32_t type, ow_hy_rule_fn hold, int fires)
+void hyr_common_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp, int32_t type)
 {
     memset(l, 0, sizeof *l);
     l->type = type;
@@ -1643,12 +1659,18 @@ void hyr_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t s
     l->en178 = 1;
     hyr_targeting(l, "get target from script", hyr_script_target);
     (void)ow_hy_prio_add(&l->p180, "avoid the cliff edge", r_avoid_cliff, 0x64);
-    (void)ow_hy_order_add(&l->orders, "patrol and evade", hyr_evade_cond, r_pe_run, hyr_evade_end);
+}
+
+void hyr_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp,
+                     int32_t type, ow_hy_rule_fn hold, int fires)
+{
+    hyr_common_init(l, vals, side, hp, type);
+    (void)ow_hy_order_add(&l->orders, "patrol and evade", hyr_evade_cond, hyr_evade_run, hyr_evade_end);
     (void)ow_hy_order_add(&l->orders, "patrol and defend", hyr_defend_cond, r_pd_run, hyr_defend_end);
     (void)ow_hy_order_add(&l->orders, "search and destroy", hyr_search_cond, r_sd_run, hyr_search_end);
     (void)ow_hy_order_add(&l->orders, "hold", hyr_hold_cond, hold, hyr_hold_end);
-    (void)ow_hy_order_add(&l->orders, "flee", hyr_flee_cond, r_flee_run, hyr_flee_end);
-    (void)ow_hy_order_add(&l->orders, "attack", hyr_attack_cond, r_attack_run, hyr_attack_end);
+    (void)ow_hy_order_add(&l->orders, "flee", hyr_flee_cond, hyr_flee_run, hyr_flee_end);
+    (void)ow_hy_order_add(&l->orders, "attack", hyr_attack_cond, hyr_attack_run, hyr_attack_end);
     (void)ow_hy_order_add(&l->orders, "hunt", hyr_hunt_cond, r_hunt_run, hyr_hunt_end);
     if (fires)
         (void)ow_hy_order_add(&l->orders, "fire", hyr_fire_cond, r_fire_run, hyr_fire_end);
@@ -1831,8 +1853,8 @@ static void r_aim(const ow_hy_rule_ctx *c, ow_hy_shot *shot)
     }
 }
 
-void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
-               int32_t pitch, int32_t yaw, const int32_t to[3])
+void hyr_launch(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
+                int32_t pitch, int32_t yaw, const int32_t to[3])
 {
     ow_hy_laborer *l = c->l;
     ow_hy_shot *shot = &l->shot;
@@ -1840,9 +1862,9 @@ void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
     if (c->w->unarmed || !hyr_gun_ready(g))
         return;
     shot->weapon = g->spec->id;
-    shot->ang[0] = (int16_t)(pitch + (int32_t)(hyr_rand(c) & 63u) - 32);
+    shot->ang[0] = (int16_t)pitch;
     shot->ang[1] = 0;
-    shot->ang[2] = (int16_t)(yaw + (int32_t)(hyr_rand(c) & 127u) - 64);
+    shot->ang[2] = (int16_t)yaw;
     memcpy(shot->target, to, sizeof shot->target);
     r_aim(c, shot);
     memcpy(shot->from, c->a->pos, sizeof shot->from);
@@ -1853,12 +1875,31 @@ void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
             shot->from[k] = hyr_wadd(shot->from[k], off[k]);
     }
     /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
-    l->shot_signal = 1;
+    l->shot_signal++;
     if (c->w->launch && !c->w->launch(c->w, shot))
         return;
     *g->recharge = 0;
     *g->cooldown = g->spec->cooldown_ticks;
     --*g->magazine;
+}
+
+void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
+               int32_t pitch, int32_t yaw, const int32_t to[3])
+{
+    if (c->w->unarmed || !hyr_gun_ready(g))
+        return;
+    pitch += (int32_t)(hyr_rand(c) & 63u) - 32;
+    yaw += (int32_t)(hyr_rand(c) & 127u) - 64;
+    hyr_launch(c, g, muzzle, pitch, yaw, to);
+}
+
+void hyr_aim_angles(const int32_t from[3], const int32_t to[3], int32_t *pitch, int32_t *yaw)
+{
+    const int32_t flat[3] = {to[0], to[1], from[2]};
+    *pitch = (4096 - ow_col_atan2_fixed(hyr_wsub(to[2], from[2]), ow_proj_dist_approx(flat, from))) & 4095;
+    if (*pitch > 1024 && *pitch < 3072)
+        *pitch = (1024 - *pitch + 4096) & 4095;
+    *yaw = ow_col_atan2_fixed(hyr_wsub(to[0], from[0]), hyr_wsub(to[1], from[1])) & 4095;
 }
 
 /* The classes' vtable +0x24: 0x447EB4 for the ground Hydrans, 0x41A0A8 for
@@ -1874,7 +1915,7 @@ void ow_hy_fire_tick(ow_hy_rule_ctx *c)
     ow_hy_laborer *l = c->l;
     hyr_gun guns[2];
     const hyr_gun *g = guns;
-    int32_t to[3], flat[3], dist, pitch, yaw;
+    int32_t to[3], dist, pitch, yaw;
     int k, turret = l->type == 5012;
 
     hyr_guns_tick(c, guns);
@@ -1904,15 +1945,7 @@ void ow_hy_fire_tick(ow_hy_rule_ctx *c)
     } else if (l->flyer ? dist > g->spec->range : dist >= g->spec->range) {
         return;
     }
-    flat[0] = to[0];
-    flat[1] = to[1];
-    flat[2] = c->a->pos[2];
-    pitch = (4096 - ow_col_atan2_fixed(hyr_wsub(to[2], flat[2]),
-                                       ow_proj_dist_approx(flat, c->a->pos))) & 4095;
-    if (pitch > 1024 && pitch < 3072)
-        pitch = (1024 - pitch + 4096) & 4095;
-    yaw = ow_col_atan2_fixed(hyr_wsub(to[0], c->a->pos[0]),
-                             hyr_wsub(to[1], c->a->pos[1])) & 4095;
+    hyr_aim_angles(c->a->pos, to, &pitch, &yaw);
     hyr_shoot(c, g, muzzle, pitch, yaw, to);
 }
 
@@ -2008,6 +2041,8 @@ static void r_growl(ow_hy_rule_ctx *c)
         r_defender_growl(c);
     else if (c->l->assassin)
         r_assassin_growl(c);
+    else if (c->l->type == 1140)
+        hyb_rail_car_tail(c);
     else
         hyg_tail(c);
 }
@@ -2015,18 +2050,18 @@ static void r_growl(ow_hy_rule_ctx *c)
 /* 0x453F88 -> 0x4E4B08. Each set of four fragments shares the
  * magnitudes of X and Y, but the upward velocities are independent. */
 void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
-                         ow_hy_shatter *pool, uint32_t *seed)
+                         ow_hy_shatter *pool, uint32_t *seed, int32_t life)
 {
     int slot, i;
     ow_hy_rule_ctx c = {l, a, NULL, seed, 0};
     ow_hy_shatter *fx = pool;
-    if (!fx || !l || !seed || !a || !a->has_model || !a->model.dirty) return;
+    if (!fx || !l || !seed || !a || !a->has_model) return;
     for (slot = 0; slot < OW_HY_SHATTERS; ++slot, ++fx) {
         if (fx->life > 0) continue;
         memset(fx, 0, sizeof *fx);
         memcpy(fx->origin, a->model.pos, sizeof fx->origin);
-        /* +8 starts at zero and is checked against 40 before increment. */
-        fx->life = 42;
+        /* +8 starts at zero and is checked against that before increment. */
+        fx->life = life + 2;
         for (i = 0; i < 8; i += 4) {
             int32_t x = (int32_t)(hyr_rand(&c) & 31u);
             int32_t y = (int32_t)(hyr_rand(&c) & 31u);
@@ -2064,7 +2099,8 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
     c->l->fire_request = 0;
     if (c->w->die != NULL)
         c->w->die(c->w->die_user);
-    a->model.dirty = 0;
+    if (!ow_hy_queen_type(c->l->type)) /* what is left of her stays to be seen (0x476985) */
+        a->model.dirty = 0;
     return c->l->hp < 1; /* 0x453D05 */
 }
 
@@ -2120,10 +2156,15 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         ow_hy_brain_tick(a, scale);
     /* 0x453D47 -> 0x4481A8, then 0x453D51 -> 0x447EB4. */
     if (!hyr_floor_death(&c)) {
-        ow_hy_move(a, ground, ground_user, scale);
-        /* 0x41A110 gates the assassin's roll on incoming sight and
-         * current facing. The strict range check is at 0x41A26C. */
-        ow_hy_fire_tick(&c);
+        if (l->type == 1140) {
+            ow_hy_show(a); /* 0x47B554: it does not go by the ground */
+            hyb_rail_car_fire(&c);
+        } else {
+            ow_hy_move(a, ground, ground_user, scale);
+            /* 0x41A110 gates the assassin's roll on incoming sight and
+             * current facing. The strict range check is at 0x41A26C. */
+            ow_hy_fire_tick(&c);
+        }
     }
 
     /* 0x4487CA tests for lost HP before drawing at 0x4487F9 */

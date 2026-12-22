@@ -258,17 +258,20 @@ void ow_hy_behavior_stack_tick(ow_hy_brain *br, ow_hy_body *b, int32_t scale)
 
 /* What the setups register with 0x416AD4: how many frames each motion has
  * and, for 1 and 2, the speed at which it skips one. 0x416DCA lets 4, 6 and
- * 7 start over for the models 2, 4, 8 and 13. */
+ * 7 start over for the models 2, 4, 8 and 13. The rail car's 1 and 5 stop at
+ * their last frame, and its 1 and 2 never go back (0x416C46, 0x416CBD). */
 static const struct hy_class_motions {
     int32_t type;
     uint8_t loops, frames[OW_HY_MOTIONS], pace[OW_HY_MOTIONS];
 } CLASS_MOTIONS[] = {
+    {1000, 0, {8, 20, 20, 16, 8, 8, 16, 9}, {1, 7, 7, 56, 1, 1, 1, 1}},
     {1020, 0, {4, 10, 8, 6, 8, 8, 8, 9}, {4, 18, 48, 56, 1, 1, 48, 1}},
     {1030, 1, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
     {1070, 0, {1, 10, 10, 10, 9, 23, 10, 9}, {1, 77, 77, 56, 77, 1, 77, 1}},
     {1080, 0, {4, 10, 10, 10, 9, 23, 10, 9}, {1, 77, 77, 56, 77, 1, 77, 1}},
     {1090, 0, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
     {1110, 0, {2, 24, 12, 12, 33, 28, 8, 9}, {4, 12, 24, 56, 1, 1, 48, 1}},
+    {1140, 0, {1, 16, 16, 23, 23, 12, 8, 1}, {1, 1, 1, 1, 1, 1, 1, 1}},
     {1150, 1, {8, 16, 1, 1, 1, 1, 17, 1}, {1, 32, 1, 1, 1, 1, 1, 1}},
     {1160, 1, {8, 16, 1, 1, 1, 1, 17, 1}, {1, 32, 1, 1, 1, 1, 1, 1}},
     {1190, 1, {2, 6, 6, 6, 8, 8, 16, 9}, {1, 8, 8, 113, 1, 1, 1, 1}},
@@ -321,8 +324,9 @@ void ow_hy_motion_step(ow_hy_actor *a, int32_t type)
 {
     const struct hy_class_motions *cm = hy_motions_of(type);
     ow_hy_motion *m = &a->motion;
+    const int rail_car = type == 1140;
     int32_t last, by = 1;
-    int back = 0;
+    int back = 0, stops;
     if (cm == NULL || m->now == -1)
         return;
     if (m->next != -1) {
@@ -336,7 +340,7 @@ void ow_hy_motion_step(ow_hy_actor *a, int32_t type)
     m->shown_frame = m->frame;
     if (m->now == 1 || m->now == 2) {
         const int32_t speed = a->body.vel[1], pace = cm->pace[m->now];
-        back = speed < 0;
+        back = speed < 0 && !rail_car;
         if (speed >= pace || hy_sub(0, speed) >= pace)
             by = speed < 0 ? hy_sub(0, speed / pace) : speed / pace;
     } else if (m->now == 3) {
@@ -346,9 +350,10 @@ void ow_hy_motion_step(ow_hy_actor *a, int32_t type)
     if (back) {
         m->frame = m->frame < by ? last : m->frame - by;
     } else {
+        stops = m->now == 4 || m->now >= 6 ? !cm->loops : rail_car && (m->now == 1 || m->now == 5);
         m->frame = hy_add(m->frame, by);
         if (m->frame > last)
-            m->frame = (m->now == 4 || m->now >= 6) && !cm->loops ? last : 0;
+            m->frame = stops ? last : 0;
     }
 }
 
@@ -517,6 +522,16 @@ int ow_hy_beh_stop_turn(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
                    : ow_hy_beh_stop_turn_right(b, e, scale);
 }
 
+/* 0x41062C, the rail car's states 9 and 13, and 0x411168, a flyer's 14: it goes
+ * on as it was for some frames */
+static int hy_beh_wait(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
+{
+    (void)b;
+    (void)scale;
+    e->count = hy_add(e->count, 1);
+    return e->count >= e->duration;
+}
+
 /* 0x4103A0: a dash of some frames, whatever speed it comes to (the shredder's
  * state 11; the assassins have it too and nothing pushes it) */
 static int hy_beh_dash(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
@@ -663,9 +678,16 @@ void ow_hy_ground_behaviors(ow_hy_brain *br, int32_t type)
     int32_t i;
     if (br == NULL)
         return;
-    if (type == 1020 || type == 1030 || type == 1090 || type == 1110 || type == 1190)
+    if (type == 1000 || type == 1020 || type == 1030 || type == 1090 || type == 1110 || type == 1190)
         spin = 3;
     switch (type) {
+    case 1000:
+        idle = 1;
+        break;
+    case 1140:
+        idle = 5;
+        spin = 2;
+        break;
     case 1030: case 1090: case 1110: case 1070: case 1080: case 1210:
         idle = 5;
         break;
@@ -686,6 +708,19 @@ void ow_hy_ground_behaviors(ow_hy_brain *br, int32_t type)
     if (type != 1190)
         ow_hy_brain_set_behavior(br, 21, hy_beh_jolt, 1);
     switch (type) {
+    case 1000:
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        break;
+    case 1140: /* 12 is 0 on its way with a target, and 9 and 13 wait */
+        ow_hy_brain_set_behavior(br, 1, ow_hy_beh_halt, 0);
+        ow_hy_brain_set_behavior(br, 4, ow_hy_beh_turn, 2);
+        ow_hy_brain_set_behavior(br, 9, hy_beh_wait, 5);
+        ow_hy_brain_set_behavior(br, 10, ow_hy_beh_stop, 3);
+        ow_hy_brain_set_behavior(br, 11, ow_hy_beh_stop, 4);
+        ow_hy_brain_set_behavior(br, 12, ow_hy_beh_drive, 5);
+        ow_hy_brain_set_behavior(br, 13, hy_beh_wait, 1);
+        ow_hy_brain_set_behavior(br, 21, hy_beh_jolt, 2);
+        break;
     case 1030: case 1090: case 1110:
         ow_hy_brain_set_behavior(br, 11, ow_hy_beh_stop, 4);
         break;
@@ -740,15 +775,6 @@ static int hy_fly_drive(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
         hy_ease_velocity(b, e->vel, b->rate, scale);
     hy_fly_level(b, 6, scale);
     return done;
-}
-
-/* 0x411168 */
-static int hy_fly_wait(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
-{
-    (void)b;
-    (void)scale;
-    e->count = hy_add(e->count, 1);
-    return e->count >= e->duration;
 }
 
 /* Yaw (0x4113A4/0x41143C, braking 0x411184/0x411268) and pitch
@@ -834,7 +860,7 @@ void ow_hy_flyer_behaviors(ow_hy_brain *br)
         return;
     br->handler[1]  = ow_hy_beh_halt;      /* 0x4104CC */
     br->handler[13] = hy_fly_drive;        /* 0x4110B4 */
-    br->handler[14] = hy_fly_wait;         /* 0x411168 */
+    br->handler[14] = hy_beh_wait;         /* 0x411168 */
     br->handler[15] = hy_fly_yaw;          /* 0x4114DC */
     br->handler[16] = hy_fly_brake_yaw;    /* 0x411350 */
     br->handler[17] = hy_fly_drive_yaw;    /* 0x411530 */

@@ -19,6 +19,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_hy_rules.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -58,8 +59,10 @@ typedef struct ow_rs_skel_entry {
     float           z_bias;
     int             loaded;
     /* a ground Hydran's model in the poses that have been asked for, by motion
-     * and frame (rs_pose) */
+     * and frame (rs_pose), and the last one with a part that moves of its own */
     ow_dpc_skeleton **poses;
+    ow_dpc_skeleton  *moved;
+    ow_model_pose     moved_pose;
 } ow_rs_skel_entry;
 
 typedef struct ow_rs_mesh_bucket {
@@ -580,6 +583,37 @@ static ow_rs_skel_entry *rs_get_or_load_skel(ow_render_scene *s, const char *dpc
     return ent;
 }
 
+static ow_dpc_skeleton *rs_load_pose(const ow_render_scene *s, const ow_rs_skel_entry *ent, const ow_model_pose *pose)
+{
+    ow_dpc_skeleton *skel = (ow_dpc_skeleton *)calloc(1u, sizeof *skel);
+    if (skel != NULL && ow_skeleton_load_pose(s->archives->units_ff, ent->name,
+                                              ent->skel.has_tpc ? &ent->skel.tpc : NULL, pose, skel) != 0) {
+        free(skel);
+        skel = NULL;
+    }
+    return skel;
+}
+
+static void rs_free_pose(const ow_rs_skel_entry *ent, ow_dpc_skeleton *skel)
+{
+    if (skel == NULL || skel == &ent->skel) return;
+    ow_skeleton_free(skel);
+    free(skel);
+}
+
+/* A queen whose gun points somewhere else than down, or whose head sinks */
+static const ow_dpc_skeleton *rs_moved_pose(ow_render_scene *s, ow_rs_skel_entry *ent, const ow_model_pose *pose)
+{
+    const ow_model_pose *was = &ent->moved_pose;
+    if (ent->moved == NULL || was->motion != pose->motion || was->frame != pose->frame || was->sunk != pose->sunk ||
+        memcmp(was->gun, pose->gun, sizeof pose->gun) != 0) {
+        rs_free_pose(ent, ent->moved);
+        ent->moved = rs_load_pose(s, ent, pose);
+        ent->moved_pose = *pose;
+    }
+    return ent->moved != NULL ? ent->moved : &ent->skel;
+}
+
 /* The model as somebody of that class moves. A pose that does not load is the
  * file's own. */
 enum { RS_MOTIONS = 8, RS_FRAMES = 40 };
@@ -587,37 +621,29 @@ enum { RS_MOTIONS = 8, RS_FRAMES = 40 };
 static const ow_dpc_skeleton *rs_pose(ow_render_scene *s, ow_rs_skel_entry *ent, int32_t type,
                                       const ow_ai_member_view *v)
 {
-    const ow_model_pose pose = {type, v->motion, v->frame};
+    const ow_model_pose pose = {type, v->motion, v->frame, {v->gun[0], v->gun[1], v->gun[2]}, v->sunk};
     ow_dpc_skeleton **at;
     if (v->marine || pose.motion < 0 || pose.motion >= RS_MOTIONS || pose.frame < 0 || pose.frame >= RS_FRAMES)
         return &ent->skel;
+    if (ow_hy_queen_type(type) && (v->sunk != 0 || v->gun[0] != 0x400 || v->gun[2] != 0))
+        return rs_moved_pose(s, ent, &pose);
     if (ent->poses == NULL)
         ent->poses = (ow_dpc_skeleton **)calloc((size_t)RS_MOTIONS * RS_FRAMES, sizeof *ent->poses);
     if (ent->poses == NULL)
         return &ent->skel;
     at = &ent->poses[pose.motion * RS_FRAMES + pose.frame];
-    if (*at == NULL) {
-        *at = (ow_dpc_skeleton *)calloc(1u, sizeof **at);
-        if (*at != NULL && ow_skeleton_load_pose(s->archives->units_ff, ent->name,
-                                                 ent->skel.has_tpc ? &ent->skel.tpc : NULL, &pose, *at) != 0) {
-            free(*at);
-            *at = NULL;
-        }
-        if (*at == NULL)
-            *at = &ent->skel;
-    }
+    if (*at == NULL && (*at = rs_load_pose(s, ent, &pose)) == NULL)
+        *at = &ent->skel;
     return *at;
 }
 
 static void rs_free_skel(ow_rs_skel_entry *ent)
 {
     int i;
-    for (i = 0; ent->poses != NULL && i < RS_MOTIONS * RS_FRAMES; i++) {
-        if (ent->poses[i] == NULL || ent->poses[i] == &ent->skel) continue;
-        ow_skeleton_free(ent->poses[i]);
-        free(ent->poses[i]);
-    }
+    for (i = 0; ent->poses != NULL && i < RS_MOTIONS * RS_FRAMES; i++)
+        rs_free_pose(ent, ent->poses[i]);
     free(ent->poses);
+    rs_free_pose(ent, ent->moved);
     if (ent->loaded) ow_skeleton_free(&ent->skel);
 }
 
