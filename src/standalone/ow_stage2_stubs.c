@@ -568,6 +568,13 @@ void ow_skeleton_eval_mc(const ow_dpc_skeleton *skel, const ow_mc_motion *clip,
     }
 }
 
+const float *ow_skeleton_node_matrix(const ow_dpc_skeleton *skel, uint32_t node,
+                                     float bone_mats[OW_SKEL_MAX_BONES][16])
+{
+    (void)skel; (void)node; (void)bone_mats;
+    return NULL;
+}
+
 int ow_render_scene_init(ow_render_scene **out_scene, const ow_vfs *vfs,
                          const ow_asset_archives *archives)
 {

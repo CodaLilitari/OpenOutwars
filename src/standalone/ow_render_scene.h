@@ -107,6 +107,12 @@ void ow_skeleton_eval_mc(const ow_dpc_skeleton *skel, const ow_mc_motion *clip,
                          float time_s, int loop,
                          float out_bone_mats[OW_SKEL_MAX_BONES][16]);
 
+/* The one of these matrices that a node's meshes go by, or NULL if they are not
+ * drawn. Those outside every joint, node 0, stay as the file has them: only the
+ * first joint without a bone goes by bone 0. */
+const float *ow_skeleton_node_matrix(const ow_dpc_skeleton *skel, uint32_t node,
+                                     float bone_mats[OW_SKEL_MAX_BONES][16]);
+
 /* ---------------------------------------------------------------------------
  * Animated 3D World & Entity Renderer (src/standalone/ow_render_scene.c)
  * --------------------------------------------------------------------------- */

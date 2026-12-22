@@ -506,9 +506,8 @@ static float rs_compute_skel_z_bias(const ow_dpc_skeleton *skel)
     ow_skeleton_eval_mc(skel, NULL, 0.0f, 1, mats);
     for (n = 0u; n < skel->node_count && n < OW_SKEL_MAX_NODES; n++) {
         const ow_dpc_bone_node *bn = &skel->nodes[n];
-        const float *mat;
-        if (bn->bone_id >= OW_SKEL_MAX_BONES) continue;
-        mat = mats[bn->bone_id];
+        const float *mat = ow_skeleton_node_matrix(skel, n, mats);
+        if (mat == NULL) continue;
         for (m = 0u; m < bn->mesh_count; m++) {
             const ow_dpc_batch *b = &bn->meshes[m].batch;
             for (vi = 0u; vi < b->vcount; vi++) {
@@ -1005,11 +1004,10 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
 
     for (n = 0u; n < skel->node_count && n < OW_SKEL_MAX_NODES; n++) {
         const ow_dpc_bone_node *bn = &skel->nodes[n];
-        const float *bm;
-        if (bn->bone_id >= OW_SKEL_MAX_BONES || bn->mesh_count == 0u) {
+        const float *bm = ow_skeleton_node_matrix(skel, n, bone_mats);
+        if (bm == NULL || bn->mesh_count == 0u) {
             continue;
         }
-        bm = bone_mats[bn->bone_id];
 
         for (m = 0u; m < bn->mesh_count; m++) {
             const ow_dpc_bone_mesh *sub = &bn->meshes[m];
