@@ -291,11 +291,11 @@ static int r_other_stuff(ow_hy_rule_ctx *c)
     return 0;
 }
 
-/* 0x41C86C, the walking assassin's first targeting rule (priority 0x78):
- * once +0x210 is set with +0x214 at -1, the player is the target. */
+/* 0x41C86C, "stay with captured target", the assassins' first targeting
+ * rule (priority 0x78): while it holds the player, the player is the target. */
 static int r_assassin_target(ow_hy_rule_ctx *c)
 {
-    if (!c->l->cue_armed || c->l->cue_target != -1)
+    if (!c->l->holding || c->l->captive != -1)
         return 0;
     r_target_player(c);
     return 1;
@@ -1009,8 +1009,94 @@ static void r_hunt_face(ow_hy_rule_ctx *c, const int32_t t[3], int flank)
     }
 }
 
-/* 0x41B59C: locomotion and aim. The contact attack's player attachment
- * and sound sequence are outside the walking rules. */
+void ow_hy_assassin_release(ow_hy_laborer *l, ow_hy_captive *p)
+{
+    if (l == NULL || !l->holding)
+        return;
+    if (p != NULL)
+        p->held = 0; /* 0x46E4AC */
+    l->holding = 0;
+}
+
+/* 0x41B74A to 0x41BCEB, each tick of the direct chase. The assassin seizes
+ * the player once it is within reach (its height * 32 + 0xA0), unless
+ * something already has it or its jetpack is on. That stops the player,
+ * hurts it for 3 and makes it cry out; the assassin draws a point 0x640 to
+ * 0x640 + 49 * 32 ahead of itself, 25 to 39 degrees up, and how long it
+ * will hold on. From then on it carries the player toward that point, with
+ * its velocities held at 0, and lets go when it gets within 0xA0 of it, the
+ * time is up or the jetpack comes on. t is the player's actor, which the
+ * player's own tick brings along; the grab moves the body.
+ * The original has the same for a captured unit (squad +0xDA of 1), but the
+ * test at 0x41B7A0 only lets a player through. */
+static void r_grab(ow_hy_rule_ctx *c, const int32_t t[3])
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_actor *a = c->a;
+    ow_hy_captive *p = c->w->captive;
+    const int player = c->w->target_kind != NULL && *c->w->target_kind == 2u;
+    int k;
+
+    if (p == NULL)
+        return;
+    if (!p->jet && player && !p->held && !l->holding &&
+        ow_proj_dist_approx(t, a->pos) <= (int32_t)a->height * 32 + 0xA0) {
+        int32_t local[3] = {0, 0, 0}, out[3], mat[9];
+        int16_t ang[3];
+        ow_hy_entry e;
+        int dead = 0;
+        p->held = 1; /* 0x46E46C */
+        for (k = 0; k < 3; k++)
+            p->vel[k] = p->ang_vel[k] = 0;
+        l->holding = 1;
+        local[1] = 0x640 + (int32_t)(r_rand(c) % 50u) * 32;
+        ang[0] = (int16_t)(a->ang[0] - (int32_t)((r_rand(c) % 15u + 25u) << 12) / 360);
+        ang[1] = 0;
+        ang[2] = a->ang[2];
+        ow_col_angles_to_matrix(ang, mat);
+        ow_col_mat3_mul_vec_t(mat, local, out);
+        for (k = 0; k < 3; k++)
+            l->hold_point[k] = r_wadd(a->pos[k], out[k]);
+        l->hold_frames = 0;
+        l->hold_limit = ((int32_t)(r_rand(c) % 50u) + 50) / r_dt(c->w);
+        if (p->hurt != NULL)
+            dead = p->hurt(p->user, 3, 3);
+        if (dead) {
+            if (p->sound != NULL)
+                p->sound(p->user, 0xF);
+        } else {
+            int second = (r_rand(c) & 3u) > 1u;
+            if (p->sound != NULL) {
+                p->sound(p->user, p->female ? (second ? 0x30 : 0x32) : (second ? 0x31 : 0x33));
+                p->sound(p->user, 0x73);
+            }
+        }
+        ow_hy_behavior_clear_below_120(&a->brain);
+        ow_hy_entry_clear(&e);
+        e.rate = 0xA;
+        if (r_rand(c) & 1u) {
+            e.duration = l->hold_limit * 2;
+            ow_hy_behavior_push(&a->brain, 9, 0x69, 0xA, &e);
+        } else {
+            e.duration = l->hold_limit * 2;
+            ow_hy_behavior_push(&a->brain, 1, 0x69, 0x1E, &e);
+        }
+    }
+    if (!l->holding)
+        return;
+    if (!player || !p->held || p->jet || ow_proj_dist_approx(p->pos, l->hold_point) <= 0xA0 ||
+        l->hold_limit <= l->hold_frames) {
+        ow_hy_assassin_release(l, p);
+        return;
+    }
+    for (k = 0; k < 3; k++) {
+        p->vel[k] = p->ang_vel[k] = 0;
+        p->pos[k] = ow_body_approach_i32(p->pos[k], l->hold_point[k], 10, c->scale);
+    }
+    l->hold_frames++;
+}
+
+/* 0x41B59C: the hunt's steering and aim, and in the direct chase the grab */
 static int r_assassin_hunt_run(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
@@ -1082,29 +1168,34 @@ static int r_assassin_hunt_run(ow_hy_rule_ctx *c)
     }
     if ((r_rand(c) & mask) != 0u)
         (void)r_aim_check(c);
+    if (l->hunt_kind == 2)
+        r_grab(c, t);
     if (drive)
         r_hunt_drive(c, speed);
     return 1;
 }
 
-/* 0x41C58C. The timeout is strict: the last frame still runs. */
+/* 0x41C58C. The timeout is strict: the last frame still runs, and a player
+ * in its grip keeps the chase going past it. Without a target, falling
+ * (unless it retreats) or hurt to a third of its health it lets go. */
 static int r_assassin_hunt_end(ow_hy_rule_ctx *c)
 {
-    const ow_hy_laborer *l = c->l;
+    ow_hy_laborer *l = c->l;
     const ow_hy_actor *a = c->a;
     int32_t t[3];
     int player = c->w->target_kind != NULL && *c->w->target_kind == 2u;
-    if (!r_target_pos(c, t) || a->falling)
+    if (!r_target_pos(c, t) || (a->falling && l->hunt_kind != 4) ||
+        (l->hunt_kind >= 1 && l->hunt_kind <= 3 && l->hp <= l->max_hp / 3)) {
+        ow_hy_assassin_release(l, c->w->captive);
         return 1;
-    if (l->hunt_kind >= 1 && l->hunt_kind <= 3 && l->hp <= l->max_hp / 3)
-        return 1;
+    }
     switch (l->hunt_kind) {
     case 0:
         return ow_proj_dist_approx(a->pos, t) <= r_wsub(l->range, 0xC80);
     case 1:
         return !player || (ow_proj_dist_approx(a->pos, t) <= r_wsub(l->close_range, 0x640) && l->sight);
     case 2:
-        return !l->cue_armed && (!player || l->hunt_wait < l->hunt_frames);
+        return !l->holding && (!player || l->hunt_wait < l->hunt_frames);
     case 3:
         return !player || l->hunt_wait < l->hunt_frames || l->damaged ||
                ow_proj_dist_approx(t, l->hunt_seen_at) >= 0x672 ||
@@ -1527,6 +1618,19 @@ static int r_avoid_cliff(ow_hy_rule_ctx *c)
 
 /* ---- setup and tick ----------------------------------------------------- */
 
+void ow_hy_arm(ow_hy_laborer *l, int primary, int secondary)
+{
+    const ow_weapon_spec *first = ow_weapon_get(primary), *second = ow_weapon_get(secondary);
+    if (first != NULL) {
+        l->primary = (uint8_t)first->id;
+        l->magazine = l->capacity = first->max_ammo;
+    }
+    if (second != NULL) {
+        l->second.weapon = (uint8_t)second->id;
+        l->second.magazine = l->second.capacity = second->max_ammo;
+    }
+}
+
 void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                         int32_t side, int32_t hp)
 {
@@ -1721,7 +1825,7 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
     l->new_post = 1;
     l->assassin = 1;
     l->max_hp = hp;
-    l->cue_target = -1;
+    l->captive = -1;
     l->clip = -1;
     ow_hy_steer_init(&l->steer, 0xA0);
     l->steer.probe = l->steer.probe_base = 0x780; /* 0x418228 */
@@ -2150,7 +2254,7 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     ow_hy_actor *a = c->a;
     int32_t t[3], to[3], d[3], dist, diff;
     int16_t ang[3];
-    int k;
+    int id, k;
 
     if ((w->frame_count + (uint32_t)l->phase) % 5u != 0u)
         return;
@@ -2164,11 +2268,13 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     to[0] = t[0];
     to[1] = t[1];
     to[2] = l->flyer ? t[2] : r_wadd(t[2], 0xA0);
-    if (w->ray_hit != NULL && w->ray_hit(w->ray_user, a->pos, to)) {
+    id = w->ray_hit != NULL ? w->ray_hit(w->ray_user, a->pos, to) : 0;
+    if (id != 0) {
         if (l->threatened == 1)
             l->threat_frames++;
         l->sees_target = 0;
         l->sight = 0;
+        l->target_in_cover = id >= 4000 && id < 5000; /* 0x448A04 */
     } else {
         l->sight = 1;
         l->sees_target = 1;
@@ -2217,39 +2323,90 @@ static void r_fly_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user)
     }
 }
 
-/* 0x447EB4 and 0x432EA8. These single-slot actors roll before the
- * cooldown and distance checks. The dropship (0x4284DC) omits the roll.
- * Only a ready, in-range shot gets the two spread draws (0x4539A0). */
-static void r_primary_tick(ow_hy_rule_ctx *c)
+/* One of an actor's two weapon slots (+0x58 and +0x90). */
+typedef struct r_gun {
+    const ow_weapon_spec *spec; /* NULL: none */
+    int32_t *magazine, *cooldown, *recharge;
+} r_gun;
+
+/* 0x4753BC */
+static int r_gun_ready(const r_gun *g)
+{
+    return g->spec != NULL && *g->magazine > 0 && *g->cooldown < 1;
+}
+
+/* Which slot the shot comes from. The assassins (0x41A12F) use the first
+ * while it has rounds, then the second while that has; the flyers (0x432F1B)
+ * draw one. The other ground Hydrans (0x447F42) keep the one in use, and
+ * change one time in four when only the other could fire. */
+static void r_pick_gun(ow_hy_rule_ctx *c, const r_gun guns[2], int32_t dist)
 {
     ow_hy_laborer *l = c->l;
-    const ow_weapon_spec *gun = ow_weapon_get(l->primary);
-    int32_t to[3], flat[3], dist, pitch, yaw;
-    int turret = l->flyer && l->primary == OW_WEAP_PULSE_RIFLE;
+    if (l->assassin) {
+        if (*guns[0].magazine != 0)
+            l->second_in_use = 0;
+        else if (guns[1].spec != NULL && *guns[1].magazine != 0)
+            l->second_in_use = 1;
+    } else if (guns[1].spec == NULL) {
+        l->second_in_use = 0;
+    } else if (l->flyer) {
+        l->second_in_use = (uint8_t)(r_rand(c) & 1u);
+    } else {
+        const r_gun *now = &guns[l->second_in_use], *other = &guns[!l->second_in_use];
+        if ((!r_gun_ready(now) || dist > now->spec->range) &&
+            r_gun_ready(other) && dist <= other->spec->range && (r_rand(c) & 3u) == 0u)
+            l->second_in_use = !l->second_in_use;
+    }
+}
 
-    if (gun)
-        ow_proj_weapon_cooldown_tick(&l->cooldown, &l->magazine, l->capacity,
-                                     gun->regen_ticks, &l->recharge, c->w->dt_ticks);
+/* The classes' vtable +0x24: 0x447EB4 for the ground Hydrans, 0x41A0A8 for
+ * the assassins, 0x432EA8 for the flyers and 0x4284DC for the dropship's
+ * turret. An actor that has its target in sight and faces it fires on every
+ * other tick, by a roll that comes before the slot and the range are
+ * looked at; the turret does without the roll. The ground Hydrans other
+ * than the assassins also fire at a destructible that hides the target.
+ * Only a ready slot in range gets the two spread draws (0x4539A0). */
+void ow_hy_fire_tick(ow_hy_rule_ctx *c)
+{
+    ow_hy_laborer *l = c->l;
+    const r_gun guns[2] = {
+        {ow_weapon_get(l->primary), &l->magazine, &l->cooldown, &l->recharge},
+        {l->second.capacity ? ow_weapon_get(l->second.weapon) : NULL,
+         &l->second.magazine, &l->second.cooldown, &l->second.recharge}};
+    const r_gun *g = guns;
+    const int32_t capacity[2] = {l->capacity, l->second.capacity};
+    int32_t to[3], flat[3], dist, pitch, yaw;
+    int k, turret = l->flyer && l->primary == OW_WEAP_PULSE_RIFLE;
+
+    for (k = 0; k < 2; k++)
+        if (guns[k].spec != NULL)
+            ow_proj_weapon_cooldown_tick(guns[k].cooldown, guns[k].magazine, capacity[k],
+                                         guns[k].spec->regen_ticks, guns[k].recharge, c->w->dt_ticks);
     if (turret)
         l->fire_request = l->hp > 1 && l->target && l->sight && !c->w->unarmed;
     else
-        l->fire_request = l->hp > 0 && l->target && l->facing_target && l->sight &&
+        l->fire_request = l->hp > 0 && l->target && l->facing_target &&
+                          (l->sight || (l->target_in_cover && !l->assassin && !l->flyer)) &&
                           !c->w->unarmed && !(r_rand(c) & 1u);
-    if (!l->fire_request || !gun || l->cooldown > 0 || l->magazine <= 0 ||
-        !r_target_pos(c, to))
+    if (!l->fire_request || !r_target_pos(c, to))
+        return;
+    dist = ow_proj_dist_approx(c->a->pos, to);
+    if (!turret) {
+        r_pick_gun(c, guns, dist);
+        g = &guns[l->second_in_use];
+    }
+    if (!r_gun_ready(g))
         return;
     if (turret) {
         /* 0x42860A uses the signed, wrapping sum of squares. */
-        int k;
         uint32_t sum = 0;
         for (k = 0; k < 3; ++k) {
             uint32_t d = (uint32_t)to[k] - (uint32_t)c->a->pos[k];
             sum += d * d;
         }
-        if ((int32_t)sum >= gun->range * gun->range) return;
-    } else {
-        dist = ow_proj_dist_approx(c->a->pos, to);
-        if (l->flyer ? dist > gun->range : dist >= gun->range) return;
+        if ((int32_t)sum >= g->spec->range * g->spec->range) return;
+    } else if (l->flyer ? dist > g->spec->range : dist >= g->spec->range) {
+        return;
     }
     flat[0] = to[0];
     flat[1] = to[1];
@@ -2265,7 +2422,6 @@ static void r_primary_tick(ow_hy_rule_ctx *c)
     l->shot_ang[2] = (int16_t)(yaw + (int32_t)(r_rand(c) & 127u) - 64);
     {
         const int32_t offset[3] = {0, 0, 96};
-        int k;
         ow_col_mat3_mul_vec_t(c->a->model.mat, offset, l->muzzle);
         for (k = 0; k < 3; ++k)
             l->muzzle[k] = r_wadd(l->muzzle[k], c->a->pos[k]);
@@ -2273,11 +2429,12 @@ static void r_primary_tick(ow_hy_rule_ctx *c)
     }
     /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
     l->shot_signal = 1;
+    l->shot_weapon = (uint8_t)g->spec->id;
     if (c->w->launch && !c->w->launch(c->w, l))
         return;
-    l->recharge = 0;
-    l->cooldown = gun->cooldown_ticks & 255;
-    l->magazine--;
+    *g->recharge = 0;
+    *g->cooldown = g->spec->cooldown_ticks & 255;
+    --*g->magazine;
 }
 
 static const int32_t *r_listener(const ow_hy_world *w)
@@ -2310,7 +2467,7 @@ static void r_fly_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         ow_hy_behavior_stack_tick(&a->brain, &a->body, scale);
     /* 0x453D47 updates the visual matrix before the +0x24 weapon slot. */
     r_fly_move(a, ground, ground_user);
-    r_primary_tick(&c);
+    ow_hy_fire_tick(&c);
     l->damaged = 0;
     if (l->hp < l->last_hp) {
         uint32_t threshold = l->last_hp - l->hp < 5 ? 256u : 896u;
@@ -2478,7 +2635,7 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         /* 0x41A110 gates the assassin's roll on incoming sight and
          * current facing. The strict range check is at 0x41A26C. */
         if (l->is_laborer || l->mortar || (l->assassin && l->capacity))
-            r_primary_tick(&c);
+            ow_hy_fire_tick(&c);
     }
 
     /* 0x4487CA tests for lost HP before drawing at 0x4487F9 */

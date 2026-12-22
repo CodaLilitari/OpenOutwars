@@ -1786,8 +1786,7 @@ static void combat_explode(ow_sim *sim, float x, float y, float z, float radius,
                 eff64 = (int64_t)raw_dmg - (int64_t)u->armor;
                 if (eff64 < (int64_t)min_dmg) eff64 = (int64_t)min_dmg;
                 if (eff64 > 2147483647) eff64 = 2147483647;
-                if (weapon_id == OW_WEAP_ROCKET_POD && eff64 > 0 &&
-                    ow_ai_rocket_splash(sim, i, epos, srad_i, (int32_t)eff64, raw_dmg))
+                if (eff64 > 0 && ow_ai_rocket_splash(sim, i, epos, srad_i, (int32_t)eff64, raw_dmg))
                     continue;
                 if (!ow_proj_splash_can_hit(sim->has_dpc ? &sim->dpc : NULL,
                                             epos, u->pos, srad_i,
@@ -2608,15 +2607,18 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted,
                                         is_local ? &sim->escorts : NULL};
+    /* In an assassin's grip the body gets no controls (0x47117C ticks it on
+     * the empty input slot 1). The player can still fire. */
+    const int held = rp->combat.body.held;
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
                          &rp->jet_fuel,
                          sp->max_fuel,
                          (rp->jets_enabled && sp->has_jets) ? 1 : 0,
                          (rp->combat.anti_jump_burn_ticks > 0) ? 1 : 0,
-                         acts,
-                         mdx,
-                         mdy,
+                         held ? 0u : acts,
+                         held ? 0.0f : mdx,
+                         held ? 0.0f : mdy,
                          is_local,
                          &sim->clock,
                          sim->has_dpc ? &sim->dpc : NULL,
@@ -2967,14 +2969,13 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx,
                     if (!sim->mission.multiplayer && owner_side >= 0 && u->side == owner_side) {
                         continue;
                     }
-                    /* The rifle's attached actor test precedes world
-                     * obstruction. Retain the swept approximation otherwise. */
-                    int member = -1;
+                    /* 0x477AA0 tests the attached actors before the world.
+                     * Squads whose members are not tracked one by one keep
+                     * the swept approximation at the squad's position. */
                     int32_t hit_pos[3];
-                    if (pr->weapon_id == OW_WEAP_PULSE_RIFLE || pr->weapon_id == OW_WEAP_AUTO_RIFLE ||
-                        pr->weapon_id == OW_WEAP_FLECHETTE || pr->weapon_id == OW_WEAP_ROCKET_POD)
-                        member = ow_ai_rifle_contact(sim, ui, pr->splash_radius, pr->prev_pos, pr->pos, hit_pos);
-                    if (member >= 0 || ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96)) {
+                    int member = ow_ai_rifle_contact(sim, ui, pr->splash_radius, pr->prev_pos, pr->pos, hit_pos);
+                    if (member >= 0 || (member == OW_AI_SQUAD_ONLY &&
+                                        ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12, u->pos, 96))) {
                         ow_proj_world_hit wh;
                         if (member < 0 && ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL,
                                                    sim->ramps.loaded ? &sim->ramps : NULL,

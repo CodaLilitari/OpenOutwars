@@ -78,7 +78,7 @@ static const ow_units_class_info k_units_table[OW_AI_UNIT_CLASS_COUNT] = {
     { 0x0514u, 0x23u, "hydran_strikecraft",    40,  6, 1150, 320, 18000, 39, 39, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
 
     /* CDF Vehicles & Heavy Support (0x1394..0x13C4) */
-    { 0x1394u, 0x10u, "dropship",              60,  9,  950, 380, 18000, 27, -1, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
+    { 0x1394u, 0x10u, "dropship",              60,  9,  950, 380, 18000,  0, -1, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
     { 0x13A4u, 0x11u, "strikecraft",           50,  8, 1200, 340, 18000, 28,  0, OW_UCLASS_FLYING | OW_UCLASS_VEHICLE },
     { 0x13B0u, 0x1Eu, "truck",                 25,  2,  360, 260, 10000, -1, -1, OW_UCLASS_VEHICLE },
     { 0x13BAu, 0x1Fu, "launcher",              35,  3,    0, 280, 18000, 33, -1, OW_UCLASS_TURRET | OW_UCLASS_VEHICLE },
