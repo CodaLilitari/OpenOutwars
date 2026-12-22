@@ -5,15 +5,46 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
-**22 December 2026** · The marines are the original's (branch `red/marines`,
-by Red).
+**22 December 2026** · The Hydran ground troops are the original's (branch
+`red/ground`, by Red).
+
+- **What is new.** The berzerkers, the spawn, the hopper, the shredder and the
+  royal guard have their rules
+  ([The other ground classes](reverse-engineering.md#the-other-ground-classes),
+  `src/standalone/ow_hy_ground_rules.c`). 355 of the campaign's 411 squads now
+  run every order by the original's rules, 540 of its 611 orders.
+- **Whole squads against the original.** `tools/emulate_hydrans.py` runs squads
+  of all thirteen ground classes through the original's own squad tick, and
+  `tests/phase4/test_hydran_squads.c` gets the same state on all 149,760
+  updates ([what it compares](reverse-engineering.md#whole-squads-of-ground-hydrans)).
+  This is the test to extend for the next classes. It takes about eleven
+  minutes to make its golden values and half a second to check them.
+- **What it corrected** in the classes that were done before: whom a squad
+  after an ordered unit really aims at, targets that change or die, what the
+  dead still do, falls out of the world, squads that a script calls back while
+  their last member falls (Mik01 does), and growls that nobody heard.
+- **In motion.** The ground Hydrans go through the frames of their models
+  (`ow_hy_motion_step`, `rs_pose` in `ow_render_scene.c`), and their sounds go
+  with them.
+- **Open about these classes:** the clouds of their bites, the queens' rules
+  (one of them is the royal guards' ward), and Hydrans that stop the player's
+  body.
+- **To carry on:** the flyers and dropships (1040, 1060, 1200, 1300, 5012 and
+  5028; 31 squads). `python3 tools/emulate_unit_load.py <outwars.exe> rules`
+  prints what each registers ([The rules by class](reverse-engineering.md#the-rules-by-class)).
+  Extend the whole-squad test to them first, for what the port already has of
+  1060 and 5012, and then add the missing runs. The turrets (1100, 14 squads)
+  and the infighting hopper (1240) use only the base actor's slots, so they are
+  a small piece of work with a large count.
+
+**22 December 2026** · The marines are the original's (#39, by Red).
 
 - **What they do.** `src/standalone/ow_marine.c` is the whole marine
   ([Marines](reverse-engineering.md#marines)): all 13 orders, the way around
   obstacles, jets and gliders, four weapon slots, wounds and remarks. The
   original's code under emulation gives the same 47,160 records
-  (`tools/emulate_marines.py`). 319 of the campaign's 411 squads now run every
-  order by the original's rules, and the player's squad does so on top.
+  (`tools/emulate_marines.py`). With them 319 of the campaign's 411 squads ran
+  every order by the original's rules, and the player's squad does so on top.
 - **Friendly fire.** The player's shots hit his squadmates. They warn him, and
   the third warning is the last: they turn on him.
 - **What is there to see and hear.** The renderer draws every member of a
@@ -40,18 +71,10 @@ by Red).
   process crashed: once in `phase3_e2e` by chance, and in three runs of three
   with that thread held up. `src/net/ow_net_webrtc.cpp` now keeps its module
   loaded, and `phase3_e2e` checks that.
-- **Open about squads:** the player's commands to his squad (`0x486394`), the
-  motions of the Hydrans, Hydrans that stop the player's body, and the looks
-  of bursts ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)
-  has the list).
-- **To carry on:** the berzerkers (1150 and 1160) and the other ground classes.
-  One Hold (`0x47E3D8`) serves all six of them, and
-  `emulate_laborer_rules.py --orders` already holds the original's records for
-  it. Port it, then each family's own fight at `+0x184`
-  ([The rules by class](reverse-engineering.md#the-rules-by-class)), return 1
-  for the type in `ow_ua_runs_rules`, and raise the totals in
-  `tests/phase4/test_rule_coverage.c`. The berzerkers fire through a slot of
-  their own (`0x44FC1C`).
+- **Open about squads:** the player's commands to his squad (`0x486394`),
+  Hydrans that stop the player's body, and the looks of bursts
+  ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules) has the
+  list).
 
 **21 December 2026** · Red checked the 19 December review below on separate
 builds and brought it to `main` (#34).

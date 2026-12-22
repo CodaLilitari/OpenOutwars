@@ -12,9 +12,9 @@
  *     tick (0x4174B8) starts the first rule whose condition holds, then
  *     runs it each tick until its end function returns nonzero.
  *
- * The laborer (type 1020) registers its rules in laborer_setup (0x444A50).
- * The berzerkers and walking assassin share some of the order runs.
- * ow_ua_runs_rules selects the supported class and order combinations.
+ * The laborer (type 1020) registers its rules in laborer_setup (0x444A50),
+ * and the setups of the other ground classes most of the same ones.
+ * ow_ua_runs_rules says which classes and orders are ported.
  */
 #ifndef OW_HY_RULES_H
 #define OW_HY_RULES_H
@@ -112,9 +112,19 @@ typedef struct ow_hy_shot {
     int32_t member;       /* which marine of the squad shoots: his shot spares only him */
 } ow_hy_shot;
 
+/* Whom a royal guard is to defend: the first member (alive or not) of the
+ * order's unit, and that unit's squad record */
+typedef struct ow_hy_ward {
+    int32_t living;       /* how many of the unit live (+0x3B) */
+    int32_t actor;        /* the member's place in the list of actors */
+    int32_t target;       /* his +0x158, as ow_hy_laborer.target and target_actor */
+    int32_t target_actor;
+    uint8_t squad_kind;   /* +0xDA */
+    int16_t squad_index;  /* +0xDC */
+} ow_hy_ward;
+
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
-    ow_hy_shatter *shatters;     /* attached model and fragment pool, or NULL */
     int32_t floor_loss;          /* member HP lost during this squad update */
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
@@ -123,8 +133,13 @@ struct ow_hy_world {
     int       cease_fire;          /* the player has told his squad not to fire (world +0x30C8) */
     int       regroup;             /* out: his squad's order is about nobody any more (0x486364) */
     const int32_t *order_unit_pos; /* live scripted squad's +0x48 */
+    /* where a mission unit's squad is (+0x48), living or not, for a target of
+     * kind 5 that the order no longer names. NULL: it is lost with the order. */
+    int     (*unit_pos)(void *user, int32_t unit, int32_t out[3]);
+    int     (*unit_ang)(void *user, int32_t unit, int16_t out[3]); /* and its +0x60 */
+    void     *unit_user;
     const int16_t *order_unit_ang; /* +0x60 */
-    int16_t   order_actor;         /* last live member, squad target +0xDC */
+    int16_t   order_actor;         /* its last member of rank 0, the squad's target (+0xDC) */
     const int16_t *player_ang;
     int       unarmed;            /* may track but not fire; marines never look at it */
     int       player_gliding;     /* player record +0x49 */
@@ -136,8 +151,7 @@ struct ow_hy_world {
     ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
-    int16_t   player_index;       /* the player record's +0x38, which stays -1 in the game */
-    int32_t   player_actor;       /* his place in the list of actors: after all the squads' members;
+    int32_t   player_actor;       /* his place in the list of actors (+0x38), after all the squads' members;
                                      0 when nobody asks */
     int       has_mate;           /* the player's squad has a live member */
     int32_t   mate_pos[3];        /* its first live member's position */
@@ -151,7 +165,15 @@ struct ow_hy_world {
     /* an actor's position by its index in the actor table, for targets of
      * kind 1; returns 0 when there is none */
     int     (*actor_pos)(void *user, int32_t index, int32_t out[3]);
+    int     (*actor_ang)(void *user, int32_t index, int16_t out[3]); /* and its angles (+0x36) */
     void     *actor_user;
+    /* the first member of a mission unit; returns 0 when there is none */
+    int     (*ward)(void *user, int32_t unit, ow_hy_ward *out);
+    void     *ward_user;
+    /* the damage slot (vtable +0x08) of somebody in the list of actors, at
+     * once, with the damage and the least that it does. A death's event may
+     * change the squad's order, as post_event's. NULL: nobody is hurt. */
+    void    (*strike)(ow_hy_world *w, int32_t actor, int32_t damage, int32_t least);
     uint32_t  frame_count;        /* 0xF8FFF0, counted once a frame */
     /* world_raycast (0x4C8F38) from a to b, stopping at the first hit:
      * 0 when nothing is hit, else the hit's special id (+0x0A of the
@@ -172,6 +194,17 @@ struct ow_hy_world {
     /* Makes the shot, with the draws that takes; 0 when a pool had no room
      * for it. NULL, for isolated actor updates: every shot is made. */
     int     (*launch)(const ow_hy_world *w, const ow_hy_shot *shot);
+    /* a sound begins at pos (sound_play, 0x4AE6B4); ow_ua_tick sets this.
+     * NULL: nobody hears it. */
+    void    (*sound)(void *user, int32_t id, const int32_t pos[3]);
+    void     *sound_user;
+    /* the actor has fallen out of the world and dies (actor_die, 0x453EA0);
+     * ow_ua_tick sets this. NULL, for isolated updates: he only disappears. */
+    void    (*die)(void *user);
+    void     *die_user;
+    /* nobody of the squad is left after such a fall: its end is told at once
+     * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */
+    void    (*last_died)(ow_hy_world *w);
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
@@ -205,6 +238,7 @@ typedef struct ow_hy_laborer {
     uint8_t  f168;                /* +0x168 */
     int32_t  facing_target;       /* +0x19C */
     int32_t  turn_speed;          /* +0x1BC (drawn): the forward speed while turning */
+    int32_t  leap_speed;          /* +0x1C4 (drawn) */
     int32_t  phase;               /* +0x1D0 (drawn, rand() % 5): its frame for the look */
     int32_t  hp;                  /* +0x20 */
     int32_t  last_hp;             /* +0x1A0 */
@@ -261,17 +295,28 @@ typedef struct ow_hy_laborer {
     int32_t  hold_frames;         /* +0x218 */
     int32_t  hold_limit;          /* +0x21C */
     int32_t  hold_point[3];       /* +0x220: where it carries the player */
-    int32_t  growl_timer;         /* +0x1F4 (drawn at load) */
-    int32_t  growl_sound;         /* +0x1F8 (drawn at load): 0 to 2, the next growl */
-    int32_t  clip;                /* the brain's animation clip (+0x174 +0x14C), -1
-                                     while the replay does not track it */
+    int32_t  growl_timer;         /* +0x1F4 (drawn at load); the hopper's last leap sound,
+                                     the royal guard's +0x200 */
+    int32_t  growl_sound;         /* +0x1F8: the last growl, for the assassins (drawn at load) its number;
+                                     the royal guard's +0x204 */
+    int32_t  growl_other;         /* +0x1FC of the berzerkers (drawn at load): 2 or 3 */
+    /* The berzerkers' rage (+0x200): how many quarters of their hit points
+     * are lost, the last one (+0x201) and whether they differ (+0x202) */
+    uint8_t  rage, rage_was, rage_changed;
+    uint8_t  dashed;              /* +0x1F4 of the shredder: it has dashed at its target */
+    int8_t   motion_was;          /* +0x1F5 of the shredder: its last motion */
+    /* The royal guard on Defend */
+    int32_t  ward;                /* +0x1F4: whom he guards, as target: 0 nobody, 1 the player, 3 an actor */
+    int32_t  ward_actor;          /* as target_actor */
+    uint8_t  first_guard;         /* +0x16C: the one who stays with the ward */
+    uint8_t  promoted;            /* +0x1FC: he has become that one in this update */
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
 struct ow_hy_rule_ctx {
     ow_hy_laborer     *l;
     ow_hy_actor       *a;
-    const ow_hy_world *w;
+    ow_hy_world       *w;
     uint32_t          *seed;      /* the game's rand() state */
     int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
@@ -298,24 +343,18 @@ void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
 void ow_hy_defender_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                          int32_t side, int32_t hp, int32_t type);
 
-/* Shared route orders of the spawn (0x48F310) and hopper (0x439540). */
-void ow_hy_route_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
-                      int32_t side, int32_t hp, int32_t type);
-
 /* laborer_setup's rules and the fields it sets (0x444A50, after
  * hydran_setup 0x447C24), with the drawn values from the load
  * (ow_unit_setup.c: +0x1BC, +0x1C0, +0x1CC and +0x1D0); side is the
  * squad's, hp the class's (unit_stats_init_by_type 0x452244). */
 void ow_hy_laborer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                         int32_t side, int32_t hp);
-/* walking_berzerker_setup's (0x44F3B0, types 1150 and 1160): range 0x6400,
- * the steering 0xA0 wide with a probe 0x780 long, the laborer's targeting
- * and cliff rule, its own +0x184 ("select weapon", "choose attack plan",
- * "chase"; not ported), and the orders patrol and evade, patrol and
- * defend, search and destroy, hold (0x47E3D8, not ported), flee, attack,
- * hunt and fire, which but for hold are the laborer's runs. */
-void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
-                          int32_t side, int32_t hp);
+/* The classes of ow_hy_ground_rules.c: the berzerkers 1150 (0x44F3B0) and
+ * 1160 (0x451E00), the spawn 1190 (0x48F310), the hopper 1230 (0x439540), the
+ * shredder 1250 (0x48E370) and the royal guard 1260 (0x477DD0). They share
+ * the laborer's runs but for a Hold of their own (0x47E3D8). */
+void ow_hy_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
+                       int32_t side, int32_t hp, int32_t type);
 /* walking_assassin_setup's (0x419A70, type 1070): range 0x7D00, close
  * range 0x5780, turn rate 0x238, the steering 0xA0 wide with a probe 0x780
  * long; its own targeting rule (0x41C86C) before the laborer's, the cliff

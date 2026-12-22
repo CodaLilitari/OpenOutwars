@@ -34,7 +34,7 @@ static void actor_init(actor *a)
     ow_hy_body_reset(&a->body);
     ow_hy_bind_body(a);     /* hydran_bind_body (0x447E9C) */
     ow_hy_brain_reset(&a->brain);
-    ow_hy_laborer_behaviors(&a->brain);
+    ow_hy_ground_behaviors(&a->brain, 1020);
     a->has_model = 1;
     a->height = 4;          /* laborer_setup */
     a->speed = 6;
@@ -86,7 +86,7 @@ static void test_body(void)
 {
     actor a;
     actor_init(&a);
-    CHECK(a.body.f64 == -0x1000 && a.body.rate == 0 && a.body.vel[1] == 0,
+    CHECK(a.body.neg_normal[2] == -0x1000 && a.body.rate == 0 && a.body.vel[1] == 0,
           "body_reset: -0x1000 at +0x64, the rest zero");
 
     a.pos[0] = 1000; a.pos[1] = 2000; a.pos[2] = 300;
@@ -217,7 +217,7 @@ static void test_turns(void)
     a.body.ang_vel[2] = 0;
     left.ang[2] = -2000;
     ow_hy_brain_reset(&a.brain);
-    ow_hy_laborer_behaviors(&a.brain);
+    ow_hy_ground_behaviors(&a.brain, 1020);
     ow_hy_behavior_push(&a.brain, 4, 100, 0, &left);
     ow_hy_behavior_stack_tick(&a.brain, &a.body, SCALE);
     CHECK(a.body.ang_vel[2] > 0, "across the wrap the short way from 2000 to -2000 is left");
@@ -227,12 +227,12 @@ static void test_turns(void)
     a.body.vel[1] = 50;
     left.ang[2] = 100;
     ow_hy_brain_reset(&a.brain);
-    ow_hy_laborer_behaviors(&a.brain);
-    a.body.f50 = 1;
+    ow_hy_ground_behaviors(&a.brain, 1020);
+    a.body.mode = 1;
     ow_hy_behavior_push(&a.brain, 7, 100, 0, &left);
     ow_hy_behavior_stack_tick(&a.brain, &a.body, SCALE);
     /* 50 -> 50 + (-50*60)/100 = 20 */
-    CHECK(a.body.vel[1] == 20 && a.body.f50 == 0 && a.body.ang_vel[2] > 0,
+    CHECK(a.body.vel[1] == 20 && a.body.mode == 0 && a.body.ang_vel[2] > 0,
           "stop_turn: eases to rest at rate 60, clears +0x50, turns the short way");
 }
 
@@ -245,7 +245,7 @@ static void test_laborer_table(void)
     CHECK(a.brain.handler[9] == ow_hy_beh_stop && a.brain.anim[9] == 0, "state 9 is state 1's");
     CHECK(a.brain.handler[5] == ow_hy_beh_stop_turn_right && a.brain.anim[5] == 3, "state 5");
     CHECK(a.brain.handler[8] == ow_hy_beh_drive_turn && a.brain.anim[8] == 1, "state 8");
-    CHECK(a.brain.handler[21] == NULL && a.brain.anim[21] == 1, "state 21 not ported yet");
+    CHECK(a.brain.handler[21] != NULL && a.brain.anim[21] == 1, "state 21, the jolt");
     CHECK(a.brain.handler[10] == NULL && a.brain.count == 0, "unregistered states stay empty");
 }
 
@@ -255,12 +255,11 @@ static void test_berzerker_table_and_halt(void)
     ow_hy_entry halt = entry(0, 0, 100, 0, 30);
     actor_init(&a);
     ow_hy_brain_reset(&a.brain);
-    ow_hy_berzerker_behaviors(&a.brain);
+    ow_hy_ground_behaviors(&a.brain, 1150);
     CHECK(a.brain.handler[0] == ow_hy_beh_drive && a.brain.anim[0] == 1 &&
               a.brain.handler[1] == ow_hy_beh_halt && a.brain.anim[1] == 0 &&
               a.brain.handler[7] == ow_hy_beh_stop_turn && a.brain.anim[7] == 1 &&
-              a.brain.handler[9] == ow_hy_beh_halt && a.brain.anim[9] == 6 &&
-              a.brain.handler[21] == NULL,
+              a.brain.handler[9] == ow_hy_beh_halt && a.brain.anim[9] == 6,
           "the berzerkers' behaviors as walking_berzerker_setup registers them");
     a.body.vel[1] = 64;
     a.body.ang_vel[2] = 40;
@@ -290,8 +289,8 @@ static void test_move_ground(void)
     level_floor(&f, 0);
     a.pos[2] = 1000;
     ow_hy_move(&a, floor_fn, &f, SCALE);
-    CHECK(a.pos[2] == 128 && a.ground_z == 0, "above its height (4 * 32) it goes down at once");
-    CHECK(a.neg_normal[2] == 0x1000 && a.falling == 0 && a.fall_frames == 0,
+    CHECK(a.pos[2] == 128 && a.body.ground_z == 0, "above its height (4 * 32) it goes down at once");
+    CHECK(a.body.neg_normal[2] == 0x1000 && a.falling == 0 && a.fall_frames == 0,
           "the negated normal is kept, not falling");
     CHECK(f.asked[2] == 1000 && f.asked_down == 0x14, "asks below its own position, 20 tiles down");
     CHECK(a.model.dirty == 1 && a.model.pos[2] == 128, "the model follows");
@@ -303,9 +302,9 @@ static void test_move_ground(void)
 
     a.pos[2] = 20000;
     ow_hy_move(&a, floor_fn, &f, SCALE);
-    CHECK(a.falling == 1 && a.f134 == 1 && a.fall_frames == 1 && a.pos[2] == 20000,
+    CHECK(a.falling == 1 && a.body.f68 == 1 && a.fall_frames == 1 && a.pos[2] == 20000,
           "high above (at least 128 + 0x2580) it falls; the first ticks drop nothing");
-    CHECK(a.saved_pos[2] == 20000, "the position is saved when falling");
+    CHECK(a.body.saved_pos[2] == 20000, "the position is saved when falling");
     for (i = 0; i < 200 && a.falling; i++)
         ow_hy_move(&a, floor_fn, &f, SCALE);
     CHECK(!a.falling && a.pos[2] == 128, "once within reach of the ground it snaps down");
@@ -332,8 +331,8 @@ static void test_move_steep_and_modes(void)
     a.pos[2] = 500;
     a.fall_frames = 7;
     ow_hy_move(&a, floor_fn, &f, SCALE);
-    CHECK(a.falling == 1 && a.fall_frames == 0 && a.neg_normal[1] == 0 &&
-          a.neg_normal[2] == 0x1000, "too steep: treated as level ground");
+    CHECK(a.falling == 1 && a.fall_frames == 0 && a.body.neg_normal[1] == 0 &&
+          a.body.neg_normal[2] == 0x1000, "too steep: treated as level ground");
     CHECK(a.pos[2] == 500, "and it neither snaps down nor drops");
 
     f.answer.heightfield = 0;
@@ -344,14 +343,14 @@ static void test_move_steep_and_modes(void)
 
     actor_init(&a);
     level_floor(&f, 0);
-    a.mode = 1;
+    a.body.mode = 1;
     a.pos[2] = 1000;
     a.ang[0] = 300;
     ow_hy_move(&a, floor_fn, &f, SCALE);
     CHECK(a.pos[2] == 1000 && a.ang[0] == 300 && f.asked_down == 0x96,
           "mode 1: no tilt, no height change, 150 tiles down");
 
-    a.mode = 2;
+    a.body.mode = 2;
     ow_hy_move(&a, floor_fn, &f, SCALE);
     CHECK(a.pos[2] == 1000 && a.ang[0] < 300 && a.ang[0] >= 0,
           "mode 2: tilts toward level, no height change");
@@ -405,7 +404,7 @@ static void test_move_tilt(void)
 
     actor_init(&a);
     level_floor(&f, 0);
-    a.neg_normal[2] = -0x800;   /* the last ground faced down */
+    a.body.neg_normal[2] = -0x800;   /* the last ground faced down */
     a.pos[0] = 0; a.pos[1] = 0; a.pos[2] = 128;
     ow_hy_move(&a, floor_fn, &f, SCALE);
     CHECK(f.asked[1] == 6 * 32 && f.asked[0] == 0, "after a downward normal it probes speed * 32 ahead");
@@ -512,7 +511,7 @@ static void test_traces_ground_following(void)
                 a.pos[0] = now->pos[0];
                 a.pos[1] = now->pos[1];
                 a.pos[2] = now->pos[2];
-                a.neg_normal[2] = 0x1000;
+                a.body.neg_normal[2] = 0x1000;
                 ow_hy_move(&a, ow_hy_ground_test, &ctx, SCALE);
                 checked++;
                 used = 1;
@@ -524,7 +523,7 @@ static void test_traces_ground_following(void)
                     printf("  %s unit %u (type %d) tick %u: z %d -> original %d, port %d (ground %d)\n",
                            names[n], (unsigned)u, (int)sim->mission.units[u].type_id,
                            (unsigned)t, (int)now->pos[2], (int)next->pos[2],
-                           (int)a.pos[2], (int)a.ground_z);
+                           (int)a.pos[2], (int)a.body.ground_z);
                 }
             }
             units += used;

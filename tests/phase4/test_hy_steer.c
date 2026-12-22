@@ -330,13 +330,13 @@ static void step_inputs(int si, int i, ow_hy_actor *a, int32_t *yaw, const int32
     a->ang[1] = 0;
     a->ang[2] = (int16_t)*yaw;
     if (SEGMENTS[si].saved == 0) {
-        a->saved_pos[0] = pos[0] + sr(0x801) - 0x400;
-        a->saved_pos[1] = pos[1] + sr(0x801) - 0x400;
+        a->body.saved_pos[0] = pos[0] + sr(0x801) - 0x400;
+        a->body.saved_pos[1] = pos[1] + sr(0x801) - 0x400;
     } else {
-        a->saved_pos[0] = pos[0] + 0x2000;
-        a->saved_pos[1] = pos[1];
+        a->body.saved_pos[0] = pos[0] + 0x2000;
+        a->body.saved_pos[1] = pos[1];
     }
-    a->saved_pos[2] = pos[2];
+    a->body.saved_pos[2] = pos[2];
     if (kind == RAY_MIX) {
         k = sr(100);
         kind = (k < 30) ? RAY_WALL : (k < 40) ? RAY_HF : (k < 50) ? RAY_FLOOR : RAY_CLEAR;
@@ -420,7 +420,7 @@ static void record(const ow_hy_steer *s, const ow_hy_actor *a, int32_t draws, co
     r[n++] = s->margin;
     for (k = 0; k < 3; k++)
         r[n++] = s->normal[k];
-    r[n++] = a->mode;
+    r[n++] = a->body.mode;
     for (k = 0; k < 3; k++)
         r[n++] = hd[k];
 }
@@ -484,7 +484,7 @@ static void test_script(void)
             step_inputs(si, i, &a, &yaw, s.wander, &dt, &w);
             ow_hy_steer_set_mode(&s, (int8_t)SEGMENTS[si].mode);
             env.dt_ticks = dt;
-            a.mode = 7;
+            a.body.mode = 7;
             draws = 0;
             memset(w.end, 0, sizeof w.end);
             ow_hy_steer_tick(&s, &a, SEGMENTS[si].tgt ? TARGETS[SEGMENTS[si].tgt - 1] : NULL, &env);

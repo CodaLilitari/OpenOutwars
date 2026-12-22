@@ -453,7 +453,8 @@ static void test_the_script_kills(void)
     ow_sim_damage_unit(l.sim, cue, 1);
 
     /* All of them are dead at once, and each squad's end is posted once. */
-    for (m = 0; m < 3; m++) OW_ASSERT(!look(&l, near_by, m).alive && !look(&l, near_by, m).shown);
+    for (m = 0; m < 3; m++)
+        OW_ASSERT(!look(&l, near_by, m).alive && !look(&l, near_by, m).shown && look(&l, near_by, m).hp == 0);
     OW_ASSERT(!l.sim->units[near_by].alive && l.sim->units[near_by].active && l.sim->units[near_by].hp == 0);
     OW_ASSERT(!l.sim->units[whole].alive && !l.sim->units[far_off].alive && !look(&l, far_off, 1).alive);
     for (i = 0u; i < 5u; i++) OW_ASSERT_EQ_INT(l.sim->counters[i], 1);
@@ -527,6 +528,45 @@ static void test_a_squad_comes_back(void)
     OW_ASSERT(look(&l, late, 0).shown && look(&l, late, 1).shown);
     OW_ASSERT_EQ_INT(l.sim->counters[0], 0); /* to appear is no event */
     level_free(&l);
+}
+
+/* As Mik01 does with its defenders: they fall out of the world, and with the
+ * last one the script calls them back, while he is still at his update. No
+ * mission does it with marines, who would use their jets; these begin below
+ * the world. */
+static void test_a_squad_falls_and_comes_back(void)
+{
+    static const struct { int16_t type; int32_t z; } kinds[2] = {{1030, 100}, {200, -7000}};
+    level l;
+    int k;
+    for (k = 0; k < 2; k++) {
+        uint32_t ui;
+        int32_t full, falls = 0;
+        int i, m;
+        level_new(&l, -1, -1);
+        l.mis->bounds[5].value = -200; /* 6400 below */
+        l.mis->bounds[5].type = 2u;
+        ui = add_unit(l.mis, "Falls", kinds[k].type, 1, 3u, 0u, 0, 31000, kinds[k].z); /* past the ground's edge */
+        add_order(&l.mis->units[ui], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        when(&l, ui, DESTROYED, ui, INITIALIZE);
+        count_when(&l, ui, DESTROYED, 1);
+        level_start(&l);
+        full = l.sim->units[ui].hp;
+        for (i = 0; i < 500 && falls < 3; i++) {
+            steps(&l, 1);
+            OW_ASSERT(l.sim->units[ui].alive && l.sim->units[ui].active && l.sim->units[ui].hp == full);
+            if (l.sim->counters[1] == falls) continue;
+            falls = l.sim->counters[1];
+            OW_ASSERT(ow_ai_out_of_sight(l.sim, ui));
+            for (m = 0; m < 3; m++) {
+                const ow_ai_member_view v = look(&l, ui, m);
+                OW_ASSERT(v.alive && !v.shown && v.hp == full / 3 && v.pos[2] == kinds[k].z);
+            }
+            OW_ASSERT(place(&l, ui, 0, 0) == 0 && place(&l, ui, 0, 1) == 31000);
+        }
+        OW_ASSERT_EQ_INT(falls, 3);
+        level_free(&l);
+    }
 }
 
 static void test_somebody_joins(void)
@@ -671,6 +711,134 @@ static void test_a_fight_out_of_sight(void)
     OW_ASSERT(all > 3 * one && all < 8 * one);
 }
 
+/* ---- teeth and claws ------------------------------------------------------ */
+
+/* A squad on Attack against a unit, without its weapons and not to be hurt */
+static uint32_t biter(level *l, int16_t type, uint32_t unit, int32_t x, int32_t y)
+{
+    const uint32_t ui = add_unit(l->mis, "Biter", type, 1, 1u, 0u, x, y, 100);
+    add_order(&l->mis->units[ui], OW_ORD_ATTACK, 0u, (int32_t)unit, 0, 0);
+    return ui;
+}
+
+static void only_teeth(level *l, uint32_t ui)
+{
+    l->sim->units[ui].unarmed = 1;
+    l->sim->units[ui].invulnerable = 1;
+    steps(l, 1); /* everybody is there */
+}
+
+/* Close to its target a shredder takes 2 from whomever its squad is after,
+ * with every update. */
+static void test_a_shredder(void)
+{
+    level l;
+    uint32_t foe, others;
+    int32_t hp;
+    int i;
+    level_new(&l, -1, -1); /* the player */
+    foe = biter(&l, 1250, PLAYERS, 0, 2000);
+    level_start(&l);
+    only_teeth(&l, foe);
+    for (i = 0; i < 300 && l.sim->player.hp == 5000; i++) steps(&l, 1);
+    OW_ASSERT(i > 3 && i < 300);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 4998);
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 4996);
+    level_free(&l);
+
+    level_new(&l, -1, -1); /* a marine, whom it kills */
+    (void)add_unit(l.mis, "Crowd", 1020, 1, 1u, 0u, 9000, 3000, 100);
+    others = add_unit(l.mis, "Others", 200, 0, 1u, 0u, 3000, 3000, 100);
+    add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    foe = biter(&l, 1250, others, 3000, 5000);
+    level_start(&l);
+    only_teeth(&l, foe);
+    for (i = 0; i < 300 && look(&l, others, 0).hp == 50; i++) steps(&l, 1);
+    OW_ASSERT_EQ_INT(look(&l, others, 0).hp, 48);
+    for (i = 0; i < 600 && l.sim->units[others].alive; i++) steps(&l, 1);
+    OW_ASSERT(i < 600 && !look(&l, others, 0).alive);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 5000);
+    level_free(&l);
+
+    level_new(&l, -1, -1); /* and a truck, which has no members of its own yet */
+    others = add_unit(l.mis, "Truck", 5040, 0, 1u, 0u, 3000, 3000, 100);
+    add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    foe = biter(&l, 1250, others, 3000, 5000);
+    level_start(&l);
+    only_teeth(&l, foe);
+    hp = l.sim->units[others].hp;
+    for (i = 0; i < 300 && l.sim->units[others].hp == hp; i++) steps(&l, 1);
+    OW_ASSERT_EQ_INT(l.sim->units[others].hp, hp - 2);
+    level_free(&l);
+}
+
+/* A spawn's bite hurts the player, whomever it bites (0x48FC1D). It bites from
+ * 0x100 on and reaches 0xE0, so whoever stands still while it walks up to him
+ * is safe. */
+static void test_a_spawns_bite(void)
+{
+    level l;
+    int trial;
+    for (trial = 0; trial < 2; trial++) {
+        uint32_t foe, others;
+        int i;
+        level_new(&l, -1, -1);
+        others = add_unit(l.mis, "Others", 200, 0, 1u, 0u, 3000, 3000, 100);
+        add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        foe = biter(&l, 1190, others, 3000, trial == 0 ? 2800 : 2600);
+        level_start(&l);
+        only_teeth(&l, foe);
+        for (i = 0; i < 300 && l.sim->player.hp == 5000; i++) steps(&l, 1);
+        OW_ASSERT_EQ_INT(l.sim->player.hp, trial == 0 ? 4999 : 5000);
+        OW_ASSERT_EQ_INT(look(&l, others, 0).hp, 50);
+        OW_ASSERT_EQ_INT(look(&l, foe, 0).motion, 6);
+        level_free(&l);
+    }
+}
+
+static int32_t apart(const level *l, uint32_t ui, int member, int32_t x, int32_t y)
+{
+    return abs(place(l, ui, member, 0) - x) + abs(place(l, ui, member, 1) - y);
+}
+
+/* Two royal guards on Defend: without a target they keep to their ward, and
+ * with one the first of them stands between the two. */
+static void test_the_royal_guards(void)
+{
+    level l;
+    uint32_t guards, ward;
+    int i, near_by = 0, between = 0;
+    level_new(&l, -1, -1);
+    ward = add_unit(l.mis, "Ward", 1020, 1, 1u, 0u, 24000, 24000, 100);
+    add_order(&l.mis->units[ward], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    guards = add_unit(l.mis, "Guards", 1260, 1, 2u, 0u, 24000, 16000, 100);
+    add_order(&l.mis->units[guards], OW_ORD_DEFEND, 0u, (int32_t)ward, 0, 0);
+    level_start(&l);
+    steps(&l, 600);
+    for (i = 0; i < 300; i++) {
+        steps(&l, 1);
+        near_by += apart(&l, guards, 0, 24000, 24000) < 4000 && apart(&l, guards, 1, 24000, 24000) < 4000;
+    }
+    OW_ASSERT_EQ_INT(near_by, 300);
+    level_free(&l);
+
+    level_new(&l, -1, -1);
+    ward = add_unit(l.mis, "Ward", 1020, 1, 1u, 0u, 2000, 2000, 100);
+    add_order(&l.mis->units[ward], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    guards = add_unit(l.mis, "Guards", 1260, 1, 2u, 0u, 2000, 4000, 100);
+    add_order(&l.mis->units[guards], OW_ORD_DEFEND, 0u, (int32_t)ward, 0, 0);
+    level_start(&l);
+    l.sim->units[guards].unarmed = l.sim->units[ward].unarmed = 1;
+    steps(&l, 300);
+    for (i = 0; i < 300; i++) {
+        steps(&l, 1);
+        between += apart(&l, guards, 0, 1000, 1000) < 400 && apart(&l, guards, 1, 1000, 1000) > 400;
+    }
+    OW_ASSERT(between > 200);
+    level_free(&l);
+}
+
 /* ---- what is drawn -------------------------------------------------------- */
 
 /* A renderer that only looks at the corners of what is drawn around one
@@ -793,6 +961,56 @@ static void test_the_models_stances(void)
     OW_ASSERT(v.shown && draw_and_see(scene, sim, v.visual_pos, v.visual_ang, 600.0f) > 100);
     ow_render_scene_shutdown(scene);
     ow_game_destroy(game);
+}
+
+/* With the game's files: a hopper on its way to the player walks, sixteen
+ * frames to a pair of steps, and its model has all of them. */
+static void test_a_hopper_walks(void)
+{
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    enum { WALK = 1, FRAMES = 16 };
+    level l;
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_render_scene *scene = NULL;
+    ow_ai_member_view v;
+    float ahead[FRAMES] = {0.0f};
+    uint32_t hopper;
+    int i, k, known = 0, looks = 0;
+    if (dir == NULL || dir[0] == '\0') {
+        printf("  (without the game's files)\n");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 1u), 0);
+    OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, ow_game_vfs(game), ow_game_archives(game)), 0);
+    level_new(&l, -1, -1);
+    hopper = biter(&l, 1230, PLAYERS, 0, 14000);
+    snprintf(l.mis->units[hopper].unit_file, sizeof l.mis->units[hopper].unit_file, "hopperfiresupport.dpc");
+    level_start(&l);
+    only_teeth(&l, hopper);
+    for (i = 0; i < 150; i++) {
+        steps(&l, 1);
+        v = look(&l, hopper, 0);
+        if (v.motion != WALK || v.visual_ang[0] != 0) continue;
+        OW_ASSERT(v.frame >= 0 && v.frame < FRAMES);
+        OW_ASSERT(draw_and_see(scene, l.sim, v.visual_pos, v.visual_ang, 1000.0f) > 100);
+        if (ahead[v.frame] == 0.0f) known++;
+        else OW_ASSERT(fabsf(ahead[v.frame] - g_seen.ahead) < 2.0f); /* the same frame, the same look */
+        ahead[v.frame] = g_seen.ahead;
+    }
+    OW_ASSERT_EQ_INT(known, FRAMES);
+    for (i = 0; i < FRAMES; i++) {
+        for (k = 0; k < i && fabsf(ahead[k] - ahead[i]) > 2.0f; k++) {}
+        looks += k == i;
+    }
+    OW_ASSERT(looks > FRAMES / 2);
+    ow_render_scene_shutdown(scene);
+    ow_game_destroy(game);
+    level_free(&l);
 }
 
 /* The same for the console, 640 by 480: where the green part of each of the
@@ -1032,12 +1250,17 @@ int main(void)
     OW_RUN_TEST(test_the_fallen);
     OW_RUN_TEST(test_the_script_kills);
     OW_RUN_TEST(test_a_squad_comes_back);
+    OW_RUN_TEST(test_a_squad_falls_and_comes_back);
     OW_RUN_TEST(test_somebody_joins);
     OW_RUN_TEST(test_the_player_as_a_target);
     OW_RUN_TEST(test_out_of_sight);
     OW_RUN_TEST(test_a_fight_out_of_sight);
+    OW_RUN_TEST(test_a_shredder);
+    OW_RUN_TEST(test_a_spawns_bite);
+    OW_RUN_TEST(test_the_royal_guards);
     OW_RUN_TEST(test_everybody_is_drawn);
     OW_RUN_TEST(test_the_models_stances);
+    OW_RUN_TEST(test_a_hopper_walks);
     OW_RUN_TEST(test_the_console);
     OW_RUN_TEST(test_lines_on_the_screen);
     OW_RUN_TEST(test_the_lines_files);

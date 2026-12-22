@@ -185,12 +185,12 @@ static void test_patrol_defend(void)
     ow_hy_body_reset(&a.body);
     ow_hy_bind_body(&a);
     ow_hy_brain_reset(&a.brain);
-    ow_hy_laborer_behaviors(&a.brain);
+    ow_hy_ground_behaviors(&a.brain, 1020);
     a.has_model = 1;
     a.height = 4;
     a.speed = 6;
     a.pos[2] = 128;
-    a.neg_normal[2] = 0x1000;
+    a.body.neg_normal[2] = 0x1000;
     memset(&vals, 0, sizeof vals);
     vals.f1c0 = 30;
     vals.f1cc = 300;
@@ -257,12 +257,12 @@ static void laborer_at_origin(ow_hy_laborer *l, ow_hy_actor *a, int32_t phase)
     ow_hy_body_reset(&a->body);
     ow_hy_bind_body(a);
     ow_hy_brain_reset(&a->brain);
-    ow_hy_laborer_behaviors(&a->brain);
+    ow_hy_ground_behaviors(&a->brain, 1020);
     a->has_model = 1;
     a->height = 4;
     a->speed = 6;
     a->pos[2] = 128;
-    a->neg_normal[2] = 0x1000;
+    a->body.neg_normal[2] = 0x1000;
     memset(&vals, 0, sizeof vals);
     vals.f1bc = 20;
     vals.f1c0 = 30;
@@ -970,7 +970,7 @@ static void lr_record(const ow_hy_laborer *l, const ow_hy_actor *a, int32_t ret,
     r[n++] = l->hunt_kind;
     for (i = 0; i < 3; i++)
         r[n++] = l->hunt_seen_at[i];
-    r[n++] = a->mode;
+    r[n++] = a->body.mode;
     r[n++] = l->en17c;
     r[n++] = l->en180;
     r[n++] = l->en184;
@@ -1127,7 +1127,7 @@ static void test_rules_vs_original(void)
         if (s[LR_RS] != INT32_MIN)
             l.route_step = (int8_t)s[LR_RS];
         lr_set(&l.steer.state, s[LR_SST]);
-        a.mode = 7;
+        a.body.mode = 7;
         d0 = l.draws;
         ret = fns[s[LR_FN]](&c);
         lr_record(&l, &a, ret, l.draws - d0, rec);
@@ -1177,7 +1177,7 @@ static void test_assassin_route(void)
     ow_hy_assassin_init(&l, &vals, 1, 25);
     a.pos[0] = a.pos[1] = 10000;
     a.pos[2] = a.ang[2] = 500;
-    a.mode = 7;
+    a.body.mode = 7;
     l.target = 1;
     memset(&w, 0, sizeof w);
     w.player_pos = target;
@@ -1288,7 +1288,7 @@ static void test_assassin_hunt(void)
     a.pos[1] = 16592;
     a.pos[2] = -10713;
     a.ang[2] = -1902;
-    a.mode = 7;
+    a.body.mode = 7;
     memset(&w, 0, sizeof w);
     w.player_pos = target;
     w.target_kind = &kind_da;
@@ -1372,7 +1372,7 @@ static void test_assassin_hunt_cases(void)
         ow_hy_brain_reset(&a.brain);
         a.pos[0] = a.pos[1] = 5000;
         a.ang[2] = cases[i].yaw;
-        a.mode = 7;
+        a.body.mode = 7;
         memset(&w, 0, sizeof w);
         w.player_pos = target;
         w.target_kind = &kind;
@@ -1456,7 +1456,7 @@ static void test_mortar_hunt_cases(void)
         ow_hy_brain_reset(&a.brain);
         a.pos[0] = a.pos[1] = 5000;
         a.ang[2] = cases[i].yaw;
-        a.mode = 7;
+        a.body.mode = 7;
         memset(&w, 0, sizeof w);
         w.player_pos = target;
         w.target_kind = &kind;
@@ -1578,7 +1578,7 @@ static int hold_replay(const char *name, ow_hy_laborer *l, const uint32_t *want)
         hold_byte(&l->en17c, s[HO_E17C]);
         hold_byte(&l->en180, s[HO_E180]);
         hold_byte(&l->en184, s[HO_E184]);
-        a.mode = 7;
+        a.body.mode = 7;
         before = l->draws;
         ret = l->orders.run[hold](&c);
         lr_record(l, &a, ret, l->draws - before, rec);
@@ -1736,7 +1736,7 @@ static uint32_t orders_replay(ow_hy_laborer *l, ow_hy_rule_fn run, int32_t type,
                 a.pos[0] = a.pos[0] + sc_span(60);
                 a.pos[1] = a.pos[1] + sc_span(60);
             }
-            a.mode = 7;
+            a.body.mode = 7;
             ret = run(&c);
             lr_record(l, &a, ret, l->draws - before, rec);
             rec[LR_RECORD] = l->new_post;
@@ -1771,7 +1771,11 @@ static void orders_class(ow_hy_laborer *l, int32_t type)
         break;
     case 1150:
     case 1160:
-        ow_hy_berzerker_init(l, &vals, 1, 70);
+    case 1190:
+    case 1230:
+    case 1250:
+    case 1260:
+        ow_hy_ground_init(l, &vals, 1, 70, type);
         break;
     default: /* the three assassins */
         ow_hy_assassin_init(l, &vals, 1, 70);
@@ -1792,15 +1796,13 @@ static void test_class_orders(void)
             char what[96];
             uint32_t have = 0u;
             int order;
-            if ((type == 1150 || type == 1160) && strcmp(order_names[r], "hold") == 0)
-                continue; /* 0x47E3D8 is not ported */
             orders_class(&l, type);
             order = lr_order(&l.orders, order_names[r]);
             if (order >= 0)
                 have = orders_replay(&l, l.orders.run[order], type, order_names[r]);
             snprintf(what, sizeof what, "type %d's rule \"%s\" matches the original on the scenes",
                      (int)type, order_names[r]);
-            CHECK(order >= 0 && have == order_golden[i].want[r], what);
+            CHECK((order >= 0) == (order_golden[i].want[r] != 0u) && have == order_golden[i].want[r], what);
         }
     }
 }
@@ -1948,7 +1950,7 @@ static uint32_t grab_replay(ow_hy_laborer *l, int32_t type, int8_t height, int32
             k = log.dies;
             memset(&log, 0, sizeof log);
             log.dies = k;
-            a.mode = 7;
+            a.body.mode = 7;
             k = l->o184.run[0](&c);
             lr_record(l, &a, k, l->draws - before, rec);
             rec[n++] = p.held;
@@ -2201,6 +2203,7 @@ static uint32_t shots_replay(ow_hy_laborer *l, int32_t type, int32_t *shots)
     w.target_index = &tidx;
     w.launch = shot_launch;
     w.event_user = &log;
+    a.has_model = 1;
     c.l = l;
     c.a = &a;
     c.w = &w;
@@ -2375,7 +2378,7 @@ static void test_guided_shots(void)
         memset(&w, 0, sizeof w);
         w.target_kind = &kind;
         w.target_index = &index;
-        w.player_index = PLAYER_ACTOR;
+        w.player_actor = PLAYER_ACTOR;
         w.player_pos = there;
         w.has_mate = 1;
         w.mate_pos[1] = 1100;

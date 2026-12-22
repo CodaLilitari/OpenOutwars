@@ -176,11 +176,15 @@ void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt);
  * the orders of the retail missions that it covers. */
 int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target);
 
-/* Last position of a live member by actor table index, even without a
- * visual. Returns 0 for missing or dead actors. Fits ow_hy_world.actor_pos. */
+/* The last position of a member by his index in the actor table, without a
+ * visual or dead too: a squad goes on shooting at somebody who has fallen
+ * until its next scan. Returns 0 when there is no such actor. Fits
+ * ow_hy_world.actor_pos. */
 int ow_ua_actor_pos(void *ua, int32_t index, int32_t out[3]);
-/* Already selected marine targets remain addressable until the next scan. */
-int ow_ua_marine_target(void *ua, int32_t index, int32_t out[3]);
+/* His angles, for ow_hy_world.actor_ang */
+int ow_ua_actor_ang(void *ua, int32_t index, int16_t out[3]);
+/* The member himself, and his squad; NULL when there is no such actor */
+const ow_ua_member *ow_ua_actor(const ow_unit_actors *ua, int32_t index, uint32_t *squad);
 
 /* formation_offset_world (0x4335E4): formation_offset_local (0x4334B0)
  * for rank at spacing, turned by the squad's matrix. */

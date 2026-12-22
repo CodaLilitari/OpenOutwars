@@ -414,8 +414,23 @@ typedef struct sk_walk_frame {
     int32_t  shift;
 } sk_walk_frame;
 
-int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
-                          const ow_tpc_bank *tpc_opt, ow_dpc_skeleton *out_skel)
+/* The child that a switch (opcode 9) shows: the file's, unless the pose or the
+ * unit's kind says otherwise */
+static uint8_t sk_switch_child(uint16_t id, uint8_t set, uint8_t count, const ow_model_pose *pose)
+{
+    /* The two flyers show nothing until their actor picks their motion: 1 is
+     * the beating of their wings. */
+    if (set == 0u && (id == 1041u || id == 1061u))
+        return 1u;
+    if (pose != NULL && id == pose->type + 1 && pose->motion < count)
+        return (uint8_t)pose->motion;
+    if (pose != NULL && id == pose->type + 2 + pose->motion && count > 0u)
+        return (uint8_t)(pose->frame < count ? pose->frame : count - 1);
+    return set;
+}
+
+static int sk_parse(const uint8_t *dpc_data, size_t dpc_size, const ow_tpc_bank *tpc_opt,
+                    const ow_model_pose *pose, ow_dpc_skeleton *out_skel)
 {
     uint32_t base, ver, root_shift, roots_off = 0u, root_cnt, i;
     sk_walk_frame *stack;
@@ -696,12 +711,7 @@ int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
         } else if (op == 9u) {
             if ((size_t)o + 0x10u <= dpc_size) {
                 uint8_t cnt = dpc_data[o + 6u];
-                uint8_t sel = dpc_data[o + 7u];
-                /* The two flyers show nothing until their actor picks their
-                 * motion: 1 is the beating of their wings. */
-                if (sel == 0u && (sk_rd16(dpc_data + o + 2u) == 1041u || sk_rd16(dpc_data + o + 2u) == 1061u)) {
-                    sel = 1u;
-                }
+                uint8_t sel = sk_switch_child(sk_rd16(dpc_data + o + 2u), dpc_data[o + 7u], cnt, pose);
                 if (sel < cnt && (size_t)o + 0x10u + (size_t)sel * 4u + 4u <= dpc_size) {
                     uint32_t ch = 0u;
                     if (sk_dpc_at(sk_rd32(dpc_data + o + 0x10u + (uint32_t)sel * 4u),
@@ -798,6 +808,25 @@ int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
 
     free(stack);
     return 0;
+}
+
+int ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
+                          const ow_tpc_bank *tpc_opt, ow_dpc_skeleton *out_skel)
+{
+    return sk_parse(dpc_data, dpc_size, tpc_opt, NULL, out_skel);
+}
+
+int ow_skeleton_load_pose(const ow_ff_vfs_archive *units_ff, const char *dpc_name,
+                          const ow_tpc_bank *tpc, const ow_model_pose *pose, ow_dpc_skeleton *out_skel)
+{
+    const uint8_t *data = NULL;
+    uint32_t size = 0u;
+    if (units_ff == NULL || dpc_name == NULL || pose == NULL || out_skel == NULL)
+        return -1;
+    memset(out_skel, 0, sizeof *out_skel);
+    if (ow_ff_vfs_get_slice(units_ff, dpc_name, &data, &size) != 1)
+        return -1;
+    return sk_parse(data, (size_t)size, tpc, pose, out_skel);
 }
 
 int ow_skeleton_load_ff(const ow_ff_vfs_archive *units_ff, const char *dpc_name,

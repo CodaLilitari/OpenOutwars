@@ -57,7 +57,7 @@ import unit_class_map as ucm  # noqa: E402
 
 try:
     from unicorn import (Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE,  # noqa: E402
-                         UC_HOOK_MEM_UNMAPPED, UC_PROT_ALL)
+                         UC_HOOK_MEM_UNMAPPED, UC_PROT_ALL, UC_PROT_READ)
     from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX,  # noqa: E402
                                    UC_X86_REG_EDX, UC_X86_REG_ESI, UC_X86_REG_EDI,
                                    UC_X86_REG_EBP, UC_X86_REG_ESP, UC_X86_REG_EIP,

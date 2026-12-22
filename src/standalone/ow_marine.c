@@ -226,7 +226,7 @@ static int marine_actor_pos(const marine_ctx *c, int32_t actor, int32_t out[3])
         mr_copy(out, c->w->player_pos);
         return 1;
     }
-    return ow_ua_marine_target(c->ua, actor, out);
+    return ow_ua_actor_pos(c->ua, actor, out);
 }
 
 /* The place that +0x158 points at; 0 when it points nowhere */
@@ -1020,6 +1020,10 @@ static void marine_tick(marine_ctx *c)
     if (marine_falls(c)) {
         c->w->floor_loss += m->hp;
         ow_marine_die(c->ua, (uint32_t)(c->sq - c->ua->squads), (int32_t)(mb - c->sq->m));
+        if (c->sq->living <= 0 && c->w->last_died != NULL)
+            c->w->last_died(c->w);
+        if (mb->visual < 0)
+            return; /* the script has called his squad back, which no mission does with marines */
     }
     if (m->hp >= 1) {
         const marine_sight_result sight = marine_sight(c);
@@ -1068,7 +1072,10 @@ int ow_marine_squad_tick(ow_unit_actors *ua, uint32_t s, ow_hy_world *w,
         memcpy(mb->hy.model.ang, ua->vis_ang[mb->visual], sizeof mb->hy.model.ang);
         ow_col_angles_to_matrix(mb->hy.model.ang, mb->hy.model.mat);
         marine_tick(&c);
-        memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
+        if (mb->visual >= 0)
+            memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
+        else
+            w->floor_loss = 0; /* all of them are whole again */
     }
     sq->living = 0;
     for (i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; i++) {
