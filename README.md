@@ -78,7 +78,7 @@ Alongside the phases:
 
 The ordered worklist is in [docs/handoff-vespera-2026-12-14.md](docs/handoff-vespera-2026-12-14.md); [docs/handoff.md](docs/handoff.md#next-steps) tracks what has been done.
 
-1. The whole campaign runs on the original's unit rules. Do what is [still open around the squads](docs/roadmap.md#goal-the-whole-campaign-on-the-originals-rules), Hydrans that stop the player's body first.
+1. The whole campaign runs on the original's unit rules. Do what is [still open around the squads](docs/roadmap.md#goal-the-whole-campaign-on-the-originals-rules), players in a network game first.
 2. Repeat Mik01 from the menus with the normal DLL on Windows. Compare physical controls, messages, hit indicators, audio and shutdown with GOG. [Phase 2 batch log](docs/phase2-batch-log.md#native-windows-mission-check)
 3. Compare both original rendering modes during interactive play and run live two-player sessions over both DirectPlay TCP/IP (including the CD/Spawn rule) and Outwars Dropzone WebRTC. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md) · [Lobby](docs/lobby.md)
 4. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)

@@ -5,6 +5,26 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · Everybody's body is in the player's way, as in the
+original (#45, by Red).
+
+- **What is new.** The player no longer walks through Hydrans, turrets, vehicles
+  and dropships. Each is as solid as its model says: he slides along a laborer or
+  a truck as along a wall, a squadmate who has fallen lies in the way, and a
+  queen is in the way until her shell is gone
+  ([What stops the player's body](reverse-engineering.md#what-stops-the-players-body),
+  `ow_col_collide_crowd`).
+- **Against the original.** Its code gives the same contacts in 20,000 scenes
+  among 43 models and at 600 places in the level of each of the 38 missions
+  (`tools/emulate_player_body.py`, `tests/phase4/test_player_body.c`).
+- **Found on the way, and corrected.** The turrets of ANUB03 are pictures only:
+  nobody bumps into them, and shots meet them only near their middle. And the port
+  looked a little too far around the player, which gave him a contact too many at
+  4 of the 22,800 places.
+- **To carry on:** players in a network game. In the original they stop each
+  other, and shots meet the shape of their suits. The port has the suits' models
+  in single player only (`game_load_suits`).
+
 **22 December 2026** · The player commands his squad, and has his target as in
 the original (#44, by Red).
 
@@ -32,8 +52,7 @@ the original (#44, by Red).
   command is an action of `send_input`.
 - **Not in it:** buttons for the commands on a touch screen, and keys that can be
   changed.
-- **To carry on:** [what is still open around the squads](roadmap.md#goal-the-whole-campaign-on-the-originals-rules),
-  Hydrans that stop the player's body first.
+- **To carry on:** [what is still open around the squads](roadmap.md#goal-the-whole-campaign-on-the-originals-rules).
 
 **22 December 2026** · The four bosses are the original's, and with them the
 whole campaign (#43, by Red).
@@ -136,7 +155,7 @@ Red).
   with them.
 - **Open about these classes:** the clouds of their bites, the queens' rules
   (one of them is the royal guards' ward), and Hydrans that stop the player's
-  body.
+  body (done since, #45).
 
 **22 December 2026** · The marines are the original's (#39, by Red).
 
@@ -173,7 +192,8 @@ Red).
   with that thread held up. `src/net/ow_net_webrtc.cpp` now keeps its module
   loaded, and `phase3_e2e` checks that.
 - **Open about squads:** the player's commands to his squad (`0x486394`; done
-  since, #44), Hydrans that stop the player's body, and the looks of bursts
+  since, #44), Hydrans that stop the player's body (done since, #45), and the
+  looks of bursts
   ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules) has the
   list).
 

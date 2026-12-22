@@ -560,11 +560,27 @@ Life, activation and selection have different effects.
 
 The [diagnostic comparison](review-2026-12-19.md#three-ways-to-check-random-state) uses independent synchronized runs of the GOG executable. The committed OWTR rows verify the resulting gameplay. Member heights, selected actors and individual random call addresses come from the diagnostic runs.
 
+### What stops the player's body
+
+`player_physics_collide` (`0x42F8E0`) hands the six points of his body (`0x431A60`) to `part_collide_world` (`0x4EAFF0`). That looks for them in the level first. With the points that nothing has stopped there it goes through the visuals in the list at `0xF90014`, the one made last first: the 48 of the squads' members from the last to the first, and then those of the players. A visual counts when it is shown (`+0x0C`) and solid (`+0x10`), and is not his own. `squad_materialize` makes it solid for whoever lives at that moment (`0x41248D`). The first that stops a point keeps it. What he does then is what he does at a wall: he is pushed out and turned along it. Nothing happens to the other.
+
+**What is solid.** Most models have one box, the vehicles and the large craft more (type 1300 has 46), and the marines' strike craft (5028) none. A suit's box hangs from [joint 1](#marine-suit-contact). A queen's shell is solid as long as she has it, and so is the gun in it once it is all open. A visual keeps the place and the turn that its actor had a step ago.
+
+**The turrets of ANUB03.** The loader's walk binds each group (opcode 1) with a unit's id to the row for that unit (`selector_bind_by_id`, `0x442B00`), and the last one stays. In every model that is the root, except in `turret2.dpc`, where a group inside it has the same id and nothing but the picture below it. So nobody bumps into these five turrets, and a shot meets them only within half of their size.
+
+**How far it looks.** A group's sphere is tested with the square of its own radius plus the square of the player's (`0x4EB159`), which is that of his model's root: 373 in every suit. The grid of empty cells that `0x4DFB18` would ask first comes with the level (header `+0x18`), and no level has one.
+
+**In the port** the list is made at the end of the units' step (`ai_crowd` in `src/standalone/ow_ai.c`) and asked after the level (`ow_col_collide_crowd` in `src/standalone/ow_collide.c`). An infighting hopper (1240), whose visual the original never places nor shows, can be seen in the port, and so it is in the way there.
+
+**The check.** `tools/emulate_player_body.py` has the original look for the six points in 20,000 scenes, on foot and in the glider, among up to four of 43 models that its own loader has made: turned and tilted, the suits bent, the queens shut, open, burning or gone, and some hidden. It does the same at 600 places near the squads of each of the 38 missions, in the level. `tests/phase4/test_player_body.c` gets the same everywhere: which points are stopped, the normals, the depths, the ids and the materials. In the eight recordings only squadmates touch the player, so they say nothing about the rest. `tests/phase4/test_squads.c` has him walk into somebody in the game.
+
+**Not ported:** in a network game the players are in the list as well, and stop each other.
+
 ### Marine suit contact
 
 The direct launcher (`src/hook/mission.c` near line 10335) sets the player model at `0xA04635` from `rand() & 1`. At `0x483258` the load snapshot already contains that roll. Reading bit 16 selects the same model without an extra draw. At `0x48B677` escorts use the mission suit and IDs 2 and 4 take the female variant. In rag02 the player and mate have separate assault skeletons (`0x539694` and `0x5397C4`). In Anub01 and oasis6 both use the same variant.
 
-`motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. Draw culling, multiple writers and glider collision need separate checks.
+`motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. One who glides writes no pose (`0x49E1CB`), and is solid with the one that the model has.
 
 * At rag02 tick 1 the escort's identity root gives a foot push of `(-12, -20, 0)` at depth 23. The alternative shared player root from `fwait7.mc` also matches the first root of `fstand1.mc`. Its depth-2 contact has normal Z 1452 and is rejected at `0x43072A`.
 * The switch to clip 9 (`0x49E7F4`) starts playback without advancing it (`0x49E9DD`). During negative time the translation moves halfway to the first frame per update and angles move 35 percent. The joint before ticks 3, 4 and 5 progresses through `(2,100,216)`, `(3,150,324)` and `(5,200,432)`. The last is `frun2.mc` frame zero.
