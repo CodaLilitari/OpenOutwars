@@ -100,7 +100,17 @@ typedef struct ow_hy_captive {
     void    *user;
 } ow_hy_captive;
 
-struct ow_hy_laborer;
+/* What a member hands to weapon_launch: actor_fire_weapon (0x4539A0) and,
+ * for the marines, 0x49F194 */
+typedef struct ow_hy_shot {
+    int32_t weapon;
+    int32_t from[3];      /* the muzzle */
+    int16_t ang[3];       /* after the spread */
+    int32_t target[3];    /* where the target is */
+    int32_t target_kind;  /* what a guided weapon flies at, as ow_hy_laborer.target and */
+    int32_t target_actor; /* target_actor; 0 for the others */
+} ow_hy_shot;
+
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
     ow_hy_shatter *shatters;     /* attached model and fragment pool, or NULL */
@@ -121,9 +131,11 @@ struct ow_hy_world {
     ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
-    int16_t   player_index;       /* the player record's +0x38 */
+    int16_t   player_index;       /* the player record's +0x38: its place in the actor table,
+                                     which must be no member's (-1 in the game) */
     int       has_mate;           /* the player's squad has a live member */
     int32_t   mate_pos[3];        /* its first live member's position */
+    int32_t   mate_actor;         /* and place in the actor table */
     int32_t   mate_side;
     const int32_t (*nav_pos)[3];  /* nav points, world units */
     const int32_t *nav_radius;    /* their radii, world units (radius << 5) */
@@ -147,9 +159,9 @@ struct ow_hy_world {
      * squad's order, and the callback then reads it again into order */
     void    (*post_event)(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
                           int32_t c, int32_t d);
-    /* Return zero if the pool rejected the shot. A NULL sink accepts
-     * the shot for isolated actor updates. */
-    int     (*launch)(const ow_hy_world *w, const struct ow_hy_laborer *l);
+    /* Makes the shot, with the draws that takes; 0 when a pool had no room
+     * for it. NULL, for isolated actor updates: every shot is made. */
+    int     (*launch)(const ow_hy_world *w, const ow_hy_shot *shot);
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
@@ -232,9 +244,7 @@ typedef struct ow_hy_laborer {
         int32_t magazine, capacity, cooldown, recharge;
     } second;                     /* +0x90, the assassins' second weapon slot; capacity 0: none */
     uint8_t  second_in_use;       /* +0x1E9: the slot that fires */
-    uint8_t  shot_weapon;         /* what launch fires, from either slot */
-    int32_t  muzzle[3], shot_target[3];
-    int16_t  shot_ang[3];         /* 0x4539A0, after spread */
+    ow_hy_shot shot;              /* the last one, from either slot */
     int32_t  max_hp;              /* +0x22: retreat threshold */
     uint8_t  holding;             /* +0x210: the assassin has the player */
     int32_t  captive;             /* +0x214: -1, the player; nothing sets another */

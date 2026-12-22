@@ -484,9 +484,9 @@ static void sim_spawn_player_projectile(ow_sim *sim, int secondary)
             pr->pos[0]     = sim->player.pos[0];
             pr->pos[1]     = sim->player.pos[1];
             pr->pos[2]     = sim_sat_add_i32(sim->player.pos[2], 64);
-            pr->vel[0]     = sinf(yaw_r) * cp * speed;
-            pr->vel[1]     = cosf(yaw_r) * cp * speed;
-            pr->vel[2]     = sinf(pitch_r) * speed;
+            pr->move.vel[0] = sinf(yaw_r) * cp * speed;
+            pr->move.vel[1] = cosf(yaw_r) * cp * speed;
+            pr->move.vel[2] = sinf(pitch_r) * speed;
             pr->damage     = secondary ? 60 : 25;
             pr->ttl_ms     = 2500;
             sim->player.fire_cooldown_ms = secondary ? 450 : 140;
@@ -1257,7 +1257,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
             continue;
         }
         for (axis = 0; axis < 3; axis++) {
-            float delta = pr->vel[axis] * dt_s + pr->pos_frac[axis];
+            float delta = pr->move.vel[axis] * dt_s + pr->pos_frac[axis];
             int32_t step = sim_clamp_f32_to_i32(truncf(delta));
             pr->pos[axis]      = sim_sat_add_i32(pr->pos[axis], step);
             pr->pos_frac[axis] = isfinite(delta) ? (delta - (float)step) : 0.0f;

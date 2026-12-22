@@ -1078,6 +1078,69 @@ static void test_assassin_grab_in_a_level(void)
     grab_level_free(&g);
 }
 
+/* A small defender looses four seekers at a time, and they come after the
+ * player wherever he goes. A mortar's shell does not. */
+static void test_seekers_in_a_level(void)
+{
+    static const struct { int16_t type; int weapon, together, guided; } guns[2] = {
+        {1110, 22, 4, 1}, {1030, 27, 1, 0}
+    };
+    int i, f, k;
+    for (i = 0; i < 2; i++) {
+        grab_level g;
+        int volleys = 0, turned = 0;
+        memset(&g, 0, sizeof g);
+        g.mis  = (ow_mis_mission *)calloc(1u, sizeof *g.mis);
+        g.sim  = (ow_sim *)calloc(1u, sizeof *g.sim);
+        g.flat = (ow_dpc_scene *)calloc(1u, sizeof *g.flat);
+        OW_ASSERT(g.mis != NULL && g.sim != NULL && g.flat != NULL);
+        init_empty_mission(g.mis);
+        make_flat_level(g.raw, g.flat);
+        g.mis->squadmates[0] = g.mis->squadmates[1] = g.mis->squadmates[2] = -1;
+        g.unit = add_unit(g.mis, "Defender", guns[i].type, 1, 1u, 0u, 0, 3000, 100);
+        add_order(&g.mis->units[g.unit], OW_ORD_ATTACK, 0u, 0, 0, 0);
+        ow_sim_init(g.sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(g.sim, "seekers", g.mis, g.flat, NULL, 7u), 0);
+        for (f = 0; f < 900 && volleys < 3; f++) {
+            uint8_t before[OW_SIM_MAX_PROJECTILES];
+            int fresh = 0;
+            g.sim->player.hp = g.sim->player.max_hp = 500;
+            for (k = 0; k < (int)OW_SIM_MAX_PROJECTILES; k++)
+                before[k] = g.sim->projectiles[k].active != 0;
+            ow_sim_step(g.sim, 33u);
+            for (k = 0; k < (int)OW_SIM_MAX_PROJECTILES; k++) {
+                const ow_sim_projectile *pr = &g.sim->projectiles[k];
+                if (!pr->active || before[k])
+                    continue;
+                fresh++;
+                OW_ASSERT_EQ_INT(pr->weapon_id, guns[i].weapon);
+                OW_ASSERT_EQ_INT(pr->owner_unit, (int)g.unit);
+                OW_ASSERT_EQ_INT(pr->owner_type, guns[i].type);
+                OW_ASSERT_EQ_INT(pr->aim.kind, guns[i].guided ? OW_AIM_PLAYER : OW_AIM_NOTHING);
+            }
+            OW_ASSERT(fresh == 0 || fresh == guns[i].together);
+            volleys += fresh != 0;
+            if (fresh == 0)
+                continue;
+            /* he is suddenly somewhere else */
+            g.sim->player.pos[0] = 6000;
+            g.sim->player.pos[1] = 1000;
+            ow_sim_sync_local_player_to_slot(g.sim);
+            for (k = 0; k < 20; k++)
+                ow_sim_step(g.sim, 33u);
+            for (k = 0; k < (int)OW_SIM_MAX_PROJECTILES; k++)
+                turned += g.sim->projectiles[k].active && g.sim->projectiles[k].move.vel[0] > 600.0f;
+            g.sim->player.pos[0] = 0;
+            g.sim->player.pos[1] = 0;
+            ow_sim_sync_local_player_to_slot(g.sim);
+            memset(g.sim->projectiles, 0, sizeof g.sim->projectiles);
+        }
+        OW_ASSERT_EQ_INT(volleys, 3);
+        OW_ASSERT(guns[i].guided ? turned >= 6 : turned == 0);
+        grab_level_free(&g);
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Test 5: DPC Special Volumes & Destructibles (0xFA0..0x1193)
  * --------------------------------------------------------------------------- */
@@ -2475,6 +2538,7 @@ int main(void)
     OW_RUN_TEST(test_abstract_combat_draw_order);
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_assassin_grab_in_a_level);
+    OW_RUN_TEST(test_seekers_in_a_level);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);

@@ -2154,15 +2154,15 @@ typedef struct shot_log {
     int32_t shot[7]; /* weapon, muzzle, angles */
 } shot_log;
 
-static int shot_launch(const ow_hy_world *w, const ow_hy_laborer *l)
+static int shot_launch(const ow_hy_world *w, const ow_hy_shot *shot)
 {
     shot_log *g = (shot_log *)w->event_user;
     int k;
     g->shots++;
-    g->shot[0] = l->shot_weapon;
+    g->shot[0] = shot->weapon;
     for (k = 0; k < 3; k++) {
-        g->shot[1 + k] = l->muzzle[k];
-        g->shot[4 + k] = l->shot_ang[k];
+        g->shot[1 + k] = shot->from[k];
+        g->shot[4 + k] = shot->ang[k];
     }
     return !g->full;
 }
@@ -2271,10 +2271,10 @@ static uint32_t shots_replay(ow_hy_laborer *l, int32_t type, int32_t *shots)
 }
 
 static int g_cover_shots;
-static int count_shot(const ow_hy_world *w, const ow_hy_laborer *l)
+static int count_shot(const ow_hy_world *w, const ow_hy_shot *shot)
 {
     (void)w;
-    (void)l;
+    (void)shot;
     g_cover_shots++;
     return 1;
 }
@@ -2327,6 +2327,80 @@ static void test_shots_at_cover(void)
     g_ray_blocked = 0;
 }
 
+static int some_actor(void *user, int32_t index, int32_t out[3])
+{
+    (void)user;
+    (void)index;
+    out[0] = 0;
+    out[1] = 900;
+    out[2] = 128;
+    return 1;
+}
+
+/* 0x453A29, 0x453A81: which weapons an actor launches at a target, and at
+ * whose. The squad's index is the target when its target is a unit. */
+static void test_guided_shots(void)
+{
+    enum { PLAYER_ACTOR = 50 };
+    static const struct {
+        int weapon, kind, index;       /* the squad's target */
+        int target, actor;             /* the member's own */
+        int want_kind, want_actor;
+        const char *what;
+    } cases[] = {
+        {22, 2, 7, 1, 0, 1, 0, "a guided shot follows the player"},
+        {22, 1, 7, 3, 7, 3, 7, "or the actor that is the squad's target"},
+        {33, 1, PLAYER_ACTOR, 2, 0, 1, PLAYER_ACTOR, "with a squadmate for a target it follows the one before him"},
+        {23, 1, 7, 2, 0, 3, 7, "whoever that was"},
+        {25, 2, 7, 2, 0, 2, 0, "unless another member has turned the squad to the player"},
+        {28, 1, 7, 5, 4, 3, 7, "a scripted target is the squad's too"},
+        {34, 2, 7, 1, 0, 1, 0, "all six weapons do"},
+        {27, 1, 7, 3, 7, 0, 0, "a mortar's shell follows nobody"},
+        {26, 2, 7, 1, 0, 0, 0, "nor does the berzerker's other missile"},
+    };
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static int32_t there[3] = {0, 900, 128};
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        ow_hy_rule_ctx c;
+        shot_log log = {0};
+        uint32_t seed = 1u;
+        uint8_t kind = (uint8_t)cases[i].kind;
+        int16_t index = (int16_t)cases[i].index;
+        int t;
+        laborer_at_origin(&l, &a, 3);
+        ow_hy_arm(&l, cases[i].weapon, -1);
+        memset(&w, 0, sizeof w);
+        w.target_kind = &kind;
+        w.target_index = &index;
+        w.player_index = PLAYER_ACTOR;
+        w.player_pos = there;
+        w.has_mate = 1;
+        w.mate_pos[1] = 1100;
+        w.order.nav[0] = 4;
+        w.order_unit_pos = there;
+        w.actor_pos = some_actor;
+        w.dt_ticks = 2;
+        w.launch = shot_launch;
+        w.event_user = &log;
+        c.l = &l;
+        c.a = &a;
+        c.w = &w;
+        c.seed = &seed;
+        c.scale = 20;
+        l.target = cases[i].target;
+        l.target_actor = cases[i].actor;
+        l.sight = l.facing_target = 1;
+        for (t = 0; t < 40 && log.shots == 0; t++)
+            ow_hy_fire_tick(&c);
+        CHECK(log.shots == 1 && l.shot.weapon == cases[i].weapon &&
+              l.shot.target_kind == cases[i].want_kind && l.shot.target_actor == cases[i].want_actor,
+              cases[i].what);
+    }
+}
+
 static void test_class_shots(void)
 {
     size_t i;
@@ -2374,6 +2448,7 @@ int main(void)
     test_assassin_grab();
     test_class_shots();
     test_shots_at_cover();
+    test_guided_shots();
     test_defender_freeze();
     test_dropship_hold();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);

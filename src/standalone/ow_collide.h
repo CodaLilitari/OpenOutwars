@@ -51,6 +51,8 @@ typedef struct ow_col_part {
     int16_t  probes[OW_COL_MAX_PROBES][3];    /* +0xFC: local probe offsets (stride 8 in exe) */
     int32_t  bound_radius;                    /* +0x160->+0x10: default 1000 */
     uint32_t z_proj_mask;                     /* +0x170: per-probe vertical Z depth bitmask */
+    int32_t  ray;                             /* 0x1353748: a line of probes. The first solid volume
+                                                 around one of them ends the search */
 } ow_col_part;
 
 /* The walking suits' solid volume follows joint 1. The surrounding

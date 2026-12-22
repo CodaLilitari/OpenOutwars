@@ -316,6 +316,18 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
         endif()
 
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_projectiles.c")
+            add_executable(test_projectiles
+                tests/phase4/test_projectiles.c
+            )
+            target_link_libraries(test_projectiles PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_projectiles COMMAND test_projectiles)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_projectiles PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_unit_actors.c")
             add_executable(test_unit_actors
                 tests/phase4/test_unit_actors.c

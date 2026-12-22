@@ -22,6 +22,7 @@
  */
 
 #include "standalone/ow_body_core.h"
+#include "standalone/ow_hydran.h"
 
 #include "standalone/ow_sim.h"
 
@@ -106,41 +107,85 @@ int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t 
     return (result >= target) ? result : target;
 }
 
-/* ow_camera_tick, mode 0x0B in open space. Both Q12 transforms are
- * significant even if neither clamp changes the local coordinates. */
+/* Both Q12 transforms are significant even if neither clamp changes the
+ * local coordinates. */
 void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
-                           const int16_t angles[3], const ow_body_clock *clk)
+                           ow_body_state *b, const ow_body_clock *clk)
 {
-    int16_t view[3] = {angles[0], 0, angles[2]};
-    int32_t m[9], local[3] = {0, -480, 0}, offset[3], delta[3];
+    const int32_t scale = clk->scale;
+    const int looks_on = b->dead || b->quickturn;
+    const int16_t aim[3] = {b->angles[0], 0, b->angles[2]};
+    int32_t m[9], local[3], offset[3], delta[3];
     int k;
 
-    /* 0x4A883A..0x4A884E, 0x4A8910. */
-    if (!listener->rate) {
+    if (!listener->rate) { /* 0x4A881C, and the spawn at 0x472C28 */
         memcpy(listener->pos, pos, sizeof listener->pos);
         listener->rate = 40;
         listener->height = 160;
     }
-    if ((clk->frame_count & 7u) && listener->rate < 90)
-        ++listener->rate;
-    listener->height = ow_body_approach_i32(listener->height,
-                         view[0] > 0x355 || view[0] < -0x355 ? 32 : 160, 6, clk->scale);
-    local[2] = listener->height;
-    ow_col_angles_to_matrix(view, m);
-    ow_col_mat3_mul_vec_t(m, local, offset);
-    for (k = 0; k < 3; ++k) {
-        int32_t target = b_wadd(pos[k], offset[k]);
-        int32_t coord = ow_body_approach_i32(listener->pos[k], target,
-                                              k == 2 ? 26 : listener->rate, clk->scale);
-        delta[k] = b_wsub(coord, pos[k]);
+    if (b->dead) {
+        local[0] = 0;
+        local[1] = b->glider_active ? -0x780 : -0x300;
+        local[2] = b->glider_active ? 0x140 : 0x100;
+        listener->rate = 2;
+    } else {
+        listener->height = ow_body_approach_i32(listener->height,
+                             b->view[0] > 0x355 || b->view[0] < -0x355 ? 0x40 : 0xA0, 6, scale);
+        local[0] = 0;
+        local[1] = -0x1E0;
+        local[2] = listener->height;
+        if (b->glider_active) {
+            listener->rate = 0x1A;
+        } else if (clk->frame_count & 7u) {
+            listener->rate = listener->rate + 1 < 0x5A ? listener->rate + 1 : 0x5A;
+        }
     }
-    ow_col_mat3_mul_vec(m, delta, local);
-    if (local[1] < -480) local[1] = -480;
-    if (local[2] < listener->height - 160) local[2] = listener->height - 160;
-    if (local[2] > listener->height + 128) local[2] = listener->height + 128;
+    ow_col_angles_to_matrix(aim, m);
     ow_col_mat3_mul_vec_t(m, local, offset);
     for (k = 0; k < 3; ++k)
-        listener->pos[k] = b_wadd(pos[k], offset[k]);
+        listener->pos[k] = ow_body_approach_i32(listener->pos[k], b_wadd(pos[k], offset[k]),
+                                                k < 2 ? listener->rate : b->dead ? 2 : 0x1A, scale);
+    if (!looks_on) {
+        for (k = 0; k < 3; ++k)
+            delta[k] = b_wsub(listener->pos[k], pos[k]);
+        ow_col_mat3_mul_vec(m, delta, local);
+        if (local[1] < -0x1E0) local[1] = -0x1E0;
+        if (local[2] < listener->height - 0xA0) local[2] = listener->height - 0xA0;
+        if (local[2] > listener->height + 0x80) local[2] = listener->height + 0x80;
+        ow_col_mat3_mul_vec_t(m, local, offset);
+        for (k = 0; k < 3; ++k)
+            listener->pos[k] = b_wadd(pos[k], offset[k]);
+    }
+
+    if (looks_on) {
+        /* it turns to look at the body */
+        int16_t d[3], flat;
+        for (k = 0; k < 3; ++k)
+            d[k] = (int16_t)b_wsub(pos[k], listener->pos[k]);
+        flat = (int16_t)ow_hy_isqrt((uint32_t)((int32_t)d[1] * d[1]) + (uint32_t)((int32_t)d[0] * d[0]));
+        if (d[1] == 0) d[1] = 1;
+        if (flat == 0) flat = 1;
+        b->view[0] = (int16_t)ow_body_angle_approach_i16(
+            b->view[0], ow_body_angle_wrap_16(-ow_col_atan2_fixed(d[2], flat)), 0x1A, scale);
+        b->view[1] = (int16_t)ow_body_angle_approach_i16(b->view[1], 0, 2, scale);
+        b->view[2] = (int16_t)ow_body_angle_approach_i16(
+            b->view[2], ow_body_angle_wrap_16(ow_col_atan2_fixed(d[0], d[1])), b->quickturn ? 0x1A : 6, scale);
+    } else {
+        int32_t roll = 0;
+        b->view_rate = b->glider_roll_lock ? 2 : ow_body_approach_i32(b->view_rate, 0x28, 2, scale);
+        if (b->airborne && b->clearance > 0x140 && !b->glider_roll_lock)
+            roll = b->glider_flip || b->roll_keys ? b->angles[1] : b->angles[1] >> 1;
+        b->view[0] = (int16_t)ow_body_angle_approach_i16(b->view[0], (int16_t)(b->angles[0] + 0x0B),
+                                                         b->view_rate, scale);
+        b->view[1] = (int16_t)ow_body_angle_approach_i16(b->view[1], roll, 6, scale);
+        b->view[2] = (int16_t)ow_body_angle_approach_i16(b->view[2], ow_body_angle_wrap_16(b->angles[2]),
+                                                         listener->rate, scale);
+    }
+    ow_body_angles_wrap_i16(b->view);
+    if (b->view_jolt) {
+        b->view[0] = (int16_t)(b->view[0] + b->view_jolt);
+        b->view_jolt = -(b->view_jolt * 2 / 3);
+    }
 }
 
 int32_t ow_body_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate, int32_t scale)
@@ -214,6 +259,7 @@ void ow_body_frame_clock_reset(ow_body_clock *clk)
     clk->scale       = 20;
     clk->fps         = 20;
     clk->frames_60hz = 0.0f;
+    clk->seconds     = 0.0f;
     clk->frame_count = 0u;
 }
 
@@ -226,6 +272,7 @@ void ow_body_frame_clock_update(ow_body_clock *clk, int32_t explicit_dt_ticks, u
         clk->scale       = 20;
         clk->fps         = 20;
         clk->frames_60hz = 0.0f;
+        clk->seconds     = 0.0f;
         clk->frame_count = 0u;
         return;
     }
@@ -247,6 +294,9 @@ void ow_body_frame_clock_update(ow_body_clock *clk, int32_t explicit_dt_ticks, u
         clk->scale       = scale;
         clk->dt_ticks    = (explicit_dt_ticks > 0) ? explicit_dt_ticks : calc_dt;
         clk->frames_60hz = f60;
+        clk->seconds     = (float)((double)dt_us * 0.000001);
+        if (clk->seconds == 0.0f) clk->seconds = 0.01f;
+        if (clk->seconds > 0.5f) clk->seconds = 0.5f;
         clk->frame_count++;
     }
 }
@@ -318,8 +368,10 @@ void ow_body_init_for_suit(ow_body_state *b, int suit_cls,
             b->angles[k]      = ow_body_angle_wrap_16((int32_t)angles_ow[k]);
             b->move_angles[k] = b->angles[k];
             b->prev_angles[k] = b->angles[k];
+            b->view[k]        = b->angles[k];
         }
     }
+    b->view_rate = 2;
     ow_col_angles_to_matrix(b->angles, b->rot);
     ow_col_angles_to_matrix(b->move_angles, b->move_rot);
     memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
@@ -412,6 +464,10 @@ static void body_glider_flip_angles(ow_body_state *b, int sub_roll_262)
     } else {
         b->angles[1] = (int16_t)(uint16_t)((uint16_t)b->angles[1] + 0x800u);
     }
+    /* and the chase camera with it, its roll the other way */
+    b->view[0] = (int16_t)((b->view[0] < 0 ? -0x800 : 0x800) - (int32_t)b->view[0]);
+    b->view[1] = (int16_t)(uint16_t)((uint16_t)b->view[1] + (sub_roll_262 ? 0x800u : 0xF800u));
+    b->view[2] = (int16_t)(uint16_t)((uint16_t)b->view[2] + 0x800u);
 }
 
 /* 0x42F568: player_dead_body_tick (from outwars.exe disassembly) */
@@ -1044,6 +1100,7 @@ void ow_body_control_tick(ow_body_state *b,
 
     memset(ev, 0, sizeof(*ev));
     if (b == NULL || pos == NULL) return;
+    if (b->glider_active) b->roll_keys = (uint8_t)(k_strf_l || k_strf_r);
 
     /* Standalone mouse delta support (preserves exact mouse_dx * 0.25f, mouse_dy * 0.20f) */
     if (b->dead == 0u) {

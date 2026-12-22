@@ -2359,6 +2359,24 @@ static void r_pick_gun(ow_hy_rule_ctx *c, const r_gun guns[2], int32_t dist)
     }
 }
 
+/* 0x453A81: a guided weapon flies at the squad's target when that is a unit,
+ * else at the member's own. */
+static void r_aim(const ow_hy_rule_ctx *c, ow_hy_shot *shot)
+{
+    const ow_hy_world *w = c->w;
+    shot->target_kind = shot->target_actor = 0;
+    if (!ow_proj_actor_aims(shot->weapon))
+        return;
+    shot->target_kind = c->l->target;
+    shot->target_actor = c->l->target_actor;
+    if (w->target_kind != NULL && *w->target_kind == 1u && w->target_index != NULL) {
+        /* A squadmate for a target (0x47D9D7) leaves the index of the one
+         * before it, so these shots go after that one, often the player. */
+        shot->target_actor = *w->target_index;
+        shot->target_kind = shot->target_actor == w->player_index ? 1 : 3;
+    }
+}
+
 /* The classes' vtable +0x24: 0x447EB4 for the ground Hydrans, 0x41A0A8 for
  * the assassins, 0x432EA8 for the flyers and 0x4284DC for the dropship's
  * turret. An actor that has its target in sight and faces it fires on every
@@ -2369,6 +2387,7 @@ static void r_pick_gun(ow_hy_rule_ctx *c, const r_gun guns[2], int32_t dist)
 void ow_hy_fire_tick(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
+    ow_hy_shot *shot = &l->shot;
     const r_gun guns[2] = {
         {ow_weapon_get(l->primary), &l->magazine, &l->cooldown, &l->recharge},
         {l->second.capacity ? ow_weapon_get(l->second.weapon) : NULL,
@@ -2417,23 +2436,24 @@ void ow_hy_fire_tick(ow_hy_rule_ctx *c)
         pitch = (1024 - pitch + 4096) & 4095;
     yaw = ow_col_atan2_fixed(r_wsub(to[0], c->a->pos[0]),
                              r_wsub(to[1], c->a->pos[1])) & 4095;
-    l->shot_ang[0] = (int16_t)(pitch + (int32_t)(r_rand(c) & 63u) - 32);
-    l->shot_ang[1] = 0;
-    l->shot_ang[2] = (int16_t)(yaw + (int32_t)(r_rand(c) & 127u) - 64);
+    shot->weapon = g->spec->id;
+    shot->ang[0] = (int16_t)(pitch + (int32_t)(r_rand(c) & 63u) - 32);
+    shot->ang[1] = 0;
+    shot->ang[2] = (int16_t)(yaw + (int32_t)(r_rand(c) & 127u) - 64);
+    memcpy(shot->target, to, sizeof shot->target);
+    r_aim(c, shot);
     {
         const int32_t offset[3] = {0, 0, 96};
-        ow_col_mat3_mul_vec_t(c->a->model.mat, offset, l->muzzle);
+        ow_col_mat3_mul_vec_t(c->a->model.mat, offset, shot->from);
         for (k = 0; k < 3; ++k)
-            l->muzzle[k] = r_wadd(l->muzzle[k], c->a->pos[k]);
-        memcpy(l->shot_target, to, sizeof l->shot_target);
+            shot->from[k] = r_wadd(shot->from[k], c->a->pos[k]);
     }
     /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
     l->shot_signal = 1;
-    l->shot_weapon = (uint8_t)g->spec->id;
-    if (c->w->launch && !c->w->launch(c->w, l))
+    if (c->w->launch && !c->w->launch(c->w, shot))
         return;
     *g->recharge = 0;
-    *g->cooldown = g->spec->cooldown_ticks & 255;
+    *g->cooldown = g->spec->cooldown_ticks;
     --*g->magazine;
 }
 

@@ -133,7 +133,7 @@ src/phase3/                  Phase 3 pure-C flat ABI (ow_phase3_abi.h), OW_* con
 src/standalone/              Phase 4 64-bit standalone engine (early preview: 40-weapon table, 5 suits, 6 MP modes, raycaster, 36-class AI, .CMP campaign, animated DPC+.MC scene, 3D audio bridge, 11-screen Shell & HUD (the game's `.SPT` menus and HUD art in the classic modes), OWP2 MP + Dropzone client, GitHub Release updater, MCP server)
 src/wasm/                    Phase 4 Emscripten WebAssembly + WebGL 2 + browser WebRTC DataChannel, OWP2 MP & zero-copy ISO/ZIP asset adapters
 tests/phase3/                11 Phase 3 CTest suites (Linux GCC/Clang + Win32/Win64 MSVC)
-tests/phase4/                18 Phase 4 CTest suites (sim, MCP, LOD/zones/detail, trace replay, updater, combat, 60f 40-mission repeatability, render/shell, .SPT/HUD/owres, MP sync, ISO/assets, structures, unit setup, unit actors, Hydran brain and body, Hydran steering, Hydran rules, campaign rule coverage), WASM smoke & Chrome Dropzone E2E
+tests/phase4/                19 Phase 4 CTest suites (sim, MCP, LOD/zones/detail, trace replay, updater, combat, projectiles, 60f 40-mission repeatability, render/shell, .SPT/HUD/owres, MP sync, ISO/assets, structures, unit setup, unit actors, Hydran brain and body, Hydran steering, Hydran rules, campaign rule coverage), WASM smoke & Chrome Dropzone E2E
 ```
 
 ## Contributing

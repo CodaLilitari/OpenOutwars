@@ -1180,23 +1180,25 @@ static void build_snapshot_from_sim(const ow_sim *sim, ow_msg_world_snapshot *sn
     }
     snap->player_count = pcount;
 
-    for (i = 0u; i < OW_SIM_MAX_PROJECTILES && prcount < OW_NET_MAX_SNAP_PROJS; i++) {
-        const ow_sim_projectile *pr = &sim->projectiles[i];
+    /* the shots in the air before the mines on the ground: there may be more
+     * than a snapshot holds */
+    for (i = 0u; i < 2u * OW_SIM_MAX_PROJECTILES && prcount < OW_NET_MAX_SNAP_PROJS; i++) {
+        const ow_sim_projectile *pr = &sim->projectiles[i % OW_SIM_MAX_PROJECTILES];
         ow_msg_proj_snap *dst;
-        if (!pr->active) continue;
+        if (!pr->active || (pr->move.rests != 0) != (i >= OW_SIM_MAX_PROJECTILES)) continue;
         dst = &snap->projectiles[prcount++];
         dst->active     = 1u;
         dst->weapon_id  = (uint8_t)(pr->weapon_id & 0xFF);
         dst->owner_slot = (uint8_t)((pr->owner_player_slot >= 0 &&
                                      pr->owner_player_slot < (int32_t)OW_SIM_MAX_PLAYERS)
                                     ? pr->owner_player_slot : 0xFF);
-        dst->flags      = (uint8_t)((pr->is_mine ? 1u : 0u) | (pr->is_napalm ? 2u : 0u));
+        dst->flags      = (uint8_t)(pr->move.rests ? 1u : 0u);
         dst->pos[0]     = pr->pos[0];
         dst->pos[1]     = pr->pos[1];
         dst->pos[2]     = pr->pos[2];
-        dst->vel[0]     = clamp_i16((int32_t)lroundf(pr->vel[0]));
-        dst->vel[1]     = clamp_i16((int32_t)lroundf(pr->vel[1]));
-        dst->vel[2]     = clamp_i16((int32_t)lroundf(pr->vel[2]));
+        dst->vel[0]     = clamp_i16((int32_t)lroundf(pr->move.vel[0]));
+        dst->vel[1]     = clamp_i16((int32_t)lroundf(pr->move.vel[1]));
+        dst->vel[2]     = clamp_i16((int32_t)lroundf(pr->move.vel[2]));
     }
     snap->proj_count = prcount;
 
@@ -1468,9 +1470,9 @@ static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim,
                     pr->pos[0]            = rp->pos[0];
                     pr->pos[1]            = rp->pos[1];
                     pr->pos[2]            = sat_add_i32(rp->pos[2], 96);
-                    pr->vel[0]            = fx * 3200.0f;
-                    pr->vel[1]            = fy * 3200.0f;
-                    pr->vel[2]            = 0.0f;
+                    pr->move.vel[0]       = fx * 3200.0f;
+                    pr->move.vel[1]       = fy * 3200.0f;
+                    pr->move.vel[2]       = 0.0f;
                     rp->fire_cooldown_ms  = 250;
                     break;
                 }
@@ -1487,7 +1489,7 @@ static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim,
             const ow_sim_remote_player *vp = &sim->players[v];
             if ((int32_t)v == pr->owner_player_slot || !vp->active || !vp->alive) continue;
             if (dist_3d_i32(pr->pos, vp->pos) < 280) {
-                float dir[3] = { pr->vel[0], pr->vel[1], pr->vel[2] };
+                float dir[3] = { pr->move.vel[0], pr->move.vel[1], pr->move.vel[2] };
                 int32_t raw = (pr->damage > 0) ? pr->damage : 20;
                 int32_t min_d = (pr->min_damage > 0) ? pr->min_damage : 8;
                 pr->active = 0;
@@ -2116,6 +2118,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
         ow_msg_world_snapshot snap;
         uint32_t seq = 0u;
         uint32_t i;
+        int k;
         if (ow_net_proto_unpack_snapshot(data, (size_t)len, &snap, &seq) != 0) return;
         if (sess->has_snap && (int32_t)(seq - sess->last_snap_seq) <= 0) {
             return; /* Ignore out-of-order older snapshot */
@@ -2143,18 +2146,23 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
             if (i < (uint32_t)snap.proj_count && snap.projectiles[i].active) {
                 const ow_msg_proj_snap *ps = &snap.projectiles[i];
                 ow_sim_projectile *pr = &sim->projectiles[i];
+                /* Until the next snapshot it coasts the way it went, and does
+                 * no harm: only the host's shots do. */
+                memset(pr, 0, sizeof *pr);
                 pr->active            = 1;
                 pr->weapon_id         = (int32_t)ps->weapon_id;
+                pr->owner_unit        = -1;
                 pr->owner_player_slot = (ps->owner_slot < OW_SIM_MAX_PLAYERS)
                                       ? (int32_t)ps->owner_slot : -1;
-                pr->is_mine           = (ps->flags & 1u) ? 1 : 0;
-                pr->is_napalm         = (ps->flags & 2u) ? 1 : 0;
-                pr->pos[0]            = ps->pos[0];
-                pr->pos[1]            = ps->pos[1];
-                pr->pos[2]            = ps->pos[2];
-                pr->vel[0]            = (float)ps->vel[0];
-                pr->vel[1]            = (float)ps->vel[1];
-                pr->vel[2]            = (float)ps->vel[2];
+                pr->move.mover        = OW_PROJ_MOVER_LINEAR;
+                pr->move.place        = (int32_t)i;
+                pr->move.rests        = (ps->flags & 1u) ? 1 : 0;
+                for (k = 0; k < 3; k++) {
+                    pr->pos[k]      = ps->pos[k];
+                    pr->prev_pos[k] = ps->pos[k];
+                    pr->move.vel[k] = (float)ps->vel[k];
+                }
+                pr->ttl               = 30;
                 pr->ttl_ms            = 500;
             } else {
                 sim->projectiles[i].active = 0;

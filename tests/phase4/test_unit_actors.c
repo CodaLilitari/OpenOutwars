@@ -210,6 +210,16 @@ static int sight_ray(void *user, const int32_t from[3], const int32_t to[3])
     return sight->blocked;
 }
 
+/* A shot of that weapon from there, and how it leaves */
+static int shot_is(const ow_hy_shot *shot, int weapon, int x, int y, int z, int vx, int vy, int vz)
+{
+    static const int32_t still[3] = {0};
+    ow_proj_motion m;
+    ow_proj_start(&m, shot->weapon, ow_weapon_get(shot->weapon)->speed, shot->ang, still, NULL, NULL);
+    return shot->weapon == weapon && shot->from[0] == x && shot->from[1] == y && shot->from[2] == z &&
+           m.vel[0] == (float)vx && m.vel[1] == (float)vy && m.vel[2] == (float)vz;
+}
+
 /* GOG 0x49EB14, 0x49F194, 0x4AC123. Repeat the stationary input
  * sequence from tools/emulate_rifle_hits.py, retaining both cooldowns. */
 static void test_escort_rifles(void)
@@ -254,15 +264,13 @@ static void test_escort_rifles(void)
           m->fire_request && m->rifle == 0 && m->burst_wait == 92 && seed == 0xe6433cedu &&
           m->idle_clip == 0 && m->idle_time == 1,
           "pulse preference, spread and delay precede the stationary animation roll");
-    CHECK(m->muzzle[0] == 16 && m->muzzle[1] == 128 && m->muzzle[2] == 112 &&
-          m->shot_vel[0][0] == -356 && m->shot_vel[0][1] == 7988 && m->shot_vel[0][2] == 220,
+    CHECK(shot_is(&m->shot, OW_WEAP_PULSE_RIFLE, 16, 128, 112, -356, 7988, 220),
           "pulse shot uses the movement basis and spread separately");
     seed = 0xf569c83du;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
           m->fire_request && m->rifle == 1 && m->burst_wait == 96 && seed == 0xb94b132cu,
           "switch to automatic while pulse cools");
-    CHECK(m->muzzle[0] == 10 && m->muzzle[1] == 128 && m->muzzle[2] == 108 &&
-          m->shot_vel[0][0] == -491 && m->shot_vel[0][1] == 6378 && m->shot_vel[0][2] == -147,
+    CHECK(shot_is(&m->shot, OW_WEAP_AUTO_RIFLE, 10, 128, 108, -491, 6378, -147),
           "automatic shot uses its own offset and speed");
     seed = 0x63b1cd32u;
     CHECK(ow_ua_escort(&g_ua, 0, &w, zero, probe_fn, &pc, &seed, pos, ang) &&
@@ -341,10 +349,10 @@ static void test_defender_hits(void)
 }
 
 /* The isolated GOG probes live in tools/emulate_rifle_hits.py. */
-static int reject_projectile(const ow_hy_world *w, const ow_hy_laborer *l)
+static int reject_projectile(const ow_hy_world *w, const ow_hy_shot *shot)
 {
     (void)w;
-    CHECK(l->muzzle[2] == 96 && l->shot_ang[0] == -26 && l->shot_ang[2] == 62,
+    CHECK(shot->from[2] == 96 && shot->ang[0] == -26 && shot->ang[2] == 62,
           "first shot uses this tick's visual even when the pool rejects it");
     return 0;
 }
@@ -390,7 +398,7 @@ static void test_turret_and_flyer(void)
     seed = 1;
     (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
     CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 15 && seed == 0x967EB0E7u &&
-          l->shot_ang[0] == -26 && l->shot_ang[2] == 62 && l->muzzle[2] == 96 &&
+          l->shot.ang[0] == -26 && l->shot.ang[2] == 62 && l->shot.from[2] == 96 &&
           mb->signature == 500, "turret shot has spread and signal without a facing roll");
     for (i = 0; i < 7; ++i)
         (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
@@ -414,7 +422,7 @@ static void test_turret_and_flyer(void)
     seed = 1;
     (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
     CHECK(l->shot_signal && l->magazine == 11 && l->cooldown == 30 && seed == 0x2781E494u &&
-          l->shot_ang[0] == 30 && l->shot_ang[2] == -63 && l->muzzle[2] == 96,
+          l->shot.ang[0] == 30 && l->shot.ang[2] == -63 && l->shot.from[2] == 96,
           "flyer includes exact range and rolls before spread");
     seed = 1;
     (void)ow_ua_tick(&g_ua, 0, NULL, NULL, 30, &w, &seed, NULL, NULL);
@@ -902,7 +910,7 @@ static void test_marine_hold(void)
     CHECK(mb->hy.ang[2] == -1084 && g_ua.vis_ang[mb->visual][2] == -1036 &&
           seed == 0xb5880a41u && mb->marine.idle_time == 0, "target turn fires before idle");
     CHECK(mb->marine.fire_request && mb->marine.rifle == 0 && mb->marine.burst_wait == 115 &&
-          mb->marine.muzzle[0] == -129 && mb->marine.muzzle[1] == 13 && mb->marine.muzzle[2] == 112,
+          mb->marine.shot.from[0] == -129 && mb->marine.shot.from[1] == 13 && mb->marine.shot.from[2] == 112,
           "Hold fires the pulse rifle from the pre-turn matrix");
     {
         int32_t at[3], before[3];

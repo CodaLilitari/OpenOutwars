@@ -15,6 +15,7 @@
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_mission_core.h"
+#include "standalone/ow_proj_core.h"
 #include "standalone/ow_structures.h"
 #include "vfs/ow_pe_rsrc.h"
 
@@ -26,7 +27,7 @@ extern "C" {
 #endif
 
 #define OW_SIM_DEFAULT_DT_MS      33u
-#define OW_SIM_MAX_PROJECTILES    64u
+#define OW_SIM_MAX_PROJECTILES    90u /* OW_PROJ_POOL */
 #define OW_SIM_TEXT_LOG_CAP       16u
 #define OW_SIM_AUDIO_QUEUE_CAP    16u
 
@@ -114,6 +115,8 @@ typedef struct ow_player_combat_ext {
     int32_t weapon_ammo[OW_SIM_MAX_WEAPON_SLOTS];
     int32_t weapon_max_ammo[OW_SIM_MAX_WEAPON_SLOTS];
     int32_t weapon_cd_ticks[OW_SIM_MAX_WEAPON_SLOTS];
+    int32_t salvo_slot;          /* 1 + the slot whose swarm missiles are still leaving, else 0 (+0x460A) */
+    int32_t remote_mine_out;     /* +0x4616: the next press sets the remote mine off */
     int32_t pulse_regen_ticks;
     int32_t glider_active;       /* 1 = wings deployed (body[0x05]) */
     int32_t glider_stalled;      /* 1 = speed <= 0xB0 until > 0x230 */
@@ -330,40 +333,43 @@ typedef struct ow_sim_pickup {
                        * 0x46DDA8), cleared when a structure nearby is destroyed */
 } ow_sim_pickup;
 
+/* What a missile or a seeker flies at. The original has a pointer to a
+ * position there, which it keeps whatever becomes of the owner. */
+typedef enum ow_aim_kind {
+    OW_AIM_NOTHING = 0,
+    OW_AIM_PLAYER,  /* a player, by slot */
+    OW_AIM_SQUAD,   /* a squad, by its number in the mission */
+    OW_AIM_ACTOR,   /* a squad's member, by its place in the actor table */
+    OW_AIM_SHOT,    /* a decoy grenade, by its place in the pool of shots */
+    OW_AIM_PLACE    /* a place that stays */
+} ow_aim_kind;
+
+typedef struct ow_aim {
+    int32_t kind;   /* ow_aim_kind */
+    int32_t index;
+    int32_t pos[3]; /* where it was last seen */
+} ow_aim;
+
+/* A shot in the air or a mine on the ground: one record of the original's
+ * pool (0xF85454) */
 typedef struct ow_sim_projectile {
     int32_t active;
-    int32_t owner_unit;
-    int32_t pos[3];
-    float   pos_frac[3];
-    float   vel[3];
-    int32_t damage;
-    int32_t ttl_ms;
-
-    /* Stage 2 additive weapon/ballistic fields */
     int32_t weapon_id;
-    int32_t min_damage;
-    int32_t splash_radius;
-    int32_t impulse;
-    int32_t owner_player_slot;
-    int32_t target_unit;
-    int32_t target_player;
-    int32_t bounces;
-    int32_t armed;
-    int32_t is_mine;
-    int32_t is_remote_mine;
-    int32_t is_napalm;
-
-    /* Verified 0x4A9888 projectile mover & swept-collision fields */
-    int32_t prev_pos[3];
-    int32_t mover_kind;
-    int32_t ballistic_stopped;
-    int32_t speed_cur;
-    int32_t speed_tgt;
-    int32_t speed_accel;
-    int32_t turn_rate;
-    int32_t ttl_ticks;
-    int16_t steer_angles[3];
-    int16_t swarm_ang_vel[3];
+    int32_t pos[3];
+    int32_t prev_pos[3];       /* +0x0C: where it was before this update */
+    ow_proj_motion move;
+    int32_t ttl;               /* +0x30: what is left of its life, in 60ths of a second */
+    int32_t owner_unit;        /* the squad that shot it, or -1 */
+    int32_t owner_player_slot; /* the player who did, or -1 */
+    int32_t owner_type;        /* +0x32: that squad's type; 0 for a player */
+    int32_t damage;            /* +0x38: raw damage, or OW_DMG_MODE_* */
+    int32_t min_damage;        /* the least that armour leaves of it */
+    int32_t reach;             /* +0x3A: how near it touches somebody */
+    int32_t blast;             /* the radius of its blast; 0: it hurts only whom it touches */
+    int32_t guided;            /* a missile with a target (+0x14) */
+    ow_aim  aim;
+    int32_t ttl_ms;            /* these two only where ow_combat.c is not built in */
+    float   pos_frac[3];
 } ow_sim_projectile;
 
 typedef struct ow_sim {

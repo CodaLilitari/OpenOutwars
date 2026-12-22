@@ -193,20 +193,10 @@ int ow_combat_detonate_remote_mines(ow_sim *sim, int player_slot)
     return 0;
 }
 
-int ow_combat_spawn_projectile(ow_sim *sim, int weapon_id, int owner_unit,
-                               int owner_player_slot, const int32_t pos[3],
-                               const float vel[3], int target_unit, int target_player)
+int ow_combat_launch(ow_sim *sim, const ow_combat_shot *shot)
 {
-    (void)sim; (void)weapon_id; (void)owner_unit; (void)owner_player_slot;
-    (void)pos; (void)vel; (void)target_unit; (void)target_player;
+    (void)sim; (void)shot;
     return -1;
-}
-
-void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
-                       int raw_dmg, int min_dmg, float impulse, int owner_slot)
-{
-    (void)sim; (void)x; (void)y; (void)z; (void)radius;
-    (void)raw_dmg; (void)min_dmg; (void)impulse; (void)owner_slot;
 }
 
 int ow_combat_pickup_check(ow_sim *sim, int player_slot)
@@ -339,11 +329,23 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
     return OW_AI_SQUAD_ONLY;
 }
 
-int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],
-                        int32_t radius, int32_t damage, int32_t raw)
+int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
+                int32_t damage, int32_t raw, int mine)
 {
-    (void)sim; (void)ui; (void)pos; (void)radius; (void)damage; (void)raw;
+    (void)sim; (void)ui; (void)blast; (void)radius; (void)damage; (void)raw; (void)mine;
     return 0;
+}
+
+int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
+{
+    (void)sim; (void)index; (void)out;
+    return 0;
+}
+
+int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui)
+{
+    (void)sim; (void)ui;
+    return -1;
 }
 
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)

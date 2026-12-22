@@ -40,17 +40,16 @@ typedef struct ow_body_clock {
     int32_t  scale;        /* 0x52CEC4: initial 20, clamped [12..70] */
     int32_t  fps;          /* 0x52CECC: initial 20 */
     float    frames_60hz;  /* 0xF8FFE8: initial 0.0f on tick 0 when dt_us == 0 */
+    float    seconds;      /* 0xF8FFEC: the frame's time, at most 0.5; 0 on tick 0 */
     uint32_t frame_count;  /* 0xF8FFF0: initial 0 on tick 0, ++ when dt_us > 0 */
 } ow_body_clock;
 
 /* Previous frame's default chase camera, also used for sound range checks.
- * Start each level with a zeroed listener (0xF8C2B8). */
+ * Start each level with a zeroed listener (0xF8C2B8). Its angles are the
+ * body's view. */
 typedef struct ow_body_listener {
     int32_t pos[3], rate, height;
 } ow_body_listener;
-
-void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
-                           const int16_t angles[3], const ow_body_clock *clk);
 
 /* Per-player exact body state matching outwars.exe body (player+0x44, ~0x3D0 bytes)
  * and player death/OOB timers (0x4610, 0x4612, 0x4614). */
@@ -66,6 +65,12 @@ typedef struct ow_body_state {
                                  after the body tick (mission.c:26336); the next tick's 0x42F8E0
                                  probes use it */
     int32_t  move_rot[9];     /* +0x2BC: angles_to_matrix(move_angles) */
+
+    /* The chase camera's angles (+0x35C). They follow the body's, and the
+     * muzzles of the local player's guns turn with them. */
+    int16_t  view[3];
+    int32_t  view_rate;       /* +0x38C: how fast the pitch follows */
+    int32_t  view_jolt;       /* +0x394: a heavy hit's, until it dies away */
 
     /* Local-frame linear velocity & angular velocity */
     int32_t  vel[3];          /* +0x70..0x78: [vx_right, vy_fwd, vz_up] (local frame!) */
@@ -133,6 +138,7 @@ typedef struct ow_body_state {
     uint8_t  quickturn;       /* +0x2A */
     uint8_t  roll_l;          /* +0x2B */
     uint8_t  roll_r;          /* +0x2C */
+    uint8_t  roll_keys;       /* +0x4B, +0x4C: a key to roll the glider is down */
     uint8_t  pitch_u;         /* +0x2D */
     uint8_t  pitch_d;         /* +0x2E */
     uint8_t  in_updraft;      /* +0x2F */
@@ -171,6 +177,11 @@ typedef struct ow_body_tick_events {
     int32_t hf_depth;
     int32_t hf_push[3];
 } ow_body_tick_events;
+
+/* camera_tick (0x4A690C) for the chase camera (mode 0x0B) with no wall behind
+ * the body: the listener's position and the body's view. */
+void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
+                           ow_body_state *b, const ow_body_clock *clk);
 
 /* Verified fixed-point helpers (0x4C650C, 0x4C6404, 0x4C6324, 0x483C1F) */
 int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t scale);

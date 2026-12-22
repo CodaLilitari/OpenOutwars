@@ -60,7 +60,8 @@ try:
                          UC_HOOK_MEM_UNMAPPED, UC_PROT_ALL)
     from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX,  # noqa: E402
                                    UC_X86_REG_EDX, UC_X86_REG_ESI, UC_X86_REG_EDI,
-                                   UC_X86_REG_EBP, UC_X86_REG_ESP, UC_X86_REG_EIP)
+                                   UC_X86_REG_EBP, UC_X86_REG_ESP, UC_X86_REG_EIP,
+                                   UC_X86_REG_FPCW)
 except ImportError:  # pragma: no cover - reported in main()
     Uc = None
 
@@ -126,7 +127,13 @@ class Emu:
         # the sine table the angle routines read (angles_to_matrix 0x4C5DB0)
         sintab = exe.parent / "sintab.dat"
         if sintab.is_file():
-            mu.mem_write(SINTAB, sintab.read_bytes()[:4096])
+            # An angle of exactly -4096 or -8192 reads the entry after the last
+            # (0x4C5440), where the game has a font's address. The port takes
+            # the cosine of a full turn, so that is what stands there.
+            mu.mem_write(SINTAB, sintab.read_bytes()[:4096] + struct.pack("<i", 4096))
+        # double precision, as the game's runtime sets it (0x5072B2). Unicorn
+        # starts with single.
+        mu.reg_write(UC_X86_REG_FPCW, 0x127F)
         self.heap = HEAP_BASE + 0x1000
         self.seed = 1
         self.draws: list[tuple[int, int]] = []

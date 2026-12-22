@@ -33,8 +33,9 @@ void ow_sin_cos(const int32_t *table, int32_t angle, int32_t *sin_out, int32_t *
         a = 0x1000u - ((uint32_t)(-angle) & 0xFFFu);
     else
         a = (uint32_t)angle & 0xFFFu;
-    if (a == 0x1000u) /* exact full turn: the original indexes table[-1] and
-                       * table[1024] here, unreachable from its i16 inputs */
+    if (a == 0x1000u) /* a negative full turn: the original reads table[-1] and
+                       * table[1024] here. A seeker's angles (0x48FF48) run on
+                       * that far */
         a = 0;
 
     if (a < 0x400u) {
