@@ -22,6 +22,18 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <dlfcn.h>
+#endif
+
 namespace {
 
 constexpr uint8_t  kFrameData                 = 1u;
@@ -81,8 +93,28 @@ uint64_t configured_handshake_timeout_ms()
     return kDefaultHandshakeTimeoutMs;
 }
 
+/* libdatachannel cleans up on a thread of its own, which still runs for a
+ * moment after rtc::Cleanup() has reported that it is done (~TokenPayload in
+ * its impl/init.cpp). So the module that this code is part of must stay
+ * loaded when whoever loaded it lets go of it. */
+void keep_module_loaded()
+{
+    static const char inside = 0;
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    (void)GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                             &inside, &module);
+#else
+    Dl_info module{};
+    if (dladdr(&inside, &module) != 0 && module.dli_fname != nullptr) {
+        /* one more reference, which nobody gives back; NULL for a program */
+        (void)dlopen(module.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    }
+#endif
+}
+
 std::atomic<int> g_webrtc_active_instances{0};
-std::once_flag   g_webrtc_logger_once;
+std::once_flag   g_webrtc_once;
 
 void copy_cstr(char *dst, size_t cap, const char *src)
 {
@@ -779,7 +811,8 @@ int webrtc_init(ow_net_transport *self, const ow_net_config *cfg)
         return OW_NET_ERR_INVALID;
     }
 
-    std::call_once(g_webrtc_logger_once, []() {
+    std::call_once(g_webrtc_once, []() {
+        keep_module_loaded();
         rtc::InitLogger(rtc::LogLevel::Error);
     });
 

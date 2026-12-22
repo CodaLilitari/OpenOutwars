@@ -10,6 +10,7 @@
 #include "standalone/ow_render_scene.h"
 
 #include "standalone/ow_combat.h"
+#include "standalone/ow_marine.h"
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
 #include "audio/ow_audio.h"
@@ -28,6 +29,7 @@
 #define OW_AB_WEB_QUEUE_CAP 64u
 #define OW_AB_KEY_JETPACK   0x4A455401
 #define OW_AB_KEY_GLIDER    0x474C4401
+#define OW_AB_LINE_SLOT     20000 /* of this and the next three: lines can overlap */
 
 typedef struct ow_ab_web_event {
     uint32_t kind;
@@ -54,6 +56,7 @@ struct ow_audio_bridge {
     uint32_t        jetpack_web_accum_ms;
     uint32_t        glider_web_accum_ms;
     int32_t         next_key;
+    uint32_t        lines; /* how many of the squadmates' have been played */
 
     /* Last known listener snapshot for WebAudio pan/dist computation */
     int32_t         listener_pos[3];
@@ -198,6 +201,15 @@ static void ab_play_native_event(ow_audio_bridge *bridge, ow_audio_ctx *audio,
     if (audio == NULL || ev == NULL || ev->kind == OW_SFX_EVT_NONE) {
         return;
     }
+    if (ev->kind == OW_SFX_EVT_VOICE) {
+        char file[OW_MARINE_LINE_FILE];
+        int32_t strings[3];
+        const int32_t slot = OW_AB_LINE_SLOT + (int32_t)(bridge->lines++ % 4u);
+        (void)ow_marine_line_show(ev->sfx_id, file, strings);
+        if (ow_audio_voice_load(audio, file, slot) >= 0)
+            (void)ow_audio_voice_play(audio, slot);
+        return;
+    }
     bank_sfx = ab_map_event_to_bank_sfx(audio, ev);
     if (bank_sfx < 0) {
         return;
@@ -292,6 +304,7 @@ static const char *ab_kind_name(uint32_t kind)
     case OW_SFX_EVT_PICKUP:    return "pickup";
     case OW_SFX_EVT_FLAG:      return "flag";
     case OW_SFX_EVT_UI:        return "ui";
+    case OW_SFX_EVT_VOICE:     return "voice";
     default:                   return "none";
     }
 }

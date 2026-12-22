@@ -504,7 +504,7 @@ void ow_proj_bounce_off(ow_proj_motion *m, int32_t pos[3], const int32_t prev[3]
  * routine's 1.5 times longest axis. Only the shell needs a model ray. */
 int ow_proj_model_contact(const int32_t pos[3], const int32_t mat[9],
                           int32_t bound, int32_t extra, const ow_dpc_scene *model,
-                          const int32_t start[3], const int32_t end[3])
+                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3])
 {
     int32_t a[3], b[3], local_a[3], local_b[3];
     int64_t a2 = 0, b2 = 0, dot = 0, width = 0, reach = 0, distance;
@@ -550,7 +550,7 @@ int ow_proj_model_contact(const int32_t pos[3], const int32_t mat[9],
     if (!model) return 0;
     ow_col_mat3_mul_vec(mat, a, local_a);
     ow_col_mat3_mul_vec(mat, b, local_b);
-    return ow_col_hierarchy_raycast(model, local_a, local_b, 1, &hit);
+    return ow_col_suit_raycast(model, joint, local_a, local_b, &hit);
 }
 
 int ow_proj_actor_segment_hit(const int32_t p0[3],

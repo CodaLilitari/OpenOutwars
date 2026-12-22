@@ -16,7 +16,9 @@
 
 #include "standalone/ow_shell.h"
 
+#include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_proj_core.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -329,6 +331,94 @@ static int hud_project_world(const ow_sim *sim, const float pt[3],
 }
 
 /* ---------------------------------------------------------------------------
+ * The squads on the radars, and the names of the player's squadmates
+ * --------------------------------------------------------------------------- */
+
+/* A radar's middle and size, and the way up */
+typedef struct hud_scope {
+    int32_t cx, cy, dot;
+    float   scale, range; /* to the edge */
+    float   cyaw, syaw;
+} hud_scope;
+
+static void hud_scope_dot(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, const int32_t pos[3], uint16_t col)
+{
+    float dx = (float)((int64_t)pos[0] - (int64_t)sim->player.pos[0]);
+    float dy = (float)((int64_t)pos[1] - (int64_t)sim->player.pos[1]);
+    float lx = dx * sc->cyaw - dy * sc->syaw;
+    float ly = dx * sc->syaw + dy * sc->cyaw;
+    if (dx * dx + dy * dy > sc->range * sc->range) return;
+    hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, sc->cx + (int32_t)(lx * sc->scale) - 1,
+                  sc->cy - (int32_t)(ly * sc->scale) - 1, sc->dot, sc->dot, col);
+}
+
+/* 0x4722FC: the radar picks a living actor up from as many meters away as his
+ * signature, by the mission's percentage. The sensor pickup shows them all. */
+static int hud_radar_sees(const ow_sim *sim, const ow_ai_member_view *v)
+{
+    int32_t percent = (int32_t)sim->mission.atmo_raw.sensor_degradation;
+    int32_t range;
+    if (percent <= 0) percent = 100;
+    range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000 ? 32000 : v->signature * percent / 100;
+    return v->alive && v->shown && ow_proj_dist_approx(v->pos, sim->player.pos) / 32 <= range;
+}
+
+/* col: those on the player's side, his enemies, and the others */
+static void hud_scope_units(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, const uint16_t col[3])
+{
+    uint32_t i;
+    for (i = 0u; i < sim->unit_count; i++) {
+        const ow_sim_unit *u = &sim->units[i];
+        const uint16_t c = col[u->side == 0 ? 0 : u->side == 1 ? 1 : 2];
+        const int n = ow_ai_member_count(sim, i);
+        int m;
+        if (!u->active || ow_ai_out_of_sight(sim, i)) continue;
+        for (m = 0; m < n; m++) {
+            ow_ai_member_view v;
+            if (ow_ai_member_get(sim, i, m, &v) && hud_radar_sees(sim, &v))
+                hud_scope_dot(hud, sim, sc, v.pos, c);
+        }
+        if (n == 0 && u->alive && !u->is_player && (int32_t)i != sim->player.unit_index)
+            hud_scope_dot(hud, sim, sc, u->pos, c);
+    }
+}
+
+static const char *hud_mate_name(const ow_hud *hud, int32_t id)
+{
+    const char *name = NULL;
+    if (hud->res_strings != NULL && id >= 0) name = ow_pe_string_table_get(hud->res_strings, 210u + (uint32_t)id);
+    return name != NULL ? name : "";
+}
+
+/* hud_unit_names_draw (0x43F438) for the player's squad: a name over each
+ * man's head who is in front of him, no more than 1000 meters away and in
+ * sight (0x4413F3) */
+static void hud_mate_names(ow_hud *hud, const ow_sim *sim)
+{
+    ow_ai_member_view v;
+    int32_t ui = -1;
+    int m = -1;
+    while (ow_ai_next_mate(sim, &ui, &m, &v)) {
+        const char *name;
+        float over[3], dist, aside;
+        int32_t x, y, len;
+        if (!v.alive || !v.shown ||
+            ow_proj_dist_approx(v.pos, sim->player.pos) / 32 > 1000 || !ow_ai_has_los(sim, sim->player.pos, v.pos))
+            continue;
+        aside = atan2f((float)(v.pos[0] - sim->player.pos[0]), (float)(v.pos[1] - sim->player.pos[1])) *
+                (180.0f / OW_PI_F) - sim->player.yaw_deg;
+        if (fabsf(remainderf(aside, 360.0f)) > 910.0f * 360.0f / 4096.0f) continue;
+        over[0] = (float)v.pos[0];
+        over[1] = (float)v.pos[1];
+        over[2] = (float)v.pos[2] + 128.0f;
+        if (!hud_project_world(sim, over, hud->fb_w, hud->fb_h, &x, &y, &dist)) continue;
+        name = hud_mate_name(hud, v.id);
+        len = (int32_t)strlen(name);
+        hud_draw_text(hud, x - 4 * len, y - 3, name, hud_rgb565(0, 248, 0), len);
+    }
+}
+
+/* ---------------------------------------------------------------------------
  * Tactical Radar (0x43F878 Heading-Up Scope)
  * --------------------------------------------------------------------------- */
 
@@ -411,22 +501,17 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
                       cx + (int32_t)(lx * sc), cy - (int32_t)(ly * sc), 2, 2, c_gold);
     }
 
-    /* AI Units colored by team & signature */
-    for (i = 0u; i < sim->unit_count; i++) {
-        const ow_sim_unit *u = &sim->units[i];
-        float dx, dy, d2, lx, ly, sc;
-        uint16_t col;
-        if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) continue;
-        dx = (float)((int64_t)u->pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)u->pos[1] - (int64_t)sim->player.pos[1]);
-        d2 = dx * dx + dy * dy;
-        if (d2 > radar_range * radar_range) continue;
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        sc = (float)(r - 5) / radar_range;
-        col = (u->side == 0) ? c_friend : ((u->side == 1) ? c_enemy : c_gold);
-        hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h,
-                      cx + (int32_t)(lx * sc) - 1, cy - (int32_t)(ly * sc) - 1, 3, 3, col);
+    {
+        const uint16_t col[3] = { c_friend, c_enemy, c_gold };
+        hud_scope sc;
+        sc.cx = cx;
+        sc.cy = cy;
+        sc.dot = 3;
+        sc.scale = (float)(r - 5) / radar_range;
+        sc.range = radar_range;
+        sc.cyaw = cyaw;
+        sc.syaw = syaw;
+        hud_scope_units(hud, sim, &sc, col);
     }
 
     /* Remote MP players */
@@ -477,6 +562,29 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
         int32_t sig = (sim->player.combat.radar_sig > 0) ? sim->player.combat.radar_sig : 200;
         snprintf(sig_line, sizeof(sig_line), "RADAR SIG:%d", (int)sig);
         hud_draw_text(hud, cx - r + 2, cy + r + 5, sig_line, c_outer, 14);
+    }
+}
+
+/* The squadmates with their hit points, 50 to begin with */
+static void hud_render_mates(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
+{
+    const int32_t r = (hud->fb_w >= 1000) ? 70 : 52;
+    const int32_t x = hud->fb_w - r * 2 - 18, w = r * 2 + 8;
+    const uint8_t bg_rgba[4] = { 6u, 22u, 18u, 178u };
+    ow_ai_member_view v;
+    int32_t y = r * 2 + 40, ui = -1;
+    int m = -1, n = 0;
+    while (ow_ai_next_mate(sim, &ui, &m, &v)) n++;
+    if (n == 0) return;
+    hud_draw_quad_alpha(ren, (float)x, (float)(y - 4), (float)w, (float)(n * 14 + 4), bg_rgba);
+    for (ui = -1, m = -1; ow_ai_next_mate(sim, &ui, &m, &v); y += 14) {
+        int32_t bar;
+        uint16_t col;
+        bar = v.alive ? (v.hp < 50 ? v.hp : 50) * (w - 100) / 50 : 0;
+        col = !v.alive ? hud_rgb565(120, 120, 120) : v.hp > 25 ? hud_rgb565(64, 248, 112)
+            : v.hp > 12 ? hud_rgb565(255, 212, 72) : hud_rgb565(255, 68, 56);
+        hud_draw_text(hud, x + 4, y, hud_mate_name(hud, v.id), col, 11);
+        hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, x + 96, y + 1, bar, 6, col);
     }
 }
 
@@ -771,27 +879,17 @@ static void hud_render_classic_radar(ow_hud *hud, const ow_sim *sim, ow_renderer
         hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by, c_nav);
     }
 
-    /* AI Units */
-    for (i = 0u; i < sim->unit_count; i++) {
-        const ow_sim_unit *u = &sim->units[i];
-        float dx, dy, lx, ly, sc, px, py, max_r;
-        int32_t bx, by;
-        if (!u->active || !u->alive || u->is_player || (int32_t)i == sim->player.unit_index) continue;
-        dx = (float)((int64_t)u->pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)u->pos[1] - (int64_t)sim->player.pos[1]);
-        if (dx * dx + dy * dy > radar_range * radar_range) continue;
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        max_r = (float)(rad - 3);
-        sc = max_r / radar_range;
-        px = lx * sc;
-        py = -ly * sc;
-        if (px * px + py * py <= max_r * max_r) {
-            bx = cx + (int32_t)px;
-            by = cy + (int32_t)py;
-            hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, bx - 1, by - 1, 2, 2,
-                          (u->side == 0) ? c_friend : c_enemy);
-        }
+    {
+        const uint16_t col[3] = { c_friend, c_enemy, c_enemy };
+        hud_scope sc;
+        sc.cx = cx;
+        sc.cy = cy;
+        sc.dot = 2;
+        sc.scale = (float)(rad - 3) / radar_range;
+        sc.range = radar_range;
+        sc.cyaw = cyaw;
+        sc.syaw = syaw;
+        hud_scope_units(hud, sim, &sc, col);
     }
 
     /* Remote MP players */
@@ -894,18 +992,16 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         int32_t fuel_val = (!sim->player.jets_enabled || (sim->active_effects & OW_EFF_JETS_DISABLED))
                          ? 0 : sim->player.jet_fuel;
         int32_t sq_hp[2] = { 0, 0 };
-        int sq_n = 0;
 
         if (ss != NULL && ss->max_fuel > 0) max_fuel = ss->max_fuel;
         if (fuel_val > max_fuel) max_fuel = fuel_val;
 
-        for (i = 0u; i < sim->unit_count && sq_n < 2; i++) {
-            const ow_sim_unit *u = &sim->units[i];
-            if (!u->active || u->is_player || (int32_t)i == sim->player.unit_index) continue;
-            if (u->side == 0) {
-                int32_t umx = (u->max_hp > 0) ? u->max_hp : 50;
-                sq_hp[sq_n++] = (u->alive && u->hp > 0) ? ((u->hp * 50) / umx) : 0;
-            }
+        /* 0x49F11F: the first squadmate's hit points, and the second's */
+        {
+            ow_ai_member_view v;
+            int32_t ui = -1;
+            int m = -1;
+            while (ow_ai_next_mate(sim, &ui, &m, &v)) sq_hp[v.number != 0] = v.hp > 0 ? v.hp : 0;
         }
         /* HP bar (0x1624): (591,401)-(603,468) green */
         hud_submit_classic_vbar(ren, fb_w, fb_h, 0x24F, 0x191, 0x25B, 0x1D4,
@@ -999,6 +1095,8 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     /* 6. Original Bottom-Left Radar Scope (0x43F878) */
     hud_render_classic_radar(hud, sim, ren);
 
+    hud_mate_names(hud, sim);
+
     /* 7. Center Crosshair & 3D Target / Nav Reticle Diamonds (0x4392F8 / 0x43EE14) */
     {
         int32_t cx = fb_w / 2, cy = (fb_h * 41) / 96; /* upper 3D viewport center */
@@ -1048,10 +1146,10 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     }
 
     /* 8. Top 3 Mission Radio Message Lines (0x1A9C / 0x1CA0 / 0x1EA4: y=10, 26, 42) */
-    if (sim->text_log_count > 0u) {
+    if (sim->text_log_count > sim->text_gone) {
         static const int32_t k_msg_y[3] = { 10, 26, 42 };
-        uint32_t show = (sim->text_log_count < 3u) ? sim->text_log_count : 3u;
-        uint32_t start = sim->text_log_count - show;
+        uint32_t start = sim->text_gone;
+        uint32_t show = (sim->text_log_count - start < 3u) ? sim->text_log_count - start : 3u;
         for (i = 0u; i < show; i++) {
             hud_draw_text(hud, 6, (k_msg_y[i] * fb_h) / 480,
                           sim->text_log[start + i], c_white, (fb_w - 12) / 8);
@@ -1226,8 +1324,10 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         }
     }
 
-    /* 2. Top-Right 0x43F878 Tactical Radar */
+    /* 2. Top-Right 0x43F878 Tactical Radar, and the squad below it */
     hud_render_radar(hud, sim, ren);
+    hud_render_mates(hud, sim, ren);
+    hud_mate_names(hud, sim);
 
     /* 3. Bottom-Left Vitality, Suit, Jetpack & Glider Panel */
     {
@@ -1448,7 +1548,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     /* 6. Mission Radio Log & MP Chat Overlay */
     {
         int32_t y_msg = fb_h - 110;
-        if (sim->text_log_count > 0u) {
+        if (sim->text_log_count > sim->text_gone) {
             const char *msg = sim->text_log[sim->text_log_count - 1u];
             hud_draw_quad_alpha(ren, 8.0f, (float)y_msg, (float)(fb_w - 16), 18.0f, panel_bg);
             hud_draw_text(hud, 14, y_msg + 5, msg, c_gold, (fb_w - 28) / 8);

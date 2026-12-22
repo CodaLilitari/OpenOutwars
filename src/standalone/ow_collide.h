@@ -55,20 +55,28 @@ typedef struct ow_col_part {
                                                  around one of them ends the search */
 } ow_col_part;
 
+/* Joint 1 of a suit, where its motion has put it. The suit's solid volume
+ * hangs from it. */
+typedef struct ow_col_joint {
+    int16_t pos[3], angles[3];
+} ow_col_joint;
+
 /* The walking suits' solid volume follows joint 1. The surrounding
  * visual uses the orientation from before the actor turned. */
 typedef struct ow_col_suit {
     const ow_dpc_scene *scene;
     int32_t pos[3];
     int16_t angles[3];
-    int16_t root_pos[3], root_angles[3];
+    ow_col_joint root;
 } ow_col_suit;
 
-#define OW_COL_MAX_ESCORTS 3
-typedef struct ow_col_escorts {
-    ow_col_suit parts[OW_COL_MAX_ESCORTS];
+/* The marines on their feet whose suits a body can bump into: at most one for
+ * each of the 48 visuals */
+#define OW_COL_MAX_MARINES 48
+typedef struct ow_col_marines {
+    ow_col_suit parts[OW_COL_MAX_MARINES];
     int count;
-} ow_col_escorts;
+} ow_col_marines;
 
 /* Result of hierarchy_raycast (0x4C8FD0 / 0x4C8F38) */
 typedef struct ow_col_ray_result {
@@ -88,6 +96,7 @@ typedef struct ow_col_point_query_result {
     int16_t  tags[OW_COL_MAX_VOL_HITS];
     int16_t  subs[OW_COL_MAX_VOL_HITS];
     uint32_t node_offsets[OW_COL_MAX_VOL_HITS];
+    uint32_t turned;      /* nodes on the way that turn what is under them (kind 5) */
 } ow_col_point_query_result;
 
 /* Result of ramps world_ground_at (0x4EBFEC / 0x4EBFB4) */
@@ -192,6 +201,12 @@ int     ow_col_hierarchy_probe(const ow_dpc_scene *scene,
                                const int32_t end[3],
                                int stop_on_first, int32_t margin,
                                ow_col_ray_result *out);
+
+/* The first thing of a model that a ray meets, in the visual's coordinates.
+ * joint: a suit's, or NULL where the model's own place for it will do. */
+int     ow_col_suit_raycast(const ow_dpc_scene *model, const ow_col_joint *joint,
+                            const int32_t start[3], const int32_t end[3],
+                            ow_col_ray_result *out);
 
 /* World point query (0x4E32A0) over opcode 13 hazard/trigger volumes */
 void    ow_col_world_point_query(const ow_dpc_scene *scene,

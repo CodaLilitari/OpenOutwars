@@ -911,8 +911,8 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
             if (suit && rd16_u(node + 0x34u) == 1u) {
                 /* Apply the shared skeleton without modifying the cached DPC. */
                 for (int k = 0; k < 3; ++k)
-                    rel[k] = wsub(work.pos[k], suit->root_pos[k]);
-                ow_col_angles_to_matrix(suit->root_angles, mat);
+                    rel[k] = wsub(work.pos[k], suit->root.pos[k]);
+                ow_col_angles_to_matrix(suit->root.angles, mat);
             } else {
                 rel[0] = wsub(work.pos[0], rd32_s(node + 0x28u));
                 rel[1] = wsub(work.pos[1], rd32_s(node + 0x2Cu));
@@ -1927,13 +1927,16 @@ static int col_raycast_fallback_hf(const ow_dpc_scene *scene,
     return 0;
 }
 
+static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const int32_t start[3],
+                   const int32_t end[3], int stop_on_first, int32_t margin, ow_col_ray_result *out);
+
 int ow_col_hierarchy_raycast(const ow_dpc_scene *scene,
                              const int32_t start[3],
                              const int32_t end[3],
                              int stop_on_first,
                              ow_col_ray_result *out)
 {
-    return ow_col_hierarchy_probe(scene, start, end, stop_on_first, 0, out);
+    return col_ray(scene, NULL, start, end, stop_on_first, 0, out);
 }
 
 int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
@@ -1941,6 +1944,18 @@ int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
                            const int32_t end[3],
                            int stop_on_first, int32_t margin,
                            ow_col_ray_result *out)
+{
+    return col_ray(scene, NULL, start, end, stop_on_first, margin, out);
+}
+
+int ow_col_suit_raycast(const ow_dpc_scene *model, const ow_col_joint *joint,
+                        const int32_t start[3], const int32_t end[3], ow_col_ray_result *out)
+{
+    return col_ray(model, joint, start, end, 1, 0, out);
+}
+
+static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const int32_t start[3],
+                   const int32_t end[3], int stop_on_first, int32_t margin, ow_col_ray_result *out)
 {
     col_ray_frame stack[OW_COL_STACK_CAP];
     col_mat3 mat_stack[OW_COL_MAT_CAP];
@@ -2189,9 +2204,13 @@ int ow_col_hierarchy_probe(const ow_dpc_scene *scene,
                 if (!dpc_check_range(scene, qe.node_off, 0x38u)) break;
                 if ((rec[0x37u] & 1u) != 0u) break;
                 if (qe.mat_depth < 0 || (uint32_t)qe.mat_depth >= OW_COL_MAT_CAP) break;
-                rd_mat3(rec + 4u, mat);
-                for (i = 0; i < 3; i++) {
-                    tmp[i] = wsub(qe.pos[i], rd32_s(rec + 0x28u + (size_t)i * 4u));
+                if (joint != NULL && rd16_u(rec + 0x34u) == 1u) {
+                    ow_col_angles_to_matrix(joint->angles, mat);
+                    for (i = 0; i < 3; i++) tmp[i] = wsub(qe.pos[i], joint->pos[i]);
+                } else {
+                    rd_mat3(rec + 4u, mat);
+                    for (i = 0; i < 3; i++)
+                        tmp[i] = wsub(qe.pos[i], rd32_s(rec + 0x28u + (size_t)i * 4u));
                 }
                 ow_col_mat3_mul_vec(mat, tmp, qe.pos);
                 tmp[0] = qe.dir[0]; tmp[1] = qe.dir[1]; tmp[2] = qe.dir[2];
@@ -2445,6 +2464,7 @@ static void col_wpq_walk_root(const ow_dpc_scene *scene, size_t root_off,
         } else if (op == 5u) {
             int32_t rel[3], mat[9];
             uint32_t cnt, j;
+            out->turned++;
             if (!dpc_check_range(scene, fr.node_off, 0x38u)) continue;
             if ((n[0x37u] & 1u) != 0u) continue;
             rel[0] = wsub(fr.pos[0], rd32_s(n + 0x28u));

@@ -95,6 +95,8 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
     n = ow_unit_load_draws(mis, player_squad_size, seed, &L);
     ua->load_draws = n;
     ua->global_74852c = L.global_74852c;
+    ua->actors = (int32_t)L.actors;
+    ow_marine_common_init(&ua->marines, mis->squadmates);
 
     for (i = 0; i < L.squad_count; i++) {
         const ow_unit_load_squad *ls = &L.squads[i];
@@ -115,10 +117,11 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
 
         sq->mis_index = ls->mis_index;
         sq->type = ls->type;
-        sq->drop = ls->player && mis->mission_start == 2;
+        sq->escort = ls->player;
+        sq->drop = mis->mission_start == 2;
         sq->word_e0 = ls->word_e0;
         sq->formation = mu->formation;
-        sq->members = ls->members;
+        sq->members = sq->living = ls->members;
         sq->first_actor = ls->first_actor;
         sq->side = (int32_t)(int8_t)mu->side;
         sq->hydran = ow_ua_hydran_class(ls->type, &height, &speed);
@@ -127,7 +130,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
         ow_ua_mis_angles(mu->angles, ang);
         ow_col_angles_to_matrix(ang, mat);
         for (k = 0; k < 3; k++)
-            sq->ang[k] = ang[k];
+            sq->ang[k] = sq->faced[k] = ang[k];
 
         for (m = 0; m < ls->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
@@ -135,8 +138,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             mb->exists = 1;
             mb->alive = 1;
             mb->visual = -1;
-            mb->marine.aim_actor = -1;
-            mb->marine.idle_clip = 0xFFu;
+            mb->rank = m;
             mb->vals = ls->member[m];
             ow_ua_formation_world(sq->formation, m + (ls->player ? 1 : 0),
                                   ua_spawn_dist(ls->type), mat, off);
@@ -144,14 +146,19 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                 mb->hy.pos[k] = pos[k] + off[k];
                 mb->hy.ang[k] = ang[k];
             }
-            if (ls->player || ls->type == 100) {
-                /* 0x49E42C saves the formation point before materialization. */
-                memcpy(mb->marine.goal, mb->hy.pos, sizeof mb->marine.goal);
-                mb->marine.sweep = mb->marine.offset = 113;
-                mb->marine.divisor = 1;
-                mb->marine.mode = sq->drop ? OW_UA_GLIDE : OW_UA_WALK;
-                ow_combat_escort_loadout(mis->suit, ls->player ? mis->weapons : NULL,
-                                         mb->marine.weapon);
+            if (ow_marine_type(ls->type)) {
+                int32_t weapons[OW_MARINE_GUNS] = {-1, -1, -1, -1};
+                int32_t type = ls->type;
+                if (ls->player) {
+                    type = ow_marine_mate_type(mis->suit, m < 3 ? mis->squadmates[m] : -1);
+                    ow_combat_escort_loadout(mis->suit, mis->weapons, weapons);
+                } else {
+                    ow_marine_loadout(type, ls->weapon_picks[m], weapons);
+                }
+                ow_marine_init(&mb->marine, type, mb->hy.pos, sq->drop && sq->escort, weapons);
+                mb->marine.number = m;
+                if (!ls->player && (mu->flags & 8u) != 0u)
+                    mb->marine.hp /= 3; /* wounded (0x414774) */
             }
             /* the actor as the factory leaves it */
             ow_hy_body_reset(&mb->hy.body);
@@ -271,6 +278,7 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
         return 0;
     sq = &ua->squads[s];
     ow_col_angles_to_matrix(ang, mat);
+    memcpy(sq->faced, ang, sizeof sq->faced);
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
         ow_ua_member *mb = &sq->m[m];
         int slot = -1;
@@ -293,7 +301,10 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
                 mb->hy.pos[k] = pos[k] + off[k];
                 mb->hy.ang[k] = ang[k];
             }
+            mb->rank = mb->marine.number = rank; /* the slot +0x14 */
             rank++;
+        } else {
+            mb->marine.fallen = 0; /* 0x4124A9 */
         }
     }
     sq->materialized = 1;
@@ -345,6 +356,31 @@ void ow_ua_dematerialize(ow_unit_actors *ua, uint32_t s)
     sq->materialized = 0;
 }
 
+void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t hp)
+{
+    ow_ua_squad *sq;
+    int32_t m, mat[9];
+    int k;
+    if (ua == NULL || s >= ua->squad_count)
+        return;
+    sq = &ua->squads[s];
+    if (sq->materialized)
+        ow_ua_dematerialize(ua, s);
+    ow_col_angles_to_matrix(sq->faced, mat);
+    sq->living = sq->members;
+    sq->target_kind = 0;
+    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+        ow_ua_member *mb = &sq->m[m];
+        int32_t off[3];
+        mb->alive = 1;
+        mb->marine.hp = mb->lab.hp = hp;
+        ow_ua_formation_world(sq->formation, m, ua_spawn_dist(sq->type), mat, off);
+        for (k = 0; k < 3; k++)
+            mb->hy.pos[k] = pos[k] + off[k];
+        ow_actor_noise_add(&ua->marines, 0x61, mb->hy.pos, 0);
+    }
+}
+
 int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
 {
     switch (type) {
@@ -360,7 +396,15 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
          * members go on with what the last order left them. */
         return 1;
     case 100:
-        return cmd == 5u && (target == 2u || target == 5u);
+    case 150:
+    case 200:
+    case 250:
+    case 300:
+    case 350:
+    case 400:
+    case 450:
+        /* 0x49F644 has a case for each order */
+        return 1;
     case 5012:
         return cmd == 5u && target == 5u;
     case 1060:
@@ -423,30 +467,25 @@ int ow_ua_member_hits(int32_t type)
     case 1080:
     case 1090:
     case 1110:
+    case 1150:
+    case 1160:
+    case 1190:
     case 1210:
+    case 1230:
+    case 5012:
         return 1;
     default:
-        return 0;
+        return ow_marine_type(type);
     }
 }
 
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
-                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
+int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, const ow_dpc_scene *model,
+                         const ow_col_joint *joint, const int32_t start[3], const int32_t end[3])
 {
-    int32_t m;
-    if (!sq || !sq->materialized || !start || !end || radius <= 0) return -1;
-    for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m) {
-        const ow_ua_member *mb = &sq->m[m];
-        if (!mb->alive || mb->visual < 0) continue;
-        if (ow_proj_model_contact(mb->hy.model.pos, mb->hy.model.mat, radius, extra,
-                                  model, start, end)) {
-            /* 0x48257C centers the blast with the hit actor's live +0x24
-             * position, even if the visual still represents its prior pose. */
-            if (hit_pos) memcpy(hit_pos, mb->hy.pos, sizeof mb->hy.pos);
-            return m;
-        }
-    }
-    return -1;
+    /* 0x477B06: the visual is shown (+0x0C), and was given to somebody who
+     * lived then (+0x10) */
+    return mb != NULL && mb->visual >= 0 && (mb->alive || mb->marine.fallen) &&
+           ow_proj_model_contact(mb->hy.model.pos, mb->hy.model.mat, radius, extra, model, joint, start, end);
 }
 
 /* 0x433B54. The shared pool suppresses the three velocity rolls for
@@ -508,279 +547,130 @@ void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt)
     }
 }
 
-int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
-                           uint32_t *seed)
+/* What is seen and heard when one of a class dies (0x45451D, and for the
+ * queens 0x4767F4 and 0x4478FC) */
+typedef struct ua_end {
+    int     breaks;     /* into fragments (0x4E4B08) */
+    int32_t rises;      /* the body, before the burst */
+    int32_t burst;      /* its size, 0 for none */
+    uint8_t sounds[8];  /* up to the first 0 */
+} ua_end;
+
+static ua_end ua_end_of(int32_t type)
 {
-    if (!ua || !mb || !mb->alive || !seed || damage < 0 || mb->lab.hp <= 0) return 0;
-    if (damage > mb->lab.hp) damage = mb->lab.hp;
-    mb->lab.hp -= damage;
-    if (!mb->lab.hp) {
-        /* The flying assassin breaks up before the ordinary hit effect. */
-        mb->alive = 0;
-        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed);
-        /* 0x454020: move the explosion origin after shattering the
-         * attached model. The last living squad centroid stays put. */
-        if (mb->hy.has_model && mb->hy.model.dirty)
-            mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + 160u);
-        mb->hy.model.dirty = 0;
+    static const ua_end hydran = {1, 160, 0x180, {0x4F, 0x48, 0x4F}},           /* 0x453F5A */
+                        berzerker = {1, 160, 0x280, {0x4F, 0x4E, 0x48, 0x4F}},  /* 0x453F9D */
+                        turret = {1, 0, 0x1E0, {0x6D, 0x4F, 0x4E}},             /* 0x4540BB */
+                        rail_car = {1, 0, 0, {0x93, 0x4E, 0x4F, 0x9A, 0x54, 0x69, 0x48}}, /* 0x45439C */
+                        queen = {1, 160, 0, {0}},                               /* 0x476843 */
+                        dropship = {0, 0, 0x780, {0x4E, 0x4F}},                 /* 0x454286 */
+                        vehicle = {1, 0, 0x500, {0x6D, 0x4E}},                  /* 0x454301 */
+                        other = {1, 0, 0, {0}};                                 /* 0x45436F */
+    switch (type) {
+    case 1000: case 1020: case 1030: case 1060: case 1070: case 1080:
+    case 1090: case 1110: case 1150: case 1160: case 1190: case 1210:
+    case 1230: case 1240: case 1250: case 1260:
+        return hydran;
+    case 1040:
+        return berzerker;
+    case 1100:
+        return turret;
+    case 1140:
+        return rail_car;
+    case 1170: case 1270:
+        return queen;
+    case 1200: case 5012:
+        return dropship;
+    case 1300: case 5028: case 5040: case 5050: case 5060:
+        return vehicle;
+    default:
+        return other;
     }
-    actor_impacts(ua, mb->hy.pos, seed);
-    return damage;
 }
 
-/* 0x4241A0 and 0x4451A0 share 0x448128. The lift uses raw damage,
- * even when the actor ignores the HP change. */
-int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
-                              int32_t raw, int invulnerable, uint32_t *seed)
+void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
 {
+    ow_ua_member *mb;
+    ua_end end;
+    int32_t type;
+    int i, k;
+    if (ua == NULL || seed == NULL || s >= ua->squad_count || m < 0 || m >= OW_UA_MAX_MEMBERS ||
+        m >= ua->squads[s].members)
+        return;
+    mb = &ua->squads[s].m[m];
+    type = ua->squads[s].type;
+    if (ow_marine_type(type)) {
+        ow_marine_die(ua, s, m);
+        return;
+    }
+    if (!mb->alive)
+        return;
+    mb->alive = 0;
+    mb->lab.hp = 0;
+    ua->squads[s].living--;
+    if (!mb->hy.has_model || !mb->hy.model.dirty)
+        return;
+    end = ua_end_of(type);
+    if (type == 1170 || type == 1270) {
+        int32_t low[3];
+        memcpy(low, mb->hy.pos, sizeof low);
+        low[2] = (int32_t)((uint32_t)low[2] - 0x1900u);
+        (void)ow_unit_rand(seed); /* for what she still does */
+        ow_actor_noise_add(&ua->marines, 0xA3, mb->hy.pos, 0);
+        ow_actor_noise_add(&ua->marines, 0x54, low, 0x1400);
+        ow_actor_noise_add(&ua->marines, 0x48, mb->hy.pos, 0);
+    }
+    if (end.breaks)
+        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed);
+    /* The last living member's place stays the squad's. */
+    mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + (uint32_t)end.rises);
+    mb->hy.model.dirty = 0;
+    for (i = 0; end.sounds[i] != 0; i++)
+        ow_actor_noise_add(&ua->marines, end.sounds[i], mb->hy.pos, i == 0 ? end.burst : 0);
+    for (i = 0; i < 6 && type == 1140; i++) { /* 0x4544AB: all around it */
+        static const uint32_t spread[3] = {0xFFFu, 0xFFFu, 0x3FFu};
+        int32_t at[3];
+        for (k = 0; k < 3; k++)
+            at[k] = (int32_t)((uint32_t)mb->hy.pos[k] + ((uint32_t)ow_unit_rand(seed) & spread[k]) -
+                              (spread[k] + 1u) / 2u);
+        ow_actor_noise_add(&ua->marines, -1, at, 0x280 + 32 * (ow_unit_rand(seed) & 0x1F));
+    }
+}
+
+int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t raw,
+                            int invulnerable, uint32_t *seed, const ow_ua_witness *told)
+{
+    ow_ua_member *mb;
     int32_t dealt = 0;
-    uint32_t lift;
-    if (!ua || !mb || !mb->alive || !seed || damage <= 0) return 0;
-    if (!invulnerable && mb->lab.hp > 0) {
+    if (ua == NULL || seed == NULL || s >= ua->squad_count || m < 0 || m >= OW_UA_MAX_MEMBERS ||
+        m >= ua->squads[s].members || damage < 0)
+        return 0;
+    if (ow_marine_type(ua->squads[s].type))
+        return ow_marine_damage(ua, s, m, damage, invulnerable, seed, told);
+    mb = &ua->squads[s].m[m];
+    if (!invulnerable && mb->alive && mb->lab.hp > 0) { /* 0x454900 */
         dealt = damage < mb->lab.hp ? damage : mb->lab.hp;
         mb->lab.hp -= dealt;
-        if (!mb->lab.hp) mb->alive = 0;
+        if (told != NULL)
+            told->hit(told->user, dealt);
+        if (mb->alive && mb->lab.hp < 1) {
+            ow_ua_member_die(ua, s, m, seed);
+            if (told != NULL)
+                told->died(told->user);
+        }
         actor_impacts(ua, mb->hy.pos, seed);
     }
-    lift = (raw > 5 ? 160u : 64u) + 32u * (ow_unit_rand(seed) & 3u);
-    mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
+    if (ua->squads[s].type != 1060 && ua->squads[s].type != 5012) { /* 0x448145, the dead too */
+        const uint32_t lift = (raw > 5 ? 160u : 64u) + 32u * ((uint32_t)ow_unit_rand(seed) & 3u);
+        mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
+    }
     return dealt;
-}
-
-/* Marine escort (order 9). The squad's rally point follows the player,
- * but the actor has its own position, angles and local velocity. */
-static int32_t marine_wrap(int32_t d)
-{
-    d %= 4096;
-    if (d < -2048) d += 4096;
-    if (d > 2048) d -= 4096;
-    return d;
-}
-
-static int32_t marine_limit(int32_t x, int32_t max)
-{
-    return x < -max ? -max : (x > max ? max : x);
-}
-
-/* 0x49DF20 uses the horizontal distance for pitch. */
-static void marine_look(const int32_t pos[3], const int32_t goal[3], int16_t ang[3])
-{
-    int32_t flat[3] = { goal[0], goal[1], pos[2] };
-    ang[0] = (int16_t)-ow_col_atan2_fixed(goal[2] - pos[2], ow_proj_dist_approx(flat, pos));
-    ang[1] = 0;
-    ang[2] = (int16_t)(ow_col_atan2_fixed(goal[0] - pos[0], goal[1] - pos[1]) & 4095);
-}
-
-/* 0x4A08B0 checks the floor 320 units along the path and, on a
- * miss, under the destination. 0x49E040 uses an integer square root.
- * 0x4CDF84 truncates the final coordinates toward zero. */
-static int marine_supported(const ow_ua_member *mb, const int32_t dst[3],
-                            ow_hy_ground_fn ground, void *user)
-{
-    const int32_t *p = mb->hy.pos;
-    int32_t probe[3];
-    ow_hy_ground g;
-    float dir[3];
-    double length2 = 0;
-    uint32_t length;
-    int k;
-    if (mb->marine.mode != OW_UA_WALK) return 1;
-    for (k = 0; k < 3; k++) {
-        dir[k] = (float)((double)dst[k] - p[k]);
-        length2 += (double)dir[k] * dir[k];
-    }
-    length = length2 < 2147483648.0 ? ow_hy_isqrt((uint32_t)length2) : 0;
-    for (k = 0; k < 3; k++) {
-        float unit = length ? (float)((double)dir[k] / length) : 0.0f;
-        probe[k] = (int32_t)((double)p[k] + (float)(320.0f * unit));
-    }
-    ground(user, probe, 5, 30, &g);
-    if (g.z == -320000) ground(user, dst, 0, 100, &g);
-    return g.z != -320000;
-}
-
-/* 0x4A05E8, 0x4A04B8. Try the direct route, retain a reachable
- * detour until within 160 units, then sweep one candidate per tick. */
-static void marine_route(ow_ua_member *mb, const int32_t dst[3],
-                         const ow_hy_world *w, ow_hy_ground_fn ground, void *user)
-{
-    ow_ua_marine *m = &mb->marine;
-    int32_t *p = mb->hy.pos;
-    int32_t from[3] = {p[0], p[1], p[2] + 96};
-    int32_t mat[9], forward[3] = {0, 0, 0}, alt[3];
-    int16_t ang[3];
-    int k;
-    if (m->divisor <= 0) {
-        /* A fresh pool member can be attached before a route has run. */
-        m->sweep = m->offset = 113;
-        m->divisor = 1;
-    }
-    if ((!w->ray_hit || !w->ray_hit(w->ray_user, from, dst)) &&
-        marine_supported(mb, dst, ground, user)) {
-        m->sweep = m->offset = 113;
-        m->divisor = 1;
-        m->detour = 0;
-        memcpy(m->goal, dst, sizeof m->goal);
-        return;
-    }
-    if (m->detour && marine_supported(mb, m->goal, ground, user) &&
-        ow_proj_dist_approx(m->goal, p) >= 160) return;
-    marine_look(p, dst, ang);
-    ang[0] = (int16_t)(ang[0] - m->sweep + (m->offset < 0 ? -m->offset : m->offset));
-    ang[2] = (int16_t)(ang[2] + m->offset);
-    ow_col_angles_to_matrix(ang, mat);
-    forward[1] = ow_proj_dist_approx(p, dst) / m->divisor;
-    if (forward[1] == 0)
-        for (k = 0; k < 3; k++) p[k] = (int32_t)(((int64_t)p[k] + dst[k]) / 2);
-    ow_col_mat3_mul_vec_t(mat, forward, alt);
-    for (k = 0; k < 3; k++) alt[k] += p[k];
-    if ((!w->ray_hit || !w->ray_hit(w->ray_user, from, alt)) &&
-        marine_supported(mb, alt, ground, user)) {
-        memcpy(m->goal, alt, sizeof alt);
-        m->sweep = m->offset = 113;
-        m->divisor = m->detour = 1;
-        return;
-    }
-    m->velocity[0] = m->velocity[1] = 0;
-    m->offset -= 113;
-    if (m->offset < -m->sweep) {
-        m->sweep += 113;
-        if (m->sweep >= 1024) {
-            m->sweep = 113;
-            if (m->divisor <= INT32_MAX / 2) m->divisor *= 2;
-        }
-        m->offset = m->sweep;
-    }
-    m->detour = 0;
-}
-
-/* 0x4A0CE4. On foot the movement basis precedes the turn. In a
- * glider, yaw follows the previous bank, then the new attitude is
- * used for both projections. Keep the two sequential comparisons. */
-static void marine_move(ow_ua_member *mb, int32_t dt, int drop, int sight_ray, const int32_t *aim,
-                        int16_t visual_ang[3])
-{
-    ow_ua_marine *m = &mb->marine;
-    int16_t *ang = mb->hy.ang;
-    int32_t *p = mb->hy.pos;
-    int32_t mat[9], delta[3], local[3], step[3];
-    static const int32_t zero[3] = {0, 0, 0};
-    int16_t *look = m->facing;
-    int32_t turn, limit, dist, rate;
-    int forward, k;
-
-    /* Glide recomputes +0x194 from the route at 0x4A1230..46,
-     * overwriting any target facing prepared by 0x4A09A4. */
-    marine_look(p, aim && m->mode != OW_UA_GLIDE ? aim : m->goal, look);
-    turn = marine_wrap((int32_t)look[2] - ang[2]);
-    if (m->mode == OW_UA_GLIDE) {
-        int32_t bank = ang[1], pitch = ang[0];
-        int32_t pitch_error = marine_wrap((int32_t)look[0] - pitch);
-        ang[2] = (int16_t)marine_wrap(ang[2] + (-bank / 40) * dt);
-        if (-bank > turn) bank += 20 * dt;
-        if (-bank < turn) bank -= 20 * dt;
-        ang[1] = (int16_t)marine_limit(bank, 683);
-        if (pitch > pitch_error) pitch -= 20 * dt;
-        if (pitch < pitch_error) pitch += 20 * dt;
-        ang[0] = (int16_t)pitch;
-        memcpy(visual_ang, ang, 3 * sizeof *ang);
-        ow_col_angles_to_matrix(ang, mat);
-    } else {
-        memcpy(visual_ang, ang, 3 * sizeof *ang);
-        ow_col_angles_to_matrix(ang, mat);
-        if (!aim && ow_proj_dist_approx(p, m->goal) <= 320) {
-            memcpy(look, ang, sizeof m->facing);
-            turn = 0;
-        }
-        ang[2] = (int16_t)marine_wrap(ang[2] + marine_limit(turn, 24 * dt));
-    }
-    for (k = 0; k < 3; k++) delta[k] = m->goal[k] - p[k];
-    ow_col_mat3_mul_vec(mat, delta, local);
-    forward = local[1] > 0 && local[1] > local[0] && local[1] > -local[0];
-    rate = forward ? 19 : 9;
-    if (m->mode == OW_UA_JET) rate *= 3;
-    if (m->mode == OW_UA_GLIDE)
-        rate = drop ? (forward ? 48 : 9) : (forward ? 32 : 16);
-    limit = dt * rate;
-    dist = ow_proj_dist_approx(local, zero);
-    if (limit <= 0)
-        memset(local, 0, sizeof local);
-    else if (dist > limit) {
-        int32_t divisor = dist / limit;
-        for (k = 0; k < 3; k++) local[k] /= divisor;
-    } else if (m->mode == OW_UA_JET && forward) {
-        /* 0x4A1087: EDI still contains actor_tick's dt (0x453C26). */
-        for (k = 0; k < 3; k++) local[k] /= dt;
-    } else if (m->mode == OW_UA_JET && !forward && sight_ray) {
-        /* The short lateral jet step reuses [esp+0x100] at 0x4A1124.
-         * With a unit target this is the sight ray's return address
-         * (0x49EAB4), 52 bytes below actor_tick's call frame. Dividing
-         * a short offset by it gives zero even if the ray was blocked. */
-        memset(local, 0, sizeof local);
-    } else if ((m->mode == OW_UA_GLIDE && forward) ||
-               (m->mode == OW_UA_WALK && !forward)) {
-        /* The short-step paths at 0x4A148A and 0x4A0FB8 reuse stack
-         * words from preceding calls. The observed large divisors
-         * zero the short vector. Model that without reading stale data. */
-        memset(local, 0, sizeof local);
-    }
-    for (k = 0; k < 3; k++) {
-        if ((k == 0 && m->mode == OW_UA_GLIDE) || (k == 2 && m->mode == OW_UA_WALK))
-            continue;
-        m->velocity[k] = (3 * m->velocity[k] + local[k]) / 4;
-    }
-    ow_col_mat3_mul_vec_t(mat, m->velocity, step);
-    for (k = 0; k < 3; k++) p[k] += step[k];
-}
-
-/* 0x4A170C queries the actor then the destination. Both results
- * point to the same ground record at 0x657264, so the destination
- * supplies the height for the mode decision. 0x4A1620 then samples
- * the actor again to apply gravity and the 96-unit floor clearance. */
-static void marine_ground(ow_ua_member *mb, int32_t dt, int drop,
-                          ow_hy_ground_fn ground, void *user)
-{
-    ow_ua_marine *m = &mb->marine;
-    int32_t *p = mb->hy.pos;
-    int32_t down = m->mode == OW_UA_WALK ? 20 : 30;
-    int32_t dz, accel;
-    ow_hy_ground g;
-    ground(user, p, 5, down, &g);
-    ground(user, m->goal, 5, down, &g);
-    dz = p[2] - 96 - g.z;
-    if (m->mode == OW_UA_WALK) {
-        if (g.z == -320000 || m->goal[2] - g.z > 640 || dz > 480 || dz < -96) {
-            m->mode = drop && g.z == -320000 ? OW_UA_GLIDE : OW_UA_JET;
-            m->thrust = 1;
-        }
-    } else if (g.z != -320000 && dz >= 0 && dz <= 480) {
-        if (m->mode == OW_UA_GLIDE) mb->hy.ang[0] = mb->hy.ang[1] = 0;
-        m->mode = OW_UA_WALK;
-        m->thrust = 0;
-    } else if (m->mode == OW_UA_JET && drop && g.z == -320000) {
-        m->mode = OW_UA_GLIDE;
-        m->thrust = 0;
-    }
-    ground(user, p, 5, 20, &g);
-    if (m->thrust) {
-        m->velocity[2] += (dt + 1) / (m->mode == OW_UA_GLIDE ? 2 : 4);
-        if (m->mode == OW_UA_GLIDE && m->velocity[2] < 0)
-            m->velocity[2] = (m->velocity[2] * 7) >> 3;
-    } else {
-        accel = dt / (m->mode == OW_UA_GLIDE ? 3 : 2);
-        m->velocity[2] -= accel > 1 ? accel : 1;
-    }
-    if (p[2] < g.z + 96) {
-        m->velocity[2] = 0;
-        p[2] = g.z + 96;
-    }
-    m->thrust = m->mode == OW_UA_JET || m->velocity[2] < -16;
 }
 
 /* 0x453D5B measures displacement of the visual, including the first
  * update after reusing a slot. Divide before applying the factor of 25.
  * 0x453AF5 adds the shot bonus before the movement term. */
-static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
+void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
 {
     int32_t *prev = ua->vis_pos[mb->visual];
     int64_t distance = 0;
@@ -792,208 +682,9 @@ static void member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     }
     if (dt > 0) distance /= dt;
     current = 200 + (distance >= 16 ? 400 : 25 * (int32_t)distance);
-    if (mb->lab.shot_signal || mb->marine.fire_request) current += 300;
+    if (mb->lab.shot_signal || mb->marine.shots) current += 300;
     if (dt > 0) mb->signature -= dt;
     if (mb->signature < current) mb->signature = current;
-}
-
-/* 0x49EB14, 0x49F194. All slots cool without a target. A heavy weapon
- * may win the preference roll during a burst but must wait to fire. */
-static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
-                          const int32_t target[3], const ow_hy_world *w, uint32_t *seed)
-{
-    ow_ua_marine *m = &mb->marine;
-    ow_hy_shot *shot = &m->shot;
-    const ow_weapon_spec *slots[3];
-    const ow_weapon_spec *gun;
-    int i, slot;
-    int32_t dt = w->dt_ticks;
-    int32_t distance, yaw, wait, matrix[9], offset[3];
-    m->fire_request = 0;
-    for (i = 0; i < 3; ++i) {
-        const ow_weapon_spec *wp = slots[i] = ow_weapon_get(m->weapon[i]);
-        if (!wp) continue;
-        if (!m->rifles_loaded) m->ammo[i] = wp->max_ammo;
-        ow_proj_weapon_cooldown_tick(&m->cooldown[i], &m->ammo[i], wp->max_ammo,
-                                     wp->regen_ticks, &m->recharge[i], dt);
-    }
-    m->rifles_loaded = 1;
-    if (m->burst_wait > 0) m->burst_wait -= dt;
-    if (!target || !seed) return;
-    if (!(ow_unit_rand(seed) & 3u) && m->rifle != 1) return;
-    if (w->unarmed) return;
-    distance = ow_proj_dist_approx(mb->hy.pos, target);
-    for (i = 0; i < 3; ++i) {
-        if (slots[i] && m->ammo[i] > 0 && m->cooldown[i] <= 0 &&
-            distance < slots[i]->range * 7 / 8 && (ow_unit_rand(seed) & 1u)) {
-            m->rifle = i;
-            break;
-        }
-    }
-    slot = m->rifle;
-    if (slot < 0 || slot >= 3 || !slots[slot]) return;
-    if (m->burst_wait > 0 && (slot > 1 || (ow_unit_rand(seed) & 1u))) return;
-    gun = slots[slot];
-    int long_range = gun->id == OW_WEAP_PULSE_RIFLE || gun->id == OW_WEAP_ANTI_JUMP ||
-                     gun->id == OW_WEAP_SWARM_MISSILE || gun->id == OW_WEAP_GUIDED_MISSILE;
-    if (m->ammo[slot] <= 0 || m->cooldown[slot] > 0 ||
-        distance > gun->range * (long_range ? 4 : 3) / 5) return;
-    yaw = m->facing[2] - mb->hy.ang[2];
-    if (yaw < 0) yaw = -yaw;
-    if ((yaw > 256 && yaw < 3840) || yaw > 4352) return;
-
-    /* 0x475628 rotates the muzzle offset with the movement matrix. The shot
-     * itself flies along the spread angles. */
-    offset[0] = slot == 2 ? -32 : slot ? 10 : 16;
-    offset[1] = slot == 2 ? 16 : 128;
-    offset[2] = slot == 2 ? 80 : slot ? 12 : 16;
-    ow_col_angles_to_matrix(visual, matrix);
-    ow_col_mat3_mul_vec_t(matrix, offset, shot->from);
-    for (i = 0; i < 3; ++i)
-        shot->from[i] = (int32_t)((uint32_t)shot->from[i] + (uint32_t)mb->hy.pos[i]);
-    int pitch = m->facing[0];
-    if (pitch >= 500 && (gun->id == OW_WEAP_FRAG_GRENADE || gun->id == OW_WEAP_FLARE ||
-        gun->id == OW_WEAP_NAPALM_GRENADE || gun->id == OW_WEAP_ECM_GRENADE ||
-        gun->id == OW_WEAP_CLUSTER_GRENADE)) {
-        pitch -= gun->id == OW_WEAP_CLUSTER_GRENADE ? 172 : 128;
-        if (pitch < 500) pitch = 500;
-    }
-    shot->weapon = gun->id;
-    shot->ang[0] = (int16_t)(pitch + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
-    shot->ang[1] = 0;
-    shot->ang[2] = (int16_t)(m->facing[2] + (int32_t)(ow_unit_rand(seed) & 127u) - 64);
-    memcpy(shot->target, target, sizeof shot->target);
-    shot->target_kind = shot->target_actor = 0; /* not even its missiles are guided (0x49F22D) */
-    m->fire_request = 1;
-    /* The launch draws for its pellets here, before the next wait. */
-    if (!w->launch || w->launch(w, shot)) {
-        m->recharge[slot] = 0;
-        m->cooldown[slot] = gun->cooldown_ticks;
-        m->ammo[slot]--;
-    }
-    wait = gun->ttl_ticks;
-    m->burst_wait = wait + (int32_t)(ow_unit_rand(seed) % (uint32_t)(wait / 2 + 1));
-}
-
-/* Marine stationary motion selection (0x49E8A4). The motion clock
- * starts at minus the delay, the idle counter at one. At normal speed
- * the period is twice the frame count minus one. The type 100 slots
- * below use the male stand/wait lengths from motion.ff and 0x5277D0.
- * +0x4A4 also selects the pose seen by the next collision pass. */
-static void marine_motion(ow_ua_marine *m, const int32_t local[3], int turn,
-                          int32_t dt, uint32_t *seed)
-{
-    static const int frames[] = {221, 233, 114, 89, 136, 136, 133, 131, 93, 233};
-    static const uint8_t choices[] = {0, 0, 0, 0, 0, 27, 28, 25, 21, 22, 22, 23, 26, 24, 21, 21};
-    uint8_t clip = m->idle_clip;
-    int slot = (clip >= 21 && clip <= 29) ? clip - 20 : 0;
-    int delay = (clip == 0 || clip == 24) ? 15 : 30;
-    int length = m->clip_frames ? (int)m->clip_frames : frames[slot];
-    int limit;
-    if (turn || local[0] || local[1]) {
-        /* 0x49E7F4. Longitudinal motion precedes turn and strafe. */
-        int32_t ticks = dt > 0 ? dt : 1;
-        m->idle_time = 0;
-        if (local[1] > 0) clip = local[1] > 8 * ticks ? 8 : 4;
-        else if (local[1] < 0) clip = local[1] < -4 * ticks ? 9 : 5;
-        /* 0x49E760 jumps directly to the positive turn for every
-         * nonzero delta below 2048, including negative deltas. */
-        else if (turn) clip = turn < 2048 ? 2 : 1;
-        else clip = local[0] > 0 ? 7 : 6;
-        m->idle_clip = m->mode == OW_UA_GLIDE ? 13 : clip;
-        return;
-    }
-    if (!seed) return;
-    limit = 600 + (int)(ow_unit_rand(seed) & 511u);
-    if (m->idle_time <= 0 || m->idle_time > limit ||
-        m->idle_time >= length * 2 + delay) {
-        clip = 0;
-        if (m->idle_clip == 0) {
-            clip = choices[ow_unit_rand(seed) & 15u];
-            if (clip == 28 && !(ow_unit_rand(seed) & 1u)) clip = 29;
-        }
-    }
-    /* Running to rest first plays the stop clip (0x49E906).
-     * The glide override follows the idle draw and timer at 0x49E99E. */
-    if (m->idle_clip == 8) clip = 10;
-    if (clip != m->idle_clip)
-        m->idle_time = 1;
-    else
-        m->idle_time = (int32_t)((uint32_t)m->idle_time + (uint32_t)dt);
-    m->idle_clip = m->mode == OW_UA_GLIDE ? 13 : clip;
-}
-
-/* 0x4A09A4 precedes actor_tick. Facing uses the live position of the
- * previously visible actor. The vtable calls in 0x453D3D..51 run sight
- * (+18), movement (+20), then weapon (+24). Thus a fresh sight line
- * can roll a weapon immediately but cannot turn this frame's movement. */
-static void marine_actor_step(ow_unit_actors *ua, const ow_ua_squad *sq,
-                              ow_ua_member *mb, const ow_hy_world *w,
-                              ow_hy_ground_fn ground, void *user, uint32_t *seed)
-{
-    int32_t aim[3], target[3], eye[3], prev[3], delta[3], local[3], mat[9];
-    int16_t yaw = mb->hy.ang[2];
-    int aiming = mb->marine.aim_actor >= 0 && w->actor_pos &&
-                 w->actor_pos(w->actor_user, mb->marine.aim_actor, aim);
-    mb->marine.aim_actor = -1;
-    memcpy(prev, mb->hy.pos, sizeof prev);
-    memcpy(eye, prev, sizeof eye);
-    eye[2] = (int32_t)((uint32_t)eye[2] + 96u);
-    if (sq->target_kind == 1u && w->actor_pos &&
-        w->actor_pos(w->actor_user, sq->target_index, target) &&
-        (!w->ray_hit || !w->ray_hit(w->ray_user, eye, target)))
-        mb->marine.aim_actor = sq->target_index;
-    marine_move(mb, w->dt_ticks, sq->drop, sq->target_kind == 1u, aiming ? aim : NULL,
-                ua->vis_ang[mb->visual]);
-    marine_ground(mb, w->dt_ticks, sq->drop, ground, user);
-    marine_rifles(mb, ua->vis_ang[mb->visual], mb->marine.aim_actor >= 0 ? target : NULL,
-                  w, seed);
-    /* 0x49E708 runs after the weapon slot, on Escort as well as Hold.
-     * Only horizontal motion in the visual's basis or turning suppresses
-     * the idle roll at 0x49E8D0. */
-    for (int i = 0; i < 3; ++i)
-        delta[i] = (int32_t)((uint32_t)mb->hy.pos[i] - (uint32_t)prev[i]);
-    ow_col_angles_to_matrix(ua->vis_ang[mb->visual], mat);
-    ow_col_mat3_mul_vec(mat, delta, local);
-    marine_motion(&mb->marine, local, (int)mb->hy.ang[2] - yaw, w->dt_ticks, seed);
-    member_signature(ua, mb, w->dt_ticks);
-}
-
-int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
-                 const int16_t player_ang[3], ow_hy_ground_fn ground,
-                 void *user, uint32_t *seed, int32_t pos[3], int16_t ang[3])
-{
-    ow_ua_squad *sq;
-    int32_t mat[9], i, count = 0;
-    int64_t sum[3] = {0, 0, 0};
-    int k;
-    if (ua == NULL || s >= ua->squad_count || !w || !w->player_pos || !player_ang ||
-        !ground || !pos || !ang || w->dt_ticks < 0 || w->dt_ticks > INT16_MAX)
-        return 0;
-    sq = &ua->squads[s];
-    if (!sq->materialized) return 0;
-    ow_col_angles_to_matrix(player_ang, mat);
-    for (i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; i++) {
-        ow_ua_member *mb = &sq->m[i];
-        int32_t dst[3];
-        if (!mb->alive || mb->visual < 0 || mb->visual >= OW_UA_VISUALS) continue;
-        /* 0x49F378 -> 0x413EDC. Reserve formation rank 0 for the player.
-         * The rotated offset applies to X/Y only. */
-        ow_ua_formation_world(sq->formation, i + 1, 640, mat, dst);
-        dst[0] += w->player_pos[0];
-        dst[1] += w->player_pos[1];
-        dst[2] = w->player_pos[2];
-        marine_route(mb, dst, w, ground, user);
-        marine_actor_step(ua, sq, mb, w, ground, user, seed);
-        for (k = 0; k < 3; k++) {
-            if (count == 0) ang[k] = mb->hy.ang[k];
-            sum[k] += mb->hy.pos[k];
-        }
-        count++;
-    }
-    if (!count) return 0;
-    for (k = 0; k < 3; k++) pos[k] = (int32_t)(sum[k] / count);
-    return 1;
 }
 
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
@@ -1014,30 +705,18 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
     }
+    if (ow_marine_type(sq->type)) {
+        /* the caller reads what it leaves in w */
+        if (w == NULL)
+            return 0;
+        w->target_kind = &sq->target_kind;
+        w->target_index = &sq->target_index;
+        return ow_marine_squad_tick(ua, s, w, ground, ground_user, seed, pos, ang) > 0;
+    }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if (sq->type == 100 && w && ground && sw.order.command == 5u &&
-        (sw.order.target == 5u ||
-         (sw.order.target == 2u && sw.nav_pos && sw.order.nav[0] < sw.nav_count))) {
-        /* 0x49FD34 reads the assigned nav point on each update and clears
-         * +0x1BC. Hold Here captures a fresh destination on entry. */
-        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-            ow_ua_member *mb = &sq->m[m];
-            if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
-                continue;
-            if (sw.order.target == 2u) {
-                mb->marine.holding = 0;
-                memcpy(mb->marine.hold_pos, sw.nav_pos[sw.order.nav[0]], sizeof mb->marine.hold_pos);
-            } else if (!mb->marine.holding) {
-                memcpy(mb->marine.hold_pos, mb->hy.pos, sizeof mb->marine.hold_pos);
-                mb->marine.holding = 1;
-                mb->marine.idle_clip = 0xFFu;
-                mb->marine.idle_time = 0;
-            }
-            marine_route(mb, mb->marine.hold_pos, &sw, ground, ground_user);
-            marine_actor_step(ua, sq, mb, &sw, ground, ground_user, seed);
-        }
-    } else if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
+    if (sq->hydran || sq->type == 1060 || sq->type == 5012) {
+        ua->marines.left = OW_MARINE_LEFT_ADDRESS;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS || !mb->alive)
@@ -1070,6 +749,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 if (hp > 0 && mb->lab.hp <= 0) {
                     ow_hy_assassin_release(&mb->lab, sw.captive); /* vtable +0x30, 0x41A624 */
                     mb->alive = 0;
+                    sq->living--;
                     mb->signature = 0;
                     w->floor_loss += hp;
                     continue;
@@ -1078,7 +758,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
             for (k = 0; k < 3; k++)
                 ua->vis_ang[mb->visual][k] = mb->hy.model.ang[k];
-            member_signature(ua, mb, sw.dt_ticks);
+            ow_ua_member_signature(ua, mb, sw.dt_ticks);
         }
     }
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {

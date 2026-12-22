@@ -181,17 +181,73 @@ int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, ui
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type);
 /* A hit makes the victim scan on its next update, including in abstract combat. */
 void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
-/* A shot against a squad's attached members: the member hit and optionally
- * its live position, -1 when it misses them all, or OW_AI_SQUAD_ONLY for a
- * squad that is not tracked member by member. */
+/* A shot against a squad's attached members: the first one that it touches
+ * other than spared (its own shooter, or -1), and his live position; -1 when
+ * it misses them all, or OW_AI_SQUAD_ONLY for a squad that is not tracked
+ * member by member. A marine who has fallen where he stood stops it too. */
 #define OW_AI_SQUAD_ONLY (-2)
-int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
-                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
+int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra,
+                       const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
+/* What hurts a member. Armour has had its part of the damage, but not of raw. */
+typedef struct ow_ai_hit {
+    int32_t damage, raw;
+    int     touched;    /* the shot itself touched him. A blast is no insult (0x4A915D) */
+    int32_t weapon;
+    int     by_player;
+    int32_t side;       /* of whoever shot it */
+} ow_ai_hit;
+void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit);
 /* A blast among them: hurts each member it reaches. Returns 0 for a squad
- * that is not tracked member by member. A mine's blast climbs with each. */
+ * that is not tracked member by member. */
+typedef enum ow_ai_blast_kind {
+    OW_AI_BLAST_SHOT,
+    OW_AI_BLAST_MINE,      /* climbs with each whom it reaches */
+    OW_AI_BLAST_STRUCTURE  /* measures its distance as 0x4C68B8 does */
+} ow_ai_blast_kind;
 int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
-                int32_t damage, int32_t raw, int mine);
-void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw);
+                ow_ai_blast_kind kind, const ow_ai_hit *hit);
+/* What a mission's script does to a squad. Kill (0x414364): everybody of it
+ * dies as by a hit, and the last one's death is posted; 0 for a unit without
+ * a squad. Activate (0x4143E0): the members return to life and to the place
+ * around the unit's, out of sight at first. Join (0x4146A0): from now on it is
+ * the player's as well, La Diabla's. */
+int  ow_ai_kill(ow_sim *sim, uint32_t ui);
+void ow_ai_activate(ow_sim *sim, uint32_t ui);
+void ow_ai_join_player(ow_sim *sim, uint32_t ui);
+/* The pose of a suit's model when it was drawn last, or NULL */
+const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model);
+/* A member of a squad as others see him: on the screen, on the radar and in
+ * the squadmates' gauges. */
+typedef struct ow_ai_member_view {
+    int     alive;
+    int     shown;          /* his visual is in the level */
+    int32_t pos[3];
+    int32_t signature;      /* +0x12: from how far the radar shows him */
+    int32_t visual_pos[3];  /* the visual, a step behind him */
+    int16_t visual_ang[3];
+    int32_t hp;
+    int     marine;         /* the rest is for marines */
+    int     female;
+    int32_t number;         /* a squadmate's place in the roster, from 0 */
+    int32_t id;             /* who that is, from 0 to 8 (string 210 and up), or -1 */
+    int     clip;           /* his motion, 0 to 29 */
+    int32_t clip_time;      /* two of these to a frame; negative while it blends in */
+    int     gliding, thrust;
+} ow_ai_member_view;
+/* How many members a unit's squad was made with; 0 for one that the port
+ * moves as a whole. */
+int ow_ai_member_count(const ow_sim *sim, uint32_t ui);
+/* Whether the unit is a squad without visuals. Only the nine nearest have any
+ * (0x412760), and neither the screen nor the radar shows the others. */
+int ow_ai_out_of_sight(const ow_sim *sim, uint32_t ui);
+/* Returns 0 for a member it does not have. */
+int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_view *out);
+/* Whether the unit's squad is the player's, his own or one that has joined
+ * him, and still on his side */
+int ow_ai_is_mates(const ow_sim *sim, uint32_t ui);
+/* The next one of all his squadmates, dead ones too, after that member of
+ * that unit; begin with both at -1. Returns 0 after the last. */
+int ow_ai_next_mate(const ow_sim *sim, int32_t *ui, int *member, ow_ai_member_view *out);
 /* Where the member at that place of the actor table is, alive or not; and the
  * place of a squad's first living member. 0 and -1 when there is none. */
 int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);

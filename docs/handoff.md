@@ -5,6 +5,54 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · The marines are the original's (branch `red/marines`,
+by Red).
+
+- **What they do.** `src/standalone/ow_marine.c` is the whole marine
+  ([Marines](reverse-engineering.md#marines)): all 13 orders, the way around
+  obstacles, jets and gliders, four weapon slots, wounds and remarks. The
+  original's code under emulation gives the same 47,160 records
+  (`tools/emulate_marines.py`). 319 of the campaign's 411 squads now run every
+  order by the original's rules, and the player's squad does so on top.
+- **Friendly fire.** The player's shots hit his squadmates. They warn him, and
+  the third warning is the last: they turn on him.
+- **What is there to see and hear.** The renderer draws every member of a
+  squad, turned as he is. Before, one figure stood for a squad and faced
+  backwards, and the flying Hydrans were invisible. Squadmates have names over
+  their heads, their gauges show their hit points, their lines are heard (from
+  the player's own files) and can be read, and the radar follows the
+  original's rule. Whoever dies bursts, by his class, with its sounds.
+- **What the scripts do to squads**
+  ([How squads end and come back](reverse-engineering.md#how-squads-end-and-come-back)).
+  - "Initialize" brings a whole squad back in its place. In Mik01 the defenders
+    come back whenever they are dead, and they used to come back as a number
+    without bodies.
+  - In Rag01 La Diabla now joins the player's squad and follows him. In the
+    port she stood still to the end of the mission.
+  - A deadly hit is posted as a hit and as a death. Five missions count hits.
+- **Found on the way, and fixed:** squads out of sight were hurt by explosions
+  near them; members of the berzerkers', spawn's, hopper's and dropship's squads
+  were hit as one; and the port posted hits on invulnerable squads, which the
+  original does not.
+- **A crash when the network module is unloaded, also fixed.** libdatachannel
+  ends on a thread that still runs for a moment after `rtc::Cleanup()` has
+  reported that it is done. If `ow_phase3` was unloaded in that moment, the
+  process crashed: once in `phase3_e2e` by chance, and in three runs of three
+  with that thread held up. `src/net/ow_net_webrtc.cpp` now keeps its module
+  loaded, and `phase3_e2e` checks that.
+- **Open about squads:** the player's commands to his squad (`0x486394`), the
+  motions of the Hydrans, Hydrans that stop the player's body, and the looks
+  of bursts ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)
+  has the list).
+- **To carry on:** the berzerkers (1150 and 1160) and the other ground classes.
+  One Hold (`0x47E3D8`) serves all six of them, and
+  `emulate_laborer_rules.py --orders` already holds the original's records for
+  it. Port it, then each family's own fight at `+0x184`
+  ([The rules by class](reverse-engineering.md#the-rules-by-class)), return 1
+  for the type in `ow_ua_runs_rules`, and raise the totals in
+  `tests/phase4/test_rule_coverage.c`. The berzerkers fire through a slot of
+  their own (`0x44FC1C`).
+
 **21 December 2026** · Red checked the 19 December review below on separate
 builds and brought it to `main` (#34).
 
@@ -43,8 +91,8 @@ builds and brought it to `main` (#34).
   as a pre-release with the warning at the top of its notes.
 - **The next goal** is
   [the whole campaign on the original's rules](roadmap.md#goal-the-whole-campaign-on-the-originals-rules):
-  306 of its 411 squads are there, up from 181. The eight recordings still
-  match on every tick.
+  306 of its 411 squads were there that day, up from 181. The eight recordings
+  still match on every tick.
   - #36 completed the laborers and the three defenders: Hold's guard posts, the
     defenders' Freeze and attacks on another squad.
   - #37 completed the three assassins, with their
@@ -76,11 +124,6 @@ builds and brought it to `main` (#34).
   - The chase camera, whose angles turn the muzzles of the player's guns, rose
     behind the body by the aim's pitch and not by its own.
 - **Open about shots:**
-  - In the original the player's shots hit his squadmates. They warn him
-    twice, and the third time they leave him for a side of their own
-    (`0x4A1B54`, `0x414804`). In the port his shots still pass through them
-    (`shot_notices` in `ow_combat.c`), because marines are not hit one by one
-    yet (`ow_ua_member_hits`) and their answer is not ported.
   - The bolt of weapon 34 (type 1270) does not drag its victim back
     (`0x43883C`).
   - A guided shot of the player's takes whoever is nearest to the middle of the
@@ -88,15 +131,6 @@ builds and brought it to `main` (#34).
   - A squad whose class has no members of its own yet still shoots and is hit
     as one. A player on the wings, or in another suit than the mission's, is
     hit by his size and not by his model.
-- **To carry on:** first the marines, hit one by one, with their answer to
-  friendly fire (above). Then, for the goal, the berzerkers (1150 and 1160) and
-  the other ground classes. One Hold (`0x47E3D8`) serves all six of them, and
-  `emulate_laborer_rules.py --orders` already holds the original's records for
-  it. Port it, then each family's own fight at `+0x184`
-  ([The rules by class](reverse-engineering.md#the-rules-by-class)), return 1
-  for the type in `ow_ua_runs_rules`, and raise the totals in
-  `tests/phase4/test_rule_coverage.c`. The berzerkers fire through a slot of
-  their own (`0x44FC1C`).
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including

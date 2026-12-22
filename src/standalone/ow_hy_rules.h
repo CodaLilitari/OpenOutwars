@@ -109,6 +109,7 @@ typedef struct ow_hy_shot {
     int32_t target[3];    /* where the target is */
     int32_t target_kind;  /* what a guided weapon flies at, as ow_hy_laborer.target and */
     int32_t target_actor; /* target_actor; 0 for the others */
+    int32_t member;       /* which marine of the squad shoots: his shot spares only him */
 } ow_hy_shot;
 
 struct ow_hy_world {
@@ -117,11 +118,15 @@ struct ow_hy_world {
     int32_t floor_loss;          /* member HP lost during this squad update */
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
+    int32_t   squad_step;          /* +0x98: which of the order's nav points is next */
+    uint32_t  arrived;             /* by member, the +0x46 of those who have been there */
+    int       cease_fire;          /* the player has told his squad not to fire (world +0x30C8) */
+    int       regroup;             /* out: his squad's order is about nobody any more (0x486364) */
     const int32_t *order_unit_pos; /* live scripted squad's +0x48 */
     const int16_t *order_unit_ang; /* +0x60 */
     int16_t   order_actor;         /* last live member, squad target +0xDC */
     const int16_t *player_ang;
-    int       unarmed;           /* escort may track but not fire */
+    int       unarmed;            /* may track but not fire; marines never look at it */
     int       player_gliding;     /* player record +0x49 */
     const int16_t *mate_ang;
     int       broadcast_threat;    /* flyer sight can alert its whole squad */
@@ -131,8 +136,9 @@ struct ow_hy_world {
     ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
-    int16_t   player_index;       /* the player record's +0x38: its place in the actor table,
-                                     which must be no member's (-1 in the game) */
+    int16_t   player_index;       /* the player record's +0x38, which stays -1 in the game */
+    int32_t   player_actor;       /* his place in the list of actors: after all the squads' members;
+                                     0 when nobody asks */
     int       has_mate;           /* the player's squad has a live member */
     int32_t   mate_pos[3];        /* its first live member's position */
     int32_t   mate_actor;         /* and place in the actor table */
@@ -152,6 +158,10 @@ struct ow_hy_world {
      * result), or -1 when it has none. NULL: nothing is in the way. */
     int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
     void     *ray_user;
+    /* whether world_point_query (0x4E32A0) at pos meets a node that turns what
+     * is under it: a marine's short step with the jet feels that (0x4A1124).
+     * NULL: it does not. With ray_user. */
+    int     (*turned)(void *user, const int32_t pos[3]);
     /* the steering's probe (0x4C8F64); NULL: nothing is in the way */
     ow_hy_ray_fn probe;
     void     *probe_user;

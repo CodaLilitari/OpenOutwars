@@ -915,7 +915,7 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     rp->combat.air_frames           = 0;
     rp->combat.jet_recharge_tick    = 0;
     rp->combat.radar_sig            = sp->radar_sig;
-    rp->combat.fire_sig_ticks       = 0;
+    rp->combat.fired                = 0;
     rp->combat.anti_jump_burn_ticks = 0;
     rp->combat.respawn_ticks        = 0;
     rp->combat.respawn_wait_ms      = 0;
@@ -1199,6 +1199,7 @@ int ow_combat_launch(ow_sim *sim, const ow_combat_shot *shot)
         pr->move.place        = place;
         pr->ttl               = gun->ttl_ticks;
         pr->owner_unit        = shot->owner_unit;
+        pr->owner_member      = shot->owner_member;
         pr->owner_player_slot = shot->owner_player_slot;
         if (!combat_valid_slot(shot->owner_player_slot) && shot->owner_unit >= 0 &&
             (uint32_t)shot->owner_unit < sim->unit_count)
@@ -1297,7 +1298,8 @@ static ow_proj_party party_player(const ow_sim *sim, int32_t slot)
     return p;
 }
 
-/* A squad stands for each of its members. */
+/* A squad stands for each of its members. Those who shoot are set apart where
+ * that matters (shot_touches). */
 static ow_proj_party party_squad(const ow_sim *sim, int32_t unit)
 {
     ow_proj_party p = {(int32_t)OW_SIM_MAX_PLAYERS + unit, sim->units[unit].type_id, sim->units[unit].side, 0};
@@ -1315,61 +1317,75 @@ static ow_proj_party party_shooter(const ow_sim *sim, const ow_sim_projectile *p
 static int shot_notices(const ow_sim *sim, const ow_sim_projectile *pr, const ow_proj_party *from,
                         const ow_proj_party *who)
 {
-    const int network = sim->mission.multiplayer;
-    /* Not as in the original: a human's shot passes through the marines of his
-     * side as well. It would hit them, and warn the player three times before
-     * they turn on him (0x4A1B54, 0x414804), and none of that is ported yet. */
-    if (!network && from->type < 1000 && who->type < 1000 && from->side == who->side) return 0;
-    return ow_proj_notices(pr->weapon_id, pr->ttl, from, who, network,
+    return ow_proj_notices(pr->weapon_id, pr->ttl, from, who, sim->mission.multiplayer,
                            sim->mp_mode == OW_MP_MODE_TEAM_WAR || sim->mp_mode == OW_MP_MODE_CTF);
 }
 
-/* The first one it touches, the players before the squads (0x477AA0). */
+/* Whether it touches somebody of squad i that it does not pass through */
+static int shot_touches_squad(const ow_sim *sim, const ow_sim_projectile *pr, const ow_proj_party *from,
+                              uint32_t i, shot_touch *t)
+{
+    const ow_sim_unit *u = &sim->units[i];
+    const int own = !combat_valid_slot(pr->owner_player_slot) && pr->owner_unit == (int32_t)i;
+    ow_proj_party who = party_squad(sim, (int32_t)i);
+
+    if (!u->active || (u->is_player && u->wingman_count <= 0)) return 0;
+    /* only what is attached to the level can be hit: a distant squad is
+     * no more than its place on the map */
+    if (sim->has_dpc && !sim->mission.multiplayer && !u->lod_materialized) return 0;
+    if (!own && !shot_notices(sim, pr, from, &who)) return 0;
+    t->member = ow_ai_shot_contact(sim, i, own ? pr->owner_member : -1, pr->reach, pr->prev_pos, pr->pos, t->pos);
+    if (t->member >= 0) {
+        /* 0x4A8E92 spares the shooter, and nobody else of a marine's squad */
+        who.place = -2;
+    } else {
+        /* A squad without members of its own stands for them where it is. */
+        if (t->member != OW_AI_SQUAD_ONLY || !u->alive ||
+            !ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12 + pr->reach, u->pos, 96))
+            return 0;
+        memcpy(t->pos, u->pos, sizeof t->pos);
+    }
+    if (own && !shot_notices(sim, pr, from, &who)) return 0;
+    t->squad = (int32_t)i;
+    return 1;
+}
+
+static int shot_touches_player(const ow_sim *sim, const ow_sim_projectile *pr, const ow_proj_party *from,
+                               uint32_t i, shot_touch *t)
+{
+    const ow_sim_remote_player *rp = &sim->players[i];
+    const int female = rp->combat.gender != 0;
+    /* the mission suit's model, where the game's files are there for it */
+    const int known = sim->suit_radius[female] > 0 && !rp->combat.glider_active &&
+                      rp->combat.suit_class == sim->mission.suit;
+    ow_proj_party who;
+    if (!rp->active || !rp->alive || rp->hp <= 0) return 0;
+    who = party_player(sim, (int32_t)i);
+    if (!shot_notices(sim, pr, from, &who)) return 0;
+    /* without it, half his size, inside which the original asks no model */
+    if (!(known ? ow_proj_model_contact(rp->pos, rp->combat.body.obj_rot, sim->suit_radius[female], pr->reach,
+                                        sim->suit_model[female], ow_ai_suit_joint(sim, sim->suit_model[female]),
+                                        pr->prev_pos, pr->pos)
+                : ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, pr->reach, rp->pos,
+                                            OW_PROJ_PLAYER_RADIUS / 2)))
+        return 0;
+    t->player = (int32_t)i;
+    memcpy(t->pos, rp->pos, sizeof t->pos);
+    return 1;
+}
+
+/* The first one it touches in the list of actors (0x64B1DC): the squads'
+ * members in the order of their creation, then the players (0x4357A5). */
 static int shot_touches(const ow_sim *sim, const ow_sim_projectile *pr, shot_touch *t)
 {
     const ow_proj_party from = party_shooter(sim, pr);
-    ow_proj_party who;
     uint32_t i;
 
     t->player = t->squad = -1;
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        const ow_sim_remote_player *rp = &sim->players[i];
-        const int female = rp->combat.gender != 0;
-        /* the mission suit's model, where the game's files are there for it */
-        const int known = sim->suit_radius[female] > 0 && !rp->combat.glider_active &&
-                          rp->combat.suit_class == sim->mission.suit;
-        if (!rp->active || !rp->alive || rp->hp <= 0) continue;
-        who = party_player(sim, (int32_t)i);
-        if (!shot_notices(sim, pr, &from, &who)) continue;
-        /* without it, half his size, inside which the original asks no model */
-        if (!(known ? ow_proj_model_contact(rp->pos, rp->combat.body.obj_rot, sim->suit_radius[female],
-                                            pr->reach, sim->escort_suit[female], pr->prev_pos, pr->pos)
-                    : ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, pr->reach, rp->pos,
-                                                OW_PROJ_PLAYER_RADIUS / 2)))
-            continue;
-        t->player = (int32_t)i;
-        memcpy(t->pos, rp->pos, sizeof t->pos);
-        return 1;
-    }
-    for (i = 0u; i < sim->unit_count; i++) {
-        const ow_sim_unit *u = &sim->units[i];
-        if (!u->active || !u->alive || (u->is_player && u->wingman_count <= 0)) continue;
-        /* only what is attached to the level can be hit: a distant squad is
-         * no more than its place on the map */
-        if (sim->has_dpc && !sim->mission.multiplayer && !u->lod_materialized) continue;
-        who = party_squad(sim, (int32_t)i);
-        if (!shot_notices(sim, pr, &from, &who)) continue;
-        t->member = ow_ai_rifle_contact(sim, i, pr->reach, pr->prev_pos, pr->pos, t->pos);
-        if (t->member == OW_AI_SQUAD_ONLY) {
-            /* A squad without members of its own stands for them where it is. */
-            if (!ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, 12 + pr->reach, u->pos, 96)) continue;
-            memcpy(t->pos, u->pos, sizeof t->pos);
-        } else if (t->member < 0) {
-            continue;
-        }
-        t->squad = (int32_t)i;
-        return 1;
-    }
+    for (i = 0u; i < sim->unit_count; i++)
+        if (shot_touches_squad(sim, pr, &from, i, t)) return 1;
+    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++)
+        if (shot_touches_player(sim, pr, &from, i, t)) return 1;
     return 0;
 }
 
@@ -1383,6 +1399,19 @@ static int32_t shot_past_armor(const ow_sim_projectile *pr, const ow_sim_unit *u
     return (left < pr->min_damage) ? pr->min_damage : left;
 }
 
+/* What it does to a squad's member, of whose armour left remains */
+static ow_ai_hit shot_hit(const ow_sim *sim, const ow_sim_projectile *pr, int32_t left, int touched)
+{
+    ow_ai_hit hit;
+    hit.damage    = left;
+    hit.raw       = pr->damage;
+    hit.touched   = touched;
+    hit.weapon    = pr->weapon_id;
+    hit.by_player = combat_valid_slot(pr->owner_player_slot);
+    hit.side      = party_shooter(sim, pr).side;
+    return hit;
+}
+
 /* A shot without a blast hurts whom it touched. */
 static void shot_hurts(ow_sim *sim, const ow_sim_projectile *pr, const shot_touch *t)
 {
@@ -1394,10 +1423,12 @@ static void shot_hurts(ow_sim *sim, const ow_sim_projectile *pr, const shot_touc
     }
     left = shot_past_armor(pr, &sim->units[t->squad]);
     if (left <= 0) return;
-    if (t->member >= 0)
-        ow_ai_rifle_damage(sim, (uint32_t)t->squad, t->member, left, pr->damage);
-    else
+    if (t->member >= 0) {
+        const ow_ai_hit hit = shot_hit(sim, pr, left, 1);
+        ow_ai_hurt(sim, (uint32_t)t->squad, t->member, &hit);
+    } else {
         ow_sim_damage_unit(sim, (uint32_t)t->squad, left);
+    }
 }
 
 /* 0x4A939B (ground), 0x4A9846 (world). The roll precedes the next
@@ -1500,6 +1531,7 @@ static void shot_bomblets(ow_sim *sim, const ow_sim_projectile *from)
         pr->active            = 1;
         pr->weapon_id         = OW_PROJ_BOMBLET;
         pr->owner_unit        = from->owner_unit;
+        pr->owner_member      = from->owner_member;
         pr->owner_player_slot = from->owner_player_slot;
         pr->owner_type        = from->owner_type;
         pr->ttl               = 180;
@@ -1521,9 +1553,9 @@ static void shot_bomblets(ow_sim *sim, const ow_sim_projectile *from)
     }
 }
 
-/* proj_detonate (0x4AB374) after the burst: everyone it reaches takes the
- * full damage. A Hydran's blast spares its own type; a player's own hurts him
- * too. */
+/* proj_detonate (0x4AB374) after the burst: everyone alive whom it reaches
+ * takes the full damage, in the order of the list of actors. A Hydran's blast
+ * spares its own type; a player's or a marine's own hurts him too. */
 static void shot_blast(ow_sim *sim, ow_sim_projectile *pr)
 {
     const ow_dpc_scene *scene = sim->has_dpc ? &sim->dpc : NULL;
@@ -1531,6 +1563,17 @@ static void shot_blast(ow_sim *sim, ow_sim_projectile *pr)
     uint32_t i;
 
     if (pr->blast <= 0) return;
+    for (i = 0u; i < sim->unit_count; i++) {
+        const ow_sim_unit *u = &sim->units[i];
+        const int32_t left = shot_past_armor(pr, u);
+        const ow_ai_hit hit = shot_hit(sim, pr, left, 0);
+        if (!u->active || !u->alive || left <= 0 || ow_ai_out_of_sight(sim, i)) continue;
+        if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) continue;
+        if (pr->owner_type >= 1000 && u->type_id == pr->owner_type) continue;
+        if (ow_ai_blast(sim, i, pr->pos, pr->blast, mine ? OW_AI_BLAST_MINE : OW_AI_BLAST_SHOT, &hit)) continue;
+        if (ow_proj_splash_can_hit(scene, pr->pos, u->pos, pr->blast, OW_PROJ_PLAYER_RADIUS, mine))
+            ow_sim_damage_unit(sim, i, left);
+    }
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         const ow_sim_remote_player *rp = &sim->players[i];
         if (!rp->active || !rp->alive || rp->hp <= 0 ||
@@ -1540,16 +1583,6 @@ static void shot_blast(ow_sim *sim, ow_sim_projectile *pr)
                                          (float)(pr->pos[0] - pr->prev_pos[0]),
                                          (float)(pr->pos[1] - pr->prev_pos[1]),
                                          (float)(pr->pos[2] - pr->prev_pos[2]));
-    }
-    for (i = 0u; i < sim->unit_count; i++) {
-        const ow_sim_unit *u = &sim->units[i];
-        const int32_t left = shot_past_armor(pr, u);
-        if (!u->active || !u->alive || left <= 0) continue;
-        if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) continue;
-        if (pr->owner_type >= 1000 && u->type_id == pr->owner_type) continue;
-        if (ow_ai_blast(sim, i, pr->pos, pr->blast, left, pr->damage, mine)) continue;
-        if (ow_proj_splash_can_hit(scene, pr->pos, u->pos, pr->blast, OW_PROJ_PLAYER_RADIUS, mine))
-            ow_sim_damage_unit(sim, i, left);
     }
     /* 0x426AFC, for any radius above 0 whatever the damage: armour can turn
      * it into an "attacked" event */
@@ -1866,11 +1899,12 @@ int ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx)
         if (player_slot == sim->local_player_slot) combat_sync_local_legacy_fields(sim);
         return 1;
     }
+    guided = wid == OW_WEAP_GUIDED_MISSILE || wid == OW_WEAP_ANTI_JUMP || wid == OW_WEAP_SWARM_MISSILE;
+    if (guided) rp->combat.fired = 1; /* 0x4703F0: as long as he pulls the trigger */
     if (*cooldown > 0 || *ammo <= 0) return 0;
 
     combat_sync_player_to_body(rp); /* a caller may have turned him */
     body = &rp->combat.body;
-    guided = wid == OW_WEAP_GUIDED_MISSILE || wid == OW_WEAP_ANTI_JUMP || wid == OW_WEAP_SWARM_MISSILE;
     memset(&shot, 0, sizeof shot);
     shot.weapon            = wid;
     shot.owner_unit        = (player_slot == sim->local_player_slot) ? sim->player.unit_index : -1;
@@ -1911,7 +1945,7 @@ int ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx)
         if (player_slot == sim->local_player_slot) combat_sync_local_legacy_fields(sim);
         return 0;
     }
-    rp->combat.fire_sig_ticks = 30;
+    if (slot_idx < 4) rp->combat.fired = 1;
     rp->fire_cooldown_ms      = (*cooldown * 1000) / (int32_t)OW_COMBAT_TICKS_PER_SEC;
 
     if (wid == OW_WEAP_OUTBALL) {
@@ -2499,6 +2533,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     float mdx = 0.0f, mdy = 0.0f;
     int mp_resp = 0, mp_oob = 0;
     int32_t end_res = 0;
+    int gliding;
     uint32_t s;
 
     if (!rp->active) return;
@@ -2541,11 +2576,6 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
         if (rp->combat.anti_jump_burn_ticks < 0) rp->combat.anti_jump_burn_ticks = 0;
         rp->jet_fuel -= burn_drain;
         if (rp->jet_fuel < 0) rp->jet_fuel = 0;
-    }
-
-    if (rp->combat.fire_sig_ticks > 0) {
-        rp->combat.fire_sig_ticks -= dt_ticks;
-        if (rp->combat.fire_sig_ticks < 0) rp->combat.fire_sig_ticks = 0;
     }
 
     /* Weapon cooldowns & per-slot recharge (0x475808 ow_weapon_cooldown_tick, mission.c:21704) */
@@ -2709,6 +2739,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     } else {
         ctx->prev_actions[slot] = 0u;
     }
+    gliding = rp->combat.body.glider_active;
 
     /* Save pre-step pose for compatibility telemetry */
     ctx->prev_pos[slot][0]    = rp->pos[0];
@@ -2723,7 +2754,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     /* Exact verified 0x428980 player_body_control_tick + 0x42B9D4 + 0x42BBCC + 0x42F8E0 */
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted,
-                                        is_local ? &sim->escorts : NULL};
+                                        is_local ? &sim->marines : NULL};
     /* In an assassin's grip the body gets no controls (0x47117C ticks it on
      * the empty input slot 1). The player can still fire. */
     const int held = rp->combat.body.held;
@@ -2812,18 +2843,6 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
         }
     }
 
-    /* Update radar signature (mission.c:26224-26403) */
-    {
-        int32_t sig = sp->radar_sig;
-        if (rp->combat.glider_active || rp->combat.fire_sig_ticks > 0) {
-            sig += OW_COMBAT_FIRE_SIG_BONUS;
-        }
-        if (rp->combat.cloak_ticks > 0) {
-            sig = 0;
-        }
-        rp->combat.radar_sig = sig;
-    }
-
     /* Weapon firing inputs & pickups (only while alive and not in death fall) */
     if (rp->alive && rp->hp > 0 && rp->combat.body.dead == 0u) {
         int slot_to_fire = -1;
@@ -2841,6 +2860,18 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
         /* Pickup check */
         (void)ow_combat_pickup_check(sim, slot);
+    }
+
+    /* 0x4711EC and 0x471681: how clearly he shows on the scanners: by his
+     * suit, more with the glider out, and more again for a shot. It sinks by
+     * a point a tick. A cloak hides him. */
+    {
+        const int32_t now = sp->radar_sig + (gliding ? OW_COMBAT_GLIDER_SIG : 0) +
+                            (rp->combat.fired ? OW_COMBAT_SHOT_SIG : 0);
+        rp->combat.radar_sig -= sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks;
+        if (rp->combat.radar_sig < now) rp->combat.radar_sig = now;
+        if (rp->combat.cloak_ticks > 0) rp->combat.radar_sig = 0;
+        rp->combat.fired = 0;
     }
 
     rp->combat.anim_time_s += dt_s;

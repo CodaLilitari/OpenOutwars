@@ -150,6 +150,12 @@ static void sim_push_text(ow_sim *sim, const char *raw)
     }
     expanded[out_i] = '\0';
 
+    /* player_hud_message_push (0x4740E4) drops what would be the ninth line
+     * to wait, and one that is the same as the last of them. */
+    if (sim->text_log_count >= sim->text_gone + 8u ||
+        (sim->text_log_count > sim->text_gone && strcmp(sim->text_log[sim->text_log_count - 1u], expanded) == 0)) {
+        return;
+    }
     if (sim->text_log_count < OW_SIM_TEXT_LOG_CAP) {
         copy_cstr(sim->text_log[sim->text_log_count++], sizeof(sim->text_log[0]), expanded);
     } else {
@@ -158,6 +164,19 @@ static void sim_push_text(ow_sim *sim, const char *raw)
             memcpy(sim->text_log[i - 1u], sim->text_log[i], sizeof(sim->text_log[0]));
         }
         copy_cstr(sim->text_log[OW_SIM_TEXT_LOG_CAP - 1u], sizeof(sim->text_log[0]), expanded);
+        if (sim->text_gone > 0u) sim->text_gone--;
+    }
+}
+
+/* local_hud_refresh (0x474354): the first line on the screen makes room for
+ * the next one after 240 ticks. */
+static void sim_text_tick(ow_sim *sim)
+{
+    if (sim->text_gone >= sim->text_log_count) return;
+    sim->text_ticks += sim->clock.dt_ticks;
+    if (sim->text_ticks > 240) {
+        sim->text_ticks = 0;
+        sim->text_gone++;
     }
 }
 
@@ -210,6 +229,31 @@ static void sim_broadcast_event(ow_sim *sim, uint8_t kind,
             sim_fire_trigger(sim, t, depth + 1);
         }
     }
+}
+
+static void sim_kill_unit(ow_sim *sim, uint32_t unit_idx);
+
+/* unit_activate (0x4143E0): the whole squad, unhurt, at the place and with
+ * the order that the mission gave it. No event comes of it. A unit flagged
+ * as the striker is left as it is (0x48546F), and so is a player's without a
+ * squad, which has no record there. */
+static void sim_activate_unit(ow_sim *sim, uint32_t unit_idx)
+{
+    const ow_mis_unit *mu = &sim->mission.units[unit_idx];
+    ow_sim_unit *u = &sim->units[unit_idx];
+    if ((mu->flags & 0x10u) != 0u) return;
+    if ((u->is_player || (int32_t)unit_idx == sim->player.unit_index) && u->wingman_count <= 0) return;
+    u->active = 1;
+    u->alive  = 1;
+    u->hp     = u->max_hp;
+    memcpy(u->pos, mu->world_pos, sizeof u->pos);
+    u->pos_frac[0] = u->pos_frac[1] = u->pos_frac[2] = 0.0f;
+    u->active_order    = mu->order_count > 0u ? 0 : -1;
+    u->route_step      = 0;
+    u->arrived_members = 0;
+    u->target_unit     = -1;
+    u->target_player   = -1;
+    ow_ai_activate(sim, unit_idx);
 }
 
 static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
@@ -271,26 +315,14 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
             ow_sim_unit *u = &sim->units[p0];
             switch (p1) {
             case 0: /* Initialize / activate */
-                u->active = 1;
-                u->alive  = 1;
-                if (u->hp <= 0) u->hp = u->max_hp;
-                sim_broadcast_event(sim, 1u, p0, 0, 0, 0, depth + 1);
+                sim_activate_unit(sim, (uint32_t)p0);
                 break;
             case 1: /* Eliminate / kill */
-                /* actor_die (0x453EA0) leaves the active bit alone. A
-                 * dropship keeps its squad member even at zero HP. */
-                u->hp = 0;
-                if (u->type_id != 5012 && u->alive) {
-                    u->alive = 0;
-                    sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
-                }
+                sim_kill_unit(sim, (uint32_t)p0);
                 break;
             case 2: /* Clear flag */
-                if (p2 == 0) {
-                    u->alive  = 0;
-                    u->active = 0;
-                    u->hp     = 0;
-                    sim_broadcast_event(sim, 1u, p0, 3, 0, 0, depth + 1);
+                if (p2 == 0) { /* 0x485488: no more active means dead */
+                    sim_kill_unit(sim, (uint32_t)p0);
                 } else if (p2 == 1) {
                     u->invulnerable = 0;
                 } else if (p2 == 2) {
@@ -312,8 +344,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 }
                 break;
             case 6: /* Unit joins player */
-                u->side   = 0;
-                u->active = 1;
+                ow_ai_join_player(sim, (uint32_t)p0);
                 break;
             default:
                 break;
@@ -548,6 +579,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->total_triggers_fired   = 0u;
     sim->trigger_depth          = 0;
     sim->text_log_count         = 0u;
+    sim->text_gone              = 0u;
+    sim->text_ticks             = 0;
     sim->audio_queue_count      = 0u;
     sim->audio_event_count      = 0u;
     sim->fx_event_count         = 0u;
@@ -800,30 +833,45 @@ void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in)
  * Combat / Destructible Event Helpers
  * --------------------------------------------------------------------------- */
 
+void ow_sim_unit_hit(ow_sim *sim, uint32_t unit_idx, int32_t lost)
+{
+    ow_sim_unit *u = &sim->units[unit_idx];
+    /* a squad keeps a point as long as somebody lives */
+    u->hp = lost < u->hp ? u->hp - lost : 1;
+    ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)unit_idx, lost > 0 ? 2 : 1, 0, 0);
+}
+
+void ow_sim_unit_dies(ow_sim *sim, uint32_t unit_idx)
+{
+    ow_sim_unit *u = &sim->units[unit_idx];
+    u->hp = 0;
+    /* actor_die (0x453EA0) takes everybody off the squad's count but a
+     * dropship of the player's side (0x453EED). That squad counts as living
+     * until its next update. All stay active: to leave is something else. */
+    if (u->type_id != 5012) u->alive = 0;
+    ow_sim_broadcast_trigger_event(sim, 1u, (int32_t)unit_idx, 3, 0, 0);
+}
+
+/* unit_kill (0x414364) */
+static void sim_kill_unit(ow_sim *sim, uint32_t unit_idx)
+{
+    const ow_sim_unit *u = &sim->units[unit_idx];
+    if (u->alive && u->hp > 0 && !ow_ai_kill(sim, unit_idx))
+        ow_sim_unit_dies(sim, unit_idx);
+}
+
 void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage)
 {
     ow_sim_unit *u;
+    int dead;
     if (sim == NULL || !sim->loaded || unit_idx >= sim->unit_count || damage <= 0) {
         return;
     }
     u = &sim->units[unit_idx];
-    if (!u->alive) {
-        return;
-    }
-    if (u->invulnerable) {
-        sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 1, 0, 0, 0);
-        return;
-    }
-    u->hp -= damage;
-    if (u->hp <= 0) {
-        u->hp     = 0;
-        u->alive  = 0;
-        /* actor_die (0x453EA0) drops the last member but leaves the squad
-         * active, just as for scripted kills. Exit and clear are separate actions. */
-        sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 3, 0, 0, 0);
-    } else {
-        sim_broadcast_event(sim, 1u, (int32_t)unit_idx, 2, 0, 0, 0);
-    }
+    if (!u->alive || u->hp <= 0 || u->invulnerable) return; /* 0x4548DC, 0x454936: before any event */
+    dead = damage >= u->hp;
+    ow_sim_unit_hit(sim, unit_idx, damage);
+    if (dead) sim_kill_unit(sim, unit_idx);
     ow_ai_reset_target_scan(sim, unit_idx);
 }
 
@@ -1332,6 +1380,7 @@ void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
     sim->clock_exact = 0;
     ow_body_frame_clock_update(&sim->clock, 0, dt_ms * 1000u);
     sim_step_internal(sim, dt_ms, (uint64_t)dt_ms * 1000u);
+    sim_text_tick(sim);
 }
 
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us)
@@ -1357,6 +1406,7 @@ void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us)
     if (dt_ms < 1u)   dt_ms = 1u;
     if (dt_ms > 500u) dt_ms = 500u;
     sim_step_internal(sim, dt_ms, adv_us);
+    sim_text_tick(sim);
 }
 
 uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids)

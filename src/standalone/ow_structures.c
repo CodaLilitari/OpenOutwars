@@ -7,6 +7,7 @@
  * choose particle counts and kinds; the standalone's generator is not the
  * original's, so those draws are not made (each place is marked). */
 #include "standalone/ow_structures.h"
+#include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_proj_core.h"
@@ -461,12 +462,32 @@ void ow_struct_blast(ow_sim *sim, const int32_t pos[3], int32_t radius, int32_t 
 
     if (sim == NULL || pos == NULL || radius < 1) return;
 
-    /* The original walks its actor list (0x436754/0x436738): every active
-     * live actor within vec3_distance <= radius + extra (0xA0, or the model
-     * radius for kind 2) with a clear world ray to the blast takes the damage
-     * through its damage method with a minimum of 1. The standalone has no
-     * actor list yet: players come first, then the units, as in
-     * ow_combat_explode, and every one uses the 0xA0 margin. */
+    /* structure_blast (0x425F2C) walks the actor list: every attached live
+     * actor within vec3_distance <= radius + its size (its model's bound, or
+     * 0xA0 for a player) with a clear world ray to the blast takes the damage
+     * through its damage method, with a minimum of 1. A squad that is not
+     * tracked member by member stands for them, with 0xA0. */
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
+        const ow_sim_unit *u = &sim->units[i];
+        const int32_t eff = (int32_t)dmg - u->armor < 1 ? 1 : (int32_t)dmg - u->armor;
+        int32_t at[3];
+        ow_ai_hit hit;
+        if (!u->active || !u->alive || ow_ai_out_of_sight(sim, i)) continue;
+        if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) {
+            continue;
+        }
+        memcpy(at, pos, sizeof at);
+        memset(&hit, 0, sizeof hit);
+        hit.damage = eff;
+        hit.raw    = dmg;
+        if (ow_ai_blast(sim, i, at, radius, OW_AI_BLAST_STRUCTURE, &hit)) continue;
+        if (ow_proj_dist_approx(u->pos, pos) > wadd(0xA0, radius)) continue;
+        if (sim->has_dpc && sim->dpc.raw_data != NULL) {
+            ow_col_ray_result ray;
+            if (ow_col_hierarchy_raycast(&sim->dpc, u->pos, pos, 0, &ray) != 0) continue;
+        }
+        ow_sim_damage_unit(sim, i, eff);
+    }
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         ow_sim_remote_player *rp = &sim->players[i];
         if (!rp->active || !rp->alive || rp->hp <= 0) continue;
@@ -479,24 +500,6 @@ void ow_struct_blast(ow_sim *sim, const int32_t pos[3], int32_t radius, int32_t 
                                          (float)(int16_t)wsub(rp->pos[0], pos[0]),
                                          (float)(int16_t)wsub(rp->pos[1], pos[1]),
                                          (float)(int16_t)wsub(rp->pos[2], pos[2]));
-    }
-    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
-        const ow_sim_unit *u = &sim->units[i];
-        int64_t eff;
-        if (!u->active || !u->alive) continue;
-        if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) {
-            continue;
-        }
-        if (ow_proj_dist_approx(u->pos, pos) > wadd(0xA0, radius)) continue;
-        if (sim->has_dpc && sim->dpc.raw_data != NULL) {
-            ow_col_ray_result ray;
-            if (ow_col_hierarchy_raycast(&sim->dpc, u->pos, pos, 0, &ray) != 0) continue;
-        }
-        /* the unit classes' damage methods are not ported yet: armour is
-         * taken off as ow_combat_explode does, with the blast's minimum of 1 */
-        eff = (int64_t)dmg - (int64_t)u->armor;
-        if (eff < 1) eff = 1;
-        ow_sim_damage_unit(sim, i, (int32_t)eff);
     }
 
     ow_struct_splash(sim, pos, radius, (int32_t)dmg);

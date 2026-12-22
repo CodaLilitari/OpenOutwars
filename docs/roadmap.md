@@ -121,6 +121,7 @@ Set on 21 December 2026. The unit parity goal below covers what the eight record
 | `main` on 21 December (#34) | 181 of 411 | 304 of 611 |
 | with milestone 1 (#36) | 266 of 411 | 416 of 611 |
 | with milestone 2 (#37) | 306 of 411 | 471 of 611 |
+| with the marines | 319 of 411 | 495 of 611 |
 
 The milestones, each with the squads it completes:
 
@@ -128,9 +129,11 @@ The milestones, each with the squads it completes:
 2. **The assassins** (1070, 1080 and 1210; 40 squads). *Status, 21 December:* done. The branch of their hunt that was missing, the [grab at the player](reverse-engineering.md#the-walking-assassin), is ported: they seize the player, carry it up and drop it, and the jetpack breaks the grip. They also use both of their weapons, and every shot meets the eight classes that are hit member by member (these three, the laborers, the defenders and the flying assassin) one member at a time.
 3. **The other ground classes** (next: berzerkers 1150 and 1160, spawn 1190, hopper 1230, shredder 1250, royal guard 1260; 36 squads). One Hold (`0x47E3D8`) serves all six. Each family has its own fight at `+0x184`.
 4. **The flyers and dropships** (1040, 1060, 1200, 1300, 5012 and 5028; 31 squads).
-5. **The rest** (38 squads): turrets (1100), marines, vehicles, and the single bosses and special units. Most of these register no rules, so their ticks decide what they do.
+5. **The rest** (38 squads): turrets (1100), marines, vehicles, and the single bosses and special units. Most of these register no rules, so their ticks decide what they do. *Status, 22 December:* the 15 squads of [marines](reverse-engineering.md#marines) are done, and with them the player's own squad, which the count leaves out. The player's shots hit his squadmates, and they answer as in the original.
 
-Three things go with it. The recordings check the rules together, where the emulation checks them one at a time, so new recordings with longer fights are wanted for each milestone. What the squads fire has to fly as in the original too, and since 21 December [every weapon's shots do](reverse-engineering.md#projectiles), but for the pull of one boss's bolt (weapon 34, type 1270). And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
+Four things go with it. The recordings check the rules together, where the emulation checks them one at a time, so new recordings with longer fights are wanted for each milestone. What the squads fire has to fly as in the original too, and since 21 December [every weapon's shots do](reverse-engineering.md#projectiles), but for the pull of one boss's bolt (weapon 34, type 1270). What the squads do has to be seen: every member is drawn now, but the Hydrans keep one pose, although their models have the frames and the brain already says which motion they are in ([Switches in the units' models](reverse-engineering.md#models-and-textures)). And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
+
+Smaller things that belong to the squads and are still open: the player's [commands to his squad](reverse-engineering.md#marines) (`0x486394`); Hydrans that stop the player's body, as marines do; the pickup for the sensors, which in the port also hides the player from multiplayer scans, while the original's only sees farther; and the original's look for bursts, for which the port still draws plain shapes.
 
 ## Goal: unit parity in the eight traces
 

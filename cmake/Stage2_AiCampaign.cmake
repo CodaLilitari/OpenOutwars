@@ -48,6 +48,13 @@ function(ow_stage2_register_ai_campaign_tests)
         set_tests_properties(phase4_ai_campaign PROPERTIES
             ENVIRONMENT "${_ow_s2_ai_env}"
         )
+
+        add_executable(test_squads tests/phase4/test_squads.c)
+        target_link_libraries(test_squads PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_squads COMMAND test_squads)
+        set_tests_properties(phase4_squads PROPERTIES
+            ENVIRONMENT "${_ow_s2_ai_env}"
+        )
     endif()
 endfunction()
 

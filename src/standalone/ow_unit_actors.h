@@ -24,6 +24,7 @@
 #include "ow_formats.h"
 #include "ow_hydran.h"
 #include "ow_hy_rules.h"
+#include "ow_marine.h"
 #include "ow_unit_setup.h"
 
 #ifdef __cplusplus
@@ -39,56 +40,33 @@ extern "C" {
  * the other classes. */
 int ow_ua_hydran_class(int32_t type, int32_t *height, int32_t *speed);
 
-typedef enum ow_ua_mode {
-    OW_UA_WALK, OW_UA_JET, OW_UA_GLIDE
-} ow_ua_mode;
-
-typedef struct ow_ua_marine {
-    int32_t hold_pos[3];  /* +0x188: location at the start of Hold */
-    int holding;
-    int32_t aim_actor;    /* previous clear sight test, -1 for no target */
-    int fire_request;
-    int16_t facing[3];    /* +0x194: pre-move look angles */
-    int32_t rifle;        /* +0x358: equipped slot */
-    int32_t burst_wait;   /* +0x170: extra fire roll while positive */
-    int32_t weapon[3];    /* slot index and weapon ID can differ */
-    int32_t ammo[3], cooldown[3], recharge[3];
-    int rifles_loaded;
-    ow_hy_shot shot;      /* the last one */
-    int32_t idle_time;
-    uint32_t clip_frames; /* current motion length from the mounted suit */
-    uint8_t idle_clip;  /* motion slot at +0x4A4, including moving clips */
-    int32_t goal[3];      /* +0x1B0: current movement target */
-    int32_t velocity[3];  /* +0x1E4: local displacement per update */
-    ow_ua_mode mode;      /* +0x248, +0x240, +0x244 */
-    int32_t sweep, offset, divisor; /* +0x1D8..+0x1E0: avoidance search */
-    int detour;           /* +0x1AC */
-    int thrust;           /* +0x24C */
-} ow_ua_marine;
-
 typedef struct ow_ua_member {
     int32_t            exists;  /* the factory made it */
     int32_t            visual;  /* pool slot while attached (+0x04), -1 when not */
     int32_t            alive;
+    int32_t            rank;    /* +0x150: his number among the living */
     int32_t            signature; /* actor +0x12, decays towards +0x160 */
     ow_hy_actor        hy;      /* pos, angles, ground state (all classes keep pos and ang
                                    here); hy.model.ang is the visual's, kept in the pool */
     ow_unit_setup_vals vals;    /* the setup's drawn values */
     int32_t            laborer; /* ground actors with implemented member rules */
     ow_hy_laborer      lab;
-    ow_ua_marine       marine;
+    ow_marine          marine;
 } ow_ua_member;
 
 typedef struct ow_ua_squad {
     int32_t       mis_index;    /* -1 for a slot with no squad */
     int32_t       type;
-    int           drop;         /* player squad in a glider start */
+    int           escort;       /* +0xA5: the player's squad, until it turns on him */
+    int           drop;         /* made in a mission that begins in the air (world +0x30B4) */
     int32_t       hydran;       /* moves with hydran_move */
     int32_t       materialized;
     uint16_t      word_e0;      /* the load's draw: the target scan timer's start */
     uint8_t       formation;
     int16_t       ang[3];       /* the squad's angles (+0x60): the .MIS's, then its first member's */
+    int16_t       faced[3];     /* those of its matrix (+0x68), which its last update began with */
     int32_t       members;
+    int32_t       living;       /* +0x3B */
     int32_t       first_actor;  /* member 0's index in the actor list (+0x3C) */
     int32_t       side;         /* the members' +0x18 (the squad's +0x44) */
     uint8_t       target_kind;  /* +0xDA: 0 none, 1 a unit, 2 the player */
@@ -118,21 +96,33 @@ typedef struct ow_unit_actors {
     int32_t      vis_pos[OW_UA_VISUALS][3];
     uint32_t     load_draws;
     int32_t      global_74852c;
+    int32_t      actors;                        /* the members of all squads; the player comes next */
+    ow_marine_common marines;
 } ow_unit_actors;
 
-/* Test each attached visual in order. On a hit, optionally return the
- * member body position for the impact midpoint. A miss leaves it alone. */
-/* Whether shots meet this class's members one by one: the classes whose
- * damage slot (vtable +0x08) is ported, 0x4451A0, 0x4241A0, 0x41A588 (each
- * 0x448128 and nothing else that lasts) and the flying assassin's 0x454900. */
+/* Whether shots meet this class's members one by one: the classes with rules
+ * whose damage slot (vtable +0x08) is known. The ground Hydrans' (0x4451A0,
+ * 0x4241A0, 0x41A588, 0x44FE18, 0x439CEC) are 0x448128 and nothing else that
+ * lasts; the flying assassin and the dropship have 0x454900, the marines
+ * 0x4A1A0C. */
 int ow_ua_member_hits(int32_t type);
-int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
-                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
-/* 0x454900 on the two flying classes. No ground reaction lift. */
-int32_t ow_ua_flyer_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
-                           uint32_t *seed);
-int32_t ow_ua_defender_damage(ow_unit_actors *ua, ow_ua_member *mb, int32_t damage,
-                              int32_t raw, int invulnerable, uint32_t *seed);
+/* Whether a shot that flew from start to end touches a member: an attached
+ * one who lives, or a marine who has fallen where he stood. radius is his
+ * model's bound, joint a suit's pose or NULL. */
+int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, const ow_dpc_scene *model,
+                         const ow_col_joint *joint, const int32_t start[3], const int32_t end[3]);
+/* The damage slot of member m of squad s, after the armour. raw, the shot's
+ * own damage, decides how far a ground Hydran is thrown up, invulnerable or
+ * not. Returns what he lost. */
+int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t raw,
+                            int invulnerable, uint32_t *seed, const ow_ua_witness *told);
+/* actor_die (0x453EA0), the vtable's +0x30, for any class: if the player
+ * could see him, he bursts, and most Hydrans break up. The squad's count and
+ * its event are the caller's. */
+void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed);
+/* unit_activate (0x4143E0): the whole squad, unhurt, back where the mission
+ * put it, around pos in the direction that it had last. */
+void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t hp);
 void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
                          int type, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);
@@ -176,11 +166,10 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3]);
 
-/* Order 9 on the player's squad. Output the active members' centroid
- * and the first live actor's angles. */
-int ow_ua_escort(ow_unit_actors *ua, uint32_t s, const ow_hy_world *w,
-                 const int16_t player_ang[3], ow_hy_ground_fn ground,
-                 void *user, uint32_t *seed, int32_t pos[3], int16_t ang[3]);
+/* 0x453D5B to 0x453DFA: how clearly a member shows on the scanners after
+ * his tick: 200, up to 400 for his movement, and 300 for a shot. It sinks
+ * by a point a tick. */
+void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt);
 
 /* Whether a squad of this class runs the original's rules on this order
  * (its command and target type). tests/phase4/test_rule_coverage.c counts

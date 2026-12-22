@@ -16,6 +16,8 @@
 
 #include "standalone/ow_render_scene.h"
 
+#include "standalone/ow_ai.h"
+#include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
 
 #include <ctype.h>
@@ -901,20 +903,52 @@ static void rs_draw_fallback_unit(ow_renderer *ren, const float pos[3], float ya
     }
 }
 
+/* Where a figure stands, and where its right, front and top are */
+typedef struct ow_rs_stance {
+    float pos[3];
+    float axis[3][3];
+} ow_rs_stance;
+
+static void rs_stand_upright(ow_rs_stance *st, const float pos[3], float yaw_deg)
+{
+    float yaw_d = isfinite(yaw_deg) ? fmodf(yaw_deg, 360.0f) : 0.0f;
+    float yaw_r = yaw_d * (OW_PI_F / 180.0f);
+    memset(st, 0, sizeof *st);
+    memcpy(st->pos, pos, sizeof st->pos);
+    st->axis[0][0] = st->axis[1][1] = cosf(yaw_r);
+    st->axis[1][0] = sinf(yaw_r);
+    st->axis[0][1] = -st->axis[1][0];
+    st->axis[2][2] = 1.0f;
+}
+
+/* At a visual's place, turned as it is */
+static void rs_stand_at(ow_rs_stance *st, const int32_t pos[3], const int16_t ang[3])
+{
+    int32_t rows[9];
+    int i, k;
+    ow_col_angles_to_matrix(ang, rows);
+    for (i = 0; i < 3; i++) {
+        st->pos[i] = (float)pos[i];
+        for (k = 0; k < 3; k++) st->axis[i][k] = (float)rows[3 * i + k] / 4096.0f;
+    }
+}
+
 /* Render an evaluated ow_dpc_skeleton in world space with directional lighting & cloak support. */
 static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
                              const ow_rs_skel_entry *ent,
                              const ow_mc_motion *clip, float anim_time_s, int loop,
-                             const float pos[3], float yaw_deg,
+                             const ow_rs_stance *at,
                              const uint8_t tint[4], int cloaked,
                              int glider, int jet_on, const float eye[3])
 {
     float bone_mats[OW_SKEL_MAX_BONES][16];
-    float yaw_d = isfinite(yaw_deg) ? fmodf(yaw_deg, 360.0f) : 0.0f;
-    float yaw_r = yaw_d * (OW_PI_F / 180.0f);
-    float cy = cosf(yaw_r), sy = sinf(yaw_r);
+    const float *right = at->axis[0], *front = at->axis[1], *top = at->axis[2];
+    /* A suit's skeleton is evaluated with its face toward -Y and its right arm
+     * toward -X; the models without joints face +Y. */
+    const float side = ent->has_mc_bones ? -1.0f : 1.0f;
+    /* Its motion puts a suit's feet on the ground; its joints' own places do not. */
+    const float lift = ent->has_mc_bones && clip == NULL ? ent->z_bias : 0.0f;
     uint32_t n, m, vi;
-    float base_z = pos[2] + ent->z_bias;
 
     /* Ensure lazily-loaded unit textures are uploaded BEFORE the first draw. */
     if (!s->unit_textures_uploaded || s->uploaded_ren != ren) {
@@ -953,15 +987,11 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
                 float mx = bm[0] * src->x + bm[4] * src->y + bm[8]  * src->z + bm[12];
                 float my = bm[1] * src->x + bm[5] * src->y + bm[9]  * src->z + bm[13];
                 float mz = bm[2] * src->x + bm[6] * src->y + bm[10] * src->z + bm[14];
-                /* Model space -> world space:
-                 * Evaluated Outwars unit skeletons face -Y (visor/rifle) with
-                 * backpack at +Y and right arm at -X, while world forward is
-                 * (+sin(yaw), +cos(yaw)) and world right is (+cos(yaw), -sin(yaw)).
-                 * Rotate model space 180 deg around +Z before applying Rz(-yaw):
-                 *   (-mx, -my) -> world ( -mx*cy - my*sy, +mx*sy - my*cy ). */
-                float wx = pos[0] - mx * cy - my * sy;
-                float wy = pos[1] + mx * sy - my * cy;
-                float wz = base_z + mz;
+                /* Model space -> world space */
+                float lx = side * mx, ly = side * my, lz = mz + lift;
+                float wx = at->pos[0] + right[0] * lx + front[0] * ly + top[0] * lz;
+                float wy = at->pos[1] + right[1] * lx + front[1] * ly + top[1] * lz;
+                float wz = at->pos[2] + right[2] * lx + front[2] * ly + top[2] * lz;
                 float dx = wx - eye[0];
                 float dy = wy - eye[1];
                 float dz = wz - eye[2];
@@ -1003,21 +1033,60 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
     if (glider) {
         uint8_t wing_c[4] = { 170u, 224u, 255u, 210u };
         float wc[3];
-        wc[0] = pos[0] - sy * 18.0f;
-        wc[1] = pos[1] - cy * 18.0f;
-        wc[2] = pos[2] + 34.0f;
-        rs_draw_box(ren, wc, 138.0f, 30.0f, 4.0f, yaw_r, wing_c, OW_BLEND_SEMI_TRANS, 1u, eye);
+        for (n = 0u; n < 3u; n++) wc[n] = at->pos[n] - front[n] * 18.0f + top[n] * 34.0f;
+        rs_draw_box(ren, wc, 138.0f, 30.0f, 4.0f, atan2f(front[0], front[1]), wing_c, OW_BLEND_SEMI_TRANS, 1u, eye);
     }
     if (jet_on) {
+        const float yaw_r = atan2f(front[0], front[1]);
         uint8_t f_outer[4] = { 255u, 148u, 36u, 200u };
         uint8_t f_core[4]  = { 255u, 240u, 160u, 230u };
         float fc[3];
         float flicker = 0.85f + 0.30f * sinf(s->time_s * 42.0f);
-        fc[0] = pos[0] - sy * 24.0f;
-        fc[1] = pos[1] - cy * 24.0f;
-        fc[2] = pos[2] - 26.0f;
+        for (n = 0u; n < 3u; n++) fc[n] = at->pos[n] - front[n] * 24.0f - top[n] * 26.0f;
         rs_draw_octahedron(ren, fc, 14.0f * flicker, 46.0f * flicker, yaw_r, f_outer, OW_BLEND_ADDITIVE, eye);
         rs_draw_octahedron(ren, fc, 7.0f * flicker, 26.0f * flicker, yaw_r, f_core, OW_BLEND_ADDITIVE, eye);
+    }
+}
+
+static const uint8_t *rs_side_color(int32_t side)
+{
+    static const uint8_t k_side[3][4] = {
+        { 64u, 232u, 112u, 255u }, { 240u, 72u, 56u, 255u }, { 240u, 216u, 64u, 255u }
+    };
+    return k_side[side == 0 || side == 1 ? side : 2];
+}
+
+/* A squad's members, each where his visual is */
+static void rs_draw_squad(ow_render_scene *scene, ow_renderer *ren, const ow_sim *sim, uint32_t ui, const float eye[3])
+{
+    static const uint8_t white[4] = { 255u, 255u, 255u, 255u };
+    enum { CLIP_GLIDE = 13 };
+    const int mates = (int32_t)ui == sim->player.unit_index;
+    const int n = ow_ai_member_count(sim, ui);
+    int i;
+    for (i = 0; i < n; i++) {
+        ow_ai_member_view v;
+        ow_rs_skel_entry *sk;
+        ow_rs_stance at;
+        if (!ow_ai_member_get(sim, ui, i, &v) || !v.shown) continue;
+        rs_stand_at(&at, v.visual_pos, v.visual_ang);
+        sk = rs_get_or_load_skel(scene, mates ? rs_suit_dpc_name(sim->mission.suit, v.female)
+                                              : sim->mission.units[ui].unit_file);
+        if (sk == NULL) {
+            rs_draw_fallback_unit(ren, at.pos, atan2f(at.axis[1][0], at.axis[1][1]) * (180.0f / OW_PI_F),
+                                  rs_side_color(sim->units[ui].side), (float)v.clip_time / 60.0f, v.clip != 0,
+                                  v.gliding, v.thrust, eye);
+            continue;
+        }
+        {
+            const ow_mc_motion *mc = NULL;
+            if (sk->has_mc_bones && sim->suit_motion[v.female] != NULL) {
+                mc = &sim->suit_motion[v.female][v.gliding ? CLIP_GLIDE : v.clip];
+                if (mc->frame_count == 0u) mc = NULL;
+            }
+            rs_draw_skeleton(scene, ren, sk, mc, (float)v.clip_time / 60.0f, 0, &at, white, 0,
+                             v.gliding, v.thrust, eye);
+        }
     }
 }
 
@@ -1348,8 +1417,10 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         if (sk != NULL) {
             const ow_mc_motion *mc = scene->clip_loaded[gender][clip_id]
                                    ? &scene->clips[gender][clip_id] : NULL;
+            ow_rs_stance at;
+            rs_stand_upright(&at, ppos, sim->player.yaw_deg);
             rs_draw_skeleton(scene, ren, sk, mc, pa->anim_time_s, 1,
-                             ppos, sim->player.yaw_deg, white, cloaked,
+                             &at, white, cloaked,
                              sim->player.combat.glider_active, jet_on, cam->eye);
         } else {
             rs_draw_fallback_unit(ren, ppos, sim->player.yaw_deg, fb_col,
@@ -1398,9 +1469,11 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         if (sk != NULL) {
             const ow_mc_motion *mc = scene->clip_loaded[gender][clip_id]
                                    ? &scene->clips[gender][clip_id] : NULL;
+            ow_rs_stance at;
+            rs_stand_upright(&at, rpos, rp->yaw_deg);
             rs_draw_skeleton(scene, ren, sk, mc,
                              rp->alive ? pa->anim_time_s : pa->death_time_s,
-                             rp->alive ? 1 : 0, rpos, rp->yaw_deg, tint,
+                             rp->alive ? 1 : 0, &at, tint,
                              rp->combat.cloak_ticks > 0,
                              rp->combat.glider_active, !rp->grounded, cam->eye);
         } else {
@@ -1417,39 +1490,33 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         ow_rs_entity_anim *ua = &scene->unit_anim[i];
         float upos[3];
         float speed = 0.0f;
-        int clip_id = OW_CLIP_STAND;
+        int clip_id;
         ow_rs_skel_entry *sk = NULL;
         uint8_t tint[4] = { 255u, 255u, 255u, 255u };
-        uint8_t fb_col[4];
 
-        if (!u->active) continue;
+        if (!u->active || ow_ai_out_of_sight(sim, i)) continue;
+        if (ow_ai_member_count(sim, i) > 0) {
+            rs_draw_squad(scene, ren, sim, i, cam->eye);
+            continue;
+        }
         if (u->is_player || (int32_t)i == sim->player.unit_index) continue;
 
-        if (!u->alive) {
-            if (!ua->was_alive && ua->death_time_s >= 2.0f) continue;
-            ua->was_alive = 0;
-            ua->death_time_s += dt_s;
-            if (ua->death_time_s >= 2.0f) continue;
-            clip_id = OW_CLIP_DEATH;
-        } else {
-            if (ua->initialized && dt_s > 0.001f) {
-                float dx = (float)((int64_t)u->pos[0] - (int64_t)ua->last_pos[0]);
-                float dy = (float)((int64_t)u->pos[1] - (int64_t)ua->last_pos[1]);
-                speed = sqrtf(dx * dx + dy * dy) / dt_s;
-            }
-            ua->last_pos[0] = u->pos[0];
-            ua->last_pos[1] = u->pos[1];
-            ua->last_pos[2] = u->pos[2];
-            ua->initialized = 1;
-            ua->was_alive   = 1;
-            ua->death_time_s = 0.0f;
-            ua->anim_time_s += dt_s;
-
-            if (u->fire_cd_ticks > 0) clip_id = OW_CLIP_FIRE;
-            else if (speed > 450.0f)  clip_id = OW_CLIP_RUN;
-            else if (speed > 30.0f)   clip_id = OW_CLIP_WALK;
-            else                      clip_id = OW_CLIP_STAND;
+        if (!u->alive || u->hp <= 0) continue; /* they have burst (ow_ai_kill) */
+        if (ua->initialized && dt_s > 0.001f) {
+            float dx = (float)((int64_t)u->pos[0] - (int64_t)ua->last_pos[0]);
+            float dy = (float)((int64_t)u->pos[1] - (int64_t)ua->last_pos[1]);
+            speed = sqrtf(dx * dx + dy * dy) / dt_s;
         }
+        ua->last_pos[0] = u->pos[0];
+        ua->last_pos[1] = u->pos[1];
+        ua->last_pos[2] = u->pos[2];
+        ua->initialized = 1;
+        ua->anim_time_s += dt_s;
+
+        if (u->fire_cd_ticks > 0) clip_id = OW_CLIP_FIRE;
+        else if (speed > 450.0f)  clip_id = OW_CLIP_RUN;
+        else if (speed > 30.0f)   clip_id = OW_CLIP_WALK;
+        else                      clip_id = OW_CLIP_STAND;
 
         upos[0] = (float)u->pos[0];
         upos[1] = (float)u->pos[1];
@@ -1462,23 +1529,17 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
             sk = rs_get_or_load_skel(scene, "scout_ma.dpc");
         }
 
-        if (u->side == 0) {
-            fb_col[0] = 64u; fb_col[1] = 232u; fb_col[2] = 112u; fb_col[3] = 255u;
-        } else if (u->side == 1) {
-            fb_col[0] = 240u; fb_col[1] = 72u; fb_col[2] = 56u; fb_col[3] = 255u;
-        } else {
-            fb_col[0] = 240u; fb_col[1] = 216u; fb_col[2] = 64u; fb_col[3] = 255u;
-        }
-
         if (sk != NULL) {
             const ow_mc_motion *mc = (sk->has_mc_bones && scene->clip_loaded[0][clip_id])
                                    ? &scene->clips[0][clip_id] : NULL;
-            float t_use = u->alive ? ((u->anim_time_s > 0.0f) ? u->anim_time_s : ua->anim_time_s)
-                                   : ua->death_time_s;
-            rs_draw_skeleton(scene, ren, sk, mc, t_use, u->alive ? 1 : 0,
-                             upos, u->yaw_deg, tint, 0, 0, 0, cam->eye);
+            float t_use = (u->anim_time_s > 0.0f) ? u->anim_time_s : ua->anim_time_s;
+            ow_rs_stance at;
+            rs_stand_upright(&at, upos, u->yaw_deg);
+            if (mc == NULL) at.pos[2] += sk->z_bias;
+            rs_draw_skeleton(scene, ren, sk, mc, t_use, 1,
+                             &at, tint, 0, 0, 0, cam->eye);
         } else {
-            rs_draw_fallback_unit(ren, upos, u->yaw_deg, fb_col,
+            rs_draw_fallback_unit(ren, upos, u->yaw_deg, rs_side_color(u->side),
                                   ua->anim_time_s, speed > 30.0f, 0, 0, cam->eye);
         }
     }
