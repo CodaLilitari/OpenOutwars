@@ -64,11 +64,22 @@ Until a certificate is recorded below, the release workflow gives the APK a thro
 
 ## Each release
 
-While no release key is built in (as now): tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` builds every platform and publishes the release with the bundles and `SHA256SUMS.txt`; its notes say it is unsigned. Running the workflow by hand creates a draft unless told otherwise.
+The tag is the version. `.github/workflows/release.yml` passes it to every build, and `tools/release_audit.py` then checks the bundles before anything is published: every platform's bundle is there, every client in them reports the tag's version, each bundle holds the license files, and none holds a file of the game.
+
+The same workflow runs on every push to `main`, and on pull requests that change how releases are built, as a **rehearsal**: it builds and audits the bundles as `vX.Y.Z-ci.N` and stops before publishing. Rehearsals never see the signing secrets. Their bundles can be downloaded from the run's page for 14 days.
+
+While no release key is built in (as now):
+
+1. On GitHub, open Actions → OpenOutwars Multi-Platform Release and check that the newest rehearsal on `main` passed.
+2. On the same page choose **Run workflow**, enter the tag (`vX.Y.Z`) and leave the draft box ticked. When the run is done, the release waits as a draft under Releases: nothing is public, and the tag does not exist yet.
+3. Read the draft and publish it. That puts the tag on the commit that was built. The notes say that the release is unsigned.
+4. Set `OW_CLIENT_VERSION` in `CMakeLists.txt` to the next release with `-dev`, such as `0.3.0-dev`. Builds from source report that version, newer than the release just made.
+
+Pushing a tag `vX.Y.Z` on `main` works too, and publishes as soon as everything is built, without a draft to look at.
 
 Once a release key is built in:
 
-1. Tag and push as above. The workflow builds every platform (signing the APK with the Android key if the secrets exist) and creates a **draft** release. Nothing is public yet; the job summary repeats these steps.
+1. Run the workflow or push the tag as above. It builds every platform (signing the APK with the Android key if the secrets exist) and creates a **draft** release either way. Nothing is public yet; the job summary repeats these steps.
 2. Download `SHA256SUMS.txt` from the draft release.
 3. Sign it: `python tools/release_sign.py sign <key file> SHA256SUMS.txt`. It asks for the passphrase, writes `SHA256SUMS.txt.minisig` and checks it. (With minisign: `minisign -Sm SHA256SUMS.txt -s <secret key>`.)
 4. Upload `SHA256SUMS.txt.minisig` to the draft, then publish the release.

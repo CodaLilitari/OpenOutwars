@@ -204,6 +204,11 @@ static int upd_is_hex(unsigned char c)
  * Version, Platform & Policy Helpers
  * --------------------------------------------------------------------------- */
 
+/* The version behind a fixed label, so that tools/release_audit.py can read it
+ * from the built client of every platform. */
+#define OW_CLIENT_VERSION_LABEL "OW_CLIENT_VERSION="
+static const char k_client_version[] = OW_CLIENT_VERSION_LABEL OW_CLIENT_VERSION;
+
 const char *ow_updater_current_version(void)
 {
 #if defined(OW_UPDATER_ENABLE_TEST_HOOKS) && OW_UPDATER_ENABLE_TEST_HOOKS
@@ -211,7 +216,7 @@ const char *ow_updater_current_version(void)
         return g_test_version;
     }
 #endif
-    return OW_CLIENT_VERSION;
+    return k_client_version + (sizeof(OW_CLIENT_VERSION_LABEL) - 1u);
 }
 
 const char *ow_updater_platform_id(void)

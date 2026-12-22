@@ -85,7 +85,7 @@ The ordered worklist is in [docs/handoff-vespera-2026-12-14.md](docs/handoff-ves
 ## Repository layout
 
 ```
-.github/workflows/           8-job multi-platform CI (ci.yml) + 8-job multi-platform GitHub Release workflow (release.yml)
+.github/workflows/           multi-platform CI (ci.yml) and the GitHub Release workflow (release.yml), which every push to main rehearses
 android/                     Universal Android APK (arm64-v8a + armeabi-v7a, SDL3 + OpenGL ES 3.0, all 5 Stage 2 modules, SAF asset picker, touch + gamepad HUD)
 Cargo.toml                   Apache-2.0 Rust modding-tools workspace manifest
 CMakeLists.txt               Phase 3 & Phase 4 cross-platform CMake build (see cmake/)
@@ -118,7 +118,9 @@ tools/run_local_tests.py     run local real-mission CTests, Python tools/tests, 
 tools/ghidra/                Ghidra script that imports the symbol map
 tools/replay_traces.py       one-command runner validating and diffing all committed traces/original/*.owtr against standalone openoutwars (standard library only)
 tools/record_original_traces.py  native Windows private-desktop trace recorder for unmodified GOG 1.0 outwars.exe (standard library only)
-tools/tests/                 Python reference tool unit & GOG roundtrip tests (197 tests)
+tools/release_audit.py       check a release's bundles before they are published: platforms, version, license files, no game files (standard library only)
+tools/release_sign.py        make release keys and sign a release's checksums (cryptography); see docs/releasing.md
+tools/tests/                 Python reference tool unit & GOG roundtrip tests
 traces/                      numeric-only OWTR v1 ground-truth traces recorded from original outwars.exe (`traces/original/`) and input drivers (`traces/drivers/`)
 src/hook/                    Phase 2 hook DLL: proxy dinput.dll (Open Watcom, build.ps1) replacing original functions and optionally lazy-loading 32-bit ow_phase3.dll when OW_* toggles are set; see docs/replacements.md and docs/phase3.md
 src/vfs/                     Phase 3 case-insensitive VFS + .ff archive reader + Stage 2 pure-C11 ISO 9660/Joliet VFS, RFC 1951 ZIP extractor, GOG importer & platform config
