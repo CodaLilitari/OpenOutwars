@@ -5,6 +5,36 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · The player commands his squad, and has his target as in
+the original (#44, by Red).
+
+- **What is new.** V opens the menu of commands, with the original's own lines:
+  attack my target, engage at will, rejoin, hold, withdraw, cease fire. He says
+  it, the first of his squad who lives answers, and they do it
+  ([The player's commands](reverse-engineering.md#the-players-commands)). His
+  target comes by itself when somebody is ahead of him, or by Enter, and then it
+  stays until he is lost or Backspace lets him go. The missiles and the squad go
+  for him, and the reticle is red while the weapon reaches him
+  ([The player's target](reverse-engineering.md#the-players-target),
+  `src/standalone/ow_target_lock.c`).
+- **Against the original.** The lock is the same in 20,000 updates under
+  emulation (`tools/emulate_target_lock.py`), and the commands in 48 more scenes
+  of the marines (`tools/emulate_marines.py`).
+- **The keys** are [listed](phase4.md#keys) now. A key that a menu or the chat has
+  taken does nothing in the game until it is let go. The browser sends keys and no
+  longer actions, so what a key does is decided in one place
+  (`ow_sim_resolve_actions`).
+- **Found on the way, and fixed:** in a network game a client's keyboard never
+  reached the host, only his mouse and gamepad did, so he could not walk; what was
+  typed in the chat walked the player about; and with a keyboard the jets did not
+  hum.
+- **Agents** find the target and the squad in `read_state`, and need no menu: each
+  command is an action of `send_input`.
+- **Not in it:** buttons for the commands on a touch screen, and keys that can be
+  changed.
+- **To carry on:** [what is still open around the squads](roadmap.md#goal-the-whole-campaign-on-the-originals-rules),
+  Hydrans that stop the player's body first.
+
 **22 December 2026** · The four bosses are the original's, and with them the
 whole campaign (#43, by Red).
 
@@ -31,7 +61,7 @@ whole campaign (#43, by Red).
 - **Also in it:** what has no texture and is black is drawn black. It was grey:
   the queens' mouths, and the power lines of ANUB04.
 - **To carry on:** [what is still open around the squads](roadmap.md#goal-the-whole-campaign-on-the-originals-rules),
-  the player's commands (`0x486394`) first. The standalone's own tactical
+  the player's commands (`0x486394`; done since, #44) first. The standalone's own tactical
   movement in `src/standalone/ow_ai.c` has nothing left to move in the campaign
   and can go, in a change of its own.
 
@@ -142,8 +172,8 @@ Red).
   process crashed: once in `phase3_e2e` by chance, and in three runs of three
   with that thread held up. `src/net/ow_net_webrtc.cpp` now keeps its module
   loaded, and `phase3_e2e` checks that.
-- **Open about squads:** the player's commands to his squad (`0x486394`),
-  Hydrans that stop the player's body, and the looks of bursts
+- **Open about squads:** the player's commands to his squad (`0x486394`; done
+  since, #44), Hydrans that stop the player's body, and the looks of bursts
   ([the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules) has the
   list).
 
@@ -221,7 +251,7 @@ builds and brought it to `main` (#34).
   - The bolt of weapon 34 (type 1270) does not drag its victim back
     (`0x43883C`).
   - A guided shot of the player's takes whoever is nearest to the middle of the
-    view: the target lock (`0x436554`) is not ported.
+    view: the target lock (`0x436554`) is not ported. (It is since #44.)
   - A squad whose class has no members of its own yet still shoots and is hit
     as one. A player on the wings, or in another suit than the mission's, is
     hit by his size and not by his model.
