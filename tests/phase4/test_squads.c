@@ -81,6 +81,14 @@ static ow_ai_member_view look(const level *l, uint32_t ui, int member)
     return v;
 }
 
+/* One coordinate of his place. (MSVC reads no element of an array in a
+ * struct that a function has returned.) */
+static int32_t place(const level *l, uint32_t ui, int member, int axis)
+{
+    const ow_ai_member_view v = look(l, ui, member);
+    return v.pos[axis];
+}
+
 /* A shot at that place from close by. by: a member of squad, or the player
  * with squad -1. Returns whether something stopped it. */
 static int shoot(level *l, int32_t squad, int32_t by, int32_t weapon, const int32_t at[3])
@@ -241,12 +249,12 @@ static void test_a_blast_reaches_them_all(void)
     /* the outer ones stand 256 to each side, and a blast reaches as far as
      * its radius and theirs together */
     memcpy(blast, at, sizeof blast);
-    blast[0] = look(&l, foe, 0).pos[0] + (look(&l, foe, 0).pos[0] - at[0]);
+    blast[0] = 2 * place(&l, foe, 0, 0) - at[0];
     OW_ASSERT_EQ_INT(ow_ai_blast(l.sim, foe, blast, 60, OW_AI_BLAST_STRUCTURE, &hit), 1);
     OW_ASSERT(look(&l, foe, 0).hp == 30 && look(&l, foe, 2).hp == 40);
     /* A shot's blast is a cube, a structure's is round. */
     memcpy(blast, look(&l, foe, 0).pos, sizeof blast);
-    blast[0] += look(&l, foe, 0).pos[0] > at[0] ? 400 : -400;
+    blast[0] += place(&l, foe, 0, 0) > at[0] ? 400 : -400;
     blast[1] += 400;
     memcpy(at, blast, sizeof at);
     OW_ASSERT_EQ_INT(ow_ai_blast(l.sim, foe, blast, 60, OW_AI_BLAST_STRUCTURE, &hit), 1);
@@ -364,7 +372,7 @@ static void test_the_fallen(void)
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].hp, 50);
     steps(&l, 30);
     /* A shot stops at the body, not at the place where he was drawn down to. */
-    OW_ASSERT(look(&l, PLAYERS, 0).pos[2] < a.pos[2]);
+    OW_ASSERT(place(&l, PLAYERS, 0, 2) < a.pos[2]);
     OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).visual_pos), 1);
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].hp, 50);
 
@@ -510,7 +518,7 @@ static void test_a_squad_comes_back(void)
             const ow_ai_member_view v = look(&l, again, m);
             OW_ASSERT(v.alive && v.hp == 18 && abs(v.pos[0] - 3000) + abs(v.pos[1] - 4000) < 5000);
         }
-        OW_ASSERT(look(&l, again, 0).pos[0] == 3000 && look(&l, again, 0).pos[1] == 4000);
+        OW_ASSERT(place(&l, again, 0, 0) == 3000 && place(&l, again, 0, 1) == 4000);
         OW_ASSERT(l.sim->units[late].active && l.sim->units[late].alive);
         /* Nothing of this for a player without a squad, nor for the striker. */
         OW_ASSERT(l.sim->units[PLAYERS].hp == l.sim->player.hp && !l.sim->units[striker].active);
