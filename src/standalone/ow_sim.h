@@ -448,7 +448,7 @@ typedef struct ow_sim {
     const ow_dpc_scene *suit_model[2]; /* the mission's suit for a man and for a woman */
     int32_t suit_radius[2]; /* and their bounds, for the shots */
     const ow_mc_motion *suit_motion[2]; /* borrowed arrays of 30 motion slots, for any suit */
-    ow_col_marines marines; /* where the marines' suits were at the end of the last frame */
+    ow_col_crowd   crowd; /* where everybody's visual was at the end of the last frame */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     int            has_dpc;

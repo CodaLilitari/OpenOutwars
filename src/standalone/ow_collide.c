@@ -439,7 +439,7 @@ void ow_col_setup_player_part(ow_col_part *part,
     part->pos[1] = pos[1];
     part->pos[2] = pos[2];
     part->probe_count = (int32_t)OW_COL_PLAYER_PROBES;
-    part->bound_radius = 1000;
+    part->bound_radius = OW_COL_SUIT_BOUND;
     part->z_proj_mask = 0u;
 
     if (glider_active) {
@@ -697,7 +697,7 @@ static int32_t col_hierarchy_fallback_hf(const ow_dpc_scene *scene,
     return 0;
 }
 
-static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
+static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_visual *visual,
                                  const ow_col_part *part,
                                  const int32_t prev_rot[9],
                                  const int32_t prev_pos[3],
@@ -733,13 +733,13 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
     if (!dpc_check_range(scene, (size_t)scene->root_offset, 1u)) return 0;
 
     stack[sp].node_off   = (size_t)scene->root_offset;
-    if (suit) {
+    if (visual) {
         /* 0x4EAFF0 transforms the center and the probe offset separately.
          * Keeping the visual in the matrix stack also transforms the sweep
          * delta and unwinds the normal back into the player's world. */
         int32_t diff[3];
-        for (int k = 0; k < 3; ++k) diff[k] = wsub(part->pos[k], suit->pos[k]);
-        ow_col_angles_to_matrix(suit->angles, mat_stack[0].m);
+        for (int k = 0; k < 3; ++k) diff[k] = wsub(part->pos[k], visual->pos[k]);
+        memcpy(mat_stack[0].m, visual->mat, sizeof visual->mat);
         ow_col_mat3_mul_vec(mat_stack[0].m, diff, stack[sp].pos);
         stack[sp].mat_depth = 1;
     } else {
@@ -908,16 +908,17 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
             if (!dpc_check_range(scene, work.node_off, 0x38u)) break;
             if ((node[0x37u] & 1u) != 0u) break;
             if (work.mat_depth < 0 || (uint32_t)work.mat_depth >= OW_COL_MAT_CAP) break;
-            if (suit && rd16_u(node + 0x34u) == 1u) {
+            if (visual && visual->suit && rd16_u(node + 0x34u) == 1u) {
                 /* Apply the shared skeleton without modifying the cached DPC. */
                 for (int k = 0; k < 3; ++k)
-                    rel[k] = wsub(work.pos[k], suit->root.pos[k]);
-                ow_col_angles_to_matrix(suit->root.angles, mat);
+                    rel[k] = wsub(work.pos[k], visual->joint.pos[k]);
+                ow_col_angles_to_matrix(visual->joint.angles, mat);
             } else {
                 rel[0] = wsub(work.pos[0], rd32_s(node + 0x28u));
                 rel[1] = wsub(work.pos[1], rd32_s(node + 0x2Cu));
                 rel[2] = wsub(work.pos[2], rd32_s(node + 0x30u));
-                rd_mat3(node + 4u, mat);
+                if (!visual || !ow_col_pose_turn(&visual->pose, rd16_u(node + 2u), mat))
+                    rd_mat3(node + 4u, mat);
             }
             ow_col_mat3_mul_vec(mat, rel, work.pos);
             memcpy(mat_stack[work.mat_depth].m, mat, sizeof(mat));
@@ -957,6 +958,10 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
                 s0 = (int32_t)rd16_u(node + 4u);
             }
             sel = node[7u];
+            if (visual) {
+                const int child = ow_col_pose_child(&visual->pose, rd16_u(node + 2u), node[6u]);
+                if (child >= 0) sel = (uint32_t)child;
+            }
             if (!dpc_check_range(scene, work.node_off, 0x10u + ((size_t)sel + 1u) * 4u)) break;
             if (sp < OW_COL_STACK_CAP &&
                 dpc_ptr_to_off(scene, rd32_u(node + 0x10u + (size_t)sel * 4u), 1u, &coff)) {
@@ -1449,14 +1454,20 @@ int32_t ow_col_hierarchy_collide(const ow_dpc_scene *scene,
     return col_hierarchy(scene, NULL, part, prev_rot, prev_pos, extra_r_sq, hits);
 }
 
-void ow_col_collide_suit(const ow_col_suit *suit, const ow_col_part *part,
-                         const int32_t prev_rot[9], const int32_t prev_pos[3],
-                         ow_col_hit hits[OW_COL_MAX_PROBES])
+void ow_col_collide_crowd(const ow_col_crowd *crowd, const ow_col_part *part,
+                          const int32_t prev_rot[9], const int32_t prev_pos[3],
+                          ow_col_hit hits[OW_COL_MAX_PROBES])
 {
-    if (!suit || !suit->scene || !suit->scene->raw_data || !part) return;
-    int32_t rad = part->bound_radius > 0 ? part->bound_radius : 1000;
+    int32_t rad;
+    int i;
+    if (!crowd || !part) return;
+    rad = part->bound_radius > 0 ? part->bound_radius : 1000;
     if (rad > 30000) rad = 30000;
-    (void)col_hierarchy(suit->scene, suit, part, prev_rot, prev_pos, rad * rad, hits);
+    for (i = 0; i < crowd->count && i < OW_COL_MAX_VISUALS; i++) {
+        const ow_col_visual *v = &crowd->visuals[i];
+        if (v->model && v->model->raw_data)
+            (void)col_hierarchy(v->model, v, part, prev_rot, prev_pos, rad * rad, hits);
+    }
 }
 
 void ow_col_part_collide_world(const ow_dpc_scene *scene,

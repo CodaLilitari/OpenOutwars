@@ -3,6 +3,7 @@
 #include "platform/ow_dik_map.h"
 #include "renderer/ow_visual_mode.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
@@ -1218,6 +1219,7 @@ static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, 
         free(model);
         return NULL;
     }
+    ow_dpc_walk_actor_root(model);
     game->actor_cache[i].data = data;
     game->actor_cache[i].length = length;
     game->actor_cache[i].model = model;

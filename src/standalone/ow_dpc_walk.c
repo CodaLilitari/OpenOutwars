@@ -329,3 +329,27 @@ int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user)
     ow_dpc_walker_destroy(w);
     return walked;
 }
+
+typedef struct walk_root {
+    const ow_dpc_scene *model;
+    int32_t             id;
+    uint32_t            last;
+} walk_root;
+
+static void walk_keep_group(void *user, int32_t id, uint32_t node_off, const int32_t world_pos[3], uint32_t group_off)
+{
+    walk_root *r = (walk_root *)user;
+    (void)world_pos;
+    (void)group_off;
+    if (id == r->id && r->model->raw_data[node_off] == 1u) r->last = node_off;
+}
+
+void ow_dpc_walk_actor_root(ow_dpc_scene *model)
+{
+    walk_root r;
+    if (model == NULL || model->raw_data == NULL || !have(model, model->root_offset, 4u)) return;
+    r.model = model;
+    r.id    = (int32_t)rd16(model->raw_data + model->root_offset + 2u);
+    r.last  = model->root_offset;
+    if (ow_dpc_walk_level(model, walk_keep_group, &r) > 0) model->root_offset = r.last;
+}

@@ -334,6 +334,19 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             endif()
         endif()
 
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_player_body.c")
+            add_executable(test_player_body
+                tests/phase4/test_player_body.c
+            )
+            target_link_libraries(test_player_body PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_player_body COMMAND test_player_body)
+            set_tests_properties(phase4_player_body PROPERTIES SKIP_RETURN_CODE 77)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_player_body PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_target_lock.c")
             add_executable(test_target_lock
                 tests/phase4/test_target_lock.c

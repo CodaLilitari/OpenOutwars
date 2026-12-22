@@ -62,6 +62,13 @@ void ow_dpc_walk_named(ow_dpc_walker *w, const ow_dpc_scene *scene,
  * roots walked, or -1 when the image has no usable root list. */
 int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user);
 
+/* The node of a suit's or a unit's model that its visuals hang from becomes
+ * the model's root: of the groups (opcode 1) with the id of the file's root the
+ * one that the walk comes to last (0x420C29, selector_bind_by_id 0x442B00).
+ * That is the root itself but for turret2.dpc, the turrets of ANUB03. There it
+ * is a group with the picture alone, so nothing in that turret is solid. */
+void ow_dpc_walk_actor_root(ow_dpc_scene *model);
+
 /* Offset of the node a stored pointer refers to (align4 of ptr - base, as the
  * original's fixup does), when need bytes from it lie inside the image. */
 int ow_dpc_walk_ptr(const ow_dpc_scene *scene, uint32_t ptr, uint32_t need,

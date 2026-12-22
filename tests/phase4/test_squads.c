@@ -8,6 +8,7 @@
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_marine.h"
 #include "standalone/ow_render_scene.h"
@@ -907,6 +908,219 @@ static void test_a_player_as_the_target(void)
         }
         level_free(&l);
     }
+}
+
+/* ---- in the way ------------------------------------------------------------ */
+
+/* A model that is one box, so far to every side of its middle */
+#define BOX_BYTES 0x100u
+static void box_model(uint8_t raw[BOX_BYTES], ow_dpc_scene *model, uint16_t type, int32_t half)
+{
+    static const uint32_t base = 0x80010000u;
+    memset(raw, 0, BOX_BYTES);
+    memcpy(raw, "DCPM", 4u);
+    wr_le32(raw + 0x04u, 0x43u);
+    wr_le32(raw + 0x0Cu, base);
+    wr_le32(raw + 0x10u, 5u);
+    wr_le32(raw + 0x14u, base + 0x20u);
+    wr_le32(raw + 0x20u, 1u);
+    wr_le32(raw + 0x24u, base + 0x40u);
+    raw[0x40u] = 1u;
+    wr_le16(raw + 0x42u, type);
+    wr_le32(raw + 0x50u, (uint32_t)(2 * half));
+    raw[0x54u] = 1u;
+    wr_le32(raw + 0x58u, base + 0x80u);
+    write_op8_aabb(raw, 0x80u, -1, -half, half, -half, half, -half, half);
+    OW_ASSERT_EQ_INT(ow_dpc_parse(raw, BOX_BYTES, NULL, model), 0);
+}
+
+/* He walks straight on for so long, or for less when he is that far. Returns
+ * how near he has come to the place, along the ground. */
+static float walks_by(level *l, int slot, int n, int32_t until, int32_t x, int32_t y)
+{
+    const ow_sim_remote_player *who = &l->sim->players[slot];
+    ow_sim_input in;
+    float nearest = 1e9f;
+    memset(&in, 0, sizeof in);
+    in.actions = OW_SIM_ACT_FORWARD;
+    if (slot == l->sim->local_player_slot) ow_sim_set_input(l->sim, &in);
+    else l->sim->players[slot].last_input.actions = OW_SIM_ACT_FORWARD;
+    while (n-- > 0 && who->pos[1] < until) {
+        float dx, dy;
+        steps(l, 1);
+        dx = (float)(who->pos[0] - x);
+        dy = (float)(who->pos[1] - y);
+        if (sqrtf(dx * dx + dy * dy) < nearest) nearest = sqrtf(dx * dx + dy * dy);
+    }
+    in.actions = 0u;
+    if (slot == l->sim->local_player_slot) ow_sim_set_input(l->sim, &in);
+    return nearest;
+}
+
+/* A laborer who stands there stops the player's body: he slides along it and
+ * goes past, as along a wall. So does everybody else of the network game whose
+ * computer this one is the host of. When it is dead he walks over the place, as
+ * he does when nobody knows how it is made, or when its squad is out of sight. */
+static void test_somebody_in_the_way(void)
+{
+    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    enum { HALF = 200, ALIVE = 0, HIS_GUEST, DEAD, NO_MODEL, OUT_OF_SIGHT, CASES };
+    static uint8_t raw[BOX_BYTES];
+    static ow_dpc_scene box;
+    int i;
+    box_model(raw, &box, 1020, HALF);
+    for (i = 0; i < CASES; i++) {
+        const int slot = i == HIS_GUEST ? 1 : 0;
+        level l;
+        uint32_t foe;
+        float near_by;
+        level_new(&l, -1, -1);
+        foe = add_unit(l.mis, "Foe", 1020, 0, 1u, 0u, 0, 2000, 100);
+        add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        level_start(&l);
+        l.sim->units[foe].unarmed = 1;
+        if (i != NO_MODEL) l.sim->actor_model[foe] = &box;
+        steps(&l, 5);
+        OW_ASSERT_EQ_INT(l.sim->crowd.count, i != NO_MODEL);
+        if (i == HIS_GUEST) {
+            l.sim->players[1] = l.sim->players[0];
+            l.sim->player.pos[0] = 9000;
+            ow_sim_sync_local_player_to_slot(l.sim);
+        } else if (i == DEAD) {
+            ow_ai_hurt(l.sim, foe, 0, &deadly);
+        } else if (i == OUT_OF_SIGHT) {
+            level_free(&l); /* once more, with nine squads nearer to him */
+            level_new(&l, -1, -1);
+            foe = add_unit(l.mis, "Foe", 1020, 0, 1u, 0u, 0, 2000, 100);
+            while (l.mis->unit_count < 11u)
+                add_order(&l.mis->units[add_unit(l.mis, "Near", 1020, 0, 1u, 0u, 500, 0, 100)], OW_ORD_FREEZE, 5u, 0, 0, 0);
+            level_start(&l);
+            l.sim->actor_model[foe] = &box;
+            steps(&l, 1);
+            OW_ASSERT_EQ_INT(ow_ai_out_of_sight(l.sim, foe), 1);
+            OW_ASSERT_EQ_INT(l.sim->crowd.count, 0);
+            level_free(&l);
+            continue;
+        }
+        near_by = walks_by(&l, slot, 150, 3000, 0, 2000);
+        if (i == ALIVE || i == HIS_GUEST) {
+            OW_ASSERT(near_by > HALF && near_by < HALF + 200);
+            OW_ASSERT(abs(l.sim->players[slot].pos[0]) > HALF && l.sim->players[slot].pos[1] > 2000);
+        } else {
+            OW_ASSERT(near_by < 60 && l.sim->players[slot].pos[1] >= 3000);
+        }
+        OW_ASSERT_EQ_INT(place(&l, foe, 0, 0), 0); /* and nobody pushes it away */
+        OW_ASSERT_EQ_INT(place(&l, foe, 0, 1), 2000);
+        level_free(&l);
+    }
+    { /* Of two each is where he is. The one who got his visual last comes first. */
+        level l;
+        uint32_t foes;
+        level_new(&l, -1, -1);
+        foes = add_unit(l.mis, "Foes", 1020, 0, 2u, 1u, 0, 2000, 100);
+        add_order(&l.mis->units[foes], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        level_start(&l);
+        l.sim->units[foes].unarmed = 1;
+        l.sim->actor_model[foes] = &box;
+        steps(&l, 5);
+        OW_ASSERT_EQ_INT(l.sim->crowd.count, 2);
+        OW_ASSERT(place(&l, foes, 0, 0) != place(&l, foes, 1, 0) || place(&l, foes, 0, 1) != place(&l, foes, 1, 1));
+        for (i = 0; i < 2; i++) {
+            const ow_ai_member_view v = look(&l, foes, i);
+            OW_ASSERT(memcmp(l.sim->crowd.visuals[1 - i].pos, v.visual_pos, sizeof v.visual_pos) == 0);
+        }
+        level_free(&l);
+    }
+    ow_dpc_free(&box);
+}
+
+/* How many of the points of a player's body somebody would stop there */
+static int touched(const ow_sim *sim, int32_t x, int32_t y, int32_t z)
+{
+    static const int16_t upright[3] = {0, 0, 0};
+    const int32_t at[3] = {x, y, z};
+    ow_col_part part;
+    ow_col_hit hits[OW_COL_MAX_PROBES];
+    int k, n = 0;
+    memset(hits, 0, sizeof hits);
+    ow_col_setup_player_part(&part, at, upright, 0);
+    ow_col_collide_crowd(&sim->crowd, &part, part.rot, part.pos, hits);
+    for (k = 0; k < (int)OW_COL_PLAYER_PROBES; k++)
+        n += hits[k].hit != 0;
+    return n;
+}
+
+/* The same in a cube of places around one, seven to a side */
+static int touched_about(const ow_sim *sim, const int32_t at[3], int32_t up, int32_t step)
+{
+    int i, n = 0;
+    for (i = 0; i < 343; i++)
+        n += touched(sim, at[0] + (i % 7 - 3) * step, at[1] + (i / 7 % 7 - 3) * step, at[2] + up + (i / 49 - 3) * step);
+    return n;
+}
+
+/* With the game's files. A squadmate is in the way as she stands, and after she
+ * has fallen as she lies. (A man would go by the player's pose, who wears the
+ * same suit.) Of the two turrets the one of ANUB03 is a picture only, and
+ * nobody bumps into it. */
+static void test_comrades_and_turrets_in_the_way(void)
+{
+    static const char *const missions[2] = {"Anub02", "ANUB03"};
+    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 0, 1};
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    const ow_sim *sim;
+    const ow_col_visual *mate;
+    ow_ai_member_view v;
+    level l;
+    int i, k;
+    if (dir == NULL || dir[0] == '\0') {
+        printf("  (without the game's files)\n");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "rag02", NULL, 1u), 0);
+    sim = ow_game_sim(game);
+    level_new(&l, 2, -1);
+    level_start(&l);
+    for (i = 0; i < 2; i++) {
+        l.sim->suit_model[i] = sim->suit_model[i];
+        l.sim->suit_radius[i] = sim->suit_radius[i];
+        l.sim->suit_motion[i] = sim->suit_motion[i];
+    }
+    steps(&l, 30);
+    mate = &l.sim->crowd.visuals[0];
+    OW_ASSERT(l.sim->crowd.count == 1 && mate->suit);
+    OW_ASSERT(touched_about(l.sim, mate->pos, 190, 20) > 0);
+    v = look(&l, PLAYERS, 0);
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(look(&l, PLAYERS, 0).clip_time, v.clip_time + l.sim->clock.dt_ticks);
+    ow_ai_hurt(l.sim, PLAYERS, 0, &deadly);
+    steps(&l, 60);
+    OW_ASSERT(l.sim->crowd.count == 1 && mate->suit);
+    OW_ASSERT_EQ_INT(touched_about(l.sim, mate->pos, 190, 20), 0);
+    OW_ASSERT(touched_about(l.sim, mate->pos, 0, 60) > 0);
+    level_free(&l);
+
+    for (i = 0; i < 2; i++) {
+        int turrets = 0;
+        OW_ASSERT_EQ_INT(ow_game_load_mission(game, missions[i], NULL, 1u), 0);
+        sim = ow_game_sim(game);
+        OW_ASSERT_EQ_INT(sim->crowd.count, 0); /* nobody of the last mission */
+        for (k = 0; k < 10; k++)
+            OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+        for (k = 0; k < sim->crowd.count; k++) {
+            if (sim->crowd.visuals[k].pose.type != 1100) continue;
+            turrets++;
+            OW_ASSERT_EQ_INT(touched_about(sim, sim->crowd.visuals[k].pos, 0, 400) > 0, i == 0);
+        }
+        OW_ASSERT(turrets > 1);
+    }
+    ow_game_destroy(game);
 }
 
 /* ---- the dead ------------------------------------------------------------- */
@@ -2412,8 +2626,17 @@ static int stops(const level *l)
     return n;
 }
 
+/* Whether something of her is in the way of a player's body about there */
+static int in_the_way(const level *l, int32_t ahead, int32_t up)
+{
+    int32_t at[3];
+    beside_her(at, ahead, up);
+    return touched_about(l->sim, at, 0, 100) > 0;
+}
+
 /* With the game's files: a queen's head comes out below her when she opens, and
- * then looks at the player, and shots meet it where it is. In the end a dish
+ * then looks at the player, and shots meet it where it is, and so does a body,
+ * as long as she has her shell. In the end a dish
  * stays where she was. 1270's head can be seen as it goes down, 1170's cannot. */
 static void test_a_queens_looks(void)
 {
@@ -2454,6 +2677,7 @@ static void test_a_queens_looks(void)
         l.sim->units[queen].unarmed = 1; /* so that only she is there to be seen */
         OW_ASSERT_EQ_INT(ow_ff_vfs_get_slice(ow_game_archives(game)->units_ff, who[t].file, &data, &size), 1);
         OW_ASSERT_EQ_INT(ow_dpc_parse(data, size, NULL, &model), 0);
+        ow_dpc_walk_actor_root(&model);
         l.sim->actor_model[queen] = &model;
         l.sim->actor_radius[queen] = ow_dpc_actor_radius(data, size, who[t].type);
         steps(&l, 5);
@@ -2467,6 +2691,7 @@ static void test_a_queens_looks(void)
         OW_ASSERT_EQ_INT(about_her(scene, &l, 0, -2900, 500.0f), 0);
         OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
         OW_ASSERT_EQ_INT(stops(&l), 0);
+        OW_ASSERT(in_the_way(&l, 0, 0) && !in_the_way(&l, 1900, -2400));
         hurt(&l, queen, 60);
         for (i = 0; i < 13; i++) { /* until it has begun to turn */
             steps(&l, 1);
@@ -2478,6 +2703,7 @@ static void test_a_queens_looks(void)
         steps(&l, 40);
         OW_ASSERT(about_her(scene, &l, 1900, -2400, 500.0f) > 0);
         OW_ASSERT(stops(&l) > 8);
+        OW_ASSERT(in_the_way(&l, 0, 0) && in_the_way(&l, 1900, -2400));
         OW_ASSERT_EQ_INT(about_her(scene, &l, 0, -2900, 500.0f), 0);
         OW_ASSERT_EQ_INT(about_her(scene, &l, -1900, -2400, 500.0f), 0);
         /* The same when she burns. Her head goes with the shell. */
@@ -2486,11 +2712,13 @@ static void test_a_queens_looks(void)
         OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, 1);
         OW_ASSERT(about_her(scene, &l, 1900, -2400, 500.0f) > 0);
         OW_ASSERT(stops(&l) > 8);
+        OW_ASSERT(in_the_way(&l, 0, 0) && in_the_way(&l, 1900, -2400));
         hurt(&l, queen, 25 - 8 + armor);
         steps(&l, 2);
         OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, 2);
         OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
         OW_ASSERT_EQ_INT(stops(&l), 0);
+        OW_ASSERT(!in_the_way(&l, 0, 0) && !in_the_way(&l, 1900, -2400));
         hurt(&l, queen, 4 * (4 + armor));
         OW_ASSERT_EQ_INT(look(&l, queen, 0).hp, 4);
         steps(&l, 10);
@@ -2845,6 +3073,8 @@ int main(void)
     OW_RUN_TEST(test_the_target);
     OW_RUN_TEST(test_who_can_be_a_target);
     OW_RUN_TEST(test_a_player_as_the_target);
+    OW_RUN_TEST(test_somebody_in_the_way);
+    OW_RUN_TEST(test_comrades_and_turrets_in_the_way);
     OW_RUN_TEST(test_the_fallen);
     OW_RUN_TEST(test_the_script_kills);
     OW_RUN_TEST(test_a_squad_comes_back);
