@@ -72,6 +72,7 @@ typedef struct ow_ai_ctx {
     uint32_t              door_touch_count[OW_SIM_MAX_PLAYERS];
     int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
     uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
+    ow_hy_captive         captive;    /* the player, for the assassins of one step */
 } ow_ai_ctx;
 
 /* ---------------------------------------------------------------------------
@@ -281,6 +282,15 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
     }
 }
 
+/* 0x46E4AC, whichever copy of the player is the current one */
+static void ai_let_player_go(ow_sim *sim)
+{
+    int32_t slot = sim->local_player_slot;
+    sim->player.combat.body.held = 0u;
+    if (slot >= 0 && (uint32_t)slot < OW_SIM_MAX_PLAYERS)
+        sim->players[slot].combat.body.held = 0u;
+}
+
 static ow_ua_squad *ai_rifle_targets(ow_ai_ctx *ctx, uint32_t ui)
 {
     int32_t s;
@@ -289,15 +299,14 @@ static ow_ua_squad *ai_rifle_targets(ow_ai_ctx *ctx, uint32_t ui)
     s = ctx->actors.by_mis[ui];
     if (s < 0 || (uint32_t)s >= ctx->actors.squad_count) return NULL;
     sq = &ctx->actors.squads[s];
-    return sq->type == 1030 || sq->type == 1020 ||
-           sq->type == 1060 || sq->type == 1080 ? sq : NULL;
+    return ow_ua_member_hits(sq->type) ? sq : NULL;
 }
 
 int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
                         const int32_t start[3], const int32_t end[3], int32_t hit_pos[3])
 {
     const ow_ua_squad *sq = sim ? ai_rifle_targets(sim->ai_ctx, ui) : NULL;
-    if (!sq) return -1;
+    if (!sq || !sq->materialized || sim->actor_radius[ui] <= 0) return OW_AI_SQUAD_ONLY;
     return ow_ua_rifle_contact(sq, sim->actor_radius[ui], extra, sim->actor_model[ui], start, end, hit_pos);
 }
 
@@ -328,6 +337,11 @@ void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, in
     } else {
         dealt = ow_ua_defender_damage(&ctx->actors, &sq->m[member], damage, raw,
                                       sim->units[ui].invulnerable, &sim->rng_state);
+    }
+    if (!sq->m[member].alive && sq->m[member].lab.holding) {
+        /* 0x41A624, the assassins' vtable +0x30 */
+        ow_hy_assassin_release(&sq->m[member].lab, NULL);
+        ai_let_player_go(sim);
     }
     if (dealt > 0) ow_sim_damage_unit(sim, ui, dealt);
 }
@@ -1564,7 +1578,7 @@ static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3])
         return 0;
     memset(&ray, 0, sizeof ray);
     (void)ow_col_hierarchy_raycast(&sim->dpc, a, b, 0, &ray);
-    return ray.hit != 0;
+    return ray.hit == 0 ? 0 : ray.special_id != 0u ? (int)ray.special_id : -1;
 }
 
 /* 0x4C8F64 stops at the first hit of a widened probe. */
@@ -1595,7 +1609,7 @@ typedef struct ai_event_user {
 static int ai_primary_shot(const ow_hy_world *w, const ow_hy_laborer *l)
 {
     ai_event_user *eu = (ai_event_user *)w->event_user;
-    const ow_weapon_spec *gun = ow_weapon_get(l->primary);
+    const ow_weapon_spec *gun = ow_weapon_get(l->shot_weapon);
     int32_t matrix[9], forward[3] = {0}, speed[3];
     float vel[3];
     int k;
@@ -1652,6 +1666,79 @@ static void ai_post_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b,
     sim = eu->sim;
     ow_sim_broadcast_trigger_event(sim, (uint8_t)kind, a, b, c, d);
     ai_member_order(sim, eu->ui, w);
+}
+
+/* The grab's hit on the player: the damage slot of its actor, from no
+ * direction. The player's body moves on in ctx->captive meanwhile. */
+static int ai_captive_hurt(void *user, int32_t damage, int32_t least)
+{
+    ow_sim *sim = (ow_sim *)user;
+    ai_apply_damage_to_player(sim, sim->local_player_slot, damage, least, 0.0f, 0.0f, 0.0f);
+    return sim->player.hp <= 0;
+}
+
+static void ai_captive_sound(void *user, int32_t id)
+{
+    ow_sim *sim = (ow_sim *)user;
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    ow_sim_audio_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind        = OW_SFX_EVT_HURT;
+    ev.sfx_id      = id;
+    ev.positional  = 1;
+    ev.vol_pct     = 100;
+    ev.source_slot = sim->local_player_slot;
+    memcpy(ev.pos, ctx->captive.pos, sizeof ev.pos);
+    ow_sim_push_audio_event(sim, &ev);
+}
+
+/* The assassins move the player's body (+0x298), while everything else in
+ * the squads' tick reads the player's actor (+0x24), which follows on the
+ * player's own tick. So their changes wait here until every squad is done. */
+static void ai_captive_begin(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    ow_hy_captive *p = &ctx->captive;
+    const ow_body_state *b = &sim->player.combat.body;
+    p->held   = b->held;
+    p->jet    = (ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u;
+    p->female = b->motion_female;
+    memcpy(p->pos, sim->player.pos, sizeof p->pos);
+    memcpy(p->vel, b->vel, sizeof p->vel);
+    memcpy(p->ang_vel, b->ang_vel, sizeof p->ang_vel);
+    p->hurt  = ai_captive_hurt;
+    p->sound = ai_captive_sound;
+    p->user  = sim;
+}
+
+static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    const ow_hy_captive *p = &ctx->captive;
+    ow_body_state *b = &sim->player.combat.body;
+    uint32_t s;
+    int32_t m;
+    if (!p->held && !b->held)
+        return;
+    if (p->held) {
+        /* A squad that a script kills lets go as its actors die. One that
+         * leaves by an Exit order lets go here too. */
+        int in_grip = 0;
+        for (s = 0; s < ctx->actors.squad_count && !in_grip; s++) {
+            const ow_ua_squad *sq = &ctx->actors.squads[s];
+            if (sq->mis_index < 0 || (uint32_t)sq->mis_index >= sim->unit_count ||
+                !sim->units[sq->mis_index].alive || !sim->units[sq->mis_index].active)
+                continue;
+            for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
+                in_grip |= sq->m[m].alive && sq->m[m].lab.holding;
+        }
+        if (!in_grip) {
+            ai_let_player_go(sim);
+            return;
+        }
+    }
+    b->held = p->held;
+    memcpy(sim->player.pos, p->pos, sizeof p->pos);
+    memcpy(b->vel, p->vel, sizeof p->vel);
+    memcpy(b->ang_vel, p->ang_vel, sizeof p->ang_vel);
 }
 
 /* units_update_tick (0x411E78) for a materialized squad whose members the
@@ -1714,6 +1801,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.nav_deviation = nav_deviation;
         w.nav_count = n;
         w.player_pos = sim->player.pos;
+        if (!sim->mission.multiplayer) w.captive = &ctx->captive;
         w.listener_pos = ctx->listener.pos;
         w.player_ang = sim->player.combat.body.angles;
         w.player_gliding = sim->player.combat.body.glider_active;
@@ -2519,6 +2607,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ai_step_lod9(sim, ctx, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
 
     /* 3. Step every active alive AI squad (including SP player wingman squad) */
+    ai_captive_begin(sim, ctx);
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
         if (!u->active || !u->alive) {
@@ -2536,6 +2625,8 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
             ai_waypoint_tick(sim, ctx, i);
         }
     }
+
+    ai_captive_end(sim, ctx);
 
     ai_escort_poses(sim, ctx);
 

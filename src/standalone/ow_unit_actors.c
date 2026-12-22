@@ -213,16 +213,17 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
                     ow_hy_flyer_init(&mb->lab, &mb->vals, sq->side,
                                      ow_units_core_stats_get(1060u).max_hp);
                 }
-            } else if (ls->type == 1070 || ls->type == 1080) {
-                /* 0x41C8E0 starts with walking_assassin_setup (0x419A70). */
+            } else if (ls->type == 1070 || ls->type == 1080 || ls->type == 1210) {
+                /* 0x41C8E0 and 0x4A4920 start with walking_assassin_setup
+                 * (0x419A70). The micro assassin steers narrower. */
                 ow_hy_assassin_behaviors(&mb->hy.brain);
                 mb->laborer = 1;
                 ow_hy_assassin_init(&mb->lab, &mb->vals, sq->side,
                                     ow_units_core_stats_get((uint16_t)ls->type).max_hp);
-                if (ls->type == 1080) {
-                    mb->lab.primary = 21;
-                    mb->lab.capacity = mb->lab.magazine = 12;
-                }
+                if (ls->type == 1210)
+                    mb->lab.steer.margin = 0x60;
+                ow_hy_arm(&mb->lab, ow_units_core_stats_get((uint16_t)ls->type).primary_weapon,
+                          ow_units_core_stats_get((uint16_t)ls->type).secondary_weapon);
             }
             mb->hy.height = (int8_t)height;
             mb->hy.speed = speed;
@@ -349,8 +350,11 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
     switch (type) {
     case 1020:
     case 1030:
+    case 1070:
+    case 1080:
     case 1090:
     case 1110:
+    case 1210:
         /* Every rule these classes register is ported. On an order they
          * have no rule for, such as a laborer's Freeze, none starts and the
          * members go on with what the last order left them. */
@@ -369,12 +373,6 @@ int ow_ua_runs_rules(int32_t type, uint8_t cmd, uint8_t target)
     case 1160:
         /* The berzerkers use the laborer's runs that turn off their own rules. */
         return cmd == 0u || cmd == 1u || cmd == 10u;
-    case 1080:
-        return cmd == 5u;
-    case 1070:
-        /* Attack and Hunt lead straight to the hunt, whose grab at the
-         * player (0x41B74A) is not ported. */
-        return cmd <= 2u || cmd == 5u || cmd == 10u || cmd == 12u;
     default:
         return 0;
     }
@@ -413,6 +411,23 @@ int ow_ua_actor_pos(void *user, int32_t index, int32_t out[3])
 int ow_ua_marine_target(void *user, int32_t index, int32_t out[3])
 {
     return actor_pos(user, index, out, 1);
+}
+
+int ow_ua_member_hits(int32_t type)
+{
+    switch (type) {
+    case 1020:
+    case 1030:
+    case 1060:
+    case 1070:
+    case 1080:
+    case 1090:
+    case 1110:
+    case 1210:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
@@ -1061,6 +1076,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 int32_t hp = mb->lab.hp;
                 ow_hy_laborer_tick(&mb->lab, &mb->hy, &sw, seed, ground, ground_user, scale);
                 if (hp > 0 && mb->lab.hp <= 0) {
+                    ow_hy_assassin_release(&mb->lab, sw.captive); /* vtable +0x30, 0x41A624 */
                     mb->alive = 0;
                     mb->signature = 0;
                     w->floor_loss += hp;

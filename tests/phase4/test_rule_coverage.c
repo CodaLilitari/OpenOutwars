@@ -21,9 +21,9 @@
 /* The retail campaign (GOG 1.00). */
 #define WANT_MISSIONS     27
 #define WANT_SQUADS       411
-#define WANT_SQUADS_FULL  266
+#define WANT_SQUADS_FULL  306
 #define WANT_ORDERS       611
-#define WANT_ORDERS_RULES 416
+#define WANT_ORDERS_RULES 471
 
 #define MAX_CLASSES 64
 

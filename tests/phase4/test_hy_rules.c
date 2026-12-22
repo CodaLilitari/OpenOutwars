@@ -3,6 +3,7 @@
  * the vector helpers and squad_abstract_move against values the original's
  * code gives under emulation (docs/reverse-engineering.md#the-laborers-rules).
  * No game files needed. */
+#include "standalone/ow_combat.h"
 #include "standalone/ow_hy_rules.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_units_core.h"
@@ -1804,6 +1805,207 @@ static void test_class_orders(void)
     }
 }
 
+/* ---- the assassins' grab ------------------------------------------------- */
+
+#include "hy_grab_golden.h"
+
+typedef struct grab_log {
+    int32_t hurt[2], sound[2], hurts, sounds;
+    int dies;
+} grab_log;
+
+static int grab_hurt(void *user, int32_t damage, int32_t least)
+{
+    grab_log *g = (grab_log *)user;
+    if (g->hurts++ == 0) {
+        g->hurt[0] = damage;
+        g->hurt[1] = least;
+    }
+    return g->dies;
+}
+
+static void grab_sound(void *user, int32_t id)
+{
+    grab_log *g = (grab_log *)user;
+    if (g->sounds < 2)
+        g->sound[g->sounds] = id;
+    g->sounds++;
+}
+
+/* The assassins' hunt run and end on the scenes of grab_scene in
+ * tools/emulate_laborer_rules.py, drawn in the same order. */
+static uint32_t grab_replay(ow_hy_laborer *l, int32_t type, int8_t height, int32_t *seized, int32_t *held)
+{
+    static const int32_t tops[9] = {-1, -1, 0, 1, 7, 8, 9, 10, 11}, hps[6] = {70, 70, 70, 70, 24, 23};
+    static const int32_t scales[5] = {12, 20, 30, 35, 70};
+    const int rows = getenv("OW_HY_ROWS") != NULL;
+    ow_hy_actor a;
+    ow_hy_world w;
+    ow_hy_captive p;
+    ow_hy_rule_ctx c;
+    grab_log log;
+    uint32_t seed = 0, h = LR_FNV_START;
+    uint8_t kind_da = 0;
+    int16_t tidx = 0;
+    int32_t tpos[3] = {0, 0, 0}, rec[GRAB_RECORD], reach = height * 32 + 0xA0;
+    int scene, step, k;
+
+    CHECK(GRAB_RECORD == LR_RECORD + 26, "the fixture's record");
+    *seized = *held = 0;
+    memset(&a, 0, sizeof a);
+    a.height = height;
+    ow_hy_brain_reset(&a.brain);
+    memset(&w, 0, sizeof w);
+    memset(&p, 0, sizeof p);
+    memset(&log, 0, sizeof log);
+    p.hurt = grab_hurt;
+    p.sound = grab_sound;
+    p.user = &log;
+    w.captive = &p;
+    w.player_pos = tpos;
+    w.target_kind = &kind_da;
+    w.target_index = &tidx;
+    w.nav_pos = LR_NAV_POS;
+    w.nav_deviation = LR_NAV_DEV;
+    w.nav_radius = LR_NAV_RAD;
+    w.nav_count = 3;
+    w.order.command = 5;
+    l->target = 1;
+    memset(&c, 0, sizeof c);
+    c.l = l;
+    c.a = &a;
+    c.w = &w;
+    c.seed = &seed;
+    g_scene_seed = ORDER_SEED;
+    for (scene = 0; scene < GRAB_SCENES; scene++) {
+        int32_t top, near_by, far_off, dist, axis;
+        if (sc_pick(2))
+            ow_hy_brain_reset(&a.brain);
+        top = tops[sc_pick(9)];
+        if (top >= 0) {
+            ow_hy_entry e;
+            ow_hy_entry_clear(&e);
+            ow_hy_behavior_push(&a.brain, top, 110, 77, &e);
+        }
+        for (k = 0; k < 3; k++)
+            a.pos[k] = 10000 + sc_span(3000);
+        a.ang[0] = (int16_t)sc_span(300);
+        a.ang[1] = (int16_t)sc_span(300);
+        a.ang[2] = (int16_t)sc_span(2047);
+        l->hp = hps[sc_pick(6)];
+        l->max_hp = 70;
+        kind_da = sc_pick(8) ? 2 : 1;
+        p.held = sc_pick(8) == 0;
+        p.female = (uint8_t)sc_pick(2);
+        log.dies = sc_pick(8) == 0;
+        near_by = sc_pick(reach);
+        far_off = reach + sc_pick(500);
+        k = sc_pick(6);
+        dist = k == 0 ? reach : k == 1 ? reach + 1 : k == 5 ? far_off : near_by;
+        axis = sc_pick(3);
+        if (sc_pick(2))
+            dist = -dist;
+        for (k = 0; k < 3; k++)
+            p.pos[k] = a.pos[k] + (k == axis ? dist : 0);
+        w.dt_ticks = 1 + sc_pick(4);
+        c.scale = scales[sc_pick(5)];
+        l->hunt_wait = 100 + sc_pick(100);
+        near_by = sc_pick(100);
+        k = sc_pick(4);
+        l->hunt_frames = k == 0 ? 0 : k == 1 ? l->hunt_wait - 3 : k == 2 ? l->hunt_wait - 2 : near_by;
+        l->steer.state = sc_pick(3);
+        l->steer.heading[0] = (int16_t)sc_span(60);
+        l->steer.heading[2] = (int16_t)sc_span(2047);
+        l->sight = sc_pick(2);
+        seed = (uint32_t)sc_pick(0x8000) << 16;
+        seed |= (uint32_t)sc_pick(0x8000);
+        l->holding = 0;
+        for (step = 0; step < GRAB_STEPS; step++) {
+            int32_t before = l->draws, drift[3];
+            int hurt, end, edge, n = LR_RECORD;
+            for (k = 0; k < 3; k++)
+                drift[k] = sc_span(40);
+            p.jet = sc_pick(12) == 0;
+            a.falling = sc_pick(30) == 0;
+            hurt = sc_pick(40) == 0;
+            l->hunt_kind = (uint8_t)(sc_pick(20) ? 2 : sc_pick(6));
+            edge = sc_pick(16);
+            /* the player's tick, as far as the grab sees it */
+            for (k = 0; k < 3; k++) {
+                p.pos[k] += drift[k];
+                p.vel[k] = 11 * drift[k];
+                p.ang_vel[k] = 5 + k;
+            }
+            if (l->holding && edge < 2) { /* nearly there */
+                memcpy(p.pos, l->hold_point, sizeof p.pos);
+                p.pos[1] += 0xA0 + edge;
+            } else if (l->holding && edge < 4) { /* nearly out of time */
+                l->hold_frames = l->hold_limit - (edge == 2);
+            }
+            memcpy(tpos, p.pos, sizeof tpos);
+            if (hurt)
+                l->hp = 20;
+            k = log.dies;
+            memset(&log, 0, sizeof log);
+            log.dies = k;
+            a.mode = 7;
+            k = l->o184.run[0](&c);
+            lr_record(l, &a, k, l->draws - before, rec);
+            rec[n++] = p.held;
+            for (k = 0; k < 3; k++)
+                rec[n++] = p.pos[k];
+            for (k = 0; k < 3; k++)
+                rec[n++] = p.vel[k];
+            for (k = 0; k < 3; k++)
+                rec[n++] = p.ang_vel[k];
+            rec[n++] = l->holding;
+            rec[n++] = l->captive;
+            rec[n++] = l->hold_frames;
+            rec[n++] = l->hold_limit;
+            for (k = 0; k < 3; k++)
+                rec[n++] = l->hold_point[k];
+            for (k = 0; k < 2; k++)
+                rec[n++] = log.hurt[k];
+            for (k = 0; k < 2; k++)
+                rec[n++] = log.sound[k];
+            rec[n++] = log.hurts;
+            rec[n++] = log.sounds;
+            end = l->o184.end[0](&c);
+            rec[n++] = end;
+            rec[n++] = l->holding;
+            rec[n++] = p.held;
+            *seized += log.hurts;
+            *held += l->holding;
+            h = lr_fnv_more(h, rec, n);
+            if (rows) {
+                printf("%d grab %d", (int)type, scene * GRAB_STEPS + step);
+                for (k = 0; k < n; k++)
+                    printf(" %d", (int)rec[k]);
+                putchar('\n');
+            }
+        }
+    }
+    return h;
+}
+
+/* 0x41B59C and 0x41C58C in the direct chase, for the three assassins. The
+ * micro assassin is smaller, so its reach is shorter. */
+static void test_assassin_grab(void)
+{
+    size_t i;
+    for (i = 0; i < sizeof grab_golden / sizeof grab_golden[0]; i++) {
+        ow_hy_laborer l;
+        char what[80];
+        int32_t seized, held;
+        uint32_t have;
+        orders_class(&l, grab_golden[i].type);
+        have = grab_replay(&l, grab_golden[i].type, grab_golden[i].type == 1210 ? 6 : 10, &seized, &held);
+        snprintf(what, sizeof what, "type %d's grab matches the original on the scenes",
+                 (int)grab_golden[i].type);
+        CHECK(have == grab_golden[i].want && seized == grab_golden[i].seized && held == grab_golden[i].held, what);
+    }
+}
+
 static void test_defender_freeze(void)
 {
     static const struct {
@@ -1943,6 +2145,216 @@ static void test_dropship_hold(void)
           "a model-less dropship draws its probe skip id before Hold runs");
 }
 
+/* ---- the firing slots ---------------------------------------------------- */
+
+#include "hy_shots_golden.h"
+
+typedef struct shot_log {
+    int full, shots;
+    int32_t shot[7]; /* weapon, muzzle, angles */
+} shot_log;
+
+static int shot_launch(const ow_hy_world *w, const ow_hy_laborer *l)
+{
+    shot_log *g = (shot_log *)w->event_user;
+    int k;
+    g->shots++;
+    g->shot[0] = l->shot_weapon;
+    for (k = 0; k < 3; k++) {
+        g->shot[1 + k] = l->muzzle[k];
+        g->shot[4 + k] = l->shot_ang[k];
+    }
+    return !g->full;
+}
+
+static int32_t sc_gun_state(int32_t a, int32_t b, int32_t c, int32_t n)
+{
+    int32_t other = sc_pick(n), k = sc_pick(4);
+    return k == 0 ? a : k == 1 ? b : k == 2 ? c : other;
+}
+
+/* A class's firing slot on the scenes of shot_scene in
+ * tools/emulate_laborer_rules.py, drawn in the same order. */
+static uint32_t shots_replay(ow_hy_laborer *l, int32_t type, int32_t *shots)
+{
+    static const int32_t hps[8] = {9, 9, 9, 9, 9, 9, 1, 0};
+    const int rows = getenv("OW_HY_ROWS") != NULL;
+    const int guns = l->second.capacity != 0 ? 2 : 1;
+    const int32_t ranges[2] = {ow_weapon_get(l->primary)->range,
+                               guns == 2 ? ow_weapon_get(l->second.weapon)->range : 0};
+    ow_hy_actor a;
+    ow_hy_world w;
+    ow_hy_rule_ctx c;
+    shot_log log;
+    uint32_t seed = 0, h = LR_FNV_START;
+    uint8_t kind_da = 2;
+    int16_t tidx = 0;
+    int32_t tpos[3], rec[SHOT_RECORD];
+    int scene, step, k;
+
+    *shots = 0;
+    memset(&a, 0, sizeof a);
+    memset(&w, 0, sizeof w);
+    memset(&c, 0, sizeof c);
+    w.player_pos = tpos;
+    w.target_kind = &kind_da;
+    w.target_index = &tidx;
+    w.launch = shot_launch;
+    w.event_user = &log;
+    c.l = l;
+    c.a = &a;
+    c.w = &w;
+    c.seed = &seed;
+    g_scene_seed = ORDER_SEED;
+    for (scene = 0; scene < SHOT_SCENES; scene++) {
+        l->second_in_use = (uint8_t)(guns == 2 && !l->flyer ? sc_pick(2) : 0);
+        l->magazine = sc_gun_state(0, 1, l->capacity, l->capacity + 1);
+        l->cooldown = sc_gun_state(0, 0, 1, 200);
+        l->recharge = sc_pick(300);
+        l->second.magazine = sc_gun_state(0, 1, l->second.capacity, l->second.capacity + 1);
+        l->second.cooldown = sc_gun_state(0, 0, 1, 200);
+        l->second.recharge = sc_pick(300);
+        if (guns == 1)
+            l->second.magazine = l->second.cooldown = l->second.recharge = 0;
+        seed = (uint32_t)sc_pick(0x8000) << 16;
+        seed |= (uint32_t)sc_pick(0x8000);
+        for (step = 0; step < SHOT_STEPS; step++) {
+            int32_t before = l->draws, reach, dist, axis;
+            int n = 0;
+            for (k = 0; k < 3; k++)
+                a.pos[k] = 10000 + sc_span(3000);
+            a.ang[0] = (int16_t)sc_span(300);
+            a.ang[1] = (int16_t)sc_span(300);
+            a.ang[2] = (int16_t)sc_span(2047);
+            ow_col_angles_to_matrix(a.ang, a.model.mat);
+            reach = ranges[sc_pick(guns)];
+            dist = sc_gun_state(reach, reach - 1, reach + 1, reach);
+            axis = sc_pick(4);
+            if (sc_pick(2))
+                dist = -dist;
+            for (k = 0; k < 3; k++)
+                tpos[k] = a.pos[k] + (k == axis ? dist : axis == 3 ? sc_span(reach / 2) : 0);
+            l->target = sc_pick(8) != 0;
+            l->facing_target = sc_pick(6) != 0;
+            l->sight = sc_pick(4) != 0;
+            l->target_in_cover = (uint8_t)sc_pick(2);
+            w.unarmed = sc_pick(12) == 0;
+            memset(&log, 0, sizeof log);
+            log.full = sc_pick(8) == 0;
+            l->hp = hps[sc_pick(8)];
+            w.dt_ticks = 1 + sc_pick(4);
+            l->shot_signal = l->fire_request = 0;
+            ow_hy_fire_tick(&c);
+            rec[n++] = l->draws - before;
+            rec[n++] = l->flyer ? 0 : l->second_in_use;
+            rec[n++] = l->magazine;
+            rec[n++] = l->cooldown;
+            rec[n++] = l->recharge;
+            rec[n++] = l->second.magazine;
+            rec[n++] = l->second.cooldown;
+            rec[n++] = l->second.recharge;
+            rec[n++] = l->shot_signal ? 300 : 0;
+            rec[n++] = log.shots;
+            for (k = 0; k < 7; k++)
+                rec[n++] = log.shot[k];
+            *shots += log.shots;
+            h = lr_fnv_more(h, rec, n);
+            if (rows) {
+                printf("%d shots %d", (int)type, scene * SHOT_STEPS + step);
+                for (k = 0; k < n; k++)
+                    printf(" %d", (int)rec[k]);
+                putchar('\n');
+            }
+        }
+    }
+    return h;
+}
+
+static int g_cover_shots;
+static int count_shot(const ow_hy_world *w, const ow_hy_laborer *l)
+{
+    (void)w;
+    (void)l;
+    g_cover_shots++;
+    return 1;
+}
+
+/* 0x448A04: what hides the target decides whether a laborer goes on
+ * shooting. The assassins only shoot at what they see (0x41A0F9). */
+static void test_shots_at_cover(void)
+{
+    static const struct {
+        int id, assassin, fires;
+    } cases[] = {{0, 0, 1},  {-1, 0, 0},   {1, 0, 0},    {3999, 0, 0}, {4000, 0, 1},
+                 {4999, 0, 1}, {5000, 0, 0}, {4000, 1, 0}, {0, 1, 1}};
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        uint32_t seed = 4242u;
+        uint8_t kind = 0;
+        int16_t index = 0;
+        int32_t player[3] = {0, 3000, 128}; /* ahead of it */
+        char what[96];
+        int t;
+        laborer_at_origin(&l, &a, 3);
+        if (cases[i].assassin) {
+            l.is_laborer = 0;
+            l.assassin = 1;
+        }
+        memset(&w, 0, sizeof w);
+        w.order.command = 5u;
+        w.order.target = 5u;
+        w.order.len = 1u;
+        w.target_kind = &kind;
+        w.target_index = &index;
+        w.player_pos = player;
+        w.dt_ticks = 2;
+        w.ray_hit = block_ray;
+        w.launch = count_shot;
+        g_ray_blocked = cases[i].id;
+        g_cover_shots = 0;
+        for (t = 0; t < 120; t++) {
+            w.frame_count = (uint32_t)t;
+            ow_hy_laborer_tick(&l, &a, &w, &seed, flat_ground, NULL, 20);
+        }
+        snprintf(what, sizeof what, "%s and an obstacle of id %d", cases[i].assassin ? "an assassin" : "a laborer",
+                 cases[i].id);
+        CHECK((g_cover_shots > 0) == cases[i].fires, what);
+        CHECK(l.sight == (cases[i].id == 0) && l.target_in_cover == (cases[i].id >= 4000 && cases[i].id < 5000), what);
+    }
+    g_ray_blocked = 0;
+}
+
+static void test_class_shots(void)
+{
+    size_t i;
+    CHECK(SHOT_RECORD == 17, "the fixture's record");
+    for (i = 0; i < sizeof gun_golden / sizeof gun_golden[0]; i++) {
+        const ow_units_class_info info = ow_units_core_stats_get((uint16_t)gun_golden[i].type);
+        char what[96];
+        snprintf(what, sizeof what, "type %d carries the original's weapons", (int)gun_golden[i].type);
+        CHECK(info.primary_weapon == gun_golden[i].primary &&
+              info.secondary_weapon == gun_golden[i].secondary, what);
+    }
+    for (i = 0; i < sizeof shot_golden / sizeof shot_golden[0]; i++) {
+        const int32_t type = shot_golden[i].type;
+        const ow_units_class_info info = ow_units_core_stats_get((uint16_t)type);
+        ow_hy_laborer l;
+        int32_t shots = 0;
+        uint32_t have;
+        char what[96];
+        memset(&l, 0, sizeof l);
+        l.assassin = type == 1070 || type == 1080 || type == 1210;
+        l.flyer = type == 1060 || type == 5028 || type == 5012;
+        ow_hy_arm(&l, info.primary_weapon, info.secondary_weapon);
+        have = shots_replay(&l, type, &shots);
+        snprintf(what, sizeof what, "type %d fires as the original does on the scenes", (int)type);
+        CHECK(have == shot_golden[i].want && shots == shot_golden[i].shots, what);
+    }
+}
+
 int main(void)
 {
     test_vectors();
@@ -1959,6 +2371,9 @@ int main(void)
     test_mortar_hunt_cases();
     test_hold_cases();
     test_class_orders();
+    test_assassin_grab();
+    test_class_shots();
+    test_shots_at_cover();
     test_defender_freeze();
     test_dropship_hold();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);

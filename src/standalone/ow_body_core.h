@@ -106,6 +106,8 @@ typedef struct ow_body_state {
     int16_t  quickturn_cnt;   /* +0x68 */
 
     /* Status & control flags matching body bytes */
+    uint8_t  held;            /* +0x04: in an assassin's grip (0x46E46C, 0x46E4AC). The body
+                                 then ticks without controls (0x47117C passes input slot 1) */
     uint8_t  glider_active;   /* +0x05 */
     uint8_t  in_water;        /* +0x07 */
     uint8_t  any_collision;   /* +0x0C */

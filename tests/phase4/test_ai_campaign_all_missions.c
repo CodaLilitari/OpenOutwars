@@ -950,6 +950,135 @@ static void test_lod9_target_scoring_and_13_orders(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * The assassins' grab, from the rule (0x41B74A) to the player
+ * --------------------------------------------------------------------------- */
+
+typedef struct grab_level {
+    ow_mis_mission *mis;
+    ow_sim         *sim;
+    ow_dpc_scene   *flat;
+    uint8_t         raw[FLAT_LEVEL_BYTES];
+    uint32_t        unit;
+} grab_level;
+
+/* A lone player on flat ground and one assassin ordered to attack it,
+ * stepped until the assassin has the player. */
+static void grab_level_init(grab_level *g, int16_t type)
+{
+    int f;
+    int32_t hp;
+    memset(g, 0, sizeof *g);
+    g->mis  = (ow_mis_mission *)calloc(1u, sizeof *g->mis);
+    g->sim  = (ow_sim *)calloc(1u, sizeof *g->sim);
+    g->flat = (ow_dpc_scene *)calloc(1u, sizeof *g->flat);
+    OW_ASSERT(g->mis != NULL && g->sim != NULL && g->flat != NULL);
+    init_empty_mission(g->mis);
+    make_flat_level(g->raw, g->flat);
+    g->mis->squadmates[0] = g->mis->squadmates[1] = g->mis->squadmates[2] = -1;
+    g->unit = add_unit(g->mis, "Assassin", type, 1, 1u, 0u, 0, 3000, 100);
+    add_order(&g->mis->units[g->unit], OW_ORD_ATTACK, 0u, 0, 0, 0);
+    ow_sim_init(g->sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(g->sim, "grab", g->mis, g->flat, NULL, 99u), 0);
+    g->sim->player.hp = g->sim->player.max_hp = 500;
+    g->sim->player.armor = 0;
+    for (f = 0; f < 900 && !g->sim->player.combat.body.held; f++) {
+        hp = g->sim->player.hp;
+        ow_sim_step(g->sim, 33u);
+        if (g->sim->player.combat.body.held)
+            OW_ASSERT_EQ_INT(g->sim->player.hp, hp - 3);
+    }
+    OW_ASSERT_EQ_INT(g->sim->player.combat.body.held, 1);
+}
+
+static void grab_level_free(grab_level *g)
+{
+    ow_sim_destroy(g->sim);
+    free(g->mis);
+    free(g->flat);
+    free(g->sim);
+}
+
+static uint32_t player_shots(const ow_sim *sim)
+{
+    uint32_t i, n = 0u;
+    for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++)
+        n += sim->projectiles[i].active && sim->projectiles[i].owner_player_slot == sim->local_player_slot;
+    return n;
+}
+
+static void test_assassin_grab_in_a_level(void)
+{
+    static const int16_t types[3] = {1070, 1080, 1210};
+    grab_level g, still;
+    int f, i;
+
+    for (i = 0; i < 3; i++) {
+        int32_t top = 0;
+        /* Carried up and ahead until it is dropped, and then it falls */
+        grab_level_init(&g, types[i]);
+        OW_ASSERT_EQ_INT(g.sim->player.combat.body.vel[2], 0);
+        for (f = 0; f < 60 && g.sim->player.combat.body.held; f++) {
+            top = g.sim->player.pos[2];
+            ow_sim_step(g.sim, 33u);
+        }
+        OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
+        OW_ASSERT(f > 10 && top > 700);
+        /* The assassin may seize it again on the way down */
+        for (f = 0; f < 5; f++)
+            ow_sim_step(g.sim, 33u);
+        OW_ASSERT(g.sim->player.combat.body.held || g.sim->player.pos[2] < top);
+        grab_level_free(&g);
+    }
+
+    /* In its grip neither the feet nor the mouse do anything, but the
+     * trigger does: the same carry with and without them. */
+    grab_level_init(&g, 1080);
+    grab_level_init(&still, 1080);
+    OW_ASSERT_EQ_U32(player_shots(g.sim), 0u);
+    for (f = 0; f < 10; f++) {
+        g.sim->input.actions = OW_SIM_ACT_FORWARD | OW_SIM_ACT_TURN_LEFT;
+        g.sim->input.mouse_dx = 40.0f;
+        ow_sim_step(g.sim, 33u);
+        ow_sim_step(still.sim, 33u);
+        OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 1);
+        OW_ASSERT_MEMEQ(g.sim->player.pos, still.sim->player.pos, sizeof g.sim->player.pos);
+        OW_ASSERT_EQ_INT(g.sim->player.combat.body.angles[2], still.sim->player.combat.body.angles[2]);
+    }
+    g.sim->input.actions = OW_SIM_ACT_FIRE_PRIMARY;
+    g.sim->player.combat.body.ang_vel[2] = 300;
+    ow_sim_step(g.sim, 33u);
+    OW_ASSERT(player_shots(g.sim) > 0u);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.ang_vel[2], 0);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 1);
+    /* The jets free the player at once. */
+    g.sim->input.actions = OW_SIM_ACT_JUMP;
+    ow_sim_step(g.sim, 33u);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
+    grab_level_free(&g);
+    grab_level_free(&still);
+
+    /* So does the assassin's death. While projectiles fly the player's slot
+     * is the current copy, and it must not bring the grip back. */
+    grab_level_init(&g, 1070);
+    ow_sim_sync_local_player_to_slot(g.sim);
+    OW_ASSERT_EQ_INT(g.sim->players[g.sim->local_player_slot].combat.body.held, 1);
+    ow_ai_rifle_damage(g.sim, g.unit, 0, 1000, 1000);
+    OW_ASSERT_EQ_INT(g.sim->units[g.unit].alive, 0);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
+    OW_ASSERT_EQ_INT(g.sim->players[g.sim->local_player_slot].combat.body.held, 0);
+    ow_sim_step(g.sim, 33u);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
+    grab_level_free(&g);
+
+    /* And its squad's leaving the level. */
+    grab_level_init(&g, 1210);
+    g.sim->units[g.unit].active = 0;
+    ow_sim_step(g.sim, 33u);
+    OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 0);
+    grab_level_free(&g);
+}
+
+/* ---------------------------------------------------------------------------
  * Test 5: DPC Special Volumes & Destructibles (0xFA0..0x1193)
  * --------------------------------------------------------------------------- */
 
@@ -2345,6 +2474,7 @@ int main(void)
     OW_RUN_TEST(test_formations_all_8);
     OW_RUN_TEST(test_abstract_combat_draw_order);
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
+    OW_RUN_TEST(test_assassin_grab_in_a_level);
     OW_RUN_TEST(test_special_volumes_and_destructibles);
     OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);

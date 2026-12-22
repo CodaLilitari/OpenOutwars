@@ -181,7 +181,10 @@ int ow_ai_actor_load_stats(const ow_sim *sim, uint32_t *begin, uint32_t *end, ui
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type);
 /* A hit makes the victim scan on its next update, including in abstract combat. */
 void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
-/* Returns a member index and optionally its live position, or -1 on a miss. */
+/* A shot against a squad's attached members: the member hit and optionally
+ * its live position, -1 when it misses them all, or OW_AI_SQUAD_ONLY for a
+ * squad that is not tracked member by member. */
+#define OW_AI_SQUAD_ONLY (-2)
 int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
                         const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
 int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],

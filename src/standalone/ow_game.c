@@ -5,6 +5,7 @@
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_unit_actors.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
 
@@ -1365,8 +1366,7 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
                 if (*p == '/' || *p == '\\') name = p + 1;
             if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
                 game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
-                if (game->sim.actor_radius[ui] && (unit->type_id == 1020 ||
-                    unit->type_id == 1030 || unit->type_id == 1060 || unit->type_id == 1080))
+                if (game->sim.actor_radius[ui] && ow_ua_member_hits(unit->type_id))
                     game->sim.actor_model[ui] = game_actor_model(game, data, length);
             }
         }

@@ -336,7 +336,7 @@ int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
     (void)start;
     (void)hit_pos;
     (void)end;
-    return -1;
+    return OW_AI_SQUAD_ONLY;
 }
 
 int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],

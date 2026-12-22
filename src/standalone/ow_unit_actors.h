@@ -124,6 +124,10 @@ typedef struct ow_unit_actors {
 
 /* Test each attached visual in order. On a hit, optionally return the
  * member body position for the impact midpoint. A miss leaves it alone. */
+/* Whether shots meet this class's members one by one: the classes whose
+ * damage slot (vtable +0x08) is ported, 0x4451A0, 0x4241A0, 0x41A588 (each
+ * 0x448128 and nothing else that lasts) and the flying assassin's 0x454900. */
+int ow_ua_member_hits(int32_t type);
 int ow_ua_rifle_contact(const ow_ua_squad *sq, int32_t radius, int32_t extra, const ow_dpc_scene *model,
                         const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
 /* 0x454900 on the two flying classes. No ground reaction lift. */

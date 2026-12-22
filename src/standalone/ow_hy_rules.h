@@ -83,6 +83,23 @@ typedef struct ow_hy_shatter {
     int32_t velocity[8][3], offset[8][3];
 } ow_hy_shatter;
 
+/* The player as an assassin's grab handles it: fields of the player's
+ * record (0x72365C) and body, and what else the grab asks and does. */
+typedef struct ow_hy_captive {
+    uint8_t  held;        /* +0x48: set by 0x46E46C, cleared by 0x46E4AC */
+    uint8_t  jet;         /* the jetpack's action (0x2E) is on: no grab, and out of one */
+    uint8_t  female;      /* +0x46: which pair of cries */
+    int32_t  pos[3];      /* +0x298, the body's position */
+    int32_t  vel[3];      /* +0xB4 to +0xBC */
+    int32_t  ang_vel[3];  /* +0xC0 to +0xC8 */
+    int32_t  draws;       /* rand() calls that hurt made */
+    /* the damage slot (+0x08) of the player's actor, from nowhere: damage
+     * and least damage; returns 1 when it kills. NULL: it does nothing. */
+    int    (*hurt)(void *user, int32_t damage, int32_t least);
+    void   (*sound)(void *user, int32_t id); /* sound_play (0x4AE6B4) at the body, or NULL */
+    void    *user;
+} ow_hy_captive;
+
 struct ow_hy_laborer;
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
@@ -101,6 +118,7 @@ struct ow_hy_world {
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
+    ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
     int16_t   player_index;       /* the player record's +0x38 */
@@ -118,7 +136,8 @@ struct ow_hy_world {
     void     *actor_user;
     uint32_t  frame_count;        /* 0xF8FFF0, counted once a frame */
     /* world_raycast (0x4C8F38) from a to b, stopping at the first hit:
-     * 1 when something is hit. NULL: nothing is in the way. */
+     * 0 when nothing is hit, else the hit's special id (+0x0A of the
+     * result), or -1 when it has none. NULL: nothing is in the way. */
     int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
     void     *ray_user;
     /* the steering's probe (0x4C8F64); NULL: nothing is in the way */
@@ -171,6 +190,7 @@ typedef struct ow_hy_laborer {
     uint8_t  threatened;          /* +0x16A */
     uint8_t  sees_target;         /* +0x120 */
     int32_t  sight;               /* +0x1D4 */
+    uint8_t  target_in_cover;     /* +0x1EA: what last hid the target can be destroyed */
     int32_t  threat_frames;       /* +0x1DC */
     ow_hy_steer steer;            /* +0x18C */
     uint8_t  steer_target;        /* where the steering's +0x34 points: 0 nowhere,
@@ -207,11 +227,20 @@ typedef struct ow_hy_laborer {
     int32_t  magazine, capacity;  /* +0x66, +0x64 on the primary */
     int32_t  cooldown, recharge;  /* 0x475808 */
     uint8_t  primary, shot_signal; /* +300 even when the projectile pool is full */
+    struct {
+        uint8_t weapon;
+        int32_t magazine, capacity, cooldown, recharge;
+    } second;                     /* +0x90, the assassins' second weapon slot; capacity 0: none */
+    uint8_t  second_in_use;       /* +0x1E9: the slot that fires */
+    uint8_t  shot_weapon;         /* what launch fires, from either slot */
     int32_t  muzzle[3], shot_target[3];
     int16_t  shot_ang[3];         /* 0x4539A0, after spread */
     int32_t  max_hp;              /* +0x22: retreat threshold */
-    uint8_t  cue_armed;           /* +0x210: its own targeting rule acts */
-    int32_t  cue_target;          /* +0x214: -1 */
+    uint8_t  holding;             /* +0x210: the assassin has the player */
+    int32_t  captive;             /* +0x214: -1, the player; nothing sets another */
+    int32_t  hold_frames;         /* +0x218 */
+    int32_t  hold_limit;          /* +0x21C */
+    int32_t  hold_point[3];       /* +0x220: where it carries the player */
     int32_t  growl_timer;         /* +0x1F4 (drawn at load) */
     int32_t  growl_sound;         /* +0x1F8 (drawn at load): 0 to 2, the next growl */
     int32_t  clip;                /* the brain's animation clip (+0x174 +0x14C), -1
@@ -270,18 +299,27 @@ void ow_hy_berzerker_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
 /* walking_assassin_setup's (0x419A70, type 1070): range 0x7D00, close
  * range 0x5780, turn rate 0x238, the steering 0xA0 wide with a probe 0x780
  * long; its own targeting rule (0x41C86C) before the laborer's, the cliff
- * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C; movement only),
+ * rule, its own +0x184 rule (0x41B2A4, 0x41B59C, 0x41C58C) with the grab,
  * and the orders patrol and evade, patrol and defend, search and destroy,
  * hold (0x41A680), flee, attack, hunt and fire, which but for hold are the
  * laborer's runs. Its tick adds the growl's timer (0x41A2A4). */
 void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                          int32_t side, int32_t hp);
+/* Lets the player go if this assassin has it, as its hunt's end and its
+ * death (vtable +0x30, 0x41A624) do. */
+void ow_hy_assassin_release(ow_hy_laborer *l, ow_hy_captive *p);
 
-/* A laborer's tick (hydran_actor_tick 0x448740 through laborer_tick
- * 0x444FC4), as far as it is ported: the sub-objects, the brain and body,
- * hydran_move, the damage roll, and every fifth frame the look at the
- * target that posts "unit is threatened" (event 1, unit, 1). Not yet: the
- * act slot (firing) and the sounds. */
+/* Loads the two weapon slots, as unit_create does with 0x453608; an id
+ * below 0 leaves its slot alone. */
+void ow_hy_arm(ow_hy_laborer *l, int primary, int secondary);
+/* The classes' vtable +0x24, which the ticks below call after the move. */
+void ow_hy_fire_tick(ow_hy_rule_ctx *c);
+
+/* A ground actor's tick (hydran_actor_tick 0x448740, and for the laborer
+ * laborer_tick 0x444FC4): the sub-objects, the brain and body, the class's
+ * move and firing slots, the damage roll, every fifth frame the look at
+ * the target that posts "unit is threatened" (event 1, unit, 1), and the
+ * sounds' timers. */
 void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale);

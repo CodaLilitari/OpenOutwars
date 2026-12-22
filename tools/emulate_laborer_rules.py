@@ -9,6 +9,8 @@ Usage:
     python3 tools/emulate_laborer_rules.py EXE [--rows] [--assassin | --assassin-hunt | --mortar-hunt]
     python3 tools/emulate_laborer_rules.py EXE --hold > tests/phase4/hy_hold_golden.h
     python3 tools/emulate_laborer_rules.py EXE --orders > tests/phase4/hy_orders_golden.h
+    python3 tools/emulate_laborer_rules.py EXE --grab > tests/phase4/hy_grab_golden.h
+    python3 tools/emulate_laborer_rules.py EXE --shots > tests/phase4/hy_shots_golden.h
 
 The harness builds a laborer as hydran_setup lays it out, as far as these
 rules read it: the position (+0x24) and angles (+0x30) with the body's
@@ -44,7 +46,14 @@ class's own constructor and setup, finds the order rules by the names it
 registers them under, and runs each on ORDER_SCENES random scenes of
 ORDER_STEPS steps. The scenes come from the game's rand() on a seed of
 their own, which the test repeats, so the header holds only a hash for
-each class and order.
+each class and order. --grab does the same with the direct chase of the
+three assassins and its end, on a player's record in the exe's own memory:
+the jetpack, the player's damage and the sounds are stubs that answer from
+the scene and count. --shots creates an actor of each type with unit_create
+(0x412CC0) and calls its class's firing slot (vtable +0x24) with its weapons
+in random states; what makes the projectile (0x4AA084) is a stub that keeps
+the block it was given. That header also lists the weapons that unit_create
+gives every class but the marines.
 """
 from __future__ import annotations
 
@@ -677,9 +686,10 @@ class HoldRules(Rules):
         self.w(self.actor + 0x3C, "<I", vtable)
         self.w(self.actor + 0x14A, "<h", typ)
 
-    def hold_step(self, s: dict, run: int) -> list[int]:
+    def hold_step_state(self, s: dict) -> None:
+        """The inputs of a step; a top below 0 leaves the stack as it is."""
         self.apply({k: v for k, v in s.items() if k in FIELDS})
-        if "top" in s:
+        if s.get("top", -1) >= 0:
             self.emu.call(0x4179EC, self.brain, s["top"], 110, 77, (self.emu.alloc(0x28),))
         for k, off, fmt in (("np", 0x1FC, "<B"), ("f168", 0x168, "<B"), ("facing", 0x19C, "<i")):
             if k in s:
@@ -690,6 +700,9 @@ class HoldRules(Rules):
         for k, sub in zip(("e17c", "e180", "e184"), self.subs):
             if k in s:
                 self.w(sub + 8, "<B", s[k])
+
+    def hold_step(self, s: dict, run: int) -> list[int]:
+        self.hold_step_state(s)
         before = len(self.emu.draws)
         ret = self.emu.call(run, self.A, self.B)
         return self.record(ret, len(self.emu.draws) - before) + [self.r(self.actor + 0x1FC, "<B")[0]]
@@ -814,10 +827,7 @@ def order_records(exe: Path, typ: int, name: str) -> list[list[int]]:
     rules, g = ClassRules(exe, typ), ScenePicks()
     out = []
     for _ in range(ORDER_SCENES):
-        for s in order_scene(g):
-            if s.get("top", 0) < 0:
-                del s["top"]
-            out.append(rules.hold_step(s, rules.runs[name]))
+        out += [rules.hold_step(s, rules.runs[name]) for s in order_scene(g)]
     return out
 
 
@@ -845,6 +855,332 @@ def orders_header(exe: Path, rows: bool) -> None:
             print(f"    {{{typ}, {{" + ", ".join(f"0x{h:08X}u" for h in hashes) + "}},")
     if not rows:
         print("};")
+
+
+# --grab: the assassins' hunt in kind 2, 0x41B59C and 0x41C58C
+GRAB_TYPES = (1070, 1080, 1210)
+GRAB_SCENES, GRAB_STEPS = 400, 10
+HUNT_RUN, HUNT_END = 0x41B59C, 0x41C58C
+PLAYER = 0x72365C            # the local player's record; its body is at +0x44
+SQUADS = 0x530014            # squad 0, which unit_get (0x4117F0) returns
+HURT_STUB = eul.STUB_BASE + 0xF000
+
+
+def grab_scene(g: ScenePicks, reach: int) -> tuple[dict, list[dict]]:
+    """The scene's state and its steps, drawn in the order of test_hy_rules.c's
+    grab_replay. The player stands on one axis from the assassin, at the edge
+    of its reach or near it."""
+    s = {"brain_reset": g.pick(2), "top": g.of(-1, -1, 0, 1, 7, 8, 9, 10, 11)}
+    for k in ("px", "py", "pz"):
+        s[k] = 10000 + g.span(3000)
+    s["a0"], s["a1"], s["a2"] = g.span(300), g.span(300), g.span(2047)
+    s["hp"] = g.of(70, 70, 70, 70, 24, 23)
+    s["kind_da"] = 2 if g.pick(8) else 1
+    s["held"] = int(g.pick(8) == 0)
+    s["female"], s["dies"] = g.pick(2), int(g.pick(8) == 0)
+    near, far = g.pick(reach), reach + g.pick(500)
+    dist, axis = g.of(reach, reach + 1, near, near, near, far), g.pick(3)
+    if g.pick(2):
+        dist = -dist
+    s["player"] = [s[k] + (dist if i == axis else 0) for i, k in enumerate(("px", "py", "pz"))]
+    s["dt"], s["scale"] = 1 + g.pick(4), g.of(12, 20, 30, 35, 70)
+    s["hw"] = 100 + g.pick(100)
+    s["hf"] = g.of(0, s["hw"] - 3, s["hw"] - 2, g.pick(100))
+    s["sst"] = g.pick(3)
+    s["h0"], s["h2"] = g.span(60), g.span(2047)
+    s["sight"] = g.pick(2)
+    s["seed"] = g.pick(0x8000) << 16 | g.pick(0x8000)
+    steps = []
+    for _ in range(GRAB_STEPS):
+        steps.append({"drift": [g.span(40) for _ in range(3)], "jet": int(g.pick(12) == 0),
+                      "falling": int(g.pick(30) == 0), "hurt": int(g.pick(40) == 0),
+                      "kind": 2 if g.pick(20) else g.pick(6), "edge": g.pick(16)})
+    return s, steps
+
+
+class GrabRules(ClassRules):
+    """An assassin, its squad and the player's record where the game has them."""
+
+    def __init__(self, exe: Path, typ: int) -> None:
+        super().__init__(exe, typ)
+        emu, a = self.emu, self.actor
+        self.jet, self.dies = 0, 0
+        self.hurts: list[int] = []
+        self.sounds: list[int] = []
+        self.squad, self.tpos = SQUADS, PLAYER + 0x24
+        self.w(self.A + 4, "<I", SQUADS)
+        self.w(a + 0x14C, "<i", 0)
+        self.w(a + 0x158, "<I", self.tpos)
+        self.w(a + 0x15C, "<I", PLAYER + 0x30)
+        victim, vtable = emu.alloc(0x40), emu.alloc(0x40)
+        self.w(victim + 0x3C, "<I", vtable)
+        self.w(vtable + 8, "<I", HURT_STUB)
+        self.w(0x64B1DC, "<I", victim)          # the actor table and its count
+        self.w(0x64B5E8, "<i", 1)
+        self.w(SQUADS + 0xDC, "<h", 0)
+        for va, fn in ((0x4CDC84, self._input), (0x4AE6B4, self._sound), (HURT_STUB, self._hurt)):
+            emu.stubs[va] = fn
+            emu.mu.hook_add(eul.UC_HOOK_CODE, emu._stub, begin=va, end=va)
+        self.reach = self.r(a + 0x154, "<b")[0] * 32 + 0xA0
+
+    def _input(self) -> None:
+        action, source = (self.mu.reg_read(r) for r in (eul.UC_X86_REG_EAX, eul.UC_X86_REG_EDX))
+        assert (action, source) == (0x2E, 0)
+        self.emu._ret(self.jet)
+
+    def _sound(self) -> None:
+        at = self.r(0xFA2684, "<I")[0]
+        assert self.r(at, "<3i") == self.r(PLAYER + 0x298, "<3i")
+        self.sounds.append(self.r(0xFA265C, "<i")[0])
+        self.emu._ret(None)
+
+    def _hurt(self) -> None:
+        reg = self.mu.reg_read
+        way = self.r(reg(eul.UC_X86_REG_ESP) + 4, "<I")[0]
+        assert (reg(eul.UC_X86_REG_EDX), way) == (0, 0)
+        self.hurts += [reg(eul.UC_X86_REG_EBX), reg(eul.UC_X86_REG_ECX)]
+        self.w(PLAYER + 0x76, "<B", self.dies)
+        self.emu._ret(None, 4)
+
+    def player(self) -> tuple[int, ...]:
+        return (self.r(PLAYER + 0x48, "<B")[0], *self.r(PLAYER + 0x298, "<3i"),
+                *self.r(PLAYER + 0xB4, "<6i"))
+
+    def scene(self, s: dict) -> None:
+        a = self.actor
+        self.hold_step_state(s)
+        self.w(a + 0x20, "<2h", s["hp"], 70)
+        self.w(a + 0x210, "<B", 0)
+        self.w(0x52CEC4, "<i", s["scale"])
+        self.dies = s["dies"]
+        self.w(PLAYER + 0x48, "<B", s["held"])
+        self.w(PLAYER + 0x46, "<B", s["female"])
+        self.w(PLAYER + 0x76, "<B", 0)
+        self.w(PLAYER + 0x298, "<3i", *s["player"])
+
+    def grab_step(self, step: dict) -> list[int]:
+        """The player's tick, as far as the grab sees it, then the rule's run and end."""
+        a, d0 = self.actor, len(self.emu.draws)
+        at = [p + d for p, d in zip(self.r(PLAYER + 0x298, "<3i"), step["drift"])]
+        if self.r(a + 0x210, "<B")[0]:
+            # nearly there, or nearly out of time
+            if step["edge"] < 2:
+                at = list(self.r(a + 0x220, "<3i"))
+                at[1] += 0xA0 + step["edge"]
+            elif step["edge"] < 4:
+                self.w(a + 0x218, "<i", self.r(a + 0x21C, "<i")[0] - (step["edge"] == 2))
+        self.w(PLAYER + 0x298, "<3i", *at)
+        self.w(PLAYER + 0x24, "<3i", *at)
+        self.w(PLAYER + 0xB4, "<6i", *(11 * d for d in step["drift"]), 5, 6, 7)
+        self.jet = step["jet"]
+        self.hurts, self.sounds = [], []
+        self.w(a + 0x1B8, "<B", step["falling"])
+        self.w(a + 0x1E8, "<B", step["kind"])
+        if step["hurt"]:
+            self.w(a + 0x20, "<h", 20)
+        self.w(a + 0x11C, "<i", 7)
+        ret = self.emu.call(HUNT_RUN, self.A, self.B)
+        rec = self.record(ret, len(self.emu.draws) - d0)
+        rec += [*self.player(), *self.r(a + 0x210, "<B"), *self.r(a + 0x214, "<6i")]
+        rec += (self.hurts + [0, 0])[:2] + (self.sounds + [0, 0])[:2]
+        rec += [len(self.hurts) // 2, len(self.sounds)]
+        end = self.emu.call(HUNT_END, self.A, self.B)
+        return rec + [end, self.r(a + 0x210, "<B")[0], self.r(PLAYER + 0x48, "<B")[0]]
+
+
+def grab_records(exe: Path, typ: int) -> list[list[int]]:
+    rules, g = GrabRules(exe, typ), ScenePicks()
+    out = []
+    for _ in range(GRAB_SCENES):
+        s, steps = grab_scene(g, rules.reach)
+        rules.scene(s)
+        out += [rules.grab_step(step) for step in steps]
+    return out
+
+
+def grab_row(typ: int, recs: list[list[int]]) -> str:
+    seized = sum(1 for r in recs if r[-5] > 0)  # the hurts of the step
+    held = sum(1 for r in recs if r[-2] == 1)
+    return f"    {{{typ}, 0x{fnv([v for r in recs for v in r]):08X}u, {seized}, {held}}},"
+
+
+def grab_header(exe: Path, rows: bool) -> None:
+    runs = [(typ, grab_records(exe, typ)) for typ in GRAB_TYPES]
+    if rows:
+        for typ, recs in runs:
+            for i, rec in enumerate(recs):
+                print(typ, "grab", i, *rec)
+        return
+    print("/* Generated by tools/emulate_laborer_rules.py --grab from GOG 1.00 outwars.exe:")
+    print(" * for each assassin the hash of all its records on the scenes of grab_replay, how often")
+    print(" * it seized the player and how many steps ended with the player in its grip. */")
+    print(f"#define GRAB_SCENES {GRAB_SCENES}")
+    print(f"#define GRAB_STEPS {GRAB_STEPS}")
+    print(f"#define GRAB_RECORD {len(runs[0][1][0])}")
+    print("static const struct { int32_t type; uint32_t want; int32_t seized, held; } grab_golden[] = {")
+    for typ, recs in runs:
+        print(grab_row(typ, recs))
+    print("};")
+
+
+# --shots: the classes' firing slots (vtable +0x24), 0x447EB4, 0x41A0A8,
+# 0x432EA8 and 0x4284DC, on actors as unit_create leaves them
+SHOT_TYPES = (1020, 1030, 1090, 1110, 1260, 1070, 1080, 1210, 1060, 5028, 5012)
+SHOT_SCENES, SHOT_STEPS = 400, 8
+SHOT_FLYERS = (1060, 5028, 5012)  # their own layout: +0x198 facing, +0x1AC sight
+ACTORS = 0x64B1DC                 # the actor table
+SPAWN_SHOT = 0x4AA084             # makes a projectile from the block in EAX, or -1
+ANGLES_TO_MATRIX = 0x4C5DB0
+GUNS = (0x58, 0x90)
+
+
+def class_guns(exe: Path) -> list[tuple[int, int, int]]:
+    """The weapons that unit_create gives each class but the marines, whose
+    second one it draws."""
+    out = []
+    for typ in sorted(row["type"] for row in eul.class_rows(exe)):
+        if typ >= 1000:
+            emu, a = shot_actor(exe, typ)
+            out.append((typ, *(emu.i32(a + off) for off in GUNS)))
+    return out
+
+
+def shot_actor(exe: Path, typ: int) -> tuple[eul.Emu, int]:
+    emu = eul.Emu(exe)
+    pos, ang = emu.alloc(12), emu.alloc(8)
+    emu.seed = SEED
+    emu.call(eul.UNIT_CREATE, eax=3, edx=typ, ebx=1, ecx=0, stack=(1, 0, pos, ang, 0))
+    return emu, emu.r32(ACTORS)
+
+
+class ShotRules:
+    """A class's actor and its firing slot, with the projectiles kept back."""
+
+    def __init__(self, exe: Path, typ: int) -> None:
+        self.emu, self.actor = shot_actor(exe, typ)
+        emu, a = self.emu, self.actor
+        self.act = emu.r32(emu.r32(a + 0x3C) + 0x24)
+        self.facing, self.sight = (0x198, 0x1AC) if typ in SHOT_FLYERS else (0x19C, 0x1D4)
+        self.walks = typ not in SHOT_FLYERS
+        self.visual, self.target = emu.alloc(0x100), emu.alloc(12)
+        self.angles = emu.alloc(8)
+        emu.w32(a + 4, self.visual)
+        self.put(SQUADS + 0xDA, "<Bxh", 2, 0)
+        self.put(0x52CEC4, "<i", 30)
+        self.ranges = [emu.i32(a + off + 0x14) for off in GUNS if emu.i32(a + off) >= 0]
+        self.shots: list[list[int]] = []
+        self.full = 0
+        emu.stubs[SPAWN_SHOT] = self._spawn
+        emu.mu.hook_add(eul.UC_HOOK_CODE, emu._stub, begin=SPAWN_SHOT, end=SPAWN_SHOT)
+
+    def put(self, va: int, fmt: str, *v) -> None:
+        self.emu.mu.mem_write(va, struct.pack(fmt, *v))
+
+    def get(self, va: int, fmt: str) -> tuple:
+        return struct.unpack(fmt, self.emu.mu.mem_read(va, struct.calcsize(fmt)))
+
+    def _spawn(self) -> None:
+        block = self.emu.mu.reg_read(eul.UC_X86_REG_EAX)
+        self.shots.append([*self.get(block + 0x2C, "<h"), *self.get(block + 4, "<6i")])
+        self.emu._ret(0xFFFFFFFF if self.full else 0)
+
+    def gun(self, i: int, magazine: int, cooldown: int, recharge: int) -> None:
+        if self.emu.i32(self.actor + GUNS[i]) >= 0:
+            self.put(self.actor + GUNS[i] + 0xE, "<2h", magazine, cooldown)
+            self.put(self.actor + GUNS[i] + 0x18, "<h", recharge)
+
+    def capacity(self, i: int) -> int:
+        return self.get(self.actor + GUNS[i] + 0xC, "<h")[0]
+
+    def step(self, s: dict) -> list[int]:
+        """One tick of the slot: the draws, the slot in use, both magazines,
+        cooldowns and recharges, the signature, and the shot."""
+        emu, a = self.emu, self.actor
+        self.put(a + 0x20, "<h", s["hp"])
+        self.put(a + 0x24, "<3i", *s["pos"])
+        self.put(self.angles, "<3h", *s["ang"])
+        emu.call(ANGLES_TO_MATRIX, eax=self.angles, edx=self.visual + 0xB4)
+        self.put(self.target, "<3i", *s["target"])
+        emu.w32(a + 0x158, self.target if s["tgt"] else 0)
+        emu.w32(a + self.facing, s["facing"])
+        emu.w32(a + self.sight, s["sight"])
+        if self.walks:
+            self.put(a + 0x1EA, "<B", s["cover"])
+        self.put(a + 0x45, "<B", s["unarmed"])
+        self.put(a + 0x160, "<h", 0)
+        self.shots, self.full = [], s["full"]
+        before = len(emu.draws)
+        emu.call(self.act, eax=a, edx=s["dt"])
+        assert len(self.shots) < 2
+        rec = [len(emu.draws) - before, self.get(a + 0x1E9, "<B")[0] if self.walks else 0]
+        for off in GUNS:
+            rec += [*self.get(a + off + 0xE, "<2h"), *self.get(a + off + 0x18, "<h")]
+        return rec + [*self.get(a + 0x160, "<h"), len(self.shots), *(self.shots or [[0] * 7])[0]]
+
+
+def shot_scene(g: ScenePicks, rules: ShotRules) -> list[dict]:
+    """Both slots in some state, then a few ticks with the target on one axis,
+    at the edge of a range, or anywhere in it. The order of the draws is
+    test_hy_rules.c's (shots_replay)."""
+    if rules.walks:
+        rules.put(rules.actor + 0x1E9, "<B", g.pick(2) if len(rules.ranges) > 1 else 0)
+    for i in range(2):
+        cap = rules.capacity(i)
+        rules.gun(i, g.of(0, 1, cap, g.pick(cap + 1)), g.of(0, 0, 1, g.pick(200)), g.pick(300))
+    rules.emu.seed = g.pick(0x8000) << 16 | g.pick(0x8000)
+    out = []
+    for _ in range(SHOT_STEPS):
+        s = {"pos": [10000 + g.span(3000) for _ in range(3)],
+             "ang": [g.span(300), g.span(300), g.span(2047)]}
+        reach = rules.ranges[g.pick(len(rules.ranges))]
+        dist, axis = g.of(reach, reach - 1, reach + 1, g.pick(reach)), g.pick(4)
+        if g.pick(2):
+            dist = -dist
+        s["target"] = [p + (dist if i == axis else 0) for i, p in enumerate(s["pos"])]
+        if axis == 3:
+            s["target"] = [p + g.span(reach // 2) for p in s["pos"]]
+        s["tgt"], s["facing"] = min(g.pick(8), 1), min(g.pick(6), 1)
+        s["sight"], s["cover"] = min(g.pick(4), 1), g.pick(2)
+        s["unarmed"], s["full"] = int(g.pick(12) == 0), int(g.pick(8) == 0)
+        s["hp"], s["dt"] = g.of(9, 9, 9, 9, 9, 9, 1, 0), 1 + g.pick(4)
+        out.append(s)
+    return out
+
+
+def shot_records(exe: Path, typ: int) -> list[list[int]]:
+    rules, g = ShotRules(exe, typ), ScenePicks()
+    out = []
+    for _ in range(SHOT_SCENES):
+        out += [rules.step(s) for s in shot_scene(g, rules)]
+    return out
+
+
+def shot_row(typ: int, recs: list[list[int]]) -> str:
+    return f"    {{{typ}, 0x{fnv([v for r in recs for v in r]):08X}u, {sum(r[-8] for r in recs)}}},"
+
+
+def shots_header(exe: Path, rows: bool) -> None:
+    runs = [(typ, shot_records(exe, typ)) for typ in SHOT_TYPES]
+    if rows:
+        for typ, recs in runs:
+            for i, rec in enumerate(recs):
+                print(typ, "shots", i, *rec)
+        return
+    print("/* Generated by tools/emulate_laborer_rules.py --shots from GOG 1.00 outwars.exe:")
+    print(" * the weapons that unit_create loads for each class (-1: none), and for the classes with")
+    print(" * a ported firing slot the hash of its records on the scenes of shots_replay and how")
+    print(" * many shots it fired. */")
+    print("static const struct { int32_t type; int primary, secondary; } gun_golden[] = {")
+    for typ, first, second in class_guns(exe):
+        print(f"    {{{typ}, {first}, {second}}},")
+    print("};")
+    print(f"#define SHOT_SCENES {SHOT_SCENES}")
+    print(f"#define SHOT_STEPS {SHOT_STEPS}")
+    print(f"#define SHOT_RECORD {len(runs[0][1][0])}")
+    print("static const struct { int32_t type; uint32_t want; int32_t shots; } shot_golden[] = {")
+    for typ, recs in runs:
+        print(shot_row(typ, recs))
+    print("};")
 
 
 def hold_header(exe: Path, rows: bool) -> None:
@@ -901,13 +1237,17 @@ def main(argv: list[str] | None = None) -> int:
     fixture.add_argument("--mortar-hunt", action="store_true", help="print the mortar hunt fixture")
     fixture.add_argument("--hold", action="store_true", help="print tests/phase4/hy_hold_golden.h")
     fixture.add_argument("--orders", action="store_true", help="print tests/phase4/hy_orders_golden.h")
+    fixture.add_argument("--grab", action="store_true", help="print tests/phase4/hy_grab_golden.h")
+    fixture.add_argument("--shots", action="store_true", help="print tests/phase4/hy_shots_golden.h")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_laborer_rules: needs the unicorn Python package", file=sys.stderr)
         return 2
-    if args.hold or args.orders:
-        (hold_header if args.hold else orders_header)(args.exe, args.rows)
-        return 0
+    for wanted, header in ((args.hold, hold_header), (args.orders, orders_header),
+                           (args.grab, grab_header), (args.shots, shots_header)):
+        if wanted:
+            header(args.exe, args.rows)
+            return 0
     if args.assassin or args.assassin_hunt or args.mortar_hunt:
         if args.mortar_hunt:
             records = mortar_hunt(args.exe)

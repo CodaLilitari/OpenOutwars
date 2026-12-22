@@ -237,9 +237,9 @@ static void test_escort_rifles(void)
               "heavy escort inherits the mission flechette gun and rocket pod");
         ow_combat_escort_loadout(1, weapons, slots);
         CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
-        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5) && ow_ua_runs_rules(1080, OW_ORD_HOLD, 2) &&
-              !ow_ua_runs_rules(1080, OW_ORD_ATTACK, 0),
-              "baby assassins run Hold, and leave Attack to the tactical AI until the grab is ported");
+        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5) && ow_ua_runs_rules(1080, OW_ORD_ATTACK, 0) &&
+              ow_ua_runs_rules(1070, OW_ORD_HUNT, 0) && ow_ua_runs_rules(1210, OW_ORD_ATTACK, 0),
+              "the assassins run their rules on every order, the hunt with its grab included");
     }
     m->aim_actor = 1;
     m->idle_clip = 0xffu;
