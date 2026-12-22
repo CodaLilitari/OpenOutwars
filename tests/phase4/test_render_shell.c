@@ -608,9 +608,12 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     sim->projectiles[0].pos[0]    = sim->player.pos[0] + 220;
     sim->projectiles[0].pos[1]    = sim->player.pos[1] - 320;
     sim->projectiles[0].pos[2]    = sim->player.pos[2] + 90;
-    sim->projectiles[0].vel[0]    = 1200.0f;
-    sim->projectiles[0].vel[1]    = -1200.0f;
-    sim->projectiles[0].ttl_ms    = 1000;
+    sim->projectiles[0].move.vel[0] = 1200.0f;
+    sim->projectiles[0].move.vel[1] = -1200.0f;
+    sim->projectiles[0].ttl       = 60;
+    sim->projectiles[1]           = sim->projectiles[0];
+    sim->projectiles[1].weapon_id = OW_WEAP_PROX_MINE;
+    sim->projectiles[1].pos[0]   += 100;
 
     memset(&fx, 0, sizeof(fx));
     fx.kind   = OW_FX_EVT_EXPLOSION;

@@ -1,8 +1,4 @@
-/* OpenOutwars 64-bit Standalone Projectile & Weapon Core (Item 5 Stage 2)
- *
- * Line-for-line 64-bit UB-free C11 port of the verified Phase 2 projectile
- * physics and collision routines in src/hook/mission.c (Batch 179 & 180a-16).
- */
+/* OpenOutwars: the projectiles, and what the weapons share. See the header. */
 
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_ai.h"
@@ -31,14 +27,6 @@ static int32_t p_d_to_i32(double d)
     if (d >= 2147483647.0) return INT32_MAX;
     if (d <= -2147483648.0) return INT32_MIN;
     return (int32_t)d;
-}
-
-static float p_clampf(float v, float lo, float hi)
-{
-    if (!isfinite(v)) return 0.0f;
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
 }
 
 static int32_t p_rand15(ow_proj_rand15_fn fn, void *user)
@@ -116,234 +104,395 @@ void ow_proj_weapon_cooldown_tick(int32_t *cd_ticks,
 }
 
 /* ---------------------------------------------------------------------------
- * 0x41E59C: ow_proj_linear_step (mission.c:19084-19102)
+ * Making a shot: weapon_launch (0x475628, 0x475418) and projectile_create
+ * (0x4AA084)
  * --------------------------------------------------------------------------- */
 
-void ow_proj_linear_step(int32_t pos[3],
-                         float vel[3],
-                         int use_gravity,
-                         float dt_sec)
+#define SHOT(form, look)            {OW_PROJ_FORM_##form, OW_PROJ_LOOK_##look, 0, 0, 0}
+#define MISSILE(turn, wobble, bolt) {OW_PROJ_FORM_MISSILE, OW_PROJ_LOOK_SOLID, bolt, turn, wobble}
+
+/* By weapon: the jump table 0x4A9FDC, and for the missiles the two switches
+ * at 0x4AA47C and 0x4AA499 */
+static const ow_proj_kind k_kinds[OW_PROJ_BOMBLET + 1] = {
+    [0]  = SHOT(STRAIGHT, BULLET),  [1]  = SHOT(STRAIGHT, BULLET),
+    [2]  = SHOT(LOBBED, SOLID),     [3]  = MISSILE(0x21C, 0, 0),
+    [4]  = SHOT(PELLETS, BULLET),   [5]  = MISSILE(0, 0, 0),
+    [6]  = SHOT(MINE, SOLID),       [7]  = SHOT(MINE, SOLID),
+    [8]  = SHOT(MINE, SOLID),       [9]  = SHOT(MINE, SOLID),
+    [10] = SHOT(LOBBED, SOLID),     [11] = SHOT(LOBBED, SOLID),
+    [12] = MISSILE(0x168, 0, 0),    [13] = MISSILE(0x1E0, 0xE10, 0),
+    [16] = SHOT(STRAIGHT, BEAM),    [17] = SHOT(STRAIGHT, BULLET),
+    [18] = SHOT(LOBBED, SOLID),     [19] = SHOT(LOBBED, SOLID),
+    [20] = SHOT(STRAIGHT, BULLET),  [21] = SHOT(STRAIGHT, BULLET),
+    [22] = SHOT(SEEKERS, BULLET),   [23] = MISSILE(0x1A4, 0, 0),
+    [24] = SHOT(STRAIGHT, BEAM),    [25] = MISSILE(0x12C, 0, 0),
+    [26] = MISSILE(0, 0, 0),        [27] = SHOT(SHELL, SOLID),
+    [28] = MISSILE(0x1A4, 0, 0),    [29] = SHOT(SHELL, SOLID),
+    [30] = SHOT(PELLETS, BULLET),   [31] = SHOT(LOBBED, SOLID),
+    [32] = SHOT(STRAIGHT, BULLET),  [33] = MISSILE(0x21C, 0, 0),
+    [34] = MISSILE(0x12C, 0x780, 1),
+    [35] = {OW_PROJ_FORM_STRAIGHT, OW_PROJ_LOOK_BEAM, 2, 0, 0},
+    [36] = SHOT(STRAIGHT, BEAM),    [37] = SHOT(STRAIGHT, BEAM),
+    [38] = SHOT(LOBBED, SOLID),     [39] = SHOT(STRAIGHT, BEAM),
+    [40] = SHOT(LOBBED, SOLID),
+    /* launched, it would be lobbed like 40; 0x4AD57C makes it a bullet's look */
+    [OW_PROJ_BOMBLET] = SHOT(SHELL, BULLET)
+};
+
+#undef SHOT
+#undef MISSILE
+
+const ow_proj_kind *ow_proj_kind_of(int weapon)
 {
+    return (weapon >= 0 && weapon <= OW_PROJ_BOMBLET) ? &k_kinds[weapon] : NULL;
+}
+
+int32_t ow_proj_mover_of(const ow_proj_kind *kind)
+{
+    switch (kind != NULL ? kind->form : OW_PROJ_FORM_NONE) {
+    case OW_PROJ_FORM_NONE:
+        return OW_PROJ_MOVER_NONE;
+    case OW_PROJ_FORM_MISSILE:
+        return OW_PROJ_MOVER_MISSILE;
+    case OW_PROJ_FORM_SEEKERS:
+        return OW_PROJ_MOVER_SEEKER;
+    case OW_PROJ_FORM_MINE:
+        return OW_PROJ_MOVER_MINE;
+    default:
+        return OW_PROJ_MOVER_LINEAR;
+    }
+}
+
+int ow_proj_actor_aims(int weapon)
+{
+    switch (weapon) {
+    case 22:
+    case 23:
+    case 25:
+    case 28:
+    case 33:
+    case 34:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+void ow_proj_leave(const int32_t pos[3], const int32_t mat[9], const int32_t muzzle[3],
+                   const int32_t vel[3], int32_t scale, int32_t from[3], int32_t carry[3])
+{
+    int32_t v[3];
     int k;
-    if (pos == NULL || vel == NULL || !isfinite(dt_sec) || dt_sec <= 0.0f) return;
-
-    if (use_gravity) {
-        float vz = (float)((double)p_clampf(vel[2], -100000.0f, 100000.0f) -
-                           (double)OW_PROJ_GRAVITY_0x480 * (double)dt_sec);
-        vel[2] = p_clampf(vz, -100000.0f, 100000.0f);
-    }
+    ow_col_mat3_mul_vec_t(mat, muzzle, from);
     for (k = 0; k < 3; k++) {
-        double v = (double)p_clampf(vel[k], -100000.0f, 100000.0f) * (double)dt_sec;
-        pos[k] = p_d_to_i32(v + (double)pos[k]);
+        from[k] = p_wadd(from[k], pos[k]);
+        v[k] = (int32_t)((uint32_t)vel[k] * (uint32_t)scale) / 16;
     }
+    ow_col_mat3_mul_vec_t(mat, v, carry);
 }
 
-/* ---------------------------------------------------------------------------
- * 0x451624: ow_ballistic_mover_tick (mission.c:19381-19417)
- * --------------------------------------------------------------------------- */
-
-void ow_proj_ballistic_step(int32_t pos[3],
-                            float vel[3],
-                            int stopped,
-                            float dt_sec)
+/* What ang points along, as long as length */
+static void p_ahead(const int16_t ang[3], int32_t length, int32_t out[3])
 {
-    float vx, vy, vz;
-    double drag;
-
-    if (pos == NULL || vel == NULL || stopped || !isfinite(dt_sec) || dt_sec <= 0.0f) {
-        return;
-    }
-
-    vx = p_clampf(vel[0], -100000.0f, 100000.0f);
-    vy = p_clampf(vel[1], -100000.0f, 100000.0f);
-    vz = (float)((double)p_clampf(vel[2], -100000.0f, 100000.0f) -
-                 (double)OW_PROJ_GRAVITY_0x480 * (double)dt_sec);
-    if (vz < OW_PROJ_BALLISTIC_TERM_VZ) {
-        vz = OW_PROJ_BALLISTIC_TERM_VZ;
-    }
-    vel[2] = vz;
-
-    pos[0] = p_d_to_i32((double)pos[0] + (double)vx * (double)dt_sec);
-    pos[1] = p_d_to_i32((double)pos[1] + (double)vy * (double)dt_sec);
-    pos[2] = p_d_to_i32((double)pos[2] + (double)vz * (double)dt_sec);
-
-    /* Exact 0x451624 horizontal air drag: 1.0 - dt * 0.1 */
-    drag = 1.0 - (double)dt_sec * 0.1;
-    if (drag < 0.0) drag = 0.0;
-    vel[0] = (float)((double)vx * drag);
-    vel[1] = (float)((double)vy * drag);
-}
-
-/* ---------------------------------------------------------------------------
- * 0x451770 + 0x451A80: Homing Angle Steering & Mover Step (mission.c:19211-19379)
- * --------------------------------------------------------------------------- */
-
-static int16_t steer_angle_axis_4096(int32_t cur, int32_t tgt,
-                                     int32_t turn_rate, float dt_sec)
-{
-    int32_t adiff;
-    double step;
-    int32_t out;
-
-    if (cur - tgt > 0x800) tgt += 0x1000;
-    if (tgt - cur > 0x800) tgt -= 0x1000;
-    adiff = p_abs32(cur - tgt);
-    step  = (double)turn_rate * (double)dt_sec;
-    if (!((double)adiff > step)) {
-        out = tgt;
-    } else if (cur < tgt) {
-        out = p_d_to_i32((double)cur + step);
-    } else {
-        out = p_d_to_i32((double)cur - step);
-    }
-    while (out >= 0x1000) out -= 0x1000;
-    while (out < 0)       out += 0x1000;
-    return (int16_t)out;
-}
-
-void ow_proj_homing_step(int32_t pos[3],
-                         float vel[3],
-                         int16_t angles[3],
-                         int32_t *cur_spd,
-                         int32_t tgt_spd,
-                         int32_t accel,
-                         int32_t turn_rate,
-                         int have_target,
-                         const int32_t target_pos[3],
-                         float dt_sec)
-{
+    const int32_t ahead[3] = {0, length, 0};
     int32_t mat[9];
-    int32_t v_in[3], v_out[3];
-    int32_t spd;
+    ow_col_angles_to_matrix(ang, mat);
+    ow_col_mat3_mul_vec_t(mat, ahead, out);
+}
 
-    if (pos == NULL || vel == NULL || angles == NULL || cur_spd == NULL ||
-        !isfinite(dt_sec) || dt_sec <= 0.0f) {
+void ow_proj_start(ow_proj_motion *m, int weapon, int32_t speed, const int16_t ang[3],
+                   const int32_t carry[3], ow_proj_rand15_fn rng, void *user)
+{
+    const ow_proj_kind *kind = ow_proj_kind_of(weapon);
+    int32_t v[3] = {0, 0, 0};
+    int k;
+
+    memset(m, 0, sizeof *m);
+    if (kind == NULL)
         return;
-    }
-
-    if (have_target && target_pos != NULL) {
-        int32_t dx = p_d_to_i32((double)target_pos[0] - (double)pos[0]);
-        int32_t dy = p_d_to_i32((double)target_pos[1] - (double)pos[1]);
-        int32_t dz = p_d_to_i32((double)target_pos[2] - (double)pos[2]);
-        int32_t ax = p_abs32(dx);
-        int32_t ay = p_abs32(dy);
-        int32_t hdist = (ax < ay) ? ((ax >> 1) + ay) : ((ay >> 1) + ax);
-        int32_t yaw   = (ow_col_atan2_fixed(dx, dy != 0 ? dy : 1) + 0x1000) % 0x1000;
-        int32_t pitch = (0x1000 - ow_col_atan2_fixed(dz, hdist != 0 ? hdist : 1)) % 0x1000;
-
-        if (pitch > 0x400 && pitch < 0xC00) {
-            pitch = (0x400 - pitch + 0x1000) % 0x1000;
+    for (k = 0; k < 3; k++)
+        m->ang[k] = ang[k];
+    m->mover = ow_proj_mover_of(kind);
+    switch (kind->form) {
+    case OW_PROJ_FORM_PELLETS: /* 0x4AC043 */
+        m->ang[0] = (int16_t)(ang[0] + (p_rand15(rng, user) & 31) - 21);
+        m->ang[2] = (int16_t)(ang[2] + (p_rand15(rng, user) & 63) - 32);
+        break;
+    case OW_PROJ_FORM_LOBBED: /* 0x4AC87A */
+        m->ang[0] = (int16_t)(ang[0] - 0x80);
+        m->falls = 1;
+        break;
+    case OW_PROJ_FORM_SHELL:
+        m->falls = 1;
+        break;
+    case OW_PROJ_FORM_MISSILE: /* 0x4AA165, 0x4AA5DE */
+        m->top_speed = speed;
+        m->speed = speed / 2;
+        m->accel = speed / 3;
+        m->turn = kind->turn;
+        m->wobble = kind->wobble;
+        if (weapon == 13) { /* 0x4AA2ED */
+            m->ang[0] = (int16_t)(ang[0] - 0x48 - (p_rand15(rng, user) & 127));
+            m->ang[2] = (int16_t)(ang[2] + (p_rand15(rng, user) & 255) - 0x80);
         }
-        angles[2] = steer_angle_axis_4096((int32_t)(uint16_t)angles[2] & 0xFFF, yaw, turn_rate, dt_sec);
-        angles[0] = steer_angle_axis_4096((int32_t)(uint16_t)angles[0] & 0xFFF, pitch, turn_rate, dt_sec);
+        break;
+    case OW_PROJ_FORM_SEEKERS: /* 0x4AC17C, 0x48FEE8 */
+        m->speed = speed;
+        m->ang[2] = (int16_t)(ang[2] + (p_rand15(rng, user) & 255) - 0x80);
+        for (k = 0; k < 3; k++)
+            m->spin[k] = (int16_t)((p_rand15(rng, user) & 127) - 64);
+        break;
+    case OW_PROJ_FORM_MINE: /* 0x4AAB5A */
+        speed = 0;
+        break;
+    default:
+        break;
     }
-
-    ow_col_angles_to_matrix(angles, mat);
-
-    spd = *cur_spd;
-    if (spd < tgt_spd && accel > 0) {
-        int32_t nc = p_d_to_i32((double)spd + (double)accel * (double)dt_sec);
-        if (nc > tgt_spd) nc = tgt_spd;
-        spd = nc;
-        *cur_spd = spd;
-    } else if (spd > tgt_spd && accel > 0) {
-        int32_t nc = p_d_to_i32((double)spd - (double)accel * (double)dt_sec);
-        if (nc < tgt_spd) nc = tgt_spd;
-        spd = nc;
-        *cur_spd = spd;
-    }
-
-    v_in[0] = 0;
-    v_in[1] = p_d_to_i32((double)spd * (double)dt_sec);
-    v_in[2] = 0;
-    ow_col_mat3_mul_vec_t(mat, v_in, v_out);
-
-    pos[0] = p_wadd(pos[0], v_out[0]);
-    pos[1] = p_wadd(pos[1], v_out[1]);
-    pos[2] = p_wadd(pos[2], v_out[2]);
-
-    /* Keep float vel synced with steered direction for telemetry/renderers */
-    {
-        int32_t unit_f[3] = { 0, spd, 0 };
-        int32_t wvel[3];
-        ow_col_mat3_mul_vec_t(mat, unit_f, wvel);
-        vel[0] = (float)wvel[0];
-        vel[1] = (float)wvel[1];
-        vel[2] = (float)wvel[2];
+    p_ahead(m->ang, m->mover == OW_PROJ_MOVER_MISSILE ? m->speed : speed, v);
+    for (k = 0; k < 3; k++) {
+        m->vel[k] = (float)v[k];
+        if (m->falls || m->mover == OW_PROJ_MOVER_MINE)
+            m->vel[k] = (float)((double)m->vel[k] + (double)carry[k]);
     }
 }
 
 /* ---------------------------------------------------------------------------
- * 0x48FF48: ow_swarm_mover_tick (mission.c:19419-19479)
+ * The movers
  * --------------------------------------------------------------------------- */
 
-void ow_proj_swarm_step(int32_t pos[3],
-                        float vel[3],
-                        int16_t angles[3],
-                        int16_t ang_vel[3],
-                        int32_t speed,
-                        int have_target,
-                        const int32_t target_pos[3],
-                        float dt_sec,
-                        ow_proj_rand15_fn rng_fn,
-                        void *rng_user)
+static float p_pull(float vz, float dt)
 {
-    int32_t step;
-    int32_t mat[9], v_in[3], v_out[3];
-    int32_t tot[3] = { 0, 0, 0 };
+    return (float)((double)vz - (double)OW_PROJ_GRAVITY * (double)dt);
+}
+
+/* 0x41E59C */
+static void fly_straight(ow_proj_motion *m, int32_t pos[3], float dt)
+{
+    int k;
+    if (m->falls)
+        m->vel[2] = p_pull(m->vel[2], dt);
+    for (k = 0; k < 3; k++)
+        pos[k] = p_d_to_i32((double)m->vel[k] * (double)dt + (double)pos[k]);
+}
+
+/* 0x451624. It falls no faster than 4096 a second, and the air slows it
+ * sideways. */
+static void fly_mine(ow_proj_motion *m, int32_t pos[3], float dt)
+{
+    const double drag = 1.0 - (double)dt * 0.1;
+    int k;
+    if (m->rests)
+        return;
+    m->vel[2] = p_pull(m->vel[2], dt);
+    if (m->vel[2] < -4096.0f)
+        m->vel[2] = -4096.0f;
+    for (k = 0; k < 3; k++)
+        pos[k] = p_d_to_i32((double)pos[k] + (double)m->vel[k] * (double)dt);
+    m->vel[0] = (float)((double)m->vel[0] * drag);
+    m->vel[1] = (float)((double)m->vel[1] * drag);
+}
+
+/* One angle's part of 0x451770: turn toward to, then stray. */
+static int16_t p_steer(const ow_proj_motion *m, int32_t from, int32_t to, float dt,
+                       ow_proj_rand15_fn rng, void *user)
+{
+    const double step = (double)(float)((double)m->turn * (double)dt);
+    int32_t a;
+    if (from - to > 0x800)
+        to += 0x1000;
+    if (to - from > 0x800)
+        to -= 0x1000;
+    if (!((double)p_abs32(from - to) > step))
+        a = to;
+    else
+        a = p_d_to_i32(from < to ? (double)from + step : (double)from - step);
+    if (m->wobble > 0) {
+        const double w = (double)m->wobble * (double)dt;
+        int32_t range = p_d_to_i32(w * 0.5);
+        if (range < 1)
+            range = 1; /* the original divides by zero here, above 960 frames a second */
+        a = p_d_to_i32((double)(p_rand15(rng, user) % range) - w * 0.25 + (double)(int16_t)a);
+    }
+    if (a >= 0x1000)
+        a -= 0x1000;
+    if (a < 0)
+        a += 0x1000;
+    return (int16_t)a;
+}
+
+/* 0x451A80, with its steering 0x451770 */
+static void fly_missile(ow_proj_motion *m, int32_t pos[3], const int32_t *target, float dt,
+                        ow_proj_rand15_fn rng, void *user)
+{
+    int32_t step[3];
     int k;
 
-    if (pos == NULL || vel == NULL || angles == NULL || ang_vel == NULL ||
-        !isfinite(dt_sec) || dt_sec <= 0.0f) {
+    if (target != NULL) {
+        int32_t d[3], ax, ay, flat, yaw, pitch;
+        for (k = 0; k < 3; k++)
+            d[k] = (int32_t)((uint32_t)target[k] - (uint32_t)pos[k]);
+        ax = p_abs32(d[0]);
+        ay = p_abs32(d[1]);
+        flat = ax < ay ? p_wadd(ax >> 1, ay) : p_wadd(ay >> 1, ax);
+        yaw = (ow_col_atan2_fixed(d[0], d[1]) + 0x1000) % 0x1000;
+        pitch = (0x1000 - ow_col_atan2_fixed(d[2], flat)) % 0x1000;
+        if (pitch > 0x400 && pitch < 0xC00)
+            pitch = (0x400 - pitch + 0x1000) % 0x1000;
+        m->ang[2] = p_steer(m, m->ang[2], yaw, dt, rng, user);
+        m->ang[0] = p_steer(m, m->ang[0], pitch, dt, rng, user);
+    }
+    if (m->speed < m->top_speed) {
+        m->speed = p_d_to_i32((double)m->speed + (double)(float)((double)m->accel * (double)dt));
+        if (m->speed > m->top_speed)
+            m->speed = m->top_speed;
+    }
+    p_ahead(m->ang, p_d_to_i32((double)m->speed * (double)dt), step);
+    for (k = 0; k < 3; k++)
+        pos[k] = p_wadd(pos[k], step[k]);
+    p_ahead(m->ang, m->speed, step);
+    for (k = 0; k < 3; k++)
+        m->vel[k] = (float)step[k];
+}
+
+/* 0x48FF48. It goes straight for its target, and on top of that three
+ * eighths as fast along angles that turn and now and then change their spin. */
+static void fly_seeker(ow_proj_motion *m, int32_t pos[3], const int32_t *target, float dt,
+                       ow_proj_rand15_fn rng, void *user)
+{
+    const int32_t step = p_d_to_i32((double)m->speed * (double)dt);
+    const int32_t old[3] = {pos[0], pos[1], pos[2]};
+    int32_t stray[3];
+    int k;
+
+    if (target != NULL) {
+        int32_t dist = ow_proj_dist_approx(target, pos);
+        if (dist < 2)
+            dist = 2;
+        for (k = 0; k < 3; k++) {
+            int32_t d = (int32_t)((uint32_t)target[k] - (uint32_t)pos[k]);
+            pos[k] = p_wadd(pos[k], (int32_t)((uint32_t)d * (uint32_t)step) / dist);
+        }
+    }
+    for (k = 0; k < 3; k++)
+        m->ang[k] = (int16_t)p_d_to_i32((double)m->ang[k] +
+                                        ((double)m->spin[k] * (double)dt) * 60.0);
+    p_ahead(m->ang, (step * 3) >> 3, stray);
+    for (k = 0; k < 3; k++)
+        pos[k] = p_wadd(pos[k], stray[k]);
+    if ((p_rand15(rng, user) & 31) == 0)
+        for (k = 0; k < 3; k++)
+            m->spin[k] = (int16_t)((p_rand15(rng, user) & 127) - 64);
+    for (k = 0; k < 3; k++)
+        m->vel[k] = (float)(((double)pos[k] - (double)old[k]) / (double)dt);
+}
+
+void ow_proj_fly(ow_proj_motion *m, int32_t pos[3], const int32_t *target, float dt,
+                 ow_proj_rand15_fn rng, void *user)
+{
+    if (!isfinite(dt) || dt <= 0.0f)
         return;
+    switch (m->mover) {
+    case OW_PROJ_MOVER_LINEAR:
+        fly_straight(m, pos, dt);
+        break;
+    case OW_PROJ_MOVER_MISSILE:
+        fly_missile(m, pos, target, dt, rng, user);
+        break;
+    case OW_PROJ_MOVER_MINE:
+        fly_mine(m, pos, dt);
+        break;
+    case OW_PROJ_MOVER_SEEKER:
+        fly_seeker(m, pos, target, dt, rng, user);
+        break;
+    default:
+        break;
     }
+}
 
-    step = p_d_to_i32((double)speed * (double)dt_sec);
+/* ---------------------------------------------------------------------------
+ * Where a shot meets something: the second half of proj_collide_step
+ * (0x4A8D28)
+ * --------------------------------------------------------------------------- */
 
-    if (have_target && target_pos != NULL) {
-        int32_t dist = ow_proj_dist_approx(target_pos, pos);
-        if (dist < 2) dist = 2;
-        for (k = 0; k < 3; k++) {
-            int64_t d = (int64_t)target_pos[k] - (int64_t)pos[k];
-            int32_t mv = (int32_t)((d * (int64_t)step) / (int64_t)dist);
-            pos[k] = p_wadd(pos[k], mv);
-            tot[k] = p_wadd(tot[k], mv);
-        }
-    } else {
-        /* No target: continue straight along current velocity */
-        for (k = 0; k < 3; k++) {
-            int32_t mv = p_d_to_i32((double)p_clampf(vel[k], -100000.0f, 100000.0f) * (double)dt_sec);
-            pos[k] = p_wadd(pos[k], mv);
-            tot[k] = p_wadd(tot[k], mv);
-        }
+int ow_proj_notices(int weapon, int32_t ttl, const ow_proj_party *from, const ow_proj_party *who,
+                    int network, int team_game)
+{
+    const int prox = weapon == 7 || weapon == 8;
+    const int friends = from->side == who->side;
+
+    if (weapon == 6 || weapon == 9 || (prox && ttl >= OW_PROJ_MINE_ARMED))
+        return 0;
+    if (weapon == 19 && ttl < 1800) /* the ball: anybody's to catch after two seconds */
+        return 1;
+    if (who->place == from->place)
+        return 0;
+    if (from->type >= 1000)
+        return who->type != from->type;
+    if (network)
+        return !(prox && team_game && friends);
+    /* 0x4A8EF7: of his side it spares only the player. His marines it hits,
+     * and they notice (0x4A1B54). */
+    return !(friends && (who->player || prox));
+}
+
+/* Four fifths of a speed, in the original's order of operations */
+static float p_slower(float v)
+{
+    return (v * 4.0f) * 0.2f;
+}
+
+int ow_proj_land(ow_proj_motion *m, int weapon, int32_t pos[3], int32_t ground_z)
+{
+    const ow_proj_kind *kind = ow_proj_kind_of(weapon);
+    if (kind != NULL && kind->form == OW_PROJ_FORM_MINE) {
+        memset(m->vel, 0, sizeof m->vel); /* 0x451724 */
+        m->rests = 1;
+        pos[2] = ground_z;
+        return 0;
     }
-
-    for (k = 0; k < 3; k++) {
-        double ang = (double)angles[k] + ((double)ang_vel[k] * (double)dt_sec) * 60.0;
-        angles[k] = (int16_t)(p_d_to_i32(ang) & 0xFFF);
+    switch (weapon) {
+    case 2:
+    case 10:
+    case 11:
+    case 19:
+    case 31:
+        m->vel[0] = p_slower(m->vel[0]);
+        m->vel[1] = p_slower(m->vel[1]);
+        m->vel[2] = -(m->vel[2] * 3.0f) * 0.25f;
+        pos[2] = p_wadd(ground_z, (int32_t)(((uint32_t)ground_z - (uint32_t)pos[2]) * 5u) / 6);
+        /* once it no longer leaves the ground it goes off, but for the ball */
+        return weapon != 19 && !(m->vel[2] >= 1.0f);
+    default:
+        return 1;
     }
+}
 
-    ow_col_angles_to_matrix(angles, mat);
-    v_in[0] = 0;
-    v_in[1] = (step * 3) >> 3;
-    v_in[2] = 0;
-    ow_col_mat3_mul_vec_t(mat, v_in, v_out);
-    for (k = 0; k < 3; k++) {
-        pos[k] = p_wadd(pos[k], v_out[k]);
-        tot[k] = p_wadd(tot[k], v_out[k]);
+int ow_proj_hit_wall(ow_proj_motion *m, int weapon, int32_t pos[3], const int32_t prev[3],
+                     int32_t ground_z)
+{
+    const ow_proj_kind *kind = ow_proj_kind_of(weapon);
+    if (kind != NULL && kind->form == OW_PROJ_FORM_MINE) {
+        if (ground_z >= pos[2])
+            pos[2] = ground_z;
+        else
+            memcpy(pos, prev, 3 * sizeof *pos);
+        m->rests = 1;
+        return 0;
     }
+    if (weapon != 10 && weapon != 19)
+        return 1;
+    m->vel[0] = p_slower(-m->vel[0]);
+    m->vel[1] = p_slower(-m->vel[1]);
+    memcpy(pos, prev, 3 * sizeof *pos);
+    return 0;
+}
 
-    if ((p_rand15(rng_fn, rng_user) & 0x1F) == 0) {
-        ang_vel[0] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
-        ang_vel[1] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
-        ang_vel[2] = (int16_t)((p_rand15(rng_fn, rng_user) & 0x7F) - 0x40);
-    }
-
-    if (have_target && dt_sec > 1e-4f) {
-        for (k = 0; k < 3; k++) {
-            vel[k] = p_clampf((float)((double)tot[k] / (double)dt_sec), -100000.0f, 100000.0f);
-        }
-    }
+void ow_proj_bounce_off(ow_proj_motion *m, int32_t pos[3], const int32_t prev[3])
+{
+    m->vel[0] = p_slower(-m->vel[0]);
+    m->vel[1] = p_slower(-m->vel[1]);
+    m->vel[2] = (float)(p_abs32(p_d_to_i32((double)m->vel[2])) * 4 / 5);
+    memcpy(pos, prev, 3 * sizeof *pos);
 }
 
 /* ---------------------------------------------------------------------------
@@ -410,7 +559,7 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
                               const int32_t actor_pos[3],
                               int32_t actor_rad)
 {
-    int64_t r = (actor_rad > 0) ? (int64_t)actor_rad : (int64_t)OW_PROJ_PLAYER_HIT_RADIUS;
+    int64_t r = (actor_rad > 0) ? (int64_t)actor_rad : (int64_t)OW_PROJ_PLAYER_RADIUS;
     int64_t rad = (proj_rad > 0) ? (int64_t)proj_rad : 0;
     int64_t outer_r  = r + rad;
     int64_t outer_sq = outer_r * outer_r;
@@ -488,6 +637,38 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
 }
 
 /* ---------------------------------------------------------------------------
+ * 0x438070: the ground below. Its probe (0x438244) sits 320 units under the
+ * shot, and does not know the player's slope limit.
+ * --------------------------------------------------------------------------- */
+
+int ow_proj_ground_below(const ow_dpc_scene *scene, const ow_ramps_world *ramps,
+                         const int32_t pos[3], int32_t *z)
+{
+    ow_col_part part = {0};
+    ow_col_hit hits[OW_COL_MAX_PROBES];
+    ow_col_ramp_ground ramp;
+    int found = 0;
+    if (ramps != NULL && ow_col_ramps_ground_at(ramps, pos, pos, &ramp) && ramp.found) {
+        *z = ramp.ground_z;
+        found = 1;
+    }
+    memcpy(part.pos, pos, sizeof part.pos);
+    part.rot[0] = part.rot[4] = part.rot[8] = 4096;
+    part.probe_count = 1;
+    part.probes[0][2] = -320;
+    ow_col_part_collide_world(scene, &part, part.rot, pos, 1, hits);
+    if (hits[0].hit && !hits[0].source_type && hits[0].normal[2] < -0x400) {
+        int32_t push[3], mesh;
+        ow_col_collide_push_vec(hits, push);
+        mesh = p_wadd(p_wadd(pos[2], -320), push[2]);
+        if (!found || mesh > *z)
+            *z = mesh;
+        found = 1;
+    }
+    return found;
+}
+
+/* ---------------------------------------------------------------------------
  * 0x4A8C4C: Swept World Ray Pass (mission.c:19946-19975)
  * --------------------------------------------------------------------------- */
 
@@ -503,6 +684,7 @@ static int projectile_segment(const ow_dpc_scene *scene, const int32_t prev[3],
     /* The ray part's zero-angle matrix (0x1353850) uses 4095.
      * Positive offsets shrink before conversion to heightfield cells. */
     part.rot[0] = part.rot[4] = part.rot[8] = 4095;
+    part.ray = 1;
     for (k = 0; k < 3; ++k) {
         int64_t d = (int64_t)prev[k] - pos[k];
         span += d < 0 ? -d : d;
@@ -569,7 +751,7 @@ int ow_proj_world_ray_test(const ow_dpc_scene *scene,
                 (float)p0[0], (float)p0[1], (float)p0[2],
                 (float)(dx / seg_len), (float)(dy / seg_len), (float)(dz / seg_len),
                 ray_max);
-            if (rh.hit) {
+            if (rh.hit && rh.dist > 0.0f) { /* it may have started on the ground it left */
                 if (out != NULL) {
                     out->hit       = 1;
                     out->pos[0]    = p_d_to_i32((double)rh.pos[0] + (rh.pos[0] >= 0.0f ? 0.5 : -0.5));
@@ -589,103 +771,27 @@ int ow_proj_world_ray_test(const ow_dpc_scene *scene,
 }
 
 /* ---------------------------------------------------------------------------
- * 0x4A8D28: Exact Ground Bounce Math (mission.c:20426-20466)
+ * 0x4AB374: whom a blast reaches
  * --------------------------------------------------------------------------- */
 
-int ow_proj_ground_bounce(int32_t pos[3],
-                          float vel[3],
-                          int32_t ground_z,
-                          int is_outball,
-                          int is_ecm,
-                          int *out_stopped)
+int ow_proj_splash_can_hit(const ow_dpc_scene *scene, int32_t blast[3],
+                           const int32_t actor_pos[3], int32_t radius, int32_t actor_radius,
+                           int mine)
 {
-    static const float k02 = 0.2f; /* exact 0x3E4CCCCD from 0x4A8D28 */
-    float vx, vy, vz, nvx, nvy, nvz;
-    int32_t nz;
+    ow_col_ray_result ray;
+    int64_t gap = 0;
+    int k;
 
-    if (out_stopped != NULL) *out_stopped = 0;
-    if (pos == NULL || vel == NULL) return 1;
-
-    vx = p_clampf(vel[0], -100000.0f, 100000.0f);
-    vy = p_clampf(vel[1], -100000.0f, 100000.0f);
-    vz = p_clampf(vel[2], -100000.0f, 100000.0f);
-
-    nvx = (float)((vx * 4.0f) * k02);
-    nvy = (float)((vy * 4.0f) * k02);
-    nvz = (float)((-(vz * 3.0f)) * 0.25f);
-
-    vel[0] = nvx;
-    vel[1] = nvy;
-    vel[2] = nvz;
-
-    /* Exact 0x4A8D28 line 20441: nz = gz + ((gz - pos[2]) * 5) / 6 */
-    {
-        int64_t pen = (int64_t)ground_z - (int64_t)pos[2];
-        if (pen < 0) pen = 0;
-        nz = (int32_t)((int64_t)ground_z + (pen * 5) / 6);
-        if (nz <= ground_z) nz = ground_z + 1;
-        pos[2] = nz;
+    if (blast == NULL || actor_pos == NULL || radius <= 0) return 0;
+    for (k = 0; k < 3; k++) {
+        int64_t d = (int64_t)actor_pos[k] - (int64_t)blast[k];
+        if (d < 0) d = -d;
+        if (d > gap) gap = d;
     }
-
-    if (is_outball && nvz < 2.0f) {
-        vel[0] = 0.0f;
-        vel[1] = 0.0f;
-        vel[2] = 0.0f;
-        if (out_stopped != NULL) *out_stopped = 1;
+    if (gap > (int64_t)actor_radius + (int64_t)radius)
         return 0;
-    }
-    if (is_ecm) {
-        if (nvz < 1.0f) {
-            vel[0] = 0.0f;
-            vel[1] = 0.0f;
-            vel[2] = 0.0f;
-            if (out_stopped != NULL) *out_stopped = 1;
-        }
-        return 0;
-    }
-    /* Grenades/cluster detonate once bounce nvz < 1.0f (0x3F800000, mission.c:20465) */
-    return (nvz >= 1.0f) ? 0 : 1;
-}
-
-/* ---------------------------------------------------------------------------
- * 0x4AB374: Chebyshev Splash Radius + World LOS Check (mission.c:20793-20815)
- * --------------------------------------------------------------------------- */
-
-int ow_proj_splash_can_hit(const ow_dpc_scene *scene,
-                           const int32_t exp_pos[3],
-                           const int32_t actor_pos[3],
-                           int32_t splash_rad,
-                           int32_t actor_rad,
-                           int is_mine_explosion)
-{
-    int64_t dx, dy, dz, md;
-    int32_t los_src[3];
-
-    if (exp_pos == NULL || actor_pos == NULL || splash_rad <= 0) return 0;
-
-    dx = (int64_t)actor_pos[0] - (int64_t)exp_pos[0];
-    dy = (int64_t)actor_pos[1] - (int64_t)exp_pos[1];
-    dz = (int64_t)actor_pos[2] - (int64_t)exp_pos[2];
-    if (dx < 0) dx = -dx;
-    if (dy < 0) dy = -dy;
-    if (dz < 0) dz = -dz;
-    md = (dx >= dy) ? dx : dy;
-    if (dz > md) md = dz;
-    if (md > (int64_t)actor_rad + (int64_t)splash_rad) {
-        return 0;
-    }
-
-    los_src[0] = exp_pos[0];
-    los_src[1] = exp_pos[1];
-    los_src[2] = is_mine_explosion ? p_wadd(exp_pos[2], 0x20) : exp_pos[2];
-
-    /* Retail 0x4AB374 line 20813: world ray from actor to explosion center;
-     * if occluded by solid geometry, splash does NOT pass through walls! */
-    if (scene != NULL && scene->raw_data != NULL) {
-        ow_col_ray_result ray;
-        if (ow_col_hierarchy_raycast(scene, actor_pos, los_src, 0, &ray) != 0) {
-            return 0;
-        }
-    }
-    return 1;
+    if (mine)
+        blast[2] = p_wadd(blast[2], 0x20);
+    return scene == NULL || scene->raw_data == NULL ||
+           ow_col_hierarchy_raycast(scene, actor_pos, blast, 0, &ray) == 0;
 }

@@ -1542,9 +1542,10 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         rs_draw_octahedron(ren, c, 32.0f, 44.0f, scene->time_s * 2.5f, col_top, OW_BLEND_ADDITIVE, cam->eye);
     }
 
-    /* 9. Active Projectiles & Tracer Ribbons */
+    /* 9. Mines, and Shots with their Tracer Ribbons */
     for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
         const ow_sim_projectile *pr = &sim->projectiles[i];
+        const float *vel;
         float head[3], tail[3];
         float vlen, inv;
         uint8_t c_head[4], c_tail[4];
@@ -1553,15 +1554,27 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         head[0] = (float)pr->pos[0];
         head[1] = (float)pr->pos[1];
         head[2] = (float)pr->pos[2];
-        vlen = sqrtf(pr->vel[0] * pr->vel[0] + pr->vel[1] * pr->vel[1] + pr->vel[2] * pr->vel[2]);
+        if (ow_proj_mover_of(ow_proj_kind_of(pr->weapon_id)) == OW_PROJ_MOVER_MINE) {
+            const int waits = pr->ttl >= OW_PROJ_MINE_ARMED;
+            uint8_t body[4] = { 96u, 108u, 118u, 255u };
+            uint8_t led[4]  = { waits ? 64u : 255u, waits ? 224u : 48u, 48u, 230u };
+            head[2] += 6.0f;
+            rs_draw_box(ren, head, 16.0f, 16.0f, 6.0f, 0.0f, body, OW_BLEND_OPAQUE, 1u, cam->eye);
+            head[2] += 10.0f;
+            if (sinf(scene->time_s * 10.0f + (float)i) <= 0.0f) led[3] = 70u;
+            rs_draw_octahedron(ren, head, 8.0f, 8.0f, 0.0f, led, OW_BLEND_ADDITIVE, cam->eye);
+            continue;
+        }
+        vel  = pr->move.vel;
+        vlen = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
         inv  = (vlen > 1.0f) ? (1.0f / vlen) : 0.0f;
-        tail[0] = head[0] - pr->vel[0] * inv * 140.0f;
-        tail[1] = head[1] - pr->vel[1] * inv * 140.0f;
-        tail[2] = head[2] - pr->vel[2] * inv * 140.0f;
+        tail[0] = head[0] - vel[0] * inv * 140.0f;
+        tail[1] = head[1] - vel[1] * inv * 140.0f;
+        tail[2] = head[2] - vel[2] * inv * 140.0f;
 
         if (pr->weapon_id == OW_WEAP_PLASMA_CANNON || pr->weapon_id == OW_WEAP_PULSE_RIFLE) {
             c_head[0] = 110u; c_head[1] = 240u; c_head[2] = 255u; c_head[3] = 255u;
-        } else if (pr->is_napalm || pr->weapon_id == OW_WEAP_FLAMETHROWER) {
+        } else if (pr->weapon_id == OW_WEAP_NAPALM_GRENADE || pr->weapon_id == OW_WEAP_FLAMETHROWER) {
             c_head[0] = 255u; c_head[1] = 120u; c_head[2] = 24u; c_head[3] = 255u;
         } else if (pr->weapon_id == OW_WEAP_ANTI_JUMP || pr->weapon_id == OW_WEAP_ECM_GRENADE) {
             c_head[0] = 96u; c_head[1] = 255u; c_head[2] = 128u; c_head[3] = 255u;
@@ -1576,25 +1589,10 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         }
     }
 
-    /* 10. Combat Mines & Napalm Fire Pools (when ow_combat is linked) */
+    /* 10. Napalm Fire Pools (when ow_combat is linked) */
     {
         const ow_combat_state *cs = ow_combat_get_state(sim);
         if (cs != NULL) {
-            for (i = 0u; i < OW_COMBAT_MAX_MINES; i++) {
-                const ow_mine_entity *mn = &cs->mines[i];
-                float mc[3];
-                uint8_t body[4] = { 96u, 108u, 118u, 255u };
-                uint8_t led[4];
-                if (!mn->active) continue;
-                mc[0] = (float)mn->pos[0]; mc[1] = (float)mn->pos[1]; mc[2] = (float)mn->pos[2] + 6.0f;
-                rs_draw_box(ren, mc, 16.0f, 16.0f, 6.0f, 0.0f, body, OW_BLEND_OPAQUE, 1u, cam->eye);
-                mc[2] += 10.0f;
-                led[0] = mn->armed ? 255u : 64u;
-                led[1] = mn->armed ? 48u : 224u;
-                led[2] = 48u;
-                led[3] = (sinf(scene->time_s * 10.0f + (float)i) > 0.0f) ? 230u : 70u;
-                rs_draw_octahedron(ren, mc, 8.0f, 8.0f, 0.0f, led, OW_BLEND_ADDITIVE, cam->eye);
-            }
             for (i = 0u; i < OW_COMBAT_MAX_NAPALM; i++) {
                 const ow_napalm_pool *np = &cs->napalm[i];
                 float nc[3];

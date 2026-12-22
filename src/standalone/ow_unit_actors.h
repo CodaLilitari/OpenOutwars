@@ -54,9 +54,7 @@ typedef struct ow_ua_marine {
     int32_t weapon[3];    /* slot index and weapon ID can differ */
     int32_t ammo[3], cooldown[3], recharge[3];
     int rifles_loaded;
-    int32_t muzzle[3], shot_vel[4][3];
-    int16_t shot_angles[3];
-    int shot_count;
+    ow_hy_shot shot;      /* the last one */
     int32_t idle_time;
     uint32_t clip_frames; /* current motion length from the mounted suit */
     uint8_t idle_clip;  /* motion slot at +0x4A4, including moving clips */

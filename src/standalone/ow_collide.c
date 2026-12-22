@@ -1147,6 +1147,13 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_suit *suit,
                 }
                 if (!hitp) continue;
 
+                if (part->ray) { /* 0x4E88DD */
+                    const int own = rd16_u(node + 2u) != 0u;
+                    hits[pi].hit        = 1;
+                    hits[pi].special_id = own ? rd16_s(node + 2u) : (int16_t)(uint16_t)work.special_id;
+                    hits[pi].sub_id     = own ? (uint16_t)node[6u] : (uint16_t)work.sub_id;
+                    return last_mat_depth;
+                }
                 if (node[9u] != 0u) {
                     /* Optional sphere surface extension (heightfield.c:1582-1625) */
                     int32_t sv[3];

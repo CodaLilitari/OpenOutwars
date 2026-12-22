@@ -517,25 +517,23 @@ int ow_units_core_waypoint_arrived(const int32_t pos[3],
 }
 
 /* ---------------------------------------------------------------------------
- * Deterministic AI Aim Vector with Realistic Angular Dispersion
+ * The aim of a squad without members of its own
  * --------------------------------------------------------------------------- */
 
-void ow_units_core_aim_velocity(const int32_t from_pos[3],
-                                const int32_t to_pos[3],
-                                float proj_speed,
-                                float max_spread_rad,
-                                ow_units_rand15_fn rand15_fn,
-                                void *ud,
-                                float out_vel[3])
+void ow_units_core_aim(const int32_t from_pos[3],
+                       const int32_t to_pos[3],
+                       float max_spread_rad,
+                       ow_units_rand15_fn rand15_fn,
+                       void *ud,
+                       int16_t out_ang[3])
 {
+    const double steps = 4096.0 / (2.0 * 3.14159265358979323846);
     double dx, dy, dz, horiz, dist;
     double yaw, pitch;
 
-    if (out_vel == NULL) return;
-    out_vel[0] = 0.0f;
-    out_vel[1] = 0.0f;
-    out_vel[2] = 0.0f;
-    if (from_pos == NULL || to_pos == NULL || !(proj_speed > 0.0f)) return;
+    if (out_ang == NULL) return;
+    out_ang[0] = out_ang[1] = out_ang[2] = 0;
+    if (from_pos == NULL || to_pos == NULL) return;
 
     dx = (double)((int64_t)to_pos[0] - (int64_t)from_pos[0]);
     dy = (double)((int64_t)to_pos[1] - (int64_t)from_pos[1]);
@@ -558,10 +556,6 @@ void ow_units_core_aim_velocity(const int32_t from_pos[3],
         pitch += rp * (double)max_spread_rad * 0.75 * dist_scale;
     }
 
-    {
-        double cp = cos(pitch);
-        out_vel[0] = (float)(sin(yaw) * cp * (double)proj_speed);
-        out_vel[1] = (float)(cos(yaw) * cp * (double)proj_speed);
-        out_vel[2] = (float)(sin(pitch) * (double)proj_speed);
-    }
+    out_ang[0] = (int16_t)lround(-pitch * steps);
+    out_ang[2] = (int16_t)((int32_t)lround(yaw * steps) & 4095);
 }

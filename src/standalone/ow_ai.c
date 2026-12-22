@@ -346,19 +346,37 @@ void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, in
     if (dealt > 0) ow_sim_damage_unit(sim, ui, dealt);
 }
 
-int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],
-                        int32_t radius, int32_t damage, int32_t raw)
+int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
+                int32_t damage, int32_t raw, int mine)
 {
     ow_ua_squad *sq = sim ? ai_rifle_targets(sim->ai_ctx, ui) : NULL;
     if (!sq || !sq->materialized || sim->actor_radius[ui] <= 0) return 0;
-    /* 0x4AB374 tests splash against each attached member separately. */
+    /* 0x4AB374 tests each attached member separately. */
     for (int i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; ++i) {
         const ow_ua_member *mb = &sq->m[i];
         if (mb->alive && mb->visual >= 0 &&
-            ow_proj_splash_can_hit(&sim->dpc, pos, mb->hy.pos, radius, sim->actor_radius[ui], 0))
+            ow_proj_splash_can_hit(&sim->dpc, blast, mb->hy.pos, radius, sim->actor_radius[ui], mine))
             ow_ai_rifle_damage(sim, ui, i, damage, raw);
     }
     return 1;
+}
+
+int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    return ctx != NULL && ow_ua_marine_target(&ctx->actors, index, out);
+}
+
+int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui)
+{
+    const ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    const ow_ua_squad *sq;
+    if (ctx == NULL || ui >= OW_MIS_MAX_UNITS || !ctx->actors_own[ui] || ctx->actors.by_mis[ui] < 0)
+        return -1;
+    sq = &ctx->actors.squads[ctx->actors.by_mis[ui]];
+    for (int32_t m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m)
+        if (sq->m[m].alive) return sq->first_actor + m;
+    return -1;
 }
 
 static int ai_member_arrivals(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
@@ -1373,40 +1391,6 @@ static void ai_shot_effects(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t we
     ow_sim_push_fx_event(sim, &fx);
 }
 
-static void ai_marine_shots(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_ua_squad *sq)
-{
-    int32_t i;
-    if (sim->units[ui].unarmed) return;
-    for (i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; ++i) {
-        const ow_ua_member *mb = &sq->m[i];
-        const ow_ua_marine *m = &mb->marine;
-        int32_t target[3];
-        float vel[3];
-        int k;
-        if (!mb->alive || mb->visual < 0 || !m->fire_request ||
-            !ow_ua_marine_target(&ctx->actors, m->aim_actor, target)) continue;
-        int weapon = m->weapon[m->rifle];
-        for (int j = 0; j < m->shot_count; ++j) {
-            for (k = 0; k < 3; ++k) vel[k] = (float)m->shot_vel[j][k];
-            int slot = ow_combat_spawn_projectile(sim, weapon, (int)ui, -1,
-                                                  m->muzzle, vel, -1, -1);
-            if (slot < 0) break;
-            if (weapon == OW_WEAP_ROCKET_POD) {
-                /* Mover 2 accelerates even without a guidance target.
-                 * Preserve the shot angles through the integer projection. */
-                ow_sim_projectile *pr = &sim->projectiles[slot];
-                int speed = ow_weapon_get(weapon)->speed;
-                pr->mover_kind = OW_PROJ_MOVER_HOMING;
-                pr->speed_cur = speed / 2;
-                pr->speed_tgt = speed;
-                pr->speed_accel = speed / 3;
-                memcpy(pr->steer_angles, m->shot_angles, sizeof m->shot_angles);
-            }
-            if (!j) ai_shot_effects(sim, ctx, ui, weapon, m->muzzle, target);
-        }
-    }
-}
-
 static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                              const ow_unit_class_spec *spec,
                              const int32_t aim_pos[3],
@@ -1418,7 +1402,7 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     ai_weap_fallback wp;
     int32_t from_eye[3], to_eye[3];
     float dx, dy, dz, dist;
-    float vel[3];
+    ow_combat_shot shot;
     int proj_idx;
 
     if (u->unarmed || u->fire_cd_ticks > 0) return;
@@ -1452,19 +1436,22 @@ static void ai_fire_at_point(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     /* Face target */
     u->yaw_deg = ai_norm_deg(atan2f(dx, dy) * (180.0f / OW_PI_F));
 
-    /* Realistic retail AI dispersion on real DPC missions (0 spread on synthetic unit tests) */
-    {
-        float spread = 0.0f;
-        if (sim->has_dpc && sim->dpc.raw_data != NULL) {
-            spread = (u->is_player && u->wingman_count > 0) ? 0.025f : 0.070f;
-        }
-        ow_units_core_aim_velocity(from_eye, to_eye, (float)wp.speed, spread,
-                                   ai_rand15_cb, sim, vel);
+    memset(&shot, 0, sizeof shot);
+    shot.weapon = weap_id;
+    shot.owner_unit = (int32_t)ui;
+    shot.owner_player_slot = -1;
+    memcpy(shot.from, from_eye, sizeof shot.from);
+    /* no spread where there is no level, as in the tests */
+    ow_units_core_aim(from_eye, to_eye,
+                      !sim->has_dpc || sim->dpc.raw_data == NULL ? 0.0f
+                      : u->is_player && u->wingman_count > 0     ? 0.025f : 0.070f,
+                      ai_rand15_cb, sim, shot.ang);
+    if (ow_proj_actor_aims(weap_id)) {
+        shot.aim.kind = target_player >= 0 ? OW_AIM_PLAYER : target_unit >= 0 ? OW_AIM_SQUAD : OW_AIM_PLACE;
+        shot.aim.index = target_player >= 0 ? target_player : target_unit;
+        memcpy(shot.aim.pos, aim_pos, sizeof shot.aim.pos);
     }
-
-    /* Spawn projectile through Stage 2 Combat when available */
-    proj_idx = ow_combat_spawn_projectile(sim, weap_id, (int)ui, -1,
-                                          from_eye, vel, target_unit, target_player);
+    proj_idx = ow_combat_launch(sim, &shot);
     u->fire_cd_ticks  = wp.cd_ticks;
     ai_shot_effects(sim, ctx, ui, weap_id, from_eye, to_eye);
 
@@ -1605,23 +1592,45 @@ typedef struct ai_event_user {
     uint32_t ui;
 } ai_event_user;
 
-/* 0x4AC080 rotates forward speed by the spread angles. */
-static int ai_primary_shot(const ow_hy_world *w, const ow_hy_laborer *l)
+/* A member's shot, on its way to weapon_launch. */
+static int ai_launch(const ow_hy_world *w, const ow_hy_shot *shot)
 {
-    ai_event_user *eu = (ai_event_user *)w->event_user;
-    const ow_weapon_spec *gun = ow_weapon_get(l->shot_weapon);
-    int32_t matrix[9], forward[3] = {0}, speed[3];
-    float vel[3];
-    int k;
-    if (!gun) return 0;
-    forward[1] = gun->speed;
-    ow_col_angles_to_matrix(l->shot_ang, matrix);
-    ow_col_mat3_mul_vec_t(matrix, forward, speed);
-    for (k = 0; k < 3; ++k) vel[k] = (float)speed[k];
-    if (ow_combat_spawn_projectile(eu->sim, gun->id, (int)eu->ui, -1,
-                                   l->muzzle, vel, -1, -1) < 0)
+    const ai_event_user *eu = (const ai_event_user *)w->event_user;
+    ow_sim *sim = eu->sim;
+    ow_combat_shot s;
+    memset(&s, 0, sizeof s);
+    s.weapon = shot->weapon;
+    s.owner_unit = (int32_t)eu->ui;
+    s.owner_player_slot = -1;
+    memcpy(s.from, shot->from, sizeof s.from);
+    memcpy(s.ang, shot->ang, sizeof s.ang);
+    switch (shot->target_kind) {
+    case 1:
+        s.aim.kind = OW_AIM_PLAYER;
+        s.aim.index = sim->local_player_slot;
+        break;
+    case 2:
+        s.aim.kind = OW_AIM_ACTOR;
+        s.aim.index = w->mate_actor;
+        break;
+    case 3:
+        s.aim.kind = OW_AIM_ACTOR;
+        s.aim.index = shot->target_actor;
+        break;
+    case 4:
+        s.aim.kind = OW_AIM_PLACE;
+        break;
+    case 5:
+        s.aim.kind = OW_AIM_SQUAD;
+        s.aim.index = shot->target_actor;
+        break;
+    default:
+        break;
+    }
+    memcpy(s.aim.pos, shot->target, sizeof s.aim.pos);
+    if (ow_combat_launch(sim, &s) < 0)
         return 0;
-    ai_shot_effects(eu->sim, eu->sim->ai_ctx, eu->ui, gun->id, l->muzzle, l->shot_target);
+    ai_shot_effects(sim, sim->ai_ctx, eu->ui, shot->weapon, shot->from, shot->target);
     return 1;
 }
 
@@ -1808,7 +1817,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         w.player_side = (sim->player.unit_index >= 0 &&
                          (uint32_t)sim->player.unit_index < sim->unit_count)
                       ? (int32_t)sim->units[sim->player.unit_index].side : 0;
-        w.player_index = 0;
+        w.player_index = -1;
         if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
             const ow_sim_unit *pu = &sim->units[sim->player.unit_index];
             int32_t ps = ctx->actors.by_mis[sim->player.unit_index];
@@ -1819,6 +1828,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
                     if (!mates->m[m].alive) continue;
                     memcpy(w.mate_pos, mates->m[m].hy.pos, sizeof w.mate_pos);
                     w.mate_ang = mates->m[m].hy.ang;
+                    w.mate_actor = mates->first_actor + m;
                     w.mate_side = pu->side;
                     w.has_mate = 1;
                     break;
@@ -1842,7 +1852,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         eu.sim = sim;
         eu.ui = ui;
         w.post_event = ai_post_event;
-        w.launch = ai_primary_shot;
+        w.launch = ai_launch;
         w.event_user = &eu;
         w.unit_id = (int32_t)ui;
         wp = &w;
@@ -1863,8 +1873,6 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, uint8_t cmd
         }
         if (!survivor) return 0;
     }
-    if (rules && sq->type == 100 && cmd == OW_ORD_HOLD)
-        ai_marine_shots(sim, ctx, ui, sq);
     u->pos[0] = pos[0];
     u->pos[1] = pos[1];
     u->pos[2] = pos[2];
@@ -2356,13 +2364,13 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
                 w.ray_user = sim;
                 w.actor_pos = ow_ua_marine_target;
                 w.actor_user = &ctx->actors;
+                ai_event_user eu = {sim, ui};
+                w.launch = ai_launch;
+                w.event_user = &eu;
                 if (ow_ua_escort(&ctx->actors, (uint32_t)s, &w, sim->player.combat.body.angles,
                                  ow_hy_ground_test, &gctx, &sim->rng_state, u->pos, ang)) {
                     u->yaw_deg = (float)((int32_t)ang[2] & 4095) * (360.0f / 4096.0f);
-                    if (ow_weapon_get(OW_WEAP_PULSE_RIFLE)) {
-                        ai_marine_shots(sim, ctx, ui, &ctx->actors.squads[s]);
-                        break;
-                    }
+                    if (ow_weapon_get(OW_WEAP_PULSE_RIFLE)) break;
                 }
             } else {
                 if (!has_esc && u->side == 0 && sim->player.hp > 0) {
@@ -2631,7 +2639,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ai_escort_poses(sim, ctx);
 
     /* Every actor this frame heard the previous camera position. */
-    ow_body_listener_step(&ctx->listener, sim->player.pos, sim->player.combat.body.angles,
-                          &sim->clock);
+    ow_body_listener_step(&ctx->listener, sim->player.pos, &sim->player.combat.body, &sim->clock);
     return 1;
 }

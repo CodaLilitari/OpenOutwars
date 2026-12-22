@@ -3,11 +3,12 @@
  * Covers:
  *   1. All 40 weapons (0..19 player + 20..39 enemy/turret verbatim 0x529364)
  *   2. All 5 marine suits, exact model ID formula (0x473325), per-suit loadouts
- *   3. Exact armor absorption, heavy-hit knockback, Anti-Jump (-4), Outball (-3), respawns
+ *   3. Exact armor absorption, heavy hits, Anti-Jump (-4), Outball (-3), respawns
  *   4. Suit movement, jetpack drain/recharge, Effect 12, glider/stall/updraft, fall damage
  *   5. Weapons firing, cooldowns, Pulse regen, weapon switching, bouncing grenades,
- *      homing missiles, ECM lure, 5-salvo Swarm, Cluster split, Timed/Prox/B/Remote mines,
- *      Napalm burn pools, splash/impulse, audio & FX ring buffers
+ *      homing missiles, 5-salvo Swarm, Cluster split, Prox/Remote mines, Napalm burn
+ *      pools, audio & FX ring buffers (how each weapon's shots fly and burst:
+ *      test_projectiles.c)
  *   6. Authentic pickups (2500..2550 ammo, 2600 health, 2610 armor, 2630 cloak, 2640 shield)
  *   7. All 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby)
  *   8. Bit-exact determinism & OW_SIM_PHYSICS_LEGACY backward compatibility
@@ -219,6 +220,36 @@ static void setup_remote_player(ow_sim *sim, int slot, int suit_cls, int team,
     }
 }
 
+/* One shot of the local player's (slot 0) from there along those angles */
+static int shoot(ow_sim *sim, int weapon, int32_t x, int32_t y, int32_t z, int pitch, int yaw,
+                 int aim_at_player)
+{
+    ow_combat_shot shot = {0};
+    shot.weapon     = weapon;
+    shot.owner_unit = -1;
+    shot.from[0]    = x;
+    shot.from[1]    = y;
+    shot.from[2]    = z;
+    shot.ang[0]     = (int16_t)pitch;
+    shot.ang[2]     = (int16_t)yaw;
+    if (aim_at_player >= 0) {
+        shot.aim.kind  = OW_AIM_PLAYER;
+        shot.aim.index = aim_at_player;
+    }
+    return ow_combat_launch(sim, &shot);
+}
+
+#define DOWN 1024 /* a quarter turn, in 4096ths */
+#define EAST 1024
+
+static int shots_of(const ow_sim *sim, int weapon)
+{
+    int i, n = 0;
+    for (i = 0; i < (int)OW_SIM_MAX_PROJECTILES; i++)
+        n += sim->projectiles[i].active && sim->projectiles[i].weapon_id == weapon;
+    return n;
+}
+
 /* ---------------------------------------------------------------------------
  * Test 1: 40-Weapon Table & 5-Suit Table Verbatim Retail Parity
  * --------------------------------------------------------------------------- */
@@ -255,13 +286,7 @@ static void test_weapons_and_suits_tables(void)
             OW_ASSERT(w->max_ammo > 0);
             OW_ASSERT(w->speed > 0);
             OW_ASSERT(w->ttl_ticks > 0);
-            if (i >= 20) {
-                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) != 0u);
-                OW_ASSERT_EQ_INT((int)w->name_res_id, 0);
-            } else {
-                OW_ASSERT((w->flags & OW_WFLAG_ENEMY_ONLY) == 0u);
-                OW_ASSERT_EQ_INT((int)w->name_res_id, (int)k_name_res_ids[i]);
-            }
+            OW_ASSERT_EQ_INT((int)w->name_res_id, i < 20 ? (int)k_name_res_ids[i] : 0);
             if (w->name_res_id != 0u) {
                 with_res_id++;
             }
@@ -289,36 +314,34 @@ static void test_weapons_and_suits_tables(void)
         w = ow_weapon_get(OW_WEAP_FRAG_GRENADE);
         OW_ASSERT_EQ_INT(w->raw_damage, 12);
         OW_ASSERT_EQ_INT(w->min_damage, 6);
-        OW_ASSERT_EQ_INT(w->splash_radius, 96);
-        OW_ASSERT_EQ_INT(w->impulse, 224);
+        OW_ASSERT_EQ_INT(w->reach, 96);
+        OW_ASSERT_EQ_INT(w->blast, 224);
         OW_ASSERT_EQ_INT(w->speed, 3200);
 
         w = ow_weapon_get(OW_WEAP_TIMED_MINE);
         OW_ASSERT_EQ_INT(w->raw_damage, 50);
         OW_ASSERT_EQ_INT(w->min_damage, 40);
-        OW_ASSERT_EQ_INT(w->splash_radius, 640);
-        OW_ASSERT_EQ_INT(w->impulse, 1600);
+        OW_ASSERT_EQ_INT(w->reach, 640);
+        OW_ASSERT_EQ_INT(w->blast, 1600);
         OW_ASSERT_EQ_INT(w->ttl_ticks, 601);
 
         w = ow_weapon_get(OW_WEAP_PROX_MINE);
         OW_ASSERT_EQ_INT(w->raw_damage, 25);
         OW_ASSERT_EQ_INT(w->min_damage, 12);
-        OW_ASSERT_EQ_INT(w->splash_radius, 192);
+        OW_ASSERT_EQ_INT(w->reach, 192);
         OW_ASSERT_EQ_INT(w->ttl_ticks, 3601);
-        OW_ASSERT_EQ_INT(w->arm_ticks, 0xD98);
 
         w = ow_weapon_get(OW_WEAP_REMOTE_MINE);
         OW_ASSERT_EQ_INT(w->raw_damage, 40);
         OW_ASSERT_EQ_INT(w->min_damage, 25);
-        OW_ASSERT_EQ_INT(w->splash_radius, 320);
-        OW_ASSERT_EQ_INT(w->impulse, 800);
+        OW_ASSERT_EQ_INT(w->reach, 320);
+        OW_ASSERT_EQ_INT(w->blast, 800);
         OW_ASSERT_EQ_INT(w->ttl_ticks, 2401);
 
         w = ow_weapon_get(OW_WEAP_SWARM_MISSILE);
         OW_ASSERT_EQ_INT(w->raw_damage, 5);
         OW_ASSERT_EQ_INT(w->min_damage, 3);
         OW_ASSERT_EQ_INT(w->max_ammo, 25);
-        OW_ASSERT_EQ_INT(w->salvo_count, 5);
 
         w = ow_weapon_get(OW_WEAP_PLASMA_CANNON);
         OW_ASSERT_EQ_INT(w->raw_damage, 12);
@@ -328,8 +351,8 @@ static void test_weapons_and_suits_tables(void)
         w = ow_weapon_get(OW_WEAP_NAPALM_GRENADE);
         OW_ASSERT_EQ_INT(w->raw_damage, 4);
         OW_ASSERT_EQ_INT(w->min_damage, 1);
-        OW_ASSERT_EQ_INT(w->splash_radius, 96);
-        OW_ASSERT_EQ_INT(w->impulse, 192);
+        OW_ASSERT_EQ_INT(w->reach, 96);
+        OW_ASSERT_EQ_INT(w->blast, 192);
 
         w = ow_weapon_get(OW_WEAP_OUTBALL);
         OW_ASSERT_EQ_INT(w->raw_damage, OW_DMG_MODE_OUTBALL);
@@ -756,14 +779,15 @@ static void test_default_listener(void)
     };
     static const int32_t height[] = {3712, 3709, 3704};
     static const uint32_t usec[] = {0, 39361, 32259};
-    const int16_t angles[3] = {0, 0, -1365};
     ow_body_listener listener = {0};
+    ow_body_state body = {0};
     ow_body_clock clk = {0};
     int i, k;
+    body.angles[2] = -1365;
     for (i = 0; i < 3; ++i) {
         int32_t pos[3] = {23072, 22240, height[i]};
         ow_body_frame_clock_update(&clk, 2, usec[i]);
-        ow_body_listener_step(&listener, pos, angles, &clk);
+        ow_body_listener_step(&listener, pos, &body, &clk);
         for (k = 0; k < 3; ++k)
             OW_ASSERT_EQ_INT(listener.pos[k], expected[i][k]);
         OW_ASSERT_EQ_INT(listener.rate, 40 + i);
@@ -825,8 +849,6 @@ static void test_rifle_impact_sound(void)
     ow_mis_mission mis;
     ow_dpc_scene dpc;
     ow_sim sim;
-    int32_t pos[3] = { 12000, 12000, 5 };
-    float vel[3] = { 0, 0, -600 };
     int i;
 
     build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_ASSAULT);
@@ -835,7 +857,7 @@ static void test_rifle_impact_sound(void)
     OW_ASSERT_EQ_INT(ow_sim_load(&sim, "impact", &mis, &dpc, NULL, 99u), 0);
     for (i = 0; i < 2; ++i) {
         int gun = i ? OW_WEAP_AUTO_RIFLE : OW_WEAP_PULSE_RIFLE;
-        int p = ow_combat_spawn_projectile(&sim, gun, -1, 0, pos, vel, -1, -1);
+        int p = shoot(&sim, gun, 12000, 12000, 5, DOWN, 0, -1);
         ow_sim_audio_event events[16];
         uint32_t n, j;
         int sounds = 0;
@@ -887,119 +909,115 @@ static void test_weapons_ballistics_mines_and_napalm(void)
     in.actions = 0u;
     ow_sim_set_input(&sim, &in);
 
-    /* 2. Ballistic bouncing Frag Grenade (vx/vy *= 0.8, vz *= -0.75) */
+    /* 2. A frag grenade bounces until it no longer leaves the ground, and goes off there */
     {
-        int32_t gpos[3] = { 500, 0, 120 };
-        float gvel[3]   = { 1000.0f, 0.0f, -600.0f };
-        int idx = ow_combat_spawn_projectile(&sim, OW_WEAP_FRAG_GRENADE, -1, 0, gpos, gvel, -1, -1);
-        int bounced = 0;
+        ow_sim_fx_event fx_evs[64];
+        int idx = shoot(&sim, OW_WEAP_FRAG_GRENADE, 500, 0, 120, DOWN / 2, EAST, -1);
+        int bounces = 0;
         OW_ASSERT(idx >= 0);
-        for (f = 0; f < 30; f++) {
+        (void)ow_sim_drain_fx_events(&sim, fx_evs, 64u);
+        for (f = 0; f < 420 && sim.projectiles[idx].active; f++) {
+            const float before = sim.projectiles[idx].move.vel[0];
             ow_sim_step(&sim, 33u);
-            if (sim.projectiles[idx].active && sim.projectiles[idx].bounces > 0) {
-                bounced = 1;
-                /* 0x451624 applies 1.0 - dt*0.1 horizontal drag each tick, then 0x4A8D28 * 0.8f on bounce */
-                OW_ASSERT(sim.projectiles[idx].vel[0] > 760.0f &&
-                          sim.projectiles[idx].vel[0] < 800.0f);
-                OW_ASSERT(sim.projectiles[idx].vel[2] > 0.0f);
-                break;
-            }
+            if (!sim.projectiles[idx].active || sim.projectiles[idx].move.vel[0] >= before) continue;
+            bounces++; /* only a bounce slows it sideways */
+            OW_ASSERT(sim.projectiles[idx].move.vel[0] == before * 4.0f * 0.2f);
+            OW_ASSERT(sim.projectiles[idx].move.vel[2] >= 1.0f);
         }
-        OW_ASSERT_EQ_INT(bounced, 1);
+        OW_ASSERT(bounces >= 3);
+        OW_ASSERT(!sim.projectiles[idx].active && f < 420);
+        OW_ASSERT(ow_sim_drain_fx_events(&sim, fx_evs, 64u) >= 1u);
+    }
+
+    /* The ball rolls on 24 units above the ground, and does not go off */
+    {
+        int idx = shoot(&sim, OW_WEAP_OUTBALL, -20000, -20000, 300, 0, EAST, -1);
+        int32_t low = 300;
+        OW_ASSERT(idx >= 0);
+        for (f = 0; f < 600; f++) {
+            ow_sim_step(&sim, 33u);
+            if (sim.projectiles[idx].pos[2] < low) low = sim.projectiles[idx].pos[2];
+        }
+        OW_ASSERT(sim.projectiles[idx].active);
+        OW_ASSERT(low >= 24 && low < 32);
         sim.projectiles[idx].active = 0;
     }
 
-    /* 3. Homing Guided Missile tracks enemy player + ECM lure diverts it */
+    /* 3. A guided missile turns toward its target; without one it flies straight on */
     {
-        int32_t mpos[3] = { 0, 0, 300 };
-        float mvel[3]   = { 0.0f, 3000.0f, 0.0f };
-        int midx;
+        int with, without;
         setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 1500, 1500, 96, 180.0f);
-        midx = ow_combat_spawn_projectile(&sim, OW_WEAP_GUIDED_MISSILE, -1, 0, mpos, mvel, -1, 1);
-        OW_ASSERT(midx >= 0);
+        with    = shoot(&sim, OW_WEAP_GUIDED_MISSILE, 0, 0, 300, 0, 0, 1);
+        without = shoot(&sim, OW_WEAP_GUIDED_MISSILE, 0, 0, 900, 0, 0, -1);
+        OW_ASSERT(with >= 0 && without >= 0);
         for (f = 0; f < 10; f++) ow_sim_step(&sim, 33u);
-        OW_ASSERT(sim.projectiles[midx].vel[0] > 400.0f); /* curved east toward player 1! */
-        sim.projectiles[midx].active = 0;
+        OW_ASSERT(sim.projectiles[with].move.vel[0] > 400.0f);
+        OW_ASSERT(sim.projectiles[without].move.vel[0] == 0.0f);
+        sim.projectiles[with].active = sim.projectiles[without].active = 0;
     }
 
-    /* 4. 5-salvo Swarm Missile spawns 5 missiles and consumes 5 ammo */
+    /* 4. Swarm missiles leave five in a row, one an update (0x4755EC), for one press */
     {
-        int active_swarm = 0;
-        uint32_t pi;
         sim.players[0].combat.weapon_ids[2]      = OW_WEAP_SWARM_MISSILE;
         sim.players[0].combat.weapon_ammo[2]     = 25;
         sim.players[0].combat.weapon_max_ammo[2] = 25;
         sim.players[0].combat.weapon_cd_ticks[2] = 0;
         OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 2), 1);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ammo[2], 20);
-        for (pi = 0u; pi < OW_SIM_MAX_PROJECTILES; pi++) {
-            if (sim.projectiles[pi].active && sim.projectiles[pi].weapon_id == OW_WEAP_SWARM_MISSILE) {
-                active_swarm++;
-                sim.projectiles[pi].active = 0;
-            }
+        for (f = 1; f <= 8; f++) {
+            OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ammo[2], f < 5 ? 25 - f : 20);
+            OW_ASSERT_EQ_INT(shots_of(&sim, OW_WEAP_SWARM_MISSILE), f < 5 ? f : 5);
+            ow_sim_step(&sim, 33u);
         }
-        OW_ASSERT_EQ_INT(active_swarm, 5);
+        OW_ASSERT(sim.players[0].combat.weapon_cd_ticks[2] > 0);
+        memset(sim.projectiles, 0, sizeof sim.projectiles);
     }
 
-    /* 5. Cluster Grenade splits into submunitions on detonation */
+    /* 5. A cluster grenade bursts into eight bomblets when its time is up */
     {
-        int32_t cpos[3] = { 0, 500, 200 };
-        float cvel[3]   = { 0.0f, 0.0f, 0.0f };
-        int cidx = ow_combat_spawn_projectile(&sim, OW_WEAP_CLUSTER_GRENADE, -1, 0, cpos, cvel, -1, -1);
-        uint32_t pi;
-        int subs = 0;
+        int cidx = shoot(&sim, OW_WEAP_CLUSTER_GRENADE, 0, 500, 4000, 0, 0, -1);
         OW_ASSERT(cidx >= 0);
-        sim.projectiles[cidx].ttl_ms = 10; /* expire next tick */
+        sim.projectiles[cidx].ttl = 1;
         ow_sim_step(&sim, 33u);
-        for (pi = 0u; pi < OW_SIM_MAX_PROJECTILES; pi++) {
-            if (sim.projectiles[pi].active && sim.projectiles[pi].weapon_id == OW_WEAP_FRAG_GRENADE) {
-                subs++;
-                sim.projectiles[pi].active = 0;
-            }
-        }
-        OW_ASSERT_EQ_INT(subs, 8);
+        OW_ASSERT_EQ_INT(shots_of(&sim, OW_WEAP_CLUSTER_GRENADE), 0);
+        OW_ASSERT_EQ_INT(shots_of(&sim, OW_PROJ_BOMBLET), 8);
+        memset(sim.projectiles, 0, sizeof sim.projectiles);
     }
 
-    /* 6. Timed Mine (601t), Proximity Mine (arms < 0xD98), Remote Mine (REMOTE_DET) */
+    /* 6. Remote Mine (REMOTE_DET) and Proximity Mine (arms < 0xD98) */
     {
-        int32_t mpos[3] = { 4000, 0, 0 };
-        float zero_v[3] = { 0.0f, 0.0f, 0.0f };
         int r_idx, p_idx;
         ow_sim_fx_event fx_evs[64];
 
-        /* Remote mine planted near enemy player 1 -> detonated via ow_combat_detonate_remote_mines */
+        /* A remote mine near enemy player 1, set off by ow_combat_detonate_remote_mines */
         setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 4100, 0, 96, 180.0f);
-        r_idx = ow_combat_spawn_projectile(&sim, OW_WEAP_REMOTE_MINE, -1, 0, mpos, zero_v, -1, -1);
+        r_idx = shoot(&sim, OW_WEAP_REMOTE_MINE, 4000, 0, 50, 0, 0, -1);
         OW_ASSERT(r_idx >= 0);
-        cs = ow_combat_get_state(&sim);
-        OW_ASSERT(cs != NULL && cs->active_mine_count >= 1u);
+        for (f = 0; f < 20; f++) ow_sim_step(&sim, 33u);
+        OW_ASSERT(sim.projectiles[r_idx].active && sim.projectiles[r_idx].move.rests);
+        OW_ASSERT_EQ_INT(sim.projectiles[r_idx].pos[2], 0); /* it lies on the ground */
+        OW_ASSERT_EQ_INT(sim.players[1].hp, 50);
         (void)ow_sim_drain_fx_events(&sim, fx_evs, 64u);
         OW_ASSERT_EQ_INT(ow_combat_detonate_remote_mines(&sim, 0), 1);
         OW_ASSERT(sim.players[1].hp < 50);
         OW_ASSERT(ow_sim_drain_fx_events(&sim, fx_evs, 64u) >= 1u);
 
-        /* Proximity mine: starts unarmed (ttl=3601 >= 0xD98), arms after 122t, detonates on nearby enemy */
+        /* A proximity mine under him: it notices nobody for its first 121 ticks */
         setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 6000, 0, 96, 180.0f);
-        mpos[0] = 6050;
-        p_idx = ow_combat_spawn_projectile(&sim, OW_WEAP_PROX_MINE, -1, 0, mpos, zero_v, -1, -1);
+        p_idx = shoot(&sim, OW_WEAP_PROX_MINE, 6050, 0, 50, 0, 0, -1);
         OW_ASSERT(p_idx >= 0);
-        OW_ASSERT_EQ_INT(cs->mines[p_idx].armed, 0);
-        ow_sim_step(&sim, 33u); /* ttl=3599 >= 3480 -> still unarmed, does not blow up yet! */
-        OW_ASSERT_EQ_INT(cs->mines[p_idx].active, 1);
-        OW_ASSERT_EQ_INT(cs->mines[p_idx].armed, 0);
-        /* Advance 130 ticks -> arms & triggers on player 1! */
-        for (f = 0; f < 65; f++) ow_sim_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(cs->mines[p_idx].active, 0);
+        for (f = 0; f < 58; f++) ow_sim_step(&sim, 33u);
+        OW_ASSERT(sim.projectiles[p_idx].active && sim.projectiles[p_idx].ttl >= OW_PROJ_MINE_ARMED);
+        OW_ASSERT_EQ_INT(sim.players[1].hp, 50);
+        for (f = 0; f < 7; f++) ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.projectiles[p_idx].active, 0);
         OW_ASSERT(sim.players[1].hp < 50);
     }
 
     /* 7. Napalm Grenade spawns burn pool (r=0x1E0=480, ttl=1200t) dealing burn DoT */
     {
-        int32_t npos[3] = { -4000, 0, 50 };
-        float nvel[3]   = { 0.0f, 0.0f, -500.0f };
         int nidx;
         setup_remote_player(&sim, 1, OW_SUIT_COMBAT, 1, -3900, 0, 96, 0.0f);
-        nidx = ow_combat_spawn_projectile(&sim, OW_WEAP_NAPALM_GRENADE, -1, 0, npos, nvel, -1, -1);
+        nidx = shoot(&sim, OW_WEAP_NAPALM_GRENADE, -4000, 0, 50, DOWN, 0, -1);
         OW_ASSERT(nidx >= 0);
         for (f = 0; f < 5; f++) ow_sim_step(&sim, 33u); /* falls 50u -> hits ground Z=0 -> napalm pool */
         cs = ow_combat_get_state(&sim);
@@ -1252,10 +1270,8 @@ static void run_determinism_scenario(char out_hash[OW_SHA256_HEX_SIZE])
 
     /* Fire cluster, napalm, swarm & step 60 frames with jetpack + movement */
     {
-        int32_t p0[3] = { 0, 200, 180 };
-        float v0[3]   = { 0.0f, 1200.0f, 200.0f };
-        OW_ASSERT(ow_combat_spawn_projectile(&sim, OW_WEAP_CLUSTER_GRENADE, -1, 0, p0, v0, -1, 1) >= 0);
-        OW_ASSERT(ow_combat_spawn_projectile(&sim, OW_WEAP_NAPALM_GRENADE,  -1, 0, p0, v0, -1, 1) >= 0);
+        OW_ASSERT(shoot(&sim, OW_WEAP_CLUSTER_GRENADE, 0, 200, 180, 0, 0, -1) >= 0);
+        OW_ASSERT(shoot(&sim, OW_WEAP_NAPALM_GRENADE,  0, 200, 180, 0, 0, -1) >= 0);
     }
     memset(&in, 0, sizeof(in));
     for (f = 0; f < 60; f++) {
@@ -1306,8 +1322,6 @@ static void test_adversarial_and_audit_regressions(void)
 
     /* 1. UBSan float-cast-overflow & NaN/Inf velocity poisoning */
     {
-        float huge_vel[3] = { 1e20f, 0.0f, 0.0f };
-        int32_t p0[3] = { 0, 0, 128 };
         uint32_t qnan_bits = 0x7FC00000u;
         uint32_t inf_bits  = 0x7F800000u;
         float qnan_f = 0.0f, inf_f = 0.0f;
@@ -1343,11 +1357,24 @@ static void test_adversarial_and_audit_regressions(void)
         OW_ASSERT(isfinite(sim.players[0].vel[1]));
         OW_ASSERT(isfinite(sim.players[0].vel[2]));
 
-        /* Huge finite floats in explode & spawn_projectile must not overflow int32 */
-        ow_combat_explode(&sim, 1e20f, -1e20f, 1e20f, 1e20f, 10, 5, 1e20f, -1);
-        OW_ASSERT(ow_combat_spawn_projectile(&sim, OW_WEAP_PULSE_RIFLE, -1, 0, p0, huge_vel, -1, -1) >= 0);
-        ow_sim_step(&sim, 33u);
-        OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        /* Every weapon at the ends of the world, thrown as hard as numbers go */
+        for (f = 0; f < 80; f++) {
+            ow_combat_shot shot = {0};
+            shot.weapon     = f % 40;
+            shot.owner_unit = -1;
+            shot.from[0]    = (f & 1) ? INT32_MAX : INT32_MIN;
+            shot.from[1]    = (f & 2) ? INT32_MAX : INT32_MIN;
+            shot.from[2]    = (f < 40) ? INT32_MAX : INT32_MIN;
+            shot.ang[0]     = INT16_MAX;
+            shot.ang[2]     = INT16_MIN;
+            shot.carry[0]   = shot.carry[1] = INT32_MIN;
+            shot.carry[2]   = (f & 1) ? INT32_MIN : INT32_MAX;
+            shot.aim.kind   = OW_AIM_PLAYER;
+            (void)ow_combat_launch(&sim, &shot);
+            ow_sim_step(&sim, 33u);
+            OW_ASSERT(isfinite(sim.players[0].vel[0]));
+        }
+        for (f = 0; f < (int)OW_SIM_MAX_PROJECTILES; f++) ow_combat_detonate(&sim, f);
         ow_sim_destroy(&sim);
     }
 
@@ -1432,9 +1459,9 @@ static void test_adversarial_and_audit_regressions(void)
         ow_sim_destroy(&sim);
     }
 
-    /* 5. Explosion & heavy-hit horizontal knockback must actually displace player */
+    /* 5. A heavy hit throws the player up, and no explosion pushes him sideways */
     {
-        int32_t x_before;
+        int mine;
         build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_DREADNAUT);
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
@@ -1443,14 +1470,18 @@ static void test_adversarial_and_audit_regressions(void)
         sim.players[0].pos[1] = 0;
         sim.players[0].pos[2] = 96;
         ow_sim_sync_slot_to_local_player(&sim);
-        x_before = sim.players[0].pos[0];
-        /* Timed Mine impulse=1600 at origin pushes player at x=100 in +X */
-        ow_combat_explode(&sim, 0.0f, 0.0f, 96.0f, 640.0f, 10, 5, 1600.0f, -1);
-        OW_ASSERT(sim.players[0].vel[0] > 500.0f);
+        mine = shoot(&sim, OW_WEAP_TIMED_MINE, 0, 0, 96, 0, 0, -1);
+        OW_ASSERT(mine >= 0);
+        ow_combat_detonate(&sim, mine);
+        OW_ASSERT_EQ_INT(sim.players[0].hp, 10); /* 50 - 22 of armour, but at least 40 */
+        OW_ASSERT_EQ_INT(sim.players[0].combat.body.vel[2], OW_COMBAT_HEAVY_HIT_VZ);
+        OW_ASSERT(sim.players[0].vel[0] == 0.0f && sim.players[0].vel[1] == 0.0f);
         for (f = 0; f < 10; f++) {
             ow_sim_step(&sim, 33u);
         }
-        OW_ASSERT(sim.players[0].pos[0] > x_before + 200);
+        OW_ASSERT(sim.players[0].pos[2] > 96);
+        OW_ASSERT_EQ_INT(sim.players[0].pos[0], 100);
+        OW_ASSERT_EQ_INT(sim.players[0].pos[1], 0);
         ow_sim_destroy(&sim);
     }
 

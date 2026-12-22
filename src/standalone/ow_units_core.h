@@ -157,14 +157,14 @@ int ow_units_core_waypoint_arrived(const int32_t pos[3],
                                    const int32_t nav_pos[3],
                                    int32_t acceptance_radius);
 
-/* Deterministic AI aim vector with realistic angular dispersion */
-void ow_units_core_aim_velocity(const int32_t from_pos[3],
-                                const int32_t to_pos[3],
-                                float proj_speed,
-                                float max_spread_rad,
-                                ow_units_rand15_fn rand15_fn,
-                                void *ud,
-                                float out_vel[3]);
+/* Where a squad without members of its own aims, as launch angles: at to_pos,
+ * up to max_spread_rad off, less when it is near */
+void ow_units_core_aim(const int32_t from_pos[3],
+                       const int32_t to_pos[3],
+                       float max_spread_rad,
+                       ow_units_rand15_fn rand15_fn,
+                       void *ud,
+                       int16_t out_ang[3]);
 
 #ifdef __cplusplus
 }

@@ -187,9 +187,15 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
 #define OW_AI_SQUAD_ONLY (-2)
 int ow_ai_rifle_contact(const ow_sim *sim, uint32_t ui, int32_t extra,
                         const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
-int ow_ai_rocket_splash(ow_sim *sim, uint32_t ui, const int32_t pos[3],
-                        int32_t radius, int32_t damage, int32_t raw);
+/* A blast among them: hurts each member it reaches. Returns 0 for a squad
+ * that is not tracked member by member. A mine's blast climbs with each. */
+int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
+                int32_t damage, int32_t raw, int mine);
 void ow_ai_rifle_damage(ow_sim *sim, uint32_t ui, int member, int32_t damage, int32_t raw);
+/* Where the member at that place of the actor table is, alive or not; and the
+ * place of a squad's first living member. 0 and -1 when there is none. */
+int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
+int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
  * before it posts "reaches nav point". handled = 0 otherwise. */

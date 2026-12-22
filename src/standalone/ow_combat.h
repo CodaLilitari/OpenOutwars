@@ -33,7 +33,6 @@ extern "C" {
 #define OW_COMBAT_WEAPON_COUNT       40u
 #define OW_COMBAT_PLAYER_WEAPONS     20u
 #define OW_COMBAT_SUIT_COUNT         5u
-#define OW_COMBAT_MAX_MINES          64u
 #define OW_COMBAT_MAX_NAPALM         32u
 
 #define OW_COMBAT_TICKS_PER_SEC      60u
@@ -57,7 +56,7 @@ extern "C" {
 /* Combat, radar, timers & MP constants */
 #define OW_COMBAT_FIRE_SIG_BONUS     0x15E  /* +350 radar sig while firing */
 #define OW_COMBAT_HEAVY_HIT_THRESH   25
-#define OW_COMBAT_HEAVY_HIT_VZ       0x230  /* +560 knockback */
+#define OW_COMBAT_HEAVY_HIT_VZ       0x230  /* throws the player up */
 #define OW_COMBAT_CLOAK_TICKS        0x1C20 /* 7200 ticks (120s) */
 #define OW_COMBAT_SHIELD_TICKS       0x2A30 /* 10800 ticks (180s) */
 #define OW_COMBAT_POWERUP_WARN_TICKS 0x12C  /* 300 ticks (5s) */
@@ -107,44 +106,6 @@ typedef enum ow_weapon_id {
     OW_WEAP_DEFENDER_MORTAR = 27
 } ow_weapon_id;
 
-typedef enum ow_weapon_kind {
-    OW_WKIND_BULLET      = 0,
-    OW_WKIND_GRENADE     = 1,
-    OW_WKIND_ROCKET      = 2,
-    OW_WKIND_HOMING      = 3,
-    OW_WKIND_SWARM       = 4,
-    OW_WKIND_MINE_TIMED  = 5,
-    OW_WKIND_MINE_PROX   = 6,
-    OW_WKIND_MINE_REMOTE = 7,
-    OW_WKIND_ECM         = 8,
-    OW_WKIND_CLUSTER     = 9,
-    OW_WKIND_ANTI_JUMP   = 10,
-    OW_WKIND_DESIGNATOR  = 11,
-    OW_WKIND_FLARE       = 12,
-    OW_WKIND_FLAME       = 13,
-    OW_WKIND_PLASMA      = 14,
-    OW_WKIND_NAPALM      = 15,
-    OW_WKIND_OUTBALL     = 16
-} ow_weapon_kind;
-
-enum {
-    OW_WFLAG_BOUNCE     = 1u << 0,
-    OW_WFLAG_GRAVITY    = 1u << 1,
-    OW_WFLAG_HOMING     = 1u << 2,
-    OW_WFLAG_SPLASH     = 1u << 3,
-    OW_WFLAG_MINE       = 1u << 4,
-    OW_WFLAG_REMOTE_DET = 1u << 5,
-    OW_WFLAG_REGEN      = 1u << 6,
-    OW_WFLAG_FULL_AP    = 1u << 7,
-    OW_WFLAG_SWARM      = 1u << 8,
-    OW_WFLAG_NAPALM     = 1u << 9,
-    OW_WFLAG_CLUSTER    = 1u << 10,
-    OW_WFLAG_ECM        = 1u << 11,
-    OW_WFLAG_ANTI_JUMP  = 1u << 12,
-    OW_WFLAG_OUTBALL       = 1u << 13,
-    OW_WFLAG_ENEMY_ONLY    = 1u << 14
-};
-
 /* Special hit-mode raw damage sentinel codes (mission.c:7991-8247) */
 enum {
     OW_DMG_MODE_FLARE     = -1,
@@ -174,27 +135,23 @@ enum {
  * Table & Runtime Structs
  * --------------------------------------------------------------------------- */
 
+/* A row of the original's weapon table, as a weapon slot holds it (0x4752E8).
+ * How a weapon's shots are made and fly is ow_proj_kind (ow_proj_core.h). */
 typedef struct ow_weapon_spec {
     int32_t     id;
     const char *name;           /* OpenOutwars label, shown when owres.dll is not loaded;
                                    never the game's own text (see name_res_id) */
-    uint32_t    kind;           /* ow_weapon_kind */
-    uint32_t    flags;          /* OW_WFLAG_* */
-    int32_t     raw_damage;     /* direct/base damage or OW_DMG_MODE_* */
-    int32_t     min_damage;     /* armor-piercing damage floor */
-    int32_t     splash_radius;  /* world units (0 = no splash) */
-    int32_t     impulse;        /* knockback impulse */
+    int32_t     raw_damage;     /* what armour is taken from, or OW_DMG_MODE_* */
+    int32_t     min_damage;     /* the least that armour leaves of it */
+    int32_t     reach;          /* how near it must pass to touch somebody, world units */
+    int32_t     blast;          /* the radius of its blast; 0: it hurts only whom it touches */
     int32_t     cooldown_ticks; /* 60Hz ticks between shots */
     int32_t     max_ammo;       /* starting/max capacity */
     int32_t     range;          /* world units */
     int32_t     speed;          /* world units/sec */
     int32_t     ttl_ticks;      /* lifetime in 60Hz ticks */
-    int32_t     arm_ticks;      /* mine arming threshold (e.g. 0xD98 for prox) */
-    int32_t     regen_ticks;    /* pulse rifle recharge interval (30t) */
-    int32_t     salvo_count;    /* 1 normally, 5 for Swarm Missile */
-    int32_t     sfx_fire;       /* .GRY SFX id hint (-1 = default) */
-    int32_t     sfx_impact;     /* .GRY SFX id hint (-1 = default) */
-    int32_t     model_id;       /* DPC model/sprite hint */
+    int32_t     regen_ticks;    /* ticks to regain a shot; 0: it does not */
+    int32_t     sfx_fire;       /* .GRY sound id; -1: none */
     uint16_t    name_res_id;    /* owres.dll string ID of the game's name for this weapon,
                                    read from the player's copy at run time; 0 = none */
 } ow_weapon_spec;
@@ -224,24 +181,9 @@ typedef struct ow_napalm_pool {
     int32_t tick_accum;
 } ow_napalm_pool;
 
-typedef struct ow_mine_entity {
-    int32_t active;
-    int32_t weapon_id;
-    int32_t owner_slot;
-    int32_t team;
-    int32_t pos[3];
-    int32_t ttl_ticks;
-    int32_t arm_ticks;
-    int32_t armed;
-    int32_t prox_radius;
-    int32_t is_remote;
-} ow_mine_entity;
-
 typedef struct ow_combat_state {
     ow_napalm_pool napalm[OW_COMBAT_MAX_NAPALM];
-    ow_mine_entity mines[OW_COMBAT_MAX_MINES];
     uint32_t       active_napalm_count;
-    uint32_t       active_mine_count;
     int32_t        assassin_target_slot;
     int32_t        ctf_base_pos[2][3];
     int32_t        has_ctf_bases;
@@ -295,18 +237,29 @@ int  ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int m
 /* Fire weapon currently in slot_idx (0..5) for player_slot (0..7). Returns 1 if fired. */
 int  ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx);
 
-/* Detonate all armed remote mines owned by player_slot. Returns number detonated. */
+/* The shot at that place in sim->projectiles goes off where it is
+ * (proj_detonate, 0x4AB374). */
+void ow_combat_detonate(ow_sim *sim, int shot);
+
+/* Set off the remote mines of player_slot. Returns how many went off. */
 int  ow_combat_detonate_remote_mines(ow_sim *sim, int player_slot);
 
-/* Spawn a typed projectile/mine/missile into sim->projectiles or combat mines.
- * Returns index >= 0 on success, or -1 if pool full/invalid. */
-int  ow_combat_spawn_projectile(ow_sim *sim, int weapon_id, int owner_unit,
-                                int owner_player_slot, const int32_t pos[3],
-                                const float vel[3], int target_unit, int target_player);
+/* A launch: what weapon_launch (0x475628, 0x475418) hands to
+ * projectile_create (0x4AA084). */
+typedef struct ow_combat_shot {
+    int32_t weapon;
+    int32_t owner_unit;        /* the squad that shoots, or -1 */
+    int32_t owner_player_slot; /* the player who does, or -1 */
+    int32_t from[3];           /* the muzzle */
+    int16_t ang[3];            /* pitch (down is positive), roll, yaw */
+    int32_t carry[3];          /* the launcher's own speed, for what is thrown (ow_proj_leave) */
+    ow_aim  aim;               /* what a guided weapon flies at */
+} ow_combat_shot;
 
-/* Apply radial splash damage, knockback impulse, destructible splash, and FX/SFX events. */
-void ow_combat_explode(ow_sim *sim, float x, float y, float z, float radius,
-                       int raw_dmg, int min_dmg, float impulse, int owner_slot);
+/* Makes the weapon's shots, up to four of them, with the draws the original
+ * makes. Returns the first one's place in sim->projectiles, or -1 when the
+ * weapon makes none or a pool is full. */
+int  ow_combat_launch(ow_sim *sim, const ow_combat_shot *shot);
 
 /* Evaluate pickup collision & powerup application for player_slot. Returns item_id or 0. */
 int  ow_combat_pickup_check(ow_sim *sim, int player_slot);
@@ -317,7 +270,7 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms);
 /* Force respawn of a dead player slot at a valid spawn point. */
 void ow_combat_respawn_player(ow_sim *sim, int player_slot);
 
-/* Read-only access to active mines, napalm pools, and MP goal locations (for renderer/tests). */
+/* Read-only access to the napalm pools and MP goal locations (for renderer/tests). */
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim);
 
 #ifdef __cplusplus

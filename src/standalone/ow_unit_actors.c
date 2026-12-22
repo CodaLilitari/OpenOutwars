@@ -803,12 +803,12 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
                           const int32_t target[3], const ow_hy_world *w, uint32_t *seed)
 {
     ow_ua_marine *m = &mb->marine;
+    ow_hy_shot *shot = &m->shot;
     const ow_weapon_spec *slots[3];
     const ow_weapon_spec *gun;
     int i, slot;
     int32_t dt = w->dt_ticks;
-    int32_t distance, yaw, wait, matrix[9], offset[3], speed[3];
-    int16_t spread[3];
+    int32_t distance, yaw, wait, matrix[9], offset[3];
     m->fire_request = 0;
     for (i = 0; i < 3; ++i) {
         const ow_weapon_spec *wp = slots[i] = ow_weapon_get(m->weapon[i]);
@@ -842,15 +842,15 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
     if (yaw < 0) yaw = -yaw;
     if ((yaw > 256 && yaw < 3840) || yaw > 4352) return;
 
-    /* 0x475628 rotates the muzzle offset with the movement matrix.
-     * 0x4AC080 projects forward speed using the spread angles instead. */
+    /* 0x475628 rotates the muzzle offset with the movement matrix. The shot
+     * itself flies along the spread angles. */
     offset[0] = slot == 2 ? -32 : slot ? 10 : 16;
     offset[1] = slot == 2 ? 16 : 128;
     offset[2] = slot == 2 ? 80 : slot ? 12 : 16;
     ow_col_angles_to_matrix(visual, matrix);
-    ow_col_mat3_mul_vec_t(matrix, offset, m->muzzle);
+    ow_col_mat3_mul_vec_t(matrix, offset, shot->from);
     for (i = 0; i < 3; ++i)
-        m->muzzle[i] = (int32_t)((uint32_t)m->muzzle[i] + (uint32_t)mb->hy.pos[i]);
+        shot->from[i] = (int32_t)((uint32_t)shot->from[i] + (uint32_t)mb->hy.pos[i]);
     int pitch = m->facing[0];
     if (pitch >= 500 && (gun->id == OW_WEAP_FRAG_GRENADE || gun->id == OW_WEAP_FLARE ||
         gun->id == OW_WEAP_NAPALM_GRENADE || gun->id == OW_WEAP_ECM_GRENADE ||
@@ -858,27 +858,19 @@ static void marine_rifles(ow_ua_member *mb, const int16_t visual[3],
         pitch -= gun->id == OW_WEAP_CLUSTER_GRENADE ? 172 : 128;
         if (pitch < 500) pitch = 500;
     }
-    spread[0] = (int16_t)(pitch + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
-    spread[1] = 0;
-    spread[2] = (int16_t)(m->facing[2] + (int32_t)(ow_unit_rand(seed) & 127u) - 64);
-    speed[0] = speed[2] = 0;
-    speed[1] = gun->speed;
-    memcpy(m->shot_angles, spread, sizeof spread);
-    /* 0x4AC043 and 0x4AC063 scatter each flechette independently
-     * around the common firing angles, before rolling the next wait. */
-    m->shot_count = gun->id == OW_WEAP_FLECHETTE ? 4 : 1;
-    for (i = 0; i < m->shot_count; ++i) {
-        if (gun->id == OW_WEAP_FLECHETTE) {
-            spread[0] = (int16_t)(m->shot_angles[0] + (int32_t)(ow_unit_rand(seed) & 31u) - 21);
-            spread[2] = (int16_t)(m->shot_angles[2] + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
-        }
-        ow_col_angles_to_matrix(spread, matrix);
-        ow_col_mat3_mul_vec_t(matrix, speed, m->shot_vel[i]);
-    }
+    shot->weapon = gun->id;
+    shot->ang[0] = (int16_t)(pitch + (int32_t)(ow_unit_rand(seed) & 63u) - 32);
+    shot->ang[1] = 0;
+    shot->ang[2] = (int16_t)(m->facing[2] + (int32_t)(ow_unit_rand(seed) & 127u) - 64);
+    memcpy(shot->target, target, sizeof shot->target);
+    shot->target_kind = shot->target_actor = 0; /* not even its missiles are guided (0x49F22D) */
     m->fire_request = 1;
-    m->recharge[slot] = 0;
-    m->cooldown[slot] = gun->cooldown_ticks;
-    m->ammo[slot]--;
+    /* The launch draws for its pellets here, before the next wait. */
+    if (!w->launch || w->launch(w, shot)) {
+        m->recharge[slot] = 0;
+        m->cooldown[slot] = gun->cooldown_ticks;
+        m->ammo[slot]--;
+    }
     wait = gun->ttl_ticks;
     m->burst_wait = wait + (int32_t)(ow_unit_rand(seed) % (uint32_t)(wait / 2 + 1));
 }
