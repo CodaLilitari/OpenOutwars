@@ -90,6 +90,17 @@ static unsigned long ow_e2e_pid(void) { return (unsigned long)getpid(); }
 
 #if OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC
 static const char *g_argv0 = NULL;
+
+static int ow_dynlib_loaded(const char *path)
+{
+#if defined(_WIN32)
+    return GetModuleHandleA(path) != NULL;
+#else
+    void *lib = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+    ow_dynlib_close(lib);
+    return lib != NULL;
+#endif
+}
 #endif
 
 static void copy_str(char *dst, size_t cap, const char *src)
@@ -1360,6 +1371,10 @@ static void test_phase3_dynamic_e2e(void)
 
     api->shutdown();
     ow_dynlib_close(lib);
+#if OW_E2E_HAVE_NET && OW_E2E_HAVE_WEBRTC
+    /* libdatachannel's last thread can still be running in it */
+    OW_ASSERT_EQ_INT(ow_dynlib_loaded(get_phase3_lib_path()), 1);
+#endif
 }
 
 int main(int argc, char **argv)
