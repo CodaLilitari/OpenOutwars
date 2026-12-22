@@ -5,8 +5,37 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
-**22 December 2026** · The Hydran ground troops are the original's (branch
-`red/ground`, by Red).
+**22 December 2026** · Everything that flies is the original's (branch
+`red/flyers`, by Red).
+
+- **What is new.** The flying berzerker, the flying assassin, and the dropships
+  and strikecraft of both sides have their rules
+  ([Those who fly](reverse-engineering.md#those-who-fly),
+  `src/standalone/ow_hy_flyer_rules.c`). 386 of the campaign's 411 squads now
+  run every order by the original's rules, 580 of its 611 orders.
+- **To be seen in play.** A flying berzerker seizes the player or a marine and
+  is off with him; it lets go after a while, when it is hurt, or when the
+  player's jets come on. A flying assassin goes after a glider in its own way
+  and flees when it is hurt. Crafts hover, turn to their targets and shoot from
+  where they are. The two with wings beat them, heard, and glide on their way
+  down.
+- **Against the original.** `tools/emulate_hydrans.py` and
+  `tests/phase4/test_hydran_squads.c` have whole squads of these six as well:
+  the same state on 260,352 updates in all
+  ([what it compares](reverse-engineering.md#whole-squads)). The golden values
+  take some twenty minutes to make.
+- **Mistakes of the original's that the port does not repeat:** a flying
+  berzerker that is shot while it has the player leaves him unable to move for
+  the rest of the mission
+  ([the list](reverse-engineering.md#whole-squads)).
+- **To carry on:** 25 squads are left. The turrets (1100, 14 squads) and the
+  infighting hopper (1240) use only the base actor's slots, so they are a small
+  piece of work with a large count. Then come the vehicles (5040, 5050 and
+  5060; 6 squads), and the master, the rail car and the two queens, one squad
+  each.
+
+**22 December 2026** · The Hydran ground troops are the original's (#40, by
+Red).
 
 - **What is new.** The berzerkers, the spawn, the hopper, the shredder and the
   royal guard have their rules
@@ -15,10 +44,8 @@ and the no-game-files policy.
   run every order by the original's rules, 540 of its 611 orders.
 - **Whole squads against the original.** `tools/emulate_hydrans.py` runs squads
   of all thirteen ground classes through the original's own squad tick, and
-  `tests/phase4/test_hydran_squads.c` gets the same state on all 149,760
-  updates ([what it compares](reverse-engineering.md#whole-squads-of-ground-hydrans)).
-  This is the test to extend for the next classes. It takes about eleven
-  minutes to make its golden values and half a second to check them.
+  `tests/phase4/test_hydran_squads.c` gets the same state on all their 149,760
+  updates ([what it compares](reverse-engineering.md#whole-squads)).
 - **What it corrected** in the classes that were done before: whom a squad
   after an ordered unit really aims at, targets that change or die, what the
   dead still do, falls out of the world, squads that a script calls back while
@@ -29,13 +56,6 @@ and the no-game-files policy.
 - **Open about these classes:** the clouds of their bites, the queens' rules
   (one of them is the royal guards' ward), and Hydrans that stop the player's
   body.
-- **To carry on:** the flyers and dropships (1040, 1060, 1200, 1300, 5012 and
-  5028; 31 squads). `python3 tools/emulate_unit_load.py <outwars.exe> rules`
-  prints what each registers ([The rules by class](reverse-engineering.md#the-rules-by-class)).
-  Extend the whole-squad test to them first, for what the port already has of
-  1060 and 5012, and then add the missing runs. The turrets (1100, 14 squads)
-  and the infighting hopper (1240) use only the base actor's slots, so they are
-  a small piece of work with a large count.
 
 **22 December 2026** · The marines are the original's (#39, by Red).
 

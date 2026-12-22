@@ -321,7 +321,7 @@ Of the 60 triggers and actions in the GOG missions that name an id, `dpc_tool.py
 | 0, mesh | vertices, vertex normals and polygons (below) |
 | 1, group | a bounding sphere: the centre (3 × i32) at `+0x04` and the radius at `+0x10`. Flags at `+0x15`: 2 hides the group, and 4 skips its sphere test |
 | 2, level of detail | a centre (3 × i32) at `+0x04`, a u32 count at `+0x10` and pointers at `+0x14` to records of a far distance, a near distance and a child. The first record whose band holds the camera's distance is drawn (below) |
-| 3, animation | a type at `+0x0A`; the byte at `+0x0C` picks the frame shown |
+| 3, animation | a count at `+0x0B`; the byte at `+0x0C` picks the frame shown. It goes on once more ticks than the u16 at `+0x06` have passed (`+0x0E`), from the frame at `+0x08` to the one at `+0x09`, by the type at `+0x0A`: 0 round and round, 1 to and fro, 2 at random but never the last, 3 at random with weights (`0x4DEF30` to `0x4DF0B4`). With the byte at `+0x12` set it runs whether it is drawn or not (`0x4DF338`), as the wings of the two flyers do |
 | 4, translation | x, y, z (3 × i32) at `+0x04`. Flags at `+0x13`: 2 hides it |
 | 5, transform | a 3 × 3 rotation at `+0x04`, nine i32 in 4.12 fixed point stored by columns, then a translation at `+0x28`, and at `+0x34` a u16 bone number for animation (see `.MC` below). Flags at `+0x37`: 2 hides it |
 | 9, switch | the state byte at `+0x07` picks the child shown |
