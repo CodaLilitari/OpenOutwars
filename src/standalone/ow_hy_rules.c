@@ -1762,14 +1762,22 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     }
 }
 
-/* One of an actor's two weapon slots (+0x58 and +0x90). */
-typedef struct r_gun {
-    const ow_weapon_spec *spec; /* NULL: none */
-    int32_t *magazine, *cooldown, *recharge;
-} r_gun;
+void hyr_guns_tick(ow_hy_rule_ctx *c, hyr_gun g[2])
+{
+    ow_hy_laborer *l = c->l;
+    const hyr_gun both[2] = {
+        {l->capacity ? ow_weapon_get(l->primary) : NULL, &l->magazine, &l->cooldown, &l->recharge, l->capacity},
+        {l->second.capacity ? ow_weapon_get(l->second.weapon) : NULL,
+         &l->second.magazine, &l->second.cooldown, &l->second.recharge, l->second.capacity}};
+    int k;
+    memcpy(g, both, sizeof both);
+    for (k = 0; k < 2; k++)
+        if (g[k].spec != NULL)
+            ow_proj_weapon_cooldown_tick(g[k].cooldown, g[k].magazine, g[k].capacity,
+                                         g[k].spec->regen_ticks, g[k].recharge, c->w->dt_ticks);
+}
 
-/* 0x4753BC */
-static int r_gun_ready(const r_gun *g)
+int hyr_gun_ready(const hyr_gun *g)
 {
     return g->spec != NULL && *g->magazine > 0 && *g->cooldown < 1;
 }
@@ -1785,7 +1793,7 @@ static int r_first_gun_first(const ow_hy_laborer *l)
  * has; the flyers (0x432F1B) draw one. The other ground Hydrans (0x447F42)
  * keep the one in use, and change one time in four when only the other could
  * fire. */
-static void r_pick_gun(ow_hy_rule_ctx *c, const r_gun guns[2], int32_t dist)
+static void r_pick_gun(ow_hy_rule_ctx *c, const hyr_gun guns[2], int32_t dist)
 {
     ow_hy_laborer *l = c->l;
     if (r_first_gun_first(l)) {
@@ -1798,9 +1806,9 @@ static void r_pick_gun(ow_hy_rule_ctx *c, const r_gun guns[2], int32_t dist)
     } else if (l->flyer) {
         l->second_in_use = (uint8_t)(hyr_rand(c) & 1u);
     } else {
-        const r_gun *now = &guns[l->second_in_use], *other = &guns[!l->second_in_use];
-        if ((!r_gun_ready(now) || dist > now->spec->range) &&
-            r_gun_ready(other) && dist <= other->spec->range && (hyr_rand(c) & 3u) == 0u)
+        const hyr_gun *now = &guns[l->second_in_use], *other = &guns[!l->second_in_use];
+        if ((!hyr_gun_ready(now) || dist > now->spec->range) &&
+            hyr_gun_ready(other) && dist <= other->spec->range && (hyr_rand(c) & 3u) == 0u)
             l->second_in_use = !l->second_in_use;
     }
 }
@@ -1823,6 +1831,36 @@ static void r_aim(const ow_hy_rule_ctx *c, ow_hy_shot *shot)
     }
 }
 
+void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
+               int32_t pitch, int32_t yaw, const int32_t to[3])
+{
+    ow_hy_laborer *l = c->l;
+    ow_hy_shot *shot = &l->shot;
+    int k;
+    if (c->w->unarmed || !hyr_gun_ready(g))
+        return;
+    shot->weapon = g->spec->id;
+    shot->ang[0] = (int16_t)(pitch + (int32_t)(hyr_rand(c) & 63u) - 32);
+    shot->ang[1] = 0;
+    shot->ang[2] = (int16_t)(yaw + (int32_t)(hyr_rand(c) & 127u) - 64);
+    memcpy(shot->target, to, sizeof shot->target);
+    r_aim(c, shot);
+    memcpy(shot->from, c->a->pos, sizeof shot->from);
+    if (c->a->has_model) { /* he has none when he has only just been called back */
+        int32_t off[3];
+        ow_col_mat3_mul_vec_t(c->a->model.mat, muzzle, off);
+        for (k = 0; k < 3; k++)
+            shot->from[k] = hyr_wadd(shot->from[k], off[k]);
+    }
+    /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
+    l->shot_signal = 1;
+    if (c->w->launch && !c->w->launch(c->w, shot))
+        return;
+    *g->recharge = 0;
+    *g->cooldown = g->spec->cooldown_ticks;
+    --*g->magazine;
+}
+
 /* The classes' vtable +0x24: 0x447EB4 for the ground Hydrans, 0x41A0A8 for
  * the assassins, 0x44FC1C for the berzerkers, 0x432EA8 for the flyers and
  * 0x4284DC for the dropship's turret. An actor that has its target in sight
@@ -1832,21 +1870,14 @@ static void r_aim(const ow_hy_rule_ctx *c, ow_hy_shot *shot)
  * Only a ready slot in range gets the two spread draws (0x4539A0). */
 void ow_hy_fire_tick(ow_hy_rule_ctx *c)
 {
+    static const int32_t muzzle[3] = {0, 0, 96};
     ow_hy_laborer *l = c->l;
-    ow_hy_shot *shot = &l->shot;
-    const r_gun guns[2] = {
-        {ow_weapon_get(l->primary), &l->magazine, &l->cooldown, &l->recharge},
-        {l->second.capacity ? ow_weapon_get(l->second.weapon) : NULL,
-         &l->second.magazine, &l->second.cooldown, &l->second.recharge}};
-    const r_gun *g = guns;
-    const int32_t capacity[2] = {l->capacity, l->second.capacity};
+    hyr_gun guns[2];
+    const hyr_gun *g = guns;
     int32_t to[3], flat[3], dist, pitch, yaw;
     int k, turret = l->type == 5012;
 
-    for (k = 0; k < 2; k++)
-        if (guns[k].spec != NULL)
-            ow_proj_weapon_cooldown_tick(guns[k].cooldown, guns[k].magazine, capacity[k],
-                                         guns[k].spec->regen_ticks, guns[k].recharge, c->w->dt_ticks);
+    hyr_guns_tick(c, guns);
     if (turret)
         l->fire_request = l->hp > 1 && l->target && l->sight && !c->w->unarmed;
     else
@@ -1860,7 +1891,7 @@ void ow_hy_fire_tick(ow_hy_rule_ctx *c)
         r_pick_gun(c, guns, dist);
         g = &guns[l->second_in_use];
     }
-    if (!r_gun_ready(g))
+    if (!hyr_gun_ready(g))
         return;
     if (turret) {
         /* 0x42860A uses the signed, wrapping sum of squares. */
@@ -1882,27 +1913,7 @@ void ow_hy_fire_tick(ow_hy_rule_ctx *c)
         pitch = (1024 - pitch + 4096) & 4095;
     yaw = ow_col_atan2_fixed(hyr_wsub(to[0], c->a->pos[0]),
                              hyr_wsub(to[1], c->a->pos[1])) & 4095;
-    shot->weapon = g->spec->id;
-    shot->ang[0] = (int16_t)(pitch + (int32_t)(hyr_rand(c) & 63u) - 32);
-    shot->ang[1] = 0;
-    shot->ang[2] = (int16_t)(yaw + (int32_t)(hyr_rand(c) & 127u) - 64);
-    memcpy(shot->target, to, sizeof shot->target);
-    r_aim(c, shot);
-    memcpy(shot->from, c->a->pos, sizeof shot->from);
-    if (c->a->has_model) { /* he has none when he has only just been called back */
-        static const int32_t muzzle[3] = {0, 0, 96};
-        int32_t up[3];
-        ow_col_mat3_mul_vec_t(c->a->model.mat, muzzle, up);
-        for (k = 0; k < 3; k++)
-            shot->from[k] = hyr_wadd(shot->from[k], up[k]);
-    }
-    /* 0x453AF5 adds the signal regardless of 0x4757BF's pool result. */
-    l->shot_signal = 1;
-    if (c->w->launch && !c->w->launch(c->w, shot))
-        return;
-    *g->recharge = 0;
-    *g->cooldown = g->spec->cooldown_ticks;
-    --*g->magazine;
+    hyr_shoot(c, g, muzzle, pitch, yaw, to);
 }
 
 static const int32_t *r_listener(const ow_hy_world *w)
@@ -2047,6 +2058,8 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
         a->pos[2] = a->model.pos[2] = floor_z;
         return 0;
     }
+    if (c->l->hp < 1)
+        return 1; /* 0x453EBA: nobody dies twice */
     c->l->hp = 0;
     c->l->fire_request = 0;
     if (c->w->die != NULL)

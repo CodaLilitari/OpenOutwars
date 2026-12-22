@@ -15,6 +15,8 @@
  * docs/reverse-engineering.md#materializing-the-members), and the members'
  * tick. The Hydran ground classes follow the ground (ow_hydran.c).
  * Supported orders also run the members' rules and brains (ow_hy_rules.c).
+ * The turrets and the vehicles have ticks of their own (ow_hy_vehicle_rules.c),
+ * as the marines do (ow_marine.c).
  */
 #ifndef OW_UNIT_ACTORS_H
 #define OW_UNIT_ACTORS_H
@@ -112,12 +114,14 @@ typedef struct ow_unit_actors {
     int32_t      actors;                        /* the members of all squads; the player comes next */
     ow_marine_common marines;
     ow_ua_wings  wings[2];                      /* of 1040 and 1060 */
+    ow_hy_convoy convoy;
 } ow_unit_actors;
 
 /* Whether shots meet this class's members one by one: the classes with rules
  * whose damage slot (vtable +0x08) is known. The ground Hydrans' (0x4451A0,
  * 0x4241A0, 0x41A588, 0x44FE18, 0x439CEC) are 0x448128 and nothing else that
- * lasts; all who fly have 0x454900, the marines 0x4A1A0C. */
+ * lasts; all who fly, the turrets and the vehicles have 0x454900, the marines
+ * 0x4A1A0C. */
 int ow_ua_member_hits(int32_t type);
 /* Whether a shot that flew from start to end touches a member: an attached
  * one who lives, or a marine who has fallen where he stood. radius is his

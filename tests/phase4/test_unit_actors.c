@@ -261,7 +261,8 @@ static void test_escort_rifles(void)
         ow_combat_escort_loadout(1, weapons, slots);
         CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
         CHECK(ow_ua_runs_rules(1080) && ow_ua_runs_rules(1300) && ow_ua_runs_rules(100) &&
-              !ow_ua_runs_rules(1000) && !ow_ua_runs_rules(1100) && !ow_ua_runs_rules(5040),
+              ow_ua_runs_rules(1100) && ow_ua_runs_rules(5040) && !ow_ua_runs_rules(1000) &&
+              !ow_ua_runs_rules(1140) && !ow_ua_runs_rules(1170) && !ow_ua_runs_rules(1270),
               "which classes run their rules");
     }
     m->mark.set = 1;
@@ -309,6 +310,7 @@ static void test_defender_hits(void)
     int i;
     pool_init(&g_ua, 1, &size, &first);
     sq = g_ua.squads;
+    sq->type = 1030;
     sq->materialized = 1;
     mb = &sq->m[1];
     mb->visual = 1;

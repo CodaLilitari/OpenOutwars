@@ -5,6 +5,7 @@
 
 #include "ow_body_core.h"
 #include "ow_collide.h"
+#include "ow_proj_core.h"
 #include "ow_unit_setup.h"
 
 #include <stddef.h>
@@ -950,6 +951,63 @@ static int32_t hy_tilt_angle(int32_t a, int32_t b, int32_t y)
     return (int32_t)(int16_t)(uint16_t)(0u - (uint32_t)ow_col_atan2_fixed(y, r));
 }
 
+void ow_hy_slope(const int32_t mat[9], const int16_t n[3], int32_t *pitch, int32_t *roll)
+{
+    static const int32_t ahead[3] = {0, 10, 0};
+    static const int32_t side[3] = {10, 0, 0};
+    const int32_t nx = n[0], ny = n[1], nz = n[2];
+    int32_t f[3], r[3];
+    ow_col_mat3_mul_vec_t(mat, ahead, f);
+    ow_col_mat3_mul_vec_t(mat, side, r);
+    *roll = hy_wrap(hy_tilt_angle(hy_sub(hy_mul(f[1], nz), hy_mul(f[2], ny)),
+                                  hy_sub(hy_mul(f[0], nz), hy_mul(f[2], nx)),
+                                  hy_sub(hy_mul(f[0], ny), hy_mul(f[1], nx))));
+    *pitch = hy_wrap(hy_tilt_angle(hy_sub(hy_mul(r[1], nz), hy_mul(r[2], ny)),
+                                   hy_sub(hy_mul(r[0], nz), hy_mul(r[2], nx)),
+                                   hy_sub(hy_mul(r[0], ny), hy_mul(r[1], nx))));
+}
+
+void ow_hy_show(ow_hy_actor *a)
+{
+    memcpy(a->model.ang, a->ang, sizeof a->model.ang);
+    ow_col_angles_to_matrix(a->model.ang, a->model.mat);
+    a->model.dirty = 1;
+    memcpy(a->model.pos, a->pos, sizeof a->model.pos);
+}
+
+int32_t ow_hy_turn_wrap(int32_t d)
+{
+    d %= 4096;
+    if (d < -2048) d += 4096;
+    if (d > 2048) d -= 4096;
+    return d;
+}
+
+void ow_hy_look_angles(const int32_t from[3], const int32_t to[3], int16_t out[3])
+{
+    const int32_t flat[3] = {to[0], to[1], from[2]};
+    out[0] = (int16_t)-ow_col_atan2_fixed(hy_sub(to[2], from[2]), ow_proj_dist_approx(flat, from));
+    out[1] = 0;
+    out[2] = (int16_t)(ow_col_atan2_fixed(hy_sub(to[0], from[0]), hy_sub(to[1], from[1])) & 4095);
+}
+
+void ow_hy_point_along(const int32_t from[3], const int32_t to[3], float dist, int32_t out[3])
+{
+    float dir[3];
+    double length2 = 0;
+    uint32_t length;
+    int k;
+    for (k = 0; k < 3; k++) {
+        dir[k] = (float)((double)to[k] - from[k]);
+        length2 += (double)dir[k] * dir[k];
+    }
+    length = length2 < 2147483648.0 ? ow_hy_isqrt((uint32_t)length2) : 0; /* 0x49E040 */
+    for (k = 0; k < 3; k++) {
+        const float unit = length ? (float)((double)dir[k] / length) : 0.0f;
+        out[k] = (int32_t)((double)from[k] + (float)(dist * unit));
+    }
+}
+
 void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t scale)
 {
     ow_hy_ground gr;
@@ -960,12 +1018,7 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
     if (a == NULL || !a->has_model || ground_fn == NULL)
         return;
     if (a->placed) {
-        for (i = 0; i < 3; i++)
-            a->model.ang[i] = a->ang[i];
-        ow_col_angles_to_matrix(a->model.ang, a->model.mat);
-        a->model.dirty = 1;
-        for (i = 0; i < 3; i++)
-            a->model.pos[i] = a->pos[i];
+        ow_hy_show(a);
         return;
     }
 
@@ -1031,25 +1084,10 @@ void ow_hy_move(ow_hy_actor *a, ow_hy_ground_fn ground_fn, void *user, int32_t s
     ow_col_angles_to_matrix(a->model.ang, a->model.mat);
 
     if (a->body.mode != 1) {
-        /* pitch and roll toward the ground's slope */
-        static const int32_t ahead[3] = {0, 10, 0};
-        static const int32_t side[3] = {10, 0, 0};
-        int32_t f[3], r[3], nx, ny, nz, tilt_fwd, tilt_side;
-        ow_col_mat3_mul_vec_t(a->model.mat, ahead, f);
-        ow_col_mat3_mul_vec_t(a->model.mat, side, r);
-        nx = gr.n[0];
-        ny = gr.n[1];
-        nz = gr.n[2];
-        tilt_fwd = hy_tilt_angle(hy_sub(hy_mul(f[1], nz), hy_mul(f[2], ny)),
-                                 hy_sub(hy_mul(f[0], nz), hy_mul(f[2], nx)),
-                                 hy_sub(hy_mul(f[0], ny), hy_mul(f[1], nx)));
-        tilt_side = hy_tilt_angle(hy_sub(hy_mul(r[1], nz), hy_mul(r[2], ny)),
-                                  hy_sub(hy_mul(r[0], nz), hy_mul(r[2], nx)),
-                                  hy_sub(hy_mul(r[0], ny), hy_mul(r[1], nx)));
-        tilt_fwd = hy_wrap(tilt_fwd);
-        tilt_side = hy_wrap(tilt_side);
-        a->ang[0] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[0], tilt_side, 6, scale);
-        a->ang[1] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[1], tilt_fwd, 6, scale);
+        int32_t pitch, roll;
+        ow_hy_slope(a->model.mat, gr.n, &pitch, &roll);
+        a->ang[0] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[0], pitch, 6, scale);
+        a->ang[1] = (int16_t)ow_body_angle_approach_i16((int32_t)a->ang[1], roll, 6, scale);
     }
 
     if (a->body.mode == 0) {

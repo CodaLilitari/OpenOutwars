@@ -36,7 +36,7 @@ int ow_ua_hydran_class(int32_t type, int32_t *height, int32_t *speed)
 }
 
 /* +0x154 of those who fly: how high above the ground their move keeps them,
- * in 32 units. 0 for the others. */
+ * in units of 32. 0 for the others. */
 static int32_t ua_flyer_height(int32_t type)
 {
     switch (type) {
@@ -89,6 +89,16 @@ static int32_t ua_spawn_dist(int32_t type)
     return 0x3C0;
 }
 
+/* The two weapons that unit_create gives one of a class. The first of four of
+ * them goes by the ammunition that the mission sets (0x413799, 0x4137D9,
+ * 0x41383D, 0x41387D). */
+static void ua_arm(ow_hy_laborer *l, int32_t type, int32_t ammo)
+{
+    const ow_units_class_info cls = ow_units_core_stats_get((uint16_t)type);
+    const int loads = type == 1040 || type == 1090 || type == 1150 || type == 1260;
+    ow_hy_arm(l, loads ? ow_units_core_missile_weapon(ammo) : cls.primary_weapon, cls.secondary_weapon);
+}
+
 /* The setup of a ground Hydran whose rules are ported: what his brain does in
  * each state, his rules and his weapons */
 static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32_t ammo)
@@ -101,7 +111,7 @@ static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32
     case 1030: case 1090: case 1110:
         ow_hy_defender_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
         if (type == 1090)
-            ow_hy_arm(&mb->lab, ow_units_core_missile_weapon(ammo), -1);
+            ua_arm(&mb->lab, type, ammo);
         break;
     case 1070: case 1080: case 1210:
         /* 0x41C8E0 and 0x4A4920 start with walking_assassin_setup
@@ -110,11 +120,11 @@ static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32
         mb->lab.type = type;
         if (type == 1210)
             mb->lab.steer.margin = 0x60;
-        ow_hy_arm(&mb->lab, cls.primary_weapon, cls.secondary_weapon);
+        ua_arm(&mb->lab, type, ammo);
         break;
     case 1150: case 1160: case 1190: case 1230: case 1250: case 1260:
         ow_hy_ground_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
-        ow_hy_arm(&mb->lab, cls.primary_weapon, cls.secondary_weapon);
+        ua_arm(&mb->lab, type, ammo);
         break;
     default:
         return;
@@ -123,11 +133,11 @@ static void ua_ground_member(ow_ua_member *mb, int32_t type, int32_t side, int32
     mb->laborer = 1;
 }
 
-static void ua_flying_member(ow_ua_member *mb, int32_t type, int32_t side)
+static void ua_flying_member(ow_ua_member *mb, int32_t type, int32_t side, int32_t ammo)
 {
     const ow_units_class_info cls = ow_units_core_stats_get((uint16_t)type);
     ow_hy_flyer_init(&mb->lab, &mb->vals, side, cls.max_hp, type);
-    ow_hy_arm(&mb->lab, cls.primary_weapon, cls.secondary_weapon);
+    ua_arm(&mb->lab, type, ammo);
     ow_hy_flyer_behaviors(&mb->hy.brain);
     mb->hy.body.f44 = 1000;
     mb->hy.body.f48 = 341;
@@ -155,6 +165,7 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
     ua->load_draws = n;
     ua->global_74852c = L.global_74852c;
     ua->actors = (int32_t)L.actors;
+    ua->convoy.wait = 30; /* 0x52BBDC, whose count the original never begins anew */
     ow_marine_common_init(&ua->marines, mis->squadmates);
 
     for (i = 0; i < L.squad_count; i++) {
@@ -226,7 +237,11 @@ uint32_t ow_ua_build(ow_unit_actors *ua, const ow_mis_mission *mis,
             ow_hy_motion_reset(&mb->hy.motion);
             if (ua_flyer_height(ls->type) != 0) {
                 height = ua_flyer_height(ls->type);
-                ua_flying_member(mb, ls->type, sq->side);
+                ua_flying_member(mb, ls->type, sq->side, mu->ammunition_type);
+            } else if (ow_hy_vehicle_type(ls->type)) {
+                ow_hy_vehicle_init(&mb->lab, mb->hy.pos, sq->side,
+                                   ow_units_core_stats_get((uint16_t)ls->type).max_hp, ls->type);
+                ua_arm(&mb->lab, ls->type, 0);
             } else {
                 ua_ground_member(mb, ls->type, sq->side, mu->ammunition_type);
             }
@@ -298,6 +313,15 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
             }
             mb->rank = mb->marine.number = rank; /* the slot +0x14 */
             rank++;
+            if (sq->type == 1240) {
+                /* The original never places the visual of an infighting hopper
+                 * nor shows it (0x4537B1, 0x453772), so nobody sees who is
+                 * shooting, and no shot can hit him. Here he is seen where he
+                 * stands, without a move for the radar to notice. */
+                ow_hy_show(&mb->hy);
+                memcpy(ua->vis_ang[slot], mb->hy.ang, sizeof ua->vis_ang[slot]);
+                memcpy(ua->vis_pos[slot], mb->hy.pos, sizeof ua->vis_pos[slot]);
+            }
         } else {
             mb->marine.fallen = 0; /* 0x4124A9 */
         }
@@ -377,14 +401,15 @@ void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t 
     }
 }
 
-/* Every rule that these classes register is ported, and the marines' tick has
- * a case for each order (0x49F644). On an order that a class has no rule for,
+/* Every rule that these classes register is ported, the marines' tick has a case
+ * for each order (0x49F644), and so has the vehicles' (0x4A52DC). The turrets
+ * ask for none. On an order that a class has no rule for,
  * such as a laborer's Freeze, none starts, and the members go on with what the
  * last order left them. */
 int ow_ua_runs_rules(int32_t type)
 {
     return (type != 1000 && ow_ua_hydran_class(type, NULL, NULL)) || ua_flyer_height(type) != 0 ||
-           ow_marine_type(type);
+           ow_hy_vehicle_type(type) || ow_marine_type(type);
 }
 
 const ow_ua_member *ow_ua_actor(const ow_unit_actors *ua, int32_t index, uint32_t *squad)
@@ -474,7 +499,7 @@ int ow_ua_member_hits(int32_t type)
     case 5028:
         return 1;
     default:
-        return ow_marine_type(type);
+        return ow_hy_vehicle_type(type) || ow_marine_type(type);
     }
 }
 
@@ -715,7 +740,7 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
         }
         actor_impacts(ua, mb->hy.pos, seed);
     }
-    if (ua_flyer_height(ua->squads[s].type) == 0) { /* 0x448145, the dead too */
+    if (ow_ua_hydran_class(ua->squads[s].type, NULL, NULL)) { /* 0x448145, the dead too */
         const uint32_t lift = (raw > 5 ? 160u : 64u) + 32u * ((uint32_t)ow_unit_rand(seed) & 3u);
         mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + lift);
     }
@@ -785,6 +810,17 @@ static void ua_alarm(void *user)
         sq->m[i].lab.threatened = 1;
 }
 
+/* The place of the squad's member of that number (0x4A6277) */
+static int ua_fellow(void *user, int32_t number, int32_t out[3])
+{
+    const ua_who *who = (const ua_who *)user;
+    const ow_ua_squad *sq = &who->ua->squads[who->s];
+    if (number < 0 || number >= sq->living || number >= OW_UA_MAX_MEMBERS)
+        return 0;
+    memcpy(out, sq->m[number].hy.pos, sizeof sq->m[number].hy.pos);
+    return 1;
+}
+
 /* The end of a royal guard's tick (0x478595): somebody has to stay with the
  * ward. It is he when nobody among the first ones, as many as live, already
  * does. */
@@ -805,6 +841,8 @@ static void ua_rules(ow_ua_member *mb, ow_hy_world *w, uint32_t *seed, ow_hy_gro
 {
     if (mb->lab.flyer)
         ow_hy_flyer_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
+    else if (ow_hy_vehicle_type(mb->lab.type))
+        ow_hy_vehicle_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
     else
         ow_hy_laborer_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
 }
@@ -837,7 +875,9 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         }
         sw.die = ua_dies;
         sw.alarm = ua_alarm;
+        sw.fellow = ua_fellow;
         sw.die_user = &who;
+        sw.convoy = &ua->convoy;
     }
     if (ow_marine_type(sq->type)) {
         /* the caller reads what it leaves in w */
@@ -849,15 +889,19 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     }
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
-    if ((sq->hydran || ua_flyer_height(sq->type) != 0) && sq->living > 0) {
+    if ((sq->hydran || ua_flyer_height(sq->type) != 0 || ow_hy_vehicle_type(sq->type)) && sq->living > 0) {
         ua->marines.left = OW_MARINE_LEFT_ADDRESS;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             const int32_t hp = mb->lab.hp;
-            const int rules = w != NULL && seed != NULL && (mb->laborer || mb->lab.flyer);
+            const int rules = w != NULL && seed != NULL &&
+                              (mb->laborer || mb->lab.flyer || ow_hy_vehicle_type(sq->type));
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS)
                 continue;
             who.m = m;
+            mb->lab.drive.number = mb->rank;
+            mb->lab.drive.living = sq->living;
+            mb->lab.drive.arrived = (uint8_t)(sw.arrived >> m & 1u);
             if (!mb->alive) { /* 0x448758: not much is left to do */
                 mb->signature = 0;
                 if (rules)

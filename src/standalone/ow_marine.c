@@ -43,15 +43,6 @@ static int32_t mr_abs(int32_t a) { return a < 0 ? mr_sub(0, a) : a; }
 static int32_t mr_past(int32_t t, int32_t dt) { t = mr_sub(t, dt); return t > 0 ? t : 0; }
 static void    mr_copy(int32_t to[3], const int32_t from[3]) { memcpy(to, from, 3 * sizeof *to); }
 
-/* An angle between -2048 and 2048 */
-static int32_t mr_wrap(int32_t d)
-{
-    d %= 4096;
-    if (d < -2048) d += 4096;
-    if (d > 2048) d -= 4096;
-    return d;
-}
-
 /* A sum that stays within one turn, as the actors keep their yaw */
 static int16_t mr_turned(int32_t yaw)
 {
@@ -475,37 +466,15 @@ static void marine_order(marine_ctx *c)
 
 /* ---- the way there -------------------------------------------------------- */
 
-/* vec3_look_angles (0x49DF20): the pitch goes by the level distance */
-static void marine_look(const int32_t pos[3], const int32_t at[3], int16_t ang[3])
-{
-    const int32_t flat[3] = {at[0], at[1], pos[2]};
-    ang[0] = (int16_t)-ow_col_atan2_fixed(mr_sub(at[2], pos[2]), ow_proj_dist_approx(flat, pos));
-    ang[1] = 0;
-    ang[2] = (int16_t)(ow_col_atan2_fixed(mr_sub(at[0], pos[0]), mr_sub(at[1], pos[1])) & 4095);
-}
-
 /* 0x4A08B0: whoever walks needs ground 320 units along the way or, if
  * there is none, at the end of it. */
 static int marine_can_walk(const marine_ctx *c, const int32_t to[3])
 {
-    const int32_t *p = c->mb->hy.pos;
     ow_hy_ground g;
     int32_t probe[3];
-    float dir[3];
-    double length2 = 0;
-    uint32_t length;
-    int k;
     if (c->m->mode != OW_MARINE_WALK)
         return 1;
-    for (k = 0; k < 3; k++) {
-        dir[k] = (float)((double)to[k] - p[k]);
-        length2 += (double)dir[k] * dir[k];
-    }
-    length = length2 < 2147483648.0 ? ow_hy_isqrt((uint32_t)length2) : 0; /* 0x49E040 */
-    for (k = 0; k < 3; k++) {
-        const float unit = length ? (float)((double)dir[k] / length) : 0.0f;
-        probe[k] = (int32_t)((double)p[k] + (float)(320.0f * unit));
-    }
+    ow_hy_point_along(c->mb->hy.pos, to, 320.0f, probe);
     c->ground(c->user, probe, 5, 30, &g);
     if (g.z == NO_GROUND)
         c->ground(c->user, to, 0, 100, &g);
@@ -543,7 +512,7 @@ static void marine_route(marine_ctx *c)
         m->hold = 0;
         return;
     }
-    marine_look(p, m->goal, ang);
+    ow_hy_look_angles(p, m->goal, ang);
     ang[0] = (int16_t)(ang[0] - (m->sweep - mr_abs(m->offset)));
     ang[2] = (int16_t)(ang[2] + m->offset);
     ow_col_angles_to_matrix(ang, mat);
@@ -582,9 +551,9 @@ static void marine_facing(marine_ctx *c)
     const ow_hy_actor *a = &c->mb->hy;
     int32_t at[3];
     if (!m->blind && marine_marked(c, at))
-        marine_look(a->pos, at, m->look);
+        ow_hy_look_angles(a->pos, at, m->look);
     else if (ow_proj_dist_approx(a->pos, m->move) > 320)
-        marine_look(a->pos, m->move, m->look);
+        ow_hy_look_angles(a->pos, m->move, m->look);
     else
         memcpy(m->look, a->ang, sizeof m->look);
 }
@@ -695,9 +664,9 @@ static void marine_steer(marine_ctx *c, marine_sight_result sight, int32_t ebx)
         delta[k] = mr_sub(m->move[k], a->pos[k]);
     if (m->mode == OW_MARINE_GLIDE) {
         int32_t roll, pitch, dive;
-        marine_look(a->pos, m->move, m->look);
-        turn = mr_wrap((int32_t)m->look[2] - a->ang[2]);
-        dive = mr_wrap((int32_t)m->look[0] - a->ang[0]);
+        ow_hy_look_angles(a->pos, m->move, m->look);
+        turn = ow_hy_turn_wrap((int32_t)m->look[2] - a->ang[2]);
+        dive = ow_hy_turn_wrap((int32_t)m->look[0] - a->ang[0]);
         roll = a->ang[1];
         pitch = a->ang[0];
         a->ang[2] = mr_turned(a->ang[2] + -roll / 40 * dt);
@@ -712,7 +681,7 @@ static void marine_steer(marine_ctx *c, marine_sight_result sight, int32_t ebx)
     } else {
         memcpy(v->ang, a->ang, sizeof v->ang);
         ow_col_angles_to_matrix(v->ang, v->mat);
-        turn = mr_wrap((int32_t)m->look[2] - a->ang[2]);
+        turn = ow_hy_turn_wrap((int32_t)m->look[2] - a->ang[2]);
         a->ang[2] = mr_turned(a->ang[2] + mr_limit(turn, 24 * dt));
     }
     ow_col_mat3_mul_vec(v->mat, delta, local);

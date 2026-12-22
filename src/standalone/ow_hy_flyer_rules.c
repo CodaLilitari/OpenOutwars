@@ -770,10 +770,7 @@ static void fl_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user)
     int32_t p[3], least;
     if (!a->has_model)
         return;
-    memcpy(a->model.ang, a->ang, sizeof a->model.ang);
-    ow_col_angles_to_matrix(a->ang, a->model.mat);
-    a->model.dirty = 1;
-    memcpy(a->model.pos, a->pos, sizeof a->model.pos);
+    ow_hy_show(a);
     if (a->placed || ground == NULL)
         return;
     memcpy(p, a->pos, sizeof p);

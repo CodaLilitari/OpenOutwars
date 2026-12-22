@@ -1,8 +1,8 @@
 /* How much of the shipped campaign runs the original's own order rules.
  *
  * ow_ua_runs_rules says which classes carry out their orders by the ported
- * rules (ow_hy_rules.c, ow_hy_ground_rules.c, ow_hy_flyer_rules.c and
- * ow_marine.c). The tactical AI of ow_ai.c moves the squads of the others.
+ * rules (ow_hy_rules.c, ow_hy_ground_rules.c, ow_hy_flyer_rules.c,
+ * ow_hy_vehicle_rules.c and ow_marine.c). The tactical AI of ow_ai.c moves the squads of the others.
  * This test reads the 27 single-player missions, asks about every order of
  * every squad except the player's own unit, prints the table by class and
  * pins the totals. When a class is ported, raise them here and in
@@ -22,9 +22,9 @@
 /* The retail campaign (GOG 1.00). */
 #define WANT_MISSIONS     27
 #define WANT_SQUADS       411
-#define WANT_SQUADS_FULL  386
+#define WANT_SQUADS_FULL  407
 #define WANT_ORDERS       611
-#define WANT_ORDERS_RULES 580
+#define WANT_ORDERS_RULES 604
 
 #define MAX_CLASSES 64
 
