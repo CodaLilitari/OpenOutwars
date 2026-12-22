@@ -794,6 +794,11 @@ void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl)
     (void)hud; (void)tbl;
 }
 
+void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam)
+{
+    (void)hud; (void)cam;
+}
+
 int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                   ow_renderer *ren, int fb_w, int fb_h)
 {

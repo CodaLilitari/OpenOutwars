@@ -446,14 +446,14 @@ static void test_synthetic_dpc_lod_zone_scale(void)
         sp.rgba[0] = sp.rgba[1] = sp.rgba[2] = sp.rgba[3] = 255u;
         sp.center[0] = 0.0f; sp.center[1] = 0.0f; sp.center[2] = 500.0f;
         sp.half_w = 80.0f; sp.half_h = 400.0f;
-        OW_ASSERT_EQ_INT(ow_dpc_transform_sprite(&sp, id9, zero3, 1.0f, eye, fwd, 1, qv), 1);
+        OW_ASSERT_EQ_INT(ow_dpc_transform_sprite(&sp, id9, zero3, 1.0f, eye, fwd, NULL, 1, qv), 1);
         /* Top corners at Z = +900, bottom corners at Z = +100, X = +/-80 */
         OW_ASSERT(fabsf(qv[0].z - 900.0f) < 0.1f && fabsf(qv[2].z - 100.0f) < 0.1f);
         OW_ASSERT(fabsf(qv[0].x - (-80.0f)) < 0.1f && fabsf(qv[1].x - 80.0f) < 0.1f);
         OW_ASSERT(fabsf(qv[0].view_dist - 1000.0f) < 1.0f);
 
         sp.is_vertical = 0u;
-        OW_ASSERT_EQ_INT(ow_dpc_transform_sprite(&sp, id9, zero3, 1.0f, eye, fwd, 1, qv), 1);
+        OW_ASSERT_EQ_INT(ow_dpc_transform_sprite(&sp, id9, zero3, 1.0f, eye, fwd, NULL, 1, qv), 1);
         OW_ASSERT(fabsf(qv[0].z - 900.0f) < 0.1f && fabsf(qv[2].z - 100.0f) < 0.1f);
         OW_ASSERT(fabsf(qv[0].x - (-80.0f)) < 0.1f && fabsf(qv[1].x - 80.0f) < 0.1f);
     }

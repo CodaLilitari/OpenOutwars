@@ -347,6 +347,18 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             endif()
         endif()
 
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_camera.c")
+            add_executable(test_camera
+                tests/phase4/test_camera.c
+            )
+            target_link_libraries(test_camera PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_camera COMMAND test_camera)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_camera PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_target_lock.c")
             add_executable(test_target_lock
                 tests/phase4/test_target_lock.c

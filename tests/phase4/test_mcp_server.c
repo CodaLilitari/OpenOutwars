@@ -271,7 +271,7 @@ static void test_mcp_protocol_and_synthetic_tools(void)
             resp, sizeof resp), 1);
         OW_ASSERT(strstr(resp, "\"actions\":535822336") != NULL); /* bits 20 to 28 */
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"keys\":[\"V\",\"ENTER\",\"BACKSPACE\"]}", resp, sizeof resp), 1);
+            "{\"cmd\":\"send_input\",\"keys\":[\"C\",\"ENTER\",\"BACKSPACE\"]}", resp, sizeof resp), 1);
         OW_ASSERT(strstr(resp, "\"actions\":403701760") != NULL); /* 20, 27 and 28 */
     }
 

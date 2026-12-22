@@ -10,6 +10,7 @@
 
 #include "phase3/ow_phase3_abi.h"
 #include "renderer/ow_sha256.h"
+#include "standalone/ow_camera.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_replay.h"
 #include "standalone/ow_sim.h"
@@ -126,6 +127,10 @@ void ow_game_set_camera_override(ow_game *game, const float eye[3],
 void ow_game_clear_camera_override(ow_game *game);
 void ow_game_set_hud_hidden(ow_game *game, int hidden);
 
+/* The camera of the next picture: where it is, how it is turned, and how it
+ * projects on a screen of the visual mode's size. */
+void ow_game_camera(const ow_game *game, ow_camera *cam);
+
 /* Read active scaled atmosphere, far clip, and per-frame DPC LOD/zone telemetry. */
 int  ow_game_get_last_render_stats(const ow_game *game,
                                    ow_dpc_eval_stats *out_stats,
@@ -138,7 +143,8 @@ void ow_game_set_input(ow_game *game, const ow_sim_input *in);
 /* What the keyboard's keys do: 0x80 for each that is down. One that has just
  * gone down goes to the menus and the chat first, while there are any, and one
  * that they have taken does nothing in the game until it is let go: those are
- * cleared in keys. Without them Escape quits. */
+ * cleared in keys. Without them Escape quits. F10 changes the visual mode and
+ * F11 the level of detail, to the next one and from the last to the first. */
 void ow_game_read_keys(ow_game *game, uint8_t keys[256]);
 
 /* Audio mute/unmute helper. */

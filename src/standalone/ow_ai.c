@@ -69,7 +69,6 @@ typedef struct ow_ai_ctx {
      * original's draws; they own a materialized Hydran ground squad's
      * position on supported orders */
     ow_unit_actors        actors;
-    ow_body_listener      listener;
     ai_root_pose          marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
     ai_root_pose          player_pose;
     ai_suit               suits[OW_AI_SUIT_MODELS];
@@ -741,7 +740,6 @@ void ow_ai_load_actors(ow_sim *sim, uint32_t rng_at_load)
     if (sim == NULL || sim->ai_ctx == NULL)
         return;
     ctx = (ow_ai_ctx *)sim->ai_ctx;
-    memset(&ctx->listener, 0, sizeof ctx->listener);
     memset(ctx->actors_own, 0, sizeof ctx->actors_own);
     /* The direct mission loader has already rolled the player's model
      * (mission.c:10335). The snapshot is taken before the first unit draw. */
@@ -2218,7 +2216,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.nav_count = n;
         w.player_pos = sim->player.pos;
         if (!sim->mission.multiplayer) w.captive = &ctx->captive;
-        w.listener_pos = ctx->listener.pos;
+        w.listener_pos = sim->ear;
         w.player_ang = sim->player.combat.body.angles;
         w.player_gliding = sim->player.combat.body.glider_active;
         w.player_side = 0; /* 0x472C21; his squad's can change (0x414804) */
@@ -3100,8 +3098,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ai_marine_poses(sim, ctx);
     ai_crowd(sim, ctx);
 
-    /* Every actor this frame heard the previous camera position. */
-    ow_body_listener_step(&ctx->listener, sim->player.pos, &sim->player.combat.body, &sim->clock);
     ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
     ow_ua_wings_step(&ctx->actors, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
     ai_actor_noises(sim, ctx);

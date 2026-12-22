@@ -44,12 +44,41 @@ typedef struct ow_body_clock {
     uint32_t frame_count;  /* 0xF8FFF0: initial 0 on tick 0, ++ when dt_us > 0 */
 } ow_body_clock;
 
-/* Previous frame's default chase camera, also used for sound range checks.
- * Start each level with a zeroed listener (0xF8C2B8). Its angles are the
+/* The views of the player (+3 of the body). All but the last have a key and a
+ * name on the game's reference card. */
+enum {
+    OW_VIEW_FIRST      = 0x0A, /* 1st person */
+    OW_VIEW_NEAR       = 0x0B, /* near 3rd person, with which every mission begins */
+    OW_VIEW_FAR        = 0x0C, /* far 3rd person */
+    OW_VIEW_HELICOPTER = 0x0D, /* helicopter mode: from high up behind him */
+    OW_VIEW_DROP       = 0x0E, /* drop camera: it stays where it is and looks at him */
+    OW_VIEW_CLOSE      = 0x0F  /* right behind him, where the level says so (0x1645) */
+};
+
+/* The keys for them, in the order in which they are looked at (0x49 to 0x4F) */
+enum {
+    OW_VIEW_KEY_NONE     = -1,
+    OW_VIEW_KEY_PREVIOUS = 0,
+    OW_VIEW_KEY_NEXT     = 1,
+    OW_VIEW_KEY_FIRST    = 2   /* and on from there one for each view with a key */
+};
+
+/* The player's camera, which shows the picture (0x4E1BD0). Its angles are the
  * body's view. */
-typedef struct ow_body_listener {
-    int32_t pos[3], rate, height;
-} ow_body_listener;
+typedef struct ow_body_camera {
+    int32_t pos[3];       /* +0x364 */
+    int32_t rate;         /* +0x388: how fast it follows */
+    int32_t height[3];    /* +0x314, +0x320, +0x344: how high above him in the near, the far
+                             and the close view */
+    int32_t walled;       /* +0x390: for how many ticks something has been between him and it */
+    int32_t behind[9];    /* 0xF853E8: how the last chase camera was turned */
+    int     view;         /* OW_VIEW_* */
+    int     outside;      /* 0x6488E8: the view before the close one */
+    int     key_down;     /* a key for a view is down (0x527C3C is 0) */
+    int     hazy;         /* set for a level whose close view and water have a fog of their own */
+    int32_t fog, reach;   /* there, how far that and the picture reach in meters (0x4E7EA8,
+                             0x4D4DEC), or 0 for the mission's own */
+} ow_body_camera;
 
 /* Per-player exact body state matching outwars.exe body (player+0x44, ~0x3D0 bytes)
  * and player death/OOB timers (0x4610, 0x4612, 0x4614). */
@@ -111,6 +140,7 @@ typedef struct ow_body_state {
     int16_t  quickturn_cnt;   /* +0x68 */
 
     /* Status & control flags matching body bytes */
+    uint8_t  own_eyes;        /* +0x03 is 0x0A: seen from there he does not lean when he turns */
     uint8_t  held;            /* +0x04: in an assassin's grip (0x46E46C, 0x46E4AC). The body
                                  then ticks without controls (0x47117C passes input slot 1) */
     uint8_t  glider_active;   /* +0x05 */
@@ -173,15 +203,36 @@ typedef struct ow_body_tick_events {
     int     in_lava;
     int     in_updraft;
     int     in_killzone;
+    int     close_view;        /* the place wants the camera close behind him (0x1645) */
     int32_t hf_hit;
     int32_t hf_depth;
     int32_t hf_push[3];
 } ow_body_tick_events;
 
-/* camera_tick (0x4A690C) for the chase camera (mode 0x0B) with no wall behind
- * the body: the listener's position and the body's view. */
-void ow_body_listener_step(ow_body_listener *listener, const int32_t pos[3],
-                           ow_body_state *b, const ow_body_clock *clk);
+/* A mission begins (0x4A881C). */
+void ow_body_camera_init(ow_body_camera *cam);
+
+/* The player comes to life at pos (0x472C28, 0x4734C6): it starts from there,
+ * inside of him, with the near view. */
+void ow_body_camera_spawn(ow_body_camera *cam, const int32_t pos[3]);
+
+/* camera_tick (0x4A690C) in the camera's view, with its angles in the body's.
+ * level: what it does not look through, or NULL. The keys that turn it about
+ * the body (0x50 to 0x55) are left out. */
+void ow_body_camera_step(ow_body_camera *cam, const int32_t pos[3], ow_body_state *b,
+                         const ow_dpc_scene *level, const ow_body_clock *clk);
+
+/* The keys for the views (0x434022), one of OW_VIEW_KEY_* or OW_VIEW_KEY_FIRST + 1
+ * and on. One that is held counts once, and none does for the dead. */
+void ow_body_camera_key(ow_body_camera *cam, const ow_body_state *b, int key);
+
+/* The place where he is after his step (0x42F984 to 0x42FBF4, 0x4301C3 to
+ * 0x430291). close: it wants the close view, which leaves only the one from his
+ * eyes alone. was_wet: he was in the water before the step. */
+void ow_body_camera_place(ow_body_camera *cam, const ow_body_state *b, int close, int was_wet);
+
+/* His wings have opened or folded (0x434580, 0x4346DA). */
+void ow_body_camera_wings(ow_body_camera *cam, int open);
 
 /* Verified fixed-point helpers (0x4C650C, 0x4C6404, 0x4C6324, 0x483C1F) */
 int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t scale);
@@ -198,9 +249,9 @@ void    ow_body_frame_clock_update(ow_body_clock *clk, int32_t explicit_dt_ticks
 void    ow_body_init_for_suit(ow_body_state *b, int suit_cls,
                               const int32_t pos[3], const int16_t angles_ow[3],
                               int start_glider);
-int     ow_body_toggle_glider(ow_body_state *b, int key_down,
-                              int mission_allows_glider, int suit_has_glider,
-                              int jets_enabled);
+/* The key for the wings. A player has them, in whatever suit, in a mission that
+ * begins on them. Returns 1 when they come out, -1 when they fold. */
+int     ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings);
 
 /* 0x5277D0, shared by player and marine motion slots. */
 int32_t ow_body_motion_delay(int clip);

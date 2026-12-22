@@ -184,8 +184,9 @@ static void sk_euler_from_mat3(float r[3][3], float out_rad[3])
  * Per-Bone Sub-Mesh Batch Helpers
  * --------------------------------------------------------------------------- */
 
-static int sk_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
+static int sk_mesh_push_tri(ow_dpc_bone_mesh *mesh, const ow_gpu_vertex tri[3], const float normal[3])
 {
+    ow_dpc_batch *b = &mesh->batch;
     uint32_t base = b->vcount;
     if (b->vcount > 0x3FFFFFFCu || b->icount > 0x3FFFFFFCu) {
         return -1;
@@ -193,10 +194,16 @@ static int sk_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
     if (b->vcount + 3u > b->vcap) {
         uint32_t ncap = (b->vcap == 0u) ? 64u : (b->vcap * 2u);
         ow_gpu_vertex *nv = (ow_gpu_vertex *)realloc(b->verts, (size_t)ncap * sizeof(ow_gpu_vertex));
+        float *nn;
         if (nv == NULL) {
             return -1;
         }
         b->verts = nv;
+        nn = (float *)realloc(mesh->normals, (size_t)ncap * sizeof(float));
+        if (nn == NULL) {
+            return -1;
+        }
+        mesh->normals = nn;
         b->vcap  = ncap;
     }
     if (b->icount + 3u > b->icap) {
@@ -209,6 +216,7 @@ static int sk_batch_push_tri(ow_dpc_batch *b, const ow_gpu_vertex tri[3])
         b->icap    = ncap;
     }
     memcpy(b->verts + base, tri, 3u * sizeof(ow_gpu_vertex));
+    memcpy(mesh->normals + base, normal, 3u * sizeof(float));
     b->indices[b->icount++] = base + 0u;
     b->indices[b->icount++] = base + 1u;
     b->indices[b->icount++] = base + 2u;
@@ -378,17 +386,18 @@ static void sk_emit_mesh_into_node(const uint8_t *data, size_t size, uint32_t ba
                                : (uint32_t)OW_BLEND_OPAQUE;
                 ow_dpc_bone_mesh *bm = sk_node_get_mesh_slot(node, tex_slot, bmode, repeat_uv);
                 if (bm != NULL) {
+                    const float normal[3] = {rnx, rny, rnz};
                     ow_gpu_vertex t0[3];
                     t0[0] = corners[0];
                     t0[1] = corners[1];
                     t0[2] = corners[2];
-                    (void)sk_batch_push_tri(&bm->batch, t0);
+                    (void)sk_mesh_push_tri(bm, t0, normal);
                     if (n_corners == 4) {
                         ow_gpu_vertex t1[3];
                         t1[0] = corners[0];
                         t1[1] = corners[2];
                         t1[2] = corners[3];
-                        (void)sk_batch_push_tri(&bm->batch, t1);
+                        (void)sk_mesh_push_tri(bm, t1, normal);
                     }
                 }
             }
@@ -896,6 +905,7 @@ void ow_skeleton_free(ow_dpc_skeleton *skel)
         for (m = 0u; m < bn->mesh_count; m++) {
             free(bn->meshes[m].batch.verts);
             free(bn->meshes[m].batch.indices);
+            free(bn->meshes[m].normals);
         }
         free(bn->meshes);
     }

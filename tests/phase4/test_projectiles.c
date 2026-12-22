@@ -483,13 +483,14 @@ static void test_camera(void)
     g_seed = SCENE_SEED;
     begin("camera", -1);
     for (scene = 0; scene < CAMERAS; scene++) {
-        ow_body_listener cam = {{0, 0, 0}, 40, 160};
+        ow_body_camera cam;
         ow_body_clock clk = {0};
         int32_t pos[3], turn[2] = {0, 0}, end;
         memset(&b, 0, sizeof b);
+        ow_body_camera_init(&cam);
         b.view_rate = 2;
         spans(pos, 3, 20000);
-        memcpy(cam.pos, pos, sizeof pos);
+        ow_body_camera_spawn(&cam, pos);
         b.view[0] = (int16_t)span(900);
         b.view[2] = (int16_t)span(2047);
         memcpy(b.angles, b.view, sizeof b.angles);
@@ -522,13 +523,13 @@ static void test_camera(void)
                 b.view_jolt = -0x32;
             clk.scale = pick_scale();
             clk.frame_count = (uint32_t)t;
-            ow_body_listener_step(&cam, pos, &b, &clk);
+            ow_body_camera_step(&cam, pos, &b, NULL, &clk);
             for (k = 0; k < 3; k++)
                 put(b.view[k]);
             put3(cam.pos);
             put(cam.rate);
             put(b.view_rate);
-            put(cam.height);
+            put(cam.height[0]);
             end_row();
         }
     }

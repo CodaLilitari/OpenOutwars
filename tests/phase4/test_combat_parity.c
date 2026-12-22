@@ -391,7 +391,6 @@ static void test_weapons_and_suits_tables(void)
             OW_ASSERT_EQ_INT(ow_suit_model_id(i, 0), exp_male[i]);
             OW_ASSERT_EQ_INT(ow_suit_model_id(i, 1), exp_female[i]);
             OW_ASSERT_EQ_INT(s->has_jets, (i == 0) ? 0 : 1);
-            OW_ASSERT_EQ_INT(s->has_glider, (i == 0) ? 0 : 1);
         }
     }
 
@@ -556,31 +555,49 @@ static void test_jetpack_glider_and_fall_damage(void)
     OW_ASSERT_EQ_INT(sim.player.jets_enabled, 0);
     OW_ASSERT_EQ_INT(sim.player.jet_fuel, 0);
 
-    /* 2. Glider toggle pitch gate, dive accel, climb stall warning/stall, dive recovery, updraft */
+    /* 2. The wings. In this mission nobody has any. */
     ow_sim_reset(&sim, 11u);
-    sim.player.pos[0] = 0;
-    sim.player.pos[1] = 0;
     sim.player.pos[2] = 2500;
     sim.player.grounded = 0;
-    sim.player.pitch_deg = 74.0f; /* |pitch_4096| = 842 >= 0x320 (800) -> toggle rejected! */
     ow_sim_sync_local_player_to_slot(&sim);
     memset(&in, 0, sizeof(in));
     in.actions = OW_SIM_ACT_GLIDER;
     ow_sim_set_input(&sim, &in);
     ow_sim_step(&sim, 33u);
     OW_ASSERT_EQ_INT(sim.player.combat.glider_active, 0);
+    ow_sim_destroy(&sim);
 
-    /* Level pitch -> glider deploys cleanly */
-    in.actions = 0u;
-    ow_sim_set_input(&sim, &in);
-    ow_sim_step(&sim, 33u); /* release edge */
-    sim.player.pos[2] = 2500;
-    sim.player.pitch_deg = 0.0f;
+    /* In one that begins on them the key folds them, in any suit, but not while
+     * he looks steeply up or down (842 of 4096, and 800 is the most). */
+    build_test_mission(&mis, 0, 0, OW_SUIT_INFANTRY);
+    build_flat_dpc(&dpc, 0, 1);
+    mis.mission_start = 2;
+    ow_sim_init(&sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "wings_test", &mis, &dpc, NULL, 11u), 0);
+    OW_ASSERT_EQ_INT(sim.player.combat.glider_active, 1);
+    sim.player.pos[2] = 15000;
+    sim.player.pitch_deg = 74.0f;
     ow_sim_sync_local_player_to_slot(&sim);
     in.actions = OW_SIM_ACT_GLIDER;
     ow_sim_set_input(&sim, &in);
     ow_sim_step(&sim, 33u);
     OW_ASSERT_EQ_INT(sim.player.combat.glider_active, 1);
+    for (f = 0; f < 2; f++) { /* and out again */
+        in.actions = 0u;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        sim.player.pitch_deg = 0.0f;
+        ow_sim_sync_local_player_to_slot(&sim);
+        in.actions = OW_SIM_ACT_GLIDER;
+        ow_sim_set_input(&sim, &in);
+        ow_sim_step(&sim, 33u);
+        OW_ASSERT_EQ_INT(sim.player.combat.glider_active, f);
+        OW_ASSERT_EQ_INT(sim.camera.height[1], f ? 256 : 192);
+        ow_sim_step(&sim, 33u); /* still down */
+        OW_ASSERT_EQ_INT(sim.player.combat.glider_active, f);
+    }
+
+    /* 3. Dive accel, climb stall warning/stall, dive recovery, updraft */
 
     /* Dive (pitch = -25 deg -> ow_pitch > 0x71): accelerates toward 0x8D0 (2256) */
     in.actions = 0u;
@@ -635,8 +652,12 @@ static void test_jetpack_glider_and_fall_damage(void)
     for (f = 0; f < 3; f++) ow_sim_step(&sim, 33u);
     OW_ASSERT(sim.player.vel[2] > 200.0f);
 
-    /* 3. Fall damage: drop from high altitude so air_frames > 7 && vz < -0x5E0 -> HP drops & SFX 0x49 */
-    ow_sim_reset(&sim, 11u);
+    /* 4. Fall damage: drop from high altitude so air_frames > 7 && vz < -0x5E0 -> HP drops & SFX 0x49 */
+    ow_sim_destroy(&sim);
+    build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
+    build_flat_dpc(&dpc, 0, 1);
+    ow_sim_init(&sim);
+    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "fall_test", &mis, &dpc, NULL, 11u), 0);
     sim.player.pos[0] = 5000; /* outside updraft */
     sim.player.pos[1] = 0;
     sim.player.pos[2] = 3500;
@@ -779,15 +800,18 @@ static void test_default_listener(void)
     };
     static const int32_t height[] = {3712, 3709, 3704};
     static const uint32_t usec[] = {0, 39361, 32259};
-    ow_body_listener listener = {0};
+    static const int32_t start[3] = {23072, 22240, 3712};
+    ow_body_camera listener;
     ow_body_state body = {0};
     ow_body_clock clk = {0};
     int i, k;
+    ow_body_camera_init(&listener);
+    ow_body_camera_spawn(&listener, start);
     body.angles[2] = -1365;
     for (i = 0; i < 3; ++i) {
         int32_t pos[3] = {23072, 22240, height[i]};
         ow_body_frame_clock_update(&clk, 2, usec[i]);
-        ow_body_listener_step(&listener, pos, &body, &clk);
+        ow_body_camera_step(&listener, pos, &body, NULL, &clk);
         for (k = 0; k < 3; ++k)
             OW_ASSERT_EQ_INT(listener.pos[k], expected[i][k]);
         OW_ASSERT_EQ_INT(listener.rate, 40 + i);
@@ -1194,7 +1218,10 @@ static void test_all_6_mp_rulesets(void)
     OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_AT_BASE);
     OW_ASSERT_EQ_INT(sim.ctf_flags[1].pos[0], 3000);
     /* 4. Blue respawns, takes Red flag again, runs to Blue base (-3000,0) -> +10 capture & win! */
+    sim.camera.view = OW_VIEW_DROP;
+    sim.camera.pos[0] += 9000;
     ow_combat_respawn_player(&sim, 0);
+    OW_ASSERT(sim.camera.view == OW_VIEW_NEAR && memcmp(sim.camera.pos, sim.players[0].pos, sizeof sim.camera.pos) == 0);
     sim.players[0].pos[0] = 3000;
     ow_combat_mp_rules_step(&sim, 33u);
     OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);

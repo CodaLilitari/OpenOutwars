@@ -60,7 +60,7 @@ struct ow_audio_bridge {
 
     /* Last known listener snapshot for WebAudio pan/dist computation */
     int32_t         listener_pos[3];
-    float           listener_yaw_deg;
+    int32_t         listener_axes[9]; /* to the right, ahead and up, each 4096 long */
 
     /* Pending WebAudio cue ring (drained by ow_audio_bridge_drain_web_events_json) */
     uint32_t        web_count;
@@ -252,10 +252,7 @@ static void ab_push_web_event(ow_audio_bridge *bridge, const ow_sim_audio_event 
         float dx = (float)((int64_t)ev->pos[0] - (int64_t)bridge->listener_pos[0]);
         float dy = (float)((int64_t)ev->pos[1] - (int64_t)bridge->listener_pos[1]);
         float dz = (float)((int64_t)ev->pos[2] - (int64_t)bridge->listener_pos[2]);
-        float yaw_d = isfinite(bridge->listener_yaw_deg) ? bridge->listener_yaw_deg : 0.0f;
-        float yaw_r = fmodf(yaw_d, 360.0f) * (OW_PI_F / 180.0f);
-        float rx = cosf(yaw_r);
-        float ry = -sinf(yaw_r);
+        const int32_t *right = bridge->listener_axes;
         dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (!isfinite(dist) || dist < 0.0f) {
             dist = 0.0f;
@@ -263,7 +260,7 @@ static void ab_push_web_event(ow_audio_bridge *bridge, const ow_sim_audio_event 
             dist = 1e9f;
         }
         if (dist > 1.0f) {
-            pan = (dx * rx + dy * ry) / dist;
+            pan = (dx * (float)right[0] + dy * (float)right[1] + dz * (float)right[2]) / (4096.0f * dist);
             if (!isfinite(pan)) pan = 0.0f;
             if (pan < -1.0f) pan = -1.0f;
             if (pan > 1.0f)  pan = 1.0f;
@@ -388,26 +385,19 @@ int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
         return 0;
     }
 
-    bridge->listener_pos[0]  = sim->player.pos[0];
-    bridge->listener_pos[1]  = sim->player.pos[1];
-    bridge->listener_pos[2]  = sim->player.pos[2];
-    bridge->listener_yaw_deg = isfinite(sim->player.yaw_deg) ? sim->player.yaw_deg : 0.0f;
+    ow_sim_camera(sim, bridge->listener_pos, bridge->listener_axes);
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
         ow_p3_listener lst;
-        float yaw_r = fmodf(bridge->listener_yaw_deg, 360.0f) * (OW_PI_F / 180.0f);
-        int32_t sx = (int32_t)lroundf(sinf(yaw_r) * 4096.0f);
-        int32_t cy = (int32_t)lroundf(cosf(yaw_r) * 4096.0f);
+        int k;
 
         memset(&lst, 0, sizeof(lst));
-        /* QMixer view_offset is negated camera position (ow_qmix_sync_listener negates back). */
-        lst.offset[0]  = (sim->player.pos[0] == INT32_MIN) ? INT32_MAX : -sim->player.pos[0];
-        lst.offset[1]  = (sim->player.pos[1] == INT32_MIN) ? INT32_MAX : -sim->player.pos[1];
-        lst.offset[2]  = (sim->player.pos[2] == INT32_MIN) ? INT32_MAX : -sim->player.pos[2];
-        lst.basis[0]   = cy;  lst.basis[1] = -sx; lst.basis[2] = 0;
-        lst.basis[3]   = sx;  lst.basis[4] =  cy; lst.basis[5] = 0;
-        lst.basis[6]   = 0;   lst.basis[7] =   0; lst.basis[8] = 4096;
+        /* The mixer takes the view's offset, which is the camera's place with the
+         * other sign (0x4AE960). */
+        for (k = 0; k < 3; k++)
+            lst.offset[k] = bridge->listener_pos[k] == INT32_MIN ? INT32_MAX : -bridge->listener_pos[k];
+        memcpy(lst.basis, bridge->listener_axes, sizeof lst.basis);
         lst.master_vol = bridge->master_vol;
         ow_audio_refresh_listener(audio, &lst);
         (void)ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0);
@@ -531,10 +521,7 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
     if (bridge != NULL && sim != NULL) {
         ow_sim_audio_event evs[OW_SIM_MAX_AUDIO_EVENTS];
         uint32_t n;
-        bridge->listener_pos[0]  = sim->player.pos[0];
-        bridge->listener_pos[1]  = sim->player.pos[1];
-        bridge->listener_pos[2]  = sim->player.pos[2];
-        bridge->listener_yaw_deg = isfinite(sim->player.yaw_deg) ? sim->player.yaw_deg : 0.0f;
+        ow_sim_camera(sim, bridge->listener_pos, bridge->listener_axes);
         n = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
         for (i = 0u; i < n; i++) {
             ab_push_web_event(bridge, &evs[i]);

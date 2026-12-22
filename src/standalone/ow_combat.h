@@ -170,7 +170,6 @@ typedef struct ow_suit_spec {
     int32_t     model_id_male;   /* 100, 100, 200, 300, 400 */
     int32_t     model_id_female; /* 150, 150, 250, 350, 450 */
     int32_t     has_jets;        /* 0 for Infantry, 1 for Scout..Dreadnaut */
-    int32_t     has_glider;      /* 0 for Infantry, 1 for Scout..Dreadnaut */
 } ow_suit_spec;
 
 typedef struct ow_napalm_pool {

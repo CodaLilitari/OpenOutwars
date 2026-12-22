@@ -808,11 +808,10 @@ void ow_combat_reset(ow_sim *sim)
     /* 0x482FA4 / 0x483586 -> 0x42EB52 -> 0x42EDAC / 0x472D09:
      * mission_start == 2 ("Glider Wing") deploys glider wings at spawn with
      * initial forward airspeed 0x2F0 (752 units/s). */
-    if (sim->mission.mission_start == 2) {
+    if (ow_mis_has_wings(&sim->mission)) {
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
             ow_sim_remote_player *lp = &sim->players[i];
-            const ow_suit_spec *lsp = ow_suit_get(lp->combat.suit_class);
-            if (lp->active && lsp != NULL && lsp->has_glider && lp->jets_enabled) {
+            if (lp->active) {
                 int16_t keep_ang[3];
                 keep_ang[0] = lp->combat.body.angles[0];
                 keep_ang[1] = lp->combat.body.angles[1];
@@ -2159,8 +2158,8 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     rp->combat.glider_speed         = 0.0f;
     {
         int16_t resp_ang[3] = { 0, 0, 0 };
-        int start_gl = (sim->mission.mission_start == 2 && sp->has_glider && rp->jets_enabled) ? 1 : 0;
-        ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, resp_ang, start_gl);
+        ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, resp_ang,
+                              ow_mis_has_wings(&sim->mission));
         combat_sync_body_to_player(rp);
     }
     rp->combat.carrying_flag_team   = -1;
@@ -2184,6 +2183,7 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     }
 
     if (player_slot == sim->local_player_slot) {
+        ow_body_camera_spawn(&sim->camera, rp->pos);
         combat_sync_local_legacy_fields(sim);
     }
 }
@@ -2703,17 +2703,10 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
             sim->input.mouse_dy = 0.0f;
         }
 
-        /* 0x433F70 #4: Glider deploy / retract toggle (Key 0x30) BEFORE 0x428980 */
         {
-            int g_tog = ow_body_toggle_glider(&rp->combat.body,
-                                              (acts & OW_SIM_ACT_GLIDER) != 0u,
-                                              sp->has_glider, sp->has_glider,
-                                              rp->jets_enabled);
-            if (g_tog > 0) {
-                combat_push_sfx(sim, OW_SFX_EVT_GLIDER, 0x52, 1, 1, rp->pos, 90, slot);
-            } else if (g_tog < 0) {
-                combat_push_sfx(sim, OW_SFX_EVT_GLIDER, 0x52, 0, 1, rp->pos, 80, slot);
-            }
+            const int wings = ow_body_toggle_glider(&rp->combat.body, (acts & OW_SIM_ACT_GLIDER) != 0u,
+                                                    ow_mis_has_wings(&sim->mission));
+            if (wings != 0 && is_local) ow_body_camera_wings(&sim->camera, wings > 0);
         }
     } else {
         ctx->prev_actions[slot] = 0u;
@@ -2732,11 +2725,12 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
     /* Exact verified 0x428980 player_body_control_tick + 0x42B9D4 + 0x42BBCC + 0x42F8E0 */
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
+    rp->combat.body.own_eyes = is_local && sim->camera.view == OW_VIEW_FIRST;
     ow_body_control_context body_ctx = {combat_landing_hit, sim, slot, is_local && sim->input.scripted,
                                         &sim->crowd};
     /* In an assassin's grip the body gets no controls (0x47117C ticks it on
      * the empty input slot 1). The player can still fire. */
-    const int held = rp->combat.body.held;
+    const int held = rp->combat.body.held, was_wet = rp->combat.body.in_water;
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
                          &rp->jet_fuel,
@@ -2756,6 +2750,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     combat_sync_body_to_player(rp);
 
     if (is_local) {
+        ow_body_camera_place(&sim->camera, &rp->combat.body, bev.close_view, was_wet);
         sim->player.last_hf_hit     = bev.hf_hit;
         sim->player.last_hf_depth   = bev.hf_depth;
         sim->player.last_hf_push[0] = bev.hf_push[0];

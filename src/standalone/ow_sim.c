@@ -487,14 +487,13 @@ uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
         if (in->dik_keys[OW_DIK_RIGHT] & 0x80u) acts |= OW_SIM_ACT_TURN_RIGHT;
         if (in->dik_keys[OW_DIK_SPACE] & 0x80u) acts |= OW_SIM_ACT_JUMP;
         if (in->dik_keys[OW_DIK_LCONTROL] & 0x80u) acts |= OW_SIM_ACT_FIRE_PRIMARY;
-        if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_CAMERA_TOGGLE;
         if (in->dik_keys[OW_DIK_G] & 0x80u) acts |= OW_SIM_ACT_GLIDER;
         if (in->dik_keys[OW_DIK_R] & 0x80u) acts |= OW_SIM_ACT_RELOAD;
         if (in->dik_keys[OW_DIK_E] & 0x80u) acts |= OW_SIM_ACT_WEAP_NEXT;
         if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
         if (in->dik_keys[OW_DIK_F] & 0x80u) acts |= OW_SIM_ACT_USE_SWITCH;
         if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
-        if (in->dik_keys[OW_DIK_V] & 0x80u) acts |= OW_SIM_ACT_SQUAD_MENU;
+        if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_SQUAD_MENU;
         if (in->dik_keys[OW_DIK_RETURN] & 0x80u) acts |= OW_SIM_ACT_LOCK;
         if (in->dik_keys[OW_DIK_BACK] & 0x80u) acts |= OW_SIM_ACT_UNLOCK;
     }
@@ -555,6 +554,22 @@ static void sim_squad_commands(ow_sim *sim, uint32_t acts, uint32_t before)
             sim->squad_menu = 0;
             (void)ow_ai_squad_command(sim, SQUAD_COMMANDS[k].command);
         }
+}
+
+/* Which key for the views is down (0x49 to 0x4F), as the reference card has
+ * them: F3 the next view, F4 the one before, and F5 to F9 for one each. The
+ * action, of touch screens and agents, is the key of the next one, and after the
+ * last one that of the first. */
+static int sim_view_key(const ow_sim *sim, uint32_t acts)
+{
+    static const uint8_t keys[7] = {OW_DIK_F4, OW_DIK_F3, OW_DIK_F5, OW_DIK_F6, OW_DIK_F7, OW_DIK_F8, OW_DIK_F9};
+    const ow_body_camera *cam = &sim->camera;
+    int k;
+    for (k = 0; k < 7 && sim->input.has_dik; k++)
+        if (sim->input.dik_keys[keys[k]] & 0x80u) return k;
+    if ((acts & OW_SIM_ACT_CAMERA_TOGGLE) == 0u) return OW_VIEW_KEY_NONE;
+    k = (cam->view == OW_VIEW_CLOSE ? cam->outside : cam->view) - OW_VIEW_FIRST;
+    return OW_VIEW_KEY_FIRST + (k + 1) % 5;
 }
 
 static void sim_spawn_player_projectile(ow_sim *sim, int secondary)
@@ -689,6 +704,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     (void)ow_struct_level_setup(sim);
 
     /* Initialize player defaults (hook suit defaults; ow_combat_reset refines by suit) */
+    ow_body_camera_init(&sim->camera);
+    memset(sim->ear, 0, sizeof(sim->ear));
+    sim->camera.hazy         = strcmp(sim->mission.environment_stem, "anub05") == 0; /* 0x520C68 */
     memset(&sim->player, 0, sizeof(sim->player));
     sim->player.unit_index   = -1;
     sim->player.hp           = 50;
@@ -702,7 +720,6 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->player.ammo[3]      = 10;
     sim->player.jets_enabled = 1;
     sim->player.jet_fuel     = 340;
-    sim->player.camera_mode  = OW_CAM_THIRD_PERSON;
     sim->player.combat.suit_class = (sim->mission.suit >= 0 && sim->mission.suit <= 4)
                                   ? sim->mission.suit : 1;
     sim->player.combat.lock.actor           = -1;
@@ -760,7 +777,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
             ow_body_init_for_suit(&sim->player.combat.body,
                                   sim->player.combat.suit_class,
                                   sim->player.pos, spawn_ang,
-                                  (sim->mission.mission_start == 2) ? 1 : 0);
+                                  ow_mis_has_wings(&sim->mission));
             sim->player.yaw_deg   = (float)spawn_ang[2] * (360.0f / 4096.0f);
             sim->player.pitch_deg = -(float)spawn_ang[0] * (360.0f / 4096.0f);
             sim->player.roll_deg  = (float)spawn_ang[1] * (360.0f / 4096.0f);
@@ -801,11 +818,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         ow_body_init_for_suit(&sim->player.combat.body,
                               sim->player.combat.suit_class,
                               sim->player.pos, zero_ang,
-                              (sim->mission.mission_start == 2) ? 1 : 0);
+                              ow_mis_has_wings(&sim->mission));
     }
 
     /* player_spawn_finalize (0x482940): the player's nav areas */
     sim_build_player_areas(sim);
+
+    ow_body_camera_spawn(&sim->camera, sim->player.pos);
 
     /* Initialize previous-tick pose to exact spawn pose */
     sim->player.prev_pos[0]    = sim->player.pos[0];
@@ -1164,11 +1183,8 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim_squad_letters(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 
-    /* Camera toggle on rising edge */
-    if ((acts & OW_SIM_ACT_CAMERA_TOGGLE) != 0u && (sim->prev_actions & OW_SIM_ACT_CAMERA_TOGGLE) == 0u) {
-        sim->player.camera_mode = (sim->player.camera_mode + 1) % 3;
-    }
     before = sim->prev_actions;
+    ow_body_camera_key(&sim->camera, &sim->player.combat.body, sim_view_key(sim, acts));
     sim->prev_actions = acts;
 
     /* Exact 0x433F70 per-tick execution order:
@@ -1196,7 +1212,6 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 ow_body_tick_events bev;
                 int mp_resp = 0, mp_oob = 0;
                 int32_t end_res;
-                int has_glider = (sim->player.combat.suit_class > 0) ? 1 : 0;
 
                 sim->player.prev_pos[0]    = sim->player.pos[0];
                 sim->player.prev_pos[1]    = sim->player.pos[1];
@@ -1204,10 +1219,8 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 sim->player.prev_yaw_deg   = sim->player.yaw_deg;
                 sim->player.prev_pitch_deg = sim->player.pitch_deg;
 
-                (void)ow_body_toggle_glider(&sim->player.combat.body,
-                                            (acts & OW_SIM_ACT_GLIDER) != 0u,
-                                            has_glider, has_glider,
-                                            sim->player.jets_enabled);
+                (void)ow_body_toggle_glider(&sim->player.combat.body, (acts & OW_SIM_ACT_GLIDER) != 0u,
+                                            ow_mis_has_wings(&sim->mission));
                 sim->player.combat.body.motion_female = (uint8_t)(sim->player.combat.gender != 0);
                 ow_body_control_tick(&sim->player.combat.body,
                                      sim->player.pos,
@@ -1354,6 +1367,10 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
     }
     } /* !ai_handled */
+
+    ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
+                        &sim->clock);
+    memcpy(sim->ear, sim->camera.pos, sizeof sim->ear); /* sound_frame, 0x4AE960 */
 
     if (!combat_handled) {
     /* 3. Legacy Phase 4 projectiles & pickups */
@@ -1656,52 +1673,10 @@ uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t 
  * Camera & Deterministic State Hashing / JSON Snapshot
  * --------------------------------------------------------------------------- */
 
-void ow_sim_get_camera(const ow_sim *sim, float eye[3], float target[3], float up[3])
+void ow_sim_camera(const ow_sim *sim, int32_t pos[3], int32_t axes[9])
 {
-    float yaw_r, pitch_r, cp, fx, fy, fz;
-    float px, py, pz;
-
-    up[0] = 0.0f; up[1] = 0.0f; up[2] = 1.0f;
-    if (sim == NULL) {
-        eye[0] = eye[1] = eye[2] = 0.0f;
-        target[0] = 0.0f; target[1] = 100.0f; target[2] = 0.0f;
-        return;
-    }
-
-    px = (float)sim->player.pos[0];
-    py = (float)sim->player.pos[1];
-    pz = (float)sim->player.pos[2];
-
-    yaw_r   = sim->player.yaw_deg * (OW_PI_F / 180.0f);
-    pitch_r = sim->player.pitch_deg * (OW_PI_F / 180.0f);
-    cp      = cosf(pitch_r);
-    fx      = sinf(yaw_r) * cp;
-    fy      = cosf(yaw_r) * cp;
-    fz      = sinf(pitch_r);
-
-    if (sim->player.camera_mode == OW_CAM_FIRST_PERSON) {
-        eye[0] = px;
-        eye[1] = py;
-        eye[2] = pz + 128.0f;
-        target[0] = eye[0] + fx * 1000.0f;
-        target[1] = eye[1] + fy * 1000.0f;
-        target[2] = eye[2] + fz * 1000.0f;
-    } else if (sim->player.camera_mode == OW_CAM_FREE) {
-        eye[0] = px - fx * 900.0f;
-        eye[1] = py - fy * 900.0f;
-        eye[2] = pz + 600.0f;
-        target[0] = px;
-        target[1] = py;
-        target[2] = pz + 96.0f;
-    } else {
-        /* Classic Outwars 3rd-person over-shoulder chase camera */
-        eye[0] = px - fx * 380.0f;
-        eye[1] = py - fy * 380.0f;
-        eye[2] = pz + 210.0f - fz * 120.0f;
-        target[0] = px + fx * 640.0f;
-        target[1] = py + fy * 640.0f;
-        target[2] = pz + 110.0f + fz * 320.0f;
-    }
+    memcpy(pos, sim->camera.pos, sizeof sim->camera.pos);
+    ow_col_angles_to_matrix(sim->player.combat.body.view, axes);
 }
 
 void ow_sim_compute_state_hash(const ow_sim *sim, char out_hex[OW_SHA256_HEX_SIZE])
@@ -1830,6 +1805,12 @@ static void jw_str(jw *w, const char *s)
     jw_raw(w, "\"");
 }
 
+static const char *jw_view_name(int view)
+{
+    static const char *const names[6] = {"first", "near", "far", "helicopter", "drop", "close"};
+    return names[view < OW_VIEW_FIRST || view > OW_VIEW_CLOSE ? 1 : view - OW_VIEW_FIRST];
+}
+
 /* Whom the player has as his target, and what his squad is about */
 static void jw_target_and_squad(jw *w, const ow_sim *sim)
 {
@@ -1905,7 +1886,7 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
     snprintf(tmp, sizeof(tmp),
              "\"player\":{\"unit_index\":%d,\"pos\":[%d,%d,%d],\"vel\":[%.2f,%.2f,%.2f],"
              "\"angles\":[%.2f,%.2f,%.2f],\"hp\":%d,\"armor\":%d,\"grounded\":%s,"
-             "\"jets_enabled\":%s,\"camera_mode\":%d,\"last_hf_hit\":%s,\"last_hf_depth\":%d,"
+             "\"jets_enabled\":%s,\"view\":\"%s\",\"last_hf_hit\":%s,\"last_hf_depth\":%d,"
              "\"last_hf_push\":[%d,%d,%d],\"last_ground_z\":%d,"
              "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s},",
              (int)sim->player.unit_index,
@@ -1915,7 +1896,7 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              (int)sim->player.hp, (int)sim->player.armor,
              sim->player.grounded ? "true" : "false",
              sim->player.jets_enabled ? "true" : "false",
-             (int)sim->player.camera_mode,
+             jw_view_name(sim->camera.view),
              sim->player.last_hf_hit ? "true" : "false",
              (int)sim->player.last_hf_depth,
              (int)sim->player.last_hf_push[0], (int)sim->player.last_hf_push[1], (int)sim->player.last_hf_push[2],

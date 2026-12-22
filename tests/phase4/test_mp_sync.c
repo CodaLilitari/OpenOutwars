@@ -633,6 +633,7 @@ static void test_host_client_loopback_session(void)
     chat_capture hchat, cchat;
     int32_t start_x, start_y;
     char jbuf[4096];
+    int k;
 
     build_mp_arena_mis(&mbuf);
     OW_ASSERT_EQ_INT(ow_mis_parse(mbuf.data, mbuf.len, &mis), 0);
@@ -720,6 +721,9 @@ static void test_host_client_loopback_session(void)
     OW_ASSERT(hsim->players[1].pos[0] > start_x + 200);
     OW_ASSERT(hsim->players[1].pos[1] > start_y + 200);
     OW_ASSERT(abs(csim->player.pos[0] - hsim->players[1].pos[0]) < 160);
+    /* The client's camera is behind his own player. */
+    for (k = 0; k < 2; k++)
+        OW_ASSERT(csim->camera.pos[k] < csim->player.pos[k] - 200 && csim->camera.pos[k] > csim->player.pos[k] - 480);
 
     /* Stop client movement */
     ow_sim_set_input(csim, NULL);

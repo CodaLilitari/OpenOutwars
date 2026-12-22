@@ -30,31 +30,31 @@ static const ow_suit_spec k_suits[OW_COMBAT_SUIT_COUNT] = {
         OW_SUIT_INFANTRY, "IA-4 Infantry",
         OW_COMBAT_SUIT_MAX_HP, 22, 0,
         0x410, OW_COMBAT_WALK_SPEED, OW_COMBAT_STRAFE_SPEED,
-        100, 100, 150, 0, 0
+        100, 100, 150, 0
     },
     {
         OW_SUIT_SCOUT, "PA-9 Scout",
         OW_COMBAT_SUIT_MAX_HP, 28, 340,
         0x410, OW_COMBAT_WALK_SPEED, OW_COMBAT_STRAFE_SPEED,
-        200, 100, 150, 1, 1
+        200, 100, 150, 1
     },
     {
         OW_SUIT_COMBAT, "PA-11 Combat",
         OW_COMBAT_SUIT_MAX_HP, 40, 300,
         0x360, OW_COMBAT_WALK_SPEED, OW_COMBAT_STRAFE_SPEED,
-        400, 200, 250, 1, 1
+        400, 200, 250, 1
     },
     {
         OW_SUIT_ASSAULT, "PAX-15 Assault",
         OW_COMBAT_SUIT_MAX_HP, 35, 280,
         0x2A0, OW_COMBAT_WALK_SPEED, OW_COMBAT_STRAFE_SPEED,
-        300, 300, 350, 1, 1
+        300, 300, 350, 1
     },
     {
         OW_SUIT_DREADNAUT, "PAX-21 Dreadnaut",
         OW_COMBAT_SUIT_MAX_HP, 22, 250,
         0x310, OW_COMBAT_WALK_SPEED, OW_COMBAT_STRAFE_SPEED,
-        400, 400, 450, 1, 1
+        400, 400, 450, 1
     }
 };
 

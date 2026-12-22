@@ -325,22 +325,11 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
                                       ow_renderer *ren, const ow_camera *cam)
 {
     ow_dpc_eval_options opts;
-    float fwd[3];
-    float flen;
+    const float *fwd = cam->front;
     int is_classic = (scene->visual_mode != OW_VMODE_ENHANCED);
     int32_t count, i;
     uint32_t bi;
     ow_draw_state st;
-
-    fwd[0] = cam->target[0] - cam->eye[0];
-    fwd[1] = cam->target[1] - cam->eye[1];
-    fwd[2] = cam->target[2] - cam->eye[2];
-    flen = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
-    if (flen > 0.001f) {
-        fwd[0] /= flen; fwd[1] /= flen; fwd[2] /= flen;
-    } else {
-        fwd[0] = 0.0f; fwd[1] = 1.0f; fwd[2] = 0.0f;
-    }
 
     memset(&opts, 0, sizeof(opts));
     opts.cam_pos[0]   = (int32_t)lroundf(cam->eye[0]);
@@ -393,6 +382,7 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
         for (pi = 0u; pi < mg->part_count; pi++) {
             const ow_dpc_mesh_part *part = &mg->parts[pi];
             int32_t slot = part->tex_slot;
+            uint32_t vcount;
             ow_dpc_batch *bk;
 
             if (part->vcount == 0u || part->icount == 0u) continue;
@@ -401,14 +391,15 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
             }
             if (rs_ensure_scratch(scene, part->vcount, 0u) != 0) continue;
 
-            ow_dpc_transform_mesh_part(part, &di->rot[0][0], di->move, di->scale,
-                                       cam->eye, fwd, is_classic,
-                                       scene->scratch_verts);
+            vcount = ow_dpc_transform_mesh_part(part, &di->rot[0][0], di->move, di->scale,
+                                                cam->eye, fwd, is_classic,
+                                                scene->scratch_verts);
+            if (vcount == 0u) continue;
             bk = rs_frame_get_bucket(scene, slot, part->blend_mode,
                                      part->wrap_uv, part->fog_disable ? 0u : 1u);
             if (bk != NULL) {
-                (void)rs_batch_append_mesh(bk, scene->scratch_verts, part->vcount,
-                                           part->indices, part->icount);
+                (void)rs_batch_append_mesh(bk, scene->scratch_verts, vcount,
+                                           part->indices, vcount);
             }
         }
         for (pi = 0u; pi < mg->sprite_count; pi++) {
@@ -422,7 +413,7 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
                 slot = -1;
             }
             if (!ow_dpc_transform_sprite(sp, &di->rot[0][0], di->move, di->scale,
-                                         cam->eye, fwd, is_classic, qv)) {
+                                         cam->eye, fwd, cam->top, is_classic, qv)) {
                 continue;
             }
             bk = rs_frame_get_bucket(scene, slot, sp->blend_mode,
@@ -1040,6 +1031,7 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
             const ow_dpc_batch *b = &sub->batch;
             ow_draw_state st;
             int32_t slot = -1;
+            uint32_t icount = 0u, k;
 
             if (b->icount == 0u || b->vcount == 0u) continue;
             if (rs_ensure_scratch(s, b->vcount, b->icount) != 0) continue;
@@ -1083,7 +1075,21 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
                 dst->rgba[3] = cloaked ? 84u : 255u;
                 dst->view_dist = sqrtf(dx * dx + dy * dy + dz * dz);
             }
-            memcpy(s->scratch_idx, b->indices, (size_t)b->icount * sizeof(uint32_t));
+            for (vi = 0u; vi + 2u < b->vcount; vi += 3u) {
+                /* its polygon's normal, turned like the corners */
+                const float *nrm = &sub->normals[vi];
+                const float lx = side * (bm[0] * nrm[0] + bm[4] * nrm[1] + bm[8] * nrm[2]);
+                const float ly = side * (bm[1] * nrm[0] + bm[5] * nrm[1] + bm[9] * nrm[2]);
+                const float lz = bm[2] * nrm[0] + bm[6] * nrm[1] + bm[10] * nrm[2];
+                const float wn[3] = {
+                    right[0] * lx + front[0] * ly + top[0] * lz,
+                    right[1] * lx + front[1] * ly + top[1] * lz,
+                    right[2] * lx + front[2] * ly + top[2] * lz
+                };
+                if (!ow_dpc_faces(wn, &s->scratch_verts[vi], eye)) continue;
+                for (k = 0u; k < 3u; k++) s->scratch_idx[icount++] = vi + k;
+            }
+            if (icount == 0u) continue;
 
             memset(&st, 0, sizeof(st));
             st.texture_slot = slot;
@@ -1094,7 +1100,7 @@ static void rs_draw_skeleton(ow_render_scene *s, ow_renderer *ren,
             st.depth_test   = 1u;
             st.depth_write  = cloaked ? 0u : 1u;
             (void)ow_renderer_draw_primitives(ren, s->scratch_verts, b->vcount,
-                                              s->scratch_idx, b->icount, &st);
+                                              s->scratch_idx, icount, &st);
         }
     }
 
@@ -1449,8 +1455,8 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         }
     }
 
-    /* 3. Local player (visible in 3rd-person and Free camera modes) */
-    if (sim->player.camera_mode != OW_CAM_FIRST_PERSON && sim->player.hp > 0) {
+    /* 3. Local player, but not from his own eyes */
+    if (sim->camera.view != OW_VIEW_FIRST && sim->player.hp > 0) {
         ow_rs_entity_anim *pa = &scene->player_anim[0];
         float ppos[3] = {
             (float)sim->player.pos[0],
