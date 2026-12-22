@@ -119,17 +119,18 @@ Set on 21 December 2026. The unit parity goal below covers what the eight record
 | | Squads, all their orders | Orders |
 | --- | ---: | ---: |
 | `main` on 21 December (#34) | 181 of 411 | 304 of 611 |
-| with milestone 1 | 266 of 411 | 416 of 611 |
+| with milestone 1 (#36) | 266 of 411 | 416 of 611 |
+| with milestone 2 | 306 of 411 | 471 of 611 |
 
 The milestones, each with the squads it completes:
 
 1. **Laborers and defenders** (types 1020, 1030, 1090 and 1110; 85 squads). *Status, 21 December:* done. They run every order by the original's rules, with Hold's guard posts and the defenders' Freeze ported and an Attack on another squad following it.
-2. **The assassins** (1070, 1080 and 1210; 40 squads). Their order rules all match. What keeps them off Attack and Hunt is one branch of their hunt, the [grab at the player](reverse-engineering.md#the-walking-assassin).
-3. **The other ground classes** (berzerkers 1150 and 1160, spawn 1190, hopper 1230, shredder 1250, royal guard 1260; 36 squads). One Hold (`0x47E3D8`) serves all six. Each family has its own fight at `+0x184`.
+2. **The assassins** (1070, 1080 and 1210; 40 squads). *Status, 21 December:* done. The branch of their hunt that was missing, the [grab at the player](reverse-engineering.md#the-walking-assassin), is ported: they seize the player, carry it up and drop it, and the jetpack breaks the grip. They also use both of their weapons, and every shot meets the eight classes that are hit member by member (these three, the laborers, the defenders and the flying assassin) one member at a time.
+3. **The other ground classes** (next: berzerkers 1150 and 1160, spawn 1190, hopper 1230, shredder 1250, royal guard 1260; 36 squads). One Hold (`0x47E3D8`) serves all six. Each family has its own fight at `+0x184`.
 4. **The flyers and dropships** (1040, 1060, 1200, 1300, 5012 and 5028; 31 squads).
 5. **The rest** (38 squads): turrets (1100), marines, vehicles, and the single bosses and special units. Most of these register no rules, so their ticks decide what they do.
 
-Two things go with it. The recordings check the rules together, where the emulation checks them one at a time, so new recordings with longer fights are wanted for each milestone. And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
+Three things go with it. The recordings check the rules together, where the emulation checks them one at a time, so new recordings with longer fights are wanted for each milestone. The enemy's guided weapons (22, 23, 25, 28, 33 and 34: the missile defender's two special loads and the small defender's, among others) still fly straight in the standalone, while the original [steers them at their target](reverse-engineering.md#actor-scans-and-primary-weapons). And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
 
 ## Goal: unit parity in the eight traces
 
@@ -157,7 +158,7 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Carry on with [the whole campaign on the original's rules](#goal-the-whole-campaign-on-the-originals-rules), the assassins next, while the [eight exact replays](#goal-unit-parity-in-the-eight-traces) keep matching.
+1. Carry on with [the whole campaign on the original's rules](#goal-the-whole-campaign-on-the-originals-rules), the berzerkers and the other ground classes next, while the [eight exact replays](#goal-unit-parity-in-the-eight-traces) keep matching.
 2. Measure the draws between ticks and record longer combat. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state) and the [free runs](traces.md#current-measurements), which measure what the missing draws change.
 3. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 4. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)

@@ -43,17 +43,35 @@ builds and brought it to `main` (#34).
   as a pre-release with the warning at the top of its notes.
 - **The next goal** is
   [the whole campaign on the original's rules](roadmap.md#goal-the-whole-campaign-on-the-originals-rules):
-  266 of its 411 squads are there, up from 181. The laborers and the three
-  defenders are complete. That took Hold's guard posts, the defenders' Freeze
-  and attacks on another squad. The eight recordings still match on every tick.
-- **To carry on:** the assassins need one more branch, the
-  [grab at the player](reverse-engineering.md#the-walking-assassin)
-  (`0x41B74A`). Port it in `r_assassin_hunt_run`, return 1 for types 1070, 1080
-  and 1210 in `ow_ua_runs_rules`, and raise the totals in
-  `tests/phase4/test_rule_coverage.c`. The other ground classes come after
-  that. `emulate_unit_load.py rules` prints what every class registers, and
+  306 of its 411 squads are there, up from 181. The eight recordings still
+  match on every tick.
+  - #36 completed the laborers and the three defenders: Hold's guard posts, the
+    defenders' Freeze and attacks on another squad.
+  - After it came the three assassins with their
+    [grab at the player](reverse-engineering.md#the-walking-assassin) and their
+    second weapon.
+- **Found on the way to the grab, and fixed:**
+  - The dropship (type 5012) carried the mortar in the hook and in the port. In
+    the original it has a
+    [pulse rifle](reverse-engineering.md#actor-scans-and-primary-weapons).
+  - Laborers and defenders did not shoot at a destructible that hides the
+    player.
+  - Only four player weapons hit the members of a squad one by one, and only
+    in four classes. All of them do now, in eight classes.
+- **Open:** the enemy's guided weapons (22, 23, 25, 28, 33 and 34) fly
+  straight. The original launches them through `0x475418` with a target, and
+  the function that makes them (`0x4AA084`) picks a speed, an acceleration and
+  a turn rate for each. The steering itself (`0x451A80`, `0x451770`) is ported
+  for the player's. `ai_primary_shot` in `src/standalone/ow_ai.c` is where a
+  target has to go in.
+- **To carry on** with the goal: the berzerkers (1150 and 1160), then the other
+  ground classes. One Hold (`0x47E3D8`) serves all six of them, and
   `emulate_laborer_rules.py --orders` already holds the original's records for
-  the berzerkers' Hold.
+  it. Port it, then each family's own fight at `+0x184`
+  ([The rules by class](reverse-engineering.md#the-rules-by-class)), return 1
+  for the type in `ow_ua_runs_rules`, and raise the totals in
+  `tests/phase4/test_rule_coverage.c`. The berzerkers fire through a slot of
+  their own (`0x44FC1C`).
 
 **19 December 2026** · [Current unit parity review and next steps](review-2026-12-19.md).
 **All eight original recordings match across 6,882 ticks**, including
