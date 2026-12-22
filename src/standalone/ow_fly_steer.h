@@ -1,4 +1,4 @@
-/* Flying assassin steering, actor +0x188. The flight object uses the
+/* The steering of all who fly, actor +0x188. The flight object uses the
  * Hydran mode setter and reset, but its heading getter (0x419A48) just
  * returns s->heading, even when the last probe ended near the actor. */
 #ifndef OW_FLY_STEER_H
@@ -10,7 +10,8 @@
 extern "C" {
 #endif
 
-/* GOG 1.0 type 1060. The order rules set active and mode. */
+/* As type 1060 has it; the others differ in the width of their probe. The
+ * order rules set active and mode. */
 void ow_fly_steer_init(ow_hy_steer *s);
 
 /* 0x419248. target is the current point at +0x34. Mode 1 needs no target.

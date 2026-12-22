@@ -329,6 +329,12 @@ static void ai_let_player_go(ow_sim *sim)
         sim->players[slot].combat.body.held = 0u;
 }
 
+/* Whether this one, an assassin or a flying berzerker, has the player */
+static int ai_has_player(const ow_hy_laborer *l)
+{
+    return l->holding && (!l->flyer || l->has_player);
+}
+
 /* The squad whose members shots meet one by one, or NULL */
 static ow_ua_squad *ai_shot_targets(ow_ai_ctx *ctx, uint32_t ui)
 {
@@ -502,12 +508,20 @@ static void ai_member_died(void *user)
     const ai_member_ref *who = (const ai_member_ref *)user;
     ow_ai_ctx *ctx = who->sim->ai_ctx;
     ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[who->ui]];
-    if (sq->m[who->member].lab.holding) {
-        /* 0x41A624, the assassins' vtable +0x30 */
-        ow_hy_assassin_release(&sq->m[who->member].lab, NULL);
-        ai_let_player_go(who->sim);
+    ow_hy_laborer *l = &sq->m[who->member].lab;
+    if (l->holding) {
+        /* 0x41A624, the assassins' vtable +0x30. The flying berzerker has no
+         * such thing: in the original, whoever it had would never move of his
+         * own accord again, the player neither. A marine does all the same,
+         * and only is not seized any more, which stays so here. */
+        uint32_t s = 0;
+        if (ai_has_player(l))
+            ai_let_player_go(who->sim);
+        else if (ow_ua_actor(&ctx->actors, l->captive, &s) != NULL && !ow_marine_type(ctx->actors.squads[s].type))
+            (void)ow_ua_grip(&ctx->actors, l->captive, 0);
+        l->holding = 0;
     }
-    if (sq->living <= 0) ow_sim_unit_dies(who->sim, who->ui);
+    if (sq->over) ow_sim_unit_dies(who->sim, who->ui);
 }
 
 /* The damage slot (vtable +0x08) of a member, attached or not. Returns what
@@ -1896,14 +1910,12 @@ static void ai_member_order(const ow_sim *sim, uint32_t ui, ow_hy_world *w)
     idx = w->order.nav[0];
     w->order_unit_is_player = w->order.target == 0u && (int32_t)idx == sim->player.unit_index;
     w->order_unit_pos = NULL;
-    w->order_unit_ang = NULL;
     w->order_actor = -1;
     if (w->order.target == 0u && !w->order_unit_is_player && idx < sim->unit_count && ctx != NULL &&
         ctx->actors.by_mis[idx] >= 0 && sim->units[idx].alive) {
         const ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[idx]];
         int32_t m;
         w->order_unit_pos = sim->units[idx].pos;
-        w->order_unit_ang = sq->ang;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
             if (sq->m[m].rank == 0) /* 0x47D897: the first of the living, by the last count */
                 w->order_actor = (int16_t)(sq->first_actor + m);
@@ -1984,7 +1996,7 @@ static void ai_captive_sound(void *user, int32_t id)
     ow_sim_push_audio_event(sim, &ev);
 }
 
-/* The assassins move the player's body (+0x298), while everything else in
+/* Whoever has the player moves his body (+0x298), while everything else in
  * the squads' tick reads the player's actor (+0x24), which follows on the
  * player's own tick. So their changes wait here until every squad is done. */
 static void ai_captive_begin(ow_sim *sim, ow_ai_ctx *ctx)
@@ -1995,6 +2007,7 @@ static void ai_captive_begin(ow_sim *sim, ow_ai_ctx *ctx)
     p->jet    = (ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u;
     p->female = b->motion_female;
     memcpy(p->pos, sim->player.pos, sizeof p->pos);
+    memcpy(p->ang, b->angles, sizeof p->ang);
     memcpy(p->vel, b->vel, sizeof p->vel);
     memcpy(p->ang_vel, b->ang_vel, sizeof p->ang_vel);
     p->hurt  = ai_captive_hurt;
@@ -2020,7 +2033,7 @@ static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
                 !sim->units[sq->mis_index].alive || !sim->units[sq->mis_index].active)
                 continue;
             for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++)
-                in_grip |= sq->m[m].alive && sq->m[m].lab.holding;
+                in_grip |= sq->m[m].alive && ai_has_player(&sq->m[m].lab);
         }
         if (!in_grip) {
             ai_let_player_go(sim);
@@ -2029,6 +2042,7 @@ static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
     }
     b->held = p->held;
     memcpy(sim->player.pos, p->pos, sizeof p->pos);
+    memcpy(b->angles, p->ang, sizeof p->ang);
     memcpy(b->vel, p->vel, sizeof p->vel);
     memcpy(b->ang_vel, p->ang_vel, sizeof p->ang_vel);
 }
@@ -2110,7 +2124,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
     sq = &ctx->actors.squads[s];
     memset(&w, 0, sizeof w);
     ai_member_order(sim, ui, &w);
-    rules = ow_ua_runs_rules(sq->type, w.order.command, w.order.target);
+    rules = ow_ua_runs_rules(sq->type);
     if (!sq->materialized || !(rules || (sq->hydran && ai_order_stands(w.order.command)))) {
         ctx->actors_own[ui] = 0;
         return 0;
@@ -2152,6 +2166,8 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ow_ua_actor_pos;
         w.actor_ang = ow_ua_actor_ang;
+        w.grip = ow_ua_grip;
+        w.carry = ow_ua_carry;
         w.actor_user = &ctx->actors;
         w.unit_pos = ai_unit_pos;
         w.unit_ang = ai_unit_ang;
@@ -2198,7 +2214,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
             u->hp = w.floor_loss < u->hp ? u->hp - w.floor_loss : 1;
         }
         if (!survivor) {
-            /* a dropship that has blown up: its squad counts nobody any more */
+            /* a dropship that has blown up: its squad counts nobody any
+             * more, even when no event has told of its end */
+            if (sq->type == 5012) u->hp = 0;
             if (u->hp <= 0) u->alive = 0;
             return u->hp <= 0;
         }
@@ -2992,6 +3010,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     /* Every actor this frame heard the previous camera position. */
     ow_body_listener_step(&ctx->listener, sim->player.pos, &sim->player.combat.body, &sim->clock);
     ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
+    ow_ua_wings_step(&ctx->actors, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
     ai_actor_noises(sim, ctx);
     return 1;
 }

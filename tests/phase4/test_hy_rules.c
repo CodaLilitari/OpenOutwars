@@ -2102,12 +2102,12 @@ static void test_dropship_hold(void)
     w.order.command = 5;
     w.order.target = 5;
     w.dt_ticks = 2;
-    ow_hy_dropship_init(&l, 0, 60);
+    ow_hy_flyer_init(&l, NULL, 0, 60, 5012);
     l.phase = 4;
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         while (w.frame_count < cases[i].frame) {
             w.frame_count++;
-            ow_hy_dropship_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+            ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
         }
         CHECK(l.orders.active && l.en17c == (w.frame_count > 1),
               "dropship selects Hold one update before running it");
@@ -2128,7 +2128,7 @@ static void test_dropship_hold(void)
             moving.body.vel[0] = 30;
             moving.body.vel[1] = 80;
             moving.body.vel[2] = -40;
-            ow_hy_dropship_tick(&braking, &moving, &next, &brake_seed, NULL, NULL, 20);
+            ow_hy_flyer_tick(&braking, &moving, &next, &brake_seed, NULL, NULL, 20);
             CHECK(moving.body.vel[0] == 29 && moving.body.vel[1] == 79 &&
                   moving.body.vel[2] == -39 && brake_seed == 0x7789FF42u &&
                   moving.pos[0] == 1076 && moving.pos[1] == 2010 && moving.pos[2] == 2955,
@@ -2138,13 +2138,92 @@ static void test_dropship_hold(void)
                   "dropship draws direction and length in Z, X, Y order");
         }
     }
-    ow_hy_dropship_init(&l, 0, 60);
+    ow_hy_flyer_init(&l, NULL, 0, 60, 5012);
     a.has_model = 0;
     seed = 0x12345678u;
     w.frame_count = 1;
-    ow_hy_dropship_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
     CHECK(l.draws == 1 && seed == 0x0B719151u && l.hover[0].fresh,
           "a model-less dropship draws its probe skip id before Hold runs");
+}
+
+/* What takes a flyer longer than the scenes of test_hydran_squads.c */
+static int hidden(void *user, const int32_t a[3], const int32_t b[3])
+{
+    (void)a;
+    (void)b;
+    return *(const int *)user ? -1 : 0;
+}
+
+static void flyer_ready(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w, int32_t type, int32_t hp)
+{
+    static const int32_t at[3] = {1000, 2000, 3000}, player[3] = {1000, 8000, 3000};
+    memset(a, 0, sizeof *a);
+    memset(w, 0, sizeof *w);
+    a->has_model = 1;
+    memcpy(a->pos, at, sizeof a->pos);
+    ow_hy_body_reset(&a->body);
+    ow_hy_bind_body(a);
+    ow_hy_flyer_behaviors(&a->brain);
+    w->player_pos = w->listener_pos = player;
+    w->dt_ticks = 2;
+    w->frame_count = 1;
+    ow_hy_flyer_init(l, NULL, 1, hp, type);
+}
+
+static void test_a_flyer_forgets(void)
+{
+    int behind = 0, i;
+    uint32_t seed = 1u;
+    ow_hy_laborer l;
+    ow_hy_actor a;
+    ow_hy_world w;
+    flyer_ready(&l, &a, &w, 5028, 60);
+    w.order.command = 5;
+    w.ray_hit = hidden;
+    w.ray_user = &behind;
+    for (; !l.threatened && w.frame_count < 20u; w.frame_count++)
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(l.threatened && l.sight && l.threat_frames == 0, "a flyer that sees its target is threatened");
+    behind = 1;
+    for (i = 0; i < 1504; i++, w.frame_count++) /* it looks in every fifth frame */
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(l.threatened && !l.sight && l.threat_frames == 300, "and stays so for 300 looks in vain");
+    ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(!l.threatened && l.threat_frames == 300, "but no longer");
+}
+
+/* The flying assassin after a glider: hurt below half its hit points it flees
+ * out of sight, where it gains one in every 26th frame (at two ticks each),
+ * until it has three quarters of them again. */
+static void test_a_flyer_recovers(void)
+{
+    int behind = 1, i, back = 0;
+    uint32_t seed = 1u;
+    uint8_t target_kind = 0;
+    int16_t target_index = 0;
+    static const int16_t ang[3] = {0, 0, 0};
+    ow_hy_laborer l;
+    ow_hy_actor a;
+    ow_hy_world w;
+    flyer_ready(&l, &a, &w, 1060, 50);
+    l.hp = 24;
+    w.order.command = 3;
+    w.order_unit_is_player = 1;
+    w.player_gliding = 1;
+    w.player_ang = ang;
+    w.target_kind = &target_kind;
+    w.target_index = &target_index;
+    w.ray_hit = hidden;
+    w.ray_user = &behind;
+    for (i = 0; i < 26 * 13; i++, w.frame_count++) {
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+        if (i > 3) back += l.hunt_kind != 3;
+    }
+    CHECK(l.air_hunt && l.hp >= 36 && l.hp <= 37 && back <= 1, "a hurt flying assassin flees and recovers");
+    for (i = 0; i < 26 * 4; i++, w.frame_count++)
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(l.hp == 37 && l.hunt_kind != 3, "until it has three quarters of its hit points");
 }
 
 /* ---- the firing slots ---------------------------------------------------- */
@@ -2423,6 +2502,7 @@ static void test_class_shots(void)
         uint32_t have;
         char what[96];
         memset(&l, 0, sizeof l);
+        l.type = type;
         l.assassin = type == 1070 || type == 1080 || type == 1210;
         l.flyer = type == 1060 || type == 5028 || type == 5012;
         ow_hy_arm(&l, info.primary_weapon, info.secondary_weapon);
@@ -2454,6 +2534,8 @@ int main(void)
     test_guided_shots();
     test_defender_freeze();
     test_dropship_hold();
+    test_a_flyer_forgets();
+    test_a_flyer_recovers();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

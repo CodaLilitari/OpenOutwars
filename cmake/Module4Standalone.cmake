@@ -107,6 +107,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_marine.c
         src/standalone/ow_hy_rules.c
         src/standalone/ow_hy_ground_rules.c
+        src/standalone/ow_hy_flyer_rules.c
         src/standalone/ow_hy_steer.c
         src/standalone/ow_fly_steer.c
         src/standalone/ow_sim.c

@@ -1,4 +1,4 @@
-/* Flying assassin steering (0x419248, GOG 1.0). */
+/* The steering of all who fly (0x419248, GOG 1.0). */
 #include "ow_fly_steer.h"
 
 #include "ow_body_core.h"

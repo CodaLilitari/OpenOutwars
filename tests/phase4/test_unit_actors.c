@@ -260,9 +260,9 @@ static void test_escort_rifles(void)
               "heavy escort inherits the mission flechette gun and rocket pod");
         ow_combat_escort_loadout(1, weapons, slots);
         CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
-        CHECK(ow_ua_runs_rules(1080, OW_ORD_HOLD, 5) && ow_ua_runs_rules(1080, OW_ORD_ATTACK, 0) &&
-              ow_ua_runs_rules(1070, OW_ORD_HUNT, 0) && ow_ua_runs_rules(1210, OW_ORD_ATTACK, 0),
-              "the assassins run their rules on every order, the hunt with its grab included");
+        CHECK(ow_ua_runs_rules(1080) && ow_ua_runs_rules(1300) && ow_ua_runs_rules(100) &&
+              !ow_ua_runs_rules(1000) && !ow_ua_runs_rules(1100) && !ow_ua_runs_rules(5040),
+              "which classes run their rules");
     }
     m->mark.set = 1;
     m->mark.actor = 1;
@@ -578,6 +578,7 @@ static void test_squad_ends(void)
     int m, i;
     for (r = 0; r < sizeof k_ends / sizeof k_ends[0]; r++) {
         const ow_ua_squad *sq = &g_ua.squads[0];
+        const int stays = k_ends[r].type == 5012; /* in the count until the squad's next update */
         uint32_t told = 0u, before, seed;
         int ok = 1;
         squad_in_sight(k_ends[r].type, 2, 0);
@@ -585,7 +586,8 @@ static void test_squad_ends(void)
             seed = 7u + (uint32_t)m;
             for (i = 0; i < 4 * m; i++) g_ua.shatters[i].life = 2; /* no fragments for the second one */
             ow_ua_member_die(&g_ua, 0, m, &seed);
-            ok = ok && !sq->m[m].alive && sq->living == 1 - m && seed == k_ends[r].seed[m] &&
+            ok = ok && !sq->m[m].alive && sq->living == (stays ? 2 : 1 - m) && sq->over == (m == 1 && !stays) &&
+                 seed == k_ends[r].seed[m] &&
                  sq->m[m].hy.pos[2] - k_home[2] == k_ends[r].rise[m];
         }
         CHECK(ok, "whoever dies draws and rises as in the original");
@@ -593,7 +595,7 @@ static void test_squad_ends(void)
         before = g_ua.marines.noises;
         seed = 5u;
         ow_ua_member_die(&g_ua, 0, 0, &seed);
-        CHECK(seed == 5u && g_ua.marines.noises == before && sq->living == 0, "nobody dies twice");
+        CHECK(seed == 5u && g_ua.marines.noises == before && sq->living == (stays ? 2 : 0), "nobody dies twice");
     }
 }
 
@@ -608,7 +610,7 @@ static void on_hit(void *user, int32_t lost)
 static void on_death(void *user)
 {
     const ow_ua_squad *sq = (const ow_ua_squad *)user;
-    if (sq->living == 0 && sq->type != 5012) g_events = 10 * g_events + 3;
+    if (sq->over) g_events = 10 * g_events + 3;
 }
 
 static void test_squad_hits(void)
@@ -1017,7 +1019,7 @@ static void test_glider_pursuit(void)
     ow_hy_bind_body(&a);
     ow_hy_brain_reset(&a.brain);
     ow_hy_flyer_behaviors(&a.brain);
-    ow_hy_flyer_init(&l, &vals, 1, 22);
+    ow_hy_flyer_init(&l, &vals, 1, 22, 1060);
     w.order.command = OW_ORD_ATTACK;
     w.order_unit_is_player = 1;
     w.player_gliding = 1;
@@ -1107,7 +1109,6 @@ static void test_marine_hold(void)
         w.nav_count = 2;
         w.order.target = 2;
         w.order.nav[0] = 1;
-        CHECK(ow_ua_runs_rules(100, OW_ORD_HOLD, 2), "the marine can guard a nav point");
         (void)ow_ua_tick(&g_ua, 0, probe_fn, &pc, SCALE, &w, &seed, NULL, NULL);
         CHECK(!mb->marine.hold && !memcmp(mb->marine.goal, nav[1], sizeof at),
               "point Hold discards the previous destination");
@@ -1873,11 +1874,9 @@ static void test_traces_standing(void)
                 const ow_trace_unit *o = frame_unit(&tf.frames[t], (int32_t)u);
                 const ow_trace_unit *s = frame_unit(&sf.frames[t], (int32_t)u);
                 uint32_t k;
-                const ow_mis_unit_order *ord;
                 for (k = 0u; k < tf.frames[t].trig_count; k++)
                     cur_order = order_after_trigger(mu, tf.frames[t].trigs[k], cur_order);
-                ord = (mu->order_count > 0u) ? &mu->orders[cur_order] : NULL;
-                if (!ow_ua_runs_rules(mu->type_id, ord ? ord->command : 5u, ord ? ord->target : 5u)) {
+                if (!ow_ua_runs_rules(mu->type_id)) {
                     left = 1;
                     break;
                 }

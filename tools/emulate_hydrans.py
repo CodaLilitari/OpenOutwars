@@ -51,10 +51,16 @@ CLASSES = {
     1150: (*COMMON, 10), 1160: (*COMMON, 10), 1190: COMMON, 1230: (*COMMON, 10), 1250: (*COMMON, 10),
     1260: (*COMMON, 4, 4, 10),
 }
+FLYERS = {1040: (0, 3, 3, 5), 1060: (0, 1, 2, 3, 3, 5), 1200: (0, 3, 3, 5, 10), 1300: (0, 1, 3, 3, 5, 10),
+          5012: (0, 3, 3, 5, 10), 5028: (0, 1, 2, 3, 3, 5, 10)}
+CLASSES.update(FLYERS)
 STATES, MOTIONS = 22, 8         # of a brain, and what a model shows of them
 ASSASSINS, BERZERKERS, SPAWN, SHREDDER, GUARD = (1070, 1080, 1210), (1150, 1160), 1190, 1250, 1260
+SNATCHER, ENGINES = 1040, {5012: 0x200, 5028: 0x1FC}  # the flying berzerker; where two keep their last speed
+WINGS = {1040: 0xC, 1060: 5}    # who beats them, and his place in the table of the models' switches
 JOLT = 21                       # the state that a shredder's wound pushes
-SCENES, TICKS = 96, 120         # of each class
+SCENES, TICKS = 96, 120         # of each class,
+FLIGHTS, FLIGHT_TICKS = 96, 192 # and of those who fly, whose hunts take longer
 NAVS, FOES, MATES = 10, 3, 2    # a unit's number is a nav point's too
 NEAR = (300, 2500, 12000)
 DTS = (1, 1, 2, 2, 2, 3, 4)        # none: a frame without a tick would divide by 0 (0x42461B)
@@ -76,10 +82,18 @@ REACHES = {
     1230: (0x500, 0x640, 0xC80, 0x1680, 0x1900, 0x6400),
     1250: (0x280, 0x3C0, 0xC80, 0x12C0, 0x1900, 0x6400),
     1260: (0xA0, 0x140, 0x480, 0xC80, 0xFA0, 0x12C0, 0x1900, 0x6400),
+    1040: (0x1E0, 0x1E0, 0x280, 0x280, 0x1900, 0x7D00, 0xFA00),
+    1060: (0x280, 0x500, 0xC80, 0x12C0, 0x1900, 0x2580, 0x2EE0, 0x3200, 0x7080, 0x7D00, 0x8980),
+    1200: (0x280, 0x8C0, 0xC80, 0x1900, 0x4B00, 0x7D00, 0xFA00),
+    5012: (0x280, 0x5A0, 0xC80, 0x1900, 0x2BC0, 0x7D00, 0xFA00),
+    5028: (0x280, 0x640, 0xC80, 0x1900, 0x2BC0, 0x7D00, 0xBB80, 0xFA00),
 }
-REACHES.update({1090: REACHES[1030], 1110: REACHES[1030], 1080: REACHES[1070], 1160: REACHES[1150]})
+REACHES.update({1090: REACHES[1030], 1110: REACHES[1030], 1080: REACHES[1070], 1160: REACHES[1150],
+                1300: REACHES[1200]})
 LINE_UPS = (40, 4, 15)          # one tick in so many, by the scene's pace; at pace 0 nobody runs
 EDGES = (*ORDER_EDGES, 0x71, 0x72, -0x71, -0x72, 0x155, 0x156, -0x155, -0x156)
+FLY_EDGES = (*EDGES, 0x11C, 0x11D, -0x11C, -0x11D, 0x200, 0x201, -0x200, -0x201)
+HEIGHTS = (0, 1000, 5000)       # that much higher the flyers are than the others
 HYDRANS, OWN, FOE, NOBODY = 8, 2, 5, 9  # .MIS units: these, the player's, the marines, none
 
 ACTORS, LIVE, SQUAD, PLAYER = 0x64B1DC, 0x71B878, 0x530014, 0x72365C
@@ -88,7 +102,9 @@ MATERIALIZE, SQUADS_TICK, IMPACT_STEP, SHATTER_STEP = 0x41230C, 0x411E78, 0x433B
 EVENT, ACTIVATE = 0x485E2C, 0x4143E0
 SHATTERS, SHATTER_NODES = 0x12D7784, (0x12D777C, 0x12D7780)
 SOUND, SOUND_FROM = 0xFA265C, 0xFA2684
+SELECTORS, FRAME_TICKS, NODE_CYCLE, NODE_RANDOM = 0xFA1D04, 0x12D6A58, 0x4DEF30, 0x4DF040
 STAY, NO_CAPTIVE = 0x411FFC, 0x41A661
+SMOKE = 0x482125                # where the little burst of a hurt flying assassin returns to
 NO_GROUND = -320000
 
 
@@ -134,6 +150,19 @@ def scene(g: ScenePicks, typ: int) -> dict:
     s["seed"] = g.pick(0x8000) << 16 | g.pick(0x8000)
     s["frame"] = g.pick(1000)
     s["pace"] = g.pick(3)
+    if typ in FLYERS:                       # on more levels than one
+        s["glides"] = int(g.pick(3) == 0)
+        s["level"] -= HEIGHTS[g.pick(3)]
+        for at in (*(nav[0] for nav in s["navs"]), *s["foes"], s["mate"], s["player"]):
+            at[2] += g.span(2500)
+        if g.pick(4) == 0:                  # a long way to go
+            for nav in s["navs"]:
+                nav[0][0] += 4 * g.span(15000)
+                nav[0][1] += 4 * g.span(15000)
+        if g.pick(4) == 0:                  # and the player is far off
+            s["player"][0] += 4 * g.span(15000)
+        if g.pick(4) == 0:                  # the world ends where they are
+            s["bottom"] = ((pos[2] + g.span(600)) >> 5, s["bottom"][1])
     return s
 
 
@@ -157,6 +186,12 @@ def changes(g: ScenePicks, s: dict) -> dict:
         c["hit"] = {"who": g.pick(s["members"]), "damage": g.pick(12), "least": g.pick(3)}
         if g.pick(4) == 0:
             c["hit"]["damage"] += 10 + 10 * g.pick(6)
+    c["glider"], c["tilt"] = False, None
+    if s["type"] in FLYERS:
+        c["glider"] = g.pick(40) == 0       # out, or in again
+        if c["line"]:
+            c["line"] = (*c["line"][:3], g.of(*FLY_EDGES))
+            c["tilt"] = g.of(*FLY_EDGES)
     return c
 
 
@@ -170,6 +205,7 @@ class Hydrans:
         self.looks = [emu.alloc(0x500) for _ in range(48)]
         self.look = emu.alloc(0x500)            # the player's own visual
         self.model = emu.alloc(16)              # what a visual shows, to break up
+        self.wings, self.beat, self.glide = emu.alloc(0x40), emu.alloc(0x40), emu.alloc(0x40)
         for va in SHATTER_NODES:
             emu.w32(va, emu.alloc(0x200))
         self.hit, self.ground = emu.alloc(64), emu.alloc(64)
@@ -178,12 +214,14 @@ class Hydrans:
         self.s: dict = {}
         for va, ret, drop in ((0x4CCB58, 0, 0), (0x412760, 0, 0), (0x411B7C, 0, 0), (0x4119C4, 0, 0),
                               (0x411808, 0, 0), (0x413FE0, 0, 0),     # the squads' passes tested elsewhere
-                              (0x4722FC, 0, 0), (0x4AE6B4, self.sound, 0), (0x4AE940, 0, 0), (0x431E54, 0, 0),
+                              (0x4722FC, 0, 0), (0x4AE6B4, self.sound, 0), (0x4AE940, 0, 0), (0x431E54, self.puff, 0),
                               (0x431EC8, 0, 0), (0x4B5FCC, 0, 0), (0x4B6024, 0, 0), (0x4B60A0, 0, 0),
                               (0x4B60F0, 0, 0), (0x4AECC4, 0, 0), (0x4D48D8, 0, 0), (0x4D4C28, 0, 4),
                               (0x4CCBC4, self.select, 0), (0x4E1D20, self.look, 0), (0x4E1D00, self.look, 0),
                               (0x4E0610, 0, 0), (0x4E0630, 0, 0), (0x4E32A0, 0, 0), (0x433A14, 0, 0),
-                              (0x4DF6CC, 0, 0), (EVENT, 0, 0)):
+                              (0x4DF6CC, 0, 0), (EVENT, 0, 0),
+                              # the nearest of each kind of craft, for its sound
+                              (0x4AEE74, 0, 0), (0x4AEEC8, 0, 0), (0x4AEF1C, 0, 0), (0x4AEF70, 0, 0)):
             stub(emu, va, ret, drop)
         emu.stubs[EVENT] = self.event
         stub(emu, 0x4C6290, self.wrap)
@@ -206,6 +244,10 @@ class Hydrans:
         # else: the game looks for the captive at -1 in the list of actors and
         # writes through what it finds. Here it lets the player go, as the port does.
         self.jump(NO_CAPTIVE, 0x41A644)
+        # The flying berzerker does the same (0x41D3A9, 0x41D658), and there the
+        # player stays held.
+        for at, then in ((0x41D39E, 0x41D3AD), (0x41D64D, 0x41D65C)):
+            self.unless(at, then)
         # Whoever is called back in the middle of his tick has no visual, and the
         # sounds of some classes go with that: they read its number (+0x15C) all
         # the same, and the game would crash. Here they find a 0.
@@ -213,6 +255,17 @@ class Hydrans:
 
     def jump(self, at: int, to: int) -> None:
         self.emu.stubs[at] = lambda: self.emu.mu.reg_write(eul.UC_X86_REG_EIP, to)
+        self.emu.mu.hook_add(eul.UC_HOOK_CODE, self.emu._stub, begin=at, end=at)
+
+    def unless(self, at: int, then: int) -> None:
+        """Skips what is done to the one that a flying berzerker has when there
+        is none; ESI or EBX is the berzerker, by the place."""
+        reg = eul.UC_X86_REG_ESI if at == 0x41D39E else eul.UC_X86_REG_EBX
+
+        def look() -> None:
+            if self.emu.i32(self.r(reg) + 0x20C) == -1:
+                self.emu.mu.reg_write(eul.UC_X86_REG_EIP, then)
+        self.emu.stubs[at] = look
         self.emu.mu.hook_add(eul.UC_HOOK_CODE, self.emu._stub, begin=at, end=at)
 
     def put(self, va: int, fmt: str, *v) -> None:
@@ -280,10 +333,36 @@ class Hydrans:
 
     def select(self) -> int:
         """selector_set: the model's first switch picks its motion, and the one
-        for that motion its frame"""
+        for that motion its frame; the flyers' second one their motion"""
         if self.drawn is not None:
             self.shown[self.drawn][self.r(eul.UC_X86_REG_EDX) != 0] = self.r(eul.UC_X86_REG_EBX)
+        if self.s["type"] in WINGS:
+            self.put(self.wings + 7, "<B", self.r(eul.UC_X86_REG_EBX))
         return 0
+
+    def furl(self) -> None:
+        """The switch of flyingberzerker.dpc or flyingassassin.dpc, which all of
+        them share: in its second place ten frames of the wings' beat, four
+        ticks and the next each, and the assassin's third has four at random."""
+        self.emu.mu.mem_write(self.wings, struct.pack("<8B2I3I", 9, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, self.beat, self.glide))
+        for node, frames, kind, delay in ((self.beat, 10, 0, 4), (self.glide, 5, 2, 9)):
+            self.emu.mu.mem_write(node, struct.pack("<6BH4B2BH4B4HI", 3, 0, 0, 0, 0, 0, delay, 0, frames - 1, kind,
+                                                    frames, 0, 0, 0, 0, 0, 1, 0, delay, delay + 1, delay,
+                                                    delay + 1, 0))
+        self.emu.w32(SELECTORS + 60 * WINGS[self.s["type"]] + 4, self.wings)
+        self.own = 0
+
+    def flap(self, dt: int) -> list[int]:
+        """render_collect (0x4DF338) has the models' animations go on after a
+        frame. The assassin's glide draws from the generator then; here it has
+        numbers of its own, as in the port."""
+        self.put(FRAME_TICKS, "<h", dt)
+        self.emu.call(NODE_CYCLE, eax=self.beat)
+        if self.s["type"] == 1060:
+            seed, self.emu.seed = self.emu.seed, self.own
+            self.emu.call(NODE_RANDOM, eax=self.glide)
+            self.own, self.emu.seed = self.emu.seed, seed
+        return [self.get(node + 0x0C, "<B")[0] for node in (self.beat, self.glide)]
 
     def event(self) -> None:
         """trigger_event_fire: one of the squad has been seen or hurt, or the
@@ -295,6 +374,15 @@ class Hydrans:
             self.emu.mu.reg_write(eul.UC_X86_REG_EIP, ACTIVATE)
         else:
             self.emu._ret(0)
+
+    def puff(self) -> int:
+        """explosion_particle_spawn, of which only those that a hurt flying
+        assassin leaves behind come from its rules"""
+        if self.emu.r32(self.r(eul.UC_X86_REG_ESP)) == SMOKE:
+            at = self.get(self.r(eul.UC_X86_REG_EAX), "<3i")
+            self.calls += [7, mix(*at, i32(self.r(eul.UC_X86_REG_EDX)), self.r(eul.UC_X86_REG_EBX) & 0xFF,
+                                  i32(self.r(eul.UC_X86_REG_ECX)))]
+        return 0
 
     def index(self, at: int) -> int:
         """Whose place that is, by the list of actors; a nav point's is below -9."""
@@ -386,11 +474,15 @@ class Hydrans:
             self.put(a + 0x45, "<B", s["unarmed"])
         self.put(PLAYER + 0x46, "<BxB", s["female"], s["held"])
         self.put(PLAYER + 0x76, "<B", 0)
+        self.glides = s.get("glides", 0)
         self.player, self.mate = list(s["player"]), list(s["mate"])
         self.run, self.foe_run = [0, 0, 0], [0, 0, 0]
         self.foe_at = [list(p) for p in s["foes"]]
         self.frame = s["frame"]
         self.shown, self.drawn = [[0, 0] for _ in range(n)], None
+        self.at = []
+        if s["type"] in WINGS:
+            self.furl()
         emu.call(MATERIALIZE, 0)
         for look in self.looks:
             emu.w32(look + 0x160, self.model)
@@ -416,16 +508,20 @@ class Hydrans:
         else:
             self.player = [p + v for p, v in zip(self.player, self.run)]
         if c["line"]:
-            self.line_up(*c["line"])
+            self.line_up(*c["line"], c["tilt"])
         self.put(PLAYER + 0x24, "<3i4h", *self.player, *s["faces"][0], 0)
-        self.put(PLAYER + 0x298, "<3i", *self.player)
+        self.put(PLAYER + 0x298, "<3i3h", *self.player, 7, 8, 9)
         self.put(PLAYER + 0xB4, "<6i", *range(1, 7))
+        self.glides ^= c["glider"]
+        self.put(PLAYER + 0x49, "<B", self.glides)
         self.put(LISTENER, "<3i", *self.player)
         for a, at in zip(self.foes, self.foe_at):
             at[:] = [p + v for p, v in zip(at, self.foe_run)]
-            self.put(a + 0x24, "<3i3h", *at, *s["faces"][2])
+            if not self.held(a):
+                self.put(a + 0x24, "<3i3h", *at, *s["faces"][2])
         for i, a in enumerate(self.mates):
-            self.put(a + 0x24, "<3i3h", self.mate[0] + 300 * i, *self.mate[1:], *s["faces"][1])
+            if not self.held(a):
+                self.put(a + 0x24, "<3i3h", self.mate[0] + 300 * i, *self.mate[1:], *s["faces"][1])
         self.put(SQUAD + 0xE8 * 2 + 0x48, "<3i", *self.foe_at[0])
         self.put(SQUAD + 0xE8 * 2 + 0x60, "<3h", *s["faces"][3])
         if c["target"]:
@@ -444,17 +540,20 @@ class Hydrans:
         for i in range(3):
             self.put(SQUAD + 0xE8 * i + 0xE0, "<h", 0x7000)     # no scan
         emu.call(SQUADS_TICK, limit=5_000_000)
-        for self.drawn, a in enumerate(self.actors):    # whoever is there to be seen (0x452100)
+        for self.drawn, a in enumerate(self.actors):    # who is there to be seen (0x452100)
             look = emu.r32(a + 4)
             if look and emu.r32(look + 0x0C):
                 emu.call(emu.r32(emu.r32(a + 0x3C) + 0x1C), eax=a)
         self.drawn = None
         emu.call(IMPACT_STEP)
         emu.call(SHATTER_STEP)
+        if s["type"] in WINGS:
+            self.at = self.flap(c["dt"])
         return self.record()
 
-    def line_up(self, who: int, reach: int, side: int, off: int) -> None:
-        """Everybody else in one place, due north or south of a member, and still"""
+    def line_up(self, who: int, reach: int, side: int, off: int, tilt: int | None) -> None:
+        """Everybody else in one place, due north or south of a member, and
+        still. A flyer looks up or down as well."""
         a = self.actors[who]
         x, y, z = self.get(a + 0x24, "<3i")
         self.player = [x, y + side * reach, z]
@@ -463,38 +562,39 @@ class Hydrans:
         self.run, self.foe_run = [0, 0, 0], [0, 0, 0]
         yaw = (0 if side > 0 else 2047) - off
         self.put(a + 0x34, "<h", yaw - 4096 if yaw > 2047 else yaw)
+        if tilt is not None:
+            self.put(a + 0x30, "<h", tilt)
+
+    def held(self, a: int) -> int:
+        """Whether a flying berzerker has him"""
+        return self.get(a + 0x14, "<B")[0]
 
     def record(self) -> list[int]:
         """test_hydran_squads.c lays its records out alike (put_squad)."""
         out = [i32(self.emu.seed), i32(mix(*self.calls)), len(self.calls) // 2]
         out += [i32(mix(*self.noises)), len(self.noises) // 4]
-        out += [*self.get(SQUAD + 0x3B, "<b"), *self.get(SQUAD + 0xDA, "<Bxh")]
+        out += [*self.get(SQUAD + 0x3B, "<b"), *self.get(SQUAD + 0xDA, "<Bxh"), *self.at]
         for a, shown in zip(self.actors, self.shown):
             out += self.member(a, shown)
+        if self.s["type"] == SNATCHER:          # the player's body, and who hangs where
+            out += [*self.get(PLAYER + 0x48, "<B"), *self.get(PLAYER + 0x298, "<3i3h"), *self.get(PLAYER + 0xB4, "<6i")]
+            for a in (*self.mates, *self.foes, PLAYER):
+                out += [self.held(a), *self.get(a + 0x24, "<3i3h")]
         return out
 
     def member(self, a: int, shown: list[int]) -> list[int]:
         """One who is dead keeps no more than his place and what his class has."""
-        get, look, brain = self.get, self.emu.r32(a + 4), self.emu.r32(a + 0x188)
+        get, look, flies = self.get, self.emu.r32(a + 4), self.s["type"] in FLYERS
+        brain = self.emu.r32(a + (0x184 if flies else 0x188))
         hp, = get(a + 0x20, "<h")
         out = [hp, *get(a + 0x150, "<i"), *get(a + 0x12, "<h"), *get(a + 0x24, "<3i3h")]
         out += [*get(look + 0xE4, "<3h"), *get(look + 0xEC, "<3i"), *get(look + 0x0C, "<i")] if look else [0] * 7
+        special = self.craft(a) if flies else self.special(a, brain + 0x174)
         if hp < 1:
-            return out + self.special(a, brain + 0x174)
-        steer, body = self.emu.r32(a + 0x18C), a + 0xCC
-        rules = [self.get(self.emu.r32(a + off) + 8, "<B")[0] for off in (0x178, 0x17C, 0x180, 0x184)]
-        at = self.emu.r32(steer + 0x34)
-        out += [self.index(self.emu.r32(a + 0x158)) if self.emu.r32(a + 0x158) else 0x7FFF, *rules]
-        out += [*get(a + 0x168, "<B"), *get(a + 0x16A, "<2b"), *get(a + 0x190, "<3i"), *get(a + 0x19C, "<2i")]
-        out += [*get(a + 0x1A4, "<B"), *get(a + 0x1AC, "<3i"), *get(a + 0x1B8, "<B"), *get(a + 0x1D4, "<i")]
-        out += [*get(a + 0x1DC, "<3i"), *get(a + 0x1E8, "<2B"), *get(a + 0x120, "<B"), *get(a + 0x11C, "<i")]
-        out += [*get(a + 0x1EC, "<2i"), *get(a + 0x124, "<4i")]
-        # the steering
-        out += [*get(steer, "<4i"), *get(steer + 0x10, "<b"), *get(steer + 0x12, "<3h"), *get(steer + 0x1C, "<4i")]
-        out += [*get(steer + 0x2C, "<B"), 1 if at == a + 0x1AC else self.index(at) if at else 0x7FFF]
-        out += [*get(steer + 0x3C, "<b"), *get(steer + 0x40, "<5i"), *get(steer + 0x58, "<4i")]
-        out += [*get(steer + 0x68, "<B"), *get(steer + 0x74, "<4i")]
+            return out + special
+        out += (self.flying if flies else self.walking)(a)
         # the brain and the body
+        body = a + 0xCC
         count, = get(brain + 4, "<i")
         out.append(count)
         for i in range(count):
@@ -507,7 +607,48 @@ class Hydrans:
         for slot in (0x58, 0x90):
             armed = get(a + slot, "<i")[0] >= 0
             out += [*get(a + slot + 0x0E, "<2h"), *get(a + slot + 0x18, "<h")] if armed else [0, 0, 0]
-        return out + (shown if look else [0, 0]) + self.special(a, brain + 0x174)
+        shown = shown[1:] if flies else shown       # the flyers' only switch is the second
+        return out + (shown if look else [0] * len(shown)) + special
+
+    def aims(self, a: int, steer: int, goal: int) -> list[int]:
+        """What the steering of both kinds has in common"""
+        get, at = self.get, self.emu.r32(steer + 0x34)
+        out = [*get(steer, "<4i"), *get(steer + 0x10, "<b"), *get(steer + 0x12, "<3h"), *get(steer + 0x1C, "<4i")]
+        out += [*get(steer + 0x2C, "<B"), 1 if at == a + goal else self.index(at) if at else 0x7FFF]
+        return out + [*get(steer + 0x3C, "<b"), *get(steer + 0x40, "<5i")]
+
+    def walking(self, a: int) -> list[int]:
+        get, steer = self.get, self.emu.r32(a + 0x18C)
+        rules = [self.get(self.emu.r32(a + off) + 8, "<B")[0] for off in (0x178, 0x17C, 0x180, 0x184)]
+        out = [self.index(self.emu.r32(a + 0x158)) if self.emu.r32(a + 0x158) else 0x7FFF, *rules]
+        out += [*get(a + 0x168, "<B"), *get(a + 0x16A, "<2b"), *get(a + 0x190, "<3i"), *get(a + 0x19C, "<2i")]
+        out += [*get(a + 0x1A4, "<B"), *get(a + 0x1AC, "<3i"), *get(a + 0x1B8, "<B"), *get(a + 0x1D4, "<i")]
+        out += [*get(a + 0x1DC, "<3i"), *get(a + 0x1E8, "<2B"), *get(a + 0x120, "<B"), *get(a + 0x11C, "<i")]
+        out += [*get(a + 0x1EC, "<2i"), *get(a + 0x124, "<4i"), *self.aims(a, steer, 0x1AC)]
+        return out + [*get(steer + 0x58, "<4i"), *get(steer + 0x68, "<B"), *get(steer + 0x74, "<4i")]
+
+    def flying(self, a: int) -> list[int]:
+        """The same for those who fly, who have most of it elsewhere"""
+        get, steer = self.get, self.emu.r32(a + 0x188)
+        rules = [self.get(self.emu.r32(a + off) + 8, "<B")[0] for off in (0x178, 0x17C, 0x180)]
+        out = [self.index(self.emu.r32(a + 0x158)) if self.emu.r32(a + 0x158) else 0x7FFF, *rules]
+        out += [*get(a + 0x16A, "<2b"), *get(a + 0x18C, "<5i"), *get(a + 0x1A0, "<2B"), *get(a + 0x1AC, "<4i")]
+        out += [*get(a + 0x1D4, "<3iB"), *get(a + 0x120, "<B"), *get(a + 0x1F4, "<2B"), self.held(a)]
+        for axis in range(3):
+            out += get(a + 0x1BC + 8 * axis, "<2Bbx2h")
+        return [*out, *self.aims(a, steer, 0x1D4), *get(steer + 0x98, "<i")]
+
+    def craft(self, a: int) -> list[int]:
+        """What only some of the flyers keep"""
+        typ, get = self.s["type"], self.get
+        out = [*get(a + 0x1F8, "<4i")] if typ in WINGS else []
+        if typ == SNATCHER:
+            out += [*get(a + 0x208, "<Bxxxi")]
+        elif typ == 1300:
+            out += get(a + 0x214, "<B")
+        elif typ in ENGINES:
+            out += [*get(a + ENGINES[typ], "<i"), *get(a + ENGINES[typ] + 8, "<B")]
+        return out
 
     def special(self, a: int, clips: int) -> list[int]:
         """What only some classes keep, and the motion and its frame"""
@@ -532,6 +673,10 @@ def registered(exe: Path, row: dict) -> list[str]:
     """The motion for each state of the brain, -1 where nothing is registered,
     and the frames and the pace of each motion"""
     emu, a = eul.new_actor(exe, row, 1)
+    if row["type"] in FLYERS:               # whose brain has no motions: 0 where something is registered
+        brain = emu.r32(a + 0x184)
+        states = [0 if emu.r32(brain + 0x10C + 4 * i) else -1 for i in range(STATES)]
+        return ["{" + ", ".join(map(str, v)) + "}" for v in (states, [0] * MOTIONS, [0] * MOTIONS)]
     brain = emu.r32(a + 0x188)
     clips = brain + 0x174
     motions = [emu.i32(brain + 0x2D0 + 4 * i) if emu.r32(brain + 0x10C + 4 * i) else -1 for i in range(STATES)]
@@ -540,10 +685,15 @@ def registered(exe: Path, row: dict) -> list[str]:
     return ["{" + ", ".join(map(str, v)) + "}" for v in (motions, frames, paces)]
 
 
-def records(m: Hydrans, typ: int, scenes: int = SCENES, ticks: int = TICKS) -> list[list[int]]:
+def length(typ: int) -> tuple[int, int]:
+    return (FLIGHTS, FLIGHT_TICKS) if typ in FLYERS else (SCENES, TICKS)
+
+
+def records(m: Hydrans, typ: int, scenes: int = 0) -> list[list[int]]:
     g, out = ScenePicks(), []
+    ticks = length(typ)[1]
     g.seed += typ                       # other scenes for each class
-    for _ in range(scenes):
+    for _ in range(scenes or length(typ)[0]):
         s = scene(g, typ)
         m.begin(s)
         for _ in range(ticks):
@@ -556,7 +706,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
     ap.add_argument("--rows", type=int, choices=tuple(CLASSES), metavar="TYPE",
                     help="print every record of one class: %(choices)s")
-    ap.add_argument("--scenes", type=int, default=SCENES, help="with --rows: how many scenes")
+    ap.add_argument("--scenes", type=int, default=0, help="with --rows: how many scenes")
     args = ap.parse_args(argv)
     if eul.Uc is None:
         print("emulate_hydrans: needs the unicorn Python package", file=sys.stderr)
@@ -569,9 +719,9 @@ def main(argv: list[str] | None = None) -> int:
     print("/* Generated by tools/emulate_hydrans.py from GOG 1.00 outwars.exe: the hashes of the")
     print(" * records of each class's scenes. */")
     print(f"#define SCENE_SEED {ORDER_SEED:#x}u")
-    for name in ("SCENES", "TICKS", "NAVS", "FOES", "MATES", "STATES", "MOTIONS"):
+    for name in ("NAVS", "FOES", "MATES", "STATES", "MOTIONS"):
         print(f"#define {name} {globals()[name]}")
-    print(f"static const struct {{\n    int32_t type, orders, reaches;\n"
+    print(f"static const struct {{\n    int32_t type, scenes, ticks, orders, reaches;\n"
           f"    uint8_t order[{max(map(len, CLASSES.values()))}];\n"
           f"    int32_t reach[{max(map(len, REACHES.values()))}];\n"
           f"    int8_t motion[STATES]; /* of each state of the brain, -1: none */\n"
@@ -579,7 +729,8 @@ def main(argv: list[str] | None = None) -> int:
     rows = {row["type"]: row for row in eul.class_rows(args.exe)}
     for typ, orders in CLASSES.items():
         reaches = REACHES[typ]
-        print(f"    {{{typ}, {len(orders)}, {len(reaches)}, {{{', '.join(map(str, orders))}}},")
+        scenes, ticks = length(typ)
+        print(f"    {{{typ}, {scenes}, {ticks}, {len(orders)}, {len(reaches)}, {{{', '.join(map(str, orders))}}},")
         print(f"     {{{', '.join(map(str, reaches))}}},")
         motion, frames, pace = registered(args.exe, rows[typ])
         print(f"     {motion},")

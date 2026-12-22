@@ -1,9 +1,10 @@
-/* ow_hy_rules.h - the AI rules of the Hydran ground actors
+/* ow_hy_rules.h - the AI rules of the Hydrans and of all who fly
  *
  * What a Hydran does is chosen by named rules in four sub-objects of the
  * actor, ticked by hydran_actor_tick (0x448740) in the order +0x178,
  * +0x17C, +0x184, +0x180, each only while its enabled byte (+8) is set
- * (docs/reverse-engineering.md#the-laborers-rules):
+ * (docs/reverse-engineering.md#the-laborers-rules); the flyers have three,
+ * +0x178, +0x17C and +0x180 (flyer_tick, 0x433160):
  *
  *   - priority lists (0x417300): at most 19 rules, a function and a
  *     priority each; the tick (0x417398) runs them in order of priority
@@ -14,7 +15,7 @@
  *
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50),
  * and the setups of the other ground classes most of the same ones.
- * ow_ua_runs_rules says which classes and orders are ported.
+ * ow_ua_runs_rules says which classes are ported.
  */
 #ifndef OW_HY_RULES_H
 #define OW_HY_RULES_H
@@ -90,6 +91,7 @@ typedef struct ow_hy_captive {
     uint8_t  jet;         /* the jetpack's action (0x2E) is on: no grab, and out of one */
     uint8_t  female;      /* +0x46: which pair of cries */
     int32_t  pos[3];      /* +0x298, the body's position */
+    int16_t  ang[3];      /* +0x2A4, its angles, which only the flying berzerker sets */
     int32_t  vel[3];      /* +0xB4 to +0xBC */
     int32_t  ang_vel[3];  /* +0xC0 to +0xC8 */
     int32_t  draws;       /* rand() calls that hurt made */
@@ -138,13 +140,11 @@ struct ow_hy_world {
     int     (*unit_pos)(void *user, int32_t unit, int32_t out[3]);
     int     (*unit_ang)(void *user, int32_t unit, int16_t out[3]); /* and its +0x60 */
     void     *unit_user;
-    const int16_t *order_unit_ang; /* +0x60 */
     int16_t   order_actor;         /* its last member of rank 0, the squad's target (+0xDC) */
     const int16_t *player_ang;
     int       unarmed;            /* may track but not fire; marines never look at it */
     int       player_gliding;     /* player record +0x49 */
     const int16_t *mate_ang;
-    int       broadcast_threat;    /* flyer sight can alert its whole squad */
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
@@ -166,6 +166,12 @@ struct ow_hy_world {
      * kind 1; returns 0 when there is none */
     int     (*actor_pos)(void *user, int32_t index, int32_t out[3]);
     int     (*actor_ang)(void *user, int32_t index, int16_t out[3]); /* and its angles (+0x36) */
+    /* the grip of a flying berzerker on somebody in that table (his +0x14),
+     * who does nothing of his own meanwhile: 1 seizes him, 0 lets him go, -1
+     * only asks. Returns whether he is held. NULL: there is nobody. */
+    int     (*grip)(void *user, int32_t index, int hold);
+    /* and puts him in a place, turned so */
+    void    (*carry)(void *user, int32_t index, const int32_t pos[3], const int16_t ang[3]);
     void     *actor_user;
     /* the first member of a mission unit; returns 0 when there is none */
     int     (*ward)(void *user, int32_t unit, ow_hy_ward *out);
@@ -198,9 +204,18 @@ struct ow_hy_world {
      * NULL: nobody hears it. */
     void    (*sound)(void *user, int32_t id, const int32_t pos[3]);
     void     *sound_user;
+    /* a little burst of that size, with a light (explosion_particle_spawn,
+     * 0x431E54), such as a hurt flying assassin leaves behind. ow_ua_tick sets
+     * this unless the caller has. */
+    void    (*puff)(void *user, const int32_t pos[3], int32_t size, int32_t light);
+    void     *puff_user;
     /* the actor has fallen out of the world and dies (actor_die, 0x453EA0);
      * ow_ua_tick sets this. NULL, for isolated updates: he only disappears. */
     void    (*die)(void *user);
+    /* a flyer has seen its target, and the squad goes after it: as many of the
+     * first members as live are threatened (+0x16A). ow_ua_tick sets this too.
+     * NULL, for isolated updates: he is. */
+    void    (*alarm)(void *user);
     void     *die_user;
     /* nobody of the squad is left after such a fall: its end is told at once
      * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */
@@ -229,6 +244,8 @@ typedef struct ow_hy_laborer {
     int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor,
                                      4 a nav point (Fire On's), 5 the scripted squad */
     int32_t  target_actor;        /* that actor's index, or the nav point's */
+    int32_t  ang_target;          /* +0x15C, whose angles the target's are: a nav point has none, and */
+    int32_t  ang_actor;           /* leaves those of the target before it */
     int32_t  side;                /* +0x18 */
     int32_t  range;               /* +0x164 */
     int32_t  speed;               /* +0x1C0 (drawn) */
@@ -271,11 +288,15 @@ typedef struct ow_hy_laborer {
                                      hunt_kind is 1 while it stands on one, 0 on the way */
     /* Class-specific hunt choices */
     uint8_t  assassin;            /* 1070: walking assassin */
-    uint8_t  flyer;               /* 1060 and 5012: +0x180 owns the hunt, +0x184 the brain */
-    ow_hy_hover_counter hover[3]; /* 5012: +0x1BC, +0x1C4, +0x1CC in Z, X, Y order */
+    /* The flyers, whose fields are elsewhere: the hunt's lists at +0x180, the
+     * brain at +0x184 and the steering at +0x188 */
+    uint8_t  flyer;
+    ow_hy_hover_counter hover[3]; /* +0x1BC, +0x1C4, +0x1CC in Z, X, Y order */
+    uint8_t  started;             /* +0x214 of 1300: it has come out of its bay */
+    uint8_t  engine_on;           /* +0x208 of 5012, +0x204 of 5028: heard to pull */
+    int32_t  engine_was;          /* +0x200 and +0x1FC: its last speed ahead */
     uint8_t  air_hunt;            /* +0x1F4: glider-specific pursuit */
     uint8_t  circling;            /* +0x1F5: near the offset target */
-    struct { int32_t pos[3], life, size; } exhaust;
     uint8_t  low_hp;              /* flyer +0x1A1 */
     uint8_t  fire_request;        /* primary weapon request, before cooldown/ammo */
     uint8_t  is_laborer;          /* type 1020 */
@@ -290,8 +311,11 @@ typedef struct ow_hy_laborer {
     uint8_t  second_in_use;       /* +0x1E9: the slot that fires */
     ow_hy_shot shot;              /* the last one, from either slot */
     int32_t  max_hp;              /* +0x22: retreat threshold */
-    uint8_t  holding;             /* +0x210: the assassin has the player */
-    int32_t  captive;             /* +0x214: -1, the player; nothing sets another */
+    uint8_t  holding;             /* +0x210: the assassin has the player; the flying berzerker's +0x208 */
+    int32_t  captive;             /* +0x214: -1, the player; nothing sets another. The flying berzerker's
+                                     +0x20C: the last one that it seized who was not the player */
+    uint8_t  has_player;          /* and whether it was the player whom it seized last, which only the
+                                     port asks */
     int32_t  hold_frames;         /* +0x218 */
     int32_t  hold_limit;          /* +0x21C */
     int32_t  hold_point[3];       /* +0x220: where it carries the player */
@@ -300,6 +324,8 @@ typedef struct ow_hy_laborer {
     int32_t  growl_sound;         /* +0x1F8: the last growl, for the assassins (drawn at load) its number;
                                      the royal guard's +0x204 */
     int32_t  growl_other;         /* +0x1FC of the berzerkers (drawn at load): 2 or 3 */
+    int32_t  beat_frame;          /* +0x200 of the flyers with wings: the frame of the beat when they were */
+    int32_t  wing_motion;         /* +0x204: drawn last, and whether they beat them (1) or glided (2) */
     /* The berzerkers' rage (+0x200): how many quarters of their hit points
      * are lost, the last one (+0x201) and whether they differ (+0x202) */
     uint8_t  rage, rage_was, rage_changed;
@@ -325,18 +351,13 @@ struct ow_hy_rule_ctx {
 void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
                          ow_hy_shatter *pool, uint32_t *seed);
 
-/* Flying assassin, 0x4323F0 / 0x432870. */
+/* The flyers (ow_hy_flyer_rules.c): 1040, 1060, 1200, 1300, 5012 and 5028.
+ * Every order they register is ported. */
 void ow_hy_flyer_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
-                      int32_t side, int32_t hp);
+                      int32_t side, int32_t hp, int32_t type);
 void ow_hy_flyer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                       uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                       int32_t scale);
-
-/* Dropship Hold, 0x428110 / 0x4283FC. Set phase from the load's f1f0. */
-void ow_hy_dropship_init(ow_hy_laborer *l, int32_t side, int32_t hp);
-void ow_hy_dropship_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
-                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
-                         int32_t scale);
 
 /* The defenders: mortar 1030 (0x423910), missile 1090 (0x451CD0) and small
  * 1110 (0x451D30). Every order they register is ported. */

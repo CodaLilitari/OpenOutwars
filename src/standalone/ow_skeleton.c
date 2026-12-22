@@ -419,8 +419,8 @@ typedef struct sk_walk_frame {
 static uint8_t sk_switch_child(uint16_t id, uint8_t set, uint8_t count, const ow_model_pose *pose)
 {
     /* The two flyers show nothing until their actor picks their motion: 1 is
-     * the beating of their wings. */
-    if (set == 0u && (id == 1041u || id == 1061u))
+     * the beating of their wings, 2 a glide. */
+    if (set == 0u && (id == 1041u || id == 1061u) && (pose == NULL || pose->motion <= 0))
         return 1u;
     if (pose != NULL && id == pose->type + 1 && pose->motion < count)
         return (uint8_t)pose->motion;
@@ -610,6 +610,8 @@ static int sk_parse(const uint8_t *dpc_data, size_t dpc_size, const ow_tpc_bank 
             if ((size_t)o + 0x20u <= dpc_size) {
                 uint32_t cnt = dpc_data[o + 0x0Bu];
                 uint32_t sel = dpc_data[o + 0x0Cu];
+                if (pose != NULL && (pose->type == 1040 || pose->type == 1060) && (uint32_t)pose->frame < cnt)
+                    sel = (uint32_t)pose->frame; /* only their wings are animated */
                 if (sel < cnt && (size_t)o + 0x20u + (size_t)sel * 4u + 4u <= dpc_size) {
                     uint32_t ch = 0u;
                     if (sk_dpc_at(sk_rd32(dpc_data + o + 0x20u + sel * 4u), base, dpc_size, &ch) == 0) {

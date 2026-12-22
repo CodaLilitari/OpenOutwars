@@ -1,10 +1,11 @@
 /* How much of the shipped campaign runs the original's own order rules.
  *
- * ow_ua_runs_rules says which orders a class carries out by the ported rules
- * (ow_hy_rules.c, ow_hy_ground_rules.c, ow_marine.c). On the others the tactical AI of ow_ai.c moves the squad.
+ * ow_ua_runs_rules says which classes carry out their orders by the ported
+ * rules (ow_hy_rules.c, ow_hy_ground_rules.c, ow_hy_flyer_rules.c and
+ * ow_marine.c). The tactical AI of ow_ai.c moves the squads of the others.
  * This test reads the 27 single-player missions, asks about every order of
  * every squad except the player's own unit, prints the table by class and
- * pins the totals. When a rule is ported, raise them here and in
+ * pins the totals. When a class is ported, raise them here and in
  * docs/roadmap.md in the same commit.
  *
  * Needs OW_TEST_GAME_DIR; without it the test skips. */
@@ -21,9 +22,9 @@
 /* The retail campaign (GOG 1.00). */
 #define WANT_MISSIONS     27
 #define WANT_SQUADS       411
-#define WANT_SQUADS_FULL  355
+#define WANT_SQUADS_FULL  386
 #define WANT_ORDERS       611
-#define WANT_ORDERS_RULES 540
+#define WANT_ORDERS_RULES 580
 
 #define MAX_CLASSES 64
 
@@ -70,9 +71,8 @@ static void count_mission(coverage *cv)
         /* a squad without orders stands as on Hold at its current position */
         for (k = 0u; k < (u->order_count ? u->order_count : 1u); k++) {
             uint8_t cmd = u->order_count ? u->orders[k].command : 5u;
-            uint8_t tgt = u->order_count ? u->orders[k].target : 5u;
             /* Exit is the squad's own, the same for every class (0x412094) */
-            int rules = cmd == OW_ORD_EXIT_DB || ow_ua_runs_rules(u->type_id, cmd, tgt);
+            int rules = cmd == OW_ORD_EXIT_DB || ow_ua_runs_rules(u->type_id);
             t->orders++;
             t->orders_rules += rules;
             full &= rules;
