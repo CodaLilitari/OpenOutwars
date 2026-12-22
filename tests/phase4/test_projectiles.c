@@ -562,7 +562,7 @@ static void everybody(int multiplayer, int mode)
     int i;
     clear_shots();
     g_sim.mission.multiplayer = multiplayer;
-    g_sim.mp_mode = mode;
+    g_sim.mp_mode = (uint8_t)mode;
     g_sim.unit_count = EVERYBODY;
     memset(g_sim.units, 0, EVERYBODY * sizeof g_sim.units[0]);
     for (i = 0; i < EVERYBODY; i++) {
@@ -576,7 +576,7 @@ static void everybody(int multiplayer, int mode)
             ow_sim_unit *u = &g_sim.units[i];
             u->active = u->alive = 1;
             u->hp = 1000;
-            u->type_id = types[i];
+            u->type_id = (int16_t)types[i];
             u->side = types[i] >= 1000;
             u->pos[0] = i * 20000;
         }
