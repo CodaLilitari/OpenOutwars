@@ -633,9 +633,11 @@ The wrapper, game data, test builds and footage stay outside Git.
 Both classic modes (below) have to match each of these; where the original's software and Direct3D paths differ, the list says so. They are read from the code so far; the formats are in [data-files.md](data-files.md#other-formats-preliminary).
 
 - **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance (scaled by the detail level, below), an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
-- **Meshes.** Triangles and quads, culled when they face away; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
+- **Meshes.** Triangles and quads; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Triangles and quads are drawn only when they look at the camera: `render_mesh` goes by the polygon's normal, as the file has it, and its first corner (`0x4D510D`), and so does the standalone (`ow_dpc_faces`). Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
 - **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
 - **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`). The fog's distances are below.
+- **Shadows.** Only a player has one. The first of the two visuals that make him has the type `0x65` (`0x46E448`) and stands below him on the ground, turned as he is (`0x42B670`). `render_mesh` flattens that type along the world's up axis, without the polygons that look down (`0x4D7270`), and takes its levels of detail as if it were 16 times as far away. At the low detail level there are none (`0x52D1F0`). The standalone does not draw them yet.
+- **The view** is 70° wide, with square pixels, and lies above the panel while that is shown ([The player's camera](reverse-engineering.md#the-players-camera)).
 - **Still to read:** what the other detail settings below switch; how the software renderer applies its fog factors; the lantern and sensor degradation; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies. (Opcode 15's data turned out to be collision, not rendering: a heightfield, in [data-files.md](data-files.md#other-formats-preliminary).)
 
 ### Fog, clip range and detail level
@@ -656,11 +658,11 @@ When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block (
 | Float at `0x52D1E0` | 5000 | 7500 | 10000 | `render_mesh`, which compares the float at `0x1291D90` with it when `0x52D1DC` is set (`0x4D593D`) |
 | `0x52D1DC` | 1 | 1 | 0 | `render_mesh` |
 | `0x52D1D4` | 0 | 1 | 2 | `render_mesh` |
-| `0x52D1F0` | 0 | 1 | 1 | `render_mesh` and `0x4F9FC4` |
+| `0x52D1F0`, shadows | 0 | 1 | 1 | `render_mesh` (`0x4D505B`) and `0x4F9FC4` |
 | `0x52D2A4` | 0 | 0 | 1 | `0x4E6E88` |
 | `0x52D42C` | 1 | 1 | 0 | the software rasteriser (`0x4FBF38` and three others) |
 
-What the last six rows switch is not read yet.
+What the last six rows switch is not read yet, but for the shadows.
 
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 
