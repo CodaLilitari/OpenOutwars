@@ -102,6 +102,8 @@ How the game loads and draws `.dpc` models and their `.tpc` textures. The format
 
 `units_load` (`0x48C6A8`) loads each model's `.tpc` before its `.dpc`, and passes the slot `tpc_load` returns on to `dpc_fixup`.
 
+**Switches in the units' models.** A ground Hydran's model has no joints. A switch whose id is the type plus 1 picks its motion, and below each choice a switch with id type + 2 + k picks the frame: the laborer (1020) has 1021 for the motion and 1022 to 1029 for the frames, up to 33 of them. The flyers' switches 1041 and 1061 show nothing at 0; at 1 the wings beat in 10 frames, at 2 there are five. The suits have joints, and `0x49E128`, the callback that draws a marine, sets their switches with `selector_set` (`0x4CCBC4`): 0 the jets, 1 the glider, 2 the flash of the first weapon, 3 the body that walks or glides, 4 whether he has less than 25 hit points left. A model without joints looks along +y, a suit's skeleton along -y, and in the standing motion a marine's feet are 98 units below his place. The port turns and places every member that way. It moves the marines by their motions, but it still shows the Hydrans in the first frame of the first motion.
+
 ## Fog and detail level
 
 How a mission's atmosphere block and the player's detail level reach the renderer; [renderer.md](renderer.md#fog-clip-range-and-detail-level) has the whole picture.
@@ -351,15 +353,15 @@ The projectile ground sample at `0x438070` probes 320 below the projectile. A mi
 
 `0x477D12` computes the projected distance with `d0 · (d1 − d0)`, where each vector points from an endpoint to the visual. The code skips negative projections at `0x477D6D`. The test exercises both signs with both endpoints outside the sphere.
 
-The marine weapon slot (`0x49EB14`) selects a weapon after checking sight, ammunition, burst delay and cooldown. The standalone covers the default pulse and automatic rifles for Escort and Hold, and uses the assigned mission slots for escorts. The muzzle offset (`0x475628`) uses the previous yaw. The fire routine (`0x49F194`) draws spread before the direction and speed calculations at `0x4AC080` and `0x4AC123`. A projectile retains its squad and shooter identity.
+The marine weapon slot (`0x49EB14`) selects a weapon after checking sight, ammunition, burst delay and cooldown. The muzzle offset (`0x475628`) uses the previous yaw. The fire routine (`0x49F194`) draws spread before the direction and speed calculations at `0x4AC080` and `0x4AC123`. A projectile retains its squad and shooter identity.
 
-For attached laborers, mortar defenders, flying assassins and baby assassins, `0x477AA0` checks the end of a rifle segment first, then its start and then a projected distance. Inside half the radius a hit is guaranteed. In the outer region it casts a ray through the hierarchy. The standalone reads the radius from the root in `units.ff`, shares a collision scene between squads using the same model, and transforms the segment into the visual's local coordinates. This covers the oasis6 mortar hit on tick 112. The test uses the attached visual's position and rotation. Animated joints and other unit classes still need verification.
+For every attached member `0x477AA0` checks the end of a rifle segment first, then its start and then a projected distance. Inside half the radius a hit is guaranteed. In the outer region it casts a ray through the hierarchy. The standalone reads the radius from the root in `units.ff`, shares a collision scene between squads using the same model, and transforms the segment into the visual's local coordinates. This covers the oasis6 mortar hit on tick 112. The test uses the attached visual's position and rotation. In a suit it goes down the skeleton, whose joint 1 stands as the last wearer of the same suit left it (`0x4159AC`). `ow_ua_member_hits` lists the classes whose members the port hits one by one.
 
 A ground hit rolls for a ricochet at `0x4A939B`. A world hit does so at `0x4A9846` for object 1 and IDs 4000–4499. Rifles 0 and 1 request sound `0x50` when the low four bits are 0 or 1. This runs before the escort chooses its next shot. On oasis6 an automatic round hits the ground at tick 49. Omitting its sound roll changes the next weapon decision and produces a false model hit at tick 65.
 
 After the weapon update, both Escort and Hold run `0x49E708`. The idle threshold roll at `0x49E8D0` runs when the previous and current yaw agree and the displacement projected into the visual's basis has no horizontal component. At oasis6 tick 115 this leaves the mortar's retreat with probe heading −587 instead of 50. The following turn then matches the recorded X. These headings are standalone diagnostics. OWTR records the resulting positions.
 
-The mortar callback (`0x4241A0`) reaches the shared hit routine (`0x448128`). Damage (`0x454900`, `0x4548DC`) accounts for armour and minimum damage, capped at the member's remaining HP. At `0x45498A` a hit can request zero to two particles. Each available slot consumes three velocity draws. The simulation tracks the 20 slots, gravity and lifetime for subsequent draws. The lift at `0x448166` then adds `64 + 32 * (rand() & 3)` for raw damage up to five or 160 for larger hits. The visual catches up during movement. This covers the Z change at the first oasis6 hit. Other weapons, deaths, rendering and the transfer of abstract damage to individual members still need checks.
+The mortar callback (`0x4241A0`) reaches the shared hit routine (`0x448128`). Damage (`0x454900`, `0x4548DC`) accounts for armour and minimum damage, capped at the member's remaining HP. At `0x45498A` a hit can request zero to two particles. Each available slot consumes three velocity draws. The simulation tracks the 20 slots, gravity and lifetime for subsequent draws. The lift at `0x448166` then adds `64 + 32 * (rand() & 3)` for raw damage up to five or 160 for larger hits. The visual catches up during movement. This covers the Z change at the first oasis6 hit. [How squads end and come back](#how-squads-end-and-come-back) has the other classes and the deaths.
 
 Run `python3 -B tools/emulate_rifle_hits.py "$GOG"` to reproduce the isolated GOG cases in `tests/phase4/test_unit_actors.c`. The fixture places a stationary shooter and target at synthetic coordinates, intercepts projectile insertion and stubs notifications. It checks the two firing modes, cooldown and stationary motion, 28 impact and sound cases, and three seeded defender hits independently of the full replay.
 
@@ -411,7 +413,7 @@ A shot is a record of `0x44` bytes in a pool of 90 at `0xF85454`. It borrows wha
 
 **What it meets.**
 
-1. *Somebody* (`0x4A8E6D`). A shot passes through whoever fired it. A Hydran's or a vehicle's passes through everybody of the same type, and through nobody else. A marine's passes through the player and nobody else, so the player's own shots hit his squadmates: they warn him twice, and the third time they leave him for a side of their own (`0x4A1B54`, `0x414804`). On the network a player's shots pass through nobody. The proximity mines (7 and 8) spare everybody of their owner's side, vehicles too, in single player, Team War and CTF; they notice nobody in the first two seconds (until less than `0xD98` of their 3,601 ticks are left). The other two mines never notice anybody. The ball (19) can be caught by its thrower after two seconds. A contact puts the shot halfway to him. Without a blast it hurts him alone.
+1. *Somebody* (`0x4A8E6D`). A shot passes through whoever fired it. A Hydran's or a vehicle's passes through everybody of the same type, and through nobody else. A marine's passes through the player and nobody else, so the player's own shots hit his squadmates, who [take it badly](#marines). On the network a player's shots pass through nobody. The proximity mines (7 and 8) spare everybody of their owner's side, vehicles too, in single player, Team War and CTF; they notice nobody in the first two seconds (until less than `0xD98` of their 3,601 ticks are left). The other two mines never notice anybody. The ball (19) can be caught by its thrower after two seconds. A contact puts the shot halfway to him. Without a blast it hurts him alone.
 2. *The ground* (`0x438070`). Weapons 2, 10, 11, 19 and 31 bounce, with 0.8 of their speed sideways and 0.75 up, and go off once they would leave the ground at less than 1 a second; the ball never does. A mine lies still. The rest go off.
 3. *The level* (`0x4A8C4C`). The decoy and the ball bounce off it, a mine stops, the rest go off. The search ends at the first solid volume around one of up to nine points between the two positions, and that volume's id decides which structure is hit.
 
@@ -425,20 +427,78 @@ The shot goes off where its last step took it, which can be under the ground or 
 
 Two things came up there. The game computes in double precision (its runtime loads the control word `0x127F` at `0x5072B2`), while the emulator starts in single. And an angle of exactly −4096, or another negative full turn, makes `sin_cos` (`0x4C5440`) read the words on either side of its table. The one after it, which it takes for the cosine, holds the address of a font, so a seeker whose yaw came to that number would jump. The port takes the sine and cosine of a full turn there, and the tool puts the same cosine behind the table.
 
-**Not ported:** what the marines do when the player shoots them: in the port a human's shots still pass through all marines of his side; the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; the player's target lock (`auto_target_scan`, `0x436554`), in place of which the port takes whoever is nearest to the middle of the view; and the clouds, lights and trails of the explosions, which the renderer approximates. Two contacts are approximations: a squad whose class has no members of its own in the port yet is hit as one, at its place, and a player on the wings, or in another suit than the mission's, by his size and not by his model.
+**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; the player's target lock (`auto_target_scan`, `0x436554`), in place of which the port takes whoever is nearest to the middle of the view; and the clouds, lights and trails of the explosions, which the renderer approximates. Two contacts are approximations: a squad whose class has no members of its own in the port yet is hit as one, at its place, and a player on the wings, or in another suit than the mission's, by his size and not by his model.
 
-### Player squadmates
+### Marines
 
-The player flag on a single-player mission unit has two uses. It identifies the player's rally point, and it lets the load create an escort squad when the mission lists squadmates. The record at `0x530014 + 0xE8 * squad` has a player-squad flag at `+0xA5`. The loader gives it order 9. Marine types 100 through 450 share the movement slots of vtable `0x526268`. The squad's creation type is 100. The individual type selection also reads the roster (see `src/hook/mission.c`, `player_types`).
+The eight marine types (100 to 450) share one class (vtable `0x526268`, setup `0x49E3D4`): the player's squadmates and the 15 marine squads of the campaign. It has none of the Hydrans' rules, brain or steering. `marine_tick` (`0x49EEC8`) carries out the squad's order itself and then runs the common actor tick (`0x453C1C`) with its own slots for sight (`0x49EA18`), movement (`0x49EE1C`) and weapons (`0x49EB14`). The port has all of it in `src/standalone/ow_marine.c`.
 
-* **Placement.** `unit_spawn_pos` (`0x413E50`) gives the first mate rank 1 with spacing 960. The setup saves that point at `+0x1B0`. Materialization (`0x41230C`) starts the first live member at rank 0. The standalone now allocates the visual through the same selector as for other actors.
-* **Order.** In `marine_tick` (`0x49EEC8`), `0x49F644` dispatches order 9 through `0x49F378`. The player-relative target at `+0x188` comes from `0x413EDC`. It rotates rank **member + 1** at spacing **640** by the player visual's matrix, adds the player's X/Y and uses the player's Z. `0x4A05E8` considers a ray from 96 above the actor and a 320-unit ground probe (`0x4A08B0`). It can retain the movement goal or search for a detour. `0x4A09A4` selects heading. A previous clear sight line can override the heading for walking and jet movement.
-* **Sight and weapon order.** The marine vtable at actor `+0x3C` dispatches sight (`0x49EA18` at slot `+0x18`), movement (`0x49EE1C` at `+0x20`) and weapon (`0x49EB14` at `+0x24`) in that order at `0x453D3D..51`. The sight ray starts 96 above the pre-move position. A clear path to the selected member sets `+0x158`, so the weapon can roll immediately at `0x49EB9A`. Facing was already calculated. It responds on the next tick. Glide overwrites that heading from the route at `0x4A1230..46`. Escort now uses the two default rifles. Hold still implements only the first fire roll.
-* **Movement.** The move slot at `0x49EE1C` calls `0x4A0CE4` with the marine tick's 70 Hz delta. Foot and jet movement use the matrix before the yaw step. Gliders bank and pitch before projection. The local displacement at `+0x1E4` mixes three parts previous displacement with one part of the limited local vector, dividing by four toward zero. Gliders keep local X, walkers keep local Z. The inverse projection updates position. `0x4A170C` reads two pointers to the same ground query result. `0x4A1620` probes the actor again and applies gravity and the 96-unit clearance. `0x4A19C0` updates thrust.
-* **Short steps.** In the forward jet branch at `0x4A1087`, EDI still holds the delta from `0x453C26` when distance is already within the step. The short reverse walk and forward glide branches at `0x4A0FB8` and `0x4A148A` read stack words without assigning them on that path. During isolated original calls these held large values (902 and `0x49EA49`), producing a zero quotient. The standalone models that result explicitly. Other call contexts still need verification.
-* **Reporting.** The live members supply the position at squad `+0x54`, while `+0x48` tracks the player. See `units_update_tick` (`0x411E78`) and the squad writer in `src/hook/trace.c`. The standalone reports the live centroid, keeps health independent of player damage, and exposes the first live mate to the Hydran range tests. Multi-member damage, separation, fuel exhaustion, weapon selection and enemy-facing overrides still need work.
+**Who they are.** When a single-player mission lists squadmates, the load makes a squad of the player's unit, with order 9, Escort, about that unit (`0x48435E`), and sets its `+0xA5`: this is how everything else knows the player's squad. The squad is created with type 100, but each member has his type, his motions and his model from the player's roster (28 bytes each from `0xA04634`; the player comes first): the id, the sex, the suit, five weapons and, at `+0x14`, the hit points. The suit is the mission's, and ids 2 and 4 are women (`0x48B67E`). `0x4122A8` makes the type of the two, and in the heaviest suit everybody counts as a man. All have 50 hit points, and armour 2, 2, 3, 3 or 4 by the suit. A script can add a squad to the player's (`unit_join_player`, `0x4146A0`): it sets that squad's `+0xA5` and writes 4 to `0xA04650`, the first squadmate's id, so whoever joins is La Diabla. Only Rag01 does so.
 
-Run `python3 -B tools/emulate_marine_escort.py "$GOG"` with Unicorn 2.x. It verifies the executable and sine table, loads ANUB03's mission in emulated memory, attaches one visual and calls the retail marine tick with the recorded player pose and delta. No-hit queries model open air. Weapon action and skeletal animation are stubbed. The member carries state continuously within each recording. Its XYZ matched all 346 death and 500 glider samples. No recorded marine coordinates are fed back. The independent standalone regression in `tests/phase4/test_unit_actors.c` uses the ordinary replay inputs and the real level geometry. See the [review](review-2026-12-19.md#player-squad-results) for coverage.
+A squad of the campaign gets the pulse rifle and the automatic rifle. From type 200 on it draws the second and the others ([the load's draws](#the-loads-draws)). [Escort weapons](#escort-weapons-and-target-lifetime) has the squadmates' slots.
+
+**A tick.** After the timers and, for the player's squad, the remarks:
+
+1. *The order* (`0x49F644`) gives a goal and says whether he may fire. Without leave he looks where he goes, otherwise at whom he sees.
+
+| Order | Goal | Fires |
+| --- | --- | --- |
+| 0 Patrol & Evade | the nav point of the squad's step | no |
+| 1 Patrol & Defend | the same. Once somebody is in sight they take turns of 45 to 74 ticks: whoever's turn it is stops (`0xF852AC`), and so does whoever has arrived | those who stop |
+| 2 Search & Destroy | the same | yes |
+| 3 Attack | the unit or point it names, to within 960 units | yes |
+| 4 Defend | 1,600 units from what he defends, on the side of whom he sees | yes |
+| 5 Hold | a nav point, or where he is | yes |
+| 6 Freeze, 7 Exit | where he is | no |
+| 8 Hide Behind | 1,600 units beyond the thing, seen from whom he sees | no |
+| 9 Escort | in the player's squad his place in its formation, 640 units apart, which the player leads, turned with him and at his height (`0x49F378`); in any other the squad it names | yes |
+| 10 Fire On | where he is | at the point |
+| 11 Hunt | the squad's target, to within 960 units | yes |
+| 12 Flee | 4,095 units away from it | no |
+
+   When there is nobody and nothing the order could be about, the player's squad goes back to Escort (`0x486364` resets the order of `0xA026DC`), and any other stays where it is.
+
+2. *The way* (`0x4A05E8`). He goes straight on when nothing hides the goal from a point 96 above him and, on foot, when there is ground 320 units ahead or at the goal (`0x4A08B0`). Otherwise he follows the detour he has found, up to 160 units from its end. Without one he stands and tries one direction a tick (`0x4A04B8`), 10 degrees (`0x71`) further to either side each time, up to 90, and then again half as far.
+3. *The heading* (`0x4A09A4`), then the distance to the others: within 64,000 units of the player he makes way for comrades nearer than 160 units (`0x4A0A2C`).
+4. *Sight*: a ray to the squad's target, from 96 above him.
+5. *The step* (`0x4A0CE4`): 19 units a tick forwards and 9 any other way, three times that with the jet, 32 and 16 in a glider, or 48 and 9 when the mission began in the air. A quarter of the new step is mixed with three quarters of the last. On foot and with the jet he turns by up to 24 of the circle's 4,096 steps a tick, after he has moved. A glider turns by its roll, before.
+6. *The ground* (`0x4A170C`, `0x4A1620`, `0x4A19C0`). He takes to the jet when his next place has no ground within reach or he is more than 480 units above it, and walks again below that. Only the player's squad, and only in a mission that began in the air, spreads its gliders where there is no ground at all. Marines have no fuel.
+7. *The weapons* (`0x49EB14`). One roll in four ends it, unless the automatic rifle is in use. The first of the four slots that is ready, has the target within seven eighths of its range and wins a roll comes into use. He fires with the target within three or four fifths of the range and no more than 256 steps to the side, and then draws his next wait from the weapon's `ttl`. Only the player's squad heeds his order to cease fire (`0xA026E8`), and no marine ever looks at a unit's "unarmed" flag.
+8. *The motion* (`0x49E708`), which draws for the idle gestures.
+
+**Steps without a divisor.** `marine_steer` divides a step by a quotient that it computes only for a step longer than allowed. For a shorter one it finds whatever the register or the stack holds:
+
+| | Forwards | Any other way |
+| --- | --- | --- |
+| On foot | 0 | with nobody to look for, the timer `+0x4B0` (0 or `0x10` in a tick with a remark); with the target hidden, 0; with it in sight, an address |
+| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the actor before him has left. That is the frame's ticks after a marine who has not fired (`0x475809`), an address after one who has (`0x49F195`) or, mostly, after a Hydran, and 0 for the first actor of the frame |
+| Glider | 1 with the target hidden, else an address | his x |
+
+0 leaves the step as it is, and an address is so much longer than any step that nothing is left of it. The original's code on real levels (Mik01, JUG02, Anub01, oasis6 and ia01) agrees with this table.
+
+**The dead** stay with their squad. `units_update_tick` goes on ticking every attached member, whether he lives or not. A dead marine does nothing but take motion 19, sink by 10 units a tick and draw once for his idle motion, but he keeps his turn on Patrol & Defend. `0x4A0A2C` and the squad's mean position (`+0x54`) look at as many members as live, from the first on, so they can count a dead one and leave out one who lives. If he died on his feet his body stays where he fell, still stops shots (`0x477AA0` asks the visual, not the actor) and still counts as hit.
+
+**Being shot at** (`marine_notice_hit`, `0x4A1B54`; called only for a shot without a blast that touches him, `0x4A915D`, so rockets hurt without offending). A mine makes anybody complain. The rest is for the player's squad and his own shots. Each hit is an insult, or two if it comes more than 120 ticks after a warning while the grudge lasts (1,200 ticks). At one insult, five and seven he warns the player, each time more sharply, and with the seventh every squad with `+0xA5` turns on him (`player_squad_turns`, `0x414804`): it leaves his side for side 2, gets the order to attack his unit and looks for a target at once. A hit on a dead comrade counts as well.
+
+**What they say.** `0x4A2B8C` begins a line unless the one being spoken goes before it; one line at a time is spoken in the whole mission, and `mission_voice_timer_tick` (`0x4A2AEC`) counts its time at the end of the frame. `0x4A2518` plays and shows it:
+
+- Its text is string 20000 + 1000 · speaker + 10 · line + variant of `owres.dll`, behind the speaker's name (210 + speaker) and string 185, a colon. Lines 5 and 18, a last cry and the shock of a mine, are only heard.
+- Its sound is `voices\teammate\` with three letters for the speaker (`0x523888`), the line's code (`0x4A1E6C`) and the variant from 1 on. Speakers 10 and 11 are the player himself (`voices\judd`, `voices\jet`), who speaks when he gives his squad a command.
+- Lines 1 to 4 comment on wounds: at 25 hit points or fewer, 12 or fewer, and death, or when he has not spoken of one for 900 ticks. 0 asks for leave to fire after 1,800 quiet ticks, 16 breaks 5,400 quiet ticks, 15 says that there is nobody to attack.
+- The campaign's other marines only cry out: sound `0x31` (a woman's is `0x30`) at a hit that costs 25 or more, `0x33` or `0x32` when they die.
+
+**What the player sees of them.**
+
+- *Gauges.* `0x49F11F` gives the first squadmate's hit points to gauge 1 and everybody else's to gauge 2, from 0 to 50 (`0x441754`).
+- *Names.* `0x49F11A` puts a marker over each squadmate's head, drawn 128 units above him (`0x43F438`) when he is within 1,000 meters and 80 degrees of the player's heading and nothing hides him (`0x4413F3`).
+- *The radar.* `actor_tick` offers every living, attached actor (`0x4722FC`). He shows when his distance divided by 32 is at most his signature (`+0x12`) times the mission's sensor degradation, a percentage (world `+0x3BC8`, 50 to 250 in the campaign), and from anywhere for a player with the sensor pickup. The scope keeps the twenty nearest.
+- *Lines of text* wait in a queue (`0x4740E4`): eight at most, and one that equals the last one waiting is dropped. Three are shown, and the first leaves after 240 ticks (`0x474354`).
+
+**The check.** `tools/emulate_marines.py` makes squads with `unit_create` and runs `units_update_tick` on them in a world made of arithmetic, where the coordinates decide what hides whom and how high the ground is. For each of the 13 orders there are 24 squads of 130 ticks, the player's and others, on foot, with jets and in gliders, whose targets come and go and who are shot at. The player shoots at 24 more of his own until they turn on him, and six rest for 900 ticks. `tests/phase4/test_marines.c` makes the same 47,160 records: places, angles, goals, weapons, motions, sounds, lines and the generator's state. `tests/phase4/test_squads.c` checks how the rest of the game treats them.
+
+`tools/emulate_marine_escort.py` runs one squadmate against two recordings, with the recorded player pose and delta and no hits. His position matches all 346 samples of ANUB03_death and all 500 of ANUB03_glider. In the port's own replays the squadmate matches in all five recordings that have one, on every tick (`tests/phase4/test_unit_actors.c`).
+
+**Not ported:** the commands that the player can give his squad (`0x486394`: attack my target, hunt, hold, flee, escort, cease fire), each with a line of his own; the sound that stands in for a missing line (`hdsetmsg.wav`); the split of a text of more than 78 characters into two lines; and the exact radar scope, for which the port draws its own.
 
 ### Escort weapons and target lifetime
 
@@ -776,7 +836,7 @@ The Hydran ground actors carry a steering object at `+0x18C`, built on the body 
 | 7 Exit | goes inactive | — |
 | 6, 8, 9, 10, 11 Hunt, 12 Flee | nothing | no |
 
-3. The squad's position is then averaged over the live members into `+0x54`; a squad linked to the player takes the player's position, angles and order.
+3. The squad's position is then averaged into `+0x54`, over as many members as live, from the first one on. A squad of the player's (`+0xA5`) takes his position and angles and a copy of the order he has for it (`0xA026DC`), which its members follow from the next tick on.
 4. **The waypoint tick** (`0x411808`) for an active squad with anyone alive, whatever its order: when the squad has reached the nav of its step (`+0x98`), it posts "unit reaches nav point" (event 1, the unit, 4, the nav), then moves to the next step and wraps at the count of the order it has after the event. A Hold at the current location writes no count or nav into its record, so on a record nothing used before (the squad array at `0x530014` is never cleared) it reads nav 0, and a squad on Hold within nav 0's radius posts the event every tick. The port reads the record that way.
 
 **The abstract move** (`squad_abstract_move`, `0x4124DC`) steps the squad's position toward the target by `(ticks << 5) / 2` (`ticks << 7` for six flying types) along the distance `min / 2 + max + |dz| / 4`, in 32-bit arithmetic. The step is not clamped, so a squad closer than a step overshoots, and nothing keeps it on the ground: an unmaterialized squad moves in a straight line, height included.
@@ -786,6 +846,31 @@ The Hydran ground actors carry a steering object at `+0x18C`, built on the body 
 **Targets.** `squad_acquire_target` scans the actor list (`0x64B1DC`): every actor the factory made, appended as it was made (`0x435994`), with the players after the squads' members. For each live actor of another side the score is its signature (`+0x12`) less its distance divided by 32 (at least 1), plus 20 for the current target and 200 for a member of the squad an Attack order names, in 16-bit arithmetic. The highest positive score wins, the first one on a tie. Any actor found, the player's included, makes `+0xDA` 1, which is what stops an unmaterialized squad on Search & Destroy. In single-player levels the standalone runs this scan (`src/standalone/ow_ai.c`); elsewhere it still scores squads.
 
 **The port** (`src/standalone/ow_ai.c`, `ow_units_core.c`, `ow_sim.c`) does all of this but the members of classes not ported: the abstract move is the original's on cases run under emulation (`tests/phase4/test_hy_rules.c`), and the standalone's own checks of nav arrivals for squads are gone. In the round 2 recordings the eight unmaterialized squads that moved apart from the original on the first tick now match it: three for the whole recording, and the others until they materialize or take damage.
+
+### How squads end and come back
+
+**A hit** goes through the member's damage slot (vtable `+0x08`). `actor_damage` (`0x454900`) does nothing to an invulnerable one (`+0x44`). `actor_damage_hp` (`0x4548DC`) takes off what the armour leaves, but at least the weapon's minimum, and posts "unit receives damage" (event 1, the unit, 2; or 1 when he has lost nothing), for the deadly hit too (`0x4547A1`). `trigger_match` (`0x485B98`) lets an event of 1 to 3 fire every trigger that waits for less, so a deadly hit counts twice for whoever counts hits: once as a hit and once as the death. Anub02, Dead04, OASIS5, Rag03 and rag05 do. The impacts follow (`0x45498A`), and at last a ground Hydran jumps (`0x448128`), even an invulnerable or a dead one.
+
+**A death** (`actor_die`, `0x453EA0`, the vtable's `+0x30`) sets the hit points to 0 and takes one off the squad's count (`+0x3B`). If the player could see him (the visual's `+0x0C`), it goes by the class (`0x45451D`):
+
+| Types | Breaks | Rises first | Burst | Sounds |
+| --- | --- | ---: | --- | --- |
+| 1000, 1020, 1030, 1060 to 1090, 1110, 1150, 1160, 1190, 1210, 1230 to 1260 | yes | 160 | `0x180` | `4F 48 4F` |
+| 1040 | yes | 160 | `0x280` | `4F 4E 48 4F` |
+| 1100 | yes | - | `0x1E0` | `6D 4F 4E` |
+| 1140 | yes | - | six all around it, `0x280` to `0x660` | `93 4E 4F 9A 54 69 48` |
+| 1170 (`0x4767F4`), 1270 (`0x4478FC`) | yes | 160 | `0x1400`, 6,400 units below | `A3 54 48` |
+| 1200, 5012 | no | - | `0x780` | `4E 4F` |
+| 1300, 5028, 5040, 5050, 5060 | yes | - | `0x500` | `6D 4E` |
+| 100 to 450 | no | 160 | `0x280` | `4F 4E`, and `33` (a woman's is `32`) but for the player's squad |
+
+Whoever breaks takes one of the four slots for fragments in the whole game (`0x4E4B08`) and draws 12 times for it, or not at all when none is free. The last member's death posts "unit is destroyed" (3), and the squad stays active. A dropship of type 5012 is not taken off the count (`0x453EED`), so its squad counts as living until its next update in sight finds nobody. In the recording of Mik01 it is shot out of sight and stays at flags 3 with 0 hit points to the end.
+
+**The script** kills a squad with `unit_kill` (`0x414364`, for "eliminate" as for "clear active"): everybody who lives dies as above. Two squads of Mik01 and five of Rag03 end like this. "Initialize" (`unit_activate`, `0x4143E0`) is more than switching one on. The squad becomes active on its first order, everybody is back with full hit points, and they stand around the `.MIS` position in formation at the load's distance, turned by the matrix that the squad's last update began with (`+0x68`). Nobody is seen at first: the visuals are given back, and the cooldown is 90 ticks. Sound `0x61` comes from each place. It posts nothing. Mik01 calls its three defenders back whenever they are dead, Dead04 two flying berzerkers every five minutes, and OASIS5 two squads of laborers once each. For a unit flagged as the striker, which no shipped mission has, the action only sets `0xA03805`, and nothing reads that.
+
+**The check.** `tools/emulate_squad_ends.py` lets two members of a squad of each of the 36 classes die, the second one with no slot free for his fragments, hits members of two marine types and of the 13 other types that the port hits one by one, and has five squads killed and called back by the script. `tests/phase4/test_unit_actors.c` gets the same places, hit points, events, sounds, bursts and generator states. `tests/phase4/test_squads.c` plays the scripts in a level.
+
+In the port `ow_ua_member_damage`, `ow_ua_member_die` and `ow_ua_revive` (`src/standalone/ow_unit_actors.c`) are these three, and `ow_sim.c` has the events and the actions. A squad that the port still moves as a whole also loses its hit points as one, and all of it bursts together when they are gone.
 
 ## Names from the developers' logs
 
