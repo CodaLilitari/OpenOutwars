@@ -1178,9 +1178,6 @@ static int32_t dpc_parse_mesh_local(const uint8_t *data, size_t size, uint32_t b
         base_r = (uint8_t)((colour >> 16) & 0xFFu);
         base_g = (uint8_t)((colour >> 8) & 0xFFu);
         base_b = (uint8_t)(colour & 0xFFu);
-        if (base_r == 0u && base_g == 0u && base_b == 0u) {
-            base_r = base_g = base_b = 196u;
-        }
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {

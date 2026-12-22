@@ -307,9 +307,6 @@ static void sk_emit_mesh_into_node(const uint8_t *data, size_t size, uint32_t ba
         base_r = (uint8_t)fminf(255.0f, (float)((colour >> 16) & 0xFFu) * shade);
         base_g = (uint8_t)fminf(255.0f, (float)((colour >> 8) & 0xFFu) * shade);
         base_b = (uint8_t)fminf(255.0f, (float)(colour & 0xFFu) * shade);
-        if (base_r == 0u && base_g == 0u && base_b == 0u) {
-            base_r = base_g = base_b = (uint8_t)(210.0f * shade);
-        }
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
