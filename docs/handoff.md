@@ -47,7 +47,7 @@ builds and brought it to `main` (#34).
   match on every tick.
   - #36 completed the laborers and the three defenders: Hold's guard posts, the
     defenders' Freeze and attacks on another squad.
-  - After it came the three assassins with their
+  - #37 completed the three assassins, with their
     [grab at the player](reverse-engineering.md#the-walking-assassin) and their
     second weapon.
 - **Found on the way to the grab, and fixed:**
@@ -58,14 +58,39 @@ builds and brought it to `main` (#34).
     player.
   - Only four player weapons hit the members of a squad one by one, and only
     in four classes. All of them do now, in eight classes.
-- **Open:** the enemy's guided weapons (22, 23, 25, 28, 33 and 34) fly
-  straight. The original launches them through `0x475418` with a target, and
-  the function that makes them (`0x4AA084`) picks a speed, an acceleration and
-  a turn rate for each. The steering itself (`0x451A80`, `0x451770`) is ported
-  for the player's. `ai_primary_shot` in `src/standalone/ow_ai.c` is where a
-  target has to go in.
-- **To carry on** with the goal: the berzerkers (1150 and 1160), then the other
-  ground classes. One Hold (`0x47E3D8`) serves all six of them, and
+- **Every shot is made, flies and goes off as in the original**
+  ([Projectiles](reverse-engineering.md#projectiles)). From the launch to the
+  blast, all 40 weapons give the same numbers as the original's code under
+  emulation (`tools/emulate_projectiles.py`, `tests/phase4/test_projectiles.c`),
+  and so do 400 steps of a shot on each of the 38 levels. The enemy's guided
+  weapons now steer at their target, the small defender fires four seekers
+  where it had one straight shot, and missiles leave at half their speed and
+  gain the rest on the way.
+- **Found on the way to that, and fixed:**
+  - Two columns of the weapon table were mixed up. The radius of a blast was
+    how near a shot must pass to touch somebody, and the real radius pushed
+    players sideways. The original pushes nobody.
+  - A shot that hits the ground was lifted onto it before it went off. The
+    original leaves it where its last step took it, so the ground shields
+    whoever stands above.
+  - The chase camera, whose angles turn the muzzles of the player's guns, rose
+    behind the body by the aim's pitch and not by its own.
+- **Open about shots:**
+  - In the original the player's shots hit his squadmates. They warn him
+    twice, and the third time they leave him for a side of their own
+    (`0x4A1B54`, `0x414804`). In the port his shots still pass through them
+    (`shot_notices` in `ow_combat.c`), because marines are not hit one by one
+    yet (`ow_ua_member_hits`) and their answer is not ported.
+  - The bolt of weapon 34 (type 1270) does not drag its victim back
+    (`0x43883C`).
+  - A guided shot of the player's takes whoever is nearest to the middle of the
+    view: the target lock (`0x436554`) is not ported.
+  - A squad whose class has no members of its own yet still shoots and is hit
+    as one. A player on the wings, or in another suit than the mission's, is
+    hit by his size and not by his model.
+- **To carry on:** first the marines, hit one by one, with their answer to
+  friendly fire (above). Then, for the goal, the berzerkers (1150 and 1160) and
+  the other ground classes. One Hold (`0x47E3D8`) serves all six of them, and
   `emulate_laborer_rules.py --orders` already holds the original's records for
   it. Port it, then each family's own fight at `+0x184`
   ([The rules by class](reverse-engineering.md#the-rules-by-class)), return 1
@@ -438,7 +463,8 @@ branch `red/wip-walking-assassin`:
 - **First divergence of each recording:**
   `python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG install>`.
 - **Emulation tools** (`tools/emulate_laborer_rules.py`,
-  `tools/emulate_steering.py`, `tools/emulate_unit_load.py`): they need the
+  `tools/emulate_projectiles.py`, `tools/emulate_steering.py`,
+  `tools/emulate_unit_load.py`): they need the
   `unicorn` Python package and the GOG 1.00 `outwars.exe`, and print the
   goldens that the tests paste in.
 
