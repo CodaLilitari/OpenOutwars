@@ -91,6 +91,13 @@ enum {
     OW_MARINE_LINE_READY = 0,     /* while the squad holds its fire */
     OW_MARINE_LINE_HURT = 1,      /* and 2, 3 by what is left; 4 when he dies */
     OW_MARINE_LINE_LAST = 5,
+    OW_MARINE_LINE_ATTACK = 7,    /* the player's commands, and the answers */
+    OW_MARINE_LINE_HUNT = 8,
+    OW_MARINE_LINE_REJOIN = 9,
+    OW_MARINE_LINE_HOLD = 10,
+    OW_MARINE_LINE_WITHDRAW = 11,
+    OW_MARINE_LINE_CEASE = 12,
+    OW_MARINE_LINE_FIRE = 13,
     OW_MARINE_LINE_NO_TARGET = 0xF,
     OW_MARINE_LINE_QUIET = 0x10,
     OW_MARINE_LINE_WARNING = 0x11,
@@ -102,7 +109,7 @@ enum {
 typedef struct ow_marine_voice {
     int32_t  line;        /* 0xF852B8 */
     int32_t  elapsed;     /* 0xF852BC: ticks, up to 700 */
-    int32_t  speaker;     /* 0x52BBCC: a squadmate's id */
+    int32_t  speaker;     /* 0x52BBCC: a squadmate's id, or OW_MARINE_PLAYER */
     int32_t  source;      /* 0x52BBD0 */
     int32_t  variant;     /* 0xF852C0 */
 } ow_marine_voice;
@@ -115,6 +122,8 @@ typedef struct ow_actor_noise {
     int32_t pos[3];
     int32_t burst;        /* the size that 0x431E54 gives the burst; 0: none */
 } ow_actor_noise;
+
+#define OW_MARINE_PLAYER 10 /* the player as a speaker, and 11 when it is a woman */
 
 #define OW_ACTOR_NOISES 64
 enum {
@@ -192,12 +201,22 @@ int32_t ow_marine_damage(struct ow_unit_actors *ua, uint32_t s, int32_t m, int32
 /* actor_die (0x453EA0) for a marine, whatever killed him. */
 void ow_marine_die(struct ow_unit_actors *ua, uint32_t s, int32_t m);
 
+/* player_squad_command (0x486394): the player tells his squad to attack a unit
+ * (OW_ORD_ATTACK), to hunt, hold or flee, or to come along with him again
+ * (OW_ORD_ESCORT). That is written to order, which the squad takes over at the
+ * end of its next update. OW_SQUAD_FIRE has it cease fire and, the next time,
+ * fire at will, which an attack and a hunt mean too. He says it, and the first
+ * of them who lives answers. Returns 0, and nothing happens, when nobody does,
+ * and for an attack on nobody (unit below 0). */
+int  ow_marine_command(struct ow_unit_actors *ua, int32_t command, int32_t unit, int32_t player_unit, int woman,
+                       ow_hy_order_view *order, int *cease_fire, uint32_t *seed);
+
 /* 0x4A2B8C: begins a line unless the one being spoken goes before it. */
 int  ow_marine_say(ow_marine_common *c, int32_t source, int32_t speaker, int32_t line, int32_t variant);
 
 /* 0x4A2518: the file of a line's sound, and the three strings that are shown
  * one after another: who speaks, a colon, the line. Returns 0 for a line that
- * is only heard. */
+ * is only heard, as all of the player's are. */
 #define OW_MARINE_LINE_FILE 40
 int  ow_marine_line_show(int32_t id, char file[OW_MARINE_LINE_FILE], int32_t strings[3]);
 

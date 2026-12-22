@@ -17,6 +17,7 @@
 #include "standalone/ow_mission_core.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_structures.h"
+#include "standalone/ow_target_lock.h"
 #include "vfs/ow_pe_rsrc.h"
 
 #include <stddef.h>
@@ -69,7 +70,19 @@ enum {
     OW_SIM_ACT_USE_SWITCH     = 1u << 16,
     OW_SIM_ACT_REMOTE_DET     = 1u << 17,
     OW_SIM_ACT_CROUCH_TOGGLE  = 1u << 18,
-    OW_SIM_ACT_SUIT_NEXT      = 1u << 19
+    OW_SIM_ACT_SUIT_NEXT      = 1u << 19,
+    /* The player's commands to his squad, and the menu of them. The menu's
+     * letters give the same actions while it is open (ow_sim_step). */
+    OW_SIM_ACT_SQUAD_MENU     = 1u << 20,
+    OW_SIM_ACT_SQUAD_ATTACK   = 1u << 21, /* his target; without one, a hunt */
+    OW_SIM_ACT_SQUAD_HUNT     = 1u << 22,
+    OW_SIM_ACT_SQUAD_REJOIN   = 1u << 23,
+    OW_SIM_ACT_SQUAD_HOLD     = 1u << 24,
+    OW_SIM_ACT_SQUAD_WITHDRAW = 1u << 25,
+    OW_SIM_ACT_SQUAD_FIRE     = 1u << 26, /* cease fire, and the next time fire at will */
+    /* His target: whoever is nearest to the middle of the view, and nobody */
+    OW_SIM_ACT_LOCK           = 1u << 27,
+    OW_SIM_ACT_UNLOCK         = 1u << 28
 };
 
 /* Simulation physics mode: LEGACY preserves Phase 4 baseline hashes;
@@ -106,6 +119,23 @@ typedef struct ow_flag_state {
     int32_t drop_timer_ms;
 } ow_flag_state;
 
+/* What a missile or a seeker flies at. The original has a pointer to a
+ * position there, which it keeps whatever becomes of the owner. */
+typedef enum ow_aim_kind {
+    OW_AIM_NOTHING = 0,
+    OW_AIM_PLAYER,  /* a player, by slot */
+    OW_AIM_SQUAD,   /* a squad, by its number in the mission */
+    OW_AIM_ACTOR,   /* a squad's member, by its place in the actor table */
+    OW_AIM_SHOT,    /* a decoy grenade, by its place in the pool of shots */
+    OW_AIM_PLACE    /* a place that stays */
+} ow_aim_kind;
+
+typedef struct ow_aim {
+    int32_t kind;   /* ow_aim_kind */
+    int32_t index;
+    int32_t pos[3]; /* where it was last seen */
+} ow_aim;
+
 /* Stage 2 per-player combat, suit, glider & animation extension */
 typedef struct ow_player_combat_ext {
     int32_t suit_class;          /* 0=Infantry, 1=Scout, 2=Combat, 3=Assault, 4=Dreadnaut */
@@ -130,8 +160,9 @@ typedef struct ow_player_combat_ext {
     int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
     int32_t respawn_ticks;       /* 0 = alive; >0 = pending respawn */
     int32_t respawn_wait_ms;     /* 2000ms MP respawn lock */
-    int32_t locked_target_unit;  /* -1 or unit index */
-    int32_t locked_target_player;/* -1 or player slot */
+    ow_lock lock;                /* whom he has as his target, by the place in combat_lock_list, */
+    ow_aim  target;              /* and who and where that is, or OW_AIM_NOTHING */
+    int32_t target_in_range;     /* the weapon in use reaches there: the reticle is red */
     int32_t carrying_flag_team;  /* -1 = none, 0 = blue, 1 = red, 2 = cyball/outball */
     int32_t team;                /* 0 = blue/alpha, 1 = red/beta */
     int32_t score;
@@ -334,23 +365,6 @@ typedef struct ow_sim_pickup {
                        * 0x46DDA8), cleared when a structure nearby is destroyed */
 } ow_sim_pickup;
 
-/* What a missile or a seeker flies at. The original has a pointer to a
- * position there, which it keeps whatever becomes of the owner. */
-typedef enum ow_aim_kind {
-    OW_AIM_NOTHING = 0,
-    OW_AIM_PLAYER,  /* a player, by slot */
-    OW_AIM_SQUAD,   /* a squad, by its number in the mission */
-    OW_AIM_ACTOR,   /* a squad's member, by its place in the actor table */
-    OW_AIM_SHOT,    /* a decoy grenade, by its place in the pool of shots */
-    OW_AIM_PLACE    /* a place that stays */
-} ow_aim_kind;
-
-typedef struct ow_aim {
-    int32_t kind;   /* ow_aim_kind */
-    int32_t index;
-    int32_t pos[3]; /* where it was last seen */
-} ow_aim;
-
 /* A shot in the air or a mine on the ground: one record of the original's
  * pool (0xF85454) */
 typedef struct ow_sim_projectile {
@@ -391,6 +405,9 @@ typedef struct ow_sim {
 
     ow_sim_input   input;
     uint32_t       prev_actions;
+    int            squad_menu;     /* the menu of his commands to his squad is open (+0x462F) */
+    uint8_t        squad_keys;     /* which of its letters are down, */
+    uint8_t        squad_taken;    /* and which of them have chosen and do nothing else until let go */
     ow_sim_player  player;
 
     uint8_t        flags[OW_MIS_MAX_FLAGS];
@@ -490,6 +507,10 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed);
 void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in);
 /* Merge the action mask and held scan codes, also used for agent receipts. */
 uint32_t ow_sim_resolve_actions(const ow_sim_input *in);
+
+/* How far off the radar and the lock on a target pick somebody up: so many
+ * hundredths of his signature (0x748508), by the mission */
+int32_t ow_sim_sensor_percent(const ow_sim *sim);
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 

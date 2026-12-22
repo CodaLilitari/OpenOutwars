@@ -1,6 +1,7 @@
 /* ow_marine.c - the marines (see the header). */
 #include "ow_marine.h"
 
+#include "ow_ai.h"
 #include "ow_body_core.h"
 #include "ow_collide.h"
 #include "ow_combat.h"
@@ -89,10 +90,19 @@ int ow_marine_line_show(int32_t id, char file[OW_MARINE_LINE_FILE], int32_t stri
         "rpf", "iua", "iah", "ihb", "iai", "iad", "ide", "iat", "ead", "rtf",
         "hmp", "iar", "hmf", "ptf", "ric", "dtd", "cst", "ff", "grnt"
     };
+    static const char *const his[OW_MARINE_LINE_NONE] = { /* 0x4A2480, 0x4A24CC */
+        "idle", "ma", "mf", "res", "die", "bc", "bc", "at", "ee", "rf",
+        "hp", "fb", "cf", "fw", "bc", "bc", "bc", "bc", "grnt"
+    };
     const int32_t speaker = (id - OW_MARINE_LINES) / 1000, line = (id - OW_MARINE_LINES) % 1000 / 10;
     file[0] = '\0';
-    if (id < OW_MARINE_LINES || speaker > 9 || line >= OW_MARINE_LINE_NONE)
+    if (id < OW_MARINE_LINES || speaker > OW_MARINE_PLAYER + 1 || line >= OW_MARINE_LINE_NONE)
         return 0;
+    if (speaker >= OW_MARINE_PLAYER) {
+        snprintf(file, OW_MARINE_LINE_FILE, "voices/%s%s%d.wav", speaker == OW_MARINE_PLAYER ? "judd/jud" : "jet/jet",
+                 his[line], (int)(id % 10) + 1);
+        return 0;
+    }
     if (line == OW_MARINE_LINE_LAST)
         snprintf(file, OW_MARINE_LINE_FILE, "voices/teammate/%s%s.wav", speakers[speaker], lines[line]);
     else
@@ -147,10 +157,73 @@ static int32_t marine_id(const ow_marine_common *common, const ow_marine *m)
 }
 
 /* 0x4A2B30: a line in one of its three wordings */
-static void marine_remark(ow_marine_common *common, const ow_marine *m, int32_t line, uint32_t *seed)
+static void marine_voice(ow_marine_common *common, int32_t source, int32_t speaker, int32_t line, uint32_t *seed)
 {
     const int32_t r = ow_unit_rand(seed) % 9;
-    (void)ow_marine_say(common, m->number, marine_id(common, m), line, r < 4 ? 0 : r < 7 ? 1 : 2);
+    int32_t variant = r < 4 ? 0 : r < 7 ? 1 : 2;
+    if (source > 9)
+        variant = ow_unit_rand(seed) % 3;
+    (void)ow_marine_say(common, source, speaker, line, variant);
+}
+
+static void marine_remark(ow_marine_common *common, const ow_marine *m, int32_t line, uint32_t *seed)
+{
+    marine_voice(common, m->number, marine_id(common, m), line, seed);
+}
+
+/* 0x41494C: the place of the first of the player's squad who lives in the list
+ * of actors, or -1 */
+static int32_t marine_first_mate(const ow_unit_actors *ua, const ow_marine **mate)
+{
+    uint32_t s;
+    int32_t m;
+    for (s = 0; s < ua->squad_count; s++)
+        for (m = 0; ua->squads[s].escort && m < ua->squads[s].members && m < OW_UA_MAX_MEMBERS; m++)
+            if (ua->squads[s].m[m].marine.hp > 0) {
+                *mate = &ua->squads[s].m[m].marine;
+                return ua->squads[s].first_actor + m;
+            }
+    return -1;
+}
+
+int ow_marine_command(ow_unit_actors *ua, int32_t command, int32_t unit, int32_t player_unit, int woman,
+                      ow_hy_order_view *order, int *cease_fire, uint32_t *seed)
+{
+    const ow_marine *mate = NULL;
+    const int32_t index = marine_first_mate(ua, &mate);
+    int32_t line;
+    if (index < 0)
+        return 0;
+    switch (command) {
+    case OW_ORD_ATTACK:
+        if (unit < 0)
+            return 0;
+        line = OW_MARINE_LINE_ATTACK;
+        break;
+    case OW_ORD_HUNT:   line = OW_MARINE_LINE_HUNT; break;
+    case OW_ORD_ESCORT: line = OW_MARINE_LINE_REJOIN; break;
+    case OW_ORD_HOLD:   line = OW_MARINE_LINE_HOLD; break;
+    case OW_ORD_FLEE:   line = OW_MARINE_LINE_WITHDRAW; break;
+    case OW_SQUAD_FIRE:
+        *cease_fire = !*cease_fire;
+        line = *cease_fire ? OW_MARINE_LINE_CEASE : OW_MARINE_LINE_FIRE;
+        break;
+    default:
+        return 0;
+    }
+    if (command == OW_ORD_ATTACK || command == OW_ORD_HUNT)
+        *cease_fire = 0;
+    if (command != OW_SQUAD_FIRE) {
+        const int about = command == OW_ORD_ATTACK || command == OW_ORD_ESCORT;
+        order->command = (uint8_t)command;
+        order->target = about ? 0 : 5;
+        order->len = (uint8_t)about;
+        if (about)
+            order->nav[0] = (uint8_t)(command == OW_ORD_ATTACK ? unit : player_unit);
+    }
+    marine_voice(&ua->marines, 0, OW_MARINE_PLAYER + (woman != 0), line, seed);
+    marine_voice(&ua->marines, index, marine_id(&ua->marines, mate), line, seed);
+    return 1;
 }
 
 /* ---- setup ---------------------------------------------------------------- */

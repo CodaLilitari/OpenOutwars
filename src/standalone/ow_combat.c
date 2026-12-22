@@ -242,35 +242,6 @@ static void combat_sync_local_legacy_fields(ow_sim *sim)
     }
 }
 
-static uint32_t combat_resolve_actions(const ow_sim_input *in)
-{
-    uint32_t acts;
-    if (in == NULL) return 0u;
-    acts = in->actions;
-    if (in->has_dik) {
-        if ((in->dik_keys[OW_DIK_W] & 0x80u) || (in->dik_keys[OW_DIK_UP] & 0x80u)) {
-            acts |= OW_SIM_ACT_FORWARD;
-        }
-        if ((in->dik_keys[OW_DIK_S] & 0x80u) || (in->dik_keys[OW_DIK_DOWN] & 0x80u)) {
-            acts |= OW_SIM_ACT_BACK;
-        }
-        if (in->dik_keys[OW_DIK_A] & 0x80u) acts |= OW_SIM_ACT_STRAFE_LEFT;
-        if (in->dik_keys[OW_DIK_D] & 0x80u) acts |= OW_SIM_ACT_STRAFE_RIGHT;
-        if (in->dik_keys[OW_DIK_LEFT] & 0x80u) acts |= OW_SIM_ACT_TURN_LEFT;
-        if (in->dik_keys[OW_DIK_RIGHT] & 0x80u) acts |= OW_SIM_ACT_TURN_RIGHT;
-        if (in->dik_keys[OW_DIK_SPACE] & 0x80u) acts |= OW_SIM_ACT_JUMP;
-        if (in->dik_keys[OW_DIK_LCONTROL] & 0x80u) acts |= OW_SIM_ACT_FIRE_PRIMARY;
-        if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_CAMERA_TOGGLE;
-        if (in->dik_keys[OW_DIK_G] & 0x80u) acts |= OW_SIM_ACT_GLIDER;
-        if (in->dik_keys[OW_DIK_R] & 0x80u) acts |= OW_SIM_ACT_RELOAD;
-        if (in->dik_keys[OW_DIK_E] & 0x80u) acts |= OW_SIM_ACT_WEAP_NEXT;
-        if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
-        if (in->dik_keys[OW_DIK_F] & 0x80u) acts |= OW_SIM_ACT_USE_SWITCH;
-        if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
-    }
-    return acts;
-}
-
 /* Retail .MIS loadout index -> weapon ID mapper (0x4729B4).
  * Out-of-range indices MUST return -1 (never fall through to top-tier weapons). */
 static int32_t combat_map_rifle_weapon(int32_t idx)
@@ -867,6 +838,15 @@ void ow_combat_reset(ow_sim *sim)
  * Suit & Weapon Loadout Configuration (0x47351B..0x4738A5)
  * --------------------------------------------------------------------------- */
 
+/* As every player begins (0x472C43, 0x472FF4) */
+static void combat_forget_target(ow_player_combat_ext *pc)
+{
+    memset(&pc->target, 0, sizeof pc->target);
+    pc->lock.actor      = -1;
+    pc->lock.locked     = 0;
+    pc->target_in_range = 0;
+}
+
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
                                   int gender, const int32_t weapons_5[5])
 {
@@ -919,9 +899,8 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     rp->combat.anti_jump_burn_ticks = 0;
     rp->combat.respawn_ticks        = 0;
     rp->combat.respawn_wait_ms      = 0;
-    rp->combat.locked_target_unit   = -1;
-    rp->combat.locked_target_player = -1;
     rp->combat.carrying_flag_team   = -1;
+    combat_forget_target(&rp->combat);
 
     /* Preserve exact .MIS spawn angles if already initialized on this slot */
     {
@@ -1752,84 +1731,92 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
 
 /* ---- the player's weapons ------------------------------------------------- */
 
-/* What a missile of the player's is launched at. The original's lock
- * (0x436390, 0x436554) is not ported: this takes whoever is nearest to the
- * middle of the view. */
-static void combat_auto_acquire_target(const ow_sim *sim, int shooter_slot,
-                                       int32_t max_range, ow_aim *aim)
+/* Everybody whom a player can have as his target: the members of all squads
+ * in sight, the players, and units of a kind that the original does not have,
+ * which are moved as a whole. Each keeps his place in this list for the whole
+ * mission. The player's own side is 0 for the lock, whatever becomes of his
+ * squad (0x472C21), and in a game of teams his team; where nobody has a team
+ * he finds all others, or all count as one side (0x472DD3, 0x472E09). */
+enum {
+    LOCK_PLAYERS = OW_AI_LOCK_ACTORS,
+    LOCK_UNITS   = LOCK_PLAYERS + (int)OW_SIM_MAX_PLAYERS,
+    LOCK_CAP     = LOCK_UNITS + (int)OW_MIS_MAX_UNITS
+};
+
+static void combat_lock_list(const ow_sim *sim, int slot, ow_lock_actor who[LOCK_CAP])
 {
-    const ow_sim_remote_player *sp;
-    float yaw_r, fx, fy;
-    float best_score = -1.0f;
+    const ow_sim_remote_player *own = &sim->players[slot];
+    const int teams = sim->mp_mode >= OW_MP_MODE_TEAM_WAR;
+    const int one_side = sim->mp_mode == OW_MP_MODE_ASSASSIN || sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG;
+    const int32_t side = teams ? own->combat.team : 0;
     uint32_t i;
-
-    memset(aim, 0, sizeof *aim);
-    if (sim == NULL || !combat_valid_slot(shooter_slot)) return;
-    sp = &sim->players[shooter_slot];
-    if (sp->combat.locked_target_unit >= 0 &&
-        (uint32_t)sp->combat.locked_target_unit < sim->unit_count &&
-        sim->units[sp->combat.locked_target_unit].alive) {
-        aim->kind  = OW_AIM_SQUAD;
-        aim->index = sp->combat.locked_target_unit;
-        return;
-    }
-    if (combat_valid_slot(sp->combat.locked_target_player) &&
-        sim->players[sp->combat.locked_target_player].active &&
-        sim->players[sp->combat.locked_target_player].alive &&
-        sim->players[sp->combat.locked_target_player].combat.cloak_ticks == 0) {
-        aim->kind  = OW_AIM_PLAYER;
-        aim->index = sp->combat.locked_target_player;
-        return;
-    }
-
-    yaw_r = sp->yaw_deg * (OW_PI_F / 180.0f);
-    fx    = sinf(yaw_r);
-    fy    = cosf(yaw_r);
-
-    /* Check enemy players first in MP */
+    memset(who, 0, LOCK_CAP * sizeof *who);
+    ow_ai_lock_actors(sim, side, who, OW_AI_LOCK_ACTORS);
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        const ow_sim_remote_player *tp = &sim->players[i];
-        float dx, dy, dz, d, dot, sc;
-        if ((int)i == shooter_slot || !tp->active || !tp->alive) continue;
-        if (tp->combat.cloak_ticks > 0 && sp->combat.sensor_shield_ticks == 0) continue;
-        if ((sim->mp_mode == OW_MP_MODE_TEAM_WAR || sim->mp_mode == OW_MP_MODE_CTF ||
-             sim->mp_mode == OW_MP_MODE_RUGBY) && tp->combat.team == sp->combat.team) {
-            continue;
-        }
-        dx = (float)((int64_t)tp->pos[0] - (int64_t)sp->pos[0]);
-        dy = (float)((int64_t)tp->pos[1] - (int64_t)sp->pos[1]);
-        dz = (float)((int64_t)tp->pos[2] - (int64_t)sp->pos[2]);
-        d  = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (d < 1.0f || d > (float)max_range) continue;
-        dot = (dx * fx + dy * fy) / d;
-        if (dot < 0.35f) continue;
-        sc = dot * 1000.0f - d * 0.05f;
-        if (sc > best_score) {
-            best_score = sc;
-            aim->kind  = OW_AIM_PLAYER;
-            aim->index = (int32_t)i;
-        }
+        const ow_sim_remote_player *rp = &sim->players[i];
+        ow_lock_actor *a = &who[LOCK_PLAYERS + i];
+        a->there = (int)i != slot && rp->active && rp->alive && rp->hp > 0;
+        a->friendly = teams ? rp->combat.team == side : one_side;
+        a->by_key = one_side;
+        a->signature = rp->combat.radar_sig;
+        memcpy(a->pos, rp->pos, sizeof a->pos);
     }
-
-    /* Check enemy units */
-    for (i = 0u; i < sim->unit_count; i++) {
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         const ow_sim_unit *u = &sim->units[i];
-        float dx, dy, dz, d, dot, sc;
-        if (!u->active || !u->alive || u->is_player || u->side != 1) continue;
-        dx = (float)((int64_t)u->pos[0] - (int64_t)sp->pos[0]);
-        dy = (float)((int64_t)u->pos[1] - (int64_t)sp->pos[1]);
-        dz = (float)((int64_t)u->pos[2] - (int64_t)sp->pos[2]);
-        d  = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (d < 1.0f || d > (float)max_range) continue;
-        dot = (dx * fx + dy * fy) / d;
-        if (dot < 0.35f) continue;
-        sc = dot * 1000.0f - d * 0.05f;
-        if (sc > best_score) {
-            best_score = sc;
-            aim->kind  = OW_AIM_SQUAD;
-            aim->index = (int32_t)i;
-        }
+        ow_lock_actor *a = &who[LOCK_UNITS + i];
+        a->there = u->active && u->alive && !u->is_player && (int32_t)i != sim->player.unit_index &&
+                   ow_ai_member_count(sim, i) == 0 && !ow_ai_out_of_sight(sim, i);
+        a->friendly = (int32_t)u->side == side;
+        a->signature = 600; /* as somebody at a run */
+        memcpy(a->pos, u->pos, sizeof a->pos);
     }
+}
+
+static int combat_lock_clear(void *user, const int32_t from[3], const int32_t to[3])
+{
+    const ow_sim *sim = (const ow_sim *)user;
+    ow_col_ray_result ray;
+    memset(&ray, 0, sizeof ray);
+    if (!sim->has_dpc || sim->dpc.raw_data == NULL) return 1;
+    (void)ow_col_hierarchy_raycast(&sim->dpc, from, to, 0, &ray);
+    return ray.hit == 0;
+}
+
+/* The player's target, as a part of player_local_actions_tick (0x46F6AD) keeps
+ * it. The original does this only for whoever sits at the computer, and hears
+ * from the others whom their missiles are for. */
+static void combat_step_target(ow_sim *sim, int slot, uint32_t acts)
+{
+    ow_lock_actor who[LOCK_CAP];
+    ow_sim_remote_player *rp = &sim->players[slot];
+    ow_player_combat_ext *pc = &rp->combat;
+    const ow_weapon_spec *ws = pc->active_weapon_slot >= 0 && (uint32_t)pc->active_weapon_slot < OW_SIM_MAX_WEAPON_SLOTS
+                             ? ow_weapon_get(pc->weapon_ids[pc->active_weapon_slot]) : NULL;
+    const ow_lock_keys keys = {!rp->alive || pc->body.dead != 0u, (acts & OW_SIM_ACT_LOCK) != 0u,
+                               (acts & OW_SIM_ACT_UNLOCK) != 0u};
+    int32_t sounds[OW_LOCK_SOUNDS];
+    ow_lock_view view;
+    int i, heard;
+    memset(&view, 0, sizeof view);
+    view.mat = pc->body.obj_rot;
+    view.from = rp->pos;
+    view.percent = ow_sim_sensor_percent(sim);
+    view.sensors = pc->sensor_shield_ticks > 0;
+    view.clear = combat_lock_clear;
+    view.user = sim;
+    combat_lock_list(sim, slot, who);
+    heard = ow_lock_step(&pc->lock, &view, who, LOCK_CAP, &keys, sounds);
+    memset(&pc->target, 0, sizeof pc->target);
+    pc->target_in_range = 0;
+    if (pc->lock.actor >= 0) {
+        const int32_t at = pc->lock.actor;
+        pc->target.kind = at < LOCK_PLAYERS ? OW_AIM_ACTOR : at < LOCK_UNITS ? OW_AIM_PLAYER : OW_AIM_SQUAD;
+        pc->target.index = at < LOCK_PLAYERS ? at : at < LOCK_UNITS ? at - LOCK_PLAYERS : at - LOCK_UNITS;
+        memcpy(pc->target.pos, who[at].pos, sizeof pc->target.pos);
+        pc->target_in_range = ws != NULL && ow_lock_in_range(rp->pos, who[at].pos, ws->range);
+    }
+    for (i = 0; i < heard && slot == sim->local_player_slot; i++)
+        combat_push_sfx(sim, OW_SFX_EVT_UI, sounds[i], 0, 0, rp->pos, 100, slot);
 }
 
 /* The remote mines of a player (0x4AD4C0) */
@@ -1918,16 +1905,7 @@ int ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx)
         ow_col_angles_to_matrix(player_slot == sim->local_player_slot ? body->view : body->angles, mat);
     }
     ow_proj_leave(rp->pos, mat, muzzles[slot_idx], body->vel, sim->clock.scale, shot.from, shot.carry);
-    if (guided) {
-        combat_auto_acquire_target(sim, player_slot, ws->range, &shot.aim);
-        if (shot.aim.kind == OW_AIM_SQUAD) {
-            int32_t actor = ow_ai_squad_actor(sim, (uint32_t)shot.aim.index);
-            if (actor >= 0) {
-                shot.aim.kind  = OW_AIM_ACTOR;
-                shot.aim.index = actor;
-            }
-        }
-    }
+    if (guided) shot.aim = rp->combat.target;
 
     made = ow_combat_launch(sim, &shot) >= 0;
     if (made) {
@@ -2187,6 +2165,7 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     }
     rp->combat.carrying_flag_team   = -1;
     rp->combat.radar_sig            = sp->radar_sig;
+    combat_forget_target(&rp->combat);
     ctx->prev_pos[player_slot][0]   = rp->pos[0];
     ctx->prev_pos[player_slot][1]   = rp->pos[1];
     ctx->prev_pos[player_slot][2]   = rp->pos[2];
@@ -2622,7 +2601,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     combat_sync_player_to_body(rp);
 
     if (rp->alive && rp->hp > 0 && rp->combat.body.dead == 0u) {
-        acts    = combat_resolve_actions(&rp->last_input);
+        acts    = ow_sim_resolve_actions(&rp->last_input);
         pressed = acts & ~ctx->prev_actions[slot];
         ctx->prev_actions[slot] = acts;
 
@@ -2842,6 +2821,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
             sim->mission_result = end_res;
         }
     }
+
+    combat_step_target(sim, slot, acts);
 
     /* Weapon firing inputs & pickups (only while alive and not in death fall) */
     if (rp->alive && rp->hp > 0 && rp->combat.body.dead == 0u) {

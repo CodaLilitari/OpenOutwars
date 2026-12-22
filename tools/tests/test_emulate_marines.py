@@ -30,7 +30,7 @@ def scenes(kind: str, command: int = 0, count: int = 200) -> list[dict]:
 class SceneTests(unittest.TestCase):
     def test_the_header_has_the_tools_numbers(self):
         sizes = {name: int(v) for name, v in re.findall(r"^#define (\w+) (\d+)$", GOLDEN, re.M)}
-        self.assertEqual(len(sizes), 8)
+        self.assertEqual(len(sizes), 10)
         for name, value in sizes.items():
             self.assertEqual(value, getattr(em, name), name)
         self.assertEqual(re.findall(r'^    \{"([a-z ]+)", 0x[0-9A-F]{8}u\},$', GOLDEN, re.M), list(em.ORDERS))
@@ -61,6 +61,19 @@ class SceneTests(unittest.TestCase):
         self.assertEqual({h["who"] for h in hits}, set(range(s["members"])))
         self.assertTrue(any(h["damage"] >= 25 for h in hits))   # worth a cry
         self.assertTrue(any(8 <= h["weapon"] <= 9 for h in hits))  # a mine
+
+    def test_the_players_commands(self):
+        some = scenes("commands", 5)
+        self.assertTrue(all(s["mine"] and s["parade"] and s["order"]["command"] == 9 for s in some))
+        self.assertEqual({s["others"] for s in some}, {0, 9, 10, 30})   # a second draw from place 10 on
+        self.assertEqual({s["woman"] for s in some}, {0, 1})
+        self.assertFalse(any(s["parade"] for s in scenes("orders", 5)))
+        g = em.ScenePicks()
+        s = em.scene(g, "commands", 5)
+        given = [c["command"] for c in (em.changes(g, s, "commands") for _ in range(4000)) if c["command"]]
+        self.assertEqual({command for command, _ in given}, {3, 5, 8, 9, 11, 12})
+        self.assertEqual({whom for _, whom in given}, set(range(-1, em.FOES)))
+        self.assertTrue(all(em.changes(g, s, "orders")["command"] is None for _ in range(200)))
 
 
 @unittest.skipUnless(eul.Uc is not None and EXE.is_file(),

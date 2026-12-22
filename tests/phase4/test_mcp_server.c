@@ -264,6 +264,15 @@ static void test_mcp_protocol_and_synthetic_tools(void)
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"send_input\",\"actions\":[\"use\"]}", resp, sizeof resp), 1);
         OW_ASSERT(strstr(resp, "\"actions\":2048") != NULL);
+        /* the commands to the squad and the lock on a target, and their keys */
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"actions\":[\"squad_menu\",\"squad_attack\",\"squad_hunt\",\"squad_rejoin\","
+            "\"squad_hold\",\"squad_withdraw\",\"squad_fire\",\"lock_target\",\"unlock_target\"]}",
+            resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":535822336") != NULL); /* bits 20 to 28 */
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"keys\":[\"V\",\"ENTER\",\"BACKSPACE\"]}", resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":403701760") != NULL); /* 20, 27 and 28 */
     }
 
     /* 5. send_input + step_frames + read_state */
@@ -285,6 +294,8 @@ static void test_mcp_protocol_and_synthetic_tools(void)
         srv, "{\"cmd\":\"read_state\"}", resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"mission_result\":4") != NULL);
     OW_ASSERT(strstr(resp, "\"state_hash\":") != NULL);
+    OW_ASSERT(strstr(resp, "\"target\":null,\"squad\":{\"members\":0,\"alive\":0,\"order\":\"rejoin\","
+                           "\"cease_fire\":false,\"menu\":false}") != NULL);
 
     /* 7. run_replay inline CSV */
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(

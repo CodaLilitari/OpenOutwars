@@ -395,16 +395,35 @@ int ow_ai_is_mates(const ow_sim *sim, uint32_t ui)
     return 0;
 }
 
+int ow_ai_squad_command(ow_sim *sim, int32_t command)
+{
+    (void)sim; (void)command;
+    return 0;
+}
+
+void ow_ai_lock_actors(const ow_sim *sim, int32_t side, ow_lock_actor *out, int32_t cap)
+{
+    (void)sim; (void)side;
+    memset(out, 0, (size_t)cap * sizeof *out);
+}
+
+int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index)
+{
+    (void)sim; (void)index;
+    return -1;
+}
+
+int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire)
+{
+    (void)sim;
+    if (cease_fire != NULL) *cease_fire = 0;
+    return OW_ORD_ESCORT;
+}
+
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
     (void)sim; (void)index; (void)out;
     return 0;
-}
-
-int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui)
-{
-    (void)sim; (void)ui;
-    return -1;
 }
 
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)

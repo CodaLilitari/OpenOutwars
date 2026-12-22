@@ -49,6 +49,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_hy_vehicle_rules.c
         src/standalone/ow_hy_steer.c
         src/standalone/ow_fly_steer.c
+        src/standalone/ow_target_lock.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_updater.c

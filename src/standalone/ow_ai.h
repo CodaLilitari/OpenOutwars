@@ -83,6 +83,9 @@ typedef enum ow_ai_order_cmd {
     OW_ORD_FLEE           = 12
 } ow_ai_order_cmd;
 
+/* The one of the player's commands to his squad that is no order */
+#define OW_SQUAD_FIRE 8
+
 typedef enum ow_ai_formation {
     OW_FORM_LINE_LEFT   = 0,
     OW_FORM_LINE_RIGHT  = 1,
@@ -252,10 +255,21 @@ int ow_ai_is_mates(const ow_sim *sim, uint32_t ui);
 /* The next one of all his squadmates, dead ones too, after that member of
  * that unit; begin with both at -1. Returns 0 after the last. */
 int ow_ai_next_mate(const ow_sim *sim, int32_t *ui, int *member, ow_ai_member_view *out);
-/* Where the member at that place of the actor table is, alive or not; and the
- * place of a squad's first living member. 0 and -1 when there is none. */
+/* What the player tells his squad (ow_marine_command): OW_ORD_ATTACK, his
+ * target, or whomever they find when he has none, OW_ORD_HUNT, OW_ORD_ESCORT,
+ * OW_ORD_HOLD, OW_ORD_FLEE, or OW_SQUAD_FIRE. Returns 0 when nobody hears it. */
+int ow_ai_squad_command(ow_sim *sim, int32_t command);
+/* The members of all squads as a player's lock looks at them, each at his
+ * place in the actor table. side: the player's. */
+#define OW_AI_LOCK_ACTORS (64 * 5)
+void ow_ai_lock_actors(const ow_sim *sim, int32_t side, ow_lock_actor *out, int32_t cap);
+/* The unit of the actor at that place of the table, or -1 */
+int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index);
+/* What he wants of it now, as an order, and whether it holds its fire */
+int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire);
+/* Where the member at that place of the actor table is, alive or not. 0 when
+ * there is none. */
 int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
-int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
  * before it posts "reaches nav point". handled = 0 otherwise. */

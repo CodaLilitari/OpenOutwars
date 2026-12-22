@@ -112,6 +112,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_hy_vehicle_rules.c
         src/standalone/ow_hy_steer.c
         src/standalone/ow_fly_steer.c
+        src/standalone/ow_target_lock.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_trace_replay.c
@@ -331,6 +332,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 set_tests_properties(phase4_projectiles PROPERTIES
                     ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_target_lock.c")
+            add_executable(test_target_lock
+                tests/phase4/test_target_lock.c
+            )
+            target_link_libraries(test_target_lock PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_target_lock COMMAND test_target_lock)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_marines.c")
