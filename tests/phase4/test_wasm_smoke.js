@@ -148,6 +148,19 @@ async function main() {
   const synthState = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));
   assert(synthState.mission_result === 4, `expected synthetic victory result=4, got ${synthState.mission_result}`);
   assert(synthState.victory === true, 'expected synthetic victory=true');
+
+  /* The same way by the key that the page sends */
+  rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['wasm_synth', 77]);
+  assert(rc === 0, `ow_wasm_load_mission(wasm_synth) #3 failed: ${rc}`);
+  mod._ow_wasm_set_input(0, 0.0, 0.0);
+  mod._ow_wasm_set_key(0x11, 1); /* W */
+  for (let i = 0; i < 80; i++) {
+    assert(mod._ow_wasm_step(33) === 0, 'ow_wasm_step with a key failed');
+  }
+  mod._ow_wasm_set_key(0x11, 0);
+  const keyState = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));
+  assert(keyState.state_hash === synthState.state_hash,
+    `the key W went another way than its action: ${JSON.stringify(keyState.player.pos)}`);
   console.log(`PASS wasm_synthetic: tick=${synthState.tick} result=${synthState.mission_result} hash=${synthState.state_hash}`);
 
   /* Verify WebRTC browser transport returns OW_NET_ERR_UNSUPPORTED (-3) cleanly in headless Node */

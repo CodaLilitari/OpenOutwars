@@ -12,7 +12,6 @@
 #include "platform/ow_input.h"
 #include "platform/ow_platform.h"
 #include "standalone/ow_game.h"
-#include "standalone/ow_shell.h"
 #include "standalone/ow_release_sig.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
@@ -310,12 +309,10 @@ int main(int argc, char *argv[])
     ow_game_config gcfg;
     ow_game *game = NULL;
     ow_input_ctx *android_input = NULL;
-    uint8_t prev_dik[256];
     char auto_dir[OW_PHASE3_PATH_CAP];
     (void)argc;
     (void)argv;
 
-    memset(prev_dik, 0, sizeof(prev_dik));
     OW_LOGI("OpenOutwars Android starting (SDL3 + OpenGL ES 3.0)");
 
     /* Ensure OW_ANDROID_DATA_DIR is set even if nativeSetDataDir wasn't called yet. */
@@ -412,8 +409,6 @@ int main(int argc, char *argv[])
         if (android_input != NULL) {
             ow_p3_pointer_state ptr;
             ow_p3_gamepad_state pad;
-            ow_shell *sh = ow_game_shell(game);
-            int shell_active = (sh != NULL && ow_shell_is_active(sh));
 
             if (!ow_input_pump_events(android_input)) {
                 ow_game_request_quit(game);
@@ -421,32 +416,7 @@ int main(int argc, char *argv[])
             }
             ow_input_read_dik_state(android_input, merged.dik_keys);
             merged.has_dik = 1;
-            if ((merged.dik_keys[OW_DIK_ESCAPE] & 0x80u) != 0u &&
-                (prev_dik[OW_DIK_ESCAPE] & 0x80u) == 0u) {
-                if (shell_active) {
-                    ow_shell_event sev;
-                    memset(&sev, 0, sizeof(sev));
-                    sev.type     = OW_SHELL_EVT_KEY_DOWN;
-                    sev.dik_code = OW_DIK_ESCAPE;
-                    (void)ow_shell_handle_event(sh, game, &sev);
-                } else {
-                    ow_game_request_quit(game);
-                }
-            }
-            if (shell_active) {
-                uint32_t k;
-                for (k = 1u; k < 256u; k++) {
-                    if (k == OW_DIK_ESCAPE) continue;
-                    if ((merged.dik_keys[k] & 0x80u) != 0u && (prev_dik[k] & 0x80u) == 0u) {
-                        ow_shell_event sev;
-                        memset(&sev, 0, sizeof(sev));
-                        sev.type     = OW_SHELL_EVT_KEY_DOWN;
-                        sev.dik_code = (uint8_t)k;
-                        (void)ow_shell_handle_event(sh, game, &sev);
-                    }
-                }
-            }
-            memcpy(prev_dik, merged.dik_keys, sizeof(prev_dik));
+            ow_game_read_keys(game, merged.dik_keys);
 
             ow_input_read_pointer(android_input, &ptr);
             merged.mouse_dx = (float)ptr.rel_x;

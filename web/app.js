@@ -6,29 +6,27 @@
 (function () {
   'use strict';
 
-  const OW_ACT_FORWARD        = 1 << 0;
-  const OW_ACT_BACK           = 1 << 1;
-  const OW_ACT_STRAFE_LEFT    = 1 << 2;
-  const OW_ACT_STRAFE_RIGHT   = 1 << 3;
-  const OW_ACT_TURN_LEFT      = 1 << 4;
-  const OW_ACT_TURN_RIGHT     = 1 << 5;
-  const OW_ACT_JUMP           = 1 << 6;
   const OW_ACT_FIRE_PRIMARY   = 1 << 8;
   const OW_ACT_FIRE_SECONDARY = 1 << 9;
-  const OW_ACT_CAMERA_TOGGLE  = 1 << 10;
-  const OW_ACT_USE            = 1 << 11;
-  const OW_ACT_GLIDER         = 1 << 12;
-  const OW_ACT_RELOAD         = 1 << 13;
   const OW_ACT_WEAP_NEXT      = 1 << 14;
   const OW_ACT_WEAP_PREV      = 1 << 15;
-  const OW_ACT_USE_SWITCH     = 1 << 16;
-  const OW_ACT_REMOTE_DET     = 1 << 17;
+
+  /* The keys go to the game by their DirectInput codes. What each of them does
+   * is decided there (ow_sim_resolve_actions), as in the other versions. */
+  const KEY_DIK = {
+    KeyW: 0x11, KeyA: 0x1E, KeyS: 0x1F, KeyD: 0x20,
+    ArrowUp: 0xC8, ArrowDown: 0xD0, ArrowLeft: 0xCB, ArrowRight: 0xCD,
+    Space: 0x39, ControlLeft: 0x1D, KeyC: 0x2E, KeyG: 0x22, KeyR: 0x13,
+    KeyE: 0x12, KeyQ: 0x10, KeyF: 0x21, KeyX: 0x2D, KeyV: 0x2F, KeyH: 0x23,
+    Enter: 0x1C, Backspace: 0x0E
+  };
 
   let mod = null;
   let engineReady = false;
   let audioMuted = false;
   let audioCtx = null;
   let heldActions = 0;
+  const heldKeys = new Set();
   let mouseDx = 0;
   let mouseDy = 0;
   let telemetryTimer = null;
@@ -246,24 +244,14 @@
   }
 
   function keyToAction(code) {
-    switch (code) {
-      case 'KeyW': case 'ArrowUp':    return OW_ACT_FORWARD;
-      case 'KeyS': case 'ArrowDown':  return OW_ACT_BACK;
-      case 'KeyA':                    return OW_ACT_STRAFE_LEFT;
-      case 'KeyD':                    return OW_ACT_STRAFE_RIGHT;
-      case 'ArrowLeft':               return OW_ACT_TURN_LEFT;
-      case 'ArrowRight':              return OW_ACT_TURN_RIGHT;
-      case 'Space':                   return OW_ACT_JUMP;
-      case 'ControlLeft':             return OW_ACT_FIRE_PRIMARY;
-      case 'KeyC':                    return OW_ACT_CAMERA_TOGGLE;
-      case 'KeyG':                    return OW_ACT_GLIDER;
-      case 'KeyR':                    return OW_ACT_RELOAD;
-      case 'KeyE': case 'BracketRight': return OW_ACT_WEAP_NEXT;
-      case 'KeyQ': case 'BracketLeft':  return OW_ACT_WEAP_PREV;
-      case 'KeyF':                    return OW_ACT_USE_SWITCH;
-      case 'KeyX':                    return OW_ACT_REMOTE_DET;
-      default: return 0;
-    }
+    if (code === 'BracketRight') return OW_ACT_WEAP_NEXT;
+    if (code === 'BracketLeft') return OW_ACT_WEAP_PREV;
+    return 0;
+  }
+
+  function setKey(code, down) {
+    if (down) heldKeys.add(code); else heldKeys.delete(code);
+    if (engineReady) mod._ow_wasm_set_key(KEY_DIK[code], down ? 1 : 0);
   }
 
   window.addEventListener('keydown', (ev) => {
@@ -275,6 +263,11 @@
       mod._ow_wasm_select_weapon(parseInt(ev.code.slice(5), 10) - 1);
       return;
     }
+    if (KEY_DIK[ev.code]) {
+      ev.preventDefault();
+      if (!heldKeys.has(ev.code)) setKey(ev.code, true);
+      return;
+    }
     const bit = keyToAction(ev.code);
     if (bit) {
       ev.preventDefault();
@@ -284,6 +277,7 @@
   });
 
   window.addEventListener('keyup', (ev) => {
+    if (heldKeys.has(ev.code)) setKey(ev.code, false);
     const bit = keyToAction(ev.code);
     if (bit) {
       heldActions &= ~bit;
@@ -292,6 +286,7 @@
   });
 
   function clearHeldInputs() {
+    for (const code of [...heldKeys]) setKey(code, false);
     heldActions = 0;
     mouseDx = 0;
     mouseDy = 0;

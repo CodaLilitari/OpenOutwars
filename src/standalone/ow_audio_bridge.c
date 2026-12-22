@@ -432,7 +432,7 @@ int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
     /* Continuous Jetpack thrust hum (SFX 0x52) & Glider wind / stall warning (0x80) */
     jet_active = (sim->loaded && sim->player.hp > 0 && !sim->player.grounded &&
                   sim->player.jets_enabled && sim->player.jet_fuel > 0 &&
-                  ((sim->input.actions & OW_SIM_ACT_JUMP) != 0u));
+                  ((ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u));
     glider_active = (sim->loaded && sim->player.hp > 0 && sim->player.combat.glider_active);
 
     if (jet_active) {

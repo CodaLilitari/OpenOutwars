@@ -17,6 +17,7 @@
 #  define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "platform/ow_dik_map.h"
 #include "renderer/ow_sha256.h"
 #include "renderer/ow_visual_mode.h"
 #include "standalone/ow_combat.h"
@@ -701,6 +702,24 @@ static void test_host_client_loopback_session(void)
     OW_ASSERT(hsim->players[1].pos[1] > start_y + 200);
     OW_ASSERT(abs(csim->player.pos[0] - hsim->players[1].pos[0]) < 160);
     OW_ASSERT(abs(csim->player.pos[1] - hsim->players[1].pos[1]) < 160);
+
+    /* The same with a key, which is all that a keyboard gives */
+    ow_sim_set_input(csim, NULL);
+    step_pair(host, hsim, cli, csim, hub, 25);
+    start_x = hsim->players[1].pos[0];
+    start_y = hsim->players[1].pos[1];
+    {
+        ow_sim_input in;
+        memset(&in, 0, sizeof(in));
+        in.has_dik = 1;
+        in.dik_keys[OW_DIK_W] = in.dik_keys[OW_DIK_RETURN] = 0x80u;
+        ow_sim_set_input(csim, &in);
+    }
+    step_pair(host, hsim, cli, csim, hub, 25);
+    OW_ASSERT_EQ_U32(hsim->players[1].last_input.actions, OW_SIM_ACT_FORWARD | OW_SIM_ACT_LOCK);
+    OW_ASSERT(hsim->players[1].pos[0] > start_x + 200);
+    OW_ASSERT(hsim->players[1].pos[1] > start_y + 200);
+    OW_ASSERT(abs(csim->player.pos[0] - hsim->players[1].pos[0]) < 160);
 
     /* Stop client movement */
     ow_sim_set_input(csim, NULL);
