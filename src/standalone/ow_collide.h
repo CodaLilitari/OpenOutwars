@@ -61,6 +61,26 @@ typedef struct ow_col_joint {
     int16_t pos[3], angles[3];
 } ow_col_joint;
 
+/* A pose of a Hydran's model, which has no bones: the switch with the id
+ * type + 1 picks one of its motions, type + 2 + k a frame of motion k. The
+ * motions of the two with wings, 1040 and 1060, are the beat (1) and the glide
+ * (2), whose frames are an animation (opcode 3) below that switch.
+ * A queen's (1170, 1270) says how much is left of her instead (type + 2): she
+ * is whole, burning, without her shell, or gone. The frame is her shell's
+ * (type + 4, burning type + 5). Only when it is all open there is the gun
+ * (type + 3, type + 8), a part that turns, and her head (type + 6) sinks. */
+typedef struct ow_model_pose {
+    int32_t type, motion, frame;
+    int16_t gun[3];
+    int32_t sunk;
+} ow_model_pose;
+
+/* What a pose makes of the model's parts. The child that a switch of so many
+ * shows, or -1 where the pose has nothing to say: */
+int     ow_col_pose_child(const ow_model_pose *pose, uint16_t id, uint8_t count);
+/* and whether a transform turns with it, and its matrix then: */
+int     ow_col_pose_turn(const ow_model_pose *pose, uint16_t id, int32_t mat[9]);
+
 /* The walking suits' solid volume follows joint 1. The surrounding
  * visual uses the orientation from before the actor turned. */
 typedef struct ow_col_suit {
@@ -203,10 +223,12 @@ int     ow_col_hierarchy_probe(const ow_dpc_scene *scene,
                                ow_col_ray_result *out);
 
 /* The first thing of a model that a ray meets, in the visual's coordinates.
- * joint: a suit's, or NULL where the model's own place for it will do. */
-int     ow_col_suit_raycast(const ow_dpc_scene *model, const ow_col_joint *joint,
-                            const int32_t start[3], const int32_t end[3],
-                            ow_col_ray_result *out);
+ * joint: a suit's, or NULL where the model's own place for it will do.
+ * pose: a queen's, or NULL. What stops a ray in all the other models is the
+ * same whatever they show. */
+int     ow_col_model_raycast(const ow_dpc_scene *model, const ow_col_joint *joint, const ow_model_pose *pose,
+                             const int32_t start[3], const int32_t end[3],
+                             ow_col_ray_result *out);
 
 /* World point query (0x4E32A0) over opcode 13 hazard/trigger volumes */
 void    ow_col_world_point_query(const ow_dpc_scene *scene,

@@ -261,9 +261,9 @@ static void test_escort_rifles(void)
         ow_combat_escort_loadout(1, weapons, slots);
         CHECK(slots[1] == 4 && slots[2] == -1, "light suit omits the heavy slot");
         CHECK(ow_ua_runs_rules(1080) && ow_ua_runs_rules(1300) && ow_ua_runs_rules(100) &&
-              ow_ua_runs_rules(1100) && ow_ua_runs_rules(5040) && !ow_ua_runs_rules(1000) &&
-              !ow_ua_runs_rules(1140) && !ow_ua_runs_rules(1170) && !ow_ua_runs_rules(1270),
-              "which classes run their rules");
+              ow_ua_runs_rules(1100) && ow_ua_runs_rules(5040) && ow_ua_runs_rules(1000) &&
+              ow_ua_runs_rules(1140) && ow_ua_runs_rules(1170) && ow_ua_runs_rules(1270) &&
+              !ow_ua_runs_rules(1999), "which classes run their rules");
     }
     m->mark.set = 1;
     m->mark.actor = 1;
@@ -342,7 +342,7 @@ static void test_defender_hits(void)
         memset(g_ua.impacts, 0, sizeof g_ua.impacts);
         mb->hy.pos[2] = 2912;
         mb->lab.hp = 18;
-        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 2, 3, 0, &seed, NULL) == 2 &&
+        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 3, 1, 1, 0, &seed, NULL) == 2 &&
               mb->lab.hp == 16 && mb->hy.pos[2] == z[i] && seed == ends[i] &&
               mb->hy.model.pos[2] == 2912, "original damage, impact draws and body lift");
         CHECK(g_ua.impacts[0].life == (i ? 60 : 0) && g_ua.impacts[1].life == (i == 1 ? 60 : 0),
@@ -357,7 +357,7 @@ static void test_defender_hits(void)
         uint32_t seed = 3u, expected = seed;
         for (i = 0; i < OW_UA_IMPACTS; ++i) g_ua.impacts[i].life = 60;
         for (i = 0; i < 4; ++i) (void)ow_unit_rand(&expected);
-        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 25, 26, 0, &seed, NULL) == 16 &&
+        CHECK(ow_ua_member_damage(&g_ua, 0, 1, 26, 1, 1, 0, &seed, NULL) == 16 &&
               seed == expected && !mb->alive && !ow_ua_member_contact(mb, 494, 0, NULL, NULL, point, point),
               "full pool skips velocity rolls, overkill stops at this member");
     }
@@ -462,9 +462,8 @@ static int32_t abstract_roll(void *user)
 
 static int32_t abstract_flyer_hit(void *user, int32_t raw, int32_t minimum)
 {
-    int32_t damage = raw - 1;
     CHECK(raw == 3 && minimum == 1, "hit floor precedes raw damage");
-    return ow_ua_member_damage(&g_ua, 0, 0, damage < minimum ? minimum : damage, raw, 0, (uint32_t *)user, NULL);
+    return ow_ua_member_damage(&g_ua, 0, 0, raw, minimum, 1, 0, (uint32_t *)user, NULL);
 }
 
 static void test_abstract_impact(void)
@@ -501,7 +500,7 @@ static void test_flyer_death(void)
         m->hy.model.dirty = 1;
         m->hy.model.pos[0] = 213;
         m->lab.hp = 1;
-        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 3, 4, 0, &seed, NULL) == 1 && !m->alive,
+        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 4, 1, 1, 0, &seed, NULL) == 1 && !m->alive,
               "flyer loses only remaining HP");
         CHECK(m->hy.pos[2] == (attached ? 160 : 0), "only an attached flyer raises the explosion origin");
         if (attached) {
@@ -628,10 +627,10 @@ static void test_squad_hits(void)
         squad_in_sight(k_hits[r].type, 2, 0);
         g_events = 0;
         for (i = 0; i < HITS; i++) {
-            const int32_t raw = k_shots[i].raw, damage = raw - armor < 1 ? 1 : raw - armor;
             const ow_ua_member *mb = &sq->m[k_shots[i].member];
             const int32_t *hp = ow_marine_type(sq->type) ? &mb->marine.hp : &mb->lab.hp, before = *hp;
-            const int32_t lost = ow_ua_member_damage(&g_ua, 0, k_shots[i].member, damage, raw, 0, &seed, &told);
+            const int32_t lost = ow_ua_member_damage(&g_ua, 0, k_shots[i].member, k_shots[i].raw, 1, armor, 0,
+                                                     &seed, &told);
             CHECK(lost == before - *hp && *hp == k_hits[r].left[i][0] &&
                   mb->hy.pos[2] - k_home[2] == k_hits[r].left[i][1], "what a hit leaves of him, and where");
         }
@@ -646,7 +645,7 @@ static void test_squad_hits(void)
         uint32_t seed = 1u;
         squad_in_sight(type[r], 1, 0);
         g_events = 0;
-        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 20, 21, 1, &seed, &told) == 0 && g_events == 0 && sq->living == 1 &&
+        CHECK(ow_ua_member_damage(&g_ua, 0, 0, 21, 1, 1, 1, &seed, &told) == 0 && g_events == 0 && sq->living == 1 &&
               (sq->m[0].hy.pos[2] - k_home[2]) / 160 * 160 == lift[r], "invulnerable");
     }
 }
@@ -837,6 +836,7 @@ static void test_inherited_angles(void)
     pool_init(ua, 2u, sizes, first);
     for (s = 0; s < 2u; s++) {
         ow_ua_member *mb = &ua->squads[s].m[0];
+        ua->squads[s].type = 1020;
         ua->squads[s].hydran = 1;
         ow_hy_body_reset(&mb->hy.body);
         ow_hy_bind_body(&mb->hy);
@@ -1165,11 +1165,11 @@ static void test_ground_member_floor(void)
         CHECK(ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL) &&
               !memcmp(result, pos, sizeof result), "floor check preserves the surviving leader");
         if (trial < 2) {
-            CHECK(other->alive && other->hy.pos[2] == -3200 && !w.floor_loss && seed == 1u,
+            CHECK(other->alive && other->hy.pos[2] == -3200 && !w.hp_lost && seed == 1u,
                   "equal height survives and hard floor clamps");
             continue;
         }
-        CHECK(!other->alive && !other->lab.hp && !other->lab.last_hp && w.floor_loss == 8 &&
+        CHECK(!other->alive && !other->lab.hp && !other->lab.last_hp && w.hp_lost == 8 &&
               !other->signature && other->visual >= 0, "fallen member loses HP but retains pool slot");
         if (trial < 4) {
             CHECK(seed == 0x41c67ea6u, "a model that is not shown or a full fragment pool leaves only the HP-loss roll");
@@ -1183,7 +1183,7 @@ static void test_ground_member_floor(void)
             CHECK(g_ua.shatters[0].life == 0, "free after the frame counter exceeds 40");
         }
         (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL);
-        CHECK(!w.floor_loss, "the death is counted only once");
+        CHECK(!w.hp_lost, "the death is counted only once");
     }
 }
 

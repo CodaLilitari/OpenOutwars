@@ -417,7 +417,8 @@ int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_vi
     memset(out, 0, sizeof *out);
     out->id = -1;
     out->alive = mb->alive;
-    out->shown = mb->visual >= 0 && mb->visual < OW_UA_VISUALS && (mb->alive || mb->marine.fallen);
+    out->shown = mb->visual >= 0 && mb->visual < OW_UA_VISUALS &&
+                 (mb->alive || mb->marine.fallen || (ow_hy_queen_type(sq->type) && mb->hy.model.dirty));
     memcpy(out->pos, mb->hy.pos, sizeof out->pos);
     memcpy(out->visual_pos, mb->hy.model.pos, sizeof out->visual_pos);
     if (out->shown) memcpy(out->visual_ang, ctx->actors.vis_ang[mb->visual], sizeof out->visual_ang);
@@ -426,6 +427,10 @@ int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_vi
     out->hp = out->marine ? mb->marine.hp : mb->lab.hp;
     out->motion = mb->hy.motion.shown;
     out->frame = mb->hy.motion.shown_frame;
+    if (ow_hy_queen_type(sq->type)) {
+        memcpy(out->gun, mb->lab.queen.gun, sizeof out->gun);
+        out->sunk = ctx->actors.queens[sq->type == 1270].sunk;
+    }
     if (out->marine) {
         const ai_root_pose *pose = &ctx->marine_pose[ctx->actors.by_mis[ui]][member];
         out->female = mb->marine.female;
@@ -542,8 +547,8 @@ static int32_t ai_hurt_member(ow_sim *sim, uint32_t ui, int member, const ow_ai_
             for (k = 0; k < ctx->actors.squad_count; k++)
                 if (mates[k]) ai_squad_turns(sim, ctx, (uint32_t)ctx->actors.squads[k].mis_index);
     }
-    lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->raw, invulnerable,
-                               &sim->rng_state, &told);
+    lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->least, sim->units[ui].armor,
+                               invulnerable, &sim->rng_state, &told);
     if (!invulnerable) ow_ai_reset_target_scan(sim, ui); /* 0x4548AD */
     return lost;
 }
@@ -1526,12 +1531,11 @@ static void ai_move_unit_toward(const ow_sim *sim, ow_sim_unit *u,
 static int32_t ai_abstract_hit(void *user, int32_t raw, int32_t minimum)
 {
     const ai_member_ref *target = (const ai_member_ref *)user;
-    const ow_sim_unit *tu = &target->sim->units[target->ui];
     ow_ai_hit hit;
-    if (!tu->alive) return 0;
+    if (!target->sim->units[target->ui].alive) return 0;
     memset(&hit, 0, sizeof hit);
-    hit.raw = raw;
-    hit.damage = raw - tu->armor < minimum ? minimum : raw - tu->armor;
+    hit.damage = raw;
+    hit.least = minimum;
     return ai_hurt_member(target->sim, target->ui, target->member, &hit);
 }
 
@@ -1957,17 +1961,17 @@ static void ai_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t lea
     if (mb != NULL) {
         const ow_ua_squad *sq = &ctx->actors.squads[s];
         const uint32_t ui = (uint32_t)sq->mis_index;
+        const int32_t left = damage - sim->units[ui].armor;
         ow_ai_hit hit;
         memset(&hit, 0, sizeof hit);
-        hit.damage = damage - sim->units[ui].armor;
-        if (hit.damage < least) hit.damage = least;
-        hit.raw = damage;
+        hit.damage = damage;
+        hit.least = least;
         hit.weapon = -1;
         hit.side = sim->units[eu->ui].side;
         if (ai_shot_targets(ctx, ui) != NULL)
             (void)ai_hurt_member(sim, ui, (int)(mb - sq->m), &hit);
         else
-            ow_sim_damage_unit(sim, ui, hit.damage);
+            ow_sim_damage_unit(sim, ui, left < least ? least : left);
         ai_member_order(sim, eu->ui, w);
     } else if (actor == ctx->actors.actors) {
         ai_apply_damage_to_player(sim, sim->local_player_slot, damage, least, 0.0f, 0.0f, 0.0f);
@@ -2166,7 +2170,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
                 w.player_side = (int32_t)sim->units[sim->player.unit_index].side;
         }
         ai_first_mate(ctx, &w);
-        w.dt_ticks = sim->clock_exact ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
+        w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ow_ua_actor_pos;
         w.actor_ang = ow_ua_actor_ang;
         w.grip = ow_ua_grip;
@@ -2179,11 +2183,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.ward_user = sim;
         w.squad_step = u->route_step;
         w.arrived = u->arrived_members;
-        if (ow_marine_type(sq->type) || ow_hy_vehicle_type(sq->type)) {
-            /* these take 70 Hz ticks in normal play too */
-            if (sim->clock.dt_ticks > 0) w.dt_ticks = sim->clock.dt_ticks;
-            w.cease_fire = ctx->cease_fire;
-        }
+        w.cease_fire = ctx->cease_fire;
         w.unarmed = u->unarmed;
         w.bottom = &sim->mission.bounds[5];
         /* the frame counter (0xF8FFF0) agrees with the recordings' tick
@@ -2212,9 +2212,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
             ai_order_escort(sim, &ctx->players_order);
         /* 0x453EA0 removes those who fall out of the world directly, whatever
          * armour they have (ai_last_died after the last one). */
-        if (w.floor_loss > 0) {
+        if (w.hp_lost != 0) {
             if (!survivor) return 1;
-            u->hp = w.floor_loss < u->hp ? u->hp - w.floor_loss : 1;
+            u->hp = w.hp_lost < u->hp ? u->hp - w.hp_lost : 1;
         }
         if (!survivor) {
             /* a dropship that has blown up: its squad counts nobody any

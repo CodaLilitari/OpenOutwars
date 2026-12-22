@@ -3,8 +3,8 @@
  * ow_hy_rules.c has the lists, the orders, the ground tick, the guns and the
  * hunts of the laborer, the defenders and the assassins; ow_hy_ground_rules.c
  * has the berzerkers, the spawn, the hopper, the shredder and the royal guard;
- * ow_hy_flyer_rules.c has all who fly, and ow_hy_vehicle_rules.c the turrets
- * and the vehicles. */
+ * ow_hy_flyer_rules.c has all who fly, ow_hy_vehicle_rules.c the turrets and
+ * the vehicles, and ow_hy_boss_rules.c the four bosses. */
 #ifndef OW_HY_RULES_INT_H
 #define OW_HY_RULES_INT_H
 
@@ -19,6 +19,10 @@ static inline int32_t hyr_wmul(int32_t a, int32_t b) { return (int32_t)((uint32_
 uint32_t hyr_rand(ow_hy_rule_ctx *c);
 /* 0x410060: 1 or -1 */
 int32_t hyr_sign(ow_hy_rule_ctx *c);
+/* 0x410098: 1 or -1, one way for 20 to 39 steps and then back. A return trip
+ * ends one step past zero. The next trip draws its own sign and length and
+ * advances the count from -1 to zero. */
+int32_t hyr_hover_step(ow_hy_rule_ctx *c, ow_hy_hover_counter *h);
 
 /* The position +0x158 points at, and the angles at +0x15C; 0 without a
  * target. pos_of: those of any target, by its kind and number. */
@@ -67,8 +71,14 @@ typedef struct hyr_gun {
 /* Both, after weapon_cooldown_tick (0x475808) */
 void hyr_guns_tick(ow_hy_rule_ctx *c, hyr_gun g[2]);
 int  hyr_gun_ready(const hyr_gun *g); /* 0x4753BC */
-/* actor_fire_weapon (0x4539A0): a shot with the spread, from the muzzle turned
- * as the visual is, if the slot is ready. to: where the target is */
+/* The pitch and the yaw of a shot from one place to another, as the classes'
+ * +0x24 have them (0x447FA7) */
+void hyr_aim_angles(const int32_t from[3], const int32_t to[3], int32_t *pitch, int32_t *yaw);
+/* A shot from the muzzle turned as the visual is, if the slot is ready. to:
+ * where the target is */
+void hyr_launch(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
+                int32_t pitch, int32_t yaw, const int32_t to[3]);
+/* The same with a spread (actor_fire_weapon, 0x4539A0) */
 void hyr_shoot(ow_hy_rule_ctx *c, const hyr_gun *g, const int32_t muzzle[3],
                int32_t pitch, int32_t yaw, const int32_t to[3]);
 
@@ -78,9 +88,11 @@ int  hyr_script_target(ow_hy_rule_ctx *c);
 void hyr_take_player(ow_hy_rule_ctx *c);
 void hyr_targeting(ow_hy_laborer *l, const char *name, ow_hy_rule_fn first);
 /* hydran_setup's fields (0x447C24) with what the classes' setups draw, the
- * targeting, the cliff rule and the orders that all of them have: patrol and
- * evade, patrol and defend, search and destroy, hold, flee, attack, hunt and,
- * for who has a gun for it, fire. */
+ * targeting and the cliff rule */
+void hyr_common_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp, int32_t type);
+/* That, and the orders that all but the bosses have: patrol and evade, patrol
+ * and defend, search and destroy, hold, flee, attack, hunt and, for who has a
+ * gun for it, fire. */
 void hyr_ground_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp,
                      int32_t type, ow_hy_rule_fn hold, int fires);
 
@@ -97,8 +109,15 @@ HYR_ORDER_RULE(freeze);
 HYR_ORDER_RULE(fire);
 HYR_ORDER_RULE(hunt);
 HYR_ORDER_RULE(flee);
+/* The runs that a boss shares: 0x47DB20, 0x47E8DC and 0x47EAD0 */
+int hyr_evade_run(ow_hy_rule_ctx *c);
+int hyr_flee_run(ow_hy_rule_ctx *c);
+int hyr_attack_run(ow_hy_rule_ctx *c);
 
 /* ow_hy_ground_rules.c: what the classes' ticks do after hydran_actor_tick */
 void hyg_tail(ow_hy_rule_ctx *c);
+/* ow_hy_boss_rules.c: the same for the rail car, and its slot +0x24 */
+void hyb_rail_car_tail(ow_hy_rule_ctx *c);
+void hyb_rail_car_fire(ow_hy_rule_ctx *c);
 
 #endif /* OW_HY_RULES_INT_H */

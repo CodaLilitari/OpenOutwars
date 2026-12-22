@@ -110,7 +110,7 @@ typedef struct ow_unit_actors {
     int16_t      vis_ang[OW_UA_VISUALS][3];     /* a visual's angles outlive its owner */
     int32_t      vis_pos[OW_UA_VISUALS][3];
     uint32_t     load_draws;
-    int32_t      global_74852c;
+    ow_hy_queens queens[2];              /* 1170's and 1270's */
     int32_t      actors;                        /* the members of all squads; the player comes next */
     ow_marine_common marines;
     ow_ua_wings  wings[2];                      /* of 1040 and 1060 */
@@ -128,10 +128,10 @@ int ow_ua_member_hits(int32_t type);
  * model's bound, joint a suit's pose or NULL. */
 int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, const ow_dpc_scene *model,
                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3]);
-/* The damage slot of member m of squad s, after the armour. raw, the shot's
- * own damage, decides how far a ground Hydran is thrown up, invulnerable or
- * not. Returns what he lost. */
-int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t raw,
+/* The damage slot (vtable +0x08) of member m of squad s: a hit takes damage
+ * less his armour, but no less than least. The damage itself decides how far a
+ * ground Hydran is thrown up, invulnerable or not. Returns what he lost. */
+int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t least, int32_t armor,
                             int invulnerable, uint32_t *seed, const ow_ua_witness *told);
 /* actor_die (0x453EA0), the vtable's +0x30, for any class: if the player
  * could see him, he bursts, and most Hydrans break up. When the squad is over

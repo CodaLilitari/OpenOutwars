@@ -354,6 +354,42 @@ static void test_a_hull_and_its_turret(void)
     rbb_free(&dpc);
 }
 
+/* A face without a texture has its own colour, black too, in a unit's model
+ * and in a level. */
+static void test_a_face_has_its_colour(void)
+{
+    enum { COLOUR = 0x48 }; /* of the mesh's only triangle, in the file */
+    rs_bbuf dpc;
+    int black;
+    for (black = 0; black < 2; black++) {
+        static ow_dpc_skeleton skel;
+        static ow_dpc_scene scene;
+        const ow_gpu_vertex *unit, *level;
+        int i, k;
+        build_synthetic_tank_dpc(&dpc);
+        OW_ASSERT(dpc.data[COLOUR] == 0xFFu && dpc.data[COLOUR + 1] == 0xC0u && dpc.data[COLOUR + 2] == 0x40u);
+        if (black) rbb_patch_u32(&dpc, COLOUR, 0u);
+        OW_ASSERT_EQ_INT(ow_skeleton_parse_dpc(dpc.data, dpc.len, NULL, &skel), 0);
+        OW_ASSERT_EQ_INT(ow_dpc_parse(dpc.data, dpc.len, NULL, &scene), 0);
+        OW_ASSERT(skel.nodes[0].mesh_count == 1u && skel.nodes[0].meshes[0].batch.vcount == 3u);
+        OW_ASSERT(scene.sg_mesh_count == 1u && scene.sg_meshes[0].part_count == 1u);
+        OW_ASSERT_EQ_U32(scene.sg_meshes[0].parts[0].vcount, 3u);
+        unit = skel.nodes[0].meshes[0].batch.verts;
+        level = scene.sg_meshes[0].parts[0].verts;
+        for (i = 0; i < 3; i++) {
+            for (k = 0; k < 3; k++) OW_ASSERT((unit[i].rgba[k] == 0u) == (black != 0));
+            if (black) {
+                OW_ASSERT(level[i].rgba[0] == 0u && level[i].rgba[1] == 0u && level[i].rgba[2] == 0u);
+            } else {
+                OW_ASSERT(level[i].rgba[0] == 0x40u && level[i].rgba[1] == 0xC0u && level[i].rgba[2] == 0xFFu);
+            }
+        }
+        ow_dpc_free(&scene);
+        ow_skeleton_free(&skel);
+        rbb_free(&dpc);
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Test 2: Real GOG units.ff:scout_ma.dpc + motion.ff:mwalk1.mc
  * --------------------------------------------------------------------------- */
@@ -1042,6 +1078,7 @@ int main(void)
 {
     OW_RUN_TEST(test_synthetic_skeleton_and_mc);
     OW_RUN_TEST(test_a_hull_and_its_turret);
+    OW_RUN_TEST(test_a_face_has_its_colour);
     OW_RUN_TEST(test_real_gog_scout_skeleton);
     OW_RUN_TEST(test_shell_all_11_screens);
     OW_RUN_TEST(test_audio_bridge_and_web_json);

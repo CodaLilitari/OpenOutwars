@@ -1365,7 +1365,7 @@ static int shot_touches_player(const ow_sim *sim, const ow_sim_projectile *pr, c
     /* without it, half his size, inside which the original asks no model */
     if (!(known ? ow_proj_model_contact(rp->pos, rp->combat.body.obj_rot, sim->suit_radius[female], pr->reach,
                                         sim->suit_model[female], ow_ai_suit_joint(sim, sim->suit_model[female]),
-                                        pr->prev_pos, pr->pos)
+                                        NULL, pr->prev_pos, pr->pos)
                 : ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, pr->reach, rp->pos,
                                             OW_PROJ_PLAYER_RADIUS / 2)))
         return 0;
@@ -1399,12 +1399,12 @@ static int32_t shot_past_armor(const ow_sim_projectile *pr, const ow_sim_unit *u
     return (left < pr->min_damage) ? pr->min_damage : left;
 }
 
-/* What it does to a squad's member, of whose armour left remains */
-static ow_ai_hit shot_hit(const ow_sim *sim, const ow_sim_projectile *pr, int32_t left, int touched)
+/* What it does to a squad's member */
+static ow_ai_hit shot_hit(const ow_sim *sim, const ow_sim_projectile *pr, int touched)
 {
     ow_ai_hit hit;
-    hit.damage    = left;
-    hit.raw       = pr->damage;
+    hit.damage    = pr->damage;
+    hit.least     = pr->min_damage;
     hit.touched   = touched;
     hit.weapon    = pr->weapon_id;
     hit.by_player = combat_valid_slot(pr->owner_player_slot);
@@ -1424,7 +1424,7 @@ static void shot_hurts(ow_sim *sim, const ow_sim_projectile *pr, const shot_touc
     left = shot_past_armor(pr, &sim->units[t->squad]);
     if (left <= 0) return;
     if (t->member >= 0) {
-        const ow_ai_hit hit = shot_hit(sim, pr, left, 1);
+        const ow_ai_hit hit = shot_hit(sim, pr, 1);
         ow_ai_hurt(sim, (uint32_t)t->squad, t->member, &hit);
     } else {
         ow_sim_damage_unit(sim, (uint32_t)t->squad, left);
@@ -1566,7 +1566,7 @@ static void shot_blast(ow_sim *sim, ow_sim_projectile *pr)
     for (i = 0u; i < sim->unit_count; i++) {
         const ow_sim_unit *u = &sim->units[i];
         const int32_t left = shot_past_armor(pr, u);
-        const ow_ai_hit hit = shot_hit(sim, pr, left, 0);
+        const ow_ai_hit hit = shot_hit(sim, pr, 0);
         if (!u->active || !u->alive || left <= 0 || ow_ai_out_of_sight(sim, i)) continue;
         if ((u->is_player || (int32_t)i == sim->player.unit_index) && u->wingman_count <= 0) continue;
         if (pr->owner_type >= 1000 && u->type_id == pr->owner_type) continue;

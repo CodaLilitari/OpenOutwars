@@ -188,9 +188,9 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
 #define OW_AI_SQUAD_ONLY (-2)
 int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra,
                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
-/* What hurts a member. Armour has had its part of the damage, but not of raw. */
+/* What hurts a member: the damage before his armour, and the least that it does */
 typedef struct ow_ai_hit {
-    int32_t damage, raw;
+    int32_t damage, least;
     int     touched;    /* the shot itself touched him. A blast is no insult (0x4A915D) */
     int32_t weapon;
     int     by_player;
@@ -226,7 +226,10 @@ typedef struct ow_ai_member_view {
     int32_t visual_pos[3];  /* the visual, a step behind him */
     int16_t visual_ang[3];
     int32_t hp;
-    int32_t motion, frame;  /* a ground Hydran's: which of his class's motions, and which frame of it */
+    int32_t motion, frame;  /* a ground Hydran's: which of his class's motions, and which frame of it;
+                               a queen's: what is left of her, 0 to 3, and how far her shell is open */
+    int16_t gun[3];         /* a queen's: where her gun points, by her own angles */
+    int32_t sunk;           /* and how far the last of her is from its place, up */
     int     marine;         /* the rest is for marines */
     int     female;
     int32_t number;         /* a squadmate's place in the roster, from 0 */

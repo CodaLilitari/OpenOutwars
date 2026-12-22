@@ -87,15 +87,8 @@ int  ow_skeleton_parse_dpc(const uint8_t *dpc_data, size_t dpc_size,
 int  ow_skeleton_load_ff(const ow_ff_vfs_archive *units_ff, const char *dpc_name,
                          ow_dpc_skeleton *out_skel);
 
-/* A pose of a Hydran's model, which has no joints: the switch with the id
- * type + 1 picks one of its motions, type + 2 + k a frame of motion k. The
- * motions of the two with wings, 1040 and 1060, are the beat (1) and the glide
- * (2), whose frames are an animation (opcode 3) below that switch. */
-typedef struct ow_model_pose {
-    int32_t type, motion, frame;
-} ow_model_pose;
-/* The model in a pose, without the texture bank, which is only looked at.
- * A frame past the last is the last. */
+/* The model in a pose (ow_collide.h), without the texture bank, which is only
+ * looked at. A frame past the last is the last. */
 int  ow_skeleton_load_pose(const ow_ff_vfs_archive *units_ff, const char *dpc_name,
                            const ow_tpc_bank *tpc, const ow_model_pose *pose, ow_dpc_skeleton *out_skel);
 

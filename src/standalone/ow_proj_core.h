@@ -168,10 +168,12 @@ int  ow_proj_hit_wall(ow_proj_motion *m, int weapon, int32_t pos[3], const int32
 void ow_proj_bounce_off(ow_proj_motion *m, int32_t pos[3], const int32_t prev[3]);
 
 /* 0x477AA0: whether a shot that flew from start to end touches an actor's
- * model. extra is the shot's reach (+0x3A), joint the pose of a suit or NULL. */
+ * model. extra is the shot's reach (+0x3A). joint and pose: a suit's and a
+ * queen's, or NULL (ow_col_model_raycast). */
 int ow_proj_model_contact(const int32_t pos[3], const int32_t mat[9],
                           int32_t bound, int32_t extra, const ow_dpc_scene *model,
-                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3]);
+                          const ow_col_joint *joint, const ow_model_pose *pose,
+                          const int32_t start[3], const int32_t end[3]);
 
 int ow_proj_actor_segment_hit(const int32_t p0[3],
                               const int32_t p1[3],

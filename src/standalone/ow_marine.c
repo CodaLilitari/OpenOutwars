@@ -987,7 +987,7 @@ static void marine_tick(marine_ctx *c)
 
     c->turned = c->w->turned != NULL && c->w->turned(c->w->ray_user, a->model.pos);
     if (marine_falls(c)) {
-        c->w->floor_loss += m->hp;
+        c->w->hp_lost += m->hp;
         ow_marine_die(c->ua, (uint32_t)(c->sq - c->ua->squads), (int32_t)(mb - c->sq->m));
         if (c->sq->over && c->w->last_died != NULL)
             c->w->last_died(c->w);
@@ -1044,7 +1044,7 @@ int ow_marine_squad_tick(ow_unit_actors *ua, uint32_t s, ow_hy_world *w,
         if (mb->visual >= 0)
             memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
         else
-            w->floor_loss = 0; /* all of them are whole again */
+            w->hp_lost = 0; /* all of them are whole again */
     }
     sq->living = 0;
     for (i = 0; i < sq->members && i < OW_UA_MAX_MEMBERS; i++) {

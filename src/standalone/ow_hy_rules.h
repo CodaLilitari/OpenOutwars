@@ -15,7 +15,8 @@
  *
  * The laborer (type 1020) registers its rules in laborer_setup (0x444A50),
  * and the setups of the other ground classes most of the same ones. The
- * turrets and the vehicles have none (ow_hy_vehicle_rules.c).
+ * turrets and the vehicles have none (ow_hy_vehicle_rules.c), and the two
+ * queens only the targeting's (ow_hy_boss_rules.c).
  * ow_ua_runs_rules says which classes are ported.
  */
 #ifndef OW_HY_RULES_H
@@ -134,9 +135,21 @@ typedef struct ow_hy_convoy {
     int32_t wait;                /* updates until the next one's turn, 30 at first */
 } ow_hy_convoy;
 
+/* What all queens of a class (1170, 1270) share: globals (0x748520 to 0x74852C,
+ * 0x657600 to 0x65760C), and in the model the part that sinks at the end */
+typedef struct ow_hy_queens {
+    uint8_t cried;               /* she has cried when she was first hurt */
+    uint8_t burst;               /* she has burst */
+    int32_t wait;                /* updates until the next cry while she is open */
+    int32_t cry;                 /* which of three that will be */
+    int32_t sunk;                /* how far that part is from its place, up */
+} ow_hy_queens;
+
 struct ow_hy_world {
     const ow_mis_bound *bottom;  /* sixth bound, measured in map units */
-    int32_t floor_loss;          /* member HP lost during this squad update */
+    int32_t hp_lost;             /* what the members lost of their own doing in this squad update, and not
+                                    by a hit: over the edge of the world, or as a boss does; less than 0
+                                    when one mends */
     ow_hy_order_view order;       /* the squad's current order */
     int       order_unit_is_player; /* the order's unit (byte +0xAF, mission_unit_find) is the player */
     int32_t   squad_step;          /* +0x98: which of the order's nav points is next */
@@ -159,6 +172,7 @@ struct ow_hy_world {
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
     ow_hy_captive *captive;       /* the player for the assassins' grab, or NULL */
     ow_hy_convoy *convoy;         /* the vehicles' turns; ow_ua_tick sets this. NULL: nobody's */
+    ow_hy_queens *queens;         /* and this, for a queen. NULL: she keeps nothing of it */
     const int32_t *listener_pos;  /* previous camera, or player_pos in isolated rules */
     int32_t   player_side;        /* the player record's +0x18 */
     int32_t   player_actor;       /* his place in the list of actors (+0x38), after all the squads' members;
@@ -222,6 +236,9 @@ struct ow_hy_world {
     /* the actor has fallen out of the world and dies (actor_die, 0x453EA0);
      * ow_ua_tick sets this. NULL, for isolated updates: he only disappears. */
     void    (*die)(void *user);
+    /* the queen's shell breaks up into fragments (0x4E4B08), for so many
+     * updates; ow_ua_tick sets this */
+    void    (*shatter)(void *user, int32_t life);
     /* a flyer has seen its target, and the squad goes after it: as many of the
      * first members as live are threatened (+0x16A). ow_ua_tick sets this too.
      * NULL, for isolated updates: he is. */
@@ -258,6 +275,32 @@ typedef struct ow_hy_drive {
     int32_t vel[2];               /* +0x1B8, +0x1BC: to the side and ahead */
     int32_t wait;                 /* +0x170: ticks until it is sure to shoot again */
 } ow_hy_drive;
+
+/* What only the rail car (1140) has: six weapon slots instead of two, from
+ * +0x224 on, and which of them its rules let shoot (+0x388) */
+#define OW_HY_RAIL_GUNS 6
+typedef struct ow_hy_rail_car {
+    struct {
+        int32_t magazine, capacity, cooldown, recharge;
+    } gun[OW_HY_RAIL_GUNS];
+    uint8_t fires[OW_HY_RAIL_GUNS];
+    uint8_t roared;               /* 0x968E44: since the mission began */
+} ow_hy_rail_car;
+
+/* What only a queen (1170, 1270) has. Her shell opens in ten frames, and in
+ * the last one her gun shows. */
+typedef struct ow_hy_queen {
+    int32_t mode;                 /* +0x17C: 2 it opens, 3 it closes */
+    int32_t frame;                /* +0x18C: 0 to 9 */
+    int8_t  open;                 /* +0x1C4: 0 shut or burning, 1 open, -1 between */
+    uint8_t hurt;                 /* +0x1A4: in the last update */
+    uint8_t ready;                /* +0x1C5: the gun may shoot */
+    uint8_t aimed;                /* +0x1D4: the gun has once pointed at the target since it opened */
+    int32_t open_frames;          /* +0x1A8 */
+    int16_t gun[3];               /* +0x1BC: where it points, by her own angles */
+    int32_t muzzle[3];            /* +0x1C8: from her place */
+    int32_t stage;                /* what the model shows: 0 whole, 1 and 2 burning, 3 burst */
+} ow_hy_queen;
 
 /* A laborer's rule state: the sub-objects and the actor fields they use. */
 typedef struct ow_hy_laborer {
@@ -311,7 +354,7 @@ typedef struct ow_hy_laborer {
     int32_t  hunt_point[3];       /* +0x1AC */
     int32_t  hunt_frames;         /* +0x1E0 */
     int32_t  hunt_wait;           /* +0x1E4 */
-    int32_t  hunt_seen_at[3];     /* +0x200: the target when hunt_point was drawn */
+    int32_t  hunt_seen_at[3];     /* +0x200, the rail car's +0x378: the target when hunt_point was drawn */
     uint8_t  new_post;            /* +0x1FC: Hold at a point draws its next post at hunt_point;
                                      hunt_kind is 1 while it stands on one, 0 on the way */
     /* Class-specific hunt choices */
@@ -319,7 +362,8 @@ typedef struct ow_hy_laborer {
     /* The flyers, whose fields are elsewhere: the hunt's lists at +0x180, the
      * brain at +0x184 and the steering at +0x188 */
     uint8_t  flyer;
-    ow_hy_hover_counter hover[3]; /* +0x1BC, +0x1C4, +0x1CC in Z, X, Y order */
+    ow_hy_hover_counter hover[3]; /* +0x1BC, +0x1C4, +0x1CC in Z, X, Y order; the rail car's from +0x1FC,
+                                     and a queen's from +0x1AC, for the yaw and the pitch of her gun */
     uint8_t  started;             /* +0x214 of 1300: it has come out of its bay */
     uint8_t  engine_on;           /* +0x208 of 5012, +0x204 of 5028: heard to pull */
     int32_t  engine_was;          /* +0x200 and +0x1FC: its last speed ahead */
@@ -331,7 +375,7 @@ typedef struct ow_hy_laborer {
     uint8_t  mortar;              /* the defenders 1030, 1090 and 1110 share 0x423EA8 */
     int32_t  magazine, capacity;  /* +0x66, +0x64 on the primary */
     int32_t  cooldown, recharge;  /* 0x475808 */
-    uint8_t  primary, shot_signal; /* +300 even when the projectile pool is full */
+    uint8_t  primary, shot_signal; /* how many shots: +300 for each, even when the projectile pool is full */
     struct {
         uint8_t weapon;
         int32_t magazine, capacity, cooldown, recharge;
@@ -358,6 +402,7 @@ typedef struct ow_hy_laborer {
      * are lost, the last one (+0x201) and whether they differ (+0x202) */
     uint8_t  rage, rage_was, rage_changed;
     uint8_t  dashed;              /* +0x1F4 of the shredder: it has dashed at its target */
+    uint8_t  cried;               /* +0x1F4 of the master: it has been hurt before */
     int8_t   motion_was;          /* +0x1F5 of the shredder: its last motion */
     /* The royal guard on Defend */
     int32_t  ward;                /* +0x1F4: whom he guards, as target: 0 nobody, 1 the player, 3 an actor */
@@ -365,6 +410,8 @@ typedef struct ow_hy_laborer {
     uint8_t  first_guard;         /* +0x16C: the one who stays with the ward */
     uint8_t  promoted;            /* +0x1FC: he has become that one in this update */
     ow_hy_drive drive;            /* the vehicles' */
+    ow_hy_rail_car rail;
+    ow_hy_queen queen;
     int32_t  draws;               /* rand() calls made, for the tests */
 } ow_hy_laborer;
 
@@ -376,9 +423,10 @@ struct ow_hy_rule_ctx {
     int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
 
-/* 0x453F88. A detached model or a full pool produces no fragments. */
+/* 0x4E4B08: fragments of what stands there, for so many updates (40 when
+ * somebody dies, 0x453F88). A detached model or a full pool produces none. */
 void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
-                         ow_hy_shatter *pool, uint32_t *seed);
+                         ow_hy_shatter *pool, uint32_t *seed, int32_t life);
 
 /* The flyers (ow_hy_flyer_rules.c): 1040, 1060, 1200, 1300, 5012 and 5028.
  * Every order they register is ported. */
@@ -395,6 +443,23 @@ void ow_hy_vehicle_init(ow_hy_laborer *l, const int32_t pos[3], int32_t side, in
 void ow_hy_vehicle_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
                         uint32_t *seed, ow_hy_ground_fn ground, void *ground_user,
                         int32_t scale);
+
+/* The master 1000 (0x41DB60) and the rail car 1140 (0x47AEA0), whose tick is
+ * the ground Hydrans' */
+void ow_hy_boss_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals, int32_t side, int32_t hp, int32_t type);
+/* The queens 1170 (0x475960) and 1270 (0x446920), whose tick is their own */
+int  ow_hy_queen_type(int32_t type);
+void ow_hy_queen_init(ow_hy_laborer *l, int32_t side, int32_t hp, int32_t type);
+void ow_hy_queen_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w, uint32_t *seed, int32_t scale);
+/* 0x475B80, once for each frame that shows her: the stage and the frame of the
+ * shell go to the motion and the frame that her model shows, and the shell
+ * goes on */
+void ow_hy_queen_show(ow_hy_laborer *l, ow_hy_actor *a);
+/* She has cried: when she does again, by a number from the generator, and how */
+void ow_hy_queen_cried(ow_hy_queens *all, uint32_t r);
+/* 0x475B28, 0x446E38: unless she is open her shell takes three quarters of a
+ * hit, but 1 gets through */
+void ow_hy_queen_shell(const ow_hy_laborer *l, int32_t *damage, int32_t *least);
 
 /* The defenders: mortar 1030 (0x423910), missile 1090 (0x451CD0) and small
  * 1110 (0x451D30). Every order they register is ported. */

@@ -163,7 +163,7 @@ void ow_marine_common_init(ow_marine_common *c, const int32_t mates[3]);
  * s: the tick of every attached member, dead ones too, then the ranks of
  * the living. pos and ang receive the first living member's. Returns how
  * many live. A member who falls below the world's floor dies there; his
- * hit points are added to w->floor_loss. */
+ * hit points are added to w->hp_lost. */
 int  ow_marine_squad_tick(struct ow_unit_actors *ua, uint32_t s, ow_hy_world *w,
                           ow_hy_ground_fn ground, void *user, uint32_t *seed,
                           int32_t pos[3], int16_t ang[3]);

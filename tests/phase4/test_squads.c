@@ -191,7 +191,9 @@ static void test_a_shot_meets_one_of_them(void)
     a = look(&l, others, 0);
     OW_ASSERT_EQ_INT(shoot(&l, (int32_t)others, 0, RIFLE, a.pos), 0);
     OW_ASSERT_EQ_INT(shoot(&l, (int32_t)others, 1, RIFLE, a.pos), 1);
-    OW_ASSERT(look(&l, others, 0).hp < a.hp);
+    OW_ASSERT_EQ_INT(look(&l, others, 0).hp, a.hp - 1); /* 3, his armour 3, and at least 1 */
+    OW_ASSERT_EQ_INT(shoot(&l, (int32_t)others, 1, 37, a.pos), 1);
+    OW_ASSERT_EQ_INT(look(&l, others, 0).hp, a.hp - 1 - 12); /* 15 less 3 */
     level_free(&l);
 }
 
@@ -241,7 +243,7 @@ static void test_a_blast_reaches_them_all(void)
     level_start(&l);
     steps(&l, 10);
     memset(&hit, 0, sizeof hit);
-    hit.damage = hit.raw = 10;
+    hit.damage = hit.least = 10;
     memcpy(at, look(&l, foe, 1).pos, sizeof at);
     memcpy(blast, at, sizeof blast);
     OW_ASSERT_EQ_INT(ow_ai_blast(l.sim, foe, blast, 100, OW_AI_BLAST_SHOT, &hit), 1);
@@ -422,33 +424,31 @@ enum { INITIALIZE = 0, ELIMINATE = 1, JOIN_PLAYER = 6 }; /* what a script can do
 static void test_the_script_kills(void)
 {
     level l;
-    uint32_t cue, near_by, whole, ship, far_off, i;
+    uint32_t cue, near_by, queen, ship, far_off, i;
     int m;
     level_new(&l, -1, -1);
     cue = add_unit(l.mis, "Cue", 1020, 1, 1u, 0u, 3000, -4000, 100);
     near_by = add_unit(l.mis, "Near", 1030, 1, 3u, 0u, 3000, 4000, 100);
     add_order(&l.mis->units[near_by], OW_ORD_FREEZE, 5u, 0, 0, 0);
-    whole = add_unit(l.mis, "Whole", 1170, 1, 1u, 0u, -3000, 4000, 100);
+    queen = add_unit(l.mis, "Queen", 1170, 1, 1u, 0u, -3000, 4000, 100);
     ship = add_unit(l.mis, "Ship", 5012, 0, 1u, 0u, 0, 5000, 2000);
     add_order(&l.mis->units[ship], OW_ORD_HOLD, 5u, 0, 0, 0);
     for (i = 0u; i < 5u; i++) (void)add_unit(l.mis, "Crowd", 1020, 0, 1u, 0u, 1000 * (int32_t)i, -3000, 100);
     far_off = add_unit(l.mis, "Far", 1030, 1, 2u, 0u, 20000, 20000, 100);
     when(&l, cue, DAMAGED, near_by, ELIMINATE);
-    when(&l, cue, DAMAGED, whole, ELIMINATE);
+    when(&l, cue, DAMAGED, queen, ELIMINATE);
     when(&l, cue, DAMAGED, ship, ELIMINATE);
     when(&l, cue, DAMAGED, far_off, ELIMINATE);
     count_when(&l, near_by, DAMAGED, 0);
     count_when(&l, near_by, DESTROYED, 1);
-    count_when(&l, whole, DESTROYED, 2);
+    count_when(&l, queen, DESTROYED, 2);
     count_when(&l, ship, DESTROYED, 3);
     count_when(&l, far_off, DESTROYED, 4);
     level_start(&l);
     steps(&l, 5);
-    OW_ASSERT(!ow_ai_out_of_sight(l.sim, near_by) && !ow_ai_out_of_sight(l.sim, whole) &&
+    OW_ASSERT(!ow_ai_out_of_sight(l.sim, near_by) && !ow_ai_out_of_sight(l.sim, queen) &&
               !ow_ai_out_of_sight(l.sim, ship) && ow_ai_out_of_sight(l.sim, far_off));
-    OW_ASSERT_EQ_INT(ow_ai_member_count(l.sim, whole), 0);
-    OW_ASSERT(look(&l, ship, 0).shown);
-    l.sim->units[whole].pos[0] = -3500; /* the port moves it as a whole, its member stays where it was made */
+    OW_ASSERT(look(&l, queen, 0).shown && look(&l, ship, 0).shown);
     l.sim->fx_event_count = l.sim->audio_event_count = 0u;
     ow_sim_damage_unit(l.sim, cue, 1);
 
@@ -456,8 +456,10 @@ static void test_the_script_kills(void)
     for (m = 0; m < 3; m++)
         OW_ASSERT(!look(&l, near_by, m).alive && !look(&l, near_by, m).shown && look(&l, near_by, m).hp == 0);
     OW_ASSERT(!l.sim->units[near_by].alive && l.sim->units[near_by].active && l.sim->units[near_by].hp == 0);
-    OW_ASSERT(!l.sim->units[whole].alive && !l.sim->units[far_off].alive && !look(&l, far_off, 1).alive);
+    OW_ASSERT(!l.sim->units[queen].alive && !l.sim->units[far_off].alive && !look(&l, far_off, 1).alive);
     for (i = 0u; i < 5u; i++) OW_ASSERT_EQ_INT(l.sim->counters[i], 1);
+    /* What is left of the queen stays to be seen. */
+    OW_ASSERT(!look(&l, queen, 0).alive && look(&l, queen, 0).shown);
     /* The dropship is still in its squad's count until the next update. */
     OW_ASSERT(l.sim->units[ship].alive && l.sim->units[ship].hp == 0 && !look(&l, ship, 0).shown);
     ow_sim_damage_unit(l.sim, cue, 1);
@@ -473,7 +475,7 @@ static void test_the_script_kills(void)
     for (i = 0u; i < l.sim->fx_event_count; i++) {
         const ow_sim_fx_event *fx = &l.sim->fx_events[i];
         if (fx->kind != OW_FX_EVT_EXPLOSION) continue;
-        OW_ASSERT(fx->radius == (fx->pos[2] > 1500 ? 1920.0f : fx->pos[0] == -3500 ? 5120.0f : 384.0f));
+        OW_ASSERT(fx->radius == (fx->pos[2] > 1500 ? 1920.0f : fx->pos[0] == -3000 ? 5120.0f : 384.0f));
         OW_ASSERT(abs(fx->pos[1] - 4500) < 1500);
     }
     level_free(&l);
@@ -664,8 +666,10 @@ static void test_out_of_sight(void)
         memcpy(at, look(&l, near_by, 0).pos, sizeof at);
         ow_struct_blast(l.sim, at, 100, 10);
         OW_ASSERT_EQ_INT(look(&l, near_by, 0).hp, 42); /* his armour takes 2 */
+        ow_struct_blast(l.sim, at, 100, 2);
+        OW_ASSERT_EQ_INT(look(&l, near_by, 0).hp, 41); /* but never all */
         explode(&l, at);
-        OW_ASSERT(look(&l, near_by, 0).hp < 42);
+        OW_ASSERT(look(&l, near_by, 0).hp < 41);
         memcpy(at, l.sim->units[far_off].pos, sizeof at);
         ow_struct_blast(l.sim, at, 100, 10);
         explode(&l, at);
@@ -674,16 +678,17 @@ static void test_out_of_sight(void)
     level_free(&l);
 }
 
-/* What five marines of whom some are dead do to a squad when both are out of
- * sight. There they fight by the dice (squad_abstract_combat, 0x4119C4). */
-static void far_fight(int dead, int32_t *loss)
+/* What five marines of whom some are dead do to a rail car, or to a squad of
+ * small defenders, when both are out of sight. There they fight by the dice
+ * (squad_abstract_combat, 0x4119C4). most: in one step */
+static void far_fight(int dead, int16_t type, int32_t *loss, int32_t *most)
 {
     const ow_ai_hit deadly = {1000, 1000, 0, RIFLE, 0, 1};
     level l;
     uint32_t us, them, i;
     level_new(&l, -1, -1);
     us = add_unit(l.mis, "Us", 300, 0, 5u, 0u, 2000, 2000, 100);
-    them = add_unit(l.mis, "Them", 1140, 1, 1u, 0u, 26000, 25000, 100); /* loses its hit points as one */
+    them = add_unit(l.mis, "Them", type, 1, type == 1140 ? 1u : 5u, 0u, 26000, 25000, 100);
     add_order(&l.mis->units[us], OW_ORD_ATTACK, 0u, (int32_t)them, 0, 0);
     add_order(&l.mis->units[them], OW_ORD_FREEZE, 5u, 0, 0, 0);
     for (i = 0u; i < 9u; i++)
@@ -694,21 +699,29 @@ static void far_fight(int dead, int32_t *loss)
     for (i = 0u; i < (uint32_t)dead; i++)
         ow_ai_hurt(l.sim, us, (int)i, &deadly);
     l.sim->units[us].pos[0] = l.sim->units[us].pos[1] = 25000;
-    l.sim->units[them].hp = l.sim->units[them].max_hp = 1000000;
-    steps(&l, 30000); /* some 200 exchanges */
+    for (i = 0u, *most = 0; i < 25000u; i++) { /* some 170 exchanges */
+        const int32_t hp = l.sim->units[them].hp;
+        steps(&l, 1);
+        if (hp - l.sim->units[them].hp > *most) *most = hp - l.sim->units[them].hp;
+    }
     OW_ASSERT_EQ_INT(ow_ai_out_of_sight(l.sim, us), 1);
-    *loss = 1000000 - l.sim->units[them].hp;
+    OW_ASSERT(type != 1140 || l.sim->units[them].alive);
+    *loss = l.sim->units[them].max_hp - l.sim->units[them].hp;
     level_free(&l);
 }
 
 static void test_a_fight_out_of_sight(void)
 {
-    int32_t all = 0, one = 0;
-    far_fight(0, &all);
-    far_fight(4, &one);
+    int32_t all = 0, one = 0, most = 0;
+    far_fight(0, 1140, &all, &most);
+    far_fight(4, 1140, &one, &most);
     /* As many shoot as live. */
     OW_ASSERT(one > 0);
     OW_ASSERT(all > 3 * one && all < 8 * one);
+    /* A shot does 1 to 5, less the armour, but at least 0 to 3. */
+    OW_ASSERT_EQ_INT(most, 3);
+    far_fight(4, 1110, &one, &most);
+    OW_ASSERT_EQ_INT(most, 5);
 }
 
 /* ---- teeth and claws ------------------------------------------------------ */
@@ -761,7 +774,7 @@ static void test_a_shredder(void)
     OW_ASSERT_EQ_INT(l.sim->player.hp, 5000);
     level_free(&l);
 
-    level_new(&l, -1, -1); /* and a truck, which has no members of its own yet */
+    level_new(&l, -1, -1); /* and a truck */
     others = add_unit(l.mis, "Truck", 5040, 0, 1u, 0u, 3000, 3000, 100);
     add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
     foe = biter(&l, 1250, others, 3000, 5000);
@@ -771,6 +784,22 @@ static void test_a_shredder(void)
     for (i = 0; i < 300 && l.sim->units[others].hp == hp; i++) steps(&l, 1);
     OW_ASSERT_EQ_INT(l.sim->units[others].hp, hp - 2);
     level_free(&l);
+
+    /* A berzerker's claws take 2 as well, but armour stops one of them. */
+    for (i = 0; i < 2; i++) {
+        int k;
+        level_new(&l, -1, -1);
+        others = add_unit(l.mis, "Others", i == 0 ? 1110 : 200, 0, 1u, 0u, 3000, 3000, 100);
+        add_order(&l.mis->units[others], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        foe = biter(&l, 1150, others, 3000, 5000);
+        level_start(&l);
+        only_teeth(&l, foe);
+        l.sim->units[others].unarmed = 1;
+        hp = l.sim->units[others].hp;
+        for (k = 0; k < 600 && l.sim->units[others].hp == hp; k++) steps(&l, 1);
+        OW_ASSERT_EQ_INT(l.sim->units[others].hp, hp - (i == 0 ? 2 : 1));
+        level_free(&l);
+    }
 }
 
 /* A spawn's bite hurts the player, whomever it bites (0x48FC1D). It bites from
@@ -1306,6 +1335,201 @@ static void test_a_truck_on_escort(void)
     }
 }
 
+/* ---- the bosses ----------------------------------------------------------- */
+
+static void hurt(level *l, uint32_t ui, int32_t damage)
+{
+    const ow_ai_hit hit = {damage, 1, 1, RIFLE, 1, 0};
+    ow_ai_hurt(l->sim, ui, 0, &hit);
+}
+
+static void forget(level *l) { l->sim->audio_event_count = l->sim->fx_event_count = 0u; }
+
+/* The master stands and turns about now and then. It cries when it is hurt for
+ * the first time, and later three times in eight. On its way it walks. */
+static void test_the_master(void)
+{
+    level l;
+    uint32_t master;
+    int32_t was;
+    int i, turns = 0, cries = 0;
+    level_new(&l, -1, -1);
+    master = add_unit(l.mis, "Master", 1000, 1, 1u, 0u, 0, 4000, 100);
+    add_order(&l.mis->units[master], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    add_order(&l.mis->units[master], OW_ORD_PATROL_EVADE, 2u, 0, (int32_t)add_nav(l.mis, "There", 9000, 4000, 100), 0);
+    l.mis->units[master].orders[1].trigger_index = 90; /* there is none: the test gives the order */
+    level_start(&l);
+    steps(&l, 1);
+    for (i = 0; i < 1500; i++) {
+        was = turned(&l, master);
+        steps(&l, 1);
+        turns += turned(&l, master) != was;
+        OW_ASSERT_EQ_INT(apart(&l, master, 0, 0, 4000), 0);
+    }
+    OW_ASSERT(turns > 20 && turns < 700);
+    for (i = 0; i < 16; i++) { /* of each of these it feels one */
+        forget(&l);
+        hurt(&l, master, 3);
+        steps(&l, 1);
+        OW_ASSERT(i > 0 || heard(l.sim, 4) == 1);
+        cries += heard(l.sim, 4);
+    }
+    OW_ASSERT_EQ_INT(look(&l, master, 0).hp, 4);
+    OW_ASSERT(cries > 2 && cries < 14);
+    l.sim->units[master].active_order = 1;
+    steps(&l, 600);
+    OW_ASSERT(place(&l, master, 0, 0) > 1500 && abs(place(&l, master, 0, 1) - 4000) < 300);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 5000); /* it has no weapon */
+    level_free(&l);
+}
+
+/* The rail car roars at the player and shoots with all of its guns but the last
+ * one, which it has only for its way. With a quarter of its hit points left it
+ * burns, flees, and mends by twos until it has half of them. */
+static void test_the_rail_car(void)
+{
+    static const int32_t guns[5] = {23, 37, 38, 39, 35};
+    int way;
+    for (way = 0; way < 2; way++) {
+        int i, k, shots[5] = {0, 0, 0, 0, 0}, roars = 0, smoke = 0, best = 0;
+        level l;
+        uint32_t car;
+        level_new(&l, -1, -1);
+        car = add_unit(l.mis, "Car", 1140, 1, 1u, 0u, 2000, 12000, 1500);
+        if (way == 0)
+            add_order(&l.mis->units[car], OW_ORD_ATTACK, 0u, PLAYERS, 0, 0);
+        else
+            add_order(&l.mis->units[car], OW_ORD_PATROL_DEFEND, 3u, 2, (int32_t)add_nav(l.mis, "Here", 9000, 9000, 1500),
+                      (int32_t)add_nav(l.mis, "There", -9000, 9000, 1500));
+        level_start(&l);
+        for (i = 0; i < 900; i++) {
+            forget(&l);
+            steps(&l, 1);
+            for (k = 0; k < 5; k++) shots[k] += shots_of(&l, car, guns[k]) > 0;
+            roars += heard(l.sim, 0x93) + heard(l.sim, 0x94);
+        }
+        OW_ASSERT(roars > 2 && shots[0] > 0 && shots[1] > 0 && shots[3] > 0);
+        OW_ASSERT((way == 0) == (shots[4] == 0));
+        OW_ASSERT(way == 1 || shots[2] > 0);
+        OW_ASSERT(l.sim->player.hp < 5000);
+        hurt(&l, car, 189);
+        OW_ASSERT_EQ_INT(look(&l, car, 0).hp, 61);
+        if (way == 0) {
+            forget(&l);
+            steps(&l, 5);
+            OW_ASSERT_EQ_INT(bursts(l.sim), 0);
+            hurt(&l, car, 11);
+            for (i = 0; i < 3000; i++) {
+                forget(&l);
+                steps(&l, 1);
+                k = look(&l, car, 0).hp;
+                OW_ASSERT(k >= best && l.sim->units[car].hp == k);
+                best = k;
+                if (i < 20) smoke += bursts(l.sim);
+            }
+            OW_ASSERT_EQ_INT(best, 120);
+            OW_ASSERT(smoke > 10);
+        }
+        /* It goes up in six bursts. */
+        forget(&l);
+        hurt(&l, car, 1000);
+        steps(&l, 1);
+        OW_ASSERT(!l.sim->units[car].alive && !look(&l, car, 0).shown);
+        OW_ASSERT_EQ_INT(bursts(l.sim), 6);
+        level_free(&l);
+    }
+}
+
+/* A queen is shut, and only a quarter of a hit gets through to her. When she is
+ * hurt, she opens, looks for the player and shoots. After a while she shuts
+ * again. Below 30 hit points she burns, below 10 her shell is gone, and below 5
+ * she bursts, and what is left of her sinks. Only then she is dead. */
+static void a_queen(int16_t type, int32_t armor)
+{
+    enum { WHOLE = 0, BURNING = 1, BARE = 2, GONE = 3, OPEN = 9, DOWN = 0x400 };
+    level l;
+    uint32_t queen;
+    ow_ai_member_view v;
+    int32_t hp, at[3];
+    int i, shots = 0, second = 0;
+    level_new(&l, -1, -1);
+    queen = add_unit(l.mis, "Queen", type, 1, 1u, 0u, 0, 5000, 4000);
+    add_order(&l.mis->units[queen], OW_ORD_HOLD, 5u, 0, 0, 0);
+    count_when(&l, queen, DESTROYED, 0);
+    level_start(&l);
+    steps(&l, 60);
+    v = look(&l, queen, 0);
+    hp = v.hp;
+    memcpy(at, v.pos, sizeof at);
+    OW_ASSERT(v.shown && v.motion == WHOLE && v.frame == 0 && v.gun[0] == DOWN && v.gun[2] == 0);
+    OW_ASSERT_EQ_INT(hp, type == 1170 ? 120 : 180);
+    OW_ASSERT_EQ_INT(l.sim->player.hp, 5000);
+    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, at), 1);
+    hurt(&l, queen, 40);
+    OW_ASSERT(look(&l, queen, 0).hp < hp - (10 - armor));
+    hp = look(&l, queen, 0).hp;
+    steps(&l, 5);
+    v = look(&l, queen, 0);
+    OW_ASSERT(v.frame > 1 && v.frame < OPEN && v.gun[0] == DOWN);
+    steps(&l, 8);
+    OW_ASSERT_EQ_INT(look(&l, queen, 0).frame, OPEN);
+    hurt(&l, queen, 40);
+    hp -= 40 - armor;
+    OW_ASSERT_EQ_INT(look(&l, queen, 0).hp, hp);
+    for (i = 0; i < 60; i++) {
+        steps(&l, 1);
+        shots += shots_of(&l, queen, 24) > 0; /* which her own look like */
+        second += shots_of(&l, queen, 34) > 0;
+    }
+    v = look(&l, queen, 0);
+    OW_ASSERT(shots > 0 && (type == 1270) == (second > 0) && l.sim->player.hp < 5000);
+    OW_ASSERT(abs(v.gun[2]) > 1800 && v.gun[0] > 0 && v.gun[0] < DOWN); /* due south and down */
+    for (i = 0; i < 400 && look(&l, queen, 0).frame > 0; i++) steps(&l, 1);
+    v = look(&l, queen, 0);
+    OW_ASSERT(i > 50 && v.frame == 0 && v.gun[0] == DOWN && v.gun[2] == 0);
+    OW_ASSERT_EQ_INT(v.hp, hp);
+
+    hurt(&l, queen, 4 * (hp - 29 + armor));
+    for (i = 28; i >= 9; i--) {
+        steps(&l, 1);
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, BURNING);
+        hurt(&l, queen, 1);
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).hp, i);
+    }
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, BARE);
+    hurt(&l, queen, 4 * (5 + armor));
+    forget(&l);
+    steps(&l, 1);
+    v = look(&l, queen, 0);
+    OW_ASSERT(v.hp == 4 && v.motion == GONE && v.sunk == 0 && bursts(l.sim) > 0);
+    for (i = 1; i <= 41; i++) {
+        steps(&l, 1);
+        v = look(&l, queen, 0);
+        OW_ASSERT(v.hp == 3 && v.sunk == -160 * i);
+        if (i == 20) hurt(&l, queen, 1000 / (i * i)); /* it takes one, which does not matter */
+    }
+    for (i = 2; i >= 0; i--) {
+        OW_ASSERT(look(&l, queen, 0).alive && l.sim->counters[0] == 0);
+        steps(&l, 1);
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).hp, i);
+        OW_ASSERT_EQ_INT(l.sim->units[queen].hp, i);
+    }
+    v = look(&l, queen, 0);
+    OW_ASSERT(!v.alive && !l.sim->units[queen].alive && l.sim->counters[0] == 1);
+    steps(&l, 60);
+    v = look(&l, queen, 0);
+    OW_ASSERT(v.shown && v.motion == GONE && l.sim->counters[0] == 1);
+    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, at), 0); /* one can look at her, and no more */
+    level_free(&l);
+}
+
+static void test_the_queens(void)
+{
+    a_queen(1170, 4);
+    a_queen(1270, 6);
+}
+
 /* ---- what is drawn -------------------------------------------------------- */
 
 /* A renderer that only looks at the corners of what is drawn around one
@@ -1562,6 +1786,140 @@ static void test_the_wings(void)
         OW_ASSERT(glides > 30);
         OW_ASSERT(draw_and_see(scene, l.sim, v.visual_pos, v.visual_ang, 1000.0f) > 100);
         level_free(&l);
+    }
+    ow_render_scene_shutdown(scene);
+    ow_game_destroy(game);
+}
+
+/* Where a queen is, and which way it is to the player */
+static struct {
+    uint32_t ui;
+    int32_t at[3], way[2];
+} g_queen;
+
+/* A place so far from her, his way and up */
+static void beside_her(int32_t at[3], int32_t ahead, int32_t up)
+{
+    at[0] = g_queen.at[0] + ahead * g_queen.way[0];
+    at[1] = g_queen.at[1] + ahead * g_queen.way[1];
+    at[2] = g_queen.at[2] + up;
+}
+
+/* How much of what is drawn is about that place */
+static int about_her(ow_render_scene *scene, const level *l, int32_t ahead, int32_t up, float reach)
+{
+    int32_t at[3];
+    beside_her(at, ahead, up);
+    return draw_and_see(scene, l->sim, at, NULL, reach);
+}
+
+/* How many of eighteen shots from him, at where her head is when she looks at
+ * him, something of her stops */
+static int stops(const level *l)
+{
+    int32_t from[3], to[3], hit[3], ahead, down;
+    int n = 0;
+    for (ahead = 1500; ahead < 2100; ahead += 100)
+        for (down = 2184; down <= 2784; down += 300) {
+            beside_her(from, ahead + 500, -down);
+            beside_her(to, ahead, -down);
+            n += ow_ai_shot_contact(l->sim, g_queen.ui, -1, 0, from, to, hit) >= 0;
+        }
+    return n;
+}
+
+/* With the game's files: a queen's head comes out below her when she opens, and
+ * then looks at the player, and shots meet it where it is. In the end a dish
+ * stays where she was. 1270's head can be seen as it goes down, 1170's cannot. */
+static void test_a_queens_looks(void)
+{
+    static const struct {
+        int16_t type;
+        const char *file;
+        int32_t armor, from[2]; /* she looks south, or west */
+    } who[2] = {{1170, "queen.dpc", 4, {0, 9000}}, {1270, "queen_jug.dpc", 6, {9000, 0}}};
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_render_scene *scene = NULL;
+    int t;
+    if (dir == NULL || dir[0] == '\0') {
+        printf("  (without the game's files)\n");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 1u), 0);
+    OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, ow_game_vfs(game), ow_game_archives(game)), 0);
+    for (t = 0; t < 2; t++) {
+        static ow_dpc_scene model;
+        const uint8_t *data = NULL;
+        uint32_t size = 0u;
+        level l;
+        uint32_t queen;
+        ow_ai_member_view v;
+        const int32_t armor = who[t].armor;
+        int i, out = 0, whole, left;
+        level_new(&l, -1, -1);
+        queen = add_unit(l.mis, "Queen", who[t].type, 1, 1u, 0u, who[t].from[0], who[t].from[1], 6000);
+        add_order(&l.mis->units[queen], OW_ORD_HOLD, 5u, 0, 0, 0);
+        snprintf(l.mis->units[queen].unit_file, sizeof l.mis->units[queen].unit_file, "%s", who[t].file);
+        level_start(&l);
+        l.sim->units[queen].unarmed = 1; /* so that only she is there to be seen */
+        OW_ASSERT_EQ_INT(ow_ff_vfs_get_slice(ow_game_archives(game)->units_ff, who[t].file, &data, &size), 1);
+        OW_ASSERT_EQ_INT(ow_dpc_parse(data, size, NULL, &model), 0);
+        l.sim->actor_model[queen] = &model;
+        l.sim->actor_radius[queen] = ow_dpc_actor_radius(data, size, who[t].type);
+        steps(&l, 5);
+        v = look(&l, queen, 0);
+        g_queen.ui = queen;
+        memcpy(g_queen.at, v.visual_pos, sizeof g_queen.at);
+        g_queen.way[0] = -who[t].from[0] / 9000;
+        g_queen.way[1] = -who[t].from[1] / 9000;
+        whole = about_her(scene, &l, 0, -1000, 3000.0f);
+        OW_ASSERT(whole > 100);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, 0, -2900, 500.0f), 0);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
+        OW_ASSERT_EQ_INT(stops(&l), 0);
+        hurt(&l, queen, 60);
+        for (i = 0; i < 13; i++) { /* until it has begun to turn */
+            steps(&l, 1);
+            out += about_her(scene, &l, 0, -2900, 500.0f) > 0;
+        }
+        v = look(&l, queen, 0);
+        OW_ASSERT(out > 2 && v.gun[0] < 0x400);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
+        steps(&l, 40);
+        OW_ASSERT(about_her(scene, &l, 1900, -2400, 500.0f) > 0);
+        OW_ASSERT(stops(&l) > 8);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, 0, -2900, 500.0f), 0);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, -1900, -2400, 500.0f), 0);
+        /* The same when she burns. Her head goes with the shell. */
+        hurt(&l, queen, look(&l, queen, 0).hp - 25 + armor);
+        steps(&l, 2);
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, 1);
+        OW_ASSERT(about_her(scene, &l, 1900, -2400, 500.0f) > 0);
+        OW_ASSERT(stops(&l) > 8);
+        hurt(&l, queen, 25 - 8 + armor);
+        steps(&l, 2);
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).motion, 2);
+        OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
+        OW_ASSERT_EQ_INT(stops(&l), 0);
+        hurt(&l, queen, 4 * (4 + armor));
+        OW_ASSERT_EQ_INT(look(&l, queen, 0).hp, 4);
+        steps(&l, 10);
+        (void)about_her(scene, &l, 0, 0, 1.0f); /* halfway down */
+        steps(&l, 50);
+        OW_ASSERT_EQ_INT(l.sim->units[queen].alive, 0);
+        for (i = 0; i < 60; i++) /* until the last bursts are over */
+            (void)about_her(scene, &l, 0, 0, 1.0f);
+        left = about_her(scene, &l, 0, -1000, 3000.0f);
+        OW_ASSERT(left > 0 && left < whole);
+        OW_ASSERT((about_her(scene, &l, 0, -7500, 2500.0f) > 0) == (who[t].type == 1270));
+        level_free(&l);
+        ow_dpc_free(&model);
     }
     ow_render_scene_shutdown(scene);
     ow_game_destroy(game);
@@ -1824,10 +2182,14 @@ int main(void)
     OW_RUN_TEST(test_a_tank);
     OW_RUN_TEST(test_tanks_take_turns);
     OW_RUN_TEST(test_a_truck_on_escort);
+    OW_RUN_TEST(test_the_master);
+    OW_RUN_TEST(test_the_rail_car);
+    OW_RUN_TEST(test_the_queens);
     OW_RUN_TEST(test_everybody_is_drawn);
     OW_RUN_TEST(test_the_models_stances);
     OW_RUN_TEST(test_a_hopper_walks);
     OW_RUN_TEST(test_the_wings);
+    OW_RUN_TEST(test_a_queens_looks);
     OW_RUN_TEST(test_the_console);
     OW_RUN_TEST(test_lines_on_the_screen);
     OW_RUN_TEST(test_the_lines_files);

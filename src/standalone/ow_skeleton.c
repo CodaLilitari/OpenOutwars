@@ -11,6 +11,8 @@
 
 #include "standalone/ow_render_scene.h"
 
+#include "standalone/ow_collide.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -307,9 +309,6 @@ static void sk_emit_mesh_into_node(const uint8_t *data, size_t size, uint32_t ba
         base_r = (uint8_t)fminf(255.0f, (float)((colour >> 16) & 0xFFu) * shade);
         base_g = (uint8_t)fminf(255.0f, (float)((colour >> 8) & 0xFFu) * shade);
         base_b = (uint8_t)fminf(255.0f, (float)(colour & 0xFFu) * shade);
-        if (base_r == 0u && base_g == 0u && base_b == 0u) {
-            base_r = base_g = base_b = (uint8_t)(210.0f * shade);
-        }
 
         memset(uvs, 0, sizeof(uvs));
         if (tpc != NULL && uv_count >= 3u && uv_count <= 4u) {
@@ -414,19 +413,29 @@ typedef struct sk_walk_frame {
     int32_t  shift;
 } sk_walk_frame;
 
+/* What the pose does to a transform (opcode 5) of the model */
+static void sk_turn_part(const ow_model_pose *pose, uint16_t id, float rot[3][3], float move[3])
+{
+    int32_t m[9];
+    int r, c;
+    if (ow_col_pose_turn(pose, id, m)) {
+        for (r = 0; r < 3; r++)
+            for (c = 0; c < 3; c++) rot[r][c] = (float)m[c * 3 + r] / 4096.0f;
+    } else if (pose != NULL && id == pose->type + 6) {
+        move[2] += (float)pose->sunk; /* what is left of a queen */
+    }
+}
+
 /* The child that a switch (opcode 9) shows: the file's, unless the pose or the
  * unit's kind says otherwise */
 static uint8_t sk_switch_child(uint16_t id, uint8_t set, uint8_t count, const ow_model_pose *pose)
 {
+    const int child = ow_col_pose_child(pose, id, count);
     /* The two flyers show nothing until their actor picks their motion: 1 is
      * the beating of their wings, 2 a glide. */
     if (set == 0u && (id == 1041u || id == 1061u) && (pose == NULL || pose->motion <= 0))
         return 1u;
-    if (pose != NULL && id == pose->type + 1 && pose->motion < count)
-        return (uint8_t)pose->motion;
-    if (pose != NULL && id == pose->type + 2 + pose->motion && count > 0u)
-        return (uint8_t)(pose->frame < count ? pose->frame : count - 1);
-    return set;
+    return child >= 0 ? (uint8_t)child : set;
 }
 
 static int sk_parse(const uint8_t *dpc_data, size_t dpc_size, const ow_tpc_bank *tpc_opt,
@@ -655,6 +664,7 @@ static int sk_parse(const uint8_t *dpc_data, size_t dpc_size, const ow_tpc_bank 
                 tf[0] = (float)sk_rd32s(dpc_data + o + 0x28u);
                 tf[1] = (float)sk_rd32s(dpc_data + o + 0x2Cu);
                 tf[2] = (float)sk_rd32s(dpc_data + o + 0x30u);
+                sk_turn_part(pose, sid, local, tf);
 
                 /* Create a skeleton bone node for:
                  *  - bone_id 1..18 (.MC motion channels), OR

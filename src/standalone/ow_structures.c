@@ -478,8 +478,8 @@ void ow_struct_blast(ow_sim *sim, const int32_t pos[3], int32_t radius, int32_t 
         }
         memcpy(at, pos, sizeof at);
         memset(&hit, 0, sizeof hit);
-        hit.damage = eff;
-        hit.raw    = dmg;
+        hit.damage = dmg;
+        hit.least  = 1;
         if (ow_ai_blast(sim, i, at, radius, OW_AI_BLAST_STRUCTURE, &hit)) continue;
         if (ow_proj_dist_approx(u->pos, pos) > wadd(0xA0, radius)) continue;
         if (sim->has_dpc && sim->dpc.raw_data != NULL) {
