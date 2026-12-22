@@ -135,6 +135,12 @@ int  ow_game_get_last_render_stats(const ow_game *game,
 /* Inject input for the next simulation step (used by headless, MCP, and WASM). */
 void ow_game_set_input(ow_game *game, const ow_sim_input *in);
 
+/* What the keyboard's keys do: 0x80 for each that is down. One that has just
+ * gone down goes to the menus and the chat first, while there are any, and one
+ * that they have taken does nothing in the game until it is let go: those are
+ * cleared in keys. Without them Escape quits. */
+void ow_game_read_keys(ow_game *game, uint8_t keys[256]);
+
 /* Audio mute/unmute helper. */
 void ow_game_set_audio_muted(ow_game *game, int muted);
 int  ow_game_is_audio_muted(const ow_game *game);

@@ -1463,7 +1463,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         int clip_id = OW_CLIP_STAND;
         int jet_on = (!sim->player.grounded && sim->player.jets_enabled &&
                       sim->player.jet_fuel > 0 &&
-                      ((sim->input.actions & OW_SIM_ACT_JUMP) != 0u || sim->player.vel[2] > 60.0f));
+                      ((ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u || sim->player.vel[2] > 60.0f));
         int cloaked = (sim->player.cloak_ms > 0 || sim->player.combat.cloak_ticks > 0);
         ow_rs_skel_entry *sk = rs_get_or_load_skel(scene,
             rs_suit_dpc_name(sim->player.combat.suit_class, gender));

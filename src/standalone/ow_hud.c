@@ -356,10 +356,9 @@ static void hud_scope_dot(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, c
  * signature, by the mission's percentage. The sensor pickup shows them all. */
 static int hud_radar_sees(const ow_sim *sim, const ow_ai_member_view *v)
 {
-    int32_t percent = (int32_t)sim->mission.atmo_raw.sensor_degradation;
-    int32_t range;
-    if (percent <= 0) percent = 100;
-    range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000 ? 32000 : v->signature * percent / 100;
+    const int32_t percent = ow_sim_sensor_percent(sim);
+    const int32_t range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000 ? 32000
+                                                                                        : v->signature * percent / 100;
     return v->alive && v->shown && ow_proj_dist_approx(v->pos, sim->player.pos) / 32 <= range;
 }
 
@@ -415,6 +414,33 @@ static void hud_mate_names(ow_hud *hud, const ow_sim *sim)
         name = hud_mate_name(hud, v.id);
         len = (int32_t)strlen(name);
         hud_draw_text(hud, x - 4 * len, y - 3, name, hud_rgb565(0, 248, 0), len);
+    }
+}
+
+/* Where the player's target is on the screen. 0 without one, and when he is
+ * not in the picture. */
+static int hud_target(const ow_hud *hud, const ow_sim *sim, int32_t *x, int32_t *y, float *dist)
+{
+    const ow_aim *t = &sim->player.combat.target;
+    const float at[3] = {(float)t->pos[0], (float)t->pos[1], (float)t->pos[2]};
+    return t->kind != OW_AIM_NOTHING && hud_project_world(sim, at, hud->fb_w, hud->fb_h, x, y, dist);
+}
+
+/* The menu of the player's commands to his squad: the last six lines of
+ * countdown_draw (0x437238), the sixth by whether they hold their fire */
+static void hud_squad_menu(const ow_hud *hud, const ow_sim *sim, uint16_t col)
+{
+    static const char *const own[7] = {
+        "(A)  Attack my target", "(E)  Hunt",    "(R)  Come along", "(H)  Hold",
+        "(W)  Withdraw",         "(F)  No fire", "(F)  Free fire"
+    };
+    int cease_fire, i;
+    (void)ow_ai_squad_wish(sim, &cease_fire);
+    for (i = 0; i < 6; i++) {
+        const int line = i == 5 && cease_fire ? 6 : i;
+        const char *text = hud->res_strings != NULL ? ow_pe_string_table_get(hud->res_strings, 30200u + (uint32_t)line)
+                                                    : NULL;
+        hud_draw_text(hud, 40 * hud->fb_w / 640, (60 + 20 * i) * hud->fb_h / 480, text != NULL ? text : own[line], col, 40);
     }
 }
 
@@ -1100,15 +1126,15 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     /* 7. Center Crosshair & 3D Target / Nav Reticle Diamonds (0x4392F8 / 0x43EE14) */
     {
         int32_t cx = fb_w / 2, cy = (fb_h * 41) / 96; /* upper 3D viewport center */
-        int32_t lock_u = sim->player.combat.locked_target_unit;
-        const ow_sim_unit *tu = NULL;
+        /* reticle_state_set (0x4ADD90) */
+        const uint16_t c_ret = sim->player.combat.target_in_range ? c_red : c_grn;
         int32_t tx = 0, ty = 0;
         float tdist = 0.0f;
 
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx - 7, cy, 5, 1, c_grn);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx + 3, cy, 5, 1, c_grn);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy - 7, 1, 5, c_grn);
-        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 3, 1, 5, c_grn);
+        hud_fill_rect(hud->fb, fb_w, fb_h, cx - 7, cy, 5, 1, c_ret);
+        hud_fill_rect(hud->fb, fb_w, fb_h, cx + 3, cy, 5, 1, c_ret);
+        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy - 7, 1, 5, c_ret);
+        hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 3, 1, 5, c_ret);
 
         /* Active nav beacon diamond (0x4392F8) */
         for (i = 0u; i < sim->mission.nav_count; i++) {
@@ -1129,19 +1155,13 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
             break;
         }
 
-        if (lock_u >= 0 && (uint32_t)lock_u < sim->unit_count &&
-            sim->units[lock_u].active && sim->units[lock_u].alive) {
-            tu = &sim->units[lock_u];
-        }
-        if (tu != NULL) {
-            float wp[3] = { (float)tu->pos[0], (float)tu->pos[1], (float)tu->pos[2] + 32.0f };
-            if (hud_project_world(sim, wp, fb_w, fb_h, &tx, &ty, &tdist) && ty < (352 * fb_h) / 480) {
-                int32_t br = 12;
-                hud_line(hud->fb, fb_w, fb_h, tx, ty - br, tx + br, ty, c_red);
-                hud_line(hud->fb, fb_w, fb_h, tx + br, ty, tx, ty + br, c_red);
-                hud_line(hud->fb, fb_w, fb_h, tx, ty + br, tx - br, ty, c_red);
-                hud_line(hud->fb, fb_w, fb_h, tx - br, ty, tx, ty - br, c_red);
-            }
+        /* the one that he has chosen with the key (0x46FAAF) */
+        if (sim->player.combat.lock.locked && hud_target(hud, sim, &tx, &ty, &tdist) && ty < (352 * fb_h) / 480) {
+            const int32_t br = 12;
+            hud_line(hud->fb, fb_w, fb_h, tx, ty - br, tx + br, ty, c_red);
+            hud_line(hud->fb, fb_w, fb_h, tx + br, ty, tx, ty + br, c_red);
+            hud_line(hud->fb, fb_w, fb_h, tx, ty + br, tx - br, ty, c_red);
+            hud_line(hud->fb, fb_w, fb_h, tx - br, ty, tx, ty - br, c_red);
         }
     }
 
@@ -1162,6 +1182,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         snprintf(line, sizeof(line), "%02ld:%02ld", sec / 60, sec % 60);
         hud_draw_text(hud, fb_w - 56, 10, line, c_yel, 6);
     }
+    if (sim->squad_menu) hud_squad_menu(hud, sim, c_yel);
     if (sim->mission_result == OW_MISSION_VICTORY) {
         hud_draw_text(hud, fb_w / 2 - 80, 62, "MISSION ACCOMPLISHED", c_yel, 20);
     } else if (sim->mission_result == OW_MISSION_FAILED) {
@@ -1479,14 +1500,14 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         }
     }
 
-    /* 5. Center Tactical Crosshair & Projected Target Lock Brackets */
+    /* 5. The crosshair, and brackets around the player's target: red around the
+     * one that he has chosen with the key */
     {
+        const ow_player_combat_ext *pc = &sim->player.combat;
         int32_t cx = fb_w / 2, cy = fb_h / 2;
-        uint16_t c_cross = hud_rgb565(96, 255, 136);
-        int32_t lock_u = sim->player.combat.locked_target_unit;
+        uint16_t c_cross = pc->target_in_range ? c_red : hud_rgb565(96, 255, 136);
         int32_t tx = 0, ty = 0;
         float tdist = 0.0f;
-        const ow_sim_unit *tu = NULL;
 
         hud_fill_rect(hud->fb, fb_w, fb_h, cx - 10, cy, 7, 1, c_cross);
         hud_fill_rect(hud->fb, fb_w, fb_h, cx + 4,  cy, 7, 1, c_cross);
@@ -1494,55 +1515,36 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_fill_rect(hud->fb, fb_w, fb_h, cx, cy + 4,  1, 7, c_cross);
         hud_put_px(hud->fb, fb_w, fb_h, cx, cy, c_gold);
 
-        if (lock_u >= 0 && (uint32_t)lock_u < sim->unit_count &&
-            sim->units[lock_u].active && sim->units[lock_u].alive) {
-            tu = &sim->units[lock_u];
-        } else {
-            /* Auto-highlight closest visible hostile unit near crosshair */
-            float best_score = 1e9f;
-            uint32_t i;
-            for (i = 0u; i < sim->unit_count; i++) {
-                const ow_sim_unit *u = &sim->units[i];
-                float wp[3];
-                int32_t sx, sy;
-                float d;
-                if (!u->active || !u->alive || u->side != 1) continue;
-                wp[0] = (float)u->pos[0]; wp[1] = (float)u->pos[1]; wp[2] = (float)u->pos[2] + 32.0f;
-                if (hud_project_world(sim, wp, fb_w, fb_h, &sx, &sy, &d) && d < 12000.0f) {
-                    float err = sqrtf((float)((sx - cx) * (sx - cx) + (sy - cy) * (sy - cy)));
-                    if (err < 140.0f && err < best_score) {
-                        best_score = err;
-                        tu = u;
-                        tx = sx; ty = sy; tdist = d;
-                    }
-                }
+        if (hud_target(hud, sim, &tx, &ty, &tdist)) {
+            const int32_t ui = pc->target.kind == OW_AIM_ACTOR ? ow_ai_actor_unit(sim, pc->target.index)
+                             : pc->target.kind == OW_AIM_SQUAD ? pc->target.index : -1;
+            const ow_sim_unit *tu = ui >= 0 && (uint32_t)ui < sim->unit_count ? &sim->units[ui] : NULL;
+            const uint16_t c_lock = pc->lock.locked ? c_red : c_gold;
+            const int32_t br = 18;
+            /* Corner lock brackets [ ] */
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty - br, 7, 2, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty - br, 2, 7, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 6, ty - br, 7, 2, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 1, ty - br, 2, 7, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br - 1, 7, 2, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br - 6, 2, 7, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 6, ty + br - 1, 7, 2, c_lock);
+            hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 1, ty + br - 6, 2, 7, c_lock);
+
+            snprintf(line, sizeof(line), "%s %dm", tu != NULL && tu->name[0] ? tu->name : "HOSTILE", (int)(tdist / 32.0f));
+            hud_draw_text(hud, tx - br, ty - br - 12, line, c_lock, 18);
+            if (tu != NULL && tu->max_hp > 0) {
+                int32_t hw = (tu->hp * (br * 2)) / tu->max_hp;
+                if (hw < 0) hw = 0;
+                if (hw > br * 2) hw = br * 2;
+                hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br + 4, hw, 3, c_lock);
             }
         }
-
-        if (tu != NULL) {
-            float wp[3] = { (float)tu->pos[0], (float)tu->pos[1], (float)tu->pos[2] + 32.0f };
-            if (hud_project_world(sim, wp, fb_w, fb_h, &tx, &ty, &tdist)) {
-                int32_t br = 18;
-                /* Corner lock brackets [ ] */
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty - br, 7, 2, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty - br, 2, 7, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 6, ty - br, 7, 2, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 1, ty - br, 2, 7, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br - 1, 7, 2, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br - 6, 2, 7, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 6, ty + br - 1, 7, 2, c_red);
-                hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 1, ty + br - 6, 2, 7, c_red);
-
-                snprintf(line, sizeof(line), "%s %dm", tu->name[0] ? tu->name : "HOSTILE", (int)(tdist / 32.0f));
-                hud_draw_text(hud, tx - br, ty - br - 12, line, c_red, 18);
-                if (tu->max_hp > 0) {
-                    int32_t hw = (tu->hp * (br * 2)) / tu->max_hp;
-                    if (hw < 0) hw = 0;
-                    if (hw > br * 2) hw = br * 2;
-                    hud_fill_rect(hud->fb, fb_w, fb_h, tx - br, ty + br + 4, hw, 3, c_red);
-                }
-            }
-        }
+    }
+    if (sim->squad_menu) {
+        hud_draw_quad_alpha(ren, 28.0f * (float)fb_w / 640.0f, 50.0f * (float)fb_h / 480.0f, 200.0f,
+                            126.0f * (float)fb_h / 480.0f, panel_bg);
+        hud_squad_menu(hud, sim, c_gold);
     }
 
     /* 6. Mission Radio Log & MP Chat Overlay */

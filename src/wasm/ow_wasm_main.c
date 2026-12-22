@@ -23,6 +23,8 @@ static ow_game *g_wasm_game = NULL;
 static int      g_loop_running = 0;
 static double   g_last_frame_ms = 0.0;
 static uint32_t g_wasm_actions = 0u;
+static uint8_t  g_wasm_keys[256];   /* the keys that are down: 0x80, */
+static uint8_t  g_wasm_taken[256];  /* and those that a menu has taken, until they are let go */
 static float    g_wasm_mouse_dx = 0.0f;
 static float    g_wasm_mouse_dy = 0.0f;
 static char     g_state_json_buf[65536];
@@ -38,9 +40,14 @@ ow_game *ow_wasm_get_game(void)
 static void wasm_push_pending_input(void)
 {
     ow_sim_input sin;
+    uint32_t k;
     if (g_wasm_game == NULL) return;
     memset(&sin, 0, sizeof(sin));
     sin.actions  = g_wasm_actions;
+    sin.has_dik  = 1;
+    for (k = 0u; k < 256u; k++) {
+        sin.dik_keys[k] = g_wasm_taken[k] ? 0u : g_wasm_keys[k];
+    }
     sin.mouse_dx = g_wasm_mouse_dx;
     sin.mouse_dy = g_wasm_mouse_dy;
     ow_game_set_input(g_wasm_game, &sin);
@@ -149,6 +156,16 @@ void ow_wasm_set_input(uint32_t actions, float mouse_dx, float mouse_dy)
     g_wasm_actions  = actions;
     g_wasm_mouse_dx += mouse_dx;
     g_wasm_mouse_dy += mouse_dy;
+    wasm_push_pending_input();
+}
+
+/* A key by its DirectInput code goes down or up. */
+EMSCRIPTEN_KEEPALIVE
+void ow_wasm_set_key(int dik_code, int down)
+{
+    const uint32_t k = (uint32_t)dik_code & 0xFFu;
+    g_wasm_keys[k] = down ? 0x80u : 0u;
+    if (!down) g_wasm_taken[k] = 0u;
     wasm_push_pending_input();
 }
 
@@ -303,13 +320,19 @@ EMSCRIPTEN_KEEPALIVE
 int ow_wasm_shell_send_key(int dik_code, int pressed)
 {
     ow_shell_event ev;
+    int taken;
     if (g_wasm_game == NULL || ow_game_shell(g_wasm_game) == NULL) {
         return 0;
     }
     memset(&ev, 0, sizeof(ev));
     ev.type     = pressed ? OW_SHELL_EVT_KEY_DOWN : OW_SHELL_EVT_KEY_UP;
     ev.dik_code = (uint8_t)(dik_code & 0xFF);
-    return ow_shell_handle_event(ow_game_shell(g_wasm_game), g_wasm_game, &ev);
+    taken = ow_shell_handle_event(ow_game_shell(g_wasm_game), g_wasm_game, &ev);
+    if (taken && pressed && g_wasm_keys[ev.dik_code] != 0u) {
+        g_wasm_taken[ev.dik_code] = 1u;
+        wasm_push_pending_input();
+    }
+    return taken;
 }
 
 EMSCRIPTEN_KEEPALIVE

@@ -406,6 +406,54 @@ int ow_ai_next_mate(const ow_sim *sim, int32_t *ui, int *member, ow_ai_member_vi
     return 0;
 }
 
+void ow_ai_lock_actors(const ow_sim *sim, int32_t side, ow_lock_actor *out, int32_t cap)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    int32_t m;
+    uint32_t s;
+    memset(out, 0, (size_t)cap * sizeof *out);
+    for (s = 0u; ctx != NULL && s < ctx->actors.squad_count; s++) {
+        const ow_ua_squad *sq = &ctx->actors.squads[s];
+        if (!ctx->actors_own[sq->mis_index]) continue;
+        for (m = 0; sq->first_actor >= 0 && m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
+            const ow_ua_member *mb = &sq->m[m];
+            ow_lock_actor *a = &out[sq->first_actor + m];
+            if (sq->first_actor + m >= cap) break;
+            a->there = mb->alive && mb->visual >= 0;
+            a->friendly = sq->side == side;
+            a->turret = sq->type == 1100;
+            a->signature = mb->signature;
+            memcpy(a->pos, mb->hy.pos, sizeof a->pos);
+        }
+    }
+}
+
+int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    uint32_t s = 0u;
+    return ctx != NULL && ow_ua_actor(&ctx->actors, index, &s) != NULL ? ctx->actors.squads[s].mis_index : -1;
+}
+
+int ow_ai_squad_command(ow_sim *sim, int32_t command)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    const ow_aim *target = sim ? &sim->player.combat.target : NULL;
+    int32_t unit;
+    if (ctx == NULL) return 0;
+    unit = target->kind == OW_AIM_ACTOR ? ow_ai_actor_unit(sim, target->index) : -1;
+    if (command == OW_ORD_ATTACK && unit < 0) command = OW_ORD_HUNT; /* 0x46F129 */
+    return ow_marine_command(&ctx->actors, command, unit, sim->player.unit_index, sim->player.combat.gender,
+                             &ctx->players_order, &ctx->cease_fire, &sim->rng_state);
+}
+
+int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    if (cease_fire != NULL) *cease_fire = ctx != NULL && ctx->cease_fire;
+    return ctx != NULL ? ctx->players_order.command : OW_ORD_ESCORT;
+}
+
 int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_view *out)
 {
     const ow_ua_squad *sq = ai_squad_of(sim, ui);
@@ -632,18 +680,6 @@ int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
     ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
     return ctx != NULL && ow_ua_actor_pos(&ctx->actors, index, out);
-}
-
-int32_t ow_ai_squad_actor(const ow_sim *sim, uint32_t ui)
-{
-    const ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
-    const ow_ua_squad *sq;
-    if (ctx == NULL || ui >= OW_MIS_MAX_UNITS || !ctx->actors_own[ui] || ctx->actors.by_mis[ui] < 0)
-        return -1;
-    sq = &ctx->actors.squads[ctx->actors.by_mis[ui]];
-    for (int32_t m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; ++m)
-        if (sq->m[m].alive) return sq->first_actor + m;
-    return -1;
 }
 
 static int ai_member_arrivals(const ow_sim *sim, uint32_t ui, const int32_t nav[3],

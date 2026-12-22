@@ -494,8 +494,67 @@ uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
         if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
         if (in->dik_keys[OW_DIK_F] & 0x80u) acts |= OW_SIM_ACT_USE_SWITCH;
         if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
+        if (in->dik_keys[OW_DIK_V] & 0x80u) acts |= OW_SIM_ACT_SQUAD_MENU;
+        if (in->dik_keys[OW_DIK_RETURN] & 0x80u) acts |= OW_SIM_ACT_LOCK;
+        if (in->dik_keys[OW_DIK_BACK] & 0x80u) acts |= OW_SIM_ACT_UNLOCK;
     }
     return acts;
+}
+
+int32_t ow_sim_sensor_percent(const ow_sim *sim)
+{
+    const int32_t percent = (int32_t)sim->mission.atmo_raw.sensor_degradation;
+    return percent > 0 ? percent : 100;
+}
+
+/* The player's commands to his squad: the letter of each in the menu, as the
+ * lines of the menu have it, and what the squad is told */
+static const struct {
+    uint32_t act;
+    uint8_t  key, command;
+} SQUAD_COMMANDS[6] = {
+    {OW_SIM_ACT_SQUAD_ATTACK, OW_DIK_A, OW_ORD_ATTACK},     {OW_SIM_ACT_SQUAD_HUNT, OW_DIK_E, OW_ORD_HUNT},
+    {OW_SIM_ACT_SQUAD_REJOIN, OW_DIK_R, OW_ORD_ESCORT},     {OW_SIM_ACT_SQUAD_HOLD, OW_DIK_H, OW_ORD_HOLD},
+    {OW_SIM_ACT_SQUAD_WITHDRAW, OW_DIK_W, OW_ORD_FLEE},     {OW_SIM_ACT_SQUAD_FIRE, OW_DIK_F, OW_SQUAD_FIRE}};
+
+/* mission_hotkeys_poll (0x46E714). While the menu is open a letter that goes
+ * down chooses, and until it is let go it does nothing else. One that was down
+ * before goes on with what it did, as the original's do not have to: there
+ * nobody walks with these. */
+static void sim_squad_letters(ow_sim *sim)
+{
+    ow_sim_input *in = &sim->input;
+    int k;
+    for (k = 0; k < 6; k++) {
+        const uint8_t bit = (uint8_t)(1u << k), key = SQUAD_COMMANDS[k].key;
+        const int down = in->has_dik && (in->dik_keys[key] & 0x80u) != 0u;
+        if (!down) {
+            sim->squad_keys &= (uint8_t)~bit;
+            sim->squad_taken &= (uint8_t)~bit;
+            continue;
+        }
+        if (sim->squad_menu && (sim->squad_keys & bit) == 0u) {
+            in->actions |= SQUAD_COMMANDS[k].act;
+            sim->squad_taken |= bit;
+        }
+        sim->squad_keys |= bit;
+        if (sim->squad_taken & bit) in->dik_keys[key] = 0u;
+    }
+}
+
+/* The third part of player_local_actions_tick (0x46F084): the menu opens and
+ * closes, but not in a network game, and a command closes it. */
+static void sim_squad_commands(ow_sim *sim, uint32_t acts, uint32_t before)
+{
+    const uint32_t fresh = acts & ~before;
+    int k;
+    if (sim->mission.multiplayer) return;
+    if (fresh & OW_SIM_ACT_SQUAD_MENU) sim->squad_menu = !sim->squad_menu;
+    for (k = 0; k < 6; k++)
+        if (fresh & SQUAD_COMMANDS[k].act) {
+            sim->squad_menu = 0;
+            (void)ow_ai_squad_command(sim, SQUAD_COMMANDS[k].command);
+        }
 }
 
 static void sim_spawn_player_projectile(ow_sim *sim, int secondary)
@@ -576,6 +635,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->countdown_remaining_us = (int64_t)sim->mission.time_limit * 1000000;
     sim->active_effects         = 0u;
     sim->prev_actions           = 0u;
+    sim->squad_menu             = 0;
+    sim->squad_keys             = sim->squad_taken = 0u;
     sim->total_triggers_fired   = 0u;
     sim->trigger_depth          = 0;
     sim->text_log_count         = 0u;
@@ -644,8 +705,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->player.camera_mode  = OW_CAM_THIRD_PERSON;
     sim->player.combat.suit_class = (sim->mission.suit >= 0 && sim->mission.suit <= 4)
                                   ? sim->mission.suit : 1;
-    sim->player.combat.locked_target_unit   = -1;
-    sim->player.combat.locked_target_player = -1;
+    sim->player.combat.lock.actor           = -1;
     sim->player.combat.carrying_flag_team   = -1;
 
     /* Populate units */
@@ -1073,7 +1133,7 @@ static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
 static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 {
     float dt_s;
-    uint32_t acts;
+    uint32_t acts, before;
     uint32_t i;
     /* The mission clock (0x4843FC) samples its own timer, not the frame
      * clock, so a recorded total takes precedence over the frame step. */
@@ -1101,12 +1161,14 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
     }
 
+    sim_squad_letters(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 
     /* Camera toggle on rising edge */
     if ((acts & OW_SIM_ACT_CAMERA_TOGGLE) != 0u && (sim->prev_actions & OW_SIM_ACT_CAMERA_TOGGLE) == 0u) {
         sim->player.camera_mode = (sim->player.camera_mode + 1) % 3;
     }
+    before = sim->prev_actions;
     sim->prev_actions = acts;
 
     /* Exact 0x433F70 per-tick execution order:
@@ -1218,6 +1280,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 }
             }
         } /* !combat_handled (player step) */
+        sim_squad_commands(sim, acts, before);
 
         /* 0x47117C runs trigger_player_area_tick (0x485EB8) for every active
          * player after its body tick, alive or dead (mission.c:26361). */
@@ -1767,6 +1830,40 @@ static void jw_str(jw *w, const char *s)
     jw_raw(w, "\"");
 }
 
+/* Whom the player has as his target, and what his squad is about */
+static void jw_target_and_squad(jw *w, const ow_sim *sim)
+{
+    const ow_player_combat_ext *pc = &sim->player.combat;
+    const int32_t unit = pc->target.kind == OW_AIM_ACTOR ? ow_ai_actor_unit(sim, pc->target.index)
+                       : pc->target.kind == OW_AIM_SQUAD ? pc->target.index : -1;
+    ow_ai_member_view mate;
+    int32_t ui = -1;
+    int member = -1, mates = 0, alive = 0, cease_fire = 0;
+    const int32_t order = ow_ai_squad_wish(sim, &cease_fire);
+    char tmp[256];
+    while (ow_ai_next_mate(sim, &ui, &member, &mate)) {
+        mates++;
+        alive += mate.alive != 0;
+    }
+    if (pc->target.kind == OW_AIM_NOTHING) {
+        jw_raw(w, "\"target\":null,");
+    } else {
+        snprintf(tmp, sizeof(tmp),
+                 "\"target\":{\"unit\":%d,\"player\":%d,\"pos\":[%d,%d,%d],\"locked\":%s,\"in_range\":%s},",
+                 (int)unit, pc->target.kind == OW_AIM_PLAYER ? (int)pc->target.index : -1,
+                 (int)pc->target.pos[0], (int)pc->target.pos[1], (int)pc->target.pos[2],
+                 pc->lock.locked ? "true" : "false", pc->target_in_range ? "true" : "false");
+        jw_raw(w, tmp);
+    }
+    snprintf(tmp, sizeof(tmp),
+             "\"squad\":{\"members\":%d,\"alive\":%d,\"order\":\"%s\",\"cease_fire\":%s,\"menu\":%s},",
+             mates, alive,
+             order == OW_ORD_ATTACK ? "attack" : order == OW_ORD_HUNT ? "hunt" : order == OW_ORD_HOLD ? "hold"
+             : order == OW_ORD_FLEE ? "withdraw" : "rejoin",
+             cease_fire ? "true" : "false", sim->squad_menu ? "true" : "false");
+    jw_raw(w, tmp);
+}
+
 int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap)
 {
     jw w;
@@ -1828,6 +1925,7 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              (int)sim->player.jet_fuel,
              sim->player.combat.glider_active ? "true" : "false");
     jw_raw(&w, tmp);
+    jw_target_and_squad(&w, sim);
 
     /* Flags */
     jw_raw(&w, "\"flags\":[");

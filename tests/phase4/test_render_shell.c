@@ -472,6 +472,88 @@ static void send_shell_key(ow_shell *sh, ow_game *game, uint8_t dik)
     (void)ow_shell_handle_event(sh, game, &ev);
 }
 
+/* Keys as they are in one frame, and what is left of them for the game */
+static uint8_t g_keys[256], g_left[256];
+
+static void read_keys(ow_game *game)
+{
+    memcpy(g_left, g_keys, sizeof g_left);
+    ow_game_read_keys(game, g_left);
+}
+
+/* A key that a menu or the chat has taken does nothing in the game until it is
+ * let go; one that was down before goes on. */
+static void test_the_keys_that_a_menu_takes(void)
+{
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_shell *sh = NULL;
+    ow_shell_chat_line chat[4];
+    uint32_t n;
+
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir      = NULL;
+    cfg.headless      = 0;
+    cfg.offscreen     = 1;
+    cfg.enable_audio  = 0;
+    cfg.enable_input  = 0;
+    cfg.renderer_name = "none";
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    sh = ow_game_shell(game);
+    OW_ASSERT(sh != NULL);
+    ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+    memset(g_keys, 0, sizeof g_keys);
+
+    g_keys[OW_DIK_W] = 0x80u;
+    read_keys(game);
+    OW_ASSERT_EQ_INT(g_left[OW_DIK_W], 0x80);
+    /* T opens the chat, and what is typed goes there while he walks on. */
+    g_keys[OW_DIK_T] = 0x80u;
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_T] == 0 && g_left[OW_DIK_W] == 0x80);
+    g_keys[OW_DIK_T] = 0u;
+    g_keys[OW_DIK_A] = 0x80u;
+    read_keys(game);
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_A] == 0 && g_left[OW_DIK_W] == 0x80);
+    /* Return sends it, and is no key of the game's before it goes down again. */
+    g_keys[OW_DIK_RETURN] = 0x80u;
+    read_keys(game);
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_RETURN] == 0 && g_left[OW_DIK_A] == 0);
+    n = ow_shell_get_chat(sh, chat, 4u);
+    OW_ASSERT(n > 0u && strcmp(chat[n - 1u].text, "a") == 0);
+    g_keys[OW_DIK_RETURN] = g_keys[OW_DIK_A] = 0u;
+    read_keys(game);
+    g_keys[OW_DIK_RETURN] = g_keys[OW_DIK_A] = 0x80u;
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_RETURN] == 0x80 && g_left[OW_DIK_A] == 0x80);
+    /* Escape is the pause menu's, and so is all else there. */
+    memset(g_keys, 0, sizeof g_keys);
+    read_keys(game);
+    g_keys[OW_DIK_ESCAPE] = 0x80u;
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_ESCAPE] == 0 && ow_shell_get_screen(sh) == OW_SHELL_PAUSE);
+    g_keys[OW_DIK_DOWN] = 0x80u;
+    read_keys(game);
+    OW_ASSERT_EQ_INT(g_left[OW_DIK_DOWN], 0);
+    OW_ASSERT_EQ_INT(ow_game_should_quit(game), 0);
+    ow_game_destroy(game);
+
+    /* Where there are no menus Escape ends the game. */
+    game = NULL;
+    cfg.headless = 1;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    memset(g_keys, 0, sizeof g_keys);
+    g_keys[OW_DIK_T] = 0x80u;
+    read_keys(game);
+    OW_ASSERT(g_left[OW_DIK_T] == 0x80 && ow_game_should_quit(game) == 0);
+    g_keys[OW_DIK_ESCAPE] = 0x80u;
+    read_keys(game);
+    OW_ASSERT_EQ_INT(ow_game_should_quit(game), 1);
+    ow_game_destroy(game);
+}
+
 static void test_shell_all_11_screens(void)
 {
     ow_game_config cfg;
@@ -611,6 +693,21 @@ static void test_audio_bridge_and_web_json(void)
     /* Second drain returns empty JSON array */
     n = ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
     OW_ASSERT_EQ_INT(n, 2);
+    OW_ASSERT_STREQ(json, "[]");
+
+    /* The jets hum while their key is down. */
+    sim.player.hp = 50;
+    sim.player.grounded = 0;
+    sim.player.jets_enabled = 1;
+    sim.player.jet_fuel = 100;
+    sim.input.has_dik = 1;
+    sim.input.dik_keys[OW_DIK_SPACE] = 0x80u;
+    OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
+    (void)ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
+    OW_ASSERT(strstr(json, "\"kind\":\"jetpack\"") != NULL);
+    sim.input.dik_keys[OW_DIK_SPACE] = 0u;
+    OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
+    (void)ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
     OW_ASSERT_STREQ(json, "[]");
 
     /* Optional real GOG oc.gry offline mixer check */
@@ -1080,6 +1177,7 @@ int main(void)
     OW_RUN_TEST(test_a_hull_and_its_turret);
     OW_RUN_TEST(test_a_face_has_its_colour);
     OW_RUN_TEST(test_real_gog_scout_skeleton);
+    OW_RUN_TEST(test_the_keys_that_a_menu_takes);
     OW_RUN_TEST(test_shell_all_11_screens);
     OW_RUN_TEST(test_audio_bridge_and_web_json);
     OW_RUN_TEST(test_offscreen_gl3_mik01_all_modes);

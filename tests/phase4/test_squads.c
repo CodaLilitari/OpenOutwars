@@ -5,6 +5,7 @@
  * of his, what the mission's script does to them, who sees whom, and what is
  * shown and heard. It needs no game files, except for the last test, which
  * looks for the squadmates' lines among them. */
+#include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_game.h"
@@ -325,8 +326,6 @@ static void test_a_grudge(void)
     level_free(&l);
 }
 
-/* ---- the dead ------------------------------------------------------------- */
-
 static int heard(const ow_sim *sim, int32_t id)
 {
     uint32_t i;
@@ -335,6 +334,582 @@ static int heard(const ow_sim *sim, int32_t id)
         n += sim->audio_events[i].sfx_id == id;
     return n;
 }
+
+static void forget(level *l) { l->sim->audio_event_count = l->sim->fx_event_count = 0u; }
+
+/* ---- the player's commands ------------------------------------------------ */
+
+static void hold_key(level *l, uint8_t key, int down)
+{
+    l->sim->input.has_dik = 1;
+    l->sim->input.dik_keys[key] = down ? 0x80u : 0u;
+}
+
+/* The player presses a key: it is down for one step, and up for the next. */
+static void press(level *l, uint8_t key)
+{
+    hold_key(l, key, 1);
+    steps(l, 1);
+    hold_key(l, key, 0);
+    l->sim->input.actions = 0u;
+    steps(l, 1);
+}
+
+/* How often somebody has said that, in any of its three wordings */
+static int says(const level *l, int32_t speaker, int32_t line)
+{
+    const int32_t id = OW_MARINE_LINES + 1000 * speaker + 10 * line;
+    return heard(l->sim, id) + heard(l->sim, id + 1) + heard(l->sim, id + 2);
+}
+
+static int32_t wish(const level *l) { return ow_ai_squad_wish(l->sim, NULL); }
+
+static int holds_fire(const level *l)
+{
+    int cease_fire;
+    (void)ow_ai_squad_wish(l->sim, &cease_fire);
+    return cease_fire;
+}
+
+/* Every command by its letter in the menu and by its action */
+static void test_the_menu_of_commands(void)
+{
+    static const struct { uint8_t key; uint32_t act; int32_t order, line; int cease_fire; } cases[8] = {
+        {OW_DIK_H, OW_SIM_ACT_SQUAD_HOLD, OW_ORD_HOLD, OW_MARINE_LINE_HOLD, 0},
+        {OW_DIK_F, OW_SIM_ACT_SQUAD_FIRE, OW_ORD_HOLD, OW_MARINE_LINE_CEASE, 1},
+        {OW_DIK_W, OW_SIM_ACT_SQUAD_WITHDRAW, OW_ORD_FLEE, OW_MARINE_LINE_WITHDRAW, 1},
+        {OW_DIK_F, OW_SIM_ACT_SQUAD_FIRE, OW_ORD_FLEE, OW_MARINE_LINE_FIRE, 0},
+        {OW_DIK_F, OW_SIM_ACT_SQUAD_FIRE, OW_ORD_FLEE, OW_MARINE_LINE_CEASE, 1},
+        {OW_DIK_E, OW_SIM_ACT_SQUAD_HUNT, OW_ORD_HUNT, OW_MARINE_LINE_HUNT, 0},
+        {OW_DIK_R, OW_SIM_ACT_SQUAD_REJOIN, OW_ORD_ESCORT, OW_MARINE_LINE_REJOIN, 0},
+        {OW_DIK_A, OW_SIM_ACT_SQUAD_ATTACK, OW_ORD_HUNT, OW_MARINE_LINE_HUNT, 0} /* he has no target */
+    };
+    level l;
+    uint32_t foe;
+    int i, by_key;
+    for (by_key = 0; by_key < 2; by_key++) {
+        level_new(&l, 0, 1);
+        foe = add_unit(l.mis, "Foe", 1020, 1, 1u, 0u, 4500, 1500, 100); /* somebody to withdraw from */
+        add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
+        level_start(&l);
+        l.sim->units[foe].invulnerable = 1;
+        steps(&l, 20);
+        OW_ASSERT(wish(&l) == OW_ORD_ESCORT && !holds_fire(&l));
+        for (i = 0; i < 8; i++) {
+            forget(&l);
+            if (by_key) {
+                press(&l, OW_DIK_V);
+                OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
+                press(&l, cases[i].key);
+            } else {
+                l.sim->input.actions = cases[i].act;
+                steps(&l, 5); /* once, however long it is held */
+                l.sim->input.actions = 0u;
+                steps(&l, 1);
+            }
+            OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
+            OW_ASSERT_EQ_INT(wish(&l), cases[i].order);
+            OW_ASSERT_EQ_INT(holds_fire(&l), cases[i].cease_fire);
+            OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER, cases[i].line), 1);
+            OW_ASSERT_EQ_INT(says(&l, 0, cases[i].line), 1);
+        }
+        level_free(&l);
+    }
+}
+
+static void test_the_menus_letters(void)
+{
+    level l;
+    int32_t x, y, weapon;
+    level_new(&l, 0, -1);
+    level_start(&l);
+    l.sim->player.combat.gender = 1;
+    l.sim->players[l.sim->local_player_slot].combat.gender = 1;
+    steps(&l, 20);
+
+    /* The key opens it and closes it, and does nothing while it is held. */
+    hold_key(&l, OW_DIK_V, 1);
+    steps(&l, 9);
+    OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
+    hold_key(&l, OW_DIK_V, 0);
+    steps(&l, 1);
+    press(&l, OW_DIK_V);
+    OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
+    /* Without it the letters are no commands. */
+    press(&l, OW_DIK_H);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
+
+    /* A letter that was down before goes on with what it did: he walks. */
+    hold_key(&l, OW_DIK_W, 1);
+    steps(&l, 10);
+    press(&l, OW_DIK_V);
+    y = l.sim->player.pos[1];
+    steps(&l, 10);
+    OW_ASSERT(l.sim->player.pos[1] > y + 100);
+    OW_ASSERT(l.sim->squad_menu == 1 && wish(&l) == OW_ORD_ESCORT);
+    hold_key(&l, OW_DIK_W, 0);
+    steps(&l, 60);
+    y = l.sim->player.pos[1];
+
+    /* One that chooses does nothing else until he lets it go. */
+    forget(&l);
+    l.sim->input.dik_keys[OW_DIK_W] = 0x80u;
+    steps(&l, 1);
+    OW_ASSERT(l.sim->squad_menu == 0 && wish(&l) == OW_ORD_FLEE);
+    OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER + 1, OW_MARINE_LINE_WITHDRAW), 1); /* a woman's voice */
+    for (x = 0; x < 20; x++) {
+        l.sim->input.dik_keys[OW_DIK_W] = 0x80u; /* the caller passes the keys on in every step */
+        steps(&l, 1);
+    }
+    OW_ASSERT(abs(l.sim->player.pos[1] - y) <= 2);
+    hold_key(&l, OW_DIK_W, 0);
+    steps(&l, 1);
+    hold_key(&l, OW_DIK_W, 1);
+    steps(&l, 20);
+    OW_ASSERT(l.sim->player.pos[1] > y + 100);
+    hold_key(&l, OW_DIK_W, 0);
+    steps(&l, 30);
+
+    /* E changes the weapon, but not from the menu, and A moves him aside. */
+    weapon = l.sim->player.combat.active_weapon_slot;
+    x = l.sim->player.pos[0];
+    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_E);
+    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_A);
+    OW_ASSERT_EQ_INT(l.sim->player.combat.active_weapon_slot, weapon);
+    OW_ASSERT_EQ_INT(l.sim->player.pos[0], x);
+    press(&l, OW_DIK_E);
+    OW_ASSERT(l.sim->player.combat.active_weapon_slot != weapon);
+
+    /* There are no squads in a network game. */
+    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_R);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
+    l.sim->mission.multiplayer = 1;
+    press(&l, OW_DIK_V);
+    OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
+    l.sim->input.actions = OW_SIM_ACT_SQUAD_HOLD;
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
+    level_free(&l);
+
+    /* When all are dead nobody answers, and nothing is said. */
+    level_new(&l, 0, -1);
+    level_start(&l);
+    steps(&l, 20);
+    while (look(&l, PLAYERS, 0).alive)
+        explode(&l, look(&l, PLAYERS, 0).pos);
+    steps(&l, 5);
+    forget(&l);
+    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_H);
+    OW_ASSERT(l.sim->squad_menu == 0 && wish(&l) == OW_ORD_ESCORT);
+    OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER, OW_MARINE_LINE_HOLD), 0);
+    /* and the menu is gone with the next mission */
+    press(&l, OW_DIK_V);
+    OW_ASSERT_EQ_INT(l.sim->squad_menu, 1);
+    ow_sim_reset(l.sim, 7u);
+    OW_ASSERT_EQ_INT(l.sim->squad_menu, 0);
+    level_free(&l);
+}
+
+static int32_t from_player(const level *l, int member)
+{
+    const ow_ai_member_view v = look(l, PLAYERS, member);
+    return abs(v.pos[0] - l->sim->player.pos[0]) + abs(v.pos[1] - l->sim->player.pos[1]);
+}
+
+/* How many shots of theirs are in the air */
+static int shots_of_mates(const level *l)
+{
+    int i, n = 0;
+    for (i = 0; i < (int)OW_SIM_MAX_PROJECTILES; i++)
+        n += l->sim->projectiles[i].active && l->sim->projectiles[i].owner_unit == PLAYERS &&
+             l->sim->projectiles[i].owner_player_slot < 0;
+    return n;
+}
+
+static int they_shoot(level *l, int n)
+{
+    int shots = 0;
+    while (n-- > 0) {
+        steps(l, 1);
+        shots += shots_of_mates(l);
+    }
+    return shots;
+}
+
+static void tell(level *l, uint32_t act)
+{
+    l->sim->input.actions = act;
+    steps(l, 1);
+    l->sim->input.actions = 0u;
+}
+
+static int32_t between(const level *l, uint32_t a, uint32_t b)
+{
+    return abs(place(l, a, 0, 0) - place(l, b, 0, 0)) + abs(place(l, a, 0, 1) - place(l, b, 0, 1));
+}
+
+/* and what they make of it */
+static void test_the_squad_does_as_told(void)
+{
+    level l;
+    uint32_t foe;
+    ow_ai_member_view a;
+    int32_t far_off;
+
+    /* He goes away and they stay, and then they come after him. */
+    level_new(&l, 0, 1);
+    level_start(&l);
+    steps(&l, 40);
+    tell(&l, OW_SIM_ACT_SQUAD_HOLD);
+    a = look(&l, PLAYERS, 1);
+    l.sim->input.actions = OW_SIM_ACT_BACK;
+    steps(&l, 200);
+    OW_ASSERT(abs(place(&l, PLAYERS, 1, 0) - a.pos[0]) < 60 && abs(place(&l, PLAYERS, 1, 1) - a.pos[1]) < 60);
+    OW_ASSERT(from_player(&l, 0) > 2500 && from_player(&l, 1) > 2500);
+    tell(&l, OW_SIM_ACT_SQUAD_REJOIN);
+    steps(&l, 150);
+    OW_ASSERT(from_player(&l, 0) < 1500 && from_player(&l, 1) < 1500);
+    /* There is nobody to hunt, nor to withdraw from: they come back at once. */
+    forget(&l);
+    tell(&l, OW_SIM_ACT_SQUAD_HUNT);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_HUNT);
+    steps(&l, 5);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
+    tell(&l, OW_SIM_ACT_SQUAD_WITHDRAW);
+    steps(&l, 5);
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_ESCORT);
+    level_free(&l);
+
+    /* They shoot at a foe whom they see, unless he forbids it. */
+    level_new(&l, 0, 1);
+    foe = add_unit(l.mis, "Foe", 1020, 1, 1u, 0u, 3000, 4500, 100);
+    add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    level_start(&l);
+    l.sim->units[foe].invulnerable = 1;
+    steps(&l, 40);
+    OW_ASSERT(they_shoot(&l, 100) > 20);
+    tell(&l, OW_SIM_ACT_SQUAD_FIRE);
+    steps(&l, 60); /* what was in the air */
+    OW_ASSERT_EQ_INT(they_shoot(&l, 100), 0);
+    tell(&l, OW_SIM_ACT_SQUAD_FIRE);
+    OW_ASSERT(they_shoot(&l, 100) > 20);
+    /* On a hunt they go for him, and withdrawing they go away from him. */
+    far_off = between(&l, PLAYERS, foe);
+    OW_ASSERT(from_player(&l, 0) < 1500 && far_off > 5000);
+    tell(&l, OW_SIM_ACT_SQUAD_FIRE);
+    tell(&l, OW_SIM_ACT_SQUAD_HUNT); /* and shoot */
+    OW_ASSERT(they_shoot(&l, 200) > 20);
+    OW_ASSERT(between(&l, PLAYERS, foe) < 3000 && from_player(&l, 0) > 2500);
+    tell(&l, OW_SIM_ACT_SQUAD_WITHDRAW);
+    steps(&l, 200);
+    OW_ASSERT(between(&l, PLAYERS, foe) > far_off);
+    level_free(&l);
+}
+
+/* ---- his target ----------------------------------------------------------- */
+
+/* The unit that he has as his target, or -1 */
+static int32_t target(const level *l)
+{
+    const ow_aim *t = &l->sim->player.combat.target;
+    return t->kind == OW_AIM_ACTOR ? ow_ai_actor_unit(l->sim, t->index) : -1;
+}
+
+static void turn_to(level *l, float yaw)
+{
+    l->sim->player.yaw_deg = yaw;
+    steps(l, 1);
+}
+
+static void test_the_target(void)
+{
+    level l;
+    uint32_t ahead, aside, i;
+    const ow_player_combat_ext *pc;
+    static char text[16384];
+    char want[160];
+    int32_t hp;
+    int shot = -1;
+    level_new(&l, 0, 1);
+    ahead = add_unit(l.mis, "Ahead", 1020, 1, 2u, 0u, 0, 6000, 100);
+    add_order(&l.mis->units[ahead], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    aside = add_unit(l.mis, "Aside", 1020, 1, 1u, 0u, 4000, 5000, 100);
+    add_order(&l.mis->units[aside], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    level_start(&l);
+    pc = &l.sim->player.combat;
+    tell(&l, OW_SIM_ACT_SQUAD_HOLD); /* or they would go and shoot */
+    tell(&l, OW_SIM_ACT_SQUAD_FIRE);
+    steps(&l, 5);
+
+    /* By itself he has whoever is ahead of him, and within a rifle's reach. */
+    turn_to(&l, 0.0f);
+    OW_ASSERT(target(&l) == (int32_t)ahead && !pc->lock.locked && pc->target_in_range);
+    for (i = 0u; i < 3u; i++)
+        OW_ASSERT_EQ_INT(pc->target.pos[i], place(&l, ahead, pc->target.index % 2, (int)i));
+    turn_to(&l, 12.0f);
+    OW_ASSERT(target(&l) < 0 && !pc->target_in_range);
+    turn_to(&l, 37.0f);
+    OW_ASSERT_EQ_INT(target(&l), aside);
+
+    /* With the key it is whoever is nearest to the middle, and he keeps him. */
+    turn_to(&l, 12.0f);
+    forget(&l);
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT(target(&l) == (int32_t)ahead && pc->lock.locked);
+    OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND), 1);
+    turn_to(&l, 37.0f);
+    OW_ASSERT_EQ_INT(target(&l), ahead);
+    turn_to(&l, 170.0f);
+    OW_ASSERT_EQ_INT(target(&l), ahead);
+    /* The key again is for whoever is nearest now. */
+    turn_to(&l, 25.0f);
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT_EQ_INT(target(&l), aside);
+    OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND), 2);
+    press(&l, OW_DIK_BACK);
+    OW_ASSERT(target(&l) < 0 && !pc->lock.locked);
+    OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND_LOST), 1);
+
+    /* A guided missile goes for it. */
+    turn_to(&l, 25.0f);
+    press(&l, OW_DIK_RETURN);
+    l.sim->players[0].combat.weapon_ids[2] = l.sim->player.combat.weapon_ids[2] = OW_WEAP_GUIDED_MISSILE;
+    l.sim->players[0].combat.weapon_ammo[2] = l.sim->player.combat.weapon_ammo[2] = 5;
+    l.sim->players[0].combat.weapon_cd_ticks[2] = l.sim->player.combat.weapon_cd_ticks[2] = 0;
+    OW_ASSERT_EQ_INT(ow_combat_fire_slot(l.sim, 0, 2), 1);
+    for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++)
+        if (l.sim->projectiles[i].active && l.sim->projectiles[i].weapon_id == OW_WEAP_GUIDED_MISSILE) shot = (int)i;
+    OW_ASSERT(shot >= 0 && l.sim->projectiles[shot].aim.kind == OW_AIM_ACTOR);
+    OW_ASSERT_EQ_INT(l.sim->projectiles[shot].aim.index, pc->target.index);
+    l.sim->projectiles[shot].active = 0;
+
+    /* So do they when he tells them to, and for nobody else any more once they
+     * have looked around again. */
+    l.sim->units[aside].invulnerable = 1;
+    forget(&l);
+    press(&l, OW_DIK_V);
+    press(&l, OW_DIK_A);
+    OW_ASSERT(wish(&l) == OW_ORD_ATTACK && !holds_fire(&l));
+    OW_ASSERT_EQ_INT(says(&l, OW_MARINE_PLAYER, OW_MARINE_LINE_ATTACK), 1);
+    steps(&l, 60);
+    OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].target_unit, aside);
+    hp = look(&l, ahead, 0).hp + look(&l, ahead, 1).hp;
+    OW_ASSERT(they_shoot(&l, 140) > 20);
+    OW_ASSERT(between(&l, PLAYERS, aside) < 2000 && between(&l, PLAYERS, ahead) > 4000);
+    OW_ASSERT_EQ_INT(look(&l, ahead, 0).hp + look(&l, ahead, 1).hp, hp);
+
+    /* Whoever plays by reading the state is told all that. */
+    OW_ASSERT(ow_sim_serialize_state_json(l.sim, text, sizeof text) > 0);
+    snprintf(want, sizeof want, "\"target\":{\"unit\":%d,\"player\":-1,\"pos\":[%d,%d,%d],\"locked\":true,",
+             (int)aside, (int)pc->target.pos[0], (int)pc->target.pos[1], (int)pc->target.pos[2]);
+    OW_ASSERT(strstr(text, want) != NULL);
+    OW_ASSERT(strstr(text, "\"squad\":{\"members\":2,\"alive\":2,\"order\":\"attack\",\"cease_fire\":false,"
+                           "\"menu\":false}") != NULL);
+
+    /* He has nobody any more once the other is dead, */
+    l.sim->units[aside].invulnerable = 0;
+    forget(&l);
+    while (look(&l, aside, 0).alive)
+        explode(&l, look(&l, aside, 0).pos);
+    steps(&l, 1);
+    OW_ASSERT(target(&l) != (int32_t)aside && !pc->lock.locked);
+    OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND_LOST), 1);
+    /* and never one of his own, */
+    while (look(&l, ahead, 0).alive || look(&l, ahead, 1).alive)
+        explode(&l, look(&l, ahead, look(&l, ahead, 1).alive).pos);
+    turn_to(&l, 180.0f);
+    memcpy(l.sim->player.pos, look(&l, PLAYERS, 0).pos, sizeof l.sim->player.pos);
+    l.sim->player.pos[1] += 1500;
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT(target(&l) < 0);
+    /* unless they have turned on him. */
+    l.sim->units[PLAYERS].invulnerable = 1;
+    while (ow_ai_is_mates(l.sim, PLAYERS))
+        OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).pos), 1);
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT_EQ_INT(target(&l), PLAYERS);
+    /* The dead find nobody any more. */
+    press(&l, OW_DIK_BACK);
+    turn_to(&l, 0.0f);
+    OW_ASSERT(target(&l) < 0);
+    l.sim->player.combat.body.dead = l.sim->players[0].combat.body.dead = 1u;
+    turn_to(&l, 180.0f);
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT(target(&l) < 0);
+    l.sim->player.combat.body.dead = l.sim->players[0].combat.body.dead = 0u;
+    turn_to(&l, 180.0f);
+    OW_ASSERT_EQ_INT(target(&l), PLAYERS);
+    level_free(&l);
+}
+
+/* How well somebody has to show, and who is there at all */
+static void test_who_can_be_a_target(void)
+{
+    static ow_lock_actor who[OW_AI_LOCK_ACTORS];
+    static char text[16384];
+    level l;
+    uint32_t foe, turret, thing;
+    int i, there = 0;
+    const ow_player_combat_ext *pc;
+    ow_ai_member_view v;
+    level_new(&l, 0, -1);
+    foe = add_unit(l.mis, "Foe", 1020, 1, 2u, 0u, 0, 24000, 100);
+    add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    turret = add_unit(l.mis, "Turret", 1100, 1, 1u, 0u, 20000, -20000, 100);
+    thing = add_unit(l.mis, "Thing", 9000, 1, 1u, 0u, -6000, 0, 100);
+    add_order(&l.mis->units[thing], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    level_start(&l);
+    pc = &l.sim->player.combat;
+    tell(&l, OW_SIM_ACT_SQUAD_HOLD);
+    steps(&l, 5);
+
+    /* The foes are straight ahead, but do not show so far off, unless he has
+     * the pickup for the sensors or the mission makes everybody show. */
+    turn_to(&l, 0.0f);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING && 32 * look(&l, foe, 0).signature < 24000);
+    l.sim->player.combat.sensor_shield_ticks = l.sim->players[0].combat.sensor_shield_ticks = 100;
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(target(&l), foe);
+    l.sim->player.combat.sensor_shield_ticks = l.sim->players[0].combat.sensor_shield_ticks = 0;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING);
+    l.sim->mission.atmo_raw.sensor_degradation = 1000u;
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(target(&l), foe);
+    /* Closer by it does as it is, and not where the sensors are bad. */
+    l.sim->player.pos[1] = 9000;
+    l.sim->mission.atmo_raw.sensor_degradation = 0u;
+    steps(&l, 1);
+    OW_ASSERT_EQ_INT(target(&l), foe);
+    l.sim->mission.atmo_raw.sensor_degradation = 10u;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING);
+    l.sim->mission.atmo_raw.sensor_degradation = 100u;
+
+    /* Each has his place in the table of actors: the squadmate, the two and
+     * the turret. The thing has one as well, but nobody is there. */
+    ow_ai_lock_actors(l.sim, 0, who, OW_AI_LOCK_ACTORS);
+    for (i = 0; i < OW_AI_LOCK_ACTORS; i++) there += who[i].there;
+    OW_ASSERT_EQ_INT(there, 4);
+    OW_ASSERT(who[0].friendly && !who[1].friendly && !who[2].friendly && !who[3].friendly);
+    OW_ASSERT(!who[0].turret && !who[1].turret && !who[2].turret && who[3].turret);
+    OW_ASSERT(ow_ai_actor_unit(l.sim, 2) == (int32_t)foe && ow_ai_actor_unit(l.sim, 3) == (int32_t)turret);
+    OW_ASSERT(ow_ai_actor_unit(l.sim, 5) < 0 && ow_ai_actor_unit(l.sim, -1) < 0);
+    v = look(&l, foe, 1);
+    OW_ASSERT(who[2].signature == v.signature && memcmp(who[2].pos, v.pos, sizeof v.pos) == 0);
+    explode(&l, v.pos);
+    while (look(&l, foe, 1).alive) explode(&l, look(&l, foe, 1).pos);
+    who[2].signature = -77;
+    ow_ai_lock_actors(l.sim, 1, who, 2);
+    OW_ASSERT(!who[0].friendly && who[1].friendly && who[2].signature == -77);
+    ow_ai_lock_actors(l.sim, 1, who, 3);
+    OW_ASSERT(who[0].there && !who[2].there);
+
+    /* A unit of a kind that the original does not have is a target as a whole. */
+    l.sim->player.pos[1] = 0;
+    turn_to(&l, -90.0f);
+    OW_ASSERT(pc->target.kind == OW_AIM_SQUAD && pc->target.index == (int32_t)thing);
+    OW_ASSERT_EQ_INT(pc->target.pos[0], l.sim->units[thing].pos[0]);
+    OW_ASSERT(ow_sim_serialize_state_json(l.sim, text, sizeof text) > 0 &&
+              strstr(text, "\"target\":{\"unit\":3,") != NULL);
+    /* He loses it when there is something in between, here the ground. */
+    press(&l, OW_DIK_RETURN);
+    OW_ASSERT(pc->lock.locked);
+    l.sim->units[thing].pos[2] = -2500;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING && !pc->lock.locked);
+    l.sim->units[thing].pos[2] = 100;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_SQUAD && !pc->lock.locked);
+    tell(&l, OW_SIM_ACT_SQUAD_ATTACK); /* but they cannot be sent for it */
+    OW_ASSERT_EQ_INT(wish(&l), OW_ORD_HUNT);
+    l.sim->units[thing].side = 0;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING);
+    l.sim->units[thing].side = 1;
+    l.sim->units[thing].alive = 0;
+    steps(&l, 1);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING);
+
+    /* Whoever begins anew, or in another suit, has no target. */
+    l.sim->units[thing].alive = 1;
+    for (i = 0; i < 2; i++) {
+        l.sim->player.pos[0] = l.sim->player.pos[1] = 0;
+        turn_to(&l, -90.0f);
+        press(&l, OW_DIK_RETURN);
+        pc = &l.sim->players[0].combat;
+        OW_ASSERT(pc->lock.locked && pc->target.kind == OW_AIM_SQUAD && pc->target_in_range);
+        if (i == 0) ow_combat_respawn_player(l.sim, 0);
+        else ow_combat_apply_suit_loadout(l.sim, 0, 3, 0, l.mis->weapons);
+        OW_ASSERT(pc->lock.actor == -1 && !pc->lock.locked && !pc->target_in_range);
+        OW_ASSERT(pc->target.kind == OW_AIM_NOTHING && pc->target.pos[0] == 0);
+    }
+    ow_sim_reset(l.sim, 7u);
+    OW_ASSERT_EQ_INT(l.sim->player.combat.lock.actor, -1);
+    level_free(&l);
+}
+
+/* In a network game the targets are other players: anybody where each is for
+ * himself, the other team where there are teams, and where all count as one
+ * side only whom he chooses with the key. */
+static void test_a_player_as_the_target(void)
+{
+    static const struct { uint8_t mode; int32_t team; int by_itself, by_key; } cases[7] = {
+        {OW_MP_MODE_FFA, 0, 1, 1},         {OW_MP_MODE_ASSASSIN, 1, 0, 1}, {OW_MP_MODE_SMEAR_CYBORG, 1, 0, 1},
+        {OW_MP_MODE_TEAM_WAR, 0, 0, 0},    {OW_MP_MODE_TEAM_WAR, 1, 1, 1}, {OW_MP_MODE_CTF, 1, 1, 1},
+        {OW_MP_MODE_RUGBY, 0, 0, 0}
+    };
+    level l;
+    int i;
+    for (i = 0; i < 7; i++) {
+        const ow_player_combat_ext *pc;
+        ow_sim_remote_player *other;
+        level_new(&l, -1, -1);
+        level_start(&l);
+        pc = &l.sim->player.combat;
+        steps(&l, 5);
+        other = &l.sim->players[1];
+        *other = l.sim->players[0];
+        other->combat.team = cases[i].team;
+        other->pos[1] += 5000;
+        l.sim->mission.multiplayer = 1;
+        l.sim->mp_mode = cases[i].mode;
+        steps(&l, 1);
+        OW_ASSERT_EQ_INT(pc->target.kind, cases[i].by_itself ? OW_AIM_PLAYER : OW_AIM_NOTHING);
+        tell(&l, OW_SIM_ACT_LOCK);
+        steps(&l, 1);
+        OW_ASSERT_EQ_INT(pc->target.kind, cases[i].by_key ? OW_AIM_PLAYER : OW_AIM_NOTHING);
+        OW_ASSERT_EQ_INT(pc->lock.locked, cases[i].by_key);
+        if (cases[i].by_key) {
+            OW_ASSERT(pc->target.index == 1 && pc->target.pos[1] == other->pos[1]);
+            /* The other can have him as well, which is not heard here. */
+            other->yaw_deg = 180.0f;
+            other->last_input.actions = OW_SIM_ACT_LOCK;
+            forget(&l);
+            steps(&l, 2);
+            other->last_input.actions = 0u;
+            OW_ASSERT(other->combat.target.kind == OW_AIM_PLAYER && other->combat.target.index == 0);
+            OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND), 0);
+            other->combat.cloak_ticks = 100; /* he cannot be seen now */
+            steps(&l, 2);
+            OW_ASSERT_EQ_INT(pc->target.kind, OW_AIM_NOTHING);
+            other->combat.cloak_ticks = 0;
+            steps(&l, 1);
+            tell(&l, OW_SIM_ACT_LOCK);
+            OW_ASSERT_EQ_INT(pc->target.kind, OW_AIM_PLAYER);
+            other->active = 0; /* he has left */
+            steps(&l, 1);
+            OW_ASSERT_EQ_INT(pc->target.kind, OW_AIM_NOTHING);
+        }
+        level_free(&l);
+    }
+}
+
+/* ---- the dead ------------------------------------------------------------- */
 
 static int bursts(const ow_sim *sim)
 {
@@ -660,6 +1235,17 @@ static void test_out_of_sight(void)
     OW_ASSERT_EQ_INT(ow_ai_member_count(l.sim, near_by), 1);
     OW_ASSERT_EQ_INT(ow_ai_out_of_sight(l.sim, far_off), 1);
     OW_ASSERT_EQ_INT(ow_ai_member_count(l.sim, far_off), 0);
+    /* The best of sensors do not show them to the player. */
+    l.sim->player.combat.sensor_shield_ticks = l.sim->players[0].combat.sensor_shield_ticks = 1000;
+    turn_to(&l, 45.0f);
+    OW_ASSERT_EQ_INT(target(&l), near_by);
+    l.sim->units[near_by].side = 0;
+    ow_ai_squad_command(l.sim, OW_ORD_HOLD);
+    l.sim->player.pos[0] = l.sim->player.pos[1] = 12000;
+    turn_to(&l, 45.0f);
+    OW_ASSERT_EQ_INT(l.sim->player.combat.target.kind, OW_AIM_NOTHING);
+    l.sim->player.pos[0] = l.sim->player.pos[1] = 0;
+    l.sim->units[near_by].side = 1;
     /* Explosions do nothing to them: a structure's, and a shot's */
     {
         int32_t at[3];
@@ -1343,8 +1929,6 @@ static void hurt(level *l, uint32_t ui, int32_t damage)
     ow_ai_hurt(l->sim, ui, 0, &hit);
 }
 
-static void forget(level *l) { l->sim->audio_event_count = l->sim->fx_event_count = 0u; }
-
 /* The master stands and turns about now and then. It cries when it is hurt for
  * the first time, and later three times in eight. On its way it walks. */
 static void test_the_master(void)
@@ -1969,6 +2553,84 @@ static int dots(int y0, int y1, uint16_t color)
 
 enum { RED = 0xF800, GREEN = 0x07C0, SCOPE = 395 }; /* the radar is below that line */
 
+static uint16_t rgb(int r, int g, int b) { return (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3); }
+
+/* The menu of the commands, the reticle, which is red when the weapon reaches
+ * the target, and the mark on one that he has chosen himself */
+static void test_the_menu_and_the_reticle(void)
+{
+    const uint16_t yellow = rgb(222, 222, 0), red = rgb(248, 64, 56), green = rgb(64, 240, 96);
+    const uint16_t gold = rgb(255, 220, 92), bright = rgb(255, 72, 64), pale = rgb(96, 255, 136);
+    level l;
+    ow_hud *hud = NULL;
+    uint32_t foe;
+    int i, no_fire, marked;
+    level_new(&l, 0, -1);
+    foe = add_unit(l.mis, "Foe", 1020, 1, 1u, 0u, 1500, 4000, 100);
+    add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0);
+    level_start(&l);
+    l.sim->units[foe].invulnerable = 1;
+    tell(&l, OW_SIM_ACT_SQUAD_HOLD);
+    steps(&l, 5);
+    OW_ASSERT_EQ_INT(ow_hud_init(&hud, NULL), 0);
+    ow_hud_set_style(hud, OW_HUD_STYLE_CLASSIC);
+
+    see_console(hud, l.sim);
+    OW_ASSERT_EQ_INT(dots(0, SCOPE, yellow), 0);
+    press(&l, OW_DIK_V);
+    see_console(hud, l.sim);
+    for (i = 0; i < 6; i++)
+        OW_ASSERT(dots(60 + 20 * i, 68 + 20 * i, yellow) > 60 && dots(68 + 20 * i, 80 + 20 * i, yellow) == 0);
+    no_fire = dots(160, 168, yellow);
+    press(&l, OW_DIK_F);
+    press(&l, OW_DIK_V);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(160, 168, yellow) > no_fire); /* "Free fire" is longer than "No fire" */
+    press(&l, OW_DIK_V);
+
+    /* There is nobody in the middle, so the cross is green. */
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(195, 215, green) == 20 && dots(0, SCOPE, red) == 0);
+    turn_to(&l, 20.0f);
+    OW_ASSERT_EQ_INT(target(&l), foe);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(195, 215, green) == 0 && dots(0, SCOPE, red) == 20);
+    press(&l, OW_DIK_RETURN);
+    see_console(hud, l.sim);
+    marked = dots(0, SCOPE, red);
+    OW_ASSERT(marked > 20 + 40);
+    /* A flamethrower does not reach so far. */
+    l.sim->players[0].combat.weapon_ids[0] = l.sim->player.combat.weapon_ids[0] = OW_WEAP_FLAMETHROWER;
+    steps(&l, 1);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(195, 215, green) > 0 && dots(0, SCOPE, red) > 40 && dots(0, SCOPE, red) < marked);
+
+    /* The other display has brackets for both kinds of target. */
+    ow_hud_set_style(hud, OW_HUD_STYLE_ENHANCED);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(100, 300, bright) > 100 && dots(235, 246, pale) > 0);
+    i = dots(100, 300, bright);
+    snprintf(l.sim->units[foe].name, sizeof l.sim->units[foe].name, "A longer name");
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(100, 300, bright) > i + 60);
+    i = dots(100, 300, bright);
+    l.sim->units[foe].hp /= 2; /* the bar below him: 36 dots wide and 3 high when he is unhurt */
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(100, 300, bright) < i - 40);
+    press(&l, OW_DIK_BACK);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(100, 300, bright) == 0 && dots(100, 300, gold) > 100);
+    turn_to(&l, 60.0f);
+    see_console(hud, l.sim);
+    i = dots(60, 180, gold);
+    OW_ASSERT(dots(180, 300, gold) < 20);
+    press(&l, OW_DIK_V);
+    see_console(hud, l.sim);
+    OW_ASSERT(dots(60, 180, gold) > i + 6 * 60);
+    ow_hud_shutdown(hud);
+    level_free(&l);
+}
+
 static void test_the_console(void)
 {
     const ow_ai_hit wound = {25, 25, 1, RIFLE, 0, 1};
@@ -2069,8 +2731,12 @@ static void test_the_lines_files(void)
     OW_ASSERT_STREQ(file, "voices/teammate/papiad.wav");
     OW_ASSERT_EQ_INT(ow_marine_line_show(OW_MARINE_LINES + 8000 + 10 * OW_MARINE_LINE_SHOOK + 1, file, strings), 0);
     OW_ASSERT_STREQ(file, "voices/teammate/coogrnt2.wav");
-    /* the player's own, and no line at all */
-    OW_ASSERT_EQ_INT(ow_marine_line_show(OW_MARINE_LINES + 10000, file, strings), 0);
+    /* the player's own, a man's and a woman's, and no line at all */
+    OW_ASSERT_EQ_INT(ow_marine_line_show(OW_MARINE_LINES + 10000 + 10 * OW_MARINE_LINE_CEASE + 2, file, strings), 0);
+    OW_ASSERT_STREQ(file, "voices/judd/judcf3.wav");
+    OW_ASSERT_EQ_INT(ow_marine_line_show(OW_MARINE_LINES + 11000 + 10 * OW_MARINE_LINE_HUNT, file, strings), 0);
+    OW_ASSERT_STREQ(file, "voices/jet/jetee1.wav");
+    OW_ASSERT_EQ_INT(ow_marine_line_show(OW_MARINE_LINES + 12000, file, strings), 0);
     OW_ASSERT_STREQ(file, "");
     OW_ASSERT_EQ_INT(ow_marine_line_show(0x4F, file, strings), 0);
     OW_ASSERT_STREQ(file, "");
@@ -2105,6 +2771,20 @@ static void test_the_lines_files(void)
                 }
             }
         }
+        /* The player's commands, and the menu of them */
+        for (speaker = OW_MARINE_PLAYER; speaker <= OW_MARINE_PLAYER + 1; speaker++) {
+            for (line = 30 * OW_MARINE_LINE_ATTACK; line < 30 * OW_MARINE_LINE_FIRE + 3; line++) {
+                uint8_t *data = NULL;
+                size_t size = 0u;
+                if (line % 30 > 2) continue;
+                (void)ow_marine_line_show(OW_MARINE_LINES + 1000 * speaker + 10 * (line / 30) + line % 30, file, strings);
+                OW_ASSERT_EQ_INT(ow_vfs_read_all(vfs, file, &data, &size), OW_VFS_OK);
+                ow_vfs_free(data);
+                OW_ASSERT(size > 1000u);
+            }
+        }
+        for (line = 30200; line <= 30206; line++)
+            OW_ASSERT(ow_pe_string_table_get(text, (uint32_t)line) != NULL);
         ow_pe_string_table_free(text);
         ow_vfs_unmount(vfs);
     }
@@ -2159,6 +2839,12 @@ int main(void)
     OW_RUN_TEST(test_a_blast_reaches_them_all);
     OW_RUN_TEST(test_the_squad_turns_on_the_player);
     OW_RUN_TEST(test_a_grudge);
+    OW_RUN_TEST(test_the_menu_of_commands);
+    OW_RUN_TEST(test_the_menus_letters);
+    OW_RUN_TEST(test_the_squad_does_as_told);
+    OW_RUN_TEST(test_the_target);
+    OW_RUN_TEST(test_who_can_be_a_target);
+    OW_RUN_TEST(test_a_player_as_the_target);
     OW_RUN_TEST(test_the_fallen);
     OW_RUN_TEST(test_the_script_kills);
     OW_RUN_TEST(test_a_squad_comes_back);
@@ -2191,6 +2877,7 @@ int main(void)
     OW_RUN_TEST(test_the_wings);
     OW_RUN_TEST(test_a_queens_looks);
     OW_RUN_TEST(test_the_console);
+    OW_RUN_TEST(test_the_menu_and_the_reticle);
     OW_RUN_TEST(test_lines_on_the_screen);
     OW_RUN_TEST(test_the_lines_files);
     OW_TEST_FINISH("phase4_squads");

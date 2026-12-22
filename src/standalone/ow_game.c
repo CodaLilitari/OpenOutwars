@@ -1,5 +1,6 @@
 #include "standalone/ow_game.h"
 
+#include "platform/ow_dik_map.h"
 #include "renderer/ow_visual_mode.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_net_proto.h"
@@ -97,6 +98,7 @@ struct ow_game {
     int                audio_muted;
     int                textures_uploaded;
     uint8_t            prev_dik[256];
+    uint8_t            taken_dik[256]; /* down, and taken by a menu or the chat */
 
     /* Stage 2 modular subsystems (NULL or no-op stubs in Wave 0) */
     ow_render_scene   *render_scene;
@@ -1441,32 +1443,7 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         memset(&sin, 0, sizeof(sin));
         ow_input_read_dik_state(game->input, sin.dik_keys);
         sin.has_dik = 1;
-        if ((sin.dik_keys[OW_DIK_ESCAPE] & 0x80u) != 0u &&
-            (game->prev_dik[OW_DIK_ESCAPE] & 0x80u) == 0u) {
-            if (shell_active) {
-                ow_shell_event sev;
-                memset(&sev, 0, sizeof(sev));
-                sev.type     = OW_SHELL_EVT_KEY_DOWN;
-                sev.dik_code = OW_DIK_ESCAPE;
-                (void)ow_shell_handle_event(game->shell, game, &sev);
-            } else {
-                game->quit_requested = 1;
-            }
-        }
-        if (shell_active) {
-            uint32_t k;
-            for (k = 1u; k < 256u; k++) {
-                if (k == OW_DIK_ESCAPE) continue;
-                if ((sin.dik_keys[k] & 0x80u) != 0u && (game->prev_dik[k] & 0x80u) == 0u) {
-                    ow_shell_event sev;
-                    memset(&sev, 0, sizeof(sev));
-                    sev.type     = OW_SHELL_EVT_KEY_DOWN;
-                    sev.dik_code = (uint8_t)k;
-                    (void)ow_shell_handle_event(game->shell, game, &sev);
-                }
-            }
-        }
-        memcpy(game->prev_dik, sin.dik_keys, sizeof(game->prev_dik));
+        ow_game_read_keys(game, sin.dik_keys);
 
         if (sin.dik_keys[OW_DIK_F1] & 0x80u) {
             (void)ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_SW, 0, 0);
@@ -1743,6 +1720,27 @@ void ow_game_set_input(ow_game *game, const ow_sim_input *in)
 {
     if (game != NULL) {
         ow_sim_set_input(&game->sim, in);
+    }
+}
+
+void ow_game_read_keys(ow_game *game, uint8_t keys[256])
+{
+    const int shell_active = game->shell != NULL && ow_shell_is_active(game->shell);
+    uint32_t k;
+    for (k = 1u; k < 256u; k++) { /* Escape is the first */
+        const int down = (keys[k] & 0x80u) != 0u, fresh = down && (game->prev_dik[k] & 0x80u) == 0u;
+        game->prev_dik[k] = keys[k];
+        if (!down) game->taken_dik[k] = 0u;
+        if (fresh && shell_active) {
+            ow_shell_event sev;
+            memset(&sev, 0, sizeof(sev));
+            sev.type     = OW_SHELL_EVT_KEY_DOWN;
+            sev.dik_code = (uint8_t)k;
+            if (ow_shell_handle_event(game->shell, game, &sev)) game->taken_dik[k] = 1u;
+        } else if (fresh && k == OW_DIK_ESCAPE) {
+            game->quit_requested = 1;
+        }
+        if (game->taken_dik[k]) keys[k] = 0u;
     }
 }
 

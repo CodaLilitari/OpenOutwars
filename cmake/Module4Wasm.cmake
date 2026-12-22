@@ -49,6 +49,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_hy_vehicle_rules.c
         src/standalone/ow_hy_steer.c
         src/standalone/ow_fly_steer.c
+        src/standalone/ow_target_lock.c
         src/standalone/ow_sim.c
         src/standalone/ow_replay.c
         src/standalone/ow_updater.c
@@ -100,7 +101,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         _main _malloc _free
         _ow_wasm_init _ow_wasm_mount_dir _ow_wasm_mount_iso _ow_wasm_import_zip _ow_wasm_validate_dir
         _ow_wasm_load_mission _ow_wasm_load_mission_file
-        _ow_wasm_step _ow_wasm_set_input _ow_wasm_set_visual_mode _ow_wasm_set_detail_level _ow_wasm_set_audio_muted
+        _ow_wasm_step _ow_wasm_set_input _ow_wasm_set_key _ow_wasm_set_visual_mode _ow_wasm_set_detail_level _ow_wasm_set_audio_muted
         _ow_wasm_net_connect _ow_wasm_net_disconnect _ow_wasm_net_is_connected
         _ow_wasm_mp_send_chat _ow_wasm_mp_status_json
         _ow_wasm_shell_get_state_json _ow_wasm_shell_send_key _ow_wasm_shell_send_pointer

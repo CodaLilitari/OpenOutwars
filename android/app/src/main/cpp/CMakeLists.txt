@@ -186,6 +186,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_hy_ground_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_flyer_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_boss_rules.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_target_lock.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_vehicle_rules.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hy_steer.c"
     "${OW_REPO_ROOT}/src/standalone/ow_fly_steer.c"

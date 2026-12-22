@@ -21,6 +21,8 @@ orders   For each of the 13 orders, squads of every type, the player's and
 mutiny   The player shoots at his squadmates until they turn on him.
 rest     A squad that has nothing to do, for as long as its idle motions
          take to come round.
+commands The player's squad, to which he gives his commands
+         (player_squad_command, 0x486394).
 
 A record has what a marine keeps from one tick to the next: his place, his
 angles and those of his visual, his order's goal and the search for a way to
@@ -52,6 +54,7 @@ ORDERS = ("patrol and evade", "patrol and defend", "search and destroy", "attack
 SCENES, TICKS = 24, 130         # of each order; the search for a way starts over after 99 ticks
 MUTINIES, MUTINY_TICKS = 24, 50
 RESTS, REST_TICKS = 6, 900
+PARADES, PARADE_TICKS = 48, 150
 NAVS, FOES = 6, 3
 TYPES = (100, 150, 200, 250, 300, 350, 400, 450)
 NEAR = (200, 1500, 9000)
@@ -71,6 +74,9 @@ TURN, TURN_TICKS, LINE, ELAPSED, SPEAKER, SOURCE, VARIANT = (
     0xF852AC, 0x52BBC8, 0xF852B8, 0xF852BC, 0x52BBCC, 0x52BBD0, 0xF852C0)
 SLOTS = (0x58, 0x90, 0x278, 0x2B0)
 SOUND, SOUND_FROM = 0xFA265C, 0xFA2684
+COMMAND, WOMAN = 0x486394, 0x46         # the player's command to his squad; his record's sex
+WHO_ANSWERS = 0x48639F                  # there it knows who of his squad answers, by his place among the actors
+LIVE_UNIT_AT, WHOM_TO_ATTACK = 0x453450, 0x486457   # and where it goes on when it has looked up the target
 LEFT = eul.STACK_TOP - 0x104 - 0x208    # marine_steer's [esp+0x100], from the squads' tick on
 STAY = 0x411FFC
 NO_GROUND = -320000
@@ -122,7 +128,7 @@ def order(g: ScenePicks, command: int) -> dict:
 
 def scene(g: ScenePicks, kind: str, command: int) -> dict:
     """The order of the draws is test_marines.c's (pick_scene)."""
-    s = {"mine": kind == "mutiny" or g.pick(3) == 0}
+    s = {"mine": kind in ("mutiny", "commands") or g.pick(3) == 0}
     s["glider"] = s["mine"] and g.pick(2) == 0
     s["cease"] = g.pick(4) == 0
     s["suit"] = g.pick(5)
@@ -152,6 +158,13 @@ def scene(g: ScenePicks, kind: str, command: int) -> dict:
     s["unhurt"] = [g.pick(900) if g.pick(3) == 0 else 900 for _ in range(5)]
     if kind == "rest":
         s["cover"], s["holes"], s["rise"], s["level"] = 0, 0, 0, pos[2] - 96
+    s["parade"] = kind == "commands"
+    s["woman"] = s["parade"] and g.pick(2)
+    s["units"] = (OWN, FOE)
+    if s["parade"]:                     # as a mission begins
+        s["order"] = {"command": 9, "target": 0, "navs": [0] * 4}
+        s["units"] = (0, 1)             # a command names a unit by its squad's place, which the game has the same
+    s["others"] = g.of(0, 9, 10, 30) if s["parade"] else 0  # so many actors are before them when he gives one
     return s
 
 
@@ -170,6 +183,8 @@ def changes(g: ScenePicks, s: dict, kind: str) -> dict:
                     "weapon": g.pick(20), "damage": g.pick(4 if kind == "mutiny" else 16), "least": g.pick(3)}
         if kind != "mutiny" and g.pick(6) == 0:
             c["hit"]["damage"] += 24            # worth a cry
+    # one of his commands, 8 for his squad's fire, and whom to attack: nobody (-1), or one of the others
+    c["command"] = (g.of(3, 3, 5, 8, 9, 11, 12), g.pick(FOES + 1) - 1) if kind == "commands" and g.pick(12) == 0 else None
     return c
 
 
@@ -201,13 +216,23 @@ class Marines:
         stub(emu, 0x475628, self.launch, 4)
         # an order to leave takes the squad out after one tick (0x411FFC); here it stays
         emu.stubs[STAY] = lambda: emu.mu.reg_write(eul.UC_X86_REG_EIP, 0x4120FE)
-        emu.mu.hook_add(eul.UC_HOOK_CODE, emu._stub, begin=STAY, end=STAY)
+        self.others = 0
+        emu.stubs[WHO_ANSWERS] = lambda: self.shift(self.others)
+        emu.stubs[LIVE_UNIT_AT] = lambda: self.shift(-self.others)
+        for va in (STAY, WHO_ANSWERS, LIVE_UNIT_AT):
+            emu.mu.hook_add(eul.UC_HOOK_CODE, emu._stub, begin=va, end=va)
 
     def put(self, va: int, fmt: str, *v) -> None:
         self.emu.mu.mem_write(va, struct.pack(fmt, *v))
 
     def get(self, va: int, fmt: str) -> tuple:
         return struct.unpack(fmt, self.emu.mu.mem_read(va, struct.calcsize(fmt)))
+
+    def shift(self, by: int) -> None:
+        """The places of his squad while he commands it, as if others stood before it"""
+        place = self.r(eul.UC_X86_REG_EAX)
+        if by and -by <= place < 0x80000000 and self.emu.r32(self.r(eul.UC_X86_REG_ESP)) != WHOM_TO_ATTACK:
+            self.emu.mu.reg_write(eul.UC_X86_REG_EAX, place + by)
 
     # what there is to hear
     def line(self) -> int:
@@ -283,7 +308,8 @@ class Marines:
         for i, mate in enumerate([-1, *s["mates"]]):
             values = [mate, int(mate in (2, 4)), max(1, s["suit"]), *s["weapons"]]
             emu.mu.mem_write(ROSTER + 28 * i, bytes(v & 255 for v in values))
-        self.put(PLAYER_UNIT, "<h", OWN)
+        own, foe = s["units"]
+        self.put(PLAYER_UNIT, "<h", own)
         self.put(GLIDER, "<B", s["glider"])
         self.put(CEASE_FIRE, "<B", s["cease"])
         for i, nav in enumerate(s["navs"]):
@@ -293,16 +319,17 @@ class Marines:
         self.put(self.pos, "<3i", *s["pos"])
         self.put(self.ang, "<4h", 0, 0, s["heading"] * 4096 // 360, 0)
         mine = s["mine"]
-        emu.call(eul.UNIT_CREATE, eax=OWN if mine else OTHER, edx=100 if mine else s["type"], ebx=n, ecx=int(mine),
+        emu.call(eul.UNIT_CREATE, eax=own if mine else OTHER, edx=100 if mine else s["type"], ebx=n, ecx=int(mine),
                  stack=(s["side"], s["formation"], self.pos, self.ang, 0))
         self.put(self.pos, "<3i", *s["foes"][0])
-        emu.call(eul.UNIT_CREATE, eax=FOE, edx=1020, ebx=FOES, ecx=0, stack=(1, 0, self.pos, self.ang, 0))
+        emu.call(eul.UNIT_CREATE, eax=foe, edx=1020, ebx=FOES, ecx=0, stack=(1, 0, self.pos, self.ang, 0))
         self.put(SQUAD + 0xE8 + 0x3B, "<B", s["living"])
         self.actors = [emu.r32(LIVE + 4 * i) for i in range(n)]
         self.foes = [emu.r32(LIVE + 4 * (n + i)) for i in range(FOES)]
         emu.w32(ACTORS + 4 * (n + FOES), PLAYER)
         emu.w32(0x64B5E8, n + FOES + 1)
-        emu.mu.mem_write(PLAYER, b"\0" * 0x40)
+        emu.mu.mem_write(PLAYER, b"\0" * 0x48)
+        self.put(PLAYER + WOMAN, "<B", s["woman"])
         emu.w32(PLAYER + 4, self.look)
         self.player, self.heading = list(s["player"]), 0
         self.run, self.foe_run = [0, 0, 0], [0, 0, 0]
@@ -345,6 +372,11 @@ class Marines:
                 self.put(a + 0x46, "<B", c["arrived"] >> i & 1)
         if c["order"] and self.get(SQUAD + 0x44, "<b")[0] == s["side"]:
             self.set_order(c["order"])
+        if c["command"]:
+            command, whom = c["command"]
+            self.others = s["others"]
+            emu.call(COMMAND, eax=command, edx=s["members"] + whom if whom >= 0 else -1)
+            self.others = 0
         if c["hit"]:
             h = c["hit"]
             a = self.actors[h["who"]]
@@ -371,6 +403,8 @@ class Marines:
         out += [*get(LINE, "<b"), *get(ELAPSED, "<i"), *get(SPEAKER, "<i"), *get(SOURCE, "<i"), *get(VARIANT, "<i")]
         for a in self.actors:
             out += self.member(a)
+        if self.s["parade"]:
+            out += [*get(WORLD_ORDER, "<4B"), *get(CEASE_FIRE, "<B")]
         return out
 
     def member(self, a: int) -> list[int]:
@@ -402,7 +436,8 @@ def records(m: Marines, kind: str, command: int, scenes: int, ticks: int) -> lis
     return out
 
 
-KINDS = {"orders": (SCENES, TICKS), "mutiny": (MUTINIES, MUTINY_TICKS), "rest": (RESTS, REST_TICKS)}
+KINDS = {"orders": (SCENES, TICKS), "mutiny": (MUTINIES, MUTINY_TICKS), "rest": (RESTS, REST_TICKS),
+         "commands": (PARADES, PARADE_TICKS)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -423,15 +458,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(args.rows, command, i, *rec)
         return 0
     print("/* Generated by tools/emulate_marines.py from GOG 1.00 outwars.exe: the hashes of the")
-    print(" * records of each order's scenes, of the mutinies and of the rests. */")
+    print(" * records of each order's scenes, of the mutinies, the rests and the commands. */")
     print(f"#define SCENE_SEED {ORDER_SEED:#x}u")
-    for name in ("SCENES", "TICKS", "MUTINIES", "MUTINY_TICKS", "RESTS", "REST_TICKS", "NAVS", "FOES"):
+    for name in ("SCENES", "TICKS", "MUTINIES", "MUTINY_TICKS", "RESTS", "REST_TICKS", "PARADES", "PARADE_TICKS",
+                 "NAVS", "FOES"):
         print(f"#define {name} {globals()[name]}")
     print("static const struct { const char *name; uint32_t want; } order_golden[] = {")
     for command, name in enumerate(ORDERS):
         print(f'    {{"{name}", 0x{fnv(flat(records(m, "orders", command, SCENES, TICKS))):08X}u}},')
     print("};")
-    for kind in ("mutiny", "rest"):
+    for kind in ("mutiny", "rest", "commands"):
         h = fnv(flat(records(m, kind, 5, *KINDS[kind])))
         print(f"static const uint32_t {kind}_golden = 0x{h:08X}u;")
     return 0

@@ -410,7 +410,7 @@ A shot is a record of `0x44` bytes in a pool of 90 at `0xF85454`. It borrows wha
 | 6 to 9 | a mine that falls, with the shooter's velocity only |
 | 14, 15 | nothing |
 
-**The target.** The player launches 3, 12 and 13 at a target, the Hydrans and vehicles 22, 23, 25, 28, 33 and 34 (`0x453A29`), and the marines nothing: their missiles fly straight (`0x49F22D`). Such a missile turns toward the target at 300 to 540 of the 4,096 steps of a circle a second (`0x451770`), and 13 and 34 stray while they do. A seeker (`0x48FF48`) goes straight for it, and on top of that strays at three eighths of its speed along angles that turn and now and then change their spin. The shot's record points at the target's position, whatever becomes of the target. A decoy grenade (10) in the air takes over every guided missile and seeker within 9,600 units, for good: they now follow the grenade's record, and once it has ended they go on to where it was, or after the next shot that gets the record. When a Hydran prefers the player's squadmate (`0x47D9D7`), the squad's record keeps the index of the target before him, and the guided shots go after that one, often the player.
+**The target.** The player launches 3, 12 and 13 at [his target](#the-players-target), the Hydrans and vehicles 22, 23, 25, 28, 33 and 34 (`0x453A29`), and the marines nothing: their missiles fly straight (`0x49F22D`). Such a missile turns toward the target at 300 to 540 of the 4,096 steps of a circle a second (`0x451770`), and 13 and 34 stray while they do. A seeker (`0x48FF48`) goes straight for it, and on top of that strays at three eighths of its speed along angles that turn and now and then change their spin. The shot's record points at the target's position, whatever becomes of the target. A decoy grenade (10) in the air takes over every guided missile and seeker within 9,600 units, for good: they now follow the grenade's record, and once it has ended they go on to where it was, or after the next shot that gets the record. When a Hydran prefers the player's squadmate (`0x47D9D7`), the squad's record keeps the index of the target before him, and the guided shots go after that one, often the player.
 
 **An update** (`0x4A9888`). The missiles move first (`0x451A80`), then the mines (`0x451624`), then the seekers, each kind in the order of its own pool. Then, record by record, a straight or falling shot moves (`0x41E59C`), meets what is in its way (`0x4A8D28`) and loses the frame's 60ths of a second from its life. At the end of its life a shot with a blast goes off; the others vanish.
 
@@ -430,7 +430,24 @@ The shot goes off where its last step took it, which can be under the ground or 
 
 Two things came up there. The game computes in double precision (its runtime loads the control word `0x127F` at `0x5072B2`), while the emulator starts in single. And an angle of exactly −4096, or another negative full turn, makes `sin_cos` (`0x4C5440`) read the words on either side of its table. The one after it, which it takes for the cosine, holds the address of a font, so a seeker whose yaw came to that number would jump. The port takes the sine and cosine of a full turn there, and the tool puts the same cosine behind the table.
 
-**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; the player's target lock (`auto_target_scan`, `0x436554`), in place of which the port takes whoever is nearest to the middle of the view; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player on the wings, or in another suit than the mission's, is hit by his size and not by his model.
+**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player on the wings, or in another suit than the mission's, is hit by his size and not by his model.
+
+### The player's target
+
+A part of `player_local_actions_tick` (`0x46F6AD` to `0x46FBB0`), which runs only for whoever sits at the computer, keeps his target or finds him another. It does so twice in an update, before and after the camera moves (`0x474CC0`). The record is at player `+0x45EC`, and `0x44F1F4` sets it up: the side that is spared, the range in units of 32 (`+6`, always 2,000), whether there is a target (`+8`), his place in the list of actors (`+0xA`), the actor (`+0xC`) and his position (`+0x10`).
+
+1. *Who shows.* Somebody can be a target as far away as he shows: his signature (`+0x12`) times 32, times the mission's percentage (`0x748508`, from world `+0x3BC8`). With the sensor pickup it is 50 times his signature more. (The radar goes by the same percentage, and shows a player with the pickup everybody.)
+2. *Keeping him* (`target_validate`, `0x44F21C`). He lives and is on the map, shows and is within the range, both measured along the longest axis here, and nothing of the level is in between. The look goes 480 units above a turret (1100).
+3. *By itself* (`auto_target_scan`, `0x436554`). Of everybody on another side who shows, and who is at least eight times as far ahead as he is from the middle of the view (across and up together), the one nearest to the middle. If the level hides that one there is no target, whoever else is there.
+4. *With the key* (action `0x40`, `0x436390`): whoever is nearest to the middle, however far to the side, as long as he is ahead. Such a target stays until he is lost or the other key (`0x41`) lets him go; the byte `+0x460B` tells the two kinds apart. Sound `0x47` is heard when it takes hold of somebody and `0x66` when he is gone. The game's reference card has Enter and Backspace for them.
+
+A dead player finds nobody new. The spared side is 0 in single player, even when his squad has turned on him, and in a network game his team. Where each plays for himself it is 0 too, and the others count as side 1; in Assassin and Smear the Cyborg (`net_mode` 1 and 2) everybody has side 0, and only the key finds another player.
+
+**What comes of it.** The guided missiles fly at him, and the squad [attacks him](#the-players-commands) when it is told to. The reticle is red while he is within 0.95 of the range of the weapon in use (`0x46FB51`, `reticle_state_set`), and green otherwise. One chosen with the key has a marker (`hud_marker_add`).
+
+**In the port** (`src/standalone/ow_target_lock.c`) every player's target is worked out this way, since the simulation launches everybody's missiles; in the original each computer knows only its own player's. A unit of a class that the original does not know can be a target as a whole.
+
+**The check.** `tools/emulate_target_lock.py` runs that part of the original in 1,000 scenes of 20 updates, with up to twelve actors, most of them near the middle of the view, some just where they stop to show or at the end of the range, who come, go and move, as the player does. `tests/phase4/test_target_lock.c` gets the same 20,000 records: the target, whether it is by the key, whether the weapon reaches him, the sounds, and what is asked of the level.
 
 ### Marines
 
@@ -486,7 +503,7 @@ A squad of the campaign gets the pulse rifle and the automatic rifle. From type 
 **What they say.** `0x4A2B8C` begins a line unless the one being spoken goes before it; one line at a time is spoken in the whole mission, and `mission_voice_timer_tick` (`0x4A2AEC`) counts its time at the end of the frame. `0x4A2518` plays and shows it:
 
 - Its text is string 20000 + 1000 · speaker + 10 · line + variant of `owres.dll`, behind the speaker's name (210 + speaker) and string 185, a colon. Lines 5 and 18, a last cry and the shock of a mine, are only heard.
-- Its sound is `voices\teammate\` with three letters for the speaker (`0x523888`), the line's code (`0x4A1E6C`) and the variant from 1 on. Speakers 10 and 11 are the player himself (`voices\judd`, `voices\jet`), who speaks when he gives his squad a command.
+- Its sound is `voices\teammate\` with three letters for the speaker (`0x523888`), the line's code (`0x4A1E6C`) and the variant from 1 on. Speakers 10 and 11 are the player himself (`voices\judd`, `voices\jet`, with codes of their own at `0x4A2480`), who speaks when he gives his squad [a command](#the-players-commands) and whose lines are only heard.
 - Lines 1 to 4 comment on wounds: at 25 hit points or fewer, 12 or fewer, and death, or when he has not spoken of one for 900 ticks. 0 asks for leave to fire after 1,800 quiet ticks, 16 breaks 5,400 quiet ticks, 15 says that there is nobody to attack.
 - The campaign's other marines only cry out: sound `0x31` (a woman's is `0x30`) at a hit that costs 25 or more, `0x33` or `0x32` when they die.
 
@@ -497,11 +514,32 @@ A squad of the campaign gets the pulse rifle and the automatic rifle. From type 
 - *The radar.* `actor_tick` offers every living, attached actor (`0x4722FC`). He shows when his distance divided by 32 is at most his signature (`+0x12`) times the mission's sensor degradation, a percentage (world `+0x3BC8`, 50 to 250 in the campaign), and from anywhere for a player with the sensor pickup. The scope keeps the twenty nearest.
 - *Lines of text* wait in a queue (`0x4740E4`): eight at most, and one that equals the last one waiting is dropped. Three are shown, and the first leaves after 240 ticks (`0x474354`).
 
-**The check.** `tools/emulate_marines.py` makes squads with `unit_create` and runs `units_update_tick` on them in a world made of arithmetic, where the coordinates decide what hides whom and how high the ground is. For each of the 13 orders there are 24 squads of 130 ticks, the player's and others, on foot, with jets and in gliders, whose targets come and go and who are shot at. The player shoots at 24 more of his own until they turn on him, and six rest for 900 ticks. `tests/phase4/test_marines.c` makes the same 47,160 records: places, angles, goals, weapons, motions, sounds, lines and the generator's state. `tests/phase4/test_squads.c` checks how the rest of the game treats them.
+**The check.** `tools/emulate_marines.py` makes squads with `unit_create` and runs `units_update_tick` on them in a world made of arithmetic, where the coordinates decide what hides whom and how high the ground is. For each of the 13 orders there are 24 squads of 130 ticks, the player's and others, on foot, with jets and in gliders, whose targets come and go and who are shot at. The player shoots at 24 more of his own until they turn on him, six rest for 900 ticks, and he commands 48 for 150. `tests/phase4/test_marines.c` makes the same 54,360 records: places, angles, goals, weapons, motions, sounds, lines and the generator's state. `tests/phase4/test_squads.c` checks how the rest of the game treats them.
 
 `tools/emulate_marine_escort.py` runs one squadmate against two recordings, with the recorded player pose and delta and no hits. His position matches all 346 samples of ANUB03_death and all 500 of ANUB03_glider. In the port's own replays the squadmate matches in all five recordings that have one, on every tick (`tests/phase4/test_unit_actors.c`).
 
-**Not ported:** the commands that the player can give his squad (`0x486394`: attack my target, hunt, hold, flee, escort, cease fire), each with a line of his own; the sound that stands in for a missing line (`hdsetmsg.wav`); the split of a text of more than 78 characters into two lines; and the exact radar scope, for which the port draws its own.
+**Not ported:** the sound that stands in for a missing line (`hdsetmsg.wav`); the split of a text of more than 78 characters into two lines; and the exact radar scope, for which the port draws its own.
+
+### The player's commands
+
+`player_squad_command` (`0x486394`) writes what the player wants of his squad to the world's order (`0xA026DC`), and the squad takes that over at the end of its next update (`0x41221D`).
+
+| In the menu | Action | Order | Line |
+| --- | --- | --- | --- |
+| A, Attack Target | `0x67` | 3 Attack, on the squad of [his target](#the-players-target); 11 when he has none | 7 |
+| E, Engage at Will | `0x68` | 11 Hunt | 8 |
+| R, Rejoin Formation | `0x6C` | 9 Escort | 9 |
+| H, Hold Position | `0x6B` | 5 Hold | 10 |
+| W, Withdraw | `0x6A` | 12 Flee | 11 |
+| F, Cease Fire, and then Fire at Will | `0x69` | none; it turns the byte `0xA026E8`, which Attack and Hunt clear as well | 12, 13 |
+
+The player says the line, and the first of the squad who lives (`0x41494C`) answers with the same one in his own voice. When none of them lives, nothing happens. How a marine carries out each order is in [the table above](#marines). With nobody to attack, to hunt or to flee from, the squad comes back to the player by itself.
+
+**The menu.** The key for it (action `0x5B`, "Team Command", C on the reference card) opens it and closes it (`0x46F084`), but not in a network game. `mission_hotkeys_poll` (`0x46E714`) looks for the letter that is down and, while the menu is open and until the letter is let go, takes it from whatever else it would do. The lines are strings 30200 to 30205 of `owres.dll`, with 30206 for the last while the squad holds its fire. `countdown_draw` draws them at x 40 and y 60, 80 and so on.
+
+**A mistake of the original's.** A line has three wordings, drawn with `rand() % 9` (`0x4A2B30`). It looks as if the player, speaker 10 or 11, was to have a draw of his own, `rand() % 3`. But the test is on the place in the list of actors that the line comes from, so whoever speaks from above place 9 has that draw. The player's lines come from place 0.
+
+**In the port** (`ow_marine_command`, `src/standalone/ow_sim.c`) C is the camera, so V opens the menu, and the letters A, E, R, W and F move the player or do something else. One that is down when the menu opens goes on with that and chooses nothing. `tools/emulate_marines.py` and `tests/phase4/test_marines.c` compare the commands with the original among the marines' scenes, the order and the lines included, and `tests/phase4/test_squads.c` gives each of them in the game, by its letter and by its action.
 
 ### Escort weapons and target lifetime
 

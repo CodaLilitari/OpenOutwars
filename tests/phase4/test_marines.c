@@ -100,7 +100,7 @@ static void end_row(void)
 /* ---- a scene -------------------------------------------------------------- */
 
 enum { OWN = 2, FOE = 5, NOBODY = 9 };
-enum { ORDER_SCENE, MUTINY_SCENE, REST_SCENE };
+enum { ORDER_SCENE, MUTINY_SCENE, REST_SCENE, COMMAND_SCENE };
 
 typedef struct scene {
     int mine, glider, cease;
@@ -111,6 +111,9 @@ typedef struct scene {
     ow_hy_order_view order;
     uint32_t seed;
     int32_t turn, turn_ticks, quiet[5], unhurt[5];
+    int parade, woman; /* the player commands them, a man or a woman */
+    int others;        /* so many actors are before them when he does */
+    uint8_t own, foe;  /* the numbers of the player's unit and the others' */
 } scene;
 
 typedef struct changes {
@@ -118,6 +121,8 @@ typedef struct changes {
     int runs, foes_run, targets, steps, arrives, orders, hits;
     ow_hy_order_view order;
     int32_t who, by, weapon, damage, least;
+    int commands;
+    int32_t command, whom; /* what he wants, and of whom: -1 is nobody */
 } changes;
 
 static const int32_t NEAR_BY[3] = {200, 1500, 9000};
@@ -167,7 +172,7 @@ static void pick_scene(scene *s, int kind, int command)
     int32_t close, below;
     int i;
     memset(s, 0, sizeof *s);
-    s->mine = kind == MUTINY_SCENE || pick(3) == 0;
+    s->mine = kind == MUTINY_SCENE || kind == COMMAND_SCENE || pick(3) == 0;
     s->glider = s->mine && pick(2) == 0;
     s->cease = pick(4) == 0;
     s->suit = pick(5);
@@ -207,11 +212,24 @@ static void pick_scene(scene *s, int kind, int command)
         s->cover = s->holes = s->rise = 0;
         s->level = s->pos[2] - 96;
     }
+    s->parade = kind == COMMAND_SCENE;
+    s->woman = s->parade && pick(2);
+    if (s->parade) { /* as a mission begins */
+        memset(&s->order, 0, sizeof s->order);
+        s->order.command = 9;
+        s->order.len = 4;
+    }
+    s->own = s->parade ? 0 : OWN;
+    s->foe = s->parade ? 1 : FOE; /* a command names a unit by its squad's place, which the game has the same */
+    if (s->parade) {
+        static const int32_t before[4] = {0, 9, 10, 30};
+        s->others = (int)before[pick(4)];
+    }
 }
 
 static void pick_changes(changes *c, const scene *s, int kind)
 {
-    static const int32_t dts[7] = {0, 1, 2, 2, 3, 4, 7};
+    static const int32_t dts[7] = {0, 1, 2, 2, 3, 4, 7}, wants[7] = {3, 3, 5, 8, 9, 11, 12};
     memset(c, 0, sizeof *c);
     c->dt = dts[pick(7)];
     c->turn = span(60);
@@ -240,6 +258,11 @@ static void pick_changes(changes *c, const scene *s, int kind)
         if (kind != MUTINY_SCENE && pick(6) == 0)
             c->damage += 24; /* worth a cry */
     }
+    c->commands = kind == COMMAND_SCENE && pick(12) == 0;
+    if (c->commands) {
+        c->command = wants[pick(7)];
+        c->whom = pick(FOES + 1) - 1;
+    }
 }
 
 /* ---- the world ------------------------------------------------------------ */
@@ -253,6 +276,7 @@ typedef struct world {
     int32_t calls[4096];
     int called;
     uint32_t heard; /* how many of the actors' noises the records have */
+    ow_hy_order_view wanted; /* what the player wants of his squad */
 } world;
 
 static world g_w;
@@ -328,8 +352,8 @@ static void set_order(const ow_hy_order_view *o)
 {
     ow_hy_world *w = &g_w.w;
     w->order = *o;
-    w->order_unit_is_player = o->nav[0] == OWN;
-    w->order_unit_pos = o->nav[0] == FOE && g_w.s.living > 0 ? g_w.foe_at[0] : NULL;
+    w->order_unit_is_player = o->nav[0] == g_w.s.own;
+    w->order_unit_pos = o->nav[0] == g_w.s.foe && g_w.s.living > 0 ? g_w.foe_at[0] : NULL;
 }
 
 static void begin_scene(void)
@@ -384,6 +408,7 @@ static void begin_scene(void)
     w->cease_fire = s->cease;
     w->bottom = &g_w.s.bottom;
     set_order(&s->order);
+    g_w.wanted = s->order;
 }
 
 static void put_marine(const ow_unit_actors *ua, const ow_ua_member *mb)
@@ -467,11 +492,19 @@ static void put_squad(void)
     put(common->voice.variant);
     for (i = 0; i < sq->members; i++)
         put_marine(ua, &sq->m[i]);
+    if (g_w.s.parade) {
+        put(g_w.wanted.command);
+        put(g_w.wanted.target);
+        put(g_w.wanted.len);
+        put(g_w.wanted.nav[0]);
+        put(g_w.w.cease_fire);
+    }
 }
 
 static void tick(const changes *c)
 {
-    static const ow_hy_order_view regroup = {9, 0, 4, {OWN}}, revenge = {3, 0, 0, {OWN}};
+    static const ow_hy_order_view regroup = {9, 0, 1, {0}};
+    const ow_hy_order_view revenge = {3, 0, 0, {g_w.s.own}};
     ow_unit_actors *ua = &g_w.ua;
     ow_ua_squad *sq = &ua->squads[0];
     ow_hy_world *w = &g_w.w;
@@ -498,6 +531,12 @@ static void tick(const changes *c)
     if (c->steps) w->squad_step = c->step;
     if (c->arrives) w->arrived = (uint32_t)c->arrived;
     if (c->orders && sq->side == g_w.s.side) set_order(&c->order);
+    if (c->commands) {
+        sq->first_actor += g_w.s.others;
+        (void)ow_marine_command(ua, c->command, c->whom < 0 ? -1 : g_w.s.foe, g_w.s.own, g_w.s.woman, &g_w.wanted,
+                                &w->cease_fire, &g_w.seed);
+        sq->first_actor -= g_w.s.others;
+    }
     if (c->hits) {
         const int32_t armour = (int32_t)ow_units_core_stats_get((uint16_t)(g_w.s.mine
             ? ow_marine_mate_type(g_w.s.suit, g_w.s.mates[c->who]) : g_w.s.type)).armor;
@@ -513,8 +552,12 @@ static void tick(const changes *c)
         ow_hy_order_view o = w->order;
         o.command = regroup.command;
         o.target = regroup.target;
-        o.nav[0] = OWN;
+        o.len = regroup.len;
+        o.nav[0] = g_w.s.own;
         set_order(&o);
+        g_w.wanted = o;
+    } else if (g_w.s.parade && sq->escort) { /* 0x4121A7 */
+        set_order(&g_w.wanted);
     }
     ow_marine_voice_tick(&ua->marines.voice, c->dt);
     ow_ua_impact_step(ua, c->dt);
@@ -550,6 +593,9 @@ static void test_against_the_original(void)
     begin("rest", 5);
     run(REST_SCENE, 5, RESTS, REST_TICKS);
     CHECK(g_hash == rest_golden, "the rests: 0x%08X", (unsigned)g_hash);
+    begin("commands", 5);
+    run(COMMAND_SCENE, 5, PARADES, PARADE_TICKS);
+    CHECK(g_hash == commands_golden, "the commands: 0x%08X", (unsigned)g_hash);
 }
 
 int main(void)

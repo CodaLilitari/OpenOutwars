@@ -2962,7 +2962,7 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
             sess->input_accum_ms %= OW_SESS_INPUT_PERIOD_MS;
             memset(&inp, 0, sizeof(inp));
             inp.seq         = ++sess->input_seq;
-            inp.actions     = sim->input.actions;
+            inp.actions     = ow_sim_resolve_actions(&sim->input); /* his keys too */
             inp.yaw_deg     = sim->player.yaw_deg;
             inp.pitch_deg   = sim->player.pitch_deg;
             inp.weapon_slot = (sim->player.combat.active_weapon_slot >= 0 &&
