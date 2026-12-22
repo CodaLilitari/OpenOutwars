@@ -1888,8 +1888,8 @@ static void test_a_queens_looks(void)
             steps(&l, 1);
             out += about_her(scene, &l, 0, -2900, 500.0f) > 0;
         }
-        OW_ASSERT(out > 2);
-        OW_ASSERT(look(&l, queen, 0).gun[0] < 0x400);
+        v = look(&l, queen, 0);
+        OW_ASSERT(out > 2 && v.gun[0] < 0x400);
         OW_ASSERT_EQ_INT(about_her(scene, &l, 1900, -2400, 500.0f), 0);
         steps(&l, 40);
         OW_ASSERT(about_her(scene, &l, 1900, -2400, 500.0f) > 0);
