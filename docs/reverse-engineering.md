@@ -1373,7 +1373,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 
 **Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
 
-**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script plays an effect at once, doors in each level that has any, both locks with and without their key, the lift, and all of the script's effects. The port does the same in all of it, but for one thing.
+**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, and his own turning on him. The port does the same in all of it, but for one thing.
 
 **What is not the same yet.** Animations inside a model run in the original with its picture and draw from the generator, and some of them [command other parts](#parts-that-command-others). In the port only the wings of the flyers do. So far that has shown in two places: in Rag03 after some ten seconds of fighting, and in Dead01 when everything breaks. One draw is missing there, and whatever draws after it in that update gets another number. Mostly nothing comes of that, but in one long recording of Rag03 two assassins waited another time before they growled, and from then on more and more was different. The small recordings of Rag03 stop short of it, and the one of Dead01 is left out.
 
@@ -1400,7 +1400,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
 - A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
 
-**For a change to the simulation** the test `phase4_recordings` plays all 96 small recordings of `traces/emulated/` in nine seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+**For a change to the simulation** the test `phase4_recordings` plays all 99 small recordings of `traces/emulated/` in nine seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
 
 ## Names from the developers' logs
 

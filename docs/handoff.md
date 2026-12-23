@@ -17,7 +17,7 @@ the port does the same (#47, by Red).
 - **Where the port stands.** It does the same in all 27 missions of the campaign,
   for up to a minute of walking, fighting, flying and pressing everything at once,
   with every weapon in every suit, at the doors, the keys and the lift, and in the
-  effects of the scripts. 96 such runs are in `traces/emulated/`, and the test
+  effects of the scripts. 99 such runs are in `traces/emulated/`, and the test
   `phase4_recordings` plays them in nine seconds, where the game's files are.
 - **What that has corrected** is a long list
   ([What it found](reverse-engineering.md#whole-missions)). To be seen in play:
