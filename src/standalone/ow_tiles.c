@@ -101,13 +101,13 @@ static mask tl_mirrored(mask m) /* left and right */
     return out;
 }
 
-static mask tl_turned(mask m) /* its rows are columns */
+static mask tl_turned(mask m, int from_below) /* its rows are columns */
 {
     int r, c;
     mask out;
     memset(&out, 0, sizeof out);
     for (r = 0; r < DOTS; r++)
-        for (c = 0; c < DOTS; c++) out.row[c] |= (uint8_t)((m.row[r] >> c & 1) << r);
+        for (c = 0; c < DOTS; c++) out.row[c] |= (uint8_t)((m.row[from_below ? 7 - r : r] >> c & 1) << r);
     return out;
 }
 
@@ -116,14 +116,6 @@ static mask tl_other(mask m) /* the other dots */
     int r;
     for (r = 0; r < DOTS; r++) m.row[r] = (uint8_t)~m.row[r];
     return m;
-}
-
-static mask tl_upside_down(mask m)
-{
-    int r;
-    mask out;
-    for (r = 0; r < DOTS; r++) out.row[r] = m.row[7 - r];
-    return out;
 }
 
 static void tl_keep_mask(uint32_t out[2], mask m)
@@ -145,19 +137,19 @@ static void tl_make_masks(uint32_t masks[MASKS][2])
             const uint32_t i = slope << 6 | height;
             mask m;
             memset(&m, 0, sizeof m);
-            for (r = 0; r < DOTS; r++)
-                for (c = 0; c < DOTS; c++) {
-                    const double y = at - (7.5 - c) * less;
-                    if (trunc((r + 0.5) * 4.0 + 0.49999) > trunc(y * 4.0 + 0.49999)) m.row[r] |= (uint8_t)(1 << c);
-                }
+            for (c = 0; c < DOTS; c++) { /* in quarters of a dot */
+                const int edge = (int)((at - (7.5 - c) * less) * 4.0 + 0.49999);
+                for (r = 0; r < DOTS; r++)
+                    if (r * 4 + 2 > edge) m.row[r] |= (uint8_t)(1 << c);
+            }
             tl_keep_mask(masks[i], m);
             tl_keep_mask(masks[0x1000u | i], tl_other(tl_mirrored(m)));
             tl_keep_mask(masks[0x2000u | i], tl_mirrored(m));
             tl_keep_mask(masks[0x3000u | i], tl_other(m));
-            tl_keep_mask(masks[0x4000u | i], tl_other(tl_turned(m)));
-            tl_keep_mask(masks[0x5000u | i], tl_mirrored(tl_turned(m)));
-            tl_keep_mask(masks[0x6000u | i], tl_other(tl_turned(tl_upside_down(m))));
-            tl_keep_mask(masks[0x7000u | i], tl_turned(m));
+            tl_keep_mask(masks[0x4000u | i], tl_other(tl_turned(m, 0)));
+            tl_keep_mask(masks[0x5000u | i], tl_mirrored(tl_turned(m, 0)));
+            tl_keep_mask(masks[0x6000u | i], tl_other(tl_turned(m, 1)));
+            tl_keep_mask(masks[0x7000u | i], tl_turned(m, 0));
         }
 }
 
