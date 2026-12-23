@@ -184,9 +184,10 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
                               int32_t actor_rad);
 
 /* 0x438070: the ground at most 320 units below pos, whatever its slope up to
- * 75 degrees, or a ramp's. 0 without any. */
+ * 75 degrees, or a ramp's. 0 without any. left: what the tests leave, or
+ * NULL. */
 int ow_proj_ground_below(const ow_dpc_scene *scene, const ow_ramps_world *ramps,
-                         ow_col_ramp_query *asked, const int32_t pos[3], int32_t *z);
+                         ow_col_ramp_query *asked, const int32_t pos[3], int32_t *z, ow_col_left *left);
 
 /* 0x4A8C4C: 1..8 steps from the new position p1 back toward p0 */
 int ow_proj_world_ray_test(const ow_dpc_scene *scene,

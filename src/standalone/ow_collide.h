@@ -43,12 +43,12 @@ typedef struct ow_col_hit {
     int16_t  special_id;  /* +0x22: DPC special id (-1 if none) */
 } ow_col_hit;
 
-/* What the test of a solid leaves on the stack (0x4E8801): how far the probe
- * is behind the second of its planes. The player's body finds it there
- * (0x43134A). */
+/* What two tests leave on the stack, where the player's body may find it
+ * (0x43134A) */
 typedef struct ow_col_left {
-    int     set;
-    int32_t side;
+    int     set, cell_set; /* whether there was a test of the kind at all */
+    int32_t side;          /* of a solid (0x4E8801): how far the probe is behind the second of its planes */
+    int32_t cell;          /* of a terrain (0x50EFAB): two words, how steep the cell is and its distance */
 } ow_col_left;
 
 /* Collision part probe descriptor matching part +0xB4..+0x170 in 0x4EAFF0 / 0x431A60 */

@@ -825,7 +825,7 @@ static void test_level(ow_game *game, const char *mission, uint32_t want)
         eye[0] = now[0] + span(400);
         eye[1] = now[1] + span(400);
         eye[2] = squad[2] + pick(200);
-        (void)ow_proj_ground_below(level, NULL, NULL, now, &ground);
+        (void)ow_proj_ground_below(level, NULL, NULL, now, &ground, NULL);
         put(ground);
         put(ow_proj_world_ray_test(level, NULL, prev, now, &hit) ? hit.oid : 0);
         put(!ow_col_hierarchy_raycast(level, eye, now, 0, &ray));

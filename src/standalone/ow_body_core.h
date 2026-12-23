@@ -310,7 +310,7 @@ typedef struct ow_body_control_context {
     int scripted;
     const ow_col_crowd *crowd; /* who can be in the way, or NULL */
     int32_t left;              /* what is in the place of the front probe's normal, z, when it has met
-                                  nothing: the last shot's ow_col_left, or 0 */
+                                  nothing: what the last shot has left (ow_col_left), or 0 */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,

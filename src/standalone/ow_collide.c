@@ -575,7 +575,7 @@ static int col_hf_test_layer(const uint8_t *cell, uint32_t sub_x, uint32_t sub_y
 static int col_hf_point_test_raw(const ow_dpc_scene *scene, size_t grid_off,
                                  const int32_t point[3], int32_t shift,
                                  int16_t out1[4], int16_t out2[4],
-                                 int *has_layer2)
+                                 int *has_layer2, ow_col_left *left)
 {
     const uint8_t *grid;
     int32_t extent_x, extent_y, origin_x, origin_y;
@@ -629,6 +629,9 @@ static int col_hf_point_test_raw(const ow_dpc_scene *scene, size_t grid_off,
 
     if (!col_hf_test_layer(scene->raw_data + cell_off, sub_x, sub_y, mask_x, mask_y, out1)) {
         result = 0;
+    } else if (left != NULL) {
+        left->cell_set = 1;
+        left->cell     = (int32_t)((uint32_t)(uint16_t)out1[2] | (uint32_t)(uint16_t)out1[3] << 16);
     }
     if ((grid[0x1Cu] & 1u) != 0u) {
         *has_layer2 = 1;
@@ -1361,7 +1364,7 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_visual *vis
                     lpt[2] = wadd(lpt[2], work.pos[2]);
 
                     if (col_hf_point_test_raw(scene, grid_off, lpt, work.shift,
-                                              out1, out2, &has_l2)) {
+                                              out1, out2, &has_l2, part->left)) {
                         int32_t normal[3] = { out1[0], out1[1], out1[2] };
                         int32_t plane_d = out1[3];
                         int32_t depth;

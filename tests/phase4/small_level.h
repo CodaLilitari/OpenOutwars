@@ -80,12 +80,50 @@ static inline uint32_t small_nothing(small_level *l)
     return at;
 }
 
+/* A group (opcode 1) that nobody looks into who is farther away than that */
+static inline uint32_t small_group(small_level *l, int32_t x, int32_t y, int32_t z, uint32_t radius, uint32_t child)
+{
+    const uint32_t at = small_node(l, 0x1Cu);
+    uint8_t *n = l->raw + at;
+    n[0] = 1u;
+    wr_le32s(n + 4u, x);
+    wr_le32s(n + 8u, y);
+    wr_le32s(n + 0xCu, z);
+    wr_le32(n + 0x10u, radius);
+    n[0x14] = 1u;
+    wr_le32(n + 0x18u, small_ptr(child));
+    return at;
+}
+
 /* A solid (opcode 8) with an id */
 static inline uint32_t small_solid(small_level *l, uint16_t id, small_box b)
 {
     const uint32_t at = small_node(l, 0x70u);
     write_op8_aabb(l->raw, at, -1, b.x0, b.x1, b.y0, b.y1, b.z0, b.z1);
     wr_le16(l->raw + at + 2u, id);
+    return at;
+}
+
+/* A terrain (opcode 15) of a single cell, 4,096 units to a side: a plane by its
+ * normal, of 4,096, and its distance */
+static inline uint32_t small_slope(small_level *l, int32_t x, int32_t y, const int16_t normal[3], int16_t distance)
+{
+    const uint32_t grid = small_node(l, 0x34u), at = small_node(l, 0xCu);
+    uint8_t *g = l->raw + grid;
+    uint32_t half, k;
+    wr_le32(g + 4u, 4096u);
+    wr_le32(g + 8u, 4096u);
+    wr_le32s(g + 0xCu, x);
+    wr_le32s(g + 0x10u, y);
+    for (k = 0u; k < 4u; k++) g[0x18u + k] = 7u; /* and 5 of the level */
+    for (half = 0u; half < 2u; half++) { /* both triangles are there, and in the same plane */
+        uint8_t *t = g + 0x20u + half * 8u;
+        for (k = 0u; k < 3u; k++) wr_le16(t + k * 2u, (uint16_t)normal[k]);
+        t[6] = 1u;
+        wr_le16(g + 0x30u + half * 2u, (uint16_t)distance);
+    }
+    l->raw[at] = 15u;
+    wr_le32(l->raw + at + 4u, small_ptr(grid));
     return at;
 }
 

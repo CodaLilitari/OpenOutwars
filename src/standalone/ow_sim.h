@@ -448,7 +448,7 @@ typedef struct ow_sim {
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
     ow_col_ramp_query ramp_query; /* 0x657278 */
-    ow_col_left    shot_left;  /* by the shots of this update */
+    int32_t        shot_left;  /* what the shots of this update leave where the player's body looks (0x43134A), or 0 */
     int            has_dpc;
     ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */
     ow_doors       doors;      /* the level's doors, lift and key */

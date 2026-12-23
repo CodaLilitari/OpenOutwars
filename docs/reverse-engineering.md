@@ -586,7 +586,7 @@ A dead player finds nobody new. The spared side is 0 in single player, even when
 
 **Ramps** (`terrain_height_at`, `0x4EBFB4`). A ramp of the `.gpc` file counts when it is at most 160 above a place. One that is higher counts too if it is lower where another step like the last one would lead, or if the ramp that the last query found is. For that a query remembers its last two places and the last ramp. The player has a query of his own (body `+0x398`), but the squads, the shots and all that falls share one (`0x657278`), so what a shot meets can depend on who has asked before it.
 
-**Leftovers.** Two things in `player_physics_collide` read what something else has left. The push out of a narrow place (`0x6488DC`) is never set back to 0, so it goes on in the next one. And with his wings out and something under him (`0x43134A`), the normal at the front probe tips his nose, whether that probe has met anything or not. If it has not, the number is what the last test of a solid has left on the stack (`0x4E8801`), most often that of a shot. The port keeps both.
+**Leftovers.** Two things in `player_physics_collide` read what something else has left. The push out of a narrow place (`0x6488DC`) is never set back to 0, so it goes on in the next one. And with his wings out and something under him (`0x43134A`), the normal at the front probe tips his nose, whether that probe has met anything or not. If it has not, the number is what the last shot of the same update has left on the stack. Every shot looks for the ground below it (`0x438070`) and then along its way (`0x4A8C4C`). These two run 84 bytes apart, so the first leaves a cell of the terrain there, how steep it is and its distance (`0x50EFAB`), and the second how far its last point is from one side of a solid (`0x4E8801`). A mine that lies on a slope goes on doing so in every update. The port keeps both.
 
 ### Hits and death
 
@@ -661,7 +661,7 @@ A squad of the campaign gets the pulse rifle and the automatic rifle. From type 
 | | Forwards | Any other way |
 | --- | --- | --- |
 | On foot | 0 | with nobody to look for, the timer `+0x4B0` (0 or `0x10` in a tick with a remark); with the target hidden, 0; with it in sight, an address |
-| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the one before him has left. That is the frame's ticks after a marine whose weapons have only counted (`0x475809`, `0x4C68B9`); an address after a draw for them (`0x4C65DA`), after a squadmate, whose name goes to the display last (`0x441385`), when a squad has just got its models, and after most Hydrans; and after a vehicle the number of rows of the terrain that it stands on (`0x4CA7C7`). The first actor of a frame finds 0, or -1 if the script has just played the sound of a nuke or a bomb (`0x4843FC`) |
+| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the one before him has left. That is the frame's ticks after a marine whose weapons have only counted (`0x475809`, `0x4C68B9`); an address after a draw for them (`0x4C65DA`), after one whose motion is still on the way to its first frame (`0x41514D`), after a squadmate, whose name goes to the display last (`0x441385`), when a squad has just got its models, and after most Hydrans; and after a vehicle the number of rows of the terrain that it stands on (`0x4CA7C7`). The first actor of a frame finds 0, or -1 if the script has just played the sound of a nuke or a bomb (`0x4843FC`) |
 | Glider | 1 with the target hidden, else an address | his x |
 
 0 leaves the step as it is, and an address is so much longer than any step that nothing is left of it. The original's code on real levels (Mik01, JUG02, Anub01, oasis6 and ia01) agrees with this table.
@@ -1375,7 +1375,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 
 **What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script plays an effect at once, doors in each level that has any, both locks with and without their key, the lift, and all of the script's effects. The port does the same in all of it, but for one thing.
 
-**What is not the same yet.** Animations inside a model run in the original with its picture and draw from the generator, and some of them [command other parts](#parts-that-command-others). In the port only the wings of the flyers do. So far that has shown as one draw too few in a single update, in Rag03 after some ten seconds of fighting and in Dead01 when everything breaks. The small recordings of Rag03 stop short of it, and the one of Dead01 is left out.
+**What is not the same yet.** Animations inside a model run in the original with its picture and draw from the generator, and some of them [command other parts](#parts-that-command-others). In the port only the wings of the flyers do. So far that has shown in two places: in Rag03 after some ten seconds of fighting, and in Dead01 when everything breaks. One draw is missing there, and whatever draws after it in that update gets another number. Mostly nothing comes of that, but in one long recording of Rag03 two assassins waited another time before they growled, and from then on more and more was different. The small recordings of Rag03 stop short of it, and the one of Dead01 is left out.
 
 **What it found.** Until 22 December the port was wrong in this, and nothing had shown it:
 
@@ -1390,6 +1390,8 @@ The checks above each run one part of the program in a world made of arithmetic.
 - Whoever gets a figure when his squad comes into sight is not to be seen before he has moved (`0x4534A0`).
 - The suits come from files for the mission's climate (`0x48CFB0`), and two who wear the same share its joints ([Marine suit contact](#marine-suit-contact)).
 - A player who is carried is seen, and hit, where his last update has left him, while the camera goes with his body.
+- On the wings, with something under him, his nose follows what the shots have left, and that includes the terrain below them ([The player's update](#the-players-update)).
+- A marine who hovers beside his goal can make a small step more, when the motion of the one before him has just begun ([Marines](#marines), "Steps without a divisor").
 - A cluster grenade's bomblets begin their way where they are, and not where it has burst, so that some of them come out of the wall that it has hit (`0x41E5A2`).
 
 **What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:

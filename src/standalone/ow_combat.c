@@ -1520,6 +1520,7 @@ static int shot_meets(ow_sim *sim, ow_sim_projectile *pr)
 {
     const ow_ramps_world *ramps = sim->ramps.loaded ? &sim->ramps : NULL;
     ow_proj_world_hit hit;
+    ow_col_left left = {0};
     ow_hy_ground under;
     shot_touch t;
     int32_t gz = 0;
@@ -1536,9 +1537,13 @@ static int shot_meets(ow_sim *sim, ow_sim_projectile *pr)
         return 1;
     }
 
-    if (sim->has_dpc && sim->dpc.raw_data != NULL
-            ? ow_proj_ground_below(&sim->dpc, ramps, &sim->ramp_query, pr->pos, &gz)
-            : combat_query_ground_z(sim, pr->pos[0], pr->pos[1], pr->pos[2], &gz)) {
+    k = sim->has_dpc && sim->dpc.raw_data != NULL
+            ? ow_proj_ground_below(&sim->dpc, ramps, &sim->ramp_query, pr->pos, &gz, &left)
+            : combat_query_ground_z(sim, pr->pos[0], pr->pos[1], pr->pos[2], &gz);
+    /* The two queries reach the player's place on the stack from different
+     * depths: this one with a terrain's cell, the ray with a solid. */
+    if (left.cell_set) sim->shot_left = left.cell;
+    if (k) {
         if (pr->weapon_id == OW_WEAP_OUTBALL) gz += 0x18;
         if (gz >= pr->pos[2]) {
             const int landed = shot_is_mine(pr->weapon_id) && !pr->move.rests;
@@ -1562,7 +1567,7 @@ static int shot_meets(ow_sim *sim, ow_sim_projectile *pr)
 
     if (pr->move.rests) return 0;
     k = ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL, ramps, pr->prev_pos, pr->pos, &hit);
-    if (hit.left.set) sim->shot_left = hit.left;
+    if (hit.left.set) sim->shot_left = hit.left.side;
     if (!k) return 0;
     if (pr->weapon_id == OW_WEAP_OUTBALL && (hit.oid == 0xC1E || hit.oid == 0xC20)) {
         pr->active = 0;
@@ -1783,7 +1788,7 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
     const float seconds = (sim->clock.seconds > 0.0f) ? sim->clock.seconds : (float)dt_ms * 0.001f;
     int32_t i, k;
 
-    sim->shot_left.set = 0;
+    sim->shot_left = 0;
     for (i = 0; i < OW_PROJ_POOL; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
         if (pr->active) memcpy(pr->prev_pos, pr->pos, sizeof pr->prev_pos);
@@ -2801,7 +2806,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     rp->combat.body.own_eyes = is_local && sim->camera.view == OW_VIEW_FIRST;
     ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, sim, slot, is_local && sim->input.scripted,
-                                        &sim->crowd, sim->shot_left.set ? sim->shot_left.side : 0};
+                                        &sim->crowd, sim->shot_left};
     const int held = rp->combat.body.held, was_wet = rp->combat.body.in_water;
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,

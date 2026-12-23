@@ -1021,7 +1021,10 @@ static void marine_motion(marine_ctx *c, const int32_t was[3], int32_t yaw)
         m->clip_time = -ow_body_motion_delay(clip);
         return;
     }
-    /* motion_advance (0x41580C) */
+    /* motion_advance (0x41580C). On the way to its first frame it leaves an
+     * address where the next marine may look (0x41514D). */
+    if (m->clip_time < 0)
+        c->common->left = OW_MARINE_LEFT_ADDRESS;
     if (m->clip_time >= clip_length(m))
         m->clip_time = clip_loops(clip) ? m->clip_time - clip_length(m) : clip_length(m);
     m->clip_time = mr_add(m->clip_time, c->dt);

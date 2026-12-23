@@ -673,6 +673,51 @@ static void test_a_crash(void)
     }
 }
 
+/* With the wings out and something under him, his nose goes up or down by a
+ * number that the last shot of the same update has left (0x43134A): the
+ * distance of the terrain's cell that is below it, or the side of a solid
+ * that it has come near. */
+static void test_what_shots_leave(void)
+{
+    enum { UP = 0xB40 };
+    static const struct { int shots, x, y; int16_t distance; int32_t nose, left; } cases[] = {
+        {0, 0, 0, 300, 0, 0},
+        {1, -22000, 2000, 300, UP, 300 * 65536 + 2789},
+        {1, -22000, 2000, -300, -UP, -300 * 65536 + 2789},
+        {1, -32000, 2000, 300, 0, 0}, /* beside the terrain */
+        {1, 20000, 2000, 300, -UP, -20000},
+        {1, 20000, -6000, 300, 0, 0}, /* too far from the tower */
+    };
+    static const int16_t steep[3] = {0, 3000, 2789};
+    static const small_box ground = {-2000, 2000, -2000, 2000, -400, 0}, tower = {19500, 20500, 3900, 4100, -100, 6000};
+    size_t i;
+    for (i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        stage *s = stage_bare();
+        small_level *l = &s->level;
+        ow_body_state *b, *own;
+        small_hang(l, SMALL_THINGS, small_group(l, 0, 0, 0, 3000u, small_solid(l, 0u, ground)));
+        small_hang(l, SMALL_THINGS, small_group(l, 20000, 4000, 3000, 5000u, small_solid(l, 0u, tower)));
+        small_hang(l, SMALL_THINGS, small_slope(l, -24000, 0, steep, cases[i].distance));
+        small_mission(s->mis, 0, 0, 500);
+        s->mis->mission_start = 2;
+        small_load(l, &s->scene);
+        ow_sim_init(s->sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(s->sim, "stage", s->mis, &s->scene, NULL, 5u), 0);
+        b   = &s->sim->player.combat.body;
+        own = &s->sim->players[0].combat.body;
+        stage_step(s, 0u);
+        s->sim->players[0].pos[2] = s->sim->player.pos[2] = 90; /* his feet touch the ground */
+        own->vel[2]     = b->vel[2]     = -200;
+        own->ang_vel[0] = b->ang_vel[0] = 0;
+        if (cases[i].shots) (void)shoot(s, OW_WEAP_PULSE_RIFLE, cases[i].x, cases[i].y, 2000, 0, 0);
+        stage_step(s, 0u);
+        OW_ASSERT_EQ_INT(b->glider_active, 1);
+        OW_ASSERT_EQ_INT(s->sim->shot_left, cases[i].left);
+        OW_ASSERT_EQ_INT(b->ang_vel[0], cases[i].nose);
+        stage_free(s);
+    }
+}
+
 /* While somebody carries him, his body is elsewhere already: the camera looks
  * after that, and shots still meet his figure (+0xEC), which stays where his own
  * last update has left it. */
@@ -724,6 +769,7 @@ int main(void)
     OW_RUN_TEST(test_bomblets);
     OW_RUN_TEST(test_a_fire);
     OW_RUN_TEST(test_a_crash);
+    OW_RUN_TEST(test_what_shots_leave);
     OW_RUN_TEST(test_somebody_carries_him);
     OW_TEST_FINISH("levels");
 }

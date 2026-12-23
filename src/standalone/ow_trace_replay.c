@@ -533,9 +533,11 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
 
     for (i = 0u; i < sim->unit_count && out->unit_count < OW_TRACE_MAX_UNITS; i++) {
         const ow_sim_unit *su = &sim->units[i];
+        /* +0xA5: one can join him (0x4146A0), and his own can turn on him (0x414804) */
+        const int his = ow_ai_is_mates(sim, i);
         /* 0x530014 +0x48 is the player's own place in his squad's record. The
          * recorder takes his squadmates' (+0x54) as long as one of them lives. */
-        const int32_t *at = su->is_player && !su->alive ? sim->player.pos : su->pos;
+        const int32_t *at = his && !su->alive ? sim->player.pos : su->pos;
         ow_trace_unit u;
         uint32_t uf = 0u;
         /* the recorder lists the original's squads, and mission_load_entities
@@ -545,7 +547,7 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
         if (su->active)           uf |= OW_TRACE_UFLAG_ACTIVE;
         if (su->alive)            uf |= OW_TRACE_UFLAG_ALIVE;
         if (su->lod_materialized) uf |= OW_TRACE_UFLAG_MATERIALIZED;
-        if (su->is_player)        uf |= OW_TRACE_UFLAG_PLAYER;
+        if (his)                  uf |= OW_TRACE_UFLAG_PLAYER;
         u.unit_id     = (int32_t)i;
         memcpy(u.pos, at, sizeof u.pos);
         u.hp          = su->hp;

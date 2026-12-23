@@ -18,8 +18,8 @@ typedef struct stage {
     int32_t         at[256][3];  /* and where the last time */
 } stage;
 
-/* An empty stage with a floor, whose top is at 0 */
-static inline stage *stage_new(void)
+/* An empty stage */
+static inline stage *stage_bare(void)
 {
     stage *s = (stage *)calloc(1u, sizeof *s);
     small_check(s != NULL, "no memory");
@@ -27,10 +27,15 @@ static inline stage *stage_new(void)
     s->sim = (ow_sim *)calloc(1u, sizeof *s->sim);
     small_check(s->mis != NULL && s->sim != NULL, "no memory");
     small_begin(&s->level);
-    {
-        const small_box floor_box = {-4000, 4000, -4000, 8000, -400, 0};
-        small_hang(&s->level, SMALL_THINGS, small_solid(&s->level, 0u, floor_box));
-    }
+    return s;
+}
+
+/* The same with a floor, whose top is at 0 */
+static inline stage *stage_new(void)
+{
+    const small_box floor_box = {-4000, 4000, -4000, 8000, -400, 0};
+    stage *s = stage_bare();
+    small_hang(&s->level, SMALL_THINGS, small_solid(&s->level, 0u, floor_box));
     return s;
 }
 

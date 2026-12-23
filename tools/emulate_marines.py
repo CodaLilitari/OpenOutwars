@@ -206,7 +206,7 @@ class Marines:
                               (0x47247C, 0, 4), (0x441754, self.name, 0), (0x4722FC, 0, 0), (0x438B00, 0, 0),
                               (0x4A2518, self.line, 0), (0x4AE6B4, self.sound, 0), (0x431E54, 0, 0),
                               (0x485E2C, 0, 0),
-                              (0x4CDC84, 0, 0), (0x415578, 0, 0), (0x415134, 0, 0), (0x433A14, 0, 0),
+                              (0x4CDC84, 0, 0), (0x433A14, 0, 0),
                               (0x4D9BB4, 0, 0)):
             stub(emu, va, ret, drop)
         load_motions(emu, exe)
