@@ -2095,8 +2095,11 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                     int32_t gh = rd32_s(grid + 8u);
                     const int inside = gw > 0 && gh > 0 &&
                         col_clip_grid_segment(cstart, cend, gx, wadd(gx, gw), gy, wadd(gy, gh));
-                    if (inside)
-                        out->rows = (int32_t)((uint32_t)gh >> (((uint32_t)qe.shift + grid[0x1Au]) & 31u));
+                    if (inside) {
+                        const uint32_t bits = ((uint32_t)qe.shift + grid[0x1Au]) & 31u;
+                        out->rows = (int32_t)((uint32_t)gh >> bits);
+                        out->row  = ashr32(wsub(cend[1], gy), bits);
+                    }
                     if (inside && col_ray_grid_walk(scene, grid_off, &rs, cstart, cend, qe.shift) &&
                         rs.hit_tri != NULL) {
                         int32_t normal[3];

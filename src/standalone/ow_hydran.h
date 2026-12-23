@@ -153,7 +153,7 @@ typedef struct ow_hy_ground {
     int32_t z;            /* +0x04 */
     int16_t n[3];         /* +0x08: inward normal, about (0, 0, -0x1000) on a level floor */
     int32_t heightfield;  /* +0x10 (0x657274): the ray hit a heightfield */
-    int32_t rows;         /* ow_col_ray_result.rows */
+    int32_t rows, row;    /* ow_col_ray_result's */
 } ow_hy_ground;
 
 typedef void (*ow_hy_ground_fn)(void *user, const int32_t pos[3],

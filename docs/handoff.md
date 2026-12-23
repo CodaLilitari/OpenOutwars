@@ -5,6 +5,35 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · What moves by itself in a level does so as in the
+original, and every recording is the same to its end (#48, by Red).
+
+- **What is new.** Levels and units have parts with several pictures that go on by
+  themselves or at the command of another. In the original they do so while it
+  draws, and only where the player looks. `src/standalone/ow_anim.c` does the
+  same after every update, with the original's view and without drawing anything,
+  so that the game is the same in any window or in none
+  ([Parts that move by themselves](reverse-engineering.md#parts-that-move-by-themselves)).
+- **To be seen in play:** Anub01's door opens once the script has set it off,
+  dead03's shaft opens, dead04's shields go down, and anub02, rag01 and rag02
+  have more of the kind. What is solid there goes with it.
+- **Where the port stands.** No recording stops early any more. In 516 of them,
+  493,300 updates of all 27 missions, player, script, squads and random numbers
+  are the original's from the first update to the last. `traces/emulated/` has 105
+  small ones, and `phase4_recordings` plays them in ten seconds. They now also say
+  how many random numbers each picture takes for what moves in it, and the port's
+  pictures take as many.
+- **What else that has corrected:** when an assassin or a berzerker seizes the
+  player, the camera and his next shots still go by the way he aimed before. Who
+  dies on his wings and does not tumble flies on, where he had vanished for good.
+  A marine who hovers at his goal takes his last small steps as there.
+- **Not in it:** the units' own pictures still show the first frame of each of
+  their animations, but for the wings. That belongs to
+  [the picture](roadmap.md#goal-the-picture-is-the-originals).
+- **Next:** what is heard, compared in the same way, and then the original's mouse
+  and its keys to aim
+  ([the goal](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
 **22 December 2026** · The original plays whole missions under emulation, and
 the port does the same (#47, by Red).
 
@@ -27,10 +56,8 @@ the port does the same (#47, by Red).
   stands in it; the dead no longer stop shots or lie in the way (#45 had said that
   they do); he dies in one of six ways, and half the time says something; and suits
   wear the camouflage of the mission's climate.
-- **Not in it, and next:** the animations inside levels and models. Some of them
-  open doors (Anub01, dead03) or drop shields (dead04), and the port shows only
-  their first frame, so there it may not go on. They also draw random numbers,
-  which is why the recordings of Rag03 stop early.
+- **Not in it:** the animations inside levels and models, which came a day later
+  (above).
 - **Before a change to the simulation is merged** the small recordings should be
   played, and for something new a recording of its own made
   ([how](traces.md#5-recordings-made-under-emulation)).

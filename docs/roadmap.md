@@ -119,17 +119,18 @@ Set on 22 December 2026. The two goals below compare parts: eight recordings of 
 | Step | *Status* |
 | --- | --- |
 | 1. The program in the emulator is the game: it plays the eight recordings of the real one the same | done, 22 December |
-| 2. The port does the same in all 27 missions, with everything that a player can do in them: walking, fighting, jets and wings, every weapon in every suit, doors, keys, the lift, the places, the script's effects | done, 22 December, but for what the next step brings |
-| 3. The [animations](reverse-engineering.md#parts-that-command-others) inside levels and models. They open Anub01's door and drop Dead04's shields, and they draw random numbers. In the port only the wings of the flyers run | next |
-| 4. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
-| 5. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
-| 6. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
+| 2. The port does the same in all 27 missions, with everything that a player can do in them: walking, fighting, jets and wings, every weapon in every suit, doors, keys, the lift, the places, the script's effects | done, 22 December |
+| 3. What [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) inside levels and models. That opens Anub01's door and drops Dead04's shields, and it draws random numbers | done, 23 December |
+| 4. What is heard: every sound in the same update and at the same place. The shots' own sounds still go by rules of the port's, and those of the lift and the force fields are missing | next |
+| 5. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
+| 6. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
+| 7. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
 
 ## Goal: the picture is the original's
 
 Set on 22 December 2026. What the simulation does now has to be seen. The emulator has the original draw as well, in its software renderer, so a picture can be compared pixel by pixel, without a graphics card. In the classic modes the port should show what the original shows; the enhanced one goes on from there.
 
-1. **One way through a model** for levels and units alike, as `render_hierarchy` (`0x4DDB1C`) goes: places and turns, joints, switches, animations, levels of detail, sprites, who is in view. The port has two, and each leaves something out: sprites in the units' models, polygons that are half see-through, all but the first frame of an animation. It also shows every part of a level, where the original leaves out those that are only patterns for explosions.
+1. **One way through a model** for levels and units alike, as `render_hierarchy` (`0x4DDB1C`) goes: places and turns, joints, switches, animations, levels of detail, sprites, who is in view. The port has two, and each leaves something out: polygons that are half see-through, and in the units' models the sprites and all but the first frame of an animation. A level's animations run as in the original, and the simulation already goes [the drawing's way](reverse-engineering.md#parts-that-move-by-themselves) through everything for their sake. The picture can follow it. It also shows every part of a level, where the original leaves out those that are only patterns for explosions.
 2. **The suits**: wings that unfold, flames from the jets, a flash at the muzzle, a damaged torso, a shadow under a player, and the player himself in all of his motions. The port shows him upright, in six of them.
 3. **What flies about**: shots, bursts, smoke, fragments, lightning, for which the port draws plain shapes.
 4. **Light and sky.**
@@ -195,7 +196,7 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Go on with [the original under emulation](#goal-the-original-under-emulation-plays-the-same): the animations inside levels and models first, then the mouse and the keys that are missing. The [eight exact replays](#goal-unit-parity-in-the-eight-traces) and the [small recordings](traces.md#5-recordings-made-under-emulation) keep matching meanwhile.
+1. Go on with [the original under emulation](#goal-the-original-under-emulation-plays-the-same): what is heard first, then the mouse and the keys that are missing. The [eight exact replays](#goal-unit-parity-in-the-eight-traces) and the [small recordings](traces.md#5-recordings-made-under-emulation) keep matching meanwhile.
 2. [The picture](#goal-the-picture-is-the-originals), beginning with one way through a model.
 3. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 4. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)

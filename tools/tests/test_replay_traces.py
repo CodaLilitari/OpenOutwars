@@ -103,7 +103,9 @@ class ReplayTracesTests(unittest.TestCase):
             self.assertEqual(meta["rng_end_ticks"], 1)
             self.assertEqual(meta["rng_ticks"], int("r=" in prefix))
             self.assertEqual(meta["clock_ticks"], int("c=" in prefix))
-        for bad in ("e=", "e=10", "e=0x100000000", "e=0x1 e=0x2",
+            dump[2] += " p=0x12345678"
+            self.assertEqual(rt.validate_owtr_text("\n".join(dump)), meta)
+        for bad in ("e=", "e=10", "e=0x100000000", "e=0x1 e=0x2", "p=", "p=0x1 e=0x2", "e=0x1 p=2", "p=0x1 p=0x1",
                     "e=0x1 r=0x2", "r=0x1 e=0x2 c=3", "c=2147483648", "c=-2147483649"):
             dump = list(lines)
             dump[2] += f" | {bad}"

@@ -272,7 +272,8 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
 
     /* Optional fourth section: the game's rand() state as the tick began
      * (r=), the mission clock after it (c=) and, in a replay's dump, the
-     * rand() state as it ended (e=), in that order, any of them */
+     * rand() state as it ended (e=) and after its picture (p=), in that
+     * order, any of them */
     p = skip_ws(p);
     if (*p == '|') {
         p = skip_ws(p + 1);
@@ -294,7 +295,13 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
             fr->has_rng_end = 1;
             p = skip_ws(p);
         }
-        if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end) return -1;
+        if (p[0] == 'p' && p[1] == '=') {
+            p += 2;
+            if (skip_ws(p) != p || parse_hex_tok(&p, &fr->rng_picture) != 0) return -1;
+            fr->has_rng_picture = 1;
+            p = skip_ws(p);
+        }
+        if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end && !fr->has_rng_picture) return -1;
     }
     return (*p == '\0') ? 0 : -1;
 }
@@ -600,7 +607,7 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
                (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
                (unsigned)u->state_flags);
     }
-    if (fr->has_rng || fr->has_clock || fr->has_rng_end) {
+    if (fr->has_rng || fr->has_clock || fr->has_rng_end || fr->has_rng_picture) {
         TR_PUT(" |");
         if (fr->has_rng) {
             TR_PUT(" r=0x%x", (unsigned)fr->rng_state);
@@ -610,6 +617,9 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
         }
         if (fr->has_rng_end) {
             TR_PUT(" e=0x%x", (unsigned)fr->rng_end);
+        }
+        if (fr->has_rng_picture) {
+            TR_PUT(" p=0x%x", (unsigned)fr->rng_picture);
         }
     }
     TR_PUT("\n");
@@ -947,6 +957,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_unit_flags_tick = -1;
     out_report->max_pos_err_tick    = -1;
     out_report->draws_first_div     = -2; /* -1 once a tick has both states */
+    out_report->picture_first_div   = -2;
 
     /* Measure the actual member build. Recomputing from the mission alone
      * would count wingmen even without a loaded single-player level. */
@@ -1026,7 +1037,9 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         sa.has_rng     = 1;
         sa.rng_state   = tick_rng;
         sa.has_rng_end = 1;
-        sa.rng_end     = sim->rng_state;
+        sa.rng_end     = sim->rng_updated;
+        sa.has_rng_picture = 1;
+        sa.rng_picture     = sim->rng_state;
         /* A standalone dump records the end directly, even for its last
          * tick. Its next tick can start on a different, recorded stream. */
         if (orig->has_rng_end || (orig->has_rng && i + 1u < trace->frame_count &&
@@ -1034,10 +1047,19 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             uint32_t expected = orig->has_rng_end ? orig->rng_end : trace->frames[i + 1u].rng_state;
             if (out_report->draws_first_div == -2)
                 out_report->draws_first_div = -1;
-            if (sim->rng_state == expected) {
+            if (sim->rng_updated == expected) {
                 out_report->draws_alike++;
             } else if (out_report->draws_first_div < 0) {
                 out_report->draws_first_div = (int32_t)orig->tick;
+            }
+        }
+        if (orig->has_rng_picture) {
+            if (out_report->picture_first_div == -2)
+                out_report->picture_first_div = -1;
+            if (sim->rng_state == orig->rng_picture) {
+                out_report->pictures_alike++;
+            } else if (out_report->picture_first_div < 0) {
+                out_report->picture_first_div = (int32_t)orig->tick;
             }
         }
         sa.has_clock = 1;
@@ -1186,7 +1208,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"sa_final\":{\"pos\":[%d,%d,%d],\"hp\":%d,\"armour\":%d,"
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
         "\"load\":{\"draws\":%u,\"rng\":\"%s\"},"
-        "\"draws\":{\"first_div\":%d,\"alike\":%u}}",
+        "\"draws\":{\"first_div\":%d,\"alike\":%u},"
+        "\"pictures\":{\"first_div\":%d,\"alike\":%u}}",
         (unsigned)trace->schema_version,
         esc_mission,
         (int)trace->original_sim,
@@ -1223,7 +1246,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (int)rep->sa_final_result, (unsigned)rep->sa_total_triggers,
         (unsigned)rep->load_draws,
         rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"),
-        (int)rep->draws_first_div, (unsigned)rep->draws_alike);
+        (int)rep->draws_first_div, (unsigned)rep->draws_alike,
+        (int)rep->picture_first_div, (unsigned)rep->pictures_alike);
 
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;

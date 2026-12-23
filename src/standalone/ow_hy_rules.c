@@ -5,6 +5,7 @@
 #include "ow_body_core.h"
 #include "ow_combat.h"
 #include "ow_collide.h"
+#include "ow_marine.h"
 #include "ow_proj_core.h"
 #include "ow_unit_setup.h"
 
@@ -1724,6 +1725,25 @@ void ow_hy_assassin_init(ow_hy_laborer *l, const ow_unit_setup_vals *vals,
                           r_assassin_hunt_run, r_assassin_hunt_end);
 }
 
+/* His update leaves something on the stack, and a marine who comes after him
+ * may divide a step by that (ow_marine_common). What it is goes by how deep
+ * the routine of his class lies there. First it is the radar's (0x4722FC):
+ * for most the address behind a call. Then a look at his target puts a word
+ * of its own there (0x4C922B, 0x4C9239, 0x4C9549), 1 or, if something is in
+ * the way, 0, which comes to the same. A sound does so too (0x4D1448). */
+enum { LEAVES_RADAR, LEAVES_LOOK, LEAVES_SOUND };
+
+static void r_leaves(const ow_hy_rule_ctx *c, int what)
+{
+    const int32_t type = c->l->type, address = OW_MARINE_LEFT_ADDRESS;
+    if (type == 1070 || type == 1080 || type == 1210)
+        c->w->left = what == LEAVES_RADAR ? c->a->pos[1] : what == LEAVES_LOOK ? address : 1;
+    else if (type != 1000 && type != 1230)
+        c->w->left = what == LEAVES_LOOK ? 1 : address;
+    else if (what != LEAVES_SOUND)
+        c->w->left = what == LEAVES_RADAR ? 0 : address;
+}
+
 /* hydran_actor_tick from 0x44893D, every fifth frame (the frame counter
  * plus +0x1D0): a target within 0x7D00 that the world does not hide (a ray
  * from the actor to 0xA0 above the target) is seen; seen within 0x280, or
@@ -1750,6 +1770,7 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     to[0] = t[0];
     to[1] = t[1];
     to[2] = hyr_wadd(t[2], 0xA0);
+    r_leaves(c, LEAVES_LOOK);
     if (w->ray_hit != NULL && w->ray_hit(w->ray_user, a->pos, to, &id) != 0) {
         if (l->threatened == 1)
             l->threat_frames++;
@@ -1952,6 +1973,7 @@ static const int32_t *r_listener(const ow_hy_world *w)
 
 void hyr_sound(const ow_hy_rule_ctx *c, int32_t id)
 {
+    r_leaves(c, LEAVES_SOUND);
     if (c->w->sound != NULL)
         c->w->sound(c->w->sound_user, id, c->a->pos);
 }
@@ -2043,34 +2065,28 @@ static void r_growl(ow_hy_rule_ctx *c)
         hyg_tail(c);
 }
 
-/* 0x453F88 -> 0x4E4B08. Each set of four fragments shares the
- * magnitudes of X and Y, but the upward velocities are independent. */
-void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
-                         ow_hy_shatter *pool, uint32_t *seed, int32_t life)
+/* Each set of four pieces shares the speeds to the sides, but each has its own upwards. */
+int ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_t up, int32_t life, uint32_t *seed)
 {
-    int slot, i;
-    ow_hy_rule_ctx c = {l, a, NULL, seed, 0};
     ow_hy_shatter *fx = pool;
-    if (!fx || !l || !seed || !a || !a->has_model) return;
-    for (slot = 0; slot < OW_HY_SHATTERS; ++slot, ++fx) {
-        if (fx->life > 0) continue;
-        memset(fx, 0, sizeof *fx);
-        memcpy(fx->origin, a->model.pos, sizeof fx->origin);
-        /* +8 starts at zero and is checked against that before increment. */
-        fx->life = life + 2;
-        for (i = 0; i < 8; i += 4) {
-            int32_t x = (int32_t)(hyr_rand(&c) & 31u);
-            int32_t y = (int32_t)(hyr_rand(&c) & 31u);
-            int j;
-            for (j = 0; j < 4; ++j) {
-                int32_t *v = fx->velocity[i + j];
-                v[0] = (j & 2) ? -x : x;
-                v[1] = (j & 1) ? -y : y;
-                v[2] = 12 + (int32_t)(hyr_rand(&c) & 31u);
-            }
+    int i;
+    while (fx < pool + OW_HY_SHATTERS && fx->life > 0) fx++;
+    if (fx == pool + OW_HY_SHATTERS) return 0;
+    memset(fx, 0, sizeof *fx);
+    memcpy(fx->origin, pos, sizeof fx->origin);
+    /* +8 starts at zero and is checked against that before increment. */
+    fx->life = life + 2;
+    for (i = 0; i < 8; i += 4) {
+        const int32_t x = ow_unit_rand(seed) & 31, y = ow_unit_rand(seed) & 31;
+        int j;
+        for (j = 0; j < 4; ++j) {
+            int32_t *v = fx->velocity[i + j];
+            v[0] = (j & 2) ? -x : x;
+            v[1] = (j & 1) ? -y : y;
+            v[2] = up + (ow_unit_rand(seed) & 31);
         }
-        return;
     }
+    return 1;
 }
 
 /* 0x453CAB uses the incoming Z, before the weapon and move slots. The flying
@@ -2183,6 +2199,7 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     }
     if (!a->has_model)
         (void)hyr_rand(&c); /* 0x44891F: a number for the rays, else the visual's */
+    r_leaves(&c, LEAVES_RADAR);
     r_look(&c, w);
     r_growl(&c);
 }

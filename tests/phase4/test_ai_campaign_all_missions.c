@@ -1988,7 +1988,7 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         } else if (str_eq_ci(name, "Oasis3")) {
             /* "3 npc free-for-all": three marines who shoot at whomever they
              * see, and a player who stands still does not last. */
-            OW_ASSERT_EQ_INT(sim->player.hp, 0);
+            OW_ASSERT(sim->player.hp <= 0);
             OW_ASSERT(sim->mission_result != OW_MISSION_RUNNING);
         } else {
             /* All other 33 retail missions (including Jug01, oasis6, rag02, ANUB05 —

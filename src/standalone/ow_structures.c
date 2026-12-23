@@ -682,13 +682,9 @@ static void struct_tower_step(ow_sim *sim)
     }
     if (st->tower_w29a == st->tower_w296) {
         uint8_t *base = struct_node(sim, st->tower_base_node, 8u);
-        int32_t k;
         (void)struct_rand(sim); /* kind 2 or 3 */
         struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower_pos, 0xF00, 1200u);
-        /* shatter_spawn (0x4E4B08): the tower itself bursts into eight pieces.
-         * There is always one of the four places for them. */
-        if (st->tower_node != 0u)
-            for (k = 0; k < 12; k++) (void)struct_rand(sim);
+        if (st->tower_node != 0u) ow_ai_break(sim, st->tower_node, st->tower_pos, 20, 75);
         if (base != NULL) ow_dpc_set_node_switch_state(&sim->dpc, st->tower_base_node, (uint8_t)(base[6] - 1u));
         struct_jolt(sim, -100);
         struct_sound(sim, 0x54, st->tower_pos);

@@ -88,6 +88,8 @@ typedef struct ow_body_state {
     /* Pose & fixed-point matrices */
     int16_t  angles[3];       /* +0x260..0x264: [pitch, roll, yaw] (4096ths, +pitch = nose down) */
     int16_t  move_angles[3];  /* +0x270..0x274: movement basis angles copied when grounded/glider */
+    int16_t  aim[3];          /* +0x268: how he was turned after his own last update, whoever has turned
+                                 him since. He aims that way, and his camera follows it. */
     int16_t  prev_angles[3];  /* +0x284..0x288: previous-tick angles for 0x42F8E0 */
     int32_t  rot[9];          /* +0x28C: angles_to_matrix(angles), built by 0x42B9D4 before collision */
     int32_t  obj_rot[9];      /* visual object +0xB4: copy of rot made by player_sim_tick (0x47117C)

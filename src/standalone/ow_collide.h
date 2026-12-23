@@ -118,8 +118,9 @@ typedef struct ow_col_ray_result {
     int32_t  hit_dist;    /* world distance from start along ray */
     uint16_t special_id;  /* DPC special id */
     uint16_t sub_id;      /* DPC sub id */
-    int32_t  rows;        /* how many the last grid of terrain has that it came into, 0 without one.
-                             The original leaves this on the stack (0x4CA7C7) */
+    int32_t  rows, row;   /* how many the last grid of terrain has that it came into, 0 without one, and
+                             in which of them it ends there. The original leaves them on the stack
+                             (0x4CA7C7, 0x4CA7A8) */
 } ow_col_ray_result;
 
 #define OW_COL_MAX_VOL_HITS      8u

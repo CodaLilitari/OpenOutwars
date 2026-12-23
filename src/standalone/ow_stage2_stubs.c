@@ -343,6 +343,21 @@ int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
     return 0;
 }
 
+void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
+{
+    (void)sim; (void)view; (void)clock;
+}
+
+void ow_ai_wings(ow_sim *sim)
+{
+    (void)sim;
+}
+
+void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life)
+{
+    (void)sim; (void)node; (void)pos; (void)up; (void)life;
+}
+
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)
 {
     (void)sim; (void)model;

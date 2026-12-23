@@ -578,6 +578,92 @@ static void squad_in_sight(int32_t type, int32_t members, int32_t formation)
     for (m = 0; m < members; m++) g_ua.squads[0].m[m].hy.model.dirty = 1;
 }
 
+/* A world with nothing but a ground, which can be a terrain of nine rows, the
+ * fifth of them below him, and with something in the way of a look or not */
+typedef struct bare_world {
+    int terrain, hides, looks;
+} bare_world;
+
+static void bare_ground(void *user, const int32_t pos[3], int32_t up, int32_t down, ow_hy_ground *out)
+{
+    const bare_world *b = (const bare_world *)user;
+    (void)up;
+    (void)down;
+    memset(out, 0, sizeof *out);
+    out->z = pos[2] - 96;
+    out->n[2] = (int16_t)-0x1000;
+    out->rows = b->terrain ? 9 : 0;
+    out->row = b->terrain ? 4 : 0;
+}
+
+static int bare_ray(void *user, const int32_t from[3], const int32_t to[3], int *id)
+{
+    bare_world *b = (bare_world *)user;
+    (void)from;
+    (void)to;
+    *id = 0;
+    b->looks++;
+    return b->hides;
+}
+
+/* What an update of one of them leaves on the stack, where a marine in his jet
+ * may find it (docs/reverse-engineering.md#marines, "Steps without a divisor") */
+static void test_what_they_leave(void)
+{
+    enum { ADDRESS = OW_MARINE_LEFT_ADDRESS, HIS_Y = -1, AS_IT_WAS = -2, NOT_TRIED = -3, BEFORE = 77 };
+    static const struct {
+        int32_t type, first, look, growl;
+    } who[] = {
+        {1020, ADDRESS, 1, ADDRESS}, {1030, ADDRESS, 1, NOT_TRIED}, {1090, ADDRESS, 1, NOT_TRIED},
+        {1110, ADDRESS, 1, NOT_TRIED}, {1150, ADDRESS, 1, NOT_TRIED}, {1190, ADDRESS, 1, NOT_TRIED},
+        {1000, 0, ADDRESS, NOT_TRIED}, {1230, 0, ADDRESS, NOT_TRIED},
+        {1070, HIS_Y, ADDRESS, 1}, {1080, HIS_Y, ADDRESS, 1}, {1210, HIS_Y, ADDRESS, 1},
+        {1060, 4, ADDRESS, ADDRESS}, {5012, 4, ADDRESS, NOT_TRIED}, {5028, 4, ADDRESS, NOT_TRIED},
+        {5040, 9, NOT_TRIED, NOT_TRIED}, {5050, 9, NOT_TRIED, NOT_TRIED},
+        {1100, AS_IT_WAS, NOT_TRIED, NOT_TRIED}, {1240, AS_IT_WAS, NOT_TRIED, NOT_TRIED},
+    };
+    int i, k, fails = g_fail;
+    for (i = 0; i < (int)(sizeof who / sizeof who[0]); i++) {
+        const int flies = who[i].type == 1060 || who[i].type == 5012 || who[i].type == 5028;
+        const int drives = who[i].type >= 5040;
+        for (k = 0; k < 6; k++) { /* a moment without a look, two with one, a growl, no terrain, and dead */
+            const int looks = k >= 1 && k <= 3;
+            const int32_t want = k == 5 ? AS_IT_WAS : k == 4 ? (flies || drives ? ADDRESS : who[i].first)
+                               : k == 3 ? who[i].growl : looks ? who[i].look : who[i].first;
+            bare_world b = {k != 4, k == 2, 0};
+            int32_t target[3];
+            ow_hy_world w;
+            ow_ua_member *mb;
+            uint32_t seed = 3u;
+            if (want == NOT_TRIED) continue;
+            squad_in_sight(who[i].type, 1, 0);
+            mb = &g_ua.squads[0].m[0];
+            mb->lab.en178 = mb->lab.en17c = mb->lab.en180 = mb->lab.en184 = 0;
+            mb->lab.phase = 0;
+            mb->lab.target = 1;
+            mb->lab.last_hp = mb->lab.hp;
+            mb->lab.growl_timer = k == 3 ? 0 : 1000;
+            memcpy(target, mb->hy.pos, sizeof target);
+            target[1] -= 2000;
+            memset(&w, 0, sizeof w);
+            w.dt_ticks = 2;
+            w.frame_count = looks ? 5u : 6u;
+            w.player_pos = target;
+            w.unarmed = 1;
+            w.ray_hit = bare_ray;
+            w.ray_user = &b;
+            if (k == 5) ow_ua_member_die(&g_ua, 0u, 0, &seed);
+            g_ua.marines.left = BEFORE;
+            (void)ow_ua_tick(&g_ua, 0u, bare_ground, &b, SCALE, &w, &seed, NULL, NULL);
+            if (looks) CHECK(b.looks == 1, "he looks for his target once");
+            CHECK(g_ua.marines.left == (want == HIS_Y ? mb->hy.pos[1] : want == AS_IT_WAS ? BEFORE : want),
+                  "what his update leaves behind");
+            if (g_fail > fails) fprintf(stderr, "  type %d, moment %d: %d\n", (int)who[i].type, k, (int)g_ua.marines.left);
+            fails = g_fail;
+        }
+    }
+}
+
 static void test_squad_ends(void)
 {
     size_t r;
@@ -1945,6 +2031,7 @@ int main(void)
     test_turret_and_flyer();
     test_abstract_impact();
     test_flyer_death();
+    test_what_they_leave();
     test_squad_ends();
     test_squad_hits();
     test_squad_returns();

@@ -587,6 +587,7 @@ void ow_sim_destroy(ow_sim *sim)
     if (sim == NULL) return;
     ow_combat_shutdown(sim);
     ow_ai_shutdown(sim);
+    ow_picture_reset(sim);
     if (sim->has_dpc) {
         ow_dpc_free(&sim->dpc);
         sim->has_dpc = 0;
@@ -664,6 +665,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     if (sim->has_dpc) {
         ow_dpc_restore_raw(&sim->dpc);
     }
+    ow_picture_reset(sim);
     memset(&sim->script_fx, 0, sizeof sim->script_fx);
     memset(&sim->ramp_query, 0, sizeof sim->ramp_query);
     ow_doors_level_setup(sim);
@@ -1123,6 +1125,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 {
     float dt_s;
     uint32_t acts, before;
+    int view_key;
     uint32_t i;
     /* The mission clock (0x4843FC) samples its own timer, not the frame
      * clock, so a recorded total takes precedence over the frame step. */
@@ -1147,7 +1150,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     acts = ow_sim_resolve_actions(&sim->input);
 
     before = sim->prev_actions;
-    ow_body_camera_key(&sim->camera, &sim->player.combat.body, sim_view_key(sim, acts));
+    view_key = sim_view_key(sim, acts);
     sim->prev_actions = acts;
 
     /* Exact 0x433F70 per-tick execution order:
@@ -1165,6 +1168,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         combat_handled = ow_combat_step_world_pre(sim, dt_ms);
         ow_doors_step(sim);
         ow_struct_mover_step(sim);
+
+        /* the keys for the views, unless one of those shots has killed him (0x433FE1) */
+        {
+            const int32_t own = sim->local_player_slot;
+            const int slot = combat_handled && own >= 0 && (uint32_t)own < OW_SIM_MAX_PLAYERS && sim->players[own].active;
+            ow_body_camera_key(&sim->camera, slot ? &sim->players[own].combat.body : &sim->player.combat.body, view_key);
+        }
 
         /* Phase B+C: Player sim (0x47117C -> 0x428980 + 0x46E974) */
         if (combat_handled) {
@@ -1329,10 +1339,6 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
     ow_struct_towers_step(sim);
 
-    ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
-                        &sim->clock);
-    memcpy(sim->ear, sim->camera.pos, sizeof sim->ear); /* sound_frame, 0x4AE960 */
-
     if (!combat_handled) {
     /* 3. Legacy Phase 4 projectiles & pickups */
     for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
@@ -1405,6 +1411,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
     /* Phase E-tail: Non-player squad nav-point & volume triggers (0x411808) */
     sim_eval_spatial_triggers(sim, 0);
+
+    ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
+                        &sim->clock);
+    /* The rest of the frame in mission_run (0x47916C): the picture, and what is heard */
+    sim->rng_updated = sim->rng_state;
+    ow_picture_step(sim);
+    memcpy(sim->ear, sim->camera.pos, sizeof sim->ear); /* sound_frame, 0x4AE960 */
 }
 
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms)

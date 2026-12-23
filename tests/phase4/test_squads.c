@@ -2659,12 +2659,17 @@ static void test_the_wings(void)
     OW_ASSERT_EQ_INT(ow_render_scene_init(&scene, ow_game_vfs(game), ow_game_archives(game)), 0);
     for (t = 0; t < 2; t++) {
         static ow_dpc_skeleton bare;
+        static ow_dpc_scene model;
+        const uint8_t *data;
         float looks[FRAMES][3];
         ow_ai_member_view v;
         level l;
-        uint32_t foe;
+        uint32_t foe, length;
         int i, k, last = -1, beats = 0, changes = 0, seen = 0, glides = 0;
         memset(looks, 0, sizeof looks);
+        OW_ASSERT_EQ_INT(ow_ff_vfs_get_slice(ow_game_archives(game)->units_ff, who[t].file, &data, &length), 1);
+        OW_ASSERT_EQ_INT(ow_dpc_parse(data, length, NULL, &model), 0);
+        ow_dpc_walk_actor_root(&model);
         /* As long as nobody has picked a motion, the model shows the beat. */
         OW_ASSERT_EQ_INT(ow_skeleton_load_ff(ow_game_archives(game)->units_ff, who[t].file, &bare), 0);
         OW_ASSERT(bare.node_count == 1u && bare.nodes[0].mesh_count > 0u);
@@ -2674,6 +2679,7 @@ static void test_the_wings(void)
         add_order(&l.mis->units[foe], OW_ORD_FREEZE, 5u, 0, 0, 0); /* it has no rule for that, and stays */
         snprintf(l.mis->units[foe].unit_file, sizeof l.mis->units[foe].unit_file, "%s", who[t].file);
         level_start(&l);
+        l.sim->actor_model[foe] = &model;
         for (i = 0; i < 300; i++) {
             l.sim->audio_event_count = 0u;
             steps(&l, 1);
@@ -2698,6 +2704,16 @@ static void test_the_wings(void)
             seen += k == i;
         }
         OW_ASSERT(seen >= FRAMES - 2);
+
+        /* They beat whether anybody sees them or not. */
+        turn_to(&l, 180.0f);
+        steps(&l, 60);
+        for (i = changes = 0; i < 100; i++) {
+            last = look(&l, foe, 0).frame;
+            steps(&l, 1);
+            changes += look(&l, foe, 0).frame != last;
+        }
+        OW_ASSERT(changes > 25 && changes < 50);
         level_free(&l);
 
         /* On its way down to somebody it glides. */
@@ -2706,6 +2722,7 @@ static void test_the_wings(void)
         l.mis->units[foe].world_pos[2] = 6000;
         snprintf(l.mis->units[foe].unit_file, sizeof l.mis->units[foe].unit_file, "%s", who[t].file);
         level_start(&l);
+        l.sim->actor_model[foe] = &model;
         only_teeth(&l, foe);
         for (i = 0; i < 200; i++) {
             steps(&l, 1);
@@ -2716,6 +2733,7 @@ static void test_the_wings(void)
         OW_ASSERT(glides > 30);
         OW_ASSERT(draw_and_see(scene, l.sim, v.visual_pos, v.visual_ang, 1000.0f) > 100);
         level_free(&l);
+        ow_dpc_free(&model);
     }
     ow_render_scene_shutdown(scene);
     ow_game_destroy(game);

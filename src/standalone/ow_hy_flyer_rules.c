@@ -11,6 +11,7 @@
 #include "ow_body_core.h"
 #include "ow_collide.h"
 #include "ow_fly_steer.h"
+#include "ow_marine.h"
 #include "ow_proj_core.h"
 #include "ow_unit_setup.h"
 
@@ -724,6 +725,7 @@ static void fl_look(ow_hy_rule_ctx *c)
         return;
     }
     l->sight = w->ray_hit == NULL || w->ray_hit(w->ray_user, c->a->pos, t, &id) != 1;
+    w->left = OW_MARINE_LEFT_ADDRESS; /* where the last box or patch is from there: far enough */
     l->sees_target = (uint8_t)l->sight;
     dist = fl_angles_to(c->a, t, to);
     off = ow_hy_angle_wrap((int32_t)to[2] - c->a->ang[2]);
@@ -746,8 +748,9 @@ static void fl_look(ow_hy_rule_ctx *c)
 
 /* 0x433090 shows the actor where he is before the ground lifts him: half of
  * what he is short of his height above it. */
-static void fl_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user)
+static void fl_move(const ow_hy_rule_ctx *c, ow_hy_ground_fn ground, void *user)
 {
+    ow_hy_actor *a = c->a;
     ow_hy_ground g;
     int32_t p[3], least;
     if (!a->has_model)
@@ -759,6 +762,7 @@ static void fl_move(ow_hy_actor *a, ow_hy_ground_fn ground, void *user)
     p[2] = hyr_wsub(p[2], 64);
     memset(&g, 0, sizeof g);
     ground(user, p, 5, 60, &g);
+    if (g.rows != 0) c->w->left = g.row; /* 0x4CA7A8 */
     least = hyr_wadd(g.z, a->height * 32);
     if (least > a->pos[2])
         a->pos[2] = hyr_wadd(least, a->pos[2]) >> 1;
@@ -821,10 +825,11 @@ static void fl_tick(ow_hy_rule_ctx *c, ow_hy_ground_fn ground, void *ground_user
     if (!a->placed)
         ow_hy_behavior_stack_tick(&a->brain, &a->body, c->scale);
     if (!hyr_floor_death(c)) { /* actor_tick, 0x453C1C */
-        fl_move(a, ground, ground_user);
+        fl_move(c, ground, ground_user);
         if (l->type == 1040)
             fl_carry(c);
         ow_hy_fire_tick(c);
+        if (l->shot_signal && l->type != 5012) c->w->left = 0; /* 0x4AA086 */
         hyr_burns(c);
     }
     l->damaged = 0;

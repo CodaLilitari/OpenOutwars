@@ -16,6 +16,7 @@
 #include "standalone/ow_doors.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_mission_core.h"
+#include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_script_fx.h"
 #include "standalone/ow_structures.h"
@@ -386,6 +387,7 @@ typedef struct ow_sim {
     char           mission_name[OW_MIS_LABEL_CAP];
     uint32_t       seed;
     uint32_t       rng_state;
+    uint32_t       rng_updated; /* as it was when the last update was over, and nothing drawn yet */
     uint64_t       tick;
     uint64_t       sim_time_us;
     uint32_t       last_dt_ms;
@@ -453,6 +455,7 @@ typedef struct ow_sim {
     ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */
     ow_doors       doors;      /* the level's doors, lift and key */
     ow_script_fx   script_fx;  /* what the mission's script has set going */
+    ow_picture     picture;    /* what moves by itself, as the last picture has left it */
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */

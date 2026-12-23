@@ -217,6 +217,14 @@ int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
 int  ow_ai_kill(ow_sim *sim, uint32_t ui);
 void ow_ai_activate(ow_sim *sim, uint32_t ui);
 void ow_ai_join_player(ow_sim *sim, uint32_t ui);
+/* A picture is drawn (ow_picture.h): the actors' models stand as they do now,
+ * and what moves by itself in those that are in view goes on. */
+void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock);
+/* Then the wings of those who have any are as their models show them. */
+void ow_ai_wings(ow_sim *sim);
+/* shatter_spawn (0x4E4B08) for something of the level: what hangs from the node
+ * and stands there breaks into pieces, if there is room for more. */
+void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life);
 /* The pose of a suit's model when it was drawn last, or NULL */
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model);
 /* A member of a squad as others see him: on the screen, on the radar and in

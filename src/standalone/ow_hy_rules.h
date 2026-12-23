@@ -260,7 +260,8 @@ struct ow_hy_world {
     int32_t (*burns)(ow_hy_world *w);
     int32_t   member;             /* whose update it is; the squad's tick sets this */
     int32_t   burnt;              /* what burns has said since he began */
-    int32_t   left;               /* what a vehicle's look at the ground leaves on the stack (ow_hy_ground.rows) */
+    int32_t   left;               /* what his update leaves on the stack, where a marine can find it
+                                     (ow_marine_common) */
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
@@ -434,10 +435,10 @@ struct ow_hy_rule_ctx {
     int32_t            scale;     /* 0x52CEC4 for approach_i32 */
 };
 
-/* 0x4E4B08: fragments of what stands there, for so many updates (40 when
- * somebody dies, 0x453F88). A detached model or a full pool produces none. */
-void ow_hy_shatter_actor(ow_hy_laborer *l, ow_hy_actor *a,
-                         ow_hy_shatter *pool, uint32_t *seed, int32_t life);
+/* shatter_spawn (0x4E4B08): what stands there breaks into eight pieces, which
+ * fly up and apart for so many updates. That takes one of the four places and
+ * twelve random numbers. Without a free place it returns 0 and does nothing. */
+int  ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_t up, int32_t life, uint32_t *seed);
 
 /* The flyers (ow_hy_flyer_rules.c): 1040, 1060, 1200, 1300, 5012 and 5028.
  * Every order they register is ported. */

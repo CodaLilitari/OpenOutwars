@@ -307,6 +307,50 @@ static void test_how_he_dies(void)
     for (k = 15; k <= 20; k++) OW_ASSERT(seen[k] > 0);
 }
 
+/* On his wings he tumbles on, or he stops, is gone until the next update, and
+ * then flies on as if nothing had been (0x42F494, 0x434010, 0x42F568). When
+ * one of the shots of an update has killed him he is not gone at all. */
+static void test_he_dies_on_his_wings(void)
+{
+    int i, stops = 0;
+    for (i = 0; i < 40; i++) {
+        stage *s = stage_new();
+        ow_sim_remote_player *rp = &s->sim->players[0];
+        ow_body_state *b = &rp->combat.body;
+        int32_t vy;
+        int k;
+        stage_open(s, 0, -3000, 3000);
+        s->sim->mission.mission_start = 2;
+        stage_run(s, 3, 0u);
+        stage_run(s, 10, OW_SIM_ACT_GLIDER);
+        OW_ASSERT_EQ_INT((int)b->glider_active, 1);
+        s->sim->camera.view = OW_VIEW_FIRST;
+        rp->hp = 1;
+        rp->armor = 0;
+        s->sim->rng_state = 0x1234u + (uint32_t)i * 77777u;
+        (void)ow_combat_apply_player_hit(s->sim, 0, 5, 1, -1, 0.0f, 0.0f, 0.0f);
+        OW_ASSERT_EQ_INT((int)b->dead, 1);
+        if (b->hidden) {
+            stops++;
+            for (k = 0; k < 3; k++) OW_ASSERT_EQ_INT(b->vel[k], 0);
+            /* that number was the last: there are no pieces of him */
+            OW_ASSERT((s->sim->rng_state >> 16 & 0x7FFFu) < 10000u);
+        } else {
+            OW_ASSERT(b->vel[1] > 0);
+            OW_ASSERT_EQ_INT(b->ang_vel[0], 0x2C0);
+        }
+        for (k = 0; k < 3; k++) {
+            vy = b->vel[1];
+            stage_step(s, 0u);
+            OW_ASSERT_EQ_INT((int)b->hidden, 0);
+            OW_ASSERT(b->vel[1] > vy);
+            OW_ASSERT_EQ_INT(s->sim->camera.view, OW_VIEW_NEAR); /* nobody is to be seen from his own eyes then */
+        }
+        stage_free(s);
+    }
+    OW_ASSERT(stops > 5 && stops < 20); /* 10,000 of 32,768 */
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_the_next_weapon_and_the_one_before);
@@ -316,5 +360,6 @@ int main(void)
     OW_RUN_TEST(test_the_last_words);
     OW_RUN_TEST(test_a_fall_without_end);
     OW_RUN_TEST(test_how_he_dies);
+    OW_RUN_TEST(test_he_dies_on_his_wings);
     OW_TEST_FINISH("player");
 }

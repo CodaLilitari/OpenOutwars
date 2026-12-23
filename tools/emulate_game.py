@@ -18,8 +18,9 @@ record runs the whole program, from its start (0x50BD48) through the loading
 of a mission to its frames, and writes a recording like those of the recorder
 in the real game (src/hook/trace.c): a line for each update, with the player,
 what the script did, every squad, and the state of the random numbers. Without
-a MISSION it takes all of the campaign. One field is new: e= is the state of
-the random numbers as the update ended. --mission-file is for a changed copy
+a MISSION it takes all of the campaign. Two fields are new: e= is the state of
+the random numbers as the update ended, and p= the one after the picture has
+come by all that moves by itself. --mission-file is for a changed copy
 of that mission's file (tools/mis_tool.py makes them), which lets him start
 beside a door, or the script play an effect at once. The recording then says
 in a comment what is changed, so the others need the game's own file only.
@@ -35,9 +36,10 @@ It takes small recordings (.txt) as well, and --out writes the whole ones that
 they come from.
 
 small makes the text from which tests/phase4/test_recordings.c plays: the
-keys, how many random numbers there are from one update to the next, 16 bits
-of a hash of each line, and what is changed in the mission's file. When that
-test fails, again --out and compare show what is not the same.
+keys, how many random numbers there are from one update to the next and how
+many of them the picture's moving parts take, 16 bits of a hash of each line,
+and what is changed in the mission's file. When that test fails, again --out
+and compare show what is not the same.
 
 What the emulator changes in the program is all in Game._step_in: which
 mission it loads, where its random numbers and its clock stand, which keys are
@@ -229,6 +231,7 @@ class Game(win32_emulator.Windows):
     def __init__(self, game_dir: Path, run: Run) -> None:
         super().__init__(Path(game_dir) / "outwars.exe")
         self.the_run, self.lines, self.ends = run, [], []
+        self.pictures: list[int] = []   # the random numbers as each picture's parts have moved on
         self.update, self.in_mission, self.running = 0, False, False
         self.seed_at, self.after_load, self.before = 0, 0, 0
         self.fired: list[int] = []
@@ -262,6 +265,7 @@ class Game(win32_emulator.Windows):
         self.watch(0x4843FC, self._mission_clock)
         self.watch(0x433F70, self._before)                          # mission_sim_tick
         self.watch(0x47A81B, self._after)
+        self.watch(0x47A833, self._seen)                            # after render_collect
         self.watch(0x485B20, self._trigger_fires)
         self.watch(0x485B98, self._trigger_asked)
         for at in (0x484D2B, 0x484E1F, 0x4855E7, 0x4856D2, 0x485E52, 0x486051):  # after each call of that
@@ -341,8 +345,12 @@ class Game(win32_emulator.Windows):
         self.lines.append(self.line())
         self.ends.append(self.state())
         self.update += 1
-        if self.update >= len(self.the_run.keys):
-            self.mu.emu_stop()
+
+    def _seen(self) -> None:
+        if len(self.pictures) < len(self.lines):
+            self.pictures.append(self.state())
+            if self.update >= len(self.the_run.keys):
+                self.mu.emu_stop()
 
     def line(self) -> str:
         """The recorder's line for this update (ow_trace_write_line in src/hook/trace.c)"""
@@ -399,7 +407,8 @@ class Game(win32_emulator.Windows):
         lines = [f"# {comment}", *([f"# change {change_text(run.change)}"] if run.change else []),
                  f"OWTR 1 mission={run.mission} original_sim=1 tick_rate=60 seed={seed} driver={driver} "
                  f"rng_at_load={run.at_load:#x} rng_after_load={self.after_load:#x}"]
-        lines += [f"{line} e={end:#x}" for line, end in zip(self.lines, self.ends)]
+        lines += [f"{line} e={end:#x}{f' p={self.pictures[i]:#x}' if i < len(self.pictures) else ''}"
+                  for i, (line, end) in enumerate(zip(self.lines, self.ends))]
         lines.append(f"E ticks={len(self.lines)} final_result={last[22]} final_pos={last[7]},{last[8]},{last[9]} "
                      f"final_hp={last[16]} final_armour={last[17]}")
         return "\n".join(lines) + "\n"
@@ -433,7 +442,7 @@ class Update:
     head: tuple[str, ...]
     fired: str
     squads: dict[int, tuple[str, ...]]  # number: x, y, z, hit points, flags
-    more: dict[str, str]                # r, c and e
+    more: dict[str, str]                # r, c, e and p
 
     @classmethod
     def parse(cls, line: str) -> Update:
@@ -472,6 +481,9 @@ def differences(theirs: list[str], ours: list[str]) -> list[str]:
             note("the clock", a.tick, a.more.get("c"), b.more.get("c"))
         if "e" in a.more and a.more["e"] != b.more.get("e"):
             note("the random numbers", a.tick, a.more["e"], b.more.get("e"))
+        elif "p" in a.more and a.more["p"] != b.more.get("p"):
+            note("what the picture draws", a.tick, *(draws_between(int(u.more["e"], 16), int(u.more.get("p", "0"), 16), 1000)
+                                                     for u in (a, b)))
     if len(theirs) != len(ours):
         note("the length", min(len(theirs), len(ours)), len(theirs), len(ours))
     return [f"{what} from update {tick} ({count[what]} times): {said}"
@@ -492,9 +504,18 @@ def line_hash(line: str) -> int:
     """16 bits of FNV-1a of the line, without the state before the update and the clock, which the engine is given"""
     first, more = line.rsplit(" | ", 1)
     h = 0x811C9DC5
-    for c in f"{first} e={more.split('e=')[1]}".encode():
+    for c in f"{first} e={dict(f.split('=') for f in more.split())['e']}".encode():
         h = ((h ^ c) * 0x01000193) & 0xFFFFFFFF
     return (h ^ h >> 16) & 0xFFFF
+
+
+def moves(u: Update) -> int:
+    """How many random numbers the picture after the update took for what moves by itself; -1 where there is none,
+    as after the last one of a mission"""
+    count = draws_between(int(u.more["e"], 16), int(u.more["p"], 16)) if "p" in u.more else -1
+    if count is None:
+        raise ValueError(f"update {u.tick}: the picture's random numbers do not follow from the update's")
+    return count
 
 
 def runs(values: list[str]) -> list[str]:
@@ -529,6 +550,7 @@ def small(trace: Trace, name: str, updates: int | None = None) -> str:
                                  ("times", runs([letters[f"{u.head[0]},{u.head[1]}"] for u in ups]), ""),
                                  ("clock", runs([str(c) for c in clock]), " "),     # what it has moved besides
                                  ("draws", runs([str(d) for d in draws]), " "),
+                                 ("moves", runs([str(moves(u)) for u in ups]), " "),
                                  ("lines", [f"{line_hash(line):04x}" for line in trace.lines[:len(ups)]], "")):
         text = ""
         for word in words:
@@ -548,6 +570,7 @@ class Small:
     run: Run
     driver: int
     hashes: list[int]
+    moves: list[int]
 
     @classmethod
     def read(cls, text: str) -> list[Small]:
@@ -577,9 +600,10 @@ class Small:
             run = Run(words[0], keys, [us for _, us in times], int(head["at_load"], 16), keyboard=head["driver"] == "99",
                       clocks=clocks, states=states, change=change_parse(" ".join(parts.get("change", []))))
             hashes = re.findall("....", "".join(parts["lines"]))
-            if not len(keys) == len(times) == len(clocks) == len(states) == len(hashes) == int(words[1]):
+            moved = [int(v) for v in values("moves")] if "moves" in parts else [-1] * len(hashes)
+            if not len(keys) == len(times) == len(clocks) == len(states) == len(hashes) == len(moved) == int(words[1]):
                 raise ValueError(f"{head.get('name', words[0])} makes no sense")
-            out.append(cls(head["name"], run, int(head["driver"]), [int(h, 16) for h in hashes]))
+            out.append(cls(head["name"], run, int(head["driver"]), [int(h, 16) for h in hashes], moved))
         return out
 
 
@@ -678,11 +702,11 @@ def _again_small(a: argparse.Namespace, path: Path, s: Small) -> bool:
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         (a.out / f"{s.name}.owtr").write_text(text, encoding="utf-8", newline="\n")
-    hashes = [line_hash(line) for line in text.splitlines() if line.startswith("T ")]
-    other = [i for i, (x, y) in enumerate(zip(s.hashes, hashes)) if x != y]
-    print(f"{s.name}: {len(hashes)} of {len(s.hashes)} updates, " +
+    now = [(line_hash(line), moves(Update.parse(line))) for line in text.splitlines() if line.startswith("T ")]
+    other = [i for i, (h, m, new) in enumerate(zip(s.hashes, s.moves, now)) if h != new[0] or -1 < m != new[1]]
+    print(f"{s.name}: {len(now)} of {len(s.hashes)} updates, " +
           (f"{len(other)} are not the same, from {other[0]}" if other else "all the same"), flush=True)
-    return not other and len(hashes) == len(s.hashes)
+    return not other and len(now) == len(s.hashes)
 
 
 def main(argv: list[str] | None = None) -> int:
